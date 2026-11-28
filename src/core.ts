@@ -21,6 +21,6 @@ export {
 } from "./builder.js";
 
 export { SITE_FRAME_LIMITS, composeSiteFrame, parseSiteStylesWithFrame } from "./site-frame.js";
-export { detachRemovedSiteStyles, mergeSiteStyles, parseSiteStyles, resolvePageStyles, type SiteFrame, type SiteFrameLocale, type SiteStyles, type SiteStylesRevision, type SiteStylesSnapshot } from "./site-styles.js";
+export { detachRemovedSiteStyles, mergeSiteStyles, parseSiteStyles, resolvePageStyles, type SiteFrame, type SiteFrameLocale, type SiteFrameOverlay, type SiteStyles, type SiteStylesRevision, type SiteStylesSnapshot } from "./site-styles.js";
 export { inspectPageDocument, parsePageInspectQuery, PAGE_INSPECT_LIMITS, PageInspectError, type PageInspectContext, type PageInspectQuery, type PageInspectView } from "./page-inspect.js";
 export { lintDocument, lintDocuments, type NormalizationLintCode, type NormalizationLintContext, type NormalizationLintFinding } from "./normalize.js";

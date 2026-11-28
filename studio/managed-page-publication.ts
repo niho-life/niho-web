@@ -17,6 +17,7 @@ import { kamakuraImageUrl } from "./kamakura-public-images.js";
 import { loadPublishedSiteManifest, preparePublishedSiteBatch, type PublishedRouteInput } from "./managed-publication.js";
 import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { inspectManagedHtmlSeo } from "../src/managed-html-seo-checks.js";
+import { presentationOverlayCss } from "../src/presentation.js";
 import type { EditorReleaseWarning } from "../src/editor-types.js";
 import { DocumentValidationError } from "../src/validation-utils.js";
 import type { ManagedD1 } from "./managed-sites.js";
@@ -41,7 +42,9 @@ function prefixedDocument(document: PageDocument, prefix: string, siteStyles?: S
   if (copy.meta?.ogImage && "src" in copy.meta.ogImage && copy.meta.ogImage.src.startsWith("/") && !copy.meta.ogImage.src.startsWith("//")) {
     copy.meta.ogImage.src = `${prefix}${copy.meta.ogImage.src}`;
   }
-  return parsePageDocument(copy, managedBlockContracts, siteStyles ? { siteStyles } : {});
+  // frame がある場合は、直前までに検証済みのページと枠を composeSiteFrame が結合した文書。
+  // overlay の runtime 属性を含む生成済みの枠を document API へ再投入しない。
+  return siteStyles?.frame?.[document.locale] ? copy : parsePageDocument(copy, managedBlockContracts, siteStyles ? { siteStyles } : {});
 }
 function escapeAttribute(value: string): string { return value.replace(/[&<>"']/gu, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!); }
 const PUBLIC_SYSTEM_FONT_STYLE = '<style>html{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Hiragino Sans","Yu Gothic","Meiryo",sans-serif}</style>';
@@ -212,8 +215,9 @@ export async function renderManagedPage(input: {
   const resolved = resolvePageMetadata({ document: rendered, domain: origin, path, visibility: "public", assets: plan.assets });
   const publicUrl = `${origin}${publicPath}`;
   const metadata = managedSiteMetadata(resolved, policy.seo, siteName, origin, prefix, publicUrl, forceNoindex);
-  const [{ renderPageToHtml }, alternates, runtime] = await Promise.all([
+  const [serverRenderer, frameRenderer, alternates, runtime] = await Promise.all([
     import("../src/server.js"),
+    input.siteStyles?.frame?.[rendered.locale] ? import("./managed-page-renderer.js") : Promise.resolve(undefined),
     managedPageHreflang(db, document.siteId, document.locale, alternatePath, origin, prefix,
       metadata.robots === "noindex, nofollow", store, input.includeCandidate ? document : undefined,
       input.alternatePages, input.replacedPages),
@@ -225,14 +229,19 @@ export async function renderManagedPage(input: {
   const detail = input.cmsDetailItem ? { title: metadata.title,
     ...(metadata.description ? { description: metadata.description } : {}),
     ...(metadata.openGraph.image ? { image: metadata.openGraph.image.url } : {}) } : undefined;
+  const frameOverlays = input.siteStyles?.frame?.[rendered.locale]?.overlays ?? [];
   const head = renderPageHead(metadata) + alternates + managedVerificationTags(policy.seo)
     + managedStructuredData(rendered, publicUrl, origin, siteName, policy.seo, detail, breadcrumb);
-  const body = renderPageToHtml(rendered, managedPublicBlocks, {
-    blankEmbeds: createBlankEmbedRegistry({ parentOrigin: origin, entries: [] }), assets: plan.assets,
+  const renderOptions = { blankEmbeds: createBlankEmbedRegistry({ parentOrigin: origin, entries: [] }), assets: plan.assets,
     imageHints: plan.imageHints,
-    ...(input.siteStyles ? { siteStyles: input.siteStyles } : {})
-  });
-  const html = `<!doctype html><html lang="${escapeAttribute(rendered.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${PUBLIC_SYSTEM_FONT_STYLE}${head}${runtime.scripts}</head><body>${body}</body></html>`;
+    ...(input.siteStyles ? { siteStyles: input.siteStyles } : {}) };
+  const body = frameRenderer
+    // Pages and frame were validated before composition. Keep the trusted renderer behind a dynamic import so
+    // Worker routes that do not render pages do not eagerly load react-dom/server into the Worker bundle.
+    ? frameRenderer.renderManagedPageFrameToHtml({ document: rendered, blocks: managedPublicBlocks, ...renderOptions, siteStyles: input.siteStyles! })
+    : serverRenderer.renderPageToHtml(rendered, managedPublicBlocks, renderOptions);
+  const frameOverlayStyle = frameOverlays.length ? `<style>${presentationOverlayCss("[data-nw-frame]")}</style>` : "";
+  const html = `<!doctype html><html lang="${escapeAttribute(rendered.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${PUBLIC_SYSTEM_FONT_STYLE}${head}${frameOverlayStyle}${runtime.scripts}</head><body>${body}</body></html>`;
   return { html, contentSecurityPolicy: runtime.csp, metadata, document: rendered };
 }
 

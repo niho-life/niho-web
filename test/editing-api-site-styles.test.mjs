@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createPageEditingApi } from "@niho/web/editing-api";
 import { createEditingApiSiteSettingsFacade, createPageEditingApiClient, EditingApiClientError } from "@niho/web/editing-client";
-import { parseSiteStyles, parseSiteStylesWithFrame, resolvePageStyles } from "@niho/web/core";
+import { parsePageDocument, parseSiteStyles, parseSiteStylesWithFrame, resolvePageStyles } from "@niho/web/core";
 import { siteStylesEdits } from "../dist/editing-site-styles.js";
 
 const sourceDocument = JSON.parse(readFileSync(new URL("../examples/page.json", import.meta.url), "utf8"));
@@ -348,4 +348,17 @@ test("composeSiteFrame keeps the page's HTML id when the frame uses the same one
   const ids = nodes(composed.body).flatMap((node) => node.attrs?.id ? [node.attrs.id] : []);
   assert.deepEqual(ids.sort(), ["footer", "site-nav"]);
   assert.deepEqual(nodes(composed.body).find((node) => node.id.endsWith("frame-footer")).attrs, { "aria-label": "kept" });
+});
+
+test("site frame overlays validate unique IDs and real frame controls", () => {
+  const button = (nodeId, htmlId) => ({ type: "element", id: nodeId, tag: "button", attrs: { id: htmlId, type: "button" }, children: [{ type: "text", text: nodeId }] });
+  const overlay = { id: "mobile-menu", label: "メニュー", body: [button("menu-close", "menu-close")], triggerIds: ["menu-open"], closeIds: ["menu-close"] };
+  const frame = { ja: { header: [button("menu-open", "menu-open")], footer: [], overlays: [overlay] } };
+  assert.deepEqual(parseSiteStylesWithFrame({ frame }).frame.ja.overlays, [overlay]);
+  assert.throws(() => parsePageDocument({ schemaVersion: 1, siteId: "site", pageId: "page", locale: "ja", revision: 1, title: "Page", tokens: {}, body: [button("page-button", "page-button")] }), /form control requires a form parent/u);
+  assert.throws(() => parseSiteStylesWithFrame({ frame: { ja: { header: [{ ...button("submit", "submit"), attrs: { id: "submit", type: "submit" } }], footer: [], overlays: [] } } }), /form control requires a form parent/u);
+  assert.throws(() => parseSiteStylesWithFrame({ frame: { ja: { ...frame.ja, overlays: [{ ...overlay, triggerIds: ["missing"] }] } } }), /binding must match exactly one frame HTML id/u);
+  assert.throws(() => parseSiteStylesWithFrame({ frame: { ja: { ...frame.ja, overlays: [overlay, overlay] } } }), /duplicate overlay ID/u);
+  assert.throws(() => parseSiteStylesWithFrame({ frame: { ja: { ...frame.ja, overlays: [{ ...overlay, label: "あ".repeat(161) }] } } }));
+  assert.throws(() => parseSiteStylesWithFrame({ frame: { ja: { ...frame.ja, overlays: [{ ...overlay, triggerIds: Array.from({ length: 17 }, (_, index) => `open-${index}`) }] } } }));
 });

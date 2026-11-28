@@ -3526,14 +3526,22 @@ testWithD1("Studio CLI file sync pulls, pushes and publishes through the Studio 
   // 6. a shared frame lives in site/styles.json: push it, then publish --changed wraps the public pages
   const styles = await readFileJson("site/styles.json");
   assert.equal(styles.frame, undefined);
-  await writeFileJson("site/styles.json", { ...styles, frame: { ja: { header: [], footer: [{ type: "element", id: "sync-footer", tag: "footer",
-    children: [{ type: "text", text: "ファイルで足した共通フッター" }] }] } } });
+  await writeFileJson("site/styles.json", { ...styles, frame: { ja: { header: [frameElement("sync-menu-open", "button", frameText("メニュー"), { id: "sync-menu-open", type: "button" })], footer: [{ type: "element", id: "sync-footer", tag: "footer",
+    children: [{ type: "text", text: "ファイルで足した共通フッター" }] }],
+    overlays: [{ id: "sync-menu", label: "同期メニュー", triggerIds: ["sync-menu-open"], closeIds: ["sync-menu-close"],
+      body: [frameElement("sync-menu-link", "a", frameText("会社"), { href: "/about" }),
+        frameElement("sync-menu-close", "button", frameText("閉じる"), { id: "sync-menu-close", type: "button" })] }] } } });
   await runPush(dir, deps);
   assert.ok(last().result.saved.includes("site/styles.json"), JSON.stringify(last().result));
   const pendingFrame = await client.readPublicationChanges();
   assert.deepEqual(pendingFrame.changes.filter(({ kind }) => kind === "shared").map(({ id }) => id), ["site-styles"]);
   assert.equal((await client.publishSiteNow(pendingFrame.version, "changed")).status, "released");
-  assert.match(await (await publicFetch("/")).text(), /nwframe-root[\s\S]*ファイルで足した共通フッター/u);
+  const menuHtml = await (await publicFetch("/")).text();
+  assert.match(menuHtml, /nwframe-root[\s\S]*ファイルで足した共通フッター/u);
+  assert.match(menuHtml, /data-nw-overlay="sync-menu"/u);
+  assert.match(menuHtml, /data-nw-overlay-open="sync-menu"/u);
+  assert.match(menuHtml, /data-nw-overlay-close="sync-menu"/u);
+  assert.match(menuHtml, /presentation-[a-f0-9]{12}\.js/u);
   // フッターの文を直して push すると、同じ枠の置き換えになる
   const pulled = await readFileJson("site/styles.json");
   pulled.frame.ja.footer[0].children[0].text = "直した共通フッター";
@@ -3541,7 +3549,9 @@ testWithD1("Studio CLI file sync pulls, pushes and publishes through the Studio 
   await runPush(dir, deps);
   assert.ok(last().result.saved.includes("site/styles.json"));
   assert.equal((await client.publishSiteNow((await client.readPublicationChanges()).version, "changed")).status, "released");
-  assert.match(await (await publicFetch("/")).text(), /直した共通フッター/u);
+  const updatedHtml = await (await publicFetch("/")).text();
+  assert.match(updatedHtml, /直した共通フッター/u);
+  assert.match(updatedHtml, /data-nw-overlay="sync-menu"/u, "editing the styles file keeps the overlay");
 });
 
 testWithD1("Studio list page and bound detail share a path through detail.basePath, and moving it moves the item URLs", async (t) => {
@@ -3804,10 +3814,22 @@ testWithD1("Kamakura import keeps a draft identical to the published version as 
 
 const frameElement = (id, tag, children, attrs) => ({ type: "element", id, tag, children, ...(attrs ? { attrs } : {}) });
 const frameText = (text) => [{ type: "text", text }];
-const jaFrame = () => ({ header: [frameElement("site-header", "header", [
-  frameElement("site-logo", "img", [], { src: "https://img.example.test/logo.png", alt: "ロゴ" }),
-  frameElement("site-menu", "a", frameText("メニュー"), { href: "/menu" })])],
-footer: [frameElement("site-footer", "footer", frameText("共通フッター"))] });
+const jaFrame = () => ({
+  header: [frameElement("site-header", "header", [
+    frameElement("site-logo", "img", [], { src: "https://img.example.test/logo.png", alt: "ロゴ" }),
+    frameElement("site-menu", "a", frameText("ページ一覧"), { href: "/menu" }),
+    frameElement("site-menu-trigger", "button", frameText("メニューを開く"), { id: "site-menu-trigger", type: "button" })
+  ])],
+  footer: [frameElement("site-footer", "footer", frameText("共通フッター"))],
+  overlays: [{
+    id: "site-menu", label: "サイトメニュー", triggerIds: ["site-menu-trigger"], closeIds: ["site-menu-close"],
+    body: [frameElement("site-menu-panel", "nav", [
+      frameElement("site-menu-about", "a", frameText("会社について"), { href: "/about" }),
+      frameElement("site-menu-close", "button", frameText("閉じる"), { id: "site-menu-close", type: "button" }),
+      frameElement("content", "span", frameText("本文 content")), frameElement("backdrop", "span", frameText("本文 backdrop"))
+    ])]
+  }]
+});
 const nodeIds = (html) => [...new JSDOM(html).window.document.querySelectorAll("[data-nw-node]")].map((node) => node.getAttribute("data-nw-node"));
 
 testWithD1("a shared frame wraps fixed, bound detail and English-less pages once the site styles are published", async (t) => {
@@ -3840,7 +3862,10 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     document: { ...englishDraft.document, body: [frameElement("english-heading", "h1", frameText("English page"))] } }), 200);
   const home = await body(await browser("GET", "/home"), 200);
   await body(await browser("PUT", "/home/draft", { expectedVersion: home.version,
-    document: { ...home.document, body: [frameElement("site-header", "h1", frameText("ページの見出し"))] } }), 200);
+    document: { ...home.document, body: [frameElement("site-header", "h1", frameText("ページの見出し")),
+      frameElement("page-menu-trigger", "span", frameText("本文のメニュー表示"), { id: "site-menu-trigger" }),
+      frameElement("page-menu-close", "span", frameText("本文のメニュー終了"), { id: "site-menu-close" }),
+      frameElement("page-menu-dialog", "span", frameText("本文のdialog"), { id: "site-menu" })] } }), 200);
   assert.equal((await publishChanged()).status, "released");
   const paths = ["/", "/articles/article-1", "/en"];
   const before = {};
@@ -3859,6 +3884,9 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
   assert.equal(saved.status, "saved", JSON.stringify(saved));
   assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", stylesPath + ".edit",
     { expectedVersion: saved.version, edits: [{ type: "frame", locale: "ja", value: { header: [frameElement("bad", "script", [])], footer: [] } }] })).status >= 400, true);
+  const missingTrigger = jaFrame(); missingTrigger.overlays[0].triggerIds = ["missing-trigger"];
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", stylesPath + ".edit",
+    { expectedVersion: saved.version, edits: [{ type: "frame", locale: "ja", value: missingTrigger }] })).status, 422);
   const pending = await changes();
   assert.deepEqual(pending.changes.filter(({ kind }) => kind === "shared").map(({ id, label }) => ({ id, label })),
     [{ id: "site-styles", label: "サイト共通スタイルと共通の枠" }]);
@@ -3872,11 +3900,67 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     const document = new JSDOM(html).window.document;
     const root = document.querySelector('[data-nw-node="nwframe-root"]');
     assert.ok(root, path);
-    assert.deepEqual([...root.children].map((child) => child.getAttribute("data-nw-node")), ["nwframe-h-site-header", "nwframe-main", "nwframe-f-site-footer"]);
+    assert.deepEqual([...root.children].map((child) => child.getAttribute("data-nw-node")), ["nwframe-h-site-header", "nwframe-main", "nwframe-f-site-footer", "nwframe-o-0"]);
+    assert.equal(root.hasAttribute("data-nw-frame"), true);
     assert.equal(root.querySelector("main")?.getAttribute("data-nw-node"), "nwframe-main");
     assert.match(document.querySelector('[data-nw-node="nwframe-f-site-footer"]').textContent, /共通フッター/u);
     assert.match(root.querySelector("main").textContent, path === "/" ? /ページの見出し/u : /Article 1/u);
     assert.equal(document.querySelector('[data-nw-node="nwframe-h-site-menu"]').getAttribute("href"), "/s/frame-site/menu");
+    const dialog = document.querySelector("[data-nw-overlay]"), trigger = document.querySelector('[data-nw-overlay-open]');
+    const close = document.querySelector('[data-nw-node="nwframe-o-0-site-menu-close"]');
+    const pageTrigger = document.querySelector('[data-nw-node="page-menu-trigger"]'), pageClose = document.querySelector('[data-nw-node="page-menu-close"]');
+    const pageDialog = document.querySelector('[data-nw-node="page-menu-dialog"]');
+    assert.equal(dialog.hidden, true);
+    assert.equal(dialog.getAttribute("role"), "dialog");
+    if (path === "/") {
+      assert.notEqual(dialog.id, pageDialog.id, "a dialog ID cannot collide with a page ID");
+      assert.equal(pageDialog.id, "site-menu", "a page element keeps its original ID");
+      assert.notEqual(trigger.id, pageTrigger.id, "a frame binding ID is remapped away from the page ID");
+      assert.equal(pageTrigger.hasAttribute("data-nw-overlay-open"), false, "a page control with a duplicate ID is not bound");
+      assert.equal(pageClose.hasAttribute("data-nw-overlay-close"), false, "a page close control with a duplicate ID is not bound");
+    } else {
+      assert.equal(dialog.id, "site-menu");
+      assert.equal(trigger.id, "site-menu-trigger");
+    }
+    assert.equal(trigger.getAttribute("aria-controls"), dialog.id);
+    assert.equal(trigger.getAttribute("aria-expanded"), "false");
+    assert.equal(trigger.getAttribute("data-nw-overlay-open"), dialog.id);
+    assert.equal(close.getAttribute("data-nw-overlay-close"), dialog.id);
+    const contentWrapper = dialog.querySelector("[data-nw-overlay-content]");
+    const authoredContent = dialog.querySelector('[data-nw-node="nwframe-o-0-content"]');
+    const backdropWrapper = dialog.querySelector("[data-nw-overlay-backdrop]");
+    const authoredBackdrop = dialog.querySelector('[data-nw-node="nwframe-o-0-backdrop"]');
+    assert.notEqual(contentWrapper.getAttribute("data-nw-node"), authoredContent.getAttribute("data-nw-node"));
+    assert.notEqual(backdropWrapper.getAttribute("data-nw-node"), authoredBackdrop.getAttribute("data-nw-node"));
+    assert.equal(authoredContent.hasAttribute("data-nw-overlay-content"), false);
+    assert.equal(authoredBackdrop.hasAttribute("data-nw-overlay-backdrop"), false);
+    assert.match(dialog.textContent, /会社について/u);
+    assert.match(document.head.innerHTML, /presentation-[a-f0-9]{12}\.js/u, "the trusted presentation runtime is loaded");
+    assert.ok([...document.querySelectorAll("style")].some((style) => style.textContent.includes("[data-nw-frame] [data-nw-overlay]")), "overlay styles are scoped to the frame");
+    if (path === "/") {
+      const runtime = await import("../dist/presentation-runtime.js"), dom = new JSDOM(html, { pretendToBeVisual: true });
+      const cleanup = runtime.initializeSitePresentation(dom.window.document), activeDialog = dom.window.document.querySelector("[data-nw-overlay]");
+      const activeTrigger = dom.window.document.querySelector("[data-nw-overlay-open]");
+      const activeClose = dom.window.document.querySelector('[data-nw-node="nwframe-o-0-site-menu-close"]');
+      const focusable = [...activeDialog.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),summary,[tabindex]')]
+        .filter((node) => node.tabIndex >= 0);
+      activeTrigger.click();
+      assert.equal(activeDialog.hidden, false);
+      assert.equal(activeTrigger.getAttribute("aria-expanded"), "true");
+      assert.equal(dom.window.document.activeElement, focusable[0]);
+      focusable.at(-1).focus();
+      const tab = new dom.window.KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+      dom.window.document.dispatchEvent(tab);
+      assert.equal(dom.window.document.activeElement, focusable[0], "Tab from the final control wraps to the first");
+      const escape = new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      dom.window.document.dispatchEvent(escape);
+      assert.equal(activeDialog.hidden, true);
+      assert.equal(activeTrigger.getAttribute("aria-expanded"), "false");
+      assert.equal(dom.window.document.activeElement, activeTrigger, "closing restores focus to the trigger");
+      activeTrigger.click(); activeClose.click();
+      assert.equal(activeDialog.hidden, true, "the configured close button closes the dialog");
+      cleanup(); dom.window.close();
+    }
     const ids = nodeIds(html);
     assert.equal(new Set(ids).size, ids.length, `${path} has no duplicate node IDs`);
     if (path === "/") assert.ok(ids.includes("site-header"), "the page's own node keeps its ID next to the frame's prefixed one");
@@ -3916,11 +4000,16 @@ async function importWithFrame(t, { cms }) {
       { sourceUrl: origin + "/about", sourcePageId: "about-source", path: "/about", locale: "ja", visibility: "public", published: document("about-source", "ja", "会社"), draft: document("about-source", "ja", "会社") }
     ],
     cms: cms ? { schema: { ...schema, siteId }, items: [] } : null, redirects: [], scheduled: [],
-    frame: { ja: { header: [frameElement("brand", "header", [frameElement("brand-link", "a", frameText("会社"), { href: origin + "/about" })])],
-      footer: [frameElement("copyright", "footer", frameText("共通フッター"))] } } };
+    frame: { ja: { header: [frameElement("brand", "header", [frameElement("brand-link", "a", frameText("会社"), { href: origin + "/about" }),
+      frameElement("mobile-menu-open", "button", frameText("メニュー"), { id: "mobile-menu-open", type: "button" })])],
+      footer: [frameElement("copyright", "footer", frameText("共通フッター"))],
+      overlays: [{ id: "mobile-menu", label: "サイトメニュー", triggerIds: ["mobile-menu-open"], closeIds: ["mobile-menu-close"], body: [
+        frameElement("mobile-menu-about", "a", frameText("会社"), { href: origin + "/about" }),
+        frameElement("mobile-menu-close", "button", frameText("閉じる"), { id: "mobile-menu-close", type: "button" })] }] } } };
   const bytes = Buffer.from(JSON.stringify(source));
   const prepared = await prepareKamakuraSiteImport(bytes, createHash("sha256").update(bytes).digest("hex"), target);
   assert.equal(prepared.plan.frame.ja.header[0].children[0].attrs.href, "/about", "source links in the frame are mapped like the pages'");
+  assert.equal(prepared.plan.frame.ja.overlays[0].body[0].attrs.href, "/about", "overlay links are mapped like header and footer links");
   await applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, h.ownerToken, h.fetch);
   const operations = `/api/edit/v1/sites/${site.siteId}/operations/`;
   const stylesBefore = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.styles.read"), 200);
@@ -3938,6 +4027,7 @@ async function importWithFrame(t, { cms }) {
     const html = await response.text(), root = new JSDOM(html).window.document.querySelector('[data-nw-node="nwframe-root"]');
     assert.ok(root, path);
     assert.match(root.textContent, new RegExp(`会社[\\s\\S]*${heading}[\\s\\S]*共通フッター`, "u"));
+    assert.equal(root.querySelector('[data-nw-overlay="mobile-menu"]')?.hidden, true);
   }
 }
 
@@ -3970,6 +4060,9 @@ testWithD1("a shared frame resolves its own embed, keeps component IDs apart and
   const response = await publishedSiteRequest(new Request(`${PUBLIC_ORIGIN}${publicPath}`, { headers: { "Cache-Control": "no-cache" } }), h.env);
   const html = await response.text(), document = new JSDOM(html).window.document;
   assert.deepEqual([...document.querySelectorAll("[data-managed-embed-ref]")].map((node) => node.getAttribute("data-managed-embed-ref")).sort(), [frameRef, pageRef].sort());
+  assert.equal(document.querySelector("[data-nw-overlay]"), null);
+  assert.doesNotMatch(document.head.innerHTML, /presentation-[a-f0-9]{12}\.js/u, "a frame without overlays does not load the presentation runtime");
+  assert.equal([...document.querySelectorAll("style")].some((style) => style.textContent.includes("[data-nw-frame] [data-nw-overlay]")), false);
   assert.match(response.headers.get("Content-Security-Policy"), /https:\/\/niho\.life/u);
   const ids = nodeIds(html);
   assert.ok(ids.includes("embed") && ids.includes("nwframe-f-embed"));

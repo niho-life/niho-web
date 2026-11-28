@@ -28,7 +28,7 @@ function mapAsset(raw, bySource, byUrl, path, sourceOrigin) {
   return { ...asset };
 }
 
-function mapPage(document, bySource, byUrl, publicAssetUrls, paths, sourceOrigin) {
+function mapPage(document, bySource, byUrl, publicAssetUrls, paths, sourceOrigin, parseOptions = {}) {
   const update = (asset) => mapAsset(asset, bySource, byUrl, "page.asset", sourceOrigin);
   function style(value) {
     for (const declarations of [value?.base, ...(value?.responsive ?? []).map(({ declarations }) => declarations)]) {
@@ -72,7 +72,7 @@ function mapPage(document, bySource, byUrl, publicAssetUrls, paths, sourceOrigin
   const favicon = publicAssetUrls.get(sourceAssetUrl(document.meta?.favicon, sourceOrigin));
   if (favicon) document.meta.favicon = favicon;
   visit(document.body);
-  return parsePageDocument(document, managedBlockContracts);
+  return parsePageDocument(document, managedBlockContracts, parseOptions);
 }
 
 function mapCmsValues(raw, collection, bySource, byUrl, byItem, path, sourceOrigin) {
@@ -276,17 +276,23 @@ export async function prepareKamakuraSiteImport(bytes, expectedDigest, targetVal
     pageMap.push({ sourceUrl: page.sourceUrl, pageId, locale: page.locale, path: page.path,
       documentBytes: { published: published?.documentBytes ?? null, draft: sameDraft ? null : draft.documentBytes } });
   }
-  // 共通の枠（任意）。各言語の header・footer は、ページと同じ素材・リンクの対応で移行先の形に直す。
+  // 共通の枠（任意）。header・footer・overlay 本文は、ページと同じ素材・リンクの対応で移行先の形に直す。
   let frame;
   if (input.frame !== undefined) {
     frame = {};
     for (const [frameLocale, value] of Object.entries(record(input.frame, "source.frame"))) {
       const at = `source.frame.${frameLocale}`, entry = record(value, at);
-      keys(entry, ["header", "footer", "tokens", "textStyles", "layout"], at);
-      const part = (name) => mapPage(parsePageDocument({ schemaVersion: 1, siteId: "frame", pageId: `frame-${name}`, locale: localeCode(frameLocale, at),
-        revision: 1, title: "Frame", tokens: entry.tokens ?? {}, ...(entry.textStyles ? { textStyles: entry.textStyles } : {}), body: entry[name] },
-      managedBlockContracts), bySource, byUrl, publicAssetUrls, paths, input.origin).body;
-      frame[frameLocale] = { ...entry, header: part("header"), footer: part("footer") };
+      keys(entry, ["header", "footer", "overlays", "tokens", "textStyles", "layout"], at);
+      const part = (name, body) => mapPage(parsePageDocument({ schemaVersion: 1, siteId: "frame", pageId: `frame-${name}`, locale: localeCode(frameLocale, at),
+        revision: 1, title: "Frame", tokens: entry.tokens ?? {}, ...(entry.textStyles ? { textStyles: entry.textStyles } : {}), body },
+      managedBlockContracts, { allowStandaloneButtons: true }), bySource, byUrl, publicAssetUrls, paths, input.origin, { allowStandaloneButtons: true }).body;
+      if (entry.overlays !== undefined && !Array.isArray(entry.overlays)) fail(`${at}.overlays`, "expected an array");
+      const overlays = entry.overlays?.map((raw, index) => {
+        const overlayAt = `${at}.overlays[${index}]`, overlay = record(raw, overlayAt);
+        keys(overlay, ["id", "label", "body", "triggerIds", "closeIds"], overlayAt);
+        return { ...overlay, body: part(`overlay-${index}`, overlay.body) };
+      });
+      frame[frameLocale] = { ...entry, header: part("header", entry.header), footer: part("footer", entry.footer), ...(overlays ? { overlays } : {}) };
     }
   }
   const plan = parseSiteImportPlan({ sourceOrigin: input.origin, sourceSiteId: sourceId, locale, assets, assetVariants,

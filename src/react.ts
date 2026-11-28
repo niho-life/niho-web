@@ -15,6 +15,7 @@ export type BlockDefinition = BlockContract & {
   component: ComponentType<Record<string, PublicPropValue>>;
 };
 export type BlockRegistry = Readonly<Record<string, BlockDefinition>>;
+export type OverlayBinding = Pick<SitePresentationOverlay, "id" | "triggerIds" | "closeIds">;
 /** 実行コード側だけで指定する外部frame policy。snapshotから権限を要求できず、popup権限はpopupSourcesに一致するときだけ返す。 */
 export type ExternalFramePolicy = (frame: Readonly<SitePresentationExternalFrame>) => "blocked" | "opaque" | "retain-origin" | "retain-origin-popups";
 export function createExternalFramePolicy({ parentOrigin, sources, siteSources, popupSources = [] }: { parentOrigin: string; sources: readonly string[]; siteSources?: readonly string[]; popupSources?: readonly string[] }): ExternalFramePolicy {
@@ -58,7 +59,7 @@ export type PageRendererProps = {
   /** @internal SitePageRendererが検証済みの表示専用URL対応を渡す。 */
   links?: SitePresentation["links"];
   /** @internal SitePageRendererが検証済みoverlay controlへ付ける既知属性。 */
-  overlayBindings?: readonly SitePresentationOverlay[];
+  overlayBindings?: readonly OverlayBinding[];
   /** @internal SitePageRendererが検証済みhost block viewを解決する。 */
   hostViews?: readonly SitePresentationHostView[];
   /** @internal host view文書に既知属性だけを付ける。 */
@@ -82,7 +83,7 @@ const rootRelative = (value: string) => value.startsWith("/") && !value.startsWi
 const embedAllow = { map: undefined, youtube: "encrypted-media; picture-in-picture; fullscreen", vimeo: "picture-in-picture; fullscreen" } as const;
 const embedLabel = { map: "Map", youtube: "YouTube", vimeo: "Vimeo", lottie: "Lottie", facebook: "Facebook", x: "X", instagram: "Instagram", blank: "Blank", url: "外部URL" } as const;
 const emptyBlocks: BlockRegistry = Object.freeze({});
-const emptyOverlayBindings: readonly SitePresentationOverlay[] = Object.freeze([]);
+const emptyOverlayBindings: readonly OverlayBinding[] = Object.freeze([]);
 const emptyHostViews: readonly SitePresentationHostView[] = Object.freeze([]);
 const emptyAssets: ResolvedAssetMap = Object.freeze({});
 function withSiteOrigin(attrs: Record<string, unknown>, siteOrigin: string): void {

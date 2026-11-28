@@ -5,7 +5,8 @@ import { parseTextStyles, parseTokens } from "./style-values.js";
 export type SiteStyles = { tokens?: Record<string, DesignToken>; textStyles?: Record<string, TextStyle>; frame?: SiteFrame };
 
 /** 言語ごとの共通の枠。header・footer は公開時に全ページの本文の前後へ並べる。検証は parseSiteStylesWithFrame（site-frame.ts）。 */
-export type SiteFrameLocale = { header: PageNode[]; footer: PageNode[]; tokens?: Record<string, DesignToken>; textStyles?: Record<string, TextStyle>; layout?: NodeStyle };
+export type SiteFrameOverlay = { id: string; label: string; body: PageNode[]; triggerIds: string[]; closeIds: string[] };
+export type SiteFrameLocale = { header: PageNode[]; footer: PageNode[]; overlays?: SiteFrameOverlay[]; tokens?: Record<string, DesignToken>; textStyles?: Record<string, TextStyle>; layout?: NodeStyle };
 export type SiteFrame = Record<string, SiteFrameLocale>;
 
 /** Identifies the draft snapshot consumed by the one-time normalizer; pages do not persist it. */

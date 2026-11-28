@@ -159,6 +159,8 @@ export type NodeContext = {
   readonly blocks: BlockContracts;
   /** parsePageDocument は正規化コピーを返す。編集直後の検証では入力を再利用する。 */
   readonly copy?: boolean;
+  /** 共通枠の開閉操作に限り、form 外の type=button を許可する。 */
+  readonly allowStandaloneButtons?: boolean;
   readonly tokens: Record<string, DesignToken>;
   /** インスタンスの style は部品ライブラリと文書の tokens を重ねて検証する。 */
   readonly instanceTokens: Record<string, DesignToken>;
@@ -304,7 +306,9 @@ export function parseNode(raw: unknown, at: string, context: NodeContext, depth 
   const formCompletion = node.formCompletionPageId === undefined ? {} : { formCompletionPageId: identifier(node.formCompletionPageId, `${at}.formCompletionPageId`) };
   if (inline && !phrasing.has(tag) || constrainedParent && !constrainedParent.includes(tag) || insideLink && interactive.has(tag)) fail(at, "invalid HTML content nesting");
   if (tag === "form" && insideForm) fail(at, "forms cannot be nested");
-  if (["label", "input", "textarea", "select", "button", "fieldset"].includes(tag) && !insideForm && !(tag === "button" && ancestorInteraction === "video-toggle")) fail(at, "form control requires a form parent");
+  const buttonAttrs = node.attrs && typeof node.attrs === "object" && !Array.isArray(node.attrs) ? node.attrs as Record<string, unknown> : undefined;
+  const standaloneButton = tag === "button" && context.allowStandaloneButtons && buttonAttrs?.type !== "submit";
+  if (["label", "input", "textarea", "select", "button", "fieldset"].includes(tag) && !insideForm && !standaloneButton && !(tag === "button" && ancestorInteraction === "video-toggle")) fail(at, "form control requires a form parent");
   if (tag === "option" && parent !== "select") fail(at, "option requires select parent");
   if (tag === "legend" && parent !== "fieldset") fail(at, "legend requires fieldset parent");
   if (tag === "summary" && parent !== "details") fail(at, "summary must be the first child of details");
@@ -405,6 +409,8 @@ export type PageParseOptions = {
   components?: ComponentLibrary;
   /** 同じサイトの設定。継承値は返すページ JSON に混ぜない。 */
   siteStyles?: SiteStyles;
+  /** 共通枠の開閉操作だけで使う。送信ボタンや通常ページの form 契約は緩めない。 */
+  allowStandaloneButtons?: boolean;
 };
 /**
  * 外部 JSON を検証し、未知フィールドを捨てずに拒否して新しい文書を返す。
@@ -426,7 +432,8 @@ function parsePageDocumentInternal(input: unknown, blocks: BlockContracts, optio
   const textStyles = source.textStyles === undefined ? undefined : parseTextStyles(source.textStyles, effectiveTokens, "$.textStyles");
   const effective = mergeSiteStyles({ tokens, ...(textStyles ? { textStyles } : {}) }, options.siteStyles);
   const context: NodeContext = {
-    blocks, copy, ...effective, instanceTokens: library ? { ...library.tokens, ...effective.tokens } : effective.tokens, components: library && componentShapes(library),
+    blocks, copy, ...(options.allowStandaloneButtons ? { allowStandaloneButtons: true } : {}), ...effective,
+    instanceTokens: library ? { ...library.tokens, ...effective.tokens } : effective.tokens, components: library && componentShapes(library),
     ids: new Set(), htmlIds: new Set(), formLabels: new Map(), formControls: [], usage: { nodes: 0, text: 0 }
   };
   const parsedBody = parseNodes(source.body, "$.body", context);
