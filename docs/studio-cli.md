@@ -108,6 +108,8 @@ niho-edit --studio --origin https://studio.example --site kamakura release home 
 
 `snapshot.json` の `document` を編集して保存する。競合したら現行版を読み直す。`operation_id` は UUID v4 を使い、結果が不明な場合は同じ plan・operation ID で再試行する。共通APIの入出力は[ページ編集 HTTP 契約](editing-api-contract.md)を参照。
 
+Studio-native の CMS 詳細テンプレートで団体または人物の紹介を出すには、`document.meta.structuredData` に `"profileOrganization"` または `"profilePerson"` を入れて `save` します。Studio のエディターの「ページ設定」から選んだ場合も同じ配列に保存されます。両方を設定した場合は、配列で先に指定した種類を公開します。既に設定されている他の ID は必要に応じて残します。
+
 ## Studio-native ページの公開と版履歴
 
 ページの「公開」は指定ページの下書きを公開します。どの公開操作でも、選ばれなかったページは公開中の版から作り直します。内容が同じHTMLは既存の生成物を使います。`changes` と `publish --changed` は、Studio GUI と同じ未公開変更一覧を使います。複数ページ・共通設定・CMS 項目をまとめて生成し、全URLを用意できた後に公開manifestを1回だけ切り替えます。どれか1つでも生成できなければ、何も切り替えません。対象ページ以外は公開済みの版から生成し、保存しただけの下書きは混ぜません。

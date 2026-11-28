@@ -3843,30 +3843,54 @@ testWithD1("a shared frame resolves its own embed, keeps component IDs apart and
   assert.equal(document.querySelector('[data-nw-node="nwframe-main"]').tagName, "DIV");
 });
 
-testWithD1("CMS detail head, canonical and Article JSON-LD follow each item through detail.seo", async (t) => {
+testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follow each item through detail.seo", async (t) => {
   const h = await fixture(t, { cms: true });
   const site = await cmsSite(h, "seo-detail");
   const api = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`;
   const browser = (method, path, input, options) => h.send(MANAGEMENT_ORIGIN, method, api + path, input, options);
   const lookup = (path) => h.send(PUBLIC_ORIGIN, "GET", "/s/seo-detail" + path, undefined, { auth: false, headers: { "Cache-Control": "no-cache" } });
-  const schema = await site.read("cms.schema.read");
+  const client = createPageEditingApiClient({ origin: MANAGEMENT_ORIGIN, siteId: site.siteId, credentials: "omit",
+    headers: { "cf-access-token": h.ownerToken, "User-Agent": "niho-edit/0.1.0", "X-Studio-CMS-Version": "2" }, fetch: h.fetch, preferLegacyDiscovery: true });
+  const createPage = async (title, path, locale = "ja") => (await pageChange(browser, { action: "create", siteId: site.siteId, locale, title, path })).page;
+  const publish = async (scope) => {
+    const { version } = await client.readPublicationChanges();
+    assert.equal((await client.publishSiteNow(version, scope)).status, "released");
+  };
+  const schema = await site.read("cms.schema.read"), { routeTableRevision } = await site.read("cms.release.current");
+  const definition = structuredClone(schema);
+  definition.collections[0].fields.push({ fieldId: "cover", key: "cover", type: "image", label: "表紙", placement: "main" });
+  const { plan } = await site.read("cms.schema.plan", { expectedSchemaRevision: schema.schemaRevision,
+    routeTableVersions: [{ locale: "ja", revision: routeTableRevision }], replacements: [], nextSchema: definition });
+  const { result: { schemaRevision } } = await site.read("cms.schema.apply", { operationId: plan.operationId, confirmationToken: plan.confirmationToken });
+  const { asset } = await body(await assetUploader(h)(site.siteId, pngBytes(64, 48)), 200);
+  const cover = { provider: asset.provider, id: asset.id };
   const items = [];
   for (const [title, slug, body] of [["Alpha", "alpha", "SEO題名 Alpha"], ["Beta", "beta", ""]]) {
-    items.push((await site.read("cms.items.save", { ...versioned(await createDraft(site, schema.schemaRevision)), values: { title, slug, body } }, { headers: headers() })).item);
+    items.push((await site.read("cms.items.save", { ...versioned(await createDraft(site, schemaRevision)), values: { title, slug, body, ...(slug === "alpha" ? { cover } : {}) } }, { headers: headers() })).item);
   }
-  await site.read("cms.release.apply", await releasePlan(site, schema.schemaRevision, null, items));
+  await site.read("cms.release.apply", await releasePlan(site, schemaRevision, null, items));
   await h.cron();
-  const { page } = await pageChange(browser, { action: "create", siteId: site.siteId, locale: "ja", title: "テンプレートの題名", path: "/article-detail" });
+  const list = await createPage("記事の一覧", "/articles");
+  await createPage("English home", "/en", "en");
+  const englishAbout = await createPage("English about", "/en/about", "en");
+  const englishDraft = await body(await browser("GET", "/" + englishAbout.pageId), 200);
+  await body(await browser("PUT", "/" + englishAbout.pageId + "/draft", { expectedVersion: englishDraft.version,
+    document: { ...englishDraft.document, meta: { ogImage: { src: "/images/about.png", alt: "About" }, structuredData: ["profilePerson"] } } }), 200);
+  const page = await createPage("テンプレートの題名", "/templates/article");
+  const seo = await body(await browser("GET", "/seo-settings"), 200);
+  const settings = { ...seo.settings, defaultOgImage: "/images/default.png",
+    organization: { name: "Example organization", url: "https://organization.example", logo: "https://organization.example/logo.png", sameAs: ["https://social.example/organization"] } };
+  await body(await browser("POST", "/seo-settings", { expectedVersion: seo.version, settings }), 200);
   const detail = await body(await browser("GET", "/" + page.pageId), 200);
   const bindings = (seo) => ({ schemaVersion: 1, siteId: site.siteId, pageId: page.pageId, locale: "ja", lists: [],
     detail: { collectionId: "posts", slugFieldId: "slug", basePath: "/articles", ...(seo ? { seo } : {}), fields: [{ nodeId: "article-title", fieldId: "title", target: "text" }] } });
-  const document = { ...detail.document, meta: { description: "テンプレートの説明", structuredData: ["article"] }, body: [frameElement("article-title", "h1", frameText("Title"))] };
+  const document = { ...detail.document, meta: { description: "テンプレートの説明", structuredData: ["article", "profileOrganization"] }, body: [frameElement("article-title", "h1", frameText("Title"))] };
   const bad = await browser("PUT", "/" + page.pageId + "/draft", { expectedVersion: detail.version, document,
     cmsBindings: bindings({ title: ["title"], image: ["title"] }) });
   assert.equal(bad.status, 422, "an image binding to a text field is rejected");
-  const saved = await body(await browser("PUT", "/" + page.pageId + "/draft", { expectedVersion: detail.version, document,
-    cmsBindings: bindings({ title: ["body", "title"], titleSuffix: " | 活動", description: ["body"] }) }), 200);
-  await body(await browser("POST", "/" + page.pageId + "/publish", { expectedVersion: saved.version, action: "publish" }), 200);
+  await body(await browser("PUT", "/" + page.pageId + "/draft", { expectedVersion: detail.version, document,
+    cmsBindings: bindings({ title: ["body", "title"], titleSuffix: " | 活動", description: ["body"], image: ["cover"] }) }), 200);
+  await publish("changed");
   const head = async (path) => {
     const response = await lookup(path);
     assert.equal(response.status, 200, path);
@@ -3875,7 +3899,10 @@ testWithD1("CMS detail head, canonical and Article JSON-LD follow each item thro
     return { title: dom.title, description: dom.querySelector('meta[name="description"]')?.getAttribute("content"),
       ogTitle: dom.querySelector('meta[property="og:title"]')?.getAttribute("content"),
       canonical: dom.querySelector('link[rel="canonical"]')?.getAttribute("href"), article: graph.find((entry) => entry["@type"] === "Article"),
-      page: graph.find((entry) => entry["@type"] === "WebPage") };
+      page: graph.find((entry) => entry["@type"] === "WebPage"), profile: graph.find((entry) => entry["@type"] === "ProfilePage"),
+      breadcrumbs: graph.find((entry) => entry["@type"] === "BreadcrumbList")?.itemListElement,
+      organization: graph.find((entry) => entry["@type"] === "Organization"),
+      ogImage: dom.querySelector('meta[property="og:image"]')?.getAttribute("content") };
   };
   const alpha = await head("/articles/alpha"), beta = await head("/articles/beta");
   assert.equal(alpha.title, "SEO題名 Alpha");
@@ -3891,6 +3918,61 @@ testWithD1("CMS detail head, canonical and Article JSON-LD follow each item thro
   assert.equal(alpha.article.url, alpha.canonical);
   assert.equal(beta.article.url, beta.canonical);
   assert.equal("datePublished" in alpha.article, false, "the release record has no per-item dates");
+  const siteUrl = PUBLIC_ORIGIN + "/s/seo-detail";
+  const crumbs = (...items) => items.map(([name, path], index) => ({ "@type": "ListItem", position: index + 1, name, item: siteUrl + path }));
+  const home = ["CMS Fixture", "/"], listCrumb = ["記事の一覧", "/articles"], itemCrumb = ["SEO題名 Alpha", "/articles/alpha"];
+  assert.equal((await head("/")).breadcrumbs, undefined);
+  assert.equal((await head("/en")).breadcrumbs, undefined);
+  const english = await head("/en/about");
+  assert.deepEqual(english.breadcrumbs, crumbs(["CMS Fixture", "/en"], ["English about", "/en/about"]));
+  assert.equal(english.ogImage, siteUrl + "/images/about.png");
+  assert.equal(english.profile, undefined);
+  const listed = await head("/articles");
+  assert.deepEqual(listed.breadcrumbs, crumbs(home, listCrumb));
+  assert.equal(listed.profile, undefined);
+  assert.deepEqual(listed.organization, { "@type": "Organization", "@id": PUBLIC_ORIGIN + "/#organization", ...settings.organization });
+  assert.equal(listed.ogImage, siteUrl + "/images/default.png");
+  assert.equal(alpha.ogImage, asset.thumbnailUrl);
+  assert.equal(beta.ogImage, listed.ogImage);
+  assert.deepEqual(alpha.profile.mainEntity, { "@type": "Organization", "@id": alpha.canonical + "#entity",
+    name: alpha.title, description: alpha.description, image: alpha.ogImage, url: alpha.canonical });
+  assert.deepEqual(alpha.breadcrumbs, crumbs(home, listCrumb, itemCrumb));
+  const cmsList = await head("/cms/posts");
+  assert.deepEqual((await head("/cms/posts/alpha")).breadcrumbs, crumbs(home, ["CMS", "/cms"], [cmsList.title, "/cms/posts"], ["Alpha", "/cms/posts/alpha"]));
+
+  await publish("all");
+  assert.deepEqual((await head("/articles/alpha")).breadcrumbs, alpha.breadcrumbs);
+  // niho-edit --studio read/save use this client and retain the CMS bindings on a metadata-only edit.
+  const snapshot = await client.read(page);
+  const saved = await client.save(page, snapshot.version, { ...snapshot.document,
+    meta: { ...snapshot.document.meta, structuredData: ["article", "profilePerson"] } });
+  assert.equal(saved.status, "saved");
+  assert.deepEqual((await client.read(page)).document.meta.structuredData, ["article", "profilePerson"]);
+  await publish([{ pageId: page.pageId, locale: page.locale }]);
+  const person = await head("/articles/alpha");
+  assert.deepEqual(person.breadcrumbs, alpha.breadcrumbs);
+  assert.deepEqual(person.profile.mainEntity, { ...alpha.profile.mainEntity, "@type": "Person" });
+
+  const current = (await site.read("cms.release.current")).snapshot;
+  const updated = (await site.read("cms.items.save", { ...versioned(items[0]),
+    values: { ...items[0].values, body: "新しい紹介" } }, { headers: headers() })).item;
+  await site.read("cms.release.apply", await releasePlan(site, schemaRevision, current.releaseId, [updated]));
+  await h.cron();
+  const refreshed = await head("/articles/alpha"), refreshedItem = ["新しい紹介", "/articles/alpha"];
+  assert.deepEqual(refreshed.breadcrumbs, crumbs(home, listCrumb, refreshedItem));
+  assert.equal(refreshed.profile.mainEntity.description, "新しい紹介");
+
+  const listing = await client.read(list);
+  await client.save(list, listing.version, { ...listing.document, meta: { ...listing.document.meta, noindex: true } });
+  await publish("changed");
+  assert.deepEqual((await head("/articles/alpha")).breadcrumbs, crumbs(home, refreshedItem));
+  assert.equal((await head("/articles")).canonical, undefined);
+  const indexSeo = await body(await browser("GET", "/seo-settings"), 200);
+  await body(await browser("POST", "/seo-settings", { expectedVersion: indexSeo.version, settings: { ...indexSeo.settings, robotsPolicy: "noindex" } }), 200);
+  await publish("changed");
+  const verification = await head("/articles/alpha");
+  assert.equal(verification.canonical, undefined);
+  assert.deepEqual(verification.breadcrumbs, crumbs(home, listCrumb, refreshedItem));
 });
 
 function pngBytes(width, height) {

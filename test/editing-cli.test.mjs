@@ -775,13 +775,16 @@ test("niho-edit --studio sends read, CAS save and two-phase page release with Ac
   const read = await run([...base, "read", ...args], { ...access, expectedMethod: "GET", expectedUrl: endpoint("pages.read"),
     result: { document: fixture, version: "v1" } });
   assert.equal(read.exitCode, 0, read.stdout);
-  const document = { ...fixture, revision: fixture.revision + 1, title: "Updated through Studio" };
+  const snapshot = JSON.parse(read.stdout);
+  snapshot.document.meta = { ...snapshot.document.meta, structuredData: ["profileOrganization", "profilePerson"] };
+  const document = { ...snapshot.document, revision: fixture.revision + 1, title: "Updated through Studio" };
   const saved = await run([...base, "save", ...args, "--json", "-"], {
-    ...access, expectedMethod: "PUT", expectedUrl: endpoint("pages.save"), stdin: read.stdout,
-    expectedBody: { expectedVersion: "v1", document: fixture },
+    ...access, expectedMethod: "PUT", expectedUrl: endpoint("pages.save"), stdin: JSON.stringify(snapshot),
+    expectedBody: { expectedVersion: "v1", document: snapshot.document },
     result: { status: "saved", version: "v2", document }
   });
   assert.equal(saved.exitCode, 0, saved.stdout);
+  assert.deepEqual(JSON.parse(saved.stdout).document.meta.structuredData, ["profileOrganization", "profilePerson"]);
   const plan = { target: { siteId, pageId, locale }, expectedVersion: "v2", action: "publish",
     confirmationToken: "fixture-confirmation", domain: origin, changes: [] };
   const prepared = await run([...base, "release-plan", ...args, "--action", "publish", "--json", "-"], {

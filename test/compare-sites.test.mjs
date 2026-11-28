@@ -42,6 +42,8 @@ test("differences in SEO head, structured data, text and images are detected and
   const ignored = comparePages({ status: 200, page: a }, { status: 200, page: b, robots: "noindex" }, ["robots", "text"]);
   assert.ok(ignored.score < score, "ignored kinds do not count");
   assert.equal(differences.find(({ kind }) => kind === "canonical").candidate, "https://other.example.test/news");
+  assert.deepEqual(differences.find(({ kind }) => kind === "jsonLd"),
+    { kind: "jsonLd", baseline: ["BreadcrumbList", "Organization"], candidate: ["Organization"] });
 });
 
 test("text difference is 0 for equal text and grows with the change", () => {
@@ -95,7 +97,7 @@ test("compareSites reads the baseline sitemap, follows redirects and ranks the m
     if (path === "/old") { response.writeHead(301, { Location: "/s/demo/about" }); response.end(); return; }
     if (path === "/feed") { response.writeHead(200, { "Content-Type": "application/rss+xml" }); response.end("<rss/>"); return; }
     response.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "X-Robots-Tag": "noindex, nofollow" });
-    response.end(page({ origin, prefix: "/s/demo", path, title: path === "/about" ? "About us" : "Home" }));
+    response.end(page({ origin, prefix: "/s/demo", path, title: path === "/about" ? "About us" : "Home", types: ["Organization", "WebPage"] }));
   });
   t.after(() => { baseline.server.close(); candidate.server.close(); });
   const report = await compareSites({ baseline: `${baseline.origin}/`, candidate: `${candidate.origin}/s/demo/`, sitemap: true, delayMs: 0, parse });
@@ -105,6 +107,7 @@ test("compareSites reads the baseline sitemap, follows redirects and ranks the m
   const byPath = Object.fromEntries(report.results.map((result) => [result.candidatePath, result]));
   assert.deepEqual(byPath["/old"].differences.filter(({ kind }) => kind === "redirect" || kind === "status"), [], "both redirect to the same relative target");
   assert.deepEqual(byPath["/about"].differences.map(({ kind }) => kind).sort(), ["og:title", "robots", "text", "title"].sort());
+  assert.deepEqual(byPath["/about"].jsonLdAdded, ["WebPage"]);
   assert.deepEqual(byPath["/feed"].differences, [], "non-HTML responses compare by status only");
   assert.equal(report.summary.kinds.robots, 3, "/, /about and /old (after its redirect) carry noindex");
   const ignored = await compareSites({ baseline: `${baseline.origin}/`, candidate: `${candidate.origin}/s/demo/`, path: ["/"], delayMs: 0, ignore: ["robots"], parse });
