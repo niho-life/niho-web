@@ -809,3 +809,75 @@ test("CollectionWorkspace displays v2-derived status and failure without changin
     await act(async () => root.unmount());
   }
 });
+
+test("CMS bindings format datetime fields per pattern and time zone, and keep the raw value without format", () => {
+  const model = schema(), pageId = "article";
+  const values = { "field-title": "題名", "field-slug": "story", "field-eventAt": "2026-11-27T20:00:00Z", "field-source": "https://example.test/story" };
+  const article = parseCmsItemRevision({ ...post, siteId, schemaRevision: model.schemaRevision, revision: "rev-date", values }, model);
+  const page = parsePageDocument({ schemaVersion: 1, siteId, pageId, locale, revision: 1, title: "T", tokens: {}, body: [
+    { type: "element", tag: "p", id: "when", children: [{ type: "text", text: "仮" }] }, { type: "element", tag: "p", id: "src", children: [{ type: "text", text: "仮" }] }
+  ] });
+  const bind = (fields) => ({ schemaVersion: 1, siteId, pageId, locale, lists: [], detail: { collectionId: "posts", slugFieldId: "field-slug", fields } });
+  const text = (format, id = "when", fieldId = "field-eventAt") => {
+    const projected = resolveCmsPageBindings(page, bind([{ nodeId: id, target: "text", fieldId, ...(format ? { format } : {}) }]), { schema: model, items: [article] }, { detail: { slug: "story" } });
+    return projected.body.find((node) => node.id === id).children[0].text;
+  };
+  const expected = { "YYYY/MM/DD": "2026/11/28", "YYYY.MM.DD": "2026.11.28", "YYYY-MM-DD": "2026-11-28", "YYYY年M月D日": "2026年11月28日", "MMM D, YYYY": "Nov 28, 2026", "D MMM YYYY": "28 Nov 2026" };
+  for (const [pattern, output] of Object.entries(expected)) assert.equal(text({ pattern, timeZone: "Asia/Tokyo" }), output, pattern);
+  assert.equal(text({ pattern: "YYYY/MM/DD" }), "2026/11/27", "UTC by default");
+  assert.equal(text({ pattern: "YYYY/MM/DD", timeZone: "UTC" }), "2026/11/27");
+  assert.equal(text(undefined), "2026-11-27T20:00:00Z", "no format keeps the raw string");
+  assert.equal(text(undefined, "src", "field-source"), "https://example.test/story", "a url field renders as text");
+  const round = parseCmsPageBindings(bind([{ nodeId: "when", target: "text", fieldId: "field-eventAt", format: { pattern: "YYYY/MM/DD", timeZone: "Asia/Tokyo" }, hideWhenEmpty: "when" }]), page);
+  assert.deepEqual(parseCmsPageBindings(round, page), round);
+  const plain = { nodeId: "when", target: "text", fieldId: "field-eventAt" };
+  for (const invalid of [{ pattern: "DD/MM/YYYY" }, { pattern: "YYYY/MM/DD", timeZone: "Mars/Base" }, { pattern: "YYYY/MM/DD", timeZone: 9 }, { pattern: "YYYY/MM/DD", extra: 1 }, {}]) {
+    assert.throws(() => parseCmsPageBindings(bind([{ ...plain, format: invalid }]), page), undefined, JSON.stringify(invalid));
+  }
+  assert.throws(() => parseCmsPageBindings(bind([{ ...plain, target: "link", format: { pattern: "YYYY/MM/DD" } }]), page));
+  assert.throws(() => text({ pattern: "YYYY/MM/DD" }, "when", "field-title"), /日時のフィールド/u);
+  assert.throws(() => text({ pattern: "YYYY/MM/DD" }, "src", "field-source"), /日時のフィールド/u);
+  const attribute = bind([{ nodeId: "when", target: "attribute", attribute: "title", fieldId: "field-source" }]);
+  assert.throws(() => resolveCmsPageBindings(page, attribute, { schema: model, items: [article] }, { detail: { slug: "story" } }), /型が一致しません/u);
+});
+
+test("CMS bindings hide the bound element or a scoped ancestor when the value is empty", () => {
+  const model = schema(), pageId = "articles";
+  const make = (id, values) => parseCmsItemRevision({ ...post, itemId: id, siteId, schemaRevision: model.schemaRevision, revision: "rev-" + id, values: { "field-title": id, "field-slug": id, ...values } }, model);
+  const page = parsePageDocument({ schemaVersion: 1, siteId, pageId, locale, revision: 1, title: "T", tokens: {}, body: [
+    { type: "element", tag: "article", id: "card", children: [
+      { type: "element", tag: "h2", id: "card-title", children: [{ type: "text", text: "仮" }] },
+      { type: "element", tag: "div", id: "card-row", children: [{ type: "element", tag: "span", id: "card-summary", children: [{ type: "text", text: "仮" }] }] },
+      { type: "element", tag: "p", id: "card-note", children: [{ type: "text", text: "仮" }] }
+    ] },
+    { type: "element", tag: "div", id: "outside", children: [{ type: "element", tag: "span", id: "outside-text", children: [{ type: "text", text: "仮" }] }] }
+  ] });
+  const ids = (nodes) => nodes.flatMap((node) => node.type === "element" ? [node.id.replace(/^cms-item-\d+$/u, "cms-item"), ...ids(node.children)] : []);
+  const list = (fields) => ({ schemaVersion: 1, siteId, pageId, locale, lists: [{ templateNodeId: "card", collectionId: "posts", limit: 5, fields }] });
+  const fields = [{ nodeId: "card-title", target: "text", fieldId: "field-title" },
+    { nodeId: "card-summary", target: "text", fieldId: "field-summary", hideWhenEmpty: "card-row" }, { nodeId: "card-note", target: "text", fieldId: "field-summary", hideWhenEmpty: true }];
+  const items = [make("a", { "field-summary": "説明" }), make("b", { "field-summary": "   " }), make("c", {}), make("d", { "field-summary": "" })];
+  const projected = resolveCmsPageBindings(page, list(fields), { schema: model, items });
+  const cards = projected.body.slice(0, 4).map((card) => card.children.map((child) => child.tag));
+  assert.deepEqual(cards[0], ["h2", "div", "p"]);
+  for (const empty of cards.slice(1)) assert.deepEqual(empty, ["h2"]);
+  assert.equal(ids(projected.body).filter((id) => id === "outside").length, 1);
+  const detail = (hide) => ({ schemaVersion: 1, siteId, pageId, locale, lists: [], detail: { collectionId: "posts", slugFieldId: "field-slug",
+    fields: [{ nodeId: "outside-text", target: "text", fieldId: "field-summary", hideWhenEmpty: hide }] } });
+  const body = (hide, item) => resolveCmsPageBindings(page, detail(hide), { schema: model, items: [item] }, { detail: { slug: item.values["field-slug"] } }).body;
+  assert.equal(body("outside", items[2]).length, 1, "the ancestor is removed in a detail page");
+  assert.equal(body("outside", items[2])[0].id, "card");
+  assert.equal(body(true, items[2]).find((node) => node.id === "outside").children.length, 0);
+  assert.equal(body("outside", items[0]).length, 2, "a filled value keeps the element");
+  assert.equal(body("outside", items[0])[1].children[0].children[0].text, "説明");
+  for (const hide of ["card", "card-row", "outside-text-missing", "card-title"]) {
+    assert.throws(() => body(hide, items[2]), /祖先の要素が無効/u, hide);
+  }
+  const inList = structuredClone(list(fields));
+  inList.lists[0].fields[1].hideWhenEmpty = "outside";
+  assert.throws(() => resolveCmsPageBindings(page, inList, { schema: model, items }), /祖先の要素が無効/u, "ancestor outside the template");
+  inList.lists[0].fields[1].hideWhenEmpty = "card";
+  assert.throws(() => resolveCmsPageBindings(page, inList, { schema: model, items }), /祖先の要素が無効/u, "the template root is not allowed");
+  inList.lists[0].fields[1].hideWhenEmpty = false;
+  assert.throws(() => parseCmsPageBindings(inList, page));
+});

@@ -1988,7 +1988,8 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   const initial = await site.read("cms.schema.read");
   const { routeTableRevision } = await site.read("cms.release.current");
   const definition = structuredClone(initial);
-  definition.collections[0].fields.push({ fieldId: "article_date", key: "article_date", type: "datetime", label: "Article date", placement: "side" });
+  definition.collections[0].fields.push({ fieldId: "article_date", key: "article_date", type: "datetime", label: "Article date", placement: "side" },
+    { fieldId: "article_day", key: "article_day", type: "datetime", label: "Article day", placement: "side" });
   const schemaPlan = (await site.read("cms.schema.plan", { expectedSchemaRevision: initial.schemaRevision,
     routeTableVersions: [{ locale: "ja", revision: routeTableRevision }], nextSchema: definition, replacements: [] })).plan;
   const { result: { schemaRevision } } = await site.read("cms.schema.apply", { operationId: schemaPlan.operationId, confirmationToken: schemaPlan.confirmationToken });
@@ -1996,7 +1997,7 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   for (let number = 1; number <= 7; number++) {
     const item = await createDraft(site, schemaRevision);
     items.push((await site.read("cms.items.save", { ...versioned(item), values: { ...values(number === 7 ? "Article <Seven>" : "Article " + number, number === 6 ? "Legacy-Case" : "article-" + number),
-      article_date: "2026-10-0" + number + "T12:00:00Z" } }, { headers: headers() })).item);
+      ...(number === 5 ? { body: "" } : {}), article_date: "2026-10-0" + number + "T12:00:00Z", article_day: "2026-10-0" + number + (number === 5 ? "T20:00:00Z" : "T12:00:00Z") } }, { headers: headers() })).item);
   }
   const plan = await releasePlan(site, schemaRevision, null, items);
   await site.read("cms.release.apply", plan);
@@ -2027,9 +2028,11 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
     expectedVersion: firstStaticPublication.snapshot.version, document: listDocument, cmsBindings
   }), 200);
   const detail = await body(await browser("GET", "/" + detailPage.pageId), 200);
-  const detailDocument = { ...detail.document, body: [element("article-title", "h1", text("Title")), element("article-text", "p", text("Body"))] };
+  const detailDocument = { ...detail.document, body: [element("article-title", "h1", text("Title")), element("article-date", "p", text("Date")),
+    element("article-extra", "div", [element("article-text", "p", text("Body"))])] };
   const detailBindings = { ...base, pageId: detailPage.pageId, lists: [], detail: { collectionId: "posts", slugFieldId: "slug", fields: [
-    { nodeId: "article-title", fieldId: "title", target: "text" }, { nodeId: "article-text", fieldId: "body", target: "text" }
+    { nodeId: "article-title", fieldId: "title", target: "text" }, { nodeId: "article-text", fieldId: "body", target: "text", hideWhenEmpty: "article-extra" },
+    { nodeId: "article-date", fieldId: "article_day", target: "text", format: { pattern: "YYYY/MM/DD", timeZone: "Asia/Tokyo" } }
   ] } };
   const detailPath = "/" + detailPage.pageId;
   const wrongType = structuredClone(detailBindings);
@@ -2101,6 +2104,11 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   const detailHtml = await (await lookup("/articles/article-7")).text();
   assert.match(detailHtml, /Article &lt;Seven&gt;/u);
   assert.match(detailHtml, /&lt;script&gt;Fixture only&lt;\/script&gt;/u);
+  assert.match(detailHtml, />2026\/10\/07</u, "the date is formatted");
+  const emptyBodyHtml = await (await lookup("/articles/article-5")).text();
+  assert.match(emptyBodyHtml, /2026\/10\/06/u, "the date crosses midnight in Asia/Tokyo");
+  assert.doesNotMatch(emptyBodyHtml, /article-extra|Fixture only|>Body</u, "the ancestor of an empty value is omitted");
+  assert.match(detailHtml, /article-extra/u, "a filled value keeps the ancestor");
   assert.equal((await lookup("/articles/unknown")).status, 404);
   assert.match(await (await lookup("/articles/Legacy-Case")).text(), /Article 6/u);
   assert.equal((await lookup("/articles/legacy-case")).status, 404);

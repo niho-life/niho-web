@@ -10,7 +10,12 @@ type BindingAttribute = typeof cmsBindingAttributes[number];
 type MappingTarget = { readonly target: "text" | "image" | "link" | "rich-text" }
   | { readonly target: "attribute"; readonly attribute: BindingAttribute }
   | { readonly target: "detail-link"; readonly path: string };
-export type CmsPageFieldBinding = { readonly nodeId: string; readonly fieldId: string } & MappingTarget;
+export const cmsDatePatterns = ["YYYY/MM/DD", "YYYY.MM.DD", "YYYY-MM-DD", "YYYY年M月D日", "MMM D, YYYY", "D MMM YYYY"] as const;
+export type CmsDatePattern = typeof cmsDatePatterns[number];
+/** `datetime` 型を text に出すときの表示形式。`timeZone` は IANA 名で、省略は UTC。 */
+export type CmsPageDateFormat = { readonly pattern: CmsDatePattern; readonly timeZone?: string };
+/** `hideWhenEmpty` は true なら結び付けた要素、文字列ならその祖先の節点 ID の要素を、値が空のとき出さない。 */
+export type CmsPageFieldBinding = { readonly nodeId: string; readonly fieldId: string; readonly format?: CmsPageDateFormat; readonly hideWhenEmpty?: true | string } & MappingTarget;
 /** `equals` は値の一致、`includes` は参照・複数選択の値の配列が指定した ID を含むこと。どちらか一方だけを指定する。 */
 export type CmsPageListFilter = { readonly fieldId: string; readonly equals: string } | { readonly fieldId: string; readonly includes: string };
 export type CmsPageListBinding = {
@@ -62,11 +67,43 @@ export function cmsDetailBaseInvalid(basePath: string): boolean {
 }
 const validSlug = /^[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*$/u;
 
+function dateFormat(input: unknown, path: string): CmsPageDateFormat {
+  const source = record(input, path);
+  keys(source, ["pattern", "timeZone"], path);
+  if (!cmsDatePatterns.includes(source.pattern as CmsDatePattern)) fail(path + ".pattern", "unsupported date pattern");
+  if (source.timeZone === undefined) return { pattern: source.pattern as CmsDatePattern };
+  const timeZone = string(source.timeZone, path + ".timeZone", 64);
+  try { new Intl.DateTimeFormat(undefined, { timeZone }); } catch { fail(path + ".timeZone", "unsupported time zone"); }
+  return { pattern: source.pattern as CmsDatePattern, timeZone };
+}
+
+const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** 日時を指定の時間帯で整形する。日時として読めない値は呼び出し側が元の文字列のまま出す。 */
+function formatDate(value: string, format: CmsPageDateFormat): string | undefined {
+  const time = Date.parse(value);
+  if (Number.isNaN(time)) return undefined;
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: format.timeZone ?? "UTC", year: "numeric", month: "numeric", day: "numeric" }).formatToParts(time);
+  const part = (type: string) => Number(parts.find((entry) => entry.type === type)?.value);
+  const y = String(part("year")), m = part("month"), d = part("day"), two = (n: number) => String(n).padStart(2, "0");
+  switch (format.pattern) {
+    case "YYYY/MM/DD": return y + "/" + two(m) + "/" + two(d);
+    case "YYYY.MM.DD": return y + "." + two(m) + "." + two(d);
+    case "YYYY-MM-DD": return y + "-" + two(m) + "-" + two(d);
+    case "YYYY年M月D日": return y + "年" + m + "月" + d + "日";
+    case "MMM D, YYYY": return monthNames[m - 1] + " " + d + ", " + y;
+    case "D MMM YYYY": return d + " " + monthNames[m - 1] + " " + y;
+  }
+}
+
 function fieldBindings(input: unknown, path: string): CmsPageFieldBinding[] {
   const bindings = cmsArray(input, path, 80).map((entry, index): CmsPageFieldBinding => {
     const at = path + "[" + index + "]", value = record(entry, at);
-    keys(value, ["nodeId", "fieldId", "target", ...(value.target === "attribute" ? ["attribute"] : value.target === "detail-link" ? ["path"] : [])], at);
-    const base = { nodeId: identifier(value.nodeId, at + ".nodeId"), fieldId: cmsId(value.fieldId, at + ".fieldId") };
+    keys(value, ["nodeId", "fieldId", "target", "hideWhenEmpty", ...(value.target === "text" ? ["format"] : value.target === "attribute" ? ["attribute"] : value.target === "detail-link" ? ["path"] : [])], at);
+    const hide = value.hideWhenEmpty;
+    if (hide !== undefined && hide !== true) identifier(hide, at + ".hideWhenEmpty");
+    const base = { nodeId: identifier(value.nodeId, at + ".nodeId"), fieldId: cmsId(value.fieldId, at + ".fieldId"),
+      ...(value.format === undefined ? {} : { format: dateFormat(value.format, at + ".format") }),
+      ...(hide === undefined ? {} : { hideWhenEmpty: hide as true | string }) };
     if (value.target === "text" || value.target === "image" || value.target === "link" || value.target === "rich-text") return { ...base, target: value.target };
     if (value.target === "attribute") {
       if (!cmsBindingAttributes.includes(value.attribute as BindingAttribute)) fail(at + ".attribute", "unsupported CMS attribute");
@@ -159,7 +196,7 @@ export function cmsPageFieldMatches(field: CmsField, binding: Pick<CmsPageFieldB
   if (binding.target === "rich-text") return field.type === "richText";
   if (binding.target === "detail-link") return field.type === "slug";
   if (binding.attribute === "dateTime") return field.type === "datetime";
-  return fieldText.has(field.type);
+  return fieldText.has(field.type) || binding.target === "text" && field.type === "url";
 }
 
 function validMappingNode(node: ElementNode, binding: CmsPageFieldBinding): boolean {
@@ -172,6 +209,14 @@ function validMappingNode(node: ElementNode, binding: CmsPageFieldBinding): bool
   if (binding.target === "attribute" && binding.attribute === "alt") return node.tag === "img";
   if (binding.target === "attribute" && binding.attribute === "dateTime") return node.tag === "time";
   return true;
+}
+
+function containsNode(node: ElementNode, id: string): boolean {
+  return node.id === id || node.children.some((child) => child.type === "element" && containsNode(child, id));
+}
+
+function emptyValue(value: unknown): boolean {
+  return value === null || value === undefined || typeof value === "string" && value.trim() === "" || Array.isArray(value) && value.length === 0;
 }
 
 function repeatable(node: ElementNode): boolean {
@@ -220,6 +265,11 @@ export function cmsPageBindingProblems(page: PageDocument, bindings: CmsPageBind
       const entry = nodes.get(binding.nodeId), definition = field(binding.fieldId);
       if (!entry || entry.template !== template || !validMappingNode(entry.node, binding)) problem("結び付け先の要素または属性が無効です。", binding.fieldId);
       if (!definition || !cmsPageFieldMatches(definition, binding)) problem("結び付け先のフィールドがないか、型が一致しません。", binding.fieldId);
+      if (binding.format && definition?.type !== "datetime") problem("日時の表示形式は日時のフィールドだけに指定できます。", binding.fieldId);
+      if (typeof binding.hideWhenEmpty === "string") {
+        const ancestor = nodes.get(binding.hideWhenEmpty);
+        if (!ancestor || ancestor.template !== template || ancestor.node.id === template || !containsNode(ancestor.node, binding.nodeId)) problem("空なら出さない祖先の要素が無効です。", binding.fieldId);
+      }
     }
   }
   bindings.lists.forEach((list, index) => check(list, "$bindings.lists[" + index + "]"));
@@ -265,9 +315,11 @@ function applyMapping(node: ElementNode, binding: CmsPageFieldBinding, item: Cms
       }
       return;
     }
-    case "text":
-      node.children = [{ type: "text", text: string(value, "$binding.text", 100000) }];
+    case "text": {
+      const text = string(value, "$binding.text", 100000);
+      node.children = [{ type: "text", text: binding.format ? formatDate(text, binding.format) ?? text : text }];
       return;
+    }
     case "rich-text":
       node.children = value === "" ? [] : richText(string(value, "$binding.richText", 2_000_000));
       return;
@@ -364,7 +416,11 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
     return copy;
   }
   function project(nodes: readonly PageNode[], item: CmsItemRevision | undefined, fields: readonly CmsPageFieldBinding[], repeated: Map<string, string> | undefined): PageNode[] {
+    // 値が空の結び付けが指す要素（または祖先）は出さない。
+    const hidden = item ? new Set(fields.flatMap((binding) => binding.hideWhenEmpty !== undefined && emptyValue(item.values[binding.fieldId])
+      ? [binding.hideWhenEmpty === true ? binding.nodeId : binding.hideWhenEmpty] : [])) : undefined;
     return nodes.flatMap((node) => {
+      if (hidden?.size && node.type === "element" && hidden.has(node.id)) return [];
       const list = node.type === "element" ? lists.get(node.id) : undefined;
       return list ? listItems(list, items, schema).map((entry) => projectNode(node, entry, list.fields, new Map())) : [projectNode(node, item, fields, repeated)];
     });
