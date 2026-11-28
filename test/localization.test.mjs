@@ -134,6 +134,7 @@ test("translated save validation allows only current declared values and rejects
   assert.equal(accepted.values["page.node.photo.attr.alt"], "Sea view");
   assert.deepEqual(accepted.values["page.node.photo.asset"], { kind: "asset", asset: { provider: "uploads", id: "sea-en" } });
   for (const mutate of [
+    (draft) => { draft.meta.withoutSiteFrame = true; },
     (draft) => { draft.body[0].style.base.padding = 99; },
     (draft) => { draft.body[0].children[1].children[3].attrs.href = "/changed"; },
     (draft) => { draft.body[0].children[0].id = "replacement"; },

@@ -41,6 +41,9 @@ test("pages.apply discovers the stable operation schema and retries the exact ap
   assert.equal(discovered.method, "POST");
   assert.equal(discovered.capability, "pages.edit");
   assert.equal(discovered.inputSchema.$defs.editorOperationById.oneOf.some((schema) => schema.properties.type.const === "text"), true);
+  const frameSetting = discovered.inputSchema.$defs.editorOperationById.oneOf.find((schema) =>
+    schema.properties.type.const === "meta" && schema.properties.field.const === "withoutSiteFrame");
+  assert.deepEqual(frameSetting.properties.value, { type: "boolean" }, "the discovered wire contract includes the page frame switch");
 
   const input = operation();
   assert.ok(Buffer.byteLength(JSON.stringify(input)) < 1024);
