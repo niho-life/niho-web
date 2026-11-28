@@ -614,6 +614,7 @@ export function PageSettings({ document, page, site, settings, field, apply, rep
           locked={targetMode && !image ? "ソーシャルカバーは原文で設定します" : undefined} clear={targetMode ? undefined : () => run({ type: "meta", field: "ogImage", value: undefined })}
           url={field("画像 URL", image && "src" in image ? image.src : "", coverUrl, "meta.ogImage.src", { placeholder: "https://… または /images/cover.jpg" })}
           alt={image && field("画像の説明", image.alt, (value) => ({ type: "meta", field: "ogImage", value: { ...image, alt: value } }), "meta.ogImage.alt")} />
+        <label className="e-check"><input type="checkbox" checked={!!meta.withoutSiteFrame} disabled={disabled} onChange={(event) => run({ type: "meta", field: "withoutSiteFrame", value: event.target.checked })} />共通の枠を表示しない</label>
         {/* ファビコン・noindex・構造化データは言語で変わらない共通の設定なので、訳文では出さない（原文で編集する）。 */}
         {!targetMode && <>
           {field("ファビコン URL", meta.favicon ?? "", (value) => ({ type: "meta", field: "favicon", value: value || undefined }), "meta.favicon")}

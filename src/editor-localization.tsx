@@ -190,6 +190,7 @@ export function localizedOperationProblem(document: PageDocument, operation: Edi
   if (operation.type === "title") return unitForField(collection, "title") ? undefined : denied;
   if (operation.type === "meta") {
     if (operation.field === "description") return unitForField(collection, "meta.description") ? undefined : denied;
+    if (operation.field === "withoutSiteFrame") return undefined;
     if (operation.field === "ogImage" && operation.value && document.meta?.ogImage) {
       const source = document.meta.ogImage, next = operation.value, altChanged = next.alt !== source.alt;
       const srcChanged = "asset" in next ? !("asset" in source) || next.asset.provider !== source.asset.provider || next.asset.id !== source.asset.id : !("src" in source) || next.src !== source.src;

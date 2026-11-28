@@ -313,7 +313,8 @@ function checkNode(value: unknown, path: string, depth = 0): void {
   }
 }
 const checkMeta: Record<string, Check> = {
-  description: string, ogImage: checkImage, favicon: string, noindex: boolean, targetReviewBeforePublish: boolean, structuredData: array(identifier, 0, metaLimits.structuredData)
+  description: string, ogImage: checkImage, favicon: string, noindex: boolean, withoutSiteFrame: boolean,
+  targetReviewBeforePublish: boolean, structuredData: array(identifier, 0, metaLimits.structuredData)
 };
 
 /** Wire shape checks are independent of the discoverable JSON Schema. Undefined map values travel as null. */
