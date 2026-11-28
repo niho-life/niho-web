@@ -28,7 +28,7 @@ function mapAsset(raw, bySource, byUrl, path, sourceOrigin) {
   return { ...asset };
 }
 
-function mapPage(document, bySource, byUrl, publicAssetUrls, paths, sourceOrigin) {
+function mapPage(document, bySource, byUrl, publicAssetUrls, paths, sourceOrigin, parseOptions = {}) {
   const update = (asset) => mapAsset(asset, bySource, byUrl, "page.asset", sourceOrigin);
   function style(value) {
     for (const declarations of [value?.base, ...(value?.responsive ?? []).map(({ declarations }) => declarations)]) {
@@ -72,7 +72,7 @@ function mapPage(document, bySource, byUrl, publicAssetUrls, paths, sourceOrigin
   const favicon = publicAssetUrls.get(sourceAssetUrl(document.meta?.favicon, sourceOrigin));
   if (favicon) document.meta.favicon = favicon;
   visit(document.body);
-  return parsePageDocument(document, managedBlockContracts);
+  return parsePageDocument(document, managedBlockContracts, parseOptions);
 }
 
 function mapCmsValues(raw, collection, bySource, byUrl, byItem, path, sourceOrigin) {
@@ -285,7 +285,7 @@ export async function prepareKamakuraSiteImport(bytes, expectedDigest, targetVal
       keys(entry, ["header", "footer", "overlays", "tokens", "textStyles", "layout"], at);
       const part = (name, body) => mapPage(parsePageDocument({ schemaVersion: 1, siteId: "frame", pageId: `frame-${name}`, locale: localeCode(frameLocale, at),
         revision: 1, title: "Frame", tokens: entry.tokens ?? {}, ...(entry.textStyles ? { textStyles: entry.textStyles } : {}), body },
-      managedBlockContracts), bySource, byUrl, publicAssetUrls, paths, input.origin).body;
+      managedBlockContracts, { allowStandaloneButtons: true }), bySource, byUrl, publicAssetUrls, paths, input.origin, { allowStandaloneButtons: true }).body;
       if (entry.overlays !== undefined && !Array.isArray(entry.overlays)) fail(`${at}.overlays`, "expected an array");
       const overlays = entry.overlays?.map((raw, index) => {
         const overlayAt = `${at}.overlays[${index}]`, overlay = record(raw, overlayAt);
