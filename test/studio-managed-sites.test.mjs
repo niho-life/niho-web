@@ -2864,6 +2864,7 @@ testWithD1("Kamakura import publishes English CMS details when only some fields 
     draft: { [field("title")]: { value: "Story in English", reviewed: true } } };
   // 訳の無い項目（other）への参照は、英語の release では外れる。
   const itemValues = { title: "記事", slug: "story", body: "本文", related: ["other"] }, otherValues = { title: "別の記事", slug: "other", body: "本文", related: [] };
+  const emptyValues = { title: "訳の無い記事", slug: "untranslated", body: "本文", related: [] };
   const related = { fieldId: "related", key: "related", label: "関連", type: "reference", multiple: true, collectionId: collection.id, placement: "side" };
   const document = (pageId, locale, title, nodes = []) => ({ document: { schemaVersion: 1, siteId, pageId, locale, revision: 1, title, tokens: {}, body: nodes } });
   const template = (pageId, locale) => ({ ...document(pageId, locale, "記事", [{ type: "component", id: "detail", block: "KamakuraCmsDetail", props: {} }]),
@@ -2877,14 +2878,17 @@ testWithD1("Kamakura import publishes English CMS details when only some fields 
       page("/en/stories", "en", "stories-en-source", template("stories-en-source", "en"))],
     cms: { schema: { ...schema, siteId, collections: schema.collections.map((entry) => entry.id === collection.id ? { ...entry, fields: [...entry.fields, related] } : entry) },
       items: [{ collectionId: collection.id, itemId: "story", published: itemValues, draft: itemValues, translations },
-        { collectionId: collection.id, itemId: "other", published: otherValues, draft: otherValues }] },
+        { collectionId: collection.id, itemId: "other", published: otherValues, draft: otherValues },
+        // 訳が1つも無い版（{}）は、原文の値で埋めず、英語の release にも入れない。
+        { collectionId: collection.id, itemId: "untranslated", published: emptyValues, draft: emptyValues,
+          translations: { targetLocale: "en", published: {}, draft: {} } }] },
     redirects: [], scheduled: [] };
   const bytes = Buffer.from(JSON.stringify(source));
   const prepared = await prepareKamakuraSiteImport(bytes, createHash("sha256").update(bytes).digest("hex"), target);
   await applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, h.ownerToken, h.fetch);
   await finalizeKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, h.ownerToken, h.fetch);
   const english = (await site.read("cms.localization.release.current")).snapshot;
-  assert.equal(english.items.length, 1, "the partially translated item is in the English release");
+  assert.equal(english.items.length, 1, "only the partially translated item is in the English release; an empty translation is not filled");
   assert.deepEqual(english.items[0].values.related, [], "a reference to an untranslated item is left out of the English release");
   const japanese = (await site.read("cms.release.current")).snapshot;
   assert.equal(japanese.items.find(({ itemId }) => itemId === english.items[0].itemId).values.related.length, 1, "the Japanese release keeps it");

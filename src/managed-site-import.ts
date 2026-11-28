@@ -158,7 +158,8 @@ export async function buildSiteImportCmsLocalization(schema: CmsSchema, publishe
       if (field.reviewed) result = reviewCmsLocalizedValue(result, collection, { fieldId, expectedVersion: result.version });
     }
     // 訳の無い訳す欄（スラッグ・URL・取り込みの ID など）は、原文の値を確認済みの訳にする。今のサイトの英語ページと同じく原文の値を見せ、
-    // 訳の公開（全部の欄が確認済みの項目だけを含める）から項目が外れないようにする。
+    // 訳の公開（全部の欄が確認済みの項目だけを含める）から項目が外れないようにする。訳が1つも無い版（{}）は訳していないので埋めない。
+    if (!Object.keys(values).length) return result;
     for (const unit of collection.fields) {
       const { fieldId } = unit.identity;
       if (Object.hasOwn(values, fieldId) || unit.kind !== "text" || typeof unit.sourceValue !== "string") continue;
