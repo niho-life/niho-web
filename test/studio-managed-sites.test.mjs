@@ -2852,6 +2852,63 @@ testWithD1("Kamakura import publishes rich text bodies and their translations as
   }
 });
 
+testWithD1("Kamakura import publishes English CMS details when only some fields are translated, with hreflang both ways", async (t) => {
+  const h = await fixture(t, { cms: true }), site = await cmsSite(h, "migration-partial-translation");
+  const target = { projectId: site.projectId, siteId: site.siteId, verificationOrigin: h.env.PUBLIC_SITES_PREVIEW_ORIGIN };
+  const schema = await site.read("cms.schema.read");
+  const origin = "https://migration-partial.example.test", siteId = "fixture-partial";
+  const collection = schema.collections[0];
+  const field = (key) => collection.fields.find((entry) => entry.key === key).fieldId;
+  // 訳はタイトルだけ。スラッグと本文には訳が無い（今のサイトは英語ページでも原文の値を出す）。
+  const translations = { targetLocale: "en", published: { [field("title")]: { value: "Story in English", reviewed: true } },
+    draft: { [field("title")]: { value: "Story in English", reviewed: true } } };
+  // 訳の無い項目（other）への参照は、英語の release では外れる。
+  const itemValues = { title: "記事", slug: "story", body: "本文", related: ["other"] }, otherValues = { title: "別の記事", slug: "other", body: "本文", related: [] };
+  const emptyValues = { title: "訳の無い記事", slug: "untranslated", body: "本文", related: [] };
+  const related = { fieldId: "related", key: "related", label: "関連", type: "reference", multiple: true, collectionId: collection.id, placement: "side" };
+  const document = (pageId, locale, title, nodes = []) => ({ document: { schemaVersion: 1, siteId, pageId, locale, revision: 1, title, tokens: {}, body: nodes } });
+  const template = (pageId, locale) => ({ ...document(pageId, locale, "記事", [{ type: "component", id: "detail", block: "KamakuraCmsDetail", props: {} }]),
+    sourceBlocks: { KamakuraCmsDetail: { props: {} } }, replacements: [{ nodeId: "detail", kind: "cms-detail",
+      body: [{ type: "element", id: "story-title", tag: "h1", children: [] }],
+      binding: { collectionId: collection.id, slugFieldId: collection.slugField, fields: [{ nodeId: "story-title", fieldId: field("title"), target: "text" }] } }] });
+  const page = (path, locale, sourcePageId, version) => ({ sourceUrl: origin + path, sourcePageId, path, locale, visibility: "public", published: version, draft: version });
+  const source = { formatVersion: 1, origin, siteId, locale: "ja", assets: [], assetVariants: [],
+    pages: [page("/", "ja", "home-source", document("home-source", "ja", "Home")),
+      page("/stories", "ja", "stories-source", template("stories-source", "ja")),
+      page("/en/stories", "en", "stories-en-source", template("stories-en-source", "en"))],
+    cms: { schema: { ...schema, siteId, collections: schema.collections.map((entry) => entry.id === collection.id ? { ...entry, fields: [...entry.fields, related] } : entry) },
+      items: [{ collectionId: collection.id, itemId: "story", published: itemValues, draft: itemValues, translations },
+        { collectionId: collection.id, itemId: "other", published: otherValues, draft: otherValues },
+        // 訳が1つも無い版（{}）は、原文の値で埋めず、英語の release にも入れない。
+        { collectionId: collection.id, itemId: "untranslated", published: emptyValues, draft: emptyValues,
+          translations: { targetLocale: "en", published: {}, draft: {} } }] },
+    redirects: [], scheduled: [] };
+  const bytes = Buffer.from(JSON.stringify(source));
+  const prepared = await prepareKamakuraSiteImport(bytes, createHash("sha256").update(bytes).digest("hex"), target);
+  await applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, h.ownerToken, h.fetch);
+  await finalizeKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, h.ownerToken, h.fetch);
+  const english = (await site.read("cms.localization.release.current")).snapshot;
+  assert.equal(english.items.length, 1, "only the partially translated item is in the English release; an empty translation is not filled");
+  assert.deepEqual(english.items[0].values.related, [], "a reference to an untranslated item is left out of the English release");
+  const japanese = (await site.read("cms.release.current")).snapshot;
+  assert.equal(japanese.items.find(({ itemId }) => itemId === english.items[0].itemId).values.related.length, 1, "the Japanese release keeps it");
+  assert.match(english.items[0].path, /\/story$/u, "the untranslated slug keeps the source value");
+  const operations = `/api/edit/v1/sites/${site.siteId}/operations/`;
+  const pending = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200);
+  assert.equal((await body(await h.send(MANAGEMENT_ORIGIN, "POST", operations + "site.publish", { expectedVersion: pending.version, scope: "all" }), 200)).status, "released");
+  const publicHtml = async (path) => {
+    const response = await publishedSiteRequest(new Request(`${target.verificationOrigin}/s/migration-partial-translation${path}`, { headers: { "Cache-Control": "no-cache" } }), h.env);
+    assert.equal(response.status, 200, path);
+    return response.text();
+  };
+  const japaneseDetail = await publicHtml("/stories/story"), englishDetail = await publicHtml("/en/stories/story");
+  assert.match(englishDetail, /Story in English/u);
+  assert.match(japaneseDetail, /<link rel="alternate" hreflang="en" href="[^"]*\/en\/stories\/story"/u);
+  assert.match(englishDetail, /<link rel="alternate" hreflang="ja" href="[^"]*\/stories\/story"/u);
+  const after = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200);
+  assert.deepEqual(after.changes.filter(({ kind, reason }) => kind === "page" && reason === "visibility"), [], "the English template is published");
+});
+
 testWithD1("Kamakura import finalize rejects an item path that collides with a translated item path", async (t) => {
   const h = await fixture(t, { cms: true }), site = await cmsSite(h, "migration-collision");
   const target = { projectId: site.projectId, siteId: site.siteId, verificationOrigin: h.env.PUBLIC_SITES_PREVIEW_ORIGIN };
@@ -3555,6 +3612,69 @@ testWithD1("Studio list page and bound detail share a path through detail.basePa
   assert.deepEqual(await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${api}/redirects`), 200), redirectsBefore);
 });
 
+testWithD1("Studio detail pages list items that reference the current item and exclude it from a same-collection list", async (t) => {
+  const h = await fixture(t, { cms: true });
+  const site = await cmsSite(h, "current-lists");
+  const api = "/api/projects/" + site.projectId + "/sites/" + site.siteId + "/editor";
+  const browser = (method, path, input, options) => h.send(MANAGEMENT_ORIGIN, method, api + path, input, options);
+  const lookup = (path) => h.send(PUBLIC_ORIGIN, "GET", "/s/current-lists" + path, undefined, { auth: false, headers: { "Cache-Control": "no-cache" } });
+  const initial = await site.read("cms.schema.read");
+  const { routeTableRevision } = await site.read("cms.release.current");
+  const definition = structuredClone(initial);
+  const circles = structuredClone(definition.collections[0]);
+  Object.assign(circles, { id: "circles", label: "Circles", pathPrefix: "/cms/circles/" });
+  definition.collections[0].fields.push({ fieldId: "related", key: "related", type: "reference", label: "Circles", multiple: true, collectionId: "circles", placement: "side" });
+  definition.collections.push(circles);
+  const schemaPlan = (await site.read("cms.schema.plan", { expectedSchemaRevision: initial.schemaRevision,
+    routeTableVersions: [{ locale: "ja", revision: routeTableRevision }], nextSchema: definition, replacements: [] })).plan;
+  const { result: { schemaRevision } } = await site.read("cms.schema.apply", { operationId: schemaPlan.operationId, confirmationToken: schemaPlan.confirmationToken });
+  const schema = { schemaRevision };
+  const field = (_collectionId, key) => key;
+  const save = async (collectionId, title, slug, extra = {}) => {
+    const draft = (await site.read("cms.items.create", { collectionId, contractVersion: 2, expectedSchemaRevision: schema.schemaRevision }, { headers: headers() })).item;
+    return (await site.read("cms.items.save", { ...versioned(draft), values: { title, slug, ...extra } }, { headers: headers() })).item;
+  };
+  const circleA = await save("circles", "Circle A", "circle-a"), circleB = await save("circles", "Circle B", "circle-b");
+  const post = (title, slug, ids) => save("posts", title, slug, { related: ids.map((id) => id) });
+  const items = [circleA, circleB, await post("Post for A", "post-a", [circleA.itemId]), await post("Post for both", "post-ab", [circleA.itemId, circleB.itemId]),
+    await post("Post for B", "post-b", [circleB.itemId])];
+  await site.read("cms.release.apply", await releasePlan(site, schema.schemaRevision, null, items));
+  await h.cron();
+
+  const element = (id, tag, children, attrs) => ({ type: "element", id, tag, children, ...(attrs ? { attrs } : {}) });
+  const text = (value) => [{ type: "text", text: value }];
+  const { page } = await pageChange(browser, { action: "create", siteId: site.siteId, locale: "ja", title: "Circle", path: "/circle-detail" });
+  const current = await body(await browser("GET", "/" + page.pageId), 200);
+  const document = { ...current.document, body: [element("circle-title", "h1", text("Title")),
+    element("post-card", "article", [element("post-title", "p", text("Post"))]), element("circle-card", "article", [element("circle-name", "p", text("Name"))])] };
+  const bindings = (patch = {}) => ({ schemaVersion: 1, siteId: site.siteId, pageId: page.pageId, locale: "ja", lists: [
+    { templateNodeId: "post-card", collectionId: "posts", limit: 6, filter: { fieldId: field("posts", "related"), includes: { current: true } },
+      fields: [{ nodeId: "post-title", fieldId: field("posts", "title"), target: "text" }] },
+    { templateNodeId: "circle-card", collectionId: "circles", limit: 6, excludeCurrent: true,
+      fields: [{ nodeId: "circle-name", fieldId: field("circles", "title"), target: "text" }] }],
+    detail: { collectionId: "circles", slugFieldId: field("circles", "slug"), basePath: "/circles",
+      fields: [{ nodeId: "circle-title", fieldId: field("circles", "title"), target: "text" }] }, ...patch });
+  const withoutDetail = bindings(); delete withoutDetail.detail;
+  assert.equal((await browser("PUT", "/" + page.pageId + "/draft", { expectedVersion: current.version, document, cmsBindings: withoutDetail })).status, 422, "no detail binding");
+  const wrongList = bindings(); wrongList.lists[1].collectionId = "posts"; wrongList.lists[1].fields[0].fieldId = field("posts", "title");
+  assert.equal((await browser("PUT", "/" + page.pageId + "/draft", { expectedVersion: current.version, document, cmsBindings: wrongList })).status, 422, "excludeCurrent across collections");
+  const wrongField = bindings(); wrongField.lists[0].filter.fieldId = field("posts", "title");
+  assert.equal((await browser("PUT", "/" + page.pageId + "/draft", { expectedVersion: current.version, document, cmsBindings: wrongField })).status, 422, "filter on a non-reference field");
+  const saved = await body(await browser("PUT", "/" + page.pageId + "/draft", { expectedVersion: current.version, document, cmsBindings: bindings() }), 200);
+  await body(await browser("POST", "/" + page.pageId + "/publish", { expectedVersion: saved.version, action: "publish" }), 200);
+
+  const htmlA = await (await lookup("/circles/circle-a")).text();
+  assert.match(htmlA, /Post for A/u);
+  assert.match(htmlA, /Post for both/u);
+  assert.doesNotMatch(htmlA, /Post for B/u);
+  assert.match(htmlA, /Circle B/u);
+  assert.doesNotMatch(htmlA, /<p[^>]*>Circle A<\/p>/u, "the current item is excluded from the same-collection list");
+  const htmlB = await (await lookup("/circles/circle-b")).text();
+  assert.match(htmlB, /Post for B/u);
+  assert.match(htmlB, /Post for both/u);
+  assert.doesNotMatch(htmlB, /Post for A/u);
+});
+
 testWithD1("Kamakura import accepts a list page at the path of a detail basePath", async (t) => {
   const h = await fixture(t, { cms: true }), site = await cmsSite(h, "migration-base-path");
   const target = { projectId: site.projectId, siteId: site.siteId, verificationOrigin: h.env.PUBLIC_SITES_PREVIEW_ORIGIN };
@@ -3624,6 +3744,21 @@ testWithD1("Kamakura import maps a list includes filter on a reference field to 
   assert.equal(prepared.cmsItems.find(({ itemId }) => itemId === "post-1").draft, null, "a draft with the published values is not sent separately");
   assert.deepEqual(prepared.cmsItems.find(({ itemId }) => itemId === "post-2").draft.topics, [tagA]);
   await assert.rejects(() => prepare("missing-tag"), /missing CMS item mapping/u);
+  // 表示中の項目の絞り込みは ID ではないので、対応表で書き換えない。詳細の無い文書は検証で断られる。
+  await assert.rejects(() => prepare({ current: true }), /DocumentValidationError/u);
+  const withDetail = (includes) => {
+    const page = list(includes);
+    page.document.body.push({ type: "component", id: "cms-detail", block: "KamakuraCmsDetail", props: {} });
+    page.sourceBlocks.KamakuraCmsDetail = { props: {} };
+    page.replacements.push({ nodeId: "cms-detail", kind: "cms-detail", body: [{ type: "element", id: "detail-heading", tag: "h1", children: [{ type: "text", text: "詳細" }] }],
+      binding: { collectionId: "posts", slugFieldId: "slug", basePath: "/topic-a", fields: [{ nodeId: "detail-heading", fieldId: "title", target: "text" }] } });
+    return page;
+  };
+  const currentSource = source("tag-a");
+  currentSource.pages[1] = { ...currentSource.pages[1], published: withDetail({ current: true }), draft: withDetail({ current: true }) };
+  const currentBytes = Buffer.from(JSON.stringify(currentSource));
+  const currentPrepared = await prepareKamakuraSiteImport(currentBytes, createHash("sha256").update(currentBytes).digest("hex"), target);
+  assert.deepEqual(currentPrepared.pages.find(({ path }) => path === "/topic-a").publishedCmsBindings.lists[0].filter, { fieldId: "topics", includes: { current: true } });
 });
 
 testWithD1("Kamakura import keeps a draft identical to the published version as the published version, so only real drafts are pending", async (t) => {

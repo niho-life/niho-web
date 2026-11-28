@@ -115,9 +115,18 @@ function BindingForm({ adapter, target, document, version, saved, selectedNode, 
           const { filter: _filter, ...without } = list;
           replaceList(index, event.target.value ? { ...without, filter: { fieldId: event.target.value, ...(["reference"].includes(collection?.fields.find(({ fieldId }) => fieldId === event.target.value)?.type ?? "") || collection?.fields.some((field) => field.fieldId === event.target.value && field.type === "select" && field.multiple) ? { includes: "" } : { equals: "" }) } } : without);
         }}><option value="">絞り込みなし</option>{filterFields.map(({ fieldId, label }) => <option key={fieldId} value={fieldId}>{label}</option>)}</select></label>
-        {list.filter && <label className="e-field"><span>{"includes" in list.filter ? "含む値" : "一致する値"}</span>{filterField?.type === "select"
-          ? <select value={"includes" in list.filter ? list.filter.includes : list.filter.equals} onChange={(event) => replaceList(index, { ...list, filter: "includes" in list.filter! ? { fieldId: list.filter!.fieldId, includes: event.target.value } : { fieldId: list.filter!.fieldId, equals: event.target.value } })}><option value="">選択</option>{filterField.options.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}</select>
-          : <input value={"includes" in list.filter ? list.filter.includes : list.filter.equals} onChange={(event) => replaceList(index, { ...list, filter: "includes" in list.filter! ? { fieldId: list.filter!.fieldId, includes: event.target.value } : { fieldId: list.filter!.fieldId, equals: event.target.value } })} />}</label>}
+        {list.filter && "includes" in list.filter && typeof list.filter.includes === "object"
+          ? <p className="e-field"><span>含む値: 表示中の項目</span></p>
+          : list.filter && <label className="e-field"><span>{"includes" in list.filter ? "含む値" : "一致する値"}</span>{filterField?.type === "select"
+            ? <select value={"includes" in list.filter ? String(list.filter.includes) : list.filter.equals} onChange={(event) => replaceList(index, { ...list, filter: "includes" in list.filter! ? { fieldId: list.filter!.fieldId, includes: event.target.value } : { fieldId: list.filter!.fieldId, equals: event.target.value } })}><option value="">選択</option>{filterField.options.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}</select>
+            : <input value={"includes" in list.filter ? String(list.filter.includes) : list.filter.equals} onChange={(event) => replaceList(index, { ...list, filter: "includes" in list.filter! ? { fieldId: list.filter!.fieldId, includes: event.target.value } : { fieldId: list.filter!.fieldId, equals: event.target.value } })} />}</label>}
+        {list.filter && "includes" in list.filter && filterField?.type === "reference"
+          && (typeof list.filter.includes === "object" || filterField.collectionId === working.detail?.collectionId)
+          && <label className="e-field"><span>表示中の項目で絞る</span><input type="checkbox" checked={typeof list.filter.includes === "object"}
+            onChange={(event) => replaceList(index, { ...list, filter: { fieldId: list.filter!.fieldId, includes: event.target.checked ? { current: true } : "" } })} /></label>}
+        {(list.excludeCurrent || working.detail && working.detail.collectionId === list.collectionId)
+          && <label className="e-field"><span>表示中の項目を除く</span><input type="checkbox" checked={list.excludeCurrent === true}
+            onChange={(event) => { const { excludeCurrent: _excludeCurrent, ...without } = list; replaceList(index, event.target.checked ? { ...without, excludeCurrent: true } : without); }} /></label>}
         <label className="e-field"><span>並べ替えるフィールド</span><select value={list.order?.fieldId ?? ""} onChange={(event) => {
           const { order: _order, ...without } = list;
           replaceList(index, event.target.value ? { ...without, order: { fieldId: event.target.value, direction: "desc" } } : without);

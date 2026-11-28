@@ -28,7 +28,7 @@ node scripts/migrate-kamakura-blocks.mjs input.json > result.json
 
 | `kind` | 追加の指定 |
 | --- | --- |
-| `cms-list`、`cms-detail` | 通常の要素で構成した `body` と既存 CMS 契約の `binding`。旧スロットのスタイルを移す場合は `slotBindings` でスロット名と要素IDを対応付ける |
+| `cms-list`、`cms-detail` | 通常の要素で構成した `body` と既存 CMS 契約の `binding`。旧スロットのスタイルを移す場合は `slotBindings` でスロット名と要素IDを対応付ける。`cms-detail` の `body` には一覧の部品の節点を置け、同じ版の `cms-list` で変換する（関連記事・作品）。ほかの置き換えは置けない |
 | `carousel` | なし。既存の表示文書とカルーセルの設定を使う |
 | `frame` | `embed` に移行先でも使える公開 URL と表示名を指定する。旧表示にある単一の iframe と一致する場合に変換する |
 | `managed-embed` | 移行先で登録した `refId`。必要に応じて `background` と `initialHeight` |
