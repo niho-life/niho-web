@@ -29,7 +29,9 @@ test("managed editor accepts the project's custom domain alongside its shared or
   const signal = new AbortController().signal;
 
   assert.equal((await adapter.listPages(project.site.id, signal)).length, 1);
-  assert.deepEqual((await adapter.listSites(signal))[0].domains, project.site.domains);
+  const [listed] = await adapter.listSites(signal);
+  assert.deepEqual(listed.domains, project.site.domains);
+  assert.deepEqual(listed.structuredData.map(({ id }) => id), ["profileOrganization", "profilePerson"]);
 
   catalogDomains = ["https://sites.example"];
   await adapter.listPages(project.site.id, signal);

@@ -6,7 +6,7 @@ import { escapeHtml } from "./managed-cms-model.js";
 import { cmsRichTextNodes, cmsRichTextPlainText, decodeCmsReleaseRichText, renderCmsRichTextHtml } from "./managed-cms-rich-text.js";
 import { emptyManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { managedPublicHead, publicResourceSource } from "./managed-public-policy.js";
-import { ManagedPagePublicationError } from "./managed-page-publication.js";
+import { ManagedPagePublicationError, managedBreadcrumb, type ManagedBreadcrumbPages } from "./managed-page-publication.js";
 import { sha256Text, type PublishedRoute, type PublishedRouteInput } from "./managed-publication.js";
 
 export function cmsCollectionPath(prefix: string | null): string | null {
@@ -92,6 +92,7 @@ async function renderCmsRoute(snapshot: CmsReleaseSnapshot, candidate: CmsStatic
   readonly siteName: string;
   readonly policy: ManagedPublicPolicy;
   readonly alternates: readonly CmsReleaseSnapshot[];
+  readonly breadcrumbPages: ManagedBreadcrumbPages;
 }) {
   const { origin, prefix, siteName, policy } = input;
   const { path, kind } = candidate;
@@ -152,27 +153,23 @@ async function renderCmsRoute(snapshot: CmsReleaseSnapshot, candidate: CmsStatic
     const otherPath = routePath(other, kind, candidate.collectionId, candidate.itemId);
     if (otherPath) alternatives.push({ locale: other.locale.toLowerCase(), url: `${origin}${prefix}${otherPath}` });
   }
+  let links = "";
   if (!noindex && alternatives.length > 1) {
     const fallback = alternatives.find(({ locale }) => locale === "ja") ?? alternatives[0]!;
-    const links = alternatives.map(({ locale, url }) => `<link rel="alternate" hreflang="${escapeHtml(locale)}" href="${escapeHtml(url)}">`).join("");
-    const structured = jsonLd({ "@context": "https://schema.org", "@graph": [
-      { "@type": "WebSite", "@id": `${origin}/#website`, url: `${origin}/`, name: effectiveSiteName, ...(seo.description ? { description: seo.description } : {}) },
-      ...(seo.organization ? [{ "@type": "Organization", "@id": `${origin}/#organization`, name: seo.organization.name, url: seo.organization.url,
-        ...(seo.organization.logo ? { logo: seo.organization.logo } : {}), ...(seo.organization.sameAs.length ? { sameAs: seo.organization.sameAs } : {}) }] : []),
-      { "@type": kind === "item" ? "Article" : "CollectionPage", "@id": `${publicUrl}#page`, url: publicUrl, headline: candidate.title ?? "CMS",
-        inLanguage: snapshot.locale, isPartOf: { "@id": `${origin}/#website` }, ...(description ? { description } : {}) }
-    ] });
-    return { html: `<!doctype html><html lang="${escapeHtml(snapshot.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(candidate.title ?? "CMS")}</title>${metadata}${links}<link rel="alternate" hreflang="x-default" href="${escapeHtml(fallback.url)}">${structured}${head.scripts}</head><body><main><h1>${escapeHtml(candidate.title ?? "CMS")}</h1>${body}</main></body></html>`,
-      contentSecurityPolicy: head.csp, noindex };
+    links = alternatives.map(({ locale, url }) => `<link rel="alternate" hreflang="${escapeHtml(locale)}" href="${escapeHtml(url)}">`).join("")
+      + `<link rel="alternate" hreflang="x-default" href="${escapeHtml(fallback.url)}">`;
   }
+  const breadcrumb = managedBreadcrumb({ locale: snapshot.locale, path, origin, prefix, siteName: effectiveSiteName,
+    ownName: candidate.title ?? "CMS", pages: input.breadcrumbPages, keepNoindex: noindex });
   const structured = jsonLd({ "@context": "https://schema.org", "@graph": [
     { "@type": "WebSite", "@id": `${origin}/#website`, url: `${origin}/`, name: effectiveSiteName, ...(seo.description ? { description: seo.description } : {}) },
     ...(seo.organization ? [{ "@type": "Organization", "@id": `${origin}/#organization`, name: seo.organization.name, url: seo.organization.url,
       ...(seo.organization.logo ? { logo: seo.organization.logo } : {}), ...(seo.organization.sameAs.length ? { sameAs: seo.organization.sameAs } : {}) }] : []),
     { "@type": kind === "item" ? "Article" : "CollectionPage", "@id": `${publicUrl}#page`, url: publicUrl, headline: candidate.title ?? "CMS",
-      inLanguage: snapshot.locale, isPartOf: { "@id": `${origin}/#website` }, ...(description ? { description } : {}) }
+      inLanguage: snapshot.locale, isPartOf: { "@id": `${origin}/#website` }, ...(description ? { description } : {}) },
+    ...(breadcrumb ? [breadcrumb] : [])
   ] });
-  return { html: `<!doctype html><html lang="${escapeHtml(snapshot.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(candidate.title ?? "CMS")}</title>${metadata}${structured}${head.scripts}</head><body><main><h1>${escapeHtml(candidate.title ?? "CMS")}</h1>${body}</main></body></html>`,
+  return { html: `<!doctype html><html lang="${escapeHtml(snapshot.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(candidate.title ?? "CMS")}</title>${metadata}${links}${structured}${head.scripts}</head><body><main><h1>${escapeHtml(candidate.title ?? "CMS")}</h1>${body}</main></body></html>`,
     contentSecurityPolicy: head.csp, noindex };
 }
 
@@ -189,11 +186,11 @@ export async function prepareManagedCmsStaticRoutes(input: {
   const policy = input.policy ?? emptyManagedPublicPolicy();
   const candidates = await Promise.all(input.snapshots.map(async (snapshot) => ({ snapshot, routes: await routeCandidates(snapshot) })));
   const previousPaths = new Map(input.previousRoutes.map((route) => [route.path, route]));
-  async function* renderRoutes(): AsyncGenerator<PublishedRouteInput> {
+  async function* renderRoutes(breadcrumbPages: ManagedBreadcrumbPages): AsyncGenerator<PublishedRouteInput> {
     for (const { snapshot, routes } of candidates) for (const route of routes) {
       try {
         const rendered = await renderCmsRoute(snapshot, route, { origin: input.origin, prefix: input.prefix, siteName: input.siteName,
-          policy, alternates: input.snapshots });
+          policy, alternates: input.snapshots, breadcrumbPages });
         const previous = previousPaths.get(route.path);
         const lastModified = snapshot.locale !== input.updatedLocale && previous?.pageId === route.pageId ? previous.lastModified : undefined;
         const { kind: _kind, collectionId: _collectionId, itemId: _itemId, ...metadata } = route;
@@ -205,5 +202,7 @@ export async function prepareManagedCmsStaticRoutes(input: {
       }
     }
   }
-  return { routes: renderRoutes(), paths: candidates.flatMap(({ routes }) => routes.map(({ path }) => path)) };
+  const pages = candidates.flatMap(({ routes }) => routes.map(({ locale, path, title }) =>
+    ({ locale, path, ...(title === undefined ? {} : { title }), noindex: policy.seo.robotsPolicy === "noindex" })));
+  return { renderRoutes, pages };
 }

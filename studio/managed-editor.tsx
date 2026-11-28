@@ -19,6 +19,10 @@ import { managedEditorBlocks } from "./managed-embed-editor.js";
 import { createManagedAssetLibrary } from "./managed-asset-library.js";
 
 const VERSION = /^[^\u0000-\u001f\u007f]{1,200}$/u;
+const PROFILE_PRESETS = [
+  { id: "profileOrganization", label: "団体の紹介", description: "CMS 詳細の項目を団体の紹介として出します。" },
+  { id: "profilePerson", label: "人物の紹介", description: "CMS 詳細の項目を人物の紹介として出します。" }
+] as const;
 
 class ManagedApiError extends Error {
   constructor(readonly status: number, readonly code: string, readonly failedUrl?: string, readonly failureMessage?: string) { super(code); }
@@ -139,7 +143,7 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project): 
     try { return await run(); } catch (error) { if (error instanceof ManagedApiError && error.status === 409) return { status: "conflict" }; throw error; }
   };
   return {
-    listSites: async () => current.sites,
+    listSites: async () => current.sites.map((site) => ({ ...site, structuredData: PROFILE_PRESETS })),
     listPages: async (siteId, signal) => {
       if (siteId !== project.site.id) throw new Error("別サイトは参照できません。");
       return (await refresh(signal)).pages;

@@ -68,30 +68,66 @@ function managedSiteMetadata(metadata: PageMetadata, seo: ManagedSiteSeoSettings
   };
 }
 
-type ManagedArticleItem = { readonly headline: string; readonly image?: string };
+type ManagedCmsDetailHead = { readonly title: string; readonly description?: string; readonly image?: string };
+type ManagedBreadcrumbPage = Pick<ManagedPageAlternate, "locale" | "path" | "noindex" | "title">;
+export type ManagedBreadcrumbPages = ReadonlyMap<string, ManagedBreadcrumbPage>;
+const breadcrumbPageKey = (locale: string, path: string) => `${locale}\u0000${path}`;
+
+/** ホーム、同じ言語で公開中の親ページ、このページの順に並べる。 */
+export function managedBreadcrumb(input: { readonly locale: string; readonly path: string; readonly origin: string; readonly prefix: string; readonly siteName: string;
+  readonly ownName: string; readonly pages: ManagedBreadcrumbPages; readonly keepNoindex: boolean;
+}): Record<string, unknown> | null {
+  const { locale, path, origin, prefix } = input;
+  const language = locale.split("-")[0]!.toLowerCase();
+  if (localizedPathIdentity(locale, path) === "/") return null;
+  const pageAt = (value: string) => input.pages.get(breadcrumbPageKey(locale, value));
+  const localeHome = `/${language}`;
+  const home = pageAt(localeHome) ? localeHome : pageAt("/") ? "/" : null;
+  const items = [{ name: input.ownName, path }];
+  for (let parent = path.slice(0, path.lastIndexOf("/")); parent && parent !== home && parent !== localeHome; parent = parent.slice(0, parent.lastIndexOf("/"))) {
+    const page = pageAt(parent);
+    if (page?.title && (input.keepNoindex || !page.noindex)) items.unshift({ name: page.title, path: parent });
+  }
+  if (home && (input.keepNoindex || !pageAt(home)?.noindex)) items.unshift({ name: input.siteName, path: home });
+  if (items.length < 2) return null;
+  return { "@type": "BreadcrumbList", "@id": `${origin}${prefix}${path}#breadcrumb`,
+    itemListElement: items.map(({ name, path: itemPath }, index) => ({ "@type": "ListItem", position: index + 1, name, item: `${origin}${prefix}${itemPath}` })) };
+}
+
 function managedStructuredData(document: PageDocument, publicUrl: string, origin: string, fallbackSiteName: string, seo = emptyManagedPublicPolicy().seo,
-  article?: ManagedArticleItem): string {
+  detail?: ManagedCmsDetailHead, breadcrumb?: Record<string, unknown> | null): string {
   const siteName = seo.siteName ?? fallbackSiteName;
+  const description = document.meta?.description ?? seo.description;
   const graph: Record<string, unknown>[] = [
     { "@type": "WebSite", "@id": `${origin}/#website`, url: `${origin}/`, name: siteName, inLanguage: document.locale, ...(seo.description ? { description: seo.description } : {}) },
     { "@type": "WebPage", "@id": `${publicUrl}#webpage`, url: publicUrl, name: document.title,
-      inLanguage: document.locale, isPartOf: { "@id": `${origin}/#website` }, ...((document.meta?.description ?? seo.description) ? { description: document.meta?.description ?? seo.description } : {}) }
+      inLanguage: document.locale, isPartOf: { "@id": `${origin}/#website` }, ...(description ? { description } : {}) }
   ];
   if (seo.organization) graph.push({ "@type": "Organization", "@id": `${origin}/#organization`, name: seo.organization.name,
     url: seo.organization.url, ...(seo.organization.logo ? { logo: seo.organization.logo } : {}), ...(seo.organization.sameAs.length ? { sameAs: seo.organization.sameAs } : {}) });
+  if (breadcrumb) graph.push(breadcrumb);
   const types: Record<string, string> = { organization: "Organization", localBusiness: "LocalBusiness", website: "WebSite", webPage: "WebPage", article: "Article" };
+  let hasProfile = false;
   for (const id of document.meta?.structuredData ?? []) {
     if (id === "organization" && seo.organization) continue;
+    if (id === "profileOrganization" || id === "profilePerson") {
+      if (detail && !hasProfile) {
+        const profile = { name: detail.title, url: publicUrl, ...(detail.description ? { description: detail.description } : {}) };
+        graph.push({ "@type": "ProfilePage", "@id": `${publicUrl}#profile`, ...profile,
+          mainEntity: { "@type": id === "profileOrganization" ? "Organization" : "Person", "@id": `${publicUrl}#entity`, ...profile,
+            ...(detail.image ? { image: detail.image } : {}) } });
+        hasProfile = true;
+      }
+      continue;
+    }
     const type = types[id];
-    // CMS 詳細（項目が決まっている）の Article は、項目の見出し・画像・詳細の URL を使う。
-    if (id === "article" && article) {
-      graph.push({ "@type": "Article", "@id": `${publicUrl}#${id}`, name: article.headline, headline: article.headline, url: publicUrl,
-        ...(article.image ? { image: article.image } : {}),
-        ...((document.meta?.description ?? seo.description) ? { description: document.meta?.description ?? seo.description } : {}) });
+    if (id === "article" && detail) {
+      graph.push({ "@type": "Article", "@id": `${publicUrl}#${id}`, name: detail.title, headline: detail.title, url: publicUrl,
+        ...(detail.image ? { image: detail.image } : {}), ...(detail.description ? { description: detail.description } : {}) });
       continue;
     }
     if (type) graph.push({ "@type": type, "@id": `${publicUrl}#${id}`, name: siteName, url: origin,
-      ...((document.meta?.description ?? seo.description) ? { description: document.meta?.description ?? seo.description } : {}) });
+      ...(description ? { description } : {}) });
   }
   return `<script type="application/ld+json">${JSON.stringify({ "@context": "https://schema.org", "@graph": graph })
     .replaceAll("<", "\\u003c").replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029")}</script>`;
@@ -102,7 +138,7 @@ export function localizedPathIdentity(locale: string, path: string): string {
   return path === localePrefix ? "/" : path.startsWith(`${localePrefix}/`) ? path.slice(localePrefix.length) : path;
 }
 
-export type ManagedPageAlternate = { readonly pageId: string; readonly locale: string; readonly path: string; readonly noindex?: boolean };
+export type ManagedPageAlternate = { readonly pageId: string; readonly locale: string; readonly path: string; readonly noindex?: boolean; readonly title?: string };
 
 async function managedPageHreflang(db: ManagedD1, siteId: string, locale: string, path: string, origin: string, prefix: string,
   hidden: boolean, store?: CmsStore, candidate?: PageDocument,
@@ -162,8 +198,9 @@ export async function renderManagedPage(input: {
   readonly forceNoindex?: boolean;
   readonly includeCandidate?: boolean;
   readonly alternatePages?: readonly ManagedPageAlternate[];
+  readonly breadcrumbPages?: ManagedBreadcrumbPages;
   readonly replacedPages?: readonly Pick<ManagedPageAlternate, "pageId" | "locale">[];
-  /** CMS 詳細で項目が決まっているとき true。Article の構造化データに項目の値を使う。 */
+  /** CMS 詳細で項目が決まっているとき true。構造化データに項目の head を使う。 */
   readonly cmsDetailItem?: boolean;
   /** PUBLIC_IMAGE_RESIZING=cloudflare のときの Studio 画像 origin。無ければ srcset を作らない。 */
   readonly imageResizeOrigin?: string | undefined;
@@ -182,9 +219,14 @@ export async function renderManagedPage(input: {
       input.alternatePages, input.replacedPages),
     plan.head(policy.seo.ga4MeasurementId)
   ]);
+  const breadcrumb = input.breadcrumbPages ? managedBreadcrumb({ locale: rendered.locale, path: alternatePath, origin, prefix,
+    siteName: policy.seo.siteName ?? siteName, pages: input.breadcrumbPages, keepNoindex: policy.seo.robotsPolicy === "noindex",
+    ownName: input.cmsDetailItem ? rendered.title : input.breadcrumbPages.get(breadcrumbPageKey(rendered.locale, alternatePath))?.title ?? rendered.title }) : null;
+  const detail = input.cmsDetailItem ? { title: metadata.title,
+    ...(metadata.description ? { description: metadata.description } : {}),
+    ...(metadata.openGraph.image ? { image: metadata.openGraph.image.url } : {}) } : undefined;
   const head = renderPageHead(metadata) + alternates + managedVerificationTags(policy.seo)
-    + managedStructuredData(rendered, publicUrl, origin, siteName, policy.seo,
-      input.cmsDetailItem ? { headline: rendered.title, ...(metadata.openGraph.image ? { image: metadata.openGraph.image.url } : {}) } : undefined);
+    + managedStructuredData(rendered, publicUrl, origin, siteName, policy.seo, detail, breadcrumb);
   const body = renderPageToHtml(rendered, managedPublicBlocks, {
     blankEmbeds: createBlankEmbedRegistry({ parentOrigin: origin, entries: [] }), assets: plan.assets,
     imageHints: plan.imageHints,
@@ -199,6 +241,7 @@ export type ManagedPagePublicationTarget = {
   readonly pageId: string;
   readonly locale: string;
   readonly path: string;
+  readonly title: string;
   readonly sourceRevision: number;
   readonly public: boolean;
   readonly bindings?: CmsPageBindingsDocument | null;
@@ -275,8 +318,8 @@ export async function prepareManagedPagePublicationBatch(input: {
   readonly publicationId: string;
   readonly publicUrl: URL;
   readonly publicPrefix: string;
-  readonly additionalRoutes?: AsyncIterable<PublishedRouteInput>;
-  readonly additionalPaths?: readonly string[];
+  readonly additionalRoutes?: (pages: ManagedBreadcrumbPages) => AsyncIterable<PublishedRouteInput>;
+  readonly additionalPages?: readonly ManagedBreadcrumbPage[];
   readonly redirects?: readonly ManagedSiteRedirect[];
 }) {
   const { store, targets, publicUrl, publicPrefix } = input;
@@ -307,8 +350,7 @@ export async function prepareManagedPagePublicationBatch(input: {
 
   const replaced = new Set(input.replacePages.map(({ pageId, locale }) => `${pageId}\u0000${locale}`));
   const alternatePages: ManagedPageAlternate[] = (input.replaceAll ? [] : manifest?.routes ?? [])
-    .filter((route) => !replaced.has(`${route.pageId}\u0000${route.locale}`))
-    .map((route) => ({ pageId: route.pageId, locale: route.locale, path: route.path, ...(route.noindex === undefined ? {} : { noindex: route.noindex }) }));
+    .filter((route) => !replaced.has(`${route.pageId}\u0000${route.locale}`));
   for (const target of targets) {
     const paths = publicationPaths(target);
     const previous = manifest?.routes.find((route) => route.pageId === target.pageId
@@ -319,11 +361,14 @@ export async function prepareManagedPagePublicationBatch(input: {
       : await target.readDocument().then((document) => document.meta?.noindex === true).catch((error) => {
         throw new ManagedPagePublicationError(`${origin}${publicPrefix}${target.path}`, { cause: error });
       });
-    alternatePages.push(...paths.map((path) => ({ pageId: target.pageId, locale: target.locale, path, noindex: sourceNoindex })));
+    alternatePages.push(...paths.map((path) => ({ pageId: target.pageId, locale: target.locale, path, noindex: sourceNoindex,
+      ...(target.bindings?.detail ? {} : { title: target.title }) })));
   }
 
+  const breadcrumbPages = new Map([...alternatePages, ...(input.additionalPages ?? [])]
+    .map((page) => [breadcrumbPageKey(page.locale, page.path), page]));
   const redirects = input.redirects ?? redirectRows?.results ?? [];
-  const knownPaths = [...alternatePages.map(({ path }) => path), ...(input.additionalPaths ?? []),
+  const knownPaths = [...alternatePages.map(({ path }) => path), ...(input.additionalPages ?? []).map(({ path }) => path),
     ...redirects.map(({ fromPath }) => fromPath)].map((path) => publicPrefix + path);
   const warnings: EditorReleaseWarning[] = [];
   function inspect(route: PublishedRouteInput) {
@@ -366,7 +411,7 @@ export async function prepareManagedPagePublicationBatch(input: {
           const canonicalPath = /[A-Z]/u.test(path) ? path.toLowerCase() : path;
           const rendered = await renderManagedPage({ db: store.db, store, document: framed, policy, origin, prefix: publicPrefix,
             path: canonicalPath, alternatePath: path, publicPath, siteName, embeds, assets: [...assets.values()], imageResizeOrigin: store.imageResizeOrigin,
-            siteStyles, alternatePages, replacedPages: input.replacePages, ...(bindings?.detail ? { cmsDetailItem: true } : {}) });
+            siteStyles, alternatePages, breadcrumbPages, replacedPages: input.replacePages, ...(bindings?.detail ? { cmsDetailItem: true } : {}) });
           const previousPath = target.previousPath === undefined ? path : target.previousPath + path.slice(target.path.length);
           const previousRoute = manifest?.routes.find((route) => route.pageId === target.pageId && route.locale === target.locale
             && route.path === previousPath && route.sourceRevision === target.sourceRevision);
@@ -383,7 +428,7 @@ export async function prepareManagedPagePublicationBatch(input: {
         } catch (error) { throw new ManagedPagePublicationError(activeUrl, { cause: error }); }
       }
     }
-    for await (const route of input.additionalRoutes ?? []) {
+    for await (const route of input.additionalRoutes?.(breadcrumbPages) ?? []) {
       activeUrl = origin + publicPrefix + route.path;
       inspect(route);
       yield route;
