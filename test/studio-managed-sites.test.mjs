@@ -3814,14 +3814,21 @@ testWithD1("Kamakura import keeps a draft identical to the published version as 
 
 const frameElement = (id, tag, children, attrs) => ({ type: "element", id, tag, children, ...(attrs ? { attrs } : {}) });
 const frameText = (text) => [{ type: "text", text }];
-const jaFrame = () => ({ header: [frameElement("site-header", "header", [
-  frameElement("site-logo", "img", [], { src: "https://img.example.test/logo.png", alt: "ロゴ" }),
-  frameElement("site-menu", "a", frameText("ページ一覧"), { href: "/menu" }),
-  frameElement("site-menu-trigger", "button", frameText("メニューを開く"), { id: "site-menu-trigger", type: "button" })])],
-footer: [frameElement("site-footer", "footer", frameText("共通フッター"))],
-overlays: [{ id: "site-menu", label: "サイトメニュー", triggerIds: ["site-menu-trigger"], closeIds: ["site-menu-close"], body: [frameElement("site-menu-panel", "nav", [
-  frameElement("site-menu-about", "a", frameText("会社について"), { href: "/about" }),
-  frameElement("site-menu-close", "button", frameText("閉じる"), { id: "site-menu-close", type: "button" })]) }] });
+const jaFrame = () => ({
+  header: [frameElement("site-header", "header", [
+    frameElement("site-logo", "img", [], { src: "https://img.example.test/logo.png", alt: "ロゴ" }),
+    frameElement("site-menu", "a", frameText("ページ一覧"), { href: "/menu" }),
+    frameElement("site-menu-trigger", "button", frameText("メニューを開く"), { id: "site-menu-trigger", type: "button" })
+  ])],
+  footer: [frameElement("site-footer", "footer", frameText("共通フッター"))],
+  overlays: [{
+    id: "site-menu", label: "サイトメニュー", triggerIds: ["site-menu-trigger"], closeIds: ["site-menu-close"],
+    body: [frameElement("site-menu-panel", "nav", [
+      frameElement("site-menu-about", "a", frameText("会社について"), { href: "/about" }),
+      frameElement("site-menu-close", "button", frameText("閉じる"), { id: "site-menu-close", type: "button" })
+    ])]
+  }]
+});
 const nodeIds = (html) => [...new JSDOM(html).window.document.querySelectorAll("[data-nw-node]")].map((node) => node.getAttribute("data-nw-node"));
 
 testWithD1("a shared frame wraps fixed, bound detail and English-less pages once the site styles are published", async (t) => {

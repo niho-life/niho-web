@@ -357,6 +357,6 @@ test("site frame overlays validate unique IDs and real frame controls", () => {
   assert.deepEqual(parseSiteStylesWithFrame({ frame }).frame.ja.overlays, [overlay]);
   assert.throws(() => parseSiteStylesWithFrame({ frame: { ja: { ...frame.ja, overlays: [{ ...overlay, triggerIds: ["missing"] }] } } }), /binding must match exactly one frame HTML id/u);
   assert.throws(() => parseSiteStylesWithFrame({ frame: { ja: { ...frame.ja, overlays: [overlay, overlay] } } }), /duplicate overlay ID/u);
-  assert.throws(() => parseSiteStylesWithFrame({ frame: { ja: { ...frame.ja, overlays: [{ ...overlay, label: "あ".repeat(161) }] } }));
-  assert.throws(() => parseSiteStylesWithFrame({ frame: { ja: { ...frame.ja, overlays: [{ ...overlay, triggerIds: Array.from({ length: 17 }, (_, index) => `open-${index}`) }] } }));
+  assert.throws(() => parseSiteStylesWithFrame({ frame: { ja: { ...frame.ja, overlays: [{ ...overlay, label: "あ".repeat(161) }] } } }));
+  assert.throws(() => parseSiteStylesWithFrame({ frame: { ja: { ...frame.ja, overlays: [{ ...overlay, triggerIds: Array.from({ length: 17 }, (_, index) => `open-${index}`) }] } } }));
 });
