@@ -120,7 +120,8 @@ function BindingForm({ adapter, target, document, version, saved, selectedNode, 
           : list.filter && <label className="e-field"><span>{"includes" in list.filter ? "含む値" : "一致する値"}</span>{filterField?.type === "select"
             ? <select value={"includes" in list.filter ? String(list.filter.includes) : list.filter.equals} onChange={(event) => replaceList(index, { ...list, filter: "includes" in list.filter! ? { fieldId: list.filter!.fieldId, includes: event.target.value } : { fieldId: list.filter!.fieldId, equals: event.target.value } })}><option value="">選択</option>{filterField.options.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}</select>
             : <input value={"includes" in list.filter ? String(list.filter.includes) : list.filter.equals} onChange={(event) => replaceList(index, { ...list, filter: "includes" in list.filter! ? { fieldId: list.filter!.fieldId, includes: event.target.value } : { fieldId: list.filter!.fieldId, equals: event.target.value } })} />}</label>}
-        {list.filter && "includes" in list.filter && filterField?.type === "reference" && filterField.collectionId === working.detail?.collectionId
+        {list.filter && "includes" in list.filter && filterField?.type === "reference"
+          && (typeof list.filter.includes === "object" || filterField.collectionId === working.detail?.collectionId)
           && <label className="e-field"><span>表示中の項目で絞る</span><input type="checkbox" checked={typeof list.filter.includes === "object"}
             onChange={(event) => replaceList(index, { ...list, filter: { fieldId: list.filter!.fieldId, includes: event.target.checked ? { current: true } : "" } })} /></label>}
         {(list.excludeCurrent || working.detail && working.detail.collectionId === list.collectionId)

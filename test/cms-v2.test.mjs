@@ -14,6 +14,7 @@ import { parsePageDocument } from "@niho/web/core";
 import { renderPageToHtml } from "@niho/web/server";
 import { parseCollectionSchemaResult } from "@niho/web/collection-model";
 import { parseCmsDeliverySnapshot, serializeCmsDeliverySnapshot } from "../dist/cms-delivery-contract.js";
+import { pageCmsBindingsSchema } from "../dist/editing-page-operations.js";
 import { circlesDefinition, postsDefinition, tagsDefinition } from "./collection-fixtures.mjs";
 
 const siteId = "demo-site", locale = "ja", now = "2026-11-26T10:00:00Z", later = "2026-11-26T12:00:00Z";
@@ -192,6 +193,42 @@ test("CMS list filters can follow the current detail item and exclude it from sa
   assert.throws(() => resolve(bind([list({ filter })], { collectionId: "posts", slugFieldId: "field-slug", fields: [{ nodeId: "head", target: "text", fieldId: "field-title" }] })), /詳細のコレクションと違います/u);
   assert.throws(() => resolve(bind([list({ excludeCurrent: true })])), /同じコレクション/u);
   assert.throws(() => resolve(bind([list({ filter: { fieldId: "field-days", includes: { current: true } } })])), /詳細のコレクションと違います/u);
+});
+
+// discovery の JSON Schema の部分集合（type・const・enum・pattern・長さ・oneOf・object・array）だけを確かめる。
+function schemaAccepts(schema, value) {
+  if (schema === true) return true;
+  if (schema === false) return false;
+  if (schema.oneOf) return schema.oneOf.filter((entry) => schemaAccepts(entry, value)).length === 1;
+  if ("const" in schema && value !== schema.const) return false;
+  if (schema.enum && !schema.enum.includes(value)) return false;
+  if (schema.type === "string" && (typeof value !== "string" || schema.pattern && !new RegExp(schema.pattern, "u").test(value)
+    || schema.minLength !== undefined && value.length < schema.minLength || schema.maxLength !== undefined && value.length > schema.maxLength)) return false;
+  if (schema.type === "integer" && (!Number.isInteger(value) || schema.minimum !== undefined && value < schema.minimum || schema.maximum !== undefined && value > schema.maximum)) return false;
+  if (schema.type === "array") return Array.isArray(value) && value.every((entry) => schemaAccepts(schema.items, entry));
+  if (schema.type === "object") {
+    if (!value || typeof value !== "object" || Array.isArray(value) || (schema.required ?? []).some((key) => !(key in value))) return false;
+    return Object.entries(value).every(([key, entry]) => schema.properties?.[key] ? schemaAccepts(schema.properties[key], entry)
+      : schema.additionalProperties !== false && schemaAccepts(schema.additionalProperties ?? true, entry));
+  }
+  return true;
+}
+
+test("The pages discovery schema declares date formats, hide-when-empty and current-item list bindings (#588, #589)", () => {
+  const bindings = { schemaVersion: 1, siteId: "site", pageId: "page", locale: "ja", lists: [
+    { templateNodeId: "story", collectionId: "posts", limit: 4, filter: { fieldId: "field-related", includes: { current: true } }, excludeCurrent: true,
+      fields: [{ nodeId: "date", fieldId: "field-date", target: "text", format: { pattern: "YYYY/MM/DD", timeZone: "Asia/Tokyo" }, hideWhenEmpty: true },
+        { nodeId: "link", fieldId: "field-url", target: "link", hideWhenEmpty: "card" }] },
+    { templateNodeId: "tag", collectionId: "posts", limit: 4, filter: { fieldId: "field-tags", includes: "tag-1" }, fields: [] }],
+  detail: { collectionId: "circles", slugFieldId: "field-slug", fields: [{ nodeId: "head", fieldId: "field-title", target: "text", hideWhenEmpty: true }] } };
+  assert.equal(schemaAccepts(pageCmsBindingsSchema, bindings), true);
+  assert.equal(schemaAccepts(pageCmsBindingsSchema, null), true);
+  const changed = (edit) => { const copy = structuredClone(bindings); edit(copy); return schemaAccepts(pageCmsBindingsSchema, copy); };
+  assert.equal(changed((copy) => { copy.lists[0].excludeCurrent = false; }), false);
+  assert.equal(changed((copy) => { copy.lists[0].filter.includes = { current: false }; }), false);
+  assert.equal(changed((copy) => { copy.lists[0].fields[1].format = { pattern: "YYYY/MM/DD" }; }), false, "format is only for text");
+  assert.equal(changed((copy) => { copy.lists[0].fields[0].format.pattern = "DD/MM"; }), false);
+  assert.equal(changed((copy) => { copy.lists[0].fields[0].hideWhenEmpty = false; }), false);
 });
 
 class MemoryHost {
