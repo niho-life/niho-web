@@ -19,6 +19,15 @@ export type LayerLabels = {
 
 const textTags = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "span", "label", "button", "a"]);
 const plain = (node: PageNode): string => node.type === "text" ? node.text : node.type === "element" ? node.children.map(plain).join(" ") : "";
+const firstText = (node: PageNode): string => {
+  if (node.type === "text") return node.text;
+  if (node.type !== "element") return "";
+  for (const child of node.children) {
+    const value = firstText(child);
+    if (value.trim()) return value;
+  }
+  return "";
+};
 const searchableText = (node: PageNode): string => {
   if (node.type === "text") return node.text;
   if (node.type === "element") return node.children.map(searchableText).join(" ");
@@ -37,8 +46,8 @@ export const elementTypeLabel: Record<ElementTag, string> = {
   blockquote: "引用", figure: "図版", figcaption: "図版説明", br: "改行", hr: "区切り", time: "日時", details: "開閉領域", summary: "開閉見出し",
   form: "フォーム", label: "項目ラベル", input: "入力欄", textarea: "複数行入力", select: "選択メニュー", option: "選択肢", button: "ボタン", fieldset: "選択肢グループ", legend: "グループ見出し"
 };
-/** レイヤー名は文書へ複製せず、現在のノードから人向けに投影する。raw text は親要素の内容なので行を作らない。文字を持たない要素はセクション・箇条書きなど種類の名前にする。 */
-export function layerLabel(node: Exclude<PageNode, { type: "text" }>, labels: LayerLabels = {}): string {
+/** レイヤー一覧以外でも使う、要素の意味・明示名に基づく表示名。 */
+export function layerTypeLabel(node: Exclude<PageNode, { type: "text" }>, labels: LayerLabels = {}): string {
   if (node.name !== undefined) return node.name;
   if (node.type === "component") return labels.blocks?.[node.block] ?? "コンポーネント";
   if (node.type === "instance") return labels.components?.get(node.component) ?? "コンポーネント";
@@ -51,6 +60,17 @@ export function layerLabel(node: Exclude<PageNode, { type: "text" }>, labels: La
     return value || "テキスト";
   }
   return elementTypeLabel[node.tag] ?? "ボックス";
+}
+
+/** レイヤー一覧では、名前のない構造要素に種類と先頭の内容を表示する。 */
+export function layerLabel(node: Exclude<PageNode, { type: "text" }>, labels: LayerLabels = {}): string {
+  const base = layerTypeLabel(node, labels);
+  if (node.type !== "element" || node.name !== undefined || node.icon || node.embed || textTags.has(node.tag)
+    || ["img", "picture", "video"].includes(node.tag)) return base;
+  const accessibleName = [node.attrs?.["aria-label"], node.attrs?.title]
+    .find((value): value is string => typeof value === "string" && value.trim() !== "");
+  const content = excerpt(accessibleName ?? firstText(node));
+  return content ? `${elementTypeLabel[node.tag] ?? "ボックス"}: ${content}` : base;
 }
 
 export function layerKind(node: Exclude<PageNode, { type: "text" }>): LayerKind {

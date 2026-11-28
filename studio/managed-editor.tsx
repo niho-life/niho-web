@@ -91,10 +91,52 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project): 
   const base = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/editor`;
   const editingApi = createPageEditingApiClient({ origin: typeof window === "undefined" ? "https://studio.invalid" : window.location.origin,
     siteId: project.site.id, basePath: "/api/edit/v1", credentials: "same-origin", preferLegacyDiscovery: true });
-  const siteSettings = createEditingApiSiteSettingsFacade(editingApi, project.site.id, { title: project.site.name, locale: "ja" });
+  type SiteStylesSnapshot = Awaited<ReturnType<typeof editingApi.readSiteStyles>>;
+  let siteStylesRead: Promise<SiteStylesSnapshot> | undefined;
+  let siteStylesCache: { readonly snapshot: SiteStylesSnapshot; readonly expiresAt: number } | undefined;
+  const invalidateSiteStyles = () => { siteStylesRead = undefined; siteStylesCache = undefined; };
+  const waitForSignal = <T,>(pending: Promise<T>, signal?: AbortSignal): Promise<T> => {
+    if (!signal) return pending;
+    if (signal.aborted) return Promise.reject(new DOMException("Aborted", "AbortError"));
+    return new Promise((resolve, reject) => {
+      const abort = () => { signal.removeEventListener("abort", abort); reject(new DOMException("Aborted", "AbortError")); };
+      signal.addEventListener("abort", abort, { once: true });
+      pending.then((value) => { signal.removeEventListener("abort", abort); resolve(value); }, (error) => {
+        signal.removeEventListener("abort", abort); reject(error);
+      });
+    });
+  };
+  const readSiteStyles = (signal?: AbortSignal): Promise<SiteStylesSnapshot> => {
+    if (signal?.aborted) return Promise.reject(new DOMException("Aborted", "AbortError"));
+    if (siteStylesCache && siteStylesCache.expiresAt > Date.now()) return waitForSignal(Promise.resolve(siteStylesCache.snapshot), signal);
+    let pending = siteStylesRead;
+    if (!pending) {
+      pending = editingApi.readSiteStyles();
+      siteStylesRead = pending;
+      void pending.then((snapshot) => {
+        if (siteStylesRead !== pending) return;
+        siteStylesRead = undefined;
+        siteStylesCache = { snapshot, expiresAt: Date.now() + 2000 };
+      }, () => { if (siteStylesRead === pending) invalidateSiteStyles(); });
+    }
+    return waitForSignal(pending, signal);
+  };
+  const sharedEditingApi = {
+    ...editingApi,
+    readSiteStyles,
+    async editSiteStyles(input: Parameters<typeof editingApi.editSiteStyles>[0], signal?: AbortSignal) {
+      try { return await editingApi.editSiteStyles(input, signal); }
+      finally { invalidateSiteStyles(); }
+    },
+    async publishSiteStyles(input: Parameters<typeof editingApi.publishSiteStyles>[0], signal?: AbortSignal) {
+      try { return await editingApi.publishSiteStyles(input, signal); }
+      finally { invalidateSiteStyles(); }
+    }
+  };
+  const siteSettings = createEditingApiSiteSettingsFacade(sharedEditingApi, project.site.id, { title: project.site.name, locale: "ja" });
   const readDraftStyles = async (siteId: string, signal: AbortSignal): Promise<SiteStyles> => {
     if (siteId !== project.site.id) throw new Error("プロジェクト外のサイトは参照できません。");
-    return (await editingApi.readSiteStyles(signal)).draft.styles;
+    return (await readSiteStyles(signal)).draft.styles;
   };
   const refresh = async (signal: AbortSignal) => { current = catalog(await api(`${base}/catalog`, "GET", undefined, signal)); return current; };
   const conflict = async <T,>(run: () => Promise<T>): Promise<T | { status: "conflict" }> => {
