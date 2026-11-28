@@ -1,7 +1,7 @@
 import { CmsStore, MAX_RETAINED_BYTES, MAX_SNAPSHOT, blobSize, cmsPathReserved, digest, nowSeconds, opaque,
   routeTableKey, snapshotKey, type CmsPublishCommit, type CmsState, type Site } from "./managed-cms-store.js";
 import { planCmsDraftRelease } from "./managed-cms-release.js";
-import { ManagedPagePublicationError, prepareManagedPagePublicationBatch, type ManagedPagePublicationTarget } from "./managed-page-publication.js";
+import { ManagedPagePublicationError, managedPageTitleKey, prepareManagedPagePublicationBatch, type ManagedPagePublicationTarget } from "./managed-page-publication.js";
 import { loadPublishedSiteManifest, preparePublishedManifest, type PreparedPublishedManifest, type PublishedRoute, type PublishedSiteManifest } from "./managed-publication.js";
 import { prepareManagedCmsStaticRoutes } from "./managed-cms-static.js";
 import { MAX_MANAGED_PAGE_BYTES, readPageSource, readPageSourceObject, storePageSource, type PageSourceRow } from "./managed-page-source.js";
@@ -1309,6 +1309,7 @@ async function prepareManagedPublishedPageMutation(store: CmsStore, edition: Man
   const previousRoutes = edition.manifest?.routes ?? [];
   const publishedKeys = new Set(previousRoutes.map((route) => route.pageId + "\u0000" + route.locale));
   const targets: ManagedPagePublicationTarget[] = "readDocument" in mutation ? [mutation] : [];
+  const pageTitles = new Map<string, string>();
   for (const page of edition.pages) {
     const selected = page.page_id === mutation.pageId && page.locale === mutation.locale;
     if (selected ? "readDocument" in mutation || !mutation.public
@@ -1335,6 +1336,7 @@ async function prepareManagedPublishedPageMutation(store: CmsStore, edition: Man
         ? publicationRoute(page, await loadPublishedSiteManifest(store.bucket, siteId, page.published_manifest_key).catch(() => null)) : undefined;
       const lastModified = original?.lastModified
         ?? (page.published_at === null ? undefined : new Date(page.published_at * 1000).toISOString());
+      pageTitles.set(managedPageTitleKey(page.locale, path), page.title);
       targets.push({ ...identity, path, public: true, sourceRevision: pinned.revision,
         ...(bindings ? { bindings } : {}), ...(cms ? { cmsSnapshot: cms } : {}),
         ...(selected ? { previousPath, ...(lastModified ? { lastModified } : {}) } : {}),
@@ -1343,7 +1345,7 @@ async function prepareManagedPublishedPageMutation(store: CmsStore, edition: Man
   }
   const policy = parseManagedPublicPolicy(edition.manifest?.publicPolicy ?? JSON.parse(edition.policyJson), base.origin) ?? emptyManagedPublicPolicy();
   const cms = await prepareManagedCmsStaticRoutes({ snapshots, previousRoutes, origin: base.origin, prefix, siteName: edition.siteName, policy });
-  const prepared = await prepareManagedPagePublicationBatch({ store, siteId, targets, replacePages: [], replaceAll: true,
+  const prepared = await prepareManagedPagePublicationBatch({ store, siteId, targets, replacePages: [], replaceAll: true, pageTitles,
     expectedVersion: edition.publicationVersion, publicationId, publicUrl: base, publicPrefix: prefix, policyMode: "published",
     siteStyles: edition.styles.published.styles, siteStylesVersion: edition.styles.published.version,
     additionalRoutes: cms.routes, additionalPaths: cms.paths,
@@ -1397,6 +1399,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
   const publishedKeys = new Set((edition.manifest?.routes ?? []).map((route) => route.pageId + "\u0000" + route.locale));
   const targets: ManagedPagePublicationTarget[] = [];
   const writes: ManagedPagePublicationWrite[] = [];
+  const pageTitles = new Map<string, string>();
   let requestedDocument: PageDocument | undefined, requestedBindings: CmsPageBindingsDocument | null = null;
   let prepared: NonNullable<Awaited<ReturnType<typeof prepareManagedPagePublicationBatch>>>;
   let cmsNext: { readonly snapshot: CmsReleaseSnapshot; readonly state: CmsState } | null = null;
@@ -1455,6 +1458,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
             if (page === requestedPage) { requestedDocument = document; requestedBindings = bindings; }
             return document;
           } });
+        pageTitles.set(managedPageTitleKey(page.locale, path), page.title);
         // 公開中のまま新しい CMS release で作り直したページは、その release の公開記録を足す。
         if (!current && !unrecorded && !(cmsBound && (route?.sourceRevision ?? source.revision) === page.published_revision)) continue;
         const row: ManagedPageRow = { ...source, project_id: page.project_id, site_id: page.site_id, slug: page.slug,
@@ -1479,7 +1483,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
     const previousCmsRedirectSources = new Set(previousCmsSnapshots.flatMap((snapshot) => snapshot.redirects.map(({ from }) => from)));
     const redirectSources = publishShared || !edition.manifest ? redirectRows.results ?? []
       : (edition.manifest.redirects ?? []).filter(({ fromPath }) => !cmsNext || !previousCmsRedirectSources.has(fromPath));
-    const result = await prepareManagedPagePublicationBatch({ store, siteId, targets, replacePages: [], replaceAll: true,
+    const result = await prepareManagedPagePublicationBatch({ store, siteId, targets, replacePages: [], replaceAll: true, pageTitles,
       expectedVersion: edition.publicationVersion, publicationId: crypto.randomUUID(), publicUrl: base, publicPrefix: prefix,
       policyMode, siteStyles: styles.styles, siteStylesVersion: styles.version, publishSiteStyles: publishStyles,
       additionalRoutes: cms.routes, additionalPaths: cms.paths, redirects: publicReleaseRedirects(redirectSources, cmsSnapshots) });
@@ -1561,6 +1565,7 @@ export async function prepareManagedCmsPublication(store: CmsStore, site: Site, 
   const snapshotsById = new Map(snapshots.map((snapshot) => [snapshot.releaseId, snapshot]));
   const publishedKeys = new Set((manifest?.routes ?? []).map((route) => route.pageId + "\u0000" + route.locale));
   const targets: ManagedPagePublicationTarget[] = [], updatedBindings: ManagedPagePublicationTarget[] = [];
+  const pageTitles = new Map<string, string>();
   const rows = new Map<string, ManagedCmsBoundPage>();
   for (const page of pageResult.results) {
     const key = page.page_id + "\u0000" + page.locale;
@@ -1585,6 +1590,7 @@ export async function prepareManagedCmsPublication(store: CmsStore, site: Site, 
         ...(bindings ? { bindings } : {}), ...(cms ? { cmsSnapshot: cms } : {}),
         readDocument: () => readPageSource(store, pinned, styles) };
       targets.push(target);
+      pageTitles.set(managedPageTitleKey(page.locale, path), page.title);
       if (bindingUpdated && target.sourceRevision === page.published_revision) {
         updatedBindings.push(target);
         rows.set(key, page);
@@ -1597,7 +1603,7 @@ export async function prepareManagedCmsPublication(store: CmsStore, site: Site, 
     origin: base.origin, prefix, siteName: state.site_name, policy });
   const cmsRedirectSources = new Set(previousSnapshots.flatMap((snapshot) => snapshot.redirects.map(({ from }) => from)));
   const pageRedirects = (manifest?.redirects ?? []).filter(({ fromPath }) => !cmsRedirectSources.has(fromPath));
-  const prepared = await prepareManagedPagePublicationBatch({ store, siteId, targets, replacePages: [], replaceAll: true,
+  const prepared = await prepareManagedPagePublicationBatch({ store, siteId, targets, replacePages: [], replaceAll: true, pageTitles,
     expectedVersion: state.version, publicationId: crypto.randomUUID(), publicUrl: base, publicPrefix: prefix,
     additionalRoutes: cms.routes, additionalPaths: cms.paths, policyMode: "published",
     redirects: publicReleaseRedirects(pageRedirects, snapshots) });
