@@ -2,9 +2,12 @@ import { assetKey, uniqueAssetReferences } from "../src/assets.js";
 import { parsePageDocument, type PageDocument, type PageNode } from "../src/core.js";
 import { createBlankEmbedRegistry } from "../src/embeds.js";
 import { managedVerificationTags, type ManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
-import type { SiteStyles } from "../src/site-styles.js";
+import { resolvePageStyles, type SiteStyles } from "../src/site-styles.js";
 import { composeSiteFrame } from "../src/site-frame.js";
 import { renderPageHead, resolvePageMetadata, validatePagePath, type PageMetadata } from "../src/pages.js";
+import { EditorPageRenderer } from "../src/editor-renderer.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import type { CmsPublicAsset, CmsReleaseSnapshot } from "../src/cms-v2.js";
 import { resolveCmsPageBindings, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
 import { cmsRichTextProjection } from "./managed-cms-rich-text.js";
@@ -41,7 +44,9 @@ function prefixedDocument(document: PageDocument, prefix: string, siteStyles?: S
   if (copy.meta?.ogImage && "src" in copy.meta.ogImage && copy.meta.ogImage.src.startsWith("/") && !copy.meta.ogImage.src.startsWith("//")) {
     copy.meta.ogImage.src = `${prefix}${copy.meta.ogImage.src}`;
   }
-  return parsePageDocument(copy, managedBlockContracts, siteStyles ? { siteStyles } : {});
+  // frame がある場合は、直前までに検証済みのページと枠を composeSiteFrame が結合した文書。
+  // overlay の runtime 属性を含む生成済みの枠を document API へ再投入しない。
+  return siteStyles?.frame?.[document.locale] ? copy : parsePageDocument(copy, managedBlockContracts, siteStyles ? { siteStyles } : {});
 }
 function escapeAttribute(value: string): string { return value.replace(/[&<>"']/gu, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!); }
 const PUBLIC_SYSTEM_FONT_STYLE = '<style>html{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Hiragino Sans","Yu Gothic","Meiryo",sans-serif}</style>';
@@ -228,12 +233,14 @@ export async function renderManagedPage(input: {
   const frameOverlays = input.siteStyles?.frame?.[rendered.locale]?.overlays ?? [];
   const head = renderPageHead(metadata) + alternates + managedVerificationTags(policy.seo)
     + managedStructuredData(rendered, publicUrl, origin, siteName, policy.seo, detail, breadcrumb);
-  const body = renderPageToHtml(rendered, managedPublicBlocks, {
-    blankEmbeds: createBlankEmbedRegistry({ parentOrigin: origin, entries: [] }), assets: plan.assets,
-    imageHints: plan.imageHints,
-    ...(frameOverlays.length ? { overlayBindings: frameOverlays } : {}),
-    ...(input.siteStyles ? { siteStyles: input.siteStyles } : {})
-  });
+  const renderOptions = { blankEmbeds: createBlankEmbedRegistry({ parentOrigin: origin, entries: [] }), assets: plan.assets,
+    imageHints: plan.imageHints, ...(frameOverlays.length ? { overlayBindings: frameOverlays } : {}),
+    ...(input.siteStyles ? { siteStyles: input.siteStyles } : {}) };
+  const body = input.siteStyles?.frame?.[rendered.locale]
+    // Pages and frame were validated before composition. EditorPageRenderer is the existing trusted SSR path;
+    // resolving tokens here preserves the strict public renderer's CSS behavior without reparsing generated markers.
+    ? renderToStaticMarkup(createElement(EditorPageRenderer, { document: resolvePageStyles(rendered, input.siteStyles), blocks: managedPublicBlocks, ...renderOptions }))
+    : renderPageToHtml(rendered, managedPublicBlocks, renderOptions);
   const frameOverlayStyle = frameOverlays.length ? `<style>${presentationOverlayCss("[data-nw-frame]")}</style>` : "";
   const html = `<!doctype html><html lang="${escapeAttribute(rendered.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${PUBLIC_SYSTEM_FONT_STYLE}${head}${frameOverlayStyle}${runtime.scripts}</head><body>${body}</body></html>`;
   return { html, contentSecurityPolicy: runtime.csp, metadata, document: rendered };
