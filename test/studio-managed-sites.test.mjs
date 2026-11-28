@@ -4109,10 +4109,10 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
   const schemaDraft = await body(await browser("GET", "/" + schemaPage.pageId), 200);
   const schemaDocument = { ...schemaDraft.document, title: "アクセス・よくある質問",
     meta: { description: "所在地と利用方法の案内です。", structuredData: ["localBusiness", "faqPage", "place"] },
-    body: [frameElement("faq-valid", "details", [frameElement("faq-question", "summary", [frameText("駐車場は"),
-      frameElement("faq-question-emphasis", "strong", frameText("あります")), frameText("か？")]),
-      frameElement("faq-answer", "p", [frameText("近隣の"), frameElement("faq-answer-emphasis", "strong", frameText("駐車場")), frameText("をご利用ください。")]),
-      frameElement("faq-answer-next", "p", [frameText("予約は"), frameElement("faq-answer-emphasis-next", "em", frameText("不要")), frameText("です。")])]),
+    body: [frameElement("faq-valid", "details", [frameElement("faq-question", "summary", [...frameText("駐車場は"),
+      frameElement("faq-question-emphasis", "strong", frameText("あります")), ...frameText("か？")]),
+      frameElement("faq-answer", "p", [...frameText("近隣の"), frameElement("faq-answer-emphasis", "strong", frameText("駐車場")), ...frameText("をご利用ください。")]),
+      frameElement("faq-answer-next", "p", [...frameText("予約は"), frameElement("faq-answer-emphasis-next", "em", frameText("不要")), ...frameText("です。")])]),
     frameElement("faq-empty", "details", [frameElement("faq-empty-question", "summary", frameText("予約できますか？"))])] };
   await body(await browser("PUT", "/" + schemaPage.pageId + "/draft", { expectedVersion: schemaDraft.version, document: schemaDocument }), 200);
   const seo = await body(await browser("GET", "/seo-settings"), 200);
