@@ -285,28 +285,31 @@ async function loadPlaywright(directory) {
   try { return await import("playwright"); } catch { return null; }
 }
 
-/** 2 枚の PNG の画素の差の割合を、ブラウザの canvas で数える。差の画像（PNG）も返す。 */
-async function pixelDifference(page, leftPng, rightPng) {
-  return page.evaluate(async ([left, right]) => {
+/** 2 枚の PNG の画素の差の割合を、ブラウザの canvas で数える。差の画像（PNG）も返す。
+ * fold は最初の画面（表示の高さ）だけの割合。全体の割合は、上で少しずれると下が全部違うと数えるため、両方を出す。 */
+export async function pixelDifference(page, leftPng, rightPng, foldHeight = 800) {
+  return page.evaluate(async ([left, right, fold]) => {
     const bitmap = async (base64) => createImageBitmap(await (await fetch(`data:image/png;base64,${base64}`)).blob());
     const [a, b] = await Promise.all([bitmap(left), bitmap(right)]);
     const width = Math.max(a.width, b.width), height = Math.max(a.height, b.height);
     const pixels = (image) => { const canvas = new OffscreenCanvas(width, height), context = canvas.getContext("2d"); context.drawImage(image, 0, 0); return context.getImageData(0, 0, width, height).data; };
     const [pa, pb] = [pixels(a), pixels(b)];
     const out = new OffscreenCanvas(width, height), context = out.getContext("2d"), diff = context.createImageData(width, height);
-    let different = 0;
+    let different = 0, foldDifferent = 0;
+    const foldPixels = width * Math.min(height, fold);
     for (let index = 0; index < pa.length; index += 4) {
       const delta = Math.abs(pa[index] - pb[index]) + Math.abs(pa[index + 1] - pb[index + 1]) + Math.abs(pa[index + 2] - pb[index + 2]) + Math.abs(pa[index + 3] - pb[index + 3]);
       const changed = delta > 48;
-      if (changed) different += 1;
+      if (changed) { different += 1; if (index / 4 < foldPixels) foldDifferent += 1; }
       diff.data[index] = changed ? 255 : pa[index] * .25 + 191; diff.data[index + 1] = changed ? 0 : pa[index + 1] * .25 + 191;
       diff.data[index + 2] = changed ? 0 : pa[index + 2] * .25 + 191; diff.data[index + 3] = 255;
     }
     context.putImageData(diff, 0, 0);
     const blob = await out.convertToBlob({ type: "image/png" }), bytes = new Uint8Array(await blob.arrayBuffer());
     let binary = ""; for (let index = 0; index < bytes.length; index += 32_768) binary += String.fromCharCode(...bytes.subarray(index, index + 32_768));
-    return { ratio: Math.round((different / (width * height)) * 1000) / 1000, png: btoa(binary), width, height };
-  }, [leftPng.toString("base64"), rightPng.toString("base64")]);
+    const round = (value) => Math.round(value * 1000) / 1000;
+    return { ratio: round(different / (width * height)), foldRatio: round(foldDifferent / foldPixels), png: btoa(binary), width, height };
+  }, [leftPng.toString("base64"), rightPng.toString("base64"), foldHeight]);
 }
 
 async function capture(context, url, viewport, timeoutMs) {
@@ -364,10 +367,10 @@ export async function compareSites(options) {
           try {
             await sleep(delayMs);
             const a = await capture(context, baselineUrl.href, viewport, timeoutMs), b = await capture(context, candidateUrl.href, viewport, timeoutMs);
-            const diff = await pixelDifference(scratch, a.png, b.png);
+            const diff = await pixelDifference(scratch, a.png, b.png, viewport.height);
             await Promise.all([writeFile(join(directory, `${viewport.name}-baseline.png`), a.png), writeFile(join(directory, `${viewport.name}-candidate.png`), b.png),
               writeFile(join(directory, `${viewport.name}-diff.png`), Buffer.from(diff.png, "base64"))]);
-            result.screens[viewport.name] = { pixelDiff: diff.ratio, lcpMs: [a.lcpMs, b.lcpMs] };
+            result.screens[viewport.name] = { pixelDiff: diff.ratio, firstViewDiff: diff.foldRatio, lcpMs: [a.lcpMs, b.lcpMs] };
           } catch (error) { result.screens[viewport.name] = { error: error instanceof Error ? error.message.split("\n")[0] : "capture failed" }; }
         }
         const pixel = Math.max(0, ...Object.values(result.screens).map((screen) => screen.pixelDiff ?? 0));
@@ -391,10 +394,11 @@ export function markdownReport(report, top = 30) {
   const lines = [`# サイト比較（${report.routeCount} URL）`, "", `差のある URL: ${report.summary.differingRoutes} 件${report.ignored.length ? `（除外: ${report.ignored.join("・")}）` : ""}`, "",
     "| 差の種類 | URL 数 |", "| --- | --- |", ...Object.entries(report.summary.kinds).map(([kind, count]) => `| ${kind} | ${count} |`), "",
     `## 差の大きい順（上位 ${Math.min(top, report.results.length)}）`, "",
-    "| 点 | パス（比べる側） | status | 本文の差 | 画素の差 PC / スマホ | 差の種類 |", "| --- | --- | --- | --- | --- | --- |"];
+    "| 点 | パス（比べる側） | status | 本文の差 | 画素の差 PC / スマホ（最初の画面） | 差の種類 |", "| --- | --- | --- | --- | --- | --- |"];
   for (const result of report.results.slice(0, top)) {
     const kinds = result.differences.map(({ kind }) => kind).join(", ") || "-";
-    const screens = result.screens ? `${percent(result.screens.pc?.pixelDiff)} / ${percent(result.screens.mobile?.pixelDiff)}` : "-";
+    const screen = (name) => `${percent(result.screens[name]?.pixelDiff)}（${percent(result.screens[name]?.firstViewDiff)}）`;
+    const screens = result.screens ? `${screen("pc")} / ${screen("mobile")}` : "-";
     lines.push(`| ${result.score} | \`${result.candidatePath}\` | ${result.status.join(" → ")} | ${percent(result.textDiff)} | ${screens} | ${kinds} |`);
   }
   return `${lines.join("\n")}\n`;
