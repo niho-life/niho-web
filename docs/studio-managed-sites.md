@@ -65,6 +65,8 @@ GUI のページ操作は次のとおり。
 
 SEO settings の `robotsPolicy: "noindex"` はページの robots meta、`robots.txt`、`X-Robots-Tag`、sitemap/llmsの一覧に反映する。既定OGP画像は同一hostのroot-relative URL、または `resourceOrigins` に登録したHTTPS originだけを使う。組織データは検証済みの値からJSON-LDを生成し、所有権確認タグの内容はHTML属性としてescapeして出力する。鎌倉の旧公開経路は移行完了まで従来設定を維持する。
 
+トップ以外の公開ページの `BreadcrumbList` は、同じ言語のホーム、URL の上位階層にある公開ページ、表示中のページを順に並べる。名前にはサイト名、ページ一覧名、CMS 詳細では項目から解決した title を使う。CMS 詳細の直上には、詳細の `basePath` にある一覧ページを使う。サイト全体を `noindex` にした検証用の公開では祖先に noindex ページも含める。通常の公開では noindex の祖先を外し、2項目以上あるときに出力する。
+
 ページの CSP には、そのページで使う承認済みリソースの origin と必要な専用 JavaScript の URL を入れる。外部画像（`srcSet`、動画の poster、favicon、OG画像を含む）と外部動画は `resourceOrigins` に登録されたものだけが HTML に出る。CMS の一覧・詳細でも、公開素材 manifest と同じ許可リストを照合する。書体は文書で指定されたファミリー名を使う。文書に書体ファイルの URL を指定する入口はなく、書体ファイルの取得は許可しない。
 
 GA4 には計測用に限定した接続先を許可する。標準操作の runtime と NIHO フォームの runtime は別々に必要なページでだけ読み込む。NIHO フォームは iframe 内で送信し、親ページの CSP は `form-action 'none'` を維持する。[ManagedEmbed の保存・公開契約](managed-embed-contract.md)
@@ -105,6 +107,8 @@ Studio の PageEditor は CMS list と detail を `CmsPageBindingsDocument` side
 詳細の結び付けは、項目の公開 URL の親になるパスを任意の `detail.basePath` で指定できます。項目の URL は `basePath`（省略時はそのページのパス）に `/{slug}` を付けたものです。`basePath` は `/` でも `/cms` 配下でもなく、末尾に `/` を付けない通常のパスです。指定すると詳細ページ自身のパスは公開 URL に影響せず、同じパスに一覧の固定ページを置けます。`basePath` を変えて公開すると項目の URL が移り、旧 URL は 404 になります。旧 URL を残すなら、`site-redirects-save` などで転送を足します。固定ページと項目の slug が同じ URL になる場合は、公開時に 422 `invalid_cms_binding_values` で拒否します。設定は取り込みと `apply --cms-bindings` で行い、Studio の GUI には入力欄がありません。
 
 詳細の結び付けは、任意の `detail.seo` で head を項目ごとの値にできます。`{ title?: string[], titleSuffix?: string, description?: string[], image?: string[] }` で、配列は field ID を 1〜4 件、順に見て最初の空でない値を使います（title・description は文字の field、image は image 型の field）。`titleSuffix`（1〜60 文字）は、`title` の先頭以外の field の値を使ったときだけ後ろに付きます（`title` に 2 件以上が必要）。どれも空ならテンプレートのページの値のままです。title にサイト名は付けません。title は 300 文字、description は 500 文字で切ります。OG 画像の代替文は title です。テンプレートの構造化データに Article があれば、`headline`・`image`・`url`（詳細の URL）が項目の値になります。公開日時・更新日時は、リリースの記録に項目ごとの日時が無いため出しません。GUI に編集画面はなく、`niho-edit --studio` の結び付けか取り込みで設定します。
+
+Studio の「ページ設定」で「団体の紹介」「人物の紹介」を選ぶと、CMS 詳細で `ProfilePage` が出ます。`meta.structuredData` の ID はそれぞれ `profileOrganization` と `profilePerson` で、`mainEntity` は `Organization` または `Person` です。名前・説明・画像は項目の `detail.seo` を反映した title・description・OG 画像を使います。項目の値が空ならテンプレートの値を使い、説明と画像にはサイト設定の既定値も適用します。URL は項目の公開 URL です。
 
 編集 preview は actor、site/page、page version、CMS item revision に結び付いた5分・一回限り token を使い、公開配信や履歴へ下書きを含めません。schema 移行計画は保存中の全 page bindings を検査します。固定ページの公開要求は detail slug ごとの path を現在の固定ページ・予約 URL・CMS route と照合します。CMS image の公開表示は素材 manifest と配信を含む #379 / #380 完了後に有効になります。
 

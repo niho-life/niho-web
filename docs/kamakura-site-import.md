@@ -63,11 +63,29 @@ node scripts/import-kamakura-site.mjs "$EXPORT" \
 
 ## 検証 host で全量を公開する
 
-1. 最初の公開より前に、対象サイトの SEO 設定を `robotsPolicy: "noindex"` にします（`site-seo-read` で読み、`site-seo-save` で保存）。主 host の `/s/{slug}` は検索対象として登録されるため、設定しないまま公開すると移行元と同じ内容が検索に載ります。公開済みのサイトでは `publish --changed` で設定を反映してから確かめます。
+1. 取込後、最初の公開より前に `site-seo-read` で対象サイトの SEO 設定を読みます。取得した `{ settings, version }` の `settings` を以下のとおり編集し、同じファイルを `site-seo-save` で保存します。
+
+   - `settings.robotsPolicy` に `"noindex"` を指定します。主 host の `/s/{slug}` も含めて検証用のページを検索対象から外します。
+   - `settings.organization` に、移行元で公開されている組織情報の `name`、`url`、`logo`、`sameAs` を指定します。URL は絶対 HTTPS URL で、`sameAs` は URL の配列です。
+   - `settings.defaultOgImage` に、移行元の既定 OGP 画像の URL を指定します。同一サイト内の `/` から始まるパスか、公開許可設定の `resourceOrigins` で許可した HTTPS URL を使います。
+
+   ```sh
+   umask 077
+   niho-edit --studio --origin "$STUDIO_ORIGIN" --site "$SITE_ID" site-seo-read > "$SEO_SETTINGS"
+   # 手元のファイルの settings を編集する
+   niho-edit --studio --origin "$STUDIO_ORIGIN" --site "$SITE_ID" site-seo-save --json "$SEO_SETTINGS"
+   ```
+
+   保存時に版が競合したら読み直します。公開済みのサイトでは `publish --changed` で設定を反映します。
 2. `niho-edit --studio ... publish --all` を実行し、`elapsedMs` と `urls` の件数を記録します。
 3. 主 host と検証 host の両方で、公開ページが `X-Robots-Tag: noindex, nofollow` を返すことを確かめます。
 
 切り替えるときは `robotsPolicy` を `index` に戻して再公開します。
+
+## 変換で指定する SEO 値
+
+- circle・company の詳細テンプレートの `document.meta.structuredData` に `profileOrganization`、creator の詳細テンプレートに `profilePerson` を指定します。項目ごとの名前・説明・画像に使う field ID は `cms-detail` の `binding.seo` で指定します。公開 URL は `basePath` と項目の slug から決まります。
+- サイトの既定とは別の `og:image` を使う2件は、対応するページの `document.meta.ogImage` に指定します。値は `{ src, alt }` または `{ asset, alt }` です。CMS 詳細で画像を項目の field から出す場合は、`binding.seo.image` の値がテンプレートの `ogImage` に優先します。
 
 ## 今のサイトと比べる
 
@@ -81,6 +99,8 @@ node scripts/compare-sites.mjs --baseline "$CURRENT_ORIGIN" --candidate "$VERIFI
 
 - 一覧は、取込の対応表（`--mapping`）と今のサイトの sitemap（`--sitemap`）から作ります。今のサイトへは 1 件ずつ、`--delay-ms` を空けて要求します。
 - 結果は `report.json`・`report.md`（差の大きい順）です。撮影した画像と一緒に、非公開の作業先に書きます。repo・Issue には、パス・件数・割合だけを書きます。
+- JSON-LD は移行元にあって検証先に見つからない種類を差として数えます。検証先で増えた種類は `report.json` の `jsonLdAdded` に記録します。
+- #586 の受容差には、noindex ページ6件の canonical と、`BlogPosting` と `Article` の違いがあります。Studio は noindex ページの canonical を出さず、CMS の記事には `Article` を使います。固定ページの個別の `LocalBusiness`・`FAQPage`・`Place` は #569 の確認に残します。
 - 検証 host の `noindex` など、わざと違うものは `--ignore robots` で要約から外せます。
 - Playwright はこの repo の依存に入れていません。入っている場所を `--playwright` で渡します。
 

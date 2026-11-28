@@ -191,7 +191,7 @@ export function comparePages(baseline, candidate, ignore = []) {
   const add = (kind, left, right) => { if (JSON.stringify(left) !== JSON.stringify(right)) differences.push({ kind, baseline: left, candidate: right }); };
   add("status", baseline.status, candidate.status);
   add("redirect", baseline.redirect ?? null, candidate.redirect ?? null);
-  let textDiff = null, imageDiff = null;
+  let textDiff = null, imageDiff = null, jsonLdAdded = [];
   if (baseline.page && candidate.page) {
     const [a, b] = [baseline.page, candidate.page];
     add("canonical", a.canonical, b.canonical);
@@ -202,7 +202,8 @@ export function comparePages(baseline, candidate, ignore = []) {
     add("title", a.title, b.title);
     add("description", a.description, b.description);
     for (const name of ["title", "description", "image", "url", "type"]) add(`og:${name}`, a.og[name], b.og[name]);
-    add("jsonLd", a.jsonLdTypes, b.jsonLdTypes);
+    if (a.jsonLdTypes.some((type) => !b.jsonLdTypes.includes(type))) add("jsonLd", a.jsonLdTypes, b.jsonLdTypes);
+    jsonLdAdded = b.jsonLdTypes.filter((type) => !a.jsonLdTypes.includes(type));
     textDiff = textDifference(a.text, b.text);
     if (textDiff > 0) differences.push({ kind: "text", ratio: textDiff, baseline: a.text.length, candidate: b.text.length });
     imageDiff = a.images === b.images ? 0 : Math.min(1, Math.abs(a.images - b.images) / Math.max(a.images, 1));
@@ -211,7 +212,7 @@ export function comparePages(baseline, candidate, ignore = []) {
   const counted = differences.filter(({ kind }) => !ignore.includes(kind));
   const score = counted.reduce((total, difference) => total + WEIGHTS[difference.kind]
     * (difference.kind === "text" ? difference.ratio : difference.kind === "images" ? imageDiff : 1), 0);
-  return { differences, textDiff, score: Math.round(score * 10) / 10 };
+  return { differences, textDiff, jsonLdAdded, score: Math.round(score * 10) / 10 };
 }
 
 const sleep = (ms) => ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
@@ -358,7 +359,8 @@ export async function compareSites(options) {
       const baseline = side(left, baselineUrl, baselineBase), candidate = side(right, candidateUrl, candidateBase);
       const compared = comparePages(baseline, candidate, ignore);
       const result = { baselinePath: route.baseline, candidatePath: route.candidate, source: route.source, status: [baseline.status, candidate.status],
-        textDiff: compared.textDiff, differences: compared.differences, score: compared.score };
+        textDiff: compared.textDiff, differences: compared.differences, score: compared.score,
+        ...(compared.jsonLdAdded.length ? { jsonLdAdded: compared.jsonLdAdded } : {}) };
       if (context && left.html && right.html) {
         result.screens = {};
         const directory = join(out, "screens", slug(route.candidate));

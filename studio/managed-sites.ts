@@ -1297,7 +1297,7 @@ function publishedMetadataWarnings(routes: readonly PublishedRoute[], changedPat
   return warnings;
 }
 
-type PublishedPageMutation = Pick<ManagedPagePublicationTarget, "pageId" | "locale" | "path" | "public"> | ManagedPagePublicationTarget;
+type PublishedPageMutation = Pick<ManagedPagePublicationTarget, "pageId" | "locale" | "path" | "public" | "title"> | ManagedPagePublicationTarget;
 
 /** Rebuild the live edition with one explicitly changed source or route. */
 async function prepareManagedPublishedPageMutation(store: CmsStore, edition: ManagedPublicationSnapshot, siteId: string,
@@ -1308,7 +1308,8 @@ async function prepareManagedPublishedPageMutation(store: CmsStore, edition: Man
   const snapshotsById = new Map(snapshots.map((snapshot) => [snapshot.releaseId, snapshot]));
   const previousRoutes = edition.manifest?.routes ?? [];
   const publishedKeys = new Set(previousRoutes.map((route) => route.pageId + "\u0000" + route.locale));
-  const targets: ManagedPagePublicationTarget[] = "readDocument" in mutation ? [mutation] : [];
+  const targets: ManagedPagePublicationTarget[] = "readDocument" in mutation
+    ? [{ ...mutation, path: mutation.bindings?.detail ? cmsDetailBasePath(mutation.bindings.detail, mutation.path) : mutation.path }] : [];
   for (const page of edition.pages) {
     const selected = page.page_id === mutation.pageId && page.locale === mutation.locale;
     if (selected ? "readDocument" in mutation || !mutation.public
@@ -1335,7 +1336,7 @@ async function prepareManagedPublishedPageMutation(store: CmsStore, edition: Man
         ? publicationRoute(page, await loadPublishedSiteManifest(store.bucket, siteId, page.published_manifest_key).catch(() => null)) : undefined;
       const lastModified = original?.lastModified
         ?? (page.published_at === null ? undefined : new Date(page.published_at * 1000).toISOString());
-      targets.push({ ...identity, path, public: true, sourceRevision: pinned.revision,
+      targets.push({ ...identity, path, title: selected ? mutation.title : page.title, public: true, sourceRevision: pinned.revision,
         ...(bindings ? { bindings } : {}), ...(cms ? { cmsSnapshot: cms } : {}),
         ...(selected ? { previousPath, ...(lastModified ? { lastModified } : {}) } : {}),
         readDocument: () => readPageSource(store, pinned, edition.styles.published.styles) });
@@ -1346,7 +1347,7 @@ async function prepareManagedPublishedPageMutation(store: CmsStore, edition: Man
   const prepared = await prepareManagedPagePublicationBatch({ store, siteId, targets, replacePages: [], replaceAll: true,
     expectedVersion: edition.publicationVersion, publicationId, publicUrl: base, publicPrefix: prefix, policyMode: "published",
     siteStyles: edition.styles.published.styles, siteStylesVersion: edition.styles.published.version,
-    additionalRoutes: cms.routes, additionalPaths: cms.paths,
+    additionalRoutes: cms.renderRoutes, additionalPages: cms.pages,
     redirects: publicReleaseRedirects(redirects ?? edition.manifest?.redirects ?? [], snapshots) });
   if (!prepared || prepared.expectedPolicyVersion !== edition.policyVersion || prepared.expectedDomainVersion !== edition.domainVersion) return null;
   return { ...prepared, url: base.origin + prefix + mutation.path, urls: prepared.changedPaths.map((path) => base.origin + prefix + path) };
@@ -1447,7 +1448,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
         if (cms) cmsById.set(cms.releaseId, cms);
         // 項目の URL は詳細の親パス基準。ページ自身のパスは公開しない。
         if (bindings?.detail) path = cmsDetailBasePath(bindings.detail, pagePath);
-        targets.push({ ...target, path, public: current ? page.visibility === "public" : true, sourceRevision: route?.sourceRevision ?? source.revision,
+        targets.push({ ...target, path, title: page.title, public: current ? page.visibility === "public" : true, sourceRevision: route?.sourceRevision ?? source.revision,
           ...(bindings ? { bindings } : {}), ...(cms ? { cmsSnapshot: cms } : {}),
           readDocument: async () => {
             if (page === requestedPage && requestedDocument) return requestedDocument;
@@ -1482,7 +1483,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
     const result = await prepareManagedPagePublicationBatch({ store, siteId, targets, replacePages: [], replaceAll: true,
       expectedVersion: edition.publicationVersion, publicationId: crypto.randomUUID(), publicUrl: base, publicPrefix: prefix,
       policyMode, siteStyles: styles.styles, siteStylesVersion: styles.version, publishSiteStyles: publishStyles,
-      additionalRoutes: cms.routes, additionalPaths: cms.paths, redirects: publicReleaseRedirects(redirectSources, cmsSnapshots) });
+      additionalRoutes: cms.renderRoutes, additionalPages: cms.pages, redirects: publicReleaseRedirects(redirectSources, cmsSnapshots) });
     if (!result || result.expectedPolicyVersion !== edition.policyVersion || result.expectedDomainVersion !== edition.domainVersion) return { status: "conflict" };
     prepared = result;
     if (cmsNext) {
@@ -1581,7 +1582,8 @@ export async function prepareManagedCmsPublication(store: CmsStore, site: Site, 
         ? snapshotsById.get(releaseId) ?? await store.snapshot(siteId, releaseId) : undefined;
       if (bindings && !cms) throw new Error("missing CMS release");
       if (cms) snapshotsById.set(cms.releaseId, cms);
-      const target = { ...identity, path, sourceRevision: route?.sourceRevision ?? source.revision, public: true,
+      const target = { ...identity, path: bindings?.detail ? cmsDetailBasePath(bindings.detail, path) : path, title: page.title,
+        sourceRevision: route?.sourceRevision ?? source.revision, public: true,
         ...(bindings ? { bindings } : {}), ...(cms ? { cmsSnapshot: cms } : {}),
         readDocument: () => readPageSource(store, pinned, styles) };
       targets.push(target);
@@ -1599,7 +1601,7 @@ export async function prepareManagedCmsPublication(store: CmsStore, site: Site, 
   const pageRedirects = (manifest?.redirects ?? []).filter(({ fromPath }) => !cmsRedirectSources.has(fromPath));
   const prepared = await prepareManagedPagePublicationBatch({ store, siteId, targets, replacePages: [], replaceAll: true,
     expectedVersion: state.version, publicationId: crypto.randomUUID(), publicUrl: base, publicPrefix: prefix,
-    additionalRoutes: cms.routes, additionalPaths: cms.paths, policyMode: "published",
+    additionalRoutes: cms.renderRoutes, additionalPages: cms.pages, policyMode: "published",
     redirects: publicReleaseRedirects(pageRedirects, snapshots) });
   if (!prepared) throw new Error("managed CMS publication version changed");
   const entries = updatedBindings.map((target) => {
@@ -1747,7 +1749,7 @@ async function publishPageOnce(store: CmsStore, actor: ManagedActor, row: Manage
     const cmsSnapshot = bindings && cmsReleaseId ? await store.snapshot(row.site_id, cmsReleaseId) : null;
     if (bindings && (!cmsSnapshot || cmsSnapshot.locale !== row.locale)) return json({ error: "cms_release_required" }, 409);
     preparedPublication = await prepareManagedPublishedPageMutation(store, edition, row.site_id, origin, publicationId,
-      { siteId: row.site_id, pageId: row.page_id, locale: row.locale, path: row.path, sourceRevision: revision,
+      { siteId: row.site_id, pageId: row.page_id, locale: row.locale, path: row.path, title: row.title, sourceRevision: revision,
         public: row.visibility === "public", ...(bindings ? { bindings } : {}), ...(cmsSnapshot ? { cmsSnapshot } : {}),
         readDocument: async () => document });
     if (!preparedPublication) return json({ error: "version_conflict" }, 409);
@@ -1892,7 +1894,7 @@ async function changePageOnce(store: CmsStore, actor: ManagedActor, projectId: s
           const edition = await managedPublicationSnapshot(store, actor, projectId, siteId);
           if (!edition || edition.catalogVersion !== catalog.version) return json({ error: "version_conflict" }, 409);
           prepared = await prepareManagedPublishedPageMutation(store, edition, siteId, publicOrigin, crypto.randomUUID(),
-            { pageId, locale, path, public: nextIsPublic }, redirects);
+            { pageId, locale, path, title, public: nextIsPublic }, redirects);
           if (!prepared) return json({ error: "version_conflict" }, 409);
         } catch (error) {
           return json({ error: "publication_artifact_generation_failed", ...(error instanceof ManagedPagePublicationError ? { failedUrl: error.url } : {}) }, 503);
