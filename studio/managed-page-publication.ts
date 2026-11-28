@@ -2,12 +2,9 @@ import { assetKey, uniqueAssetReferences } from "../src/assets.js";
 import { parsePageDocument, type PageDocument, type PageNode } from "../src/core.js";
 import { createBlankEmbedRegistry } from "../src/embeds.js";
 import { managedVerificationTags, type ManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
-import { resolvePageStyles, type SiteStyles } from "../src/site-styles.js";
+import type { SiteStyles } from "../src/site-styles.js";
 import { composeSiteFrame } from "../src/site-frame.js";
 import { renderPageHead, resolvePageMetadata, validatePagePath, type PageMetadata } from "../src/pages.js";
-import { EditorPageRenderer } from "../src/editor-renderer.js";
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
 import type { CmsPublicAsset, CmsReleaseSnapshot } from "../src/cms-v2.js";
 import { resolveCmsPageBindings, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
 import { cmsRichTextProjection } from "./managed-cms-rich-text.js";
@@ -217,8 +214,9 @@ export async function renderManagedPage(input: {
   const resolved = resolvePageMetadata({ document: rendered, domain: origin, path, visibility: "public", assets: plan.assets });
   const publicUrl = `${origin}${publicPath}`;
   const metadata = managedSiteMetadata(resolved, policy.seo, siteName, origin, prefix, publicUrl, forceNoindex);
-  const [{ renderPageToHtml }, alternates, runtime] = await Promise.all([
+  const [serverRenderer, frameRenderer, alternates, runtime] = await Promise.all([
     import("../src/server.js"),
+    input.siteStyles?.frame?.[rendered.locale] ? import("./managed-page-renderer.js") : Promise.resolve(undefined),
     managedPageHreflang(db, document.siteId, document.locale, alternatePath, origin, prefix,
       metadata.robots === "noindex, nofollow", store, input.includeCandidate ? document : undefined,
       input.alternatePages, input.replacedPages),
@@ -236,11 +234,11 @@ export async function renderManagedPage(input: {
   const renderOptions = { blankEmbeds: createBlankEmbedRegistry({ parentOrigin: origin, entries: [] }), assets: plan.assets,
     imageHints: plan.imageHints,
     ...(input.siteStyles ? { siteStyles: input.siteStyles } : {}) };
-  const body = input.siteStyles?.frame?.[rendered.locale]
-    // Pages and frame were validated before composition. EditorPageRenderer is the existing trusted SSR path;
-    // resolving tokens here preserves the strict public renderer's CSS behavior without reparsing generated markers.
-    ? renderToStaticMarkup(createElement(EditorPageRenderer, { document: resolvePageStyles(rendered, input.siteStyles), blocks: managedPublicBlocks, ...renderOptions }))
-    : renderPageToHtml(rendered, managedPublicBlocks, renderOptions);
+  const body = frameRenderer
+    // Pages and frame were validated before composition. Keep the trusted renderer behind a dynamic import so
+    // Worker routes that do not render pages do not eagerly load react-dom/server into the Worker bundle.
+    ? frameRenderer.renderManagedPageFrameToHtml({ document: rendered, blocks: managedPublicBlocks, ...renderOptions, siteStyles: input.siteStyles! })
+    : serverRenderer.renderPageToHtml(rendered, managedPublicBlocks, renderOptions);
   const frameOverlayStyle = frameOverlays.length ? `<style>${presentationOverlayCss("[data-nw-frame]")}</style>` : "";
   const html = `<!doctype html><html lang="${escapeAttribute(rendered.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${PUBLIC_SYSTEM_FONT_STYLE}${head}${frameOverlayStyle}${runtime.scripts}</head><body>${body}</body></html>`;
   return { html, contentSecurityPolicy: runtime.csp, metadata, document: rendered };
