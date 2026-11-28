@@ -37,11 +37,14 @@ export const elementTypeLabel: Record<ElementTag, string> = {
   blockquote: "引用", figure: "図版", figcaption: "図版説明", br: "改行", hr: "区切り", time: "日時", details: "開閉領域", summary: "開閉見出し",
   form: "フォーム", label: "項目ラベル", input: "入力欄", textarea: "複数行入力", select: "選択メニュー", option: "選択肢", button: "ボタン", fieldset: "選択肢グループ", legend: "グループ見出し"
 };
-/** レイヤー名は文書へ複製せず、現在のノードから人向けに投影する。raw text は親要素の内容なので行を作らない。文字を持たない要素はセクション・箇条書きなど種類の名前にする。 */
+/** レイヤー名は文書へ複製せず、現在のノードから人向けに投影する。raw text は親要素の内容なので行を作らない。 */
 export function layerLabel(node: Exclude<PageNode, { type: "text" }>, labels: LayerLabels = {}): string {
   if (node.name !== undefined) return node.name;
   if (node.type === "component") return labels.blocks?.[node.block] ?? "コンポーネント";
   if (node.type === "instance") return labels.components?.get(node.component) ?? "コンポーネント";
+  const accessibleName = [node.attrs?.["aria-label"], node.attrs?.title, node.tag === "img" ? node.attrs?.alt : undefined]
+    .find((value): value is string => typeof value === "string" && value.trim() !== "");
+  if (accessibleName) return excerpt(accessibleName);
   if (node.icon) return "アイコン";
   if (node.embed) return embedLabels[node.embed.provider];
   if (node.tag === "video") return "動画";
@@ -50,6 +53,8 @@ export function layerLabel(node: Exclude<PageNode, { type: "text" }>, labels: La
     const value = excerpt(plain(node));
     return value || "テキスト";
   }
+  const content = excerpt(plain(node));
+  if (content) return `${elementTypeLabel[node.tag] ?? "ボックス"}: ${content}`;
   return elementTypeLabel[node.tag] ?? "ボックス";
 }
 

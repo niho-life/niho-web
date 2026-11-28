@@ -1,7 +1,7 @@
 import { CmsStore, MAX_RETAINED_BYTES, MAX_SNAPSHOT, blobSize, cmsPathReserved, digest, nowSeconds, opaque,
   routeTableKey, snapshotKey, type CmsPublishCommit, type CmsState, type Site } from "./managed-cms-store.js";
 import { planCmsDraftRelease } from "./managed-cms-release.js";
-import { ManagedPagePublicationError, prepareManagedPagePublicationBatch, type ManagedPagePublicationTarget } from "./managed-page-publication.js";
+import { ManagedPagePublicationError, managedPagePublicationFailureMessage, prepareManagedPagePublicationBatch, type ManagedPagePublicationTarget } from "./managed-page-publication.js";
 import { loadPublishedSiteManifest, preparePublishedManifest, type PreparedPublishedManifest, type PublishedRoute, type PublishedSiteManifest } from "./managed-publication.js";
 import { prepareManagedCmsStaticRoutes } from "./managed-cms-static.js";
 import { MAX_MANAGED_PAGE_BYTES, readPageSource, readPageSourceObject, storePageSource, type PageSourceRow } from "./managed-page-source.js";
@@ -1493,7 +1493,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
     }
   } catch (error) {
     return { status: "failed", failedUrl: error instanceof ManagedPagePublicationError ? error.url : baseUrl,
-      message: "ページの公開生成に失敗しました。" };
+      message: managedPagePublicationFailureMessage(error) };
   }
 
   const writtenPages = writes.map((write) => {
@@ -1754,7 +1754,8 @@ async function publishPageOnce(store: CmsStore, actor: ManagedActor, row: Manage
         readDocument: async () => document });
     if (!preparedPublication) return json({ error: "version_conflict" }, 409);
   } catch (error) {
-    return json({ error: "publication_artifact_generation_failed", failedUrl: error instanceof ManagedPagePublicationError ? error.url : fallbackUrl }, 503);
+    return json({ error: "publication_artifact_generation_failed", failedUrl: error instanceof ManagedPagePublicationError ? error.url : fallbackUrl,
+      message: managedPagePublicationFailureMessage(error) }, 503);
   }
   const preparedArtifact = [...preparedPublication.artifacts.values()].find(({ pageId, locale }) => pageId === row.page_id && locale === row.locale);
   const restoredSource = await storePageSource(store.bucket, document, version);
@@ -1897,7 +1898,8 @@ async function changePageOnce(store: CmsStore, actor: ManagedActor, projectId: s
             { pageId, locale, path, title, public: nextIsPublic }, redirects);
           if (!prepared) return json({ error: "version_conflict" }, 409);
         } catch (error) {
-          return json({ error: "publication_artifact_generation_failed", ...(error instanceof ManagedPagePublicationError ? { failedUrl: error.url } : {}) }, 503);
+          return json({ error: "publication_artifact_generation_failed", ...(error instanceof ManagedPagePublicationError ? { failedUrl: error.url } : {}),
+            message: managedPagePublicationFailureMessage(error) }, 503);
         }
       }
     }
@@ -2162,8 +2164,11 @@ export async function managedDashboardOverview(db: ManagedD1, actor: ManagedActo
      WHERE member.access_subject = ?1 AND member.project_id = ?2 AND s.id = ?3 LIMIT 1
   `).bind(actor.subject, projectId, siteId).first<{ readonly slug: string; readonly public_domain: string | null; readonly published_path: string | null; readonly published_page_count: number; readonly last_published_at: number | null }>();
   if (!registration) return null;
-  const audit = await db.prepare(`SELECT id, action, page_id, created_at FROM managed_site_audit WHERE site_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 20`)
-    .bind(siteId).all<{ readonly id: string; readonly action: string; readonly page_id: string | null; readonly created_at: number }>();
+  const audit = await db.prepare(`SELECT change.id, change.action, change.page_id, change.created_at,
+      (SELECT page.title FROM managed_pages AS page WHERE page.site_id = change.site_id AND page.page_id = change.page_id
+        ORDER BY CASE WHEN lower(page.locale) = 'ja' OR lower(page.locale) LIKE 'ja-%' THEN 0 ELSE 1 END, page.locale LIMIT 1) AS page_title
+    FROM managed_site_audit AS change WHERE change.site_id = ?1 ORDER BY change.created_at DESC, change.id DESC LIMIT 20`)
+    .bind(siteId).all<{ readonly id: string; readonly action: string; readonly page_id: string | null; readonly page_title: string | null; readonly created_at: number }>();
   if (!audit.success) throw new Error("managed audit query failed");
   const labels: Record<string, string> = { "site.created": "サイトを作成", "page.created": "ページを作成", "page.saved": "下書きを保存", "page.published": "ページを公開", "page.restored": "公開版を復元", "page.updated": "ページ情報を更新", "page.visibility": "公開範囲を更新" };
   return {
@@ -2172,6 +2177,8 @@ export async function managedDashboardOverview(db: ManagedD1, actor: ManagedActo
     lastPublishedAt: registration.last_published_at === null ? null : new Date(registration.last_published_at * 1000).toISOString(),
     publishedPageCount: registration.published_page_count,
     assetBytes: null,
-    recentChanges: (audit.results ?? []).map((entry) => ({ id: `change_${entry.id.replaceAll("-", "")}`, label: `${labels[entry.action] ?? "サイトを更新"}${entry.page_id ? `: ${entry.page_id}` : ""}`, changedAt: new Date(entry.created_at * 1000).toISOString() }))
+    recentChanges: (audit.results ?? []).map((entry) => ({ id: `change_${entry.id.replaceAll("-", "")}`,
+      label: `${labels[entry.action] ?? "サイトを更新"}${entry.page_id ? `: ${entry.page_title ?? "削除済みページ"}` : ""}`,
+      changedAt: new Date(entry.created_at * 1000).toISOString() }))
   };
 }
