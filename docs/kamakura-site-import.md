@@ -69,6 +69,21 @@ node scripts/import-kamakura-site.mjs "$EXPORT" \
 
 切り替えるときは `robotsPolicy` を `index` に戻して再公開します。
 
+## 今のサイトと比べる
+
+全量を公開した検証 host を、今のサイトと URL ごとに比べます。比べるのは、status・リダイレクト先・canonical・hreflang・robots・title・description・og:*・JSON-LD の種類・本文の差の割合・主要な画像の数です。`--screenshots` を付けると、PC（1280px）とスマホ（390px）の幅で撮影し、画素の差の割合と LCP も出します。
+
+```sh
+umask 077
+node scripts/compare-sites.mjs --baseline "$CURRENT_ORIGIN" --candidate "$VERIFICATION_ORIGIN/s/$SLUG/" \
+  --mapping "$MAPPING" --sitemap --delay-ms 1500 --out "$PRIVATE_DIR/compare" [--screenshots --playwright "$PLAYWRIGHT_DIR"]
+```
+
+- 一覧は、取込の対応表（`--mapping`）と今のサイトの sitemap（`--sitemap`）から作ります。今のサイトへは 1 件ずつ、`--delay-ms` を空けて要求します。
+- 結果は `report.json`・`report.md`（差の大きい順）です。撮影した画像と一緒に、非公開の作業先に書きます。repo・Issue には、パス・件数・割合だけを書きます。
+- 検証 host の `noindex` など、わざと違うものは `--ignore robots` で要約から外せます。
+- Playwright はこの repo の依存に入れていません。入っている場所を `--playwright` で渡します。
+
 ## Studio API
 
 `POST /api/edit/v2/sites/{siteId}/operations/site.migration-import` は `{ target: { projectId, siteId, verificationOrigin }, sourceDigest, action, payload }` を受け取る。`begin` は取込計画、`page` と `cms` は計画の digest と一致する各項目を受け付ける。`finalize` は空の payload を受け付け、全項目の取込を確かめて公開版を確定し、`{ status: "finalized", siteId, sourceDigest, planDigest, publishedPages }` を返す。取込が揃っていなければ 409 `migration_incomplete`。CMS ページでは `publishedCmsBindings?` と `draftCmsBindings?` を各文書版に対応させ、target scope と取り込み済み schema でサーバー側検証する。`PUT /api/edit/v2/sites/{siteId}/operations/site.migration-import/{assetSha256}` は同じ owner の短期 token と `X-Import-Project`, `X-Import-Verification-Origin`, `X-Import-Source-Digest` の各ヘッダーを照合し、`application/octet-stream` の原本バイトを受け付ける。検証先の照合に失敗した場合は403、取込計画・対象版・既存の経路が衝突した場合は409、入力形式・checksum・サイズが要件を満たさない場合は400を返す。ページ本文は既存の版付き R2、CMS bindings は対応版の D1 sidecar、CMS 項目・翻訳は既存の R2 に保存し、現在の版と取込受領記録を D1 のトランザクションで確定する。
