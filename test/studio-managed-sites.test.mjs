@@ -4057,7 +4057,7 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
   const crumbs = (...items) => items.map(([name, path], index) => ({ "@type": "ListItem", position: index + 1, name, item: siteUrl + path }));
   const home = ["CMS Fixture", "/"], listCrumb = ["記事の一覧", "/articles"], itemCrumb = ["SEO題名 Alpha", "/articles/alpha"];
   assert.equal((await head("/")).breadcrumbs, undefined);
-  assert.equal((await head("/en")).breadcrumbs, undefined);
+  assert.equal((await lookup("/en")).status, 404, "the English home is intentionally unpublished");
   const english = await head("/en/about");
   assert.equal(english.breadcrumbs, undefined, "an unpublished English home is omitted rather than linked");
   assert.deepEqual((await head("/en/about/detail")).breadcrumbs, crumbs(["English about", "/en/about"], ["English detail", "/en/about/detail"]));
