@@ -123,6 +123,8 @@ Studio-native は page version row に sidecar を一緒に保存します。固
 
 `target: "rich-text"` は `richText` field を `div`・`section`・`article` の中身にします。対象の元の中身は仮の文字だけにします。`resolveCmsPageBindings` は HTML を解析しないため、host が `richText` 変換を渡し、渡さない場合は失敗します。Studio-native は公開時と preview で本文の HTML を許可した要素と属性だけに組み直してから、ページ文書の検証と公開の制限（画像の許可 origin、安全なリンク）を通します。`script`・`style`・`iframe`・フォームは中身ごと落とし、知らない要素は外して中身を残します。表は行ごとの段落になります。見出し ID は `index_` で始まる目次の飛び先だけを残します。ページ要素を使わない CMS の標準ページも同じ変換で本文を表示します。公開 release の値はエスケープした文字列のままで、外部ホストへの配信形式は変わりません。
 
+field の結び付け（`fields` の各要素）には、任意のキーを 2 つ付けられます。`format` は `target: "text"` を `datetime` 型の field に結び付けたときだけ使え、`{ pattern, timeZone? }` で表示を決めます。`pattern` は `YYYY/MM/DD`・`YYYY.MM.DD`・`YYYY-MM-DD`・`YYYY年M月D日`・`MMM D, YYYY`・`D MMM YYYY`（月は英語の略称）から選び、`timeZone` は IANA 名で省略は `UTC` です。`format` が無い日時は元の文字列のまま出します。`hideWhenEmpty` はどの target にも付けられ、`true` なら結び付けた要素を、節点 ID の文字列ならその祖先の要素（同じ一覧のひな形・同じ詳細の中で、結び付けた要素を含み、ひな形の根ではないもの）を、値が空のとき出しません。空は `null`・未設定・空白だけの文字列・空の配列です。`target: "text"` には `url` 型の field も結び付けられ、値の文字列をそのまま出します。
+
 bindings の image mapping は安定 asset reference を使います。ホストがこの参照を公開描画で解決する場合は、[公開素材の manifest](#公開素材の-manifest) に固定された情報を使います。
 
 ## CMS 項目の翻訳

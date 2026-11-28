@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { cmsBindingAttributes, cmsPageBindingProblems, cmsPageFieldMatches, parseCmsPageBindings, type CmsPageBindingsDocument, type CmsPageFieldBinding, type CmsPageListBinding } from "./cms-page-bindings.js";
+import { cmsBindingAttributes, cmsDatePatterns, cmsPageBindingProblems, cmsPageFieldMatches, parseCmsPageBindings, type CmsPageBindingsDocument, type CmsDatePattern, type CmsPageFieldBinding, type CmsPageListBinding } from "./cms-page-bindings.js";
 import type { CmsCollection } from "./cms-v2-schema.js";
 import { walkNodes } from "./node-tree.js";
 import type { EditorCmsBindingsAdapter, EditorTarget } from "./editor-types.js";
@@ -163,7 +163,7 @@ function FieldMappings({ collection, nodes, selectedNode, value, change }: {
           {nodes.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}</select></label>
         <label className="e-field"><span>値の種類</span><select value={entry.target} onChange={(event) => {
           const target = event.target.value as CmsPageFieldBinding["target"];
-          const base = { nodeId: entry.nodeId, fieldId: entry.fieldId };
+          const base = { nodeId: entry.nodeId, fieldId: entry.fieldId, ...(entry.hideWhenEmpty === undefined ? {} : { hideWhenEmpty: entry.hideWhenEmpty }) };
           const next: CmsPageFieldBinding = target === "attribute" ? { ...base, target, attribute: "title" } : target === "detail-link" ? { ...base, target, path: "" } : { ...base, target };
           replace(index, { ...next, fieldId: collection.fields.find((field) => cmsPageFieldMatches(field, next))?.fieldId ?? "" });
         }}>{Object.entries(mappingLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
@@ -172,10 +172,24 @@ function FieldMappings({ collection, nodes, selectedNode, value, change }: {
           replace(index, { ...next, fieldId: collection.fields.find((field) => cmsPageFieldMatches(field, next))?.fieldId ?? "" });
         }}>{cmsBindingAttributes.map((attribute) => <option key={attribute}>{attribute}</option>)}</select></label>}
         {entry.target === "detail-link" && <label className="e-field"><span>詳細ページのパス</span><input value={entry.path} placeholder="/articles" onChange={(event) => replace(index, { ...entry, path: event.target.value })} /></label>}
-        <label className="e-field"><span>フィールド</span><select value={entry.fieldId} onChange={(event) => replace(index, { ...entry, fieldId: event.target.value })}>
+        <label className="e-field"><span>フィールド</span><select value={entry.fieldId} onChange={(event) => {
+          const { format: _format, ...rest } = entry;
+          replace(index, collection.fields.find(({ fieldId }) => fieldId === event.target.value)?.type === "datetime" ? { ...entry, fieldId: event.target.value } : { ...rest, fieldId: event.target.value } as CmsPageFieldBinding);
+        }}>
           {!fields.some(({ fieldId }) => fieldId === entry.fieldId) && <option value={entry.fieldId}>フィールドを選択</option>}
           {fields.map(({ fieldId, label }) => <option key={fieldId} value={fieldId}>{label}</option>)}
         </select></label>
+        {entry.target === "text" && collection.fields.find(({ fieldId }) => fieldId === entry.fieldId)?.type === "datetime" && <>
+          <label className="e-field"><span>日時の表示形式</span><select value={entry.format?.pattern ?? ""} onChange={(event) => {
+            const { format: _format, ...rest } = entry;
+            replace(index, event.target.value ? { ...rest, format: { pattern: event.target.value as CmsDatePattern, timeZone: entry.format?.timeZone ?? "Asia/Tokyo" } } as CmsPageFieldBinding : rest as CmsPageFieldBinding);
+          }}><option value="">元の文字列</option>{cmsDatePatterns.map((pattern) => <option key={pattern} value={pattern}>{pattern}</option>)}</select></label>
+          {entry.format && <label className="e-field"><span>タイムゾーン</span><input value={entry.format.timeZone ?? ""} placeholder="Asia/Tokyo" onChange={(event) => replace(index, { ...entry, format: { pattern: entry.format!.pattern, ...(event.target.value ? { timeZone: event.target.value } : {}) } })} /></label>}
+        </>}
+        <label className="e-field"><input type="checkbox" checked={entry.hideWhenEmpty !== undefined} onChange={(event) => {
+          const { hideWhenEmpty: _hide, ...rest } = entry;
+          replace(index, event.target.checked ? { ...rest, hideWhenEmpty: true } as CmsPageFieldBinding : rest as CmsPageFieldBinding);
+        }} /> <span>値が空なら出さない{typeof entry.hideWhenEmpty === "string" ? "（祖先 " + entry.hideWhenEmpty + " ごと）" : ""}</span></label>
         <button type="button" onClick={() => change(value.filter((_, i) => i !== index))}>この結び付けを解除</button>
       </fieldset>;
     })}
