@@ -714,7 +714,10 @@ testWithD1("managed SEO renders alternates and JSON-LD, publishes discovery file
   for (const redirects of invalidRedirects) {
     assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", redirectsPath, { redirects, expectedVersion: initialRedirects.version })).status, 422);
   }
-  const firstRedirects = [{ locale: "ja", fromPath: "/legacy-page", toPath: "/about" }];
+  const firstRedirects = [
+    { locale: "ja", fromPath: "/legacy-page", toPath: "/about" },
+    { locale: "ja", fromPath: "/profiles/Former-Name", toPath: "/profiles/Current-Name" }
+  ];
   const savedRedirects = await body(await h.send(MANAGEMENT_ORIGIN, "PUT", redirectsPath,
     { redirects: firstRedirects, expectedVersion: initialRedirects.version }), 200);
   assert.deepEqual(savedRedirects.redirects, firstRedirects);
@@ -810,7 +813,8 @@ testWithD1("managed SEO renders alternates and JSON-LD, publishes discovery file
   assert.notEqual(redirectAfterMove.version, redirectBeforeMove.version, "page path changes invalidate old redirect snapshots");
   assert.deepEqual(redirectAfterMove.redirects, [
     { locale: "ja", fromPath: "/about", toPath: "/about-us" },
-    { locale: "ja", fromPath: "/legacy-page", toPath: "/about-us" }
+    { locale: "ja", fromPath: "/legacy-page", toPath: "/about-us" },
+    { locale: "ja", fromPath: "/profiles/Former-Name", toPath: "/profiles/Current-Name" }
   ]);
   assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", redirectsPath,
     { redirects: savedRedirects.redirects, expectedVersion: savedRedirects.version })).status, 409,

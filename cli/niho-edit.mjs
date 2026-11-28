@@ -292,7 +292,7 @@ async function inputSiteRedirectSnapshot(path) {
   }
   const source = await readJson(path === "-" ? process.stdin : createReadStream(path), 512 * 1024);
   if (Object.keys(source).sort().join(",") !== "redirects,version" || !isEditingApiVersion(source.version)) throw new CliError("invalid_redirect_snapshot");
-  const redirects = parseManagedSiteRedirects(source.redirects);
+  const redirects = parseManagedSiteRedirects(source.redirects, undefined, { includeCmsPaths: true });
   if (!redirects) throw new CliError("invalid_redirect_snapshot");
   return { redirects, version: source.version };
 }

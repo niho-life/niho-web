@@ -340,7 +340,7 @@ async function managedSiteRedirects(request: Request, db: ManagedD1, actor: Mana
   if (request.method !== "PUT") return json({ error: "method_not_allowed" }, 405);
   const body = await readJson(request, actor, 512 * 1024);
   if (!body || !exactKeys(body, ["redirects", "expectedVersion"]) || typeof body.expectedVersion !== "string") return json({ error: "invalid_request" }, 400);
-  const redirects = parseManagedSiteRedirects(body.redirects);
+  const redirects = parseManagedSiteRedirects(body.redirects, undefined, { includeCmsPaths: true });
   if (!redirects) return json({ error: "invalid_redirects" }, 422);
   const current = await db.prepare(`SELECT redirect_version FROM managed_sites WHERE site_id = ?1 AND ${ownerScope}`)
     .bind(siteId, projectId, actor.subject).first<{ redirect_version: string }>();
@@ -1910,7 +1910,7 @@ async function changePageOnce(store: CmsStore, actor: ManagedActor, projectId: s
         redirects = redirects.filter(({ fromPath }) => fromPath !== current.path);
       }
       redirects.sort((first, second) => first.fromPath.localeCompare(second.fromPath));
-      const parsedRedirects = parseManagedSiteRedirects(redirects);
+      const parsedRedirects = parseManagedSiteRedirects(redirects, undefined, { includeCmsPaths: true });
       if (!parsedRedirects) return json({ error: "invalid_redirects" }, 422);
       redirects = parsedRedirects;
       redirectsChanged = JSON.stringify(originalRedirects.sort((a, b) => a.fromPath.localeCompare(b.fromPath)))
