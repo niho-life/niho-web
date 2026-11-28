@@ -3860,6 +3860,10 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
   const englishDraft = await body(await browser("GET", `/${english.pageId}?locale=en`), 200);
   await body(await browser("PUT", `/${english.pageId}/draft?locale=en`, { expectedVersion: englishDraft.version,
     document: { ...englishDraft.document, body: [frameElement("english-heading", "h1", frameText("English page"))] } }), 200);
+  const { page: storeDisplay } = await pageChange(browser, { action: "create", siteId: site.siteId, locale: "ja", title: "Store display", path: "/store-display" });
+  const storeDisplayDraft = await body(await browser("GET", "/" + storeDisplay.pageId), 200);
+  await body(await browser("PUT", "/" + storeDisplay.pageId + "/draft", { expectedVersion: storeDisplayDraft.version,
+    document: { ...storeDisplayDraft.document, meta: { ...storeDisplayDraft.document.meta, withoutSiteFrame: true }, body: [frameElement("store-display-heading", "h1", frameText("Store display"))] } }), 200);
   const home = await body(await browser("GET", "/home"), 200);
   await body(await browser("PUT", "/home/draft", { expectedVersion: home.version,
     document: { ...home.document, body: [frameElement("site-header", "h1", frameText("ページの見出し")),
@@ -3867,13 +3871,14 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
       frameElement("page-menu-close", "span", frameText("本文のメニュー終了"), { id: "site-menu-close" }),
       frameElement("page-menu-dialog", "span", frameText("本文のdialog"), { id: "site-menu" })] } }), 200);
   assert.equal((await publishChanged()).status, "released");
-  const paths = ["/", "/articles/article-1", "/en"];
+  const paths = ["/", "/articles/article-1", "/en", "/store-display"];
   const before = {};
   for (const path of paths) {
     const response = await lookup(path);
     assert.equal(response.status, 200, path);
     before[path] = await response.text();
-    assert.doesNotMatch(before[path], /nwframe/u, "a site without a frame renders as before");
+    if (path !== "/store-display") assert.doesNotMatch(before[path], /nwframe/u, "a site without a frame renders as before");
+    else assert.match(before[path], /Store display/u);
   }
 
   // ja の枠だけを保存する。公開するまでは公開 HTML が変わらず、未公開の変更に共通設定として出る。
@@ -3966,6 +3971,7 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     if (path === "/") assert.ok(ids.includes("site-header"), "the page's own node keeps its ID next to the frame's prefixed one");
     assert.match(response.headers.get("Content-Security-Policy"), /img\.example\.test/u);
   }
+  assert.doesNotMatch(await (await lookup("/store-display")).text(), /nwframe/u, "page-level opt-out stays unwrapped after the shared frame is published");
   assert.equal(await (await lookup("/en")).text(), before["/en"], "a locale without a frame is not wrapped");
 
   // 英語の枠を足すと英語のページも包まれる。GUI のスタイル編集は枠を消さない。
@@ -3992,12 +3998,12 @@ async function importWithFrame(t, { cms }) {
   const target = { projectId: site.projectId, siteId: site.siteId, verificationOrigin: h.env.PUBLIC_SITES_PREVIEW_ORIGIN };
   const schema = await site.read("cms.schema.read");
   const origin = "https://frame-import.example.test", siteId = "frame-source";
-  const document = (pageId, locale, title) => ({ document: { schemaVersion: 1, siteId, pageId, locale, revision: 1, title, tokens: {},
+  const document = (pageId, locale, title, meta) => ({ document: { schemaVersion: 1, siteId, pageId, locale, revision: 1, title, tokens: {}, ...(meta ? { meta } : {}),
     body: [frameElement("page-heading", "h1", frameText(title))] } });
   const source = { formatVersion: 1, origin, siteId, locale: "ja", assets: [], assetVariants: [],
     pages: [
       { sourceUrl: origin + "/", sourcePageId: "home-source", path: "/", locale: "ja", visibility: "public", published: document("home-source", "ja", "ホーム"), draft: document("home-source", "ja", "ホーム") },
-      { sourceUrl: origin + "/about", sourcePageId: "about-source", path: "/about", locale: "ja", visibility: "public", published: document("about-source", "ja", "会社"), draft: document("about-source", "ja", "会社") }
+      { sourceUrl: origin + "/about", sourcePageId: "about-source", path: "/about", locale: "ja", visibility: "public", published: document("about-source", "ja", "会社", { withoutSiteFrame: true }), draft: document("about-source", "ja", "会社", { withoutSiteFrame: true }) }
     ],
     cms: cms ? { schema: { ...schema, siteId }, items: [] } : null, redirects: [], scheduled: [],
     frame: { ja: { header: [frameElement("brand", "header", [frameElement("brand-link", "a", frameText("会社"), { href: origin + "/about" }),
@@ -4024,14 +4030,19 @@ async function importWithFrame(t, { cms }) {
   for (const [path, heading] of [["/", "ホーム"], ["/about", "会社"]]) {
     const response = await publishedSiteRequest(new Request(`${target.verificationOrigin}/s/${cms ? "frame-import-cms" : "frame-import"}${path}`, { headers: { "Cache-Control": "no-cache" } }), h.env);
     assert.equal(response.status, 200, path);
-    const html = await response.text(), root = new JSDOM(html).window.document.querySelector('[data-nw-node="nwframe-root"]');
-    assert.ok(root, path);
-    assert.match(root.textContent, new RegExp(`会社[\\s\\S]*${heading}[\\s\\S]*共通フッター`, "u"));
-    assert.equal(root.querySelector('[data-nw-overlay="mobile-menu"]')?.hidden, true);
+    const html = await response.text(), parsed = new JSDOM(html).window.document, root = parsed.querySelector('[data-nw-node="nwframe-root"]');
+    if (path === "/about") {
+      assert.equal(root, null, "the imported page-level opt-out survives conversion and publication");
+      assert.match(parsed.body.textContent, /会社/u);
+    } else {
+      assert.ok(root, path);
+      assert.match(root.textContent, new RegExp(`会社[\\s\\S]*${heading}[\\s\\S]*共通フッター`, "u"));
+      assert.equal(root.querySelector('[data-nw-overlay="mobile-menu"]')?.hidden, true);
+    }
   }
 }
 
-testWithD1("Kamakura import writes the shared frame at finalize and the first full publish wraps every page", (t) => importWithFrame(t, { cms: false }));
+testWithD1("Kamakura import writes the shared frame at finalize and preserves page-level frame opt-out", (t) => importWithFrame(t, { cms: false }));
 testWithD1("Kamakura import with a CMS release also writes the shared frame at finalize", (t) => importWithFrame(t, { cms: true }));
 
 testWithD1("a shared frame resolves its own embed, keeps component IDs apart and does not nest main", async (t) => {

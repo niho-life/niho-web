@@ -330,6 +330,7 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
         : frameAccess === "retain-origin" ? "allow-scripts allow-same-origin" : "allow-scripts",
       style: withCanvasStyle({ width: "100%", height: "100%", border: 0, display: "block" }),
       ...(frame.frameKey ? { "data-nw-frame-key": frame.frameKey, "data-nw-frame-max-height": frame.autoHeightMax ?? 1200 } : {}),
+      ...(frame.frameKey && (frameAccess === "retain-origin" || frameAccess === "retain-origin-popups") ? { "data-nw-frame-origin": new URL(frame.src).origin } : {}),
       ...(frame.allowFullScreen ? { allowFullScreen: true } : {}) });
     }
     if (node.interaction?.type === "loop-box") {

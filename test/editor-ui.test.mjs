@@ -1225,13 +1225,18 @@ test("public information edits are undoable document edits saved in meta", async
     await change(inputIn(page, "画像 URL"), "javascript:alert(1)");
     assert.ok(page.textContent.includes("URL は https:// か / から始まる形式")); assert.equal(button("下書き保存").disabled, true);
     await change(inputIn(page, "画像 URL"), "/cover.jpg"); await change(inputIn(page, "画像の説明"), "海の写真");
+    await act(async () => [...page.querySelectorAll("label.e-check")].find((node) => node.textContent.includes("共通の枠を表示しない")).querySelector("input").click()); await flush();
+    await click("元に戻す");
+    assert.equal([...page.querySelectorAll("label.e-check")].find((node) => node.textContent.includes("共通の枠を表示しない")).querySelector("input").checked, false);
+    await act(async () => [...page.querySelectorAll("label.e-check")].find((node) => node.textContent.includes("共通の枠を表示しない")).querySelector("input").click()); await flush();
     await act(async () => [...page.querySelectorAll("label.e-check")].find((node) => node.textContent.includes("検索エンジンに表示しない")).querySelector("input").click()); await flush();
     await act(async () => [...page.querySelectorAll("label.e-check")].find((node) => node.textContent.includes("組織")).querySelector("input").click()); await flush();
     assert.ok(!page.textContent.includes("検索結果での見え方"), "検索結果の見本は出さない");
     assert.equal(inputIn(page, "説明文").value, "海のそばの暮らしを 紹介します。");
     await click("下書き保存");
-    assert.deepEqual(app.calls.saves[0].document.meta, { description: "海のそばの暮らしを 紹介します。", ogImage: { src: "/cover.jpg", alt: "海の写真" }, noindex: true, structuredData: ["organization"] });
+    assert.deepEqual(app.calls.saves[0].document.meta, { description: "海のそばの暮らしを 紹介します。", ogImage: { src: "/cover.jpg", alt: "海の写真" }, noindex: true, withoutSiteFrame: true, structuredData: ["organization"] });
     await click("元に戻す"); assert.equal(button("下書き保存").disabled, false);
+    assert.equal([...page.querySelectorAll("label.e-check")].find((node) => node.textContent.includes("共通の枠を表示しない")).querySelector("input").checked, true);
     assert.equal([...page.querySelectorAll("label.e-check")].find((node) => node.textContent.includes("組織")).querySelector("input").checked, false);
   } finally { await app.cleanup(); }
 });

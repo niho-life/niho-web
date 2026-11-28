@@ -28,6 +28,10 @@
 
 `validatePagePath(path)` は問題を日本語の文で返し、正しい場合は `null` を返します。`findPathConflict(pages, request)` は重複するページまたは一致するテンプレートを返します。どちらも UI の補助で、ホストは保存時に同じ規則と予約パスを検査してください。
 
+## ページごとの公開設定
+
+`PageDocument.meta.withoutSiteFrame: true` は Studio-native 公開でそのページをサイト共通の `SiteStyles.frame`（ヘッダー・フッター）で包まない設定です。省略または `false` なら通常どおり包みます。設定はページ文書に保存されるため、Studio GUI のページ設定、`niho-edit --studio` の `meta` 操作、`pages/<locale>/<pageId>.json` の同期で同じ値を扱えます。
+
 ## ページ操作の二段階確認
 
 ページ操作は `EditorAdapter` の任意メソッドで接続します。両方を実装したホストでだけ、ページパネルにページ操作が表示されます。部分的に接続するホストは `pageChangeActions`（`create` / `duplicate` / `update` / `visibility` の配列）で対応操作を絞れます。省略時は従来どおり全操作です。`pagePathEditable: false` を併用すると `update` はページ名だけになり、URL入力を読み取り専用にします。ホストも要求の path が現在の値と同じことを再検証してください。
