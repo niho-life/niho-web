@@ -4109,8 +4109,10 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
   const schemaDraft = await body(await browser("GET", "/" + schemaPage.pageId), 200);
   const schemaDocument = { ...schemaDraft.document, title: "アクセス・よくある質問",
     meta: { description: "所在地と利用方法の案内です。", structuredData: ["localBusiness", "faqPage", "place"] },
-    body: [frameElement("faq-valid", "details", [frameElement("faq-question", "summary", frameText("駐車場はありますか？")),
-      frameElement("faq-answer", "p", frameText("近隣の駐車場をご利用ください。"))]),
+    body: [frameElement("faq-valid", "details", [frameElement("faq-question", "summary", [frameText("駐車場は"),
+      frameElement("faq-question-emphasis", "strong", frameText("あります")), frameText("か？")]),
+      frameElement("faq-answer", "p", [frameText("近隣の"), frameElement("faq-answer-emphasis", "strong", frameText("駐車場")), frameText("をご利用ください。")]),
+      frameElement("faq-answer-next", "p", [frameText("予約は"), frameElement("faq-answer-emphasis-next", "em", frameText("不要")), frameText("です。")])]),
     frameElement("faq-empty", "details", [frameElement("faq-empty-question", "summary", frameText("予約できますか？"))])] };
   await body(await browser("PUT", "/" + schemaPage.pageId + "/draft", { expectedVersion: schemaDraft.version, document: schemaDocument }), 200);
   const seo = await body(await browser("GET", "/seo-settings"), 200);
@@ -4174,7 +4176,7 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
     name: structured.title, url: structured.canonical, description: "所在地と利用方法の案内です。" });
   assert.deepEqual(structured.faqPage, { "@type": "FAQPage", "@id": `${structured.canonical}#faqPage`,
     name: structured.title, url: structured.canonical, description: "所在地と利用方法の案内です。", mainEntity: [
-      { "@type": "Question", name: "駐車場はありますか？", acceptedAnswer: { "@type": "Answer", text: "近隣の駐車場をご利用ください。" } }
+      { "@type": "Question", name: "駐車場はありますか？", acceptedAnswer: { "@type": "Answer", text: "近隣の駐車場をご利用ください。 予約は不要です。" } }
     ] }, "FAQPage uses explicit details/summary pairs and skips a question without an answer");
   assert.equal(listed.profile, undefined);
   assert.deepEqual(listed.organization, { "@type": "Organization", "@id": PUBLIC_ORIGIN + "/#organization", ...settings.organization });

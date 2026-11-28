@@ -49,9 +49,28 @@ function prefixedDocument(document: PageDocument, prefix: string, siteStyles?: S
 function escapeAttribute(value: string): string { return value.replace(/[&<>"']/gu, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!); }
 const PUBLIC_SYSTEM_FONT_STYLE = '<style>html{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Hiragino Sans","Yu Gothic","Meiryo",sans-serif}</style>';
 
+const PAGE_TEXT_BLOCK_TAGS = new Set(["article", "aside", "blockquote", "dd", "details", "div", "dl", "dt", "fieldset", "figcaption",
+  "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "li", "main", "nav", "ol", "p", "section", "ul"]);
+
 function pageNodeText(nodes: readonly PageNode[]): string {
-  return nodes.map((node) => node.type === "text" ? node.text : node.type === "element" ? pageNodeText(node.children) : "")
-    .join(" ").replace(/\s+/gu, " ").trim();
+  const parts: string[] = [];
+  const visit = (node: PageNode) => {
+    if (node.type === "text") {
+      parts.push(node.text);
+      return;
+    }
+    if (node.type !== "element") return;
+    if (node.tag === "br") {
+      parts.push(" ");
+      return;
+    }
+    const isBlock = PAGE_TEXT_BLOCK_TAGS.has(node.tag);
+    if (isBlock) parts.push(" ");
+    node.children.forEach(visit);
+    if (isBlock) parts.push(" ");
+  };
+  nodes.forEach(visit);
+  return parts.join("").replace(/\s+/gu, " ").trim();
 }
 
 function faqSchemaEntities(nodes: readonly PageNode[]): Record<string, unknown>[] {
