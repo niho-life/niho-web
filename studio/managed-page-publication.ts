@@ -234,7 +234,7 @@ export async function renderManagedPage(input: {
   const head = renderPageHead(metadata) + alternates + managedVerificationTags(policy.seo)
     + managedStructuredData(rendered, publicUrl, origin, siteName, policy.seo, detail, breadcrumb);
   const renderOptions = { blankEmbeds: createBlankEmbedRegistry({ parentOrigin: origin, entries: [] }), assets: plan.assets,
-    imageHints: plan.imageHints, ...(frameOverlays.length ? { overlayBindings: frameOverlays } : {}),
+    imageHints: plan.imageHints,
     ...(input.siteStyles ? { siteStyles: input.siteStyles } : {}) };
   const body = input.siteStyles?.frame?.[rendered.locale]
     // Pages and frame were validated before composition. EditorPageRenderer is the existing trusted SSR path;

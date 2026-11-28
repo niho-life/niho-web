@@ -103,6 +103,55 @@ function withPrefix(nodes: readonly PageNode[], prefix: string, pageHtmlIds: Rea
     return { ...rest, id: prefix + node.id, ...(Object.keys(attrs).length ? { attrs } : {}), children };
   });
 }
+function uniqueNodeId(used: Set<string>, requested: string): string {
+  let candidate = requested, suffix = 1;
+  while (used.has(candidate)) candidate = `${requested}-${suffix++}`;
+  used.add(candidate);
+  return candidate;
+}
+function uniqueHtmlId(used: Set<string>, requested: string): string {
+  return uniqueNodeId(used, requested);
+}
+function bindFrameControls(nodes: readonly PageNode[], overlays: readonly SiteFrameOverlay[]): PageNode[] {
+  return nodes.map((node): PageNode => {
+    if (node.type !== "element") return node;
+    const htmlId = typeof node.attrs?.id === "string" ? node.attrs.id : undefined;
+    const opens = htmlId ? overlays.find((overlay) => overlay.triggerIds.includes(htmlId)) : undefined;
+    const closes = htmlId ? overlays.find((overlay) => overlay.closeIds.includes(htmlId)) : undefined;
+    const attrs = { ...(node.attrs ?? {}) };
+    if (opens) {
+      attrs["aria-controls"] = opens.id;
+      attrs["aria-expanded"] = "false";
+      attrs["data-nw-overlay-open"] = opens.id;
+    }
+    if (closes) attrs["data-nw-overlay-close"] = closes.id;
+    return { ...node, ...(opens || closes ? { attrs } : {}), children: bindFrameControls(node.children, overlays) };
+  });
+}
+function bindOverlayHtmlIds(frameParts: readonly (readonly PageNode[])[], pageHtmlIds: ReadonlySet<string>, base: string,
+  overlays: readonly SiteFrameOverlay[]): { parts: PageNode[][]; overlays: SiteFrameOverlay[] } {
+  const used = new Set<string>([...pageHtmlIds, ...overlays.map(({ id }) => id)]);
+  for (const part of frameParts) for (const id of htmlIds(part)) used.add(id);
+  const idsByOverlay = new Map<string, string>();
+  overlays.forEach((overlay, index) => {
+    idsByOverlay.set(overlay.id, pageHtmlIds.has(overlay.id) ? uniqueHtmlId(used, `${base}-overlay-${index}`) : overlay.id);
+  });
+  const effective = overlays.map((overlay) => ({ ...overlay, id: idsByOverlay.get(overlay.id)! }));
+  const bindings = new Map<string, string>();
+  for (const overlay of effective) {
+    for (const id of [...overlay.triggerIds, ...overlay.closeIds]) {
+      if (pageHtmlIds.has(id) && !bindings.has(id)) bindings.set(id, uniqueHtmlId(used, `${base}-binding-${bindings.size}`));
+    }
+  }
+  const remap = (nodes: readonly PageNode[]): PageNode[] => nodes.map((node): PageNode => {
+    if (node.type !== "element") return node;
+    const id = typeof node.attrs?.id === "string" ? bindings.get(node.attrs.id) : undefined;
+    return { ...node, ...(id ? { attrs: { ...node.attrs, id } } : {}), children: remap(node.children) };
+  });
+  return { parts: frameParts.map(remap), overlays: effective.map((overlay) => ({ ...overlay,
+    triggerIds: overlay.triggerIds.map((id) => bindings.get(id) ?? id), closeIds: overlay.closeIds.map((id) => bindings.get(id) ?? id),
+    body: remap(overlay.body) })) };
+}
 function htmlIds(nodes: readonly PageNode[], result = new Set<string>()): Set<string> {
   for (const node of nodes) {
     if (node.type !== "element") continue;
@@ -141,20 +190,27 @@ export function composeSiteFrame(document: PageDocument, frame: SiteFrame | unde
   const used = ids(document.body), pageIds = htmlIds(document.body);
   let base = "nwframe", attempt = 0;
   while (used.some((id) => id.startsWith(base))) base = `nwframe${++attempt}x`;
+  const bound = bindOverlayHtmlIds([entry.header, entry.footer, ...overlays.map(({ body }) => body)], pageIds, base, overlays);
+  const renderedOverlays = bound.overlays;
+  const header = withPrefix(bindFrameControls(bound.parts[0]!, renderedOverlays), `${base}-h-`, pageIds);
+  const footer = withPrefix(bindFrameControls(bound.parts[1]!, renderedOverlays), `${base}-f-`, pageIds);
+  const overlayBodies = renderedOverlays.map((overlay, index) => withPrefix(bindFrameControls(overlay.body, renderedOverlays), `${base}-o-${index}-`, pageIds));
+  const nodeIds = new Set(ids(document.body));
+  for (const part of [header, footer, ...overlayBodies]) for (const id of ids(part)) nodeIds.add(id);
   // 本文に main が既にあれば、包みは div にして main を二重にしない。
-  const main: ElementNode = { type: "element", id: `${base}-main`, tag: hasMain(document.body) ? "div" : "main", children: document.body };
-  const dialogs: ElementNode[] = overlays.map((overlay, index) => ({ type: "element", id: `${base}-o-${index}`, tag: "div",
+  const main: ElementNode = { type: "element", id: uniqueNodeId(nodeIds, `${base}-main`), tag: hasMain(document.body) ? "div" : "main", children: document.body };
+  const dialogs: ElementNode[] = renderedOverlays.map((overlay, index) => ({ type: "element", id: uniqueNodeId(nodeIds, `${base}-o-${index}`), tag: "div",
     attrs: { id: overlay.id, role: "dialog", "aria-modal": "true", "aria-label": overlay.label, tabIndex: -1,
       "data-nw-overlay": overlay.id, hidden: true },
     children: [
-      { type: "element", id: `${base}-o-${index}-backdrop`, tag: "button",
+      { type: "element", id: uniqueNodeId(nodeIds, `${base}-o-${index}-backdrop`), tag: "button",
         attrs: { type: "button", tabIndex: -1, "aria-hidden": "true", "aria-label": `${overlay.label}を閉じる`,
           "data-nw-overlay-backdrop": "", "data-nw-overlay-close": overlay.id }, children: [] },
-      { type: "element", id: `${base}-o-${index}-content`, tag: "div", attrs: { "data-nw-overlay-content": "" },
-        children: withPrefix(overlay.body, `${base}-o-${index}-`, pageIds) }
+      { type: "element", id: uniqueNodeId(nodeIds, `${base}-o-${index}-content`), tag: "div", attrs: { "data-nw-overlay-content": "" },
+        children: overlayBodies[index]! }
     ] }));
-  const root: ElementNode = { type: "element", id: `${base}-root`, tag: "div", ...(overlays.length ? { attrs: { "data-nw-frame": "" } } : {}), ...(entry.layout ? { style: entry.layout } : {}),
-    children: [...withPrefix(entry.header, `${base}-h-`, pageIds), main, ...withPrefix(entry.footer, `${base}-f-`, pageIds), ...dialogs] };
+  const root: ElementNode = { type: "element", id: uniqueNodeId(nodeIds, `${base}-root`), tag: "div", ...(renderedOverlays.length ? { attrs: { "data-nw-frame": "" } } : {}), ...(entry.layout ? { style: entry.layout } : {}),
+    children: [...header, main, ...footer, ...dialogs] };
   const tokens = { ...entry.tokens, ...document.tokens }, merged = { ...entry.textStyles, ...document.textStyles };
   // 枠とページを足すと上限を超えることがある（取り込んだ鎌倉のトップ）。そのときは、どの節点も使っていないものを外す。
   const textStyles = Object.keys(merged).length > MAX_TEXT_STYLES ? usedTextStyles(merged, [root]) : merged;

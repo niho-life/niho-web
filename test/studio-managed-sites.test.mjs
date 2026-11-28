@@ -3825,7 +3825,8 @@ const jaFrame = () => ({
     id: "site-menu", label: "サイトメニュー", triggerIds: ["site-menu-trigger"], closeIds: ["site-menu-close"],
     body: [frameElement("site-menu-panel", "nav", [
       frameElement("site-menu-about", "a", frameText("会社について"), { href: "/about" }),
-      frameElement("site-menu-close", "button", frameText("閉じる"), { id: "site-menu-close", type: "button" })
+      frameElement("site-menu-close", "button", frameText("閉じる"), { id: "site-menu-close", type: "button" }),
+      frameElement("content", "span", frameText("本文 content")), frameElement("backdrop", "span", frameText("本文 backdrop"))
     ])]
   }]
 });
@@ -3861,7 +3862,10 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     document: { ...englishDraft.document, body: [frameElement("english-heading", "h1", frameText("English page"))] } }), 200);
   const home = await body(await browser("GET", "/home"), 200);
   await body(await browser("PUT", "/home/draft", { expectedVersion: home.version,
-    document: { ...home.document, body: [frameElement("site-header", "h1", frameText("ページの見出し"))] } }), 200);
+    document: { ...home.document, body: [frameElement("site-header", "h1", frameText("ページの見出し")),
+      frameElement("page-menu-trigger", "span", frameText("本文のメニュー表示"), { id: "site-menu-trigger" }),
+      frameElement("page-menu-close", "span", frameText("本文のメニュー終了"), { id: "site-menu-close" }),
+      frameElement("page-menu-dialog", "span", frameText("本文のdialog"), { id: "site-menu" })] } }), 200);
   assert.equal((await publishChanged()).status, "released");
   const paths = ["/", "/articles/article-1", "/en"];
   const before = {};
@@ -3902,20 +3906,42 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     assert.match(document.querySelector('[data-nw-node="nwframe-f-site-footer"]').textContent, /共通フッター/u);
     assert.match(root.querySelector("main").textContent, path === "/" ? /ページの見出し/u : /Article 1/u);
     assert.equal(document.querySelector('[data-nw-node="nwframe-h-site-menu"]').getAttribute("href"), "/s/frame-site/menu");
-    const dialog = document.querySelector('[data-nw-overlay="site-menu"]'), trigger = document.querySelector("#site-menu-trigger"), close = document.querySelector("#site-menu-close");
+    const dialog = document.querySelector("[data-nw-overlay]"), trigger = document.querySelector('[data-nw-overlay-open]');
+    const close = document.querySelector('[data-nw-node="nwframe-o-0-site-menu-close"]');
+    const pageTrigger = document.querySelector('[data-nw-node="page-menu-trigger"]'), pageClose = document.querySelector('[data-nw-node="page-menu-close"]');
+    const pageDialog = document.querySelector('[data-nw-node="page-menu-dialog"]');
     assert.equal(dialog.hidden, true);
     assert.equal(dialog.getAttribute("role"), "dialog");
-    assert.equal(trigger.getAttribute("aria-controls"), "site-menu");
+    if (path === "/") {
+      assert.notEqual(dialog.id, pageDialog.id, "a dialog ID cannot collide with a page ID");
+      assert.equal(pageDialog.id, "site-menu", "a page element keeps its original ID");
+      assert.notEqual(trigger.id, pageTrigger.id, "a frame binding ID is remapped away from the page ID");
+      assert.equal(pageTrigger.hasAttribute("data-nw-overlay-open"), false, "a page control with a duplicate ID is not bound");
+      assert.equal(pageClose.hasAttribute("data-nw-overlay-close"), false, "a page close control with a duplicate ID is not bound");
+    } else {
+      assert.equal(dialog.id, "site-menu");
+      assert.equal(trigger.id, "site-menu-trigger");
+    }
+    assert.equal(trigger.getAttribute("aria-controls"), dialog.id);
     assert.equal(trigger.getAttribute("aria-expanded"), "false");
-    assert.equal(trigger.getAttribute("data-nw-overlay-open"), "site-menu");
-    assert.equal(close.getAttribute("data-nw-overlay-close"), "site-menu");
+    assert.equal(trigger.getAttribute("data-nw-overlay-open"), dialog.id);
+    assert.equal(close.getAttribute("data-nw-overlay-close"), dialog.id);
+    const contentWrapper = dialog.querySelector("[data-nw-overlay-content]");
+    const authoredContent = dialog.querySelector('[data-nw-node="nwframe-o-0-content"]');
+    const backdropWrapper = dialog.querySelector("[data-nw-overlay-backdrop]");
+    const authoredBackdrop = dialog.querySelector('[data-nw-node="nwframe-o-0-backdrop"]');
+    assert.notEqual(contentWrapper.getAttribute("data-nw-node"), authoredContent.getAttribute("data-nw-node"));
+    assert.notEqual(backdropWrapper.getAttribute("data-nw-node"), authoredBackdrop.getAttribute("data-nw-node"));
+    assert.equal(authoredContent.hasAttribute("data-nw-overlay-content"), false);
+    assert.equal(authoredBackdrop.hasAttribute("data-nw-overlay-backdrop"), false);
     assert.match(dialog.textContent, /会社について/u);
     assert.match(document.head.innerHTML, /presentation-[a-f0-9]{12}\.js/u, "the trusted presentation runtime is loaded");
     assert.ok([...document.querySelectorAll("style")].some((style) => style.textContent.includes("[data-nw-frame] [data-nw-overlay]")), "overlay styles are scoped to the frame");
     if (path === "/") {
       const runtime = await import("../dist/presentation-runtime.js"), dom = new JSDOM(html, { pretendToBeVisual: true });
-      const cleanup = runtime.initializeSitePresentation(dom.window.document), activeDialog = dom.window.document.querySelector('[data-nw-overlay="site-menu"]');
-      const activeTrigger = dom.window.document.querySelector("#site-menu-trigger"), activeClose = dom.window.document.querySelector("#site-menu-close");
+      const cleanup = runtime.initializeSitePresentation(dom.window.document), activeDialog = dom.window.document.querySelector("[data-nw-overlay]");
+      const activeTrigger = dom.window.document.querySelector("[data-nw-overlay-open]");
+      const activeClose = dom.window.document.querySelector('[data-nw-node="nwframe-o-0-site-menu-close"]');
       const focusable = [...activeDialog.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),summary,[tabindex]')]
         .filter((node) => node.tabIndex >= 0);
       activeTrigger.click();
