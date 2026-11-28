@@ -2852,6 +2852,59 @@ testWithD1("Kamakura import publishes rich text bodies and their translations as
   }
 });
 
+testWithD1("Kamakura import publishes English CMS details when only some fields are translated, with hreflang both ways", async (t) => {
+  const h = await fixture(t, { cms: true }), site = await cmsSite(h, "migration-partial-translation");
+  const target = { projectId: site.projectId, siteId: site.siteId, verificationOrigin: h.env.PUBLIC_SITES_PREVIEW_ORIGIN };
+  const schema = await site.read("cms.schema.read");
+  const origin = "https://migration-partial.example.test", siteId = "fixture-partial";
+  const collection = schema.collections[0];
+  const field = (key) => collection.fields.find((entry) => entry.key === key).fieldId;
+  // 訳はタイトルだけ。スラッグと本文には訳が無い（今のサイトは英語ページでも原文の値を出す）。
+  const translations = { targetLocale: "en", published: { [field("title")]: { value: "Story in English", reviewed: true } },
+    draft: { [field("title")]: { value: "Story in English", reviewed: true } } };
+  // 訳の無い項目（other）への参照は、英語の release では外れる。
+  const itemValues = { title: "記事", slug: "story", body: "本文", related: ["other"] }, otherValues = { title: "別の記事", slug: "other", body: "本文", related: [] };
+  const related = { fieldId: "related", key: "related", label: "関連", type: "reference", multiple: true, collectionId: collection.id, placement: "side" };
+  const document = (pageId, locale, title, nodes = []) => ({ document: { schemaVersion: 1, siteId, pageId, locale, revision: 1, title, tokens: {}, body: nodes } });
+  const template = (pageId, locale) => ({ ...document(pageId, locale, "記事", [{ type: "component", id: "detail", block: "KamakuraCmsDetail", props: {} }]),
+    sourceBlocks: { KamakuraCmsDetail: { props: {} } }, replacements: [{ nodeId: "detail", kind: "cms-detail",
+      body: [{ type: "element", id: "story-title", tag: "h1", children: [] }],
+      binding: { collectionId: collection.id, slugFieldId: collection.slugField, fields: [{ nodeId: "story-title", fieldId: field("title"), target: "text" }] } }] });
+  const page = (path, locale, sourcePageId, version) => ({ sourceUrl: origin + path, sourcePageId, path, locale, visibility: "public", published: version, draft: version });
+  const source = { formatVersion: 1, origin, siteId, locale: "ja", assets: [], assetVariants: [],
+    pages: [page("/", "ja", "home-source", document("home-source", "ja", "Home")),
+      page("/stories", "ja", "stories-source", template("stories-source", "ja")),
+      page("/en/stories", "en", "stories-en-source", template("stories-en-source", "en"))],
+    cms: { schema: { ...schema, siteId, collections: schema.collections.map((entry) => entry.id === collection.id ? { ...entry, fields: [...entry.fields, related] } : entry) },
+      items: [{ collectionId: collection.id, itemId: "story", published: itemValues, draft: itemValues, translations },
+        { collectionId: collection.id, itemId: "other", published: otherValues, draft: otherValues }] },
+    redirects: [], scheduled: [] };
+  const bytes = Buffer.from(JSON.stringify(source));
+  const prepared = await prepareKamakuraSiteImport(bytes, createHash("sha256").update(bytes).digest("hex"), target);
+  await applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, h.ownerToken, h.fetch);
+  await finalizeKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, h.ownerToken, h.fetch);
+  const english = (await site.read("cms.localization.release.current")).snapshot;
+  assert.equal(english.items.length, 1, "the partially translated item is in the English release");
+  assert.deepEqual(english.items[0].values.related, [], "a reference to an untranslated item is left out of the English release");
+  const japanese = (await site.read("cms.release.current")).snapshot;
+  assert.equal(japanese.items.find(({ itemId }) => itemId === english.items[0].itemId).values.related.length, 1, "the Japanese release keeps it");
+  assert.match(english.items[0].path, /\/story$/u, "the untranslated slug keeps the source value");
+  const operations = `/api/edit/v1/sites/${site.siteId}/operations/`;
+  const pending = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200);
+  assert.equal((await body(await h.send(MANAGEMENT_ORIGIN, "POST", operations + "site.publish", { expectedVersion: pending.version, scope: "all" }), 200)).status, "released");
+  const publicHtml = async (path) => {
+    const response = await publishedSiteRequest(new Request(`${target.verificationOrigin}/s/migration-partial-translation${path}`, { headers: { "Cache-Control": "no-cache" } }), h.env);
+    assert.equal(response.status, 200, path);
+    return response.text();
+  };
+  const japaneseDetail = await publicHtml("/stories/story"), englishDetail = await publicHtml("/en/stories/story");
+  assert.match(englishDetail, /Story in English/u);
+  assert.match(japaneseDetail, /<link rel="alternate" hreflang="en" href="[^"]*\/en\/stories\/story"/u);
+  assert.match(englishDetail, /<link rel="alternate" hreflang="ja" href="[^"]*\/stories\/story"/u);
+  const after = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200);
+  assert.deepEqual(after.changes.filter(({ kind, reason }) => kind === "page" && reason === "visibility"), [], "the English template is published");
+});
+
 testWithD1("Kamakura import finalize rejects an item path that collides with a translated item path", async (t) => {
   const h = await fixture(t, { cms: true }), site = await cmsSite(h, "migration-collision");
   const target = { projectId: site.projectId, siteId: site.siteId, verificationOrigin: h.env.PUBLIC_SITES_PREVIEW_ORIGIN };
