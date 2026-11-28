@@ -349,3 +349,14 @@ test("composeSiteFrame keeps the page's HTML id when the frame uses the same one
   assert.deepEqual(ids.sort(), ["footer", "site-nav"]);
   assert.deepEqual(nodes(composed.body).find((node) => node.id.endsWith("frame-footer")).attrs, { "aria-label": "kept" });
 });
+
+test("site frame overlays validate unique IDs and real frame controls", () => {
+  const button = (nodeId, htmlId) => ({ type: "element", id: nodeId, tag: "button", attrs: { id: htmlId, type: "button" }, children: [{ type: "text", text: nodeId }] });
+  const overlay = { id: "mobile-menu", label: "メニュー", body: [button("menu-close", "menu-close")], triggerIds: ["menu-open"], closeIds: ["menu-close"] };
+  const frame = { ja: { header: [button("menu-open", "menu-open")], footer: [], overlays: [overlay] } };
+  assert.deepEqual(parseSiteStylesWithFrame({ frame }).frame.ja.overlays, [overlay]);
+  assert.throws(() => parseSiteStylesWithFrame({ frame: { ja: { ...frame.ja, overlays: [{ ...overlay, triggerIds: ["missing"] }] } } }), /binding must match exactly one frame HTML id/u);
+  assert.throws(() => parseSiteStylesWithFrame({ frame: { ja: { ...frame.ja, overlays: [overlay, overlay] } } }), /duplicate overlay ID/u);
+  assert.throws(() => parseSiteStylesWithFrame({ frame: { ja: { ...frame.ja, overlays: [{ ...overlay, label: "あ".repeat(161) }] } }));
+  assert.throws(() => parseSiteStylesWithFrame({ frame: { ja: { ...frame.ja, overlays: [{ ...overlay, triggerIds: Array.from({ length: 17 }, (_, index) => `open-${index}`) }] } }));
+});

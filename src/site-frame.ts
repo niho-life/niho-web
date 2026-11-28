@@ -1,36 +1,78 @@
 import { parsePageDocument } from "./document.js";
 import { managedBlockContracts } from "./managed-embed-block.js";
-import { parseSiteStyles, type SiteFrame, type SiteFrameLocale, type SiteStyles } from "./site-styles.js";
+import { SITE_PRESENTATION_LIMITS } from "./presentation.js";
+import { parseSiteStyles, type SiteFrame, type SiteFrameLocale, type SiteFrameOverlay, type SiteStyles } from "./site-styles.js";
 import { MAX_TEXT_STYLES, parseStyle, parseTextStyles, parseTokens } from "./style-values.js";
 import type { ElementNode, PageDocument, PageNode } from "./types.js";
-import { fail, keys, localeCode, record } from "./validation-utils.js";
+import { fail, identifier, keys, line, localeCode, record } from "./validation-utils.js";
 
-export const SITE_FRAME_LIMITS = Object.freeze({ locales: 8, nodeIdLength: 60 });
+export const SITE_FRAME_LIMITS = Object.freeze({ locales: 8, nodeIdLength: 60, overlays: SITE_PRESENTATION_LIMITS.overlays,
+  bindingsPerOverlay: SITE_PRESENTATION_LIMITS.bindingsPerOverlay, overlayLabelLength: SITE_PRESENTATION_LIMITS.overlayLabelLength });
 
 function parseFrameLocale(input: unknown, locale: string, site: SiteStyles, path: string): SiteFrameLocale {
   const entry = record(input, path);
-  keys(entry, ["header", "footer", "tokens", "textStyles", "layout"], path);
+  keys(entry, ["header", "footer", "overlays", "tokens", "textStyles", "layout"], path);
   if (!Array.isArray(entry.header) || !Array.isArray(entry.footer)) fail(path, "header and footer must be arrays");
   const tokens = parseTokens(entry.tokens ?? {}, `${path}.tokens`);
   const effective = { ...site.tokens, ...tokens };
   const textStyles = entry.textStyles === undefined ? undefined : parseTextStyles(entry.textStyles, effective, `${path}.textStyles`);
   const layout = entry.layout === undefined ? undefined : parseStyle(entry.layout, effective, `${path}.layout`, { ...site.textStyles, ...textStyles }, false);
-  const part = (name: "header" | "footer"): PageNode[] => {
+  const part = (name: string, value: unknown, at: string): PageNode[] => {
+    if (!Array.isArray(value)) fail(at, "frame body must be an array");
     // ページの節点と同じ検証を通す。サイトの値は継承として解決し、枠へは書き戻さない。
     const document = parsePageDocument({ schemaVersion: 1, siteId: "frame", pageId: `frame-${name}`, locale, revision: 1, title: "Frame",
-      tokens, ...(textStyles ? { textStyles } : {}), body: entry[name] }, managedBlockContracts, { siteStyles: { ...(site.tokens ? { tokens: site.tokens } : {}), ...(site.textStyles ? { textStyles: site.textStyles } : {}) } });
+      tokens, ...(textStyles ? { textStyles } : {}), body: value }, managedBlockContracts, { siteStyles: { ...(site.tokens ? { tokens: site.tokens } : {}), ...(site.textStyles ? { textStyles: site.textStyles } : {}) } });
     const visit = (nodes: readonly PageNode[]) => nodes.forEach((node) => {
       if (node.type === "text") return;
-      if (node.id.length > SITE_FRAME_LIMITS.nodeIdLength) fail(`${path}.${name}`, "frame node ID is too long");
+      if (node.id.length > SITE_FRAME_LIMITS.nodeIdLength) fail(at, "frame node ID is too long");
       if (node.type !== "element") return;
       // carousel は節点 ID を参照する。公開時に枠の ID へ接頭辞を付けるため、参照が切れる。書き換えずに拒否する。
-      if (node.interaction?.type === "carousel") fail(`${path}.${name}`, "carousel is not allowed in the shared frame because it references node IDs");
+      if (node.interaction?.type === "carousel") fail(at, "carousel is not allowed in the shared frame because it references node IDs");
       visit(node.children);
     });
     visit(document.body);
     return document.body;
   };
-  return { header: part("header"), footer: part("footer"), ...(Object.keys(tokens).length ? { tokens } : {}),
+  const header = part("header", entry.header, `${path}.header`), footer = part("footer", entry.footer, `${path}.footer`);
+  let overlays: SiteFrameOverlay[] | undefined;
+  if (entry.overlays !== undefined) {
+    if (!Array.isArray(entry.overlays) || entry.overlays.length > SITE_FRAME_LIMITS.overlays) fail(`${path}.overlays`, "too many overlays");
+    const ids = new Set<string>();
+    const sources = entry.overlays.map((value, index) => {
+      const at = `${path}.overlays[${index}]`, overlay = record(value, at);
+      keys(overlay, ["id", "label", "body", "triggerIds", "closeIds"], at);
+      const id = identifier(overlay.id, `${at}.id`), label = line(overlay.label, `${at}.label`, SITE_FRAME_LIMITS.overlayLabelLength);
+      if (ids.has(id)) fail(`${at}.id`, "duplicate overlay ID");
+      ids.add(id);
+      return { at, overlay, id, label };
+    });
+    const bindings = new Set<string>();
+    const parseBindings = (overlay: Record<string, unknown>, at: string, name: "triggerIds" | "closeIds") => {
+      const input = overlay[name], bindingAt = `${at}.${name}`;
+      if (!Array.isArray(input) || !input.length || input.length > SITE_FRAME_LIMITS.bindingsPerOverlay) fail(bindingAt, "invalid bindings");
+      return input.map((value, index) => {
+        const binding = identifier(value, `${bindingAt}[${index}]`);
+        if (ids.has(binding) || bindings.has(binding)) fail(`${bindingAt}[${index}]`, "duplicate overlay or binding ID");
+        bindings.add(binding);
+        return binding;
+      });
+    };
+    overlays = sources.map(({ at, overlay, id, label }, index): SiteFrameOverlay => ({ id, label,
+      body: part(`overlay-${index}`, overlay.body, `${at}.body`),
+      triggerIds: parseBindings(overlay, at, "triggerIds"), closeIds: parseBindings(overlay, at, "closeIds") }));
+    const htmlIdCounts = new Map<string, number>();
+    for (const framePart of [header, footer, ...overlays.map(({ body }) => body)]) {
+      for (const [htmlId, count] of countHtmlIds(framePart)) htmlIdCounts.set(htmlId, (htmlIdCounts.get(htmlId) ?? 0) + count);
+    }
+    for (const [index, overlay] of overlays.entries()) {
+      const at = `${path}.overlays[${index}]`;
+      if (htmlIdCounts.has(overlay.id)) fail(`${at}.id`, "overlay ID duplicates a frame HTML id");
+      for (const name of ["triggerIds", "closeIds"] as const) for (const binding of overlay[name]) {
+        if (htmlIdCounts.get(binding) !== 1) fail(`${at}.${name}`, "binding must match exactly one frame HTML id");
+      }
+    }
+  }
+  return { header, footer, ...(overlays?.length ? { overlays } : {}), ...(Object.keys(tokens).length ? { tokens } : {}),
     ...(textStyles ? { textStyles } : {}), ...(layout ? { layout } : {}) };
 }
 
@@ -68,6 +110,17 @@ function htmlIds(nodes: readonly PageNode[], result = new Set<string>()): Set<st
   }
   return result;
 }
+function countHtmlIds(nodes: readonly PageNode[], result = new Map<string, number>()): Map<string, number> {
+  for (const node of nodes) {
+    if (node.type !== "element") continue;
+    if (node.attrs?.id !== undefined) {
+      const id = String(node.attrs.id);
+      result.set(id, (result.get(id) ?? 0) + 1);
+    }
+    countHtmlIds(node.children, result);
+  }
+  return result;
+}
 function hasMain(nodes: readonly PageNode[]): boolean {
   return nodes.some((node) => node.type === "element" && (node.tag === "main" || hasMain(node.children)));
 }
@@ -83,13 +136,24 @@ function ids(nodes: readonly PageNode[], result: string[] = []): string[] {
 export function composeSiteFrame(document: PageDocument, frame: SiteFrame | undefined): PageDocument {
   const entry = frame?.[document.locale];
   if (!entry) return document;
+  const overlays = entry.overlays ?? [];
   const used = ids(document.body), pageIds = htmlIds(document.body);
   let base = "nwframe", attempt = 0;
   while (used.some((id) => id.startsWith(base))) base = `nwframe${++attempt}x`;
   // 本文に main が既にあれば、包みは div にして main を二重にしない。
   const main: ElementNode = { type: "element", id: `${base}-main`, tag: hasMain(document.body) ? "div" : "main", children: document.body };
-  const root: ElementNode = { type: "element", id: `${base}-root`, tag: "div", ...(entry.layout ? { style: entry.layout } : {}),
-    children: [...withPrefix(entry.header, `${base}-h-`, pageIds), main, ...withPrefix(entry.footer, `${base}-f-`, pageIds)] };
+  const dialogs: ElementNode[] = overlays.map((overlay, index) => ({ type: "element", id: `${base}-o-${index}`, tag: "div",
+    attrs: { id: overlay.id, role: "dialog", "aria-modal": "true", "aria-label": overlay.label, tabIndex: -1,
+      "data-nw-overlay": overlay.id, hidden: true },
+    children: [
+      { type: "element", id: `${base}-o-${index}-backdrop`, tag: "button",
+        attrs: { type: "button", tabIndex: -1, "aria-hidden": "true", "aria-label": `${overlay.label}を閉じる`,
+          "data-nw-overlay-backdrop": "", "data-nw-overlay-close": overlay.id }, children: [] },
+      { type: "element", id: `${base}-o-${index}-content`, tag: "div", attrs: { "data-nw-overlay-content": "" },
+        children: withPrefix(overlay.body, `${base}-o-${index}-`, pageIds) }
+    ] }));
+  const root: ElementNode = { type: "element", id: `${base}-root`, tag: "div", ...(overlays.length ? { attrs: { "data-nw-frame": "" } } : {}), ...(entry.layout ? { style: entry.layout } : {}),
+    children: [...withPrefix(entry.header, `${base}-h-`, pageIds), main, ...withPrefix(entry.footer, `${base}-f-`, pageIds), ...dialogs] };
   const tokens = { ...entry.tokens, ...document.tokens }, merged = { ...entry.textStyles, ...document.textStyles };
   // 枠とページを足すと上限を超えることがある（取り込んだ鎌倉のトップ）。そのときは、どの節点も使っていないものを外す。
   const textStyles = Object.keys(merged).length > MAX_TEXT_STYLES ? usedTextStyles(merged, [root]) : merged;

@@ -21,7 +21,7 @@ Studio で検証用の新規 Project を作成し、移行元の原文 locale �
 | `cms.items[].translations` | `{ targetLocale, published, draft }`。各版は `null`、または field ID → `{ value, reviewed }`。Studio の CMS 翻訳が対応するテキスト field と `richText` field を指定する。`richText` の `value` は訳した本文の HTML（100,000 文字まで）。`reviewed` は元の対応版で確認済みだった場合に限る。訳のある版で、訳す field（テキスト・URL・スラッグ・本文）に訳が無いものは、原文の値を確認済みの訳として入れる（今のサイトの英語ページと同じく原文の値を見せ、翻訳先の release から項目が外れないようにする） |
 | `redirects` | Studio の `{ locale, fromPath, toPath }` の配列。次回公開に使う redirect 正本に取込む |
 | `scheduled` | `{ kind: "page", sourceUrl, at }` または `{ kind: "cms", collectionId, itemId, at }` の配列。`at` は RFC 3339 の日時。元予約の情報を検証用計画へ保持し、公開予約ジョブは作成しない |
-| `frame` | 任意。`{ [locale]: { header, footer, tokens?, textStyles?, layout? } }`。`header` と `footer` は PageDocument の `body` と同じ節点の配列で、共通部品を展開済みにする。素材・リンクはページと同じ対応で移行先へ直す。tokens は枠の中で自己完結にする（`layout` の背景画像に素材は使わない）。取込の確定で、ページの公開版と一緒にサイト共通スタイルの下書きと公開の両方へ書く。サイト共通スタイルを編集済みなら確定は競合になる。契約は [site-styles-contract.md](site-styles-contract.md) |
+| `frame` | 任意。`{ [locale]: { header, footer, overlays?, tokens?, textStyles?, layout? } }`。`header`・`footer` と overlay の `body` は PageDocument の `body` と同じ節点配列で、共通部品を展開済みにする。overlay は `{ id, label, body, triggerIds, closeIds }`。ID はその言語の枠にある要素の `attrs.id` を参照する。素材・リンクはページと同じ対応で移行先へ直す。tokens は枠の中で自己完結にする（`layout` の背景画像に素材は使わない）。取込の確定で、ページの公開版と一緒にサイト共通スタイルの下書きと公開の両方へ書く。サイト共通スタイルを編集済みなら確定は競合になる。契約は [site-styles-contract.md](site-styles-contract.md) |
 
 地図、カレンダー、旧 iframe、カルーセル、フォーム、CMS 一覧・詳細を含む版には、必要な `sourceBlocks`, `presentation`, `replacements`, `frameOrigins` も付ける。`replacement.kind` は `frame`、`carousel`、`managed-embed`、`cms-list`、`cms-detail` が使える。CMS の recipe はエクスポート内の `cms.schema` と同じ collection・field ID を参照し、公開版と下書き版それぞれに指定する。変換不能・レシピ不足・CMS schema 不整合があれば、取り込み全体を確定せず停止する。`cms-list` の `binding.filter` は `{ fieldId, equals }` か `{ fieldId, includes }`（参照・複数選択の select が指定した ID を含む項目だけ。タグでの絞り込みなど）のどちらか一方です。参照の field の `includes` には移行元の項目 ID を書き、取り込みが CMS の参照の値と同じ対応で移行先の ID に直す（select の option id はそのまま）。`includes` には `{ current: true }` も書け、これは詳細で表示中の項目を参照している項目だけを出す（同じ文書の `cms-detail` が要り、field の参照先は詳細と同じ collection）。値が ID ではないので、移行先の ID への対応は掛けない。`cms-list` の `binding` には任意の `excludeCurrent: true`（一覧と詳細が同じ collection のとき表示中の項目を除く。関連記事）も書ける。詳細の本文の途中にある一覧（関連記事・作品）は、`cms-detail` の `body` に一覧の部品の節点（`KamakuraCmsList` など）を置き、同じ版の `cms-list` の置き換えで変換する。詳細の本文に置けるのは一覧の部品だけ。`cms-detail` の `binding` には、項目ごとの head を決める任意の `seo`（`{ title?, titleSuffix?, description?, image? }`。配列は field ID を 1〜4 件、順に見て最初の空でない値を使う。契約は [studio-managed-sites.md](studio-managed-sites.md)）と、項目 URL の親パス `basePath`（省略可、`/` と `/cms` 配下は不可）を書ける。一覧ページを元のパス（詳細の `basePath` と同じパス）に置いてよい。詳細ページ自身は公開されない内部のパスに置く。CMS bindings は対応する PageDocument 版の `managed_page_versions.bindings_json` に保存する。`richText` field は `target: "rich-text"` で結び付ける（`text` では HTML がそのまま文字で表示される）。`binding.fields` の各要素には、日時の表示形式 `format`（`{ pattern, timeZone? }`）と、値が空のとき要素または祖先を出さない `hideWhenEmpty`（`true` か節点 ID）も書ける（契約は [cms-v2-contract.md](cms-v2-contract.md)）。[鎌倉専用ブロックの移行](kamakura-block-migration.md)
 
@@ -86,6 +86,12 @@ node scripts/import-kamakura-site.mjs "$EXPORT" \
 
 - circle・company の詳細テンプレートの `document.meta.structuredData` に `profileOrganization`、creator の詳細テンプレートに `profilePerson` を指定します。項目ごとの名前・説明・画像に使う field ID は `cms-detail` の `binding.seo` で指定します。公開 URL は `basePath` と項目の slug から決まります。
 - サイトの既定とは別の `og:image` を使う2件は、対応するページの `document.meta.ogImage` に指定します。値は `{ src, alt }` または `{ asset, alt }` です。CMS 詳細で画像を項目の field から出す場合は、`binding.seo.image` の値がテンプレートの `ogImage` に優先します。
+
+## 変換で共通枠のモバイルメニューを指定する
+
+- 移行元の `SitePresentation.overlays` を `frame.{locale}.overlays` に移します。各パネルは `{ id, label, body, triggerIds, closeIds }` とし、`body` には overlay 文書の `document.body` を渡します。
+- `triggerIds` と `closeIds` は、同じ言語の `header`・`footer`・overlay 本文にあるボタンの `attrs.id` を参照させます。変換時に ID を変える場合は、パネルと両方の binding も同時に変えます。
+- 取り込み側で枠の画像・リンクをページと同じ対応で移行先へ直します。上限はパネル8件、各 open/close ID は16件、label は160文字です。
 
 ## 今のサイトと比べる
 

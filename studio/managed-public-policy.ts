@@ -125,6 +125,7 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
       return node;
     }
     if (node.type !== "element") return node;
+    if (node.attrs?.["data-nw-overlay"] !== undefined) presentation = true;
     if (node.embed) {
       const origin = frameOrigin(node.embed);
       const needsPresentation = ["lottie", "facebook", "instagram"].includes(node.embed.provider);
