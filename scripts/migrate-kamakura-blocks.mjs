@@ -99,8 +99,10 @@ export function migrateKamakuraBlocks(input) {
       if (kind === "cms-list" && !byId.has(binding.templateNodeId)) return "cms-template-outside-replacement";
       applySlotStyles(node, byId, entry.slotBindings);
       if (kind === "cms-list") lists.push(binding); else detail = binding;
-      occupied.body.push(...body);
-      return wrap(node, body);
+      // 詳細の本文に置いた一覧の部品（関連記事・作品）は、同じ版の cms-list の置き換えで変換する。ほかの置き換えは詳細の中に置けない。
+      const children = kind === "cms-detail" ? visit(body, "cms-list") : body;
+      occupied.body.push(...children);
+      return wrap(node, children);
     }
     const view = views.get(sitePresentationHostViewKey(node.block, node.props));
     if (!view) return "missing-source-host-view";
@@ -128,13 +130,13 @@ export function migrateKamakuraBlocks(input) {
     return wrap(node, children);
   }
 
-  function visit(nodes) {
+  function visit(nodes, only) {
     return nodes.map((node) => {
-      if (node.type === "element") return { ...node, children: visit(node.children) };
+      if (node.type === "element") return { ...node, children: visit(node.children, only) };
       if (node.type !== "component") return node;
       const entry = replacements.get(node.id);
       replacements.delete(node.id);
-      const replacement = convert(node, entry);
+      const replacement = only && replacementKind.get(node.block) !== only ? "nested-replacement-unsupported" : convert(node, entry);
       if (typeof replacement === "string") { blocked.push({ nodeId: node.id, block: node.block, reason: replacement }); return node; }
       migrated.push({ nodeId: node.id, block: node.block, replacement: entry.kind });
       return replacement;

@@ -16,13 +16,16 @@ export type CmsDatePattern = typeof cmsDatePatterns[number];
 export type CmsPageDateFormat = { readonly pattern: CmsDatePattern; readonly timeZone?: string };
 /** `hideWhenEmpty` は true なら結び付けた要素、文字列ならその祖先の節点 ID の要素を、値が空のとき出さない。 */
 export type CmsPageFieldBinding = { readonly nodeId: string; readonly fieldId: string; readonly format?: CmsPageDateFormat; readonly hideWhenEmpty?: true | string } & MappingTarget;
-/** `equals` は値の一致、`includes` は参照・複数選択の値の配列が指定した ID を含むこと。どちらか一方だけを指定する。 */
-export type CmsPageListFilter = { readonly fieldId: string; readonly equals: string } | { readonly fieldId: string; readonly includes: string };
+/** `equals` は値の一致、`includes` は参照・複数選択の値の配列が指定した ID を含むこと。どちらか一方だけを指定する。
+ * `includes: { current: true }` は参照の field が、詳細で表示中の項目の ID を含むこと（同じ文書に `detail` が要る）。 */
+export type CmsPageListFilter = { readonly fieldId: string; readonly equals: string } | { readonly fieldId: string; readonly includes: string | { readonly current: true } };
 export type CmsPageListBinding = {
   readonly templateNodeId: string;
   readonly collectionId: string;
   readonly limit: number;
   readonly filter?: CmsPageListFilter;
+  /** true なら、一覧と詳細が同じコレクションのとき、表示中の項目を一覧から外す。 */
+  readonly excludeCurrent?: true;
   readonly order?: { readonly fieldId: string; readonly direction: "asc" | "desc" };
   readonly fields: readonly CmsPageFieldBinding[];
 };
@@ -149,21 +152,32 @@ export function parseCmsPageBindings(input: unknown, target?: Target): CmsPageBi
   if (target && (scope.siteId !== target.siteId || scope.pageId !== target.pageId || scope.locale !== target.locale)) fail(path, "CMS page binding scope mismatch");
   const lists = cmsArray(value.lists, path + ".lists", 12).map((entry, index): CmsPageListBinding => {
     const at = path + ".lists[" + index + "]", source = record(entry, at);
-    keys(source, ["templateNodeId", "collectionId", "limit", "filter", "order", "fields"], at);
+    keys(source, ["templateNodeId", "collectionId", "limit", "filter", "excludeCurrent", "order", "fields"], at);
     const limit = source.limit;
     if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > LIMIT) fail(at + ".limit", "invalid CMS list limit");
     const value = { templateNodeId: identifier(source.templateNodeId, at + ".templateNodeId"), collectionId: cmsId(source.collectionId, at + ".collectionId"), limit,
       fields: fieldBindings(source.fields, at + ".fields") };
+    if (source.excludeCurrent !== undefined && source.excludeCurrent !== true) fail(at + ".excludeCurrent", "excludeCurrent must be true");
     const filter = source.filter === undefined ? undefined : record(source.filter, at + ".filter");
     const order = source.order === undefined ? undefined : record(source.order, at + ".order");
     if (filter) keys(filter, ["fieldId", "equals", "includes"], at + ".filter");
     if (filter && (filter.equals === undefined) === (filter.includes === undefined)) fail(at + ".filter", "filter needs exactly one of equals or includes");
     if (order) keys(order, ["fieldId", "direction"], at + ".order");
     if (order && order.direction !== "asc" && order.direction !== "desc") fail(at + ".order.direction", "invalid CMS order direction");
+    let includes: string | { readonly current: true } | undefined;
+    if (filter?.includes !== undefined) {
+      if (typeof filter.includes === "object" && filter.includes !== null) {
+        const current = record(filter.includes, at + ".filter.includes");
+        keys(current, ["current"], at + ".filter.includes");
+        if (current.current !== true) fail(at + ".filter.includes.current", "current must be true");
+        includes = { current: true };
+      } else includes = string(filter.includes, at + ".filter.includes", 2048);
+    }
     return { ...value,
-      ...(filter ? { filter: filter.includes === undefined
+      ...(filter ? { filter: includes === undefined
         ? { fieldId: cmsId(filter.fieldId, at + ".filter.fieldId"), equals: string(filter.equals, at + ".filter.equals", 2048) }
-        : { fieldId: cmsId(filter.fieldId, at + ".filter.fieldId"), includes: string(filter.includes, at + ".filter.includes", 2048) } } : {}),
+        : { fieldId: cmsId(filter.fieldId, at + ".filter.fieldId"), includes } } : {}),
+      ...(source.excludeCurrent ? { excludeCurrent: true as const } : {}),
       ...(order ? { order: { fieldId: cmsId(order.fieldId, at + ".order.fieldId"), direction: order.direction as "asc" | "desc" } } : {}) };
   });
   uniqueCmsKeys(lists.map(({ templateNodeId }) => templateNodeId), path + ".lists");
@@ -242,10 +256,17 @@ export function cmsPageBindingProblems(page: PageDocument, bindings: CmsPageBind
         const definition = field(source.filter.fieldId), { filter } = source;
         if ("includes" in filter) {
           if (!definition || definition.type !== "reference" && !(definition.type === "select" && definition.multiple)) problem("includes は参照または複数選択のフィールドだけで使えます。", filter.fieldId);
-          else if (definition.type === "select" && !definition.options.some(({ id }) => id === filter.includes)) problem("絞り込みの選択肢がフィールドにありません。", filter.fieldId);
+          else if (typeof filter.includes === "object") {
+            if (!bindings.detail) problem("表示中の項目での絞り込みには詳細の結び付けが要ります。", filter.fieldId);
+            else if (definition.type !== "reference" || definition.collectionId !== bindings.detail.collectionId) problem("表示中の項目で絞り込む参照の参照先が、詳細のコレクションと違います。", filter.fieldId);
+          } else if (definition.type === "select" && !definition.options.some(({ id }) => id === filter.includes)) problem("絞り込みの選択肢がフィールドにありません。", filter.fieldId);
         } else if (!definition || !(fieldText.has(definition.type) || definition.type === "select" && !definition.multiple && definition.options.some(({ id }) => id === filter.equals))) {
           problem("このフィールドは絞り込みに使えません。", filter.fieldId);
         }
+      }
+      if (source.excludeCurrent) {
+        if (!bindings.detail) problem("表示中の項目を除くには詳細の結び付けが要ります。");
+        else if (bindings.detail.collectionId !== source.collectionId) problem("表示中の項目を除くには、一覧と詳細が同じコレクションである必要があります。");
       }
       if (source.order && !fieldText.has(field(source.order.fieldId)?.type ?? "")) problem("このフィールドは並べ替えに使えません。", source.order.fieldId);
     } else if (collection.slugField !== source.slugFieldId || field(source.slugFieldId)?.type !== "slug") {
@@ -283,13 +304,17 @@ export type CmsRichTextProjection = (value: string, newId: () => string) => Page
 type ProjectionOptions = { readonly detail?: DetailSelection; readonly blocks?: BlockContracts; readonly page?: PageParseOptions;
   readonly richText?: CmsRichTextProjection };
 
-function listItems(list: CmsPageListBinding, items: readonly CmsItemRevision[], schema: CmsSchema): CmsItemRevision[] {
+function listItems(list: CmsPageListBinding, items: readonly CmsItemRevision[], schema: CmsSchema, current?: CmsItemRevision): CmsItemRevision[] {
   const { filter } = list;
+  const currentFilter = !!filter && "includes" in filter && typeof filter.includes === "object";
+  // 表示中の項目が要る一覧は、詳細が無ければ何も出さない（保存時の検証で通常は起きない）。
+  if (!current && (currentFilter || list.excludeCurrent)) return [];
   const selected = items.filter((item) => {
     if (item.collectionId !== list.collectionId) return false;
+    if (list.excludeCurrent && current && item.itemId === current.itemId) return false;
     if (!filter) return true;
     const value = item.values[filter.fieldId];
-    if ("includes" in filter) return Array.isArray(value) && value.includes(filter.includes);
+    if ("includes" in filter) return Array.isArray(value) && value.includes(typeof filter.includes === "object" ? current!.itemId : filter.includes);
     return value === filter.equals || Array.isArray(value) && value.length === 1 && value[0] === filter.equals;
   });
   const { order } = list;
@@ -422,7 +447,7 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
     return nodes.flatMap((node) => {
       if (hidden?.size && node.type === "element" && hidden.has(node.id)) return [];
       const list = node.type === "element" ? lists.get(node.id) : undefined;
-      return list ? listItems(list, items, schema).map((entry) => projectNode(node, entry, list.fields, new Map())) : [projectNode(node, item, fields, repeated)];
+      return list ? listItems(list, items, schema, detailItem).map((entry) => projectNode(node, entry, list.fields, new Map())) : [projectNode(node, item, fields, repeated)];
     });
   }
   const body = project(page.body, detailItem, detail?.fields ?? [], undefined);

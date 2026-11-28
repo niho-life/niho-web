@@ -14,7 +14,7 @@ import { parsePageDocument } from "@niho/web/core";
 import { renderPageToHtml } from "@niho/web/server";
 import { parseCollectionSchemaResult } from "@niho/web/collection-model";
 import { parseCmsDeliverySnapshot, serializeCmsDeliverySnapshot } from "../dist/cms-delivery-contract.js";
-import { postsDefinition, tagsDefinition } from "./collection-fixtures.mjs";
+import { circlesDefinition, postsDefinition, tagsDefinition } from "./collection-fixtures.mjs";
 
 const siteId = "demo-site", locale = "ja", now = "2026-11-26T10:00:00Z", later = "2026-11-26T12:00:00Z";
 const owner = { siteId, actorId: "owner-fake" }, editor = { siteId, actorId: "editor-fake" };
@@ -147,6 +147,51 @@ test("CMS list filters accept includes for references and multiple selects and r
   assert.throws(() => resolveCmsPageBindings(page, bind({ fieldId: "field-title", includes: "a" }), { schema: model, items }), /includes/u);
   assert.throws(() => resolveCmsPageBindings(page, bind({ fieldId: "field-kind", includes: "news" }), { schema: model, items }), /includes/u);
   assert.throws(() => resolveCmsPageBindings(page, bind({ fieldId: "field-days", includes: "fri" }), { schema: model, items }), /選択肢/u);
+});
+
+test("CMS list filters can follow the current detail item and exclude it from same-collection lists", () => {
+  const full = (source) => ({ ...source, titleField: fieldId(source.titleField), slugField: fieldId(source.slugField), imageField: fieldId(source.imageField),
+    subtitleField: fieldId(source.subtitleField), fields: source.fields.map((field) => ({ ...field, fieldId: fieldId(field.key) })) });
+  const model = parseCmsSchema({ contractVersion: 2, siteId, schemaRevision: "schema-1", retiredFields: [],
+    collections: [full(postsDefinition()), full(circlesDefinition()), full(tagsDefinition())] });
+  const circle = { collectionId: "circles", itemId: "c1", locale }, pageId = "circle-detail";
+  const item = (target, id, values) => parseCmsItemRevision({ ...target, itemId: id, siteId, schemaRevision: model.schemaRevision, revision: "rev-" + id,
+    values: { "field-title": id, "field-slug": id, ...values } }, model);
+  const items = [item(circle, "c1", {}), item(circle, "c2", {}), item(circle, "c3", {}),
+    item(post, "a", { "field-related": ["c1"], "field-category": ["tag-1"] }), item(post, "b", { "field-related": ["c2"] }),
+    item(post, "c", { "field-related": ["c3", "c1"] }), item(post, "d", { "field-related": [] })];
+  const page = parsePageDocument({ schemaVersion: 1, siteId, pageId, locale, revision: 1, title: "Circle", tokens: {}, body: [
+    { type: "element", tag: "h1", id: "head", children: [{ type: "text", text: "Name" }] },
+    { type: "element", tag: "article", id: "story", children: [{ type: "element", tag: "a", id: "story-link", attrs: { href: "/" }, children: [{ type: "text", text: "Title" }] }] },
+    { type: "element", tag: "li", id: "other", children: [{ type: "element", tag: "span", id: "other-name", children: [{ type: "text", text: "Name" }] }] }
+  ] });
+  const list = (extra) => ({ templateNodeId: "story", collectionId: "posts", limit: 10, fields: [{ nodeId: "story-link", target: "text", fieldId: "field-title" }], ...extra });
+  const other = (extra) => ({ templateNodeId: "other", collectionId: "circles", limit: 2, order: { fieldId: "field-title", direction: "asc" },
+    fields: [{ nodeId: "other-name", target: "text", fieldId: "field-title" }], ...extra });
+  const bind = (lists, detail = { collectionId: "circles", slugFieldId: "field-slug", fields: [{ nodeId: "head", target: "text", fieldId: "field-title" }] }) => ({ schemaVersion: 1, siteId, pageId, locale, lists, ...(detail ? { detail } : {}) });
+  const resolve = (bindings, slug = "c1") => resolveCmsPageBindings(page, bindings, { schema: model, items }, { detail: { slug } });
+  const names = (document) => document.body.slice(1).map((node) => node.children[0].children[0].text).filter((name) => name !== "Name" && name !== "Title");
+  const filter = { fieldId: "field-related", includes: { current: true } };
+  assert.deepEqual(names(resolve(bind([list({ filter })]))), ["a", "c"], "single and multiple references containing the current item");
+  assert.deepEqual(names(resolve(bind([list({ filter })]), "c2")), ["b"]);
+  assert.deepEqual(names(resolve(bind([list({ filter })]), "c3")), ["c"]);
+  assert.deepEqual(names(resolve(bind([list({ filter: { fieldId: "field-related", includes: "c1" } })]), "c2")), ["a", "c"], "string includes is unchanged");
+  assert.deepEqual(parseCmsPageBindings(bind([list({ filter })]), { siteId, pageId, locale }).lists[0].filter, filter);
+  // excludeCurrent は、同じコレクションの一覧から表示中の項目だけを外し、件数は除いた後に数える。
+  assert.deepEqual(names(resolve(bind([other({ excludeCurrent: true })]))), ["c2", "c3"], "limit counts after exclusion");
+  assert.deepEqual(names(resolve(bind([other()]))), ["c1", "c2"]);
+  assert.equal(parseCmsPageBindings(bind([other({ excludeCurrent: true })]), { siteId, pageId, locale }).lists[0].excludeCurrent, true);
+  for (const invalid of [{ current: false }, { current: true, extra: 1 }, {}]) {
+    assert.throws(() => parseCmsPageBindings(bind([list({ filter: { fieldId: "field-related", includes: invalid } })]), { siteId, pageId, locale }), /current|unknown field/u);
+  }
+  assert.throws(() => parseCmsPageBindings(bind([other({ excludeCurrent: false })]), { siteId, pageId, locale }), /excludeCurrent/u);
+  // 詳細が無い、または詳細と別のコレクションなら拒否する。
+  assert.throws(() => resolveCmsPageBindings(page, bind([list({ filter })], null), { schema: model, items }), /詳細の結び付け/u);
+  assert.throws(() => resolveCmsPageBindings(page, bind([other({ excludeCurrent: true })], null), { schema: model, items }), /詳細の結び付け/u);
+  assert.throws(() => resolve(bind([list({ filter: { fieldId: "field-category", includes: { current: true } } })])), /詳細のコレクションと違います/u);
+  assert.throws(() => resolve(bind([list({ filter })], { collectionId: "posts", slugFieldId: "field-slug", fields: [{ nodeId: "head", target: "text", fieldId: "field-title" }] })), /詳細のコレクションと違います/u);
+  assert.throws(() => resolve(bind([list({ excludeCurrent: true })])), /同じコレクション/u);
+  assert.throws(() => resolve(bind([list({ filter: { fieldId: "field-days", includes: { current: true } } })])), /詳細のコレクションと違います/u);
 });
 
 class MemoryHost {

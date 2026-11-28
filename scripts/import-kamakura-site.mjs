@@ -97,9 +97,9 @@ function mapCmsValues(raw, collection, bySource, byUrl, byItem, path, sourceOrig
 
 // 一覧の `includes` が参照の field を絞るときは、CMS の参照の値と同じ対応で移行先の項目 ID に直す。select の option id はそのまま。
 function mapListFilterReferences(bindings, schema, byItem, path) {
-  if (!schema || !bindings.lists.some((list) => list.filter && "includes" in list.filter)) return bindings;
+  if (!schema || !bindings.lists.some((list) => list.filter && "includes" in list.filter && typeof list.filter.includes === "string")) return bindings;
   return { ...bindings, lists: bindings.lists.map((list, index) => {
-    if (!list.filter || !("includes" in list.filter)) return list;
+    if (!list.filter || !("includes" in list.filter) || typeof list.filter.includes !== "string") return list;
     const field = cmsCollection(schema, list.collectionId).fields.find(({ fieldId }) => fieldId === list.filter.fieldId);
     if (field?.type !== "reference") return list;
     const includes = byItem.get(cmsItemKey({ collectionId: field.collectionId, itemId: list.filter.includes }));
