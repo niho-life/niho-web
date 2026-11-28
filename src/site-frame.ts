@@ -184,6 +184,7 @@ function ids(nodes: readonly PageNode[], result: string[] = []): string[] {
  * 枠の節点の ID には接頭辞を付け、本文と重ならないようにする。tokens・textStyles は同名ならページを優先する。
  */
 export function composeSiteFrame(document: PageDocument, frame: SiteFrame | undefined): PageDocument {
+  if (document.meta?.withoutSiteFrame) return document;
   const entry = frame?.[document.locale];
   if (!entry) return document;
   const overlays = entry.overlays ?? [];

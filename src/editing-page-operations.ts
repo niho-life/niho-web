@@ -119,7 +119,7 @@ const documentStyle = { $ref: "#/$defs/nodeStyle" };
 const operation = (type: string, required: Record<string, JsonSchema> = {}, optional: Record<string, JsonSchema> = {}) => obj({ type: constant(type), ...required }, optional);
 const nodeOperation = (type: string, required: Record<string, JsonSchema> = {}, optional: Record<string, JsonSchema> = {}) => operation(type, { nodeId: id, ...required }, optional);
 const metaSchemas = {
-  description: text, ogImage: either(obj({ src: text, alt: text }), obj({ asset, alt: text })), favicon: text, noindex: bool,
+  description: text, ogImage: either(obj({ src: text, alt: text }), obj({ asset, alt: text })), favicon: text, noindex: bool, withoutSiteFrame: bool,
   targetReviewBeforePublish: bool, structuredData: list(id, 0, metaLimits.structuredData)
 };
 const nodeBaseStyle: JsonSchema = { type: "object", additionalProperties: either(styleValue, obj({ asset })), propertyNames: valuesOf([...stylePropertyNames, "backgroundImage"]) };
@@ -313,7 +313,8 @@ function checkNode(value: unknown, path: string, depth = 0): void {
   }
 }
 const checkMeta: Record<string, Check> = {
-  description: string, ogImage: checkImage, favicon: string, noindex: boolean, targetReviewBeforePublish: boolean, structuredData: array(identifier, 0, metaLimits.structuredData)
+  description: string, ogImage: checkImage, favicon: string, noindex: boolean, withoutSiteFrame: boolean,
+  targetReviewBeforePublish: boolean, structuredData: array(identifier, 0, metaLimits.structuredData)
 };
 
 /** Wire shape checks are independent of the discoverable JSON Schema. Undefined map values travel as null. */

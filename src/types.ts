@@ -155,6 +155,8 @@ export type PageMeta = {
   ogImage?: PageImage;
   favicon?: string;
   noindex?: boolean;
+  /** Studio-native publication skips the shared SiteStyles.frame for this page. */
+  withoutSiteFrame?: boolean;
   /** 旧設定（サブの言語を確認してから公開する）。確認の工程は廃止（2026-11-12）。画面には出さず、読み込んだ値（false を含む）を保持だけする。 */
   targetReviewBeforePublish?: boolean;
   /** ホストが許可した構造化データの ID。JSON-LD はホストが生成する。 */

@@ -25,7 +25,7 @@ WHERE client_id = '<client-id>' AND project_id = '<project-id>' AND site_id = '<
 | --- | --- |
 | `siteId`, `origin`, `locale` | 移行元サイト ID、HTTPS origin、原文 locale |
 | `pages` | `{ sourceUrl, sourcePageId, path, locale, visibility, published, draft }` の配列。`sourceUrl` は移行元 origin の絶対 URL、`path` は Studio の移行先パス。公開版がないページの `published` は `null`。任意の `title` はページ一覧名 |
-| ページの `published`, `draft` | `{ document }`。共通定義を使う文書には `sourceComponents`, `sourceStyles` を同じ版で付ける。本文と共通定義を展開して対象の PageDocument へ保存し、取込後はページ単位で編集する |
+| ページの `published`, `draft` | `{ document }`。共通定義を使う文書には `sourceComponents`, `sourceStyles` を同じ版で付ける。本文と共通定義を展開して対象の PageDocument へ保存し、取込後はページ単位で編集する。`document.meta.withoutSiteFrame: true` は、そのページだけサイト共通のヘッダー・フッターで包まない設定 |
 | `assets` | `{ source: { provider, id }, url, width, height, altText, contentSha256, byteLength, aliases? }` の配列。`url` は現行の公開原本 URL、`aliases` は同じ ID に対する旧 URL・変換画像 URL。`width` と `height` が不明なら `null`。原本は各 32 MiB まで |
 | `assetVariants` | 派生素材に別 ID がある場合の `{ source, original }` の配列。両方とも `{ provider, id }`。`original` は `assets` の元素材 ID |
 | `cms` | `null` または `{ schema, items }`。schema は移行元サイトの [CMS v2 定義](cms-v2-contract.md)。項目は `{ collectionId, itemId, published, draft, translations? }`、`published` / `draft` は field ID → 値のオブジェクト。未公開なら `published: null` |

@@ -71,7 +71,7 @@ lintは継続利用しますが、役割を保存データを変更しない軽�
 
 ## 共通の枠（`frame`）
 
-`SiteStyles.frame` は、言語ごとの共通のヘッダー・フッターとページ全体の包みです。版・下書きと公開・`site-styles` の「未公開の変更」・`publish --site` と `--changed`・`site/styles.json` の同期は、tokens・textStyles と同じ仕組みです。
+`SiteStyles.frame` は、言語ごとの共通のヘッダー・フッターとページ全体の包みです。`PageDocument.meta.withoutSiteFrame: true` のページは包みません。版・下書きと公開・`site-styles` の「未公開の変更」・`publish --site` と `--changed`・`site/styles.json` の同期は、tokens・textStyles と同じ仕組みです。
 
 ```ts
 type SiteFrame = { [locale: string]: { header: PageNode[]; footer: PageNode[]; overlays?: { id: string; label: string; body: PageNode[]; triggerIds: string[]; closeIds: string[] }[]; tokens?; textStyles?; layout?: NodeStyle } };
@@ -79,7 +79,7 @@ type SiteFrame = { [locale: string]: { header: PageNode[]; footer: PageNode[]; o
 
 - header・footer・overlay の `body` は、ページの節点と同じ検証を通ります（コンポーネント・インスタンスは使えません）。枠の tokens・textStyles は、サイトの tokens の上に重ねて検証します。節点の ID は60文字までです。
 - `overlays` は最大8件です。`id` は枠内で重複できず、label は160文字までです。各 `triggerIds`・`closeIds` は1〜16個で、header・footer・overlay本文のどこかにある一意な HTML `id` を参照します。開く/閉じる属性は、そのIDを持つ要素に描画時に付けます。
-- 公開時、CMS の結び付けを解決した後の本文を、`layout` を持つ `div` の中の `main` に入れ、前に header、後に footer を並べます。overlay は枠の最後に `role="dialog"` で置きます。枠の節点の ID には接頭辞（`nwframe-h-`・`nwframe-f-`・`nwframe-o-`）が付きます。overlay があるページだけ、公開 `initializeSitePresentation` runtime と overlay CSS を読み込みます。開閉、Esc、focus trap、閉じた後のフォーカス復帰は既存 runtime が扱います。tokens・textStyles は枠の分を足し、同名ならページを優先します。その言語の枠が無ければ、HTML は変わりません。
+- 公開時、CMS の結び付けを解決した後の本文を、`withoutSiteFrame` がないページでは `layout` を持つ `div` の中の `main` に入れ、前に header、後に footer を並べます。overlay は枠の最後に `role="dialog"` で置きます。枠の節点の ID には接頭辞（`nwframe-h-`・`nwframe-f-`・`nwframe-o-`）が付きます。overlay があるページだけ、公開 `initializeSitePresentation` runtime と overlay CSS を読み込みます。開閉、Esc、focus trap、閉じた後のフォーカス復帰は既存 runtime が扱います。tokens・textStyles は枠の分を足し、同名ならページを優先します。その言語の枠が無ければ、HTML は変わりません。
 - 編集は `site.styles.edit` の `{ type: "frame", locale, value }` で、その言語の枠を丸ごと置き換えます（`value: null` で外す）。枠全体の検証に失敗したときは422 `validation_failed` を返し、保存しません。`siteStylesEdits` は `frame` の差分も作ります。名前の変更・削除の使用中判定は、枠を対象にしません。
 - GUI のスタイル・サイト設定は `frame` を表示も変更もせず、保存しても消しません。枠は `niho-edit styles` か `site/styles.json` で直します。
 - 保存できる大きさは、`frame` を含めて 1 MiB までです。
