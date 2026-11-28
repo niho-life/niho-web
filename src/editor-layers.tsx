@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
-import { layerSearchMatches, projectLayers, visibleLayers, type LayerEntry, type LayerLabels } from "./layers.js";
+import { elementTypeLabel, layerSearchMatches, projectLayers, visibleLayers, type LayerEntry, type LayerLabels } from "./layers.js";
 import type { PageDocument } from "./types.js";
 
 /** レイヤー行の図形。STUDIO のレイヤーパネルに合わせ、テキストは T、画像は左上を塗った四角、ボックスは四角、コンポーネント（配置した再利用部品）は紫のひし形。リストとセクションは niho-web の要素の種類を見分けるために加える。 */
@@ -278,6 +278,9 @@ export function LayerTreePanel({
           const entry = byId.get(id)!;
           const branch = isBranch(entry), opened = open.has(id);
           const glyph = layerGlyphName(entry), editing = renameId === id ? draft : null;
+          const toggleLabel = entry.node.type === "element" && entry.node.name === undefined
+            && !entry.node.attrs?.["aria-label"] && !entry.node.attrs?.title
+            ? elementTypeLabel[entry.node.tag] ?? "要素" : entry.label;
           const renameAvailable = !disabled && rename && canRename?.(entry);
           const semantics = {
             role: "treeitem", "aria-level": entry.depth + 2, "aria-selected": selected.has(id),
@@ -293,7 +296,7 @@ export function LayerTreePanel({
             }}
             onDragEnd={() => { setDraggedId(null); dragEnd?.(); }}
             onDragOver={(event) => dragOver?.(event, id)} onDrop={(event) => { setDraggedId(null); drop?.(event, id); }}>
-            {branch ? <button type="button" className="e-layer-toggle" aria-label={`${entry.label}を${opened ? "閉じる" : "開く"}`} tabIndex={-1} onClick={() => toggle(id)} disabled={disabled}><Chevron open={opened} /></button> : <span className="e-layer-toggle-placeholder" aria-hidden="true" />}
+            {branch ? <button type="button" className="e-layer-toggle" aria-label={`${toggleLabel}を${opened ? "閉じる" : "開く"}`} tabIndex={-1} onClick={() => toggle(id)} disabled={disabled}><Chevron open={opened} /></button> : <span className="e-layer-toggle-placeholder" aria-hidden="true" />}
             {editing ? <div {...semantics} className="e-layer e-layer-rename" aria-label={entry.label}>
               <LayerGlyph name={glyph} />
               <input ref={renameInput} type="text" aria-label="要素の名前" aria-invalid={!!editing.error} value={editing.value} placeholder={entry.label}

@@ -47,7 +47,7 @@ import { documentLocaleFor, validateLocalizedDocumentSave, type LocalizationLoca
 import { PAGE_OPERATION_LIMIT, pageNodesHaveNames, pageOperationChangesNodeNames, pageOperationUsesNodeNames } from "./editing-page-operations.js";
 import { acceptAppliedOperations, canSendOperations, fallbackOperations, operationQueue as createOperationQueue, operationApplier, reviewOperationConflict, queuePageEdit, queuePageTravel } from "./editor-operation-queue.js";
 import { editorSessionFrom, EditorSessionCache, readEditorSession, type EditorSession, type EditorSessionLoad } from "./editor-session.js";
-import { canvasViewportHeight, elementTypeLabel, fitCanvasScale, layerLabel, pathForNodeId, projectLayers, visibleLayers } from "./layers.js";
+import { canvasViewportHeight, elementTypeLabel, fitCanvasScale, layerTypeLabel, pathForNodeId, projectLayers, visibleLayers } from "./layers.js";
 import { LayerTreePanel } from "./editor-layers.js";
 import { CanvasViewportToolbar, EditorWorkspace, InspectorTabs, PanelToggle, ViewportEdgeHandle, WorkspaceIcon, WorkspaceScaleSelect, viewportPresets, workspaceScales, type WorkspaceScale, type WorkspaceTab } from "./editor-workspace.js";
 import { dispatchEditorShortcut, editorShortcuts, type ShortcutAction, type ShortcutCommand } from "./editor-shortcuts.js";
@@ -180,7 +180,7 @@ const releasePreparationNotice = (error: unknown): string => {
   if (status === 403) return "公開する権限がありません。管理者に確認してください。編集内容は保持しています。";
   return "公開先と差分を確認できませんでした。接続を確認して再試行してください。編集内容は保持しています。";
 };
-const label = (node: PageNode, blocks: EditorBlockRegistry, names?: ReadonlyMap<string, string>) => node.type === "text" ? node.text.slice(0, 32) || "テキスト" : layerLabel(node, { blocks: Object.fromEntries(Object.entries(blocks).map(([id, block]) => [id, block.label ?? "コンポーネント"])), ...(names ? { components: names } : {}) });
+const label = (node: PageNode, blocks: EditorBlockRegistry, names?: ReadonlyMap<string, string>) => node.type === "text" ? node.text.slice(0, 32) || "テキスト" : layerTypeLabel(node, { blocks: Object.fromEntries(Object.entries(blocks).map(([id, block]) => [id, block.label ?? "コンポーネント"])), ...(names ? { components: names } : {}) });
 const destinationLabel = (node: Exclude<PageNode, { type: "text" }>, path: readonly number[], blocks: EditorBlockRegistry, names?: ReadonlyMap<string, string>) => {
   const depth = Math.max(0, path.length - 1), type = node.type === "element" ? elementTypeLabel[node.tag] : node.type === "component" ? "業務ブロック" : "コンポーネント", name = label(node, blocks, names);
   return `${"　".repeat(depth)}${depth ? "└ " : ""}${name}${name === type ? "" : `（${type}）`}`;
