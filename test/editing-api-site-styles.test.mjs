@@ -350,6 +350,14 @@ test("composeSiteFrame keeps the page's HTML id when the frame uses the same one
   assert.deepEqual(nodes(composed.body).find((node) => node.id.endsWith("frame-footer")).attrs, { "aria-label": "kept" });
 });
 
+test("composeSiteFrame leaves a page with withoutSiteFrame untouched", async () => {
+  const { composeSiteFrame } = await import("../dist/site-frame.js");
+  const page = { schemaVersion: 1, siteId: "site", pageId: "store-display", locale: "ja", revision: 1, title: "Store display",
+    meta: { withoutSiteFrame: true }, tokens: {}, body: [{ type: "element", id: "display", tag: "div", children: [] }] };
+  const frame = { ja: { header: [{ type: "element", id: "header", tag: "header", children: [] }], footer: [] } };
+  assert.equal(composeSiteFrame(page, frame), page);
+});
+
 test("site frame overlays validate unique IDs and real frame controls", () => {
   const button = (nodeId, htmlId) => ({ type: "element", id: nodeId, tag: "button", attrs: { id: htmlId, type: "button" }, children: [{ type: "text", text: nodeId }] });
   const overlay = { id: "mobile-menu", label: "メニュー", body: [button("menu-close", "menu-close")], triggerIds: ["menu-open"], closeIds: ["menu-close"] };

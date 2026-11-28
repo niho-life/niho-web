@@ -4,7 +4,18 @@
 
 Studio で検証用の新規 Project を作成し、移行元の原文 locale を指定する。登録時に発行された Project ID と Site ID を使う。Studio の `PUBLIC_SITES_PREVIEW_ORIGIN` に登録済みの共有検証 origin が必要。取込 API は `/s/{slug}` に対応する host 行が `enabled=1` かつ `noindex=1` で、公開済みページ・CMS release がないことを確かめる。最初の取込には初期 home 以外のページ、CMS 変更、redirect がない状態が必要。
 
-新規 Project の作成者は owner になる。別担当者と共同作業する場合は既存のメンバー管理で招待する。試験取込は登録済み owner 本人の短期 `NIHO_EDIT_TOKEN` を使う。取込後に CLI で点検する service client が必要な場合は、同じ Project/Site に対し、作業に必要な読取 grant だけを登録する。[Studio-native の登録手順](studio-managed-sites.md) [Studio CLI の認証と grant](studio-cli.md)
+新規 Project の作成者は owner になる。別担当者と共同作業する場合は既存のメンバー管理で招待する。取込は owner の短期 Access application token、または Access Service Auth と `site.migration-import` grant で実行できる。自動化では Service Token の有効期限を目安に同じ Project/Site へ grant を期限付きで登録し、取込終了後に grant を削除する。専用 grant はこの取込 API だけを許し、ページ編集・公開などの一般 grant を付与しない。CLI で点検する場合は必要な読取 grant を別に登録する。[Studio-native の登録手順](studio-managed-sites.md) [Studio CLI の認証と grant](studio-cli.md)
+
+移行専用 grant は対象 Site の owner が委任します。発行時は Service Token の満了時刻以下の `expires_at` を設定し、取込後に同じ client・Project・Site・capability の行だけを削除します。
+
+```sql
+INSERT INTO studio_cli_grants (client_id, project_id, site_id, capability, delegated_by_subject, expires_at)
+VALUES ('<client-id>', '<project-id>', '<site-id>', 'site.migration-import', '<owner-access-subject>', unixepoch() + 365 * 86400);
+
+DELETE FROM studio_cli_grants
+WHERE client_id = '<client-id>' AND project_id = '<project-id>' AND site_id = '<site-id>'
+  AND capability = 'site.migration-import';
+```
 
 ## エクスポートと取込
 
@@ -14,7 +25,7 @@ Studio で検証用の新規 Project を作成し、移行元の原文 locale �
 | --- | --- |
 | `siteId`, `origin`, `locale` | 移行元サイト ID、HTTPS origin、原文 locale |
 | `pages` | `{ sourceUrl, sourcePageId, path, locale, visibility, published, draft }` の配列。`sourceUrl` は移行元 origin の絶対 URL、`path` は Studio の移行先パス。公開版がないページの `published` は `null`。任意の `title` はページ一覧名 |
-| ページの `published`, `draft` | `{ document }`。共通定義を使う文書には `sourceComponents`, `sourceStyles` を同じ版で付ける。本文と共通定義を展開して対象の PageDocument へ保存し、取込後はページ単位で編集する |
+| ページの `published`, `draft` | `{ document }`。共通定義を使う文書には `sourceComponents`, `sourceStyles` を同じ版で付ける。本文と共通定義を展開して対象の PageDocument へ保存し、取込後はページ単位で編集する。`document.meta.withoutSiteFrame: true` は、そのページだけサイト共通のヘッダー・フッターで包まない設定 |
 | `assets` | `{ source: { provider, id }, url, width, height, altText, contentSha256, byteLength, aliases? }` の配列。`url` は現行の公開原本 URL、`aliases` は同じ ID に対する旧 URL・変換画像 URL。`width` と `height` が不明なら `null`。原本は各 32 MiB まで |
 | `assetVariants` | 派生素材に別 ID がある場合の `{ source, original }` の配列。両方とも `{ provider, id }`。`original` は `assets` の元素材 ID |
 | `cms` | `null` または `{ schema, items }`。schema は移行元サイトの [CMS v2 定義](cms-v2-contract.md)。項目は `{ collectionId, itemId, published, draft, translations? }`、`published` / `draft` は field ID → 値のオブジェクト。未公開なら `published: null` |
@@ -25,9 +36,11 @@ Studio で検証用の新規 Project を作成し、移行元の原文 locale �
 
 地図、カレンダー、旧 iframe、カルーセル、フォーム、CMS 一覧・詳細を含む版には、必要な `sourceBlocks`, `presentation`, `replacements`, `frameOrigins` も付ける。`replacement.kind` は `frame`、`carousel`、`managed-embed`、`cms-list`、`cms-detail` が使える。CMS の recipe はエクスポート内の `cms.schema` と同じ collection・field ID を参照し、公開版と下書き版それぞれに指定する。変換不能・レシピ不足・CMS schema 不整合があれば、取り込み全体を確定せず停止する。`cms-list` の `binding.filter` は `{ fieldId, equals }` か `{ fieldId, includes }`（参照・複数選択の select が指定した ID を含む項目だけ。タグでの絞り込みなど）のどちらか一方です。参照の field の `includes` には移行元の項目 ID を書き、取り込みが CMS の参照の値と同じ対応で移行先の ID に直す（select の option id はそのまま）。`includes` には `{ current: true }` も書け、これは詳細で表示中の項目を参照している項目だけを出す（同じ文書の `cms-detail` が要り、field の参照先は詳細と同じ collection）。値が ID ではないので、移行先の ID への対応は掛けない。`cms-list` の `binding` には任意の `excludeCurrent: true`（一覧と詳細が同じ collection のとき表示中の項目を除く。関連記事）も書ける。詳細の本文の途中にある一覧（関連記事・作品）は、`cms-detail` の `body` に一覧の部品の節点（`KamakuraCmsList` など）を置き、同じ版の `cms-list` の置き換えで変換する。詳細の本文に置けるのは一覧の部品だけ。`cms-detail` の `binding` には、項目ごとの head を決める任意の `seo`（`{ title?, titleSuffix?, description?, image? }`。配列は field ID を 1〜4 件、順に見て最初の空でない値を使う。契約は [studio-managed-sites.md](studio-managed-sites.md)）と、項目 URL の親パス `basePath`（省略可、`/` と `/cms` 配下は不可）を書ける。一覧ページを元のパス（詳細の `basePath` と同じパス）に置いてよい。詳細ページ自身は公開されない内部のパスに置く。CMS bindings は対応する PageDocument 版の `managed_page_versions.bindings_json` に保存する。`richText` field は `target: "rich-text"` で結び付ける（`text` では HTML がそのまま文字で表示される）。`binding.fields` の各要素には、日時の表示形式 `format`（`{ pattern, timeZone? }`）と、値が空のとき要素または祖先を出さない `hideWhenEmpty`（`true` か節点 ID）も書ける（契約は [cms-v2-contract.md](cms-v2-contract.md)）。[鎌倉専用ブロックの移行](kamakura-block-migration.md)
 
+`cms-list` と `cms-detail` の `binding.references` は、親 item の `reference` field にある参照先を、`{ templateNodeId, fieldId, fields }` で繰り返します。`templateNodeId` は対応するカードまたは詳細本文内の繰り返し要素、`fieldId` は親 collection の参照 field、`fields` は参照先 collection の field とページ要素の対応です。参照先の並びは CMS field の配列順を保ちます。参照フィールドの collection と参照先 field の target 型は取込時に検証します。
+
 フォーム接続が必要な場合は別の作業ファイルを `--embed-connections` で渡す。内容は `{ sourceUrl, refId, src }` の配列。`refId` は本文変換で指定する接続 ID と一致させ、`src` は検証 origin と `/s/{slug}` 以下の対象ページに対して発行された接続 URL を使う。あらかじめ対象サイトの公開配信設定へ埋め込み origin を登録する。接続 URL は Studio の既存のページ接続設定に保存され、PageDocument と対応表には `src` を含めない。[ManagedEmbed の契約](managed-embed-contract.md)
 
-取込前に、公開版と下書き版の各 PageDocument を `@niho/web/normalize` で分析し、描画同等性を確認できる lossless な文字スタイル集約と冗長な幅別指定の削除だけを適用する。入力exportは変更しない。対応表には各版の正規化前後のUTF-8 byte数と適用操作数を記録する。正規化の描画同等性を確認できない文書があれば、取込計画を停止する。文書の大きさは処理上限の 2 MiB だけを確かめ、それより小さい文書は大きさで止めない。
+取込前に、公開版と下書き版の各 PageDocument を `@niho/web/normalize` で分析し、描画同等性を確認できる lossless な文字スタイル集約と冗長な幅別指定の削除だけを適用する。入力exportは変更しない。対応表には各版の正規化前後のUTF-8 byte数と適用操作数を記録する。正規化の描画同等性を確認できない文書があれば、取込計画を停止する。文書の大きさは処理上限の 2 MiB だけを確かめ、それより小さい文書は大きさで止めない。`--apply` と `--finalize` は `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` を使い、短期 owner token を環境変数へ置かない。
 
 ```sh
 npm run build
@@ -113,4 +126,4 @@ node scripts/compare-sites.mjs --baseline "$CURRENT_ORIGIN" --candidate "$VERIFI
 
 ## Studio API
 
-`POST /api/edit/v2/sites/{siteId}/operations/site.migration-import` は `{ target: { projectId, siteId, verificationOrigin }, sourceDigest, action, payload }` を受け取る。`begin` は取込計画、`page` と `cms` は計画の digest と一致する各項目を受け付ける。`finalize` は空の payload を受け付け、全項目の取込を確かめて公開版を確定し、`{ status: "finalized", siteId, sourceDigest, planDigest, publishedPages }` を返す。取込が揃っていなければ 409 `migration_incomplete`。CMS ページでは `publishedCmsBindings?` と `draftCmsBindings?` を各文書版に対応させ、target scope と取り込み済み schema でサーバー側検証する。`PUT /api/edit/v2/sites/{siteId}/operations/site.migration-import/{assetSha256}` は同じ owner の短期 token と `X-Import-Project`, `X-Import-Verification-Origin`, `X-Import-Source-Digest` の各ヘッダーを照合し、`application/octet-stream` の原本バイトを受け付ける。検証先の照合に失敗した場合は403、取込計画・対象版・既存の経路が衝突した場合は409、入力形式・checksum・サイズが要件を満たさない場合は400を返す。ページ本文は既存の版付き R2、CMS bindings は対応版の D1 sidecar、CMS 項目・翻訳は既存の R2 に保存し、現在の版と取込受領記録を D1 のトランザクションで確定する。
+`POST /api/edit/v2/sites/{siteId}/operations/site.migration-import` は `{ target: { projectId, siteId, verificationOrigin }, sourceDigest, action, payload }` を受け取る。`begin` は取込計画、`page` と `cms` は計画の digest と一致する各項目を受け付ける。`finalize` は空の payload を受け付け、全項目の取込を確かめて公開版を確定し、`{ status: "finalized", siteId, sourceDigest, planDigest, publishedPages }` を返す。取込が揃っていなければ 409 `migration_incomplete`。CMS ページでは `publishedCmsBindings?` と `draftCmsBindings?` を各文書版に対応させ、target scope と取り込み済み schema でサーバー側検証する。`PUT /api/edit/v2/sites/{siteId}/operations/site.migration-import/{assetSha256}` は同じ owner に委任された認証と `X-Import-Project`, `X-Import-Verification-Origin`, `X-Import-Source-Digest` の各ヘッダーを照合し、`application/octet-stream` の原本バイトを受け付ける。Service Token の場合は `site.migration-import` grant、Access identity、委任 owner が全リクエストで一致する必要がある。検証先の照合に失敗した場合は403、取込計画・対象版・既存の経路が衝突した場合は409、入力形式・checksum・サイズが要件を満たさない場合は400を返す。ページ本文は既存の版付き R2、CMS bindings は対応版の D1 sidecar、CMS 項目・翻訳は既存の R2 に保存し、現在の版と取込受領記録を D1 のトランザクションで確定する。

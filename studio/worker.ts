@@ -3039,16 +3039,29 @@ async function studioEditingApi(request: Request, env: Env, url: URL, timing: St
     email: `cli-${identity.clientId}@studio.invalid`, requestId: crypto.randomUUID()
   };
   if (version === "v2" && (operation === "site.migration-import" || operation?.startsWith("site.migration-import/"))) {
-    if (identity.kind !== "human" || accessToken === null) return json({ error: "forbidden" }, 403);
+    let ownerSubject: string, serviceClientId: string | null = null;
+    if (identity.kind === "service") {
+      const grant = await env.DB.prepare(`SELECT g.delegated_by_subject ${ACTIVE_CLI_GRANTS}
+        AND g.capability = 'site.migration-import' LIMIT 1`)
+        .bind(identity.clientId, registration.project_id, siteId).first<{ delegated_by_subject: string }>();
+      if (!grant) return json({ error: "forbidden" }, 403);
+      ownerSubject = grant.delegated_by_subject;
+      serviceClientId = identity.clientId;
+    } else {
+      if (accessToken === null) return json({ error: "forbidden" }, 403);
+      ownerSubject = identity.subject;
+    }
     const asset = operation.split("/")[1];
     if (!env.CMS_OBJECTS || request.method !== (asset ? "PUT" : "POST") || url.search) return json({ error: "invalid_request" }, 400);
-    const previewOrigin = publicSitesOrigin(env.PUBLIC_SITES_PREVIEW_ORIGIN), store = cmsStore(env, identity);
+    const previewOrigin = publicSitesOrigin(env.PUBLIC_SITES_PREVIEW_ORIGIN), store = cmsStore(env, bridgeIdentity);
     try {
-      const input = asset ? null : await readManagedEditorJson(request, { subject: identity.subject, email: identity.email, cli: true }, SITE_IMPORT_MAX_BYTES);
+      const input = asset ? null : await readManagedEditorJson(request, {
+        subject: ownerSubject, email: identity.kind === "human" ? identity.email : "", cli: true
+      }, SITE_IMPORT_MAX_BYTES);
       if (!asset && !input) return json({ error: "invalid_import" }, 400);
       const result = asset
-        ? await managedSiteImportAsset(store, siteId!, registration.project_id, identity.subject, previewOrigin, request, asset)
-        : await managedSiteImport(store, siteId!, registration.project_id, identity.subject, previewOrigin, input!);
+        ? await managedSiteImportAsset(store, siteId!, registration.project_id, ownerSubject, previewOrigin, request, asset, serviceClientId)
+        : await managedSiteImport(store, siteId!, registration.project_id, ownerSubject, previewOrigin, input!, serviceClientId);
       return json(result, !("error" in result) ? 200 : result.error === "invalid_import" ? 400
         : result.error === "verification_target_required" ? 403 : 409);
     } catch (error) {

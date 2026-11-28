@@ -81,6 +81,7 @@ const cmsFieldBindings = list(either(
   obj({ ...cmsMappingFields, target: constant("attribute"), attribute: valuesOf(cmsBindingAttributes) }, cmsFieldOptions),
   obj({ ...cmsMappingFields, target: constant("detail-link"), path: text }, cmsFieldOptions)
 ), 0, 80);
+const cmsReferenceBindings = list(obj({ templateNodeId: id, fieldId: cmsIdentifier, fields: cmsFieldBindings }), 0, 12);
 // 一覧の絞り込みの includes は、項目 ID（select は option id）か、詳細で表示中の項目（{ current: true }）。#589
 const cmsListIncludes = either(text, obj({ current: { const: true } }));
 export const pageCmsBindingsSchema = nullable(obj({
@@ -88,9 +89,9 @@ export const pageCmsBindingsSchema = nullable(obj({
   lists: list(obj({ templateNodeId: id, collectionId: cmsIdentifier, fields: cmsFieldBindings,
     limit: { type: "integer", minimum: 1, maximum: 25 } }, {
     filter: either(obj({ fieldId: cmsIdentifier, equals: text }), obj({ fieldId: cmsIdentifier, includes: cmsListIncludes })),
-    excludeCurrent: { const: true }, order: obj({ fieldId: cmsIdentifier, direction: valuesOf(["asc", "desc"]) })
+    excludeCurrent: { const: true }, order: obj({ fieldId: cmsIdentifier, direction: valuesOf(["asc", "desc"]) }), references: cmsReferenceBindings
   }), 0, 12)
-}, { detail: obj({ collectionId: cmsIdentifier, slugFieldId: cmsIdentifier, fields: cmsFieldBindings }, { basePath: text,
+}, { detail: obj({ collectionId: cmsIdentifier, slugFieldId: cmsIdentifier, fields: cmsFieldBindings }, { basePath: text, references: cmsReferenceBindings,
   seo: obj({}, { title: list(cmsIdentifier, 1, 4), titleSuffix: { type: "string", minLength: 1, maxLength: 60 }, description: list(cmsIdentifier, 1, 4), image: list(cmsIdentifier, 1, 4) }) }) }));
 const breakpoint = either(constant("base"), widthSchema);
 const asset = obj({ provider: id, id: { type: "string", maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._~-]*$" } });
@@ -119,7 +120,7 @@ const documentStyle = { $ref: "#/$defs/nodeStyle" };
 const operation = (type: string, required: Record<string, JsonSchema> = {}, optional: Record<string, JsonSchema> = {}) => obj({ type: constant(type), ...required }, optional);
 const nodeOperation = (type: string, required: Record<string, JsonSchema> = {}, optional: Record<string, JsonSchema> = {}) => operation(type, { nodeId: id, ...required }, optional);
 const metaSchemas = {
-  description: text, ogImage: either(obj({ src: text, alt: text }), obj({ asset, alt: text })), favicon: text, noindex: bool,
+  description: text, ogImage: either(obj({ src: text, alt: text }), obj({ asset, alt: text })), favicon: text, noindex: bool, withoutSiteFrame: bool,
   targetReviewBeforePublish: bool, structuredData: list(id, 0, metaLimits.structuredData)
 };
 const nodeBaseStyle: JsonSchema = { type: "object", additionalProperties: either(styleValue, obj({ asset })), propertyNames: valuesOf([...stylePropertyNames, "backgroundImage"]) };
@@ -313,7 +314,8 @@ function checkNode(value: unknown, path: string, depth = 0): void {
   }
 }
 const checkMeta: Record<string, Check> = {
-  description: string, ogImage: checkImage, favicon: string, noindex: boolean, targetReviewBeforePublish: boolean, structuredData: array(identifier, 0, metaLimits.structuredData)
+  description: string, ogImage: checkImage, favicon: string, noindex: boolean, withoutSiteFrame: boolean,
+  targetReviewBeforePublish: boolean, structuredData: array(identifier, 0, metaLimits.structuredData)
 };
 
 /** Wire shape checks are independent of the discoverable JSON Schema. Undefined map values travel as null. */

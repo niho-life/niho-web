@@ -438,6 +438,27 @@ test("frame auto-height accepts only its opaque matching window and restores sty
   cleanup(); assert.equal(wrapper.style.height, ""); assert.equal(frame.style.height, "100%"); dom.window.close();
 });
 
+test("frame auto-height accepts only the matching trusted origin and requests it directly", () => {
+  const document = page("synthetic", "en", "body", [{ type: "component", id: "gallery-block", block: "Gallery", props: { variant: "wide" } }]);
+  const policy = createExternalFramePolicy({ parentOrigin: "https://example.test", sources: ["https://maps.example.test/embed/exact"] });
+  const html = renderSitePageToHtml(document, siteWithHostView(), hostBlocks, { externalFramePolicy: policy });
+  assert.match(html, /data-nw-frame-origin="https:\/\/maps\.example\.test"/);
+  const dom = new JSDOM(`<!doctype html><html><body>${html}</body></html>`, { url: "https://example.test" });
+  const frame = dom.window.document.querySelector("iframe"), wrapper = frame.closest("[data-nw-host-view]"), requests = [];
+  frame.contentWindow.postMessage = (data, targetOrigin) => requests.push({ data, targetOrigin });
+  const cleanup = initializeSitePresentation(dom.window.document);
+  assert.deepEqual(requests, [{ data: { type: "niho-native-frame-request-size", frameKey: "gallery-map" }, targetOrigin: "https://maps.example.test" }]);
+  const message = (source, origin, data) => dom.window.dispatchEvent(new dom.window.MessageEvent("message", { source, origin, data }));
+  const valid = { type: "niho-native-frame-size", frameKey: "gallery-map", height: 640 };
+  message(frame.contentWindow, "null", valid);
+  message(frame.contentWindow, "https://other.example.test", valid);
+  message({}, "https://maps.example.test", valid);
+  assert.notEqual(wrapper.style.height, "640px");
+  message(frame.contentWindow, "https://maps.example.test", valid);
+  assert.equal(frame.style.height, "640px"); assert.equal(wrapper.style.height, "640px");
+  cleanup(); assert.equal(wrapper.style.height, ""); assert.equal(frame.style.height, "100%"); dom.window.close();
+});
+
 test("two components using one host view keep independent carousel state", () => {
   const document = page("synthetic", "en", "body", ["one", "two"].map((id) => ({ type: "component", id, block: "Gallery", props: { variant: "wide" } })));
   const html = renderSitePageToHtml(document, siteWithHostView(), hostBlocks);

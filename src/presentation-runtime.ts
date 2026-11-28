@@ -88,17 +88,29 @@ export function initializeSitePresentation(scope: ParentNode = document, options
   const listen = (target: EventTarget, type: string, listener: EventListener) => {
     target.addEventListener(type, listener); cleanups.push(() => target.removeEventListener(type, listener));
   };
-  const sizedFrames = Array.from(scope.querySelectorAll<HTMLIFrameElement>('iframe[data-nw-frame-key][sandbox="allow-scripts"]')).map((frame) => {
+  const sizedFrames = Array.from(scope.querySelectorAll<HTMLIFrameElement>("iframe[data-nw-frame-key]")).map((frame) => {
     const key = frame.dataset.nwFrameKey ?? "", maximum = Number(frame.dataset.nwFrameMaxHeight), wrapper = frame.closest<HTMLElement>("[data-nw-host-view]");
-    return { frame, key, maximum, wrapper, frameHeight: frame.style.height, wrapperHeight: wrapper?.style.height ?? "" };
-  }).filter(({ key, maximum }) => !!key && Number.isInteger(maximum) && maximum >= 200 && maximum <= 4000);
+    const sandbox = frame.getAttribute("sandbox"), origin = frame.dataset.nwFrameOrigin;
+    let expectedOrigin: string | null = null, requestOrigin = "*";
+    if (sandbox === "allow-scripts" && origin === undefined) expectedOrigin = "null";
+    else if (sandbox === "allow-scripts allow-same-origin" || sandbox === "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox") {
+      try {
+        const source = new URL(frame.src);
+        if (source.protocol === "https:" && source.origin !== ownerDocument.location.origin && source.origin === origin) {
+          expectedOrigin = source.origin;
+          requestOrigin = source.origin;
+        }
+      } catch { /* invalid frame source is ignored */ }
+    }
+    return { frame, key, maximum, wrapper, expectedOrigin, requestOrigin, frameHeight: frame.style.height, wrapperHeight: wrapper?.style.height ?? "" };
+  }).filter(({ key, maximum, expectedOrigin }) => !!key && expectedOrigin !== null && Number.isInteger(maximum) && maximum >= 200 && maximum <= 4000);
   if (sizedFrames.length && ownerDocument.defaultView) {
     listen(ownerDocument.defaultView, "message", ((event: Event) => {
       const message = event as MessageEvent, value = message.data;
-      if (message.origin !== "null" || !value || typeof value !== "object" || Array.isArray(value)) return;
+      if (!value || typeof value !== "object" || Array.isArray(value)) return;
       const data = value as Record<string, unknown>;
       if (Object.keys(data).sort().join(",") !== "frameKey,height,type" || data.type !== "niho-native-frame-size" || typeof data.frameKey !== "string" || typeof data.height !== "number" || !Number.isFinite(data.height) || !Number.isInteger(data.height)) return;
-      const binding = sizedFrames.find(({ frame, key }) => key === data.frameKey && message.source === frame.contentWindow);
+      const binding = sizedFrames.find(({ frame, key, expectedOrigin }) => key === data.frameKey && message.source === frame.contentWindow && message.origin === expectedOrigin);
       if (!binding || data.height < 100 || data.height > binding.maximum) return;
       binding.frame.style.height = `${data.height}px`;
       if (binding.wrapper) binding.wrapper.style.height = `${data.height}px`;
@@ -107,8 +119,8 @@ export function initializeSitePresentation(scope: ParentNode = document, options
       frame.style.height = frameHeight;
       if (wrapper) wrapper.style.height = wrapperHeight;
     }));
-    for (const { frame, key } of sizedFrames) {
-      const requestSize = () => frame.contentWindow?.postMessage({ type: "niho-native-frame-request-size", frameKey: key }, "*");
+    for (const { frame, key, requestOrigin } of sizedFrames) {
+      const requestSize = () => frame.contentWindow?.postMessage({ type: "niho-native-frame-request-size", frameKey: key }, requestOrigin);
       listen(frame, "load", requestSize);
       requestSize();
     }

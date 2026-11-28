@@ -214,13 +214,15 @@ test("release confirmation binds domain, target, version, action and rollback re
 test("meta operations add, replace and remove public information through the core validator", () => {
   let next = editDocument(doc(), { type: "meta", field: "structuredData", value: ["organization"] });
   next = editDocument(next, { type: "meta", field: "noindex", value: true });
+  next = editDocument(next, { type: "meta", field: "withoutSiteFrame", value: true });
   next = editDocument(next, { type: "meta", field: "ogImage", value: { src: "/cover.jpg", alt: "" } });
   next = editDocument(next, { type: "meta", field: "description", value: "海のそばの暮らし" });
-  assert.deepEqual(Object.keys(next.meta), ["description", "ogImage", "noindex", "structuredData"]);
+  assert.deepEqual(Object.keys(next.meta), ["description", "ogImage", "noindex", "withoutSiteFrame", "structuredData"]);
   assert.deepEqual(Object.keys(next), ["schemaVersion", "siteId", "pageId", "locale", "revision", "title", "meta", "tokens", "body"]);
-  for (const [field, value] of [["description", ""], ["ogImage", undefined], ["noindex", false], ["structuredData", []]]) next = editDocument(next, { type: "meta", field, value });
+  for (const [field, value] of [["description", ""], ["ogImage", undefined], ["noindex", false], ["withoutSiteFrame", false], ["structuredData", []]]) next = editDocument(next, { type: "meta", field, value });
   assert.equal("meta" in next, false);
-  for (const operation of [{ type: "meta", field: "favicon", value: "javascript:alert(1)" }, { type: "meta", field: "description", value: "改行\nあり" }, { type: "meta", field: "structuredData", value: ["a", "a"] }])
+  for (const operation of [{ type: "meta", field: "favicon", value: "javascript:alert(1)" }, { type: "meta", field: "description", value: "改行\nあり" },
+    { type: "meta", field: "withoutSiteFrame", value: "yes" }, { type: "meta", field: "structuredData", value: ["a", "a"] }])
     assert.throws(() => editDocument(doc(), operation), DocumentValidationError);
   const history = commitHistory({ past: [], present: doc(), future: [] }, editDocument(doc(), { type: "meta", field: "favicon", value: "/icon.png" }));
   assert.equal(travelHistory(history, "undo", {}, []).present.meta, undefined);

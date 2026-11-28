@@ -75,7 +75,7 @@ GA4 には計測用に限定した接続先を許可する。標準操作の run
 
 ## CLI認証
 
-既存外部ホストと、operatorが明示的にgrantを設定済みのStudio-native siteは、従来のAccess service tokenと期限付きD1 grantを使える。新規Projectにservice grantがない場合は、Cloudflare Accessでmember本人が取得した短時間のapplication tokenを `cf-access-token` headerで受ける。Workerはブラウザと同じAccess JWT署名・issuer・audience・期限・subject・email検証を再利用し、さらに現在のD1 membershipへ固定する。人の CLI はこの短期 token を `NIHO_EDIT_TOKEN` で渡す。
+既存外部ホストと、operatorが明示的にgrantを設定済みのStudio-native siteは、従来のAccess service tokenと期限付きD1 grantを使える。新規Projectにservice grantがない場合は、Cloudflare Accessでmember本人が取得した短時間のapplication tokenを `cf-access-token` headerで受ける。Workerはブラウザと同じAccess JWT署名・issuer・audience・期限・subject・email検証を再利用し、さらに現在のD1 membershipへ固定する。人の CLI はこの短期 token を `NIHO_EDIT_TOKEN` で渡す。サイト移行ではAccess Service Authと専用 `site.migration-import` grantを使える。このgrantは owner が対象Project/Siteだけに委任し、期限をService Tokenに合わせ、取込後に削除する。ページ編集・公開のgrantには変換されない。
 
 CLIはtoken、service credential、Access subjectを標準出力へ含めない。操作IDを使う共通 API は、同じ actor・対象サイトの再送と異なる内容での操作ID再利用を区別する。取得手順は [Studio CLI](studio-cli.md) と [CloudflareのCLI向けAccess手順](https://developers.cloudflare.com/cloudflare-one/tutorials/cli/) を参照する。
 
@@ -112,7 +112,7 @@ Studio の「ページ設定」で「団体の紹介」「人物の紹介」を�
 
 Studio の固定ページ設定では `localBusiness`・`faqPage`・`place` も選べます。`LocalBusiness` と `Place` はページの題名・公開 URL・説明を使い、住所など文書にない値は生成しません。`FAQPage` は本文の `<details>` にある `<summary>` を質問、残りの本文を回答として出します。質問か回答が空の組は含めません。
 
-編集 preview は actor、site/page、page version、CMS item revision に結び付いた5分・一回限り token を使い、公開配信や履歴へ下書きを含めません。schema 移行計画は保存中の全 page bindings を検査します。固定ページの公開要求は detail slug ごとの path を現在の固定ページ・予約 URL・CMS route と照合します。CMS image の公開表示は素材 manifest と配信を含む #379 / #380 完了後に有効になります。
+編集 preview は actor、site/page、page version、CMS schema revision、選択した item と参照先 item の各 revision に結び付いた5分・一回限り token を使い、公開配信や履歴へ下書きを含めません。schema 移行計画は保存中の全 page bindings を検査します。固定ページの公開要求は detail slug ごとの path を現在の固定ページ・予約 URL・CMS route と照合します。CMS image の公開表示は素材 manifest と配信を含む #379 / #380 完了後に有効になります。
 
 ## CMS の公開と復旧
 

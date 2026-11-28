@@ -27,6 +27,7 @@ const OTHER = "managed-other";
 const PUBLIC_EMBED_SCRIPT = "/_niho/niho-embeds-012345abcdef.js";
 const PUBLIC_PRESENTATION_SCRIPT = "/_niho/presentation-012345abcdef.js";
 const SERVICE_CLIENT = `${"c".repeat(32)}.access`;
+const SERVICE_SECRET = "e".repeat(64);
 
 const migrationDirectory = new URL("../studio/migrations/", import.meta.url);
 const migrations = await Promise.all((await readdir(migrationDirectory)).filter((name) => name.endsWith(".sql")).sort().map((name) => readFile(new URL(name, migrationDirectory), "utf8")));
@@ -160,7 +161,16 @@ async function fixture(t, { cms = false, restore, restoredObjects = [] } = {}) {
     }
     return worker.fetch(new Request(`${origin}${path}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), env);
   };
-  const fetch = (url, init) => worker.fetch(new Request(url, init), env);
+  const fetch = (url, init = {}) => {
+    const headers = new Headers(init.headers);
+    if (headers.has("CF-Access-Client-Id")) {
+      assert.equal(headers.get("CF-Access-Client-Id"), SERVICE_CLIENT);
+      assert.equal(headers.get("CF-Access-Client-Secret"), SERVICE_SECRET);
+      headers.delete("CF-Access-Client-Id"); headers.delete("CF-Access-Client-Secret");
+      headers.set("Cf-Access-Jwt-Assertion", serviceToken);
+    }
+    return worker.fetch(new Request(url, { ...init, headers }), env);
+  };
   return { sqlite, env, ownerToken, otherToken, serviceToken, send, fetch, objects, faults, cron: () => worker.scheduled({}, env) };
 }
 
@@ -1989,7 +1999,8 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   const { routeTableRevision } = await site.read("cms.release.current");
   const definition = structuredClone(initial);
   definition.collections[0].fields.push({ fieldId: "article_date", key: "article_date", type: "datetime", label: "Article date", placement: "side" },
-    { fieldId: "article_day", key: "article_day", type: "datetime", label: "Article day", placement: "side" });
+    { fieldId: "article_day", key: "article_day", type: "datetime", label: "Article day", placement: "side" },
+    { fieldId: "related", key: "related", type: "reference", multiple: true, collectionId: "posts", label: "Related articles", placement: "side" });
   const schemaPlan = (await site.read("cms.schema.plan", { expectedSchemaRevision: initial.schemaRevision,
     routeTableVersions: [{ locale: "ja", revision: routeTableRevision }], nextSchema: definition, replacements: [] })).plan;
   const { result: { schemaRevision } } = await site.read("cms.schema.apply", { operationId: schemaPlan.operationId, confirmationToken: schemaPlan.confirmationToken });
@@ -1999,6 +2010,7 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
     items.push((await site.read("cms.items.save", { ...versioned(item), values: { ...values(number === 7 ? "Article <Seven>" : "Article " + number, number === 6 ? "Legacy-Case" : "article-" + number),
       ...(number === 5 ? { body: "" } : {}), article_date: "2026-10-0" + number + "T12:00:00Z", article_day: "2026-10-0" + number + (number === 5 ? "T20:00:00Z" : "T12:00:00Z") } }, { headers: headers() })).item);
   }
+  items[6] = (await site.read("cms.items.save", { ...versioned(items[6]), values: { ...items[6].values, related: [items[1].itemId, items[0].itemId] } }, { headers: headers() })).item;
   const plan = await releasePlan(site, schemaRevision, null, items);
   await site.read("cms.release.apply", plan);
   await h.cron();
@@ -2027,13 +2039,31 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   const listSaved = await body(await browser("PUT", "/home/draft", {
     expectedVersion: firstStaticPublication.snapshot.version, document: listDocument, cmsBindings
   }), 200);
+  const listPreviewDocument = { ...listDocument, body: [element("article-preview", "article", [element("article-link", "a", text("Placeholder"), { href: "/articles" }),
+    element("article-preview-related-list", "ul", [element("article-preview-related", "li", [element("article-preview-related-link", "a", text("Related"), { href: "/articles" })])])])] };
+  const listPreviewBindings = structuredClone(cmsBindings);
+  listPreviewBindings.lists[0].references = [{ templateNodeId: "article-preview-related", fieldId: "related", fields: [
+    { nodeId: "article-preview-related-link", fieldId: "title", target: "text" },
+    { nodeId: "article-preview-related-link", fieldId: "slug", target: "detail-link", path: "/articles" }
+  ] }];
+  const listPreview = { expectedVersion: listSaved.version, collectionId: "posts", itemId: items[6].itemId, revision: items[6].revision,
+    document: { ...listPreviewDocument, revision: listSaved.revision }, cmsBindings: listPreviewBindings };
+  const { previewId: listPreviewId } = await body(await browser("POST", "/home/cms-preview-plan", listPreview), 200);
+  const listPreviewShown = await body(await browser("POST", "/home/cms-preview", { ...listPreview, previewId: listPreviewId }), 200);
+  const listPreviewReferences = listPreviewShown.document.body[0].children[1].children;
+  assert.deepEqual(listPreviewReferences.map(({ children }) => children[0].children[0].text), ["Article 2", "Article 1"]);
+  assert.deepEqual(listPreviewReferences.map(({ children }) => children[0].attrs.href), ["/articles/article-2", "/articles/article-1"]);
   const detail = await body(await browser("GET", "/" + detailPage.pageId), 200);
   const detailDocument = { ...detail.document, body: [element("article-title", "h1", text("Title")), element("article-date", "p", text("Date")),
-    element("article-extra", "div", [element("article-text", "p", text("Body"))])] };
+    element("article-extra", "div", [element("article-text", "p", text("Body"))]),
+    element("article-related", "ul", [element("article-related-item", "li", [element("article-related-link", "a", text("Related"), { href: "/articles" })])])] };
   const detailBindings = { ...base, pageId: detailPage.pageId, lists: [], detail: { collectionId: "posts", slugFieldId: "slug", fields: [
     { nodeId: "article-title", fieldId: "title", target: "text" }, { nodeId: "article-text", fieldId: "body", target: "text", hideWhenEmpty: "article-extra" },
     { nodeId: "article-date", fieldId: "article_day", target: "text", format: { pattern: "YYYY/MM/DD", timeZone: "Asia/Tokyo" } }
-  ] } };
+  ], references: [{ templateNodeId: "article-related-item", fieldId: "related", fields: [
+    { nodeId: "article-related-link", fieldId: "title", target: "text" }, { nodeId: "article-related-link", fieldId: "slug", target: "detail-link", path: "/articles" }
+  ] }]
+  } };
   const detailPath = "/" + detailPage.pageId;
   const wrongType = structuredClone(detailBindings);
   wrongType.detail.fields[0].target = "image";
@@ -2066,7 +2096,14 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   assert.equal((await browser("POST", detailPath + "/cms-preview", { ...preview, previewId }, { token: h.otherToken })).status, 404);
   const shown = await body(await browser("POST", detailPath + "/cms-preview", { ...preview, previewId }), 200);
   assert.equal(shown.document.body[0].children[0].text, "Article <Seven>");
+  const shownReferences = shown.document.body[3].children;
+  assert.deepEqual(shownReferences.map(({ children }) => children[0].children[0].text), ["Article 2", "Article 1"]);
+  assert.deepEqual(shownReferences.map(({ children }) => children[0].attrs.href), ["/articles/article-2", "/articles/article-1"]);
   assert.equal((await browser("POST", detailPath + "/cms-preview", { ...preview, previewId })).status, 404);
+  const referencedPreview = await body(await browser("POST", detailPath + "/cms-preview-plan", preview), 200);
+  items[0] = (await site.read("cms.items.save", { ...versioned(items[0]), values: { ...items[0].values, title: "Updated referenced title" } }, { headers: headers() })).item;
+  assert.equal((await browser("POST", detailPath + "/cms-preview", { ...preview, previewId: referencedPreview.previewId })).status, 404,
+    "a referenced item revision change invalidates the preview token");
   const stalePreview = await body(await browser("POST", detailPath + "/cms-preview-plan", preview), 200);
   await site.read("cms.items.save", { ...versioned(items[6]), values: { ...items[6].values, title: "New draft title" } }, { headers: headers() });
   assert.equal((await browser("POST", detailPath + "/cms-preview", { ...preview, previewId: stalePreview.previewId })).status, 404);
@@ -3031,6 +3068,7 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
   const oversizedPrepared = await prepareKamakuraSiteImport(oversizedBytes, oversizedDigest, target, embedConnections);
   assert.ok(oversizedPrepared.mapping.pages[0].documentBytes.draft.after > 200 * 1024);
   const loadAsset = async () => media;
+  const serviceAuth = { clientId: SERVICE_CLIENT, clientSecret: SERVICE_SECRET };
   await assert.rejects(() => applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, h.ownerToken, h.fetch, async () => Buffer.alloc(media.length)),
     /source_asset_checksum_mismatch/);
   const endpoint = `/api/edit/v2/sites/${site.siteId}/operations/site.migration-import`;
@@ -3039,6 +3077,11 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
   assert.equal((await begin(target, { cli: true, token: h.otherToken })).status, 403);
   assert.equal((await begin({ ...target, projectId: "other-project" })).status, 403);
   assert.equal((await begin({ ...target, verificationOrigin: PUBLIC_ORIGIN })).status, 403);
+  h.sqlite.prepare(`INSERT INTO studio_cli_grants (client_id, project_id, site_id, capability, delegated_by_subject, expires_at)
+    VALUES (?, ?, ?, 'pages.read', ?, unixepoch() + 365 * 86400)`)
+    .run(SERVICE_CLIENT, site.projectId, site.siteId, OWNER);
+  assert.equal((await begin(target, { cli: true, service: true, token: h.serviceToken })).status, 403,
+    "pages.read alone must not authorize a migration import");
   h.sqlite.prepare("UPDATE managed_site_hosts SET noindex = 0 WHERE site_id = ? AND hostname = ?")
     .run(site.siteId, new URL(target.verificationOrigin).hostname);
   assert.equal((await begin(target)).status, 403);
@@ -3046,9 +3089,18 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
     .run(site.siteId, new URL(target.verificationOrigin).hostname);
   assert.equal(h.sqlite.prepare("SELECT count(*) AS n FROM managed_site_imports").get().n, 0);
 
-  await body(await begin(target), 200);
+  h.sqlite.prepare(`INSERT INTO studio_cli_grants (client_id, project_id, site_id, capability, delegated_by_subject, expires_at)
+    VALUES (?, ?, ?, 'site.migration-import', ?, unixepoch() + 365 * 86400)`)
+    .run(SERVICE_CLIENT, site.projectId, site.siteId, OWNER);
+  const machineSettings = await h.send(MANAGEMENT_ORIGIN, "PUT",
+    `/api/edit/v2/sites/${site.siteId}/operations/site.public.save`, { domain: {}, origins: {} },
+    { cli: true, service: true, token: h.serviceToken });
+  assert.equal(machineSettings.status, 403, "migration grant must not authorize general settings writes");
+  await body(await begin(target, { cli: true, service: true, token: h.serviceToken }), 200);
+  assert.equal(h.sqlite.prepare("SELECT actor_client_id FROM managed_site_imports WHERE site_id = ?").get(site.siteId).actor_client_id, SERVICE_CLIENT);
   const failedMedia = await h.fetch(`${MANAGEMENT_ORIGIN}${endpoint}/${contentSha256}`, {
-    method: "PUT", body: Buffer.alloc(media.length), headers: { "cf-access-token": h.ownerToken, "content-type": "application/octet-stream",
+    method: "PUT", body: Buffer.alloc(media.length), headers: { "CF-Access-Client-Id": SERVICE_CLIENT, "CF-Access-Client-Secret": SERVICE_SECRET,
+      "content-type": "application/octet-stream",
       "x-import-project": site.projectId, "x-import-verification-origin": target.verificationOrigin, "x-import-source-digest": digest }
   });
   await body(failedMedia, 400);
@@ -3066,8 +3118,8 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
     }
     return response;
   };
-  await assert.rejects(() => applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, h.ownerToken, interrupted, loadAsset), /connection loss/);
-  const result = await applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, h.ownerToken, h.fetch, loadAsset);
+  await assert.rejects(() => applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, serviceAuth, interrupted, loadAsset), /connection loss/);
+  const result = await applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, serviceAuth, h.fetch, loadAsset);
   assert.equal(result.mapping.pages[2].deferred, undefined);
   assert.doesNotMatch(JSON.stringify(result), /launchToken/u);
   const importedCmsPage = result.mapping.pages[2];
@@ -3082,7 +3134,7 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
   assert.equal(draftCmsBindings.lists[0].limit, 6);
   assert.ok(importedCmsVersions.every(({ document_key }) => !JSON.stringify(h.objects.get(document_key)).includes("KamakuraCms")));
   const snapshot = [...h.objects], counts = (table) => h.sqlite.prepare(`SELECT count(*) AS n FROM ${table}`).get().n;
-  assert.deepEqual(await applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, h.ownerToken, h.fetch, loadAsset), result);
+  assert.deepEqual(await applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, serviceAuth, h.fetch, loadAsset), result);
   assert.deepEqual([...h.objects], snapshot);
   assert.equal(counts("managed_site_import_resources"), 5);
   assert.equal(counts("managed_site_import_asset_blobs"), 1);
@@ -3134,9 +3186,9 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
   }, { cli: true }), 409);
 
   // finalize は取り込んだ公開版を次の全ページ公開の対象にするだけで、公開 manifest は切り替えない。
-  const finalized = await finalizeKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, h.ownerToken, h.fetch);
+  const finalized = await finalizeKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, serviceAuth, h.fetch);
   assert.equal(finalized.publishedPages, 2);
-  assert.deepEqual(await finalizeKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, h.ownerToken, h.fetch), finalized);
+  assert.deepEqual(await finalizeKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, serviceAuth, h.fetch), finalized);
   assert.equal(counts("managed_cms_releases"), 2);
   assert.equal(counts("managed_page_publications"), 0);
   const publicHtml = async (path) => {
@@ -3719,7 +3771,7 @@ testWithD1("Kamakura import accepts a list page at the path of a detail basePath
   assert.equal(JSON.parse(rows[1].bindings_json).detail.basePath, "/posts");
 });
 
-testWithD1("Kamakura import maps a list includes filter on a reference field to the target item ID", async (t) => {
+testWithD1("Kamakura import maps reference filters and preserves repeated reference bindings", async (t) => {
   const h = await fixture(t, { cms: true }), site = await cmsSite(h, "migration-includes");
   const target = { projectId: site.projectId, siteId: site.siteId, verificationOrigin: h.env.PUBLIC_SITES_PREVIEW_ORIGIN };
   const schema = structuredClone(await site.read("cms.schema.read"));
@@ -3730,9 +3782,12 @@ testWithD1("Kamakura import maps a list includes filter on a reference field to 
   const list = (includes, heading = "題名") => ({ ...document("list-source", [{ type: "component", id: "cms", block: "KamakuraCmsList", props: {} }]),
     sourceBlocks: { KamakuraCmsList: { props: {} } },
     replacements: [{ nodeId: "cms", kind: "cms-list", body: [{ type: "element", id: "card", tag: "article", children: [
-      { type: "element", id: "heading", tag: "h2", children: [{ type: "text", text: heading }] }] }],
+      { type: "element", id: "heading", tag: "h2", children: [{ type: "text", text: heading }] },
+      { type: "element", id: "related-list", tag: "ul", children: [{ type: "element", id: "related-card", tag: "li",
+        children: [{ type: "element", id: "related-title", tag: "span", children: [{ type: "text", text: "Related" }] }] }] }] }],
       binding: { templateNodeId: "card", collectionId: "posts", limit: 6, filter: { fieldId: "topics", includes },
-        fields: [{ nodeId: "heading", fieldId: "title", target: "text" }] } }] });
+        fields: [{ nodeId: "heading", fieldId: "title", target: "text" }], references: [{ templateNodeId: "related-card", fieldId: "topics",
+          fields: [{ nodeId: "related-title", fieldId: "title", target: "text" }] }] } }] });
   const item = (itemId, title, topics = []) => ({ collectionId: "posts", itemId, published: { ...values(title, itemId), topics }, draft: { ...values(title, itemId), topics } });
   const source = (includes) => ({ formatVersion: 1, origin, siteId, locale: "ja", assets: [], assetVariants: [],
     pages: [
@@ -3750,6 +3805,8 @@ testWithD1("Kamakura import maps a list includes filter on a reference field to 
   assert.notEqual(tagA, "tag-a");
   const listPage = prepared.pages.find(({ path }) => path === "/topic-a");
   for (const bindings of [listPage.draftCmsBindings, listPage.publishedCmsBindings]) assert.equal(bindings.lists[0].filter.includes, tagA);
+  assert.deepEqual(listPage.draftCmsBindings.lists[0].references, [{ templateNodeId: "related-card", fieldId: "topics",
+    fields: [{ nodeId: "related-title", fieldId: "title", target: "text" }] }], "the import keeps referenced field bindings on the target page");
   assert.deepEqual(prepared.cmsItems.find(({ itemId }) => itemId === "post-1").published.topics, [tagA], "the filter and the reference values use the same target ID");
   assert.equal(prepared.cmsItems.find(({ itemId }) => itemId === "post-1").draft, null, "a draft with the published values is not sent separately");
   assert.deepEqual(prepared.cmsItems.find(({ itemId }) => itemId === "post-2").draft.topics, [tagA]);
@@ -3860,6 +3917,10 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
   const englishDraft = await body(await browser("GET", `/${english.pageId}?locale=en`), 200);
   await body(await browser("PUT", `/${english.pageId}/draft?locale=en`, { expectedVersion: englishDraft.version,
     document: { ...englishDraft.document, body: [frameElement("english-heading", "h1", frameText("English page"))] } }), 200);
+  const { page: storeDisplay } = await pageChange(browser, { action: "create", siteId: site.siteId, locale: "ja", title: "Store display", path: "/store-display" });
+  const storeDisplayDraft = await body(await browser("GET", "/" + storeDisplay.pageId), 200);
+  await body(await browser("PUT", "/" + storeDisplay.pageId + "/draft", { expectedVersion: storeDisplayDraft.version,
+    document: { ...storeDisplayDraft.document, meta: { ...storeDisplayDraft.document.meta, withoutSiteFrame: true }, body: [frameElement("store-display-heading", "h1", frameText("Store display"))] } }), 200);
   const home = await body(await browser("GET", "/home"), 200);
   await body(await browser("PUT", "/home/draft", { expectedVersion: home.version,
     document: { ...home.document, body: [frameElement("site-header", "h1", frameText("ページの見出し")),
@@ -3867,13 +3928,14 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
       frameElement("page-menu-close", "span", frameText("本文のメニュー終了"), { id: "site-menu-close" }),
       frameElement("page-menu-dialog", "span", frameText("本文のdialog"), { id: "site-menu" })] } }), 200);
   assert.equal((await publishChanged()).status, "released");
-  const paths = ["/", "/articles/article-1", "/en"];
+  const paths = ["/", "/articles/article-1", "/en", "/store-display"];
   const before = {};
   for (const path of paths) {
     const response = await lookup(path);
     assert.equal(response.status, 200, path);
     before[path] = await response.text();
-    assert.doesNotMatch(before[path], /nwframe/u, "a site without a frame renders as before");
+    if (path !== "/store-display") assert.doesNotMatch(before[path], /nwframe/u, "a site without a frame renders as before");
+    else assert.match(before[path], /Store display/u);
   }
 
   // ja の枠だけを保存する。公開するまでは公開 HTML が変わらず、未公開の変更に共通設定として出る。
@@ -3966,6 +4028,7 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     if (path === "/") assert.ok(ids.includes("site-header"), "the page's own node keeps its ID next to the frame's prefixed one");
     assert.match(response.headers.get("Content-Security-Policy"), /img\.example\.test/u);
   }
+  assert.doesNotMatch(await (await lookup("/store-display")).text(), /nwframe/u, "page-level opt-out stays unwrapped after the shared frame is published");
   assert.equal(await (await lookup("/en")).text(), before["/en"], "a locale without a frame is not wrapped");
 
   // 英語の枠を足すと英語のページも包まれる。GUI のスタイル編集は枠を消さない。
@@ -3992,12 +4055,12 @@ async function importWithFrame(t, { cms }) {
   const target = { projectId: site.projectId, siteId: site.siteId, verificationOrigin: h.env.PUBLIC_SITES_PREVIEW_ORIGIN };
   const schema = await site.read("cms.schema.read");
   const origin = "https://frame-import.example.test", siteId = "frame-source";
-  const document = (pageId, locale, title) => ({ document: { schemaVersion: 1, siteId, pageId, locale, revision: 1, title, tokens: {},
+  const document = (pageId, locale, title, meta) => ({ document: { schemaVersion: 1, siteId, pageId, locale, revision: 1, title, tokens: {}, ...(meta ? { meta } : {}),
     body: [frameElement("page-heading", "h1", frameText(title))] } });
   const source = { formatVersion: 1, origin, siteId, locale: "ja", assets: [], assetVariants: [],
     pages: [
       { sourceUrl: origin + "/", sourcePageId: "home-source", path: "/", locale: "ja", visibility: "public", published: document("home-source", "ja", "ホーム"), draft: document("home-source", "ja", "ホーム") },
-      { sourceUrl: origin + "/about", sourcePageId: "about-source", path: "/about", locale: "ja", visibility: "public", published: document("about-source", "ja", "会社"), draft: document("about-source", "ja", "会社") }
+      { sourceUrl: origin + "/about", sourcePageId: "about-source", path: "/about", locale: "ja", visibility: "public", published: document("about-source", "ja", "会社", { withoutSiteFrame: true }), draft: document("about-source", "ja", "会社", { withoutSiteFrame: true }) }
     ],
     cms: cms ? { schema: { ...schema, siteId }, items: [] } : null, redirects: [], scheduled: [],
     frame: { ja: { header: [frameElement("brand", "header", [frameElement("brand-link", "a", frameText("会社"), { href: origin + "/about" }),
@@ -4024,14 +4087,19 @@ async function importWithFrame(t, { cms }) {
   for (const [path, heading] of [["/", "ホーム"], ["/about", "会社"]]) {
     const response = await publishedSiteRequest(new Request(`${target.verificationOrigin}/s/${cms ? "frame-import-cms" : "frame-import"}${path}`, { headers: { "Cache-Control": "no-cache" } }), h.env);
     assert.equal(response.status, 200, path);
-    const html = await response.text(), root = new JSDOM(html).window.document.querySelector('[data-nw-node="nwframe-root"]');
-    assert.ok(root, path);
-    assert.match(root.textContent, new RegExp(`会社[\\s\\S]*${heading}[\\s\\S]*共通フッター`, "u"));
-    assert.equal(root.querySelector('[data-nw-overlay="mobile-menu"]')?.hidden, true);
+    const html = await response.text(), parsed = new JSDOM(html).window.document, root = parsed.querySelector('[data-nw-node="nwframe-root"]');
+    if (path === "/about") {
+      assert.equal(root, null, "the imported page-level opt-out survives conversion and publication");
+      assert.match(parsed.body.textContent, /会社/u);
+    } else {
+      assert.ok(root, path);
+      assert.match(root.textContent, new RegExp(`会社[\\s\\S]*${heading}[\\s\\S]*共通フッター`, "u"));
+      assert.equal(root.querySelector('[data-nw-overlay="mobile-menu"]')?.hidden, true);
+    }
   }
 }
 
-testWithD1("Kamakura import writes the shared frame at finalize and the first full publish wraps every page", (t) => importWithFrame(t, { cms: false }));
+testWithD1("Kamakura import writes the shared frame at finalize and preserves page-level frame opt-out", (t) => importWithFrame(t, { cms: false }));
 testWithD1("Kamakura import with a CMS release also writes the shared frame at finalize", (t) => importWithFrame(t, { cms: true }));
 
 testWithD1("a shared frame resolves its own embed, keeps component IDs apart and does not nest main", async (t) => {
