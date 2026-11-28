@@ -64,7 +64,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
     setDomainVersion(text(source.version, 200));
   }
   function applyRedirects(value: unknown) {
-    const source = record(value), parsed = parseManagedSiteRedirects(source.redirects);
+    const source = record(value), parsed = parseManagedSiteRedirects(source.redirects, undefined, { includeCmsPaths: true });
     if (!parsed) throw new Error("redirect設定の形式を確認できません。");
     setRedirects(parsed);
     setRedirectVersion(text(source.version, 200));
@@ -145,7 +145,8 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
 
   function addRedirect(event: FormEvent) {
     event.preventDefault();
-    const updated = parseManagedSiteRedirects([...redirects, { locale: newRedirectLocale.trim(), fromPath: newRedirectFrom.trim(), toPath: newRedirectTo.trim() }]);
+    const updated = parseManagedSiteRedirects([...redirects, { locale: newRedirectLocale.trim(), fromPath: newRedirectFrom.trim(), toPath: newRedirectTo.trim() }],
+      undefined, { includeCmsPaths: true });
     if (!updated) { setMessage("言語とURLパスを確認してください。転送元の重複や転送ループは登録できません。"); return; }
     setRedirects(updated);
     setNewRedirectFrom("");
