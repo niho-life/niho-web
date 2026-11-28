@@ -21,7 +21,8 @@ import type { ManagedD1 } from "./managed-sites.js";
 
 type Target = ReturnType<typeof parseSiteImportTarget>;
 type Plan = ReturnType<typeof parseSiteImportPlan>;
-type Run = { site_id: string; source_digest: string; plan_digest: string; actor_subject: string; verification_origin: string; home_version: string; setup_id: string };
+type Run = { site_id: string; source_digest: string; plan_digest: string; actor_subject: string; actor_client_id: string | null;
+  verification_origin: string; home_version: string; setup_id: string };
 type Scope = { db: ManagedD1; store: CmsStore; target: Target; run: Run; plan: Plan };
 
 // Also used inside each committing statement so member, host and publication checks cover races during R2 writes.
@@ -31,6 +32,14 @@ const verificationFence = `EXISTS (
   JOIN managed_site_hosts AS host ON host.site_id = site.id
   JOIN managed_site_publication_state AS publication ON publication.site_id = site.id
   WHERE site.id = ?1 AND site.project_id = ?2 AND member.access_subject = ?3 AND member.role = 'owner'
+    AND (NOT EXISTS (SELECT 1 FROM managed_site_imports AS active_import WHERE active_import.site_id = site.id
+          AND active_import.actor_client_id IS NOT NULL)
+      OR EXISTS (SELECT 1 FROM managed_site_imports AS active_import
+        JOIN studio_cli_grants AS grant ON grant.client_id = active_import.actor_client_id
+          AND grant.project_id = site.project_id AND grant.site_id = site.id AND grant.capability = 'site.migration-import'
+          AND grant.delegated_by_subject = member.access_subject
+        WHERE active_import.site_id = site.id AND active_import.actor_subject = ?3
+          AND (grant.expires_at IS NULL OR grant.expires_at > unixepoch())))
     AND host.hostname = ?4 AND host.path_prefix = '/s/' || managed.slug AND host.enabled = 1 AND host.noindex = 1
     AND publication.manifest_key IS NULL
     AND NOT EXISTS (SELECT 1 FROM managed_page_publications WHERE site_id = site.id)
@@ -46,7 +55,8 @@ async function draftVersion(planDigest: string, sourceUrl: string, revision: num
   return `p.${hash.slice(0, 8)}-${hash.slice(8, 12)}-${hash.slice(12, 16)}-${hash.slice(16, 20)}-${hash.slice(20, 32)}`;
 }
 
-async function begin(db: ManagedD1, store: CmsStore, target: Target, subject: string, sourceDigest: string, value: unknown) {
+async function begin(db: ManagedD1, store: CmsStore, target: Target, subject: string, sourceDigest: string, value: unknown,
+  serviceClientId: string | null) {
   const plan = parseSiteImportPlan(value, target.siteId);
   if (new URL(plan.sourceOrigin).hostname === new URL(target.verificationOrigin).hostname) return conflict();
   for (const { source, target: asset } of plan.assets) {
@@ -59,6 +69,7 @@ async function begin(db: ManagedD1, store: CmsStore, target: Target, subject: st
   let run: Run;
   if (existing) {
     if (existing.plan_digest !== planDigest || existing.source_digest !== sourceDigest || existing.actor_subject !== subject
+      || existing.actor_client_id !== serviceClientId
       || existing.verification_origin !== target.verificationOrigin) return conflict();
     run = existing;
   } else {
@@ -70,14 +81,18 @@ async function begin(db: ManagedD1, store: CmsStore, target: Target, subject: st
     const state = plan.cms && { ...starter.state, schema: plan.cms.schema };
     const setupId = crypto.randomUUID();
     const results = await db.batch([
-      db.prepare(`INSERT INTO managed_site_imports (site_id, source_digest, plan_digest, actor_subject, verification_origin, home_version, setup_id)
-        SELECT ?1, ?5, ?6, ?3, ?7, ?8, ?10 WHERE ${verificationFence}
+      db.prepare(`INSERT INTO managed_site_imports (site_id, source_digest, plan_digest, actor_subject, verification_origin, home_version, setup_id, actor_client_id)
+        SELECT ?1, ?5, ?6, ?3, ?7, ?8, ?10, ?11 WHERE ${verificationFence}
+          AND (?11 IS NULL OR EXISTS (SELECT 1 FROM studio_cli_grants AS grant
+            WHERE grant.client_id = ?11 AND grant.project_id = ?2 AND grant.site_id = ?1
+              AND grant.capability = 'site.migration-import' AND grant.delegated_by_subject = ?3
+              AND (grant.expires_at IS NULL OR grant.expires_at > unixepoch())))
           AND (SELECT count(*) FROM managed_pages WHERE site_id = ?1) = 1
           AND EXISTS (SELECT 1 FROM managed_pages WHERE site_id = ?1 AND page_id = 'home' AND locale = ?9 AND current_version = ?8)
           AND EXISTS (SELECT 1 FROM managed_sites WHERE site_id = ?1 AND page_catalog_version = 'initial' AND redirect_version = 'initial')
           AND NOT EXISTS (SELECT 1 FROM managed_cms_state WHERE site_id = ?1)
           AND NOT EXISTS (SELECT 1 FROM managed_site_redirects WHERE site_id = ?1)
-        ON CONFLICT(site_id) DO NOTHING`).bind(...values, sourceDigest, planDigest, target.verificationOrigin, home.current_version, plan.locale, setupId),
+        ON CONFLICT(site_id) DO NOTHING`).bind(...values, sourceDigest, planDigest, target.verificationOrigin, home.current_version, plan.locale, setupId, serviceClientId),
       ...(state ? [db.prepare(`INSERT INTO managed_cms_state (site_id, generation, state_json)
         SELECT site_id, ?2, ?3 FROM managed_site_imports WHERE site_id = ?1 AND setup_id = ?4
         ON CONFLICT(site_id) DO NOTHING`).bind(target.siteId, `import_${planDigest}`, JSON.stringify(state), setupId)] : []),
@@ -91,7 +106,7 @@ async function begin(db: ManagedD1, store: CmsStore, target: Target, subject: st
     ]);
     if (results.some((result) => !result.success)) throw new Error("migration setup failed");
     if (results[0]?.meta?.changes !== 1) return conflict();
-    run = { site_id: target.siteId, source_digest: sourceDigest, plan_digest: planDigest, actor_subject: subject,
+    run = { site_id: target.siteId, source_digest: sourceDigest, plan_digest: planDigest, actor_subject: subject, actor_client_id: serviceClientId,
       verification_origin: target.verificationOrigin, home_version: home.current_version, setup_id: setupId };
   }
   await store.put(planKey(run), plan);
@@ -453,16 +468,22 @@ async function finalizeImport(scope: Scope, verified: boolean) {
   return results[0]?.meta?.changes === 1 ? receipt : conflict();
 }
 
-async function verifiedTarget(store: CmsStore, siteId: string, projectId: string, subject: string, previewOrigin: string | null, target: Target) {
+async function verifiedTarget(store: CmsStore, siteId: string, projectId: string, subject: string, previewOrigin: string | null, target: Target,
+  serviceClientId: string | null) {
   if (!previewOrigin || target.verificationOrigin !== previewOrigin || target.siteId !== siteId || target.projectId !== projectId) return false;
-  return !!await store.db.prepare(`SELECT 1 AS allowed WHERE ${verificationFence}`)
-    .bind(siteId, projectId, subject, new URL(previewOrigin).hostname).first<{ allowed: number }>();
+  return !!await store.db.prepare(`SELECT 1 AS allowed WHERE ${verificationFence}
+    AND (?5 IS NULL OR EXISTS (SELECT 1 FROM studio_cli_grants AS grant
+      WHERE grant.client_id = ?5 AND grant.project_id = ?2 AND grant.site_id = ?1
+        AND grant.capability = 'site.migration-import' AND grant.delegated_by_subject = ?3
+        AND (grant.expires_at IS NULL OR grant.expires_at > unixepoch())))`)
+    .bind(siteId, projectId, subject, new URL(previewOrigin).hostname, serviceClientId).first<{ allowed: number }>();
 }
 
-async function importScope(store: CmsStore, target: Target, subject: string, sourceDigest: string): Promise<Scope | null> {
+async function importScope(store: CmsStore, target: Target, subject: string, sourceDigest: string, serviceClientId: string | null): Promise<Scope | null> {
   const { db } = store, { siteId, verificationOrigin } = target;
   const run = await db.prepare("SELECT * FROM managed_site_imports WHERE site_id = ?1").bind(siteId).first<Run>();
-  if (!run || run.source_digest !== sourceDigest || run.actor_subject !== subject || run.verification_origin !== verificationOrigin) return null;
+  if (!run || run.source_digest !== sourceDigest || run.actor_subject !== subject || run.actor_client_id !== serviceClientId
+    || run.verification_origin !== verificationOrigin) return null;
   const object = await store.bucket.get(planKey(run));
   if (!object) return null;
   const plan = parseSiteImportPlan(await object.json(), siteId);
@@ -471,7 +492,7 @@ async function importScope(store: CmsStore, target: Target, subject: string, sou
 }
 
 export async function managedSiteImportAsset(store: CmsStore, siteId: string, projectId: string, subject: string,
-  previewOrigin: string | null, request: Request, contentDigest: string) {
+  previewOrigin: string | null, request: Request, contentDigest: string, serviceClientId: string | null = null) {
   let target: Target;
   try {
     target = parseSiteImportTarget({ projectId: request.headers.get("X-Import-Project"), siteId,
@@ -481,8 +502,8 @@ export async function managedSiteImportAsset(store: CmsStore, siteId: string, pr
   if (!sourceDigest || !SITE_IMPORT_DIGEST.test(sourceDigest) || request.headers.get("Content-Type") !== "application/octet-stream") {
     return { error: "invalid_import" };
   }
-  if (!await verifiedTarget(store, siteId, projectId, subject, previewOrigin, target)) return { error: "verification_target_required" };
-  const scope = await importScope(store, target, subject, sourceDigest);
+  if (!await verifiedTarget(store, siteId, projectId, subject, previewOrigin, target, serviceClientId)) return { error: "verification_target_required" };
+  const scope = await importScope(store, target, subject, sourceDigest, serviceClientId);
   const asset = scope?.plan.assets.find(({ contentSha256 }) => contentSha256 === contentDigest);
   if (!scope || !asset) return conflict();
   const expectedLength = request.headers.get("Content-Length"), reader = request.body?.getReader();
@@ -511,13 +532,13 @@ export async function managedSiteImportAsset(store: CmsStore, siteId: string, pr
       SELECT ?1, ?6 WHERE ${verificationFence} AND ${runFence} ON CONFLICT DO NOTHING`)
       .bind(...guardValues(scope), contentDigest).all();
     if (!result.success) throw new Error("migration asset transaction failed");
-    if (result.meta?.changes !== 1 && !await verifiedTarget(store, siteId, projectId, subject, previewOrigin, target)) return conflict();
+    if (result.meta?.changes !== 1 && !await verifiedTarget(store, siteId, projectId, subject, previewOrigin, target, serviceClientId)) return conflict();
   }
   return { status: "imported", contentSha256: contentDigest };
 }
 
 export async function managedSiteImport(store: CmsStore, siteId: string, projectId: string, subject: string,
-  previewOrigin: string | null, body: Record<string, unknown>) {
+  previewOrigin: string | null, body: Record<string, unknown>, serviceClientId: string | null = null) {
   const { db } = store;
   let target: Target;
   try {
@@ -525,13 +546,13 @@ export async function managedSiteImport(store: CmsStore, siteId: string, project
     target = parseSiteImportTarget(body.target);
     if (typeof body.sourceDigest !== "string" || !SITE_IMPORT_DIGEST.test(body.sourceDigest)) return { error: "invalid_import" };
   } catch { return { error: "invalid_import" }; }
-  const verified = await verifiedTarget(store, siteId, projectId, subject, previewOrigin, target);
+  const verified = await verifiedTarget(store, siteId, projectId, subject, previewOrigin, target, serviceClientId);
   // 確定後は release があるため新規取込の条件を外れる。確定の再送だけは、同じ対象なら受領内容を返す。
   if (!verified && (body.action !== "finalize" || target.siteId !== siteId || target.projectId !== projectId
     || target.verificationOrigin !== previewOrigin)) return { error: "verification_target_required" };
-  if (body.action === "begin") return begin(db, store, target, subject, body.sourceDigest, body.payload);
+  if (body.action === "begin") return begin(db, store, target, subject, body.sourceDigest, body.payload, serviceClientId);
   if (body.action !== "page" && body.action !== "cms" && body.action !== "finalize") return { error: "invalid_import" };
-  const scope = await importScope(store, target, subject, body.sourceDigest);
+  const scope = await importScope(store, target, subject, body.sourceDigest, serviceClientId);
   if (body.action === "finalize") return scope ? finalizeImport(scope, verified) : verified ? conflict() : { error: "verification_target_required" };
   if (!scope) return conflict();
   const { plan } = scope;

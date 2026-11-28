@@ -32,7 +32,8 @@ const beforeDeployMigrations = new Set([
   "0025_managed_site_imports.sql",
   "0026_managed_site_styles.sql",
   "0027_managed_site_publication_history_details.sql",
-  "0028_managed_site_assets.sql"
+  "0028_managed_site_assets.sql",
+  "0029_site_migration_import_grant.sql"
 ]);
 
 class ReleaseError extends Error {}

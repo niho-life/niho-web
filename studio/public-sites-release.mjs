@@ -23,8 +23,9 @@ const allowedStudioOnlyMigrations = new Set([
   "0025_managed_site_imports.sql",
   "0026_managed_site_styles.sql",
   "0027_managed_site_publication_history_details.sql",
-  // 画像の配信は Studio 本体の Worker（PUBLIC_SITES_ORIGIN）だけが読む。
-  "0028_managed_site_assets.sql"
+  // 素材管理と移行用の machine grant は Studio 本体だけが読む。
+  "0028_managed_site_assets.sql",
+  "0029_site_migration_import_grant.sql"
 ]);
 
 export function classifyPublicReleaseMigrations(pending) {
