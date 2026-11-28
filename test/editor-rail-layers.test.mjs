@@ -166,6 +166,8 @@ test("layer rows carry a glyph per element kind, and the expand chevron keeps it
     assert.equal(row("heading"), null, "branches start closed");
     await click(layerToggle("hero"));
     await click(layerToggle("list"));
+    assert.equal(row("hero").querySelector(".e-layer-label").textContent, "セクション: 見出し");
+    assert.equal(row("photo").querySelector(".e-layer-label").textContent, "画像");
     const glyph = (id) => row(id).dataset.layerGlyph;
     assert.deepEqual([glyph("hero"), glyph("heading"), glyph("lead"), glyph("list"), glyph("photo"), glyph("link"), glyph("box"), glyph("notice")], ["section", "text", "text", "list", "image", "text", "box", "block"]);
     assert.equal(row("item").dataset.layerGlyph, "box", "list items keep the plain box until they carry text styling of their own");
