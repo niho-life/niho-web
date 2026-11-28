@@ -332,14 +332,25 @@ function originalAssets(plan) {
   return new Map(plan.assets.map(({ contentSha256, byteLength }) => [contentSha256, byteLength]));
 }
 
-function importClient(prepared, origin, token, fetcher) {
+function studioAuthHeaders(auth) {
+  if (typeof auth === "string" && /^[\x21-\x7e]{1,4096}$/u.test(auth)) return { "cf-access-token": auth };
+  if (auth && typeof auth === "object" && !Array.isArray(auth)
+    && Object.keys(auth).length === 2 && Object.hasOwn(auth, "clientId") && Object.hasOwn(auth, "clientSecret")
+    && typeof auth.clientId === "string" && /^[0-9a-f]{32}\.access$/u.test(auth.clientId)
+    && typeof auth.clientSecret === "string" && /^[\x21-\x7e]{1,4096}$/u.test(auth.clientSecret)) {
+    return { "CF-Access-Client-Id": auth.clientId, "CF-Access-Client-Secret": auth.clientSecret };
+  }
+  throw new Error("missing_studio_access_credentials");
+}
+
+function importClient(prepared, origin, auth, fetcher) {
   if (!isSafeHttpsOrigin(origin) || origin === prepared.target.verificationOrigin) throw new Error("invalid_studio_origin");
-  if (typeof token !== "string" || !/^[\x21-\x7e]{1,4096}$/u.test(token)) throw new Error("missing_studio_token");
+  const authHeaders = studioAuthHeaders(auth);
   const { target, sourceDigest } = prepared;
   const endpoint = `${origin}/api/edit/v2/sites/${encodeURIComponent(target.siteId)}/operations/site.migration-import`;
   async function request(action, payload, index, timeout = 30_000) {
     const response = await fetcher(endpoint, { method: "POST", redirect: "error", credentials: "omit", cache: "no-store",
-      signal: AbortSignal.timeout(timeout), headers: { "cf-access-token": token, "content-type": "application/json" },
+      signal: AbortSignal.timeout(timeout), headers: { ...authHeaders, "content-type": "application/json" },
       body: JSON.stringify({ target, sourceDigest, action, payload }) });
     if (!response.ok) throw new Error(`import_${action}${index === undefined ? "" : `[${index}]`}: HTTP ${response.status}`);
     return response.json();
@@ -348,8 +359,8 @@ function importClient(prepared, origin, token, fetcher) {
 }
 
 /** 取込を終えたサイトの公開版を、次の全ページ公開の対象にします。公開はしません。 */
-export async function finalizeKamakuraSiteImport(prepared, origin, token, fetcher = fetch) {
-  const { request } = importClient(prepared, origin, token, fetcher);
+export async function finalizeKamakuraSiteImport(prepared, origin, auth, fetcher = fetch) {
+  const { request } = importClient(prepared, origin, auth, fetcher);
   const planDigest = await siteImportDigest(prepared.plan);
   const receipt = await request("finalize", {}, undefined, 90_000);
   if (receipt.status !== "finalized" || receipt.siteId !== prepared.target.siteId || receipt.sourceDigest !== prepared.sourceDigest
@@ -359,8 +370,8 @@ export async function finalizeKamakuraSiteImport(prepared, origin, token, fetche
   return receipt;
 }
 
-export async function applyKamakuraSiteImport(prepared, origin, token, fetcher = fetch, loadAsset) {
-  const { endpoint, request } = importClient(prepared, origin, token, fetcher);
+export async function applyKamakuraSiteImport(prepared, origin, auth, fetcher = fetch, loadAsset) {
+  const { endpoint, request } = importClient(prepared, origin, auth, fetcher);
   const { target, sourceDigest, plan, pages, cmsItems, mapping } = prepared;
   const originals = originalAssets(plan);
   async function original(digest, length) {
@@ -375,7 +386,7 @@ export async function applyKamakuraSiteImport(prepared, origin, token, fetcher =
     || started.planDigest !== await siteImportDigest(plan)) throw new Error("invalid_import_receipt");
   for (const [digest, length] of originals) {
     const response = await fetcher(`${endpoint}/${digest}`, { method: "PUT", redirect: "error", credentials: "omit", cache: "no-store",
-      signal: AbortSignal.timeout(90_000), headers: { "cf-access-token": token, "content-type": "application/octet-stream",
+      signal: AbortSignal.timeout(90_000), headers: { ...studioAuthHeaders(auth), "content-type": "application/octet-stream",
         "x-import-project": target.projectId, "x-import-verification-origin": target.verificationOrigin, "x-import-source-digest": sourceDigest },
       body: await original(digest, length) });
     if (!response.ok) throw new Error(`import_asset: HTTP ${response.status}`);
@@ -434,8 +445,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }, connections);
     const loadAsset = (digest, length) => readKamakuraImportAsset(values["asset-dir"], digest, length);
     if (!values.apply && !values.finalize) for (const [digest, length] of originalAssets(prepared.plan)) await loadAsset(digest, length);
-    const result = values.apply ? await applyKamakuraSiteImport(prepared, values.origin, process.env.NIHO_EDIT_TOKEN, fetch, loadAsset)
-      : values.finalize ? await finalizeKamakuraSiteImport(prepared, values.origin, process.env.NIHO_EDIT_TOKEN) : {
+    const serviceAuth = { clientId: process.env.CF_ACCESS_CLIENT_ID, clientSecret: process.env.CF_ACCESS_CLIENT_SECRET };
+    const result = values.apply ? await applyKamakuraSiteImport(prepared, values.origin, serviceAuth, fetch, loadAsset)
+      : values.finalize ? await finalizeKamakuraSiteImport(prepared, values.origin, serviceAuth) : {
       status: "verified", target: prepared.target, sourceDigest: prepared.sourceDigest, planDigest: await siteImportDigest(prepared.plan), mapping: prepared.mapping
     };
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
