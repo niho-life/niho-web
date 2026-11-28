@@ -18,6 +18,7 @@ import { loadPublishedSiteManifest, preparePublishedSiteBatch, type PublishedRou
 import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { inspectManagedHtmlSeo } from "../src/managed-html-seo-checks.js";
 import type { EditorReleaseWarning } from "../src/editor-types.js";
+import { DocumentValidationError } from "../src/validation-utils.js";
 import type { ManagedD1 } from "./managed-sites.js";
 
 function prefixedNodes(nodes: readonly PageNode[], prefix: string): PageNode[] {
@@ -231,6 +232,31 @@ export class ManagedPagePublicationError extends Error {
     super("managed page artifact generation failed", options);
     this.name = "ManagedPagePublicationError";
   }
+}
+
+const publicationFailureMessages: Readonly<Record<string, string>> = {
+  "managed page source missing": "保存済みのページ文書が見つかりません。ページを保存し直してから再公開してください。",
+  "managed page source unavailable": "ページ文書を読み込めませんでした。時間をおいて再公開してください。",
+  "managed page source digest mismatch": "保存済みのページ文書に不整合があります。ページを再保存してから再公開してください。",
+  "managed page source scope mismatch": "ページ文書の対象が一致しません。ページを開き直して再公開してください。",
+  "publication state unavailable": "公開状態を読み込めませんでした。時間をおいて再公開してください。",
+  "managed publication target scope mismatch": "公開対象サイトの情報が一致しません。ページを開き直して再公開してください。"
+};
+
+/** Return a safe, actionable reason without forwarding arbitrary renderer or storage errors. */
+export function managedPagePublicationFailureMessage(error: unknown): string {
+  let current: unknown = error;
+  for (let depth = 0; depth < 8; depth++) {
+    if (current instanceof DocumentValidationError) {
+      const detail = `${current.path}: ${current.reason}`.replace(/[\u0000-\u001f\u007f]/gu, " ").slice(0, 180).trim();
+      return `ページ文書の検証に失敗しました（${detail}）。`;
+    }
+    if (!(current instanceof Error)) break;
+    const known = publicationFailureMessages[current.message];
+    if (known) return known;
+    current = current.cause;
+  }
+  return "ページ文書・CMS 項目・公開設定を検証できませんでした。内容を確認して再公開してください。";
 }
 
 /** Render fixed and CMS pages sequentially, then write one manifest. */
