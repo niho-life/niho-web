@@ -20,6 +20,8 @@ export function createManagedAssetLibrary(siteId: string): AssetLibraryAdapter {
   return {
     // 出所はアップロードと取り込みの2つだけ。ストック・接続のパネルは出さず、1つのパネルで切り替える。
     combinedPanel: true,
+    // 使った記録はまだ持たないので、「最近使った」は出さない。
+    recent: false,
     async listAssets(query, signal) {
       assertSite(query.siteId);
       const value = await list({ ...(query.provider === undefined ? {} : { provider: query.provider }),

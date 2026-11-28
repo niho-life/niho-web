@@ -91,6 +91,8 @@ export interface AssetLibraryAdapter {
   listProviders?(request: { siteId: string }, signal: AbortSignal): Promise<readonly AssetProvider[]>;
   /** listProviders があっても左のパネルを出所ごとに分けず、1つの「アセット」パネルの中で出所を切り替える。 */
   readonly combinedPanel?: boolean;
+  /** false のとき「最近使った」の絞り込みを出さない（使った記録を持たない host）。 */
+  readonly recent?: boolean;
   acquireAsset?(request: { siteId: string; reference: AssetReference; expectedVersion: string }, signal: AbortSignal): Promise<AssetAcquireResult>;
 }
 

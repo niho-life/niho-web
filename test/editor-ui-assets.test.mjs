@@ -1250,4 +1250,15 @@ test("recently used assets are requested with recent, also while picking, and le
   const legacy = await setup({ assets: createMemoryAssetLibrary({ siteId: "demo", seed: [garden] }) });
   try { await tool("アセット"); assert.equal(button("最近使った"), undefined); assert.equal(document.querySelector('[aria-label="アセットの出所"]'), null); } finally { await legacy.cleanup(); }
 });
+
+test("an adapter without usage history lists its sources but offers no recently used filter", async () => {
+  const { calls, adapter } = spy({ ...sourceLibrary(), combinedPanel: true, recent: false });
+  const app = await setup({ assets: adapter });
+  try {
+    await tool("アセット");
+    assert.ok(document.querySelector('[aria-label="アセットの出所"]'), "the sources are still listed");
+    assert.equal(button("最近使った"), undefined);
+    assert.ok(calls.lists.length > 0 && calls.lists.every((query) => !("recent" in query)));
+  } finally { await app.cleanup(); }
+});
 // 保存状態・自動保存・端末内の復元・競合の比較・版履歴（docs/save-history-contract.md）
