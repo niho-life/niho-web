@@ -31,9 +31,10 @@
 
 1. [取込手順](kamakura-site-import.md)の plan で最終 export を検査し、エラー・未解決素材・競合がないことを確認します。
 2. 同じ export、SHA-256、素材、対応表を使って本番 Site へ apply し、全項目を取り込んでから finalize します。検証用 host は `noindex=true` のままにします。
-3. 本番 hostname が主 host、検証用 host が noindex のままになっていることを確認します。公開用 Site SEO の `robotsPolicy` を `index` に設定し、組織情報や OGP 画像を最終値にします。
-4. 本番 Site で `niho-edit --studio ... publish --all` を実行します。完了結果の `elapsedMs` と `urls` 件数を記録します。
-5. 検証用 host で全量が引き続き `noindex, nofollow` で返ることと、生成されたページ・sitemap・robots.txt を確認します。
+3. 非公開の移行対応表に記録した対象ページの `meta.structuredData` を確認し、必要ならページ設定または `niho-edit --studio` で `localBusiness`・`faqPage`・`place` を保存します。`FAQPage` は質問と回答が本文の `<details><summary>` で対応していることを確認します。
+4. 本番 hostname が主 host、検証用 host が noindex のままになっていることを確認します。公開用 Site SEO の `robotsPolicy` を `index` に設定し、組織情報や OGP 画像を最終値にします。
+5. 本番 Site で `niho-edit --studio ... publish --all` を実行します。完了結果の `elapsedMs` と `urls` 件数を記録します。
+6. 検証用 host で全量が引き続き `noindex, nofollow` で返ることと、生成されたページ・sitemap・robots.txt を確認します。
 
 ### 4. Worker を付け替える
 
