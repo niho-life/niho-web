@@ -160,12 +160,13 @@ test("CMS bindings repeat referenced items in field order on list cards and deta
   const postItem = (id, related = [], cover = null) => parseCmsItemRevision({ collectionId: "posts", itemId: id, siteId,
     schemaRevision: model.schemaRevision, locale, revision: "rev-" + id,
     values: { "field-title": id, "field-slug": id, "field-related": related, "field-cover": cover } }, model);
-  const circleItem = (id, title, postIds = [], photo = null) => parseCmsItemRevision({ collectionId: "circles", itemId: id, siteId,
+  const circleItem = (id, title, postIds = [], photo = null, host = title) => parseCmsItemRevision({ collectionId: "circles", itemId: id, siteId,
     schemaRevision: model.schemaRevision, locale, revision: "rev-" + id,
-    values: { "field-title": title, "field-slug": id, "field-posts": postIds, "field-photo": photo } }, model);
-  const postA = postItem("post-a", [], { provider: "fixture", id: "post-photo-a" }), postB = postItem("post-b", ["circle-b", "circle-a"], { provider: "fixture", id: "post-photo-b" });
+    values: { "field-title": title, "field-slug": id, "field-posts": postIds, "field-photo": photo, "field-host": host } }, model);
+  const postA = postItem("post-a", [], { provider: "fixture", id: "post-photo-a" }), postB = postItem("post-b", ["circle-b", "circle-empty", "circle-a"], { provider: "fixture", id: "post-photo-b" });
   const circleA = circleItem("circle-a", "Circle A", ["post-b", "post-a"], { provider: "fixture", id: "circle-photo-a" });
   const circleB = circleItem("circle-b", "Circle B", [], { provider: "fixture", id: "circle-photo-b" });
+  const circleEmpty = circleItem("circle-empty", "Empty circle", [], null, "");
   const page = (pageId, body) => parsePageDocument({ schemaVersion: 1, siteId, pageId, locale, revision: 1, title: "References", tokens: {}, body });
   const element = (id, tag, children, attrs) => ({ type: "element", id, tag, children, ...(attrs ? { attrs } : {}) });
   const text = (value) => [{ type: "text", text: value }];
@@ -176,13 +177,18 @@ test("CMS bindings repeat referenced items in field order on list cards and deta
   const listBindings = { schemaVersion: 1, siteId, pageId: "posts", locale, lists: [{ templateNodeId: "post-card", collectionId: "posts", limit: 1,
     fields: [{ nodeId: "post-title", fieldId: "field-title", target: "text" }], references: [{ templateNodeId: "circle-ref", fieldId: "field-related", fields: [
       { nodeId: "circle-photo", fieldId: "field-photo", target: "image" }, { nodeId: "circle-link", fieldId: "field-title", target: "text" },
-      { nodeId: "circle-link", fieldId: "field-slug", target: "detail-link", path: "/circles" }
+      { nodeId: "circle-link", fieldId: "field-slug", target: "detail-link", path: "/circles" },
+      { nodeId: "circle-ref", fieldId: "field-host", target: "attribute", attribute: "title", hideWhenEmpty: true }
     ] }] }] };
-  const listResult = resolveCmsPageBindings(listPage, listBindings, { schema: model, items: [postB, circleA, circleB] });
+  const listResult = resolveCmsPageBindings(listPage, listBindings, { schema: model, items: [postB, circleA, circleB, circleEmpty] });
   const repeatedCircles = listResult.body[0].children[1].children;
   assert.deepEqual(repeatedCircles.map(({ children }) => children[1].children[0].text), ["Circle B", "Circle A"]);
   assert.deepEqual(repeatedCircles.map(({ children }) => children[1].attrs.href), ["/circles/circle-b", "/circles/circle-a"]);
   assert.deepEqual(repeatedCircles.map(({ children }) => children[0].asset), [circleB.values["field-photo"], circleA.values["field-photo"]]);
+  assert.deepEqual(repeatedCircles.map(({ attrs }) => attrs.title), ["Circle B", "Circle A"], "empty reference roots are omitted");
+  assert.throws(() => resolveCmsPageBindings(listPage, listBindings, { schema: model, items: [postB, circleA, circleB, circleEmpty] }, {
+    listItemRevisions: [{ collectionId: "posts", itemId: "other-site-item", revision: "rev-other-site-item" }]
+  }), /CMS item scope mismatch/u);
 
   const detailPage = page("circle", [element("circle-title", "h1", text("Name")),
     element("post-list", "ul", [element("post-ref", "li", [element("post-photo", "img", [], { src: "/fallback.png", alt: "Post" }),

@@ -347,7 +347,7 @@ type DetailSelection = { readonly slug: string } | { readonly itemId: string };
 /** richText の値を要素へ変える処理は、HTML の解析と許可する要素を持つ host が渡します。ID は `newId` で作ります。 */
 export type CmsRichTextProjection = (value: string, newId: () => string) => PageNode[];
 type ProjectionOptions = { readonly detail?: DetailSelection; readonly blocks?: BlockContracts; readonly page?: PageParseOptions;
-  readonly richText?: CmsRichTextProjection; readonly listItems?: readonly CmsItemRevision[] };
+  readonly richText?: CmsRichTextProjection; readonly listItemRevisions?: readonly Pick<CmsItemRevision, "collectionId" | "itemId" | "revision">[] };
 
 function listItems(list: CmsPageListBinding, items: readonly CmsItemRevision[], schema: CmsSchema, current?: CmsItemRevision): CmsItemRevision[] {
   const { filter } = list;
@@ -452,7 +452,10 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
   if (detail && !matching.length) return null;
   const detailItem = matching[0];
   const lists = new Map(bindings.lists.map((list) => [list.templateNodeId, list]));
-  const listItemsSource = options.listItems ?? items;
+  const listItemRevisions = options.listItemRevisions;
+  if (listItemRevisions) uniqueCmsKeys(listItemRevisions.map(({ collectionId, itemId, revision }) => `${cmsItemKey({ collectionId, itemId })}/${revision}`), "$bindings.listItemRevisions");
+  const listItemsSource = listItemRevisions?.map(({ collectionId, itemId, revision }) => items.find((item) => item.collectionId === collectionId
+    && item.itemId === itemId && item.revision === revision) ?? fail("$bindings.listItemRevisions", "CMS item scope mismatch")) ?? items;
   const itemsByKey = new Map(items.map((item) => [cmsItemKey(item), item] as const));
   const referencedItems = (item: CmsItemRevision, reference: CmsPageReferenceListBinding): CmsItemRevision[] => {
     const parent = schema.collections.find(({ id }) => id === item.collectionId);
@@ -503,7 +506,7 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
     return nodes.flatMap((node) => {
       if (hidden?.size && node.type === "element" && hidden.has(node.id)) return [];
       const reference = item && node.type === "element" ? references?.find(({ templateNodeId }) => templateNodeId === node.id) : undefined;
-      if (reference) return referencedItems(item!, reference).map((entry) => projectNode(node, entry, reference.fields, new Map(), undefined));
+      if (reference) return referencedItems(item!, reference).flatMap((entry) => project([node], entry, reference.fields, new Map(), undefined));
       const list = node.type === "element" ? lists.get(node.id) : undefined;
       return list ? listItems(list, listItemsSource, schema, detailItem).map((entry) => projectNode(node, entry, list.fields, new Map(), list.references))
         : [projectNode(node, item, fields, repeated, references)];

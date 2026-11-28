@@ -659,7 +659,8 @@ async function cmsBindingPreview(request: Request, store: CmsStore, site: Site, 
   if (!token || token.expires <= nowSeconds() || token.payload.scope !== scope) return json({ error: "not_found" }, 404);
   let projected: PageDocument | null;
   try { projected = resolveCmsPageBindings(document, bindings, { schema: site.state.schema, items: previewItems }, {
-    detail: { itemId: item.itemId }, listItems: [item], blocks: managedBlockContracts, page: { siteStyles }, richText: cmsRichTextProjection({ released: false })
+    detail: { itemId: item.itemId }, listItemRevisions: [{ collectionId: item.collectionId, itemId: item.itemId, revision: item.revision }],
+    blocks: managedBlockContracts, page: { siteStyles }, richText: cmsRichTextProjection({ released: false })
   }); }
   catch { return json({ error: "invalid_cms_binding_values" }, 422); }
   if (!projected || !await store.consumePreview(site, body.previewId, "page-preview")) return json({ error: "not_found" }, 404);
