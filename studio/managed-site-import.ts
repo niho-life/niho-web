@@ -486,8 +486,16 @@ async function importScope(store: CmsStore, target: Target, subject: string, sou
     || run.verification_origin !== verificationOrigin) return null;
   const object = await store.bucket.get(planKey(run));
   if (!object) return null;
-  const plan = parseSiteImportPlan(await object.json(), siteId);
-  if (await siteImportDigest(plan) !== run.plan_digest) return null;
+  // begin で外部入力を厳密に検証し、plan digest を含むキーへ保存する。以降の操作は
+  // owner・target・run を毎回照合し、このオブジェクトを同一 digest の begin 以外から
+  // 書き換えられないため、サイト全体の再検証・再hashは繰り返さない。
+  let stored: unknown;
+  try { stored = await object.json<unknown>(); } catch { return null; }
+  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return null;
+  const plan = stored as Plan;
+  if (typeof plan.sourceOrigin !== "string" || typeof plan.sourceSiteId !== "string" || typeof plan.locale !== "string"
+    || !Array.isArray(plan.pages) || !Array.isArray(plan.assets) || !Array.isArray(plan.redirects) || !Array.isArray(plan.scheduled)
+    || plan.cms !== null && (!plan.cms || typeof plan.cms !== "object" || !Array.isArray(plan.cms.items))) return null;
   return { db, store, target, run, plan };
 }
 
