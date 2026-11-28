@@ -233,7 +233,7 @@ export function AssetLibraryPanel(props: AssetLibraryPanelProps) {
   const uploadTarget = !providers ? undefined : current ? (current.status === "available" && current.capabilities.upload ? current : undefined)
     : scopedProviders?.find((item) => item.status === "available" && item.capabilities.upload);
   const showFolders = mode !== "pick" && (legacy || (current?.status === "available" && current.capabilities.folders));
-  const query = (cursor?: string): AssetListQuery => ({ siteId, search, kind: listKind, folderId: showFolders ? folderId : null, ...(cursor === undefined ? {} : { cursor }), limit: ASSET_LIMITS.pageSize, ...(source === null ? {} : { provider: source }), ...(recent ? { recent: true } : {}) });
+  const query = (cursor?: string): AssetListQuery => ({ siteId, search, kind: listKind, folderId: showFolders ? folderId : null, ...(cursor === undefined ? {} : { cursor }), limit: ASSET_LIMITS.pageSize, ...(source === null ? {} : { provider: source }), ...(recent && adapter.recent !== false ? { recent: true } : {}) });
   const currentQuery = query(), listScopeKey = `${mode}:${pickKind}:${providerKind ?? "all"}:${source ?? "all"}:${assetListCacheKey(currentQuery)}`;
   const cachedCurrentList = cachedAssetList(adapter, siteId, currentQuery);
   const visibleList: ListState = list.scopeKey === listScopeKey ? list : cachedCurrentList
@@ -413,7 +413,7 @@ export function AssetLibraryPanel(props: AssetLibraryPanelProps) {
   }
   function selectSource(id: string | null) { setSource(id); setFolderId(null); setFolderDraft(null); setFolderError(""); }
 
-  const filtered = !!search || folderId !== null || recent || (mode === "library" && kind !== "all");
+  const filtered = !!search || folderId !== null || recent && adapter.recent !== false || (mode === "library" && kind !== "all");
   const activeDetail = mode === "library" && detail && (list.scopeKey === listScopeKey || !providerOf(detail.asset)) ? detail : null;
   const quota = visibleList.quota, showDetail = !!activeDetail, all = !!providers && source === null;
   const chips = mode === "library" ? <div className="e-asset-chips" role="group" aria-label="種類">{(["all", "image", "video", "pdf"] as const).map((value) => <button key={value} type="button" aria-pressed={kind === value} onClick={() => setKind(value)}>{value === "all" ? "全種類" : kindLabels[value]}</button>)}</div> : null;
@@ -442,7 +442,7 @@ export function AssetLibraryPanel(props: AssetLibraryPanelProps) {
         <button type="button" className="e-small" onClick={() => void createFolder()}>作成</button><button type="button" className="e-small" onClick={() => { setFolderDraft(null); setFolderError(""); }}>キャンセル</button></div>)}
     {folderError && <small className="e-help e-problem" role="alert">{folderError}</small>}
     <input type="search" aria-label="アセットを検索" placeholder="名前で検索" maxLength={200} value={searchInput} onChange={(event) => setSearchInput(event.target.value)} className="e-asset-search" />
-    {providers ? <div className="e-asset-filters">{chips}<button type="button" className="e-asset-recent" aria-pressed={recent} onClick={() => setRecent((value) => !value)}>最近使った</button></div> : chips}
+    {providers ? <div className="e-asset-filters">{chips}{adapter.recent !== false && <button type="button" className="e-asset-recent" aria-pressed={recent} onClick={() => setRecent((value) => !value)}>最近使った</button>}</div> : chips}
     </>}
     {uploads.length > 0 && <ul className="e-asset-uploads">{uploads.map((row) => <li key={row.id} role="status" className={row.state === "failed" ? "e-problem" : undefined}><span>{row.name}: {row.message}</span>
       {row.state !== "sending" && <button type="button" className="e-small" aria-label={`${row.name} の通知を閉じる`} onClick={() => setUploads((rows) => rows.filter((item) => item.id !== row.id))}>×</button>}</li>)}</ul>}
