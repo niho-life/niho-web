@@ -4105,6 +4105,14 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
   await body(await browser("PUT", "/" + englishAbout.pageId + "/draft", { expectedVersion: englishDraft.version,
     document: { ...englishDraft.document, meta: { ogImage: { src: "/images/about.png", alt: "About" }, structuredData: ["profilePerson"] } } }), 200);
   const page = await createPage("テンプレートの題名", "/templates/article");
+  const schemaPage = await createPage("アクセス・よくある質問", "/schema-types");
+  const schemaDraft = await body(await browser("GET", "/" + schemaPage.pageId), 200);
+  const schemaDocument = { ...schemaDraft.document, title: "アクセス・よくある質問",
+    meta: { description: "所在地と利用方法の案内です。", structuredData: ["localBusiness", "faqPage", "place"] },
+    body: [frameElement("faq-valid", "details", [frameElement("faq-question", "summary", frameText("駐車場はありますか？")),
+      frameElement("faq-answer", "p", frameText("近隣の駐車場をご利用ください。"))]),
+    frameElement("faq-empty", "details", [frameElement("faq-empty-question", "summary", frameText("予約できますか？"))])] };
+  await body(await browser("PUT", "/" + schemaPage.pageId + "/draft", { expectedVersion: schemaDraft.version, document: schemaDocument }), 200);
   const seo = await body(await browser("GET", "/seo-settings"), 200);
   const settings = { ...seo.settings, defaultOgImage: "/images/default.png",
     organization: { name: "Example organization", url: "https://organization.example", logo: "https://organization.example/logo.png", sameAs: ["https://social.example/organization"] } };
@@ -4128,7 +4136,8 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
       ogTitle: dom.querySelector('meta[property="og:title"]')?.getAttribute("content"),
       canonical: dom.querySelector('link[rel="canonical"]')?.getAttribute("href"), article: graph.find((entry) => entry["@type"] === "Article"),
       page: graph.find((entry) => entry["@type"] === "WebPage"), profile: graph.find((entry) => entry["@type"] === "ProfilePage"),
-      breadcrumbs: graph.find((entry) => entry["@type"] === "BreadcrumbList")?.itemListElement,
+      localBusiness: graph.find((entry) => entry["@type"] === "LocalBusiness"), faqPage: graph.find((entry) => entry["@type"] === "FAQPage"),
+      place: graph.find((entry) => entry["@type"] === "Place"), breadcrumbs: graph.find((entry) => entry["@type"] === "BreadcrumbList")?.itemListElement,
       organization: graph.find((entry) => entry["@type"] === "Organization"),
       ogImage: dom.querySelector('meta[property="og:image"]')?.getAttribute("content") };
   };
@@ -4158,6 +4167,15 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
   assert.equal(english.profile, undefined);
   const listed = await head("/articles");
   assert.deepEqual(listed.breadcrumbs, crumbs(home, listCrumb));
+  const structured = await head("/schema-types");
+  assert.deepEqual(structured.localBusiness, { "@type": "LocalBusiness", "@id": `${structured.canonical}#localBusiness`,
+    name: structured.title, url: structured.canonical, description: "所在地と利用方法の案内です。" });
+  assert.deepEqual(structured.place, { "@type": "Place", "@id": `${structured.canonical}#place`,
+    name: structured.title, url: structured.canonical, description: "所在地と利用方法の案内です。" });
+  assert.deepEqual(structured.faqPage, { "@type": "FAQPage", "@id": `${structured.canonical}#faqPage`,
+    name: structured.title, url: structured.canonical, description: "所在地と利用方法の案内です。", mainEntity: [
+      { "@type": "Question", name: "駐車場はありますか？", acceptedAnswer: { "@type": "Answer", text: "近隣の駐車場をご利用ください。" } }
+    ] }, "FAQPage uses explicit details/summary pairs and skips a question without an answer");
   assert.equal(listed.profile, undefined);
   assert.deepEqual(listed.organization, { "@type": "Organization", "@id": PUBLIC_ORIGIN + "/#organization", ...settings.organization });
   assert.equal(listed.ogImage, siteUrl + "/images/default.png");
@@ -4174,9 +4192,9 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
   // niho-edit --studio read/save use this client and retain the CMS bindings on a metadata-only edit.
   const snapshot = await client.read(page);
   const saved = await client.save(page, snapshot.version, { ...snapshot.document,
-    meta: { ...snapshot.document.meta, structuredData: ["article", "profilePerson"] } });
+    meta: { ...snapshot.document.meta, structuredData: ["article", "profilePerson", "localBusiness", "place"] } });
   assert.equal(saved.status, "saved");
-  assert.deepEqual((await client.read(page)).document.meta.structuredData, ["article", "profilePerson"]);
+  assert.deepEqual((await client.read(page)).document.meta.structuredData, ["article", "profilePerson", "localBusiness", "place"]);
   await publish([{ pageId: page.pageId, locale: page.locale }]);
   const person = await head("/articles/alpha");
   assert.deepEqual(person.breadcrumbs, alpha.breadcrumbs);

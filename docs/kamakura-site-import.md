@@ -106,7 +106,8 @@ node scripts/compare-sites.mjs --baseline "$CURRENT_ORIGIN" --candidate "$VERIFI
 - 一覧は、取込の対応表（`--mapping`）と今のサイトの sitemap（`--sitemap`）から作ります。今のサイトへは 1 件ずつ、`--delay-ms` を空けて要求します。
 - 結果は `report.json`・`report.md`（差の大きい順）です。撮影した画像と一緒に、非公開の作業先に書きます。repo・Issue には、パス・件数・割合だけを書きます。
 - JSON-LD は移行元にあって検証先に見つからない種類を差として数えます。検証先で増えた種類は `report.json` の `jsonLdAdded` に記録します。
-- #586 の受容差には、noindex ページ6件の canonical と、`BlogPosting` と `Article` の違いがあります。Studio は noindex ページの canonical を出さず、CMS の記事には `Article` を使います。固定ページの個別の `LocalBusiness`・`FAQPage`・`Place` は #569 の確認に残します。
+- #586 の受容差には、noindex ページ6件の canonical と、`BlogPosting` と `Article` の違いがあります。Studio は noindex ページの canonical を出さず、CMS の記事には `Article` を使います。
+- 固定ページの `LocalBusiness`・`FAQPage`・`Place` はページの `meta.structuredData` から生成します。`FAQPage` は本文の `<details><summary>` にある質問と回答を使います。5・4・1件の不足が解消したことを次回比較で確認します（#601）。
 - 検証 host の `noindex` など、わざと違うものは `--ignore robots` で要約から外せます。
 - Playwright はこの repo の依存に入れていません。入っている場所を `--playwright` で渡します。
 

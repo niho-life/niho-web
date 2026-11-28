@@ -110,6 +110,8 @@ Studio の PageEditor は CMS list と detail を `CmsPageBindingsDocument` side
 
 Studio の「ページ設定」で「団体の紹介」「人物の紹介」を選ぶと、CMS 詳細で `ProfilePage` が出ます。`meta.structuredData` の ID はそれぞれ `profileOrganization` と `profilePerson` で、`mainEntity` は `Organization` または `Person` です。名前・説明・画像は項目の `detail.seo` を反映した title・description・OG 画像を使います。項目の値が空ならテンプレートの値を使い、説明と画像にはサイト設定の既定値も適用します。URL は項目の公開 URL です。
 
+Studio の固定ページ設定では `localBusiness`・`faqPage`・`place` も選べます。`LocalBusiness` と `Place` はページの題名・公開 URL・説明を使い、住所など文書にない値は生成しません。`FAQPage` は本文の `<details>` にある `<summary>` を質問、残りの本文を回答として出します。質問か回答が空の組は含めません。
+
 編集 preview は actor、site/page、page version、CMS item revision に結び付いた5分・一回限り token を使い、公開配信や履歴へ下書きを含めません。schema 移行計画は保存中の全 page bindings を検査します。固定ページの公開要求は detail slug ごとの path を現在の固定ページ・予約 URL・CMS route と照合します。CMS image の公開表示は素材 manifest と配信を含む #379 / #380 完了後に有効になります。
 
 ## CMS の公開と復旧
