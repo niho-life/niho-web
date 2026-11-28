@@ -7,7 +7,7 @@ import { appearEffects, easings, isStyleProperty, parseTokens, stateNames, state
 import { DocumentValidationError, fail, identifier, keys, parseAssetReference, record, string } from "./validation-utils.js";
 import type { EditingActor, EditingPageSnapshot, EditingPageTarget, JsonSchema, PageEditingValidationContext } from "./editing-api.js";
 import type { PageDocument, PageNode } from "./types.js";
-import { cmsBindingAttributes, cmsDetailBaseInvalid, cmsDetailBasePath, cmsPageBindingProblems, type CmsPageBindingsDocument } from "./cms-page-bindings.js";
+import { cmsBindingAttributes, cmsDatePatterns, cmsDetailBaseInvalid, cmsDetailBasePath, cmsPageBindingProblems, type CmsPageBindingsDocument } from "./cms-page-bindings.js";
 import { CAROUSEL_CONTROL_LIMIT, CAROUSEL_SLIDE_LIMIT, parseCarouselBinding } from "./carousel.js";
 
 export const PAGE_OPERATION_LIMIT = 500;
@@ -72,16 +72,23 @@ const constant = (value: string | null): JsonSchema => ({ const: value });
 const nullable = (schema: JsonSchema): JsonSchema => either(schema, constant(null));
 const cmsIdentifier: JsonSchema = { type: "string", pattern: "^[A-Za-z0-9_][A-Za-z0-9._~-]{0,127}$" };
 const cmsMappingFields = { nodeId: id, fieldId: cmsIdentifier };
+// 日時の表示形式（text だけ）と、空なら出さない要素（true か祖先の節点 ID）。#588
+const cmsFieldOptions = { hideWhenEmpty: either({ const: true }, id) };
 const cmsFieldBindings = list(either(
-  obj({ ...cmsMappingFields, target: valuesOf(["text", "rich-text", "image", "link"]) }),
-  obj({ ...cmsMappingFields, target: constant("attribute"), attribute: valuesOf(cmsBindingAttributes) }),
-  obj({ ...cmsMappingFields, target: constant("detail-link"), path: text })
+  obj({ ...cmsMappingFields, target: constant("text") }, { ...cmsFieldOptions,
+    format: obj({ pattern: valuesOf(cmsDatePatterns) }, { timeZone: { type: "string", minLength: 1, maxLength: 64 } }) }),
+  obj({ ...cmsMappingFields, target: valuesOf(["rich-text", "image", "link"]) }, cmsFieldOptions),
+  obj({ ...cmsMappingFields, target: constant("attribute"), attribute: valuesOf(cmsBindingAttributes) }, cmsFieldOptions),
+  obj({ ...cmsMappingFields, target: constant("detail-link"), path: text }, cmsFieldOptions)
 ), 0, 80);
+// 一覧の絞り込みの includes は、項目 ID（select は option id）か、詳細で表示中の項目（{ current: true }）。#589
+const cmsListIncludes = either(text, obj({ current: { const: true } }));
 export const pageCmsBindingsSchema = nullable(obj({
   schemaVersion: { const: 1 }, siteId: id, pageId: id, locale: text,
   lists: list(obj({ templateNodeId: id, collectionId: cmsIdentifier, fields: cmsFieldBindings,
     limit: { type: "integer", minimum: 1, maximum: 25 } }, {
-    filter: either(obj({ fieldId: cmsIdentifier, equals: text }), obj({ fieldId: cmsIdentifier, includes: text })), order: obj({ fieldId: cmsIdentifier, direction: valuesOf(["asc", "desc"]) })
+    filter: either(obj({ fieldId: cmsIdentifier, equals: text }), obj({ fieldId: cmsIdentifier, includes: cmsListIncludes })),
+    excludeCurrent: { const: true }, order: obj({ fieldId: cmsIdentifier, direction: valuesOf(["asc", "desc"]) })
   }), 0, 12)
 }, { detail: obj({ collectionId: cmsIdentifier, slugFieldId: cmsIdentifier, fields: cmsFieldBindings }, { basePath: text,
   seo: obj({}, { title: list(cmsIdentifier, 1, 4), titleSuffix: { type: "string", minLength: 1, maxLength: 60 }, description: list(cmsIdentifier, 1, 4), image: list(cmsIdentifier, 1, 4) }) }) }));

@@ -136,3 +136,33 @@ test("CMS list and detail migrations output field mappings used by the standard 
   }], { cmsSchema: schema }));
   assert.equal(incorrect.blocked[0].reason, "cms-binding-outside-replacement");
 });
+
+test("CMS lists nested in a detail body migrate with the detail and list the other items (#589)", () => {
+  const definition = postsDefinition();
+  const schema = { contractVersion: 2, siteId: target.siteId, schemaRevision: "fixture-schema", retiredFields: [],
+    collections: [{ ...definition, fields: definition.fields.filter(({ key }) => ["title", "slug", "body"].includes(key))
+      .map((field) => ({ ...field, fieldId: field.key })), imageField: null, subtitleField: null }] };
+  const detail = block("legacy-detail", "KamakuraCmsDetail"), related = block("related-list", "KamakuraCmsList");
+  const listRecipe = { nodeId: related.id, kind: "cms-list", body: [element("related-card", "article", [element("related-title", "h2", [text("関連")])])],
+    binding: { templateNodeId: "related-card", collectionId: "posts", limit: 4, excludeCurrent: true,
+      fields: [{ nodeId: "related-title", fieldId: "title", target: "text" }] } };
+  const detailRecipe = { nodeId: detail.id, kind: "cms-detail",
+    body: [element("detail-title", "h1", [text("詳細")]), element("related-section", "section", [element("related-heading", "h3", [text("関連記事")]), related])],
+    binding: { collectionId: "posts", slugFieldId: "slug", fields: [{ nodeId: "detail-title", fieldId: "title", target: "text" }] } };
+  const blocks = { ...sourceBlocks, KamakuraCmsList: { props: {} } };
+  const result = migrateKamakuraBlocks({ ...input([detail], [detailRecipe, listRecipe], { cmsSchema: schema }), sourceBlocks: blocks });
+  assert.equal(result.status, "ready");
+  assert.deepEqual(result.migrated.map(({ replacement }) => replacement).sort(), ["cms-detail", "cms-list"]);
+  const items = ["first", "second", "third"].map((slug) => ({ siteId: target.siteId, locale: target.locale, schemaRevision: schema.schemaRevision,
+    collectionId: "posts", itemId: slug, revision: "r-" + slug, values: { title: slug + " published", slug } }));
+  const html = renderPageToHtml(resolveCmsPageBindings(result.snapshot.document, result.cmsBindings, { schema, items }, { detail: { slug: "first" } }));
+  assert.match(html, /<h1[^>]*>first published<\/h1>/u);
+  assert.match(html, /<section[^>]*>.*<h2[^>]*>second published<\/h2>.*<h2[^>]*>third published<\/h2>.*<\/section>/su);
+  assert.doesNotMatch(html, /<h2[^>]*>first published<\/h2>/u);
+  // 詳細の中に置けるのは一覧だけ。地図などの置き換えは詳細の本文の外に置く。
+  const map = block("nested-map", "KamakuraMapEmbed");
+  const nested = migrateKamakuraBlocks({ ...input([detail], [{ ...detailRecipe, body: [...detailRecipe.body, map] }, listRecipe,
+    { nodeId: map.id, kind: "frame", embed }], { cmsSchema: schema }), sourceBlocks: blocks });
+  assert.equal(nested.status, "blocked");
+  assert.deepEqual(nested.blocked.map(({ nodeId, reason }) => [nodeId, reason]), [["nested-map", "nested-replacement-unsupported"]]);
+});
