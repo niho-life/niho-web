@@ -27,6 +27,7 @@ const OTHER = "managed-other";
 const PUBLIC_EMBED_SCRIPT = "/_niho/niho-embeds-012345abcdef.js";
 const PUBLIC_PRESENTATION_SCRIPT = "/_niho/presentation-012345abcdef.js";
 const SERVICE_CLIENT = `${"c".repeat(32)}.access`;
+const SERVICE_SECRET = "e".repeat(64);
 
 const migrationDirectory = new URL("../studio/migrations/", import.meta.url);
 const migrations = await Promise.all((await readdir(migrationDirectory)).filter((name) => name.endsWith(".sql")).sort().map((name) => readFile(new URL(name, migrationDirectory), "utf8")));
@@ -160,7 +161,16 @@ async function fixture(t, { cms = false, restore, restoredObjects = [] } = {}) {
     }
     return worker.fetch(new Request(`${origin}${path}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), env);
   };
-  const fetch = (url, init) => worker.fetch(new Request(url, init), env);
+  const fetch = (url, init = {}) => {
+    const headers = new Headers(init.headers);
+    if (headers.has("CF-Access-Client-Id")) {
+      assert.equal(headers.get("CF-Access-Client-Id"), SERVICE_CLIENT);
+      assert.equal(headers.get("CF-Access-Client-Secret"), SERVICE_SECRET);
+      headers.delete("CF-Access-Client-Id"); headers.delete("CF-Access-Client-Secret");
+      headers.set("Cf-Access-Jwt-Assertion", serviceToken);
+    }
+    return worker.fetch(new Request(url, { ...init, headers }), env);
+  };
   return { sqlite, env, ownerToken, otherToken, serviceToken, send, fetch, objects, faults, cron: () => worker.scheduled({}, env) };
 }
 
@@ -3031,6 +3041,7 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
   const oversizedPrepared = await prepareKamakuraSiteImport(oversizedBytes, oversizedDigest, target, embedConnections);
   assert.ok(oversizedPrepared.mapping.pages[0].documentBytes.draft.after > 200 * 1024);
   const loadAsset = async () => media;
+  const serviceAuth = { clientId: SERVICE_CLIENT, clientSecret: SERVICE_SECRET };
   await assert.rejects(() => applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, h.ownerToken, h.fetch, async () => Buffer.alloc(media.length)),
     /source_asset_checksum_mismatch/);
   const endpoint = `/api/edit/v2/sites/${site.siteId}/operations/site.migration-import`;
@@ -3039,6 +3050,11 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
   assert.equal((await begin(target, { cli: true, token: h.otherToken })).status, 403);
   assert.equal((await begin({ ...target, projectId: "other-project" })).status, 403);
   assert.equal((await begin({ ...target, verificationOrigin: PUBLIC_ORIGIN })).status, 403);
+  h.sqlite.prepare(`INSERT INTO studio_cli_grants (client_id, project_id, site_id, capability, delegated_by_subject, expires_at)
+    VALUES (?, ?, ?, 'pages.read', ?, unixepoch() + 365 * 86400)`)
+    .run(SERVICE_CLIENT, site.projectId, site.siteId, OWNER);
+  assert.equal((await begin(target, { cli: true, service: true, token: h.serviceToken })).status, 403,
+    "pages.read alone must not authorize a migration import");
   h.sqlite.prepare("UPDATE managed_site_hosts SET noindex = 0 WHERE site_id = ? AND hostname = ?")
     .run(site.siteId, new URL(target.verificationOrigin).hostname);
   assert.equal((await begin(target)).status, 403);
@@ -3046,9 +3062,18 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
     .run(site.siteId, new URL(target.verificationOrigin).hostname);
   assert.equal(h.sqlite.prepare("SELECT count(*) AS n FROM managed_site_imports").get().n, 0);
 
-  await body(await begin(target), 200);
+  h.sqlite.prepare(`INSERT INTO studio_cli_grants (client_id, project_id, site_id, capability, delegated_by_subject, expires_at)
+    VALUES (?, ?, ?, 'site.migration-import', ?, unixepoch() + 365 * 86400)`)
+    .run(SERVICE_CLIENT, site.projectId, site.siteId, OWNER);
+  const machineSettings = await h.send(MANAGEMENT_ORIGIN, "PUT",
+    `/api/edit/v2/sites/${site.siteId}/operations/site.public.save`, { domain: {}, origins: {} },
+    { cli: true, service: true, token: h.serviceToken });
+  assert.equal(machineSettings.status, 403, "migration grant must not authorize general settings writes");
+  await body(await begin(target, { cli: true, service: true, token: h.serviceToken }), 200);
+  assert.equal(h.sqlite.prepare("SELECT actor_client_id FROM managed_site_imports WHERE site_id = ?").get(site.siteId).actor_client_id, SERVICE_CLIENT);
   const failedMedia = await h.fetch(`${MANAGEMENT_ORIGIN}${endpoint}/${contentSha256}`, {
-    method: "PUT", body: Buffer.alloc(media.length), headers: { "cf-access-token": h.ownerToken, "content-type": "application/octet-stream",
+    method: "PUT", body: Buffer.alloc(media.length), headers: { "CF-Access-Client-Id": SERVICE_CLIENT, "CF-Access-Client-Secret": SERVICE_SECRET,
+      "content-type": "application/octet-stream",
       "x-import-project": site.projectId, "x-import-verification-origin": target.verificationOrigin, "x-import-source-digest": digest }
   });
   await body(failedMedia, 400);
@@ -3066,8 +3091,8 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
     }
     return response;
   };
-  await assert.rejects(() => applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, h.ownerToken, interrupted, loadAsset), /connection loss/);
-  const result = await applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, h.ownerToken, h.fetch, loadAsset);
+  await assert.rejects(() => applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, serviceAuth, interrupted, loadAsset), /connection loss/);
+  const result = await applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, serviceAuth, h.fetch, loadAsset);
   assert.equal(result.mapping.pages[2].deferred, undefined);
   assert.doesNotMatch(JSON.stringify(result), /launchToken/u);
   const importedCmsPage = result.mapping.pages[2];
@@ -3082,7 +3107,7 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
   assert.equal(draftCmsBindings.lists[0].limit, 6);
   assert.ok(importedCmsVersions.every(({ document_key }) => !JSON.stringify(h.objects.get(document_key)).includes("KamakuraCms")));
   const snapshot = [...h.objects], counts = (table) => h.sqlite.prepare(`SELECT count(*) AS n FROM ${table}`).get().n;
-  assert.deepEqual(await applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, h.ownerToken, h.fetch, loadAsset), result);
+  assert.deepEqual(await applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, serviceAuth, h.fetch, loadAsset), result);
   assert.deepEqual([...h.objects], snapshot);
   assert.equal(counts("managed_site_import_resources"), 5);
   assert.equal(counts("managed_site_import_asset_blobs"), 1);
@@ -3134,9 +3159,9 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
   }, { cli: true }), 409);
 
   // finalize は取り込んだ公開版を次の全ページ公開の対象にするだけで、公開 manifest は切り替えない。
-  const finalized = await finalizeKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, h.ownerToken, h.fetch);
+  const finalized = await finalizeKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, serviceAuth, h.fetch);
   assert.equal(finalized.publishedPages, 2);
-  assert.deepEqual(await finalizeKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, h.ownerToken, h.fetch), finalized);
+  assert.deepEqual(await finalizeKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, serviceAuth, h.fetch), finalized);
   assert.equal(counts("managed_cms_releases"), 2);
   assert.equal(counts("managed_page_publications"), 0);
   const publicHtml = async (path) => {
