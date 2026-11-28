@@ -81,13 +81,13 @@ export function managedBreadcrumb(input: { readonly locale: string; readonly pat
   if (localizedPathIdentity(locale, path) === "/") return null;
   const pageAt = (value: string) => input.pages.get(breadcrumbPageKey(locale, value));
   const localeHome = `/${language}`;
-  const home = pageAt(localeHome) ? localeHome : pageAt("/") || language === "ja" ? "/" : localeHome;
+  const home = pageAt(localeHome) ? localeHome : pageAt("/") ? "/" : null;
   const items = [{ name: input.ownName, path }];
   for (let parent = path.slice(0, path.lastIndexOf("/")); parent && parent !== home && parent !== localeHome; parent = parent.slice(0, parent.lastIndexOf("/"))) {
     const page = pageAt(parent);
     if (page?.title && (input.keepNoindex || !page.noindex)) items.unshift({ name: page.title, path: parent });
   }
-  if (input.keepNoindex || !pageAt(home)?.noindex) items.unshift({ name: input.siteName, path: home });
+  if (home && (input.keepNoindex || !pageAt(home)?.noindex)) items.unshift({ name: input.siteName, path: home });
   if (items.length < 2) return null;
   return { "@type": "BreadcrumbList", "@id": `${origin}${prefix}${path}#breadcrumb`,
     itemListElement: items.map(({ name, path: itemPath }, index) => ({ "@type": "ListItem", position: index + 1, name, item: `${origin}${prefix}${itemPath}` })) };

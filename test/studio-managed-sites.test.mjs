@@ -4006,8 +4006,8 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
   await site.read("cms.release.apply", await releasePlan(site, schemaRevision, null, items));
   await h.cron();
   const list = await createPage("記事の一覧", "/articles");
-  await createPage("English home", "/en", "en");
   const englishAbout = await createPage("English about", "/en/about", "en");
+  await createPage("English detail", "/en/about/detail", "en");
   const englishDraft = await body(await browser("GET", "/" + englishAbout.pageId), 200);
   await body(await browser("PUT", "/" + englishAbout.pageId + "/draft", { expectedVersion: englishDraft.version,
     document: { ...englishDraft.document, meta: { ogImage: { src: "/images/about.png", alt: "About" }, structuredData: ["profilePerson"] } } }), 200);
@@ -4059,7 +4059,8 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
   assert.equal((await head("/")).breadcrumbs, undefined);
   assert.equal((await head("/en")).breadcrumbs, undefined);
   const english = await head("/en/about");
-  assert.deepEqual(english.breadcrumbs, crumbs(["CMS Fixture", "/en"], ["English about", "/en/about"]));
+  assert.equal(english.breadcrumbs, undefined, "an unpublished English home is omitted rather than linked");
+  assert.deepEqual((await head("/en/about/detail")).breadcrumbs, crumbs(["English about", "/en/about"], ["English detail", "/en/about/detail"]));
   assert.equal(english.ogImage, siteUrl + "/images/about.png");
   assert.equal(english.profile, undefined);
   const listed = await head("/articles");
