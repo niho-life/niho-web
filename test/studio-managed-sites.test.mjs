@@ -2003,7 +2003,8 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   const { routeTableRevision } = await site.read("cms.release.current");
   const definition = structuredClone(initial);
   definition.collections[0].fields.push({ fieldId: "article_date", key: "article_date", type: "datetime", label: "Article date", placement: "side" },
-    { fieldId: "article_day", key: "article_day", type: "datetime", label: "Article day", placement: "side" });
+    { fieldId: "article_day", key: "article_day", type: "datetime", label: "Article day", placement: "side" },
+    { fieldId: "related", key: "related", type: "reference", multiple: true, collectionId: "posts", label: "Related articles", placement: "side" });
   const schemaPlan = (await site.read("cms.schema.plan", { expectedSchemaRevision: initial.schemaRevision,
     routeTableVersions: [{ locale: "ja", revision: routeTableRevision }], nextSchema: definition, replacements: [] })).plan;
   const { result: { schemaRevision } } = await site.read("cms.schema.apply", { operationId: schemaPlan.operationId, confirmationToken: schemaPlan.confirmationToken });
@@ -2013,6 +2014,7 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
     items.push((await site.read("cms.items.save", { ...versioned(item), values: { ...values(number === 7 ? "Article <Seven>" : "Article " + number, number === 6 ? "Legacy-Case" : "article-" + number),
       ...(number === 5 ? { body: "" } : {}), article_date: "2026-10-0" + number + "T12:00:00Z", article_day: "2026-10-0" + number + (number === 5 ? "T20:00:00Z" : "T12:00:00Z") } }, { headers: headers() })).item);
   }
+  items[6] = (await site.read("cms.items.save", { ...versioned(items[6]), values: { ...items[6].values, related: [items[1].itemId, items[0].itemId] } }, { headers: headers() })).item;
   const plan = await releasePlan(site, schemaRevision, null, items);
   await site.read("cms.release.apply", plan);
   await h.cron();
@@ -2041,13 +2043,31 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   const listSaved = await body(await browser("PUT", "/home/draft", {
     expectedVersion: firstStaticPublication.snapshot.version, document: listDocument, cmsBindings
   }), 200);
+  const listPreviewDocument = { ...listDocument, body: [element("article-preview", "article", [element("article-link", "a", text("Placeholder"), { href: "/articles" }),
+    element("article-preview-related-list", "ul", [element("article-preview-related", "li", [element("article-preview-related-link", "a", text("Related"), { href: "/articles" })])])])] };
+  const listPreviewBindings = structuredClone(cmsBindings);
+  listPreviewBindings.lists[0].references = [{ templateNodeId: "article-preview-related", fieldId: "related", fields: [
+    { nodeId: "article-preview-related-link", fieldId: "title", target: "text" },
+    { nodeId: "article-preview-related-link", fieldId: "slug", target: "detail-link", path: "/articles" }
+  ] }];
+  const listPreview = { expectedVersion: listSaved.version, collectionId: "posts", itemId: items[6].itemId, revision: items[6].revision,
+    document: { ...listPreviewDocument, revision: listSaved.revision }, cmsBindings: listPreviewBindings };
+  const { previewId: listPreviewId } = await body(await browser("POST", "/home/cms-preview-plan", listPreview), 200);
+  const listPreviewShown = await body(await browser("POST", "/home/cms-preview", { ...listPreview, previewId: listPreviewId }), 200);
+  const listPreviewReferences = listPreviewShown.document.body[0].children[1].children;
+  assert.deepEqual(listPreviewReferences.map(({ children }) => children[0].children[0].text), ["Article 2", "Article 1"]);
+  assert.deepEqual(listPreviewReferences.map(({ children }) => children[0].attrs.href), ["/articles/article-2", "/articles/article-1"]);
   const detail = await body(await browser("GET", "/" + detailPage.pageId), 200);
   const detailDocument = { ...detail.document, body: [element("article-title", "h1", text("Title")), element("article-date", "p", text("Date")),
-    element("article-extra", "div", [element("article-text", "p", text("Body"))])] };
+    element("article-extra", "div", [element("article-text", "p", text("Body"))]),
+    element("article-related", "ul", [element("article-related-item", "li", [element("article-related-link", "a", text("Related"), { href: "/articles" })])])] };
   const detailBindings = { ...base, pageId: detailPage.pageId, lists: [], detail: { collectionId: "posts", slugFieldId: "slug", fields: [
     { nodeId: "article-title", fieldId: "title", target: "text" }, { nodeId: "article-text", fieldId: "body", target: "text", hideWhenEmpty: "article-extra" },
     { nodeId: "article-date", fieldId: "article_day", target: "text", format: { pattern: "YYYY/MM/DD", timeZone: "Asia/Tokyo" } }
-  ] } };
+  ], references: [{ templateNodeId: "article-related-item", fieldId: "related", fields: [
+    { nodeId: "article-related-link", fieldId: "title", target: "text" }, { nodeId: "article-related-link", fieldId: "slug", target: "detail-link", path: "/articles" }
+  ] }]
+  } };
   const detailPath = "/" + detailPage.pageId;
   const wrongType = structuredClone(detailBindings);
   wrongType.detail.fields[0].target = "image";
@@ -2080,7 +2100,14 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   assert.equal((await browser("POST", detailPath + "/cms-preview", { ...preview, previewId }, { token: h.otherToken })).status, 404);
   const shown = await body(await browser("POST", detailPath + "/cms-preview", { ...preview, previewId }), 200);
   assert.equal(shown.document.body[0].children[0].text, "Article <Seven>");
+  const shownReferences = shown.document.body[3].children;
+  assert.deepEqual(shownReferences.map(({ children }) => children[0].children[0].text), ["Article 2", "Article 1"]);
+  assert.deepEqual(shownReferences.map(({ children }) => children[0].attrs.href), ["/articles/article-2", "/articles/article-1"]);
   assert.equal((await browser("POST", detailPath + "/cms-preview", { ...preview, previewId })).status, 404);
+  const referencedPreview = await body(await browser("POST", detailPath + "/cms-preview-plan", preview), 200);
+  items[0] = (await site.read("cms.items.save", { ...versioned(items[0]), values: { ...items[0].values, title: "Updated referenced title" } }, { headers: headers() })).item;
+  assert.equal((await browser("POST", detailPath + "/cms-preview", { ...preview, previewId: referencedPreview.previewId })).status, 404,
+    "a referenced item revision change invalidates the preview token");
   const stalePreview = await body(await browser("POST", detailPath + "/cms-preview-plan", preview), 200);
   await site.read("cms.items.save", { ...versioned(items[6]), values: { ...items[6].values, title: "New draft title" } }, { headers: headers() });
   assert.equal((await browser("POST", detailPath + "/cms-preview", { ...preview, previewId: stalePreview.previewId })).status, 404);
@@ -3748,7 +3775,7 @@ testWithD1("Kamakura import accepts a list page at the path of a detail basePath
   assert.equal(JSON.parse(rows[1].bindings_json).detail.basePath, "/posts");
 });
 
-testWithD1("Kamakura import maps a list includes filter on a reference field to the target item ID", async (t) => {
+testWithD1("Kamakura import maps reference filters and preserves repeated reference bindings", async (t) => {
   const h = await fixture(t, { cms: true }), site = await cmsSite(h, "migration-includes");
   const target = { projectId: site.projectId, siteId: site.siteId, verificationOrigin: h.env.PUBLIC_SITES_PREVIEW_ORIGIN };
   const schema = structuredClone(await site.read("cms.schema.read"));
@@ -3759,9 +3786,12 @@ testWithD1("Kamakura import maps a list includes filter on a reference field to 
   const list = (includes, heading = "題名") => ({ ...document("list-source", [{ type: "component", id: "cms", block: "KamakuraCmsList", props: {} }]),
     sourceBlocks: { KamakuraCmsList: { props: {} } },
     replacements: [{ nodeId: "cms", kind: "cms-list", body: [{ type: "element", id: "card", tag: "article", children: [
-      { type: "element", id: "heading", tag: "h2", children: [{ type: "text", text: heading }] }] }],
+      { type: "element", id: "heading", tag: "h2", children: [{ type: "text", text: heading }] },
+      { type: "element", id: "related-list", tag: "ul", children: [{ type: "element", id: "related-card", tag: "li",
+        children: [{ type: "element", id: "related-title", tag: "span", children: [{ type: "text", text: "Related" }] }] }] }] }],
       binding: { templateNodeId: "card", collectionId: "posts", limit: 6, filter: { fieldId: "topics", includes },
-        fields: [{ nodeId: "heading", fieldId: "title", target: "text" }] } }] });
+        fields: [{ nodeId: "heading", fieldId: "title", target: "text" }], references: [{ templateNodeId: "related-card", fieldId: "topics",
+          fields: [{ nodeId: "related-title", fieldId: "title", target: "text" }] }] } }] });
   const item = (itemId, title, topics = []) => ({ collectionId: "posts", itemId, published: { ...values(title, itemId), topics }, draft: { ...values(title, itemId), topics } });
   const source = (includes) => ({ formatVersion: 1, origin, siteId, locale: "ja", assets: [], assetVariants: [],
     pages: [
@@ -3779,6 +3809,8 @@ testWithD1("Kamakura import maps a list includes filter on a reference field to 
   assert.notEqual(tagA, "tag-a");
   const listPage = prepared.pages.find(({ path }) => path === "/topic-a");
   for (const bindings of [listPage.draftCmsBindings, listPage.publishedCmsBindings]) assert.equal(bindings.lists[0].filter.includes, tagA);
+  assert.deepEqual(listPage.draftCmsBindings.lists[0].references, [{ templateNodeId: "related-card", fieldId: "topics",
+    fields: [{ nodeId: "related-title", fieldId: "title", target: "text" }] }], "the import keeps referenced field bindings on the target page");
   assert.deepEqual(prepared.cmsItems.find(({ itemId }) => itemId === "post-1").published.topics, [tagA], "the filter and the reference values use the same target ID");
   assert.equal(prepared.cmsItems.find(({ itemId }) => itemId === "post-1").draft, null, "a draft with the published values is not sent separately");
   assert.deepEqual(prepared.cmsItems.find(({ itemId }) => itemId === "post-2").draft.topics, [tagA]);
@@ -4145,6 +4177,16 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
   await body(await browser("PUT", "/" + englishAbout.pageId + "/draft", { expectedVersion: englishDraft.version,
     document: { ...englishDraft.document, meta: { ogImage: { src: "/images/about.png", alt: "About" }, structuredData: ["profilePerson"] } } }), 200);
   const page = await createPage("テンプレートの題名", "/templates/article");
+  const schemaPage = await createPage("アクセス・よくある質問", "/schema-types");
+  const schemaDraft = await body(await browser("GET", "/" + schemaPage.pageId), 200);
+  const schemaDocument = { ...schemaDraft.document, title: "アクセス・よくある質問",
+    meta: { description: "所在地と利用方法の案内です。", structuredData: ["localBusiness", "faqPage", "place"] },
+    body: [frameElement("faq-valid", "details", [frameElement("faq-question", "summary", [...frameText("駐車場は"),
+      frameElement("faq-question-emphasis", "strong", frameText("あります")), ...frameText("か？")]),
+      frameElement("faq-answer", "p", [...frameText("近隣の"), frameElement("faq-answer-emphasis", "strong", frameText("駐車場")), ...frameText("をご利用ください。")]),
+      frameElement("faq-answer-next", "p", [...frameText("予約は"), frameElement("faq-answer-emphasis-next", "em", frameText("不要")), ...frameText("です。")])]),
+    frameElement("faq-empty", "details", [frameElement("faq-empty-question", "summary", frameText("予約できますか？"))])] };
+  await body(await browser("PUT", "/" + schemaPage.pageId + "/draft", { expectedVersion: schemaDraft.version, document: schemaDocument }), 200);
   const seo = await body(await browser("GET", "/seo-settings"), 200);
   const settings = { ...seo.settings, defaultOgImage: "/images/default.png",
     organization: { name: "Example organization", url: "https://organization.example", logo: "https://organization.example/logo.png", sameAs: ["https://social.example/organization"] } };
@@ -4168,7 +4210,8 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
       ogTitle: dom.querySelector('meta[property="og:title"]')?.getAttribute("content"),
       canonical: dom.querySelector('link[rel="canonical"]')?.getAttribute("href"), article: graph.find((entry) => entry["@type"] === "Article"),
       page: graph.find((entry) => entry["@type"] === "WebPage"), profile: graph.find((entry) => entry["@type"] === "ProfilePage"),
-      breadcrumbs: graph.find((entry) => entry["@type"] === "BreadcrumbList")?.itemListElement,
+      localBusiness: graph.find((entry) => entry["@type"] === "LocalBusiness"), faqPage: graph.find((entry) => entry["@type"] === "FAQPage"),
+      place: graph.find((entry) => entry["@type"] === "Place"), breadcrumbs: graph.find((entry) => entry["@type"] === "BreadcrumbList")?.itemListElement,
       organization: graph.find((entry) => entry["@type"] === "Organization"),
       ogImage: dom.querySelector('meta[property="og:image"]')?.getAttribute("content") };
   };
@@ -4198,6 +4241,15 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
   assert.equal(english.profile, undefined);
   const listed = await head("/articles");
   assert.deepEqual(listed.breadcrumbs, crumbs(home, listCrumb));
+  const structured = await head("/schema-types");
+  assert.deepEqual(structured.localBusiness, { "@type": "LocalBusiness", "@id": `${structured.canonical}#localBusiness`,
+    name: structured.title, url: structured.canonical, description: "所在地と利用方法の案内です。" });
+  assert.deepEqual(structured.place, { "@type": "Place", "@id": `${structured.canonical}#place`,
+    name: structured.title, url: structured.canonical, description: "所在地と利用方法の案内です。" });
+  assert.deepEqual(structured.faqPage, { "@type": "FAQPage", "@id": `${structured.canonical}#faqPage`,
+    name: structured.title, url: structured.canonical, description: "所在地と利用方法の案内です。", mainEntity: [
+      { "@type": "Question", name: "駐車場はありますか？", acceptedAnswer: { "@type": "Answer", text: "近隣の駐車場をご利用ください。 予約は不要です。" } }
+    ] }, "FAQPage uses explicit details/summary pairs and skips a question without an answer");
   assert.equal(listed.profile, undefined);
   assert.deepEqual(listed.organization, { "@type": "Organization", "@id": PUBLIC_ORIGIN + "/#organization", ...settings.organization });
   assert.equal(listed.ogImage, siteUrl + "/images/default.png");
@@ -4214,9 +4266,9 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
   // niho-edit --studio read/save use this client and retain the CMS bindings on a metadata-only edit.
   const snapshot = await client.read(page);
   const saved = await client.save(page, snapshot.version, { ...snapshot.document,
-    meta: { ...snapshot.document.meta, structuredData: ["article", "profilePerson"] } });
+    meta: { ...snapshot.document.meta, structuredData: ["article", "profilePerson", "localBusiness", "place"] } });
   assert.equal(saved.status, "saved");
-  assert.deepEqual((await client.read(page)).document.meta.structuredData, ["article", "profilePerson"]);
+  assert.deepEqual((await client.read(page)).document.meta.structuredData, ["article", "profilePerson", "localBusiness", "place"]);
   await publish([{ pageId: page.pageId, locale: page.locale }]);
   const person = await head("/articles/alpha");
   assert.deepEqual(person.breadcrumbs, alpha.breadcrumbs);

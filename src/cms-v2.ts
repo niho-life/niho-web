@@ -12,7 +12,7 @@ import { parseCmsRouteRevision, parseCmsRouteTable, type CmsRouteTable, type Cms
 import type { LocalizationCommandInput } from "./localization-workspace-model.js";
 
 export { cmsBindingAttributes, cmsPageBindingProblems, cmsPageFieldMatches, parseCmsPageBindings, resolveCmsPageBindings } from "./cms-page-bindings.js";
-export type { CmsPageBindingsDocument, CmsPageBindingSource, CmsPageDetailBinding, CmsPageFieldBinding, CmsPageListBinding } from "./cms-page-bindings.js";
+export type { CmsPageBindingsDocument, CmsPageBindingSource, CmsPageDetailBinding, CmsPageFieldBinding, CmsPageListBinding, CmsPageReferenceListBinding } from "./cms-page-bindings.js";
 
 export type {
   CmsCollection, CmsField, CmsItemKey, CmsItemRevision, CmsMigratedItem, CmsMigration, CmsMigrationChange, CmsMigrationDraft, CmsMigrationImpact,

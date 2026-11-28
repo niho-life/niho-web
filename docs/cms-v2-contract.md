@@ -125,6 +125,8 @@ Studio-native は page version row に sidecar を一緒に保存します。固
 
 field の結び付け（`fields` の各要素）には、任意のキーを 2 つ付けられます。`format` は `target: "text"` を `datetime` 型の field に結び付けたときだけ使え、`{ pattern, timeZone? }` で表示を決めます。`pattern` は `YYYY/MM/DD`・`YYYY.MM.DD`・`YYYY-MM-DD`・`YYYY年M月D日`・`MMM D, YYYY`・`D MMM YYYY`（月は英語の略称）から選び、`timeZone` は IANA 名で省略は `UTC` です。`format` が無い日時は元の文字列のまま出します。`hideWhenEmpty` はどの target にも付けられ、`true` なら結び付けた要素を、節点 ID の文字列ならその祖先の要素（同じ一覧のひな形・同じ詳細の中で、結び付けた要素を含み、ひな形の根ではないもの）を、値が空のとき出しません。空は `null`・未設定・空白だけの文字列・空の配列です。`target: "text"` には `url` 型の field も結び付けられ、値の文字列をそのまま出します。
 
+`lists[]` と `detail` は任意で `references` を持てます。各要素 `{ templateNodeId, fieldId, fields }` は親 item の `fieldId`（`reference` 型）の参照先を、値の配列にある順で繰り返します。`templateNodeId` は一覧カード内、または詳細本文内にある `div`・`article`・`section`・`li` の繰り返し要素です。`fields` の `fieldId` は参照先 collection の field ID で、名前・画像・リンクなどを結び付けます。リンクの文字と詳細 URL は同じ `a` 要素へ `target: "text"` と `target: "detail-link"` を別々に割り当てられます。参照フィールドと参照先 field の collection・型が合わない設定、別の繰り返し範囲にある node は拒否します。公開時は同じ site・locale・schema revision の公開 release 内にある参照先だけを描画し、存在しない参照先は表示しません。
+
 bindings の image mapping は安定 asset reference を使います。ホストがこの参照を公開描画で解決する場合は、[公開素材の manifest](#公開素材の-manifest) に固定された情報を使います。
 
 ## CMS 項目の翻訳

@@ -1,4 +1,4 @@
-import { cmsArray, cmsId, uniqueCmsKeys, type CmsField, type CmsItemRevision, type CmsProblem, type CmsSchema } from "./cms-v2-schema.js";
+import { cmsArray, cmsId, cmsItemKey, uniqueCmsKeys, type CmsField, type CmsItemRevision, type CmsProblem, type CmsSchema } from "./cms-v2-schema.js";
 import { parsePageDocument, type PageParseOptions } from "./document.js";
 import { validatePagePath } from "./pages.js";
 import type { AssetReference, BlockContracts, ElementNode, PageDocument, PageNode } from "./types.js";
@@ -28,6 +28,15 @@ export type CmsPageListBinding = {
   readonly excludeCurrent?: true;
   readonly order?: { readonly fieldId: string; readonly direction: "asc" | "desc" };
   readonly fields: readonly CmsPageFieldBinding[];
+  readonly references?: readonly CmsPageReferenceListBinding[];
+};
+/** Repeats a child template using the referenced items, in the field's stored order. */
+export type CmsPageReferenceListBinding = {
+  readonly templateNodeId: string;
+  /** Reference field on the parent item; each referenced item is read from its target collection. */
+  readonly fieldId: string;
+  /** Field mappings use the referenced collection's field IDs. */
+  readonly fields: readonly CmsPageFieldBinding[];
 };
 /** 詳細ページの head を項目の値にする。配列は field ID を順に見て、最初の空でない値を使う。 */
 export type CmsPageDetailSeo = {
@@ -45,6 +54,7 @@ export type CmsPageDetailBinding = {
   readonly basePath?: string;
   readonly seo?: CmsPageDetailSeo;
   readonly fields: readonly CmsPageFieldBinding[];
+  readonly references?: readonly CmsPageReferenceListBinding[];
 };
 export type CmsPageBindingsDocument = Pick<PageDocument, "siteId" | "pageId" | "locale"> & {
   readonly schemaVersion: 1;
@@ -123,6 +133,15 @@ function fieldBindings(input: unknown, path: string): CmsPageFieldBinding[] {
   return bindings;
 }
 
+function referenceListBindings(input: unknown, path: string): CmsPageReferenceListBinding[] {
+  return cmsArray(input, path, 12).map((entry, index): CmsPageReferenceListBinding => {
+    const at = path + "[" + index + "]", value = record(entry, at);
+    keys(value, ["templateNodeId", "fieldId", "fields"], at);
+    return { templateNodeId: identifier(value.templateNodeId, at + ".templateNodeId"), fieldId: cmsId(value.fieldId, at + ".fieldId"),
+      fields: fieldBindings(value.fields, at + ".fields") };
+  });
+}
+
 function parseDetailSeo(input: unknown, path: string): CmsPageDetailSeo {
   const source = record(input, path);
   keys(source, ["title", "titleSuffix", "description", "image"], path);
@@ -152,11 +171,11 @@ export function parseCmsPageBindings(input: unknown, target?: Target): CmsPageBi
   if (target && (scope.siteId !== target.siteId || scope.pageId !== target.pageId || scope.locale !== target.locale)) fail(path, "CMS page binding scope mismatch");
   const lists = cmsArray(value.lists, path + ".lists", 12).map((entry, index): CmsPageListBinding => {
     const at = path + ".lists[" + index + "]", source = record(entry, at);
-    keys(source, ["templateNodeId", "collectionId", "limit", "filter", "excludeCurrent", "order", "fields"], at);
+    keys(source, ["templateNodeId", "collectionId", "limit", "filter", "excludeCurrent", "order", "fields", "references"], at);
     const limit = source.limit;
     if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > LIMIT) fail(at + ".limit", "invalid CMS list limit");
     const value = { templateNodeId: identifier(source.templateNodeId, at + ".templateNodeId"), collectionId: cmsId(source.collectionId, at + ".collectionId"), limit,
-      fields: fieldBindings(source.fields, at + ".fields") };
+      fields: fieldBindings(source.fields, at + ".fields"), ...(source.references === undefined ? {} : { references: referenceListBindings(source.references, at + ".references") }) };
     if (source.excludeCurrent !== undefined && source.excludeCurrent !== true) fail(at + ".excludeCurrent", "excludeCurrent must be true");
     const filter = source.filter === undefined ? undefined : record(source.filter, at + ".filter");
     const order = source.order === undefined ? undefined : record(source.order, at + ".order");
@@ -180,25 +199,28 @@ export function parseCmsPageBindings(input: unknown, target?: Target): CmsPageBi
       ...(source.excludeCurrent ? { excludeCurrent: true as const } : {}),
       ...(order ? { order: { fieldId: cmsId(order.fieldId, at + ".order.fieldId"), direction: order.direction as "asc" | "desc" } } : {}) };
   });
-  uniqueCmsKeys(lists.map(({ templateNodeId }) => templateNodeId), path + ".lists");
   const detail = value.detail === undefined ? undefined : record(value.detail, path + ".detail");
-  if (detail) keys(detail, ["collectionId", "slugFieldId", "basePath", "seo", "fields"], path + ".detail");
+  if (detail) keys(detail, ["collectionId", "slugFieldId", "basePath", "seo", "fields", "references"], path + ".detail");
   const basePath = detail?.basePath === undefined ? undefined : string(detail.basePath, path + ".detail.basePath", 200);
   if (basePath !== undefined && cmsDetailBaseInvalid(basePath)) fail(path + ".detail.basePath", "invalid CMS detail base path");
   const document: CmsPageBindingsDocument = { schemaVersion: 1, ...scope, lists, ...(detail ? { detail: {
     collectionId: cmsId(detail.collectionId, path + ".detail.collectionId"),
     slugFieldId: cmsId(detail.slugFieldId, path + ".detail.slugFieldId"), ...(basePath === undefined ? {} : { basePath }),
-    ...(detail.seo === undefined ? {} : { seo: parseDetailSeo(detail.seo, path + ".detail.seo") }), fields: fieldBindings(detail.fields, path + ".detail.fields")
+    ...(detail.seo === undefined ? {} : { seo: parseDetailSeo(detail.seo, path + ".detail.seo") }), fields: fieldBindings(detail.fields, path + ".detail.fields"),
+    ...(detail.references === undefined ? {} : { references: referenceListBindings(detail.references, path + ".detail.references") })
   } } : {}) };
+  uniqueCmsKeys([...lists.map(({ templateNodeId }) => templateNodeId), ...lists.flatMap(({ references }) => references?.map(({ templateNodeId }) => templateNodeId) ?? []),
+    ...(document.detail?.references?.map(({ templateNodeId }) => templateNodeId) ?? [])], path + ".templates");
   if (new TextEncoder().encode(JSON.stringify(document)).byteLength > CMS_PAGE_BINDINGS_MAX_BYTES) fail(path, "CMS page bindings are too large");
   return document;
 }
 
-function elementIndex(body: readonly PageNode[], templateIds: Set<string>, parentTemplate?: string, index = new Map<string, { node: ElementNode; template?: string; nested?: true }>()) {
+function elementIndex(body: readonly PageNode[], templateIds: Set<string>, parentTemplate?: string,
+  index = new Map<string, { node: ElementNode; template?: string; parentTemplate?: string; nested?: true }>()) {
   for (const node of body) {
     if (node.type !== "element") continue;
     const root = templateIds.has(node.id), template = root ? node.id : parentTemplate;
-    index.set(node.id, { node, ...(template ? { template } : {}), ...(root && parentTemplate ? { nested: true } : {}) });
+    index.set(node.id, { node, ...(template ? { template } : {}), ...(parentTemplate ? { parentTemplate } : {}), ...(root && parentTemplate ? { nested: true } : {}) });
     elementIndex(node.children, templateIds, template, index);
   }
   return index;
@@ -240,12 +262,13 @@ function repeatable(node: ElementNode): boolean {
 /** Reports each broken reference with the page, collection and field it affects. */
 export function cmsPageBindingProblems(page: PageDocument, bindings: CmsPageBindingsDocument, schema: CmsSchema): CmsProblem[] {
   if (schema.siteId !== page.siteId || bindings.siteId !== page.siteId || bindings.pageId !== page.pageId || bindings.locale !== page.locale) fail("$bindings", "CMS page binding scope mismatch");
-  const nodes = elementIndex(page.body, new Set(bindings.lists.map(({ templateNodeId }) => templateNodeId)));
+  const allReferences = [...bindings.lists.flatMap(({ references }) => references ?? []), ...(bindings.detail?.references ?? [])];
+  const nodes = elementIndex(page.body, new Set([...bindings.lists.map(({ templateNodeId }) => templateNodeId), ...allReferences.map(({ templateNodeId }) => templateNodeId)]));
   const problems: CmsProblem[] = [];
   function check(source: CmsPageListBinding | CmsPageDetailBinding, path: string) {
     const collection = schema.collections.find(({ id }) => id === source.collectionId);
-    const problem = (message: string, fieldId?: string) => problems.push({ code: "binding", message, path, pageId: page.pageId, locale: page.locale,
-      collectionId: source.collectionId, ...(fieldId === undefined ? {} : { fieldId }) });
+    const problem = (message: string, fieldId?: string, collectionId = source.collectionId, problemPath = path) => problems.push({ code: "binding", message, path: problemPath, pageId: page.pageId, locale: page.locale,
+      collectionId, ...(fieldId === undefined ? {} : { fieldId }) });
     if (!collection) { problem("結び付け先のコレクションがありません。"); return; }
     const field = (id: string) => collection.fields.find(({ fieldId }) => fieldId === id);
     const template = "templateNodeId" in source ? source.templateNodeId : undefined;
@@ -282,15 +305,37 @@ export function cmsPageBindingProblems(page: PageDocument, bindings: CmsPageBind
         }
       }
     }
-    for (const binding of source.fields) {
-      const entry = nodes.get(binding.nodeId), definition = field(binding.fieldId);
-      if (!entry || entry.template !== template || !validMappingNode(entry.node, binding)) problem("結び付け先の要素または属性が無効です。", binding.fieldId);
-      if (!definition || !cmsPageFieldMatches(definition, binding)) problem("結び付け先のフィールドがないか、型が一致しません。", binding.fieldId);
-      if (binding.format && definition?.type !== "datetime") problem("日時の表示形式は日時のフィールドだけに指定できます。", binding.fieldId);
-      if (typeof binding.hideWhenEmpty === "string") {
-        const ancestor = nodes.get(binding.hideWhenEmpty);
-        if (!ancestor || ancestor.template !== template || ancestor.node.id === template || !containsNode(ancestor.node, binding.nodeId)) problem("空なら出さない祖先の要素が無効です。", binding.fieldId);
+    const checkFields = (fields: readonly CmsPageFieldBinding[], sourceCollection: CmsSchema["collections"][number], expectedTemplate: string | undefined,
+      fieldPath: string) => fields.forEach((binding, index) => {
+        const entry = nodes.get(binding.nodeId), definition = sourceCollection.fields.find(({ fieldId }) => fieldId === binding.fieldId);
+        const fieldProblem = (message: string) => problem(message, binding.fieldId, sourceCollection.id, fieldPath + "[" + index + "]");
+        if (!entry || entry.template !== expectedTemplate || !validMappingNode(entry.node, binding)) fieldProblem("結び付け先の要素または属性が無効です。");
+        if (!definition || !cmsPageFieldMatches(definition, binding)) fieldProblem("結び付け先のフィールドがないか、型が一致しません。");
+        if (binding.format && definition?.type !== "datetime") fieldProblem("日時の表示形式は日時のフィールドだけに指定できます。");
+        if (typeof binding.hideWhenEmpty === "string") {
+          const ancestor = nodes.get(binding.hideWhenEmpty);
+          if (!ancestor || ancestor.template !== expectedTemplate || ancestor.node.id === expectedTemplate || !containsNode(ancestor.node, binding.nodeId)) {
+            fieldProblem("空なら出さない祖先の要素が無効です。");
+          }
+        }
+      });
+    checkFields(source.fields, collection, template, path + ".fields");
+    for (const [index, reference] of (source.references ?? []).entries()) {
+      const referencePath = path + ".references[" + index + "]", root = nodes.get(reference.templateNodeId);
+      if (!root || root.template !== reference.templateNodeId || root.parentTemplate !== template || !listTags.has(root.node.tag) || !repeatable(root.node)) {
+        problem("参照先を繰り返す要素とその内側の要素を確認してください。", reference.fieldId, collection.id, referencePath);
       }
+      const referenceField = field(reference.fieldId);
+      if (!referenceField || referenceField.type !== "reference") {
+        problem("参照先を繰り返すフィールドは参照型である必要があります。", reference.fieldId, collection.id, referencePath);
+        continue;
+      }
+      const targetCollection = schema.collections.find(({ id }) => id === referenceField.collectionId);
+      if (!targetCollection) {
+        problem("参照先のコレクションがありません。", reference.fieldId, collection.id, referencePath);
+        continue;
+      }
+      checkFields(reference.fields, targetCollection, reference.templateNodeId, referencePath + ".fields");
     }
   }
   bindings.lists.forEach((list, index) => check(list, "$bindings.lists[" + index + "]"));
@@ -302,7 +347,7 @@ type DetailSelection = { readonly slug: string } | { readonly itemId: string };
 /** richText の値を要素へ変える処理は、HTML の解析と許可する要素を持つ host が渡します。ID は `newId` で作ります。 */
 export type CmsRichTextProjection = (value: string, newId: () => string) => PageNode[];
 type ProjectionOptions = { readonly detail?: DetailSelection; readonly blocks?: BlockContracts; readonly page?: PageParseOptions;
-  readonly richText?: CmsRichTextProjection };
+  readonly richText?: CmsRichTextProjection; readonly listItemRevisions?: readonly Pick<CmsItemRevision, "collectionId" | "itemId" | "revision">[] };
 
 function listItems(list: CmsPageListBinding, items: readonly CmsItemRevision[], schema: CmsSchema, current?: CmsItemRevision): CmsItemRevision[] {
   const { filter } = list;
@@ -407,6 +452,18 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
   if (detail && !matching.length) return null;
   const detailItem = matching[0];
   const lists = new Map(bindings.lists.map((list) => [list.templateNodeId, list]));
+  const listItemRevisions = options.listItemRevisions;
+  if (listItemRevisions) uniqueCmsKeys(listItemRevisions.map(({ collectionId, itemId, revision }) => `${cmsItemKey({ collectionId, itemId })}/${revision}`), "$bindings.listItemRevisions");
+  const listItemsSource = listItemRevisions?.map(({ collectionId, itemId, revision }) => items.find((item) => item.collectionId === collectionId
+    && item.itemId === itemId && item.revision === revision) ?? fail("$bindings.listItemRevisions", "CMS item scope mismatch")) ?? items;
+  const itemsByKey = new Map(items.map((item) => [cmsItemKey(item), item] as const));
+  const referencedItems = (item: CmsItemRevision, reference: CmsPageReferenceListBinding): CmsItemRevision[] => {
+    const parent = schema.collections.find(({ id }) => id === item.collectionId);
+    const field = parent?.fields.find(({ fieldId }) => fieldId === reference.fieldId);
+    const ids = item.values[reference.fieldId];
+    if (field?.type !== "reference" || !Array.isArray(ids)) return [];
+    return ids.flatMap((id) => typeof id === "string" ? itemsByKey.get(cmsItemKey({ collectionId: field.collectionId, itemId: id })) ?? [] : []);
+  };
   const used = new Set<string>();
   function collectIds(nodes: readonly PageNode[]) {
     for (const node of nodes) {
@@ -426,11 +483,12 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
   function richText(value: string): PageNode[] {
     return options.richText ? options.richText(value, newId) : fail("$bindings", "CMS rich-text binding requires a rich-text projection");
   }
-  function projectNode(node: PageNode, item: CmsItemRevision | undefined, fields: readonly CmsPageFieldBinding[], repeated: Map<string, string> | undefined): PageNode {
+  function projectNode(node: PageNode, item: CmsItemRevision | undefined, fields: readonly CmsPageFieldBinding[], repeated: Map<string, string> | undefined,
+    references: readonly CmsPageReferenceListBinding[] | undefined): PageNode {
     if (++count > 5000) fail("$bindings", "CMS page exceeds the node limit");
     if (node.type !== "element") return node;
     const copy: ElementNode = { ...node, id: repeated ? newId() : node.id, ...(node.attrs ? { attrs: { ...node.attrs } } : {}),
-      children: project(node.children, item, fields, repeated) };
+      children: project(node.children, item, fields, repeated, references) };
     if (repeated) {
       repeated.set(node.id, copy.id);
       if (copy.interaction?.type === "carousel") {
@@ -440,17 +498,21 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
     if (item) for (const binding of fields) if (binding.nodeId === node.id) applyMapping(copy, binding, item, richText);
     return copy;
   }
-  function project(nodes: readonly PageNode[], item: CmsItemRevision | undefined, fields: readonly CmsPageFieldBinding[], repeated: Map<string, string> | undefined): PageNode[] {
+  function project(nodes: readonly PageNode[], item: CmsItemRevision | undefined, fields: readonly CmsPageFieldBinding[], repeated: Map<string, string> | undefined,
+    references: readonly CmsPageReferenceListBinding[] | undefined): PageNode[] {
     // 値が空の結び付けが指す要素（または祖先）は出さない。
     const hidden = item ? new Set(fields.flatMap((binding) => binding.hideWhenEmpty !== undefined && emptyValue(item.values[binding.fieldId])
       ? [binding.hideWhenEmpty === true ? binding.nodeId : binding.hideWhenEmpty] : [])) : undefined;
     return nodes.flatMap((node) => {
       if (hidden?.size && node.type === "element" && hidden.has(node.id)) return [];
+      const reference = item && node.type === "element" ? references?.find(({ templateNodeId }) => templateNodeId === node.id) : undefined;
+      if (reference) return referencedItems(item!, reference).flatMap((entry) => project([node], entry, reference.fields, new Map(), undefined));
       const list = node.type === "element" ? lists.get(node.id) : undefined;
-      return list ? listItems(list, items, schema, detailItem).map((entry) => projectNode(node, entry, list.fields, new Map())) : [projectNode(node, item, fields, repeated)];
+      return list ? listItems(list, listItemsSource, schema, detailItem).map((entry) => projectNode(node, entry, list.fields, new Map(), list.references))
+        : [projectNode(node, item, fields, repeated, references)];
     });
   }
-  const body = project(page.body, detailItem, detail?.fields ?? [], undefined);
+  const body = project(page.body, detailItem, detail?.fields ?? [], undefined, detail?.references);
   const head = detail?.seo && detailItem ? seoHead(detail.seo, detailItem) : {};
   const meta = head.description !== undefined || head.image ? { ...page.meta, ...(head.description === undefined ? {} : { description: head.description }),
     ...(head.image ? { ogImage: { asset: head.image, alt: clip(oneLine(head.title ?? page.title), 300) } } : {}) } : page.meta;

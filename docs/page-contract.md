@@ -156,7 +156,7 @@ const metadata = resolvePageMetadata({
 - 素材参照の OG 画像は `assets`（`ResolvedAssetMap`。キーは `assetKey`）で解決できた場合だけ、その `src` を `og:image` に使います。`assets` は `parseResolvedAssets` と同じ規則で検証し、不正な値があれば例外にします。素材の `width` と `height` がそろっていれば `og:image:width` / `og:image:height` も出します。
 - ページの素材が解決できない場合（削除・非公開・他サイト・権限外、または `assets` を渡していない）は、ページに画像が無い場合と同じくサイト設定の画像で補い、それも解決できなければ `og:image` と `twitter:card` を出しません。公開ページに許可していない画像を残さないため、描画のたびに最新の許可状態から解決してください。公開前の確認では `missingAssetReferences(document, assets)` に OG 画像の素材も含まれます。
 - `metadata.locale` は文書の locale（`ja-JP`）のまま、`openGraph.locale` は Open Graph の形式（`ja_JP`）にします。
-- `structuredData` は有効にした ID の配列です。ホストがその ID に対応する JSON-LD を生成します。
+- `structuredData` は有効にした ID の配列です。ホストがその ID に対応する JSON-LD を生成します。Studio-native のページ設定では `localBusiness`、`faqPage`、`place` を選べます。`LocalBusiness` と `Place` はページの題名・公開 URL・説明を使います。`FAQPage` は本文の `<details>` にある `<summary>` を質問、残りの本文を回答として出し、質問または回答が空の組は省きます。住所など文書にない値は生成しません。
 
 Next.js では `metadata` の各項目へ対応付けます。Astro では `renderPageHead(metadata)` の戻り値を `<head>` に `set:html` で入れられます。戻り値は title・meta・link だけを含み、すべての値を HTML escape 済みです。`og:image:alt` は alt が空でない場合だけ出します。JSON-LD は含みません。
 

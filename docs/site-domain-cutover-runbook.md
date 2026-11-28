@@ -1,74 +1,75 @@
-# 独自ドメインの切替と切戻し
+# 鎌倉サイトの本番切替と切戻し
 
-Studio-native site の独自ドメインを、公開配信 Worker へ割り当てる運用手順です。実際の hostname、DNS 値、Worker 名、Cloudflare の zone / account 情報はこの公開リポジトリへ記録しません。
+鎌倉サイトの最終 export を Studio-native の本番 Site へ取り込み、全量を公開してから、Cloudflare に登録済みの hostname binding が使う Worker を新しい公開配信 Worker に付け替えます。hostname、DNS 値、Worker 名、Cloudflare の zone / account 情報は公開リポジトリへ記録しません。
 
-## 前提
+この手順では既存の hostname binding を使います。Route pattern、Custom Domain、DNS record は作り直さず、binding の Worker 割当てだけを切り替えます。
 
-- #527 が完了し、鎌倉の全ページ・CMS 詳細・日英・素材が検証用 host で公開済みであること。
-- `npm run studio:public:release` が成功し、検証用 `workers.dev` host から HTML と `X-Robots-Tag: noindex, nofollow` が返ること。このコマンドは検証用 Worker の配備と smoke を行い、独自ドメインや Route は作成しません。
-- 検証用 host で、固定ページ・CMS 詳細・フォーム・埋め込み・計測・画像を確認すること。フォームはテストデータを使います。
-- Studio の host 設定で、本番 hostname が path prefix `/`・主 host・`noindex=false` として登録されていること。検証用 host は `noindex=true` のままにします。
-- 主 host を変更した後、#527 の全件公開操作で HTML と discovery files を作り直し、canonical・hreflang・sitemap が本番 hostname を指すこと。
-- 作業直前に、現在の DNS record（type / name / target / proxy / TTL）と Worker の route / Custom Domain 割当てを控える。記録は非公開の運用記録に保管します。
+## 事前条件
 
-Cloudflare の [Routes と Custom Domains](https://developers.cloudflare.com/workers/configuration/routing/) は用途が異なります。Route は zone の proxied DNS record を使い、Custom Domain は Worker を hostname の origin にします。
+- Studio-native Site に鎌倉の全ページ・CMS 詳細・日英・素材が入り、検証用 host で確認済みであること。取込・確定は[鎌倉サイトの取込手順](kamakura-site-import.md)に従います。
+- `npm run studio:public:release` が成功し、新しい公開配信 Worker が検証用 `workers.dev` host から HTML を返すこと。このコマンドは検証用 Worker を配備して smoke を行い、独自 hostname の binding は変更しません。
+- 検証用 host で固定ページ、CMS 詳細、フォーム、埋め込み、計測、画像を確認すること。フォームはテストデータを使います。
+- Studio の host 設定に、本番 hostname が path prefix `/`・主 host・`noindex=false` で登録され、検証用 host は `noindex=true` で登録されていること。
+- 作業前に現在の hostname binding の種類・pattern と、割当て中の旧 Worker を非公開の運用記録へ控えること。DNS の type / name / target / proxy / TTL も控え、作業中は変更しません。
+- 最終 export と対応する SHA-256、素材の checksum、取込先 Site を非公開の作業先で特定できること。
 
 ## 切替
 
-### 既存の proxied DNS record がある場合
+### 1. 鎌倉の編集を止める
 
-既存サイトへすぐ戻せる状態を保つため、Route を追加します。Cloudflare は Route を既存 Custom Domain の前段で処理できるため、DNS record と旧 Worker の割当てを残せます。
+1. 鎌倉の編集者へ最終 export の作業開始を伝え、編集を止めます。
+2. 未公開の下書きや英語の共通枠など、公開版へ含めるか破棄するかを確定します。
+3. export の完了から切替の受入完了または切戻しまで、鎌倉側の編集を再開しません。
 
-1. Cloudflare Dashboard で対象 zone の Workers & Pages を開き、公開配信 Worker の Settings → Domains & Routes → Add → Route を選びます。
-2. 切り替える hostname ごとに `example.com/*` のような Route を追加します。apex と `www` の両方を使う場合は別々に設定します。
-3. DNS record は変更せず、Route が公開配信 Worker を指していることを確認します。
-4. 後述の受入確認を行います。
+### 2. 最終 export を作る
 
-### Custom Domain を使う場合
+1. 編集を止めた状態で、鎌倉サイトの移行用 read-only export を一度だけ実行します。公開版・確定した下書き・CMS・翻訳・素材を同じ時点から取得します。
+2. export JSON と元素材を非公開の作業先へ保存し、export JSON の SHA-256 と素材の checksum を記録します。
+3. 出力内容・警告・素材対応を確認します。export の後に変更が必要になった場合は、その export を本番へ入れず、編集を止めた状態で新しい最終 export を作り直します。
 
-対象 hostname が Cloudflare zone 内にあり、既存 CNAME が無い場合に使います。Custom Domain の追加後、Cloudflare が DNS record と証明書を作成します。
+### 3. 本番 Site へ取り込み、全量を公開する
 
-1. 現行 DNS record と旧 Worker の割当てを非公開の運用記録に保存します。
-2. Workers & Pages → 対象 Worker → Settings → Domains & Routes → Add → Custom Domain を開き、hostname を追加します。
-3. Cloudflare が DNS record と証明書を作成したこと、対象 hostname が公開配信 Worker に結び付いたことを確認します。
-4. 後述の受入確認を行います。
+1. [取込手順](kamakura-site-import.md)の plan で最終 export を検査し、エラー・未解決素材・競合がないことを確認します。
+2. 同じ export、SHA-256、素材、対応表を使って本番 Site へ apply し、全項目を取り込んでから finalize します。検証用 host は `noindex=true` のままにします。
+3. 非公開の移行対応表に記録した対象ページの `meta.structuredData` を確認し、必要ならページ設定または `niho-edit --studio` で `localBusiness`・`faqPage`・`place` を保存します。`FAQPage` は質問と回答が本文の `<details><summary>` で対応していることを確認します。
+4. 本番 hostname が主 host、検証用 host が noindex のままになっていることを確認します。公開用 Site SEO の `robotsPolicy` を `index` に設定し、組織情報や OGP 画像を最終値にします。
+5. 本番 Site で `niho-edit --studio ... publish --all` を実行します。完了結果の `elapsedMs` と `urls` 件数を記録します。
+6. 検証用 host で全量が引き続き `noindex, nofollow` で返ることと、生成されたページ・sitemap・robots.txt を確認します。
 
-## 受入確認
+### 4. Worker を付け替える
 
-運用端末で確認対象を設定し、少なくとも次を確認します。
+1. Cloudflare Dashboard で既存の hostname binding を開きます。Route の場合は同じ pattern の Worker 割当てを新しい公開配信 Worker へ変更します。Custom Domain の場合も同じ hostname の割当てを新しい公開配信 Worker へ移します。
+2. hostname、Route pattern、DNS record は変更しません。既存 binding を編集できない場合は、旧 Worker から外して同じ設定で新 Worker へ直ちに付け直します。
+3. 非公開の運用記録で、新 Worker が対象 hostname に割り当たったことを確認します。
+
+## 切替後の受入確認
+
+運用端末で本番 hostname と代表 URL を設定します。実値や URL 一覧は非公開の運用記録に置きます。
 
 ```sh
 PUBLIC_HOST=example.com
 curl -fsSI "https://${PUBLIC_HOST}/"
-curl -fsS "https://${PUBLIC_HOST}/" | rg -i 'canonical|hreflang'
+curl -fsS "https://${PUBLIC_HOST}/" | rg -i 'canonical|hreflang|application/ld\+json'
 curl -fsS "https://${PUBLIC_HOST}/robots.txt"
 curl -fsS "https://${PUBLIC_HOST}/sitemap.xml" | rg -F "https://${PUBLIC_HOST}/"
 ```
 
-- HTML が `200`、`Content-Type: text/html`、ETag を返し、本番 hostname に `X-Robots-Tag: noindex` が付いていない。
-- canonical と hreflang が本番 hostname を指し、robots.txt と sitemap.xml が意図した内容を返す。
-- 日本語・英語・CMS の代表 URL が `200`、未公開 URL が `404` を返す。
-- HTML の承認済み画像 URL に `width=auto,format=auto` があり、実際に取得できる。画像の応答幅が端末に合い、`Content-Type` はブラウザーの対応形式に応じて AVIF または WebP（対応しない場合は元形式）になる。
-- フォームと許可した埋め込みが動き、CSP がそれらの読み込みを許可する。
+- トップ、日英の固定ページ、CMS 一覧・詳細、フォーム完了などの代表 URL が `200` を返し、未公開 URL は `404` になる。
+- HTML が `Content-Type: text/html` と ETag を返し、本番 hostname に `X-Robots-Tag: noindex` が付かない。
+- canonical・hreflang・JSON-LD・robots.txt・sitemap.xml が本番 hostname を使い、preview hostname を含めない。
+- HTML の承認済み画像が取得でき、画像変換と応答形式が期待どおりである。
+- フォームと許可した埋め込みをブラウザーで操作し、CSP が必要な読み込みを許可する。
+- 対象 hostname の binding が新 Worker を指し、検証用 host の `noindex=true` が維持されている。
 
-切替後の LCP / Core Web Vitals は、この runbook の受入に含めません。#527 完了後、検証用 host に鎌倉全量が出た状態で別途計測します。
+受入結果、切替時刻、export の SHA-256、公開 URL 件数、割当て先 Worker は非公開の運用記録へ残します。実値を公開 Issue やこの文書へ転記しません。
 
 ## 切戻し
 
-公開配信で 5xx、誤った canonical / sitemap、主要ページや画像の欠落、フォーム・埋め込みの障害を確認したら、Cloudflare の割当てを元に戻します。
+5xx、主要ページ・画像の欠落、誤った canonical / sitemap、フォームや埋め込みの障害を確認したら、Cloudflare Dashboard の同じ hostname binding で Worker の割当てを旧 Worker に戻します。Route pattern、Custom Domain、DNS record は変更しません。
 
-### Route で切り替えた場合
+1. binding の Worker を記録しておいた旧 Worker へ戻します。
+2. 本番 hostname のトップと主要 URL が旧サイトから返り、旧サイトの canonical・robots.txt・sitemap.xml が復旧したことを確認します。
+3. 新しい Studio Site、公開物、最終 export は調査用に保持します。原因を直し、検証用 host で受入をやり直すまで再切替しません。
+4. 旧 Worker の復旧確認後、鎌倉の編集を再開できます。
 
-1. Cloudflare Dashboard で今回追加した Route を削除します。
-2. DNS record は変更しません。旧 Route または旧 Custom Domain が元どおり有効であることを確認します。
-3. 旧サイトのトップページと主要ページが返ることを確認します。
-
-### Custom Domain を付け替えた場合
-
-1. 新しい公開配信 Worker から Custom Domain を削除します。
-2. 非公開運用記録に保存した DNS record と旧 Worker の割当てを復元します。Cloudflare が自動作成した DNS record が残っていないことも確認します。
-3. DNS の解決先、証明書、旧 Worker の割当てを確認し、旧サイトのトップページと主要ページが返ることを確認します。
-
-切戻し後も Studio の host 登録と公開物は調査・再切替用に保持し、DNS / Worker の復元状態と混同して削除しません。原因を直し、検証用 host で受入をやり直してから再切替します。
-
-Cloudflare の画面名や設定は変更される場合があるため、作業時は公式の [Custom Domains 手順](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) と [Routes 手順](https://developers.cloudflare.com/workers/configuration/routing/routes/) を確認します。
+Cloudflare の画面名や binding の操作は変更される場合があるため、作業時は公式の [Custom Domains 手順](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) と [Routes 手順](https://developers.cloudflare.com/workers/configuration/routing/routes/) を確認します。
