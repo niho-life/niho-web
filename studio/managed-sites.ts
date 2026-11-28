@@ -603,6 +603,28 @@ async function cmsBindingOptions(store: CmsStore, site: Site) {
   return json({ schema: site.state.schema, items });
 }
 
+async function cmsBindingPreviewItems(store: CmsStore, site: Site, bindings: CmsPageBindingsDocument, item: CmsItemRevision): Promise<CmsItemRevision[]> {
+  const references = [
+    ...(bindings.detail?.collectionId === item.collectionId ? bindings.detail.references ?? [] : []),
+    ...bindings.lists.filter(({ collectionId }) => collectionId === item.collectionId).flatMap(({ references: entries }) => entries ?? [])
+  ];
+  const parent = site.state.schema.collections.find(({ id }) => id === item.collectionId);
+  const result = new Map([[cmsItemKey(item), item]]);
+  for (const reference of references) {
+    const field = parent?.fields.find(({ fieldId }) => fieldId === reference.fieldId);
+    const ids = item.values[reference.fieldId];
+    if (field?.type !== "reference" || !Array.isArray(ids)) continue;
+    for (const itemId of ids) {
+      if (typeof itemId !== "string") continue;
+      const key = cmsItemKey({ collectionId: field.collectionId, itemId }), pin = site.state.items[key];
+      if (!pin || pin.removedAt !== null || result.has(key)) continue;
+      const referenced = await store.item(site.siteId, site.state.locale, pin);
+      result.set(key, referenced);
+    }
+  }
+  return [...result.values()];
+}
+
 async function cmsBindingPreview(request: Request, store: CmsStore, site: Site, actor: ManagedActor, row: ManagedPageRow, read: boolean) {
   const body = await readJson(request, actor, MAX_EDITOR_BODY);
   if (!body || !exactKeys(body, ["expectedVersion", "collectionId", "itemId", "revision", "document", "cmsBindings", ...(read ? ["previewId"] : [])])) return json({ error: "invalid_request" }, 400);
@@ -621,8 +643,13 @@ async function cmsBindingPreview(request: Request, store: CmsStore, site: Site, 
   if (problems.length) return json({ error: "invalid_cms_bindings", problems }, 422);
   const pin = site.state.items[key];
   if (!pin || pin.removedAt !== null || pin.revision !== body.revision) return json({ error: "not_found" }, 404);
+  let item: CmsItemRevision, previewItems: CmsItemRevision[];
+  try {
+    item = await store.item(site.siteId, site.state.locale, pin);
+    previewItems = await cmsBindingPreviewItems(store, site, bindings, item);
+  } catch { return json({ error: "invalid_cms_binding_values" }, 422); }
   const scope = await digest({ pageId: row.page_id, locale: row.locale, expectedVersion: row.current_version, schemaRevision: site.state.schema.schemaRevision,
-    collectionId: pin.collectionId, itemId: pin.itemId, revision: pin.revision, document, bindings });
+    itemRevisions: previewItems.map(({ collectionId, itemId, revision }) => ({ collectionId, itemId, revision })), document, bindings });
   if (!read) {
     const previewId = await store.makeToken(site, "cms.read", "page-preview", { scope }, nowSeconds() + 300);
     return previewId ? json({ previewId }) : json({ error: "preview_unavailable" }, 409);
@@ -630,10 +657,9 @@ async function cmsBindingPreview(request: Request, store: CmsStore, site: Site, 
   if (typeof body.previewId !== "string" || !/^token_[a-f0-9]{32}$/u.test(body.previewId)) return json({ error: "invalid_request" }, 400);
   const token = await store.readToken<{ scope: string }>(site, "cms.read", "page-preview", body.previewId);
   if (!token || token.expires <= nowSeconds() || token.payload.scope !== scope) return json({ error: "not_found" }, 404);
-  const item = await store.item(site.siteId, site.state.locale, pin);
   let projected: PageDocument | null;
-  try { projected = resolveCmsPageBindings(document, bindings, { schema: site.state.schema, items: [item] }, {
-    detail: { itemId: item.itemId }, blocks: managedBlockContracts, page: { siteStyles }, richText: cmsRichTextProjection({ released: false })
+  try { projected = resolveCmsPageBindings(document, bindings, { schema: site.state.schema, items: previewItems }, {
+    detail: { itemId: item.itemId }, listItems: [item], blocks: managedBlockContracts, page: { siteStyles }, richText: cmsRichTextProjection({ released: false })
   }); }
   catch { return json({ error: "invalid_cms_binding_values" }, 422); }
   if (!projected || !await store.consumePreview(site, body.previewId, "page-preview")) return json({ error: "not_found" }, 404);

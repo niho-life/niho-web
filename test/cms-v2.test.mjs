@@ -150,6 +150,55 @@ test("CMS list filters accept includes for references and multiple selects and r
   assert.throws(() => resolveCmsPageBindings(page, bind({ fieldId: "field-days", includes: "fri" }), { schema: model, items }), /選択肢/u);
 });
 
+test("CMS bindings repeat referenced items in field order on list cards and detail pages", () => {
+  const posts = definition(postsDefinition());
+  posts.fields.push({ fieldId: "field-related", key: "related", label: "Related circles", type: "reference", multiple: true, collectionId: "circles", placement: "side" });
+  const circles = definition(circlesDefinition());
+  circles.fields.push({ fieldId: "field-posts", key: "posts", label: "Related posts", type: "reference", multiple: true, collectionId: "posts", placement: "side" });
+  const model = parseCmsSchema({ contractVersion: 2, siteId, schemaRevision: "schema-references", retiredFields: [],
+    collections: [posts, circles, definition(tagsDefinition())] });
+  const postItem = (id, related = [], cover = null) => parseCmsItemRevision({ collectionId: "posts", itemId: id, siteId,
+    schemaRevision: model.schemaRevision, locale, revision: "rev-" + id,
+    values: { "field-title": id, "field-slug": id, "field-related": related, "field-cover": cover } }, model);
+  const circleItem = (id, title, postIds = [], photo = null) => parseCmsItemRevision({ collectionId: "circles", itemId: id, siteId,
+    schemaRevision: model.schemaRevision, locale, revision: "rev-" + id,
+    values: { "field-title": title, "field-slug": id, "field-posts": postIds, "field-photo": photo } }, model);
+  const postA = postItem("post-a", [], { provider: "fixture", id: "post-photo-a" }), postB = postItem("post-b", ["circle-b", "circle-a"], { provider: "fixture", id: "post-photo-b" });
+  const circleA = circleItem("circle-a", "Circle A", ["post-b", "post-a"], { provider: "fixture", id: "circle-photo-a" });
+  const circleB = circleItem("circle-b", "Circle B", [], { provider: "fixture", id: "circle-photo-b" });
+  const page = (pageId, body) => parsePageDocument({ schemaVersion: 1, siteId, pageId, locale, revision: 1, title: "References", tokens: {}, body });
+  const element = (id, tag, children, attrs) => ({ type: "element", id, tag, children, ...(attrs ? { attrs } : {}) });
+  const text = (value) => [{ type: "text", text: value }];
+
+  const listPage = page("posts", [element("post-card", "article", [element("post-title", "h2", text("Title")),
+    element("circle-list", "ul", [element("circle-ref", "li", [element("circle-photo", "img", [], { src: "/fallback.png", alt: "Circle" }),
+      element("circle-link", "a", text("Circle"), { href: "/circles" })])])])]);
+  const listBindings = { schemaVersion: 1, siteId, pageId: "posts", locale, lists: [{ templateNodeId: "post-card", collectionId: "posts", limit: 1,
+    fields: [{ nodeId: "post-title", fieldId: "field-title", target: "text" }], references: [{ templateNodeId: "circle-ref", fieldId: "field-related", fields: [
+      { nodeId: "circle-photo", fieldId: "field-photo", target: "image" }, { nodeId: "circle-link", fieldId: "field-title", target: "text" },
+      { nodeId: "circle-link", fieldId: "field-slug", target: "detail-link", path: "/circles" }
+    ] }] }] };
+  const listResult = resolveCmsPageBindings(listPage, listBindings, { schema: model, items: [postB, circleA, circleB] });
+  const repeatedCircles = listResult.body[0].children[1].children;
+  assert.deepEqual(repeatedCircles.map(({ children }) => children[1].children[0].text), ["Circle B", "Circle A"]);
+  assert.deepEqual(repeatedCircles.map(({ children }) => children[1].attrs.href), ["/circles/circle-b", "/circles/circle-a"]);
+  assert.deepEqual(repeatedCircles.map(({ children }) => children[0].asset), [circleB.values["field-photo"], circleA.values["field-photo"]]);
+
+  const detailPage = page("circle", [element("circle-title", "h1", text("Name")),
+    element("post-list", "ul", [element("post-ref", "li", [element("post-photo", "img", [], { src: "/fallback.png", alt: "Post" }),
+      element("post-link", "a", text("Post"), { href: "/posts" })])])]);
+  const detailBindings = { schemaVersion: 1, siteId, pageId: "circle", locale, lists: [], detail: { collectionId: "circles", slugFieldId: "field-slug",
+    fields: [{ nodeId: "circle-title", fieldId: "field-title", target: "text" }], references: [{ templateNodeId: "post-ref", fieldId: "field-posts", fields: [
+      { nodeId: "post-photo", fieldId: "field-cover", target: "image" }, { nodeId: "post-link", fieldId: "field-title", target: "text" },
+      { nodeId: "post-link", fieldId: "field-slug", target: "detail-link", path: "/posts" }
+    ] }] } };
+  const detailResult = resolveCmsPageBindings(detailPage, detailBindings, { schema: model, items: [circleA, postA, postB] }, { detail: { slug: "circle-a" } });
+  const referencedPosts = detailResult.body[1].children;
+  assert.deepEqual(referencedPosts.map(({ children }) => children[1].children[0].text), ["post-b", "post-a"]);
+  assert.deepEqual(referencedPosts.map(({ children }) => children[1].attrs.href), ["/posts/post-b", "/posts/post-a"]);
+  assert.deepEqual(referencedPosts.map(({ children }) => children[0].asset), [postB.values["field-cover"], postA.values["field-cover"]]);
+});
+
 test("CMS list filters can follow the current detail item and exclude it from same-collection lists", () => {
   const full = (source) => ({ ...source, titleField: fieldId(source.titleField), slugField: fieldId(source.slugField), imageField: fieldId(source.imageField),
     subtitleField: fieldId(source.subtitleField), fields: source.fields.map((field) => ({ ...field, fieldId: fieldId(field.key) })) });
@@ -214,13 +263,15 @@ function schemaAccepts(schema, value) {
   return true;
 }
 
-test("The pages discovery schema declares date formats, hide-when-empty and current-item list bindings (#588, #589)", () => {
+test("The pages discovery schema declares reference repeats, date formats and current-item list bindings (#588, #589, #594)", () => {
   const bindings = { schemaVersion: 1, siteId: "site", pageId: "page", locale: "ja", lists: [
     { templateNodeId: "story", collectionId: "posts", limit: 4, filter: { fieldId: "field-related", includes: { current: true } }, excludeCurrent: true,
       fields: [{ nodeId: "date", fieldId: "field-date", target: "text", format: { pattern: "YYYY/MM/DD", timeZone: "Asia/Tokyo" }, hideWhenEmpty: true },
-        { nodeId: "link", fieldId: "field-url", target: "link", hideWhenEmpty: "card" }] },
+        { nodeId: "link", fieldId: "field-url", target: "link", hideWhenEmpty: "card" }],
+      references: [{ templateNodeId: "related-circle", fieldId: "field-related", fields: [{ nodeId: "related-name", fieldId: "field-title", target: "text" }] }] },
     { templateNodeId: "tag", collectionId: "posts", limit: 4, filter: { fieldId: "field-tags", includes: "tag-1" }, fields: [] }],
-  detail: { collectionId: "circles", slugFieldId: "field-slug", fields: [{ nodeId: "head", fieldId: "field-title", target: "text", hideWhenEmpty: true }] } };
+  detail: { collectionId: "circles", slugFieldId: "field-slug", fields: [{ nodeId: "head", fieldId: "field-title", target: "text", hideWhenEmpty: true }],
+    references: [{ templateNodeId: "related-post", fieldId: "field-posts", fields: [{ nodeId: "related-post-title", fieldId: "field-title", target: "text" }] }] } };
   assert.equal(schemaAccepts(pageCmsBindingsSchema, bindings), true);
   assert.equal(schemaAccepts(pageCmsBindingsSchema, null), true);
   const changed = (edit) => { const copy = structuredClone(bindings); edit(copy); return schemaAccepts(pageCmsBindingsSchema, copy); };
