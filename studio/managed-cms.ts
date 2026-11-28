@@ -541,6 +541,28 @@ export async function planCmsLocalizationRelease(input: {
     } else revisions.push(materialized.item);
   }
   if (problems.length) return { status: "invalid", problems };
+  // 参照は同じ言語の release の中で解決する。訳の無い項目への参照は訳の側から外し、必須の参照が空になった項目は訳から外す。
+  for (let changed = true; changed;) {
+    changed = false;
+    const included = new Set(revisions.map((item) => cmsItemKey(item)));
+    for (let index = revisions.length - 1; index >= 0; index--) {
+      const item = revisions[index]!, collection = cmsCollection(input.schema, item.collectionId);
+      let values = item.values, emptied: string[] = [];
+      for (const field of collection.fields) {
+        const ids = values[field.fieldId];
+        if (field.type !== "reference" || !Array.isArray(ids)) continue;
+        const kept = ids.filter((id) => included.has(cmsItemKey({ collectionId: field.collectionId, itemId: String(id) })));
+        if (kept.length === ids.length) continue;
+        values = { ...values, [field.fieldId]: kept };
+        if (field.required && !kept.length) emptied = [...emptied, field.fieldId];
+      }
+      if (emptied.length) {
+        revisions.splice(index, 1);
+        omittedItems.push({ collectionId: item.collectionId, itemId: item.itemId, missingFieldIds: emptied });
+        changed = true;
+      } else if (values !== item.values) revisions[index] = { ...item, values };
+    }
+  }
   const schema = cmsLocalizedSchema(input.schema, input.targetLocale);
   const revisionByKey = new Map(revisions.map((item) => [cmsItemKey(item), item]));
   const planned = planCmsRelease({ siteId: schema.siteId, locale: input.targetLocale, schemaRevision: schema.schemaRevision,
