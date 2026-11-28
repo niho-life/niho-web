@@ -31,7 +31,7 @@ test("managed editor accepts the project's custom domain alongside its shared or
   assert.equal((await adapter.listPages(project.site.id, signal)).length, 1);
   const [listed] = await adapter.listSites(signal);
   assert.deepEqual(listed.domains, project.site.domains);
-  assert.deepEqual(listed.structuredData.map(({ id }) => id), ["profileOrganization", "profilePerson"]);
+  assert.deepEqual(listed.structuredData.map(({ id }) => id), ["profileOrganization", "profilePerson", "localBusiness", "faqPage", "place"]);
 
   catalogDomains = ["https://sites.example"];
   await adapter.listPages(project.site.id, signal);

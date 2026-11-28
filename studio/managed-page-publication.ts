@@ -49,6 +49,49 @@ function prefixedDocument(document: PageDocument, prefix: string, siteStyles?: S
 function escapeAttribute(value: string): string { return value.replace(/[&<>"']/gu, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!); }
 const PUBLIC_SYSTEM_FONT_STYLE = '<style>html{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Hiragino Sans","Yu Gothic","Meiryo",sans-serif}</style>';
 
+const PAGE_TEXT_BLOCK_TAGS = new Set(["article", "aside", "blockquote", "dd", "details", "div", "dl", "dt", "fieldset", "figcaption",
+  "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "li", "main", "nav", "ol", "p", "section", "ul"]);
+
+function pageNodeText(nodes: readonly PageNode[]): string {
+  const parts: string[] = [];
+  const visit = (node: PageNode) => {
+    if (node.type === "text") {
+      parts.push(node.text);
+      return;
+    }
+    if (node.type !== "element") return;
+    if (node.tag === "br") {
+      parts.push(" ");
+      return;
+    }
+    const isBlock = PAGE_TEXT_BLOCK_TAGS.has(node.tag);
+    if (isBlock) parts.push(" ");
+    node.children.forEach(visit);
+    if (isBlock) parts.push(" ");
+  };
+  nodes.forEach(visit);
+  return parts.join("").replace(/\s+/gu, " ").trim();
+}
+
+function faqSchemaEntities(nodes: readonly PageNode[]): Record<string, unknown>[] {
+  const entities: Record<string, unknown>[] = [];
+  const visit = (node: PageNode) => {
+    if (node.type !== "element") return;
+    if (node.tag === "details") {
+      const summary = node.children.find((child) => child.type === "element" && child.tag === "summary");
+      if (summary?.type === "element") {
+        const question = pageNodeText(summary.children);
+        const answer = pageNodeText(node.children.filter((child) => child !== summary));
+        if (question && answer) entities.push({ "@type": "Question", name: question,
+          acceptedAnswer: { "@type": "Answer", text: answer } });
+      }
+    }
+    node.children.forEach(visit);
+  };
+  nodes.forEach(visit);
+  return entities;
+}
+
 function managedSeoImageUrl(value: string, origin: string, prefix: string): string {
   const source = /^https:\/\//iu.test(value) ? value
     : `${origin}${prefix && value.startsWith("/") && value !== prefix && !value.startsWith(`${prefix}/`) ? `${prefix}${value}` : value}`;
@@ -109,7 +152,10 @@ function managedStructuredData(document: PageDocument, publicUrl: string, origin
   if (seo.organization) graph.push({ "@type": "Organization", "@id": `${origin}/#organization`, name: seo.organization.name,
     url: seo.organization.url, ...(seo.organization.logo ? { logo: seo.organization.logo } : {}), ...(seo.organization.sameAs.length ? { sameAs: seo.organization.sameAs } : {}) });
   if (breadcrumb) graph.push(breadcrumb);
-  const types: Record<string, string> = { organization: "Organization", localBusiness: "LocalBusiness", website: "WebSite", webPage: "WebPage", article: "Article" };
+  const types: Record<string, string> = {
+    organization: "Organization", localBusiness: "LocalBusiness", website: "WebSite", webPage: "WebPage", article: "Article",
+    faqPage: "FAQPage", place: "Place"
+  };
   let hasProfile = false;
   for (const id of document.meta?.structuredData ?? []) {
     if (id === "organization" && seo.organization) continue;
@@ -124,6 +170,18 @@ function managedStructuredData(document: PageDocument, publicUrl: string, origin
       continue;
     }
     const type = types[id];
+    if (id === "localBusiness" || id === "place" || id === "faqPage") {
+      const name = detail?.title ?? document.title;
+      const entry: Record<string, unknown> = { "@type": type, "@id": `${publicUrl}#${id}`, name, url: publicUrl,
+        ...(detail?.description ?? description ? { description: detail?.description ?? description } : {}) };
+      if (id === "faqPage") {
+        const mainEntity = faqSchemaEntities(document.body);
+        if (!mainEntity.length) continue;
+        entry.mainEntity = mainEntity;
+      }
+      graph.push(entry);
+      continue;
+    }
     if (id === "article" && detail) {
       graph.push({ "@type": "Article", "@id": `${publicUrl}#${id}`, name: detail.title, headline: detail.title, url: publicUrl,
         ...(detail.image ? { image: detail.image } : {}), ...(detail.description ? { description: detail.description } : {}) });
