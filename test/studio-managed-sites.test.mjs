@@ -3105,7 +3105,13 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
   const planDigest = h.sqlite.prepare("SELECT plan_digest FROM managed_site_imports WHERE site_id = ?").get(site.siteId).plan_digest;
   const planKey = `sites/${site.siteId}/migration/plans/${planDigest}.json`;
   const storedPlan = h.objects.get(planKey);
-  const changedPlan = JSON.parse(storedPlan);
+  const storedScope = JSON.parse(storedPlan);
+  assert.equal(storedScope.formatVersion, 1);
+  assert.equal(storedScope.assets, undefined, "per-request scope must not persist the full alias-heavy asset plan");
+  assert.equal(storedScope.frame, undefined, "large frame styles are read only during finalize");
+  assert.equal(storedScope.assetDigests.length, 1, "identical original bytes are represented once");
+  assert.ok(Buffer.byteLength(storedPlan) < Buffer.byteLength(JSON.stringify(prepared.plan)));
+  const changedPlan = structuredClone(prepared.plan);
   changedPlan.pages[0].digest = "f".repeat(64);
   await body(await h.send(MANAGEMENT_ORIGIN, "POST", endpoint,
     { target, sourceDigest: digest, action: "begin", payload: changedPlan }, { cli: true }), 409);
