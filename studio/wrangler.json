@@ -14,5 +14,6 @@
   "services": [{ "binding": "KAMAKURA_SITE", "service": "kamakura-site" }],
   "d1_databases": [{ "binding": "DB", "database_name": "niho-web-studio", "migrations_dir": "migrations" }],
   "r2_buckets": [{ "binding": "CMS_OBJECTS", "bucket_name": "niho-web-studio-cms" }],
-  "triggers": { "crons": ["*/5 * * * *"] }
+  "triggers": { "crons": ["*/5 * * * *"] },
+  "limits": { "cpu_ms": 500 }
 }
