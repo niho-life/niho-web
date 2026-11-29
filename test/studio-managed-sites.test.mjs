@@ -550,10 +550,12 @@ testWithD1("published page permits only approved embeds and serves NIHO connecti
     assert.equal(input, resolvePath);
     return publicFetch(input);
   };
-  await initializePublicNihoEmbeds(dom.window.document, dom.window);
+  const checkoutNavigations = [];
+  await initializePublicNihoEmbeds(dom.window.document, dom.window, (destination) => checkoutNavigations.push(destination));
   const frame = dom.window.document.querySelector("[data-managed-embed-ref] iframe");
   assert.equal(new URL(frame.src).searchParams.get("parentHref"), PUBLIC_ORIGIN + publicPath);
-  assert.match(frame.getAttribute("sandbox"), /allow-forms/u);
+  assert.equal(frame.getAttribute("sandbox"), "allow-scripts allow-same-origin allow-forms");
+  assert.equal(frame.hasAttribute("allow"), false, "NIHO forms do not receive Payment Request or other feature permissions");
   const resize = (origin, source) => dom.window.dispatchEvent(new dom.window.MessageEvent("message", {
     origin, source, data: { type: "niho-embed-resize", height: 950 }
   }));
@@ -568,6 +570,29 @@ testWithD1("published page permits only approved embeds and serves NIHO connecti
   const leads = dom.window.dataLayer.filter((event) => event[0] === "event" && event[1] === "generate_lead");
   assert.equal(leads.length, 1);
   assert.equal(leads[0][2].flow, "rental");
+
+  const checkout = (origin, source, url) => dom.window.dispatchEvent(new dom.window.MessageEvent("message", {
+    origin, source, data: { type: "niho-checkout", url }
+  }));
+  const allowedCheckouts = [
+    "https://niho.life/billing/checkout?session=test",
+    "https://checkout.stripe.com/c/pay/test-session",
+    "https://square.link/u/test-checkout"
+  ];
+  for (const destination of allowedCheckouts) checkout("https://niho.life", frame.contentWindow, destination);
+  assert.deepEqual(checkoutNavigations, allowedCheckouts);
+  for (const destination of [
+    "https://niho.life/admin",
+    "https://niho.life.evil.test/billing/checkout",
+    "https://checkout.stripe.com.evil.test/c/pay/test-session",
+    "https://untrusted.example.test/checkout",
+    "http://checkout.stripe.com/c/pay/test-session",
+    "https://user:pass@checkout.stripe.com/c/pay/test-session",
+    "https://checkout.stripe.com:444/c/pay/test-session"
+  ]) checkout("https://niho.life", frame.contentWindow, destination);
+  checkout("https://evil.example.test", frame.contentWindow, allowedCheckouts[0]);
+  checkout("https://niho.life", dom.window, allowedCheckouts[0]);
+  assert.deepEqual(checkoutNavigations, allowedCheckouts, "untrusted destinations, origins, and frames cannot trigger navigation");
 
   const noindexDoc = { ...published.snapshot.document, meta: { noindex: true } };
   const noindexSaved = await body(await send("PUT", api + "/home/draft", { expectedVersion: published.snapshot.version, document: noindexDoc }), 200);

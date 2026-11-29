@@ -12,7 +12,11 @@ function checkoutUrl(value: unknown, nihoOrigin: string): string | undefined {
   } catch { return undefined; }
 }
 
-export async function initializePublicNihoEmbeds(root: Document, viewer: Window): Promise<void> {
+export async function initializePublicNihoEmbeds(
+  root: Document,
+  viewer: Window,
+  navigate: (destination: string) => void = (destination) => viewer.location.assign(destination)
+): Promise<void> {
   const frames: { element: HTMLIFrameElement; origin: string; flow: string; submitted: boolean }[] = [];
   const english = root.documentElement.lang.toLowerCase().split("-")[0] === "en";
   viewer.addEventListener("message", (event: MessageEvent<unknown>) => {
@@ -31,7 +35,7 @@ export async function initializePublicNihoEmbeds(root: Document, viewer: Window)
     }
     if (type === "niho-checkout") {
       const destination = checkoutUrl(url, frame.origin);
-      if (destination) viewer.location.assign(destination);
+      if (destination) navigate(destination);
     }
   });
   const parentHref = viewer.location.origin + viewer.location.pathname;
