@@ -3128,13 +3128,27 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
   await body(await begin(target, { cli: true, service: true, token: h.serviceToken }), 200);
   assert.equal(h.sqlite.prepare("SELECT actor_client_id FROM managed_site_imports WHERE site_id = ?").get(site.siteId).actor_client_id, SERVICE_CLIENT);
   const planDigest = h.sqlite.prepare("SELECT plan_digest FROM managed_site_imports WHERE site_id = ?").get(site.siteId).plan_digest;
-  const planKey = `sites/${site.siteId}/migration/plans/${planDigest}.json`;
+  const planKey = `sites/${site.siteId}/migration/plans/${planDigest}.index-v1.json`;
+  const legacyPlanKey = `sites/${site.siteId}/migration/plans/${planDigest}.json`;
   const storedPlan = h.objects.get(planKey);
-  const changedPlan = JSON.parse(storedPlan);
+  const storedScope = JSON.parse(storedPlan);
+  assert.equal(storedScope.formatVersion, 1);
+  assert.equal(storedScope.assets, undefined, "per-request scope must not persist the full alias-heavy asset plan");
+  assert.equal(storedScope.frame, undefined, "large frame styles are read only during finalize");
+  assert.equal(storedScope.assetDigests.length, 1, "identical original bytes are represented once");
+  assert.ok(Buffer.byteLength(storedPlan) < Buffer.byteLength(JSON.stringify(prepared.plan)));
+  const legacyPlan = JSON.stringify(prepared.plan);
+  h.objects.set(legacyPlanKey, legacyPlan);
+  h.objects.delete(planKey);
+  await body(await begin(target, { cli: true, service: true, token: h.serviceToken }), 200);
+  const resumedScope = h.objects.get(planKey);
+  assert.ok(resumedScope, "resuming an old import writes the execution index under a new immutable key");
+  assert.equal(h.objects.get(legacyPlanKey), legacyPlan, "resuming does not overwrite the legacy full plan");
+  const changedPlan = structuredClone(prepared.plan);
   changedPlan.pages[0].digest = "f".repeat(64);
   await body(await h.send(MANAGEMENT_ORIGIN, "POST", endpoint,
     { target, sourceDigest: digest, action: "begin", payload: changedPlan }, { cli: true }), 409);
-  assert.equal(h.objects.get(planKey), storedPlan, "a conflicting begin cannot replace the validated plan at its digest key");
+  assert.equal(h.objects.get(planKey), resumedScope, "a conflicting begin cannot replace the validated execution index");
   const failedMedia = await h.fetch(`${MANAGEMENT_ORIGIN}${endpoint}/${contentSha256}`, {
     method: "PUT", body: Buffer.alloc(media.length), headers: { "CF-Access-Client-Id": SERVICE_CLIENT, "CF-Access-Client-Secret": SERVICE_SECRET,
       "content-type": "application/octet-stream",
@@ -3214,7 +3228,7 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
   const itemKey = cmsLocalizationItemKey("posts", item.item.itemId);
   const localization = await site.read("cms.localization.items.read", { itemKey });
   assert.equal(parseLocalizationItemResult(localization, itemKey).item.units.find(({ label }) => label === "タイトル").value, "Current translation");
-  const importPlan = JSON.parse(h.objects.get(`sites/${site.siteId}/migration/plans/${result.planDigest}.json`));
+  const importPlan = JSON.parse(h.objects.get(`sites/${site.siteId}/migration/plans/${result.planDigest}.index-v1.json`));
   assert.deepEqual(importPlan.scheduled, source.scheduled);
   const redirects = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `/api/projects/${site.projectId}/sites/${site.siteId}/editor/redirects`), 200);
   assert.deepEqual(redirects.redirects, source.redirects);
