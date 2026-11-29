@@ -3170,8 +3170,12 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
   await body(await h.send(MANAGEMENT_ORIGIN, "POST", endpoint,
     { target, sourceDigest: digest, action: "page", payload: prepared.pages[0] }, { cli: true }), 409);
 
-  let applied = false;
+  let applied = false, checkedAssetLength = false;
   const interrupted = async (url, init) => {
+    if (init.method === "PUT" && String(url).includes(`${endpoint}/${contentSha256}`)) {
+      assert.equal(init.headers["content-length"], String(media.length));
+      checkedAssetLength = true;
+    }
     const response = await h.fetch(url, init);
     if (!applied && init.method === "POST" && JSON.parse(init.body).action === "page") {
       applied = true;
@@ -3181,6 +3185,7 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
     return response;
   };
   await assert.rejects(() => applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, serviceAuth, interrupted, loadAsset), /connection loss/);
+  assert.equal(checkedAssetLength, true, "asset uploads declare their exact Content-Length for the R2 stream");
   const result = await applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, serviceAuth, h.fetch, loadAsset);
   assert.equal(result.mapping.pages[2].deferred, undefined);
   assert.doesNotMatch(JSON.stringify(result), /launchToken/u);
