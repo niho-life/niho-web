@@ -583,8 +583,11 @@ test("niho-edit reads and CAS-saves versioned site SEO settings through Studio",
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
-test("niho-edit reads and CAS-saves fixed page redirects through Studio", async (t) => {
-  const redirects = [{ locale: "ja", fromPath: "/old-page", toPath: "/new-page" }];
+test("niho-edit reads and CAS-saves page and CMS item redirects through Studio", async (t) => {
+  const redirects = [
+    { locale: "ja", fromPath: "/old-page", toPath: "/new-page" },
+    { locale: "ja", fromPath: "/profiles/Former-Name", toPath: "/profiles/Current-Name" }
+  ];
   const readPath = `/api/edit/v2/sites/${siteId}/operations/site.redirects.read`;
   const read = await run(["--studio", "site-redirects-read"], { studio: true, expectedMethod: "GET", expectedUrl: `${origin}${readPath}`,
     result: { redirects, version: "redirects-v1" } });

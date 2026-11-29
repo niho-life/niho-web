@@ -24,6 +24,19 @@ test("iframe snippet から entity を戻して URL だけを抽出し、script 
   assert.deepEqual(module.inspectKamakuraManagedEmbed(url({ payload: { allowedPathPrefix: "/" } }), "/rentalspace", "https://next-kamakura.niho.life"), { flow: "rental" });
 });
 
+test("問い合わせフォームもflow・親origin・許可pathを検証して受け入れる", () => {
+  const inquiry = url({ flow: "inquiry", payload: { flow: "inquiry", allowedPathPrefix: "/contact" } });
+  assert.deepEqual(module.inspectKamakuraManagedEmbed(inquiry, "/contact", "https://next-kamakura.niho.life"), { flow: "inquiry" });
+  assert.throws(() => module.inspectKamakuraManagedEmbed(inquiry, "/other", "https://next-kamakura.niho.life"), /許可 path/u);
+  assert.throws(() => module.inspectKamakuraManagedEmbed(url({ flow: "inquiry" }), "/contact", "https://next-kamakura.niho.life"), /flow／対象/u);
+});
+
+test("埋め込み設定応答はお問い合わせflowを保持し、未知flowを拒否する", () => {
+  const response = { status: "draft", refId: `emb_${"1".repeat(32)}`, flow: "inquiry", version: "fixture-version", verification: "format_only" };
+  assert.equal(module.parseKamakuraManagedEmbedConnection(response).flow, "inquiry");
+  assert.throws(() => module.parseKamakuraManagedEmbedConnection({ ...response, flow: "legacy" }), /応答が正しくありません/u);
+});
+
 test("環境・flow・query・token の親 origin/path の不一致を理由付きで拒否する", () => {
   const cases = [
     [url({ origin: "https://app-stg.niho.life" }), /環境またはドメイン/],

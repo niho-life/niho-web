@@ -14,7 +14,7 @@ niho-edit --studio --origin https://studio.example --site demo-site site-redirec
 niho-edit --studio --origin https://studio.example --site demo-site site-redirects-save --json redirects.json
 ```
 
-`site-redirects-read` は `{ redirects, version }` を返します。各項目は `{ locale, fromPath, toPath }` で、パスはサイト内の相対パスです。保存は読み込んだversionとの照合を行い、重複した転送元や転送ループは拒否します。ページのURLを変更したとき自動作成された転送も、同じCLIとGUI一覧から確認・削除できます。
+`site-redirects-read` は `{ redirects, version }` を返します。各項目は `{ locale, fromPath, toPath }` で、パスはサイト内の相対パスです。固定ページとCMS項目のURLを登録でき、wildcardは使えません。保存は読み込んだversionとの照合を行い、重複した転送元や転送ループは拒否します。ページのURLを変更したとき自動作成された転送も、同じCLIとGUI一覧から確認・削除できます。
 
 ## Studio-native サイト共通スタイル
 

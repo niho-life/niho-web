@@ -91,7 +91,7 @@ export function parseSiteImportPlan(input: unknown, siteId: string) {
   const assetKeys = new Set(assets.map(({ source }) => assetKey(source)));
   uniqueCmsKeys([...assetKeys, ...assetVariants.map(({ source }) => assetKey(source))], "plan.assetVariants");
   if (assetVariants.some(({ original }) => !assetKeys.has(assetKey(original)))) fail("plan.assetVariants", "unknown original asset");
-  const redirects = parseManagedSiteRedirects(plan.redirects);
+  const redirects = parseManagedSiteRedirects(plan.redirects, undefined, { includeCmsPaths: true });
   if (!redirects) fail("plan.redirects", "invalid redirects");
   const cms = plan.cms === null ? null : record(plan.cms, "plan.cms");
   if (cms) keys(cms, ["schema", "items"], "plan.cms");

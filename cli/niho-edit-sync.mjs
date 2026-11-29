@@ -236,7 +236,7 @@ async function fetchRemote(deps) {
   add(SEO_PATH, { kind: "seo", version: seo.payload.version }, parseManagedSiteSeoSettings(seo.payload.settings));
 
   const redirects = await studioRead(deps, "site.redirects.read", 512 * 1024);
-  const parsedRedirects = isRecord(redirects.payload) ? parseManagedSiteRedirects(redirects.payload.redirects) : null;
+  const parsedRedirects = isRecord(redirects.payload) ? parseManagedSiteRedirects(redirects.payload.redirects, undefined, { includeCmsPaths: true }) : null;
   if (!parsedRedirects || !isEditingApiVersion(redirects.payload.version)) throw fail(deps, "invalid_response", redirects.status);
   add(REDIRECTS_PATH, { kind: "redirects", version: redirects.payload.version }, parsedRedirects);
 
@@ -408,7 +408,7 @@ async function validateFiles(deps, root, targets, { all, html }) {
         if (!parseManagedSiteSeoSettings(value)) result.errors.push(problem("invalid_seo", "SEO 設定の形式が正しくありません"));
         break;
       case "redirects":
-        if (!parseManagedSiteRedirects(value)) result.errors.push(problem("invalid_redirects", "リダイレクトの形式が正しくありません（重複・ループ・不正な path を含みます）"));
+        if (!parseManagedSiteRedirects(value, undefined, { includeCmsPaths: true })) result.errors.push(problem("invalid_redirects", "リダイレクトの形式が正しくありません（重複・ループ・不正な path を含みます）"));
         break;
       case "public":
         if (!isPlainPublicValue(value)) result.errors.push(problem("invalid_public", "domain と origins の形式が正しくありません"));
@@ -561,7 +561,7 @@ export async function runPush(directory, deps) {
       } else if (entry.kind === "redirects") {
         const { status, ok, payload } = await deps.studioOperation("PUT", "site.redirects.save", { expectedVersion: entry.version, redirects: local.value }, 512 * 1024);
         if (!ok) { reportStudioFailure(out, item, status, payload); continue; }
-        const redirects = isRecord(payload) ? parseManagedSiteRedirects(payload.redirects) : null;
+        const redirects = isRecord(payload) ? parseManagedSiteRedirects(payload.redirects, undefined, { includeCmsPaths: true }) : null;
         if (!redirects || !isEditingApiVersion(payload.version)) throw fail(deps, "invalid_response", status);
         await settle(item, { kind: "redirects", version: payload.version, hash: hashOf(redirects) }, redirects);
       } else if (entry.kind === "public") await pushPublic(deps, root, state, item, out, settle);
