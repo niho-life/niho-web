@@ -90,10 +90,10 @@ export function pendingMigrations(stdout) {
   });
 }
 
-// Count public pages the same way as the Dashboard overview.
+// A page revision is not publicly served until the site's manifest pointer is set.
 export function registeredManagedSiteQuery(project, site) {
   if (!identifier.test(project) || !identifier.test(site)) throw new ReleaseError("smoke の対象プロジェクトとサイトの ID が正しくありません。");
-  return `SELECT ms.slug, (SELECT count(*) FROM managed_pages AS mp WHERE mp.site_id = s.id AND mp.visibility = 'public' AND mp.published_revision IS NOT NULL) AS published_page_count FROM managed_sites AS ms JOIN sites AS s ON s.id = ms.site_id WHERE s.project_id = '${project}' AND s.id = '${site}' LIMIT 2`;
+  return `SELECT ms.slug, (SELECT count(*) FROM managed_pages AS mp WHERE mp.site_id = s.id AND mp.visibility = 'public' AND mp.published_revision IS NOT NULL) AS published_page_count, COALESCE((SELECT manifest_key IS NOT NULL FROM managed_site_publication_state AS state WHERE state.site_id = s.id), 0) AS has_publication_manifest FROM managed_sites AS ms JOIN sites AS s ON s.id = ms.site_id WHERE s.project_id = '${project}' AND s.id = '${site}' LIMIT 2`;
 }
 
 export function registeredManagedSite(stdout) {
@@ -120,11 +120,13 @@ export function registeredManagedSite(stdout) {
   const rows = rowArrays.length === 1 ? rowArrays[0] : [];
   const slug = rows.length === 1 ? rows[0].slug : undefined;
   const publishedPageCount = rows.length === 1 ? rows[0].published_page_count : undefined;
+  const hasPublicationManifest = rows.length === 1 ? rows[0].has_publication_manifest : undefined;
   if (failed || typeof slug !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(slug)
-    || !Number.isSafeInteger(publishedPageCount) || publishedPageCount < 0) {
+    || !Number.isSafeInteger(publishedPageCount) || publishedPageCount < 0
+    || hasPublicationManifest !== 0 && hasPublicationManifest !== 1) {
     throw new ReleaseError("登録済みサイトの slug と公開状態を一意に確認できません。");
   }
-  return { slug, publishedPageCount };
+  return { slug, publishedPageCount, hasPublicationManifest: hasPublicationManifest === 1 };
 }
 
 function childEnv() {
@@ -230,7 +232,7 @@ async function smokeServiceAccess(settings, get, readRegisteredSite) {
   if (!configuredSiteSlug || registered?.slug !== configuredSiteSlug) {
     throw new ReleaseError("smoke の公開 path が対象サイトの登録済み slug と一致しません。");
   }
-  const published = registered.publishedPageCount > 0;
+  const published = registered.hasPublicationManifest && registered.publishedPageCount > 0;
   if (!published && settings.publicPath !== configuredSitePath) {
     throw new ReleaseError("未公開サイトの smoke 公開 path にはサイト先頭の /s/<slug>/ を指定してください。");
   }

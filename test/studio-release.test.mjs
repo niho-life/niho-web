@@ -79,10 +79,14 @@ test("primary-host migration avoids dynamic SQLite GLOB patterns", () => {
   assert.doesNotMatch(migration, /manifest_key\s+GLOB/iu);
 });
 
-test("release parses one registered managed site and its publication count from Wrangler D1 JSON", () => {
-  const row = (slug, count = 2) => ({ slug, published_page_count: count });
-  assert.deepEqual(registeredManagedSite(JSON.stringify([{ success: true, results: [row("example-site")] }])), { slug: "example-site", publishedPageCount: 2 });
-  assert.deepEqual(registeredManagedSite(JSON.stringify([{ success: true, results: [row("example-site", 0)] }])), { slug: "example-site", publishedPageCount: 0 });
+test("release parses the manifest pointer as well as registered page revisions", () => {
+  const row = (slug, count = 2, manifest = 1) => ({ slug, published_page_count: count, has_publication_manifest: manifest });
+  assert.deepEqual(registeredManagedSite(JSON.stringify([{ success: true, results: [row("example-site")] }])),
+    { slug: "example-site", publishedPageCount: 2, hasPublicationManifest: true });
+  assert.deepEqual(registeredManagedSite(JSON.stringify([{ success: true, results: [row("example-site", 0)] }])),
+    { slug: "example-site", publishedPageCount: 0, hasPublicationManifest: true });
+  assert.deepEqual(registeredManagedSite(JSON.stringify([{ success: true, results: [row("example-site", 45, 0)] }])),
+    { slug: "example-site", publishedPageCount: 45, hasPublicationManifest: false });
   assert.throws(() => registeredManagedSite(JSON.stringify([{ success: true, results: [] }])), /一意に確認/u);
   assert.throws(() => registeredManagedSite(JSON.stringify([{ success: true, results: [row("one"), row("two")] }])), /一意に確認/u);
   assert.throws(() => registeredManagedSite(JSON.stringify([{ success: true, results: [{ slug: "example-site" }] }])), /一意に確認/u);
@@ -121,7 +125,7 @@ test("release builds a private Wrangler config from external settings", () => {
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
-function smokeFixture(publishedPageCount, publicResponse, overrides = {}) {
+function smokeFixture(publishedPageCount, publicResponse, overrides = {}, hasPublicationManifest = true) {
   const settings = readReleaseSettings({ ...env, ...overrides });
   const assets = {
     entry: "/assets/app-aaaaaa111111.js", chunkPath: "/assets/chunks/project-dashboard-AAA11111.js",
@@ -130,7 +134,7 @@ function smokeFixture(publishedPageCount, publicResponse, overrides = {}) {
   const readRegisteredSite = async (project, site) => {
     assert.equal(project, settings.project);
     assert.equal(site, settings.site);
-    return { slug: "example", publishedPageCount };
+    return { slug: "example", publishedPageCount, hasPublicationManifest };
   };
   const requests = [];
   const ok = (body, type) => new Response(body, { headers: { "Content-Type": type } });
@@ -201,6 +205,15 @@ test("release smoke accepts an unpublished managed site only when its public pat
   await assert.rejects(() => smokeStudio(settings, assets, request, async () => ({ slug: "another-site", publishedPageCount: 0 })), /登録済み slug/u);
   const pagePath = readReleaseSettings({ ...env, STUDIO_SMOKE_PUBLIC_PATH: "/s/example/about/" });
   await assert.rejects(() => smokeStudio(pagePath, assets, request, readRegisteredSite), /サイト先頭/u);
+});
+
+test("release smoke treats page revisions without a manifest as unpublished", async () => {
+  const safeNotFound = () => new Response("<!doctype html><title>Not found</title>", { status: 404, headers: {
+    "Cache-Control": "no-store", "Content-Type": "text/html; charset=utf-8", "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+  } });
+  const { settings, assets, readRegisteredSite, request } = smokeFixture(45, safeNotFound, {}, false);
+  await smokeStudio(settings, assets, request, readRegisteredSite);
 });
 
 test("Studio reports missing bindings and invalid settings on its first cron event", async (t) => {
