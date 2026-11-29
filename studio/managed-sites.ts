@@ -1292,6 +1292,25 @@ function pageIsPublished(page: ManagedPublicationCandidate, publishedKeys: Reado
     || page.visibility === "public" && (!hasManifest || page.published_bindings_json !== null || page.published_publication_id === null));
 }
 
+/** Migration batches are only safe on the import's noindex verification host. */
+async function migrationVerificationBase(db: ManagedD1, projectId: string, siteId: string): Promise<string | null> {
+  const run = await db.prepare(`SELECT imports.verification_origin, managed.slug FROM managed_site_imports AS imports
+    JOIN sites ON sites.id = imports.site_id JOIN managed_sites AS managed ON managed.site_id = imports.site_id
+    WHERE imports.site_id = ?1 AND sites.project_id = ?2 LIMIT 1`).bind(siteId, projectId)
+    .first<{ verification_origin: string; slug: string }>();
+  if (!run) return null;
+  let hostname: string;
+  try {
+    const url = new URL(run.verification_origin);
+    if (url.protocol !== "https:" || url.origin !== run.verification_origin) return null;
+    hostname = url.hostname;
+  } catch { return null; }
+  const host = await db.prepare(`SELECT noindex FROM managed_site_hosts WHERE site_id = ?1 AND hostname = ?2
+    AND path_prefix = ?3 AND enabled = 1 LIMIT 1`).bind(siteId, hostname, "/s/" + run.slug)
+    .first<{ noindex: number }>();
+  return host?.noindex === 1 ? `${run.verification_origin}/s/${run.slug}` : null;
+}
+
 async function publishedCmsSnapshots(store: CmsStore, siteId: string) {
   const row = await store.db.prepare("SELECT state_json FROM managed_cms_state WHERE site_id = ?1").bind(siteId).first<{ state_json: string }>();
   const state = row ? JSON.parse(row.state_json) as Site["state"] : null;
@@ -1387,9 +1406,25 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
   const { db } = store;
   const startedAt = Date.now();
   const styleOnly = expectedSiteStyleVersions !== undefined;
+  const migrationPages = input.scope === "migration-pages";
+  const migrationFinalize = input.scope === "migration-finalize";
+  const migrationScope = migrationPages || migrationFinalize;
+  const verificationBase = migrationScope ? await migrationVerificationBase(db, projectId, siteId) : null;
+  if (migrationScope && !verificationBase) return { status: "conflict" };
   const edition = await managedPublicationSnapshot(store, actor, projectId, siteId,
     { cmsDrafts: !requested && !styleOnly && input.scope === "changed" });
   if (!edition) return { status: "conflict" };
+  if (migrationScope) {
+    try {
+      // A migration publication must not update a configured production domain. The new
+      // manifest always points at the noindex import host, even if an earlier CMS action
+      // created a manifest using the shared public origin.
+      if (edition.publicDomain !== null) return { status: "conflict" };
+      const policyOrigin = new URL(verificationBase!).origin;
+      const policy = parseManagedPublicPolicy(JSON.parse(edition.policyJson), policyOrigin);
+      if (policy?.seo.robotsPolicy !== "noindex") return { status: "conflict" };
+    } catch { return { status: "conflict" }; }
+  }
   if (expectedSiteStyleVersions && (edition.styles.draft.version !== expectedSiteStyleVersions.expectedDraftVersion
     || edition.styles.published.version !== expectedSiteStyleVersions.expectedPublishedVersion
     || edition.styles.draft.version === edition.styles.published.version)) return { status: "conflict" };
@@ -1401,9 +1436,10 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
     requestedPage = edition.pages.find((page) => page.page_id === requested.target.pageId && page.locale === requested.target.locale);
     if (!requestedPage || requestedPage.current_version !== requested.expectedVersion || requested.target.siteId !== siteId) return { status: "conflict" };
     selected.add(requestedPage.page_id + "\u0000" + requestedPage.locale);
-  } else if (input.scope === "pages") {
+  } else if (input.scope === "pages" || migrationPages) {
     for (const { pageId, locale } of input.pages) {
-      if (!edition.pages.some((page) => page.page_id === pageId && page.locale === locale)) return { status: "conflict" };
+      const page = edition.pages.find((candidate) => candidate.page_id === pageId && candidate.locale === locale);
+      if (!page || migrationPages && (page.visibility !== "public" || page.published_revision === null)) return { status: "conflict" };
       selected.add(pageId + "\u0000" + locale);
     }
   } else if (input.scope === "changed" && !styleOnly) {
@@ -1414,15 +1450,27 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
   const publishStyles = (publishShared || styleOnly) && edition.styles.draft.version !== edition.styles.published.version;
   // CMS 項目は publish --changed のときだけ、ページ・共通設定と同じ切り替えで公開する。
   const cmsPublish = !requested && !styleOnly && input.scope === "changed" && edition.cms?.drafts.length ? edition.cms : null;
-  if (!selected.size && !publishShared && !styleOnly && !cmsPublish && input.scope !== "all") {
+  if (migrationPages && edition.manifest && [...selected].every((key) => {
+    const page = edition.pages.find((candidate) => candidate.page_id + "\u0000" + candidate.locale === key);
+    const route = edition.manifest!.routes.find((candidate) => candidate.pageId + "\u0000" + candidate.locale === key);
+    return page?.published_revision !== null && page?.published_revision !== undefined && route?.sourceRevision === page.published_revision;
+  })) return { status: "released", urls: [], elapsedMs: Date.now() - startedAt, warnings: [] };
+  if (!selected.size && !publishShared && !styleOnly && !cmsPublish && input.scope !== "all" && !migrationFinalize) {
     return { status: "released", urls: [], elapsedMs: Date.now() - startedAt, warnings: [] };
   }
   const styles = publishStyles ? edition.styles.draft : edition.styles.published;
-  const baseUrl = publishShared ? managedPageUrl(publicOrigin, edition.slug, "/", edition.publicDomain)
+  const baseUrl = migrationScope ? verificationBase! : publishShared ? managedPageUrl(publicOrigin, edition.slug, "/", edition.publicDomain)
     : edition.manifest?.publicBaseUrl ?? managedPageUrl(publicOrigin, edition.slug, "/", edition.publicDomain);
   const base = new URL(baseUrl);
   const prefix = base.pathname.replace(/\/$/u, "");
   const publishedKeys = new Set((edition.manifest?.routes ?? []).map((route) => route.pageId + "\u0000" + route.locale));
+  if (migrationFinalize) {
+    if (!edition.manifest) return { status: "conflict" };
+    const routeRevisions = new Map(edition.manifest.routes.map((route) => [route.pageId + "\u0000" + route.locale, route.sourceRevision]));
+    const incomplete = edition.pages.some((page) => page.published_revision !== null && page.visibility === "public"
+      && routeRevisions.get(page.page_id + "\u0000" + page.locale) !== page.published_revision);
+    if (incomplete) return { status: "conflict" };
+  }
   const targets: ManagedPagePublicationTarget[] = [];
   const writes: ManagedPagePublicationWrite[] = [];
   let requestedDocument: PageDocument | undefined, requestedBindings: CmsPageBindingsDocument | null = null;
@@ -1452,7 +1500,9 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
     const cmsById = new Map(cmsSnapshots.map((snapshot) => [snapshot.releaseId, snapshot]));
     const cmsByLocale = new Map(cmsSnapshots.map((snapshot) => [snapshot.locale, snapshot]));
     for (const page of edition.pages) {
-      const current = selected.has(page.page_id + "\u0000" + page.locale);
+      const selectedForMigration = migrationPages && selected.has(page.page_id + "\u0000" + page.locale);
+      if (migrationFinalize || migrationPages && !selectedForMigration) continue;
+      const current = !migrationPages && selected.has(page.page_id + "\u0000" + page.locale);
       if (!current && !pageIsPublished(page, publishedKeys, edition.manifest !== null)) continue;
       // 取込で確定した公開版は公開記録がまだない。最初に生成するときに記録し、以後の CMS 公開の対象にする。
       const unrecorded = !current && page.published_publication_id === null;
@@ -1499,15 +1549,19 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
     const policyMode = publishShared ? "current" : "published";
     const policy = parseManagedPublicPolicy(policyMode === "published" && edition.manifest?.publicPolicy
       ? edition.manifest.publicPolicy : JSON.parse(edition.policyJson), base.origin) ?? emptyManagedPublicPolicy();
-    const cms = await prepareManagedCmsStaticRoutes({ snapshots: cmsSnapshots, previousRoutes: edition.manifest?.routes ?? [],
+    const cms = migrationPages ? { renderRoutes: async function* () {}, pages: [], routeKeys: [] } : await prepareManagedCmsStaticRoutes({
+      snapshots: cmsSnapshots, previousRoutes: edition.manifest?.routes ?? [],
       ...(cmsNext ? { updatedLocale: cmsNext.snapshot.locale } : {}), origin: base.origin, prefix, siteName: edition.siteName, policy });
     const redirectRows = await db.prepare(`SELECT locale, from_path AS fromPath, to_path AS toPath
       FROM managed_site_redirects WHERE site_id = ?1 ORDER BY from_path`).bind(siteId).all<ManagedSiteRedirect>();
     if (!redirectRows.success) throw new Error("managed redirect lookup failed");
     const previousCmsRedirectSources = new Set(previousCmsSnapshots.flatMap((snapshot) => snapshot.redirects.map(({ from }) => from)));
-    const redirectSources = publishShared || !edition.manifest ? redirectRows.results ?? []
+    const redirectSources = migrationPages ? redirectRows.results ?? [] : publishShared || !edition.manifest ? redirectRows.results ?? []
       : (edition.manifest.redirects ?? []).filter(({ fromPath }) => !cmsNext || !previousCmsRedirectSources.has(fromPath));
-    const result = await prepareManagedPagePublicationBatch({ store, siteId, targets, replacePages: [], replaceAll: true,
+    const result = await prepareManagedPagePublicationBatch({ store, siteId, targets,
+      replacePages: migrationPages ? [...selected].map((key) => { const [pageId, locale] = key.split("\u0000"); return { pageId: pageId!, locale: locale! }; })
+        : migrationFinalize ? cms.routeKeys : [],
+      replaceAll: !migrationPages && !migrationFinalize,
       expectedVersion: edition.publicationVersion, publicationId: crypto.randomUUID(), publicUrl: base, publicPrefix: prefix,
       policyMode, siteStyles: styles.styles, siteStylesVersion: styles.version, publishSiteStyles: publishStyles,
       additionalRoutes: cms.renderRoutes, additionalPages: cms.pages, redirects: publicReleaseRedirects(redirectSources, cmsSnapshots) });

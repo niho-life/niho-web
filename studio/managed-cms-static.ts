@@ -204,5 +204,6 @@ export async function prepareManagedCmsStaticRoutes(input: {
   }
   const pages = candidates.flatMap(({ routes }) => routes.map(({ locale, path, title }) =>
     ({ locale, path, ...(title === undefined ? {} : { title }), noindex: policy.seo.robotsPolicy === "noindex" })));
-  return { renderRoutes, pages };
+  const routeKeys = candidates.flatMap(({ routes }) => routes.map(({ pageId, locale }) => ({ pageId, locale })));
+  return { renderRoutes, pages, routeKeys };
 }

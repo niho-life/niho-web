@@ -63,7 +63,7 @@ function argsFromCli() {
       "node": { type: "string" }, "depth": { type: "string" }, "text": { type: "string" },
       "tag": { type: "string" }, "style": { type: "string" }, "uses-token": { type: "string" }, "block": { type: "string" },
       "url": { type: "string" }, "effective-style": { type: "boolean" }, "publish-site": { type: "boolean" },
-      changed: { type: "boolean" }, all: { type: "boolean" }, html: { type: "string" }
+      changed: { type: "boolean" }, all: { type: "boolean" }, "migration-all": { type: "boolean" }, html: { type: "string" }
     };
     const args = process.argv.slice(2);
     const stringOptions = new Set(Object.entries(options).filter(([, option]) => option.type === "string").map(([name]) => name));
@@ -756,14 +756,41 @@ async function main() {
     emit(result, 200, 0, "site.publication-rollback"); return;
   }
 
-  if (command === "publish" && (values["publish-site"] || values.changed || values.all || values.studio && extra.length)) {
-    const selectedPages = values.studio && extra.length ? [pageId, ...extra] : null;
-    assertCommandOptions(values, selectedPages ? ["locale"] : ["publish-site", "changed", "all"]);
-    const scopes = Number(values["publish-site"] === true) + Number(values.changed === true) + Number(values.all === true);
+  if (command === "publish" && (values["publish-site"] || values.changed || values.all || values["migration-all"] || values.studio && extra.length)) {
+    const migrationAll = values["migration-all"] === true;
+    const selectedPages = values.studio && extra.length && !migrationAll ? [pageId, ...extra] : null;
+    assertCommandOptions(values, selectedPages ? ["locale"] : ["publish-site", "changed", "all", "migration-all"]);
+    const scopes = Number(values["publish-site"] === true) + Number(values.changed === true) + Number(values.all === true) + Number(migrationAll);
     const locale = values.locale;
-    if (!values.studio || (selectedPages ? scopes !== 0 || selectedPages.length > 500 || !LOCALE.test(locale ?? "")
+    if (!values.studio || (migrationAll ? scopes !== 1 || pageId !== undefined || extra.length
+      : selectedPages ? scopes !== 0 || selectedPages.length > 500 || !LOCALE.test(locale ?? "")
       || selectedPages.some((id) => !IDENTIFIER.test(id ?? "")) || new Set(selectedPages).size !== selectedPages.length
       : scopes !== 1 || pageId !== undefined || extra.length)) throw new CliError("invalid_arguments");
+    if (migrationAll) {
+      const startedAt = performance.now();
+      const catalog = await apiCall(() => client.readPageCatalog(AbortSignal.timeout(30_000)));
+      const targets = catalog.pages.filter((page) => page.published === true && page.visibility === "public");
+      const urls = new Set(), warnings = new Map();
+      for (let index = 0; index < targets.length; index++) {
+        const target = targets[index];
+        const pending = await apiCall(() => client.readPublicationChanges(AbortSignal.timeout(30_000)));
+        const result = await apiCall(() => client.publishSiteNow(pending.version,
+          { scope: "migration-pages", pages: [{ pageId: target.pageId, locale: target.locale }] }, AbortSignal.timeout(60_000)));
+        if (result.status === "conflict") { emit({ error: "version_conflict", completedBatches: index }, 409, 1, "site.publish"); return; }
+        if (result.status === "failed") { emit({ ...result, completedBatches: index }, 503, 1, "site.publish"); return; }
+        result.urls.forEach((url) => urls.add(url));
+        result.warnings.forEach((warning) => warnings.set(`${warning.code}\u0000${warning.message}`, warning));
+        process.stderr.write(`検証用 host のページを反映しました（${index + 1}/${targets.length}）。\n`);
+      }
+      const pending = await apiCall(() => client.readPublicationChanges(AbortSignal.timeout(30_000)));
+      const finalized = await apiCall(() => client.publishSiteNow(pending.version, { scope: "migration-finalize" }, AbortSignal.timeout(60_000)));
+      if (finalized.status === "conflict") { emit({ error: "version_conflict", completedBatches: targets.length }, 409, 1, "site.publish"); return; }
+      if (finalized.status === "failed") { emit({ ...finalized, completedBatches: targets.length }, 503, 1, "site.publish"); return; }
+      finalized.urls.forEach((url) => urls.add(url));
+      finalized.warnings.forEach((warning) => warnings.set(`${warning.code}\u0000${warning.message}`, warning));
+      emit({ ...finalized, urls: [...urls], warnings: [...warnings.values()], elapsedMs: Math.max(0, Math.round(performance.now() - startedAt)),
+        migrationBatches: targets.length + 1 }, 200, 0, "site.publish"); return;
+    }
     const scope = selectedPages ? selectedPages.map((id) => ({ pageId: id, locale }))
       : values["publish-site"] ? "site" : values.changed ? "changed" : "all";
     const startedAt = performance.now();

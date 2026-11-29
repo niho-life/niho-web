@@ -90,7 +90,7 @@ node scripts/import-kamakura-site.mjs "$EXPORT" \
    ```
 
    保存時に版が競合したら読み直します。公開済みのサイトでは `publish --changed` で設定を反映します。
-2. `niho-edit --studio ... publish --all` を実行し、`elapsedMs` と `urls` の件数を記録します。
+2. `niho-edit --studio ... publish --migration-all` を実行します。取り込んだ公開版を noindex 検証 host へ1ページずつ反映し、最後に CMS 静的 route を追加します。途中で停止した場合は同じコマンドを再実行できます。全件がそろうまで検証 host には一部ページのみ表示されます。
 3. 主 host と検証 host の両方で、公開ページが `X-Robots-Tag: noindex, nofollow` を返すことを確かめます。
 
 切り替えるときは `robotsPolicy` を `index` に戻して再公開します。
