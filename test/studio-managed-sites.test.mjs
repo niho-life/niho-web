@@ -3102,6 +3102,14 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
   assert.equal(machineSettings.status, 403, "migration grant must not authorize general settings writes");
   await body(await begin(target, { cli: true, service: true, token: h.serviceToken }), 200);
   assert.equal(h.sqlite.prepare("SELECT actor_client_id FROM managed_site_imports WHERE site_id = ?").get(site.siteId).actor_client_id, SERVICE_CLIENT);
+  const planDigest = h.sqlite.prepare("SELECT plan_digest FROM managed_site_imports WHERE site_id = ?").get(site.siteId).plan_digest;
+  const planKey = `sites/${site.siteId}/migration/plans/${planDigest}.json`;
+  const storedPlan = h.objects.get(planKey);
+  const changedPlan = JSON.parse(storedPlan);
+  changedPlan.pages[0].digest = "f".repeat(64);
+  await body(await h.send(MANAGEMENT_ORIGIN, "POST", endpoint,
+    { target, sourceDigest: digest, action: "begin", payload: changedPlan }, { cli: true }), 409);
+  assert.equal(h.objects.get(planKey), storedPlan, "a conflicting begin cannot replace the validated plan at its digest key");
   const failedMedia = await h.fetch(`${MANAGEMENT_ORIGIN}${endpoint}/${contentSha256}`, {
     method: "PUT", body: Buffer.alloc(media.length), headers: { "CF-Access-Client-Id": SERVICE_CLIENT, "CF-Access-Client-Secret": SERVICE_SECRET,
       "content-type": "application/octet-stream",
