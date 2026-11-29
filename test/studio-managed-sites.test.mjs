@@ -3331,6 +3331,7 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
   h.sqlite.prepare("UPDATE managed_pages SET published_revision = ? WHERE site_id = ? AND page_id = ? AND locale = ?")
     .run(deferredRevision, site.siteId, deferredPage.pageId, deferredPage.locale);
   await publishMigration("migration-finalize");
+  await publishMigration("migration-finalize");
   assert.equal(counts("managed_page_publications"), 2);
   const publishAll = async () => {
     const pending = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200);

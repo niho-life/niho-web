@@ -1549,7 +1549,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
     const policyMode = publishShared ? "current" : "published";
     const policy = parseManagedPublicPolicy(policyMode === "published" && edition.manifest?.publicPolicy
       ? edition.manifest.publicPolicy : JSON.parse(edition.policyJson), base.origin) ?? emptyManagedPublicPolicy();
-    const cms = migrationPages ? { renderRoutes: async function* () {}, pages: [] } : await prepareManagedCmsStaticRoutes({
+    const cms = migrationPages ? { renderRoutes: async function* () {}, pages: [], routeKeys: [] } : await prepareManagedCmsStaticRoutes({
       snapshots: cmsSnapshots, previousRoutes: edition.manifest?.routes ?? [],
       ...(cmsNext ? { updatedLocale: cmsNext.snapshot.locale } : {}), origin: base.origin, prefix, siteName: edition.siteName, policy });
     const redirectRows = await db.prepare(`SELECT locale, from_path AS fromPath, to_path AS toPath
@@ -1559,7 +1559,8 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
     const redirectSources = migrationPages ? redirectRows.results ?? [] : publishShared || !edition.manifest ? redirectRows.results ?? []
       : (edition.manifest.redirects ?? []).filter(({ fromPath }) => !cmsNext || !previousCmsRedirectSources.has(fromPath));
     const result = await prepareManagedPagePublicationBatch({ store, siteId, targets,
-      replacePages: migrationPages ? [...selected].map((key) => { const [pageId, locale] = key.split("\u0000"); return { pageId: pageId!, locale: locale! }; }) : [],
+      replacePages: migrationPages ? [...selected].map((key) => { const [pageId, locale] = key.split("\u0000"); return { pageId: pageId!, locale: locale! }; })
+        : migrationFinalize ? cms.routeKeys : [],
       replaceAll: !migrationPages && !migrationFinalize,
       expectedVersion: edition.publicationVersion, publicationId: crypto.randomUUID(), publicUrl: base, publicPrefix: prefix,
       policyMode, siteStyles: styles.styles, siteStylesVersion: styles.version, publishSiteStyles: publishStyles,
