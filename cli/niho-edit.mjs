@@ -771,19 +771,26 @@ async function main() {
       const catalog = await apiCall(() => client.readPageCatalog(AbortSignal.timeout(30_000)));
       const targets = catalog.pages.filter((page) => page.published === true && page.visibility === "public");
       const urls = new Set(), warnings = new Map();
+      const publishMigrationScope = async (scope) => {
+        let result;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const pending = await apiCall(() => client.readPublicationChanges(AbortSignal.timeout(30_000)));
+          result = await apiCall(() => client.publishSiteNow(pending.version, scope, AbortSignal.timeout(60_000)));
+          if (result.status !== "conflict") return result;
+          if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 150 * (attempt + 1)));
+        }
+        return result;
+      };
       for (let index = 0; index < targets.length; index++) {
         const target = targets[index];
-        const pending = await apiCall(() => client.readPublicationChanges(AbortSignal.timeout(30_000)));
-        const result = await apiCall(() => client.publishSiteNow(pending.version,
-          { scope: "migration-pages", pages: [{ pageId: target.pageId, locale: target.locale }] }, AbortSignal.timeout(60_000)));
+        const result = await publishMigrationScope({ scope: "migration-pages", pages: [{ pageId: target.pageId, locale: target.locale }] });
         if (result.status === "conflict") { emit({ error: "version_conflict", completedBatches: index }, 409, 1, "site.publish"); return; }
         if (result.status === "failed") { emit({ ...result, completedBatches: index }, 503, 1, "site.publish"); return; }
         result.urls.forEach((url) => urls.add(url));
         result.warnings.forEach((warning) => warnings.set(`${warning.code}\u0000${warning.message}`, warning));
         process.stderr.write(`検証用 host のページを反映しました（${index + 1}/${targets.length}）。\n`);
       }
-      const pending = await apiCall(() => client.readPublicationChanges(AbortSignal.timeout(30_000)));
-      const finalized = await apiCall(() => client.publishSiteNow(pending.version, { scope: "migration-finalize" }, AbortSignal.timeout(60_000)));
+      const finalized = await publishMigrationScope({ scope: "migration-finalize" });
       if (finalized.status === "conflict") { emit({ error: "version_conflict", completedBatches: targets.length }, 409, 1, "site.publish"); return; }
       if (finalized.status === "failed") { emit({ ...finalized, completedBatches: targets.length }, 503, 1, "site.publish"); return; }
       finalized.urls.forEach((url) => urls.add(url));
