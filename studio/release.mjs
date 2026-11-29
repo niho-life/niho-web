@@ -160,7 +160,8 @@ export function writeConfig(directory, settings) {
   const config = JSON.parse(readFileSync(join(studio, "wrangler.json"), "utf8"));
   delete config.$schema;
   config.name = workerName;
-  config.limits = { ...config.limits, cpu_ms: 300000 };
+  // Do not inject a CPU limit that the target account plan may reject at deploy time.
+  delete config.limits;
   config.main = resolve(studio, config.main);
   config.assets.directory = resolve(studio, config.assets.directory);
   config.routes = [settings.studioOrigin, settings.publicOrigin].map((origin) => ({ pattern: new URL(origin).hostname, custom_domain: true }));
