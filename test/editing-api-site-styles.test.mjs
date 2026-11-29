@@ -321,6 +321,10 @@ test("publish permission controls only site.styles.publish", async () => {
 test("composeSiteFrame drops unused text styles only when the frame and page together exceed the limit", async () => {
   const { composeSiteFrame } = await import("../dist/site-frame.js");
   const { parsePageDocument } = await import("@niho/web/core");
+  const { resolvePageStyles } = await import("../dist/site-styles.js");
+  const [{ createElement }, { renderToStaticMarkup }, { EditorPageRenderer }] = await Promise.all([
+    import("react"), import("react-dom/server"), import("../dist/editor-renderer.js")
+  ]);
   const style = (size) => ({ base: { fontSize: `${size}px` } });
   const pageStyles = Object.fromEntries(Array.from({ length: 64 }, (_, index) => [`page${index}`, style(10 + index)]));
   const frameStyles = Object.fromEntries(Array.from({ length: 6 }, (_, index) => [`frame${index}`, style(30 + index)]));
@@ -334,6 +338,19 @@ test("composeSiteFrame drops unused text styles only when the frame and page tog
   assert.equal(parsePageDocument(composed).body.length, 1, "the composed page parses within the limit");
   const small = composeSiteFrame({ ...page, textStyles: { page0: style(10), unused: style(12) } }, frame);
   assert.deepEqual(Object.keys(small.textStyles).sort(), [...Object.keys(frameStyles), "page0", "unused"].sort(), "within the limit nothing is dropped");
+
+  const boundedPageStyles = Object.fromEntries(Array.from({ length: 64 }, (_, index) => [`page${index}`, style(10 + index)]));
+  const boundedFrameStyles = Object.fromEntries(Array.from({ length: 14 }, (_, index) => [`frame${index}`, style(30 + index)]));
+  const fullyStyledPage = parsePageDocument({ ...page, textStyles: boundedPageStyles,
+    body: Array.from({ length: 64 }, (_, index) => text(`page-body${index}`, `page${index}`)) });
+  const fullyStyledFrame = { ja: { header: Array.from({ length: 14 }, (_, index) => text(`frame-head${index}`, `frame${index}`)), footer: [], textStyles: boundedFrameStyles } };
+  const fullyComposed = composeSiteFrame(fullyStyledPage, fullyStyledFrame);
+  assert.equal(Object.keys(fullyComposed.textStyles).length, 78);
+  assert.equal(Object.keys(resolvePageStyles(fullyComposed).textStyles).length, 78,
+    "the bounded page and frame scopes remain resolvable together at render time");
+  const html = renderToStaticMarkup(createElement(EditorPageRenderer, { document: resolvePageStyles(fullyComposed), blocks: {} }));
+  assert.match(html, /font-size: ?73px/u, "the last page style reaches the rendered CSS");
+  assert.match(html, /font-size: ?43px/u, "the last frame style reaches the rendered CSS");
 });
 
 test("composeSiteFrame keeps the page's HTML id when the frame uses the same one", async () => {
