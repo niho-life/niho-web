@@ -4,6 +4,7 @@
   "main": "./dist/worker.js",
   "compatibility_date": "2026-10-21",
   "workers_dev": false,
+  "limits": { "cpu_ms": 300000 },
   "assets": {
     "directory": "./dist/public",
     "binding": "ASSETS",
