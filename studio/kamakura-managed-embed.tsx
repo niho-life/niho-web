@@ -4,7 +4,8 @@ import { isKamakuraEditorDomain } from "./kamakura-catalog.js";
 
 const BASE = "/api/projects/project-kamakura/sites/kamakura/editor/embeds";
 const REF_ID = /^emb_[0-9a-f]{32}$/u;
-type Flow = "dropin" | "rental";
+type Flow = "dropin" | "rental" | "inquiry";
+const FLOW_LABELS: Record<Flow, string> = { dropin: "ドロップイン", rental: "貸切", inquiry: "お問い合わせ" };
 type Connection = { status: "unconfigured" | "draft" | "published"; refId?: string; flow?: Flow; version?: string; verification?: "format_only"; message?: string };
 
 function entity(value: string): string {
@@ -46,8 +47,8 @@ export function inspectKamakuraManagedEmbed(input: string, path: string, publicO
   let url: URL;
   try { url = new URL(extractKamakuraManagedEmbedUrl(input)); } catch (error) { if (error instanceof Error) throw error; throw new Error("iframe URL を確認してください。"); }
   if (url.origin !== "https://niho.life" || url.username || url.password || url.port || url.hash) throw new Error("公開先用ではない NIHO 環境またはドメインです。");
-  const route = /^\/embed\/(dropin|rental)\/([A-Za-z0-9_-]+)$/u.exec(url.pathname);
-  if (!route) throw new Error("ドロップインまたは貸切の iframe URL を貼り付けてください。");
+  const route = /^\/embed\/(dropin|rental|inquiry)\/([A-Za-z0-9_-]+)$/u.exec(url.pathname);
+  if (!route) throw new Error("ドロップイン、貸切または問い合わせの iframe URL を貼り付けてください。");
   const allowed = new Set(["launchToken", "embed", "bg", "accent"]);
   let unknownQuery = "";
   url.searchParams.forEach((_value, key) => { if (!allowed.has(key) && !unknownQuery) unknownQuery = key; });
@@ -68,11 +69,11 @@ async function request(pageId: string, operation: "import" | "status", body: Rec
   return value;
 }
 
-function connection(value: unknown): Connection {
+export function parseKamakuraManagedEmbedConnection(value: unknown): Connection {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("埋め込み設定の応答が正しくありません。");
   const source = value as Record<string, unknown>;
   if (!["unconfigured", "draft", "published"].includes(String(source.status))) throw new Error("埋め込み設定の応答が正しくありません。");
-  if (source.status !== "unconfigured" && (typeof source.refId !== "string" || !REF_ID.test(source.refId) || !["dropin", "rental"].includes(String(source.flow)) || typeof source.version !== "string" || source.verification !== "format_only")) throw new Error("埋め込み設定の応答が正しくありません。");
+  if (source.status !== "unconfigured" && (typeof source.refId !== "string" || !REF_ID.test(source.refId) || !["dropin", "rental", "inquiry"].includes(String(source.flow)) || typeof source.version !== "string" || source.verification !== "format_only")) throw new Error("埋め込み設定の応答が正しくありません。");
   return source as Connection;
 }
 
@@ -86,7 +87,7 @@ export function KamakuraManagedEmbedSettings({ node, target, pagePath, disabled,
     if (!refId) { setState({ status: "unconfigured" }); return; }
     const controller = new AbortController();
     setError("");
-    void request(target.pageId, "status", { refId }).then((value) => { if (!controller.signal.aborted) setState(connection(value)); }).catch(() => { if (!controller.signal.aborted) setError("接続状態を読み込めませんでした。"); });
+    void request(target.pageId, "status", { refId }).then((value) => { if (!controller.signal.aborted) setState(parseKamakuraManagedEmbedConnection(value)); }).catch(() => { if (!controller.signal.aborted) setError("接続状態を読み込めませんでした。"); });
     return () => controller.abort();
   }, [refId, target.pageId]);
   const save = async () => {
@@ -96,7 +97,7 @@ export function KamakuraManagedEmbedSettings({ node, target, pagePath, disabled,
       const path = pagePath;
       inspectKamakuraManagedEmbed(source, path, publicOrigin);
       setBusy(true);
-      const next = connection(await request(target.pageId, "import", { source, ...(refId ? { refId, expectedVersion: state.version } : {}) }));
+      const next = parseKamakuraManagedEmbedConnection(await request(target.pageId, "import", { source, ...(refId ? { refId, expectedVersion: state.version } : {}) }));
       setState(next);
       setProp("refId", next.refId);
       setSource("");
@@ -111,7 +112,7 @@ export function KamakuraManagedEmbedSettings({ node, target, pagePath, disabled,
     <label className="e-field"><span>埋め込みコード</span><textarea rows={6} maxLength={12_000} value={source} disabled={disabled || busy} spellCheck={false} onChange={(event) => setSource(event.target.value)} placeholder="https://niho.life/embed/… または <iframe …></iframe>" /></label>
     <button type="button" className="e-primary" disabled={disabled || busy || !source.trim()} onClick={() => void save()}>{busy ? "確認しています…" : refId ? "接続設定を更新" : "コードを確認して接続"}</button>
     {error && <p className="e-error" role="alert">{error}</p>}
-    <p className="e-help" role="status">状態: {state.status === "published" ? "公開済み" : state.status === "draft" ? "有効（次回公開で反映）" : "未設定"}{state.flow ? `・${state.flow === "rental" ? "貸切" : "ドロップイン"}` : ""}</p>
+    <p className="e-help" role="status">状態: {state.status === "published" ? "公開済み" : state.status === "draft" ? "有効（次回公開で反映）" : "未設定"}{state.flow ? `・${FLOW_LABELS[state.flow]}` : ""}</p>
     {state.status !== "unconfigured" && <p className="e-help">形式確認済み、実接続は公開先で確認してください。NIHO API による署名確認済みとは扱いません。</p>}
     <label className="e-field"><span>背景</span><select value={background} disabled={disabled} onChange={(event) => setProp("background", event.target.value)}><option value="white">白</option><option value="transparent">透明</option></select></label>
     <label className="e-field"><span>読込前の高さ（px）</span><input type="number" min={240} max={1600} value={initialHeight} disabled={disabled} onChange={(event) => setProp("initialHeight", Math.min(1600, Math.max(240, Number(event.target.value) || 720)))} /></label>
