@@ -35,6 +35,23 @@ test("site styles are validated on their own and page definitions win over the s
   assert.deepEqual(mergeSiteStyles({ tokens: {} }, {}), { tokens: {} });
 });
 
+test("effective page styles combine two bounded scopes without dropping either scope", () => {
+  const textStyle = { base: { fontSize: 16 } };
+  const pageStyles = Object.fromEntries(Array.from({ length: 64 }, (_, index) => [`page${index}`, textStyle]));
+  const sharedStyles = Object.fromEntries(Array.from({ length: 14 }, (_, index) => [`shared${index}`, textStyle]));
+  const document = {
+    schemaVersion: 1, siteId: "style-scope", pageId: "home", locale: "ja", revision: 1, title: "Styles", tokens: {},
+    textStyles: pageStyles,
+    body: [{ type: "element", id: "page-text", tag: "p", style: { textStyle: "page0" }, children: [{ type: "text", text: "Page style" }] },
+      { type: "element", id: "shared-text", tag: "p", style: { textStyle: "shared0" }, children: [{ type: "text", text: "Shared style" }] }]
+  };
+  const page = parsePageDocument(document, {}, { siteStyles: { textStyles: sharedStyles } });
+  assert.equal(Object.keys(resolvePageStyles(page, { textStyles: sharedStyles }).textStyles).length, 78);
+  invalid(() => parsePageDocument({ ...document, textStyles: { ...pageStyles, page64: textStyle } }, {}, { siteStyles: { textStyles: sharedStyles } }));
+  const oversizedSharedStyles = Object.fromEntries(Array.from({ length: 65 }, (_, index) => [`shared${index}`, textStyle]));
+  invalid(() => parseSiteStyles({ textStyles: oversizedSharedStyles }));
+});
+
 test("pages keep only their own definitions and SSR, CSS and the resolved document agree", () => {
   const site = settings(), page = parsePageDocument(about, {}, { siteStyles: site });
   assert.deepEqual(page.tokens, about.tokens, "inherited tokens are not written into the page");

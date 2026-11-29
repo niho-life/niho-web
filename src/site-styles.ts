@@ -1,5 +1,5 @@
 import type { DesignToken, NodeStyle, PageDocument, PageNode, TextStyle } from "./types.js";
-import { parseTextStyles, parseTokens } from "./style-values.js";
+import { MAX_EFFECTIVE_TEXT_STYLES, parseTextStyles, parseTokens } from "./style-values.js";
 
 /** サイト設定のスタイル部分。ページ JSON へ継承値を書き戻さない。 */
 export type SiteStyles = { tokens?: Record<string, DesignToken>; textStyles?: Record<string, TextStyle>; frame?: SiteFrame };
@@ -28,7 +28,7 @@ export function parseSiteStyles(input: SiteStyles): SiteStyles {
 export function mergeSiteStyles(page: SiteStyles, site: SiteStyles = {}): { tokens: Record<string, DesignToken>; textStyles?: Record<string, TextStyle> } {
   const shared = parseSiteStyles(site), tokens = parseTokens({ ...shared.tokens, ...page.tokens }, "$.tokens");
   const hasStyles = shared.textStyles !== undefined || page.textStyles !== undefined;
-  const textStyles = hasStyles ? parseTextStyles({ ...shared.textStyles, ...page.textStyles }, tokens, "$.textStyles") : undefined;
+  const textStyles = hasStyles ? parseTextStyles({ ...shared.textStyles, ...page.textStyles }, tokens, "$.textStyles", MAX_EFFECTIVE_TEXT_STYLES) : undefined;
   return { tokens, ...(textStyles === undefined ? {} : { textStyles }) };
 }
 
