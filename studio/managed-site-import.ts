@@ -59,7 +59,7 @@ const verificationFence = `EXISTS (
     AND NOT EXISTS (SELECT 1 FROM managed_page_publications WHERE site_id = site.id)
     AND NOT EXISTS (SELECT 1 FROM managed_cms_releases WHERE site_id = site.id)
 )`;
-const planKey = (run: Run) => `sites/${run.site_id}/migration/plans/${run.plan_digest}.json`;
+const planIndexKey = (run: Run) => `sites/${run.site_id}/migration/plans/${run.plan_digest}.index-v1.json`;
 const planFrameKey = (run: Run) => `sites/${run.site_id}/migration/plans/${run.plan_digest}.frame.json`;
 const runFence = `EXISTS (SELECT 1 FROM managed_site_imports WHERE site_id = ?1 AND plan_digest = ?5 AND actor_subject = ?3)`;
 const guardValues = ({ target, run }: Scope) => [target.siteId, target.projectId, run.actor_subject, new URL(target.verificationOrigin).hostname, run.plan_digest] as const;
@@ -145,7 +145,7 @@ async function begin(db: ManagedD1, store: CmsStore, target: Target, subject: st
   };
   // Keep aliases and frame styles out of the per-request object so each import operation does not
   // parse the full site plan after begin has validated it.
-  await store.put(planKey(run), scopePlan);
+  await store.put(planIndexKey(run), scopePlan);
   if (plan.frame) await store.put(planFrameKey(run), plan.frame);
   if (assetManifest) await store.put(migratedAssetManifestKey(target.siteId), assetManifest);
   return { status: "prepared", siteId: target.siteId, sourceDigest, planDigest };
@@ -523,7 +523,7 @@ async function importScope(store: CmsStore, target: Target, subject: string, sou
   const run = await db.prepare("SELECT * FROM managed_site_imports WHERE site_id = ?1").bind(siteId).first<Run>();
   if (!run || run.source_digest !== sourceDigest || run.actor_subject !== subject || run.actor_client_id !== serviceClientId
     || run.verification_origin !== verificationOrigin) return null;
-  const object = await store.bucket.get(planKey(run));
+  const object = await store.bucket.get(planIndexKey(run));
   if (!object) return null;
   // begin で厳密に検証した外部プランから作った小さな実行索引。digest を含むキーへ
   // 保存し、owner・target・run は毎回照合する。全サイトの本文・alias は再読込しない。
