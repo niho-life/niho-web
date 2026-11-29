@@ -467,6 +467,37 @@ test("niho-edit lists pages directly from the host API", async () => {
   assert.deepEqual(JSON.parse(result.stdout), catalog);
 });
 
+test("niho-edit migration-all retries a conflicted page with a fresh publication version", async () => {
+  const capabilities = `${origin}/api/edit/v1/sites/${siteId}/capabilities`;
+  const catalog = `${origin}/api/edit/v1/sites/${siteId}/operations/pages.catalog`;
+  const changes = `${origin}/api/edit/v1/sites/${siteId}/operations/site.publication-changes`;
+  const publish = `${origin}/api/edit/v1/sites/${siteId}/operations/site.publish`;
+  const operations = EDITING_OPERATIONS.filter(({ id }) => ["pages.catalog", "site.publication-changes", "site.publish"].includes(id));
+  const pageScope = { scope: "migration-pages", pages: [{ pageId, locale: "ja" }] };
+  const released = { status: "released", urls: [`${origin}/`], elapsedMs: 1, warnings: [] };
+  const result = await runSequence(["--studio", "publish", "--migration-all"], [
+    { method: "GET", url: catalog, result: { version: "catalog-v1", pages: [
+      { siteId, pageId, locale: "ja", title: "Home", path: "/", kind: "page", visibility: "public", published: true }
+    ] } },
+    { method: "GET", url: capabilities, result: { apiVersion: "v1", siteId, operations } },
+    { method: "GET", url: changes, result: { version: "publication-v1", changes: [] } },
+    { method: "POST", url: publish, body: { expectedVersion: "publication-v1", ...pageScope }, status: 409, result: { error: "version_conflict" } },
+    { method: "GET", url: changes, result: { version: "publication-v2", changes: [] } },
+    { method: "POST", url: publish, body: { expectedVersion: "publication-v2", ...pageScope }, result: released },
+    { method: "GET", url: changes, result: { version: "publication-v3", changes: [] } },
+    { method: "POST", url: publish, body: { expectedVersion: "publication-v3", scope: "migration-finalize" }, result: released }
+  ], { studio: true });
+  assert.equal(result.exitCode, 0, `${result.stderr}\n${result.stdout}`);
+  const output = JSON.parse(result.stdout);
+  assert.equal(output.operation, "site.publish");
+  assert.equal(output.result.status, "released");
+  assert.deepEqual(output.result.urls, [`${origin}/`]);
+  assert.deepEqual(output.result.warnings, []);
+  assert.equal(output.result.migrationBatches, 2);
+  assert.equal(typeof output.result.elapsedMs, "number");
+  assert.match(result.stderr, /1\/1/u);
+});
+
 test("niho-edit lint returns zero for a clean page", async () => {
   const operations = EDITING_OPERATIONS.filter(({ id }) => id === "site.styles.read");
   const snapshot = { draft: { version: "styles-1", styles: {} }, published: { version: "published-1", styles: {} } };
