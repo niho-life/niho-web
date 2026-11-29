@@ -387,7 +387,7 @@ export async function applyKamakuraSiteImport(prepared, origin, auth, fetcher = 
   for (const [digest, length] of originals) {
     const response = await fetcher(`${endpoint}/${digest}`, { method: "PUT", redirect: "error", credentials: "omit", cache: "no-store",
       signal: AbortSignal.timeout(90_000), headers: { ...studioAuthHeaders(auth), "content-type": "application/octet-stream",
-        "x-import-project": target.projectId, "x-import-verification-origin": target.verificationOrigin, "x-import-source-digest": sourceDigest },
+        "content-length": String(length), "x-import-project": target.projectId, "x-import-verification-origin": target.verificationOrigin, "x-import-source-digest": sourceDigest },
       body: await original(digest, length) });
     if (!response.ok) throw new Error(`import_asset: HTTP ${response.status}`);
     const receipt = await response.json();
