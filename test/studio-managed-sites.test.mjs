@@ -59,15 +59,26 @@ async function fixture(t, { cms = false, restore, restoredObjects = [] } = {}) {
     return Response.json({ keys: [jwk] });
   });
   const sqlite = new DatabaseSync(restore ?? ":memory:");
-  const objects = new Map(restoredObjects), faults = {};
+  const objects = new Map(restoredObjects), objectChecksums = new Map(), faults = {};
   const CMS_OBJECTS = {
     async put(key, value, options) {
       assert.equal(options.onlyIf.get("If-None-Match"), "*");
       if (objects.has(key)) return null;
       if (faults.put === "before") { delete faults.put; throw new Error("fixture put failure"); }
-      objects.set(key, value);
+      const stored = value instanceof ReadableStream ? Buffer.from(await new Response(value).arrayBuffer()) : value;
+      if (options.sha256) {
+        const expected = Buffer.from(options.sha256), actual = createHash("sha256").update(stored).digest();
+        if (!actual.equals(expected)) throw new Error("put: BadDigest (10037)");
+        objectChecksums.set(key, expected.buffer.slice(expected.byteOffset, expected.byteOffset + expected.byteLength));
+      }
+      objects.set(key, stored);
       if (faults.put === "after") { delete faults.put; throw new Error("fixture ambiguous put"); }
-      return {};
+      return { size: stored.byteLength ?? Buffer.byteLength(String(stored)), checksums: { ...(objectChecksums.has(key) ? { sha256: objectChecksums.get(key) } : {}) } };
+    },
+    async head(key) {
+      if (!objects.has(key)) return null;
+      const stored = objects.get(key);
+      return { size: stored.byteLength ?? Buffer.byteLength(String(stored)), checksums: { ...(objectChecksums.has(key) ? { sha256: objectChecksums.get(key) } : {}) } };
     },
     async get(key) {
       if (faults.release && key.includes("/releases/")) { delete faults.release; throw new Error("fixture release object unavailable"); }
@@ -3151,7 +3162,7 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
   assert.equal(h.objects.get(planKey), resumedScope, "a conflicting begin cannot replace the validated execution index");
   const failedMedia = await h.fetch(`${MANAGEMENT_ORIGIN}${endpoint}/${contentSha256}`, {
     method: "PUT", body: Buffer.alloc(media.length), headers: { "CF-Access-Client-Id": SERVICE_CLIENT, "CF-Access-Client-Secret": SERVICE_SECRET,
-      "content-type": "application/octet-stream",
+      "content-type": "application/octet-stream", "content-length": String(media.length),
       "x-import-project": site.projectId, "x-import-verification-origin": target.verificationOrigin, "x-import-source-digest": digest }
   });
   await body(failedMedia, 400);
@@ -3159,8 +3170,12 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
   await body(await h.send(MANAGEMENT_ORIGIN, "POST", endpoint,
     { target, sourceDigest: digest, action: "page", payload: prepared.pages[0] }, { cli: true }), 409);
 
-  let applied = false;
+  let applied = false, checkedAssetLength = false;
   const interrupted = async (url, init) => {
+    if (init.method === "PUT" && String(url).includes(`${endpoint}/${contentSha256}`)) {
+      assert.equal(init.headers["content-length"], String(media.length));
+      checkedAssetLength = true;
+    }
     const response = await h.fetch(url, init);
     if (!applied && init.method === "POST" && JSON.parse(init.body).action === "page") {
       applied = true;
@@ -3170,6 +3185,7 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
     return response;
   };
   await assert.rejects(() => applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, serviceAuth, interrupted, loadAsset), /connection loss/);
+  assert.equal(checkedAssetLength, true, "asset uploads declare their exact Content-Length for the R2 stream");
   const result = await applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, serviceAuth, h.fetch, loadAsset);
   assert.equal(result.mapping.pages[2].deferred, undefined);
   assert.doesNotMatch(JSON.stringify(result), /launchToken/u);

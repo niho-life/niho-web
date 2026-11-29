@@ -104,7 +104,7 @@ test("release builds a private Wrangler config from external settings", () => {
     assert.equal(config.vars.ACCESS_AUDIENCE, env.STUDIO_ACCESS_AUDIENCE);
     assert.equal(config.vars.PUBLIC_SITES_ORIGIN, env.PUBLIC_SITES_ORIGIN);
     assert.equal(config.vars.PUBLIC_SITES_PREVIEW_ORIGIN, env.PUBLIC_SITES_PREVIEW_ORIGIN);
-    assert.deepEqual(config.limits, { cpu_ms: 300000 });
+    assert.equal(config.limits, undefined);
     assert.equal(config.keep_vars, true);
     assert.deepEqual(config.secrets.required, ["KAMAKURA_STUDIO_BRIDGE_SECRET"]);
     assert.deepEqual(config.routes.map(({ pattern }) => pattern), ["studio.example.test", "public.example.test"]);

@@ -541,6 +541,28 @@ async function importScope(store: CmsStore, target: Target, subject: string, sou
   return { db, store, target, run, plan };
 }
 
+function siteImportChecksumBytes(digest: string): ArrayBuffer {
+  const checksum = new ArrayBuffer(32), bytes = new Uint8Array(checksum);
+  for (let index = 0; index < bytes.length; index++) bytes[index] = Number.parseInt(digest.slice(index * 2, index * 2 + 2), 16);
+  return checksum;
+}
+
+function siteImportChecksumHex(checksum: ArrayBuffer): string {
+  return Array.from(new Uint8Array(checksum), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function matchesStoredSiteImportAsset(object: { size: number; checksums?: { sha256?: ArrayBuffer } } | null,
+  contentDigest: string, byteLength: number): boolean {
+  if (!object || object.size !== byteLength) return false;
+  const checksum = object.checksums?.sha256;
+  // Legacy uploads were hashed before R2.put; newer uploads expose R2's verified checksum.
+  return checksum === undefined || siteImportChecksumHex(checksum) === contentDigest;
+}
+
+function isInvalidSiteImportAssetChecksum(error: unknown): boolean {
+  return error instanceof Error && /\b(?:10013|10014|10037)\b/u.test(error.message);
+}
+
 export async function managedSiteImportAsset(store: CmsStore, siteId: string, projectId: string, subject: string,
   previewOrigin: string | null, request: Request, contentDigest: string, serviceClientId: string | null = null) {
   let target: Target;
@@ -556,34 +578,32 @@ export async function managedSiteImportAsset(store: CmsStore, siteId: string, pr
   const scope = await importScope(store, target, subject, sourceDigest, serviceClientId);
   const asset = scope?.plan.assetDigests.find(({ contentSha256 }) => contentSha256 === contentDigest);
   if (!scope || !asset) return conflict();
-  const expectedLength = request.headers.get("Content-Length"), reader = request.body?.getReader();
-  if (!reader || expectedLength !== null && expectedLength !== String(asset.byteLength)) return { error: "invalid_import" };
-  const bytes = new Uint8Array(asset.byteLength);
-  let offset = 0;
-  while (true) {
-    const chunk = await reader.read();
-    if (chunk.done) break;
-    if (chunk.value.byteLength > bytes.length - offset) { await reader.cancel(); return { error: "invalid_import" }; }
-    bytes.set(chunk.value, offset);
-    offset += chunk.value.byteLength;
-  }
-  const sha256 = async (source: ArrayBuffer) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", source)),
-    (byte) => byte.toString(16).padStart(2, "0")).join("");
-  if (offset !== bytes.length || await sha256(bytes.buffer) !== contentDigest) return { error: "invalid_import" };
+  const body = request.body;
+  if (!body || request.headers.get("Content-Length") !== String(asset.byteLength)) return { error: "invalid_import" };
   const key = `sites/${siteId}/migration/assets/${contentDigest}`;
   const existing = await store.db.prepare("SELECT 1 AS found FROM managed_site_import_asset_blobs WHERE site_id = ?1 AND content_digest = ?2")
     .bind(siteId, contentDigest).first<{ found: number }>();
-  if (existing || await store.bucket.put(key, bytes.buffer, { onlyIf: new Headers({ "If-None-Match": "*" }) }) === null) {
-    const prior = await store.bucket.get(key);
-    if (!prior || await sha256(await prior.arrayBuffer()) !== contentDigest) return conflict();
+  if (existing) {
+    return await matchesStoredSiteImportAsset(await store.bucket.head(key), contentDigest, asset.byteLength)
+      ? { status: "imported", contentSha256: contentDigest } : conflict();
   }
-  if (!existing) {
-    const result = await store.db.prepare(`INSERT INTO managed_site_import_asset_blobs (site_id, content_digest)
-      SELECT ?1, ?6 WHERE ${verificationFence} AND ${runFence} ON CONFLICT DO NOTHING`)
-      .bind(...guardValues(scope), contentDigest).all();
-    if (!result.success) throw new Error("migration asset transaction failed");
-    if (result.meta?.changes !== 1 && !await verifiedTarget(store, siteId, projectId, subject, previewOrigin, target, serviceClientId)) return conflict();
+
+  let stored;
+  try {
+    stored = await store.bucket.put(key, body, { sha256: siteImportChecksumBytes(contentDigest),
+      onlyIf: new Headers({ "If-None-Match": "*" }) });
+  } catch (error) {
+    if (isInvalidSiteImportAssetChecksum(error)) return { error: "invalid_import" };
+    throw error;
   }
+  if (stored ? !matchesStoredSiteImportAsset(stored, contentDigest, asset.byteLength)
+    || stored.checksums?.sha256 === undefined : !matchesStoredSiteImportAsset(await store.bucket.head(key), contentDigest, asset.byteLength)) return conflict();
+
+  const result = await store.db.prepare(`INSERT INTO managed_site_import_asset_blobs (site_id, content_digest)
+    SELECT ?1, ?6 WHERE ${verificationFence} AND ${runFence} ON CONFLICT DO NOTHING`)
+    .bind(...guardValues(scope), contentDigest).all();
+  if (!result.success) throw new Error("migration asset transaction failed");
+  if (result.meta?.changes !== 1 && !await verifiedTarget(store, siteId, projectId, subject, previewOrigin, target, serviceClientId)) return conflict();
   return { status: "imported", contentSha256: contentDigest };
 }
 

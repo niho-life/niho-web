@@ -9,7 +9,9 @@ import { MIGRATED_PROVIDER, STUDIO_UPLOAD_PROVIDER, resolveStudioAssets } from "
 
 export type CmsBucket = {
   get(key: string): Promise<{ json<T>(): Promise<T>; text(): Promise<string>; arrayBuffer(): Promise<ArrayBuffer> } | null>;
-  put(key: string, value: string | ArrayBuffer, options: { onlyIf: Headers }): Promise<unknown>;
+  head(key: string): Promise<{ size: number; checksums?: { sha256?: ArrayBuffer } } | null>;
+  put(key: string, value: string | ArrayBuffer | ReadableStream<Uint8Array>, options: { onlyIf: Headers; sha256?: ArrayBuffer })
+    : Promise<{ size: number; checksums?: { sha256?: ArrayBuffer } } | null>;
 };
 /** Resolve only existing, non-deleted images that the host permits this site to publish. */
 export type CmsPublicAssetResolver = (input: {
