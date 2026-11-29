@@ -1,5 +1,5 @@
 import { PAGE_OPERATION_VERSIONS, pageNodesHaveNames, pageOperationUsesNodeNames, pageOperationWire, type EditingPageApplyConflict, type EditingPageApplyInput, type EditingPageApplyResult } from "./editing-page-operations.js";
-import { EDITING_API_ERRORS, PAGE_CMS_BINDINGS_CAPABILITY, PAGE_NODE_NAME_CAPABILITY, parseEditingApiDiscovery, type EditingApiErrorCode, type EditingCmsOperationStatus, type EditingCmsPublishPlan, type EditingCmsTarget, type EditingDiscoveredOperation, type EditingPageCatalog, type EditingPagePublishNowResult, type EditingPageReleaseSetItem, type EditingPageReleaseSetItemResult, type EditingPageReleaseSetPlan, type EditingPageReleaseSetStatus, type EditingPageSnapshot, type EditingPageTarget, type EditingPublicationChanges, type EditingSitePublicationHistory, type EditingSitePublicationRollbackResult, type EditingSitePublishResult } from "./editing-api.js";
+import { EDITING_API_ERRORS, PAGE_CMS_BINDINGS_CAPABILITY, PAGE_NODE_NAME_CAPABILITY, parseEditingApiDiscovery, type EditingApiErrorCode, type EditingCmsOperationStatus, type EditingCmsPublishPlan, type EditingCmsTarget, type EditingDiscoveredOperation, type EditingPageCatalog, type EditingPagePublishNowResult, type EditingPageReleaseSetItem, type EditingPageReleaseSetItemResult, type EditingPageReleaseSetPlan, type EditingPageReleaseSetStatus, type EditingPageSnapshot, type EditingPageTarget, type EditingPublicationChanges, type EditingSitePublicationHistory, type EditingSitePublicationRollbackResult, type EditingSitePublishResult, type EditingSitePublishScope } from "./editing-api.js";
 import {
   SITE_STYLES_FEATURE, parseEditingSiteStylesEditRequest, parseEditingSiteStylesEditResponse,
   parseEditingSiteStylesPublishRequest, parseEditingSiteStylesPublishResponse, parseEditingSiteStylesSnapshot, siteStylesEdits,
@@ -109,7 +109,7 @@ export type EditingApiClient = {
   readPublicationChanges(signal?: AbortSignal): Promise<EditingPublicationChanges>;
   readSitePublicationHistory(signal?: AbortSignal): Promise<EditingSitePublicationHistory>;
   rollbackSitePublication(expectedVersion: string, releaseId: string, signal?: AbortSignal): Promise<EditingSitePublicationRollbackResult>;
-  publishSiteNow(expectedVersion: string, scope: "site" | "changed" | "all" | readonly Pick<EditingPageTarget, "pageId" | "locale">[],
+  publishSiteNow(expectedVersion: string, scope: "site" | "changed" | "all" | readonly Pick<EditingPageTarget, "pageId" | "locale">[] | EditingSitePublishScope,
     signal?: AbortSignal): Promise<EditingSitePublishClientResult>;
   preparePageReleaseSet(items: readonly EditingPageReleaseSetItem[], signal?: AbortSignal, operationId?: string): Promise<EditingPageReleaseSetPlan>;
   publishPageReleaseSet(plan: EditingPageReleaseSetPlan, signal?: AbortSignal): Promise<EditingPageReleaseSetResult>;
@@ -638,7 +638,9 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
     async publishSiteNow(expectedVersion, scope, signal) {
       if (!isEditingApiVersion(expectedVersion)) throw new TypeError("invalid site publish request");
       const startedAt = performance.now();
-      const input = typeof scope === "string" ? { expectedVersion, scope } : { expectedVersion, scope: "pages", pages: scope };
+      const input = typeof scope === "string" ? { expectedVersion, scope }
+        : Array.isArray(scope) ? { expectedVersion, scope: "pages" as const, pages: scope }
+          : { expectedVersion, ...scope };
       const discovery = await client.discover(signal);
       if (!discovery.operations.some((operation) => operation.id === "site.publish")) throw new EditingApiClientError("not_found", 404);
       const { response, body } = await send(`/sites/${encodeURIComponent(siteId)}/operations/site.publish`, "POST", input, signal);

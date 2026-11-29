@@ -30,6 +30,7 @@ niho-edit --studio --origin <studio-origin> --site <site-id> rollback <release-i
 niho-edit --studio --origin <studio-origin> --site <site-id> publish --site
 niho-edit --studio --origin <studio-origin> --site <site-id> publish --changed
 niho-edit --studio --origin <studio-origin> --site <site-id> publish --all
+niho-edit --studio --origin <studio-origin> --site <site-id> publish --migration-all
 niho-edit [--studio] --origin <https-origin> --site <site-id> history <page-id> --locale <locale> [--cursor <cursor>]
 niho-edit [--studio] --origin <https-origin> --site <site-id> restore <page-id> <revision> --locale <locale> (--expected-version <version> | --json <snapshot-file|->)
 niho-edit --origin <https-origin> --site <site-id> page-release-set-plan --json <items-file|-> --operation-id <uuid-v4>
@@ -112,6 +113,7 @@ Studio 内サイトの GUI 操作と niho-edit --studio の対応
   サイト全体の公開履歴・復元                  site-history / rollback <release-id>
   共通設定の公開                              publish --site
   全ページ再生成（移行・コード変更時のみ）    publish --all
+  noindex 検証 host へ取り込みページを分割反映  publish --migration-all
   NIHO フォームの接続                        page-embed-register → apply / save
   独自ドメイン・noindex・許可 origin           site-public-read → site-public-save
   サイト共通 SEO                             site-seo-read → site-seo-save

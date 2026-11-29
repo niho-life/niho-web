@@ -3026,7 +3026,9 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
     parentOrigin: target.verificationOrigin, allowedPathPrefix: "/s/migration-fixture/" };
   const token = Buffer.from(JSON.stringify(launch)).toString("base64url") + "." + "b".repeat(43);
   const embedConnections = [{ sourceUrl: origin + "/", refId, src: `https://niho.life/embed/inquiry/example?launchToken=${token}` }];
-  await setFixturePublicPolicy(h, site, { frameOrigins: ["https://niho.life"], resourceOrigins: [] });
+  await setFixturePublicPolicy(h, site, { frameOrigins: ["https://niho.life"], resourceOrigins: [],
+    seo: { siteName: null, description: null, defaultOgImage: null, verificationTags: [], organization: null,
+      robotsPolicy: "noindex", ga4MeasurementId: null } });
   const document = (pageId, locale, revision, title, body = []) => ({
     document: { schemaVersion: 1, siteId, pageId, locale, revision, title, tokens: {}, body }
   });
@@ -3271,6 +3273,65 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
   assert.equal((await publicHtml("/")).status, 404);
   assert.equal(counts("managed_page_publications"), 0);
   const operations = `/api/edit/v1/sites/${site.siteId}/operations/`;
+  const publishMigration = async (scope, pages) => {
+    const pending = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200);
+    return body(await h.send(MANAGEMENT_ORIGIN, "POST", operations + "site.publish",
+      { expectedVersion: pending.version, scope, ...(pages ? { pages } : {}) }), 200);
+  };
+  const publishedPages = result.mapping.pages.filter(({ path }) => path === "/" || path === "/deferred");
+  const homePage = publishedPages.find(({ path }) => path === "/");
+  const deferredPage = publishedPages.find(({ path }) => path === "/deferred");
+  assert.ok(homePage && deferredPage);
+  const previewHostname = new URL(target.verificationOrigin).hostname;
+  const primaryHost = h.sqlite.prepare("SELECT hostname, path_prefix, noindex FROM managed_site_hosts WHERE site_id = ? AND is_primary = 1").get(site.siteId);
+  assert.ok(primaryHost, "the imported site has a primary host");
+  const temporaryDomain = `migration-offsite-${site.siteId.toLowerCase().replace(/[^a-z0-9-]/gu, "")}.example.test`;
+  h.sqlite.prepare("UPDATE managed_site_hosts SET hostname = ?, path_prefix = '', noindex = 0 WHERE site_id = ? AND is_primary = 1")
+    .run(temporaryDomain, site.siteId);
+  const wrongBase = await h.send(MANAGEMENT_ORIGIN, "POST", operations + "site.publish", {
+    expectedVersion: (await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200)).version,
+    scope: "migration-pages", pages: [{ pageId: homePage.pageId, locale: homePage.locale }]
+  });
+  assert.equal(wrongBase.status, 409, "migration batches cannot publish to a configured production domain");
+  h.sqlite.prepare("UPDATE managed_site_hosts SET hostname = ?, path_prefix = ?, noindex = ? WHERE site_id = ? AND hostname = ?")
+    .run(primaryHost.hostname, primaryHost.path_prefix, primaryHost.noindex, site.siteId, temporaryDomain);
+  h.sqlite.prepare("UPDATE managed_site_hosts SET noindex = 0 WHERE site_id = ? AND hostname = ?").run(site.siteId, previewHostname);
+  const exposedHostAttempt = await h.send(MANAGEMENT_ORIGIN, "POST", operations + "site.publish", {
+    expectedVersion: (await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200)).version,
+    scope: "migration-pages", pages: [{ pageId: homePage.pageId, locale: homePage.locale }]
+  });
+  assert.equal(exposedHostAttempt.status, 409, "migration batches require their noindex verification host");
+  h.sqlite.prepare("UPDATE managed_site_hosts SET noindex = 1 WHERE site_id = ? AND hostname = ?").run(site.siteId, previewHostname);
+  await publishMigration("migration-pages", [{ pageId: homePage.pageId, locale: homePage.locale }]);
+  const partialHome = await publishedSiteRequest(new Request(`${target.verificationOrigin}/s/migration-fixture/`,
+    { headers: { "Cache-Control": "no-cache" } }), h.env);
+  assert.equal(partialHome.status, 200);
+  assert.equal(partialHome.headers.get("X-Robots-Tag"), "noindex, nofollow");
+  const manifestKey = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
+  const partialManifest = await (await h.env.CMS_OBJECTS.get(manifestKey)).json();
+  assert.equal(partialManifest.publicBaseUrl, `${target.verificationOrigin}/s/migration-fixture`);
+  const partialDeferred = await publishedSiteRequest(new Request(`${target.verificationOrigin}/s/migration-fixture/deferred/notice`,
+    { headers: { "Cache-Control": "no-cache" } }), h.env);
+  assert.equal(partialDeferred.status, 404, "not-yet-migrated pages are absent from the noindex preview manifest");
+  const incomplete = await h.send(MANAGEMENT_ORIGIN, "POST", operations + "site.publish", {
+    expectedVersion: (await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200)).version,
+    scope: "migration-finalize"
+  });
+  assert.equal(incomplete.status, 409, "CMS routes cannot finalize before every published page route is present");
+  await publishMigration("migration-pages", [{ pageId: deferredPage.pageId, locale: deferredPage.locale }]);
+  const deferredRevision = h.sqlite.prepare("SELECT published_revision FROM managed_pages WHERE site_id = ? AND page_id = ? AND locale = ?")
+    .get(site.siteId, deferredPage.pageId, deferredPage.locale).published_revision;
+  h.sqlite.prepare("UPDATE managed_pages SET published_revision = ? WHERE site_id = ? AND page_id = ? AND locale = ?")
+    .run(deferredRevision + 1, site.siteId, deferredPage.pageId, deferredPage.locale);
+  const staleRoute = await h.send(MANAGEMENT_ORIGIN, "POST", operations + "site.publish", {
+    expectedVersion: (await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200)).version,
+    scope: "migration-finalize"
+  });
+  assert.equal(staleRoute.status, 409, "migration finalize requires each route to match the published revision");
+  h.sqlite.prepare("UPDATE managed_pages SET published_revision = ? WHERE site_id = ? AND page_id = ? AND locale = ?")
+    .run(deferredRevision, site.siteId, deferredPage.pageId, deferredPage.locale);
+  await publishMigration("migration-finalize");
+  assert.equal(counts("managed_page_publications"), 2);
   const publishAll = async () => {
     const pending = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200);
     return body(await h.send(MANAGEMENT_ORIGIN, "POST", operations + "site.publish", { expectedVersion: pending.version, scope: "all" }), 200);

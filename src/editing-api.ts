@@ -105,10 +105,14 @@ export type EditingSitePublicationHistory = {
   }[];
 };
 export type EditingSitePublicationRollbackResult = { readonly status: "rolled_back"; readonly releaseId: string } | { readonly status: "conflict" } | { readonly status: "not_found" };
-export type EditingSitePublishInput = { readonly expectedVersion: string } & (
+export type EditingSitePublishScope =
   | { readonly scope: "site" | "changed" | "all" }
   | { readonly scope: "pages"; readonly pages: readonly Pick<EditingPageTarget, "pageId" | "locale">[] }
-);
+  /** 初回取り込みの検証 host に限って、公開済みの原本ページを小分けに反映する。 */
+  | { readonly scope: "migration-pages"; readonly pages: readonly Pick<EditingPageTarget, "pageId" | "locale">[] }
+  /** 全ページの反映後、CMS の静的 route と redirect を追加して検証 manifest を完成させる。 */
+  | { readonly scope: "migration-finalize" };
+export type EditingSitePublishInput = { readonly expectedVersion: string } & EditingSitePublishScope;
 
 export type EditingSitePublishResult =
   | { readonly status: "released"; readonly urls: readonly string[]; readonly elapsedMs: number; readonly warnings: readonly EditorReleaseWarning[] }
@@ -611,7 +615,14 @@ export const EDITING_OPERATIONS = Object.freeze([
         properties: Object.freeze({ siteId: Object.freeze({ type: "string" }), expectedVersion: versionSchema, scope: Object.freeze({ const: "pages" }),
           pages: Object.freeze({ type: "array", minItems: 1, maxItems: 500, items: Object.freeze({ type: "object",
             required: Object.freeze(["pageId", "locale"]), additionalProperties: false,
-            properties: Object.freeze({ pageId: Object.freeze({ type: "string" }), locale: Object.freeze({ type: "string" }) }) }) }) }) })
+            properties: Object.freeze({ pageId: Object.freeze({ type: "string" }), locale: Object.freeze({ type: "string" }) }) }) }) }) }),
+      Object.freeze({ type: "object", required: Object.freeze(["siteId", "expectedVersion", "scope", "pages"]), additionalProperties: false,
+        properties: Object.freeze({ siteId: Object.freeze({ type: "string" }), expectedVersion: versionSchema, scope: Object.freeze({ const: "migration-pages" }),
+          pages: Object.freeze({ type: "array", minItems: 1, maxItems: 20, items: Object.freeze({ type: "object",
+            required: Object.freeze(["pageId", "locale"]), additionalProperties: false,
+            properties: Object.freeze({ pageId: Object.freeze({ type: "string" }), locale: Object.freeze({ type: "string" }) }) }) }) }) }),
+      Object.freeze({ type: "object", required: Object.freeze(["siteId", "expectedVersion", "scope"]), additionalProperties: false,
+        properties: Object.freeze({ siteId: Object.freeze({ type: "string" }), expectedVersion: versionSchema, scope: Object.freeze({ const: "migration-finalize" }) }) })
     ]) }),
     resultSchema: sitePublishResultSchema,
     errors: Object.freeze(["authentication_required", "forbidden", "host_contract_violation", "host_failure", "invalid_request", "method_not_allowed", "not_found", "version_conflict"] as const)
@@ -1493,17 +1504,20 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
       try { body = await readBody(request, 64 * 1024); } catch { return fail("invalid_request", 400); }
       if (!body || !validVersion(body.expectedVersion)) return fail("invalid_request", 400);
       let input: EditingSitePublishInput;
-      if (body.scope === "pages") {
+      if (body.scope === "pages" || body.scope === "migration-pages") {
         if (!exactKeys(body, ["expectedVersion", "scope", "pages"]) || !Array.isArray(body.pages)
-          || body.pages.length < 1 || body.pages.length > 500) return fail("invalid_request", 400);
+          || body.pages.length < 1 || body.pages.length > (body.scope === "pages" ? 500 : 20)) return fail("invalid_request", 400);
         try {
           const pages = body.pages.map((page) => {
             if (!page || typeof page !== "object" || Array.isArray(page) || !exactKeys(page, ["pageId", "locale"])) throw new Error("invalid page target");
             return { pageId: identifier(page.pageId, "$pageId"), locale: localeCode(page.locale, "$locale") };
           });
           if (new Set(pages.map(({ pageId, locale }) => pageId + "\u0000" + locale)).size !== pages.length) return fail("invalid_request", 400);
-          input = { expectedVersion: body.expectedVersion, scope: "pages", pages };
+          input = { expectedVersion: body.expectedVersion, scope: body.scope, pages };
         } catch { return fail("invalid_request", 400); }
+      } else if (body.scope === "migration-finalize") {
+        if (!exactKeys(body, ["expectedVersion", "scope"])) return fail("invalid_request", 400);
+        input = { expectedVersion: body.expectedVersion, scope: "migration-finalize" };
       } else {
         if (!exactKeys(body, ["expectedVersion", "scope"]) || body.scope !== "site" && body.scope !== "changed" && body.scope !== "all")
           return fail("invalid_request", 400);
