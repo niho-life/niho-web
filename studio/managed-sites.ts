@@ -1319,6 +1319,13 @@ async function publishedCmsSnapshots(store: CmsStore, siteId: string) {
   return Promise.all([...refs.values()].map((id) => store.snapshot(siteId, id)));
 }
 
+async function publishedCmsSnapshotForLocale(store: CmsStore, siteId: string, locale: string) {
+  const row = await store.db.prepare("SELECT state_json FROM managed_cms_state WHERE site_id = ?1").bind(siteId).first<{ state_json: string }>();
+  const state = row ? JSON.parse(row.state_json) as Site["state"] : null;
+  const releaseId = state?.localizedReleases?.[locale]?.id ?? (state?.locale === locale ? state.current?.id : undefined);
+  return releaseId ? store.snapshot(siteId, releaseId) : undefined;
+}
+
 function publicReleaseRedirects(pageRedirects: readonly ManagedSiteRedirect[], cmsSnapshots: readonly CmsReleaseSnapshot[]): ManagedSiteRedirect[] {
   const redirects = new Map<string, ManagedSiteRedirect>();
   for (const redirect of pageRedirects) redirects.set(redirect.locale + "\u0000" + redirect.fromPath, redirect);
@@ -1495,7 +1502,9 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
     } catch { return failed(""); }
   }
   try {
-    const previousCmsSnapshots = await publishedCmsSnapshots(store, siteId);
+    // Migration publishes one page per request. Avoid decoding every locale's full CMS
+    // release for fixed pages; a CMS-bound page loads only the release it needs below.
+    const previousCmsSnapshots = migrationPages ? [] : await publishedCmsSnapshots(store, siteId);
     const cmsSnapshots = cmsNext ? [...previousCmsSnapshots.filter(({ locale }) => locale !== cmsNext!.snapshot.locale), cmsNext.snapshot] : previousCmsSnapshots;
     const cmsById = new Map(cmsSnapshots.map((snapshot) => [snapshot.releaseId, snapshot]));
     const cmsByLocale = new Map(cmsSnapshots.map((snapshot) => [snapshot.locale, snapshot]));
@@ -1519,8 +1528,13 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
         const target = { siteId, pageId: page.page_id, locale: page.locale };
         const bindings = bindingsJson ? parseCmsPageBindings(JSON.parse(bindingsJson), target) : null;
         const cmsBound = !!bindings && page.locale === cmsNext?.snapshot.locale;
-        const cms = cmsBound ? cmsNext!.snapshot : bindings ? current || unrecorded && !releaseId ? cmsByLocale.get(page.locale)
-          : releaseId ? cmsById.get(releaseId) ?? await store.snapshot(siteId, releaseId) : undefined : undefined;
+        let cms: CmsReleaseSnapshot | undefined;
+        if (cmsBound) cms = cmsNext!.snapshot;
+        else if (bindings) {
+          if (current || unrecorded && !releaseId) {
+            cms = migrationPages ? await publishedCmsSnapshotForLocale(store, siteId, page.locale) : cmsByLocale.get(page.locale);
+          } else if (releaseId) cms = cmsById.get(releaseId) ?? await store.snapshot(siteId, releaseId);
+        }
         if (bindings && (!cms || cms.locale !== page.locale)) throw new Error("missing CMS release");
         if (cms) cmsById.set(cms.releaseId, cms);
         // 項目の URL は詳細の親パス基準。ページ自身のパスは公開しない。
@@ -1556,7 +1570,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
       FROM managed_site_redirects WHERE site_id = ?1 ORDER BY from_path`).bind(siteId).all<ManagedSiteRedirect>();
     if (!redirectRows.success) throw new Error("managed redirect lookup failed");
     const previousCmsRedirectSources = new Set(previousCmsSnapshots.flatMap((snapshot) => snapshot.redirects.map(({ from }) => from)));
-    const redirectSources = migrationPages ? redirectRows.results ?? [] : publishShared || !edition.manifest ? redirectRows.results ?? []
+    const redirectSources = migrationPages ? edition.manifest?.redirects ?? redirectRows.results ?? [] : publishShared || !edition.manifest ? redirectRows.results ?? []
       : (edition.manifest.redirects ?? []).filter(({ fromPath }) => !cmsNext || !previousCmsRedirectSources.has(fromPath));
     const result = await prepareManagedPagePublicationBatch({ store, siteId, targets,
       replacePages: migrationPages ? [...selected].map((key) => { const [pageId, locale] = key.split("\u0000"); return { pageId: pageId!, locale: locale! }; })
