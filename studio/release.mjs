@@ -59,6 +59,9 @@ export function readReleaseSettings(env) {
   const previewOrigin = env.PUBLIC_SITES_PREVIEW_ORIGIN
     ? requireValue(env, "PUBLIC_SITES_PREVIEW_ORIGIN", (value) => value !== studioOrigin && value !== publicOrigin && isHttpsOrigin(value))
     : null;
+  const smokePublicOrigin = env.STUDIO_SMOKE_PUBLIC_ORIGIN
+    ? requireValue(env, "STUDIO_SMOKE_PUBLIC_ORIGIN", (value) => value === publicOrigin || (previewOrigin !== null && value === previewOrigin))
+    : publicOrigin;
   const accessIssuer = requireValue(env, "STUDIO_ACCESS_ISSUER", isHttpsOrigin);
   const accessAudience = requireValue(env, "STUDIO_ACCESS_AUDIENCE", (value) => /^[a-f0-9]{64}$/iu.test(value));
   const project = requireValue(env, "STUDIO_SMOKE_PROJECT_ID", (value) => identifier.test(value));
@@ -69,7 +72,7 @@ export function readReleaseSettings(env) {
   });
   const clientId = requireValue(env, "STUDIO_SMOKE_ACCESS_CLIENT_ID", (value) => serviceClientId.test(value));
   const clientSecret = requireValue(env, "STUDIO_SMOKE_ACCESS_CLIENT_SECRET", (value) => /^[\x21-\x7e]{32,512}$/u.test(value));
-  return { accountId, databaseId, studioOrigin, publicOrigin, previewOrigin, accessIssuer, accessAudience, project, site, publicPath, clientId, clientSecret };
+  return { accountId, databaseId, studioOrigin, publicOrigin, previewOrigin, smokePublicOrigin, accessIssuer, accessAudience, project, site, publicPath, clientId, clientSecret };
 }
 
 export function pendingMigrations(stdout) {
@@ -157,6 +160,7 @@ export function writeConfig(directory, settings) {
   const config = JSON.parse(readFileSync(join(studio, "wrangler.json"), "utf8"));
   delete config.$schema;
   config.name = workerName;
+  config.limits = { ...config.limits, cpu_ms: 300000 };
   config.main = resolve(studio, config.main);
   config.assets.directory = resolve(studio, config.assets.directory);
   config.routes = [settings.studioOrigin, settings.publicOrigin].map((origin) => ({ pattern: new URL(origin).hostname, custom_domain: true }));
@@ -193,7 +197,7 @@ function savePreviousVersion(version) {
 
 function smokeRequest(settings, request = fetch) {
   async function getResponse(label, path, publicPage = false) {
-    const origin = publicPage ? settings.publicOrigin : settings.studioOrigin;
+    const origin = publicPage ? settings.smokePublicOrigin : settings.studioOrigin;
     const headers = { "Cache-Control": "no-cache" };
     if (!publicPage) Object.assign(headers, { "CF-Access-Client-Id": settings.clientId, "CF-Access-Client-Secret": settings.clientSecret });
     try {

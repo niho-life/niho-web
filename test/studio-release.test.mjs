@@ -32,6 +32,7 @@ test("release preflight rejects missing settings and unsuitable Access credentia
   });
   assert.throws(() => readReleaseSettings({ ...env, PUBLIC_SITES_ORIGIN: env.STUDIO_ORIGIN }), /PUBLIC_SITES_ORIGIN/u);
   assert.throws(() => readReleaseSettings({ ...env, PUBLIC_SITES_PREVIEW_ORIGIN: env.PUBLIC_SITES_ORIGIN }), /PUBLIC_SITES_PREVIEW_ORIGIN/u);
+  assert.throws(() => readReleaseSettings({ ...env, STUDIO_SMOKE_PUBLIC_ORIGIN: "https://other.example.test" }), /STUDIO_SMOKE_PUBLIC_ORIGIN/u);
   assert.throws(() => readReleaseSettings({ ...env, STUDIO_SMOKE_PUBLIC_PATH: "/s/example/../../unexpected" }), /STUDIO_SMOKE_PUBLIC_PATH/u);
   assert.throws(() => readReleaseSettings({ ...env, STUDIO_SMOKE_ACCESS_CLIENT_ID: "fixture-user@example.test" }), /STUDIO_SMOKE_ACCESS_CLIENT_ID/u);
   assert.throws(() => readReleaseSettings({ ...env, STUDIO_SMOKE_ACCESS_CLIENT_SECRET: undefined }), /STUDIO_SMOKE_ACCESS_CLIENT_SECRET/u);
@@ -44,6 +45,8 @@ test("release preflight rejects missing settings and unsuitable Access credentia
   const settings = readReleaseSettings(env);
   assert.equal(settings.site, env.STUDIO_SMOKE_SITE_ID);
   assert.equal(settings.clientId, env.STUDIO_SMOKE_ACCESS_CLIENT_ID);
+  assert.equal(settings.smokePublicOrigin, env.PUBLIC_SITES_ORIGIN);
+  assert.equal(readReleaseSettings({ ...env, STUDIO_SMOKE_PUBLIC_ORIGIN: env.PUBLIC_SITES_PREVIEW_ORIGIN }).smokePublicOrigin, env.PUBLIC_SITES_PREVIEW_ORIGIN);
 });
 
 test("release parses Wrangler list and blocks pending migrations outside the additive allowlist", () => {
@@ -101,6 +104,7 @@ test("release builds a private Wrangler config from external settings", () => {
     assert.equal(config.vars.ACCESS_AUDIENCE, env.STUDIO_ACCESS_AUDIENCE);
     assert.equal(config.vars.PUBLIC_SITES_ORIGIN, env.PUBLIC_SITES_ORIGIN);
     assert.equal(config.vars.PUBLIC_SITES_PREVIEW_ORIGIN, env.PUBLIC_SITES_PREVIEW_ORIGIN);
+    assert.deepEqual(config.limits, { cpu_ms: 300000 });
     assert.equal(config.keep_vars, true);
     assert.deepEqual(config.secrets.required, ["KAMAKURA_STUDIO_BRIDGE_SECRET"]);
     assert.deepEqual(config.routes.map(({ pattern }) => pattern), ["studio.example.test", "public.example.test"]);
@@ -117,8 +121,8 @@ test("release builds a private Wrangler config from external settings", () => {
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
-function smokeFixture(publishedPageCount, publicResponse) {
-  const settings = readReleaseSettings(env);
+function smokeFixture(publishedPageCount, publicResponse, overrides = {}) {
+  const settings = readReleaseSettings({ ...env, ...overrides });
   const assets = {
     entry: "/assets/app-aaaaaa111111.js", chunkPath: "/assets/chunks/project-dashboard-AAA11111.js",
     script: Buffer.from("fixture entry"), chunk: Buffer.from("fixture chunk")
@@ -134,7 +138,7 @@ function smokeFixture(publishedPageCount, publicResponse) {
     const url = new URL(rawUrl);
     requests.push(url.pathname);
     assert.equal(options.redirect, "error");
-    if (url.origin === settings.publicOrigin) {
+    if (url.origin === settings.smokePublicOrigin) {
       assert.equal(options.headers["CF-Access-Client-Id"], undefined);
       assert.equal(options.headers["CF-Access-Client-Secret"], undefined);
       assert.equal(url.pathname, settings.publicPath);
@@ -168,6 +172,15 @@ test("release smoke sends the service token only to Studio and checks build asse
     ? Response.json({ error: "forbidden" }, { status: 403 }) : request(url, options), readRegisteredSite), /HTTP 403/u);
   await assert.rejects(() => smokeStudio(settings, assets, () => { throw new TypeError("redirect"); }, readRegisteredSite), /service token/u);
   await assert.rejects(() => smokeStudio(settings, assets, request, async () => ({ slug: "other-site", publishedPageCount: 1 })), /登録済み slug/u);
+});
+
+test("release smoke can read the preview origin and still validate the canonical production URL", async () => {
+  const { settings, assets, readRegisteredSite, requests, request } = smokeFixture(1,
+    () => new Response(`<meta property="og:url" content="${env.PUBLIC_SITES_ORIGIN}${env.STUDIO_SMOKE_PUBLIC_PATH}">`, {
+      headers: { "Content-Type": "text/html" }
+    }), { STUDIO_SMOKE_PUBLIC_ORIGIN: env.PUBLIC_SITES_PREVIEW_ORIGIN });
+  await smokeStudio(settings, assets, request, readRegisteredSite);
+  assert.deepEqual(requests, [`/api/edit/v1/sites/${settings.site}/capabilities`, assets.entry, assets.chunkPath, settings.publicPath]);
 });
 
 test("release smoke accepts an unpublished managed site only when its public path returns a safe 404", async () => {
