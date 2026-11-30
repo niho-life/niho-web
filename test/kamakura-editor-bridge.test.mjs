@@ -24,6 +24,9 @@ async function loadKamakuraCatalogContract() {
 const contract = await loadKamakuraCatalogContract();
 const communityDinnerTitle = "Kamakura: Community Dinner with Locals  | NIHO kamakura -- Shared living-room in Kamakura, where tourists and locals can get together";
 const legacyEditingDiscovery = JSON.parse(await readFile(new URL("./fixtures/kamakura-legacy-editing-discovery.json", import.meta.url), "utf8"));
+const legacyStyleAwareReleaseOperations = JSON.parse(await readFile(new URL("./fixtures/kamakura-style-aware-release-operations.json", import.meta.url), "utf8"));
+const legacyStyleAwareDiscovery = { ...legacyEditingDiscovery,
+  operations: [...legacyEditingDiscovery.operations, ...legacyStyleAwareReleaseOperations] };
 
 async function loadStudioWorker() {
   const result = await build({
@@ -768,7 +771,7 @@ test("Kamakura Worker accepts valid long titles and separates contract errors fr
   bindingResponseFactory = async (request) => {
     const upstreamUrl = new URL(request.url);
     if (upstreamUrl.pathname.endsWith("/capabilities") && upstreamUrl.search === "?features=site.styles") {
-      return Response.json(legacyEditingDiscovery);
+      return Response.json(legacyStyleAwareDiscovery);
     }
     if (upstreamUrl.pathname.endsWith("/operations/site.styles.read")) return Response.json({
       draft: { version: "draft-styles-v1", styles: { tokens: {} } },
@@ -781,9 +784,14 @@ test("Kamakura Worker accepts valid long titles and separates contract errors fr
     const legacyStyleCapabilities = await callEditingApi("/sites/kamakura/capabilities?features=site.styles");
     assert.equal(legacyStyleCapabilities.status, 200, await legacyStyleCapabilities.clone().text());
     const legacyDiscovery = parseEditingApiDiscovery(await legacyStyleCapabilities.json(), "kamakura");
-    assert.deepEqual(legacyDiscovery.operations.map(({ id }) => id), ["pages.inspect", "pages.read", "pages.save", "pages.apply", "site.styles.read"]);
+    assert.deepEqual(legacyDiscovery.operations.map(({ id }) => id), ["pages.inspect", "pages.read", "pages.save", "pages.apply", "site.styles.read",
+      "pages.release-plan", "pages.release", "pages.release-set-plan", "pages.release-set"]);
     assert.equal(legacyDiscovery.operations.find(({ id }) => id === "pages.apply").path,
       EDITING_OPERATIONS.find(({ id }) => id === "pages.apply").path);
+    for (const id of ["pages.release-plan", "pages.release", "pages.release-set-plan", "pages.release-set"]) {
+      assert.equal(legacyDiscovery.operations.find(({ id: operationId }) => operationId === id).path,
+        EDITING_OPERATIONS.find(({ id: operationId }) => operationId === id).path, `${id} feature path is normalized`);
+    }
     const legacyStyleRead = await callEditingApi("/sites/kamakura/operations/site.styles.read");
     assert.equal(legacyStyleRead.status, 200, await legacyStyleRead.clone().text());
     assert.deepEqual(await legacyStyleRead.json(), {
@@ -808,6 +816,21 @@ test("Kamakura Worker accepts valid long titles and separates contract errors fr
     assert.equal(invalidLegacyLog?.[1].contractDiagnostic?.operationId, "pages.apply");
     assert.match(invalidLegacyLog?.[1].contractDiagnostic?.fingerprintPrefix ?? "", /^[a-f0-9]{16}$/u);
     assert.equal(JSON.stringify(invalidLegacyLog).includes("inputSchema"), false, "拒否理由だけを記録し、契約本文は記録しない");
+
+    bindingResponseFactory = async (request) => {
+      const upstreamUrl = new URL(request.url);
+      if (upstreamUrl.pathname.endsWith("/capabilities") && upstreamUrl.search === "?features=site.styles") {
+        return Response.json({ ...legacyStyleAwareDiscovery, operations: legacyStyleAwareDiscovery.operations.map((operation) => operation.id === "pages.release-plan"
+          ? { ...operation, inputSchema: { ...operation.inputSchema, additionalProperties: true } } : operation) });
+      }
+      return validLegacyBindingResponseFactory(request);
+    };
+    const invalidLegacyReleaseSchema = await callEditingApi("/sites/kamakura/capabilities?features=site.styles");
+    assert.equal(invalidLegacyReleaseSchema.status, 502, "a changed style-aware release schema fails closed");
+    const invalidReleaseBody = await invalidLegacyReleaseSchema.json();
+    const invalidReleaseLog = bridgeLogs.findLast(([, fields]) => fields.supportId === invalidReleaseBody.supportId);
+    assert.equal(invalidReleaseLog?.[1].contractDiagnostic?.reason, "operation_fingerprint_mismatch");
+    assert.equal(invalidReleaseLog?.[1].contractDiagnostic?.operationId, "pages.release-plan");
     bindingResponseFactory = validLegacyBindingResponseFactory;
   } finally { bindingResponseFactory = currentBindingResponseFactory; }
 
