@@ -263,6 +263,7 @@ const DIRECTORY_OG_SOURCES = new Map<string, ReadonlySet<string>>([
 ]);
 const COMMON_PAGE_ID = KAMAKURA_COMMON_PAGE_ID;
 const MAX_PENDING_INVITATIONS = 100;
+const INVITATION_EXPIRY_DAYS = 7;
 const MAX_DIRECTORY_PROJECTS = 100;
 const MAX_PROJECT_MEMBERS = 500;
 const MAX_DIRECTORY_MEMBER_ROWS = MAX_DIRECTORY_PROJECTS * MAX_PROJECT_MEMBERS;
@@ -1091,10 +1092,10 @@ async function createInvitation(request: Request, env: Env, identity: AccessIden
   exactKeys(body, ["email", "role", "expiresInDays"]);
   const email = normalizeEmail(body.email, InvalidInputError);
   if (!validRole(body.role)) throw new InvalidInputError("invalid role");
-  if (!Number.isSafeInteger(body.expiresInDays) || (body.expiresInDays as number) < 1 || (body.expiresInDays as number) > 7) throw new InvalidInputError("invalid expiry");
+  if (body.expiresInDays !== INVITATION_EXPIRY_DAYS) throw new InvalidInputError("invalid expiry");
   const role = body.role;
   const now = Math.floor(Date.now() / 1000);
-  const expiresAt = now + (body.expiresInDays as number) * 86_400;
+  const expiresAt = now + INVITATION_EXPIRY_DAYS * 86_400;
   const token = randomToken();
   const hash = await tokenHash(token);
   const invitationId = crypto.randomUUID();
@@ -1133,7 +1134,7 @@ async function createInvitation(request: Request, env: Env, identity: AccessIden
   if (!context) return json({ error: "forbidden" }, 403);
   if (!validName(context.project_name) || !validName(context.site_name)) throw new Error("invalid stored project");
   if (!changed(results[1])) return json({ error: "operation_rejected" }, 409);
-  const deliveryStatus = await sendInvitationEmail(env, email, context.project_name, context.site_name, role, body.expiresInDays as number, invitationUrl.href);
+  const deliveryStatus = await sendInvitationEmail(env, email, context.project_name, context.site_name, role, INVITATION_EXPIRY_DAYS, invitationUrl.href);
   return json({
     status: "created",
     invitation: { id: invitationId, email, role, expiresAt: unixTimestamp(expiresAt) },
