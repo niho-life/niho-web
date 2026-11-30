@@ -170,6 +170,15 @@ test("CMS list more keeps the first page visible and puts the remaining cards in
     assert.ok(disclosure);
     assert.equal(disclosure.querySelector(":scope > ul").children.length, 3, "overflow items remain list items inside a nested list");
   } finally { listDom.window.close(); }
+  const orderedPage = parsePageDocument({ ...listPage, pageId: "ordered-article-list", body: [{ ...listPage.body[0], id: "ordered-list", tag: "ol", attrs: { start: 7, reversed: true } }] });
+  const orderedProjection = resolveCmsPageBindings(orderedPage, { ...listBindings, pageId: "ordered-article-list" }, { schema: model, items: articles });
+  const orderedDom = new JSDOM(renderPageToHtml(orderedProjection));
+  try {
+    const overflowList = orderedDom.window.document.querySelector("details > ol");
+    assert.ok(overflowList);
+    assert.equal(overflowList.getAttribute("start"), "6", "overflow numbering continues after the initially visible reversed item");
+    assert.equal(overflowList.hasAttribute("reversed"), true);
+  } finally { orderedDom.window.close(); }
   assert.throws(() => parseCmsPageBindings({ ...bindings, lists: [{ ...bindings.lists[0], more: false }] }), /more/u);
 });
 

@@ -504,7 +504,7 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
     if (++count > 5000) fail("$bindings", "CMS page exceeds the node limit");
     if (node.type !== "element") return node;
     const copy: ElementNode = { ...node, id: repeated ? newId() : node.id, ...(node.attrs ? { attrs: { ...node.attrs } } : {}),
-      children: project(node.children, item, fields, repeated, references, node.tag) };
+      children: project(node.children, item, fields, repeated, references, node) };
     if (repeated) {
       repeated.set(node.id, copy.id);
       if (copy.interaction?.type === "carousel") {
@@ -516,32 +516,36 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
     return copy;
   }
   function project(nodes: readonly PageNode[], item: CmsItemRevision | undefined, fields: readonly CmsPageFieldBinding[], repeated: Map<string, string> | undefined,
-    references: readonly CmsPageReferenceListBinding[] | undefined, parentTag?: string): PageNode[] {
+    references: readonly CmsPageReferenceListBinding[] | undefined, parent?: ElementNode): PageNode[] {
     // 値が空の結び付けが指す要素（または祖先）は出さない。
     const hidden = item ? new Set(fields.flatMap((binding) => binding.hideWhenEmpty !== undefined && emptyValue(item.values[binding.fieldId])
       ? [binding.hideWhenEmpty === true ? binding.nodeId : binding.hideWhenEmpty] : [])) : undefined;
     return nodes.flatMap((node) => {
       if (hidden?.size && node.type === "element" && hidden.has(node.id)) return [];
       const reference = item && node.type === "element" ? references?.find(({ templateNodeId }) => templateNodeId === node.id) : undefined;
-      if (reference) return referencedItems(item!, reference).flatMap((entry) => project([node], entry, reference.fields, new Map(), undefined, parentTag));
+      if (reference) return referencedItems(item!, reference).flatMap((entry) => project([node], entry, reference.fields, new Map(), undefined, parent));
       const list = node.type === "element" ? lists.get(node.id) : undefined;
       if (!list) return [projectNode(node, item, fields, repeated, references)];
       const entries = listItems(list, listItemsSource, schema, detailItem);
       const visible = entries.slice(0, list.limit).map((entry) => projectNode(node, entry, list.fields, new Map(), list.references));
       if (!list.more || entries.length <= list.limit) return visible;
-      const listItemTemplate = node.type === "element" && node.tag === "li" && (parentTag === "ul" || parentTag === "ol");
+      const listParent = node.type === "element" && node.tag === "li" && (parent?.tag === "ul" || parent?.tag === "ol") ? parent : undefined;
+      const listItemTemplate = !!listParent;
       const generatedNodes = listItemTemplate ? 4 : 2;
       if (count + generatedNodes > 5000) fail("$bindings", "CMS page exceeds the node limit");
       count += generatedNodes;
       const label = page.locale.toLowerCase().startsWith("en") ? "See more" : "もっとみる";
       const summary: ElementNode = { type: "element", id: newId(), tag: "summary", style: { base: { gridColumn: "1 / -1" } }, children: [{ type: "text", text: label }] };
+      const overflow = entries.slice(list.limit).flatMap((entry) => projectNode(node, entry, list.fields, new Map(), list.references));
+      const overflowList: ElementNode | undefined = listParent ? { type: "element", id: newId(), tag: listParent.tag,
+        ...(listParent.tag === "ol" ? { attrs: { ...(listParent.attrs?.reversed === true ? { reversed: true } : {}),
+          start: (typeof listParent.attrs?.start === "number" ? listParent.attrs.start : listParent.attrs?.reversed === true ? entries.length : 1) +
+            (listParent.attrs?.reversed === true ? -list.limit : list.limit) } } : {}), children: overflow } : undefined;
       const disclosure: ElementNode = { type: "element", id: newId(), tag: "details",
         style: { base: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(12rem, 1fr))", gap: "16px", gridColumn: "1 / -1" } },
-        children: [summary, ...(listItemTemplate ? [{ type: "element" as const, id: newId(), tag: "ul" as const,
-          children: entries.slice(list.limit).flatMap((entry) => projectNode(node, entry, list.fields, new Map(), list.references)) }] :
-          entries.slice(list.limit).flatMap((entry) => projectNode(node, entry, list.fields, new Map(), list.references)))] };
-      return listItemTemplate ? [...visible, { type: "element", id: newId(), tag: "li", style: { base: { gridColumn: "1 / -1" } }, children: [disclosure] }] :
-        [...visible, disclosure];
+        children: [summary, ...(overflowList ? [overflowList] : overflow)] };
+      const wrapper: ElementNode | undefined = listParent ? { type: "element", id: newId(), tag: "li", style: { base: { gridColumn: "1 / -1" } }, children: [disclosure] } : undefined;
+      return wrapper ? [...visible, wrapper] : [...visible, disclosure];
     });
   }
   const body = project(page.body, detailItem, detail?.fields ?? [], undefined, detail?.references);
