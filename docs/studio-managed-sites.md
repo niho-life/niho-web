@@ -75,9 +75,11 @@ GA4 には計測用に限定した接続先を許可する。標準操作の run
 
 ## CLI認証
 
-既存外部ホストと、operatorが明示的にgrantを設定済みのStudio-native siteは、従来のAccess service tokenと期限付きD1 grantを使える。新規Projectにservice grantがない場合は、Cloudflare Accessでmember本人が取得した短時間のapplication tokenを `cf-access-token` headerで受ける。Workerはブラウザと同じAccess JWT署名・issuer・audience・期限・subject・email検証を再利用し、さらに現在のD1 membershipへ固定する。人の CLI はこの短期 token を `NIHO_EDIT_TOKEN` で渡す。サイト移行ではAccess Service Authと専用 `site.migration-import` grantを使える。このgrantは owner が対象Project/Siteだけに委任し、期限をService Tokenに合わせ、取込後に削除する。ページ編集・公開のgrantには変換されない。
+既存外部ホストと、operatorが明示的にgrantを設定済みのStudio-native siteは、従来のAccess service tokenと期限付きD1 grantを使える。新規Projectにservice grantがない場合は、Cloudflare Accessでmember本人が取得した短時間のapplication tokenを `cf-access-token` headerで受ける。Workerはブラウザと同じAccess JWT署名・issuer・audience・期限・subject・email検証を再利用し、さらに現在のD1 membershipへ固定する。人の CLI は `NIHO_EDIT_TOKEN` を明示するか、`cloudflared` が保存したtokenを利用できる。サイト移行ではAccess Service Authと専用 `site.migration-import` grantを使える。このgrantは owner が対象Project/Siteだけに委任し、期限をService Tokenに合わせ、取込後に削除する。ページ編集・公開のgrantには変換されない。
 
-CLIはtoken、service credential、Access subjectを標準出力へ含めない。操作IDを使う共通 API は、同じ actor・対象サイトの再送と異なる内容での操作ID再利用を区別する。取得手順は [Studio CLI](studio-cli.md) と [CloudflareのCLI向けAccess手順](https://developers.cloudflare.com/cloudflare-one/tutorials/cli/) を参照する。
+無人処理には目的・対象siteごとのAccess Service Tokenと最小限のD1 grantを使い、Secret Managerで保管する。Cloudflareは1年を既定とし、期限なしも許可する。期限なしの固定secretを避け、期限付き発行と計画的な更新・secretローテーションを選ぶ。token期限の更新にはAccess Service Tokens Write相当のCloudflare API権限が要るため、その権限を通常のniho-edit環境へ渡さない。
+
+niho-editのJSON結果はtoken、service credential、Access subjectを標準出力へ含めない。cloudflaredがログイン時に表示する一時URLは認証情報なので、チャット・Issue・ログへ貼らない。操作IDを使う共通 API は、同じ actor・対象サイトの再送と異なる内容での操作ID再利用を区別する。取得手順は [Studio CLI](studio-cli.md) と [CloudflareのCLI向けAccess手順](https://developers.cloudflare.com/cloudflare-one/tutorials/cli/) を参照する。
 
 ## 画像ライブラリ
 
