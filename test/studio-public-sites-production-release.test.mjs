@@ -38,6 +38,9 @@ test("production config keeps the fixed Worker, bindings and workers.dev only", 
     assert.equal(Object.hasOwn(config, "routes"), false);
     assert.equal(Object.hasOwn(config, "custom_domains"), false);
     assert.equal(config.d1_databases[0].database_id, env.STUDIO_DATABASE_ID);
+    assert.equal(config.d1_databases[0].binding, "DB");
+    assert.equal(config.d1_databases[0].database_name, "niho-web-studio");
+    assert.equal(config.assets.binding, "ASSETS");
     assert.equal(config.r2_buckets[0].bucket_name, "niho-web-studio-cms");
     assert.deepEqual(config.vars, { PUBLIC_SITES_ORIGIN: env.PUBLIC_SITES_ORIGIN,
       PUBLIC_SITES_PREVIEW_ORIGIN: env.PUBLIC_SITES_PREVIEW_ORIGIN });

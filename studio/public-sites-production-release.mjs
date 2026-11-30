@@ -37,6 +37,13 @@ function readProductionWorkerConfig() {
     !config.d1_databases[0]?.migrations_dir || !Array.isArray(config.r2_buckets) || config.r2_buckets.length !== 1) {
     throw new ProductionReleaseError("本番 Worker の基準設定に必要な binding がありません。");
   }
+  const [database] = config.d1_databases;
+  const [bucket] = config.r2_buckets;
+  if (config.assets.binding !== "ASSETS" || database.binding !== "DB" || database.database_name !== "niho-web-studio" ||
+    database.migrations_dir !== "migrations" || bucket.binding !== "CMS_OBJECTS" || bucket.bucket_name !== "niho-web-studio-cms" ||
+    Object.hasOwn(config, "triggers") || Object.hasOwn(config, "env")) {
+    throw new ProductionReleaseError("本番 Worker の binding または trigger 設定が想定外です。");
+  }
   return config;
 }
 
