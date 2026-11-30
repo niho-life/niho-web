@@ -441,12 +441,14 @@ async function runNormalization(action, values, client, scope) {
 
 async function runLocalization(client, operation, values, positionals) {
   const { id, method } = operation;
-  const itemTarget = ["localization.items.read", "localization.items.command", "localization.items.translate", "localization.preview"].includes(id);
+  const itemReleasePrepare = id === "localization.release.prepare" && positionals.length === 1;
+  const itemTarget = ["localization.items.read", "localization.items.command", "localization.items.translate", "localization.preview"].includes(id) || itemReleasePrepare;
   const hasCursor = id === "localization.items.list" || id === "localization.preview";
   const argumentCount = id === "localization.preview" ? 2 : Number(itemTarget || id === "localization.jobs.read");
   assertCommandOptions(values, method === "GET" ? (hasCursor ? ["cursor"] : []) : ["json"]);
   if (positionals.length !== argumentCount) throw new CliError("invalid_arguments");
   const [target, previewId] = positionals;
+  if (itemReleasePrepare && !values.studio) throw new CliError("invalid_arguments");
   let input = itemTarget ? { itemKey: target } : {};
   if (id === "localization.jobs.read") input.jobId = target;
   if (id === "localization.preview") input.previewId = previewId;
@@ -477,7 +479,8 @@ async function runLocalization(client, operation, values, positionals) {
     if (id === "localization.release.read") studioInput = {};
     if (id === "localization.release.prepare") {
       if (input.operation !== "publish" || input.resumeToken !== null) throw new CliError("invalid_arguments");
-      studioInput = typeof input.operationId === "string" ? { operationId: input.operationId } : {};
+      studioInput = { ...(typeof input.operationId === "string" ? { operationId: input.operationId } : {}),
+        ...(itemReleasePrepare ? { itemKey: input.itemKey } : {}) };
     }
     if (id === "localization.release.apply") {
       if (input.operation !== "publish" || input.resumeToken !== null || typeof input.confirmationToken !== "string") throw new CliError("invalid_arguments");
@@ -983,6 +986,12 @@ async function main() {
   if (command === "preview") { await runPagePreview(client, pageId, extra, values, baseOrigin, authorizationHeaders); return; }
 
   if (command?.startsWith("localization-")) {
+    if (command === "localization-item-release-prepare") {
+      const operation = EDITING_OPERATIONS.find((entry) => entry.id === "localization.release.prepare");
+      if (!operation || !values.studio) throw new CliError("invalid_arguments");
+      await runLocalization(client, operation, values, positionals.slice(1));
+      return;
+    }
     const operation = EDITING_OPERATIONS.find((entry) => entry.id.startsWith("localization.") && entry.id.replaceAll(".", "-") === command);
     if (!operation) throw new CliError("invalid_arguments");
     await runLocalization(client, operation, values, positionals.slice(1));

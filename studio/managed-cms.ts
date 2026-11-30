@@ -7,7 +7,7 @@ import {
   createCmsLocalizationOverlay, editCmsLocalizedValue, parseCmsLocalizationItemKey, parseCmsLocalizationOverlay,
   reviewCmsLocalizedValue, type CmsItemRevision, type CmsLocalizationOverlay, type CmsSchema,
   type CmsMigrationDraft, type CmsProblem, type CmsReleaseInput, type CmsReleaseProposal, type CmsRouteBoundMigration,
-  type CmsPublicAsset, type CmsReleaseContext, type CmsSchedule, type CmsV2Operation
+  type CmsPublicAsset, type CmsReleaseContext, type CmsReleaseSnapshot, type CmsSchedule, type CmsV2Operation
 } from "../src/cms-v2.js";
 import { parseEditingLocalizationInput } from "../src/editing-localization.js";
 import { cmsCollection, cmsId, cmsItemKey, parseCmsValues } from "../src/cms-v2-schema.js";
@@ -117,20 +117,29 @@ function storedItem(site: Site, collectionId: string, itemId: string) {
   return site.state.items[cmsItemKey({ collectionId, itemId })] ?? null;
 }
 
-async function cmsLocalizationView(store: CmsStore, site: Site, collectionId: string, itemId: string, targetLocale: string): Promise<CmsLocalizationView | null> {
+async function cmsLocalizationView(store: CmsStore, site: Site, collectionId: string, itemId: string, targetLocale: string,
+  publishedSnapshot?: CmsReleaseSnapshot | null, targetSnapshot?: CmsReleaseSnapshot | null): Promise<CmsLocalizationView | null> {
   const meta = storedItem(site, collectionId, itemId);
   if (!meta || meta.removedAt !== null) return null;
   const draftSource = await store.item(site.siteId, site.state.locale, meta);
   if (targetLocale === draftSource.locale) throw new DocumentValidationError("targetLocale", "source and target locales must differ");
-  const publishedSnapshot = await currentSnapshot(store, site);
-  const publishedPin = publishedSnapshot?.locale === draftSource.locale
-    ? publishedSnapshot.items.find((pin) => pin.collectionId === collectionId && pin.itemId === itemId) : undefined;
-  const source = publishedPin ? await store.item(site.siteId, draftSource.locale, publishedPin) : draftSource;
-  const sourceSchema = publishedPin ? publishedSnapshot!.schema : site.state.schema;
-  const sourceDraftPending = !publishedPin || draftSource.revision !== publishedPin.revision;
+  const sourceSnapshot = publishedSnapshot === undefined ? await currentSnapshot(store, site) : publishedSnapshot;
+  const targetRelease = site.state.localizedReleases?.[targetLocale] ?? null;
+  const currentTarget = targetSnapshot === undefined
+    ? targetRelease ? await store.snapshot(site.siteId, targetRelease.id) : null
+    : targetSnapshot;
+  const sourcePin = sourceSnapshot?.locale === draftSource.locale
+    ? sourceSnapshot.items.find((pin) => pin.collectionId === collectionId && pin.itemId === itemId) : undefined;
+  const source = sourcePin ? await store.item(site.siteId, draftSource.locale, sourcePin) : draftSource;
+  const sourceSchema = sourcePin ? sourceSnapshot!.schema : site.state.schema;
+  const sourceDraftPending = !sourcePin || draftSource.revision !== sourcePin.revision;
   const collection = await collectCmsLocalizationUnits(sourceSchema, source, targetLocale, STUDIO_CMS_LOCALIZATION_OPTIONS);
   const overlay = await cmsLocalizationOverlay(store, site, collection);
-  return { schema: sourceSchema, source, sourceDraftPending, collection, overlay, updatedAt: meta.updatedAt };
+  const targetPin = currentTarget?.locale === targetLocale
+    ? currentTarget.items.find((pin) => pin.collectionId === collectionId && pin.itemId === itemId) : undefined;
+  const targetItem = targetPin ? await store.item(site.siteId, targetLocale, targetPin) : null;
+  return { schema: sourceSchema, source, sourceDraftPending, collection, overlay, targetPublished: targetItem !== null,
+    targetSourceRevision: targetItem?.sourceRevision ?? null, updatedAt: meta.updatedAt };
 }
 
 async function cmsLocalizationOverlay(store: CmsStore, site: Site, collection: Awaited<ReturnType<typeof collectCmsLocalizationUnits>>): Promise<CmsLocalizationOverlay> {
@@ -149,8 +158,13 @@ async function cmsLocalizationOverlay(store: CmsStore, site: Site, collection: A
 
 async function cmsLocalizationViews(store: CmsStore, site: Site): Promise<CmsLocalizationView[]> {
   const targetLocale = cmsLocalizationTargetLocale(site.state.locale);
+  const targetRelease = site.state.localizedReleases?.[targetLocale];
+  const [sourceSnapshot, targetSnapshot] = await Promise.all([
+    currentSnapshot(store, site), targetRelease ? store.snapshot(site.siteId, targetRelease.id) : null
+  ]);
   const metas = Object.values(site.state.items).filter((meta) => meta.removedAt === null);
-  const views = await Promise.all(metas.map((meta) => cmsLocalizationView(store, site, meta.collectionId, meta.itemId, targetLocale)));
+  const views = await Promise.all(metas.map((meta) => cmsLocalizationView(store, site, meta.collectionId, meta.itemId, targetLocale,
+    sourceSnapshot, targetSnapshot)));
   return views.filter((view): view is CmsLocalizationView => view !== null);
 }
 
@@ -514,6 +528,32 @@ type CmsLocalizationReleasePlan =
   | { readonly status: "invalid"; readonly problems: readonly CmsProblem[] }
   | { readonly status: "conflict" };
 
+function resolveLocalizedReferences(schema: CmsSchema, input: readonly CmsItemRevision[]) {
+  const revisions = [...input], omittedItems: { collectionId: string; itemId: string; missingFieldIds: readonly string[] }[] = [];
+  for (let changed = true; changed;) {
+    changed = false;
+    const included = new Set(revisions.map((item) => cmsItemKey(item)));
+    for (let index = revisions.length - 1; index >= 0; index--) {
+      const item = revisions[index]!, collection = cmsCollection(schema, item.collectionId);
+      let values = item.values, emptied: string[] = [];
+      for (const field of collection.fields) {
+        const ids = values[field.fieldId];
+        if (field.type !== "reference" || !Array.isArray(ids)) continue;
+        const kept = ids.filter((id) => included.has(cmsItemKey({ collectionId: field.collectionId, itemId: String(id) })));
+        if (kept.length === ids.length) continue;
+        values = { ...values, [field.fieldId]: kept };
+        if (field.required && !kept.length) emptied = [...emptied, field.fieldId];
+      }
+      if (emptied.length) {
+        revisions.splice(index, 1);
+        omittedItems.push({ collectionId: item.collectionId, itemId: item.itemId, missingFieldIds: emptied });
+        changed = true;
+      } else if (values !== item.values) revisions[index] = { ...item, values };
+    }
+  }
+  return { revisions, omittedItems };
+}
+
 export async function planCmsLocalizationRelease(input: {
   readonly schema: CmsSchema;
   readonly sourceLocale: string;
@@ -542,7 +582,7 @@ export async function planCmsLocalizationRelease(input: {
       omittedItems.push({ collectionId: source.collectionId, itemId: source.itemId, missingFieldIds: [...new Set(missingFieldIds)] });
       continue;
     }
-    const materialized = materializeCmsLocalizedItem(overlay, collection, { revision: target.revision, fallback: "omit" });
+    const materialized = materializeCmsLocalizedItem(overlay, collection, { revision: target.revision, sourceRevision: source.revision, fallback: "omit" });
     if (materialized.status === "omitted") {
       omittedItems.push({ collectionId: source.collectionId, itemId: source.itemId, missingFieldIds: materialized.missingFieldIds });
     } else if (materialized.status === "invalid") {
@@ -551,27 +591,9 @@ export async function planCmsLocalizationRelease(input: {
   }
   if (problems.length) return { status: "invalid", problems };
   // 参照は同じ言語の release の中で解決する。訳の無い項目への参照は訳の側から外し、必須の参照が空になった項目は訳から外す。
-  for (let changed = true; changed;) {
-    changed = false;
-    const included = new Set(revisions.map((item) => cmsItemKey(item)));
-    for (let index = revisions.length - 1; index >= 0; index--) {
-      const item = revisions[index]!, collection = cmsCollection(input.schema, item.collectionId);
-      let values = item.values, emptied: string[] = [];
-      for (const field of collection.fields) {
-        const ids = values[field.fieldId];
-        if (field.type !== "reference" || !Array.isArray(ids)) continue;
-        const kept = ids.filter((id) => included.has(cmsItemKey({ collectionId: field.collectionId, itemId: String(id) })));
-        if (kept.length === ids.length) continue;
-        values = { ...values, [field.fieldId]: kept };
-        if (field.required && !kept.length) emptied = [...emptied, field.fieldId];
-      }
-      if (emptied.length) {
-        revisions.splice(index, 1);
-        omittedItems.push({ collectionId: item.collectionId, itemId: item.itemId, missingFieldIds: emptied });
-        changed = true;
-      } else if (values !== item.values) revisions[index] = { ...item, values };
-    }
-  }
+  const resolved = resolveLocalizedReferences(input.schema, revisions);
+  revisions.splice(0, revisions.length, ...resolved.revisions);
+  omittedItems.push(...resolved.omittedItems);
   const schema = cmsLocalizedSchema(input.schema, input.targetLocale);
   const revisionByKey = new Map(revisions.map((item) => [cmsItemKey(item), item]));
   const planned = planCmsRelease({ siteId: schema.siteId, locale: input.targetLocale, schemaRevision: schema.schemaRevision,
@@ -590,6 +612,7 @@ type CmsLocalizationReleaseCandidate = {
   readonly expectedGeneration: string | null;
   readonly targetLocale: string;
   readonly omittedItems: readonly { readonly collectionId: string; readonly itemId: string; readonly missingFieldIds: readonly string[] }[];
+  readonly updatedItemKey?: string;
 };
 
 async function localizationReleaseOperation(store: CmsStore, site: Site, operation: Operation,
@@ -603,7 +626,51 @@ async function localizationReleaseOperation(store: CmsStore, site: Site, operati
       collectionRoot: `/s/${site.slug}/${targetLocale}/cms` });
   }
   if (operation === "cms.localization.release.plan") {
-    exact(body, body.operationId === undefined ? ["siteId"] : ["siteId", "operationId"]);
+    exact(body, [...(body.operationId === undefined ? ["siteId"] : ["siteId", "operationId"]), ...(body.itemKey === undefined ? [] : ["itemKey"])]);
+    if (body.itemKey !== undefined) {
+      const identity = parseCmsLocalizationItemKey(body.itemKey), itemKey = cmsItemKey(identity);
+      const updatedItemKey = cmsLocalizationItemKey(identity.collectionId, identity.itemId);
+      const sourceSnapshot = await currentSnapshot(store, site);
+      if (!sourceSnapshot || sourceSnapshot.locale !== site.state.locale) return conflict();
+      const sourcePin = sourceSnapshot.items.find((pin) => cmsItemKey(pin) === itemKey);
+      if (!sourcePin) return notFound();
+      const sourceItem = await store.item(site.siteId, site.state.locale, sourcePin);
+      const collection = await collectCmsLocalizationUnits(site.state.schema, sourceItem, targetLocale, STUDIO_CMS_LOCALIZATION_OPTIONS);
+      const overlay = await cmsLocalizationOverlay(store, site, collection), status = cmsLocalizationStatus(overlay, collection);
+      if (!status.complete) {
+        const missingFieldIds = [...collection.fields.filter(({ unitId }) => status.details.find((detail) => detail.unitId === unitId)?.state !== "reviewed")
+          .map(({ identity: field }) => field.fieldId), ...collection.issues.map(({ fieldId }) => fieldId)];
+        return json({ status: "incomplete", itemKey, missingFieldIds }, 422);
+      }
+      const localized = materializeCmsLocalizedItem(overlay, collection, { revision: opaque("rev"), sourceRevision: sourceItem.revision, fallback: "omit" });
+      if (localized.status === "omitted") return json({ status: "incomplete", itemKey, missingFieldIds: localized.missingFieldIds }, 422);
+      if (localized.status === "invalid") return json(localized, 422);
+      const targetRelease = site.state.localizedReleases?.[targetLocale] ?? null;
+      const targetSnapshot = targetRelease ? await store.snapshot(site.siteId, targetRelease.id) : null;
+      if (targetSnapshot && targetSnapshot.locale !== targetLocale) return conflict();
+      const revisions = [
+        ...await Promise.all((targetSnapshot?.items ?? []).filter((pin) => cmsItemKey(pin) !== itemKey)
+          .map((pin) => store.item(site.siteId, targetLocale, pin))), localized.item
+      ];
+      const referencePlan = resolveLocalizedReferences(site.state.schema, revisions);
+      const omittedUpdatedItem = referencePlan.omittedItems.find((entry) => entry.collectionId === identity.collectionId && entry.itemId === identity.itemId);
+      if (omittedUpdatedItem) return json({ status: "incomplete", itemKey: updatedItemKey, missingFieldIds: omittedUpdatedItem.missingFieldIds }, 422);
+      revisions.splice(0, revisions.length, ...referencePlan.revisions);
+      const context = await localizationReleaseContext(store, site, targetLocale, revisions);
+      const planned = planCmsRelease({ siteId: site.siteId, locale: targetLocale, schemaRevision: site.state.schema.schemaRevision,
+        routeTableRevision: context.routeTable.revision, expectedReleaseId: targetRelease?.id ?? null,
+        items: revisions.map(({ collectionId, itemId, revision }) => ({ collectionId, itemId, revision })),
+        redirects: targetSnapshot?.redirects ?? [] }, opaque("release"), context);
+      if (planned.status === "conflict") return conflict();
+      if (planned.status === "invalid") return json(planned, 422);
+      const candidate: CmsLocalizationReleaseCandidate = { proposal: planned.proposal, revisions, expectedGeneration: site.generation,
+        targetLocale, omittedItems: [], updatedItemKey };
+      const saved = await storePlan(store, site, "cms.publish", "cms.localization.release.apply",
+        body.operationId === undefined ? opaque("op") : parseOperationId(body.operationId), candidate);
+      if (!saved) return error("plan_unavailable", 409);
+      return json({ status: "ready", plan: saved, locale: targetLocale, updatedItemKey,
+        includedItems: planned.proposal.snapshot.items.length, omittedItems: [] });
+    }
     const sourceSnapshot = await currentSnapshot(store, site);
     if (sourceSnapshot && sourceSnapshot.locale !== site.state.locale) return conflict();
     const sourceItems = sourceSnapshot ? await Promise.all(sourceSnapshot.items.map((pin) => store.item(site.siteId, site.state.locale, pin))) : [];
@@ -641,7 +708,10 @@ async function localizationReleaseOperation(store: CmsStore, site: Site, operati
   const snapshot = checked.candidate.snapshot, revisions = candidate.revisions;
   if (revisions.length !== snapshot.items.length || revisions.some((item) => !snapshot.items.some((entry) =>
     entry.collectionId === item.collectionId && entry.itemId === item.itemId && entry.revision === item.revision && entry.locale === targetLocale))) return conflict();
-  const snapshotBytes = blobSize(snapshot), routeBytes = blobSize(snapshot.routeTable), itemBytes = revisions.reduce((sum, item) => sum + blobSize(item), 0);
+  const previousSnapshot = current ? await store.snapshot(site.siteId, current.id) : null;
+  const previousRevisions = new Set(previousSnapshot?.items.map(({ revision }) => revision) ?? []);
+  const newRevisions = revisions.filter(({ revision }) => !previousRevisions.has(revision));
+  const snapshotBytes = blobSize(snapshot), routeBytes = blobSize(snapshot.routeTable), itemBytes = newRevisions.reduce((sum, item) => sum + blobSize(item), 0);
   const retainedBytes = site.state.retainedBytes + snapshotBytes + routeBytes + itemBytes;
   if (snapshotBytes > MAX_SNAPSHOT || retainedBytes > MAX_RETAINED_BYTES) return error("quota_exceeded", 409);
   await Promise.all([
@@ -658,12 +728,13 @@ async function localizationReleaseOperation(store: CmsStore, site: Site, operati
     id: snapshot.releaseId, at: dateNow(), routeTableRevision: snapshot.routeTable.revision
   } };
   const result = { status: "published", operationId: mutation.operationId, result: { releaseId: snapshot.releaseId,
-    locale: targetLocale, itemCount: snapshot.items.length, omittedItems: candidate.omittedItems } };
-  return mutate(store, mutation!, { state: { ...site.state, localizedReleases, retainedBytes }, revisions,
+    locale: targetLocale, itemCount: snapshot.items.length, omittedItems: candidate.omittedItems,
+    ...(candidate.updatedItemKey ? { updatedItemKey: candidate.updatedItemKey } : {}) } };
+  return mutate(store, mutation!, { state: { ...site.state, localizedReleases, retainedBytes }, revisions: newRevisions,
     publishedSnapshot: snapshot, tokenHash: await digest(body.confirmationToken), ...(publication ? { publication } : {}),
     job: { kind: "verify", id: opaque("verify"), at: nowSeconds(), payload: { keys: [
       snapshotKey(site.siteId, snapshot.releaseId), routeTableKey(site.siteId, targetLocale, snapshot.routeTable.revision),
-      ...revisions.map((item) => itemBlobKey(site.siteId, targetLocale, item))
+      ...newRevisions.map((item) => itemBlobKey(site.siteId, targetLocale, item))
     ] } }, result });
 }
 
