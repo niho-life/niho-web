@@ -8,6 +8,7 @@
 
 - Studio-native Site に鎌倉の全ページ・CMS 詳細・日英・素材が入り、検証用 host で確認済みであること。取込・確定は[鎌倉サイトの取込手順](kamakura-site-import.md)に従います。
 - `npm run studio:public:release` が成功し、新しい公開配信 Worker が検証用 `workers.dev` host から HTML を返すこと。このコマンドは検証用 Worker を配備して smoke を行い、独自 hostname の binding は変更しません。
+- `npm run studio:public:production:release` が成功し、本番公開配信 Worker の main SHA・traffic 100%・version 付き asset smoke を確認済みであること。このコマンドは Worker version だけを更新し、custom domain、route、DNS binding は変更しません。
 - 同じ検証 Site の全量公開で、公開権限のある CLI による所要時間、公開を失敗させた場合の旧版の維持、履歴からの復元を確認します。スタッフ本人が GUI から、AI が CLI から固定ページと CMS 項目の編集・公開を試します。英語の手動公開・画像・フォーム・計測も確認し、結果を [#491](https://github.com/niho-life/niho-web/issues/491) に集約します。フォームはテストデータを使います。
 - Studio の host 設定に、本番 hostname が path prefix `/`・主 host・`noindex=false` で登録され、検証用 host は `noindex=true` で登録されていること。
 - 作業前に現在の hostname binding の種類・pattern と、割当て中の旧 Worker を非公開の運用記録へ控えること。DNS の type / name / target / proxy / TTL も控え、作業中は変更しません。
@@ -39,7 +40,7 @@
 
 ### 4. Worker を付け替える
 
-1. Cloudflare Dashboard で既存の hostname binding を開きます。Route の場合は同じ pattern の Worker 割当てを新しい公開配信 Worker へ変更します。Custom Domain の場合も同じ hostname の割当てを新しい公開配信 Worker へ移します。
+1. Cloudflare Dashboard で切替対象の主 hostname binding を開きます。Route の場合は同じ pattern の Worker 割当てを新しい公開配信 Worker へ変更します。Custom Domain の場合も同じ hostname の割当てを新しい公開配信 Worker へ移します。副 hostname はこの切替に含めず、旧 Worker 側の撤去手順で扱います。
 2. hostname、Route pattern、DNS record は変更しません。既存 binding を編集できない場合は、旧 Worker から外して同じ設定で新 Worker へ直ちに付け直します。
 3. 非公開の運用記録で、新 Worker が対象 hostname に割り当たったことを確認します。
 

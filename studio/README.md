@@ -55,6 +55,8 @@ Worker は service token に対し、`/api/edit/` の委任済み操作と版付
 
 公開配信 Worker は `npm run studio:public:release` で別に配備します。この手順は `studio/public-sites.wrangler.json` から一時設定を作り、公開 Worker と異なる名前の `workers.dev` Worker だけを有効にします。`PUBLIC_SITES_PREVIEW_ORIGIN` の hostname は Worker 名と一致させます。検証 Worker に custom domain や route は追加しません。D1 migration は適用せず、公開 Worker が使う `0016`〜`0021` と `0023` が適用済みの場合だけ続行します。Studio 専用の `0022`・`0024`〜`0029` が保留中でも公開 Worker の配備は可能です。配備後は指定したページが HTML と `noindex, nofollow` を返すことを確認します。
 
+本番公開配信 Worker は `npm run studio:public:production:release` で配備します。`studio/public-sites.wrangler.json` の固定 Worker 名を使い、`PUBLIC_SITES_PREVIEW_ORIGIN` と同じ Cloudflare account suffix から本番 `workers.dev` origin を導出します。preview と production で同じ D1・R2・静的 asset binding を使い、D1 migration は適用しません。対象 migration の適用状況と既存の production traffic を読取確認し、既存 traffic が単一 version の 100% の場合だけ進みます。release は full test・Studio typecheck・Studio build を実行し、main SHA を version tag/message に記録します。Wrangler の `versions upload` でコードと設定を登録し、`versions deploy <version-id>@100% --yes` で version traffic だけを切替えます。`triggers deploy` は実行しません。配備後は traffic 100% と SHA を readback し、version 付き埋め込み JS の checksum、noindex、immutable cache、nosniff を認証なしで smoke します。custom domain、route、DNS binding は変更しません。
+
 ## 配備と smoke
 
 1. `npm test`（パッケージの build と全テスト）、`npm run studio:typecheck`、`npm run studio:build` を実行します。
