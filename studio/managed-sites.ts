@@ -782,7 +782,7 @@ export function managedPageEditingApi(request: Request, store: CmsStore, project
     authenticate: async () => editingActor,
     async authorize(_editingActor, capability, scope) {
       if (scope.siteId !== siteId || !["pages.read", "pages.edit", "pages.history.read", "pages.publish", "assets.read", "site.settings.read", "site.settings.write"].includes(capability)) return false;
-      actor = await actorFor(capability);
+      actor = await actorFor(capability === "pages.history.read" && scope.sitePublicationHistory ? "pages.publish" : capability);
       return actor !== null && await memberAllowed(actor);
     },
     async resolveAssets(_editingActor, _siteId, references) {
@@ -2151,13 +2151,10 @@ async function managedSitePublicationHistory(db: ManagedD1, siteId: string): Pro
 
 function changedPublicationPaths(before: PublishedSiteManifest | null, after: PublishedSiteManifest): string[] {
   const paths = new Set<string>();
-  const previousRoutes = new Map((before?.routes ?? []).map((route) => [`${route.pageId}\u0000${route.locale}`, route]));
-  const nextRoutes = new Map(after.routes.map((route) => [`${route.pageId}\u0000${route.locale}`, route]));
-  for (const key of new Set([...previousRoutes.keys(), ...nextRoutes.keys()])) {
-    const previous = previousRoutes.get(key), next = nextRoutes.get(key);
-    if (JSON.stringify(previous) === JSON.stringify(next)) continue;
-    if (previous) paths.add(previous.path);
-    if (next) paths.add(next.path);
+  const previousRoutes = new Map((before?.routes ?? []).map((route) => [route.path, route]));
+  const nextRoutes = new Map(after.routes.map((route) => [route.path, route]));
+  for (const path of new Set([...previousRoutes.keys(), ...nextRoutes.keys()])) {
+    if (JSON.stringify(previousRoutes.get(path)) !== JSON.stringify(nextRoutes.get(path))) paths.add(path);
   }
   const previousRedirects = new Map((before?.redirects ?? []).map((redirect) => [`${redirect.locale}\u0000${redirect.fromPath}`, redirect.toPath]));
   const nextRedirects = new Map((after.redirects ?? []).map((redirect) => [`${redirect.locale}\u0000${redirect.fromPath}`, redirect.toPath]));
@@ -2197,9 +2194,10 @@ async function rollbackManagedSitePublicationNow(db: ManagedD1, bucket: CmsStore
       SET version = ?1, manifest_key = ?2, updated_at = unixepoch()
       WHERE site_id = ?3 AND version = ?4 AND manifest_key = ?5
         AND EXISTS (SELECT 1 FROM managed_site_publication_history WHERE site_id = ?3 AND release_id = ?6 AND manifest_key = ?2)
-        AND EXISTS (SELECT 1 FROM sites AS site JOIN project_members AS member ON member.project_id = site.project_id
-          WHERE site.id = ?3 AND site.project_id = ?7 AND member.access_subject = ?8 AND member.role IN ('owner', 'editor'))`)
-      .bind(rollbackReleaseId, target.manifest_key, siteId, input.expectedVersion, state.manifest_key, input.releaseId, projectId, actor.subject),
+        AND EXISTS (SELECT 1 FROM sites WHERE id = ?3 AND project_id = ?7)
+        AND ${pagePublishAccess("?3", "?7", "?8", "?9")}`)
+      .bind(rollbackReleaseId, target.manifest_key, siteId, input.expectedVersion, state.manifest_key, input.releaseId, projectId, actor.subject,
+        actor.cliClientId ?? null),
     publicationHistoryDetails(db, siteId, projectId, actor.subject, rollbackReleaseId, paths, actor.cli)
   ]);
   if (!changed(result[0])) return { status: "conflict" };
