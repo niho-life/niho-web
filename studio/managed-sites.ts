@@ -1,7 +1,7 @@
 import { CmsStore, MAX_RETAINED_BYTES, MAX_SNAPSHOT, blobSize, cmsPathReserved, digest, nowSeconds, opaque,
   routeTableKey, snapshotKey, type CmsPublishCommit, type CmsState, type Site } from "./managed-cms-store.js";
 import { planCmsDraftRelease } from "./managed-cms-release.js";
-import { ManagedPagePublicationError, managedPagePublicationFailureMessage, prepareManagedPagePublicationBatch, type ManagedPagePublicationTarget } from "./managed-page-publication.js";
+import { ManagedPagePublicationError, localizedPathIdentity, managedPagePublicationFailureMessage, prepareManagedPagePublicationBatch, type ManagedPagePublicationTarget } from "./managed-page-publication.js";
 import { loadPublishedSiteManifest, preparePublishedManifest, type PreparedPublishedManifest, type PublishedRoute, type PublishedSiteManifest } from "./managed-publication.js";
 import { prepareManagedCmsStaticRoutes } from "./managed-cms-static.js";
 import { MAX_MANAGED_PAGE_BYTES, readPageSource, readPageSourceObject, storePageSource, type PageSourceRow } from "./managed-page-source.js";
@@ -1379,6 +1379,62 @@ async function publishedCmsSnapshots(store: CmsStore, siteId: string, manifest: 
   return Promise.all([...refs.values()].map((id) => store.snapshot(siteId, id)));
 }
 
+type ManagedCmsChanges = {
+  readonly schemaChanged: boolean;
+  readonly collections: ReadonlySet<string>;
+};
+
+function managedCmsChanges(previous: CmsReleaseSnapshot | null | undefined, next: CmsReleaseSnapshot): ManagedCmsChanges {
+  const schemaChanged = !previous || previous.schema.schemaRevision !== next.schema.schemaRevision;
+  const previousPins = new Map((previous?.items ?? []).map((item) => [`${item.collectionId}\u0000${item.itemId}`, item.revision]));
+  const nextPins = new Map(next.items.map((item) => [`${item.collectionId}\u0000${item.itemId}`, item.revision]));
+  const keys = new Set([...previousPins.keys(), ...nextPins.keys()]);
+  const collections = new Set<string>();
+  for (const key of keys) {
+    if (!schemaChanged && previousPins.get(key) === nextPins.get(key)) continue;
+    const collectionId = key.split("\u0000", 1)[0];
+    if (collectionId) collections.add(collectionId);
+  }
+  if (schemaChanged) for (const collection of [...(previous?.schema.collections ?? []), ...next.schema.collections]) collections.add(collection.id);
+  return { schemaChanged, collections };
+}
+
+function bindingReferenceCollections(bindings: CmsPageBindingsDocument, snapshot: CmsReleaseSnapshot): Set<string> {
+  const collections = new Set<string>();
+  const collect = (sourceCollectionId: string, references: readonly { readonly fieldId: string }[] | undefined) => {
+    if (!references) return;
+    const source = snapshot.schema.collections.find(({ id }) => id === sourceCollectionId);
+    for (const reference of references) {
+      const field = source?.fields.find(({ fieldId }) => fieldId === reference.fieldId);
+      if (field?.type === "reference" && field.collectionId) collections.add(field.collectionId);
+    }
+  };
+  for (const list of bindings.lists) collect(list.collectionId, list.references);
+  if (bindings.detail) collect(bindings.detail.collectionId, bindings.detail.references);
+  return collections;
+}
+
+function bindingUsesCmsChanges(bindings: CmsPageBindingsDocument, snapshot: CmsReleaseSnapshot, changes: ManagedCmsChanges): boolean {
+  if ([...bindings.lists.map(({ collectionId }) => collectionId), ...(bindings.detail ? [bindings.detail.collectionId] : [])]
+    .some((collectionId) => changes.collections.has(collectionId))) return true;
+  return [...bindingReferenceCollections(bindings, snapshot)].some((collectionId) => changes.collections.has(collectionId));
+}
+
+function cmsStaticRouteAffected(route: { readonly kind?: string; readonly collectionId?: string }, changes: ManagedCmsChanges): boolean {
+  if (route.kind === "root") return changes.schemaChanged;
+  return (route.kind === "list" || route.kind === "item") && !!route.collectionId && changes.collections.has(route.collectionId);
+}
+
+async function managedPublishedPageBindings(db: ManagedD1, siteId: string) {
+  const result = await db.prepare(`SELECT page.page_id, page.locale, version.bindings_json
+    FROM managed_pages AS page JOIN managed_page_versions AS version ON version.site_id = page.site_id
+      AND version.page_id = page.page_id AND version.locale = page.locale AND version.revision = page.published_revision
+    WHERE page.site_id = ?1 AND page.published_revision IS NOT NULL AND version.bindings_json IS NOT NULL`)
+    .bind(siteId).all<{ page_id: string; locale: string; bindings_json: string }>();
+  if (!result.success || !result.results) throw new Error("managed published page dependencies are unavailable");
+  return new Map(result.results.map(({ page_id, locale, bindings_json }) => [`${page_id}\u0000${locale}`, bindings_json]));
+}
+
 async function publishedCmsSnapshotForLocale(store: CmsStore, siteId: string, locale: string, manifest: PublishedSiteManifest | null) {
   const releaseId = (await publishedCmsReleaseIds(store, siteId, manifest)).get(locale);
   return releaseId ? store.snapshot(siteId, releaseId) : undefined;
@@ -1588,9 +1644,114 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
     const cmsSnapshots = cmsNext ? [...previousCmsSnapshots.filter(({ locale }) => locale !== cmsNext!.snapshot.locale), cmsNext.snapshot] : previousCmsSnapshots;
     const cmsById = new Map(cmsSnapshots.map((snapshot) => [snapshot.releaseId, snapshot]));
     const cmsByLocale = new Map(cmsSnapshots.map((snapshot) => [snapshot.locale, snapshot]));
+    const fullRebuild = !edition.manifest || publishShared || styleOnly || input.scope === "all" || input.scope === "site";
+    const selectiveRebuild = !fullRebuild && !migrationPages && !migrationFinalize;
+    const cmsChanges = cmsNext ? managedCmsChanges(cmsPublish?.current, cmsNext.snapshot) : null;
+    const pageKeysToRender = new Set(selected);
+    const pageDependencyKeys = new Set<string>();
+    const selectedPagePaths: { readonly locale: string; readonly path: string }[] = [];
+    const prefetchedSources = new Map<string, ManagedPublicationSource>();
+    const noindexDocuments = new Map<string, PageDocument>();
+    const noindexChangeKeys = new Set<string>();
+    const publishedBindings = selectiveRebuild && cmsChanges?.collections.size
+      ? await managedPublishedPageBindings(db, siteId) : new Map<string, string>();
+    if (selectiveRebuild) {
+      const draftKeys = new Set(edition.changes.changes.flatMap((change) => change.kind === "page" && change.reason === "draft"
+        ? [`${change.target.pageId}\u0000${change.target.locale}`] : []));
+      const noindexTargets = [...selected].filter((key) => draftKeys.has(key)).flatMap((key) => {
+        const page = edition.pages.find((candidate) => `${candidate.page_id}\u0000${candidate.locale}` === key);
+        if (!page || page.published_revision === null) return [];
+        const route = publicationRoute(page, edition.manifest);
+        return [{ pageId: page.page_id, locale: page.locale, revision: page.current_revision },
+          ...(!route ? [{ pageId: page.page_id, locale: page.locale, revision: page.published_revision }] : [])];
+      });
+      for (const [sourceKey, source] of await managedPublicationSources(db, siteId, noindexTargets)) prefetchedSources.set(sourceKey, source);
+      for (const key of [...selected].filter((candidate) => draftKeys.has(candidate))) {
+        const page = edition.pages.find((candidate) => `${candidate.page_id}\u0000${candidate.locale}` === key);
+        if (!page || page.published_revision === null) continue;
+        const route = publicationRoute(page, edition.manifest);
+        const pagePath = page.current_detail_base_path ?? page.path;
+        try {
+          const currentSource = prefetchedSources.get(publicationSourceKey(page.page_id, page.locale, page.current_revision));
+          if (!currentSource) throw new Error("managed publication source is unavailable");
+          const currentDocument = await readPageSource(store, currentSource, styles.styles);
+          noindexDocuments.set(key, currentDocument);
+          if (route && edition.manifest?.robotsPolicy !== "noindex") {
+            if ((currentDocument.meta?.noindex === true) !== (route.noindex === true)) noindexChangeKeys.add(key);
+          } else if (!route) {
+            const publishedSource = prefetchedSources.get(publicationSourceKey(page.page_id, page.locale, page.published_revision));
+            if (!publishedSource) throw new Error("managed publication source is unavailable");
+            const publishedDocument = await readPageSource(store, publishedSource, styles.styles);
+            if ((currentDocument.meta?.noindex === true) !== (publishedDocument.meta?.noindex === true)) noindexChangeKeys.add(key);
+          }
+        } catch (error) {
+          throw new ManagedPagePublicationError(base.origin + prefix + pagePath, { cause: error });
+        }
+      }
+      // A page route can link to its translated counterpart. Rebuild the counterpart from its
+      // published revision when the selected page may change that relationship.
+      for (const key of selected) {
+        const page = edition.pages.find((candidate) => `${candidate.page_id}\u0000${candidate.locale}` === key);
+        if (!page) continue;
+        const route = publicationRoute(page, edition.manifest);
+        const paths = new Set([page.current_detail_base_path ?? page.path,
+          route?.sourcePath ?? route?.path ?? page.published_path ?? page.path]);
+        selectedPagePaths.push(...[...paths].map((path) => ({ locale: page.locale, path })));
+      }
+      const hreflangChangeKeys = new Set(edition.changes.changes.flatMap((change) => change.kind === "page"
+        && ["new", "path", "visibility"].includes(change.reason)
+        ? [`${change.target.pageId}\u0000${change.target.locale}`] : []));
+      const selectedIdentities = [...selected].filter((key) => hreflangChangeKeys.has(key) || noindexChangeKeys.has(key)).flatMap((key) => {
+        const page = edition.pages.find((candidate) => `${candidate.page_id}\u0000${candidate.locale}` === key);
+        if (!page) return [];
+        const route = publicationRoute(page, edition.manifest);
+        const paths = new Set([page.current_detail_base_path ?? page.path,
+          route?.sourcePath ?? route?.path ?? page.published_path ?? page.path]);
+        return [...paths].map((path) => ({ locale: page.locale, identity: localizedPathIdentity(page.locale, path) }));
+      });
+      for (const key of selected) {
+        const page = edition.pages.find((candidate) => `${candidate.page_id}\u0000${candidate.locale}` === key);
+        if (!page) continue;
+        const route = publicationRoute(page, edition.manifest);
+        const ancestorPaths = new Set([page.current_detail_base_path ?? page.path,
+          route?.sourcePath ?? route?.path ?? page.published_path ?? page.path]);
+        for (const publishedRoute of edition.manifest?.routes ?? []) {
+          if (publishedRoute.locale !== page.locale || ![...ancestorPaths].some((ancestor) => publishedRoute.path.startsWith(`${ancestor.replace(/\/$/u, "")}/`))) continue;
+          const dependentKey = `${publishedRoute.pageId}\u0000${publishedRoute.locale}`;
+          pageKeysToRender.add(dependentKey);
+          pageDependencyKeys.add(dependentKey);
+        }
+      }
+      for (const page of edition.pages) {
+        const key = `${page.page_id}\u0000${page.locale}`;
+        if (selected.has(key) || !publicationRoute(page, edition.manifest)) continue;
+        const route = publicationRoute(page, edition.manifest)!;
+        const path = route.sourcePath ?? route.path ?? page.published_path ?? page.path;
+        if (selectedIdentities.some(({ locale, identity }) => locale !== page.locale
+          && localizedPathIdentity(page.locale, path) === identity)) {
+          pageKeysToRender.add(key);
+          pageDependencyKeys.add(key);
+        }
+      }
+      if (cmsChanges?.collections.size) for (const page of edition.pages) {
+        const key = `${page.page_id}\u0000${page.locale}`;
+        const bindingsJson = publishedBindings.get(key);
+        if (selected.has(key) || pageDependencyKeys.has(key) || !bindingsJson) continue;
+        try {
+          const bindings = parseCmsPageBindings(JSON.parse(bindingsJson), { siteId, pageId: page.page_id, locale: page.locale });
+          const route = publicationRoute(page, edition.manifest);
+          const snapshot = cmsByLocale.get(page.locale) ?? (route?.cmsReleaseId
+            ? cmsById.get(route.cmsReleaseId) ?? await store.snapshot(siteId, route.cmsReleaseId) : undefined);
+          if (!snapshot || !bindingUsesCmsChanges(bindings, snapshot, cmsChanges)) continue;
+          pageKeysToRender.add(key);
+        } catch { throw new Error("managed CMS page dependencies are unavailable"); }
+      }
+    }
     const pagesToPublish = edition.pages.flatMap((page) => {
       const selectedForMigration = migrationPages && selected.has(page.page_id + "\u0000" + page.locale);
       if (migrationFinalize || migrationPages && !selectedForMigration) return [];
+      const key = `${page.page_id}\u0000${page.locale}`;
+      if (selectiveRebuild && !pageKeysToRender.has(key)) return [];
       const current = !migrationPages && selected.has(page.page_id + "\u0000" + page.locale);
       if (!current && !pageIsPublished(page, publishedKeys, edition.manifest !== null, previousCmsSnapshots)) return [];
       const revision = current ? page.current_revision : page.published_revision;
@@ -1602,7 +1763,9 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
       { pageId: page.page_id, locale: page.locale, revision },
       ...(route && route.sourceRevision !== revision ? [{ pageId: page.page_id, locale: page.locale, revision: route.sourceRevision }] : [])
     ]);
-    const sources = await managedPublicationSources(db, siteId, sourceTargets);
+    const sources = new Map(prefetchedSources);
+    const missingSourceTargets = sourceTargets.filter((target) => !sources.has(publicationSourceKey(target.pageId, target.locale, target.revision)));
+    for (const [sourceKey, source] of await managedPublicationSources(db, siteId, missingSourceTargets)) sources.set(sourceKey, source);
     for (const { page, current, revision: sourceRevision, route, unrecorded } of pagesToPublish) {
       // 取込で確定した公開版は公開記録がまだない。最初に生成するときに記録し、以後の CMS 公開の対象にする。
       const source = sources.get(publicationSourceKey(page.page_id, page.locale, sourceRevision));
@@ -1632,6 +1795,11 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
           ...(bindings ? { bindings } : {}), ...(cms ? { cmsSnapshot: cms } : {}),
           readDocument: async () => {
             if (page === requestedPage && requestedDocument) return requestedDocument;
+            const noindexDocument = noindexDocuments.get(`${page.page_id}\u0000${page.locale}`);
+            if (noindexDocument) {
+              if (page === requestedPage) { requestedDocument = noindexDocument; requestedBindings = bindings; }
+              return noindexDocument;
+            }
             const document = await readPageSource(store, pinned, styles.styles);
             if (page === requestedPage) { requestedDocument = document; requestedBindings = bindings; }
             return document;
@@ -1652,19 +1820,30 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
     const policyMode = publishShared ? "current" : "published";
     const policy = parseManagedPublicPolicy(policyMode === "published" && edition.manifest?.publicPolicy
       ? edition.manifest.publicPolicy : JSON.parse(edition.policyJson), base.origin) ?? emptyManagedPublicPolicy();
+    const includeCmsRoute = selectiveRebuild ? (route: { readonly kind?: string; readonly locale: string; readonly collectionId?: string; readonly itemId?: string; readonly path?: string }) =>
+      !!cmsChanges?.collections.size && cmsStaticRouteAffected(route, cmsChanges!)
+      || !!route.path && selectedPagePaths.some(({ locale, path }) => locale === route.locale
+        && route.path!.startsWith(`${path.replace(/\/$/u, "")}/`)) : undefined;
     const cms = migrationPages ? { renderRoutes: async function* () {}, pages: [], routeKeys: [] } : await prepareManagedCmsStaticRoutes({
       snapshots: cmsSnapshots, previousRoutes: edition.manifest?.routes ?? [],
-      ...(cmsNext ? { updatedLocale: cmsNext.snapshot.locale } : {}), origin: base.origin, prefix, siteName: edition.siteName, policy });
+      ...(cmsNext ? { updatedLocale: cmsNext.snapshot.locale } : {}), origin: base.origin, prefix, siteName: edition.siteName, policy,
+      ...(includeCmsRoute ? { includeRoute: includeCmsRoute } : {}) });
+    const previousCmsRoutes = selectiveRebuild && cmsChanges?.collections.size
+      ? await prepareManagedCmsStaticRoutes({ snapshots: previousCmsSnapshots, previousRoutes: edition.manifest?.routes ?? [],
+        origin: base.origin, prefix, siteName: edition.siteName, policy,
+        ...(includeCmsRoute ? { includeRoute: includeCmsRoute } : {}) }) : null;
     const redirectRows = await db.prepare(`SELECT locale, from_path AS fromPath, to_path AS toPath
       FROM managed_site_redirects WHERE site_id = ?1 ORDER BY from_path`).bind(siteId).all<ManagedSiteRedirect>();
     if (!redirectRows.success) throw new Error("managed redirect lookup failed");
     const previousCmsRedirectSources = new Set(previousCmsSnapshots.flatMap((snapshot) => snapshot.redirects.map(({ from }) => from)));
     const redirectSources = migrationPages ? edition.manifest?.redirects ?? redirectRows.results ?? [] : publishShared || !edition.manifest ? redirectRows.results ?? []
       : (edition.manifest.redirects ?? []).filter(({ fromPath }) => !cmsNext || !previousCmsRedirectSources.has(fromPath));
+    const pageReplacementKeys = selectiveRebuild ? targets.map(({ pageId, locale }) => ({ pageId, locale })) : [];
+    const cmsReplacementKeys = selectiveRebuild ? [...(previousCmsRoutes?.routeKeys ?? []), ...cms.routeKeys] : [];
     const result = await prepareManagedPagePublicationBatch({ store, siteId, targets,
       replacePages: migrationPages ? [...selected].map((key) => { const [pageId, locale] = key.split("\u0000"); return { pageId: pageId!, locale: locale! }; })
-        : migrationFinalize ? cms.routeKeys : [],
-      replaceAll: !migrationPages && !migrationFinalize,
+        : migrationFinalize ? cms.routeKeys : selectiveRebuild ? [...pageReplacementKeys, ...cmsReplacementKeys] : [],
+      replaceAll: fullRebuild && !migrationPages && !migrationFinalize,
       expectedVersion: edition.publicationVersion, publicationId: crypto.randomUUID(), publicUrl: base, publicPrefix: prefix,
       policyMode, siteStyles: styles.styles, siteStylesVersion: styles.version, publishSiteStyles: publishStyles,
       additionalRoutes: cms.renderRoutes, additionalPages: cms.pages, redirects: publicReleaseRedirects(redirectSources, cmsSnapshots) });
@@ -1750,6 +1929,7 @@ export async function prepareManagedCmsPublication(store: CmsStore, site: Site, 
   const previousSnapshots = await publishedCmsSnapshots(store, siteId, manifest);
   const snapshots = [...previousSnapshots.filter(({ locale }) => locale !== next.locale), next];
   const snapshotsById = new Map(snapshots.map((snapshot) => [snapshot.releaseId, snapshot]));
+  const cmsChanges = managedCmsChanges(previousSnapshots.find(({ locale }) => locale === next.locale), next);
   const publishedKeys = new Set((manifest?.routes ?? []).map((route) => route.pageId + "\u0000" + route.locale));
   const targets: ManagedPagePublicationTarget[] = [], updatedBindings: ManagedPagePublicationTarget[] = [];
   const rows = new Map<string, ManagedCmsBoundPage>();
@@ -1767,14 +1947,16 @@ export async function prepareManagedCmsPublication(store: CmsStore, site: Site, 
       const releaseId = route?.cmsReleaseId ?? page.cms_release_id;
       const identity = { siteId, pageId: page.page_id, locale: page.locale };
       const bindings = bindingsJson ? parseCmsPageBindings(JSON.parse(bindingsJson), identity) : null;
-      const bindingUpdated = !!bindings && page.locale === next.locale;
-      const cms = !bindings ? undefined : bindingUpdated ? next : releaseId
-        ? snapshotsById.get(releaseId) ?? await store.snapshot(siteId, releaseId) : undefined;
-      if (bindings && !cms) throw new Error("missing CMS release");
+      if (!bindings) continue;
+      const oldCms = !releaseId ? undefined : snapshotsById.get(releaseId) ?? await store.snapshot(siteId, releaseId);
+      const cms = page.locale === next.locale && bindingUsesCmsChanges(bindings, next, cmsChanges) ? next : oldCms;
+      if (!cms) throw new Error("missing CMS release");
       if (cms) snapshotsById.set(cms.releaseId, cms);
+      const bindingUpdated = cms === next;
+      if (!bindingUsesCmsChanges(bindings, cms, cmsChanges)) continue;
       const target = { ...identity, path: bindings?.detail ? cmsDetailBasePath(bindings.detail, path) : path, title: page.title,
         sourceRevision: route?.sourceRevision ?? source.revision, public: true,
-        ...(bindings ? { bindings } : {}), ...(cms ? { cmsSnapshot: cms } : {}),
+        bindings, cmsSnapshot: cms,
         readDocument: () => readPageSource(store, pinned, styles) };
       targets.push(target);
       if (bindingUpdated && target.sourceRevision === page.published_revision) {
@@ -1785,11 +1967,17 @@ export async function prepareManagedCmsPublication(store: CmsStore, site: Site, 
   }
 
   const policy = parseManagedPublicPolicy(manifest?.publicPolicy ?? JSON.parse(state.public_policy_json), base.origin) ?? emptyManagedPublicPolicy();
+  const includeCmsRoute = (routeCandidate: { readonly kind?: string; readonly collectionId?: string }) =>
+    cmsStaticRouteAffected(routeCandidate, cmsChanges);
   const cms = await prepareManagedCmsStaticRoutes({ snapshots, previousRoutes: manifest?.routes ?? [], updatedLocale: next.locale,
-    origin: base.origin, prefix, siteName: state.site_name, policy });
+    origin: base.origin, prefix, siteName: state.site_name, policy, includeRoute: includeCmsRoute });
+  const previousCmsRoutes = await prepareManagedCmsStaticRoutes({ snapshots: previousSnapshots, previousRoutes: manifest?.routes ?? [],
+    origin: base.origin, prefix, siteName: state.site_name, policy, includeRoute: includeCmsRoute });
   const cmsRedirectSources = new Set(previousSnapshots.flatMap((snapshot) => snapshot.redirects.map(({ from }) => from)));
   const pageRedirects = (manifest?.redirects ?? []).filter(({ fromPath }) => !cmsRedirectSources.has(fromPath));
-  const prepared = await prepareManagedPagePublicationBatch({ store, siteId, targets, replacePages: [], replaceAll: true,
+  const replacePages = [...targets.map(({ pageId, locale }) => ({ pageId, locale })),
+    ...previousCmsRoutes.routeKeys, ...cms.routeKeys];
+  const prepared = await prepareManagedPagePublicationBatch({ store, siteId, targets, replacePages,
     expectedVersion: state.version, publicationId: crypto.randomUUID(), publicUrl: base, publicPrefix: prefix,
     additionalRoutes: cms.renderRoutes, additionalPages: cms.pages, policyMode: "published", siteStyles: styles, siteStylesVersion,
     redirects: publicReleaseRedirects(pageRedirects, snapshots) });
