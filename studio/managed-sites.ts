@@ -1624,17 +1624,22 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
         const page = edition.pages.find((candidate) => `${candidate.page_id}\u0000${candidate.locale}` === key);
         if (!page || page.published_revision === null) continue;
         const route = publicationRoute(page, edition.manifest);
-        const currentSource = prefetchedSources.get(publicationSourceKey(page.page_id, page.locale, page.current_revision));
-        if (!currentSource) throw new Error("managed publication source is unavailable");
-        const currentDocument = await readPageSource(store, currentSource, styles.styles);
-        noindexDocuments.set(key, currentDocument);
-        if (route && edition.manifest?.robotsPolicy !== "noindex") {
-          if ((currentDocument.meta?.noindex === true) !== (route.noindex === true)) noindexChangeKeys.add(key);
-        } else if (!route) {
-          const publishedSource = prefetchedSources.get(publicationSourceKey(page.page_id, page.locale, page.published_revision));
-          if (!publishedSource) throw new Error("managed publication source is unavailable");
-          const publishedDocument = await readPageSource(store, publishedSource, styles.styles);
-          if ((currentDocument.meta?.noindex === true) !== (publishedDocument.meta?.noindex === true)) noindexChangeKeys.add(key);
+        const pagePath = page.current_detail_base_path ?? page.path;
+        try {
+          const currentSource = prefetchedSources.get(publicationSourceKey(page.page_id, page.locale, page.current_revision));
+          if (!currentSource) throw new Error("managed publication source is unavailable");
+          const currentDocument = await readPageSource(store, currentSource, styles.styles);
+          noindexDocuments.set(key, currentDocument);
+          if (route && edition.manifest?.robotsPolicy !== "noindex") {
+            if ((currentDocument.meta?.noindex === true) !== (route.noindex === true)) noindexChangeKeys.add(key);
+          } else if (!route) {
+            const publishedSource = prefetchedSources.get(publicationSourceKey(page.page_id, page.locale, page.published_revision));
+            if (!publishedSource) throw new Error("managed publication source is unavailable");
+            const publishedDocument = await readPageSource(store, publishedSource, styles.styles);
+            if ((currentDocument.meta?.noindex === true) !== (publishedDocument.meta?.noindex === true)) noindexChangeKeys.add(key);
+          }
+        } catch (error) {
+          throw new ManagedPagePublicationError(base.origin + prefix + pagePath, { cause: error });
         }
       }
       // A page route can link to its translated counterpart. Rebuild the counterpart from its
