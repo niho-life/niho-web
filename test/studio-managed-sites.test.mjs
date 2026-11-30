@@ -2366,7 +2366,8 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   h.sqlite.prepare(`INSERT INTO studio_cli_grants (client_id, project_id, site_id, capability, delegated_by_subject)
     VALUES (?, ?, ?, 'pages.publish', ?)`).run(SERVICE_CLIENT, site.projectId, site.siteId, OWNER);
   const cliDiscovery = await body(await cli("GET", "/capabilities", undefined, service), 200);
-  assert.ok(cliDiscovery.operations.some(({ id }) => id === "site.publication-history"));
+  assert.equal(cliDiscovery.operations.find(({ id }) => id === "site.publication-history")?.capability, "pages.history.read");
+  assert.equal(cliDiscovery.operations.some(({ id }) => id === "pages.history"), false);
   const cliCurrent = (await body(await cliHistory(), 200)).currentReleaseId;
   assert.equal(cliCurrent, current.releaseId);
   await body(await cli("POST", "/operations/site.publication-rollback", {

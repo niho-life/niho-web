@@ -38,7 +38,7 @@ Kamakura の Studio GUI は editor snapshot profile から共通APIでページs
 | `site.styles.publish` | POST | `/sites/{siteId}/operations/site.styles.publish` | `site.settings.write` + site-wide `pages.publish` | `{ expectedDraftVersion, expectedPublishedVersion }` | `{ status: "published", version, styles }` |
 | `site.publication-changes` | GET | `/sites/{siteId}/operations/site.publication-changes` | `pages.read` | site ID | `{ version, changes }` |
 | `site.publish` | POST | `/sites/{siteId}/operations/site.publish` | `pages.publish` | `{ expectedVersion, scope }` または対象ページ一覧 | `{ status: "released", urls, elapsedMs, warnings }` |
-| `site.publication-history` | GET | `/sites/{siteId}/operations/site.publication-history` | `pages.publish` | site ID | `{ currentReleaseId, releases: [{ releaseId, createdAt, actorName, changedPaths, changedPathCount, current }] }` |
+| `site.publication-history` | GET | `/sites/{siteId}/operations/site.publication-history` | `pages.history.read` | site ID | `{ currentReleaseId, releases: [{ releaseId, createdAt, actorName, changedPaths, changedPathCount, current }] }` |
 | `site.publication-rollback` | POST | `/sites/{siteId}/operations/site.publication-rollback` | `pages.publish` | `{ expectedVersion, releaseId }` | `{ status: "rolled_back", releaseId }` |
 | `cms.schema` | GET | `/sites/{siteId}/operations/cms.schema` | `cms.read` | site ID | `{ collections }` |
 | `cms.list` | GET | `/sites/{siteId}/operations/cms.list/{collectionId}` | `cms.read` | site / collection ID | `{ collectionId, items }` |
@@ -107,6 +107,8 @@ release-setはページとcomponents/presentationの版だけを固定します�
 `site.styles.read` はdraft/publishedの2状態を返します。`site.styles.edit` はdraft versionをCASし、set/delete/rename/frameを一つのtransactionで適用します。renameは全参照を同時に書き換え、参照中のdeleteは書き込まず利用箇所を返します。変更後のsite styles検証に失敗した場合は422 `validation_failed` で保存しません。`site.styles.publish` はdraft/publishedの両versionを照合し、サイトのpublished pointerを一度に切り替えます。ページごとのstyle版、publication epoch、migration fenceはありません。
 
 `site.publication-history` はサイトの公開版、日時、実行者、変更URLを返します。古い履歴では実行者や変更URLが記録されていないことがあります。`site.publication-rollback` は `expectedVersion` を比較して、選んだ不変manifestへのポインターを一度で切り替えます。追加応答項目はクライアントが使うフィールドを壊さない限り無視します。
+
+Studio が管理するサイトでは、対象 Site の `pages.publish` を委任されたサービスがサイトの公開履歴を取得し、公開版を復元できます。
 
 `pages.catalog` は管理可能なページと一覧のopaque versionを返します。Studio-native の `pages.change` は作成に一覧の版、名前・URL・公開状態の変更に `pages.read` が返した対象ページの版を使います。対象と版が一致すると一度の要求で操作を確定し、版競合なら HTTP 409 `version_conflict` を返します。
 

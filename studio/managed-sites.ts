@@ -782,7 +782,7 @@ export function managedPageEditingApi(request: Request, store: CmsStore, project
     authenticate: async () => editingActor,
     async authorize(_editingActor, capability, scope) {
       if (scope.siteId !== siteId || !["pages.read", "pages.edit", "pages.history.read", "pages.publish", "assets.read", "site.settings.read", "site.settings.write"].includes(capability)) return false;
-      actor = await actorFor(capability);
+      actor = await actorFor(capability === "pages.history.read" && scope.sitePublicationHistory ? "pages.publish" : capability);
       return actor !== null && await memberAllowed(actor);
     },
     async resolveAssets(_editingActor, _siteId, references) {
