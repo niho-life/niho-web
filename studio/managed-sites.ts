@@ -24,7 +24,7 @@ import { emptyManagedPublicPolicy, managedBlockContracts, parseManagedPublicPoli
 import type { ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { parseManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
 import { parseManagedSiteRedirects, type ManagedSiteRedirect } from "../src/managed-site-redirects.js";
-import { managedSiteStylesAdapter, readManagedPublishedSiteStyles, readManagedSiteStyles } from "./managed-site-styles.js";
+import { managedSiteStylesAdapter, readManagedPublishedSiteStyles, readManagedSiteStyles, siteStylesForPublication } from "./managed-site-styles.js";
 import type { EditingSiteStylesPublishRequest, EditingSiteStylesPublishResult } from "../src/editing-site-styles.js";
 
 type D1Meta = { readonly changes?: number };
@@ -962,6 +962,7 @@ async function commitManagedPagePublicationBatch(input: {
       .bind(cmsGenerationId, siteId, cmsGeneration, JSON.stringify(cms.state), prepared.manifestVersion),
     ...await cms.store.releaseRecords(cms.site, cms.snapshot, cmsGenerationId, cmsGuard, "cms.release.published-with-site")
   ] : [];
+  const committedStyleVersion = prepared.publishSiteStyles ? prepared.siteStylesVersion : prepared.expectedSiteStylePublishedVersion;
   if (!writes.length) {
     const base = [
       db.prepare(`UPDATE managed_site_styles SET
@@ -971,7 +972,7 @@ async function commitManagedPagePublicationBatch(input: {
           updated_at = CASE WHEN ?4 = 1 THEN unixepoch() ELSE updated_at END,
           updated_by_subject = CASE WHEN ?4 = 1 THEN ?8 ELSE updated_by_subject END
         WHERE site_id = ?1 AND draft_version = ?2 AND published_version = ?3
-          AND (?4 = 0 OR draft_version = ?5 AND draft_version <> published_version)
+          AND (?4 = 0 OR draft_version = ?5)
           AND EXISTS (SELECT 1 FROM managed_site_publication_state WHERE site_id = ?1 AND version = ?6)
           AND EXISTS (SELECT 1 FROM managed_sites WHERE site_id = ?1 AND page_catalog_version = ?9
             AND public_policy_version = ?10 AND public_domain_version = ?11)
@@ -994,7 +995,7 @@ async function commitManagedPagePublicationBatch(input: {
           AND (?13 IS NULL OR EXISTS (SELECT 1 FROM managed_cms_state WHERE site_id = ?3 AND generation = ?13)
             AND ${pagePublishAccess("?3", "?8", "?10", "?11", "cms.publish")})`)
         .bind(prepared.manifestVersion, prepared.manifestKey, siteId, prepared.expectedVersion, catalogVersion,
-          prepared.expectedPolicyVersion, prepared.expectedDomainVersion, projectId, prepared.siteStylesVersion,
+          prepared.expectedPolicyVersion, prepared.expectedDomainVersion, projectId, committedStyleVersion,
           actor.subject, actor.cliClientId ?? null, prepared.expectedSiteStyleDraftVersion, cmsGeneration),
       publicationHistoryDetails(db, siteId, projectId, actor.subject, prepared.manifestVersion, prepared.changedPaths, actor.cli)
     ];
@@ -1067,7 +1068,7 @@ async function commitManagedPagePublicationBatch(input: {
         updated_at = CASE WHEN ?4 = 1 THEN unixepoch() ELSE updated_at END,
         updated_by_subject = CASE WHEN ?4 = 1 THEN ?11 ELSE updated_by_subject END
       WHERE site_id = ?1 AND draft_version = ?2 AND published_version = ?3
-        AND (?4 = 0 OR draft_version = ?5 AND draft_version <> published_version)
+        AND (?4 = 0 OR draft_version = ?5)
         AND EXISTS (SELECT 1 FROM managed_site_publication_state WHERE site_id = ?1 AND version = ?6)
         AND EXISTS (SELECT 1 FROM managed_sites WHERE site_id = ?1 AND page_catalog_version = ?7
           AND public_policy_version = ?8 AND public_domain_version = ?9)
@@ -1098,7 +1099,7 @@ async function commitManagedPagePublicationBatch(input: {
       FROM json_each(?1) AS entry JOIN managed_site_audit AS audit ON audit.id = json_extract(entry.value, '$.auditId')
       WHERE ${auditCount("?1")} = ?4
         AND EXISTS (SELECT 1 FROM managed_site_styles WHERE site_id = ?2 AND published_version = ?5)`)
-      .bind(payload, siteId, actor.subject, expectedCount, prepared.siteStylesVersion),
+      .bind(payload, siteId, actor.subject, expectedCount, committedStyleVersion),
     db.prepare(`UPDATE managed_pages AS mp SET
         published_revision = json_extract(entry.value, '$.revision'),
         published_publication_id = json_extract(entry.value, '$.publicationId'),
@@ -1118,7 +1119,7 @@ async function commitManagedPagePublicationBatch(input: {
         AND EXISTS (SELECT 1 FROM managed_sites WHERE site_id = ?3 AND page_catalog_version = ?5)
         AND EXISTS (SELECT 1 FROM managed_site_styles WHERE site_id = ?3 AND published_version = ?8)
         AND ${auditCount("?7")} = ?6`)
-      .bind(prepared.manifestVersion, prepared.manifestKey, siteId, prepared.expectedVersion, nextCatalogVersion, expectedCount, payload, prepared.siteStylesVersion),
+      .bind(prepared.manifestVersion, prepared.manifestKey, siteId, prepared.expectedVersion, nextCatalogVersion, expectedCount, payload, committedStyleVersion),
     publicationHistoryDetails(db, siteId, projectId, actor.subject, prepared.manifestVersion, prepared.changedPaths, actor.cli),
     ...writes.flatMap((write) => write.copy && write.currentVersion
       ? [discardSupersededDraft(db, write.row, write.currentVersion)] : [])
@@ -1135,7 +1136,7 @@ type ManagedPublicationCandidate = {
   readonly cms_locale: string; readonly page_id: string; readonly locale: string; readonly title: string; readonly path: string;
   readonly visibility: "public" | "private"; readonly current_version: string; readonly page_catalog_version: string;
   readonly current_revision: number; readonly published_revision: number | null;
-  readonly current_detail_base_path: string | null; readonly published_has_bindings: number;
+  readonly current_detail_base_path: string | null; readonly published_empty_template: number;
   readonly published_path: string | null; readonly published_at: number | null;
   readonly published_manifest_key: string | null; readonly published_publication_id: string | null;
   readonly cms_release_id: string | null; readonly cms_schema_revision: string | null;
@@ -1154,12 +1155,13 @@ type ManagedPublicationSnapshot = {
   readonly policyJson: string; readonly slug: string; readonly siteName: string; readonly publicDomain: string | null;
   readonly manifest: PublishedSiteManifest | null; readonly pages: readonly ManagedPublicationCandidate[];
   readonly styles: Awaited<ReturnType<typeof readManagedSiteStyles>>;
+  readonly publishedStyleVersion: string;
   readonly changes: EditingPublicationChanges;
   readonly cms: ManagedCmsPublication | null;
 };
 
 async function managedCmsPublication(store: CmsStore, actor: ManagedActor, projectId: string, siteId: string,
-  withDrafts: boolean): Promise<ManagedCmsPublication | null> {
+  withDrafts: boolean, manifest: PublishedSiteManifest | null): Promise<ManagedCmsPublication | null> {
   const site = await store.site({ projectId, siteId,
     actor: { id: actor.subject, cli: actor.cli, ...(actor.cliClientId ? { clientId: actor.cliClientId } : {}) } }, "cms.publish");
   if (!site) return null;
@@ -1167,7 +1169,7 @@ async function managedCmsPublication(store: CmsStore, actor: ManagedActor, proje
   const pending = (await store.jobs(site, "cms.publish")).map(({ id }) => id);
   // 一覧の版は generation と公開待ちだけで決まる。項目は一覧と publish --changed のときだけ読む。
   if (pending.length || !withDrafts) return { site, current: null, pending, drafts: [] };
-  const current = site.state.current ? await store.snapshot(siteId, site.state.current.id) : null;
+  const current = await publishedCmsSnapshotForLocale(store, siteId, site.state.locale, manifest) ?? null;
   const published = new Map((current?.items ?? []).map((pin) => [cmsItemKey(pin), pin.revision]));
   const metas = Object.entries(site.state.items).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0).flatMap(([key, meta]) => {
     if (meta.removedAt !== null) return [];
@@ -1211,7 +1213,7 @@ async function managedPublicationSnapshot(store: CmsStore, actor: ManagedActor, 
       mp.current_revision, mp.published_revision, mp.published_publication_id,
       CASE WHEN json_type(current_version.bindings_json, '$.detail.basePath') = 'text'
         THEN json_extract(current_version.bindings_json, '$.detail.basePath') END AS current_detail_base_path,
-      published_version.bindings_json IS NOT NULL AS published_has_bindings,
+      (published_version.bindings_json IS NOT NULL AND publication.artifact_key IS NULL) AS published_empty_template,
       publication.published_path, publication.created_at AS published_at, publication.manifest_key AS published_manifest_key,
       publication.cms_release_id, publication.cms_schema_revision
     FROM managed_pages AS mp JOIN managed_sites AS ms ON ms.site_id = mp.site_id JOIN sites AS s ON s.id = mp.site_id
@@ -1226,6 +1228,7 @@ async function managedPublicationSnapshot(store: CmsStore, actor: ManagedActor, 
   if (!pageResult.success || !pageResult.results) throw new Error("managed publication page lookup failed");
   const manifest = await loadPublishedSiteManifest(store.bucket, siteId, state.manifest_key);
   const styles = await readManagedSiteStyles(store, siteId);
+  const publishedStyleVersion = manifest ? manifest.siteStylesVersion ?? "initial" : styles.published.version;
   const routeKeys = new Set((manifest?.routes ?? []).map((route) => `${route.pageId}\u0000${route.locale}`));
   const changes: EditingPublicationChanges["changes"][number][] = [];
   for (const page of pageResult.results) {
@@ -1241,7 +1244,7 @@ async function managedPublicationSnapshot(store: CmsStore, actor: ManagedActor, 
     else if (page.visibility === "public" && (!wasPublic || page.published_revision === null || page.current_revision !== (publishedRoute?.sourceRevision ?? page.published_revision))) reason = page.published_revision === null ? "new" : "draft";
     if (reason) changes.push({ kind: "page", target: { siteId, pageId: page.page_id, locale: page.locale }, title: page.title, path: page.path, reason });
   }
-  const cms = await managedCmsPublication(store, actor, projectId, siteId, options.cmsDrafts === true);
+  const cms = await managedCmsPublication(store, actor, projectId, siteId, options.cmsDrafts === true, manifest);
   for (const { item, path, title, reason } of cms?.drafts ?? []) {
     changes.push({ kind: "cms", target: { siteId, collectionId: item.collectionId, itemId: item.itemId, locale: item.locale }, title, path, reason });
   }
@@ -1251,7 +1254,7 @@ async function managedPublicationSnapshot(store: CmsStore, actor: ManagedActor, 
   if (manifest?.publicDomainVersion !== state.public_domain_version) {
     changes.push({ kind: "shared", id: "public-domain", label: "公開ドメイン", appliesToAllPages: true });
   }
-  if (manifest?.siteStylesVersion !== styles.draft.version) {
+  if (publishedStyleVersion !== styles.draft.version) {
     changes.push({ kind: "shared", id: "site-styles", label: "サイト共通スタイルと共通の枠", appliesToAllPages: true });
   }
   const version = `changes.${await digest({ publicationVersion: state.publication_version, manifestKey: state.manifest_key,
@@ -1263,7 +1266,7 @@ async function managedPublicationSnapshot(store: CmsStore, actor: ManagedActor, 
   return { version, publicationVersion: state.publication_version, manifestKey: state.manifest_key,
     catalogVersion: state.page_catalog_version, policyVersion: state.public_policy_version, domainVersion: state.public_domain_version,
     policyJson: state.public_policy_json, slug: state.slug, siteName: state.site_name, publicDomain: state.public_domain,
-    manifest, pages: pageResult.results, styles, changes: { version, changes }, cms };
+    manifest, pages: pageResult.results, styles, publishedStyleVersion, changes: { version, changes }, cms };
 }
 
 function publicationSourceKey(pageId: string, locale: string, revision: number): string {
@@ -1306,12 +1309,13 @@ async function historicalPublishedSource(store: CmsStore, source: PageSourceRow 
 
 function pageIsPublished(page: { readonly page_id: string; readonly locale: string; readonly published_revision: number | null;
   readonly visibility: "public" | "private"; readonly published_publication_id: string | null;
-  readonly published_has_bindings?: number; readonly bindings_json?: string | null },
-  publishedKeys: ReadonlySet<string>, hasManifest: boolean): boolean {
-  const hasBindings = page.published_has_bindings !== undefined ? page.published_has_bindings !== 0
-    : page.bindings_json !== undefined && page.bindings_json !== null;
+  readonly published_empty_template: number; readonly cms_release_id: string | null },
+  publishedKeys: ReadonlySet<string>, hasManifest: boolean, snapshots: readonly CmsReleaseSnapshot[]): boolean {
+  // An already-published detail template can have no item routes yet.
+  const emptyTemplate = page.published_empty_template !== 0
+    && snapshots.some(({ releaseId }) => releaseId === page.cms_release_id);
   return page.published_revision !== null && (publishedKeys.has(page.page_id + "\u0000" + page.locale)
-    || page.visibility === "public" && (!hasManifest || hasBindings || page.published_publication_id === null));
+    || page.visibility === "public" && (!hasManifest || emptyTemplate || page.published_publication_id === null));
 }
 
 /** Migration batches are only safe on the import's noindex verification host. */
@@ -1333,19 +1337,35 @@ async function migrationVerificationBase(db: ManagedD1, projectId: string, siteI
   return host?.noindex === 1 ? `${run.verification_origin}/s/${run.slug}` : null;
 }
 
-async function publishedCmsSnapshots(store: CmsStore, siteId: string) {
+async function publishedCmsReleaseIds(store: CmsStore, siteId: string, manifest: PublishedSiteManifest | null) {
+  if (manifest) {
+    // Standalone CMS routes pin the locale release. A bound page can pin a different release.
+    return new Map(manifest.routes.flatMap((route) => route.cmsReleaseId && route.sourcePath === undefined
+      ? [[route.locale, route.cmsReleaseId] as const] : []));
+  }
   const row = await store.db.prepare("SELECT state_json FROM managed_cms_state WHERE site_id = ?1").bind(siteId).first<{ state_json: string }>();
   const state = row ? JSON.parse(row.state_json) as Site["state"] : null;
   const refs = new Map(Object.entries(state?.localizedReleases ?? {}).map(([locale, release]) => [locale, release.id]));
   if (state?.current) refs.set(state.locale, state.current.id);
+  return refs;
+}
+
+async function publishedCmsSnapshots(store: CmsStore, siteId: string, manifest: PublishedSiteManifest | null) {
+  const refs = await publishedCmsReleaseIds(store, siteId, manifest);
   return Promise.all([...refs.values()].map((id) => store.snapshot(siteId, id)));
 }
 
-async function publishedCmsSnapshotForLocale(store: CmsStore, siteId: string, locale: string) {
-  const row = await store.db.prepare("SELECT state_json FROM managed_cms_state WHERE site_id = ?1").bind(siteId).first<{ state_json: string }>();
-  const state = row ? JSON.parse(row.state_json) as Site["state"] : null;
-  const releaseId = state?.localizedReleases?.[locale]?.id ?? (state?.locale === locale ? state.current?.id : undefined);
+async function publishedCmsSnapshotForLocale(store: CmsStore, siteId: string, locale: string, manifest: PublishedSiteManifest | null) {
+  const releaseId = (await publishedCmsReleaseIds(store, siteId, manifest)).get(locale);
   return releaseId ? store.snapshot(siteId, releaseId) : undefined;
+}
+
+export async function managedCmsPublicationBase(store: CmsStore, siteId: string, locale: string) {
+  const state = await store.db.prepare("SELECT version, manifest_key FROM managed_site_publication_state WHERE site_id = ?1")
+    .bind(siteId).first<{ version: string; manifest_key: string | null }>();
+  if (!state) throw new Error("publication state unavailable");
+  const manifest = await loadPublishedSiteManifest(store.bucket, siteId, state.manifest_key);
+  return { version: state.version, snapshot: await publishedCmsSnapshotForLocale(store, siteId, locale, manifest) ?? null };
 }
 
 function publicReleaseRedirects(pageRedirects: readonly ManagedSiteRedirect[], cmsSnapshots: readonly CmsReleaseSnapshot[]): ManagedSiteRedirect[] {
@@ -1379,7 +1399,8 @@ async function prepareManagedPublishedPageMutation(store: CmsStore, edition: Man
   origin: string, publicationId: string, mutation: PublishedPageMutation, redirects?: readonly ManagedSiteRedirect[]) {
   const base = new URL(edition.manifest?.publicBaseUrl ?? managedPageUrl(origin, edition.slug, "/", edition.publicDomain));
   const prefix = base.pathname.replace(/\/$/u, "");
-  const snapshots = await publishedCmsSnapshots(store, siteId);
+  const snapshots = await publishedCmsSnapshots(store, siteId, edition.manifest);
+  const styles = await siteStylesForPublication(store, siteId, edition.styles.published, edition.publishedStyleVersion);
   const snapshotsById = new Map(snapshots.map((snapshot) => [snapshot.releaseId, snapshot]));
   const previousRoutes = edition.manifest?.routes ?? [];
   const publishedKeys = new Set(previousRoutes.map((route) => route.pageId + "\u0000" + route.locale));
@@ -1388,7 +1409,7 @@ async function prepareManagedPublishedPageMutation(store: CmsStore, edition: Man
   const pagesToRebuild = edition.pages.flatMap((page) => {
     const selected = page.page_id === mutation.pageId && page.locale === mutation.locale;
     if (selected ? "readDocument" in mutation || !mutation.public
-      : !pageIsPublished(page, publishedKeys, edition.manifest !== null)) return [];
+      : !pageIsPublished(page, publishedKeys, edition.manifest !== null, snapshots)) return [];
     const route = publicationRoute(page, edition.manifest);
     return [{ page, selected, route }];
   });
@@ -1426,14 +1447,14 @@ async function prepareManagedPublishedPageMutation(store: CmsStore, edition: Man
       targets.push({ ...identity, path, title: selected ? mutation.title : page.title, public: true, sourceRevision: pinned.revision,
         ...(bindings ? { bindings } : {}), ...(cms ? { cmsSnapshot: cms } : {}),
         ...(selected ? { previousPath, ...(lastModified ? { lastModified } : {}) } : {}),
-        readDocument: () => readPageSource(store, pinned, edition.styles.published.styles) });
+        readDocument: () => readPageSource(store, pinned, styles.styles) });
     } catch (error) { throw new ManagedPagePublicationError(base.origin + prefix + path, { cause: error }); }
   }
   const policy = parseManagedPublicPolicy(edition.manifest?.publicPolicy ?? JSON.parse(edition.policyJson), base.origin) ?? emptyManagedPublicPolicy();
   const cms = await prepareManagedCmsStaticRoutes({ snapshots, previousRoutes, origin: base.origin, prefix, siteName: edition.siteName, policy });
   const prepared = await prepareManagedPagePublicationBatch({ store, siteId, targets, replacePages: [], replaceAll: true,
     expectedVersion: edition.publicationVersion, publicationId, publicUrl: base, publicPrefix: prefix, policyMode: "published",
-    siteStyles: edition.styles.published.styles, siteStylesVersion: edition.styles.published.version,
+    siteStyles: styles.styles, siteStylesVersion: styles.version,
     additionalRoutes: cms.renderRoutes, additionalPages: cms.pages,
     redirects: publicReleaseRedirects(redirects ?? edition.manifest?.redirects ?? [], snapshots) });
   if (!prepared || prepared.expectedPolicyVersion !== edition.policyVersion || prepared.expectedDomainVersion !== edition.domainVersion) return null;
@@ -1468,7 +1489,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
   }
   if (expectedSiteStyleVersions && (edition.styles.draft.version !== expectedSiteStyleVersions.expectedDraftVersion
     || edition.styles.published.version !== expectedSiteStyleVersions.expectedPublishedVersion
-    || edition.styles.draft.version === edition.styles.published.version)) return { status: "conflict" };
+    || edition.styles.draft.version === edition.publishedStyleVersion)) return { status: "conflict" };
   if (!requested && edition.version !== input.expectedVersion) return { status: "conflict" };
 
   const selected = new Set<string>();
@@ -1488,7 +1509,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
   }
   const publishShared = !requested && !styleOnly && (input.scope === "site" || input.scope === "changed")
     && edition.changes.changes.some((change) => change.kind === "shared");
-  const publishStyles = (publishShared || styleOnly) && edition.styles.draft.version !== edition.styles.published.version;
+  const publishStyles = (publishShared || styleOnly) && edition.styles.draft.version !== edition.publishedStyleVersion;
   // CMS 項目は publish --changed のときだけ、ページ・共通設定と同じ切り替えで公開する。
   const cmsPublish = !requested && !styleOnly && input.scope === "changed" && edition.cms?.drafts.length ? edition.cms : null;
   if (migrationPages && edition.manifest && [...selected].every((key) => {
@@ -1499,7 +1520,6 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
   if (!selected.size && !publishShared && !styleOnly && !cmsPublish && input.scope !== "all" && !migrationFinalize) {
     return { status: "released", urls: [], elapsedMs: Date.now() - startedAt, warnings: [] };
   }
-  const styles = publishStyles ? edition.styles.draft : edition.styles.published;
   const baseUrl = migrationScope ? verificationBase! : publishShared ? managedPageUrl(publicOrigin, edition.slug, "/", edition.publicDomain)
     : edition.manifest?.publicBaseUrl ?? managedPageUrl(publicOrigin, edition.slug, "/", edition.publicDomain);
   const base = new URL(baseUrl);
@@ -1536,9 +1556,11 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
     } catch { return failed(""); }
   }
   try {
+    const styles = publishStyles ? edition.styles.draft
+      : await siteStylesForPublication(store, siteId, edition.styles.published, edition.publishedStyleVersion);
     // Migration publishes one page per request. Avoid decoding every locale's full CMS
     // release for fixed pages; a CMS-bound page loads only the release it needs below.
-    const previousCmsSnapshots = migrationPages ? [] : await publishedCmsSnapshots(store, siteId);
+    const previousCmsSnapshots = migrationPages ? [] : await publishedCmsSnapshots(store, siteId, migrationFinalize ? null : edition.manifest);
     const cmsSnapshots = cmsNext ? [...previousCmsSnapshots.filter(({ locale }) => locale !== cmsNext!.snapshot.locale), cmsNext.snapshot] : previousCmsSnapshots;
     const cmsById = new Map(cmsSnapshots.map((snapshot) => [snapshot.releaseId, snapshot]));
     const cmsByLocale = new Map(cmsSnapshots.map((snapshot) => [snapshot.locale, snapshot]));
@@ -1546,7 +1568,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
       const selectedForMigration = migrationPages && selected.has(page.page_id + "\u0000" + page.locale);
       if (migrationFinalize || migrationPages && !selectedForMigration) return [];
       const current = !migrationPages && selected.has(page.page_id + "\u0000" + page.locale);
-      if (!current && !pageIsPublished(page, publishedKeys, edition.manifest !== null)) return [];
+      if (!current && !pageIsPublished(page, publishedKeys, edition.manifest !== null, previousCmsSnapshots)) return [];
       const revision = current ? page.current_revision : page.published_revision;
       if (revision === null) return [];
       const route = current ? undefined : publicationRoute(page, edition.manifest);
@@ -1575,7 +1597,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
         if (cmsBound) cms = cmsNext!.snapshot;
         else if (bindings) {
           if (current || unrecorded && !releaseId) {
-            cms = migrationPages ? await publishedCmsSnapshotForLocale(store, siteId, page.locale) : cmsByLocale.get(page.locale);
+            cms = migrationPages ? await publishedCmsSnapshotForLocale(store, siteId, page.locale, null) : cmsByLocale.get(page.locale);
           } else if (releaseId) cms = cmsById.get(releaseId) ?? await store.snapshot(siteId, releaseId);
         }
         if (bindings && (!cms || cms.locale !== page.locale)) throw new Error("missing CMS release");
@@ -1657,10 +1679,12 @@ type ManagedCmsBoundPage = ManagedPageRow & {
   readonly published_publication_id: string;
   readonly published_path: string | null;
   readonly cms_release_id: string | null;
+  readonly published_empty_template: number;
 };
 
 /** Render the current site with the new CMS snapshot before either pointer changes. */
-export async function prepareManagedCmsPublication(store: CmsStore, site: Site, next: CmsReleaseSnapshot): Promise<CmsPublishCommit | undefined> {
+export async function prepareManagedCmsPublication(store: CmsStore, site: Site, next: CmsReleaseSnapshot,
+  expectedPublicationVersion?: string): Promise<CmsPublishCommit | undefined> {
   const { db } = store, siteId = site.siteId, actor: ManagedActor = {
     subject: site.actor.id, email: "", cli: site.actor.cli,
     ...(site.actor.clientId ? { cliClientId: site.actor.clientId } : {})
@@ -1672,12 +1696,14 @@ export async function prepareManagedCmsPublication(store: CmsStore, site: Site, 
     .bind(siteId, site.projectId).first<{ version: string; manifest_key: string | null; page_catalog_version: string;
       public_policy_version: string; public_domain_version: string; public_policy_json: string; slug: string; public_domain: string | null; site_name: string }>();
   if (!state) return undefined;
+  if (expectedPublicationVersion !== undefined && state.version !== expectedPublicationVersion) throw new Error("site publication changed");
   const manifest = state.manifest_key ? await loadPublishedSiteManifest(store.bucket, siteId, state.manifest_key) : null;
   if (state.manifest_key && !manifest) throw new Error("published site manifest unavailable for CMS publication");
   const pageResult = await db.prepare(`SELECT s.project_id, mp.site_id, ms.slug, ${PRIMARY_DOMAIN} AS public_domain,
       mp.locale AS cms_locale, mp.page_id, mp.locale, mp.title, mp.path, mp.visibility, mp.current_version, ms.page_catalog_version,
       mp.current_revision, mp.published_revision, version.document_json, version.document_key, version.document_digest,
-      version.bindings_json, publication.id AS published_publication_id, publication.published_path, publication.cms_release_id
+      version.bindings_json, publication.id AS published_publication_id, publication.published_path, publication.cms_release_id,
+      (version.bindings_json IS NOT NULL AND publication.artifact_key IS NULL) AS published_empty_template
     FROM managed_pages AS mp JOIN managed_sites AS ms ON ms.site_id = mp.site_id JOIN sites AS s ON s.id = ms.site_id
     JOIN managed_page_versions AS version ON version.site_id = mp.site_id AND version.page_id = mp.page_id
       AND version.locale = mp.locale AND version.revision = mp.published_revision
@@ -1694,8 +1720,10 @@ export async function prepareManagedCmsPublication(store: CmsStore, site: Site, 
     : store.publicOrigin ? managedPageUrl(store.publicOrigin, state.slug, "/", null) : null);
   if (!baseUrl) throw new Error("managed public origin unavailable");
   const base = new URL(baseUrl), prefix = base.pathname.replace(/\/$/u, "");
-  const styles = await readManagedPublishedSiteStyles(store, siteId);
-  const previousSnapshots = await publishedCmsSnapshots(store, siteId);
+  const styleSnapshot = await readManagedSiteStyles(store, siteId);
+  const { styles, version: siteStylesVersion } = await siteStylesForPublication(store, siteId, styleSnapshot.published,
+    manifest ? manifest.siteStylesVersion ?? "initial" : undefined);
+  const previousSnapshots = await publishedCmsSnapshots(store, siteId, manifest);
   const snapshots = [...previousSnapshots.filter(({ locale }) => locale !== next.locale), next];
   const snapshotsById = new Map(snapshots.map((snapshot) => [snapshot.releaseId, snapshot]));
   const publishedKeys = new Set((manifest?.routes ?? []).map((route) => route.pageId + "\u0000" + route.locale));
@@ -1703,7 +1731,7 @@ export async function prepareManagedCmsPublication(store: CmsStore, site: Site, 
   const rows = new Map<string, ManagedCmsBoundPage>();
   for (const page of pageResult.results) {
     const key = page.page_id + "\u0000" + page.locale;
-    if (!publishedKeys.has(key) && (page.visibility !== "public" || manifest && !page.bindings_json)) continue;
+    if (!pageIsPublished(page, publishedKeys, manifest !== null, previousSnapshots)) continue;
     const source: PageSourceRow = { site_id: siteId, page_id: page.page_id, locale: page.locale,
       revision: page.published_revision!, document_json: page.document_json, document_key: page.document_key, document_digest: page.document_digest };
     const route = publicationRoute(page, manifest);
@@ -1739,7 +1767,7 @@ export async function prepareManagedCmsPublication(store: CmsStore, site: Site, 
   const pageRedirects = (manifest?.redirects ?? []).filter(({ fromPath }) => !cmsRedirectSources.has(fromPath));
   const prepared = await prepareManagedPagePublicationBatch({ store, siteId, targets, replacePages: [], replaceAll: true,
     expectedVersion: state.version, publicationId: crypto.randomUUID(), publicUrl: base, publicPrefix: prefix,
-    additionalRoutes: cms.renderRoutes, additionalPages: cms.pages, policyMode: "published",
+    additionalRoutes: cms.renderRoutes, additionalPages: cms.pages, policyMode: "published", siteStyles: styles, siteStylesVersion,
     redirects: publicReleaseRedirects(pageRedirects, snapshots) });
   if (!prepared) throw new Error("managed CMS publication version changed");
   const entries = updatedBindings.map((target) => {
@@ -1881,7 +1909,7 @@ async function publishPageOnce(store: CmsStore, actor: ManagedActor, row: Manage
   try {
     const edition = await managedPublicationSnapshot(store, actor, row.project_id, row.site_id);
     if (!edition || edition.catalogVersion !== row.page_catalog_version) return json({ error: "version_conflict" }, 409);
-    const siteStyles = edition.styles.published.styles;
+    const { styles: siteStyles } = await siteStylesForPublication(store, row.site_id, edition.styles.published, edition.publishedStyleVersion);
     document = parsePageDocument({ ...(await readPageSource(store, source, siteStyles)), revision }, managedBlockContracts, { siteStyles });
     bindings = source.bindings_json === null ? null : parseCmsPageBindings(JSON.parse(source.bindings_json), document);
     const cmsSnapshot = bindings && cmsReleaseId ? await store.snapshot(row.site_id, cmsReleaseId) : null;

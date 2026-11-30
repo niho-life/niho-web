@@ -1,7 +1,7 @@
 import { planCmsRelease, revalidateCmsRelease, type CmsItemRevision, type CmsProblem, type CmsReleaseContext, type CmsReleasePin, type CmsReleaseSnapshot, type CmsRouteTable } from "../src/cms-v2.js";
 import { cmsItemKey } from "../src/cms-v2-schema.js";
 import { cmsLocalizedSchema } from "./managed-cms-localization.js";
-import { prepareManagedCmsPublication, type ManagedD1 } from "./managed-sites.js";
+import { managedCmsPublicationBase, prepareManagedCmsPublication, type ManagedD1 } from "./managed-sites.js";
 import { escapeHtml } from "./managed-cms-model.js";
 import { cmsCollectionPath as collectionPath, previewCmsContent as previewContent } from "./managed-cms-static.js";
 import {
@@ -45,10 +45,18 @@ export function releaseImpacts(snapshot: CmsReleaseSnapshot, currentRoutes: CmsR
   });
 }
 
-export async function releaseContext(store: CmsStore, site: Site, pins: readonly CmsReleasePin[]): Promise<CmsReleaseContext> {
-  const [approved, routeTable] = await Promise.all([
+export async function releaseContext(store: CmsStore, site: Site, pins: readonly CmsReleasePin[],
+  published?: CmsReleaseSnapshot | null): Promise<CmsReleaseContext> {
+  const [approved, currentRoutes] = await Promise.all([
     store.approvedPins(site, pins), store.routeTable(site, "cms.publish")
   ]);
+  const cmsOwned = (entry: CmsRouteTable["reservations"][number]) => entry.kind === "cms-item"
+    || entry.kind === "redirect" && entry.owner === "cms"
+    || entry.kind === "reserved" && entry.reservationId.startsWith("cms_route_");
+  const routeTable = published !== undefined && (published?.releaseId ?? null) !== (site.state.current?.id ?? null)
+    ? { ...currentRoutes, reservations: [...currentRoutes.reservations.filter((entry) => !cmsOwned(entry)),
+      ...(published?.routeTable?.reservations.filter(cmsOwned) ?? [])] }
+    : currentRoutes;
   const revisions = new Map(await Promise.all(approved.map(async (pin) =>
     [pin.revision, await store.item(site.siteId, site.state.locale, pin)] as const)));
   const publicAssets = await store.publicAssets(site.state.schema, [...revisions.values()]);
@@ -79,9 +87,9 @@ export async function planCmsDraftRelease(store: CmsStore, site: Site, current: 
   }
   const items = [...(current?.items ?? []).filter((entry) => !keys.has(cmsItemKey(entry))), ...drafts.map(({ item }) => item)]
     .map(({ collectionId, itemId, revision }) => ({ collectionId, itemId, revision }));
-  const release = await releaseContext(store, site, items);
+  const release = await releaseContext(store, site, items, current);
   return planCmsRelease({ siteId: site.siteId, locale: site.state.locale, schemaRevision: site.state.schema.schemaRevision,
-    routeTableRevision: release.routeTable.revision, expectedReleaseId: current?.releaseId ?? null, items, redirects }, opaque("release"), release);
+    routeTableRevision: release.routeTable.revision, expectedReleaseId: release.currentReleaseId, items, redirects }, opaque("release"), release);
 }
 
 const MAX_ATTEMPTS = 5;
@@ -142,7 +150,7 @@ export async function deliverCmsJob(store: CmsStore, id: string | null = null, a
       outcome = "verified";
     } else {
       const payload = JSON.parse(job.payload_json) as Extract<JobPayload, { releaseId: string }>;
-      const { releaseId, expectedReleaseId } = payload;
+      const { releaseId, expectedReleaseId, expectedPublishedReleaseId } = payload;
       const site = await store.site({
         siteId: job.site_id, projectId: job.project_id,
         actor: { id: job.actor_id, cli: job.client_id !== null, ...(job.client_id === null ? {} : { clientId: job.client_id }) }
@@ -155,19 +163,21 @@ export async function deliverCmsJob(store: CmsStore, id: string | null = null, a
         outcome = "conflict";
       } else {
         const snapshot = await store.snapshot(site.siteId, releaseId);
-        if (snapshot.locale !== locale || snapshot.schema.schemaRevision !== site.state.schema.schemaRevision) {
+        const base = expectedPublishedReleaseId === undefined ? undefined : await managedCmsPublicationBase(store, site.siteId, locale);
+        if (snapshot.locale !== locale || snapshot.schema.schemaRevision !== site.state.schema.schemaRevision
+          || base && (base.snapshot?.releaseId ?? null) !== expectedPublishedReleaseId) {
           outcome = "conflict";
         } else {
           // Scheduled releases recheck their pins. Any release with assets also rechecks public eligibility before switching the pointer.
           const context = snapshot.locale === site.state.locale
-            ? await releaseContext(store, site, snapshot.items) : await localizedReleaseContext(store, site, snapshot);
+            ? await releaseContext(store, site, snapshot.items, base?.snapshot) : await localizedReleaseContext(store, site, snapshot);
           const valid = job.kind === "schedule" || snapshot.assetManifest.length > 0
             ? revalidateCmsRelease({ expectedReleaseId, snapshot }, context).status === "allowed"
             : snapshot.items.every((pin) => context.isRemoved(pin) === false)
               && context.impact?.(snapshot)?.length === 0;
           if (!valid) outcome = "conflict";
           else {
-            const staticPublication = await prepareManagedCmsPublication(store, site, snapshot);
+            const staticPublication = await prepareManagedCmsPublication(store, site, snapshot, base?.version);
             if (await store.publish(site, job, snapshot, staticPublication)) return job.cost;
             outcome = "unavailable";
           }
