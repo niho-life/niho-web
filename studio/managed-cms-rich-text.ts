@@ -35,6 +35,13 @@ const RICH_TEXT_STYLE_PROPERTIES = new Set<StyleProperty>([
   "borderRightStyle", "borderBottomStyle", "borderLeftStyle", "borderRadius", "objectFit", "overflowWrap", "wordBreak", "listStyleType",
   "listStylePosition", "verticalAlign", "fontStyle", "textDecorationLine"
 ]);
+const RICH_TEXT_SHORTHAND_SIDES: Partial<Record<StyleProperty, readonly [StyleProperty, StyleProperty, StyleProperty, StyleProperty]>> = {
+  margin: ["marginTop", "marginRight", "marginBottom", "marginLeft"],
+  padding: ["paddingTop", "paddingRight", "paddingBottom", "paddingLeft"],
+  borderWidth: ["borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth"],
+  borderStyle: ["borderTopStyle", "borderRightStyle", "borderBottomStyle", "borderLeftStyle"],
+  borderColor: ["borderTopColor", "borderRightColor", "borderBottomColor", "borderLeftColor"]
+};
 /** 目次の飛び先（STUDIO の見出し ID）。ページの他の要素と重ならない形だけを残します。 */
 const HEADING_ID = /^index_[A-Za-z0-9_-]{1,64}$/u;
 const REL = /^(?:noopener|noreferrer|nofollow|sponsored|ugc)$/u;
@@ -77,7 +84,12 @@ export function cmsRichTextNodes(html: string, newId: () => string, headingIds =
       if (!value || value.length > 256) continue;
       try {
         const parsed = parseStyle({ base: { [propertyName]: value } }, {}, "richText.style", {}, false).base?.[propertyName];
-        if (parsed !== undefined) base[propertyName] = parsed;
+        if (typeof parsed !== "string") continue;
+        const sides = RICH_TEXT_SHORTHAND_SIDES[propertyName];
+        if (!sides) { base[propertyName] = parsed; continue; }
+        const parts = parsed.split(/\s+/u);
+        const values = [parts[0], parts[1] ?? parts[0], parts[2] ?? parts[0], parts[3] ?? parts[1] ?? parts[0]];
+        for (let index = 0; index < sides.length; index++) base[sides[index]!] = values[index]!;
       } catch { /* Ignore unsupported or unsafe CSS declarations individually. */ }
     }
     return Object.keys(base).length ? { base } : undefined;

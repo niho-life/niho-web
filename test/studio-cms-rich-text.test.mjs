@@ -40,18 +40,34 @@ test("CMS rich text preserves safe styles on headings, paragraphs, inline spans,
     + '<blockquote style="margin: 0; padding: 0 1rem"><p>引用</p></blockquote>';
   const document = pageWith(html), [heading, paragraph, list, figure, quote] = document.body[0].children;
   assert.deepEqual(heading.style?.base, { fontSize: "1.5rem", textAlign: "center" });
-  assert.deepEqual(paragraph.style?.base, { textAlign: "center", margin: "0 0 1rem", color: "#6a4a3a" });
+  assert.deepEqual(paragraph.style?.base, { textAlign: "center", marginTop: "0", marginRight: "0", marginBottom: "1rem", marginLeft: "0", color: "#6a4a3a" });
   assert.deepEqual(paragraph.children[1].style?.base, { fontWeight: "700" });
   assert.deepEqual(list.style?.base, { marginLeft: "1rem" });
   assert.deepEqual(list.children[0].style?.base, { textAlign: "right" });
-  assert.deepEqual(figure.style?.base, { margin: "0 auto" });
+  assert.deepEqual(figure.style?.base, { marginTop: "0", marginRight: "auto", marginBottom: "0", marginLeft: "auto" });
   assert.deepEqual(figure.children[0].style?.base, { width: "100%", maxWidth: "640px", height: "auto", objectFit: "cover" });
-  assert.deepEqual(quote.style?.base, { margin: "0", padding: "0 1rem" });
+  assert.deepEqual(quote.style?.base, { marginTop: "0", marginRight: "0", marginBottom: "0", marginLeft: "0",
+    paddingTop: "0", paddingRight: "1rem", paddingBottom: "0", paddingLeft: "1rem" });
 
   const output = render(html);
-  assert.match(output, /<h2 style="font-size:1.5rem;text-align:center;">見出し<\/h2><p style="text-align:center;margin:0 0 1rem;color:#6a4a3a;">本文<span style="font-weight:700;">太字<\/span><\/p>/u);
+  assert.match(output, /<h2 style="font-size:1.5rem;text-align:center;">見出し<\/h2><p style="text-align:center;margin-top:0;margin-right:0;margin-bottom:1rem;margin-left:0;color:#6a4a3a;">本文<span style="font-weight:700;">太字<\/span><\/p>/u);
   assert.match(output, /<img src="https:\/\/media\.example\.test\/a\.webp" alt="写真" style="width:100%;max-width:640px;height:auto;object-fit:cover;">/u);
   assert.doesNotMatch(output, /position:fixed|background-image|evil\.example/u);
+});
+
+test("CMS rich text resolves box shorthand and side declarations in source order", () => {
+  const shorthandWins = pageWith('<p style="margin-left: 24px; margin: 0; border-left-width: 4px; border-width: 1px">先</p>').body[0].children[0];
+  const longhandWins = pageWith('<p style="margin: 0; margin-left: 24px; border-width: 1px; border-left-width: 4px">後</p>').body[0].children[0];
+  assert.equal(shorthandWins.style?.base?.marginLeft, "0");
+  assert.equal(shorthandWins.style?.base?.marginTop, "0");
+  assert.equal(shorthandWins.style?.base?.borderLeftWidth, "1px");
+  assert.equal(shorthandWins.style?.base?.borderTopWidth, "1px");
+  assert.equal(longhandWins.style?.base?.marginLeft, "24px");
+  assert.equal(longhandWins.style?.base?.marginTop, "0");
+  assert.equal(longhandWins.style?.base?.borderLeftWidth, "4px");
+  assert.equal(longhandWins.style?.base?.borderTopWidth, "1px");
+  assert.equal(render('<p style="margin-left: 24px; margin: 0">先</p>'), '<p style="margin-left:0;margin-top:0;margin-right:0;margin-bottom:0;">先</p>');
+  assert.equal(render('<p style="margin: 0; margin-left: 24px">後</p>'), '<p style="margin-top:0;margin-right:0;margin-bottom:0;margin-left:24px;">後</p>');
 });
 
 test("CMS static detail renders validated inline styles with a matching CSP", async () => {
