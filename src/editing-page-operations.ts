@@ -88,7 +88,7 @@ export const pageCmsBindingsSchema = nullable(obj({
   schemaVersion: { const: 1 }, siteId: id, pageId: id, locale: text,
   lists: list(obj({ templateNodeId: id, collectionId: cmsIdentifier, fields: cmsFieldBindings,
     limit: { type: "integer", minimum: 1, maximum: 25 } }, {
-    filter: either(obj({ fieldId: cmsIdentifier, equals: text }), obj({ fieldId: cmsIdentifier, includes: cmsListIncludes })),
+    more: { const: true }, filter: either(obj({ fieldId: cmsIdentifier, equals: text }), obj({ fieldId: cmsIdentifier, includes: cmsListIncludes })),
     excludeCurrent: { const: true }, order: obj({ fieldId: cmsIdentifier, direction: valuesOf(["asc", "desc"]) }), references: cmsReferenceBindings
   }), 0, 12)
 }, { detail: obj({ collectionId: cmsIdentifier, slugFieldId: cmsIdentifier, fields: cmsFieldBindings }, { basePath: text, references: cmsReferenceBindings,

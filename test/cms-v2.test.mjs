@@ -123,6 +123,98 @@ test("CMS page projection filters single selects and resolves only approved asse
   assert.throws(() => resolveCmsPageBindings(page, invalid, { schema: model, items: [article] }), /フィールド/u);
 });
 
+test("CMS list more keeps the first page visible and puts the remaining cards in an accessible disclosure", () => {
+  const model = schema(), pageId = "articles";
+  const item = (id) => parseCmsItemRevision({ ...post, itemId: id, siteId, schemaRevision: model.schemaRevision, revision: "rev-" + id,
+    values: { "field-title": id, "field-slug": id, "field-summary": "first\nsecond" } }, model);
+  const articles = ["one", "two", "three", "four"].map(item);
+  const page = parsePageDocument({ schemaVersion: 1, siteId, pageId, locale, revision: 1, title: "Stories", tokens: {}, body: [
+    { type: "element", tag: "div", id: "grid", children: [
+      { type: "element", tag: "article", id: "story", children: [
+        { type: "element", tag: "h2", id: "title", children: [{ type: "text", text: "Title" }] },
+        { type: "element", tag: "p", id: "summary", children: [] }
+      ] }
+    ] }
+  ] });
+  const bindings = { schemaVersion: 1, siteId, pageId, locale, lists: [{ templateNodeId: "story", collectionId: "posts", limit: 1, more: true,
+    fields: [{ nodeId: "title", fieldId: "field-title", target: "text" }, { nodeId: "summary", fieldId: "field-summary", target: "text" }] }] };
+  const projected = resolveCmsPageBindings(page, bindings, { schema: model, items: articles });
+  assert.equal(projected.body[0].children.length, 2, "one card plus the disclosure");
+  assert.equal(projected.body[0].children[0].children[0].children[0].text, "one");
+  assert.deepEqual(projected.body[0].children[0].children[1].children.map((node) => node.type === "text" ? node.text : node.tag), ["first", "br", "second"]);
+  const html = renderPageToHtml(projected);
+  const dom = new JSDOM(html);
+  try {
+    const disclosure = dom.window.document.querySelector("details");
+    assert.ok(disclosure);
+    assert.equal(disclosure.querySelector("summary").textContent, "もっとみる");
+    assert.equal(disclosure.querySelectorAll(":scope > article").length, 3);
+    assert.equal(disclosure.open, false);
+    disclosure.querySelector("summary").click();
+    assert.equal(disclosure.open, true);
+  } finally { dom.window.close(); }
+  const englishPage = parsePageDocument({ ...page, locale: "en" });
+  const english = resolveCmsPageBindings(englishPage, { ...bindings, locale: "en" }, { schema: model, items: articles.map((entry) => ({ ...entry, locale: "en" })) });
+  assert.match(renderPageToHtml(english), /<summary[^>]*>See more<\/summary>/u);
+
+  const listPage = parsePageDocument({ ...page, pageId: "article-list", body: [{ type: "element", tag: "ul", id: "article-list",
+    children: [{ type: "element", tag: "li", id: "story", children: page.body[0].children[0].children }] }] });
+  const listBindings = { ...bindings, pageId: "article-list" };
+  const listProjection = resolveCmsPageBindings(listPage, listBindings, { schema: model, items: articles });
+  const listHtml = renderPageToHtml(listProjection);
+  const listDom = new JSDOM(listHtml);
+  try {
+    const list = listDom.window.document.querySelector("ul");
+    assert.equal(list.children.length, 2, "one visible list item and one valid disclosure wrapper");
+    const disclosure = list.children[1].querySelector("details");
+    assert.ok(disclosure);
+    assert.equal(disclosure.querySelector(":scope > ul").children.length, 3, "overflow items remain list items inside a nested list");
+  } finally { listDom.window.close(); }
+  const orderedPage = parsePageDocument({ ...listPage, pageId: "ordered-article-list", body: [{ ...listPage.body[0], id: "ordered-list", tag: "ol", attrs: { start: 7, reversed: true } }] });
+  const orderedProjection = resolveCmsPageBindings(orderedPage, { ...listBindings, pageId: "ordered-article-list" }, { schema: model, items: articles });
+  const orderedDom = new JSDOM(renderPageToHtml(orderedProjection));
+  try {
+    const overflowList = orderedDom.window.document.querySelector("details > ol");
+    assert.ok(overflowList);
+    assert.equal(overflowList.getAttribute("start"), "6", "overflow numbering continues after the initially visible reversed item");
+    assert.equal(overflowList.hasAttribute("reversed"), true);
+  } finally { orderedDom.window.close(); }
+  const reversedPage = parsePageDocument({ ...listPage, pageId: "reversed-article-list", body: [{ ...listPage.body[0], id: "reversed-list", tag: "ol", attrs: { reversed: true } }] });
+  const reversedProjection = resolveCmsPageBindings(reversedPage, { ...listBindings, pageId: "reversed-article-list" }, { schema: model, items: articles });
+  const reversedDom = new JSDOM(renderPageToHtml(reversedProjection));
+  try {
+    const lists = reversedDom.window.document.querySelectorAll("ol");
+    assert.equal(lists[0].getAttribute("start"), "4", "the visible reversed list uses the original total item count");
+    assert.equal(lists[1].getAttribute("start"), "3", "overflow numbering continues when the source omits start");
+  } finally { reversedDom.window.close(); }
+  const orderedWithSiblingsPage = parsePageDocument({ ...listPage, pageId: "ordered-list-siblings", body: [{ type: "element", tag: "ol", id: "ordered-list-siblings", children: [
+    { type: "element", tag: "li", id: "before", children: [{ type: "text", text: "before" }] }, listPage.body[0].children[0],
+    { type: "element", tag: "li", id: "after", children: [{ type: "text", text: "after" }] }
+  ] }] });
+  const orderedWithSiblings = resolveCmsPageBindings(orderedWithSiblingsPage, { ...listBindings, pageId: "ordered-list-siblings" }, { schema: model, items: articles });
+  const siblingsDom = new JSDOM(renderPageToHtml(orderedWithSiblings));
+  try {
+    const list = siblingsDom.window.document.querySelector("ol");
+    const directItems = [...list.children];
+    assert.equal(directItems[2].getAttribute("value"), "5", "the disclosure reserves all hidden item numbers before following siblings");
+    assert.equal(orderedWithSiblings.body[0].children[2].style.base.listStyleType, "none", "the disclosure wrapper does not add a visible list marker");
+    assert.equal(directItems[2].querySelector("details > ol").getAttribute("start"), "3", "the nested list starts after preceding siblings and visible items");
+  } finally { siblingsDom.window.close(); }
+  const orderedValueSiblingPage = parsePageDocument({ ...orderedWithSiblingsPage, pageId: "ordered-list-value-sibling", body: [{
+    ...orderedWithSiblingsPage.body[0], id: "ordered-list-value-sibling",
+    children: [{ ...orderedWithSiblingsPage.body[0].children[0], attrs: { value: 10 } }, ...orderedWithSiblingsPage.body[0].children.slice(1)]
+  }] });
+  const orderedValueSibling = resolveCmsPageBindings(orderedValueSiblingPage, { ...listBindings, pageId: "ordered-list-value-sibling" }, { schema: model, items: articles });
+  const valueSiblingDom = new JSDOM(renderPageToHtml(orderedValueSibling));
+  try {
+    const directItems = [...valueSiblingDom.window.document.querySelector("ol").children];
+    assert.equal(directItems[1].getAttribute("value"), "11", "the first CMS item follows a preceding li value reset");
+    assert.equal(directItems[2].querySelector("details > ol").getAttribute("start"), "12");
+    assert.equal(directItems[2].getAttribute("value"), "14", "the disclosure reserves the final hidden value before later siblings");
+  } finally { valueSiblingDom.window.close(); }
+  assert.throws(() => parseCmsPageBindings({ ...bindings, lists: [{ ...bindings.lists[0], more: false }] }), /more/u);
+});
+
 test("CMS list filters accept includes for references and multiple selects and reject other forms", () => {
   const model = schema(), pageId = "articles";
   const item = (id, values) => parseCmsItemRevision({ ...post, itemId: id, siteId, schemaRevision: model.schemaRevision, revision: "rev-" + id,
@@ -271,7 +363,7 @@ function schemaAccepts(schema, value) {
 
 test("The pages discovery schema declares reference repeats, date formats and current-item list bindings (#588, #589, #594)", () => {
   const bindings = { schemaVersion: 1, siteId: "site", pageId: "page", locale: "ja", lists: [
-    { templateNodeId: "story", collectionId: "posts", limit: 4, filter: { fieldId: "field-related", includes: { current: true } }, excludeCurrent: true,
+    { templateNodeId: "story", collectionId: "posts", limit: 4, more: true, filter: { fieldId: "field-related", includes: { current: true } }, excludeCurrent: true,
       fields: [{ nodeId: "date", fieldId: "field-date", target: "text", format: { pattern: "YYYY/MM/DD", timeZone: "Asia/Tokyo" }, hideWhenEmpty: true },
         { nodeId: "link", fieldId: "field-url", target: "link", hideWhenEmpty: "card" }],
       references: [{ templateNodeId: "related-circle", fieldId: "field-related", fields: [{ nodeId: "related-name", fieldId: "field-title", target: "text" }] }] },
@@ -282,6 +374,7 @@ test("The pages discovery schema declares reference repeats, date formats and cu
   assert.equal(schemaAccepts(pageCmsBindingsSchema, null), true);
   const changed = (edit) => { const copy = structuredClone(bindings); edit(copy); return schemaAccepts(pageCmsBindingsSchema, copy); };
   assert.equal(changed((copy) => { copy.lists[0].excludeCurrent = false; }), false);
+  assert.equal(changed((copy) => { copy.lists[0].more = false; }), false);
   assert.equal(changed((copy) => { copy.lists[0].filter.includes = { current: false }; }), false);
   assert.equal(changed((copy) => { copy.lists[0].fields[1].format = { pattern: "YYYY/MM/DD" }; }), false, "format is only for text");
   assert.equal(changed((copy) => { copy.lists[0].fields[0].format.pattern = "DD/MM"; }), false);
