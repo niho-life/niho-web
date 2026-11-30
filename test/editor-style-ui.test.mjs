@@ -734,6 +734,22 @@ test("one site-wide color change is confirmed against every page that uses it an
   } finally { await app.cleanup(); }
 });
 
+test("a full style history explains the quota and keeps the unsaved edit", async () => {
+  const host = siteStyleHost();
+  const adapter = { ...host.adapter, saveSiteSettings: async () => {
+    throw Object.assign(new Error("quota_exceeded"), { code: "quota_exceeded", status: 409 });
+  } };
+  const app = await setup({ document: host.page, adapter });
+  try {
+    await openSiteColor("ブランド");
+    await change(input("色", left()), "#00aa00");
+    await until(() => review()?.textContent.includes("1 ページの参照または見た目に反映されます。"));
+    await click(button("サイト共通スタイルを保存"));
+    await until(() => review()?.textContent.includes("共通スタイルの履歴容量が上限に達しました。"));
+    assert.equal(input("色", left()).value, "#00aa00");
+  } finally { await app.cleanup(); }
+});
+
 test("a 409 on the site-wide save keeps the edited value and shows the latest settings for comparison", async () => {
   const host = siteStyleHost();
   let other = null; // 別の人が先に保存した設定

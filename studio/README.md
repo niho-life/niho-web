@@ -55,6 +55,32 @@ Worker は service token に対し、`/api/edit/` の委任済み操作と版付
 
 公開配信 Worker は `npm run studio:public:release` で別に配備します。この手順は `studio/public-sites.wrangler.json` から一時設定を作り、公開 Worker と異なる名前の `workers.dev` Worker だけを有効にします。`PUBLIC_SITES_PREVIEW_ORIGIN` の hostname は Worker 名と一致させます。検証 Worker に custom domain や route は追加しません。D1 migration は適用せず、公開 Worker が使う `0016`〜`0021` と `0023` が適用済みの場合だけ続行します。Studio 専用の `0022`・`0024`〜`0029` が保留中でも公開 Worker の配備は可能です。配備後は指定したページが HTML と `noindex, nofollow` を返すことを確認します。
 
+## 履歴容量の確認と復旧
+
+CMS と共通スタイルは、サイトごとに各 100 MiB の履歴枠を持ちます。保存時に `409 quota_exceeded` が返ったら、非公開の Wrangler 設定で対象の Project と Site を確かめ、同じ Site の使用量を D1 から読み取ります。CMS では項目数などの別の上限も同じエラーを返すため、履歴容量を照合してから増枠します。
+
+```sql
+SELECT ms.history_limit_bytes AS limit_bytes,
+       coalesce(json_extract(c.state_json, '$.retainedBytes'), 0) AS cms_bytes,
+       st.retained_bytes AS style_bytes
+FROM managed_sites ms JOIN sites s ON s.id = ms.site_id
+JOIN managed_site_styles st ON st.site_id = s.id
+LEFT JOIN managed_cms_state c ON c.site_id = s.id
+WHERE s.project_id = '<PROJECT_ID>' AND s.id = '<SITE_ID>';
+```
+
+履歴を収めるために増枠が必要な場合は、復元可能な D1 バックアップを確保し、読み取った上限と計測した増分から新しい上限をバイト単位で決めます。次の SQL を既存の D1 管理手順で1回だけ実行します。更新が1件であることを確認し、同じ SELECT で上限と使用量を再確認します。
+
+```sql
+UPDATE managed_sites SET history_limit_bytes = <NEW_BYTES>
+WHERE site_id = '<SITE_ID>'
+  AND EXISTS (SELECT 1 FROM sites WHERE id = '<SITE_ID>' AND project_id = '<PROJECT_ID>')
+  AND history_limit_bytes = <OBSERVED_BYTES>
+  AND history_limit_bytes < <NEW_BYTES>;
+```
+
+再開前に現行の公開目録、直前の下書き、復元対象の過去版と素材が読めることを確認します。増枠は CMS と共通スタイルの両方に適用し、使用量・版・素材はそのまま保持します。失敗した保存をやり直し、公開が必要なものだけを公開します。計測したバイト数と日付を非公開の運用記録に残します。
+
 ## 配備と smoke
 
 1. `npm test`（パッケージの build と全テスト）、`npm run studio:typecheck`、`npm run studio:build` を実行します。

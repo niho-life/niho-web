@@ -409,6 +409,10 @@ export function useSiteSettings(adapter: EditorAdapter, siteId: string, blocks: 
     if (!loaded || !parsed || !adapter.saveSiteSettings || saving.current) return;
     const controller = new AbortController(), settings = parsed; saving.current = controller; setBusy(true); setMessage(null); setConflict(false);
     const failed = (error?: unknown) => {
+      if (error && typeof error === "object" && "code" in error && error.code === "quota_exceeded") {
+        setMessage({ text: "共通スタイルの履歴容量が上限に達しました。入力を保持しています。サイト管理者に連絡してください。", alert: true });
+        return;
+      }
       if (isConflict(error)) { setConflict(true); setMessage({ text: "サイト設定が競合しました（409）。入力を保持しています。", alert: true }); }
       else setMessage({ text: "サイト設定を保存できませんでした。入力を保持しています。", alert: true });
     };

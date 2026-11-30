@@ -19,7 +19,7 @@ import { DocumentValidationError, keys, record } from "../src/validation-utils.j
 import { OPERATION_KEY_HEADER, UUID_V4 } from "../src/studio-cli-auth.js";
 import { MANAGED_CMS_EXTRA_OPERATIONS } from "../src/managed-cms-operations.js";
 import {
-  CmsStore, MAX_BODY, MAX_ITEMS, MAX_REDIRECTS, MAX_RELEASE_BODY, MAX_RETAINED_BYTES, MAX_SNAPSHOT, blobSize, cmsPathReserved, dateNow, digest,
+  CmsStore, MAX_BODY, MAX_ITEMS, MAX_REDIRECTS, MAX_RELEASE_BODY, MAX_SNAPSHOT, blobSize, cmsPathReserved, dateNow, digest,
   iso, itemBlobKey, localizationBlobKey, nowSeconds, opaque, routeTableKey, snapshotKey, type CmsCapability, type CmsScope, type ItemMeta, type JobPayload, type Site
 } from "./managed-cms-store.js";
 import { collectionPath, deliverCmsJob, escapeHtml, planCmsDraftRelease, previewContent, releaseContext, releaseImpacts } from "./managed-cms-release.js";
@@ -98,7 +98,7 @@ async function replay(store: CmsStore, mutation: Mutation) {
 
 async function mutate(store: CmsStore, mutation: Mutation, change: Omit<Parameters<CmsStore["commit"]>[2], "operation" | "operationId" | "inputDigest">) {
   const { site, capability, ...scope } = mutation;
-  if (change.state.retainedBytes > MAX_RETAINED_BYTES || blobSize(change.state) > 256 * 1024) return error("quota_exceeded", 409);
+  if (change.state.retainedBytes > site.historyLimitBytes || blobSize(change.state) > 256 * 1024) return error("quota_exceeded", 409);
   const committed = await store.commit(site, capability, { ...scope, ...change });
   if (!committed) {
     const same = await replay(store, mutation);
@@ -197,7 +197,7 @@ async function saveDraft(store: CmsStore, mutation: Mutation, input: {
   };
   const meta: ItemMeta = { collectionId: item.collectionId, itemId: item.itemId, revision: item.revision, updatedAt: dateNow(), removedAt: null };
   const state = { ...site.state, items: { ...site.state.items, [cmsItemKey(meta)]: meta }, retainedBytes: site.state.retainedBytes + blobSize(item) };
-  if (Object.keys(state.items).length > MAX_ITEMS || state.retainedBytes > MAX_RETAINED_BYTES) return error("quota_exceeded", 409);
+  if (Object.keys(state.items).length > MAX_ITEMS || state.retainedBytes > site.historyLimitBytes) return error("quota_exceeded", 409);
   const result = input.legacy ? {
     ...(input.create ? {} : { status: "saved" }), item: workspaceItem(site, item, meta, await editorContext(store, site, capability))
   } : { status: input.create ? "created" : "saved", item };
@@ -227,7 +227,7 @@ async function queueRelease(store: CmsStore, mutation: Mutation, proposal: CmsRe
   const site = mutation.site, { snapshot, expectedReleaseId } = proposal;
   const size = blobSize(snapshot), routeTableSize = blobSize(snapshot.routeTable);
   const state = { ...site.state, retainedBytes: site.state.retainedBytes + size + routeTableSize };
-  if (size > MAX_SNAPSHOT || state.retainedBytes > MAX_RETAINED_BYTES) return error("quota_exceeded", 409);
+  if (size > MAX_SNAPSHOT || state.retainedBytes > site.historyLimitBytes) return error("quota_exceeded", 409);
   await store.put(routeTableKey(site.siteId, snapshot.locale, snapshot.routeTable.revision), snapshot.routeTable);
   await store.put(snapshotKey(site.siteId, snapshot.releaseId), snapshot);
   return mutate(store, mutation, { state, result, ...(token === null ? {} : { tokenHash: await digest(token) }), requireFreeSlot: true, job: {
@@ -304,7 +304,7 @@ async function schemaOperation(store: CmsStore, site: Site, capability: CmsCapab
   }));
   const state = { ...site.state, schema: check.candidate.schema, items,
     retainedBytes: site.state.retainedBytes + revisions.reduce((total, revision) => total + blobSize(revision), 0) };
-  if (state.retainedBytes > MAX_RETAINED_BYTES || blobSize(state) > 256 * 1024) return error("quota_exceeded", 409);
+  if (state.retainedBytes > site.historyLimitBytes || blobSize(state) > 256 * 1024) return error("quota_exceeded", 409);
   await Promise.all(revisions.map((item) => store.put(itemBlobKey(site.siteId, item.locale, item), item)));
   return mutate(store, mutation!, { state, revisions, bindingsGeneration, tokenHash: await digest(input.confirmationToken),
     result: { status: "recorded", operationId: input.operationId, result: { schemaRevision: state.schema.schemaRevision } } });
@@ -473,7 +473,7 @@ async function localizationOperation(store: CmsStore, site: Site, operation: Ope
     collectionId: identity.collectionId, itemId: identity.itemId
   });
   const size = blobSize(overlay), retainedBytes = site.state.retainedBytes + size;
-  if (retainedBytes > MAX_RETAINED_BYTES) return error("quota_exceeded", 409);
+  if (retainedBytes > site.historyLimitBytes) return error("quota_exceeded", 409);
   await store.put(localizationBlobKey(site.siteId, targetLocale, itemKey, revision), overlay);
   const localizations = { ...(site.state.localizations ?? {}), [itemKey]: { revision, version: overlay.version } };
   const nextView = { ...view, overlay };
@@ -643,7 +643,7 @@ async function localizationReleaseOperation(store: CmsStore, site: Site, operati
     entry.collectionId === item.collectionId && entry.itemId === item.itemId && entry.revision === item.revision && entry.locale === targetLocale))) return conflict();
   const snapshotBytes = blobSize(snapshot), routeBytes = blobSize(snapshot.routeTable), itemBytes = revisions.reduce((sum, item) => sum + blobSize(item), 0);
   const retainedBytes = site.state.retainedBytes + snapshotBytes + routeBytes + itemBytes;
-  if (snapshotBytes > MAX_SNAPSHOT || retainedBytes > MAX_RETAINED_BYTES) return error("quota_exceeded", 409);
+  if (snapshotBytes > MAX_SNAPSHOT || retainedBytes > site.historyLimitBytes) return error("quota_exceeded", 409);
   await Promise.all([
     store.put(routeTableKey(site.siteId, targetLocale, snapshot.routeTable.revision), snapshot.routeTable),
     store.put(snapshotKey(site.siteId, snapshot.releaseId), snapshot),

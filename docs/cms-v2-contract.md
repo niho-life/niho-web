@@ -57,7 +57,7 @@ v1 の意味は既存の通りです。v2 を使う Site の v1 の書込み入�
 
 Studio-native の CLI による CMS 項目公開は `cms.publish-now` に `expectedVersion` と `operationId` を渡します。受領記録と outbox は同じ D1 batch で確定し、同じ actor・操作 ID・入力の再送は同じ結果を返します。予約は `cms.release.plan` / `cms.schedule.create` を使い、期限到来後に lease を取得して公開します。
 
-Studio-native site はごみ箱を含めて Site ごとに最大500 CMS item IDを保持します。公開snapshotは2 MiB、保持するCMS revisionは合計100 MiBまでです。公開計画は最大500 itemと25,000転送を受け付け、別途route tableとの衝突を検査します。`cms.release.plan` と `cms.schedule.create` は大きな転送表を受け取るためrequest bodyを4 MiBまで許容しますが、生成snapshotには2 MiB上限が適用されます。上限を超える保存・公開は現在の下書きと公開pointerを変更せず拒否します。公開適用はoutbox経由で非同期に完了する場合があり、`cms.release.status` で状態を確認します。PageEditorのCMS list blockにある表示件数25件は、このCMS保存上限とは別の制約です。
+Studio-native site はごみ箱を含めて Site ごとに最大500 CMS item IDを保持します。公開snapshotは2 MiB、保持するCMS履歴は既定で合計100 MiBまでです。履歴の増枠は [Studio の運用手順](../studio/README.md#履歴容量の確認と復旧)に従います。公開計画は最大500 itemと25,000転送を受け付け、別途route tableとの衝突を検査します。`cms.release.plan` と `cms.schedule.create` は大きな転送表を受け取るためrequest bodyを4 MiBまで許容しますが、生成snapshotには2 MiB上限が適用されます。上限を超える保存・公開は現在の下書きと公開pointerを変更せず拒否します。公開適用はoutbox経由で非同期に完了する場合があり、`cms.release.status` で状態を確認します。PageEditorのCMS list blockにある表示件数25件は、このCMS保存上限とは別の制約です。
 
 メモリ内参照ホストと Studio-native の適合テストで認可、永続化、公開、復元を確認できます。Studio の保存順序、容量、バックアップと復元は、運用契約を参照してください。[Studio-native site 契約](studio-managed-sites.md#cms-の公開と復旧)
 

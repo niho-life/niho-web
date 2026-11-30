@@ -44,7 +44,7 @@ export type EditingSiteStylesPublishResult =
  */
 export type EditingSiteStylesHostAdapter<Actor> = {
   read(actor: Actor, siteId: string): Promise<SiteStylesSnapshot | null>;
-  edit(actor: Actor, siteId: string, input: EditingSiteStylesEditRequest): Promise<EditingSiteStylesEditResult>;
+  edit(actor: Actor, siteId: string, input: EditingSiteStylesEditRequest): Promise<EditingSiteStylesEditResult | { readonly status: "quota_exceeded" }>;
   publish(actor: Actor, siteId: string, input: EditingSiteStylesPublishRequest): Promise<EditingSiteStylesPublishResult>;
 };
 

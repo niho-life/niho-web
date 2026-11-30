@@ -1,4 +1,4 @@
-import { CmsStore, MAX_RETAINED_BYTES, MAX_SNAPSHOT, blobSize, cmsPathReserved, digest, nowSeconds, opaque,
+import { CmsStore, MAX_SNAPSHOT, blobSize, cmsPathReserved, digest, nowSeconds, opaque,
   routeTableKey, snapshotKey, type CmsPublishCommit, type CmsState, type Site } from "./managed-cms-store.js";
 import { planCmsDraftRelease } from "./managed-cms-release.js";
 import { ManagedPagePublicationError, managedPagePublicationFailureMessage, prepareManagedPagePublicationBatch, type ManagedPagePublicationTarget } from "./managed-page-publication.js";
@@ -1551,7 +1551,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
       const { snapshot } = planned.proposal;
       const retainedBytes = cmsPublish.site.state.retainedBytes + blobSize(snapshot) + blobSize(snapshot.routeTable);
       const state = { ...store.releasedState(cmsPublish.site, snapshot), retainedBytes };
-      if (blobSize(snapshot) > MAX_SNAPSHOT || retainedBytes > MAX_RETAINED_BYTES || blobSize(state) > 256 * 1024) return failed("CMS の保存容量が上限を超えています。");
+      if (blobSize(snapshot) > MAX_SNAPSHOT || retainedBytes > cmsPublish.site.historyLimitBytes || blobSize(state) > 256 * 1024) return failed("CMS の保存容量が上限を超えています。");
       cmsNext = { snapshot, state };
     } catch { return failed(""); }
   }

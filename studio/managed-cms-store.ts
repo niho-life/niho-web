@@ -32,7 +32,8 @@ export type CmsState = {
   routeTableRevision?: string;
   retainedBytes: number;
 };
-export type Site = CmsScope & { readonly generation: string | null; readonly slug: string; readonly role: "owner" | "editor"; readonly state: CmsState };
+export type Site = CmsScope & { readonly generation: string | null; readonly slug: string; readonly role: "owner" | "editor";
+  readonly historyLimitBytes: number; readonly state: CmsState };
 export type JobPayload = { keys: readonly string[] } | { releaseId: string; expectedReleaseId: string | null; pins: readonly string[];
   locale?: string; sourceReleaseId?: string | null; expectedPublishedReleaseId?: string | null };
 export type Job = {
@@ -60,7 +61,6 @@ export const MAX_ITEMS = 500;
 export const MAX_REDIRECTS = 25_000;
 export const MAX_BODY = 64 * 1024;
 export const MAX_RELEASE_BODY = 4 * 1024 * 1024;
-export const MAX_RETAINED_BYTES = 100 * 1024 * 1024;
 export const MAX_SNAPSHOT = 2 * 1024 * 1024;
 const MIGRATED_URL_ASSET_PROVIDER = MIGRATED_PROVIDER;
 export const migratedAssetManifestKey = (siteId: string) => `sites/${siteId}/migration/legacy-assets.json`;
@@ -173,13 +173,13 @@ export class CmsStore {
   }
 
   async site(scope: CmsScope, capability: CmsCapability): Promise<Site | null> {
-    const row = await this.db.prepare(`SELECT ms.slug, m.role,
+    const row = await this.db.prepare(`SELECT ms.slug, ms.history_limit_bytes, m.role,
        (SELECT locale FROM managed_pages WHERE site_id = s.id AND page_id = 'home' ORDER BY locale LIMIT 1) AS locale,
        (SELECT generation FROM managed_cms_state WHERE site_id = s.id) AS generation,
        (SELECT state_json FROM managed_cms_state WHERE site_id = s.id) AS state_json
        ${AUTH} LIMIT 1`).bind(...scopeValues(scope, capability))
-      .first<{ slug: string; role: Site["role"]; locale: string; generation: string | null; state_json: string | null }>();
-    return row ? { ...scope, slug: row.slug, role: row.role, generation: row.generation,
+      .first<{ slug: string; history_limit_bytes: number; role: Site["role"]; locale: string; generation: string | null; state_json: string | null }>();
+    return row ? { ...scope, slug: row.slug, role: row.role, generation: row.generation, historyLimitBytes: row.history_limit_bytes,
       state: row.state_json === null ? initialState(scope.siteId, row.locale) : JSON.parse(row.state_json) as CmsState } : null;
   }
 

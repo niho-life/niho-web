@@ -68,7 +68,7 @@ export { EDITING_EDITOR_SNAPSHOT_ACCEPT, type EditingPageEditorState } from "./e
 /** Stable errors returned by the host-neutral page editing wire contract. */
 export const EDITING_API_ERRORS = Object.freeze([
   "authentication_required", "duplicate_operation", "forbidden", "host_contract_violation", "host_failure", "invalid_cursor", "invalid_request", "method_not_allowed", "node_not_found", "not_found", "result_too_large",
-  "site_publication_in_progress", "validation_failed", "version_conflict"
+  "quota_exceeded", "site_publication_in_progress", "validation_failed", "version_conflict"
 ] as const);
 export type EditingApiErrorCode = typeof EDITING_API_ERRORS[number];
 
@@ -721,7 +721,7 @@ export const EDITING_OPERATIONS = Object.freeze([
       Object.freeze({ type: "object", required: Object.freeze(["status", "usages"]), additionalProperties: false,
         properties: Object.freeze({ status: Object.freeze({ const: "referenced" }), usages: Object.freeze({ type: "array", minItems: 1, maxItems: 10000, items: siteStylesUsageSchema }) }) })
     ]) }),
-    errors: Object.freeze(["authentication_required", "forbidden", "host_contract_violation", "host_failure", "invalid_request", "method_not_allowed", "not_found", "validation_failed", "version_conflict"] as const) }),
+    errors: Object.freeze(["authentication_required", "forbidden", "host_contract_violation", "host_failure", "invalid_request", "method_not_allowed", "not_found", "quota_exceeded", "validation_failed", "version_conflict"] as const) }),
   Object.freeze({ id: "site.styles.publish", capability: "site.settings.write", method: "POST", path: "/sites/{siteId}/operations/site.styles.publish",
     inputSchema: Object.freeze({ type: "object", required: Object.freeze(["expectedDraftVersion", "expectedPublishedVersion"]), additionalProperties: false,
       properties: Object.freeze({ expectedDraftVersion: versionSchema, expectedPublishedVersion: versionSchema }) }),
@@ -1585,6 +1585,7 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
         let result;
         try { result = await adapter.siteStyles!.edit(actor, siteId, input); }
         catch (error) { return error instanceof DocumentValidationError ? fail("validation_failed", 422) : fail("host_failure", 503); }
+        if (result.status === "quota_exceeded") return fail("quota_exceeded", 409);
         if (result.status === "conflict") return fail("version_conflict", 409);
         try { return response(parseEditingSiteStylesEditResult(result, input.expectedVersion)); }
         catch { return fail("host_contract_violation", 502); }

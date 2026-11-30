@@ -2,14 +2,13 @@ import type { SiteStyles, SiteStylesSnapshot } from "../src/site-styles.js";
 import { parseSiteStylesWithFrame } from "../src/site-frame.js";
 import { renameSiteStyle, type EditingSiteStylesEditRequest, type EditingSiteStylesHostAdapter, type EditingSiteStylesPublishRequest,
   type EditingSiteStylesPublishResult } from "../src/editing-site-styles.js";
-import type { CmsStore } from "./managed-cms-store.js";
+import { blobSize, type CmsStore } from "./managed-cms-store.js";
 import type { ManagedActor, ManagedD1 } from "./managed-sites.js";
 import { readPageSource, type PageSourceRow } from "./managed-page-source.js";
 
 const INITIAL_VERSION = "initial";
 // 共通の枠（frame）の日英の header・footer も同じ版に入るので、スタイルだけの時より大きく取る。
 const MAX_STYLE_BYTES = 1024 * 1024;
-const MAX_RETAINED_STYLE_BYTES = 100 * 1024 * 1024;
 const DIGEST = /^[0-9a-f]{64}$/u;
 const VERSION = /^style\.[0-9a-f-]{36}$/u;
 const EMPTY_STYLES: SiteStyles = Object.freeze({});
@@ -68,11 +67,12 @@ function accessSql(access: Access, alias: string, start: number): { readonly sql
   };
 }
 
-async function scopedState(db: ManagedD1, access: Access): Promise<StyleState | null> {
+async function scopedState(db: ManagedD1, access: Access): Promise<(StyleState & { readonly history_limit_bytes: number }) | null> {
   const scope = accessSql(access, "managed_site_styles", 2);
-  return db.prepare(`SELECT draft_version, draft_key, draft_digest, published_version, published_key, published_digest, retained_bytes
+  return db.prepare(`SELECT draft_version, draft_key, draft_digest, published_version, published_key, published_digest, retained_bytes,
+    (SELECT history_limit_bytes FROM managed_sites WHERE site_id = ?1) AS history_limit_bytes
     FROM managed_site_styles WHERE site_id = ?1 AND ${scope.sql} LIMIT 1`)
-    .bind(access.siteId, ...scope.values).first<StyleState>();
+    .bind(access.siteId, ...scope.values).first<StyleState & { readonly history_limit_bytes: number }>();
 }
 
 async function readPointer(store: CmsStore, siteId: string, version: string, key: string | null, digest: string | null): Promise<SiteStyles> {
@@ -228,13 +228,15 @@ export function managedSiteStylesAdapter(store: CmsStore, projectId: string,
         if (styleUsages.length) return { status: "referenced", usages: styleUsages };
       }
       const styles = parseSiteStylesWithFrame(applied.styles);
+      if (state.retained_bytes + blobSize(styles) > state.history_limit_bytes) return { status: "quota_exceeded" };
       const object = await putManagedSiteStyles(store, siteId, styles);
-      if (state.retained_bytes + object.bytes > MAX_RETAINED_STYLE_BYTES) throw new Error("managed site styles retained size limit exceeded");
       const scope = accessSql(access, "managed_site_styles", 8);
       const result = await store.db.prepare(`UPDATE managed_site_styles
         SET draft_version = ?1, draft_key = ?2, draft_digest = ?3, retained_bytes = retained_bytes + ?4,
             updated_at = unixepoch(), updated_by_subject = ?5
-        WHERE site_id = ?6 AND draft_version = ?7 AND retained_bytes + ?4 <= ${MAX_RETAINED_STYLE_BYTES} AND ${scope.sql}`)
+        WHERE site_id = ?6 AND draft_version = ?7
+          AND retained_bytes + ?4 <= (SELECT history_limit_bytes FROM managed_sites WHERE site_id = ?6)
+          AND ${scope.sql}`)
         .bind(object.version, object.key, object.digest, object.bytes, actor.subject, siteId, input.expectedVersion, ...scope.values).all();
       if (!result.success) throw new Error("managed site style update failed");
       if (result.meta?.changes !== 1) return { status: "conflict" };

@@ -45,7 +45,7 @@ const { default: worker, publishedSiteRequest, managedCmsApi, CmsStore, initiali
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const jwk = { ...publicKey.export({ format: "jwk" }), kid: "managed-test", alg: "RS256", use: "sig" };
 
-async function fixture(t, { cms = false, restore, restoredObjects = [] } = {}) {
+async function fixture(t, { cms = false, restore, restoredObjects = [], schemaMigrations = migrations } = {}) {
   const issuer = `https://access-${crypto.randomUUID()}.example`, audience = "managed-test";
   const now = Math.floor(Date.now() / 1000), encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
   const jwt = (claims) => {
@@ -91,7 +91,7 @@ async function fixture(t, { cms = false, restore, restoredObjects = [] } = {}) {
     }
   };
   t.after(() => sqlite.close());
-  if (!restore) for (const migration of migrations) sqlite.exec(migration);
+  if (!restore) for (const migration of schemaMigrations) sqlite.exec(migration);
   const wrap = (query) => {
     const statement = sqlite.prepare(query);
     let params = [];
@@ -3657,6 +3657,82 @@ testWithD1("publish --changed releases CMS items with the pages in one switch", 
   assert.equal((await f.history()).releases.length, releasesBefore + 1);
   assert.equal(h.sqlite.prepare("SELECT cms_release_id FROM managed_page_publications WHERE site_id = ? AND page_id = 'home' ORDER BY created_at DESC, rowid DESC LIMIT 1")
     .get(site.siteId).cms_release_id, current.releaseId, "the list page records the new CMS release");
+});
+
+testWithD1("history limit migration preserves an existing site's style pointers, digests and usage", async (t) => {
+  const migration = await readFile(new URL("0030_managed_history_limit.sql", migrationDirectory), "utf8");
+  const migrationIndex = migrations.indexOf(migration);
+  assert.ok(migrationIndex > 0);
+  const h = await fixture(t, { schemaMigrations: migrations.slice(0, migrationIndex) });
+  const site = await cmsSite(h, "history-limit-migration");
+  const version = "style." + crypto.randomUUID(), key = `sites/${site.siteId}/site-styles/${version}.json`;
+  const saved = { tokens: { brand: { type: "color", value: "#336655" } } };
+  const bytes = JSON.stringify(saved);
+  const hash = createHash("sha256").update(bytes).digest("hex");
+  h.objects.set(key, bytes);
+  h.sqlite.prepare(`UPDATE managed_site_styles SET draft_version = ?, draft_key = ?, draft_digest = ?,
+    published_version = ?, published_key = ?, published_digest = ?, retained_bytes = ? WHERE site_id = ?`)
+    .run(version, key, hash, version, key, hash, Buffer.byteLength(bytes), site.siteId);
+  const state = h.sqlite.prepare("SELECT * FROM managed_site_styles WHERE site_id = ?");
+  const previous = state.get(site.siteId);
+  h.sqlite.exec(migration);
+  assert.deepEqual(state.get(site.siteId), previous);
+  assert.deepEqual(h.sqlite.prepare("PRAGMA foreign_key_check").all(), []);
+  const current = await body(await site.cli("GET", "site.styles.read"), 200);
+  assert.equal(current.published.version, version);
+  assert.deepEqual(current.published.styles, saved);
+});
+
+testWithD1("raising the history limit for one site resumes saves and preserves published and historical data", async (t) => {
+  const f = await cmsChangedFixture(t, "history-quota");
+  const { h, site } = f;
+  const other = await cmsSite(h, "other-history-quota");
+  const limit = 100 * 1024 * 1024;
+  const readLimit = h.sqlite.prepare("SELECT history_limit_bytes FROM managed_sites WHERE site_id = ?");
+  assert.equal(readLimit.get(site.siteId).history_limit_bytes, limit);
+  const cmsUsage = h.sqlite.prepare("UPDATE managed_cms_state SET state_json = json_set(state_json, '$.retainedBytes', ?) WHERE site_id = ?");
+  const styleUsage = h.sqlite.prepare("UPDATE managed_site_styles SET retained_bytes = ? WHERE site_id = ?");
+  const styles = () => f.admin("GET", "site.styles.read").then((response) => body(response, 200));
+  const saveFooter = async (label) => f.admin("PUT", "site.styles.edit", {
+    expectedVersion: (await styles()).draft.version,
+    edits: [{ type: "frame", locale: "ja", value: { header: [], footer: [frameElement("quota-footer", "footer", frameText(label))] } }]
+  });
+  const saveItem = async (item, label, status = 200) => body(await site.post("cms.items.save",
+    { ...versioned(item), values: values(label, "first") }, { headers: headers() }), status);
+  cmsUsage.run(limit - 2048, site.siteId);
+  styleUsage.run(limit - 2048, site.siteId);
+  const draft = (await saveItem(f.first, "Near quota")).item;
+  await body(await saveFooter("Footer near quota"), 200);
+  const styleDraft = await styles();
+
+  cmsUsage.run(limit, site.siteId);
+  styleUsage.run(limit, site.siteId);
+  const publication = f.pointer();
+  const cmsRelease = (await site.read("cms.release.current")).snapshot;
+  const before = [...h.objects.entries()];
+  assert.equal((await saveItem(draft, "Over quota", 409)).error, "quota_exceeded");
+  assert.deepEqual(await body(await saveFooter("Footer over quota"), 409), { error: "quota_exceeded" });
+  assert.match((await body(await f.publishChanged(), 200)).message, /CMS の保存容量が上限/u);
+  assert.equal(f.pointer(), publication);
+  assert.deepEqual(await styles(), styleDraft);
+  assert.equal((await site.read("cms.items.read", { collectionId: "posts", itemId: f.first.itemId })).item.revision, draft.revision);
+  assert.deepEqual([...h.objects.entries()], before);
+
+  assert.equal(h.sqlite.prepare(`UPDATE managed_sites SET history_limit_bytes = ?
+    WHERE site_id = ? AND EXISTS (SELECT 1 FROM sites WHERE id = ? AND project_id = ?)
+      AND history_limit_bytes = ? AND history_limit_bytes < ?`).run(limit + 1024 * 1024, site.siteId, site.siteId, site.projectId,
+      limit, limit + 1024 * 1024).changes, 1);
+  assert.equal(readLimit.get(other.siteId).history_limit_bytes, limit);
+  assert.equal(f.pointer(), publication);
+  assert.deepEqual([...h.objects.entries()], before);
+  assert.deepEqual(await styles(), styleDraft);
+  await saveItem(draft, "Recovered item");
+  await body(await saveFooter("Recovered footer"), 200);
+  assert.equal((await body(await f.publishChanged(), 200)).status, "released");
+  assert.match(await (await f.lookup("/")).text(), /Recovered item[\s\S]*Recovered footer/u);
+  assert.deepEqual((await site.read("cms.release.snapshot", { releaseId: cmsRelease.releaseId })).snapshot, cmsRelease);
+  await body(await f.admin("POST", "site.publication-rollback", { expectedVersion: f.pointer(), releaseId: publication }), 200);
+  assert.match(await (await f.lookup("/cms/posts/first")).text(), /First post/u);
 });
 
 testWithD1("site restore keeps the pinned CMS release and styles on the next publication", async (t) => {

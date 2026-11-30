@@ -40,7 +40,7 @@ const MAX_RESPONSE_BYTES = EDITING_LOCALIZATION_RESULT_BYTES;
 const LOCALIZATION_ERROR_STATUS: Record<EditingApiErrorCode, number> = {
   authentication_required: 401, duplicate_operation: 409, forbidden: 403, host_contract_violation: 502, host_failure: 503,
   invalid_cursor: 400, invalid_request: 400, method_not_allowed: 405, node_not_found: 404, not_found: 404, result_too_large: 413,
-  site_publication_in_progress: 409, validation_failed: 422, version_conflict: 409,
+  quota_exceeded: 409, site_publication_in_progress: 409, validation_failed: 422, version_conflict: 409,
 };
 const DOCUMENT_KEYS = ["schemaVersion", "siteId", "pageId", "locale", "revision", "title", "meta", "tokens", "textStyles", "body"] as const;
 

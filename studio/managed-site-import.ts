@@ -10,7 +10,7 @@ import { MANAGED_EMBED_REF, managedBlockContracts, parseManagedPublicPolicy, reg
 import { walkNodes } from "../src/node-tree.js";
 import { validatePagePath } from "../src/pages.js";
 import { fail, identifier, keys, line, localeCode, record } from "../src/validation-utils.js";
-import { blobSize, cmsPathReserved, dateNow, itemBlobKey, localizationBlobKey, MAX_RETAINED_BYTES, MAX_SNAPSHOT, migratedAssetManifestKey, opaque, routeTableKey, snapshotKey,
+import { blobSize, cmsPathReserved, dateNow, itemBlobKey, localizationBlobKey, MAX_SNAPSHOT, migratedAssetManifestKey, opaque, routeTableKey, snapshotKey,
   type CmsState, type CmsStore } from "./managed-cms-store.js";
 import { localizationReleaseContext, planCmsLocalizationRelease } from "./managed-cms.js";
 import { cmsLocalizationTargetLocale } from "./managed-cms-localization.js";
@@ -342,7 +342,7 @@ async function importCmsItem(scope: Scope, value: unknown) {
   const retainedBytes = site.state.retainedBytes + revisions.reduce((total, revision) => total + blobSize(revision), 0)
     + (translation?.published ? blobSize(translation.published) : 0)
     + (translation?.draft && draftLocalizationRevision !== publishedLocalizationRevision ? blobSize(translation.draft) : 0);
-  if (retainedBytes > MAX_RETAINED_BYTES) return conflict();
+  if (retainedBytes > site.historyLimitBytes) return conflict();
   for (const revision of revisions) await store.put(itemBlobKey(target.siteId, plan.locale, revision), revision);
   if (translation?.published && publishedLocalizationRevision) await store.put(localizationBlobKey(target.siteId, translation.targetLocale,
     localizationKey, publishedLocalizationRevision), translation.published);
@@ -474,7 +474,7 @@ async function finalizeImport(scope: Scope, verified: boolean) {
   const translatedRelease = localized.proposal.snapshot, snapshots = [released, translatedRelease];
   const retainedBytes = site.state.retainedBytes + localized.revisions.reduce((total, item) => total + blobSize(item), 0)
     + snapshots.reduce((total, snapshot) => total + blobSize(snapshot) + blobSize(snapshot.routeTable), 0);
-  if (snapshots.some((snapshot) => blobSize(snapshot) > MAX_SNAPSHOT) || retainedBytes > MAX_RETAINED_BYTES) return conflict();
+  if (snapshots.some((snapshot) => blobSize(snapshot) > MAX_SNAPSHOT) || retainedBytes > site.historyLimitBytes) return conflict();
   await Promise.all([putRelease(translatedRelease),
     ...localized.revisions.map((item) => store.put(itemBlobKey(target.siteId, targetLocale, item), item))]);
   const state: CmsState = { ...site.state, retainedBytes, current: { id: released.releaseId, at }, routeTableRevision: released.routeTable.revision,

@@ -119,7 +119,12 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
     });
     const result = await response.json().catch(() => null);
     if (response.status < 500 && result !== null) pendingKeys.current.delete(signature);
-    if (!response.ok) throw new RequestFailed(response.status, result?.problems?.[0]?.message ?? null, Array.isArray(result?.problems) ? result.problems : []);
+    if (!response.ok) {
+      const explanation = result?.error === "quota_exceeded"
+        ? "CMS の保存上限に達しました。サイト管理者に連絡してください。"
+        : result?.problems?.[0]?.message ?? null;
+      throw new RequestFailed(response.status, explanation, Array.isArray(result?.problems) ? result.problems : []);
+    }
     if (result === null) throw new RequestFailed(503, null);
     return result as T;
   }

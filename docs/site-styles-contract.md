@@ -67,7 +67,7 @@ lintは継続利用しますが、役割を保存データを変更しない軽�
 - `publish` はdraft/published versionを照合し、site-wide published pointerを原子的に切り替える。
 - 新たに描画・生成するページは現在のpublished stylesを共有し、過去の履歴snapshotを変更しない。既存Studio-native HTMLの再生成は#527で接続する。
 - site/project scopeを各層で検証し、別サイトの参照を書き換えない。
-- Studio-native managed siteのstyle snapshotはR2のimmutable object、版pointerとdigestはD1で保持する。snapshotは256 KiBまで、参照中の履歴はmanaged CMSと同じ100 MiB上限に従う。
+- Studio-native managed siteのstyle snapshotはR2のimmutable objectに1 MiBまで保存し、版pointerとdigestはD1で保持する。履歴容量は Site ごとに既定で100 MiBまでとし、容量超過時の `site.styles.edit` は `409 quota_exceeded` を返す。増枠は [Studio の運用手順](../studio/README.md#履歴容量の確認と復旧)に従う。
 
 ## 共通の枠（`frame`）
 

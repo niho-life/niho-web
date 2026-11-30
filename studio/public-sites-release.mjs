@@ -25,7 +25,8 @@ const allowedStudioOnlyMigrations = new Set([
   "0027_managed_site_publication_history_details.sql",
   // 素材管理と移行用の machine grant は Studio 本体だけが読む。
   "0028_managed_site_assets.sql",
-  "0029_site_migration_import_grant.sql"
+  "0029_site_migration_import_grant.sql",
+  "0030_managed_history_limit.sql"
 ]);
 
 export function classifyPublicReleaseMigrations(pending) {
