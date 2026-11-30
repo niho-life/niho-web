@@ -62,7 +62,7 @@ function cmsMetadata(snapshot: CmsReleaseSnapshot, kind: RouteKind, collectionId
   const presentation = previewCmsContent(snapshot.schema, { ...item, values: Object.fromEntries(Object.entries(item.values).map(([fieldId, value]) =>
     [fieldId, rich.has(fieldId) && typeof value === "string" ? cmsRichTextPlainText(releaseRichText(value)) : value])) });
   const text = presentation.fields.map(({ text: value }) => value).filter(Boolean).join(" ");
-  return { title: presentation.title, description: text.trim().slice(0, 500) };
+  return { title: presentation.title, description: text.replace(/\s+/gu, " ").trim().slice(0, 500) };
 }
 
 async function cmsPageId(snapshot: CmsReleaseSnapshot, kind: RouteKind, collectionId?: string, itemId?: string) {
