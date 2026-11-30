@@ -56,7 +56,7 @@ function fixture(t, send) {
   return { env, sent, statements };
 }
 
-async function invite(t, env, email = "new.member@example.test") {
+async function invite(t, env, email = "new.member@example.test", expiresInDays = 7) {
   const response = await worker.fetch(new Request(`${STUDIO_ORIGIN}/api/projects/kamakura-project/sites/kamakura-site/invitations`, {
     method: "POST",
     headers: {
@@ -65,7 +65,7 @@ async function invite(t, env, email = "new.member@example.test") {
       Origin: STUDIO_ORIGIN,
       "Sec-Fetch-Site": "same-origin"
     },
-    body: JSON.stringify({ email, role: "editor", expiresInDays: 3 })
+    body: JSON.stringify({ email, role: "editor", expiresInDays })
   }), env);
   return { response, body: await response.json() };
 }
@@ -88,11 +88,25 @@ test("owner invitations send a one-time acceptance link from the configured Stud
   assert.match(link.searchParams.get("token") ?? "", /^[A-Za-z0-9_-]{43}$/u);
   assert.ok(sent[0].text.includes(body.invitationUrl));
   assert.ok(sent[0].html.includes(`href="${body.invitationUrl}"`));
+  assert.ok(sent[0].text.includes("この招待は作成から7日間有効です。"));
 
   const insert = statements[1];
   assert.equal(insert.values[4], "new.member@example.test");
+  assert.equal(insert.values[8] - insert.values[7], 7 * 86_400);
   assert.equal(insert.values[6], createHash("sha256").update(link.searchParams.get("token")).digest("hex"));
   assert.equal(insert.values.includes(link.searchParams.get("token")), false);
+});
+
+test("owner invitations reject any expiry other than seven days", async (t) => {
+  const { env, sent, statements } = fixture(t, async () => undefined);
+
+  for (const expiresInDays of [1, 3, 8]) {
+    const { response } = await invite(t, env, `member-${expiresInDays}@example.test`, expiresInDays);
+    assert.equal(response.status, 400);
+  }
+
+  assert.equal(sent.length, 0);
+  assert.equal(statements.length, 0);
 });
 
 test("email delivery errors keep the invitation available as a manual URL fallback", async (t) => {
