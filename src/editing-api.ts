@@ -119,7 +119,8 @@ export type EditingSitePublishResult =
   | { readonly status: "failed"; readonly failedUrl: string; readonly message: string }
   | { readonly status: "conflict" };
 export type EditingAuthorizationScope = { readonly siteId: string; readonly pageId?: string; readonly locale?: string; readonly collectionId?: string; readonly itemId?: string; readonly assetProvider?: string; readonly assetId?: string;
-  readonly localizationItemKey?: string; readonly localizationUnitId?: string; readonly localizationJobId?: string; readonly localizationPreviewId?: string };
+  readonly localizationItemKey?: string; readonly localizationUnitId?: string; readonly localizationJobId?: string; readonly localizationPreviewId?: string;
+  readonly sitePublicationHistory?: true };
 export type EditingPageSnapshot = PageOperationVersions & {
   readonly document: PageDocument;
   readonly cmsBindings?: CmsPageBindingsDocument | null;
@@ -1397,9 +1398,10 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
         if (!supportsOperation(adapter, operation)) continue;
         try {
           const siteWideStyleWrite = operation.id === "site.styles.publish";
+          const scope: EditingAuthorizationScope = operation.id === "site.publication-history" ? { siteId, sitePublicationHistory: true } : { siteId };
           const allowed = siteWideStyleWrite
             ? await adapter.authorize(actor, "site.settings.write", { siteId }) === true && await adapter.authorize(actor, "pages.publish", { siteId }) === true
-            : (await Promise.all(operationCapabilities(operation).map((capability) => adapter.authorize(actor, capability, { siteId })))).some(Boolean);
+            : (await Promise.all(operationCapabilities(operation).map((capability) => adapter.authorize(actor, capability, scope)))).some(Boolean);
           if (!allowed) continue;
           let discoveredOperation: EditingDiscoveredOperation = operation;
           if (adapter.pageCmsBindings === true && (operation.id === "pages.apply" || operation.id === "pages.inspect" || operation.id === "pages.read")) {
@@ -1431,7 +1433,8 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
       catch { return fail("host_failure", 503); }
       if (!actor) return fail("authentication_required", 401);
       if (!validActor(actor)) return fail("host_contract_violation", 502);
-      try { if (await adapter.authorize(actor, operation.capability, { siteId }) !== true) return fail("forbidden", 403); }
+      const scope: EditingAuthorizationScope = operation.id === "site.publication-history" ? { siteId, sitePublicationHistory: true } : { siteId };
+      try { if (await adapter.authorize(actor, operation.capability, scope) !== true) return fail("forbidden", 403); }
       catch { return fail("host_failure", 503); }
 
       if (operation.id === "site.publication-history") {

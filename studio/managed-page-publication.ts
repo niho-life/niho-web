@@ -12,7 +12,7 @@ import type { CmsStore } from "./managed-cms-store.js";
 import { emptyManagedPublicPolicy, managedBlockContracts, parseManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { readPageSource, type PageSourceRow } from "./managed-page-source.js";
 import { managedPublicBlocks, planManagedPublicRender, resolvePublishedEmbeds } from "./managed-public-policy.js";
-import { readManagedPublishedSiteStyles, readManagedSiteStyles } from "./managed-site-styles.js";
+import { readManagedPublishedSiteStyles, readManagedSiteStyles, siteStylesForPublication } from "./managed-site-styles.js";
 import { kamakuraImageUrl } from "./kamakura-public-images.js";
 import { loadPublishedSiteManifest, preparePublishedSiteBatch, type PublishedRouteInput } from "./managed-publication.js";
 import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
@@ -403,9 +403,9 @@ export async function prepareManagedPagePublicationBatch(input: {
   const origin = publicUrl.origin;
   const siteName = state.site_name;
   const styleSnapshot = await readManagedSiteStyles(store, siteId);
-  const siteStyles = input.siteStyles ?? styleSnapshot.published.styles;
-  const siteStylesVersion = input.siteStylesVersion ?? styleSnapshot.published.version;
   const manifest = await loadPublishedSiteManifest(store.bucket, siteId, state.manifest_key);
+  const siteStylesVersion = input.siteStylesVersion ?? (manifest ? manifest.siteStylesVersion ?? "initial" : styleSnapshot.published.version);
+  const siteStyles = input.siteStyles ?? (await siteStylesForPublication(store, siteId, styleSnapshot.published, siteStylesVersion)).styles;
   const currentPolicy = parseManagedPublicPolicy(JSON.parse(state.public_policy_json), origin) ?? emptyManagedPublicPolicy();
   const policy = input.policyMode === "published" && manifest?.publicPolicy
     ? parseManagedPublicPolicy(manifest.publicPolicy, origin) ?? currentPolicy : currentPolicy;
@@ -446,6 +446,7 @@ export async function prepareManagedPagePublicationBatch(input: {
   }
 
   let activeUrl = origin + publicPrefix + "/";
+  const resolveAssets = store.migratedPublicAssetResolver(siteId);
   async function* routes(): AsyncGenerator<PublishedRouteInput> {
     for (const target of targets) {
       let document: PageDocument;
@@ -472,7 +473,7 @@ export async function prepareManagedPagePublicationBatch(input: {
           const embeds = await resolvePublishedEmbeds(store.db, framed, {
             siteId: projected.siteId, pageId: projected.pageId, locale: projected.locale, parentOrigin: origin, publicPath
           }, policy);
-          const assets = new Map((await store.migratedPublicAssets(projected.siteId, uniqueAssetReferences(framed)))
+          const assets = new Map((await resolveAssets(uniqueAssetReferences(framed)))
             .map((asset) => [assetKey(asset.reference), asset] as const));
           for (const asset of snapshot?.assetManifest ?? []) assets.set(assetKey(asset.reference), asset);
           const canonicalPath = /[A-Z]/u.test(path) ? path.toLowerCase() : path;
