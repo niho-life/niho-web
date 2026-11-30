@@ -82,11 +82,27 @@ const LEGACY_OPERATION_CONTRACT_FINGERPRINTS: Readonly<Record<string, readonly s
 const LEGACY_STYLE_AWARE_PAGE_OPERATIONS = new Set([
   "pages.inspect", "pages.read", "pages.save", "pages.apply", "pages.release-plan", "pages.release", "pages.release-set-plan", "pages.release-set"
 ]);
+const STYLE_AWARE_LOCALIZATION_OPERATION_ERRORS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  "localization.items.command": ["site_style_migration_in_progress"],
+  "localization.items.translate": ["site_style_migration_in_progress"],
+  "localization.catalog.advance": ["site_style_migration_in_progress"],
+  "localization.release.prepare": ["site_style_migration_in_progress", "site_publication_in_progress"],
+  "localization.release.apply": ["site_style_migration_in_progress", "site_publication_in_progress"],
+  "localization.settings.save": ["site_style_migration_in_progress"]
+});
 
-function normalizeLegacyStyleAwarePath(operation: unknown, siteStylesRequested: boolean) {
-  if (!siteStylesRequested || !plainRecord(operation) || typeof operation.id !== "string" || !LEGACY_STYLE_AWARE_PAGE_OPERATIONS.has(operation.id)) return operation;
+function normalizeLegacyStyleAwareOperation(operation: unknown, siteStylesRequested: boolean) {
+  if (!siteStylesRequested || !plainRecord(operation) || typeof operation.id !== "string") return operation;
   const expected = EDITING_OPERATIONS.find((entry) => entry.id === operation.id);
   if (!expected) return operation;
+  const styleAwareLocalizationErrors = STYLE_AWARE_LOCALIZATION_OPERATION_ERRORS[operation.id];
+  if (styleAwareLocalizationErrors) {
+    const expectedErrors = [...expected.errors, ...styleAwareLocalizationErrors];
+    return stableDiscoveryJson(operation.errors) === stableDiscoveryJson(expectedErrors)
+      ? { ...operation, errors: expected.errors }
+      : operation;
+  }
+  if (!LEGACY_STYLE_AWARE_PAGE_OPERATIONS.has(operation.id)) return operation;
   const featurePath = `${expected.path}${expected.path.includes("?") ? "&" : "?"}features=${SITE_STYLES_FEATURE}`;
   return operation.path === featurePath ? { ...operation, path: expected.path } : operation;
 }
@@ -94,7 +110,7 @@ function normalizeLegacyStyleAwarePath(operation: unknown, siteStylesRequested: 
 /** Normalize the currently deployed Kamakura v1 catalog to Studio's current catalog. */
 export async function parseKamakuraEditingApiDiscovery(value: unknown, siteId: string, siteStylesRequested: boolean) {
   if (!plainRecord(value) || !Array.isArray(value.operations)) return parseEditingApiDiscovery(value, siteId);
-  const currentOperations = value.operations.map((operation) => normalizeLegacyStyleAwarePath(operation, siteStylesRequested));
+  const currentOperations = value.operations.map((operation) => normalizeLegacyStyleAwareOperation(operation, siteStylesRequested));
   try {
     return parseEditingApiDiscovery({ ...value, operations: currentOperations }, siteId);
   } catch (currentContractError) {
@@ -106,7 +122,7 @@ export async function parseKamakuraEditingApiDiscovery(value: unknown, siteId: s
     const ids = new Set<string>();
     let legacyContractSeen = false;
     for (const source of value.operations) {
-      const raw = normalizeLegacyStyleAwarePath(source, siteStylesRequested);
+      const raw = normalizeLegacyStyleAwareOperation(source, siteStylesRequested);
       if (!plainRecord(source) || !plainRecord(raw) || !(exactKeys(raw, ["id", "capability", "method", "path", "inputSchema", "resultSchema", "errors"])
         || exactKeys(raw, ["id", "capability", "method", "path", "inputSchema", "resultSchema", "errors", "capabilities"])
         || exactKeys(raw, ["id", "capability", "method", "path", "inputSchema", "resultSchema", "errors", "capabilityByInput"])

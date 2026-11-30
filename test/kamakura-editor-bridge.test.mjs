@@ -27,8 +27,16 @@ const legacyEditingDiscovery = JSON.parse(await readFile(new URL("./fixtures/kam
 const legacyStyleAwareReleaseOperations = JSON.parse(await readFile(new URL("./fixtures/kamakura-style-aware-release-operations.json", import.meta.url), "utf8"));
 const legacyCmsSchemaOperation = JSON.parse(await readFile(new URL("./fixtures/kamakura-legacy-cms-schema-operation.json", import.meta.url), "utf8"));
 const localizationOperations = EDITING_OPERATIONS.filter(({ id }) => id.startsWith("localization."));
+const styleAwareLocalizationIds = new Set(["localization.items.command", "localization.items.translate", "localization.catalog.advance",
+  "localization.release.prepare", "localization.release.apply", "localization.settings.save"]);
+const styleAwareLocalizationOperations = localizationOperations.map((operation) => {
+  if (!styleAwareLocalizationIds.has(operation.id)) return operation;
+  const errors = ["site_style_migration_in_progress",
+    ...(operation.id === "localization.release.prepare" || operation.id === "localization.release.apply" ? ["site_publication_in_progress"] : [])];
+  return { ...operation, errors: [...new Set([...operation.errors, ...errors])] };
+});
 const legacyStyleAwareDiscovery = { ...legacyEditingDiscovery,
-  operations: [...legacyEditingDiscovery.operations, legacyCmsSchemaOperation, ...legacyStyleAwareReleaseOperations, ...localizationOperations] };
+  operations: [...legacyEditingDiscovery.operations, legacyCmsSchemaOperation, ...legacyStyleAwareReleaseOperations, ...styleAwareLocalizationOperations] };
 
 async function loadStudioWorker() {
   const result = await build({
@@ -807,6 +815,21 @@ test("Kamakura Worker accepts valid long titles and separates contract errors fr
     });
 
     const validLegacyBindingResponseFactory = bindingResponseFactory;
+    bindingResponseFactory = async (request) => {
+      const upstreamUrl = new URL(request.url);
+      if (upstreamUrl.pathname.endsWith("/capabilities") && upstreamUrl.search === "?features=site.styles") {
+        return Response.json({ ...legacyStyleAwareDiscovery, operations: legacyStyleAwareDiscovery.operations.map((operation) => operation.id === "localization.items.command"
+          ? { ...operation, errors: [...operation.errors, "unrecognized_error"] } : operation) });
+      }
+      return validLegacyBindingResponseFactory(request);
+    };
+    const invalidLocalizationErrors = await callEditingApi("/sites/kamakura/capabilities?features=site.styles");
+    assert.equal(invalidLocalizationErrors.status, 502, "unknown style-aware localization errors fail closed");
+    const invalidLocalizationBody = await invalidLocalizationErrors.json();
+    const invalidLocalizationLog = bridgeLogs.findLast(([, fields]) => fields.supportId === invalidLocalizationBody.supportId);
+    assert.equal(invalidLocalizationLog?.[1].contractDiagnostic?.reason, "current_operation_schema_rejected");
+    assert.equal(invalidLocalizationLog?.[1].contractDiagnostic?.operationId, "localization.items.command");
+
     bindingResponseFactory = async (request) => {
       const upstreamUrl = new URL(request.url);
       if (upstreamUrl.pathname.endsWith("/capabilities") && upstreamUrl.search === "?features=site.styles") {
