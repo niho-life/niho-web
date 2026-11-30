@@ -119,14 +119,14 @@ export async function smokePublicSitesPreview(settings, request = fetch) {
 }
 
 function childEnv() {
-  const env = { ...process.env };
+  const env = { ...process.env, GIT_CONFIG_COUNT: "0" };
   for (const key of Object.keys(env)) {
     if (key.startsWith("STUDIO_") || key.startsWith("PUBLIC_SITES_") || key === "CLOUDFLARE_ACCOUNT_ID") delete env[key];
   }
   return env;
 }
 
-function runWrangler(config, settings, step, ...args) {
+export function runWrangler(config, settings, step, ...args) {
   const env = { ...childEnv(), CLOUDFLARE_ACCOUNT_ID: settings.accountId, CI: "true", WRANGLER_LOG: "log",
     WRANGLER_WRITE_LOGS: "false", WRANGLER_SEND_METRICS: "false" };
   console.log(step);
@@ -136,7 +136,7 @@ function runWrangler(config, settings, step, ...args) {
   return result.stdout;
 }
 
-function buildAndTest() {
+export function buildAndTest() {
   const env = childEnv();
   delete env.CLOUDFLARE_API_TOKEN;
   for (const task of ["test", "studio:typecheck", "studio:build"]) {
