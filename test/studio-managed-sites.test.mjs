@@ -137,6 +137,17 @@ async function fixture(t, { cms = false, restore, restoredObjects = [] } = {}) {
       sqlite.exec("BEGIN");
       try {
         const result = statements.map((statement, index) => {
+          if (index === 1 && statements[0]?.query.includes("UPDATE managed_site_styles")) {
+            if (faults.revokeCmsPublishGrantAfterStyleUpdate) {
+              sqlite.prepare("DELETE FROM studio_cli_grants WHERE client_id = ? AND capability = 'cms.publish'").run(SERVICE_CLIENT);
+              delete faults.revokeCmsPublishGrantAfterStyleUpdate;
+            }
+            if (faults.advanceCmsGenerationAfterStyleUpdate) {
+              const { siteId, generation } = faults.advanceCmsGenerationAfterStyleUpdate;
+              sqlite.prepare("UPDATE managed_cms_state SET generation = ? WHERE site_id = ?").run(`${generation}-raced`, siteId);
+              delete faults.advanceCmsGenerationAfterStyleUpdate;
+            }
+          }
           if (index === 1 && faults.batch && statements[0].query.includes("INSERT INTO managed_cms_receipts")) {
             delete faults.batch;
             throw new Error("fixture aborted transaction");
@@ -3357,8 +3368,9 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
   assert.equal(staleRoute.status, 409, "migration finalize requires each route to match the published revision");
   h.sqlite.prepare("UPDATE managed_pages SET published_revision = ? WHERE site_id = ? AND page_id = ? AND locale = ?")
     .run(deferredRevision, site.siteId, deferredPage.pageId, deferredPage.locale);
-  h.sqlite.prepare(`INSERT INTO studio_cli_grants (client_id, project_id, site_id, capability, delegated_by_subject, expires_at)
-    VALUES (?, ?, ?, 'pages.publish', ?, unixepoch() + 600)`).run(SERVICE_CLIENT, site.projectId, site.siteId, OWNER);
+  const addServiceGrant = h.sqlite.prepare(`INSERT INTO studio_cli_grants (client_id, project_id, site_id, capability, delegated_by_subject, expires_at)
+    VALUES (?, ?, ?, ?, ?, unixepoch() + 600)`);
+  addServiceGrant.run(SERVICE_CLIENT, site.projectId, site.siteId, "pages.publish", OWNER);
   const serviceEditor = { cli: true, service: true, token: h.serviceToken };
   await publishMigration("migration-finalize", undefined, serviceEditor);
   await publishMigration("migration-finalize", undefined, serviceEditor);
@@ -3480,7 +3492,7 @@ async function cmsChangedFixture(t, slug) {
   const outbox = () => h.sqlite.prepare("SELECT count(*) AS count FROM managed_cms_outbox WHERE site_id = ?").get(site.siteId).count;
   const releases = () => h.sqlite.prepare("SELECT count(*) AS count FROM managed_cms_releases WHERE site_id = ?").get(site.siteId).count;
   const pointer = () => h.sqlite.prepare("SELECT version FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).version;
-  return { h, site, schemaRevision, first, second, notes, admin, lookup, changes, publishChanged, history, heading, outbox, releases, pointer };
+  return { h, site, schemaRevision, first, second, notes, admin, browser, lookup, changes, publishChanged, history, heading, outbox, releases, pointer };
 }
 
 testWithD1("publish --changed releases CMS items with the pages in one switch", async (t) => {
@@ -3533,6 +3545,51 @@ testWithD1("publish --changed releases CMS items with the pages in one switch", 
   assert.equal((await f.history()).releases.length, releasesBefore + 1);
   assert.equal(h.sqlite.prepare("SELECT cms_release_id FROM managed_page_publications WHERE site_id = ? AND page_id = 'home' ORDER BY created_at DESC, rowid DESC LIMIT 1")
     .get(site.siteId).cms_release_id, current.releaseId, "the list page records the new CMS release");
+});
+
+testWithD1("publish --changed keeps CMS generation and publish-grant fences when pages are unchanged", async (t) => {
+  const f = await cmsChangedFixture(t, "cms-only-cli-publish");
+  const { h, site } = f;
+  const home = await body(await f.browser("GET", "/home"), 200);
+  await body(await f.browser("PUT", "/home/draft", { expectedVersion: home.version, document: home.document, cmsBindings: null }), 200);
+  const unboundPageChange = await f.changes();
+  assert.deepEqual(unboundPageChange.changes.map(({ kind }) => kind), ["page"]);
+  await body(await f.publishChanged(unboundPageChange.version), 200);
+  assert.deepEqual((await f.changes()).changes, [], "the page change is published before the CMS-only race check");
+  await site.read("cms.items.save", { ...versioned(f.first), values: values("First post v2", "first") }, { headers: headers() });
+  const grant = h.sqlite.prepare(`INSERT INTO studio_cli_grants (client_id, project_id, site_id, capability, delegated_by_subject, expires_at)
+    VALUES (?, ?, ?, ?, ?, unixepoch() + 600)`);
+  grant.run(SERVICE_CLIENT, site.projectId, site.siteId, "pages.read", OWNER);
+  grant.run(SERVICE_CLIENT, site.projectId, site.siteId, "pages.publish", OWNER);
+  grant.run(SERVICE_CLIENT, site.projectId, site.siteId, "cms.publish", OWNER);
+  const serviceEditor = { cli: true, service: true, token: h.serviceToken };
+  const operations = `/api/edit/v1/sites/${site.siteId}/operations/`;
+  const publish = async () => {
+    const pending = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes", undefined, serviceEditor), 200);
+    assert.deepEqual(pending.changes.map(({ kind }) => kind), ["cms"], "only CMS content is pending");
+    return h.send(MANAGEMENT_ORIGIN, "POST", operations + "site.publish",
+      { expectedVersion: pending.version, scope: "changed" }, serviceEditor);
+  };
+  const manifestBefore = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
+  h.faults.revokeCmsPublishGrantAfterStyleUpdate = true;
+  const revokedGrantPublish = await publish();
+  assert.equal(h.sqlite.prepare("SELECT count(*) AS count FROM studio_cli_grants WHERE client_id = ? AND capability = 'cms.publish'")
+    .get(SERVICE_CLIENT).count, 0, "the CMS grant is revoked after the styles update");
+  await body(revokedGrantPublish, 409);
+  assert.equal(h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key,
+    manifestBefore, "revoking cms.publish after rendering does not switch the manifest");
+
+  grant.run(SERVICE_CLIENT, site.projectId, site.siteId, "cms.publish", OWNER);
+  const cmsGeneration = h.sqlite.prepare("SELECT generation FROM managed_cms_state WHERE site_id = ?").get(site.siteId).generation;
+  h.faults.advanceCmsGenerationAfterStyleUpdate = { siteId: site.siteId, generation: cmsGeneration };
+  await body(await publish(), 409);
+  assert.equal(h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key,
+    manifestBefore, "a changed CMS generation after rendering does not switch the manifest");
+  h.sqlite.prepare("UPDATE managed_cms_state SET generation = ? WHERE site_id = ?").run(cmsGeneration, site.siteId);
+
+  const released = await body(await publish(), 200);
+  assert.equal(released.status, "released");
+  assert.deepEqual((await f.changes()).changes, []);
 });
 
 testWithD1("publication changes leave out a CMS item saved again with its published values", async (t) => {
