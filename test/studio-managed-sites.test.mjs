@@ -2338,14 +2338,18 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   const newGenericUnchangedDetail = nextStaticManifest.routes.find(({ pageId, path }) => pageId.startsWith("cms_") && path === "/cms/posts/article-2");
   assert.notEqual(newListRoute.digest, oldListRoute.digest, "the dependent collection list is regenerated");
   assert.notEqual(newChangedDetail.digest, oldChangedDetail.digest, "the changed item detail is regenerated");
-  assert.equal(newUnchangedDetail.digest, oldUnchangedDetail.digest, "an unrelated detail artifact is retained");
+  assert.equal(newUnchangedDetail.digest, oldUnchangedDetail.digest, "unchanged sibling HTML remains byte-identical");
+  assert.notEqual(newUnchangedDetail.cmsReleaseId, oldUnchangedDetail.cmsReleaseId,
+    "the sibling detail route is replaced with the changed collection release");
   assert.notEqual(newGenericList.digest, oldGenericList.digest, "the generic CMS list is regenerated for a changed item");
   assert.notEqual(newGenericChangedDetail.digest, oldGenericChangedDetail.digest, "the generic CMS detail for the changed item is regenerated");
   assert.equal(nextStaticManifest.routes.some(({ pageId, path }) => pageId === detailPage.pageId && path === "/articles/article-1"), false,
     "the old static detail path is removed when an item slug changes");
   assert.equal(nextStaticManifest.routes.some(({ pageId, path }) => pageId.startsWith("cms_") && path === "/cms/posts/article-1"), false,
     "the old generic CMS detail path is removed when an item slug changes");
-  assert.equal(newGenericUnchangedDetail.digest, oldGenericUnchangedDetail.digest, "an unrelated generic CMS detail is retained");
+  assert.equal(newGenericUnchangedDetail.digest, oldGenericUnchangedDetail.digest, "unchanged generic detail HTML remains byte-identical");
+  assert.notEqual(newGenericUnchangedDetail.cmsReleaseId, oldGenericUnchangedDetail.cmsReleaseId,
+    "the generic detail route is replaced with the changed collection release");
   let updatedListHtml = await (await lookup("/")).text();
   let updatedDetailHtml = await (await lookup("/articles/article-1-moved")).text();
   assert.match(updatedListHtml, /Updated Article 1/u);
@@ -3763,6 +3767,50 @@ testWithD1("publish --changed releases CMS items with the pages in one switch", 
   assert.equal((await f.history()).releases.length, releasesBefore + 4);
   assert.equal(h.sqlite.prepare("SELECT cms_release_id FROM managed_page_publications WHERE site_id = ? AND page_id = 'home' ORDER BY created_at DESC, rowid DESC LIMIT 1")
     .get(site.siteId).cms_release_id, finalCms.releaseId, "the list page records the new CMS release");
+});
+
+testWithD1("publish --changed rebuilds a translated page only when its noindex setting changes", async (t) => {
+  const h = await fixture(t);
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Indexability", slug: "indexability", locale: "ja" }), 201);
+  const editor = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`;
+  const operations = `/api/edit/v1/sites/${site.siteId}/operations/`;
+  const browser = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, editor + path, input);
+  const admin = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, operations + path, input);
+  const { page: english } = await pageChange(browser, { action: "create", siteId: site.siteId, locale: "en", title: "English", path: "/en" });
+  const changes = async () => body(await admin("GET", "site.publication-changes"), 200);
+  const publishChanged = async () => {
+    const pending = await changes();
+    return body(await admin("POST", "site.publish", { expectedVersion: pending.version, scope: "changed" }), 200);
+  };
+  await publishChanged();
+  const manifest = () => {
+    const key = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
+    return JSON.parse(h.objects.get(key));
+  };
+  const route = (path) => manifest().routes.find((candidate) => candidate.path === path);
+  const html = (path) => h.objects.get(route(path).artifactKey);
+  assert.match(html("/"), /hreflang="en"/u);
+
+  let draft = await body(await browser("GET", `/${english.pageId}?locale=en`), 200);
+  await body(await browser("PUT", `/${english.pageId}/draft?locale=en`, { expectedVersion: draft.version,
+    document: { ...draft.document, title: "English body update" } }), 200);
+  const japaneseArtifact = route("/").artifactKey;
+  await publishChanged();
+  assert.equal(route("/").artifactKey, japaneseArtifact, "a body edit does not rebuild the translated route");
+
+  draft = await body(await browser("GET", `/${english.pageId}?locale=en`), 200);
+  await body(await browser("PUT", `/${english.pageId}/draft?locale=en`, { expectedVersion: draft.version,
+    document: { ...draft.document, meta: { ...draft.document.meta, noindex: true } } }), 200);
+  await publishChanged();
+  assert.notEqual(route("/").artifactKey, japaneseArtifact, "the Japanese alternate is rebuilt after English becomes noindex");
+  assert.doesNotMatch(html("/"), /hreflang="en"/u);
+  assert.match(html("/en"), /name="robots" content="noindex, nofollow"/u);
+
+  draft = await body(await browser("GET", `/${english.pageId}?locale=en`), 200);
+  await body(await browser("PUT", `/${english.pageId}/draft?locale=en`, { expectedVersion: draft.version,
+    document: { ...draft.document, meta: { ...draft.document.meta, noindex: false } } }), 200);
+  await publishChanged();
+  assert.match(html("/"), /hreflang="en"/u, "the Japanese alternate is restored when English becomes indexable again");
 });
 
 testWithD1("publish --changed keeps CMS generation and publish-grant fences when pages are unchanged", async (t) => {
