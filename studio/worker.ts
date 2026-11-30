@@ -1785,9 +1785,9 @@ async function signedKamakuraEditingApiRequest(request: Request, env: Env, ident
       ? KAMAKURA_LOCALIZATION_LIMITS.previewResponseBytes : EDITING_LOCALIZATION_RESULT_BYTES); }
     catch { throw fail("upstream_invalid_response", response.status); }
     if (response.ok && upstreamSuffix === EDITING_DISCOVERY_PATH) {
-      let discovery: ReturnType<typeof parseKamakuraEditingApiDiscovery>;
+      let discovery: Awaited<ReturnType<typeof parseKamakuraEditingApiDiscovery>>;
       try {
-        discovery = parseKamakuraEditingApiDiscovery(value, KAMAKURA_EDITOR_SITE_ID, url.search === "?features=site.styles");
+        discovery = await parseKamakuraEditingApiDiscovery(value, KAMAKURA_EDITOR_SITE_ID, url.search === "?features=site.styles");
       } catch { throw fail("upstream_contract_invalid", response.status); }
       const operations = machineScopes
         ? discovery.operations.filter((entry) => Object.hasOwn(KAMAKURA_MACHINE_OPERATIONS, entry.id)

@@ -15,12 +15,42 @@ function isSchema(value: unknown): boolean {
   return typeof value === "boolean" || plainRecord(value);
 }
 
+function stableDiscoveryJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableDiscoveryJson).join(",")}]`;
+  if (plainRecord(value)) return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableDiscoveryJson(value[key])}`).join(",")}}`;
+  return JSON.stringify(value) ?? "undefined";
+}
+
+async function operationContractFingerprint(operation: Record<string, unknown>): Promise<string> {
+  const contract = {
+    inputSchema: operation.inputSchema,
+    resultSchema: operation.resultSchema,
+    errors: operation.errors,
+    ...(operation.capabilities === undefined ? {} : { capabilities: operation.capabilities })
+  };
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(stableDiscoveryJson(contract))));
+  return [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 const LEGACY_SITE_STYLE_OPERATIONS = Object.freeze({
   "site.styles.save": { method: "PUT", path: "/sites/{siteId}/operations/site.styles.save", capability: "site.settings.write" },
   "site.styles.release-plan": { method: "POST", path: "/sites/{siteId}/operations/site.styles.release-plan", capability: "site.settings.write" },
   "site.styles.release": { method: "POST", path: "/sites/{siteId}/operations/site.styles.release", capability: "site.settings.write" },
   "site.styles.migration-plan": { method: "POST", path: "/sites/{siteId}/operations/site.styles.migration-plan", capability: "site.settings.write" },
   "site.styles.migration-apply": { method: "POST", path: "/sites/{siteId}/operations/site.styles.migration-apply", capability: "site.settings.write" }
+});
+// SHA-256 fingerprints of the one observed legacy catalog, including its supported page capability variants.
+const LEGACY_OPERATION_CONTRACT_FINGERPRINTS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  "pages.inspect": ["b029b176172873adeacdc523ebe5b806dfec43f71534a41c5df5a948b96d2970", "26b28c7d783e26efe146522ec4d0c23ddc16e81a0ecaed7ba3aaa3ceaf76908e"],
+  "pages.read": ["7fc743de7d3ebf3475defc0e7ced584a8b08d52ef43b9a46cf6b6d74061b5e30", "51634dcecbef9d0f111b6ba1ec7b479757d042f554d76efe756b8beb933601ba"],
+  "pages.save": ["f43d003725935a6e633f0056d2605527b8301d71d7ccd12a861eae1dd7cfc2b3", "18f3f251302a41c44c8debad86bac63849ca4d6388a9a3db7c65010ef3e8b345"],
+  "pages.apply": ["57ceb44239a3ee4c92f31bcf971cba931cb19096e61a00bb9a90694b16e29193", "4740d33a0ea300fe8a003e9a7a38f4fefe2a97e0b53ac89ca672b9a3dc11323", "6f5415e191cb36989a20f86a82a7b1bb54d7ac827afd6f150ce6a435bd29c1fd", "a3c04157aa7d0905a501a96389978d3bb5295dfd0379611714b31b9fceb79847"],
+  "site.styles.read": ["1a19882712b08c911cc93d8cbd279507d2536912d2d21c9bf22d73da0aa8c156"],
+  "site.styles.save": ["2d899a25d1c14026eb35907a32e47dc40fd105fab4cb688f51dce156039c58f2"],
+  "site.styles.release-plan": ["e83ddeff876de2a1c5d8c6337945c2a90edafa3dda5fe147109cca04ff77a2d1"],
+  "site.styles.release": ["8cf5f68ab4cc237d82eda7113b3fe60b2b860049aefbb345acf853c55cbbf2fd"],
+  "site.styles.migration-plan": ["6eeab92f78b011e5fa2e09a936bfad01b50b74e75c07c6ef8c51a87776bc2a20"],
+  "site.styles.migration-apply": ["4457aec498bfe2a0c0818abc041468616b855a68e6e5d79092d75962ffa0f6ac"]
 });
 const LEGACY_STYLE_AWARE_PAGE_OPERATIONS = new Set([
   "pages.inspect", "pages.read", "pages.save", "pages.apply", "pages.release-plan", "pages.release", "pages.release-set-plan", "pages.release-set"
@@ -35,13 +65,13 @@ function normalizeLegacyStyleAwarePath(operation: unknown, siteStylesRequested: 
 }
 
 /** Normalize the currently deployed Kamakura v1 catalog to Studio's current catalog. */
-export function parseKamakuraEditingApiDiscovery(value: unknown, siteId: string, siteStylesRequested: boolean) {
+export async function parseKamakuraEditingApiDiscovery(value: unknown, siteId: string, siteStylesRequested: boolean) {
   if (!plainRecord(value) || !Array.isArray(value.operations)) return parseEditingApiDiscovery(value, siteId);
   const currentOperations = value.operations.map((operation) => normalizeLegacyStyleAwarePath(operation, siteStylesRequested));
   try {
     return parseEditingApiDiscovery({ ...value, operations: currentOperations }, siteId);
   } catch (currentContractError) {
-    if (!exactKeys(value, ["apiVersion", "siteId", "operations"]) || value.apiVersion !== "v1" || value.siteId !== siteId
+    if (!exactKeys(value, ["apiVersion", "siteId", "operations"]) || value.apiVersion !== "v1" || value.siteId !== siteId || !siteStylesRequested
       || value.operations.length === 0 || value.operations.length > EDITING_OPERATIONS.length + Object.keys(LEGACY_SITE_STYLE_OPERATIONS).length) {
       throw currentContractError;
     }
@@ -62,8 +92,10 @@ export function parseKamakuraEditingApiDiscovery(value: unknown, siteId: string,
       const legacyStyle = Object.hasOwn(LEGACY_SITE_STYLE_OPERATIONS, raw.id)
         ? LEGACY_SITE_STYLE_OPERATIONS[raw.id as keyof typeof LEGACY_SITE_STYLE_OPERATIONS]
         : undefined;
+      const fingerprint = await operationContractFingerprint(raw);
+      const knownLegacyContract = LEGACY_OPERATION_CONTRACT_FINGERPRINTS[raw.id]?.includes(fingerprint) === true;
       if (legacyStyle) {
-        if (!siteStylesRequested || raw.method !== legacyStyle.method || raw.path !== legacyStyle.path || raw.capability !== legacyStyle.capability) {
+        if (raw.method !== legacyStyle.method || raw.path !== legacyStyle.path || raw.capability !== legacyStyle.capability || !knownLegacyContract) {
           throw currentContractError;
         }
         legacyContractSeen = true;
@@ -73,8 +105,18 @@ export function parseKamakuraEditingApiDiscovery(value: unknown, siteId: string,
       if (!expected) throw currentContractError;
       if (raw.method !== expected.method || raw.path !== expected.path || raw.capability !== expected.capability) throw currentContractError;
       const canonical = { ...expected, ...(raw.capabilities === undefined ? {} : { capabilities: raw.capabilities }) };
-      normalized.push(canonical);
-      if (source.path !== raw.path || JSON.stringify(raw) !== JSON.stringify(canonical)) legacyContractSeen = true;
+      const legacyFeaturePath = source.path !== raw.path;
+      if (legacyFeaturePath || raw.id === "site.styles.read" && knownLegacyContract) {
+        if (!knownLegacyContract) throw currentContractError;
+        legacyContractSeen = true;
+        normalized.push(canonical);
+        continue;
+      }
+      try {
+        normalized.push(parseEditingApiDiscovery({ apiVersion: "v1", siteId, operations: [raw] }, siteId).operations[0]!);
+      } catch {
+        throw currentContractError;
+      }
     }
     if (!legacyContractSeen) throw currentContractError;
     return parseEditingApiDiscovery({ apiVersion: "v1", siteId, operations: normalized }, siteId);
