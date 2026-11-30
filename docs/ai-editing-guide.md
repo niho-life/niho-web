@@ -21,14 +21,12 @@ niho-edit --studio --origin https://studio.example --site site-id pull ./site
 # ./site のファイルを直す（pages/・cms/・site/）
 niho-edit --studio --origin https://studio.example --site site-id check ./site --html ./preview
 niho-edit --studio --origin https://studio.example --site site-id push ./site
-niho-edit --studio --origin https://studio.example --site site-id publish --changed
 ```
 
 - ファイルの形・state・終了コードは [Studio CLI の契約](studio-cli.md#ファイル同期pullcheckpush) にあります。`.niho/` は CLI のものなので編集しません。版や操作 ID を自分で扱う必要はありません。
 - `check` はサーバーに問い合わせず、変わったファイルを検証します。errors を直してから `push` します。`--html` の出力は本文の参考描画で、head・CMS・埋め込みは公開時に描かれます。
-- `push` は変わったファイルだけを下書きに保存し、公開しません。保存後に `publish --changed` で未公開の変更をまとめて公開します。
+- `push` は変わったファイルを下書きに保存します。保存後は [公開する](#公開する) の手順で対象を指定して公開します。
 - 新しいページは `page-change`、新しい CMS 項目は `cms-create` で作ってから `pull` し直します。ファイルを足しただけでは作られません。
-- `cms/<collection>/<item>.json` を直して `push` した CMS 項目も、`publish --changed` でページと一緒に公開されます。公開予約がある間は CMS 項目は対象外です。
 - ページに紐づく CMS binding はファイルに含めません。変更は `apply --cms-bindings` を使います。
 
 ### 競合したとき
@@ -67,7 +65,9 @@ niho-edit --studio --origin https://studio.example --site site-id apply home --l
 niho-edit --studio --origin https://studio.example --site site-id publish home --locale ja --expected-version '<saved-version>'
 ```
 
-複数の変更は `changes` で一覧を確認し、すべてをまとめて公開します。一覧にはページ・共通設定・CMS 項目が入ります。共通設定だけを公開する場合も専用の操作を使います。
+CMS 項目は [`cms-publish`](studio-cli.md#studio-native-cms) で対象を指定します。共通設定の下書きは `publish --site` で公開します。
+
+`publish --changed` は、他の編集者の下書きも含めて `changes` の全件を公開します。一覧に出るページ・共通設定・CMS 項目をすべて出すと決めたときに使います。公開予約や反映待ちの CMS 公開がある間、CMS 項目はまとめて公開の対象から外れます。
 
 ```sh
 niho-edit --studio --origin https://studio.example --site site-id changes
@@ -75,7 +75,7 @@ niho-edit --studio --origin https://studio.example --site site-id publish --chan
 niho-edit --studio --origin https://studio.example --site site-id publish --site
 ```
 
-日常の編集で `publish --all` は使いません。これは初回移行や生成コード変更後の全ページ再生成に限る CLI 操作です。
+`publish --all` は、現在の公開版と設定から全ページを再生成する保守操作です。ドメイン・SEO 設定の変更を反映する場合は `publish --site` を使います。
 
 公開後の履歴と復元は次のとおりです。サイト全体を戻す場合は履歴の release ID を使い、ページだけを戻す場合はページ履歴から版を選びます。
 
