@@ -768,7 +768,21 @@ async function main() {
       : scopes !== 1 || pageId !== undefined || extra.length)) throw new CliError("invalid_arguments");
     if (migrationAll) {
       const startedAt = performance.now();
-      const catalog = await apiCall(() => client.readPageCatalog(AbortSignal.timeout(30_000)));
+      let serverElapsedMs = 0, hasServerElapsedMs = false;
+      const recordServerElapsed = (result) => {
+        if (typeof result?.serverElapsedMs === "number" && Number.isFinite(result.serverElapsedMs) && result.serverElapsedMs >= 0) {
+          serverElapsedMs += result.serverElapsedMs;
+          hasServerElapsedMs = true;
+        }
+      };
+      const publishTimings = () => ({ elapsedMs: Math.max(0, Math.round(performance.now() - startedAt)),
+        ...(hasServerElapsedMs ? { serverElapsedMs: Math.round(serverElapsedMs) } : {}) });
+      const emitPublishError = (error, completedBatches) => emit({
+        error: error instanceof CliError ? error.code : "unexpected_error", completedBatches, ...publishTimings()
+      }, error instanceof CliError ? error.status : null, 1, "site.publish");
+      let catalog;
+      try { catalog = await apiCall(() => client.readPageCatalog(AbortSignal.timeout(30_000))); }
+      catch (error) { emitPublishError(error, 0); return; }
       const targets = catalog.pages.filter((page) => page.published === true && page.visibility === "public");
       const urls = new Set(), warnings = new Map();
       const publishMigrationScope = async (scope) => {
@@ -776,6 +790,7 @@ async function main() {
         for (let attempt = 0; attempt < 3; attempt++) {
           const pending = await apiCall(() => client.readPublicationChanges(AbortSignal.timeout(30_000)));
           result = await apiCall(() => client.publishSiteNow(pending.version, scope, AbortSignal.timeout(60_000)));
+          recordServerElapsed(result);
           if (result.status !== "conflict") return result;
           if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 150 * (attempt + 1)));
         }
@@ -783,28 +798,44 @@ async function main() {
       };
       for (let index = 0; index < targets.length; index++) {
         const target = targets[index];
-        const result = await publishMigrationScope({ scope: "migration-pages", pages: [{ pageId: target.pageId, locale: target.locale }] });
-        if (result.status === "conflict") { emit({ error: "version_conflict", completedBatches: index }, 409, 1, "site.publish"); return; }
-        if (result.status === "failed") { emit({ ...result, completedBatches: index }, 503, 1, "site.publish"); return; }
+        let result;
+        try { result = await publishMigrationScope({ scope: "migration-pages", pages: [{ pageId: target.pageId, locale: target.locale }] }); }
+        catch (error) { emitPublishError(error, index); return; }
+        if (result.status === "conflict") { emit({ error: "version_conflict", completedBatches: index, ...publishTimings() }, 409, 1, "site.publish"); return; }
+        if (result.status === "failed") { emit({ ...result, completedBatches: index, ...publishTimings() }, 503, 1, "site.publish"); return; }
         result.urls.forEach((url) => urls.add(url));
         result.warnings.forEach((warning) => warnings.set(`${warning.code}\u0000${warning.message}`, warning));
         process.stderr.write(`検証用 host のページを反映しました（${index + 1}/${targets.length}）。\n`);
       }
-      const finalized = await publishMigrationScope({ scope: "migration-finalize" });
-      if (finalized.status === "conflict") { emit({ error: "version_conflict", completedBatches: targets.length }, 409, 1, "site.publish"); return; }
-      if (finalized.status === "failed") { emit({ ...finalized, completedBatches: targets.length }, 503, 1, "site.publish"); return; }
+      let finalized;
+      try { finalized = await publishMigrationScope({ scope: "migration-finalize" }); }
+      catch (error) { emitPublishError(error, targets.length); return; }
+      if (finalized.status === "conflict") { emit({ error: "version_conflict", completedBatches: targets.length, ...publishTimings() }, 409, 1, "site.publish"); return; }
+      if (finalized.status === "failed") { emit({ ...finalized, completedBatches: targets.length, ...publishTimings() }, 503, 1, "site.publish"); return; }
       finalized.urls.forEach((url) => urls.add(url));
       finalized.warnings.forEach((warning) => warnings.set(`${warning.code}\u0000${warning.message}`, warning));
-      emit({ ...finalized, urls: [...urls], warnings: [...warnings.values()], elapsedMs: Math.max(0, Math.round(performance.now() - startedAt)),
+      emit({ ...finalized, urls: [...urls], warnings: [...warnings.values()], ...publishTimings(),
         migrationBatches: targets.length + 1 }, 200, 0, "site.publish"); return;
     }
     const scope = selectedPages ? selectedPages.map((id) => ({ pageId: id, locale }))
       : values["publish-site"] ? "site" : values.changed ? "changed" : "all";
     const startedAt = performance.now();
-    const pending = await apiCall(() => client.readPublicationChanges(AbortSignal.timeout(30_000)));
-    const result = await apiCall(() => client.publishSiteNow(pending.version, scope, AbortSignal.timeout(60_000)));
-    if (result.status === "conflict") { emit({ error: "version_conflict" }, 409, 1, "site.publish"); return; }
-    emit(result.status === "released" ? { ...result, elapsedMs: Math.max(0, Math.round(performance.now() - startedAt)) } : result,
+    let result;
+    try {
+      const pending = await apiCall(() => client.readPublicationChanges(AbortSignal.timeout(30_000)));
+      result = await apiCall(() => client.publishSiteNow(pending.version, scope, AbortSignal.timeout(60_000)));
+    } catch (error) {
+      emit({ error: error instanceof CliError ? error.code : "unexpected_error",
+        elapsedMs: Math.max(0, Math.round(performance.now() - startedAt)) },
+      error instanceof CliError ? error.status : null, 1, "site.publish");
+      return;
+    }
+    const serverElapsedMs = typeof result.serverElapsedMs === "number" && Number.isFinite(result.serverElapsedMs) && result.serverElapsedMs >= 0
+      ? Math.round(result.serverElapsedMs) : undefined;
+    const timings = { elapsedMs: Math.max(0, Math.round(performance.now() - startedAt)),
+      ...(serverElapsedMs === undefined ? {} : { serverElapsedMs }) };
+    if (result.status === "conflict") { emit({ error: "version_conflict", ...timings }, 409, 1, "site.publish"); return; }
+    emit({ ...result, ...timings },
       result.status === "failed" ? 503 : 200, result.status === "failed" ? 1 : 0, "site.publish"); return;
   }
 
