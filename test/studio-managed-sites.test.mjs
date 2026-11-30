@@ -1270,6 +1270,10 @@ testWithD1("site publication uses saved drafts only for the selected pages and s
     { type: "element", id: "below-fold-image", tag: "img", attrs: { src: `${imageOrigin}/uploads/below-fold.webp`, alt: "Fixture detail" }, children: [] }
   );
   await body(await admin("PUT", "pages.save/home?locale=ja", { expectedVersion: homeDraft.version, document: homeWithImages }), 200);
+  const seoEndpoint = editor + "/seo-settings";
+  const initialSeo = await body(await h.send(MANAGEMENT_ORIGIN, "GET", seoEndpoint), 200);
+  await body(await h.send(MANAGEMENT_ORIGIN, "POST", seoEndpoint, { expectedVersion: initialSeo.version,
+    settings: { ...initialSeo.settings, robotsPolicy: "noindex" } }), 200);
   const first = await publish("changed");
   assert.equal(first.urls.length, 3);
   assert.equal(switches(), 1);
@@ -1281,14 +1285,25 @@ testWithD1("site publication uses saved drafts only for the selected pages and s
     await body(await admin("PUT", "pages.save/" + path, { expectedVersion: saved.version, document }), 200);
   }
   const initialRoutes = readManifest().routes;
-  const seo = await body(await h.send(MANAGEMENT_ORIGIN, "GET", editor + "/seo-settings"), 200);
-  await body(await h.send(MANAGEMENT_ORIGIN, "POST", editor + "/seo-settings", { expectedVersion: seo.version,
-    settings: { ...seo.settings, description: "Shared published description" } }), 200);
-  assert.equal((await changes()).changes.filter(({ kind }) => kind === "page").length, 3);
+  const productionDomain = "production.example.test";
+  await setFixturePublicDomain(h, site, productionDomain, false);
+  const seo = await body(await h.send(MANAGEMENT_ORIGIN, "GET", seoEndpoint), 200);
+  await body(await h.send(MANAGEMENT_ORIGIN, "POST", seoEndpoint, { expectedVersion: seo.version,
+    settings: { ...seo.settings, robotsPolicy: "index", description: "Shared published description" } }), 200);
+  const pendingBefore = (await changes()).changes.filter(({ kind }) => kind === "page");
+  const regenerated = await publish("all");
+  assert.equal(regenerated.status, "released");
+  assert.equal(readManifest().robotsPolicy, "noindex");
+  assert.equal(readManifest().publicBaseUrl, `${PUBLIC_ORIGIN}/s/shared-release`);
+  assert.equal(switches(), 2);
   const shared = await publish("site");
   assert.equal(shared.urls.length, 3);
-  assert.equal(switches(), 2);
+  assert.equal(switches(), 3);
+  assert.equal(pendingBefore.length, 3);
+  assert.deepEqual((await changes()).changes.filter(({ kind }) => kind === "page"), pendingBefore);
   const sharedManifest = readManifest();
+  assert.equal(sharedManifest.robotsPolicy, "index");
+  assert.equal(sharedManifest.publicBaseUrl, `https://${productionDomain}`);
   assert.deepEqual(sharedManifest.routes.map(({ lastModified }) => lastModified), initialRoutes.map(({ lastModified }) => lastModified));
   for (const route of sharedManifest.routes) {
     assert.match(h.objects.get(route.artifactKey), /Shared published description/u);
@@ -1301,7 +1316,12 @@ testWithD1("site publication uses saved drafts only for the selected pages and s
   assert.match(publishedHome.head.innerHTML, /<style>html\{font-family:system-ui,-apple-system,BlinkMacSystemFont/u);
   assert.equal(publishedHome.querySelector('meta[name="description"]')?.content, "Shared published description");
   assert.equal(publishedHome.querySelector('meta[property="og:title"]')?.content, homeDraft.document.title);
-  assert.equal(publishedHome.querySelector('link[rel="canonical"]')?.href, `${PUBLIC_ORIGIN}/s/shared-release/`);
+  assert.equal(publishedHome.querySelector('link[rel="canonical"]')?.href, `https://${productionDomain}/`);
+  const productionSitemap = await h.fetch(`https://${productionDomain}/sitemap.xml`);
+  assert.match(await productionSitemap.text(), /<loc>https:\/\/production\.example\.test\/page-2<\/loc>/u);
+  const previewHome = await publishedSiteRequest(new Request("https://preview.sites.example/s/shared-release/"), h.env);
+  assert.equal(previewHome.status, 200);
+  assert.equal(previewHome.headers.get("X-Robots-Tag"), "noindex, nofollow");
   assert.equal(publishedHome.querySelectorAll('link[rel="alternate"][hreflang]').length, 0);
   assert.ok(publishedHome.querySelector('script[type="application/ld+json"]'));
   const hero = publishedHome.querySelector('[data-nw-node="hero-image"]');
@@ -1317,7 +1337,7 @@ testWithD1("site publication uses saved drafts only for the selected pages and s
 
   const selected = await publish("pages", { pages: pages.slice(0, 2).map((pageId) => ({ pageId, locale: "ja" })) });
   assert.equal(selected.urls.length, 2);
-  assert.equal(switches(), 3);
+  assert.equal(switches(), 4);
   assert.equal(readManifest().routes.find(({ path }) => path === "/page-2").artifactKey,
     sharedManifest.routes.find(({ path }) => path === "/page-2").artifactKey);
   assert.equal((await changes()).changes.filter(({ kind }) => kind === "page").length, 1);
@@ -1328,7 +1348,7 @@ testWithD1("site publication uses saved drafts only for the selected pages and s
   const failed = await publish("changed");
   assert.equal(failed.status, "failed");
   assert.match(failed.failedUrl, /\/page-2$/u);
-  assert.equal(switches(), 3);
+  assert.equal(switches(), 4);
   assert.equal(pointer(), beforeFailure);
 });
 
@@ -2150,9 +2170,15 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   assert.deepEqual(listPreviewReferences.map(({ children }) => children[0].children[0].text), ["Article 2", "Article 1"]);
   assert.deepEqual(listPreviewReferences.map(({ children }) => children[0].attrs.href), ["/articles/article-2", "/articles/article-1"]);
   const detail = await body(await browser("GET", "/" + detailPage.pageId), 200);
+  const imageReference = { provider: "kamakura-source", id: `src_${"a".repeat(64)}` };
+  const imageManifestKey = `sites/${site.siteId}/migration/legacy-assets.json`;
+  const imageUrl = "https://media.example.test/imported.jpg";
+  h.objects.set(imageManifestKey, JSON.stringify({ formatVersion: 1, siteId: site.siteId,
+    assets: [{ reference: imageReference, url: imageUrl, width: 400, height: 300, altText: "Imported image" }] }));
   const detailDocument = { ...detail.document, body: [element("article-title", "h1", text("Title")), element("article-date", "p", text("Date")),
     element("article-extra", "div", [element("article-text", "p", text("Body"))]),
-    element("article-related", "ul", [element("article-related-item", "li", [element("article-related-link", "a", text("Related"), { href: "/articles" })])])] };
+    element("article-related", "ul", [element("article-related-item", "li", [element("article-related-link", "a", text("Related"), { href: "/articles" })])]),
+    { ...element("article-image", "img", [], { alt: "Imported image" }), asset: imageReference }] };
   const detailBindings = { ...base, pageId: detailPage.pageId, lists: [], detail: { collectionId: "posts", slugFieldId: "slug", fields: [
     { nodeId: "article-title", fieldId: "title", target: "text" }, { nodeId: "article-text", fieldId: "body", target: "text", hideWhenEmpty: "article-extra" },
     { nodeId: "article-date", fieldId: "article_day", target: "text", format: { pattern: "YYYY/MM/DD", timeZone: "Asia/Tokyo" } }
@@ -2218,11 +2244,19 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   const publish = async (pageId, expectedVersion) => {
     return body(await browser("POST", "/" + pageId + "/publish", { expectedVersion, action: "publish" }), 200);
   };
+  const getObject = h.env.CMS_OBJECTS.get.bind(h.env.CMS_OBJECTS);
+  let imageManifestReads = 0;
+  h.env.CMS_OBJECTS.get = async (key) => {
+    if (key === imageManifestKey) imageManifestReads++;
+    return getObject(key);
+  };
   await publish(detailPage.pageId, detailSaved.version);
+  assert.equal(imageManifestReads, 1, "all detail URLs share one read of the migrated image manifest");
   await publish("home", applied.version);
   assert.equal(h.sqlite.prepare("SELECT count(*) AS count FROM managed_page_publications WHERE cms_release_id = ? AND cms_schema_revision = ?").get(cmsRelease.releaseId, schemaRevision).count, 2);
   const staticPointer = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
   const staticManifest = await (await h.env.CMS_OBJECTS.get(staticPointer)).json();
+  const originalReleaseId = (await body(await browser("GET", "/publication-history"), 200)).currentReleaseId;
   assert.equal(staticManifest.routes.some(({ pageId, locale, path }) => pageId === "home" && locale === "ja" && path === "/"), true,
     "publishing a CMS-bound page writes its list output into the static manifest");
   assert.equal((await publishedSiteRequest(new Request(`${PUBLIC_ORIGIN}/s/bound-articles/`, {
@@ -2235,6 +2269,7 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   assert.match(html, /href="\/articles\/Legacy-Case"/u);
   assert.match(html, /aria-label="Article &lt;Seven&gt;"/u);
   const detailHtml = await (await lookup("/articles/article-7")).text();
+  assert.equal(new JSDOM(detailHtml).window.document.querySelector('img[alt="Imported image"]').getAttribute("src"), imageUrl);
   assert.match(detailHtml, /Article &lt;Seven&gt;/u);
   assert.match(detailHtml, /&lt;script&gt;Fixture only&lt;\/script&gt;/u);
   assert.match(detailHtml, />2026\/10\/07</u, "the date is formatted");
@@ -2316,6 +2351,29 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   assert.match(restoredHtml, /href="(?:\/s\/bound-articles)?\/articles\/Legacy-Case"/u);
   assert.equal(h.sqlite.prepare("SELECT p.cms_release_id FROM managed_pages AS m JOIN managed_page_publications AS p ON p.id = m.published_publication_id WHERE m.site_id = ? AND m.page_id = 'home'")
     .get(site.siteId).cms_release_id, nextCmsRelease.releaseId);
+
+  const history = async () => body(await browser("GET", "/publication-history"), 200);
+  const releaseBeforeRollback = (await history()).currentReleaseId;
+  await body(await browser("POST", "/rollback", { expectedVersion: releaseBeforeRollback, releaseId: originalReleaseId }), 200);
+  const current = (await history()).releases.find(({ current }) => current);
+  assert.ok(current.changedPaths.includes("/articles/article-1"));
+  assert.ok(current.changedPaths.includes("/articles/article-7"));
+  assert.doesNotMatch(await (await lookup("/articles/article-1")).text(), /Updated Article 1/u);
+
+  const service = { service: true, token: h.serviceToken };
+  const cliHistory = () => cli("GET", "/operations/site.publication-history", undefined, service);
+  assert.equal((await cliHistory()).status, 403);
+  h.sqlite.prepare(`INSERT INTO studio_cli_grants (client_id, project_id, site_id, capability, delegated_by_subject)
+    VALUES (?, ?, ?, 'pages.publish', ?)`).run(SERVICE_CLIENT, site.projectId, site.siteId, OWNER);
+  const cliDiscovery = await body(await cli("GET", "/capabilities", undefined, service), 200);
+  assert.equal(cliDiscovery.operations.find(({ id }) => id === "site.publication-history")?.capability, "pages.history.read");
+  assert.equal(cliDiscovery.operations.some(({ id }) => id === "pages.history"), false);
+  const cliCurrent = (await body(await cliHistory(), 200)).currentReleaseId;
+  assert.equal(cliCurrent, current.releaseId);
+  await body(await cli("POST", "/operations/site.publication-rollback", {
+    expectedVersion: cliCurrent, releaseId: releaseBeforeRollback
+  }, service), 200);
+  assert.match(await (await lookup("/articles/article-1")).text(), /Updated Article 1/u);
 });
 
 testWithD1("Studio CMS release snapshots include live unpublished page reservations", async (t) => {
