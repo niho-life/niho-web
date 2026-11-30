@@ -126,6 +126,8 @@ node scripts/compare-sites.mjs --baseline "$CURRENT_ORIGIN" --candidate "$VERIFI
 - 検証 host の `noindex` など、わざと違うものは `--ignore robots` で要約から外せます。
 - Playwright はこの repo の依存に入れていません。入っている場所を `--playwright` で渡します。
 
+`cms-list` の `binding.more: true` は最初の `limit` 件を表示し、残りを日本語「もっとみる」または英語「See more」の開閉に入れます。1つの開閉一覧は100件までです。
+
 ## Studio API
 
 素材 PUT は正しい `Content-Length` を要求し、request body stream をそのまま R2 へ渡す。R2 の SHA-256 checksum 検証で原本を照合するため、Worker は大きな素材全体をバッファして再ハッシュしない。

@@ -123,6 +123,42 @@ test("CMS page projection filters single selects and resolves only approved asse
   assert.throws(() => resolveCmsPageBindings(page, invalid, { schema: model, items: [article] }), /フィールド/u);
 });
 
+test("CMS list more keeps the first page visible and puts the remaining cards in an accessible disclosure", () => {
+  const model = schema(), pageId = "articles";
+  const item = (id) => parseCmsItemRevision({ ...post, itemId: id, siteId, schemaRevision: model.schemaRevision, revision: "rev-" + id,
+    values: { "field-title": id, "field-slug": id, "field-summary": "first\nsecond" } }, model);
+  const articles = ["one", "two", "three", "four"].map(item);
+  const page = parsePageDocument({ schemaVersion: 1, siteId, pageId, locale, revision: 1, title: "Stories", tokens: {}, body: [
+    { type: "element", tag: "div", id: "grid", children: [
+      { type: "element", tag: "article", id: "story", children: [
+        { type: "element", tag: "h2", id: "title", children: [{ type: "text", text: "Title" }] },
+        { type: "element", tag: "p", id: "summary", children: [] }
+      ] }
+    ] }
+  ] });
+  const bindings = { schemaVersion: 1, siteId, pageId, locale, lists: [{ templateNodeId: "story", collectionId: "posts", limit: 1, more: true,
+    fields: [{ nodeId: "title", fieldId: "field-title", target: "text" }, { nodeId: "summary", fieldId: "field-summary", target: "text" }] }] };
+  const projected = resolveCmsPageBindings(page, bindings, { schema: model, items: articles });
+  assert.equal(projected.body[0].children.length, 2, "one card plus the disclosure");
+  assert.equal(projected.body[0].children[0].children[0].children[0].text, "one");
+  assert.deepEqual(projected.body[0].children[0].children[1].children.map((node) => node.type === "text" ? node.text : node.tag), ["first", "br", "second"]);
+  const html = renderPageToHtml(projected);
+  const dom = new JSDOM(html);
+  try {
+    const disclosure = dom.window.document.querySelector("details");
+    assert.ok(disclosure);
+    assert.equal(disclosure.querySelector("summary").textContent, "もっとみる");
+    assert.equal(disclosure.querySelectorAll(":scope > article").length, 3);
+    assert.equal(disclosure.open, false);
+    disclosure.querySelector("summary").click();
+    assert.equal(disclosure.open, true);
+  } finally { dom.window.close(); }
+  const englishPage = parsePageDocument({ ...page, locale: "en" });
+  const english = resolveCmsPageBindings(englishPage, { ...bindings, locale: "en" }, { schema: model, items: articles.map((entry) => ({ ...entry, locale: "en" })) });
+  assert.match(renderPageToHtml(english), /<summary[^>]*>See more<\/summary>/u);
+  assert.throws(() => parseCmsPageBindings({ ...bindings, lists: [{ ...bindings.lists[0], more: false }] }), /more/u);
+});
+
 test("CMS list filters accept includes for references and multiple selects and reject other forms", () => {
   const model = schema(), pageId = "articles";
   const item = (id, values) => parseCmsItemRevision({ ...post, itemId: id, siteId, schemaRevision: model.schemaRevision, revision: "rev-" + id,
@@ -271,7 +307,7 @@ function schemaAccepts(schema, value) {
 
 test("The pages discovery schema declares reference repeats, date formats and current-item list bindings (#588, #589, #594)", () => {
   const bindings = { schemaVersion: 1, siteId: "site", pageId: "page", locale: "ja", lists: [
-    { templateNodeId: "story", collectionId: "posts", limit: 4, filter: { fieldId: "field-related", includes: { current: true } }, excludeCurrent: true,
+    { templateNodeId: "story", collectionId: "posts", limit: 4, more: true, filter: { fieldId: "field-related", includes: { current: true } }, excludeCurrent: true,
       fields: [{ nodeId: "date", fieldId: "field-date", target: "text", format: { pattern: "YYYY/MM/DD", timeZone: "Asia/Tokyo" }, hideWhenEmpty: true },
         { nodeId: "link", fieldId: "field-url", target: "link", hideWhenEmpty: "card" }],
       references: [{ templateNodeId: "related-circle", fieldId: "field-related", fields: [{ nodeId: "related-name", fieldId: "field-title", target: "text" }] }] },
@@ -282,6 +318,7 @@ test("The pages discovery schema declares reference repeats, date formats and cu
   assert.equal(schemaAccepts(pageCmsBindingsSchema, null), true);
   const changed = (edit) => { const copy = structuredClone(bindings); edit(copy); return schemaAccepts(pageCmsBindingsSchema, copy); };
   assert.equal(changed((copy) => { copy.lists[0].excludeCurrent = false; }), false);
+  assert.equal(changed((copy) => { copy.lists[0].more = false; }), false);
   assert.equal(changed((copy) => { copy.lists[0].filter.includes = { current: false }; }), false);
   assert.equal(changed((copy) => { copy.lists[0].fields[1].format = { pattern: "YYYY/MM/DD" }; }), false, "format is only for text");
   assert.equal(changed((copy) => { copy.lists[0].fields[0].format.pattern = "DD/MM"; }), false);

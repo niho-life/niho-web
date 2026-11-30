@@ -23,6 +23,8 @@ export type CmsPageListBinding = {
   readonly templateNodeId: string;
   readonly collectionId: string;
   readonly limit: number;
+  /** true なら limit 件を先に表示し、残りを開閉できる「もっとみる」に入れる。 */
+  readonly more?: true;
   readonly filter?: CmsPageListFilter;
   /** true なら、一覧と詳細が同じコレクションのとき、表示中の項目を一覧から外す。 */
   readonly excludeCurrent?: true;
@@ -65,6 +67,7 @@ export type CmsPageBindingSource = { readonly schema: CmsSchema; readonly items:
 type Target = Pick<PageDocument, "siteId" | "pageId" | "locale">;
 
 const LIMIT = 25;
+const MORE_ITEMS_LIMIT = 100;
 export const CMS_PAGE_BINDINGS_MAX_BYTES = 64 * 1024;
 const fieldText = new Set(["text", "longText", "slug", "datetime"]);
 const textTags = new Set("div section article header footer main nav aside h1 h2 h3 h4 h5 h6 p span a li dt dd strong em b i small blockquote figure figcaption time".split(" "));
@@ -171,10 +174,11 @@ export function parseCmsPageBindings(input: unknown, target?: Target): CmsPageBi
   if (target && (scope.siteId !== target.siteId || scope.pageId !== target.pageId || scope.locale !== target.locale)) fail(path, "CMS page binding scope mismatch");
   const lists = cmsArray(value.lists, path + ".lists", 12).map((entry, index): CmsPageListBinding => {
     const at = path + ".lists[" + index + "]", source = record(entry, at);
-    keys(source, ["templateNodeId", "collectionId", "limit", "filter", "excludeCurrent", "order", "fields", "references"], at);
+    keys(source, ["templateNodeId", "collectionId", "limit", "more", "filter", "excludeCurrent", "order", "fields", "references"], at);
     const limit = source.limit;
     if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > LIMIT) fail(at + ".limit", "invalid CMS list limit");
     const value = { templateNodeId: identifier(source.templateNodeId, at + ".templateNodeId"), collectionId: cmsId(source.collectionId, at + ".collectionId"), limit,
+      ...(source.more === undefined ? {} : source.more === true ? { more: true as const } : fail(at + ".more", "more must be true")),
       fields: fieldBindings(source.fields, at + ".fields"), ...(source.references === undefined ? {} : { references: referenceListBindings(source.references, at + ".references") }) };
     if (source.excludeCurrent !== undefined && source.excludeCurrent !== true) fail(at + ".excludeCurrent", "excludeCurrent must be true");
     const filter = source.filter === undefined ? undefined : record(source.filter, at + ".filter");
@@ -363,17 +367,20 @@ function listItems(list: CmsPageListBinding, items: readonly CmsItemRevision[], 
     return value === filter.equals || Array.isArray(value) && value.length === 1 && value[0] === filter.equals;
   });
   const { order } = list;
-  if (!order) return selected.slice(0, list.limit);
+  const itemLimit = list.more ? MORE_ITEMS_LIMIT : list.limit;
+  if (list.more && selected.length > MORE_ITEMS_LIMIT) fail("$bindings.lists", `show-more list exceeds ${MORE_ITEMS_LIMIT} items`);
+  if (!order) return selected.slice(0, itemLimit);
   const timestamp = schema.collections.find(({ id }) => id === list.collectionId)?.fields.find(({ fieldId }) => fieldId === order.fieldId)?.type === "datetime";
   return selected.sort((a, b) => {
     const x = a.values[order.fieldId], y = b.values[order.fieldId];
     if (typeof x !== "string" || typeof y !== "string") return Number(typeof y === "string") - Number(typeof x === "string");
     const difference = timestamp ? Math.sign(Date.parse(x) - Date.parse(y)) : x < y ? -1 : x > y ? 1 : 0;
     return order.direction === "asc" ? difference : -difference;
-  }).slice(0, list.limit);
+  }).slice(0, itemLimit);
 }
 
-function applyMapping(node: ElementNode, binding: CmsPageFieldBinding, item: CmsItemRevision, richText: (value: string) => PageNode[]): void {
+function applyMapping(node: ElementNode, binding: CmsPageFieldBinding, item: CmsItemRevision, richText: (value: string) => PageNode[],
+  textNodes: (value: string) => PageNode[], longText: boolean): void {
   const value = item.values[binding.fieldId];
   if (value === null || value === undefined) return;
   switch (binding.target) {
@@ -387,7 +394,8 @@ function applyMapping(node: ElementNode, binding: CmsPageFieldBinding, item: Cms
     }
     case "text": {
       const text = string(value, "$binding.text", 100000);
-      node.children = [{ type: "text", text: binding.format ? formatDate(text, binding.format) ?? text : text }];
+      const displayText = binding.format ? formatDate(text, binding.format) ?? text : text;
+      node.children = longText ? textNodes(displayText) : [{ type: "text", text: displayText }];
       return;
     }
     case "rich-text":
@@ -456,6 +464,7 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
   if (listItemRevisions) uniqueCmsKeys(listItemRevisions.map(({ collectionId, itemId, revision }) => `${cmsItemKey({ collectionId, itemId })}/${revision}`), "$bindings.listItemRevisions");
   const listItemsSource = listItemRevisions?.map(({ collectionId, itemId, revision }) => items.find((item) => item.collectionId === collectionId
     && item.itemId === itemId && item.revision === revision) ?? fail("$bindings.listItemRevisions", "CMS item scope mismatch")) ?? items;
+  const fieldTypes = new Map(schema.collections.flatMap((collection) => collection.fields.map((field) => [`${collection.id}/${field.fieldId}`, field.type] as const)));
   const itemsByKey = new Map(items.map((item) => [cmsItemKey(item), item] as const));
   const referencedItems = (item: CmsItemRevision, reference: CmsPageReferenceListBinding): CmsItemRevision[] => {
     const parent = schema.collections.find(({ id }) => id === item.collectionId);
@@ -483,6 +492,13 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
   function richText(value: string): PageNode[] {
     return options.richText ? options.richText(value, newId) : fail("$bindings", "CMS rich-text binding requires a rich-text projection");
   }
+  function textNodes(value: string): PageNode[] {
+    const lines = value.replace(/\r\n?/gu, "\n").split("\n");
+    count += lines.length - 1;
+    if (count > 5000) fail("$bindings", "CMS page exceeds the node limit");
+    return lines.flatMap((line, index) => [...(index ? [{ type: "element" as const, id: newId(), tag: "br" as const, children: [] }] : []),
+      ...(line ? [{ type: "text" as const, text: line }] : [])]);
+  }
   function projectNode(node: PageNode, item: CmsItemRevision | undefined, fields: readonly CmsPageFieldBinding[], repeated: Map<string, string> | undefined,
     references: readonly CmsPageReferenceListBinding[] | undefined): PageNode {
     if (++count > 5000) fail("$bindings", "CMS page exceeds the node limit");
@@ -495,7 +511,8 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
         copy.interaction = { type: "carousel", binding: remapCarouselBinding(copy.interaction.binding, (id) => repeated.get(id) ?? id) };
       }
     }
-    if (item) for (const binding of fields) if (binding.nodeId === node.id) applyMapping(copy, binding, item, richText);
+    if (item) for (const binding of fields) if (binding.nodeId === node.id) applyMapping(copy, binding, item, richText, textNodes,
+      fieldTypes.get(`${item.collectionId}/${binding.fieldId}`) === "longText");
     return copy;
   }
   function project(nodes: readonly PageNode[], item: CmsItemRevision | undefined, fields: readonly CmsPageFieldBinding[], repeated: Map<string, string> | undefined,
@@ -508,8 +525,18 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
       const reference = item && node.type === "element" ? references?.find(({ templateNodeId }) => templateNodeId === node.id) : undefined;
       if (reference) return referencedItems(item!, reference).flatMap((entry) => project([node], entry, reference.fields, new Map(), undefined));
       const list = node.type === "element" ? lists.get(node.id) : undefined;
-      return list ? listItems(list, listItemsSource, schema, detailItem).map((entry) => projectNode(node, entry, list.fields, new Map(), list.references))
-        : [projectNode(node, item, fields, repeated, references)];
+      if (!list) return [projectNode(node, item, fields, repeated, references)];
+      const entries = listItems(list, listItemsSource, schema, detailItem);
+      const visible = entries.slice(0, list.limit).map((entry) => projectNode(node, entry, list.fields, new Map(), list.references));
+      if (!list.more || entries.length <= list.limit) return visible;
+      if (count + 2 > 5000) fail("$bindings", "CMS page exceeds the node limit");
+      count += 2;
+      const label = page.locale.toLowerCase().startsWith("en") ? "See more" : "もっとみる";
+      const summary: ElementNode = { type: "element", id: newId(), tag: "summary", style: { base: { gridColumn: "1 / -1" } }, children: [{ type: "text", text: label }] };
+      const disclosure: ElementNode = { type: "element", id: newId(), tag: "details",
+        style: { base: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(12rem, 1fr))", gap: "16px", gridColumn: "1 / -1" } },
+        children: [summary, ...entries.slice(list.limit).flatMap((entry) => projectNode(node, entry, list.fields, new Map(), list.references))] };
+      return [...visible, disclosure];
     });
   }
   const body = project(page.body, detailItem, detail?.fields ?? [], undefined, detail?.references);
