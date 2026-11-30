@@ -26,8 +26,9 @@ const communityDinnerTitle = "Kamakura: Community Dinner with Locals  | NIHO ka
 const legacyEditingDiscovery = JSON.parse(await readFile(new URL("./fixtures/kamakura-legacy-editing-discovery.json", import.meta.url), "utf8"));
 const legacyStyleAwareReleaseOperations = JSON.parse(await readFile(new URL("./fixtures/kamakura-style-aware-release-operations.json", import.meta.url), "utf8"));
 const legacyCmsSchemaOperation = JSON.parse(await readFile(new URL("./fixtures/kamakura-legacy-cms-schema-operation.json", import.meta.url), "utf8"));
+const localizationOperations = EDITING_OPERATIONS.filter(({ id }) => id.startsWith("localization."));
 const legacyStyleAwareDiscovery = { ...legacyEditingDiscovery,
-  operations: [...legacyEditingDiscovery.operations, legacyCmsSchemaOperation, ...legacyStyleAwareReleaseOperations] };
+  operations: [...legacyEditingDiscovery.operations, legacyCmsSchemaOperation, ...legacyStyleAwareReleaseOperations, ...localizationOperations] };
 
 async function loadStudioWorker() {
   const result = await build({
@@ -786,7 +787,7 @@ test("Kamakura Worker accepts valid long titles and separates contract errors fr
     assert.equal(legacyStyleCapabilities.status, 200, await legacyStyleCapabilities.clone().text());
     const legacyDiscovery = parseEditingApiDiscovery(await legacyStyleCapabilities.json(), "kamakura");
     assert.deepEqual(legacyDiscovery.operations.map(({ id }) => id), ["pages.inspect", "pages.read", "pages.save", "pages.apply", "site.styles.read", "cms.schema",
-      "pages.release-plan", "pages.release", "pages.release-set-plan", "pages.release-set"]);
+      "pages.release-plan", "pages.release", "pages.release-set-plan", "pages.release-set", ...localizationOperations.map(({ id }) => id)]);
     assert.equal(legacyDiscovery.operations.find(({ id }) => id === "pages.apply").path,
       EDITING_OPERATIONS.find(({ id }) => id === "pages.apply").path);
     for (const id of ["pages.release-plan", "pages.release", "pages.release-set-plan", "pages.release-set"]) {
@@ -795,6 +796,9 @@ test("Kamakura Worker accepts valid long titles and separates contract errors fr
     }
     assert.equal(legacyDiscovery.operations.find(({ id }) => id === "cms.schema").path,
       EDITING_OPERATIONS.find(({ id }) => id === "cms.schema").path);
+    for (const operation of localizationOperations) {
+      assert.deepEqual(legacyDiscovery.operations.find(({ id }) => id === operation.id), operation);
+    }
     const legacyStyleRead = await callEditingApi("/sites/kamakura/operations/site.styles.read");
     assert.equal(legacyStyleRead.status, 200, await legacyStyleRead.clone().text());
     assert.deepEqual(await legacyStyleRead.json(), {
