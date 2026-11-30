@@ -77,13 +77,13 @@ SQL の正本は `studio/migrations/` です。適用済みの SQL は保持し�
 
 ## Worker secret と設定診断
 
-`KAMAKURA_STUDIO_BRIDGE_SECRET` を事前に設定します。CMS delivery を使う環境では `CMS_DELIVERY_MASTER_KEY` も設定します。値は Wrangler の対話入力または承認済みの secret 管理を使って設定し、環境ごとに分けます。
+`KAMAKURA_STUDIO_BRIDGE_SECRET` を事前に設定します。値は Wrangler の対話入力または承認済みの secret 管理を使って設定し、環境ごとに分けます。
 
 ```sh
 WRANGLER_WRITE_LOGS=false npx wrangler secret put <SECRET_NAME> --name niho-web-studio
 ```
 
-Worker は最初の HTTP または cron イベントで設定を確認します。必要な binding、Access 設定、公開 origin、Kamakura bridge・CMS delivery の鍵に不足や形式違いがあると、設定名だけをエラーログに出します。cron は 5 分ごとに実行します。
+Worker は最初の HTTP または cron イベントで設定を確認します。必要な binding、Access 設定、公開 origin、Kamakura bridge の鍵に不足や形式違いがあると、設定名だけをエラーログに出します。cron は 5 分ごとに実行します。
 
 ## Worker と asset の切り戻し
 

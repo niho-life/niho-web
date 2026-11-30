@@ -25,7 +25,6 @@ Node.js 22 以上を使います。
 | @niho/web/server | HTML 描画 |
 | @niho/web/editor | Studio 編集画面と再検証付きページ切替 |
 | @niho/web/editor-model | React 不要の編集操作 |
-| @niho/web/cms-delivery | CMS 公開 |
 | @niho/web/cms-v2 | CMS 定義 |
 | @niho/web/collection-model | Collection 型 |
 | @niho/web/assets | 素材参照 |
