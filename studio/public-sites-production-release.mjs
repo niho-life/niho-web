@@ -124,6 +124,12 @@ export function findUploadedReleaseVersionId(value, releaseTag, releaseMessage) 
   return matches[0]?.id ?? null;
 }
 
+export function productionConfigurationFingerprint(settings) {
+  const configuration = JSON.stringify({ accountId: settings.accountId, workerName: settings.workerName,
+    databaseId: settings.databaseId, publicOrigin: settings.publicOrigin, previewOrigin: settings.previewOrigin });
+  return createHash("sha256").update(configuration).digest("hex").slice(0, 12);
+}
+
 export async function smokePublicSitesProduction(settings, asset, request = fetch) {
   let response;
   try {
@@ -172,8 +178,9 @@ async function releaseProduction() {
   delete process.env.CLOUDFLARE_API_TOKEN;
   const settings = readPublicSitesProductionReleaseSettings(process.env);
   const releaseSha = readReleaseSha();
-  const releaseMessage = `niho-web production release ${releaseSha}`;
-  const releaseTag = `niho-web-${releaseSha.slice(0, 12)}`;
+  const configFingerprint = productionConfigurationFingerprint(settings);
+  const releaseMessage = `niho-web production release ${releaseSha} config ${configFingerprint}`;
+  const releaseTag = `niho-web-${releaseSha.slice(0, 12)}-${configFingerprint}`;
   buildAndTest();
   const asset = findProductionSmokeAsset();
   const directory = mkdtempSync(join(tmpdir(), "niho-public-sites-production-release-"));

@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { findProductionSmokeAsset, findUploadedReleaseVersionId, parseStableDeployment, readPublicSitesProductionReleaseSettings,
-  smokePublicSitesProduction, verifyReleaseVersionList, writePublicSitesProductionConfig } from "../studio/public-sites-production-release.mjs";
+  productionConfigurationFingerprint, smokePublicSitesProduction, verifyReleaseVersionList,
+  writePublicSitesProductionConfig } from "../studio/public-sites-production-release.mjs";
 
 const env = {
   CLOUDFLARE_ACCOUNT_ID: "a".repeat(32),
@@ -84,6 +85,15 @@ test("production release reuses only the uploaded version with the exact tag and
   const versions = [{ id: versionId, annotations: { "workers/tag": releaseTag, "workers/message": releaseMessage } }];
   assert.equal(findUploadedReleaseVersionId(versions, releaseTag, releaseMessage), versionId);
   assert.equal(findUploadedReleaseVersionId(versions, "other-tag", releaseMessage), null);
+});
+
+test("production config fingerprint prevents reusing a code version with different bindings or origins", () => {
+  const settings = readPublicSitesProductionReleaseSettings(env);
+  const fingerprint = productionConfigurationFingerprint(settings);
+  assert.match(fingerprint, /^[a-f0-9]{12}$/u);
+  assert.equal(productionConfigurationFingerprint(settings), fingerprint);
+  assert.notEqual(productionConfigurationFingerprint({ ...settings, databaseId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" }), fingerprint);
+  assert.notEqual(productionConfigurationFingerprint({ ...settings, publicOrigin: "https://other.example.test" }), fingerprint);
 });
 
 test("production workers.dev smoke verifies the immutable noindex asset bytes without auth", async () => {
