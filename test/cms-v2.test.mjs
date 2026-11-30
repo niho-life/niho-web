@@ -200,6 +200,18 @@ test("CMS list more keeps the first page visible and puts the remaining cards in
     assert.equal(orderedWithSiblings.body[0].children[2].style.base.listStyleType, "none", "the disclosure wrapper does not add a visible list marker");
     assert.equal(directItems[2].querySelector("details > ol").getAttribute("start"), "3", "the nested list starts after preceding siblings and visible items");
   } finally { siblingsDom.window.close(); }
+  const orderedValueSiblingPage = parsePageDocument({ ...orderedWithSiblingsPage, pageId: "ordered-list-value-sibling", body: [{
+    ...orderedWithSiblingsPage.body[0], id: "ordered-list-value-sibling",
+    children: [{ ...orderedWithSiblingsPage.body[0].children[0], attrs: { value: 10 } }, ...orderedWithSiblingsPage.body[0].children.slice(1)]
+  }] });
+  const orderedValueSibling = resolveCmsPageBindings(orderedValueSiblingPage, { ...listBindings, pageId: "ordered-list-value-sibling" }, { schema: model, items: articles });
+  const valueSiblingDom = new JSDOM(renderPageToHtml(orderedValueSibling));
+  try {
+    const directItems = [...valueSiblingDom.window.document.querySelector("ol").children];
+    assert.equal(directItems[1].getAttribute("value"), "11", "the first CMS item follows a preceding li value reset");
+    assert.equal(directItems[2].querySelector("details > ol").getAttribute("start"), "12");
+    assert.equal(directItems[2].getAttribute("value"), "14", "the disclosure reserves the final hidden value before later siblings");
+  } finally { valueSiblingDom.window.close(); }
   assert.throws(() => parseCmsPageBindings({ ...bindings, lists: [{ ...bindings.lists[0], more: false }] }), /more/u);
 });
 

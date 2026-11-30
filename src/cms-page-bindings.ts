@@ -478,6 +478,9 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
     const list = lists.get(node.id);
     return list ? listItems(list, listItemsSource, schema, detailItem).length : 1;
   }
+  function setOrderedListItemValue(node: PageNode, value: number): PageNode {
+    return node.type === "element" && node.tag === "li" ? { ...node, attrs: { ...(node.attrs ?? {}), value } } : node;
+  }
   const used = new Set<string>();
   function collectIds(nodes: readonly PageNode[]) {
     for (const node of nodes) {
@@ -544,18 +547,29 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
       const listItemTemplate = !!listParent;
       const orderedList = listParent?.tag === "ol";
       const reversedList = orderedList && listParent.attrs?.reversed === true;
-      const precedingListItems = listItemTemplate ? nodes.slice(0, index).reduce((total, sibling) => total + directListItemCount(sibling), 0) : 0;
-      const listStart = orderedList
-        ? (typeof listParent.attrs?.start === "number" ? listParent.attrs.start : reversedList ? nodes.reduce((total, sibling) => total + directListItemCount(sibling), 0) : 1) +
-          (reversedList ? -precedingListItems : precedingListItems)
-        : undefined;
       const listDirection = reversedList ? -1 : 1;
+      let listStart: number | undefined;
+      if (orderedList) {
+        let nextNumber = typeof listParent.attrs?.start === "number" ? listParent.attrs.start : reversedList
+          ? nodes.reduce((total, sibling) => total + directListItemCount(sibling), 0) : 1;
+        for (const sibling of nodes.slice(0, index)) {
+          const itemCount = directListItemCount(sibling);
+          if (!itemCount) continue;
+          const value = sibling.type === "element" && typeof sibling.attrs?.value === "number" ? sibling.attrs.value : nextNumber;
+          nextNumber = value + listDirection * itemCount;
+        }
+        listStart = node.type === "element" && typeof node.attrs?.value === "number" ? node.attrs.value : nextNumber;
+      }
+      const orderedVisible = orderedList ? visible.map((entry, index) => setOrderedListItemValue(entry, listStart! + listDirection * index)) : visible;
       const generatedNodes = listItemTemplate ? 4 : 2;
       if (count + generatedNodes > 5000) fail("$bindings", "CMS page exceeds the node limit");
       count += generatedNodes;
       const label = page.locale.toLowerCase().startsWith("en") ? "See more" : "もっとみる";
       const summary: ElementNode = { type: "element", id: newId(), tag: "summary", style: { base: { gridColumn: "1 / -1" } }, children: [{ type: "text", text: label }] };
-      const overflow = entries.slice(list.limit).flatMap((entry) => projectNode(node, entry, list.fields, new Map(), list.references));
+      const overflow = entries.slice(list.limit).flatMap((entry, index) => {
+        const projected = projectNode(node, entry, list.fields, new Map(), list.references);
+        return [orderedList ? setOrderedListItemValue(projected, listStart! + listDirection * (list.limit + index)) : projected];
+      });
       const overflowList: ElementNode | undefined = listParent ? { type: "element", id: newId(), tag: listParent.tag,
         ...(orderedList ? { attrs: { ...(reversedList ? { reversed: true } : {}), start: listStart! + listDirection * list.limit } } : {}), children: overflow } : undefined;
       const disclosure: ElementNode = { type: "element", id: newId(), tag: "details",
@@ -564,7 +578,7 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
       const wrapper: ElementNode | undefined = listParent ? { type: "element", id: newId(), tag: "li",
         ...(orderedList ? { attrs: { value: listStart! + listDirection * (entries.length - 1) } } : {}),
         style: { base: { gridColumn: "1 / -1", listStyleType: "none" } }, children: [disclosure] } : undefined;
-      return wrapper ? [...visible, wrapper] : [...visible, disclosure];
+      return wrapper ? [...orderedVisible, wrapper] : [...orderedVisible, disclosure];
     });
   }
   const body = project(page.body, detailItem, detail?.fields ?? [], undefined, detail?.references);
