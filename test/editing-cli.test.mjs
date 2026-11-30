@@ -14,7 +14,7 @@ const command = fileURLToPath(new URL("../cli/niho-edit.mjs", import.meta.url));
 const origin = "https://site.example", siteId = fixture.siteId, pageId = fixture.pageId, locale = fixture.locale;
 const playwrightAvailable = (() => { try { import.meta.resolve("playwright"); return true; } catch { return false; } })();
 
-function run(args, { status = 200, result, expectedMethod, expectedUrl, expectedBody, stdin, assertInputBeforeTimeout = false,
+function run(args, { status = 200, result, expectedMethod, expectedUrl, expectedBody, stdin, stdinIsTTY = false, assertInputBeforeTimeout = false,
   accessClientId = null, accessClientSecret = null, env = {}, token = "fixture-token", expectedAccessToken = token,
   location = null, studio = false, operationKey = null } = {}) {
   const timeoutGuard = assertInputBeforeTimeout ? `let stdinEnded = false;
@@ -22,7 +22,8 @@ function run(args, { status = 200, result, expectedMethod, expectedUrl, expected
     const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
     AbortSignal.timeout = (ms) => { if (!stdinEnded) throw new Error("timeout started before stdin completed"); return originalTimeout(ms); };
   ` : "";
-  const source = `${timeoutGuard}globalThis.fetch = async (url, init) => {
+  const stdinTty = stdinIsTTY ? 'Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });\n' : "";
+  const source = `${timeoutGuard}${stdinTty}globalThis.fetch = async (url, init) => {
     if (String(url) !== ${JSON.stringify(expectedUrl)}) throw new Error("unexpected URL");
     if (init.method !== ${JSON.stringify(expectedMethod)}) throw new Error("unexpected method");
     if (init.redirect !== "manual" || init.credentials !== "omit") throw new Error("unsafe API fetch defaults");
@@ -199,6 +200,43 @@ test("niho-edit --studio requires an interactive login when the cached token is 
     assert.equal(result.exitCode, 1);
     assert.equal(JSON.parse(result.stdout).result.error, "cloudflared_login_required");
     assert.doesNotMatch(result.stdout + result.stderr, new RegExp(expiredToken, "u"));
+  } finally {
+    await rm(binDir, { recursive: true, force: true });
+  }
+});
+
+test("niho-edit --studio suppresses the Access JWT during interactive login", async () => {
+  const accessToken = `${Buffer.from(JSON.stringify({ alg: "none" })).toString("base64url")}.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url")}.fixture`;
+  const binDir = await mkdtemp(join(tmpdir(), "niho-edit-cloudflared-login-"));
+  const stub = join(binDir, "cloudflared");
+  const marker = join(binDir, "login-complete");
+  await writeFile(stub, [
+    "#!/bin/sh",
+    `if [ "$1" = access ] && [ "$2" = token ] && [ "$3" = --app ] && [ "$4" = ${origin} ]; then`,
+    `  [ -f "$NIHO_TEST_CF_LOGIN_MARKER" ] || exit 1`,
+    `  printf '%s\\n' '${accessToken}'`,
+    "  exit 0",
+    "fi",
+    `if [ "$1" = access ] && [ "$2" = login ]; then`,
+    `  if [ "$3" != --quiet ]; then printf '%s\\n' '${accessToken}'; exit 91; fi`,
+    `  [ "$4" = ${origin} ] || exit 92`,
+    `  : > "$NIHO_TEST_CF_LOGIN_MARKER"`,
+    "  exit 0",
+    "fi",
+    "exit 90"
+  ].join("\n"), { mode: 0o755 });
+  try {
+    const settings = { siteName: "Example", description: "Description", defaultOgImage: null, verificationTags: [], organization: null,
+      robotsPolicy: "index", ga4MeasurementId: null };
+    const result = await run(["--studio", "site-seo-read"], {
+      token: null, expectedAccessToken: accessToken, studio: true, stdinIsTTY: true,
+      expectedMethod: "GET", expectedUrl: `${origin}/api/edit/v2/sites/${siteId}/operations/site.seo.read`,
+      result: { settings, version: "seo-v1" },
+      env: { PATH: `${binDir}:${process.env.PATH ?? ""}`, NIHO_TEST_CF_LOGIN_MARKER: marker }
+    });
+    assert.equal(result.exitCode, 0, `${result.stderr}\n${result.stdout}`);
+    assert.deepEqual(JSON.parse(result.stdout), { settings, version: "seo-v1" });
+    assert.doesNotMatch(result.stdout + result.stderr, new RegExp(accessToken, "u"));
   } finally {
     await rm(binDir, { recursive: true, force: true });
   }

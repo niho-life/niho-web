@@ -123,7 +123,7 @@ function studioAccessToken(appOrigin, explicitToken) {
   let token = getCachedCloudflareAccessToken(appOrigin);
   if (token) return token;
   if (!process.stdin.isTTY) throw new CliError("cloudflared_login_required");
-  const login = spawnSync("cloudflared", ["access", "login", appOrigin], {
+  const login = spawnSync("cloudflared", ["access", "login", "--quiet", appOrigin], {
     stdio: ["inherit", process.stderr.fd, "inherit"], windowsHide: true, env: cloudflaredEnvironment()
   });
   if (login.error?.code === "ENOENT") throw new CliError("cloudflared_not_found");
