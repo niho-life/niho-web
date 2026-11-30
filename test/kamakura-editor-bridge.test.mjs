@@ -1,5 +1,6 @@
 // Kamakura は凍結中も読み取りを通す（kamakura-site#84）。BFF の上流失敗の分類と、凍結中の 409 を競合と分ける扱いを守る。
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { build } from "esbuild";
 import { JSDOM } from "jsdom";
@@ -22,6 +23,7 @@ async function loadKamakuraCatalogContract() {
 
 const contract = await loadKamakuraCatalogContract();
 const communityDinnerTitle = "Kamakura: Community Dinner with Locals  | NIHO kamakura -- Shared living-room in Kamakura, where tourists and locals can get together";
+const legacyEditingDiscovery = JSON.parse(await readFile(new URL("./fixtures/kamakura-legacy-editing-discovery.json", import.meta.url), "utf8"));
 
 async function loadStudioWorker() {
   const result = await build({
@@ -729,6 +731,18 @@ test("Kamakura Worker accepts valid long titles and separates contract errors fr
   const validBindingResponseFactory = bindingResponseFactory;
   bindingResponseFactory = async (request) => {
     const response = await validBindingResponseFactory(request), requestUrl = new URL(request.url);
+    if (requestUrl.pathname.endsWith("/capabilities") && !requestUrl.search) {
+      const body = await response.json();
+      return Response.json({ ...body, operations: body.operations.map((operation) => operation.id === "pages.apply"
+        ? { ...operation, inputSchema: false } : operation) });
+    }
+    return response;
+  };
+  const invalidUnfeaturedSchema = await callEditingApi("/sites/kamakura/capabilities");
+  assert.equal(invalidUnfeaturedSchema.status, 502, "a changed schema is rejected when the site styles feature was not requested");
+  bindingResponseFactory = validBindingResponseFactory;
+  bindingResponseFactory = async (request) => {
+    const response = await validBindingResponseFactory(request), requestUrl = new URL(request.url);
     if (requestUrl.pathname.endsWith("/capabilities") && requestUrl.search === "?features=site.styles") {
       const body = await response.json();
       return Response.json({ ...body, operations: body.operations.map((operation) => operation.id === "pages.apply"
@@ -749,6 +763,47 @@ test("Kamakura Worker accepts valid long titles and separates contract errors fr
   assert.equal(stylePublish.status, 200);
   assert.deepEqual(await editingApiRequest.clone().json(), stylePublishInput);
   assert.deepEqual((await assertDelegationSignature(editingApiRequest)).scope, ["site.settings.write", "pages.publish"]);
+
+  const currentBindingResponseFactory = bindingResponseFactory;
+  bindingResponseFactory = async (request) => {
+    const upstreamUrl = new URL(request.url);
+    if (upstreamUrl.pathname.endsWith("/capabilities") && upstreamUrl.search === "?features=site.styles") {
+      return Response.json(legacyEditingDiscovery);
+    }
+    if (upstreamUrl.pathname.endsWith("/operations/site.styles.read")) return Response.json({
+      draft: { version: "draft-styles-v1", styles: { tokens: {} } },
+      published: { stylesVersion: "published-styles-v1", styles: { tokens: {} } },
+      sitePublicationEpoch: "publication-v1"
+    });
+    return currentBindingResponseFactory(request);
+  };
+  try {
+    const legacyStyleCapabilities = await callEditingApi("/sites/kamakura/capabilities?features=site.styles");
+    assert.equal(legacyStyleCapabilities.status, 200, await legacyStyleCapabilities.clone().text());
+    const legacyDiscovery = parseEditingApiDiscovery(await legacyStyleCapabilities.json(), "kamakura");
+    assert.deepEqual(legacyDiscovery.operations.map(({ id }) => id), ["pages.inspect", "pages.read", "pages.save", "pages.apply", "site.styles.read"]);
+    assert.equal(legacyDiscovery.operations.find(({ id }) => id === "pages.apply").path,
+      EDITING_OPERATIONS.find(({ id }) => id === "pages.apply").path);
+    const legacyStyleRead = await callEditingApi("/sites/kamakura/operations/site.styles.read");
+    assert.equal(legacyStyleRead.status, 200, await legacyStyleRead.clone().text());
+    assert.deepEqual(await legacyStyleRead.json(), {
+      draft: { version: "draft-styles-v1", styles: { tokens: {} } },
+      published: { version: "published-styles-v1", styles: { tokens: {} } }
+    });
+
+    const validLegacyBindingResponseFactory = bindingResponseFactory;
+    bindingResponseFactory = async (request) => {
+      const upstreamUrl = new URL(request.url);
+      if (upstreamUrl.pathname.endsWith("/capabilities") && upstreamUrl.search === "?features=site.styles") {
+        return Response.json({ ...legacyEditingDiscovery, operations: legacyEditingDiscovery.operations.map((operation) => operation.id === "pages.apply"
+          ? { ...operation, inputSchema: false } : operation) });
+      }
+      return validLegacyBindingResponseFactory(request);
+    };
+    const invalidLegacySchema = await callEditingApi("/sites/kamakura/capabilities?features=site.styles");
+    assert.equal(invalidLegacySchema.status, 502, "unknown legacy schemas fail closed even when operation identity matches");
+    bindingResponseFactory = validLegacyBindingResponseFactory;
+  } finally { bindingResponseFactory = currentBindingResponseFactory; }
 
   const managementBase = "/sites/kamakura/operations";
   const snapshotAccept = "application/json; profile=niho-editor-snapshot-v1";
