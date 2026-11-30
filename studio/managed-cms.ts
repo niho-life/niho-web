@@ -24,7 +24,8 @@ import {
 } from "./managed-cms-store.js";
 import { collectionPath, deliverCmsJob, escapeHtml, planCmsDraftRelease, previewContent, releaseContext, releaseImpacts } from "./managed-cms-release.js";
 import { cmsLocalizedSchema, cmsLocalizationItem, cmsLocalizationOverview, cmsLocalizationSummary, cmsLocalizationTargetLocale, type CmsLocalizationView } from "./managed-cms-localization.js";
-import { prepareManagedCmsPublication } from "./managed-sites.js";
+import { cmsDraftMatchesPublishedValues } from "./managed-cms-model.js";
+import { managedCmsPublicationBase, prepareManagedCmsPublication } from "./managed-sites.js";
 
 const PLAN_TTL = 10 * 60;
 const PREVIEW_TTL = 5 * 60;
@@ -165,18 +166,24 @@ async function editorContext(store: CmsStore, site: Site, capability: CmsCapabil
 type EditorContext = Awaited<ReturnType<typeof editorContext>>;
 function workspaceItem(site: Site, item: CmsItemRevision, meta: ItemMeta, context: EditorContext): CollectionItem {
   const collection = cmsCollection(site.state.schema, item.collectionId);
-  const selected = context.current?.items.find((pin) => cmsItemKey(pin) === cmsItemKey(item));
+  const current = context.current;
+  const selected = current?.items.find((pin) => cmsItemKey(pin) === cmsItemKey(item));
   const schedule = context.jobs.find((job) => job.kind === "schedule" && job.payload.pins.includes(cmsItemKey(item)));
   const pending = context.jobs.find((job) => job.kind === "release"
     && (job.payload.pins.includes(cmsItemKey(item)) || selected !== undefined));
   const subtitle = collection.subtitleField === null ? null : item.values[collection.subtitleField];
-  return cmsWorkspaceItem(site.state.schema, item, {
+  const entry = cmsWorkspaceItem(site.state.schema, item, {
     draftRevision: item.revision, publishedRevision: selected?.revision ?? null, publishedAt: selected ? site.state.current?.at ?? null : null,
     deliveryState: pending ? { state: "pending", releaseId: pending.payload.releaseId } : { state: "idle" },
     schedule: schedule ? { id: schedule.id, at: schedule.at, state: "scheduled" } : null, tombstone: null
   }, { subtitle: typeof subtitle === "string" && subtitle ? subtitle : null, imageUrl: null,
     path: collectionPublicPath(collection, item.values),
     updatedAt: meta.updatedAt, updatedBy: null, order: null })!;
+  if (entry.status === "changed" && selected && current?.schema.schemaRevision === site.state.schema.schemaRevision
+    && cmsDraftMatchesPublishedValues(current.schema, item.collectionId, item.values, selected.values)) {
+    return { ...entry, status: "published" };
+  }
+  return entry;
 }
 
 async function saveDraft(store: CmsStore, mutation: Mutation, input: {
@@ -215,7 +222,8 @@ async function readPlan<T>(store: CmsStore, site: Site, capability: CmsCapabilit
     expiresAt: iso(row.expires), confirmationToken: token as string };
 }
 
-async function queueRelease(store: CmsStore, mutation: Mutation, proposal: CmsReleaseProposal, token: string | null, result: object, schedule?: CmsSchedule) {
+async function queueRelease(store: CmsStore, mutation: Mutation, proposal: CmsReleaseProposal, token: string | null, result: object,
+  schedule?: CmsSchedule, expectedPublishedReleaseId?: string | null) {
   const site = mutation.site, { snapshot, expectedReleaseId } = proposal;
   const size = blobSize(snapshot), routeTableSize = blobSize(snapshot.routeTable);
   const state = { ...site.state, retainedBytes: site.state.retainedBytes + size + routeTableSize };
@@ -224,7 +232,8 @@ async function queueRelease(store: CmsStore, mutation: Mutation, proposal: CmsRe
   await store.put(snapshotKey(site.siteId, snapshot.releaseId), snapshot);
   return mutate(store, mutation, { state, result, ...(token === null ? {} : { tokenHash: await digest(token) }), requireFreeSlot: true, job: {
     kind: schedule ? "schedule" : "release", id: schedule?.id ?? snapshot.releaseId, at: schedule ? Math.ceil(Date.parse(schedule.at) / 1000) : nowSeconds(),
-    payload: { releaseId: snapshot.releaseId, expectedReleaseId, locale: snapshot.locale, pins: snapshot.items.map(cmsItemKey) }
+    payload: { releaseId: snapshot.releaseId, expectedReleaseId, locale: snapshot.locale, pins: snapshot.items.map(cmsItemKey),
+      ...(expectedPublishedReleaseId === undefined ? {} : { expectedPublishedReleaseId }) }
   } });
 }
 
@@ -785,15 +794,16 @@ function legacyFields(site: Site, problems: readonly CmsProblem[]) {
 }
 
 async function publishCmsItemOnce(store: CmsStore, site: Site, draft: CmsItemRevision, item: CollectionItem,
-  body: Record<string, unknown>, mutation: Mutation, context: EditorContext) {
+  body: Record<string, unknown>, mutation: Mutation) {
   exact(body, ["expectedVersion", "operationId", ...(Object.hasOwn(body, "redirect") ? ["redirect"] : [])]);
   if (typeof body.expectedVersion !== "string" || body.redirect !== undefined && typeof body.redirect !== "boolean") return invalid();
   if (body.expectedVersion !== draft.revision) return error("version_conflict", 409);
-  const ready = await planCmsDraftRelease(store, site, context.current, [{ item: draft, path: item.path }], body.redirect === true);
+  const base = await managedCmsPublicationBase(store, site.siteId, site.state.locale);
+  const ready = await planCmsDraftRelease(store, site, base.snapshot, [{ item: draft, path: item.path }], body.redirect === true);
   if (ready.status === "conflict") return error("version_conflict", 409);
   if (ready.status === "invalid") return json({ error: "validation_failed", fields: legacyFields(site, ready.problems) }, 422);
   return queueRelease(store, mutation, ready.proposal, null,
-    { status: "publishing", operationId: mutation.operationId, item: { ...item, status: "publishing" } });
+    { status: "publishing", operationId: mutation.operationId, item: { ...item, status: "publishing" } }, undefined, base.snapshot?.releaseId ?? null);
 }
 
 export function managedCmsLegacySpec(operation: string) {
@@ -871,7 +881,7 @@ async function executeLegacy(request: Request, store: CmsStore, scope: CmsScope,
     const values = parseCmsValues(Object.fromEntries(collection.fields.map(({ fieldId, key }) => [fieldId, normalized[key]])), collection);
     return saveDraft(store, mutation!, { collectionId, itemId, values, create: false, legacy: true });
   }
-  return publishCmsItemOnce(store, site, draft, item, body!, mutation!, context);
+  return publishCmsItemOnce(store, site, draft, item, body!, mutation!);
 }
 
 export async function managedCmsApi(request: Request, store: CmsStore, scope: CmsScope, operation: string, version: 1 | 2) {

@@ -107,6 +107,19 @@ export async function readManagedPublishedSiteStyles(store: CmsStore, siteId: st
   return (await readManagedSiteStyles(store, siteId)).published.styles;
 }
 
+export async function siteStylesForPublication(store: CmsStore, siteId: string,
+  published: SiteStylesSnapshot["published"], version = published.version): Promise<SiteStylesSnapshot["published"]> {
+  if (version === published.version) return published;
+  if (version === INITIAL_VERSION) return { version, styles: parseSiteStylesWithFrame(EMPTY_STYLES) };
+  if (!VERSION.test(version)) throw new Error("invalid published site style version");
+  // Past manifests pin the immutable R2 key by version. D1 keeps digests for the live pointers only.
+  const object = await store.bucket.get(styleKey(siteId, version));
+  if (!object) throw new Error("historical site styles unavailable");
+  const bytes = await object.arrayBuffer();
+  if (bytes.byteLength > MAX_STYLE_BYTES) throw new Error("managed site styles exceed size limit");
+  return { version, styles: parseSiteStylesWithFrame(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))) };
+}
+
 function containsReference(value: unknown, styleKind: "token" | "textStyle", name: string): boolean {
   if (Array.isArray(value)) return value.some((entry) => containsReference(entry, styleKind, name));
   if (!value || typeof value !== "object") return false;

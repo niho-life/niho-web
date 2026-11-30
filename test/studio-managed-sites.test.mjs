@@ -3813,6 +3813,93 @@ testWithD1("publish --changed rebuilds a translated page only when its noindex s
   assert.match(html("/"), /hreflang="en"/u, "the Japanese alternate is restored when English becomes indexable again");
 });
 
+testWithD1("site restore keeps the pinned CMS release and styles on the next publication", async (t) => {
+  const f = await cmsChangedFixture(t, "restore-then-publish");
+  const { h, site, schemaRevision, lookup } = f;
+  const styles = () => f.admin("GET", "site.styles.read").then((response) => body(response, 200));
+  const editFooter = async (label) => body(await f.admin("PUT", "site.styles.edit", {
+    expectedVersion: (await styles()).draft.version,
+    edits: [{ type: "frame", locale: "ja", value: { header: [], footer: [frameElement("restore-footer", "footer", frameText(label))] } }]
+  }), 200);
+  const publishSite = async (scope) => {
+    const result = await body(await f.admin("POST", "site.publish", { expectedVersion: (await f.changes()).version, scope }), 200);
+    assert.equal(result.status, "released", JSON.stringify(result));
+  };
+  await editFooter("Restored shared footer");
+  await publishSite("site");
+  const restoredVersion = f.pointer();
+  await editFooter("Newer shared footer");
+  const moved = (await site.read("cms.items.save", { ...versioned(f.second), values: values("Second moved", "second-moved") }, { headers: headers() })).item;
+  const added = await saveDraft(site, await createDraft(site, schemaRevision), "Added article", "added");
+  const { page: detail } = await pageChange(f.browser,
+    { action: "create", siteId: site.siteId, locale: "ja", title: "Added detail template", path: "/article" });
+  const detailDraft = await body(await f.browser("GET", `/${detail.pageId}`), 200);
+  await body(await f.browser("PUT", `/${detail.pageId}/draft`, { expectedVersion: detailDraft.version,
+    document: { ...detailDraft.document, body: [frameElement("article-title", "h1", frameText("Title"))] },
+    cmsBindings: { schemaVersion: 1, siteId: site.siteId, pageId: detail.pageId, locale: "ja", lists: [],
+      detail: { collectionId: "posts", slugFieldId: "slug", fields: [{ nodeId: "article-title", fieldId: "title", target: "text" }] } }
+  }), 200);
+  await publishSite("changed");
+  assert.equal((await lookup("/cms/posts/second", { redirect: "manual" })).status, 301);
+  assert.equal((await lookup("/cms/posts/added")).status, 200);
+  assert.equal((await lookup("/article/added")).status, 200);
+  const draftStyles = await editFooter("Unpublished shared footer");
+  const cmsState = () => h.sqlite.prepare("SELECT state_json FROM managed_cms_state WHERE site_id = ?").get(site.siteId).state_json;
+  const beforeRestore = cmsState();
+  const restore = await body(await f.admin("POST", "site.publication-rollback", {
+    expectedVersion: f.pointer(), releaseId: restoredVersion
+  }), 200);
+  assert.equal(restore.status, "rolled_back");
+
+  const verifyRestored = async () => {
+    for (const path of ["/", "/cms/posts"]) {
+      const html = await (await lookup(path)).text();
+      assert.match(html, /Second post/u);
+      assert.doesNotMatch(html, /Second moved|Added article/u);
+    }
+    const notes = await (await lookup("/notes")).text();
+    assert.match(notes, /Restored shared footer/u);
+    assert.doesNotMatch(notes, /Newer shared footer|Unpublished shared footer/u);
+    assert.equal((await lookup("/cms/posts/second", { redirect: "manual" })).status, 200);
+    for (const path of ["/cms/posts/second-moved", "/cms/posts/added", "/article/added", "/article/first"]) {
+      assert.equal((await lookup(path)).status, 404);
+    }
+    const sitemap = await (await lookup("/sitemap.xml")).text();
+    assert.match(sitemap, /\/cms\/posts\/second</u);
+    assert.doesNotMatch(sitemap, /\/(?:cms\/posts\/(?:second-moved|added)|article\/[^<]+)</u);
+  };
+  await verifyRestored();
+  await f.heading("Notes republished after restore");
+  const notes = await body(await f.browser("GET", `/${f.notes.pageId}`), 200);
+  const historyLength = (await f.history()).releases.length;
+  await body(await f.browser("POST", `/${f.notes.pageId}/publish`, { action: "publish", expectedVersion: notes.version }), 200);
+  assert.equal((await f.history()).releases.length, historyLength + 1);
+  assert.match(await (await lookup("/notes")).text(), /Notes republished after restore/u);
+  await verifyRestored();
+  await publishSite("all");
+  assert.equal((await f.history()).releases.length, historyLength + 2);
+  await verifyRestored();
+  assert.equal(cmsState(), beforeRestore);
+  assert.equal((await styles()).draft.version, draftStyles.version);
+
+  const publishItem = async (item) => {
+    const operationId = crypto.randomUUID();
+    await body(await site.cli("POST", `cms.publish-now/posts/${item.itemId}`, { expectedVersion: item.revision, operationId, redirect: true }), 200);
+    await h.cron();
+    assert.equal((await body(await site.cli("GET", `cms.operation-status/${operationId}`), 200)).result.status, "published");
+  };
+  await publishItem(added);
+  assert.equal((await lookup("/cms/posts/added")).status, 200);
+  assert.equal((await lookup("/article/added")).status, 404);
+  assert.match(await (await lookup("/")).text(), /Added article/u);
+  assert.match(await (await lookup("/notes")).text(), /Restored shared footer/u);
+  assert.equal((await lookup("/cms/posts/second", { redirect: "manual" })).status, 200);
+  assert.equal((await lookup("/cms/posts/second-moved")).status, 404);
+  await publishItem(moved);
+  assert.equal((await lookup("/cms/posts/second", { redirect: "manual" })).status, 301);
+  assert.equal((await lookup("/cms/posts/second-moved")).status, 200);
+});
+
 testWithD1("publish --changed keeps CMS generation and publish-grant fences when pages are unchanged", async (t) => {
   const f = await cmsChangedFixture(t, "cms-only-cli-publish");
   const { h, site } = f;
@@ -3858,14 +3945,21 @@ testWithD1("publish --changed keeps CMS generation and publish-grant fences when
   assert.deepEqual((await f.changes()).changes, []);
 });
 
-testWithD1("publication changes leave out a CMS item saved again with its published values", async (t) => {
+testWithD1("CMS workspace and publication changes agree when a draft returns to its published values", async (t) => {
   const f = await cmsChangedFixture(t, "cms-same-values");
   const { site } = f;
   const published = (await site.read("cms.release.current")).snapshot.items.find((item) => item.itemId === f.first.itemId);
+  const readSummary = () => site.read("cms.items.read", { collectionId: "posts", itemId: f.first.itemId }).then(({ summary }) => summary);
   const edited = (await site.read("cms.items.save", { ...versioned(f.first), values: values("First post v2", "first") }, { headers: headers() })).item;
+  assert.equal((await readSummary()).status, "changed");
   assert.deepEqual((await f.changes()).changes.filter(({ kind }) => kind === "cms").map(({ target }) => target.itemId), [f.first.itemId]);
   const restored = (await site.read("cms.items.save", { ...versioned(edited), values: values("First post", "first") }, { headers: headers() })).item;
   assert.notEqual(restored.revision, published.revision, "the draft is a new revision");
+  const summary = await readSummary();
+  assert.equal(summary.status, "published");
+  assert.equal(summary.revision, restored.revision, "editing and saving still use the actual draft revision");
+  const { items } = await site.read("cms.items.list", { collectionId: "posts", deleted: false });
+  assert.equal(items.find(({ id }) => id === f.first.itemId).status, "published");
   assert.deepEqual((await f.changes()).changes.filter(({ kind }) => kind === "cms"), []);
 });
 
@@ -3880,6 +3974,8 @@ testWithD1("publish --changed republishes every CMS item after a definition chan
   const plan = (await site.read("cms.schema.plan", { expectedSchemaRevision: initial.schemaRevision,
     routeTableVersions: [{ locale: "ja", revision: routeTableRevision }], nextSchema: definition, replacements: [] })).plan;
   const { result: { schemaRevision } } = await site.read("cms.schema.apply", { operationId: plan.operationId, confirmationToken: plan.confirmationToken });
+  const { items } = await site.read("cms.items.list", { collectionId: "posts", deleted: false });
+  assert.deepEqual(items.map(({ status }) => status), ["changed", "changed"]);
   const pending = await f.changes();
   assert.deepEqual(pending.changes.filter(({ kind }) => kind === "cms").map(({ target }) => target.itemId).sort(),
     [f.first.itemId, f.second.itemId].sort(), "every published item is republished with the new definition");
