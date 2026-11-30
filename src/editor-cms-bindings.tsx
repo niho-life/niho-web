@@ -111,6 +111,10 @@ function BindingForm({ adapter, target, document, version, saved, selectedNode, 
           {templates.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
         </select></label>
         <label className="e-field"><span>表示件数</span><input type="number" min={1} max={25} value={list.limit || ""} onChange={(event) => replaceList(index, { ...list, limit: Number(event.target.value) })} /></label>
+        <label className="e-field"><input type="checkbox" checked={list.more === true} onChange={(event) => {
+          const { more: _more, ...without } = list;
+          replaceList(index, event.target.checked ? { ...without, more: true } : without);
+        }} /> <span>「もっとみる」を表示</span></label>
         <label className="e-field"><span>絞り込むフィールド</span><select value={list.filter?.fieldId ?? ""} onChange={(event) => {
           const { filter: _filter, ...without } = list;
           replaceList(index, event.target.value ? { ...without, filter: { fieldId: event.target.value, ...(["reference"].includes(collection?.fields.find(({ fieldId }) => fieldId === event.target.value)?.type ?? "") || collection?.fields.some((field) => field.fieldId === event.target.value && field.type === "select" && field.multiple) ? { includes: "" } : { equals: "" }) } } : without);

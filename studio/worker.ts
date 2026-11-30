@@ -68,6 +68,10 @@ type AssetBinding = { fetch(request: Request): Promise<Response> };
 export interface Env {
   readonly DB: D1Database;
   readonly CMS_OBJECTS?: CmsBucket;
+  /** 招待メールを送信する Cloudflare Email Service binding。ローカル開発では未設定でもよい。 */
+  readonly EMAIL?: {
+    send(message: { readonly to: string; readonly from: string; readonly subject: string; readonly html: string; readonly text: string }): Promise<unknown>;
+  };
   /** 32-byte hex master key exclusively for issuing and verifying CMS delivery credentials. */
   readonly CMS_DELIVERY_MASTER_KEY?: string;
   readonly ASSETS: AssetBinding;
@@ -81,6 +85,8 @@ export interface Env {
   readonly KAMAKURA_STUDIO_BRIDGE_SECRET?: string;
   /** 公開サイトのService Bindingと対で指定する、確認用CLIのHTTPS origin。 */
   readonly KAMAKURA_CLI_PREVIEW_ORIGIN?: string;
+  /** 招待リンクとメール内リンクに使う、Accessで保護されたStudioのHTTPS origin。 */
+  readonly STUDIO_ORIGIN?: string;
   /** Studio Preview専用の直接アップロードorigin。Productionでは設定しない。 */
   readonly STUDIO_PREVIEW_UPLOAD_ORIGIN?: string;
   /** Studio-native siteをpath分離して配信する、Studio認証originとは別のHTTPS origin。 */
@@ -1041,6 +1047,46 @@ function auditActionForInvite(prefix: "invitation.created" | "invitation.accepte
   return `${prefix}.${role}`;
 }
 
+const STUDIO_INVITATION_FROM = "no-reply@studio-mail.niho.life";
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/gu, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" })[character]!);
+}
+
+function invitationOrigin(request: Request, env: Env): string {
+  if (!env.STUDIO_ORIGIN) return new URL(request.url).origin;
+  const configured = new URL(env.STUDIO_ORIGIN);
+  if (configured.protocol !== "https:" || configured.origin !== env.STUDIO_ORIGIN || configured.username || configured.password) {
+    throw new Error("invalid Studio origin");
+  }
+  return configured.origin;
+}
+
+async function sendInvitationEmail(env: Env, email: string, projectName: string, siteName: string, role: Role, expiresInDays: number, invitationUrl: string): Promise<"sent" | "not_configured" | "failed"> {
+  if (!env.EMAIL) return "not_configured";
+  const roleLabel = role === "owner" ? "オーナー" : "編集者";
+  const subject = `【NIHO Web Studio】${projectName} への招待`;
+  const text = [
+    `${projectName} / ${siteName} に${roleLabel}として招待されました。`,
+    "招待先のメールアドレスで Studio にログインし、招待内容を確認してから承諾してください。",
+    "Cloudflare Access の画面が表示されたら、招待先のメールアドレス宛に届く One-time PIN を使ってログインしてください。",
+    `招待を確認する: ${invitationUrl}`,
+    `この招待は作成から${expiresInDays}日間有効です。`,
+    "この招待に心当たりがない場合は、このメールを無視してください。"
+  ].join("\n\n");
+  const safeProjectName = escapeHtml(projectName);
+  const safeSiteName = escapeHtml(siteName);
+  const safeUrl = escapeHtml(invitationUrl);
+  const html = `<p>${safeProjectName} / ${safeSiteName} に${roleLabel}として招待されました。</p><p>招待先のメールアドレスで Studio にログインし、招待内容を確認してから承諾してください。Cloudflare Access の画面が表示されたら、招待先のメールアドレス宛に届く One-time PIN を使ってログインしてください。</p><p><a href="${safeUrl}">招待を確認する</a></p><p>この招待は作成から${expiresInDays}日間有効です。</p><p>この招待に心当たりがない場合は、このメールを無視してください。</p>`;
+  try {
+    await env.EMAIL.send({ to: email, from: STUDIO_INVITATION_FROM, subject, html, text });
+    return "sent";
+  } catch {
+    // Provider details, invitation token, and recipient address must not enter Worker logs.
+    return "failed";
+  }
+}
+
 async function createInvitation(request: Request, env: Env, identity: AccessIdentity, projectId: string, siteId: string, body: Record<string, unknown>): Promise<Response> {
   exactKeys(body, ["email", "role", "expiresInDays"]);
   const email = normalizeEmail(body.email, InvalidInputError);
@@ -1052,6 +1098,8 @@ async function createInvitation(request: Request, env: Env, identity: AccessIden
   const token = randomToken();
   const hash = await tokenHash(token);
   const invitationId = crypto.randomUUID();
+  const invitationUrl = new URL(`/projects/${encodeURIComponent(projectId)}/sites/${encodeURIComponent(siteId)}/invite`, invitationOrigin(request, env));
+  invitationUrl.searchParams.set("token", token);
   const results = await env.DB.batch<unknown>([
     ownerContextStatement(env, identity, projectId, siteId),
     env.DB.prepare(`
@@ -1081,14 +1129,16 @@ async function createInvitation(request: Request, env: Env, identity: AccessIden
       SELECT ?2, ?1, ?3, ?4 WHERE changes() = 1
     `).bind(identity.subject, projectId, auditActionForInvite("invitation.created", role), email)
   ]);
-  if (!firstRow<AdminContextRow>(results[0])) return json({ error: "forbidden" }, 403);
+  const context = firstRow<AdminContextRow>(results[0]);
+  if (!context) return json({ error: "forbidden" }, 403);
+  if (!validName(context.project_name) || !validName(context.site_name)) throw new Error("invalid stored project");
   if (!changed(results[1])) return json({ error: "operation_rejected" }, 409);
-  const invitationUrl = new URL(`/projects/${encodeURIComponent(projectId)}/sites/${encodeURIComponent(siteId)}/invite`, request.url);
-  invitationUrl.searchParams.set("token", token);
+  const deliveryStatus = await sendInvitationEmail(env, email, context.project_name, context.site_name, role, body.expiresInDays as number, invitationUrl.href);
   return json({
     status: "created",
     invitation: { id: invitationId, email, role, expiresAt: unixTimestamp(expiresAt) },
-    invitationUrl: invitationUrl.href
+    invitationUrl: invitationUrl.href,
+    deliveryStatus
   }, 201);
 }
 

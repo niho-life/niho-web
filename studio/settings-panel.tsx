@@ -123,7 +123,11 @@ function MemberAdministration({ project, expire }: { readonly project: Project; 
       const url = text(response.invitationUrl, 2048);
       setInvitationUrl(url);
       setEmail("");
-      setMessage("招待を作成しました。この画面で一度だけ表示される URL を安全に共有してください。");
+      setMessage(response.deliveryStatus === "sent"
+        ? "招待メールを送信しました。メールが届かない場合は、下の URL を安全に共有できます。"
+        : response.deliveryStatus === "not_configured"
+          ? "招待を作成しましたが、メール送信が未設定です。下の URL を安全に共有してください。"
+          : "招待メールを送信できませんでした。下の URL を安全に共有してください。");
       load();
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
@@ -143,10 +147,10 @@ function MemberAdministration({ project, expire }: { readonly project: Project; 
       <label><span>招待するメールアドレス</span><input type="email" required maxLength={254} autoComplete="off" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@example.com" /></label>
       <label><span>権限</span><select value={inviteRole} onChange={(event) => setInviteRole(event.target.value as Role)}><option value="editor">編集者</option><option value="owner">オーナー</option></select></label>
       <label><span>有効期間</span><select value={expiry} onChange={(event) => setExpiry(Number(event.target.value))}><option value={1}>1日</option><option value={3}>3日</option><option value={7}>7日</option></select></label>
-      <button type="submit" disabled={busy}>招待 URL を作成</button>
+      <button type="submit" disabled={busy}>招待メールを送信</button>
     </form>
-    <p className="studio-help">メールは送信されません。本人が Cloudflare Access で同じメールアドレスにログインし、URL から明示的に承諾すると参加します。</p>
-    {invitationUrl && <div className="studio-copy"><label><span>一度だけ表示される招待 URL</span><input readOnly value={invitationUrl} onFocus={(event) => event.currentTarget.select()} /></label><button type="button" onClick={() => { void navigator.clipboard.writeText(invitationUrl).then(() => setMessage("招待 URL をコピーしました。")).catch(() => setMessage("URL 欄を選択してコピーしてください。")); }}>コピー</button></div>}</div>}
+    <p className="studio-help">招待先には承諾用リンクをメールで送ります。本人が招待したメールアドレス宛の One-time PIN で Cloudflare Access にログインし、内容を確認して承諾します。メールを送信できない場合は、この画面の URL を共有してください。</p>
+    {invitationUrl && <div className="studio-copy"><label><span>招待 URL（共有用）</span><input readOnly value={invitationUrl} onFocus={(event) => event.currentTarget.select()} /></label><button type="button" onClick={() => { void navigator.clipboard.writeText(invitationUrl).then(() => setMessage("招待 URL をコピーしました。安全に共有してください。")).catch(() => setMessage("URL 欄を選択してコピーしてください。")); }}>コピー</button></div>}</div>}
     <div className="studio-admin-grid">
       <section><h3>参加メンバー</h3><div className="studio-table-wrap"><table className="studio-admin-table"><thead><tr><th scope="col">メンバー</th><th scope="col">権限</th><th scope="col">操作</th></tr></thead><tbody>{value.members.map((member) => <tr key={member.subject}>
         <th scope="row"><strong>{member.displayName}</strong>{member.isCurrent && <span className="studio-you">自分</span>}<small>{member.email ?? "メール未登録（bootstrap）"}</small></th>
