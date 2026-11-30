@@ -451,6 +451,7 @@ export async function prepareManagedPagePublicationBatch(input: {
   }
 
   let activeUrl = origin + publicPrefix + "/";
+  const resolveAssets = store.migratedPublicAssetResolver(siteId);
   async function* routes(): AsyncGenerator<PublishedRouteInput> {
     for (const target of targets) {
       let document: PageDocument;
@@ -477,7 +478,7 @@ export async function prepareManagedPagePublicationBatch(input: {
           const embeds = await resolvePublishedEmbeds(store.db, framed, {
             siteId: projected.siteId, pageId: projected.pageId, locale: projected.locale, parentOrigin: origin, publicPath
           }, policy);
-          const assets = new Map((await store.migratedPublicAssets(projected.siteId, uniqueAssetReferences(framed)))
+          const assets = new Map((await resolveAssets(uniqueAssetReferences(framed)))
             .map((asset) => [assetKey(asset.reference), asset] as const));
           for (const asset of snapshot?.assetManifest ?? []) assets.set(assetKey(asset.reference), asset);
           const canonicalPath = /[A-Z]/u.test(path) ? path.toLowerCase() : path;
