@@ -528,6 +528,32 @@ type CmsLocalizationReleasePlan =
   | { readonly status: "invalid"; readonly problems: readonly CmsProblem[] }
   | { readonly status: "conflict" };
 
+function resolveLocalizedReferences(schema: CmsSchema, input: readonly CmsItemRevision[]) {
+  const revisions = [...input], omittedItems: { collectionId: string; itemId: string; missingFieldIds: readonly string[] }[] = [];
+  for (let changed = true; changed;) {
+    changed = false;
+    const included = new Set(revisions.map((item) => cmsItemKey(item)));
+    for (let index = revisions.length - 1; index >= 0; index--) {
+      const item = revisions[index]!, collection = cmsCollection(schema, item.collectionId);
+      let values = item.values, emptied: string[] = [];
+      for (const field of collection.fields) {
+        const ids = values[field.fieldId];
+        if (field.type !== "reference" || !Array.isArray(ids)) continue;
+        const kept = ids.filter((id) => included.has(cmsItemKey({ collectionId: field.collectionId, itemId: String(id) })));
+        if (kept.length === ids.length) continue;
+        values = { ...values, [field.fieldId]: kept };
+        if (field.required && !kept.length) emptied = [...emptied, field.fieldId];
+      }
+      if (emptied.length) {
+        revisions.splice(index, 1);
+        omittedItems.push({ collectionId: item.collectionId, itemId: item.itemId, missingFieldIds: emptied });
+        changed = true;
+      } else if (values !== item.values) revisions[index] = { ...item, values };
+    }
+  }
+  return { revisions, omittedItems };
+}
+
 export async function planCmsLocalizationRelease(input: {
   readonly schema: CmsSchema;
   readonly sourceLocale: string;
@@ -565,27 +591,9 @@ export async function planCmsLocalizationRelease(input: {
   }
   if (problems.length) return { status: "invalid", problems };
   // 参照は同じ言語の release の中で解決する。訳の無い項目への参照は訳の側から外し、必須の参照が空になった項目は訳から外す。
-  for (let changed = true; changed;) {
-    changed = false;
-    const included = new Set(revisions.map((item) => cmsItemKey(item)));
-    for (let index = revisions.length - 1; index >= 0; index--) {
-      const item = revisions[index]!, collection = cmsCollection(input.schema, item.collectionId);
-      let values = item.values, emptied: string[] = [];
-      for (const field of collection.fields) {
-        const ids = values[field.fieldId];
-        if (field.type !== "reference" || !Array.isArray(ids)) continue;
-        const kept = ids.filter((id) => included.has(cmsItemKey({ collectionId: field.collectionId, itemId: String(id) })));
-        if (kept.length === ids.length) continue;
-        values = { ...values, [field.fieldId]: kept };
-        if (field.required && !kept.length) emptied = [...emptied, field.fieldId];
-      }
-      if (emptied.length) {
-        revisions.splice(index, 1);
-        omittedItems.push({ collectionId: item.collectionId, itemId: item.itemId, missingFieldIds: emptied });
-        changed = true;
-      } else if (values !== item.values) revisions[index] = { ...item, values };
-    }
-  }
+  const resolved = resolveLocalizedReferences(input.schema, revisions);
+  revisions.splice(0, revisions.length, ...resolved.revisions);
+  omittedItems.push(...resolved.omittedItems);
   const schema = cmsLocalizedSchema(input.schema, input.targetLocale);
   const revisionByKey = new Map(revisions.map((item) => [cmsItemKey(item), item]));
   const planned = planCmsRelease({ siteId: schema.siteId, locale: input.targetLocale, schemaRevision: schema.schemaRevision,
@@ -644,6 +652,10 @@ async function localizationReleaseOperation(store: CmsStore, site: Site, operati
         ...await Promise.all((targetSnapshot?.items ?? []).filter((pin) => cmsItemKey(pin) !== itemKey)
           .map((pin) => store.item(site.siteId, targetLocale, pin))), localized.item
       ];
+      const referencePlan = resolveLocalizedReferences(site.state.schema, revisions);
+      const omittedUpdatedItem = referencePlan.omittedItems.find((entry) => entry.collectionId === identity.collectionId && entry.itemId === identity.itemId);
+      if (omittedUpdatedItem) return json({ status: "incomplete", itemKey: updatedItemKey, missingFieldIds: omittedUpdatedItem.missingFieldIds }, 422);
+      revisions.splice(0, revisions.length, ...referencePlan.revisions);
       const context = await localizationReleaseContext(store, site, targetLocale, revisions);
       const planned = planCmsRelease({ siteId: site.siteId, locale: targetLocale, schemaRevision: site.state.schema.schemaRevision,
         routeTableRevision: context.routeTable.revision, expectedReleaseId: targetRelease?.id ?? null,

@@ -1953,11 +1953,12 @@ testWithD1("Studio CMS localization exposes the shared workspace contract and pr
   const original = await site.read("cms.schema.read"), route = await site.read("cms.release.current");
   const originalPosts = original.collections[0];
   const cover = { fieldId: "cover", key: "cover", label: "表紙", type: "image", placement: "main" };
+  const related = { fieldId: "related", key: "related", label: "関連", type: "reference", multiple: true, collectionId: originalPosts.id, placement: "side" };
   const coverReference = { provider: "fixture", id: "cover-for-localization" };
   const coverAsset = { reference: coverReference, url: "https://media.example.test/cover.webp", width: 800, height: 600, altText: "" };
   const { plan: schemaPlan } = await site.read("cms.schema.plan", { expectedSchemaRevision: original.schemaRevision,
     routeTableVersions: [{ locale: "ja", revision: route.routeTableRevision }], replacements: [],
-    nextSchema: { ...original, collections: [{ ...originalPosts, fields: [...originalPosts.fields, cover] }] } });
+    nextSchema: { ...original, collections: [{ ...originalPosts, fields: [...originalPosts.fields, cover, related] }] } });
   await site.read("cms.schema.apply", { operationId: schemaPlan.operationId, confirmationToken: schemaPlan.confirmationToken });
   const schema = await site.read("cms.schema.read"), postSchema = schema.collections[0];
   let publicAssets = [coverAsset];
@@ -1967,9 +1968,14 @@ testWithD1("Studio CMS localization exposes the shared workspace contract and pr
     return publicAssets;
   });
   const field = (key) => postSchema.fields.find((entry) => entry.key === key).fieldId;
+  const relatedDraft = await createDraft(site, schema.schemaRevision);
+  const relatedSource = await site.read("cms.items.save", { ...versioned(relatedDraft), values: {
+    ...relatedDraft.values, [field("title")]: "Untranslated related item", [field("slug")]: "untranslated-related", [field("body")]: "Not translated"
+  } }, { headers: headers() }).then(({ item }) => item);
   const draft0 = await createDraft(site, schema.schemaRevision);
   const source = await site.read("cms.items.save", { ...versioned(draft0), values: {
-    ...draft0.values, [field("title")]: "Coastal morning walk", [field("slug")]: "morning-walk", [field("body")]: "", cover: coverReference
+    ...draft0.values, [field("title")]: "Coastal morning walk", [field("slug")]: "morning-walk", [field("body")]: "", cover: coverReference,
+    [field("related")]: [relatedSource.itemId]
   } }, { headers: headers() }).then(({ item }) => item);
   const preservedDraft = await createDraft(site, schema.schemaRevision);
   const preservedSource = await site.read("cms.items.save", { ...versioned(preservedDraft), values: {
@@ -1977,7 +1983,7 @@ testWithD1("Studio CMS localization exposes the shared workspace contract and pr
   } }, { headers: headers() }).then(({ item }) => item);
   const sourceCurrent = await site.read("cms.release.current");
   const sourcePlan = await withAssets.read("cms.release.plan", { schemaRevision: schema.schemaRevision, locale: "ja",
-    routeTableRevision: sourceCurrent.routeTableRevision, expectedReleaseId: null, items: [pin(source), pin(preservedSource)], redirects: [] });
+    routeTableRevision: sourceCurrent.routeTableRevision, expectedReleaseId: null, items: [pin(source), pin(preservedSource), pin(relatedSource)], redirects: [] });
   await withAssets.read("cms.release.apply", { operationId: sourcePlan.plan.operationId, confirmationToken: sourcePlan.plan.confirmationToken });
   await h.cron();
   const itemKey = cmsLocalizationItemKey("posts", source.itemId);
@@ -1990,7 +1996,7 @@ testWithD1("Studio CMS localization exposes the shared workspace contract and pr
   assert.ok(overview.overview.permissions.includes("edit"));
   const list = parseLocalizationListResult(await site.read("cms.localization.items.list"));
   assert.equal(list.status, "ready");
-  assert.equal(list.items.length, 2);
+  assert.equal(list.items.length, 3);
   assert.ok(list.items.some(({ key }) => key === itemKey));
 
   const readItem = async () => parseLocalizationItemResult(await site.read("cms.localization.items.read", { itemKey }), itemKey);
@@ -2036,7 +2042,7 @@ testWithD1("Studio CMS localization exposes the shared workspace contract and pr
   }
   const unreviewedPlan = await withAssets.read("cms.localization.release.plan");
   assert.equal(unreviewedPlan.includedItems, 1, "the incomplete translation stays out while the reviewed item remains releasable");
-  assert.equal(unreviewedPlan.omittedItems.length, 1);
+  assert.equal(unreviewedPlan.omittedItems.length, 2, "the untranslated reference target also stays out of the English release");
 
   for (const unit of item.units.filter(({ unitId }) => unitId !== title.unitId)) {
     const currentUnit = item.units.find(({ unitId }) => unitId === unit.unitId), reviewId = crypto.randomUUID();
@@ -2049,7 +2055,9 @@ testWithD1("Studio CMS localization exposes the shared workspace contract and pr
   assert.equal(localizedPlan.status, "ready");
   assert.equal(localizedPlan.locale, "en");
   assert.equal(localizedPlan.includedItems, 2);
-  assert.deepEqual(localizedPlan.omittedItems, []);
+  assert.deepEqual(localizedPlan.omittedItems.map(({ itemId }) => itemId), [relatedSource.itemId]);
+  assert.deepEqual(localizedPlan.plan.candidate.proposal.snapshot.items.find(({ itemId }) => itemId === source.itemId).values[field("related")], [],
+    "the full locale release removes an optional reference to an untranslated item");
   assert.equal(localizedPlan.plan.candidate.proposal.snapshot.items[0].path, "/en/cms/posts/morning-walk-en");
   assert.deepEqual(localizedPlan.plan.candidate.proposal.snapshot.assetManifest, [coverAsset]);
   const localizedInput = { operationId: localizedPlan.plan.operationId, confirmationToken: localizedPlan.plan.confirmationToken };
@@ -2096,7 +2104,7 @@ testWithD1("Studio CMS localization exposes the shared workspace contract and pr
   const updatedSourceCurrent = await site.read("cms.release.current");
   const updatedSourcePlan = await withAssets.read("cms.release.plan", { schemaRevision: schema.schemaRevision, locale: "ja",
     routeTableRevision: updatedSourceCurrent.routeTableRevision, expectedReleaseId: updatedSourceCurrent.snapshot.releaseId,
-    items: [pin(nextSource), pin(preservedSource)], redirects: [] });
+    items: [pin(nextSource), pin(preservedSource), pin(relatedSource)], redirects: [] });
   await withAssets.read("cms.release.apply", { operationId: updatedSourcePlan.plan.operationId,
     confirmationToken: updatedSourcePlan.plan.confirmationToken });
   await h.cron();
@@ -2107,8 +2115,8 @@ testWithD1("Studio CMS localization exposes the shared workspace contract and pr
   assert.equal(item.state, "source-changed", "publishing the changed Japanese revision marks the old English translation stale");
   const stalePlan = await withAssets.read("cms.localization.release.plan");
   assert.equal(stalePlan.includedItems, 1, "the unchanged English translation remains eligible for a full release");
-  assert.equal(stalePlan.omittedItems.length, 1);
-  assert.equal(stalePlan.omittedItems[0].itemId, source.itemId);
+  assert.equal(stalePlan.omittedItems.length, 2);
+  assert.deepEqual(stalePlan.omittedItems.map(({ itemId }) => itemId), [source.itemId, relatedSource.itemId]);
   const staleApply = await withAssets.read("cms.localization.release.apply", {
     operationId: stalePlan.plan.operationId, confirmationToken: stalePlan.plan.confirmationToken
   }, { headers: headers(stalePlan.plan.operationId) });
@@ -2135,6 +2143,8 @@ testWithD1("Studio CMS localization exposes the shared workspace contract and pr
   assert.equal(itemRelease.status, "ready");
   assert.equal(itemRelease.updatedItemKey, itemKey);
   assert.equal(itemRelease.includedItems, 2);
+  assert.deepEqual(itemRelease.plan.candidate.proposal.snapshot.items.find(({ itemId }) => itemId === source.itemId).values[field("related")], [],
+    "the individual locale release removes an optional reference to an untranslated item");
   assert.deepEqual(itemRelease.plan.candidate.proposal.snapshot.items.find(({ itemId }) => itemId === preservedSource.itemId), preservedPinAfterStale,
     "publishing one English item keeps the other published item revision pinned");
   const itemApply = await withAssets.read("cms.localization.release.apply", { operationId: itemRelease.plan.operationId,
