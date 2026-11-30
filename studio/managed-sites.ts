@@ -1135,13 +1135,13 @@ type ManagedPublicationCandidate = {
   readonly cms_locale: string; readonly page_id: string; readonly locale: string; readonly title: string; readonly path: string;
   readonly visibility: "public" | "private"; readonly current_version: string; readonly page_catalog_version: string;
   readonly current_revision: number; readonly published_revision: number | null;
-  readonly current_document_json: string; readonly current_document_key: string | null; readonly current_document_digest: string | null;
-  readonly current_bindings_json: string | null;
-  readonly published_document_json: string | null; readonly published_document_key: string | null; readonly published_document_digest: string | null;
-  readonly published_bindings_json: string | null; readonly published_path: string | null; readonly published_at: number | null;
+  readonly current_detail_base_path: string | null; readonly published_has_bindings: number;
+  readonly published_path: string | null; readonly published_at: number | null;
   readonly published_manifest_key: string | null; readonly published_publication_id: string | null;
   readonly cms_release_id: string | null; readonly cms_schema_revision: string | null;
 };
+
+type ManagedPublicationSource = PageSourceRow & { readonly bindings_json: string | null };
 
 type ManagedCmsDraft = { readonly item: CmsItemRevision; readonly path: string | null; readonly title: string; readonly reason: "new" | "draft" };
 /** Unpublished CMS items of the source locale. Empty while any CMS release or schedule is waiting, so publishing cannot break it. */
@@ -1209,10 +1209,9 @@ async function managedPublicationSnapshot(store: CmsStore, actor: ManagedActor, 
       COALESCE((SELECT locale FROM managed_pages WHERE site_id = mp.site_id AND page_id = 'home' ORDER BY locale LIMIT 1), mp.locale) AS cms_locale,
       mp.page_id, mp.locale, mp.title, mp.path, mp.visibility, mp.current_version, ms.page_catalog_version,
       mp.current_revision, mp.published_revision, mp.published_publication_id,
-      current_version.document_json AS current_document_json, current_version.document_key AS current_document_key,
-      current_version.document_digest AS current_document_digest, current_version.bindings_json AS current_bindings_json,
-      published_version.document_json AS published_document_json, published_version.document_key AS published_document_key,
-      published_version.document_digest AS published_document_digest, published_version.bindings_json AS published_bindings_json,
+      CASE WHEN json_type(current_version.bindings_json, '$.detail.basePath') = 'text'
+        THEN json_extract(current_version.bindings_json, '$.detail.basePath') END AS current_detail_base_path,
+      published_version.bindings_json IS NOT NULL AS published_has_bindings,
       publication.published_path, publication.created_at AS published_at, publication.manifest_key AS published_manifest_key,
       publication.cms_release_id, publication.cms_schema_revision
     FROM managed_pages AS mp JOIN managed_sites AS ms ON ms.site_id = mp.site_id JOIN sites AS s ON s.id = mp.site_id
@@ -1234,7 +1233,7 @@ async function managedPublicationSnapshot(store: CmsStore, actor: ManagedActor, 
     const wasPublic = routeKeys.has(key) || !manifest && page.published_revision !== null && page.visibility === "public";
     const publishedRoute = manifest?.routes.find((route) => route.pageId === page.page_id && route.locale === page.locale);
     const publishedPath = publishedRoute?.sourcePath ?? publishedRoute?.path ?? page.published_path;
-    const livePath = detailBasePathOf(page.current_bindings_json) ?? page.path;
+    const livePath = page.current_detail_base_path ?? page.path;
     let reason: "new" | "draft" | "path" | "visibility" | null = null;
     if (page.visibility === "private" && wasPublic || page.visibility === "public" && !wasPublic && page.published_revision !== null) reason = "visibility";
     else if (page.visibility === "public" && !wasPublic && page.published_revision === null) reason = "new";
@@ -1267,26 +1266,28 @@ async function managedPublicationSnapshot(store: CmsStore, actor: ManagedActor, 
     manifest, pages: pageResult.results, styles, changes: { version, changes }, cms };
 }
 
-function publicationSource(page: ManagedPublicationCandidate, current: boolean): PageSourceRow | null {
-  const revision = current ? page.current_revision : page.published_revision;
-  if (revision === null) return null;
-  return { site_id: page.site_id, page_id: page.page_id, locale: page.locale, revision,
-    document_json: current ? page.current_document_json : page.published_document_json ?? "{}",
-    document_key: current ? page.current_document_key : page.published_document_key,
-    document_digest: current ? page.current_document_digest : page.published_document_digest };
+function publicationSourceKey(pageId: string, locale: string, revision: number): string {
+  return `${pageId}\u0000${locale}\u0000${revision}`;
 }
 
-function publicationBindings(page: ManagedPublicationCandidate, current: boolean): string | null {
-  return current ? page.current_bindings_json : page.published_bindings_json;
-}
-
-/** 保存済みの結び付け JSON から、詳細の親パス（あれば）を読む。 */
-function detailBasePathOf(bindingsJson: string | null): string | undefined {
-  if (!bindingsJson) return undefined;
-  try {
-    const basePath = (JSON.parse(bindingsJson) as { detail?: { basePath?: unknown } }).detail?.basePath;
-    return typeof basePath === "string" ? basePath : undefined;
-  } catch { return undefined; }
+/** Read complete page versions only for pages that this publication will render. */
+async function managedPublicationSources(db: ManagedD1, siteId: string,
+  targets: readonly { readonly pageId: string; readonly locale: string; readonly revision: number }[]): Promise<Map<string, ManagedPublicationSource>> {
+  const unique = new Map(targets.map((target) => [publicationSourceKey(target.pageId, target.locale, target.revision), target]));
+  const sources = new Map<string, ManagedPublicationSource>();
+  if (!unique.size) return sources;
+  // A JSON target list keeps this to one indexed D1 lookup without a growing placeholder list.
+  const result = await db.prepare(`SELECT version.site_id, version.page_id, version.locale, version.revision,
+      version.document_json, version.document_key, version.document_digest, version.bindings_json
+    FROM json_each(?2) AS target JOIN managed_page_versions AS version
+      ON version.page_id = json_extract(target.value, '$.pageId')
+      AND version.locale = json_extract(target.value, '$.locale')
+      AND version.revision = json_extract(target.value, '$.revision')
+    WHERE version.site_id = ?1`)
+    .bind(siteId, JSON.stringify([...unique.values()])).all<ManagedPublicationSource>();
+  if (!result.success || !result.results) throw new Error("managed publication source lookup failed");
+  for (const source of result.results) sources.set(publicationSourceKey(source.page_id, source.locale, source.revision), source);
+  return sources;
 }
 
 function publicationRoute(page: Pick<ManagedPublicationCandidate, "page_id" | "locale">, manifest: PublishedSiteManifest | null) {
@@ -1302,9 +1303,14 @@ async function historicalPublishedSource(store: CmsStore, source: PageSourceRow 
   return row;
 }
 
-function pageIsPublished(page: ManagedPublicationCandidate, publishedKeys: ReadonlySet<string>, hasManifest: boolean): boolean {
+function pageIsPublished(page: { readonly page_id: string; readonly locale: string; readonly published_revision: number | null;
+  readonly visibility: "public" | "private"; readonly published_publication_id: string | null;
+  readonly published_has_bindings?: number; readonly bindings_json?: string | null },
+  publishedKeys: ReadonlySet<string>, hasManifest: boolean): boolean {
+  const hasBindings = page.published_has_bindings !== undefined ? page.published_has_bindings !== 0
+    : page.bindings_json !== undefined && page.bindings_json !== null;
   return page.published_revision !== null && (publishedKeys.has(page.page_id + "\u0000" + page.locale)
-    || page.visibility === "public" && (!hasManifest || page.published_bindings_json !== null || page.published_publication_id === null));
+    || page.visibility === "public" && (!hasManifest || hasBindings || page.published_publication_id === null));
 }
 
 /** Migration batches are only safe on the import's noindex verification host. */
@@ -1378,18 +1384,30 @@ async function prepareManagedPublishedPageMutation(store: CmsStore, edition: Man
   const publishedKeys = new Set(previousRoutes.map((route) => route.pageId + "\u0000" + route.locale));
   const targets: ManagedPagePublicationTarget[] = "readDocument" in mutation
     ? [{ ...mutation, path: mutation.bindings?.detail ? cmsDetailBasePath(mutation.bindings.detail, mutation.path) : mutation.path }] : [];
-  for (const page of edition.pages) {
+  const pagesToRebuild = edition.pages.flatMap((page) => {
     const selected = page.page_id === mutation.pageId && page.locale === mutation.locale;
     if (selected ? "readDocument" in mutation || !mutation.public
-      : !pageIsPublished(page, publishedKeys, edition.manifest !== null)) continue;
+      : !pageIsPublished(page, publishedKeys, edition.manifest !== null)) return [];
     const route = publicationRoute(page, edition.manifest);
+    return [{ page, selected, route }];
+  });
+  const sourceTargets = pagesToRebuild.flatMap(({ page, route }) => {
+    const revision = page.published_revision;
+    if (revision === null) return [];
+    return [{ pageId: page.page_id, locale: page.locale, revision },
+      ...(route && route.sourceRevision !== revision ? [{ pageId: page.page_id, locale: page.locale, revision: route.sourceRevision }] : [])];
+  });
+  const sources = await managedPublicationSources(store.db, siteId, sourceTargets);
+  for (const { page, selected, route } of pagesToRebuild) {
     const previousPath = route?.sourcePath ?? route?.path ?? page.published_path ?? page.path;
     let path = selected ? mutation.path : previousPath;
     try {
-      const source = publicationSource(page, false);
+      const sourceRevision = page.published_revision;
+      const source = sourceRevision === null ? undefined
+        : sources.get(publicationSourceKey(page.page_id, page.locale, sourceRevision));
       if (!source) throw new Error("missing published page source");
-      const version = { ...source, bindings_json: page.published_bindings_json };
-      const pinned = route ? await historicalPublishedSource(store, version, route.sourceRevision) : version;
+      const pinned = route ? sources.get(publicationSourceKey(page.page_id, page.locale, route.sourceRevision)) : source;
+      if (!pinned) throw new Error("historical published page is unavailable");
       const identity = { siteId, pageId: page.page_id, locale: page.locale };
       const bindings = pinned.bindings_json ? parseCmsPageBindings(JSON.parse(pinned.bindings_json), identity) : null;
       // 詳細の親パスがあれば、ページ自身のパスを変えても項目の公開 URL は動かない。
@@ -1523,21 +1541,30 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
     const cmsSnapshots = cmsNext ? [...previousCmsSnapshots.filter(({ locale }) => locale !== cmsNext!.snapshot.locale), cmsNext.snapshot] : previousCmsSnapshots;
     const cmsById = new Map(cmsSnapshots.map((snapshot) => [snapshot.releaseId, snapshot]));
     const cmsByLocale = new Map(cmsSnapshots.map((snapshot) => [snapshot.locale, snapshot]));
-    for (const page of edition.pages) {
+    const pagesToPublish = edition.pages.flatMap((page) => {
       const selectedForMigration = migrationPages && selected.has(page.page_id + "\u0000" + page.locale);
-      if (migrationFinalize || migrationPages && !selectedForMigration) continue;
+      if (migrationFinalize || migrationPages && !selectedForMigration) return [];
       const current = !migrationPages && selected.has(page.page_id + "\u0000" + page.locale);
-      if (!current && !pageIsPublished(page, publishedKeys, edition.manifest !== null)) continue;
-      // 取込で確定した公開版は公開記録がまだない。最初に生成するときに記録し、以後の CMS 公開の対象にする。
-      const unrecorded = !current && page.published_publication_id === null;
-      const source = publicationSource(page, current);
-      if (!source) continue;
+      if (!current && !pageIsPublished(page, publishedKeys, edition.manifest !== null)) return [];
+      const revision = current ? page.current_revision : page.published_revision;
+      if (revision === null) return [];
       const route = current ? undefined : publicationRoute(page, edition.manifest);
+      return [{ page, current, revision, route, unrecorded: !current && page.published_publication_id === null }];
+    });
+    const sourceTargets = pagesToPublish.flatMap(({ page, revision, route }) => [
+      { pageId: page.page_id, locale: page.locale, revision },
+      ...(route && route.sourceRevision !== revision ? [{ pageId: page.page_id, locale: page.locale, revision: route.sourceRevision }] : [])
+    ]);
+    const sources = await managedPublicationSources(db, siteId, sourceTargets);
+    for (const { page, current, revision: sourceRevision, route, unrecorded } of pagesToPublish) {
+      // 取込で確定した公開版は公開記録がまだない。最初に生成するときに記録し、以後の CMS 公開の対象にする。
+      const source = sources.get(publicationSourceKey(page.page_id, page.locale, sourceRevision));
+      if (!source) throw new Error("managed publication source is unavailable");
       const pagePath = current ? page.path : route?.sourcePath ?? route?.path ?? page.published_path ?? page.path;
       let path = pagePath;
       try {
-        const version = { ...source, bindings_json: publicationBindings(page, current) };
-        const pinned = route ? await historicalPublishedSource(store, version, route.sourceRevision) : version;
+        const pinned = route ? sources.get(publicationSourceKey(page.page_id, page.locale, route.sourceRevision)) : source;
+        if (!pinned) throw new Error("historical published page is unavailable");
         const bindingsJson = pinned.bindings_json;
         const releaseId = route?.cmsReleaseId ?? page.cms_release_id;
         const target = { siteId, pageId: page.page_id, locale: page.locale };

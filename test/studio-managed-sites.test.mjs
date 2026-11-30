@@ -59,7 +59,7 @@ async function fixture(t, { cms = false, restore, restoredObjects = [] } = {}) {
     return Response.json({ keys: [jwk] });
   });
   const sqlite = new DatabaseSync(restore ?? ":memory:");
-  const objects = new Map(restoredObjects), objectChecksums = new Map(), faults = {};
+  const objects = new Map(restoredObjects), objectChecksums = new Map(), faults = {}, queryLog = [];
   const CMS_OBJECTS = {
     async put(key, value, options) {
       assert.equal(options.onlyIf.get("If-None-Match"), "*");
@@ -110,6 +110,7 @@ async function fixture(t, { cms = false, restore, restoredObjects = [] } = {}) {
         return { success: true, results: statement.all(...params) };
       },
       async all() {
+        queryLog.push({ query, params: [...params] });
         if (faults.externalization && query.includes("UPDATE managed_page_versions")) {
           delete faults.externalization;
           throw new Error("fixture failed to update the page source pointer");
@@ -198,7 +199,7 @@ async function fixture(t, { cms = false, restore, restoredObjects = [] } = {}) {
     }
     return worker.fetch(new Request(url, { ...init, headers }), env);
   };
-  return { sqlite, env, ownerToken, otherToken, serviceToken, send, fetch, objects, faults, cron: () => worker.scheduled({}, env) };
+  return { sqlite, env, ownerToken, otherToken, serviceToken, send, fetch, objects, faults, queryLog, cron: () => worker.scheduled({}, env) };
 }
 
 async function body(response, status) {
@@ -3361,7 +3362,17 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
     scope: "migration-finalize"
   });
   assert.equal(incomplete.status, 409, "CMS routes cannot finalize before every published page route is present");
+  h.queryLog.length = 0;
   await publishMigration("migration-pages", [{ pageId: deferredPage.pageId, locale: deferredPage.locale }]);
+  const sourceReads = h.queryLog.filter(({ query }) => /SELECT[\s\S]*document_json[\s\S]*managed_page_versions/u.test(query));
+  assert.equal(sourceReads.length, 1, "a one-page migration loads one complete page-version row");
+  const sourceTargets = JSON.parse(sourceReads[0].params[1]);
+  assert.deepEqual(sourceTargets.map(({ pageId }) => pageId), [deferredPage.pageId], "the complete source read is constrained to the selected page");
+  assert.ok(!sourceTargets.some(({ pageId }) => pageId === homePage.pageId), "unselected page versions are not read with the target");
+  const publicationSnapshots = h.queryLog.filter(({ query }) => query.includes("ORDER BY mp.path, mp.locale LIMIT 500"));
+  assert.ok(publicationSnapshots.length >= 2, "the change read and publish request both inspect publication metadata");
+  assert.ok(publicationSnapshots.every(({ query }) => !/current_version\.document_json|published_version\.document_json|current_version\.bindings_json AS|published_version\.bindings_json AS/u.test(query)),
+    "publication metadata snapshots do not select page bodies or full CMS bindings");
   const deferredRevision = h.sqlite.prepare("SELECT published_revision FROM managed_pages WHERE site_id = ? AND page_id = ? AND locale = ?")
     .get(site.siteId, deferredPage.pageId, deferredPage.locale).published_revision;
   h.sqlite.prepare("UPDATE managed_pages SET published_revision = ? WHERE site_id = ? AND page_id = ? AND locale = ?")
