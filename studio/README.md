@@ -27,6 +27,12 @@ Studio Worker の配備、D1 migration、secret、切り戻しの手順です。
 
 HTTPS origin は末尾に `/` を付けずに指定します。公開ページはリダイレクト後の URL のパスを指定します。shell のトレースを無効にして `npm run studio:release` を実行します。`studio:deploy` も同じ配備手順を実行します。
 
+## 招待メール
+
+Studio Worker は Cloudflare Email Service の `EMAIL` binding で `no-reply@studio-mail.niho.life` から招待メールを送ります。release が送信元をこのアドレスに制限した binding を設定します。利用前に Email Sending で `studio-mail.niho.life` を送信元 subdomain として有効化してください（[domain 設定](https://developers.cloudflare.com/email-service/configuration/domains/)）。Cloudflare Workers Free ではアカウント内で確認済みの宛先だけへ送信でき、任意の招待先へ送るには Workers Paid plan が必要です（[送信条件](https://developers.cloudflare.com/email-service/)）。
+
+Email Sending は送信 subdomain に DNS レコードを追加します。既存のルート domain の SPF / MX / DMARC は使わず、送信設定を分離してください。DNS 設定は release からは実行しません。送信 binding 未設定、domain 未設定、宛先制限、送信失敗のいずれの場合も招待自体は作成され、Studio 画面に共有用 URL が表示されます。
+
 Studio の編集 API にだけ Access service token を付けます。公開ページ smoke は `STUDIO_SMOKE_PUBLIC_ORIGIN` の公開配信へ認証情報なしで接続し、`og:url` は `STUDIO_SMOKE_CANONICAL_ORIGIN`（未指定なら `PUBLIC_SITES_ORIGIN`）の URL と照合します。接続先と canonical origin は別に指定でき、それぞれ公開 origin または設定済みの preview origin のどちらかに限ります。
 
 release が生成する Wrangler 設定では、Worker invocation logs を全件保存し、URL query string を redaction します。CPU time と wall time の確認に使います。`STUDIO_WORKER_CPU_LIMIT_MS` は plan 確認後にだけ指定し、Paid plan の全量公開計測では `300000` を設定します。ローカル開発設定にはCPU上限を注入しません。
