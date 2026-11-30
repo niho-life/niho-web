@@ -5,11 +5,11 @@ import { build } from "esbuild";
 import { parsePageDocument } from "../dist/document.js";
 
 const bundle = await build({
-  stdin: { contents: 'export * from "./studio/managed-cms-rich-text.ts"; export { escapeHtml } from "./studio/managed-cms-model.ts";',
+  stdin: { contents: 'export * from "./studio/managed-cms-rich-text.ts"; export { prepareManagedCmsStaticRoutes } from "./studio/managed-cms-static.ts"; export { escapeHtml } from "./studio/managed-cms-model.ts";',
     resolveDir: fileURLToPath(new URL("..", import.meta.url)) },
   bundle: true, format: "esm", platform: "node", target: "node22", write: false
 });
-const { cmsRichTextNodes, cmsRichTextPlainText, cmsRichTextProjection, decodeCmsReleaseRichText, escapeHtml, renderCmsRichTextHtml } =
+const { cmsRichTextNodes, cmsRichTextPlainText, cmsRichTextProjection, decodeCmsReleaseRichText, escapeHtml, prepareManagedCmsStaticRoutes, renderCmsRichTextHtml } =
   await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
 
 const convert = (html) => {
@@ -32,13 +32,61 @@ test("CMS rich text keeps formatting and passes the page document rules", () => 
   pageWith(html);
 });
 
+test("CMS rich text preserves safe styles on headings, paragraphs, inline spans, lists, images and quotes", () => {
+  const html = '<h2 style="font-size: 1.5rem; text-align: center">見出し</h2>'
+    + '<p style="text-align: center; margin: 0 0 1rem; color: #6a4a3a">本文<span style="font-weight: 700; position: fixed">太字</span></p>'
+    + '<ul style="margin-left: 1rem"><li style="text-align: right">項目</li></ul>'
+    + '<figure style="margin: 0 auto"><img src="https://media.example.test/a.webp" alt="写真" style="width: 100%; max-width: 640px; height: auto; object-fit: cover; background-image: url(https://evil.example.test/a.png)"></figure>'
+    + '<blockquote style="margin: 0; padding: 0 1rem"><p>引用</p></blockquote>';
+  const document = pageWith(html), [heading, paragraph, list, figure, quote] = document.body[0].children;
+  assert.deepEqual(heading.style?.base, { fontSize: "1.5rem", textAlign: "center" });
+  assert.deepEqual(paragraph.style?.base, { textAlign: "center", margin: "0 0 1rem", color: "#6a4a3a" });
+  assert.deepEqual(paragraph.children[1].style?.base, { fontWeight: "700" });
+  assert.deepEqual(list.style?.base, { marginLeft: "1rem" });
+  assert.deepEqual(list.children[0].style?.base, { textAlign: "right" });
+  assert.deepEqual(figure.style?.base, { margin: "0 auto" });
+  assert.deepEqual(figure.children[0].style?.base, { width: "100%", maxWidth: "640px", height: "auto", objectFit: "cover" });
+  assert.deepEqual(quote.style?.base, { margin: "0", padding: "0 1rem" });
+
+  const output = render(html);
+  assert.match(output, /<h2 style="font-size:1.5rem;text-align:center;">見出し<\/h2><p style="text-align:center;margin:0 0 1rem;color:#6a4a3a;">本文<span style="font-weight:700;">太字<\/span><\/p>/u);
+  assert.match(output, /<img src="https:\/\/media\.example\.test\/a\.webp" alt="写真" style="width:100%;max-width:640px;height:auto;object-fit:cover;">/u);
+  assert.doesNotMatch(output, /position:fixed|background-image|evil\.example/u);
+});
+
+test("CMS static detail renders validated inline styles with a matching CSP", async () => {
+  const snapshot = {
+    releaseId: "release-1", locale: "ja", sourceLocale: "ja", assetManifest: [],
+    schema: { collections: [{ id: "posts", label: "記事", titleField: "title", slugField: "slug", pathPrefix: "/cms/posts/", fields: [
+      { fieldId: "title", type: "text", label: "題名" }, { fieldId: "slug", type: "text", label: "slug" }, { fieldId: "body", type: "richText", label: "本文" }
+    ] }] },
+    items: [{ collectionId: "posts", itemId: "one", path: "/cms/posts/one", values: {
+      title: "記事", slug: "one", body: '<p style="text-align: center; position: fixed">本文</p>'
+    } }]
+  };
+  const prepared = await prepareManagedCmsStaticRoutes({ snapshots: [snapshot], previousRoutes: [], origin: "https://example.test", prefix: "", siteName: "Example" });
+  const routes = [];
+  for await (const route of prepared.renderRoutes(new Map())) routes.push(route);
+  const detail = routes.find(({ path }) => path === "/cms/posts/one");
+  assert.ok(detail);
+  assert.match(detail.html, /<p style="text-align:center;">本文<\/p>/u);
+  assert.match(detail.contentSecurityPolicy, /style-src 'unsafe-inline'/u);
+  assert.doesNotMatch(detail.html, /position:fixed/u);
+});
+
+test("CMS rich text drops unsupported and unsafe inline CSS", () => {
+  const output = render('<p style="position: fixed; z-index: 9; background-image: url(https://evil.example.test/a.png); text-align: center; color: expression(alert(1))">本文</p>');
+  assert.equal(output, '<p style="text-align:center;">本文</p>');
+  pageWith('<p style="position: fixed; z-index: 9; background-image: url(https://evil.example.test/a.png); text-align: center; color: expression(alert(1))">本文</p>');
+});
+
 test("CMS rich text drops active content and unsafe URLs", () => {
   const html = '<script>alert(1)</script><style>p{}</style><iframe src="https://evil.example.test/"></iframe><svg><script>alert(2)</script></svg>'
     + '<form action="/x"><input name="a"></form><p onclick="alert(3)" style="color:red">残る<a href="javascript:alert(4)">リンク</a></p>'
     + '<img src="data:image/png;base64,AAAA" alt="x"><img src="http://insecure.example.test/a.png"><img src="x" onerror="alert(5)">'
     + '<a href="//evil.example.test/">相対</a><math><mi>x</mi></math><template><p>隠す</p></template>';
   const output = render(html);
-  assert.equal(output, "<p>残るリンク</p>相対");
+  assert.equal(output, '<p style="color:red;">残るリンク</p>相対');
   assert.doesNotMatch(output, /alert|script|iframe|javascript|onerror|onclick|data:/u);
   pageWith(html);
 });

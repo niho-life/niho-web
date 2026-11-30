@@ -38,6 +38,8 @@ WHERE client_id = '<client-id>' AND project_id = '<project-id>' AND site_id = '<
 
 `cms-list` と `cms-detail` の `binding.references` は、親 item の `reference` field にある参照先を、`{ templateNodeId, fieldId, fields }` で繰り返します。`templateNodeId` は対応するカードまたは詳細本文内の繰り返し要素、`fieldId` は親 collection の参照 field、`fields` は参照先 collection の field とページ要素の対応です。参照先の並びは CMS field の配列順を保ちます。参照フィールドの collection と参照先 field の target 型は取込時に検証します。
 
+CMS の `richText` field は HTML の要素構造と許可されたインライン style を取り込み、段落・見出し・リスト・画像・引用などの各節点へ投影します。CSS 宣言は対応プロパティと値を個別に検証し、未対応・不正な宣言は除外します。位置指定、外部 CSS、背景画像 URL は取り込みません。公開 CMS 詳細も同じ検証済み変換を使い、生成した style 属性を表示できる CSP を付けます。
+
 フォーム接続が必要な場合は別の作業ファイルを `--embed-connections` で渡す。内容は `{ sourceUrl, refId, src }` の配列。`refId` は本文変換で指定する接続 ID と一致させ、`src` は検証 origin と `/s/{slug}` 以下の対象ページに対して発行された接続 URL を使う。あらかじめ対象サイトの公開配信設定へ埋め込み origin を登録する。接続 URL は Studio の既存のページ接続設定に保存され、PageDocument と対応表には `src` を含めない。[ManagedEmbed の契約](managed-embed-contract.md)
 
 取込前に、公開版と下書き版の各 PageDocument を `@niho/web/normalize` で分析し、描画同等性を確認できる lossless な文字スタイル集約と冗長な幅別指定の削除だけを適用する。入力exportは変更しない。対応表には各版の正規化前後のUTF-8 byte数と適用操作数を記録する。正規化の描画同等性を確認できない文書があれば、取込計画を停止する。文書の大きさは処理上限の 2 MiB だけを確かめ、それより小さい文書は大きさで止めない。`--apply` と `--finalize` は `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` を使い、短期 owner token を環境変数へ置かない。
