@@ -3728,6 +3728,22 @@ testWithD1("publish --changed releases CMS items with the pages in one switch", 
   const moved = await lookup("/cms/posts/second", { redirect: "manual" });
   assert.equal(moved.status, 301);
   assert.match(moved.headers.get("Location"), /\/s\/cms-changed\/cms\/posts\/second-moved$/u);
+  const publicationOutput = () => {
+    const currentManifest = manifest();
+    return {
+      routes: currentManifest.routes.map(({ path, locale, digest, noindex, caseSensitive, sourcePath, lastModified }) =>
+        ({ path, locale, digest, noindex, caseSensitive, sourcePath, lastModified }))
+        .sort((left, right) => left.path.localeCompare(right.path) || left.locale.localeCompare(right.locale)),
+      seo: currentManifest.discoveryFiles.map(({ path, artifactKey }) => [path, String(h.objects.get(artifactKey))])
+        .sort((left, right) => left[0].localeCompare(right[0]))
+    };
+  };
+  const selectiveOutput = publicationOutput();
+  const allChanges = await f.changes();
+  const fullRebuild = await body(await f.admin("POST", "site.publish", { expectedVersion: allChanges.version, scope: "all" }), 200);
+  assert.equal(fullRebuild.status, "released", JSON.stringify(fullRebuild));
+  assert.deepEqual(publicationOutput(), selectiveOutput,
+    "the same published inputs produce identical routes and SEO files through selective and full generation");
   const latest = (await site.read("cms.release.current")).snapshot;
   await site.read("cms.items.save", { ...versioned(latest.items.find(({ itemId }) => itemId === f.second.itemId)),
     values: { ...latest.items.find(({ itemId }) => itemId === f.second.itemId).values, slug: "second-moved-again" } }, { headers: headers() });
@@ -3744,7 +3760,7 @@ testWithD1("publish --changed releases CMS items with the pages in one switch", 
   const finalCms = (await site.read("cms.release.current")).snapshot;
   assert.deepEqual((await f.changes()).changes, []);
   assert.equal((await f.publishChanged(pending.version)).status, 409, "the same expected version cannot be replayed");
-  assert.equal((await f.history()).releases.length, releasesBefore + 3);
+  assert.equal((await f.history()).releases.length, releasesBefore + 4);
   assert.equal(h.sqlite.prepare("SELECT cms_release_id FROM managed_page_publications WHERE site_id = ? AND page_id = 'home' ORDER BY created_at DESC, rowid DESC LIMIT 1")
     .get(site.siteId).cms_release_id, finalCms.releaseId, "the list page records the new CMS release");
 });
