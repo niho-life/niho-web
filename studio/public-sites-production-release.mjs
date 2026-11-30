@@ -162,6 +162,7 @@ function readDeployment(wrangler, settings, step) {
 
 async function releaseProduction() {
   if (process.argv.length !== 2) throw new ProductionReleaseError("studio:public:production:release には引数を渡さず、studio/README.md の設定を使ってください。");
+  delete process.env.CLOUDFLARE_API_TOKEN;
   const settings = readPublicSitesProductionReleaseSettings(process.env);
   const releaseSha = readReleaseSha();
   const releaseMessage = `niho-web production release ${releaseSha}`;
