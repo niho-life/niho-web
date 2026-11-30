@@ -56,10 +56,13 @@ export function parseSiteImportPlan(input: unknown, siteId: string) {
   };
   const pages = cmsArray(plan.pages, "plan.pages", 500).map((input, index) => {
     const at = `plan.pages[${index}]`, entry = record(input, at);
-    keys(entry, ["sourceUrl", "digest"], at);
-    return { sourceUrl: importPageUrl(entry.sourceUrl, sourceOrigin, `${at}.sourceUrl`), digest: digest(entry.digest, `${at}.digest`) };
+    keys(entry, ["sourceUrl", "sourcePageId", "locale", "digest"], at);
+    return { sourceUrl: importPageUrl(entry.sourceUrl, sourceOrigin, `${at}.sourceUrl`),
+      sourcePageId: identifier(entry.sourcePageId, `${at}.sourcePageId`), locale: localeCode(entry.locale, `${at}.locale`),
+      digest: digest(entry.digest, `${at}.digest`) };
   });
   uniqueCmsKeys(pages.map(({ sourceUrl }) => sourceUrl), "plan.pages");
+  uniqueCmsKeys(pages.map(({ sourcePageId, locale }) => `${sourcePageId}/${locale}`), "plan.pages.sourcePageId");
   const assets = cmsArray(plan.assets, "plan.assets", 5000).map((input, index) => {
     const at = `plan.assets[${index}]`, entry = record(input, at);
     keys(entry, ["source", "target", "contentSha256", "byteLength", "aliases"], at);

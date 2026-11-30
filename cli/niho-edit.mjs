@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { basename } from "node:path";
@@ -91,6 +92,45 @@ function origin(value) {
     if (url.protocol === "https:" && !url.username && !url.password && value === url.origin) return url.origin;
   } catch { /* The URL parser message is not part of the CLI contract. */ }
   throw new CliError("invalid_origin");
+}
+const ACCESS_TOKEN_REFRESH_MARGIN_MS = 60_000;
+function isFreshCloudflareAccessToken(token) {
+  if (typeof token !== "string" || token.length > 4096 || /[\u0000-\u001f\u007f]/u.test(token)) return false;
+  const parts = token.split(".");
+  if (parts.length !== 3 || !parts.every((part) => /^[A-Za-z0-9_-]+$/u.test(part))) return false;
+  try {
+    const claims = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+    return Number.isSafeInteger(claims.exp) && claims.exp * 1000 > Date.now() + ACCESS_TOKEN_REFRESH_MARGIN_MS;
+  } catch { return false; }
+}
+function cloudflaredEnvironment() {
+  const env = { ...process.env };
+  for (const name of ["NIHO_EDIT_TOKEN", "CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_API_KEY",
+    "STUDIO_SMOKE_ACCESS_CLIENT_ID", "STUDIO_SMOKE_ACCESS_CLIENT_SECRET"]) delete env[name];
+  return env;
+}
+function getCachedCloudflareAccessToken(appOrigin) {
+  const result = spawnSync("cloudflared", ["access", "token", "--app", appOrigin], {
+    encoding: "utf8", timeout: 5_000, windowsHide: true, env: cloudflaredEnvironment()
+  });
+  if (result.error?.code === "ENOENT") throw new CliError("cloudflared_not_found");
+  if (result.error) return null;
+  const token = result.status === 0 ? result.stdout?.trim() : "";
+  return isFreshCloudflareAccessToken(token) ? token : null;
+}
+function studioAccessToken(appOrigin, explicitToken) {
+  if (explicitToken !== undefined) return explicitToken;
+  let token = getCachedCloudflareAccessToken(appOrigin);
+  if (token) return token;
+  if (!process.stdin.isTTY) throw new CliError("cloudflared_login_required");
+  const login = spawnSync("cloudflared", ["access", "login", "--quiet", appOrigin], {
+    stdio: ["inherit", process.stderr.fd, "inherit"], windowsHide: true, env: cloudflaredEnvironment()
+  });
+  if (login.error?.code === "ENOENT") throw new CliError("cloudflared_not_found");
+  if (login.error || login.status !== 0) throw new CliError("cloudflared_login_failed");
+  token = getCachedCloudflareAccessToken(appOrigin);
+  if (!token) throw new CliError("cloudflared_token_unavailable");
+  return token;
 }
 async function readJsonValue(stream, maximumBytes = MAX_INPUT_BYTES) {
   const chunks = []; let size = 0;
@@ -439,14 +479,16 @@ async function runNormalization(action, values, client, scope) {
   process.stdout.write(`${JSON.stringify(result)}\n`);
 }
 
-async function runLocalization(client, operation, values, positionals) {
+async function runLocalization(client, operation, values, positionals, studioAccessHeaders) {
   const { id, method } = operation;
-  const itemTarget = ["localization.items.read", "localization.items.command", "localization.items.translate", "localization.preview"].includes(id);
+  const itemReleasePrepare = id === "localization.release.prepare" && positionals.length === 1;
+  const itemTarget = ["localization.items.read", "localization.items.command", "localization.items.translate", "localization.preview"].includes(id) || itemReleasePrepare;
   const hasCursor = id === "localization.items.list" || id === "localization.preview";
   const argumentCount = id === "localization.preview" ? 2 : Number(itemTarget || id === "localization.jobs.read");
   assertCommandOptions(values, method === "GET" ? (hasCursor ? ["cursor"] : []) : ["json"]);
   if (positionals.length !== argumentCount) throw new CliError("invalid_arguments");
   const [target, previewId] = positionals;
+  if (itemReleasePrepare && !values.studio) throw new CliError("invalid_arguments");
   let input = itemTarget ? { itemKey: target } : {};
   if (id === "localization.jobs.read") input.jobId = target;
   if (id === "localization.preview") input.previewId = previewId;
@@ -477,17 +519,15 @@ async function runLocalization(client, operation, values, positionals) {
     if (id === "localization.release.read") studioInput = {};
     if (id === "localization.release.prepare") {
       if (input.operation !== "publish" || input.resumeToken !== null) throw new CliError("invalid_arguments");
-      studioInput = typeof input.operationId === "string" ? { operationId: input.operationId } : {};
+      studioInput = { ...(typeof input.operationId === "string" ? { operationId: input.operationId } : {}),
+        ...(itemReleasePrepare ? { itemKey: input.itemKey } : {}) };
     }
     if (id === "localization.release.apply") {
       if (input.operation !== "publish" || input.resumeToken !== null || typeof input.confirmationToken !== "string") throw new CliError("invalid_arguments");
       studioInput = { confirmationToken: input.confirmationToken };
     }
     const base = `${origin(values.origin)}/api/edit/v2/sites/${encodeURIComponent(values.site)}/operations`;
-    const studioHeaders = { "User-Agent": CLI_USER_AGENT, "Content-Type": "application/json", "X-Studio-CMS-Version": "2",
-      ...(process.env.CF_ACCESS_CLIENT_ID && process.env.CF_ACCESS_CLIENT_SECRET
-        ? { "CF-Access-Client-Id": process.env.CF_ACCESS_CLIENT_ID, "CF-Access-Client-Secret": process.env.CF_ACCESS_CLIENT_SECRET }
-        : process.env.NIHO_EDIT_TOKEN ? { "cf-access-token": process.env.NIHO_EDIT_TOKEN } : {}) };
+    const studioHeaders = { "User-Agent": CLI_USER_AGENT, "Content-Type": "application/json", "X-Studio-CMS-Version": "2", ...studioAccessHeaders };
     const studioPost = async (name, body) => {
       let response;
       try {
@@ -703,7 +743,7 @@ async function main() {
     await runCheck(pageId, { all: values.all === true, html: values.html }, syncDeps);
     return;
   }
-  const token = process.env.NIHO_EDIT_TOKEN;
+  let token = process.env.NIHO_EDIT_TOKEN;
 
   const accessClientId = process.env.CF_ACCESS_CLIENT_ID;
   const accessClientSecret = process.env.CF_ACCESS_CLIENT_SECRET;
@@ -715,6 +755,7 @@ async function main() {
     "CF-Access-Client-Id": accessClientId,
     "CF-Access-Client-Secret": accessClientSecret
   } : {};
+  if (values.studio && !hasAccessCredentials) token = studioAccessToken(baseOrigin, token);
   if (!(values.studio && hasAccessCredentials) && (typeof token !== "string" || !token || token.length > 4096 || /[\u0000-\u001f\u007f]/u.test(token))) {
     throw new CliError("missing_token");
   }
@@ -722,6 +763,7 @@ async function main() {
   const headers = values.studio ? {
     "User-Agent": CLI_USER_AGENT, "X-Studio-CMS-Version": "2", ...(hasAccessCredentials ? accessHeaders : { "cf-access-token": token })
   } : { "User-Agent": CLI_USER_AGENT, Authorization: `Bearer ${token}`, ...accessHeaders };
+  const studioAccessHeaders = hasAccessCredentials ? accessHeaders : { "cf-access-token": token };
   const client = createPageEditingApiClient({ origin: baseOrigin, siteId: values.site, credentials: "omit", headers, preferLegacyDiscovery: true });
   const studioOperation = createStudioOperation({ origin: baseOrigin, siteId: values.site, headers });
 
@@ -983,9 +1025,15 @@ async function main() {
   if (command === "preview") { await runPagePreview(client, pageId, extra, values, baseOrigin, authorizationHeaders); return; }
 
   if (command?.startsWith("localization-")) {
+    if (command === "localization-item-release-prepare") {
+      const operation = EDITING_OPERATIONS.find((entry) => entry.id === "localization.release.prepare");
+      if (!operation || !values.studio) throw new CliError("invalid_arguments");
+      await runLocalization(client, operation, values, positionals.slice(1), studioAccessHeaders);
+      return;
+    }
     const operation = EDITING_OPERATIONS.find((entry) => entry.id.startsWith("localization.") && entry.id.replaceAll(".", "-") === command);
     if (!operation) throw new CliError("invalid_arguments");
-    await runLocalization(client, operation, values, positionals.slice(1));
+    await runLocalization(client, operation, values, positionals.slice(1), studioAccessHeaders);
     return;
   }
 

@@ -33,7 +33,7 @@ export type CmsState = {
 };
 export type Site = CmsScope & { readonly generation: string | null; readonly slug: string; readonly role: "owner" | "editor"; readonly state: CmsState };
 export type JobPayload = { keys: readonly string[] } | { releaseId: string; expectedReleaseId: string | null; pins: readonly string[];
-  locale?: string; sourceReleaseId?: string | null };
+  locale?: string; sourceReleaseId?: string | null; expectedPublishedReleaseId?: string | null };
 export type Job = {
   id: string; site_id: string; project_id: string; actor_id: string; client_id: string | null;
   kind: "verify" | "release" | "schedule"; payload_json: string; scheduled_at: number; attempts: number;

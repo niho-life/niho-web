@@ -75,7 +75,6 @@ function MemberAdministration({ project, expire }: { readonly project: Project; 
   const [showInvite, setShowInvite] = useState(false);
   const [email, setEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<Role>("editor");
-  const [expiry, setExpiry] = useState(7);
   const [invitationUrl, setInvitationUrl] = useState("");
   const base = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}`;
 
@@ -119,7 +118,7 @@ function MemberAdministration({ project, expire }: { readonly project: Project; 
     setMessage("");
     setInvitationUrl("");
     try {
-      const response = record(await api(`${base}/invitations`, { method: "POST", body: { email, role: inviteRole, expiresInDays: expiry } }));
+      const response = record(await api(`${base}/invitations`, { method: "POST", body: { email, role: inviteRole, expiresInDays: 7 } }));
       const url = text(response.invitationUrl, 2048);
       setInvitationUrl(url);
       setEmail("");
@@ -146,7 +145,7 @@ function MemberAdministration({ project, expire }: { readonly project: Project; 
     {showInvite && <div id="studio-invite-fields" className="studio-invite-fields"><form className="studio-invite-form" onSubmit={(event) => { void create(event); }}>
       <label><span>招待するメールアドレス</span><input type="email" required maxLength={254} autoComplete="off" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@example.com" /></label>
       <label><span>権限</span><select value={inviteRole} onChange={(event) => setInviteRole(event.target.value as Role)}><option value="editor">編集者</option><option value="owner">オーナー</option></select></label>
-      <label><span>有効期間</span><select value={expiry} onChange={(event) => setExpiry(Number(event.target.value))}><option value={1}>1日</option><option value={3}>3日</option><option value={7}>7日</option></select></label>
+      <label><span>有効期間</span><input type="text" readOnly value="7日" /></label>
       <button type="submit" disabled={busy}>招待メールを送信</button>
     </form>
     <p className="studio-help">招待先には承諾用リンクをメールで送ります。本人が招待したメールアドレス宛の One-time PIN で Cloudflare Access にログインし、内容を確認して承諾します。メールを送信できない場合は、この画面の URL を共有してください。</p>

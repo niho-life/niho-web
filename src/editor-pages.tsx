@@ -147,9 +147,11 @@ export function PagePanel({ pages, current, disabled, operations, actions, pathE
       </li>;
     }
     const page: EditorPage = node.page, kind = page.kind ?? "page", key = pageKey(page), status = pageStatus(page);
-    const translationState = translationStatusByPage?.get(page.pageId);
-    const translationText = translationState === "source-newer" ? `${translationSourceLabel}の方が新しい`
-      : translationState === "available" ? `${translationTargetLabel}あり` : translationState === "untranslated" ? "未翻訳" : undefined;
+    const translationState = translationStatusByPage?.get(page.pageId) ?? page.translationStatus;
+    const sourceLabel = translationState && page.locale.split("-", 1)[0]!.toLowerCase() === "ja" ? "日本語" : translationSourceLabel;
+    const targetLabel = translationState && page.locale.split("-", 1)[0]!.toLowerCase() === "ja" ? "英語" : translationTargetLabel;
+    const translationText = translationState === "source-newer" ? `${sourceLabel}の方が新しい`
+      : translationState === "available" ? `${targetLabel}あり` : translationState === "untranslated" ? "未翻訳" : undefined;
     const secondary = [page.path, multiLocale ? page.locale : undefined].filter(Boolean).join(" · ");
     return <li key={key}><div className="e-page-row">
       {releaseSet && kind !== "shared" && <label className="e-page-release-select" title="公開変更セットの対象にする"><input type="checkbox" aria-label={`「${page.title}」を一括公開の対象にする`} checked={releaseSelection.includes(key)} disabled={disabled || releaseSetDisabled || !releaseSelection.includes(key) && releaseSelection.length >= 50}

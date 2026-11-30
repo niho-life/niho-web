@@ -65,7 +65,7 @@ Studio-native site はごみ箱を含めて Site ごとに最大500 CMS item ID�
 
 Studio-native CMS は同じ `CmsSchema` と項目の `fieldId` を使い、テキスト・長文・URL・slug の field ID ごとに翻訳 overlay を作ります。Studio は翻訳サービスを接続していないため、訳文は人が入力します。手編集は後の自動候補で上書きせず、原文 fingerprint が変わった訳文は再確認が必要です。安全な parser / serializer を持たない Studio の rich-text field は翻訳項目として扱わず、値が入っている項目を locale snapshot から省きます。
 
-翻訳 workspace は現在の CMS 下書きを原文として表示し、項目を保存・確認します。`cms.localization.release.plan` は原文 locale の公開 snapshot にある項目だけを候補にし、全訳文がその公開版と一致して確認済みの項目を新しい locale revision として固定します。未完了・未確認・原文更新後の項目は公開 snapshot から省き、原文 locale の値へフォールバックしません。参照（`reference`）は同じ locale の release の中で解決するので、その locale に無い項目への参照は locale revision から外し、必須の参照が空になった項目は省きます。`cms.localization.release.apply` は route table と現在の target release を再確認してから、locale 専用の不変 CMS snapshot と公開 pointer を更新します。原文 locale の pointer は変わりません。公開 route は `/{locale}/cms/...` で、固定ページや別 route との衝突を検査します。
+翻訳 workspace は現在の CMS 下書きを原文として表示し、項目を保存・確認します。`cms.localization.release.plan` は原文 locale の公開 snapshot にある項目だけを候補にし、全訳文がその公開版と一致して確認済みの項目を新しい locale revision として固定します。未完了・未確認・原文更新後の項目は公開 snapshot から省き、原文 locale の値へフォールバックしません。参照（`reference`）は同じ locale の release の中で解決するので、その locale に無い項目への参照は locale revision から外し、必須の参照が空になった項目は省きます。項目単位で公開する計画には `itemKey` を指定し、その項目だけを更新します。他の英語公開項目は現在の版を引き継ぎます。`cms.localization.release.apply` は route table と現在の target release を再確認してから、locale 専用の不変 CMS snapshot と公開 pointer を更新します。原文 locale の pointer は変わりません。公開 route は `/{locale}/cms/...` で、固定ページや別 route との衝突を検査します。
 
 CMS 定義は Site ごとに一つです。editor は項目を翻訳して locale snapshot を公開できます。定義の変更・適用は owner のみです。Studio-native の CMS snapshot と固定ページは別の CAS / snapshot で公開し、同じ切替にはまとめません。外部 host も CMS 全体の locale snapshot を一単位として公開します。自サイトの認証、保存先、配信・公開 pointer は host が管理します。
 
@@ -106,6 +106,8 @@ Studio-native の1サイトに保存できる CMS 項目は、全コレクショ
 GUI、Access 人トークン、Access サービスの現在の権限を操作ごとに照合します。定義の適用は人の owner のみです。プレビューの参照IDはURLに載せず、ログ・履歴・公開 snapshot にも含めません。読み込み応答は no-store / no-referrer / noindex。使い切った参照ID、期限切れ、対象の下書きが更新された参照IDは404になります。
 
 locale 公開の確認・適用は `niho-edit --studio localization-release-read`、`localization-release-prepare`、`localization-release-apply` からも同じ Studio CMS 操作を呼びます。準備は publish 操作、`releaseId: null`、`resumeToken: null` と一意な `operationId` を入力し、適用は準備済み `confirmationToken` を使います。
+
+Studio 内で一項目だけ英語公開する場合は `niho-edit --studio localization-item-release-prepare <itemKey>` を使います。準備要求の `itemKey` が指定する訳だけを更新し、他の英語公開項目は現在の版を保ちます。
 
 既存の共通 `cms.schema` / `cms.list` / `cms.read` には従来の DTO を返します。同じ `/api/edit/v1` の形式で書き込む Studio クライアントは、`X-Studio-CMS-Version: 2` を送ります。このヘッダーによって版を宣言した要求は内部の v2 revision、release、outbox で処理します。宣言のない書込みは `409 unsupported_version` です。公開 apply の受領応答は再送時も保持されます。v2 の `cms.release.status` は受領記録に加えて outbox の `pending` / `delivered` / `dead` と失敗理由を返し、legacy の `cms.operation-status` は配信後の結果を取得できます。
 

@@ -1,6 +1,14 @@
 # Studio 経由の niho-edit
 
-Node.js 22 以上で `niho-edit --studio` を使う。origin は Studio の管理 origin を指定する。Cloudflare Access Service Auth の資格情報は `CF_ACCESS_CLIENT_ID` と `CF_ACCESS_CLIENT_SECRET` で渡す。Studio-native site を人として操作するときは、短時間の Access application token を `NIHO_EDIT_TOKEN` で渡す。
+Node.js 22 以上で `niho-edit --studio` を使う。origin は Studio の管理 origin を指定する。Cloudflare Access Service Auth の資格情報は `CF_ACCESS_CLIENT_ID` と `CF_ACCESS_CLIENT_SECRET` で渡す。Studio-native site を人として操作するときは、短時間の Access application token を `NIHO_EDIT_TOKEN` で渡すか、`cloudflared` のローカル認証cacheを利用できます。
+
+## 認証
+
+`--studio` で資格情報を明示しない場合、CLI は `cloudflared access token --app <origin>` で有効な保存済み token を取得します。token がない、または期限切れで、標準入力が対話端末なら `cloudflared access login <origin>` を開始し、取得後のtokenをその呼出しで使います。CLI自身はtokenをファイルや環境変数へ保存しません。`cloudflared` が必要です。非対話実行で保存済みtokenもない場合は `cloudflared_login_required` を返します。
+
+Cloudflareがログイン時に表示する一時URLも認証情報として扱い、チャット・Issue・ログへ貼らないでください。
+
+人の認証は Cloudflare Access の本人確認・ポリシーに従います。application tokenの有効期間はAccessの設定に従い最大1か月です。開発者の手作業を減らすため、普段は `NIHO_EDIT_TOKEN` を都度発行せず、cloudflaredのcacheを使ってください。CIや無人処理では人のcacheを使わず、個別のService Tokenと対象siteだけのD1 grantをSecret Managerから渡します。Service Tokenは既定で1年、APIでは期限なしも指定できますが、長期固定のsecretではなく期限付き発行と定期ローテーションを推奨します。
 
 Studio-native site の共通SEO設定は owner 権限で読み書きできます。`site-seo-read` は `{ settings, version }` を返します。`site-seo-save` には編集したsnapshot全体を渡してください。設定は公開許可設定と同じ版を使うため、競合したら再読込して編集を確認します。
 
@@ -140,7 +148,7 @@ niho-edit --studio --origin https://studio.example --site site-id page-change --
 
 ## Studio-native CMS
 
-管理側の Studio origin を指定して `niho-edit --studio` を使います。人として呼ぶ場合は短時間の Access application token を `NIHO_EDIT_TOKEN` に渡します。サービスでは `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` と対象 site の D1 grant を使います。定義の適用は人の owner の権限です。例の origin と site は架空です。
+管理側の Studio origin を指定して `niho-edit --studio` を使います。人として呼ぶ場合は短時間の Access application token を `NIHO_EDIT_TOKEN` に渡すか、上記の `cloudflared` cache を使います。サービスでは `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` と対象 site の D1 grant を使います。定義の適用は人の owner の権限です。例の origin と site は架空です。
 
 ```sh
 niho-edit --studio --origin https://studio.example --site demo-site cms-schema
@@ -194,6 +202,11 @@ Studio-native CMS の翻訳には、共通の `localization-*` CLI を `--studio
 niho-edit --studio --origin https://studio.example --site demo-site localization-release-read
 niho-edit --studio --origin https://studio.example --site demo-site localization-release-prepare --json locale-publish.json > locale-plan.json
 niho-edit --studio --origin https://studio.example --site demo-site localization-release-apply --json locale-apply.json
+# 指定した CMS 項目だけ英語で公開
+niho-edit --studio --origin https://studio.example --site demo-site localization-item-release-prepare <item-key> --json locale-item-publish.json > locale-item-plan.json
+niho-edit --studio --origin https://studio.example --site demo-site localization-release-apply --json locale-item-apply.json
 ```
 
 `locale-publish.json` には `operation: "publish"`、`releaseId: null`、`expectedVersion`、`expectedCurrentVersion: null`、`resumeToken: null`、一意な UUID `operationId` を指定します。CLI は準備時に操作IDを再送キーとして使います。準備応答の `plan.confirmationToken` を使い、`locale-apply.json` に `operation: "publish"`、`expectedVersion`、`confirmationToken`、`resumeToken: null` を指定します。CMS locale 公開では未完了項目を snapshot から省き、日本語への fallback は行いません。詳細は [CMS v2 契約](cms-v2-contract.md#cms-項目の翻訳と-locale-snapshot) を参照してください。
+
+項目単位の公開では `localization-item-release-prepare` に `localization-items-list` が返す `itemKey` を渡します。確認計画には選んだ項目だけが入り、他の英語公開項目は現在の版のまま新しい locale snapshot に引き継がれます。適用入力は通常の `localization-release-apply` と同じです。

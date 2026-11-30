@@ -4,7 +4,7 @@ Studio Worker の配備、D1 migration、secret、切り戻しの手順です。
 
 ## 配備の準備
 
-本番配備は owner の依頼がある場合に行います。同じ環境への配備、migration、切り戻しは同時に行わないでください。Node.js 22.12 以上で `npm ci` を済ませ、対象 Cloudflare account にログインするか、配備に必要な権限を持つ `CLOUDFLARE_API_TOKEN` を実行環境に設定します。Cloudflare の管理画面で Worker、D1、R2、Access application、公開 Worker の domain と検証 Worker の `workers.dev` hostname を照合します。
+本番配備は owner の依頼がある場合に行います。同じ環境への配備、migration、切り戻しは同時に行わないでください。Node.js 22.12 以上で `npm ci` を済ませます。ローカル配備認証には `npx wrangler login --use-keyring` を使います。WranglerはOAuthのrefresh tokenをOS keychainで保護し、期限切れ時に更新できます。CIなどの無人配備では必要な権限だけの `CLOUDFLARE_API_TOKEN` を承認済みsecret管理から渡します。どちらもStudio利用者のAccess認証やsmoke用Service Tokenとは別の認証経路です。Cloudflare の管理画面で Worker、D1、R2、Access application、公開 Worker の domain と検証 Worker の `workers.dev` hostname を照合します。
 
 次の値を、ローカルの非公開設定または承認済みの secret 管理から実行環境へ渡します。配備スクリプトは非公開の一時ファイルを Wrangler 設定として使い、終了時に削除します。値をリポジトリ、ログ、Issue、PR、shell history に記録しないでください。
 

@@ -58,7 +58,10 @@ function page(value: unknown): EditorPage {
   const source = record(value), checked = target(source);
   if (typeof source.title !== "string" || typeof source.path !== "string" || source.kind !== "page"
     || source.visibility !== "public" && source.visibility !== "private" || typeof source.published !== "boolean") throw new Error("ページ一覧が正しくありません。");
-  return { ...checked, title: source.title, path: source.path, kind: "page", visibility: source.visibility, published: source.published };
+  const translationStatus = source.translationStatus === "untranslated" || source.translationStatus === "available" || source.translationStatus === "source-newer"
+    ? source.translationStatus : undefined;
+  return { ...checked, title: source.title, path: source.path, kind: "page", visibility: source.visibility, published: source.published,
+    ...(translationStatus ? { translationStatus } : {}) };
 }
 type Catalog = { readonly sites: readonly EditorSite[]; readonly pages: readonly EditorPage[];
   readonly version?: string; readonly versions?: ReadonlyMap<string, string> };

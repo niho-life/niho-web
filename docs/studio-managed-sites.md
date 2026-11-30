@@ -18,7 +18,7 @@ Project と Site の ID、ページの版はサーバーが発行する。共有
 
 ## メンバー招待とログアウト
 
-owner はメールアドレス、role、期限を指定してメンバーを招待する。作成した招待は Cloudflare Email Service から指定のメールアドレスへ送信し、招待 URL の token は D1 に保存せず SHA-256 hash だけを保存する。メールのリンクを開いた人は招待先アドレス宛の Cloudflare Access One-time PIN でログインし、招待内容を確認してから明示的に承諾する。送信に失敗した場合も招待は保持し、owner に共有用の招待 URL を返す。preview と accept は token、Project/Site、期限、未使用状態、認証済みメールを検証する。token が有効でも認証メールが招待先と異なる場合は `403 invitation_email_mismatch` を返し、招待先のメールアドレスは応答に含めない。
+owner はメールアドレスと role を指定してメンバーを招待する。招待の有効期間は作成時から7日間に固定し、`POST /api/projects/{projectId}/sites/{siteId}/invitations` の `expiresInDays` は `7` だけを受け付ける。作成した招待は Cloudflare Email Service から指定のメールアドレスへ送信し、招待 URL の token は D1 に保存せず SHA-256 hash だけを保存する。メールのリンクを開いた人は招待先アドレス宛の Cloudflare Access One-time PIN でログインし、招待内容を確認してから明示的に承諾する。送信に失敗した場合も招待は保持し、owner に共有用の招待 URL を返す。preview と accept は token、Project/Site、期限、未使用状態、認証済みメールを検証する。token が有効でも認証メールが招待先と異なる場合は `403 invitation_email_mismatch` を返し、招待先のメールアドレスは応答に含めない。
 
 Studio は招待 URL を読み取った後、token をアドレス欄から除く。アカウント切替では同じ招待へ戻れるよう token をタブ単位の `sessionStorage` に最大10分だけ保持し、Cloudflare Access の logout `returnTo` には含めない。Access JWT、個人情報、招待 token をアプリのログには出さない。
 
@@ -75,9 +75,11 @@ GA4 には計測用に限定した接続先を許可する。標準操作の run
 
 ## CLI認証
 
-既存外部ホストと、operatorが明示的にgrantを設定済みのStudio-native siteは、従来のAccess service tokenと期限付きD1 grantを使える。新規Projectにservice grantがない場合は、Cloudflare Accessでmember本人が取得した短時間のapplication tokenを `cf-access-token` headerで受ける。Workerはブラウザと同じAccess JWT署名・issuer・audience・期限・subject・email検証を再利用し、さらに現在のD1 membershipへ固定する。人の CLI はこの短期 token を `NIHO_EDIT_TOKEN` で渡す。サイト移行ではAccess Service Authと専用 `site.migration-import` grantを使える。このgrantは owner が対象Project/Siteだけに委任し、期限をService Tokenに合わせ、取込後に削除する。ページ編集・公開のgrantには変換されない。
+既存外部ホストと、operatorが明示的にgrantを設定済みのStudio-native siteは、従来のAccess service tokenと期限付きD1 grantを使える。新規Projectにservice grantがない場合は、Cloudflare Accessでmember本人が取得した短時間のapplication tokenを `cf-access-token` headerで受ける。Workerはブラウザと同じAccess JWT署名・issuer・audience・期限・subject・email検証を再利用し、さらに現在のD1 membershipへ固定する。人の CLI は `NIHO_EDIT_TOKEN` を明示するか、`cloudflared` が保存したtokenを利用できる。サイト移行ではAccess Service Authと専用 `site.migration-import` grantを使える。このgrantは owner が対象Project/Siteだけに委任し、期限をService Tokenに合わせ、取込後に削除する。ページ編集・公開のgrantには変換されない。
 
-CLIはtoken、service credential、Access subjectを標準出力へ含めない。操作IDを使う共通 API は、同じ actor・対象サイトの再送と異なる内容での操作ID再利用を区別する。取得手順は [Studio CLI](studio-cli.md) と [CloudflareのCLI向けAccess手順](https://developers.cloudflare.com/cloudflare-one/tutorials/cli/) を参照する。
+無人処理には目的・対象siteごとのAccess Service Tokenと最小限のD1 grantを使い、Secret Managerで保管する。Cloudflareは1年を既定とし、期限なしも許可する。期限なしの固定secretを避け、期限付き発行と計画的な更新・secretローテーションを選ぶ。token期限の更新にはAccess Service Tokens Write相当のCloudflare API権限が要るため、その権限を通常のniho-edit環境へ渡さない。
+
+niho-editのJSON結果はtoken、service credential、Access subjectを標準出力へ含めない。cloudflaredがログイン時に表示する一時URLは認証情報なので、チャット・Issue・ログへ貼らない。操作IDを使う共通 API は、同じ actor・対象サイトの再送と異なる内容での操作ID再利用を区別する。取得手順は [Studio CLI](studio-cli.md) と [CloudflareのCLI向けAccess手順](https://developers.cloudflare.com/cloudflare-one/tutorials/cli/) を参照する。
 
 ## 画像ライブラリ
 
@@ -115,6 +117,8 @@ Studio の固定ページ設定では `localBusiness`・`faqPage`・`place` も�
 編集 preview は actor、site/page、page version、CMS schema revision、選択した item と参照先 item の各 revision に結び付いた5分・一回限り token を使い、公開配信や履歴へ下書きを含めません。schema 移行計画は保存中の全 page bindings を検査します。固定ページの公開要求は detail slug ごとの path を現在の固定ページ・予約 URL・CMS route と照合します。CMS image の公開表示は素材 manifest と配信を含む #379 / #380 完了後に有効になります。
 
 ## CMS の公開と復旧
+
+Studio の CMS 一覧は、現在の定義と項目の値が公開版と一致する項目を「公開中」と表示する。同じ値を保存し直した場合も、表示と未公開の変更一覧が一致する。CMS の定義が変わったときは、新しい定義での公開が必要な項目を「変更あり」と表示する。
 
 CLI からの項目公開は `cms.publish-now` に項目版と operation ID を渡す1要求で受領します。同じ actor・ID・入力の再送は同じ受領結果を返します。`cms.operation-status` は公開ジョブの結果を返します。公開予約・複数項目の選択・定義移行は CMS v2 の各操作で扱います。
 

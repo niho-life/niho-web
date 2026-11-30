@@ -18,6 +18,11 @@ import { circlesDefinition, postsDefinition, tagsDefinition } from "./collection
 
 const siteId = "demo-site", locale = "ja", now = "2026-11-26T10:00:00Z", later = "2026-11-26T12:00:00Z";
 const owner = { siteId, actorId: "owner-fake" }, editor = { siteId, actorId: "editor-fake" };
+// These guards measure synchronous algorithm cost, not time spent waiting for a busy host.
+function cpuTimeMs(started) {
+  const elapsed = process.cpuUsage(started);
+  return (elapsed.user + elapsed.system) / 1_000;
+}
 const fieldId = (key) => key === null ? null : `field-${key}`;
 const definition = (source) => ({ ...source, titleField: fieldId(source.titleField), slugField: fieldId(source.slugField),
   imageField: fieldId(source.imageField), subtitleField: fieldId(source.subtitleField),
@@ -893,12 +898,12 @@ test("route planning indexes fixed paths for large CMS collections", () => {
   const routes = Array.from({ length: 25_000 }, (_, index) => ({
     collectionId: "posts", itemId: `post-${index}`, path: `/posts/post-${index}`
   }));
-  const started = Date.now();
+  const started = process.cpuUsage();
   const plan = planCmsRouteTable({ current: { siteId, locale, revision: "routes-ja-1", reservations: [] },
     siteId, locale, expectedRevision: "routes-ja-1", nextRevision: "routes-ja-2", routes, redirects: [] });
   assert.equal(plan.problems.length, 0);
   assert.equal(plan.table.reservations.length, routes.length);
-  assert.ok(Date.now() - started < 5_000, "25,000 fixed path candidates should be planned without quadratic scans");
+  assert.ok(cpuTimeMs(started) < 5_000, "25,000 fixed path candidates should be planned without quadratic scans");
 });
 
 test("schema migration indexes existing CMS routes and release planning rejects an oversized route table", () => {
@@ -912,12 +917,12 @@ test("schema migration indexes existing CMS routes and release planning rejects 
   }
   const routeTable = { siteId, locale, revision: "routes-ja-migration", reservations };
   const nextSchema = { ...structuredClone(host.schema), schemaRevision: "schema-migration" };
-  const started = Date.now();
+  const started = process.cpuUsage();
   const migration = planCmsMigrationWithRouteTables({ before: host.schema, next: nextSchema, items, routeTables: [routeTable],
     expectedRouteTableVersions: [{ locale, revision: routeTable.revision }] });
   assert.ok(migration);
   assert.deepEqual(migration.problems, []);
-  assert.ok(Date.now() - started < 5_000, "25,000 existing CMS routes should be checked without quadratic scans");
+  assert.ok(cpuTimeMs(started) < 5_000, "25,000 existing CMS routes should be checked without quadratic scans");
 
   host.routeTables[0] = { siteId, locale, revision: "routes-ja-full", reservations: Array.from({ length: 100_000 }, (_, index) => ({
     kind: "fixed-page", path: `/fixed/page-${index}`, reservationId: `fixed-${index}`,
@@ -929,10 +934,10 @@ test("schema migration indexes existing CMS routes and release planning rejects 
 });
 
 test("release planning indexes prior item routes and rejects generated redirects over the limit", () => {
-  const large = largeReleaseFixture(25_000), started = Date.now();
+  const large = largeReleaseFixture(25_000), started = process.cpuUsage();
   const unchanged = planCmsRelease(large.input, "large-release", large.context);
   assert.equal(unchanged.status, "ready");
-  assert.ok(Date.now() - started < 5_000, "25,000 existing CMS routes should be matched without quadratic scans");
+  assert.ok(cpuTimeMs(started) < 5_000, "25,000 existing CMS routes should be matched without quadratic scans");
 
   const changing = largeReleaseFixture(12_501, true);
   const explicitRedirects = Array.from({ length: 12_500 }, (_, index) => ({

@@ -1,4 +1,6 @@
-export const NIHO_EDIT_USAGE = `niho-edit --origin <https-origin> --site <site-id> mcp
+export const NIHO_EDIT_USAGE = `Studio認証: --studio は NIHO_EDIT_TOKEN、Access Service Auth、または cloudflared の保存済みAccess tokenを使います。保存済みtokenがない/期限切れの場合、対話端末では cloudflared のログインを開始します。自動実行には対象siteだけにgrantしたService Tokenを使ってください。
+
+niho-edit --origin <https-origin> --site <site-id> mcp
 niho-edit --origin <https-origin> --site <site-id> discover
 niho-edit [--studio] --origin <https-origin> --site <site-id> read <page-id> --locale <locale>
 niho-edit --origin <https-origin> --site <site-id> outline <page-id> --locale <locale> [--node <id>] [--depth <n>]
@@ -87,6 +89,7 @@ niho-edit --origin <https-origin> --site <site-id> localization-catalog-advance 
 niho-edit --origin <https-origin> --site <site-id> localization-preview <item-key> <preview-id> [--cursor <cursor>]
 niho-edit --origin <https-origin> --site <site-id> localization-release-read
 niho-edit --origin <https-origin> --site <site-id> localization-release-prepare --json <input-file|->
+niho-edit --studio --origin <studio-origin> --site <site-id> localization-item-release-prepare <item-key> --json <input-file|->
 niho-edit --origin <https-origin> --site <site-id> localization-release-apply --json <input-file|->
 niho-edit --origin <https-origin> --site <site-id> localization-settings-save --json <input-file|->
 
