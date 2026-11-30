@@ -1,5 +1,6 @@
 import { parseFragment, type DefaultTreeAdapterTypes } from "parse5";
-import type { ElementAttributes, ElementNode, ElementTag, PageNode } from "../src/types.js";
+import { declarationCss, isStyleProperty, parseStyle } from "../src/style-values.js";
+import type { ElementAttributes, ElementNode, ElementTag, NodeStyle, PageNode, StyleProperty, StyleValue } from "../src/types.js";
 import { isSafePublicLink, isSafePublicUrl } from "../src/validation-utils.js";
 import { escapeHtml } from "./managed-cms-model.js";
 
@@ -25,6 +26,22 @@ const BLOCKS: ReadonlyMap<string, ElementTag> = new Map<string, ElementTag>([["p
 const INLINE: ReadonlyMap<string, ElementTag> = new Map<string, ElementTag>([["strong", "strong"], ["b", "strong"], ["em", "em"], ["i", "em"], ["small", "small"]]);
 /** 段落と見出しの中身は、公開ページでも文の要素だけです。 */
 const TEXT_ONLY = new Set<ElementTag>(["p", "h2", "h3", "h4"]);
+/** 本文節点は文字組み・余白・境界線・画像サイズのみ。配置と位置指定はページ側で決めます。 */
+const RICH_TEXT_STYLE_PROPERTIES = new Set<StyleProperty>([
+  "color", "backgroundColor", "fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing", "wordSpacing", "fontVariantEastAsian", "textAlign",
+  "width", "height", "minWidth", "maxWidth", "minHeight", "maxHeight", "margin", "marginTop", "marginRight", "marginBottom", "marginLeft",
+  "padding", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "borderColor", "borderTopColor", "borderRightColor", "borderBottomColor",
+  "borderLeftColor", "borderWidth", "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth", "borderStyle", "borderTopStyle",
+  "borderRightStyle", "borderBottomStyle", "borderLeftStyle", "borderRadius", "objectFit", "overflowWrap", "wordBreak", "listStyleType",
+  "listStylePosition", "verticalAlign", "fontStyle", "textDecorationLine"
+]);
+const RICH_TEXT_SHORTHAND_SIDES: Partial<Record<StyleProperty, readonly [StyleProperty, StyleProperty, StyleProperty, StyleProperty]>> = {
+  margin: ["marginTop", "marginRight", "marginBottom", "marginLeft"],
+  padding: ["paddingTop", "paddingRight", "paddingBottom", "paddingLeft"],
+  borderWidth: ["borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth"],
+  borderStyle: ["borderTopStyle", "borderRightStyle", "borderBottomStyle", "borderLeftStyle"],
+  borderColor: ["borderTopColor", "borderRightColor", "borderBottomColor", "borderLeftColor"]
+};
 /** 目次の飛び先（STUDIO の見出し ID）。ページの他の要素と重ならない形だけを残します。 */
 const HEADING_ID = /^index_[A-Za-z0-9_-]{1,64}$/u;
 const REL = /^(?:noopener|noreferrer|nofollow|sponsored|ugc)$/u;
@@ -53,8 +70,32 @@ function sourceText(nodes: readonly SourceNode[]): PageNode[] {
 /** `headingIds` を共有すると、1ページに本文が複数回出ても見出し ID は重複しません。 */
 export function cmsRichTextNodes(html: string, newId: () => string, headingIds = new Set<string>()): PageNode[] {
   const attribute = (element: SourceElement, name: string) => element.attrs.find((entry) => entry.name === name && !entry.namespace)?.value;
-  const element = (tag: ElementTag, children: PageNode[], attrs?: ElementAttributes): ElementNode =>
-    ({ type: "element", id: newId(), tag, ...(attrs && Object.keys(attrs).length ? { attrs } : {}), children });
+  function style(source: SourceElement): NodeStyle | undefined {
+    const raw = attribute(source, "style")?.trim();
+    if (!raw || raw.length > 4096) return undefined;
+    const base: Partial<Record<StyleProperty, StyleValue>> = {};
+    for (const declaration of raw.split(";").slice(0, 64)) {
+      const separator = declaration.indexOf(":");
+      if (separator < 1) continue;
+      const cssName = declaration.slice(0, separator).trim().toLowerCase();
+      const propertyName = cssName.replace(/-([a-z])/gu, (_match, letter: string) => letter.toUpperCase());
+      if (!isStyleProperty(propertyName) || !RICH_TEXT_STYLE_PROPERTIES.has(propertyName)) continue;
+      const value = declaration.slice(separator + 1).trim();
+      if (!value || value.length > 256) continue;
+      try {
+        const parsed = parseStyle({ base: { [propertyName]: value } }, {}, "richText.style", {}, false).base?.[propertyName];
+        if (typeof parsed !== "string") continue;
+        const sides = RICH_TEXT_SHORTHAND_SIDES[propertyName];
+        if (!sides) { base[propertyName] = parsed; continue; }
+        const parts = parsed.split(/\s+/u);
+        const values = [parts[0], parts[1] ?? parts[0], parts[2] ?? parts[0], parts[3] ?? parts[1] ?? parts[0]];
+        for (let index = 0; index < sides.length; index++) base[sides[index]!] = values[index]!;
+      } catch { /* Ignore unsupported or unsafe CSS declarations individually. */ }
+    }
+    return Object.keys(base).length ? { base } : undefined;
+  }
+  const element = (tag: ElementTag, children: PageNode[], attrs?: ElementAttributes, nodeStyle?: NodeStyle): ElementNode =>
+    ({ type: "element", id: newId(), tag, ...(attrs && Object.keys(attrs).length ? { attrs } : {}), ...(nodeStyle ? { style: nodeStyle } : {}), children });
 
   function image(source: SourceElement): PageNode[] {
     const src = attribute(source, "src")?.trim();
@@ -64,7 +105,7 @@ export function cmsRichTextNodes(html: string, newId: () => string, headingIds =
       const size = attribute(source, name)?.trim();
       if (size && SIZE.test(size)) attrs[name] = Number(size);
     }
-    return [element("img", [], attrs)];
+    return [element("img", [], attrs, style(source))];
   }
 
   const inside = (context: Context): Context => ({ ...context, depth: context.depth + 1, level: context.level + 1 });
@@ -79,7 +120,7 @@ export function cmsRichTextNodes(html: string, newId: () => string, headingIds =
       if (!rel.includes("noopener")) rel.push("noopener");
     }
     if (rel.length) attrs.rel = [...new Set(rel)].join(" ");
-    return [element("a", convert(source.childNodes, { ...inside(context), phrasing: true, link: true }), attrs)];
+    return [element("a", convert(source.childNodes, { ...inside(context), phrasing: true, link: true }), attrs, style(source))];
   }
 
   /** ul / ol の直下は li だけです。ほかの内容は項目にまとめます。 */
@@ -93,7 +134,7 @@ export function cmsRichTextNodes(html: string, newId: () => string, headingIds =
     for (const node of nodes) {
       if ("tagName" in node && node.tagName === "li" && node.namespaceURI === HTML_NAMESPACE) {
         flush();
-        items.push(element("li", convert(node.childNodes, inside(context))));
+        items.push(element("li", convert(node.childNodes, inside(context)), undefined, style(node)));
       } else loose.push(...convert([node], inside(context)));
     }
     flush();
@@ -114,15 +155,20 @@ export function cmsRichTextNodes(html: string, newId: () => string, headingIds =
       if (name === "hr") return context.phrasing ? [] : [element("hr", [])];
       if (name === "img") return image(node);
       if (name === "a") return link(node, context);
+      if (name === "span") {
+        const children = convert(node.childNodes, { ...inside(context), phrasing: true });
+        const nodeStyle = style(node);
+        return nodeStyle ? [element("span", children, undefined, nodeStyle)] : children;
+      }
       if (name === "td" || name === "th") return [...unwrapped(), { type: "text", text: " " }];
       const inline = INLINE.get(name);
-      if (inline) return [element(inline, convert(node.childNodes, { ...inside(context), phrasing: true }))];
+      if (inline) return [element(inline, convert(node.childNodes, { ...inside(context), phrasing: true }), undefined, style(node))];
       // li は一覧の中でだけ使えます。一覧の外に置かれた li は区切りの要素にします。
       const block = name === "li" ? "div" : BLOCKS.get(name);
       if (!block || context.phrasing) return unwrapped();
       if (block === "ul" || block === "ol") {
         const items = listItems(node.childNodes, inside(context));
-        return items.length ? [element(block, items)] : [];
+        return items.length ? [element(block, items, undefined, style(node))] : [];
       }
       const attrs: ElementAttributes = {};
       const id = attribute(node, "id");
@@ -130,7 +176,7 @@ export function cmsRichTextNodes(html: string, newId: () => string, headingIds =
         headingIds.add(id);
         attrs.id = id;
       }
-      return [element(block, convert(node.childNodes, { ...inside(context), phrasing: TEXT_ONLY.has(block) }), attrs)];
+      return [element(block, convert(node.childNodes, { ...inside(context), phrasing: TEXT_ONLY.has(block) }), attrs, style(node))];
     });
   }
 
@@ -157,7 +203,12 @@ export function renderCmsRichTextHtml(nodes: readonly PageNode[], includeImage: 
     if (node.type !== "element") return "";
     if (node.tag === "img" && !includeImage(String(node.attrs?.src))) return "";
     const attrs = Object.entries(node.attrs ?? {}).map(([name, value]) => ` ${name}="${escapeHtml(value)}"`).join("");
-    if (node.tag === "img" || node.tag === "br" || node.tag === "hr") return `<${node.tag}${attrs}>`;
-    return `<${node.tag}${attrs}>${renderCmsRichTextHtml(node.children, includeImage)}</${node.tag}>`;
+    const css = Object.entries(node.style?.base ?? {}).flatMap(([property, value]) => {
+      if (!isStyleProperty(property) || !RICH_TEXT_STYLE_PROPERTIES.has(property) || typeof value === "object") return [];
+      try { return [declarationCss(property, value as StyleValue)]; } catch { return []; }
+    }).join("");
+    const styleAttribute = css ? ` style="${escapeHtml(css)}"` : "";
+    if (node.tag === "img" || node.tag === "br" || node.tag === "hr") return `<${node.tag}${attrs}${styleAttribute}>`;
+    return `<${node.tag}${attrs}${styleAttribute}>${renderCmsRichTextHtml(node.children, includeImage)}</${node.tag}>`;
   }).join("");
 }

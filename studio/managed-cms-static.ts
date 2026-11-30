@@ -132,7 +132,7 @@ async function renderCmsRoute(snapshot: CmsReleaseSnapshot, candidate: CmsStatic
       });
     body = `<ul>${links.map((link) => `<li><a href="${escapeHtml(prefix + link.path)}">${escapeHtml(link.title)}</a></li>`).join("")}</ul>`;
   }
-  const head = await managedPublicHead({ measurementId: policy.seo.ga4MeasurementId, imageSources });
+  const head = await managedPublicHead({ measurementId: policy.seo.ga4MeasurementId, imageSources, inlineStyles: true });
   const seo = policy.seo, effectiveSiteName = seo.siteName ?? siteName;
   description ||= seo.description ?? "";
   const noindex = seo.robotsPolicy === "noindex";
