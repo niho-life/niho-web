@@ -1279,11 +1279,12 @@ async function managedPublicationSources(db: ManagedD1, siteId: string,
   // A JSON target list keeps this to one indexed D1 lookup without a growing placeholder list.
   const result = await db.prepare(`SELECT version.site_id, version.page_id, version.locale, version.revision,
       version.document_json, version.document_key, version.document_digest, version.bindings_json
-    FROM json_each(?2) AS target JOIN managed_page_versions AS version
-      ON version.page_id = json_extract(target.value, '$.pageId')
+    FROM json_each(?2) AS target
+    CROSS JOIN managed_page_versions AS version
+    WHERE version.site_id = ?1
+      AND version.page_id = json_extract(target.value, '$.pageId')
       AND version.locale = json_extract(target.value, '$.locale')
-      AND version.revision = json_extract(target.value, '$.revision')
-    WHERE version.site_id = ?1`)
+      AND version.revision = json_extract(target.value, '$.revision')`)
     .bind(siteId, JSON.stringify([...unique.values()])).all<ManagedPublicationSource>();
   if (!result.success || !result.results) throw new Error("managed publication source lookup failed");
   for (const source of result.results) sources.set(publicationSourceKey(source.page_id, source.locale, source.revision), source);

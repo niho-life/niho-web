@@ -3330,6 +3330,9 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
     assert.match(sourceReads[0].query, /json_each\(\?2\)/u);
     const sourceTargets = JSON.parse(sourceReads[0].params[1]);
     assert.deepEqual(sourceTargets.map(({ pageId }) => pageId), [page.pageId], "the complete source read is constrained to the selected page");
+    const sourcePlan = h.sqlite.prepare(`EXPLAIN QUERY PLAN ${sourceReads[0].query}`).all(...sourceReads[0].params);
+    assert.ok(sourcePlan.some(({ detail }) => /SEARCH version USING (?:PRIMARY KEY|INDEX [^ ]+) \(site_id=\? AND page_id=\? AND locale=\? AND revision=\?\)/u.test(detail)),
+      "page-version sources are looked up by the complete composite key for each selected target");
     const publicationSnapshots = h.queryLog.filter(({ query }) => query.includes("ORDER BY mp.path, mp.locale LIMIT 500"));
     assert.ok(publicationSnapshots.length >= 2, "the change read and publish request both inspect publication metadata");
     assert.ok(publicationSnapshots.every(({ query }) => !/current_version\.document_json|published_version\.document_json|current_version\.bindings_json AS|published_version\.bindings_json AS/u.test(query)),
