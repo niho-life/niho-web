@@ -8,7 +8,7 @@
 
 - Studio-native Site に鎌倉の全ページ・CMS 詳細・日英・素材が入り、検証用 host で確認済みであること。取込・確定は[鎌倉サイトの取込手順](kamakura-site-import.md)に従います。
 - `npm run studio:public:release` が成功し、新しい公開配信 Worker が検証用 `workers.dev` host から HTML を返すこと。このコマンドは検証用 Worker を配備して smoke を行い、独自 hostname の binding は変更しません。
-- 検証用 host で固定ページ、CMS 詳細、フォーム、埋め込み、計測、画像を確認すること。フォームはテストデータを使います。
+- 同じ検証 Site の全量公開で、公開権限のある CLI による所要時間、公開を失敗させた場合の旧版の維持、履歴からの復元を確認します。スタッフ本人が GUI から、AI が CLI から固定ページと CMS 項目の編集・公開を試します。英語の手動公開・画像・フォーム・計測も確認し、結果を [#491](https://github.com/niho-life/niho-web/issues/491) に集約します。フォームはテストデータを使います。
 - Studio の host 設定に、本番 hostname が path prefix `/`・主 host・`noindex=false` で登録され、検証用 host は `noindex=true` で登録されていること。
 - 作業前に現在の hostname binding の種類・pattern と、割当て中の旧 Worker を非公開の運用記録へ控えること。DNS の type / name / target / proxy / TTL も控え、作業中は変更しません。
 - 最終 export と対応する SHA-256、素材の checksum、取込先 Site を非公開の作業先で特定できること。
@@ -31,10 +31,11 @@
 
 1. [取込手順](kamakura-site-import.md)の plan で最終 export を検査し、エラー・未解決素材・競合がないことを確認します。
 2. 同じ export、SHA-256、素材、対応表を使って本番 Site へ apply し、全項目を取り込んでから finalize します。検証用 host は `noindex=true` のままにします。
-3. 非公開の移行対応表に記録した対象ページの `meta.structuredData` を確認し、必要ならページ設定または `niho-edit --studio` で `localBusiness`・`faqPage`・`place` を保存します。`FAQPage` は質問と回答が本文の `<details><summary>` で対応していることを確認します。
+3. 非公開の移行対応表に記録した対象ページの `meta.structuredData` を確認します。`FAQPage` は質問と回答が本文の `<details><summary>` で対応していることを確認します。取込後に必要なページの修正は、この切替で公開するページと版を非公開の記録に控えます。
 4. 本番 hostname が主 host、検証用 host が noindex のままになっていることを確認します。公開用 Site SEO の `robotsPolicy` を `index` に設定し、組織情報や OGP 画像を最終値にします。
-5. 本番 Site で `niho-edit --studio ... publish --all` を実行します。完了結果の `elapsedMs` と `urls` 件数を記録します。
-6. 検証用 host で全量の応答に `noindex, nofollow` が付くこと、`robots.txt` がクロールを許可すること、sitemap と llms.txt が空であることを確認します。robots.txtで拒否するとクローラーがページの noindex を確認できません。
+5. 本番 Site で `niho-edit --studio ... publish --site` を実行し、保存した本番ドメインと SEO 設定を公開します。`publish --all` は現在の公開設定で再生成する保守操作です。検証版の目録がある状態では、検証用の URL と `noindex` を引き継ぎます。完了結果の `elapsedMs` と変更 URL 件数を記録します。
+6. フォームは本番の親 origin と公開 path の接続参照を用意し、対象ページに設定します。手順3の修正と合わせ、必要なページだけを対象と版を指定して公開します。編集者の作業中の下書きも対象にする `publish --changed` は切替手順に使いません。
+7. 現在の公開目録と保存済み生成物を照合し、本番向け canonical・日英の hreflang・sitemap の URL と `index` 方針を確認します。検証用 host は別途 HTTP で確かめ、応答に `X-Robots-Tag: noindex, nofollow` が付き、`robots.txt` がクロールを許可し、sitemap と llms.txt が空であることを確認します。
 
 ### 4. Worker を付け替える
 
@@ -71,5 +72,9 @@ curl -fsS "https://${PUBLIC_HOST}/sitemap.xml" | rg -F "https://${PUBLIC_HOST}/"
 2. 本番 hostname のトップと主要 URL が旧サイトから返り、旧サイトの canonical・robots.txt・sitemap.xml が復旧したことを確認します。
 3. 新しい Studio Site、公開物、最終 export は調査用に保持します。原因を直し、検証用 host で受入をやり直すまで再切替しません。
 4. 旧 Worker の復旧確認後、鎌倉の編集を再開できます。
+
+## 旧ホストの撤去
+
+切替直後の受入と切戻し経路の確認が済んだら、旧サイトの編集・再ビルドを止め、旧配備と Studio の鎌倉中継の撤去を続けて行います。切替前に最終 export の再読込と checksum を確認し、旧保存先は読み取り専用のアーカイブとして保管します。撤去前に、新サイトの画像・ダウンロード・フォームが旧 Worker に依存していないことを、生成物と配信応答で確かめます。撤去の作業は [kamakura-site #492](https://github.com/niho-life/kamakura-site/issues/492) と [niho-web #492](https://github.com/niho-life/niho-web/issues/492) で扱います。
 
 Cloudflare の画面名や binding の操作は変更される場合があるため、作業時は公式の [Custom Domains 手順](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) と [Routes 手順](https://developers.cloudflare.com/workers/configuration/routing/routes/) を確認します。
