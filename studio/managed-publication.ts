@@ -465,7 +465,7 @@ async function createDiscoveryFiles(bucket: PublishedSiteObjectStore, siteId: st
     return `<url><loc>${xmlEscape(absolute(route))}</loc>${lastmod}${languages}</url>`;
   }).join("");
   const sitemap = `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">${sitemapEntries}</urlset>`;
-  const robots = input.robotsPolicy === "noindex" ? "User-agent: *\nDisallow: /\n"
+  const robots = input.robotsPolicy === "noindex" ? "User-agent: *\nAllow: /\n"
     : `User-agent: *\nAllow: /\nSitemap: ${new URL("sitemap.xml", base.href.endsWith("/") ? base : `${base.href}/`).href}\n`;
   const pageLines = routes.map((route) => `- [${markdownText(route.title || route.path)}](${absolute(route)})${route.description ? `: ${markdownText(route.description)}` : ""}`);
   const siteName = markdownText(input.siteName || "Site");
@@ -511,7 +511,7 @@ const MAX_CACHED_MANIFESTS = 32;
 const EDGE_CACHE_SECONDS = 3600;
 const NOINDEX_DISCOVERY_ETAGS: Readonly<Record<string, string>> = {
   "/sitemap.xml": '"418dbdd4fc8c089c5e66a57636e085689ab9f24e3a9393b6fa7cf854ccb07bac"',
-  "/robots.txt": '"331ea9090db0c9f6f597bd9840fd5b171830f6e0b3ba1cb24dfa91f0c95aedc1"',
+  "/robots.txt": '"16ceb5ee3e0dc13aa9adf31a3ebbe45a1d965b8c2b9f72eaf84e5911e140ed95"',
   "/llms.txt": '"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"',
 };
 type Lookup<T> = Map<string, { readonly value: T; readonly expiresAt: number }>;
@@ -714,7 +714,7 @@ async function publishedDiscovery(request: Request, env: PublicEnv, path: string
   if (responseNoindex) {
     const body = path === "/sitemap.xml"
       ? `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml"></urlset>`
-      : path === "/robots.txt" ? "User-agent: *\nDisallow: /\n" : "";
+      : path === "/robots.txt" ? "User-agent: *\nAllow: /\n" : "";
     const etag = NOINDEX_DISCOVERY_ETAGS[path]!;
     headers.set("ETag", etag);
     const notModified = etagMatches(request.headers.get("If-None-Match"), etag);
