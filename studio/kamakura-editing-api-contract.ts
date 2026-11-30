@@ -108,7 +108,9 @@ export async function parseKamakuraEditingApiDiscovery(value: unknown, siteId: s
     for (const source of value.operations) {
       const raw = normalizeLegacyStyleAwarePath(source, siteStylesRequested);
       if (!plainRecord(source) || !plainRecord(raw) || !(exactKeys(raw, ["id", "capability", "method", "path", "inputSchema", "resultSchema", "errors"])
-        || exactKeys(raw, ["id", "capability", "method", "path", "inputSchema", "resultSchema", "errors", "capabilities"]))
+        || exactKeys(raw, ["id", "capability", "method", "path", "inputSchema", "resultSchema", "errors", "capabilities"])
+        || exactKeys(raw, ["id", "capability", "method", "path", "inputSchema", "resultSchema", "errors", "capabilityByInput"])
+        || exactKeys(raw, ["id", "capability", "method", "path", "inputSchema", "resultSchema", "errors", "capabilities", "capabilityByInput"]))
         || typeof raw.id !== "string" || typeof raw.capability !== "string" || typeof raw.method !== "string"
         || typeof raw.path !== "string" || !isSchema(raw.inputSchema) || !isSchema(raw.resultSchema)
         || !Array.isArray(raw.errors) || raw.errors.length > 32 || raw.errors.some((entry) => typeof entry !== "string" || entry.length > 80)) {
