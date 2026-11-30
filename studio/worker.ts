@@ -3123,18 +3123,31 @@ async function studioEditingApi(request: Request, env: Env, url: URL, timing: St
   if (version === "v1" && (path === "capabilities" || operation === "assets.resolve" || operation?.startsWith("pages.") || operation?.startsWith("site.styles.") || operation?.startsWith("site.publication-") || operation === "site.publish")) {
     if (request.method !== "GET" && identity.kind === "human" && accessToken === null &&
       (request.headers.get("Origin") !== url.origin || request.headers.get("Sec-Fetch-Site") !== "same-origin")) return json({ error: "invalid_request" }, 400);
+    let serviceGrantCache: Promise<ReadonlyMap<string, string>> | undefined;
+    const serviceGrants = () => serviceGrantCache ??= env.DB.prepare(`SELECT g.capability, g.delegated_by_subject ${ACTIVE_CLI_GRANTS} ORDER BY g.capability`)
+      .bind(identity.kind === "service" ? identity.clientId : "", registration.project_id, siteId!).all<{ capability: string; delegated_by_subject: string }>()
+      .then((result) => new Map((result.results ?? []).map((grant) => [grant.capability, grant.delegated_by_subject])));
     const pageApi = await managedPageEditingApi(request, store, registration.project_id, siteId!, publicSitesOrigin(env.PUBLIC_SITES_ORIGIN), {
       kind: identity.kind === "human" ? "human" : "machine", subject: actor.id, clientKind: "cli"
     }, async (capability) => {
       if (identity.kind === "human") return { subject: identity.subject, email: identity.email, cli: actor.cli };
+      if (path === "capabilities") {
+        const subject = (await serviceGrants()).get(capability);
+        return subject ? { subject, email: "", cli: true, cliClientId: identity.clientId } : null;
+      }
       const grant = await env.DB.prepare(`SELECT g.delegated_by_subject ${ACTIVE_CLI_GRANTS} AND g.capability = ?4 LIMIT 1`)
         .bind(identity.clientId, registration.project_id, siteId, capability).first<{ delegated_by_subject: string }>();
       return grant ? { subject: grant.delegated_by_subject, email: "", cli: true, cliClientId: identity.clientId } : null;
-    });
+    }, { cacheMembership: path === "capabilities" });
     if (path !== "capabilities" || pageApi.status !== 200 && pageApi.status !== 403) return pageApi;
     const pageOperations = pageApi.ok ? (await pageApi.json() as { operations: unknown[] }).operations : [];
     const capabilities = new Set<CmsCapability>();
-    for (const capability of ["cms.read", "cms.edit", "cms.publish"] as const) if (await store.site(scope, capability)) capabilities.add(capability);
+    if (identity.kind === "service") {
+      const grants = await serviceGrants();
+      for (const capability of ["cms.read", "cms.edit", "cms.publish"] as const) if (grants.has(capability)) capabilities.add(capability);
+    } else {
+      for (const capability of ["cms.read", "cms.edit", "cms.publish"] as const) if (await store.site(scope, capability)) capabilities.add(capability);
+    }
     const cmsOperations = EDITING_OPERATIONS.filter((entry) => {
       const spec = managedCmsLegacySpec(entry.id);
       return spec !== null && capabilities.has(spec[1]);

@@ -356,6 +356,33 @@ testWithD1("release smoke passes against the Studio Worker with only a pages.rea
   await smokeStudio(settings, assets, request, readRegisteredSite);
 });
 
+testWithD1("Studio capability discovery reads service grants and project membership a bounded number of times", async (t) => {
+  const h = await fixture(t, { cms: true });
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Discovery grants", slug: "discovery-grants", locale: "ja" }), 201);
+  const grant = (capability) => h.sqlite.prepare(`INSERT INTO studio_cli_grants (client_id, project_id, site_id, capability, delegated_by_subject)
+      VALUES (?, ?, ?, ?, ?)`).run(SERVICE_CLIENT, site.projectId, site.siteId, capability, OWNER);
+  grant("pages.read");
+  const path = `/api/edit/v1/sites/${site.siteId}/capabilities`;
+  const readOnly = await body(await h.send(MANAGEMENT_ORIGIN, "GET", path, undefined,
+    { cli: true, service: true, token: h.serviceToken }), 200);
+  assert.ok(readOnly.operations.some(({ id }) => id === "pages.inspect"));
+  assert.ok(!readOnly.operations.some(({ id }) => id === "pages.publish"));
+  for (const capability of ["pages.publish", "cms.read", "cms.edit", "cms.publish"]) {
+    grant(capability);
+  }
+  let prepared = 0;
+  const prepare = h.env.DB.prepare;
+  h.env.DB.prepare = (sql) => { prepared += 1; return prepare(sql); };
+  const discovered = await body(await h.send(MANAGEMENT_ORIGIN, "GET", path, undefined,
+    { cli: true, service: true, token: h.serviceToken }), 200);
+  const operationIds = new Set(discovered.operations.map(({ id }) => id));
+  assert.ok(operationIds.has("pages.publish"));
+  assert.ok(operationIds.has("cms.schema"));
+  assert.ok(operationIds.has("cms.create"));
+  assert.ok(operationIds.has("cms.save"));
+  assert.ok(prepared <= 5, `capabilities discovery used ${prepared} D1 statements`);
+});
+
 testWithD1("Studio CLI shares public delivery settings, separate versions and owner grants with the GUI", async (t) => {
   const h = await fixture(t);
   const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "CLI Settings", slug: "cli-settings", locale: "ja" }), 201);
