@@ -802,6 +802,12 @@ test("Kamakura Worker accepts valid long titles and separates contract errors fr
     };
     const invalidLegacySchema = await callEditingApi("/sites/kamakura/capabilities?features=site.styles");
     assert.equal(invalidLegacySchema.status, 502, "unknown legacy schemas fail closed even when operation identity matches");
+    const invalidLegacyBody = await invalidLegacySchema.json();
+    const invalidLegacyLog = bridgeLogs.findLast(([, fields]) => fields.supportId === invalidLegacyBody.supportId);
+    assert.equal(invalidLegacyLog?.[1].contractDiagnostic?.reason, "operation_fingerprint_mismatch");
+    assert.equal(invalidLegacyLog?.[1].contractDiagnostic?.operationId, "pages.apply");
+    assert.match(invalidLegacyLog?.[1].contractDiagnostic?.fingerprintPrefix ?? "", /^[a-f0-9]{16}$/u);
+    assert.equal(JSON.stringify(invalidLegacyLog).includes("inputSchema"), false, "拒否理由だけを記録し、契約本文は記録しない");
     bindingResponseFactory = validLegacyBindingResponseFactory;
   } finally { bindingResponseFactory = currentBindingResponseFactory; }
 

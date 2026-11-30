@@ -28,7 +28,9 @@ import { parseEnglishPublicationAccepted } from "../src/english-publication.js";
 import { parseEditingSiteStylesSnapshot } from "../src/editing-site-styles.js";
 import { EDITING_OPERATIONS, type EditingCapability } from "../src/editing-api.js";
 import { isEditingApiVersion } from "../src/editing-client.js";
-import { parseKamakuraEditingApiDiscovery } from "./kamakura-editing-api-contract.js";
+import {
+  KamakuraEditingApiDiscoveryContractError, type KamakuraEditingApiDiscoveryDiagnostic, parseKamakuraEditingApiDiscovery
+} from "./kamakura-editing-api-contract.js";
 import {
   EDITING_LOCALIZATION_INPUT_BYTES, EDITING_LOCALIZATION_RESULT_BYTES, editingLocalizationCapability,
   editingLocalizationOperation, parseEditingLocalizationInput
@@ -349,7 +351,8 @@ class KamakuraBridgeFailureError extends Error {
     readonly supportId: string,
     readonly operation: KamakuraBridgeOperation,
     readonly category: KamakuraBridgeFailureCategory,
-    readonly upstreamStatus?: number
+    readonly upstreamStatus?: number,
+    readonly contractDiagnostic?: KamakuraEditingApiDiscoveryDiagnostic
   ) {
     super("Kamakura editor bridge request failed");
     this.name = "KamakuraBridgeFailureError";
@@ -1479,13 +1482,14 @@ function kamakuraBridgeOperation(route: EditorRoute): KamakuraBridgeOperation {
   return "english_publication_retry";
 }
 
-/** 秘密・署名・subject・本文は出さない。support ID・操作・分類・上流の status だけ。 */
+/** 秘密・署名・subject・本文は出さず、契約拒否時は理由コードと短い fingerprint だけを記録する。 */
 function logKamakuraBridgeFailure(error: KamakuraBridgeFailureError): void {
   console.warn("NIHO Studio Kamakura bridge failure", {
     supportId: error.supportId,
     operation: error.operation,
     category: error.category,
-    ...(error.upstreamStatus === undefined ? {} : { upstreamStatus: error.upstreamStatus })
+    ...(error.upstreamStatus === undefined ? {} : { upstreamStatus: error.upstreamStatus }),
+    ...(error.contractDiagnostic === undefined ? {} : { contractDiagnostic: error.contractDiagnostic })
   });
 }
 
@@ -1498,9 +1502,10 @@ function kamakuraBridgeFailure(
   supportId: string,
   operation: KamakuraBridgeOperation,
   category: KamakuraBridgeFailureCategory,
-  upstreamStatus?: number
+  upstreamStatus?: number,
+  contractDiagnostic?: KamakuraEditingApiDiscoveryDiagnostic
 ): KamakuraBridgeFailureError {
-  return new KamakuraBridgeFailureError(supportId, operation, category, upstreamStatus);
+  return new KamakuraBridgeFailureError(supportId, operation, category, upstreamStatus, contractDiagnostic);
 }
 
 /**
@@ -1682,7 +1687,7 @@ function parseKamakuraSiteStylesSnapshot(value: unknown) {
 
 async function signedKamakuraEditingApiRequest(request: Request, env: Env, identity: BridgeActor, url: URL, action: string, role?: Role, machineScopes?: readonly EditingCapability[], timing?: StudioRequestTiming): Promise<Response> {
   const supportId = crypto.randomUUID(), operation: KamakuraBridgeOperation = "editing_api";
-  const fail = (category: KamakuraBridgeFailureCategory, status?: number) => kamakuraBridgeFailure(supportId, operation, category, status);
+  const fail = (category: KamakuraBridgeFailureCategory, status?: number, diagnostic?: KamakuraEditingApiDiscoveryDiagnostic) => kamakuraBridgeFailure(supportId, operation, category, status, diagnostic);
   const upstreamSuffix = action.slice(KAMAKURA_EDITING_API_EDITOR_PREFIX.length);
   const cacheableRead = request.method === "GET" && (/^\/sites\/kamakura\/operations\/pages\.read\/[a-z][a-z0-9-]{0,59}$/u.test(upstreamSuffix)
     || upstreamSuffix === "/sites/kamakura/operations/pages.catalog");
@@ -1788,7 +1793,10 @@ async function signedKamakuraEditingApiRequest(request: Request, env: Env, ident
       let discovery: Awaited<ReturnType<typeof parseKamakuraEditingApiDiscovery>>;
       try {
         discovery = await parseKamakuraEditingApiDiscovery(value, KAMAKURA_EDITOR_SITE_ID, url.search === "?features=site.styles");
-      } catch { throw fail("upstream_contract_invalid", response.status); }
+      } catch (error) {
+        throw fail("upstream_contract_invalid", response.status,
+          error instanceof KamakuraEditingApiDiscoveryContractError ? error.diagnostic : undefined);
+      }
       const operations = machineScopes
         ? discovery.operations.filter((entry) => Object.hasOwn(KAMAKURA_MACHINE_OPERATIONS, entry.id)
           && machineScopes.includes(KAMAKURA_MACHINE_OPERATIONS[entry.id]!))
