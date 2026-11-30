@@ -3677,9 +3677,18 @@ testWithD1("site restore keeps the pinned CMS release and styles on the next pub
   await editFooter("Newer shared footer");
   const moved = (await site.read("cms.items.save", { ...versioned(f.second), values: values("Second moved", "second-moved") }, { headers: headers() })).item;
   const added = await saveDraft(site, await createDraft(site, schemaRevision), "Added article", "added");
+  const { page: detail } = await pageChange(f.browser,
+    { action: "create", siteId: site.siteId, locale: "ja", title: "Added detail template", path: "/article" });
+  const detailDraft = await body(await f.browser("GET", `/${detail.pageId}`), 200);
+  await body(await f.browser("PUT", `/${detail.pageId}/draft`, { expectedVersion: detailDraft.version,
+    document: { ...detailDraft.document, body: [frameElement("article-title", "h1", frameText("Title"))] },
+    cmsBindings: { schemaVersion: 1, siteId: site.siteId, pageId: detail.pageId, locale: "ja", lists: [],
+      detail: { collectionId: "posts", slugFieldId: "slug", fields: [{ nodeId: "article-title", fieldId: "title", target: "text" }] } }
+  }), 200);
   await publishSite("changed");
   assert.equal((await lookup("/cms/posts/second", { redirect: "manual" })).status, 301);
   assert.equal((await lookup("/cms/posts/added")).status, 200);
+  assert.equal((await lookup("/article/added")).status, 200);
   const draftStyles = await editFooter("Unpublished shared footer");
   const cmsState = () => h.sqlite.prepare("SELECT state_json FROM managed_cms_state WHERE site_id = ?").get(site.siteId).state_json;
   const beforeRestore = cmsState();
@@ -3698,10 +3707,12 @@ testWithD1("site restore keeps the pinned CMS release and styles on the next pub
     assert.match(notes, /Restored shared footer/u);
     assert.doesNotMatch(notes, /Newer shared footer|Unpublished shared footer/u);
     assert.equal((await lookup("/cms/posts/second", { redirect: "manual" })).status, 200);
-    for (const path of ["/cms/posts/second-moved", "/cms/posts/added"]) assert.equal((await lookup(path)).status, 404);
+    for (const path of ["/cms/posts/second-moved", "/cms/posts/added", "/article/added", "/article/first"]) {
+      assert.equal((await lookup(path)).status, 404);
+    }
     const sitemap = await (await lookup("/sitemap.xml")).text();
     assert.match(sitemap, /\/cms\/posts\/second</u);
-    assert.doesNotMatch(sitemap, /\/cms\/posts\/(?:second-moved|added)</u);
+    assert.doesNotMatch(sitemap, /\/(?:cms\/posts\/(?:second-moved|added)|article\/[^<]+)</u);
   };
   await verifyRestored();
   await f.heading("Notes republished after restore");
@@ -3725,6 +3736,7 @@ testWithD1("site restore keeps the pinned CMS release and styles on the next pub
   };
   await publishItem(added);
   assert.equal((await lookup("/cms/posts/added")).status, 200);
+  assert.equal((await lookup("/article/added")).status, 404);
   assert.match(await (await lookup("/")).text(), /Added article/u);
   assert.match(await (await lookup("/notes")).text(), /Restored shared footer/u);
   assert.equal((await lookup("/cms/posts/second", { redirect: "manual" })).status, 200);
