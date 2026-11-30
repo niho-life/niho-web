@@ -1344,6 +1344,25 @@ testWithD1("restore and page route changes rebuild the live edition without publ
   await body(await admin("POST", "site.publish", { expectedVersion: pending.version, scope: "changed" }), 200);
   const pointer = () => h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
   const readRoute = (path) => JSON.parse(h.objects.get(pointer())).routes.find((route) => route.path === path);
+  const publishChanged = async () => {
+    const changes = await body(await admin("GET", "site.publication-changes"), 200);
+    return body(await admin("POST", "site.publish", { expectedVersion: changes.version, scope: "changed" }), 200);
+  };
+  assert.match(h.objects.get(readRoute("/").artifactKey), /hreflang="en".*\/en"/u);
+  const englishPage = await body(await admin("GET", "pages.read/" + english.pageId + "?locale=en"), 200);
+  const noindexDocument = { ...englishPage.document, meta: { ...englishPage.document.meta, noindex: true } };
+  await body(await admin("PUT", "pages.save/" + english.pageId + "?locale=en", {
+    expectedVersion: englishPage.version, document: noindexDocument
+  }), 200);
+  await publishChanged();
+  assert.doesNotMatch(h.objects.get(readRoute("/").artifactKey), /hreflang="en"/u,
+    "a noindex change regenerates the translated page from its published revision");
+  const noindexPublished = await body(await admin("GET", "pages.read/" + english.pageId + "?locale=en"), 200);
+  const indexAgain = { ...noindexPublished.document, meta: { ...noindexPublished.document.meta, noindex: false } };
+  await body(await admin("PUT", "pages.save/" + english.pageId + "?locale=en", {
+    expectedVersion: noindexPublished.version, document: indexAgain
+  }), 200);
+  await publishChanged();
   assert.match(h.objects.get(readRoute("/").artifactKey), /hreflang="en".*\/en"/u);
   const originalDate = readRoute("/en").lastModified;
   const englishPath = english.pageId + "?locale=en";
@@ -1351,7 +1370,9 @@ testWithD1("restore and page route changes rebuild the live edition without publ
   await body(await admin("PUT", "pages.save/" + englishPath, { expectedVersion: draft.version, document: { ...draft.document, title: "Unpublished English" } }), 200);
 
   const saved = await body(await admin("GET", "pages.read/home?locale=ja"), 200);
-  const publishedEnglishKey = h.sqlite.prepare("SELECT document_key FROM managed_page_versions WHERE site_id = ? AND page_id = ? AND revision = 1").get(site.siteId, english.pageId).document_key;
+  const publishedEnglishKey = h.sqlite.prepare(`SELECT version.document_key FROM managed_pages AS page JOIN managed_page_versions AS version
+    ON version.site_id = page.site_id AND version.page_id = page.page_id AND version.locale = page.locale AND version.revision = page.published_revision
+    WHERE page.site_id = ? AND page.page_id = ?`).get(site.siteId, english.pageId).document_key;
   const publishedEnglishSource = h.objects.get(publishedEnglishKey);
   const previous = pointer();
   h.objects.delete(publishedEnglishKey);
@@ -2019,6 +2040,17 @@ testWithD1("Studio CMS localization exposes the shared workspace contract and pr
   publicAssets = [coverAsset];
   const localizedApply = await withAssets.read("cms.localization.release.apply", localizedInput, localizedHeaders);
   assert.equal(localizedApply.status, "published");
+  const localizedManifestKey = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
+  const localizedManifest = JSON.parse(h.objects.get(localizedManifestKey));
+  const cmsRouteHtml = (path) => {
+    const route = localizedManifest.routes.find(({ path: routePath }) => routePath === path);
+    assert.ok(route, `published CMS route ${path} is present`);
+    return h.objects.get(route.artifactKey);
+  };
+  assert.match(cmsRouteHtml("/cms"), /hreflang="en"/u, "adding English CMS updates the Japanese root alternate");
+  assert.match(cmsRouteHtml("/cms/posts"), /hreflang="en"/u, "adding English CMS updates the Japanese list alternate");
+  assert.match(cmsRouteHtml("/en/cms"), /hreflang="ja"/u, "the English root points back to Japanese");
+  assert.match(cmsRouteHtml("/en/cms/posts"), /hreflang="ja"/u, "the English list points back to Japanese");
   const localizationJob = h.sqlite.prepare(`SELECT kind, state FROM managed_cms_outbox WHERE site_id = ?1
     AND receipt_id = (SELECT transaction_id FROM managed_cms_receipts WHERE site_id = ?1 AND operation_id = ?2)`)
     .get(site.siteId, localizedPlan.plan.operationId);
@@ -2249,7 +2281,7 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   assert.equal((await lookup("/articles")).status, 404);
 
   const changedFirst = await site.read("cms.items.save", { ...versioned(items[0]), values: { ...items[0].values,
-    title: "Updated Article 1", article_date: "2026-10-08T12:00:00Z" } }, { headers: headers() });
+    title: "Updated Article 1", slug: "article-1-moved", article_date: "2026-10-08T12:00:00Z" } }, { headers: headers() });
   const nextCmsPlan = await releasePlan(site, schemaRevision, cmsRelease.releaseId, [changedFirst.item, ...items.slice(1)]);
   await site.read("cms.release.apply", nextCmsPlan);
   await h.cron();
@@ -2260,13 +2292,13 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   const oldListRoute = staticManifest.routes.find(({ pageId, path }) => pageId === "home" && path === "/");
   const newListRoute = nextStaticManifest.routes.find(({ pageId, path }) => pageId === "home" && path === "/");
   const oldChangedDetail = staticManifest.routes.find(({ pageId, path }) => pageId === detailPage.pageId && path === "/articles/article-1");
-  const newChangedDetail = nextStaticManifest.routes.find(({ pageId, path }) => pageId === detailPage.pageId && path === "/articles/article-1");
+  const newChangedDetail = nextStaticManifest.routes.find(({ pageId, path }) => pageId === detailPage.pageId && path === "/articles/article-1-moved");
   const oldUnchangedDetail = staticManifest.routes.find(({ pageId, path }) => pageId === detailPage.pageId && path === "/articles/article-2");
   const newUnchangedDetail = nextStaticManifest.routes.find(({ pageId, path }) => pageId === detailPage.pageId && path === "/articles/article-2");
   const oldGenericList = staticManifest.routes.find(({ pageId, path }) => pageId.startsWith("cms_") && path === "/cms/posts");
   const newGenericList = nextStaticManifest.routes.find(({ pageId, path }) => pageId.startsWith("cms_") && path === "/cms/posts");
   const oldGenericChangedDetail = staticManifest.routes.find(({ pageId, path }) => pageId.startsWith("cms_") && path === "/cms/posts/article-1");
-  const newGenericChangedDetail = nextStaticManifest.routes.find(({ pageId, path }) => pageId.startsWith("cms_") && path === "/cms/posts/article-1");
+  const newGenericChangedDetail = nextStaticManifest.routes.find(({ pageId, path }) => pageId.startsWith("cms_") && path === "/cms/posts/article-1-moved");
   const oldGenericUnchangedDetail = staticManifest.routes.find(({ pageId, path }) => pageId.startsWith("cms_") && path === "/cms/posts/article-2");
   const newGenericUnchangedDetail = nextStaticManifest.routes.find(({ pageId, path }) => pageId.startsWith("cms_") && path === "/cms/posts/article-2");
   assert.notEqual(newListRoute.digest, oldListRoute.digest, "the dependent collection list is regenerated");
@@ -2274,10 +2306,32 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   assert.equal(newUnchangedDetail.digest, oldUnchangedDetail.digest, "an unrelated detail artifact is retained");
   assert.notEqual(newGenericList.digest, oldGenericList.digest, "the generic CMS list is regenerated for a changed item");
   assert.notEqual(newGenericChangedDetail.digest, oldGenericChangedDetail.digest, "the generic CMS detail for the changed item is regenerated");
+  assert.equal(nextStaticManifest.routes.some(({ pageId, path }) => pageId === detailPage.pageId && path === "/articles/article-1"), false,
+    "the old static detail path is removed when an item slug changes");
+  assert.equal(nextStaticManifest.routes.some(({ pageId, path }) => pageId.startsWith("cms_") && path === "/cms/posts/article-1"), false,
+    "the old generic CMS detail path is removed when an item slug changes");
   assert.equal(newGenericUnchangedDetail.digest, oldGenericUnchangedDetail.digest, "an unrelated generic CMS detail is retained");
-  const updatedListHtml = await (await lookup("/")).text();
-  const updatedDetailHtml = await (await lookup("/articles/article-1")).text();
+  let updatedListHtml = await (await lookup("/")).text();
+  let updatedDetailHtml = await (await lookup("/articles/article-1-moved")).text();
   assert.match(updatedListHtml, /Updated Article 1/u);
+  assert.match(updatedDetailHtml, /Updated Article 1/u);
+
+  const movedItem = nextCmsRelease.items.find(({ itemId }) => itemId === changedFirst.item.itemId);
+  const movedAgain = await site.read("cms.items.save", { ...versioned(movedItem), values: { ...movedItem.values, slug: "article-1-moved-again" } }, { headers: headers() });
+  const movedAgainPlan = await releasePlan(site, schemaRevision, nextCmsRelease.releaseId,
+    nextCmsRelease.items.map((item) => item.itemId === movedAgain.item.itemId ? movedAgain.item : item));
+  await site.read("cms.release.apply", movedAgainPlan);
+  await h.cron();
+  const finalCmsRelease = (await site.read("cms.release.current")).snapshot;
+  const movedAgainPointer = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
+  const movedAgainManifest = await (await h.env.CMS_OBJECTS.get(movedAgainPointer)).json();
+  assert.equal(movedAgainManifest.routes.some(({ pageId, path }) => pageId === detailPage.pageId && path === "/articles/article-1-moved"), false,
+    "the previous detail path is removed after consecutive CMS slug changes");
+  assert.equal(movedAgainManifest.routes.some(({ pageId, path }) => pageId === detailPage.pageId && path === "/articles/article-1-moved-again"), true);
+  assert.equal(movedAgainManifest.routes.some(({ pageId, path }) => pageId.startsWith("cms_") && path === "/cms/posts/article-1-moved"), false);
+  assert.equal(movedAgainManifest.routes.some(({ pageId, path }) => pageId.startsWith("cms_") && path === "/cms/posts/article-1-moved-again"), true);
+  updatedListHtml = await (await lookup("/")).text();
+  updatedDetailHtml = await (await lookup("/articles/article-1-moved-again")).text();
   assert.match(updatedDetailHtml, /Updated Article 1/u);
 
   const customList = await h.fetch(`https://${customDomain}/`, { headers: { "Cache-Control": "no-cache" } });
@@ -2308,14 +2362,15 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   const updatedSchemaPlan = (await body(await migrate(compatible), 200)).plan;
   await site.read("cms.schema.apply", { operationId: updatedSchemaPlan.operationId, confirmationToken: updatedSchemaPlan.confirmationToken });
   assert.equal(await (await lookup("/")).text(), updatedListHtml);
-  assert.equal(await (await lookup("/articles/article-1")).text(), updatedDetailHtml);
+  assert.equal(await (await lookup("/articles/article-1-moved-again")).text(), updatedDetailHtml);
   const restored = await body(await browser("POST", "/home/publish", { expectedVersion: unbound.version, action: "restore", revision: applied.revision }), 200);
   assert.deepEqual(restored.snapshot.cmsBindings, cmsBindings);
   const restoredHtml = await (await lookup("/")).text();
-  assert.deepEqual([...restoredHtml.matchAll(/href="(?:\/s\/bound-articles)?\/articles\/article-(\d)"/gu)].map((match) => match[1]), ["1", "7", "5", "4", "3"]);
+  assert.deepEqual([...restoredHtml.matchAll(/href="(?:\/s\/bound-articles)?\/articles\/([^"/]+)"/gu)].map((match) => match[1]),
+    ["article-1-moved-again", "article-7", "Legacy-Case", "article-5", "article-4", "article-3"]);
   assert.match(restoredHtml, /href="(?:\/s\/bound-articles)?\/articles\/Legacy-Case"/u);
   assert.equal(h.sqlite.prepare("SELECT p.cms_release_id FROM managed_pages AS m JOIN managed_page_publications AS p ON p.id = m.published_publication_id WHERE m.site_id = ? AND m.page_id = 'home'")
-    .get(site.siteId).cms_release_id, nextCmsRelease.releaseId);
+    .get(site.siteId).cms_release_id, finalCmsRelease.releaseId);
 });
 
 testWithD1("Studio CMS release snapshots include live unpublished page reservations", async (t) => {
@@ -3555,6 +3610,22 @@ testWithD1("publish --changed releases CMS items with the pages in one switch", 
   assert.match(await (await lookup("/")).text(), /First post[\s\S]*Second post|Second post[\s\S]*First post/u);
   assert.deepEqual((await f.changes()).changes, []);
 
+  const { page: detailPage } = await pageChange(f.browser, {
+    action: "create", siteId: site.siteId, locale: "ja", title: "Article", path: "/articles"
+  });
+  const detailDraft = await body(await f.browser("GET", "/" + detailPage.pageId), 200);
+  const detailBindings = { schemaVersion: 1, siteId: site.siteId, pageId: detailPage.pageId, locale: "ja", lists: [], detail: {
+    collectionId: "posts", slugFieldId: "slug", fields: [{ nodeId: "post-title", fieldId: "title", target: "text" }]
+  } };
+  const detailDocument = { ...detailDraft.document, body: [{ type: "element", id: "post-title", tag: "h1",
+    children: [{ type: "text", text: "Placeholder" }] }] };
+  const detailSaved = await body(await f.browser("PUT", "/" + detailPage.pageId + "/draft", {
+    expectedVersion: detailDraft.version, document: detailDocument, cmsBindings: detailBindings
+  }), 200);
+  await body(await f.browser("POST", "/" + detailPage.pageId + "/publish", {
+    expectedVersion: detailSaved.version, action: "publish"
+  }), 200);
+
   const first = (await site.read("cms.items.save", { ...versioned(f.first), values: values("First post v2", "first") }, { headers: headers() })).item;
   const second = (await site.read("cms.items.save", { ...versioned(f.second), values: values("Second post moved", "second-moved") }, { headers: headers() })).item;
   const third = await saveDraft(site, await createDraft(site, schemaRevision), "Third post", "third");
@@ -3588,17 +3659,36 @@ testWithD1("publish --changed releases CMS items with the pages in one switch", 
   assert.equal(detail.status, 200);
   assert.match(await detail.text(), /First post v2/u);
   assert.equal((await lookup("/cms/posts/third")).status, 200);
+  const manifest = () => JSON.parse(h.objects.get(h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?")
+    .get(site.siteId).manifest_key));
+  assert.equal(manifest().routes.some(({ pageId, path }) => pageId === detailPage.pageId && path === "/articles/second"), false,
+    "publish --changed removes a detail route when its CMS slug changes");
+  assert.equal(manifest().routes.some(({ pageId, path }) => pageId === detailPage.pageId && path === "/articles/second-moved"), true);
   const list = await (await lookup("/")).text();
   for (const title of ["First post v2", "Second post moved", "Third post"]) assert.match(list, new RegExp(title, "u"));
   assert.match(await (await lookup("/notes")).text(), /Notes draft/u);
   const moved = await lookup("/cms/posts/second", { redirect: "manual" });
   assert.equal(moved.status, 301);
   assert.match(moved.headers.get("Location"), /\/s\/cms-changed\/cms\/posts\/second-moved$/u);
+  const latest = (await site.read("cms.release.current")).snapshot;
+  await site.read("cms.items.save", { ...versioned(latest.items.find(({ itemId }) => itemId === f.second.itemId)),
+    values: { ...latest.items.find(({ itemId }) => itemId === f.second.itemId).values, slug: "second-moved-again" } }, { headers: headers() });
+  await body(await f.publishChanged((await f.changes()).version), 200);
+  assert.equal(manifest().routes.some(({ pageId, path }) => pageId === detailPage.pageId && path === "/articles/second-moved"), false,
+    "publish --changed removes the intermediate path after consecutive CMS slug changes");
+  assert.equal(manifest().routes.some(({ pageId, path }) => pageId === detailPage.pageId && path === "/articles/second-moved-again"), true);
+  const movedAgainSnapshot = (await site.read("cms.release.current")).snapshot;
+  await site.read("cms.items.save", { ...versioned(movedAgainSnapshot.items.find(({ itemId }) => itemId === f.second.itemId)),
+    values: { ...movedAgainSnapshot.items.find(({ itemId }) => itemId === f.second.itemId).values, slug: "second-moved-final" } }, { headers: headers() });
+  await body(await f.publishChanged((await f.changes()).version), 200);
+  assert.equal(manifest().routes.some(({ pageId, path }) => pageId === detailPage.pageId && path === "/articles/second-moved-again"), false);
+  assert.equal(manifest().routes.some(({ pageId, path }) => pageId === detailPage.pageId && path === "/articles/second-moved-final"), true);
+  const finalCms = (await site.read("cms.release.current")).snapshot;
   assert.deepEqual((await f.changes()).changes, []);
   assert.equal((await f.publishChanged(pending.version)).status, 409, "the same expected version cannot be replayed");
-  assert.equal((await f.history()).releases.length, releasesBefore + 1);
+  assert.equal((await f.history()).releases.length, releasesBefore + 3);
   assert.equal(h.sqlite.prepare("SELECT cms_release_id FROM managed_page_publications WHERE site_id = ? AND page_id = 'home' ORDER BY created_at DESC, rowid DESC LIMIT 1")
-    .get(site.siteId).cms_release_id, current.releaseId, "the list page records the new CMS release");
+    .get(site.siteId).cms_release_id, finalCms.releaseId, "the list page records the new CMS release");
 });
 
 testWithD1("publish --changed keeps CMS generation and publish-grant fences when pages are unchanged", async (t) => {
