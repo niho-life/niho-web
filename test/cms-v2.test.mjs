@@ -156,6 +156,20 @@ test("CMS list more keeps the first page visible and puts the remaining cards in
   const englishPage = parsePageDocument({ ...page, locale: "en" });
   const english = resolveCmsPageBindings(englishPage, { ...bindings, locale: "en" }, { schema: model, items: articles.map((entry) => ({ ...entry, locale: "en" })) });
   assert.match(renderPageToHtml(english), /<summary[^>]*>See more<\/summary>/u);
+
+  const listPage = parsePageDocument({ ...page, pageId: "article-list", body: [{ type: "element", tag: "ul", id: "article-list",
+    children: [{ type: "element", tag: "li", id: "story", children: page.body[0].children[0].children }] }] });
+  const listBindings = { ...bindings, pageId: "article-list" };
+  const listProjection = resolveCmsPageBindings(listPage, listBindings, { schema: model, items: articles });
+  const listHtml = renderPageToHtml(listProjection);
+  const listDom = new JSDOM(listHtml);
+  try {
+    const list = listDom.window.document.querySelector("ul");
+    assert.equal(list.children.length, 2, "one visible list item and one valid disclosure wrapper");
+    const disclosure = list.children[1].querySelector("details");
+    assert.ok(disclosure);
+    assert.equal(disclosure.querySelector(":scope > ul").children.length, 3, "overflow items remain list items inside a nested list");
+  } finally { listDom.window.close(); }
   assert.throws(() => parseCmsPageBindings({ ...bindings, lists: [{ ...bindings.lists[0], more: false }] }), /more/u);
 });
 
