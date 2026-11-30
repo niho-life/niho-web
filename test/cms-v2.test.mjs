@@ -400,6 +400,10 @@ test("The pages discovery schema declares reference repeats, date formats and cu
   assert.equal(schemaAccepts(pageCmsBindingsSchema, bindings), true);
   assert.equal(schemaAccepts(pageCmsBindingsSchema, null), true);
   const changed = (edit) => { const copy = structuredClone(bindings); edit(copy); return schemaAccepts(pageCmsBindingsSchema, copy); };
+  assert.equal(changed((copy) => { copy.detail.filter = { fieldId: "field-type", includes: "featured" }; }), true);
+  assert.equal(changed((copy) => { copy.detail.filter = { fieldId: "field-type", excludes: "featured" }; }), true);
+  assert.equal(changed((copy) => { copy.detail.filter = { fieldId: "field-type", includes: "featured", excludes: "regular" }; }), false);
+  assert.equal(changed((copy) => { copy.detail.filter = { fieldId: "field-type" }; }), false);
   assert.equal(changed((copy) => { copy.lists[0].excludeCurrent = false; }), false);
   assert.equal(changed((copy) => { copy.lists[0].more = false; }), false);
   assert.equal(changed((copy) => { copy.lists[0].filter.includes = { current: false }; }), false);
