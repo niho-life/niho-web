@@ -6,7 +6,7 @@ import { loadPublishedSiteManifest, preparePublishedManifest, type PreparedPubli
 import { prepareManagedCmsStaticRoutes } from "./managed-cms-static.js";
 import { MAX_MANAGED_PAGE_BYTES, readPageSource, readPageSourceObject, storePageSource, type PageSourceRow } from "./managed-page-source.js";
 import { parsePageDocument, type PageDocument } from "../src/core.js";
-import { cmsDetailBaseInvalid, cmsDetailBasePath, cmsPageBindingProblems, parseCmsPageBindings, resolveCmsPageBindings, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
+import { cmsDetailBaseInvalid, cmsDetailBasePath, cmsPageBindingProblems, matchesCmsPageDetailItem, parseCmsPageBindings, resolveCmsPageBindings, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
 import { cmsDraftMatchesPublishedValues } from "./managed-cms-model.js";
 import { cmsRichTextProjection } from "./managed-cms-rich-text.js";
 import { cmsId, cmsItemKey } from "../src/cms-v2-schema.js";
@@ -2069,9 +2069,9 @@ async function publishPageOnce(store: CmsStore, actor: ManagedActor, row: Manage
       if (problems.length) return json({ error: "invalid_cms_bindings", problems }, 422);
       try {
         if (bindings.detail) {
-          const { collectionId, slugFieldId } = bindings.detail, slugs = new Set<string>(), basePath = cmsDetailBasePath(bindings.detail, row.path);
-          for (const item of released.items.filter((entry) => entry.collectionId === collectionId)) {
-            const slug = item.values[slugFieldId];
+          const detail = bindings.detail, slugs = new Set<string>(), basePath = cmsDetailBasePath(detail, row.path);
+          for (const item of released.items.filter((entry) => matchesCmsPageDetailItem(detail, entry))) {
+            const slug = item.values[detail.slugFieldId];
             if (typeof slug !== "string" || !CMS_DETAIL_SLUG.test(slug)
               || validatePagePath(`${basePath}/${slug.toLowerCase()}`) !== null || slugs.has(slug)) throw new Error("invalid detail URL");
             const detailPath = `${basePath}/${slug}`;
