@@ -504,7 +504,17 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
     if (++count > 5000) fail("$bindings", "CMS page exceeds the node limit");
     if (node.type !== "element") return node;
     const copy: ElementNode = { ...node, id: repeated ? newId() : node.id, ...(node.attrs ? { attrs: { ...node.attrs } } : {}),
-      children: project(node.children, item, fields, repeated, references, node) };
+      children: [] };
+    if (node.tag === "ol" && node.attrs?.reversed === true && node.attrs.start === undefined && node.children.some((child) =>
+      child.type === "element" && child.tag === "li" && lists.get(child.id)?.more === true)) {
+      const start = node.children.reduce((total, child) => {
+        if (child.type !== "element" || child.tag !== "li") return total;
+        const list = lists.get(child.id);
+        return total + (list ? listItems(list, listItemsSource, schema, detailItem).length : 1);
+      }, 0);
+      copy.attrs = { ...(copy.attrs ?? {}), start };
+    }
+    copy.children = project(node.children, item, fields, repeated, references, copy);
     if (repeated) {
       repeated.set(node.id, copy.id);
       if (copy.interaction?.type === "carousel") {

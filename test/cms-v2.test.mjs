@@ -179,6 +179,14 @@ test("CMS list more keeps the first page visible and puts the remaining cards in
     assert.equal(overflowList.getAttribute("start"), "6", "overflow numbering continues after the initially visible reversed item");
     assert.equal(overflowList.hasAttribute("reversed"), true);
   } finally { orderedDom.window.close(); }
+  const reversedPage = parsePageDocument({ ...listPage, pageId: "reversed-article-list", body: [{ ...listPage.body[0], id: "reversed-list", tag: "ol", attrs: { reversed: true } }] });
+  const reversedProjection = resolveCmsPageBindings(reversedPage, { ...listBindings, pageId: "reversed-article-list" }, { schema: model, items: articles });
+  const reversedDom = new JSDOM(renderPageToHtml(reversedProjection));
+  try {
+    const lists = reversedDom.window.document.querySelectorAll("ol");
+    assert.equal(lists[0].getAttribute("start"), "4", "the visible reversed list uses the original total item count");
+    assert.equal(lists[1].getAttribute("start"), "3", "overflow numbering continues when the source omits start");
+  } finally { reversedDom.window.close(); }
   assert.throws(() => parseCmsPageBindings({ ...bindings, lists: [{ ...bindings.lists[0], more: false }] }), /more/u);
 });
 
