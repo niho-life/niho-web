@@ -167,7 +167,9 @@ CLI は `niho-edit apply <page> --locale <locale> --cms-bindings bindings.json` 
 
 ## CUIでの編集
 
-`niho-edit` はホストAPI originへ直接接続し、ブラウザーやStudio画面を開きません。ホストが発行する短期tokenを環境変数 `NIHO_EDIT_TOKEN` から読み、ページ文書、CMS項目、ページ管理、サイト設定、素材、翻訳をJSONで操作します。ホストoriginがCloudflare Accessで保護される場合は、環境のSecret Managerなどから `CF_ACCESS_CLIENT_ID` と `CF_ACCESS_CLIENT_SECRET` も渡します。この2つは対になるAccess Service Auth資格情報で、どちらか片方だけの設定はエラーです。Access資格情報は指定したAPI originへの通信だけに使い、`NIHO_EDIT_TOKEN` のhost認証を置き換えません。APIはAccessとhost bearerの両方を検証します。Access redirectは追跡せず、応答に含まれるログインURLも表示しません。素材本体をAPI originと異なるupload originへ送る場合、Access資格情報は転送せず、素材APIが発行した一回限りtokenだけを使います。書込には期待版を渡し、公開・作成・保存には呼出側が先に決めたoperation IDを付けます。タイムアウト後は同じIDと同じ入力で再試行できます。PageDocumentの完全な検証は信頼済みcontextを持つホストが行います。ブレークポイント、CMS項目、素材メタデータは読取結果のversionを維持して保存します。
+`niho-edit` はホストAPI originへ直接接続し、Studio画面は開きません。`--studio` で保存済みAccess tokenがない場合、cloudflaredがブラウザー認証を開始することがあります。ホストが発行する短期tokenを環境変数 `NIHO_EDIT_TOKEN` から読み、ページ文書、CMS項目、ページ管理、サイト設定、素材、翻訳をJSONで操作します。ホストoriginがCloudflare Accessで保護される場合は、環境のSecret Managerなどから `CF_ACCESS_CLIENT_ID` と `CF_ACCESS_CLIENT_SECRET` も渡します。この2つは対になるAccess Service Auth資格情報で、どちらか片方だけの設定はエラーです。Access資格情報は指定したAPI originへの通信だけに使い、`NIHO_EDIT_TOKEN` のhost認証を置き換えません。APIはAccessとhost bearerの両方を検証します。Access redirectは追跡せず、応答に含まれるログインURLも表示しません。素材本体をAPI originと異なるupload originへ送る場合、Access資格情報は転送せず、素材APIが発行した一回限りtokenだけを使います。書込には期待版を渡し、公開・作成・保存には呼出側が先に決めたoperation IDを付けます。タイムアウト後は同じIDと同じ入力で再試行できます。PageDocumentの完全な検証は信頼済みcontextを持つホストが行います。ブレークポイント、CMS項目、素材メタデータは読取結果のversionを維持して保存します。
+
+`--studio` では、明示的な認証情報がないとき `cloudflared` の保存済みAccess application tokenを使い、期限切れで対話端末なら `cloudflared access login` を開始します。これは人のローカルCLI向けで、無人実行は対象siteのService Tokenとgrantを使います。
 
 Accessがログイン画面へredirectした場合、CLIは追跡せず `access_redirect` とHTTP statusをJSON envelopeで返して終了コード1で終了します。redirect先や応答本文は出力しません。資格情報が片方だけ、または形式不正なら、通信前に `invalid_access_credentials` を返します。
 

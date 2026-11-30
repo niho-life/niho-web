@@ -4,7 +4,7 @@ AI は Studio の下書きを編集し、保存内容と公開範囲を確かめ
 
 ## 接続
 
-Node.js 22 以上と Studio への認証が必要です。Access の短期 token は `NIHO_EDIT_TOKEN`、サービス認証を使う場合は対になる `CF_ACCESS_CLIENT_ID` と `CF_ACCESS_CLIENT_SECRET` を環境から渡します。認証情報をコマンド引数、編集ファイル、Issue、ログへ書かないでください。
+Node.js 22 以上と Studio への認証が必要です。ローカルの `niho-edit --studio` は、明示的な認証情報がなければ `cloudflared` の保存済みAccess tokenを再利用し、対話端末でtokenがない場合はログインを開始します。Access の短期 token を明示する場合は `NIHO_EDIT_TOKEN`、サービス認証は対になる `CF_ACCESS_CLIENT_ID` と `CF_ACCESS_CLIENT_SECRET` を環境から渡します。認証情報をコマンド引数、編集ファイル、Issue、ログへ書かないでください。CIなどの無人実行には、人のcacheでなく対象siteに限定したService Tokenを使います。
 
 コマンドには Studio の origin と対象 site ID を指定します。
 
