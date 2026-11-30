@@ -21,11 +21,12 @@ Studio Worker の配備、D1 migration、secret、切り戻しの手順です。
 | `STUDIO_SMOKE_PROJECT_ID` / `STUDIO_SMOKE_SITE_ID` | smoke で開く既存プロジェクトとサイトの ID |
 | `STUDIO_SMOKE_PUBLIC_PATH` | 公開中は代表ページの正規パス。未公開サイトでは `/s/<site-slug>/` を指定し、安全な404を確認。どちらも D1 に登録された対象サイトの slug と照合 |
 | `STUDIO_SMOKE_PUBLIC_ORIGIN` | 任意。公開ページ smoke の接続先。既定は `PUBLIC_SITES_ORIGIN`。検証サイトを確認するときは `PUBLIC_SITES_PREVIEW_ORIGIN` を指定 |
+| `STUDIO_SMOKE_CANONICAL_ORIGIN` | 任意。代表ページの `og:url` に期待する origin。既定は `PUBLIC_SITES_ORIGIN`。検証用 manifest が preview origin を canonical に使う場合だけ `PUBLIC_SITES_PREVIEW_ORIGIN` を指定 |
 | `STUDIO_SMOKE_ACCESS_CLIENT_ID` / `STUDIO_SMOKE_ACCESS_CLIENT_SECRET` | smoke 専用の Access service token の Client ID と Client Secret |
 
 HTTPS origin は末尾に `/` を付けずに指定します。公開ページはリダイレクト後の URL のパスを指定します。shell のトレースを無効にして `npm run studio:release` を実行します。`studio:deploy` も同じ配備手順を実行します。
 
-Studio の編集 API にだけ Access service token を付けます。公開ページ smoke は `STUDIO_SMOKE_PUBLIC_ORIGIN` の公開配信へ認証情報なしで接続し、`og:url` は `PUBLIC_SITES_ORIGIN` の正規 URL と照合します。`STUDIO_SMOKE_PUBLIC_ORIGIN` は公開 origin または設定済みの preview origin のどちらかに限ります。
+Studio の編集 API にだけ Access service token を付けます。公開ページ smoke は `STUDIO_SMOKE_PUBLIC_ORIGIN` の公開配信へ認証情報なしで接続し、`og:url` は `STUDIO_SMOKE_CANONICAL_ORIGIN`（未指定なら `PUBLIC_SITES_ORIGIN`）の URL と照合します。接続先と canonical origin は別に指定でき、それぞれ公開 origin または設定済みの preview origin のどちらかに限ります。
 
 ### smoke 用 service token
 

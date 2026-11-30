@@ -33,6 +33,7 @@ test("release preflight rejects missing settings and unsuitable Access credentia
   assert.throws(() => readReleaseSettings({ ...env, PUBLIC_SITES_ORIGIN: env.STUDIO_ORIGIN }), /PUBLIC_SITES_ORIGIN/u);
   assert.throws(() => readReleaseSettings({ ...env, PUBLIC_SITES_PREVIEW_ORIGIN: env.PUBLIC_SITES_ORIGIN }), /PUBLIC_SITES_PREVIEW_ORIGIN/u);
   assert.throws(() => readReleaseSettings({ ...env, STUDIO_SMOKE_PUBLIC_ORIGIN: "https://other.example.test" }), /STUDIO_SMOKE_PUBLIC_ORIGIN/u);
+  assert.throws(() => readReleaseSettings({ ...env, STUDIO_SMOKE_CANONICAL_ORIGIN: "https://other.example.test" }), /STUDIO_SMOKE_CANONICAL_ORIGIN/u);
   assert.throws(() => readReleaseSettings({ ...env, STUDIO_SMOKE_PUBLIC_PATH: "/s/example/../../unexpected" }), /STUDIO_SMOKE_PUBLIC_PATH/u);
   assert.throws(() => readReleaseSettings({ ...env, STUDIO_SMOKE_ACCESS_CLIENT_ID: "fixture-user@example.test" }), /STUDIO_SMOKE_ACCESS_CLIENT_ID/u);
   assert.throws(() => readReleaseSettings({ ...env, STUDIO_SMOKE_ACCESS_CLIENT_SECRET: undefined }), /STUDIO_SMOKE_ACCESS_CLIENT_SECRET/u);
@@ -46,7 +47,9 @@ test("release preflight rejects missing settings and unsuitable Access credentia
   assert.equal(settings.site, env.STUDIO_SMOKE_SITE_ID);
   assert.equal(settings.clientId, env.STUDIO_SMOKE_ACCESS_CLIENT_ID);
   assert.equal(settings.smokePublicOrigin, env.PUBLIC_SITES_ORIGIN);
+  assert.equal(settings.smokeCanonicalOrigin, env.PUBLIC_SITES_ORIGIN);
   assert.equal(readReleaseSettings({ ...env, STUDIO_SMOKE_PUBLIC_ORIGIN: env.PUBLIC_SITES_PREVIEW_ORIGIN }).smokePublicOrigin, env.PUBLIC_SITES_PREVIEW_ORIGIN);
+  assert.equal(readReleaseSettings({ ...env, STUDIO_SMOKE_CANONICAL_ORIGIN: env.PUBLIC_SITES_PREVIEW_ORIGIN }).smokeCanonicalOrigin, env.PUBLIC_SITES_PREVIEW_ORIGIN);
 });
 
 test("release parses Wrangler list and blocks pending migrations outside the additive allowlist", () => {
@@ -185,6 +188,18 @@ test("release smoke can read the preview origin and still validate the canonical
     }), { STUDIO_SMOKE_PUBLIC_ORIGIN: env.PUBLIC_SITES_PREVIEW_ORIGIN });
   await smokeStudio(settings, assets, request, readRegisteredSite);
   assert.deepEqual(requests, [`/api/edit/v1/sites/${settings.site}/capabilities`, assets.entry, assets.chunkPath, settings.publicPath]);
+});
+
+test("release smoke can validate a preview canonical URL independently from the public origin", async () => {
+  const { settings, assets, readRegisteredSite, request } = smokeFixture(1,
+    () => new Response(`<meta property="og:url" content="${env.PUBLIC_SITES_PREVIEW_ORIGIN}${env.STUDIO_SMOKE_PUBLIC_PATH}">`, {
+      headers: { "Content-Type": "text/html" }
+    }), {
+      STUDIO_SMOKE_PUBLIC_ORIGIN: env.PUBLIC_SITES_PREVIEW_ORIGIN,
+      STUDIO_SMOKE_CANONICAL_ORIGIN: env.PUBLIC_SITES_PREVIEW_ORIGIN
+    });
+  await smokeStudio(settings, assets, request, readRegisteredSite);
+  await assert.rejects(() => smokeStudio({ ...settings, smokeCanonicalOrigin: env.PUBLIC_SITES_ORIGIN }, assets, request, readRegisteredSite), /og:url/u);
 });
 
 test("release smoke accepts an unpublished managed site only when its public path returns a safe 404", async () => {

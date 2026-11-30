@@ -62,6 +62,9 @@ export function readReleaseSettings(env) {
   const smokePublicOrigin = env.STUDIO_SMOKE_PUBLIC_ORIGIN
     ? requireValue(env, "STUDIO_SMOKE_PUBLIC_ORIGIN", (value) => value === publicOrigin || (previewOrigin !== null && value === previewOrigin))
     : publicOrigin;
+  const smokeCanonicalOrigin = env.STUDIO_SMOKE_CANONICAL_ORIGIN
+    ? requireValue(env, "STUDIO_SMOKE_CANONICAL_ORIGIN", (value) => value === publicOrigin || (previewOrigin !== null && value === previewOrigin))
+    : publicOrigin;
   const accessIssuer = requireValue(env, "STUDIO_ACCESS_ISSUER", isHttpsOrigin);
   const accessAudience = requireValue(env, "STUDIO_ACCESS_AUDIENCE", (value) => /^[a-f0-9]{64}$/iu.test(value));
   const project = requireValue(env, "STUDIO_SMOKE_PROJECT_ID", (value) => identifier.test(value));
@@ -72,7 +75,7 @@ export function readReleaseSettings(env) {
   });
   const clientId = requireValue(env, "STUDIO_SMOKE_ACCESS_CLIENT_ID", (value) => serviceClientId.test(value));
   const clientSecret = requireValue(env, "STUDIO_SMOKE_ACCESS_CLIENT_SECRET", (value) => /^[\x21-\x7e]{32,512}$/u.test(value));
-  return { accountId, databaseId, studioOrigin, publicOrigin, previewOrigin, smokePublicOrigin, accessIssuer, accessAudience, project, site, publicPath, clientId, clientSecret };
+  return { accountId, databaseId, studioOrigin, publicOrigin, previewOrigin, smokePublicOrigin, smokeCanonicalOrigin, accessIssuer, accessAudience, project, site, publicPath, clientId, clientSecret };
 }
 
 export function pendingMigrations(stdout) {
@@ -247,8 +250,8 @@ export async function smokeStudio(settings, assets, request = fetch, readRegiste
   if (!(await get("Dashboard の遅延読込 chunk", assets.chunkPath, scriptTypes)).equals(assets.chunk)) throw new ReleaseError("Dashboard の遅延読込 chunk が今回のビルドと一致しません。");
   if (published) {
     const page = await get("代表公開ページ", settings.publicPath, ["text/html"], true);
-    if (!page.toString("utf8").includes(`<meta property="og:url" content="${settings.publicOrigin}${settings.publicPath}"`)) {
-      throw new ReleaseError("代表公開ページの og:url が指定した公開 URL と一致しません。");
+    if (!page.toString("utf8").includes(`<meta property="og:url" content="${settings.smokeCanonicalOrigin}${settings.publicPath}"`)) {
+      throw new ReleaseError("代表公開ページの og:url が設定した canonical URL と一致しません。");
     }
   } else {
     const response = await getResponse("未公開サイトの公開 path", settings.publicPath, true);
