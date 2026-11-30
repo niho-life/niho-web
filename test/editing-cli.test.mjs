@@ -14,21 +14,23 @@ const command = fileURLToPath(new URL("../cli/niho-edit.mjs", import.meta.url));
 const origin = "https://site.example", siteId = fixture.siteId, pageId = fixture.pageId, locale = fixture.locale;
 const playwrightAvailable = (() => { try { import.meta.resolve("playwright"); return true; } catch { return false; } })();
 
-function run(args, { status = 200, result, expectedMethod, expectedUrl, expectedBody, stdin, assertInputBeforeTimeout = false,
-  accessClientId = null, accessClientSecret = null, env = {}, token = "fixture-token", location = null, studio = false, operationKey = null } = {}) {
+function run(args, { status = 200, result, expectedMethod, expectedUrl, expectedBody, stdin, stdinIsTTY = false, assertInputBeforeTimeout = false,
+  accessClientId = null, accessClientSecret = null, env = {}, token = "fixture-token", expectedAccessToken = token,
+  location = null, studio = false, operationKey = null } = {}) {
   const timeoutGuard = assertInputBeforeTimeout ? `let stdinEnded = false;
     process.stdin.once("end", () => { stdinEnded = true; });
     const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
     AbortSignal.timeout = (ms) => { if (!stdinEnded) throw new Error("timeout started before stdin completed"); return originalTimeout(ms); };
   ` : "";
-  const source = `${timeoutGuard}globalThis.fetch = async (url, init) => {
+  const stdinTty = stdinIsTTY ? 'Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });\n' : "";
+  const source = `${timeoutGuard}${stdinTty}globalThis.fetch = async (url, init) => {
     if (String(url) !== ${JSON.stringify(expectedUrl)}) throw new Error("unexpected URL");
     if (init.method !== ${JSON.stringify(expectedMethod)}) throw new Error("unexpected method");
     if (init.redirect !== "manual" || init.credentials !== "omit") throw new Error("unsafe API fetch defaults");
     const headers = new Headers(init.headers);
     if (headers.get("User-Agent") !== "niho-edit/0.1.0") throw new Error("missing CLI user agent");
     if (headers.get("Authorization") !== ${JSON.stringify(studio ? null : "Bearer fixture-token")}) throw new Error("missing authorization");
-    if (headers.get("cf-access-token") !== ${JSON.stringify(studio && !accessClientId ? token : null)}) throw new Error("unexpected Access token");
+    if (headers.get("cf-access-token") !== ${JSON.stringify(studio && !accessClientId ? expectedAccessToken : null)}) throw new Error("unexpected Access token");
     if (headers.get("X-Studio-CMS-Version") !== ${JSON.stringify(studio ? "2" : null)}) throw new Error("unexpected CMS version");
     if (headers.get("X-Studio-Operation-Key") !== ${JSON.stringify(operationKey)}) throw new Error("unexpected operation key");
     if (headers.get("CF-Access-Client-Id") !== ${JSON.stringify(accessClientId)} || headers.get("CF-Access-Client-Secret") !== ${JSON.stringify(accessClientSecret)}) throw new Error("unexpected Access credentials");
@@ -149,6 +151,95 @@ test("niho-edit reads a page over the host API without Studio or a browser", asy
     "cms.schema", "cms.list", "cms.read", "cms.create", "cms.save", "cms.publish-plan", "cms.publish", "cms.publish-now", "cms.operation-status", "site.breakpoints.read", "site.breakpoints.save",
     "site.styles.read", "site.styles.edit", "site.styles.publish",
     "assets.list", "assets.usages", "assets.resolve", "assets.update", "assets.upload-intent", "assets.delete", "assets.restore"]);
+});
+
+test("niho-edit --studio reuses the cloudflared token cache for localization requests", async () => {
+  const accessToken = `${Buffer.from(JSON.stringify({ alg: "none" })).toString("base64url")}.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url")}.fixture`;
+  const binDir = await mkdtemp(join(tmpdir(), "niho-edit-cloudflared-"));
+  const stub = join(binDir, "cloudflared");
+  await writeFile(stub, [
+    "#!/bin/sh",
+    `[ "$1" = access ] && [ "$2" = token ] && [ "$3" = --app ] && [ "$4" = ${origin} ] || exit 90`,
+    "[ -z \"${CLOUDFLARE_API_TOKEN:-}\" ] || exit 91",
+    "[ -z \"${CLOUDFLARE_API_KEY:-}\" ] || exit 92",
+    "[ -z \"${STUDIO_SMOKE_ACCESS_CLIENT_ID:-}\" ] || exit 93",
+    "[ -z \"${STUDIO_SMOKE_ACCESS_CLIENT_SECRET:-}\" ] || exit 94",
+    `printf '%s\\n' '${accessToken}'`
+  ].join("\n"), { mode: 0o755 });
+  try {
+    const itemKey = Buffer.from("cms:posts:item_example").toString("base64url");
+    const result = await run(["--studio", "localization-items-read", itemKey], {
+      token: null, expectedAccessToken: accessToken, studio: true,
+      expectedMethod: "POST", expectedUrl: `${origin}/api/edit/v2/sites/${siteId}/operations/cms.localization.items.read`,
+      expectedBody: { siteId, itemKey }, result: { status: "not_found" },
+      env: { PATH: `${binDir}:${process.env.PATH ?? ""}`, CLOUDFLARE_API_TOKEN: "not-forwarded", CLOUDFLARE_API_KEY: "not-forwarded",
+        STUDIO_SMOKE_ACCESS_CLIENT_ID: "not-forwarded", STUDIO_SMOKE_ACCESS_CLIENT_SECRET: "not-forwarded" }
+    });
+    assert.equal(result.exitCode, 0, `${result.stderr}\n${result.stdout}`);
+    assert.deepEqual(JSON.parse(result.stdout).result, { status: "not_found" });
+    assert.doesNotMatch(result.stdout + result.stderr, new RegExp(accessToken, "u"));
+  } finally {
+    await rm(binDir, { recursive: true, force: true });
+  }
+});
+
+test("niho-edit --studio requires an interactive login when the cached token is expired", async () => {
+  const expiredToken = `${Buffer.from(JSON.stringify({ alg: "none" })).toString("base64url")}.${Buffer.from(JSON.stringify({ exp: 1 })).toString("base64url")}.fixture`;
+  const binDir = await mkdtemp(join(tmpdir(), "niho-edit-cloudflared-expired-"));
+  const stub = join(binDir, "cloudflared");
+  await writeFile(stub, [
+    "#!/bin/sh",
+    `[ "$1" = access ] && [ "$2" = token ] && [ "$3" = --app ] && [ "$4" = ${origin} ] || exit 90`,
+    `printf '%s\\n' '${expiredToken}'`
+  ].join("\n"), { mode: 0o755 });
+  try {
+    const result = await run(["--studio", "site-seo-read"], {
+      token: null, expectedAccessToken: null, studio: true,
+      env: { PATH: `${binDir}:${process.env.PATH ?? ""}` }
+    });
+    assert.equal(result.exitCode, 1);
+    assert.equal(JSON.parse(result.stdout).result.error, "cloudflared_login_required");
+    assert.doesNotMatch(result.stdout + result.stderr, new RegExp(expiredToken, "u"));
+  } finally {
+    await rm(binDir, { recursive: true, force: true });
+  }
+});
+
+test("niho-edit --studio suppresses the Access JWT during interactive login", async () => {
+  const accessToken = `${Buffer.from(JSON.stringify({ alg: "none" })).toString("base64url")}.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url")}.fixture`;
+  const binDir = await mkdtemp(join(tmpdir(), "niho-edit-cloudflared-login-"));
+  const stub = join(binDir, "cloudflared");
+  const marker = join(binDir, "login-complete");
+  await writeFile(stub, [
+    "#!/bin/sh",
+    `if [ "$1" = access ] && [ "$2" = token ] && [ "$3" = --app ] && [ "$4" = ${origin} ]; then`,
+    `  [ -f "$NIHO_TEST_CF_LOGIN_MARKER" ] || exit 1`,
+    `  printf '%s\\n' '${accessToken}'`,
+    "  exit 0",
+    "fi",
+    `if [ "$1" = access ] && [ "$2" = login ]; then`,
+    `  if [ "$3" != --quiet ]; then printf '%s\\n' '${accessToken}'; exit 91; fi`,
+    `  [ "$4" = ${origin} ] || exit 92`,
+    `  : > "$NIHO_TEST_CF_LOGIN_MARKER"`,
+    "  exit 0",
+    "fi",
+    "exit 90"
+  ].join("\n"), { mode: 0o755 });
+  try {
+    const settings = { siteName: "Example", description: "Description", defaultOgImage: null, verificationTags: [], organization: null,
+      robotsPolicy: "index", ga4MeasurementId: null };
+    const result = await run(["--studio", "site-seo-read"], {
+      token: null, expectedAccessToken: accessToken, studio: true, stdinIsTTY: true,
+      expectedMethod: "GET", expectedUrl: `${origin}/api/edit/v2/sites/${siteId}/operations/site.seo.read`,
+      result: { settings, version: "seo-v1" },
+      env: { PATH: `${binDir}:${process.env.PATH ?? ""}`, NIHO_TEST_CF_LOGIN_MARKER: marker }
+    });
+    assert.equal(result.exitCode, 0, `${result.stderr}\n${result.stdout}`);
+    assert.deepEqual(JSON.parse(result.stdout), { settings, version: "seo-v1" });
+    assert.doesNotMatch(result.stdout + result.stderr, new RegExp(accessToken, "u"));
+  } finally {
+    await rm(binDir, { recursive: true, force: true });
+  }
 });
 
 test("niho-edit preview returns private URLs when the optional browser is unavailable", { skip: playwrightAvailable }, async () => {
