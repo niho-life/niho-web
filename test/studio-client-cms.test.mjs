@@ -70,7 +70,9 @@ function fakeApi(t) {
   t.mock.method(globalThis, "fetch", async (url, init = {}) => {
     const target = String(url), method = init.method ?? "GET";
     calls.push(`${method} ${target}`);
-    if (target === "/api/projects/project-kamakura/sites/kamakura/invitations" && method === "POST") return json({ invitationUrl: `${ORIGIN}/invite/example` });
+    if (target === "/api/projects/project-kamakura/sites/kamakura/invitations" && method === "POST") return json({
+      status: "created", invitationUrl: `${ORIGIN}/invite/example`, deliveryStatus: "sent"
+    });
     if (method !== "GET") return json({ error: "method_not_allowed" }, 405);
     if (target === "/api/session") return json({ status: "authenticated", subject: "subject-one", email: "editor@example.test" });
     if (target === "/api/projects") return json(directory);
@@ -193,9 +195,10 @@ test("Studio のオーナー向けメンバー管理は表を使い、上部の�
   assert.ok(document.querySelector("#studio-invite-fields .studio-invite-form"));
   assert.equal(byText(".studio-section-actions button", "閉じる").getAttribute("aria-expanded"), "true");
   await input(document.querySelector('.studio-invite-form input[type="email"]'), "new@example.test");
-  await click(byText(".studio-invite-form button", "招待 URL を作成"));
+  await click(byText(".studio-invite-form button", "招待メールを送信"));
   assert.ok(calls.includes("POST /api/projects/project-kamakura/sites/kamakura/invitations"));
   assert.equal(document.querySelector(".studio-copy input")?.value, `${ORIGIN}/invite/example`);
+  assert.equal(document.querySelector(".studio-message")?.textContent, "招待メールを送信しました。メールが届かない場合は、下の URL を安全に共有できます。");
 });
 
 test("Studio-native の CMS を Dashboard から開き、下書き作成の再送とプレビューを同じサイトで行う", async (t) => {

@@ -122,8 +122,10 @@ test("release builds a private Wrangler config from external settings", () => {
     assert.equal(config.d1_databases[0].database_id, env.STUDIO_DATABASE_ID);
     assert.equal(config.vars.ACCESS_ISSUER, env.STUDIO_ACCESS_ISSUER);
     assert.equal(config.vars.ACCESS_AUDIENCE, env.STUDIO_ACCESS_AUDIENCE);
+    assert.equal(config.vars.STUDIO_ORIGIN, env.STUDIO_ORIGIN);
     assert.equal(config.vars.PUBLIC_SITES_ORIGIN, env.PUBLIC_SITES_ORIGIN);
     assert.equal(config.vars.PUBLIC_SITES_PREVIEW_ORIGIN, env.PUBLIC_SITES_PREVIEW_ORIGIN);
+    assert.deepEqual(config.send_email, [{ name: "EMAIL", allowed_sender_addresses: ["no-reply@studio-mail.niho.life"] }]);
     assert.equal(config.limits, undefined);
     assert.deepEqual(config.observability, {
       redact_query_string: true,

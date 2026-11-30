@@ -198,8 +198,9 @@ export function writeConfig(directory, settings) {
   config.assets.directory = resolve(studio, config.assets.directory);
   config.routes = [settings.studioOrigin, settings.publicOrigin].map((origin) => ({ pattern: new URL(origin).hostname, custom_domain: true }));
   config.d1_databases[0].database_id = settings.databaseId;
-  config.vars = { ACCESS_ISSUER: settings.accessIssuer, ACCESS_AUDIENCE: settings.accessAudience, PUBLIC_SITES_ORIGIN: settings.publicOrigin,
+  config.vars = { ACCESS_ISSUER: settings.accessIssuer, ACCESS_AUDIENCE: settings.accessAudience, STUDIO_ORIGIN: settings.studioOrigin, PUBLIC_SITES_ORIGIN: settings.publicOrigin,
     ...(settings.previewOrigin ? { PUBLIC_SITES_PREVIEW_ORIGIN: settings.previewOrigin } : {}) };
+  config.send_email = [{ name: "EMAIL", allowed_sender_addresses: ["no-reply@studio-mail.niho.life"] }];
   config.keep_vars = true;
   config.secrets = { required: requiredSecrets };
   const migrationsDirectory = config.d1_databases[0].migrations_dir;
