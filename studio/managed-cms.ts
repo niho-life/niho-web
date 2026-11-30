@@ -24,6 +24,7 @@ import {
 } from "./managed-cms-store.js";
 import { collectionPath, deliverCmsJob, escapeHtml, planCmsDraftRelease, previewContent, releaseContext, releaseImpacts } from "./managed-cms-release.js";
 import { cmsLocalizedSchema, cmsLocalizationItem, cmsLocalizationOverview, cmsLocalizationSummary, cmsLocalizationTargetLocale, type CmsLocalizationView } from "./managed-cms-localization.js";
+import { cmsDraftMatchesPublishedValues } from "./managed-cms-model.js";
 import { prepareManagedCmsPublication } from "./managed-sites.js";
 
 const PLAN_TTL = 10 * 60;
@@ -165,18 +166,24 @@ async function editorContext(store: CmsStore, site: Site, capability: CmsCapabil
 type EditorContext = Awaited<ReturnType<typeof editorContext>>;
 function workspaceItem(site: Site, item: CmsItemRevision, meta: ItemMeta, context: EditorContext): CollectionItem {
   const collection = cmsCollection(site.state.schema, item.collectionId);
-  const selected = context.current?.items.find((pin) => cmsItemKey(pin) === cmsItemKey(item));
+  const current = context.current;
+  const selected = current?.items.find((pin) => cmsItemKey(pin) === cmsItemKey(item));
   const schedule = context.jobs.find((job) => job.kind === "schedule" && job.payload.pins.includes(cmsItemKey(item)));
   const pending = context.jobs.find((job) => job.kind === "release"
     && (job.payload.pins.includes(cmsItemKey(item)) || selected !== undefined));
   const subtitle = collection.subtitleField === null ? null : item.values[collection.subtitleField];
-  return cmsWorkspaceItem(site.state.schema, item, {
+  const entry = cmsWorkspaceItem(site.state.schema, item, {
     draftRevision: item.revision, publishedRevision: selected?.revision ?? null, publishedAt: selected ? site.state.current?.at ?? null : null,
     deliveryState: pending ? { state: "pending", releaseId: pending.payload.releaseId } : { state: "idle" },
     schedule: schedule ? { id: schedule.id, at: schedule.at, state: "scheduled" } : null, tombstone: null
   }, { subtitle: typeof subtitle === "string" && subtitle ? subtitle : null, imageUrl: null,
     path: collectionPublicPath(collection, item.values),
     updatedAt: meta.updatedAt, updatedBy: null, order: null })!;
+  if (entry.status === "changed" && selected && current?.schema.schemaRevision === site.state.schema.schemaRevision
+    && cmsDraftMatchesPublishedValues(current.schema, item.collectionId, item.values, selected.values)) {
+    return { ...entry, status: "published" };
+  }
+  return entry;
 }
 
 async function saveDraft(store: CmsStore, mutation: Mutation, input: {

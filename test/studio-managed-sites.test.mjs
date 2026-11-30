@@ -3704,14 +3704,21 @@ testWithD1("publish --changed keeps CMS generation and publish-grant fences when
   assert.deepEqual((await f.changes()).changes, []);
 });
 
-testWithD1("publication changes leave out a CMS item saved again with its published values", async (t) => {
+testWithD1("CMS workspace and publication changes agree when a draft returns to its published values", async (t) => {
   const f = await cmsChangedFixture(t, "cms-same-values");
   const { site } = f;
   const published = (await site.read("cms.release.current")).snapshot.items.find((item) => item.itemId === f.first.itemId);
+  const readSummary = () => site.read("cms.items.read", { collectionId: "posts", itemId: f.first.itemId }).then(({ summary }) => summary);
   const edited = (await site.read("cms.items.save", { ...versioned(f.first), values: values("First post v2", "first") }, { headers: headers() })).item;
+  assert.equal((await readSummary()).status, "changed");
   assert.deepEqual((await f.changes()).changes.filter(({ kind }) => kind === "cms").map(({ target }) => target.itemId), [f.first.itemId]);
   const restored = (await site.read("cms.items.save", { ...versioned(edited), values: values("First post", "first") }, { headers: headers() })).item;
   assert.notEqual(restored.revision, published.revision, "the draft is a new revision");
+  const summary = await readSummary();
+  assert.equal(summary.status, "published");
+  assert.equal(summary.revision, restored.revision, "editing and saving still use the actual draft revision");
+  const { items } = await site.read("cms.items.list", { collectionId: "posts", deleted: false });
+  assert.equal(items.find(({ id }) => id === f.first.itemId).status, "published");
   assert.deepEqual((await f.changes()).changes.filter(({ kind }) => kind === "cms"), []);
 });
 
@@ -3726,6 +3733,8 @@ testWithD1("publish --changed republishes every CMS item after a definition chan
   const plan = (await site.read("cms.schema.plan", { expectedSchemaRevision: initial.schemaRevision,
     routeTableVersions: [{ locale: "ja", revision: routeTableRevision }], nextSchema: definition, replacements: [] })).plan;
   const { result: { schemaRevision } } = await site.read("cms.schema.apply", { operationId: plan.operationId, confirmationToken: plan.confirmationToken });
+  const { items } = await site.read("cms.items.list", { collectionId: "posts", deleted: false });
+  assert.deepEqual(items.map(({ status }) => status), ["changed", "changed"]);
   const pending = await f.changes();
   assert.deepEqual(pending.changes.filter(({ kind }) => kind === "cms").map(({ target }) => target.itemId).sort(),
     [f.first.itemId, f.second.itemId].sort(), "every published item is republished with the new definition");
