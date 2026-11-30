@@ -982,15 +982,18 @@ async function commitManagedPagePublicationBatch(input: {
           projectId, actor.subject, catalogVersion, prepared.expectedPolicyVersion, prepared.expectedDomainVersion, actor.cliClientId ?? null,
           cmsGeneration),
       db.prepare(`UPDATE managed_site_publication_state SET version = ?1, manifest_key = ?2, updated_at = unixepoch()
-        WHERE site_id = ?3 AND version = ?4 AND changes() = 1
+        WHERE site_id = ?3 AND version = ?4
           AND EXISTS (SELECT 1 FROM managed_sites WHERE site_id = ?3 AND page_catalog_version = ?5
             AND public_policy_version = ?6 AND public_domain_version = ?7)
           AND EXISTS (SELECT 1 FROM sites WHERE id = ?3 AND project_id = ?8)
-          AND EXISTS (SELECT 1 FROM managed_site_styles WHERE site_id = ?3 AND published_version = ?9)
-          AND ${pagePublishAccess("?3", "?8", "?10", "?11")}`)
+          AND EXISTS (SELECT 1 FROM managed_site_styles WHERE site_id = ?3
+            AND draft_version = ?12 AND published_version = ?9)
+          AND ${pagePublishAccess("?3", "?8", "?10", "?11")}
+          AND (?13 IS NULL OR EXISTS (SELECT 1 FROM managed_cms_state WHERE site_id = ?3 AND generation = ?13)
+            AND ${pagePublishAccess("?3", "?8", "?10", "?11", "cms.publish")})`)
         .bind(prepared.manifestVersion, prepared.manifestKey, siteId, prepared.expectedVersion, catalogVersion,
           prepared.expectedPolicyVersion, prepared.expectedDomainVersion, projectId, prepared.siteStylesVersion,
-          actor.subject, actor.cliClientId ?? null),
+          actor.subject, actor.cliClientId ?? null, prepared.expectedSiteStyleDraftVersion, cmsGeneration),
       publicationHistoryDetails(db, siteId, projectId, actor.subject, prepared.manifestVersion, prepared.changedPaths, actor.cli)
     ];
     const results = await db.batch([...base, ...cmsStatements]);
