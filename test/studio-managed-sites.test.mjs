@@ -750,7 +750,7 @@ testWithD1("custom domain serves a noindex root page with its private NIHO embed
   assert.notEqual((await publicFetch("https://unknown.example.test/")).status, 200);
   const robots = await publicFetch("https://preview.example.test/robots.txt");
   assert.equal(robots.headers.get("X-Robots-Tag"), "noindex, nofollow");
-  assert.match(await robots.text(), /Disallow: \/\n/u);
+  assert.match(await robots.text(), /Allow: \/\n/u);
   const sitemap = await publicFetch("https://preview.example.test/sitemap.xml");
   const sitemapBody = await sitemap.text();
   assert.match(sitemapBody, /<urlset/u);
@@ -1467,7 +1467,9 @@ testWithD1("Static publication serves immutable HTML and applies noindex to the 
   h.env.CMS_OBJECTS.get = originalGet;
   const previewRobots = await publishedSiteRequest(new Request("https://preview.sites.example/s/static-fixture/robots.txt"), h.env);
   assert.equal(previewRobots.headers.get("X-Robots-Tag"), "noindex, nofollow");
-  assert.match(await previewRobots.text(), /Disallow: \/\n/u);
+  const previewRobotsBody = await previewRobots.text();
+  assert.match(previewRobotsBody, /Allow: \/\n/u);
+  assert.doesNotMatch(previewRobotsBody, /Disallow:/u);
   const previewSitemap = await publishedSiteRequest(new Request("https://preview.sites.example/s/static-fixture/sitemap.xml"), h.env);
   const previewSitemapBody = await previewSitemap.text();
   assert.match(previewSitemapBody, /<urlset/u);
@@ -1492,7 +1494,17 @@ testWithD1("Static publication serves immutable HTML and applies noindex to the 
       headers: { "If-None-Match": etag }
     }), h.env)).status, 304);
   }
-  assert.match(await (await publishedSiteRequest(new Request("https://private.sites.example/robots.txt"), h.env)).text(), /Disallow: \/\n/u);
+  const privateRobots = await publishedSiteRequest(new Request("https://private.sites.example/robots.txt"), h.env);
+  assert.equal(privateRobots.headers.get("X-Robots-Tag"), "noindex, nofollow");
+  const privateRobotsBody = await privateRobots.text();
+  const privateRobotsEtag = privateRobots.headers.get("ETag");
+  assert.ok(privateRobotsEtag);
+  assert.equal(privateRobotsEtag, `"${createHash("sha256").update(privateRobotsBody).digest("hex")}"`);
+  assert.match(privateRobotsBody, /Allow: \/\n/u);
+  assert.doesNotMatch(privateRobotsBody, /Disallow:/u);
+  assert.equal((await publishedSiteRequest(new Request("https://private.sites.example/robots.txt", {
+    headers: { "If-None-Match": privateRobotsEtag }
+  }), h.env)).status, 304);
   // `/` prefix uses the same root route as an empty prefix and never redirects to `//`.
   h.sqlite.prepare("UPDATE managed_site_hosts SET path_prefix = '/' WHERE hostname = ? AND site_id = ? AND noindex = 1")
     .run("preview.sites.example", created.siteId);
@@ -3404,6 +3416,24 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
     return body(await h.send(MANAGEMENT_ORIGIN, "POST", operations + "site.publish", { expectedVersion: pending.version, scope: "all" }), 200);
   };
   assert.equal((await publishAll()).status, "released");
+  const noindexManifestKey = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
+  const noindexManifest = await (await h.env.CMS_OBJECTS.get(noindexManifestKey)).json();
+  assert.equal(noindexManifest.robotsPolicy, "noindex");
+  const robotsFile = noindexManifest.discoveryFiles.find(({ path }) => path === "/robots.txt");
+  assert.ok(robotsFile);
+  assert.equal(await (await h.env.CMS_OBJECTS.get(robotsFile.artifactKey)).text(), "User-agent: *\nAllow: /\n");
+  const noindexRobots = await publishedSiteRequest(new Request(`${target.verificationOrigin}/s/migration-fixture/robots.txt`), h.env);
+  assert.equal(noindexRobots.status, 200);
+  assert.equal(noindexRobots.headers.get("X-Robots-Tag"), "noindex, nofollow");
+  assert.match(await noindexRobots.text(), /Allow: \/\n/u);
+  const noindexSitemap = await publishedSiteRequest(new Request(`${target.verificationOrigin}/s/migration-fixture/sitemap.xml`), h.env);
+  assert.equal(noindexSitemap.status, 200);
+  assert.equal(noindexSitemap.headers.get("X-Robots-Tag"), "noindex, nofollow");
+  assert.match(await noindexSitemap.text(), /<urlset[^>]*><\/urlset>/u);
+  const noindexLlms = await publishedSiteRequest(new Request(`${target.verificationOrigin}/s/migration-fixture/llms.txt`), h.env);
+  assert.equal(noindexLlms.status, 200);
+  assert.equal(noindexLlms.headers.get("X-Robots-Tag"), "noindex, nofollow");
+  assert.equal(await noindexLlms.text(), "");
   const home = await publicHtml("/");
   assert.equal(home.status, 200);
   assert.match(home.text, /Published fixture/u);
