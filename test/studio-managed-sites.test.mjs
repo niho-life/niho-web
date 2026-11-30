@@ -3300,10 +3300,10 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
   assert.equal((await publicHtml("/")).status, 404);
   assert.equal(counts("managed_page_publications"), 0);
   const operations = `/api/edit/v1/sites/${site.siteId}/operations/`;
-  const publishMigration = async (scope, pages) => {
-    const pending = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200);
+  const publishMigration = async (scope, pages, auth) => {
+    const pending = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes", undefined, auth), 200);
     return body(await h.send(MANAGEMENT_ORIGIN, "POST", operations + "site.publish",
-      { expectedVersion: pending.version, scope, ...(pages ? { pages } : {}) }), 200);
+      { expectedVersion: pending.version, scope, ...(pages ? { pages } : {}) }, auth), 200);
   };
   const publishedPages = result.mapping.pages.filter(({ path }) => path === "/" || path === "/deferred");
   const homePage = publishedPages.find(({ path }) => path === "/");
@@ -3357,8 +3357,11 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
   assert.equal(staleRoute.status, 409, "migration finalize requires each route to match the published revision");
   h.sqlite.prepare("UPDATE managed_pages SET published_revision = ? WHERE site_id = ? AND page_id = ? AND locale = ?")
     .run(deferredRevision, site.siteId, deferredPage.pageId, deferredPage.locale);
-  await publishMigration("migration-finalize");
-  await publishMigration("migration-finalize");
+  h.sqlite.prepare(`INSERT INTO studio_cli_grants (client_id, project_id, site_id, capability, delegated_by_subject, expires_at)
+    VALUES (?, ?, ?, 'pages.publish', ?, unixepoch() + 600)`).run(SERVICE_CLIENT, site.projectId, site.siteId, OWNER);
+  const serviceEditor = { cli: true, service: true, token: h.serviceToken };
+  await publishMigration("migration-finalize", undefined, serviceEditor);
+  await publishMigration("migration-finalize", undefined, serviceEditor);
   assert.equal(counts("managed_page_publications"), 2);
   const publishAll = async () => {
     const pending = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200);
