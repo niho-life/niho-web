@@ -126,23 +126,36 @@ export class CmsStore {
     return [...resolved, ...await this.migratedPublicAssets(schema.siteId, external)];
   }
 
-  async migratedPublicAssets(siteId: string, references: readonly AssetReference[]): Promise<CmsPublicAsset[]> {
-    const uploaded = await resolveStudioAssets(this.db, siteId, references.filter(({ provider }) => provider === STUDIO_UPLOAD_PROVIDER), this.publicOrigin);
-    const migrated = references.filter(({ provider }) => provider === MIGRATED_URL_ASSET_PROVIDER);
-    if (!migrated.length) return uploaded;
+  migratedPublicAssets(siteId: string, references: readonly AssetReference[]): Promise<CmsPublicAsset[]> {
+    return this.migratedPublicAssetResolver(siteId)(references);
+  }
+
+  /** Reuse the immutable migration manifest across routes in one publication. */
+  migratedPublicAssetResolver(siteId: string): (references: readonly AssetReference[]) => Promise<CmsPublicAsset[]> {
+    let manifest: Promise<ReadonlyMap<string, CmsPublicAsset> | null> | undefined;
+    return async (references) => {
+      const uploaded = await resolveStudioAssets(this.db, siteId, references.filter(({ provider }) => provider === STUDIO_UPLOAD_PROVIDER), this.publicOrigin);
+      const migrated = references.filter(({ provider }) => provider === MIGRATED_URL_ASSET_PROVIDER);
+      if (!migrated.length) return uploaded;
+      const assets = await (manifest ??= this.readMigratedAssetManifest(siteId));
+      const resolved = migrated.flatMap((reference) => {
+        const asset = assets?.get(assetKey(reference));
+        return asset ? [asset] : [];
+      });
+      return [...uploaded, ...resolved];
+    };
+  }
+
+  private async readMigratedAssetManifest(siteId: string): Promise<ReadonlyMap<string, CmsPublicAsset> | null> {
     // Migration manifests live in the same private bucket as immutable CMS revisions.
     // Only stable references in the explicitly migrated provider can select these URLs.
     const object = await this.bucket.get(migratedAssetManifestKey(siteId));
-    if (!object) return uploaded;
+    if (!object) return null;
     const manifest = await object.json<unknown>();
     if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)
       || (manifest as any).formatVersion !== 1 || (manifest as any).siteId !== siteId
-      || !Array.isArray((manifest as any).assets)) return uploaded;
-    const assets = parseCmsPublicAssets((manifest as any).assets);
-    return [...uploaded, ...migrated.flatMap((reference) => {
-      const asset = assets.get(assetKey(reference));
-      return asset ? [asset] : [];
-    })];
+      || !Array.isArray((manifest as any).assets)) return null;
+    return parseCmsPublicAssets((manifest as any).assets);
   }
 
   async resolveMigratedAssets(siteId: string, references: readonly AssetReference[]): Promise<ResolvedAssetMap> {

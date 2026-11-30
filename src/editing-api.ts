@@ -593,7 +593,7 @@ export const EDITING_OPERATIONS = Object.freeze([
     errors: Object.freeze(["authentication_required", "forbidden", "host_contract_violation", "host_failure", "invalid_request", "method_not_allowed", "not_found"] as const)
   }),
   Object.freeze({
-    id: "site.publication-history", capability: "pages.history.read", method: "GET", path: "/sites/{siteId}/operations/site.publication-history",
+    id: "site.publication-history", capability: "pages.publish", method: "GET", path: "/sites/{siteId}/operations/site.publication-history",
     inputSchema: Object.freeze({ type: "object", required: Object.freeze(["siteId"]), additionalProperties: false, properties: Object.freeze({ siteId: Object.freeze({ type: "string" }) }) }),
     resultSchema: publicationHistorySchema,
     errors: Object.freeze(["authentication_required", "forbidden", "host_contract_violation", "host_failure", "invalid_request", "method_not_allowed", "not_found"] as const)
