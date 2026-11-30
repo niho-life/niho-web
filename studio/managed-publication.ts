@@ -360,6 +360,7 @@ async function writePublishedRoute(bucket: PublishedSiteObjectStore, siteId: str
 export async function preparePublishedSiteBatch(input: PublishedSiteInput & {
   readonly routes: Iterable<PublishedRouteInput> | AsyncIterable<PublishedRouteInput>;
   readonly replacePages: readonly PublishedPageKey[];
+  readonly replacePaths?: readonly string[];
   readonly replaceAll?: boolean;
   readonly activePages?: readonly PublishedPageKey[];
 }): Promise<PreparedPublishedSiteBatch> {
@@ -384,10 +385,11 @@ export async function preparePublishedSiteBatch(input: PublishedSiteInput & {
   }
 
   const replacePages = new Set(input.replacePages.map(pageKey));
+  const replacePaths = new Set(input.replacePaths ?? []);
   const activePages = input.activePages && new Set(input.activePages.map(pageKey));
   const retained = input.replaceAll ? [] : (previous?.routes ?? []).filter((route) => {
     const key = pageKey(route);
-    return !replacePages.has(key) && (!activePages || activePages.has(key));
+    return !replacePages.has(key) && !replacePaths.has(route.path) && (!activePages || activePages.has(key));
   });
   if (retained.some(({ path }) => artifacts.has(path))) throw new Error("published route is already owned by another page");
   const routes = [...retained.map(withoutLegacyText), ...newRoutes];

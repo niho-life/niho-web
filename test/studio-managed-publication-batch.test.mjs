@@ -105,6 +105,27 @@ test("a duplicate path in a publication does not write a new manifest", async ()
 });
 
 
+test("a single CMS detail path can be replaced while sibling paths keep their artifacts", async () => {
+  const { bucket, objects } = fixture();
+  const first = await preparePublishedSiteBatch({
+    ...defaults, bucket, publicationId: "path-select-first",
+    routes: [route(detail, "/items/one", "One"), route(detail, "/items/two", "Two"), route(retained, "/keep")]
+  });
+  const second = await preparePublishedSiteBatch({
+    ...defaults, bucket, publicationId: "path-select-second", expectedVersion: first.manifestVersion,
+    currentManifestKey: first.manifestKey, replacePaths: ["/items/one"], routes: [route(detail, "/items/one", "Updated one")]
+  });
+  const manifest = parsePublishedSiteManifest(JSON.parse(objects.get(second.manifestKey)), siteId);
+  assert.ok(manifest);
+  assert.deepEqual(manifest.routes.map(({ path }) => path), ["/items/one", "/items/two", "/keep"]);
+  assert.notEqual(manifest.routes.find(({ path }) => path === "/items/one")?.digest,
+    first.routes.find(({ path }) => path === "/items/one")?.digest);
+  assert.equal(manifest.routes.find(({ path }) => path === "/items/two")?.artifactKey,
+    first.routes.find(({ path }) => path === "/items/two")?.artifactKey);
+  assert.equal(manifest.routes.find(({ path }) => path === "/keep")?.artifactKey,
+    first.routes.find(({ path }) => path === "/keep")?.artifactKey);
+});
+
 test("lastmod tracks the content version independently of rebuilt HTML", async () => {
   const { bucket, objects } = fixture();
   const lastModified = "2024-01-23T04:05:06.000Z";

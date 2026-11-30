@@ -313,6 +313,8 @@ export type ManagedPagePublicationTarget = {
   readonly public: boolean;
   readonly bindings?: CmsPageBindingsDocument | null;
   readonly cmsSnapshot?: CmsReleaseSnapshot | null;
+  /** When only CMS item data changed, detail templates can regenerate those item routes alone. */
+  readonly cmsItemIds?: readonly string[];
   readonly previousPath?: string;
   readonly lastModified?: string;
   readonly readDocument: () => Promise<PageDocument>;
@@ -327,8 +329,9 @@ function publicationPaths(target: ManagedPagePublicationTarget): string[] {
   const bindings = target.bindings;
   const paths: string[] = [];
   if (!bindings.detail) return bindings.lists.length ? [target.path] : [];
+  const itemIds = target.cmsItemIds ? new Set(target.cmsItemIds) : null;
   for (const item of target.cmsSnapshot.items) {
-    if (item.collectionId !== bindings.detail.collectionId) continue;
+    if (item.collectionId !== bindings.detail.collectionId || itemIds && !itemIds.has(item.itemId)) continue;
     const slug = item.values[bindings.detail.slugFieldId];
     if (typeof slug !== "string" || !CMS_DETAIL_SLUG.test(slug)
       || validatePagePath(`${target.path}/${slug.toLowerCase()}`) !== null) continue;
@@ -376,6 +379,7 @@ export async function prepareManagedPagePublicationBatch(input: {
   readonly siteId?: string;
   readonly policyMode?: "current" | "published";
   readonly replacePages: readonly Pick<ManagedPageAlternate, "pageId" | "locale">[];
+  readonly replacePaths?: readonly string[];
   readonly replaceAll?: boolean;
   readonly expectedVersion?: string;
   readonly activePages?: readonly Pick<ManagedPageAlternate, "pageId" | "locale">[];
@@ -416,8 +420,9 @@ export async function prepareManagedPagePublicationBatch(input: {
   if (redirectRows && !redirectRows.success) throw new Error("public redirect lookup failed");
 
   const replaced = new Set(input.replacePages.map(({ pageId, locale }) => `${pageId}\u0000${locale}`));
+  const replacedPaths = new Set(input.replacePaths ?? []);
   const alternatePages: ManagedPageAlternate[] = (input.replaceAll ? [] : manifest?.routes ?? [])
-    .filter((route) => !replaced.has(`${route.pageId}\u0000${route.locale}`));
+    .filter((route) => !replaced.has(`${route.pageId}\u0000${route.locale}`) && !replacedPaths.has(route.path));
   for (const target of targets) {
     const paths = publicationPaths(target);
     const previous = manifest?.routes.find((route) => route.pageId === target.pageId
@@ -505,6 +510,7 @@ export async function prepareManagedPagePublicationBatch(input: {
   try {
     prepared = await preparePublishedSiteBatch({ bucket: store.bucket, siteId, publicationId: input.publicationId,
       expectedVersion: state.version, currentManifestKey: state.manifest_key, replacePages: input.replacePages,
+      ...(input.replacePaths ? { replacePaths: input.replacePaths } : {}),
       ...(input.replaceAll ? { replaceAll: true } : {}),
       publicPolicyVersion: policyVersion, publicDomainVersion: domainVersion, publicPolicy: policy,
       siteStylesVersion,

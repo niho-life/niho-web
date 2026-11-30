@@ -178,6 +178,7 @@ export async function prepareManagedCmsStaticRoutes(input: {
   readonly snapshots: readonly CmsReleaseSnapshot[];
   readonly previousRoutes: readonly PublishedRoute[];
   readonly updatedLocale?: string;
+  readonly includeRoute?: (route: Readonly<CmsStaticRoute>) => boolean;
   readonly origin: string;
   readonly prefix: string;
   readonly siteName: string;
@@ -188,6 +189,7 @@ export async function prepareManagedCmsStaticRoutes(input: {
   const previousPaths = new Map(input.previousRoutes.map((route) => [route.path, route]));
   async function* renderRoutes(breadcrumbPages: ManagedBreadcrumbPages): AsyncGenerator<PublishedRouteInput> {
     for (const { snapshot, routes } of candidates) for (const route of routes) {
+      if (input.includeRoute && !input.includeRoute(route)) continue;
       try {
         const rendered = await renderCmsRoute(snapshot, route, { origin: input.origin, prefix: input.prefix, siteName: input.siteName,
           policy, alternates: input.snapshots, breadcrumbPages });
@@ -204,6 +206,7 @@ export async function prepareManagedCmsStaticRoutes(input: {
   }
   const pages = candidates.flatMap(({ routes }) => routes.map(({ locale, path, title }) =>
     ({ locale, path, ...(title === undefined ? {} : { title }), noindex: policy.seo.robotsPolicy === "noindex" })));
-  const routeKeys = candidates.flatMap(({ routes }) => routes.map(({ pageId, locale }) => ({ pageId, locale })));
+  const routeKeys = candidates.flatMap(({ routes }) => routes.filter((route) => !input.includeRoute || input.includeRoute(route))
+    .map(({ pageId, locale }) => ({ pageId, locale })));
   return { renderRoutes, pages, routeKeys };
 }
