@@ -742,9 +742,19 @@ async function persistDraft(store: CmsStore, actor: ManagedActor, row: ManagedPa
 }
 
 export function managedPageEditingApi(request: Request, store: CmsStore, projectId: string, siteId: string, publicOrigin: string | null, editingActor: EditingActor,
-  actorFor: (capability: EditingCapability) => Promise<ManagedActor | null>): Promise<Response> {
+  actorFor: (capability: EditingCapability) => Promise<ManagedActor | null>, options: { readonly cacheMembership?: boolean } = {}): Promise<Response> {
   const db = store.db;
   let actor: ManagedActor | null = null;
+  const membershipCache = new Map<string, Promise<boolean>>();
+  const memberAllowed = (managedActor: ManagedActor): Promise<boolean> => {
+    if (!options.cacheMembership) return managedMemberRegistration(db, managedActor, projectId, siteId).then(Boolean);
+    let result = membershipCache.get(managedActor.subject);
+    if (!result) {
+      result = managedMemberRegistration(db, managedActor, projectId, siteId).then(Boolean);
+      membershipCache.set(managedActor.subject, result);
+    }
+    return result;
+  };
   const publishSiteStyles = async (managedActor: ManagedActor, targetSiteId: string,
     input: EditingSiteStylesPublishRequest): Promise<EditingSiteStylesPublishResult> => {
     if (!publicOrigin || targetSiteId !== siteId) return { status: "conflict" };
@@ -771,7 +781,7 @@ export function managedPageEditingApi(request: Request, store: CmsStore, project
     async authorize(_editingActor, capability, scope) {
       if (scope.siteId !== siteId || !["pages.read", "pages.edit", "pages.history.read", "pages.publish", "assets.read", "site.settings.read", "site.settings.write"].includes(capability)) return false;
       actor = await actorFor(capability);
-      return actor !== null && !!await managedMemberRegistration(db, actor, projectId, siteId);
+      return actor !== null && await memberAllowed(actor);
     },
     async resolveAssets(_editingActor, _siteId, references) {
       return store.resolveMigratedAssets(siteId, references);
