@@ -25,8 +25,9 @@ const contract = await loadKamakuraCatalogContract();
 const communityDinnerTitle = "Kamakura: Community Dinner with Locals  | NIHO kamakura -- Shared living-room in Kamakura, where tourists and locals can get together";
 const legacyEditingDiscovery = JSON.parse(await readFile(new URL("./fixtures/kamakura-legacy-editing-discovery.json", import.meta.url), "utf8"));
 const legacyStyleAwareReleaseOperations = JSON.parse(await readFile(new URL("./fixtures/kamakura-style-aware-release-operations.json", import.meta.url), "utf8"));
+const legacyCmsSchemaOperation = JSON.parse(await readFile(new URL("./fixtures/kamakura-legacy-cms-schema-operation.json", import.meta.url), "utf8"));
 const legacyStyleAwareDiscovery = { ...legacyEditingDiscovery,
-  operations: [...legacyEditingDiscovery.operations, ...legacyStyleAwareReleaseOperations] };
+  operations: [...legacyEditingDiscovery.operations, legacyCmsSchemaOperation, ...legacyStyleAwareReleaseOperations] };
 
 async function loadStudioWorker() {
   const result = await build({
@@ -784,7 +785,7 @@ test("Kamakura Worker accepts valid long titles and separates contract errors fr
     const legacyStyleCapabilities = await callEditingApi("/sites/kamakura/capabilities?features=site.styles");
     assert.equal(legacyStyleCapabilities.status, 200, await legacyStyleCapabilities.clone().text());
     const legacyDiscovery = parseEditingApiDiscovery(await legacyStyleCapabilities.json(), "kamakura");
-    assert.deepEqual(legacyDiscovery.operations.map(({ id }) => id), ["pages.inspect", "pages.read", "pages.save", "pages.apply", "site.styles.read",
+    assert.deepEqual(legacyDiscovery.operations.map(({ id }) => id), ["pages.inspect", "pages.read", "pages.save", "pages.apply", "site.styles.read", "cms.schema",
       "pages.release-plan", "pages.release", "pages.release-set-plan", "pages.release-set"]);
     assert.equal(legacyDiscovery.operations.find(({ id }) => id === "pages.apply").path,
       EDITING_OPERATIONS.find(({ id }) => id === "pages.apply").path);
@@ -792,6 +793,8 @@ test("Kamakura Worker accepts valid long titles and separates contract errors fr
       assert.equal(legacyDiscovery.operations.find(({ id: operationId }) => operationId === id).path,
         EDITING_OPERATIONS.find(({ id: operationId }) => operationId === id).path, `${id} feature path is normalized`);
     }
+    assert.equal(legacyDiscovery.operations.find(({ id }) => id === "cms.schema").path,
+      EDITING_OPERATIONS.find(({ id }) => id === "cms.schema").path);
     const legacyStyleRead = await callEditingApi("/sites/kamakura/operations/site.styles.read");
     assert.equal(legacyStyleRead.status, 200, await legacyStyleRead.clone().text());
     assert.deepEqual(await legacyStyleRead.json(), {
@@ -831,6 +834,21 @@ test("Kamakura Worker accepts valid long titles and separates contract errors fr
     const invalidReleaseLog = bridgeLogs.findLast(([, fields]) => fields.supportId === invalidReleaseBody.supportId);
     assert.equal(invalidReleaseLog?.[1].contractDiagnostic?.reason, "operation_fingerprint_mismatch");
     assert.equal(invalidReleaseLog?.[1].contractDiagnostic?.operationId, "pages.release-plan");
+
+    bindingResponseFactory = async (request) => {
+      const upstreamUrl = new URL(request.url);
+      if (upstreamUrl.pathname.endsWith("/capabilities") && upstreamUrl.search === "?features=site.styles") {
+        return Response.json({ ...legacyStyleAwareDiscovery, operations: legacyStyleAwareDiscovery.operations.map((operation) => operation.id === "cms.schema"
+          ? { ...operation, errors: [...operation.errors, "unrecognized_error"] } : operation) });
+      }
+      return validLegacyBindingResponseFactory(request);
+    };
+    const invalidLegacyCmsSchema = await callEditingApi("/sites/kamakura/capabilities?features=site.styles");
+    assert.equal(invalidLegacyCmsSchema.status, 502, "a changed legacy cms.schema contract fails closed");
+    const invalidCmsSchemaBody = await invalidLegacyCmsSchema.json();
+    const invalidCmsSchemaLog = bridgeLogs.findLast(([, fields]) => fields.supportId === invalidCmsSchemaBody.supportId);
+    assert.equal(invalidCmsSchemaLog?.[1].contractDiagnostic?.reason, "current_operation_schema_rejected");
+    assert.equal(invalidCmsSchemaLog?.[1].contractDiagnostic?.operationId, "cms.schema");
     bindingResponseFactory = validLegacyBindingResponseFactory;
   } finally { bindingResponseFactory = currentBindingResponseFactory; }
 

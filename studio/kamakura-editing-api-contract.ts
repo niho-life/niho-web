@@ -76,7 +76,8 @@ const LEGACY_OPERATION_CONTRACT_FINGERPRINTS: Readonly<Record<string, readonly s
   "site.styles.release-plan": ["e83ddeff876de2a1c5d8c6337945c2a90edafa3dda5fe147109cca04ff77a2d1"],
   "site.styles.release": ["8cf5f68ab4cc237d82eda7113b3fe60b2b860049aefbb345acf853c55cbbf2fd"],
   "site.styles.migration-plan": ["6eeab92f78b011e5fa2e09a936bfad01b50b74e75c07c6ef8c51a87776bc2a20"],
-  "site.styles.migration-apply": ["4457aec498bfe2a0c0818abc041468616b855a68e6e5d79092d75962ffa0f6ac"]
+  "site.styles.migration-apply": ["4457aec498bfe2a0c0818abc041468616b855a68e6e5d79092d75962ffa0f6ac"],
+  "cms.schema": ["54dca6b4d72ad2a5d41b2f2d26ddb3051112a58413b49433b4cb12c5dbf9f531"]
 });
 const LEGACY_STYLE_AWARE_PAGE_OPERATIONS = new Set([
   "pages.inspect", "pages.read", "pages.save", "pages.apply", "pages.release-plan", "pages.release", "pages.release-set-plan", "pages.release-set"
@@ -135,7 +136,7 @@ export async function parseKamakuraEditingApiDiscovery(value: unknown, siteId: s
       }
       const canonical = { ...expected, ...(raw.capabilities === undefined ? {} : { capabilities: raw.capabilities }) };
       const legacyFeaturePath = source.path !== raw.path;
-      if (legacyFeaturePath || raw.id === "site.styles.read" && knownLegacyContract) {
+      if (legacyFeaturePath || (raw.id === "site.styles.read" || raw.id === "cms.schema") && knownLegacyContract) {
         if (!knownLegacyContract) throw discoveryContractFailure("operation_fingerprint_mismatch", raw.id, fingerprint);
         legacyContractSeen = true;
         normalized.push(canonical);
