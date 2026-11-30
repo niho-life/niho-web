@@ -12,7 +12,7 @@ Studio-native site の公開出力を、編集・書込みを持つ Studio Worke
 - `managed_site_publication_state` の manifest pointer は D1 の version を条件に更新します。pointer が変わっていた公開は `409` になり、保存済みの古い manifest で新しい公開を上書きしません。
 - `managed_page_publications` に HTML key、digest、manifest key、path、Content-Type、CSP を保存します。復元公開は新しく作ったページ revision をmanifestにも記録し、ページpointer・公開版・HTML digestを照合します。CMS binding を持つページの復元も、対象 CMS release から静的 artifact を作り直して manifest と同時に切り替えます。
 - sitemap と llms.txt は、本文を読み直さず、目録のURL・タイトル・説明から作ります。
-- 検証hostまたはサイト全体をnoindexにしたhostは、`robots.txt` で全体を拒否し、sitemapとllmsの一覧を空にして返します。noindex応答にも本文に対応する ETag を付けます。
+- 検証hostまたはサイト全体をnoindexにしたhostは、ページと応答headerに `noindex, nofollow` を付け、`robots.txt` はクロールを許可します。クローラーがページの noindex を読める状態を保ち、sitemap と llms の一覧は空にします。noindex応答にも本文に対応する ETag を付けます。robots.txtでURLを拒否すると、クローラーが noindex を確認できずURLだけ検索結果に残ることがあります（[Google Search Central](https://developers.google.com/search/docs/crawling-indexing/robots/intro)、[noindexの適用条件](https://developers.google.com/search/docs/crawling-indexing/block-indexing)）。
 - `managed_site_hosts` は hostname と path prefix を site に結び付けます。verification host には `noindex=1` を保存し、200・304・307・404・503 の全応答に `X-Robots-Tag: noindex, nofollow` を付けます。
 - HTML は `Cache-Control: no-cache` と digest の ETag を返します。検証hostもETag再検証を使います。
 - 公開画像は、許可済みメディア origin の JPEG / PNG / WebP / AVIF に限り、HTML に `width=auto,format=auto` の fallback URL と幅別の `srcset` を出します。`sizes` は既定で `100vw` です。幅別候補は 320〜2560 CSS px で、Client Hints を使わない iPhone などでも表示幅に応じた画像を選べます。`loading="lazy"` が明示された画像を除き、ページ内の最初の画像には `fetchpriority="high"` を付けます。それ以外の画像には指定がない場合 `loading="lazy"` と `decoding="async"` を付けます。明示された `loading` と `decoding` は保持します。GIF と許可外 origin は変換しません。[独自ドメインの切替と切戻し](site-domain-cutover-runbook.md)

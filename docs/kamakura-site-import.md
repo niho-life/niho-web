@@ -80,7 +80,7 @@ node scripts/import-kamakura-site.mjs "$EXPORT" \
 
 1. 取込後、最初の公開より前に `site-seo-read` で対象サイトの SEO 設定を読みます。取得した `{ settings, version }` の `settings` を以下のとおり編集し、同じファイルを `site-seo-save` で保存します。
 
-   - `settings.robotsPolicy` に `"noindex"` を指定します。主 host の `/s/{slug}` も含めて検証用のページを検索対象から外します。
+   - `settings.robotsPolicy` に `"noindex"` を指定します。主 host の `/s/{slug}` も含めて検証用ページに noindex を付けます。`robots.txt` はクロールを許可し、ページの noindex 指示をクローラーが読めるようにします。sitemap と llms の一覧は空になります。
    - `settings.organization` に、移行元で公開されている組織情報の `name`、`url`、`logo`、`sameAs` を指定します。URL は絶対 HTTPS URL で、`sameAs` は URL の配列です。
    - `settings.defaultOgImage` に、移行元の既定 OGP 画像の URL を指定します。同一サイト内の `/` から始まるパスか、公開許可設定の `resourceOrigins` で許可した HTTPS URL を使います。
 
