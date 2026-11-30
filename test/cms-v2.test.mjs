@@ -187,6 +187,19 @@ test("CMS list more keeps the first page visible and puts the remaining cards in
     assert.equal(lists[0].getAttribute("start"), "4", "the visible reversed list uses the original total item count");
     assert.equal(lists[1].getAttribute("start"), "3", "overflow numbering continues when the source omits start");
   } finally { reversedDom.window.close(); }
+  const orderedWithSiblingsPage = parsePageDocument({ ...listPage, pageId: "ordered-list-siblings", body: [{ type: "element", tag: "ol", id: "ordered-list-siblings", children: [
+    { type: "element", tag: "li", id: "before", children: [{ type: "text", text: "before" }] }, listPage.body[0].children[0],
+    { type: "element", tag: "li", id: "after", children: [{ type: "text", text: "after" }] }
+  ] }] });
+  const orderedWithSiblings = resolveCmsPageBindings(orderedWithSiblingsPage, { ...listBindings, pageId: "ordered-list-siblings" }, { schema: model, items: articles });
+  const siblingsDom = new JSDOM(renderPageToHtml(orderedWithSiblings));
+  try {
+    const list = siblingsDom.window.document.querySelector("ol");
+    const directItems = [...list.children];
+    assert.equal(directItems[2].getAttribute("value"), "5", "the disclosure reserves all hidden item numbers before following siblings");
+    assert.equal(orderedWithSiblings.body[0].children[2].style.base.listStyleType, "none", "the disclosure wrapper does not add a visible list marker");
+    assert.equal(directItems[2].querySelector("details > ol").getAttribute("start"), "3", "the nested list starts after preceding siblings and visible items");
+  } finally { siblingsDom.window.close(); }
   assert.throws(() => parseCmsPageBindings({ ...bindings, lists: [{ ...bindings.lists[0], more: false }] }), /more/u);
 });
 

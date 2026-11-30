@@ -473,6 +473,11 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
     if (field?.type !== "reference" || !Array.isArray(ids)) return [];
     return ids.flatMap((id) => typeof id === "string" ? itemsByKey.get(cmsItemKey({ collectionId: field.collectionId, itemId: id })) ?? [] : []);
   };
+  function directListItemCount(node: PageNode): number {
+    if (node.type !== "element" || node.tag !== "li") return 0;
+    const list = lists.get(node.id);
+    return list ? listItems(list, listItemsSource, schema, detailItem).length : 1;
+  }
   const used = new Set<string>();
   function collectIds(nodes: readonly PageNode[]) {
     for (const node of nodes) {
@@ -507,11 +512,7 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
       children: [] };
     if (node.tag === "ol" && node.attrs?.reversed === true && node.attrs.start === undefined && node.children.some((child) =>
       child.type === "element" && child.tag === "li" && lists.get(child.id)?.more === true)) {
-      const start = node.children.reduce((total, child) => {
-        if (child.type !== "element" || child.tag !== "li") return total;
-        const list = lists.get(child.id);
-        return total + (list ? listItems(list, listItemsSource, schema, detailItem).length : 1);
-      }, 0);
+      const start = node.children.reduce((total, child) => total + directListItemCount(child), 0);
       copy.attrs = { ...(copy.attrs ?? {}), start };
     }
     copy.children = project(node.children, item, fields, repeated, references, copy);
@@ -530,7 +531,7 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
     // 値が空の結び付けが指す要素（または祖先）は出さない。
     const hidden = item ? new Set(fields.flatMap((binding) => binding.hideWhenEmpty !== undefined && emptyValue(item.values[binding.fieldId])
       ? [binding.hideWhenEmpty === true ? binding.nodeId : binding.hideWhenEmpty] : [])) : undefined;
-    return nodes.flatMap((node) => {
+    return nodes.flatMap((node, index) => {
       if (hidden?.size && node.type === "element" && hidden.has(node.id)) return [];
       const reference = item && node.type === "element" ? references?.find(({ templateNodeId }) => templateNodeId === node.id) : undefined;
       if (reference) return referencedItems(item!, reference).flatMap((entry) => project([node], entry, reference.fields, new Map(), undefined, parent));
@@ -541,6 +542,14 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
       if (!list.more || entries.length <= list.limit) return visible;
       const listParent = node.type === "element" && node.tag === "li" && (parent?.tag === "ul" || parent?.tag === "ol") ? parent : undefined;
       const listItemTemplate = !!listParent;
+      const orderedList = listParent?.tag === "ol";
+      const reversedList = orderedList && listParent.attrs?.reversed === true;
+      const precedingListItems = listItemTemplate ? nodes.slice(0, index).reduce((total, sibling) => total + directListItemCount(sibling), 0) : 0;
+      const listStart = orderedList
+        ? (typeof listParent.attrs?.start === "number" ? listParent.attrs.start : reversedList ? nodes.reduce((total, sibling) => total + directListItemCount(sibling), 0) : 1) +
+          (reversedList ? -precedingListItems : precedingListItems)
+        : undefined;
+      const listDirection = reversedList ? -1 : 1;
       const generatedNodes = listItemTemplate ? 4 : 2;
       if (count + generatedNodes > 5000) fail("$bindings", "CMS page exceeds the node limit");
       count += generatedNodes;
@@ -548,13 +557,13 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
       const summary: ElementNode = { type: "element", id: newId(), tag: "summary", style: { base: { gridColumn: "1 / -1" } }, children: [{ type: "text", text: label }] };
       const overflow = entries.slice(list.limit).flatMap((entry) => projectNode(node, entry, list.fields, new Map(), list.references));
       const overflowList: ElementNode | undefined = listParent ? { type: "element", id: newId(), tag: listParent.tag,
-        ...(listParent.tag === "ol" ? { attrs: { ...(listParent.attrs?.reversed === true ? { reversed: true } : {}),
-          start: (typeof listParent.attrs?.start === "number" ? listParent.attrs.start : listParent.attrs?.reversed === true ? entries.length : 1) +
-            (listParent.attrs?.reversed === true ? -list.limit : list.limit) } } : {}), children: overflow } : undefined;
+        ...(orderedList ? { attrs: { ...(reversedList ? { reversed: true } : {}), start: listStart! + listDirection * list.limit } } : {}), children: overflow } : undefined;
       const disclosure: ElementNode = { type: "element", id: newId(), tag: "details",
         style: { base: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(12rem, 1fr))", gap: "16px", gridColumn: "1 / -1" } },
         children: [summary, ...(overflowList ? [overflowList] : overflow)] };
-      const wrapper: ElementNode | undefined = listParent ? { type: "element", id: newId(), tag: "li", style: { base: { gridColumn: "1 / -1" } }, children: [disclosure] } : undefined;
+      const wrapper: ElementNode | undefined = listParent ? { type: "element", id: newId(), tag: "li",
+        ...(orderedList ? { attrs: { value: listStart! + listDirection * (entries.length - 1) } } : {}),
+        style: { base: { gridColumn: "1 / -1", listStyleType: "none" } }, children: [disclosure] } : undefined;
       return wrapper ? [...visible, wrapper] : [...visible, disclosure];
     });
   }
