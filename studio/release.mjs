@@ -14,6 +14,7 @@ const rollbackFile = ".studio-rollback-version";
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 const identifier = /^[A-Za-z][A-Za-z0-9_-]{0,79}$/u;
 const serviceClientId = /^[0-9a-f]{32}\.access$/u;
+const gitSha = /^[0-9a-f]{40}$/u;
 const entryScript = /<script type="module" src="(\/assets\/app-[a-f0-9]{12}\.js)"><\/script>/u;
 const dashboardImport = /import\("\.\/(chunks\/project-dashboard-[A-Za-z0-9_-]{8}\.js)"\)/u;
 const requiredSecrets = ["KAMAKURA_STUDIO_BRIDGE_SECRET"];
@@ -65,6 +66,12 @@ export function readReleaseSettings(env) {
   const smokeCanonicalOrigin = env.STUDIO_SMOKE_CANONICAL_ORIGIN
     ? requireValue(env, "STUDIO_SMOKE_CANONICAL_ORIGIN", (value) => value === publicOrigin || (previewOrigin !== null && value === previewOrigin))
     : publicOrigin;
+  const rawCpuLimitMs = env.STUDIO_WORKER_CPU_LIMIT_MS;
+  let cpuLimitMs = null;
+  if (rawCpuLimitMs !== undefined) {
+    requireValue(env, "STUDIO_WORKER_CPU_LIMIT_MS", (value) => /^\d+$/u.test(value) && Number(value) >= 30_000 && Number(value) <= 300_000);
+    cpuLimitMs = Number(rawCpuLimitMs);
+  }
   const accessIssuer = requireValue(env, "STUDIO_ACCESS_ISSUER", isHttpsOrigin);
   const accessAudience = requireValue(env, "STUDIO_ACCESS_AUDIENCE", (value) => /^[a-f0-9]{64}$/iu.test(value));
   const project = requireValue(env, "STUDIO_SMOKE_PROJECT_ID", (value) => identifier.test(value));
@@ -75,7 +82,22 @@ export function readReleaseSettings(env) {
   });
   const clientId = requireValue(env, "STUDIO_SMOKE_ACCESS_CLIENT_ID", (value) => serviceClientId.test(value));
   const clientSecret = requireValue(env, "STUDIO_SMOKE_ACCESS_CLIENT_SECRET", (value) => /^[\x21-\x7e]{32,512}$/u.test(value));
-  return { accountId, databaseId, studioOrigin, publicOrigin, previewOrigin, smokePublicOrigin, smokeCanonicalOrigin, accessIssuer, accessAudience, project, site, publicPath, clientId, clientSecret };
+  return { accountId, databaseId, studioOrigin, publicOrigin, previewOrigin, smokePublicOrigin, smokeCanonicalOrigin,
+    cpuLimitMs, accessIssuer, accessAudience, project, site, publicPath, clientId, clientSecret };
+}
+
+export function workerReleaseVersion(revision) {
+  if (typeof revision !== "string" || !gitSha.test(revision)) throw new ReleaseError("配備元の Git SHA を確認できません。");
+  return { tag: `niho-web-${revision}`, message: `niho-web ${revision}` };
+}
+
+function currentGitRevision() {
+  const head = spawnSync("git", ["rev-parse", "--verify", "HEAD^{commit}"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  const revision = head.status === 0 ? head.stdout.trim() : "";
+  if (!gitSha.test(revision)) throw new ReleaseError("配備元の Git SHA を確認できません。");
+  const status = spawnSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  if (status.status !== 0 || status.stdout.trim()) throw new ReleaseError("配備前に作業ツリーを clean にしてください。配備SHAと実際の Worker 内容が一致しません。");
+  return revision;
 }
 
 export function pendingMigrations(stdout) {
@@ -165,8 +187,13 @@ export function writeConfig(directory, settings) {
   const config = JSON.parse(readFileSync(join(studio, "wrangler.json"), "utf8"));
   delete config.$schema;
   config.name = workerName;
-  // Do not inject a CPU limit that the target account plan may reject at deploy time.
-  delete config.limits;
+  if (settings.cpuLimitMs === null) delete config.limits;
+  else config.limits = { ...config.limits, cpu_ms: settings.cpuLimitMs };
+  config.observability = {
+    ...config.observability,
+    redact_query_string: true,
+    logs: { ...config.observability?.logs, enabled: true, head_sampling_rate: 1, invocation_logs: true, persist: true }
+  };
   config.main = resolve(studio, config.main);
   config.assets.directory = resolve(studio, config.assets.directory);
   config.routes = [settings.studioOrigin, settings.publicOrigin].map((origin) => ({ pattern: new URL(origin).hostname, custom_domain: true }));
@@ -268,6 +295,7 @@ export async function smokeStudio(settings, assets, request = fetch, readRegiste
 async function release() {
   if (process.argv.length !== 2) throw new ReleaseError("studio:release には引数を渡さず、studio/README.md の環境変数を設定してください。");
   const settings = readReleaseSettings(process.env);
+  const revision = currentGitRevision(), releaseVersion = workerReleaseVersion(revision);
   buildAndTest();
   const assets = buildAssets();
   const directory = mkdtempSync(join(tmpdir(), "niho-studio-release-"));
@@ -299,7 +327,7 @@ async function release() {
     if (status().id !== previous.id) throw new ReleaseError("配備前の確認後に Worker の配備が変更されました。対象を確認してください。");
     savePreviousVersion(prior.version_id);
     deployStarted = true;
-    wrangler("Studio Worker を配備", "deploy");
+    wrangler("Studio Worker を配備", "deploy", "--tag", releaseVersion.tag, "--message", releaseVersion.message);
     console.log("配備後の smoke を実行");
     for (let attempt = 1; ; attempt++) {
       try { await smokeStudio(settings, assets, fetch, readRegisteredSite); break; }
@@ -308,7 +336,7 @@ async function release() {
         await wait(5_000);
       }
     }
-    console.log("Studio Worker の配備と smoke が完了しました。");
+    console.log(`配備タグ ${releaseVersion.tag} の Studio Worker 配備と smoke が完了しました。`);
   } catch (error) {
     console.error(error instanceof ReleaseError ? error.message : "Studio の配備処理で、想定外の応答またはエラーが発生しました。");
     if (deployStarted) {

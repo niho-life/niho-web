@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { build } from "esbuild";
-import { pendingMigrations, readReleaseSettings, registeredManagedSite, smokeStudio, writeConfig } from "../studio/release.mjs";
+import { pendingMigrations, readReleaseSettings, registeredManagedSite, smokeStudio, workerReleaseVersion, writeConfig } from "../studio/release.mjs";
 
 const env = {
   CLOUDFLARE_ACCOUNT_ID: "a".repeat(32),
@@ -35,6 +35,9 @@ test("release preflight rejects missing settings and unsuitable Access credentia
   assert.throws(() => readReleaseSettings({ ...env, STUDIO_SMOKE_PUBLIC_ORIGIN: "https://other.example.test" }), /STUDIO_SMOKE_PUBLIC_ORIGIN/u);
   assert.throws(() => readReleaseSettings({ ...env, STUDIO_SMOKE_CANONICAL_ORIGIN: "https://other.example.test" }), /STUDIO_SMOKE_CANONICAL_ORIGIN/u);
   assert.throws(() => readReleaseSettings({ ...env, STUDIO_SMOKE_PUBLIC_PATH: "/s/example/../../unexpected" }), /STUDIO_SMOKE_PUBLIC_PATH/u);
+  assert.throws(() => readReleaseSettings({ ...env, STUDIO_WORKER_CPU_LIMIT_MS: "29999" }), /STUDIO_WORKER_CPU_LIMIT_MS/u);
+  assert.throws(() => readReleaseSettings({ ...env, STUDIO_WORKER_CPU_LIMIT_MS: "300001" }), /STUDIO_WORKER_CPU_LIMIT_MS/u);
+  assert.throws(() => readReleaseSettings({ ...env, STUDIO_WORKER_CPU_LIMIT_MS: "max" }), /STUDIO_WORKER_CPU_LIMIT_MS/u);
   assert.throws(() => readReleaseSettings({ ...env, STUDIO_SMOKE_ACCESS_CLIENT_ID: "fixture-user@example.test" }), /STUDIO_SMOKE_ACCESS_CLIENT_ID/u);
   assert.throws(() => readReleaseSettings({ ...env, STUDIO_SMOKE_ACCESS_CLIENT_SECRET: undefined }), /STUDIO_SMOKE_ACCESS_CLIENT_SECRET/u);
   const secret = `${"s".repeat(40)} private`;
@@ -48,8 +51,18 @@ test("release preflight rejects missing settings and unsuitable Access credentia
   assert.equal(settings.clientId, env.STUDIO_SMOKE_ACCESS_CLIENT_ID);
   assert.equal(settings.smokePublicOrigin, env.PUBLIC_SITES_ORIGIN);
   assert.equal(settings.smokeCanonicalOrigin, env.PUBLIC_SITES_ORIGIN);
+  assert.equal(settings.cpuLimitMs, null, "targets keep the account CPU default unless an explicit plan-verified limit is supplied");
+  assert.equal(readReleaseSettings({ ...env, STUDIO_WORKER_CPU_LIMIT_MS: "300000" }).cpuLimitMs, 300000);
   assert.equal(readReleaseSettings({ ...env, STUDIO_SMOKE_PUBLIC_ORIGIN: env.PUBLIC_SITES_PREVIEW_ORIGIN }).smokePublicOrigin, env.PUBLIC_SITES_PREVIEW_ORIGIN);
   assert.equal(readReleaseSettings({ ...env, STUDIO_SMOKE_CANONICAL_ORIGIN: env.PUBLIC_SITES_PREVIEW_ORIGIN }).smokeCanonicalOrigin, env.PUBLIC_SITES_PREVIEW_ORIGIN);
+});
+
+test("release version tag records the exact clean Git revision", () => {
+  const sha = "a".repeat(40);
+  assert.deepEqual(workerReleaseVersion(sha), { tag: `niho-web-${sha}`, message: `niho-web ${sha}` });
+  for (const invalid of ["", "a".repeat(39), "a".repeat(40) + "b", "A".repeat(40)]) {
+    assert.throws(() => workerReleaseVersion(invalid), /Git SHA/u);
+  }
 });
 
 test("release parses Wrangler list and blocks pending migrations outside the additive allowlist", () => {
@@ -112,6 +125,10 @@ test("release builds a private Wrangler config from external settings", () => {
     assert.equal(config.vars.PUBLIC_SITES_ORIGIN, env.PUBLIC_SITES_ORIGIN);
     assert.equal(config.vars.PUBLIC_SITES_PREVIEW_ORIGIN, env.PUBLIC_SITES_PREVIEW_ORIGIN);
     assert.equal(config.limits, undefined);
+    assert.deepEqual(config.observability, {
+      redact_query_string: true,
+      logs: { enabled: true, head_sampling_rate: 1, invocation_logs: true, persist: true }
+    });
     assert.equal(config.keep_vars, true);
     assert.deepEqual(config.secrets.required, ["KAMAKURA_STUDIO_BRIDGE_SECRET"]);
     assert.deepEqual(config.routes.map(({ pattern }) => pattern), ["studio.example.test", "public.example.test"]);
@@ -125,6 +142,18 @@ test("release builds a private Wrangler config from external settings", () => {
       assert.ok(existsSync(join(directory, "migrations", name)));
     }
     assert.equal(statSync(configPath).mode & 0o777, 0o600);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("release uses the explicitly verified paid-plan CPU limit without changing the local Worker limit", () => {
+  const directory = mkdtempSync(join(tmpdir(), "niho-studio-release-cpu-test-"));
+  try {
+    const settings = readReleaseSettings({ ...env, STUDIO_WORKER_CPU_LIMIT_MS: "300000" });
+    const configPath = writeConfig(directory, settings);
+    const config = JSON.parse(readFileSync(configPath, "utf8"));
+    assert.deepEqual(config.limits, { cpu_ms: 300000 });
+    const local = JSON.parse(readFileSync(new URL("../studio/wrangler.json", import.meta.url), "utf8"));
+    assert.equal(local.limits, undefined);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
