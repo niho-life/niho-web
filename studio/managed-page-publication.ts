@@ -6,7 +6,7 @@ import type { SiteStyles } from "../src/site-styles.js";
 import { composeSiteFrame } from "../src/site-frame.js";
 import { renderPageHead, resolvePageMetadata, validatePagePath, type PageMetadata } from "../src/pages.js";
 import type { CmsPublicAsset, CmsReleaseSnapshot } from "../src/cms-v2.js";
-import { resolveCmsPageBindings, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
+import { matchesCmsPageDetailItem, resolveCmsPageBindings, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
 import { cmsRichTextProjection } from "./managed-cms-rich-text.js";
 import type { CmsStore } from "./managed-cms-store.js";
 import { emptyManagedPublicPolicy, managedBlockContracts, parseManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
@@ -328,7 +328,7 @@ function publicationPaths(target: ManagedPagePublicationTarget): string[] {
   const paths: string[] = [];
   if (!bindings.detail) return bindings.lists.length ? [target.path] : [];
   for (const item of target.cmsSnapshot.items) {
-    if (item.collectionId !== bindings.detail.collectionId) continue;
+    if (!matchesCmsPageDetailItem(bindings.detail, item)) continue;
     const slug = item.values[bindings.detail.slugFieldId];
     if (typeof slug !== "string" || !CMS_DETAIL_SLUG.test(slug)
       || validatePagePath(`${target.path}/${slug.toLowerCase()}`) !== null) continue;

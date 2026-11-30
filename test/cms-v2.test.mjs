@@ -247,6 +247,28 @@ test("CMS list filters accept includes for references and multiple selects and r
   assert.throws(() => resolveCmsPageBindings(page, bind({ fieldId: "field-days", includes: "fri" }), { schema: model, items }), /選択肢/u);
 });
 
+test("CMS detail templates can use opposite filters on the same collection", () => {
+  const model = schema(), pageId = "story-detail";
+  const item = (slug, days) => parseCmsItemRevision({ ...post, itemId: slug, siteId, schemaRevision: model.schemaRevision, revision: "rev-" + slug,
+    values: { "field-title": slug, "field-slug": slug, ...(days === undefined ? {} : { "field-days": days }) } }, model);
+  const items = [item("weekend", ["sat", "mon"]), item("weekday", ["mon"]), item("undated", undefined)];
+  const page = parsePageDocument({ schemaVersion: 1, siteId, pageId, locale, revision: 1, title: "Story", tokens: {}, body: [
+    { type: "element", tag: "h1", id: "story-title", children: [{ type: "text", text: "Title" }] }
+  ] });
+  const bind = (filter) => ({ schemaVersion: 1, siteId, pageId, locale, lists: [], detail: { collectionId: "posts", slugFieldId: "field-slug",
+    filter, fields: [{ nodeId: "story-title", target: "text", fieldId: "field-title" }] } });
+  const resolve = (filter, detail) => resolveCmsPageBindings(page, bind(filter), { schema: model, items }, { detail });
+  const includes = { fieldId: "field-days", includes: "sat" }, excludes = { fieldId: "field-days", excludes: "sat" };
+  assert.equal(resolve(includes, { slug: "weekend" }).body[0].children[0].text, "weekend");
+  assert.equal(resolve(includes, { itemId: "weekday" }), null);
+  assert.equal(resolve(excludes, { slug: "weekend" }), null);
+  assert.equal(resolve(excludes, { slug: "weekday" }).body[0].children[0].text, "weekday");
+  assert.equal(resolve(excludes, { itemId: "undated" }).body[0].children[0].text, "undated");
+  assert.throws(() => resolve({ ...includes, excludes: "sat" }, { slug: "weekend" }), /exactly one/u);
+  assert.throws(() => resolve({ fieldId: "field-kind", excludes: "news" }, { slug: "weekend" }), /複数選択/u);
+  assert.throws(() => resolve({ fieldId: "field-days", includes: "fri" }, { slug: "weekend" }), /有効な選択肢/u);
+});
+
 test("CMS bindings repeat referenced items in field order on list cards and detail pages", () => {
   const posts = definition(postsDefinition());
   posts.fields.push({ fieldId: "field-related", key: "related", label: "Related circles", type: "reference", multiple: true, collectionId: "circles", placement: "side" });
@@ -378,6 +400,10 @@ test("The pages discovery schema declares reference repeats, date formats and cu
   assert.equal(schemaAccepts(pageCmsBindingsSchema, bindings), true);
   assert.equal(schemaAccepts(pageCmsBindingsSchema, null), true);
   const changed = (edit) => { const copy = structuredClone(bindings); edit(copy); return schemaAccepts(pageCmsBindingsSchema, copy); };
+  assert.equal(changed((copy) => { copy.detail.filter = { fieldId: "field-type", includes: "featured" }; }), true);
+  assert.equal(changed((copy) => { copy.detail.filter = { fieldId: "field-type", excludes: "featured" }; }), true);
+  assert.equal(changed((copy) => { copy.detail.filter = { fieldId: "field-type", includes: "featured", excludes: "regular" }; }), false);
+  assert.equal(changed((copy) => { copy.detail.filter = { fieldId: "field-type" }; }), false);
   assert.equal(changed((copy) => { copy.lists[0].excludeCurrent = false; }), false);
   assert.equal(changed((copy) => { copy.lists[0].more = false; }), false);
   assert.equal(changed((copy) => { copy.lists[0].filter.includes = { current: false }; }), false);

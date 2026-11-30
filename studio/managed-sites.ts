@@ -6,7 +6,7 @@ import { loadPublishedSiteManifest, preparePublishedManifest, type PreparedPubli
 import { prepareManagedCmsStaticRoutes } from "./managed-cms-static.js";
 import { MAX_MANAGED_PAGE_BYTES, readPageSource, readPageSourceObject, storePageSource, type PageSourceRow } from "./managed-page-source.js";
 import { parsePageDocument, type PageDocument } from "../src/core.js";
-import { cmsDetailBaseInvalid, cmsDetailBasePath, cmsPageBindingProblems, parseCmsPageBindings, resolveCmsPageBindings, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
+import { cmsDetailBaseInvalid, cmsDetailBasePath, cmsPageBindingProblems, matchesCmsPageDetailItem, parseCmsPageBindings, resolveCmsPageBindings, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
 import { cmsDraftMatchesPublishedValues } from "./managed-cms-model.js";
 import { cmsRichTextProjection } from "./managed-cms-rich-text.js";
 import { cmsId, cmsItemKey } from "../src/cms-v2-schema.js";
@@ -600,9 +600,10 @@ async function snapshot(db: ManagedD1, row: ManagedPageRow, store?: CmsStore): P
     version: row.current_version, hasSavedDraft: true, releases: await releases(db, row) };
 }
 
-async function cmsSite(store: CmsStore | undefined, actor: ManagedActor, row: ManagedPageRow): Promise<Site | null> {
+async function cmsSite(store: CmsStore | undefined, actor: ManagedActor, row: ManagedPageRow,
+  includeExistingLocalizedBinding = false): Promise<Site | null> {
   const site = await store?.site({ projectId: row.project_id, siteId: row.site_id, actor: { id: actor.subject, cli: actor.cli } }, "cms.read");
-  return site?.state.locale === row.locale ? site : null;
+  return site && (site.state.locale === row.locale || includeExistingLocalizedBinding && row.bindings_json) ? site : null;
 }
 
 function pageBindings(input: unknown, page: PageDocument, path: string): CmsPageBindingsDocument | null {
@@ -816,12 +817,13 @@ export function managedPageEditingApi(request: Request, store: CmsStore, project
       const row = await load(target);
       if (!row) return null;
       const document = await doc(row);
-      return { document, version: row.current_version, editorState: { releases: await releases(db, row) }, ...(row.locale === row.cms_locale ? { cmsBindings: bindings(row, document) } : {}) };
+      return { document, version: row.current_version, editorState: { releases: await releases(db, row) },
+        ...(row.bindings_json || row.locale === row.cms_locale ? { cmsBindings: bindings(row, document) } : {}) };
     },
     async savePage(_editingActor, target, expectedVersion, submitted) {
       const row = await load(target);
       if (!row || !actor || row.current_version !== expectedVersion || row.current_revision !== submitted.revision) return { status: "conflict" };
-      const current = bindings(row, submitted), site = current ? await cmsSite(store, actor, row) : null;
+      const current = bindings(row, submitted), site = current ? await cmsSite(store, actor, row, true) : null;
       if (current && (!site || cmsPageBindingProblems(submitted, current, site.state.schema).length)) return { status: "conflict" };
       const saved = await persistDraft(store, actor, row, submitted, current, site);
       if (saved === "too_large") return { status: "conflict" };
@@ -903,7 +905,7 @@ export function managedPageEditingApi(request: Request, store: CmsStore, project
       if (!row || !actor) return { status: "not_found" };
       const repeated = await lookup();
       if (repeated) return repeated;
-      const document = await doc(row), site = await cmsSite(store, actor, row);
+      const document = await doc(row), site = await cmsSite(store, actor, row, true);
       const proposed = transaction.prepare({ document, version: row.current_version, ...(site ? { cmsBindings: bindings(row, document) } : {}) },
         { blocks: managedBlockContracts, siteStyles: await draftStyles(), ...(site ? { cmsSchema: site.state.schema, cmsPagePath: row.path } : {}) });
       if (proposed.status !== "ready") return proposed;
@@ -1874,7 +1876,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
   const row = await pageRow(db, projectId, siteId, requestedPage.page_id, requestedPage.locale);
   if (!row) return output;
   return { ...output, pageSnapshot: { document: requestedDocument, version: row.current_version, hasSavedDraft: true, releases: await releases(db, row),
-    ...(row.locale === row.cms_locale ? { cmsBindings: requestedBindings } : {}) }, pageUrl: base.origin + prefix + requestedPage.path };
+    ...(requestedBindings || row.locale === row.cms_locale ? { cmsBindings: requestedBindings } : {}) }, pageUrl: base.origin + prefix + requestedPage.path };
 }
 
 type ManagedCmsBoundPage = ManagedPageRow & {
@@ -2051,9 +2053,10 @@ async function publishPageOnce(store: CmsStore, actor: ManagedActor, row: Manage
   if (input.expectedVersion !== row.current_version) return json({ error: "version_conflict" }, 409);
   if (input.action === "publish") {
     if (row.bindings_json) {
-      const site = await cmsSite(store, actor, row), releaseId = site?.state.current?.id;
+      const site = await cmsSite(store, actor, row, true), releaseId = site?.state.current?.id;
       if (!site || !releaseId) return json({ error: "cms_release_required" }, 409);
-      const released = await store.historicalSnapshot(site, releaseId);
+      const released = site.state.locale === row.locale ? await store.historicalSnapshot(site, releaseId)
+        : await publishedCmsSnapshotForLocale(store, row.site_id, row.locale, null);
       if (!released || released.locale !== row.locale) return json({ error: "cms_release_required" }, 409);
       let routes;
       try { routes = await store.routeTable(site, "cms.read"); }
@@ -2069,9 +2072,9 @@ async function publishPageOnce(store: CmsStore, actor: ManagedActor, row: Manage
       if (problems.length) return json({ error: "invalid_cms_bindings", problems }, 422);
       try {
         if (bindings.detail) {
-          const { collectionId, slugFieldId } = bindings.detail, slugs = new Set<string>(), basePath = cmsDetailBasePath(bindings.detail, row.path);
-          for (const item of released.items.filter((entry) => entry.collectionId === collectionId)) {
-            const slug = item.values[slugFieldId];
+          const detail = bindings.detail, slugs = new Set<string>(), basePath = cmsDetailBasePath(detail, row.path);
+          for (const item of released.items.filter((entry) => matchesCmsPageDetailItem(detail, entry))) {
+            const slug = item.values[detail.slugFieldId];
             if (typeof slug !== "string" || !CMS_DETAIL_SLUG.test(slug)
               || validatePagePath(`${basePath}/${slug.toLowerCase()}`) !== null || slugs.has(slug)) throw new Error("invalid detail URL");
             const detailPath = `${basePath}/${slug}`;
@@ -2183,7 +2186,7 @@ async function publishPageOnce(store: CmsStore, actor: ManagedActor, row: Manage
   if (!changed(results[0])) return json({ error: "version_conflict" }, 409);
   const warnings = boundedManagedSeoWarnings([...preparedPublication.warnings, ...publishedMetadataWarnings(preparedPublication.routes, preparedPublication.changedPaths)]);
   return { status: "released" as const, snapshot: { document, version, hasSavedDraft: true, releases: await releases(db, row),
-    ...(row.locale === row.cms_locale ? { cmsBindings: bindings } : {}) }, url: preparedPublication.url,
+    ...(bindings || row.locale === row.cms_locale ? { cmsBindings: bindings } : {}) }, url: preparedPublication.url,
     urls: preparedPublication.urls, elapsedMs: Date.now() - startedAt, warnings };
 }
 

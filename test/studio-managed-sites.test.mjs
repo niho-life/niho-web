@@ -3172,9 +3172,11 @@ testWithD1("Kamakura import publishes English CMS details when only some fields 
   const translations = { targetLocale: "en", published: { [field("title")]: { value: "Story in English", reviewed: true } },
     draft: { [field("title")]: { value: "Story in English", reviewed: true } } };
   // 訳の無い項目（other）への参照は、英語の release では外れる。
-  const itemValues = { title: "記事", slug: "story", body: "本文", related: ["other"] }, otherValues = { title: "別の記事", slug: "other", body: "本文", related: [] };
+  const itemValues = { title: "記事", slug: "story", body: "本文", related: ["other"], audience: ["featured"] }, otherValues = { title: "別の記事", slug: "other", body: "本文", related: [] };
   const emptyValues = { title: "訳の無い記事", slug: "untranslated", body: "本文", related: [] };
   const related = { fieldId: "related", key: "related", label: "関連", type: "reference", multiple: true, collectionId: collection.id, placement: "side" };
+  const audience = { fieldId: "audience", key: "audience", label: "Audience", type: "select", multiple: true, placement: "side",
+    options: [{ id: "featured", label: "Featured" }, { id: "regular", label: "Regular" }] };
   const document = (pageId, locale, title, nodes = []) => ({ document: { schemaVersion: 1, siteId, pageId, locale, revision: 1, title, tokens: {}, body: nodes } });
   const template = (pageId, locale) => ({ ...document(pageId, locale, "記事", [{ type: "component", id: "detail", block: "KamakuraCmsDetail", props: {} }]),
     sourceBlocks: { KamakuraCmsDetail: { props: {} } }, replacements: [{ nodeId: "detail", kind: "cms-detail",
@@ -3187,7 +3189,7 @@ testWithD1("Kamakura import publishes English CMS details when only some fields 
       page("/en/about", "en", "about-source", document("about-source", "en", "About us")),
       page("/stories", "ja", "stories-source", template("stories-source", "ja")),
       page("/en/stories", "en", "stories-en-source", template("stories-en-source", "en"))],
-    cms: { schema: { ...schema, siteId, collections: schema.collections.map((entry) => entry.id === collection.id ? { ...entry, fields: [...entry.fields, related] } : entry) },
+    cms: { schema: { ...schema, siteId, collections: schema.collections.map((entry) => entry.id === collection.id ? { ...entry, fields: [...entry.fields, related, audience] } : entry) },
       items: [{ collectionId: collection.id, itemId: "story", published: itemValues, draft: itemValues, translations },
         { collectionId: collection.id, itemId: "other", published: otherValues, draft: otherValues },
         // 訳が1つも無い版（{}）は、原文の値で埋めず、英語の release にも入れない。
@@ -3218,6 +3220,23 @@ testWithD1("Kamakura import publishes English CMS details when only some fields 
   assert.match(englishDetail, /<link rel="alternate" hreflang="ja" href="[^"]*\/stories\/story"/u);
   const after = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200);
   assert.deepEqual(after.changes.filter(({ kind, reason }) => kind === "page" && reason === "visibility"), [], "the English template is published");
+
+  const englishTemplateId = prepared.mapping.pages.find(({ path }) => path === "/en/stories").pageId;
+  const englishTemplate = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${operations}pages.read/${englishTemplateId}?locale=en`), 200);
+  assert.equal(englishTemplate.cmsBindings.detail.collectionId, collection.id);
+  const templateSave = await body(await h.send(MANAGEMENT_ORIGIN, "POST", `${operations}pages.apply/${englishTemplateId}?locale=en`, {
+    operationId: crypto.randomUUID(), baseVersion: englishTemplate.version, operations: [],
+    cmsBindings: { ...englishTemplate.cmsBindings, detail: { ...englishTemplate.cmsBindings.detail, filter: { fieldId: "audience", excludes: "featured" } } }
+  }), 200);
+  const publishedTemplate = await body(await h.send(MANAGEMENT_ORIGIN, "POST", `${operations}pages.publish/${englishTemplateId}?locale=en`, {
+    expectedVersion: templateSave.version, action: "publish"
+  }), 200);
+  assert.deepEqual(publishedTemplate.snapshot.cmsBindings.detail.filter, { fieldId: "audience", excludes: "featured" });
+  const excludedDetail = await publishedSiteRequest(new Request(`${target.verificationOrigin}/s/migration-partial-translation/en/stories/story`, {
+    headers: { "Cache-Control": "no-cache" }
+  }), h.env);
+  assert.equal(excludedDetail.status, 404);
+  assert.match(await publicHtml("/stories/story"), /記事/u);
 
   const jaPage = prepared.mapping.pages.find(({ path, locale }) => path === "/about" && locale === "ja");
   const enPage = prepared.mapping.pages.find(({ path, locale }) => path === "/en/about" && locale === "en");
