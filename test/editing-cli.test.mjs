@@ -474,7 +474,8 @@ test("niho-edit migration-all retries a conflicted page with a fresh publication
   const publish = `${origin}/api/edit/v1/sites/${siteId}/operations/site.publish`;
   const operations = EDITING_OPERATIONS.filter(({ id }) => ["pages.catalog", "site.publication-changes", "site.publish"].includes(id));
   const pageScope = { scope: "migration-pages", pages: [{ pageId, locale: "ja" }] };
-  const released = { status: "released", urls: [`${origin}/`], elapsedMs: 1, warnings: [] };
+  const releasedPage = { status: "released", urls: [`${origin}/`], elapsedMs: 11, warnings: [] };
+  const releasedFinalize = { status: "released", urls: [`${origin}/`], elapsedMs: 23, warnings: [] };
   const result = await runSequence(["--studio", "publish", "--migration-all"], [
     { method: "GET", url: catalog, result: { version: "catalog-v1", pages: [
       { siteId, pageId, locale: "ja", title: "Home", path: "/", kind: "page", visibility: "public", published: true }
@@ -483,9 +484,9 @@ test("niho-edit migration-all retries a conflicted page with a fresh publication
     { method: "GET", url: changes, result: { version: "publication-v1", changes: [] } },
     { method: "POST", url: publish, body: { expectedVersion: "publication-v1", ...pageScope }, status: 409, result: { error: "version_conflict" } },
     { method: "GET", url: changes, result: { version: "publication-v2", changes: [] } },
-    { method: "POST", url: publish, body: { expectedVersion: "publication-v2", ...pageScope }, result: released },
+    { method: "POST", url: publish, body: { expectedVersion: "publication-v2", ...pageScope }, result: releasedPage },
     { method: "GET", url: changes, result: { version: "publication-v3", changes: [] } },
-    { method: "POST", url: publish, body: { expectedVersion: "publication-v3", scope: "migration-finalize" }, result: released }
+    { method: "POST", url: publish, body: { expectedVersion: "publication-v3", scope: "migration-finalize" }, result: releasedFinalize }
   ], { studio: true });
   assert.equal(result.exitCode, 0, `${result.stderr}\n${result.stdout}`);
   const output = JSON.parse(result.stdout);
@@ -495,7 +496,75 @@ test("niho-edit migration-all retries a conflicted page with a fresh publication
   assert.deepEqual(output.result.warnings, []);
   assert.equal(output.result.migrationBatches, 2);
   assert.equal(typeof output.result.elapsedMs, "number");
+  assert.equal(output.result.serverElapsedMs, 34);
   assert.match(result.stderr, /1\/1/u);
+});
+
+test("niho-edit migration-all records elapsed time and completed batches after a publish error", async () => {
+  const capabilities = `${origin}/api/edit/v1/sites/${siteId}/capabilities`;
+  const catalog = `${origin}/api/edit/v1/sites/${siteId}/operations/pages.catalog`;
+  const changes = `${origin}/api/edit/v1/sites/${siteId}/operations/site.publication-changes`;
+  const publish = `${origin}/api/edit/v1/sites/${siteId}/operations/site.publish`;
+  const operations = EDITING_OPERATIONS.filter(({ id }) => ["pages.catalog", "site.publication-changes", "site.publish"].includes(id));
+  const secondPageId = `${pageId}-2`;
+  const result = await runSequence(["--studio", "publish", "--migration-all"], [
+    { method: "GET", url: catalog, result: { version: "catalog-v1", pages: [
+      { siteId, pageId, locale: "ja", title: "Home", path: "/", kind: "page", visibility: "public", published: true },
+      { siteId, pageId: secondPageId, locale: "ja", title: "About", path: "/about", kind: "page", visibility: "public", published: true }
+    ] } },
+    { method: "GET", url: capabilities, result: { apiVersion: "v1", siteId, operations } },
+    { method: "GET", url: changes, result: { version: "publication-v1", changes: [] } },
+    { method: "POST", url: publish, body: { expectedVersion: "publication-v1", scope: "migration-pages", pages: [{ pageId, locale: "ja" }] },
+      result: { status: "released", urls: [`${origin}/`], elapsedMs: 11, warnings: [] } },
+    { method: "GET", url: changes, result: { version: "publication-v2", changes: [] } },
+    { method: "POST", url: publish, body: { expectedVersion: "publication-v2", scope: "migration-pages", pages: [{ pageId: secondPageId, locale: "ja" }] },
+      status: 503, result: { error: "unavailable" } }
+  ], { studio: true });
+  assert.equal(result.exitCode, 1);
+  const output = JSON.parse(result.stdout);
+  assert.equal(output.httpStatus, 503);
+  assert.equal(output.result.error, "request_failed");
+  assert.equal(output.result.completedBatches, 1);
+  assert.equal(typeof output.result.elapsedMs, "number");
+  assert.equal(output.result.serverElapsedMs, 11);
+});
+
+test("niho-edit publish all reports client and server elapsed time separately", async () => {
+  const capabilities = `${origin}/api/edit/v1/sites/${siteId}/capabilities`;
+  const changes = `${origin}/api/edit/v1/sites/${siteId}/operations/site.publication-changes`;
+  const publish = `${origin}/api/edit/v1/sites/${siteId}/operations/site.publish`;
+  const operations = EDITING_OPERATIONS.filter(({ id }) => ["site.publication-changes", "site.publish"].includes(id));
+  const result = await runSequence(["--studio", "publish", "--all"], [
+    { method: "GET", url: capabilities, result: { apiVersion: "v1", siteId, operations } },
+    { method: "GET", url: changes, result: { version: "publication-v1", changes: [] } },
+    { method: "POST", url: publish, body: { expectedVersion: "publication-v1", scope: "all" }, result: {
+      status: "released", urls: [`${origin}/`], elapsedMs: 37, warnings: []
+    } }
+  ], { studio: true });
+  assert.equal(result.exitCode, 0, `${result.stderr}\n${result.stdout}`);
+  const output = JSON.parse(result.stdout);
+  assert.equal(output.result.status, "released");
+  assert.equal(typeof output.result.elapsedMs, "number");
+  assert.equal(output.result.serverElapsedMs, 37);
+});
+
+test("niho-edit publish all reports client elapsed time when the host request fails", async () => {
+  const capabilities = `${origin}/api/edit/v1/sites/${siteId}/capabilities`;
+  const changes = `${origin}/api/edit/v1/sites/${siteId}/operations/site.publication-changes`;
+  const publish = `${origin}/api/edit/v1/sites/${siteId}/operations/site.publish`;
+  const operations = EDITING_OPERATIONS.filter(({ id }) => ["site.publication-changes", "site.publish"].includes(id));
+  const result = await runSequence(["--studio", "publish", "--all"], [
+    { method: "GET", url: capabilities, result: { apiVersion: "v1", siteId, operations } },
+    { method: "GET", url: changes, result: { version: "publication-v1", changes: [] } },
+    { method: "POST", url: publish, body: { expectedVersion: "publication-v1", scope: "all" },
+      status: 503, result: { error: "unavailable" } }
+  ], { studio: true });
+  assert.equal(result.exitCode, 1);
+  const output = JSON.parse(result.stdout);
+  assert.equal(output.httpStatus, 503);
+  assert.equal(output.result.error, "request_failed");
+  assert.equal(typeof output.result.elapsedMs, "number");
+  assert.equal(output.result.serverElapsedMs, undefined);
 });
 
 test("niho-edit lint returns zero for a clean page", async () => {
