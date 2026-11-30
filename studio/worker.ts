@@ -25,6 +25,7 @@ import {
 import { parseLocalizationOverlay, parseLocalizationValue, parseSiteLocalizationConfig } from "../src/localization.js";
 import { DocumentValidationError } from "../src/validation-utils.js";
 import { parseEnglishPublicationAccepted } from "../src/english-publication.js";
+import { parseEditingSiteStylesSnapshot } from "../src/editing-site-styles.js";
 import { EDITING_OPERATIONS, type EditingCapability } from "../src/editing-api.js";
 import { isEditingApiVersion } from "../src/editing-client.js";
 import { parseKamakuraEditingApiDiscovery } from "./kamakura-editing-api-contract.js";
@@ -1662,6 +1663,23 @@ async function kamakuraEditingDelegationToken(env: Env, identity: BridgeActor, c
   return `${signingInput}.${signature}`;
 }
 
+function parseKamakuraSiteStylesSnapshot(value: unknown) {
+  try { return parseEditingSiteStylesSnapshot(value); }
+  catch {
+    if (!isRecord(value)) throw new TypeError("invalid site styles snapshot");
+    exactKeys(value, ["draft", "published", "sitePublicationEpoch"]);
+    if (!isEditingApiVersion(value.sitePublicationEpoch) || !isRecord(value.draft) || !isRecord(value.published)) {
+      throw new TypeError("invalid legacy site styles snapshot");
+    }
+    exactKeys(value.draft, ["version", "styles"]);
+    exactKeys(value.published, ["stylesVersion", "styles"]);
+    return parseEditingSiteStylesSnapshot({
+      draft: value.draft,
+      published: { version: value.published.stylesVersion, styles: value.published.styles }
+    });
+  }
+}
+
 async function signedKamakuraEditingApiRequest(request: Request, env: Env, identity: BridgeActor, url: URL, action: string, role?: Role, machineScopes?: readonly EditingCapability[], timing?: StudioRequestTiming): Promise<Response> {
   const supportId = crypto.randomUUID(), operation: KamakuraBridgeOperation = "editing_api";
   const fail = (category: KamakuraBridgeFailureCategory, status?: number) => kamakuraBridgeFailure(supportId, operation, category, status);
@@ -1776,6 +1794,10 @@ async function signedKamakuraEditingApiRequest(request: Request, env: Env, ident
           && machineScopes.includes(KAMAKURA_MACHINE_OPERATIONS[entry.id]!))
         : discovery.operations;
       return json({ ...discovery, operations }, response.status);
+    }
+    if (response.ok && upstreamSuffix === "/sites/kamakura/operations/site.styles.read") {
+      try { return json(parseKamakuraSiteStylesSnapshot(value), response.status); }
+      catch { throw fail("upstream_contract_invalid", response.status); }
     }
     if (response.ok && localization && localization.id === "localization.overview") {
       const result = parseLocalizationOverviewResult(value);

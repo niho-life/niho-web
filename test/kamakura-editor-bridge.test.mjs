@@ -750,6 +750,55 @@ test("Kamakura Worker accepts valid long titles and separates contract errors fr
   assert.deepEqual(await editingApiRequest.clone().json(), stylePublishInput);
   assert.deepEqual((await assertDelegationSignature(editingApiRequest)).scope, ["site.settings.write", "pages.publish"]);
 
+  const currentBindingResponseFactory = bindingResponseFactory;
+  const legacyPageOperations = ["pages.inspect", "pages.read", "pages.save"].map((id) => {
+    const operation = EDITING_OPERATIONS.find((entry) => entry.id === id);
+    return { ...operation, path: `${operation.path}${operation.path.includes("?") ? "&" : "?"}features=site.styles` };
+  });
+  const legacySiteStyleOperations = [
+    ["site.styles.save", "PUT", "/sites/{siteId}/operations/site.styles.save"],
+    ["site.styles.release-plan", "POST", "/sites/{siteId}/operations/site.styles.release-plan"],
+    ["site.styles.release", "POST", "/sites/{siteId}/operations/site.styles.release"],
+    ["site.styles.migration-plan", "POST", "/sites/{siteId}/operations/site.styles.migration-plan"],
+    ["site.styles.migration-apply", "POST", "/sites/{siteId}/operations/site.styles.migration-apply"]
+  ].map(([id, method, path]) => ({ id, capability: "site.settings.write", method, path,
+    inputSchema: { type: "object" }, resultSchema: { type: "object" }, errors: ["authentication_required", "forbidden", "host_failure"] }));
+  bindingResponseFactory = async (request) => {
+    const upstreamUrl = new URL(request.url);
+    if (upstreamUrl.pathname.endsWith("/capabilities") && upstreamUrl.search === "?features=site.styles") {
+      return Response.json({ apiVersion: "v1", siteId: "kamakura", operations: [
+        ...legacyPageOperations,
+        { id: "pages.apply", capability: "pages.edit", method: "POST", path: `${EDITING_OPERATIONS.find(({ id }) => id === "pages.apply").path}&features=site.styles`,
+          inputSchema: { type: "object", required: ["baseVersion", "operationId", "operations"], additionalProperties: false },
+          resultSchema: { type: "object", required: ["version", "revision", "document"] }, errors: ["authentication_required", "forbidden", "version_conflict"] },
+        { id: "site.styles.read", capability: "site.settings.read", method: "GET", path: "/sites/{siteId}/operations/site.styles.read",
+          inputSchema: { type: "object", required: ["siteId"] }, resultSchema: { type: "object", required: ["draft", "published", "sitePublicationEpoch"] },
+          errors: ["authentication_required", "forbidden", "host_failure"] },
+        ...legacySiteStyleOperations
+      ] });
+    }
+    if (upstreamUrl.pathname.endsWith("/operations/site.styles.read")) return Response.json({
+      draft: { version: "draft-styles-v1", styles: { tokens: {} } },
+      published: { stylesVersion: "published-styles-v1", styles: { tokens: {} } },
+      sitePublicationEpoch: "publication-v1"
+    });
+    return currentBindingResponseFactory(request);
+  };
+  try {
+    const legacyStyleCapabilities = await callEditingApi("/sites/kamakura/capabilities?features=site.styles");
+    assert.equal(legacyStyleCapabilities.status, 200, await legacyStyleCapabilities.clone().text());
+    const legacyDiscovery = parseEditingApiDiscovery(await legacyStyleCapabilities.json(), "kamakura");
+    assert.deepEqual(legacyDiscovery.operations.map(({ id }) => id), ["pages.inspect", "pages.read", "pages.save", "pages.apply", "site.styles.read"]);
+    assert.equal(legacyDiscovery.operations.find(({ id }) => id === "pages.apply").path,
+      EDITING_OPERATIONS.find(({ id }) => id === "pages.apply").path);
+    const legacyStyleRead = await callEditingApi("/sites/kamakura/operations/site.styles.read");
+    assert.equal(legacyStyleRead.status, 200, await legacyStyleRead.clone().text());
+    assert.deepEqual(await legacyStyleRead.json(), {
+      draft: { version: "draft-styles-v1", styles: { tokens: {} } },
+      published: { version: "published-styles-v1", styles: { tokens: {} } }
+    });
+  } finally { bindingResponseFactory = currentBindingResponseFactory; }
+
   const managementBase = "/sites/kamakura/operations";
   const snapshotAccept = "application/json; profile=niho-editor-snapshot-v1";
   const commonPage = await callEditingApi(`${managementBase}/pages.read/community?locale=ja`, "GET", undefined, { Accept: snapshotAccept });
