@@ -182,13 +182,14 @@ async function archiveDeferredPage(scope: Scope, input: Record<string, unknown>,
 async function importPage(scope: Scope, value: unknown) {
   const { db, target, run, plan } = scope;
   const input = record(value, "page");
-  keys(input, ["sourceUrl", "path", "locale", "title", "visibility", "published", "draft", "publishedCmsBindings", "draftCmsBindings", "connections", "deferred"], "page");
+  keys(input, ["sourceUrl", "sourcePageId", "path", "locale", "title", "visibility", "published", "draft", "publishedCmsBindings", "draftCmsBindings", "connections", "deferred"], "page");
   const sourceUrl = importPageUrl(input.sourceUrl, plan.sourceOrigin, "page.sourceUrl"), { path, visibility } = input;
+  const sourcePageId = identifier(input.sourcePageId, "page.sourcePageId");
   const locale = localeCode(input.locale, "page.locale"), title = line(input.title, "page.title", 120);
   if (typeof path !== "string" || validatePagePath(path) || cmsPathReserved(path) || path === "/" && locale !== plan.locale
     || plan.redirects.some(({ fromPath }) => fromPath === path) || visibility !== "public" && visibility !== "private") return { error: "invalid_import" };
   const digest = await siteImportDigest(input);
-  if (!plan.pages.some((page) => page.sourceUrl === sourceUrl && page.digest === digest)) return conflict();
+  if (!plan.pages.some((page) => page.sourceUrl === sourceUrl && page.sourcePageId === sourcePageId && page.digest === digest)) return conflict();
   const pageId = path === "/" ? "home" : await siteImportResourceId("page", target.siteId, sourceUrl);
   if (input.deferred !== undefined) return archiveDeferredPage(scope, input, { sourceUrl, pageId, locale, path });
   const firstRevision = pageId === "home" ? 2 : 1;
@@ -265,7 +266,7 @@ async function importPage(scope: Scope, value: unknown) {
     if (!source) return { error: "invalid_import" };
     sources.push({ revision: entry.document.revision, ...source });
   }
-  const receipt = { status: "imported", sourceUrl, pageId, locale, path, version, publishedRevision, draftRevision };
+    const receipt = { status: "imported", sourceUrl, sourcePageId, pageId, locale, path, version, publishedRevision, draftRevision };
   const receiptFence = "EXISTS (SELECT 1 FROM managed_site_import_resources WHERE site_id = ?1 AND kind = 'page' AND source_key = ?2 AND transaction_id = ?3)";
   const results = await db.batch([
     db.prepare(`INSERT INTO managed_site_import_resources (site_id, kind, source_key, target_id, receipt_json, transaction_id)
@@ -276,12 +277,13 @@ async function importPage(scope: Scope, value: unknown) {
           OR (?7 <> 'home' AND NOT EXISTS (SELECT 1 FROM managed_pages WHERE site_id = ?1 AND (page_id = ?7 OR path = ?10))))
       ON CONFLICT DO NOTHING`).bind(...guardValues(scope), sourceUrl, pageId, JSON.stringify(receipt), locale, path, run.home_version, transaction, policy?.public_policy_version ?? null,
         JSON.stringify(connections.map(({ refId }) => refId))),
-    ...(pageId === "home" ? [db.prepare(`UPDATE managed_pages SET title = ?4, visibility = ?5, current_revision = ?6, current_version = ?8, updated_at = unixepoch()
+    ...(pageId === "home" ? [db.prepare(`UPDATE managed_pages SET title = ?4, visibility = ?5, current_revision = ?6, current_version = ?8,
+        source_page_id = ?9, updated_at = unixepoch()
       WHERE site_id = ?1 AND page_id = 'home' AND locale = ?7 AND ${receiptFence}`)
-      .bind(target.siteId, sourceUrl, transaction, title, visibility, draftRevision, locale, version)] : [db.prepare(`INSERT INTO managed_pages
-      (site_id, page_id, locale, title, path, visibility, current_version, current_revision)
-      SELECT ?1, ?4, ?5, ?6, ?7, ?8, ?10, ?9 WHERE ${receiptFence}`)
-      .bind(target.siteId, sourceUrl, transaction, pageId, locale, title, path, visibility, draftRevision, version)]),
+      .bind(target.siteId, sourceUrl, transaction, title, visibility, draftRevision, locale, version, sourcePageId)] : [db.prepare(`INSERT INTO managed_pages
+      (site_id, page_id, locale, title, path, visibility, current_version, current_revision, source_page_id)
+      SELECT ?1, ?4, ?5, ?6, ?7, ?8, ?10, ?9, ?11 WHERE ${receiptFence}`)
+      .bind(target.siteId, sourceUrl, transaction, pageId, locale, title, path, visibility, draftRevision, version, sourcePageId)]),
     ...(connections.length ? [db.prepare(`INSERT INTO managed_embed_connections (site_id, page_id, locale, ref_id, parent_origin, public_path, src)
       SELECT ?1, ?4, ?5, json_extract(value, '$.refId'), ?6, ?7, json_extract(value, '$.src')
       FROM json_each(?8) WHERE ${receiptFence}`)
@@ -375,7 +377,8 @@ async function importCmsItem(scope: Scope, value: unknown) {
   return results[0]?.meta?.changes === 1 ? receipt : conflict();
 }
 
-type ImportedPage = { status: string; pageId: string; locale: string; version: string; publishedRevision: number | null };
+type ImportedPage = { status: string; sourcePageId: string; pageId: string; locale: string; version: string;
+  publishedRevision: number | null; draftRevision: number };
 type ImportedItem = { collectionId: string; itemId: string; publishedRevision: string | null; publishedLocalizationRevision?: string | null };
 
 /**
@@ -392,6 +395,26 @@ async function finalizeImport(scope: Scope, verified: boolean) {
   if (pages.length !== plan.pages.length || pages.some(({ status }) => status !== "imported")
     || items.length !== (plan.cms?.items.length ?? 0)) return { error: "migration_incomplete" };
   const published = pages.filter(({ publishedRevision }) => publishedRevision !== null), pointers = JSON.stringify(published);
+  const japanesePublishedBySource = new Map(pages.filter(({ publishedRevision, locale }) => publishedRevision !== null
+    && locale.split("-", 1)[0]!.toLowerCase() === "ja").map(({ sourcePageId, publishedRevision }) => [sourcePageId, publishedRevision!]));
+  const englishVersions = pages.flatMap((page) => {
+    const sourceRevision = page.locale.split("-", 1)[0]!.toLowerCase() === "en"
+      ? japanesePublishedBySource.get(page.sourcePageId) : undefined;
+    if (sourceRevision === undefined) return [];
+    return [...new Set([page.publishedRevision, page.draftRevision].filter((revision): revision is number => revision !== null))]
+      .map((revision) => ({ ...page, revision, sourceRevision }));
+  });
+  const stampEnglishProvenance = englishVersions.map((page) => db.prepare(`UPDATE managed_page_versions
+    SET source_revision = ?6 WHERE site_id = ?1 AND page_id = ?7 AND locale = ?8 AND revision = ?9 AND kind = 'initial'
+      AND source_revision IS NULL AND ${verificationFence} AND ${runFence}
+      AND EXISTS (SELECT 1 FROM managed_pages AS translated
+        JOIN managed_pages AS source ON source.site_id = translated.site_id AND source.source_page_id = translated.source_page_id
+          AND lower(substr(source.locale, 1, 2)) = 'ja'
+        JOIN managed_page_versions AS source_version ON source_version.site_id = source.site_id
+          AND source_version.page_id = source.page_id AND source_version.locale = source.locale AND source_version.revision = ?6
+        WHERE translated.site_id = ?1 AND translated.page_id = ?7 AND translated.locale = ?8
+          AND translated.source_page_id = ?10)`)
+      .bind(...guardValues(scope), page.sourceRevision, page.pageId, page.locale, page.revision, page.sourcePageId));
   const site = plan.cms ? await store.site({ ...target, actor: { id: run.actor_subject, cli: true } }, "cms.publish") : null;
   if (plan.cms && !site) return conflict();
   const releasePrefix = `release_import_${run.plan_digest.slice(0, 32)}_`;
@@ -432,11 +455,14 @@ async function finalizeImport(scope: Scope, verified: boolean) {
     const guard = `${verificationFence} AND ${runFence} AND ${unchanged}`;
     // 枠は、ページの公開版を確定する前の「未確定」の条件で先に書く（同じバッチで一緒に確定する）。
     const results = await db.batch([
+      ...stampEnglishProvenance,
       ...(frameValues ? [db.prepare(setFrame(guard)).bind(...guardValues(scope), pointers, published.length, ...frameValues)] : []),
       db.prepare(setPointers("?6", guard)).bind(...guardValues(scope), pointers, published.length)
     ]);
     if (results.some((result) => !result.success)) throw new Error("migration finalize transaction failed");
-    return results.at(-1)?.meta?.changes === published.length && (!frameValues || results[0]?.meta?.changes === 1) ? receipt : conflict();
+    return stampEnglishProvenance.every((_, index) => results[index]?.meta?.changes === 1)
+      && results.at(-1)?.meta?.changes === published.length
+      && (!frameValues || results[stampEnglishProvenance.length]?.meta?.changes === 1) ? receipt : conflict();
   }
   if (site.state.current || site.state.localizedReleases || await siteImportDigest(site.state.schema) !== await siteImportDigest(plan.cms!.schema)) return conflict();
   const pins = items.flatMap(({ collectionId, itemId, publishedRevision }) =>
@@ -482,6 +508,7 @@ async function finalizeImport(scope: Scope, verified: boolean) {
   const generation = opaque("tx");
   const guard = "EXISTS (SELECT 1 FROM managed_cms_state WHERE site_id = ?2 AND generation = ?1)";
   const results = await db.batch([
+    ...stampEnglishProvenance,
     db.prepare(`UPDATE managed_cms_state SET generation = ?9, state_json = ?10
       WHERE site_id = ?1 AND generation = ?8 AND ${verificationFence} AND ${runFence} AND ${unchanged}`)
       .bind(...guardValues(scope), pointers, published.length, site.generation, generation, JSON.stringify(state)),
@@ -504,7 +531,8 @@ async function finalizeImport(scope: Scope, verified: boolean) {
       .bind(generation, target.siteId, run.actor_subject)
   ]);
   if (results.some((result) => !result.success)) throw new Error("migration finalize transaction failed");
-  return results[0]?.meta?.changes === 1 ? receipt : conflict();
+  return stampEnglishProvenance.every((_, index) => results[index]?.meta?.changes === 1)
+    && results[stampEnglishProvenance.length]?.meta?.changes === 1 ? receipt : conflict();
 }
 
 async function verifiedTarget(store: CmsStore, siteId: string, projectId: string, subject: string, previewOrigin: string | null, target: Target,

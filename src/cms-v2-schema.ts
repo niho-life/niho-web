@@ -23,6 +23,7 @@ export type CmsItemRevision = CmsItemKey & {
   readonly schemaRevision: string;
   readonly locale: string;
   readonly revision: string;
+  readonly sourceRevision?: string;
   readonly values: CollectionValues;
 };
 export type CmsProblem = {
@@ -143,11 +144,12 @@ export function cmsValueProblems(collection: CmsCollection, values: CollectionVa
 }
 export function parseCmsItemRevision(input: unknown, schema: CmsSchema): CmsItemRevision {
   const value = record(input, "itemRevision");
-  keys(value, ["siteId", "schemaRevision", "collectionId", "itemId", "locale", "revision", "values"], "itemRevision");
+  keys(value, ["siteId", "schemaRevision", "collectionId", "itemId", "locale", "revision", "sourceRevision", "values"], "itemRevision");
   if (value.siteId !== schema.siteId || value.schemaRevision !== schema.schemaRevision) fail("itemRevision", "CMS site or schema revision mismatch");
   const collection = cmsCollection(schema, cmsId(value.collectionId, "itemRevision.collectionId"));
   return { siteId: schema.siteId, schemaRevision: schema.schemaRevision, collectionId: collection.id,
     itemId: cmsId(value.itemId, "itemRevision.itemId"), locale: localeCode(value.locale, "itemRevision.locale"), revision: cmsId(value.revision, "itemRevision.revision"),
+    ...(value.sourceRevision === undefined ? {} : { sourceRevision: cmsId(value.sourceRevision, "itemRevision.sourceRevision") }),
     values: parseCmsValues(value.values, collection, "itemRevision.values") };
 }
 

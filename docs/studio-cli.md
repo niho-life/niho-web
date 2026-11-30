@@ -194,6 +194,11 @@ Studio-native CMS の翻訳には、共通の `localization-*` CLI を `--studio
 niho-edit --studio --origin https://studio.example --site demo-site localization-release-read
 niho-edit --studio --origin https://studio.example --site demo-site localization-release-prepare --json locale-publish.json > locale-plan.json
 niho-edit --studio --origin https://studio.example --site demo-site localization-release-apply --json locale-apply.json
+# 指定した CMS 項目だけ英語で公開
+niho-edit --studio --origin https://studio.example --site demo-site localization-item-release-prepare <item-key> --json locale-item-publish.json > locale-item-plan.json
+niho-edit --studio --origin https://studio.example --site demo-site localization-release-apply --json locale-item-apply.json
 ```
 
 `locale-publish.json` には `operation: "publish"`、`releaseId: null`、`expectedVersion`、`expectedCurrentVersion: null`、`resumeToken: null`、一意な UUID `operationId` を指定します。CLI は準備時に操作IDを再送キーとして使います。準備応答の `plan.confirmationToken` を使い、`locale-apply.json` に `operation: "publish"`、`expectedVersion`、`confirmationToken`、`resumeToken: null` を指定します。CMS locale 公開では未完了項目を snapshot から省き、日本語への fallback は行いません。詳細は [CMS v2 契約](cms-v2-contract.md#cms-項目の翻訳と-locale-snapshot) を参照してください。
+
+項目単位の公開では `localization-item-release-prepare` に `localization-items-list` が返す `itemKey` を渡します。確認計画には選んだ項目だけが入り、他の英語公開項目は現在の版のまま新しい locale snapshot に引き継がれます。適用入力は通常の `localization-release-apply` と同じです。

@@ -1951,12 +1951,17 @@ testWithD1("Studio CMS localization exposes the shared workspace contract and pr
   const source = await site.read("cms.items.save", { ...versioned(draft0), values: {
     ...draft0.values, [field("title")]: "Coastal morning walk", [field("slug")]: "morning-walk", [field("body")]: "", cover: coverReference
   } }, { headers: headers() }).then(({ item }) => item);
+  const preservedDraft = await createDraft(site, schema.schemaRevision);
+  const preservedSource = await site.read("cms.items.save", { ...versioned(preservedDraft), values: {
+    ...preservedDraft.values, [field("title")]: "Harbor at noon", [field("slug")]: "harbor-noon", [field("body")]: "A quiet harbor at noon.", cover: coverReference
+  } }, { headers: headers() }).then(({ item }) => item);
   const sourceCurrent = await site.read("cms.release.current");
   const sourcePlan = await withAssets.read("cms.release.plan", { schemaRevision: schema.schemaRevision, locale: "ja",
-    routeTableRevision: sourceCurrent.routeTableRevision, expectedReleaseId: null, items: [pin(source)], redirects: [] });
+    routeTableRevision: sourceCurrent.routeTableRevision, expectedReleaseId: null, items: [pin(source), pin(preservedSource)], redirects: [] });
   await withAssets.read("cms.release.apply", { operationId: sourcePlan.plan.operationId, confirmationToken: sourcePlan.plan.confirmationToken });
   await h.cron();
   const itemKey = cmsLocalizationItemKey("posts", source.itemId);
+  const preservedItemKey = cmsLocalizationItemKey("posts", preservedSource.itemId);
 
   const overview = parseLocalizationOverviewResult(await site.read("cms.localization.overview"));
   assert.equal(overview.status, "ready");
@@ -1965,10 +1970,25 @@ testWithD1("Studio CMS localization exposes the shared workspace contract and pr
   assert.ok(overview.overview.permissions.includes("edit"));
   const list = parseLocalizationListResult(await site.read("cms.localization.items.list"));
   assert.equal(list.status, "ready");
-  assert.equal(list.items.length, 1);
-  assert.equal(list.items[0].key, itemKey);
+  assert.equal(list.items.length, 2);
+  assert.ok(list.items.some(({ key }) => key === itemKey));
 
   const readItem = async () => parseLocalizationItemResult(await site.read("cms.localization.items.read", { itemKey }), itemKey);
+  const readPreservedItem = async () => parseLocalizationItemResult(await site.read("cms.localization.items.read", { itemKey: preservedItemKey }), preservedItemKey);
+  let preservedItem = (await readPreservedItem()).item;
+  for (const initialUnit of preservedItem.units) {
+    preservedItem = (await readPreservedItem()).item;
+    const unit = preservedItem.units.find(({ unitId }) => unitId === initialUnit.unitId);
+    const operationId = crypto.randomUUID();
+    const value = unit.label === "タイトル" ? "Harbor at noon" : unit.singleLine ? "harbor-noon-en" : "A quiet harbor at noon.";
+    await site.read("cms.localization.items.command", { itemKey: preservedItemKey, operationId, action: "set-value", unitId: unit.unitId,
+      expectedVersion: unit.version, expectedSourceVersion: preservedSource.revision, value }, { headers: headers(operationId) });
+    preservedItem = (await readPreservedItem()).item;
+    const currentUnit = preservedItem.units.find(({ unitId }) => unitId === unit.unitId), reviewId = crypto.randomUUID();
+    await site.read("cms.localization.items.command", { itemKey: preservedItemKey, operationId: reviewId, action: "review-current", unitId: unit.unitId,
+      expectedVersion: currentUnit.version, expectedSourceVersion: preservedSource.revision }, { headers: headers(reviewId) });
+    preservedItem = (await readPreservedItem()).item;
+  }
   let item = (await readItem()).item;
   const title = item.units.find(({ label }) => label === "タイトル");
   assert.equal(title.source, "Coastal morning walk");
@@ -1995,7 +2015,7 @@ testWithD1("Studio CMS localization exposes the shared workspace contract and pr
     item = (await readItem()).item;
   }
   const unreviewedPlan = await withAssets.read("cms.localization.release.plan");
-  assert.equal(unreviewedPlan.includedItems, 0, "draft translations stay out of a published snapshot until reviewed");
+  assert.equal(unreviewedPlan.includedItems, 1, "the incomplete translation stays out while the reviewed item remains releasable");
   assert.equal(unreviewedPlan.omittedItems.length, 1);
 
   for (const unit of item.units.filter(({ unitId }) => unitId !== title.unitId)) {
@@ -2008,7 +2028,7 @@ testWithD1("Studio CMS localization exposes the shared workspace contract and pr
   const localizedPlan = await withAssets.read("cms.localization.release.plan");
   assert.equal(localizedPlan.status, "ready");
   assert.equal(localizedPlan.locale, "en");
-  assert.equal(localizedPlan.includedItems, 1);
+  assert.equal(localizedPlan.includedItems, 2);
   assert.deepEqual(localizedPlan.omittedItems, []);
   assert.equal(localizedPlan.plan.candidate.proposal.snapshot.items[0].path, "/en/cms/posts/morning-walk-en");
   assert.deepEqual(localizedPlan.plan.candidate.proposal.snapshot.assetManifest, [coverAsset]);
@@ -2025,6 +2045,9 @@ testWithD1("Studio CMS localization exposes the shared workspace contract and pr
   assert.deepEqual({ ...localizationJob }, { kind: "verify", state: "pending" },
     "the localized CMS release pointer and site manifest commit together before background object verification");
   const localizedCurrent = await site.read("cms.localization.release.current");
+  const preservedEnglishPin = localizedCurrent.snapshot.items.find(({ itemId }) => itemId === preservedSource.itemId);
+  assert.ok(preservedEnglishPin);
+  assert.equal(preservedEnglishPin.sourceRevision, preservedSource.revision);
   const delivery = await cmsDeliveryFixture(h, site);
   const delivered = await delivery.client.snapshot("en");
   assert.equal(delivered.snapshot.releaseId, localizedCurrent.snapshot.releaseId);
@@ -2053,7 +2076,7 @@ testWithD1("Studio CMS localization exposes the shared workspace contract and pr
   const updatedSourceCurrent = await site.read("cms.release.current");
   const updatedSourcePlan = await withAssets.read("cms.release.plan", { schemaRevision: schema.schemaRevision, locale: "ja",
     routeTableRevision: updatedSourceCurrent.routeTableRevision, expectedReleaseId: updatedSourceCurrent.snapshot.releaseId,
-    items: [pin(nextSource)], redirects: [] });
+    items: [pin(nextSource), pin(preservedSource)], redirects: [] });
   await withAssets.read("cms.release.apply", { operationId: updatedSourcePlan.plan.operationId,
     confirmationToken: updatedSourcePlan.plan.confirmationToken });
   await h.cron();
@@ -2063,21 +2086,47 @@ testWithD1("Studio CMS localization exposes the shared workspace contract and pr
   assert.equal(publishedChangedTitle.state, "review-needed");
   assert.equal(item.state, "source-changed", "publishing the changed Japanese revision marks the old English translation stale");
   const stalePlan = await withAssets.read("cms.localization.release.plan");
-  assert.equal(stalePlan.includedItems, 0);
+  assert.equal(stalePlan.includedItems, 1, "the unchanged English translation remains eligible for a full release");
   assert.equal(stalePlan.omittedItems.length, 1);
   assert.equal(stalePlan.omittedItems[0].itemId, source.itemId);
   const staleApply = await withAssets.read("cms.localization.release.apply", {
     operationId: stalePlan.plan.operationId, confirmationToken: stalePlan.plan.confirmationToken
   }, { headers: headers(stalePlan.plan.operationId) });
-  assert.equal(staleApply.result.itemCount, 0);
+  assert.equal(staleApply.result.itemCount, 1);
   assert.equal((await h.send(PUBLIC_ORIGIN, "GET", "/s/cms-localization/en/cms/posts/morning-walk-en", undefined,
     { auth: false, headers: { "Cache-Control": "no-cache" } })).status, 404,
     "a stale translation is omitted instead of falling back to the Japanese source");
+  const afterStaleSnapshot = (await site.read("cms.localization.release.current")).snapshot;
+  assert.deepEqual(afterStaleSnapshot.items.map(({ itemId }) => itemId), [preservedEnglishPin.itemId]);
+  const preservedPinAfterStale = afterStaleSnapshot.items[0];
   const staleId = crypto.randomUUID();
   assert.equal((await site.post("cms.localization.items.command", { itemKey, operationId: staleId, action: "set-value", unitId: title.unitId,
     expectedVersion: currentTitle.version, expectedSourceVersion: source.revision, value: "Stale write" }, { headers: headers(staleId) })).status, 409);
+  item = (await readItem()).item;
+  const staleTitle = item.units.find(({ unitId }) => unitId === title.unitId), refreshId = crypto.randomUUID();
+  await site.read("cms.localization.items.command", { itemKey, operationId: refreshId, action: "set-value", unitId: title.unitId,
+    expectedVersion: staleTitle.version, expectedSourceVersion: nextSource.revision, value: "Walk beside the new shore" }, { headers: headers(refreshId) });
+  item = (await readItem()).item;
+  const refreshedTitle = item.units.find(({ unitId }) => unitId === title.unitId), refreshReviewId = crypto.randomUUID();
+  await site.read("cms.localization.items.command", { itemKey, operationId: refreshReviewId, action: "review-current", unitId: title.unitId,
+    expectedVersion: refreshedTitle.version, expectedSourceVersion: nextSource.revision }, { headers: headers(refreshReviewId) });
+  item = (await readItem()).item;
+  const itemRelease = await withAssets.read("cms.localization.release.plan", { itemKey });
+  assert.equal(itemRelease.status, "ready");
+  assert.equal(itemRelease.updatedItemKey, itemKey);
+  assert.equal(itemRelease.includedItems, 2);
+  assert.deepEqual(itemRelease.plan.candidate.proposal.snapshot.items.find(({ itemId }) => itemId === preservedSource.itemId), preservedPinAfterStale,
+    "publishing one English item keeps the other published item revision pinned");
+  const itemApply = await withAssets.read("cms.localization.release.apply", { operationId: itemRelease.plan.operationId,
+    confirmationToken: itemRelease.plan.confirmationToken }, { headers: headers(itemRelease.plan.operationId) });
+  assert.equal(itemApply.result.updatedItemKey, itemKey);
+  assert.equal((await h.send(PUBLIC_ORIGIN, "GET", "/s/cms-localization/en/cms/posts/harbor-noon-en", undefined,
+    { auth: false, headers: { "Cache-Control": "no-cache" } })).status, 200);
+  assert.equal((await h.send(PUBLIC_ORIGIN, "GET", "/s/cms-localization/en/cms/posts/morning-walk-en", undefined,
+    { auth: false, headers: { "Cache-Control": "no-cache" } })).status, 200);
+  assert.equal((await readItem()).item.state, "reviewed", "publishing the English item resolves the source-newer state");
   assert.equal(nextSource.revision === source.revision, false);
-  assert.equal(h.sqlite.prepare("SELECT count(*) AS count FROM managed_cms_audit WHERE operation = 'cms.localization.items.command'").get().count, 4);
+  assert.equal(h.sqlite.prepare("SELECT count(*) AS count FROM managed_cms_audit WHERE operation = 'cms.localization.items.command'").get().count, 12);
 });
 
 testWithD1("Studio page bindings publish a six-item list and static detail from an immutable CMS release", async (t) => {
@@ -3007,6 +3056,8 @@ testWithD1("Kamakura import publishes English CMS details when only some fields 
   const page = (path, locale, sourcePageId, version) => ({ sourceUrl: origin + path, sourcePageId, path, locale, visibility: "public", published: version, draft: version });
   const source = { formatVersion: 1, origin, siteId, locale: "ja", assets: [], assetVariants: [],
     pages: [page("/", "ja", "home-source", document("home-source", "ja", "Home")),
+      page("/about", "ja", "about-source", document("about-source", "ja", "会社案内")),
+      page("/en/about", "en", "about-source", document("about-source", "en", "About us")),
       page("/stories", "ja", "stories-source", template("stories-source", "ja")),
       page("/en/stories", "en", "stories-en-source", template("stories-en-source", "en"))],
     cms: { schema: { ...schema, siteId, collections: schema.collections.map((entry) => entry.id === collection.id ? { ...entry, fields: [...entry.fields, related] } : entry) },
@@ -3040,6 +3091,30 @@ testWithD1("Kamakura import publishes English CMS details when only some fields 
   assert.match(englishDetail, /<link rel="alternate" hreflang="ja" href="[^"]*\/stories\/story"/u);
   const after = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200);
   assert.deepEqual(after.changes.filter(({ kind, reason }) => kind === "page" && reason === "visibility"), [], "the English template is published");
+
+  const jaPage = prepared.mapping.pages.find(({ path, locale }) => path === "/about" && locale === "ja");
+  const enPage = prepared.mapping.pages.find(({ path, locale }) => path === "/en/about" && locale === "en");
+  const pageCatalog = async () => body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "pages.catalog"), 200);
+  const jaStatus = (await pageCatalog()).pages.find(({ pageId }) => pageId === jaPage.pageId).translationStatus;
+  assert.equal(jaStatus, "available", "the imported English version starts against the published Japanese revision");
+  const japanesePage = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${operations}pages.read/${jaPage.pageId}?locale=ja`), 200);
+  const japaneseSave = await body(await h.send(MANAGEMENT_ORIGIN, "PUT", `${operations}pages.save/${jaPage.pageId}?locale=ja`, {
+    expectedVersion: japanesePage.version, document: { ...japanesePage.document, title: "記事テンプレートを更新" }
+  }), 200);
+  await body(await h.send(MANAGEMENT_ORIGIN, "POST", `${operations}pages.publish/${jaPage.pageId}?locale=ja`, {
+    expectedVersion: japaneseSave.version, action: "publish"
+  }), 200);
+  assert.equal((await pageCatalog()).pages.find(({ pageId }) => pageId === jaPage.pageId).translationStatus, "source-newer",
+    "publishing only the Japanese page marks its English pair as behind");
+  const englishPage = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${operations}pages.read/${enPage.pageId}?locale=en`), 200);
+  const englishSave = await body(await h.send(MANAGEMENT_ORIGIN, "PUT", `${operations}pages.save/${enPage.pageId}?locale=en`, {
+    expectedVersion: englishPage.version, document: { ...englishPage.document, title: "English story template" }
+  }), 200);
+  await body(await h.send(MANAGEMENT_ORIGIN, "POST", `${operations}pages.publish/${enPage.pageId}?locale=en`, {
+    expectedVersion: englishSave.version, action: "publish"
+  }), 200);
+  assert.equal((await pageCatalog()).pages.find(({ pageId }) => pageId === jaPage.pageId).translationStatus, "available",
+    "publishing the English page records the Japanese revision it was edited against");
 });
 
 testWithD1("Kamakura import finalize rejects an item path that collides with a translated item path", async (t) => {

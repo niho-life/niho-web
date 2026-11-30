@@ -316,13 +316,15 @@ export function cmsLocalizationStatus(input: unknown, collection: CmsLocalizatio
 /** Materialize one immutable target-locale CMS revision. `source` is explicit fallback; `omit` excludes incomplete items. */
 export function materializeCmsLocalizedItem(input: unknown, collection: CmsLocalizationCollection, options: {
   readonly revision: string;
+  readonly sourceRevision?: string;
   readonly fallback: "source" | "omit";
   readonly richText?: CmsLocalizationRichTextAdapter;
 }): CmsLocalizedItemPlan {
   const settings = record(options, "$options");
-  keys(settings, ["revision", "fallback", "richText"], "$options");
+  keys(settings, ["revision", "sourceRevision", "fallback", "richText"], "$options");
   if (settings.fallback !== "source" && settings.fallback !== "omit") fail("$options.fallback", "expected source or omit");
   const revision = cmsId(settings.revision, "$revision");
+  const sourceRevision = settings.sourceRevision === undefined ? undefined : cmsId(settings.sourceRevision, "$sourceRevision");
   let richText: CmsLocalizationRichTextAdapter | undefined;
   if (settings.richText !== undefined) {
     const adapter = record(settings.richText, "$options.richText");
@@ -356,6 +358,7 @@ export function materializeCmsLocalizedItem(input: unknown, collection: CmsLocal
   const checkedValues = parseCmsValues(values, definition);
   const problems = cmsValueProblems(definition, checkedValues);
   if (problems.length) return { status: "invalid", problems, missingFieldIds: missing };
-  const item = parseCmsItemRevision({ ...collection.sourceItem, locale: collection.identity.targetLocale, revision, values: checkedValues }, collection.schema);
+  const item = parseCmsItemRevision({ ...collection.sourceItem, locale: collection.identity.targetLocale, revision,
+    ...(sourceRevision ? { sourceRevision } : {}), values: checkedValues }, collection.schema);
   return { status: "ready", item, missingFieldIds: missing };
 }

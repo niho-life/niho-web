@@ -268,7 +268,7 @@ export async function prepareKamakuraSiteImport(bytes, expectedDigest, targetVal
     if (pageConnections.length !== refs.size || pageConnections.some(({ refId }) => !refs.has(refId))) {
       fail(`source.pages[${index}]`, "expected a target-scoped connection for each managed embed");
     }
-    pages.push({ sourceUrl: page.sourceUrl, path: page.path, locale: page.locale, title: line(page.title ?? draft.document.title, "page.title", 120),
+    pages.push({ sourceUrl: page.sourceUrl, sourcePageId: page.sourcePageId, path: page.path, locale: page.locale, title: line(page.title ?? draft.document.title, "page.title", 120),
       visibility: page.visibility, published: published?.document ?? null, draft: sameDraft ? null : draft.document,
       ...(published?.cmsBindings ? { publishedCmsBindings: published.cmsBindings } : {}),
       ...(draft.cmsBindings && !sameDraft ? { draftCmsBindings: draft.cmsBindings } : {}),
@@ -296,7 +296,8 @@ export async function prepareKamakuraSiteImport(bytes, expectedDigest, targetVal
     }
   }
   const plan = parseSiteImportPlan({ sourceOrigin: input.origin, sourceSiteId: sourceId, locale, assets, assetVariants,
-    pages: await Promise.all(pages.map(async (page) => ({ sourceUrl: page.sourceUrl, digest: await siteImportDigest(page) }))),
+    pages: await Promise.all(pages.map(async (page) => ({ sourceUrl: page.sourceUrl, sourcePageId: page.sourcePageId,
+      locale: page.locale, digest: await siteImportDigest(page) }))),
     cms: schema ? { schema, items: cmsEntries } : null, redirects: input.redirects ?? [], scheduled: input.scheduled ?? [], ...(frame ? { frame } : {}) }, target.siteId);
   for (const { fromPath } of plan.redirects) if (paths.has(new URL(fromPath, input.origin).href) || pages.some(({ path }) => path === fromPath)) {
     fail("source.redirects", "redirect conflicts with an imported page");

@@ -323,7 +323,8 @@ const pageChangeSchema: JsonSchema = Object.freeze({ oneOf: Object.freeze([
 const pageCatalogItemSchema: JsonSchema = Object.freeze({ type: "object", required: Object.freeze(["siteId", "pageId", "locale", "title"]), additionalProperties: false,
   properties: Object.freeze({ siteId: Object.freeze({ type: "string" }), pageId: Object.freeze({ type: "string" }), locale: Object.freeze({ type: "string" }), title: Object.freeze({ type: "string" }),
     path: Object.freeze({ type: "string" }), kind: Object.freeze({ type: "string", enum: Object.freeze(["page", "template", "shared"]) }),
-    visibility: Object.freeze({ type: "string", enum: Object.freeze(["public", "private"]) }), published: Object.freeze({ type: "boolean" }) }) });
+    visibility: Object.freeze({ type: "string", enum: Object.freeze(["public", "private"]) }), published: Object.freeze({ type: "boolean" }),
+    translationStatus: Object.freeze({ type: "string", enum: Object.freeze(["untranslated", "available", "source-newer"]) }) }) });
 const pageChangeImpactSchema: JsonSchema = Object.freeze({ type: "object", required: Object.freeze(["linkedFrom", "navigation", "notes"]), additionalProperties: false,
   properties: Object.freeze({ before: Object.freeze({ type: "string" }), after: Object.freeze({ type: "string" }),
     redirect: Object.freeze({ type: "object", required: Object.freeze(["from", "to"]), additionalProperties: false,
@@ -1168,16 +1169,18 @@ function managementChange(value: unknown, siteId: string): EditingPageChange | n
 function catalogPage(value: unknown, siteId: string): EditorPage | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const source = value as Record<string, unknown>;
-  if (Object.keys(source).some((key) => !["siteId", "pageId", "locale", "title", "path", "kind", "visibility", "published"].includes(key))
+  if (Object.keys(source).some((key) => !["siteId", "pageId", "locale", "title", "path", "kind", "visibility", "published", "translationStatus"].includes(key))
     || source.siteId !== siteId || typeof source.title !== "string" || !source.title.trim() || source.title.length > 300
     || source.path !== undefined && (typeof source.path !== "string" || source.path.length > 300)
     || source.kind !== undefined && !["page", "template", "shared"].includes(String(source.kind))
     || source.visibility !== undefined && !["public", "private"].includes(String(source.visibility))
-    || source.published !== undefined && typeof source.published !== "boolean") return null;
+    || source.published !== undefined && typeof source.published !== "boolean"
+    || source.translationStatus !== undefined && !["untranslated", "available", "source-newer"].includes(String(source.translationStatus))) return null;
   try {
     return { siteId, pageId: identifier(source.pageId, "$page.pageId"), locale: localeCode(source.locale, "$page.locale"), title: source.title,
       ...(source.path === undefined ? {} : { path: source.path as string }), ...(source.kind === undefined ? {} : { kind: source.kind as NonNullable<EditorPage["kind"]> }),
-      ...(source.visibility === undefined ? {} : { visibility: source.visibility as NonNullable<EditorPage["visibility"]> }), ...(source.published === undefined ? {} : { published: source.published }) };
+      ...(source.visibility === undefined ? {} : { visibility: source.visibility as NonNullable<EditorPage["visibility"]> }), ...(source.published === undefined ? {} : { published: source.published }),
+      ...(source.translationStatus === undefined ? {} : { translationStatus: source.translationStatus as NonNullable<EditorPage["translationStatus"]> }) };
   } catch { return null; }
 }
 function releaseRequest(value: Record<string, unknown>, target: EditingPageTarget): EditorReleaseRequest | null {

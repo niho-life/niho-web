@@ -13,6 +13,9 @@ export type CmsLocalizationView = {
   readonly sourceDraftPending: boolean;
   readonly collection: CmsLocalizationCollection;
   readonly overlay: CmsLocalizationOverlay;
+  /** Published target version and the published source revision it was based on. */
+  readonly targetPublished: boolean;
+  readonly targetSourceRevision: string | null;
   readonly updatedAt?: string | null;
 };
 
@@ -44,8 +47,9 @@ export function cmsLocalizationSummary(view: CmsLocalizationView): LocalizationI
   const status = cmsLocalizationStatus(view.overlay, view.collection);
   const definition = cmsCollection(view.schema, view.source.collectionId);
   const translated = status.units - status.missing;
-  const state = view.collection.issues.length > 0 ? "excluded" : status.complete ? "reviewed" : status.reviewNeeded > 0 ? "source-changed"
-    : translated > 0 ? "draft" : "untranslated";
+  const state = view.collection.issues.length > 0 ? "excluded" : view.targetPublished
+    ? view.targetSourceRevision === view.source.revision ? "reviewed" : "source-changed"
+    : status.complete ? "reviewed" : status.reviewNeeded > 0 ? "source-changed" : translated > 0 ? "draft" : "untranslated";
   return {
     key: cmsLocalizationItemKey(view.source.collectionId, view.source.itemId), groupId: view.source.collectionId, title: title(view),
     path: collectionPublicPath(definition, view.source.values),

@@ -65,15 +65,16 @@ export function ManagedCmsTranslation({ projectId, siteId, itemKey, onBack, regi
       headers: { "Content-Type": "application/json", ...(operationId ? { "X-Studio-Operation-Key": operationId } : {}) },
       body: JSON.stringify({ siteId, ...input }) });
     const value = await response.json().catch(() => null);
-    if (!response.ok || value === null) throw new Error(value?.problems?.[0]?.message ?? "CMS の翻訳公開を準備できませんでした。");
+    if (!response.ok || value === null) throw new Error(value?.problems?.[0]?.message
+      ?? (value?.status === "incomplete" ? "公開前に、この項目の訳をすべて入力して確認してください。" : "CMS の翻訳公開を準備できませんでした。"));
     return value;
   }
   async function prepareRelease() {
     setBusy(true); setFeedback("");
     try {
-      const result = await callRelease("cms.localization.release.plan", {});
+      const result = await callRelease("cms.localization.release.plan", { itemKey });
       if (result.status !== "ready" || typeof result.plan?.operationId !== "string" || typeof result.plan?.confirmationToken !== "string") {
-        throw new Error("CMS の翻訳公開を準備できませんでした。訳文と公開ルートを確認してください。");
+        throw new Error("この項目の翻訳公開を準備できませんでした。訳文と公開ルートを確認してください。");
       }
       setPlan({ plan: result.plan, locale: result.locale, includedItems: result.includedItems, omittedItems: result.omittedItems });
     } catch (error) { setFeedback(error instanceof Error ? error.message : "CMS の翻訳公開を準備できませんでした。"); }
@@ -85,24 +86,21 @@ export function ManagedCmsTranslation({ projectId, siteId, itemKey, onBack, regi
     try {
       const result = await callRelease("cms.localization.release.apply", { operationId: plan.plan.operationId, confirmationToken: plan.plan.confirmationToken });
       if (result.status !== "published") throw new Error("CMS の翻訳公開を反映できませんでした。内容を更新して再計画してください。");
-      setFeedback(`${plan.locale === "en" ? "English" : "日本語"} CMS snapshot を公開しました。公開項目 ${result.result.itemCount} 件。`);
+      setFeedback(`${plan.locale === "en" ? "英語" : "日本語"} CMS のこの項目を公開しました。ほかの公開項目 ${Math.max(0, result.result.itemCount - 1)} 件を維持しました。`);
       setPlan(null);
     } catch (error) { setFeedback(error instanceof Error ? error.message : "CMS の翻訳公開を反映できませんでした。"); }
     finally { setBusy(false); }
   }
   return <section aria-label="CMS 項目の翻訳">
     <div className="studio-site-hub-actions">
-      <button type="button" disabled={busy} onClick={() => void prepareRelease()}>{busy ? "公開計画を作成しています…" : "翻訳済み CMS を公開"}</button>
+      <button type="button" disabled={busy} onClick={() => void prepareRelease()}>{busy ? "公開計画を作成しています…" : "この項目の英語を公開"}</button>
     </div>
     {feedback && <p role="status">{feedback}</p>}
     {plan && <section aria-label="CMS 翻訳公開の確認">
-      <h2>{plan.locale === "en" ? "English" : "日本語"} CMS snapshot</h2>
-      <p>公開対象 {plan.includedItems} 件。未完了の項目 {plan.omittedItems.length} 件はこの snapshot から省略され、日本語を代わりに出しません。</p>
-      {plan.omittedItems.length > 0 && <ul aria-label="省略する項目">
-        {plan.omittedItems.map((item, index) => <li key={`${item.collectionId}/${index}`}>{item.collectionId}：訳文未完了</li>)}
-      </ul>}
+      <h2>{plan.locale === "en" ? "英語" : "日本語"} CMS 項目の公開</h2>
+      <p>この項目の訳だけを更新します。ほかの公開項目 {Math.max(0, plan.includedItems - 1)} 件と未公開の訳は含めません。</p>
       <div className="studio-site-hub-actions">
-        <button type="button" disabled={busy} onClick={() => void applyRelease()}>この内容を公開</button>
+        <button type="button" disabled={busy} onClick={() => void applyRelease()}>この項目を公開</button>
         <button type="button" disabled={busy} onClick={() => setPlan(null)}>計画を破棄</button>
       </div>
     </section>}

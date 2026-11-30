@@ -39,7 +39,8 @@ export type EditorSite = {
  * ページ一覧・ページ設定・サイト全体のコンポーネントに文字で出す。label は短い語、description はその意味と編集の影響。
  */
 export type EditorPagePublication = { label: string; description: string };
-export type EditorPage = EditorTarget & { title: string; path?: string; kind?: PageKind; visibility?: PageVisibility; published?: boolean; publication?: EditorPagePublication };
+export type EditorPage = EditorTarget & { title: string; path?: string; kind?: PageKind; visibility?: PageVisibility; published?: boolean;
+  translationStatus?: "untranslated" | "available" | "source-newer"; publication?: EditorPagePublication };
 export type EditorLocalizationPageState = "source" | "missing" | "translating" | "review-needed" | "reviewed" | "failed";
 export type EditorLocalizationLanguageStatus = { state: EditorLocalizationPageState; changed?: number; published?: boolean };
 export type EditorLocalizedPage = Omit<EditorPage, "locale"> & {

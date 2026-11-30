@@ -87,6 +87,7 @@ niho-edit --origin <https-origin> --site <site-id> localization-catalog-advance 
 niho-edit --origin <https-origin> --site <site-id> localization-preview <item-key> <preview-id> [--cursor <cursor>]
 niho-edit --origin <https-origin> --site <site-id> localization-release-read
 niho-edit --origin <https-origin> --site <site-id> localization-release-prepare --json <input-file|->
+niho-edit --studio --origin <studio-origin> --site <site-id> localization-item-release-prepare <item-key> --json <input-file|->
 niho-edit --origin <https-origin> --site <site-id> localization-release-apply --json <input-file|->
 niho-edit --origin <https-origin> --site <site-id> localization-settings-save --json <input-file|->
 

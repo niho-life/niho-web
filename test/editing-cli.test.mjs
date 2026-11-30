@@ -1129,6 +1129,18 @@ test("niho-edit selects managed CMS v2 with Access authentication and an explici
   assert.equal(prepared.exitCode, 0, prepared.stderr);
   assert.equal(JSON.parse(prepared.stdout).result.status, "ready");
 
+  const itemOperationId = crypto.randomUUID();
+  const itemPrepareInput = { operation: "publish", releaseId: null, expectedVersion: "overview-v1", expectedCurrentVersion: null,
+    resumeToken: null, operationId: itemOperationId };
+  const itemPrepared = await run(["--studio", "localization-item-release-prepare", itemKey, "--json", "-"], {
+    studio: true, operationKey: itemOperationId, expectedMethod: "POST",
+    expectedUrl: `${origin}/api/edit/v2/sites/${siteId}/operations/cms.localization.release.plan`,
+    expectedBody: { siteId, operationId: itemOperationId, itemKey }, stdin: JSON.stringify(itemPrepareInput),
+    result: { status: "ready", plan: { operationId: itemOperationId, confirmationToken: "token_locale_item_1" }, updatedItemKey: itemKey }
+  });
+  assert.equal(itemPrepared.exitCode, 0, itemPrepared.stderr || itemPrepared.stdout);
+  assert.equal(JSON.parse(itemPrepared.stdout).result.updatedItemKey, itemKey);
+
   const applyInput = { operation: "publish", expectedVersion: "overview-v1", confirmationToken: "token_locale_1", resumeToken: null };
   const applied = await run(["--studio", "localization-release-apply", "--json", "-"], {
     studio: true, expectedMethod: "POST",

@@ -74,6 +74,7 @@ type ManagedPageRow = PageSourceRow & {
   readonly current_revision: number;
   readonly published_revision: number | null;
   readonly bindings_json: string | null;
+  readonly source_revision: number | null;
 };
 
 const CMS_DETAIL_SLUG = /^[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*$/u;
@@ -489,7 +490,8 @@ async function pageRow(db: ManagedD1, projectId: string, siteId: string, pageId:
   return db.prepare(`
     SELECT s.project_id AS project_id, s.id AS site_id, ms.slug, ${PRIMARY_DOMAIN} AS public_domain, mp.page_id, mp.locale, mp.title, mp.path, mp.visibility,
            (SELECT locale FROM managed_pages WHERE site_id = s.id AND page_id = 'home' ORDER BY locale LIMIT 1) AS cms_locale,
-           mp.current_version, ms.page_catalog_version, mp.current_revision, mp.published_revision, version.revision, version.document_json, version.document_key, version.document_digest, version.bindings_json
+           mp.current_version, ms.page_catalog_version, mp.current_revision, mp.published_revision, version.revision, version.document_json,
+           version.document_key, version.document_digest, version.bindings_json, version.source_revision
       FROM sites AS s
       JOIN managed_sites AS ms ON ms.site_id = s.id
       JOIN managed_pages AS mp ON mp.site_id = s.id
@@ -503,7 +505,20 @@ async function pageRow(db: ManagedD1, projectId: string, siteId: string, pageId:
 
 async function pageCatalog(db: ManagedD1, siteId: string) {
   const result = await db.prepare(`
-    SELECT ms.page_catalog_version, mp.page_id, mp.locale, mp.title, mp.path, mp.visibility, mp.published_revision, mp.current_version
+    SELECT ms.page_catalog_version, mp.page_id, mp.locale, mp.title, mp.path, mp.visibility, mp.published_revision, mp.current_version,
+      CASE WHEN lower(substr(mp.locale, 1, 2)) = 'ja' AND mp.published_revision IS NOT NULL THEN
+        CASE WHEN NOT EXISTS (SELECT 1 FROM managed_pages AS english WHERE english.site_id = mp.site_id
+            AND english.source_page_id = mp.source_page_id AND lower(substr(english.locale, 1, 2)) = 'en'
+            AND english.published_revision IS NOT NULL)
+          THEN 'untranslated'
+          WHEN (SELECT english_version.source_revision FROM managed_pages AS english
+            JOIN managed_page_versions AS english_version ON english_version.site_id = english.site_id
+              AND english_version.page_id = english.page_id AND english_version.locale = english.locale
+              AND english_version.revision = english.published_revision
+            WHERE english.site_id = mp.site_id AND english.source_page_id = mp.source_page_id
+              AND lower(substr(english.locale, 1, 2)) = 'en' AND english.published_revision IS NOT NULL LIMIT 1) = mp.published_revision
+            THEN 'available' ELSE 'source-newer' END
+        ELSE NULL END AS translation_status
       FROM managed_sites AS ms
       JOIN managed_pages AS mp ON mp.site_id = ms.site_id
      WHERE ms.site_id = ?1
@@ -512,11 +527,13 @@ async function pageCatalog(db: ManagedD1, siteId: string) {
   `).bind(siteId).all<{
     page_catalog_version: string; page_id: string; locale: string; title: string; path: string;
     visibility: "public" | "private"; published_revision: number | null; current_version: string;
+    translation_status: "untranslated" | "available" | "source-newer" | null;
   }>();
   if (!result.success || !result.results?.length) throw new Error("managed pages query failed");
   return { version: result.results[0]!.page_catalog_version, pages: result.results.map((page) => ({
     siteId, pageId: page.page_id, locale: page.locale, title: page.title, path: page.path, version: page.current_version,
-    kind: "page" as const, visibility: page.visibility, published: page.published_revision !== null
+    kind: "page" as const, visibility: page.visibility, published: page.published_revision !== null,
+    ...(page.translation_status ? { translationStatus: page.translation_status } : {})
   })) };
 }
 
@@ -706,6 +723,13 @@ async function persistDraft(store: CmsStore, actor: ManagedActor, row: ManagedPa
   bindings: CmsPageBindingsDocument | null, site: Site | null, receipt?: DraftReceipt): Promise<EditingPageApplied | "too_large" | null> {
   const { db, bucket } = store;
   const revision = row.current_revision + 1, version = opaqueVersion(), stored = { ...submitted, revision };
+  const sourcePublished = row.locale.split("-", 1)[0]!.toLowerCase() === "en" ? await db.prepare(`SELECT source.published_revision
+      FROM managed_pages AS translated JOIN managed_pages AS source
+        ON source.site_id = translated.site_id AND source.source_page_id = translated.source_page_id
+       AND lower(substr(source.locale, 1, 2)) = 'ja'
+     WHERE translated.site_id = ?1 AND translated.page_id = ?2 AND translated.locale = ?3 LIMIT 1`)
+    .bind(row.site_id, row.page_id, row.locale).first<{ published_revision: number | null }>() : null;
+  const sourceRevision = sourcePublished?.published_revision ?? null;
   const bindingsJson = bindings ? JSON.stringify(bindings) : null;
   const source = await storePageSource(bucket, stored, version);
   if (!source) return "too_large";
@@ -726,10 +750,10 @@ async function persistDraft(store: CmsStore, actor: ManagedActor, row: ManagedPa
       .bind(version, revision, row.site_id, row.page_id, row.locale, row.current_version, actor.subject, site?.state.schema.schemaRevision ?? null,
         receipt?.actorId ?? null, receipt?.operationId ?? null, actor.cliClientId ?? null),
     db.prepare(`INSERT INTO managed_page_versions (site_id, page_id, locale, revision, document_json, kind, created_by_subject, bindings_json,
-                                                     document_key, document_digest, link_index_json)
-                SELECT site_id, page_id, locale, ?2, '{}', 'save', ?3, ?7, ?8, ?9, ?10 FROM managed_pages
+                                                     document_key, document_digest, link_index_json, source_revision)
+                SELECT site_id, page_id, locale, ?2, '{}', 'save', ?3, ?7, ?8, ?9, ?10, ?11 FROM managed_pages
                  WHERE site_id = ?1 AND page_id = ?4 AND locale = ?5 AND current_version = ?6`)
-      .bind(row.site_id, revision, actor.subject, row.page_id, row.locale, version, bindingsJson, source.key, source.digest, source.linkIndex),
+      .bind(row.site_id, revision, actor.subject, row.page_id, row.locale, version, bindingsJson, source.key, source.digest, source.linkIndex, sourceRevision),
     db.prepare(`INSERT INTO managed_site_audit (id, project_id, site_id, actor_subject, action, page_id)
                 SELECT ?1, s.project_id, s.id, ?2, 'page.saved', ?3 FROM sites AS s
                  WHERE s.id = ?4 AND EXISTS (SELECT 1 FROM managed_pages WHERE site_id = s.id AND page_id = ?3 AND locale = ?5 AND current_version = ?6)`)
@@ -1141,7 +1165,7 @@ type ManagedPublicationCandidate = {
   readonly cms_release_id: string | null; readonly cms_schema_revision: string | null;
 };
 
-type ManagedPublicationSource = PageSourceRow & { readonly bindings_json: string | null };
+type ManagedPublicationSource = PageSourceRow & { readonly bindings_json: string | null; readonly source_revision: number | null };
 
 type ManagedCmsDraft = { readonly item: CmsItemRevision; readonly path: string | null; readonly title: string; readonly reason: "new" | "draft" };
 /** Unpublished CMS items of the source locale. Empty while any CMS release or schedule is waiting, so publishing cannot break it. */
@@ -1278,7 +1302,7 @@ async function managedPublicationSources(db: ManagedD1, siteId: string,
   if (!unique.size) return sources;
   // A JSON target list keeps this to one indexed D1 lookup without a growing placeholder list.
   const result = await db.prepare(`SELECT version.site_id, version.page_id, version.locale, version.revision,
-      version.document_json, version.document_key, version.document_digest, version.bindings_json
+      version.document_json, version.document_key, version.document_digest, version.bindings_json, version.source_revision
     FROM json_each(?2) AS target
     CROSS JOIN managed_page_versions AS version
     WHERE version.site_id = ?1
@@ -1871,9 +1895,9 @@ async function publishPageOnce(store: CmsStore, actor: ManagedActor, row: Manage
   const publicationId = crypto.randomUUID(), auditId = crypto.randomUUID(), version = opaqueVersion();
   const revision = row.current_revision + 1;
   const source = sourceRevision === row.current_revision ? row
-    : await db.prepare(`SELECT site_id, page_id, locale, revision, document_json, document_key, document_digest, bindings_json
+    : await db.prepare(`SELECT site_id, page_id, locale, revision, document_json, document_key, document_digest, bindings_json, source_revision
         FROM managed_page_versions WHERE site_id = ?1 AND page_id = ?2 AND locale = ?3 AND revision = ?4`)
-      .bind(row.site_id, row.page_id, row.locale, sourceRevision).first<PageSourceRow & { bindings_json: string | null }>();
+      .bind(row.site_id, row.page_id, row.locale, sourceRevision).first<PageSourceRow & { bindings_json: string | null; source_revision: number | null }>();
   if (!source) return json({ error: "version_conflict" }, 409);
   const fallbackUrl = managedPageUrl(origin, row.slug, row.path, row.public_domain);
   let preparedPublication: Awaited<ReturnType<typeof prepareManagedPublishedPageMutation>>;
@@ -1916,10 +1940,10 @@ async function publishPageOnce(store: CmsStore, actor: ManagedActor, row: Manage
         row.page_catalog_version, cmsGeneration, cmsReleaseId, preparedPublication.expectedVersion,
         preparedPublication.expectedPolicyVersion, preparedPublication.expectedDomainVersion, sourceRevision, actor.cliClientId ?? null),
     db.prepare(`INSERT INTO managed_page_versions (site_id, page_id, locale, revision, document_json,
-            kind, created_by_subject, bindings_json, document_key, document_digest, link_index_json)
-          SELECT ?1, ?2, ?3, ?4, '{}', ?5, ?6, ?7, ?8, ?9, ?10 WHERE EXISTS (SELECT 1 FROM managed_site_audit WHERE id = ?11)`)
+            kind, created_by_subject, bindings_json, document_key, document_digest, link_index_json, source_revision)
+          SELECT ?1, ?2, ?3, ?4, '{}', ?5, ?6, ?7, ?8, ?9, ?10, ?11 WHERE EXISTS (SELECT 1 FROM managed_site_audit WHERE id = ?12)`)
       .bind(row.site_id, row.page_id, row.locale, revision, "restore", actor.subject,
-        source.bindings_json, restoredSource.key, restoredSource.digest, restoredSource.linkIndex, auditId),
+        source.bindings_json, restoredSource.key, restoredSource.digest, restoredSource.linkIndex, source.source_revision, auditId),
     db.prepare(`INSERT INTO managed_page_publications (id, site_id, page_id, locale, source_revision, action, published_by_subject,
         cms_release_id, cms_schema_revision, published_path, path, artifact_key, artifact_digest, manifest_key, content_type, content_security_policy)
       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13, ?14, ?15
