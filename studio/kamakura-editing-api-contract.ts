@@ -15,6 +15,28 @@ function isSchema(value: unknown): boolean {
   return typeof value === "boolean" || plainRecord(value);
 }
 
+export type KamakuraEditingApiDiscoveryDiagnostic = Readonly<{
+  reason: string;
+  operationId?: string;
+  fingerprintPrefix?: string;
+}>;
+
+export class KamakuraEditingApiDiscoveryContractError extends TypeError {
+  constructor(readonly diagnostic: KamakuraEditingApiDiscoveryDiagnostic) {
+    super("Kamakura editing API discovery contract rejected");
+    this.name = "KamakuraEditingApiDiscoveryContractError";
+  }
+}
+
+function discoveryContractFailure(reason: string, operation?: unknown, fingerprint?: string): KamakuraEditingApiDiscoveryContractError {
+  const operationId = typeof operation === "string" && /^[a-z][a-z0-9.-]{0,79}$/u.test(operation) ? operation : undefined;
+  return new KamakuraEditingApiDiscoveryContractError({
+    reason,
+    ...(operationId === undefined ? {} : { operationId }),
+    ...(fingerprint === undefined ? {} : { fingerprintPrefix: fingerprint.slice(0, 16) })
+  });
+}
+
 function stableDiscoveryJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableDiscoveryJson).join(",")}]`;
   if (plainRecord(value)) return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableDiscoveryJson(value[key])}`).join(",")}}`;
@@ -73,7 +95,7 @@ export async function parseKamakuraEditingApiDiscovery(value: unknown, siteId: s
   } catch (currentContractError) {
     if (!exactKeys(value, ["apiVersion", "siteId", "operations"]) || value.apiVersion !== "v1" || value.siteId !== siteId || !siteStylesRequested
       || value.operations.length === 0 || value.operations.length > EDITING_OPERATIONS.length + Object.keys(LEGACY_SITE_STYLE_OPERATIONS).length) {
-      throw currentContractError;
+      throw discoveryContractFailure("legacy_fallback_not_allowed");
     }
     const normalized: unknown[] = [];
     const ids = new Set<string>();
@@ -85,9 +107,9 @@ export async function parseKamakuraEditingApiDiscovery(value: unknown, siteId: s
         || typeof raw.id !== "string" || typeof raw.capability !== "string" || typeof raw.method !== "string"
         || typeof raw.path !== "string" || !isSchema(raw.inputSchema) || !isSchema(raw.resultSchema)
         || !Array.isArray(raw.errors) || raw.errors.length > 32 || raw.errors.some((entry) => typeof entry !== "string" || entry.length > 80)) {
-        throw currentContractError;
+        throw discoveryContractFailure("operation_shape_rejected", plainRecord(raw) ? raw.id : undefined);
       }
-      if (ids.has(raw.id)) throw currentContractError;
+      if (ids.has(raw.id)) throw discoveryContractFailure("duplicate_operation", raw.id);
       ids.add(raw.id);
       const legacyStyle = Object.hasOwn(LEGACY_SITE_STYLE_OPERATIONS, raw.id)
         ? LEGACY_SITE_STYLE_OPERATIONS[raw.id as keyof typeof LEGACY_SITE_STYLE_OPERATIONS]
@@ -95,19 +117,22 @@ export async function parseKamakuraEditingApiDiscovery(value: unknown, siteId: s
       const fingerprint = await operationContractFingerprint(raw);
       const knownLegacyContract = LEGACY_OPERATION_CONTRACT_FINGERPRINTS[raw.id]?.includes(fingerprint) === true;
       if (legacyStyle) {
-        if (raw.method !== legacyStyle.method || raw.path !== legacyStyle.path || raw.capability !== legacyStyle.capability || !knownLegacyContract) {
-          throw currentContractError;
+        if (raw.method !== legacyStyle.method || raw.path !== legacyStyle.path || raw.capability !== legacyStyle.capability) {
+          throw discoveryContractFailure("legacy_operation_route_rejected", raw.id, fingerprint);
         }
+        if (!knownLegacyContract) throw discoveryContractFailure("operation_fingerprint_mismatch", raw.id, fingerprint);
         legacyContractSeen = true;
         continue;
       }
       const expected = EDITING_OPERATIONS.find((operation) => operation.id === raw.id);
-      if (!expected) throw currentContractError;
-      if (raw.method !== expected.method || raw.path !== expected.path || raw.capability !== expected.capability) throw currentContractError;
+      if (!expected) throw discoveryContractFailure("unknown_operation", raw.id, fingerprint);
+      if (raw.method !== expected.method || raw.path !== expected.path || raw.capability !== expected.capability) {
+        throw discoveryContractFailure("operation_route_rejected", raw.id, fingerprint);
+      }
       const canonical = { ...expected, ...(raw.capabilities === undefined ? {} : { capabilities: raw.capabilities }) };
       const legacyFeaturePath = source.path !== raw.path;
       if (legacyFeaturePath || raw.id === "site.styles.read" && knownLegacyContract) {
-        if (!knownLegacyContract) throw currentContractError;
+        if (!knownLegacyContract) throw discoveryContractFailure("operation_fingerprint_mismatch", raw.id, fingerprint);
         legacyContractSeen = true;
         normalized.push(canonical);
         continue;
@@ -115,10 +140,10 @@ export async function parseKamakuraEditingApiDiscovery(value: unknown, siteId: s
       try {
         normalized.push(parseEditingApiDiscovery({ apiVersion: "v1", siteId, operations: [raw] }, siteId).operations[0]!);
       } catch {
-        throw currentContractError;
+        throw discoveryContractFailure("current_operation_schema_rejected", raw.id, fingerprint);
       }
     }
-    if (!legacyContractSeen) throw currentContractError;
+    if (!legacyContractSeen) throw discoveryContractFailure("known_legacy_contract_absent");
     return parseEditingApiDiscovery({ apiVersion: "v1", siteId, operations: normalized }, siteId);
   }
 }
