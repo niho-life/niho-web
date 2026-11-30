@@ -106,7 +106,9 @@ function exactKeys(value: Record<string, unknown>, expected: readonly string[]):
   return actual.length === wanted.length && actual.every((key, index) => key === wanted[index]);
 }
 function changed(result: D1Result<unknown> | undefined): boolean {
-  return result?.success === true && result.meta?.changes === 1;
+  // D1 may include rows changed by triggers in `meta.changes`; a guarded single-row
+  // mutation is successful when at least its target row changed.
+  return result?.success === true && (result.meta?.changes ?? 0) >= 1;
 }
 function safeTitle(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0 && value.length <= 120 && !/[\u0000-\u001f\u007f]/u.test(value);

@@ -157,6 +157,11 @@ async function fixture(t, { cms = false, restore, restoredObjects = [] } = {}) {
             throw new Error("fixture aborted delivery event");
           }
           const executed = statement.execute();
+          if (index === 1 && faults.managedPublicationHistoryTriggerChanges
+            && statement.query.includes("UPDATE managed_site_publication_state")) {
+            delete faults.managedPublicationHistoryTriggerChanges;
+            return { ...executed, meta: { ...executed.meta, changes: 2 } };
+          }
           if (index === 3 && faults.managedSiteTriggerChanges) {
             delete faults.managedSiteTriggerChanges;
             return { ...executed, meta: { ...executed.meta, changes: 2 } };
@@ -3372,8 +3377,10 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
     VALUES (?, ?, ?, ?, ?, unixepoch() + 600)`);
   addServiceGrant.run(SERVICE_CLIENT, site.projectId, site.siteId, "pages.publish", OWNER);
   const serviceEditor = { cli: true, service: true, token: h.serviceToken };
-  await publishMigration("migration-finalize", undefined, serviceEditor);
-  await publishMigration("migration-finalize", undefined, serviceEditor);
+  h.faults.managedPublicationHistoryTriggerChanges = true;
+  assert.equal((await publishMigration("migration-finalize", undefined, serviceEditor)).status, "released",
+    "D1 trigger rows do not turn a committed manifest pointer into a conflict");
+  assert.equal((await publishMigration("migration-finalize", undefined, serviceEditor)).status, "released");
   assert.equal(counts("managed_page_publications"), 2);
   const publishAll = async () => {
     const pending = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200);
