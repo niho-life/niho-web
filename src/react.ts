@@ -257,13 +257,22 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
         if (canvas && !canvas.interactive) return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope,
           "data-nw-embed": "url", "data-nw-url-static": "", role: "status" }, `${node.embed.title}（プレビューで表示）`);
         const travelBooking = isTrustedNihoTravelEmbedSource(source);
+        const sourceUrl = new URL(source);
         const parentOrigin = blankEmbeds?.parentOrigin;
-        const trustedTravel = travelBooking && !!parentOrigin && new URL(source).origin !== parentOrigin;
+        const isExternal = !!parentOrigin && sourceUrl.origin !== parentOrigin;
+        const trustedTravel = isExternal && travelBooking;
+        const trustedSchedule = isExternal && sourceUrl.origin === "https://niho.life"
+          && /^\/embed\/schedule\/[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(sourceUrl.pathname);
         const preview = !!canvas?.interactive;
         const frameSource = preview && travelBooking ? nihoTravelPreviewSource(source) : source;
-        const sandbox = trustedTravel
-          ? preview ? "allow-scripts allow-same-origin allow-forms" : "allow-scripts allow-same-origin allow-forms allow-top-navigation-by-user-activation allow-popups allow-popups-to-escape-sandbox"
-          : "allow-scripts";
+        let sandbox = "allow-scripts";
+        if (trustedTravel) {
+          sandbox = preview ? "allow-scripts allow-same-origin allow-forms"
+            : "allow-scripts allow-same-origin allow-forms allow-top-navigation-by-user-activation allow-popups allow-popups-to-escape-sandbox";
+        } else if (trustedSchedule) {
+          sandbox = preview ? "allow-scripts allow-same-origin"
+            : "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox";
+        }
         return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope, "data-nw-embed": "url" },
           createElement("div", { "data-nw-url-player": "", style: { display: "flex", flexDirection: "column", width: "100%", height: "100%" } },
             createElement("iframe", { src: frameSource, title: node.embed.title, loading: "lazy", referrerPolicy: trustedTravel ? "origin" : "no-referrer", sandbox,

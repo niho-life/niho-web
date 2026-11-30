@@ -295,6 +295,35 @@ test("外部URLは一般先をopaqueに保ち、厳密一致するNIHO Travelだ
   assert.equal(preview.querySelector('[data-nw-node="travel"] [data-nw-url-fallback]')?.getAttribute("href"), previewUrl.href);
 });
 
+test("NIHO schedules keep their origin only when embedded on a separate trusted parent", () => {
+  const doc = structuredClone(fixture);
+  const schedule = "https://niho.life/embed/schedule/sample-spot?view=events";
+  doc.body = Object.entries({
+    schedule,
+    "other-path": "https://niho.life/embed/schedule/sample-spot/extra",
+    "other-origin": "https://example.test/embed/schedule/sample-spot"
+  }).map(([id, source]) => ({ type: "element", id, tag: "div",
+    embed: { provider: "url", title: id, source }, children: [] }));
+
+  const blankEmbeds = createBlankEmbedRegistry({ parentOrigin: "https://example.test", entries: [] });
+  const publicDocument = new JSDOM(renderPageToHtml(doc, {}, { blankEmbeds })).window.document;
+  const iframe = publicDocument.querySelector('[data-nw-node="schedule"] iframe');
+  assert.equal(iframe?.getAttribute("src"), schedule);
+  assert.equal(iframe?.getAttribute("referrerpolicy"), "no-referrer");
+  assert.equal(iframe?.getAttribute("sandbox"), "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox");
+  for (const id of ["other-path", "other-origin"]) {
+    assert.equal(publicDocument.querySelector(`[data-nw-node="${id}"] iframe`)?.getAttribute("sandbox"), "allow-scripts");
+  }
+
+  const sameOrigin = createBlankEmbedRegistry({ parentOrigin: "https://niho.life", entries: [] });
+  for (const options of [{}, { blankEmbeds: sameOrigin }]) {
+    const document = new JSDOM(renderPageToHtml(doc, {}, options)).window.document;
+    assert.equal(document.querySelector('[data-nw-node="schedule"] iframe')?.getAttribute("sandbox"), "allow-scripts");
+  }
+  const preview = new JSDOM(renderToString(createElement(PageRenderer, { document: doc, blankEmbeds, canvas: { interactive: true } }))).window.document;
+  assert.equal(preview.querySelector('[data-nw-node="schedule"] iframe')?.getAttribute("sandbox"), "allow-scripts allow-same-origin");
+});
+
 test("Blank embed resolves only an approved key and edit canvas never starts external communication", () => {
   const doc = structuredClone(fixture); doc.body = [
     { type: "element", id: "approved", tag: "div", embed: { provider: "blank", title: "公開ガイド", source: "public-guide" }, children: [] },
