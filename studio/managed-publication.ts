@@ -734,6 +734,9 @@ async function publishedDiscovery(request: Request, env: PublicEnv, path: string
 function publishedRedirect(url: URL, host: HostRow, manifest: PublishedSiteManifest, path: string, noindex: boolean): Response | null {
   const redirect = manifest.redirects?.find((candidate) => candidate.fromPath === path);
   if (!redirect) return null;
+  const caseNormalizationCycle = manifest.routes.some((route) => !route.pageId.startsWith("cms_") && !route.caseSensitive
+    && route.path === redirect.fromPath && route.path.toLowerCase() === redirect.toPath.toLowerCase());
+  if (caseNormalizationCycle) return null;
   const prefix = host.path_prefix === "/" ? "" : host.path_prefix.replace(/\/+$/u, "");
   const target = new URL(url.href);
   target.pathname = `${prefix}${redirect.toPath}`;
@@ -816,10 +819,15 @@ export async function publishedSiteRequest(request: Request, env: PublicEnv, con
         page = matchPublishedPage(manifest, path);
       }
     }
+    const pageNoindex = page
+      ? configuredPreview || host.noindex === 1 || page.route.noindex === true || page.robotsPolicy === "noindex"
+      : noindex;
+    const redirect = publishedRedirect(url, host, manifest, path, pageNoindex);
+    if (redirect) return redirect;
     if (!page) return publishedCaseRedirect(url, host, manifest, path, noindex)
-      ?? publishedRedirect(url, host, manifest, path, noindex) ?? notFound(noindex);
-    const { route, robotsPolicy, publicationId, trailingSlash } = page;
-    noindex = configuredPreview || host.noindex === 1 || route.noindex === true || robotsPolicy === "noindex";
+      ?? notFound(noindex);
+    const { route, publicationId, trailingSlash } = page;
+    noindex = pageNoindex;
     if (missingRootSlash) return redirectSlash(url, `${url.pathname}/`, noindex);
     if (trailingSlash) return redirectSlash(url, url.pathname.slice(0, -1), noindex);
     const embedRefs = url.searchParams.getAll("_niho_embed");
