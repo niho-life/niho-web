@@ -92,6 +92,7 @@ export const pageCmsBindingsSchema = nullable(obj({
     excludeCurrent: { const: true }, order: obj({ fieldId: cmsIdentifier, direction: valuesOf(["asc", "desc"]) }), references: cmsReferenceBindings
   }), 0, 12)
 }, { detail: obj({ collectionId: cmsIdentifier, slugFieldId: cmsIdentifier, fields: cmsFieldBindings }, { basePath: text, references: cmsReferenceBindings,
+  filter: either(obj({ fieldId: cmsIdentifier, includes: cmsIdentifier }), obj({ fieldId: cmsIdentifier, excludes: cmsIdentifier })),
   seo: obj({}, { title: list(cmsIdentifier, 1, 4), titleSuffix: { type: "string", minLength: 1, maxLength: 60 }, description: list(cmsIdentifier, 1, 4), image: list(cmsIdentifier, 1, 4) }) }) }));
 const breakpoint = either(constant("base"), widthSchema);
 const asset = obj({ provider: id, id: { type: "string", maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._~-]*$" } });

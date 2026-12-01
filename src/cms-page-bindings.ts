@@ -54,6 +54,7 @@ export type CmsPageDetailBinding = {
   readonly slugFieldId: string;
   /** 項目の URL の親。省略時はページ自身のパス。 */
   readonly basePath?: string;
+  readonly filter?: { readonly fieldId: string } & ({ readonly includes: string } | { readonly excludes: string });
   readonly seo?: CmsPageDetailSeo;
   readonly fields: readonly CmsPageFieldBinding[];
   readonly references?: readonly CmsPageReferenceListBinding[];
@@ -65,6 +66,15 @@ export type CmsPageBindingsDocument = Pick<PageDocument, "siteId" | "pageId" | "
 };
 export type CmsPageBindingSource = { readonly schema: CmsSchema; readonly items: readonly CmsItemRevision[] };
 type Target = Pick<PageDocument, "siteId" | "pageId" | "locale">;
+
+export function matchesCmsPageDetailItem(detail: CmsPageDetailBinding, item: Pick<CmsItemRevision, "collectionId" | "values">): boolean {
+  if (item.collectionId !== detail.collectionId) return false;
+  const { filter } = detail;
+  if (!filter) return true;
+  const value = item.values[filter.fieldId];
+  const options = Array.isArray(value) ? value : [];
+  return "includes" in filter ? options.includes(filter.includes) : !options.includes(filter.excludes);
+}
 
 const LIMIT = 25;
 const MORE_ITEMS_LIMIT = 100;
@@ -204,12 +214,21 @@ export function parseCmsPageBindings(input: unknown, target?: Target): CmsPageBi
       ...(order ? { order: { fieldId: cmsId(order.fieldId, at + ".order.fieldId"), direction: order.direction as "asc" | "desc" } } : {}) };
   });
   const detail = value.detail === undefined ? undefined : record(value.detail, path + ".detail");
-  if (detail) keys(detail, ["collectionId", "slugFieldId", "basePath", "seo", "fields", "references"], path + ".detail");
+  if (detail) keys(detail, ["collectionId", "slugFieldId", "basePath", "filter", "seo", "fields", "references"], path + ".detail");
   const basePath = detail?.basePath === undefined ? undefined : string(detail.basePath, path + ".detail.basePath", 200);
   if (basePath !== undefined && cmsDetailBaseInvalid(basePath)) fail(path + ".detail.basePath", "invalid CMS detail base path");
+  const detailFilterPath = path + ".detail.filter";
+  const detailFilter = detail?.filter === undefined ? undefined : record(detail.filter, detailFilterPath);
+  if (detailFilter) {
+    keys(detailFilter, ["fieldId", "includes", "excludes"], detailFilterPath);
+    if ((detailFilter.includes === undefined) === (detailFilter.excludes === undefined)) fail(detailFilterPath, "filter needs exactly one of includes or excludes");
+  }
   const document: CmsPageBindingsDocument = { schemaVersion: 1, ...scope, lists, ...(detail ? { detail: {
     collectionId: cmsId(detail.collectionId, path + ".detail.collectionId"),
     slugFieldId: cmsId(detail.slugFieldId, path + ".detail.slugFieldId"), ...(basePath === undefined ? {} : { basePath }),
+    ...(detailFilter ? { filter: { fieldId: cmsId(detailFilter.fieldId, detailFilterPath + ".fieldId"), ...(detailFilter.includes === undefined
+      ? { excludes: cmsId(detailFilter.excludes, detailFilterPath + ".excludes") }
+      : { includes: cmsId(detailFilter.includes, detailFilterPath + ".includes") }) } } : {}),
     ...(detail.seo === undefined ? {} : { seo: parseDetailSeo(detail.seo, path + ".detail.seo") }), fields: fieldBindings(detail.fields, path + ".detail.fields"),
     ...(detail.references === undefined ? {} : { references: referenceListBindings(detail.references, path + ".detail.references") })
   } } : {}) };
@@ -296,8 +315,18 @@ export function cmsPageBindingProblems(page: PageDocument, bindings: CmsPageBind
         else if (bindings.detail.collectionId !== source.collectionId) problem("表示中の項目を除くには、一覧と詳細が同じコレクションである必要があります。");
       }
       if (source.order && !fieldText.has(field(source.order.fieldId)?.type ?? "")) problem("このフィールドは並べ替えに使えません。", source.order.fieldId);
-    } else if (collection.slugField !== source.slugFieldId || field(source.slugFieldId)?.type !== "slug") {
-      problem("詳細 URL に使うスラッグのフィールドがありません。", source.slugFieldId);
+    } else {
+      if (collection.slugField !== source.slugFieldId || field(source.slugFieldId)?.type !== "slug") {
+        problem("詳細 URL に使うスラッグのフィールドがありません。", source.slugFieldId);
+      }
+      const { filter } = source;
+      if (filter) {
+        const definition = field(filter.fieldId);
+        const option = "includes" in filter ? filter.includes : filter.excludes;
+        if (definition?.type !== "select" || !definition.multiple || !definition.options.some(({ id }) => id === option)) {
+          problem("詳細の絞り込みには複数選択フィールドの有効な選択肢が必要です。", filter.fieldId);
+        }
+      }
     }
     if ("seo" in source && source.seo) {
       for (const [name, ids] of [["title", source.seo.title], ["description", source.seo.description], ["image", source.seo.image]] as const) {
@@ -454,7 +483,7 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
   if (problems[0]) fail(problems[0].path ?? "$bindings", problems[0].message);
   if (items.some((item) => item.siteId !== page.siteId || item.locale !== page.locale || item.schemaRevision !== schema.schemaRevision)) fail("$bindings", "CMS item scope mismatch");
   const detail = bindings.detail, selection = options.detail;
-  const matching = detail && selection ? items.filter((item) => item.collectionId === detail.collectionId && ("slug" in selection
+  const matching = detail && selection ? items.filter((item) => matchesCmsPageDetailItem(detail, item) && ("slug" in selection
     ? item.values[detail.slugFieldId] === selection.slug : item.itemId === selection.itemId)) : [];
   if (matching.length > 1) fail("$bindings.detail", "ambiguous CMS detail item");
   if (detail && !matching.length) return null;

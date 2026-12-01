@@ -90,6 +90,27 @@ test("CMS static detail renders validated inline styles with a matching CSP", as
   assert.doesNotMatch(detail.html, /position:fixed/u);
 });
 
+test("CMS long text keeps line breaks in the body but normalizes SEO descriptions", async () => {
+  const snapshot = {
+    releaseId: "release-1", locale: "en", sourceLocale: "ja", assetManifest: [],
+    schema: { collections: [{ id: "circles", label: "Circles", titleField: "title", slugField: "slug", pathPrefix: "/en/circles/", fields: [
+      { fieldId: "title", type: "text", label: "Title" }, { fieldId: "slug", type: "text", label: "slug" },
+      { fieldId: "body", type: "longText", label: "Body" }
+    ] }] },
+    items: [{ collectionId: "circles", itemId: "one", path: "/en/circles/one", values: {
+      title: "Circle", slug: "one", body: "First paragraph.\nSecond paragraph."
+    } }]
+  };
+  const prepared = await prepareManagedCmsStaticRoutes({ snapshots: [snapshot], previousRoutes: [], origin: "https://example.test", prefix: "", siteName: "Example" });
+  const routes = [];
+  for await (const route of prepared.renderRoutes(new Map())) routes.push(route);
+  const detail = routes.find(({ path }) => path === "/en/circles/one");
+  assert.ok(detail);
+  assert.equal(detail.description, "First paragraph. Second paragraph.");
+  assert.match(detail.html, /<meta name="description" content="First paragraph\. Second paragraph\."(?=>)/u);
+  assert.match(detail.html, /<p>First paragraph\.<br>Second paragraph\.<\/p>/u);
+});
+
 test("CMS rich text drops unsupported and unsafe inline CSS", () => {
   const output = render('<p style="position: fixed; z-index: 9; background-image: url(https://evil.example.test/a.png); text-align: center; color: expression(alert(1))">本文</p>');
   assert.equal(output, '<p style="text-align:center;">本文</p>');
