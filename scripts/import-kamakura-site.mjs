@@ -131,7 +131,7 @@ export async function prepareKamakuraSiteImport(bytes, expectedDigest, targetVal
   if (!SITE_IMPORT_DIGEST.test(expectedDigest ?? "") || sourceDigest !== expectedDigest) throw new Error("source_checksum_mismatch");
   const target = parseSiteImportTarget(targetValue);
   const input = record(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)), "source");
-  keys(input, ["formatVersion", "siteId", "origin", "locale", "pages", "assets", "assetVariants", "cms", "redirects", "scheduled", "frame"], "source");
+  keys(input, ["formatVersion", "siteId", "origin", "locale", "pages", "assets", "assetVariants", "cms", "redirects", "scheduled", "frame", "draftFrame"], "source");
   const sourceId = identifier(input.siteId, "source.siteId"), locale = localeCode(input.locale, "source.locale");
   if (input.formatVersion !== 1 || !isSafeHttpsOrigin(input.origin) || sourceId === target.siteId
     || new URL(input.origin).hostname === new URL(target.verificationOrigin).hostname) fail("source", "invalid source scope");
@@ -277,11 +277,11 @@ export async function prepareKamakuraSiteImport(bytes, expectedDigest, targetVal
       documentBytes: { published: published?.documentBytes ?? null, draft: sameDraft ? null : draft.documentBytes } });
   }
   // 共通の枠（任意）。header・footer・overlay 本文は、ページと同じ素材・リンクの対応で移行先の形に直す。
-  let frame;
-  if (input.frame !== undefined) {
-    frame = {};
-    for (const [frameLocale, value] of Object.entries(record(input.frame, "source.frame"))) {
-      const at = `source.frame.${frameLocale}`, entry = record(value, at);
+  const mapFrame = (rawFrame, fieldName) => {
+    if (rawFrame === undefined) return undefined;
+    const frame = {};
+    for (const [frameLocale, value] of Object.entries(record(rawFrame, fieldName))) {
+      const at = `${fieldName}.${frameLocale}`, entry = record(value, at);
       keys(entry, ["header", "footer", "overlays", "tokens", "textStyles", "layout"], at);
       const part = (name, body) => mapPage(parsePageDocument({ schemaVersion: 1, siteId: "frame", pageId: `frame-${name}`, locale: localeCode(frameLocale, at),
         revision: 1, title: "Frame", tokens: entry.tokens ?? {}, ...(entry.textStyles ? { textStyles: entry.textStyles } : {}), body },
@@ -294,11 +294,14 @@ export async function prepareKamakuraSiteImport(bytes, expectedDigest, targetVal
       });
       frame[frameLocale] = { ...entry, header: part("header", entry.header), footer: part("footer", entry.footer), ...(overlays ? { overlays } : {}) };
     }
-  }
+    return frame;
+  };
+  const frame = mapFrame(input.frame, "source.frame"), draftFrame = mapFrame(input.draftFrame, "source.draftFrame");
   const plan = parseSiteImportPlan({ sourceOrigin: input.origin, sourceSiteId: sourceId, locale, assets, assetVariants,
     pages: await Promise.all(pages.map(async (page) => ({ sourceUrl: page.sourceUrl, sourcePageId: page.sourcePageId,
       locale: page.locale, digest: await siteImportDigest(page) }))),
-    cms: schema ? { schema, items: cmsEntries } : null, redirects: input.redirects ?? [], scheduled: input.scheduled ?? [], ...(frame ? { frame } : {}) }, target.siteId);
+    cms: schema ? { schema, items: cmsEntries } : null, redirects: input.redirects ?? [], scheduled: input.scheduled ?? [],
+    ...(frame ? { frame } : {}), ...(draftFrame ? { draftFrame } : {}) }, target.siteId);
   for (const { fromPath } of plan.redirects) if (paths.has(new URL(fromPath, input.origin).href) || pages.some(({ path }) => path === fromPath)) {
     fail("source.redirects", "redirect conflicts with an imported page");
   }
