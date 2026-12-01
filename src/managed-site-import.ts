@@ -109,8 +109,10 @@ export function parseSiteImportPlan(input: unknown, siteId: string) {
   uniqueCmsKeys(itemKeys, "plan.cms.items");
   // frame は公開版、draftFrame は現在の下書き。draftFrame 省略時は既存packageとの互換性のため同じ枠を両方に使う。
   // 各言語の枠は自己完結（自前の tokens）とする。
-  const frame = plan.frame === undefined ? undefined : parseSiteStylesWithFrame({ frame: plan.frame as SiteFrame }).frame;
-  const draftFrame = plan.draftFrame === undefined ? undefined : parseSiteStylesWithFrame({ frame: plan.draftFrame as SiteFrame }).frame;
+  // `{}` は全言語の枠を削除する明示値なので、省略（旧package互換）と区別して残す。
+  const parseFrame = (value: unknown): SiteFrame | undefined => value === undefined ? undefined
+    : parseSiteStylesWithFrame({ frame: value as SiteFrame }).frame ?? {};
+  const frame = parseFrame(plan.frame), draftFrame = parseFrame(plan.draftFrame);
   if (draftFrame !== undefined && frame === undefined) fail("plan.draftFrame", "published frame is required");
   const scheduled = cmsArray(plan.scheduled, "plan.scheduled", 1000).map((input, index) => {
     const at = `plan.scheduled[${index}]`, entry = record(input, at);

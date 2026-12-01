@@ -4747,19 +4747,23 @@ async function importWithFrame(t, { cms, draftFrame = false }) {
     overlays: [{ id: "mobile-menu", label: "サイトメニュー", triggerIds: ["mobile-menu-open"], closeIds: ["mobile-menu-close"], body: [
       frameElement("mobile-menu-about", "a", frameText("会社"), { href: origin + "/about" }),
       frameElement("mobile-menu-close", "button", frameText("閉じる"), { id: "mobile-menu-close", type: "button" })] }] } };
-  const draftFrameValue = structuredClone(frame);
-  if (draftFrame) draftFrameValue.ja.footer[0].children[0].text = "下書き共通フッター";
+  const publishedFrame = draftFrame === "published-empty" ? {} : frame;
+  const draftFrameValue = draftFrame === "empty" ? {} : structuredClone(frame);
+  if (draftFrame === true) draftFrameValue.ja.footer[0].children[0].text = "下書き共通フッター";
   const source = { formatVersion: 1, origin, siteId, locale: "ja", assets: [], assetVariants: [],
     pages: [
       { sourceUrl: origin + "/", sourcePageId: "home-source", path: "/", locale: "ja", visibility: "public", published: document("home-source", "ja", "ホーム"), draft: document("home-source", "ja", "ホーム") },
       { sourceUrl: origin + "/about", sourcePageId: "about-source", path: "/about", locale: "ja", visibility: "public", published: document("about-source", "ja", "会社", { withoutSiteFrame: true }), draft: document("about-source", "ja", "会社", { withoutSiteFrame: true }) }
     ],
-    cms: cms ? { schema: { ...schema, siteId }, items: [] } : null, redirects: [], scheduled: [], frame,
+    cms: cms ? { schema: { ...schema, siteId }, items: [] } : null, redirects: [], scheduled: [], frame: publishedFrame,
     ...(draftFrame ? { draftFrame: draftFrameValue } : {}) };
   const bytes = Buffer.from(JSON.stringify(source));
   const prepared = await prepareKamakuraSiteImport(bytes, createHash("sha256").update(bytes).digest("hex"), target);
-  assert.equal(prepared.plan.frame.ja.header[0].children[0].attrs.href, "/about", "source links in the frame are mapped like the pages'");
-  assert.equal(prepared.plan.frame.ja.overlays[0].body[0].attrs.href, "/about", "overlay links are mapped like header and footer links");
+  if (draftFrame === "published-empty") assert.deepEqual(prepared.plan.frame, {});
+  else {
+    assert.equal(prepared.plan.frame.ja.header[0].children[0].attrs.href, "/about", "source links in the frame are mapped like the pages'");
+    assert.equal(prepared.plan.frame.ja.overlays[0].body[0].attrs.href, "/about", "overlay links are mapped like header and footer links");
+  }
   await applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, h.ownerToken, h.fetch);
   const operations = `/api/edit/v1/sites/${site.siteId}/operations/`;
   const stylesBefore = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.styles.read"), 200);
@@ -4768,8 +4772,9 @@ async function importWithFrame(t, { cms, draftFrame = false }) {
   const styles = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.styles.read"), 200);
   assert.equal(styles.draft.version === styles.published.version, !draftFrame);
   assert.notEqual(styles.draft.version, "initial");
-  assert.deepEqual(styles.published.styles.frame, prepared.plan.frame);
-  assert.deepEqual(styles.draft.styles.frame, prepared.plan.draftFrame ?? prepared.plan.frame);
+  assert.deepEqual(styles.published.styles.frame ?? {}, prepared.plan.frame);
+  assert.deepEqual(styles.draft.styles.frame ?? {}, prepared.plan.draftFrame ?? prepared.plan.frame);
+  if (draftFrame === "empty" || draftFrame === "published-empty") return;
   const pending = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200);
   assert.equal((await body(await h.send(MANAGEMENT_ORIGIN, "POST", operations + "site.publish", { expectedVersion: pending.version, scope: "all" }), 200)).status, "released");
   for (const [path, heading] of [["/", "ホーム"], ["/about", "会社"]]) {
@@ -4788,6 +4793,8 @@ async function importWithFrame(t, { cms, draftFrame = false }) {
 }
 
 testWithD1("Kamakura import preserves distinct shared-frame draft and published versions at finalize", (t) => importWithFrame(t, { cms: false, draftFrame: true }));
+testWithD1("Kamakura import preserves an explicitly empty shared-frame draft", (t) => importWithFrame(t, { cms: false, draftFrame: "empty" }));
+testWithD1("Kamakura import preserves a draft frame when the published frame is empty", (t) => importWithFrame(t, { cms: false, draftFrame: "published-empty" }));
 testWithD1("Kamakura import keeps one shared frame in both versions for legacy packages", (t) => importWithFrame(t, { cms: false }));
 testWithD1("Kamakura import with a CMS release also writes the shared frame at finalize", (t) => importWithFrame(t, { cms: true }));
 
