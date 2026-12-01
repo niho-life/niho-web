@@ -146,7 +146,8 @@ async function begin(db: ManagedD1, store: CmsStore, target: Target, subject: st
   // Keep aliases and frame styles out of the per-request object so each import operation does not
   // parse the full site plan after begin has validated it.
   await store.put(planIndexKey(run), scopePlan);
-  if (plan.frame) await store.put(planFrameKey(run), plan.frame);
+  if (plan.frame) await store.put(planFrameKey(run), plan.draftFrame
+    ? { published: plan.frame, draft: plan.draftFrame } : plan.frame);
   if (assetManifest) await store.put(migratedAssetManifestKey(target.siteId), assetManifest);
   return { status: "prepared", siteId: target.siteId, sourceDigest, planDigest };
 }
@@ -427,23 +428,37 @@ async function finalizeImport(scope: Scope, verified: boolean) {
   if (site ? site.state.current?.id.startsWith(releasePrefix)
     : await pointerMatches("page.published_revision = json_extract(entry.value, '$.publishedRevision')")) return receipt;
   if (!verified) return { error: "verification_target_required" };
-  // 共通の枠は、ページの公開版と同じ確定で、サイト共通スタイルの下書きと公開の両方へ書く。編集済みのスタイルは上書きしない。
-  let frameStyles: Awaited<ReturnType<typeof putManagedSiteStyles>> | null = null;
+  // 公開版と下書きを別々に保持し、ページ公開版と同じ確定で設定する。
+  let draftFrameStyles: Awaited<ReturnType<typeof putManagedSiteStyles>> | null = null;
+  let publishedFrameStyles: Awaited<ReturnType<typeof putManagedSiteStyles>> | null = null;
+  let frameBytes = 0;
   if (plan.hasFrame) {
     const state = await db.prepare("SELECT draft_version, published_version FROM managed_site_styles WHERE site_id = ?1")
       .bind(target.siteId).first<{ draft_version: string; published_version: string }>();
     if (!state || state.draft_version !== "initial" || state.published_version !== "initial") return conflict();
     const frame = await store.bucket.get(planFrameKey(run));
     if (!frame) return conflict();
-    let frameValue: NonNullable<Plan["frame"]>;
-    try { frameValue = await frame.json<NonNullable<Plan["frame"]>>(); } catch { return conflict(); }
-    frameStyles = await putManagedSiteStyles(store, target.siteId, { frame: frameValue });
+    let frameValue: NonNullable<Plan["frame"]>, draftFrameValue: NonNullable<Plan["frame"]>;
+    try {
+      const storedFrame = record(await frame.json<unknown>(), "import.frame");
+      if (Object.hasOwn(storedFrame, "published") || Object.hasOwn(storedFrame, "draft")) {
+        keys(storedFrame, ["published", "draft"], "import.frame");
+        frameValue = storedFrame.published as NonNullable<Plan["frame"]>;
+        draftFrameValue = storedFrame.draft as NonNullable<Plan["frame"]>;
+      } else frameValue = draftFrameValue = storedFrame as NonNullable<Plan["frame"]>;
+    } catch { return conflict(); }
+    publishedFrameStyles = await putManagedSiteStyles(store, target.siteId, { frame: frameValue });
+    const sameFrame = await siteImportDigest(frameValue) === await siteImportDigest(draftFrameValue);
+    draftFrameStyles = sameFrame ? publishedFrameStyles : await putManagedSiteStyles(store, target.siteId, { frame: draftFrameValue });
+    frameBytes = draftFrameStyles.bytes + (sameFrame ? 0 : publishedFrameStyles.bytes);
   }
   const setFrame = (guard: string) => `UPDATE managed_site_styles SET draft_version = ?8, draft_key = ?9, draft_digest = ?10,
-      published_version = ?8, published_key = ?9, published_digest = ?10, retained_bytes = retained_bytes + ?11,
+      published_version = ?11, published_key = ?12, published_digest = ?13, retained_bytes = retained_bytes + ?14,
       updated_at = unixepoch(), updated_by_subject = ?3
     WHERE site_id = ?1 AND draft_version = 'initial' AND published_version = 'initial' AND ${guard}`;
-  const frameValues = frameStyles ? [frameStyles.version, frameStyles.key, frameStyles.digest, frameStyles.bytes] as const : null;
+  const frameValues = draftFrameStyles && publishedFrameStyles
+    ? [draftFrameStyles.version, draftFrameStyles.key, draftFrameStyles.digest,
+      publishedFrameStyles.version, publishedFrameStyles.key, publishedFrameStyles.digest, frameBytes] as const : null;
   // Every imported page must still be the imported draft: a later edit means the plan no longer describes the site.
   const unchanged = `(SELECT count(*) FROM json_each(?6) AS entry JOIN managed_pages AS page ON page.site_id = ?1
       AND page.page_id = json_extract(entry.value, '$.pageId') AND page.locale = json_extract(entry.value, '$.locale')
@@ -515,7 +530,7 @@ async function finalizeImport(scope: Scope, verified: boolean) {
     db.prepare(setPointers("?3", "EXISTS (SELECT 1 FROM managed_cms_state WHERE site_id = ?1 AND generation = ?2)"))
       .bind(target.siteId, generation, pointers),
     ...(frameValues ? [db.prepare(`UPDATE managed_site_styles SET draft_version = ?3, draft_key = ?4, draft_digest = ?5,
-        published_version = ?3, published_key = ?4, published_digest = ?5, retained_bytes = retained_bytes + ?6, updated_at = unixepoch()
+        published_version = ?6, published_key = ?7, published_digest = ?8, retained_bytes = retained_bytes + ?9, updated_at = unixepoch()
       WHERE site_id = ?1 AND draft_version = 'initial' AND published_version = 'initial'
         AND EXISTS (SELECT 1 FROM managed_cms_state WHERE site_id = ?1 AND generation = ?2)`)
       .bind(target.siteId, generation, ...frameValues)] : []),
@@ -531,8 +546,11 @@ async function finalizeImport(scope: Scope, verified: boolean) {
       .bind(generation, target.siteId, run.actor_subject)
   ]);
   if (results.some((result) => !result.success)) throw new Error("migration finalize transaction failed");
+  const frameResultIndex = stampEnglishProvenance.length + 2;
   return stampEnglishProvenance.every((_, index) => results[index]?.meta?.changes === 1)
-    && results[stampEnglishProvenance.length]?.meta?.changes === 1 ? receipt : conflict();
+    && results[stampEnglishProvenance.length]?.meta?.changes === 1
+    && results[stampEnglishProvenance.length + 1]?.meta?.changes === published.length
+    && (!frameValues || results[frameResultIndex]?.meta?.changes === 1) ? receipt : conflict();
 }
 
 async function verifiedTarget(store: CmsStore, siteId: string, projectId: string, subject: string, previewOrigin: string | null, target: Target,

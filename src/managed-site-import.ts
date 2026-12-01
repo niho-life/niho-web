@@ -45,7 +45,7 @@ export function importPublicAssetUrl(value: unknown, path: string): string {
 
 export function parseSiteImportPlan(input: unknown, siteId: string) {
   const plan = record(input, "plan");
-  keys(plan, ["sourceOrigin", "sourceSiteId", "locale", "assets", "assetVariants", "pages", "cms", "redirects", "scheduled", "frame"], "plan");
+  keys(plan, ["sourceOrigin", "sourceSiteId", "locale", "assets", "assetVariants", "pages", "cms", "redirects", "scheduled", "frame", "draftFrame"], "plan");
   const { sourceOrigin } = plan;
   if (!isSafeHttpsOrigin(sourceOrigin)) fail("plan.sourceOrigin", "expected an HTTPS origin");
   const locale = localeCode(plan.locale, "plan.locale"), sourceSiteId = identifier(plan.sourceSiteId, "plan.sourceSiteId");
@@ -107,8 +107,11 @@ export function parseSiteImportPlan(input: unknown, siteId: string) {
   }) : [];
   const itemKeys = items.map(({ collectionId, itemId }) => `${collectionId}/${itemId}`);
   uniqueCmsKeys(itemKeys, "plan.cms.items");
-  // 共通の枠は、取込の確定でサイト共通スタイルの下書きと公開の両方へ書く。各言語の枠は自己完結（自前の tokens）とする。
+  // frame は公開版、draftFrame は現在の下書き。draftFrame 省略時は既存packageとの互換性のため同じ枠を両方に使う。
+  // 各言語の枠は自己完結（自前の tokens）とする。
   const frame = plan.frame === undefined ? undefined : parseSiteStylesWithFrame({ frame: plan.frame as SiteFrame }).frame;
+  const draftFrame = plan.draftFrame === undefined ? undefined : parseSiteStylesWithFrame({ frame: plan.draftFrame as SiteFrame }).frame;
+  if (draftFrame !== undefined && frame === undefined) fail("plan.draftFrame", "published frame is required");
   const scheduled = cmsArray(plan.scheduled, "plan.scheduled", 1000).map((input, index) => {
     const at = `plan.scheduled[${index}]`, entry = record(input, at);
     if (entry.kind === "page") {
@@ -124,7 +127,7 @@ export function parseSiteImportPlan(input: unknown, siteId: string) {
     return { kind: "cms" as const, collectionId, itemId, at: cmsTimestamp(entry.at, `${at}.at`) };
   });
   return { sourceOrigin, sourceSiteId, locale, pages, assets: assets.map((entry, index) => ({ ...entry, target: parsedAssets[index]! })), assetVariants,
-    cms: schema ? { schema, items } : null, redirects, scheduled, ...(frame ? { frame } : {}) };
+    cms: schema ? { schema, items } : null, redirects, scheduled, ...(frame ? { frame } : {}), ...(draftFrame ? { draftFrame } : {}) };
 }
 
 export function parseSiteImportTarget(input: unknown) {
