@@ -816,10 +816,15 @@ export async function publishedSiteRequest(request: Request, env: PublicEnv, con
         page = matchPublishedPage(manifest, path);
       }
     }
+    const pageNoindex = page
+      ? configuredPreview || host.noindex === 1 || page.route.noindex === true || page.robotsPolicy === "noindex"
+      : noindex;
+    const redirect = publishedRedirect(url, host, manifest, path, pageNoindex);
+    if (redirect) return redirect;
     if (!page) return publishedCaseRedirect(url, host, manifest, path, noindex)
-      ?? publishedRedirect(url, host, manifest, path, noindex) ?? notFound(noindex);
-    const { route, robotsPolicy, publicationId, trailingSlash } = page;
-    noindex = configuredPreview || host.noindex === 1 || route.noindex === true || robotsPolicy === "noindex";
+      ?? notFound(noindex);
+    const { route, publicationId, trailingSlash } = page;
+    noindex = pageNoindex;
     if (missingRootSlash) return redirectSlash(url, `${url.pathname}/`, noindex);
     if (trailingSlash) return redirectSlash(url, url.pathname.slice(0, -1), noindex);
     const embedRefs = url.searchParams.getAll("_niho_embed");
