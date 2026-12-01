@@ -65,6 +65,33 @@ const runFence = `EXISTS (SELECT 1 FROM managed_site_imports WHERE site_id = ?1 
 const guardValues = ({ target, run }: Scope) => [target.siteId, target.projectId, run.actor_subject, new URL(target.verificationOrigin).hostname, run.plan_digest] as const;
 const conflict = () => ({ error: "migration_conflict" });
 
+function scopeWithoutPageDigests(plan: ImportScopePlan) {
+  return { ...plan, pages: plan.pages.map(({ digest: _digest, ...page }) => page) };
+}
+
+function parseImportScopePlan(value: unknown): ImportScopePlan | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const plan = value as ImportScopePlan;
+  if (plan.formatVersion !== 1 || typeof plan.sourceOrigin !== "string" || typeof plan.sourceSiteId !== "string" || typeof plan.locale !== "string"
+    || !Array.isArray(plan.pages) || plan.pages.some((page) => !page || typeof page.sourceUrl !== "string" || typeof page.sourcePageId !== "string"
+      || typeof page.locale !== "string" || typeof page.digest !== "string" || !SITE_IMPORT_DIGEST.test(page.digest))
+    || !Array.isArray(plan.assetReferences) || plan.assetReferences.some((reference) => typeof reference !== "string")
+    || !Array.isArray(plan.assetDigests) || plan.assetDigests.some((asset) => !asset || typeof asset !== "object"
+      || typeof asset.contentSha256 !== "string" || !SITE_IMPORT_DIGEST.test(asset.contentSha256)
+      || typeof asset.byteLength !== "number" || !Number.isSafeInteger(asset.byteLength) || asset.byteLength < 1)
+    || !Array.isArray(plan.redirects) || !Array.isArray(plan.scheduled) || typeof plan.hasFrame !== "boolean"
+    || (plan.assetDigests.length === 0 ? plan.assetManifestDigest !== null
+      : typeof plan.assetManifestDigest !== "string" || !SITE_IMPORT_DIGEST.test(plan.assetManifestDigest))
+    || plan.cms !== null && (!plan.cms || typeof plan.cms !== "object" || !Array.isArray(plan.cms.items))) return null;
+  return plan;
+}
+
+async function storedScopePlan(store: CmsStore, run: Run): Promise<ImportScopePlan | null> {
+  const object = await store.bucket.get(planIndexKey(run));
+  if (!object) return null;
+  try { return parseImportScopePlan(await object.json<unknown>()); } catch { return null; }
+}
+
 async function draftVersion(planDigest: string, sourceUrl: string, revision: number): Promise<string> {
   const hash = await siteImportDigest([planDigest, sourceUrl, revision]);
   return `p.${hash.slice(0, 8)}-${hash.slice(8, 12)}-${hash.slice(12, 16)}-${hash.slice(16, 20)}-${hash.slice(20, 32)}`;
@@ -80,13 +107,56 @@ async function begin(db: ManagedD1, store: CmsStore, target: Target, subject: st
   if (plan.cms && blobSize(plan.cms.schema) > 256 * 1024) return { error: "invalid_import" };
   const values = [target.siteId, target.projectId, subject, new URL(target.verificationOrigin).hostname] as const;
   const planDigest = await siteImportDigest(plan);
+  const assetManifest = plan.assets.length
+    ? { formatVersion: 1, siteId: target.siteId, assets: plan.assets.map(({ target: asset }) => asset) }
+    : null;
+  const assetDigests = [...new Map(plan.assets.map(({ contentSha256, byteLength }) =>
+    [contentSha256, { contentSha256, byteLength }])).values()];
+  const scopePlan: ImportScopePlan = {
+    formatVersion: 1,
+    sourceOrigin: plan.sourceOrigin,
+    sourceSiteId: plan.sourceSiteId,
+    locale: plan.locale,
+    pages: plan.pages,
+    assetReferences: [...new Set(plan.assets.map(({ target: asset }) => assetKey(asset.reference)))],
+    assetDigests,
+    assetManifestDigest: assetManifest ? await siteImportDigest(assetManifest) : null,
+    cms: plan.cms,
+    redirects: plan.redirects,
+    scheduled: plan.scheduled,
+    hasFrame: plan.frame !== undefined
+  };
   const existing = await db.prepare("SELECT * FROM managed_site_imports WHERE site_id = ?1").bind(target.siteId).first<Run>();
   let run: Run;
   if (existing) {
-    if (existing.plan_digest !== planDigest || existing.source_digest !== sourceDigest || existing.actor_subject !== subject
-      || existing.actor_client_id !== serviceClientId
+    if (existing.source_digest !== sourceDigest || existing.actor_subject !== subject || existing.actor_client_id !== serviceClientId
       || existing.verification_origin !== target.verificationOrigin) return conflict();
-    run = existing;
+    if (existing.plan_digest !== planDigest) {
+      const previousPlan = await storedScopePlan(store, existing);
+      if (!previousPlan || await siteImportDigest(scopeWithoutPageDigests(previousPlan))
+        !== await siteImportDigest(scopeWithoutPageDigests(scopePlan))) return conflict();
+      const changedPages = previousPlan.pages.filter((page, index) => page.digest !== scopePlan.pages[index]?.digest)
+        .map(({ sourceUrl }) => sourceUrl);
+      if (!changedPages.length) return conflict();
+      if (plan.frame !== undefined) {
+        const oldFrameObject = await store.bucket.get(planFrameKey(existing));
+        if (!oldFrameObject) return conflict();
+        let oldFrame: unknown;
+        try { oldFrame = await oldFrameObject.json<unknown>(); } catch { return conflict(); }
+        const nextFrame = plan.draftFrame ? { published: plan.frame, draft: plan.draftFrame } : plan.frame;
+        if (await siteImportDigest(oldFrame) !== await siteImportDigest(nextFrame)) return conflict();
+      }
+      // Keep receipts for completed pages immutable; only switch the active plan if every changed page is still pending.
+      const updated = await db.batch([db.prepare(`UPDATE managed_site_imports SET plan_digest = ?6
+        WHERE site_id = ?1 AND source_digest = ?7 AND plan_digest = ?5 AND actor_subject = ?3
+          AND actor_client_id IS ?9 AND verification_origin = ?8 AND ${verificationFence}
+          AND NOT EXISTS (SELECT 1 FROM managed_site_import_resources
+            WHERE site_id = ?1 AND kind = 'page' AND source_key IN (SELECT value FROM json_each(?10)))`)
+        .bind(...values, existing.plan_digest, planDigest, sourceDigest, target.verificationOrigin, serviceClientId, JSON.stringify(changedPages))]);
+      if (!updated[0]?.success) throw new Error("migration replan transaction failed");
+      if (updated[0]?.meta?.changes !== 1) return conflict();
+      run = { ...existing, plan_digest: planDigest };
+    } else run = existing;
   } else {
     const home = await db.prepare(`SELECT current_version FROM managed_pages WHERE site_id = ?1 AND page_id = 'home' AND locale = ?2
       AND path = '/' AND current_revision = 1`).bind(target.siteId, plan.locale).first<{ current_version: string }>();
@@ -124,25 +194,6 @@ async function begin(db: ManagedD1, store: CmsStore, target: Target, subject: st
     run = { site_id: target.siteId, source_digest: sourceDigest, plan_digest: planDigest, actor_subject: subject, actor_client_id: serviceClientId,
       verification_origin: target.verificationOrigin, home_version: home.current_version, setup_id: setupId };
   }
-  const assetManifest = plan.assets.length
-    ? { formatVersion: 1, siteId: target.siteId, assets: plan.assets.map(({ target: asset }) => asset) }
-    : null;
-  const assetDigests = [...new Map(plan.assets.map(({ contentSha256, byteLength }) =>
-    [contentSha256, { contentSha256, byteLength }])).values()];
-  const scopePlan: ImportScopePlan = {
-    formatVersion: 1,
-    sourceOrigin: plan.sourceOrigin,
-    sourceSiteId: plan.sourceSiteId,
-    locale: plan.locale,
-    pages: plan.pages,
-    assetReferences: [...new Set(plan.assets.map(({ target: asset }) => assetKey(asset.reference)))],
-    assetDigests,
-    assetManifestDigest: assetManifest ? await siteImportDigest(assetManifest) : null,
-    cms: plan.cms,
-    redirects: plan.redirects,
-    scheduled: plan.scheduled,
-    hasFrame: plan.frame !== undefined
-  };
   // Keep aliases and frame styles out of the per-request object so each import operation does not
   // parse the full site plan after begin has validated it.
   await store.put(planIndexKey(run), scopePlan);
@@ -567,21 +618,10 @@ async function importScope(store: CmsStore, target: Target, subject: string, sou
   const run = await db.prepare("SELECT * FROM managed_site_imports WHERE site_id = ?1").bind(siteId).first<Run>();
   if (!run || run.source_digest !== sourceDigest || run.actor_subject !== subject || run.actor_client_id !== serviceClientId
     || run.verification_origin !== verificationOrigin) return null;
-  const object = await store.bucket.get(planIndexKey(run));
-  if (!object) return null;
   // begin で厳密に検証した外部プランから作った小さな実行索引。digest を含むキーへ
   // 保存し、owner・target・run は毎回照合する。全サイトの本文・alias は再読込しない。
-  let stored: unknown;
-  try { stored = await object.json<unknown>(); } catch { return null; }
-  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return null;
-  const plan = stored as ImportScopePlan;
-  if (plan.formatVersion !== 1 || typeof plan.sourceOrigin !== "string" || typeof plan.sourceSiteId !== "string" || typeof plan.locale !== "string"
-    || !Array.isArray(plan.pages) || !Array.isArray(plan.assetReferences) || !Array.isArray(plan.assetDigests)
-    || !Array.isArray(plan.redirects) || !Array.isArray(plan.scheduled)
-    || typeof plan.hasFrame !== "boolean"
-    || (plan.assetDigests.length === 0 ? plan.assetManifestDigest !== null
-      : typeof plan.assetManifestDigest !== "string" || !SITE_IMPORT_DIGEST.test(plan.assetManifestDigest))
-    || plan.cms !== null && (!plan.cms || typeof plan.cms !== "object" || !Array.isArray(plan.cms.items))) return null;
+  const plan = await storedScopePlan(store, run);
+  if (!plan) return null;
   return { db, store, target, run, plan };
 }
 

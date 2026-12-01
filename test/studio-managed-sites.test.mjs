@@ -14,6 +14,7 @@ import { cmsLocalizationItemKey } from "@niho/web/cms-v2";
 import { renderPageToHtml } from "../dist/server.js";
 import { readReleaseSettings, registeredManagedSite, registeredManagedSiteQuery, smokeStudio } from "../studio/release.mjs";
 import { createPageEditingApiClient, EditingApiClientError } from "../dist/editing-client.js";
+import { siteImportDigest } from "../dist/managed-site-import.js";
 import { runPull, runPush } from "../cli/niho-edit-sync.mjs";
 
 const { DatabaseSync } = await import("node:sqlite").catch(() => ({}));
@@ -3152,11 +3153,15 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
   const media = Buffer.from("synthetic asset bytes"), contentSha256 = createHash("sha256").update(media).digest("hex");
   const originalUrl = "https://media.example.test/original.webp", aliasUrl = "https://media.example.test/alias.webp";
   const assetRef = { provider: "fixture-media", id: "original" }, derivedRef = { provider: "fixture-media", id: "alias" };
-  const refId = "emb_" + "a".repeat(32);
+  const refId = "emb_" + "a".repeat(32), englishRefId = "emb_" + "c".repeat(32);
   const launch = { v: 1, flow: "inquiry", spotId: "example", publicId: "example", launchTokenVersion: 1,
     parentOrigin: target.verificationOrigin, allowedPathPrefix: "/s/migration-fixture/" };
   const token = Buffer.from(JSON.stringify(launch)).toString("base64url") + "." + "b".repeat(43);
-  const embedConnections = [{ sourceUrl: origin + "/", refId, src: `https://niho.life/embed/inquiry/example?launchToken=${token}` }];
+  const englishToken = Buffer.from(JSON.stringify({ ...launch, publicId: "english-example" })).toString("base64url") + "." + "c".repeat(43);
+  const embedConnections = [
+    { sourceUrl: origin + "/", refId, src: `https://niho.life/embed/inquiry/example?launchToken=${token}` },
+    { sourceUrl: origin + "/english", refId: englishRefId, src: `https://niho.life/embed/inquiry/example?launchToken=${englishToken}` }
+  ];
   await setFixturePublicPolicy(h, site, { frameOrigins: ["https://niho.life"], resourceOrigins: [],
     seo: { siteName: null, description: null, defaultOgImage: null, verificationTags: [], organization: null,
       robotsPolicy: "noindex", ga4MeasurementId: null } });
@@ -3199,7 +3204,10 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
           ]), sourceBlocks: { KamakuraContactForm: { props: {} } }, replacements: [{ nodeId: "form", kind: "managed-embed", refId }]
         } },
       { sourceUrl: origin + "/english", sourcePageId: "english-source", path: "/en", locale: "en", visibility: "private",
-        published: null, draft: document("english-source", "en", 3, "Translation fixture") },
+        published: null, draft: { ...document("english-source", "en", 3, "Translation fixture", [
+          { type: "component", id: "english-form", block: "KamakuraContactForm", props: {} }
+        ]), sourceBlocks: { KamakuraContactForm: { props: {} } },
+        replacements: [{ nodeId: "english-form", kind: "managed-embed", refId: englishRefId }] } },
       { sourceUrl: origin + "/deferred", sourcePageId: "deferred-source", path: "/deferred", locale: "ja", visibility: "public",
         published: cmsPageVersion("deferred-source", 2, "Prior CMS fixture", 3),
         draft: cmsPageVersion("deferred-source", 5, "Current CMS fixture", 6) }
@@ -3245,6 +3253,7 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
   await assert.rejects(() => applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, h.ownerToken, h.fetch, async () => Buffer.alloc(media.length)),
     /source_asset_checksum_mismatch/);
   const endpoint = `/api/edit/v2/sites/${site.siteId}/operations/site.migration-import`;
+  const migrationAuth = { cli: true, service: true, token: h.serviceToken };
   const begin = (target, options = { cli: true }) => h.send(MANAGEMENT_ORIGIN, "POST", endpoint,
     { target, sourceDigest: digest, action: "begin", payload: prepared.plan }, options);
   assert.equal((await begin(target, { cli: true, token: h.otherToken })).status, 403);
@@ -3289,9 +3298,9 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
   assert.ok(resumedScope, "resuming an old import writes the execution index under a new immutable key");
   assert.equal(h.objects.get(legacyPlanKey), legacyPlan, "resuming does not overwrite the legacy full plan");
   const changedPlan = structuredClone(prepared.plan);
-  changedPlan.pages[0].digest = "f".repeat(64);
+  changedPlan.redirects[0].toPath = "/changed";
   await body(await h.send(MANAGEMENT_ORIGIN, "POST", endpoint,
-    { target, sourceDigest: digest, action: "begin", payload: changedPlan }, { cli: true }), 409);
+    { target, sourceDigest: digest, action: "begin", payload: changedPlan }, migrationAuth), 409);
   assert.equal(h.objects.get(planKey), resumedScope, "a conflicting begin cannot replace the validated execution index");
   const failedMedia = await h.fetch(`${MANAGEMENT_ORIGIN}${endpoint}/${contentSha256}`, {
     method: "PUT", body: Buffer.alloc(media.length), headers: { "CF-Access-Client-Id": SERVICE_CLIENT, "CF-Access-Client-Secret": SERVICE_SECRET,
@@ -3319,7 +3328,18 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
   };
   await assert.rejects(() => applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, serviceAuth, interrupted, loadAsset), /connection loss/);
   assert.equal(checkedAssetLength, true, "asset uploads declare their exact Content-Length for the R2 stream");
-  const result = await applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, serviceAuth, h.fetch, loadAsset);
+  const refreshedEnglishToken = Buffer.from(JSON.stringify({ ...launch, publicId: "english-refreshed" })).toString("base64url") + "." + "d".repeat(43);
+  const refreshedConnections = embedConnections.map((connection) => connection.sourceUrl === origin + "/english"
+    ? { ...connection, src: `https://niho.life/embed/inquiry/example?launchToken=${refreshedEnglishToken}` } : connection);
+  const refreshed = await prepareKamakuraSiteImport(bytes, digest, target, refreshedConnections);
+  assert.equal(refreshed.plan.pages[0].digest, prepared.plan.pages[0].digest, "the already imported page keeps its digest");
+  assert.notEqual(refreshed.plan.pages[1].digest, prepared.plan.pages[1].digest, "the pending page changes with its refreshed embed URL");
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "POST", endpoint,
+    { target, sourceDigest: digest, action: "begin", payload: refreshed.plan }, migrationAuth)).status, 200,
+  "a changed plan resumes while changed page digests have no receipt");
+  const refreshedPlanDigest = await siteImportDigest(refreshed.plan);
+  assert.equal(h.sqlite.prepare("SELECT plan_digest FROM managed_site_imports WHERE site_id = ?").get(site.siteId).plan_digest, refreshedPlanDigest);
+  const result = await applyKamakuraSiteImport(refreshed, MANAGEMENT_ORIGIN, serviceAuth, h.fetch, loadAsset);
   assert.equal(result.mapping.pages[2].deferred, undefined);
   assert.doesNotMatch(JSON.stringify(result), /launchToken/u);
   const importedCmsPage = result.mapping.pages[2];
@@ -3334,12 +3354,14 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
   assert.equal(draftCmsBindings.lists[0].limit, 6);
   assert.ok(importedCmsVersions.every(({ document_key }) => !JSON.stringify(h.objects.get(document_key)).includes("KamakuraCms")));
   const snapshot = [...h.objects], counts = (table) => h.sqlite.prepare(`SELECT count(*) AS n FROM ${table}`).get().n;
-  assert.deepEqual(await applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, serviceAuth, h.fetch, loadAsset), result);
+  assert.deepEqual(await applyKamakuraSiteImport(refreshed, MANAGEMENT_ORIGIN, serviceAuth, h.fetch, loadAsset), result);
   assert.deepEqual([...h.objects], snapshot);
   assert.equal(counts("managed_site_import_resources"), 5);
   assert.equal(counts("managed_site_import_asset_blobs"), 1);
   assert.deepEqual(Buffer.from(h.objects.get(`sites/${site.siteId}/migration/assets/${contentSha256}`)), media);
-  assert.equal(counts("managed_embed_connections"), 1);
+  assert.equal(counts("managed_embed_connections"), 2);
+  const storedConnections = h.sqlite.prepare("SELECT src FROM managed_embed_connections WHERE site_id = ? ORDER BY public_path").all(site.siteId);
+  assert.ok(storedConnections.some(({ src }) => src.includes(refreshedEnglishToken)));
   assert.equal(counts("managed_page_versions"), 5);
   assert.equal(counts("managed_cms_revisions"), 4);
   assert.equal(counts("managed_page_publications"), 0);
@@ -3382,13 +3404,18 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
   const redirects = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `/api/projects/${site.projectId}/sites/${site.siteId}/editor/redirects`), 200);
   assert.deepEqual(redirects.redirects, source.redirects);
   await body(await h.send(MANAGEMENT_ORIGIN, "POST", endpoint, {
-    target, sourceDigest: digest, action: "page", payload: { ...prepared.pages[0], visibility: "private" }
+    target, sourceDigest: digest, action: "page", payload: { ...refreshed.pages[0], visibility: "private" }
   }, { cli: true }), 409);
+  const changedReceivedPage = structuredClone(refreshed.plan);
+  changedReceivedPage.pages[0].digest = "f".repeat(64);
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "POST", endpoint,
+    { target, sourceDigest: digest, action: "begin", payload: changedReceivedPage }, migrationAuth)).status, 409,
+  "an existing page receipt prevents changing that page digest");
 
   // finalize は取り込んだ公開版を次の全ページ公開の対象にするだけで、公開 manifest は切り替えない。
-  const finalized = await finalizeKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, serviceAuth, h.fetch);
+  const finalized = await finalizeKamakuraSiteImport(refreshed, MANAGEMENT_ORIGIN, serviceAuth, h.fetch);
   assert.equal(finalized.publishedPages, 2);
-  assert.deepEqual(await finalizeKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, serviceAuth, h.fetch), finalized);
+  assert.deepEqual(await finalizeKamakuraSiteImport(refreshed, MANAGEMENT_ORIGIN, serviceAuth, h.fetch), finalized);
   assert.equal(counts("managed_cms_releases"), 2);
   assert.equal(counts("managed_page_publications"), 0);
   const publicHtml = async (path) => {
