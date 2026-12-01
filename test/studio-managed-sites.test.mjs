@@ -923,6 +923,13 @@ testWithD1("managed SEO renders alternates and JSON-LD, publishes discovery file
   const redirectedConflict = await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/route-conflict`, { redirect: "manual" });
   assert.equal(redirectedConflict.status, 301, "an explicit redirect takes precedence over a matching CMS or page route");
   assert.equal(redirectedConflict.headers.get("Location"), `${PUBLIC_ORIGIN}/s/seo-fixture/about-us`);
+  const redirectSnapshot = await body(await h.send(MANAGEMENT_ORIGIN, "GET", redirectsPath), 200);
+  const caseCycleRedirects = redirectSnapshot.redirects.map((redirect) => redirect.fromPath === "/route-conflict"
+    ? { ...redirect, toPath: "/ROUTE-CONFLICT" } : redirect);
+  await body(await h.send(MANAGEMENT_ORIGIN, "PUT", redirectsPath,
+    { redirects: caseCycleRedirects, expectedVersion: redirectSnapshot.version }), 200);
+  const caseCycle = await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/route-conflict`, { redirect: "manual" });
+  assert.equal(caseCycle.status, 200, "a case-only redirect back to the same route must not loop");
   const missing = await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/missing`);
   assert.equal(missing.status, 404);
   assert.match(await missing.text(), /ページが見つかりません/u);

@@ -734,6 +734,9 @@ async function publishedDiscovery(request: Request, env: PublicEnv, path: string
 function publishedRedirect(url: URL, host: HostRow, manifest: PublishedSiteManifest, path: string, noindex: boolean): Response | null {
   const redirect = manifest.redirects?.find((candidate) => candidate.fromPath === path);
   if (!redirect) return null;
+  const caseNormalizationCycle = manifest.routes.some((route) => !route.pageId.startsWith("cms_") && !route.caseSensitive
+    && route.path === redirect.fromPath && route.path.toLowerCase() === redirect.toPath.toLowerCase());
+  if (caseNormalizationCycle) return null;
   const prefix = host.path_prefix === "/" ? "" : host.path_prefix.replace(/\/+$/u, "");
   const target = new URL(url.href);
   target.pathname = `${prefix}${redirect.toPath}`;
