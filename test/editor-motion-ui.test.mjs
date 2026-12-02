@@ -59,7 +59,7 @@ async function setup(options = {}) {
   await render(); reloadEditor = render;
   return { calls, stored: () => stored, cleanup: async () => { await act(async () => root.unmount()); container.remove(); } };
 }
-const stateSelect = () => right().querySelector('select[aria-label="条件スタイル"]');
+const stateSelect = () => right().querySelector('select[aria-label="状態"]');
 
 test("a link's hover and focus look is created with the keyboard, forced on the canvas, saved and reproduced in published CSS", async () => {
   const app = await setup({ props: { builder: { motions: [{ id: "quiet-pulse", label: "静かな強調", description: "説明的プリセット", style: { states: { focus: { scale: 1.04 } } } }] } } });
@@ -71,7 +71,7 @@ test("a link's hover and focus look is created with the keyboard, forced on the 
     assert.ok(transformText.indexOf("イージング") < transformText.indexOf("時間") && transformText.indexOf("時間") < transformText.indexOf("遅延"));
     assert.ok(group("移動") && group("拡大・縮小") && group("傾き"));
     const condition = stateSelect();
-    assert.deepEqual([...condition.options].map((option) => option.textContent), ["通常", "ホバー", "フォーカス", "押下中"]);
+    assert.deepEqual([...condition.options].map((option) => option.textContent), ["通常", "ホバー", "フォーカス", "押している間"]);
     assert.equal(right().querySelector('[role="group"][aria-label="編集する状態"]'), null);
     await change(condition, "hover"); assert.equal(condition.value, "hover"); assert.equal(condition.title, "ホバー中の見た目を編集");
     assert.equal(right().querySelector(".e-state-note"), null);
@@ -222,7 +222,7 @@ test("the Add panel exposes accessible Basic, Parts and Sections tabs and click 
 
     await click([...panel.querySelectorAll('.e-add-tabs [role="tab"]')].find((node) => node.textContent === "Sections"));
     const sectionLabels = [...panel.querySelectorAll(".e-preset-card")].map((node) => node.textContent);
-    for (const label of ["ヘッダー", "ヒーロー", "特徴グリッド", "CTA", "FAQ", "フッター"]) assert.ok(sectionLabels.some((text) => text.endsWith(label)), label);
+    for (const label of ["ヘッダー", "ヒーロー", "特徴グリッド", "ボタン付きの案内", "よくある質問", "フッター"]) assert.ok(sectionLabels.some((text) => text.endsWith(label)), label);
     await click(button("下書き保存"));
     const hero = app.calls.saves[0].document.body.find((node) => node.id === "hero");
     assert.equal(hero.children.at(-1).tag, "article");

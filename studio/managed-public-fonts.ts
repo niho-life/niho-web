@@ -43,17 +43,38 @@ function usedFontFamilies(document: PageDocument, siteStyles: SiteStyles | undef
 }
 
 export type ManagedFontStylesheet = {
-  /** 公開物の CSS の sha256。配信 path と保存 key の両方に使う。 */
-  readonly digest: string;
+  /** 外部の書体 CSS の sha256（配信 path と保存 key）。外部に出す定義が無ければ null。 */
+  readonly digest: string | null;
+  /** 外部の書体 CSS。描画を止めないよう、ページの末尾で読む。 */
   readonly css: string;
+  /** font-display:block の定義（アイコンなど）。family ごとの @font-face。代替書体で字が見えないよう head に書く。 */
+  readonly inline: ReadonlyMap<string, string>;
+  /** 外部 CSS に定義を持つ、小文字の family 名。同じ family に block と swap の定義が混ざることもある。 */
+  readonly external: ReadonlySet<string>;
   /** 小文字の family 名ごとの、font-src に許可するディレクトリ（末尾 "/"）。 */
   readonly families: ReadonlyMap<string, readonly string[]>;
+  /** サイトで使う字だけのサブセットを作る（subsetFrom を持つ）、小文字の family 名。サブセットは同じ origin から外部 CSS で読む。 */
+  readonly subsets: ReadonlySet<string>;
 };
 
-/** 公開 Worker が返す、版付きの書体 CSS の path（公開 prefix の下）。 */
+/** 公開 Worker が返す、版付きの書体 CSS の path（公開 prefix の下）。前に公開した HTML が指すので残す。 */
 export const MANAGED_FONT_STYLESHEET_PATH = /^\/_niho\/fonts-([0-9a-f]{64})\.css$/u;
 export const managedFontStylesheetPath = (digest: string) => `/_niho/fonts-${digest}.css`;
+/** 公開中の書体 CSS の、版の無い path。公開 Worker は manifest の fontStylesheet が指す CSS を返す。 */
+export const MANAGED_CURRENT_FONT_STYLESHEET_PATH = "/_niho/fonts.css";
 export const managedFontStylesheetKey = (siteId: string, digest: string) => `managed-sites/${siteId}/artifacts/${digest}.css`;
+/** 作ったサブセットの WOFF2。公開 prefix の下の `/_niho/fonts/<sha256>.woff2`（書体 CSS からの相対 URL `fonts/<sha256>.woff2`）。 */
+export const MANAGED_FONT_SUBSET_PATH = /^\/_niho\/fonts\/([0-9a-f]{64})\.woff2$/u;
+export const managedFontSubsetKey = (siteId: string, digest: string) => `managed-sites/${siteId}/artifacts/${digest}.woff2`;
+export type ManagedFontSubsetFace = { readonly family: string; readonly digest: string; readonly css: string };
+
+/** 作ったサブセットの面（D1 の managed_font_subsets の行）を確かめる。形が違う行は使わない（分割版が字を補う）。 */
+export function validManagedFontSubsetFace(face: { readonly family?: unknown; readonly digest?: unknown; readonly css?: unknown }): face is ManagedFontSubsetFace {
+  const { family, digest, css } = face;
+  return typeof family === "string" && !!family && family.length <= 80 && typeof digest === "string" && /^[0-9a-f]{64}$/u.test(digest)
+    && typeof css === "string" && css.length <= 200_000 && css.startsWith("@font-face{") && css.endsWith(`src:url("fonts/${digest}.woff2") format("woff2");}`)
+    && !/[<\u0000-\u001f]/u.test(css);
+}
 
 async function sha256Hex(value: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
@@ -74,8 +95,11 @@ export function managedFontStylesheet(siteStyles: SiteStyles | undefined, allowe
   let result = byOrigins.get(key);
   if (!result) {
     result = (async () => {
-      const rules: string[] = [], families = new Map<string, Set<string>>();
+      const rules: string[] = [], inline = new Map<string, string>(), external = new Set<string>(), families = new Map<string, Set<string>>();
+      const subsets = new Set<string>();
       for (const face of faces) {
+        // サブセットの面は公開の後ろで作り、公開 Worker が CSS の後ろに足す。
+        if (face.subsetFrom) { subsets.add(face.family.toLowerCase()); continue; }
         const directories = new Set<string>();
         const sources = face.sources.filter((source) => {
           const directory = allowedFontDirectory(source.url, allowedOrigins);
@@ -83,13 +107,15 @@ export function managedFontStylesheet(siteStyles: SiteStyles | undefined, allowe
           return !!directory;
         });
         if (!sources.length) continue;
-        rules.push(siteFontFaceCss({ ...face, sources }));
-        const family = face.family.toLowerCase();
+        const family = face.family.toLowerCase(), rule = siteFontFaceCss({ ...face, sources });
+        if (face.display === "block") inline.set(family, (inline.get(family) ?? "") + rule);
+        else { rules.push(rule); external.add(family); }
         families.set(family, new Set([...(families.get(family) ?? []), ...directories]));
       }
-      if (!rules.length) return null;
+      if (!families.size && !subsets.size) return null;
       const css = rules.join("\n");
-      return { digest: await sha256Hex(css), css, families: new Map([...families].map(([family, directories]) => [family, [...directories]])) };
+      return { digest: rules.length ? await sha256Hex(css) : null, css, inline, external,
+        families: new Map([...families].map(([family, directories]) => [family, [...directories]])), subsets };
     })();
     byOrigins.set(key, result);
   }
@@ -97,13 +123,22 @@ export function managedFontStylesheet(siteStyles: SiteStyles | undefined, allowe
 }
 
 /**
- * ページ（枠を含む）が参照する書体 CSS の family の、font-src に許可するディレクトリ。
- * 空ならページは CSS を読まない。CSS はサイト共通でも、CSP はページが使う family の分だけを開ける。
+ * ページ（枠を含む）が参照する書体の、font-src に許可するディレクトリ、head に書く block の定義、外部 CSS を読むか。
+ * CSS はサイト共通でも、CSP はページが使う family の分だけを開ける。
  */
-export function managedFontSourcesForPage(document: PageDocument, siteStyles: SiteStyles | undefined, stylesheet: ManagedFontStylesheet): string[] {
+export function managedFontsForPage(document: PageDocument, siteStyles: SiteStyles | undefined, stylesheet: ManagedFontStylesheet): { sources: string[]; inlineCss: string; external: boolean } {
   const sources = new Set<string>();
-  for (const family of usedFontFamilies(document, siteStyles)) for (const source of stylesheet.families.get(family) ?? []) sources.add(source);
-  return [...sources];
+  let inlineCss = "", external = false;
+  for (const family of usedFontFamilies(document, siteStyles)) {
+    // サブセットは同じ origin の外部 CSS が足す。作る前や失敗したときは、同じ family の分割版が字を補う。
+    if (stylesheet.subsets.has(family)) { sources.add("'self'"); external = true; }
+    const directories = stylesheet.families.get(family);
+    if (!directories) continue;
+    for (const source of directories) sources.add(source);
+    inlineCss += stylesheet.inline.get(family) ?? "";
+    if (stylesheet.external.has(family)) external = true;
+  }
+  return { sources: [...sources], inlineCss, external };
 }
 
 /** 公開物の横に置く、family ごとに描く字の記録の版。集め方を変えたら上げる。 */

@@ -82,6 +82,8 @@ outline/find/subtreeは `limit`（既定1000、最大1000件）と `cursor` で�
 
 `{ "type": "name", "nodeId": "hero", "value": "ヒーロー" }` で要素の名前を設定・変更し、`value` を省略すると解除します。ホストは保存・読取・公開側で `name` を扱えるようにした後、`PageEditingHostAdapter.pageNodeNames: true` を指定します。通常の `pages.edit` 認可を満たす `pages.apply` / `pages.save` の discover 定義に `capabilities: ["pages.name"]` が付き、`pages.apply` の入力 schema は `name` 操作と名前付きの追加ノードを含みます。未対応ホストの定義もクライアントは読み取れます。GUI と CLI は、書込先の操作がこの機能を公開した場合だけ `name` 操作や名前を含むノードを送ります。`schemaVersion` は 1 のままです。CLI の `apply` で未対応の名前を含む入力を受けた場合は、書き込む前に `name_not_supported` を返します。
 
+`{ "type": "tokenReplace", "from": "border-000000", "to": "black" }` は、ページの中の token `from` の参照（各段・状態・表示領域の見た目）をすべて `to` に付け替え、ページの token `from` を外します。ページの色をサイト共通の色へ寄せる移行で使います。`to` はページかサイト共通に定義があり、`from` と同じ種類であること。`from` がページに無く参照も無い、`to` が無い、種類が違う場合は書き込まずに拒否します。見た目は `to` の値で決まるので、値が同じ token へ寄せるときだけ見た目が変わりません。
+
 `add` / `addMany` / `move` は、`{ before: nodeId }` / `{ after: nodeId }` または `{ edge: "start" | "end" }` の `anchor` で位置を指定できます。アンカーは移動先の同じ親にある要素IDを指します。既存の数値 `index` も受け付けますが、indexとanchorは同時に指定できず、`move` はどちらか一方が必須です。位置を省略した追加は末尾へ挿入します。
 
 `wrap` / `unwrap` は囲みボックスの追加・解除を1操作で適用します。[CLIでの入力例](#ボックスで囲む囲みを解除)を参照してください。

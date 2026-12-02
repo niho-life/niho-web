@@ -88,6 +88,11 @@ test("a body element lists its rich text parts and saves one part's design witho
     // 本文の要素は base / responsive だけ。文字スタイルは出さない。
     assert.ok(input("文字サイズ", right()));
     assert.ok(!input("テキストスタイル", right()));
+    // 背景画像フィルターは本文の要素全体に掛かってしまうため出さない（影は出す）。
+    await selectTab("ボックス");
+    assert.ok(input("ボックスの影", right()));
+    assert.ok(!input("背景画像フィルター", right()));
+    await selectTab("テキスト");
     await change(input("文字サイズ", right()), "18");
     assert.ok(canvasCss().includes('[data-nw-node="article-body"]>:where(p){font-size:var(--nw-Node-article-body-rich-p-base-fontSize);}'));
     assert.equal(canvasNodeValue("article-body", "--nw-Node-article-body-rich-p-base-fontSize"), "18px");

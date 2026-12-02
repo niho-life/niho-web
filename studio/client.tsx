@@ -202,9 +202,9 @@ function AssetsHub({ onOpenEditor, onOpenCms }: { readonly onOpenEditor: () => v
 }
 
 function AccountMenu({ identity, onLogout }: { readonly identity: { readonly subject: string; readonly email: string }; readonly onLogout: () => void }) {
-  return <details className="studio-account"><summary><span className="studio-account-avatar" aria-hidden="true">{Array.from(identity.email)[0]?.toUpperCase() ?? "?"}</span><span className="studio-account-email">{identity.email}</span></summary><div>
-    <small>Google / Cloudflare Access</small><label>Access ID <code>{identity.subject}</code></label>
-    <p>Cloudflare Access からログアウトします。同じ Access セッションを使う他のアプリもログアウトします。この端末の未保存作業の復旧データは削除されますが、保存済みの下書きと公開内容は保持されます。</p>
+  // ログインの仕組みの名前と内部の ID は出さない（問い合わせ用の ID はメールアドレスの title に残す。#708）。
+  return <details className="studio-account"><summary><span className="studio-account-avatar" aria-hidden="true">{Array.from(identity.email)[0]?.toUpperCase() ?? "?"}</span><span className="studio-account-email" title={identity.subject}>{identity.email}</span></summary><div>
+    <p>ログアウトすると、同じアカウントで開いているほかの管理画面からもログアウトします。保存した下書きと公開した内容はそのまま残ります（この端末にだけある保存前の入力は消えます）。</p>
     <button type="button" onClick={onLogout}>ログアウト</button>
   </div></details>;
 }

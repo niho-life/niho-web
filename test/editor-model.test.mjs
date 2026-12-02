@@ -495,6 +495,12 @@ test("styleRange edits one tier and keeps wider widths by first copying the valu
   // 次の段が同じプロパティを持っていればコピーしない。値が無ければ中立値を書く。削除でも広い幅の値を保つ。
   assert.deepEqual(nodeAt(only([0], "base", 768, { maxWidth: "40rem" }), [0]).style.responsive[0].declarations, { maxWidth: "64rem", margin: "0 auto" });
   assert.equal(nodeAt(only([0], "base", 768, { width: "50%" }), [0]).style.responsive[0].declarations.width, "auto");
+  // 形・比率・画像の位置も、広い幅に値が無ければ CSS の初期値を書いて、狭い幅だけに反映できる（#727）。
+  for (const [property, value, initial] of [["aspectRatio", "16 / 9", "auto"], ["clipShape", "house", "none"], ["objectPosition", "50% 30%", "50% 50%"]]) {
+    const ranged = nodeAt(only([0], "base", 768, { [property]: value }), [0]).style;
+    assert.equal(ranged.base[property], value);
+    assert.equal(ranged.responsive[0].declarations[property], initial, property);
+  }
   const removed = only([0], "base", 768, { gap: undefined });
   assert.equal(nodeAt(removed, [0]).style.base.gap, undefined); assert.deepEqual(nodeAt(removed, [0]).style.responsive[0].declarations.gap, { token: "gap" });
   // 余白は shorthand と上下左右を組で扱う。
@@ -565,4 +571,31 @@ test("release plans may carry a public URL under the domain and a bounded affect
     { ...plan, affected: [{ kind: "page", name: "x", detail: "a".repeat(301) }] }, { ...plan, affected: [null] }, { ...plan, affected: Array.from({ length: 101 }, () => ({ kind: "page", name: "x" })) },
     { ...plan, warnings: [{ code: "unknown-warning", message: "無効" }] }])
     assert.throws(() => validateReleasePlan(invalid, request, site), /一致しません/);
+});
+
+test("tokenReplace repoints every page reference to another token and drops the page token", () => {
+  const original = doc();
+  original.tokens.dark = { type: "color", value: "#172d25", label: "濃い緑" };
+  original.body[0].children[0].style = { base: { color: { token: "ink" } }, responsive: [{ minWidth: 768, declarations: { borderColor: { token: "ink" } } }], states: { hover: { color: { token: "ink" } } } };
+  const next = editDocument(original, { type: "tokenReplace", from: "ink", to: "dark" });
+  assert.equal(next.tokens.ink, undefined);
+  assert.equal(JSON.stringify(next).includes('"token":"ink"'), false);
+  assert.deepEqual(next.body[0].style.base.color, { token: "dark" });
+  assert.deepEqual(next.body[0].children[0].style.responsive[0].declarations.borderColor, { token: "dark" });
+  assert.deepEqual(next.body[0].children[0].style.states.hover.color, { token: "dark" });
+  assert.equal(generatePageCss(next).includes("#172d25"), true, "the color stays the same");
+
+  // サイト共通の色へ寄せる。サイト共通の色はページに写さない。
+  const site = { tokens: { black: { type: "color", value: "#172d25", label: "黒" } } };
+  const toSite = editDocument(original, { type: "tokenReplace", from: "ink", to: "black" }, {}, [], undefined, site);
+  assert.equal(toSite.tokens.ink, undefined); assert.equal(toSite.tokens.black, undefined, "the site token stays in site styles");
+  assert.deepEqual(toSite.body[0].style.base.color, { token: "black" });
+
+  assert.throws(() => editDocument(original, { type: "tokenReplace", from: "ink", to: "missing" }), /置き換え先/);
+  // pages.apply の無いホストで CLI が保存前に当てる（検証しない）ときは、サイト共通の置き換え先を持たないので確認を保存側に任せる。
+  const local = editDocument(original, { type: "tokenReplace", from: "ink", to: "black" }, {}, [], undefined, undefined, false);
+  assert.equal(local.tokens.ink, undefined); assert.deepEqual(local.body[0].style.base.color, { token: "black" });
+  assert.throws(() => editDocument(original, { type: "tokenReplace", from: "ink", to: "space" }), /種類の違う/);
+  assert.throws(() => editDocument(original, { type: "tokenReplace", from: "ink", to: "ink" }), /同じ/);
+  assert.throws(() => editDocument(original, { type: "tokenReplace", from: "nothing", to: "dark" }), /このページにありません/);
 });

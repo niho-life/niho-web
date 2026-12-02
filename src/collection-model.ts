@@ -26,7 +26,8 @@ export type CollectionCapabilities = {
   /** 失敗した公開予約のやり直し。 */
   readonly retrySchedule?: boolean;
 };
-export type CollectionFieldPlacement = "main" | "side";
+/** hidden = 項目の画面に出さない（移行用の欄など）。値はそのまま保ち、必須にはできない。 */
+export type CollectionFieldPlacement = "main" | "side" | "hidden";
 type FieldBase = {
   readonly key: string;
   readonly label: string;
@@ -125,11 +126,16 @@ export type CollectionListChangeResult =
   | { readonly status: "saved" | "publishing" | "conflict"; readonly items: readonly CollectionItemSummary[] }
   | CollectionInvalid | CollectionNotFound | CollectionForbidden;
 export type CollectionBulkAction = "publish" | "unpublish" | "remove";
-export type CollectionUploadRejectReason = "type" | "size" | "permission" | "invalid";
+/** unsupported = このホストでは本文に画像を入れられない（画像は画像の欄から選ぶ）。 */
+export type CollectionUploadRejectReason = "type" | "size" | "permission" | "invalid" | "unsupported";
 export type CollectionUploadResult =
   | { readonly status: "uploaded"; readonly url: string; readonly reference?: AssetReference; readonly width?: number; readonly height?: number }
   | { readonly status: "uploaded"; readonly reference: AssetReference; readonly url?: string; readonly width?: number; readonly height?: number }
   | { readonly status: "rejected"; readonly reason: CollectionUploadRejectReason };
+/** chooseAsset の応答。選んだ素材（参照と表示用 URL）か、選ばずに閉じた。 */
+export type CollectionChooseResult =
+  | { readonly status: "chosen"; readonly reference: AssetReference; readonly url?: string; readonly width?: number; readonly height?: number }
+  | { readonly status: "cancelled" };
 /** 画面に出してよい英語ページの名前と状態。key は画面内の安定 key で、ホストの raw page ID ではない。 */
 export type CollectionEnglishPublication = { readonly key: string; readonly label: string; readonly publication: EnglishPublication };
 export type CollectionEnglishPublicationsReadResult = { readonly status: "ready"; readonly englishPublications: readonly CollectionEnglishPublication[] };
@@ -159,6 +165,11 @@ export interface CollectionAdapter {
   uploadImage(input: { readonly collectionId: string; readonly file: File }, signal: AbortSignal): Promise<unknown>;
   /** CMS の image/gallery 項目向け。新しいホストは stable reference を返し、古いホストは uploadImage へ戻る。 */
   uploadAsset?(input: { readonly collectionId: string; readonly file: File }, signal: AbortSignal): Promise<unknown>;
+  /**
+   * CMS の image/gallery 項目向け。ホストの素材の画面（ライブラリから選ぶ・上げる）を開き、選んだ素材を返す。
+   * あれば「画像を選ぶ」はこれを開く（無ければファイルを選んで uploadAsset）。応答は CollectionChooseResult。
+   */
+  chooseAsset?(input: { readonly collectionId: string; readonly fieldKey: string }, signal: AbortSignal): Promise<unknown>;
   /** 下書きとして作る（capabilities.create）。 */
   createItem?(input: { readonly collectionId: string }, signal: AbortSignal): Promise<unknown>;
   /** 公開中の内容に戻す（状態が changed のとき）。 */
@@ -311,7 +322,8 @@ function parseField(input: unknown, path: string): CollectionField {
   const fieldType = type as CollectionFieldType;
   keys(source, [...baseKeys, ...fieldKeys[fieldType]], path);
   const placement = source.placement;
-  if (placement !== "main" && placement !== "side") fail(`${path}.placement`, "invalid placement");
+  if (placement !== "main" && placement !== "side" && placement !== "hidden") fail(`${path}.placement`, "invalid placement");
+  if (placement === "hidden" && source.required === true) fail(`${path}.required`, "hidden field cannot be required");
   const base = {
     key: key(source.key, `${path}.key`),
     label: label(source.label, `${path}.label`),
@@ -599,7 +611,7 @@ export function parseCollectionUploadResult(input: unknown): CollectionUploadRes
   const value = record(input, "upload");
   if (value.status === "rejected") {
     keys(value, ["status", "reason"], "upload");
-    if (!["type", "size", "permission", "invalid"].includes(value.reason as string)) fail("upload.reason", "invalid reason");
+    if (!["type", "size", "permission", "invalid", "unsupported"].includes(value.reason as string)) fail("upload.reason", "invalid reason");
     return { status: "rejected", reason: value.reason as CollectionUploadRejectReason };
   }
   keys(value, ["status", "url", "reference", "width", "height"], "upload");
@@ -611,6 +623,16 @@ export function parseCollectionUploadResult(input: unknown): CollectionUploadRes
   const width = optional(value, "width", (size) => positiveInt(size, "upload.width", 100_000));
   const height = optional(value, "height", (size) => positiveInt(size, "upload.height", 100_000));
   return { status: "uploaded", ...(url === undefined ? {} : { url }), ...(reference === undefined ? {} : { reference }), ...(width === undefined ? {} : { width }), ...(height === undefined ? {} : { height }) } as CollectionUploadResult;
+}
+
+export function parseCollectionChooseResult(input: unknown): CollectionChooseResult {
+  const value = record(input, "choose");
+  if (value.status === "cancelled") { keys(value, ["status"], "choose"); return { status: "cancelled" }; }
+  if (value.status !== "chosen") fail("choose.status", "invalid status");
+  const parsed = parseCollectionUploadResult({ ...value, status: "uploaded" });
+  if (parsed.status !== "uploaded" || parsed.reference === undefined) fail("choose.reference", "expected an asset reference");
+  const { status: _status, ...rest } = parsed;
+  return { status: "chosen", ...rest } as CollectionChooseResult;
 }
 
 function parseCollectionEnglishPublications(input: unknown, expectedStatus: "ready" | "accepted", path: string): { readonly status: "ready" | "accepted"; readonly englishPublications: readonly CollectionEnglishPublication[] } {

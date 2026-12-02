@@ -74,6 +74,53 @@ test("PageEditor inserts and saves CMS bindings and includes edits that only cha
     assert.deepEqual(saved.document.body, before.document.body);
   } finally { await app.cleanup(); }
 });
+test("the CMS detail settings choose which items get pages, format the search title, and keep empty lists out of search", async () => {
+  let saved;
+  const template = fixture.body[0].id;
+  const detail = { collectionId: "tags", slugFieldId: "slug", basePath: "/posts/category", fields: [] };
+  const app = await setup({ adapter: {
+    readDocument: async () => ({ document: structuredClone(fixture), version: "v1",
+      cmsBindings: { schemaVersion: 1, siteId: fixture.siteId, pageId: fixture.pageId, locale: fixture.locale,
+        lists: [{ templateNodeId: template, collectionId: "posts", limit: 6, filter: { fieldId: "tags", includes: { current: true } }, fields: [] }], detail } }),
+    cmsBindings: {
+      read: async () => ({ schema: { siteId: fixture.siteId, collections: [
+        { id: "posts", label: "記事", titleField: "title", slugField: "slug", fields: [{ fieldId: "title", label: "タイトル", type: "text" }, { fieldId: "slug", label: "アドレス", type: "slug" },
+          { fieldId: "tags", label: "タグ", type: "reference", multiple: true, collectionId: "tags" }] },
+        { id: "tags", label: "タグ", titleField: "title", slugField: "slug", fields: [{ fieldId: "title", label: "名前", type: "text" }, { fieldId: "slug", label: "アドレス", type: "slug" },
+          { fieldId: "usage", label: "用途", type: "select", multiple: true, options: [{ id: "post-category", label: "記事のカテゴリ" }] },
+          { fieldId: "featuredPost", label: "代表記事", type: "reference", multiple: false, collectionId: "posts" },
+          { fieldId: "relatedPosts", label: "関連する記事", type: "reference", multiple: true, collectionId: "posts" }] }] }, items: [] })
+    },
+    saveDraft: async (request) => { saved = request; return { status: "saved", version: "v2", revision: request.document.revision + 1 }; }
+  } });
+  const choose = async (caption, value) => {
+    const target = input(caption, right()); assert.ok(target, caption);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(target.tagName === "SELECT" ? dom.window.HTMLSelectElement.prototype : dom.window.HTMLInputElement.prototype, "value").set.call(target, value);
+      target.dispatchEvent(new dom.window.Event(target.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
+    });
+    await flush();
+  };
+  try {
+    await click([...right().querySelectorAll("summary")].find((entry) => entry.textContent === "CMS と連携"));
+    const detailFilter = [...right().querySelectorAll("label")].find((node) => node.textContent.includes("ページを出す項目の絞り込み")).querySelector("select");
+    assert.ok([...detailFilter.options].some(({ value }) => value === "usage"), "a supported multi-select field is available");
+    assert.equal([...detailFilter.options].some(({ value }) => value === "featuredPost" || value === "relatedPosts"), false,
+      "single and multiple reference fields are not offered as detail filters");
+    await choose("ページを出す項目の絞り込み", "usage");
+    await choose("値", "post-category");
+    await choose("検索結果の題に使う欄", "title");
+    await choose("題の書式（{value} に欄の値）", "{value}の記事｜デモサイト");
+    await choose("検索結果の説明に使う欄", "title");
+    await choose("説明の書式（{value} に欄の値）", "{value}に関する記事の一覧です。");
+    await click([...right().querySelectorAll("label")].find((node) => node.textContent.includes("0件ならページを検索に出さない")).querySelector("input"));
+    await click(button("結び付けを適用", right()));
+    await click(button("下書き保存", right()));
+    assert.deepEqual(saved.cmsBindings.detail, { ...detail, filter: { fieldId: "usage", includes: "post-category" },
+      seo: { title: ["title"], titleFormat: "{value}の記事｜デモサイト", description: ["title"], descriptionFormat: "{value}に関する記事の一覧です。" } });
+    assert.equal(saved.cmsBindings.lists[0].noindexWhenEmpty, true);
+  } finally { await app.cleanup(); }
+});
 /** サイト共通のカラーとテキストスタイルを持つホストと、このページだけの定義を 1 つずつ持つ文書。 */
 function siteStyled() {
   const settings = { title: "デモサイト", locale: "ja", tokens: { brand: { type: "color", value: "#336655", label: "ブランド" } }, textStyles: { heading: { label: "見出し", base: { fontSize: 28, fontWeight: 700 } } } };
@@ -177,7 +224,8 @@ test("the text tab lists text styles and shared colors under the place they are 
     assert.deepEqual(groups, { "サイト共通": ["見出し"], "このページ": ["注記"] });
     await click(button("文字色の候補を開く", right()));
     const pop = right().querySelector(".e-pop"), colors = Object.fromEntries([...pop.querySelectorAll(".e-pop-group")].map((group) => [group.getAttribute("aria-label"), [...group.querySelectorAll(".e-token")].map((node) => node.textContent)]));
-    assert.deepEqual(colors, { "サイト共通": ["ブランド"], "このページ": ["ink", "アクセント"] }, "page colors keep their own name when they have no label");
+    assert.deepEqual(colors, { "このページ": ["ink"] }, "page colors keep their own name when they have no label, and only colors this page uses come first");
+    assert.deepEqual([...pop.querySelectorAll(".e-pop-more .e-token")].map((node) => node.textContent), ["ブランド", "アクセント"], "colors this page does not use are folded, site colors first");
   } finally { await app.cleanup(); }
 });
 
@@ -201,7 +249,7 @@ test("the four tabs reach the existing settings and the transform tab orders tra
     await editorTab("変形");
     assert.deepEqual([...right().querySelectorAll(".e-inspector-content h4")].map((node) => node.textContent), ["トランスフォーム", "移動", "拡大・縮小", "傾き", "アニメーション", "登場"]);
     for (const name of ["イージング", "時間", "遅延"]) { const control = input(name, right()); assert.ok(control, name); assert.equal(control.disabled, true, `${name} waits for a hover, focus or active style`); }
-    assert.ok(!right().textContent.includes("ホバー・フォーカス・押下中の見た目を作ると使えます。")); assert.equal([...right().querySelectorAll("h4")].find((node) => node.textContent === "アニメーション").title, "ホバー・フォーカス・押下中の見た目を作ると使えます。");
+    assert.ok(!right().textContent.includes("ホバー・フォーカス・押している間の見た目を作ると使えます。")); assert.equal([...right().querySelectorAll("h4")].find((node) => node.textContent === "アニメーション").title, "ホバー・フォーカス・押している間の見た目を作ると使えます。");
     assert.ok(input("回転", right())); assert.ok(right().querySelector('[aria-label="変形の原点"]'));
     await editorTab("設定"); assert.ok(input("文字の種類", right())); assert.ok(right().querySelector(".e-widths"), "visible widths live in settings");
     await editorTab("ボックス"); assert.ok(input("幅", right())); assert.ok(input("配置方式", right())); assert.equal(input("テキスト", right()), undefined);

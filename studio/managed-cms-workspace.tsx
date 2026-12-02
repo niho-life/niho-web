@@ -1,42 +1,28 @@
+/**
+ * Studio 内サイトの CMS（#678）。一覧と項目の画面は鎌倉と同じコレクション画面（CollectionWorkspace）で、
+ * STUDIO と同じく表の一覧・上部の公開・自動保存・「…」の操作にする。項目の「英語」は訳文の画面を同じ項目の中に出す。
+ * 定義（コレクションとフィールド）とごみ箱は、一覧の「⚙ 設定」から開く小さな画面にまとめる。予約公開は無い（owner の決定）。
+ */
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
-import { cmsLocalizationItemKey, type CmsCollection, type CmsDiscovery, type CmsItemRevision, type CmsProblem, type CmsReleasePin, type CmsReleaseSnapshot, type CmsSchema } from "../src/cms-v2.js";
-import { cmsDraftMatchesPublishedValues, redirectsForCmsRelease, starterCollection } from "./managed-cms-model.js";
-import { CmsGalleryField, CmsImageField } from "./managed-cms-image-field.js";
+import { cmsLocalizationItemKey, type CmsCollection, type CmsDiscovery, type CmsProblem, type CmsReleaseSnapshot, type CmsSchema } from "../src/cms-v2.js";
+import { CollectionWorkspace } from "../src/collection-workspace.js";
+import type { CollectionFieldType } from "../src/collection-model.js";
+import { starterCollection } from "./managed-cms-model.js";
 import { createManagedAssetLibrary } from "./managed-asset-library.js";
+import { ManagedAssetPicker } from "./managed-asset-picker.js";
+import type { LibraryAsset } from "../src/assets.js";
+import { createManagedCmsAdapter } from "./managed-cms-adapter.js";
 import { createStudioRichText } from "./rich-text-editor.js";
-import type { AssetLibraryAdapter } from "../src/assets.js";
-import { FieldView, type FieldContext, type ReferenceCandidates } from "../src/collection-fields.js";
-import { collectionPublicPath, sanitizeRichTextHtml, type CollectionFieldType, type CollectionItemSummary, type CollectionValues, type CollectionValue } from "../src/collection-model.js";
 
 const ManagedCmsTranslation = lazy(() => import("./managed-cms-localization-workspace.js").then((module) => ({ default: module.ManagedCmsTranslation })));
 
 export type ManagedCmsWorkspaceProps = { readonly projectId: string; readonly siteId: string; readonly origin: string | null };
-type ItemSummary = { id: string; title: string; revision: string; removedAt: string | null; scheduleId: string | null; status: string; scheduledAt: string | null };
+type ItemSummary = { id: string; title: string; revision: string; removedAt: string | null; status: string };
 type List = { items: ItemSummary[]; nextCursor: string | null };
-type ItemRead = { item: CmsItemRevision; summary: ItemSummary };
 type Current = { snapshot: CmsReleaseSnapshot | null; locale: string; routeTableRevision: string; collectionRoot: string };
 type Confirmation = { operationId: string; confirmationToken: string };
 type SchemaPlan = Confirmation & { candidate: { schema: CmsSchema; changes: { collectionId: string; fieldId: string; kind: "add" | "rename" | "convert" | "remove" }[]; items: unknown[]; removedItems: unknown[] } };
-type Preview = { title: string; fields: { label: string; text: string }[] };
 type Settings = { schema: CmsSchema; current: Current; owner: boolean };
-/** 公開要求の中で反映が終わらなかった公開。完了するまで状態を読み直し、ボタンの近くに結果を出す。 */
-type PendingRelease = { itemId: string; title: string; operationId: string; withdraw: boolean };
-const RELEASE_POLL_MS = 5_000;
-const RELEASE_POLL_LIMIT = 120;
-const NO_BODY_IMAGE = "本文には画像を入れられません。画像は画像の欄から選んでください。";
-function releaseMessage(state: string, withdraw: boolean, title?: string) {
-  const name = title === undefined ? "" : `「${title || "無題"}」の`;
-  if (state === "delivered") return withdraw ? `${name}公開を取り下げました。` : `${name}公開が完了しました。`;
-  if (state === "dead") return `${name}公開に失敗しました。公開中の内容は維持されています。`;
-  return `${name}公開を反映しています。完了するとここに表示します。`;
-}
-function referenceSummary(summary: ItemSummary): CollectionItemSummary {
-  return { id: summary.id, title: summary.title, subtitle: null, imageUrl: null, path: null,
-    status: summary.status in STATUS ? summary.status as CollectionItemSummary["status"] : "draft",
-    publishedAt: null, updatedAt: null, updatedBy: null, scheduledAt: summary.scheduledAt, publishFailed: false, order: null };
-}
-/** 本文の "/" から始まる画像は同じサイトの path として残す（公開側は CSP と素材の許可で別に確かめる）。 */
-const sanitizeBody = (html: string) => sanitizeRichTextHtml(html, { isImageSrcAllowed: (src) => src.startsWith("/") && !src.startsWith("//") });
 
 class RequestFailed extends Error {
   constructor(readonly status: number, readonly explanation: string | null, readonly problems: CmsProblem[] = []) { super("CMS request failed"); }
@@ -50,15 +36,11 @@ function failureMessage(error: unknown) {
   return "操作が完了しませんでした。内容を確認して再度お試しください。";
 }
 
-const STATUS: Readonly<Record<string, string>> = {
-  draft: "下書き", published: "公開中", changed: "変更あり", publishing: "反映中", scheduled: "予約済み"
-};
 const CMS_FIELD_TYPES: readonly CollectionFieldType[] = ["text", "longText", "richText", "url", "image", "select", "reference", "tags", "datetime", "slug", "gallery"];
 const CMS_FIELD_LABELS: Readonly<Record<CollectionFieldType, string>> = {
   text: "短いテキスト", longText: "複数行テキスト", richText: "リッチテキスト", url: "URL", image: "画像", select: "選択肢",
   reference: "別コレクションの項目", tags: "タグ", datetime: "日時", slug: "スラッグ", gallery: "画像ギャラリー"
 };
-const sameItem = (a: CmsReleasePin, b: CmsReleasePin) => a.collectionId === b.collectionId && a.itemId === b.itemId;
 /** 版（schemaRevision）を除いて定義が同じか。一覧の更新で版だけ進んだ下書きを「変更あり」にしない。 */
 const sameDefinition = (a: CmsSchema, b: CmsSchema) => JSON.stringify({ ...a, schemaRevision: "" }) === JSON.stringify({ ...b, schemaRevision: "" });
 /** 保存で値が消える・変わるフィールドの名前。保存ボタンの近くに出す（確認の段階は足さない。#528）。 */
@@ -77,21 +59,41 @@ function definitionImpact(before: CmsSchema, after: CmsSchema) {
 }
 
 export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWorkspaceProps) {
+  const assets = useMemo(() => createManagedAssetLibrary(siteId), [siteId]);
+  // 画像の欄の「画像を選ぶ」で開く素材の画面。選ぶか閉じるまで adapter.chooseAsset を待たせる。
+  const [picker, setPicker] = useState<{ readonly resolve: (asset: LibraryAsset | null) => void } | null>(null);
+  const chooseAsset = useRef((signal: AbortSignal) => new Promise<LibraryAsset | null>((resolve) => {
+    const finish = (asset: LibraryAsset | null) => { signal.removeEventListener("abort", cancel); setPicker(null); resolve(asset); };
+    const cancel = () => finish(null);
+    if (signal.aborted) { resolve(null); return; }
+    signal.addEventListener("abort", cancel, { once: true });
+    setPicker({ resolve: finish });
+  }));
+  const adapter = useMemo(() => createManagedCmsAdapter({ projectId, siteId, publicOrigin: origin, assets, chooseAsset: (signal) => chooseAsset.current(signal) }),
+    [projectId, siteId, origin, assets]);
+  const renderRichText = useMemo(() => createStudioRichText(), []);
+  // 定義を保存したり、ごみ箱から戻したりしたら、コレクション画面を作り直して読み直す。
+  const [epoch, setEpoch] = useState(0);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const cmsPath = `/projects/${encodeURIComponent(projectId)}/sites/${encodeURIComponent(siteId)}/cms`;
+  return <section className="studio-site-cms" aria-label="CMS">
+    <CollectionWorkspace key={epoch} adapter={adapter} renderRichText={renderRichText} removeBehavior={{ toTrash: true, redirects: false }}
+      listActions={<button type="button" className="cw-button" aria-haspopup="dialog" onClick={() => setSettingsOpen(true)}><span aria-hidden="true">⚙</span>設定</button>}
+      itemLanguages={{ source: "日本語", target: "英語", targetHref: () => cmsPath,
+        renderTarget: ({ collectionId, itemId, onBack, registerBack }) => <Suspense fallback={<p role="status">英語の訳文を読み込んでいます…</p>}>
+          <ManagedCmsTranslation projectId={projectId} siteId={siteId} itemKey={cmsLocalizationItemKey(collectionId, itemId)} onBack={onBack} registerBack={registerBack} />
+        </Suspense> }} />
+    {settingsOpen && <ManagedCmsSettings projectId={projectId} siteId={siteId} onClose={() => setSettingsOpen(false)} onChanged={() => setEpoch((value) => value + 1)} />}
+    {picker && <ManagedAssetPicker assets={assets} siteId={siteId} onPick={(asset) => picker.resolve(asset)} onClose={() => picker.resolve(null)} />}
+  </section>;
+}
+
+/** 「⚙ 設定」: コレクションの定義（オーナー）とごみ箱。毎回の記事の作業の上には置かない（#678）。 */
+function ManagedCmsSettings({ projectId, siteId, onClose, onChanged }: { readonly projectId: string; readonly siteId: string; readonly onClose: () => void; readonly onChanged: () => void }) {
   const base = `/api/projects/${projectId}/sites/${siteId}/cms/v2`;
+  const baseId = useId();
   const [settings, setSettings] = useState<Settings | null>(null);
-  const [collectionId, setCollectionId] = useState("");
-  const [deleted, setDeleted] = useState(false);
-  const [list, setList] = useState<List>({ items: [], nextCursor: null });
-  const [item, setItem] = useState<CmsItemRevision | null>(null);
-  const [itemStatus, setItemStatus] = useState<ItemSummary | null>(null);
-  const [values, setValues] = useState<CollectionValues>({});
-  const [editorEpoch, setEditorEpoch] = useState(0);
-  const [references, setReferences] = useState<Readonly<Record<string, ReferenceCandidates>>>({});
-  const [publishing, setPublishing] = useState<"publish" | "withdraw" | null>(null);
-  const [pendingRelease, setPendingRelease] = useState<PendingRelease | null>(null);
-  const [definitionOpen, setDefinitionOpen] = useState(false);
-  const [preview, setPreview] = useState<Preview | null>(null);
-  const [showTranslation, setShowTranslation] = useState(false);
+  const [tab, setTab] = useState<"definition" | "trash">("definition");
   const [newCollection, setNewCollection] = useState({ label: "", slug: "" });
   const [schemaDraft, setSchemaDraft] = useState<CmsSchema | null>(null);
   /** 下書きの元にした定義。保存の基準版にし、読み直しで settings が進んでも、編集中の下書きの基準は動かさない。 */
@@ -100,34 +102,19 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
   const [schemaProblems, setSchemaProblems] = useState<CmsProblem[]>([]);
   const [schemaReplacements, setSchemaReplacements] = useState<Record<string, string>>({});
   const [schemaReplacementProblems, setSchemaReplacementProblems] = useState<Record<string, CmsProblem>>({});
+  const [trashCollectionId, setTrashCollectionId] = useState("");
+  const [trash, setTrash] = useState<List>({ items: [], nextCursor: null });
   const [busy, setBusy] = useState(false);
-  const assetLibrary = useMemo(() => createManagedAssetLibrary(siteId), [siteId]);
-  const renderRichText = useMemo(() => createStudioRichText(), []);
-  const timeZone = useMemo(() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Tokyo"; } catch { return "Asia/Tokyo"; } }, []);
-  const baseId = useId();
+  const [feedback, setFeedback] = useState("");
+  const dialog = useRef<HTMLDivElement>(null);
   const pendingKeys = useRef(new Map<string, string>());
   const pendingPlans = useRef(new Map<string, Confirmation>());
-  const requestedReferences = useRef(new Set<string>());
-  const [feedback, setFeedback] = useState("");
-  const currentCollection = settings?.schema.collections.find(({ id }) => id === collectionId);
-  const dirty = item !== null && JSON.stringify(item.values) !== JSON.stringify(values);
-  /** 反映待ちの公開が終わったとき、そのとき開いている一覧と項目だけを読み直す。 */
-  const view = useRef({ collectionId, deleted, itemId: item?.itemId ?? null, dirty });
-  view.current = { collectionId, deleted, itemId: item?.itemId ?? null, dirty };
-  const itemRevision = useRef<string | null>(null);
-  itemRevision.current = item?.revision ?? null;
-  const busyNow = useRef(false);
-  busyNow.current = busy;
   const editableSchema = schemaDraft ?? settings?.schema ?? null;
-  const editableCollection = editableSchema?.collections.find(({ id }) => id === schemaCollectionId)
-    ?? editableSchema?.collections.find(({ id }) => id === collectionId) ?? editableSchema?.collections[0];
+  const editableCollection = editableSchema?.collections.find(({ id }) => id === schemaCollectionId) ?? editableSchema?.collections[0];
   const schemaChanged = !!schemaBase && !!schemaDraft && !sameDefinition(schemaDraft, schemaBase);
   const impact = schemaBase && schemaDraft ? definitionImpact(schemaBase, schemaDraft) : { removed: [], converted: [] };
-  // 下書きに変更が無ければ、読み直した最新の定義に合わせる（変更があれば基準版を保ち、保存で競合として扱う）。
-  useEffect(() => {
-    if (!settings || !schemaDraft || !schemaBase || settings.schema.schemaRevision === schemaBase.schemaRevision || schemaChanged) return;
-    setSchemaDraft(settings.schema); setSchemaBase(settings.schema);
-  }, [settings]);
+  /** 「保存できない理由」で項目の名前を出す（読めたものだけ。ごみ箱の一覧を使う）。 */
+  const list = trash;
 
   async function call<T>(operation: string, input?: Record<string, unknown>, keyed = false, signal?: AbortSignal): Promise<T> {
     const signature = JSON.stringify([operation, input]);
@@ -158,12 +145,6 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
     }
   }
 
-  async function loadList(id: string, removed: boolean, cursor?: string, signal?: AbortSignal) {
-    if (!id) { setList({ items: [], nextCursor: null }); return; }
-    const result = await call<List>("cms.items.list", { collectionId: id, deleted: removed, ...(cursor ? { cursor } : {}) }, undefined, signal);
-    if (!signal?.aborted) setList((previous) => ({ items: cursor ? [...previous.items, ...result.items] : result.items, nextCursor: result.nextCursor }));
-  }
-
   async function loadSettings(signal?: AbortSignal) {
     const [discovery, schema, current] = await Promise.all([
       call<CmsDiscovery>("discover", undefined, undefined, signal), call<CmsSchema>("cms.schema.read", {}, undefined, signal),
@@ -174,6 +155,20 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
     return next;
   }
 
+  async function loadTrash(id: string, cursor?: string, signal?: AbortSignal) {
+    if (!id) { setTrash({ items: [], nextCursor: null }); return; }
+    const result = await call<List>("cms.items.list", { collectionId: id, deleted: true, ...(cursor ? { cursor } : {}) }, undefined, signal);
+    if (!signal?.aborted) setTrash((previous) => ({ items: cursor ? [...previous.items, ...result.items] : result.items, nextCursor: result.nextCursor }));
+  }
+  async function restore(summary: ItemSummary) {
+    if (!settings) return;
+    await call("cms.items.restore", { collectionId: trashCollectionId, itemId: summary.id, expectedRevision: summary.revision, locale: settings.current.locale,
+      contractVersion: 2, expectedSchemaRevision: settings.schema.schemaRevision }, true);
+    await loadTrash(trashCollectionId);
+    setFeedback(`「${summary.title || "無題"}」を下書きに戻しました。`);
+    onChanged();
+  }
+
   useEffect(() => {
     const controller = new AbortController();
     void (async () => {
@@ -181,79 +176,16 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
       try {
         const next = await loadSettings(controller.signal);
         if (controller.signal.aborted) return;
-        const id = next.schema.collections[0]?.id ?? "";
-        setCollectionId(id);
-        await loadList(id, false, undefined, controller.signal);
-      } catch (error) {
-        if (!controller.signal.aborted) setFeedback(failureMessage(error));
-      } finally {
-        if (!controller.signal.aborted) setBusy(false);
-      }
+        const first = next.schema.collections[0]?.id ?? "";
+        setSchemaDraft(next.schema); setSchemaBase(next.schema); setSchemaCollectionId(first); setTrashCollectionId(first);
+        if (!next.owner) setTab("trash");
+        await loadTrash(first, undefined, controller.signal);
+      } catch (error) { if (!controller.signal.aborted) setFeedback(failureMessage(error)); }
+      finally { if (!controller.signal.aborted) setBusy(false); }
     })();
+    dialog.current?.focus();
     return () => controller.abort();
   }, [base]);
-
-  // 「一覧を更新」は置かず、画面に戻ったときに一覧と状態を読み直す（開いている項目の入力は書き換えない。#678）。
-  useEffect(() => {
-    // focus と visibilitychange は続けて届くので、読み直しの途中なら重ねない。
-    let reading = false;
-    const onReturn = () => {
-      if (document.visibilityState === "hidden" || reading || busyNow.current) return;
-      reading = true;
-      const shown = view.current, startRevision = itemRevision.current;
-      void (async () => {
-        try {
-          await Promise.all([loadSettings(), loadList(shown.collectionId, shown.deleted)]);
-          if (!shown.itemId || shown.dirty || view.current.itemId !== shown.itemId) return;
-          const read = await call<ItemRead>("cms.items.read", { collectionId: shown.collectionId, itemId: shown.itemId });
-          // 読む間に保存・公開・切替・入力があれば、この結果は古いので使わない（保存した内容を巻き戻さない）。
-          if (view.current.itemId !== shown.itemId || view.current.dirty || busyNow.current || itemRevision.current !== startRevision) return;
-          setItemStatus(read.summary);
-          // ほかの人が保存した内容に合わせる。
-          if (read.item.revision !== startRevision) showItemKeepingFeedback(read.item, read.summary);
-        } catch { /* 表示の更新だけ。操作のときにもう一度読む。 */ }
-        finally { reading = false; }
-      })();
-    };
-    window.addEventListener("focus", onReturn);
-    document.addEventListener("visibilitychange", onReturn);
-    return () => { window.removeEventListener("focus", onReturn); document.removeEventListener("visibilitychange", onReturn); };
-  }, [base]);
-
-  useEffect(() => {
-    if (!item || !currentCollection) return;
-    for (const field of currentCollection.fields) {
-      if (field.type === "reference" && !requestedReferences.current.has(field.collectionId)) void loadReferences(field.collectionId);
-    }
-  }, [item, currentCollection, references]);
-
-  useEffect(() => {
-    if (!pendingRelease) return;
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined, attempts = 0;
-    const check = async () => {
-      let state = "pending";
-      try {
-        state = (await call<{ delivery: { state: string } }>("cms.release.status", { operationId: pendingRelease.operationId }, false, controller.signal)).delivery.state;
-      } catch { if (controller.signal.aborted) return; }
-      if (controller.signal.aborted) return;
-      if (state === "pending" && ++attempts < RELEASE_POLL_LIMIT) { timer = setTimeout(() => void check(), RELEASE_POLL_MS); return; }
-      setPendingRelease(null);
-      setFeedback(state === "pending" ? "反映の完了を確認できませんでした。少し待ってから画面を読み込み直して、状態を確かめてください。"
-        : releaseMessage(state, pendingRelease.withdraw, pendingRelease.title));
-      const shown = view.current;
-      try {
-        // 公開中の版（「公開を取り下げる」の表示の元）も読み直す。
-        await Promise.all([loadSettings(controller.signal), loadList(shown.collectionId, shown.deleted, undefined, controller.signal)]);
-        if (shown.itemId === pendingRelease.itemId && !controller.signal.aborted) {
-          const summary = (await call<ItemRead>("cms.items.read", { collectionId: shown.collectionId, itemId: shown.itemId }, false, controller.signal)).summary;
-          if (!controller.signal.aborted && view.current.itemId === shown.itemId) setItemStatus(summary);
-        }
-      } catch { /* 状態の表示だけ。画面に戻ったときにも読み直す。 */ }
-    };
-    timer = setTimeout(() => void check(), RELEASE_POLL_MS);
-    return () => { controller.abort(); if (timer !== undefined) clearTimeout(timer); };
-  }, [pendingRelease]);
 
   function run(action: () => Promise<void>) {
     if (busy) return;
@@ -261,136 +193,10 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
     setFeedback("");
     void action().catch((error) => setFeedback(failureMessage(error))).finally(() => setBusy(false));
   }
-  function showItemKeepingFeedback(next: CmsItemRevision, summary: ItemSummary) {
-    setItem(next); setItemStatus(summary); setValues(next.values); setEditorEpoch((epoch) => epoch + 1);
-  }
-  function showItem(next: CmsItemRevision | null, summary: ItemSummary | null = null) {
-    setShowTranslation(false);
-    setItem(next); setItemStatus(summary); setValues(next?.values ?? {});
-    setEditorEpoch((epoch) => epoch + 1); setPreview(null);
-  }
-  function confirmDiscardChanges(): boolean {
-    if (!dirty) return true;
-    if (!window.confirm("保存していない変更を破棄して切り替えますか？")) return false;
-    setValues(item!.values);
-    setEditorEpoch((epoch) => epoch + 1);
-    return true;
-  }
-  /** 項目の作成・保存・削除の後は、そのコレクションを参照先にする欄の候補（項目名）を読み直す。 */
-  function invalidateReferences(targetId: string) {
-    requestedReferences.current.delete(targetId);
-    setReferences((previous) => {
-      if (!(targetId in previous)) return previous;
-      const next = { ...previous };
-      delete next[targetId];
-      return next;
-    });
-  }
-  /** 参照の欄に出す候補（参照先コレクションの項目名）。参照先ごとに1回だけ全ページを読む。 */
-  async function loadReferences(targetId: string) {
-    requestedReferences.current.add(targetId);
-    setReferences((previous) => ({ ...previous, [targetId]: { status: "loading" } }));
-    try {
-      const items: CollectionItemSummary[] = [];
-      let cursor: string | null = null;
-      do {
-        const page: List = await call<List>("cms.items.list", { collectionId: targetId, deleted: false, ...(cursor ? { cursor } : {}) });
-        items.push(...page.items.map(referenceSummary));
-        cursor = page.nextCursor;
-      } while (cursor && items.length < 500);
-      setReferences((previous) => ({ ...previous, [targetId]: { status: "ready", items } }));
-    } catch (error) {
-      requestedReferences.current.delete(targetId);
-      setReferences((previous) => ({ ...previous, [targetId]: { status: error instanceof RequestFailed && error.status === 403 ? "forbidden" : "error" } }));
-    }
-  }
-  async function readItem(id: string) {
-    return call<ItemRead>("cms.items.read", { collectionId, itemId: id });
-  }
-  async function refresh() {
-    if (!confirmDiscardChanges()) return;
-    requestedReferences.current.clear(); setReferences({});
-    const next = await loadSettings();
-    const id = next.schema.collections.some(({ id }) => id === collectionId) ? collectionId : next.schema.collections[0]?.id ?? "";
-    if (id !== collectionId) { showItem(null); setCollectionId(id); }
-    await loadList(id, deleted);
-    if (item && id === collectionId) {
-      const selected = await readItem(item.itemId);
-      showItem(selected.item, selected.summary);
-    }
-  }
-  async function create() {
-    if (!confirmDiscardChanges()) return;
-    const next = await call<{ item: CmsItemRevision }>("cms.items.create",
-      { collectionId, contractVersion: 2, expectedSchemaRevision: settings!.schema.schemaRevision }, true);
-    showItem(next.item, { id: next.item.itemId, title: "", revision: next.item.revision, removedAt: null, scheduleId: null, status: "draft", scheduledAt: null });
-    invalidateReferences(collectionId);
-    await loadList(collectionId, false);
-  }
-  async function save() {
-    const { itemId, revision, locale, schemaRevision } = item!;
-    const next = await call<{ item: CmsItemRevision }>("cms.items.save",
-      { collectionId, itemId, locale, contractVersion: 2, expectedSchemaRevision: schemaRevision, expectedRevision: revision, values }, true);
-    showItem(next.item, itemStatus ? { ...itemStatus, revision: next.item.revision, status: itemStatus.status === "published" ? "changed" : itemStatus.status } : null);
-    invalidateReferences(collectionId);
-    await loadList(collectionId, false);
-    setFeedback("下書きを保存しました。");
-  }
-  /** 予約公開は owner の決定で無くした（#678）。公開と取り下げだけを、その場で反映する。 */
-  async function release(withdraw: boolean) {
-    const draft = item!, operation = "cms.release.apply";
-    const signature = JSON.stringify([operation, draft.revision, withdraw]);
-    const { plan } = await applyPlan<{ result: { releaseId: string } }>(signature, operation, async () => {
-      const now = await call<Current>("cms.release.current", {}), snapshot = now.snapshot;
-      const selected = (snapshot?.items ?? []).filter((pin) => !sameItem(pin, draft));
-      const pins = await Promise.all(selected.map(async ({ revision, itemId, collectionId, values }) => {
-        if (snapshot?.schema.schemaRevision === draft.schemaRevision) return { revision, itemId, collectionId };
-        const latest = (await call<{ item: CmsItemRevision }>("cms.items.read", { collectionId, itemId })).item;
-        if (!snapshot || !cmsDraftMatchesPublishedValues(snapshot.schema, collectionId, latest.values, values)) {
-          throw new RequestFailed(409, "定義の更新前に公開した内容があります。現在の定義で公開する項目を確認してください。");
-        }
-        return { revision: latest.revision, itemId, collectionId };
-      }));
-      if (!withdraw) pins.push({ itemId: draft.itemId, collectionId, revision: draft.revision });
-      const oldPath = snapshot?.items.find((pin) => sameItem(pin, draft))?.path;
-      const path = collectionPublicPath(currentCollection!, draft.values);
-      const redirects = redirectsForCmsRelease(snapshot?.redirects ?? [], oldPath ?? null, path, withdraw);
-      const input = { locale: now.locale, schemaRevision: draft.schemaRevision, routeTableRevision: now.routeTableRevision,
-        expectedReleaseId: snapshot?.releaseId ?? null, items: pins, redirects };
-      return (await call<{ plan: Confirmation }>("cms.release.plan", input)).plan;
-    });
-    await refresh();
-    // 公開は通常この要求の中で反映まで終わる。終わらなかったときだけ、完了まで状態を読み直す。
-    const status = await call<{ delivery: { state: string } }>("cms.release.status", { operationId: plan.operationId });
-    if (status.delivery.state === "pending") {
-      setPendingRelease({ itemId: draft.itemId, title: String(draft.values[currentCollection!.titleField] ?? ""), operationId: plan.operationId, withdraw });
-    }
-    setFeedback(releaseMessage(status.delivery.state, withdraw));
-  }
-  async function publishItem(withdraw: boolean) {
-    setPublishing(withdraw ? "withdraw" : "publish");
-    try { await release(withdraw); } finally { setPublishing(null); }
-  }
-  async function remove(summary: ItemSummary, restore: boolean) {
-    if (!confirmDiscardChanges()) return;
-    const { schema, current } = settings!;
-    await call(restore ? "cms.items.restore" : "cms.items.remove",
-      { collectionId, itemId: summary.id, expectedRevision: summary.revision, locale: current.locale,
-        contractVersion: 2, expectedSchemaRevision: schema.schemaRevision }, true);
-    showItem(null);
-    invalidateReferences(collectionId);
-    await loadList(collectionId, deleted);
-    setFeedback(restore ? "下書きへ復元しました。" : "ごみ箱へ移しました。");
-  }
   function updateSchemaDraft(update: (schema: CmsSchema) => CmsSchema) {
     if (!settings) return;
     const next = update(schemaDraft ?? settings.schema);
     setSchemaDraft(next);
-  }
-  function startSchemaEditing() {
-    if (!settings) return;
-    setSchemaDraft(settings.schema); setSchemaBase(settings.schema); setSchemaCollectionId(collectionId || settings.schema.collections[0]?.id || "");
-    setSchemaProblems([]); setSchemaReplacements({}); setSchemaReplacementProblems({});
   }
   function prepareNewCollection() {
     if (!settings || !newCollection.label.trim() || !/^[a-z0-9]+(-[a-z0-9]+)*$/u.test(newCollection.slug)) return;
@@ -420,7 +226,7 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
   }
   /** 定義の保存。サーバーが全項目を新しい定義へ移せるかを確かめ、問題が無ければそのまま反映する。 */
   async function saveSchema() {
-    if (!settings || !confirmDiscardChanges()) return;
+    if (!settings) return;
     const candidate = schemaDraft ?? settings.schema, baseSchema = schemaBase ?? settings.schema;
     if (sameDefinition(candidate, baseSchema)) { setFeedback("定義に変更はありません。"); return; }
     const replacements = schemaReplacementInput(candidate);
@@ -448,11 +254,10 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
       throw error;
     }
     const next = await loadSettings();
-    const selected = next.schema.collections.some(({ id }) => id === schemaCollectionId) ? schemaCollectionId : next.schema.collections[0]?.id ?? "";
-    showItem(null); setCollectionId(selected); await loadList(selected, false);
-    requestedReferences.current.clear(); setReferences({});
+    if (!next.schema.collections.some(({ id }) => id === schemaCollectionId)) setSchemaCollectionId(next.schema.collections[0]?.id ?? "");
     setSchemaDraft(next.schema); setSchemaBase(next.schema); setSchemaProblems([]); setSchemaReplacements({}); setSchemaReplacementProblems({});
     setFeedback("保存しました。");
+    onChanged();
   }
   function updateField(collectionIdValue: string, fieldId: string, update: (field: CmsCollection["fields"][number]) => CmsCollection["fields"][number]) {
     updateSchemaDraft((schema) => ({ ...schema, collections: schema.collections.map((collection) => collection.id !== collectionIdValue ? collection : {
@@ -510,39 +315,36 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
       : existing;
     updateField(collection.id, fieldId, () => next);
   }
-  async function selectCollection(id: string, discardConfirmed = false) {
-    if (!discardConfirmed && !confirmDiscardChanges()) return;
-    showItem(null); setCollectionId(id); setDeleted(false);
-    await loadList(id, false);
-  }
 
-  // 項目を開いているときは、結果を保存・公開のボタンのすぐ下に出す。
-  const feedbackNearDefinition = definitionOpen;
-  const feedbackNearItem = !feedbackNearDefinition && item !== null && !showTranslation;
-  const fieldContext = (collection: CmsCollection, itemId: string): FieldContext => ({
-    baseId, timeZone, pathPrefix: collection.pathField ? null : collection.pathPrefix, isTitle: false, publishedSlug: null, redirect: null,
-    self: { collectionId: collection.id, itemId }, imageSrc: () => null,
-    upload: async () => ({ error: NO_BODY_IMAGE }), uploadAsset: async () => ({ error: NO_BODY_IMAGE }),
-    references: (id) => references[id] ?? { status: "loading" }, retryReferences: (id) => void loadReferences(id),
-    renderRichText, sanitize: sanitizeBody
-  });
-
-  return <section className="studio-native-cms" aria-label="CMS">
-    {feedback && !feedbackNearItem && !feedbackNearDefinition && <p role="status">{feedback}</p>}
-    {!settings ? busy ? <p role="status">CMS を読み込んでいます…</p> : <button onClick={() => run(refresh)}>再読み込み</button> : <>
-      <div className="studio-site-hub-actions">
-        <label>コレクション <select value={collectionId} disabled={busy || !settings.schema.collections.length}
-          onChange={(event) => { const id = event.target.value; run(() => selectCollection(id)); }}>
+  // 保存していない定義の変更があるときは、閉じる前に確かめる（背景・Esc・× のどれでも）。
+  const close = () => {
+    if (busy) return;
+    if (schemaChanged && !window.confirm("保存していないコレクションの変更があります。閉じると変更は消えます。閉じますか？")) return;
+    onClose();
+  };
+  return <div className="studio-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) close(); }}>
+    <div ref={dialog} className="studio-dialog studio-native-cms-settings" role="dialog" aria-modal="true" aria-labelledby={`${baseId}-settings-title`} tabIndex={-1}
+      onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); close(); } }}>
+      <header className="studio-native-cms-settings-head">
+        <h2 id={`${baseId}-settings-title`}>設定</h2>
+        <button type="button" aria-label="閉じる" onClick={close} disabled={busy}>×</button>
+      </header>
+      {settings && <div className="studio-native-cms-tabs" role="tablist" aria-label="設定の種類">
+        {settings.owner && <button type="button" role="tab" aria-selected={tab === "definition"} onClick={() => setTab("definition")}>コレクション</button>}
+        <button type="button" role="tab" aria-selected={tab === "trash"} onClick={() => setTab("trash")}>ごみ箱</button>
+      </div>}
+      {!settings ? <p role="status">{busy ? "読み込んでいます…" : feedback}</p> : tab === "trash" ? <div className="studio-native-cms-trash">
+        {settings.schema.collections.length > 1 && <label>コレクション <select value={trashCollectionId} disabled={busy}
+          onChange={(event) => { const id = event.target.value; setTrashCollectionId(id); run(() => loadTrash(id)); }}>
           {settings.schema.collections.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
-        </select></label>
-        {origin && settings.current.snapshot && <a href={origin + settings.current.collectionRoot} target="_blank" rel="noreferrer">公開ページを開く</a>}
-      </div>
-      {settings.owner && <details className="studio-native-cms-definition" onToggle={(event) => {
-        const open = event.currentTarget.open;
-        setDefinitionOpen(open);
-        if (open && !schemaDraft) startSchemaEditing();
-      }}>
-        <summary>コレクションの設定</summary>
+        </select></label>}
+        {trash.items.length === 0 ? <p>ごみ箱は空です。</p> : <ul aria-label="ごみ箱">{trash.items.map((summary) => <li key={summary.id}>
+          <span>{summary.title || "無題"}</span>
+          <button type="button" disabled={busy} onClick={() => run(() => restore(summary))}>下書きに戻す</button>
+        </li>)}</ul>}
+        {trash.nextCursor && <button type="button" disabled={busy} onClick={() => run(() => loadTrash(trashCollectionId, trash.nextCursor!))}>次の項目を表示</button>}
+        {feedback && <p className="studio-native-cms-feedback" role="status">{feedback}</p>}
+      </div> : <>
         {editableSchema && <div className="studio-native-cms-schema">
           {editableSchema.collections.length > 1 && <label>設定するコレクション <select disabled={busy} value={editableCollection?.id ?? ""} onChange={(event) => setSchemaCollectionId(event.target.value)}>
             {editableSchema.collections.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
@@ -582,7 +384,9 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
                   <select aria-label="種類" value={field.type} onChange={(event) => changeFieldType(editableCollection, field.fieldId, event.target.value)}>
                     {CMS_FIELD_TYPES.map((type) => <option key={type} value={type}>{CMS_FIELD_LABELS[type]}</option>)}
                   </select>
-                  <label className="studio-native-cms-required"><input type="checkbox" checked={field.required ?? false} onChange={(event) => updateField(editableCollection.id, field.fieldId, (current) => ({ ...current, required: event.target.checked }))} /> 必須</label>
+                  {field.placement === "hidden"
+                    ? <span className="studio-native-cms-hidden-mark" title="項目の画面に出さない欄です（値は保ちます）">非表示</span>
+                    : <label className="studio-native-cms-required"><input type="checkbox" checked={field.required ?? false} onChange={(event) => updateField(editableCollection.id, field.fieldId, (current) => ({ ...current, required: event.target.checked }))} /> 必須</label>}
                   <span className="studio-native-cms-row-actions">
                     <button type="button" aria-label="上へ" title="上へ" disabled={busy || index === 0} onClick={() => reorderField(editableCollection.id, field.fieldId, -1)}>↑</button>
                     <button type="button" aria-label="下へ" title="下へ" disabled={busy || index === editableCollection.fields.length - 1} onClick={() => reorderField(editableCollection.id, field.fieldId, 1)}>↓</button>
@@ -591,6 +395,12 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
                   </span>
                   <details className="studio-native-cms-field-more">
                     <summary>詳細</summary>
+                    <label><input type="checkbox" checked={field.placement === "hidden"} disabled={field.fieldId === editableCollection.titleField}
+                      onChange={(event) => updateField(editableCollection.id, field.fieldId, (current) => {
+                        // 非表示の欄は必須にできない（入力できない欄で公開が止まらないように）。
+                        if (!event.target.checked) return { ...current, placement: "main" };
+                        const { required: _required, ...rest } = current; return { ...rest, placement: "hidden" };
+                      })} /> 項目の画面に出さない（移行用の欄など。値は保ちます）</label>
                     <label>補足 <input value={field.hint ?? ""} maxLength={600} placeholder="入力欄の下に出す説明" onChange={(event) => updateField(editableCollection.id, field.fieldId, (current) => {
                       if (event.target.value) return { ...current, hint: event.target.value };
                       const { hint: _hint, ...rest } = current; return rest;
@@ -617,7 +427,7 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
               const field = problem.collectionId && problem.fieldId
                 ? editableSchema.collections.find(({ id }) => id === problem.collectionId)?.fields.find(({ fieldId }) => fieldId === problem.fieldId) : undefined;
               const itemTitle = problem.itemId ? list.items.find(({ id }) => id === problem.itemId)?.title : undefined;
-              const where = [problem.itemId ? `「${itemTitle || "無題の項目"}」` : null, field ? `「${field.label}」` : null].filter(Boolean).join("の");
+              const where = [problem.itemId ? itemTitle !== undefined ? `「${itemTitle || "無題"}」` : "ある項目" : null, field ? `「${field.label}」` : null].filter(Boolean).join("の");
               const replacementKey = `${problem.locale}/${problem.collectionId}/${problem.itemId}/${problem.fieldId}`;
               const listValue = field && ["image", "gallery", "select", "reference", "tags"].includes(field.type);
               return <li key={`${problem.code}/${problem.collectionId}/${problem.itemId}/${problem.fieldId}/${index}`}>
@@ -637,95 +447,14 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
           </p>}
           <div className="studio-site-hub-actions">
             <button type="button" disabled={busy || !schemaChanged} onClick={() => run(saveSchema)}
-              aria-describedby={impact.removed.length > 0 || impact.converted.length > 0 ? `${baseId}-schema-impact` : undefined}>保存</button>
+              aria-describedby={impact.removed.length > 0 || impact.converted.length > 0 ? `${baseId}-schema-impact` : undefined} className="studio-native-cms-primary">保存</button>
             <button type="button" disabled={busy || !schemaChanged} onClick={() => { setSchemaDraft(settings.schema); setSchemaBase(settings.schema); setSchemaProblems([]); setSchemaReplacements({}); setSchemaReplacementProblems({}); }}>変更を取り消す</button>
           </div>
-          {feedback && feedbackNearDefinition && <p className="studio-native-cms-feedback" role="status">{feedback}</p>}
-        </div>}
-      </details>}
-      {currentCollection && <div className="studio-native-cms-columns">
-        <div>
-          <div className="studio-site-hub-actions">
-            <button disabled={busy} aria-pressed={deleted} onClick={() => run(async () => {
-              if (!confirmDiscardChanges()) return;
-              showItem(null); setDeleted(!deleted); await loadList(collectionId, !deleted);
-            })}>{deleted ? "項目一覧に戻る" : "ごみ箱"}</button>
-            {!deleted && currentCollection.capabilities.create && <button disabled={busy} onClick={() => run(create)}>項目を追加</button>}
-          </div>
-          {list.items.length === 0 && <p>{deleted ? "ごみ箱は空です。" : "項目がありません。"}</p>}
-          <ul aria-label={deleted ? "ごみ箱" : "項目一覧"}>
-            {list.items.map((summary) => <li key={summary.id}>
-              {deleted ? <><span>{summary.title || "無題"}</span> <button disabled={busy} onClick={() => run(() => remove(summary, true))}>復元</button></>
-                : <button disabled={busy} aria-current={item?.itemId === summary.id ? "true" : undefined}
-                  onClick={() => run(async () => {
-                    if (!confirmDiscardChanges()) return;
-                    const selected = await readItem(summary.id);
-                    showItem(selected.item, selected.summary);
-                  })}>
-                  {summary.title || "無題"} <small>{STATUS[summary.status]}{summary.scheduledAt && summary.status !== "scheduled" ? "・予約あり" : ""}</small>
-                </button>}
-            </li>)}
-          </ul>
-          {list.nextCursor && <button disabled={busy} onClick={() => run(() => loadList(collectionId, deleted, list.nextCursor!))}>次の項目を表示</button>}
-        </div>
-        {item && <div className="studio-native-cms-item">
-          {showTranslation ? <>
-            <button type="button" disabled={busy} onClick={() => setShowTranslation(false)}>日本語 CMS に戻る</button>
-            <Suspense fallback={<p>翻訳を読み込んでいます…</p>}>
-              <ManagedCmsTranslation projectId={projectId} siteId={siteId}
-                itemKey={cmsLocalizationItemKey(collectionId, item.itemId)}
-                onBack={() => setShowTranslation(false)} registerBack={() => {}} />
-            </Suspense>
-          </> : <>
-          <div className="studio-site-hub-actions">
-            {(item.locale === "ja" || item.locale === "en") && <button type="button" disabled={busy || dirty} onClick={() => setShowTranslation(true)}>
-              {item.locale === "ja" ? "English の訳文" : "日本語の訳文"}
-            </button>}
-          </div>
-          <form className="nw-collection studio-native-cms-form" onSubmit={(event) => { event.preventDefault(); run(save); }}>
-            <fieldset className="studio-native-cms-fields" disabled={busy}>
-              {currentCollection.fields.map((field) => <CmsFieldEditor key={`${collectionId}/${item.itemId}/${item.revision}/${field.fieldId}/${editorEpoch}`} siteId={siteId} assets={assetLibrary} field={field} value={values[field.fieldId] ?? null}
-                context={fieldContext(currentCollection, item.itemId)} disabled={busy} update={(value) => setValues((previous) => ({ ...previous, [field.fieldId]: value }))} />)}
-            </fieldset>
-            <button className="cw-button" disabled={busy || !dirty}>下書きを保存</button>
-          </form>
-          <div className="studio-site-hub-actions studio-native-cms-publish">
-            <button disabled={busy || dirty} onClick={() => run(async () => {
-              const { previewId } = await call<{ previewId: string }>("cms.preview.prepare",
-                { collectionId, itemId: item.itemId, revision: item.revision });
-              setPreview((await call<{ preview: Preview }>("cms.preview.read", { previewId })).preview);
-            })}>下書きをプレビュー</button>
-            <button disabled={busy || dirty || pendingRelease?.itemId === item.itemId} onClick={() => run(() => publishItem(false))}>
-              {publishing === "publish" ? "公開しています…" : "公開する"}</button>
-            {settings.current.snapshot?.items.some((pin) => sameItem(pin, item)) &&
-              <button disabled={busy || dirty || pendingRelease?.itemId === item.itemId} onClick={() => run(() => publishItem(true))}>
-                {publishing === "withdraw" ? "取り下げています…" : "公開を取り下げる"}</button>}
-          </div>
-          {itemStatus && <p className="studio-native-cms-state">状態: {pendingRelease?.itemId === item.itemId ? STATUS.publishing : STATUS[itemStatus.status] ?? itemStatus.status}
-            {itemStatus.scheduledAt && itemStatus.status !== "scheduled" ? "・予約あり" : ""}{dirty ? "・保存していない変更あり" : ""}</p>}
           {feedback && <p className="studio-native-cms-feedback" role="status">{feedback}</p>}
-          {preview && <section aria-label="下書きプレビュー">
-            <h2>{preview.title || "無題"}</h2>
-            {preview.fields.map(({ label, text }, index) => <div key={index}><strong>{label}</strong><p>{text}</p></div>)}
-            <button type="button" onClick={() => setPreview(null)}>プレビューを閉じる</button>
-          </section>}
-
-          {itemStatus && <div className="studio-site-hub-actions">
-            {/* 予約を作る入口は無くした（#678）。サーバーの予約を外す #528 までは、残っている予約だけを見せて取り消せるようにする。 */}
-            {itemStatus.scheduleId && <button disabled={busy} onClick={() => run(async () => {
-              if (!confirmDiscardChanges()) return;
-              await call("cms.schedule.cancel", { scheduleId: itemStatus.scheduleId }, true);
-              await refresh();
-              setFeedback("予約を取り消しました。");
-            })}>予約を取り消す</button>}
-            {itemStatus.status === "draft" && !itemStatus.scheduleId && currentCollection.capabilities.remove &&
-              <button disabled={busy || dirty} onClick={() => run(() => remove(itemStatus, false))}>ごみ箱へ移す</button>}
-          </div>}
-          </>}
         </div>}
-      </div>}
-    </>}
-  </section>;
+      </>}
+    </div>
+  </div>;
 }
 
 function CmsSchemaFieldOptions({ field, collections, disabled, update }: {
@@ -775,17 +504,4 @@ function CmsSchemaFieldOptions({ field, collections, disabled, update }: {
   </>;
   if (field.type === "gallery") return <label>説明欄の名前 <input disabled={disabled} value={field.captionLabel} maxLength={80} onChange={(event) => update({ ...field, captionLabel: event.target.value })} /></label>;
   return null;
-}
-
-/**
- * 項目の値の入力。画像は Studio の素材ライブラリ、それ以外は鎌倉の CMS と同じ部品（本文はリッチテキスト、
- * 選択肢・参照は名前、タグは札、日時は日付と時刻）で、スタッフが読める形のまま編集する。
- */
-function CmsFieldEditor({ field, value, disabled, update, siteId, assets, context }: {
-  siteId: string; assets: AssetLibraryAdapter; context: FieldContext;
-  field: CmsCollection["fields"][number]; value: CollectionValue; disabled: boolean; update: (value: CollectionValue) => void;
-}) {
-  if (field.type === "image") return <CmsImageField label={field.label} value={value} disabled={disabled} siteId={siteId} assets={assets} update={update} />;
-  if (field.type === "gallery") return <CmsGalleryField label={field.label} captionLabel={field.captionLabel} value={value} disabled={disabled} siteId={siteId} assets={assets} update={update} />;
-  return <FieldView field={field} value={value} error={undefined} context={context} onChange={update} />;
 }

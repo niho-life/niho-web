@@ -6,7 +6,7 @@ import { editDocument, nodeAt, walkNodes, type EditorOperation, type NodePath } 
 import { StyleInspector, type StyleInspectorProps } from "./editor-style-inspector.js";
 import type { EditorBlockRegistry } from "./editor-types.js";
 import { declarationsAt } from "./style-model.js";
-import { isStyleProperty, richTextStyleParts, richTextStyleTags } from "./style-values.js";
+import { isStyleProperty, richTextStyleParts, richTextStyleTags, richTextUnsupportedProperties } from "./style-values.js";
 import type { ElementNode, ElementTag, NodeStyle, PageDocument, PageNode, RichTextStylePart } from "./types.js";
 import { DocumentValidationError } from "./validation-utils.js";
 
@@ -90,7 +90,7 @@ function replaceAt(nodes: readonly PageNode[], path: NodePath, next: PageNode): 
   return nodes.map((node, at) => at !== index ? node : !rest.length ? next : node.type === "element" ? { ...node, children: replaceAt(node.children, rest, next) } : node);
 }
 /** StyleInspector に渡す、エディターの段・表示幅・入力中の状態。fieldKey は本文の要素の種類ごとに分ける。 */
-export type RichTextStyleContext = Pick<StyleInspectorProps, "tiers" | "tier" | "setTier" | "range" | "setRange" | "width" | "setWidth" | "pending" | "fieldKey" | "disabled" | "tierLocked" | "tab">;
+export type RichTextStyleContext = Pick<StyleInspectorProps, "tiers" | "tier" | "width" | "setWidth" | "pending" | "fieldKey" | "disabled" | "tab">;
 /** 選んだ本文の要素の見た目。base / responsive だけを持つため、StyleInspector は表示領域と同じ範囲（scope="slot"）で出す。 */
 export function RichTextPartInspector({ document, node, path, part, blocks, saved, back, apply, preview, reason, notify, style }: {
   document: PageDocument; node: ElementNode; path: NodePath; part: RichTextStylePart; blocks: EditorBlockRegistry;
@@ -130,7 +130,7 @@ export function RichTextPartInspector({ document, node, path, part, blocks, save
     <h2 ref={heading} tabIndex={-1}>本文の要素 · {richTextPartLabels[part]}</h2>
     <div className="e-actions"><button type="button" disabled={style.disabled} onClick={back}>要素全体に戻る</button></div>
     {partHints[part] && <p className="e-help">{partHints[part]}に効きます。</p>}
-    <StyleInspector {...style} scope="slot" document={view.document} node={view.node} path={path} blocks={blocks} saved={savedPart} apply={run} preview={draft}
+    <StyleInspector {...style} scope="slot" omit={richTextUnsupportedProperties.filter(isStyleProperty)} document={view.document} node={view.node} path={path} blocks={blocks} saved={savedPart} apply={run} preview={draft}
       reason={(field) => reason(field === "style" || field.startsWith("style.") ? `style.richText.${part}${field.slice(5)}` : field)} notify={notify} />
   </>;
 }

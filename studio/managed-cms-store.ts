@@ -4,7 +4,7 @@ import { collectCmsReleaseAssetReferences, parseCmsReleaseAssetManifest, parseCm
 import { parseCmsPublicAssets } from "../src/cms-v2-assets.js";
 import type { AssetReference } from "../src/types.js";
 import type { ManagedD1 } from "./managed-sites.js";
-import { MIGRATED_PROVIDER, STUDIO_UPLOAD_PROVIDER, resolveStudioAssets, studioAssetDimensions } from "./managed-assets.js";
+import { MIGRATED_PROVIDER, STUDIO_UPLOAD_PROVIDER, resolveStudioAssets, studioAssetDimensions, studioAssetReferencesInUrls } from "./managed-assets.js";
 
 export type CmsBucket = {
   get(key: string): Promise<{ json<T>(): Promise<T>; text(): Promise<string>; arrayBuffer(): Promise<ArrayBuffer> } | null>;
@@ -131,6 +131,11 @@ export class CmsStore {
 
   migratedPublicAssets(siteId: string, references: readonly AssetReference[]): Promise<CmsPublicAsset[]> {
     return this.migratedPublicAssetResolver(siteId)(references);
+  }
+
+  /** 本文などに URL で置いた、この Site の Studio 素材。素材の記録にある ID だけを返し、別の Site の素材は含めない。 */
+  async studioAssetsForUrls(siteId: string, urls: Iterable<string>): Promise<CmsPublicAsset[]> {
+    return resolveStudioAssets(this.db, siteId, studioAssetReferencesInUrls(urls, this.publicOrigin), this.publicOrigin);
   }
 
   /** Reuse the immutable migration manifest across routes in one publication. */

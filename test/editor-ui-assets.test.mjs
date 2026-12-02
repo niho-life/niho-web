@@ -255,10 +255,10 @@ test("Alt-drag duplicates and moves to another parent in one undo step", async (
   } finally { await app.cleanup(); }
 });
 
-test("spacing handles preview without history and commit only to the selected breakpoint", async () => {
+test("spacing handles preview without history and commit to the shown width with the inspector's rule", async () => {
   const app = await setup();
   try {
-    await clickCanvas("hero"); await editorTab("ボックス"); await click("タブレット 768px〜");
+    await clickCanvas("hero"); await editorTab("ボックス"); await change(document.querySelector('[aria-label="表示幅"]'), "768");
     const canvas = canvasBody(), handle = (property) => canvas.querySelector(`[data-spacing="${property}"]`);
     const hero = canvasNode("hero"), originalStyle = hero.getAttribute("style");
     assert.ok(handle("paddingTop")); assert.ok(handle("gap"));
@@ -273,19 +273,18 @@ test("spacing handles preview without history and commit only to the selected br
     await pointer(handle("paddingTop"), "pointermove", 42);
     await pointer(handle("paddingTop"), "pointerup", 42);
     await click("下書き保存");
-    const lastStyle = () => app.calls.saves.at(-1).document.body[0].style;
-    assert.equal(lastStyle().base.paddingTop, undefined);
-    assert.equal(lastStyle().responsive.find((entry) => entry.minWidth === 768).declarations.paddingTop, preview);
+    // タブレットで変えた値は、同じ値だったスマホにも効き、PC には前の値を残す。
+    const lastStyle = () => app.calls.saves.at(-1).document.body[0].style, pc = () => lastStyle().responsive.find((entry) => entry.minWidth === 1280)?.declarations;
+    assert.equal(lastStyle().base.paddingTop, preview);
+    assert.deepEqual(pc().paddingTop, { token: "space" });
     await click("元に戻す");
     assert.equal(button("元に戻す").disabled, true);
     await pointer(handle("gap"), "pointerdown", 20);
     await pointer(handle("gap"), "pointermove", 30);
     await pointer(handle("gap"), "pointerup", 30);
     await click("下書き保存");
-    assert.equal(lastStyle().base.gap, 16);
-    const tablet = lastStyle().responsive.find((entry) => entry.minWidth === 768).declarations;
-    assert.equal(tablet.gap, 26);
-    assert.equal(tablet.paddingTop, undefined);
+    assert.equal(lastStyle().base.gap, 26); assert.equal(pc().gap, 16);
+    assert.equal(lastStyle().base.paddingTop, undefined); assert.equal(pc().paddingTop, undefined);
     await click("元に戻す");
     assert.equal(button("元に戻す").disabled, true);
   } finally { await app.cleanup(); }
@@ -307,7 +306,7 @@ test("spacing handles hide percent-based gaps instead of treating percentages as
 test("spacing handles hide breakpoint properties protected by a specific style lock", async () => {
   const app = await setup({ locks: [{ nodeId: "hero", fields: ["style.responsive.paddingTop"], reason: "Tablet padding is host-managed" }] });
   try {
-    await clickCanvas("hero"); await editorTab("ボックス"); await click("タブレット 768px〜");
+    await clickCanvas("hero"); await editorTab("ボックス"); await change(document.querySelector('[aria-label="表示幅"]'), "768");
     const canvas = canvasBody();
     assert.equal(canvas.querySelector('[data-spacing="paddingTop"]'), null);
     assert.ok(canvas.querySelector('[data-spacing="paddingRight"]'));
@@ -867,12 +866,18 @@ test("library images can be added inside the selected element and used as its ba
     assert.ok(document.querySelector('[data-node-id="node_1"]'));
     assert.equal(canvasNode("node_1").parentElement.getAttribute("data-nw-node"), "hero");
     assert.equal(canvasNode("node_1").getAttribute("src"), "/media/garden.png"); assert.equal(canvasNode("node_1").getAttribute("width"), "600");
-    await tool("レイヤー"); await clickLayer("hero"); assert.equal(document.querySelector('[aria-label="インスペクタ"] [role="tab"][aria-selected="true"]').textContent, "ボックス"); await click("背景画像を選ぶ");
+    await tool("レイヤー"); await clickLayer("hero"); assert.equal(document.querySelector('[aria-label="インスペクタ"] [role="tab"][aria-selected="true"]').textContent, "ボックス");
+    // 値の無い欄は畳む: 背景画像は「なし」の1行、サイズ・位置・繰り返しは出さない。影・フィルターも閉じておく。
+    const backgroundDetails = document.querySelector(".e-asset-background");
+    assert.equal(backgroundDetails.open, false); assert.equal(backgroundDetails.querySelector("summary").textContent, "背景画像なし"); assert.equal(input("背景のサイズ"), undefined);
+    assert.equal([...document.querySelectorAll('[aria-label="インスペクタ"] details.e-more')].find((node) => node.querySelector("summary").textContent === "影・フィルター")?.open, false);
+    await click("背景画像を選ぶ");
     assert.equal(assetPanel().querySelector("h2").textContent, "背景画像を選ぶ");
     await chooseAsset("庭の緑.png");
     const css = () => document.querySelector("iframe").contentDocument.querySelector("style[data-nw-style]").textContent;
     assert.ok(css().includes("background-image:var(--nw-Node-hero-base-backgroundImage);"));
     assert.equal(canvasNode("hero").style.getPropertyValue("--nw-Node-hero-base-backgroundImage"), 'url("/media/garden.png")');
+    assert.equal(document.querySelector(".e-asset-background").open, true, "画像を選ぶと開く");
     await change(input("背景のサイズ"), "cover");
     assert.ok(css().includes("background-size:var(--nw-Node-hero-base-backgroundSize);"));
     assert.equal(canvasNode("hero").style.getPropertyValue("--nw-Node-hero-base-backgroundSize"), "cover");
@@ -881,6 +886,9 @@ test("library images can be added inside the selected element and used as its ba
     assert.deepEqual(hero.style.base.backgroundImage, { asset: { provider: "uploads", id: "garden" } }); assert.equal(hero.style.base.backgroundSize, "cover");
     assert.deepEqual(hero.children.at(-1), { type: "element", id: "node_1", tag: "img", asset: { provider: "uploads", id: "garden" }, attrs: { alt: "庭の緑" }, style: { base: { maxWidth: "100%", height: "auto" } }, children: [] });
     await click("背景画像を外す"); assert.ok(!css().includes("background-image"));
+    // 画像を外してもサイズの指定が残るので、欄は開いたまま「なし」とは書かない。
+    assert.equal(document.querySelector(".e-asset-background").open, true); assert.equal(document.querySelector(".e-asset-background summary").textContent, "背景画像");
+    assert.equal(input("背景のサイズ").value, "cover");
   } finally { await app.cleanup(); }
 });
 
@@ -1014,6 +1022,9 @@ test("upload, stock and connect tools scope their libraries while the image pick
     await tool("レイヤー"); await clickCanvas("photo"); await editorTab("画像"); await click("画像を置き換え");
     assert.equal(assetPanel().querySelector("h2").textContent, "画像を選ぶ");
     assert.deepEqual(sourceTabs().map((node) => node.getAttribute("aria-label") ?? node.textContent), ["すべて", "サイト", "体験写真", "ストック（未接続）"]);
+    // カードは見本と名前だけ（出所の札を付けない）。出所は読み上げと上の絞り込みに出す。
+    const yoga = [...assetPanel().querySelectorAll(".e-asset-card")].find((node) => node.getAttribute("aria-label").startsWith("朝ヨガ.png"));
+    assert.ok(yoga.getAttribute("aria-label").includes("出所: 体験写真")); assert.equal(yoga.textContent.includes("体験写真"), false);
     await click("体験写真");
     await chooseAsset("朝ヨガ.png");
     assert.equal(canvasNode("photo").getAttribute("src"), "/cms/yoga.png"); assert.equal(canvasNode("photo").getAttribute("alt"), "海辺で朝ヨガ");

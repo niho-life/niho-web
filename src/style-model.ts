@@ -125,6 +125,7 @@ export function breakpointUsageCount(document: PageDocument, minWidth: number): 
     count += (node.style?.responsive ?? []).filter((entry) => entry.minWidth === minWidth).length;
     count += (node.style?.hidden ?? []).filter((entry) => entry.minWidth === minWidth || entry.maxWidth === minWidth - 1).length;
     if (node.type === "component") for (const style of Object.values(node.slots ?? {})) count += (style.responsive ?? []).filter((entry) => entry.minWidth === minWidth).length;
+    for (const style of Object.values(node.style?.richText ?? {})) count += (style.responsive ?? []).filter((entry) => entry.minWidth === minWidth).length;
   }
   for (const style of Object.values(document.textStyles ?? {})) count += (style.responsive ?? []).filter((entry) => entry.minWidth === minWidth).length;
   return count;
@@ -148,6 +149,8 @@ export function editorTiers(document: PageDocument, breakpoints: readonly Editor
   for (const { node } of walkNodes(document)) if (node.type !== "text") for (const entry of node.style?.responsive ?? []) widths.add(entry.minWidth);
   // 業務ブロックの表示領域で使う幅も段として選べるようにする。
   for (const { node } of walkNodes(document)) if (node.type === "component") for (const style of Object.values(node.slots ?? {})) for (const entry of style.responsive ?? []) widths.add(entry.minWidth);
+  // 本文の要素の見た目（style.richText）だけが使う幅も、確かめて直せるように段にする。
+  for (const { node } of walkNodes(document)) if (node.type !== "text") for (const style of Object.values(node.style?.richText ?? {})) for (const entry of style.responsive ?? []) widths.add(entry.minWidth);
   for (const style of Object.values(document.textStyles ?? {})) for (const entry of style.responsive ?? []) widths.add(entry.minWidth);
   const sorted = [...widths].sort((a, b) => a - b);
   return (["base", ...sorted] as TierKey[]).map((key, index) => {

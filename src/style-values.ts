@@ -102,7 +102,34 @@ const offset: PropertySpec = { kind: "length", px: true, valid: (v) => length(v)
 const nonnegative: PropertySpec = { kind: "length", px: true, valid: positiveLength };
 const margin: PropertySpec = { kind: "length", px: true, valid: (v) => shorthand(v, true, true) };
 const padding: PropertySpec = { kind: "length", px: true, valid: (v) => shorthand(v) };
+// 角ごとの横と縦の半径を「/」で分けた楕円の指定（小石の形）も受け付ける。各側は 1〜4 個の長さ。
+const radius: PropertySpec = { kind: "length", px: true, valid: (v) => {
+  const sides = v.split("/");
+  return sides.length <= 2 && sides.every((side) => shorthand(side.trim()));
+} };
 const unitNumber = (v: string) => /^\d+(?:\.\d+)?$/.test(v) && Number(v) <= 1000;
+// 横 / 縦 の比。各数は 0 より大きく 10000 以下。数 1 つは「横 / 1」と同じ。
+const ratioPart = (v: string) => /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(v) && Number(v) > 0 && Number(v) <= 10000;
+const aspectRatio = (v: string) => {
+  if (v === "auto") return true;
+  const parts = v.split("/").map((part) => part.trim());
+  return parts.length <= 2 && parts.every(ratioPart);
+};
+// 背景・画像の位置。キーワードか 0〜100% を 1〜2 個。
+const position = (v: string) => {
+  const parts = v.split(" ");
+  if (parts.length < 1 || parts.length > 2) return false;
+  const part = (value: string) => ["left", "center", "right", "top", "bottom"].includes(value) || /^(?:\d+(?:\.\d+)?|\.\d+)%$/.test(value) && Number.parseFloat(value) <= 100;
+  return parts.every(part);
+};
+/**
+ * 形の切り抜き。文書には名前だけを保存し、形は trusted code の閉じた一覧から描く。
+ * house は角の丸い家の形（2次曲線を 4 分割した多角形。要素の大きさに合わせて伸びる）。
+ */
+export const clipShapePolygons: Readonly<Record<string, string>> = Object.freeze({
+  house: "polygon(5% 100%,95% 100%,97.2% 99.7%,98.8% 98.8%,99.7% 97.2%,100% 95%,100% 43%,99.7% 40.4%,99% 38.1%,97.6% 36%,95.8% 34.3%,55% 3.6%,52.5% 2.2%,50% 1.8%,47.5% 2.2%,45% 3.6%,4.2% 34.3%,2.4% 36%,1.1% 38.1%,0.3% 40.4%,0% 43%,0% 95%,0.3% 97.2%,1.3% 98.8%,2.8% 99.7%)"
+});
+export const clipShapes: readonly string[] = Object.freeze(["none", ...Object.keys(clipShapePolygons)]);
 const specs: Record<StyleProperty, PropertySpec> = {
   color: { kind: "color", valid: color }, backgroundColor: { kind: "color", valid: color }, borderColor: { kind: "color", valid: color },
   fontFamily: { kind: "fontFamily", valid: fontFamily }, fontSize: nonnegative,
@@ -134,20 +161,16 @@ const specs: Record<StyleProperty, PropertySpec> = {
   borderTopStyle: { valid: oneOf("none", "solid", "dashed", "dotted", "double") }, borderRightStyle: { valid: oneOf("none", "solid", "dashed", "dotted", "double") },
   borderBottomStyle: { valid: oneOf("none", "solid", "dashed", "dotted", "double") }, borderLeftStyle: { valid: oneOf("none", "solid", "dashed", "dotted", "double") },
   borderTopColor: { kind: "color", valid: color }, borderRightColor: { kind: "color", valid: color }, borderBottomColor: { kind: "color", valid: color }, borderLeftColor: { kind: "color", valid: color },
-  borderRadius: padding, overflow: { valid: oneOf("visible", "hidden", "clip", "auto", "scroll") },
+  borderRadius: radius, overflow: { valid: oneOf("visible", "hidden", "clip", "auto", "scroll") },
   overflowWrap: { valid: oneOf("normal", "break-word", "anywhere") }, wordBreak: { valid: oneOf("normal", "break-all", "keep-all", "break-word") },
   listStyleType: { valid: oneOf("none", "disc", "circle", "square", "decimal", "decimal-leading-zero", "lower-alpha", "upper-alpha", "lower-roman", "upper-roman") },
   listStylePosition: { valid: oneOf("inside", "outside") },
   verticalAlign: { kind: "length", px: true, valid: (v) => length(v) || ["baseline", "top", "middle", "bottom", "text-top", "text-bottom", "sub", "super"].includes(v) },
   objectFit: { valid: oneOf("fill", "contain", "cover", "none", "scale-down") },
+  objectPosition: { valid: position }, aspectRatio: { valid: aspectRatio }, clipShape: { valid: (v) => clipShapes.includes(v) },
   opacity: { kind: "number", valid: (v) => /^(?:0(?:\.\d+)?|1(?:\.0+)?)$/.test(v) },
   backgroundSize: { valid: oneOf("auto", "cover", "contain") },
-  backgroundPosition: { valid: (v) => {
-    const parts = v.split(" ");
-    if (parts.length < 1 || parts.length > 2) return false;
-    const position = (part: string) => ["left", "center", "right", "top", "bottom"].includes(part) || /^(?:\d+(?:\.\d+)?|\.\d+)%$/.test(part) && Number.parseFloat(part) <= 100;
-    return parts.every(position);
-  } },
+  backgroundPosition: { valid: position },
   backgroundRepeat: { valid: oneOf("no-repeat", "repeat", "repeat-x", "repeat-y") },
   backgroundFilter: { valid: backgroundFilter },
   fontStyle: { valid: oneOf("normal", "italic") }, textDecorationLine: { valid: oneOf("none", "underline", "line-through") },
@@ -168,6 +191,11 @@ export const stateNames: readonly StateName[] = ["hover", "focus", "active"];
 export const richTextStyleParts: readonly RichTextStylePart[] = Object.freeze(["p", "h2", "h3", "h4", "ul", "ol", "li", "a", "strong", "blockquote", "figure", "figcaption", "img", "nav"]);
 /** 本文の要素の見た目を持てる要素（CMS の rich-text の結び付け先と同じ）。 */
 export const richTextStyleTags: readonly string[] = Object.freeze(["div", "section", "article"]);
+/**
+ * 本文の要素では持てない見た目。背景画像は素材の参照になり、背景画像フィルターは通常のノードでは ::before に分けて掛けるが、
+ * 本文の要素の規則ではその要素全体（文字・画像を含む）に掛かってしまうため。
+ */
+export const richTextUnsupportedProperties: readonly string[] = Object.freeze(["backgroundImage", "backgroundFilter"]);
 /** 本文を入れる要素の selector から、その種類の本文の要素を指す selector。:where で詳細度を足さず、本文の要素自身の指定（後に出る）が勝つ。 */
 export function richTextPartSelector(container: string, part: RichTextStylePart): string {
   if (part === "li") return `${container}>:where(ul,ol)>:where(li)`;
@@ -321,7 +349,15 @@ export function parseStyle(value: unknown, tokens: Record<string, DesignToken>, 
   if (source.richText !== undefined) {
     const parts = record(source.richText, `${path}.richText`), richText: Partial<Record<RichTextStylePart, NodeStyle>> = {};
     keys(parts, richTextStyleParts, `${path}.richText`);
-    for (const part of richTextStyleParts) if (parts[part] !== undefined) richText[part] = parseStyle(parts[part], tokens, `${path}.richText.${part}`, {}, false);
+    for (const part of richTextStyleParts) {
+      if (parts[part] === undefined) continue;
+      const at = `${path}.richText.${part}`, style = parseStyle(parts[part], tokens, at, {}, false);
+      for (const [where, values] of [["base", style.base], ...(style.responsive ?? []).map((entry, index) => [`responsive[${index}].declarations`, entry.declarations] as const)] as const) {
+        const unsupported = richTextUnsupportedProperties.find((property) => values && Object.hasOwn(values, property));
+        if (unsupported) fail(`${at}.${where}.${unsupported}`, "rich text parts cannot use background images or background filters");
+      }
+      richText[part] = style;
+    }
     result.richText = richText;
   }
   return result;
@@ -349,6 +385,7 @@ export function declarationCss(property: StyleProperty, value: StyleValue): stri
     const cssValue = typeof value === "object" ? `var(--nw-${value.token})` : literal(property, value, property);
     return `transform:skew(${cssValue.split(" ").join(",")});`;
   }
+  if (property === "clipShape") return `clip-path:${clipShapePolygons[String(value)] ?? "none"};`;
   const cssName = property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
   let cssValue = typeof value === "object" ? `var(--nw-${value.token})` : literal(property, value, property);
   if (property === "fontFamily" && typeof value !== "object") cssValue = fontFamilyCss(cssValue);

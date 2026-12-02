@@ -53,6 +53,17 @@ export function kamakuraResponsiveImageUrl(source: string): string | null {
   return `${KAMAKURA_MEDIA_ORIGIN}/cdn-cgi/image/width=auto,format=auto${url.pathname}`;
 }
 
+/** 背景画像などに使う、幅別の URL（幅の昇順）。変換できない画像は null。 */
+export function responsiveImageVariants(source: string, intrinsicWidth?: number, studioOrigin?: string): { width: number; src: string }[] | null {
+  const kamakura = kamakuraMediaImage(source);
+  if (kamakura) return candidateWidths(intrinsicWidth).map((width) => ({ width, src: transformedUrl(kamakura, width) }));
+  if (!studioOrigin || source.length > 8192) return null;
+  let url: URL;
+  try { url = new URL(source); } catch { return null; }
+  if (url.origin !== studioOrigin || url.protocol !== "https:" || url.username || url.password || url.search || url.hash || !STUDIO_IMAGE_PATH.test(url.pathname)) return null;
+  return candidateWidths(intrinsicWidth).map((width) => ({ width, src: `${studioOrigin}/cdn-cgi/image/width=${width},format=auto${url.pathname}` }));
+}
+
 /** iPhone を含むブラウザーが Client Hints なしでも選べる幅別画像候補。intrinsicWidth は画像そのものの幅（分かるときだけ）。 */
 export function kamakuraResponsiveImageSrcSet(source: string, intrinsicWidth?: number): string | null {
   const url = kamakuraMediaImage(source);

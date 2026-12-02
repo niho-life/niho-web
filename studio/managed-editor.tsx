@@ -5,7 +5,7 @@ import { parsePageDocument } from "../src/core.js";
 import { cmsId, parseCmsSchema } from "../src/cms-v2-schema.js";
 import { parseCmsPageBindings } from "../src/cms-page-bindings.js";
 import { createProjectEditorAdapter } from "../src/project-editor-adapter.js";
-import { createEditingApiSiteSettingsFacade, createPageEditingApiClient } from "../src/editing-client.js";
+import { createEditingApiSiteSettingsFacade, createPageEditingApiClient, supportsPageNodeNames } from "../src/editing-client.js";
 import { createBrowserRecoveryStore, parseRevisionPage } from "../src/history.js";
 import type { SiteStyles } from "../src/site-styles.js";
 import { EDITOR_RELEASE_WARNING_CODES } from "../src/editor-types.js";
@@ -180,6 +180,12 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project): 
         const value = record(await api(`/api/edit/v1/sites/${encodeURIComponent(siteId)}/operations/assets.resolve`, "POST", { references }, signal));
         return parseResolvedAssets(value.assets);
       }
+    },
+    // レイヤーの名前を変えられるかは、編集 API の discover（pages.name）で決める。GUI と niho-edit で同じ判定にする。
+    async discoverPageNodeNames(target, signal) {
+      if (target.siteId !== project.site.id) return false;
+      const discovery = await editingApi.discover(signal);
+      return supportsPageNodeNames(discovery, "pages.apply") || supportsPageNodeNames(discovery, "pages.save");
     },
     cmsBindings: {
       async read(input, signal) {

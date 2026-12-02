@@ -230,7 +230,10 @@ export function PageChangeDialog({ start, site, pages, locale, prepare, apply, d
     : { action: "visibility", target: targetOf(start.page), visibility: start.visibility };
   const problems = pageChangeProblems(change, pages, site), makePrivate = start.action === "visibility" && start.visibility === "private";
   const problemFor = (field: "title" | "path", value: string) => touched.includes(field) || value !== "" ? problems.find((problem) => problem.field === field)?.message : undefined;
+  // 変えていないときの「変更してください」は、開いた直後から文で出さず、押せないボタンの title で伝える。
   const titleProblem = problemFor("title", title), pathProblem = problemFor("path", path), changeProblem = problems.find((problem) => problem.field === "change")?.message;
+  // 本文に出さないのは「まだ変えていない」ときだけ。ページが見つからない・すでに非公開などの理由は本文に出す。
+  const unchanged = start.action === "update" && title === start.page.title && path === start.page.path;
   const begin = () => { controller.current?.abort(); const next = new AbortController(); controller.current = next; return next; };
   async function review() {
     if (problems.length || busy || unknown) return;
@@ -309,12 +312,12 @@ export function PageChangeDialog({ start, site, pages, locale, prepare, apply, d
         </label>
       </>}
       {direct && start.action === "update" && canEditPath && path !== start.page.path && <p className="e-help">変更後の URL は、次にページを公開したときに使われます。</p>}
-      {changeProblem && <p className="e-help">{changeProblem}</p>}
+      {changeProblem && !unchanged && <p className="e-help" role="alert">{changeProblem}</p>}
       {status}
       <div className="e-actions"><button type="button" disabled={!!busy} onClick={close}>キャンセル</button>{unknown && direct ? <button type="button" className="e-primary" disabled={!!busy} onClick={() => {
         setBusy("読込中…");
         void conflicted().then((refreshed) => { if (refreshed) { version.current = undefined; setUnknown(false); setMessage(""); } }).finally(() => setBusy(""));
-      }}>ページ一覧を再読込</button> : <button type="button" className={direct && makePrivate ? "e-danger-primary" : "e-primary"} disabled={problems.length > 0 || !!busy} onClick={() => void review()}>{direct ? makePrivate ? "非公開にする" : start.action === "create" ? "ページを作成" : "変更を反映" : "影響を確認"}</button>}</div>
+      }}>ページ一覧を再読込</button> : <button type="button" className={direct && makePrivate ? "e-danger-primary" : "e-primary"} title={changeProblem} disabled={problems.length > 0 || !!busy} onClick={() => void review()}>{direct ? makePrivate ? "非公開にする" : start.action === "create" ? "ページを作成" : "変更を反映" : "影響を確認"}</button>}</div>
     </>;
   } else {
     const { impact } = plan, list = (items: readonly string[], empty: string) => items.length ? <ul>{items.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p className="e-help">{empty}</p>;
@@ -552,7 +555,7 @@ export function SiteSettingsPanel({ site, state, cover }: { site: EditorSite | u
         : status === "error" ? <><p className="e-help e-problem" role="alert">サイト設定を読み込めませんでした。</p><button type="button" className="e-small" onClick={state.reload}>再試行</button></>
         : status !== "ready" ? <p className="e-help" role="status">サイト設定を読み込み中…</p>
         : <>
-          {!state.metadataEditable && <p className="e-help">サイト公開メタデータはホスト側で管理しています。ここではスタイルだけ保存できます。</p>}
+          {!state.metadataEditable && <p className="e-help">サイト名・説明・画像は、サイトの設定（Studio ではプロジェクト設定）で変えます。ここではスタイルだけ保存できます。</p>}
           <TextInput label="サイトタイトル" value={form.title} disabled={metadataLocked} change={(title) => state.edit({ title })} />
           <TextInput label="説明文" value={form.description} disabled={metadataLocked} multiline change={(description) => state.edit({ description: description.replace(/[\r\n]+/g, " ") })} />
           <h4>ソーシャルカバー</h4>
@@ -561,7 +564,7 @@ export function SiteSettingsPanel({ site, state, cover }: { site: EditorSite | u
             alt={<TextInput label="画像の説明" value={form.imageAlt} disabled={metadataLocked || !image} change={(imageAlt) => state.edit({ imageAlt })} />} />
           <TextInput label="ファビコン URL" value={form.favicon} disabled={metadataLocked} change={(favicon) => state.edit({ favicon })} />
           <TextInput label="言語" value={form.locale} disabled={metadataLocked} placeholder="ja / ja-JP" change={(locale) => state.edit({ locale })} />
-          <label className="e-check"><input type="checkbox" checked={form.noindex} disabled={metadataLocked} onChange={(event) => state.edit({ noindex: event.target.checked })} />サイト全体を検索エンジンに表示しない</label>
+          <label className="e-check"><input type="checkbox" checked={form.noindex} disabled={metadataLocked} onChange={(event) => state.edit({ noindex: event.target.checked })} />サイト全体を検索に出さない</label>
           {state.problem && <p className="e-help e-problem" role="alert">{state.problem}</p>}
           {state.message && <p className={state.message.alert ? "e-help e-problem" : "e-help"} role={state.message.alert ? "alert" : "status"}>{state.message.text}</p>}
           {state.publicationResult && <details><summary>公開した URL と SEO 警告</summary>
@@ -619,7 +622,7 @@ export function PageSettings({ document, page, site, settings, field, apply, rep
           alt={image && field("画像の説明", image.alt, (value) => ({ type: "meta", field: "ogImage", value: { ...image, alt: value } }), "meta.ogImage.alt")} />
         {/* ファビコン・noindex・構造化データ・共通のヘッダーとフッターは原文で設定する。 */}
         {!targetMode && <>
-          <label className="e-check"><input type="checkbox" checked={!!meta.noindex} disabled={disabled} onChange={(event) => run({ type: "meta", field: "noindex", value: event.target.checked })} />検索エンジンに表示しない</label>
+          <label className="e-check"><input type="checkbox" checked={!!meta.noindex} disabled={disabled} onChange={(event) => run({ type: "meta", field: "noindex", value: event.target.checked })} />このページを検索に出さない</label>
           {/* 普段は使わない設定は STUDIO の「カスタムコード ⌄」と同じく畳む。設定中のものは見出しに出す。 */}
           {/* 中の欄に確定できない入力が残っている間は閉じない（エラーと「入力を取り消す」を見えるまま残す）。 */}
           <details className="e-advanced" onToggle={(event) => {

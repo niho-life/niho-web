@@ -4,7 +4,7 @@ import { generatePageCss, parsePageDocument } from "@niho/web/core";
 import { canvasNodeStyleValues, sameCanvasCssShape } from "../dist/css.js";
 import { editDocumentById } from "../dist/editor-model.js";
 import { parsePageOperation } from "../dist/editing-page-operations.js";
-import { tokenUsage } from "../dist/style-model.js";
+import { breakpointUsageCount, editorTiers, tokenUsage } from "../dist/style-model.js";
 import { diffDocuments } from "../dist/history.js";
 import { richTextOperations, richTextTargetIds } from "../dist/rich-text-style-panel.js";
 import { publicNodeSelector } from "./public-selector.mjs";
@@ -29,6 +29,15 @@ test("only the elements that receive a CMS body accept rich text styles, with th
   assert.throws(() => parsePageDocument(doc(body({ richText: { p: { base: { fontSize: 16 }, states: { hover: { color: "#000000" } } } } }))), /style\.richText\.p: unknown field/u);
   assert.throws(() => parsePageDocument(doc(body({ richText: { p: { base: { fontSize: "javascript:alert(1)" } } } }))), /style\.richText\.p\.base/u);
   assert.throws(() => parsePageDocument(doc(body({ richText: { a: { base: { color: { token: "missing" } } } } }))), /style\.richText\.a\.base/u);
+  // 背景画像は素材の参照になり、背景画像フィルターは本文の要素全体に掛かるため、本文の要素では持てない。
+  assert.throws(() => parsePageDocument(doc(body({ richText: { p: { base: { backgroundImage: { asset: { provider: "library", id: "photo-1" } } } } } }))), /style\.richText\.p\.base\.backgroundImage/u);
+  assert.throws(() => parsePageDocument(doc(body({ richText: { h2: { base: {}, responsive: [{ minWidth: 768, declarations: { backgroundFilter: "grayscale(1)" } }] } } }))), /style\.richText\.h2\.responsive\[0\]\.declarations\.backgroundFilter/u);
+});
+
+test("widths that only rich text parts use are editor tiers and count as used", () => {
+  const document = parsePageDocument(doc(body({ richText: { p: { base: { fontSize: 16 }, responsive: [{ minWidth: 1234, declarations: { fontSize: 18 } }] } } })));
+  assert.ok(editorTiers(document).some(({ key }) => key === 1234), "the width can be chosen to see and change the part");
+  assert.equal(breakpointUsageCount(document, 1234), 1);
 });
 
 test("rich text parts become child rules that lose to the body element's own styles", () => {

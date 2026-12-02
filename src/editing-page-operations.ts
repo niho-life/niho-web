@@ -88,12 +88,13 @@ export const pageCmsBindingsSchema = nullable(obj({
   schemaVersion: { const: 1 }, siteId: id, pageId: id, locale: text,
   lists: list(obj({ templateNodeId: id, collectionId: cmsIdentifier, fields: cmsFieldBindings,
     limit: { type: "integer", minimum: 1, maximum: 25 } }, {
-    more: { const: true }, filter: either(obj({ fieldId: cmsIdentifier, equals: text }), obj({ fieldId: cmsIdentifier, includes: cmsListIncludes })),
+    more: { const: true }, noindexWhenEmpty: { const: true }, filter: either(obj({ fieldId: cmsIdentifier, equals: text }), obj({ fieldId: cmsIdentifier, includes: cmsListIncludes })),
     excludeCurrent: { const: true }, order: obj({ fieldId: cmsIdentifier, direction: valuesOf(["asc", "desc"]) }), references: cmsReferenceBindings
   }), 0, 12)
 }, { detail: obj({ collectionId: cmsIdentifier, slugFieldId: cmsIdentifier, fields: cmsFieldBindings }, { basePath: text, references: cmsReferenceBindings,
   filter: either(obj({ fieldId: cmsIdentifier, includes: cmsIdentifier }), obj({ fieldId: cmsIdentifier, excludes: cmsIdentifier })),
-  seo: obj({}, { title: list(cmsIdentifier, 1, 4), titleSuffix: { type: "string", minLength: 1, maxLength: 60 }, description: list(cmsIdentifier, 1, 4), image: list(cmsIdentifier, 1, 4),
+  seo: obj({}, { title: list(cmsIdentifier, 1, 4), titleSuffix: { type: "string", minLength: 1, maxLength: 60 }, titleFormat: { type: "string", minLength: 7, maxLength: 120, pattern: "\\{value\\}" },
+    description: list(cmsIdentifier, 1, 4), descriptionFormat: { type: "string", minLength: 7, maxLength: 300, pattern: "\\{value\\}" }, image: list(cmsIdentifier, 1, 4),
     datePublished: list(cmsIdentifier, 1, 4), dateModified: list(cmsIdentifier, 1, 4),
     author: obj({ fieldId: cmsIdentifier }, { organization: obj({ fieldId: cmsIdentifier, includes: cmsIdentifier }) }) }) }) }));
 const breakpoint = either(constant("base"), widthSchema);
@@ -149,6 +150,7 @@ const applyInputSchema = (nameField: { name?: JsonSchema }, cmsBindings = false)
       nodeOperation("styles", { breakpoint, values: styleChanges }), nodeOperation("styleRange", { breakpoint, until: widthSchema, values: styleChanges }),
       nodeOperation("resize", { breakpoint, width: number, height: number }, { until: widthSchema }),
       operation("token", { name: id, token: obj({ type: valuesOf(tokenKinds), value: either(text, number) }, { label: text }) }),
+      operation("tokenReplace", { from: id, to: id }),
       operation("textStyle", { name: id, style: obj({ base: textStyles }, { label: text, responsive: responsive(textStyles) }) }),
       nodeOperation("nodeTextStyle", {}, { name: id, detach: bool }),
       nodeOperation("state", { state: valuesOf(stateNames), values: styleMap(stateProperties, nullable(styleValue)) }, { also: list(valuesOf(stateNames), 0, 3) }),
@@ -352,6 +354,7 @@ export function parsePageOperation(value: unknown, path: string): EditorOperatio
     case "styleRange": target({ breakpoint: checkBreakpoint, until: width, values: declarations(checkStyleProperty, true) }); break;
     case "resize": target({ breakpoint: checkBreakpoint, width: finite, height: finite }, { until: width }); break;
     case "token": check({ name: identifier, token: (token, at) => parseTokens({ [String(source.name)]: token }, at) }); break;
+    case "tokenReplace": check({ from: identifier, to: identifier }); break;
     case "textStyle": check({ name: identifier, style: checkTextStyle }); break;
     case "nodeTextStyle": target({}, { name: identifier, detach: boolean }); break;
     case "state": target({ state: oneOf(stateNames), values: declarations(oneOf(stateProperties), true) }, { also: array(oneOf(stateNames), 0, 3) }); break;
