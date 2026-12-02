@@ -23,8 +23,10 @@ export type CmsPageListBinding = {
   readonly templateNodeId: string;
   readonly collectionId: string;
   readonly limit: number;
-  /** true なら limit 件を先に表示し、残りを開閉できる「もっとみる」に入れる。 */
+  /** true なら limit 件を先に表示し、残りを開閉できる「もっとみる」に入れる。残りの項目は一覧と同じ配置で並ぶ。 */
   readonly more?: true;
+  /** 「もっとみる」の見た目と文字に使う、ページの要素の ID（more のときだけ）。その要素は元の位置には出さない。 */
+  readonly moreButtonNodeId?: string;
   readonly filter?: CmsPageListFilter;
   /** true なら、一覧と詳細が同じコレクションのとき、表示中の項目を一覧から外す。 */
   readonly excludeCurrent?: true;
@@ -184,11 +186,13 @@ export function parseCmsPageBindings(input: unknown, target?: Target): CmsPageBi
   if (target && (scope.siteId !== target.siteId || scope.pageId !== target.pageId || scope.locale !== target.locale)) fail(path, "CMS page binding scope mismatch");
   const lists = cmsArray(value.lists, path + ".lists", 12).map((entry, index): CmsPageListBinding => {
     const at = path + ".lists[" + index + "]", source = record(entry, at);
-    keys(source, ["templateNodeId", "collectionId", "limit", "more", "filter", "excludeCurrent", "order", "fields", "references"], at);
+    keys(source, ["templateNodeId", "collectionId", "limit", "more", "moreButtonNodeId", "filter", "excludeCurrent", "order", "fields", "references"], at);
     const limit = source.limit;
     if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > LIMIT) fail(at + ".limit", "invalid CMS list limit");
     const value = { templateNodeId: identifier(source.templateNodeId, at + ".templateNodeId"), collectionId: cmsId(source.collectionId, at + ".collectionId"), limit,
       ...(source.more === undefined ? {} : source.more === true ? { more: true as const } : fail(at + ".more", "more must be true")),
+      ...(source.moreButtonNodeId === undefined ? {} : source.more === true ? { moreButtonNodeId: identifier(source.moreButtonNodeId, at + ".moreButtonNodeId") }
+        : fail(at + ".moreButtonNodeId", "moreButtonNodeId requires more")),
       fields: fieldBindings(source.fields, at + ".fields"), ...(source.references === undefined ? {} : { references: referenceListBindings(source.references, at + ".references") }) };
     if (source.excludeCurrent !== undefined && source.excludeCurrent !== true) fail(at + ".excludeCurrent", "excludeCurrent must be true");
     const filter = source.filter === undefined ? undefined : record(source.filter, at + ".filter");
@@ -282,6 +286,19 @@ function repeatable(node: ElementNode): boolean {
   return node.tag !== "form" && node.attrs?.id === undefined && node.children.every((child) => child.type === "text" || child.type === "element" && repeatable(child));
 }
 
+function findElement(nodes: readonly PageNode[], id: string): ElementNode | undefined {
+  for (const node of nodes) {
+    if (node.type !== "element") continue;
+    if (node.id === id) return node;
+    const found = findElement(node.children, id);
+    if (found) return found;
+  }
+  return undefined;
+}
+function plainText(nodes: readonly PageNode[]): string {
+  return nodes.map((node) => node.type === "text" ? node.text : node.type === "element" ? plainText(node.children) : "").join("");
+}
+
 /** Reports each broken reference with the page, collection and field it affects. */
 export function cmsPageBindingProblems(page: PageDocument, bindings: CmsPageBindingsDocument, schema: CmsSchema): CmsProblem[] {
   if (schema.siteId !== page.siteId || bindings.siteId !== page.siteId || bindings.pageId !== page.pageId || bindings.locale !== page.locale) fail("$bindings", "CMS page binding scope mismatch");
@@ -298,6 +315,10 @@ export function cmsPageBindingProblems(page: PageDocument, bindings: CmsPageBind
     if ("templateNodeId" in source) {
       const root = nodes.get(source.templateNodeId);
       if (!root || root.nested || !listTags.has(root.node.tag) || !repeatable(root.node)) problem("繰り返す要素とその内側の要素を確認してください。");
+      if ("moreButtonNodeId" in source && source.moreButtonNodeId !== undefined) {
+        const button = findElement(page.body, source.moreButtonNodeId);
+        if (!button || root && findElement([root.node], source.moreButtonNodeId)) problem("「もっとみる」の要素は、繰り返す要素の外にあるページの要素を指定してください。");
+      }
       if (source.filter) {
         const definition = field(source.filter.fieldId), { filter } = source;
         if ("includes" in filter) {
@@ -498,6 +519,9 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
   if (detail && !matching.length) return null;
   const detailItem = matching[0];
   const lists = new Map(bindings.lists.map((list) => [list.templateNodeId, list]));
+  // 「もっとみる」の見た目に使う要素。元の位置には出さない。
+  const moreButtons = new Map(bindings.lists.flatMap((list) => list.more && list.moreButtonNodeId
+    ? [[list.moreButtonNodeId, findElement(page.body, list.moreButtonNodeId)] as const] : []));
   const listItemRevisions = options.listItemRevisions;
   if (listItemRevisions) uniqueCmsKeys(listItemRevisions.map(({ collectionId, itemId, revision }) => `${cmsItemKey({ collectionId, itemId })}/${revision}`), "$bindings.listItemRevisions");
   const listItemsSource = listItemRevisions?.map(({ collectionId, itemId, revision }) => items.find((item) => item.collectionId === collectionId
@@ -621,6 +645,7 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
       ? [binding.hideWhenEmpty === true ? binding.nodeId : binding.hideWhenEmpty] : [])) : undefined;
     return nodes.flatMap((node, index) => {
       if (hidden?.size && node.type === "element" && hidden.has(node.id)) return [];
+      if (node.type === "element" && moreButtons.has(node.id)) return [];
       const reference = item && node.type === "element" ? references?.find(({ templateNodeId }) => templateNodeId === node.id) : undefined;
       if (reference) return referencedItems(item!, reference).flatMap((entry) => project([node], entry, reference.fields, new Map(), undefined, parent));
       const list = node.type === "element" ? lists.get(node.id) : undefined;
@@ -646,19 +671,25 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
         listStart = node.type === "element" && typeof node.attrs?.value === "number" ? node.attrs.value : nextNumber;
       }
       const orderedVisible = orderedList ? visible.map((entry, index) => setOrderedListItemValue(entry, listStart! + listDirection * index)) : visible;
-      const generatedNodes = listItemTemplate ? 4 : 2;
+      const generatedNodes = (listItemTemplate ? 4 : 2) + (list.moreButtonNodeId ? 1 : 0);
       if (count + generatedNodes > 5000) fail("$bindings", "CMS page exceeds the node limit");
       count += generatedNodes;
-      const label = page.locale.toLowerCase().startsWith("en") ? "See more" : "もっとみる";
-      const summary: ElementNode = { type: "element", id: newId(), tag: "summary", style: { base: { gridColumn: "1 / -1" } }, children: [{ type: "text", text: label }] };
+      const defaultLabel = page.locale.toLowerCase().startsWith("en") ? "See more" : "もっとみる";
+      const button = list.moreButtonNodeId ? moreButtons.get(list.moreButtonNodeId) : undefined;
+      const label = button && plainText(button.children).trim() || defaultLabel;
+      // summary は一覧の 1 行を占めて中央に置く。ページの要素を指定したら、その見た目の span に文字を入れる。
+      const summary: ElementNode = { type: "element", id: newId(), tag: "summary",
+        style: { base: { display: "flex", justifyContent: "center", width: "100%", gridColumn: "1 / -1" } },
+        children: button ? [{ type: "element", id: newId(), tag: "span", ...(button.style ? { style: button.style } : {}), children: [{ type: "text", text: label }] }]
+          : [{ type: "text", text: label }] };
       const overflow = entries.slice(list.limit).flatMap((entry, index) => {
         const projected = projectNode(node, entry, list.fields, new Map(), list.references);
         return [orderedList ? setOrderedListItemValue(projected, listStart! + listDirection * (list.limit + index)) : projected];
       });
       const overflowList: ElementNode | undefined = listParent ? { type: "element", id: newId(), tag: listParent.tag,
         ...(orderedList ? { attrs: { ...(reversedList ? { reversed: true } : {}), start: listStart! + listDirection * list.limit } } : {}), children: overflow } : undefined;
-      const disclosure: ElementNode = { type: "element", id: newId(), tag: "details",
-        style: { base: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(12rem, 1fr))", gap: "16px", gridColumn: "1 / -1" } },
+      // details を display:contents にし、残りの項目を一覧と同じ容器の配置で並べる（css.ts が中身の箱も contents にする）。
+      const disclosure: ElementNode = { type: "element", id: newId(), tag: "details", style: { base: { display: "contents" } },
         children: [summary, ...(overflowList ? [overflowList] : overflow)] };
       const wrapper: ElementNode | undefined = listParent ? { type: "element", id: newId(), tag: "li",
         ...(orderedList ? { attrs: { value: listStart! + listDirection * (entries.length - 1) } } : {}),
