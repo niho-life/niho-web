@@ -296,3 +296,17 @@
 .studio-publication-history-head span{color:var(--nw-text-sub);font-size:var(--nw-font-size-sub)}
 .studio-publication-history-head .studio-publication-current{color:var(--nw-text);font-weight:600}
 .studio-publication-history-head .studio-publication-current::before{content:"";display:inline-block;width:6px;height:6px;margin-right:4px;border-radius:var(--nw-radius-pill);background:var(--nw-live);vertical-align:1px}
+/* 設定の説明は「?」を押したときだけ出す（#708）。 */
+.studio-label-row{display:inline-flex;align-items:center;gap:6px}
+.studio-help-tip{position:relative;display:inline-block;vertical-align:middle;margin-left:4px;font-weight:400}
+.studio-help-tip>summary{display:grid;width:16px;height:16px;place-items:center;border:1px solid var(--nw-border-strong);border-radius:var(--nw-radius-pill);color:var(--nw-text-sub);font-size:11px;line-height:1;list-style:none;cursor:pointer}
+.studio-help-tip>summary::-webkit-details-marker{display:none}
+.studio-help-tip>summary:hover,.studio-help-tip[open]>summary{background:var(--nw-hover);color:var(--nw-text)}
+.studio-help-tip>summary:focus-visible{outline:2px solid var(--nw-focus);outline-offset:2px}
+.studio-help-tip>p{position:absolute;left:0;top:calc(100% + 6px);z-index:30;width:min(320px,70vw);margin:0;padding:10px 12px;border:1px solid var(--nw-border);border-radius:var(--nw-radius-lg);background:var(--nw-bg);color:var(--nw-text);font-size:var(--nw-font-size-label);line-height:1.6;white-space:normal}
+.studio-advanced>summary{cursor:pointer;color:var(--nw-text-sub);font-size:var(--nw-font-size-label)}
+.studio-advanced[open]{display:grid;gap:12px}
+.studio-public-settings-form .studio-check{display:flex;align-items:center;gap:8px}
+.studio-public-settings-form .studio-check input{width:auto;height:auto;min-height:0;margin:0;padding:0}
+/* 狭い画面では、説明を画面の下に左右いっぱいで出し、はみ出さないようにする。 */
+@media (max-width: 720px){.studio-help-tip>p{position:fixed;left:16px;right:16px;top:auto;bottom:16px;width:auto;max-height:50dvh;overflow:auto}}

@@ -419,7 +419,7 @@ test("a wider breakpoint can switch an inherited flex ratio to a fixed width and
     const node = app.calls.saves[0].document.body[0].children[0];
     assert.deepEqual(node.style.base, { width: "auto", flexGrow: 2, flexBasis: "0px" });
     assert.deepEqual(node.style.responsive, [{ minWidth: 768, declarations: { width: 2, flexGrow: 0, flexBasis: "auto" } }]);
-    assert.match(renderPageToHtml(app.stored()), /@media \(min-width:768px\)\{[^}]*flex-basis:auto;flex-grow:0;width:2px;/);
+    assert.match(renderPageToHtml(app.stored()), /@media \(min-width:768px\)\{(?:[^{}]*\{[^{}]*\})*[^{}]*\{[^{}]*flex-basis:auto;flex-grow:0;width:2px;/);
   } finally { await app.cleanup(); }
 });
 
@@ -467,7 +467,7 @@ test("a wider breakpoint overrides inherited height flex without leaving the inh
     await click(button("下書き保存"));
     const node = app.calls.saves[0].document.body[0].children[0];
     assert.deepEqual(node.style.responsive, [{ minWidth: 768, declarations: { height: 2, flexGrow: 0, flexBasis: "auto" } }]);
-    assert.match(renderPageToHtml(app.stored()), /@media \(min-width:768px\)\{[^}]*flex-basis:auto;flex-grow:0;height:2px;/);
+    assert.match(renderPageToHtml(app.stored()), /@media \(min-width:768px\)\{(?:[^{}]*\{[^{}]*\})*[^{}]*\{[^{}]*flex-basis:auto;flex-grow:0;height:2px;/);
   } finally { await app.cleanup(); }
 });
 

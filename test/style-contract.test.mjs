@@ -232,3 +232,30 @@ test("published CSS selects nodes by class with the same rule order and specific
   assert.ok(html.includes(`data-nw-node="more-body" class="${nodeClassNames(document).get("more-body")}"`));
   assert.doesNotMatch(html, /data-nw-owner/u);
 });
+
+test("published CSS groups node rules by tier, one @media per width, and merges equal declarations within a tier", async () => {
+  const { cssForDocument } = await import("../dist/css.js");
+  const box = (id, color, wide) => ({ type: "element", id, tag: "div", style: { base: { color }, responsive: [{ minWidth: 768, declarations: { color: wide } }, { minWidth: 1280, declarations: { padding: 8 } }] }, children: [] });
+  const document = parsePageDocument({ schemaVersion: 1, siteId: "synthetic", pageId: "tiers", locale: "ja", revision: 1, title: "Tiers", tokens: {},
+    textStyles: { body: { base: { fontSize: 16 }, responsive: [{ minWidth: 768, declarations: { fontSize: 18 } }] } },
+    body: [box("a", "#111111", "#222222"), box("b", "#111111", "#333333"), { type: "element", id: "c", tag: "p", style: { textStyle: "body", base: { fontSize: 20 } }, children: [] }] });
+  const rules = cssForDocument(document).split("\n"), a = publicNodeSelector(document, "a"), b = publicNodeSelector(document, "b"), c = publicNodeSelector(document, "c");
+  // 文字スタイル（幅別を含む）→ 基本の段 → 幅の昇順。同じ要素の基本は幅別より前で、ノード個別の指定が文字スタイルに勝つ。
+  const text = rules.indexOf(`${c}{font-size:16px;}`), textWide = rules.indexOf(`@media (min-width:768px){${c}{font-size:18px;}}`);
+  const base = rules.indexOf(`${a},${b}{color:#111111;}`), nodeBase = rules.indexOf(`${c}{font-size:20px;}`);
+  const w768 = rules.indexOf(`@media (min-width:768px){${a}{color:#222222;}${b}{color:#333333;}}`), w1280 = rules.indexOf(`@media (min-width:1280px){${a},${b}{padding:8px;}}`);
+  for (const index of [text, textWide, base, nodeBase, w768, w1280]) assert.ok(index >= 0, rules.join("\n"));
+  assert.ok(text < textWide && textWide < base && base < nodeBase && nodeBase < w768 && w768 < w1280);
+  assert.equal(rules.filter((rule) => rule.startsWith("@media (min-width:768px){[")).length, 2, "the text style keeps its own rule; node rules share one @media");
+  // 疑似要素の規則は束ねない。知らない疑似要素（::details-content）が並びにあると、ブラウザは規則全体を捨てる。
+  const disclosure = parsePageDocument({ schemaVersion: 1, siteId: "synthetic", pageId: "pseudo", locale: "ja", revision: 1, title: "Pseudo", tokens: {}, body: [
+    { type: "element", id: "more", tag: "details", style: { base: { display: "contents" } }, children: [] },
+    { type: "element", id: "flat", tag: "div", style: { base: { display: "contents" } }, children: [] }] });
+  const pseudo = cssForDocument(disclosure).split("\n"), more = publicNodeSelector(disclosure, "more"), flat = publicNodeSelector(disclosure, "flat");
+  assert.ok(pseudo.includes(`${more}::details-content{display:contents;}`), pseudo.join("\n"));
+  assert.ok(pseudo.includes(`${more},${flat}{display:contents;}`), pseudo.join("\n"));
+  // キャンバスはノードごとの順のまま（値は CSS 変数）。
+  const canvas = cssForDocument(document, {}, { inlineStyleValues: true });
+  const aBase = canvas.indexOf('[data-nw-node="a"]{color:var('), aWide = canvas.indexOf('[data-nw-node="a"]{color:var(--nw-Node-a-responsive-768'), bBase = canvas.indexOf('[data-nw-node="b"]{color:var(');
+  assert.ok(aBase >= 0 && aBase < aWide && aWide < bBase, canvas);
+});

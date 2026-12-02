@@ -13,6 +13,11 @@ const { ProjectDashboard } = await import("../dist/project-dashboard.js");
 const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 const button = (name) => [...document.querySelectorAll("button")].find((node) => (node.getAttribute("aria-label") || node.textContent) === name);
 const click = async (name) => { assert.ok(button(name), name); await act(async () => button(name).click()); await flush(); };
+/** 別のタブから戻ったときと同じく、画面を読み直す（再読込のボタンは置かない）。 */
+const returnToTab = async () => {
+  Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+  await act(async () => document.dispatchEvent(new Event("visibilitychange"))); await flush();
+};
 const directoryAdapter = (loadDirectory = async () => directory()) => ({ loadDirectory, isThumbnailUrlAllowed: (url) => url.startsWith("https://assets.example.test/") });
 const dashboardAdapter = (loadDashboard = async () => dashboard()) => ({ loadDashboard });
 async function setup(Component, inputProps) {
@@ -108,8 +113,9 @@ test("directory empty, loading, failed, forbidden and retry states never retain 
     assert.ok(document.querySelector('[aria-busy="true"]')); assert.equal(cards().length, 0);
     await act(async () => resolveLoad({ status: "ready", entries: [] })); await flush();
     assert.ok(document.body.textContent.includes("参加中のプロジェクトはまだありません"));
-    mode = "ready"; await click("再読込"); assert.equal(cards().length, 2);
-    mode = "failed"; await click("再読込"); assert.equal(cards().length, 0); assert.ok(document.querySelector('[role="alert"]'));
+    assert.equal(button("再読込"), undefined, "再読込のボタンは置かない");
+    mode = "ready"; await returnToTab(); assert.equal(cards().length, 2);
+    mode = "failed"; await returnToTab(); assert.equal(cards().length, 0); assert.ok(document.querySelector('[role="alert"]'));
     assert.equal(document.body.textContent.includes("private internal"), false);
     mode = "forbidden"; await click("再試行"); assert.ok(document.body.textContent.includes("権限がありません")); assert.equal(cards().length, 0);
     assert.equal(button("エディター"), undefined);
@@ -157,7 +163,8 @@ test("dashboard shows only selected Site facts, zero versus unknown, analytic da
     assert.equal(document.querySelector(".pv-panel:first-child").textContent.includes("未取得"), false, "取得できない概要値は行ごと隠す");
     const summary = document.querySelector(".pv-analytics-summary");
     assert.deepEqual([...summary.querySelectorAll("dd")].map((node) => node.textContent), ["0"]);
-    assert.ok(summary.textContent.includes("対象期間")); assert.ok(summary.textContent.includes("解析取得日時"));
+    assert.ok(summary.textContent.includes("対象期間")); assert.equal(summary.textContent.includes("取得日時"), false, "取得日時は出さない");
+    assert.equal(document.body.textContent.includes("取得日時"), false); assert.equal(button("再読込"), undefined);
     assert.equal(summary.textContent.includes("未取得"), false);
     assert.equal(document.querySelector(".pv-panel:first-child .pv-badge")?.textContent, "公開中");
     assert.ok(document.querySelector(".pv-changes thead"));
@@ -176,7 +183,7 @@ test("dashboard shows only selected Site facts, zero versus unknown, analytic da
     await click("アナリティクス"); assert.equal(button("アナリティクス").getAttribute("aria-current"), "page");
     assert.equal(button("ホーム").getAttribute("aria-current"), null); assert.equal(document.querySelector(".pv-dashboard-nav"), null, "アナリティクスは左のメニューを持たない");
     assert.deepEqual([...document.querySelectorAll(".pv-stats dd")].map((node) => node.textContent), ["0"]);
-    assert.ok(document.body.textContent.includes("対象期間")); assert.ok(document.body.textContent.includes("解析取得日時")); assert.ok(document.querySelectorAll("time[datetime]").length >= 4);
+    assert.ok(document.body.textContent.includes("対象期間")); assert.equal(document.body.textContent.includes("取得日時"), false); assert.ok(document.querySelectorAll("time[datetime]").length >= 2);
     await click("解析接続設定"); assert.deepEqual(app.calls.settings[1], [selected, "analytics"]);
     await click("ホーム"); await click("アクセス解析を見る"); assert.equal(button("アナリティクス").getAttribute("aria-current"), "page");
     await click("ホーム"); await click("メンバー"); assert.ok(document.body.textContent.includes("メンバー（1名）")); assert.ok(document.body.textContent.includes("共通参加者（架空）"));
@@ -331,11 +338,11 @@ test("dashboard mismatch, failure and permission loss clear all sensitive facts 
   try {
     assert.ok(button("プロジェクト一覧へ戻る"));
     for (const field of ["projectId", "siteId"]) {
-      result = dashboard(); result[field] = "mismatch"; await click(button("再読込") ? "再読込" : "再試行");
+      result = dashboard(); result[field] = "mismatch"; if (button("再試行")) await click("再試行"); else await returnToTab();
       assert.ok(document.body.textContent.includes("読み込めませんでした")); assert.ok(button("プロジェクト一覧へ戻る")); assert.equal(button("デザインエディタ"), undefined); assert.equal(document.querySelector("a"), null);
     }
     result = dashboard(); await click("再試行"); assert.ok(button("デザインエディタ"));
-    result = { status: "forbidden", projectId: "project_one", siteId: "site_one" }; await click("再読込");
+    result = { status: "forbidden", projectId: "project_one", siteId: "site_one" }; await returnToTab();
     assert.ok(document.body.textContent.includes("権限がありません")); assert.ok(button("プロジェクト一覧へ戻る")); assert.equal(document.body.textContent.includes(project().name), false); assert.equal(document.querySelector(".pv-project-identity h1")?.textContent, "プロジェクトダッシュボード"); assert.equal(button("プロジェクト設定"), undefined); assert.equal(document.querySelector(".pv-dashboard-nav"), null);
     fail = true; await click("再試行"); assert.ok(document.body.textContent.includes("読み込めませんでした")); assert.ok(button("プロジェクト一覧へ戻る")); assert.equal(document.body.textContent.includes("secret"), false);
   } finally { await app.cleanup(); }
