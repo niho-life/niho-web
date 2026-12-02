@@ -50,13 +50,13 @@ export function studioAssetReferencesInUrls(urls: Iterable<string>, publicOrigin
   return [...ids].map((id) => ({ provider: STUDIO_UPLOAD_PROVIDER, id }));
 }
 
-/** 文書の画像・動画の src・poster に書かれた URL。 */
+/** 文書の画像・動画の src・srcSet・poster に書かれた URL（srcSet は1つの URL を入れる契約）。公開の検査と同じ属性を見る。 */
 export function documentResourceUrls(nodes: readonly PageNode[]): string[] {
   const urls: string[] = [];
   const walk = (list: readonly PageNode[]) => {
     for (const node of list) {
       if (node.type !== "element") continue;
-      for (const key of ["src", "poster"] as const) {
+      for (const key of ["src", "srcSet", "poster"] as const) {
         const value = node.attrs?.[key];
         if (typeof value === "string") urls.push(value);
       }

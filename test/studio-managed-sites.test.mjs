@@ -5431,6 +5431,7 @@ testWithD1("Images placed in a CMS body from this Site's library are published o
   h.sqlite.prepare("INSERT INTO managed_site_hosts (hostname, path_prefix, site_id, noindex, is_primary) VALUES (?, '', ?, 0, 1)").run("body-images.example", site.siteId);
   const upload = assetUploader(h);
   const own = (await body(await upload(site.siteId, pngBytes(320, 240)), 200)).asset;
+  const ownWide = (await body(await upload(site.siteId, pngBytes(640, 480)), 200)).asset;
   const foreign = (await body(await upload(other.siteId, pngBytes(200, 100)), 200)).asset;
   const schema = await site.read("cms.schema.read"), { routeTableRevision } = await site.read("cms.release.current");
   const definition = structuredClone(schema);
@@ -5460,7 +5461,8 @@ testWithD1("Images placed in a CMS body from this Site's library are published o
   const { page } = await pageChange(browser, { action: "create", siteId: site.siteId, locale: "ja", title: "記事", path: "/articles" });
   const detail = await body(await browser("GET", "/" + page.pageId), 200);
   await body(await browser("PUT", "/" + page.pageId + "/draft", { expectedVersion: detail.version,
-    document: { ...detail.document, body: [frameElement("story-body", "div", [])] },
+    document: { ...detail.document, body: [frameElement("story-body", "div", []),
+      frameElement("cover", "img", [], { src: own.thumbnailUrl, srcSet: ownWide.thumbnailUrl, alt: "表紙" })] },
     cmsBindings: { schemaVersion: 1, siteId: site.siteId, pageId: page.pageId, locale: "ja", lists: [],
       detail: { collectionId: "posts", slugFieldId: "slug", fields: [{ nodeId: "story-body", fieldId: "story", target: "rich-text" }] } } }), 200);
   const client = createPageEditingApiClient({ origin: MANAGEMENT_ORIGIN, siteId: site.siteId, credentials: "omit",
@@ -5470,6 +5472,7 @@ testWithD1("Images placed in a CMS body from this Site's library are published o
   const published = await lookup("/articles/photo");
   expectImages(published, "/articles/photo");
   assert.match(published.html, /<span [^>]*aria-label="別の Site の写真"/u, "a page keeps the alt text where it cannot show the image");
+  assert.match(published.html, new RegExp(`<img [^>]*srcSet="${ownWide.thumbnailUrl.replaceAll(".", "\\.")}"`, "u"), "a responsive URL from this Site's library stays too");
   assert.match(published.html, /<img [^>]*width="320"[^>]*height="240"|<img [^>]*height="240"[^>]*width="320"/u, "the library's size is used before the image loads");
 });
 
