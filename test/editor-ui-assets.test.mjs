@@ -669,6 +669,10 @@ test("layer rows open a context menu with the shared shortcut commands, and Esca
     await act(async () => document.activeElement.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))); await flush();
     assert.equal(document.querySelector('[role="menu"][aria-label="レイヤーの操作"]'), null);
     assert.equal(document.activeElement, await layerById("heading"), "閉じたら行に戻る");
+    // 画面の端で開いても、初めから画面の中に収める。
+    await act(async () => (await layerById("heading")).dispatchEvent(new dom.window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5000, clientY: 5000 }))); await flush();
+    const edge = document.querySelector('[role="menu"][aria-label="レイヤーの操作"]');
+    assert.equal(edge.style.left, `${dom.window.innerWidth - 220}px`); assert.equal(edge.style.top, `${dom.window.innerHeight - 380}px`);
   } finally { await app.cleanup(); }
 });
 

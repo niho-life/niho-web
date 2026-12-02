@@ -505,6 +505,20 @@ export async function prepareManagedPagePublicationBatch(input: {
   const writtenFontStylesheets = new Set<string>();
   const resolveAssets = store.migratedPublicAssetResolver(siteId);
   const imageDimensions = await resolveAssets.dimensions();
+  // CMS 詳細の更新日時は、表す項目の版が変わったときだけ変える。前回の公開の release は1回だけ読む。
+  const previousReleases = new Map<string, Promise<CmsReleaseSnapshot | null>>();
+  const previousRelease = (releaseId: string) => {
+    let loaded = previousReleases.get(releaseId);
+    if (!loaded) { loaded = store.snapshot(siteId, releaseId).catch(() => null); previousReleases.set(releaseId, loaded); }
+    return loaded;
+  };
+  async function sameDetailItem(detail: NonNullable<CmsPageBindingsDocument["detail"]>, snapshot: CmsReleaseSnapshot, previousReleaseId: string, slug: string) {
+    const current = snapshot.items.find((item) => matchesCmsPageDetailItem(detail, item) && item.values[detail.slugFieldId] === slug);
+    if (!current) return false;
+    const previous = (await previousRelease(previousReleaseId))?.items
+      .find((item) => item.collectionId === current.collectionId && item.itemId === current.itemId);
+    return previous?.revision === current.revision;
+  }
   async function* routes(): AsyncGenerator<PublishedRouteInput> {
     for (const target of targets) {
       let document: PageDocument;
@@ -550,8 +564,11 @@ export async function prepareManagedPagePublicationBatch(input: {
           const previousPath = target.previousPath === undefined ? path : target.previousPath + path.slice(target.path.length);
           const previousRoute = manifest?.routes.find((route) => route.pageId === target.pageId && route.locale === target.locale
             && route.path === previousPath && route.sourceRevision === target.sourceRevision);
-          const lastModified = !previousRoute || previousRoute.cmsReleaseId === snapshot?.releaseId
+          let lastModified = !previousRoute || previousRoute.cmsReleaseId === snapshot?.releaseId
             ? previousRoute?.lastModified ?? target.lastModified : undefined;
+          // 別の項目の公開で release が変わっても、この詳細の項目の版が同じなら、更新日時は前回のまま（sitemap の lastmod を揃って変えない）。
+          if (!lastModified && previousRoute?.lastModified && previousRoute.cmsReleaseId && bindings?.detail && snapshot
+            && await sameDetailItem(bindings.detail, snapshot, previousRoute.cmsReleaseId, path.slice(target.path.length + 1))) lastModified = previousRoute.lastModified;
           const route: PublishedRouteInput = { pageId: target.pageId, locale: target.locale, path, sourceRevision: target.sourceRevision,
             html: rendered.html, contentSecurityPolicy: rendered.contentSecurityPolicy,
             embeds: embeds.map(({ refId, src }) => ({ refId, src: src.href })), title: rendered.document.title,

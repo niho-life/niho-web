@@ -43,7 +43,8 @@ export function LayerContextMenu({ at, commands, close, notify }: {
     else if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); items[(index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus(); }
     else if (event.key === "Tab") close();
   }
-  const view = list.current?.ownerDocument.defaultView;
+  // 初めて開くときから画面の中に収める（メニューの寸法はおよその最大値）。
+  const view = at.returnTo?.ownerDocument.defaultView ?? (typeof window === "undefined" ? undefined : window);
   const left = Math.max(4, Math.min(at.x, (view?.innerWidth ?? Infinity) - 220)), top = Math.max(4, Math.min(at.y, (view?.innerHeight ?? Infinity) - 380));
   return <div ref={list} className="e-menu e-context-menu" role="menu" aria-label="レイヤーの操作" style={{ left, top }} onKeyDown={keys}
     onContextMenu={(event) => event.preventDefault()}>

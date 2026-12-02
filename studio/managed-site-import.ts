@@ -588,11 +588,9 @@ async function finalizeImport(scope: Scope, verified: boolean) {
     ...localized.revisions.map((item) => db.prepare(`INSERT INTO managed_cms_revisions (site_id, revision, collection_id, item_id, locale, schema_revision)
       SELECT ?2, ?3, ?4, ?5, ?6, ?7 WHERE ${guard}`)
       .bind(generation, target.siteId, item.revision, item.collectionId, item.itemId, targetLocale, item.schemaRevision)),
-    ...(await Promise.all(snapshots.map(async (snapshot) => [
+    ...snapshots.map((snapshot) =>
       db.prepare(`INSERT INTO managed_cms_releases (site_id, release_id) SELECT ?2, ?3 WHERE ${guard}`)
-        .bind(generation, target.siteId, snapshot.releaseId),
-      await store.deliveryEvent(generation, snapshot, guard)
-    ]))).flat(),
+        .bind(generation, target.siteId, snapshot.releaseId)),
     db.prepare(`INSERT INTO managed_cms_audit (id, site_id, actor_id, operation) SELECT ?1, ?2, ?3, 'cms.migration-import' WHERE ${guard}`)
       .bind(generation, target.siteId, run.actor_subject)
   ]);
