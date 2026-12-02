@@ -4,9 +4,11 @@
  * - 一覧・読込・保存・作成・公開は、共通の編集 API v1 の `cms.*`（Studio 内サイトも同じ形で返す）を使う。
  * - 取り下げと削除は CMS v2 の公開計画（`cms.release.*`）と `cms.items.remove` を使う。公開中の項目の削除は、取り下げてから消す。
  * - 画像の参照は、項目を読むときに素材ライブラリで解決して覚える（imageUrl は同期で返す）。
- * - 予約公開は無い（owner の決定）。本文への画像の追加は、公開の素材の許可と合わせるまで受け付けない。
+ * - 画像の欄の「画像を選ぶ」は、ホストの素材の画面（chooseAsset）でライブラリから選ぶか上げる。
+ * - 予約公開を作る入口は無い（owner の決定）。移行前に残った予約は取り消せる（cancelSchedule）。
+ * - 本文への画像の追加は、公開の素材の許可と合わせるまで受け付けない。
  */
-import { assetKey, type AssetLibraryAdapter, type AssetReference } from "../src/assets.js";
+import { assetKey, type AssetLibraryAdapter, type AssetReference, type LibraryAsset } from "../src/assets.js";
 import type { CmsCollection, CmsItemRevision, CmsReleaseSnapshot, CmsSchema } from "../src/cms-v2.js";
 import {
   collectionPublicPath, type CollectionAdapter, type CollectionDefinition, type CollectionImageValue, type CollectionItem, type CollectionValues
@@ -20,6 +22,8 @@ export type ManagedCmsAdapterOptions = {
   /** 公開サイトの origin（プレビューの URL に使う）。無ければプレビューを出さない。 */
   readonly publicOrigin: string | null;
   readonly assets: AssetLibraryAdapter;
+  /** 素材の画面を開き、選んだ素材を返す（閉じたら null）。無ければ画像はファイルを選んで上げる。 */
+  readonly chooseAsset?: (signal: AbortSignal) => Promise<LibraryAsset | null>;
   /** テスト用。既定は window.fetch。 */
   readonly fetch?: typeof fetch;
   readonly origin?: string;
@@ -54,6 +58,15 @@ export function createManagedCmsAdapter(options: ManagedCmsAdapterOptions): Coll
     const body = await response.json().catch(() => null) as Record<string, unknown> | null;
     if (!response.ok || body === null) throw new ManagedCmsRequestError(response.status, typeof body?.error === "string" ? body.error : null);
     return body as T;
+  };
+  /** 選んだ・上げた素材を、画面に渡す参照と表示用の URL にする。URL が引けなくても参照は返す（URL は省く）。 */
+  const chosen = async (asset: LibraryAsset, signal: AbortSignal) => {
+    const reference = { provider: asset.provider, id: asset.id };
+    const resolved = (await assets.resolveAssets({ siteId, references: [reference] }, signal).catch(() => ({} as Record<string, { src: string }>)))[assetKey(reference)];
+    if (resolved) resolvedImages.set(assetKey(reference), resolved.src);
+    const size = (value: number | undefined) => typeof value === "number" && Number.isInteger(value) && value > 0 ? value : undefined;
+    const width = size(asset.width), height = size(asset.height);
+    return { reference, ...(resolved ? { url: resolved.src } : {}), ...(width ? { width } : {}), ...(height ? { height } : {}) };
   };
   /** 同じ入力の再送には同じ操作 ID を使う（結果が分からないまま押し直しても二重にしない）。 */
   const operationId = (signature: string) => {
@@ -274,10 +287,35 @@ export function createManagedCmsAdapter(options: ManagedCmsAdapterOptions): Coll
     async uploadAsset({ file }, signal) {
       const result = await assets.uploadAsset({ siteId, folderId: null, file, name: file.name || "image", mimeType: file.type, bytes: file.size, provider: "studio-upload" }, signal);
       if (result.status !== "uploaded") return { status: "rejected" as const, reason: result.reason === "type" || result.reason === "size" || result.reason === "permission" ? result.reason : "invalid" };
-      const reference = { provider: result.asset.provider, id: result.asset.id };
-      const resolved = (await assets.resolveAssets({ siteId, references: [reference] }, signal).catch(() => ({} as Record<string, { src: string }>)))[assetKey(reference)];
-      if (resolved) resolvedImages.set(assetKey(reference), resolved.src);
-      return { status: "uploaded" as const, url: resolved?.src ?? null, reference, width: result.asset.width ?? null, height: result.asset.height ?? null };
+      return { status: "uploaded" as const, ...await chosen(result.asset, signal) };
+    },
+
+    ...(options.chooseAsset ? {
+      async chooseAsset(_input: { readonly collectionId: string; readonly fieldKey: string }, signal: AbortSignal) {
+        const asset = await options.chooseAsset!(signal);
+        return asset ? { status: "chosen" as const, ...await chosen(asset, signal) } : { status: "cancelled" as const };
+      }
+    } : {}),
+
+    // 移行前に残った公開予約を取り消す（予約を作る入口は無い。#678）。
+    async cancelSchedule({ collectionId, itemId, version }, signal) {
+      try {
+        const before = await latest(collectionId, itemId, signal);
+        if (!isItem(before)) return before;
+        if (before.version !== version) return { status: "conflict" as const, item: before };
+        const read = await v2<{ summary?: { scheduleId?: unknown } }>("cms.items.read", { collectionId, itemId }, signal);
+        const scheduleId = read.summary?.scheduleId;
+        if (typeof scheduleId === "string") {
+          const signature = JSON.stringify(["cancel-schedule", scheduleId]);
+          await v2("cms.schedule.cancel", { scheduleId }, signal, operationId(signature));
+          settled(signature);
+        }
+        const after = await latest(collectionId, itemId, signal);
+        return isItem(after) ? { status: "saved" as const, item: after } : after;
+      } catch (error) {
+        if (error instanceof ManagedCmsRequestError && error.status === 409) return conflictWithLatest(collectionId, itemId, signal);
+        return mapped(error);
+      }
     },
 
     // 本文への画像は、公開の素材の許可（CSP・素材 manifest）と合わせるまで受け付けない。画像は画像の欄から選ぶ。

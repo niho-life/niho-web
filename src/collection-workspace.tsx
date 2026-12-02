@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import {
   COLLECTION_BULK_LIMIT, collectionItemFilter, collectionPublicPath, collectionReorderSequence, isDisplayableImageUrl, moveCollectionIds,
-  parseCollectionBulkResult, parseCollectionCreateResult, parseCollectionEnglishPublicationsReadResult, parseCollectionEnglishPublicationsRetryResult, parseCollectionItemResult, parseCollectionListResult, parseCollectionPublishResult,
+  parseCollectionBulkResult, parseCollectionChooseResult, parseCollectionCreateResult, parseCollectionEnglishPublicationsReadResult, parseCollectionEnglishPublicationsRetryResult, parseCollectionItemResult, parseCollectionListResult, parseCollectionPublishResult,
   parseCollectionRemoveResult, parseCollectionReorderResult, parseCollectionSaveResult, parseCollectionSchemaResult, parseCollectionUploadResult,
   sanitizeRichTextHtml, sortCollectionItems, validateCollectionValues,
   type CollectionAdapter, type CollectionBulkAction, type CollectionDefinition, type CollectionEnglishPublication, type CollectionFieldError, type CollectionFilter, type CollectionItem,
@@ -15,7 +15,7 @@ import { collectionCss } from "./collection-style.js";
 
 export {
   collectionDateFromInput, collectionDateInputValue, collectionItemFilter, collectionReorderSequence, isIsoTimestamp, isRichTextLinkAllowed,
-  moveCollectionIds, parseCollectionBulkResult, parseCollectionCreateResult, parseCollectionItem, parseCollectionItemResult, parseCollectionItemSummary,
+  moveCollectionIds, parseCollectionBulkResult, parseCollectionChooseResult, parseCollectionCreateResult, parseCollectionItem, parseCollectionItemResult, parseCollectionItemSummary,
   parseCollectionEnglishPublicationsReadResult, parseCollectionEnglishPublicationsRetryResult, parseCollectionListResult, parseCollectionPublishResult, parseCollectionRemoveResult, parseCollectionReorderResult, parseCollectionSaveResult,
   parseCollectionSchemaResult, parseCollectionUploadResult, parseCollectionValues, sanitizeRichTextHtml, sortCollectionItems, validateCollectionValues,
 } from "./collection-model.js";
@@ -1056,11 +1056,19 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
       return { ...(url === undefined ? {} : { url }), ...(reference === undefined ? {} : { reference }), ...(width === undefined ? {} : { width }), ...(height === undefined ? {} : { height }) };
     } finally { s.uploads.delete(task); }
   };
+  const chooseAsset: FieldContext["chooseAsset"] = adapter.chooseAsset ? async (fieldKey) => {
+    const outcome = await requests.current.run(async (signal) => parseCollectionChooseResult(await adapter.chooseAsset!({ collectionId: definition.id, fieldKey }, signal)));
+    if (outcome.kind === "aborted") return { cancelled: true };
+    if (outcome.kind !== "ok") return { error: rejectMessages.failed };
+    if (outcome.value.status === "cancelled") return { cancelled: true };
+    const { reference, url, width, height } = outcome.value;
+    return { reference, ...(url === undefined ? {} : { url }), ...(width === undefined ? {} : { width }), ...(height === undefined ? {} : { height }) };
+  } : null;
   const context: FieldContext = {
     baseId, timeZone, pathPrefix: definition.pathField ? null : definition.pathPrefix, isTitle: false, publishedSlug, self: { collectionId: definition.id, itemId },
     redirect: capabilities.redirects && publishedSlug !== null && item.path !== null ? { from: item.path, checked: redirect, onChange: setRedirect } : null,
     imageSrc: (image, width) => displayImage(image, width, adapter.imageUrl ? (value, size) => adapter.imageUrl!(value, size) : undefined),
-    upload, uploadAsset, references, retryReferences, renderRichText, sanitize,
+    upload, uploadAsset, chooseAsset, references, retryReferences, renderRichText, sanitize,
   };
   const fieldNode = (field: CollectionDefinition["fields"][number]) => <FieldView key={field.key} field={field} value={values[field.key]} error={errors[field.key]?.message}
     context={field.key === definition.titleField ? { ...context, isTitle: true } : context} onChange={(value) => change(field.key, value)} />;

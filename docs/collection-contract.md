@@ -32,7 +32,7 @@ const adapter: CollectionAdapter = {
   saveDraft: (input, signal) => host.put(`/collections/${input.collectionId}/items/${input.itemId}/draft`, input, signal),
   publish: (input, signal) => host.post(`/collections/${input.collectionId}/items/${input.itemId}/publish`, input, signal),
   uploadImage: ({ collectionId, file }, signal) => host.upload(collectionId, file, signal),
-  // 任意: createItem, discardDraft, unpublish, duplicate, remove, schedule, cancelSchedule, retrySchedule, reorder, bulk,
+  // 任意: createItem, discardDraft, unpublish, duplicate, remove, schedule, cancelSchedule, retrySchedule, reorder, bulk, chooseAsset,
   //       loadEnglishPublications, retryEnglishPublications,
   //       imageUrl, previewUrl, isRichTextImageAllowed
 };
@@ -72,6 +72,7 @@ const adapter: CollectionAdapter = {
 | `publish` | `{ collectionId, itemId, version, redirect? }` | `{ status: "published" \| "publishing", item }` / conflict / invalid |
 | `uploadImage` | `{ collectionId, file }` | リッチテキスト画像用の `{ status: "uploaded", url, width?, height? }` / rejected（`reason` は `type`・`size`・`permission`・`invalid`、本文に画像を入れられないホストは `unsupported`） |
 | `uploadAsset?` | `{ collectionId, file }` | `image` / `gallery` 項目用。`{ status: "uploaded", reference, url?, width?, height? }` / rejected。無いホストは `uploadImage` を使い、URL を値にします。 |
+| `chooseAsset?` | `{ collectionId, fieldKey }` | `image` / `gallery` 項目用。あれば「画像を選ぶ」はファイルの選択ではなくホストの素材の画面（ライブラリから選ぶ・新しく上げる）を開きます。`{ status: "chosen", reference, url?, width?, height? }` / `{ status: "cancelled" }`（閉じた）。`url` は表示用で、引けなければ省きます。 |
 | `createItem`（任意） | `{ collectionId }` | `{ status: "created", item }`（下書きとして作る） |
 | `discardDraft`（任意） | `{ collectionId, itemId, version }` | saved（公開中の内容に戻した項目）/ conflict |
 | `unpublish`（任意） | `{ collectionId, itemId, version }` | saved / conflict |

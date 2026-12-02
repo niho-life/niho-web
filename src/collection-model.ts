@@ -132,6 +132,10 @@ export type CollectionUploadResult =
   | { readonly status: "uploaded"; readonly url: string; readonly reference?: AssetReference; readonly width?: number; readonly height?: number }
   | { readonly status: "uploaded"; readonly reference: AssetReference; readonly url?: string; readonly width?: number; readonly height?: number }
   | { readonly status: "rejected"; readonly reason: CollectionUploadRejectReason };
+/** chooseAsset の応答。選んだ素材（参照と表示用 URL）か、選ばずに閉じた。 */
+export type CollectionChooseResult =
+  | { readonly status: "chosen"; readonly reference: AssetReference; readonly url?: string; readonly width?: number; readonly height?: number }
+  | { readonly status: "cancelled" };
 /** 画面に出してよい英語ページの名前と状態。key は画面内の安定 key で、ホストの raw page ID ではない。 */
 export type CollectionEnglishPublication = { readonly key: string; readonly label: string; readonly publication: EnglishPublication };
 export type CollectionEnglishPublicationsReadResult = { readonly status: "ready"; readonly englishPublications: readonly CollectionEnglishPublication[] };
@@ -161,6 +165,11 @@ export interface CollectionAdapter {
   uploadImage(input: { readonly collectionId: string; readonly file: File }, signal: AbortSignal): Promise<unknown>;
   /** CMS の image/gallery 項目向け。新しいホストは stable reference を返し、古いホストは uploadImage へ戻る。 */
   uploadAsset?(input: { readonly collectionId: string; readonly file: File }, signal: AbortSignal): Promise<unknown>;
+  /**
+   * CMS の image/gallery 項目向け。ホストの素材の画面（ライブラリから選ぶ・上げる）を開き、選んだ素材を返す。
+   * あれば「画像を選ぶ」はこれを開く（無ければファイルを選んで uploadAsset）。応答は CollectionChooseResult。
+   */
+  chooseAsset?(input: { readonly collectionId: string; readonly fieldKey: string }, signal: AbortSignal): Promise<unknown>;
   /** 下書きとして作る（capabilities.create）。 */
   createItem?(input: { readonly collectionId: string }, signal: AbortSignal): Promise<unknown>;
   /** 公開中の内容に戻す（状態が changed のとき）。 */
@@ -614,6 +623,16 @@ export function parseCollectionUploadResult(input: unknown): CollectionUploadRes
   const width = optional(value, "width", (size) => positiveInt(size, "upload.width", 100_000));
   const height = optional(value, "height", (size) => positiveInt(size, "upload.height", 100_000));
   return { status: "uploaded", ...(url === undefined ? {} : { url }), ...(reference === undefined ? {} : { reference }), ...(width === undefined ? {} : { width }), ...(height === undefined ? {} : { height }) } as CollectionUploadResult;
+}
+
+export function parseCollectionChooseResult(input: unknown): CollectionChooseResult {
+  const value = record(input, "choose");
+  if (value.status === "cancelled") { keys(value, ["status"], "choose"); return { status: "cancelled" }; }
+  if (value.status !== "chosen") fail("choose.status", "invalid status");
+  const parsed = parseCollectionUploadResult({ ...value, status: "uploaded" });
+  if (parsed.status !== "uploaded" || parsed.reference === undefined) fail("choose.reference", "expected an asset reference");
+  const { status: _status, ...rest } = parsed;
+  return { status: "chosen", ...rest } as CollectionChooseResult;
 }
 
 function parseCollectionEnglishPublications(input: unknown, expectedStatus: "ready" | "accepted", path: string): { readonly status: "ready" | "accepted"; readonly englishPublications: readonly CollectionEnglishPublication[] } {

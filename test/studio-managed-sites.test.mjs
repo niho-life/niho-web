@@ -15,6 +15,7 @@ import { renderPageToHtml } from "../dist/server.js";
 import { readReleaseSettings, registeredManagedSite, registeredManagedSiteQuery, smokeStudio } from "../studio/release.mjs";
 import { createPageEditingApiClient, EditingApiClientError } from "../dist/editing-client.js";
 import { siteImportDigest } from "../dist/managed-site-import.js";
+import { parseCollectionChooseResult, parseCollectionUploadResult } from "../dist/collection-model.js";
 import { runPull, runPush } from "../cli/niho-edit-sync.mjs";
 
 const { DatabaseSync } = await import("node:sqlite").catch(() => ({}));
@@ -3213,6 +3214,57 @@ testWithD1("Studio-native CMS runs in the shared collection screen: save, publis
   assert.equal((await adapter.loadItem({ collectionId: "posts", itemId }, signal)).status, "not_found");
   assert.ok(requests.filter(({ path }) => path.endsWith("/cms.release.apply")).every(({ key }) => key === null), "公開計画の適用に別の操作キーを送らない");
   assert.deepEqual(await adapter.uploadImage({ collectionId: "posts", file: new Blob(["x"], { type: "image/png" }) }, signal), { status: "rejected", reason: "unsupported" });
+
+  // 予約を作る入口は無いが、移行前に残った予約は共通の画面の「予約を取り消す」で取り消せる
+  const left = await adapter.createItem({ collectionId: "posts" }, signal);
+  await adapter.saveDraft({ collectionId: "posts", itemId: left.item.id, version: left.item.version,
+    values: { ...left.item.values, title: "予約の残った記事", slug: "scheduled-left", body: "本文です。" } }, signal);
+  const leftRevision = (await site.read("cms.items.read", { collectionId: "posts", itemId: left.item.id })).item;
+  const { schemaRevision } = await site.read("cms.schema.read");
+  const releaseNow = await site.read("cms.release.current");
+  const reservationPlan = await releasePlan(site, schemaRevision, releaseNow.snapshot?.releaseId ?? null, [leftRevision], new Date(Date.now() + 120_000).toISOString());
+  const { result: reservation } = await site.read("cms.schedule.create", reservationPlan);
+  const reserved = await adapter.loadItem({ collectionId: "posts", itemId: left.item.id }, signal);
+  assert.ok(reserved.item.scheduledAt, "残った予約は項目の画面に出る");
+  assert.equal(typeof adapter.cancelSchedule, "function");
+  const cancelled = await adapter.cancelSchedule({ collectionId: "posts", itemId: left.item.id, version: reserved.item.version }, signal);
+  assert.equal(cancelled.status, "saved");
+  assert.equal(cancelled.item.scheduledAt, null);
+  assert.equal((await site.read("cms.schedule.status", { scheduleId: reservation.scheduleId })).status, "cancelled");
+});
+
+testWithD1("Studio-native CMS image fields choose from the asset library and keep the reference when the URL cannot be resolved (#678)", async (t) => {
+  const h = await fixture(t, { cms: true }), site = await cmsSite(h, "shared-screen-assets");
+  const fetcher = (input, init = {}) => {
+    const url = new URL(String(input), MANAGEMENT_ORIGIN), headers = new Headers(init.headers);
+    headers.set("Cf-Access-Jwt-Assertion", h.ownerToken);
+    if (init.body !== undefined) { headers.set("Origin", MANAGEMENT_ORIGIN); headers.set("Sec-Fetch-Site", "same-origin"); }
+    return worker.fetch(new Request(url, { method: init.method ?? "GET", headers, ...(init.body === undefined ? {} : { body: init.body }) }), h.env);
+  };
+  const asset = { provider: "studio-upload", id: "asset-1", siteId: site.siteId, kind: "image", status: "ready", name: "photo.jpg", mimeType: "image/jpeg",
+    bytes: 10, alt: "", version: "1", updatedAt: "2026-12-01T00:00:00.000Z" };
+  let resolveFails = true;
+  const assets = {
+    resolveAssets: async () => { if (resolveFails) throw new Error("temporary"); return { "studio-upload:asset-1": { src: "/assets/photo.jpg" } }; },
+    uploadAsset: async () => ({ status: "uploaded", asset: { ...asset, width: 1200, height: 800 } }),
+  };
+  let picks = 0, answer = asset;
+  const options = { projectId: site.projectId, siteId: site.siteId, publicOrigin: PUBLIC_ORIGIN, assets, origin: MANAGEMENT_ORIGIN, fetch: fetcher };
+  const signal = new AbortController().signal;
+  const plain = createManagedCmsAdapter(options);
+  assert.equal(plain.chooseAsset, undefined, "素材の画面が無いホストでは、ファイルを選んで上げる");
+  const uploaded = parseCollectionUploadResult(await plain.uploadAsset({ collectionId: "posts", file: new Blob(["x"], { type: "image/jpeg" }) }, signal));
+  assert.deepEqual(uploaded, { status: "uploaded", reference: { provider: "studio-upload", id: "asset-1" }, width: 1200, height: 800 },
+    "URL が引けなくても、上げた素材の参照は返す（null の URL で全体を失敗にしない）");
+
+  const adapter = createManagedCmsAdapter({ ...options, chooseAsset: async () => { picks += 1; return answer; } });
+  resolveFails = false;
+  const chosen = parseCollectionChooseResult(await adapter.chooseAsset({ collectionId: "posts", fieldKey: "cover" }, signal));
+  assert.deepEqual(chosen, { status: "chosen", reference: { provider: "studio-upload", id: "asset-1" }, url: "/assets/photo.jpg" });
+  assert.equal(adapter.imageUrl({ provider: "studio-upload", id: "asset-1" }, 480), "/assets/photo.jpg", "選んだ素材はすぐ表示できる");
+  answer = null;
+  assert.deepEqual(await adapter.chooseAsset({ collectionId: "posts", fieldKey: "cover" }, signal), { status: "cancelled" });
+  assert.equal(picks, 2);
 });
 
 testWithD1("Studio CMS public routes preserve uppercase slug segments", async (t) => {

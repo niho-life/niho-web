@@ -374,6 +374,19 @@ test("Studio-native の CMS は共通のコレクション画面で開き、定�
   assert.equal(restore.input.itemId, "item_removed");
   assert.ok(restore.key, "戻す操作は再送しても1回になるよう操作キーを付ける");
   assert.match(document.querySelector('[role="dialog"]').textContent, /「ごみ箱の記事」を下書きに戻しました。/u);
-  await click(document.querySelector('[role="dialog"] button[aria-label="閉じる"]'));
+
+  // 保存していない定義の変更があるときは、背景・Esc・× で閉じる前に確かめる
+  await click(byText('[role="tab"]', "コレクション"));
+  await click(byText("button", "フィールドを追加"));
+  const asked = [], originalConfirm = window.confirm;
+  window.confirm = (message) => { asked.push(message); return false; };
+  try {
+    await act(async () => { document.querySelector('[role="dialog"]').dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    assert.ok(document.querySelector('[role="dialog"]'), "やめると閉じない（変更は残る）");
+    assert.match(asked[0] ?? "", /保存していないコレクションの変更があります/u);
+    window.confirm = (message) => { asked.push(message); return true; };
+    await click(document.querySelector('[role="dialog"] button[aria-label="閉じる"]'));
+    assert.equal(asked.length, 2);
+  } finally { window.confirm = originalConfirm; }
   assert.equal(document.querySelector('[role="dialog"]'), null);
 });

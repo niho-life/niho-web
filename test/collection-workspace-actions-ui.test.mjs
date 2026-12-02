@@ -296,6 +296,36 @@ test("changing a published address offers to move the old address, and publish a
   } finally { await later.cleanup(); }
 });
 
+test("image and gallery fields open the host asset screen when the adapter can choose assets (#678)", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const value = schema();
+  value.collections[1].fields.push({ key: "portfolio", label: "作品／活動", type: "gallery", captionLabel: "説明", placement: "main", maxItems: 3 });
+  const fixture = createAdapter({ loadSchema: async () => value });
+  const asked = [];
+  const adapter = { ...fixture.adapter, chooseAsset: async (input) => {
+    asked.push(input);
+    return asked.length === 2 ? { status: "cancelled" } : { status: "chosen", reference: { provider: "studio-upload", id: `a${asked.length}` }, url: "https://media.example.test/a.jpg" };
+  } };
+  const app = await setup({ adapter, autosaveDelay: 10, initialCollectionId: "circles", initialItemId: "c1" });
+  try {
+    const imageButton = () => field("photo").querySelector(".cw-image-actions button");
+    await click(imageButton());
+    assert.deepEqual(asked[0], { collectionId: "circles", fieldKey: "photo" }, "the host screen opens instead of a file dialog");
+    await advance(t, 10);
+    assert.deepEqual(lastSave(fixture).values.photo, { provider: "studio-upload", id: "a1" });
+    const saves = fixture.named("saveDraft").length;
+    await click(imageButton());
+    await advance(t, 10);
+    assert.equal(fixture.named("saveDraft").length, saves, "closing the host screen changes nothing");
+    await press("作品／活動を追加");
+    await advance(t, 10);
+    await press("1 件目の画像を選ぶ");
+    assert.deepEqual(asked[2], { collectionId: "circles", fieldKey: "portfolio" });
+    await advance(t, 10);
+    assert.deepEqual(lastSave(fixture).values.portfolio[0].image, { provider: "studio-upload", id: "a3" });
+  } finally { await app.cleanup(); }
+});
+
 test("gallery rows: add, upload with the collection id, caption, move, remove and the item limit keep the {id,image,caption} shape", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const withGallery = () => {

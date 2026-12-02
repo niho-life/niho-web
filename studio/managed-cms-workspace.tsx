@@ -9,6 +9,8 @@ import { CollectionWorkspace } from "../src/collection-workspace.js";
 import type { CollectionFieldType } from "../src/collection-model.js";
 import { starterCollection } from "./managed-cms-model.js";
 import { createManagedAssetLibrary } from "./managed-asset-library.js";
+import { ManagedAssetPicker } from "./managed-asset-picker.js";
+import type { LibraryAsset } from "../src/assets.js";
 import { createManagedCmsAdapter } from "./managed-cms-adapter.js";
 import { createStudioRichText } from "./rich-text-editor.js";
 
@@ -58,7 +60,17 @@ function definitionImpact(before: CmsSchema, after: CmsSchema) {
 
 export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWorkspaceProps) {
   const assets = useMemo(() => createManagedAssetLibrary(siteId), [siteId]);
-  const adapter = useMemo(() => createManagedCmsAdapter({ projectId, siteId, publicOrigin: origin, assets }), [projectId, siteId, origin, assets]);
+  // 画像の欄の「画像を選ぶ」で開く素材の画面。選ぶか閉じるまで adapter.chooseAsset を待たせる。
+  const [picker, setPicker] = useState<{ readonly resolve: (asset: LibraryAsset | null) => void } | null>(null);
+  const chooseAsset = useRef((signal: AbortSignal) => new Promise<LibraryAsset | null>((resolve) => {
+    const finish = (asset: LibraryAsset | null) => { signal.removeEventListener("abort", cancel); setPicker(null); resolve(asset); };
+    const cancel = () => finish(null);
+    if (signal.aborted) { resolve(null); return; }
+    signal.addEventListener("abort", cancel, { once: true });
+    setPicker({ resolve: finish });
+  }));
+  const adapter = useMemo(() => createManagedCmsAdapter({ projectId, siteId, publicOrigin: origin, assets, chooseAsset: (signal) => chooseAsset.current(signal) }),
+    [projectId, siteId, origin, assets]);
   const renderRichText = useMemo(() => createStudioRichText(), []);
   // 定義を保存したり、ごみ箱から戻したりしたら、コレクション画面を作り直して読み直す。
   const [epoch, setEpoch] = useState(0);
@@ -72,6 +84,7 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
           <ManagedCmsTranslation projectId={projectId} siteId={siteId} itemKey={cmsLocalizationItemKey(collectionId, itemId)} onBack={onBack} registerBack={registerBack} />
         </Suspense> }} />
     {settingsOpen && <ManagedCmsSettings projectId={projectId} siteId={siteId} onClose={() => setSettingsOpen(false)} onChanged={() => setEpoch((value) => value + 1)} />}
+    {picker && <ManagedAssetPicker assets={assets} siteId={siteId} onPick={(asset) => picker.resolve(asset)} onClose={() => picker.resolve(null)} />}
   </section>;
 }
 
@@ -303,12 +316,18 @@ function ManagedCmsSettings({ projectId, siteId, onClose, onChanged }: { readonl
     updateField(collection.id, fieldId, () => next);
   }
 
-  return <div className="studio-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (!busy && event.target === event.currentTarget) onClose(); }}>
+  // 保存していない定義の変更があるときは、閉じる前に確かめる（背景・Esc・× のどれでも）。
+  const close = () => {
+    if (busy) return;
+    if (schemaChanged && !window.confirm("保存していないコレクションの変更があります。閉じると変更は消えます。閉じますか？")) return;
+    onClose();
+  };
+  return <div className="studio-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) close(); }}>
     <div ref={dialog} className="studio-dialog studio-native-cms-settings" role="dialog" aria-modal="true" aria-labelledby={`${baseId}-settings-title`} tabIndex={-1}
-      onKeyDown={(event) => { if (event.key === "Escape" && !busy) { event.preventDefault(); onClose(); } }}>
+      onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); close(); } }}>
       <header className="studio-native-cms-settings-head">
         <h2 id={`${baseId}-settings-title`}>設定</h2>
-        <button type="button" aria-label="閉じる" onClick={onClose} disabled={busy}>×</button>
+        <button type="button" aria-label="閉じる" onClick={close} disabled={busy}>×</button>
       </header>
       {settings && <div className="studio-native-cms-tabs" role="tablist" aria-label="設定の種類">
         {settings.owner && <button type="button" role="tab" aria-selected={tab === "definition"} onClick={() => setTab("definition")}>コレクション</button>}

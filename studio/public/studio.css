@@ -230,6 +230,14 @@
 .studio-native-cms-tabs { display: flex; gap: .25rem; }
 .studio-native-cms-settings .studio-native-cms-tabs button { border: 0; background: transparent; color: var(--nw-text-sub); }
 .studio-native-cms-settings .studio-native-cms-tabs button[aria-selected="true"] { background: var(--nw-surface-2); color: var(--nw-text); font-weight: 600; }
+/* 画像の欄から開く素材の画面。上げた画像を並べて、押して選ぶ（#678）。 */
+.studio-asset-picker { width: min(48rem, 100%); }
+.studio-asset-picker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: .5rem; margin: 0; padding: 0; list-style: none; }
+.studio-native-cms-settings .studio-asset-picker-grid button { display: grid; gap: .25rem; width: 100%; height: 100%; padding: .4rem; text-align: left; }
+.studio-asset-picker-thumb { display: block; aspect-ratio: 4 / 3; overflow: hidden; border-radius: var(--nw-radius-sm); background: var(--nw-surface-2); }
+.studio-asset-picker-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.studio-asset-picker-name { overflow: hidden; font-size: .8125rem; text-overflow: ellipsis; white-space: nowrap; }
+.studio-asset-picker-grid small { color: var(--nw-text-sub); font-size: .75rem; }
 .studio-native-cms-trash { display: grid; gap: .75rem; }
 .studio-native-cms-trash ul { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
 .studio-native-cms-trash li { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .5rem 0; border-bottom: 1px solid var(--nw-border); }
