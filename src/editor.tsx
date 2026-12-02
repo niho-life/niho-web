@@ -13,7 +13,8 @@ import { acceptSavedRevision, BOX_GROUP_ID_PREFIX, BoxGroupLayoutChange, commitH
 import { editorCss, historyCss, pagesCss } from "./editor-style.js";
 import { styleEditorCss } from "./editor-style-css.js";
 import { Field } from "./editor-fields.js";
-import { StyleInspector, type InspectorTab, type StyleRange } from "./editor-style-inspector.js";
+import { StyleInspector, type InspectorTab } from "./editor-style-inspector.js";
+import { nodeDeclarationsAt, styleWriteOperations, type StylePlanValues } from "./style-cascade.js";
 import { SharedStyleLibrary, sharedTokenReason } from "./editor-shared-styles.js";
 import { detachRemovedSiteStyles, parseSiteStyles, resolveComponentStyles, resolvePageStyles, resolvePageStylesForEditor, type SiteStyles } from "./site-styles.js";
 import type { StyleState } from "./editor-style-motion.js";
@@ -26,7 +27,7 @@ import { ConflictDialog, HistoryBar, HistoryDialogs, LibraryRecoveryBanner, Reco
 import { isDirectlyEditable, readEditableChildren } from "./editor-rich-text.js";
 import { isSafePublicLink } from "./validation-utils.js";
 import type { ComponentUsageEntry, EditorBlockRegistry, EditorCanvasPreviewProps, EditorLocaleReleasePlan, EditorLocaleReleaseState, EditorLock, EditorPage, EditorPageChange, EditorReleasePlan, EditorReleaseRequest, EditorSite, EditorTarget, EnglishPublication, PageEditorProps } from "./editor-types.js";
-import type { ComponentKind, ComponentLibrary, IconName, PageDocument, PageNode, SitePresentation } from "./types.js";
+import type { AssetReference, ComponentKind, ComponentLibrary, ComponentNode, ElementNode, IconName, InstanceNode, PageDocument, PageNode, SitePresentation } from "./types.js";
 import { AssetLibraryPanel, BackgroundImageField, ImageSourceField, VideoSourceField, assetPlacement, socialImageProblem, useLocalAssetUsage, useResolvedAssets, type AssetAction, type AssetPicker } from "./editor-assets.js";
 import { assetEditorCss, canvasAssetCss } from "./editor-assets-style.js";
 import { uiColor } from "./ui-tokens.js";
@@ -643,9 +644,9 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
 
   const [fieldEpoch, setFieldEpoch] = useState(0), [assetResolveEpoch, setAssetResolveEpoch] = useState(0), [assetProviderEpoch, setAssetProviderEpoch] = useState(0);
   const [assetPanelMounted, setAssetPanelMounted] = useState(false);
-  const [breakpoint, setBreakpoint] = useState<number | "base">("base"), [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState("");
   // 入力中のライブプレビュー。基準の文書が変わった（確定・undo/redo・保存・移動）時点で無効になる。
-  const [draft, setDraft] = useState<{ base: PageDocument; document: PageDocument } | null>(null), [range, setRange] = useState<StyleRange>("wide");
+  const [draft, setDraft] = useState<{ base: PageDocument; document: PageDocument } | null>(null);
   // 編集中の状態（ホバー等）はキャンバスへ強制表示する。動きは初期は止め、選択枠がずれないようにする。
   const [styleState, setStyleState] = useState<StyleState>("normal"), [motion, setMotion] = useState(false), [replay, setReplay] = useState(0);
   const [scaleMode, setScaleMode] = useState<WorkspaceScale>("fit"), [stageSize, setStageSize] = useState({ width: 0, height: 0 }), stageRef = useRef<HTMLDivElement>(null);
@@ -1917,11 +1918,45 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
   const slotName = !targetMode && slotChoice?.name && slotChoice.of === selectedId && node?.type === "component" && declaredSlot(blocks[node.block], slotChoice.name) ? slotChoice.name : null;
   const slotBack = slotChoice && slotChoice.of === selectedId && !slotChoice.name ? slotChoice.back : undefined, canvasBlocks = previewRegistry(blocks);
   // 表示領域を選んでいる間は、選択中のブロックへの見た目の操作（キャンバスのサイズ変更・スタイルパネルの適用）をその領域へ写す。
-  const applyStyle = (operation: EditorOperation) => slotName && document && selection && "path" in operation && operation.path.join(".") === selection.join(".") ? applyToSlot(document, selection, slotName, blocks, operation, apply) : apply(operation);
+  const applyStyle = (operation: EditorOperation | readonly EditorOperation[]) => {
+    const operations: readonly EditorOperation[] = Array.isArray(operation) ? operation : [operation as EditorOperation];
+    return slotName && document && selection && operations.every((entry) => "path" in entry && entry.path.join(".") === selection.join("."))
+      ? applyToSlot(document, selection, slotName, blocks, operations, apply) : apply(operations.length === 1 ? operations[0]! : operations);
+  };
   const tiers = useMemo(() => document ? editorTiers(document, breakpoints) : [], [document, breakpoints]);
-  const tier = tiers.some((entry) => entry.key === breakpoint) ? breakpoint : "base";
   const shownTier = tierForWidth(tiers, width), canvasDocument = document && draft && draft.base === rawDocument ? master ? resolveComponentStyles(draft.document, activeSiteStyles) : resolvePageStyles(draft.document, activeSiteStyles) : document;
-  const nextTier = tiers[tiers.findIndex((entry) => entry.key === tier) + 1], until = range === "only" ? nextTier?.start : undefined;
+  // 編集する段は表示している幅の段（STUDIO と同じ）。書く場所の規則は style-cascade.ts。
+  const tier = shownTier.key, nextTier = tiers[tiers.findIndex((entry) => entry.key === tier) + 1];
+  const styledTarget = (path: NodePath): ElementNode | ComponentNode | InstanceNode | undefined => {
+    if (!document) return undefined;
+    const target = nodeAt(document, path);
+    if (target.type === "text") return undefined;
+    // 表示領域を選んでいる間は、その領域の見た目を要素の style に見立てて計画する（applyStyle が slotStyle に写す）。
+    return slotName && selection && target.type === "component" && path.join(".") === selection.join(".") ? { ...target, style: target.slots?.[slotName] ?? {} } : target;
+  };
+  const reportSpread = (spread: readonly unknown[]) => { if (spread.length && nextTier) setNotice(`${tierName(nextTier)} にこの欄の値が無いため、広い幅にも同じ値を使います。`); };
+  const writeStyle = (path: NodePath, values: StylePlanValues): string | undefined => {
+    const target = styledTarget(path);
+    if (!document || !target) return "親要素の見た目を編集してください。";
+    const { operations, spread } = styleWriteOperations(document, target, path, tiers, tier, values), error = applyStyle(operations);
+    if (!error) reportSpread(spread);
+    return error;
+  };
+  // 背景画像も同じ規則で書く。素材以外の値を残す必要がある段は background 操作で表せないので、広い段にも効かせて知らせる。
+  const writeBackground = (path: NodePath, asset: AssetReference | undefined): string | undefined => {
+    const target = styledTarget(path);
+    if (!document || !target) return "親要素の見た目を編集してください。";
+    const plan = styleWriteOperations(document, target, path, tiers, tier, { backgroundImage: asset ? { asset } : undefined } as unknown as StylePlanValues), spread: unknown[] = [...plan.spread];
+    const operations = plan.operations.flatMap((operation): EditorOperation[] => {
+      if (operation.type !== "styles") return [operation];
+      const value = (operation.values as { backgroundImage?: unknown }).backgroundImage;
+      if (value !== undefined && !(typeof value === "object" && value !== null && "asset" in value)) { spread.push("backgroundImage"); return []; }
+      return [{ type: "background", path: operation.path, breakpoint: operation.breakpoint, asset: value === undefined ? undefined : (value as { asset: AssetReference }).asset }];
+    });
+    const error = applyStyle(operations);
+    if (!error) reportSpread(spread);
+    return error;
+  };
   const spacingAllowed = (path: NodePath, property: CanvasSpacingProperty) => {
     if (!document || editBlocked || targetMode || hasInput || modal || preview) return false;
     const target = nodeAt(document, path);
@@ -1930,8 +1965,9 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
     if (target.type === "text" || allowed && !allowed.includes(property)) return false;
     const prefix = slotName ? `slots.${slotName}` : "style";
     const group = property.startsWith("padding") ? ["padding", property] : property === "gap" ? ["gap", "rowGap", "columnGap"] : ["gap", property];
-    return !(tier === "base" && group.some((field) => lockReason(document, path, `${prefix}.base.${field}`, locks))) &&
-      !((tier !== "base" || until !== undefined) && ["responsive", ...group.map((field) => `responsive.${field}`)]
+    // 書込みは base と responsive の両方に及ぶことがあるので、両方のロックを確かめる。
+    return !group.some((field) => lockReason(document, path, `${prefix}.base.${field}`, locks)) &&
+      !(tiers.length > 1 && ["responsive", ...group.map((field) => `responsive.${field}`)]
         .some((field) => lockReason(document, path, `${prefix}.${field}`, locks)));
   };
   // キャンバスは部品を展開した文書を描き、素材・状態の強制表示も展開後の文書から作る（部品の中の画像も表示する）。
@@ -2280,7 +2316,8 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
     const target = action === "pick" ? (picker?.purpose === "siteOgImage" ? null : picker) : action === "insert" ? { purpose: "insert" as const, selection } : selection && (action === "replace" ? { purpose: "image" as const, path: selection } : { purpose: "background" as const, path: selection, breakpoint: tier });
     if (!target) return "配置先の要素を選択してください。";
     try {
-      const placement = assetPlacement(current, asset, target), error = apply(placement.operation);
+      const placement = assetPlacement(current, asset, target), operation = placement.operation;
+      const error = operation.type === "background" ? writeBackground(operation.path, operation.asset) : apply(operation);
       if (error) return error;
       setPicker(null); if (placement.notice) setNotice(placement.notice);
       if (placement.select) { setSelection(placement.select); setElementTab(defaultElementTab(placement.select)); setInspector("element"); setDraft(null); }
@@ -2437,7 +2474,7 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
   const choiceText = node?.type === "element" && node.tag === "select" ? node.children.flatMap((child) => child.type === "element" && child.tag === "option" && child.children[0]?.type === "text" ? [child.children[0].text] : []).join("\n")
     : node?.type === "element" && node.tag === "fieldset" ? node.children.flatMap((child) => child.type === "element" && child.tag === "label" && child.children[0]?.type === "text" ? [child.children[0].text] : []).join("\n") : "";
   const loopInteraction = node?.type === "element" && node.interaction?.type === "loop-box" ? node.interaction : undefined;
-  const loopDirectionLock = reason(tier === "base" ? "style.base.flexDirection" : "style.responsive") ?? (until === undefined ? undefined : reason("style.responsive"));
+  const loopDirectionLock = reason("style.base.flexDirection") ?? (tiers.length > 1 ? reason("style.responsive") : undefined);
   const loopDirection = (() => {
     if (node?.type !== "element" || node.interaction?.type !== "loop-box") return "row";
     let value = node.style?.base?.flexDirection;
@@ -2582,7 +2619,7 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
           <ul className="e-content-list">{visibleContentRows.map(({ id, path, tag, value }) => <li key={id}><button type="button" aria-current={selectedId === id ? "true" : undefined} disabled={masterId ? libraryBlocked || hasInput : pageOperationalBlocked || hasInput} onClick={() => select(path)}><small>{elementTypeLabel[tag] ?? tag}</small><span>{value.length > 120 ? value.slice(0, 120) + "…" : value}</span></button></li>)}</ul>
           {!contentRows.length && <p className="e-help">編集できる文章はありません。</p>}
         </section>
-        <section hidden={visiblePanel !== "styles"} aria-label="共通スタイル"><div className="e-panel-head"><h2>スタイル</h2><p>共通カラーとテキストスタイル</p></div>{targetMode ? <p className="e-help">共通デザインは原文側で編集してください。</p> : document ? <SharedStyleLibrary siteDisabled={blocked || historyMode || libraryDirty || !localizationReady} editingComponent={!!masterId} adapter={adapter} pages={pages} blocks={blocks} components={libraryPresent} state={siteSettings} pageDirty={dirty || pageInputPending || manualInputPending} sitePending={sitePending} rawDocument={rawDocument!} migrate={(next, styles) => { const current = sessionRef.current; if (!current || editBlocked) return "ページを編集できません。"; try { const parsed = editDocument(current.history.present, { type: "restore", document: next }, blocks, current.locks, libraryPresent, styles); if (JSON.stringify(styles) === JSON.stringify(parseSiteStyles(siteSettings.settings ?? {}))) { replace({ ...current, operationQueue: fallbackOperations(current.operationQueue), history: commitHistory(current.history, parsed) }); setStyleMigration(null); setNotice("保存済みのサイト共通定義へ移行しました。ページの下書きを保存してください。"); return undefined; } const error = siteSettings.editStyles(styles); if (error) return error; setStyleMigration({ target: current.target, source: fingerprint(current.history.present), document: next, styles }); return undefined; } catch (error) { return message(error); } }} document={document} selection={selection} apply={applyStyle} select={select} disabled={editBlocked} breakpoints={breakpoints} breakpoint={tier} until={until} preview={previewOperation} pending={pending} fieldKey={`${fieldEpoch}-library`} nodeLabel={(node) => label(node, blocks, names)} /> : <p className="e-help">ページを読み込むと、共通カラーとテキストスタイルを編集できます。</p>}</section>
+        <section hidden={visiblePanel !== "styles"} aria-label="共通スタイル"><div className="e-panel-head"><h2>スタイル</h2><p>共通カラーとテキストスタイル</p></div>{targetMode ? <p className="e-help">共通デザインは原文側で編集してください。</p> : document ? <SharedStyleLibrary siteDisabled={blocked || historyMode || libraryDirty || !localizationReady} editingComponent={!!masterId} adapter={adapter} pages={pages} blocks={blocks} components={libraryPresent} state={siteSettings} pageDirty={dirty || pageInputPending || manualInputPending} sitePending={sitePending} rawDocument={rawDocument!} migrate={(next, styles) => { const current = sessionRef.current; if (!current || editBlocked) return "ページを編集できません。"; try { const parsed = editDocument(current.history.present, { type: "restore", document: next }, blocks, current.locks, libraryPresent, styles); if (JSON.stringify(styles) === JSON.stringify(parseSiteStyles(siteSettings.settings ?? {}))) { replace({ ...current, operationQueue: fallbackOperations(current.operationQueue), history: commitHistory(current.history, parsed) }); setStyleMigration(null); setNotice("保存済みのサイト共通定義へ移行しました。ページの下書きを保存してください。"); return undefined; } const error = siteSettings.editStyles(styles); if (error) return error; setStyleMigration({ target: current.target, source: fingerprint(current.history.present), document: next, styles }); return undefined; } catch (error) { return message(error); } }} document={document} selection={selection} apply={applyStyle} select={select} disabled={editBlocked} breakpoints={breakpoints} breakpoint={tier} paintStyle={(property, value) => selection ? writeStyle(selection, { [property]: value }) : "要素を選択してください。"} preview={previewOperation} pending={pending} fieldKey={`${fieldEpoch}-library`} nodeLabel={(node) => label(node, blocks, names)} /> : <p className="e-help">ページを読み込むと、共通カラーとテキストスタイルを編集できます。</p>}</section>
         {(assetPanelVisible || assetPanelMounted) && <section hidden={!assetPanelVisible} aria-label={assetPanelLabel}>{assets && session ? <AssetLibraryPanel key={session.target.siteId} adapter={assets} siteId={session.target.siteId} providerEpoch={assetProviderEpoch} active={assetPanelVisible} mode={picker || localizationAssetUnit ? "pick" : "library"} panelLabel={assetPanelLabel} pickKind={picker?.purpose === "video" || picker?.purpose === "replace" && picker.kind === "video" ? "video" : "image"} {...(picker || localizationAssetUnit || !assetPanelKind ? {} : { providerKind: assetPanelKind })} pickTitle={localizationAssetUnit === "page.meta.ogImage.src" ? "ソーシャルカバーを選ぶ" : localizationAssetUnit ? "コンポーネント・訳文の画像を選ぶ" : picker?.purpose === "video" ? "動画を選ぶ" : picker?.purpose === "background" ? "背景画像を選ぶ" : picker?.purpose === "replace" ? `置き換える${picker.kind === "video" ? "動画" : "画像"}を選ぶ` : picker?.purpose === "ogImage" || picker?.purpose === "siteOgImage" ? "ソーシャルカバーを選ぶ" : "画像を選ぶ"} localUsage={localUsage}
           actions={{ replace: !localizationAssetUnit && node?.type === "element" && node.tag === "img", background: !slotName && !localizationAssetUnit && !targetMode && (node?.type === "component" || node?.type === "instance" || node?.type === "element" && !["img", "source", "video", "br", "hr"].includes(node.tag) && !node.icon && !node.embed), insert: !localizationAssetUnit && !targetMode && !!document }}
           disabledReason={editBlocked ? "処理が完了してから配置してください。" : hasInput ? "入力を確定するか取り消してから配置してください。" : undefined} onApply={(asset, action) => localizationAssetUnit ? applyLocalizationAsset(asset) : applyAsset(asset, action)} onClose={() => { setPicker(null); setLocalizationAssetUnit(null); }} onReplaceUsages={(asset) => setPicker({ purpose: "replace", from: { provider: asset.provider, id: asset.id }, kind: asset.kind === "video" ? "video" : "image" })} />
@@ -2617,10 +2654,8 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
         restore={() => { if (recoveryStale) setRecoveryCompare(true); else void restoreRecovered(); }} discard={recoveryState.discard} />}
       <div className="e-stage" ref={stageRef}><HistoryBar history={versions} restore={restoreRevision} {...(session?.readOnly ? { restoreBlocked: session.readOnly.reason } : {})}  rollbackHint={session?.readOnly ? session.readOnly.reason : session?.hasSavedDraft === false ? publishHold : dirty || libraryDirty || hasInput ? "未保存の変更を保存してから公開版を戻せます。" : blocked ? "処理が完了してから操作できます。" : undefined}
         rollback={adapter.publishPageNow || session?.readOnly || session?.hasSavedDraft === false || viewedRelease === undefined ? undefined : () => { versions.exit(); setRollbackRevision(String(viewedRelease)); void prepare("rollback", viewedRelease); }} />
-{document && session && shown && renderedCanvas && localizationReady ? <div className="e-canvas-spacer" data-scale={canvasScale.toFixed(3)} data-viewport-height={canvasHeight} style={{ width: width * canvasScale, height: canvasHeight * canvasScale }}><div className="e-canvas-scaled" style={{ width, transform: `scale(${canvasScale})`, transformOrigin: "0 0" }}><Canvas pageKey={documentKey} document={shown} revealNode={canvasReveal?.target === documentKey ? canvasReveal : null} rendered={renderedCanvas} {...(canvasPresentation ? { presentation: canvasPresentation } : {})} origins={canvasOrigins} openInstance={openInstance} blocks={canvasBlocks} {...(externalFramePolicy ? { externalFramePolicy } : {})} {...(blankEmbeds ? { blankEmbeds } : {})} {...(xPostFrameUrl ? { xPostFrameUrl } : {})} width={width} height={canvasHeight} breakpoint={tier} selection={targetMode ? null : historyMode ? null : selection} {...(!historyMode && canvasSelectedNodeId ? { selectedNodeId: canvasSelectedNodeId } : {})} {...(!historyMode && selectedNodeIds.length > 1 ? { selectedNodeIds } : {})} slot={historyMode ? null : slotName} select={selectCanvas} canEditNode={canEditCanvasNode} dragItem={dragItem} drop={dropAt} pending={pending} editText={editCanvasText} startTextEdit={startTextEdit} onShortcut={onShortcut} resize={(path, width, height) => applyStyle({ type: "resize", path, breakpoint: tier, width, height, ...(until === undefined ? {} : { until }) })}
-        spacing={{ allowed: spacingAllowed, commit: (path, property, value) => applyStyle(until === undefined
-          ? { type: "style", path, breakpoint: tier, property, value }
-          : { type: "styleRange", path, breakpoint: tier, until, values: { [property]: value } }) }}
+{document && session && shown && renderedCanvas && localizationReady ? <div className="e-canvas-spacer" data-scale={canvasScale.toFixed(3)} data-viewport-height={canvasHeight} style={{ width: width * canvasScale, height: canvasHeight * canvasScale }}><div className="e-canvas-scaled" style={{ width, transform: `scale(${canvasScale})`, transformOrigin: "0 0" }}><Canvas pageKey={documentKey} document={shown} revealNode={canvasReveal?.target === documentKey ? canvasReveal : null} rendered={renderedCanvas} {...(canvasPresentation ? { presentation: canvasPresentation } : {})} origins={canvasOrigins} openInstance={openInstance} blocks={canvasBlocks} {...(externalFramePolicy ? { externalFramePolicy } : {})} {...(blankEmbeds ? { blankEmbeds } : {})} {...(xPostFrameUrl ? { xPostFrameUrl } : {})} width={width} height={canvasHeight} breakpoint={tier} selection={targetMode ? null : historyMode ? null : selection} {...(!historyMode && canvasSelectedNodeId ? { selectedNodeId: canvasSelectedNodeId } : {})} {...(!historyMode && selectedNodeIds.length > 1 ? { selectedNodeIds } : {})} slot={historyMode ? null : slotName} select={selectCanvas} canEditNode={canEditCanvasNode} dragItem={dragItem} drop={dropAt} pending={pending} editText={editCanvasText} startTextEdit={startTextEdit} onShortcut={onShortcut} resize={(path, width, height) => ![width, height].every((value) => Number.isFinite(value) && value >= 1 && value <= 10000) ? "幅と高さは1〜10000pxで指定してください。" : writeStyle(path, { width: Math.round(width), height: Math.round(height) })}
+        spacing={{ allowed: spacingAllowed, commit: (path, property, value) => writeStyle(path, { [property]: value }) }}
         reportError={setNotice} editable={!editBlocked && !hasInput} structureEditable={!editBlocked && !hasInput && !targetMode && !modal} locks={locks} preview={preview || historyMode} baseVersion={masterId && library ? library.version : session.version} {...(historyMode && versions.viewing ? { historyRevision: versions.viewing.entry } : {})} mode={historyMode ? "history" : preview ? "preview" : "edit"} {...(canvasPreview ? { previewComponent: canvasPreview } : {})} assets={resolvedAssets.map} replay={`${replay}-${preview}`} viewportHeight={canvasReferenceHeight} siteOrigin={site?.domains[0]} onReady={measurePerformance && !blocked && !siteWorkBlocked ? finishCanvasMeasurement : undefined}
         presentationRuntime={(preview || motion) && !historyMode} motionCss={canvasCss(renderedCanvas, { forceState: !preview && !historyMode && styleState !== "normal" && node && node.type !== "text" ? { nodeId: node.id, state: styleState } : undefined, motion: (preview || motion) && !historyMode ? "play" : "paused" })} /></div>{(["left", "right"] as const).map((side) => <ViewportEdgeHandle key={side} side={side} width={width} scale={canvasScale} disabled={historyMode} onWidthChange={(value) => { setWidth(value); setWidthField(String(value)); }} />)}</div> : <p className="e-empty">{localization.supported && !localizationReady ? "" : "サイトとページを選ぶと、ここにプレビューを表示します。"}</p>}</div></section>} right={<aside className="e-rail e-right" aria-label="インスペクタ" hidden={!rightPanelOpen || preview}>
       <div className="e-inspector-actions" role="toolbar" aria-label="編集操作"><WorkspaceScaleSelect scale={scaleMode} fitPercent={Math.round(fitScale * 100)} disabled={!!shortcutUnavailable} onScale={changeScale} />
@@ -2666,10 +2701,10 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
           show={(document) => { setCmsPreview(document); setPreview(true); }} />}
       {inspector === "element" && <InspectorTabs tabs={activeInspectorTabs} active={elementTab} disabled={!node} onChange={(value) => { setElementTab(value); if (value !== "transform") setStyleState("normal"); }} />}
       {inspector === "element" && multiSelection && node && node.type !== "text" && document && selection && <section className="e-inspector-content" id="e-inspector-panel" role="tabpanel" aria-labelledby={`e-inspector-tab-${elementTab}`} aria-label={`${activeInspectorTabs.find(({ value }) => value === elementTab)?.label ?? "共通"}設定`}>
-        <StyleInspector key={`${pathKey}-multi`} document={document} node={node} path={selection} targets={selectedTargets} commonOnly saved={masterId ? savedMaster : session?.saved} blocks={blocks} tiers={tiers} tier={tier} setTier={setBreakpoint} range={range} setRange={setRange} tab={elementTab} origins={styleOrigins}
+        <StyleInspector key={`${pathKey}-multi`} document={document} node={node} path={selection} targets={selectedTargets} commonOnly saved={masterId ? savedMaster : session?.saved} blocks={blocks} tiers={tiers} tier={tier} tab={elementTab} origins={styleOrigins}
           width={width} setWidth={setWidth} apply={(operation) => Array.isArray(operation) && operation.length > PAGE_OPERATION_LIMIT ? `一度に変更できる要素は${PAGE_OPERATION_LIMIT}件までです。選択数を減らしてください。` : apply(operation)}
           preview={(operation) => { if (Array.isArray(operation) && operation.length > PAGE_OPERATION_LIMIT) { setNotice(`一度に変更できる要素は${PAGE_OPERATION_LIMIT}件までです。選択数を減らしてください。`); return; } previewOperation(operation); }}
-          pending={pending} fieldKey={pathKey} disabled={editBlocked || targetMode} tierLocked={hasInput} reason={reason} notify={setNotice} styleState={styleState} setStyleState={setStyleState} stateControl="external" />
+          pending={pending} fieldKey={pathKey} disabled={editBlocked || targetMode} reason={reason} notify={setNotice} styleState={styleState} setStyleState={setStyleState} stateControl="external" />
       </section>}
       {inspector === "site" && <section className="e-inspector-content">{targetMode ? <p className="e-help">サイト設定は原文で編集します。</p> : <SiteSettingsPanel site={site} state={siteSettings} cover={assets ? { assets: resolvedAssets.map, failed: resolvedAssets.failed, pick: () => setPicker({ purpose: "siteOgImage" }) } : undefined} />}</section>}
       {inspector === "localization" && localization.context && document && <section className="e-inspector-content"><LocalizationPanel context={localization.context} document={document} disabled={blocked || !!session?.readOnly || dirty || libraryDirty || pageInputPending || !localizationReady} selectedUnit={selectedLocalizationUnit} run={runLocalizationCommand} refresh={localization.reloadAll} requestTranslation={adapter.localization?.requestPageTranslation !== false} manualBuffer={localizationManual} setManualBuffer={setLocalizationManual} pickAsset={(unit) => { setPicker(null); setLocalizationAssetUnit(unit.unitId); }} /></section>}
@@ -2683,7 +2718,7 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
         unpublish={(name) => reportProblem(updateLibrary((library) => setComponentProp(library, masterComponent.id, name, undefined, blocks)))} back={leaveComponent} />}
       {inspector === "element" && !multiSelection && <section className="e-inspector-content" id="e-inspector-panel" role="tabpanel" aria-labelledby={`e-inspector-tab-${elementTab}`} aria-label={`${activeInspectorTabs.find(({ value }) => value === elementTab)?.label ?? "要素"}設定`}>{slotName && node?.type === "component" && selection && document ? <BlockSlotInspector key={`${pathKey}-slot-${slotName}`} document={document} node={node} path={selection} slot={slotName} blocks={blocks}
         saved={masterId ? savedMaster : session?.saved} back={() => chooseSlot(null)} apply={apply} preview={previewOperation} reason={reason} notify={setNotice} input={input}
-        style={{ tiers, tier, setTier: setBreakpoint, range, setRange, width, setWidth, pending, fieldKey: `${pathKey}-slot-${slotName}`, disabled: editBlocked, tierLocked: hasInput, tab: elementTab }} /> : <>
+        style={{ tiers, tier, width, setWidth, pending, fieldKey: `${pathKey}-slot-${slotName}`, disabled: editBlocked, tab: elementTab }} /> : <>
       {!node && <p className="e-help">要素を選択してください。</p>}
       {canNameNode && elementTab === "settings" && node && node.type !== "text" && selection &&
         field("要素の名前", node.name ?? "", (value) => ({ type: "name", path: selection, value: value === "" ? undefined : value }), "name", { reason: reason("name") })}
@@ -2720,8 +2755,7 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
         {elementTab === "settings" && node.tag === "button" && node.attrs?.type === "submit" && node.children[0]?.type === "text" && field("送信ボタンの表示", node.children[0].text, (value) => ({ type: "text", path: [...selection, 0], value }), "submit-caption", { reason: document ? lockReason(document, [...selection, 0], "text", locks) : undefined })}
         {elementTab === "settings" && loopInteraction && <>
           <label className="e-field"><span>方向</span><select aria-label="Loop Boxの方向" value={loopDirection} disabled={editBlocked || !!loopDirectionLock} onChange={(event) => {
-            const value = event.target.value, error = applyStyle(until === undefined ? { type: "style", path: selection, breakpoint: tier, property: "flexDirection", value }
-              : { type: "styleRange", path: selection, breakpoint: tier, until, values: { flexDirection: value } }); if (error) setNotice(error);
+            const error = writeStyle(selection, { flexDirection: event.target.value }); if (error) setNotice(error);
           }}><option value="row">横・順方向</option><option value="row-reverse">横・逆方向</option><option value="column">縦・順方向</option><option value="column-reverse">縦・逆方向</option></select></label>
           {loopDirectionLock && <small className="e-help">ロック: {loopDirectionLock}</small>}
           {field("速度（px/秒）", String(loopInteraction.speed), (value) => ({ type: "loopBox", path: selection, speed: Number(value), pauseOnHover: loopInteraction.pauseOnHover }), "loop-speed", { reason: reason("interaction") })}
@@ -2770,11 +2804,11 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
         toggle={(name, exposed) => reportProblem(updateLibrary((library) => exposeComponentProp(library, masterComponent.id, node.id, name, exposed, blocks)))} relabel={(name, value) => updateLibrary((library) => relabelComponentProp(library, masterComponent.id, name, value, blocks))} />
         : !targetMode && <CreateComponentSection disabled={libraryBlocked || hasInput} reason={reason("*") ?? (document ? componentCreationLock(document, selection, session?.locks ?? [])?.reason : undefined)} open={() => setComponentDialog({ type: "create", path: selection })} />)}
       {node?.type === "text" && elementTab === "settings" && <p className="e-help">このテキスト要素に追加設定はありません。</p>}
-      {node && node.type !== "text" && selection && document && <StyleInspector key={pathKey} document={document} saved={masterId ? savedMaster : session?.saved} node={node} path={selection} blocks={blocks} tiers={tiers} tier={tier} setTier={setBreakpoint} range={range} setRange={setRange} tab={elementTab} origins={styleOrigins}
-        width={width} setWidth={setWidth} apply={apply} preview={previewOperation} pending={pending} fieldKey={pathKey} disabled={editBlocked || targetMode} tierLocked={hasInput} reason={reason} notify={setNotice} styleState={styleState} setStyleState={setStyleState} stateControl="external"
-        appearanceExtra={assets && (node.type !== "element" || !["img", "source", "video", "br", "hr"].includes(node.tag) && !node.icon && !node.embed) && <BackgroundImageField key={`${pathKey}-${tier}-background`} declarations={tier === "base" ? node.style?.base : node.style?.responsive?.find((entry) => entry.minWidth === tier)?.declarations} assets={resolvedAssets.map}
-          lock={(property) => reason(tier === "base" ? `style.base.${property}` : "style.responsive")} disabled={editBlocked} onPick={() => setPicker({ purpose: "background", path: selection, breakpoint: tier })}
-          onClear={() => { const error = apply({ type: "background", path: selection, breakpoint: tier, asset: undefined }); if (error) setNotice(error); }} onStyle={(property, value) => { const error = apply({ type: "style", path: selection, breakpoint: tier, property, value }); if (error) setNotice(error); }} />} />}
+      {node && node.type !== "text" && selection && document && <StyleInspector key={pathKey} document={document} saved={masterId ? savedMaster : session?.saved} node={node} path={selection} blocks={blocks} tiers={tiers} tier={tier} tab={elementTab} origins={styleOrigins}
+        width={width} setWidth={setWidth} apply={apply} preview={previewOperation} pending={pending} fieldKey={pathKey} disabled={editBlocked || targetMode} reason={reason} notify={setNotice} styleState={styleState} setStyleState={setStyleState} stateControl="external"
+        appearanceExtra={assets && (node.type !== "element" || !["img", "source", "video", "br", "hr"].includes(node.tag) && !node.icon && !node.embed) && <BackgroundImageField key={`${pathKey}-${tier}-background`} declarations={nodeDeclarationsAt(node, shownTier.start)} assets={resolvedAssets.map}
+          lock={(property) => reason(`style.base.${property}`) ?? (tiers.length > 1 ? reason("style.responsive") : undefined)} disabled={editBlocked} onPick={() => setPicker({ purpose: "background", path: selection, breakpoint: tier })}
+          onClear={() => { const error = writeBackground(selection, undefined); if (error) setNotice(error); }} onStyle={(property, value) => { const error = writeStyle(selection, { [property]: value }); if (error) setNotice(error); }} />} />}
       </>}</section>}
     </></div></aside>} dialogs={<>
     {commandPaletteOpen && <CommandPalette commands={commands} close={() => setCommandPaletteOpen(false)} report={setNotice}
