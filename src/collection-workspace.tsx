@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import {
-  COLLECTION_BULK_LIMIT, collectionDateFromInput, collectionItemFilter, collectionPublicPath, collectionReorderSequence, isDisplayableImageUrl, moveCollectionIds,
+  COLLECTION_BULK_LIMIT, collectionItemFilter, collectionPublicPath, collectionReorderSequence, isDisplayableImageUrl, moveCollectionIds,
   parseCollectionBulkResult, parseCollectionCreateResult, parseCollectionEnglishPublicationsReadResult, parseCollectionEnglishPublicationsRetryResult, parseCollectionItemResult, parseCollectionListResult, parseCollectionPublishResult,
   parseCollectionRemoveResult, parseCollectionReorderResult, parseCollectionSaveResult, parseCollectionSchemaResult, parseCollectionUploadResult,
   sanitizeRichTextHtml, sortCollectionItems, validateCollectionValues,
@@ -709,7 +709,7 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
   if (targetHref !== null && (!targetHref.startsWith("/") || targetHref.startsWith("//") || /[\s\u0000-\u001f\u007f<>"'\\]/u.test(targetHref))) targetHref = null;
   const requests = useRequests();
   const baseId = useId();
-  const root = useRef<HTMLDivElement>(null), heading = useRef<HTMLHeadingElement>(null), scheduleField = useRef<HTMLInputElement>(null);
+  const root = useRef<HTMLDivElement>(null), heading = useRef<HTMLHeadingElement>(null);
   const targetBack = useRef<(() => void) | null>(null);
   const registerTargetBack = useCallback((back: (() => void) | null) => { targetBack.current = back; }, []);
   const [phase, setPhase] = useState<"loading" | "error" | "forbidden" | "not_found" | "ready">(created ? "ready" : "loading");
@@ -724,20 +724,7 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
   const [general, setGeneral] = useState<readonly string[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ readonly text: string; readonly error: boolean } | null>(null);
-  const [scheduleInput, setScheduleInput] = useState("");
-  const [scheduleError, setScheduleError] = useState<string | null>(null);
-  /** 予約は「公開する」の横の ▾ から開く（STUDIO と同じく常には出さない。#678）。 */
-  const [scheduleOpen, setScheduleOpen] = useState(false);
-  const scheduleWrap = useRef<HTMLSpanElement>(null);
   const english = useEnglishPublications(adapter, { collectionId: definition.id, itemId }, item?.version);
-  useEffect(() => {
-    if (!scheduleOpen) return;
-    scheduleField.current?.focus();
-    const close = (event: Event) => { if (!scheduleWrap.current?.contains(event.target as Node | null)) setScheduleOpen(false); };
-    document.addEventListener("mousedown", close);
-    document.addEventListener("touchstart", close);
-    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("touchstart", close); };
-  }, [scheduleOpen]);
   /** 公開中のアドレスを変えたとき、前のアドレスから移すか（capabilities.redirects のときだけ使う）。 */
   const [redirect, setRedirectState] = useState(true);
   const redirectChoice = useRef(true);
@@ -875,9 +862,9 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
     s.timer = setTimeout(() => { void save(); }, autosaveDelay);
   };
 
-  /* ---------- 公開・予約・ほかの操作 ---------- */
+  /* ---------- 公開・ほかの操作 ---------- */
   const titleText = () => { const value = live.current.values[definition.titleField]; return typeof value === "string" && value.trim() ? value.trim() : "無題"; };
-  /** 公開・予約に付ける redirect。転送できるホストで、公開中のアドレスを変えたときだけ付ける。 */
+  /** 公開に付ける redirect。転送できるホストで、公開中のアドレスを変えたときだけ付ける。 */
   const redirectFor = (current: CollectionItem, values: CollectionValues): { readonly redirect?: boolean } => {
     if (!definition.capabilities.redirects || definition.slugField === null) return {};
     const slug = publishedSlugOf(definition, current), next = values[definition.slugField];
@@ -981,17 +968,6 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
       else lose(outcome.value.status);
     } finally { setBusy(null); }
   };
-  const scheduleIt = async () => {
-    const schedule = adapter.schedule;
-    if (!schedule) return;
-    const at = collectionDateFromInput(scheduleInput, timeZone);
-    if (!at || Date.parse(at) <= Date.now()) { setScheduleError("これから先の日時を選んでください。"); scheduleField.current?.focus(); return; }
-    setScheduleError(null);
-    const problems = validateCollectionValues(definition, live.current.values);
-    if (problems.length) { showProblems(problems, "local", true); setBanner({ text: "予約できません。印のついた項目を直してください。", error: true }); return; }
-    const done = await mutate("schedule", (version, signal) => schedule.call(adapter, { collectionId: definition.id, itemId, version, at, ...(live.current.item ? redirectFor(live.current.item, live.current.values) : {}) }, signal), `予約しました。${formatDateTime(at, timeZone)}（${zoneLabel(timeZone)}）に公開します。`, true);
-    if (done) { setScheduleInput(""); setScheduleOpen(false); }
-  };
   const back = async () => {
     if (busy === "back") return;
     setBusy("back");
@@ -1075,8 +1051,6 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
   const fieldNode = (field: CollectionDefinition["fields"][number]) => <FieldView key={field.key} field={field} value={values[field.key]} error={errors[field.key]?.message}
     context={field.key === definition.titleField ? { ...context, isTitle: true } : context} onChange={(value) => change(field.key, value)} />;
   const mainFields = definition.fields.filter((field) => field.placement === "main"), sideFields = definition.fields.filter((field) => field.placement === "side");
-  const canSchedule = capabilities.schedule && !!adapter.schedule;
-  const canRetry = !!capabilities.retrySchedule && !!adapter.retrySchedule && item.scheduledAt !== null && item.publishFailed;
   return <div className="cw-editor" ref={root}>
     <h2 className="cw-sr" tabIndex={-1} ref={heading}>{`${definition.label}「${titleText()}」の編集`}</h2>
     {itemLanguages && targetHref && <nav className="cw-language-tabs" aria-label="項目の言語">
@@ -1098,24 +1072,7 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
       <div className="cw-editor-actions">
         {preview && <a className="cw-button" href={preview} target="_blank" rel="noopener noreferrer">プレビュー<span className="cw-sr">（新しいタブで開く）</span></a>}
         <MenuButton label="その他の操作" items={menu} />
-        <span className="cw-split" ref={scheduleWrap}>
-          <button type="button" className="cw-button cw-primary" disabled={primary.disabled} onClick={() => void publish()}>{primary.label}</button>
-          {canSchedule && item.scheduledAt === null && status !== "published" && <button type="button" className="cw-button cw-primary cw-split-toggle" aria-label="日時を指定して公開" title="日時を指定して公開"
-            aria-haspopup="dialog" aria-expanded={scheduleOpen} aria-controls={scheduleOpen ? `${baseId}-schedule-panel` : undefined} disabled={!!busy || conflict}
-            onClick={() => setScheduleOpen(!scheduleOpen)}><Icon name="chevron" /></button>}
-          {scheduleOpen && canSchedule && item.scheduledAt === null && status !== "published" && <div className="cw-popover cw-schedule" id={`${baseId}-schedule-panel`} role="dialog" aria-label="日時を指定して公開"
-            onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); setScheduleOpen(false); } }}>
-            <label className="cw-label" htmlFor={`${baseId}-schedule`}>公開する日時</label>
-            <p className="cw-hint" id={`${baseId}-schedule-hint`}>{zoneLabel(timeZone)}で入力します。保存した下書きを、その日時に公開します。</p>
-            <div className="cw-inline">
-              <input ref={scheduleField} id={`${baseId}-schedule`} type="datetime-local" className="cw-input" value={scheduleInput}
-                aria-describedby={`${baseId}-schedule-hint${scheduleError ? ` ${baseId}-schedule-error` : ""}`} aria-invalid={scheduleError ? true : undefined}
-                onChange={(event) => { setScheduleInput(event.target.value); setScheduleError(null); }} />
-              <button type="button" className="cw-button cw-primary" disabled={!scheduleInput || !!busy || conflict} onClick={() => void scheduleIt()}>予約する</button>
-            </div>
-            {scheduleError && <p className="cw-error" id={`${baseId}-schedule-error`}><Icon name="alert" />{scheduleError}</p>}
-          </div>}
-        </span>
+        <button type="button" className="cw-button cw-primary" disabled={primary.disabled} onClick={() => void publish()}>{primary.label}</button>
       </div>
     </header>
     {conflict && <div className="cw-banner" data-tone="error" role="alert">
@@ -1137,14 +1094,12 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
             <div><dt>最終更新</dt><dd><DateTime value={item.updatedAt} timeZone={timeZone} />{item.updatedBy && <span className="cw-by"> · {item.updatedBy}</span>}</dd></div>
             {(definition.pathField || definition.slugField !== null || item.path !== null) && <div><dt>アドレス</dt><dd className="cw-address">{address ?? "まだ決まっていません"}</dd></div>}
           </dl>
-          {canSchedule && (item.scheduledAt !== null
-            ? <div className="cw-schedule"><p><strong>公開予定</strong> <time dateTime={item.scheduledAt}>{formatDateTime(item.scheduledAt, timeZone)}</time>（{zoneLabel(timeZone)}）</p>
-              {canRetry && <p className="cw-error"><Icon name="alert" />予約していた公開に失敗しました。</p>}
-              <div className="cw-inline">
-                {canRetry && <button type="button" className="cw-button cw-primary" disabled={!!busy || conflict} onClick={() => void mutate("retrySchedule", (version, signal) => adapter.retrySchedule!({ collectionId: definition.id, itemId, version }, signal), "予約していた公開をやり直しました。", true)}>{busy === "retrySchedule" ? "やり直しています…" : "もう一度公開する"}</button>}
-                {adapter.cancelSchedule && <button type="button" className="cw-button" disabled={!!busy || conflict} onClick={() => void mutate("cancelSchedule", (version, signal) => adapter.cancelSchedule!({ collectionId: definition.id, itemId, version }, signal), "予約を取り消しました。", true)}>予約を取り消す</button>}
-              </div></div>
-            : null)}
+          {/* 予約を作る入口は無くした（#678）。ホストの予約を外すまでは、残っている予約だけを見せて取り消せるようにする。 */}
+          {item.scheduledAt !== null && <div className="cw-scheduled">
+            <p><strong>公開予定</strong> <time dateTime={item.scheduledAt}>{formatDateTime(item.scheduledAt, timeZone)}</time>（{zoneLabel(timeZone)}）</p>
+            {adapter.cancelSchedule && <button type="button" className="cw-button" disabled={!!busy || conflict} onClick={() => void mutate("cancelSchedule", (version, signal) => adapter.cancelSchedule!({ collectionId: definition.id, itemId, version }, signal), "予約を取り消しました。", true)}>予約を取り消す</button>}
+          </div>}
+
         </section>
         {sideFields.length > 0 && <section className="cw-side-section cw-side-fields" aria-label="項目">{sideFields.map(fieldNode)}</section>}
       </aside>
