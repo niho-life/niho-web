@@ -324,6 +324,7 @@ export async function renderManagedPage(input: {
     + presentationRichTextCss(scope, input.richTextNodeIds ?? []);
   // 外部の書体 CSS は本文の後で読み、最初の描画を止めない（swap の書体は届いた後に差し替わる）。
   // font-display:block の定義（アイコン）だけは head に書き、代替書体で合字の名前などが見えないようにする。
+  // 版の無い /_niho/fonts.css へ切り替えるのは、それを返す公開 Worker を配備した後（切り戻した Worker でも配信できるように）。
   const fontLink = fontStylesheet ? `<link rel="stylesheet" href="${escapeAttribute(`${prefix}${managedFontStylesheetPath(fontStylesheet.digest)}`)}">` : "";
   const publicStyle = `<style>${pageFonts.inlineCss}${publicCss}</style>`;
   const html = `<!doctype html><html lang="${escapeAttribute(rendered.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${PUBLIC_SYSTEM_FONT_STYLE}${publicStyle}${head}${frameOverlayStyle}${runtime.scripts}</head><body>${body}${fontLink}</body></html>`;
@@ -513,7 +514,9 @@ export async function prepareManagedPagePublicationBatch(input: {
   }
 
   let activeUrl = origin + publicPrefix + "/";
-  const writtenFontStylesheets = new Set<string>();
+  // 公開中の書体 CSS は、ページの HTML と manifest より先に1回だけ保存し、manifest に sha256 を残す（/_niho/fonts.css が返す）。
+  const siteFontStylesheet = await managedFontStylesheet(siteStyles, policy.resourceOrigins);
+  if (siteFontStylesheet?.digest) await putPublishedFontStylesheet(store.bucket, siteId, { digest: siteFontStylesheet.digest, css: siteFontStylesheet.css });
   const resolveAssets = store.migratedPublicAssetResolver(siteId);
   const imageDimensions = await resolveAssets.dimensions();
   // CMS 詳細の更新日時は、表す項目の版が変わったときだけ変える。前回の公開の release は1回だけ読む。
@@ -569,11 +572,6 @@ export async function prepareManagedPagePublicationBatch(input: {
             siteStyles, alternatePages, breadcrumbPages, replacedPages: input.replacePages,
             ...(bindings?.detail ? { cmsDetailItem: true, richTextNodeIds: cmsRichTextContainerIds(bindings) } : {}),
             ...(cmsArticle ? { cmsArticle } : {}) });
-          if (rendered.fontStylesheet && !writtenFontStylesheets.has(rendered.fontStylesheet.digest)) {
-            // ページの HTML より先に保存し、公開の切替時に参照先が無い状態を作らない。
-            await putPublishedFontStylesheet(store.bucket, projected.siteId, rendered.fontStylesheet);
-            writtenFontStylesheets.add(rendered.fontStylesheet.digest);
-          }
           const previousPath = target.previousPath === undefined ? path : target.previousPath + path.slice(target.path.length);
           const previousRoute = manifest?.routes.find((route) => route.pageId === target.pageId && route.locale === target.locale
             && route.path === previousPath && route.sourceRevision === target.sourceRevision);
@@ -609,7 +607,7 @@ export async function prepareManagedPagePublicationBatch(input: {
       siteStylesVersion, ...(input.cmsReleases ? { cmsReleases: input.cmsReleases } : {}),
       ...(input.activePages ? { activePages: input.activePages } : {}), routes: routes(), redirects,
       siteName: policy.seo.siteName ?? siteName, siteDescription: policy.seo.description ?? "",
-      robotsPolicy: policy.seo.robotsPolicy, publicBaseUrl: `${origin}${publicPrefix}` });
+      robotsPolicy: policy.seo.robotsPolicy, publicBaseUrl: `${origin}${publicPrefix}`, fontStylesheet: siteFontStylesheet?.digest ?? null });
   } catch (error) {
     if (error instanceof ManagedPagePublicationError) throw error;
     throw new ManagedPagePublicationError(activeUrl, { cause: error });
