@@ -27,6 +27,13 @@ async function layerById(nodeId) {
   return findLayer(() => document.querySelector(`[data-node-id="${nodeId}"] button.e-layer`), async (toggle) => { await act(async () => toggle.click()); await flush(); });
 }
 async function clickLayer(nodeId) { const target = await layerById(nodeId); assert.ok(target, nodeId); await act(async () => target.click()); await flush(); }
+/** レイヤーの行を右クリックし、メニューの項目を押す（レイヤーの操作は右クリックのメニューにある）。 */
+async function layerAction(nodeId, label) {
+  const target = await layerById(nodeId); assert.ok(target, nodeId);
+  await act(async () => target.dispatchEvent(new dom.window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 40 }))); await flush();
+  const item = [...document.querySelectorAll('[role="menu"][aria-label="レイヤーの操作"] [role="menuitem"]')].find((node) => node.querySelector("span")?.textContent === label);
+  assert.ok(item, label); assert.equal(item.disabled, false, label); await act(async () => item.click()); await flush();
+}
 async function editorTab(name) { const target = [...document.querySelectorAll('.e-inspector-tabs [role="tab"]')].find((node) => node.textContent === name); assert.ok(target, name); if (target.getAttribute("aria-selected") !== "true") await act(async () => target.click()); await flush(); }
 /** ブラウザの再読込と同じく、エディタを開き直して保存済みの文書を読み直す。 */
 let reloadEditor = async () => {};
@@ -176,21 +183,22 @@ test("save problems show conflict, login and failure states with retry or compar
   } finally { await app.cleanup(); }
 });
 
-test("autosave saves the scheduled target after the delay, waits for valid input, can be switched off and pauses after a conflict", async (t) => {
+test("autosave is always on, saves the scheduled target after the delay, waits for valid input and pauses after a conflict", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   let version = 1, conflict = false;
   const app = await setup({ props: { autosave: { delayMs: 100 } }, save: async (request) => conflict ? { status: "conflict" } : { status: "saved", version: `v${++version}`, revision: request.document.revision + 1 } });
   try {
-    const toggle = document.querySelector('[role="switch"]');
-    assert.equal(toggle.textContent, "自動保存"); assert.equal(toggle.getAttribute("aria-checked"), "true");
+    // STUDIO と同じく自動保存は常に有効。切り替えのスイッチと「下書き保存」のボタンは出さない。
+    assert.equal(document.querySelector('[role="switch"]'), null); assert.equal(toolbarButton("下書き保存"), undefined);
+    assert.equal(document.querySelector(".e-status").classList.contains("is-saved"), true, "読み込んだ文書が保存済みなら「✓」を付ける");
     await change(input("ページタイトル"), "自動で保存"); assert.equal(status(), "自動保存を待っています"); assert.equal(app.calls.saves.length, 0);
+    assert.equal(document.querySelector(".e-status").classList.contains("is-saved"), false, "保存を待つ間は「✓」を付けない");
     await advance(t, 100);
     assert.equal(app.calls.saves.length, 1); assert.deepEqual(app.calls.saves[0].target, homeTarget); assert.equal(app.calls.saves[0].expectedVersion, "v1"); assert.equal(app.calls.saves[0].trigger, "autosave");
     assert.equal(app.calls.saves[0].document.title, "自動で保存"); assert.match(status(), /^保存済み（\d{2}:\d{2}）$/);
-    await press(toggle); assert.equal(toggle.getAttribute("aria-checked"), "false");
     await clickLayer("link"); await editorTab("設定"); await change(input("リンク先 URL"), "/news"); await change(input("リンク先 URL"), "javascript:alert(1)");
     assert.equal(status(), "入力を確認中");
-    await press(toggle); await advance(t, 100); assert.equal(app.calls.saves.length, 1, "no autosave while an invalid input is pending");
+    await advance(t, 100); assert.equal(app.calls.saves.length, 1, "no autosave while an invalid input is pending");
     await click("入力を取り消す"); await advance(t, 100);
     assert.equal(app.calls.saves.length, 2); assert.equal(app.calls.saves[1].expectedVersion, "v2"); assert.equal(app.calls.saves[1].document.body[0].children[2].attrs.href, "/news");
     conflict = true; await click("ページ全体"); await change(input("ページタイトル"), "競合する編集"); await advance(t, 100);
@@ -685,7 +693,7 @@ test("an operation-connected editor saves duplication and its inverse", async ()
   const host = pageOperationsAdapter();
   const app = await setup({ adapter: host.adapter });
   try {
-    await clickLayer("heading"); await click("複製"); await click("下書き保存");
+    await layerAction("heading", "複製"); await click("下書き保存");
     const copy = host.saved().body[0].children[1];
     assert.notEqual(copy.id, "heading");
     assert.deepEqual(host.operations[0].operations, [{ type: "duplicate", nodeId: "heading" }]);

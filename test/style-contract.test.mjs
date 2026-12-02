@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { publicNodeSelector } from "./public-selector.mjs";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { DocumentValidationError, generatePageCss, pageScopeKey, parsePageDocument } from "@niho/web/core";
@@ -30,9 +31,9 @@ test("old documents keep the same output shape and CSS", () => {
   const scope = pageScopeKey(input);
   assert.equal(generatePageCss(input), [
     `[data-nw-key="${scope}"]{box-sizing:border-box;--nw-bodyFont:sans-serif;--nw-ink:#172d25;--nw-space:1.5rem;}`,
-    `[data-nw-key="${scope}"] [data-nw-owner="${scope}"][data-nw-node]{box-sizing:border-box;}`,
-    `[data-nw-key="${scope}"] [data-nw-owner="${scope}"][data-nw-node="hero"]{color:var(--nw-ink);display:flex;flex-direction:column;font-family:var(--nw-bodyFont);gap:16px;padding:var(--nw-space);}`,
-    `@media (min-width:768px){[data-nw-key="${scope}"] [data-nw-owner="${scope}"][data-nw-node="hero"]{margin:0 auto;max-width:64rem;}}`
+    `[data-nw-key="${scope}"] [data-nw-node][data-nw-node]{box-sizing:border-box;}`,
+    `${publicNodeSelector(input, "hero")}{color:var(--nw-ink);display:flex;flex-direction:column;font-family:var(--nw-bodyFont);gap:16px;padding:var(--nw-space);}`,
+    `@media (min-width:768px){${publicNodeSelector(input, "hero")}{margin:0 auto;max-width:64rem;}}`
   ].join("\n"));
 });
 
@@ -162,7 +163,7 @@ test("oversized lengths and stacking orders are rejected at unit specific limits
 
 test("text style rules come before node rules, group their users and skip unused styles", () => {
   const input = withStyles(), css = generatePageCss(input), scope = pageScopeKey(input);
-  const node = (id) => `[data-nw-key="${scope}"] [data-nw-owner="${scope}"][data-nw-node="${id}"]`;
+  const node = (id) => publicNodeSelector(input, id);
   const heading = `${node("heading")},${node("lead")}{font-size:24px;font-weight:700;line-height:1.3;}`;
   const headingTablet = `@media (min-width:768px){${node("heading")},${node("lead")}{font-size:var(--nw-title);}}`;
   const body = `${node("link")}{font-size:16px;line-height:1.6;}`;
@@ -175,7 +176,7 @@ test("text style rules come before node rules, group their users and skip unused
   assert.ok(css.includes("--nw-brand:#195640;"));
   const html = renderPageToHtml(input);
   assert.ok(!html.includes("textStyle") && !html.includes("data-nw-text"));
-  assert.match(html, /<h1 data-nw-node="heading" data-nw-owner="[^"]+">/);
+  assert.match(html, /<h1 data-nw-node="heading" class="[^"]+">/);
 });
 
 test("CSS groups selectors for a shared text style across 1,000 elements", () => {
@@ -185,7 +186,10 @@ test("CSS groups selectors for a shared text style across 1,000 elements", () =>
     body: Array.from({ length: 1000 }, (_, index) => ({ type: "element", id: `node-${index}`, tag: "p", style: { textStyle: "body" }, children: [] }))
   };
   const css = generatePageCss(input);
-  assert.equal((css.match(/\[data-nw-node="node-\d+"\]/g) ?? []).length, 1000);
+  // 1つの規則に、利用ノード 1,000 個のセレクタを束ねる。
+  assert.equal(css.split("\n").filter((rule) => rule.includes("font-size:16px;")).length, 1);
+  assert.equal((css.match(new RegExp(`\\.${publicNodeSelector(input, "node-0").split(".")[1]}`, "g")) ?? []).length, 2);
+  assert.equal((css.match(/ \.nw[0-9a-z]+-[0-9a-z]+\.nw[0-9a-z]+-[0-9a-z]+/g) ?? []).length, 1000);
   assert.ok(css.includes("font-size:16px;"));
 });
 
@@ -194,4 +198,37 @@ test("isolated filtered backgrounds anchor static nodes at base and responsive w
   const css = generatePageCss(document);
   assert.equal(css.includes("position:static"), false);
   assert.ok((css.match(/position:relative/g) ?? []).length >= 2);
+});
+
+test("published CSS selects nodes by class with the same rule order and specificity as the attribute selectors", async () => {
+  const { cssForDocument, nodeClassNames } = await import("../dist/css.js");
+  const input = withStyles();
+  const hero = input.body[0];
+  hero.style.states = { hover: { color: "#ff0000" }, focus: { color: "#00ff00" } };
+  hero.style.appear = { effect: "fade-up", trigger: "load", duration: 400, delay: 0 };
+  hero.style.hidden = [{ minWidth: 1280 }];
+  hero.style.base.backgroundFilter = "sepia(0.2)";
+  hero.children.push({ type: "element", id: "more", tag: "details", style: { base: { display: "contents" } }, children: [
+    { type: "element", id: "more-summary", tag: "summary", style: { textStyle: "body" }, children: [{ type: "text", text: "もっと見る" }] },
+    { type: "element", id: "more-body", tag: "p", style: { base: { color: "#123456" }, responsive: [{ minWidth: 768, declarations: { color: "#654321" } }] }, children: [{ type: "text", text: "中身" }] }
+  ] });
+  const document = parsePageDocument(input), key = pageScopeKey(document);
+  const published = cssForDocument(document), attribute = cssForDocument(document, {}, { nodeSelector: "attribute" });
+  // class を属性の形に戻すと、属性で選ぶ出力と1文字も違わない（規則の順序・宣言・@media が同じ）。
+  let restored = published.replace(`[data-nw-key="${key}"] [data-nw-node][data-nw-node]{box-sizing:border-box;}`,
+    `[data-nw-key="${key}"] [data-nw-owner="${key}"][data-nw-node]{box-sizing:border-box;}`);
+  for (const [nodeId, name] of nodeClassNames(document)) {
+    restored = restored.replace(new RegExp(`\\.${name}\\.${name}(?![0-9a-z-])`, "gu"), `[data-nw-owner="${key}"][data-nw-node="${nodeId}"]`);
+  }
+  assert.equal(restored, attribute);
+  // ノードの規則の selector は、どちらも根の別名＋2つの単純 selector（詳細度 0,3,0）。
+  for (const nodeId of ["hero", "heading", "more-body"]) {
+    const name = nodeClassNames(document).get(nodeId);
+    assert.match(published, new RegExp(`\\[data-nw-key="${key}"\\] \\.${name}\\.${name}[{,:]`, "u"), nodeId);
+  }
+  assert.doesNotMatch(published, /data-nw-owner/u);
+  // 公開 HTML はノードに class を付け、owner 属性を出さない。キャンバスは今のまま owner で選ぶ。
+  const html = renderPageToHtml(document);
+  assert.ok(html.includes(`data-nw-node="more-body" class="${nodeClassNames(document).get("more-body")}"`));
+  assert.doesNotMatch(html, /data-nw-owner/u);
 });

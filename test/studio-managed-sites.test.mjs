@@ -11,13 +11,11 @@ import { JSDOM } from "jsdom";
 import { EDITING_OPERATIONS } from "@niho/web/editing-api";
 import { parseLocalizationItemResult, parseLocalizationListResult, parseLocalizationOverviewResult } from "../dist/localization-workspace-model.js";
 import { cmsLocalizationItemKey } from "@niho/web/cms-v2";
-import { CMS_DELIVERY_RENDERER_VERSION, cmsDeliveryRoutes, createCmsDeliveryClient } from "@niho/web/cms-delivery";
 import { renderPageToHtml } from "../dist/server.js";
 import { readReleaseSettings, registeredManagedSite, registeredManagedSiteQuery, smokeStudio } from "../studio/release.mjs";
 import { createPageEditingApiClient, EditingApiClientError } from "../dist/editing-client.js";
 import { siteImportDigest } from "../dist/managed-site-import.js";
 import { runPull, runPush } from "../cli/niho-edit-sync.mjs";
-import { cmsDeliveryHash, parseCmsDeliverySnapshot, serializeCmsDeliverySnapshot, signCmsDeliveryRequest } from "../dist/cms-delivery-contract.js";
 
 const { DatabaseSync } = await import("node:sqlite").catch(() => ({}));
 const testWithD1 = DatabaseSync ? test : test.skip;
@@ -123,7 +121,6 @@ async function fixture(t, { cms = false, restore, restoredObjects = [] } = {}) {
   const env = {
     ACCESS_ISSUER: issuer, ACCESS_AUDIENCE: audience, PUBLIC_SITES_ORIGIN: PUBLIC_ORIGIN, PUBLIC_SITES_PREVIEW_ORIGIN: "https://preview.sites.example",
     CMS_OBJECTS,
-    ...(cms ? { CMS_DELIVERY_MASTER_KEY: "a1".repeat(32) } : {}),
     DB: { prepare: wrap, async batch(statements) {
       if (faults.managedProjectBatch) { const error = faults.managedProjectBatch; delete faults.managedProjectBatch; throw error; }
       if (faults.revokeOwnerBeforePublishCommit && statements[0]?.query.includes("INSERT INTO managed_site_audit")) {
@@ -153,10 +150,6 @@ async function fixture(t, { cms = false, restore, restoredObjects = [] } = {}) {
           if (index === 1 && faults.batch && statements[0].query.includes("INSERT INTO managed_cms_receipts")) {
             delete faults.batch;
             throw new Error("fixture aborted transaction");
-          }
-          if (faults.deliveryEvent && statement.query.includes("INSERT INTO managed_cms_delivery_events")) {
-            delete faults.deliveryEvent;
-            throw new Error("fixture aborted delivery event");
           }
           const executed = statement.execute();
           if (index === 1 && faults.managedPublicationHistoryTriggerChanges
@@ -791,6 +784,22 @@ testWithD1("published page permits only approved embeds and serves NIHO connecti
   const analyticsScript = /<script>([^<]+)<\/script>/u.exec(html)[1];
   assert.ok(csp.includes(`'sha256-${createHash("sha256").update(analyticsScript).digest("base64")}'`));
   assert.ok(html.includes(`www.googletagmanager.com/gtag/js?id=${measurementId}`));
+  // gtag.js は HTML に script 要素として書かず、load の後に1回だけ足す。config は先に1回だけ積む。
+  assert.doesNotMatch(html, /<script[^>]+src="https:\/\/www\.googletagmanager\.com/u);
+  const tagDom = new JSDOM("<!doctype html><html><head></head><body></body></html>", { runScripts: "outside-only" });
+  const gtagScripts = () => [...tagDom.window.document.querySelectorAll("script[src]")].map((script) => script.src);
+  tagDom.window.eval(analyticsScript);
+  if (tagDom.window.document.readyState !== "complete") {
+    assert.deepEqual(gtagScripts(), [], "gtag.js is not requested before the load event");
+    await new Promise((resolve) => tagDom.window.addEventListener("load", resolve, { once: true }));
+  }
+  await new Promise((resolve) => tagDom.window.setTimeout(resolve, 10));
+  assert.deepEqual(gtagScripts(), [`https://www.googletagmanager.com/gtag/js?id=${measurementId}`]);
+  tagDom.window.dispatchEvent(new tagDom.window.Event("load"));
+  await new Promise((resolve) => tagDom.window.setTimeout(resolve, 10));
+  assert.equal(gtagScripts().length, 1, "a second load event does not add gtag.js again");
+  assert.deepEqual([...tagDom.window.dataLayer].filter((entry) => entry[0] === "config").map((entry) => entry[1]), [measurementId]);
+  tagDom.window.close();
   const resolved = await publicFetch(resolvePath);
   assert.equal(resolved.headers.get("Cache-Control"), "no-store");
   assert.deepEqual(await body(resolved, 200), { src });
@@ -1401,6 +1410,35 @@ testWithD1("Legacy page sources preserve exact D1 bytes and links across a retri
     WHERE site_id = ? AND page_id = 'legacy'`).run(siteId), /immutable/u);
   assert.equal((await publishedSiteRequest(new Request(`${PUBLIC_ORIGIN}/s/${slug}/old`, { headers: { "Cache-Control": "no-cache" } }), h.env)).status, 404,
     "a legacy D1 publication without a generated manifest artifact is not served dynamically");
+});
+
+testWithD1("Publishing reads public settings a later Studio saved, and stops with a reason when they cannot be read", async (t) => {
+  const h = await fixture(t), slug = "policy-reader";
+  const { projectId, siteId } = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Policy reader", slug, locale: "ja" }), 201);
+  const editor = `/api/projects/${projectId}/sites/${siteId}/editor/home`;
+  const gui = (method, suffix = "", input) => h.send(MANAGEMENT_ORIGIN, method, editor + suffix, input);
+  const publish = (expectedVersion) => gui("POST", "/publish", { expectedVersion, action: "publish" });
+  const storePolicy = (policy) => h.sqlite.prepare("UPDATE managed_sites SET public_policy_json = ?, public_policy_version = ? WHERE site_id = ?")
+    .run(JSON.stringify(policy), `p.${crypto.randomUUID()}`, siteId);
+  // 後の版の Studio が、この版の知らない項目を足して保存した設定。知っている項目（GA4）はそのまま公開に効く。
+  storePolicy({ frameOrigins: [], resourceOrigins: [], ga4MeasurementId: "G-LATER123", laterPolicyField: { any: 1 } });
+  const published = await body(await publish((await body(await gui("GET"), 200)).version), 200);
+  const html = await (await publishedSiteRequest(new Request(`${PUBLIC_ORIGIN}/s/${slug}/`, { headers: { "Cache-Control": "no-cache" } }), h.env)).text();
+  assert.match(html, /G-LATER123/u, "GA4 stays on the page");
+  const settings = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `/api/projects/${projectId}/sites/${siteId}/editor/seo-settings`), 200);
+  assert.equal(settings.settings.ga4MeasurementId, "G-LATER123", "the settings screen still opens");
+  // 知っている項目が壊れた設定では、GA4・SEO・CSP を落として公開せず、理由を返して止める。
+  storePolicy({ frameOrigins: "not a list", resourceOrigins: [], ga4MeasurementId: "G-LATER123" });
+  const pointer = () => h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(siteId).manifest_key;
+  const operations = `/api/edit/v1/sites/${siteId}/operations/`;
+  // ページだけの公開は公開中の設定（manifest の写し）を使う。保存済みの設定を使う共通設定の公開（publish --site）で止まる。
+  assert.equal((await body(await publish(published.snapshot.version), 200)).status, "released");
+  const live = pointer();
+  const { version } = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200);
+  const refused = await body(await h.send(MANAGEMENT_ORIGIN, "POST", operations + "site.publish", { expectedVersion: version, scope: "site" }), 200);
+  assert.equal(refused.status, "failed");
+  assert.match(refused.message, /サイトの公開設定.*読めませんでした/u);
+  assert.equal(pointer(), live, "the published site stays as it was");
 });
 
 testWithD1("Missing or modified R2 page sources keep the immutable static publication available", async (t) => {
@@ -2344,11 +2382,6 @@ testWithD1("Studio CMS localization exposes the shared workspace contract and pr
   const preservedEnglishPin = localizedCurrent.snapshot.items.find(({ itemId }) => itemId === preservedSource.itemId);
   assert.ok(preservedEnglishPin);
   assert.equal(preservedEnglishPin.sourceRevision, preservedSource.revision);
-  const delivery = await cmsDeliveryFixture(h, site);
-  const delivered = await delivery.client.snapshot("en");
-  assert.equal(delivered.snapshot.releaseId, localizedCurrent.snapshot.releaseId);
-  assert.deepEqual(delivered.snapshot.assetManifest, [coverAsset]);
-  assert.deepEqual((await delivery.client.events()).events.map(({ locale }) => locale), ["ja", "en"]);
   assert.equal(localizedCurrent.snapshot.releaseId, localizedApply.result.releaseId);
   assert.equal(localizedCurrent.snapshot.items[0].locale, "en");
   assert.equal((await site.read("cms.release.current")).snapshot.releaseId, sourcePlan.plan.candidate.snapshot.releaseId,
@@ -2415,6 +2448,18 @@ testWithD1("Studio CMS localization exposes the shared workspace contract and pr
     "the individual locale release removes an optional reference to an untranslated item");
   assert.deepEqual(itemRelease.plan.candidate.proposal.snapshot.items.find(({ itemId }) => itemId === preservedSource.itemId), preservedPinAfterStale,
     "publishing one English item keeps the other published item revision pinned");
+  // 公開 manifest がまだ無く、保存済みの公開設定が壊れているときは、理由を返して止める（host_failure の理由を画面と CLI に出す）。
+  const state = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId);
+  const policy = h.sqlite.prepare("SELECT public_policy_json FROM managed_sites WHERE site_id = ?").get(site.siteId);
+  h.sqlite.prepare("UPDATE managed_site_publication_state SET manifest_key = NULL WHERE site_id = ?").run(site.siteId);
+  h.sqlite.prepare("UPDATE managed_sites SET public_policy_json = ? WHERE site_id = ?")
+    .run(JSON.stringify({ frameOrigins: "not a list", resourceOrigins: [], ga4MeasurementId: null }), site.siteId);
+  const refused = await withAssets.post("cms.localization.release.apply", { operationId: itemRelease.plan.operationId,
+    confirmationToken: itemRelease.plan.confirmationToken }, { headers: headers(itemRelease.plan.operationId) });
+  assert.equal(refused.status, 503);
+  assert.match((await refused.json()).problems[0].message, /サイトの公開設定.*読めませんでした/u);
+  h.sqlite.prepare("UPDATE managed_site_publication_state SET manifest_key = ? WHERE site_id = ?").run(state.manifest_key, site.siteId);
+  h.sqlite.prepare("UPDATE managed_sites SET public_policy_json = ? WHERE site_id = ?").run(policy.public_policy_json, site.siteId);
   const itemApply = await withAssets.read("cms.localization.release.apply", { operationId: itemRelease.plan.operationId,
     confirmationToken: itemRelease.plan.confirmationToken }, { headers: headers(itemRelease.plan.operationId) });
   assert.equal(itemApply.result.updatedItemKey, itemKey);
@@ -3217,145 +3262,20 @@ testWithD1("Studio CMS CLI actor, scheduled release, cancellation, deletion and 
   assert.equal(restoredReceipt.result.releaseId, schedule.releaseId);
 });
 
-async function cmsDeliveryFixture(h, site, options = {}) {
-  const admin = `/api/projects/${site.projectId}/sites/${site.siteId}/cms/delivery`;
-  const credentials = `${admin}/credentials`;
-  const sameOrigin = { Origin: MANAGEMENT_ORIGIN, "Sec-Fetch-Site": "same-origin" };
-  const { credentialId, secret } = await body(await h.send(MANAGEMENT_ORIGIN, "POST", credentials, undefined, { headers: sameOrigin }), 201);
-  const config = { origin: MANAGEMENT_ORIGIN, siteId: site.siteId, credentialId, secret,
-    rendererContractVersion: CMS_DELIVERY_RENDERER_VERSION, fetch: h.fetch, ...options };
-  const root = `/api/cms-delivery/v1/sites/${site.siteId}`;
-  const signed = async (path, {
-    method = "GET", input, sentInput = input, timestamp = String(Math.floor(Date.now() / 1000)), signPath = path,
-    sendOrigin = MANAGEMENT_ORIGIN, params = "", additionalHeaders
-  } = {}) => {
-    const jsonBody = input === undefined ? null : JSON.stringify(input);
-    const signature = await signCmsDeliveryRequest(secret, { method, siteId: site.siteId, path: signPath, timestamp, credentialId, body: jsonBody ?? "" });
-    return h.fetch(`${sendOrigin}${path}${params}`, { method, ...(sentInput === undefined ? {} : { body: JSON.stringify(sentInput) }),
-      headers: { "X-Cms-Credential": credentialId, "X-Cms-Timestamp": timestamp, "X-Cms-Signature": signature,
-        ...(sentInput === undefined ? {} : { "Content-Type": "application/json" }), ...additionalHeaders } });
-  };
-  return { admin, credentials, config, client: createCmsDeliveryClient(config), credentialId, secret, root, signed, sameOrigin };
-}
-
-testWithD1("External CMS delivery links committed events, immutable snapshots and current artifact acknowledgements", async (t) => {
+testWithD1("retired external CMS delivery endpoint is unavailable", async (t) => {
   const h = await fixture(t, { cms: true });
-  const site = await cmsSite(h, "cms-delivery"), other = await cmsSite(h, "other-delivery");
-  const cache = new Map(), fetches = [];
-  const delivery = await cmsDeliveryFixture(h, site, {
-    cache: { async read(key) { return cache.get(key) ?? null; }, async write(key, entry) { cache.set(key, entry); } },
-    fetch: async (url, init) => {
-      const response = await h.fetch(url, init);
-      fetches.push({ status: response.status, etag: new Headers(init.headers).get("if-none-match") });
-      return response;
-    }
-  });
-  const { root, credentials, sameOrigin, client, signed, admin, secret, credentialId } = delivery;
-  assert.equal(h.sqlite.prepare("SELECT secret_hash FROM managed_cms_delivery_credentials WHERE site_id = ? AND credential_id = ?")
-    .get(site.siteId, credentialId).secret_hash, await cmsDeliveryHash(secret));
-  const listed = await body(await h.send(MANAGEMENT_ORIGIN, "GET", credentials), 200);
-  assert.deepEqual(listed.credentials.map((entry) => Object.keys(entry).sort()), [["createdAt", "credentialId"]]);
-  assert.equal(listed.credentials[0].credentialId, credentialId);
-  const hashCredential = createCmsDeliveryClient({ ...delivery.config, secret: await cmsDeliveryHash(secret) });
-  await assert.rejects(hashCredential.events(), /401/u, "the stored credential hash cannot sign requests");
-  h.sqlite.prepare("INSERT INTO project_members (project_id, access_subject, role, display_name) VALUES (?, ?, 'editor', 'Editor')").run(site.projectId, OTHER);
-  assert.equal((await h.send(MANAGEMENT_ORIGIN, "GET", credentials, undefined, { token: h.otherToken })).status, 404);
-  assert.equal((await h.send(MANAGEMENT_ORIGIN, "POST", credentials, undefined, { headers: sameOrigin, token: h.otherToken })).status, 404);
-  assert.equal((await h.send(MANAGEMENT_ORIGIN, "DELETE", `${credentials}/${credentialId}`, undefined, { headers: sameOrigin, token: h.otherToken })).status, 404);
-  assert.equal((await h.send(MANAGEMENT_ORIGIN, "POST", credentials, undefined, { headers: { ...sameOrigin, Origin: "https://other.example" } })).status, 400);
-  assert.equal((await h.send(MANAGEMENT_ORIGIN, "GET", `${root}/ja/snapshot`)).status, 401, "human credentials cannot be used for delivery");
-  assert.equal((await signed(`${root}/ja/snapshot`, { timestamp: String(Math.floor(Date.now() / 1000) - 121) })).status, 401);
-  assert.equal((await signed(`${root}/ja/snapshot`, { params: "?preview=true" })).status, 404);
-  assert.equal((await signed(`${root}/ja/snapshot`, { signPath: `${root}/en/snapshot` })).status, 401);
-  assert.equal((await signed(root + "/events", { method: "POST", input: { afterSequence: 0 }, sentInput: { afterSequence: 1 } })).status, 401);
-  assert.equal((await signed(root + "/events", { method: "POST", input: { afterSequence: 0 }, additionalHeaders: { "Content-Type": "text/plain" } })).status, 400);
-  assert.equal((await signed(root.replace(site.siteId, other.siteId) + "/ja/snapshot")).status, 401);
-  assert.equal((await signed(root + "/ja/snapshot", { sendOrigin: PUBLIC_ORIGIN })).status, 404);
-  assert.deepEqual(await client.events(), { events: [], nextSequence: 0 });
-  assert.equal((await signed(root + "/ja/snapshot")).status, 404);
+  const response = await h.send(MANAGEMENT_ORIGIN, "GET", "/api/cms-delivery/v1/sites/retired/ja/snapshot");
+  assert.equal(response.status, 404);
+  assert.equal(h.sqlite.prepare("SELECT count(*) AS count FROM managed_cms_delivery_credentials").get().count, 0);
 
+  // 配信の3表を消した後も、CMS の公開は続けられる。
+  h.sqlite.exec(await readFile(new URL("../studio/post-deploy/0031_drop_managed_cms_delivery.sql", import.meta.url), "utf8"));
+  assert.deepEqual(h.sqlite.prepare("SELECT name FROM sqlite_schema WHERE name LIKE 'managed_cms_delivery_%'").all(), []);
+  const site = await cmsSite(h, "retired-delivery");
   const { schemaRevision } = await site.read("cms.schema.read");
-  const first = await saveDraft(site, await createDraft(site, schemaRevision), "Published value");
-  const draft = await saveDraft(site, first, "Unpublished value");
-  h.sqlite.prepare("UPDATE managed_pages SET path = '/draft-reservation' WHERE site_id = ? AND page_id = 'home'").run(site.siteId);
-  const plan = await releasePlan(site, schemaRevision, null, [first]);
-  h.faults.deliveryEvent = true;
-  const publish = await site.read("cms.release.apply", plan);
-  const firstId = publish.result.releaseId;
-  assert.deepEqual(await client.events(), { events: [], nextSequence: 0 });
-  assert.equal((await site.read("cms.release.current")).snapshot, null, "a failed event insert also rolls back the pointer");
-  h.sqlite.prepare("UPDATE managed_cms_outbox SET available_at = unixepoch() WHERE id = ?").run(firstId);
-  await h.cron();
-
-  const rawEvents = await client.events();
-  const [event] = rawEvents.events;
-  assert.equal(event.releaseId, firstId);
-  assert.equal(event.eventId, firstId);
-  assert.equal(event.siteId, site.siteId);
-  assert.deepEqual(await client.events(), rawEvents, "notification reads are at least once until the host advances its cursor");
-  assert.deepEqual(await client.events(event.sequence), { events: [], nextSequence: event.sequence });
-  const built = await client.snapshot("ja");
-  assert.equal(built.snapshotDigest, event.snapshotDigest);
-  assert.equal(built.snapshot.releaseId, firstId);
-  assert.doesNotMatch(JSON.stringify(built.snapshot), /Unpublished value|draft-reservation/u);
-  const artifact = structuredClone(cmsDeliveryRoutes(built.snapshot));
-  assert.equal(artifact.lists[0].path, "/cms/posts");
-  assert.equal(artifact.details[0].item.values.title, "Published value");
-  assert.deepEqual(await client.snapshot("ja"), built);
-  assert.deepEqual(fetches.at(-1), { status: 304, etag: built.etag });
-
-  const legacySnapshot = structuredClone(built.snapshot);
-  delete legacySnapshot.routeTable;
-  delete legacySnapshot.routeTableRevision;
-  const legacyDelivery = await serializeCmsDeliverySnapshot(legacySnapshot);
-  const restoredLegacy = parseCmsDeliverySnapshot(JSON.parse(legacyDelivery.body), site.siteId, "ja");
-  assert.equal(restoredLegacy.routeTable.reservations.some(({ path }) => path === artifact.details[0].path), true,
-    "pre-route-table releases are reconstructed for delivery without changing their stored snapshot");
-
-  const status = () => h.send(MANAGEMENT_ORIGIN, "GET", `${admin}/ja/status`).then((response) => body(response, 200));
-  const ack = { state: "deployed", releaseId: firstId, snapshotDigest: built.snapshotDigest,
-    rendererContractVersion: CMS_DELIVERY_RENDERER_VERSION, artifactId: "static_build_1" };
-  assert.deepEqual(await status(), { state: "pending", releaseId: firstId });
-  await assert.rejects(client.acknowledge("ja", { ...ack, snapshotDigest: "f".repeat(64) }), /409/u);
-  assert.equal((await signed(root + "/ja/ack", { method: "POST", input: { ...ack, rendererContractVersion: 7 } })).status, 400);
-  await assert.rejects(client.acknowledge("en", ack), /409/u);
-  const { artifactId: _artifactId, ...failed } = ack;
-  await client.acknowledge("ja", { ...failed, state: "failed" });
-  assert.equal((await status()).state, "failed");
-  await client.acknowledge("ja", ack);
-  const acknowledged = await status();
-  assert.equal(acknowledged.state, "deployed");
-  assert.equal(acknowledged.artifactId, ack.artifactId);
-  await client.acknowledge("ja", ack);
-  assert.deepEqual(await status(), acknowledged);
-  await assert.rejects(client.acknowledge("ja", { ...ack, artifactId: "other_build" }), /409/u);
-  assert.deepEqual(await status(), acknowledged);
-  assert.equal((await site.read("cms.release.current")).snapshot.releaseId, firstId);
-
-  const next = await site.read("cms.release.apply", await releasePlan(site, schemaRevision, firstId, [draft]));
-  await h.cron();
-  assert.deepEqual(await status(), { state: "pending", releaseId: next.result.releaseId });
-  assert.equal((await client.events(event.sequence)).events[0].releaseId, next.result.releaseId);
-  await assert.rejects(client.acknowledge("ja", ack), /409/u);
-  assert.equal((await client.snapshot("ja", firstId)).snapshotDigest, built.snapshotDigest);
-  assert.equal((await client.snapshot("ja")).snapshot.releaseId, next.result.releaseId);
-  assert.equal((await signed(root + `/en/snapshot/${firstId}`)).status, 404);
-
-  const offline = createCmsDeliveryClient({ ...delivery.config, fetch: async () => { throw new Error("Studio unavailable"); } });
-  await assert.rejects(offline.snapshot("ja"), /Studio unavailable/u);
-  assert.equal(artifact.details[0].item.values.title, "Published value");
-  const rejectedContract = createCmsDeliveryClient({ ...delivery.config, fetch: async () => new Response("{}", {
-    headers: { "X-Cms-Renderer-Version": "3", "Content-Type": "application/json" }
-  }) });
-  await assert.rejects(rejectedContract.snapshot("ja"), /unsupported CMS renderer/u);
-  const rejectedBody = createCmsDeliveryClient({ ...delivery.config, fetch: async () => new Response("{}", {
-    headers: { "X-Cms-Renderer-Version": String(CMS_DELIVERY_RENDERER_VERSION), "Content-Type": "application/json", ETag: built.etag }
-  }) });
-  await assert.rejects(rejectedBody.snapshot("ja"), /digest/u);
-  assert.equal((await h.send(MANAGEMENT_ORIGIN, "DELETE", `${credentials}/${credentialId}`, undefined, { headers: sameOrigin })).status, 204);
-  await assert.rejects(client.snapshot("ja"), /401/u);
-  const audit = h.sqlite.prepare("SELECT operation FROM managed_cms_audit WHERE operation GLOB 'cms.delivery.credential.*' ORDER BY operation").all();
-  assert.deepEqual(audit.map(({ operation }) => operation), ["cms.delivery.credential.issued", "cms.delivery.credential.revoked"]);
+  const draft = await saveDraft(site, await createDraft(site, schemaRevision), "After delivery tables");
+  await site.read("cms.release.apply", await releasePlan(site, schemaRevision, null, [draft]));
+  assert.match(await (await site.pub("/posts/notice")).text(), /After delivery tables/u);
 });
 
 testWithD1("Kamakura import publishes rich text bodies and their translations as formatted HTML", async (t) => {
@@ -5044,7 +4964,8 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     const scope = root.parentElement.getAttribute("data-nw-scope");
     const css = [...document.querySelectorAll("style")].map((tag) => tag.textContent).join("\n");
     assert.ok(css.includes(`[data-nw-scope="${scope}"] :where(a){color:inherit;text-decoration:none}`));
-    assert.match(css, /\[data-nw-node="nwframe-f-site-social"\]\{text-decoration-line:underline;\}/u);
+    const social = document.querySelector('[data-nw-node="nwframe-f-site-social"]').className;
+    assert.ok(css.includes(` .${social}.${social}{text-decoration-line:underline;}`), "the frame link keeps its own underline in the class selector");
     // block の書体（アイコン）だけを head に書き、ほかはサイト共通の版付き CSS を本文の後で読む（最初の描画を止めない）。
     const head = html.slice(0, html.indexOf("</head>"));
     assert.match(head, /@font-face\{font-family:"Material Icons";font-weight:400;font-display:block;src:url\("https:\/\/img\.example\.test\/fonts\/v1\/aa11-material-icons\.woff2"\) format\("woff2"\);\}/u);
@@ -5513,6 +5434,45 @@ function pngBytes(width, height) {
   bytes.set([8, 6, 0, 0, 0], 24);
   return bytes;
 }
+
+testWithD1("Publishing one CMS item changes only that item's sitemap lastmod, not every detail page's", async (t) => {
+  const h = await fixture(t, { cms: true });
+  const site = await cmsSite(h, "lastmod-detail");
+  const { schemaRevision } = await site.read("cms.schema.read");
+  const alpha = await saveDraft(site, await createDraft(site, schemaRevision), "Alpha", "alpha");
+  const beta = await saveDraft(site, await createDraft(site, schemaRevision), "Beta", "beta");
+  await site.read("cms.release.apply", await releasePlan(site, schemaRevision, null, [alpha, beta]));
+  await h.cron();
+  const api = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`;
+  const browser = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, api + path, input);
+  const { page } = await pageChange(browser, { action: "create", siteId: site.siteId, locale: "ja", title: "記事", path: "/articles" });
+  const detail = await body(await browser("GET", "/" + page.pageId), 200);
+  await body(await browser("PUT", "/" + page.pageId + "/draft", { expectedVersion: detail.version,
+    document: { ...detail.document, body: [frameElement("title", "h1", frameText("題名"))] },
+    cmsBindings: { schemaVersion: 1, siteId: site.siteId, pageId: page.pageId, locale: "ja", lists: [],
+      detail: { collectionId: "posts", slugFieldId: "slug", fields: [{ nodeId: "title", fieldId: "title", target: "text" }] } } }), 200);
+  const client = createPageEditingApiClient({ origin: MANAGEMENT_ORIGIN, siteId: site.siteId, credentials: "omit",
+    headers: { "cf-access-token": h.ownerToken, "User-Agent": "niho-edit/0.1.0", "X-Studio-CMS-Version": "2" }, fetch: h.fetch, preferLegacyDiscovery: true });
+  const { version } = await client.readPublicationChanges();
+  assert.equal((await client.publishSiteNow(version, "changed")).status, "released");
+  const lastmods = async () => {
+    const sitemap = await (await publishedSiteRequest(new Request(`${PUBLIC_ORIGIN}/s/lastmod-detail/sitemap.xml`, { headers: { "Cache-Control": "no-cache" } }), h.env)).text();
+    return Object.fromEntries([...sitemap.matchAll(/<loc>[^<]*\/articles\/([a-z]+)<\/loc><lastmod>([^<]+)<\/lastmod>/gu)].map((match) => [match[1], match[2]]));
+  };
+  const before = await lastmods();
+  assert.deepEqual(Object.keys(before).sort(), ["alpha", "beta"]);
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  // Alpha だけを直し、同じ公開でサイト名も変える。全ページの HTML と release が変わるが、Beta の項目の版は同じ。
+  await saveDraft(site, alpha, "Alpha edited", "alpha");
+  const seo = await body(await browser("GET", "/seo-settings"), 200);
+  await body(await browser("POST", "/seo-settings", { expectedVersion: seo.version, settings: { ...seo.settings, siteName: "Renamed site" } }), 200);
+  const changes = await client.readPublicationChanges();
+  assert.deepEqual([...new Set(changes.changes.map(({ kind }) => kind))].sort(), ["cms", "shared"]);
+  assert.equal((await client.publishSiteNow(changes.version, "changed")).status, "released");
+  const after = await lastmods();
+  assert.ok(Date.parse(after.alpha) > Date.parse(before.alpha), "the edited item's page gets a new lastmod");
+  assert.equal(after.beta, before.beta, "an unchanged item's page keeps its lastmod");
+});
 
 function assetUploader(h) {
   return (siteId, bytes, { type = "image/png", name = "sea.png", length = String(bytes.length), token = h.ownerToken, service = false } = {}) => {

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { publicNodeSelector } from "./public-selector.mjs";
 import { test } from "node:test";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
@@ -57,10 +58,9 @@ test("slot styles round trip and generate one scoped rule per declared region fo
   input.body[0].slots.title.base.fontSize = 99;
   assert.equal(parsed.body[0].slots.title.base.fontSize, 18);
   const css = generatePageCss(page([cards({ slots: design })]), blocks);
-  const node = '[data-nw-node="cards"]';
+  const node = publicNodeSelector(page([cards({ slots: design })]), "cards");
   assert.ok(css.includes(`${node} [data-nw-slot="title"]{color:var(--nw-accent);font-size:18px;font-weight:700;}`));
-  const key = pageScopeKey(page([]));
-  assert.ok(css.includes(`@media (min-width:768px){[data-nw-key="${key}"] [data-nw-owner="${key}"]${node} [data-nw-slot="list"]{grid-template-columns:repeat(3, minmax(0, 1fr));}}`));
+  assert.ok(css.includes(`@media (min-width:768px){${node} [data-nw-slot="list"]{grid-template-columns:repeat(3, minmax(0, 1fr));}}`));
   assert.ok(css.indexOf('[data-nw-slot="cta"]') < css.indexOf('[data-nw-slot="image"]'), "slot rules are sorted by name");
   const html = renderPageToHtml(page([cards({ slots: design })]), blocks);
   assert.equal(html.match(/ data-nw-slot="title"/g)?.length, experiences.length);
@@ -155,7 +155,7 @@ test("slot designs inside shared components resolve with the instance IDs and th
   }] }, blocks);
   const { document } = resolvePageDocument(page([{ type: "instance", id: "featured1", component: "featured" }]), library, blocks);
   assert.deepEqual(document.body[0].children[0].slots, { title: { base: { color: { token: "accent" } } } });
-  assert.ok(generatePageCss(document, blocks).includes('[data-nw-node="featured1--n2"] [data-nw-slot="title"]{color:var(--nw-accent);}'));
+  assert.ok(generatePageCss(document, blocks).includes(`${publicNodeSelector(document, "featured1--n2")} [data-nw-slot="title"]{color:var(--nw-accent);}`));
   assert.throws(() => parseComponentLibrary({ ...structuredClone(library), components: [{ ...structuredClone(library.components[0]), root: { type: "element", id: "n1", tag: "section", children: [{ type: "component", id: "n2", block: "ExperienceCards", props: {}, slots: { price: { base: { backgroundColor: "#000000" } } } }] } }] }, blocks), /style not allowed in this slot/);
 });
 
