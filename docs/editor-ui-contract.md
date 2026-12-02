@@ -12,6 +12,10 @@
 
 キャンバス上の表示領域は host registry が宣言した領域だけを表示します。スタッフが変更できるのは宣言済みの見た目と表示用の文字です。実データの取得、保存、予約、送信等の業務処理は trusted host 側で行います。
 
+## 本文の要素
+
+CMS の本文を入れる要素（rich-text の結び付け先、または既に本文の要素の見た目を持つ `div` / `section` / `article`）を選ぶと、右パネルの「ボックス」に「本文の要素」の一覧を出します。行を選ぶと、その種類（段落・見出し・リスト・リンク・画像・目次など）の見た目を表示領域と同じ範囲（base / responsive だけ）で編集でき、「要素全体に戻る」で要素の設定へ戻ります。操作は `richTextStyle` です。
+
 ## 編集モデル
 
 GUI の文書操作は React 非依存の editor-model を使います。外部 client は安定 node ID を指定し、ホストの version 付き保存 API を使います。詳細は[編集 API](editing-api-contract.md)と[エディターのホスト契約](editor-contract.md)を参照してください。

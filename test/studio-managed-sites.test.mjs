@@ -4709,6 +4709,9 @@ testWithD1("the published manifest lists every public page, and an old manifest 
   const pending = await changes();
   const useLegacyManifest = () => {
     const { pages: _pages, cmsReleases: _cmsReleases, ...legacy } = manifest();
+    // 写しは key が変わり、公開記録を manifest_key では引けず、作成時刻（秒）までの記録で引く。公開は manifest の createdAt を
+    // 記録より先に決めるため、秒の境目をまたぐと今の公開の記録が落ちる。写しは今の時刻にして、ここまでの記録を引けるようにする。
+    legacy.createdAt = new Date().toISOString();
     const text = JSON.stringify(legacy);
     const key = `managed-sites/${site.siteId}/manifests/${createHash("sha256").update(text).digest("hex")}.json`;
     h.objects.set(key, text);

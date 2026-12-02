@@ -6,8 +6,8 @@ import { EDITOR_RELEASE_WARNING_CODES, type EditorBlockRegistry, type EditorLock
 import { findPathConflict, validatePagePath } from "./pages.js";
 import { indexedNodes, indexedNodesById, nodeAt, siblingsAt, walkNodes, type NodePath } from "./node-tree.js";
 import { normalizeNodeFragment } from "./editor-fragment.js";
-import type { Appear, AssetReference, BlockContract, ComponentLibrary, ComponentNode, DesignToken, ElementNode, HiddenRange, IconName, InstanceNode, NodeStyle, PageDocument, PageMeta, PageNode, PublicPropValue, StateName, StateProperty, StyleDeclarations, StyleProperty, StyleValue, TextStyle } from "./types.js";
-import { parseStyle, parseTextStyles, parseTokens, stateNames, textStyleProperties } from "./style-values.js";
+import type { Appear, AssetReference, BlockContract, ComponentLibrary, ComponentNode, DesignToken, ElementNode, HiddenRange, IconName, InstanceNode, NodeStyle, PageDocument, RichTextStylePart, PageMeta, PageNode, PublicPropValue, StateName, StateProperty, StyleDeclarations, StyleProperty, StyleValue, TextStyle } from "./types.js";
+import { parseStyle, parseTextStyles, parseTokens, richTextStyleParts, richTextStyleTags, stateNames, textStyleProperties } from "./style-values.js";
 import { assertMotionStylePatch, sameMotionValue, type MotionStylePatch } from "./builder.js";
 import { fail, identifier, isSafeHttpsOrigin, isSafePublicUrl, keys, line, record } from "./validation-utils.js";
 import { normalizeEmbedSource } from "./embeds.js";
@@ -104,6 +104,8 @@ export type EditorOperation =
   | { type: "detach"; path: NodePath }
   /** 業務ブロックの表示領域の見た目。registry が許可したプロパティだけを通す。 */
   | { type: "slotStyle"; path: NodePath; slot: string; breakpoint: number | "base"; property: StyleProperty; value: StyleValue | undefined }
+  /** CMS の本文を入れる要素の、本文の要素の種類ごとの見た目。値の検証は通常の style と同じ。undefined で解除する。 */
+  | { type: "richTextStyle"; path: NodePath; part: RichTextStylePart; breakpoint: number | "base"; property: StyleProperty; value: StyleValue | undefined }
   /** 版履歴・端末内の退避から内容だけを戻す。対象・schemaVersion・revision は現在の文書のまま。 */
   | { type: "restore"; document: PageDocument }
   | MetaOperation;
@@ -340,6 +342,8 @@ function preserveRange(original: PageDocument, before: ElementNode | ComponentNo
 const styleName = (name: string) => { if (!/^[a-z][A-Za-z0-9-]*$/.test(name)) throw new Error("名前は英小文字で始まる英数字と - で指定してください。"); };
 function eachDeclarations(document: PageDocument, visit: (declarations: Declarations) => void): void {
   for (const { node } of walkNodes(document)) if (node.type !== "text" && node.style) [node.style.base, ...(node.style.responsive ?? []).map((entry) => entry.declarations), ...Object.values(node.style.states ?? {})].forEach((values) => values && visit(values as Declarations));
+  // CMS の本文の要素の見た目も同じ参照を持てる。
+  for (const { node } of walkNodes(document)) if (node.type === "element") for (const style of Object.values(node.style?.richText ?? {})) [style.base, ...(style.responsive ?? []).map((entry) => entry.declarations)].forEach((values) => values && visit(values as Declarations));
   // 業務ブロックの表示領域も同じ参照を持てる（共通の値の削除では今の値へ置き換える）。
   for (const { node } of walkNodes(document)) if (node.type === "component") for (const style of Object.values(node.slots ?? {})) [style.base, ...(style.responsive ?? []).map((entry) => entry.declarations)].forEach((values) => values && visit(values as Declarations));
   for (const style of Object.values(document.textStyles ?? {})) [style.base, ...(style.responsive ?? []).map((entry) => entry.declarations)].forEach((values) => visit(values));
@@ -643,6 +647,24 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
       const next = { ...(Object.keys(base).length ? { base } : {}), ...(responsive.length ? { responsive } : {}) };
       if (Object.keys(next).length) slots[operation.slot] = next; else delete slots[operation.slot];
       if (Object.keys(slots).length) node.slots = slots; else delete node.slots;
+    } else if (operation.type === "richTextStyle") {
+      if (node.type !== "element" || !richTextStyleTags.includes(node.tag)) throw new Error("CMS の本文を入れる要素（div・section・article）を選択してください。");
+      if (!richTextStyleParts.includes(operation.part)) throw new Error("本文の要素の種類が見つかりません。");
+      // 空になった指定は残さない。値の検証は最後の文書検証で通常の style と同じ規則で行う。
+      const style = node.style ??= {}, parts = cloneEditorValue(style.richText ?? {}), current = parts[operation.part] ?? {}, base = { ...current.base };
+      const widths = (current.responsive ?? []).map((entry) => ({ minWidth: entry.minWidth, declarations: { ...entry.declarations } }));
+      let declarations = base;
+      if (operation.breakpoint !== "base") {
+        let entry = widths.find((entry) => entry.minWidth === operation.breakpoint);
+        if (!entry) { entry = { minWidth: operation.breakpoint, declarations: {} }; widths.push(entry); widths.sort((a, b) => a.minWidth - b.minWidth); }
+        declarations = entry.declarations;
+      }
+      if (operation.value === undefined) delete declarations[operation.property]; else declarations[operation.property] = operation.value;
+      const responsive = widths.filter((entry) => Object.keys(entry.declarations).length);
+      const next = { ...(Object.keys(base).length ? { base } : {}), ...(responsive.length ? { responsive } : {}) };
+      if (Object.keys(next).length) parts[operation.part] = next; else delete parts[operation.part];
+      if (Object.keys(parts).length) style.richText = parts; else delete style.richText;
+      if (!Object.keys(style).length) delete node.style;
     } else if (operation.type === "motionPreset") {
       if (node.type === "text") throw new Error("親要素の見た目を編集してください。");
       if (operation.style) assertMotionStylePatch(operation.style);

@@ -269,6 +269,15 @@ niho-edit --origin https://site.example --site site-id localization-release-read
 
 書込の `--json` には操作表の追加フィールドを渡します。`siteId` は `--site` から、commandとtranslateの `itemKey` は位置引数から補います。たとえば `command.json` は `{"action":"set-value","unitId":"title","value":"Workshop by the sea","expectedVersion":"v1","expectedSourceVersion":"s1","operationId":"command-operation-1"}` です。確認・再開tokenを含む `localization-release-prepare` および `localization-release-apply` の入力は `--json -` で標準入力から渡せます。呼出側が応答を確認して続く操作を決めます。CLIの409は終了コード1で、現行値がある場合はJSON出力の `result.current` に保持します。
 
+### 本文の要素の見た目
+
+CMS の本文を入れる要素の、本文の要素の種類ごとの見た目は `richTextStyle` 操作で1宣言ずつ変えます。`part` は `p` `h2` `h3` `h4` `ul` `ol` `li` `a` `strong` `blockquote` `figure` `figcaption` `img` `nav`、`breakpoint` は `"base"` か幅、`value` を省くとその宣言を外します。値の検証は `style` 操作と同じです。GUI の右パネル「本文の要素」も同じ操作を送ります。
+
+```json
+[{"type":"richTextStyle","nodeId":"article-body","part":"p","breakpoint":"base","property":"lineHeight","value":2},
+ {"type":"richTextStyle","nodeId":"article-body","part":"h2","breakpoint":"base","property":"borderLeftColor","value":{"token":"accent"}}]
+```
+
 ### ボックスで囲む・囲みを解除
 
 `niho-edit apply` に渡す操作列で `wrap` を指定します。`nodeIds` は同じ親にある隣り合う要素のIDを文書順に1〜500件指定し、`wrapperId` は `group_` で始まる未使用の要素IDを指定します。

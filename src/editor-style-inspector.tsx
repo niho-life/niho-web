@@ -44,6 +44,8 @@ export type StyleInspectorProps = {
   stateControl?: "local" | "external";
   /** slot: 業務ブロックの表示領域。base / responsive だけを持つため、テキストスタイル・状態・演出・幅別の非表示・背景画像を出さない。 */
   scope?: "node" | "slot";
+  /** このほかに出さない見た目（本文の要素の背景画像フィルターなど）。 */
+  omit?: readonly StyleProperty[];
   /** InspectorのStudio準拠タブ。省略すると既存の一括表示として扱う。 */
   tab?: InspectorTab;
   /** `token:名前` / `textStyle:名前` → 定義した場所（「サイト共通」「このページ」など）。テキストスタイルと共通カラーの候補をその場所で分けて出す。 */
@@ -102,6 +104,7 @@ export function StyleInspector(props: StyleInspectorProps) {
   const targets = props.targets?.length ? props.targets : [{ node, path }];
   const allowed = node.type === "component" ? blocks[node.block]?.styleProperties : undefined, slot = props.scope === "slot";
   const can = (property: StyleProperty | "textStyle" | "states" | "appear" | "hidden") => !(slot && ["textStyle", "states", "appear", "hidden"].includes(property))
+    && !(props.omit as readonly string[] | undefined)?.includes(property)
     && !(props.commonOnly && ["states", "appear", "hidden"].includes(property))
     && targets.every((target) => { const properties = target.node.type === "component" ? blocks[target.node.block]?.styleProperties : undefined; return !properties || properties.includes(property); });
   const styleState = props.styleState ?? "normal", normal = styleState === "normal";

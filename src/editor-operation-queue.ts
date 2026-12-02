@@ -157,10 +157,11 @@ function inverseOperation(before: PageDocument, after: PageDocument, operation: 
     if (removed.length === 2 && removed[1]!.at === removed[0]!.at + 1) return [{ type: "addMany", nodes: removed.map(({ sibling }) => sibling), parentId: location.parentId, index: removed[0]!.at }];
     return undefined;
   }
-  if (forward.type === "style" || forward.type === "styles" || forward.type === "styleRange" || forward.type === "resize" || forward.type === "slotStyle" || forward.type === "background") {
-    const style = forward.type === "slotStyle" && node.type === "component" ? node.slots?.[forward.slot] : node.style;
+  if (forward.type === "style" || forward.type === "styles" || forward.type === "styleRange" || forward.type === "resize" || forward.type === "slotStyle" || forward.type === "richTextStyle" || forward.type === "background") {
+    const style = forward.type === "slotStyle" && node.type === "component" ? node.slots?.[forward.slot]
+      : forward.type === "richTextStyle" ? node.style?.richText?.[forward.part] : node.style;
     const previous = forward.breakpoint === "base" ? style?.base : style?.responsive?.find(({ minWidth }) => minWidth === forward.breakpoint)?.declarations;
-    if (forward.type === "style" || forward.type === "slotStyle") return [{ ...forward, value: previous?.[forward.property] }];
+    if (forward.type === "style" || forward.type === "slotStyle" || forward.type === "richTextStyle") return [{ ...forward, value: previous?.[forward.property] }];
     if (forward.type === "background") {
       const background = previous?.backgroundImage;
       return background === "none" ? undefined : [{ ...forward, asset: background?.asset }];
