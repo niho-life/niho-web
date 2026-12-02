@@ -90,3 +90,14 @@ test("the notification keeps input out of the subject and escapes the HTML body"
   assert.equal(forms.isManagedFormEmail("a@example.com"), true);
   for (const bad of ["Name <a@example.com>", "a@example.com\n", "a@localhost", "a b@example.com"]) assert.equal(forms.isManagedFormEmail(bad), false, bad);
 });
+
+test("field names that match built-in object members are read only from the submitted values", () => {
+  const document = contactForm([el("c", "input", { name: "constructor" }), el("t", "textarea", { name: "toString", required: true }), el("s", "button", { type: "submit" }, [t("送信")])]);
+  const [form] = forms.extractManagedForms(document).forms;
+  const ok = forms.parseManagedFormSubmission(JSON.parse('{"toString":"本文"}'), form);
+  assert.equal(ok.ok, true);
+  assert.deepEqual(ok.entries.map((entry) => [entry.name, entry.value]), [["toString", "本文"]]);
+  assert.deepEqual(forms.parseManagedFormSubmission(JSON.parse('{"constructor":"x"}'), form).errors, { toString: "required" });
+  const proto = forms.parseManagedFormSubmission(JSON.parse('{"toString":"本文","__proto__":"x"}'), form);
+  assert.equal(proto.ok, false); assert.equal(proto.errors.__proto__, "unknown");
+});

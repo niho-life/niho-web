@@ -120,7 +120,7 @@ export type ManagedFormSubmissionResult =
 
 /** 送信の値を、公開版のフォームの一覧だけで 1 回だけ検査する。知らない項目は受け付けない。 */
 export function parseManagedFormSubmission(input: unknown, form: ManagedFormSchema): ManagedFormSubmissionResult {
-  const errors: Record<string, "required" | "invalid" | "too_long" | "unknown"> = {};
+  const errors = Object.create(null) as Record<string, "required" | "invalid" | "too_long" | "unknown">;
   if (!input || typeof input !== "object" || Array.isArray(input)) return { ok: false, errors: { $fields: "invalid" } };
   const source = input as Record<string, unknown>;
   for (const key of Object.keys(source)) if (!form.fields.some((field) => field.name === key)) errors[key] = "unknown";
@@ -128,7 +128,8 @@ export function parseManagedFormSubmission(input: unknown, form: ManagedFormSche
   let replyTo: string | undefined;
   const emails = form.fields.filter((field) => field.kind === "email");
   for (const field of form.fields) {
-    const raw = source[field.name];
+    // 送られなかった欄は、name が constructor などでもプロトタイプの値を読まない。
+    const raw = Object.hasOwn(source, field.name) ? source[field.name] : undefined;
     const multiple = field.kind === "checkbox" && (field.options?.length ?? 0) > 1;
     const values = raw === undefined || raw === null || raw === "" ? [] : Array.isArray(raw) ? raw : [raw];
     if (!values.every((value): value is string => typeof value === "string") || !multiple && values.length > 1 || values.length > 50) { errors[field.name] = "invalid"; continue; }
@@ -144,7 +145,7 @@ export function parseManagedFormSubmission(input: unknown, form: ManagedFormSche
     entries.push({ name: field.name, label: field.label, value: shown.join("、") });
     if (field.kind === "email" && emails.length === 1) replyTo = normalized[0];
   }
-  return Object.keys(errors).length ? { ok: false, errors } : { ok: true, entries, ...(replyTo ? { replyTo } : {}) };
+  return Object.keys(errors).length ? { ok: false, errors: { ...errors } } : { ok: true, entries, ...(replyTo ? { replyTo } : {}) };
 }
 
 const escapeHtml = (value: string) => value.replace(/[&<>"']/gu, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!);

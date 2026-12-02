@@ -77,3 +77,19 @@ test("a config with a foreign submit path is ignored", async () => {
   await load(dom);
   assert.equal(rendered.length, 0);
 });
+
+test("a custom domain posts to the root submit path and keeps names that match built-in members", async () => {
+  const { dom, rendered } = page();
+  const document = dom.window.document;
+  document.getElementById("nw-forms-config").textContent = JSON.stringify({ siteKey: "site-key", submitPath: "/_niho/forms/submit", forms: ["contact"] });
+  document.querySelector("#mail").setAttribute("name", "constructor");
+  const requests = [];
+  globalThis.fetch = async (url, init) => { requests.push({ url, body: JSON.parse(init.body) }); return new Response(JSON.stringify({ ok: true }), { status: 200 }); };
+  await load(dom);
+  assert.equal(rendered.length, 1, "the root submit path is accepted");
+  document.querySelector("#name").value = "鎌倉 花子"; document.querySelector("#mail").value = "hanako@example.test";
+  rendered[0].options.callback("token-1");
+  await submit(dom);
+  assert.equal(requests[0].url, "/_niho/forms/submit");
+  assert.deepEqual(requests[0].body.fields, { name: "鎌倉 花子", constructor: "hanako@example.test" });
+});

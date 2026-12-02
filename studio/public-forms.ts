@@ -17,7 +17,7 @@ function readConfig(root: Document): FormsConfig | null {
     const value = JSON.parse(root.getElementById("nw-forms-config")?.textContent ?? "null") as unknown;
     if (!value || typeof value !== "object") return null;
     const { siteKey, submitPath, forms } = value as Record<string, unknown>;
-    if (typeof siteKey !== "string" || typeof submitPath !== "string" || !/^\/(?!\/)[^?#]*\/_niho\/forms\/submit$/u.test(submitPath)
+    if (typeof siteKey !== "string" || typeof submitPath !== "string" || !/^(?:\/[^/?#][^?#]*)?\/_niho\/forms\/submit$/u.test(submitPath)
       || !Array.isArray(forms) || !forms.every((id) => typeof id === "string")) return null;
     return { siteKey, submitPath, forms: forms as string[] };
   } catch { return null; }
@@ -51,10 +51,11 @@ function loadTurnstile(): Promise<TurnstileApi> {
 }
 
 function formValues(form: HTMLFormElement): Record<string, string | string[]> {
-  const values: Record<string, string | string[]> = {};
+  // name が constructor や toString でも組み込みのプロパティを拾わないよう、プロトタイプの無い辞書にする。
+  const values: Record<string, string | string[]> = Object.create(null) as Record<string, string | string[]>;
   for (const [name, value] of new FormData(form)) {
     if (typeof value !== "string") continue;
-    const previous = values[name];
+    const previous = Object.hasOwn(values, name) ? values[name] : undefined;
     values[name] = previous === undefined ? value : Array.isArray(previous) ? [...previous, value] : [previous, value];
   }
   return values;
