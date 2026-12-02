@@ -408,8 +408,8 @@ const publicationFailureMessages: Readonly<Record<string, string>> = {
   "managed public policy unreadable": "サイトの公開設定（SEO・計測・埋め込み先・素材の配信元）を読めませんでした。サイト設定を開いて保存し直してから、再公開してください。"
 };
 
-/** Return a safe, actionable reason without forwarding arbitrary renderer or storage errors. */
-export function managedPagePublicationFailureMessage(error: unknown): string {
+/** 利用者が直せる、既知の失敗の理由。知らない失敗（一時的な障害など）は undefined。任意の描画・保存のエラーは渡さない。 */
+export function managedPagePublicationFailureReason(error: unknown): string | undefined {
   let current: unknown = error;
   for (let depth = 0; depth < 8; depth++) {
     if (current instanceof DocumentValidationError) {
@@ -421,7 +421,12 @@ export function managedPagePublicationFailureMessage(error: unknown): string {
     if (known) return known;
     current = current.cause;
   }
-  return "ページ文書・CMS 項目・公開設定を検証できませんでした。内容を確認して再公開してください。";
+  return undefined;
+}
+
+/** Return a safe, actionable reason without forwarding arbitrary renderer or storage errors. */
+export function managedPagePublicationFailureMessage(error: unknown): string {
+  return managedPagePublicationFailureReason(error) ?? "ページ文書・CMS 項目・公開設定を検証できませんでした。内容を確認して再公開してください。";
 }
 
 /** Render fixed and CMS pages sequentially, then write one manifest. */
