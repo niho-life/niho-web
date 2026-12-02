@@ -23,7 +23,7 @@ Kamakura の Studio GUI は editor snapshot profile から共通APIでページs
 | `pages.preview-intent` | POST | `/sites/{siteId}/operations/pages.preview-intent/{pageId}?locale={locale}` | `pages.read` | `{}` | `{ url, expiresAt }` |
 | `pages.release-plan` | POST | `/sites/{siteId}/operations/pages.release-plan/{pageId}?locale={locale}` | `pages.publish` | expected page versionとpublish/rollback action | `{ plan }` |
 | `pages.release` | POST | `/sites/{siteId}/operations/pages.release/{pageId}?locale={locale}` | `pages.publish` | plan、one-use confirmation token、UUID v4 operation ID | `{ status: "released", operationId, version, document }` |
-| `pages.publish` | POST | `/sites/{siteId}/operations/pages.publish/{pageId}?locale={locale}` | `pages.publish` | `{ expectedVersion, action: "publish" }` または `{ expectedVersion, action: "restore", revision }` | `{ status: "released", snapshot, url?, warnings? }`。ホストが公開を止めたときは 422 `validation_failed` と `reason` |
+| `pages.restore` | POST | `/sites/{siteId}/operations/pages.restore/{pageId}?locale={locale}` | `pages.edit` | `{ expectedVersion, revision }` | `{ status: "restored", snapshot }`。下書きに戻すだけで公開しない。ホストが戻せないときは 422 `validation_failed` と `reason`、版が無ければ 404 |
 | `pages.release-set-plan` | POST | `/sites/{siteId}/operations/pages.release-set-plan` | `pages.publish` per target | `{ siteId, operationId, items: [{ target, expectedVersion, componentsVersion?, presentationVersion? }] }` (1–50 pages) | `{ plan }` |
 | `pages.release-set` | POST | `/sites/{siteId}/operations/pages.release-set` | `pages.publish` per target | the exact plan's site, operation ID, confirmation token and items | `{ status: "completed" | "publishing", operationId, items: [...] }` |
 | `pages.release-set-status` | GET | `/sites/{siteId}/operations/pages.release-set-status/{operationId}` | `pages.read` | site / operation ID | `{ status, operationId, ... }` |
@@ -40,7 +40,7 @@ Kamakura の Studio GUI は editor snapshot profile から共通APIでページs
 | `site.styles.edit` | PUT | `/sites/{siteId}/operations/site.styles.edit` | `site.settings.write` | `{ expectedVersion, edits }` | `saved` または `{ status: "referenced", usages }` |
 | `site.styles.publish` | POST | `/sites/{siteId}/operations/site.styles.publish` | `site.settings.write` + site-wide `pages.publish` | `{ expectedDraftVersion, expectedPublishedVersion }` | `{ status: "published", version, styles }` |
 | `site.publication-changes` | GET | `/sites/{siteId}/operations/site.publication-changes` | `pages.read` | site ID | `{ version, changes }` |
-| `site.publish` | POST | `/sites/{siteId}/operations/site.publish` | `pages.publish` | `{ expectedVersion, scope }` または対象ページ一覧 | `{ status: "released", urls, elapsedMs, warnings }` |
+| `site.publish` | POST | `/sites/{siteId}/operations/site.publish` | `pages.publish` | `{ expectedVersion }`（取込だけ `scope: "migration-pages"` / `"migration-finalize"`） | `{ status: "released", urls, elapsedMs, warnings }` |
 | `site.publication-history` | GET | `/sites/{siteId}/operations/site.publication-history` | `pages.history.read` | site ID | `{ currentReleaseId, releases: [{ releaseId, createdAt, actorName, changedPaths, changedPathCount, current }] }` |
 | `site.publication-rollback` | POST | `/sites/{siteId}/operations/site.publication-rollback` | `pages.publish` | `{ expectedVersion, releaseId }` | `{ status: "rolled_back", releaseId }` |
 | `cms.schema` | GET | `/sites/{siteId}/operations/cms.schema` | `cms.read` | site ID | `{ collections }` |
@@ -50,7 +50,7 @@ Kamakura の Studio GUI は editor snapshot profile から共通APIでページs
 | `cms.save` | PUT | `/sites/{siteId}/operations/cms.save/{collectionId}/{itemId}` | `cms.edit` | `{ expectedVersion, operationId, values }` | `{ status: "saved", item }` |
 | `cms.publish-plan` | POST | `/sites/{siteId}/operations/cms.publish-plan/{collectionId}/{itemId}` | `cms.publish` | `{ expectedVersion, operationId, redirect? }` | `{ plan }` |
 | `cms.publish` | POST | `/sites/{siteId}/operations/cms.publish/{collectionId}/{itemId}` | `cms.publish` | `{ expectedVersion, operationId, confirmationToken, redirect? }` | `{ status, operationId, item }` |
-| `cms.publish-now` | POST | `/sites/{siteId}/operations/cms.publish-now/{collectionId}/{itemId}` | `cms.publish` | `{ expectedVersion, operationId, redirect? }` | `{ status: "published", operationId, item }` |
+| `cms.publish-now` | POST | `/sites/{siteId}/operations/cms.publish-now/{collectionId}/{itemId}` | `cms.publish` | `{ expectedVersion, operationId, redirect? }` | `{ status: "published", operationId, item, locales?, warnings? }` |
 | `cms.operation-status` | GET | `/sites/{siteId}/operations/cms.operation-status/{operationId}` | `cms.read` | site / operation ID | `{ status, operationId, ... }` |
 | `assets.list` | GET | `/sites/{siteId}/operations/assets.list` | `assets.read` | search, kind, folder, provider, cursor, recent | `{ assets, folders, ... }` |
 | `assets.usages` | GET | `/sites/{siteId}/operations/assets.usages/{provider}/{assetId}` | `assets.read` | stable asset reference | `{ usages }` |
@@ -60,9 +60,9 @@ Kamakura の Studio GUI は editor snapshot profile から共通APIでページs
 | `assets.delete` | POST | `/sites/{siteId}/operations/assets.delete/{provider}/{assetId}` | `assets.delete` | `{ expectedVersion }` | deleted, in-use, conflict, or rejection |
 | `assets.restore` | POST | `/sites/{siteId}/operations/assets.restore/{provider}/{assetId}` | `assets.delete` | `{ expectedVersion }` | restored, conflict, or rejection |
 
-`site.publication-changes` の `changes` の各項目は `kind` で区別します。`page` は `{ target, title, path, reason }`（`reason` は `new`・`draft`・`path`・`visibility`）、`shared` は `{ id, label, appliesToAllPages: true }`、`cms` は `{ target: { siteId, collectionId, itemId, locale }, title, path, reason }` です。`cms` の `path` は詳細 URL が無い項目では `null`、`reason` は `new`・`draft` です。`site.publish` の `scope: "changed"` は一覧の全件を公開し、`cms` の項目は CMS の release と同じ公開目録の切り替えで公開します。ホストは CMS の公開権限を持つ actor にだけ `cms` を返します。
+公開の入口は、サイトの公開（`site.publish`）と CMS 項目の公開（`cms.publish-plan` / `cms.publish`、Studio-native は `cms.publish-now`）の2つです。`site.publication-changes` は、サイトの公開が出す未公開の変更の一覧とその版を返します。各項目は `kind` で区別します。`page` は `{ target, title, path, reason }`（`reason` は `new`・`draft`・`path`・`visibility`）、`shared` は `{ id, label, appliesToAllPages: true }` です。Studio-native の `shared` の `id` は `public-policy`（SEO・公開許可）・`public-domain`（ドメインに合わせた HTML）・`site-styles`（styles の draft）・`redirects`（転送一覧）・`cms-schema`（CMS の定義の変更）です。CMS の項目は項目ごとに公開するので一覧に含めません。`site.publish` は scope を持たず、`expectedVersion`（一覧の版）を条件に一覧の全件を公開し、公開版を1回だけ切り替えます。`cms-schema` があるときは、公開中の CMS の項目の値（下書きではない）を今の定義へ移した言語ごとの release を、同じ切替で出します（`cms.publish` の権限が要る）。移せない値があれば 422 `validation_failed` と `reason`・`problems`（`{ message, locale?, collectionId?, itemId?, fieldId? }`）を返し、何も切り替えません。変更が無くても実行でき、全 route を確かめます（入力が同じ route は描かない）。ページ単位・共通設定だけの公開はありません。
 
-`site.publish` は移行専用 scope `migration-pages`（1〜20件の `{ pageId, locale }`）と `migration-finalize` も受け付けます。どちらも完了済みのサイト移行記録と、同じ取り込みで指定された noindex 検証 host を必要とします。独自ドメインが設定されているサイトでは拒否し、manifest の公開 base URL は取り込み時の検証 host に固定します。`migration-pages` は取り込んだ公開版だけを反映し、既存 manifest の他ページを保ちます。`migration-finalize` は全公開ページの route がそろい、各 route が現在の公開 revision と一致する場合に CMS 静的 route と redirect を追加します。この二つは検証 host 上の段階反映に限り、通常のサイト公開には使えません。
+`site.publish` は取込（#492）の専用の scope `migration-pages`（1〜20件の `{ pageId, locale }`）と `migration-finalize` も受け付けます。どちらも完了済みのサイト移行記録と、同じ取り込みで指定された noindex 検証 host を必要とします。独自ドメインが設定されているサイトでは拒否し、manifest の公開 base URL は取り込み時の検証 host に固定します。`migration-pages` は取り込んだ公開版だけを反映し、既存 manifest の他ページを保ちます。`migration-finalize` は全公開ページの route がそろい、各 route が現在の公開 revision と一致する場合に CMS 静的 route と redirect を追加します。この二つは検証 host 上の段階反映に限り、通常のサイト公開には使えません。
 
 `createPageEditingApiClient().publishSiteNow()` の成功結果では、`elapsedMs` はclientが呼出しから応答受領までに測った壁時計時間、`serverElapsedMs` はHTTP応答の `elapsedMs` です。Cloudflare Workersでは `Date.now()` と `performance.now()` がI/Oの間だけ進み、CPU処理時間を測れないため、全量公開の判断にはGUI・CLI側の `elapsedMs` を使います。直接HTTPを呼ぶ場合は、呼出し側で操作全体を計測してください（[Cloudflare Workersのtimer仕様](https://developers.cloudflare.com/workers/runtime-apis/performance/)）。
 
@@ -101,7 +101,7 @@ outline/find/subtreeは `limit`（既定1000、最大1000件）と `cursor` で�
 
 `pages.release-set-*` は同じサイト内のページを、一つの計画・適用操作で公開します。対象は1〜50件で、重複ページは禁止します。単一ページの非同期公開も同じoperation ID・status契約を使えます。各項目の `expectedVersion` と任意の `componentsVersion` / `presentationVersion`、対象一覧、operation IDを計画へ固定します。APIは全対象の `pages.publish` 権限を個別に確認します。ホストadapterは対象ごとに版を再検証し、結果として `released`（公開済み）、`conflict`（版が変わった）、`pending`（処理中）を返します。全体の `status` は未完了項目があれば `publishing`、全項目が確定したら `completed` です。ある対象の競合で他ページの成功を隠さず、全ページ同時切替も要求しません。トップレベルの `version_conflict` は操作が始まっておらず、公開済みページがない場合に限ります。
 
-`pages.publish` は直接公開と履歴復元用の一回呼出しです。`action: "publish"` は現在の下書きを公開し、`action: "restore"` は指定した保持版を新しい下書き版として複製して公開します。両方とも直前に読み取った、または保存したページの `expectedVersion` が必須です。サーバーは一つの要求内で対象と版を検証して公開を確定します。版競合は HTTP 409 `version_conflict` です。Studio-native はこの操作を提供し、鎌倉の外部ホストは `pages.release-plan` / `pages.release` を使います。
+`pages.restore` は、指定した保持版を新しい下書き版として複製するだけの一回呼出しです。公開はせず、公開ページはサイトの公開（`site.publish`）で変わります。直前に読み取った、または保存したページの `expectedVersion` が必須です。版競合は HTTP 409 `version_conflict`、保持していない版は 404 `not_found`、今の検証文脈（共通スタイル・CMS の定義）と合わない版は 422 `validation_failed` と `reason` です。Studio-native はこの操作を提供し、鎌倉の外部ホストは `pages.release-plan` / `pages.release` を使います。
 
 release-setはページとcomponents/presentationの版だけを固定します。サイト共通スタイルは公開ページごとの入力に含めず、サイトのpublished pointerから一律に解決します。
 
@@ -111,15 +111,15 @@ release-setはページとcomponents/presentationの版だけを固定します�
 
 `site.live-preview.*` は Studio 内サイトの下書きを共有するリンクを管理します。対応ホストだけが discover に載せ、発行・無効化はオーナーに限ります。無効のとき `url` は `null`、発行履歴が無い場合は `issuedAt` と `issuedBy` も `null` です。`version` と `expectedVersion` は 0 以上の安全な整数です。発行と無効化は読み取りで得た版を比較し、競合時は HTTP 409 `version_conflict` を返します。発行するたびに新しいリンクができ、前のリンクはすぐ無効になります。読み取りと発行が返す URL は、知っている人なら下書きを閲覧できる共有リンクです。初回の GET は query の bearer token を HttpOnly・Secure・SameSite=Strict cookie に移し、clean URL へリダイレクトします。Studio release は Worker invocation log の query string redaction を有効にします。リンクの失効までは、cookie のある同一ブラウザーでサイト内のページを移動できます。
 
-`site.styles.read` はdraft/publishedの2状態を返します。`site.styles.edit` はdraft versionをCASし、set/delete/rename/frameを一つのtransactionで適用します。renameは全参照を同時に書き換え、参照中のdeleteは書き込まず利用箇所を返します。変更後のsite styles検証に失敗した場合は422 `validation_failed` で保存しません。`site.styles.publish` はdraft/publishedの両versionを照合し、サイトのpublished pointerを一度に切り替えます。ページごとのstyle版、publication epoch、migration fenceはありません。
+`site.styles.read` はdraft/publishedの2状態を返します。`site.styles.edit` はdraft versionをCASし、set/delete/rename/frameを一つのtransactionで適用します。renameは全参照を同時に書き換え、参照中のdeleteは書き込まず利用箇所を返します。変更後のsite styles検証に失敗した場合は422 `validation_failed` で保存しません。`site.styles.publish` はdraft/publishedの両versionを照合し、サイトのpublished pointerを一度に切り替えます。ページごとのstyle版、publication epoch、migration fenceはありません。Studio-native はこの操作を提供せず、styles の draft をサイトの公開（`site.publish`）でほかの変更と一緒に出します（ホストの adapter は `siteStyles.publish` を省略できます）。
 
 `site.publication-history` はサイトの公開版、日時、実行者、変更URLを返します。古い履歴では実行者や変更URLが記録されていないことがあります。`site.publication-rollback` は `expectedVersion` を比較して、選んだ不変manifestへのポインターを一度で切り替えます。追加応答項目はクライアントが使うフィールドを壊さない限り無視します。
 
-復元後のページ公開と `site.publish` の `scope: "all"` は、現在の公開目録の CMS・共通スタイルの版を引き継ぎます。CMS の個別公開では、目録の CMS 版に指定した項目を反映します。`scope: "changed"` を使うと、復元した目録と比較した未公開変更一覧の全件が公開対象になります。
+サイト全体の復元（`site.publication-rollback`）の後のサイトの公開は、復元した目録の CMS release を引き継ぎ、復元した目録と比較した未公開変更一覧の全件（ページ・共通設定・styles・転送）を公開します。CMS の個別公開では、目録の CMS 版に指定した項目を反映します。
 
 Studio が管理するサイトでは、対象 Site の `pages.publish` を委任されたサービスがサイトの公開履歴を取得し、公開版を復元できます。
 
-`pages.catalog` は管理可能なページと一覧のopaque versionを返します。日本語の取込ページには、同じ原文 ID の英語ページの公開版に応じて `translationStatus` が付きます。値は `untranslated`（英語未公開）、`available`（日本語公開版を元に英語公開済み）、`source-newer`（日本語公開版の方が新しい）です。Studio-native の `pages.change` は作成に一覧の版、名前・URL・公開状態の変更に `pages.read` が返した対象ページの版を使います。対象と版が一致すると一度の要求で操作を確定し、版競合なら HTTP 409 `version_conflict` を返します。
+`pages.catalog` は管理可能なページと一覧のopaque versionを返します。日本語の取込ページには、同じ原文 ID の英語ページの公開版に応じて `translationStatus` が付きます。値は `untranslated`（英語未公開）、`available`（日本語公開版を元に英語公開済み）、`source-newer`（日本語公開版の方が新しい）です。Studio-native の `pages.change` は作成に一覧の版、名前・URL・公開状態の変更に `pages.read` が返した対象ページの版を使います。対象と版が一致すると一度の要求で操作を確定し、版競合なら HTTP 409 `version_conflict` を返します。変更は下書きで、公開版は切り替えません。公開中のページの URL を変えると、公開中の URL からの転送を転送一覧（下書き）に足します。どちらもサイトの公開で出ます。
 
 `pages.change` の `{ "action": "delete", "target": {...} }` はページを削除します。対応するホストは `pageChangeActions` に `delete` を出します（Studio 内サイト）。一度も公開していない非公開のページだけを消し、公開中・一度公開したページ・ホームは `invalid_page_change` で拒否します。
 
@@ -135,7 +135,7 @@ Studio の鎌倉エディタは初期表示に editor catalog の一覧を使い
 
 pages.read と pages.catalog は version から生成する opaque な ETag を返します。pages.read の tag は文書・components・presentation の各 versionと編集状態の応答形式を含み、pages.catalog は catalog version を使います。同じ版ならホストは認証・権限を毎回確認した後に本文なしの304を返します。200と304には Cache-Control: private, no-cache と Vary: Authorization, Cookie（pages.read は Accept も）を設定します。ホストは応答内容が変わるとき version も更新してください。`EditingApiClient.readIfChanged(target, etag)` は呼び出し側からETagを受け取り、200のsnapshotまたは304の状態を返します。clientはページ本文を独自にキャッシュせず、GUIは未編集のeditor sessionとETagを同じページキャッシュへ置きます。
 
-Studio-native の `cms.publish-now` は項目の版と UUID v4 operation ID を照合し、その要求の中で公開まで終えて公開済みの項目を返します。同じ actor・ID・入力なら同じ結果を返し、同じ ID の入力が異なれば `duplicate_operation`、版が古いか公開版が動けば `version_conflict`、公開できない入力なら 422 `validation_failed` と `reason`・`failedUrl` を返します。`cms.operation-status` は受領記録の結果を返します。外部ホストの `cms.publish-plan` / `cms.publish` は確認計画を使います。
+Studio-native の `cms.publish-now` は項目の版と UUID v4 operation ID を照合し、その要求の中で公開まで終えて公開済みの項目を返します。日本語と、英語の訳がそろっていれば英語も同じ確定で公開し、切り替えた言語を `locales`、英語を出さなかった理由を `warnings`（`{ code, message, fieldIds? }`）で返します。同じ actor・ID・入力なら同じ結果を返し、同じ ID の入力が異なれば `duplicate_operation`、版が古いか公開版が動けば `version_conflict`、公開できない入力なら 422 `validation_failed` と `reason`・`failedUrl` を返します。`cms.operation-status` は受領記録の結果を返します。外部ホストの `cms.publish-plan` / `cms.publish` は確認計画を使います。
 
 ## ページと CMS の結び付け
 
@@ -327,7 +327,7 @@ Cookie認証を使うホストは、write requestのCSRF境界とCORSも自分�
 | `invalid_request` | 400 | path、query、JSON、PageDocument、確認・再開tokenが契約に合わない |
 | `method_not_allowed` | 405 | 操作に定義されていないmethod |
 | `not_found` | 404 | 対象または操作が存在しない |
-| `validation_failed` | 422 | ホストの値検証に失敗した。CMSでは `fields` に項目別の問題を含む。`pages.publish` では、公開を止めた理由（予約済みの URL との衝突など）を `reason` に含む |
+| `validation_failed` | 422 | ホストの値検証に失敗した。CMSでは `fields` に項目別の問題を含む。`pages.restore` では、版を下書きに戻せない理由を `reason` に含む |
 | `version_conflict` | 409 | expectedVersionが現行版と一致しない |
 | `host_contract_violation` | 502 | ホスト保存層の応答がこの契約に合わない |
 

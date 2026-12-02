@@ -130,7 +130,9 @@ function validEntry(deps, path, entry) {
   if (entryPath(deps, entry) !== path || typeof entry.hash !== "string" || !HEX_HASH.test(entry.hash)) return false;
   if (entry.pendingOperationId !== undefined && (typeof entry.pendingOperationId !== "string" || typeof entry.pendingHash !== "string")) return false;
   if (entry.kind === "public") {
-    return hasExactKeys(entry.versions, ["domain", "origins"]) && hasExactKeys(entry.parts, ["domain", "origins"])
+    // フォームの通知先（forms）は、対応する Studio から pull したときだけある（版は origins と同じ）。
+    const keys = isRecord(entry.versions) && Object.hasOwn(entry.versions, "forms") ? ["domain", "forms", "origins"] : ["domain", "origins"];
+    return hasExactKeys(entry.versions, keys) && hasExactKeys(entry.parts, keys)
       && [...Object.values(entry.versions), ...Object.values(entry.parts)].every((value) => typeof value === "string" && value);
   }
   return typeof entry.version === "string" && entry.version.length > 0;
@@ -446,14 +448,16 @@ async function validateFiles(deps, root, targets, { all, html }) {
 
   const rendered = [];
   if (html) {
-    const { renderPageToHtml } = await import("../dist/server.js");
+    const { parsePageDocument } = await import("../dist/document.js");
+    const { renderManagedPageBody } = await import("../dist/managed-page-body.js");
     const { inspectManagedHtmlSeo } = await import("../dist/managed-html-seo-checks.js");
     const out = resolve(html);
     for (const { item, document } of documents) {
       const result = resultFor(item.path);
       if (result.errors.length) continue;
       let body;
-      try { body = renderPageToHtml(document, placeholderBlocks(document), { siteStyles }); }
+      // 公開ページと同じ描画の関数で描く。文書はここで一度だけ検証する。
+      try { const blocks = placeholderBlocks(document); body = renderManagedPageBody(parsePageDocument(document, blocks, { siteStyles }), { blocks, siteStyles }); }
       catch (error) {
         result.warnings.push(problem("html_render_unavailable", `この環境では描画できませんでした: ${messageOf(error)}`));
         continue;

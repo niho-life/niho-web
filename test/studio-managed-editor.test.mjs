@@ -39,14 +39,14 @@ test("managed editor accepts the project's custom domain alongside its shared or
   await assert.rejects(adapter.listSites(signal), /プロジェクトのサイト情報を確認できません/u);
 });
 
-test("the editor re-reads the unpublished changes after a save, a page publication or a page change, even when it fails (#678)", async () => {
+test("the editor re-reads the unpublished changes after a save, a style save or a page change, even when it fails (#678)", async () => {
   let notified = 0;
   const calls = [];
   const adapter = {
     label: "kept",
     listSites: async () => [], listPages: async () => [], readDocument: async () => { throw new Error("not used"); },
     async saveDraft(request) { calls.push(["saveDraft", this.label, request]); return { status: "saved", version: "v2", revision: 2 }; },
-    async publishPageNow(request) { calls.push(["publishPageNow", this.label, request]); return { status: "conflict" }; },
+    async saveSiteSettings(request) { calls.push(["saveSiteSettings", this.label, request]); return { status: "conflict" }; },
     async changePageNow() { throw new Error("rejected"); },
     components: { label: "library", async saveLibrary(request) { calls.push(["saveLibrary", this.label, request]); return { status: "saved", version: "l2" }; } }
   };
@@ -58,13 +58,22 @@ test("the editor re-reads the unpublished changes after a save, a page publicati
 
   assert.deepEqual(await wrapped.saveDraft({ expectedVersion: "v1" }, signal), { status: "saved", version: "v2", revision: 2 });
   assert.equal(notified, 1);
-  assert.deepEqual(await wrapped.publishPageNow({ expectedVersion: "v2" }, signal), { status: "conflict" });
+  assert.deepEqual(await wrapped.saveSiteSettings({ expectedVersion: "v2" }, signal), { status: "conflict" });
   assert.equal(notified, 2);
   await assert.rejects(wrapped.changePageNow({}, signal), /rejected/u);
   assert.equal(notified, 3, "a failed write may still have changed the list");
   await wrapped.components.saveLibrary({ expectedVersion: "l1" }, signal);
   assert.equal(notified, 4);
-  assert.deepEqual(calls.map(([name, owner]) => [name, owner]), [["saveDraft", "kept"], ["publishPageNow", "kept"], ["saveLibrary", "library"]]);
+  assert.deepEqual(calls.map(([name, owner]) => [name, owner]), [["saveDraft", "kept"], ["saveSiteSettings", "kept"], ["saveLibrary", "library"]]);
+});
+
+test("the Studio editor has no page-level or style-only publication: both go through the site publication (#528)", () => {
+  const project = { id: "project-one", name: "Project One", site: { id: "site-one", name: "Site One", domains: ["https://sites.example"] }, members: [] };
+  const managed = createManagedEditorAdapter({ sites: [project.site], pages: [] }, project);
+  assert.equal(managed.publishPageNow, undefined);
+  assert.equal(managed.publishSiteStyles, undefined);
+  assert.equal(managed.prepareRelease, undefined);
+  assert.equal(typeof managed.saveSiteSettings, "function", "styles are still saved as a draft");
 });
 
 test("the CMS bindings panel reads a site with more than 25 CMS items (#678)", async (t) => {
@@ -101,7 +110,6 @@ test("the unpublished changes and the publication history read as page names, la
   assert.equal(publicationChangeDetail({ kind: "page", title: "Home", locale: "en", reason: "new" }), "英語・新しいページ");
   assert.equal(publicationChangeDetail({ kind: "page", title: "会社", locale: "ja", reason: "path" }), "日本語・URL を変更");
   assert.equal(publicationChangeDetail({ kind: "page", title: "会社", locale: "ja", reason: "visibility" }), "日本語・公開・非公開を変更");
-  assert.equal(publicationChangeDetail({ kind: "cms", title: "朝カフェ", locale: "ja", reason: "new" }), "CMS の項目・日本語・新しい項目");
   assert.equal(publicationChangeDetail({ kind: "shared", label: "サイト共通設定", appliesToAllPages: true }), "全ページに反映");
 
   const pages = [{ path: "/", title: "ホーム" }, { path: "/en", title: "Home" }, { path: "/companies", title: "企業" }, { path: "/posts", title: "記事" }];

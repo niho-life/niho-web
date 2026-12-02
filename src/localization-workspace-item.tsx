@@ -444,7 +444,8 @@ export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay
         return;
       }
       setPublishNote(await publish());
-      await load(true);
+      // 公開の応答の後は待たない。訳の状態は裏で読み直す。
+      void load(true);
     } catch { setPublishNote({ text: "公開できませんでした。もう一度試してください。", error: true }); }
     finally { setPublishing(false); }
   };

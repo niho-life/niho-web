@@ -4,11 +4,11 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
 const bundle = await build({
-  stdin: { contents: 'export { prepareManagedCmsStaticRoutes } from "./studio/managed-cms-static.ts"; export { managedCmsCollectionKey, managedCmsItemRouteKey } from "./studio/managed-page-publication.ts";',
+  stdin: { contents: 'export { prepareManagedCmsStaticRoutes } from "./studio/managed-cms-static.ts"; export { managedCmsCollectionKey, managedCmsItemRouteKey } from "./studio/managed-page-publication.ts"; export { PublicationInputs } from "./studio/managed-publication-inputs.ts"; export { emptyManagedPublicPolicy } from "./studio/managed-embed-contract.ts";',
     resolveDir: fileURLToPath(new URL("..", import.meta.url)) },
   bundle: true, format: "esm", platform: "node", target: "node22", write: false
 });
-const { managedCmsCollectionKey, managedCmsItemRouteKey, prepareManagedCmsStaticRoutes } =
+const { emptyManagedPublicPolicy, managedCmsCollectionKey, managedCmsItemRouteKey, prepareManagedCmsStaticRoutes, PublicationInputs } =
   await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
 
 const fields = [{ fieldId: "title", type: "text", label: "題名" }, { fieldId: "slug", type: "text", label: "slug" }];
@@ -28,7 +28,7 @@ const prepare = (input = {}) => prepareManagedCmsStaticRoutes({ snapshots: [snap
   prefix: "", siteName: "Example", policy: undefined, ...input });
 const rendered = async (prepared) => {
   const routes = [];
-  for await (const route of prepared.renderRoutes(new Map())) routes.push(route);
+  for await (const route of prepared.renderRoutes()) routes.push(route);
   return routes;
 };
 const paths = (routes) => routes.map(({ path }) => path).sort();
@@ -63,17 +63,25 @@ test("the CMS root is left out when every list has a detail template", async () 
     [["/cms/posts/one", "/articles/one"], ["/cms/posts/two", "/articles/two"], ["/cms/circles/walk", "/circles/walk"]]);
 });
 
-test("a selective rebuild decides only the routes it rebuilds and keeps the rest as published", async () => {
-  const full = await rendered(await prepare());
-  const previousRoutes = full.map(({ pageId, locale, path }) => ({ pageId, locale, path }));
-  const prepared = await prepare({ previousRoutes, includeRoute: (route) => route.collectionId === "posts",
-    detailRoutes: detailRoutes(["posts"], { one: "/articles/one", two: "/articles/two" }) });
-  const routes = await rendered(prepared);
-  assert.deepEqual(paths(routes), ["/cms"], "the root is rebuilt with the lists it shows");
-  assert.match(routes[0].html, /href="\/cms\/circles"/u, "an untouched list stays as published");
-  assert.doesNotMatch(routes[0].html, /href="\/cms\/posts"/u);
-  assert.deepEqual([...prepared.staticPaths].sort(), ["/cms", "/cms/posts", "/cms/posts/one", "/cms/posts/two"]);
-
+test("each generic CMS route records only the release entries and routes it reads", async () => {
+  const prepared = await prepare({ detailRoutes: detailRoutes(["posts"], { one: "/articles/one" }) });
+  const inputs = new PublicationInputs({ origin: "https://example.test", prefix: "", siteName: "Example", policy: emptyManagedPublicPolicy(),
+    snapshots: [snapshot], cmsRoute: prepared.route });
+  const reads = async (path) => {
+    const route = prepared.routes.find((candidate) => candidate.path === path);
+    const reader = inputs.reader(route.snapshot);
+    await prepared.render(route, reader);
+    return [...reader.names];
+  };
+  const item = await reads("/cms/posts/two");
+  assert.ok(item.includes("cms-item:posts:two") && item.includes("cms-schema"));
+  assert.equal(item.some((name) => name.startsWith("cms-list:") || name === "cms-item:posts:one"), false,
+    "an item route does not depend on the other items of its collection");
+  assert.ok((await reads("/cms/circles")).includes("cms-list:circles"), "a list depends on every item of its collection");
+  const root = await reads("/cms");
+  assert.ok(root.includes("cms-route:ja:list:posts:") && root.includes("cms-route:ja:list:circles:"),
+    "the entry depends on which lists are published, not on their items");
+  assert.equal(root.some((name) => name.startsWith("cms-item:")), false);
 });
 
 test("a template in one language leaves another language's generic list while its items stay generic", async () => {
@@ -93,18 +101,13 @@ test("a template in one language leaves another language's generic list while it
   assert.deepEqual(await englishPaths(empty), []);
 });
 
-test("a selective rebuild of an item in a collection without lists also decides the CMS entry", async () => {
+test("the CMS entry of a site whose collections have no lists follows its generic items", async () => {
   // 一覧を持たない collection（pathPrefix: null）だけの Site。入口の有無は汎用の詳細の有無で決まる。
   const unlisted = { ...snapshot, schema: { collections: [{ ...snapshot.schema.collections[0], pathPrefix: null }] },
     items: [{ collectionId: "posts", itemId: "one", path: "/notes/one", values: { title: "One", slug: "one" } }] };
-  const onlyItems = (route) => route.kind === "item";
-  const first = await prepare({ snapshots: [unlisted], includeRoute: onlyItems });
+  const first = await prepare({ snapshots: [unlisted] });
   assert.deepEqual(paths(await rendered(first)), ["/cms", "/notes/one"], "publishing the first item also creates the entry");
-  const previousRoutes = (await rendered(first)).map(({ pageId, locale, path }) => ({ pageId, locale, path }));
-  const emptied = await prepare({ snapshots: [{ ...unlisted, items: [] }], previousRoutes, includeRoute: onlyItems });
+  const emptied = await prepare({ snapshots: [{ ...unlisted, items: [] }] });
   assert.deepEqual(paths(await rendered(emptied)), [], "removing the last item renders no entry");
-  assert.deepEqual(emptied.pages, [], "nothing generic is left to serve");
-  const rootKey = previousRoutes.find(({ path }) => path === "/cms");
-  assert.ok(emptied.routeKeys.some(({ pageId, locale }) => pageId === rootKey.pageId && locale === rootKey.locale),
-    "the previous entry is replaced, so the manifest, sitemap and llms.txt drop it");
+  assert.deepEqual(emptied.pages, [], "nothing generic is left to serve, so the manifest, sitemap and llms.txt drop it");
 });

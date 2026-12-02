@@ -36,6 +36,8 @@ const beforeDeployMigrations = new Set([
   "0028_managed_site_assets.sql",
   "0029_site_migration_import_grant.sql",
   "0030_translation_provenance.sql",
+  // 新しい表の追加だけ（書体のサブセット、#747）。旧 Worker はこの表を読み書きしない。公開 Worker の release はこの表を必須にする。
+  "0031_managed_font_subsets.sql",
   // 列の追加だけ（既定値あり）。旧 Worker は列を名指しで読み書きするので、配備前に適用してよい。
   "0032_managed_site_asset_metadata.sql",
   // 共有プレビュー専用の表と index の追加。旧 Worker は参照せず、既存表も変更しない。

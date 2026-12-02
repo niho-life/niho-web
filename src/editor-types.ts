@@ -148,7 +148,6 @@ export type EditorReleasePlan = EditorReleaseRequest & {
 };
 export type EditorReleaseResult = { status: "released"; snapshot: EditorSnapshot; url?: string; urls?: readonly string[]; elapsedMs?: number; warnings?: readonly EditorReleaseWarning[] } | { status: "conflict" };
 /** `invalid` は、ホストが公開を止めた理由（予約済みの URL との衝突など）をスタッフ向けの文で返す。 */
-export type EditorPublishPageResult = EditorReleaseResult | { status: "failed"; failedUrl: string; message: string } | { status: "invalid"; message: string };
 export type ComponentLibrarySnapshot = {
   /** 検証前のライブラリ。まだないサイトでは revision: 1、components: [] の空ライブラリ。 */
   library: unknown;
@@ -192,7 +191,6 @@ export type EditorPageImpact = {
   notes: readonly string[];
 };
 export type EditorPageChangePlan = { change: EditorPageChange; confirmationToken: string; domain: string; impact: EditorPageImpact; expectedVersion?: string; operationId?: string };
-export type EditorPublishPageInput = { expectedVersion: string; action: "publish" | "restore"; revision?: number };
 export type EditorPageChangeResult = { status: "applied"; page: EditorPage; operationId?: string } | { status: "conflict" };
 export type EditorSiteSettingsSnapshot = { settings: unknown; version: string; publishedVersion?: string; publishedStyles?: SiteStyles };
 export type EditorSiteSettingsSaveResult = { status: "saved"; version: string; styles?: SiteStyles } | { status: "conflict" }
@@ -242,8 +240,6 @@ export interface EditorAdapter {
   applyOperations?(request: EditorApplyOperationsRequest, signal: AbortSignal): Promise<EditorApplyOperationsResult>;
   prepareRelease?(request: EditorReleaseRequest, signal: AbortSignal): Promise<EditorReleasePlan>;
   release?(request: EditorReleasePlan, signal: AbortSignal): Promise<EditorReleaseResult>;
-  /** Studio 内サイト用。保存済みの現行下書きの公開、または履歴版の復元を1回の要求で行う。 */
-  publishPageNow?(request: EditorPublishPageInput & { target: EditorTarget }, signal: AbortSignal): Promise<EditorPublishPageResult>;
   /** Same-site, multi-page publish. Hosts without all three methods keep the single-page UI. */
   prepareReleaseSet?(items: readonly EditingPageReleaseSetItem[], signal: AbortSignal): Promise<EditingPageReleaseSetPlan>;
   releaseSet?(plan: EditingPageReleaseSetPlan, signal: AbortSignal): Promise<EditingPageReleaseSetApplyResult>;
@@ -359,6 +355,11 @@ export type PageEditorProps = {
   toolbarStart?: ReactNode;
   /** ホストが現在の編集対象の追加操作を表示する。 */
   toolbarAction?: (context: { readonly target: EditorTarget | null; readonly pagePath: string | null }) => ReactNode;
+  /**
+   * サイト単位で公開するホストの「公開」。渡すと、右上のページ単位の公開と版の公開先への復元を出さず、これを置く。
+   * `hold` は、未保存の編集など、今は公開できない理由。
+   */
+  publishControl?: (state: { readonly hold?: string }) => ReactNode;
   blocks?: EditorBlockRegistry;
   /** 信頼する外部サービスにだけorigin保持を許す、ホスト所有の実行時policy。 */
   externalFramePolicy?: ExternalFramePolicy;

@@ -1,10 +1,18 @@
 import { isSafePublicUrl } from "./validation-utils.js";
 
+/** 住所（schema.org の PostalAddress）。事業所と組織で同じ検査を使う。 */
+export type ManagedPostalAddress = { readonly postalCode: string; readonly addressRegion: string; readonly addressLocality: string; readonly streetAddress: string; readonly addressCountry: string };
 export type ManagedOrganizationSeo = {
   readonly name: string;
   readonly url: string;
   readonly logo: string | null;
   readonly sameAs: readonly string[];
+  /** 正式名（登記上の名前など）。未設定なら項目ごと省く。 */
+  readonly legalName?: string;
+  /** 本店などの所在地。未設定なら項目ごと省く。 */
+  readonly address?: ManagedPostalAddress;
+  readonly telephone?: string;
+  readonly email?: string;
 };
 
 export const MANAGED_BUSINESS_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"] as const;
@@ -17,7 +25,7 @@ export type ManagedLocalBusinessSeo = {
   readonly url: string;
   readonly image: string | null;
   readonly telephone: string | null;
-  readonly address: { readonly postalCode: string; readonly addressRegion: string; readonly addressLocality: string; readonly streetAddress: string; readonly addressCountry: string };
+  readonly address: ManagedPostalAddress;
   readonly geo: { readonly latitude: number; readonly longitude: number } | null;
   readonly hasMap: string | null;
   readonly openingHours: readonly ManagedOpeningHours[];
@@ -78,17 +86,52 @@ const SEO_KEYS = ["siteName", "description", "defaultOgImage", "verificationTags
 const HOURS = /^(?:[01]\d|2[0-3]):[0-5]\d$|^24:00$/u;
 const LOCAL_BUSINESS_KEYS = ["name", "url", "image", "telephone", "address", "geo", "hasMap", "openingHours", "priceRange", "priceSummary", "access", "maximumAttendeeCapacity"] as const;
 const ADDRESS_KEYS = ["postalCode", "addressRegion", "addressLocality", "streetAddress", "addressCountry"] as const;
-function parseLocalBusiness(value: unknown): ManagedLocalBusinessSeo | null {
-  if (!isRecord(value) || !exactKeys(value, LOCAL_BUSINESS_KEYS)) return null;
-  const { name, url, image, telephone, address, geo, hasMap, openingHours, priceRange, priceSummary, access, maximumAttendeeCapacity } = value;
-  if (!optionalLine(name, 200) || name === null || !absoluteHttps(url) || !(image === null || absoluteHttps(image)) || !(hasMap === null || absoluteHttps(hasMap))
-    || !(telephone === null || typeof telephone === "string" && /^\+?\d[\d -]{5,28}\d$/u.test(telephone))
-    || !optionalLine(priceRange, 100) || !optionalLine(priceSummary, 300) || !optionalLine(access, 200)
-    || !(maximumAttendeeCapacity === null || Number.isSafeInteger(maximumAttendeeCapacity) && (maximumAttendeeCapacity as number) >= 1 && (maximumAttendeeCapacity as number) <= 100_000)) return null;
+const ORGANIZATION_KEYS = ["name", "url", "logo", "sameAs"] as const;
+const ORGANIZATION_OPTIONAL_KEYS = ["legalName", "address", "telephone", "email"] as const;
+const TELEPHONE = /^\+?\d[\d -]{5,28}\d$/u;
+const EMAIL = /^[^\s@<>()[\]\\,;:"]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/u;
+function parseAddress(address: unknown): ManagedPostalAddress | null {
   if (!isRecord(address) || !exactKeys(address, ADDRESS_KEYS)) return null;
   const { postalCode, addressRegion, addressLocality, streetAddress, addressCountry } = address;
   if (![postalCode, addressRegion, addressLocality, streetAddress].every((part) => optionalLine(part, 200) && part !== null)
     || typeof addressCountry !== "string" || !/^[A-Z]{2}$/u.test(addressCountry)) return null;
+  return { postalCode: postalCode as string, addressRegion: addressRegion as string, addressLocality: addressLocality as string, streetAddress: streetAddress as string, addressCountry };
+}
+function parseOrganization(organization: unknown): ManagedOrganizationSeo | null {
+  if (!isRecord(organization) || !exactKeys(organization, [...ORGANIZATION_KEYS, ...ORGANIZATION_OPTIONAL_KEYS.filter((key) => Object.hasOwn(organization, key))])
+    || !optionalLine(organization.name, 200) || organization.name === null || !absoluteHttps(organization.url)
+    || !(organization.logo === null || absoluteHttps(organization.logo))
+    || !Array.isArray(organization.sameAs) || organization.sameAs.length > 20 || !organization.sameAs.every(absoluteHttps)
+    || new Set(organization.sameAs).size !== organization.sameAs.length) return null;
+  const { legalName, telephone, email } = organization;
+  if (legalName !== undefined && (!optionalLine(legalName, 200) || legalName === null)
+    || telephone !== undefined && (typeof telephone !== "string" || !TELEPHONE.test(telephone))
+    || email !== undefined && (typeof email !== "string" || email.length > 254 || !EMAIL.test(email))) return null;
+  const address = organization.address === undefined ? undefined : parseAddress(organization.address);
+  if (address === null) return null;
+  return { name: organization.name, url: organization.url as string, logo: organization.logo as string | null, sameAs: [...organization.sameAs as string[]],
+    ...(legalName !== undefined ? { legalName: legalName as string } : {}), ...(address ? { address } : {}),
+    ...(telephone !== undefined ? { telephone: telephone as string } : {}), ...(email !== undefined ? { email: email as string } : {}) };
+}
+/** 組織の構造化データ（Organization）。正式名・住所・電話・メールは設定があるときだけ出す。 */
+export function managedOrganizationJsonLd(organization: ManagedOrganizationSeo, origin: string): Record<string, unknown> {
+  return { "@type": "Organization", "@id": `${origin}/#organization`, name: organization.name, url: organization.url,
+    ...(organization.legalName ? { legalName: organization.legalName } : {}),
+    ...(organization.logo ? { logo: organization.logo } : {}),
+    ...(organization.address ? { address: { "@type": "PostalAddress", ...organization.address } } : {}),
+    ...(organization.telephone ? { telephone: organization.telephone } : {}),
+    ...(organization.email ? { email: organization.email } : {}),
+    ...(organization.sameAs.length ? { sameAs: organization.sameAs } : {}) };
+}
+function parseLocalBusiness(value: unknown): ManagedLocalBusinessSeo | null {
+  if (!isRecord(value) || !exactKeys(value, LOCAL_BUSINESS_KEYS)) return null;
+  const { name, url, image, telephone, address, geo, hasMap, openingHours, priceRange, priceSummary, access, maximumAttendeeCapacity } = value;
+  if (!optionalLine(name, 200) || name === null || !absoluteHttps(url) || !(image === null || absoluteHttps(image)) || !(hasMap === null || absoluteHttps(hasMap))
+    || !(telephone === null || typeof telephone === "string" && TELEPHONE.test(telephone))
+    || !optionalLine(priceRange, 100) || !optionalLine(priceSummary, 300) || !optionalLine(access, 200)
+    || !(maximumAttendeeCapacity === null || Number.isSafeInteger(maximumAttendeeCapacity) && (maximumAttendeeCapacity as number) >= 1 && (maximumAttendeeCapacity as number) <= 100_000)) return null;
+  const parsedAddress = parseAddress(address);
+  if (!parsedAddress) return null;
   let parsedGeo: ManagedLocalBusinessSeo["geo"] = null;
   if (geo !== null) {
     if (!isRecord(geo) || !exactKeys(geo, ["latitude", "longitude"]) || typeof geo.latitude !== "number" || typeof geo.longitude !== "number"
@@ -104,7 +147,7 @@ function parseLocalBusiness(value: unknown): ManagedLocalBusinessSeo | null {
     hours.push({ days: MANAGED_BUSINESS_DAYS.filter((day) => (entry.days as unknown[]).includes(day)), opens: entry.opens, closes: entry.closes });
   }
   return { name, url: url as string, image: image as string | null, telephone: telephone as string | null,
-    address: { postalCode: postalCode as string, addressRegion: addressRegion as string, addressLocality: addressLocality as string, streetAddress: streetAddress as string, addressCountry },
+    address: parsedAddress,
     geo: parsedGeo, hasMap: hasMap as string | null, openingHours: hours, priceRange: priceRange as string | null, priceSummary: priceSummary as string | null,
     access: access as string | null, maximumAttendeeCapacity: maximumAttendeeCapacity as number | null };
 }
@@ -132,7 +175,11 @@ export function parseManagedSiteSeoSettings(input: unknown, options: { readonly 
   const value = lenient ? knownKeys(input, [...SEO_KEYS, "favicon", "localBusiness"]) : input;
   if (lenient && isRecord(value)) {
     if (Array.isArray(value.verificationTags)) value.verificationTags = value.verificationTags.map((tag) => isRecord(tag) ? knownKeys(tag, ["name", "content"]) : tag);
-    if (isRecord(value.organization)) value.organization = knownKeys(value.organization, ["name", "url", "logo", "sameAs"]);
+    if (isRecord(value.organization)) {
+      const organization = knownKeys(value.organization, [...ORGANIZATION_KEYS, ...ORGANIZATION_OPTIONAL_KEYS]);
+      if (isRecord(organization.address)) organization.address = knownKeys(organization.address, ADDRESS_KEYS);
+      value.organization = organization;
+    }
     if (Object.hasOwn(value, "localBusiness")) value.localBusiness = knownLocalBusinessKeys(value.localBusiness);
   }
   if (!isRecord(value) || !exactKeys(value, [...SEO_KEYS, ...(["favicon", "localBusiness"] as const).filter((key) => Object.hasOwn(value, key))])) return null;
@@ -156,12 +203,8 @@ export function parseManagedSiteSeoSettings(input: unknown, options: { readonly 
 
   let parsedOrganization: ManagedOrganizationSeo | null = null;
   if (organization !== null) {
-    if (!isRecord(organization) || !exactKeys(organization, ["name", "url", "logo", "sameAs"])
-      || !optionalLine(organization.name, 200) || organization.name === null || !absoluteHttps(organization.url)
-      || !(organization.logo === null || absoluteHttps(organization.logo))
-      || !Array.isArray(organization.sameAs) || organization.sameAs.length > 20 || !organization.sameAs.every(absoluteHttps)
-      || new Set(organization.sameAs).size !== organization.sameAs.length) return null;
-    parsedOrganization = { name: organization.name, url: organization.url, logo: organization.logo, sameAs: [...organization.sameAs] };
+    parsedOrganization = parseOrganization(organization);
+    if (!parsedOrganization) return null;
   }
 
   const localBusiness = value.localBusiness === undefined ? undefined : parseLocalBusiness(value.localBusiness);

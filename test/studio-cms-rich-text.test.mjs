@@ -82,7 +82,7 @@ test("CMS static detail renders validated inline styles with a matching CSP", as
   };
   const prepared = await prepareManagedCmsStaticRoutes({ snapshots: [snapshot], previousRoutes: [], origin: "https://example.test", prefix: "", siteName: "Example" });
   const routes = [];
-  for await (const route of prepared.renderRoutes(new Map())) routes.push(route);
+  for await (const route of prepared.renderRoutes()) routes.push(route);
   const detail = routes.find(({ path }) => path === "/cms/posts/one");
   assert.ok(detail);
   assert.match(detail.html, /<p style="text-align:center;">本文<\/p>/u);
@@ -124,7 +124,7 @@ test("CMS long text keeps line breaks in the body but normalizes SEO description
   };
   const prepared = await prepareManagedCmsStaticRoutes({ snapshots: [snapshot], previousRoutes: [], origin: "https://example.test", prefix: "", siteName: "Example" });
   const routes = [];
-  for await (const route of prepared.renderRoutes(new Map())) routes.push(route);
+  for await (const route of prepared.renderRoutes()) routes.push(route);
   const detail = routes.find(({ path }) => path === "/en/circles/one");
   assert.ok(detail);
   assert.equal(detail.description, "First paragraph. Second paragraph.");

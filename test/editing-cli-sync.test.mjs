@@ -7,7 +7,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { EDITING_OPERATIONS } from "@niho/web/editing-api";
+import { renderPageToHtml } from "@niho/web/server";
 import { canonicalJson } from "../cli/niho-edit-sync.mjs";
+import { parseSiteStyles } from "../dist/site-styles.js";
 import { schema, seed } from "./collection-fixtures.mjs";
 
 const cliPath = fileURLToPath(new URL("../cli/niho-edit.mjs", import.meta.url));
@@ -78,11 +80,14 @@ function installFakeStudio(statePath, logPath, site) {
       state.redirectVersion = next("redirect-v");
       return done(json({ redirects: state.redirects, version: state.redirectVersion }));
     }
-    const publicSettings = () => ({ domain: { ...state.domain, version: state.domainVersion }, origins: { ...state.origins, version: state.policyVersion } });
+    const publicSettings = () => ({ domain: { ...state.domain, version: state.domainVersion }, origins: { ...state.origins, version: state.policyVersion },
+      ...(state.forms ? { forms: { ...state.forms, version: state.policyVersion } } : {}) });
     if (name === "site.public.read") return done(json(publicSettings()));
     if (name === "site.public.save") {
       if (body.domain && body.domain.version !== state.domainVersion) return done(json({ error: "conflict", part: "domain" }, 409));
       if (body.origins && body.origins.version !== state.policyVersion) return done(json({ error: "conflict", part: "origins" }, 409));
+      if (body.forms && body.forms.version !== state.policyVersion) return done(json({ error: "conflict", part: "forms" }, 409));
+      if (body.forms) { state.forms = { notifyEmails: body.forms.notifyEmails }; if (!body.origins) state.policyVersion = next("policy-v"); }
       if (body.domain) { state.domain = { hostname: body.domain.hostname, noindex: body.domain.noindex }; state.domainVersion = next("domain-v"); }
       if (body.origins) {
         state.origins = { frameOrigins: body.origins.frameOrigins, resourceOrigins: body.origins.resourceOrigins };
@@ -408,6 +413,28 @@ test("push saves seo first and gives the shared version to the origins that foll
   assert.deepEqual(conflict.result.conflicts.map(({ path }) => path), ["site/seo.json"]);
 });
 
+test("form notify emails from a Studio that returns them pull, check and push like the other public parts", async (t) => {
+  const ws = await workspace(t);
+  ws.changeServer((server) => { server.forms = { notifyEmails: [] }; });
+  const pull = await ws.run(["pull", ws.site]);
+  assert.equal(pull.exitCode, 0, pull.stdout);
+  const settings = await ws.readJson("site/public.json");
+  assert.deepEqual(settings.forms, { notifyEmails: [] });
+  const state = await ws.state();
+  assert.deepEqual(Object.keys(state.files["site/public.json"].versions).sort(), ["domain", "forms", "origins"]);
+  const check = await ws.run(["check", ws.site, "--all"]);
+  assert.notEqual(check.result?.error, "sync_state_invalid", check.stdout);
+  settings.forms.notifyEmails = ["owner@example.test"];
+  await ws.writeJson("site/public.json", settings);
+  const push = await ws.run(["push", ws.site]);
+  assert.equal(push.exitCode, 0, push.stdout);
+  const body = ws.requests().find(({ operation }) => operation === "site.public.save").body;
+  assert.deepEqual(Object.keys(body), ["forms"]);
+  assert.deepEqual(body.forms, { notifyEmails: ["owner@example.test"], version: "policy-v0" });
+  assert.deepEqual(ws.server().forms, { notifyEmails: ["owner@example.test"] });
+  assert.equal((await ws.run(["check", ws.site])).result?.error, undefined, "the state written after the push stays readable");
+});
+
 test("push turns style changes into edits and reports a version conflict or a referenced delete", async (t) => {
   const ws = await pulled(t);
   const styles = await ws.readJson("site/styles.json");
@@ -471,6 +498,10 @@ test("check validates locally, warns about large pages, and renders reference HT
   const rendered = await readFile(join(output, locale, "home.html"), "utf8");
   assert.match(rendered, /data-nw-block="booking-panel"/u);
   assert.match(rendered, /<h1/u);
+  // 公開ページと同じ描画の関数で描く。以前の PageRenderer（公開用の parser で読み直す）と同じ本文になる。
+  const placeholders = { "booking-panel": { props: { title: { type: "string" } }, component: () => null } };
+  const siteStyles = parseSiteStyles(await ws.readJson("site/styles.json"));
+  assert.ok(rendered.includes(`<body>${renderPageToHtml(home, placeholders, { siteStyles })}</body>`));
   assert.equal(check.result.html.length, 1);
   await assert.rejects(readFile(join(output, locale, "about.html")), "a page with errors is not rendered");
 

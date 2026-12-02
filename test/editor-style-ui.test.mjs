@@ -669,6 +669,25 @@ test("site-wide style keys rename through one edit and publish from the style pa
   } finally { await app.cleanup(); }
 });
 
+test("a host that publishes styles with the site shows no style publish button and points to the site publication", async () => {
+  const host = siteStyleHost();
+  const { publishSiteStyles: _removed, ...adapter } = host.adapter;
+  const app = await setup({ document: host.page, adapter: { ...adapter, readDocument: async () => ({ document: structuredClone(host.page), version: "v1" }) } });
+  try {
+    await openSiteColor("ブランド");
+    await change(input("色", left()), "#00aa00");
+    await click(button("サイト共通スタイルを保存"));
+    assert.equal(host.saves.length, 1);
+    await click(button("サイト共通", left()));
+    assert.equal(button("サイト共通スタイルを公開"), undefined, "styles are published by the site publication");
+    assert.equal(left().querySelector('[aria-label="サイト共通スタイルの公開"]'), null);
+    // 未公開かどうかは右上の「公開」の印と一覧で分かるので、常時の説明は出さない。保存の結果だけ出す。
+    assert.equal(left().textContent.includes("未公開"), false);
+    assert.ok(left().textContent.includes("サイト設定を保存しました。"));
+    assert.equal(host.publishes.length, 0);
+  } finally { await app.cleanup(); }
+});
+
 test("the editor validates a page with the current site draft and no page style-version fence", async () => {
   const page = structuredClone(fixture);
   page.body[0].children[0].style = { base: { color: { token: "siteInk" } } };

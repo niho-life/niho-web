@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import type { BlockRegistry } from "../src/react.js";
-import type { ElementAttributes, ElementNode, EmbedDescriptor, NodeStyle, PageDocument, PageNode, PublicImageRenderHints, PublicPropValue } from "../src/types.js";
+import type { AssetReference, ElementAttributes, ElementNode, EmbedDescriptor, NodeStyle, PageDocument, PageNode, PublicImageRenderHints, PublicPropValue } from "../src/types.js";
 import { assetKey, collectAssetReferences, type ResolvedAsset } from "../src/assets.js";
 import type { CmsPublicAsset } from "../src/cms-v2.js";
 import { isSafePublicUrl } from "../src/validation-utils.js";
@@ -24,10 +24,27 @@ export const publicFormsSiteKey: string | null = typeof __PUBLIC_FORMS_SITE_KEY_
 /** Turnstile の script と確認の枠の配信元。フォームのあるページだけ CSP に足す。 */
 export const TURNSTILE_ORIGIN = "https://challenges.cloudflare.com";
 
-type EmbedScope = { siteId: string; pageId: string; locale: string; parentOrigin: string; publicPath: string };
+export type EmbedScope = { siteId: string; pageId: string; locale: string; parentOrigin: string; publicPath: string };
 export type PublishedEmbed = { refId: string; src: URL };
 
-export async function resolvePublishedEmbeds(db: ManagedD1, document: PageDocument, scope: EmbedScope, policy: ManagedPublicPolicy): Promise<PublishedEmbed[]> {
+/** 登録した埋め込みの接続。公開の入力として、公開1回に1度だけ読む。 */
+export type ManagedEmbedConnection = { readonly pageId: string; readonly locale: string; readonly publicPath: string; readonly refId: string; readonly src: string };
+
+/** Site の、この公開 origin の埋め込みの接続をすべて読む。ref の順。 */
+export async function managedEmbedConnections(db: ManagedD1, siteId: string, parentOrigin: string): Promise<ManagedEmbedConnection[]> {
+  const connections = await db.prepare(`SELECT page_id, locale, public_path, ref_id, src FROM managed_embed_connections
+    WHERE site_id = ?1 AND parent_origin = ?2 ORDER BY ref_id`).bind(siteId, parentOrigin)
+    .all<{ page_id: string; locale: string; public_path: string; ref_id: string; src: string }>();
+  if (!connections.success) return [];
+  return (connections.results ?? []).map(({ page_id, locale, public_path, ref_id, src }) => ({ pageId: page_id, locale, publicPath: public_path, refId: ref_id, src }));
+}
+
+/**
+ * ページの埋め込みのうち、公開設定が許す接続。接続は `connections` が返す（そのページ・言語・公開 path のもの、ref の順）。
+ * 埋め込みが無いか、許す埋め込み先が無ければ接続を引かない。
+ */
+export function publishedEmbeds(document: PageDocument, scope: EmbedScope, policy: ManagedPublicPolicy,
+  connections: (scope: EmbedScope) => readonly Pick<ManagedEmbedConnection, "refId" | "src">[]): PublishedEmbed[] {
   if (!policy.frameOrigins.length) return [];
   const refs = new Set<string>();
   const collect = (nodes: readonly PageNode[]) => {
@@ -39,16 +56,10 @@ export async function resolvePublishedEmbeds(db: ManagedD1, document: PageDocume
   };
   collect(document.body);
   if (!refs.size) return [];
-  const connections = await db.prepare(`
-    SELECT ref_id, src FROM managed_embed_connections
-    WHERE site_id = ?1 AND page_id = ?2 AND locale = ?3 AND parent_origin = ?4 AND public_path = ?5
-      AND ref_id IN (SELECT value FROM json_each(?6))
-  `).bind(scope.siteId, scope.pageId, scope.locale, scope.parentOrigin, scope.publicPath, JSON.stringify([...refs]))
-    .all<{ ref_id: string; src: string }>();
-  if (!connections.success) return [];
-  return (connections.results ?? []).flatMap(({ ref_id, src }) => {
+  return connections(scope).flatMap(({ refId, src }) => {
+    if (!refs.has(refId)) return [];
     const url = registeredNihoEmbed(src, scope.parentOrigin, scope.publicPath);
-    return url && policy.frameOrigins.includes(url.origin) ? [{ refId: ref_id, src: url }] : [];
+    return url && policy.frameOrigins.includes(url.origin) ? [{ refId, src: url }] : [];
   });
 }
 
@@ -88,7 +99,8 @@ async function ga4PublicTag(measurementId: string | null) {
   };
 }
 
-export function publicResourceSource(value: unknown, parentOrigin: string, allowedOrigins: readonly string[], approvedAssetUrls?: ReadonlySet<string>): string | undefined {
+export function publicResourceSource(value: unknown, parentOrigin: string, allowedOrigins: readonly string[],
+  approvedAssetUrls?: { has(url: string): boolean }): string | undefined {
   if (!isSafePublicUrl(value) || value.startsWith("#")) return undefined;
   const resolved = new URL(value, parentOrigin), { origin } = resolved;
   if (origin === parentOrigin) return "'self'";
@@ -142,6 +154,28 @@ function frameOrigin(embed: EmbedDescriptor): string | undefined {
 
 export type PublicImageDimensions = ReadonlyMap<string, { readonly width: number; readonly height: number }>;
 
+/**
+ * ページが使える素材の引き方。URL は公開 origin で絶対にしたもの。公開は、引いた参照・URL を route の入力として記録する。
+ * 配列で渡すときは、配列の素材と、URL ごとの寸法（`imageDimensions`）から作る。
+ */
+export type PublicAssetLookup = {
+  readonly asset: (reference: AssetReference) => CmsPublicAsset | undefined;
+  /** このページの素材の URL か（許可していない origin でも出してよい）。 */
+  readonly approved: (url: string) => boolean;
+  readonly size: (url: string) => { readonly width: number; readonly height: number } | undefined;
+};
+
+function publicAssetLookup(assetManifest: readonly CmsPublicAsset[], imageDimensions: PublicImageDimensions, parentOrigin: string): PublicAssetLookup {
+  const approvedAssetUrls = new Set(assetManifest.map(({ url }) => new URL(url, parentOrigin).href));
+  const manifest = new Map(assetManifest.map((asset) => [assetKey(asset.reference), asset]));
+  // URL で置いた画像（CMS の本文など）も、同じ URL の素材の寸法が分かれば width・height を出す（読み込み前に縦横比を決める）。
+  // サイト内の path と完全な URL は、公開 origin で同じ URL にそろえて照らす。
+  const absolute = (url: string) => { try { return new URL(url, parentOrigin).href; } catch { return url; } };
+  const sizeByUrl = new Map([...imageDimensions].map(([url, size]) => [absolute(url), size] as const));
+  for (const { url, width, height } of assetManifest) if (width !== null && height !== null) sizeByUrl.set(absolute(url), { width, height });
+  return { asset: (reference) => manifest.get(assetKey(reference)), approved: (url) => approvedAssetUrls.has(url), size: (url) => sizeByUrl.get(url) };
+}
+
 /** 画像の表示幅の見込み（sizes）。節点の幅が px なら、幅の段ごとにその値。それ以外の段は 100vw。 */
 export function layoutImageSizes(style: NodeStyle | undefined): string {
   const px = (value: unknown) => typeof value === "number" && value > 0 ? value
@@ -158,7 +192,7 @@ export function layoutImageSizes(style: NodeStyle | undefined): string {
 }
 
 export function planManagedPublicRender(document: PageDocument, policy: ManagedPublicPolicy, parentOrigin: string, embeds: readonly PublishedEmbed[],
-  assetManifest: readonly CmsPublicAsset[] = [], studioImageOrigin?: string, imageDimensions: PublicImageDimensions = new Map()) {
+  assetManifest: readonly CmsPublicAsset[] | PublicAssetLookup = [], studioImageOrigin?: string, imageDimensions: PublicImageDimensions = new Map()) {
   const frames = new Set<string>(), images = new Set<string>(), media = new Set<string>();
   let presentation = false, managedEmbed = false;
   let prioritizedImage = false;
@@ -168,14 +202,9 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
   const imageHints: Record<string, PublicImageRenderHints> = {};
   let heroBackground: { readonly style?: NodeStyle } | undefined;
   const embedByRef = new Map(embeds.map(({ refId, src }) => [refId, src.origin]));
-  const approvedAssetUrls = new Set(assetManifest.map(({ url }) => new URL(url, parentOrigin).href));
-  const manifest = new Map(assetManifest.map((asset) => [assetKey(asset.reference), asset]));
-  // URL で置いた画像（CMS の本文など）も、同じ URL の素材の寸法が分かれば width・height を出す（読み込み前に縦横比を決める）。
-  // サイト内の path と完全な URL は、公開 origin で同じ URL にそろえて照らす。
+  const assets = Array.isArray(assetManifest) ? publicAssetLookup(assetManifest, imageDimensions, parentOrigin) : assetManifest as PublicAssetLookup;
   const absolute = (url: string) => { try { return new URL(url, parentOrigin).href; } catch { return url; } };
-  const sizeByUrl = new Map([...imageDimensions].map(([url, size]) => [absolute(url), size] as const));
-  for (const { url, width, height } of assetManifest) if (width !== null && height !== null) sizeByUrl.set(absolute(url), { width, height });
-  const resource = (value: unknown) => publicResourceSource(value, parentOrigin, policy.resourceOrigins, approvedAssetUrls);
+  const resource = (value: unknown) => publicResourceSource(value, parentOrigin, policy.resourceOrigins, { has: assets.approved });
   const resourceAttributes = ["src", "srcSet", "poster"] as const;
   const fallbackImage = (node: ElementNode): ElementNode => {
     const alt = node.attrs?.alt;
@@ -250,23 +279,23 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
       const imageSizes = image?.type === "element" && image.tag === "img" ? imageHints[image.id]?.sizes : undefined;
       for (const source of children) {
         if (source.type !== "element" || source.tag !== "source" || typeof source.attrs?.srcSet !== "string") continue;
-        const url = source.attrs.srcSet, intrinsicWidth = sizeByUrl.get(absolute(url))?.width;
+        const url = source.attrs.srcSet, intrinsicWidth = assets.size(absolute(url))?.width;
         const candidates = kamakuraResponsiveImageSrcSet(url, intrinsicWidth) ?? (studioImageOrigin ? studioImageSrcSet(url, studioImageOrigin, intrinsicWidth) : null);
         if (candidates) imageHints[source.id] = { srcSet: candidates, sizes: imageSizes ?? "100vw" };
       }
     }
     if (node.tag === "img") {
       if (!node.asset && attrs && typeof attrs.src === "string" && attrs.width === undefined && attrs.height === undefined) {
-        const size = sizeByUrl.get(absolute(attrs.src));
+        const size = assets.size(absolute(attrs.src));
         if (size) { attrs.width = size.width; attrs.height = size.height; }
       }
-      const assetUrl = node.asset ? manifest.get(assetKey(node.asset))?.url : undefined;
+      const assetUrl = node.asset ? assets.asset(node.asset)?.url : undefined;
       const imageSource = node.asset ? (resource(assetUrl) ? assetUrl : undefined) : typeof attrs?.src === "string" ? attrs.src : undefined;
       const hints: PublicImageRenderHints = {};
       let candidateSizes = false;
       if (!attrs?.srcSet && imageSource) {
         // 画像そのものの幅（素材の記録）。分かれば、それより広い候補を出さない。
-        const intrinsicWidth = (node.asset ? manifest.get(assetKey(node.asset))?.width : sizeByUrl.get(absolute(imageSource))?.width) ?? undefined;
+        const intrinsicWidth = (node.asset ? assets.asset(node.asset)?.width : assets.size(absolute(imageSource))?.width) ?? undefined;
         const candidates = kamakuraResponsiveImageSrcSet(imageSource, intrinsicWidth)
           ?? (studioImageOrigin ? studioImageSrcSet(imageSource, studioImageOrigin, intrinsicWidth) : null);
         if (candidates) {
@@ -326,15 +355,15 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
     }
   }
   const rendered = { ...document, body, ...(meta && { meta }) };
-  const assets: Record<string, ResolvedAsset> = {};
+  const resolvedAssets: Record<string, ResolvedAsset> = {};
   for (const { reference, target } of collectAssetReferences(rendered)) {
-    const key = assetKey(reference), asset = manifest.get(key);
+    const key = assetKey(reference), asset = assets.asset(reference);
     const source = resource(asset?.url);
     if (!asset || !source) continue;
     const optimized = target === "video" ? null : target === "ogImage"
       ? kamakuraOgImageUrl(asset.url) : kamakuraResponsiveImageUrl(asset.url);
     const variants = target === "background" ? responsiveImageVariants(asset.url, asset.width ?? undefined, studioImageOrigin) : null;
-    assets[key] = { ...assets[key], src: assets[key]?.src ?? optimized ?? asset.url, ...(asset.width === null ? {} : { width: asset.width }),
+    resolvedAssets[key] = { ...resolvedAssets[key], src: resolvedAssets[key]?.src ?? optimized ?? asset.url, ...(asset.width === null ? {} : { width: asset.width }),
       ...(asset.height === null ? {} : { height: asset.height }), ...(variants?.length ? { variants } : {}) };
     if (target === "video") media.add(source);
     else if (target !== "ogImage") images.add(source);
@@ -344,10 +373,10 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
   const lazyBackgrounds = Object.values(imageHints).some(({ lazyBackground }) => lazyBackground);
   return {
     document: rendered,
-    assets,
+    assets: resolvedAssets,
     imageHints,
     /** head に出す、最初の背景画像の先読み（画面の幅の段ごと）。 */
-    preloads: heroBackground ? backgroundPreloads(heroBackground.style, assets) : "",
+    preloads: heroBackground ? backgroundPreloads(heroBackground.style, resolvedAssets) : "",
     /** 背景画像を遅延読み込みにするときの CSS（公開 CSS に足す）。 */
     css: lazyBackgrounds ? LAZY_BACKGROUND_CSS : "",
     head: (measurementId: string | null, fontSources?: readonly string[], styleSources?: readonly string[], forms = false) => managedPublicHead({

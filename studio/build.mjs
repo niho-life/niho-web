@@ -1,4 +1,5 @@
 import { build } from "esbuild";
+import { fontSubsetWasmPlugin } from "./font-subset-wasm.mjs";
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
@@ -122,24 +123,32 @@ await Promise.all([
 const [publicNihoEmbedsPath, publicPresentationPath, publicFormsPath] = await Promise.all([
   publicScript("niho-embeds"), publicScript("presentation"), publicScript("forms")
 ]);
-await build({
-  entryPoints: [join(studioDirectory, "worker.ts")],
+// 描画のコードの版は Worker の bundle の hash。公開は route の入力にこの版を含め、描画を変えた配備の後の最初の公開ですべての route を描き直す。
+const rendererVersionPlaceholder = "__niho_studio_renderer_version__";
+const { outputFiles: [worker] } = await build({
+  // 入口は worker-entry.ts（和文のサブセットを作る WASM を登録する）。WASM は dist/font-subset/ に置き、wrangler が module にする。
+  entryPoints: [join(studioDirectory, "worker-entry.ts")],
   outfile: join(outputDirectory, "worker.js"),
+  plugins: [fontSubsetWasmPlugin({ mode: "worker", outdir: outputDirectory })],
   bundle: true,
   format: "esm",
   platform: "browser",
   target: "es2022",
   minify: true,
   legalComments: "none",
+  write: false,
   define: {
     __STUDIO_INDEX_PATH__: JSON.stringify(`/${indexName}`),
     __PUBLIC_NIHO_EMBEDS_PATH__: JSON.stringify(publicNihoEmbedsPath),
     __PUBLIC_PRESENTATION_PATH__: JSON.stringify(publicPresentationPath),
     __PUBLIC_FORMS_PATH__: JSON.stringify(publicFormsPath),
     // フォームの Turnstile の site key（公開値。#731）。配備のときに環境変数で渡す。無ければフォームを含むページを公開しない。
-    __PUBLIC_FORMS_SITE_KEY__: JSON.stringify(process.env.STUDIO_TURNSTILE_SITE_KEY ?? "")
+    __PUBLIC_FORMS_SITE_KEY__: JSON.stringify(process.env.STUDIO_TURNSTILE_SITE_KEY ?? ""),
+    __STUDIO_RENDERER_VERSION__: JSON.stringify(rendererVersionPlaceholder)
   }
 });
+if (!worker.text.includes(rendererVersionPlaceholder)) throw new Error("The Studio worker bundle lost the renderer version");
+await writeFile(join(outputDirectory, "worker.js"), worker.text.replaceAll(rendererVersionPlaceholder, fingerprint(worker.text)));
 
 async function publicScript(name) {
   const result = await build({

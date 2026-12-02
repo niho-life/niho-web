@@ -5,13 +5,15 @@
  * - 取り下げと削除は CMS v2 の公開計画（`cms.release.*`）と `cms.items.remove` を使う。公開中の項目の削除は、取り下げてから消す。
  * - 画像の参照は、項目を読むときに素材ライブラリで解決して覚える（imageUrl は同期で返す）。
  * - 画像の欄の「画像を選ぶ」は、ホストの素材の画面（chooseAsset）でライブラリから選ぶか上げる。
- * - 予約公開を作る入口は無い（owner の決定）。移行前に残った予約は取り消せる（cancelSchedule）。
+ * - 公開は日本語と、そろっていれば英語を1回で出す（#528）。英語を更新しなかったときは、控えめな一文を公開の知らせに添える
+ *   （英語は公開の必須ではない。英語の訳がまだ無い項目では何も添えない）。予約公開は無い。
+ * - 非公開にすると、英語の公開中の版も一緒に外れる。英語があるときだけ、確認にその一言を足す。
  * - 本文への画像の追加は、公開の素材の許可と合わせるまで受け付けない。
  */
 import { assetKey, type AssetLibraryAdapter, type AssetReference, type LibraryAsset } from "../src/assets.js";
 import type { CmsCollection, CmsItemRevision, CmsReleaseSnapshot, CmsSchema } from "../src/cms-v2.js";
 import {
-  collectionPublicPath, type CollectionAdapter, type CollectionDefinition, type CollectionFieldError, type CollectionImageValue, type CollectionItem,
+  collectionPublicPath, parseCollectionItem, type CollectionAdapter, type CollectionDefinition, type CollectionFieldError, type CollectionImageValue, type CollectionItem,
   type CollectionValues
 } from "../src/collection-model.js";
 import { createPageEditingApiClient, EditingApiClientError, type EditingApiClient } from "../src/editing-client.js";
@@ -46,11 +48,47 @@ type Confirmation = { operationId: string; confirmationToken: string };
 
 const forbidden = { status: "forbidden" } as const;
 const notFound = { status: "not_found" } as const;
-const PUBLISH_WAIT_MS = 1_000;
-const PUBLISH_WAIT_LIMIT = 10;
 
 class ManagedCmsRequestError extends Error {
   constructor(readonly status: number, readonly code: string | null) { super("CMS request failed"); }
+}
+
+/** 公開できなかった理由（422 の欄の問題の最初か、欄に属さない理由）。 */
+function publishFailureReason(details: unknown): string | null {
+  const reason = Array.isArray(details) ? (details[0] as { message?: unknown } | undefined)?.message
+    : details && typeof details === "object" ? (details as { reason?: unknown }).reason : undefined;
+  return typeof reason === "string" && reason ? reason : null;
+}
+
+/**
+ * 英語の画面の「公開する」（#528）。日本語の画面と同じ項目の公開（`cms.publish-now`）を呼び、日本語の下書きと英語を1回で出す。
+ * 英語だけを出す入口は無い。英語を出さなかったときは、その理由を返す。
+ */
+export async function publishCmsItemWithTranslation(options: Pick<ManagedCmsAdapterOptions, "projectId" | "siteId" | "fetch" | "origin">,
+  target: { readonly collectionId: string; readonly itemId: string }, signal?: AbortSignal): Promise<{ readonly error: boolean; readonly text: string }> {
+  const { projectId, siteId } = options, { collectionId, itemId } = target;
+  const fetcher = options.fetch ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
+  const origin = options.origin ?? window.location.origin;
+  // 公開する日本語の版（下書き）を読む。英語の画面は公開中の日本語を原文に見せているので、下書きの版はここで知る。
+  const response = await fetcher(`/api/projects/${encodeURIComponent(projectId)}/sites/${encodeURIComponent(siteId)}/cms/v2/cms.items.read`, {
+    method: "POST", cache: "no-store", credentials: "same-origin", ...(signal ? { signal } : {}),
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify({ siteId, collectionId, itemId }) });
+  const draft = await response.json().catch(() => null) as { item?: { revision?: unknown } } | null;
+  if (response.status === 403) return { error: true, text: "公開する権限がありません。" };
+  if (!response.ok || typeof draft?.item?.revision !== "string") return { error: true, text: "公開できませんでした。もう一度試してください。" };
+  const common = createPageEditingApiClient({ origin, siteId, basePath: "/api/edit/v1", credentials: "same-origin",
+    headers: { "X-Studio-CMS-Version": "2" }, fetch: fetcher });
+  try {
+    const result = await common.publishCmsItemNow({ siteId, collectionId, itemId }, draft.item.revision, crypto.randomUUID(), signal);
+    if (result.status === "conflict") return { error: true, text: "ほかの編集と重なりました。もう一度「公開する」を押してください。" };
+    if (result.locales.some((locale) => locale.split("-", 1)[0] === "en")) return { error: false, text: "日本語と英語を公開しました。" };
+    return { error: true, text: result.warnings.map(({ message }) => message).join("") || "英語は公開しませんでした。" };
+  } catch (error) {
+    if (error instanceof EditingApiClientError && error.status === 403) return { error: true, text: "公開する権限がありません。" };
+    // 公開できない入力（422）と保存先の障害（503）は、サーバーが返す理由を出す。
+    const reason = error instanceof EditingApiClientError ? publishFailureReason(error.details) : null;
+    return { error: true, text: reason ? `公開できませんでした。${reason}` : "公開できませんでした。もう一度試してください。" };
+  }
 }
 
 export function createManagedCmsAdapter(options: ManagedCmsAdapterOptions): CollectionAdapter {
@@ -154,15 +192,7 @@ export function createManagedCmsAdapter(options: ManagedCmsAdapterOptions): Coll
     const current = await latest(collectionId, itemId, signal);
     return isItem(current) ? { status: "conflict" as const, item: current } : current;
   };
-  const wait = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(resolve, ms);
-    signal.addEventListener("abort", () => { clearTimeout(timer); reject(new DOMException("aborted", "AbortError")); }, { once: true });
-  });
-
-  /**
-   * CMS の公開版から、この項目を外した（withdraw）または入れ直した公開計画を作って反映する。
-   * 公開は通常この要求の中で反映まで終わる（#678）。終わらなければ少し待つ。
-   */
+  /** CMS の公開版から、この項目を外した（withdraw）公開計画を作って反映する。反映はこの要求の中で終わる（#528）。 */
   const releaseWithout = async (collectionId: string, itemId: string, signal: AbortSignal) => {
     const [schema, now] = await Promise.all([v2<CmsSchema>("cms.schema.read", {}, signal), v2<Current>("cms.release.current", {}, signal)]);
     const snapshot = now.snapshot;
@@ -182,15 +212,7 @@ export function createManagedCmsAdapter(options: ManagedCmsAdapterOptions): Coll
     const plan = (await v2<{ plan: Confirmation }>("cms.release.plan", { locale: now.locale, schemaRevision: draft.schemaRevision,
       routeTableRevision: now.routeTableRevision, expectedReleaseId: snapshot?.releaseId ?? null, items: pins, redirects }, signal)).plan;
     // 適用の識別は計画の operationId。別の操作キーは送らない（送るとサーバーが拒む）。
-    const applied = await v2<{ status?: string }>("cms.release.apply", { operationId: plan.operationId, confirmationToken: plan.confirmationToken }, signal);
-    // 公開はこの要求の中で完了する（#528）。公開済みの応答なら状態を読み直さない。それより前の受領記録のときだけ待つ。
-    if (applied.status === "published") return;
-    for (let attempt = 0; attempt < PUBLISH_WAIT_LIMIT; attempt++) {
-      const status = await v2<{ delivery: { state: string } }>("cms.release.status", { operationId: plan.operationId }, signal);
-      if (status.delivery.state === "delivered") return;
-      if (status.delivery.state === "dead") throw new ManagedCmsRequestError(409, "release_failed");
-      await wait(PUBLISH_WAIT_MS, signal);
-    }
+    await v2<{ status?: string }>("cms.release.apply", { operationId: plan.operationId, confirmationToken: plan.confirmationToken }, signal);
   };
   const published = (item: CollectionItem) => item.status === "published" || item.status === "changed" || item.status === "publishing";
 
@@ -226,26 +248,16 @@ export function createManagedCmsAdapter(options: ManagedCmsAdapterOptions): Coll
     async publish({ collectionId, itemId, version, redirect }, signal) {
       const signature = JSON.stringify(["publish", collectionId, itemId, version, redirect]);
       try {
-        await definitionFor(collectionId, signal);
-        const id = operationId(signature);
-        const started = await common.publishCmsItemNow({ siteId, collectionId, itemId }, version, id, signal, redirect);
-        if (started.status === "conflict") { settled(signature); return conflictWithLatest(collectionId, itemId, signal); }
-        // 公開はこの要求の中で完了する（#528）。公開済みの応答なら状態を読み直さない。それより前の受領記録のときだけ待つ。
-        if (started.status === "published") settled(signature);
-        else for (let attempt = 0; attempt < PUBLISH_WAIT_LIMIT; attempt++) {
-          const status = await common.cmsOperationStatus(id, signal);
-          if (status.status === "completed") {
-            settled(signature);
-            if (status.httpStatus === 409) return conflictWithLatest(collectionId, itemId, signal);
-            if (status.httpStatus !== 200) throw new ManagedCmsRequestError(status.httpStatus, "publish_failed");
-            break;
-          }
-          await wait(PUBLISH_WAIT_MS, signal);
-        }
-        const current = await latest(collectionId, itemId, signal);
-        if (!isItem(current)) return current;
-        // 待っても反映が終わらなければ「反映中」で返す（定期処理が続きを行う）。
-        return { status: current.status === "published" ? "published" as const : "publishing" as const, item: current };
+        const definition = await definitionFor(collectionId, signal);
+        const published = await common.publishCmsItemNow({ siteId, collectionId, itemId }, version, operationId(signature), signal, redirect);
+        settled(signature);
+        if (published.status === "conflict") return conflictWithLatest(collectionId, itemId, signal);
+        // 公開はこの要求の中で完了する（#528）。応答の項目をそのまま使い、読み直さない。
+        // 英語は公開の必須ではないので、英語を更新しなかったことは控えめな一文だけにする（訳がまだ無い項目では何も出さない）。
+        const item = parseCollectionItem(published.item, definition);
+        await resolveImages(collectionId, item, signal);
+        const notice = published.warnings.some(({ code }) => code !== "translation-missing") ? "英語は更新していません。" : "";
+        return { status: published.status, item, ...(notice ? { notice } : {}) };
       } catch (error) {
         if (error instanceof EditingApiClientError && error.status === 422) {
           settled(signature);
@@ -264,6 +276,11 @@ export function createManagedCmsAdapter(options: ManagedCmsAdapterOptions): Coll
         settled(signature);
         return { status: "created" as const, item };
       } catch (error) { return mapped(error); }
+    },
+
+    async unpublishNote({ collectionId, itemId }, signal) {
+      const english = await v2<{ snapshot?: { items?: { collectionId?: unknown; itemId?: unknown }[] } | null }>("cms.localization.release.current", {}, signal);
+      return english.snapshot?.items?.some((pin) => pin.collectionId === collectionId && pin.itemId === itemId) ? "英語のページも非公開になります。" : null;
     },
 
     async unpublish({ collectionId, itemId, version }, signal) {
@@ -312,27 +329,6 @@ export function createManagedCmsAdapter(options: ManagedCmsAdapterOptions): Coll
         return asset ? { status: "chosen" as const, ...await chosen(asset, signal) } : { status: "cancelled" as const };
       }
     } : {}),
-
-    // 移行前に残った公開予約を取り消す（予約を作る入口は無い。#678）。
-    async cancelSchedule({ collectionId, itemId, version }, signal) {
-      try {
-        const before = await latest(collectionId, itemId, signal);
-        if (!isItem(before)) return before;
-        if (before.version !== version) return { status: "conflict" as const, item: before };
-        const read = await v2<{ summary?: { scheduleId?: unknown } }>("cms.items.read", { collectionId, itemId }, signal);
-        const scheduleId = read.summary?.scheduleId;
-        if (typeof scheduleId === "string") {
-          const signature = JSON.stringify(["cancel-schedule", scheduleId]);
-          await v2("cms.schedule.cancel", { scheduleId }, signal, operationId(signature));
-          settled(signature);
-        }
-        const after = await latest(collectionId, itemId, signal);
-        return isItem(after) ? { status: "saved" as const, item: after } : after;
-      } catch (error) {
-        if (error instanceof ManagedCmsRequestError && error.status === 409) return conflictWithLatest(collectionId, itemId, signal);
-        return mapped(error);
-      }
-    },
 
     // 本文への画像は、公開の素材の許可（CSP・素材 manifest）と合わせるまで受け付けない。画像は画像の欄から選ぶ。
     async uploadImage() { return { status: "rejected" as const, reason: "unsupported" as const }; },

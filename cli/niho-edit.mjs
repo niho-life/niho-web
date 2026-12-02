@@ -26,7 +26,7 @@ import { capturePagePreview } from "./page-preview.mjs";
 import { NIHO_EDIT_USAGE as USAGE } from "./niho-edit-usage.mjs";
 
 const MAX_INPUT_BYTES = 4 * 1024 * 1024;
-// サイト全体を作り直す公開（publish --site・--all・styles publish）は、同じ時間まで待つ。
+// サイトの公開（publish）は、サイト全体を確かめるので、この時間まで待つ。
 const SITE_PUBLISH_TIMEOUT_MS = 60_000;
 const MAX_PAGE_CHANGE_BYTES = 16 * 1024;
 const MAX_ASSET_UPLOAD_BYTES = 50 * 1024 * 1024;
@@ -492,14 +492,12 @@ async function runNormalization(action, values, client, scope) {
 
 async function runLocalization(client, operation, values, positionals, studioAccessHeaders) {
   const { id, method } = operation;
-  const itemReleasePrepare = id === "localization.release.prepare" && positionals.length === 1;
-  const itemTarget = ["localization.items.read", "localization.items.command", "localization.items.translate", "localization.preview"].includes(id) || itemReleasePrepare;
+  const itemTarget = ["localization.items.read", "localization.items.command", "localization.items.translate", "localization.preview"].includes(id);
   const hasCursor = id === "localization.items.list" || id === "localization.preview";
   const argumentCount = id === "localization.preview" ? 2 : Number(itemTarget || id === "localization.jobs.read");
   assertCommandOptions(values, method === "GET" ? (hasCursor ? ["cursor"] : []) : ["json"]);
   if (positionals.length !== argumentCount) throw new CliError("invalid_arguments");
   const [target, previewId] = positionals;
-  if (itemReleasePrepare && !values.studio) throw new CliError("invalid_arguments");
   let input = itemTarget ? { itemKey: target } : {};
   if (id === "localization.jobs.read") input.jobId = target;
   if (id === "localization.preview") input.previewId = previewId;
@@ -517,9 +515,7 @@ async function runLocalization(client, operation, values, positionals, studioAcc
       "localization.items.list": "cms.localization.items.list",
       "localization.items.read": "cms.localization.items.read",
       "localization.items.command": "cms.localization.items.command",
-      "localization.release.read": "cms.localization.release.current",
-      "localization.release.prepare": "cms.localization.release.plan",
-      "localization.release.apply": "cms.localization.release.apply"
+      "localization.release.read": "cms.localization.release.current"
     }[id];
     if (!studioOperation || itemTarget && !isCmsLocalizationItemKey(input.itemKey)) throw new CliError("invalid_arguments");
     let studioInput = input;
@@ -528,15 +524,6 @@ async function runLocalization(client, operation, values, positionals, studioAcc
       studioInput = {};
     }
     if (id === "localization.release.read") studioInput = {};
-    if (id === "localization.release.prepare") {
-      if (input.operation !== "publish" || input.resumeToken !== null) throw new CliError("invalid_arguments");
-      studioInput = { ...(typeof input.operationId === "string" ? { operationId: input.operationId } : {}),
-        ...(itemReleasePrepare ? { itemKey: input.itemKey } : {}) };
-    }
-    if (id === "localization.release.apply") {
-      if (input.operation !== "publish" || input.resumeToken !== null || typeof input.confirmationToken !== "string") throw new CliError("invalid_arguments");
-      studioInput = { confirmationToken: input.confirmationToken };
-    }
     const base = `${origin(values.origin)}/api/edit/v2/sites/${encodeURIComponent(values.site)}/operations`;
     const studioHeaders = { "User-Agent": CLI_USER_AGENT, "Content-Type": "application/json", "X-Studio-CMS-Version": "2", ...studioAccessHeaders };
     const studioPost = async (name, body) => {
@@ -709,6 +696,25 @@ async function main() {
     startMcpServer({ origin: baseOrigin, siteId: values.site });
     return;
   }
+  // サイトの公開は publish の1つ（#528）。撤去した指定は、分かる誤りにする。
+  if (command === "publish" && (values["publish-site"] || values.changed || values.all || pageId !== undefined)) {
+    throw new CliError("publish_scope_removed", null, { reason: "publish は、未公開の変更（ページ・スタイル・設定・転送）をまとめて公開します。--changed・--site・--all・ページの指定は使えません。CMS の項目は cms-publish で公開します。" });
+  }
+  if (command === "styles" && pageId === "publish") {
+    throw new CliError("styles_publish_removed", null, { reason: "共通スタイルは styles edit で下書きに保存し、publish でサイトと一緒に公開します。" });
+  }
+  // Studio の CMS の公開は cms-publish の1つ（#528）。英語は日本語と一緒に公開し、予約公開は無い。撤去した入口は、分かる誤りにする。
+  if (values.studio && (command === "cms-publish-plan" || command === "cms-publish" && pageId === undefined)) {
+    throw new CliError("cms_publish_plan_removed", null, { reason: "Studio の CMS 項目は cms-publish <collectionId> <itemId> で、確認の段階を挟まずに公開します。英語の訳がそろっていれば一緒に公開します。" });
+  }
+  if (values.studio && (command === "localization-item-release-prepare" || command === "localization-release-prepare" || command === "localization-release-apply")) {
+    throw new CliError("localization_release_removed", null, { reason: "英語は、日本語の項目と一緒に cms-publish <collectionId> <itemId> で公開します。英語だけを公開する入口はありません。" });
+  }
+  if (values.studio && command === "cms-v2" && /^cms\.(?:schedule\.|localization\.release\.(?:plan|apply)$)/u.test(pageId ?? "")) {
+    throw new CliError("cms_operation_removed", null, { reason: pageId.startsWith("cms.schedule.")
+      ? "予約公開は無くなりました。項目は cms-publish <collectionId> <itemId> で公開します。"
+      : "英語は、日本語の項目と一緒に cms-publish <collectionId> <itemId> で公開します。" });
+  }
   if (command !== "preview" && [values.widths, values.compare, values.out].some((value) => value !== undefined)) throw new CliError("invalid_arguments");
   if (command !== "check" && values.html !== undefined) throw new CliError("invalid_arguments");
   if (["pull", "check", "push"].includes(command)) {
@@ -831,16 +837,11 @@ async function main() {
     emit(result, 200, 0, "site.publication-rollback"); return;
   }
 
-  if (command === "publish" && (values["publish-site"] || values.changed || values.all || values["migration-all"] || values.studio && extra.length)) {
+  if (command === "publish") {
+    // 引数なしはサイトの公開。--migration-all は取込（#492）の検証 host への段階反映だけに使う。
     const migrationAll = values["migration-all"] === true;
-    const selectedPages = values.studio && extra.length && !migrationAll ? [pageId, ...extra] : null;
-    assertCommandOptions(values, selectedPages ? ["locale"] : ["publish-site", "changed", "all", "migration-all"]);
-    const scopes = Number(values["publish-site"] === true) + Number(values.changed === true) + Number(values.all === true) + Number(migrationAll);
-    const locale = values.locale;
-    if (!values.studio || (migrationAll ? scopes !== 1 || pageId !== undefined || extra.length
-      : selectedPages ? scopes !== 0 || selectedPages.length > 500 || !LOCALE.test(locale ?? "")
-      || selectedPages.some((id) => !IDENTIFIER.test(id ?? "")) || new Set(selectedPages).size !== selectedPages.length
-      : scopes !== 1 || pageId !== undefined || extra.length)) throw new CliError("invalid_arguments");
+    assertCommandOptions(values, ["migration-all"]);
+    if (!values.studio) throw new CliError("invalid_arguments");
     if (migrationAll) {
       const startedAt = performance.now();
       let serverElapsedMs = 0, hasServerElapsedMs = false;
@@ -864,7 +865,7 @@ async function main() {
         let result;
         for (let attempt = 0; attempt < 3; attempt++) {
           const pending = await apiCall(() => client.readPublicationChanges(AbortSignal.timeout(30_000)));
-          result = await apiCall(() => client.publishSiteNow(pending.version, scope, AbortSignal.timeout(SITE_PUBLISH_TIMEOUT_MS)));
+          result = await apiCall(() => client.publishSiteNow(pending.version, AbortSignal.timeout(SITE_PUBLISH_TIMEOUT_MS), scope));
           recordServerElapsed(result);
           if (result.status !== "conflict") return result;
           if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 150 * (attempt + 1)));
@@ -892,15 +893,15 @@ async function main() {
       emit({ ...finalized, urls: [...urls], warnings: [...warnings.values()], ...publishTimings(),
         migrationBatches: targets.length + 1 }, 200, 0, "site.publish"); return;
     }
-    const scope = selectedPages ? selectedPages.map((id) => ({ pageId: id, locale }))
-      : values["publish-site"] ? "site" : values.changed ? "changed" : "all";
     const startedAt = performance.now();
     let result;
     try {
       const pending = await apiCall(() => client.readPublicationChanges(AbortSignal.timeout(30_000)));
-      result = await apiCall(() => client.publishSiteNow(pending.version, scope, AbortSignal.timeout(SITE_PUBLISH_TIMEOUT_MS)));
+      result = await apiCall(() => client.publishSiteNow(pending.version, AbortSignal.timeout(SITE_PUBLISH_TIMEOUT_MS)));
     } catch (error) {
-      emit({ error: error instanceof CliError ? error.code : "unexpected_error",
+      // 直せば公開できる入力の問題（CMS の定義の変更で移せない値など）は、理由も出す。
+      const reason = error instanceof CliError && typeof error.details?.reason === "string" ? error.details.reason : undefined;
+      emit({ error: error instanceof CliError ? error.code : "unexpected_error", ...(reason ? { reason } : {}),
         elapsedMs: Math.max(0, Math.round(performance.now() - startedAt)) },
       error instanceof CliError ? error.status : null, 1, "site.publish");
       return;
@@ -1061,10 +1062,7 @@ async function main() {
     const discovery = command === "cms-discover";
     assertCommandOptions(values, discovery ? [] : ["json", "operation-id"]);
     const operation = discovery ? null : pageId;
-    // 予約公開は owner の決定で無くした（#678）。予約を作る入口だけを外し、サーバーの予約を外す #528 までは、
-    // 残っている予約の確認（cms.schedule.status）と取り消し（cms.schedule.cancel）は使える。
-    const knownOperation = (Object.hasOwn(CMS_V2_OPERATIONS, operation) || Object.hasOwn(MANAGED_CMS_EXTRA_OPERATIONS, operation))
-      && operation !== "cms.schedule.create";
+    const knownOperation = Object.hasOwn(CMS_V2_OPERATIONS, operation) || Object.hasOwn(MANAGED_CMS_EXTRA_OPERATIONS, operation);
     if (!values.studio || extra.length || (discovery ? pageId !== undefined : !knownOperation)) throw new CliError("invalid_arguments");
     const key = values["operation-id"];
     if (key !== undefined && !OPERATION_ID.test(key)) throw new CliError("invalid_arguments");
@@ -1085,12 +1083,6 @@ async function main() {
   if (command === "preview") { await runPagePreview(client, pageId, extra, values, baseOrigin, authorizationHeaders); return; }
 
   if (command?.startsWith("localization-")) {
-    if (command === "localization-item-release-prepare") {
-      const operation = EDITING_OPERATIONS.find((entry) => entry.id === "localization.release.prepare");
-      if (!operation || !values.studio) throw new CliError("invalid_arguments");
-      await runLocalization(client, operation, values, positionals.slice(1), studioAccessHeaders);
-      return;
-    }
     const operation = EDITING_OPERATIONS.find((entry) => entry.id.startsWith("localization.") && entry.id.replaceAll(".", "-") === command);
     if (!operation) throw new CliError("invalid_arguments");
     await runLocalization(client, operation, values, positionals.slice(1), studioAccessHeaders);
@@ -1098,18 +1090,16 @@ async function main() {
   }
 
   if (command === "styles") {
+    // styles は下書きの読み書きだけ。公開は publish（サイトの公開）で行う。
     assertCommandOptions(values, pageId === "read" ? [] : ["json"]);
-    if (!["read", "edit", "publish"].includes(pageId) || extra.length) throw new CliError("invalid_arguments");
+    if (!["read", "edit"].includes(pageId) || extra.length) throw new CliError("invalid_arguments");
     if (pageId === "read") {
       process.stdout.write(`${JSON.stringify(await apiCall(() => client.readSiteStyles(AbortSignal.timeout(30_000))))}\n`); return;
     }
     const input = await inputPageManagementJson(values.json, MAX_INPUT_BYTES);
-    let result;
-    if (pageId === "edit") result = await apiCall(() => client.editSiteStyles(input, AbortSignal.timeout(30_000)));
-    // 公開はサイト全体を作り直すので、入力を読んだ後から publish --site と同じ時間を待つ（styles 用の discovery の GET 1回を含む）。
-    else result = await apiCall(() => client.publishSiteStyles(input, AbortSignal.timeout(SITE_PUBLISH_TIMEOUT_MS)));
-    if (result.status === "conflict") { emit({ error: "version_conflict" }, 409, 1, `site.styles.${pageId}`); return; }
-    emit(result, 200, result.status === "referenced" ? 1 : 0, `site.styles.${pageId}`); return;
+    const result = await apiCall(() => client.editSiteStyles(input, AbortSignal.timeout(30_000)));
+    if (result.status === "conflict") { emit({ error: "version_conflict" }, 409, 1, "site.styles.edit"); return; }
+    emit(result, 200, result.status === "referenced" ? 1 : 0, "site.styles.edit"); return;
   }
 
   if (values.studio && command === "assets-list") {
@@ -1411,19 +1401,15 @@ async function main() {
     const result = await apiCall(() => client.listPageHistory(target, values.cursor, AbortSignal.timeout(30_000)));
     emit(result, 200, 0, "pages.history"); return;
   }
-  if (command === "publish" || command === "restore") {
+  if (command === "restore") {
+    // 選んだ版を下書きに戻すだけ。公開は publish（サイトの公開）で行う。
     assertCommandOptions(values, ["locale", "revision", "expected-version", "json"]);
     if (!IDENTIFIER.test(pageId ?? "") || !LOCALE.test(values.locale ?? "")) throw new CliError("invalid_arguments");
-    let revision;
-    if (command === "publish") {
-      if (extra.length || values.revision !== undefined) throw new CliError("invalid_arguments");
-    } else {
-      const requested = extra.length === 1 ? extra[0] : values.revision;
-      if (extra.length > 1 || extra.length === 1 && values.revision !== undefined) throw new CliError("invalid_arguments");
-      const match = /^(?:rev-)?([1-9][0-9]*)$/u.exec(requested ?? "");
-      revision = match ? Number(match[1]) : NaN;
-      if (!Number.isSafeInteger(revision)) throw new CliError("invalid_arguments");
-    }
+    const requested = extra.length === 1 ? extra[0] : values.revision;
+    if (extra.length > 1 || extra.length === 1 && values.revision !== undefined) throw new CliError("invalid_arguments");
+    const match = /^(?:rev-)?([1-9][0-9]*)$/u.exec(requested ?? "");
+    const revision = match ? Number(match[1]) : NaN;
+    if (!Number.isSafeInteger(revision)) throw new CliError("invalid_arguments");
     const target = { siteId: values.site, pageId, locale: values.locale };
     let expectedVersion = values["expected-version"];
     if (values.json !== undefined) {
@@ -1434,11 +1420,11 @@ async function main() {
       expectedVersion = snapshot.version;
     }
     if (!isEditingApiVersion(expectedVersion)) throw new CliError("invalid_arguments");
-    const result = await apiCall(() => client.publishPageNow(target, {
-      expectedVersion, action: command === "publish" ? "publish" : "restore", ...(revision === undefined ? {} : { revision })
-    }, AbortSignal.timeout(30_000)));
-    if (result.status === "conflict") { emit({ error: "version_conflict" }, 409, 1, "pages.publish"); return; }
-    emit(result, result.status === "failed" ? 503 : 200, result.status === "failed" ? 1 : 0, "pages.publish"); return;
+    const result = await apiCall(() => client.restorePageRevision(target, { expectedVersion, revision }, AbortSignal.timeout(30_000)));
+    if (result.status === "conflict") { emit({ error: "version_conflict" }, 409, 1, "pages.restore"); return; }
+    if (result.status === "not_found") { emit({ error: "not_found" }, 404, 1, "pages.restore"); return; }
+    if (result.status === "invalid") { emit({ error: "validation_failed", reason: result.message }, 422, 1, "pages.restore"); return; }
+    emit(result, 200, 0, "pages.restore"); return;
   }
   if (!["read", "save", "release-plan", "release"].includes(command) || extra.length || !IDENTIFIER.test(pageId ?? "") || !LOCALE.test(values.locale ?? "")) throw new CliError("invalid_arguments");
   const target = { siteId: values.site, pageId, locale: values.locale };

@@ -50,9 +50,9 @@ import { PUBLIC_FORM_SUBMIT_PATH, publishedSiteRequest, resolvePublishedSiteHost
 import { managedAssetsOperation } from "./managed-assets.js";
 import { CmsStore, type CmsActor, type CmsBucket, type CmsCapability, type CmsPublicAssetResolver } from "./managed-cms-store.js";
 import type { AfterPublish } from "./managed-publication-commit.js";
+import { rebuildManagedFontSubsets } from "./managed-font-subset-build.js";
 import type { CmsPublicAsset } from "../src/cms-v2.js";
 import { managedCmsApi, managedCmsLegacySpec } from "./managed-cms.js";
-import { runCmsCron } from "./managed-cms-release.js";
 import { dashboardAnalyticsSummary, siteAnalyticsApi, siteAnalyticsRoute } from "./site-analytics-host.js";
 
 type D1Meta = { readonly changes?: number };
@@ -199,10 +199,14 @@ function cmsStore(env: Env, identity: BridgeActor, afterPublish?: AfterPublish):
 type StudioExecutionContext = { waitUntil(promise: Promise<unknown>): void };
 /**
  * 公開版の切替が成立した後に1回だけ呼ぶ処理（`commitPublication`）。Studio の要求で作る CmsStore に渡す。
- * 中身（書体のサブセットの作り直し）は後で足す。足すときは `ctx.waitUntil` で包み、公開の応答を待たせない。
+ * 和文の書体のサブセットに無い字が増えていれば、公開の応答を待たせず（`ctx.waitUntil`）作り直す。
+ * 失敗しても公開は変わらず、分割版が字を補う。
  */
-function studioAfterPublish(_env: Env, _ctx: StudioExecutionContext | undefined): AfterPublish | undefined {
-  return undefined;
+function studioAfterPublish(env: Env, ctx: StudioExecutionContext | undefined): AfterPublish | undefined {
+  const objects = env.CMS_OBJECTS;
+  if (!ctx || !objects) return undefined;
+  return ({ siteId }) => ctx.waitUntil(rebuildManagedFontSubsets(new CmsStore(env.DB, objects), siteId)
+    .catch((error) => console.error("NIHO font subset rebuild failed", siteId, error instanceof Error ? error.message : "unknown")));
 }
 const CLI_SUBJECT_PREFIX = "studio-cli:";
 type JwtHeader = { readonly alg?: unknown; readonly kid?: unknown; readonly typ?: unknown };
@@ -3447,12 +3451,8 @@ function reportConfiguration(env: Env): void {
   if (invalid.length) console.error("NIHO Studio configuration missing or invalid", invalid.join(", "));
 }
 
+// 定期処理（Cron）は無い。CMS の公開は要求の中で終わり、予約公開は無くした（#528）。
 export default {
-  async scheduled(_controller: unknown, env: Env, ctx?: StudioExecutionContext): Promise<void> {
-    reportConfiguration(env);
-    // 予約の配信も公開版を切り替えるので、同じフックを渡す。
-    if (env.CMS_OBJECTS) await runCmsCron(cmsStore(env, CMS_SCHEDULER_BRIDGE_ACTOR, studioAfterPublish(env, ctx)));
-  },
   async fetch(request: Request, env: Env, ctx?: StudioExecutionContext): Promise<Response> {
     reportConfiguration(env);
     const timing: StudioRequestTiming = { auth: 0, d1: 0, upstream: 0 };
