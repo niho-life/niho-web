@@ -82,6 +82,14 @@ const canvasCssText = (css: string, canvas: PageRendererProps["canvas"]) => canv
 const rootRelative = (value: string) => value.startsWith("/") && !value.startsWith("//");
 const embedAllow = { map: undefined, youtube: "encrypted-media; picture-in-picture; fullscreen", vimeo: "picture-in-picture; fullscreen" } as const;
 const embedLabel = { map: "Map", youtube: "YouTube", vimeo: "Vimeo", lottie: "Lottie", facebook: "Facebook", x: "X", instagram: "Instagram", blank: "Blank", url: "外部URL" } as const;
+/**
+ * 公開ページで埋め込みの下に出す代替リンク。閲覧者が読むのでページの言語で出し、日本語以外は英語にする。
+ * ホストが付けた名前（label）は日本語のことがあるため、英語の文言には入れない。
+ */
+function embedFallbackText(locale: string, label?: string): string {
+  if (!/^ja(?:-|$)/iu.test(locale)) return label ? "Open in a new tab" : "Open the original page in a new tab";
+  return label ? `${label}を新しいタブで開く` : "元URLを新しいタブで開く";
+}
 const emptyBlocks: BlockRegistry = Object.freeze({});
 const emptyOverlayBindings: readonly OverlayBinding[] = Object.freeze([]);
 const emptyHostViews: readonly SitePresentationHostView[] = Object.freeze([]);
@@ -245,7 +253,7 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
           createElement("div", { "data-nw-blank-player": "", style: { display: "flex", flexDirection: "column", width: "100%", height: "100%" } },
             createElement("iframe", { src: entry.src, title: node.embed.title, loading: "lazy", referrerPolicy: "strict-origin-when-cross-origin", sandbox: entry.sandboxValue,
               style: { width: "100%", minHeight: 0, flex: "1 1 auto", border: 0, display: "block", ...(canvas ? { pointerEvents: "none" } : {}) } }),
-            createElement("a", { href: entry.src, target: "_blank", rel: "noopener noreferrer", "data-nw-blank-fallback": "", style: { flex: "0 0 auto", padding: 8, textAlign: "center" } }, `${entry.label}を新しいタブで開く`)));
+            createElement("a", { href: entry.src, target: "_blank", rel: "noopener noreferrer", "data-nw-blank-fallback": "", style: { flex: "0 0 auto", padding: 8, textAlign: "center" } }, embedFallbackText(document.locale, entry.label))));
       }
       if (node.embed.provider === "url") {
         let source: string;
@@ -278,7 +286,7 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
             createElement("iframe", { src: frameSource, title: node.embed.title, loading: "lazy", referrerPolicy: trustedTravel ? "origin" : "no-referrer", sandbox,
               "data-nw-url-embed-frame": "", style: { width: "100%", minHeight: 0, flex: "1 1 auto", border: 0, display: "block" } }),
             createElement("a", { href: frameSource, target: "_blank", rel: "noopener noreferrer", "data-nw-url-fallback": "",
-              style: { flex: "0 0 auto", padding: 10, textAlign: "center" } }, "元URLを新しいタブで開く")));
+              style: { flex: "0 0 auto", padding: 10, textAlign: "center" } }, embedFallbackText(document.locale))));
       }
       if (node.embed.provider === "lottie") return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope,
         "data-nw-embed": "lottie", "data-nw-lottie-source": node.embed.source, "data-nw-lottie-title": node.embed.title,

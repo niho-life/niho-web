@@ -271,6 +271,10 @@ test("外部URLは一般先をopaqueに保ち、厳密一致するNIHO Travelだ
   assert.equal(general?.getAttribute("referrerpolicy"), "no-referrer");
   assert.equal(general?.getAttribute("data-nw-url-embed-frame"), "");
   assert.equal(parsed.querySelector('[data-nw-node="general"] [data-nw-url-fallback]')?.getAttribute("href"), "https://public.example.test/embed/view?item=guide");
+  assert.equal(parsed.querySelector('[data-nw-node="general"] [data-nw-url-fallback]')?.textContent, "元URLを新しいタブで開く");
+  const english = new JSDOM(renderPageToHtml({ ...doc, locale: "en" }, {}, { blankEmbeds })).window.document;
+  assert.equal(english.querySelector('[data-nw-node="general"] [data-nw-url-fallback]')?.textContent, "Open the original page in a new tab",
+    "visitors of an English page read the fallback link in English");
   const booking = parsed.querySelector('[data-nw-node="travel"] iframe');
   assert.equal(booking?.getAttribute("src"), travel);
   assert.equal(booking?.getAttribute("referrerpolicy"), "origin");
@@ -345,7 +349,9 @@ test("Blank embed resolves only an approved key and edit canvas never starts ext
   assert.equal((html.match(/<iframe/g) ?? []).length, 1);
   assert.match(html, /data-nw-blank-key="public-guide"/u);
   assert.match(html, /src="https:\/\/embed\.example\.test\/public\/guide"[^>]*title="公開ガイド"[^>]*sandbox="allow-scripts allow-forms"/u);
-  assert.match(html, /href="https:\/\/embed\.example\.test\/public\/guide"[^>]*rel="noopener noreferrer"[^>]*data-nw-blank-fallback=""/u);
+  assert.match(html, /href="https:\/\/embed\.example\.test\/public\/guide"[^>]*rel="noopener noreferrer"[^>]*data-nw-blank-fallback=""[^>]*>公開ガイドを新しいタブで開く</u);
+  // ホストが付けた名前は日本語のことがあるので、英語ページの文言には入れない。
+  assert.match(renderPageToHtml({ ...doc, locale: "en" }, {}, { blankEmbeds }), /data-nw-blank-fallback=""[^>]*>Open in a new tab</u);
   assert.doesNotMatch(html, /unknown-card|data-nw-node="unknown"/u);
   const preview = renderToString(createElement(PageRenderer, { document: doc, blankEmbeds, canvas: { interactive: true } }));
   assert.match(preview, /src="https:\/\/embed\.example\.test\/public\/guide"/u);
