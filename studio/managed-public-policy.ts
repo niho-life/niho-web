@@ -142,7 +142,7 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
   const hasMain = (nodes: readonly PageNode[]): boolean => nodes.some((node) => node.type === "element" && (node.tag === "main" || hasMain(node.children)));
   let region: "before-main" | "content" = hasMain(document.body) ? "before-main" : "content";
   const imageHints: Record<string, PublicImageRenderHints> = {};
-  let heroBackground: ElementNode | undefined;
+  let heroBackground: { readonly style?: NodeStyle } | undefined;
   const embedByRef = new Map(embeds.map(({ refId, src }) => [refId, src.origin]));
   const approvedAssetUrls = new Set(assetManifest.map(({ url }) => new URL(url, parentOrigin).href));
   const manifest = new Map(assetManifest.map((asset) => [assetKey(asset.reference), asset]));
@@ -165,6 +165,18 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
       frames.add(origin);
       managedEmbed = true;
       return node;
+    }
+    // main 自身の背景画像も本文として扱うため、背景画像の判定より前に main に入る。
+    if (node.type === "element" && node.tag === "main" && region === "before-main") region = "content";
+    // 背景画像（要素とコンポーネント）: main より前（共通のヘッダー）はそのまま、main の最初の背景画像は先に読み（preload）、
+    // それ以外は遅延読み込み。
+    if (node.type === "element" || node.type === "component") {
+      const backgroundTiers = [node.style?.base, ...(node.style?.responsive ?? []).map(({ declarations }) => declarations)];
+      if (backgroundTiers.some((values) => values?.backgroundImage && values.backgroundImage !== "none")) {
+        if (region === "before-main") { /* 最初の画面 */ }
+        else if (!heroBackground) heroBackground = node;
+        else imageHints[node.id] = { ...imageHints[node.id], lazyBackground: true };
+      }
     }
     if (node.type !== "element") return node;
     if (node.attrs?.["data-nw-overlay"] !== undefined) presentation = true;
@@ -190,14 +202,6 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
       return { type: "element", id: node.id, tag: "span", ...(node.style && { style: node.style }),
         children: [{ type: "text", text: caption }] };
     }
-    // 背景画像: main より前（共通のヘッダー）はそのまま、main の最初の背景画像は先に読み（preload）、それ以外は遅延読み込み。
-    const backgroundTiers = [node.style?.base, ...(node.style?.responsive ?? []).map(({ declarations }) => declarations)];
-    if (backgroundTiers.some((values) => values?.backgroundImage && values.backgroundImage !== "none")) {
-      if (region === "before-main") { /* 最初の画面 */ }
-      else if (!heroBackground) heroBackground = node;
-      else imageHints[node.id] = { ...imageHints[node.id], lazyBackground: true };
-    }
-    if (node.tag === "main" && region === "before-main") region = "content";
     const children = project(node.children);
     if (node.interaction?.type === "video-toggle") {
       const video = children[0];

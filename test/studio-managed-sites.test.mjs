@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { applyKamakuraSiteImport, finalizeKamakuraSiteImport, prepareKamakuraSiteImport } from "../scripts/import-kamakura-site.mjs";
 import { JSDOM } from "jsdom";
+import { createElement } from "react";
 import { EDITING_OPERATIONS } from "@niho/web/editing-api";
 import { parseLocalizationItemResult, parseLocalizationListResult, parseLocalizationOverviewResult } from "../dist/localization-workspace-model.js";
 import { cmsLocalizationItemKey } from "@niho/web/cms-v2";
@@ -525,6 +526,25 @@ test("published background images use sized versions per screen band, preload th
   element.removeAttribute("data-nw-lazy-bg");
   assert.match(dom.window.getComputedStyle(element).backgroundImage, /a\.png/u);
   dom.window.close();
+});
+
+test("published backgrounds treat main's own background as the first one and lazy-load component backgrounds", () => {
+  const media = "https://kamakura-media.niho.life", ref = (id) => ({ provider: "kamakura-source", id });
+  const document = { schemaVersion: 1, siteId: "kamakura", pageId: "home", locale: "ja", revision: 1, title: "背景", tokens: {}, body: [
+    { type: "element", id: "main", tag: "main", style: { base: { backgroundImage: { asset: ref("main") } } }, children: [
+      { type: "element", id: "inner", tag: "div", style: { base: { backgroundImage: { asset: ref("inner") } } }, children: [] },
+      { type: "component", id: "card", block: "Card", props: {}, style: { base: { backgroundImage: { asset: ref("card") } } } }
+    ] }
+  ] };
+  const policy = emptyManagedPublicPolicy();
+  policy.resourceOrigins = [media];
+  const asset = (id) => ({ reference: ref(id), url: `${media}/studio/${id}.jpg`, width: 1200, height: 800, altText: "" });
+  const plan = planManagedPublicRender(document, policy, "https://site.example.test", [], [asset("main"), asset("inner"), asset("card")]);
+  assert.match(plan.preloads, /\/studio\/main\.jpg 1x/u, "the background of main itself is the first one");
+  assert.deepEqual([plan.imageHints.main?.lazyBackground, plan.imageHints.inner?.lazyBackground, plan.imageHints.card?.lazyBackground], [undefined, true, true]);
+  const blocks = { ...managedPublicBlocks, Card: { props: {}, component: () => createElement("p", null, "card") } };
+  const html = renderPageToHtml(plan.document, blocks, { assets: plan.assets, imageHints: plan.imageHints });
+  assert.equal(new JSDOM(html).window.document.querySelector('[data-nw-node="card"]').hasAttribute("data-nw-lazy-bg"), true, "the component wrapper carries the marker");
 });
 
 test("published Kamakura images select a request-sized version and negotiated modern format", async () => {
