@@ -94,6 +94,14 @@ type SiteFrame = { [locale: string]: { header: PageNode[]; footer: PageNode[]; o
 - ページ（枠を含む）の tokens・文字スタイル・ノードの `fontFamily` が CSS の family を1つでも参照するページだけ、その CSS を `<link rel="stylesheet">` で読みます。`<link>` は本文の後（`</body>` の直前）に置き、最初の描画を止めません（`swap` の書体は届いた後に差し替わります）。`font-display: block` の定義（アイコンなど）は外部 CSS に入れず、そのページが使う分だけを `<head>` の `<style>` に書きます。外部 CSS が届く前に、代替書体で合字の名前などが見えないようにするためです。CSP は `style-src` に `'self'`、`font-src` にページが参照する family の定義の URL のディレクトリ（末尾 `/`）だけを許可します。参照しないページは CSS を読まず、`font-src 'none'` です。unicode-range で分割された書体は、ブラウザがページの文字に当たるファイルだけを取得します。
 - GUI のスタイル・サイト設定は `fonts` を表示も変更もせず、保存しても消しません。`niho-edit styles` か `site/styles.json` で直します。
 
+### サイトで使う字だけのサブセット（`subsetFrom`）
+
+和文の書体は、分割版（unicode-range ごとの多数のファイル）のままだと、1ページで数十ファイルを読みます。サイトで使う字だけの1ファイルを作り、分割版の後ろに重ねます。
+
+- `fonts` の面のうち `subsetFrom: { url, sha256 }` を持つものが、サブセットを作る面です。`url` は元の書体（TrueType・OpenType）の HTTPS の URL、`sha256` はその中身の hash です。この面は `sources` を空にし、`unicodeRange` を持ちません。weight・style・display は作ったサブセットの面に使います。family ごとに1つまでです。
+- 作ったサブセット（WOFF2）は、公開 prefix の下の `/_niho/fonts/<sha256>.woff2` から `Cache-Control: public, max-age=31536000, immutable` で返します。公開 Worker は `/_niho/fonts.css` の後ろにサブセットの面（unicode-range はサブセットに入れた字だけ）を足します。ブラウザは同じ family の面を後ろから探すので、サブセットに入っている字はサブセットから、入っていない字（作り直す前に増えた字）は分割版から読みます。サブセットがまだ無いときや作れなかったときは、分割版だけで表示します。
+- その family を使うページは、`font-src` に `'self'` を足します。サブセットの面は版の無い `/_niho/fonts.css` にだけ足すので、ページが版の無い CSS を読むようになってから効きます。`subsetFrom` を足したり外したりした後は、`publish --site` で全ページの CSP を作り直します。
+
 ### アイコンの書体
 
 合字で描く Material Icons や Font Awesome は、書体全体（3書体で約400KB）を読むと最初の画面の表示を遅らせます。`fonts` には、サイトで使う字だけに絞った書体（数KB）を登録します。

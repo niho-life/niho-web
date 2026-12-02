@@ -1,13 +1,14 @@
 import type { ManagedD1, ManagedPublicHtmlCache } from "./managed-sites.js";
 import { servePublicStudioAsset } from "./managed-assets.js";
-import { MANAGED_CURRENT_FONT_STYLESHEET_PATH, MANAGED_FONT_STYLESHEET_PATH, MANAGED_FONT_TEXT_VERSION, managedFontStylesheetKey, managedFontTextKey, type ManagedFontText } from "./managed-public-fonts.js";
+import { MANAGED_CURRENT_FONT_STYLESHEET_PATH, MANAGED_FONT_STYLESHEET_PATH, MANAGED_FONT_SUBSET_PATH, MANAGED_FONT_TEXT_VERSION, managedFontStylesheetKey,
+  managedFontSubsetKey, managedFontTextKey, validManagedFontSubsetFace, type ManagedFontSubsetFace, type ManagedFontText } from "./managed-public-fonts.js";
 import { MANAGED_EMBED_REF, parseManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { MAX_MANAGED_SITE_REDIRECTS, parseManagedSiteRedirects, type ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 
 const MAX_PUBLISHED_SITE_REDIRECTS = 25_000 + MAX_MANAGED_SITE_REDIRECTS;
 
 export type PublishedSiteReadObjectStore = {
-  get(key: string): Promise<{ json<T>(): Promise<T>; text(): Promise<string> } | null>;
+  get(key: string): Promise<{ json<T>(): Promise<T>; text(): Promise<string>; arrayBuffer(): Promise<ArrayBuffer> } | null>;
 };
 export type PublishedSiteObjectStore = PublishedSiteReadObjectStore & {
   put(key: string, value: string, options: { onlyIf: Headers }): Promise<unknown>;
@@ -815,20 +816,43 @@ async function publishedFontStylesheet(request: Request, env: PublicEnv, siteId:
 }
 
 /**
- * 公開中の書体 CSS（版なし）。HTML を公開し直さずに中身を差し替えられるよう、短く cache させて ETag で確かめる。
- * 本文の後で読むので、取り直しは最初の描画を止めない。
+ * 公開中の書体 CSS（版なし）。manifest が指すサイト共通の CSS の後ろに、作ったサブセットの面を足す（後に書いた面が優先され、
+ * サブセットに無い字だけを分割版から読む）。HTML を公開し直さずに中身を差し替えられるよう、短く cache させて ETag で確かめる。
+ * 本文の後で読むので、取り直しは最初の描画を止めない。サブセットの行を読めなければ分割版だけを返す。
  */
 async function currentFontStylesheet(request: Request, env: PublicEnv, siteId: string, digest: string | undefined): Promise<Response> {
-  if (!digest) return notFound(true);
+  let faces: ManagedFontSubsetFace[] = [];
+  try {
+    const rows = await env.DB.prepare("SELECT family, digest, css FROM managed_font_subsets WHERE site_id = ?1 ORDER BY family")
+      .bind(siteId).all<{ family: string; digest: string; css: string }>();
+    faces = rows.success ? (rows.results ?? []).filter(validManagedFontSubsetFace) : [];
+  } catch { faces = []; }
+  if (!digest && !faces.length) return notFound(true);
+  const etag = `"${[digest ?? "none", ...faces.map((face) => face.digest.slice(0, 16))].join(".")}"`;
   const headers = noindexHeader(true);
   headers.set("Content-Type", "text/css; charset=utf-8");
   headers.set("Cache-Control", "public, max-age=600, stale-while-revalidate=86400");
+  headers.set("ETag", etag);
+  if (etagMatches(request.headers.get("If-None-Match"), etag)) return new Response(null, { status: 304, headers });
+  try {
+    const artifact = digest ? await env.CMS_OBJECTS.get(managedFontStylesheetKey(siteId, digest)) : null;
+    if (digest && !artifact) return unavailable(true);
+    const css = [artifact ? await artifact.text() : "", ...faces.map((face) => face.css)].filter(Boolean).join("\n");
+    return new Response(request.method === "HEAD" ? null : css, { status: 200, headers });
+  } catch { return unavailable(true); }
+}
+
+/** 作ったサブセットの WOFF2。中身の hash を名前に持つので長く cache させる。 */
+async function publishedFontSubset(request: Request, env: PublicEnv, siteId: string, digest: string): Promise<Response> {
+  const headers = noindexHeader(true);
+  headers.set("Content-Type", "font/woff2");
+  headers.set("Cache-Control", "public, max-age=31536000, immutable");
   headers.set("ETag", `"${digest}"`);
   if (etagMatches(request.headers.get("If-None-Match"), `"${digest}"`)) return new Response(null, { status: 304, headers });
   try {
-    const artifact = await env.CMS_OBJECTS.get(managedFontStylesheetKey(siteId, digest));
-    if (!artifact) return unavailable(true);
-    return new Response(request.method === "HEAD" ? null : await artifact.text(), { status: 200, headers });
+    const artifact = await env.CMS_OBJECTS.get(managedFontSubsetKey(siteId, digest));
+    if (!artifact) return notFound(true);
+    return new Response(request.method === "HEAD" ? null : await artifact.arrayBuffer(), { status: 200, headers });
   } catch { return unavailable(true); }
 }
 
@@ -923,6 +947,8 @@ export async function publishedSiteRequest(request: Request, env: PublicEnv, con
   const { host, path, missingRootSlash } = selected;
   const fontStylesheet = MANAGED_FONT_STYLESHEET_PATH.exec(path);
   if (fontStylesheet) return publishedFontStylesheet(request, env, host.site_id, fontStylesheet[1]!);
+  const fontSubset = MANAGED_FONT_SUBSET_PATH.exec(path);
+  if (fontSubset) return publishedFontSubset(request, env, host.site_id, fontSubset[1]!);
   try {
     const cachedPointer = bypassCache ? undefined : cachedLookup(lookups.pointers, host.site_id);
     let pointer = await publishedPointer(env.DB, lookups.pointers, host.site_id, bypassCache);
