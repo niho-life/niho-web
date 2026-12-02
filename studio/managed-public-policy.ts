@@ -108,8 +108,10 @@ function frameOrigin(embed: EmbedDescriptor): string | undefined {
   return new URL(embed.source).origin;
 }
 
+export type PublicImageDimensions = ReadonlyMap<string, { readonly width: number; readonly height: number }>;
+
 export function planManagedPublicRender(document: PageDocument, policy: ManagedPublicPolicy, parentOrigin: string, embeds: readonly PublishedEmbed[],
-  assetManifest: readonly CmsPublicAsset[] = [], studioImageOrigin?: string) {
+  assetManifest: readonly CmsPublicAsset[] = [], studioImageOrigin?: string, imageDimensions: PublicImageDimensions = new Map()) {
   const frames = new Set<string>(), images = new Set<string>(), media = new Set<string>();
   let presentation = false, managedEmbed = false;
   let prioritizedImage = false;
@@ -120,6 +122,11 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
   const embedByRef = new Map(embeds.map(({ refId, src }) => [refId, src.origin]));
   const approvedAssetUrls = new Set(assetManifest.map(({ url }) => new URL(url, parentOrigin).href));
   const manifest = new Map(assetManifest.map((asset) => [assetKey(asset.reference), asset]));
+  // URL で置いた画像（CMS の本文など）も、同じ URL の素材の寸法が分かれば width・height を出す（読み込み前に縦横比を決める）。
+  // サイト内の path と完全な URL は、公開 origin で同じ URL にそろえて照らす。
+  const absolute = (url: string) => { try { return new URL(url, parentOrigin).href; } catch { return url; } };
+  const sizeByUrl = new Map([...imageDimensions].map(([url, size]) => [absolute(url), size] as const));
+  for (const { url, width, height } of assetManifest) if (width !== null && height !== null) sizeByUrl.set(absolute(url), { width, height });
   const resource = (value: unknown) => publicResourceSource(value, parentOrigin, policy.resourceOrigins, approvedAssetUrls);
   const resourceAttributes = ["src", "srcSet", "poster"] as const;
   const fallbackImage = (node: ElementNode): ElementNode => {
@@ -179,6 +186,10 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
       children[children.length - 1] = { ...original, attrs };
     }
     if (node.tag === "img") {
+      if (!node.asset && attrs && typeof attrs.src === "string" && attrs.width === undefined && attrs.height === undefined) {
+        const size = sizeByUrl.get(absolute(attrs.src));
+        if (size) { attrs.width = size.width; attrs.height = size.height; }
+      }
       const assetUrl = node.asset ? manifest.get(assetKey(node.asset))?.url : undefined;
       const imageSource = node.asset ? (resource(assetUrl) ? assetUrl : undefined) : typeof attrs?.src === "string" ? attrs.src : undefined;
       const hints: PublicImageRenderHints = {};

@@ -510,6 +510,11 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
   const listItemsSource = listItemRevisions?.map(({ collectionId, itemId, revision }) => items.find((item) => item.collectionId === collectionId
     && item.itemId === itemId && item.revision === revision) ?? fail("$bindings.listItemRevisions", "CMS item scope mismatch")) ?? items;
   const fieldTypes = new Map(schema.collections.flatMap((collection) => collection.fields.map((field) => [`${collection.id}/${field.fieldId}`, field.type] as const)));
+  const titleFields = new Map(schema.collections.map((collection) => [collection.id, collection.titleField] as const));
+  const itemTitle = (item: CmsItemRevision) => {
+    const value = item.values[titleFields.get(item.collectionId) ?? ""];
+    return typeof value === "string" ? clip(oneLine(value), 300) : "";
+  };
   const itemsByKey = new Map(items.map((item) => [cmsItemKey(item), item] as const));
   const referencedItems = (item: CmsItemRevision, reference: CmsPageReferenceListBinding): CmsItemRevision[] => {
     const parent = schema.collections.find(({ id }) => id === item.collectionId);
@@ -599,8 +604,20 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
         copy.interaction = { type: "carousel", binding: remapCarouselBinding(copy.interaction.binding, (id) => repeated.get(id) ?? id) };
       }
     }
-    if (item) for (const binding of fields) if (binding.nodeId === node.id) applyMapping(copy, binding, repeated ? cardItem(item, binding) : item,
-      richText, textNodes, fieldTypes.get(`${item.collectionId}/${binding.fieldId}`) === "longText");
+    if (item) {
+      let boundImage = false;
+      for (const binding of fields) if (binding.nodeId === node.id) {
+        const source = repeated ? cardItem(item, binding) : item;
+        applyMapping(copy, binding, source, richText, textNodes, fieldTypes.get(`${item.collectionId}/${binding.fieldId}`) === "longText");
+        if (binding.target === "image" && !emptyValue(source.values[binding.fieldId])) boundImage = true;
+      }
+      // CMS の画像 field の画像は内容の画像なので、すべての結び付けの後で alt が空なら項目の題名を使う。
+      // 装飾の画像は CMS に結び付けず alt="" のまま。
+      if (boundImage && copy.tag === "img" && !copy.attrs?.alt) {
+        const title = itemTitle(item);
+        if (title) copy.attrs = { ...copy.attrs, alt: title };
+      }
+    }
     return copy;
   }
   function project(nodes: readonly PageNode[], item: CmsItemRevision | undefined, fields: readonly CmsPageFieldBinding[], repeated: Map<string, string> | undefined,

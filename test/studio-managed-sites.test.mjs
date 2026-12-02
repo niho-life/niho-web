@@ -233,6 +233,18 @@ test("managed HTML SEO checks flag a missing alt attribute and accept intentiona
   assert.deepEqual(inspect('<img src="/informative.svg">').map(({ code }) => code), ["missing-alt"]);
 });
 
+test("the English page check ignores Japanese inside elements marked with another lang", () => {
+  const inspect = (html) => inspectManagedHtmlSeo(`<html lang="en"><body>${html}</body></html>`,
+    { locale: "en", pageUrl: "https://studio.example/en", knownPaths: ["/", "/en"] }).map(({ code }) => code);
+  assert.deepEqual(inspect('<p>Hello</p><nav aria-label="Language"><a href="/" hreflang="ja" lang="ja">日本語</a></nav>'), [],
+    "the language switch names the other language in that language");
+  assert.deepEqual(inspect('<div lang="ja-JP"><div>入れ子</div>鎌倉</div><p>After</p>'), []);
+  assert.deepEqual(inspect('<div lang="ja"><div>入れ子</div></div><p>鎌倉</p>'), ["japanese-in-english"], "text after the Japanese element still counts");
+  assert.deepEqual(inspect('<div lang="ja"><span lang="en">英語として書いた</span></div>'), ["japanese-in-english"]);
+  assert.deepEqual(inspect('<p>残り</p>'), ["japanese-in-english"]);
+  assert.deepEqual(inspect('<p lang="">空の言語</p>'), ["japanese-in-english"]);
+});
+
 test("managed public HTML uses a local system font stack without web font requests", async () => {
   const document = { schemaVersion: 1, siteId: "font-test", pageId: "home", locale: "ja", revision: 1, title: "Font test", tokens: {}, body: [] };
   const db = { prepare() { return { bind() { return this; }, async all() { return { success: true, results: [] }; } }; } };
@@ -389,6 +401,24 @@ test("published pages prioritize the first image in main and keep the shared hea
   const hints = (id) => { const node = rendered.querySelector(`[data-nw-node="${id}"]`); return [node.getAttribute("fetchpriority"), node.getAttribute("loading")]; };
   assert.deepEqual(["logo", "logo-text", "hero", "second", "footer-logo"].map(hints),
     [[null, null], [null, null], ["high", null], [null, "lazy"], [null, "lazy"]]);
+});
+
+test("published URL images take width and height from the site's asset records when the node has none", () => {
+  const media = "https://media.example.test", image = (id, attrs = {}) => ({ type: "element", id, tag: "img", attrs: { src: `${media}/${id}.jpg`, alt: id, ...attrs }, children: [] });
+  const document = { schemaVersion: 1, siteId: "site", pageId: "home", locale: "ja", revision: 1, title: "画像", tokens: {}, body: [
+    image("body-photo"), image("sized", { width: 10, height: 20 }), image("unknown"), image("cms-photo"),
+    { type: "element", id: "site-path", tag: "img", attrs: { src: "https://site.example.test/media/local.webp", alt: "local" }, children: [] }
+  ] };
+  const policy = emptyManagedPublicPolicy();
+  policy.resourceOrigins = [media];
+  const dimensions = new Map([[`${media}/body-photo.jpg`, { width: 2048, height: 1365 }], [`${media}/sized.jpg`, { width: 800, height: 600 }]]);
+  const plan = planManagedPublicRender(document, policy, "https://site.example.test", [],
+    [{ reference: { provider: "fixture", id: "cms" }, url: `${media}/cms-photo.jpg`, width: 640, height: 480, altText: "" },
+      { reference: { provider: "fixture", id: "local" }, url: "/media/local.webp", width: 320, height: 240, altText: "" }], undefined, dimensions);
+  const rendered = new JSDOM(renderPageToHtml(plan.document, managedPublicBlocks, { imageHints: plan.imageHints })).window.document;
+  const size = (id) => { const node = rendered.querySelector(`[data-nw-node="${id}"]`); return [node.getAttribute("width"), node.getAttribute("height")]; };
+  assert.deepEqual(["body-photo", "sized", "unknown", "cms-photo", "site-path"].map(size),
+    [["2048", "1365"], ["10", "20"], [null, null], ["640", "480"], ["320", "240"]], "a site path and its full URL are the same image");
 });
 
 test("published Kamakura images select a request-sized version and negotiated modern format", async () => {
