@@ -1,4 +1,5 @@
 import { normalizeEmbedSource } from "./embeds.js";
+import { publicRenderText } from "./render-text.js";
 import type { PageDocument, PageNode } from "./types.js";
 
 type OverlayElement = HTMLElement & { hidden: boolean };
@@ -17,9 +18,9 @@ function escapeEmbedAttribute(value: string): string {
 }
 
 /** canonical URLを固定の公式markupへだけ差し込む。文書由来のHTML・script・iframe URLは使わない。 */
-function instagramSrcDoc(source: string): string {
+function instagramSrcDoc(source: string, linkText: string): string {
   const escaped = escapeEmbedAttribute(source);
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><blockquote class="instagram-media" data-instgrm-permalink="${escaped}" data-instgrm-version="14"><a href="${escaped}">Instagramで投稿を見る</a></blockquote><script async src="https://www.instagram.com/embed.js"></script></body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><blockquote class="instagram-media" data-instgrm-permalink="${escaped}" data-instgrm-version="14"><a href="${escaped}">${escapeEmbedAttribute(linkText)}</a></blockquote><script async src="https://www.instagram.com/embed.js"></script></body></html>`;
 }
 
 function trustedXPostFrameEndpoint(value: unknown, ownerDocument: Document): URL | null {
@@ -220,7 +221,7 @@ export function initializeSitePresentation(scope: ParentNode = document, options
         frame.src = source.href;
       } else if (options.externalInstagramFrame) {
         frame.src = `${binding.source}embed/`;
-      } else frame.srcdoc = instagramSrcDoc(binding.source);
+      } else frame.srcdoc = instagramSrcDoc(binding.source, publicRenderText(binding.mount.closest("[lang]")?.getAttribute("lang")).socialView("instagram"));
       frame.title = binding.title;
       frame.setAttribute("loading", "lazy"); frame.setAttribute("referrerpolicy", "no-referrer"); frame.setAttribute("sandbox", binding.provider === "x" || options.externalInstagramFrame ? "allow-scripts allow-same-origin" : "allow-scripts");
       frame.setAttribute(`data-nw-${binding.provider}-frame`, "");
@@ -229,7 +230,7 @@ export function initializeSitePresentation(scope: ParentNode = document, options
       if (binding.provider === "x") {
         const fallback = ownerDocument.createElement("span");
         fallback.setAttribute("role", "status"); fallback.setAttribute("data-nw-x-fallback", "");
-        fallback.textContent = "表示されない場合は元投稿をXで開いてください。";
+        fallback.textContent = publicRenderText(binding.mount.closest("[lang]")?.getAttribute("lang")).xFallback;
         binding.link.before(fallback); binding.fallback = fallback;
       }
       binding.mount.append(frame); binding.frame = frame; binding.status.style.visibility = "hidden"; binding.button.hidden = true;
@@ -335,14 +336,15 @@ export function initializeSitePresentation(scope: ParentNode = document, options
     const control = direct.find((child): child is HTMLButtonElement => child.tagName === "BUTTON" && child.hasAttribute("data-nw-video-toggle"));
     if (!video || !control || control.disabled) continue;
     const original = { label: control.getAttribute("aria-label"), pressed: control.getAttribute("aria-pressed"), text: control.textContent };
-    const pausedLabel = original.label || "動画を再生", pausedText = original.text?.trim() || "再生";
+    const text = publicRenderText(root.closest("[lang]")?.getAttribute("lang"));
+    const pausedLabel = original.label || text.playVideo, pausedText = original.text?.trim() || text.play;
     let active = true;
     const renderVideoState = () => {
       if (!active) return;
       const playing = !video.paused && !video.ended;
-      control.setAttribute("aria-label", playing ? "動画を一時停止" : pausedLabel);
+      control.setAttribute("aria-label", playing ? text.pauseVideo : pausedLabel);
       control.setAttribute("aria-pressed", String(playing));
-      control.textContent = playing ? "一時停止" : pausedText;
+      control.textContent = playing ? text.pause : pausedText;
     };
     listen(control, "click", ((event: Event) => {
       event.preventDefault(); event.stopPropagation();

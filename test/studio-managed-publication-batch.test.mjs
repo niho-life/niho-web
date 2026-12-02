@@ -132,6 +132,20 @@ test("lastmod tracks the content version independently of rebuilt HTML", async (
   assert.deepEqual(rebuilt.changedPaths, ["/items/one", "/keep"]);
 });
 
+test("discovery lists only routes the public Worker serves, leaving out paths a redirect answers", async () => {
+  const { bucket, objects } = fixture();
+  const page = (pageId) => ({ pageId, locale: "ja" });
+  const published = await preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "first", publicBaseUrl: "https://sites.example/s/site_example",
+    routes: [route(page("keep"), "/keep"), route(page("moved"), "/companies/maker"), route(page("mixed"), "/Mixed")],
+    redirects: [{ locale: "ja", fromPath: "/companies/maker", toPath: "/creators/maker" }, { locale: "ja", fromPath: "/Mixed", toPath: "/mixed" }] });
+  const manifest = parsePublishedSiteManifest(JSON.parse(objects.get(published.manifestKey)), siteId);
+  const sitemap = objects.get(manifest.discoveryFiles.find(({ path }) => path === "/sitemap.xml").artifactKey);
+  assert.match(sitemap, /\/keep</u);
+  assert.doesNotMatch(sitemap, /\/companies\/maker</u, "a route answered by a redirect is not listed");
+  assert.match(sitemap, /\/Mixed</u, "a redirect that only changes the case is answered by the route itself");
+  assert.deepEqual(published.redirectedPaths, ["/companies/maker"]);
+});
+
 test("the manifest records the CMS releases a publication used and keeps them when a publication does not read CMS", async () => {
   const { bucket, objects } = fixture();
   const first = await preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "first", routes: [route(retained, "/keep")],
