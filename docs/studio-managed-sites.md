@@ -112,7 +112,15 @@ Studio の PageEditor は CMS list と detail を `CmsPageBindingsDocument` side
 
 同じコレクションの詳細を別々の URL 配下へ出す場合は、任意の `detail.filter` で複数選択の選択肢を指定できます。`{ fieldId, includes }` は選択肢を含む項目を公開し、`{ fieldId, excludes }` は値が空の項目を含め、その選択肢を含まない項目を公開します。詳細のプレビューも同じ条件を使います。別言語のページに取り込んだ既存の結び付けは、CLI で読み取り・変更・公開できます。
 
-詳細の結び付けは、任意の `detail.seo` で head を項目ごとの値にできます。`{ title?: string[], titleSuffix?: string, description?: string[], image?: string[] }` で、配列は field ID を 1〜4 件、順に見て最初の空でない値を使います（title・description は文字の field、image は image 型の field）。`titleSuffix`（1〜60 文字）は、`title` の先頭以外の field の値を使ったときだけ後ろに付きます（`title` に 2 件以上が必要）。title がどれも空ならテンプレートのページの題名のままです。description がどれも空なら本文の冒頭の抜粋（項目の最初の richText、無ければ副題以外の最初の長文）を使い、テンプレートのページの説明は使いません。title にサイト名は付けません。title は 300 文字で切ります。description と抜粋は約 120 字で切り、切ったときは「…」を付けます。一覧と関連記事のカードで collection の副題（`subtitleField`）に結び付けた文字が空なら、同じ抜粋を出します。`hideWhenEmpty` もこの値で判定します。OG 画像の代替文は title です。テンプレートの構造化データに Article があれば、`headline`・`image`・`url`（詳細の URL）が項目の値になります。公開日時・更新日時は、リリースの記録に項目ごとの日時が無いため出しません。GUI に編集画面はなく、`niho-edit --studio` の結び付けか取り込みで設定します。
+詳細の結び付けは、任意の `detail.seo` で head を項目ごとの値にできます。`{ title?: string[], titleSuffix?: string, description?: string[], image?: string[] }` で、配列は field ID を 1〜4 件、順に見て最初の空でない値を使います（title・description は文字の field、image は image 型の field）。`titleSuffix`（1〜60 文字）は、`title` の先頭以外の field の値を使ったときだけ後ろに付きます（`title` に 2 件以上が必要）。title がどれも空ならテンプレートのページの題名のままです。description がどれも空なら本文の冒頭の抜粋（項目の最初の richText、無ければ副題以外の最初の長文）を使い、テンプレートのページの説明は使いません。title にサイト名は付けません。title は 300 文字で切ります。description と抜粋は約 120 字で切り、切ったときは「…」を付けます。一覧と関連記事のカードで collection の副題（`subtitleField`）に結び付けた文字が空なら、同じ抜粋を出します。`hideWhenEmpty` もこの値で判定します。OG 画像の代替文は title です。テンプレートの構造化データに Article があれば、`headline`・`image`・`url`（詳細の URL）が項目の値になります。
+
+Article の日付と書き手は、`detail.seo` の `datePublished?: string[]`・`dateModified?: string[]`（datetime 型の field）と `author?: { fieldId, organization?: { fieldId, includes } }` で項目の値から出します。
+- 日付は、配列の順に最初に値のある field を使います。`dateModified` が空なら `datePublished` と同じ値です。どちらも空なら出しません。
+- `author.fieldId` は参照の field で、参照先の先頭の項目の題名を `author.name` にします。参照先が `organization` の複数選択に選択肢を持てば `Organization`、持たなければ `Person` です。
+- 書き手が無い項目は、サイト設定の組織（`#organization`）を書き手にします。組織があれば `publisher` も組織です。
+- どの値も項目のデータとサイト設定だけから決めるので、公開し直しても HTML は変わりません。公開した時刻は使いません。
+
+GUI に編集画面はなく、`niho-edit --studio` の結び付けか取り込みで設定します。
 
 Studio の「ページ設定」で「団体の紹介」「人物の紹介」を選ぶと、CMS 詳細で `ProfilePage` が出ます。`meta.structuredData` の ID はそれぞれ `profileOrganization` と `profilePerson` で、`mainEntity` は `Organization` または `Person` です。名前・説明・画像は項目の `detail.seo` を反映した title・description・OG 画像を使います。名前は項目の値が空ならテンプレートの題名、説明は上の順で決め、説明と画像にはサイト設定の既定値も適用します。URL は項目の公開 URL です。
 
