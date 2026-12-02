@@ -12,9 +12,8 @@ import { cmsRichTextProjection, cmsRichTextText } from "./managed-cms-rich-text.
 import type { CmsStore } from "./managed-cms-store.js";
 import { emptyManagedPublicPolicy, managedBlockContracts, parseManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { managedPublicBlocks, planManagedPublicRender, resolvePublishedEmbeds, type PublicImageDimensions } from "./managed-public-policy.js";
-import { readManagedSiteStyles, siteStylesForPublication } from "./managed-site-styles.js";
 import { kamakuraOgImageUrl } from "./kamakura-public-images.js";
-import { readPublishedEdition } from "./managed-edition.js";
+import type { PublishedEdition } from "./managed-edition.js";
 import { preparePublishedSiteBatch, putPublishedFontStylesheet, type PublishedRouteInput } from "./managed-publication.js";
 import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { inspectManagedHtmlSeo } from "../src/managed-html-seo-checks.js";
@@ -398,55 +397,52 @@ export function managedPagePublicationFailureMessage(error: unknown): string {
   return "ページ文書・CMS 項目・公開設定を検証できませんでした。内容を確認して再公開してください。";
 }
 
+/** 公開の基にする版と Site の設定。呼び出し元が読んで CAS に使う値で、公開の準備では読み直さない。 */
+export type ManagedPublicationCurrent = {
+  readonly published: PublishedEdition;
+  readonly siteName: string;
+  readonly policyJson: string;
+  readonly policyVersion: string;
+  readonly domainVersion: string;
+  readonly styleDraftVersion: string;
+  readonly stylePublishedVersion: string;
+};
+
 /** Render fixed and CMS pages sequentially, then write one manifest. */
 export async function prepareManagedPagePublicationBatch(input: {
   readonly store: CmsStore;
   readonly targets: readonly ManagedPagePublicationTarget[];
   readonly siteId?: string;
+  readonly current: ManagedPublicationCurrent;
   readonly policyMode?: "current" | "published";
   readonly replacePages: readonly Pick<ManagedPageAlternate, "pageId" | "locale">[];
   readonly replaceAll?: boolean;
-  readonly expectedVersion?: string;
   readonly activePages?: readonly Pick<ManagedPageAlternate, "pageId" | "locale">[];
-  readonly siteStyles?: SiteStyles;
-  readonly siteStylesVersion?: string;
+  readonly siteStyles: SiteStyles;
+  readonly siteStylesVersion: string;
   readonly publishSiteStyles?: boolean;
   readonly publicationId: string;
   readonly publicUrl: URL;
   readonly publicPrefix: string;
   readonly additionalRoutes?: (pages: ManagedBreadcrumbPages) => AsyncIterable<PublishedRouteInput>;
   readonly additionalPages?: readonly ManagedBreadcrumbPage[];
-  readonly redirects?: readonly ManagedSiteRedirect[];
+  readonly redirects: readonly ManagedSiteRedirect[];
   /** この公開で使った言語ごとの CMS release。省略すると前回の公開の値を引き継ぐ。 */
   readonly cmsReleases?: Readonly<Record<string, string>>;
 }) {
-  const { store, targets, publicUrl, publicPrefix } = input;
+  const { store, targets, publicUrl, publicPrefix, current, siteStyles, siteStylesVersion } = input;
   const siteId = input.siteId ?? targets[0]?.siteId;
   if (!siteId || targets.some((target) => target.siteId !== siteId)) throw new Error("managed publication target scope mismatch");
-  const state = await store.db.prepare(`SELECT state.version, state.manifest_key, ms.public_policy_json,
-      ms.public_policy_version, ms.public_domain_version, s.name AS site_name
-    FROM managed_site_publication_state AS state JOIN managed_sites AS ms ON ms.site_id = state.site_id
-    JOIN sites AS s ON s.id = ms.site_id WHERE state.site_id = ?1`)
-    .bind(siteId).first<{ version: string; manifest_key: string | null; public_policy_json: string;
-      public_policy_version: string; public_domain_version: string; site_name: string }>();
-  if (!state) throw new Error("publication state unavailable");
-  if (input.expectedVersion !== undefined && state.version !== input.expectedVersion) return null;
   const origin = publicUrl.origin;
-  const siteName = state.site_name;
-  const styleSnapshot = await readManagedSiteStyles(store, siteId);
-  const edition = await readPublishedEdition(store, siteId, { version: state.version, manifestKey: state.manifest_key });
+  const siteName = current.siteName;
+  const edition = current.published;
   const manifest = edition.manifest;
-  const siteStylesVersion = input.siteStylesVersion ?? edition.siteStylesVersion;
-  const siteStyles = input.siteStyles ?? (await siteStylesForPublication(store, siteId, styleSnapshot.published, siteStylesVersion)).styles;
-  const currentPolicy = parseManagedPublicPolicy(JSON.parse(state.public_policy_json), origin) ?? emptyManagedPublicPolicy();
+  const currentPolicy = parseManagedPublicPolicy(JSON.parse(current.policyJson), origin) ?? emptyManagedPublicPolicy();
   // 旧形式の manifest が版を持たないときは、今の設定で公開した版として扱う。
   const policy = input.policyMode === "published" && edition.publicPolicy
     ? parseManagedPublicPolicy(edition.publicPolicy, origin) ?? currentPolicy : currentPolicy;
-  const policyVersion = input.policyMode === "published" ? edition.publicPolicyVersion ?? state.public_policy_version : state.public_policy_version;
-  const domainVersion = input.policyMode === "published" ? edition.publicDomainVersion ?? state.public_domain_version : state.public_domain_version;
-  const redirectRows = input.redirects === undefined ? await store.db.prepare(`SELECT locale, from_path AS fromPath, to_path AS toPath
-    FROM managed_site_redirects WHERE site_id = ?1 ORDER BY from_path`).bind(siteId).all<ManagedSiteRedirect>() : null;
-  if (redirectRows && !redirectRows.success) throw new Error("public redirect lookup failed");
+  const policyVersion = input.policyMode === "published" ? edition.publicPolicyVersion ?? current.policyVersion : current.policyVersion;
+  const domainVersion = input.policyMode === "published" ? edition.publicDomainVersion ?? current.domainVersion : current.domainVersion;
 
   const replaced = new Set(input.replacePages.map(({ pageId, locale }) => `${pageId}\u0000${locale}`));
   const alternatePages: ManagedPageAlternate[] = (input.replaceAll ? [] : manifest?.routes ?? [])
@@ -467,7 +463,7 @@ export async function prepareManagedPagePublicationBatch(input: {
 
   const breadcrumbPages = new Map([...alternatePages, ...(input.additionalPages ?? [])]
     .map((page) => [breadcrumbPageKey(page.locale, page.path), page]));
-  const redirects = input.redirects ?? redirectRows?.results ?? [];
+  const redirects = input.redirects;
   const knownPaths = [...alternatePages.map(({ path }) => path), ...(input.additionalPages ?? []).map(({ path }) => path),
     ...redirects.map(({ fromPath }) => fromPath)].map((path) => publicPrefix + path);
   const warnings: EditorReleaseWarning[] = [];
@@ -552,7 +548,7 @@ export async function prepareManagedPagePublicationBatch(input: {
   let prepared: Awaited<ReturnType<typeof preparePublishedSiteBatch>>;
   try {
     prepared = await preparePublishedSiteBatch({ bucket: store.bucket, siteId, publicationId: input.publicationId,
-      expectedVersion: state.version, currentManifestKey: state.manifest_key, replacePages: input.replacePages,
+      expectedVersion: edition.version, currentManifestKey: edition.manifestKey, replacePages: input.replacePages,
       ...(input.replaceAll ? { replaceAll: true } : {}),
       publicPolicyVersion: policyVersion, publicDomainVersion: domainVersion, publicPolicy: policy,
       siteStylesVersion, cmsReleases: input.cmsReleases ?? Object.fromEntries(edition.cmsReleases),
@@ -564,10 +560,9 @@ export async function prepareManagedPagePublicationBatch(input: {
     if (error instanceof ManagedPagePublicationError) throw error;
     throw new ManagedPagePublicationError(activeUrl, { cause: error });
   }
-  return { ...prepared, policyVersion, domainVersion, expectedPolicyVersion: state.public_policy_version,
-    expectedDomainVersion: state.public_domain_version,
-    expectedSiteStyleDraftVersion: styleSnapshot.draft.version,
-    expectedSiteStylePublishedVersion: styleSnapshot.published.version,
+  return { ...prepared, expectedManifestKey: edition.manifestKey, policyVersion, domainVersion,
+    expectedPolicyVersion: current.policyVersion, expectedDomainVersion: current.domainVersion,
+    expectedSiteStyleDraftVersion: current.styleDraftVersion, expectedSiteStylePublishedVersion: current.stylePublishedVersion,
     siteStylesVersion, publishSiteStyles: input.publishSiteStyles === true,
     warnings: warnings.slice(0, 100) };
 }

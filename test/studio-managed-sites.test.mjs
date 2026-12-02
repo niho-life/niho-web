@@ -1885,6 +1885,44 @@ testWithD1("Static publication serves immutable HTML and applies noindex to the 
   assert.equal(unavailablePage.headers.get("X-Robots-Tag"), "noindex, nofollow");
 });
 
+testWithD1("saving redirects keeps the published base URL and records the switch once", async (t) => {
+  const h = await fixture(t);
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Redirect base", slug: "redirect-base", locale: "ja" }), 201);
+  const editor = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`;
+  const operations = `/api/edit/v1/sites/${site.siteId}/operations/`;
+  const pointer = () => h.sqlite.prepare("SELECT version, manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId);
+  const readManifest = () => JSON.parse(h.objects.get(pointer().manifest_key));
+  const saveRedirects = async (redirects) => {
+    const current = await body(await h.send(MANAGEMENT_ORIGIN, "GET", editor + "/redirects"), 200);
+    return body(await h.send(MANAGEMENT_ORIGIN, "PUT", editor + "/redirects", { expectedVersion: current.version, redirects }), 200);
+  };
+  const home = await body(await h.send(MANAGEMENT_ORIGIN, "GET", editor + "/home"), 200);
+  await body(await h.send(MANAGEMENT_ORIGIN, "POST", editor + "/home/publish", { expectedVersion: home.version, action: "publish" }), 200);
+  assert.equal(readManifest().publicBaseUrl, `${PUBLIC_ORIGIN}/s/redirect-base`);
+
+  const before = pointer();
+  await saveRedirects([{ locale: "ja", fromPath: "/old-home", toPath: "/" }]);
+  const after = pointer();
+  assert.notEqual(after.version, before.version, "saving redirects switches the published manifest");
+  assert.equal(readManifest().publicBaseUrl, `${PUBLIC_ORIGIN}/s/redirect-base`);
+  assert.deepEqual(readManifest().redirects, [{ locale: "ja", fromPath: "/old-home", toPath: "/" }]);
+  const history = h.sqlite.prepare("SELECT changed_paths_json, actor_name FROM managed_site_publication_history WHERE site_id = ? AND release_id = ?")
+    .all(site.siteId, after.version);
+  assert.equal(history.length, 1);
+  assert.deepEqual(JSON.parse(history[0].changed_paths_json), ["/old-home"]);
+  assert.ok(history[0].actor_name);
+
+  // 独自ドメインで公開した後も、転送の保存はその基点を書く。
+  const domain = "redirect-base.example.test";
+  await setFixturePublicDomain(h, site, domain, false);
+  const changes = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200);
+  await body(await h.send(MANAGEMENT_ORIGIN, "POST", operations + "site.publish", { expectedVersion: changes.version, scope: "site" }), 200);
+  assert.equal(readManifest().publicBaseUrl, `https://${domain}`);
+  await saveRedirects([]);
+  assert.equal(readManifest().publicBaseUrl, `https://${domain}`);
+  assert.deepEqual(readManifest().redirects ?? [], []);
+});
+
 testWithD1("static publication keeps the previous pointer when membership expires after rendering starts", async (t) => {
   const h = await fixture(t, { cms: true });
   const created = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "CAS fixture", slug: "cas-fixture", locale: "ja" }), 201);
