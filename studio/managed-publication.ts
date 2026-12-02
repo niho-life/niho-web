@@ -1,6 +1,6 @@
 import type { ManagedD1, ManagedPublicHtmlCache } from "./managed-sites.js";
 import { servePublicStudioAsset } from "./managed-assets.js";
-import { MANAGED_FONT_STYLESHEET_PATH, managedFontStylesheetKey } from "./managed-public-fonts.js";
+import { MANAGED_FONT_STYLESHEET_PATH, MANAGED_FONT_TEXT_VERSION, managedFontStylesheetKey, managedFontTextKey, type ManagedFontText } from "./managed-public-fonts.js";
 import { MANAGED_EMBED_REF, parseManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { MAX_MANAGED_SITE_REDIRECTS, parseManagedSiteRedirects, type ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 
@@ -314,6 +314,8 @@ export type PublishedRouteInput = PublishedPageKey & {
   readonly caseSensitive?: true;
   readonly sourcePath?: string;
   readonly cmsReleaseId?: string;
+  /** family ごとに描く字。HTML の公開物の横（`<digest>.font-text.json`）に保存する。配信には使わない。 */
+  readonly fontText?: ManagedFontText;
 };
 
 type PublishedSiteInput = {
@@ -365,12 +367,19 @@ async function writePublishedRoute(bucket: PublishedSiteObjectStore, siteId: str
     throw new Error("invalid managed publication input");
   }
   if (input.embeds !== undefined && !embeds) throw new Error("invalid managed publication embeds");
+  if (input.fontText !== undefined && (input.fontText.v !== MANAGED_FONT_TEXT_VERSION
+    || Object.values(input.fontText.families).some((chars) => typeof chars !== "string" || chars.length > 200_000))) throw new Error("invalid managed publication font text");
 
   const artifactDigest = await sha256Text(html);
   const artifactKey = "managed-sites/" + siteId + "/artifacts/" + artifactDigest + ".html";
   if (!knownArtifacts.has(artifactKey)) {
     await putImmutable(bucket, artifactKey, html);
     knownArtifacts.add(artifactKey);
+  }
+  // 同じ HTML は同じ文書から作るので、字の記録も HTML の hash で引ける。前の版の公開物にも足すため、HTML が既にあっても書く。
+  if (input.fontText) {
+    const key = managedFontTextKey(artifactKey);
+    if (!knownArtifacts.has(key)) { await putImmutable(bucket, key, JSON.stringify(input.fontText)); knownArtifacts.add(key); }
   }
   const artifact = { pageId, locale, path, artifactKey, artifactDigest, contentSecurityPolicy };
   if (input.isPublic === false) return { artifact, route: null };
