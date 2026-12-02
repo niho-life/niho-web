@@ -46,10 +46,12 @@ function failureMessage(error: unknown) {
   if (error.explanation) return error.explanation;
   if (error.status === 401) return "セッションが切れました。ページを読み込み直してください。";
   if (error.status === 403) return "この操作を行う権限がありません。";
-  if (error.status === 409) return "編集中に内容が更新されました。一覧を更新して操作をやり直してください。";
+  if (error.status === 409) return "編集中に内容が更新されました。最新の状態を読み込んで、操作をやり直してください。";
   return "操作が完了しませんでした。内容を確認して再度お試しください。";
 }
 
+/** 競合や反映の確認ができなかったときの案内。このときだけ「最新の状態を読み込む」を出す。 */
+const NEEDS_RELOAD = /最新の状態を読み込んで/u;
 const STATUS: Readonly<Record<string, string>> = {
   draft: "下書き", published: "公開中", changed: "変更あり", publishing: "反映中", scheduled: "予約済み"
 };
@@ -182,6 +184,16 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
     return () => controller.abort();
   }, [base]);
 
+  // 画面に戻ったとき（別のタブで編集した後など）は、一覧と開いている項目を読み直す。「一覧を更新」のボタンは置かない。
+  useEffect(() => {
+    const visible = () => {
+      if (document.visibilityState !== "visible" || !settings || busy) return;
+      void refresh(true).catch(() => undefined);
+    };
+    document.addEventListener("visibilitychange", visible);
+    return () => document.removeEventListener("visibilitychange", visible);
+  });
+
   useEffect(() => {
     if (!item || !currentCollection) return;
     for (const field of currentCollection.fields) {
@@ -201,7 +213,7 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
       if (controller.signal.aborted) return;
       if (state === "pending" && ++attempts < RELEASE_POLL_LIMIT) { timer = setTimeout(() => void check(), RELEASE_POLL_MS); return; }
       setPendingRelease(null);
-      setFeedback(state === "pending" ? "反映の完了を確認できませんでした。「一覧を更新」で状態を確かめてください。"
+      setFeedback(state === "pending" ? "反映の完了を確認できませんでした。最新の状態を読み込んで確かめてください。"
         : releaseMessage(state, pendingRelease.withdraw, pendingRelease.title));
       const shown = view.current;
       try {
@@ -211,7 +223,7 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
           const summary = (await call<ItemRead>("cms.items.read", { collectionId: shown.collectionId, itemId: shown.itemId }, false, controller.signal)).summary;
           if (!controller.signal.aborted && view.current.itemId === shown.itemId) setItemStatus(summary);
         }
-      } catch { /* 状態の表示だけ。次の「一覧を更新」で読み直せる。 */ }
+      } catch { /* 状態の表示だけ。画面に戻ったときに読み直す。 */ }
     };
     timer = setTimeout(() => void check(), RELEASE_POLL_MS);
     return () => { controller.abort(); if (timer !== undefined) clearTimeout(timer); };
@@ -266,7 +278,9 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
   async function readItem(id: string) {
     return call<ItemRead>("cms.items.read", { collectionId, itemId: id });
   }
-  async function refresh() {
+  /** 最新を読み直す。quiet（画面に戻ったとき）は確認を出さず、入力途中の項目は読み直さずに一覧だけを更新する。 */
+  async function refresh(quiet = false) {
+    if (quiet && dirty) { await loadList(collectionId, deleted); return; }
     if (!confirmDiscardChanges()) return;
     requestedReferences.current.clear(); setReferences({});
     const next = await loadSettings();
@@ -492,13 +506,13 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
 
   return <section className="studio-native-cms" aria-label="CMS">
     {feedback && !feedbackNearItem && <p role="status">{feedback}</p>}
-    {!settings ? busy ? <p role="status">CMS を読み込んでいます…</p> : <button onClick={() => run(refresh)}>再読み込み</button> : <>
+    {feedback && !feedbackNearItem && settings && NEEDS_RELOAD.test(feedback) && <button disabled={busy} onClick={() => run(refresh)}>最新の状態を読み込む</button>}
+    {!settings ? busy ? <p role="status">CMS を読み込んでいます…</p> : <button onClick={() => run(refresh)}>再試行</button> : <>
       <div className="studio-site-hub-actions">
         <label>コレクション <select value={collectionId} disabled={busy || !settings.schema.collections.length}
           onChange={(event) => { const id = event.target.value; run(() => selectCollection(id)); }}>
           {settings.schema.collections.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
         </select></label>
-        <button disabled={busy} onClick={() => run(refresh)}>一覧を更新</button>
         {origin && settings.current.snapshot && <a href={origin + settings.current.collectionRoot} target="_blank" rel="noreferrer">公開ページを開く</a>}
       </div>
       {settings.owner && <details className="studio-native-cms-definition" onToggle={(event) => { if (event.currentTarget.open && !schemaDraft) startSchemaEditing(); }}>
@@ -657,6 +671,7 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
           {itemStatus && <p className="studio-native-cms-state">状態: {pendingRelease?.itemId === item.itemId ? STATUS.publishing : STATUS[itemStatus.status] ?? itemStatus.status}
             {itemStatus.scheduledAt ? "・予約あり" : ""}{dirty ? "・保存していない変更あり" : ""}</p>}
           {feedback && <p className="studio-native-cms-feedback" role="status">{feedback}</p>}
+          {feedback && NEEDS_RELOAD.test(feedback) && <button disabled={busy} onClick={() => run(refresh)}>最新の状態を読み込む</button>}
           {preview && <section aria-label="下書きプレビュー">
             <h2>{preview.title || "無題"}</h2>
             {preview.fields.map(({ label, text }, index) => <div key={index}><strong>{label}</strong><p>{text}</p></div>)}

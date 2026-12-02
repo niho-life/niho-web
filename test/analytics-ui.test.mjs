@@ -44,7 +44,7 @@ test("bad scope response is hidden and retry loads a valid response", async () =
   const app = await setup(adapter);
   try {
     assert.match(app.container.textContent, /読み込めませんでした/); assert.doesNotMatch(app.container.textContent, /会社概要/);
-    const button = [...app.container.querySelectorAll("button")].find((node) => node.textContent === "再読み込み");
+    const button = [...app.container.querySelectorAll("button")].find((node) => node.textContent === "再試行");
     await act(async () => button.click()); await flush();
     assert.equal(calls, 2); assert.match(app.container.textContent, /会社概要/);
   } finally { await app.cleanup(); }

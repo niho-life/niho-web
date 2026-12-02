@@ -28,7 +28,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
   const [message, setMessage] = useState("");
   const [hidden, setHidden] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [attempt, setAttempt] = useState(0);
+  const [attempt, setAttempt] = useState(0), [loadFailed, setLoadFailed] = useState(false);
   const [domainVersion, setDomainVersion] = useState("");
   const [domain, setDomain] = useState("");
   const [domainNoindex, setDomainNoindex] = useState(true);
@@ -72,6 +72,12 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
     setRedirectVersion(text(source.version, 200));
   }
 
+  // 別の変更と競合したら、最新の設定を読み直して知らせる（再読込のボタンは置かない）。
+  function reloadAfterConflict() {
+    setMessage("別の変更が先に保存されていたため、最新の設定を読み直しました。確認して、もう一度保存してください。");
+    setVersion(""); setAttempt((value) => value + 1);
+  }
+
   useEffect(() => {
     const controller = new AbortController();
     void Promise.all([api(path, { signal: controller.signal }), api(seoPath, { signal: controller.signal }), api(domainPath, { signal: controller.signal }), api(redirectsPath, { signal: controller.signal })]).then(([value, seoValue, domainValue, redirectsValue]) => {
@@ -80,7 +86,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       if (controller.signal.aborted) return;
       if (error instanceof SessionExpiredError) expire();
       else if (error instanceof ApiError && error.status === 403) setHidden(true);
-      else setMessage("公開配信の設定を読み込めませんでした。");
+      else { setLoadFailed(true); setMessage("公開配信の設定を読み込めませんでした。"); }
     });
     return () => controller.abort();
   }, [path, seoPath, domainPath, redirectsPath, expire, attempt]);
@@ -100,7 +106,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       setMessage("公開配信の設定を保存しました。");
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
-      else if (error instanceof ApiError && error.status === 409) setMessage("別の変更が保存されました。再読込して設定を確認してください。");
+      else if (error instanceof ApiError && error.status === 409) reloadAfterConflict();
       else if (error instanceof ApiError && error.status === 422) setMessage("HTTPS origin と GA4 測定 ID の形式を確認してください。");
       else setMessage("公開配信の設定を保存できませんでした。");
     } finally { setBusy(false); }
@@ -123,7 +129,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       setMessage("SEO設定を保存しました。「共通設定を公開」で公開済みのページに反映できます。");
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
-      else if (error instanceof ApiError && error.status === 409) setMessage("公開設定が別に更新されました。再読込して確認してください。");
+      else if (error instanceof ApiError && error.status === 409) reloadAfterConflict();
       else if (error instanceof ApiError && error.status === 422) setMessage("SEO設定のURL・確認タグ・組織データを確認してください。");
       else setMessage("SEO設定を保存できませんでした。");
     } finally { setBusy(false); }
@@ -139,7 +145,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       setMessage("独自ドメインを保存しました。DNS と Worker の経路設定後に配信されます。");
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
-      else if (error instanceof ApiError && error.status === 409) setMessage(error.code === "domain_taken" ? "このドメインは別のサイトで使用されています。" : "別の変更が保存されました。再読込して確認してください。");
+      else if (error instanceof ApiError && error.status === 409) { if (error.code === "domain_taken") setMessage("このドメインは別のサイトで使用されています。"); else reloadAfterConflict(); }
       else if (error instanceof ApiError && error.status === 422) setMessage("独自ドメインはホスト名だけで入力してください（例: www.example.com）。");
       else setMessage("独自ドメインを保存できませんでした。");
     } finally { setBusy(false); }
@@ -165,7 +171,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       setMessage("redirectを保存しました。旧URLから新URLへ301で転送します。");
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
-      else if (error instanceof ApiError && error.status === 409) setMessage("redirectが別に更新されました。再読込して確認してください。");
+      else if (error instanceof ApiError && error.status === 409) reloadAfterConflict();
       else if (error instanceof ApiError && error.status === 422) setMessage("redirectの言語とURLパスを確認してください。");
       else setMessage("redirectを保存できませんでした。");
     } finally { setBusy(false); }
@@ -184,7 +190,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
         return;
       }
       const result = await client.publishSiteNow(pending.version, "site", AbortSignal.timeout(60_000));
-      if (result.status === "conflict") setMessage("設定が更新されました。再読込してから公開してください。");
+      if (result.status === "conflict") reloadAfterConflict();
       else if (result.status === "failed") setMessage(result.failedUrl + " の生成に失敗しました。 " + result.message);
       else {
         const elapsedMs = Math.max(0, Math.round(performance.now() - startedAt));
@@ -193,13 +199,13 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       }
     } catch (error) {
       if (error instanceof EditingApiClientError && error.status === 401) expire();
-      else setMessage("共通設定を公開できませんでした。時間をおいて再読込してください。");
+      else setMessage("共通設定を公開できませんでした。時間をおいてもう一度お試しください。");
     } finally { setBusy(false); }
   }
 
   if (hidden) return null;
   return <section className="studio-members" aria-label="公開配信">
-    <div className="studio-section-heading"><h2>公開配信</h2><button className="studio-secondary" type="button" disabled={busy} onClick={() => { setMessage(""); setVersion(""); setAttempt((value) => value + 1); }}>再読込</button></div>
+    <div className="studio-section-heading"><h2>公開配信</h2></div>
     {domainVersion && <form className="studio-public-settings-form" onSubmit={(event) => void saveDomain(event)}>
       <label>独自ドメイン
         <input disabled={busy} maxLength={253} type="text" autoComplete="off" spellCheck={false} value={domain} onChange={(event) => setDomain(event.target.value)} placeholder="www.example.com" />
@@ -279,5 +285,6 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       <ul>{published.warnings.map((warning, index) => <li key={index}>{warning.message}</li>)}</ul>
     </details>}
     {(message || !version) && <p role="status">{message || "公開配信の設定を読み込んでいます。"}</p>}
+    {loadFailed && <button className="studio-secondary" type="button" onClick={() => { setLoadFailed(false); setMessage(""); setVersion(""); setAttempt((value) => value + 1); }}>再試行</button>}
   </section>;
 }

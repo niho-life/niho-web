@@ -403,7 +403,9 @@ test("Studio-native の CMS を Dashboard から開き、下書き作成の再�
   assert.deepEqual(tagChips(), ["別"], "別項目の読込時には値を同期する");
 
   liveOtherItem = { ...liveOtherItem, revision: "rev_external", values: { title: "別の編集者が保存した内容", tags: ["外部更新"] } };
-  await click(byText("button", "一覧を更新"));
+  // 「一覧を更新」は置かない。画面に戻ったとき（visibilitychange）に読み直す。
+  assert.equal(byText("button", "一覧を更新"), undefined);
+  await act(async () => document.dispatchEvent(new Event("visibilitychange"))); await flush();
   assert.equal(document.querySelector(".studio-native-cms-item input").value, "別の編集者が保存した内容");
   assert.deepEqual(tagChips(), ["外部更新"], "新しい revision の読込時には値も同期する");
   await input(document.querySelector(".studio-native-cms-item input"), "更新後に保存する内容");

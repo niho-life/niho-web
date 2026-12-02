@@ -68,8 +68,8 @@ export function SiteAnalytics({ projectId, siteId, adapter, initialPeriod = "28d
   }, [adapter, key, period, projectId, siteId]);
   const current = load.key === key && load.adapter === adapter ? load : { key, adapter, status: "loading" as const };
   return <div className="nw-analytics"><style dangerouslySetInnerHTML={{ __html: siteAnalyticsCss }} />
-    <header className="an-header"><div><h1>サイト分析</h1><p className="an-muted">GA4 と Search Console の集計</p></div><button type="button" onClick={() => setRetry((value) => value + 1)} disabled={current.status === "loading"}>再読み込み</button></header>
+    <header className="an-header"><div><h1>サイト分析</h1><p className="an-muted">GA4 と Search Console の集計</p></div></header>
     <fieldset className="an-periods"><legend>表示期間</legend><div>{periods.map((option) => <button type="button" key={option} aria-pressed={period === option} onClick={() => setPeriod(option)}>{periodLabel[option]}</button>)}</div></fieldset>
-    {current.status === "loading" ? <p role="status">分析データを読み込んでいます。</p> : current.status === "error" ? <p role="alert" className="an-error">分析データを読み込めませんでした。再読み込みしてください。</p> : current.snapshot && <><SourcePanel name="GA4" result={current.snapshot.ga4}>{(report) => <Ga4Content report={report} />}</SourcePanel><SourcePanel name="Search Console" result={current.snapshot.searchConsole}>{(report) => <GscContent report={report} />}</SourcePanel></>}
+    {current.status === "loading" ? <p role="status">分析データを読み込んでいます。</p> : current.status === "error" ? <div role="alert" className="an-error"><p>分析データを読み込めませんでした。</p><button type="button" onClick={() => setRetry((value) => value + 1)}>再試行</button></div> : current.snapshot && <><SourcePanel name="GA4" result={current.snapshot.ga4}>{(report) => <Ga4Content report={report} />}</SourcePanel><SourcePanel name="Search Console" result={current.snapshot.searchConsole}>{(report) => <GscContent report={report} />}</SourcePanel></>}
   </div>;
 }
