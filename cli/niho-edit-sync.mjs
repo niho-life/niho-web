@@ -130,7 +130,9 @@ function validEntry(deps, path, entry) {
   if (entryPath(deps, entry) !== path || typeof entry.hash !== "string" || !HEX_HASH.test(entry.hash)) return false;
   if (entry.pendingOperationId !== undefined && (typeof entry.pendingOperationId !== "string" || typeof entry.pendingHash !== "string")) return false;
   if (entry.kind === "public") {
-    return hasExactKeys(entry.versions, ["domain", "origins"]) && hasExactKeys(entry.parts, ["domain", "origins"])
+    // フォームの通知先（forms）は、対応する Studio から pull したときだけある（版は origins と同じ）。
+    const keys = isRecord(entry.versions) && Object.hasOwn(entry.versions, "forms") ? ["domain", "forms", "origins"] : ["domain", "origins"];
+    return hasExactKeys(entry.versions, keys) && hasExactKeys(entry.parts, keys)
       && [...Object.values(entry.versions), ...Object.values(entry.parts)].every((value) => typeof value === "string" && value);
   }
   return typeof entry.version === "string" && entry.version.length > 0;
