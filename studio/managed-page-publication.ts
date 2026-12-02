@@ -21,7 +21,7 @@ import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { inspectManagedHtmlSeo } from "../src/managed-html-seo-checks.js";
 import { localizeSiteLinks, localizedPathIdentity } from "./managed-locale-links.js";
 import { presentationDisclosureCss, presentationOverlayCss, presentationResetCss, presentationRichTextCss } from "../src/presentation.js";
-import { managedFontStylesheet, managedFontStylesheetPath, managedFontsForPage, managedFontText } from "./managed-public-fonts.js";
+import { MANAGED_CURRENT_FONT_STYLESHEET_PATH, managedFontStylesheet, managedFontsForPage, managedFontText } from "./managed-public-fonts.js";
 import type { EditorReleaseWarning } from "../src/editor-types.js";
 import { DocumentValidationError } from "../src/validation-utils.js";
 
@@ -304,7 +304,7 @@ export async function renderManagedPage(input: {
     input.siteStyles?.frame?.[rendered.locale] ? import("./managed-page-renderer.js") : Promise.resolve(undefined),
     managedPageHreflang(document.locale, alternatePath, origin, prefix,
       metadata.robots === "noindex, nofollow", input.includeCandidate ? document : undefined, input.alternatePages),
-    plan.head(policy.seo.ga4MeasurementId, fontSources, fontStylesheet ? ["'self'"] : undefined)
+    plan.head(policy.seo.ga4MeasurementId, fontSources, pageFonts.external ? ["'self'"] : undefined)
   ]);
   const breadcrumb = input.breadcrumbPages ? managedBreadcrumb({ locale: rendered.locale, path: alternatePath, origin, prefix,
     siteName: policy.seo.siteName ?? siteName, pages: input.breadcrumbPages, keepNoindex: policy.seo.robotsPolicy === "noindex",
@@ -330,8 +330,8 @@ export async function renderManagedPage(input: {
     + presentationRichTextCss(scope, input.richTextNodeIds ?? []) + plan.css;
   // 外部の書体 CSS は本文の後で読み、最初の描画を止めない（swap の書体は届いた後に差し替わる）。
   // font-display:block の定義（アイコン）だけは head に書き、代替書体で合字の名前などが見えないようにする。
-  // 版の無い /_niho/fonts.css へ切り替えるのは、それを返す公開 Worker を配備した後（切り戻した Worker でも配信できるように）。
-  const fontLink = fontStylesheet ? `<link rel="stylesheet" href="${escapeAttribute(`${prefix}${managedFontStylesheetPath(fontStylesheet.digest)}`)}">` : "";
+  // 版の無い CSS を指し、書体の定義やサブセットが変わっても HTML を作り直さずに済むようにする（サブセットの面もこの CSS が足す）。
+  const fontLink = pageFonts.external ? `<link rel="stylesheet" href="${escapeAttribute(`${prefix}${MANAGED_CURRENT_FONT_STYLESHEET_PATH}`)}">` : "";
   const publicStyle = `<style>${pageFonts.inlineCss}${publicCss}</style>`;
   const html = `<!doctype html><html lang="${escapeAttribute(rendered.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${PUBLIC_SYSTEM_FONT_STYLE}${publicStyle}${head}${frameOverlayStyle}${runtime.scripts}</head><body>${body}${fontLink}</body></html>`;
   // 和文のサブセットを作る材料として、family ごとに描く字を公開物の横に残す。
