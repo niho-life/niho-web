@@ -147,7 +147,8 @@ export type EditorReleasePlan = EditorReleaseRequest & {
   warnings?: readonly EditorReleaseWarning[];
 };
 export type EditorReleaseResult = { status: "released"; snapshot: EditorSnapshot; url?: string; urls?: readonly string[]; elapsedMs?: number; warnings?: readonly EditorReleaseWarning[] } | { status: "conflict" };
-export type EditorPublishPageResult = EditorReleaseResult | { status: "failed"; failedUrl: string; message: string };
+/** `invalid` は、ホストが公開を止めた理由（予約済みの URL との衝突など）をスタッフ向けの文で返す。 */
+export type EditorPublishPageResult = EditorReleaseResult | { status: "failed"; failedUrl: string; message: string } | { status: "invalid"; message: string };
 export type ComponentLibrarySnapshot = {
   /** 検証前のライブラリ。まだないサイトでは revision: 1、components: [] の空ライブラリ。 */
   library: unknown;

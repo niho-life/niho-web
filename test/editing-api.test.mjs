@@ -6,7 +6,7 @@ import { createPageEditingApi, EDITING_API_ERRORS, EDITING_OPERATIONS, parseEdit
 const fixture = JSON.parse(readFileSync(new URL("../examples/page.json", import.meta.url), "utf8"));
 const target = { siteId: fixture.siteId, pageId: fixture.pageId, locale: fixture.locale };
 
-function hostFixture({ validationContext, initialDocument = fixture, publishing = false, initialBreakpointSettings, editorSnapshot = {}, versionedInspection = false, pagePreviewIntent, apiOptions } = {}) {
+function hostFixture({ validationContext, initialDocument = fixture, publishing = false, publishNowResult, initialBreakpointSettings, editorSnapshot = {}, versionedInspection = false, pagePreviewIntent, apiOptions } = {}) {
   let document = structuredClone(initialDocument), version = "v1";
   let breakpointSettings = initialBreakpointSettings === undefined ? null : structuredClone(initialBreakpointSettings), breakpointVersion = "b.1";
   const actor = { kind: "human", subject: "owner" };
@@ -57,6 +57,7 @@ function hostFixture({ validationContext, initialDocument = fixture, publishing 
       async publishPageNow(_actor, input, request) {
         if (input.siteId !== target.siteId || input.pageId !== target.pageId || input.locale !== target.locale
           || request.action !== "publish" && request.action !== "restore") return { status: "conflict" };
+        if (publishNowResult) return publishNowResult;
         version = `v${Number(version.slice(1)) + 1}`;
         return { status: "released", snapshot: { document, version } };
       }
@@ -452,6 +453,20 @@ test("trusted page storage validates a save once and skips revalidation on read 
   const oneStep = await json(await send("POST", `${route}/pages.publish/${target.pageId}${query}`, { expectedVersion: "released-v3", action: "publish" }));
   assert.equal(oneStep.status, 200);
   assert.equal(blockContextReads, 1);
+});
+
+test("direct publish returns the host's refusal reason as 422 validation_failed", async () => {
+  const route = `/sites/${target.siteId}/operations/pages.publish/${target.pageId}?locale=${encodeURIComponent(target.locale)}`;
+  const reason = "詳細ページの URL /articles/a が、公開中のページと重なっています。";
+  const refused = hostFixture({ publishing: true, publishNowResult: { status: "invalid", message: reason } });
+  assert.deepEqual(await json(await refused.send("POST", route, { expectedVersion: "v1", action: "publish" })),
+    { status: 422, body: { error: "validation_failed", reason } });
+  for (const message of ["", "x".repeat(401), undefined]) {
+    const broken = hostFixture({ publishing: true, publishNowResult: { status: "invalid", message } });
+    assert.deepEqual(await json(await broken.send("POST", route, { expectedVersion: "v1", action: "publish" })),
+      { status: 502, body: { error: "host_contract_violation" } });
+  }
+  assert.ok(EDITING_OPERATIONS.find(({ id }) => id === "pages.publish").errors.includes("validation_failed"));
 });
 
 test("page editing API validates custom blocks with the target host's trusted context", async () => {
