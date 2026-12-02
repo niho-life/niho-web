@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { createPageEditingApi } from "@niho/web/editing-api";
 import { createEditingApiSiteSettingsFacade, createPageEditingApiClient, EditingApiClientError } from "@niho/web/editing-client";
 import { parsePageDocument, parseSiteStyles, parseSiteStylesWithFrame, resolvePageStyles } from "@niho/web/core";
-import { siteStylesEdits } from "../dist/editing-site-styles.js";
+import { parseEditingSiteStylesEditRequest, renameSiteStyle, siteStylesEdits } from "../dist/editing-site-styles.js";
 
 const sourceDocument = JSON.parse(readFileSync(new URL("../examples/page.json", import.meta.url), "utf8"));
 const siteId = sourceDocument.siteId;
@@ -254,6 +254,35 @@ test("siteStylesEdits replaces or removes a locale's frame and rejects an unsafe
   assert.throws(() => parseSiteStylesWithFrame({ frame: { ja: { header: [{ type: "element", id: "x", tag: "script", children: [] }], footer: [] } } }));
   assert.throws(() => parseSiteStylesWithFrame({ frame: { ja: { header: [], footer: [], extra: 1 } } }));
   assert.deepEqual(parseSiteStyles({ tokens: { brand: oldBrand }, frame: before.frame }), { tokens: { brand: oldBrand } });
+});
+
+test("site fonts are replaced as a whole, kept by renames and hidden from the GUI", async () => {
+  const face = { family: "KS Maru L", sources: [{ url: "https://media.example.test/fonts/v1/a1.woff2", format: "woff2" }], weight: "100 900", display: "swap", unicodeRange: "U+3041-3096" };
+  const before = { tokens: { brand: oldBrand }, fonts: [face] };
+  assert.deepEqual(siteStylesEdits(before, before), []);
+  assert.deepEqual(siteStylesEdits(before, { tokens: { brand: oldBrand } }), [{ type: "fonts", value: [] }]);
+  assert.deepEqual(siteStylesEdits({}, before), [{ type: "set", styleKind: "token", name: "brand", value: oldBrand }, { type: "fonts", value: [face] }]);
+  assert.deepEqual(parseSiteStylesWithFrame({ fonts: [] }), {});
+  assert.deepEqual(parseSiteStylesWithFrame(before).fonts, [face]);
+  for (const bad of [{ ...face, sources: [{ url: "https://media.example.test/a.css", format: "css" }] }, { ...face, family: "x;}" },
+    { ...face, sources: [{ url: "javascript:alert(1)", format: "woff2" }] }, { ...face, src: "x" }]) {
+    assert.throws(() => parseSiteStylesWithFrame({ fonts: [bad] }));
+  }
+  assert.deepEqual(renameSiteStyle(before, "token", "brand", "primary").fonts, [face]);
+  assert.deepEqual(parseEditingSiteStylesEditRequest({ expectedVersion: "v1", edits: [{ type: "fonts", value: [face] }] }).edits, [{ type: "fonts", value: [face] }]);
+  assert.throws(() => parseEditingSiteStylesEditRequest({ expectedVersion: "v1", edits: [{ type: "fonts", value: face }] }));
+
+  const edits = [];
+  const facade = createEditingApiSiteSettingsFacade({
+    async readSiteStyles() { return { draft: { version: "draft-1", styles: before }, published: { version: "published-1", styles: { fonts: [face] } } }; },
+    async editSiteStyles(input) { edits.push(structuredClone(input)); return { status: "saved", version: "draft-2", styles: { tokens: { brand: newBrand }, fonts: [face] } }; }
+  }, siteId, { title: "Demo", locale: "ja" });
+  const current = await facade.readSiteSettings(siteId);
+  assert.equal("fonts" in current.settings, false);
+  assert.equal("fonts" in current.publishedStyles, false);
+  await facade.saveSiteSettings({ siteId, expectedVersion: current.version, previousStyles: { tokens: { brand: oldBrand } },
+    settings: { title: "Demo", locale: "ja", tokens: { brand: newBrand } } });
+  assert.deepEqual(edits, [{ expectedVersion: "draft-1", edits: [{ type: "set", styleKind: "token", name: "brand", value: newBrand }] }]);
 });
 
 test("a carousel in the shared frame is rejected because it references node IDs", () => {

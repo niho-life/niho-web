@@ -11,6 +11,8 @@ export type ManagedSiteSeoSettings = {
   readonly siteName: string | null;
   readonly description: string | null;
   readonly defaultOgImage: string | null;
+  /** 全ページの favicon・apple-touch-icon。ページの meta.favicon が優先する。未設定なら項目ごと省く。 */
+  readonly favicon?: string;
   readonly verificationTags: readonly { readonly name: string; readonly content: string }[];
   readonly organization: ManagedOrganizationSeo | null;
   readonly robotsPolicy: "index" | "noindex";
@@ -40,17 +42,20 @@ function absoluteHttps(value: unknown): value is string {
   try { return new URL(value).protocol === "https:"; } catch { return false; }
 }
 
-function safeOgImage(value: unknown): value is string | null {
+function safeSiteImage(value: unknown): value is string | null {
   if (value === null) return true;
   if (!isSafePublicUrl(value) || value.startsWith("#")) return false;
   try { return !new URL(value, "https://seo-settings.invalid").hash; } catch { return false; }
 }
 
+const SEO_KEYS = ["siteName", "description", "defaultOgImage", "verificationTags", "organization", "robotsPolicy", "ga4MeasurementId"] as const;
+
 export function parseManagedSiteSeoSettings(value: unknown): ManagedSiteSeoSettings | null {
-  if (!isRecord(value) || !exactKeys(value, ["siteName", "description", "defaultOgImage", "verificationTags", "organization", "robotsPolicy", "ga4MeasurementId"])) return null;
+  if (!isRecord(value) || !exactKeys(value, Object.hasOwn(value, "favicon") ? [...SEO_KEYS, "favicon"] : SEO_KEYS)) return null;
   const { siteName, description, defaultOgImage, verificationTags, organization, robotsPolicy, ga4MeasurementId } = value;
+  const favicon = value.favicon ?? null;
   if (!optionalLine(siteName, 200) || !optionalLine(description, 500)
-    || !safeOgImage(defaultOgImage)
+    || !safeSiteImage(defaultOgImage) || !safeSiteImage(favicon)
     || robotsPolicy !== "index" && robotsPolicy !== "noindex"
     || ga4MeasurementId !== null && (typeof ga4MeasurementId !== "string" || !/^G-[A-Z0-9]{4,20}$/u.test(ga4MeasurementId))) return null;
 
@@ -75,7 +80,7 @@ export function parseManagedSiteSeoSettings(value: unknown): ManagedSiteSeoSetti
     parsedOrganization = { name: organization.name, url: organization.url, logo: organization.logo, sameAs: [...organization.sameAs] };
   }
 
-  return { siteName, description, defaultOgImage, verificationTags: tags, organization: parsedOrganization, robotsPolicy, ga4MeasurementId };
+  return { siteName, description, defaultOgImage, ...(favicon === null ? {} : { favicon }), verificationTags: tags, organization: parsedOrganization, robotsPolicy, ga4MeasurementId };
 }
 
 export function managedVerificationTags(settings: ManagedSiteSeoSettings): string {

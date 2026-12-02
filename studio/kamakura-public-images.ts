@@ -4,12 +4,16 @@ const MAX_IMAGE_WIDTH = 4096;
 const RESPONSIVE_IMAGE_WIDTHS = [320, 640, 960, 1280, 1920, 2560] as const;
 const TRANSFORMABLE_IMAGE_PATH = /\.(?:avif|jpe?g|png|webp)$/iu;
 
-function kamakuraMediaImage(value: string): URL | null {
+// 移行素材（studio/os-assets/<uuid> など）は拡張子を持たない。中身は画像変換が判定する。
+const EXTENSIONLESS_PATH = /\/[^/.]+$/u;
+
+function kamakuraMediaImage(value: string, extensionless = false): URL | null {
   if (value.length > 8192 || /[\u0000-\u001f\u007f\\]/u.test(value)) return null;
   let url: URL;
   try { url = new URL(value); } catch { return null; }
   if (url.origin !== KAMAKURA_MEDIA_ORIGIN || url.protocol !== "https:" || url.username || url.password
-    || url.search || url.hash || url.pathname.startsWith("/cdn-cgi/") || !TRANSFORMABLE_IMAGE_PATH.test(url.pathname)) return null;
+    || url.search || url.hash || url.pathname.startsWith("/cdn-cgi/")
+    || !TRANSFORMABLE_IMAGE_PATH.test(url.pathname) && !(extensionless && EXTENSIONLESS_PATH.test(url.pathname))) return null;
   return url;
 }
 
@@ -23,6 +27,12 @@ export function kamakuraImageUrl(source: string, width: number): string {
   const url = kamakuraMediaImage(source);
   if (!url) return source;
   return transformedUrl(url, Math.min(MAX_IMAGE_WIDTH, Math.max(16, Math.round(width))));
+}
+
+/** OG 画像用。拡張子の無い移行素材も含め、既存の公開画像 origin の画像を 1200px・format negotiation 付きにする。 */
+export function kamakuraOgImageUrl(source: string): string {
+  const url = kamakuraMediaImage(source, true);
+  return url ? transformedUrl(url, 1200) : source;
 }
 
 /** 公開 HTML の img 用。Cloudflare が client hints または User-Agent から表示幅に合う画像を選ぶ。 */
