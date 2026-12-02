@@ -1224,6 +1224,26 @@ testWithD1("a page form is published with its fields, sends one notification wit
   for (const [key, value] of h.objects) assert.ok(!String(value?.body ?? value).includes(marker), `object ${key} keeps no submission`);
 });
 
+testWithD1("a company site without a business lists its organization in llms.txt and the Organization JSON-LD", async (t) => {
+  const h = await fixture(t);
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Company", slug: "company-fixture", locale: "ja" }), 201);
+  const api = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`;
+  const seo = await body(await h.send(MANAGEMENT_ORIGIN, "GET", api + "/seo-settings"), 200);
+  const address = { postalCode: "000-0000", addressRegion: "架空県", addressLocality: "架空市", streetAddress: "架空町4-5-6", addressCountry: "JP" };
+  await body(await h.send(MANAGEMENT_ORIGIN, "POST", api + "/seo-settings", { expectedVersion: seo.version, settings: { ...seo.settings, siteName: "架空株式会社",
+    organization: { name: "架空株式会社", url: "https://company.example.test/", logo: null, sameAs: [], legalName: "架空株式会社（正式名）", address, telephone: "+81 0-0000-0000" } } }), 200);
+  const home = await body(await h.send(MANAGEMENT_ORIGIN, "GET", api + "/home"), 200);
+  await body(await h.send(MANAGEMENT_ORIGIN, "POST", api + "/home/publish", { expectedVersion: home.version, action: "publish" }), 200);
+  const html = await (await h.fetch(`${PUBLIC_ORIGIN}/s/company-fixture/`)).text();
+  const graph = JSON.parse(/<script type="application\/ld\+json">([^<]*)<\/script>/u.exec(html)[1])["@graph"];
+  const entity = graph.find((node) => node["@type"] === "Organization");
+  assert.equal(entity.legalName, "架空株式会社（正式名）");
+  assert.deepEqual(entity.address, { "@type": "PostalAddress", ...address });
+  assert.equal(entity.telephone, "+81 0-0000-0000");
+  const llms = await (await h.fetch(`${PUBLIC_ORIGIN}/s/company-fixture/llms.txt`)).text();
+  assert.match(llms, /## 基本情報\n\n- 名称: 架空株式会社（正式名）\n- 所在地: 〒000-0000 架空県架空市架空町4-5-6\n- 電話: \\\+81 0-0000-0000\n- ウェブサイト: https:\/\/company\.example\.test\/\n/u);
+});
+
 testWithD1("managed SEO renders alternates and JSON-LD, publishes discovery files, redirects old paths and returns a 404 page", async (t) => {
   const h = await fixture(t);
   const publicFetch = (url, init = {}) => {

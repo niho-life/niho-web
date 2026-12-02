@@ -333,7 +333,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
         <label><span className="studio-label-row">所有権の確認タグ（JSON の配列）<Help label="所有権の確認タグ">Google Search Console などの所有権の確認に使うタグです。例: {`[{"name":"google-site-verification","content":"…"}]`}</Help></span>
           <textarea disabled={busy} rows={3} maxLength={5000} spellCheck={false} value={verificationTags} onChange={(event) => setVerificationTags(event.target.value)} />
         </label>
-        <label><span className="studio-label-row">組織の構造化データ（JSON）<Help label="組織の構造化データ">null または {`{"name":"組織名","url":"https://example.com","logo":null,"sameAs":[]}`} を入れます。</Help></span>
+        <label><span className="studio-label-row">組織の構造化データ（JSON）<Help label="組織の構造化データ">null または {`{"name":"組織名","url":"https://example.com","logo":null,"sameAs":[]}`} を入れます。会社などは任意で {`"legalName"`}（正式名）・{`"address"`}（事業所の情報と同じ形の住所）・{`"telephone"`}・{`"email"`} も足せます。事業所の情報が無いサイトでは、これが llms.txt の基本情報になります。</Help></span>
           <textarea disabled={busy} rows={6} maxLength={5000} spellCheck={false} value={organization} onChange={(event) => setOrganization(event.target.value)} />
         </label>
       </details>

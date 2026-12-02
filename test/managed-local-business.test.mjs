@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { emptyManagedSiteSeoSettings, managedOpeningHoursText, parseManagedOpeningHoursText, parseManagedSiteSeoSettings } from "../dist/managed-seo-settings.js";
+import { emptyManagedSiteSeoSettings, managedOpeningHoursText, managedOrganizationJsonLd, parseManagedOpeningHoursText, parseManagedSiteSeoSettings } from "../dist/managed-seo-settings.js";
 
 // サイトに1件の事業所（架空の値）。API・CLI・GUI が同じ検査を通る。
 const business = { name: "架空のシェアリビング", url: "https://example.test/", image: null, telephone: "+81 0-0000-0000",
@@ -39,4 +39,28 @@ test("opening hours round-trip through the one-line-per-row text the settings sc
   assert.deepEqual(parseManagedOpeningHoursText("毎日 07:00-24:00\n\n 月火水木金 10:00〜19:00 "), [every, weekdays]);
   assert.deepEqual(parseManagedOpeningHoursText(""), []);
   for (const bad of ["毎日 7時-24時", "月月 10:00-19:00", "平日 10:00-19:00"]) assert.equal(parseManagedOpeningHoursText(bad), null, bad);
+});
+
+// 会社の組織の情報（架空の値。#730）。正式名・住所・電話・メールは任意。
+const organization = { name: "架空株式会社", url: "https://example.test/", logo: null, sameAs: [] };
+const company = { ...organization, legalName: "架空株式会社（正式名）", telephone: "+81 0-0000-0000", email: "info@example.test",
+  address: { postalCode: "000-0000", addressRegion: "架空県", addressLocality: "架空市", streetAddress: "架空町4-5-6", addressCountry: "JP" } };
+const withOrganization = (value) => ({ ...emptyManagedSiteSeoSettings(), organization: value });
+
+test("the organization may carry a legal name, address, telephone and email, checked like the business", () => {
+  assert.deepEqual(parseManagedSiteSeoSettings(withOrganization(organization)).organization, organization, "existing organizations stay as they are");
+  assert.deepEqual(parseManagedSiteSeoSettings(withOrganization(company)).organization, company);
+  for (const [why, bad] of [
+    ["unknown key", { ...company, founder: "x" }], ["empty legal name", { ...company, legalName: "" }], ["telephone text", { ...company, telephone: "call us" }],
+    ["email with a name", { ...company, email: "Info <info@example.test>" }], ["email line break", { ...company, email: "info@example.test\nBcc: x@example.test" }],
+    ["country", { ...company, address: { ...company.address, addressCountry: "Japan" } }], ["address key", { ...company, address: { ...company.address, floor: "2F" } }]
+  ]) assert.equal(parseManagedSiteSeoSettings(withOrganization(bad)), null, why);
+  const later = { ...company, founder: "x", address: { ...company.address, floor: "2F" } };
+  assert.deepEqual(parseManagedSiteSeoSettings(withOrganization(later), { ignoreUnknownKeys: true }).organization, company, "saved copies ignore keys a later version adds");
+});
+
+test("the organization JSON-LD adds the legal name, postal address and contacts only when they are set", () => {
+  assert.deepEqual(managedOrganizationJsonLd(organization, "https://example.test"), { "@type": "Organization", "@id": "https://example.test/#organization", name: "架空株式会社", url: "https://example.test/" });
+  assert.deepEqual(managedOrganizationJsonLd(company, "https://example.test"), { "@type": "Organization", "@id": "https://example.test/#organization", name: "架空株式会社",
+    url: "https://example.test/", legalName: "架空株式会社（正式名）", address: { "@type": "PostalAddress", ...company.address }, telephone: "+81 0-0000-0000", email: "info@example.test" });
 });

@@ -36,6 +36,8 @@ niho-edit --studio --origin https://studio.example --site demo-site site-redirec
 
 URL は https、電話は数字・空白・ハイフン（先頭の `+` 可）、曜日は `Monday`〜`Sunday`、時刻は `HH:MM`（閉店は `24:00` まで）、国は2文字のコードです。
 
+`settings.organization` には、任意で `legalName`（正式名）・`address`（`localBusiness` と同じ形の住所）・`telephone`（同じ検査）・`email`（表示名や改行を含まないアドレス）を足せます。設定があれば Organization の構造化データに出します。事業所（`localBusiness`）が無いサイトでは、llms.txt の基本情報を組織の正式名（無ければ名前）・所在地・電話・URL から作ります。
+
 `site-redirects-read` は `{ redirects, version }` を返します。各項目は `{ locale, fromPath, toPath }` で、パスはサイト内の相対パスです。固定ページとCMS項目のURLを登録でき、wildcardは使えません。保存は読み込んだversionとの照合を行い、重複した転送元や転送ループは拒否します。ページのURLを変更したとき自動作成された転送も、同じCLIとGUI一覧から確認・削除できます。
 
 ## Studio-native サイト共通スタイル

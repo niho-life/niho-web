@@ -2,7 +2,7 @@ import { assetKey, uniqueAssetReferences } from "../src/assets.js";
 import { parsePageDocument, type PageDocument, type PageNode } from "../src/core.js";
 import { createBlankEmbedRegistry } from "../src/embeds.js";
 import { pageScope } from "../src/css.js";
-import { managedVerificationTags, type ManagedLocalBusinessSeo, type ManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
+import { managedOrganizationJsonLd, managedVerificationTags, type ManagedLocalBusinessSeo, type ManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
 import type { SiteStyles } from "../src/site-styles.js";
 import { composeSiteFrame } from "../src/site-frame.js";
 import { renderPageHead, resolvePageMetadata, validatePagePath, type PageMetadata } from "../src/pages.js";
@@ -169,8 +169,7 @@ function managedStructuredData(document: PageDocument, publicUrl: string, origin
     { "@type": "WebPage", "@id": `${publicUrl}#webpage`, url: publicUrl, name: document.title,
       inLanguage: document.locale, isPartOf: { "@id": `${origin}/#website` }, ...(description ? { description } : {}) }
   ];
-  if (seo.organization) graph.push({ "@type": "Organization", "@id": `${origin}/#organization`, name: seo.organization.name,
-    url: seo.organization.url, ...(seo.organization.logo ? { logo: seo.organization.logo } : {}), ...(seo.organization.sameAs.length ? { sameAs: seo.organization.sameAs } : {}) });
+  if (seo.organization) graph.push(managedOrganizationJsonLd(seo.organization, origin));
   if (breadcrumb) graph.push(breadcrumb);
   // 事業所はサイトに1件。全項目は各言語のトップだけに出し、事業所を扱うページは WebPage の about で同じ @id を参照する。
   const business = seo.localBusiness, businessId = `${origin}${prefix}/#localbusiness`;
