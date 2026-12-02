@@ -34,7 +34,7 @@ const migrationDirectory = new URL("../studio/migrations/", import.meta.url);
 const migrations = await Promise.all((await readdir(migrationDirectory)).filter((name) => name.endsWith(".sql")).sort().map((name) => readFile(new URL(name, migrationDirectory), "utf8")));
 const bundle = await build({
   stdin: {
-    contents: 'export { default } from "./studio/worker.ts"; export { publishedSiteRequest } from "./studio/managed-publication.ts"; export { managedCmsApi } from "./studio/managed-cms.ts"; export { CmsStore } from "./studio/managed-cms-store.ts"; export { releaseImpacts } from "./studio/managed-cms-release.ts"; export { initializePublicNihoEmbeds } from "./studio/public-niho-embeds.ts"; export { managedPublicBlocks, planManagedPublicRender } from "./studio/managed-public-policy.ts"; export { renderManagedPage } from "./studio/managed-page-publication.ts"; export { emptyManagedPublicPolicy } from "./studio/managed-embed-contract.ts"; export { inspectManagedHtmlSeo } from "./src/managed-html-seo-checks.ts"; export { readImageDimensions, studioAssetDimensions } from "./studio/managed-assets.ts";',
+    contents: 'export { default } from "./studio/worker.ts"; export { publishedSiteRequest } from "./studio/managed-publication.ts"; export { managedCmsApi } from "./studio/managed-cms.ts"; export { CmsStore } from "./studio/managed-cms-store.ts"; export { releaseImpacts } from "./studio/managed-cms-release.ts"; export { initializePublicNihoEmbeds } from "./studio/public-niho-embeds.ts"; export { managedPublicBlocks, planManagedPublicRender } from "./studio/managed-public-policy.ts"; export { renderManagedPage } from "./studio/managed-page-publication.ts"; export { emptyManagedPublicPolicy } from "./studio/managed-embed-contract.ts"; export { inspectManagedHtmlSeo } from "./src/managed-html-seo-checks.ts"; export { readImageDimensions, studioAssetDimensions } from "./studio/managed-assets.ts"; export { readPublishedEdition } from "./studio/managed-edition.ts";',
     resolveDir: fileURLToPath(new URL("..", import.meta.url))
   },
   bundle: true, format: "esm", platform: "node", target: "node22", write: false,
@@ -42,7 +42,7 @@ const bundle = await build({
   banner: { js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(`${process.cwd()}/studio-worker-test.mjs`);' }
 });
 const { default: worker, publishedSiteRequest, managedCmsApi, CmsStore, initializePublicNihoEmbeds, managedPublicBlocks, planManagedPublicRender, emptyManagedPublicPolicy,
-  renderManagedPage, inspectManagedHtmlSeo, releaseImpacts, readImageDimensions, studioAssetDimensions } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
+  renderManagedPage, inspectManagedHtmlSeo, releaseImpacts, readImageDimensions, studioAssetDimensions, readPublishedEdition } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const jwk = { ...publicKey.export({ format: "jwk" }), kid: "managed-test", alg: "RS256", use: "sig" };
 
@@ -4306,11 +4306,21 @@ testWithD1("site restore keeps the pinned CMS release and styles on the next pub
     const result = await body(await f.admin("POST", "site.publish", { expectedVersion: (await f.changes()).version, scope }), 200);
     assert.equal(result.status, "released", JSON.stringify(result));
   };
+  // 復元で戻すページの版。D1 の公開記録は復元の後も新しい版を指したまま残る。
+  const { page: story } = await pageChange(f.browser, { action: "create", siteId: site.siteId, locale: "ja", title: "Story", path: "/story" });
+  const storyHeading = async (text) => {
+    const page = await body(await f.admin("GET", `pages.read/${story.pageId}?locale=ja`), 200);
+    await body(await f.admin("PUT", `pages.save/${story.pageId}?locale=ja`, { expectedVersion: page.version,
+      document: { ...page.document, body: [frameElement("story-heading", "h1", frameText(text))] } }), 200);
+  };
+  await storyHeading("Story restored");
+  await publishSite("changed");
   await editFooter("Restored shared footer");
   await publishSite("site");
   const restoredVersion = f.pointer();
   await editFooter("Newer shared footer");
-  const moved = (await site.read("cms.items.save", { ...versioned(f.second), values: values("Second moved", "second-moved") }, { headers: headers() })).item;
+  await storyHeading("Story newer");
+  const moved =(await site.read("cms.items.save", { ...versioned(f.second), values: values("Second moved", "second-moved") }, { headers: headers() })).item;
   const added = await saveDraft(site, await createDraft(site, schemaRevision), "Added article", "added");
   const { page: detail } = await pageChange(f.browser,
     { action: "create", siteId: site.siteId, locale: "ja", title: "Added detail template", path: "/article" });
@@ -4326,15 +4336,36 @@ testWithD1("site restore keeps the pinned CMS release and styles on the next pub
   assert.equal(addedGeneric.status, 301, "the new detail template owns the item's public URL");
   assert.match(addedGeneric.headers.get("Location"), /\/article\/added$/u);
   assert.equal((await lookup("/article/added")).status, 200);
+  assert.match(await (await lookup("/story")).text(), /Story newer/u);
   const draftStyles = await editFooter("Unpublished shared footer");
+  await storyHeading("Story draft only");
   const cmsState = () => h.sqlite.prepare("SELECT state_json FROM managed_cms_state WHERE site_id = ?").get(site.siteId).state_json;
   const beforeRestore = cmsState();
   const restore = await body(await f.admin("POST", "site.publication-rollback", {
     expectedVersion: f.pointer(), releaseId: restoredVersion
   }), 200);
   assert.equal(restore.status, "rolled_back");
+  const storyPublishedRevision = h.sqlite.prepare("SELECT published_revision FROM managed_pages WHERE site_id = ? AND page_id = ?")
+    .get(site.siteId, story.pageId).published_revision;
+  const restoredStory = (await readPublishedEdition({ db: h.env.DB, bucket: h.env.CMS_OBJECTS }, site.siteId)).pages.get(`${story.pageId}\u0000ja`);
+  assert.ok(restoredStory && restoredStory.revision < storyPublishedRevision, "the restored edition pins an older revision than D1's publication record");
+  // CMS の一覧の公開状態は、公開中の版の CMS release で決まる。D1 の CMS state は復元前の release を指したまま。
+  const restoredRelease = JSON.parse(h.objects.get(h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?")
+    .get(site.siteId).manifest_key)).cmsReleases.ja;
+  assert.notEqual(restoredRelease, JSON.parse(beforeRestore).current.id);
+  h.sqlite.prepare("UPDATE managed_cms_releases SET released_at = ? WHERE site_id = ? AND release_id = ?").run(1_700_000_000, site.siteId, restoredRelease);
+  const verifyCmsList = async () => {
+    const listed = new Map((await site.read("cms.items.list", { collectionId: "posts", deleted: false })).items.map((item) => [item.id, item]));
+    assert.deepEqual([f.first, f.second, added].map(({ itemId }) => [listed.get(itemId)?.status, listed.get(itemId)?.publishedAt ?? null]),
+      [["published", "2023-11-14T22:13:20.000Z"], ["changed", "2023-11-14T22:13:20.000Z"], ["draft", null]],
+      "the list shows the restored release's items and its publication date, matching the public pages");
+  };
 
   const verifyRestored = async () => {
+    const storyHtml = await (await lookup("/story")).text();
+    assert.match(storyHtml, /Story restored/u);
+    assert.doesNotMatch(storyHtml, /Story newer|Story draft only/u);
+    await verifyCmsList();
     for (const path of ["/", "/cms/posts"]) {
       const html = await (await lookup(path)).text();
       assert.match(html, /Second post/u);
@@ -4381,6 +4412,92 @@ testWithD1("site restore keeps the pinned CMS release and styles on the next pub
   await publishItem(moved);
   assert.equal((await lookup("/cms/posts/second", { redirect: "manual" })).status, 301);
   assert.equal((await lookup("/cms/posts/second-moved")).status, 200);
+});
+
+testWithD1("the published manifest lists every public page, and an old manifest without the list reads as the same edition", async (t) => {
+  const h = await fixture(t, { cms: true });
+  const slug = "edition-pages";
+  const site = await cmsSite(h, slug);
+  const editor = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`;
+  const browser = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, editor + path, input);
+  const admin = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, `/api/edit/v1/sites/${site.siteId}/operations/${path}`, input);
+  const changes = () => admin("GET", "site.publication-changes").then((response) => body(response, 200));
+  const publish = async (scope) => {
+    const result = await body(await admin("POST", "site.publish", { expectedVersion: (await changes()).version, scope }), 200);
+    assert.equal(result.status, "released", JSON.stringify(result));
+  };
+  const pointer = () => h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
+  const manifest = () => JSON.parse(h.objects.get(pointer()));
+  const store = { db: h.env.DB, bucket: h.env.CMS_OBJECTS };
+  const { schemaRevision } = await site.read("cms.schema.read");
+  // 項目0件の release。詳細テンプレートは項目の route を持たないが、公開中のページとして一覧に入る。
+  await site.read("cms.release.apply", await releasePlan(site, schemaRevision, null, []));
+  await h.cron();
+  const emptyRelease = (await site.read("cms.release.current")).snapshot.releaseId;
+  const { page: template } = await pageChange(browser, { action: "create", siteId: site.siteId, locale: "ja", title: "Articles", path: "/articles" });
+  const templateDraft = await body(await browser("GET", `/${template.pageId}`), 200);
+  await body(await browser("PUT", `/${template.pageId}/draft`, { expectedVersion: templateDraft.version,
+    document: { ...templateDraft.document, body: [frameElement("article-title", "h1", frameText("Title"))] },
+    cmsBindings: { schemaVersion: 1, siteId: site.siteId, pageId: template.pageId, locale: "ja", lists: [],
+      detail: { collectionId: "posts", slugFieldId: "slug", fields: [{ nodeId: "article-title", fieldId: "title", target: "text" }] } }
+  }), 200);
+  await publish("changed");
+  const published = manifest();
+  const templatePage = published.pages.find(({ pageId }) => pageId === template.pageId);
+  assert.deepEqual(templatePage, { pageId: template.pageId, locale: "ja", revision: templatePage.revision, path: "/articles", cmsReleaseId: emptyRelease });
+  assert.equal(published.routes.some(({ pageId }) => pageId === template.pageId), false, "the empty detail template has no route");
+  assert.ok(published.pages.some(({ pageId }) => pageId === "home"));
+  assert.deepEqual(published.cmsReleases, { ja: emptyRelease });
+  assert.equal(published.siteStylesVersion, "initial");
+  for (const field of ["publicPolicy", "publicPolicyVersion", "publicDomainVersion", "publicBaseUrl"]) assert.ok(Object.hasOwn(published, field), field);
+  assert.deepEqual((await changes()).changes, [], "the published empty template is not a pending change");
+
+  // 公開 Worker は一覧を読まないので、一覧が崩れた manifest も配信する。Studio は公開中の版として読まずに止まる。
+  const servingKey = pointer();
+  const brokenText = JSON.stringify({ ...published, pages: published.pages.map((page) => ({ ...page, revision: 0, laterPageField: true })) });
+  const brokenKey = `managed-sites/${site.siteId}/manifests/${createHash("sha256").update(brokenText).digest("hex")}.json`;
+  h.objects.set(brokenKey, brokenText);
+  h.sqlite.prepare("UPDATE managed_site_publication_state SET manifest_key = ? WHERE site_id = ?").run(brokenKey, site.siteId);
+  const served = await h.fetch(`${PUBLIC_ORIGIN}/s/${slug}/`, { headers: { "Cache-Control": "no-cache" } });
+  assert.equal(served.status, 200, "a broken page list does not stop public delivery");
+  await assert.rejects(readPublishedEdition(store, site.siteId), /current publication manifest invalid/u);
+  h.sqlite.prepare("UPDATE managed_site_publication_state SET manifest_key = ? WHERE site_id = ?").run(servingKey, site.siteId);
+
+  // 旧形式（ページの一覧と CMS release を持たない manifest）に置き換えても、公開中の版は同じに組み立てられる。
+  const edition = await readPublishedEdition(store, site.siteId);
+  const pending = await changes();
+  const useLegacyManifest = () => {
+    const { pages: _pages, cmsReleases: _cmsReleases, ...legacy } = manifest();
+    const text = JSON.stringify(legacy);
+    const key = `managed-sites/${site.siteId}/manifests/${createHash("sha256").update(text).digest("hex")}.json`;
+    h.objects.set(key, text);
+    h.sqlite.prepare("UPDATE managed_site_publication_state SET manifest_key = ? WHERE site_id = ?").run(key, site.siteId);
+  };
+  useLegacyManifest();
+  const legacy = await readPublishedEdition(store, site.siteId);
+  assert.equal(legacy.manifest.pages, undefined);
+  assert.deepEqual([...legacy.pages.entries()].sort(), [...edition.pages.entries()].sort());
+  assert.deepEqual([...legacy.cmsReleases], [...edition.cmsReleases]);
+  assert.equal(legacy.siteStylesVersion, edition.siteStylesVersion);
+  assert.deepEqual((await changes()).changes, pending.changes);
+  await publish("all");
+  assert.deepEqual(manifest().pages, published.pages, "a full publication from an old manifest writes the same page list");
+  assert.deepEqual(manifest().cmsReleases, published.cmsReleases);
+  useLegacyManifest();
+  const redirects = await body(await browser("GET", "/redirects"), 200);
+  await body(await browser("PUT", "/redirects", { expectedVersion: redirects.version, redirects: [{ locale: "ja", fromPath: "/old-articles", toPath: "/articles" }] }), 200);
+  assert.deepEqual(manifest().pages, published.pages, "saving redirects writes the page list into an old manifest");
+  assert.deepEqual(manifest().cmsReleases, published.cmsReleases);
+
+  // 公開中の空の詳細テンプレートは、項目を公開すると CMS の公開で作り直される。
+  const item = await saveDraft(site, await createDraft(site, schemaRevision), "First article", "first");
+  await site.read("cms.release.apply", await releasePlan(site, schemaRevision, emptyRelease, [item]));
+  await h.cron();
+  const release = (await site.read("cms.release.current")).snapshot.releaseId;
+  assert.notEqual(release, emptyRelease);
+  const lookup = (path) => h.fetch(`${PUBLIC_ORIGIN}/s/${slug}${path}`, { headers: { "Cache-Control": "no-cache" } });
+  assert.match(await (await lookup("/articles/first")).text(), /First article/u);
+  assert.equal(manifest().pages.find(({ pageId }) => pageId === template.pageId).cmsReleaseId, release);
 });
 
 testWithD1("publish --changed keeps CMS generation and publish-grant fences when pages are unchanged", async (t) => {
