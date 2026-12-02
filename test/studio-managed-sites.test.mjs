@@ -375,8 +375,16 @@ testWithD1("managed site styles persist per site, publish by pointer, and block 
 
   const editorPath = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`;
   const page = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${editorPath}/home`), 200);
-  page.document.body[0].style = { ...(page.document.body[0].style ?? {}), base: { ...(page.document.body[0].style?.base ?? {}), color: { token: "brand" } } };
-  await body(await h.send(MANAGEMENT_ORIGIN, "PUT", `${editorPath}/home/draft`, { expectedVersion: page.version, document: page.document }), 200);
+  // ページの色（同じ値）をサイト共通の色へ寄せる（#708 の色のサイト共通化）。CLI の pages.apply の tokenReplace で付け替える。
+  page.document.tokens = { ...page.document.tokens, "old-blue": { type: "color", value: "#0055aa", label: "古い青" } };
+  page.document.body[0].style = { ...(page.document.body[0].style ?? {}), base: { ...(page.document.body[0].style?.base ?? {}), color: { token: "old-blue" } } };
+  const pageSaved = await body(await h.send(MANAGEMENT_ORIGIN, "PUT", `${editorPath}/home/draft`, { expectedVersion: page.version, document: page.document }), 200);
+  const replaced = await body(await h.send(MANAGEMENT_ORIGIN, "POST", `/api/edit/v1/sites/${site.siteId}/operations/pages.apply/home?locale=ja`,
+    { baseVersion: pageSaved.version, operationId: crypto.randomUUID(), operations: [{ type: "tokenReplace", from: "old-blue", to: "brand" }] }, { cli: true }), 200);
+  assert.equal(replaced.status, "applied");
+  const repointed = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${editorPath}/home`), 200);
+  assert.equal(repointed.document.tokens["old-blue"], undefined); assert.equal(repointed.document.tokens.brand, undefined, "the site color stays in site styles");
+  assert.deepEqual(repointed.document.body[0].style.base.color, { token: "brand" });
   const refused = await body(await h.send(MANAGEMENT_ORIGIN, "PUT", `${stylesPath(site.siteId)}.edit`, {
     expectedVersion: saved.version, edits: [{ type: "delete", styleKind: "token", name: "brand" }]
   }), 200);

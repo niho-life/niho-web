@@ -67,6 +67,8 @@ export type EditorOperation =
   | { type: "styleRange"; path: NodePath; breakpoint: number | "base"; until: number; values: Partial<Record<StyleProperty, StyleValue | undefined>> }
   /** 作成・更新。undefined は削除で、参照は現在の値の literal へ置き換える。 */
   | { type: "token"; name: string; token: DesignToken | undefined }
+  /** ページの中の token from の参照をすべて to に付け替え、ページの token from を外す（ページの色をサイト共通の色へ寄せる移行）。to はページかサイト共通に定義があること。 */
+  | { type: "tokenReplace"; from: string; to: string }
   /** 作成・更新。undefined は削除で、利用ノードへ宣言をコピーしてから参照を外す。 */
   | { type: "textStyle"; name: string; style: TextStyle | undefined }
   | { type: "nodeTextStyle"; path: NodePath; name: string | undefined; detach?: boolean }
@@ -515,6 +517,28 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
       eachDeclarations(draft, (values) => { for (const [property, value] of Object.entries(values)) if (typeof value === "object" && "token" in value && value.token === operation.name) values[property] = token.value; });
       delete draft.tokens[operation.name];
     }
+  } else if (operation.type === "tokenReplace") {
+    styleName(operation.from); styleName(operation.to);
+    if (operation.from === operation.to) throw new Error("置き換え元と置き換え先が同じです。");
+    const source = draft.tokens[operation.from], target = draft.tokens[operation.to];
+    if (!target) throw new Error(`置き換え先の共通の値「${operation.to}」がありません。`);
+    if (source && source.type !== target.type) throw new Error("種類の違う共通の値には置き換えられません。");
+    let count = 0;
+    const repoint = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(repoint);
+      if (!value || typeof value !== "object") return value;
+      if ("token" in value && (value as { token: unknown }).token === operation.from) { count++; return { token: operation.to }; }
+      return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, repoint(entry)]));
+    };
+    eachDeclarations(draft, (values) => {
+      for (const [property, value] of Object.entries(values)) {
+        if (!value || typeof value !== "object") continue;
+        const before = count, next = repoint(value);
+        if (count !== before) values[property] = next as never;
+      }
+    });
+    if (!count && !Object.hasOwn(document.tokens, operation.from)) throw new Error(`置き換える共通の値「${operation.from}」がこのページにありません。`);
+    delete draft.tokens[operation.from];
   } else if (operation.type === "textStyle") {
     styleName(operation.name);
     const styles = draft.textStyles ??= {};
@@ -743,6 +767,7 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
   const ownership = operation.type === "restore" ? operation.document : operation.type === "token" && operation.token ? { ...document, tokens: { ...document.tokens, [operation.name]: operation.token } }
     : operation.type === "textStyle" && operation.style ? { ...document, textStyles: { ...document.textStyles, [operation.name]: operation.style } } : { ...document };
   if (operation.type === "token" && !operation.token) { ownership.tokens = { ...ownership.tokens }; delete ownership.tokens[operation.name]; }
+  if (operation.type === "tokenReplace") { ownership.tokens = { ...ownership.tokens }; delete ownership.tokens[operation.from]; }
   if (operation.type === "textStyle" && !operation.style && ownership.textStyles) { ownership.textStyles = { ...ownership.textStyles }; delete ownership.textStyles[operation.name]; }
   if (!siteStyles) return candidate;
   const result = retainPageStyles(candidate, ownership, siteStyles);
