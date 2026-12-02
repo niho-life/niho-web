@@ -7,7 +7,7 @@ import { createMemoryPageOperationHost } from "../examples/memory-page-operation
 import { createPageEditingApi } from "@niho/web/editing-api";
 import { createPageEditingApiClient } from "@niho/web/editing-client";
 import { editDocumentById } from "@niho/web/editor-model";
-import { createBlankEmbedRegistry, pageScope, parsePageDocument } from "@niho/web/core";
+import { createBlankEmbedRegistry, pageScope, pageScopeKey, parsePageDocument } from "@niho/web/core";
 import { editorShortcuts } from "../dist/editor-shortcuts.js";
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: "https://editor.example.test" });
 for (const key of ["window", "document", "HTMLElement", "HTMLInputElement", "Element", "Event", "MouseEvent"]) globalThis[key] = dom.window[key];
@@ -106,6 +106,27 @@ async function pointer(target, type, clientY) {
   await settle();
 }
 
+
+test("canvas nodes use the short scope key for owner, selection and outline while the root keeps the full scope", async () => {
+  const app = await setup();
+  try {
+    const frame = document.querySelector("iframe"), canvas = frame.contentDocument;
+    const root = canvas.querySelector("[data-nw-scope]"), key = pageScopeKey(fixture);
+    assert.equal(root.getAttribute("data-nw-scope"), pageScope(fixture));
+    assert.equal(root.getAttribute("data-nw-key"), key);
+    assert.ok(key.length < 16 && pageScope(fixture).length > key.length);
+    for (const node of canvas.querySelectorAll("[data-nw-node]")) assert.equal(node.getAttribute("data-nw-owner"), key, node.dataset.nwNode);
+    assert.equal(canvas.querySelector(`[data-nw-owner="${pageScope(fixture)}"]`), null);
+    // キャンバスのクリックで選択し、選択枠の CSS も短い別名の selector で当たる。
+    await clickCanvas("heading");
+    assert.equal(document.querySelector('.e-inspector-tabs [role="tab"][aria-selected="true"]')?.textContent, "テキスト");
+    const css = [...canvas.querySelectorAll("style")].map((style) => style.textContent).join("\n");
+    assert.ok(css.includes(`[data-nw-owner="${key}"][data-nw-node="heading"]{outline:`), "selection outline targets the owner key");
+    await change(input("テキスト"), "短い別名で編集");
+    assert.equal(canvasNode("heading").textContent, "短い別名で編集");
+    assert.equal(canvasNode("heading").getAttribute("data-nw-owner"), key);
+  } finally { await app.cleanup(); }
+});
 
 test("page rows do not prefetch on focus and read once after selection", async () => {
   const app = await setup();
