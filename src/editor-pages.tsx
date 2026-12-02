@@ -230,7 +230,10 @@ export function PageChangeDialog({ start, site, pages, locale, prepare, apply, d
     : { action: "visibility", target: targetOf(start.page), visibility: start.visibility };
   const problems = pageChangeProblems(change, pages, site), makePrivate = start.action === "visibility" && start.visibility === "private";
   const problemFor = (field: "title" | "path", value: string) => touched.includes(field) || value !== "" ? problems.find((problem) => problem.field === field)?.message : undefined;
+  // 変えていないときの「変更してください」は、開いた直後から文で出さず、押せないボタンの title で伝える。
   const titleProblem = problemFor("title", title), pathProblem = problemFor("path", path), changeProblem = problems.find((problem) => problem.field === "change")?.message;
+  // 本文に出さないのは「まだ変えていない」ときだけ。ページが見つからない・すでに非公開などの理由は本文に出す。
+  const unchanged = start.action === "update" && title === start.page.title && path === start.page.path;
   const begin = () => { controller.current?.abort(); const next = new AbortController(); controller.current = next; return next; };
   async function review() {
     if (problems.length || busy || unknown) return;
@@ -309,12 +312,12 @@ export function PageChangeDialog({ start, site, pages, locale, prepare, apply, d
         </label>
       </>}
       {direct && start.action === "update" && canEditPath && path !== start.page.path && <p className="e-help">変更後の URL は、次にページを公開したときに使われます。</p>}
-      {changeProblem && <p className="e-help">{changeProblem}</p>}
+      {changeProblem && !unchanged && <p className="e-help" role="alert">{changeProblem}</p>}
       {status}
       <div className="e-actions"><button type="button" disabled={!!busy} onClick={close}>キャンセル</button>{unknown && direct ? <button type="button" className="e-primary" disabled={!!busy} onClick={() => {
         setBusy("読込中…");
         void conflicted().then((refreshed) => { if (refreshed) { version.current = undefined; setUnknown(false); setMessage(""); } }).finally(() => setBusy(""));
-      }}>ページ一覧を再読込</button> : <button type="button" className={direct && makePrivate ? "e-danger-primary" : "e-primary"} disabled={problems.length > 0 || !!busy} onClick={() => void review()}>{direct ? makePrivate ? "非公開にする" : start.action === "create" ? "ページを作成" : "変更を反映" : "影響を確認"}</button>}</div>
+      }}>ページ一覧を再読込</button> : <button type="button" className={direct && makePrivate ? "e-danger-primary" : "e-primary"} title={changeProblem} disabled={problems.length > 0 || !!busy} onClick={() => void review()}>{direct ? makePrivate ? "非公開にする" : start.action === "create" ? "ページを作成" : "変更を反映" : "影響を確認"}</button>}</div>
     </>;
   } else {
     const { impact } = plan, list = (items: readonly string[], empty: string) => items.length ? <ul>{items.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p className="e-help">{empty}</p>;
@@ -552,7 +555,7 @@ export function SiteSettingsPanel({ site, state, cover }: { site: EditorSite | u
         : status === "error" ? <><p className="e-help e-problem" role="alert">サイト設定を読み込めませんでした。</p><button type="button" className="e-small" onClick={state.reload}>再試行</button></>
         : status !== "ready" ? <p className="e-help" role="status">サイト設定を読み込み中…</p>
         : <>
-          {!state.metadataEditable && <p className="e-help">サイト公開メタデータはホスト側で管理しています。ここではスタイルだけ保存できます。</p>}
+          {!state.metadataEditable && <p className="e-help">サイト名・説明・画像は、サイトの設定（Studio ではプロジェクト設定）で変えます。ここではスタイルだけ保存できます。</p>}
           <TextInput label="サイトタイトル" value={form.title} disabled={metadataLocked} change={(title) => state.edit({ title })} />
           <TextInput label="説明文" value={form.description} disabled={metadataLocked} multiline change={(description) => state.edit({ description: description.replace(/[\r\n]+/g, " ") })} />
           <h4>ソーシャルカバー</h4>

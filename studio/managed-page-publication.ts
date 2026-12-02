@@ -20,7 +20,7 @@ import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { inspectManagedHtmlSeo } from "../src/managed-html-seo-checks.js";
 import { localizeSiteLinks, localizedPathIdentity } from "./managed-locale-links.js";
 import { presentationDisclosureCss, presentationOverlayCss, presentationResetCss, presentationRichTextCss } from "../src/presentation.js";
-import { managedFontSourcesForPage, managedFontStylesheet, managedFontStylesheetPath, type ManagedFontStylesheet } from "./managed-public-fonts.js";
+import { managedFontSourcesForPage, managedFontStylesheet, managedFontStylesheetPath, managedFontText, type ManagedFontStylesheet } from "./managed-public-fonts.js";
 import type { EditorReleaseWarning } from "../src/editor-types.js";
 import { DocumentValidationError } from "../src/validation-utils.js";
 
@@ -298,7 +298,9 @@ export async function renderManagedPage(input: {
   const fontLink = fontStylesheet ? `<link rel="stylesheet" href="${escapeAttribute(`${prefix}${managedFontStylesheetPath(fontStylesheet.digest)}`)}">` : "";
   const publicStyle = `${fontLink}<style>${publicCss}</style>`;
   const html = `<!doctype html><html lang="${escapeAttribute(rendered.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${PUBLIC_SYSTEM_FONT_STYLE}${publicStyle}${head}${frameOverlayStyle}${runtime.scripts}</head><body>${body}</body></html>`;
-  return { html, contentSecurityPolicy: runtime.csp, metadata, document: rendered, fontStylesheet };
+  // 和文のサブセットを作る材料として、family ごとに描く字を公開物の横に残す。
+  const fontText = managedFontText(rendered, input.siteStyles);
+  return { html, contentSecurityPolicy: runtime.csp, metadata, document: rendered, fontStylesheet, fontText };
 }
 
 export type ManagedPagePublicationTarget = {
@@ -555,7 +557,8 @@ export async function prepareManagedPagePublicationBatch(input: {
             embeds: embeds.map(({ refId, src }) => ({ refId, src: src.href })), title: rendered.document.title,
             description: rendered.metadata.description ?? "",
             noindex: rendered.metadata.robots === "noindex, nofollow",
-            ...(lastModified ? { lastModified } : {}), ...(bindings && snapshot ? { caseSensitive: true, sourcePath: target.path, cmsReleaseId: snapshot.releaseId } : {}) };
+            ...(lastModified ? { lastModified } : {}), ...(bindings && snapshot ? { caseSensitive: true, sourcePath: target.path, cmsReleaseId: snapshot.releaseId } : {}),
+            ...(rendered.fontText ? { fontText: rendered.fontText } : {}) };
           inspect(route);
           yield route;
         } catch (error) { throw new ManagedPagePublicationError(activeUrl, { cause: error }); }
