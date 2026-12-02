@@ -1,6 +1,6 @@
 import { ASSET_LIMITS, INSERTABLE_IMAGE_TYPES, type AssetProvider, type LibraryAsset } from "../src/assets.js";
 import { parseCmsPublicAssets, type CmsPublicAsset } from "../src/cms-v2-assets.js";
-import type { AssetReference } from "../src/types.js";
+import type { AssetReference, PageNode } from "../src/types.js";
 
 /** Studio 内サイトの画像ライブラリ。バイト列は非公開 R2、公開はサイト共通 origin の /_niho/assets/ から返す。 */
 export const STUDIO_UPLOAD_PROVIDER = "studio-upload";
@@ -32,6 +32,39 @@ export function studioAssetUrl(origin: string, assetId: string, mimeType: string
 
 export function isStudioAssetReference(reference: AssetReference): boolean {
   return reference.provider === STUDIO_UPLOAD_PROVIDER && ASSET_ID.test(reference.id);
+}
+
+/**
+ * URL で置いた画像（CMS の本文やページの画像の src）のうち、Studio の素材の配信 URL（公開 origin の /_niho/assets/）を素材の参照にする。
+ * どの Site の素材かは、ここでは決めない。`resolveStudioAssets` が、その Site の素材の記録にある ID だけを解決する。
+ */
+export function studioAssetReferencesInUrls(urls: Iterable<string>, publicOrigin: string | undefined): AssetReference[] {
+  if (!publicOrigin) return [];
+  const ids = new Set<string>();
+  for (const value of urls) {
+    let url: URL;
+    try { url = new URL(value); } catch { continue; }
+    const match = url.origin === publicOrigin && !url.search && !url.hash ? DELIVERY_PATH.exec(url.pathname) : null;
+    if (match) ids.add(match[1]!);
+  }
+  return [...ids].map((id) => ({ provider: STUDIO_UPLOAD_PROVIDER, id }));
+}
+
+/** 文書の画像・動画の src・poster に書かれた URL。 */
+export function documentResourceUrls(nodes: readonly PageNode[]): string[] {
+  const urls: string[] = [];
+  const walk = (list: readonly PageNode[]) => {
+    for (const node of list) {
+      if (node.type !== "element") continue;
+      for (const key of ["src", "poster"] as const) {
+        const value = node.attrs?.[key];
+        if (typeof value === "string") urls.push(value);
+      }
+      walk(node.children);
+    }
+  };
+  walk(nodes);
+  return urls;
 }
 
 /** 先頭バイトから形式を読む。SVG などは null。 */

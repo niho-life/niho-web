@@ -9,6 +9,7 @@ import { renderPageHead, resolvePageMetadata, validatePagePath, type PageMetadat
 import type { CmsPublicAsset, CmsReleaseSnapshot } from "../src/cms-v2.js";
 import { cmsRichTextContainerIds, matchesCmsPageDetailItem, resolveCmsPageBindings, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
 import { cmsRichTextProjection, cmsRichTextText } from "./managed-cms-rich-text.js";
+import { documentResourceUrls, studioAssetReferencesInUrls } from "./managed-assets.js";
 import type { CmsStore } from "./managed-cms-store.js";
 import { emptyManagedPublicPolicy, managedBlockContracts, parseManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { readPageSource, type PageSourceRow } from "./managed-page-source.js";
@@ -524,7 +525,9 @@ export async function prepareManagedPagePublicationBatch(input: {
           const embeds = await resolvePublishedEmbeds(store.db, framed, {
             siteId: projected.siteId, pageId: projected.pageId, locale: projected.locale, parentOrigin: origin, publicPath
           }, policy);
-          const assets = new Map((await resolveAssets(uniqueAssetReferences(framed)))
+          // URL で置いたこの Site の Studio 素材（本文の画像など）も、素材の参照と同じく公開を許す。
+          const assets = new Map((await resolveAssets([...uniqueAssetReferences(framed),
+            ...studioAssetReferencesInUrls(documentResourceUrls(framed.body), store.publicOrigin)]))
             .map((asset) => [assetKey(asset.reference), asset] as const));
           for (const asset of snapshot?.assetManifest ?? []) assets.set(assetKey(asset.reference), asset);
           const canonicalPath = /[A-Z]/u.test(path) ? path.toLowerCase() : path;
