@@ -433,7 +433,7 @@ export function AssetLibraryPanel(props: AssetLibraryPanelProps) {
     
     {(showFolders || !!uploadTarget) && <div className="e-asset-tools">
       {showFolders && <select aria-label="フォルダ" value={folderId ?? ""} onChange={(event) => setFolderId(event.target.value || null)}><option value="">すべて</option>{visibleList.folders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}</select>}
-      {visibleList.upload && (legacy || uploadTarget) && <><button type="button" className="e-primary" title={all && uploadTarget ? `${uploadTarget.label}へ追加` : undefined} onClick={() => fileInput.current?.click()}>アップロード</button>
+      {visibleList.upload && (legacy || uploadTarget) && <><button type="button" className="e-primary" onClick={() => fileInput.current?.click()}>アップロード</button>
         <input ref={fileInput} className="e-asset-file" type="file" multiple hidden accept={visibleList.upload.accept.join(",")} onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; void uploadFiles(files); }} /></>}
     </div>}
     {visibleList.status === "ready" && !visibleList.upload && (legacy || !!uploadTarget) && <small className="e-help">このサイトにアセットを追加する権限がありません。</small>}

@@ -308,10 +308,13 @@ export function PageChangeDialog({ start, site, pages, locale, prepare, apply, d
         </label>
         <label className="e-field" htmlFor={`${id}-path`}><span>URL パス</span>
           <span className="e-url-input">{site.domains[0] && <span className="e-url-prefix" aria-hidden="true">{site.domains[0]}</span>}
-            <input id={`${id}-path`} readOnly={start.action === "update" && !canEditPath} value={path} disabled={!!busy} spellCheck={false} autoCapitalize="off" aria-invalid={!!pathProblem} aria-describedby={`${id}-path-help`}
+            <input id={`${id}-path`} readOnly={start.action === "update" && !canEditPath} value={path} disabled={!!busy} spellCheck={false} autoCapitalize="off" placeholder="/about/team" aria-invalid={!!pathProblem}
+              aria-describedby={(start.action === "update" && !canEditPath) || pathProblem ? `${id}-path-help` : undefined}
               onChange={(event) => setPath(event.target.value)} onBlur={() => touch("path")} /></span>
           {pathProblem && <small className="e-help e-problem" role="alert">{pathProblem}</small>}
-          <small id={`${id}-path-help`} className="e-help">{start.action === "update" && !canEditPath ? start.page.path === "/" && pathEditable ? "ホームのURLは変更できません。" : "このホストではURLは表示のみです。" : "半角英小文字・数字と - _ を / で区切ります。例: /about/team"}</small>
+          {/* 書き方の説明は、誤ったときだけ出す（#708）。 */}
+          {start.action === "update" && !canEditPath ? <small id={`${id}-path-help`} className="e-help">{start.page.path === "/" && pathEditable ? "ホームのURLは変更できません。" : "このホストではURLは表示のみです。"}</small>
+            : pathProblem ? <small id={`${id}-path-help`} className="e-help">半角英小文字・数字と - _ を / で区切ります。例: /about/team</small> : null}
         </label>
       </>}
       {direct && start.action === "update" && canEditPath && path !== start.page.path && <p className="e-help">変更後の URL は、次にページを公開したときに使われます。</p>}
