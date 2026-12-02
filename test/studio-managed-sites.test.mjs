@@ -2446,26 +2446,32 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   const newChangedDetail = nextStaticManifest.routes.find(({ pageId, path }) => pageId === detailPage.pageId && path === "/articles/article-1-moved");
   const oldUnchangedDetail = staticManifest.routes.find(({ pageId, path }) => pageId === detailPage.pageId && path === "/articles/article-2");
   const newUnchangedDetail = nextStaticManifest.routes.find(({ pageId, path }) => pageId === detailPage.pageId && path === "/articles/article-2");
-  const oldGenericList = staticManifest.routes.find(({ pageId, path }) => pageId.startsWith("cms_") && path === "/cms/posts");
-  const newGenericList = nextStaticManifest.routes.find(({ pageId, path }) => pageId.startsWith("cms_") && path === "/cms/posts");
-  const oldGenericChangedDetail = staticManifest.routes.find(({ pageId, path }) => pageId.startsWith("cms_") && path === "/cms/posts/article-1");
-  const newGenericChangedDetail = nextStaticManifest.routes.find(({ pageId, path }) => pageId.startsWith("cms_") && path === "/cms/posts/article-1-moved");
-  const oldGenericUnchangedDetail = staticManifest.routes.find(({ pageId, path }) => pageId.startsWith("cms_") && path === "/cms/posts/article-2");
-  const newGenericUnchangedDetail = nextStaticManifest.routes.find(({ pageId, path }) => pageId.startsWith("cms_") && path === "/cms/posts/article-2");
+  const genericRoutes = (manifest) => manifest.routes.filter(({ pageId }) => pageId.startsWith("cms_"))
+    .map(({ path, noindex }) => ({ path, noindex: noindex === true }));
+  const genericRedirects = (manifest) => Object.fromEntries((manifest.redirects ?? []).filter(({ fromPath }) => fromPath.startsWith("/cms/"))
+    .map(({ fromPath, toPath }) => [fromPath, toPath]));
   assert.notEqual(newListRoute.digest, oldListRoute.digest, "the dependent collection list is regenerated");
   assert.notEqual(newChangedDetail.digest, oldChangedDetail.digest, "the changed item detail is regenerated");
   assert.equal(newUnchangedDetail.digest, oldUnchangedDetail.digest, "unchanged sibling HTML remains byte-identical");
   assert.notEqual(newUnchangedDetail.cmsReleaseId, oldUnchangedDetail.cmsReleaseId,
     "the sibling detail route is replaced with the changed collection release");
-  assert.notEqual(newGenericList.digest, oldGenericList.digest, "the generic CMS list is regenerated for a changed item");
-  assert.notEqual(newGenericChangedDetail.digest, oldGenericChangedDetail.digest, "the generic CMS detail for the changed item is regenerated");
+  assert.deepEqual(genericRoutes(staticManifest), [{ path: "/cms", noindex: true }],
+    "publishing the list page under / rebuilds the generic CMS routes beside the published detail template");
+  assert.equal(Object.keys(genericRedirects(staticManifest)).length, 7);
   assert.equal(nextStaticManifest.routes.some(({ pageId, path }) => pageId === detailPage.pageId && path === "/articles/article-1"), false,
     "the old static detail path is removed when an item slug changes");
-  assert.equal(nextStaticManifest.routes.some(({ pageId, path }) => pageId.startsWith("cms_") && path === "/cms/posts/article-1"), false,
-    "the old generic CMS detail path is removed when an item slug changes");
-  assert.equal(newGenericUnchangedDetail.digest, oldGenericUnchangedDetail.digest, "unchanged generic detail HTML remains byte-identical");
-  assert.notEqual(newGenericUnchangedDetail.cmsReleaseId, oldGenericUnchangedDetail.cmsReleaseId,
-    "the generic detail route is replaced with the changed collection release");
+  // 詳細テンプレートのある collection は、CMS の汎用一覧と詳細を出さず、項目をテンプレートの URL へ転送する。
+  assert.deepEqual(genericRoutes(nextStaticManifest), [{ path: "/cms", noindex: true }],
+    "only the unlisted CMS root remains as the marker of the published CMS release");
+  assert.equal(nextStaticManifest.routes.find(({ path }) => path === "/cms").cmsReleaseId, nextCmsRelease.releaseId);
+  const nextGenericRedirects = genericRedirects(nextStaticManifest);
+  assert.equal(nextGenericRedirects["/cms/posts/article-1-moved"], "/articles/article-1-moved");
+  assert.equal(nextGenericRedirects["/cms/posts/article-2"], "/articles/article-2");
+  assert.equal(nextGenericRedirects["/cms/posts/Legacy-Case"], "/articles/Legacy-Case");
+  const genericDetail = await lookup("/cms/posts/article-2");
+  assert.equal(genericDetail.status, 301);
+  assert.match(genericDetail.headers.get("Location"), /\/s\/bound-articles\/articles\/article-2$/u);
+  assert.equal((await lookup("/cms/posts")).status, 404, "the generic list is not published beside the template's pages");
   let updatedListHtml = await (await lookup("/")).text();
   let updatedDetailHtml = await (await lookup("/articles/article-1-moved")).text();
   assert.match(updatedListHtml, /Updated Article 1/u);
@@ -2483,8 +2489,8 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   assert.equal(movedAgainManifest.routes.some(({ pageId, path }) => pageId === detailPage.pageId && path === "/articles/article-1-moved"), false,
     "the previous detail path is removed after consecutive CMS slug changes");
   assert.equal(movedAgainManifest.routes.some(({ pageId, path }) => pageId === detailPage.pageId && path === "/articles/article-1-moved-again"), true);
-  assert.equal(movedAgainManifest.routes.some(({ pageId, path }) => pageId.startsWith("cms_") && path === "/cms/posts/article-1-moved"), false);
-  assert.equal(movedAgainManifest.routes.some(({ pageId, path }) => pageId.startsWith("cms_") && path === "/cms/posts/article-1-moved-again"), true);
+  assert.deepEqual(genericRoutes(movedAgainManifest), [{ path: "/cms", noindex: true }]);
+  assert.equal(genericRedirects(movedAgainManifest)["/cms/posts/article-1-moved-again"], "/articles/article-1-moved-again");
   updatedListHtml = await (await lookup("/")).text();
   updatedDetailHtml = await (await lookup("/articles/article-1-moved-again")).text();
   assert.match(updatedDetailHtml, /Updated Article 1/u);
@@ -2493,14 +2499,15 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   assert.equal(customList.status, 200, "a registered custom host serves the static CMS-bound page");
   assert.equal(customList.headers.get("X-Robots-Tag"), "noindex, nofollow");
   assert.match(await customList.text(), /Updated Article 1/u);
-  const customCmsDetail = await h.fetch(`https://${customDomain}/cms/posts/article-7`, { headers: { "Cache-Control": "no-cache" } });
-  assert.equal(customCmsDetail.status, 200, "a registered custom host keeps the CMS route fallback");
-  assert.equal(customCmsDetail.headers.get("X-Robots-Tag"), "noindex, nofollow");
+  const customCmsDetail = await h.fetch(`https://${customDomain}/cms/posts/article-7`, { headers: { "Cache-Control": "no-cache" }, redirect: "manual" });
+  assert.equal(customCmsDetail.status, 301, "a registered custom host moves the generic CMS URL to the template's detail page");
+  assert.equal(customCmsDetail.headers.get("Location"), `https://${customDomain}/articles/article-7`);
   await setFixturePublicDomain(h, site, customDomain, false);
   const cmsSitemap = await h.fetch(`https://${customDomain}/sitemap.xml`, { headers: { "Cache-Control": "no-cache" } });
   assert.equal(cmsSitemap.status, 200);
-  assert.ok((await cmsSitemap.text()).includes(`https://${customDomain}/cms/posts/article-7`),
-    "CMS discovery stays available until #527 moves it to publication-time output");
+  const cmsSitemapText = await cmsSitemap.text();
+  assert.ok(cmsSitemapText.includes(`https://${customDomain}/articles/article-7`));
+  assert.doesNotMatch(cmsSitemapText, /\/cms[/<]/u, "discovery lists one URL per item and leaves out the generic CMS URLs");
 
   const currentSchema = await site.read("cms.schema.read");
   const migrate = async (nextSchema) => site.post("cms.schema.plan", { expectedSchemaRevision: schemaRevision,
@@ -3210,12 +3217,16 @@ testWithD1("Kamakura import publishes rich text bodies and their translations as
     assert.equal(response.status, 200, path);
     return response.text();
   };
-  for (const [path, heading] of [["/stories/story", "見出し"], ["/en/stories/translated", "Heading"], ["/cms/posts/story", "見出し"]]) {
+  for (const [path, heading] of [["/stories/story", "見出し"], ["/en/stories/translated", "Heading"]]) {
     const html = await publicHtml(path);
     assert.match(html, new RegExp(`<h2 [^>]*id="index_intro"[^>]*>${heading}</h2>`, "u"), path);
     assert.match(html, /<a [^>]*href="https:\/\/example\.test\/"/u, path);
     assert.doesNotMatch(html, /&lt;h2|unsafe\(\)/u, path);
   }
+  const generic = await publishedSiteRequest(new Request(`${target.verificationOrigin}/s/migration-rich-text/cms/posts/story`,
+    { headers: { "Cache-Control": "no-cache" } }), h.env);
+  assert.equal(generic.status, 301, "the imported template owns the item's public URL");
+  assert.match(generic.headers.get("Location"), /\/s\/migration-rich-text\/stories\/story$/u);
 });
 
 testWithD1("Kamakura import publishes English CMS details when only some fields are translated, with hreflang both ways", async (t) => {
@@ -3904,10 +3915,13 @@ testWithD1("publish --changed releases CMS items with the pages in one switch", 
   assert.deepEqual(current.items.map(pin).sort((left, right) => left.itemId < right.itemId ? -1 : 1),
     [pin(first), pin(second), pin(third)].sort((left, right) => left.itemId < right.itemId ? -1 : 1));
 
-  const detail = await lookup("/cms/posts/first");
-  assert.equal(detail.status, 200);
-  assert.match(await detail.text(), /First post v2/u);
-  assert.equal((await lookup("/cms/posts/third")).status, 200);
+  for (const slug of ["first", "third"]) {
+    const generic = await lookup("/cms/posts/" + slug, { redirect: "manual" });
+    assert.equal(generic.status, 301, "the detail template owns the public URL of " + slug);
+    assert.match(generic.headers.get("Location"), new RegExp(`/s/cms-changed/articles/${slug}$`, "u"));
+  }
+  assert.match(await (await lookup("/articles/first")).text(), /First post v2/u);
+  assert.equal((await lookup("/articles/third")).status, 200);
   const manifest = () => JSON.parse(h.objects.get(h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?")
     .get(site.siteId).manifest_key));
   assert.equal(manifest().routes.some(({ pageId, path }) => pageId === detailPage.pageId && path === "/articles/second"), false,
@@ -3918,7 +3932,7 @@ testWithD1("publish --changed releases CMS items with the pages in one switch", 
   assert.match(await (await lookup("/notes")).text(), /Notes draft/u);
   const moved = await lookup("/cms/posts/second", { redirect: "manual" });
   assert.equal(moved.status, 301);
-  assert.match(moved.headers.get("Location"), /\/s\/cms-changed\/cms\/posts\/second-moved$/u);
+  assert.match(moved.headers.get("Location"), /\/s\/cms-changed\/articles\/second-moved$/u, "the old CMS URL skips the generic route");
   const publicationOutput = () => {
     const currentManifest = manifest();
     return {
@@ -4028,7 +4042,9 @@ testWithD1("site restore keeps the pinned CMS release and styles on the next pub
   }), 200);
   await publishSite("changed");
   assert.equal((await lookup("/cms/posts/second", { redirect: "manual" })).status, 301);
-  assert.equal((await lookup("/cms/posts/added")).status, 200);
+  const addedGeneric = await lookup("/cms/posts/added", { redirect: "manual" });
+  assert.equal(addedGeneric.status, 301, "the new detail template owns the item's public URL");
+  assert.match(addedGeneric.headers.get("Location"), /\/article\/added$/u);
   assert.equal((await lookup("/article/added")).status, 200);
   const draftStyles = await editFooter("Unpublished shared footer");
   const cmsState = () => h.sqlite.prepare("SELECT state_json FROM managed_cms_state WHERE site_id = ?").get(site.siteId).state_json;
@@ -5058,8 +5074,9 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
   assert.deepEqual(alpha.profile.mainEntity, { "@type": "Organization", "@id": alpha.canonical + "#entity",
     name: alpha.title, description: alpha.description, image: alpha.ogImage, url: alpha.canonical });
   assert.deepEqual(alpha.breadcrumbs, crumbs(home, listCrumb, itemCrumb));
-  const cmsList = await head("/cms/posts");
-  assert.deepEqual((await head("/cms/posts/alpha")).breadcrumbs, crumbs(home, ["CMS", "/cms"], [cmsList.title, "/cms/posts"], ["Alpha", "/cms/posts/alpha"]));
+  const genericAlpha = await lookup("/cms/posts/alpha");
+  assert.equal(genericAlpha.status, 301, "the detail template owns the item's public URL");
+  assert.match(genericAlpha.headers.get("Location"), /\/articles\/alpha$/u);
 
   await publish("all");
   assert.deepEqual((await head("/articles/alpha")).breadcrumbs, alpha.breadcrumbs);

@@ -327,21 +327,52 @@ export type ManagedPagePublicationTarget = {
 
 const CMS_DETAIL_SLUG = /^[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*$/u;
 
+function detailItemPath(target: ManagedPagePublicationTarget, item: CmsReleaseSnapshot["items"][number]): string | null {
+  const detail = target.bindings?.detail;
+  if (!detail || !matchesCmsPageDetailItem(detail, item)) return null;
+  const slug = item.values[detail.slugFieldId];
+  if (typeof slug !== "string" || !CMS_DETAIL_SLUG.test(slug)
+    || validatePagePath(`${target.path}/${slug.toLowerCase()}`) !== null) return null;
+  return `${target.path}/${slug}`;
+}
+
 function publicationPaths(target: ManagedPagePublicationTarget): string[] {
   if (!target.public) return [];
   if (!target.bindings) return [target.path];
   if (!target.cmsSnapshot) return [];
-  const bindings = target.bindings;
-  const paths: string[] = [];
-  if (!bindings.detail) return bindings.lists.length ? [target.path] : [];
-  for (const item of target.cmsSnapshot.items) {
-    if (!matchesCmsPageDetailItem(bindings.detail, item)) continue;
-    const slug = item.values[bindings.detail.slugFieldId];
-    if (typeof slug !== "string" || !CMS_DETAIL_SLUG.test(slug)
-      || validatePagePath(`${target.path}/${slug.toLowerCase()}`) !== null) continue;
-    paths.push(`${target.path}/${slug}`);
+  if (!target.bindings.detail) return target.bindings.lists.length ? [target.path] : [];
+  return target.cmsSnapshot.items.flatMap((item) => detailItemPath(target, item) ?? []);
+}
+
+export type ManagedCmsDetailRoutes = {
+  /** 公開する詳細テンプレートを持つ collection。`managedCmsCollectionKey` で言語ごとに持つ。 */
+  readonly collections: ReadonlySet<string>;
+  /** `managedCmsItemRouteKey` ごとの詳細ページの公開パス。 */
+  readonly items: ReadonlyMap<string, string>;
+};
+
+export const managedCmsItemRouteKey = (locale: string, collectionId: string, itemId: string) =>
+  `${locale}\u0000${collectionId}\u0000${itemId}`;
+export const managedCmsCollectionKey = (locale: string, collectionId: string) => `${locale}\u0000${collectionId}`;
+
+/**
+ * 公開する詳細テンプレートと、それが表す CMS 項目の URL。CMS の汎用 route（`/cms/...`）はこの URL に譲る。
+ * collection の汎用 route を作り直す公開では、その collection を使うページも必ず作り直すため、対象ページだけで判断できる。
+ */
+export function managedCmsDetailRoutes(targets: readonly ManagedPagePublicationTarget[]): ManagedCmsDetailRoutes {
+  const collections = new Set<string>(), items = new Map<string, string>();
+  for (const target of targets) {
+    const detail = target.public ? target.bindings?.detail : undefined;
+    if (!detail || !target.cmsSnapshot) continue;
+    collections.add(managedCmsCollectionKey(target.locale, detail.collectionId));
+    for (const item of target.cmsSnapshot.items) {
+      const path = detailItemPath(target, item);
+      const key = managedCmsItemRouteKey(target.locale, item.collectionId, item.itemId);
+      // 複数のテンプレートが同じ項目を表すときも、公開ごとに転送先が変わらないようにする。
+      if (path && (!items.has(key) || path < items.get(key)!)) items.set(key, path);
+    }
   }
-  return paths;
+  return { collections, items };
 }
 
 export class ManagedPagePublicationError extends Error {
