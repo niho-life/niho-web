@@ -10,7 +10,7 @@ import {
   type CollectionItemStatus, type CollectionItemSummary, type CollectionTarget, type CollectionValue, type CollectionValues,
 } from "./collection-model.js";
 import { displayImage, FieldView, fieldControlId, rejectMessages, type CollectionRichTextEditorProps, type FieldContext, type ReferenceCandidates } from "./collection-fields.js";
-import { ConfirmDialog, DateTime, Icon, MenuButton, StatusBadges, useRequests, type ConfirmRequest, type MenuItem } from "./collection-ui.js";
+import { ConfirmDialog, DateTime, formatDateTime, Icon, MenuButton, StatusBadges, useRequests, zoneLabel, type ConfirmRequest, type MenuItem } from "./collection-ui.js";
 import { collectionCss } from "./collection-style.js";
 
 export {
@@ -1094,6 +1094,11 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
             <div><dt>最終更新</dt><dd><DateTime value={item.updatedAt} timeZone={timeZone} />{item.updatedBy && <span className="cw-by"> · {item.updatedBy}</span>}</dd></div>
             {(definition.pathField || definition.slugField !== null || item.path !== null) && <div><dt>アドレス</dt><dd className="cw-address">{address ?? "まだ決まっていません"}</dd></div>}
           </dl>
+          {/* 予約を作る入口は無くした（#678）。ホストの予約を外すまでは、残っている予約だけを見せて取り消せるようにする。 */}
+          {item.scheduledAt !== null && <div className="cw-scheduled">
+            <p><strong>公開予定</strong> <time dateTime={item.scheduledAt}>{formatDateTime(item.scheduledAt, timeZone)}</time>（{zoneLabel(timeZone)}）</p>
+            {adapter.cancelSchedule && <button type="button" className="cw-button" disabled={!!busy || conflict} onClick={() => void mutate("cancelSchedule", (version, signal) => adapter.cancelSchedule!({ collectionId: definition.id, itemId, version }, signal), "予約を取り消しました。", true)}>予約を取り消す</button>}
+          </div>}
 
         </section>
         {sideFields.length > 0 && <section className="cw-side-section cw-side-fields" aria-label="項目">{sideFields.map(fieldNode)}</section>}

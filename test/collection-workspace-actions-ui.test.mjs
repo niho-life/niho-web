@@ -348,14 +348,17 @@ test("gallery rows: add, upload with the collection id, caption, move, remove an
   } finally { await app.cleanup(); }
 });
 
-test("the editor has no schedule controls: no retry or cancel of a schedule, even when the host offers them (#678)", async () => {
+test("the editor cannot create or retry a schedule; an existing schedule stays visible and can be cancelled (#678)", async () => {
   const fixture = createAdapter({ loadSchema: async () => schemaWith({ retrySchedule: true, schedule: true }) });
   fixture.store.posts.get("p4").publishFailed = true;
   const app = await setup({ adapter: fixture.adapter, initialCollectionId: "posts", initialItemId: "p4" });
   try {
-    assert.equal(document.querySelector(".cw-schedule"), null);
-    assert.equal(button("もう一度公開する"), undefined);
-    assert.equal(button("予約を取り消す"), undefined);
+    assert.equal(button("日時を指定して公開"), undefined, "予約を作る入口は無い");
+    assert.equal(button("もう一度公開する"), undefined, "予約のやり直しは無い");
+    assert.match(document.querySelector(".cw-scheduled").textContent, /公開予定/u, "残っている予約は見える（サーバーの予約を外すまでの安全弁）");
+    await press("予約を取り消す");
+    await flush();
+    assert.equal(fixture.named("cancelSchedule").length, 1);
     assert.equal(fixture.named("retrySchedule").length, 0);
   } finally { await app.cleanup(); }
 });

@@ -662,7 +662,7 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
                     const selected = await readItem(summary.id);
                     showItem(selected.item, selected.summary);
                   })}>
-                  {summary.title || "無題"} <small>{STATUS[summary.status]}</small>
+                  {summary.title || "無題"} <small>{STATUS[summary.status]}{summary.scheduledAt && summary.status !== "scheduled" ? "・予約あり" : ""}</small>
                 </button>}
             </li>)}
           </ul>
@@ -702,7 +702,7 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
                 {publishing === "withdraw" ? "取り下げています…" : "公開を取り下げる"}</button>}
           </div>
           {itemStatus && <p className="studio-native-cms-state">状態: {pendingRelease?.itemId === item.itemId ? STATUS.publishing : STATUS[itemStatus.status] ?? itemStatus.status}
-            {dirty ? "・保存していない変更あり" : ""}</p>}
+            {itemStatus.scheduledAt && itemStatus.status !== "scheduled" ? "・予約あり" : ""}{dirty ? "・保存していない変更あり" : ""}</p>}
           {feedback && <p className="studio-native-cms-feedback" role="status">{feedback}</p>}
           {preview && <section aria-label="下書きプレビュー">
             <h2>{preview.title || "無題"}</h2>
@@ -711,6 +711,13 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
           </section>}
 
           {itemStatus && <div className="studio-site-hub-actions">
+            {/* 予約を作る入口は無くした（#678）。サーバーの予約を外す #528 までは、残っている予約だけを見せて取り消せるようにする。 */}
+            {itemStatus.scheduleId && <button disabled={busy} onClick={() => run(async () => {
+              if (!confirmDiscardChanges()) return;
+              await call("cms.schedule.cancel", { scheduleId: itemStatus.scheduleId }, true);
+              await refresh();
+              setFeedback("予約を取り消しました。");
+            })}>予約を取り消す</button>}
             {itemStatus.status === "draft" && !itemStatus.scheduleId && currentCollection.capabilities.remove &&
               <button disabled={busy || dirty} onClick={() => run(() => remove(itemStatus, false))}>ごみ箱へ移す</button>}
           </div>}

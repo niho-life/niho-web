@@ -168,6 +168,7 @@ export const collectionCss = `${uiTokensCss}.nw-collection{position:relative;min
 .nw-collection .cw-facts dt{color:var(--nw-text-sub)}
 .nw-collection .cw-facts dd{min-width:0;margin:0;text-align:right;overflow-wrap:anywhere}
 .nw-collection .cw-address{font-family:var(--nw-font-mono);font-size:12.5px}
+.nw-collection .cw-scheduled{display:grid;gap:8px;margin-top:8px}.nw-collection .cw-scheduled p{margin:0;font-size:13px}
 .nw-collection .cw-english-mark{display:inline-flex;align-items:center;gap:5px;margin-left:4px;color:var(--nw-text-sub);font-size:11.5px;white-space:nowrap}
 .nw-collection .cw-english-mark::before{content:"";width:6px;height:6px;border-radius:var(--nw-radius-pill);background:var(--nw-text-faint)}
 .nw-collection .cw-english-mark[data-state=published]::before{background:var(--nw-live)}
