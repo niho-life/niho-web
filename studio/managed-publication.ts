@@ -272,18 +272,12 @@ export async function preparePublishedManifest(input: {
     publicBaseUrl: input.publicBaseUrl, siteName: previous.siteName ?? "", siteDescription: previous.siteDescription ?? "",
     robotsPolicy: previous.robotsPolicy ?? "index"
   });
+  // 前回の公開の項目（読込みで知っている項目だけに整えてある）を引き継ぎ、この操作で変わる項目だけを置き換える。
+  // 項目を1つずつ写すと、後で足した項目（言語ごとの CMS release など）を落とす。
+  const { redirects: _previousRedirects, ...kept } = previous;
   const manifest: PublishedSiteManifest = {
-    formatVersion: 1, siteId, publicationId, createdAt, routes: activeRoutes,
-    ...(redirects ? { redirects } : {}),
-    ...(previous.siteName !== undefined ? { siteName: previous.siteName } : {}),
-    ...(previous.siteDescription !== undefined ? { siteDescription: previous.siteDescription } : {}),
-    ...(previous.robotsPolicy !== undefined ? { robotsPolicy: previous.robotsPolicy } : {}),
-    ...(previous.publicPolicyVersion !== undefined ? { publicPolicyVersion: previous.publicPolicyVersion } : {}),
-    ...(previous.publicDomainVersion !== undefined ? { publicDomainVersion: previous.publicDomainVersion } : {}),
-    ...(previous.siteStylesVersion !== undefined ? { siteStylesVersion: previous.siteStylesVersion } : {}),
-    publicBaseUrl: input.publicBaseUrl,
-    ...(previous.publicPolicy !== undefined ? { publicPolicy: previous.publicPolicy } : {}),
-    discoveryFiles
+    ...kept, formatVersion: 1, siteId, publicationId, createdAt, routes: activeRoutes,
+    ...(redirects ? { redirects } : {}), publicBaseUrl: input.publicBaseUrl, discoveryFiles
   };
   return writePublishedManifest(bucket, manifest, input.expectedVersion);
 }
