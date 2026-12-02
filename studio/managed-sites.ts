@@ -13,6 +13,7 @@ import { cmsDraftMatchesPublishedValues } from "./managed-cms-model.js";
 import { cmsRichTextProjection, cmsRichTextText } from "./managed-cms-rich-text.js";
 import { cmsId, cmsItemKey } from "../src/cms-v2-schema.js";
 import type { CmsItemRevision, CmsReleaseSnapshot } from "../src/cms-v2.js";
+import type { CmsRouteReservation } from "../src/cms-v2-routes.js";
 import { collectionPublicPath } from "../src/collection-model.js";
 import { isEditingApiVersion } from "../src/editing-client.js";
 import { createPageEditingApi, type EditingActor, type EditingCapability, type EditingPageTarget,
@@ -882,11 +883,10 @@ export function managedPageEditingApi(request: Request, store: CmsStore, project
       if (!row) return { status: "conflict" };
       const result = await publishPageOnce(store, actor, row, publicOrigin, input);
       if (result instanceof Response) {
-        if (result.status === 409) return { status: "conflict" };
-        if (result.status === 503) {
-          const value = await result.json() as { failedUrl?: string; message?: string };
-          if (value.failedUrl) return { status: "failed", failedUrl: value.failedUrl, message: value.message ?? "ページの公開生成に失敗しました。" };
-        }
+        const value = await result.json() as { error?: string; failedUrl?: string; message?: string };
+        if (result.status === 409 && (value.error === "version_conflict" || !value.message)) return { status: "conflict" };
+        if ((result.status === 409 || result.status === 422) && value.message) return { status: "invalid", message: value.message };
+        if (result.status === 503 && value.failedUrl) return { status: "failed", failedUrl: value.failedUrl, message: value.message ?? "ページの公開生成に失敗しました。" };
         throw new Error("managed direct publish failed");
       }
       const { document, version, releases, cmsBindings } = result.snapshot;
@@ -2072,41 +2072,65 @@ export async function prepareManagedCmsPublication(store: CmsStore, site: Site, 
   ] };
 }
 
+const CMS_RELEASE_REQUIRED = "このページの言語の CMS がまだ公開されていません。先に CMS を公開してください。";
+const CMS_ROUTES_UNAVAILABLE = "CMS の URL の一覧を読めませんでした。時間をおいて、もう一度公開してください。";
+/** 公開を止めた理由を、スタッフが自分で直せる文で返す。 */
+function rejected(error: string, message: string, status: 409 | 422 = 422): Response { return json({ error, message }, status); }
+function reservedPathOwner(reservation: CmsRouteReservation): string {
+  if (reservation.kind === "fixed-page") return "公開中のページ";
+  if (reservation.kind === "template") return "別の詳細テンプレートの URL";
+  if (reservation.kind === "cms-item" || reservation.kind === "redirect") return "CMS の URL";
+  return reservation.reservationId.startsWith("cms_locale_route_") ? "別の言語の CMS の URL" : "ほかのページか、転送一覧の転送元";
+}
+
 async function publishPageOnce(store: CmsStore, actor: ManagedActor, row: ManagedPageRow, origin: string, input: EditorPublishPageInput) {
   if (input.expectedVersion !== row.current_version) return json({ error: "version_conflict" }, 409);
   if (input.action === "publish") {
     if (row.bindings_json) {
       const site = await cmsSite(store, actor, row, true), releaseId = site?.state.current?.id;
-      if (!site || !releaseId) return json({ error: "cms_release_required" }, 409);
+      if (!site || !releaseId) return rejected("cms_release_required", CMS_RELEASE_REQUIRED, 409);
       const released = site.state.locale === row.locale ? await store.historicalSnapshot(site, releaseId)
         : await publishedCmsSnapshotForLocale(store, row.site_id, row.locale, null);
-      if (!released || released.locale !== row.locale) return json({ error: "cms_release_required" }, 409);
+      if (!released || released.locale !== row.locale) return rejected("cms_release_required", CMS_RELEASE_REQUIRED, 409);
       let routes;
       try { routes = await store.routeTable(site, "cms.read"); }
-      catch { return json({ error: "cms_route_table_unavailable" }, 409); }
+      catch { return rejected("cms_route_table_unavailable", CMS_ROUTES_UNAVAILABLE, 409); }
       let document: PageDocument, bindings: CmsPageBindingsDocument;
       try {
         const siteStyles = await readManagedPublishedSiteStyles(store, row.site_id);
         document = await readPageSource(store, row, siteStyles);
         bindings = pageBindings(JSON.parse(row.bindings_json), document, row.path)!;
-      } catch { return json({ error: "invalid_cms_bindings" }, 422); }
-      if (!bindings) return json({ error: "invalid_cms_bindings" }, 422);
+      } catch { return rejected("invalid_cms_bindings", "CMS の結び付けを読めませんでした。結び付けを設定し直してください。"); }
+      if (!bindings) return rejected("invalid_cms_bindings", "CMS の結び付けを読めませんでした。結び付けを設定し直してください。");
       const problems = cmsPageBindingProblems(document, bindings, released.schema);
-      if (problems.length) return json({ error: "invalid_cms_bindings", problems }, 422);
+      if (problems.length) return json({ error: "invalid_cms_bindings", problems,
+        message: `CMS の結び付けが CMS の定義と合いません: ${problems.slice(0, 3).map(({ message }) => message).join(" / ")}`.slice(0, 400) }, 422);
+      let invalidDetail: string | undefined;
       try {
         if (bindings.detail) {
           const detail = bindings.detail, slugs = new Set<string>(), basePath = cmsDetailBasePath(detail, row.path);
           for (const item of released.items.filter((entry) => matchesCmsPageDetailItem(detail, entry))) {
             const slug = item.values[detail.slugFieldId];
-            if (typeof slug !== "string" || !CMS_DETAIL_SLUG.test(slug)
-              || validatePagePath(`${basePath}/${slug.toLowerCase()}`) !== null || slugs.has(slug)) throw new Error("invalid detail URL");
+            if (typeof slug !== "string" || !CMS_DETAIL_SLUG.test(slug) || validatePagePath(`${basePath}/${slug.toLowerCase()}`) !== null) {
+              invalidDetail = typeof slug === "string" && slug
+                ? `スラッグ「${slug.slice(0, 80)}」は URL に使えません。英数字と、間に挟む - または _ だけにしてください。`
+                : `スラッグが空の項目があります（項目 ${item.itemId}）。`;
+              break;
+            }
+            if (slugs.has(slug)) { invalidDetail = `スラッグ「${slug}」が複数の項目で使われています。`; break; }
             const detailPath = `${basePath}/${slug}`;
-            if (routes.reservations.some((reservation) => reservation.kind === "template"
-              ? matchesTemplatePath(reservation.path, detailPath) : reservation.path === detailPath)) throw new Error("reserved detail URL");
+            const reservation = routes.reservations.find((entry) => entry.kind === "template"
+              ? matchesTemplatePath(entry.path, detailPath) : entry.path === detailPath);
+            if (reservation) {
+              invalidDetail = `詳細ページの URL ${detailPath} が、${reservedPathOwner(reservation)}と重なっています。`
+                + "転送一覧・ページの URL・詳細テンプレートの対象の絞り込みのどれかを見直してください。";
+              break;
+            }
             slugs.add(slug);
           }
         }
-      } catch { return json({ error: "invalid_cms_binding_values" }, 422); }
+      } catch { invalidDetail = "詳細ページの URL を作れませんでした。詳細テンプレートの結び付けを確かめてください。"; }
+      if (invalidDetail) return rejected("invalid_cms_binding_values", invalidDetail.slice(0, 400));
     }
     const result = await publishManagedPages(store, actor, row.project_id, row.site_id, origin,
       { expectedVersion: input.expectedVersion, scope: "changed" },
@@ -2124,14 +2148,14 @@ async function publishPageOnce(store: CmsStore, actor: ManagedActor, row: Manage
   const published = await db.prepare(`SELECT cms_release_id, cms_schema_revision FROM managed_page_publications
       WHERE site_id = ?1 AND page_id = ?2 AND locale = ?3 AND source_revision = ?4 ORDER BY rowid DESC LIMIT 1`)
     .bind(row.site_id, row.page_id, row.locale, sourceRevision).first<{ cms_release_id: string | null; cms_schema_revision: string | null }>();
-  if (!published) return json({ error: "revision_not_published" }, 409);
+  if (!published) return rejected("revision_not_published", "この版は公開されたことがないため、公開先へ戻せません。", 409);
   const { cms_release_id: cmsReleaseId, cms_schema_revision: cmsSchemaRevision } = published;
   let cmsGeneration: string | null = null;
   if (cmsReleaseId) {
     const site = await cmsSite(store, actor, row);
-    if (!site) return json({ error: "cms_release_required" }, 409);
+    if (!site) return rejected("cms_release_required", CMS_RELEASE_REQUIRED, 409);
     try { await store.routeTable(site, "cms.read"); }
-    catch { return json({ error: "cms_route_table_unavailable" }, 409); }
+    catch { return rejected("cms_route_table_unavailable", CMS_ROUTES_UNAVAILABLE, 409); }
     cmsGeneration = site.generation;
   }
   const publicationId = crypto.randomUUID(), auditId = crypto.randomUUID(), version = opaqueVersion();
@@ -2151,7 +2175,7 @@ async function publishPageOnce(store: CmsStore, actor: ManagedActor, row: Manage
     document = parsePageDocument({ ...(await readPageSource(store, source, siteStyles)), revision }, managedBlockContracts, { siteStyles });
     bindings = source.bindings_json === null ? null : parseCmsPageBindings(JSON.parse(source.bindings_json), document);
     const cmsSnapshot = bindings && cmsReleaseId ? await store.snapshot(row.site_id, cmsReleaseId) : null;
-    if (bindings && (!cmsSnapshot || cmsSnapshot.locale !== row.locale)) return json({ error: "cms_release_required" }, 409);
+    if (bindings && (!cmsSnapshot || cmsSnapshot.locale !== row.locale)) return rejected("cms_release_required", CMS_RELEASE_REQUIRED, 409);
     preparedPublication = await prepareManagedPublishedPageMutation(store, edition, row.site_id, origin, publicationId,
       { siteId: row.site_id, pageId: row.page_id, locale: row.locale, path: row.path, title: row.title, sourceRevision: revision,
         public: row.visibility === "public", ...(bindings ? { bindings } : {}), ...(cmsSnapshot ? { cmsSnapshot } : {}),
