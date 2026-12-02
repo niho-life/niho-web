@@ -106,10 +106,9 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
   const frames = new Set<string>(), images = new Set<string>(), media = new Set<string>();
   let presentation = false, managedEmbed = false;
   let prioritizedImage = false;
-  // main があれば、その前（共通のヘッダー）の画像は遅らせず、優先も付けない。優先は本文（main）の最初の画像だけに付け、
-  // main の後（フッターなど）の画像は優先の候補にしない。
+  // main があれば、その前（共通のヘッダー）の画像は遅らせず、優先も付けない。優先は本文（main）の最初の画像に付ける。
   const hasMain = (nodes: readonly PageNode[]): boolean => nodes.some((node) => node.type === "element" && (node.tag === "main" || hasMain(node.children)));
-  let region: "before-main" | "main" | "after-main" | "content" = hasMain(document.body) ? "before-main" : "content";
+  let region: "before-main" | "content" = hasMain(document.body) ? "before-main" : "content";
   const imageHints: Record<string, PublicImageRenderHints> = {};
   const embedByRef = new Map(embeds.map(({ refId, src }) => [refId, src.origin]));
   const approvedAssetUrls = new Set(assetManifest.map(({ url }) => new URL(url, parentOrigin).href));
@@ -153,10 +152,8 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
       return { type: "element", id: node.id, tag: "span", ...(node.style && { style: node.style }),
         children: [{ type: "text", text: caption }] };
     }
-    const entersMain = node.tag === "main" && region === "before-main";
-    if (entersMain) region = "main";
+    if (node.tag === "main" && region === "before-main") region = "content";
     const children = project(node.children);
-    if (entersMain) region = "after-main";
     if (node.interaction?.type === "video-toggle") {
       const video = children[0];
       if (video?.type !== "element" || video.tag !== "video") {
@@ -189,7 +186,7 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
 
       const hasSource = !!imageSource || typeof attrs?.srcSet === "string";
       if (region === "before-main") { /* 最初の画面にあるので既定の読み込みのまま */ }
-      else if (hasSource && !prioritizedImage && region !== "after-main" && attrs?.loading !== "lazy") {
+      else if (hasSource && !prioritizedImage && attrs?.loading !== "lazy") {
         hints.fetchPriority = "high";
         prioritizedImage = true;
       } else if (hasSource) {
