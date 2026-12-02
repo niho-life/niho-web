@@ -375,6 +375,22 @@ testWithD1("managed site styles persist per site, publish by pointer, and block 
   assert.deepEqual(afterPublish.draft.styles.tokens.brand, token);
 });
 
+test("published pages prioritize the first image in main and keep the shared header images eager", () => {
+  const image = (id) => ({ type: "element", id, tag: "img", attrs: { src: `https://images.example.test/${id}.jpg`, alt: id }, children: [] });
+  const document = { schemaVersion: 1, siteId: "site", pageId: "home", locale: "ja", revision: 1, title: "画像", tokens: {}, body: [
+    { type: "element", id: "header", tag: "header", children: [image("logo"), image("logo-text")] },
+    { type: "element", id: "main", tag: "main", children: [{ type: "element", id: "hero-box", tag: "div", children: [image("hero")] }, image("second")] },
+    { type: "element", id: "footer", tag: "footer", children: [image("footer-logo")] }
+  ] };
+  const policy = emptyManagedPublicPolicy();
+  policy.resourceOrigins = ["https://images.example.test"];
+  const plan = planManagedPublicRender(document, policy, "https://site.example.test", []);
+  const rendered = new JSDOM(renderPageToHtml(plan.document, managedPublicBlocks, { imageHints: plan.imageHints })).window.document;
+  const hints = (id) => { const node = rendered.querySelector(`[data-nw-node="${id}"]`); return [node.getAttribute("fetchpriority"), node.getAttribute("loading")]; };
+  assert.deepEqual(["logo", "logo-text", "hero", "second", "footer-logo"].map(hints),
+    [[null, null], [null, null], ["high", null], [null, "lazy"], [null, "lazy"]]);
+});
+
 test("published Kamakura images select a request-sized version and negotiated modern format", async () => {
   const mediaOrigin = "https://kamakura-media.niho.life", reference = { provider: "kamakura-source", id: "cover" };
   const mediaUrl = `${mediaOrigin}/uploads/cover.jpg`, assetUrl = `${mediaOrigin}/uploads/asset.webp`;
