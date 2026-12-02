@@ -1,12 +1,13 @@
 import { createElement } from "react";
 import type { BlockRegistry } from "../src/react.js";
-import type { AssetReference, ElementAttributes, ElementNode, EmbedDescriptor, PageDocument, PageNode, PublicImageRenderHints, PublicPropValue } from "../src/types.js";
+import type { AssetReference, ElementAttributes, ElementNode, EmbedDescriptor, NodeStyle, PageDocument, PageNode, PublicImageRenderHints, PublicPropValue } from "../src/types.js";
 import { assetKey, collectAssetReferences, type ResolvedAsset } from "../src/assets.js";
 import type { CmsPublicAsset } from "../src/cms-v2.js";
 import { isSafePublicUrl } from "../src/validation-utils.js";
 import { publicRenderText } from "../src/render-text.js";
 import { MANAGED_EMBED_REF, managedEmbedContract, registeredNihoEmbed, type ManagedPublicPolicy } from "./managed-embed-contract.js";
-import { kamakuraOgImageUrl, kamakuraResponsiveImageSrcSet, kamakuraResponsiveImageUrl, studioImageSrcSet } from "./kamakura-public-images.js";
+import { kamakuraOgImageUrl, kamakuraResponsiveImageSrcSet, kamakuraResponsiveImageUrl, responsiveImageVariants, studioImageSrcSet } from "./kamakura-public-images.js";
+import { BACKGROUND_IMAGE_BANDS, backgroundImageCandidates } from "../src/css.js";
 import type { ManagedD1 } from "./managed-sites.js";
 
 declare const __PUBLIC_NIHO_EMBEDS_PATH__: string;
@@ -55,6 +56,17 @@ export function publishedEmbeds(document: PageDocument, scope: EmbedScope, polic
   });
 }
 
+/**
+ * 背景画像の遅延読み込み。html に data-nw-js を付け、data-nw-lazy-bg の要素の背景画像を、画面に近づくまで止める
+ * （LAZY_BACKGROUND_CSS）。JavaScript が動かなければ、属性が付かないので従来どおりすべて読む。
+ */
+const LAZY_BACKGROUND_SCRIPT = `(()=>{const d=document;d.documentElement.setAttribute("data-nw-js","");d.addEventListener("DOMContentLoaded",()=>{const l=d.querySelectorAll("[data-nw-lazy-bg]"),s=e=>e.removeAttribute("data-nw-lazy-bg");if(!("IntersectionObserver"in window)){l.forEach(s);return}const o=new IntersectionObserver(es=>{for(const e of es)if(e.isIntersecting){s(e.target);o.unobserve(e.target)}},{rootMargin:"100% 0px"});l.forEach(e=>o.observe(e))})})();`;
+export const LAZY_BACKGROUND_CSS = "html[data-nw-js] [data-nw-lazy-bg]{background-image:none!important}html[data-nw-js] [data-nw-lazy-bg]::before{background-image:none!important}";
+async function inlineScriptHash(source: string) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source));
+  return `'sha256-${btoa(String.fromCharCode(...new Uint8Array(digest)))}'`;
+}
+
 const GOOGLE_TAG = "https://www.googletagmanager.com";
 // Google タグの公式の CSP 指定（GA4）。Google タグは送信先（測定 ID）ごとに host を変え、
 // analytics.google.com 自体へも送る。CSP の "*." は親ドメイン自体に一致しないので明示する。
@@ -89,7 +101,8 @@ export function publicResourceSource(value: unknown, parentOrigin: string, allow
 }
 
 export async function managedPublicHead({
-  measurementId = null, scriptUrls = [], frameSources = [], imageSources = [], mediaSources = [], fontSources = [], styleSources = [], inlineStyles = false, resolveEmbed = false
+  measurementId = null, scriptUrls = [], frameSources = [], imageSources = [], mediaSources = [], fontSources = [], styleSources = [], inlineStyles = false, resolveEmbed = false,
+  lazyBackgrounds = false
 }: {
   measurementId?: string | null;
   scriptUrls?: readonly URL[];
@@ -101,17 +114,21 @@ export async function managedPublicHead({
   styleSources?: readonly string[];
   inlineStyles?: boolean;
   resolveEmbed?: boolean;
+  /** 背景画像の遅延読み込みの script を head に出す。 */
+  lazyBackgrounds?: boolean;
 } = {}) {
   const analytics = await ga4PublicTag(measurementId);
+  const lazyScriptHash = lazyBackgrounds ? await inlineScriptHash(LAZY_BACKGROUND_SCRIPT) : null;
   const directive = (name: string, values: Iterable<string>) => {
     const sources = [...new Set(values)].sort();
     return `${name} ${sources.length ? sources.join(" ") : "'none'"}`;
   };
   return {
-    scripts: scriptUrls.map((url) => `<script type="module" src="${url.pathname}"></script>`).join("") + (analytics?.scripts ?? ""),
+    scripts: (lazyScriptHash ? `<script>${LAZY_BACKGROUND_SCRIPT}</script>` : "")
+      + scriptUrls.map((url) => `<script type="module" src="${url.pathname}"></script>`).join("") + (analytics?.scripts ?? ""),
     csp: [
       "default-src 'none'",
-      directive("script-src", [...scriptUrls.map(({ href }) => href), ...(analytics?.scriptSources ?? [])]),
+      directive("script-src", [...(lazyScriptHash ? [lazyScriptHash] : []), ...scriptUrls.map(({ href }) => href), ...(analytics?.scriptSources ?? [])]),
       directive("style-src", [...styleSources, ...(inlineStyles ? ["'unsafe-inline'"] : [])]),
       directive("img-src", [...imageSources, ...(analytics?.imageSources ?? [])]),
       directive("media-src", mediaSources), directive("font-src", fontSources), directive("frame-src", frameSources),
@@ -150,6 +167,21 @@ function publicAssetLookup(assetManifest: readonly CmsPublicAsset[], imageDimens
   return { asset: (reference) => manifest.get(assetKey(reference)), approved: (url) => approvedAssetUrls.has(url), size: (url) => sizeByUrl.get(url) };
 }
 
+/** 画像の表示幅の見込み（sizes）。節点の幅が px なら、幅の段ごとにその値。それ以外の段は 100vw。 */
+export function layoutImageSizes(style: NodeStyle | undefined): string {
+  const px = (value: unknown) => typeof value === "number" && value > 0 ? value
+    : typeof value === "string" && /^\d+(?:\.\d+)?px$/u.test(value.trim()) ? Number.parseFloat(value) : undefined;
+  const tiers = [{ minWidth: 0, width: style?.base?.width }, ...(style?.responsive ?? []).map(({ minWidth, declarations }) => ({ minWidth, width: declarations.width }))];
+  const entries: { minWidth: number; size: string }[] = [];
+  let current: unknown;
+  for (const { minWidth, width } of tiers) {
+    if (width !== undefined) current = width;
+    const size = px(current) === undefined ? "100vw" : `${px(current)}px`;
+    if (entries.at(-1)?.size !== size) entries.push({ minWidth, size });
+  }
+  return entries.reverse().map(({ minWidth, size }) => minWidth ? `(min-width:${minWidth}px) ${size}` : size).join(", ");
+}
+
 export function planManagedPublicRender(document: PageDocument, policy: ManagedPublicPolicy, parentOrigin: string, embeds: readonly PublishedEmbed[],
   assetManifest: readonly CmsPublicAsset[] | PublicAssetLookup = [], studioImageOrigin?: string, imageDimensions: PublicImageDimensions = new Map()) {
   const frames = new Set<string>(), images = new Set<string>(), media = new Set<string>();
@@ -159,6 +191,7 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
   const hasMain = (nodes: readonly PageNode[]): boolean => nodes.some((node) => node.type === "element" && (node.tag === "main" || hasMain(node.children)));
   let region: "before-main" | "content" = hasMain(document.body) ? "before-main" : "content";
   const imageHints: Record<string, PublicImageRenderHints> = {};
+  let heroBackground: { readonly style?: NodeStyle } | undefined;
   const embedByRef = new Map(embeds.map(({ refId, src }) => [refId, src.origin]));
   const assets = Array.isArray(assetManifest) ? publicAssetLookup(assetManifest, imageDimensions, parentOrigin) : assetManifest as PublicAssetLookup;
   const absolute = (url: string) => { try { return new URL(url, parentOrigin).href; } catch { return url; } };
@@ -176,6 +209,18 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
       frames.add(origin);
       managedEmbed = true;
       return node;
+    }
+    // main 自身の背景画像も本文として扱うため、背景画像の判定より前に main に入る。
+    if (node.type === "element" && node.tag === "main" && region === "before-main") region = "content";
+    // 背景画像（要素とコンポーネント）: main より前（共通のヘッダー）はそのまま、main の最初の背景画像は先に読み（preload）、
+    // それ以外は遅延読み込み。
+    if (node.type === "element" || node.type === "component") {
+      const backgroundTiers = [node.style?.base, ...(node.style?.responsive ?? []).map(({ declarations }) => declarations)];
+      if (backgroundTiers.some((values) => values?.backgroundImage && values.backgroundImage !== "none")) {
+        if (region === "before-main") { /* 最初の画面 */ }
+        else if (!heroBackground) heroBackground = node;
+        else imageHints[node.id] = { ...imageHints[node.id], lazyBackground: true };
+      }
     }
     if (node.type !== "element") return node;
     if (node.attrs?.["data-nw-overlay"] !== undefined) presentation = true;
@@ -201,7 +246,6 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
       return { type: "element", id: node.id, tag: "span", ...(node.style && { style: node.style }),
         children: [{ type: "text", text: caption }] };
     }
-    if (node.tag === "main" && region === "before-main") region = "content";
     const children = project(node.children);
     if (node.interaction?.type === "video-toggle") {
       const video = children[0];
@@ -220,6 +264,17 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
       delete attrs.srcSet;
       children[children.length - 1] = { ...original, attrs };
     }
+    // picture の source も img と同じく、変換した幅別の候補にする（原寸の 1 本のままだと、その幅の画面で原寸を読む）。
+    if (node.tag === "picture") {
+      const image = children.at(-1);
+      const imageSizes = image?.type === "element" && image.tag === "img" ? imageHints[image.id]?.sizes : undefined;
+      for (const source of children) {
+        if (source.type !== "element" || source.tag !== "source" || typeof source.attrs?.srcSet !== "string") continue;
+        const url = source.attrs.srcSet, intrinsicWidth = assets.size(absolute(url))?.width;
+        const candidates = kamakuraResponsiveImageSrcSet(url, intrinsicWidth) ?? (studioImageOrigin ? studioImageSrcSet(url, studioImageOrigin, intrinsicWidth) : null);
+        if (candidates) imageHints[source.id] = { srcSet: candidates, sizes: imageSizes ?? "100vw" };
+      }
+    }
     if (node.tag === "img") {
       if (!node.asset && attrs && typeof attrs.src === "string" && attrs.width === undefined && attrs.height === undefined) {
         const size = assets.size(absolute(attrs.src));
@@ -228,6 +283,7 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
       const assetUrl = node.asset ? assets.asset(node.asset)?.url : undefined;
       const imageSource = node.asset ? (resource(assetUrl) ? assetUrl : undefined) : typeof attrs?.src === "string" ? attrs.src : undefined;
       const hints: PublicImageRenderHints = {};
+      let candidateSizes = false;
       if (!attrs?.srcSet && imageSource) {
         // 画像そのものの幅（素材の記録）。分かれば、それより広い候補を出さない。
         const intrinsicWidth = (node.asset ? assets.asset(node.asset)?.width : assets.size(absolute(imageSource))?.width) ?? undefined;
@@ -235,10 +291,10 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
           ?? (studioImageOrigin ? studioImageSrcSet(imageSource, studioImageOrigin, intrinsicWidth) : null);
         if (candidates) {
           hints.srcSet = candidates;
-          hints.sizes = "100vw";
+          candidateSizes = true;
           if (!node.asset && attrs && typeof attrs.src === "string") attrs.src = kamakuraResponsiveImageUrl(attrs.src) ?? attrs.src;
         }
-      } else if (attrs?.srcSet) hints.sizes = "100vw";
+      } else if (attrs?.srcSet) candidateSizes = true;
 
       const hasSource = !!imageSource || typeof attrs?.srcSet === "string";
       if (region === "before-main") { /* 最初の画面にあるので既定の読み込みのまま */ }
@@ -248,6 +304,11 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
       } else if (hasSource) {
         if (attrs?.loading === undefined) hints.loading = "lazy";
         if (attrs?.decoding === undefined) hints.decoding = "async";
+      }
+      // 遅延読み込みの画像は、ブラウザが実際の表示幅で候補を選ぶ（sizes=auto）。それ以外は節点の幅から見込む。
+      if (candidateSizes) {
+        const lazy = (hints.loading ?? attrs?.loading) === "lazy";
+        hints.sizes = `${lazy ? "auto, " : ""}${layoutImageSizes(node.style)}`;
       }
       if (Object.keys(hints).length) imageHints[node.id] = hints;
     }
@@ -292,22 +353,50 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
     if (!asset || !source) continue;
     const optimized = target === "video" ? null : target === "ogImage"
       ? kamakuraOgImageUrl(asset.url) : kamakuraResponsiveImageUrl(asset.url);
-    resolvedAssets[key] = { src: optimized ?? asset.url, ...(asset.width === null ? {} : { width: asset.width }), ...(asset.height === null ? {} : { height: asset.height }) };
+    const variants = target === "background" ? responsiveImageVariants(asset.url, asset.width ?? undefined, studioImageOrigin) : null;
+    resolvedAssets[key] = { ...resolvedAssets[key], src: resolvedAssets[key]?.src ?? optimized ?? asset.url, ...(asset.width === null ? {} : { width: asset.width }),
+      ...(asset.height === null ? {} : { height: asset.height }), ...(variants?.length ? { variants } : {}) };
     if (target === "video") media.add(source);
     else if (target !== "ogImage") images.add(source);
   }
   const scriptUrls = [managedEmbed ? publicScriptPaths.nihoEmbeds : null, presentation ? publicScriptPaths.presentation : null]
     .flatMap((path) => path ? [new URL(path, parentOrigin)] : []);
+  const lazyBackgrounds = Object.values(imageHints).some(({ lazyBackground }) => lazyBackground);
   return {
     document: rendered,
     assets: resolvedAssets,
     imageHints,
+    /** head に出す、最初の背景画像の先読み（画面の幅の段ごと）。 */
+    preloads: heroBackground ? backgroundPreloads(heroBackground.style, resolvedAssets) : "",
+    /** 背景画像を遅延読み込みにするときの CSS（公開 CSS に足す）。 */
+    css: lazyBackgrounds ? LAZY_BACKGROUND_CSS : "",
     head: (measurementId: string | null, fontSources?: readonly string[], styleSources?: readonly string[]) => managedPublicHead({
       measurementId, scriptUrls, frameSources: frames, imageSources: images, mediaSources: media, ...(fontSources ? { fontSources } : {}),
       ...(styleSources ? { styleSources } : {}),
-      inlineStyles: true, resolveEmbed: managedEmbed
+      inlineStyles: true, resolveEmbed: managedEmbed, lazyBackgrounds
     })
   };
+}
+
+/**
+ * 最初の背景画像の preload。CSS の中の画像はブラウザの先読みに見えないため、head で先に読ませる。
+ * 基本の段の画像が効く幅の段ごとに、CSS の image-set と同じ版を imagesrcset で出す。
+ */
+function backgroundPreloads(style: NodeStyle | undefined, assets: Readonly<Record<string, ResolvedAsset>>): string {
+  const reference = style?.base?.backgroundImage;
+  if (!reference || reference === "none") return "";
+  const resolved = assets[assetKey(reference.asset)];
+  if (!resolved) return "";
+  const attr = (value: string) => value.replaceAll("&", "&amp;").replaceAll('"', "&quot;");
+  if (!resolved.variants?.length) return `<link rel="preload" as="image" href="${attr(resolved.src)}" fetchpriority="high">`;
+  // 広い段で別の背景画像に替わるなら、その幅より狭い段だけ。
+  const until = Math.min(...(style?.responsive ?? []).filter(({ declarations }) => declarations.backgroundImage !== undefined).map(({ minWidth }) => minWidth), Infinity);
+  return BACKGROUND_IMAGE_BANDS.filter(({ min }) => min < until).map(({ min, max }, index, bands) => {
+    const last = index === bands.length - 1, upper = Math.min(last && until === Infinity ? Infinity : max, until - 1);
+    const media = [min ? `(min-width:${min}px)` : "", upper !== Infinity ? `(max-width:${upper}px)` : ""].filter(Boolean).join(" and ");
+    const srcset = backgroundImageCandidates(resolved.variants!, max).map(({ src, density }) => `${src} ${density}x`).join(", ");
+    return `<link rel="preload" as="image" imagesrcset="${attr(srcset)}" media="${media}" fetchpriority="high">`;
+  }).join("");
 }
 
 export const managedPublicBlocks = {

@@ -55,7 +55,7 @@ test("directory is independent from management and supports two Projects, search
     await act(async () => editorButton.focus()); assert.equal(app.calls.preloads[0].site.id, "site_two");
     await act(async () => editorButton.click()); assert.equal(app.calls.editors[0].site.id, "site_two");
     await app.rerender({ editorAction: "pending" });
-    assert.equal(rows()[0].querySelectorAll(".pv-project-menu button")[1].textContent, "エディター接続待ち");
+    assert.equal(rows()[0].querySelectorAll(".pv-project-menu button")[1].textContent, "デザインエディタ接続待ち");
     await app.rerender({ editorAction: "hidden", memberDetails: "hidden", createAction: "disabled" });
     assert.equal(rows()[0].querySelectorAll(".pv-project-menu button").length, 1);
     assert.equal([...document.querySelectorAll("th")].some((node) => node.textContent === "メンバー"), false);
@@ -118,7 +118,7 @@ test("directory empty, loading, failed, forbidden and retry states never retain 
     mode = "failed"; await returnToTab(); assert.equal(cards().length, 0); assert.ok(document.querySelector('[role="alert"]'));
     assert.equal(document.body.textContent.includes("private internal"), false);
     mode = "forbidden"; await click("再試行"); assert.ok(document.body.textContent.includes("権限がありません")); assert.equal(cards().length, 0);
-    assert.equal(button("エディター"), undefined);
+    assert.equal(button("デザインエディタ"), undefined);
     mode = "ready"; await click("再試行"); assert.equal(cards().length, 2);
   } finally { await app.cleanup(); }
 });
@@ -247,6 +247,21 @@ test("dashboard members are read-only with roles, host fallback, empty, unavaila
     await click("メンバー"); assert.ok(document.querySelector(".pv-panel [role=alert]").textContent.includes("メンバーを取得できませんでした")); assert.ok(button("再試行"));
     assert.equal(document.querySelector(".pv-member-table"), null);
     await click("ダッシュボード"); assert.ok(document.body.textContent.includes("公開中"));
+  } finally { await app.cleanup(); }
+});
+
+test("dashboard shows the host member management in Members and hands it the read-only list for people who cannot manage", async () => {
+  const selected = project();
+  let manage = true;
+  const membersContent = (list) => manage ? createElement("div", { id: "host-members" }, createElement("button", { type: "button" }, "メンバーを招待")) : createElement("div", { id: "host-readonly" }, list);
+  const app = await setup(ProjectDashboard, { project: selected, adapter: dashboardAdapter(async () => dashboard(selected)), membersContent, settingsContent: createElement("p", { id: "settings-body" }, "設定") });
+  try {
+    await click("メンバー");
+    assert.ok(document.querySelector(".pv-members-content #host-members")); assert.ok(button("メンバーを招待"));
+    assert.equal(button("プロジェクト設定を開く"), undefined, "招待のためにプロジェクト設定へ移らない");
+    manage = false; await app.rerender({ membersContent: (list) => membersContent(list) });
+    assert.ok(document.querySelector("#host-readonly .pv-members"), "管理できない人には読み取り専用の一覧を出す");
+    assert.ok(document.body.textContent.includes("メンバー（1名）")); assert.equal(document.body.textContent.includes("プロジェクト設定で行います"), false);
   } finally { await app.cleanup(); }
 });
 

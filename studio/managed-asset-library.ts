@@ -1,4 +1,4 @@
-import { parseAssetListResult, parseAssetProviders, parseAssetUploadResult, parseResolvedAssets, type AssetLibraryAdapter } from "../src/assets.js";
+import { parseAssetListResult, parseAssetProviders, parseAssetUpdateResult, parseAssetUploadResult, parseResolvedAssets, type AssetLibraryAdapter } from "../src/assets.js";
 
 /** Studio 内サイトの画像ライブラリ。素材 API（/api/edit/v2/.../assets.*）を同じ Access 認証で呼ぶ。 */
 export function createManagedAssetLibrary(siteId: string): AssetLibraryAdapter {
@@ -51,7 +51,20 @@ export function createManagedAssetLibrary(siteId: string): AssetLibraryAdapter {
       assertSite(request.siteId);
       return parseAssetProviders((await list({ limit: 1 }, signal)).providers);
     },
-    updateAsset: async () => ({ status: "rejected", reason: "permission" }),
+    // アップロードした画像の名前と既定の代替テキストを変える（取り込んだ画像は読み取り専用）。版を照合し、違えば conflict。
+    async updateAsset(request, signal) {
+      assertSite(request.siteId);
+      if (request.reference.provider !== "studio-upload") return { status: "rejected", reason: "permission" };
+      const response = await fetch(operation(`assets.update/studio-upload/${encodeURIComponent(request.reference.id)}`), {
+        method: "PUT", signal, cache: "no-store", credentials: "same-origin",
+        headers: { Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify({ expectedVersion: request.expectedVersion, changes: request.changes })
+      });
+      if (response.status === 409) return { status: "conflict" };
+      if (response.status === 403) return { status: "rejected", reason: "permission" };
+      if (response.status === 400) return { status: "rejected", reason: "invalid" };
+      if (!response.ok) throw new Error("素材の情報を保存できませんでした。");
+      return parseAssetUpdateResult(await json(response), siteId);
+    },
     listAssetUsages: async () => [],
     deleteAsset: async () => ({ status: "rejected", reason: "permission" }),
     async resolveAssets(request, signal) {

@@ -114,6 +114,8 @@ tokens は最大 128 件です。名前は小文字英字から始まる英数�
 
 枠線幅は `borderWidth` で四辺共通の幅を指定し、`borderTopWidth` / `borderRightWidth` / `borderBottomWidth` / `borderLeftWidth` で各辺を上書きできます。辺ごとの指定は、同じ段の共通指定より優先します。各プロパティは非負の長さまたは `length` token を受け付け、幅の上限は他の長さと同じです。生の CSS 値は保存しません。
 
+角丸の `borderRadius` は 1〜4 個の非負の長さに加えて、`<1〜4 個> / <1〜4 個>` の楕円の指定（小石のような形。`58% 42% 53% 47% / 46% 54% 46% 54%`）を受け付けます。`aspectRatio` は `auto`、正の数（`1.5`）、`<数> / <数>`（各数は 10,000 以下）です。`objectPosition` は `backgroundPosition` と同じ値（キーワードか 0〜100% を 1〜2 個）です。`clipShape` は形の名前だけを保存し、trusted code が持つ閉じた一覧（`none`、角の丸い家の形の `house`）から `clip-path` を生成します。任意の SVG・path・URL は受け付けません。形は要素の大きさに合わせて伸び、使わないページの CSS は変わりません。
+
 表示を壊す過大値は拒否します。長さの上限は px が 10,000、rem / em / ch が 1,000、% / vh / dvh / vw / vmin / vmax が 1,000 です（負値は絶対値で判定）。数値だけの指定（px として扱うプロパティ）と length token も同じ上限です。`zIndex` は `auto` か絶対値 9,999 以下の整数です。
 
 文字の見た目には次の閉じた値を使えます。

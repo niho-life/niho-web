@@ -21,7 +21,7 @@ test("diffDocuments reports title, meta, tokens, text, attributes, props and sty
   after.body[0].style.responsive[0].declarations.maxWidth = "72rem";
   const changes = diffDocuments(before, after);
   assert.deepEqual(paths(changes), [
-    "ページタイトル", "説明文", "ソーシャルカバー", "ファビコン", "検索エンジンに表示しない", "構造化データ",
+    "ページタイトル", "説明文", "ソーシャルカバー", "ファビコン", "このページを検索に出さない", "構造化データ",
     "トークン @ink", "トークン @accent", "トークン @space",
     "section#hero の見た目（共通）: color", "section#hero の見た目（共通）: padding", "section#hero の見た目（768px以上）: maxWidth",
     "h1#heading のテキスト", "a#link の href", "Notice#notice の heading"
@@ -29,7 +29,7 @@ test("diffDocuments reports title, meta, tokens, text, attributes, props and sty
   const by = Object.fromEntries(changes.map((change) => [change.path, change]));
   assert.deepEqual(by["説明文"], { path: "説明文", before: "（なし）", after: "説明" });
   assert.equal(by["ソーシャルカバー"].after, "/cover.png（海）");
-  assert.deepEqual([by["検索エンジンに表示しない"].before, by["検索エンジンに表示しない"].after], ["表示する", "表示しない"]);
+  assert.deepEqual([by["このページを検索に出さない"].before, by["このページを検索に出さない"].after], ["出す", "出さない"]);
   assert.equal(by["構造化データ"].after, "organization, localBusiness");
   assert.deepEqual([by["トークン @ink"].before, by["トークン @ink"].after], ["#172d25", "#000000"]);
   assert.equal(by["トークン @space"].after, "（なし）");

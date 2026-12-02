@@ -27,6 +27,9 @@ const canvasTokenValue = (name) => [...frame().contentDocument.querySelectorAll(
 async function click(target) { assert.ok(target); await act(async () => target.click()); await flush(); }
 async function clickLayer(label, scope = document) { const target = await findLayer(() => button(label, scope), click, scope); assert.ok(target, label); await click(target); }
 async function key(target, value) { assert.ok(target); await act(async () => target.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: value, bubbles: true }))); await flush(); }
+/** 表示幅を変える。編集する段は表示幅の段（右パネル上の帯に出る）。 */
+async function showWidth(value) { await change(document.querySelector('[aria-label="表示幅"]'), String(value)); }
+const band = () => right().querySelector(".e-tierbar")?.textContent;
 async function editorTab(name) { const target = [...document.querySelectorAll('.e-inspector-tabs [role="tab"]')].find((node) => node.textContent === name); assert.ok(target, name); if (target.getAttribute("aria-selected") !== "true") await click(target); }
 async function canvasClick(selector) { const view = frame().contentWindow, target = view.document.querySelector(selector); assert.ok(target, selector); await act(async () => target.dispatchEvent(new view.MouseEvent("click", { bubbles: true, cancelable: true }))); await flush(); }
 async function type(target, value) {
@@ -241,67 +244,44 @@ test("a menu span with a line break edits only its own document, preserves its l
   } finally { await app.cleanup(); }
 });
 
-test("a tablet override is shown in the tier color, can be reset, and matches the published CSS after reload", async () => {
+test("the edited tier follows the shown width; a tablet override is marked, reset to the wider value and published", async () => {
   const app = await setup();
   try {
-    await clickLayer("section · hero"); await editorTab("ボックス"); await change(input("幅", right()), "80%");
-    const pressedTier = () => document.querySelector('[aria-label="編集する幅"] [aria-pressed="true"]').textContent;
-    await change(document.querySelector('[aria-label="表示幅"]'), "375");
-    assert.equal(pressedTier(), "基本", "表示幅を変えても編集する段は変わらない");
-    await click(button("タブレット 768px〜", right()));
-    await change(document.querySelector('[aria-label="表示幅"]'), "1440"); assert.equal(pressedTier(), "タブレット 768px〜");
-    assert.ok(document.querySelector(".e-tier-note").textContent.includes("表示中: 1440px（PC の段）"));
-    assert.ok(button("表示中の段を編集（PC 1280px〜）", right()));
-    await change(document.querySelector('[aria-label="表示幅"]'), "375"); assert.equal(pressedTier(), "タブレット 768px〜");
-    assert.ok(right().textContent.includes("表示中の 375px にはこの指定は反映されません"));
-    assert.ok(right().textContent.includes("768px 以上に適用。PC 1280px〜 で上書きした項目を除きます。"));
-    await click(button("768px で表示", right()));
-    assert.equal(frame().style.width, "768px"); assert.ok(!right().textContent.includes("反映されません"));
+    await clickLayer("section · hero"); await editorTab("ボックス");
+    assert.equal(band(), "PC 1280px〜 を編集中");
+    // PC で変えた値は、別の値を持たない狭い段にも効く。
+    await change(input("幅", right()), "80%");
+    await showWidth(375); assert.equal(band(), "〜767px を編集中"); assert.equal(input("幅", right()).value, "80");
+    await showWidth(768); assert.equal(band(), "タブレット 768px〜 を編集中");
     assert.ok(document.querySelector(".e-tier-note").textContent.includes("表示中: 768px（タブレット の段）"));
-    assert.equal(button("表示中の段を編集（タブレット 768px〜）", right()), undefined);
-    assert.equal(input("幅", right()).placeholder, "80%");
-    const hint = field("幅", right()).querySelector(".e-hint");
-    assert.equal(hint.querySelector('[aria-hidden="true"]').textContent, "継承: 基本"); assert.equal(hint.title, "基本から継承");
-    assert.equal(input("幅", right()).getAttribute("aria-describedby"), hint.id);
     const direction = () => right().querySelector('[role="group"][aria-label="方向"]');
+    assert.ok(!direction().closest(".e-row").classList.contains("e-own"));
+    // タブレットで変えると、タブレットと同じ値だったスマホも変わる。PC には前の値を書いて保つ。
     await click(direction().querySelector('[aria-label="横"]'));
     const row = direction().closest(".e-row");
-    assert.ok(row.classList.contains("e-own")); assert.ok(row.textContent.includes("保存前"));
-    assert.ok(canvasCss().includes("flex-direction:var(--nw-Node-hero-responsive-768-flexDirection);"));
-    assert.equal(canvasNodeValue("hero", "--nw-Node-hero-responsive-768-flexDirection"), "row");
-    await click(button("方向のこの幅の指定を解除", right()));
-    assert.ok(!canvasCss().includes("--nw-Node-hero-responsive-768-flexDirection")); assert.ok(!direction().closest(".e-row").classList.contains("e-own"));
+    assert.ok(row.classList.contains("e-own"), "PC と違う値はこの段の上書き"); assert.ok(row.textContent.includes("保存前"));
+    assert.equal(canvasNodeValue("hero", "--nw-Node-hero-base-flexDirection"), "row");
+    assert.equal(canvasNodeValue("hero", "--nw-Node-hero-responsive-1280-flexDirection"), "column");
+    // ⟲ で PC と同じ値に戻すと、元の指定に戻る。
+    await click(button("方向を広い幅と同じ値に戻す", right()));
+    assert.ok(!canvasCss().includes("--nw-Node-hero-responsive-1280-flexDirection")); assert.ok(!direction().closest(".e-row").classList.contains("e-own"));
+    assert.equal(canvasNodeValue("hero", "--nw-Node-hero-base-flexDirection"), "column");
     await click(direction().querySelector('[aria-label="横"]'));
-    // 選択を変えても段は維持する。
-    await clickLayer("h1 · heading"); assert.equal(document.querySelector('[aria-label="編集する幅"] [aria-pressed="true"]').textContent, "タブレット 768px〜");
+    // 選択を変えても、表示幅の段のまま。
+    await clickLayer("h1 · heading"); assert.equal(band(), "タブレット 768px〜 を編集中");
     await click(button("下書き保存"));
-    assert.deepEqual(app.calls.saves[0].document.body[0].style.responsive, [{ minWidth: 768, declarations: { maxWidth: "64rem", margin: "0 auto", flexDirection: "row" } }]);
-    assert.equal(app.calls.saves[0].document.body[0].style.base.width, "80%");
+    const saved = app.calls.saves[0].document.body[0].style;
+    assert.equal(saved.base.width, "80%"); assert.equal(saved.base.flexDirection, "row");
+    assert.deepEqual(saved.responsive, [{ minWidth: 768, declarations: { maxWidth: "64rem", margin: "0 auto" } }, { minWidth: 1280, declarations: { flexDirection: "column" } }]);
     await reloadEditor();
     const html = renderPageToHtml(app.stored()), published = html.match(/<style data-nw-style="[^"]+">([^]*?)<\/style>/)[1];
-    assert.ok(published.includes("@media (min-width:768px)") && published.includes("flex-direction:row;"));
-    assert.ok(canvasCss().includes("flex-direction:var(--nw-Node-hero-responsive-768-flexDirection);"));
-    assert.equal(canvasNodeValue("hero", "--nw-Node-hero-responsive-768-flexDirection"), "row");
+    assert.ok(published.includes("@media (min-width:1280px)") && published.includes("flex-direction:column;") && published.includes("flex-direction:row;"));
+    assert.equal(canvasNodeValue("hero", "--nw-Node-hero-responsive-1280-flexDirection"), "column");
     assert.notEqual(canvasCss(), published, "the editor keeps dynamic values on canvas nodes while public CSS stays static");
   } finally { await app.cleanup(); }
 });
 
-test("editing a lower tier says so when a higher tier's value is what the shown width uses", async () => {
-  const page = structuredClone(fixture);
-  page.body[0].style.responsive = [{ minWidth: 768, declarations: { width: "50%" } }];
-  const app = await setup({ document: page });
-  try {
-    await clickLayer("section · hero"); await editorTab("ボックス");
-    await change(document.querySelector('[aria-label="表示幅"]'), "1440");
-    await change(input("幅", right()), "80%");
-    const notice = document.querySelector(".e-notice")?.textContent ?? "";
-    assert.ok(notice.includes("すべての幅に保存しました"), notice);
-    assert.ok(notice.includes("表示中の 1440px では タブレット 768px〜 の値が使われる"), notice);
-    assert.ok(notice.includes("表示中の段を編集"), notice);
-  } finally { await app.cleanup(); }
-});
-
-test("editing a lower tier says nothing when no higher tier overrides the property", async () => {
+test("editing at PC with no narrower override writes all widths without a notice", async () => {
   const app = await setup();
   try {
     await clickLayer("section · hero"); await editorTab("ボックス");
@@ -311,31 +291,25 @@ test("editing a lower tier says nothing when no higher tier overrides the proper
   } finally { await app.cleanup(); }
 });
 
-test("the compact tier disclosure and explicit alignment controls keep viewport, axis, undo and position behavior", async () => {
+test("the tier band and explicit alignment controls keep viewport, axis, undo and position behavior", async () => {
   const source = structuredClone(fixture);
   Object.assign(source.body[0].style.base, { flexDirection: "row-reverse", justifyContent: "flex-start", alignItems: "flex-end", position: "static", zIndex: 2, overflow: "hidden" });
   const app = await setup({ document: source });
   try {
     await clickLayer("section · hero"); await editorTab("ボックス");
-    const tierDetails = right().querySelector(".e-tier-details");
-    assert.equal(tierDetails.open, false, "tier controls start collapsed");
-    assert.match(tierDetails.querySelector("summary").textContent, /編集\s*基本/);
-    const tierSummary = tierDetails.querySelector("summary");
-    assert.match(tierSummary.textContent, /表示\s*1280px/);
-    assert.equal(tierSummary.querySelector(".e-tier-summary > span:nth-child(2)")?.getAttribute("title"), "表示 1280px · PC 1280px〜");
-    assert.ok(tierDetails.querySelector('[aria-label="編集する幅"]'), "all tier controls remain in the disclosure");
-    await click(tierDetails.querySelector("summary")); assert.equal(tierDetails.open, true);
-    await click(button("タブレット 768px〜", tierDetails));
-    assert.ok(button("表示中の段を編集（PC 1280px〜）", right()), "a tier mismatch has an explicit action");
+    // 段を選ぶ箱は無く、表示幅の段を細い帯で示す。
+    assert.equal(right().querySelector(".e-tier-details"), null); assert.equal(right().querySelector('[aria-label="編集する幅"]'), null);
+    assert.equal(band(), "PC 1280px〜 を編集中");
+    await showWidth(768); assert.equal(band(), "タブレット 768px〜 を編集中");
 
     const placement = right().querySelector('[role="group"][aria-label="9点配置"]');
-    const placementRow = placement.closest(".e-row");
-    assert.ok(placementRow.textContent.includes("継承: 基本"), "alignment keeps inherited status visible");
+    assert.ok(!placement.closest(".e-row").classList.contains("e-own"), "PC と同じ値は上書きではない");
     assert.equal(right().querySelector('[aria-label="横方向を右に揃える"]').getAttribute("aria-pressed"), "true", "row-reverse is converted to the visual horizontal axis");
     assert.equal(right().querySelector('[aria-label="縦方向を下に揃える"]').getAttribute("aria-pressed"), "true");
     await click(right().querySelector('[aria-label="横方向を左に揃える"]'));
-    assert.match(canvasCss(), /@media \(min-width:768px\)\{[^}]*hero"\]\{[^}]*justify-content:var\(--nw-Node-hero-responsive-768-justifyContent\);/);
-    assert.equal(canvasNodeValue("hero", "--nw-Node-hero-responsive-768-justifyContent"), "flex-end");
+    // タブレットとスマホに書き、PC に前の値を残す。
+    assert.equal(canvasNodeValue("hero", "--nw-Node-hero-base-justifyContent"), "flex-end");
+    assert.equal(canvasNodeValue("hero", "--nw-Node-hero-responsive-1280-justifyContent"), "flex-start");
     await click(button("元に戻す"));
     assert.equal(right().querySelector('[aria-label="横方向を右に揃える"]').getAttribute("aria-pressed"), "true", "axis edits remain one undo step");
 
@@ -349,12 +323,10 @@ test("the compact tier disclosure and explicit alignment controls keep viewport,
     const verticalBottom = right().querySelector('[aria-label="縦方向を下に揃える"]');
     verticalBottom.focus(); await key(verticalBottom, "ArrowUp");
     assert.equal(document.activeElement.getAttribute("aria-label"), "縦方向を中央に揃える");
-    assert.match(canvasCss(), /@media \(min-width:768px\)\{[^}]*hero"\]\{[^}]*align-items:var\(--nw-Node-hero-responsive-768-alignItems\);[^}]*justify-content:var\(--nw-Node-hero-responsive-768-justifyContent\);/);
-    assert.equal(canvasNodeValue("hero", "--nw-Node-hero-responsive-768-alignItems"), "center");
-    assert.equal(canvasNodeValue("hero", "--nw-Node-hero-responsive-768-justifyContent"), "center");
+    assert.equal(canvasNodeValue("hero", "--nw-Node-hero-base-alignItems"), "center");
+    assert.equal(canvasNodeValue("hero", "--nw-Node-hero-base-justifyContent"), "center");
     await click(button("均等に配置", right()));
-    assert.match(canvasCss(), /@media \(min-width:768px\)\{[^}]*hero"\]\{[^}]*justify-content:var\(--nw-Node-hero-responsive-768-justifyContent\);/);
-    assert.equal(canvasNodeValue("hero", "--nw-Node-hero-responsive-768-justifyContent"), "space-between");
+    assert.equal(canvasNodeValue("hero", "--nw-Node-hero-base-justifyContent"), "space-between");
 
     assert.deepEqual([...right().querySelectorAll(".e-sec>h3")].map((node) => node.textContent), ["レイアウト", "外観", "位置"]);
     for (const caption of ["マージン", "パディング", "ギャップ", "配置の基準", "重ね順", "はみ出し"]) assert.ok(field(caption, right()), caption);
@@ -362,9 +334,11 @@ test("the compact tier disclosure and explicit alignment controls keep viewport,
     assert.equal(input("上から", right()), undefined, "offsets stay conditional while position is static");
     await change(input("配置の基準", right()), "absolute"); assert.ok(input("上から", right()));
     await click(button("下書き保存"));
-    const tablet = app.calls.saves[0].document.body[0].style.responsive.find((entry) => entry.minWidth === 768).declarations;
-    assert.deepEqual({ direction: tablet.flexDirection, horizontal: tablet.alignItems, vertical: tablet.justifyContent, position: tablet.position },
+    const style = app.calls.saves[0].document.body[0].style, pc = style.responsive.find((entry) => entry.minWidth === 1280).declarations;
+    assert.deepEqual({ direction: style.base.flexDirection, horizontal: style.base.alignItems, vertical: style.base.justifyContent, position: style.base.position },
       { direction: "column-reverse", horizontal: "center", vertical: "space-between", position: "absolute" });
+    assert.deepEqual({ direction: pc.flexDirection, horizontal: pc.alignItems, vertical: pc.justifyContent, position: pc.position },
+      { direction: "row-reverse", horizontal: "flex-end", vertical: "flex-start", position: "static" }, "PC は前の見た目のまま");
   } finally { await app.cleanup(); }
 });
 
@@ -405,21 +379,20 @@ test("flex width and dvh height round-trip through the inspector, undo, and publ
   } finally { await app.cleanup(); }
 });
 
-test("a wider breakpoint can switch an inherited flex ratio to a fixed width and undo it", async () => {
+test("at the tablet width a flex ratio switches to a fixed width for tablet and phone while PC keeps the ratio", async () => {
   const source = structuredClone(fixture);
   source.body[0].style.base.flexDirection = "row";
   source.body[0].children[0].style = { base: { width: "auto", flexGrow: 2, flexBasis: "0px" } };
   const app = await setup({ document: source });
   try {
-    await clickLayer("h1 · heading"); await editorTab("ボックス");
-    await click(button("タブレット 768px〜", right()));
+    await clickLayer("h1 · heading"); await editorTab("ボックス"); await showWidth(768);
     assert.equal(field("幅", right()).querySelector("select").value, "u:flex");
     await change(field("幅", right()).querySelector("select"), "u:px");
     await click(button("下書き保存"));
     const node = app.calls.saves[0].document.body[0].children[0];
-    assert.deepEqual(node.style.base, { width: "auto", flexGrow: 2, flexBasis: "0px" });
-    assert.deepEqual(node.style.responsive, [{ minWidth: 768, declarations: { width: 2, flexGrow: 0, flexBasis: "auto" } }]);
-    assert.match(renderPageToHtml(app.stored()), /@media \(min-width:768px\)\{(?:[^{}]*\{[^{}]*\})*[^{}]*\{[^{}]*flex-basis:auto;flex-grow:0;width:2px;/);
+    assert.deepEqual(node.style.base, { width: 2 });
+    assert.deepEqual(node.style.responsive, [{ minWidth: 1280, declarations: { width: "auto", flexGrow: 2, flexBasis: "0px" } }]);
+    assert.match(renderPageToHtml(app.stored()), /@media \(min-width:1280px\)\{(?:[^{}]*\{[^{}]*\})*[^{}]*\{[^{}]*flex-basis:0px;flex-grow:2;width:auto;/);
   } finally { await app.cleanup(); }
 });
 
@@ -454,20 +427,21 @@ test("height flex divides a vertical parent's remaining space and switches back 
   } finally { await app.cleanup(); }
 });
 
-test("a wider breakpoint overrides inherited height flex without leaving the inherited grow active", async () => {
+test("at PC a height flex from the phone value switches to a fixed height without leaving the phone grow active", async () => {
   const source = structuredClone(fixture);
-  source.body[0].children[0].style = { base: { height: "auto", flexGrow: 2, flexBasis: "0px" } };
+  source.body[0].children[0].style = { base: { height: "auto", flexGrow: 2, flexBasis: "0px" }, responsive: [{ minWidth: 768, declarations: { flexGrow: 3 } }] };
   const app = await setup({ document: source });
   try {
     await clickLayer("h1 · heading"); await editorTab("ボックス");
-    await click(button("タブレット 768px〜", right()));
     const heightUnit = () => field("高さ", right()).querySelector("select");
     assert.equal(heightUnit().value, "u:flex");
     await change(heightUnit(), "u:px");
     await click(button("下書き保存"));
+    // スマホは別の値（flex 2）なので残す。タブレットから上は固定の高さにし、スマホの flex を引き継がない（初期値を書く）。
     const node = app.calls.saves[0].document.body[0].children[0];
-    assert.deepEqual(node.style.responsive, [{ minWidth: 768, declarations: { height: 2, flexGrow: 0, flexBasis: "auto" } }]);
-    assert.match(renderPageToHtml(app.stored()), /@media \(min-width:768px\)\{(?:[^{}]*\{[^{}]*\})*[^{}]*\{[^{}]*flex-basis:auto;flex-grow:0;height:2px;/);
+    assert.deepEqual(node.style.base, { height: "auto", flexGrow: 2, flexBasis: "0px" });
+    assert.deepEqual(node.style.responsive, [{ minWidth: 768, declarations: { height: 3, flexGrow: 0, flexBasis: "auto" } }]);
+    assert.match(renderPageToHtml(app.stored()), /@media \(min-width:768px\)\{(?:[^{}]*\{[^{}]*\})*[^{}]*\{[^{}]*flex-basis:auto;flex-grow:0;height:3px;/);
   } finally { await app.cleanup(); }
 });
 
@@ -492,7 +466,7 @@ test("invalid width and color values are rejected and the previous values are sa
 test("switching margins between one value and four sides is undone in one step", async () => {
   const app = await setup();
   try {
-    await clickLayer("section · hero"); await editorTab("ボックス"); await click(button("タブレット 768px〜", right()));
+    await clickLayer("section · hero"); await editorTab("ボックス"); await showWidth(768);
     assert.equal(input("マージン", right()).value, "0 auto");
     await click(button("マージンを上下左右で個別に指定", right()));
     assert.equal(input("マージン", right()), undefined);
@@ -510,6 +484,30 @@ test("switching margins between one value and four sides is undone in one step",
     assert.equal(input("左のマージン", right()).value, "24");
     await click(button("下書き保存"));
     assert.deepEqual(app.calls.saves[0].document.body[0].style.responsive[0].declarations, { maxWidth: "64rem", marginTop: "0", marginRight: "auto", marginBottom: "0", marginLeft: 24 });
+  } finally { await app.cleanup(); }
+});
+
+test("pebble corners, a house clip and an aspect ratio are chosen from the inspector, shown on the canvas and saved", async () => {
+  const app = await setup();
+  const saved = (property) => { const style = app.calls.saves.at(-1).document.body[0].style; return [style.base, ...(style.responsive ?? []).map((entry) => entry.declarations)].find((values) => values?.[property] !== undefined)?.[property]; };
+  try {
+    await clickLayer("section · hero"); await editorTab("ボックス");
+    assert.equal(field("角の形", right()), undefined);
+    await click(button("角丸を楕円（小石の形）で指定", right()));
+    assert.ok(field("角の形", right())); assert.equal(field("角丸", right()), undefined);
+    await change(field("角の形", right()).querySelector("select"), "k:58% 42% 53% 47% / 46% 54% 46% 54%");
+    assert.equal(field("角の形", right()).querySelector("select").value, "k:58% 42% 53% 47% / 46% 54% 46% 54%");
+    await change(input("角の形", right()), "50% 40% / 30% 60%");
+    assert.equal(input("角の形", right()).value, "50% 40% / 30% 60%");
+    await change(input("形で切り抜く", right()), "house");
+    await change(field("縦横比", right()).querySelector("select"), "k:16 / 9");
+    assert.ok(canvasCss().includes("clip-path:var(--nw-Node-hero-"), "the canvas reads the clip from the node value");
+    assert.match(frame().contentDocument.querySelector('[data-nw-node="hero"]').getAttribute("style"), /polygon\(5% 100%/);
+    await click(button("下書き保存"));
+    assert.equal(saved("borderRadius"), "50% 40% / 30% 60%"); assert.equal(saved("clipShape"), "house"); assert.equal(saved("aspectRatio"), "16 / 9");
+    // 楕円をやめると、横の半径の先頭を全体の角丸にする。
+    await click(button("角丸を楕円（小石の形）で指定", right()));
+    assert.equal(field("角の形", right()), undefined); assert.equal(input("角丸", right()).value, "50");
   } finally { await app.cleanup(); }
 });
 
@@ -549,7 +547,7 @@ test("text styles are applied from the style panel, shown as inherited values an
     assert.ok(field("文字サイズ", right()).textContent.includes("継承: テキスト 1"));
     assert.equal(field("文字サイズ", right()).querySelector(".e-hint").title, "テキストスタイル『テキスト 1』から継承");
     assert.ok(field("文字の太さ", right()).textContent.includes("継承: テキスト 1 · 標準"));
-    assert.equal(input("文字サイズ", right()).placeholder, "16");
+    assert.equal(input("文字サイズ", right()).placeholder, "20", "表示中の PC で効くテキストスタイルの値");
     const before = canvasCss().replace(/\n/g, "");
     await click(button("切り離す", field("テキストスタイル", right())));
     assert.equal(input("テキストスタイル", right()).value, "");
@@ -566,32 +564,31 @@ test("text styles are applied from the style panel, shown as inherited values an
   } finally { await app.cleanup(); }
 });
 
-test("editing only below the next tier keeps wider widths, is undone in one step and reaches the published CSS", async () => {
+test("editing at the phone width keeps wider widths, is undone in one step and reaches the published CSS", async () => {
   const app = await setup();
   try {
-    await clickLayer("section · hero"); await editorTab("ボックス");
+    await clickLayer("section · hero"); await editorTab("ボックス"); await showWidth(375);
+    assert.equal(band(), "〜767px を編集中");
     const direction = () => right().querySelector('[role="group"][aria-label="方向"]');
     await click(direction().querySelector('[aria-label="横"]'));
-    await click(button("〜767px だけ", right()));
-    assert.ok(right().textContent.includes("〜767pxだけに適用。768px 以上の見た目は変えません。"));
-    assert.ok(right().textContent.includes("表示中の 1280px にはこの指定は反映されません"));
-    assert.ok(button("375px で表示", right()));
-    await click(direction().querySelector('[aria-label="縦"]'));
-    assert.match(canvasCss(), /@media \(min-width:768px\)\{[^}]*hero"\]\{[^}]*flex-direction:var\(--nw-Node-hero-responsive-768-flexDirection\);/);
-    assert.equal(canvasNodeValue("hero", "--nw-Node-hero-responsive-768-flexDirection"), "row");
+    // スマホだけが変わる。タブレット（768px〜）に前の値を書いて広い幅を保つ。
+    assert.equal(canvasNodeValue("hero", "--nw-Node-hero-base-flexDirection"), "row");
+    assert.equal(canvasNodeValue("hero", "--nw-Node-hero-responsive-768-flexDirection"), "column");
+    assert.ok(direction().closest(".e-row").classList.contains("e-own"));
     await click(button("元に戻す")); await clickLayer("section · hero");
-    assert.equal(right().querySelector('[aria-label="反映する範囲"] [aria-pressed="true"]').textContent, "〜767px だけ", "範囲は選択を変えても保つ");
     assert.doesNotMatch(canvasCss(), /@media \(min-width:768px\)\{[^}]*hero"\]\{[^}]*flex-direction/);
-    await click(right().querySelector('[role="group"][aria-label="方向"] [aria-label="縦"]'));
+    assert.equal(canvasNodeValue("hero", "--nw-Node-hero-base-flexDirection"), "column");
+    await click(right().querySelector('[role="group"][aria-label="方向"] [aria-label="横"]'));
+    // 広い段に値も初期値も無い欄は、広い段にも同じ値が効くことを知らせる。
     await clickLayer("p · lead"); await editorTab("テキスト"); await change(input("文字色", right()), "#ff0000");
-    assert.ok(field("文字色", right()).querySelector('[role="alert"]').textContent.includes("先に「768px 以上」で値を入れてください。"));
-    await click(button("入力を取り消す", field("文字色", right())));
+    assert.ok(document.querySelector(".e-notice").textContent.includes("タブレット 768px〜 にこの欄の値が無いため、広い幅にも同じ値を使います。"));
+    await click(button("元に戻す"));
     await click(button("下書き保存"));
     const saved = app.calls.saves[0].document.body[0].style;
-    assert.equal(saved.base.flexDirection, "column");
-    assert.deepEqual(saved.responsive, [{ minWidth: 768, declarations: { maxWidth: "64rem", margin: "0 auto", flexDirection: "row" } }]);
+    assert.equal(saved.base.flexDirection, "row");
+    assert.deepEqual(saved.responsive, [{ minWidth: 768, declarations: { maxWidth: "64rem", margin: "0 auto", flexDirection: "column" } }]);
     const html = renderPageToHtml(app.stored()), published = html.match(/<style data-nw-style="[^"]+">([^]*?)<\/style>/)[1];
-    assert.ok(published.includes(`@media (min-width:768px){${publicNodeSelector(app.stored(), "hero")}{flex-direction:row;margin:0 auto;max-width:64rem;}}`));
+    assert.ok(published.includes(`@media (min-width:768px){${publicNodeSelector(app.stored(), "hero")}{flex-direction:column;margin:0 auto;max-width:64rem;}}`));
   } finally { await app.cleanup(); }
 });
 
@@ -786,5 +783,76 @@ test("a host without site settings shows neither the site scope nor owners and k
     await click(button("カラーを追加", left()));
     assert.equal(left().querySelectorAll(".e-lib-row").length, 2, "page-only colors are still created");
     assert.equal(review(), null); assert.equal(button("サイト共通へ移す", left()), undefined);
+  } finally { await app.cleanup(); }
+});
+
+test("the style panel opens on the site palette, shows this page only for page-owned values and folds unused colors", async () => {
+  const host = siteStyleHost(), app = await setup({ document: host.page, adapter: host.adapter });
+  try {
+    await click(button("スタイル", left()));
+    const scope = () => document.querySelector('[aria-label="スタイルの保存先"]');
+    // サイトに色があるのでサイト共通を開く。ページにも自分の色があるので「このページ」も出す。
+    assert.equal(scope().querySelector('[aria-pressed="true"]').textContent, "サイト共通");
+    assert.deepEqual([...scope().querySelectorAll("button")].map((node) => node.textContent), ["サイト共通", "このページ"]);
+    await click(button("このページ", left()));
+    assert.equal(left().querySelector(".e-lib-idle"), null, "every color of the page is used");
+    await click(button("カラーを追加", left()));
+    const idle = left().querySelector(".e-lib-idle");
+    assert.equal(idle.querySelector("summary").textContent, "その他の色（1）", "a color this page does not use is folded");
+    assert.equal(idle.open, true, "the color just added stays open inside the folded list");
+    // 欄の色の候補は、サイト共通を先に並べ、このページで使わない色は「その他の色」に畳む。
+    await canvasClick("h1"); await editorTab("テキスト");
+    await click(button("文字色の候補を開く", right()));
+    assert.deepEqual([...right().querySelectorAll('[aria-label="文字色の候補"] .e-pop-group')].map((node) => node.getAttribute("aria-label")), ["サイト共通", "このページ"]);
+    const more = right().querySelector('[aria-label="文字色の候補"] .e-pop-more');
+    assert.equal(more.querySelector("summary").textContent, "その他の色（1）"); assert.equal(more.open, false);
+  } finally { await app.cleanup(); }
+});
+
+test("before migration a site without colors opens the page palette, and a page without its own values shows only the site palette", async () => {
+  // サイトに色以外の値（長さ）しか無いあいだも、移行前として「このページ」を開く。
+  const empty = { readSiteSettings: async () => ({ settings: { title: "デモサイト", locale: "ja", tokens: { gap: { type: "length", value: 8 } } }, version: "s1", publishedVersion: "p1", publishedStyles: {} }),
+    saveSiteSettings: async () => ({ status: "saved", version: "s2", styles: {} }), publishSiteStyles: async () => ({ status: "published", version: "p2", styles: {} }) };
+  let app = await setup({ adapter: empty });
+  try {
+    await click(button("スタイル", left()));
+    assert.equal(document.querySelector('[aria-label="スタイルの保存先"] [aria-pressed="true"]').textContent, "このページ");
+  } finally { await app.cleanup(); }
+  const host = siteStyleHost(), page = structuredClone(host.page);
+  page.tokens = {}; page.body[0].style = { base: { display: "flex", flexDirection: "column" } };
+  app = await setup({ document: page, adapter: host.adapter });
+  try {
+    await click(button("スタイル", left()));
+    assert.equal(document.querySelector('[aria-label="スタイルの保存先"]'), null);
+    assert.ok(libraryRow("ブランド"), "the site palette is shown");
+  } finally { await app.cleanup(); }
+  // ページの最後の値を消すと、「このページ」を選んでいてもサイト共通に戻る。
+  const owned = structuredClone(host.page);
+  owned.tokens = { accent: { type: "color", value: "#123456", label: "アクセント" } }; owned.body[0].style = { base: { display: "flex", flexDirection: "column", color: { token: "accent" } } };
+  app = await setup({ document: owned, adapter: siteStyleHost().adapter });
+  try {
+    await click(button("スタイル", left())); await click(button("このページ", left()));
+    await click(libraryRow("アクセント")); await click(button("このカラーを削除", left())); await click(button("削除する", left()));
+    assert.equal(document.querySelector('[aria-label="スタイルの保存先"]'), null);
+    assert.ok(libraryRow("ブランド"), "the site palette is shown again");
+  } finally { await app.cleanup(); }
+});
+
+test("the site palette lists the colors this page uses most on top and folds transparent and unused colors", async () => {
+  const tokens = { brand: { type: "color", value: "#336655", label: "ブランド" }, ink: { type: "color", value: "#222222", label: "墨" },
+    clear: { type: "color", value: "#ffffff00", label: "透明（白）" }, gray: { type: "color", value: "#818181", label: "グレー #818181" } };
+  const adapter = { readSiteSettings: async () => ({ settings: { title: "デモサイト", locale: "ja", tokens }, version: "s1", publishedVersion: "p1", publishedStyles: { tokens } }),
+    saveSiteSettings: async () => ({ status: "saved", version: "s2", styles: { tokens } }), publishSiteStyles: async () => ({ status: "published", version: "p2", styles: { tokens } }) };
+  const page = structuredClone(fixture);
+  page.tokens = {}; page.body[0].style = { base: { display: "flex", flexDirection: "column", color: { token: "ink" }, backgroundColor: { token: "clear" } } };
+  page.body[0].children[0].style = { base: { color: { token: "ink" } } }; page.body[0].children[1].style = { base: { color: { token: "brand" } } };
+  const app = await setup({ document: page, adapter });
+  try {
+    await click(button("スタイル", left()));
+    const top = [...left().querySelectorAll(".e-library > .e-lib-list .e-lib-name")].map((node) => node.textContent);
+    assert.deepEqual(top, ["墨", "ブランド"], "opaque colors used on this page, most used first");
+    const more = left().querySelector(".e-lib-idle");
+    assert.equal(more.querySelector("summary").textContent, "その他の色（2）"); assert.equal(more.open, false);
+    assert.deepEqual([...more.querySelectorAll(".e-lib-name")].map((node) => node.textContent).sort(), ["グレー #818181", "透明（白）"]);
   } finally { await app.cleanup(); }
 });

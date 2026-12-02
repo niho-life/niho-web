@@ -123,9 +123,9 @@ test("標準埋め込み preset は空で始まり provider を固定して保�
 });
 
 test("Basic のフォームと全フォームパーツは有効な部分木として保存・再読込できる", () => {
-  assert.deepEqual(formInsertionPresets.map(({ id }) => id), ["form-1", "form-2", "form-3", "form-input", "form-textarea", "form-select", "form-radio", "form-confirm", "form-checkbox", "form-file", "form-submit", "form-search", "form-password"]);
-  assert.ok(formInsertionPresets.slice(0, 3).every((preset) => preset.group === "フォーム"));
-  assert.ok(formInsertionPresets.slice(3).every((preset) => preset.group === "フォームパーツ"));
+  assert.deepEqual(formInsertionPresets.map(({ id }) => id), ["form-1", "form-2", "form-input", "form-textarea", "form-select", "form-radio", "form-confirm", "form-checkbox", "form-file", "form-submit", "form-search"]);
+  assert.ok(formInsertionPresets.slice(0, 2).every((preset) => preset.group === "フォーム"));
+  assert.ok(formInsertionPresets.slice(2).every((preset) => preset.group === "フォームパーツ"));
   let page = doc();
   for (const preset of formInsertionPresets) page = editDocument(page, { type: "add", parentId: null, node: createInsertionNode(preset, { document: page }) });
   const reloaded = parsePageDocument(JSON.parse(JSON.stringify(page)));

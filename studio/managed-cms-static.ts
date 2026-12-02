@@ -107,7 +107,8 @@ async function renderCmsRoute(candidate: CmsStaticRoute, reader: RouteReader) {
   const collection = kind === "root" ? undefined : reader.cmsSchema().collections.find(({ id }) => id === candidate.collectionId);
   const publicUrl = `${origin}${prefix}${path}`;
   const imageSources = new Set<string>();
-  const approvedAssetUrls = { has: (url: string) => reader.cmsAssetUrl(url).length > 0 };
+  // release の公開素材の一覧と、本文に URL で置いたこの Site の Studio 素材は、URL の完全一致で許す。
+  const approvedAssetUrls = { has: (url: string) => reader.cmsAssetUrl(url).length > 0 || reader.cmsTextAsset(url) };
   const include = (url: string) => {
     const source = publicResourceSource(url, origin, policy.resourceOrigins, approvedAssetUrls);
     if (source) imageSources.add(source);

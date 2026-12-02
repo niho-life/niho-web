@@ -1,12 +1,15 @@
 import { assetKey } from "../src/assets.js";
 import type { CmsPageBindingRead, CmsPageBindingSource } from "../src/cms-page-bindings.js";
 import type { CmsPublicAsset, CmsReleaseSnapshot } from "../src/cms-v2.js";
+import type { ManagedLocalBusinessSeo } from "../src/managed-seo-settings.js";
 import type { SiteStyles } from "../src/site-styles.js";
 import type { AssetReference } from "../src/types.js";
-import { MIGRATED_PROVIDER, isStudioAssetReference } from "./managed-assets.js";
+import { MIGRATED_PROVIDER, isStudioAssetReference, studioAssetReferencesInUrls } from "./managed-assets.js";
+import { cmsRichTextNodes, decodeCmsReleaseRichText } from "./managed-cms-rich-text.js";
 import type { PublicationAssetSources } from "./managed-cms-store.js";
 import type { ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { localizedPathIdentity, localizedRoutes, type LocalizedRoutes } from "./managed-locale-links.js";
+import { managedFontStylesheet } from "./managed-public-fonts.js";
 import type { EmbedScope, ManagedEmbedConnection, PublicAssetLookup } from "./managed-public-policy.js";
 import { sha256Text, type PublishedRouteInputs } from "./managed-publication.js";
 
@@ -66,6 +69,8 @@ export type PublicationSources = {
   readonly styles?: { readonly version: string; readonly styles: SiteStyles };
   /** PUBLIC_IMAGE_RESIZING=cloudflare のときの Studio 画像 origin。 */
   readonly imageResizeOrigin?: string | undefined;
+  /** Studio の素材の配信 origin（PUBLIC_SITES_ORIGIN）。本文などに URL で置いた、この Site の素材を引く。 */
+  readonly assetOrigin?: string | undefined;
   readonly catalog?: PublicationCatalog;
   /** ページの版（文書と結び付け）の digest。key は `pageId\0locale`。 */
   readonly pages?: ReadonlyMap<string, string>;
@@ -79,7 +84,10 @@ export type PublicationSources = {
 
 export const publicationPageKey = (pageId: string, locale: string) => `${pageId}\u0000${locale}`;
 
-/** すべての固定ページ・CMS 詳細の route が読む、公開全体の入力。 */
+/**
+ * すべての固定ページ・CMS 詳細の route が読む、公開全体の入力。
+ * `policy` は事業所の情報（`business`）を、`styles` は書体の定義（`fonts:<family>`）を除いた値で、それらは読んだ route だけが記録する。
+ */
 export const PAGE_ROUTE_INPUTS = ["renderer", "base", "site", "policy", "styles", "env"] as const;
 /** すべての CMS の汎用 route が読む、公開全体の入力。 */
 export const CMS_ROUTE_INPUTS = ["renderer", "base", "site", "policy"] as const;
@@ -95,6 +103,27 @@ function canonical(value: unknown): string {
 
 function absoluteUrl(url: string, origin: string): string {
   try { return new URL(url, origin).href; } catch { return url; }
+}
+
+/** release の本文（richText）に置いた画像の src。 */
+function richTextImageUrls(snapshot: CmsReleaseSnapshot): string[] {
+  const rich = new Set(snapshot.schema.collections.flatMap(({ id, fields }) => fields.filter(({ type }) => type === "richText").map(({ fieldId }) => `${id}\u0000${fieldId}`)));
+  const urls: string[] = [];
+  const walk = (nodes: ReturnType<typeof cmsRichTextNodes>) => {
+    for (const node of nodes) {
+      if (node.type !== "element") continue;
+      if (node.tag === "img" && typeof node.attrs?.src === "string") urls.push(node.attrs.src);
+      walk(node.children);
+    }
+  };
+  for (const item of snapshot.items) {
+    for (const [fieldId, value] of Object.entries(item.values)) {
+      if (typeof value !== "string" || !rich.has(`${item.collectionId}\u0000${fieldId}`)) continue;
+      let counter = 0;
+      walk(cmsRichTextNodes(decodeCmsReleaseRichText(value), () => `cms-text-${++counter}`));
+    }
+  }
+  return urls;
 }
 
 type CmsIndex = {
@@ -114,6 +143,7 @@ export class PublicationInputs {
   private readonly cmsIndexes = new Map<CmsReleaseSnapshot, CmsIndex>();
   private readonly embedIndex = new Map<string, ManagedEmbedConnection[]>();
   private readonly sizes = new Map<string, ImageSize>();
+  private textAssetUrls: ReadonlySet<string> | undefined;
 
   constructor(readonly sources: PublicationSources) {
     for (const connection of sources.embeds ?? []) {
@@ -168,9 +198,19 @@ export class PublicationInputs {
       case "renderer": return managedRendererVersion();
       case "base": return sources.origin + sources.prefix;
       case "site": return hash(sources.siteName);
-      case "policy": return hash(sources.policy);
-      case "styles": return sources.styles?.version ?? "";
-      case "env": return sources.imageResizeOrigin ?? "";
+      // 事業所の情報は、読んだ route だけが `business` として記録する。
+      case "policy": return hash({ ...sources.policy, seo: { ...sources.policy.seo, localBusiness: undefined } });
+      case "business": return hash(sources.policy.seo.localBusiness ?? null);
+      // 書体の定義は、ページが参照する family ごとに `fonts:<family>` として記録する。
+      case "styles": return sources.styles ? hash({ ...sources.styles.styles, fonts: undefined }) : "";
+      case "fonts": {
+        const styles = sources.styles?.styles;
+        const sheet = await managedFontStylesheet(styles, sources.policy.resourceOrigins);
+        // ページの書体の CSP・head の定義・外部 CSS を読むか（managedFontsForPage）と、字を集める family か（managedFontText）。
+        return hash([(styles?.fonts ?? []).some(({ family }) => family.toLowerCase() === rest), sheet?.subsets.has(rest) ?? false,
+          sheet?.families.get(rest) ?? null, sheet?.inline.get(rest) ?? null, sheet?.external.has(rest) ?? false]);
+      }
+      case "env": return hash([sources.imageResizeOrigin ?? null, sources.assetOrigin ?? null]);
       case "page": {
         const [pageId, locale] = args(2);
         return sources.pages?.get(publicationPageKey(pageId!, locale!)) ?? "absent";
@@ -199,6 +239,7 @@ export class PublicationInputs {
         return sources.cmsRoute?.(locale!, routeKind as CmsRouteKind, collectionId || undefined, itemId || undefined) ?? "";
       }
       case "cms-locales": return hash((sources.snapshots ?? []).slice(0, 3).map(({ locale }) => locale));
+      case "cms-text-asset": return hash(this.cmsTextAssetUrls().has(rest));
     }
     if (!RELEASE_INPUTS.has(kind)) return `unknown:${crypto.randomUUID()}`;
     if (!snapshot) return "absent";
@@ -263,6 +304,19 @@ export class PublicationInputs {
 
   size(url: string): ImageSize | undefined { return this.sizes.get(url); }
 
+  /**
+   * CMS の本文に URL で置いた、この Site の Studio 素材の URL（公開 origin で絶対にしたもの）。すべての言語の release から1回だけ作る。
+   * 素材の配信 URL から素材の記録を引けたものだけで、別の Site の素材は入らない。
+   */
+  cmsTextAssetUrls(): ReadonlySet<string> {
+    this.textAssetUrls ??= new Set(studioAssetReferencesInUrls((this.sources.snapshots ?? []).flatMap(richTextImageUrls), this.sources.assetOrigin)
+      .flatMap((reference) => {
+        const asset = this.asset(reference);
+        return asset ? [absoluteUrl(asset.url, this.sources.origin)] : [];
+      }));
+    return this.textAssetUrls;
+  }
+
   embeds(pageId: string, locale: string, publicPath: string): readonly ManagedEmbedConnection[] {
     return this.embedIndex.get([pageId, locale, publicPath].join("\u0000")) ?? [];
   }
@@ -305,6 +359,17 @@ export class RouteReader {
     this.read(`catalog-path:${locale}:${path}`);
     return this.inputs.catalog.page(locale, path);
   };
+
+  /** 事業所の情報（公開設定の SEO の `localBusiness`）。 */
+  localBusiness(): ManagedLocalBusinessSeo | undefined {
+    this.read("business");
+    return this.sources.policy.seo.localBusiness;
+  }
+
+  /** ページが参照する書体の family（小文字）。family ごとの書体の定義を、route の入力として記録する。 */
+  fontFamilies(families: Iterable<string>): void {
+    for (const family of families) this.read(`fonts:${family}`);
+  }
 
   /** 埋め込みの接続。 */
   readonly embedConnections = (scope: EmbedScope): readonly ManagedEmbedConnection[] => {
@@ -376,6 +441,12 @@ export class RouteReader {
   cmsAsset(key: string): CmsPublicAsset | undefined {
     this.read(`cms-asset:${key}`);
     return this.inputs.cmsIndex(this.requireSnapshot()).assets.get(key);
+  }
+
+  /** CMS の本文に URL で置いた、この Site の Studio 素材の URL か（URL は公開 origin で絶対にしたもの）。 */
+  cmsTextAsset(url: string): boolean {
+    this.read(`cms-text-asset:${url}`);
+    return this.inputs.cmsTextAssetUrls().has(url);
   }
 
   /** release の素材のうち、URL（公開 origin で絶対にしたもの）が同じもの。release の順。 */

@@ -1413,3 +1413,24 @@ test("studio assets-list posts the library query and assets-upload sends one raw
     assert.deepEqual(JSON.parse(result.stdout).result, { status: "uploaded", asset: { id: "img_x" } });
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
+
+test("niho-edit --studio assets-update renames an uploaded image through the Studio asset operation", async () => {
+  const accessToken = `${Buffer.from(JSON.stringify({ alg: "none" })).toString("base64url")}.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url")}.fixture`;
+  const binDir = await mkdtemp(join(tmpdir(), "niho-edit-cloudflared-asset-"));
+  await writeFile(join(binDir, "cloudflared"), ["#!/bin/sh", `[ "$1" = access ] && [ "$2" = token ] && [ "$3" = --app ] && [ "$4" = ${origin} ] || exit 90`, `printf '%s\\n' '${accessToken}'`].join("\n"), { mode: 0o755 });
+  const id = `img_${"a".repeat(24)}`, version = `${"0".repeat(64)}.0`, changes = { name: "海の写真", alt: "鎌倉の海" };
+  const asset = { provider: "studio-upload", id, siteId, kind: "image", status: "ready", name: changes.name, alt: changes.alt, mimeType: "image/png", bytes: 10,
+    thumbnailUrl: "https://public.example/_niho/assets/x.png", version: `${"0".repeat(64)}.1`, updatedAt: "2026-12-02T00:00:00.000Z" };
+  try {
+    const env = { PATH: `${binDir}:${process.env.PATH ?? ""}` };
+    const result = await run(["--studio", "assets-update", "studio-upload", id, "--json", "-"], {
+      token: null, expectedAccessToken: accessToken, studio: true, env, stdin: JSON.stringify({ version, changes }),
+      expectedMethod: "PUT", expectedUrl: `${origin}/api/edit/v2/sites/${siteId}/operations/assets.update/studio-upload/${id}`,
+      expectedBody: { expectedVersion: version, changes }, result: { status: "saved", asset } });
+    assert.equal(result.exitCode, 0, `${result.stderr}\n${result.stdout}`);
+    assert.equal(JSON.parse(result.stdout).result.asset.name, "海の写真");
+    // 取り込んだ画像（読み取り専用）や不正な ID は送らずに止める。
+    const refused = await run(["--studio", "assets-update", "kamakura-source", "legacy-1", "--json", "-"], { token: null, studio: true, env, stdin: JSON.stringify({ version, changes }) });
+    assert.notEqual(refused.exitCode, 0); assert.match(refused.stdout, /invalid_arguments/u);
+  } finally { await rm(binDir, { recursive: true, force: true }); }
+});

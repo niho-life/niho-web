@@ -30,8 +30,11 @@ export const ASSET_LIMITS = Object.freeze({
 export const INSERTABLE_IMAGE_TYPES = Object.freeze(["image/jpeg", "image/png", "image/webp", "image/avif", "image/gif"] as const);
 export const INSERTABLE_VIDEO_TYPES = Object.freeze(["video/mp4"] as const);
 
-/** ホストが発行した配信 URL。文書には保存しない。 */
-export type ResolvedAsset = { src: string; width?: number; height?: number };
+/**
+ * ホストが発行した配信 URL。文書には保存しない。
+ * variants は同じ画像の幅別の URL（幅の昇順）。背景画像は、画面の幅と画素密度に合う版を選んで出す。
+ */
+export type ResolvedAsset = { src: string; width?: number; height?: number; variants?: readonly { readonly width: number; readonly src: string }[] };
 /** キーは assetKey()。 */
 export type ResolvedAssetMap = Readonly<Record<string, ResolvedAsset>>;
 /** ogImage = 文書の meta.ogImage（ソーシャルカバー）。ノードを持たない。 */
@@ -138,11 +141,18 @@ export function parseResolvedAssets(input: unknown): ResolvedAssetMap {
     const at = `assets[${index}]`;
     parseAssetKey(key, at);
     const value = record(source[key], at);
-    keys(value, ["src", "width", "height"], at);
+    keys(value, ["src", "width", "height", "variants"], at);
+    const variants = value.variants === undefined ? undefined : Array.isArray(value.variants) && value.variants.length <= 12
+      ? value.variants.map((entry, variantIndex) => {
+        const variant = record(entry, `${at}.variants[${variantIndex}]`);
+        keys(variant, ["width", "src"], `${at}.variants[${variantIndex}]`);
+        return { width: dimension(variant.width, `${at}.variants[${variantIndex}].width`), src: mediaUrl(variant.src, `${at}.variants[${variantIndex}].src`) };
+      }).sort((a, b) => a.width - b.width) : fail(`${at}.variants`, "invalid variants");
     result[key] = {
       src: mediaUrl(value.src, `${at}.src`),
       ...(value.width === undefined ? {} : { width: dimension(value.width, `${at}.width`) }),
-      ...(value.height === undefined ? {} : { height: dimension(value.height, `${at}.height`) })
+      ...(value.height === undefined ? {} : { height: dimension(value.height, `${at}.height`) }),
+      ...(variants?.length ? { variants } : {})
     };
   });
   return result;

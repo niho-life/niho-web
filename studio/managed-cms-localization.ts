@@ -43,13 +43,33 @@ function title(view: CmsLocalizationView): string {
   return typeof value === "string" && value ? value.slice(0, 1000) : view.source.itemId;
 }
 
+type CmsLocalizationProgress = ReturnType<typeof cmsLocalizationStatus>;
+
+/**
+ * Studio の CMS には訳を「確認する」操作が無い（#678）。人が今の原文に対して入れた訳（draft）はそのまま公開でき、
+ * 公開できないのは、訳の無い欄・原文が変わった後の訳（review-needed）・訳せない欄がある項目だけ。
+ */
+export function cmsLocalizationReady(status: CmsLocalizationProgress): boolean {
+  return status.units > 0 && status.missing === 0 && status.reviewNeeded === 0 && status.issues === 0;
+}
+
+/** 公開を止めている欄（訳が無い・原文が変わった後の訳）。 */
+export function cmsLocalizationBlockingFieldIds(status: CmsLocalizationProgress, collection: CmsLocalizationCollection): string[] {
+  const stateByUnit = new Map(status.details.map(({ unitId, state }) => [unitId, state]));
+  return [...new Set([
+    ...collection.fields.filter(({ unitId }) => { const state = stateByUnit.get(unitId); return state === "missing" || state === "review-needed"; })
+      .map(({ identity }) => identity.fieldId),
+    ...collection.issues.map(({ fieldId }) => fieldId)
+  ])];
+}
+
 export function cmsLocalizationSummary(view: CmsLocalizationView): LocalizationItemSummary {
   const status = cmsLocalizationStatus(view.overlay, view.collection);
   const definition = cmsCollection(view.schema, view.source.collectionId);
   const translated = status.units - status.missing;
   const state = view.collection.issues.length > 0 ? "excluded" : view.targetPublished
     ? view.targetSourceRevision === view.source.revision ? "reviewed" : "source-changed"
-    : status.complete ? "reviewed" : status.reviewNeeded > 0 ? "source-changed" : translated > 0 ? "draft" : "untranslated";
+    : cmsLocalizationReady(status) ? "reviewed" : status.reviewNeeded > 0 ? "source-changed" : translated > 0 ? "draft" : "untranslated";
   return {
     key: cmsLocalizationItemKey(view.source.collectionId, view.source.itemId), groupId: view.source.collectionId, title: title(view),
     path: collectionPublicPath(definition, view.source.values),
@@ -72,8 +92,11 @@ function workspaceUnit(field: CmsLocalizationField, view: CmsLocalizationView): 
     : typeof candidateValue === "object" && candidateValue !== null && "kind" in candidateValue && candidateValue.kind === "rich-text")
     ? { candidateId: `cms_candidate_${entry.candidate.version}`, value: candidateValue as string | Extract<typeof field.sourceValue, { kind: "rich-text" }> }
     : null;
-  const base = { unitId: field.unitId, label: field.label, section: field.label, required: true,
-    version: String(view.overlay.version), sourceVersion: view.source.revision, state,
+  // CMS の項目は欄が少ないので、欄の名前とは別の見出し（section）を付けない（同じ名前が二重に出ないように。#678）
+  const base = { unitId: field.unitId, label: field.label, section: null, required: true,
+    // 版は欄ごと（その欄を最後に書いた overlay の版。まだ無ければ 0）。項目全体の版で比べると、続けて別の欄を訳したときに
+    // 「ほかの人が先に直した」と誤って競合になる（#678）。
+    version: String(entry?.version ?? 0), sourceVersion: view.source.revision, state,
     updatedAt: null, updatedBy: null, editOrigin: entry?.editOrigin ?? null };
   if (field.kind === "rich-text") {
     const source = field.sourceValue as Extract<typeof field.sourceValue, { kind: "rich-text" }>;
@@ -109,7 +132,7 @@ export function cmsLocalizationOverview(input: {
   const summaries = input.views.map(cmsLocalizationSummary);
   return {
     version: input.schema.schemaRevision, sourceLocale, targetLocale,
-    languages: sourceLocale === "ja" ? { source: "日本語", target: "English" } : { source: "English", target: "日本語" },
+    languages: sourceLocale === "ja" ? { source: "日本語", target: "英語" } : { source: "英語", target: "日本語" },
     permissions: input.canEdit ? ["edit", "review"] : [],
     groups: input.schema.collections.map((collection) => {
       const rows = summaries.filter((summary) => summary.groupId === collection.id);

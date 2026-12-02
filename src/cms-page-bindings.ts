@@ -28,6 +28,8 @@ export type CmsPageListBinding = {
   readonly more?: true;
   /** 「もっとみる」の見た目と文字に使う、ページの要素の ID（more のときだけ）。その要素は元の位置には出さない。 */
   readonly moreButtonNodeId?: string;
+  /** true なら、この一覧の項目が0件のときページを noindex にする（検索に出さず、sitemap からも外れる）。 */
+  readonly noindexWhenEmpty?: true;
   readonly filter?: CmsPageListFilter;
   /** true なら、一覧と詳細が同じコレクションのとき、表示中の項目を一覧から外す。 */
   readonly excludeCurrent?: true;
@@ -55,7 +57,11 @@ export type CmsPageDetailSeo = {
   readonly title?: readonly string[];
   /** title の先頭以外の field を使ったときだけ、後ろに付ける。 */
   readonly titleSuffix?: string;
+  /** 題の書式。`{value}` を1つ含み、選んだ欄の値（titleSuffix を付けた後）で置き換える。例「{value}の記事｜サイト名」。 */
+  readonly titleFormat?: string;
   readonly description?: readonly string[];
+  /** 説明の書式。`{value}` を1つ含み、選んだ欄の値で置き換える。 */
+  readonly descriptionFormat?: string;
   /** image 型の field。 */
   readonly image?: readonly string[];
   /** datetime 型の field。構造化データ（Article）の datePublished に使う。 */
@@ -194,7 +200,7 @@ function referenceListBindings(input: unknown, path: string): CmsPageReferenceLi
 
 function parseDetailSeo(input: unknown, path: string): CmsPageDetailSeo {
   const source = record(input, path);
-  keys(source, ["title", "titleSuffix", "description", "image", "datePublished", "dateModified", "author"], path);
+  keys(source, ["title", "titleSuffix", "titleFormat", "description", "descriptionFormat", "image", "datePublished", "dateModified", "author"], path);
   const ids = (value: unknown, at: string) => {
     const list = cmsArray(value, at, 4).map((id, index) => cmsId(id, at + "[" + index + "]"));
     if (!list.length || new Set(list).size !== list.length) fail(at, "expected 1 to 4 distinct field IDs");
@@ -223,8 +229,18 @@ function parseDetailSeo(input: unknown, path: string): CmsPageDetailSeo {
     if (!titleSuffix || /[\u0000-\u001f\u007f]/u.test(titleSuffix)) fail(path + ".titleSuffix", "invalid title suffix");
     if (!title || title.length < 2) fail(path + ".titleSuffix", "title suffix needs a title fallback field");
   }
+  // 書式は `{value}` をちょうど1つ含む。値の差し込み先が無い書式や、欄の無い書式は受け付けない。
+  const format = (value: unknown, at: string, max: number, fields: readonly string[] | undefined) => {
+    const text = string(value, at, max);
+    if (/[\u0000-\u001f\u007f]/u.test(text) || text.split("{value}").length !== 2) fail(at, "format needs exactly one {value}");
+    if (!fields) fail(at, "format needs a field");
+    return text;
+  };
+  const titleFormat = source.titleFormat === undefined ? undefined : format(source.titleFormat, path + ".titleFormat", 120, title);
+  const descriptionFormat = source.descriptionFormat === undefined ? undefined : format(source.descriptionFormat, path + ".descriptionFormat", 300, description);
   if (!title && !description && !image && !datePublished && !dateModified && !author) fail(path, "SEO bindings are empty");
-  return { ...(title ? { title } : {}), ...(titleSuffix === undefined ? {} : { titleSuffix }), ...(description ? { description } : {}), ...(image ? { image } : {}),
+  return { ...(title ? { title } : {}), ...(titleSuffix === undefined ? {} : { titleSuffix }), ...(titleFormat === undefined ? {} : { titleFormat }),
+    ...(description ? { description } : {}), ...(descriptionFormat === undefined ? {} : { descriptionFormat }), ...(image ? { image } : {}),
     ...(datePublished ? { datePublished } : {}), ...(dateModified ? { dateModified } : {}), ...(author ? { author } : {}) };
 }
 
@@ -236,13 +252,14 @@ export function parseCmsPageBindings(input: unknown, target?: Target): CmsPageBi
   if (target && (scope.siteId !== target.siteId || scope.pageId !== target.pageId || scope.locale !== target.locale)) fail(path, "CMS page binding scope mismatch");
   const lists = cmsArray(value.lists, path + ".lists", 12).map((entry, index): CmsPageListBinding => {
     const at = path + ".lists[" + index + "]", source = record(entry, at);
-    keys(source, ["templateNodeId", "collectionId", "limit", "more", "moreButtonNodeId", "filter", "excludeCurrent", "order", "fields", "references"], at);
+    keys(source, ["templateNodeId", "collectionId", "limit", "more", "moreButtonNodeId", "noindexWhenEmpty", "filter", "excludeCurrent", "order", "fields", "references"], at);
     const limit = source.limit;
     if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > LIMIT) fail(at + ".limit", "invalid CMS list limit");
     const value = { templateNodeId: identifier(source.templateNodeId, at + ".templateNodeId"), collectionId: cmsId(source.collectionId, at + ".collectionId"), limit,
       ...(source.more === undefined ? {} : source.more === true ? { more: true as const } : fail(at + ".more", "more must be true")),
       ...(source.moreButtonNodeId === undefined ? {} : source.more === true ? { moreButtonNodeId: identifier(source.moreButtonNodeId, at + ".moreButtonNodeId") }
         : fail(at + ".moreButtonNodeId", "moreButtonNodeId requires more")),
+      ...(source.noindexWhenEmpty === undefined ? {} : source.noindexWhenEmpty === true ? { noindexWhenEmpty: true as const } : fail(at + ".noindexWhenEmpty", "noindexWhenEmpty must be true")),
       fields: fieldBindings(source.fields, at + ".fields"), ...(source.references === undefined ? {} : { references: referenceListBindings(source.references, at + ".references") }) };
     if (source.excludeCurrent !== undefined && source.excludeCurrent !== true) fail(at + ".excludeCurrent", "excludeCurrent must be true");
     const filter = source.filter === undefined ? undefined : record(source.filter, at + ".filter");
@@ -565,13 +582,14 @@ function seoHead(seo: CmsPageDetailSeo, item: CmsItemRevision): { title?: string
     return undefined;
   };
   const title = text(seo.title), description = text(seo.description);
+  const formatted = (format: string | undefined, value: string) => format ? format.replace("{value}", () => value) : value;
   let image: AssetReference | undefined;
   for (const id of seo.image ?? []) {
     const value = item.values[id];
     if (value !== null && value !== undefined && value !== "") { image = parseAssetReference(value, "$binding.seoImage"); break; }
   }
-  return { ...(title ? { title: clip(title.index > 0 && seo.titleSuffix ? title.line + seo.titleSuffix : title.line, 300) } : {}),
-    ...(description ? { description: summary(description.line) } : {}), ...(image ? { image } : {}) };
+  return { ...(title ? { title: clip(formatted(seo.titleFormat, title.index > 0 && seo.titleSuffix ? title.line + seo.titleSuffix : title.line), 300) } : {}),
+    ...(description ? { description: summary(formatted(seo.descriptionFormat, description.line)) } : {}), ...(image ? { image } : {}) };
 }
 
 function selectedDetailItem(detail: CmsPageDetailBinding, items: readonly CmsItemRevision[], selection: DetailSelection,
@@ -765,6 +783,7 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
       const list = node.type === "element" ? lists.get(node.id) : undefined;
       if (!list) return [projectNode(node, item, fields, repeated, references)];
       const entries = listItems(list, listItemsSource, schema, detailItem, onRead);
+      if (list.noindexWhenEmpty && !entries.length) emptyList = true;
       const visible = entries.slice(0, list.limit).map((entry) => projectNode(node, entry, list.fields, new Map(), list.references));
       if (!list.more || entries.length <= list.limit) return visible;
       const listParent = node.type === "element" && node.tag === "li" && (parent?.tag === "ul" || parent?.tag === "ol") ? parent : undefined;
@@ -812,6 +831,8 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
       return wrapper ? [...orderedVisible, wrapper] : [...orderedVisible, disclosure];
     });
   }
+  // noindexWhenEmpty の一覧が0件なら true。ページを noindex にする。
+  let emptyList = false;
   const body = project(page.body, detailItem, detail?.fields ?? [], undefined, detail?.references);
   const head = detail?.seo && detailItem ? seoHead(detail.seo, detailItem) : {};
   // 詳細の説明は項目の値、無ければ本文の冒頭。テンプレートのページ自身の説明は項目の説明に使わない。
@@ -819,7 +840,8 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
   const { description: _templateDescription, ...pageMeta } = page.meta ?? {};
   const projectedMeta = detailItem || head.image ? { ...(detailItem ? pageMeta : page.meta), ...(description === undefined ? {} : { description }),
     ...(head.image ? { ogImage: { asset: head.image, alt: clip(oneLine(head.title ?? page.title), 300) } } : {}) } : page.meta;
-  const meta = projectedMeta && Object.keys(projectedMeta).length ? projectedMeta : undefined;
+  const indexedMeta = emptyList ? { ...projectedMeta, noindex: true } : projectedMeta;
+  const meta = indexedMeta && Object.keys(indexedMeta).length ? indexedMeta : undefined;
   const { meta: _pageMeta, ...document } = page;
   return parsePageDocument({ ...document, ...(head.title === undefined ? {} : { title: head.title }), ...(meta ? { meta } : {}), body }, options.blocks, options.page);
 }

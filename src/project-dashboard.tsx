@@ -26,8 +26,13 @@ export type ProjectDashboardProps = {
    * `settingsContent` を渡したホストではプロジェクト設定は常に開け、この値は解析の接続設定の操作にだけ効く。
    */
   settingsAction?: "enabled" | "disabled";
-  /** プロジェクト設定を開いたときに Dashboard の中に出す中身（メンバーと招待など）。指定がなければ onOpenSettings を呼ぶ。 */
+  /** プロジェクト設定を開いたときに Dashboard の中に出す中身（公開設定・言語など）。指定がなければ onOpenSettings を呼ぶ。 */
   settingsContent?: ReactNode;
+  /**
+   * 「メンバー」に出すホストのメンバー管理（招待・権限の変更・参加解除）。STUDIO と同じく、メンバーの画面で招待する。
+   * 引数は組込みの読み取り専用の一覧で、管理できない人（オーナーでない等）にはホストがそれを出す。指定がなければ一覧だけを出す。
+   */
+  membersContent?: (readOnlyList: ReactNode) => ReactNode;
   /** 上のタブの「ホーム」と「アナリティクス」の間に並べるサイト機能。選ぶと左のメニューを閉じ、全幅で中身を出す。 */
   siteViews?: readonly ProjectSiteView[];
   /** 開いているサイト機能の id。null・未指定は Dashboard 側（ダッシュボード・メンバー・プロジェクト設定・アナリティクス）。URL と合わせるためホストが持つ。 */
@@ -88,7 +93,7 @@ function AnalyticsSummary({ result, open }: { result: ReadyDashboard["analytics"
   </section>;
 }
 
-/** 読み取り専用のメンバー一覧。ホストが members を返さなければ Project 正本の参加者を役割なしで出す。招待・解除・権限変更はプロジェクト設定（ホスト）の役割。 */
+/** 読み取り専用のメンバー一覧。ホストが members を返さなければ Project 正本の参加者を役割なしで出す。招待・解除・権限変更はホストの membersContent（無ければプロジェクト設定）の役割。 */
 function Members({ project, members, retry, openSettings }: { project: Project; members: ReadyDashboard["members"]; retry: () => void; openSettings: (() => void) | null }) {
   const section: ReadSection<readonly ProjectMemberSummary[]> = members ?? { status: "ready", data: project.members.map((member) => ({ displayName: member.displayName, role: null })) };
   if (section.status === "unavailable") return <section className="pv-panel"><h3>メンバー</h3><p role="alert">メンバーを取得できませんでした。</p><div className="pv-actions"><button type="button" onClick={retry}>再試行</button></div></section>;
@@ -106,7 +111,7 @@ export function ProjectDashboard(props: ProjectDashboardProps) {
   }
   return <DashboardSession key={source.generation} {...props} />;
 }
-function DashboardSession({ project: inputProject, adapter, onBackToProjects, onOpenEditor, onPreloadEditor, onOpenSettings, editorAction = "enabled", settingsAction = "enabled", settingsContent, siteViews = [], activeSiteView = null, onSiteViewChange, headerEnd, analyticsContent }: ProjectDashboardProps) {
+function DashboardSession({ project: inputProject, adapter, onBackToProjects, onOpenEditor, onPreloadEditor, onOpenSettings, editorAction = "enabled", settingsAction = "enabled", settingsContent, membersContent, siteViews = [], activeSiteView = null, onSiteViewChange, headerEnd, analyticsContent }: ProjectDashboardProps) {
   const project = useMemo(() => { try { return parseProject(inputProject); } catch { return null; } }, [inputProject]);
   const reader = useCallback(async (signal: AbortSignal) => {
     if (!project) throw new Error("invalid selected project");
@@ -141,7 +146,7 @@ function DashboardSession({ project: inputProject, adapter, onBackToProjects, on
       </nav>}
       <div className="pv-project-end">
         {siteView?.actions}
-        {result && project && <button type="button" className="pv-editor-link" onPointerEnter={() => { if (editorAction === "enabled") onPreloadEditor?.(project); }} onFocus={() => { if (editorAction === "enabled") onPreloadEditor?.(project); }} onClick={() => onOpenEditor(project)}>{editorAction === "pending" ? "エディター接続待ち" : "デザインエディタ"}</button>}
+        {result && project && <button type="button" className="pv-editor-link" onPointerEnter={() => { if (editorAction === "enabled") onPreloadEditor?.(project); }} onFocus={() => { if (editorAction === "enabled") onPreloadEditor?.(project); }} onClick={() => onOpenEditor(project)}>{editorAction === "pending" ? "デザインエディタ接続待ち" : "デザインエディタ"}</button>}
         {headerEnd}
       </div>
     </header>
@@ -159,7 +164,9 @@ function DashboardSession({ project: inputProject, adapter, onBackToProjects, on
             {view === "settings" ? <div className="pv-settings">{settingsContent}</div>
               : view === "analytics" ? analyticsContent !== undefined ? <div className="pv-analytics-content">{analyticsContent}</div>
                 : <section className="pv-panel"><h3>アクセス解析</h3><Analytics result={result.analytics} connect={() => onOpenSettings(project, "analytics")} retry={reload} settingsAction={settingsAction} /></section>
-              : view === "members" ? <Members project={project} members={result.members} retry={reload} openSettings={settingsDisabled ? null : () => openSettings(project)} />
+              : view === "members" ? membersContent
+                ? <div className="pv-members-content">{membersContent(<Members project={project} members={result.members} retry={reload} openSettings={null} />)}</div>
+                : <Members project={project} members={result.members} retry={reload} openSettings={settingsDisabled ? null : () => openSettings(project)} />
               : <div className="pv-sections"><section className="pv-panel"><h3>公開情報</h3>{result.overview.status === "ready" ? <Overview overview={result.overview.data} /> : <><p role="alert">公開情報を取得できませんでした。</p><button type="button" onClick={reload}>再試行</button></>}</section>
                 <section className="pv-panel"><h3>直近の変更</h3>{result.overview.status === "unavailable" ? <p role="alert">変更履歴を取得できませんでした。</p> : result.overview.data.recentChanges.length === 0 ? <p className="pv-muted">直近の変更はありません。</p> : <table className="pv-changes"><thead><tr><th scope="col">内容</th><th scope="col">更新日時</th></tr></thead><tbody>{result.overview.data.recentChanges.map((change) => <tr key={change.id}><th scope="row">{change.label}</th><td><Timestamp value={change.changedAt} /></td></tr>)}</tbody></table>}</section>
                 <AnalyticsSummary result={result.analytics} open={() => show("analytics")} />

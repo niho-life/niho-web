@@ -817,6 +817,8 @@ export function managedPageEditingApi(request: Request, store: CmsStore, project
   const bindings = (row: ManagedPageRow, page: PageDocument) => row.bindings_json ? parseCmsPageBindings(JSON.parse(row.bindings_json), page) : null;
   return createPageEditingApi({
     pageCmsBindings: true,
+    // ノードの名前（レイヤー名）は本文と一緒に保存・版の履歴に残り、公開の HTML には出ない（#708）。
+    pageNodeNames: true,
     validationContext: async () => ({ blocks: managedBlockContracts, siteStyles: await draftStyles() }),
     authenticate: async () => editingActor,
     async authorize(_editingActor, capability, scope) {

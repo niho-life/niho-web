@@ -17,7 +17,7 @@ export type StyleProperty =
   | "borderWidth" | "borderTopWidth" | "borderRightWidth" | "borderBottomWidth" | "borderLeftWidth"
   | "borderStyle" | "borderTopStyle" | "borderRightStyle" | "borderBottomStyle" | "borderLeftStyle"
   | "borderTopColor" | "borderRightColor" | "borderBottomColor" | "borderLeftColor"
-  | "borderRadius" | "overflow" | "objectFit" | "opacity" | "overflowWrap" | "wordBreak"
+  | "borderRadius" | "overflow" | "objectFit" | "objectPosition" | "aspectRatio" | "clipShape" | "opacity" | "overflowWrap" | "wordBreak"
   | "listStyleType" | "listStylePosition" | "verticalAlign"
   | "backgroundSize" | "backgroundPosition" | "backgroundRepeat" | "backgroundFilter"
   | "fontStyle" | "textDecorationLine" | "writingMode" | "boxShadow" | "textShadow" | "outlineOffset"
@@ -79,7 +79,10 @@ export type ElementAttributes = Record<string, string | number | boolean>;
 /** @internal Server-generated image hints for immutable public HTML, keyed by node ID. */
 export type PublicImageRenderHints = {
   srcSet?: string;
-  sizes?: "100vw";
+  /** 表示幅の見込み。遅延読み込みの画像は "auto, …"（ブラウザが実際の表示幅で選ぶ）。 */
+  sizes?: string;
+  /** 背景画像を、画面に近づくまで読まない（公開の head の script が外す data-nw-lazy-bg を付ける）。 */
+  lazyBackground?: true;
   fetchPriority?: "high";
   loading?: "lazy";
   decoding?: "async";
@@ -183,6 +186,11 @@ export type SiteFontFace = {
   weight?: number | string;
   display?: "auto" | "block" | "swap" | "fallback" | "optional";
   unicodeRange?: string;
+  /**
+   * サイト共通の fonts だけが持てる。公開の後ろで、元の書体（sfnt の HTTPS URL と sha256）からサイトで使う字だけの
+   * WOFF2 を作り、この面の descriptor で同じ family の他の面の後ろに足す。持つ面は sources を空、unicodeRange を省く。
+   */
+  subsetFrom?: { url: string; sha256: string };
 };
 /** JSONからは操作コードを受け取らず、既知のDOM bindingだけを許すnative overlay。 */
 export type SitePresentationOverlay = {
