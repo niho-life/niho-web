@@ -138,7 +138,12 @@ export function StudioMemberAdministration({ project, expire, fallback }: { read
 
   if (state.status === "hidden") return <section className="studio-members" aria-label="メンバー">{fallback}<p className="studio-help">メンバーの招待・権限の変更・参加解除は、プロジェクトのオーナーが行います。</p></section>;
   if (state.status === "loading") return <section className="studio-members studio-members-loading" aria-live="polite">メンバー管理を確認しています。</section>;
-  if (state.status === "error") return <section className="studio-members"><div className="studio-section-heading"><div><h2>メンバー管理</h2></div></div><p role="alert">メンバー情報を取得できませんでした。</p><button type="button" onClick={() => load()}>再試行</button></section>;
+  if (state.status === "error") return <section className="studio-members" aria-label="メンバー">
+    {fallback}
+    <div className="studio-section-heading"><div><h2>メンバー管理</h2></div></div>
+    <p role="alert">メンバー情報を取得できませんでした。</p>
+    <button type="button" onClick={() => load()}>再試行</button>
+  </section>;
   const value = state.value;
   return <section className="studio-members" aria-label="メンバー管理">
     <div className="studio-section-heading"><div><p>{value.projectName} / {value.siteName}</p></div><div className="studio-section-actions"><button type="button" aria-expanded={showInvite} aria-controls="studio-invite-fields" onClick={() => setShowInvite((visible) => !visible)}>{showInvite ? "閉じる" : "メンバーを招待"}</button></div></div>
