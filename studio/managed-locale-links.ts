@@ -9,32 +9,50 @@ export function localizedPathIdentity(locale: string, path: string): string {
 
 export type LocalizedRoute = { readonly locale: string; readonly path: string };
 
+/** 公開後に公開中となるページの対応。公開は、引いた path・言語を route の入力として記録する。 */
+export type LocalizedRoutes = {
+  /** その言語・path のページと同じページの、言語（小文字）ごとの公開ページ。言語ごとに最初のページ。 */
+  readonly counterparts: (locale: string, path: string) => ReadonlyMap<string, string> | undefined;
+  /** 言語 `locale`（小文字）のページから `path` へのリンクの行き先。別の言語の公開ページなら、`locale` の対応するページ。 */
+  readonly linkTarget: (locale: string, path: string) => string | undefined;
+};
+
+/** 公開ページの一覧から対応を作る。非公開を含めない。noindex は含める。 */
+export function localizedRoutes(routes: readonly LocalizedRoute[]): LocalizedRoutes {
+  const byIdentity = new Map<string, Map<string, string>>(), byPath = new Map<string, LocalizedRoute[]>();
+  for (const route of routes) {
+    const identity = localizedPathIdentity(route.locale, route.path), routeLocale = route.locale.toLowerCase();
+    const locales = byIdentity.get(identity) ?? new Map<string, string>();
+    if (!locales.has(routeLocale)) locales.set(routeLocale, route.path);
+    byIdentity.set(identity, locales);
+    byPath.set(route.path, [...byPath.get(route.path) ?? [], route]);
+  }
+  return {
+    counterparts: (locale, path) => byIdentity.get(localizedPathIdentity(locale, path)),
+    linkTarget: (locale, path) => {
+      let target: string | undefined;
+      for (const route of byPath.get(path) ?? []) {
+        if (route.locale.toLowerCase() === locale) continue;
+        const candidate = byIdentity.get(localizedPathIdentity(route.locale, route.path))?.get(locale);
+        if (candidate && candidate !== route.path) target = candidate;
+      }
+      return target;
+    }
+  };
+}
+
 /**
  * 公開時に、同じ Site のリンクを表示中のページの言語へ合わせる。文書の原本は変えない。
  * - 別の言語の公開ページへのリンクは、表示中の言語に対応するページ（言語の接頭辞を除いた path が同じ）があれば、そちらへ向ける。
  *   query と hash は保つ。対応するページが無ければ、元のリンクのまま。
  * - `hrefLang` を持つリンクは言語切替。表示中のページに対応する、その言語の公開ページへ向ける。無ければリンクを出さず、
  *   中身が言語切替だけだった包み（`nav` 等）も出さない。
- * `routes` は公開後に公開中となるページの一覧（非公開を含めない。noindex は含める）。
  */
 export function localizeSiteLinks(document: PageDocument, input: { readonly path: string; readonly origin: string;
-  readonly routes: readonly LocalizedRoute[] }): PageDocument {
+  readonly routes: LocalizedRoutes }): PageDocument {
   const locale = document.locale.toLowerCase();
-  const byIdentity = new Map<string, Map<string, string>>();
-  for (const route of input.routes) {
-    const identity = localizedPathIdentity(route.locale, route.path), routeLocale = route.locale.toLowerCase();
-    const locales = byIdentity.get(identity) ?? new Map<string, string>();
-    if (!locales.has(routeLocale)) locales.set(routeLocale, route.path);
-    byIdentity.set(identity, locales);
-  }
-  const paths: Record<string, string> = {};
-  for (const route of input.routes) {
-    if (route.locale.toLowerCase() === locale) continue;
-    const target = byIdentity.get(localizedPathIdentity(route.locale, route.path))?.get(locale);
-    if (target && target !== route.path) paths[route.path] = target;
-  }
-  const counterparts = byIdentity.get(localizedPathIdentity(document.locale, input.path));
-  const links = { origin: input.origin, sourcePath: input.path, paths };
+  const counterparts = input.routes.counterparts(document.locale, input.path);
+  const links = { origin: input.origin, sourcePath: input.path, target: (path: string) => input.routes.linkTarget(locale, path) };
   const visit = (nodes: readonly PageNode[]): PageNode[] => nodes.flatMap((node): PageNode[] => {
     if (node.type !== "element") return [node];
     const children = visit(node.children);

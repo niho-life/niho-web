@@ -69,7 +69,8 @@ const adapter: CollectionAdapter = {
 | `listItems` | `{ collectionId }` | `{ status: "ready", collectionId, items: CollectionItemSummary[] }`（`collectionId` は要求と一致） |
 | `loadItem` | `{ collectionId, itemId }` | `{ status: "ready", item }` / `not_found` |
 | `saveDraft` | `{ collectionId, itemId, version, values }` | `{ status: "saved", item }` / `{ status: "conflict", item }` / `{ status: "invalid", errors: { field, message }[] }` |
-| `publish` | `{ collectionId, itemId, version, redirect? }` | `{ status: "published" \| "publishing", item }` / conflict / invalid |
+| `unpublishNote`（任意） | `{ collectionId, itemId }` | 「非公開にする」の確認に足す一言（例: 「英語のページも非公開になります。」）か null。読めなければ足さない |
+| `publish` | `{ collectionId, itemId, version, redirect? }` | `{ status: "published" \| "publishing", item, notice? }` / conflict / invalid。`notice` は公開に添える知らせ（例: 英語を出さなかった理由）で、画面は「公開しました。」の後ろに出す |
 | `uploadImage` | `{ collectionId, file }` | リッチテキスト画像用の `{ status: "uploaded", url, width?, height? }` / rejected（`reason` は `type`・`size`・`permission`・`invalid`、本文に画像を入れられないホストは `unsupported`） |
 | `uploadAsset?` | `{ collectionId, file }` | `image` / `gallery` 項目用。`{ status: "uploaded", reference, url?, width?, height? }` / rejected。無いホストは `uploadImage` を使い、URL を値にします。 |
 | `chooseAsset?` | `{ collectionId, fieldKey }` | `image` / `gallery` 項目用。あれば「画像を選ぶ」はファイルの選択ではなくホストの素材の画面（ライブラリから選ぶ・新しく上げる）を開きます。`{ status: "chosen", reference, url?, width?, height? }` / `{ status: "cancelled" }`（閉じた）。`url` は表示用で、引けなければ省きます。 |
@@ -86,7 +87,10 @@ const adapter: CollectionAdapter = {
 | `reorder`（任意） | `{ collectionId, ids, from, to }` | `{ status: "saved" \| "publishing", items }` / `{ status: "conflict", items }` / invalid |
 | `bulk`（任意） | `{ collectionId, action: "publish" \| "unpublish" \| "remove", items: { id, version }[] }` | `{ status: "saved" \| "publishing", items }` / `{ status: "conflict", items }` / invalid |
 | `imageUrl?(image, width)` | — | URL または素材参照の表示用 URL（同期）。素材参照は先に `resolveAssets` で解決し、未解決なら `null` を返します。 |
-| `previewUrl?(collectionId, item)` | — | 保存済みの下書きを別タブで開く URL（同期）。`null` なら「プレビュー」を出しません。 |
+| `previewUrl?(collectionId, item)` | — | 保存済みの下書きを別タブで開く URL（同期）。`null` なら通常は「プレビュー」を出しません。 |
+| `previewUnavailable?(collectionId, item)` | — | URL を出せない理由と任意の設定 URL。返すとプレビュー操作を無効表示し、理由と設定への入口を示します。 |
+
+Studio-native CMS は、サイトの共有ライブプレビューが有効な場合だけ、最新の下書きで項目の詳細ページを開きます。リンクが無効なら公開中のページへ誘導せず、設定を案内します。住所（path/slug）が決まらない項目はプレビューを無効にして理由を表示します。
 | `isRichTextImageAllowed?(src)` | — | 本文の画像で、`/` から始まる同じサイトの path を残してよいか。既定は https の画像だけ残します。 |
 
 - 予約公開は owner の決定で無くしました（#678）。`schedule`・`retrySchedule` があっても、画面は予約を作る入口（日時の欄・予約・やり直し）を出しません。ホストが予約中と返した項目は、状態の札（「予約 日時」）と右の「公開予定」で示し、`cancelSchedule` があれば「予約を取り消す」を出します（ホストの予約を外すまでの安全弁）。

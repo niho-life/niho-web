@@ -387,7 +387,8 @@ export type SiteSettingsState = {
   renameStyle: (kind: EditingSiteStyleKind, from: string, to: string) => string | undefined;
   form: SiteForm; dirty: boolean; problem: string | undefined; canSave: boolean; busy: boolean;
   message: { text: string; alert: boolean } | null; conflict: boolean;
-  canPublishStyles: boolean; publishStyles: () => Promise<void>;
+  /** ホストが共通スタイルだけを公開できる。false のホストは、保存した下書きをサイトの公開で出す。 */
+  stylesPublishable: boolean; canPublishStyles: boolean; publishStyles: () => Promise<void>;
   edit: (patch: Partial<SiteForm>) => void; reset: () => void; reload: () => void;
   acceptSnapshot: (snapshot: { settings: SiteSettings; version: string; publishedVersion?: string; publishedStyles?: SiteStyles }) => void; save: () => Promise<void>;
 };
@@ -494,7 +495,7 @@ export function useSiteSettings(adapter: EditorAdapter, siteId: string, blocks: 
     version: loaded?.siteId === siteId ? loaded.version : undefined, publishedVersion, publishedStyles, form, dirty, problem, styles, stylesDirty, latest, styleSaveEpoch,
     publicationResult,
     editStyles: (next) => { if (!editable || status !== "ready" || busy) return "サイト設定を読み込んでから編集してください。"; try { setStyles(parseSiteStyles(next)); setMessage(null); return undefined; } catch { return "共通スタイルの参照・種類・値を確認してください。"; } },
-    renameStyle, canPublishStyles,
+    renameStyle, stylesPublishable: typeof adapter.publishSiteStyles === "function", canPublishStyles,
     canSave: editable && dirty && !!parsed && !busy, busy, message, conflict,
     edit: (patch) => { setForm((previous) => ({ ...previous, ...patch })); setMessage(null); },
     reset: () => { if (loaded) { setForm(formFrom(loaded.settings)); setStyles(parseSiteStyles(loaded.settings)); } setStyleRenames([]); setMessage(null); setConflict(false); },
@@ -596,10 +597,12 @@ export function SiteSettingsPanel({ site, state, cover }: { site: EditorSite | u
 }
 
 /** 右レール「ページ」タブの内容。ページ操作は確認付き、公開情報は文書の編集として undo/redo の対象にする。 */
-export function PageSettings({ document, page, site, settings, field, apply, report, disabled, targetMode = false, cover, operations, actions, pathEditable = true, operationsDisabled, unsaved, start }: {
+export function PageSettings({ document, page, site, settings, field, apply, report, disabled, targetMode = false, cover, faviconPick, operations, actions, pathEditable = true, operationsDisabled, unsaved, start }: {
   document: PageDocument; page: EditorPage | undefined; site: EditorSite | undefined; settings: SiteSettingsState;
   field: FieldRenderer; apply: (operation: EditorOperation) => string | undefined; report: (message: string) => void; disabled: boolean;
   targetMode?: boolean; cover?: CoverPicker | undefined;
+  /** 素材のライブラリを持つホストでは、ファビコンを画像で選ぶ（選んだ素材の公開 URL を入れる）。無ければ URL の欄。 */
+  faviconPick?: (() => void) | undefined;
   operations: boolean; actions?: readonly EditorPageChange["action"][]; pathEditable?: boolean; operationsDisabled: boolean; unsaved: boolean; start: (start: PageChangeStart) => void;
 }) {
   const meta = document.meta ?? {}, kind = page?.kind ?? "page", domain = site?.domains[0], waitSave = unsaved ? "保存してから変更できます" : undefined;
@@ -644,7 +647,11 @@ export function PageSettings({ document, page, site, settings, field, apply, rep
             if (!details.open && details.querySelector('[aria-invalid="true"], .e-problem')) details.open = true;
           }}>
             <summary>詳細{advancedSet.length > 0 && <small>{advancedSet.join("・")}</small>}</summary>
-          {field("ファビコン URL", meta.favicon ?? "", (value) => ({ type: "meta", field: "favicon", value: value || undefined }), "meta.favicon")}
+          {faviconPick ? <div className="e-favicon-field" role="group" aria-label="ファビコン"><span>ファビコン</span>
+            {meta.favicon ? <img className="e-favicon" src={meta.favicon} alt="" /> : <small className="e-help">{settings.settings?.favicon ? "サイト共通のファビコンを使います" : "未設定"}</small>}
+            <button type="button" className="e-small" disabled={disabled} onClick={faviconPick}>{meta.favicon ? "画像を変更" : "画像を選ぶ"}</button>
+            {meta.favicon && <button type="button" className="e-small" disabled={disabled} onClick={() => run({ type: "meta", field: "favicon", value: undefined })}>外す</button>}</div>
+            : field("ファビコン URL", meta.favicon ?? "", (value) => ({ type: "meta", field: "favicon", value: value || undefined }), "meta.favicon")}
           <label className="e-check"><input type="checkbox" checked={!!meta.withoutSiteFrame} disabled={disabled} onChange={(event) => run({ type: "meta", field: "withoutSiteFrame", value: event.target.checked })} />サイト共通のヘッダー・フッターを表示しない</label>
           {(offered.length > 0 || unsupported.length > 0) && <><h4>構造化データ</h4>
             {offered.map((preset) => <label className="e-check" key={preset.id} title={preset.description}><input type="checkbox" checked={selected.includes(preset.id)} disabled={disabled} onChange={(event) => structured(preset.id, event.target.checked)} />{preset.label}</label>)}

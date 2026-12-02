@@ -25,7 +25,7 @@ GUIのスタイルパネルと `niho-edit styles` は、どちらも次の `site
 | --- | --- | --- |
 | `site.styles.read` | site ID | `{ draft, published }` |
 | `site.styles.edit` | `{ expectedVersion, edits }` | `saved`、`referenced`、422検証失敗、または409競合 |
-| `site.styles.publish` | `{ expectedDraftVersion, expectedPublishedVersion }` | `{ status: "published", version, styles }` または409競合 |
+| `site.styles.publish` | `{ expectedDraftVersion, expectedPublishedVersion }` | `{ status: "published", version, styles }` または409競合。Studio-native は提供しない |
 
 `edits` は1回のCASで適用する配列です。
 
@@ -40,19 +40,21 @@ type SiteStylesEdit =
 
 tokenまたは文字スタイルをdeleteするとき、ホストは全参照を列挙します。参照が1件でもあれば何も書かず、`{ status: "referenced", usages }` を返します。usageはkind、安定ID、任意のlocale/pathを持ち、GUIとCLIは利用箇所を表示します。未参照の定義だけ削除できます。値更新と追加も、変更後のdraft全体を信頼境界で再検証してから保存します。
 
-publishはdraft版とpublished版をCASし、サイト単位のpublished pointerを一度に切り替えます。request時に描画するhostは次の描画から新しいsnapshotを使い、Studio-native managed siteは新たに生成するHTMLから使います。既存HTMLの一括再生成は#527の共通公開経路で接続します。ページ公開・rollback・release-setのrequestやplanにstyle版やepochを含めません。
+publishはdraft版とpublished版をCASし、サイト単位のpublished pointerを一度に切り替えます。request時に描画するhostは次の描画から新しいsnapshotを使います。Studio-native managed site は `site.styles.publish` を提供せず、styles の draft をサイトの公開（`site.publish`）でページ・設定の変更と一緒に出し、全ページの HTML を同じ公開で作り直します（#528）。ページ公開・rollback・release-setのrequestやplanにstyle版やepochを含めません。
 
 ## CLI
 
 ```sh
 niho-edit --origin https://site.example --site sample styles read
 niho-edit --origin https://site.example --site sample styles edit --json edits.json
-niho-edit --origin https://site.example --site sample styles publish --json publish.json
+niho-edit --studio --origin https://studio.example --site sample publish
 ```
+
+CLI の `styles publish` は撤去しました（`styles_publish_removed`）。styles の draft は `publish`（サイトの公開）で出します。
 
 GUI用の `createEditingApiSiteSettingsFacade` はスタイル差分を同じ `site.styles.edit` へ変換します。別のGUI専用保存経路は作りません。409では入力を保持し、`referenced` では返された利用箇所を表示します。
 
-GUIでは表示ラベルと識別名を別に編集できます。識別名の変更は `rename` edit として送信します。ページ参照が残っている場合はusageを表示し、参照を解消してから変更します。下書きを保存した後、公開済み版との差があればスタイルパネルから公開できます。公開は `site.settings.write` と `pages.publish` の両方を要求し、draft・publishedの版を指定して一度でpointerを切り替えます。
+GUIでは表示ラベルと識別名を別に編集できます。識別名の変更は `rename` edit として送信します。ページ参照が残っている場合はusageを表示し、参照を解消してから変更します。下書きを保存した後、公開済み版との差があれば、`site.styles.publish` を提供するホストではスタイルパネルから公開できます。公開は `site.settings.write` と `pages.publish` の両方を要求し、draft・publishedの版を指定して一度でpointerを切り替えます。Studio-native ではスタイルパネルに公開ボタンを置かず、編集画面の右上の「公開」で出します。
 
 スタイルパネルは STUDIO と同じく「サイト共通」を既定で開きます。サイトにまだ色・テキストスタイルが無く、ページだけの値があるあいだ（サイト共通へ寄せる前）は「このページ」を開きます。「このページ」の切替は、ページだけの値があるときだけ出し、ページだけの値が無くなるとサイト共通へ戻ります。
 
@@ -81,11 +83,11 @@ lintは継続利用しますが、役割を保存データを変更しない軽�
 - `publish` はdraft/published versionを照合し、site-wide published pointerを原子的に切り替える。
 - 新たに描画・生成するページは現在のpublished stylesを共有し、過去の履歴snapshotを変更しない。既存Studio-native HTMLの再生成は#527で接続する。
 - site/project scopeを各層で検証し、別サイトの参照を書き換えない。
-- Studio-native managed siteのstyle snapshotはR2のimmutable object、版pointerとdigestはD1で保持する。snapshotは256 KiBまで、参照中の履歴はmanaged CMSと同じ100 MiB上限に従う。
+- Studio-native managed siteのstyle snapshotはR2のimmutable object、版pointerとdigestはD1で保持する。版は、部分（`tokens`・`textStyles`・`fonts`・言語ごとの `frame:<locale>`）ごとの内容の SHA-256 への参照の一覧で、部分は `sites/{siteId}/site-styles/parts/{sha256}.json` に1回だけ保存する。保存1回で履歴に足すのは、新しく書いた部分と一覧の大きさだけ。styles 全体を1つの object にした旧形式の版も読める。snapshotは256 KiBまで、参照中の履歴はmanaged CMSと同じ100 MiB上限に従う。
 
 ## 共通の枠（`frame`）
 
-`SiteStyles.frame` は、言語ごとの共通のヘッダー・フッターとページ全体の包みです。`PageDocument.meta.withoutSiteFrame: true` のページは包みません。版・下書きと公開・`site-styles` の「未公開の変更」・`publish --site` と `--changed`・`site/styles.json` の同期は、tokens・textStyles と同じ仕組みです。
+`SiteStyles.frame` は、言語ごとの共通のヘッダー・フッターとページ全体の包みです。`PageDocument.meta.withoutSiteFrame: true` のページは包みません。版・下書きと公開・`site-styles` の「未公開の変更」・`publish`（サイトの公開）・`site/styles.json` の同期は、tokens・textStyles と同じ仕組みです。
 
 ```ts
 type SiteFrame = { [locale: string]: { header: PageNode[]; footer: PageNode[]; overlays?: { id: string; label: string; body: PageNode[]; triggerIds: string[]; closeIds: string[] }[]; tokens?; textStyles?; layout?: NodeStyle } };
@@ -114,11 +116,21 @@ type SiteFrame = { [locale: string]: { header: PageNode[]; footer: PageNode[]; o
 
 - `fonts` の面のうち `subsetFrom: { url, sha256 }` を持つものが、サブセットを作る面です。`url` は元の書体（TrueType・OpenType）の HTTPS の URL、`sha256` はその中身の hash です。この面は `sources` を空にし、`unicodeRange` を持ちません。weight・style・display は作ったサブセットの面に使います。family ごとに1つまでです。
 - 作ったサブセット（WOFF2）は、公開 prefix の下の `/_niho/fonts/<sha256>.woff2` から `Cache-Control: public, max-age=31536000, immutable` で返します。公開 Worker は `/_niho/fonts.css` の後ろにサブセットの面（unicode-range はサブセットに入れた字だけ）を足します。ブラウザは同じ family の面を後ろから探すので、サブセットに入っている字はサブセットから、入っていない字（作り直す前に増えた字）は分割版から読みます。サブセットがまだ無いときや作れなかったときは、分割版だけで表示します。
-- その family を使うページは、`font-src` に `'self'` を足し、書体 CSS を読みます（分割版の無い family でも読みます）。`subsetFrom` を足したり外したりした後は、`publish --site` で全ページの CSP を作り直します。
+- その family を使うページは、`font-src` に `'self'` を足し、書体 CSS を読みます（分割版の無い family でも読みます）。`subsetFrom` を足したり外したりした後は、`publish`（サイトの公開）で全ページの CSP を作り直します。
 - 作り直し: 公開版が切り替わった後（`commitPublication` の `afterPublish`）、Studio は公開の応答を待たせずに、公開中の全ページの字の記録（`<HTML の sha256>.font-text-v1.json`）を合わせ、family ごとに前回求めた字に無い字があれば作り直します。いつも入れる字は ASCII、和文の約物・かな（U+3000–30FF）、全角の英数・記号（U+FF01–FF5E）です。元の書体・weight・style・display が変わったときも作り直します。足りない字が無ければ何もしません（サイト全体の復元でも同じ）。
   - 元の書体は、公開設定の `resourceOrigins` にある origin から読み（40MB を超えれば読みながら止める）、`sha256` が違えば作りません。WASM（harfbuzz の subset と woff2 の圧縮）で、元の書体に無い字を除いた WOFF2 にし、字の対応表が求めた字と一致するかを確かめます。名前表は著作権・名前・ライセンス（ID 0–6, 13, 14）を残し、組版の機能はすべて残します。
   - 同時の作り直しは1本です（D1 の lease、10分）。作り直している間に次の公開が成立したら、終わった後に公開版を読み直してやり直します。失敗したら前のサブセットのまま（無ければ分割版だけ）で、理由を `managed_font_subset_builds.last_error` に残します。同じ組（字・元の書体の URL と sha256・descriptor・許可 origin）では、どれかが変わるまで作り直しません。
   - `subsetFrom` の面を外すと、次の作り直しでサブセットの行を外し、分割版だけに戻ります。
+
+#### 元の書体を置く手順と切り戻し
+
+1. 元の書体（TrueType）と、そのライセンス文（OFL.txt）を、書体の公式の配布元から取得します。Google Fonts の書体は、公式リポジトリ（`google/fonts`）の `ofl/<書体>/` だけから取得します。
+2. 各ファイルの sha256 を計算し、取得元の URL・sha256・OFL.txt を、サイトの運用記録（非公開）に残します。サイトの書体がその書体であることの根拠（移行元の書体の指定など）も1行残します。値はこのリポジトリに書きません。
+3. 元の書体と OFL.txt を、公開設定の `resourceOrigins` にある素材の置き場に置きます。置いた後、公開 URL の中身の sha256 が手元と一致することを確かめます。
+4. `niho-edit --studio ... styles read` で版を読み、`styles edit` で `fonts` に family ごとの面を1つ足します（`{ family, sources: [], weight, style, display, subsetFrom: { url, sha256 } }`。weight・style・display は同じ family の分割版に合わせます）。その後、`publish --site` を1回流します。
+5. 公開の後ろで作られたことを確かめます。D1 の `managed_font_subsets` に family ごとの行があり、`managed_font_subset_builds.last_error` が空であること。書体 CSS（`/_niho/fonts.css`）の後ろにサブセットの面があること。代表のページ（トップと記事）で、PC・スマホの表示が前と同じで、字の欠け・豆腐が無いこと。
+
+切り戻し: `styles edit` で `subsetFrom` の面を外し、`publish --site` を流します。次の作り直しでサブセットの行が外れ、分割版だけの表示に戻ります。元の書体の差し替え（版を上げる）は、新しいファイルを置いて `subsetFrom` の URL と sha256 を変え、`publish --site` を流します。
 
 ### アイコンの書体
 
@@ -126,6 +138,6 @@ type SiteFrame = { [locale: string]: { header: PageNode[]; footer: PageNode[]; o
 
 1. `niho-edit --studio ... pull <dir>` でサイトを書き出す。
 2. `npm i --no-save subset-font@2.9.0` のあと、`node scripts/subset-icon-fonts.mjs <dir> <出力 dir> --family "Material Icons" --family "Font Awesome 6 Brands" --family "Font Awesome 6 Free"` を実行する。ページと共通の枠の文書から、その書体で描く字（合字の名前・1字）を集め、`fonts` の元の書体（woff2）を絞る。絞った書体で全部の字が元と同じ形になることを確かめ、`<sha256 先頭16桁>-<元の名前>-subset.woff2` と、URL を差し替えた `fonts.json` を書き出す。
-3. 書き出した woff2 を、元の書体と同じ版付きの置き場（中身が変わらない URL。`resourceOrigins` の範囲）に上げ、`fonts.json` を `styles edit` の `{ type: "fonts" }` で保存して共通設定を公開する。
+3. 書き出した woff2 を、元の書体と同じ版付きの置き場（中身が変わらない URL。`resourceOrigins` の範囲）に上げ、`fonts.json` を `styles edit` の `{ type: "fonts" }` で保存し、サイトを公開する（`publish`）。
 
 アイコンの字を増やしたときは、同じ手順で作り直します。絞った書体に無い字は表示されないため、作り直すまで新しいアイコンは出ません。

@@ -307,8 +307,7 @@ test("a name is editable and saved only after discovery enables the setting", as
 test("the publish button shows which page and language it publishes before it is pressed (#678)", async () => {
   const page = structuredClone(fixture);
   const app = await setup({ document: page, adapter: {
-    listPages: async () => [{ siteId: page.siteId, pageId: page.pageId, locale: page.locale, title: "会社案内", path: "/about" }],
-    publishPageNow: async () => { throw new Error("not used"); }
+    listPages: async () => [{ siteId: page.siteId, pageId: page.pageId, locale: page.locale, title: "会社案内", path: "/about" }]
   } });
   try {
     const target = right().querySelector(".e-publish-target");

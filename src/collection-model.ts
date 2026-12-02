@@ -119,7 +119,8 @@ export type CollectionListResult = { readonly status: "ready"; readonly collecti
 export type CollectionItemResult = { readonly status: "ready"; readonly item: CollectionItem } | CollectionNotFound | CollectionForbidden;
 export type CollectionCreateResult = { readonly status: "created"; readonly item: CollectionItem } | CollectionNotFound | CollectionForbidden;
 export type CollectionSaveResult = { readonly status: "saved"; readonly item: CollectionItem } | CollectionConflict | CollectionInvalid | CollectionNotFound | CollectionForbidden;
-export type CollectionPublishResult = { readonly status: "published" | "publishing"; readonly item: CollectionItem } | CollectionConflict | CollectionInvalid | CollectionNotFound | CollectionForbidden;
+/** `notice` は公開に添える知らせ（例: 訳を出さなかった理由）。公開は済んでいる。 */
+export type CollectionPublishResult = { readonly status: "published" | "publishing"; readonly item: CollectionItem; readonly notice?: string } | CollectionConflict | CollectionInvalid | CollectionNotFound | CollectionForbidden;
 export type CollectionRemoveResult = { readonly status: "removed" } | CollectionConflict | CollectionInvalid | CollectionNotFound | CollectionForbidden;
 /** reorder・bulk の応答。items は操作の後（conflict は今）の一覧で、画面はこれで一覧を置き換える。 */
 export type CollectionListChangeResult =
@@ -175,6 +176,8 @@ export interface CollectionAdapter {
   /** 公開中の内容に戻す（状態が changed のとき）。 */
   discardDraft?(input: CollectionVersionedTarget, signal: AbortSignal): Promise<unknown>;
   unpublish?(input: CollectionVersionedTarget, signal: AbortSignal): Promise<unknown>;
+  /** 非公開にする確認に足す一言（例: 英語のページも非公開になる）。無い・読めないときは足さない。 */
+  unpublishNote?(input: CollectionTarget, signal: AbortSignal): Promise<string | null>;
   duplicate?(input: CollectionTarget, signal: AbortSignal): Promise<unknown>;
   /**
    * redirectTo は capabilities.redirects で公開中の項目を消すときだけ付く。無ければホストの既定（一覧へ移す）、
@@ -200,6 +203,8 @@ export interface CollectionAdapter {
   imageUrl?(image: CollectionImageValue, width: number): string | null;
   /** プレビューを別タブで開く URL（保存済みの下書き）。null なら出さない。 */
   previewUrl?(collectionId: string, item: CollectionItem): string | null;
+  /** プレビューが無い場合に表示する理由と、必要なら設定への入口。 */
+  previewUnavailable?(collectionId: string, item: CollectionItem): { readonly message: string; readonly settingsHref?: string } | null;
   /** 本文（richText）の画像で、https 以外（同じサイトの "/" から始まる path）も残してよいか。既定は https だけ。 */
   isRichTextImageAllowed?(src: string): boolean;
 }
@@ -578,7 +583,10 @@ export function parseCollectionPublishResult(input: unknown, definition: Collect
   if (shared) return shared;
   if (value.status === "invalid") return parseErrors(value, "publish");
   if (value.status !== "published" && value.status !== "publishing" && value.status !== "conflict") fail("publish.status", "invalid status");
-  return { status: value.status, item: withItem(value, definition, expectedItemId, "publish") };
+  if (value.status === "conflict" || value.notice === undefined) return { status: value.status, item: withItem(value, definition, expectedItemId, "publish") };
+  const { notice, ...rest } = value;
+  if (typeof notice !== "string" || !notice || notice.length > 1000) fail("publish.notice", "invalid notice");
+  return { status: value.status, item: withItem(rest, definition, expectedItemId, "publish"), notice };
 }
 
 export function parseCollectionRemoveResult(input: unknown, definition: CollectionDefinition, expectedItemId?: string): CollectionRemoveResult {

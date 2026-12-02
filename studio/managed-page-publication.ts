@@ -1,5 +1,5 @@
-import { assetKey, uniqueAssetReferences } from "../src/assets.js";
-import { parsePageDocument, type PageDocument, type PageNode } from "../src/core.js";
+import { uniqueAssetReferences } from "../src/assets.js";
+import type { PageDocument, PageNode } from "../src/core.js";
 import { createBlankEmbedRegistry } from "../src/embeds.js";
 import { pageScope } from "../src/css.js";
 import { managedOrganizationJsonLd, managedVerificationTags, type ManagedLocalBusinessSeo, type ManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
@@ -12,16 +12,20 @@ import { cmsRichTextProjection, cmsRichTextText } from "./managed-cms-rich-text.
 import { documentResourceUrls, studioAssetReferencesInUrls } from "./managed-assets.js";
 import type { CmsStore } from "./managed-cms-store.js";
 import { emptyManagedPublicPolicy, managedBlockContracts, readManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
-import { managedPublicBlocks, planManagedPublicRender, publicFormsSiteKey, resolvePublishedEmbeds, type PublicImageDimensions } from "./managed-public-policy.js";
+import { managedEmbedConnections, managedPublicBlocks, planManagedPublicRender, publicFormsSiteKey, publishedEmbeds, type PublicAssetLookup,
+  type PublicImageDimensions, type PublishedEmbed } from "./managed-public-policy.js";
 import { extractManagedForms, type ManagedFormSchema } from "./managed-forms.js";
 import { kamakuraOgImageUrl } from "./kamakura-public-images.js";
 import type { PublishedEdition } from "./managed-edition.js";
-import { preparePublishedSiteBatch, putPublishedFontStylesheet, type PublishedRouteInput } from "./managed-publication.js";
+import { preparePublishedSiteBatch, putPublishedFontStylesheet, type PublishedRoute, type PublishedRouteInput } from "./managed-publication.js";
 import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { inspectManagedHtmlSeo } from "../src/managed-html-seo-checks.js";
 import { localizeSiteLinks, localizedPathIdentity } from "./managed-locale-links.js";
+import type { ManagedCmsStaticRoutes } from "./managed-cms-static.js";
+import { CMS_ROUTE_INPUTS, PAGE_ROUTE_INPUTS, PublicationCatalog, PublicationInputs, latestCmsContentModifiedAt, publicationPageKey,
+  type ManagedBreadcrumbPages, type ManagedPageAlternate, type RouteReader } from "./managed-publication-inputs.js";
 import { presentationDisclosureCss, presentationOverlayCss, presentationResetCss, presentationRichTextCss } from "../src/presentation.js";
-import { MANAGED_CURRENT_FONT_STYLESHEET_PATH, managedFontStylesheet, managedFontsForPage, managedFontText } from "./managed-public-fonts.js";
+import { MANAGED_CURRENT_FONT_STYLESHEET_PATH, managedFontStylesheet, managedFontsForPage, managedFontText, usedFontFamilies } from "./managed-public-fonts.js";
 import type { EditorReleaseWarning } from "../src/editor-types.js";
 import { DocumentValidationError } from "../src/validation-utils.js";
 
@@ -38,16 +42,15 @@ function prefixedNodes(nodes: readonly PageNode[], prefix: string): PageNode[] {
     return { ...node, ...(attrs ? { attrs } : {}), children: prefixedNodes(node.children, prefix) };
   });
 }
-function prefixedDocument(document: PageDocument, prefix: string, siteStyles?: SiteStyles): PageDocument {
+/** 検証済みの文書の root-relative な URL に接頭辞を付ける。枠の有無によらず、文書を document API で読み直さない。 */
+function prefixedDocument(document: PageDocument, prefix: string): PageDocument {
   const meta = document.meta && structuredClone(document.meta);
   const copy = { ...document, ...(meta ? { meta } : {}), body: prefixedNodes(document.body, prefix) };
   if (copy.meta?.favicon?.startsWith("/") && !copy.meta.favicon.startsWith("//")) copy.meta.favicon = `${prefix}${copy.meta.favicon}`;
   if (copy.meta?.ogImage && "src" in copy.meta.ogImage && copy.meta.ogImage.src.startsWith("/") && !copy.meta.ogImage.src.startsWith("//")) {
     copy.meta.ogImage.src = `${prefix}${copy.meta.ogImage.src}`;
   }
-  // frame がある場合は、直前までに検証済みのページと枠を composeSiteFrame が結合した文書。
-  // overlay の runtime 属性を含む生成済みの枠を document API へ再投入しない。
-  return siteStyles?.frame?.[document.locale] ? copy : parsePageDocument(copy, managedBlockContracts, siteStyles ? { siteStyles } : {});
+  return copy;
 }
 function escapeAttribute(value: string): string { return value.replace(/[&<>"']/gu, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!); }
 const PUBLIC_SYSTEM_FONT_STYLE = '<style>html{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Hiragino Sans","Yu Gothic","Meiryo",sans-serif}</style>';
@@ -119,9 +122,7 @@ function managedSiteMetadata(metadata: PageMetadata, seo: ManagedSiteSeoSettings
 }
 
 type ManagedCmsDetailHead = { readonly title: string; readonly description?: string; readonly image?: string; readonly article?: CmsDetailArticle };
-type ManagedBreadcrumbPage = Pick<ManagedPageAlternate, "locale" | "path" | "noindex" | "title">;
-export type ManagedBreadcrumbPages = ReadonlyMap<string, ManagedBreadcrumbPage>;
-const breadcrumbPageKey = (locale: string, path: string) => `${locale}\u0000${path}`;
+export type { ManagedBreadcrumbPage, ManagedBreadcrumbPages, ManagedPageAlternate } from "./managed-publication-inputs.js";
 
 /** ホーム、同じ言語で公開中の親ページ、このページの順に並べる。 */
 export function managedBreadcrumb(input: { readonly locale: string; readonly path: string; readonly origin: string; readonly prefix: string; readonly siteName: string;
@@ -130,7 +131,7 @@ export function managedBreadcrumb(input: { readonly locale: string; readonly pat
   const { locale, path, origin, prefix } = input;
   const language = locale.split("-")[0]!.toLowerCase();
   if (localizedPathIdentity(locale, path) === "/") return null;
-  const pageAt = (value: string) => input.pages.get(breadcrumbPageKey(locale, value));
+  const pageAt = (value: string) => input.pages(locale, value);
   const localeHome = `/${language}`;
   const home = pageAt(localeHome) ? localeHome : pageAt("/") ? "/" : null;
   const items = [{ name: input.ownName, path }];
@@ -161,7 +162,8 @@ function postalAddress(business: ManagedLocalBusinessSeo): Record<string, unknow
   return { "@type": "PostalAddress", ...business.address };
 }
 function managedStructuredData(document: PageDocument, publicUrl: string, origin: string, prefix: string, fallbackSiteName: string, seo = emptyManagedPublicPolicy().seo,
-  detail?: ManagedCmsDetailHead, breadcrumb?: Record<string, unknown> | null, home = false): string {
+  detail?: ManagedCmsDetailHead, breadcrumb?: Record<string, unknown> | null, home = false,
+  localBusiness: () => ManagedLocalBusinessSeo | undefined = () => seo.localBusiness): string {
   const siteName = seo.siteName ?? fallbackSiteName;
   const description = document.meta?.description ?? seo.description;
   const graph: Record<string, unknown>[] = [
@@ -172,8 +174,10 @@ function managedStructuredData(document: PageDocument, publicUrl: string, origin
   if (seo.organization) graph.push(managedOrganizationJsonLd(seo.organization, origin));
   if (breadcrumb) graph.push(breadcrumb);
   // 事業所はサイトに1件。全項目は各言語のトップだけに出し、事業所を扱うページは WebPage の about で同じ @id を参照する。
-  const business = seo.localBusiness, businessId = `${origin}${prefix}/#localbusiness`;
+  // 事業所を読むのは、トップと、事業所・会場を扱うページだけ（ほかのページの出力は事業所の情報に依らない）。
   const structured = document.meta?.structuredData ?? [];
+  const business = home || structured.includes("localBusiness") || structured.includes("place") ? localBusiness() : undefined;
+  const businessId = `${origin}${prefix}/#localbusiness`;
   if (business) {
     if (home) graph.push(localBusinessEntity(business, origin, prefix, seo));
     if (home || structured.includes("localBusiness")) graph[1] = { ...graph[1], about: { "@id": businessId } };
@@ -233,15 +237,13 @@ function managedStructuredData(document: PageDocument, publicUrl: string, origin
     .replaceAll("<", "\\u003c").replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029")}</script>`;
 }
 
-export type ManagedPageAlternate = { readonly pageId: string; readonly locale: string; readonly path: string; readonly noindex?: boolean; readonly title?: string };
-
-/** 対訳は、この公開の版のページ（呼び出し元が公開 manifest と今回の対象から作る一覧）だけから選ぶ。 */
+/** 対訳は、この公開の版のページ（同じページの言語ごとの版）だけから選ぶ。 */
 function managedPageHreflang(locale: string, path: string, origin: string, prefix: string,
-  hidden: boolean, candidate?: PageDocument, candidatePages: readonly ManagedPageAlternate[] = []): string {
+  hidden: boolean, candidate?: PageDocument, candidatePages: () => readonly ManagedPageAlternate[] = () => []): string {
   if (hidden) return "";
   const alternates: { locale: string; url: string }[] = [];
   const identity = localizedPathIdentity(locale, path);
-  for (const page of candidatePages) {
+  for (const page of candidatePages()) {
     if (page.noindex || localizedPathIdentity(page.locale, page.path) !== identity) continue;
     alternates.push({ locale: page.locale.toLowerCase(), url: `${origin}${prefix}${page.path}` });
   }
@@ -255,7 +257,10 @@ function managedPageHreflang(locale: string, path: string, origin: string, prefi
   return tags.join("");
 }
 
-/** Render one page of the immutable publication. */
+/**
+ * Render one page of the immutable publication.
+ * `document` は検証済みの文書（保存した文書の読込み・CMS の結び付けの解決で検証し、枠は composeSiteFrame で合成済み）。ここでは読み直さない。
+ */
 export async function renderManagedPage(input: {
   readonly document: PageDocument;
   readonly policy: ManagedPublicPolicy;
@@ -265,13 +270,14 @@ export async function renderManagedPage(input: {
   readonly alternatePath: string;
   readonly publicPath: string;
   readonly siteName: string;
-  readonly embeds: Awaited<ReturnType<typeof resolvePublishedEmbeds>>;
-  readonly assets?: readonly CmsPublicAsset[];
+  readonly embeds: readonly PublishedEmbed[];
+  /** ページが使える素材。配列なら、配列の素材と `imageDimensions` から引く。 */
+  readonly assets?: readonly CmsPublicAsset[] | PublicAssetLookup;
   readonly siteStyles?: SiteStyles;
   readonly forceNoindex?: boolean;
   readonly includeCandidate?: boolean;
-  readonly alternatePages?: readonly ManagedPageAlternate[];
-  readonly breadcrumbPages?: ManagedBreadcrumbPages;
+  /** この公開の版のページ。対訳・言語切替・リンク・パンくずを引く。 */
+  readonly catalog?: Pick<RouteReader, "alternates" | "localizedRoutes" | "breadcrumbs">;
   /** CMS 詳細で項目が決まっているとき true。構造化データに項目の head を使う。 */
   readonly cmsDetailItem?: boolean;
   /** CMS 詳細の項目から選んだ、Article の日付と書き手。 */
@@ -280,50 +286,52 @@ export async function renderManagedPage(input: {
   readonly richTextNodeIds?: readonly string[];
   /** PUBLIC_IMAGE_RESIZING=cloudflare のときの Studio 画像 origin。無ければ srcset を作らない。 */
   readonly imageResizeOrigin?: string | undefined;
-  /** 素材の URL ごとの寸法。寸法の無い URL の画像に使う。 */
+  /** 素材の URL ごとの寸法。寸法の無い URL の画像に使う（`assets` が配列のとき）。 */
   readonly imageDimensions?: PublicImageDimensions;
+  /** 公開1回の入力。事業所の情報と書体の定義を引き、route の入力として記録する。無ければ公開設定とスタイルの値を使う。 */
+  readonly inputs?: Pick<RouteReader, "localBusiness" | "fontFamilies">;
   /** このページで送れるフォーム（#731）。あれば runtime と Turnstile を読み、送信先と site key を head に置く。 */
   readonly forms?: readonly ManagedFormSchema[];
 }) {
-  const { document, policy, origin, prefix, path, alternatePath, publicPath, siteName, embeds, forceNoindex } = input;
+  const { document, policy, origin, prefix, path, alternatePath, publicPath, siteName, embeds, forceNoindex, catalog } = input;
   // 同じ Site のリンクと言語切替を、このページの言語の公開ページへ合わせてから接頭辞を付ける。
-  const localized = input.alternatePages ? localizeSiteLinks(document, { path: alternatePath, origin, routes: input.alternatePages }) : document;
-  const plan = planManagedPublicRender(prefixedDocument(localized, prefix, input.siteStyles), policy, origin, embeds, input.assets, input.imageResizeOrigin, input.imageDimensions);
+  const localized = catalog ? localizeSiteLinks(document, { path: alternatePath, origin, routes: catalog.localizedRoutes }) : document;
+  const plan = planManagedPublicRender(prefixedDocument(localized, prefix), policy, origin, embeds, input.assets, input.imageResizeOrigin, input.imageDimensions);
   const rendered = plan.document;
   // Validate the document path before projecting canonical and OpenGraph URLs onto the shared prefix.
   const resolved = resolvePageMetadata({ document: rendered, domain: origin, path, visibility: "public", assets: plan.assets });
   const publicUrl = `${origin}${publicPath}`;
-  const metadata = managedSiteMetadata(resolved, policy.seo, siteName, origin, prefix, publicUrl, forceNoindex);
+  // サイトの favicon は、公開を許した URL（plan.siteFavicon）だけを出す。CSP の画像と同じ判定にそろえる。
+  const { favicon: _siteFavicon, ...seo } = policy.seo;
+  const metadata = managedSiteMetadata(resolved, plan.siteFavicon ? { ...seo, favicon: plan.siteFavicon } : seo, siteName, origin, prefix, publicUrl, forceNoindex);
   // 書体はサイト共通の版付き CSS にまとめ、使うページだけが <link> で読む（HTML の大きさに含めない）。
   const siteFonts = await managedFontStylesheet(input.siteStyles, policy.resourceOrigins);
+  input.inputs?.fontFamilies(usedFontFamilies(rendered, input.siteStyles));
   const pageFonts = siteFonts ? managedFontsForPage(rendered, input.siteStyles, siteFonts) : { sources: [], inlineCss: "", external: false };
   const fontSources = pageFonts.sources;
   const fontStylesheet = siteFonts?.digest && pageFonts.external ? { digest: siteFonts.digest, css: siteFonts.css } : null;
   const hasFrame = !!input.siteStyles?.frame?.[rendered.locale] && !rendered.meta?.withoutSiteFrame;
-  const [serverRenderer, frameRenderer, alternates, runtime] = await Promise.all([
-    import("../src/server.js"),
-    input.siteStyles?.frame?.[rendered.locale] ? import("./managed-page-renderer.js") : Promise.resolve(undefined),
+  const [{ renderManagedPageBody }, alternates, runtime] = await Promise.all([
+    // 描画器は動的に読み、ページを描かない Worker の route では react-dom/server を読み込まない。
+    import("../src/managed-page-body.js"),
     managedPageHreflang(document.locale, alternatePath, origin, prefix,
-      metadata.robots === "noindex, nofollow", input.includeCandidate ? document : undefined, input.alternatePages),
+      metadata.robots === "noindex, nofollow", input.includeCandidate ? document : undefined,
+      catalog ? () => catalog.alternates(document.locale, alternatePath) : undefined),
     plan.head(policy.seo.ga4MeasurementId, fontSources, pageFonts.external ? ["'self'"] : undefined, !!input.forms?.length)
   ]);
-  const breadcrumb = input.breadcrumbPages ? managedBreadcrumb({ locale: rendered.locale, path: alternatePath, origin, prefix,
-    siteName: policy.seo.siteName ?? siteName, pages: input.breadcrumbPages, keepNoindex: policy.seo.robotsPolicy === "noindex",
-    ownName: input.cmsDetailItem ? rendered.title : input.breadcrumbPages.get(breadcrumbPageKey(rendered.locale, alternatePath))?.title ?? rendered.title }) : null;
+  const breadcrumb = catalog ? managedBreadcrumb({ locale: rendered.locale, path: alternatePath, origin, prefix,
+    siteName: policy.seo.siteName ?? siteName, pages: catalog.breadcrumbs, keepNoindex: policy.seo.robotsPolicy === "noindex",
+    ownName: input.cmsDetailItem ? rendered.title : catalog.breadcrumbs(rendered.locale, alternatePath)?.title ?? rendered.title }) : null;
   const detail = input.cmsDetailItem ? { title: metadata.title,
     ...(metadata.description ? { description: metadata.description } : {}),
     ...(metadata.openGraph.image ? { image: metadata.openGraph.image.url } : {}), ...(input.cmsArticle ? { article: input.cmsArticle } : {}) } : undefined;
   const frameOverlays = input.siteStyles?.frame?.[rendered.locale]?.overlays ?? [];
   const head = renderPageHead(metadata) + plan.preloads + alternates + managedVerificationTags(policy.seo)
-    + managedStructuredData(rendered, publicUrl, origin, prefix, siteName, policy.seo, detail, breadcrumb, localizedPathIdentity(rendered.locale, alternatePath) === "/");
-  const renderOptions = { blankEmbeds: createBlankEmbedRegistry({ parentOrigin: origin, entries: [], frameOrigins: policy.frameOrigins }), assets: plan.assets,
-    imageHints: plan.imageHints,
-    ...(input.siteStyles ? { siteStyles: input.siteStyles } : {}) };
-  const body = frameRenderer
-    // Pages and frame were validated before composition. Keep the trusted renderer behind a dynamic import so
-    // Worker routes that do not render pages do not eagerly load react-dom/server into the Worker bundle.
-    ? frameRenderer.renderManagedPageFrameToHtml({ document: rendered, blocks: managedPublicBlocks, ...renderOptions, siteStyles: input.siteStyles! })
-    : serverRenderer.renderPageToHtml(rendered, managedPublicBlocks, renderOptions);
+    + managedStructuredData(rendered, publicUrl, origin, prefix, siteName, policy.seo, detail, breadcrumb, localizedPathIdentity(rendered.locale, alternatePath) === "/",
+      input.inputs ? () => input.inputs!.localBusiness() : undefined);
+  // 枠の有無によらず、編集画面のキャンバスと同じ描画器で描く。
+  const body = renderManagedPageBody(rendered, { blocks: managedPublicBlocks, siteStyles: input.siteStyles, assets: plan.assets, imageHints: plan.imageHints,
+    blankEmbeds: createBlankEmbedRegistry({ parentOrigin: origin, entries: [], frameOrigins: policy.frameOrigins }) });
   const frameOverlayStyle = frameOverlays.length ? `<style>${presentationOverlayCss("[data-nw-frame]")}</style>` : "";
   // 編集画面のキャンバスと同じく body の余白は 0。枠のあるページは移行元と同じ reset で描く。
   const scope = `[data-nw-scope="${pageScope(rendered)}"]`;
@@ -350,6 +358,10 @@ export type ManagedPagePublicationTarget = {
   readonly path: string;
   readonly title: string;
   readonly sourceRevision: number;
+  /** 描くページの版（文書と結び付け）の digest。route の入力として記録し、同じなら描かない。 */
+  readonly source: string;
+  /** この公開で公開するページ。入力が前回と同じでも描き、SEO の検査の結果を返す。 */
+  readonly inspect?: boolean;
   readonly public: boolean;
   readonly bindings?: CmsPageBindingsDocument | null;
   readonly cmsSnapshot?: CmsReleaseSnapshot | null;
@@ -410,12 +422,13 @@ export function managedCmsDetailRoutes(targets: readonly ManagedPagePublicationT
 
 /**
  * 公開するページのフォーム（#731）。送れないフォームと、通知先・Turnstile の鍵が無いサイトは公開を止める。
- * 完了ページは同じ言語の公開中のページだけを、公開の接頭辞付きの path にする。
+ * 完了ページは同じ言語の公開中のページだけを、公開の接頭辞付きの path にする（`pagePath` が route の入力として記録する）。
  */
-function publishedForms(document: PageDocument, policy: ManagedPublicPolicy, pages: readonly ManagedPageAlternate[], prefix: string): ManagedFormSchema[] {
+function publishedForms(document: PageDocument, policy: ManagedPublicPolicy, pagePath: (pageId: string, locale: string) => string | undefined,
+  prefix: string): ManagedFormSchema[] {
   const { forms, problems } = extractManagedForms(document, (form) => {
-    const page = form.formCompletionPageId ? pages.find((candidate) => candidate.pageId === form.formCompletionPageId && candidate.locale === document.locale) : undefined;
-    return page ? `${prefix}${page.path}` : null;
+    const path = form.formCompletionPageId ? pagePath(form.formCompletionPageId, document.locale) : undefined;
+    return path === undefined ? null : `${prefix}${path}`;
   });
   if (problems.length) throw new Error(`managed form ${problems[0]!.code}`);
   if (!forms.length) return [];
@@ -444,7 +457,10 @@ const publicationFailureMessages: Readonly<Record<string, string>> = {
   "managed page source scope mismatch": "ページ文書の対象が一致しません。ページを開き直して再公開してください。",
   "publication state unavailable": "公開状態を読み込めませんでした。時間をおいて再公開してください。",
   "managed publication target scope mismatch": "公開対象サイトの情報が一致しません。ページを開き直して再公開してください。",
-  "managed public policy unreadable": "サイトの公開設定（SEO・計測・埋め込み先・素材の配信元）を読めませんでした。サイト設定を開いて保存し直してから、再公開してください。"
+  "managed public policy unreadable": "サイトの公開設定（SEO・計測・埋め込み先・素材の配信元）を読めませんでした。サイト設定を開いて保存し直してから、再公開してください。",
+  "missing CMS release": "CMS に結び付いたページの言語の CMS がまだ公開されていません。先に CMS の項目を公開してから、サイトを公開してください。",
+  "duplicate published route path": "公開する URL が、ほかのページか CMS 項目の URL と重なっています。ページのパスか CMS 項目のスラッグを変えてから公開してください。",
+  "published route is already owned by another page": "公開する URL が、ほかのページか CMS 項目の URL と重なっています。ページのパスか CMS 項目のスラッグを変えてから公開してください。"
 };
 
 /** 利用者が直せる、既知の失敗の理由。知らない失敗（一時的な障害など）は undefined。任意の描画・保存のエラーは渡さない。 */
@@ -479,29 +495,73 @@ export type ManagedPublicationCurrent = {
   readonly stylePublishedVersion: string;
 };
 
-/** Render fixed and CMS pages sequentially, then write one manifest. */
+/** 描いた route を数える口。テストが、入力が同じ route を描かないことを確かめるのに使う。 */
+export const managedRouteRenders: { observe?: ((route: { readonly pageId: string; readonly locale: string; readonly path: string }) => void) | undefined } = {};
+
+/**
+ * 固定ページ・CMS 詳細の route を1つ描く。入力は `reader` から引き、D1・R2 を読まない。
+ * 結び付けの解決が読んだ release の項目・一覧、目録・素材・埋め込みは、引いた関数が route の入力として記録する。
+ */
+async function renderPageRoute(reader: RouteReader, target: ManagedPagePublicationTarget, document: PageDocument, path: string) {
+  const { origin, prefix, policy, siteName, imageResizeOrigin } = reader.sources;
+  const siteStyles = reader.sources.styles!.styles;
+  const bindings = target.bindings ?? null, snapshot = reader.snapshot;
+  const selection = bindings?.detail ? { slug: path.slice(target.path.length + 1) } : undefined;
+  const projected = bindings && snapshot
+    ? resolveCmsPageBindings(document, bindings, reader.cmsSource(), {
+      blocks: managedBlockContracts, page: { siteStyles },
+      richText: cmsRichTextProjection({ released: true }), richTextText: cmsRichTextText({ released: true }),
+      ...(selection ? { detail: selection } : {})
+    })
+    : document;
+  if (!projected) return null;
+  const cmsArticle = bindings?.detail && snapshot && selection ? cmsDetailArticle(bindings, reader.cmsSource(), selection) : undefined;
+  // 共通の枠は CMS の結び付けを解決した後の本文を包む。以降の素材・CSP・SEO 検査は枠も含めて走る。
+  const framed = composeSiteFrame(projected, siteStyles.frame);
+  const publicPath = `${prefix}${path}`;
+  const embeds = publishedEmbeds(framed, { siteId: projected.siteId, pageId: projected.pageId, locale: projected.locale, parentOrigin: origin, publicPath },
+    policy, reader.embedConnections);
+  const canonicalPath = /[A-Z]/u.test(path) ? path.toLowerCase() : path;
+  // URL で置いたこの Site の Studio 素材（本文の画像など）も、素材の参照と同じく公開を許す。
+  // 画像で選んだファビコン（ページとサイト）も、同じ URL の Studio 素材として引く（#708 の 3）。
+  const faviconUrls = [framed.meta?.favicon, policy.seo.favicon].filter((url): url is string => typeof url === "string");
+  const references = [...uniqueAssetReferences(framed),
+    ...studioAssetReferencesInUrls([...documentResourceUrls(framed.body), ...faviconUrls], reader.sources.assetOrigin)];
+  const forms = publishedForms(framed, policy, reader.pagePath, prefix);
+  const rendered = await renderManagedPage({ document: framed, policy, origin, prefix, path: canonicalPath, alternatePath: path, publicPath, siteName, embeds,
+    assets: reader.pageAssets(references), imageResizeOrigin, siteStyles, catalog: reader, inputs: reader,
+    ...(bindings?.detail ? { cmsDetailItem: true, richTextNodeIds: cmsRichTextContainerIds(bindings) } : {}),
+    ...(cmsArticle ? { cmsArticle } : {}), ...(forms.length ? { forms } : {}) });
+  return { rendered, embeds, forms };
+}
+
+/**
+ * 公開1回の route をすべて作り、manifest を1つ書く。route の一覧は毎回、対象のページと CMS の release から全部作る。
+ * 前回の公開の route が読んだ入力の digest が今も同じなら描かず、前回の公開物と記録を使う。
+ */
 export async function prepareManagedPagePublicationBatch(input: {
   readonly store: CmsStore;
   readonly targets: readonly ManagedPagePublicationTarget[];
   readonly siteId?: string;
   readonly current: ManagedPublicationCurrent;
   readonly policyMode?: "current" | "published";
-  readonly replacePages: readonly Pick<ManagedPageAlternate, "pageId" | "locale">[];
-  readonly replaceAll?: boolean;
-  readonly activePages?: readonly Pick<ManagedPageAlternate, "pageId" | "locale">[];
+  /** 取込のページ反映だけ: 前回の公開の route のうち、この公開でも残すもの。ほかの公開は、route をすべて作る。 */
+  readonly retain?: (route: PublishedRoute) => boolean;
   readonly siteStyles: SiteStyles;
   readonly siteStylesVersion: string;
   readonly publishSiteStyles?: boolean;
   readonly publicationId: string;
   readonly publicUrl: URL;
   readonly publicPrefix: string;
-  readonly additionalRoutes?: (pages: ManagedBreadcrumbPages) => AsyncIterable<PublishedRouteInput>;
-  readonly additionalPages?: readonly ManagedBreadcrumbPage[];
+  /** CMS の汎用 route。 */
+  readonly cms?: ManagedCmsStaticRoutes;
   readonly redirects: readonly ManagedSiteRedirect[];
+  /** `redirects` の基にした転送一覧の版。サイトの公開は転送一覧（下書き）の版、ほかの公開は公開中の版の値。 */
+  readonly redirectVersion?: string;
   /** この公開で使った言語ごとの CMS release。省略すると前回の公開の値を引き継ぐ。 */
   readonly cmsReleases?: Readonly<Record<string, string>>;
 }) {
-  const { store, targets, publicUrl, publicPrefix, current, siteStyles, siteStylesVersion } = input;
+  const { store, targets, publicUrl, publicPrefix, current, siteStyles, siteStylesVersion, retain } = input;
   const siteId = input.siteId ?? targets[0]?.siteId;
   if (!siteId || targets.some((target) => target.siteId !== siteId)) throw new Error("managed publication target scope mismatch");
   const origin = publicUrl.origin;
@@ -513,9 +573,17 @@ export async function prepareManagedPagePublicationBatch(input: {
   const policyVersion = input.policyMode === "published" ? edition.publicPolicyVersion ?? current.policyVersion : current.policyVersion;
   const domainVersion = input.policyMode === "published" ? edition.publicDomainVersion ?? current.domainVersion : current.domainVersion;
 
-  const replaced = new Set(input.replacePages.map(({ pageId, locale }) => `${pageId}\u0000${locale}`));
-  const alternatePages: ManagedPageAlternate[] = (input.replaceAll ? [] : manifest?.routes ?? [])
-    .filter((route) => !replaced.has(`${route.pageId}\u0000${route.locale}`));
+  // ページの文書は、描く route と noindex を知るのに要るときだけ、1回だけ読む。
+  const documents = new Map<ManagedPagePublicationTarget, Promise<PageDocument>>();
+  const documentOf = (target: ManagedPagePublicationTarget) => {
+    let document = documents.get(target);
+    if (!document) {
+      document = target.readDocument().catch((error) => { throw new ManagedPagePublicationError(`${origin}${publicPrefix}${target.path}`, { cause: error }); });
+      documents.set(target, document);
+    }
+    return document;
+  };
+  const alternatePages: ManagedPageAlternate[] = retain ? (manifest?.routes ?? []).filter(retain) : [];
   for (const target of targets) {
     const paths = publicationPaths(target);
     const previous = manifest?.routes.find((route) => route.pageId === target.pageId
@@ -523,32 +591,44 @@ export async function prepareManagedPagePublicationBatch(input: {
     const sourceNoindex = policy.seo.robotsPolicy === "noindex" ? true
       : !paths.length ? false
       : previous && manifest?.robotsPolicy !== "noindex" ? previous.noindex === true
-      : await target.readDocument().then((document) => document.meta?.noindex === true).catch((error) => {
-        throw new ManagedPagePublicationError(`${origin}${publicPrefix}${target.path}`, { cause: error });
-      });
+      : await documentOf(target).then((document) => document.meta?.noindex === true);
     alternatePages.push(...paths.map((path) => ({ pageId: target.pageId, locale: target.locale, path, noindex: sourceNoindex,
       ...(target.bindings?.detail ? {} : { title: target.title }) })));
   }
-
-  const breadcrumbPages = new Map([...alternatePages, ...(input.additionalPages ?? [])]
-    .map((page) => [breadcrumbPageKey(page.locale, page.path), page]));
+  const catalog = new PublicationCatalog(alternatePages, input.cms?.pages ?? []);
   const redirects = input.redirects;
-  const knownPaths = [...alternatePages.map(({ path }) => path), ...(input.additionalPages ?? []).map(({ path }) => path),
-    ...redirects.map(({ fromPath }) => fromPath)].map((path) => publicPrefix + path);
+  const knownPaths = [...catalog.paths(), ...redirects.map(({ fromPath }) => fromPath)].map((path) => publicPrefix + path);
   const warnings: EditorReleaseWarning[] = [];
-  function inspect(route: PublishedRouteInput) {
+  function inspect(route: PublishedRouteInput & { readonly html: string }) {
     if (warnings.length >= 100) return;
     const pageUrl = origin + publicPrefix + route.path;
     if (!route.description?.trim()) warnings.push({ code: "missing-description", message: "検索結果に出す説明文がありません: " + route.path });
     warnings.push(...inspectManagedHtmlSeo(route.html, { locale: route.locale, pageUrl, knownPaths }));
   }
 
+  // 公開1回の入力。素材と埋め込みの接続は Site の分を1回ずつ読む。
+  const [assets, embeds] = await Promise.all([store.publicationAssets(siteId), managedEmbedConnections(store.db, siteId, origin)]);
+  const inputs = new PublicationInputs({ origin, prefix: publicPrefix, siteName, policy, styles: { version: siteStylesVersion, styles: siteStyles },
+    imageResizeOrigin: store.imageResizeOrigin, assetOrigin: store.publicOrigin, catalog, pages: new Map(targets.map((target) => [publicationPageKey(target.pageId, target.locale), target.source])),
+    embeds, assets, snapshots: input.cms?.snapshots ?? [], ...(input.cms ? { cmsRoute: input.cms.route } : {}) });
+  const previousByPath = new Map((manifest?.routes ?? []).map((route) => [route.path, route]));
+  /** 前回の同じ path の route が読んだ入力が、今も同じなら、その route。 */
+  async function unchanged(route: { readonly pageId: string; readonly locale: string; readonly path: string }, snapshot: CmsReleaseSnapshot | null) {
+    const previous = previousByPath.get(route.path);
+    if (!previous?.inputs || previous.pageId !== route.pageId || previous.locale !== route.locale) return null;
+    return await inputs.unchanged(previous.inputs, snapshot) ? previous : null;
+  }
+  let renderedRoutes = 0, reusedRoutes = 0;
+  const rendering = (reader: RouteReader, names: readonly string[], route: { readonly pageId: string; readonly locale: string; readonly path: string }) => {
+    for (const name of names) reader.read(name);
+    managedRouteRenders.observe?.({ pageId: route.pageId, locale: route.locale, path: route.path });
+    renderedRoutes++;
+  };
+
   let activeUrl = origin + publicPrefix + "/";
   // 公開中の書体 CSS は、ページの HTML と manifest より先に1回だけ保存し、manifest に sha256 を残す（/_niho/fonts.css が返す）。
   const siteFontStylesheet = await managedFontStylesheet(siteStyles, policy.resourceOrigins);
   if (siteFontStylesheet?.digest) await putPublishedFontStylesheet(store.bucket, siteId, { digest: siteFontStylesheet.digest, css: siteFontStylesheet.css });
-  const resolveAssets = store.migratedPublicAssetResolver(siteId);
-  const imageDimensions = await resolveAssets.dimensions();
   // CMS 詳細の更新日時は、表す項目の版が変わったときだけ変える。前回の公開の release は1回だけ読む。
   const previousReleases = new Map<string, Promise<CmsReleaseSnapshot | null>>();
   const previousRelease = (releaseId: string) => {
@@ -556,101 +636,123 @@ export async function prepareManagedPagePublicationBatch(input: {
     if (!loaded) { loaded = store.snapshot(siteId, releaseId).catch(() => null); previousReleases.set(releaseId, loaded); }
     return loaded;
   };
-  async function sameDetailItem(detail: NonNullable<CmsPageBindingsDocument["detail"]>, snapshot: CmsReleaseSnapshot, previousReleaseId: string, slug: string) {
-    const current = snapshot.items.find((item) => matchesCmsPageDetailItem(detail, item) && item.values[detail.slugFieldId] === slug);
+  const detailItem = (detail: NonNullable<CmsPageBindingsDocument["detail"]>, snapshot: CmsReleaseSnapshot, slug: string) =>
+    snapshot.items.find((item) => matchesCmsPageDetailItem(detail, item) && item.values[detail.slugFieldId] === slug);
+  async function sameDetailItem(current: CmsReleaseSnapshot["items"][number] | undefined, previousReleaseId: string) {
     if (!current) return false;
     const previous = (await previousRelease(previousReleaseId))?.items
       .find((item) => item.collectionId === current.collectionId && item.itemId === current.itemId);
     return previous?.revision === current.revision;
   }
+  /** 描画に関係なく、この公開の版と前回の公開から決まる route の項目。 */
+  async function pageRouteMetadata(target: ManagedPagePublicationTarget, path: string) {
+    const bindings = target.bindings ?? null, snapshot = target.cmsSnapshot;
+    const previousPath = target.previousPath === undefined ? path : target.previousPath + path.slice(target.path.length);
+    const previousRoute = manifest?.routes.find((route) => route.pageId === target.pageId && route.locale === target.locale
+      && route.path === previousPath && route.sourceRevision === target.sourceRevision);
+    let lastModified = !previousRoute || previousRoute.cmsReleaseId === snapshot?.releaseId
+      ? previousRoute?.lastModified ?? target.lastModified : undefined;
+    const item = bindings?.detail && snapshot ? detailItem(bindings.detail, snapshot, path.slice(target.path.length + 1)) : undefined;
+    // CMS 詳細の更新日時は、項目の内容が変わって公開した時刻（#704）。
+    if (item?.contentModifiedAt) lastModified = item.contentModifiedAt;
+    // 時刻の無い項目（旧形式の release）は、別の項目の公開で release が変わっても、この項目の版が同じなら前回のまま。
+    else if (!lastModified && previousRoute?.lastModified && previousRoute.cmsReleaseId
+      && await sameDetailItem(item, previousRoute.cmsReleaseId)) lastModified = previousRoute.lastModified;
+    return { previousRoute, pageId: target.pageId, locale: target.locale, path, sourceRevision: target.sourceRevision,
+      ...(lastModified ? { lastModified } : {}), ...(bindings && snapshot ? { caseSensitive: true as const, sourcePath: target.path, cmsReleaseId: snapshot.releaseId } : {}),
+      ...(bindings?.detail && snapshot ? { collection: snapshot.schema.collections.find(({ id }) => id === bindings.detail!.collectionId)?.label ?? bindings.detail.collectionId } : {}) };
+  }
   async function* routes(): AsyncGenerator<PublishedRouteInput> {
     for (const target of targets) {
-      let document: PageDocument;
-      try { document = await target.readDocument(); }
-      catch (error) { throw new ManagedPagePublicationError(`${origin}${publicPrefix}${target.path}`, { cause: error }); }
-      if (!target.public) continue;
+      if (!target.public) {
+        // 非公開にするページも、保存した文書が読めることを確かめる。
+        await documentOf(target);
+        continue;
+      }
       const bindings = target.bindings ?? null;
-      const snapshot = target.cmsSnapshot;
+      const snapshot = target.cmsSnapshot ?? null;
       if (bindings && !snapshot) throw new ManagedPagePublicationError(`${origin}${publicPrefix}${target.path}`);
       for (const path of publicationPaths(target)) {
         activeUrl = `${origin}${publicPrefix}${path}`;
         try {
-          const projected = bindings && snapshot
-            ? resolveCmsPageBindings(document, bindings, { schema: snapshot.schema, items: snapshot.items }, {
-              blocks: managedBlockContracts, page: { siteStyles },
-              richText: cmsRichTextProjection({ released: true }), richTextText: cmsRichTextText({ released: true }),
-              ...(bindings.detail ? { detail: { slug: path.slice(target.path.length + 1) } } : {})
-            })
-            : document;
-          if (!projected) continue;
-          const cmsArticle = bindings?.detail && snapshot
-            ? cmsDetailArticle(bindings, { schema: snapshot.schema, items: snapshot.items }, { slug: path.slice(target.path.length + 1) }) : undefined;
-          // 共通の枠は CMS の結び付けを解決した後の本文を包む。以降の素材・CSP・SEO 検査は枠も含めて走る。
-          const framed = composeSiteFrame(projected, siteStyles.frame);
-          const publicPath = `${publicPrefix}${path}`;
-          const embeds = await resolvePublishedEmbeds(store.db, framed, {
-            siteId: projected.siteId, pageId: projected.pageId, locale: projected.locale, parentOrigin: origin, publicPath
-          }, policy);
-          // URL で置いたこの Site の Studio 素材（本文の画像など）も、素材の参照と同じく公開を許す。
-          const assets = new Map((await resolveAssets([...uniqueAssetReferences(framed),
-            ...studioAssetReferencesInUrls(documentResourceUrls(framed.body), store.publicOrigin)]))
-            .map((asset) => [assetKey(asset.reference), asset] as const));
-          for (const asset of snapshot?.assetManifest ?? []) assets.set(assetKey(asset.reference), asset);
-          const canonicalPath = /[A-Z]/u.test(path) ? path.toLowerCase() : path;
-          const forms = publishedForms(framed, policy, alternatePages, publicPrefix);
-          const rendered = await renderManagedPage({ document: framed, policy, origin, prefix: publicPrefix,
-            path: canonicalPath, alternatePath: path, publicPath, siteName, embeds, assets: [...assets.values()], imageResizeOrigin: store.imageResizeOrigin, imageDimensions,
-            siteStyles, alternatePages, breadcrumbPages,
-            ...(bindings?.detail ? { cmsDetailItem: true, richTextNodeIds: cmsRichTextContainerIds(bindings) } : {}),
-            ...(cmsArticle ? { cmsArticle } : {}), ...(forms.length ? { forms } : {}) });
-          const previousPath = target.previousPath === undefined ? path : target.previousPath + path.slice(target.path.length);
-          const previousRoute = manifest?.routes.find((route) => route.pageId === target.pageId && route.locale === target.locale
-            && route.path === previousPath && route.sourceRevision === target.sourceRevision);
-          let lastModified = !previousRoute || previousRoute.cmsReleaseId === snapshot?.releaseId
-            ? previousRoute?.lastModified ?? target.lastModified : undefined;
-          // 別の項目の公開で release が変わっても、この詳細の項目の版が同じなら、更新日時は前回のまま（sitemap の lastmod を揃って変えない）。
-          if (!lastModified && previousRoute?.lastModified && previousRoute.cmsReleaseId && bindings?.detail && snapshot
-            && await sameDetailItem(bindings.detail, snapshot, previousRoute.cmsReleaseId, path.slice(target.path.length + 1))) lastModified = previousRoute.lastModified;
-          const route: PublishedRouteInput = { pageId: target.pageId, locale: target.locale, path, sourceRevision: target.sourceRevision,
-            html: rendered.html, contentSecurityPolicy: rendered.contentSecurityPolicy,
+          const { previousRoute, ...metadata } = await pageRouteMetadata(target, path);
+          const reused = !target.inspect && await unchanged(metadata, snapshot);
+          if (reused) {
+            reusedRoutes++;
+            yield { ...metadata, reused };
+            continue;
+          }
+          const document = await documentOf(target);
+          const reader = inputs.reader(snapshot);
+          rendering(reader, [...PAGE_ROUTE_INPUTS, `page:${target.pageId}:${target.locale}`], metadata);
+          const result = await renderPageRoute(reader, target, document, path);
+          if (!result) continue;
+          const { rendered, embeds, forms } = result;
+          // CMS の一覧を持つページは、ページが同じ版のあいだ、並べた項目の内容が変わった時刻の最大を更新日時にする（前回より戻さない）。
+          const listedAt = !bindings?.detail && previousRoute ? latestCmsContentModifiedAt(reader.listed) : undefined;
+          const listModified = listedAt && (!previousRoute?.lastModified || Date.parse(listedAt) > Date.parse(previousRoute.lastModified))
+            ? listedAt : listedAt && previousRoute?.lastModified;
+          const route = { ...metadata, ...(listModified ? { lastModified: listModified } : {}), html: rendered.html, contentSecurityPolicy: rendered.contentSecurityPolicy,
             embeds: embeds.map(({ refId, src }) => ({ refId, src: src.href })), title: rendered.document.title,
             description: rendered.metadata.description ?? "",
             noindex: rendered.metadata.robots === "noindex, nofollow",
-            ...(lastModified ? { lastModified } : {}), ...(bindings && snapshot ? { caseSensitive: true, sourcePath: target.path, cmsReleaseId: snapshot.releaseId } : {}),
-            ...(bindings?.detail && snapshot ? { collection: snapshot.schema.collections.find(({ id }) => id === bindings.detail!.collectionId)?.label ?? bindings.detail.collectionId } : {}),
-            ...(rendered.fontText ? { fontText: rendered.fontText } : {}), ...(forms.length ? { forms } : {}) };
+            ...(rendered.fontText ? { fontText: rendered.fontText } : {}), ...(forms.length ? { forms } : {}), inputs: await inputs.record(reader.names, snapshot) };
           inspect(route);
           yield route;
         } catch (error) { throw new ManagedPagePublicationError(activeUrl, { cause: error }); }
       }
     }
-    for await (const route of input.additionalRoutes?.(breadcrumbPages) ?? []) {
-      activeUrl = origin + publicPrefix + route.path;
+    const cms = input.cms;
+    for (const candidate of cms?.routes ?? []) {
+      activeUrl = origin + publicPrefix + candidate.path;
+      const metadata = { pageId: candidate.pageId, locale: candidate.locale, path: candidate.path, sourceRevision: 1,
+        cmsReleaseId: candidate.snapshot.releaseId, ...(candidate.lastModified ? { lastModified: candidate.lastModified } : {}) };
+      const reused = await unchanged(metadata, candidate.snapshot);
+      if (reused) {
+        reusedRoutes++;
+        yield { ...metadata, reused };
+        continue;
+      }
+      const reader = inputs.reader(candidate.snapshot);
+      rendering(reader, CMS_ROUTE_INPUTS, metadata);
+      const rendered = await cms!.render(candidate, reader);
+      const route = { ...metadata, ...rendered, inputs: await inputs.record(reader.names, candidate.snapshot) };
       inspect(route);
       yield route;
     }
   }
-  // 公開中のページの一覧は、この公開で描いたページと、置き換えないページの前回の版。
+  // 公開中のページの一覧は、この公開の対象のページ。
   const pages = targets.filter((target) => target.public).map((target) => ({ pageId: target.pageId, locale: target.locale,
     revision: target.sourceRevision, path: target.path, ...(target.cmsSnapshot ? { cmsReleaseId: target.cmsSnapshot.releaseId } : {}) }));
   let prepared: Awaited<ReturnType<typeof preparePublishedSiteBatch>>;
   try {
     prepared = await preparePublishedSiteBatch({ bucket: store.bucket, siteId, publicationId: input.publicationId,
-      expectedVersion: edition.version, currentManifestKey: edition.manifestKey, replacePages: input.replacePages,
-      ...(input.replaceAll ? { replaceAll: true } : {}),
+      expectedVersion: edition.version, currentManifestKey: edition.manifestKey, ...(edition.manifest ? { currentManifest: edition.manifest } : {}), ...(retain ? { retain } : {}),
       publicPolicyVersion: policyVersion, publicDomainVersion: domainVersion, publicPolicy: policy,
+      ...(input.redirectVersion === undefined ? {} : { redirectVersion: input.redirectVersion }),
       siteStylesVersion, cmsReleases: input.cmsReleases ?? Object.fromEntries(edition.cmsReleases),
-      pages, previousPages: [...edition.pages.values()],
-      ...(input.activePages ? { activePages: input.activePages } : {}), routes: routes(), redirects,
+      pages, previousPages: [...edition.pages.values()], routes: routes(), redirects,
       siteName: policy.seo.siteName ?? siteName, siteDescription: policy.seo.description ?? "",
       robotsPolicy: policy.seo.robotsPolicy, publicBaseUrl: `${origin}${publicPrefix}`, fontStylesheet: siteFontStylesheet?.digest ?? null });
   } catch (error) {
     if (error instanceof ManagedPagePublicationError) throw error;
     throw new ManagedPagePublicationError(activeUrl, { cause: error });
   }
-  return { ...prepared, expectedManifestKey: edition.manifestKey, policyVersion, domainVersion,
+  // route の公開物（path と HTML の digest）が前回の公開から変わったページ。公開記録は、描き直して変わったページにだけ書く。
+  const routeArtifacts = (routes: readonly PublishedRoute[]) => {
+    const pages = new Map<string, string[]>();
+    for (const { pageId, locale, path, digest } of routes) {
+      const key = publicationPageKey(pageId, locale);
+      pages.set(key, [...pages.get(key) ?? [], `${path}\u0000${digest}`]);
+    }
+    return new Map([...pages].map(([key, artifacts]) => [key, artifacts.sort().join("\n")]));
+  };
+  const before = routeArtifacts(manifest?.routes ?? []), after = routeArtifacts(prepared.routes);
+  const changedPages: ReadonlySet<string> = new Set(targets.map(({ pageId, locale }) => publicationPageKey(pageId, locale))
+    .filter((key) => before.get(key) !== after.get(key)));
+  return { ...prepared, changedPages, expectedManifestKey: edition.manifestKey, policyVersion, domainVersion,
     expectedPolicyVersion: current.policyVersion, expectedDomainVersion: current.domainVersion,
     expectedSiteStyleDraftVersion: current.styleDraftVersion, expectedSiteStylePublishedVersion: current.stylePublishedVersion,
     siteStylesVersion, publishSiteStyles: input.publishSiteStyles === true,
-    warnings: warnings.slice(0, 100) };
+    renderedRoutes, reusedRoutes, warnings: warnings.slice(0, 100) };
 }

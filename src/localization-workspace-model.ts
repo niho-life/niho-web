@@ -219,6 +219,10 @@ export interface LocalizationWorkspaceAdapter {
   sourceLink?(itemKey: string): string | null;
   /** 任意（同期）。その項目のサブ言語の編集画面への URL。null ならこの画面で項目を開く。 */
   editLink?(itemKey: string): string | null;
+  /** 任意（同期）。現在の訳文を共有プレビューで開く URL。 */
+  previewUrl?(itemKey: string, path: string | null): string | null;
+  /** プレビューを作れない理由と、必要なら設定への入口。 */
+  previewUnavailable?(itemKey: string, path: string | null): { readonly message: string; readonly settingsHref?: string } | null;
 }
 
 /* ---------- 上限と小さな検証 ---------- */

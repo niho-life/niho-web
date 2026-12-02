@@ -5,22 +5,22 @@ Studio-native site の公開出力を、編集・書込みを持つ Studio Worke
 ## 現在の縦切り
 
 - 固定ページと CMS route を公開すると、版付き R2 正本または CMS release snapshot から HTML とサイト共通の SEO 出力を生成し、HTML・sitemap・robots.txt・llms.txt と manifest を内容 hash 付きの R2 key で保存します。[ページ正本と操作](studio-managed-sites.md#ページ正本と操作)
-- 公開時はサイト全体を順に再生成します。指定したページだけ下書きを使い、それ以外は公開中の版から作ります。HTMLが同じURLは既存の生成物を参照し、共通設定の再生成では sitemap の `lastmod` を維持します。CMS 詳細の `lastmod` は、表す項目の版が変わったときだけ変えます。別の項目の公開で CMS release が変わり、同じ公開で枠や共通設定が変わっても、項目の版が同じページは前回の `lastmod` のままです。
+- 公開の入口は、サイトの公開（`site.publish`）と CMS 項目の公開（`publishCmsRelease`）の2つです。サイトの公開は、未公開の変更があるページを下書きで描き、ほかのページは公開中の版から作ります。共通設定（SEO・公開許可）・styles の draft・転送一覧（下書き）も今の値で出し、CMS は公開中の release のまま描きます。CMS 項目の公開は、その release だけを差し替え、ページ・共通設定・styles・転送は公開中の版のまま作ります。どちらの公開も、サイトのすべての route を対象にします。route ごとに、描画が読んだ入力（ページの版、CMS の項目・一覧・定義・素材、ページの目録の対訳・リンク先・パンくず・フォームの完了ページ、素材と寸法、本文に URL で置いたその Site の素材、埋め込みの接続、共通設定・スタイル・基点、事業所の情報、ページが使う書体の family ごとの定義、描画のコードの版）の名前と digest を manifest の route（`inputs`）に記録し、次の公開で今の入力の digest が同じ route は描かずに前回の生成物を使います。描画は公開1回の入力をまとめて読んだ後に行い、D1・R2 を読みません。描画のコードの版は Studio の build ごとの Worker の hash で、描画を変えるコードを配備した後の最初の公開ですべての route を描き直します。その公開で公開するページは、入力が同じでも描いて SEO の検査を返します。HTMLが同じURLは既存の生成物を参照し、共通設定の再生成では sitemap の `lastmod` を維持します。CMS 詳細の `lastmod` は、表す項目の値が変わって公開した時刻（release の項目の `contentModifiedAt`）です。CMS の一覧（一覧を持つ固定ページと汎用の一覧）は、並ぶ項目のその最大で、固定ページは同じ版のあいだ前回より戻しません。別の項目の公開で CMS release が変わり、同じ公開で枠や共通設定が変わっても、値の同じ項目のページは前回の `lastmod` のままです。時刻の無い項目（旧形式の release）は、表す項目の版が変わったときだけ変えます。
 - CMS の予約公開を含む release は、CMS release pointer と公開 manifest pointer を同一 D1 batch で更新します。生成に失敗した URL があればどちらも切り替えません。
-- manifest は、その公開の版の記録として、公開中のページ（`pages`：ページ・言語・revision・ページ自身の公開 path・使った CMS release）、言語ごとの CMS release（`cmsReleases`）、共通スタイル・公開設定・公開ドメインの版を持ちます。`pages` には route の無い項目0件の詳細テンプレートも入ります。Studio は「公開中か」「公開中の版はどれか」（未公開の変更一覧、次の公開の土台、CMS の一覧の公開状態）をこの記録だけで決め、D1 の公開記録や CMS の state、公開 route からは逆引きしません。サイト全体の復元は manifest pointer を切り替えるだけで、次の公開も復元した版から作ります。`pages` を持たない古い manifest では、Studio が D1 からこれまでと同じ規則で組み立て、次に書く manifest から `pages` を持たせます。
-- 取込で公開版を確定しただけで一度も公開していないページは、manifest の版には入りません。次の全ページ公開と移行の公開がその版で描き、公開の変更一覧では公開済みとして扱います。
-- manifest は、公開中の書体 CSS の sha256（`fontStylesheet`）を持ちます。公開 Worker は版の無い `/_niho/fonts.css` でこの CSS を返します。書体 CSS を作らない公開（転送の保存など）は前回の値を引き継ぎます。
-- 公開 Worker は manifest を読むとき、知らない項目を無視し、知っている項目だけを形まで確かめます。後の版の Studio が項目を足しても、切り戻した公開 Worker が配信を続けられます。言語ごとの CMS release（`cmsReleases`）は形だけを確かめ、配信には使いません。公開中のページ（`pages`）は読まずに捨てるので、一覧の項目が増えたり崩れたりしても配信は止まりません。Studio は `pages` を形まで厳密に確かめ、崩れていれば旧形式として扱わずに公開を止めます。
+- manifest は、その公開の版の記録として、公開中のページ（`pages`：ページ・言語・revision・ページ自身の公開 path・使った CMS release）、言語ごとの CMS release（`cmsReleases`）、共通スタイル・公開設定・公開ドメイン・転送一覧（`redirectVersion`）の版を持ちます。未公開の変更一覧は、これらの版と D1 の下書きの版を比べて作ります。`redirectVersion` の無い manifest は、転送一覧に未公開の変更があるものとして扱い、次のサイトの公開で記録します。`pages` には route の無い項目0件の詳細テンプレートも入ります。Studio は「公開中か」「公開中の版はどれか」（未公開の変更一覧、次の公開の土台、CMS の一覧の公開状態）をこの記録だけで決め、D1 の公開記録や CMS の state、公開 route からは逆引きしません。サイト全体の復元は manifest pointer を切り替えるだけで、次の公開も復元した版から作ります。`pages` を持たない古い manifest では、Studio が D1 からこれまでと同じ規則で組み立て、次に書く manifest から `pages` を持たせます。
+- 取込で公開版を確定しただけで一度も公開していないページは、manifest の版には入りません。次のサイトの公開と移行の公開がその版で描き、公開の変更一覧では公開済みとして扱います。
+- manifest は、公開中の書体 CSS の sha256（`fontStylesheet`）を持ちます。公開 Worker は版の無い `/_niho/fonts.css` でこの CSS を返します。書体 CSS を作らない公開は前回の値を引き継ぎます。
+- 公開 Worker は manifest を読むとき、知らない項目を無視し、知っている項目だけを形まで確かめます。後の版の Studio が項目を足しても、切り戻した公開 Worker が配信を続けられます。言語ごとの CMS release（`cmsReleases`）は形だけを確かめ、配信には使いません。公開中のページ（`pages`）と route の入力の記録（`inputs`）は読まずに捨てるので、項目が増えたり崩れたりしても配信は止まりません。Studio は `pages` を形まで厳密に確かめ、崩れていれば旧形式として扱わずに公開を止めます。`inputs` が崩れた route は、記録が無いものとして次の公開で描き直します。
 - 公開設定（`publicPolicy`。埋め込み先・素材の配信元・SEO）も同じく、manifest の写しも D1 に保存した設定も、知らない項目を無視して読みます。書込みの入力（サイト設定の保存）は、今までどおり項目の完全一致で確かめます。公開に使う設定を読めないときは、GA4・SEO・CSP を落としたまま公開せず、理由を返して公開を止めます。
-- 1ページ公開の結果には変わった URL・処理時間・SEO 警告を含めます。Studio は URL と警告の件数・先頭3件を表示し、`niho-edit --studio publish` の JSON 応答は警告一覧を保持します。
+- サイトの公開の結果には変わった URL・処理時間・SEO 警告を含めます。SEO の検査は、その公開で下書きから描いたページにかけます。Studio は公開したページと警告を表示し、`niho-edit --studio publish` の JSON 応答は警告一覧を保持します。変更の無いサイトの公開は、描いた route も変わった URL も0件です。
 - slashの有無だけが異なる公開URLは正規routeへ `301` で転送し、query stringを保ちます。HTMLを入力にする単独の検査関数は [公開HTMLのSEO検査](managed-html-seo-checks.md) を参照してください。
 - `managed_site_publication_state` の manifest pointer は D1 の version を条件に更新します。pointer が変わっていた公開は `409` になり、保存済みの古い manifest で新しい公開を上書きしません。
-- `managed_page_publications` に HTML key、digest、manifest key、path、Content-Type、CSP を保存します。復元公開は新しく作ったページ revision をmanifestにも記録し、ページpointer・公開版・HTML digestを照合します。CMS binding を持つページの復元も、対象 CMS release から静的 artifact を作り直して manifest と同時に切り替えます。
+- `managed_page_publications` に HTML key、digest、manifest key、path、Content-Type、CSP を保存します。公開記録を書くのは、下書きから公開したページと、公開中の版を描き直して route の公開物が変わったページだけです。公開中の版で描き直すだけのページ（CMS の公開・サイトの公開で未公開の変更が無いページ）は、ページの下書きの版を条件にしないので、そのページの下書きの保存と競合しません。版の復元は下書きを作るだけで、公開記録も manifest も書きません。
 - sitemap と llms.txt は、本文を読み直さず、目録のURL・タイトル・説明から作ります。転送が応答するパスの route は配信されないので、sitemap・llms.txt と、題名・説明の重複の検査に含めません。
 - llms.txt は、`# サイト名`、`> サイトの説明`、`## 基本情報`（公開設定の事業所 `localBusiness` の名称・所在地・アクセス・営業時間・料金の概要・定員・電話・地図・URL と、組織の SNS。事業所が無いサイトは、組織 `organization` の正式名・所在地・電話・URL）、ページを言語ごとに固定ページ（「ページ」・英語は「Pages (English)」）と CMS のコレクション名の節に分けた `- [題名](URL): 説明` の一覧です。CMS 詳細の route は公開目録にコレクション名（`collection`）を持ちます。エスケープはリンクの書式を壊す文字（`[` `]` `(` `)` `\`）と行頭の記号だけです。
 - 検証hostまたはサイト全体をnoindexにしたhostは、ページと応答headerに `noindex, nofollow` を付け、`robots.txt` はクロールを許可します。クローラーがページの noindex を読める状態を保ち、sitemap と llms の一覧は空にします。noindex応答にも本文に対応する ETag を付けます。robots.txtでURLを拒否すると、クローラーが noindex を確認できずURLだけ検索結果に残ることがあります（[Google Search Central](https://developers.google.com/search/docs/crawling-indexing/robots/intro)、[noindexの適用条件](https://developers.google.com/search/docs/crawling-indexing/block-indexing)）。
 - `managed_site_hosts` は hostname と path prefix を site に結び付けます。verification host には `noindex=1` を保存し、200・304・307・404・503 の全応答に `X-Robots-Tag: noindex, nofollow` を付けます。
-- 公開 manifest の明示した固定 redirect は、同じ path に公開 route がある場合も優先します。ただし転送先が大文字小文字の正規化で同じ公開 routeへ戻る場合は、301ループを避けるためその routeを返します。CMS の path 変更で旧 path が新 URL として再利用される場合は、CMS 公開時に旧 redirect source を除きます。転送一覧を保存すると、一覧の転送を公開 manifest にすぐ反映します。保存前の一覧と転送元・転送先が一致しない公開中の転送（CMS の path 変更や詳細テンプレートが作った転送）は残し、公開時と同じく、同じ転送元では一覧の転送より優先します。
+- 公開 manifest の明示した固定 redirect は、同じ path に公開 route がある場合も優先します。ただし転送先が大文字小文字の正規化で同じ公開 routeへ戻る場合は、301ループを避けるためその routeを返します。CMS の path 変更で旧 path が新 URL として再利用される場合は、CMS 公開時に旧 redirect source を除きます。転送一覧（D1）は下書きで、保存しても manifest は書き換えません。サイトの公開は、転送一覧と、CMS の release の転送・詳細テンプレートへの転送を合成して manifest に書きます。同じ転送元では CMS の転送が一覧の転送より優先します。CMS 項目の公開は、公開中の manifest の転送（一覧から出したもの）を引き継ぎ、CMS の転送を作り直します。
 - 公開 route も転送も無い `.html` 付きのパス（移行前のサイトの `/index.html`・`/about.html`・`/en/index.html`）は、拡張子（と末尾の `/index`）を外したパスへ 301 で転送します。外したパスに転送があればその転送先へ、無ければ公開 route（大文字小文字だけが違う route を含む）へ、1回で転送します。どれも無ければ 404 です。クエリは保ちます。
 - HTML は `Cache-Control: no-cache` と digest の ETag を返します。検証hostもETag再検証を使います。
 - 公開画像は、許可済みメディア origin の JPEG / PNG / WebP / AVIF に限り、HTML に `width=auto,format=auto` の fallback URL と幅別の `srcset` を出します。`sizes` は、遅延読み込みの画像では `auto, …`（ブラウザが実際の表示幅で候補を選ぶ）、それ以外は画像の節点の幅から見込みます（幅の段ごとに、幅が px ならその値、ほかは `100vw`）。`picture` の `source` も、`img` と同じ幅別の候補と `sizes` にします。幅別候補は 320〜2560 CSS px で、Client Hints を使わない iPhone などでも表示幅に応じた画像を選べます。画像そのものの幅が素材の記録（移行した素材の目録・Studio に上げた素材・CMS の公開素材）で分かるときは、それより狭い候補と、その幅ちょうどの候補だけを出します（変換は拡大しないため、広い候補はブラウザに画像を小さく描かせる）。Studio に上げた画像は、PNG・JPEG・GIF・WebP・AVIF の寸法を上げたときに記録します。`loading="lazy"` が明示された画像を除き、本文の最初の画像には `fetchpriority="high"` を付けます。ページに `main` があれば本文は `main` の中で、その前（共通の枠のヘッダーなど）の画像は最初の画面に出るため、遅延読み込みも優先度も付けません。それ以外の画像には指定がない場合 `loading="lazy"` と `decoding="async"` を付けます。URL で置いた画像（CMS の本文など）に `width`・`height` が無ければ、同じ URL の素材（移行した素材の目録・Studio に上げた素材・CMS の公開素材）の寸法を出し、読み込み前に縦横比を決めます。明示された `loading` と `decoding` は保持します。GIF と許可外 origin は変換しません。[独自ドメインの切替と切戻し](site-domain-cutover-runbook.md)
@@ -34,6 +34,8 @@ Studio-native site の公開出力を、編集・書込みを持つ Studio Worke
 - `studio:build` は公開 Worker 用 `dist/public-sites` に `/_niho/` の hash 付きランタイムだけを生成します。公開 Worker はそのパスの許可形式だけを静的 asset binding 経由で返します。Studio の dashboard asset は公開配信用 directory に入りません。
 
 `PUBLIC_SITES_PREVIEW_ORIGIN` を Studio Worker に設定すると、新規 managed site の hostname/path prefix が `noindex=1` で登録されます。公開 Worker 側にも同じ origin を設定すると、D1 障害時を含む未登録hostのエラー応答にも noindex を付けます。公開hostの割当ては Cloudflare の Custom Domain/Route と合わせて行います。
+
+共有下書きプレビューは、Studio の編集 Worker が返す別機能です。`LIVE_PREVIEW_ORIGIN` に Studio 管理、公開サイト、`PUBLIC_SITES_PREVIEW_ORIGIN` と異なる専用 HTTPS custom hostname を設定し、Worker secret `LIVE_PREVIEW_SECRET` を設定します。Studio release はこの hostname の route と secret 要件を追加します。プレビューは公開 manifest を使わず、現在のページ・CMS・サイトスタイルの下書きを読みます。HTML と応答は `noindex`・`private, no-store` で、公開 Worker と共有検証 Worker の配信には影響しません。実際に有効化する前に、hostname の DNS/Cloudflare custom domain と secret を用意してください。
 
 ## TTFB の比較
 
@@ -53,7 +55,8 @@ node scripts/compare-public-ttfb.mjs \
 ## 未完了の接続
 
 - manifest の更新は CAS で競合を拒否します。最新manifestと下書きから数回再生成する自動retryは未実装です。
-- 翻訳は #485、既存redirectの取込みと95 URLの受入は #489 に残ります。共通スタイルの公開でも全ページを再生成します。埋め込み・計測の実サイト受入は #486 に残ります。
+- 翻訳は #485、既存redirectの取込みと95 URLの受入は #489 に残ります。埋め込み・計測の実サイト受入は #486 に残ります。
+- CMS 項目の公開は、消した項目の汎用 URL から詳細テンプレートへの転送を、次のサイトの公開まで引き継ぎます。CMS 項目の公開の作り直しは #528 段階4b で扱います。
 - 既存の `/s/<slug>/` origin は従来の配信経路を維持します。新しい公開 Worker へ切り替えるhostは、完全なmanifestの受入後に割り当てます。
 
 この契約は、静的ページ・CMS route の生成とmanifest pointerによる公開切替を対象にします。実サイト95 URLの受入は #489 の完了条件として別に確認します。

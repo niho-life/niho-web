@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
-import { createPageEditingApiClient, EditingApiClientError } from "../src/editing-client.js";
-import type { EditingSitePublishResult } from "../src/editing-api.js";
 import type { Project } from "../src/projects.js";
 import { parseManagedSiteRedirects, type ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { api, ApiError, record, SessionExpiredError, text } from "./api-client.js";
 import { LocalBusinessFields, localBusinessDraft, localBusinessFromDraft } from "./managed-local-business-fields.js";
+import { createManagedAssetLibrary } from "./managed-asset-library.js";
+import { ManagedAssetPicker } from "./managed-asset-picker.js";
 
 export function ManagedPublicSettings({ project, expire }: { project: Project; expire: () => void }) {
   const path = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/editor/public-settings`;
@@ -12,9 +12,6 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
   const domainPath = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/editor/public-domain`;
   const redirectsPath = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/editor/redirects`;
   const formsTestPath = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/editor/forms-test`;
-  const client = useMemo(() => createPageEditingApiClient({ origin: window.location.origin, basePath: "/api/edit/v1",
-    siteId: project.site.id, credentials: "same-origin", preferLegacyDiscovery: true }), [project.site.id]);
-  const [published, setPublished] = useState<Extract<EditingSitePublishResult, { status: "released" }> | null>(null);
   const [version, setVersion] = useState("");
   const [seoVersion, setSeoVersion] = useState("");
   const [frames, setFrames] = useState("");
@@ -25,7 +22,9 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
   const [siteName, setSiteName] = useState("");
   const [description, setDescription] = useState("");
   const [defaultOgImage, setDefaultOgImage] = useState("");
-  const [favicon, setFavicon] = useState("");
+  const [favicon, setFavicon] = useState(""), [pickingFavicon, setPickingFavicon] = useState(false);
+  // ファビコンは画像で選ぶ（選んだ素材の公開 URL を入れる。本文に URL で置いた素材と同じ扱い。#708 の 3）。
+  const faviconAssets = useMemo(() => createManagedAssetLibrary(project.site.id), [project.site.id]);
   const [verificationTags, setVerificationTags] = useState("[]");
   const [organization, setOrganization] = useState("null");
   const [business, setBusiness] = useState(() => localBusinessDraft(undefined));
@@ -123,7 +122,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       apply(result);
       const updatedVersion = text(record(result).version, 200);
       setSeoVersion(updatedVersion);
-      setMessage("公開配信の設定を保存しました。");
+      setMessage("保存しました。公開すると反映されます。");
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
       else if (error instanceof ApiError && error.status === 409) void reloadAfterConflict("policy");
@@ -181,7 +180,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
         ...(localBusiness ? { localBusiness } : {}), robotsPolicy, ga4MeasurementId: measurementId.trim() || null };
       const result = await api(seoPath, { method: "POST", body: { expectedVersion: seoVersion, settings } });
       applySeo(result);
-      setMessage("SEO の設定を保存しました。「共通設定を公開」で公開中のページに反映されます。");
+      setMessage("保存しました。公開すると反映されます。");
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
       else if (error instanceof ApiError && error.status === 409) void reloadAfterConflict("seo");
@@ -201,7 +200,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       const next = domain.trim();
       const changed = next.toLowerCase() !== savedDomain.toLowerCase();
       applyDomain(await api(domainPath, { method: "POST", body: { expectedVersion: domainVersion, domain: next || null, noindex: changed ? true : domainNoindex } }));
-      setMessage("独自ドメインを保存しました。DNS の設定が済むと、このドメインで公開されます。");
+      setMessage("独自ドメインを保存しました。DNS の設定が済むと、このドメインで公開されます。公開中のページは、次に公開したときに新しいドメインで作り直されます。");
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
       else if (error instanceof ApiError && error.status === 409) { if (error.code === "domain_taken") setMessage("このドメインは別のサイトで使用されています。"); else void reloadAfterConflict("domain"); }
@@ -243,38 +242,12 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
     setMessage("");
     try {
       applyRedirects(await api(redirectsPath, { method: "PUT", body: { expectedVersion: redirectVersion, redirects } }));
-      setMessage("転送を保存しました。");
+      setMessage("保存しました。公開すると反映されます。");
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
       else if (error instanceof ApiError && error.status === 409) void reloadAfterConflict("redirects");
       else if (error instanceof ApiError && error.status === 422) setMessage("転送の言語と URL のパスを確認してください。");
       else setMessage("転送を保存できませんでした。");
-    } finally { setBusy(false); }
-  }
-
-  async function publishSettings() {
-    if (busy || !version) return;
-    const startedAt = performance.now();
-    setBusy(true);
-    setMessage("");
-    setPublished(null);
-    try {
-      const pending = await client.readPublicationChanges(AbortSignal.timeout(30_000));
-      if (!pending.changes.some((change) => change.kind === "shared")) {
-        setMessage("未公開の共通設定はありません。");
-        return;
-      }
-      const result = await client.publishSiteNow(pending.version, "site", AbortSignal.timeout(60_000));
-      if (result.status === "conflict") setMessage("公開する内容が変わりました。もう一度「共通設定を公開」を押してください。");
-      else if (result.status === "failed") setMessage(result.failedUrl + " の生成に失敗しました。 " + result.message);
-      else {
-        const elapsedMs = Math.max(0, Math.round(performance.now() - startedAt));
-        setPublished({ ...result, elapsedMs });
-        setMessage(result.urls.length + " URLを更新しました（" + elapsedMs + " ms、SEO警告 " + result.warnings.length + "件）。");
-      }
-    } catch (error) {
-      if (error instanceof EditingApiClientError && error.status === 401) expire();
-      else setMessage("共通設定を公開できませんでした。時間をおいてもう一度お試しください。");
     } finally { setBusy(false); }
   }
 
@@ -291,7 +264,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       <div><button type="submit" disabled={busy} aria-label="独自ドメインを保存">保存</button></div>
     </form>}
     {version && <form className="studio-public-settings-form" onSubmit={(event) => void save(event)}>
-      <label><span className="studio-label-row">埋め込みを許可するサイト<Help label="埋め込みを許可するサイト">地図・動画・予約フォームなど、ページに埋め込むサイトの URL（https:// とドメイン）を1行に1件入れます。保存した後、「共通設定を公開」で公開中のページに反映されます。</Help></span>
+      <label><span className="studio-label-row">埋め込みを許可するサイト<Help label="埋め込みを許可するサイト">地図・動画・予約フォームなど、ページに埋め込むサイトの URL（https:// とドメイン）を1行に1件入れます。保存した後、編集画面の右上の「公開」で公開中のページに反映されます。</Help></span>
         <textarea disabled={busy} rows={4} maxLength={6100} spellCheck={false} value={frames} onChange={(event) => setFrames(event.target.value)} placeholder="https://www.youtube-nocookie.com" />
       </label>
       <label><span className="studio-label-row">画像・動画を読み込むサイト<Help label="画像・動画を読み込むサイト">ページの画像・動画・フォントを置いているサイトの URL（https:// とドメイン）を1行に1件入れます。</Help></span>
@@ -316,9 +289,12 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       <label><span className="studio-label-row">SNS で共有したときの画像（URL）<Help label="SNS で共有したときの画像">ページに画像を設定していないときに使います。</Help></span>
         <input disabled={busy} maxLength={2048} type="text" autoComplete="off" spellCheck={false} value={defaultOgImage} onChange={(event) => setDefaultOgImage(event.target.value)} placeholder="https://example.com/og.png または /images/og.png" />
       </label>
-      <label><span className="studio-label-row">ファビコン（URL）<Help label="ファビコン">ブラウザのタブと、スマートフォンのホーム画面に出るアイコンです。</Help></span>
-        <input disabled={busy} maxLength={2048} type="text" autoComplete="off" spellCheck={false} value={favicon} onChange={(event) => setFavicon(event.target.value)} placeholder="https://example.com/icon.png または /images/icon.png" />
-      </label>
+      <div className="studio-favicon-field" role="group" aria-label="ファビコン"><span className="studio-label-row">ファビコン<Help label="ファビコン">ブラウザのタブと、スマートフォンのホーム画面に出るアイコンです。</Help></span>
+        <div className="studio-favicon-row">{favicon ? <img className="studio-favicon" src={favicon} alt="" /> : <span className="studio-help">未設定</span>}
+          <button type="button" className="studio-secondary" disabled={busy} onClick={() => setPickingFavicon(true)}>{favicon ? "画像を変更" : "画像を選ぶ"}</button>
+          {favicon && <button type="button" className="studio-secondary" disabled={busy} onClick={() => setFavicon("")}>外す</button>}</div>
+        {pickingFavicon && <ManagedAssetPicker assets={faviconAssets} siteId={project.site.id} onPick={(asset) => { if (asset.thumbnailUrl) setFavicon(asset.thumbnailUrl); setPickingFavicon(false); }} onClose={() => setPickingFavicon(false)} />}
+      </div>
       <label>検索エンジン（サイト全体）
         <select disabled={busy} value={robotsPolicy} onChange={(event) => setRobotsPolicy(event.target.value === "noindex" ? "noindex" : "index")}>
           <option value="index">検索に出す</option><option value="noindex">検索に出さない</option>
@@ -361,12 +337,6 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       </ul> : <p className="studio-help">転送は登録されていません。</p>}
       <div><button type="button" disabled={busy} onClick={() => void saveRedirects()} aria-label="転送を保存">保存</button></div>
     </div>}
-    {version && <button type="button" disabled={busy} onClick={() => void publishSettings()}>共通設定を公開</button>}
-    {published && (published.urls.length > 0 || published.warnings.length > 0) && <details>
-      <summary>公開した URL と SEO 警告</summary>
-      <ul>{published.urls.map((url) => <li key={url}><a href={url} target="_blank" rel="noreferrer">{url}</a></li>)}</ul>
-      <ul>{published.warnings.map((warning, index) => <li key={index}>{warning.message}</li>)}</ul>
-    </details>}
     {(message || !version) && <p role="status">{message || "公開配信の設定を読み込んでいます。"}</p>}
     {loadFailed && <button className="studio-secondary" type="button" onClick={() => { setLoadFailed(false); setMessage(""); setVersion(""); setAttempt((value) => value + 1); }}>再試行</button>}
   </section>;

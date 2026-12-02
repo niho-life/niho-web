@@ -10,7 +10,7 @@ import { MANAGED_EMBED_REF, managedBlockContracts, parseManagedPublicPolicy, reg
 import { walkNodes } from "../src/node-tree.js";
 import { validatePagePath } from "../src/pages.js";
 import { fail, identifier, keys, line, localeCode, record } from "../src/validation-utils.js";
-import { blobSize, cmsPathReserved, dateNow, itemBlobKey, localizationBlobKey, MAX_RETAINED_BYTES, MAX_SNAPSHOT, migratedAssetManifestKey, opaque, routeTableKey, snapshotKey,
+import { blobSize, cmsPathReserved, dateNow, itemBlobKey, localizationBlobKey, MAX_RETAINED_BYTES, MAX_SNAPSHOT, migratedAssetManifestKey, opaque,
   type CmsState, type CmsStore } from "./managed-cms-store.js";
 import { localizationReleaseContext, planCmsLocalizationRelease } from "./managed-cms.js";
 import { cmsLocalizationTargetLocale } from "./managed-cms-localization.js";
@@ -500,7 +500,7 @@ async function finalizeImport(scope: Scope, verified: boolean) {
     } catch { return conflict(); }
     publishedFrameStyles = await putManagedSiteStyles(store, target.siteId, { frame: frameValue });
     const sameFrame = await siteImportDigest(frameValue) === await siteImportDigest(draftFrameValue);
-    draftFrameStyles = sameFrame ? publishedFrameStyles : await putManagedSiteStyles(store, target.siteId, { frame: draftFrameValue });
+    draftFrameStyles = sameFrame ? publishedFrameStyles : await putManagedSiteStyles(store, target.siteId, { frame: draftFrameValue }, publishedFrameStyles.parts);
     frameBytes = draftFrameStyles.bytes + (sameFrame ? 0 : publishedFrameStyles.bytes);
   }
   const setFrame = (guard: string) => `UPDATE managed_site_styles SET draft_version = ?8, draft_key = ?9, draft_digest = ?10,
@@ -533,7 +533,8 @@ async function finalizeImport(scope: Scope, verified: boolean) {
   if (site.state.current || site.state.localizedReleases || await siteImportDigest(site.state.schema) !== await siteImportDigest(plan.cms!.schema)) return conflict();
   const pins = items.flatMap(({ collectionId, itemId, publishedRevision }) =>
     publishedRevision === null ? [] : [{ collectionId, itemId, revision: publishedRevision }]);
-  const context = await releaseContext(store, site, pins);
+  // 取込の release の項目には時刻を付けない。取込元の公開日は項目の値にあり、時刻は後で取込元の日付から入れる（#704）。
+  const { now: _sourceNow, ...context } = await releaseContext(store, site, pins);
   const source = planCmsRelease({ siteId: target.siteId, locale: site.state.locale, schemaRevision: site.state.schema.schemaRevision,
     routeTableRevision: context.routeTable.revision, expectedReleaseId: null, items: pins, redirects: [] }, opaque(releasePrefix.slice(0, -1)), context);
   if (source.status !== "ready") return source.status === "invalid" ? { error: "invalid_import", problems: source.problems } : conflict();
@@ -550,13 +551,10 @@ async function finalizeImport(scope: Scope, verified: boolean) {
   const targetRevisions = await Promise.all(sourceItems.map(async ({ collectionId, itemId }) => ({ collectionId, itemId,
     revision: `rev_import_${await siteImportDigest([run.plan_digest, targetLocale, collectionId, itemId])}` })));
   const at = dateNow(), released = source.proposal.snapshot;
-  const putRelease = (snapshot: typeof released) => Promise.all([
-    store.put(routeTableKey(target.siteId, snapshot.locale, snapshot.routeTable.revision), snapshot.routeTable),
-    store.put(snapshotKey(target.siteId, snapshot.releaseId), snapshot)
-  ]);
   // 翻訳先は、これから確定する原文 release の公開パスも予約済みとして計画する。
-  await putRelease(released);
-  const localizedContext = await localizationReleaseContext(store, { ...site, state: { ...site.state,
+  const sourceStorage = await store.releaseStorage(released, []);
+  await sourceStorage.write();
+  const { now: _localizedNow, ...localizedContext } = await localizationReleaseContext(store, { ...site, state: { ...site.state,
     current: { id: released.releaseId, at }, routeTableRevision: released.routeTable.revision } }, targetLocale);
   const localized = await planCmsLocalizationRelease({ schema: site.state.schema, sourceLocale: site.state.locale, targetLocale, sourceItems,
     overlays, targetRevisions, redirects: [], routeTableRevision: localizedContext.routeTable.revision, expectedReleaseId: null,
@@ -564,10 +562,11 @@ async function finalizeImport(scope: Scope, verified: boolean) {
     publicAssets: (schema, entries) => store.publicAssets(schema, entries) });
   if (localized.status !== "ready") return localized.status === "invalid" ? { error: "invalid_import", problems: localized.problems } : conflict();
   const translatedRelease = localized.proposal.snapshot, snapshots = [released, translatedRelease];
+  const translatedStorage = await store.releaseStorage(translatedRelease, []);
   const retainedBytes = site.state.retainedBytes + localized.revisions.reduce((total, item) => total + blobSize(item), 0)
-    + snapshots.reduce((total, snapshot) => total + blobSize(snapshot) + blobSize(snapshot.routeTable), 0);
+    + sourceStorage.bytes + translatedStorage.bytes;
   if (snapshots.some((snapshot) => blobSize(snapshot) > MAX_SNAPSHOT) || retainedBytes > MAX_RETAINED_BYTES) return conflict();
-  await Promise.all([putRelease(translatedRelease),
+  await Promise.all([translatedStorage.write(),
     ...localized.revisions.map((item) => store.put(itemBlobKey(target.siteId, targetLocale, item), item))]);
   const state: CmsState = { ...site.state, retainedBytes, current: { id: released.releaseId, at }, routeTableRevision: released.routeTable.revision,
     localizedReleases: { [targetLocale]: { id: translatedRelease.releaseId, at, routeTableRevision: translatedRelease.routeTable.revision } } };

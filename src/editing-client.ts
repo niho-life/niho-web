@@ -1,5 +1,5 @@
 import { PAGE_OPERATION_VERSIONS, pageNodesHaveNames, pageOperationUsesNodeNames, pageOperationWire, type EditingPageApplyConflict, type EditingPageApplyInput, type EditingPageApplyResult } from "./editing-page-operations.js";
-import { EDITING_API_ERRORS, PAGE_CMS_BINDINGS_CAPABILITY, PAGE_NODE_NAME_CAPABILITY, parseEditingApiDiscovery, type EditingApiErrorCode, type EditingCmsOperationStatus, type EditingCmsPublishPlan, type EditingCmsTarget, type EditingDiscoveredOperation, type EditingPageCatalog, type EditingPagePublishNowResult, type EditingPageReleaseSetItem, type EditingPageReleaseSetItemResult, type EditingPageReleaseSetPlan, type EditingPageReleaseSetStatus, type EditingPageSnapshot, type EditingPageTarget, type EditingPublicationChanges, type EditingSitePublicationHistory, type EditingSitePublicationRollbackResult, type EditingSitePublishResult, type EditingSitePublishScope } from "./editing-api.js";
+import { EDITING_API_ERRORS, PAGE_CMS_BINDINGS_CAPABILITY, PAGE_NODE_NAME_CAPABILITY, parseEditingApiDiscovery, type EditingApiErrorCode, type EditingCmsOperationStatus, type EditingCmsPublishPlan, type EditingCmsTarget, type EditingDiscoveredOperation, type EditingPageCatalog, type EditingPageReleaseSetItem, type EditingPageReleaseSetItemResult, type EditingPageReleaseSetPlan, type EditingPageReleaseSetStatus, type EditingPageSnapshot, type EditingPageTarget, type EditingPublicationChanges, type EditingSitePublicationHistory, type EditingSitePublicationRollbackResult, type EditingPageRestoreResult, type EditingSiteMigrationScope, type EditingSitePublishResult } from "./editing-api.js";
 import {
   SITE_STYLES_FEATURE, parseEditingSiteStylesEditRequest, parseEditingSiteStylesEditResponse,
   parseEditingSiteStylesPublishRequest, parseEditingSiteStylesPublishResponse, parseEditingSiteStylesSnapshot, siteStylesEdits,
@@ -9,6 +9,11 @@ import { parseCmsPageBindings } from "./cms-page-bindings.js";
 import { parsePageInspectQuery, type PageInspectQuery, type PageInspectView } from "./page-inspect.js";
 import { parsePagePreviewIntent, type EditingPagePreviewIntent } from "./editing-page-preview.js";
 import {
+  parseEditingLivePreviewDisabled, parseEditingLivePreviewIssued, parseEditingLivePreviewSnapshot, parseEditingLivePreviewWriteInput,
+  type EditingLivePreviewConflict, type EditingLivePreviewDisabled, type EditingLivePreviewIssued,
+  type EditingLivePreviewSnapshot, type EditingLivePreviewWriteInput
+} from "./editing-live-preview.js";
+import {
   editingLocalizationOperation, EDITING_LOCALIZATION_RESULT_BYTES, parseEditingLocalizationConflict,
   parseEditingLocalizationInput, parseEditingLocalizationResult,
   type EditingLocalizationInput, type EditingLocalizationOperationId, type EditingLocalizationResult,
@@ -16,7 +21,7 @@ import {
 import { normalizePageChange, validatePageChangePlan } from "./editor-model.js";
 import { EDITING_EDITOR_SNAPSHOT_ACCEPT, parseEditingPageEditorState, parseEditingPagePresentation } from "./editing-page-snapshot.js";
 import type { BlockContracts, PageDocument } from "./types.js";
-import type { EditorAdapter, EditorPage, EditorPageChange, EditorPageChangePlan, EditorPageChangeResult, EditorPublishPageInput, EditorReleasePlan, EditorReleaseRequest, EditorSite } from "./editor-types.js";
+import type { EditorAdapter, EditorPage, EditorPageChange, EditorPageChangePlan, EditorPageChangeResult, EditorReleasePlan, EditorReleaseRequest, EditorSite } from "./editor-types.js";
 import type { EditorBreakpointSettings, EditorBreakpointSettingsSaveResult, EditorBreakpointSettingsSnapshot } from "./editor-types.js";
 import { EDITOR_RELEASE_WARNING_CODES, type EditorReleaseWarning } from "./editor-types.js";
 import { identifier, localeCode } from "./validation-utils.js";
@@ -60,6 +65,10 @@ export type EditingApiClientOptions = {
 export type { EditingLocalizationInput, EditingLocalizationOperationId, EditingLocalizationResult } from "./editing-localization.js";
 export type { EditingPagePreviewIntent } from "./editing-page-preview.js";
 export type {
+  EditingLivePreviewConflict, EditingLivePreviewDisabled, EditingLivePreviewIssued,
+  EditingLivePreviewSnapshot, EditingLivePreviewWriteInput
+} from "./editing-live-preview.js";
+export type {
   EditingSiteStylesEdit, EditingSiteStylesEditRequest, EditingSiteStylesEditResult,
   EditingSiteStylesPublishRequest, EditingSiteStylesPublishResult, EditingSiteStylesUsage,
 } from "./editing-site-styles.js";
@@ -82,6 +91,14 @@ export type EditingPagePublishResult = { readonly status: "released"; readonly o
 export type EditingPageReleaseInput = Omit<EditorReleaseRequest, "target">;
 export type EditingCmsSaveResult = { readonly status: "saved"; readonly item: CollectionItem } | { readonly status: "conflict"; readonly current: CollectionItem };
 export type EditingCmsPublishResult = { readonly status: "published" | "publishing"; readonly operationId: string; readonly item: CollectionItem } | { readonly status: "conflict" };
+/** 項目の公開で、訳（英語）を出さなかった理由。日本語の公開は止めない。 */
+export type EditingCmsPublishWarning = { readonly code: string; readonly message: string; readonly fieldIds?: readonly string[] };
+/**
+ * Studio 内サイトの項目の公開（`cms.publish-now`）。`item` は公開後の項目（定義で読むのは呼び出し元）。
+ * `locales` はこの公開で切り替えた言語、`warnings` は訳を出さなかった理由。古いホストの応答では空。
+ */
+export type EditingCmsPublishNowResult = { readonly status: "published" | "publishing"; readonly operationId: string;
+  readonly item: Readonly<Record<string, unknown>>; readonly locales: readonly string[]; readonly warnings: readonly EditingCmsPublishWarning[] } | { readonly status: "conflict" };
 export type EditingPageReleaseSetResult = { readonly status: "completed" | "publishing"; readonly operationId: string; readonly items: readonly EditingPageReleaseSetItemResult[] } | { readonly status: "conflict" };
 export type EditingApiClient = {
   discover(signal?: AbortSignal): Promise<EditingApiDiscovery>;
@@ -105,17 +122,21 @@ export type EditingApiClient = {
   save(target: EditingPageTarget, expectedVersion: string, document: unknown, signal?: AbortSignal): Promise<EditingPageSaveResult>;
   prepareRelease(target: EditingPageTarget, request: EditingPageReleaseInput, signal?: AbortSignal): Promise<EditorReleasePlan>;
   release(target: EditingPageTarget, plan: EditorReleasePlan, operationId: string, signal?: AbortSignal): Promise<EditingPagePublishResult>;
-  publishPageNow(target: EditingPageTarget, request: EditorPublishPageInput, signal?: AbortSignal): Promise<EditingPagePublishNowResult>;
+  /** 選んだ版を新しい下書きの版にする。公開はしない。 */
+  restorePageRevision(target: EditingPageTarget, request: { readonly expectedVersion: string; readonly revision: number }, signal?: AbortSignal): Promise<EditingPageRestoreResult>;
   readPublicationChanges(signal?: AbortSignal): Promise<EditingPublicationChanges>;
   readSitePublicationHistory(signal?: AbortSignal): Promise<EditingSitePublicationHistory>;
   rollbackSitePublication(expectedVersion: string, releaseId: string, signal?: AbortSignal): Promise<EditingSitePublicationRollbackResult>;
-  publishSiteNow(expectedVersion: string, scope: "site" | "changed" | "all" | readonly Pick<EditingPageTarget, "pageId" | "locale">[] | EditingSitePublishScope,
-    signal?: AbortSignal): Promise<EditingSitePublishClientResult>;
+  /** サイトの公開。未公開の変更をまとめて公開する。`migration` は取込（#492）の検証 host への段階反映だけに使う。 */
+  publishSiteNow(expectedVersion: string, signal?: AbortSignal, migration?: EditingSiteMigrationScope): Promise<EditingSitePublishClientResult>;
   preparePageReleaseSet(items: readonly EditingPageReleaseSetItem[], signal?: AbortSignal, operationId?: string): Promise<EditingPageReleaseSetPlan>;
   publishPageReleaseSet(plan: EditingPageReleaseSetPlan, signal?: AbortSignal): Promise<EditingPageReleaseSetResult>;
   pageReleaseSetStatus(operationId: string, signal?: AbortSignal): Promise<EditingPageReleaseSetStatus>;
   readBreakpointSettings(signal?: AbortSignal): Promise<EditorBreakpointSettingsSnapshot>;
   saveBreakpointSettings(expectedVersion: string, settings: EditorBreakpointSettings, signal?: AbortSignal): Promise<EditorBreakpointSettingsSaveResult>;
+  readSiteLivePreview(signal?: AbortSignal): Promise<EditingLivePreviewSnapshot>;
+  issueSiteLivePreview(input: EditingLivePreviewWriteInput, signal?: AbortSignal): Promise<EditingLivePreviewIssued | EditingLivePreviewConflict>;
+  disableSiteLivePreview(input: EditingLivePreviewWriteInput, signal?: AbortSignal): Promise<EditingLivePreviewDisabled | EditingLivePreviewConflict>;
   readSiteStyles(signal?: AbortSignal): Promise<ReturnType<typeof parseEditingSiteStylesSnapshot>>;
   editSiteStyles(input: EditingSiteStylesEditRequest, signal?: AbortSignal): Promise<EditingSiteStylesEditResult>;
   publishSiteStyles(input: EditingSiteStylesPublishRequest, signal?: AbortSignal): Promise<EditingSiteStylesPublishResult>;
@@ -127,7 +148,7 @@ export type EditingApiClient = {
   prepareCmsPublish(target: EditingCmsTarget, expectedVersion: string, operationId: string, signal?: AbortSignal, redirect?: boolean): Promise<EditingCmsPublishPlan>;
   /** 公開は要求の中で完了し、`published` を返す。`publishing` は、それより前のホストの受領応答。 */
   publishCmsItemNow(target: EditingCmsTarget, expectedVersion: string, operationId: string, signal?: AbortSignal, redirect?: boolean):
-    Promise<{ status: "published" | "publishing"; operationId: string } | { status: "conflict" }>;
+    Promise<EditingCmsPublishNowResult>;
   publishCmsItem(plan: EditingCmsPublishPlan, signal?: AbortSignal): Promise<EditingCmsPublishResult>;
   cmsOperationStatus(operationId: string, signal?: AbortSignal): Promise<EditingCmsOperationStatus>;
   listAssets(query: Omit<AssetListQuery, "siteId">, signal?: AbortSignal): Promise<ReturnType<typeof parseAssetListResult>>;
@@ -533,6 +554,21 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
     try { return await pending; }
     finally { if (discoveryRequest?.promise === pending) discoveryRequest = undefined; }
   }
+  const livePreviewPath = (action: "read" | "issue" | "disable") => `/sites/${encodeURIComponent(siteId)}/operations/site.live-preview.${action}`;
+  async function requireLivePreviewOperation(action: "read" | "issue" | "disable", signal?: AbortSignal): Promise<void> {
+    const discovery = await client.discover(signal);
+    if (!discovery.operations.some((operation) => operation.id === `site.live-preview.${action}`)) throw new EditingApiClientError("not_found", 404);
+  }
+  async function writeLivePreview<T>(action: "issue" | "disable", value: EditingLivePreviewWriteInput,
+    parse: (body: unknown, expectedVersion: number) => T, signal?: AbortSignal): Promise<T | EditingLivePreviewConflict> {
+    const input = parseEditingLivePreviewWriteInput(value);
+    await requireLivePreviewOperation(action, signal);
+    const { response, body } = await send(livePreviewPath(action), "POST", input, signal);
+    if (response.status === 409 && body.error === "version_conflict") return { status: "conflict" };
+    if (!response.ok) throw apiFailure(body, response.status);
+    try { return parse(body, input.expectedVersion); }
+    catch { throw new EditingApiClientError("invalid_response", response.status); }
+  }
   const client: EditingApiClient = {
     async executeLocalization<Id extends EditingLocalizationOperationId>(id: Id, value: EditingLocalizationInput<Id>, signal?: AbortSignal) {
       const operation = editingLocalizationOperation(id);
@@ -595,17 +631,6 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
             return { kind: "page" as const, target, title: value.title, path: value.path, reason: value.reason as "new" | "draft" | "path" | "visibility" };
           } catch { throw new EditingApiClientError("invalid_response", response.status); }
         }
-        if (value.kind === "cms" && plainRecord(value.target)
-          && typeof value.title === "string" && value.title.length <= 500
-          && (value.path === null || typeof value.path === "string" && value.path.length <= 512)
-          && ["new", "draft"].includes(String(value.reason))) {
-          try {
-            const target = { siteId: identifier(value.target.siteId, "$target.siteId"), collectionId: cmsCollection(value.target.collectionId),
-              itemId: cmsItem(value.target.itemId), locale: localeCode(value.target.locale, "$target.locale") };
-            if (target.siteId !== siteId) throw new Error("target site mismatch");
-            return { kind: "cms" as const, target, title: value.title, path: value.path as string | null, reason: value.reason as "new" | "draft" };
-          } catch { throw new EditingApiClientError("invalid_response", response.status); }
-        }
         if (value.kind === "shared"
           && typeof value.id === "string" && value.id.length <= 80 && typeof value.label === "string" && value.label.length <= 200
           && value.appliesToAllPages === true) return { kind: "shared" as const, id: value.id, label: value.label, appliesToAllPages: true as const };
@@ -642,12 +667,10 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       if (body.status !== "rolled_back" || body.releaseId !== releaseId) throw new EditingApiClientError("invalid_response", response.status);
       return { status: "rolled_back", releaseId };
     },
-    async publishSiteNow(expectedVersion, scope, signal) {
+    async publishSiteNow(expectedVersion, signal, migration) {
       if (!isEditingApiVersion(expectedVersion)) throw new TypeError("invalid site publish request");
       const startedAt = performance.now();
-      const input = typeof scope === "string" ? { expectedVersion, scope }
-        : Array.isArray(scope) ? { expectedVersion, scope: "pages" as const, pages: scope }
-          : { expectedVersion, ...scope };
+      const input = migration ? { expectedVersion, ...migration } : { expectedVersion };
       const discovery = await client.discover(signal);
       if (!discovery.operations.some((operation) => operation.id === "site.publish")) throw new EditingApiClientError("not_found", 404);
       const { response, body } = await send(`/sites/${encodeURIComponent(siteId)}/operations/site.publish`, "POST", input, signal);
@@ -924,38 +947,19 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       assertTarget(document, target);
       return { status: "released", operationId, version: body.version, document };
     },
-    async publishPageNow(target, request, signal) {
-      if (target.siteId !== siteId || !isEditingApiVersion(request.expectedVersion) || request.action !== "publish" && request.action !== "restore" || request.action === "publish" && request.revision !== undefined
-        || request.action === "restore" && (!Number.isSafeInteger(request.revision) || request.revision! < 1)) throw new TypeError("invalid direct publish request");
-      const path = targetPath(target, siteId).replace("{operation}", "pages.publish");
-      const input = { expectedVersion: request.expectedVersion, action: request.action, ...(request.action === "restore" ? { revision: request.revision } : {}) };
-      const { response, body } = await send(path, "POST", input, signal);
+    async restorePageRevision(target, request, signal) {
+      if (target.siteId !== siteId || !isEditingApiVersion(request.expectedVersion) || !Number.isSafeInteger(request.revision) || request.revision < 1) {
+        throw new TypeError("invalid page restore request");
+      }
+      const path = targetPath(target, siteId).replace("{operation}", "pages.restore");
+      const { response, body } = await send(path, "POST", { expectedVersion: request.expectedVersion, revision: request.revision }, signal);
       if (response.status === 409 && body.error === "version_conflict") return { status: "conflict" };
+      if (response.status === 404 && body.error === "not_found") return { status: "not_found" };
+      if (response.status === 422 && body.error === "validation_failed" && typeof body.reason === "string" && body.reason.length > 0 && body.reason.length <= 400) {
+        return { status: "invalid", message: body.reason };
+      }
       if (!response.ok) throw apiFailure(body, response.status);
-      if (body.status === "failed" && typeof body.failedUrl === "string" && body.failedUrl.length <= 512
-        && typeof body.message === "string" && body.message.length <= 1000) return { status: "failed", failedUrl: body.failedUrl, message: body.message };
-      if (body.elapsedMs !== undefined && (!Number.isSafeInteger(body.elapsedMs) || Number(body.elapsedMs) < 0 || Number(body.elapsedMs) > 600_000)
-        || body.urls !== undefined && (!Array.isArray(body.urls) || body.urls.length > 1000 || body.urls.some((url) => {
-          if (typeof url !== "string" || url.length > 2048) return true;
-          try { const parsed = new URL(url); return parsed.protocol !== "https:" || !!parsed.username || !!parsed.password; }
-          catch { return true; }
-        }))) throw new EditingApiClientError("invalid_response", response.status);
-      if (body.status !== "released" || !plainRecord(body.snapshot)) throw new EditingApiClientError("invalid_response", response.status);
-      let url: string | undefined;
-      if (body.url !== undefined) {
-        try {
-          const publishedUrl = new URL(String(body.url));
-          if (publishedUrl.protocol !== "https:" || publishedUrl.username || publishedUrl.password || String(body.url).length > 2048) throw new Error();
-          url = publishedUrl.href;
-        } catch { throw new EditingApiClientError("invalid_response", response.status); }
-      }
-      let warnings: EditorReleaseWarning[] | undefined;
-      if (body.warnings !== undefined) {
-        if (!Array.isArray(body.warnings) || body.warnings.length > 100 || body.warnings.some((warning) => !plainRecord(warning)
-          || typeof warning.code !== "string" || !EDITOR_RELEASE_WARNING_CODES.includes(warning.code as EditorReleaseWarning["code"])
-          || typeof warning.message !== "string" || warning.message.length > 1000)) throw new EditingApiClientError("invalid_response", response.status);
-        warnings = body.warnings as EditorReleaseWarning[];
-      }
+      if (body.status !== "restored" || !plainRecord(body.snapshot)) throw new EditingApiClientError("invalid_response", response.status);
       const source = body.snapshot;
       if (!isEditingApiVersion(source.version)) throw new EditingApiClientError("invalid_response", response.status);
       const document = parseEditingPageDocumentEnvelope(source.document);
@@ -966,8 +970,7 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       const editorState = source.editorState === undefined ? undefined : parseEditingPageEditorState(source.editorState);
       const presentation = parseEditingPagePresentation(source.presentation, presentationVersion, document);
       const cmsBindings = source.cmsBindings === undefined ? undefined : source.cmsBindings === null ? null : parseCmsPageBindings(source.cmsBindings, target);
-      return { status: "released", ...(url ? { url } : {}), ...(warnings ? { warnings } : {}),
-        ...(body.urls === undefined ? {} : { urls: body.urls as string[] }), ...(body.elapsedMs === undefined ? {} : { elapsedMs: Number(body.elapsedMs) }), snapshot: { document, version: source.version, ...(componentsVersion ? { componentsVersion } : {}),
+      return { status: "restored", snapshot: { document, version: source.version, ...(componentsVersion ? { componentsVersion } : {}),
         ...(presentationVersion ? { presentationVersion } : {}), ...(presentation ? { presentation } : {}), ...(editorState ? { editorState } : {}),
         ...(cmsBindings === undefined ? {} : { cmsBindings }) } };
     },
@@ -1033,6 +1036,19 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       if (!response.ok) throw apiFailure(body, response.status);
       if (!exactKeys(body, ["status", "version"]) || body.status !== "saved" || !isEditingApiVersion(body.version)) throw new EditingApiClientError("invalid_response", response.status);
       return { status: "saved", version: body.version };
+    },
+    async readSiteLivePreview(signal) {
+      await requireLivePreviewOperation("read", signal);
+      const { response, body } = await send(livePreviewPath("read"), "GET", undefined, signal);
+      if (!response.ok) throw apiFailure(body, response.status);
+      try { return parseEditingLivePreviewSnapshot(body); }
+      catch { throw new EditingApiClientError("invalid_response", response.status); }
+    },
+    issueSiteLivePreview(input, signal) {
+      return writeLivePreview("issue", input, parseEditingLivePreviewIssued, signal);
+    },
+    disableSiteLivePreview(input, signal) {
+      return writeLivePreview("disable", input, parseEditingLivePreviewDisabled, signal);
     },
     async readSiteStyles(signal) {
       await requireSiteStylesOperation("site.styles.read", signal);
@@ -1168,7 +1184,14 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       if (!plainRecord(body) || body.status !== "published" && body.status !== "publishing" || body.operationId !== operationId
         || !plainRecord(body.item) || body.item.id !== target.itemId || body.item.version !== expectedVersion || body.item.status !== body.status)
         throw new EditingApiClientError("invalid_response", response.status);
-      return { status: body.status, operationId };
+      // 言語と警告は無くても読む（古い応答）。知らない形の警告は捨てる。
+      const locales = Array.isArray(body.locales) ? body.locales.filter((locale): locale is string => typeof locale === "string" && /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/u.test(locale)).slice(0, 10) : [];
+      const warnings = Array.isArray(body.warnings) ? body.warnings.flatMap((entry): EditingCmsPublishWarning[] => {
+        if (!plainRecord(entry) || typeof entry.code !== "string" || entry.code.length > 80 || typeof entry.message !== "string" || entry.message.length > 1000) return [];
+        const fieldIds = Array.isArray(entry.fieldIds) ? entry.fieldIds.filter((id): id is string => typeof id === "string" && id.length <= 200).slice(0, 100) : [];
+        return [{ code: entry.code, message: entry.message, ...(fieldIds.length ? { fieldIds } : {}) }];
+      }).slice(0, 10) : [];
+      return { status: body.status, operationId, item: body.item, locales, warnings };
     },
     async publishCmsItem(planValue, signal) {
       if (!plainRecord(planValue) || !exactKeys(planValue, planValue.redirect === undefined ? ["target", "expectedVersion", "operationId", "confirmationToken", "item"] : ["target", "expectedVersion", "operationId", "confirmationToken", "item", "redirect"])) throw new TypeError("invalid CMS publish plan");

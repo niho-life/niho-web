@@ -12,6 +12,7 @@ const env = {
   STUDIO_ORIGIN: "https://studio.example.test",
   PUBLIC_SITES_ORIGIN: "https://public.example.test",
   PUBLIC_SITES_PREVIEW_ORIGIN: "https://preview.example.test",
+  LIVE_PREVIEW_ORIGIN: "https://draft.example.test",
   STUDIO_ACCESS_ISSUER: "https://access.example.test",
   STUDIO_ACCESS_AUDIENCE: "b".repeat(64),
   STUDIO_SMOKE_PROJECT_ID: "project-fixture",
@@ -33,6 +34,9 @@ test("release preflight rejects missing settings and unsuitable Access credentia
   });
   assert.throws(() => readReleaseSettings({ ...env, PUBLIC_SITES_ORIGIN: env.STUDIO_ORIGIN }), /PUBLIC_SITES_ORIGIN/u);
   assert.throws(() => readReleaseSettings({ ...env, PUBLIC_SITES_PREVIEW_ORIGIN: env.PUBLIC_SITES_ORIGIN }), /PUBLIC_SITES_PREVIEW_ORIGIN/u);
+  assert.throws(() => readReleaseSettings({ ...env, LIVE_PREVIEW_ORIGIN: undefined }), /LIVE_PREVIEW_ORIGIN/u);
+  assert.throws(() => readReleaseSettings({ ...env, LIVE_PREVIEW_ORIGIN: env.PUBLIC_SITES_ORIGIN }), /LIVE_PREVIEW_ORIGIN/u);
+  assert.throws(() => readReleaseSettings({ ...env, LIVE_PREVIEW_ORIGIN: env.PUBLIC_SITES_PREVIEW_ORIGIN }), /LIVE_PREVIEW_ORIGIN/u);
   assert.throws(() => readReleaseSettings({ ...env, STUDIO_SMOKE_PUBLIC_ORIGIN: "https://other.example.test" }), /STUDIO_SMOKE_PUBLIC_ORIGIN/u);
   assert.throws(() => readReleaseSettings({ ...env, STUDIO_SMOKE_CANONICAL_ORIGIN: "https://other.example.test" }), /STUDIO_SMOKE_CANONICAL_ORIGIN/u);
   assert.throws(() => readReleaseSettings({ ...env, STUDIO_SMOKE_PUBLIC_PATH: "/s/example/../../unexpected" }), /STUDIO_SMOKE_PUBLIC_PATH/u);
@@ -56,6 +60,7 @@ test("release preflight rejects missing settings and unsuitable Access credentia
   assert.equal(readReleaseSettings({ ...env, STUDIO_WORKER_CPU_LIMIT_MS: "300000" }).cpuLimitMs, 300000);
   assert.equal(readReleaseSettings({ ...env, STUDIO_SMOKE_PUBLIC_ORIGIN: env.PUBLIC_SITES_PREVIEW_ORIGIN }).smokePublicOrigin, env.PUBLIC_SITES_PREVIEW_ORIGIN);
   assert.equal(readReleaseSettings({ ...env, STUDIO_SMOKE_CANONICAL_ORIGIN: env.PUBLIC_SITES_PREVIEW_ORIGIN }).smokeCanonicalOrigin, env.PUBLIC_SITES_PREVIEW_ORIGIN);
+  assert.equal(readReleaseSettings({ ...env, LIVE_PREVIEW_ORIGIN: "https://draft.example.test" }).livePreviewOrigin, "https://draft.example.test");
 });
 
 test("release requires the Turnstile site key and passes it only to the Studio build", () => {
@@ -69,13 +74,14 @@ test("release requires the Turnstile site key and passes it only to the Studio b
   });
   const settings = readReleaseSettings(env);
   assert.equal(settings.turnstileSiteKey, env.STUDIO_TURNSTILE_SITE_KEY);
-  const source = { ...env, CLOUDFLARE_API_TOKEN: "token", PATH: "/usr/bin" };
+  const source = { ...env, CLOUDFLARE_API_TOKEN: "token", LIVE_PREVIEW_SECRET: "f".repeat(64), PATH: "/usr/bin" };
   // 以前は STUDIO_* をまとめて消していたので、build に site key が渡らず、フォームを含むページを公開できなかった。
   assert.equal(releaseTaskEnv("studio:build", settings, source).STUDIO_TURNSTILE_SITE_KEY, env.STUDIO_TURNSTILE_SITE_KEY);
   for (const task of ["test", "studio:typecheck", "studio:build"]) {
     const taskEnv = releaseTaskEnv(task, settings, source);
     assert.equal(taskEnv.PATH, "/usr/bin");
-    for (const key of ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "STUDIO_DATABASE_ID", "STUDIO_SMOKE_ACCESS_CLIENT_SECRET", "PUBLIC_SITES_ORIGIN"]) {
+    for (const key of ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "STUDIO_DATABASE_ID", "STUDIO_SMOKE_ACCESS_CLIENT_SECRET", "PUBLIC_SITES_ORIGIN",
+      "LIVE_PREVIEW_ORIGIN", "LIVE_PREVIEW_SECRET"]) {
       assert.equal(Object.hasOwn(taskEnv, key), false, `${task} must not receive ${key}`);
     }
     if (task !== "studio:build") assert.equal(Object.hasOwn(taskEnv, "STUDIO_TURNSTILE_SITE_KEY"), false, `${task} does not need the site key`);
@@ -113,7 +119,7 @@ test("applied D1 migration file names stay fixed", () => {
   for (const name of ["0016_static_page_publication.sql", "0017_managed_public_embeds.sql", "0018_managed_public_domains.sql",
     "0019_managed_site_redirects.sql", "0020_managed_published_paths.sql", "0021_managed_page_sources.sql",
     "0022_managed_site_redirect_versions.sql", "0023_managed_site_primary_host.sql", "0024_managed_one_step_publish.sql",
-    "0025_managed_site_imports.sql", "0026_managed_site_styles.sql"]) {
+    "0025_managed_site_imports.sql", "0026_managed_site_styles.sql", "0033_managed_live_preview.sql"]) {
     assert.ok(existsSync(new URL(`../studio/migrations/${name}`, import.meta.url)), name);
   }
 });
@@ -162,8 +168,9 @@ test("release builds a private Wrangler config from external settings", () => {
       logs: { enabled: true, head_sampling_rate: 1, invocation_logs: true, persist: true }
     });
     assert.equal(config.keep_vars, true);
-    assert.deepEqual(config.secrets.required, ["KAMAKURA_STUDIO_BRIDGE_SECRET"]);
-    assert.deepEqual(config.routes.map(({ pattern }) => pattern), ["studio.example.test", "public.example.test"]);
+    assert.deepEqual(config.secrets.required, ["KAMAKURA_STUDIO_BRIDGE_SECRET", "LIVE_PREVIEW_SECRET"]);
+    assert.deepEqual(config.routes.map(({ pattern }) => pattern), ["studio.example.test", "public.example.test", "draft.example.test"]);
+    assert.equal(config.vars.LIVE_PREVIEW_ORIGIN, env.LIVE_PREVIEW_ORIGIN);
     assert.equal(config.main, resolve(new URL("../studio/", import.meta.url).pathname, "dist/worker.js"));
     assert.ok(existsSync(join(directory, "migrations", "0015_cms_delivery.sql")));
     assert.ok(existsSync(join(directory, "migrations", "0016_static_page_publication.sql")));
@@ -222,6 +229,18 @@ function smokeFixture(publishedPageCount, publicResponse, overrides = {}, hasPub
   }
   return { settings, assets, readRegisteredSite, requests, ok, request };
 }
+
+test("release config always requires the distinct live-preview host and secret together", () => {
+  const directory = mkdtempSync(join(tmpdir(), "niho-studio-live-preview-release-test-"));
+  try {
+    const settings = readReleaseSettings(env);
+    const configPath = writeConfig(directory, settings);
+    const config = JSON.parse(readFileSync(configPath, "utf8"));
+    assert.equal(config.vars.LIVE_PREVIEW_ORIGIN, "https://draft.example.test");
+    assert.deepEqual(config.routes.map(({ pattern }) => pattern), ["studio.example.test", "public.example.test", "draft.example.test"]);
+    assert.deepEqual(config.secrets.required, ["KAMAKURA_STUDIO_BRIDGE_SECRET", "LIVE_PREVIEW_SECRET"]);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
 
 test("release smoke sends the service token only to Studio and checks build assets and the public page", async () => {
   const { settings, assets, readRegisteredSite, requests, ok, request } = smokeFixture(1,
@@ -292,18 +311,28 @@ test("release smoke treats page revisions without a manifest as unpublished", as
   await smokeStudio(settings, assets, request, readRegisteredSite);
 });
 
-test("Studio reports missing bindings and invalid settings on its first cron event", async (t) => {
+test("Studio reports missing bindings and invalid settings on its first request, and has no Cron handler", async (t) => {
   const bundle = await build({ entryPoints: [new URL("../studio/worker.ts", import.meta.url).pathname],
     bundle: true, format: "esm", platform: "node", target: "node22", write: false });
   const url = `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`;
   const { default: worker } = await import(url);
+  // CMS の公開は要求の中で終わり、予約公開は無い（#528）。定期処理の入口と Cron の trigger を持たない。
+  assert.equal(worker.scheduled, undefined);
+  assert.deepEqual(JSON.parse(readFileSync(new URL("../studio/wrangler.json", import.meta.url), "utf8")).triggers, { crons: [] },
+    "the empty list removes the deployed Cron trigger");
   const runtimeEnv = { ACCESS_ISSUER: "invalid-private-issuer", PUBLIC_SITES_ORIGIN: "invalid-private-origin" };
   const warnings = t.mock.method(console, "error", () => {});
-  await worker.scheduled({}, runtimeEnv);
-  await worker.scheduled({}, runtimeEnv);
-  assert.equal(warnings.mock.callCount(), 1);
-  const [label, names] = warnings.mock.calls[0].arguments;
+  await worker.fetch(new Request("https://studio.example.test/api/session"), runtimeEnv).catch(() => undefined);
+  await worker.fetch(new Request("https://studio.example.test/api/session"), runtimeEnv).catch(() => undefined);
+  const reports = warnings.mock.calls.filter(({ arguments: [label] }) => /configuration missing or invalid/u.test(String(label)));
+  assert.equal(reports.length, 1);
+  const [label, names] = reports[0].arguments;
   assert.match(label, /configuration missing or invalid/u);
   for (const name of ["DB", "CMS_OBJECTS", "ACCESS_ISSUER", "ACCESS_AUDIENCE", "PUBLIC_SITES_ORIGIN"]) assert.ok(names.split(", ").includes(name));
   assert.ok(!names.includes("invalid-private"));
+});
+
+test("release allows the additive shared live-preview migration", () => {
+  const list = (rows) => ["Resource location: remote", "Migrations to be applied:", "│ Name │", ...rows.map((name) => `│ ${name} │`)].join("\n");
+  assert.deepEqual(pendingMigrations(list(["0033_managed_live_preview.sql"])), ["0033_managed_live_preview.sql"]);
 });

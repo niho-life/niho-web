@@ -372,6 +372,29 @@ test("editor: image controls keep stable asset references through load, upload, 
   } finally { await app.cleanup(); }
 });
 
+test("unpublish asks the host for one more sentence, such as the English page going private too (#528)", async () => {
+  const fixture = createAdapter(), notes = [];
+  const adapter = { ...fixture.adapter, async unpublishNote(target) { notes.push(target); return target.itemId === "p1" ? "英語のページも非公開になります。" : null; } };
+  const app = await setup({ adapter });
+  try {
+    await click(button("「海辺の朝さんぽ」の操作"));
+    await press("非公開にする");
+    await flush();
+    const dialog = document.querySelector('[role="dialog"]');
+    assert.ok(dialog.textContent.includes("サイトから外れます。もう一度公開するまで、このアドレスは開けなくなります。英語のページも非公開になります。"));
+    assert.deepEqual(notes, [{ collectionId: "posts", itemId: "p1" }]);
+    await press("やめる");
+    assert.equal(fixture.named("unpublish").length, 0);
+    // 英語が無い項目では足さない。読めないときも、いつもの文だけで確かめる。
+    await openRow("工房の見学レポート");
+    await press("その他の操作");
+    await press("非公開にする");
+    await flush();
+    assert.ok(document.querySelector('[role="dialog"]').textContent.includes("このアドレスは開けなくなります。"));
+    assert.equal(document.querySelector('[role="dialog"]').textContent.includes("英語のページ"), false);
+  } finally { await app.cleanup(); }
+});
+
 test("remove and unpublish only after confirmation, with focus returned; capabilities hide actions", async () => {
   const fixture = createAdapter();
   const app = await setup({ adapter: fixture.adapter });

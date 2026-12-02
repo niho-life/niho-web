@@ -126,6 +126,15 @@ function removeConfirm(definition: CollectionDefinition, title: string, summary:
   };
 }
 const redirectInput = (redirectTo: RedirectTo) => redirectTo === undefined ? {} : { redirectTo };
+/** 非公開にする確認の本文。ホストの一言（英語のページも非公開になる、など）があれば足す。読めなければ足さない。 */
+async function unpublishBody(adapter: CollectionAdapter, target: CollectionTarget): Promise<string> {
+  const body = "サイトから外れます。もう一度公開するまで、このアドレスは開けなくなります。";
+  if (!adapter.unpublishNote) return body;
+  try {
+    const note = await adapter.unpublishNote(target, AbortSignal.timeout(5_000));
+    return typeof note === "string" && note && note.length <= 200 ? `${body}${note}` : body;
+  } catch { return body; }
+}
 
 /* ---------- まとめての操作 ---------- */
 
@@ -257,14 +266,14 @@ function WorkspaceSession({ adapter, initialCollectionId, initialItemId, onNavig
       if (outcome.kind === "ok") afterListAction(target, outcome.value.status, "複製しました。下書きとして一覧に入っています。");
       else if (outcome.kind === "error") failed();
     })() });
-    if (target.capabilities.unpublish && adapter.unpublish && (summary.status === "published" || summary.status === "changed")) items.push({ label: "非公開にする", onSelect: () => setConfirm({
-      title: `「${title}」を非公開にしますか？`, body: "サイトから外れます。もう一度公開するまで、このアドレスは開けなくなります。", confirmLabel: "非公開にする", tone: "danger",
+    if (target.capabilities.unpublish && adapter.unpublish && (summary.status === "published" || summary.status === "changed")) items.push({ label: "非公開にする", onSelect: () => void unpublishBody(adapter, { collectionId: target.id, itemId: summary.id }).then((body) => setConfirm({
+      title: `「${title}」を非公開にしますか？`, body, confirmLabel: "非公開にする", tone: "danger",
       run: () => withLatest(target, summary, async (item) => {
         const outcome = await requests.current.run(async (signal) => parseCollectionSaveResult(await adapter.unpublish!({ collectionId: target.id, itemId: item.id, version: item.version }, signal), target, item.id));
         if (outcome.kind === "ok") afterListAction(target, outcome.value.status, "非公開にしました。サイトから外れるまで少しかかります。");
         else if (outcome.kind === "error") failed();
       }),
-    }) });
+    })) });
     if (target.capabilities.remove && adapter.remove) items.push({ label: "削除する", danger: true, onSelect: () => setConfirm(removeConfirm(target, title, summary, redirectCandidates(listedItems(target.id), target.ordering, summary.id), (redirectTo) => withLatest(target, summary, async (item) => {
       const outcome = await requests.current.run(async (signal) => parseCollectionRemoveResult(await adapter.remove!({ collectionId: target.id, itemId: item.id, version: item.version, ...redirectInput(redirectTo) }, signal), target, item.id));
       if (outcome.kind === "ok") {
@@ -901,7 +910,7 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
       if (result.status === "published" || result.status === "publishing") {
         setItem(result.item);
         setRedirect(true);
-        setBanner({ text: result.status === "publishing" ? "公開しました。サイトに出るまで少しかかります。" : "公開しました。", error: false });
+        setBanner({ text: `${result.status === "publishing" ? "公開しました。サイトに出るまで少しかかります。" : "公開しました。"}${"notice" in result && result.notice ? result.notice : ""}`, error: false });
       } else if (result.status === "conflict") { s.blocked = true; setConflict(true); }
       else if (result.status === "invalid") { showProblems(result.errors, "server", true); setBanner({ text: "公開できません。印のついた項目を直してください。", error: true }); }
       else lose(result.status);
@@ -1009,10 +1018,10 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
     title: "変更を取り消しますか？", body: "公開中の内容に戻ります。取り消した変更は元に戻せません。", confirmLabel: "変更を取り消す", tone: "danger",
     run: async () => { await mutate("discard", (version, signal) => adapter.discardDraft!({ collectionId: definition.id, itemId, version }, signal), "変更を取り消しました。公開中の内容に戻しました。", false); },
   }) });
-  if (capabilities.unpublish && adapter.unpublish && (status === "published" || status === "changed")) menu.push({ label: "非公開にする", onSelect: () => confirm({
-    title: `「${titleText()}」を非公開にしますか？`, body: "サイトから外れます。もう一度公開するまで、このアドレスは開けなくなります。", confirmLabel: "非公開にする", tone: "danger",
+  if (capabilities.unpublish && adapter.unpublish && (status === "published" || status === "changed")) menu.push({ label: "非公開にする", onSelect: () => void unpublishBody(adapter, { collectionId: definition.id, itemId }).then((body) => confirm({
+    title: `「${titleText()}」を非公開にしますか？`, body, confirmLabel: "非公開にする", tone: "danger",
     run: async () => { await mutate("unpublish", (version, signal) => adapter.unpublish!({ collectionId: definition.id, itemId, version }, signal), "非公開にしました。サイトから外れるまで少しかかります。", true); },
-  }) });
+  })) });
   if (capabilities.duplicate && adapter.duplicate) menu.push({ label: "複製する", onSelect: () => void duplicate() });
   if (english.retryable && adapter.retryEnglishPublications) menu.push({ label: "英語公開を再試行", onSelect: () => void english.retry().then((result) => { if (result) setBanner(result); }) });
   if (capabilities.remove && adapter.remove) menu.push({ label: "削除する", danger: true, onSelect: () => confirm(removeConfirm(definition, titleText(), { path: item.path, status: item.status }, candidatesFor(), removeItem, removeBehavior)) });
@@ -1024,6 +1033,9 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
     : saveState === "invalid" ? "保存できませんでした（直すところがあります）" : saveState === "error" ? conflict ? "保存していません" : "保存できませんでした" : "";
   let preview: string | null = null;
   try { preview = adapter.previewUrl ? safeLink(adapter.previewUrl(definition.id, item)) : null; } catch { preview = null; }
+  let previewUnavailable: { readonly message: string; readonly settingsHref?: string } | null = null;
+  try { previewUnavailable = adapter.previewUnavailable?.(definition.id, item) ?? null; } catch { previewUnavailable = null; }
+  const previewSettingsHref = previewUnavailable?.settingsHref ? safeLink(previewUnavailable.settingsHref) : null;
   const slugValue = definition.slugField ? values[definition.slugField] : null;
   const address = definition.pathField ? collectionPublicPath(definition, values) : definition.pathPrefix !== null && definition.slugField !== null
     ? typeof slugValue === "string" && slugValue.trim() ? `${definition.pathPrefix}${slugValue.trim()}` : null
@@ -1092,11 +1104,13 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
         {(saveState === "error" || saveState === "invalid") && !conflict && <button type="button" className="cw-link-button" onClick={() => void save()}>再試行</button>}
       </div>
       <div className="cw-editor-actions">
-        {preview && <a className="cw-button" href={preview} target="_blank" rel="noopener noreferrer">プレビュー<span className="cw-sr">（新しいタブで開く）</span></a>}
+        {preview ? <a className="cw-button" href={preview} target="_blank" rel="noopener noreferrer">プレビュー<span className="cw-sr">（新しいタブで開く）</span></a>
+          : previewUnavailable && <button type="button" className="cw-button" disabled title={previewUnavailable.message}>プレビュー</button>}
         <MenuButton label="その他の操作" items={menu} />
         <button type="button" className="cw-button cw-primary" disabled={primary.disabled} onClick={() => void publish()}>{primary.label}</button>
       </div>
     </header>
+    {previewUnavailable && <p className="cw-hint" role="note">{previewUnavailable.message}{previewSettingsHref && <> <a href={previewSettingsHref}>プロジェクト設定</a>でライブプレビューを設定できます。</>}</p>}
     {conflict && <div className="cw-banner" data-tone="error" role="alert">
       <p><strong>ほかの人が先に保存しました。</strong>この画面の変更は保存していません。「最新を読み込む」と、ほかの人が保存した内容を開きます（この画面でいま直したところは消えます）。</p>
       <button type="button" className="cw-button" disabled={busy === "reload"} onClick={() => void reloadLatest()}>最新を読み込む</button>

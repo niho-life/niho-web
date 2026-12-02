@@ -128,6 +128,8 @@
 }
 
 .studio-members{margin-top:24px;padding:clamp(20px,3vw,32px);border:1px solid var(--nw-border);border-radius:var(--nw-radius-lg);background:var(--nw-bg)}
+.studio-live-preview{margin-top:16px;padding:clamp(20px,3vw,32px);border:1px solid var(--nw-border);border-radius:var(--nw-radius-lg);background:var(--nw-bg)}
+.studio-live-preview-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}.studio-live-preview button,.studio-live-preview .studio-copy>a{font:inherit;border:1px solid var(--nw-accent);border-radius:var(--nw-radius);padding:8px 14px;background:var(--nw-accent);color:var(--nw-on-accent);cursor:pointer;text-decoration:none}.studio-live-preview button:hover:not(:disabled){border-color:var(--nw-accent-strong);background:var(--nw-accent-strong)}.studio-live-preview button:focus-visible,.studio-live-preview .studio-copy>a:focus-visible{outline:2px solid var(--nw-focus);outline-offset:2px}.studio-live-preview button:disabled{cursor:wait;opacity:.55}.studio-live-preview button.studio-secondary{border:1px solid var(--nw-border-strong);background:var(--nw-bg);color:var(--nw-text)}.studio-live-preview button.studio-secondary:hover:not(:disabled){background:var(--nw-hover)}.studio-live-preview button.studio-danger{border:1px solid var(--nw-danger);background:var(--nw-bg);color:var(--nw-danger)}.studio-live-preview button.studio-danger:hover:not(:disabled){background:var(--nw-danger-soft)}.studio-live-preview-state{margin:12px 0;font-weight:600}
 .studio-project-settings .nw-language-settings{max-width:none}.studio-project-settings .studio-members{margin-top:16px}
 .studio-members-loading{color:var(--nw-text-sub);text-align:center}
 .studio-section-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;margin-bottom:24px}
@@ -313,3 +315,14 @@
 /* 独自ドメインが公開前の確認中のときだけ出す1行と「検索に出す」（#708）。 */
 .studio-domain-state{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:0;color:var(--nw-text-sub);font-size:var(--nw-font-size-label)}
 .studio-domain-state button{margin:0}
+.studio-publication-panel.is-publish{position:relative}
+.studio-publication-panel.is-publish>summary{min-height:30px;height:auto;padding:4px 10px;border:1px solid var(--nw-accent);border-radius:var(--nw-radius);background:var(--nw-accent);color:var(--nw-on-accent,var(--nw-bg));font-size:var(--nw-font-size-sub)}
+.studio-publication-panel.is-publish>summary::after{display:none}
+.studio-publication-panel.is-publish>summary:hover{background:var(--nw-accent-strong)}
+/* 右上の「公開」は右の列（overflow:hidden）の中にあるので、一覧は画面に対して置く。 */
+.studio-publication-panel.is-publish .studio-publication-popover{position:fixed;top:64px;left:auto;right:8px;width:min(320px,calc(100vw - 32px));max-height:min(70dvh,calc(100dvh - 72px))}
+.studio-publication-mark{min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--nw-bg);color:var(--nw-accent);font-size:10px;line-height:16px;text-align:center}
+.studio-publication-hold,.studio-publication-note{color:var(--nw-text-sub);font-size:var(--nw-font-size-sub)}
+
+/* サイトのファビコン（画像で選ぶ。#708 の 3） */
+.studio-favicon-field{display:grid;gap:6px}.studio-favicon-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.studio-favicon{width:32px;height:32px;object-fit:contain;border:1px solid var(--nw-border);border-radius:6px}

@@ -1,6 +1,6 @@
 import type { CmsBucket, CmsState } from "./managed-cms-store.js";
 import type { ManagedPublicPolicy } from "./managed-embed-contract.js";
-import { loadPublishedSiteManifest, type PublishedEditionRecord, type PublishedPage, type PublishedSiteManifest } from "./managed-publication.js";
+import { loadPublishedSiteManifest, type PublishedPage, type PublishedSiteManifest } from "./managed-publication.js";
 import type { ManagedD1 } from "./managed-sites.js";
 import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 
@@ -18,6 +18,8 @@ export type PublishedEdition = {
   /** manifest に記録された版。無ければ null（旧形式）。 */
   readonly publicPolicyVersion: string | null;
   readonly publicDomainVersion: string | null;
+  /** 公開した転送一覧の版。無ければ null（記録の無い manifest）。 */
+  readonly redirectVersion: string | null;
   readonly publicPolicy: ManagedPublicPolicy | null;
   readonly redirects: readonly ManagedSiteRedirect[];
   readonly publicBaseUrl: string | null;
@@ -40,11 +42,6 @@ export async function readPublishedEdition(store: EditionStore, siteId: string, 
     new Map(Object.entries(manifest.cmsReleases ?? {})), manifest.siteStylesVersion ?? "initial");
 }
 
-/** 新しい manifest に書く、公開中の版の記録。旧形式の版を新形式にするときにも使う。 */
-export function editionRecord(edition: PublishedEdition): PublishedEditionRecord {
-  return { pages: [...edition.pages.values()], cmsReleases: Object.fromEntries(edition.cmsReleases), siteStylesVersion: edition.siteStylesVersion };
-}
-
 async function readPublicationPointer(db: ManagedD1, siteId: string): Promise<PublicationPointer> {
   const row = await db.prepare("SELECT version, manifest_key FROM managed_site_publication_state WHERE site_id = ?1 LIMIT 1")
     .bind(siteId).first<{ version: string; manifest_key: string | null }>();
@@ -56,6 +53,7 @@ function publishedEdition(pointer: PublicationPointer, manifest: PublishedSiteMa
   cmsReleases: ReadonlyMap<string, string>, siteStylesVersion: string): PublishedEdition {
   return { version: pointer.version, manifestKey: pointer.manifestKey, manifest, pages, cmsReleases, siteStylesVersion,
     publicPolicyVersion: manifest?.publicPolicyVersion ?? null, publicDomainVersion: manifest?.publicDomainVersion ?? null,
+    redirectVersion: manifest?.redirectVersion ?? null,
     publicPolicy: manifest?.publicPolicy ?? null, redirects: manifest?.redirects ?? [], publicBaseUrl: manifest?.publicBaseUrl ?? null };
 }
 

@@ -14,7 +14,8 @@ function allowedFontDirectory(value: string, allowedOrigins: readonly string[]):
   return CSP_PATH.test(directory) ? `${url.origin}${directory}` : null;
 }
 
-function usedFontFamilies(document: PageDocument, siteStyles: SiteStyles | undefined): Set<string> {
+/** ページ（枠を含む）が参照する書体の family（小文字）。公開は、この family ごとの書体の定義を route の入力として記録する。 */
+export function usedFontFamilies(document: PageDocument, siteStyles: SiteStyles | undefined): Set<string> {
   const families = new Set<string>();
   const visitedTextStyles = new Set<string>();
   const collectFamily = (value: StyleValue | undefined) => {

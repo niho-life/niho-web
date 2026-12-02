@@ -241,37 +241,36 @@ test("shared page editing client discovers, reads custom blocks and saves with C
   assert.deepEqual(await client.save(target, snapshot.version, changed), { status: "conflict" });
 });
 
-test("direct publish preserves URL and SEO warnings while ignoring unknown keys", async () => {
+test("page restore returns the restored draft snapshot while ignoring unknown keys", async () => {
+  const requests = [];
   const client = createPageEditingApiClient({
     origin: "https://host.example",
     siteId: target.siteId,
-    fetch: async () => Response.json({
-      status: "released",
-      url: "https://host.example/about",
-      warnings: [{ code: "missing-description", message: "説明がありません。" }],
-      futureResponseField: "ignored",
-      snapshot: { document: blockDocument, version: "v2", futureSnapshotField: "ignored" }
-    })
+    fetch: async (input, init) => {
+      requests.push({ path: new URL(input).pathname, body: JSON.parse(init.body) });
+      return Response.json({ status: "restored", futureResponseField: "ignored",
+        snapshot: { document: blockDocument, version: "v2", futureSnapshotField: "ignored" } });
+    }
   });
 
-  const result = await client.publishPageNow(target, { expectedVersion: "v1", action: "publish" });
+  const result = await client.restorePageRevision(target, { expectedVersion: "v1", revision: 3 });
 
-  assert.equal(result.status, "released");
+  assert.equal(result.status, "restored");
   assert.equal(result.snapshot.version, "v2");
-  assert.equal(result.url, "https://host.example/about");
-  assert.deepEqual(result.warnings, [{ code: "missing-description", message: "説明がありません。" }]);
   assert.deepEqual(Object.keys(result.snapshot).sort(), ["document", "version"]);
+  assert.deepEqual(requests, [{ path: `/api/edit/v1/sites/${target.siteId}/operations/pages.restore/${target.pageId}`, body: { expectedVersion: "v1", revision: 3 } }]);
+  assert.equal(typeof client.publishPageNow, "undefined", "page-level publishing is removed");
 });
 
-test("direct publish keeps the host's refusal reason on the error", async () => {
-  const reason = "詳細ページの URL /articles/a が、公開中のページと重なっています。";
-  const client = createPageEditingApiClient({
-    origin: "https://host.example",
-    siteId: target.siteId,
-    fetch: async () => Response.json({ error: "validation_failed", reason }, { status: 422 })
-  });
-  await assert.rejects(client.publishPageNow(target, { expectedVersion: "v1", action: "publish" }),
-    (error) => error.code === "validation_failed" && error.status === 422 && error.details?.reason === reason && error.details.index === undefined);
+test("page restore returns the host's refusal reason, a missing revision and a conflict as results", async () => {
+  const reason = "この版の CMS の結び付けが今の CMS の定義と合わないため、下書きに戻せません。";
+  const responses = [Response.json({ error: "validation_failed", reason }, { status: 422 }), Response.json({ error: "not_found" }, { status: 404 }),
+    Response.json({ error: "version_conflict" }, { status: 409 })];
+  const client = createPageEditingApiClient({ origin: "https://host.example", siteId: target.siteId, fetch: async () => responses.shift() });
+  assert.deepEqual(await client.restorePageRevision(target, { expectedVersion: "v1", revision: 1 }), { status: "invalid", message: reason });
+  assert.deepEqual(await client.restorePageRevision(target, { expectedVersion: "v1", revision: 9 }), { status: "not_found" });
+  assert.deepEqual(await client.restorePageRevision(target, { expectedVersion: "v1", revision: 1 }), { status: "conflict" });
+  await assert.rejects(client.restorePageRevision(target, { expectedVersion: "v1", revision: 0 }), TypeError);
 });
 
 test("shared editing client reads the page catalog and prepares/applies a versioned page change", async () => {
@@ -307,8 +306,21 @@ test("shared editing client ignores unknown fields in one-step page and CMS publ
   assert.deepEqual(await client.changePageNow({ action: "create", siteId: target.siteId, locale: "ja", title: "New Page", path: "/new-page" }, "catalog-v1"), {
     status: "applied", page: { siteId: target.siteId, pageId: "new-page", locale: "ja", title: "New Page", path: "/new-page" }
   });
+  // 応答の項目は呼び出し元が定義で読む。言語と警告が無い古い応答は空として読む（#528）。
   assert.deepEqual(await client.publishCmsItemNow({ siteId: target.siteId, collectionId: "posts", itemId: "entry-1" }, "v1", operationId), {
-    status: "published", operationId
+    status: "published", operationId, item: { id: "entry-1", version: "v1", status: "published", futureItemField: true }, locales: [], warnings: []
+  });
+});
+
+test("shared editing client returns the published languages and why English was not published", async () => {
+  const operationId = "123e4567-e89b-42d3-a456-426614174000";
+  const item = { id: "entry-1", version: "v1", status: "published" };
+  const warning = { code: "translation-incomplete", message: "訳の無い欄があります。英語は公開せず、日本語だけを公開しました。", fieldIds: ["title"] };
+  const client = createPageEditingApiClient({ origin: "https://host.example", siteId: target.siteId,
+    fetch: async () => Response.json({ status: "published", operationId, item, locales: ["ja", "not a locale", 3],
+      warnings: [warning, { code: 1, message: "ignored" }, { code: "future", message: "残す", futureField: true }] }) });
+  assert.deepEqual(await client.publishCmsItemNow({ siteId: target.siteId, collectionId: "posts", itemId: "entry-1" }, "v1", operationId), {
+    status: "published", operationId, item, locales: ["ja"], warnings: [warning, { code: "future", message: "残す" }]
   });
 });
 
@@ -498,26 +510,24 @@ function publicationChangesClient(change, { server = false } = {}) {
   });
   return createPageEditingApiClient({ origin: "https://host.example", siteId: target.siteId, fetch: (input, init) => api(new Request(input, init)) });
 }
-const cmsChange = { kind: "cms", target: { siteId: target.siteId, collectionId: "posts", itemId: "item_1", locale: "ja" },
-  title: "お知らせ", path: "/cms/posts/notice", reason: "draft" };
+const pageChange = { kind: "page", target, title: "お知らせ", path: "/notice", reason: "path" };
+const sharedChange = { kind: "shared", id: "redirects", label: "転送", appliesToAllPages: true };
 
-test("publication changes carry CMS items and reject malformed ones on both sides", async () => {
+test("publication changes list what the site publication releases, and reject CMS items and malformed entries on both sides", async () => {
   for (const server of [false, true]) {
-    assert.deepEqual(await publicationChangesClient(cmsChange, { server }).readPublicationChanges(),
-      { version: "changes.v1", changes: [cmsChange] });
-    assert.deepEqual((await publicationChangesClient({ ...cmsChange, path: null, reason: "new" }, { server }).readPublicationChanges()).changes,
-      [{ ...cmsChange, path: null, reason: "new" }]);
-    for (const broken of [
-      { ...cmsChange, reason: "path" }, { ...cmsChange, path: 1 }, { ...cmsChange, title: 1 },
-      { ...cmsChange, target: { ...cmsChange.target, siteId: "another-site" } },
-      { ...cmsChange, target: { ...cmsChange.target, collectionId: "../posts" } },
-      { ...cmsChange, target: { siteId: target.siteId, collectionId: "posts", itemId: "item_1" } }
-    ]) {
+    for (const change of [pageChange, sharedChange]) {
+      assert.deepEqual(await publicationChangesClient(change, { server }).readPublicationChanges(), { version: "changes.v1", changes: [change] });
+    }
+    // CMS の項目は項目ごとに公開するので、サイトの公開の一覧には出ない。
+    const cmsChange = { kind: "cms", target: { siteId: target.siteId, collectionId: "posts", itemId: "item_1", locale: "ja" },
+      title: "お知らせ", path: "/cms/posts/notice", reason: "draft" };
+    for (const broken of [cmsChange, { ...pageChange, reason: "removed" }, { ...pageChange, path: 1 }, { ...pageChange, title: 1 },
+      { ...pageChange, target: { ...target, siteId: "another-site" } }, { ...sharedChange, appliesToAllPages: false }]) {
       await assert.rejects(publicationChangesClient(broken, { server }).readPublicationChanges(),
         (error) => error instanceof EditingApiClientError && ["invalid_response", "host_contract_violation"].includes(error.code));
     }
   }
-  const unknown = await publicationChangesClient({ ...cmsChange, extra: true }, { server: true }).readPublicationChanges().catch((error) => error);
+  const unknown = await publicationChangesClient({ ...pageChange, extra: true }, { server: true }).readPublicationChanges().catch((error) => error);
   assert.ok(unknown instanceof EditingApiClientError, "the host contract is exact");
 });
 

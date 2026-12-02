@@ -178,6 +178,16 @@ function convertValue(value: CollectionValue, before: CmsField, after: CmsField)
   throw new DocumentValidationError("values", "explicit replacement required for CMS field type change");
 }
 
+/**
+ * 定義の移行で、1つの field の値を新しい定義の値にする。`replacement` があればその値を使う。
+ * 置き換えの要る型の変更や、新しい定義に合わない値は DocumentValidationError。
+ */
+export function migrateCmsFieldValue(collection: CmsCollection, field: CmsField, previous: CmsField | undefined,
+  value: CollectionValue | undefined, replacement?: { readonly value: unknown }): CollectionValue {
+  const converted = replacement ? replacement.value : previous && value !== undefined ? convertValue(value, previous, field) : undefined;
+  return parseCollectionValues({ [field.fieldId]: converted }, { ...collection, fields: [{ ...field, key: field.fieldId }] })[field.fieldId]!;
+}
+
 /** Host loads all drafts for the site. The plan keeps original revisions for compare-and-swap. */
 export function planCmsMigration(beforeInput: unknown, nextInput: unknown, itemInputs: readonly CmsMigrationDraft[],
   replacements: readonly CmsMigrationReplacement[] = [], impact?: CmsMigrationImpact): CmsMigration {
@@ -233,10 +243,8 @@ export function planCmsMigration(beforeInput: unknown, nextInput: unknown, itemI
       const fieldId = field.fieldId;
       try {
         const oldField = previous.fields.find((entry) => entry.fieldId === fieldId);
-        const value = item.values[fieldId];
-        const converted = Object.hasOwn(replacement, fieldId) ? replacement[fieldId]
-          : oldField && value !== undefined ? convertValue(value, oldField, field) : undefined;
-        values[fieldId] = parseCollectionValues({ [fieldId]: converted }, { ...next, fields: [{ ...field, key: fieldId }] })[fieldId]!;
+        values[fieldId] = migrateCmsFieldValue(next, field, oldField, item.values[fieldId],
+          Object.hasOwn(replacement, fieldId) ? { value: replacement[fieldId] } : undefined);
       } catch (error) {
         if (!(error instanceof DocumentValidationError)) throw error;
         failingFields.add(fieldId);

@@ -42,12 +42,13 @@ export type EditingSiteStylesPublishResult =
 /**
  * `edit` is one storage transaction: rename rewrites every reference with the definition, while a
  * referenced delete returns all usages without writing. `publish` switches the style pointer and
- * static publication manifest in the same transaction.
+ * static publication manifest in the same transaction. Hosts that publish the style draft with the
+ * whole site (Studio 内サイトの「公開」) omit `publish`.
  */
 export type EditingSiteStylesHostAdapter<Actor> = {
   read(actor: Actor, siteId: string): Promise<SiteStylesSnapshot | null>;
   edit(actor: Actor, siteId: string, input: EditingSiteStylesEditRequest): Promise<EditingSiteStylesEditResult>;
-  publish(actor: Actor, siteId: string, input: EditingSiteStylesPublishRequest): Promise<EditingSiteStylesPublishResult>;
+  publish?(actor: Actor, siteId: string, input: EditingSiteStylesPublishRequest): Promise<EditingSiteStylesPublishResult>;
 };
 
 const VERSION_LIMIT = 200;
