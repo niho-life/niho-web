@@ -283,8 +283,12 @@ export function StyleInspector(props: StyleInspectorProps) {
         preview={draft("fontFamily")} pending={pending} fieldKey={key("fontFamily")} disabled={disabled || !!lock("fontFamily")} status={status(["fontFamily"], fontHint)} />}
       <div className="e-grid2">{ui.unit("fontSize", "文字サイズ", { units: ["px", "rem", "em", "%", "vw"] })}{ui.select("fontWeight", "文字の太さ", weightChoices, true)}</div>
       <div className="e-grid2">{ui.unit("lineHeight", "行間", { units: ["", "px", "%", "rem", "em"], numberUnit: "", numberLabel: "倍", keywords: [["normal", "標準"]] })}{ui.unit("letterSpacing", "字間", { units: ["px", "em", "rem"] })}</div>
-      {ui.unit("wordSpacing", "単語間隔", { units: ["px", "em", "rem"], keywords: [["normal", "標準"]] })}
-      {ui.select("fontVariantEastAsian", "日本語の字幅", [["normal", "標準"], ["proportional-width", "プロポーショナル"]])}
+      {/* 普段は使わない文字の設定は、指定が無ければ畳む（STUDIO の「なし」の小さな欄と同じ考え方）。 */}
+      {(["wordSpacing", "fontVariantEastAsian"] as const).some(can) && <Collapse key={key("text-more")} title="そのほかの文字の設定"
+        initial={(["wordSpacing", "fontVariantEastAsian"] as const).some((property) => state(property).own !== undefined)}>
+        {ui.unit("wordSpacing", "単語間隔", { units: ["px", "em", "rem"], keywords: [["normal", "標準"]] })}
+        {ui.select("fontVariantEastAsian", "日本語の字幅", [["normal", "標準"], ["proportional-width", "プロポーショナル"]])}
+      </Collapse>}
       {segment(["textAlign"], "文字揃え", <Segmented label="文字揃え" value={String(effective("textAlign") ?? "")} options={aligns} disabled={disabled || !!lock("textAlign")} onChange={(value) => report(set({ textAlign: value }))} />)}
       {(can("fontStyle") || can("textDecorationLine")) && <div className="e-actions">{toggle("fontStyle", "斜体", "italic", "normal", "I")}{toggle("textDecorationLine", "下線", "underline", "none", "U")}</div>}
     </section>}
@@ -317,10 +321,13 @@ export function StyleInspector(props: StyleInspectorProps) {
       </Collapse>}
       {can("opacity") && <PercentField key={key("opacity")} caption="不透明度" value={state("opacity").own} apply={(value) => set({ opacity: value })} preview={draft("opacity")} pending={pending} fieldKey={key("opacity")}
         disabled={disabled || !!lock("opacity")} status={status(["opacity"])} placeholder={typeof effective("opacity") === "number" ? String(Math.round(Number(effective("opacity")) * 100)) : "100"} />}
-      {ui.unit("boxShadow", "ボックスの影", { units: [], keywords: [["none", "なし"]] })}
-      {ui.unit("textShadow", "文字の影", { units: [], keywords: [["none", "なし"]] })}
-      {ui.unit("backgroundFilter", "背景画像フィルター", { units: [] })}
-      {ui.unit("outlineOffset", "アウトライン位置", { units: ["px", "rem", "em"] })}
+      {(["boxShadow", "textShadow", "backgroundFilter", "outlineOffset"] as const).some(can) && <Collapse key={key("effects")} title="影・フィルター"
+        initial={(["boxShadow", "textShadow", "backgroundFilter", "outlineOffset"] as const).some((property) => state(property).own !== undefined)}>
+        {ui.unit("boxShadow", "ボックスの影", { units: [], keywords: [["none", "なし"]] })}
+        {ui.unit("textShadow", "文字の影", { units: [], keywords: [["none", "なし"]] })}
+        {ui.unit("backgroundFilter", "背景画像フィルター", { units: [] })}
+        {ui.unit("outlineOffset", "アウトライン位置", { units: ["px", "rem", "em"] })}
+      </Collapse>}
     </section>}
     {show("box") && normal && (["position", "top", "right", "bottom", "left", "zIndex", "overflow"] as const).some(can) && <section className="e-sec"><h3>位置</h3>
       {ui.select("position", "配置の基準", positions)}
@@ -466,7 +473,8 @@ function Flow({ ui, flex, grid }: { ui: Ui; flex: boolean; grid: boolean }) {
         const own = ui.state("justifyContent");
         ui.report(ui.set({ justifyContent: !spread ? "space-between" : own.own === "space-between" && resolveValue(ui.document, own.inherited?.value) !== "space-between" ? undefined : "flex-start" }));
       }} /></>)}
-      {ui.select("alignContent", "複数行の揃え", contentAligns)}
+      {/* 複数行の揃えは折り返すときだけ効くので、折り返し・指定があるときだけ出す。 */}
+      {(ui.effective("flexWrap") === "wrap" || ui.effective("flexWrap") === "wrap-reverse" || ui.state("alignContent").own !== undefined) && ui.select("alignContent", "複数行の揃え", contentAligns)}
     </>}
     {grid && <>
       {row(["gridTemplateColumns"], "列の数", <Segmented label="列の数" options={columns} value={String(ui.effective("gridTemplateColumns") ?? "")} disabled={ui.disabled || lock("gridTemplateColumns")} onChange={(value) => ui.report(ui.set({ gridTemplateColumns: value }))} />)}
