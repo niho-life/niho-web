@@ -4,6 +4,7 @@ import type { ElementAttributes, ElementNode, EmbedDescriptor, PageDocument, Pag
 import { assetKey, collectAssetReferences, type ResolvedAsset } from "../src/assets.js";
 import type { CmsPublicAsset } from "../src/cms-v2.js";
 import { isSafePublicUrl } from "../src/validation-utils.js";
+import { publicRenderText } from "../src/render-text.js";
 import { MANAGED_EMBED_REF, managedEmbedContract, registeredNihoEmbed, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { kamakuraOgImageUrl, kamakuraResponsiveImageSrcSet, kamakuraResponsiveImageUrl, studioImageSrcSet } from "./kamakura-public-images.js";
 import type { ManagedD1 } from "./managed-sites.js";
@@ -154,7 +155,7 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
       attrs.src = attrs.srcSet;
     }
     if (node.tag === "video" && !node.asset && !attrs?.src) {
-      const caption = [attrs?.["aria-label"], attrs?.title].find((value): value is string => typeof value === "string" && !!value.trim()) ?? "動画";
+      const caption = [attrs?.["aria-label"], attrs?.title].find((value): value is string => typeof value === "string" && !!value.trim()) ?? publicRenderText(document.locale).video;
       return { type: "element", id: node.id, tag: "span", ...(node.style && { style: node.style }),
         children: [{ type: "text", text: caption }] };
     }

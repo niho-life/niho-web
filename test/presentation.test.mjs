@@ -68,7 +68,8 @@ test("public runtime toggles VideoWithButton by click and native media events, t
   video.pause = () => { pauses++; paused = true; video.dispatchEvent(new dom.window.Event("pause")); };
   const cleanup = initializeSitePresentation(dom.window.document);
   control.click(); await Promise.resolve();
-  assert.equal(plays, 1); assert.equal(control.getAttribute("aria-label"), "動画を一時停止"); assert.equal(control.getAttribute("aria-pressed"), "true"); assert.equal(control.textContent, "一時停止");
+  // 英語のページなので、再生中の文言は英語になる。
+  assert.equal(plays, 1); assert.equal(control.getAttribute("aria-label"), "Pause video"); assert.equal(control.getAttribute("aria-pressed"), "true"); assert.equal(control.textContent, "Pause");
   control.click(); assert.equal(pauses, 1); assert.equal(control.getAttribute("aria-label"), "動画を視聴"); assert.equal(control.getAttribute("aria-pressed"), "false"); assert.equal(control.textContent, "見る");
   paused = false; video.dispatchEvent(new dom.window.Event("play")); assert.equal(control.getAttribute("aria-pressed"), "true", "native controls also synchronize the button");
   cleanup(); assert.equal(control.getAttribute("aria-label"), "動画を視聴"); assert.equal(control.getAttribute("aria-pressed"), "false"); assert.equal(control.textContent, "見る");
@@ -178,7 +179,14 @@ test("Instagram runtime は明示操作後だけopaque srcdocを生成してclea
   const cleanup = initializeSitePresentation(dom.window.document); assert.equal(button.hidden, false); assert.equal(root.querySelector("iframe"), null);
   button.click(); const frame = root.querySelector("iframe[data-nw-instagram-frame]"), srcdoc = frame.getAttribute("srcdoc");
   assert.equal(frame.hasAttribute("src"), false); assert.equal(frame.getAttribute("sandbox"), "allow-scripts"); assert.ok(srcdoc.includes("instagram-media")); assert.ok(srcdoc.includes("https://www.instagram.com/embed.js")); assert.ok(srcdoc.includes(source));
+  assert.ok(srcdoc.includes(">Instagram で投稿を見る</a>"), "the link inside the frame follows the page locale");
   cleanup(); assert.equal(root.querySelector("iframe"), null); assert.equal(button.hidden, true); dom.window.close();
+
+  const english = new JSDOM(`<!doctype html><body>${renderPageToHtml({ ...document, locale: "en" })}</body>`, { url: "https://site.example.test/page" });
+  const englishRoot = english.window.document.querySelector('[data-nw-embed="instagram"]'), englishCleanup = initializeSitePresentation(english.window.document);
+  englishRoot.querySelector("[data-nw-social-load]").click();
+  assert.ok(englishRoot.querySelector("iframe[data-nw-instagram-frame]").getAttribute("srcdoc").includes(">View the post on Instagram</a>"));
+  englishCleanup(); english.window.close();
 });
 
 test("Loop Box fills the viewport with inert safe copies, pauses, honors reduced motion and cleans up", async () => {
