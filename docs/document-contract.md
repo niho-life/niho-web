@@ -98,7 +98,7 @@ form は任意の `formCompletionPageId` を持てます。値は他の ID と�
 
 `PageRenderer` / SSR は label、required、option 等をそのまま意味のあるHTMLとして出力します。一方、このリリースは問い合わせ送信、ファイル保存、完了画面、スパム対策、認証・認可を実装しません。`formCompletionPageId` があっても文書から送信先を指定できず、renderer は form を trusted な `method="dialog"` で出力します。dialog外のformではこのmethodの送信処理が中止されるため、静的HTMLでも既定では現在URLにも外部URLにも入力値を送りません。ホストは検証済み文書を描画した外側で、認証・CSRF・サーバー側再検証を含む独自の送信bindingを実装してください。静的HTML中の `method="dialog"` は保存文書へ逆輸入せず、ホスト接続後も action URL や実行コードをページJSONへ追加しません。
 
-trusted public host は送信成功後に `resolveFormCompletionPath(document, formNodeId, currentCandidates)` を呼べます。検証済み文書と、その時点でホストが取得した候補を渡すと、同じ site/locale、通常ページ、public、published、安全な root-relative 非template path、現在ページ以外という条件を毎回再検証し、現在の path または `null` を返します。削除、別サイト・別言語化、非公開化、未公開化、template化、不正path、重複ID、保存IDの不一致では `null` です。この関数は送信、通信、遷移を行いません。ホストが成功判定、利用者入力の保持、失敗表示、永続化、CSRF、実際の navigation を所有します。
+Studio 内サイトでは Studio がこのホストで、送信内容を保存せずに通知先へメールで送ります（[studio-managed-sites.md](studio-managed-sites.md) の「フォーム」）。trusted public host は送信成功後に `resolveFormCompletionPath(document, formNodeId, currentCandidates)` を呼べます。検証済み文書と、その時点でホストが取得した候補を渡すと、同じ site/locale、通常ページ、public、published、安全な root-relative 非template path、現在ページ以外という条件を毎回再検証し、現在の path または `null` を返します。削除、別サイト・別言語化、非公開化、未公開化、template化、不正path、重複ID、保存IDの不一致では `null` です。この関数は送信、通信、遷移を行いません。ホストが成功判定、利用者入力の保持、失敗表示、永続化、CSRF、実際の navigation を所有します。
 
 複数候補の srcset、任意 SVG、任意 iframe tag/HTML、script、style、イベント属性は v1 の対象外です。
 
@@ -162,6 +162,23 @@ CSS はノード規則の後に、状態 → 遷移 → 登場 → 幅別の非�
 登場の keyframes は文書 scope 付きの固定名（`<scope>-fade-up` 等）で、使われた効果だけを出力します。内容は動き始めの opacity と translate / scale だけで、レイアウトはずれません。`load` は `animation:<name> <duration>ms <easing> <delay>ms both`、`view` はさらに `@supports (animation-timeline: view())` の中で `animation-timeline:view(); animation-range:entry 0% entry 60%`（時間は auto、遅れは使わない）です。動きを減らす設定の利用者と未対応のブラウザでは animation 自体を適用しないため、内容はそのまま見えます。
 
 幅別の非表示は全ノード規則の最後に `@media (min-width:Apx) and (max-width:B.98px){<sel>{display:none}}`（minWidth 0 は min を省く、maxWidth が無ければ max を省く）として出力し、表示用の display を戻す規則は持ちません。業務ブロックの表示領域（`slots`）の style では `states` / `appear` / `hidden` / `textStyle` を受け付けません。共通部品のインスタンスの style では同じキーを使え、root の指定に重ねます（状態はプロパティ単位、登場と非表示は丸ごと置き換え）。
+
+## CMS の本文の要素（`style.richText`）
+
+CMS の本文（`target: "rich-text"` の結び付け）を入れる要素は、本文の要素の種類ごとの見た目を `style.richText` に持てます。持てるのは `div` / `section` / `article` の要素だけで、それ以外の要素・業務ブロック・インスタンスでは拒否します。
+
+```json
+{ "type": "element", "id": "article-body", "tag": "div", "style": { "richText": {
+  "p": { "base": { "fontSize": "1rem", "lineHeight": 2 }, "responsive": [{ "minWidth": 481, "declarations": { "marginTop": 20 } }] },
+  "h2": { "base": { "backgroundColor": "#ecf9da", "borderLeftWidth": 5, "borderLeftStyle": "solid", "borderLeftColor": { "token": "accent" } } }
+} }, "children": [] }
+```
+
+- 種類は `p` `h2` `h3` `h4` `ul` `ol` `li` `a` `strong` `blockquote` `figure` `figcaption` `img` `nav`（目次）です。各種類は通常の style と同じ `base` / `responsive` の形で、値の検証（プロパティの許可リスト・値の形式・token）も同じです。`states` / `appear` / `hidden` / `textStyle` は受け付けません。背景画像（`backgroundImage`、素材の参照になる）と背景画像フィルター（`backgroundFilter`、本文の要素では文字や画像にも掛かってしまう）も受け付けません。
+- `responsive` の幅は、エディタの段・段の使用数・未使用の段の検出に含めます。本文の要素だけが使う幅は、正規化で隣の段へ自動でまとめません。
+- CSS は要素の規則の直後に、`<要素の selector>>:where(p){…}` の形で出します。`p` `h2`〜`h4` `ul` `ol` `blockquote` `figure` `nav` は直下、`li` は直下のリストの項目（`>:where(ul,ol)>:where(li)`、目次の一覧は含めない）、`a` `strong` `img` `figcaption` は中のすべてです。
+- `:where` で詳細度を足さないため、本文の要素自身の指定（CMS の本文の style 属性から作る要素の style）が同じ詳細度で後に出て勝ちます。公開ページの reset と本文の既定の組み方には勝ちます。
+- 編集キャンバスでは値を CSS 変数（`--nw-Node-<ID>-rich-<種類>-base-<プロパティ>`）で渡します。共通カラーの使用数・削除の確認・版の差分にも含めます。
 
 scope はページ間の CSS selector の衝突を避けるもので、Shadow DOM のような完全な隔離ではありません。ホストサイトの global CSS、継承、登録ブロックの CSS は描画に影響します。外側のサイトで必要な reset と視覚確認を行ってください。同じ文書の重複表示は同じ style が複数出ることがあります。
 

@@ -47,7 +47,7 @@ Kamakura の Studio GUI は editor snapshot profile から共通APIでページs
 | `cms.save` | PUT | `/sites/{siteId}/operations/cms.save/{collectionId}/{itemId}` | `cms.edit` | `{ expectedVersion, operationId, values }` | `{ status: "saved", item }` |
 | `cms.publish-plan` | POST | `/sites/{siteId}/operations/cms.publish-plan/{collectionId}/{itemId}` | `cms.publish` | `{ expectedVersion, operationId, redirect? }` | `{ plan }` |
 | `cms.publish` | POST | `/sites/{siteId}/operations/cms.publish/{collectionId}/{itemId}` | `cms.publish` | `{ expectedVersion, operationId, confirmationToken, redirect? }` | `{ status, operationId, item }` |
-| `cms.publish-now` | POST | `/sites/{siteId}/operations/cms.publish-now/{collectionId}/{itemId}` | `cms.publish` | `{ expectedVersion, operationId, redirect? }` | `{ status: "publishing", operationId, item }` |
+| `cms.publish-now` | POST | `/sites/{siteId}/operations/cms.publish-now/{collectionId}/{itemId}` | `cms.publish` | `{ expectedVersion, operationId, redirect? }` | `{ status: "published", operationId, item }` |
 | `cms.operation-status` | GET | `/sites/{siteId}/operations/cms.operation-status/{operationId}` | `cms.read` | site / operation ID | `{ status, operationId, ... }` |
 | `assets.list` | GET | `/sites/{siteId}/operations/assets.list` | `assets.read` | search, kind, folder, provider, cursor, recent | `{ assets, folders, ... }` |
 | `assets.usages` | GET | `/sites/{siteId}/operations/assets.usages/{provider}/{assetId}` | `assets.read` | stable asset reference | `{ usages }` |
@@ -116,6 +116,10 @@ Studio が管理するサイトでは、対象 Site の `pages.publish` を委�
 
 `pages.catalog` は管理可能なページと一覧のopaque versionを返します。日本語の取込ページには、同じ原文 ID の英語ページの公開版に応じて `translationStatus` が付きます。値は `untranslated`（英語未公開）、`available`（日本語公開版を元に英語公開済み）、`source-newer`（日本語公開版の方が新しい）です。Studio-native の `pages.change` は作成に一覧の版、名前・URL・公開状態の変更に `pages.read` が返した対象ページの版を使います。対象と版が一致すると一度の要求で操作を確定し、版競合なら HTTP 409 `version_conflict` を返します。
 
+`pages.change` の `{ "action": "delete", "target": {...} }` はページを削除します。対応するホストは `pageChangeActions` に `delete` を出します（Studio 内サイト）。一度も公開していない非公開のページだけを消し、公開中・一度公開したページ・ホームは `invalid_page_change` で拒否します。
+
+ページの名前は2つあります。カタログの `title`（`pages.change` の `update` の `title`）は一覧・文脈・パンくずに出る短い名前で、ページ文書の `title`（`pages.apply` の `title` 操作、GUI の「ページの設定」の「ページタイトル」）が公開 HTML の `<title>`・OGP・構造化データに出ます。一覧の名前を短くしても `<title>` は変わりません。
+
 外部ホストの `pages.change-prepare` は作成・名前/URL変更・公開状態変更を実行せずに影響と短期確認tokenを返し、`pages.change-apply` は同じ `expectedVersion`・UUID v4 `operationId`・change・tokenを照合して適用します。stale versionは409 `version_conflict`、別prepareでのoperation ID再利用は409 `duplicate_operation` です。同じactorが同じapplyを再送した場合は、ホストが記録した同じ結果を返します。
 
 Studio の鎌倉エディタは初期表示に editor catalog の一覧を使い、管理操作を確認する時点で `pages.catalog` の版を取得します。既存ページを変更する場合は表示中の対象と現在の管理用一覧を照合し、他の変更で表示が古くなっていれば再読み込みを促します。計画から適用までの変更は同じ `expectedVersion` で検出します。
@@ -126,7 +130,7 @@ Studio の鎌倉エディタは初期表示に editor catalog の一覧を使い
 
 pages.read と pages.catalog は version から生成する opaque な ETag を返します。pages.read の tag は文書・components・presentation の各 versionと編集状態の応答形式を含み、pages.catalog は catalog version を使います。同じ版ならホストは認証・権限を毎回確認した後に本文なしの304を返します。200と304には Cache-Control: private, no-cache と Vary: Authorization, Cookie（pages.read は Accept も）を設定します。ホストは応答内容が変わるとき version も更新してください。`EditingApiClient.readIfChanged(target, etag)` は呼び出し側からETagを受け取り、200のsnapshotまたは304の状態を返します。clientはページ本文を独自にキャッシュせず、GUIは未編集のeditor sessionとETagを同じページキャッシュへ置きます。
 
-Studio-native の `cms.publish-now` は項目の版と UUID v4 operation ID を照合し、公開ジョブを受領します。同じ actor・ID・入力なら同じ受領結果を返し、同じ ID の入力が異なれば `duplicate_operation`、版が古ければ `version_conflict` を返します。`cms.operation-status` が公開完了と失敗を伝えます。外部ホストの `cms.publish-plan` / `cms.publish` は確認計画を使います。
+Studio-native の `cms.publish-now` は項目の版と UUID v4 operation ID を照合し、その要求の中で公開まで終えて公開済みの項目を返します。同じ actor・ID・入力なら同じ結果を返し、同じ ID の入力が異なれば `duplicate_operation`、版が古いか公開版が動けば `version_conflict`、公開できない入力なら 422 `validation_failed` と `reason`・`failedUrl` を返します。`cms.operation-status` は受領記録の結果を返します。外部ホストの `cms.publish-plan` / `cms.publish` は確認計画を使います。
 
 ## ページと CMS の結び付け
 
@@ -264,6 +268,15 @@ niho-edit --origin https://site.example --site site-id localization-release-read
 `--studio localization-items-list` と `--studio localization-items-read` は、機械判定用の `state` を保ったまま、項目に画面向けの `stateLabel` も付けます。日本語を原文にするサイトでは `untranslated` / `draft` は「未翻訳」、`reviewed` は「Englishあり」、`source-changed` は「日本語の方が新しい」です。`excluded` は「対象外」です。
 
 書込の `--json` には操作表の追加フィールドを渡します。`siteId` は `--site` から、commandとtranslateの `itemKey` は位置引数から補います。たとえば `command.json` は `{"action":"set-value","unitId":"title","value":"Workshop by the sea","expectedVersion":"v1","expectedSourceVersion":"s1","operationId":"command-operation-1"}` です。確認・再開tokenを含む `localization-release-prepare` および `localization-release-apply` の入力は `--json -` で標準入力から渡せます。呼出側が応答を確認して続く操作を決めます。CLIの409は終了コード1で、現行値がある場合はJSON出力の `result.current` に保持します。
+
+### 本文の要素の見た目
+
+CMS の本文を入れる要素の、本文の要素の種類ごとの見た目は `richTextStyle` 操作で1宣言ずつ変えます。`part` は `p` `h2` `h3` `h4` `ul` `ol` `li` `a` `strong` `blockquote` `figure` `figcaption` `img` `nav`、`breakpoint` は `"base"` か幅、`value` を省くとその宣言を外します。値の検証は `style` 操作と同じです。GUI の右パネル「本文の要素」も同じ操作を送ります。
+
+```json
+[{"type":"richTextStyle","nodeId":"article-body","part":"p","breakpoint":"base","property":"lineHeight","value":2},
+ {"type":"richTextStyle","nodeId":"article-body","part":"h2","breakpoint":"base","property":"borderLeftColor","value":{"token":"accent"}}]
+```
 
 ### ボックスで囲む・囲みを解除
 

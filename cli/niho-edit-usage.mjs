@@ -44,6 +44,7 @@ niho-edit --studio --origin <studio-origin> --site <site-id> site-seo-read
 niho-edit --studio --origin <studio-origin> --site <site-id> site-seo-save --json <settings-snapshot-file|->
 niho-edit --studio --origin <studio-origin> --site <site-id> site-public-read
 niho-edit --studio --origin <studio-origin> --site <site-id> site-public-save --json <public-settings-snapshot-file|->
+niho-edit --studio --origin <studio-origin> --site <site-id> site-forms-test
 niho-edit --studio --origin <studio-origin> --site <site-id> site-redirects-read
 niho-edit --studio --origin <studio-origin> --site <site-id> site-redirects-save --json <redirect-snapshot-file|->
 niho-edit [--studio] --origin <https-origin> --site <site-id> styles read
@@ -100,6 +101,7 @@ Review the release plan before applying it. Keep and reuse the same operation ID
 styles read returns { draft: { version, styles }, published: { version, styles } }. styles edit accepts { expectedVersion, edits }; rename rewrites references atomically and a referenced delete reports usages. styles publish accepts { expectedDraftVersion, expectedPublishedVersion }.
 site-seo-read returns { settings, version } with the version shared by the site's public settings. Edit its settings object and pass the snapshot to site-seo-save; the write uses version checking. The SEO fields include site name, description, default OGP image, verification tags, organization data, robots policy, and GA4 measurement ID.
 site-public-read は独自ドメインと許可 origin を個別の版付きで返します。編集した snapshot を site-public-save に渡します。
+site-public-read の forms.notifyEmails はフォームの通知先（5件まで。版は origins と同じ）です。site-forms-test は保存済みの通知先へ確認のメールを送ります。
 page-embed-register には { "src": "NIHOで発行した埋め込みURL" } を渡します。結果の refId をページの ManagedEmbed ブロックに設定して保存します。
 site-redirects-read returns { redirects, version }. Edit the redirects array and pass the snapshot to site-redirects-save; the write uses version checking. Each entry is { locale, fromPath, toPath }; paths are site-local and each fromPath can appear once. Invalid paths, duplicates, and redirect loops are rejected.
 For a page release set, items-file contains 1 to 50 items: { "items": [{ "target": { "siteId", "pageId", "locale" }, "expectedVersion", "componentsVersion?", "presentationVersion?" }, ...] }.
@@ -120,6 +122,7 @@ Studio 内サイトの GUI 操作と niho-edit --studio の対応
   noindex 検証 host へ取り込みページを分割反映  publish --migration-all
   NIHO フォームの接続                        page-embed-register → apply / save
   独自ドメイン・noindex・許可 origin           site-public-read → site-public-save
+  フォームの通知先・テスト送信                 site-public-save（forms）・site-forms-test
   サイト共通 SEO                             site-seo-read → site-seo-save
   サイト共通スタイル                         styles read / edit / publish
   旧 URL の転送                              site-redirects-read → site-redirects-save

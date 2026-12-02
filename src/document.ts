@@ -3,7 +3,7 @@ import type {
   BlockContract, BlockContracts, BlockSlot, ComponentLibrary, ComponentPropField, DesignToken, ElementAttributes, ElementInteraction, ElementNode, ElementTag, NodeStyle, PageDocument, PageImage, PageMeta, PageNode, PropRule, PublicPropValue, TextStyle
 } from "./types.js";
 import { COMPONENT_LIMITS, expandDocument, instancesOf } from "./component-expand.js";
-import { isStyleProperty, parseStyle, parseTextStyles, parseTokens } from "./style-values.js";
+import { isStyleProperty, parseStyle, parseTextStyles, parseTokens, richTextStyleTags } from "./style-values.js";
 import { DocumentValidationError, fail, identifier, isSafePublicLink, isSafePublicUrl, keys, line, localeCode, parseAssetReference, publicImageSrcSet, publicImageUrl, record, string } from "./validation-utils.js";
 import { isIconName } from "./icons.js";
 import { parseEmbedDescriptor } from "./embeds.js";
@@ -279,6 +279,8 @@ export function parseNode(raw: unknown, at: string, context: NodeContext, depth 
   if (ids.has(id)) fail(`${at}.id`, "duplicate node ID");
   ids.add(id);
   const style = node.style === undefined ? {} : { style: parseStyle(node.style, node.type === "instance" ? context.instanceTokens : tokens, `${at}.style`, context.textStyles) };
+  // 本文の要素の見た目は、CMS の本文を入れられる要素（rich-text の結び付け先と同じ要素）だけが持てる。
+  if (style.style?.richText && !(node.type === "element" && typeof node.tag === "string" && richTextStyleTags.includes(node.tag))) fail(`${at}.style.richText`, "rich text styles require a div, section or article element");
   const constrainedParent = parent === "ul" || parent === "ol" ? ["li"] : parent === "dl" ? ["dt", "dd"] : parent === "picture" ? ["source", "img"] : parent === "select" ? ["option"] : undefined;
   if (node.type === "instance") {
     const component = identifier(node.component, `${at}.component`), shape = context.components?.get(component);

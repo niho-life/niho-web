@@ -194,12 +194,13 @@ async function studioRead(deps, name, maximumBytes) {
 }
 const publicContent = (settings) => ({
   domain: { hostname: settings.domain.hostname, noindex: settings.domain.noindex },
-  origins: { frameOrigins: settings.origins.frameOrigins, resourceOrigins: settings.origins.resourceOrigins }
+  origins: { frameOrigins: settings.origins.frameOrigins, resourceOrigins: settings.origins.resourceOrigins },
+  ...(settings.forms ? { forms: { notifyEmails: settings.forms.notifyEmails } } : {})
 });
 function publicEntry(settings) {
   const content = publicContent(settings);
-  return { kind: "public", versions: { domain: settings.domain.version, origins: settings.origins.version },
-    parts: { domain: hashOf(content.domain), origins: hashOf(content.origins) }, hash: hashOf(content) };
+  return { kind: "public", versions: { domain: settings.domain.version, origins: settings.origins.version, ...(settings.forms ? { forms: settings.forms.version } : {}) },
+    parts: { domain: hashOf(content.domain), origins: hashOf(content.origins), ...(content.forms ? { forms: hashOf(content.forms) } : {}) }, hash: hashOf(content) };
 }
 const sitePath = (value) => typeof value === "string" && value ? (value.startsWith("/") ? value : `/${value}`) : null;
 
@@ -338,7 +339,9 @@ async function scanLocal(deps, root, state) {
 const problem = (code, message) => ({ code, message });
 function messageOf(error) { return String(error instanceof Error ? error.message : error).slice(0, 400); }
 function isPlainPublicValue(value) {
-  return hasExactKeys(value, ["domain", "origins"]) && hasExactKeys(value.domain, ["hostname", "noindex"])
+  const forms = value && typeof value === "object" && Object.hasOwn(value, "forms") ? value.forms : undefined;
+  if (forms !== undefined && !(hasExactKeys(forms, ["notifyEmails"]) && Array.isArray(forms.notifyEmails) && forms.notifyEmails.every((item) => typeof item === "string"))) return false;
+  return hasExactKeys(value, forms === undefined ? ["domain", "origins"] : ["domain", "origins", "forms"]) && hasExactKeys(value.domain, ["hostname", "noindex"])
     && (value.domain.hostname === null || typeof value.domain.hostname === "string") && typeof value.domain.noindex === "boolean"
     && hasExactKeys(value.origins, ["frameOrigins", "resourceOrigins"])
     && [value.origins.frameOrigins, value.origins.resourceOrigins].every((list) => Array.isArray(list) && list.every((item) => typeof item === "string"));
@@ -594,6 +597,8 @@ async function pushPublic(deps, root, state, item, out, settle) {
   const body = {};
   if (hashOf(local.value.domain) !== entry.parts.domain) body.domain = { ...local.value.domain, version: entry.versions.domain };
   if (hashOf(local.value.origins) !== entry.parts.origins) body.origins = { ...local.value.origins, version: entry.versions.origins };
+  // フォームの通知先は、pull した Studio が返したときだけ送る（版は origins と同じ）。
+  if (local.value.forms && entry.versions.forms && hashOf(local.value.forms) !== entry.parts.forms) body.forms = { ...local.value.forms, version: entry.versions.forms };
   if (!Object.keys(body).length) { out.unchanged.push(path); return; }
   const { status, ok, payload } = await deps.studioOperation("PUT", "site.public.save", body, 16 * 1024);
   if (!ok) {
@@ -615,7 +620,7 @@ async function pushPublic(deps, root, state, item, out, settle) {
   const settings = isRecord(payload) ? deps.parsePublicSettings(payload) : null;
   if (!settings) throw fail(deps, "invalid_response", status);
   const seoEntry = files[SEO_PATH];
-  if (body.origins && seoEntry && seoEntry.version === entry.versions.origins) seoEntry.version = settings.origins.version;
+  if ((body.origins || body.forms) && seoEntry && seoEntry.version === entry.versions.origins) seoEntry.version = settings.origins.version;
   await settle(item, publicEntry(settings), publicContent(settings));
 }
 

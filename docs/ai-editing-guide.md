@@ -67,7 +67,7 @@ niho-edit --studio --origin https://studio.example --site site-id publish home -
 
 CMS 項目は [`cms-publish`](studio-cli.md#studio-native-cms) で対象を指定します。共通設定の下書きは `publish --site` で公開します。
 
-`publish --changed` は、他の編集者の下書きも含めて `changes` の全件を公開します。一覧に出るページ・共通設定・CMS 項目をすべて出すと決めたときに使います。公開予約や反映待ちの CMS 公開がある間、CMS 項目はまとめて公開の対象から外れます。
+`publish --changed` は、他の編集者の下書きも含めて `changes` の全件を公開します。一覧に出るページ・共通設定・CMS 項目をすべて出すと決めたときに使います。CMS の公開はその要求の中で完了します。公開予約（v2 API の操作）がある間は、CMS 項目はまとめて公開の対象から外れます。
 
 ```sh
 niho-edit --studio --origin https://studio.example --site site-id changes

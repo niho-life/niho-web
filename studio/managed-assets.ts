@@ -249,9 +249,9 @@ export async function servePublicStudioAsset(request: Request, url: URL, env: { 
 
 const READ_ONLY = { upload: false, editMetadata: false, delete: false, folders: false, acquire: false } as const;
 const PROVIDERS: readonly AssetProvider[] = Object.freeze([
-  { id: STUDIO_UPLOAD_PROVIDER, kind: "upload", label: "アップロード", origin: "この Project にアップロードした画像", status: "available",
+  { id: STUDIO_UPLOAD_PROVIDER, kind: "upload", label: "上げた素材", origin: "この Project にアップロードした画像", status: "available",
     capabilities: { upload: true, editMetadata: true, delete: false, folders: false, acquire: false } },
-  { id: MIGRATED_PROVIDER, kind: "cms", label: "取り込み", origin: "移行元から取り込んだ画像（読み取り専用）", status: "available", capabilities: READ_ONLY }
+  { id: MIGRATED_PROVIDER, kind: "cms", label: "移行した素材", origin: "移行元から取り込んだ画像（読み取り専用）", status: "available", capabilities: READ_ONLY }
 ]);
 
 function libraryAsset(siteId: string, publicOrigin: string, row: AssetRow): LibraryAsset {

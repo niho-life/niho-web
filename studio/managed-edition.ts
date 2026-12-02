@@ -75,23 +75,29 @@ async function legacyEditionFromD1(db: ManagedD1, siteId: string, pointer: Publi
   const cmsReleases = new Map(Object.entries(manifest.cmsReleases ?? await d1CmsReleases(db, siteId)));
   const siteStylesVersion = manifest.siteStylesVersion ?? "initial";
   // 公開記録は、D1 が今指す最新の記録ではなく、この manifest の時点の記録を使う（復元で古い manifest に戻したときも同じ版になる）。
-  // この manifest で書いた記録を優先し、無ければ manifest を作った時刻までの最新の記録。
-  const createdAt = Date.parse(manifest.createdAt);
-  const manifestTime = Number.isFinite(createdAt) ? Math.floor(createdAt / 1000) : Number.MAX_SAFE_INTEGER;
-  const result = await db.prepare(`SELECT mp.page_id, mp.locale, mp.path, mp.visibility,
+  // この manifest で書いた記録を優先し、無ければ、公開履歴でこの manifest までに公開した manifest の記録のうち最新のもの。
+  // 時点は時刻ではなく公開履歴の順で決める（manifest の createdAt は描く前の時刻で、同じ公開の記録の commit より前になりうる）。
+  // manifest の時点は、その manifest を最初に公開した履歴の行。履歴に無い manifest（版を変えずに書き換えたもの）は pointer の版の行。
+  const result = await db.prepare(`WITH history AS (
+      SELECT manifest_key, release_id, row_number() OVER (ORDER BY created_at, rowid) AS seq
+      FROM managed_site_publication_history WHERE site_id = ?1
+    ), manifests AS MATERIALIZED (SELECT manifest_key, min(seq) AS seq FROM history GROUP BY manifest_key),
+    point AS (SELECT coalesce((SELECT seq FROM manifests WHERE manifest_key = ?2), (SELECT min(seq) FROM history WHERE release_id = ?3)) AS seq)
+    SELECT mp.page_id, mp.locale, mp.path, mp.visibility,
       COALESCE(publication.source_revision, mp.published_revision) AS published_revision,
       publication.published_path, publication.cms_release_id,
       (publication.id IS NOT NULL AND published_version.bindings_json IS NOT NULL AND publication.artifact_key IS NULL) AS published_empty_template
     FROM managed_pages AS mp
     LEFT JOIN managed_page_publications AS publication ON publication.id = (
       SELECT candidate.id FROM managed_page_publications AS candidate
+      LEFT JOIN manifests AS published ON published.manifest_key = candidate.manifest_key
       WHERE candidate.site_id = mp.site_id AND candidate.page_id = mp.page_id AND candidate.locale = mp.locale
-        AND (candidate.manifest_key IS ?2 OR candidate.created_at <= ?3)
-      ORDER BY candidate.manifest_key IS ?2 DESC, candidate.created_at DESC, candidate.rowid DESC LIMIT 1)
+        AND (candidate.manifest_key IS ?2 OR candidate.manifest_key IS NULL OR published.seq <= (SELECT seq FROM point))
+      ORDER BY candidate.manifest_key IS ?2 DESC, published.seq DESC, candidate.rowid DESC LIMIT 1)
     LEFT JOIN managed_page_versions AS published_version ON published_version.site_id = mp.site_id AND published_version.page_id = mp.page_id
       AND published_version.locale = mp.locale AND published_version.revision = publication.source_revision
     WHERE mp.site_id = ?1 AND (mp.published_revision IS NOT NULL OR publication.id IS NOT NULL)`)
-    .bind(siteId, pointer.manifestKey, manifestTime).all<LegacyPageRow>();
+    .bind(siteId, pointer.manifestKey, pointer.version).all<LegacyPageRow>();
   if (!result.success || !result.results) throw new Error("legacy publication page lookup failed");
   const routes = new Map(manifest.routes.map((route) => [editionPageKey(route.pageId, route.locale), route]));
   const releaseIds = new Set(cmsReleases.values());

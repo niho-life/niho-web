@@ -125,8 +125,9 @@ export type EditingApiClient = {
   createCmsItem(collectionId: string, operationId: string, signal?: AbortSignal): Promise<CollectionItem>;
   saveCmsItem(target: EditingCmsTarget, expectedVersion: string, operationId: string, values: unknown, signal?: AbortSignal): Promise<EditingCmsSaveResult>;
   prepareCmsPublish(target: EditingCmsTarget, expectedVersion: string, operationId: string, signal?: AbortSignal, redirect?: boolean): Promise<EditingCmsPublishPlan>;
+  /** 公開は要求の中で完了し、`published` を返す。`publishing` は、それより前のホストの受領応答。 */
   publishCmsItemNow(target: EditingCmsTarget, expectedVersion: string, operationId: string, signal?: AbortSignal, redirect?: boolean):
-    Promise<{ status: "publishing"; operationId: string } | { status: "conflict" }>;
+    Promise<{ status: "published" | "publishing"; operationId: string } | { status: "conflict" }>;
   publishCmsItem(plan: EditingCmsPublishPlan, signal?: AbortSignal): Promise<EditingCmsPublishResult>;
   cmsOperationStatus(operationId: string, signal?: AbortSignal): Promise<EditingCmsOperationStatus>;
   listAssets(query: Omit<AssetListQuery, "siteId">, signal?: AbortSignal): Promise<ReturnType<typeof parseAssetListResult>>;
@@ -239,6 +240,8 @@ function normalizedManagementChange(value: EditorPageChange, siteId: string): Ex
   if (value.action === "create" && !exactKeys(value, ["action", "siteId", "locale", "title", "path"])) throw new TypeError("invalid page change");
   if (value.action === "update" && (!exactKeys(value, ["action", "target", "title", "path"]) || !plainRecord(value.target)
     || !exactKeys(value.target, ["siteId", "pageId", "locale"]))) throw new TypeError("invalid page change");
+  if (value.action === "delete" && (!exactKeys(value, ["action", "target"]) || !plainRecord(value.target)
+    || !exactKeys(value.target, ["siteId", "pageId", "locale"]))) throw new TypeError("invalid page change");
   if (value.action === "visibility" && (!exactKeys(value, ["action", "target", "visibility"]) || !plainRecord(value.target)
     || !exactKeys(value.target, ["siteId", "pageId", "locale"]))) throw new TypeError("invalid page change");
   const change = normalizePageChange(value);
@@ -324,7 +327,9 @@ function apiFailure(body: Record<string, unknown>, status: number): EditingApiCl
   const reason = code === "validation_failed" && typeof body.reason === "string" && body.reason.length <= 400 ? body.reason : undefined;
   const operationFailure = reason !== undefined && typeof body.index === "number" && Number.isSafeInteger(body.index) && body.index >= 0 && body.index < 500
     ? { index: body.index, reason } : undefined;
-  return new EditingApiClientError(code, status, operationFailure ?? details ?? (reason === undefined ? undefined : { reason }));
+  // 公開できない理由が特定のページにあれば、その URL も渡す（CMS の公開）。
+  const failedUrl = reason !== undefined && typeof body.failedUrl === "string" && body.failedUrl.length <= 2048 ? body.failedUrl : undefined;
+  return new EditingApiClientError(code, status, operationFailure ?? details ?? (reason === undefined ? undefined : { reason, ...(failedUrl ? { failedUrl } : {}) }));
 }
 function stableJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
@@ -695,7 +700,7 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       if (page.locale !== (change.action === "create" ? change.locale : change.target.locale)
         || change.action !== "create" && page.pageId !== change.target.pageId
         || change.action === "visibility" && page.visibility !== change.visibility
-        || change.action !== "visibility" && (page.title !== change.title || page.path !== change.path))
+        || (change.action === "create" || change.action === "update") && (page.title !== change.title || page.path !== change.path))
         throw new EditingApiClientError("invalid_response", response.status);
       return { status: "applied", page };
     },
@@ -1160,10 +1165,10 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       const { response, body } = await send(path, "POST", { expectedVersion, operationId, ...(redirect === undefined ? {} : { redirect }) }, signal);
       if (response.status === 409 && (body.error === "version_conflict" || body.status === "conflict")) return { status: "conflict" };
       if (!response.ok) throw apiFailure(body, response.status);
-      if (!plainRecord(body) || body.status !== "publishing" || body.operationId !== operationId
-        || !plainRecord(body.item) || body.item.id !== target.itemId || body.item.version !== expectedVersion || body.item.status !== "publishing")
+      if (!plainRecord(body) || body.status !== "published" && body.status !== "publishing" || body.operationId !== operationId
+        || !plainRecord(body.item) || body.item.id !== target.itemId || body.item.version !== expectedVersion || body.item.status !== body.status)
         throw new EditingApiClientError("invalid_response", response.status);
-      return { status: "publishing", operationId };
+      return { status: body.status, operationId };
     },
     async publishCmsItem(planValue, signal) {
       if (!plainRecord(planValue) || !exactKeys(planValue, planValue.redirect === undefined ? ["target", "expectedVersion", "operationId", "confirmationToken", "item"] : ["target", "expectedVersion", "operationId", "confirmationToken", "item", "redirect"])) throw new TypeError("invalid CMS publish plan");

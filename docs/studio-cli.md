@@ -36,6 +36,8 @@ niho-edit --studio --origin https://studio.example --site demo-site site-redirec
 
 URL は https、電話は数字・空白・ハイフン（先頭の `+` 可）、曜日は `Monday`〜`Sunday`、時刻は `HH:MM`（閉店は `24:00` まで）、国は2文字のコードです。
 
+`settings.organization` には、任意で `legalName`（正式名）・`address`（`localBusiness` と同じ形の住所）・`telephone`（同じ検査）・`email`（表示名や改行を含まないアドレス）を足せます。設定があれば Organization の構造化データに出します。事業所（`localBusiness`）が無いサイトでは、llms.txt の基本情報を組織の正式名（無ければ名前）・所在地・電話・URL から作ります。
+
 `site-redirects-read` は `{ redirects, version }` を返します。各項目は `{ locale, fromPath, toPath }` で、パスはサイト内の相対パスです。固定ページとCMS項目のURLを登録でき、wildcardは使えません。保存は読み込んだversionとの照合を行い、重複した転送元や転送ループは拒否します。ページのURLを変更したとき自動作成された転送も、同じCLIとGUI一覧から確認・削除できます。
 
 ## Studio-native サイト共通スタイル
@@ -73,7 +75,7 @@ niho-edit --studio --origin https://studio.example --site demo-site site-public-
 niho-edit --studio --origin https://studio.example --site demo-site page-embed-register home --locale ja --json embed.json
 ```
 
-`site-public-read` は `{ domain: { hostname, noindex, version }, origins: { frameOrigins, resourceOrigins, version } }` を返します。独自ドメインにはホスト名を指定し、解除は `hostname: null` を使います。各 origin は `https://` で始まる origin の配列で指定します。編集した JSON を両方の版を保って `site-public-save` へ渡します。変更する項目だけを保存する場合は、`domain` または `origins` の片方を指定できます。`origins.version` は SEO 設定と共有します。
+`site-public-read` は `{ domain: { hostname, noindex, version }, origins: { frameOrigins, resourceOrigins, version }, forms: { notifyEmails, version } }` を返します。`forms` はフォームの通知先（5件まで）で、版は `origins` と同じです。`site-forms-test` は保存済みの通知先へ確認のメールを送ります（GUI の「テスト送信」と同じ）。独自ドメインにはホスト名を指定し、解除は `hostname: null` を使います。各 origin は `https://` で始まる origin の配列で指定します。編集した JSON を両方の版を保って `site-public-save` へ渡します。変更する項目だけを保存する場合は、`domain` または `origins` の片方を指定できます。`origins.version` は SEO 設定と共有します。
 
 保存時に版が競合したら読み直して編集内容を確認します。両方を変更した際にドメインだけが保存されて後続の許可 origin の保存が失敗すると、CLI は失敗として終了し、`partial_save` と保存済みの項目を返します。再読込してから残りを適用してください。
 
@@ -100,7 +102,7 @@ niho-edit --studio --origin https://studio.example --site site-id publish --chan
 | `cms/<collectionId>/<itemId>.json` | CMS 項目の `values`（訳は含めません） |
 | `site/seo.json` | `site-seo-read` の `settings` |
 | `site/redirects.json` | `site-redirects-read` の `redirects` 配列 |
-| `site/public.json` | `{ domain: { hostname, noindex }, origins: { frameOrigins, resourceOrigins } }` |
+| `site/public.json` | `{ domain: { hostname, noindex }, origins: { frameOrigins, resourceOrigins }, forms?: { notifyEmails } }`（`forms` は対応する Studio だけが返す） |
 | `site/styles.json` | `styles read` の `draft.styles`（共通の枠 `frame` を含む。[site-styles-contract.md](site-styles-contract.md)） |
 | `.niho/state.json` | CLI だけが書く。各ファイルの種別・識別子・版・内容の hash・CMS 保存の操作 ID |
 | `.niho/context.json` | `check` が使う読取専用の文脈（ブレークポイント設定、公開パス一覧） |
@@ -155,9 +157,15 @@ niho-edit --studio --origin https://studio.example --site site-id history home -
 niho-edit --studio --origin https://studio.example --site site-id restore home 4 --locale ja --expected-version "$page_version"
 niho-edit --studio --origin https://studio.example --site site-id pages-catalog
 niho-edit --studio --origin https://studio.example --site site-id page-change --expected-version "$catalog_version" --json new-page.json
+# 一度も公開していない非公開のページを削除する。delete.json: {"action":"delete","target":{"siteId":"site-id","pageId":"page-id","locale":"ja"}}
+niho-edit --studio --origin https://studio.example --site site-id page-change --expected-version "$page_version" --json delete.json
+
+# 一覧の名前を短くする（update の title）。検索結果の <title> はページ文書の title（apply の title 操作）で、変わらない
+# short-name.json: {"action":"update","target":{"siteId":"site-id","pageId":"page-id","locale":"ja"},"title":"会社概要","path":"/about"}
+niho-edit --studio --origin https://studio.example --site site-id page-change --expected-version "$page_version" --json short-name.json
 ```
 
-結果は JSON です。ページ単位の `publish` と `restore` は `read` または `save` のスナップショットを `--json` に渡すか、その `version` を `--expected-version` に指定します。`changes` はページ本文・path/visibility・共通設定・CMS 項目の未公開変更を返します。CMS 項目は元の言語の項目で、公開中の版と下書きが違うもの（`reason: "draft"`）と未公開のもの（`"new"`）です。公開予約か反映待ちの CMS 公開がある間は、予約を崩さないよう CMS 項目を一覧にも公開にも含めません。`publish --changed` はその全件を一括公開し、CMS 項目は1つの CMS release にまとめ、それを表示する一覧・詳細とページを同じ公開で作り直します。URL を変えた公開済みの CMS 項目は、`cms-publish --redirect true` と同じく旧 URL から新 URL へ転送します。成功後に同じ版で再送すると `version_conflict` になります。`publish --site` は共通設定だけを公開します。複数のページIDを指定すると、指定したページの下書きをまとめて公開します。公開中の版を作り直す `publish --all` はコード変更・移行時の CLI 専用操作です。`publish --migration-all` は移行記録と noindex 検証 host があるサイトだけで使えます。取り込み済みの公開版をページごとに反映し、最後に CMS 静的 route と redirect を追加します。反映中は検証 host に一部ページが見えるため、全件完了と noindex を確認するまで切り替えません。`site-history` は公開版の日時・実行者・変更URLを返し、`rollback <release-id>` は選んだ公開版へ一度で戻します。古い履歴では実行者や変更URLが未記録の場合があります。`restore` の履歴版は `history` の `id` または revision から選びます。`page-change` で `action: "create"` を使う場合は `pages-catalog` の版を、`"update"` または `"visibility"` では対象ページを `read` した版を指定します。例の `new-page.json` は `{ "action": "create", "siteId": "site-id", "locale": "ja", "title": "About", "path": "/about" }` です。
+結果は JSON です。ページ単位の `publish` と `restore` は `read` または `save` のスナップショットを `--json` に渡すか、その `version` を `--expected-version` に指定します。`changes` はページ本文・path/visibility・共通設定・CMS 項目の未公開変更を返します。CMS 項目は元の言語の項目で、公開中の版と下書きが違うもの（`reason: "draft"`）と未公開のもの（`"new"`）です。公開予約（v2 API の操作）がある間は、予約を崩さないよう CMS 項目を一覧にも公開にも含めません。`publish --changed` はその全件を一括公開し、CMS 項目は1つの CMS release にまとめ、それを表示する一覧・詳細とページを同じ公開で作り直します。URL を変えた公開済みの CMS 項目は、`cms-publish --redirect true` と同じく旧 URL から新 URL へ転送します。成功後に同じ版で再送すると `version_conflict` になります。`publish --site` は共通設定だけを公開します。複数のページIDを指定すると、指定したページの下書きをまとめて公開します。公開中の版を作り直す `publish --all` はコード変更・移行時の CLI 専用操作です。`publish --migration-all` は移行記録と noindex 検証 host があるサイトだけで使えます。取り込み済みの公開版をページごとに反映し、最後に CMS 静的 route と redirect を追加します。反映中は検証 host に一部ページが見えるため、全件完了と noindex を確認するまで切り替えません。`site-history` は公開版の日時・実行者・変更URLを返し、`rollback <release-id>` は選んだ公開版へ一度で戻します。古い履歴では実行者や変更URLが未記録の場合があります。`restore` の履歴版は `history` の `id` または revision から選びます。`page-change` で `action: "create"` を使う場合は `pages-catalog` の版を、`"update"` または `"visibility"` では対象ページを `read` した版を指定します。例の `new-page.json` は `{ "action": "create", "siteId": "site-id", "locale": "ja", "title": "About", "path": "/about" }` です。
 
 公開結果の `elapsedMs` と GUI の表示時間は、変更一覧の取得を含む操作側の壁時計時間です。CLI の `serverElapsedMs` はサーバーが返した参考値で、Cloudflare Workers上のtimerはI/O間だけ進むためCPU処理時間を含みません。`publish --migration-all` はページごとの反映と最終化で返るサーバー時間を合算します。同コマンドの失敗時も `elapsedMs` と `completedBatches` を返し、サーバー時間が得られた場合はそこまでの合計を `serverElapsedMs` に含めます。95 URLの全量公開を15秒以内か判断するときは `elapsedMs` を使います。
 
@@ -178,7 +186,7 @@ niho-edit --studio --origin https://studio.example --site demo-site \
   cms-v2 cms.release.current --json release-current.json
 ```
 
-`cms-v2` の入力ファイルには対象の `siteId` を含めます。`cms.release.plan` は事前に `cms.release.current` から得た `routeTableRevision` を含めます。定義計画の `cms.schema.plan` には、同じ応答の locale と `routeTableRevision` を `routeTableVersions` に含めます。予約公開は無くしたため、`cms-v2` は `cms.schedule.create` を受け付けません（#678）。サーバーの予約を外す #528 までは、残っている予約を `cms.schedule.status` で確かめ、`cms.schedule.cancel` で取り消せます。下書き保存、削除・復元の操作IDは `--operation-id` で渡し、通信障害後は同じ入力とIDを再送します。`cms-publish` は `cms-read` または `cms-save` の項目版を使い、項目公開を1回で要求します。応答に含まれる operation ID を `cms-status` に渡して反映結果を確認できます。転送を作る場合は `--redirect true` も送ります。同じ入力とIDの再送が受領記録を返す CMS の操作には、汎用 Studio CLI の重複拒否規則に代わって CMS の規則が適用されます。[CMS v2 契約](cms-v2-contract.md)
+`cms-v2` の入力ファイルには対象の `siteId` を含めます。`cms.release.plan` は事前に `cms.release.current` から得た `routeTableRevision` を含めます。定義計画の `cms.schema.plan` には、同じ応答の locale と `routeTableRevision` を `routeTableVersions` に含めます。予約公開は無くしたため、`cms-v2` は `cms.schedule.create` を受け付けません（#678）。サーバーの予約を外す #528 までは、残っている予約を `cms.schedule.status` で確かめ、`cms.schedule.cancel` で取り消せます。下書き保存、削除・復元の操作IDは `--operation-id` で渡し、通信障害後は同じ入力とIDを再送します。`cms-publish` は `cms-read` または `cms-save` の項目版を使い、1回の要求で公開まで終えて `{ "status": "published", "operationId": ... }` を出します。公開できない入力は `validation_failed` と理由・URL です。同じ operation ID の結果は `cms-status` でも確認できます。転送を作る場合は `--redirect true` も送ります。同じ入力とIDの再送が受領記録を返す CMS の操作には、汎用 Studio CLI の重複拒否規則に代わって CMS の規則が適用されます。[CMS v2 契約](cms-v2-contract.md)
 
 コレクション・フィールドの定義変更は Studio GUI の「コレクションの設定」の「保存」と同じく、`cms-schema-save` の1回で保存します。内部では `cms.schema.plan` で全項目を新しい定義へ移せるかを確かめ、問題が無ければそのまま `cms.schema.apply` で反映します。現行定義の版と公開ルート版はコマンドが取得するため、JSONには変更後の定義と必要な変換値だけを書きます。`cms-v2 cms.schema.read` の応答 `result` を `nextSchema` として編集し、`schema-draft.json` に保存します。
 

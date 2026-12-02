@@ -37,7 +37,7 @@ GUI のページ操作は次のとおり。
 - page catalog と PageDocument snapshot の読取
 - opaque version CASによる下書き保存
 - 保存済みの現行版の公開、指定の公開版の復元（`pages.publish`）
-- ページ作成、名前・URL・公開範囲の変更（`pages.change`）
+- ページ作成、名前・URL・公開範囲の変更、削除（`pages.change`）。削除できるのは、一度も公開していない非公開のページだけ（ホームは不可）。公開の記録は不変なので、一度公開したページは非公開のまま残す（一覧では「非公開のページ」に畳む）。削除は条件を満たすときだけカタログの版を進め、その版を条件にページの参照を外し、版とページを1つの batch で物理削除する（列・trigger は変えない。版の R2 オブジェクトは残す）
 - 通常ページの作成、タイトル・path更新、visibility更新
 
 要素の名前（レイヤー名、PageDocument のノードの `name`）は本文と一緒に版へ保存する。公開 HTML には出さない。編集 API の discover は `pages.apply` / `pages.save` に `pages.name` を付け、GUI のレイヤーと `niho-edit --studio apply` の `name` 操作から同じ名前を付け替えられる（[編集 API 契約](editing-api-contract.md)）。
@@ -76,6 +76,17 @@ SEO settings の `robotsPolicy: "noindex"` はページの robots meta、`X-Robo
 ファビコン（ページの `meta.favicon` とサイトの SEO 設定の `favicon`）は URL の文字列のまま、GUI では画像で選ぶ（ページの「詳細」とプロジェクト設定の「サイトの情報」）。選んだ Studio 素材の公開 URL（`{PUBLIC_SITES_ORIGIN}/_niho/assets/{id}.{ext}`、本文の Studio 素材と同じ形）を保存する。公開では本文に URL で置いた素材と同じく、この Site の素材だけを許し、CSP の画像に共有の公開 origin を入れる（独自ドメインでも同じ）。設定の検証は、許可した origin のほかに、この形の URL を受ける（どの Site の素材かは公開のときに確かめ、合わなければ出さない）。
 
 GA4 の測定 ID を設定したページだけ、Google タグの公式の CSP 指定に合わせて計測用の接続先を許可する（`script-src` に `*.googletagmanager.com`、`img-src` に `*.google-analytics.com`・`*.googletagmanager.com`、`connect-src` に `*.google-analytics.com`・`*.analytics.google.com`・`analytics.google.com`・`*.googletagmanager.com`）。Google タグは測定 ID ごとに送信先の host を変えるため、一部だけを許可すると、その測定 ID の計測が CSP で止まる。標準操作の runtime と NIHO フォームの runtime は別々に必要なページでだけ読み込む。NIHO フォームは iframe 内で送信し、親ページの CSP は `form-action 'none'` を維持する。[ManagedEmbed の保存・公開契約](managed-embed-contract.md)
+
+### フォーム
+
+ページに置いたフォーム（`form` と `label`・`input`・`textarea`・`select`）から送信でき、届いた内容を通知先へメールで送る（owner 2026-12-02、#731）。**送信内容は保存しない。** D1・R2・KV・Queue・Worker のログのどこにも残さない。
+
+- 通知先は公開設定の `forms.notifyEmails`（1〜5件。表示名・改行を含まないアドレスだけ）。owner だけが変えられ、版は公開設定と同じ。反映はサイトの公開。GUI の「公開設定 › フォームの通知先」と `niho-edit --studio site-public-save`（`forms`）で保存し、「テスト送信」・`site-forms-test` で保存済みの通知先へ確認のメールを送る。
+- 送れる部品は input の text・email・tel・search・radio・checkbox、textarea、select。メールの項目名は `label`（radio は `fieldset` の `legend`）の文字、無ければ name。ファイル・パスワードの欄、同じフォーム内の name の重複、送信ボタンの無いフォーム、31以上の欄、通知先や Turnstile の site key の無いサイトは、公開を止めて理由を返す。Studio の追加メニューには、送れない部品（ファイル・パスワード・検索・確認入力）と、それを含む Form3 を出さない。
+- 公開時、route ごとにフォームの欄の一覧（name・種類・項目名・必須・選択肢）と完了ページの path を manifest に記録する。完了ページは `formCompletionPageId` の、同じ言語の公開中のページ。無ければフォームの場所に決まった文を出す。
+- フォームのあるページだけ、head に `#nw-forms-config`（site key・送信先・フォーム ID の JSON。実行しない）と、信頼済みの runtime を置く。CSP は `script-src` と `frame-src` に Turnstile の `https://challenges.cloudflare.com`、`connect-src` に `'self'` を足し、`form-action 'none'` は保つ。
+- runtime は Turnstile を送信ボタンの前に置き、サイトの接頭辞の下の `POST /_niho/forms/submit` に `{ path, formId, fields, turnstileToken }`（32 KiB まで）を送る。サーバーは同じ origin からの要求だけを受け、公開 manifest のフォームの一覧だけで1回検査する（知らない項目・必須・選択肢・メールの形式・長さ。1行 200 字、電話 30 字、複数行 5,000 字）。Turnstile は siteverify の成功・hostname・action を確かめる。接続元 IP ごとに1分5回まで。
+- 通知メールの宛先は通知先だけで、送信者には送らない（自動返信はしない）。件名はサイト名とフォーム名だけで、入力値を入れない。返信先は、フォームの email の欄が1つだけのときのその値。メールを送れなければ 503 `delivery_failed` を返し、画面は入力を残す。再試行の列は持たない。送信 API が受け付けた後の不達は検出できないので、テスト送信で確かめる。
 
 既存ページの埋め込みとカルーセルを標準描画へ移す手順は [鎌倉専用ブロックの移行](kamakura-block-migration.md)、移行元の版と素材を検証サイトへ保存する手順は [鎌倉サイトの取込](kamakura-site-import.md) を参照する。
 
@@ -137,14 +148,14 @@ Studio の固定ページ設定では `localBusiness`・`faqPage`・`place` も�
 
 Studio の CMS 一覧は、現在の定義と項目の値が公開版と一致する項目を「公開中」と表示する。同じ値を保存し直した場合も、表示と未公開の変更一覧が一致する。CMS の定義が変わったときは、新しい定義での公開が必要な項目を「変更あり」と表示する。
 
-GUI の「公開する」と CLI の `cms.publish-now` は、ページの公開と同じく公開要求の中で反映まで終えます（最大500項目の release も同じ）。反映できなかった公開だけが outbox に残り、Cron が再試行します。CMS の一覧と項目の画面は、鎌倉と同じコレクション画面（`CollectionWorkspace`）を使います（#678）。一覧は表（状態・公開日時・最終更新）と絞り込み・検索、項目は上部に状態・「…」・「公開する」、自動保存です。読込・保存・作成・公開は共通の編集 API の `cms.*`、取り下げ（「…」の「非公開にする」）と削除は CMS v2 の公開計画と `cms.items.remove` を使います（`studio/managed-cms-adapter.ts`）。公開中の項目の削除は、取り下げてからごみ箱へ移します。項目の値は、本文をリッチテキスト、選択肢と参照を名前、タグを札、日時を日付と時刻で編集します。本文には、ツールバーとドラッグでその Site の画像ライブラリの画像を入れられます。画像の欄の「画像を選ぶ」は、上げた画像の一覧から選ぶか新しく上げる小さな画面を開きます。項目の「英語」は、訳文の画面を同じ項目の中に出します。英語も上のバーの「公開する」1つでこの項目の英語だけを公開し、訳を確認する工程はありません。入力を空にすると訳を消します。一覧の見出しの「⚙ 設定」から、オーナーはコレクションの定義を、全員はごみ箱を開きます。定義は、コレクションの名前と一覧の URL（並び順・タイトルと項目の URL と一覧の説明に使う欄は「そのほかの設定」）と、フィールドを1行ずつ（名前・種類・必須・並べ替え・削除。補足・種類ごとの設定・「項目の画面に出さない」は「詳細」）編集し、「保存」の1回で反映します。全項目を新しい定義へ移せないときだけ理由と入力欄を出し、削除や種類の変更で値が消える・変わるフィールドは保存ボタンの近くに出します。移行用の欄などは「項目の画面に出さない」（`placement: "hidden"`）で隠し、値は保ちます。API キー・表示位置・選択肢 ID・利用できる操作・画像の欄などは GUI に出さず、保存しても値を保ちます（変えるときは CLI の `cms-schema-save`）。一覧と状態は、画面を開いたとき・保存や公開の後・画面に戻ったときに読み直し、更新のボタンは置きません。予約公開は owner の決定で無くしたため、GUI と CLI（`cms-v2` の `cms.schedule.create`）に予約を作る入口はありません。残っている予約は「・予約あり」と「予約を取り消す」で示し、取り消せます。サーバーの予約の仕組み（outbox の予約・Cron）は、公開の一本化（#528）でまとめて外します。
+GUI の「公開する」・CLI の `cms.publish-now`・英語の公開は、ページの公開と同じく公開要求の中で、公開版の切替と同じ1つの batch で公開まで終えます（最大500項目の release も同じ。#528）。outbox に job は残りません。失敗したときは何も変えず、公開できない入力は理由と URL、版の競合と保存先の障害はそれぞれの理由を返します。GUI は完了と失敗の理由を公開ボタンの近くに出します。CMS の一覧と項目の画面は、鎌倉と同じコレクション画面（`CollectionWorkspace`）を使います（#678）。一覧は表（状態・公開日時・最終更新）と絞り込み・検索、項目は上部に状態・「…」・「公開する」、自動保存です。読込・保存・作成・公開は共通の編集 API の `cms.*`、取り下げ（「…」の「非公開にする」）と削除は CMS v2 の公開計画と `cms.items.remove` を使います（`studio/managed-cms-adapter.ts`）。公開中の項目の削除は、取り下げてからごみ箱へ移します。項目の値は、本文をリッチテキスト、選択肢と参照を名前、タグを札、日時を日付と時刻で編集します。本文には、ツールバーとドラッグでその Site の画像ライブラリの画像を入れられます。画像の欄の「画像を選ぶ」は、上げた画像の一覧から選ぶか新しく上げる小さな画面を開きます。項目の「英語」は、訳文の画面を同じ項目の中に出します。英語も上のバーの「公開する」1つでこの項目の英語だけを公開し、訳を確認する工程はありません。入力を空にすると訳を消します。一覧の見出しの「⚙ 設定」から、オーナーはコレクションの定義を、全員はごみ箱を開きます。定義は、コレクションの名前と一覧の URL（並び順・タイトルと項目の URL と一覧の説明に使う欄は「そのほかの設定」）と、フィールドを1行ずつ（名前・種類・必須・並べ替え・削除。補足・種類ごとの設定・「項目の画面に出さない」は「詳細」）編集し、「保存」の1回で反映します。全項目を新しい定義へ移せないときだけ理由と入力欄を出し、削除や種類の変更で値が消える・変わるフィールドは保存ボタンの近くに出します。移行用の欄などは「項目の画面に出さない」（`placement: "hidden"`）で隠し、値は保ちます。API キー・表示位置・選択肢 ID・利用できる操作・画像の欄などは GUI に出さず、保存しても値を保ちます（変えるときは CLI の `cms-schema-save`）。一覧と状態は、画面を開いたとき・保存や公開の後・画面に戻ったときに読み直し、更新のボタンは置きません。予約公開は owner の決定で無くしたため、GUI と CLI（`cms-v2` の `cms.schedule.create`）に予約を作る入口はありません。残っている予約は「・予約あり」と「予約を取り消す」で示し、取り消せます。サーバーの予約の仕組み（outbox の予約・Cron）は、公開の一本化（#528）でまとめて外します。
 
-CLI からの項目公開は `cms.publish-now` に項目版と operation ID を渡す1要求で受領します。同じ actor・ID・入力の再送は同じ受領結果を返します。`cms.operation-status` は公開ジョブの結果を返します。複数項目の選択・定義移行は CMS v2 の各操作で扱います。
+CLI からの項目公開は `cms.publish-now` に項目版と operation ID を渡す1要求で公開まで終えます。同じ actor・ID・入力の再送は同じ結果を返します。`cms.operation-status` は受領記録の結果を返します。複数項目の選択・定義移行は CMS v2 の各操作で扱います。
 
 - 項目の revision、release snapshot、locale ごとの route table は `sites/{siteId}/items/...`、`sites/{siteId}/releases/...`、`sites/{siteId}/routes/{locale}/{revision}.json` に不変オブジェクトとして置く。D1 state は最後に公開した snapshot の route table revision を保持する。CMS の計画時はStudioで管理する固定・予約 pathと組み合わせた現行版を作り、公開 snapshot に保存する。R2 の条件付き PUT により、同じキーの内容を上書きしない。
 - 項目 blob のキーは site、actor、operation ID、入力 digest、項目の識別子から決まり、R2 書込みの応答が不明でも同じ要求は同じ blob を再利用する。D1 に参照が確定していない blob は公開されない。
-- オブジェクト保存後に、D1 batch で同一世代への CAS、revision の登録、受領記録、監査、outbox を確定する。配信前の公開は現在の snapshot のまま。必要なオブジェクトが揃い、予約時と現在の公開版・定義が一致した時点で、公開 pointer と outbox 完了を同じ batch で確定する。固定ページの公開は別処理。
-- Cron は5分ごとに、期限到来の outbox を60秒の lease で取得する。公開要求の中の反映も同じ lease と予算で、その公開の job だけを取得する。一時的な障害は間隔を空けて最大5回まで試す。lease を持つ処理が中断した場合、期限後に別の実行が取得できる。公開前提の不一致と再試行上限は `dead` に残り、現在の公開版を保つ。再実行は現行の公開版・定義・項目版から新しい確認計画を作る。
+- オブジェクト保存後に、D1 batch で同一世代への CAS、revision の登録、受領記録、監査、outbox（保存した revision の確認）を確定する。CMS の公開は、公開物を作った後、公開版の pointer の CAS と CMS の state の CAS を同じ batch で確定する（`publishCmsRelease`）。公開版の切替はすべて `commitPublication` を通し、成立したときだけ `afterPublish` を1回呼ぶ。
+- Cron は5分ごとに、期限到来の outbox（予約と、#528 より前に積んだ公開）を60秒の lease で取得し、要求の中の公開と同じ関数で公開する。一時的な障害は間隔を空けて最大5回まで試す。lease を持つ処理が中断した場合、期限後に別の実行が取得できる。公開前提の不一致と再試行上限は `dead` に残り、現在の公開版を保つ。再実行は現行の公開版・定義・項目版から新しい確認計画を作る。
 - サイトごとに、復元可能な削除済み項目を含めて500項目、同時に25件の公開・予約、D1で確定したR2履歴は100 MiBまで。公開・予約の1計画には最大500項目と25,000件の明示転送を指定できる。公開時はsnapshotとroute tableの各オブジェクトを履歴サイズに算入する。API本文は `cms.items.save` が128 KiB、`cms.release.plan` と `cms.schedule.create` が4 MiB、その他の操作が64 KiBまで。単一 snapshot は最大2 MiB（確認計画にも収まる大きさが必要）。確定済み履歴を自動削除する期限はなく、上限到達時は新規保存が409になる。未確定の孤立オブジェクトは公開にも使用済み容量にも含めない。
 - 旧CMSの公開画像URLを移行した安定参照は、`sites/<siteId>/migration/legacy-assets.json` に保存するサイト専用manifestから解決する。manifestは非公開R2に置き、対象サイトに属する `kamakura-source` 参照だけを読み取る。画像ファイル自体は既存の公開URLから配信し、manifestが無い参照は公開できない。
 - 死活確認は `managed_cms_outbox` の `kind`、`state`、`attempts`、`available_at`、`failure` を対象にする。失敗したジョブの行や公開ポインターは直接更新せず、現行版から再計画する。

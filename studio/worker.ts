@@ -42,9 +42,13 @@ import {
   createManagedProject, managedDashboardOverview, managedEditorOperation, managedPageEditingApi, managedPageUrl,
   managedProjectRegistrations, managedRegistration, publicSitesOrigin, readJson as readManagedEditorJson, type ManagedActor, type ManagedPublicHtmlCache
 } from "./managed-sites.js";
-import { publishedSiteRequest, resolvePublishedSiteHost } from "./managed-publication.js";
+import type { ManagedPublicPolicy } from "./managed-embed-contract.js";
+import { managedFormTestNotification } from "./managed-forms.js";
+import { PUBLIC_FORM_SUBMIT_PATH, publishedSiteRequest, resolvePublishedSiteHost } from "./managed-publication.js";
 import { managedAssetsOperation } from "./managed-assets.js";
 import { CmsStore, type CmsActor, type CmsBucket, type CmsCapability, type CmsPublicAssetResolver } from "./managed-cms-store.js";
+import type { AfterPublish } from "./managed-publication-commit.js";
+import { rebuildManagedFontSubsets } from "./managed-font-subset-build.js";
 import type { CmsPublicAsset } from "../src/cms-v2.js";
 import { managedCmsApi, managedCmsLegacySpec } from "./managed-cms.js";
 import { runCmsCron } from "./managed-cms-release.js";
@@ -68,8 +72,12 @@ export interface Env {
   readonly CMS_OBJECTS?: CmsBucket;
   /** 招待メールを送信する Cloudflare Email Service binding。ローカル開発では未設定でもよい。 */
   readonly EMAIL?: {
-    send(message: { readonly to: string; readonly from: string; readonly subject: string; readonly html: string; readonly text: string }): Promise<unknown>;
+    send(message: { readonly to: string; readonly from: string; readonly subject: string; readonly html: string; readonly text: string; readonly replyTo?: string }): Promise<unknown>;
   };
+  /** 公開ページのフォームの Turnstile の secret（#731）。wrangler secret。 */
+  readonly TURNSTILE_SECRET_KEY?: string;
+  /** フォームの送信の回数制限（Workers の Rate Limiting binding。任意）。 */
+  readonly FORM_RATE_LIMIT?: { limit(options: { key: string }): Promise<{ success: boolean }> };
   readonly ASSETS: AssetBinding;
   /** 同一 Cloudflare account の kamakura-site Worker。 */
   readonly KAMAKURA_SITE: AssetBinding;
@@ -177,10 +185,23 @@ function cmsPublicAssetResolver(env: Env, identity: BridgeActor): CmsPublicAsset
   };
 }
 
-function cmsStore(env: Env, identity: BridgeActor): CmsStore {
+function cmsStore(env: Env, identity: BridgeActor, afterPublish?: AfterPublish): CmsStore {
   if (!env.CMS_OBJECTS) throw new Error("CMS storage unavailable");
   return new CmsStore(env.DB, env.CMS_OBJECTS, cmsPublicAssetResolver(env, identity), publicSitesOrigin(env.PUBLIC_SITES_ORIGIN) ?? undefined,
-    env.PUBLIC_IMAGE_RESIZING === "cloudflare");
+    env.PUBLIC_IMAGE_RESIZING === "cloudflare", afterPublish);
+}
+
+type StudioExecutionContext = { waitUntil(promise: Promise<unknown>): void };
+/**
+ * 公開版の切替が成立した後に1回だけ呼ぶ処理（`commitPublication`）。Studio の要求で作る CmsStore に渡す。
+ * 和文の書体のサブセットに無い字が増えていれば、公開の応答を待たせず（`ctx.waitUntil`）作り直す。
+ * 失敗しても公開は変わらず、分割版が字を補う。
+ */
+function studioAfterPublish(env: Env, ctx: StudioExecutionContext | undefined): AfterPublish | undefined {
+  const objects = env.CMS_OBJECTS;
+  if (!ctx || !objects) return undefined;
+  return ({ siteId }) => ctx.waitUntil(rebuildManagedFontSubsets(new CmsStore(env.DB, objects), siteId)
+    .catch((error) => console.error("NIHO font subset rebuild failed", siteId, error instanceof Error ? error.message : "unknown")));
 }
 const CLI_SUBJECT_PREFIX = "studio-cli:";
 type JwtHeader = { readonly alg?: unknown; readonly kid?: unknown; readonly typ?: unknown };
@@ -2907,7 +2928,8 @@ async function siteAnalyticsHttp(request: Request, env: Env, identity: AccessIde
   return json(result.body, result.status);
 }
 
-async function scopedApi(request: Request, env: Env, identity: AccessIdentity, url: URL, timing: StudioRequestTiming): Promise<Response | null> {
+async function scopedApi(request: Request, env: Env, identity: AccessIdentity, url: URL, timing: StudioRequestTiming,
+  afterPublish?: AfterPublish): Promise<Response | null> {
   const match = /^\/api\/projects\/([A-Za-z][A-Za-z0-9_-]{0,79})\/sites\/([A-Za-z][A-Za-z0-9_-]{0,79})(\/[^?]*)?$/u.exec(url.pathname);
   if (!match) return null;
   const projectId = match[1]!;
@@ -2918,14 +2940,15 @@ async function scopedApi(request: Request, env: Env, identity: AccessIdentity, u
     if (origin && origin !== url.origin) {
       const managed = await managedRegistration(env.DB, projectId, siteId);
       if (managed) {
+        if (action === "/editor/forms-test") return managedFormsTest(request, env, { subject: identity.subject, email: identity.email, cli: false }, projectId, siteId, origin);
         return managedEditorOperation(request, env.DB, { subject: identity.subject, email: identity.email, cli: false }, projectId, siteId, action, origin,
-          env.CMS_OBJECTS ? new CmsStore(env.DB, env.CMS_OBJECTS, undefined, origin, env.PUBLIC_IMAGE_RESIZING === "cloudflare") : undefined);
+          env.CMS_OBJECTS ? new CmsStore(env.DB, env.CMS_OBJECTS, undefined, origin, env.PUBLIC_IMAGE_RESIZING === "cloudflare", afterPublish) : undefined);
       }
     }
   }
   if (action.startsWith("/cms/v2/")) {
     if (!env.CMS_OBJECTS) return json({ error: "not_found" }, 404);
-    return managedCmsApi(request, cmsStore(env, identity),
+    return managedCmsApi(request, cmsStore(env, identity, afterPublish),
       { projectId, siteId, actor: { id: identity.subject, cli: false } }, action.slice("/cms/v2/".length), 2);
   }
   if (action === "/cms" || action.startsWith("/cms/")) return kamakuraCmsApi(request, env, identity, url, projectId, siteId, action.slice("/cms".length));
@@ -3017,14 +3040,21 @@ async function managedCliPublicSettings(
 ): Promise<Response> {
   type SettingsPart = "domain" | "origins";
   type Domain = { domain: string | null; noindex: boolean; version: string };
-  type Origins = { settings: { frameOrigins: string[]; resourceOrigins: string[] }; version: string };
+  type Origins = { settings: { frameOrigins: string[]; resourceOrigins: string[]; forms?: { notifyEmails: string[] } }; version: string };
   let domainEdit: Record<string, unknown> | undefined;
   let originsEdit: Record<string, unknown> | undefined;
+  // フォームの通知先（#731）。版は origins と同じ公開設定の版。
+  let formsEdit: { notifyEmails: unknown[]; version: string } | undefined;
   if (request.method === "PUT") {
     try {
       const input = await enforceMutationBoundary(request, !actor.cli);
-      const { domain, origins } = input;
-      if (!Object.keys(input).length || Object.keys(input).some((key) => key !== "domain" && key !== "origins")) throw new InvalidInputError("unexpected public settings fields");
+      const { domain, origins, forms } = input;
+      if (!Object.keys(input).length || Object.keys(input).some((key) => key !== "domain" && key !== "origins" && key !== "forms")) throw new InvalidInputError("unexpected public settings fields");
+      if (forms !== undefined) {
+        if (!isRecord(forms) || !isEditingApiVersion(forms.version) || !Array.isArray(forms.notifyEmails)) throw new InvalidInputError("invalid forms snapshot");
+        exactKeys(forms, ["notifyEmails", "version"]);
+        formsEdit = { notifyEmails: forms.notifyEmails, version: forms.version };
+      }
       if (domain !== undefined) {
         if (!isRecord(domain) || !isEditingApiVersion(domain.version) || (domain.hostname !== null && typeof domain.hostname !== "string")
           || typeof domain.noindex !== "boolean") throw new InvalidInputError("invalid domain snapshot");
@@ -3055,6 +3085,7 @@ async function managedCliPublicSettings(
   let origins = await originsResponse.json() as Origins;
   if (domainEdit && domainEdit.version !== domain.version) return json({ error: "conflict", part: "domain" }, 409);
   if (originsEdit && originsEdit.version !== origins.version) return json({ error: "conflict", part: "origins" }, 409);
+  if (formsEdit && formsEdit.version !== origins.version) return json({ error: "conflict", part: "forms" }, 409);
 
   let domainSaved = false;
   if (domainEdit && (domainEdit.hostname !== domain.domain || domainEdit.noindex !== domain.noindex)) {
@@ -3063,10 +3094,15 @@ async function managedCliPublicSettings(
     domain = await response.json() as Domain;
     domainSaved = true;
   }
-  if (originsEdit && (JSON.stringify(originsEdit.frameOrigins) !== JSON.stringify(origins.settings.frameOrigins)
-    || JSON.stringify(originsEdit.resourceOrigins) !== JSON.stringify(origins.settings.resourceOrigins))) {
+  const originsChanged = !!originsEdit && (JSON.stringify(originsEdit.frameOrigins) !== JSON.stringify(origins.settings.frameOrigins)
+    || JSON.stringify(originsEdit.resourceOrigins) !== JSON.stringify(origins.settings.resourceOrigins));
+  const formsChanged = !!formsEdit && JSON.stringify(formsEdit.notifyEmails) !== JSON.stringify(origins.settings.forms?.notifyEmails ?? []);
+  if (originsChanged || formsChanged) {
     try {
-      const response = await run("origins", { settings: { frameOrigins: originsEdit.frameOrigins, resourceOrigins: originsEdit.resourceOrigins }, expectedVersion: originsEdit.version });
+      const response = await run("origins", { settings: {
+        frameOrigins: originsEdit?.frameOrigins ?? origins.settings.frameOrigins, resourceOrigins: originsEdit?.resourceOrigins ?? origins.settings.resourceOrigins,
+        ...(formsEdit ? { forms: { notifyEmails: formsEdit.notifyEmails } } : {})
+      }, expectedVersion: originsEdit?.version ?? formsEdit!.version });
       if (!response.ok) {
         if (!domainSaved) return response;
         const failure = await response.json() as { error: string };
@@ -3080,12 +3116,41 @@ async function managedCliPublicSettings(
   }
   return json({
     domain: { hostname: domain.domain, noindex: domain.noindex, version: domain.version },
-    origins: { frameOrigins: origins.settings.frameOrigins, resourceOrigins: origins.settings.resourceOrigins, version: origins.version }
+    origins: { frameOrigins: origins.settings.frameOrigins, resourceOrigins: origins.settings.resourceOrigins, version: origins.version },
+    forms: { notifyEmails: origins.settings.forms?.notifyEmails ?? [], version: origins.version }
   });
 }
 
-async function studioEditingApi(request: Request, env: Env, url: URL, timing: StudioRequestTiming): Promise<Response> {
-  const match = /^\/api\/edit\/(v1|v2)\/sites\/([A-Za-z][A-Za-z0-9_-]{0,79})\/(capabilities|operations\/((?:cms|pages)\.[^?]+|site\.(?:seo|redirects|public)\.(?:read|save)|site\.styles\.(?:read|edit|publish)|site\.publication-(?:changes|history|rollback)|site\.publish|site\.migration-import(?:\/[a-f0-9]{64})?|assets\.(?:resolve|list|upload)|assets\.update\/studio-upload\/img_[a-z0-9]{24}))$/u.exec(url.pathname);
+/**
+ * フォームの通知先へ、決まった文面の確認メールを送る（#731）。保存済みの通知先を使い、owner の公開設定の読取りで権限を確かめる。
+ * 返信先も付けて、公開ページの送信と同じ形で送れることを確かめる。
+ */
+async function managedFormsTest(request: Request, env: Env, actor: ManagedActor, projectId: string, siteId: string, origin: string): Promise<Response> {
+  if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
+  try { await enforceMutationBoundary(request, !actor.cli); } catch (error) {
+    if (error instanceof AuthenticationError || error instanceof InvalidInputError) return json({ error: "invalid_request" }, 400);
+    throw error;
+  }
+  const headers = new Headers(request.headers);
+  headers.delete("Content-Length");
+  const current = await managedEditorOperation(new Request(request.url, { method: "GET", headers, signal: request.signal }), env.DB, actor, projectId, siteId, "/editor/public-settings", origin);
+  if (!current.ok) return current;
+  const { settings } = await current.json() as { settings: ManagedPublicPolicy };
+  const recipients = settings.forms?.notifyEmails ?? [];
+  if (!recipients.length) return json({ error: "forms_not_configured" }, 409);
+  if (!env.EMAIL) return json({ error: "email_not_configured" }, 503);
+  const mail = managedFormTestNotification(settings.seo.siteName ?? "", new Date());
+  try {
+    for (const to of recipients) await env.EMAIL.send({ to, from: STUDIO_INVITATION_FROM, replyTo: recipients[0]!, ...mail });
+  } catch {
+    // 宛先と送信の API の詳細はログに出さない。
+    return json({ error: "delivery_failed" }, 503);
+  }
+  return json({ status: "sent", recipients: recipients.length });
+}
+
+async function studioEditingApi(request: Request, env: Env, url: URL, timing: StudioRequestTiming, afterPublish?: AfterPublish): Promise<Response> {
+  const match = /^\/api\/edit\/(v1|v2)\/sites\/([A-Za-z][A-Za-z0-9_-]{0,79})\/(capabilities|operations\/((?:cms|pages)\.[^?]+|site\.(?:seo|redirects|public)\.(?:read|save)|site\.forms\.test|site\.styles\.(?:read|edit|publish)|site\.publication-(?:changes|history|rollback)|site\.publish|site\.migration-import(?:\/[a-f0-9]{64})?|assets\.(?:resolve|list|upload)|assets\.update\/studio-upload\/img_[a-z0-9]{24}))$/u.exec(url.pathname);
   if (!match) return json({ error: "not_found" }, 404);
   let identity: AccessIdentity | ServiceIdentity;
   const accessToken = request.headers.get("cf-access-token");
@@ -3125,7 +3190,7 @@ async function studioEditingApi(request: Request, env: Env, url: URL, timing: St
     }
     const asset = operation.split("/")[1];
     if (!env.CMS_OBJECTS || request.method !== (asset ? "PUT" : "POST") || url.search) return json({ error: "invalid_request" }, 400);
-    const previewOrigin = publicSitesOrigin(env.PUBLIC_SITES_PREVIEW_ORIGIN), store = cmsStore(env, bridgeIdentity);
+    const previewOrigin = publicSitesOrigin(env.PUBLIC_SITES_PREVIEW_ORIGIN), store = cmsStore(env, bridgeIdentity, afterPublish);
     try {
       const input = asset ? null : await readManagedEditorJson(request, {
         subject: ownerSubject, email: identity.kind === "human" ? identity.email : "", cli: true
@@ -3143,8 +3208,9 @@ async function studioEditingApi(request: Request, env: Env, url: URL, timing: St
   }
   const settings = /^site\.(seo|redirects|public)\.(read|save)$/u.exec(operation ?? "");
   const embed = /^pages\.embed-register\/([A-Za-z][A-Za-z0-9_-]{0,79})$/u.exec(operation ?? "");
-  if (version === "v2" && (settings || embed)) {
-    const method = embed ? "POST" : settings?.[2] === "save" ? "PUT" : "GET";
+  const formsTest = operation === "site.forms.test";
+  if (version === "v2" && (settings || embed || formsTest)) {
+    const method = embed || formsTest ? "POST" : settings?.[2] === "save" ? "PUT" : "GET";
     if (request.method !== method || url.search) return json({ error: "invalid_request" }, 400);
     if (method !== "GET" && identity.kind === "human" && accessToken === null
       && (request.headers.get("Origin") !== url.origin || request.headers.get("Sec-Fetch-Site") !== "same-origin")) return json({ error: "invalid_request" }, 400);
@@ -3159,15 +3225,16 @@ async function studioEditingApi(request: Request, env: Env, url: URL, timing: St
     const managedActor: ManagedActor = { subject, email: bridgeIdentity.email,
       ...(identity.kind === "service" ? { cliClientId: identity.clientId } : {}), cli: actor.cli };
     const projectId = registration.project_id;
-    if (embed || settings?.[1] === "public") {
+    if (embed || formsTest || settings?.[1] === "public") {
       const origin = publicSitesOrigin(env.PUBLIC_SITES_ORIGIN);
       if (!origin || origin === url.origin) return json({ error: "public_origin_must_be_separate" }, 503);
+      if (formsTest) return managedFormsTest(request, env, managedActor, projectId, siteId!, origin);
       if (embed) return managedEditorOperation(request, env.DB, managedActor, projectId, siteId!, `/editor/${embed[1]}/embed-connection`, origin);
       return managedCliPublicSettings(request, env.DB, managedActor, projectId, siteId!, origin);
     }
     return managedEditorOperation(request, env.DB, managedActor, projectId, siteId!,
       settings?.[1] === "redirects" ? "/editor/redirects" : "/editor/seo-settings", url.origin,
-      env.CMS_OBJECTS ? cmsStore(env, bridgeIdentity) : undefined);
+      env.CMS_OBJECTS ? cmsStore(env, bridgeIdentity, afterPublish) : undefined);
   }
   // アップロードした画像の名前・既定の代替テキストの変更（GUI と niho-edit --studio assets-update）。取り込んだ画像は読み取り専用。
   const assetUpdate = operation?.startsWith("assets.update/") ? /^assets\.update\/studio-upload\/(img_[a-z0-9]{24})$/u.exec(operation) : null;
@@ -3193,7 +3260,7 @@ async function studioEditingApi(request: Request, env: Env, url: URL, timing: St
     return managedAssetsOperation(request, assetUpdate ? "assets.update" : operation as "assets.list" | "assets.upload", cmsStore(env, bridgeIdentity), siteId!, origin, subject, assetUpdate?.[1]);
   }
   if (!env.CMS_OBJECTS) return json({ error: "not_found" }, 404);
-  const store = cmsStore(env, bridgeIdentity);
+  const store = cmsStore(env, bridgeIdentity, afterPublish);
   if (version === "v1" && (path === "capabilities" || operation === "assets.resolve" || operation?.startsWith("pages.") || operation?.startsWith("site.styles.") || operation?.startsWith("site.publication-") || operation === "site.publish")) {
     if (request.method !== "GET" && identity.kind === "human" && accessToken === null &&
       (request.headers.get("Origin") !== url.origin || request.headers.get("Sec-Fetch-Site") !== "same-origin")) return json({ error: "invalid_request" }, 400);
@@ -3232,7 +3299,13 @@ async function studioEditingApi(request: Request, env: Env, url: URL, timing: St
   return managedCmsApi(request, store, scope, operation ?? "discover", version === "v2" ? 2 : 1);
 }
 
-async function handle(request: Request, env: Env, timing: StudioRequestTiming): Promise<Response> {
+/** 公開ページのフォームの送信に要る binding（#731）。Studio Worker が共有の公開 origin・独自ドメインを返すときも同じ処理にする。 */
+function publicFormsEnv(env: Env) {
+  return { ...(env.EMAIL ? { FORM_EMAIL: env.EMAIL } : {}), ...(env.TURNSTILE_SECRET_KEY ? { TURNSTILE_SECRET_KEY: env.TURNSTILE_SECRET_KEY } : {}),
+    ...(env.FORM_RATE_LIMIT ? { FORM_RATE_LIMIT: env.FORM_RATE_LIMIT } : {}) };
+}
+
+async function handle(request: Request, env: Env, timing: StudioRequestTiming, afterPublish?: AfterPublish): Promise<Response> {
   const url = new URL(request.url);
   const configuredPublicOrigin = publicSitesOrigin(env.PUBLIC_SITES_ORIGIN);
   if (configuredPublicOrigin !== null && url.origin === configuredPublicOrigin) {
@@ -3240,11 +3313,13 @@ async function handle(request: Request, env: Env, timing: StudioRequestTiming): 
     const published = await publishedSiteRequest(request, {
       DB: env.DB, CMS_OBJECTS: env.CMS_OBJECTS, ASSETS: env.ASSETS, PUBLIC_SITES_ORIGIN: configuredPublicOrigin,
       ...(env.PUBLIC_SITES_PREVIEW_ORIGIN ? { PUBLIC_SITES_PREVIEW_ORIGIN: env.PUBLIC_SITES_PREVIEW_ORIGIN } : {}),
-      ...(env.PUBLIC_HTML_CACHE ? { PUBLIC_HTML_CACHE: env.PUBLIC_HTML_CACHE } : {})
+      ...(env.PUBLIC_HTML_CACHE ? { PUBLIC_HTML_CACHE: env.PUBLIC_HTML_CACHE } : {}), ...publicFormsEnv(env)
     });
     return published;
   }
-  const publicMethod = request.method === "GET" || request.method === "HEAD";
+  // 独自ドメインで公開ページを返すのは GET・HEAD と、フォームの送信（#731）だけ。
+  const publicMethod = request.method === "GET" || request.method === "HEAD"
+    || request.method === "POST" && url.pathname === PUBLIC_FORM_SUBMIT_PATH;
   const accessProtected = request.headers.has("Cf-Access-Jwt-Assertion") || request.headers.has("cf-access-token");
   if (publicMethod && !accessProtected && url.protocol === "https:" && !url.port
     && url.pathname !== "/api" && !url.pathname.startsWith("/api/")
@@ -3255,11 +3330,11 @@ async function handle(request: Request, env: Env, timing: StudioRequestTiming): 
       return await publishedSiteRequest(request, {
         DB: env.DB, CMS_OBJECTS: env.CMS_OBJECTS, ASSETS: env.ASSETS,
         ...(env.PUBLIC_SITES_PREVIEW_ORIGIN ? { PUBLIC_SITES_PREVIEW_ORIGIN: env.PUBLIC_SITES_PREVIEW_ORIGIN } : {}),
-        ...(env.PUBLIC_HTML_CACHE ? { PUBLIC_HTML_CACHE: env.PUBLIC_HTML_CACHE } : {})
+        ...(env.PUBLIC_HTML_CACHE ? { PUBLIC_HTML_CACHE: env.PUBLIC_HTML_CACHE } : {}), ...publicFormsEnv(env)
       }, undefined, host);
     }
   }
-  if (url.pathname.startsWith("/api/edit/")) return studioEditingApi(request, env, url, timing);
+  if (url.pathname.startsWith("/api/edit/")) return studioEditingApi(request, env, url, timing, afterPublish);
   const isApi = url.pathname === "/api" || url.pathname.startsWith("/api/");
   let identity: AccessIdentity;
   try {
@@ -3286,7 +3361,7 @@ async function handle(request: Request, env: Env, timing: StudioRequestTiming): 
       }
       return json({ error: "method_not_allowed" }, 405);
     }
-    const scoped = await scopedApi(request, env, identity, url, timing);
+    const scoped = await scopedApi(request, env, identity, url, timing, afterPublish);
     if (scoped) return scoped;
     return json({ error: request.method === "GET" ? "not_found" : "method_not_allowed" }, request.method === "GET" ? 404 : 405);
   }
@@ -3355,14 +3430,15 @@ function reportConfiguration(env: Env): void {
 }
 
 export default {
-  async scheduled(_controller: unknown, env: Env): Promise<void> {
+  async scheduled(_controller: unknown, env: Env, ctx?: StudioExecutionContext): Promise<void> {
     reportConfiguration(env);
-    if (env.CMS_OBJECTS) await runCmsCron(cmsStore(env, CMS_SCHEDULER_BRIDGE_ACTOR));
+    // 予約の配信も公開版を切り替えるので、同じフックを渡す。
+    if (env.CMS_OBJECTS) await runCmsCron(cmsStore(env, CMS_SCHEDULER_BRIDGE_ACTOR, studioAfterPublish(env, ctx)));
   },
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: StudioExecutionContext): Promise<Response> {
     reportConfiguration(env);
     const timing: StudioRequestTiming = { auth: 0, d1: 0, upstream: 0 };
-    try { return withServerTiming(await handle(request, env, timing), timing); }
+    try { return withServerTiming(await handle(request, env, timing, studioAfterPublish(env, ctx)), timing); }
     catch (error) {
       if (error instanceof KamakuraBridgeFailureError) return withServerTiming(kamakuraBridgeErrorResponse(error), timing);
       console.error("NIHO Studio request failed", error instanceof Error ? error.name : "UnknownError");

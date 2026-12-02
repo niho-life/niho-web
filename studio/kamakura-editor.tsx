@@ -301,7 +301,8 @@ export function createKamakuraAdapter(catalog: KamakuraCatalog, onStatus: (statu
   }
   function supportedPageChange(input: EditorPageChange) {
     const change = normalizePageChange(input);
-    if (!change || change.action === "duplicate" || !catalog.pageChangeActions?.includes(change.action)) throw new Error("このページ操作は利用できません。");
+    // 鎌倉の旧経路はページの削除を持たない。
+    if (!change || change.action === "duplicate" || change.action === "delete" || !catalog.pageChangeActions?.includes(change.action)) throw new Error("このページ操作は利用できません。");
     if (change.action === "create") {
       if (change.siteId !== KAMAKURA_EDITOR_SITE_ID || change.locale !== "ja") throw new Error("新形式の編集対象ではありません。");
     } else validTarget(change.target);

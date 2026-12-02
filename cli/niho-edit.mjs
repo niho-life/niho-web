@@ -461,14 +461,18 @@ function createStudioOperation({ origin: baseOrigin, siteId, headers }) {
 
 /** The `site.public.read` wire shape with both versions, or null when the response is malformed. */
 function parsePublicSettings(payload) {
-  const { domain, origins } = payload;
+  const { domain, origins, forms } = payload;
   if (!domain || (domain.hostname !== null && typeof domain.hostname !== "string") || typeof domain.noindex !== "boolean"
     || !isEditingApiVersion(domain.version) || !origins || !isEditingApiVersion(origins.version)
     || !Array.isArray(origins.frameOrigins) || !origins.frameOrigins.every((value) => typeof value === "string")
     || !Array.isArray(origins.resourceOrigins) || !origins.resourceOrigins.every((value) => typeof value === "string")) return null;
+  // フォームの通知先（#731）は、対応する Studio だけが返す。版は origins と同じ。
+  if (forms !== undefined && (!forms || !isEditingApiVersion(forms.version) || !Array.isArray(forms.notifyEmails)
+    || !forms.notifyEmails.every((value) => typeof value === "string"))) return null;
   return {
     domain: { hostname: domain.hostname, noindex: domain.noindex, version: domain.version },
-    origins: { frameOrigins: origins.frameOrigins, resourceOrigins: origins.resourceOrigins, version: origins.version }
+    origins: { frameOrigins: origins.frameOrigins, resourceOrigins: origins.resourceOrigins, version: origins.version },
+    ...(forms ? { forms: { notifyEmails: forms.notifyEmails, version: forms.version } } : {})
   };
 }
 
@@ -735,7 +739,7 @@ async function main() {
     process.stdout.write(`${JSON.stringify({ id: edited.id ?? base.id ?? null, version: base.version, changes })}\n`); return;
   }
   const baseOrigin = origin(values.origin);
-  if (values.studio && !["discover", "read", "outline", "find", "get", "apply", "save", "release-plan", "release", "publish", "history", "restore", "assets-resolve", "assets-list", "assets-upload", "assets-update", "pages-catalog", "page-change", "changes", "site-history", "rollback", "normalize", "lint", "styles", "site-seo-read", "site-seo-save", "site-redirects-read", "site-redirects-save", "site-public-read", "site-public-save", "page-embed-register", "pull", "check", "push"].includes(command)
+  if (values.studio && !["discover", "read", "outline", "find", "get", "apply", "save", "release-plan", "release", "publish", "history", "restore", "assets-resolve", "assets-list", "assets-upload", "assets-update", "pages-catalog", "page-change", "changes", "site-history", "rollback", "normalize", "lint", "styles", "site-seo-read", "site-seo-save", "site-redirects-read", "site-redirects-save", "site-public-read", "site-public-save", "site-forms-test", "page-embed-register", "pull", "check", "push"].includes(command)
     && !command?.startsWith("cms-") && !command?.startsWith("localization-")) throw new CliError("invalid_arguments");
   if (!IDENTIFIER.test(values.site ?? "")) throw new CliError("invalid_site");
   const syncDeps = { origin: baseOrigin, siteId: values.site, apiCall, emit, CliError, parsePublicSettings,
@@ -881,6 +885,17 @@ async function main() {
     if (result.status === "conflict") { emit({ error: "version_conflict", ...timings }, 409, 1, "site.publish"); return; }
     emit({ ...result, ...timings },
       result.status === "failed" ? 503 : 200, result.status === "failed" ? 1 : 0, "site.publish"); return;
+  }
+
+  // フォームの通知先へ確認のメールを送る（#731）。保存済みの通知先を使い、GUI の「テスト送信」と同じ操作。
+  if (command === "site-forms-test") {
+    assertCommandOptions(values, []);
+    if (!values.studio || extra.length || pageId !== undefined) throw new CliError("invalid_arguments");
+    const { status, ok, payload } = await studioOperation("POST", "site.forms.test", {}, 4096);
+    if (!ok) { emit(payload, status, 1, "site.forms.test"); return; }
+    if (payload?.status !== "sent" || !Number.isSafeInteger(payload.recipients)) throw new CliError("invalid_response", status);
+    emit({ status: "sent", recipients: payload.recipients }, status, 0, "site.forms.test");
+    return;
   }
 
   if (["site-public-read", "site-public-save", "page-embed-register"].includes(command)) {

@@ -59,6 +59,16 @@ Worker は service token に対し、`/api/edit/` の委任済み操作と版付
 
 公開 Worker は manifest の知らない項目を無視して読みます。Studio が manifest に項目を足す変更でも、Studio Worker と本番公開配信 Worker のどちらを先に配備しても配信は止まらず、公開 Worker を前の版へ切り戻しても配信を続けます。
 
+## フォームの送信の設定（#731）
+
+Studio 内サイトのフォームを使うには、次をそろえます。値は repo・Issue・文書に書きません。
+
+- Turnstile のウィジェットを Cloudflare で1つ作り、フォームを置くサイトの host（共有の公開 origin と各独自ドメイン）をホスト名に足します。
+- site key（公開値）は、`npm run studio:release` を実行する環境の `STUDIO_TURNSTILE_SITE_KEY` に入れます（Studio の build が公開 HTML に書きます）。無ければ、フォームを含むページの公開は止まります。
+- secret は Studio Worker と本番公開配信 Worker の両方に `wrangler secret put TURNSTILE_SECRET_KEY` で入れます。無ければ送信は 503 です。
+- メールは Studio の招待と同じ送信元（Cloudflare Email Service）を使います。Studio Worker は `EMAIL`、公開 Worker は `FORM_EMAIL` の binding です。回数制限は両方の `FORM_RATE_LIMIT`（1分5回）です。
+- 配備の後、公開設定の「テスト送信」で通知先に届くこと（迷惑メールに入らないこと）を確かめます。
+
 ## 配備と smoke
 
 1. `npm test`（パッケージの build と全テスト）、`npm run studio:typecheck`、`npm run studio:build` を実行します。

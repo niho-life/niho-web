@@ -77,7 +77,7 @@ test("the tool rail shows one line icon per STUDIO tool, names it for assistive 
   const app = await setup();
   try {
     const buttons = [...document.querySelectorAll(".e-tools button")].filter((node) => !node.classList.contains("e-panel-toggle"));
-    assert.deepEqual(buttons.map((node) => node.getAttribute("aria-label")), ["追加", "ページ", "レイヤー", "スタイル", "コンポーネント", "コンテンツ編集"], "without an asset adapter the upload, stock and connect tools stay hidden");
+    assert.deepEqual(buttons.map((node) => node.getAttribute("aria-label")), ["追加", "ページ", "レイヤー", "スタイル", "コンポーネント", "文章"], "without an asset adapter the upload, stock and connect tools stay hidden");
     for (const button of buttons) {
       const icon = button.querySelector("svg.e-tool-icon");
       assert.ok(icon, button.getAttribute("aria-label"));
@@ -124,16 +124,16 @@ test("the rail keeps the selected tool distinct from keyboard focus and scrolls 
 test("content edit rail finds document text and opens the existing text inspector", async () => {
   const app = await setup();
   try {
-    await click(tool("コンテンツ編集"));
-    const panel = document.querySelector('section[aria-label="コンテンツ編集"]');
+    await click(tool("文章"));
+    const panel = document.querySelector('section[aria-label="文章"]');
     assert.equal(panel.hidden, false);
-    assert.equal(tool("コンテンツ編集").getAttribute("aria-pressed"), "true");
+    assert.equal(tool("文章").getAttribute("aria-pressed"), "true");
     const heading = [...panel.querySelectorAll(".e-content-list button")].find((item) => item.textContent.includes("見出し"));
     assert.ok(heading, "the heading is available as content");
     await click(heading);
     assert.equal(heading.getAttribute("aria-current"), "true");
     assert.equal(document.querySelector('.e-inspector-tabs [role="tab"][aria-selected="true"]')?.textContent, "テキスト");
-    assert.equal(tool("コンテンツ編集").getAttribute("aria-pressed"), "true");
+    assert.equal(tool("文章").getAttribute("aria-pressed"), "true");
   } finally { await app.cleanup(); }
 });
 
@@ -142,7 +142,7 @@ test("asset tools split into upload, stock and connect when the host lists provi
   const app = await setup({ assets });
   try {
     const labels = [...document.querySelectorAll(".e-tools button")].map((node) => node.getAttribute("aria-label"));
-    assert.deepEqual(labels.slice(-6), ["スタイル", "アップロード", "ストック", "接続", "コンポーネント", "コンテンツ編集"]);
+    assert.deepEqual(labels.slice(-6), ["スタイル", "アップロード", "ストック", "接続", "コンポーネント", "文章"]);
     const shapes = ["アップロード", "ストック", "接続"].map((name) => tool(name).querySelector("svg").innerHTML);
     assert.equal(new Set(shapes).size, 3, "the three asset tools are visually distinct");
     assert.ok(tool("ストック").querySelector("rect") && tool("ストック").querySelector("circle"), "stock is a picture with a plus");
@@ -155,7 +155,7 @@ test("a host with only its own sources keeps one asset tool even when it lists p
   const app = await setup({ assets });
   try {
     const labels = [...document.querySelectorAll(".e-tools button")].map((node) => node.getAttribute("aria-label"));
-    assert.deepEqual(labels.slice(-4), ["スタイル", "アセット", "コンポーネント", "コンテンツ編集"]);
+    assert.deepEqual(labels.slice(-4), ["スタイル", "アセット", "コンポーネント", "文章"]);
   } finally { await app.cleanup(); }
 });
 

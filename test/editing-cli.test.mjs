@@ -839,6 +839,29 @@ test("niho-edit reads and version-saves public delivery settings through Studio"
   assert.deepEqual(JSON.parse(conflict.stdout), { apiVersion: "v1", httpStatus: 409, operation: "site.public.save", result: problem });
 });
 
+test("niho-edit reads form notify emails with the public settings and sends a test notification", async () => {
+  const route = `${origin}/api/edit/v2/sites/${siteId}/operations/site.public`;
+  const snapshot = {
+    domain: { hostname: null, noindex: true, version: "domain-v1" },
+    origins: { frameOrigins: [], resourceOrigins: [], version: "policy-v1" },
+    forms: { notifyEmails: ["owner@example.test"], version: "policy-v1" }
+  };
+  const read = await run(["--studio", "site-public-read"], { studio: true, expectedMethod: "GET", expectedUrl: route + ".read",
+    result: { ...snapshot, forms: { ...snapshot.forms, futureFormsField: true } } });
+  assert.equal(read.exitCode, 0, read.stderr);
+  assert.deepEqual(JSON.parse(read.stdout), snapshot);
+  const malformed = await run(["--studio", "site-public-read"], { studio: true, expectedMethod: "GET", expectedUrl: route + ".read",
+    result: { ...snapshot, forms: { notifyEmails: "owner@example.test", version: "policy-v1" } } });
+  assert.equal(malformed.exitCode, 1);
+  const sent = await run(["--studio", "site-forms-test"], { studio: true, expectedMethod: "POST", expectedUrl: `${origin}/api/edit/v2/sites/${siteId}/operations/site.forms.test`,
+    expectedBody: {}, result: { status: "sent", recipients: 1 } });
+  assert.equal(sent.exitCode, 0, sent.stderr);
+  assert.deepEqual(JSON.parse(sent.stdout).result, { status: "sent", recipients: 1 });
+  const missing = await run(["--studio", "site-forms-test"], { studio: true, expectedMethod: "POST", expectedUrl: `${origin}/api/edit/v2/sites/${siteId}/operations/site.forms.test`,
+    expectedBody: {}, status: 409, result: { error: "forms_not_configured" } });
+  assert.equal(missing.exitCode, 1);
+});
+
 test("niho-edit registers a Studio page embed with a JSON input file", async () => {
   const src = "https://niho.life/embed/inquiry/example";
   const refId = `emb_${"a".repeat(32)}`;
@@ -1067,13 +1090,14 @@ test("Studio page management and CMS publish send the selected version only once
   assert.equal(pageResult.exitCode, 0, pageResult.stdout);
   assert.deepEqual(JSON.parse(pageResult.stdout).result, changed);
 
-  const published = { status: "publishing", operationId, item: { id: "entry-1", version, status: "publishing" } };
+  // 公開は要求の中で完了し、公開済みを出す（#528）。
+  const published = { status: "published", operationId, item: { id: "entry-1", version, status: "published", publishedAt: "2026-12-01T03:00:00.000Z" } };
   const cmsResult = await run([...base, "cms-publish", "posts", "entry-1", "--expected-version", version, "--operation-id", operationId], {
     studio: true, expectedMethod: "POST", expectedUrl: `${origin}/api/edit/v1/sites/${siteId}/operations/cms.publish-now/posts/entry-1`,
     expectedBody: { expectedVersion: version, operationId }, result: published
   });
   assert.equal(cmsResult.exitCode, 0, cmsResult.stdout);
-  assert.deepEqual(JSON.parse(cmsResult.stdout).result, { status: "publishing", operationId });
+  assert.deepEqual(JSON.parse(cmsResult.stdout).result, { status: "published", operationId });
 });
 
 test("niho-edit prepares, applies and checks an idempotent multi-page release set", async (t) => {
