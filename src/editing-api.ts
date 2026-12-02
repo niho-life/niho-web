@@ -135,6 +135,8 @@ export type EditingPageReleasePrepareResult = { readonly status: "prepared"; rea
 export type EditingPagePublishResult = { readonly status: "released"; readonly operationId: string; readonly version: string; readonly document: PageDocument } | { readonly status: "conflict" } | { readonly status: "publication_in_progress" };
 export type EditingPagePublishNowResult = { readonly status: "released"; readonly snapshot: EditingPageSnapshot; readonly url?: string; readonly urls?: readonly string[]; readonly elapsedMs?: number;
   readonly warnings?: readonly EditorReleaseWarning[] } | { readonly status: "conflict" }
+  /** The host refused to publish; `message` (1–400 characters) tells staff what to fix. Returned as 422 `validation_failed` with `reason`. */
+  | { readonly status: "invalid"; readonly message: string }
   | Extract<EditingSitePublishResult, { status: "failed" }>;
 export type EditingPageCatalog = { readonly version: string; readonly pages: readonly EditorPage[] };
 export type EditingPageChange = Exclude<EditorPageChange, { action: "duplicate" }>;
@@ -563,7 +565,7 @@ export const EDITING_OPERATIONS = Object.freeze([
         properties: Object.freeze({ status: Object.freeze({ const: "failed" }), failedUrl: Object.freeze({ type: "string", format: "uri", maxLength: 512 }),
           message: Object.freeze({ type: "string", maxLength: 1000 }) }) })
     ]) }),
-    errors: Object.freeze(["authentication_required", "forbidden", "host_contract_violation", "host_failure", "invalid_request", "method_not_allowed", "not_found", "version_conflict"] as const)
+    errors: Object.freeze(["authentication_required", "forbidden", "host_contract_violation", "host_failure", "invalid_request", "method_not_allowed", "not_found", "validation_failed", "version_conflict"] as const)
   }),
   Object.freeze({
     id: "pages.release-set-plan", capability: "pages.publish", method: "POST", path: "/sites/{siteId}/operations/pages.release-set-plan",
@@ -2278,8 +2280,10 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
       let result: EditingPagePublishNowResult;
       try { result = await adapter.publishPageNow!(actor, target, { expectedVersion: body.expectedVersion, action: body.action, ...(body.action === "restore" ? { revision: Number(body.revision) } : {}) }); }
       catch { return fail("host_failure", 503); }
-      if (!result || typeof result !== "object" || !["released", "failed", "conflict"].includes(result.status)) return fail("host_contract_violation", 502);
+      if (!result || typeof result !== "object" || !["released", "failed", "conflict", "invalid"].includes(result.status)) return fail("host_contract_violation", 502);
       if (result.status === "conflict") return fail("version_conflict", 409);
+      if (result.status === "invalid") return typeof result.message === "string" && result.message.length > 0 && result.message.length <= 400
+        ? response({ error: "validation_failed", reason: result.message }, 422) : fail("host_contract_violation", 502);
       if (result.status === "failed") return typeof result.failedUrl === "string" && result.failedUrl.length <= 512
         && typeof result.message === "string" && result.message.length <= 1000 ? response(result) : fail("host_contract_violation", 502);
       if (result.elapsedMs !== undefined && (!Number.isSafeInteger(result.elapsedMs) || result.elapsedMs < 0 || result.elapsedMs > 600_000)

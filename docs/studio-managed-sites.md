@@ -108,7 +108,7 @@ CMS bindings が生成した画像の参照は、ページ公開版が固定す�
 
 Studio の PageEditor は CMS list と detail を `CmsPageBindingsDocument` sidecar でページ要素へ結び付けます。sidecar は `managed_page_versions` の当該 revision と一緒に保存し、固定ページの公開版は不変 CMS `releaseId` と `schemaRevision` を固定します。公開 HTML はその release の項目だけから描画し、後から行う CMS 保存・schema 移行は過去の公開ページを書き換えません。CMS release の公開では、該当する CMS route と discovery artifact を生成し、CMS の公開版とサイト manifest pointer を一つの D1 batch で切り替えます。固定ページの明示的な公開は別操作で、その時点の CMS release を固定します。
 
-詳細の結び付けは、項目の公開 URL の親になるパスを任意の `detail.basePath` で指定できます。項目の URL は `basePath`（省略時はそのページのパス）に `/{slug}` を付けたものです。`basePath` は `/` でも `/cms` 配下でもなく、末尾に `/` を付けない通常のパスです。指定すると詳細ページ自身のパスは公開 URL に影響せず、同じパスに一覧の固定ページを置けます。`basePath` を変えて公開すると項目の URL が移り、旧 URL は 404 になります。旧 URL を残すなら、`site-redirects-save` などで転送を足します。固定ページと項目の slug が同じ URL になる場合は、公開時に 422 `invalid_cms_binding_values` で拒否します。設定は取り込みと `apply --cms-bindings` で行い、Studio の GUI には入力欄がありません。
+詳細の結び付けは、項目の公開 URL の親になるパスを任意の `detail.basePath` で指定できます。項目の URL は `basePath`（省略時はそのページのパス）に `/{slug}` を付けたものです。`basePath` は `/` でも `/cms` 配下でもなく、末尾に `/` を付けない通常のパスです。指定すると詳細ページ自身のパスは公開 URL に影響せず、同じパスに一覧の固定ページを置けます。`basePath` を変えて公開すると項目の URL が移り、旧 URL は 404 になります。旧 URL を残すなら、`site-redirects-save` などで転送を足します。固定ページ・転送一覧の転送元・別の言語の CMS の URL と、項目の URL が重なる場合は、公開時に 422 `invalid_cms_binding_values` で拒否します。応答の `message` に、重なった URL と相手を書きます。Studio の画面はこの文を表示し、`niho-edit publish` は 422 `validation_failed` の `reason` として出力します。設定は取り込みと `apply --cms-bindings` で行い、Studio の GUI には入力欄がありません。
 
 同じコレクションの詳細を別々の URL 配下へ出す場合は、任意の `detail.filter` で複数選択の選択肢を指定できます。`{ fieldId, includes }` は選択肢を含む項目を公開し、`{ fieldId, excludes }` は値が空の項目を含め、その選択肢を含まない項目を公開します。詳細のプレビューも同じ条件を使います。別言語のページに取り込んだ既存の結び付けは、CLI で読み取り・変更・公開できます。
 
