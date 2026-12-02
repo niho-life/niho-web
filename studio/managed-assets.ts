@@ -22,8 +22,11 @@ export type AssetBucket = {
 type AssetRow = {
   readonly asset_id: string; readonly content_sha256: string; readonly mime_type: string; readonly byte_length: number;
   readonly width: number | null; readonly height: number | null; readonly name: string; readonly created_at: number; readonly rowid?: number;
+  readonly alt_text: string; readonly metadata_revision: number;
 };
-const COLUMNS = "asset_id, content_sha256, mime_type, byte_length, width, height, name, created_at, rowid";
+const COLUMNS = "asset_id, content_sha256, mime_type, byte_length, width, height, name, created_at, alt_text, metadata_revision, rowid";
+/** 素材の版。中身（sha256）と、名前・代替テキストを変えた回数。 */
+const assetVersion = (row: Pick<AssetRow, "content_sha256" | "metadata_revision">) => `${row.content_sha256}.${row.metadata_revision}`;
 
 /** 配信 URL。拡張子は形式から決まり、要求側の拡張子が合わなければ 404 になる。 */
 export function studioAssetUrl(origin: string, assetId: string, mimeType: string): string {
@@ -242,9 +245,9 @@ export async function servePublicStudioAsset(request: Request, url: URL, env: { 
 
 const READ_ONLY = { upload: false, editMetadata: false, delete: false, folders: false, acquire: false } as const;
 const PROVIDERS: readonly AssetProvider[] = Object.freeze([
-  { id: STUDIO_UPLOAD_PROVIDER, kind: "upload", label: "アップロード", origin: "この Project にアップロードした画像", status: "available",
-    capabilities: { upload: true, editMetadata: false, delete: false, folders: false, acquire: false } },
-  { id: MIGRATED_PROVIDER, kind: "cms", label: "取り込み", origin: "移行元から取り込んだ画像（読み取り専用）", status: "available", capabilities: READ_ONLY }
+  { id: STUDIO_UPLOAD_PROVIDER, kind: "upload", label: "上げた素材", origin: "この Project にアップロードした画像", status: "available",
+    capabilities: { upload: true, editMetadata: true, delete: false, folders: false, acquire: false } },
+  { id: MIGRATED_PROVIDER, kind: "cms", label: "移行した素材", origin: "移行元から取り込んだ画像（読み取り専用）", status: "available", capabilities: READ_ONLY }
 ]);
 
 function libraryAsset(siteId: string, publicOrigin: string, row: AssetRow): LibraryAsset {
@@ -252,7 +255,7 @@ function libraryAsset(siteId: string, publicOrigin: string, row: AssetRow): Libr
   return {
     provider: STUDIO_UPLOAD_PROVIDER, id: row.asset_id, siteId, kind: "image", status: "ready", name: row.name, mimeType: row.mime_type,
     bytes: row.byte_length, ...(row.width === null ? {} : { width: row.width }), ...(row.height === null ? {} : { height: row.height }),
-    alt: "", thumbnailUrl: url, version: row.content_sha256, updatedAt: new Date(row.created_at * 1000).toISOString()
+    alt: row.alt_text, thumbnailUrl: url, version: assetVersion(row), updatedAt: new Date(row.created_at * 1000).toISOString()
   };
 }
 
@@ -373,6 +376,36 @@ export async function uploadStudioAsset(db: AssetDatabase, bucket: AssetBucket, 
 
 const LIST_BODY_MAX_BYTES = 4096;
 
+export type UpdateOutcome =
+  | { readonly status: "saved"; readonly asset: LibraryAsset }
+  | { readonly status: "conflict" }
+  | { readonly status: "rejected"; readonly reason: "invalid" }
+  | { readonly status: "not_found" };
+
+/** アップロードした画像の名前と既定の代替テキストを、版を照合して変える（取り込んだ画像は読み取り専用）。入力の検査はここで 1 回だけ行う。 */
+export async function updateStudioAsset(db: AssetDatabase, siteId: string, publicOrigin: string, assetId: string, body: unknown): Promise<UpdateOutcome> {
+  const source = body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : null;
+  const changes = source?.changes && typeof source.changes === "object" && !Array.isArray(source.changes) ? source.changes as Record<string, unknown> : null;
+  if (!source || !changes || Object.keys(source).some((key) => key !== "expectedVersion" && key !== "changes") || typeof source.expectedVersion !== "string"
+    || Object.keys(changes).some((key) => key !== "name" && key !== "alt") || !Object.keys(changes).length) return { status: "rejected", reason: "invalid" };
+  const control = /[\u0000-\u001f\u007f]/u;
+  const name = changes.name, alt = changes.alt;
+  if (name !== undefined && (typeof name !== "string" || !name.trim() || name.trim().length > ASSET_LIMITS.nameLength || control.test(name))) return { status: "rejected", reason: "invalid" };
+  if (alt !== undefined && (typeof alt !== "string" || alt.length > 1000 || control.test(alt))) return { status: "rejected", reason: "invalid" };
+  const match = /^([0-9a-f]{64})\.(\d{1,9})$/u.exec(source.expectedVersion);
+  const current = await db.prepare(`SELECT ${COLUMNS} FROM managed_site_assets WHERE site_id = ?1 AND asset_id = ?2`).bind(siteId, assetId).first<AssetRow>();
+  if (!current) return { status: "not_found" };
+  if (!match || assetVersion(current) !== source.expectedVersion) return { status: "conflict" };
+  const updated = await db.prepare(`UPDATE managed_site_assets SET name = ?3, alt_text = ?4, metadata_revision = metadata_revision + 1
+    WHERE site_id = ?1 AND asset_id = ?2 AND metadata_revision = ?5`)
+    .bind(siteId, assetId, typeof name === "string" ? name.trim() : current.name, typeof alt === "string" ? alt : current.alt_text, current.metadata_revision).all();
+  if (!updated.success) throw new Error("studio asset update failed");
+  if (!updated.meta?.changes) return { status: "conflict" };
+  const row = await db.prepare(`SELECT ${COLUMNS} FROM managed_site_assets WHERE site_id = ?1 AND asset_id = ?2`).bind(siteId, assetId).first<AssetRow>();
+  if (!row) return { status: "not_found" };
+  return { status: "saved", asset: libraryAsset(siteId, publicOrigin, row) };
+}
+
 /** 本文を最大 limit バイトまで読む。超えたら null。 */
 async function readCappedText(request: Request, limit: number): Promise<string | null> {
   if (!request.body) return "";
@@ -395,9 +428,16 @@ function json(value: unknown, status = 200): Response {
   return new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
 }
 
-/** assets.list（POST）と assets.upload（PUT）。認可・scope は呼び出し側（worker）で済んでいる。 */
-export async function managedAssetsOperation(request: Request, operation: "assets.list" | "assets.upload", store: { readonly db: AssetDatabase; readonly bucket: AssetBucket },
-  siteId: string, publicOrigin: string, subject: string): Promise<Response> {
+/** assets.list（POST）・assets.upload（PUT）・assets.update（PUT。対象はアップロードした画像）。認可・scope は呼び出し側（worker）で済んでいる。 */
+export async function managedAssetsOperation(request: Request, operation: "assets.list" | "assets.upload" | "assets.update", store: { readonly db: AssetDatabase; readonly bucket: AssetBucket },
+  siteId: string, publicOrigin: string, subject: string, assetId?: string): Promise<Response> {
+  if (operation === "assets.update") {
+    const text = await readCappedText(request, LIST_BODY_MAX_BYTES);
+    let body: unknown = null;
+    try { body = text === null ? null : JSON.parse(text); } catch { body = null; }
+    const result = assetId ? await updateStudioAsset(store.db, siteId, publicOrigin, assetId, body) : { status: "not_found" as const };
+    return result.status === "not_found" ? json({ error: "not_found" }, 404) : json(result, result.status === "saved" ? 200 : result.status === "conflict" ? 409 : 400);
+  }
   if (operation === "assets.upload") {
     const result = await uploadStudioAsset(store.db, store.bucket, siteId, publicOrigin, subject, request);
     return json(result, result.status === "uploaded" ? 200 : result.reason === "size" ? 413 : 400);

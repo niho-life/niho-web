@@ -18,7 +18,7 @@ Project と Site の ID、ページの版はサーバーが発行する。共有
 
 ## メンバー招待とログアウト
 
-owner はメールアドレスと role を指定してメンバーを招待する。招待の有効期間は作成時から7日間に固定し、`POST /api/projects/{projectId}/sites/{siteId}/invitations` の `expiresInDays` は `7` だけを受け付ける。作成した招待は Cloudflare Email Service から指定のメールアドレスへ送信し、招待 URL の token は D1 に保存せず SHA-256 hash だけを保存する。メールのリンクを開いた人は招待先アドレス宛の Cloudflare Access One-time PIN でログインし、招待内容を確認してから明示的に承諾する。送信に失敗した場合も招待は保持し、owner に共有用の招待 URL を返す。preview と accept は token、Project/Site、期限、未使用状態、認証済みメールを検証する。token が有効でも認証メールが招待先と異なる場合は `403 invitation_email_mismatch` を返し、招待先のメールアドレスは応答に含めない。
+owner はプロジェクトの「メンバー」の画面の「メンバーを招待」から、メールアドレスと role を指定してメンバーを招待する（権限の変更・参加解除も同じ画面。プロジェクト設定には置かない）。招待の有効期間は作成時から7日間に固定し、`POST /api/projects/{projectId}/sites/{siteId}/invitations` の `expiresInDays` は `7` だけを受け付ける。作成した招待は Cloudflare Email Service から指定のメールアドレスへ送信し、招待 URL の token は D1 に保存せず SHA-256 hash だけを保存する。メールのリンクを開いた人は招待先アドレス宛の Cloudflare Access One-time PIN でログインし、招待内容を確認してから明示的に承諾する。送信に失敗した場合も招待は保持し、owner に共有用の招待 URL を返す。preview と accept は token、Project/Site、期限、未使用状態、認証済みメールを検証する。token が有効でも認証メールが招待先と異なる場合は `403 invitation_email_mismatch` を返し、招待先のメールアドレスは応答に含めない。
 
 Studio は招待 URL を読み取った後、token をアドレス欄から除く。アカウント切替では同じ招待へ戻れるよう token をタブ単位の `sessionStorage` に最大10分だけ保持し、Cloudflare Access の logout `returnTo` には含めない。Access JWT、個人情報、招待 token をアプリのログには出さない。
 
@@ -37,7 +37,7 @@ GUI のページ操作は次のとおり。
 - page catalog と PageDocument snapshot の読取
 - opaque version CASによる下書き保存
 - 保存済みの現行版の公開、指定の公開版の復元（`pages.publish`）
-- ページ作成、名前・URL・公開範囲の変更（`pages.change`）
+- ページ作成、名前・URL・公開範囲の変更、削除（`pages.change`）。削除できるのは、一度も公開していない非公開のページだけ（ホームは不可）。公開の記録は不変なので、一度公開したページは非公開のまま残す（一覧では「非公開のページ」に畳む）。削除は条件を満たすときだけカタログの版を進め、その版を条件にページの参照を外し、版とページを1つの batch で物理削除する（列・trigger は変えない。版の R2 オブジェクトは残す）
 - 通常ページの作成、タイトル・path更新、visibility更新
 
 要素の名前（レイヤー名、PageDocument のノードの `name`）は本文と一緒に版へ保存する。公開 HTML には出さない。編集 API の discover は `pages.apply` / `pages.save` に `pages.name` を付け、GUI のレイヤーと `niho-edit --studio apply` の `name` 操作から同じ名前を付け替えられる（[編集 API 契約](editing-api-contract.md)）。
@@ -94,6 +94,7 @@ Studio 内サイトは、アップロードした画像をページの画像・�
 - API: `POST /api/edit/v2/sites/{siteId}/operations/assets.list`、`PUT .../assets.upload`（本文は画像、`X-Asset-Name` は URI エンコードの名前）。一覧は `pages.read`、アップロードは `pages.edit` と同じ権限（grant の種類は増やさない）。`assets.resolve` はアップロード素材も返す。
 - 配信: `PUBLIC_SITES_ORIGIN` の `/_niho/assets/{id}.{ext}` を公開 Worker が R2 から返す（`Cache-Control: public, max-age=31536000, immutable`、`X-Content-Type-Options: nosniff`）。不明な ID や形式と合わない拡張子は 404。公開 HTML の `src` はこの絶対 URL で、CSP は asset manifest の完全一致で許可する。本文やページに URL で置いた画像も、その Site の素材の記録にある ID なら同じく許可する（`resourceOrigins` の設定は要らない）。別の Site の素材の URL は許可しない。
 - 幅別 `srcset`: 環境変数 `PUBLIC_IMAGE_RESIZING=cloudflare` のときだけ、ページの画像に `/cdn-cgi/image/width=W,format=auto/_niho/assets/...` の候補を出す（ゾーンで Image Resizing が有効なこと）。未設定なら原寸の 1 枚。
+- 名前と既定の代替テキストの変更: `PUT .../assets.update/studio-upload/{id}`（本文 `{ expectedVersion, changes: { name?, alt? } }`。`pages.edit` と同じ権限）。素材の版は `{sha256}.{変更回数}` で、古い版からの保存は 409、フォルダなど他の項目は 400。取り込んだ画像（`kamakura-source`）は読み取り専用で、出所の `capabilities.editMetadata` は false。GUI の素材の詳細と `niho-edit --studio assets-update studio-upload <id> --json` が同じ経路を使う。
 - 削除と使用状況の集計は未実装（上げた画像は残る）。サイトごとの総量上限もない。
 
 ## CMS

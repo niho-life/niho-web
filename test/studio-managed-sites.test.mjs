@@ -1371,7 +1371,7 @@ testWithD1("Studio-native site stores page sources in R2 for GUI, CAS, history a
   assert.equal((await publicRequest("GET", "/s/fixture-site/")).status, 404);
   assert.equal((await publicRequest("GET", "/assets/app.js")).status, 404);
   const catalog = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${api}/catalog`), 200);
-  assert.deepEqual(catalog.pageChangeActions, ["create", "update", "visibility"]);
+  assert.deepEqual(catalog.pageChangeActions, ["create", "update", "visibility", "delete"]);
   assert.equal(catalog.pages[0].pageId, "home");
   const first = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${api}/home`), 200);
   assert.equal(first.document.revision, 1);
@@ -6035,6 +6035,20 @@ testWithD1("Studio image library uploads, publishes pages and CMS images, and de
   assert.deepEqual(list.assets.map(({ id }) => id), [asset.id]);
   assert.equal(list.upload.maxBytes, 20 * 1024 * 1024);
   assert.ok(list.upload.accept.includes("image/avif") && !list.upload.accept.includes("image/svg+xml"));
+  // 名前と既定の代替テキストを変える（GUI の素材の詳細と niho-edit --studio assets-update の経路）。版を照合する（#708 の 9）。
+  assert.equal(list.providers.find(({ id }) => id === "studio-upload").capabilities.editMetadata, true);
+  assert.equal(list.providers.find(({ id }) => id !== "studio-upload").capabilities.editMetadata, false, "取り込んだ画像は読み取り専用");
+  const updatePath = `/api/edit/v2/sites/${siteId}/operations/assets.update/studio-upload/${asset.id}`;
+  const renamed = await body(await h.send(MANAGEMENT_ORIGIN, "PUT", updatePath, { expectedVersion: asset.version, changes: { name: "海の写真", alt: "鎌倉の海" } }), 200);
+  assert.equal(renamed.status, "saved"); assert.equal(renamed.asset.name, "海の写真"); assert.equal(renamed.asset.alt, "鎌倉の海");
+  assert.notEqual(renamed.asset.version, asset.version);
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", updatePath, { expectedVersion: asset.version, changes: { name: "古い版から" } })).status, 409, "古い版からは保存しない");
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", updatePath, { expectedVersion: renamed.asset.version, changes: { folderId: null } })).status, 400, "フォルダは無い");
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", updatePath, { expectedVersion: renamed.asset.version, changes: { name: "  " } })).status, 400);
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", `/api/edit/v2/sites/${siteId}/operations/assets.update/kamakura-source/legacy-1`,
+    { expectedVersion: "legacy", changes: { name: "x" } })).status, 404, "取り込んだ画像は変えられない");
+  const relisted = await body(await h.send(MANAGEMENT_ORIGIN, "POST", `/api/edit/v2/sites/${siteId}/operations/assets.list`, { provider: "studio-upload" }), 200);
+  assert.deepEqual([relisted.assets[0].name, relisted.assets[0].alt, relisted.assets[0].version], ["海の写真", "鎌倉の海", renamed.asset.version]);
   const reference = { provider: "studio-upload", id: asset.id };
   const resolved = await body(await h.send(MANAGEMENT_ORIGIN, "POST", `${base}/operations/assets.resolve`, { references: [reference] }), 200);
   assert.deepEqual(resolved.assets[`studio-upload:${asset.id}`], { src: url, width: 640, height: 480 });
@@ -6098,7 +6112,7 @@ testWithD1("Studio image library lists imported images right after the uploads o
     "with no uploads the first page already shows the imported images");
   assert.equal(empty.nextCursor, undefined);
   assert.deepEqual(empty.providers.map(({ id, capabilities }) => [id, capabilities.upload, capabilities.editMetadata, capabilities.delete]),
-    [["studio-upload", true, false, false], ["kamakura-source", false, false, false]]);
+    [["studio-upload", true, true, false], ["kamakura-source", false, false, false]]);
   const uploaded = (await body(await assetUploader(h)(siteId, pngBytes(64, 48)), 200)).asset;
   const firstPage = await list({ limit: 2 });
   assert.deepEqual(firstPage.assets.map(({ id }) => id), [uploaded.id, imported[0].reference.id]);
@@ -6171,4 +6185,54 @@ testWithD1("Studio image library rejects bad uploads, other scopes and missing r
   const page = await h.send(PUBLIC_ORIGIN, "GET", "/s/image-rejects/", undefined, { auth: false, headers: { "Cache-Control": "no-cache" } });
   assert.equal(page.status, 200);
   assert.doesNotMatch(await page.text(), new RegExp(`${foreign.id}|/_niho/assets/`, "u"));
+});
+
+testWithD1("deleting a page removes only a never-published private page and its rows, and frees the path (#708)", async (t) => {
+  const h = await fixture(t);
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Delete pages", slug: "delete-pages", locale: "ja" }), 201);
+  const api = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`, send = (method, suffix, input) => h.send(MANAGEMENT_ORIGIN, method, api + suffix, input);
+  const tryDelete = async (pageTarget) => {
+    const { version } = await body(await send("GET", `/${pageTarget.pageId}`), 200);
+    return send("POST", "/page-changes", { change: { action: "delete", target: pageTarget }, expectedVersion: version });
+  };
+  const create = async (title, path) => {
+    const { page } = await pageChange(send, { action: "create", siteId: site.siteId, locale: "ja", title, path });
+    return { siteId: site.siteId, pageId: page.pageId, locale: "ja" };
+  };
+  const count = (table, pageId) => h.sqlite.prepare(`SELECT count(*) AS count FROM ${table} WHERE site_id = ? AND page_id = ?`).get(site.siteId, pageId).count;
+  // 試験ページ（一度も公開していない）: 公開状態のままでは消さない。非公開にすると消せる。
+  const trial = await create("試験ページ", "/trial");
+  const publicRefused = await tryDelete(trial);
+  assert.equal(publicRefused.status, 400); assert.match((await publicRefused.json()).message, /先に非公開/u);
+  await pageChange(send, { action: "visibility", target: trial, visibility: "private" });
+  const { version: privateVersion } = await body(await send("GET", `/${trial.pageId}`), 200);
+  for (const change of [
+    { action: "delete", target: trial, extra: true },
+    { action: "delete", target: { ...trial, extra: true } }
+  ]) {
+    const rejected = await send("POST", "/page-changes", { change, expectedVersion: privateVersion });
+    assert.equal(rejected.status, 400, "unknown delete keys are rejected before mutation");
+    assert.equal(count("managed_pages", trial.pageId), 1);
+  }
+  const rejectedEnvelope = await send("POST", "/page-changes", {
+    change: { action: "delete", target: trial }, expectedVersion: privateVersion, extra: true
+  });
+  assert.equal(rejectedEnvelope.status, 400, "the delete request envelope has exact keys");
+  assert.equal(count("managed_pages", trial.pageId), 1);
+  const deleted = await body(await tryDelete(trial), 200);
+  assert.equal(deleted.status, "applied"); assert.equal(deleted.page.pageId, trial.pageId);
+  for (const table of ["managed_pages", "managed_page_versions", "managed_embed_connections"]) assert.equal(count(table, trial.pageId), 0, table);
+  // 一度公開したページは、非公開にしても消さない（公開の記録は不変）。ホームも消さない。
+  const published = await create("公開したページ", "/published");
+  const current = await body(await send("GET", `/${published.pageId}`), 200);
+  await body(await send("POST", `/${published.pageId}/publish`, { expectedVersion: current.version, action: "publish" }), 200);
+  await pageChange(send, { action: "visibility", target: published, visibility: "private" });
+  const publishedRefused = await tryDelete(published);
+  assert.equal(publishedRefused.status, 400); assert.match((await publishedRefused.json()).message, /一度公開したページは削除できません。非公開のままにしておくと、一覧では畳まれます。/u);
+  assert.equal(count("managed_pages", published.pageId), 1); assert.ok(count("managed_page_publications", published.pageId) > 0);
+  assert.equal((await tryDelete({ siteId: site.siteId, pageId: "home", locale: "ja" })).status, 400);
+  const catalog = await body(await send("GET", "/catalog"), 200);
+  assert.deepEqual(catalog.pages.map(({ path }) => path), ["/", "/published"]);
+  // 消したページのパスで作り直せる。
+  assert.equal((await pageChange(send, { action: "create", siteId: site.siteId, locale: "ja", title: "作り直し", path: "/trial" })).page.path, "/trial");
 });

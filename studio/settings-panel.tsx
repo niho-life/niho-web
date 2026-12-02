@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { SiteLanguageSettings, type SiteLanguage } from "../src/site-language-settings.js";
 import type { Project } from "../src/projects.js";
 import { ApiError, api, record, role, SessionExpiredError, text, timestamp } from "./api-client.js";
@@ -68,7 +68,8 @@ function dateLabel(value: string): string {
 
 function roleLabel(value: Role): string { return value === "owner" ? "オーナー" : "編集者"; }
 
-function MemberAdministration({ project, expire }: { readonly project: Project; readonly expire: () => void }) {
+/** Dashboard の「メンバー」に出すメンバー管理（STUDIO と同じく、メンバーの画面の右上で招待する）。管理できない人には fallback（読み取り専用の一覧）を出す。 */
+export function StudioMemberAdministration({ project, expire, fallback }: { readonly project: Project; readonly expire: () => void; readonly fallback?: ReactNode }) {
   const [state, setState] = useState<AdministrationState>({ status: "loading" });
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -135,12 +136,17 @@ function MemberAdministration({ project, expire }: { readonly project: Project; 
     } finally { setBusy(false); }
   };
 
-  if (state.status === "hidden") return <section className="studio-members" aria-label="プロジェクト設定"><div className="studio-section-heading"><div><h2>メンバー管理</h2></div></div><p className="studio-help">メンバーの招待・権限の変更・参加解除はプロジェクトのオーナーだけが行えます。変更が必要なときはオーナーに依頼してください。参加しているメンバーは左の「メンバー」で確認できます。</p></section>;
+  if (state.status === "hidden") return <section className="studio-members" aria-label="メンバー">{fallback}<p className="studio-help">メンバーの招待・権限の変更・参加解除は、プロジェクトのオーナーが行います。</p></section>;
   if (state.status === "loading") return <section className="studio-members studio-members-loading" aria-live="polite">メンバー管理を確認しています。</section>;
-  if (state.status === "error") return <section className="studio-members"><div className="studio-section-heading"><div><h2>メンバー管理</h2></div></div><p role="alert">メンバー情報を取得できませんでした。</p><button type="button" onClick={() => load()}>再試行</button></section>;
+  if (state.status === "error") return <section className="studio-members" aria-label="メンバー">
+    {fallback}
+    <div className="studio-section-heading"><div><h2>メンバー管理</h2></div></div>
+    <p role="alert">メンバー情報を取得できませんでした。</p>
+    <button type="button" onClick={() => load()}>再試行</button>
+  </section>;
   const value = state.value;
   return <section className="studio-members" aria-label="メンバー管理">
-    <div className="studio-section-heading"><div><h2>メンバー管理</h2><p>{value.projectName} / {value.siteName}</p></div><div className="studio-section-actions"><button type="button" aria-expanded={showInvite} aria-controls="studio-invite-fields" onClick={() => setShowInvite((visible) => !visible)}>{showInvite ? "閉じる" : "招待"}</button></div></div>
+    <div className="studio-section-heading"><div><p>{value.projectName} / {value.siteName}</p></div><div className="studio-section-actions"><button type="button" aria-expanded={showInvite} aria-controls="studio-invite-fields" onClick={() => setShowInvite((visible) => !visible)}>{showInvite ? "閉じる" : "メンバーを招待"}</button></div></div>
     {message && <p className="studio-message" role="status">{message}</p>}
     {showInvite && <div id="studio-invite-fields" className="studio-invite-fields"><form className="studio-invite-form" onSubmit={(event) => { void create(event); }}>
       <label><span>招待するメールアドレス</span><input type="email" required maxLength={254} autoComplete="off" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@example.com" /></label>
@@ -167,6 +173,5 @@ export function StudioProjectSettings({ project, sourceLocale, managed, expire }
   return <div className="studio-project-settings">
     {sourceLocale && <SiteLanguageSettings value={{ sourceLocale, targetLocale: sourceLocale === "ja" ? "en" : "ja" }} locked={false} />}
     {managed && <ManagedPublicSettings key={project.site.id} project={project} expire={expire} />}
-    <MemberAdministration key={`${project.id}:${project.site.id}`} project={project} expire={expire} />
   </div>;
 }

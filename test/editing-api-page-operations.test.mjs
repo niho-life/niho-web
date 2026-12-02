@@ -35,6 +35,16 @@ function host(context, authenticatedActor = actor, pageNodeNames = false) {
   return { storage, client, call, api };
 }
 
+test("pages.change schema advertises strict page deletion", () => {
+  const operation = EDITING_OPERATIONS.find(({ id }) => id === "pages.change");
+  const deleteSchema = operation.inputSchema.properties.change.oneOf.find(({ properties }) => properties.action.const === "delete");
+  assert.ok(deleteSchema);
+  assert.deepEqual(deleteSchema.required, ["action", "target"]);
+  assert.equal(deleteSchema.additionalProperties, false);
+  assert.deepEqual(deleteSchema.properties.target.required, ["siteId", "pageId", "locale"]);
+  assert.equal(deleteSchema.properties.target.additionalProperties, false);
+});
+
 test("pages.apply discovers the stable operation schema and retries the exact applied result", async () => {
   const { storage, client, call } = host();
   const discovered = (await client.discover()).operations.find(({ id }) => id === "pages.apply");

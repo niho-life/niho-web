@@ -239,6 +239,8 @@ function normalizedManagementChange(value: EditorPageChange, siteId: string): Ex
   if (value.action === "create" && !exactKeys(value, ["action", "siteId", "locale", "title", "path"])) throw new TypeError("invalid page change");
   if (value.action === "update" && (!exactKeys(value, ["action", "target", "title", "path"]) || !plainRecord(value.target)
     || !exactKeys(value.target, ["siteId", "pageId", "locale"]))) throw new TypeError("invalid page change");
+  if (value.action === "delete" && (!exactKeys(value, ["action", "target"]) || !plainRecord(value.target)
+    || !exactKeys(value.target, ["siteId", "pageId", "locale"]))) throw new TypeError("invalid page change");
   if (value.action === "visibility" && (!exactKeys(value, ["action", "target", "visibility"]) || !plainRecord(value.target)
     || !exactKeys(value.target, ["siteId", "pageId", "locale"]))) throw new TypeError("invalid page change");
   const change = normalizePageChange(value);
@@ -695,7 +697,7 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       if (page.locale !== (change.action === "create" ? change.locale : change.target.locale)
         || change.action !== "create" && page.pageId !== change.target.pageId
         || change.action === "visibility" && page.visibility !== change.visibility
-        || change.action !== "visibility" && (page.title !== change.title || page.path !== change.path))
+        || (change.action === "create" || change.action === "update") && (page.title !== change.title || page.path !== change.path))
         throw new EditingApiClientError("invalid_response", response.status);
       return { status: "applied", page };
     },

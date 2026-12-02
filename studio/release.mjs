@@ -35,7 +35,9 @@ const beforeDeployMigrations = new Set([
   "0027_managed_site_publication_history_details.sql",
   "0028_managed_site_assets.sql",
   "0029_site_migration_import_grant.sql",
-  "0030_translation_provenance.sql"
+  "0030_translation_provenance.sql",
+  // 列の追加だけ（既定値あり）。旧 Worker は列を名指しで読み書きするので、配備前に適用してよい。
+  "0032_managed_site_asset_metadata.sql"
 ]);
 
 class ReleaseError extends Error {}
