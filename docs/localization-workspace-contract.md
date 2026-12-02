@@ -221,7 +221,7 @@ type LocalizationWorkspaceUnit = {
   | { kind: 'text'; source: string; value: string | null; previousSource: string | null;
       editOrigin?: 'AUTO' | 'MANUAL' | null; // 保存済み訳文の出どころ。古い adapter は省略可
       candidate: { candidateId: string; value: string } | null;
-      marks: { id: string; label: string }[]; maxLength: number | null; singleLine: boolean }
+      marks: { id: string; label: string }[]; maxLength: number | null; singleLine: boolean; format?: "html" }
   | { kind: 'rich-text'; source: LocalizedRichText; value: LocalizedRichText | null; previousSource: LocalizedRichText | null;
       editOrigin?: 'AUTO' | 'MANUAL' | null;
       candidate: { candidateId: string; value: LocalizedRichText } | null }
@@ -252,6 +252,7 @@ type LocalizationImage = { asset: LocalizedAsset; url: string };   // asset は 
 - 画面は `⟦id⟧` を表示せず、`label` の小さな札として出します。札は消せず、文字だけを直せます。札の位置は切り取り・貼り付けで動かせます。
 - 訳文の札の数が原文と合わない（足りない・多い・知らない印）ときは保存しません（「札が足りません：リンク先」）。サイトも同じことを確かめ、合わなければ `invalid` を返してください。
 - `maxLength` は印を除いた文字の数（コードポイント）です。`singleLine` なら改行を入れられません。
+- `format: "html"` は、原文と訳文が本文の HTML の文字列の項目です（Studio-native CMS のリッチテキストの欄）。印は持てません。画面は原文を sanitize して書式付きで見せ、`LocalizationItemWorkspace` に `renderRichText`（`CollectionWorkspace` と同じ形）があれば訳文をその編集欄で直します。値は HTML の文字列のまま `set-value` で保存し、文字も画像も無い本文（`<p></p>` など）は `clear-value` にします。`renderRichText` が無ければ HTML の文字のまま直します（#708）。
 - 保存済みの訳文（`value`・`candidate.value`）は札の数が合わなくても読めます（画面が知らせて直させます）。ただし `marks` に無い `id` の印を含む値は拒みます。
 
 #### リッチテキスト

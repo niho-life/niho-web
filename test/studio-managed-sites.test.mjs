@@ -3590,6 +3590,10 @@ testWithD1("Kamakura import publishes rich text bodies and their translations as
   await applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, h.ownerToken, h.fetch);
   await finalizeKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, h.ownerToken, h.fetch);
   assert.equal((await site.read("cms.localization.release.current")).snapshot.items.length, 1);
+  const [storyKey] = (await site.read("cms.localization.items.list")).items.map(({ key }) => key);
+  const storyUnits = (await site.read("cms.localization.items.read", { itemKey: storyKey })).item.units;
+  assert.deepEqual(storyUnits.filter(({ format }) => format === "html").map(({ label }) => label), ["本文"],
+    "the rich text body is an HTML unit that the GUI edits in the rich text editor (#708)");
   const operations = `/api/edit/v1/sites/${site.siteId}/operations/`;
   const pending = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200);
   assert.equal(pending.changes.some(({ reason }) => reason === "path"), false, "a site with no publication record does not report a URL change");

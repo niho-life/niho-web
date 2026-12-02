@@ -12,6 +12,8 @@ import {
 import { describeMark, MarkedText, MarkedTextInput, type MarkDescriber } from "./localization-workspace-marks.js";
 import { PreviewPane } from "./localization-workspace-preview.js";
 import { ItemStateBadge, pause, UnitStateBadge } from "./localization-workspace-ui.js";
+import { sanitizeRichTextHtml } from "./collection-model.js";
+import type { CollectionRichTextEditorProps } from "./collection-fields.js";
 
 type Value = string | LocalizedRichText;
 type UnitStatus = "idle" | "pending" | "saving" | "saved" | "error" | "conflict" | "invalid" | "gone";
@@ -45,6 +47,10 @@ const rejectText: Record<LocalizationImageRejectReason | "failed", string> = {
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 /** 文字が1つも無い入力（札だけ・空白だけも含む）。 */
 const isBlank = (segments: readonly MarkSegment[]) => segments.every((segment) => segment.type === "mark" || !segment.text.trim());
+/** 本文の HTML の欄で、文字も画像も無い（「<p></p>」だけなど）。 */
+const isBlankHtml = (html: string) => !/<img\b/iu.test(html) && !html.replace(/<[^>]*>/gu, "").replace(/&nbsp;|&#160;/gu, " ").trim();
+/** 本文の HTML を画面に出す前に通す（同じサイトの "/" から始まる画像は残す）。 */
+const sanitizeHtml = (html: string) => sanitizeRichTextHtml(html, { isImageSrcAllowed: (src) => src.startsWith("/") && !src.startsWith("//") });
 
 function sourceSkeleton(unit: LocalizationTextUnit | LocalizationRichTextUnit): MarkSegment[] {
   if (unit.kind === "text") return textSegments(unit.source).filter((segment) => segment.type === "mark");
@@ -82,12 +88,14 @@ export type ItemEditorProps = {
   embedded?: boolean;
   /** 上のバーの「公開する」。保存待ちを済ませてから呼ぶ。返した文を知らせに出す。 */
   publish?: () => Promise<ItemPublishResult>;
+  /** 本文の HTML の欄（format: "html"）を直すリッチテキストの編集欄。無ければ HTML の文字のまま直す。 */
+  renderRichText?: (props: CollectionRichTextEditorProps) => ReactNode;
   registerBack?: (back: (() => void) | null) => void;
 };
 export type ItemPublishResult = { readonly text: string; readonly error: boolean };
 
 /** 1 件の編集。項目ごとに原文と訳文を並べ、約 1 秒後に項目ごとに自動で保存する。競合は上書きしない。 */
-export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay, pollInterval, confirm, onSummary, onBack, onOpenRelated, relatedPageLink, onForbidden, backLabel = "一覧へ", hideSourceLink = false, keepCurrent = false, embedded = false, publish, registerBack }: ItemEditorProps) {
+export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay, pollInterval, confirm, onSummary, onBack, onOpenRelated, relatedPageLink, onForbidden, backLabel = "一覧へ", hideSourceLink = false, keepCurrent = false, embedded = false, publish, renderRichText, registerBack }: ItemEditorProps) {
   const requests = useRequests();
   const baseId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -275,7 +283,8 @@ export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay
     if (!unit.dirty) { unit.baseVersion = unit.server.version; unit.baseSourceVersion = unit.server.sourceVersion; }
     unit.segments = segments; unit.dirty = true; unit.seq++;
     clearTimeout(unit.timer);
-    if (isBlank(segments)) {
+    const htmlUnit = unit.server.kind === "text" && unit.server.format === "html";
+    if (htmlUnit ? isBlankHtml(segments.map((segment) => segment.type === "text" ? segment.text : "").join("")) : isBlank(segments)) {
       // 空にしたら、訳を消して未翻訳に戻す（訳の無い欄なら何もしない）
       unit.problem = null; unit.value = null; unit.blank = true;
       if (unit.status === "invalid") unit.message = null;
@@ -470,7 +479,7 @@ export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay
   const changed = units.filter((unit) => unit.server.state === "review-needed");
   const rest = units.filter((unit) => unit.server.state !== "review-needed");
   const unitNode = (unit: UnitLive) => <UnitCard key={unit.server.unitId} unit={unit} rev={unit.rev} languages={overview.languages} timeZone={timeZone}
-    canEdit={canEdit} canPick={!!adapter.pickAsset} canUpload={!!adapter.uploadImage} keepCurrent={keepCurrent} actions={stable.current} />;
+    canEdit={canEdit} canPick={!!adapter.pickAsset} canUpload={!!adapter.uploadImage} keepCurrent={keepCurrent} renderRichText={renderRichText} actions={stable.current} />;
   const sectioned = (list: readonly UnitLive[]) => {
     const nodes: ReactNode[] = [];
     let section: string | null = null;
@@ -536,10 +545,11 @@ type UnitActions = {
 type UnitCardProps = {
   unit: UnitLive; rev: number; languages: LocalizationOverview["languages"]; timeZone: string;
   canEdit: boolean; canPick: boolean; canUpload: boolean; keepCurrent: boolean; actions: UnitActions;
+  renderRichText: ((props: CollectionRichTextEditorProps) => ReactNode) | undefined;
 };
 
 /** 1 つの項目。原文（読むだけ）と訳文を並べる。 */
-const UnitCard = memo(function UnitCard({ unit, languages, timeZone, canEdit, canPick, canUpload, keepCurrent, actions }: UnitCardProps) {
+const UnitCard = memo(function UnitCard({ unit, languages, timeZone, canEdit, canPick, canUpload, keepCurrent, renderRichText, actions }: UnitCardProps) {
   const baseId = useId();
   const [protectedNote, setProtectedNote] = useState(0);
   const server = unit.server, unitId = server.unitId;
@@ -576,6 +586,19 @@ const UnitCard = memo(function UnitCard({ unit, languages, timeZone, canEdit, ca
         {server.value && <button type="button" className="cw-button" disabled={busy || status === "gone"} onClick={() => actions.command(unitId, { action: "set-image", image: null }, `${languages.source}と同じ画像に戻しました。`)}>{languages.source}と同じに戻す</button>}
       </div>}
     </div>;
+  } else if (server.kind === "text" && server.format === "html") {
+    // 本文（リッチテキスト）: 原文は書式付きで見せ、訳文はホストのリッチテキストの編集欄で直す。値は HTML の文字列のまま（#708）。
+    const html = unit.segments ? unit.segments.map((segment) => segment.type === "text" ? segment.text : "").join("") : server.value ?? "";
+    sourceNode = <div className="lw-html" dangerouslySetInnerHTML={{ __html: sanitizeHtml(server.source) }} />;
+    target = <>
+      {renderRichText && canEdit && status !== "gone"
+        ? <div className="lw-html-input" key={unit.renderKey}>{renderRichText({ id: inputId, labelId, describedBy: unit.problem ? problemId : undefined, invalid: !!unit.problem, value: html,
+          onChange: (next) => actions.change(unitId, [{ type: "text", text: next }]), sanitize: sanitizeHtml,
+          uploadImage: async () => ({ error: "訳文の本文には画像を足せません。画像は日本語の本文と同じものを使います。" }) })}</div>
+        : <div className="lw-html" dangerouslySetInnerHTML={{ __html: sanitizeHtml(html) }} />}
+      {unit.problem && <div className="cw-error" id={problemId} role="alert"><Icon name="alert" /><span>{unit.problem}</span></div>}
+      {status === "invalid" && unit.message && <p className="cw-error" role="alert"><Icon name="alert" />{unit.message}</p>}
+    </>;
   } else {
     const segments = unit.segments ?? serverSegments(server);
     sourceNode = <MarkedText segments={server.kind === "text" ? textSegments(server.source) : richSegments(server.source)} describe={describe} />;
@@ -604,7 +627,8 @@ const UnitCard = memo(function UnitCard({ unit, languages, timeZone, canEdit, ca
   }
   const previous = server.kind !== "image" && server.previousSource !== null && <details className="lw-previous">
     <summary>前の{languages.source}を見る</summary>
-    <MarkedText segments={server.kind === "text" ? textSegments(server.previousSource as string) : richSegments(server.previousSource as LocalizedRichText)} describe={describe} />
+    {server.kind === "text" && server.format === "html" ? <div className="lw-html" dangerouslySetInnerHTML={{ __html: sanitizeHtml(server.previousSource as string) }} />
+      : <MarkedText segments={server.kind === "text" ? textSegments(server.previousSource as string) : richSegments(server.previousSource as LocalizedRichText)} describe={describe} />}
   </details>;
   return <section className="lw-unit" data-unit-id={unitId} data-state={server.state} aria-labelledby={labelId}>
     <header className="lw-unit-head">
@@ -624,4 +648,5 @@ const UnitCard = memo(function UnitCard({ unit, languages, timeZone, canEdit, ca
     </footer>}
   </section>;
 }, (previous, next) => previous.rev === next.rev && previous.unit === next.unit && previous.canEdit === next.canEdit
-  && previous.languages === next.languages && previous.canPick === next.canPick && previous.canUpload === next.canUpload && previous.keepCurrent === next.keepCurrent);
+  && previous.languages === next.languages && previous.canPick === next.canPick && previous.canUpload === next.canUpload && previous.keepCurrent === next.keepCurrent
+  && previous.renderRichText === next.renderRichText);

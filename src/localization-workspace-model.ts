@@ -121,6 +121,11 @@ export type LocalizationTextUnit = UnitBase & {
   /** 印を除いた文字の数（コードポイント）の上限。 */
   readonly maxLength: number | null;
   readonly singleLine: boolean;
+  /**
+   * "html" は、原文と訳文が本文の HTML の文字列（CMS のリッチテキストの欄）。画面はホストのリッチテキストの編集欄で直し、
+   * 原文は書式付きで見せる。値は HTML の文字列のまま保存する（印は持たない）。無ければふつうの文字。
+   */
+  readonly format?: "html";
 };
 export type LocalizationRichTextUnit = UnitBase & {
   readonly kind: "rich-text";
@@ -601,6 +606,13 @@ function richKnownOnly(value: LocalizedRichText, source: LocalizedRichText, path
   for (const mark of richMarks(value)) if (known.get(mark.id) !== mark.tag) fail(path, "unknown rich text element");
   return value;
 }
+/** 本文の HTML の欄の印（"html"）。印（札）とは一緒に使わない。 */
+function htmlFormat(value: unknown, marks: number, path: string): { readonly format?: "html" } {
+  if (value === undefined) return {};
+  if (value !== "html") fail(path, "expected html");
+  if (marks > 0) fail(path, "an HTML unit cannot have marks");
+  return { format: "html" };
+}
 const UNIT_STATES: readonly LocalizationUnitState[] = ["source", "missing", "draft", "review-needed", "reviewed"];
 const UNIT_BASE_KEYS = ["unitId", "label", "section", "required", "version", "sourceVersion", "state", "updatedAt", "updatedBy", "kind", "source", "value"];
 
@@ -608,7 +620,7 @@ export function parseLocalizationUnit(input: unknown, path = "unit"): Localizati
   const source = record(input, path);
   const kind = source.kind;
   if (kind !== "text" && kind !== "rich-text" && kind !== "image") fail(`${path}.kind`, "invalid unit kind");
-  keys(source, [...UNIT_BASE_KEYS, ...(kind === "text" ? ["previousSource", "candidate", "marks", "maxLength", "singleLine", "editOrigin"] : kind === "rich-text" ? ["previousSource", "candidate", "editOrigin"] : [])], path);
+  keys(source, [...UNIT_BASE_KEYS, ...(kind === "text" ? ["previousSource", "candidate", "marks", "maxLength", "singleLine", "editOrigin", "format"] : kind === "rich-text" ? ["previousSource", "candidate", "editOrigin"] : [])], path);
   if (!UNIT_STATES.includes(source.state as LocalizationUnitState)) fail(`${path}.state`, "invalid state");
   const state = source.state as LocalizationUnitState;
   const editOrigin = source.editOrigin;
@@ -657,6 +669,7 @@ export function parseLocalizationUnit(input: unknown, path = "unit"): Localizati
     previousSource: source.previousSource === null ? null : parseLocalizationTextValue(source.previousSource, `${path}.previousSource`),
     candidate: candidateSource ? { candidateId, value: knownMarksOnly(parseLocalizationTextValue(candidateSource.value, `${path}.candidate.value`), known, `${path}.candidate.value`) } : null,
     marks, maxLength, singleLine: bool(source.singleLine, `${path}.singleLine`),
+    ...htmlFormat(source.format, marks.length, `${path}.format`),
   };
 }
 

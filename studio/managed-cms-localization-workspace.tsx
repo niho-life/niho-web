@@ -2,6 +2,8 @@
 
 import { LocalizationItemWorkspace, type ItemPublishResult, type LocalizationWorkspaceAdapter } from "../src/localization-workspace.js";
 import type { LocalizationCommandInput } from "../src/localization-workspace-model.js";
+import { useMemo } from "react";
+import { createStudioRichText } from "./rich-text-editor.js";
 
 const adapters = new Map<string, LocalizationWorkspaceAdapter>();
 
@@ -74,5 +76,7 @@ export function ManagedCmsTranslation({ projectId, siteId, itemKey, onBack, regi
     }
     return { error: false, text: "英語を公開しました。" };
   }
-  return <LocalizationItemWorkspace adapter={adapterFor(projectId, siteId)} itemKey={itemKey} onBack={onBack} registerBack={registerBack} keepCurrent publish={publish} />;
+  // 英語の本文も、日本語の本文と同じリッチテキストの編集欄で直す（#708）。
+  const renderRichText = useMemo(() => createStudioRichText(), []);
+  return <LocalizationItemWorkspace adapter={adapterFor(projectId, siteId)} itemKey={itemKey} onBack={onBack} registerBack={registerBack} keepCurrent publish={publish} renderRichText={renderRichText} />;
 }

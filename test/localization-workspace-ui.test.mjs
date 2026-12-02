@@ -62,12 +62,12 @@ async function setup(props) {
   await render();
   return { navigations, render, container, cleanup: async () => { await act(async () => root.unmount()); container.remove(); } };
 }
-async function setupEmbeddedItem({ adapter, itemKey = "YWJvdXQ", keepCurrent = false, publish, autosaveDelay = 1000 }) {
+async function setupEmbeddedItem({ adapter, itemKey = "YWJvdXQ", keepCurrent = false, publish, renderRichText, autosaveDelay = 1000 }) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   await act(async () => root.render(createElement(LocalizationItemWorkspace, {
-    adapter, itemKey, keepCurrent, autosaveDelay, onBack: () => {}, ...(publish ? { publish } : {}),
+    adapter, itemKey, keepCurrent, autosaveDelay, onBack: () => {}, ...(publish ? { publish } : {}), ...(renderRichText ? { renderRichText } : {}),
   })));
   await flush();
   return { container, cleanup: async () => { await act(async () => root.unmount()); container.remove(); } };
@@ -200,6 +200,43 @@ test("embedded CMS item: a stale translation can be kept as is, and the translat
     await click(button("公開する", bar()), "publish");
     assert.equal(published.length, 1);
     assert.equal(document.querySelector('.cw-banner[data-tone="info"] p').textContent, "英語を公開しました。");
+  } finally { await app.cleanup(); }
+});
+
+test("embedded CMS item: an HTML body is shown formatted and edited in the host rich text editor; emptying it clears the translation (#708)", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const memory = createLocalizationMemory();
+  const SOURCE = "<h2>見出し</h2><p>本文の<strong>太字</strong>です。</p><script>alert(1)</script>";
+  // 「紹介文」を CMS の本文（HTML の欄）にする。値は HTML の文字列のまま往復する
+  const asHtml = (unit) => unit?.unitId === "intro" ? { ...unit, format: "html", source: SOURCE, previousSource: unit.previousSource === null ? null : "<p>前の本文</p>" } : unit;
+  const withHtml = (item) => item ? { ...item, units: item.units.map(asHtml) } : item;
+  const adapter = { ...memory.adapter,
+    loadItem: async (input, signal) => { const result = await memory.adapter.loadItem(input, signal); return result.status === "ready" ? { ...result, item: withHtml(result.item) } : result; },
+    command: async (input, signal) => { const result = await memory.adapter.command(input, signal); return result.unit ? { ...result, unit: asHtml(result.unit), ...(result.item ? { item: withHtml(result.item) } : {}) } : result; } };
+  const edited = [];
+  const renderRichText = (props) => createElement("textarea", { className: "fake-rich", id: props.id, "aria-labelledby": props.labelId, value: props.value,
+    onChange: (event) => { edited.push(event.target.value); props.onChange(props.sanitize(event.target.value)); } });
+  const app = await setupEmbeddedItem({ adapter, renderRichText });
+  try {
+    const intro = () => card("intro");
+    assert.equal(intro().querySelector(".lw-source .lw-html h2")?.textContent, "見出し", "the source body is shown formatted");
+    assert.equal(intro().querySelector(".lw-source .lw-html strong")?.textContent, "太字");
+    assert.equal(intro().querySelector(".lw-source .lw-html script"), null, "the source is sanitized before it is shown");
+    assert.equal(intro().querySelector(".lw-input"), null, "no plain HTML text input");
+    const editor = () => intro().querySelector("textarea.fake-rich");
+    assert.ok(editor(), "the host rich text editor edits the translation");
+    assert.equal(intro().querySelector("details.lw-previous .lw-html p")?.textContent, "前の本文", "the previous source is formatted too");
+    const type = async (value) => { await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set.call(editor(), value);
+      editor().dispatchEvent(new window.Event("input", { bubbles: true }));
+    }); await flush(); };
+    await type("<h2>Heading</h2><p>Body in <strong>bold</strong>.</p>");
+    await advance(t, 1000);
+    assert.deepEqual(commands(memory, "set-value").map((call) => [call.input.unitId, call.input.value]), [["intro", "<h2>Heading</h2><p>Body in <strong>bold</strong>.</p>"]]);
+    await type("<p></p>");
+    await advance(t, 1000);
+    assert.deepEqual(commands(memory, "clear-value").map((call) => call.input.unitId), ["intro"], "an empty body clears the translation");
+    assert.equal(commands(memory, "set-value").length, 1, "an empty body is not saved as HTML");
   } finally { await app.cleanup(); }
 });
 
