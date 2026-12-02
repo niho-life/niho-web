@@ -6,7 +6,9 @@ import { escapeHtml } from "./managed-cms-model.js";
 import { cmsRichTextNodes, cmsRichTextPlainText, decodeCmsReleaseRichText, renderCmsRichTextHtml } from "./managed-cms-rich-text.js";
 import { emptyManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { managedPublicHead, publicResourceSource } from "./managed-public-policy.js";
-import { ManagedPagePublicationError, managedBreadcrumb, type ManagedBreadcrumbPages } from "./managed-page-publication.js";
+import { ManagedPagePublicationError, managedBreadcrumb, managedCmsCollectionKey, managedCmsItemRouteKey, type ManagedBreadcrumbPages,
+  type ManagedCmsDetailRoutes } from "./managed-page-publication.js";
+import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { sha256Text, type PublishedRoute, type PublishedRouteInput } from "./managed-publication.js";
 
 export function cmsCollectionPath(prefix: string | null): string | null {
@@ -23,6 +25,7 @@ export function previewCmsContent(schema: CmsReleaseSnapshot["schema"], item: Cm
 
 type RouteKind = "root" | "list" | "item";
 type CmsStaticRoute = Omit<PublishedRouteInput, "html"> & { readonly kind: RouteKind; readonly collectionId?: string; readonly itemId?: string };
+type ServedRoute = (snapshot: CmsReleaseSnapshot, kind: RouteKind, collectionId?: string, itemId?: string) => boolean;
 
 function routePath(snapshot: CmsReleaseSnapshot, kind: RouteKind, collectionId?: string, itemId?: string): string | null {
   if (kind === "root") return snapshot.sourceLocale && snapshot.sourceLocale !== snapshot.locale ? `/${snapshot.locale}/cms` : "/cms";
@@ -93,6 +96,7 @@ async function renderCmsRoute(snapshot: CmsReleaseSnapshot, candidate: CmsStatic
   readonly policy: ManagedPublicPolicy;
   readonly alternates: readonly CmsReleaseSnapshot[];
   readonly breadcrumbPages: ManagedBreadcrumbPages;
+  readonly served: ServedRoute;
 }) {
   const { origin, prefix, siteName, policy } = input;
   const { path, kind } = candidate;
@@ -108,6 +112,8 @@ async function renderCmsRoute(snapshot: CmsReleaseSnapshot, candidate: CmsStatic
     return source !== undefined;
   };
   let body: string;
+  // 一覧を詳細テンプレートに譲った CMS の入口は、公開中の release の目印として残し、検索には出さない。
+  let hiddenRoot = false;
   let description = candidate.description;
   if (entry && collection) {
     const assets = new Map(snapshot.assetManifest.map((asset) => [assetKey(asset.reference), asset] as const));
@@ -128,14 +134,15 @@ async function renderCmsRoute(snapshot: CmsReleaseSnapshot, candidate: CmsStatic
       ? snapshot.items.filter((item) => item.collectionId === collection.id && item.path).map((item) => ({ path: item.path!, title: String(item.values[collection.titleField] ?? "") }))
       : snapshot.schema.collections.flatMap((item) => {
         const collectionRoute = cmsCollectionPath(item.pathPrefix);
-        return collectionRoute ? [{ path: collectionRoute, title: item.label }] : [];
+        return collectionRoute && input.served(snapshot, "list", item.id) ? [{ path: collectionRoute, title: item.label }] : [];
       });
+    hiddenRoot = kind === "root" && !links.length && snapshot.schema.collections.some(({ pathPrefix }) => pathPrefix !== null);
     body = `<ul>${links.map((link) => `<li><a href="${escapeHtml(prefix + link.path)}">${escapeHtml(link.title)}</a></li>`).join("")}</ul>`;
   }
   const head = await managedPublicHead({ measurementId: policy.seo.ga4MeasurementId, imageSources, inlineStyles: true });
   const seo = policy.seo, effectiveSiteName = seo.siteName ?? siteName;
   description ||= seo.description ?? "";
-  const noindex = seo.robotsPolicy === "noindex";
+  const noindex = seo.robotsPolicy === "noindex" || hiddenRoot;
   const ogImageCandidate = seo.defaultOgImage && (/^https:\/\//iu.test(seo.defaultOgImage)
     ? seo.defaultOgImage : `${prefix}${seo.defaultOgImage}`);
   const ogImage = ogImageCandidate && (include(ogImageCandidate) ? ogImageCandidate : undefined);
@@ -151,7 +158,7 @@ async function renderCmsRoute(snapshot: CmsReleaseSnapshot, candidate: CmsStatic
   const alternatives: { locale: string; url: string }[] = [];
   for (const other of input.alternates.slice(0, 3)) {
     const otherPath = routePath(other, kind, candidate.collectionId, candidate.itemId);
-    if (otherPath) alternatives.push({ locale: other.locale.toLowerCase(), url: `${origin}${prefix}${otherPath}` });
+    if (otherPath && input.served(other, kind, candidate.collectionId, candidate.itemId)) alternatives.push({ locale: other.locale.toLowerCase(), url: `${origin}${prefix}${otherPath}` });
   }
   let links = "";
   if (!noindex && alternatives.length > 1) {
@@ -183,16 +190,51 @@ export async function prepareManagedCmsStaticRoutes(input: {
   readonly prefix: string;
   readonly siteName: string;
   readonly policy?: ManagedPublicPolicy;
+  /** 詳細テンプレートが表す項目はテンプレートの URL へ転送し、その言語の一覧を出さない。 */
+  readonly detailRoutes?: ManagedCmsDetailRoutes;
 }) {
   const policy = input.policy ?? emptyManagedPublicPolicy();
+  const detail = input.detailRoutes;
   const candidates = await Promise.all(input.snapshots.map(async (snapshot) => ({ snapshot, routes: await routeCandidates(snapshot) })));
   const previousPaths = new Map(input.previousRoutes.map((route) => [route.path, route]));
+  const detailPath = (locale: string, collectionId?: string, itemId?: string) => collectionId && itemId
+    ? detail?.items.get(managedCmsItemRouteKey(locale, collectionId, itemId)) : undefined;
+  const templated = new Set([...detail?.collections ?? []].map((key) => key.slice(key.indexOf("\u0000") + 1)));
+  // 一覧は汎用の詳細へ案内する。その言語にテンプレートがあるか、別の言語のテンプレートに譲って汎用の詳細が残らなければ出さない。
+  const listed = (snapshot: CmsReleaseSnapshot, collectionId: string) => !detail?.collections.has(managedCmsCollectionKey(snapshot.locale, collectionId))
+    && (!templated.has(collectionId) || snapshot.items.some((item) => item.collectionId === collectionId && item.path
+      && !detailPath(snapshot.locale, collectionId, item.itemId)));
+  const routeKey = (locale: string, kind: RouteKind, collectionId = "", itemId = "") => [locale, kind, collectionId, itemId].join("\u0000");
+  const candidateKeys = new Map(candidates.flatMap(({ routes }) => routes.map((route) =>
+    [routeKey(route.locale, route.kind, route.collectionId, route.itemId), `${route.pageId}\u0000${route.locale}`] as const)));
+  const included = candidates.flatMap(({ snapshot, routes }) => {
+    const chosen = routes.filter((route) => !input.includeRoute || input.includeRoute(route));
+    // 一覧を作り直すと入口に並ぶ一覧も変わる。CMS を公開した言語では、入口を新しい release の目印にする。
+    const root = chosen.some(({ kind }) => kind === "list") || snapshot.locale === input.updatedLocale
+      ? routes.filter((route) => route.kind === "root" && !chosen.includes(route)) : [];
+    return [...root, ...chosen].map((route) => ({ snapshot, route }));
+  });
+  const includedKeys = new Set(included.map(({ route }) => `${route.pageId}\u0000${route.locale}`));
+  const previousKeys = new Set(input.previousRoutes.map(({ pageId, locale }) => `${pageId}\u0000${locale}`));
+  // 公開後に残る route。今回作り直す route は詳細テンプレートとの関係で決め、それ以外は前回の公開のまま残る。
+  // CMS の入口は公開中の release の目印なので常に出す。
+  const served: ServedRoute = (snapshot, kind, collectionId, itemId) => {
+    const key = candidateKeys.get(routeKey(snapshot.locale, kind, collectionId, itemId));
+    if (!key) return false;
+    if (input.includeRoute && !includedKeys.has(key)) return previousKeys.has(key);
+    if (kind === "item") return !detailPath(snapshot.locale, collectionId, itemId);
+    return kind !== "list" || listed(snapshot, collectionId ?? "");
+  };
+  const redirects: ManagedSiteRedirect[] = included.flatMap(({ route }) => {
+    const toPath = route.kind === "item" ? detailPath(route.locale, route.collectionId, route.itemId) : undefined;
+    return toPath ? [{ locale: route.locale, fromPath: route.path, toPath }] : [];
+  });
   async function* renderRoutes(breadcrumbPages: ManagedBreadcrumbPages): AsyncGenerator<PublishedRouteInput> {
-    for (const { snapshot, routes } of candidates) for (const route of routes) {
-      if (input.includeRoute && !input.includeRoute(route)) continue;
+    for (const { snapshot, route } of included) {
+      if (!served(snapshot, route.kind, route.collectionId, route.itemId)) continue;
       try {
         const rendered = await renderCmsRoute(snapshot, route, { origin: input.origin, prefix: input.prefix, siteName: input.siteName,
-          policy, alternates: input.snapshots, breadcrumbPages });
+          policy, alternates: input.snapshots, breadcrumbPages, served });
         const previous = previousPaths.get(route.path);
         const lastModified = snapshot.locale !== input.updatedLocale && previous?.pageId === route.pageId ? previous.lastModified : undefined;
         const { kind: _kind, collectionId: _collectionId, itemId: _itemId, ...metadata } = route;
@@ -204,9 +246,11 @@ export async function prepareManagedCmsStaticRoutes(input: {
       }
     }
   }
-  const pages = candidates.flatMap(({ routes }) => routes.map(({ locale, path, title }) =>
-    ({ locale, path, ...(title === undefined ? {} : { title }), noindex: policy.seo.robotsPolicy === "noindex" })));
-  const routeKeys = candidates.flatMap(({ routes }) => routes.filter((route) => !input.includeRoute || input.includeRoute(route))
-    .map(({ pageId, locale }) => ({ pageId, locale })));
-  return { renderRoutes, pages, routeKeys };
+  const pages = candidates.flatMap(({ snapshot, routes }) => routes.filter((route) => served(snapshot, route.kind, route.collectionId, route.itemId))
+    .map(({ locale, path, title }) => ({ locale, path, ...(title === undefined ? {} : { title }), noindex: policy.seo.robotsPolicy === "noindex" })));
+  // 出さない route も置換対象に含め、前回の公開に残る汎用 route を外す。
+  const routeKeys = included.map(({ route: { pageId, locale } }) => ({ pageId, locale }));
+  /** 今回作り直す汎用 route のパス。前回の公開で同じパスに作った転送は、今回の `redirects` で置き換える。 */
+  const staticPaths = new Set(included.map(({ route }) => route.path));
+  return { renderRoutes, pages, routeKeys, redirects, staticPaths };
 }
