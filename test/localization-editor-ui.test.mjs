@@ -343,7 +343,7 @@ test("the retired per-page target review setting is not shown, and a stored fals
   try {
     await showInspector("page");
     assert.equal(document.body.textContent.includes("サブ言語は確認してから公開"), false);
-    assert.equal([...document.querySelectorAll("label.e-check")].some((node) => node.textContent.includes("共通の枠を表示しない")), false,
+    assert.equal([...document.querySelectorAll("label.e-check")].some((node) => node.textContent.includes("ヘッダー・フッターを表示しない")), false,
       "the source-only frame setting is hidden in translated page mode");
   } finally { await target.cleanup(); }
 });
