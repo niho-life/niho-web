@@ -5,10 +5,11 @@ Studio-native site の公開出力を、編集・書込みを持つ Studio Worke
 ## 現在の縦切り
 
 - 固定ページと CMS route を公開すると、版付き R2 正本または CMS release snapshot から HTML とサイト共通の SEO 出力を生成し、HTML・sitemap・robots.txt・llms.txt と manifest を内容 hash 付きの R2 key で保存します。[ページ正本と操作](studio-managed-sites.md#ページ正本と操作)
-- 公開時はサイト全体を順に再生成します。指定したページだけ下書きを使い、それ以外は公開中の版から作ります。HTMLが同じURLは既存の生成物を参照し、共通設定の再生成では sitemap の `lastmod` を維持します。
+- 公開時はサイト全体を順に再生成します。指定したページだけ下書きを使い、それ以外は公開中の版から作ります。HTMLが同じURLは既存の生成物を参照し、共通設定の再生成では sitemap の `lastmod` を維持します。CMS 詳細の `lastmod` は、表す項目の版が変わったときだけ変えます。別の項目の公開で CMS release が変わり、同じ公開で枠や共通設定が変わっても、項目の版が同じページは前回の `lastmod` のままです。
 - CMS の予約公開を含む release は、CMS release pointer と公開 manifest pointer を同一 D1 batch で更新します。生成に失敗した URL があればどちらも切り替えません。
 - manifest は、その公開で使った言語ごとの CMS release（`cmsReleases`）を持ちます。公開中の CMS の版（未公開の変更一覧と次の公開の土台）はこの値で決め、公開 route からは逆引きしません。値を持たない古い manifest では CMS の公開版を使います。
 - 公開 Worker は manifest を読むとき、知らない項目を無視し、知っている項目だけを形まで確かめます。後の版の Studio が項目を足しても、切り戻した公開 Worker が配信を続けられます。言語ごとの CMS release（`cmsReleases`）は形だけを確かめ、配信には使いません。
+- 公開設定（`publicPolicy`。埋め込み先・素材の配信元・SEO）も同じく、manifest の写しも D1 に保存した設定も、知らない項目を無視して読みます。書込みの入力（サイト設定の保存）は、今までどおり項目の完全一致で確かめます。公開に使う設定を読めないときは、GA4・SEO・CSP を落としたまま公開せず、理由を返して公開を止めます。
 - 1ページ公開の結果には変わった URL・処理時間・SEO 警告を含めます。Studio は URL と警告の件数・先頭3件を表示し、`niho-edit --studio publish` の JSON 応答は警告一覧を保持します。
 - slashの有無だけが異なる公開URLは正規routeへ `301` で転送し、query stringを保ちます。HTMLを入力にする単独の検査関数は [公開HTMLのSEO検査](managed-html-seo-checks.md) を参照してください。
 - `managed_site_publication_state` の manifest pointer は D1 の version を条件に更新します。pointer が変わっていた公開は `409` になり、保存済みの古い manifest で新しい公開を上書きしません。
@@ -17,6 +18,7 @@ Studio-native site の公開出力を、編集・書込みを持つ Studio Worke
 - 検証hostまたはサイト全体をnoindexにしたhostは、ページと応答headerに `noindex, nofollow` を付け、`robots.txt` はクロールを許可します。クローラーがページの noindex を読める状態を保ち、sitemap と llms の一覧は空にします。noindex応答にも本文に対応する ETag を付けます。robots.txtでURLを拒否すると、クローラーが noindex を確認できずURLだけ検索結果に残ることがあります（[Google Search Central](https://developers.google.com/search/docs/crawling-indexing/robots/intro)、[noindexの適用条件](https://developers.google.com/search/docs/crawling-indexing/block-indexing)）。
 - `managed_site_hosts` は hostname と path prefix を site に結び付けます。verification host には `noindex=1` を保存し、200・304・307・404・503 の全応答に `X-Robots-Tag: noindex, nofollow` を付けます。
 - 公開 manifest の明示した固定 redirect は、同じ path に公開 route がある場合も優先します。ただし転送先が大文字小文字の正規化で同じ公開 routeへ戻る場合は、301ループを避けるためその routeを返します。CMS の path 変更で旧 path が新 URL として再利用される場合は、CMS 公開時に旧 redirect source を除きます。転送一覧を保存すると、一覧の転送を公開 manifest にすぐ反映します。保存前の一覧と転送元・転送先が一致しない公開中の転送（CMS の path 変更や詳細テンプレートが作った転送）は残し、公開時と同じく、同じ転送元では一覧の転送より優先します。
+- 公開 route も転送も無い `.html` 付きのパス（移行前のサイトの `/index.html`・`/about.html`・`/en/index.html`）は、拡張子（と末尾の `/index`）を外したパスへ 301 で転送します。外したパスに転送があればその転送先へ、無ければ公開 route（大文字小文字だけが違う route を含む）へ、1回で転送します。どれも無ければ 404 です。クエリは保ちます。
 - HTML は `Cache-Control: no-cache` と digest の ETag を返します。検証hostもETag再検証を使います。
 - 公開画像は、許可済みメディア origin の JPEG / PNG / WebP / AVIF に限り、HTML に `width=auto,format=auto` の fallback URL と幅別の `srcset` を出します。`sizes` は既定で `100vw` です。幅別候補は 320〜2560 CSS px で、Client Hints を使わない iPhone などでも表示幅に応じた画像を選べます。画像そのものの幅が素材の記録（移行した素材の目録・Studio に上げた素材・CMS の公開素材）で分かるときは、それより狭い候補と、その幅ちょうどの候補だけを出します（変換は拡大しないため、広い候補はブラウザに画像を小さく描かせる）。Studio に上げた画像は、PNG・JPEG・GIF・WebP・AVIF の寸法を上げたときに記録します。`loading="lazy"` が明示された画像を除き、本文の最初の画像には `fetchpriority="high"` を付けます。ページに `main` があれば本文は `main` の中で、その前（共通の枠のヘッダーなど）の画像は最初の画面に出るため、遅延読み込みも優先度も付けません。それ以外の画像には指定がない場合 `loading="lazy"` と `decoding="async"` を付けます。URL で置いた画像（CMS の本文など）に `width`・`height` が無ければ、同じ URL の素材（移行した素材の目録・Studio に上げた素材・CMS の公開素材）の寸法を出し、読み込み前に縦横比を決めます。明示された `loading` と `decoding` は保持します。GIF と許可外 origin は変換しません。[独自ドメインの切替と切戻し](site-domain-cutover-runbook.md)
 - 公開HTMLは編集画面のキャンバスと同じく `body` の余白を 0 にし、閉じた `details` の `summary` 以外を隠します（`details` に `display` を指定しても開閉が効くようにするため）。共通の枠のあるページの reset は [サイト共通のスタイル](site-styles-contract.md) のとおりです。

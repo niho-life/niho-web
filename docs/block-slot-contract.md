@@ -75,7 +75,7 @@ const blocks = {
 領域の CSS は文書の scope の下に、ノード単位で生成します。
 
 ```css
-[data-nw-key="…"] [data-nw-owner="…"][data-nw-node="cards"] [data-nw-slot="title"]{color:var(--nw-accent);font-size:18px;}
+[data-nw-key="…"] .<cardsのclass>.<cardsのclass> [data-nw-slot="title"]{color:var(--nw-accent);font-size:18px;}
 ```
 
 - 属性 selector を3つ重ねるため、ブロックの class による既定の見た目より優先されます。ブロックが `style` 属性（インライン）で指定したプロパティは上書きできないため、スタッフに変えさせるプロパティは class で指定してください。

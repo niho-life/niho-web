@@ -3,6 +3,7 @@
 import { Component, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { EditorPageRenderer, EditorSitePageRenderer } from "./editor-renderer.js";
+import { NodeOwnerAttributesContext } from "./react.js";
 import { parsePageDocument } from "./document.js";
 import { CmsBindingsPanel } from "./editor-cms-bindings.js";
 import { canvasCss, pageScopeKey } from "./css.js";
@@ -595,7 +596,7 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
         .nw-text-toolbar{position:fixed;z-index:2147483001;right:12px;top:12px;display:flex;gap:4px;align-items:center;padding:6px;border:1px solid ${uiColor.borderStrong};background:${uiColor.bg};color:${uiColor.text};border-radius:8px;font:12px Inter,"Noto Sans JP",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}.nw-text-toolbar button,.nw-text-toolbar input{font:inherit;color:inherit;border:1px solid ${uiColor.borderStrong};border-radius:6px;background:${uiColor.bg};padding:5px 7px}.nw-text-toolbar input{width:170px}.nw-text-toolbar .nw-text-hint{padding:0 4px;color:${uiColor.textSub};font-size:11px;white-space:nowrap}.nw-text-toolbar .problem{color:${uiColor.danger}}`}</style>
       <style>{canvasAssetCss + canvasSpacingCss}</style>
       {!preview && <style>{"iframe[data-nw-node]{pointer-events:none}"}</style>}
-      <PreviewBoundary document={rendered}>{PreviewComponent ? <PreviewComponent document={rendered} baseVersion={baseVersion} {...(historyRevision ? { historyRevision } : {})} width={width} breakpoint={breakpoint} mode={mode} readOnly={!editable || preview} blocks={blocks} assets={assets} {...(presentation ? { presentation } : {})} {...(externalFramePolicy ? { externalFramePolicy } : {})} {...(blankEmbeds ? { blankEmbeds } : {})} {...(xPostFrameUrl ? { xPostFrameUrl } : {})}>{defaultPreview}</PreviewComponent> : defaultPreview}</PreviewBoundary>
+      <NodeOwnerAttributesContext.Provider value={true}><PreviewBoundary document={rendered}>{PreviewComponent ? <PreviewComponent document={rendered} baseVersion={baseVersion} {...(historyRevision ? { historyRevision } : {})} width={width} breakpoint={breakpoint} mode={mode} readOnly={!editable || preview} blocks={blocks} assets={assets} {...(presentation ? { presentation } : {})} {...(externalFramePolicy ? { externalFramePolicy } : {})} {...(blankEmbeds ? { blankEmbeds } : {})} {...(xPostFrameUrl ? { xPostFrameUrl } : {})}>{defaultPreview}</PreviewComponent> : defaultPreview}</PreviewBoundary></NodeOwnerAttributesContext.Provider>
       <style>{motionCss}</style>
       {dropPlace && <div aria-hidden className={`nw-drop-marker${dropPlace.marker.inside ? " inside" : ""}`} style={{ left: dropPlace.marker.left, top: dropPlace.marker.top, width: dropPlace.marker.width, height: dropPlace.marker.height }} />}
       {canResize && handleRect && resizePath && <button type="button" className="nw-resize-handle" aria-label="ドラッグして要素のサイズを変更" title={`${Math.round(handleRect.width)} × ${Math.round(handleRect.height)} px`} style={{ left: handleRect.left + handleRect.width - 7, top: handleRect.top + handleRect.height - 7 }}
@@ -1863,6 +1864,7 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
     : resolvePageStylesForEditor(detachRemovedSiteStyles(rawDocument, session?.siteStyles ?? {}, activeSiteStyles), activeSiteStyles)) : undefined,
   [rawDocument, master, activeSiteStyles, siteStylesReady, session?.siteStyles]);
   const documentKey = document ? JSON.stringify([document.siteId, document.pageId, document.locale, masterId]) : "";
+  const [cmsPanelKey, setCmsPanelKey] = useState("");
   const selection = document ? pathForNodeId(document, selectedId) : null;
   const entries = useMemo(() => document ? walkNodes(document) : [], [document]);
   const nodesById = useMemo(() => new Map(entries.flatMap((entry) => entry.node.type === "text" ? [] : [[entry.node.id, entry] as const])), [entries]);
@@ -2665,8 +2667,10 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
           <option value="element" disabled={!node}>要素</option><option value="page">{masterId || isSiteComponent ? "コンポーネント" : "ページ"}</option><option value="site">サイト</option>{targetMode && <option value="localization">翻訳</option>}
         </select></label><PanelToggle side="right" open onClick={() => setRightPanelOpen(false)} />
       </div>
-      {adapter.cmsBindings && session?.cmsBindings !== undefined && document && !masterId && !targetMode && !isSiteComponent && !historyMode &&
-        <CmsBindingsPanel key={documentKey} adapter={adapter.cmsBindings} target={session.target} document={document} version={session.version}
+      {/* CMS は、CMS を使っているページ（テンプレート・一覧）でだけ常に出す。使っていないページでは「ページ」を開いたときだけ出し、開いた後は残す。 */}
+      {adapter.cmsBindings && session?.cmsBindings !== undefined && document && !masterId && !targetMode && !isSiteComponent && !historyMode
+        && (session.cmsBindings !== null || inspector === "page" || cmsPanelKey === documentKey) &&
+        <CmsBindingsPanel key={documentKey} onOpen={() => setCmsPanelKey(documentKey)} adapter={adapter.cmsBindings} target={session.target} document={document} version={session.version}
           saved={session.cmsBindings} {...(page?.path === undefined ? {} : { path: page.path })}
           {...(node?.type === "element" ? { selectedNode: node.id } : {})} disabled={editBlocked || hasInput}
           insertTemplate={() => {

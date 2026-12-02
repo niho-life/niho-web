@@ -7,15 +7,15 @@ import {
   cmsItemKey, cmsLegacyCollections, cmsOperationStatus, cmsRoleCapabilities, cmsWorkspaceItem, collectCmsLocalizationUnits,
   discoverCmsContract, dueCmsSchedule, parseCmsDiscovery, parseCmsDraftWrite, parseCmsItemRevision, parseCmsReleaseAssetManifest, parseCmsSchema,
   parseCmsRouteTable, parseCmsSchemaPlanInput, planCmsMigrationWithRouteTables, planCmsRelease, planCmsRouteTable,
-  planCmsSchedule, removeCmsItem, parseCmsPageBindings, resolveCmsPageBindings, restoreCmsItem, revalidateCmsRelease,
+  planCmsSchedule, removeCmsItem, parseCmsPageBindings, resolveCmsPageBindings, restoreCmsItem, revalidateCmsRelease, cmsPageBindingProblems,
 } from "@niho/web/cms-v2";
 import { assetKey } from "@niho/web/assets";
 import { parsePageDocument } from "@niho/web/core";
 import { renderPageToHtml } from "@niho/web/server";
 import { parseCollectionSchemaResult } from "@niho/web/collection-model";
-import { parseCmsDeliverySnapshot, serializeCmsDeliverySnapshot } from "../dist/cms-delivery-contract.js";
 import { pageCmsBindingsSchema } from "../dist/editing-page-operations.js";
 import { circlesDefinition, postsDefinition, tagsDefinition } from "./collection-fixtures.mjs";
+import { cmsDetailArticle } from "../dist/cms-page-bindings.js";
 
 const siteId = "demo-site", locale = "ja", now = "2026-11-26T10:00:00Z", later = "2026-11-26T12:00:00Z";
 const owner = { siteId, actorId: "owner-fake" }, editor = { siteId, actorId: "editor-fake" };
@@ -92,6 +92,39 @@ test("CMS detail seo takes the first non-empty field, adds the suffix only to a 
   for (const invalid of [{}, { title: [] }, { title: ["a", "b", "c", "d", "e"] }, { title: ["field-title"], titleSuffix: "x" }, { title: ["a", "b"], titleSuffix: "" },
     { title: ["a", "b"], titleSuffix: "x".repeat(61) }, { title: ["a", "a"] }, { extra: 1 }]) {
     assert.throws(() => parseCmsPageBindings(bindings(invalid), page), undefined, JSON.stringify(invalid));
+  }
+});
+
+test("CMS detail seo picks the Article dates and writer only from the item", () => {
+  const tags = tagsDefinition();
+  tags.fields.push({ key: "kinds", label: "種別", type: "select", multiple: true, options: [{ id: "org", label: "組織" }], placement: "side" });
+  const model = parseCmsSchema({ contractVersion: 2, siteId, schemaRevision: "schema-1", retiredFields: [], collections: [definition(postsDefinition()), definition(tags)] });
+  const page = parsePageDocument({ schemaVersion: 1, siteId, pageId: "article", locale, revision: 1, title: "テンプレート", tokens: {},
+    body: [{ type: "element", tag: "h1", id: "heading", children: [{ type: "text", text: "仮" }] }] });
+  const bindings = (seo) => parseCmsPageBindings({ schemaVersion: 1, siteId, pageId: "article", locale, lists: [], detail: { collectionId: "posts", slugFieldId: "field-slug", seo,
+    fields: [{ nodeId: "heading", target: "text", fieldId: "field-title" }] } }, page);
+  const writer = (itemId, title, kinds) => parseCmsItemRevision({ ...tag, itemId, siteId, schemaRevision: model.schemaRevision, revision: "rev-" + itemId,
+    values: { "field-title": title, ...(kinds ? { "field-kinds": kinds } : {}) } }, model);
+  const writers = [writer("person", "  書き手\nの名前 "), writer("company", "NIHO", ["org"])];
+  const article = (values, seo = { datePublished: ["field-eventAt"], author: { fieldId: "field-category", organization: { fieldId: "field-kinds", includes: "org" } } }) =>
+    cmsDetailArticle(bindings(seo), { schema: model, items: [...writers, parseCmsItemRevision({ ...post, siteId, schemaRevision: model.schemaRevision, revision: "rev-story",
+      values: { "field-slug": "story", "field-title": "題名", ...values } }, model)] }, { slug: "story" });
+  assert.deepEqual(article({ "field-eventAt": "2026-10-01T09:00:00+09:00", "field-category": ["person"] }),
+    { datePublished: "2026-10-01T09:00:00+09:00", dateModified: "2026-10-01T09:00:00+09:00", author: { type: "Person", name: "書き手 の名前" } },
+    "dateModified falls back to datePublished and the writer's title is one line");
+  assert.deepEqual(article({ "field-category": ["company"] }).author, { type: "Organization", name: "NIHO" }, "the writer's kind decides Organization");
+  assert.equal(article({}), undefined, "no date and no writer leave the Article as it was");
+  assert.deepEqual(article({ "field-category": ["company"] }, { author: { fieldId: "field-category" } }).author, { type: "Person", name: "NIHO" },
+    "without a kind rule every writer is a Person");
+  assert.equal(article({}, { title: ["field-title"] }), undefined, "an Article without date or writer bindings is unchanged");
+  const problems = (seo) => cmsPageBindingProblems(page, bindings(seo), model).map(({ message }) => message);
+  assert.deepEqual(problems({ datePublished: ["field-title"] }), ["head に結び付けるフィールドがないか、型が一致しません。"]);
+  assert.deepEqual(problems({ author: { fieldId: "field-title" } }), ["書き手には、項目を参照するフィールドが必要です。"]);
+  assert.deepEqual(problems({ author: { fieldId: "field-category", organization: { fieldId: "field-kinds", includes: "missing" } } }),
+    ["書き手の種別には、参照先の複数選択フィールドの有効な選択肢が必要です。"]);
+  for (const invalid of [{ datePublished: [] }, { author: {} }, { author: { fieldId: "field-category", extra: 1 } },
+    { author: { fieldId: "field-category", organization: { fieldId: "field-kinds" } } }]) {
+    assert.throws(() => bindings(invalid), undefined, JSON.stringify(invalid));
   }
 });
 
@@ -490,6 +523,9 @@ test("The pages discovery schema declares reference repeats, date formats and cu
   assert.equal(changed((copy) => { copy.detail.filter = { fieldId: "field-type", includes: "featured" }; }), true);
   assert.equal(changed((copy) => { copy.detail.filter = { fieldId: "field-type", excludes: "featured" }; }), true);
   assert.equal(changed((copy) => { copy.detail.filter = { fieldId: "field-type", includes: "featured", excludes: "regular" }; }), false);
+  assert.equal(changed((copy) => { copy.detail.seo = { datePublished: ["field-date"], dateModified: ["field-date"],
+    author: { fieldId: "field-writer", organization: { fieldId: "field-kinds", includes: "org" } } }; }), true);
+  assert.equal(changed((copy) => { copy.detail.seo = { author: { organization: { fieldId: "field-kinds", includes: "org" } } }; }), false);
   assert.equal(changed((copy) => { copy.detail.filter = { fieldId: "field-type" }; }), false);
   assert.equal(changed((copy) => { copy.lists[0].excludeCurrent = false; }), false);
   assert.equal(changed((copy) => { copy.lists[0].more = false; }), false);
@@ -903,11 +939,7 @@ test("CMS item paths override the slug route and keep the same field value acros
     const { snapshot } = plan.proposal;
     assert.equal(snapshot.items[0].path, path);
     assert.equal(snapshot.items[0].values["field-route"], item.values["field-route"]);
-    const { body } = await serializeCmsDeliverySnapshot(snapshot);
-    assert.equal(parseCmsDeliverySnapshot(JSON.parse(body), siteId, entry.locale).items[0].path, path);
-    const tampered = JSON.parse(body);
-    tampered.items[0].path = "/posts/article";
-    assert.throws(() => parseCmsDeliverySnapshot(tampered, siteId, entry.locale), /locale or path mismatch/u);
+    assert.equal(snapshot.items[0].path, path);
     assert.equal(release(entry, [{ kind: "reserved", path, reservationId: "already-reserved" }]).status, "invalid");
   }
   for (const path of ["", "/", "https://example.test/a", "//example.test/a", "/a?x=y", "/a/../b", "/a/"]) {

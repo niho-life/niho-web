@@ -175,9 +175,10 @@
 .studio-editor-note button{margin-top:12px}.studio-kamakura-scope{display:flex;align-items:flex-start;justify-content:space-between;gap:24px;background:var(--nw-surface)}.studio-kamakura-scope nav{display:flex;flex:none;flex-wrap:wrap;gap:8px}.studio-kamakura-scope a{border:1px solid var(--nw-border-strong);border-radius:var(--nw-radius);padding:8px 12px;background:var(--nw-bg);color:var(--nw-text);font-size:13px;font-weight:600;text-decoration:none}
 .studio-editor-empty{background:var(--nw-surface)}.studio-legacy-pages>div{margin-bottom:12px}.studio-legacy-pages ul{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:7px;margin:0;padding:0;list-style:none}.studio-legacy-pages li{display:flex;min-width:0;align-items:baseline;justify-content:space-between;gap:12px;padding:8px 10px;border-radius:var(--nw-radius);background:var(--nw-surface)}.studio-legacy-pages li span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.studio-legacy-pages code{flex:none;color:var(--nw-text-sub);font-size:var(--nw-font-size-label)}
 .studio-editor>.nw-editor{max-width:1560px;margin:0 auto;border-radius:var(--nw-radius-lg)}
-.studio-app.studio-editor-shell{position:fixed;inset:0;z-index:20;display:flex;min-width:320px;flex-direction:column;overflow:hidden;background:var(--nw-surface);color:var(--nw-text)}
+/* 編集画面の外枠は画面に固定する。clip にして、ページの行などの scrollIntoView で外枠ごと動かないようにする（#678）。 */
+.studio-app.studio-editor-shell{position:fixed;inset:0;z-index:20;display:flex;min-width:320px;flex-direction:column;overflow:clip;background:var(--nw-surface);color:var(--nw-text)}
 .studio-editor-shell>.studio-shell-header{display:none}
-.studio-editor-shell>.studio-editor-content{display:flex;width:100%;max-width:none;height:100%;min-height:0;flex:1;margin:0;padding:0;overflow:hidden}
+.studio-editor-shell>.studio-editor-content{display:flex;width:100%;max-width:none;height:100%;min-height:0;flex:1;margin:0;padding:0;overflow:clip}
 .studio-editor-content>.studio-editor{display:flex;width:100%;height:100%;min-height:0;flex:1;flex-direction:column;overflow:hidden}
 .studio-editor-content>.studio-editor>.nw-editor{max-width:none;height:100%;min-height:0;flex:1;margin:0;border-radius:0}
 .studio-editor-performance{flex:none;padding:6px 12px;border-top:1px solid var(--nw-border);background:var(--nw-surface);font-size:12px}
@@ -259,3 +260,31 @@
 .studio-native-cms-schema button { min-height: 2.5rem; border: 1px solid var(--nw-border); border-radius: var(--nw-radius); background: var(--nw-surface-2); padding: .45rem .75rem; color: var(--nw-text); font: inherit; cursor: pointer; }
 .studio-native-cms-schema button:focus-visible, .studio-native-cms-schema input:focus-visible, .studio-native-cms-schema select:focus-visible, .studio-native-cms-schema textarea:focus-visible { outline:2px solid var(--nw-focus); outline-offset:2px; }
 .studio-native-cms-schema button:disabled { opacity: .55; cursor: not-allowed; }
+/* エディタ左上の「未公開の変更」。開いた中身はページ一覧の上に浮かせ、ヘッダーの高さを変えない（#678）。 */
+.studio-managed-editor .e-project-context{position:relative}
+.studio-publication-panel{min-width:0}
+.studio-publication-panel>summary{display:flex;align-items:center;gap:4px;height:30px;padding:0 6px;border-radius:var(--nw-radius-sm);color:var(--nw-text);font-size:var(--nw-font-size-label);font-weight:600;white-space:nowrap;list-style:none;cursor:pointer}
+.studio-publication-panel>summary::-webkit-details-marker{display:none}
+.studio-publication-panel>summary::after{content:"";width:6px;height:6px;margin:-3px 0 0 2px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(45deg)}
+.studio-publication-panel[open]>summary::after{margin-top:3px;transform:rotate(225deg)}
+.studio-publication-panel>summary:hover{background:var(--nw-hover)}
+.studio-publication-panel>summary:focus-visible{outline:2px solid var(--nw-focus);outline-offset:2px}
+.studio-publication-popover{position:absolute;top:calc(100% + 4px);left:8px;right:8px;z-index:40;display:grid;gap:10px;max-height:min(70dvh,560px);overflow:auto;padding:12px;border:1px solid var(--nw-border);border-radius:var(--nw-radius-lg);background:var(--nw-bg);color:var(--nw-text);font-size:var(--nw-font-size-label);font-weight:400;line-height:1.5;white-space:normal}
+.studio-publication-popover p{margin:0}
+.studio-publication-popover ul,.studio-publication-popover ol{display:grid;gap:8px;margin:0;padding:0;list-style:none}
+.studio-publication-changes>li{display:grid;gap:2px;min-width:0}
+.studio-publication-changes strong{overflow:hidden;font-weight:600;text-overflow:ellipsis;white-space:nowrap}
+.studio-publication-changes span{color:var(--nw-text-sub);font-size:var(--nw-font-size-sub)}
+.studio-publication-changes a{color:var(--nw-accent);overflow-wrap:anywhere}
+.studio-publication-popover button{justify-self:start;height:28px;padding:0 10px;border:1px solid var(--nw-border-strong);border-radius:var(--nw-radius);background:var(--nw-bg);color:var(--nw-text);font:inherit;cursor:pointer}
+.studio-publication-popover button:hover:not(:disabled){background:var(--nw-hover)}
+.studio-publication-popover button:disabled{cursor:not-allowed;opacity:.5}
+.studio-publication-popover button.studio-publication-publish{border-color:var(--nw-accent);background:var(--nw-accent);color:var(--nw-bg);font-weight:600}
+.studio-publication-popover button.studio-publication-publish:hover:not(:disabled){border-color:var(--nw-accent-strong);background:var(--nw-accent-strong)}
+.studio-publication-popover details>summary{color:var(--nw-text-sub);cursor:pointer}
+.studio-publication-history>ol{margin-top:8px}
+.studio-publication-history>ol>li{display:grid;gap:4px;padding-top:8px;border-top:1px solid var(--nw-border)}
+.studio-publication-history-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px}
+.studio-publication-history-head span{color:var(--nw-text-sub);font-size:var(--nw-font-size-sub)}
+.studio-publication-history-head .studio-publication-current{color:var(--nw-text);font-weight:600}
+.studio-publication-history-head .studio-publication-current::before{content:"";display:inline-block;width:6px;height:6px;margin-right:4px;border-radius:var(--nw-radius-pill);background:var(--nw-live);vertical-align:1px}
