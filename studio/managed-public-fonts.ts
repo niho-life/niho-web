@@ -105,3 +105,54 @@ export function managedFontSourcesForPage(document: PageDocument, siteStyles: Si
   for (const family of usedFontFamilies(document, siteStyles)) for (const source of stylesheet.families.get(family) ?? []) sources.add(source);
   return [...sources];
 }
+
+/** 公開物の横に置く、family ごとに描く字の記録の版。集め方を変えたら上げる。 */
+export const MANAGED_FONT_TEXT_VERSION = 1;
+export type ManagedFontText = { readonly v: typeof MANAGED_FONT_TEXT_VERSION; readonly families: Readonly<Record<string, string>> };
+export const managedFontTextKey = (htmlArtifactKey: string) => htmlArtifactKey.replace(/\.html$/u, ".font-text.json");
+
+/**
+ * ページ（枠を含む、解決後の文書）で、サイトの fonts に定義した family ごとに描く字を集める（和文のサブセットを作る材料）。
+ * family は親から継承し、ノードと文字スタイルの base に書体があれば継承を切る。幅ごとの書体はすべて数え、
+ * family の並び（`Nunito, KS Maru L`）に含まれる family にも数える（多めに入れる側）。部品の props の文字列も入れる。
+ * 返り値は、小文字の family 名 → 字（code point 順、重複なし）。字が無い family は入れない。
+ */
+export function managedFontText(document: PageDocument, siteStyles: SiteStyles | undefined): ManagedFontText | null {
+  const defined = new Set((siteStyles?.fonts ?? []).map(({ family }) => family.toLowerCase()));
+  if (!defined.size) return null;
+  const chars = new Map<string, Set<string>>();
+  const names = (values: readonly (StyleValue | undefined)[]) => values.flatMap((value) => {
+    const family = typeof value === "object" ? (document.tokens[value.token] ?? siteStyles?.tokens?.[value.token])?.value : value;
+    return typeof family === "string" ? family.split(",").map((name) => name.trim().toLowerCase()).filter((name) => defined.has(name)) : [];
+  });
+  const responsive = (style: { responsive?: TextStyle["responsive"] } | undefined) => (style?.responsive ?? []).map(({ declarations }) => declarations.fontFamily);
+  const add = (families: ReadonlySet<string>, text: string) => {
+    if (!families.size) return;
+    for (const family of families) {
+      let set = chars.get(family);
+      if (!set) chars.set(family, set = new Set());
+      for (const char of text) if (char.codePointAt(0)! >= 0x20) set.add(char);
+    }
+  };
+  const strings = (value: unknown): string[] => typeof value === "string" ? [value]
+    : Array.isArray(value) ? value.flatMap(strings) : value && typeof value === "object" ? Object.values(value).flatMap(strings) : [];
+  const visit = (nodes: readonly PageNode[], inherited: ReadonlySet<string>) => {
+    for (const node of nodes) {
+      if (node.type === "text") { add(inherited, node.text); continue; }
+      const style = node.style, textStyle = style?.textStyle ? document.textStyles?.[style.textStyle] ?? siteStyles?.textStyles?.[style.textStyle] : undefined;
+      // CSS は文字スタイル → ノードの順に出るので、ノードの base はどの幅でも文字スタイルに勝つ。
+      const base = style?.base?.fontFamily !== undefined ? [style.base.fontFamily]
+        : textStyle?.base?.fontFamily !== undefined ? [textStyle.base.fontFamily, ...responsive(textStyle)] : undefined;
+      const own = new Set([...(base ? names(base) : [...inherited, ...names(responsive(textStyle))]), ...names(responsive(style))]);
+      if (node.type === "element") visit(node.children, own);
+      else add(own, strings(node.props).join(""));
+    }
+  };
+  visit(document.body, new Set());
+  if (!chars.size) return null;
+  const families: Record<string, string> = {};
+  for (const [family, set] of [...chars].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
+    families[family] = [...set].sort((a, b) => a.codePointAt(0)! - b.codePointAt(0)!).join("");
+  }
+  return { v: MANAGED_FONT_TEXT_VERSION, families };
+}

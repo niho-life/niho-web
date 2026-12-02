@@ -32,7 +32,7 @@ const migrationDirectory = new URL("../studio/migrations/", import.meta.url);
 const migrations = await Promise.all((await readdir(migrationDirectory)).filter((name) => name.endsWith(".sql")).sort().map((name) => readFile(new URL(name, migrationDirectory), "utf8")));
 const bundle = await build({
   stdin: {
-    contents: 'export { default } from "./studio/worker.ts"; export { publishedSiteRequest } from "./studio/managed-publication.ts"; export { managedCmsApi } from "./studio/managed-cms.ts"; export { CmsStore } from "./studio/managed-cms-store.ts"; export { releaseImpacts } from "./studio/managed-cms-release.ts"; export { initializePublicNihoEmbeds } from "./studio/public-niho-embeds.ts"; export { managedPublicBlocks, planManagedPublicRender } from "./studio/managed-public-policy.ts"; export { renderManagedPage } from "./studio/managed-page-publication.ts"; export { emptyManagedPublicPolicy } from "./studio/managed-embed-contract.ts"; export { inspectManagedHtmlSeo } from "./src/managed-html-seo-checks.ts"; export { readImageDimensions, studioAssetDimensions } from "./studio/managed-assets.ts";',
+    contents: 'export { default } from "./studio/worker.ts"; export { publishedSiteRequest } from "./studio/managed-publication.ts"; export { managedCmsApi } from "./studio/managed-cms.ts"; export { CmsStore } from "./studio/managed-cms-store.ts"; export { releaseImpacts } from "./studio/managed-cms-release.ts"; export { initializePublicNihoEmbeds } from "./studio/public-niho-embeds.ts"; export { managedPublicBlocks, planManagedPublicRender } from "./studio/managed-public-policy.ts"; export { renderManagedPage } from "./studio/managed-page-publication.ts"; export { emptyManagedPublicPolicy } from "./studio/managed-embed-contract.ts"; export { inspectManagedHtmlSeo } from "./src/managed-html-seo-checks.ts"; export { readImageDimensions, studioAssetDimensions } from "./studio/managed-assets.ts"; export { managedFontText } from "./studio/managed-public-fonts.ts";',
     resolveDir: fileURLToPath(new URL("..", import.meta.url))
   },
   bundle: true, format: "esm", platform: "node", target: "node22", write: false,
@@ -40,7 +40,7 @@ const bundle = await build({
   banner: { js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(`${process.cwd()}/studio-worker-test.mjs`);' }
 });
 const { default: worker, publishedSiteRequest, managedCmsApi, CmsStore, initializePublicNihoEmbeds, managedPublicBlocks, planManagedPublicRender, emptyManagedPublicPolicy,
-  renderManagedPage, inspectManagedHtmlSeo, releaseImpacts, readImageDimensions, studioAssetDimensions } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
+  renderManagedPage, inspectManagedHtmlSeo, releaseImpacts, readImageDimensions, studioAssetDimensions, managedFontText } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const jwk = { ...publicKey.export({ format: "jwk" }), kid: "managed-test", alg: "RS256", use: "sig" };
 
@@ -4870,6 +4870,31 @@ const jaFrame = () => ({
 });
 const nodeIds = (html) => [...new JSDOM(html).window.document.querySelectorAll("[data-nw-node]")].map((node) => node.getAttribute("data-nw-node"));
 
+test("published font text follows inherited, text-style and per-width fonts of the site's font families", () => {
+  const face = (family) => ({ family, sources: [{ url: `https://img.example.test/fonts/${family.replaceAll(" ", "-")}.woff2`, format: "woff2" }], display: "swap" });
+  const siteStyles = { tokens: { body: { type: "fontFamily", value: "Nunito, KS Maru L" } }, textStyles: { heading: { base: { fontFamily: "KS Maru B" } } },
+    fonts: [face("KS Maru L"), face("KS Maru B"), face("Nunito")] };
+  const element = (id, children, style, tag = "div") => ({ type: "element", id, tag, ...(style ? { style } : {}), children });
+  const text = (value) => ({ type: "text", text: value });
+  const document = { schemaVersion: 1, siteId: "s", pageId: "p", locale: "ja", revision: 1, title: "t", tokens: {}, body: [
+    element("root", [
+      element("lead", [text("海と山")]),
+      element("title", [text("見出し"), element("inner", [text("中")])], { textStyle: "heading" }, "h1"),
+      element("system", [text("端末")], { base: { fontFamily: "serif" } }),
+      element("wide", [text("幅")], { base: { fontFamily: "serif" }, responsive: [{ minWidth: 768, declarations: { fontFamily: "KS Maru B" } }] }),
+      { type: "component", id: "card", block: "card", props: { label: "部品", count: 2 } }
+    ], { base: { fontFamily: { token: "body" } } })
+  ] };
+  const result = managedFontText(document, siteStyles);
+  assert.equal(result.v, 1);
+  assert.deepEqual(Object.keys(result.families), ["ks maru b", "ks maru l", "nunito"]);
+  const set = (value) => [...new Set(value)].sort((a, b) => a.codePointAt(0) - b.codePointAt(0)).join("");
+  assert.equal(result.families["ks maru l"], set("海と山部品"));
+  assert.equal(result.families["nunito"], result.families["ks maru l"]);
+  assert.equal(result.families["ks maru b"], set("見出し中幅"));
+  assert.equal(managedFontText(document, { ...siteStyles, fonts: [] }), null);
+});
+
 testWithD1("a shared frame wraps fixed, bound detail and English-less pages once the site styles are published", async (t) => {
   const h = await fixture(t, { cms: true });
   const site = await cmsSite(h, "frame-site");
@@ -4979,6 +5004,15 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     assert.match(fontCss, /@font-face\{font-family:"Font Awesome 6 Free";font-weight:900/u);
     assert.doesNotMatch(fontCss, /fonts\.example\.test/u);
     assert.equal((await lookup(`/_niho/fonts-${"0".repeat(64)}.css`)).status, 404);
+    // 和文のサブセットの材料として、family ごとに描く字を HTML の公開物の横に残す（枠の字を含む。配信はしない）。
+    const manifestKey = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
+    const route = JSON.parse(String(h.objects.get(manifestKey))).routes.find((entry) => entry.path === path);
+    const fontText = JSON.parse(String(h.objects.get(route.artifactKey.replace(/\.html$/u, ".font-text.json"))));
+    assert.equal(fontText.v, 1);
+    assert.deepEqual(Object.keys(fontText.families).sort(), ["font awesome 6 brands", "material icons"], path);
+    assert.equal(fontText.families["material icons"], [...new Set("keyboard_arrow_right")].sort().join(""));
+    assert.equal(fontText.families["font awesome 6 brands"], "\uf16d");
+    assert.equal((await lookup(route.artifactKey.replace(/^.*\/artifacts\//u, "/").replace(/\.html$/u, ".font-text.json"))).status, 404);
     assert.deepEqual([...root.children].map((child) => child.getAttribute("data-nw-node")), ["nwframe-h-site-header", "nwframe-main", "nwframe-f-site-footer", "nwframe-o-0"]);
     assert.equal(root.hasAttribute("data-nw-frame"), true);
     assert.equal(root.querySelector("main")?.getAttribute("data-nw-node"), "nwframe-main");
