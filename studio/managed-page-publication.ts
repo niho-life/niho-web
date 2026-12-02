@@ -430,7 +430,10 @@ const publicationFailureMessages: Readonly<Record<string, string>> = {
   "managed page source scope mismatch": "ページ文書の対象が一致しません。ページを開き直して再公開してください。",
   "publication state unavailable": "公開状態を読み込めませんでした。時間をおいて再公開してください。",
   "managed publication target scope mismatch": "公開対象サイトの情報が一致しません。ページを開き直して再公開してください。",
-  "managed public policy unreadable": "サイトの公開設定（SEO・計測・埋め込み先・素材の配信元）を読めませんでした。サイト設定を開いて保存し直してから、再公開してください。"
+  "managed public policy unreadable": "サイトの公開設定（SEO・計測・埋め込み先・素材の配信元）を読めませんでした。サイト設定を開いて保存し直してから、再公開してください。",
+  "missing CMS release": "CMS に結び付いたページの言語の CMS がまだ公開されていません。先に CMS の項目を公開してから、サイトを公開してください。",
+  "duplicate published route path": "公開する URL が、ほかのページか CMS 項目の URL と重なっています。ページのパスか CMS 項目のスラッグを変えてから公開してください。",
+  "published route is already owned by another page": "公開する URL が、ほかのページか CMS 項目の URL と重なっています。ページのパスか CMS 項目のスラッグを変えてから公開してください。"
 };
 
 /** 利用者が直せる、既知の失敗の理由。知らない失敗（一時的な障害など）は undefined。任意の描画・保存のエラーは渡さない。 */
@@ -522,6 +525,8 @@ export async function prepareManagedPagePublicationBatch(input: {
   /** CMS の汎用 route。 */
   readonly cms?: ManagedCmsStaticRoutes;
   readonly redirects: readonly ManagedSiteRedirect[];
+  /** `redirects` の基にした転送一覧の版。サイトの公開は転送一覧（下書き）の版、ほかの公開は公開中の版の値。 */
+  readonly redirectVersion?: string;
   /** この公開で使った言語ごとの CMS release。省略すると前回の公開の値を引き継ぐ。 */
   readonly cmsReleases?: Readonly<Record<string, string>>;
 }) {
@@ -685,6 +690,7 @@ export async function prepareManagedPagePublicationBatch(input: {
     prepared = await preparePublishedSiteBatch({ bucket: store.bucket, siteId, publicationId: input.publicationId,
       expectedVersion: edition.version, currentManifestKey: edition.manifestKey, ...(retain ? { retain } : {}),
       publicPolicyVersion: policyVersion, publicDomainVersion: domainVersion, publicPolicy: policy,
+      ...(input.redirectVersion === undefined ? {} : { redirectVersion: input.redirectVersion }),
       siteStylesVersion, cmsReleases: input.cmsReleases ?? Object.fromEntries(edition.cmsReleases),
       pages, previousPages: [...edition.pages.values()], routes: routes(), redirects,
       siteName: policy.seo.siteName ?? siteName, siteDescription: policy.seo.description ?? "",

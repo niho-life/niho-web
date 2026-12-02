@@ -378,11 +378,11 @@ test("the version panel lists revisions, loads more, shows a revision read-only,
     assert.ok(bar.textContent.includes(`${localTime(host.entries[0].createdAt)} · 自動保存`));
     for (const name of ["下書き保存", "公開", "プレビュー", "元に戻す"]) assert.equal(toolbarButton(name).disabled, true, name);
     assert.equal(buttonIn(bar, "公開版をこの版に戻す…"), undefined);
-    // STUDIO と同じく、版を選んだときは「この版に戻す」と「キャンセル」だけ。内部の差分の表は出さない。
-    assert.deepEqual([...bar.querySelectorAll("button")].map((node) => node.textContent), ["この版に戻す", "キャンセル"]);
-    await press(buttonIn(document.querySelector(".e-history-bar"), "この版に戻す"));
+    // STUDIO と同じく、版を選んだときは「この版を下書きに戻す」と「キャンセル」だけ。内部の差分の表は出さない。
+    assert.deepEqual([...bar.querySelectorAll("button")].map((node) => node.textContent), ["この版を下書きに戻す", "キャンセル"]);
+    await press(buttonIn(document.querySelector(".e-history-bar"), "この版を下書きに戻す"));
     assert.equal(document.querySelector(".e-history-bar"), null); assert.equal(status(), "未保存の変更あり"); assert.equal(toolbarButton("下書き保存").disabled, false);
-    assert.ok(document.querySelector(".e-notice").textContent.includes(`${localTime(host.entries[0].createdAt)} の版を作業コピーに復元しました。`));
+    assert.ok(document.querySelector(".e-notice").textContent.includes(`${localTime(host.entries[0].createdAt)} の版を下書きに戻しました。`));
     await press(historyButton()); assert.equal(input("ページタイトル").value, "以前のタイトル");
     await click("元に戻す"); assert.equal(input("ページタイトル").value, fixture.title);
   } finally { await app.cleanup(); }
@@ -400,42 +400,31 @@ test("expired history snapshots keep their summaries visible and cannot be opene
   } finally { await app.cleanup(); }
 });
 
-test("Studio page publish and history restore each use one direct adapter call", async () => {
-  let conflict = true;
-  const calls = [], old = { ...structuredClone(fixture), title: "以前の公開版", revision: 2 };
+test("a site-publishing host replaces the page publish with its own control and restores revisions only to the draft", async () => {
+  const old = { ...structuredClone(fixture), title: "以前の公開版", revision: 2 };
+  const holds = [];
   const app = await setup({ adapter: {
-    async publishPageNow(request) {
-      calls.push(structuredClone(request));
-      if (conflict) return { status: "conflict" };
-      return { status: "released", url: "https://site.example/", warnings: [{ code: "missing-description", message: "説明がありません。" }],
-        snapshot: { document: { ...structuredClone(fixture), revision: request.action === "restore" ? 3 : 2 }, version: `direct-${calls.length}`, releases: [{ revision: 2, label: "公開版 2" }] } };
-    },
     async listRevisions() { return { entries: [
       { id: "rev-3", revision: 3, kind: "draft", createdAt: "2026-11-21T00:00:00.000Z" },
       { id: "rev-2", revision: 2, kind: "publish", createdAt: "2026-11-20T00:00:00.000Z" }
     ] }; },
     async readRevision() { return { document: old }; }
-  } });
+  }, props: { publishControl: ({ hold }) => { holds.push(hold); return createElement("button", { type: "button", className: "site-publish" }, "サイトを公開"); } } });
   try {
-    await click("公開");
-    assert.equal(document.querySelector('[role="dialog"]'), null);
-    assert.deepEqual(calls, [{ target: homeTarget, action: "publish", expectedVersion: "v1" }]);
-    assert.match(document.querySelector(".e-notice").textContent, /409.*編集内容は保持/);
-    assert.equal(app.calls.reads.length, 1, "a conflict preserves the open editor session");
-    assert.equal(app.calls.prepares.length, 0);
-    conflict = false;
-    await click("公開");
-    assert.deepEqual(calls[1], calls[0]);
-    assert.ok(document.querySelector(".e-notice").textContent.includes("公開しました。"));
-    assert.ok(document.querySelector(".e-notice").textContent.includes("https://site.example/"));
-    assert.ok(document.querySelector(".e-notice").textContent.includes("SEO警告（1件）"));
-    await press(historyButton()); await press(versionRows()[1]);
-    assert.equal(button("この版を公開先へ復元"), undefined);
-    await press(versionRows()[2]);
-    // 公開した版でも、戻すのは作業コピーへの「この版に戻す」だけ（その後の公開で反映する）。公開の取り消しはサイトの公開履歴から。
+    const right = document.querySelector(".e-inspector-actions");
+    assert.ok(right.querySelector(".site-publish"), "the host control sits where the page publish was");
+    assert.equal([...right.querySelectorAll("button")].some((node) => node.textContent === "公開"), false, "there is no page-level publish");
+    assert.equal(right.querySelector(".e-publish-target"), null);
+    assert.equal(holds.at(-1), undefined, "a saved page can be published");
+    await press(historyButton()); await press(versionRows()[2]);
+    // 公開した版でも、戻すのは下書きへの「この版を下書きに戻す」だけ（その後のサイトの公開で反映する）。公開の取り消しはサイトの公開履歴から。
     assert.equal(button("この版を公開先へ復元"), undefined); assert.equal(buttonIn(document.querySelector(".e-history-bar"), "公開版をこの版に戻す…"), undefined);
     assert.equal(document.querySelector('.e-left [aria-label="戻す版"]'), null, "常設の「公開済みの版に戻す」は出さない");
-    assert.ok(buttonIn(document.querySelector(".e-history-bar"), "この版に戻す"));
+    await press(buttonIn(document.querySelector(".e-history-bar"), "この版を下書きに戻す"));
+    assert.match(document.querySelector(".e-notice").textContent, /下書きに戻しました。.*公開するまで公開中のページは変わりません/u);
+    assert.equal(app.calls.prepares.length, 0);
+    assert.equal(app.calls.releases.length, 0);
+    assert.equal(holds.at(-1), "保存が終わってから公開してください。", "an unsaved restore holds the site publication");
   } finally { await app.cleanup(); }
 });
 
@@ -467,7 +456,7 @@ test("published revisions can start the rollback confirmation, snapshots require
     snapshotResult = undefined; await press(buttonIn(dialog(), "作成する"));
     assert.deepEqual(host.calls.snapshots.at(-1), { target: homeTarget, expectedVersion: "v1", label: "公開前" });
     assert.equal(dialog(), null); assert.ok(versionRows()[1].textContent.includes("公開前")); assert.ok(document.querySelector(".e-notice").textContent.includes("スナップショットを作成しました。"));
-    await press(versionRows()[2]); await press(buttonIn(document.querySelector(".e-history-bar"), "この版に戻す"));
+    await press(versionRows()[2]); await press(buttonIn(document.querySelector(".e-history-bar"), "この版を下書きに戻す"));
     assert.equal(document.querySelector('[aria-label="スナップショットを作成"]').disabled, true, "snapshots need a saved state");
     assert.ok(document.querySelector(".e-versions").textContent.includes("スナップショットは保存済みの状態にだけ作成できます。"));
     await press(versionRows()[4]); assert.equal(buttonIn(document.querySelector(".e-history-bar"), "公開版をこの版に戻す…").disabled, true);

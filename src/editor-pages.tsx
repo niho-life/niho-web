@@ -373,7 +373,8 @@ export type SiteSettingsState = {
   renameStyle: (kind: EditingSiteStyleKind, from: string, to: string) => string | undefined;
   form: SiteForm; dirty: boolean; problem: string | undefined; canSave: boolean; busy: boolean;
   message: { text: string; alert: boolean } | null; conflict: boolean;
-  canPublishStyles: boolean; publishStyles: () => Promise<void>;
+  /** ホストが共通スタイルだけを公開できる。false のホストは、保存した下書きをサイトの公開で出す。 */
+  stylesPublishable: boolean; canPublishStyles: boolean; publishStyles: () => Promise<void>;
   edit: (patch: Partial<SiteForm>) => void; reset: () => void; reload: () => void;
   acceptSnapshot: (snapshot: { settings: SiteSettings; version: string; publishedVersion?: string; publishedStyles?: SiteStyles }) => void; save: () => Promise<void>;
 };
@@ -480,7 +481,7 @@ export function useSiteSettings(adapter: EditorAdapter, siteId: string, blocks: 
     version: loaded?.siteId === siteId ? loaded.version : undefined, publishedVersion, publishedStyles, form, dirty, problem, styles, stylesDirty, latest, styleSaveEpoch,
     publicationResult,
     editStyles: (next) => { if (!editable || status !== "ready" || busy) return "サイト設定を読み込んでから編集してください。"; try { setStyles(parseSiteStyles(next)); setMessage(null); return undefined; } catch { return "共通スタイルの参照・種類・値を確認してください。"; } },
-    renameStyle, canPublishStyles,
+    renameStyle, stylesPublishable: typeof adapter.publishSiteStyles === "function", canPublishStyles,
     canSave: editable && dirty && !!parsed && !busy, busy, message, conflict,
     edit: (patch) => { setForm((previous) => ({ ...previous, ...patch })); setMessage(null); },
     reset: () => { if (loaded) { setForm(formFrom(loaded.settings)); setStyles(parseSiteStyles(loaded.settings)); } setStyleRenames([]); setMessage(null); setConflict(false); },

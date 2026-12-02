@@ -135,13 +135,10 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project): 
     async editSiteStyles(input: Parameters<typeof editingApi.editSiteStyles>[0], signal?: AbortSignal) {
       try { return await editingApi.editSiteStyles(input, signal); }
       finally { invalidateSiteStyles(); }
-    },
-    async publishSiteStyles(input: Parameters<typeof editingApi.publishSiteStyles>[0], signal?: AbortSignal) {
-      try { return await editingApi.publishSiteStyles(input, signal); }
-      finally { invalidateSiteStyles(); }
     }
   };
-  const siteSettings = createEditingApiSiteSettingsFacade(sharedEditingApi, project.site.id, { title: project.site.name, locale: "ja" });
+  // 共通スタイルは下書きに保存し、右上の「公開」でサイトと一緒に公開する。スタイルだけの公開は置かない。
+  const { publishSiteStyles: _publishSiteStyles, ...siteSettings } = createEditingApiSiteSettingsFacade(sharedEditingApi, project.site.id, { title: project.site.name, locale: "ja" });
   const readDraftStyles = async (siteId: string, signal: AbortSignal): Promise<SiteStyles> => {
     if (siteId !== project.site.id) throw new Error("プロジェクト外のサイトは参照できません。");
     return (await readSiteStyles(signal)).draft.styles;
@@ -218,43 +215,6 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project): 
       if (value.status !== "saved" || typeof value.version !== "string" || !VERSION.test(value.version) || !Number.isSafeInteger(value.revision)) throw new Error("保存結果が正しくありません。");
       return { status: "saved", version: value.version, revision: Number(value.revision) } satisfies EditorSaveResult;
     }) as Promise<EditorSaveResult>,
-    publishPageNow: (request, signal) => {
-      if (request.target.siteId !== project.site.id || request.action === "restore" && (!Number.isSafeInteger(request.revision) || request.revision! < 1)
-        || request.action === "publish" && request.revision !== undefined) throw new Error("公開対象または版が正しくありません。");
-      return (async () => {
-        const value = record(await api(`${base}/${encodeURIComponent(request.target.pageId)}/publish`, "POST",
-          { expectedVersion: request.expectedVersion, action: request.action, ...(request.action === "restore" ? { revision: request.revision } : {}) }, signal));
-        if (value.status !== "released") throw new Error("公開結果が正しくありません。");
-        let url: string | undefined;
-        if (value.url !== undefined) {
-          try {
-            const publishedUrl = new URL(String(value.url));
-            if (publishedUrl.protocol !== "https:" || publishedUrl.username || publishedUrl.password || String(value.url).length > 2048) throw new Error();
-            url = publishedUrl.href;
-          } catch { throw new Error("公開 URL が正しくありません。"); }
-        }
-        let warnings: EditorReleaseWarning[] | undefined;
-        if (value.warnings !== undefined) {
-          if (!Array.isArray(value.warnings) || value.warnings.length > 100 || value.warnings.some((warning) => {
-            const item = record(warning);
-            return typeof item.code !== "string" || !EDITOR_RELEASE_WARNING_CODES.includes(item.code as EditorReleaseWarning["code"])
-              || typeof item.message !== "string" || item.message.length > 1000;
-          })) throw new Error("公開警告が正しくありません。");
-          warnings = value.warnings as EditorReleaseWarning[];
-        }
-        const siteStyles = await readDraftStyles(request.target.siteId, signal);
-        const elapsedMs = typeof value.elapsedMs === "number" && Number.isSafeInteger(value.elapsedMs) && value.elapsedMs >= 0 ? value.elapsedMs : undefined;
-        return { status: "released" as const, snapshot: snapshot(value.snapshot, request.target, siteStyles), ...(url ? { url } : {}),
-          ...(warnings ? { warnings } : {}), ...(elapsedMs === undefined ? {} : { elapsedMs }) };
-      })().catch((error: unknown) => {
-        if (!(error instanceof ManagedApiError)) throw error;
-        if (error.status === 409 && (error.code === "version_conflict" || !error.failureMessage)) return { status: "conflict" as const };
-        if ((error.status === 409 || error.status === 422) && error.failureMessage) return { status: "invalid" as const, message: error.failureMessage };
-        if (error.failedUrl) return { status: "failed" as const, failedUrl: error.failedUrl,
-          message: error.failureMessage ?? "ページの公開生成に失敗しました。" };
-        throw error;
-      });
-    },
     pagePathEditable: true,
     pageChangeActions: ["create", "update", "visibility"],
     changePageNow: (change: EditorPageChange, signal: AbortSignal, pageVersion?: string) => conflict(async () => {
@@ -270,8 +230,8 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project): 
 }
 
 /** 未公開の変更の一覧が変わりうる書込み。終わったら（失敗でも）一覧を読み直す。 */
-const PUBLICATION_WRITES = ["saveDraft", "applyOperations", "publishPageNow", "releaseSet", "changePageNow", "applyPageChange",
-  "saveSiteSettings", "publishSiteStyles"] as const satisfies readonly (keyof EditorAdapter)[];
+const PUBLICATION_WRITES = ["saveDraft", "applyOperations", "releaseSet", "changePageNow", "applyPageChange",
+  "saveSiteSettings"] as const satisfies readonly (keyof EditorAdapter)[];
 const PUBLICATION_REFRESH_DELAY_MS = 1_000;
 export function notifyPublicationWrites(adapter: EditorAdapter, notify: () => void): EditorAdapter {
   const after = <T,>(write: (...args: never[]) => Promise<T>, owner: object) => async (...args: never[]) => {
@@ -287,25 +247,22 @@ export function notifyPublicationWrites(adapter: EditorAdapter, notify: () => vo
 }
 
 type PublicationChange = { readonly kind: "page"; readonly title: string; readonly locale: string; readonly reason: string }
-  | { readonly kind: "cms"; readonly title: string; readonly locale: string; readonly reason: string }
   | { readonly kind: "shared"; readonly label: string; readonly appliesToAllPages: true };
 type PublicationHistoryEntry = { readonly releaseId: string; readonly createdAt: string; readonly actorName: string | null;
   readonly changedPaths: readonly string[] | null; readonly changedPathCount: number | null; readonly current: boolean };
 type PublicationPageName = { readonly path: string; readonly title: string };
 
 const PAGE_CHANGE_LABELS: Readonly<Record<string, string>> = { new: "新しいページ", draft: "内容を変更", path: "URL を変更", visibility: "公開・非公開を変更" };
-const CMS_CHANGE_LABELS: Readonly<Record<string, string>> = { new: "新しい項目", draft: "内容を変更" };
 /** 言語コードをスタッフが読める名前にする（ja → 日本語）。 */
 export function publicationLocaleLabel(locale: string): string {
   if (locale === "ja") return "日本語";
   if (locale === "en") return "英語";
   try { return new Intl.DisplayNames(["ja"], { type: "language" }).of(locale) ?? locale; } catch { return locale; }
 }
-/** 未公開の変更の1行の補足（「CMS の項目・英語・内容を変更」など）。 */
+/** 未公開の変更の1行の補足（「英語・内容を変更」など）。 */
 export function publicationChangeDetail(change: PublicationChange): string {
   if (change.kind === "shared") return "全ページに反映";
-  const labels = change.kind === "page" ? PAGE_CHANGE_LABELS : CMS_CHANGE_LABELS;
-  return [change.kind === "cms" ? "CMS の項目" : "", publicationLocaleLabel(change.locale), labels[change.reason] ?? "内容を変更"].filter(Boolean).join("・");
+  return [publicationLocaleLabel(change.locale), PAGE_CHANGE_LABELS[change.reason] ?? "内容を変更"].join("・");
 }
 /** パスに当たるページ名。独自ドメインの無いサイトは共有配信の `/s/<slug>` が付くので、外して引き直す。 */
 export function publicationPageTitle(path: string, pages: readonly PublicationPageName[]): string | undefined {
@@ -328,7 +285,12 @@ export function publicationHistorySummary(release: Pick<PublicationHistoryEntry,
   return parts.join("・");
 }
 
-function ManagedPublicationPanel({ siteId, catalogPath, writes }: { readonly siteId: string; readonly catalogPath: string; readonly writes: EventTarget }) {
+/**
+ * 右上の「公開」。押すと未公開の変更の一覧と「公開する」を出し、確定でサイトの公開（site.publish）を呼ぶ。
+ * CMS の項目は CMS の画面で項目ごとに公開する。`hold` は、未保存の編集など、今は公開できない理由。
+ */
+export function ManagedPublicationPanel({ siteId, catalogPath, writes, hold }: { readonly siteId: string; readonly catalogPath: string;
+  readonly writes: EventTarget; readonly hold?: string | undefined }) {
   const panel = useRef<HTMLDetailsElement>(null);
   const [pageNames, setPageNames] = useState<readonly PublicationPageName[]>([]);
   const [changes, setChanges] = useState<readonly PublicationChange[]>([]);
@@ -344,11 +306,9 @@ function ManagedPublicationPanel({ siteId, catalogPath, writes }: { readonly sit
     if (typeof value.version !== "string" || !Array.isArray(value.changes) || value.changes.length > 1003) throw new Error("未公開変更の一覧が正しくありません。");
     const next = value.changes.map((raw): PublicationChange => {
       const change = record(raw);
-      const locale = change.kind === "page" || change.kind === "cms" ? record(change.target).locale : undefined;
+      const locale = change.kind === "page" ? record(change.target).locale : undefined;
       if (change.kind === "page" && typeof change.title === "string" && typeof locale === "string" && locale.length <= 35 && typeof change.reason === "string")
         return { kind: "page", title: change.title, locale, reason: change.reason };
-      if (change.kind === "cms" && typeof change.title === "string" && typeof locale === "string" && locale.length <= 35 && typeof change.reason === "string")
-        return { kind: "cms", title: change.title, locale, reason: change.reason };
       if (change.kind === "shared" && typeof change.label === "string" && change.appliesToAllPages === true)
         return { kind: "shared", label: change.label, appliesToAllPages: true };
       throw new Error("未公開変更の一覧が正しくありません。");
@@ -423,15 +383,16 @@ function ManagedPublicationPanel({ siteId, catalogPath, writes }: { readonly sit
     return () => { document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", escape); };
   }, []);
   const publish = async () => {
-    if (busy) return;
+    if (busy || hold || !version) return;
     const startedAt = performance.now();
+    // 見せた一覧の版で公開する。一覧が後から変わっていれば、公開せずに一覧を読み直す。
+    const shown = { version, changes };
     setBusy(true); setMessage(""); setPublicationResult(null);
     const controller = new AbortController();
     try {
       const previousHistory = await refreshHistory(controller.signal);
-      const pending = await refresh(controller.signal);
-      if (!pending.changes.length) { setMessage("未公開の変更はありません。"); return; }
-      const value = record(await api(`${endpoint}/site.publish`, "POST", { expectedVersion: pending.version, scope: "changed" }, controller.signal));
+      // 変更が無くても公開できる（全 route を確かめ、入力が同じ route は描かない）。
+      const value = record(await api(`${endpoint}/site.publish`, "POST", { expectedVersion: shown.version }, controller.signal));
       if (value.status === "conflict") setMessage("変更が同時に更新されました。一覧を確認してください。");
       else if (value.status === "failed" && typeof value.failedUrl === "string" && typeof value.message === "string")
         setMessage(`${value.failedUrl} の生成に失敗しました。${value.message}`);
@@ -446,14 +407,14 @@ function ManagedPublicationPanel({ siteId, catalogPath, writes }: { readonly sit
         })) {
         const urls = value.urls as string[], warnings = value.warnings as EditorReleaseWarning[], elapsedMs = Math.max(0, Math.round(performance.now() - startedAt));
         setPublicationResult({ urls, elapsedMs, warnings, undoReleaseId: urls.length ? previousHistory.currentReleaseId : null });
-        setMessage(`${pending.changes.length}件の変更を公開しました。${warnings.length ? `SEO の注意が ${warnings.length}件あります。` : ""}`);
+        setMessage(`${shown.changes.length ? `${shown.changes.length}件の変更を公開しました。` : "公開しました。変更はありませんでした。"}${warnings.length ? `SEO の注意が ${warnings.length}件あります。` : ""}`);
       }
       else throw new Error("公開結果が正しくありません。");
       await refresh(controller.signal);
       await refreshHistory(controller.signal);
     } catch (error) {
       setMessage(error instanceof ManagedApiError && error.status === 409
-        ? "変更が同時に更新されました。一覧を確認してください。"
+        ? "未公開の変更の一覧が更新されました。一覧を確認してから、もう一度公開してください。"
         : "変更を公開できませんでした。時間をおいて再読込してください。");
       await refresh(controller.signal).catch(() => undefined);
     } finally { setBusy(false); }
@@ -490,7 +451,7 @@ function ManagedPublicationPanel({ siteId, catalogPath, writes }: { readonly sit
     try { path = new URL(url).pathname; } catch { /* URL でなければそのまま */ }
     return publicationPageTitle(path, pageNames) ?? path;
   };
-  return <details ref={panel} className="studio-publication-panel" onToggle={(event) => {
+  return <details ref={panel} className="studio-publication-panel is-publish" onToggle={(event) => {
       if (!event.currentTarget.open) return;
       const controller = new AbortController();
       setMessage("");
@@ -498,15 +459,17 @@ function ManagedPublicationPanel({ siteId, catalogPath, writes }: { readonly sit
         .catch(() => setMessage("未公開の変更または公開履歴を読み込めませんでした。"));
       void refreshPageNames(controller.signal).catch(() => undefined);
     }}>
-    <summary>未公開の変更 {changes.length}件</summary>
+    <summary aria-label={changes.length ? `公開（未公開の変更 ${changes.length}件）` : "公開"}>公開{changes.length > 0 && <span className="studio-publication-mark">{changes.length}</span>}</summary>
     <div className="studio-publication-popover" role="group" aria-label="未公開の変更と公開履歴">
-      {changes.length ? <ul className="studio-publication-changes">{changes.map((change, index) => <li key={`${change.kind}:${index}`}>
+      {changes.length ? <ul className="studio-publication-changes" aria-label="未公開の変更">{changes.map((change, index) => <li key={`${change.kind}:${index}`}>
         <strong>{change.kind === "shared" ? change.label : change.title}</strong>
         <span>{publicationChangeDetail(change)}</span>
       </li>)}</ul> : <p>未公開の変更はありません。</p>}
-      {changes.length > 0 && <button className="studio-publication-publish" type="button" disabled={busy || !version} onClick={() => void publish()}>
-        {busy ? "公開中…" : `変更をまとめて公開（${changes.length}件）`}
-      </button>}
+      <button className="studio-publication-publish" type="button" disabled={busy || !version || !!hold} onClick={() => void publish()}>
+        {busy ? "公開中…" : changes.length ? `公開する（${changes.length}件）` : "公開する"}
+      </button>
+      {hold && <p className="studio-publication-hold">{hold}</p>}
+      <p className="studio-publication-note">CMS の項目は、CMS の画面で項目ごとに公開します。</p>
       {message && <p role="status">{message}</p>}
       {publicationResult && (publicationResult.urls.length > 0 || publicationResult.warnings.length > 0) && <details>
         <summary>公開したページ{publicationResult.warnings.length ? "と SEO の注意" : ""}</summary>
@@ -540,9 +503,8 @@ export function ManagedEditor({ project, actorId }: { readonly project: Project;
   const blocks = useMemo(() => managedEditorBlocks(base), [base]);
   const assets = useMemo(() => createManagedAssetLibrary(project.site.id), [project.site.id]);
   return <main className="studio-editor studio-managed-editor">
-    <StudioPageEditor adapter={adapter} blocks={blocks} assets={assets} enableUrlEmbeds autosave recovery={recovery} toolbarStart={<>
-      <a href={`/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}`} aria-label="ダッシュボードに戻る" title="ダッシュボードに戻る">←</a>
-      <ManagedPublicationPanel siteId={project.site.id} catalogPath={`${base}/catalog`} writes={writes} />
-    </>} />
+    <StudioPageEditor adapter={adapter} blocks={blocks} assets={assets} enableUrlEmbeds autosave recovery={recovery}
+      toolbarStart={<a href={`/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}`} aria-label="ダッシュボードに戻る" title="ダッシュボードに戻る">←</a>}
+      publishControl={({ hold }) => <ManagedPublicationPanel siteId={project.site.id} catalogPath={`${base}/catalog`} writes={writes} hold={hold} />} />
   </main>;
 }

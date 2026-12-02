@@ -206,4 +206,4 @@ const resolved = resolvePageDocument(pageJson, library, blocks, settings);
 
 `PageRenderer` の `siteStyles`、`renderPageToHtml(document, blocks, { siteStyles })`、`generatePageCss(document, blocks, assets, siteStyles)` は同じ解決関数を使います。`resolvePageDocument` の返す展開済み文書には実効定義が含まれるため、そのまま設定なしで描画できます。この展開済み文書をページ下書きや公開snapshotの正本へ保存しないでください。
 
-公開描画は現在のpublished style snapshotを全ページで共有します。`site.styles.publish` はサイトのpublished pointerを一度に切り替えるため、ページごとのstyle版固定や再公開は不要です。
+公開描画は現在のpublished style snapshotを全ページで共有します。`site.styles.publish`（Studio-native ではサイトの公開）はサイトのpublished pointerを一度に切り替えるため、ページごとのstyle版固定は不要です。

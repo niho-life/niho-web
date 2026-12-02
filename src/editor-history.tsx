@@ -473,8 +473,8 @@ export function HistoryBar({ history, restore, restoreBlocked, rollback, rollbac
   if (!viewing) return null;
   return <div className="e-history-bar" role="region" aria-label="表示中の版">
     <span className="e-history-bar-title">{formatDateTime(viewing.entry.createdAt)} · {revisionKindLabels[viewing.entry.kind]}</span>
-    {/* STUDIO と同じく、版を選んだときだけ「この版に戻す」と「キャンセル」を出す。内部の差分の表は出さない。 */}
-    <button type="button" className="e-primary" disabled={!!restoreBlocked} onClick={restore}>この版に戻す</button>
+    {/* STUDIO と同じく、版を選んだときだけ「この版を下書きに戻す」と「キャンセル」を出す。内部の差分の表は出さない。公開はしない。 */}
+    <button type="button" className="e-primary" disabled={!!restoreBlocked} onClick={restore}>この版を下書きに戻す</button>
     {rollback && <button type="button" disabled={!!rollbackHint} onClick={rollback}>{rollbackLabel ?? "公開版をこの版に戻す…"}</button>}
     <button type="button" onClick={history.exit}>キャンセル</button>
     {(restoreBlocked || rollback && rollbackHint) && <small className="e-history-bar-hint">{restoreBlocked ?? rollbackHint}</small>}

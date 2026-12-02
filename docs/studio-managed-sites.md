@@ -28,7 +28,7 @@ Studio のログアウトは Cloudflare Access のセッションを終了し、
 
 `managed_pages` は編集中の版、公開中の版、公開範囲を保持する。`managed_page_versions` は現在の下書きと公開済みの版の R2 キー、本文バイトの SHA-256、リンク索引を保持する。各版の PageDocument は `CMS_OBJECTS` の `sites/{siteId}/pages/{pageId}/{locale}/{revision}/{version}.json` に条件付き PUT で一度だけ保存する。R2 の保存後に D1 の参照を確定する。読取時はキーと文書が対象版に属すること、および本文の digest を照合する。
 
-下書き保存リクエスト（GUI と Editing API）、`pages.apply` のリクエスト、保存する PageDocument のシリアライズ済み UTF-8 はそれぞれ 2 MiB まで。保存するたびに公開されなかった前の下書きの D1 版行を削除する。CLI の操作受領記録には確定時の R2 参照を残し、再送にはそのときの文書を返す。復元では選んだ公開版の内容を新しい版として R2 に保存し、編集中の版と公開中の版に設定する。保存・下書きからの公開・ページ情報の更新は `current_version` を SQL の更新条件に含める（CMS の公開や全量の公開で、公開中の版から描き直すだけのページは含めない）。ページ作成は `page_catalog_version` と一覧の版を照合する。競合時は HTTP 409 `version_conflict` を返し、ページの下書き、公開ポインター、監査履歴は保持する。
+下書き保存リクエスト（GUI と Editing API）、`pages.apply` のリクエスト、保存する PageDocument のシリアライズ済み UTF-8 はそれぞれ 2 MiB まで。保存するたびに公開されなかった前の下書きの D1 版行を削除する。CLI の操作受領記録には確定時の R2 参照を残し、再送にはそのときの文書を返す。復元（`pages.restore`）では選んだ版の内容を新しい下書きの版として R2 に保存し、編集中の版にだけ設定する。公開はしない。保存・下書きからの公開・ページ情報の更新は `current_version` を SQL の更新条件に含める（CMS の公開や全量の公開で、公開中の版から描き直すだけのページは含めない）。ページ作成は `page_catalog_version` と一覧の版を照合する。競合時は HTTP 409 `version_conflict` を返し、ページの下書き、公開ポインター、監査履歴は保持する。
 
 D1 に本文が残る旧版は、初回読取時に元の JSON を `legacy.json` として同じ版の R2 キーに保存する。R2 の保存が成功したあとに D1 の参照とリンク索引を確定し、`document_json` を `{}` に置き換える。移行処理が途中で失敗した場合は D1 の本文から読める。
 
@@ -36,36 +36,49 @@ GUI のページ操作は次のとおり。
 
 - page catalog と PageDocument snapshot の読取
 - opaque version CASによる下書き保存
-- 保存済みの現行版の公開、指定の公開版の復元（`pages.publish`）
-- ページ作成、名前・URL・公開範囲の変更（`pages.change`）
-- 通常ページの作成、タイトル・path更新、visibility更新
+- 選んだ版を下書きに戻す（`pages.restore`）。公開しない
+- ページ作成、名前・URL・公開範囲の変更（`pages.change`）。下書きに保存し、公開版は切り替えない
+- 右上の「公開」で、サイトの未公開の変更をまとめて公開する（`site.publication-changes` → `site.publish`）
 
 要素の名前（レイヤー名、PageDocument のノードの `name`）は本文と一緒に版へ保存する。公開 HTML には出さない。編集 API の discover は `pages.apply` / `pages.save` に `pages.name` を付け、GUI のレイヤーと `niho-edit --studio apply` の `name` 操作から同じ名前を付け替えられる（[編集 API 契約](editing-api-contract.md)）。
 
-公開対象は「未公開変更」一覧で共有する。ページ編集画面からの公開はそのページの下書きを反映する。他のページは公開中の版から作る。共通設定の公開は全ページを公開中の版から再生成する。`publish --changed` は一覧の変更を一括して順に生成し、全URLを用意できた後に公開ポインターを1回だけ切り替える。生成に失敗した場合はポインターを切り替えない。`publish --all` はコード変更や移行時にCLIからだけ使う。
+公開の入口は2つで、STUDIO と同じ形にする（#528）。サイトの公開（編集画面の右上の「公開」と `niho-edit --studio publish`）は、「未公開の変更」一覧の全件（ページの本文・URL・公開範囲、styles の draft、SEO・公開許可、転送、ドメインに合わせた HTML）を一括して生成し、全URLを用意できた後に公開ポインターを1回だけ切り替える。生成に失敗した場合はポインターを切り替えない。変更が無くても実行でき、全 route を確かめる（入力が同じ route は描かない）。CMS の項目は CMS の画面と `cms-publish` で項目ごとに公開し、サイトの公開と一覧には含めない。ページ単位の公開・共通設定だけの公開・styles だけの公開は無い。`publish --migration-all` は取込（#492）の検証 host だけで使う。
 
-公開・復元・ページ管理は操作ごとに `expectedVersion` を持つ1要求で完結する。公開済みページのURL変更と公開範囲変更は、ページ情報・redirect・新しい manifest・公開ポインターを同じ batch で切り替える。CLI の discovery は呼び出し元に許可された操作を返す。D1 は Project/Site と現行の owner/editor 権限を照合し、ページ版・ポインター・監査記録を確定する。
+下書きと、すぐ効く設定の区別は次のとおり。
+
+| 変更 | 扱い |
+| --- | --- |
+| ページの本文、版の復元 | 下書き（`managed_pages.current_revision`）。一覧の `reason: "draft"` |
+| ページの作成・URL・公開範囲 | 下書き（`managed_pages.path`・`visibility`）。公開中の版（manifest）との差が一覧の `reason: "new" / "path" / "visibility"` |
+| 公開中のページの URL 変更で作る転送 | 転送一覧（下書き）に足す |
+| 転送一覧 | 下書き（`managed_site_redirects`・`redirect_version`）。manifest の `redirectVersion` と違えば一覧の `redirects` |
+| SEO・公開許可 | 下書き（`public_policy_json`）。一覧の `public-policy` |
+| styles | draft（`managed_site_styles.draft_*`）。一覧の `site-styles` |
+| 独自ドメイン・host の noindex | すぐ効く（`managed_site_hosts`）。canonical などの HTML は、ドメインの版が前回の公開から変わったときの次のサイトの公開で、今の host 設定から作り直す（一覧の `public-domain`） |
+| CMS の項目 | CMS の下書き。項目ごとに公開する |
+
+公開・復元・ページ管理は操作ごとに `expectedVersion` を持つ1要求で完結する。サイトの公開は一覧の版（`expectedVersion`）を条件にし、ページの版・目録・共通設定・ドメイン・転送一覧の版が読んだときのままのときだけ切り替える。CLI の discovery は呼び出し元に許可された操作を返す。D1 は Project/Site と現行の owner/editor 権限を照合し、ページ版・ポインター・監査記録を確定する。
 
 ## 公開配信
 
 固定ページと CMS の一覧・詳細は公開操作の中で HTML、CSP、hreflang、JSON-LD、埋め込み参照、sitemap・robots・llms を生成し、内容 hash 付きの不変 R2 artifact と manifest を保存する。どの公開もサイトのすべての route を対象にし、CMS の項目公開では新しいCMS公開版を使う。route ごとに描画が読んだ入力の digest を manifest に記録し、入力が前回と同じ route は描かずに前回の生成物を使う（[公開生成物と配信](site-publication-contract.md)）。HTMLが同じURLは、既存の生成物を使う。公開 Worker は登録 host、現在の manifest pointer、manifest、要求された artifact を読むだけで HTML を返す。manifest は hash key ごとに isolate 内で再利用し、host 対応表と公開 pointer は最大5秒だけキャッシュする。通常のページ表示で行う D1 lookup は host 解決と公開 pointer の2つだけで、ページ状態の再照合や manifest 全体の毎回検証はしない。sitemap と llms.txt は本文を読まず、目録の URL と metadata から生成する。
 
-共有 origin の URL は `/s/{siteSlug}/`、主 host の URL は `/`。`managed_site_hosts` が host・path prefix・noindex・主 host の唯一の正本で、公開時の canonical、sitemap、hreflang はその主 host から生成する。独自ドメインの追加・DNS・Worker route は Cloudflare の運用手順に従う。GUI のプロジェクト設定は、新しい独自ドメインを公開前の確認中（その host の `noindex`）で保存し、確認中のあいだだけ「検索に出す」を出す（確認中に戻すときは `niho-edit --studio site-public-save`）。検索に出さない設定は、サイト全体を SEO の「検索エンジン（サイト全体）」（`robotsPolicy`）、ページごとをページ設定に置く（#708）。host 設定を変えたときは、そのサイトの公開済み固定ページを再公開して、HTML と discovery file の URL を更新する。旧 `managed_sites.public_domain` / `public_domain_noindex` 列は新 Worker が参照しない。すべての rollback 対象 Worker から依存がなくなった後に `studio/post-deploy/0026_drop_managed_site_domain_mirror.sql` で削除する。
+共有 origin の URL は `/s/{siteSlug}/`、主 host の URL は `/`。`managed_site_hosts` が host・path prefix・noindex・主 host の唯一の正本で、公開時の canonical、sitemap、hreflang はその主 host から生成する。独自ドメインの追加・DNS・Worker route は Cloudflare の運用手順に従う。GUI のプロジェクト設定は、新しい独自ドメインを公開前の確認中（その host の `noindex`）で保存し、確認中のあいだだけ「検索に出す」を出す（確認中に戻すときは `niho-edit --studio site-public-save`）。検索に出さない設定は、サイト全体を SEO の「検索エンジン（サイト全体）」（`robotsPolicy`）、ページごとをページ設定に置く（#708）。host 設定を変えたときは、サイトを公開して、HTML と discovery file の URL を更新する。旧 `managed_sites.public_domain` / `public_domain_noindex` 列は新 Worker が参照しない。すべての rollback 対象 Worker から依存がなくなった後に `studio/post-deploy/0026_drop_managed_site_domain_mirror.sql` で削除する。
 
-ページ URL の変更と非公開化はページ管理の1操作で新しい manifest を作る。公開 URL の移動は301 redirectになり、非公開ページは manifest と sitemap から外れる。サイト全体の公開履歴から戻すときは、対象 release の manifest pointer だけを切り替える。HTML は immutable、ブラウザーには `Cache-Control: no-cache` と ETag を返し、一致する `If-None-Match` には304で応答する。noindex host では HTML、SEO file、redirect、404、公開 runtime に `X-Robots-Tag: noindex, nofollow` を付け、robots は全体をDisallowし、sitemapとllmsの一覧は空にする。
+ページ URL の変更と非公開化は下書きで、サイトの公開で新しい manifest に出る。公開 URL の移動は301 redirectになり、非公開ページは manifest と sitemap から外れる。サイト全体の公開履歴から戻すときは、対象 release の manifest pointer だけを切り替える。HTML は immutable、ブラウザーには `Cache-Control: no-cache` と ETag を返し、一致する `If-None-Match` には304で応答する。noindex host では HTML、SEO file、redirect、404、公開 runtime に `X-Robots-Tag: noindex, nofollow` を付け、robots は全体をDisallowし、sitemapとllmsの一覧は空にする。
 
 固定ページ、CMS binding を持つページ、CMS route、sitemap・llms は公開 manifest から配信する。CMS の予約公開も同じ静的生成経路を使い、失敗があれば CMS 公開 pointer と manifest pointer の両方を切り替えない。サイト共通設定だけの再生成では route の `lastmod` を維持する。画像の幅別変換と、1サイトへの複数の独自 host 登録は対象外。
 
 公開時、固定ページと CMS の結び付けを持つページ（一覧・詳細）の本文と共通の枠にある同じ Site へのリンクは、表示中のページの言語に合わせる。標準の CMS 静的 route（`/cms` 以下）は対象外。別の言語の公開ページへのリンクは、言語の接頭辞を除いた path が同じページ（`/about` と `/en/about`）が表示中の言語で公開中なら、そちらへ向け、query と hash は保つ。対応するページが無ければ元のリンクのまま。`hrefLang` を持つリンクは言語切替で、表示中のページに対応する、その言語の公開ページへ向け、無ければ出さない（[site-styles-contract.md](site-styles-contract.md)）。対応の判断は公開中かどうかだけで、noindex は見ない。リンク先の言語版を公開・非公開にした公開で、そのページを指す他のページも同じ公開で変わる（リンク先の対応は route の入力として記録する）。文書の `href` は変えない。
 
-公開SEO出力は `/s/{siteSlug}/sitemap.xml`、`robots.txt`、`llms.txt`。ページ文書の metadata から canonical、robots、OG、title、description を出し、同じ path の翻訳が公開済みの場合だけ hreflang を付ける。公開応答は description・画像 alt・英語本文中の日本語（ページと別の言語の `lang` を持つ要素の中は除く）、同じ言語の公開ページと重複する title/description、ページまたは CMS route が見つからないサイト内リンクを警告として返す。CMS route を取得できないときは警告の対象から外す。サイト名、説明、既定 OGP 画像、所有権確認タグ、組織 JSON-LD、robots 方針、GA4 を含む SEO 設定は公開許可設定と同じ版で管理し、GUI と `niho-edit --studio site-seo-read` / `site-seo-save` から読み書きする。ページとCMS項目のURL redirect は Studio GUI または `niho-edit --studio site-redirects-read` / `site-redirects-save` で管理し、実在するページ・CMS項目URLの個別パスを指定する（wildcard不可）。ページ移動時に自動作成した redirect も同じ一覧へ反映する。旧データの取込みと95 URLの実サイト受入は未完了で、#489の残りとして扱う。
+公開SEO出力は `/s/{siteSlug}/sitemap.xml`、`robots.txt`、`llms.txt`。ページ文書の metadata から canonical、robots、OG、title、description を出し、同じ path の翻訳が公開済みの場合だけ hreflang を付ける。公開応答は description・画像 alt・英語本文中の日本語（ページと別の言語の `lang` を持つ要素の中は除く）、同じ言語の公開ページと重複する title/description、ページまたは CMS route が見つからないサイト内リンクを警告として返す。CMS route を取得できないときは警告の対象から外す。サイト名、説明、既定 OGP 画像、所有権確認タグ、組織 JSON-LD、robots 方針、GA4 を含む SEO 設定は公開許可設定と同じ版で管理し、GUI と `niho-edit --studio site-seo-read` / `site-seo-save` から読み書きする。ページとCMS項目のURL redirect は Studio GUI または `niho-edit --studio site-redirects-read` / `site-redirects-save` で管理し、実在するページ・CMS項目URLの個別パスを指定する（wildcard不可）。一覧は下書きで、サイトの公開で manifest に出る。公開中のページの移動時に自動作成した redirect も同じ一覧へ反映する。CMS の公開が作る転送（項目の URL 変更・詳細テンプレート）は一覧に入れず、公開のたびに CMS の release から合成する。旧データの取込みと95 URLの実サイト受入は未完了で、#489の残りとして扱う。
 
 ### 埋め込みと計測の設定
 
-オーナーはプロジェクト設定の「公開配信」で iframe と画像・動画の HTTPS origin をそれぞれ登録する。origin は URL の正規化後に完全一致させる。たとえば YouTube は `https://www.youtube-nocookie.com` を登録する。カレンダーなどの公開 URL はエディターの「外部URL」から追加する。SEO設定には GA4 測定 ID とサイト共通 metadata を保存する。設定は次のページ公開で生成物へ反映する。初期状態で外部 iframe、外部の画像・動画、計測は読み込まない。
+オーナーはプロジェクト設定の「公開配信」で iframe と画像・動画の HTTPS origin をそれぞれ登録する。origin は URL の正規化後に完全一致させる。たとえば YouTube は `https://www.youtube-nocookie.com` を登録する。カレンダーなどの公開 URL はエディターの「外部URL」から追加する。SEO設定には GA4 測定 ID とサイト共通 metadata を保存する。設定は下書きで、次のサイトの公開で生成物へ反映する。初期状態で外部 iframe、外部の画像・動画、計測は読み込まない。
 
 `GET /api/projects/{projectId}/sites/{siteId}/editor/public-settings` は `{ settings: { frameOrigins, resourceOrigins, seo }, version }` を返す。同じ URL への `POST` は `{ settings, expectedVersion }` を受け、版が古ければ 409 を返す。SEOだけを編集する `GET` / `POST /api/projects/{projectId}/sites/{siteId}/editor/seo-settings` は `{ settings, version }` を返し、同じ `public_policy_version` をCASに使う。CLI は `site-seo-read` で `{ settings, version }` を読み、編集したsnapshotを `site-seo-save --json` に渡す。古いWorkerとの互換性のため、GA4測定IDは既存public policyにも同じ値を保持する。計測を設定したサイトでは、`noindex` のページも含め、広告連携を無効にした Google tag を読み込む。最初の画面の表示を優先するため、計測の設定（`config`）は HTML の中で先に積み、`gtag.js` はページの `load` の後に1回だけ読み込む。`gtag.js` は読み込んだ時点で積んだ設定を処理し、page_view を1回送る。読み込む前に離脱した閲覧は計測されない。GA4 を外す場合は `seo.ga4MeasurementId: null` を指定する。
-ページとCMS項目のURL redirect は `GET` / `PUT /api/projects/{projectId}/sites/{siteId}/editor/redirects` で `{ redirects, version }` を読み書きする。`PUT` は `{ redirects, expectedVersion }` を受け、redirect専用版で競合を検出する。保存全体を一つのD1 batchで置き換える。配列要素は `{ locale, fromPath, toPath }` で、転送元はサイト内で一意。パスは固定ページまたはCMS項目URLの個別パスを指定し、wildcardは使えない。GUIは追加・一覧・削除を行い、CLIは `site-redirects-read` で取得したsnapshotを `site-redirects-save --json` で保存する。ページパス変更時もredirect版を進めるので、古いsnapshotの一括保存で自動作成redirectが消えることはない。
+ページとCMS項目のURL redirect は `GET` / `PUT /api/projects/{projectId}/sites/{siteId}/editor/redirects` で `{ redirects, version }` を読み書きする。`PUT` は `{ redirects, expectedVersion }` を受け、redirect専用版で競合を検出する。保存全体を一つのD1 batchで置き換え、manifest は書き換えない。配列要素は `{ locale, fromPath, toPath }` で、転送元はサイト内で一意。パスは固定ページまたはCMS項目URLの個別パスを指定し、wildcardは使えない。GUIは追加・一覧・削除を行い、CLIは `site-redirects-read` で取得したsnapshotを `site-redirects-save --json` で保存する。ページパス変更時もredirect版を進めるので、古いsnapshotの一括保存で自動作成redirectが消えることはない。
 
 SEO settings の `robotsPolicy: "noindex"` はページの robots meta、`X-Robots-Tag`、`robots.txt`、sitemap/llmsの一覧に反映する。noindex時の `robots.txt` はクロールを許可し、ページの noindex 指示をクローラーが読めるようにする。sitemap と llms の一覧は空にする。既定OGP画像と任意の `favicon` は、同一hostのroot-relative URL、または `resourceOrigins` に登録したHTTPS originだけを使う。`favicon` はページの `meta.favicon` が無いページの favicon と apple-touch-icon に使い、未設定なら項目ごと省く。組織データは検証済みの値からJSON-LDを生成し、所有権確認タグの内容はHTML属性としてescapeして出力する。鎌倉の旧公開経路は移行完了まで従来設定を維持する。
 

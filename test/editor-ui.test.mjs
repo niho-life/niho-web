@@ -903,7 +903,7 @@ test("read-only documents stay selectable and navigable but block every document
     await act(async () => document.activeElement.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))); await flush();
     await openTool("ページ"); assert.equal(document.querySelector('button[aria-label="ページを追加"]').disabled, true); assert.equal(document.querySelector('button[aria-label="ホーム の操作"]').disabled, true);
     await click("履歴"); await act(async () => [...document.querySelectorAll("button")].find((node) => node.textContent.includes("2026/10/21"))?.click()); await flush();
-    assert.equal(button("この版に戻す").disabled, true); assert.ok(document.body.textContent.includes(readOnly.reason));
+    assert.equal(button("この版を下書きに戻す").disabled, true); assert.ok(document.body.textContent.includes(readOnly.reason));
     assert.deepEqual(recoveryCalls, { read: 0, write: 0, remove: 0 }); assert.equal(app.calls.saves.length, 0); assert.equal(app.calls.prepares.length, 0);
   } finally { await app.cleanup(); }
 });

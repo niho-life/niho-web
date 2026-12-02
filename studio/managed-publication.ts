@@ -78,6 +78,8 @@ export type PublishedSiteManifest = {
   readonly publicPolicyVersion?: string;
   readonly publicDomainVersion?: string;
   readonly siteStylesVersion?: string;
+  /** 公開した転送一覧（`managed_sites.redirect_version`）の版。違えば、転送一覧に未公開の変更がある。 */
+  readonly redirectVersion?: string;
   readonly publicBaseUrl?: string;
   readonly publicPolicy?: ManagedPublicPolicy;
   readonly discoveryFiles?: readonly PublishedDiscoveryFile[];
@@ -143,7 +145,7 @@ export async function sha256Text(value: string): Promise<string> {
 }
 
 const MANIFEST_KEYS = ["formatVersion", "siteId", "publicationId", "createdAt", "routes", "redirects", "siteName", "siteDescription", "robotsPolicy",
-  "publicPolicyVersion", "publicDomainVersion", "siteStylesVersion", "publicBaseUrl", "publicPolicy", "discoveryFiles", "cmsReleases", "fontStylesheet", "pages"] as const;
+  "publicPolicyVersion", "publicDomainVersion", "siteStylesVersion", "redirectVersion", "publicBaseUrl", "publicPolicy", "discoveryFiles", "cmsReleases", "fontStylesheet", "pages"] as const;
 const PAGE_KEYS = ["pageId", "locale", "revision", "path", "cmsReleaseId"] as const;
 const ROUTE_KEYS = ["pageId", "locale", "path", "sourceRevision", "artifactKey", "digest", "contentType", "contentSecurityPolicy", "embeds", "title",
   "description", "text", "textArtifactKey", "textDigest", "lastModified", "noindex", "caseSensitive", "sourcePath", "cmsReleaseId", "collection"] as const;
@@ -169,6 +171,7 @@ export function parsePublishedSiteManifest(value: unknown, siteId: string,
     || Object.hasOwn(value, "publicPolicyVersion") && (typeof value.publicPolicyVersion !== "string" || !value.publicPolicyVersion || value.publicPolicyVersion.length > 200 || /[\u0000-\u001f\u007f]/u.test(value.publicPolicyVersion))
     || Object.hasOwn(value, "publicDomainVersion") && (typeof value.publicDomainVersion !== "string" || !value.publicDomainVersion || value.publicDomainVersion.length > 200 || /[\u0000-\u001f\u007f]/u.test(value.publicDomainVersion))
     || Object.hasOwn(value, "siteStylesVersion") && (typeof value.siteStylesVersion !== "string" || !value.siteStylesVersion || value.siteStylesVersion.length > 200 || /[\u0000-\u001f\u007f]/u.test(value.siteStylesVersion))
+    || Object.hasOwn(value, "redirectVersion") && (typeof value.redirectVersion !== "string" || !value.redirectVersion || value.redirectVersion.length > 200 || /[\u0000-\u001f\u007f]/u.test(value.redirectVersion))
     || Object.hasOwn(value, "publicBaseUrl") && (typeof value.publicBaseUrl !== "string" || value.publicBaseUrl.length > 512 || !validPublicBaseUrl(value.publicBaseUrl))
     || Object.hasOwn(value, "robotsPolicy") && value.robotsPolicy !== "index" && value.robotsPolicy !== "noindex"
     || Object.hasOwn(value, "cmsReleases") && !validCmsReleases(value.cmsReleases)
@@ -317,67 +320,6 @@ async function writePublishedManifest(bucket: PublishedSiteObjectStore, manifest
   return { expectedVersion, manifestKey, manifestVersion };
 }
 
-export async function preparePublishedManifest(input: {
-  readonly bucket: PublishedSiteObjectStore;
-  readonly siteId: string;
-  readonly publicationId: string;
-  readonly expectedVersion: string;
-  readonly currentManifestKey: string | null;
-  readonly publicBaseUrl: string;
-  readonly redirects?: readonly ManagedSiteRedirect[];
-  /** `redirects` で置き換えるとき、前回の公開の転送のうち残すもの（CMS の公開が作った転送など）。同じ転送元では一覧より優先する。 */
-  readonly keepPreviousRedirect?: (redirect: ManagedSiteRedirect) => boolean;
-  readonly omitRoute?: { readonly pageId: string; readonly locale: string };
-  /** 前回の manifest が旧形式で持たない公開中の版の記録。Studio が読んだ公開版から渡し、書く manifest を新形式にする。 */
-  readonly edition?: PublishedEditionRecord;
-}): Promise<PreparedPublishedManifest> {
-  const { bucket, siteId, publicationId } = input;
-  if (!SAFE_ID.test(siteId) || !SAFE_ID.test(publicationId) || !input.expectedVersion || input.expectedVersion.length > 200
-    || !input.currentManifestKey) {
-    throw new Error("invalid managed manifest update input");
-  }
-  const previous = await readPublishedManifest(bucket, siteId, input.currentManifestKey);
-  const routes = previous.routes.map(withoutLegacyText);
-  const omitRoute = input.omitRoute;
-  const activeRoutes = omitRoute
-    ? routes.filter((route) => route.pageId !== omitRoute.pageId || route.locale !== omitRoute.locale)
-    : routes;
-  const keptRedirects = input.redirects === undefined || !input.keepPreviousRedirect ? []
-    : (previous.redirects ?? []).filter((redirect) => input.keepPreviousRedirect!(redirect));
-  // 残す転送は、同じ転送元の新しい一覧の転送より優先する（公開時に CMS の転送が勝つのと同じ）。
-  const keptSources = new Set(keptRedirects.map(({ fromPath }) => fromPath));
-  const redirects = input.redirects === undefined ? previous.redirects : parseManagedSiteRedirects(
-    [...input.redirects.filter(({ fromPath }) => !keptSources.has(fromPath)), ...keptRedirects], MAX_PUBLISHED_SITE_REDIRECTS, { includeCmsPaths: true });
-  if (input.redirects !== undefined && !redirects) throw new Error("invalid managed publication redirects");
-  const createdAt = new Date().toISOString();
-  const discoveryFiles = await createDiscoveryFiles(bucket, siteId, activeRoutes, {
-    publicBaseUrl: input.publicBaseUrl, siteName: previous.siteName ?? "", siteDescription: previous.siteDescription ?? "",
-    robotsPolicy: previous.robotsPolicy ?? "index", redirects: redirects ?? undefined, seo: previous.publicPolicy?.seo
-  });
-  // 前回の公開の項目（読込みで知っている項目だけに整えてある）を引き継ぎ、この操作で変わる項目だけを置き換える。
-  // 項目を1つずつ写すと、後で足した項目（言語ごとの CMS release など）を落とす。
-  const { redirects: _previousRedirects, ...kept } = previous;
-  const pages = (previous.pages ?? input.edition?.pages)?.filter((page) => !omitRoute
-    || page.pageId !== omitRoute.pageId || page.locale !== omitRoute.locale);
-  const cmsReleases = previous.cmsReleases ?? input.edition?.cmsReleases;
-  if (cmsReleases && !validCmsReleases(cmsReleases)) throw new Error("invalid managed publication CMS releases");
-  const siteStylesVersion = previous.siteStylesVersion ?? input.edition?.siteStylesVersion;
-  const manifest: PublishedSiteManifest = {
-    ...kept, formatVersion: 1, siteId, publicationId, createdAt, routes: activeRoutes,
-    ...(redirects ? { redirects } : {}), publicBaseUrl: input.publicBaseUrl, discoveryFiles,
-    ...(pages ? { pages: checkedPublishedPages([...pages].sort(comparePages)) } : {}), ...(cmsReleases ? { cmsReleases } : {}),
-    ...(siteStylesVersion ? { siteStylesVersion } : {})
-  };
-  return writePublishedManifest(bucket, manifest, input.expectedVersion);
-}
-
-/** 旧形式の manifest から新形式を書くときに足す、公開中の版の記録。 */
-export type PublishedEditionRecord = {
-  readonly pages: readonly PublishedPage[];
-  readonly cmsReleases: Readonly<Record<string, string>>;
-  readonly siteStylesVersion: string;
-};
-
 function comparePages(a: PublishedPage, b: PublishedPage): number {
   return a.path.localeCompare(b.path) || a.locale.localeCompare(b.locale) || a.pageId.localeCompare(b.pageId);
 }
@@ -424,6 +366,7 @@ type PublishedSiteInput = {
   readonly publicPolicyVersion?: string;
   readonly publicDomainVersion?: string;
   readonly siteStylesVersion?: string;
+  readonly redirectVersion?: string;
   readonly publicPolicy?: ManagedPublicPolicy;
   readonly publicBaseUrl?: string;
   readonly expectedVersion: string;
@@ -582,6 +525,7 @@ export async function preparePublishedSiteBatch(input: PublishedSiteInput & {
     ...(robotsPolicy !== undefined ? { robotsPolicy } : {}), ...(input.publicPolicyVersion !== undefined ? { publicPolicyVersion: input.publicPolicyVersion } : {}),
     ...(input.publicDomainVersion !== undefined ? { publicDomainVersion: input.publicDomainVersion } : {}),
     ...(input.siteStylesVersion !== undefined ? { siteStylesVersion: input.siteStylesVersion } : {}),
+    ...(input.redirectVersion !== undefined ? { redirectVersion: input.redirectVersion } : {}),
     ...(input.publicPolicy !== undefined ? { publicPolicy: input.publicPolicy } : {}),
     ...(publicBaseUrl !== undefined ? { publicBaseUrl } : {}), ...(discoveryFiles ? { discoveryFiles } : {}),
     ...(cmsReleases ? { cmsReleases } : {}), ...(fontStylesheet ? { fontStylesheet } : {}), ...(pages ? { pages } : {})

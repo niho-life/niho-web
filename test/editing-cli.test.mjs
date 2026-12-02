@@ -147,7 +147,7 @@ test("niho-edit reads a page over the host API without Studio or a browser", asy
   });
   assert.equal(result.exitCode, 0, `${result.stderr}\n${result.stdout}`);
   assert.deepEqual(JSON.parse(result.stdout), { document: fixture, version: "v1" });
-  assert.deepEqual(EDITING_OPERATIONS.filter(({ id }) => !id.startsWith("localization.")).map(({ id }) => id), ["pages.inspect", "pages.read", "pages.history", "pages.history-read", "pages.save", "pages.apply", "pages.preview-intent", "pages.release-plan", "pages.release", "pages.publish", "pages.release-set-plan", "pages.release-set", "pages.release-set-status", "pages.catalog", "site.publication-changes", "site.publication-history", "site.publication-rollback", "site.publish", "pages.change", "pages.change-prepare", "pages.change-apply",
+  assert.deepEqual(EDITING_OPERATIONS.filter(({ id }) => !id.startsWith("localization.")).map(({ id }) => id), ["pages.inspect", "pages.read", "pages.history", "pages.history-read", "pages.save", "pages.apply", "pages.preview-intent", "pages.release-plan", "pages.release", "pages.restore", "pages.release-set-plan", "pages.release-set", "pages.release-set-status", "pages.catalog", "site.publication-changes", "site.publication-history", "site.publication-rollback", "site.publish", "pages.change", "pages.change-prepare", "pages.change-apply",
     "cms.schema", "cms.list", "cms.read", "cms.create", "cms.save", "cms.publish-plan", "cms.publish", "cms.publish-now", "cms.operation-status", "site.breakpoints.read", "site.breakpoints.save",
     "site.styles.read", "site.styles.edit", "site.styles.publish",
     "assets.list", "assets.usages", "assets.resolve", "assets.update", "assets.upload-intent", "assets.delete", "assets.restore"]);
@@ -423,15 +423,33 @@ test("niho-edit apply reports the failed operation index, reason and target node
     result: { error: "validation_failed", index: 0, reason: "text path not found", nodeId: "heading", operationId, baseVersion: "v1" } });
 });
 
-test("niho-edit publish prints the reason the host refused to publish", async () => {
-  const reason = "詳細ページの URL /articles/a が、公開中のページと重なっています。";
+test("niho-edit restore prints the reason the host refused to restore the revision to the draft", async () => {
+  const reason = "この版の CMS の結び付けが今の CMS の定義と合わないため、下書きに戻せません。";
   const query = `?locale=${encodeURIComponent(locale)}`;
-  const publishUrl = origin + "/api/edit/v1/sites/" + siteId + "/operations/pages.publish/" + pageId + query;
-  const result = await runSequence(["publish", pageId, "--locale", locale, "--expected-version", "v1"], [
-    { method: "POST", url: publishUrl, body: { expectedVersion: "v1", action: "publish" }, status: 422, result: { error: "validation_failed", reason } }
+  const restoreUrl = origin + "/api/edit/v1/sites/" + siteId + "/operations/pages.restore/" + pageId + query;
+  const result = await runSequence(["restore", pageId, "2", "--locale", locale, "--expected-version", "v1"], [
+    { method: "POST", url: restoreUrl, body: { expectedVersion: "v1", revision: 2 }, status: 422, result: { error: "validation_failed", reason } }
   ]);
   assert.equal(result.exitCode, 1);
-  assert.deepEqual(JSON.parse(result.stdout), { apiVersion: "v1", httpStatus: 422, operation: null, result: { error: "validation_failed", reason } });
+  assert.deepEqual(JSON.parse(result.stdout), { apiVersion: "v1", httpStatus: 422, operation: "pages.restore", result: { error: "validation_failed", reason } });
+});
+
+test("niho-edit publish takes no scope or page, and removed publish and styles commands fail with a reason", async () => {
+  for (const args of [["publish", "--changed"], ["publish", "--site"], ["publish", "--all"], ["publish", pageId, "--locale", locale, "--expected-version", "v1"],
+    ["publish", pageId, "other-page", "--locale", locale]]) {
+    const result = await runSequence(["--studio", ...args], [], { studio: true });
+    assert.equal(result.exitCode, 1, args.join(" "));
+    const output = JSON.parse(result.stdout);
+    assert.equal(output.result.error, "publish_scope_removed", args.join(" "));
+    assert.match(output.result.reason, /まとめて公開/u);
+  }
+  const styles = await runSequence(["--studio", "styles", "publish", "--json", "-"], [], { studio: true, stdin: "{}" });
+  assert.equal(styles.exitCode, 1);
+  assert.equal(JSON.parse(styles.stdout).result.error, "styles_publish_removed");
+  assert.match(JSON.parse(styles.stdout).result.reason, /publish/u);
+  const nonStudio = await runSequence(["publish"], []);
+  assert.equal(nonStudio.exitCode, 1);
+  assert.equal(JSON.parse(nonStudio.stdout).result.error, "invalid_arguments");
 });
 
 test("niho-edit falls back to pages.read and resolves public URLs through pages.catalog", async () => {
@@ -631,15 +649,15 @@ test("niho-edit migration-all records elapsed time and completed batches after a
   assert.equal(output.result.serverElapsedMs, 11);
 });
 
-test("niho-edit publish all reports client and server elapsed time separately", async () => {
+test("niho-edit publish publishes the site without arguments and reports client and server elapsed time separately", async () => {
   const capabilities = `${origin}/api/edit/v1/sites/${siteId}/capabilities`;
   const changes = `${origin}/api/edit/v1/sites/${siteId}/operations/site.publication-changes`;
   const publish = `${origin}/api/edit/v1/sites/${siteId}/operations/site.publish`;
   const operations = EDITING_OPERATIONS.filter(({ id }) => ["site.publication-changes", "site.publish"].includes(id));
-  const result = await runSequence(["--studio", "publish", "--all"], [
+  const result = await runSequence(["--studio", "publish"], [
     { method: "GET", url: capabilities, result: { apiVersion: "v1", siteId, operations } },
     { method: "GET", url: changes, result: { version: "publication-v1", changes: [] } },
-    { method: "POST", url: publish, body: { expectedVersion: "publication-v1", scope: "all" }, result: {
+    { method: "POST", url: publish, body: { expectedVersion: "publication-v1" }, result: {
       status: "released", urls: [`${origin}/`], elapsedMs: 37, warnings: []
     } }
   ], { studio: true });
@@ -650,15 +668,15 @@ test("niho-edit publish all reports client and server elapsed time separately", 
   assert.equal(output.result.serverElapsedMs, 37);
 });
 
-test("niho-edit publish all reports client elapsed time when the host request fails", async () => {
+test("niho-edit publish reports client elapsed time when the host request fails", async () => {
   const capabilities = `${origin}/api/edit/v1/sites/${siteId}/capabilities`;
   const changes = `${origin}/api/edit/v1/sites/${siteId}/operations/site.publication-changes`;
   const publish = `${origin}/api/edit/v1/sites/${siteId}/operations/site.publish`;
   const operations = EDITING_OPERATIONS.filter(({ id }) => ["site.publication-changes", "site.publish"].includes(id));
-  const result = await runSequence(["--studio", "publish", "--all"], [
+  const result = await runSequence(["--studio", "publish"], [
     { method: "GET", url: capabilities, result: { apiVersion: "v1", siteId, operations } },
     { method: "GET", url: changes, result: { version: "publication-v1", changes: [] } },
-    { method: "POST", url: publish, body: { expectedVersion: "publication-v1", scope: "all" },
+    { method: "POST", url: publish, body: { expectedVersion: "publication-v1" },
       status: 503, result: { error: "unavailable" } }
   ], { studio: true });
   assert.equal(result.exitCode, 1);
@@ -880,16 +898,10 @@ test("niho-edit reads and edits site styles through the shared operations", asyn
   assert.equal(save.exitCode, 0, save.stderr);
   assert.deepEqual(JSON.parse(save.stdout), { apiVersion: "v1", httpStatus: 200, operation: "site.styles.edit", result: { status: "saved", version: "draft-2", styles: { tokens: { brand: next.value } } } });
 
-  // publish はサイト全体を作り直すので、publish --site と同じ時間まで待つ。
-  const publishPath = join(directory, "publish.json"), publishInput = { expectedDraftVersion: "draft-2", expectedPublishedVersion: "published-1" };
-  await writeFile(publishPath, JSON.stringify(publishInput));
-  const published = { status: "published", version: "draft-2", styles: { tokens: { brand: next.value } }, urls: ["https://site.example/"], elapsedMs: 53000, warnings: [] };
-  const publish = await runSequence(["styles", "publish", "--json", publishPath], [
-    { method: "GET", url: capabilities, result: discovery },
-    { method: "POST", url: `${origin}/api/edit/v1/sites/${siteId}/operations/site.styles.publish`, body: publishInput, result: published }
-  ]);
-  assert.equal(publish.exitCode, 0, publish.stderr);
-  assert.deepEqual(JSON.parse(publish.stdout).result, published);
+  // styles だけの公開は無い。styles の draft は publish（サイトの公開）で出す。
+  const publish = await runSequence(["styles", "publish", "--json", inputPath], []);
+  assert.equal(publish.exitCode, 1);
+  assert.equal(JSON.parse(publish.stdout).result.error, "styles_publish_removed");
 });
 
 test("niho-edit preserves host-specific component blocks on read and save", async (t) => {
@@ -1018,28 +1030,25 @@ test("niho-edit --studio sends read, CAS save and two-phase page release with Ac
   assert.deepEqual(JSON.parse(applied.stdout).result, result);
 });
 
-test("niho-edit --studio publishes, lists history, and restores with one request per command", async () => {
+test("niho-edit --studio publishes the site, lists history, and restores a revision to the draft", async () => {
   const accessClientId = `${"c".repeat(32)}.access`, accessClientSecret = "fixture-secret";
   const access = { studio: true, token: null, accessClientId, accessClientSecret,
     env: { CF_ACCESS_CLIENT_ID: accessClientId, CF_ACCESS_CLIENT_SECRET: accessClientSecret } };
   const base = ["--studio"], pageArgs = [pageId, "--locale", locale];
   const endpoint = (operation, query = `/${pageId}?locale=${encodeURIComponent(locale)}`) => `${origin}/api/edit/v1/sites/${siteId}/operations/${operation}${query}`;
   const snapshot = { document: fixture, version: "v2" };
-  const publishResult = { status: "released", url: "https://site.example/", warnings: [{ code: "missing-description", message: "説明がありません。" }], snapshot };
-  const published = await run([...base, "publish", ...pageArgs, "--expected-version", "v1"], {
-    ...access, expectedMethod: "POST", expectedUrl: endpoint("pages.publish"), expectedBody: { expectedVersion: "v1", action: "publish" },
-    result: publishResult
-  });
+  const operations = EDITING_OPERATIONS.filter(({ id }) => ["site.publication-changes", "site.publish"].includes(id));
+  const publishResult = { status: "released", urls: ["https://site.example/"], elapsedMs: 12, warnings: [{ code: "missing-description", message: "説明がありません。" }] };
+  const published = await runSequence([...base, "publish"], [
+    { method: "GET", url: `${origin}/api/edit/v1/sites/${siteId}/capabilities`, result: { apiVersion: "v1", siteId, operations } },
+    { method: "GET", url: endpoint("site.publication-changes", ""), result: { version: "changes-v1", changes: [] } },
+    { method: "POST", url: endpoint("site.publish", ""), body: { expectedVersion: "changes-v1" }, result: publishResult }
+  ], { studio: true });
   assert.equal(published.exitCode, 0, published.stderr);
-  assert.deepEqual(JSON.parse(published.stdout).result, publishResult);
-
-  const stale = await run([...base, "publish", ...pageArgs, "--json", "-"], {
-    ...access, expectedMethod: "POST", expectedUrl: endpoint("pages.publish"),
-    expectedBody: { expectedVersion: "v2", action: "publish" }, stdin: JSON.stringify(snapshot), status: 409,
-    result: { error: "version_conflict" }
-  });
-  assert.equal(stale.exitCode, 1);
-  assert.deepEqual(JSON.parse(stale.stdout).result, { error: "version_conflict" });
+  const publishOutput = JSON.parse(published.stdout);
+  assert.equal(publishOutput.operation, "site.publish");
+  assert.deepEqual(publishOutput.result.urls, publishResult.urls);
+  assert.deepEqual(publishOutput.result.warnings, publishResult.warnings);
 
   const history = { entries: [{ id: "rev-2", revision: 2, label: "版 2", kind: "publish", createdAt: "2026-11-27T00:00:00.000Z" }] };
   const listed = await run([...base, "history", ...pageArgs], {
@@ -1049,11 +1058,18 @@ test("niho-edit --studio publishes, lists history, and restores with one request
   assert.deepEqual(JSON.parse(listed.stdout).result, history);
 
   const restored = await run([...base, "restore", pageId, "rev-2", "--locale", locale, "--json", "-"], {
-    ...access, expectedMethod: "POST", expectedUrl: endpoint("pages.publish"), expectedBody: { expectedVersion: "v2", action: "restore", revision: 2 }, stdin: JSON.stringify(snapshot),
-    result: { status: "released", snapshot }
+    ...access, expectedMethod: "POST", expectedUrl: endpoint("pages.restore"), expectedBody: { expectedVersion: "v2", revision: 2 }, stdin: JSON.stringify(snapshot),
+    result: { status: "restored", snapshot }
   });
   assert.equal(restored.exitCode, 0, restored.stderr);
-  assert.deepEqual(JSON.parse(restored.stdout).result, { status: "released", snapshot });
+  assert.deepEqual(JSON.parse(restored.stdout), { apiVersion: "v1", httpStatus: 200, operation: "pages.restore", result: { status: "restored", snapshot } });
+
+  const stale = await run([...base, "restore", pageId, "2", "--locale", locale, "--expected-version", "v1"], {
+    ...access, expectedMethod: "POST", expectedUrl: endpoint("pages.restore"), expectedBody: { expectedVersion: "v1", revision: 2 }, status: 409,
+    result: { error: "version_conflict" }
+  });
+  assert.equal(stale.exitCode, 1);
+  assert.deepEqual(JSON.parse(stale.stdout).result, { error: "version_conflict" });
 });
 
 test("Studio page management and CMS publish send the selected version only once", async () => {

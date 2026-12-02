@@ -71,7 +71,7 @@ export async function releaseContext(store: CmsStore, site: Site, pins: readonly
   };
 }
 
-/** Plan one release that publishes the saved drafts and keeps every other published pin. Shared by cms-publish and publish --changed. */
+/** Plan one release that publishes the saved drafts and keeps every other published pin. Used by cms-publish (the per-item CMS publication). */
 export async function planCmsDraftRelease(store: CmsStore, site: Site, current: CmsReleaseSnapshot | null,
   drafts: readonly { readonly item: CmsItemRevision; readonly path: string | null }[], redirect: boolean) {
   const keys = new Set(drafts.map(({ item }) => cmsItemKey(item)));

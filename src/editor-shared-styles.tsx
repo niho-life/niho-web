@@ -128,7 +128,9 @@ export function SharedStyleLibrary({ adapter, pages, blocks, components, siteDis
       {state.latest && <details><summary>競合した最新設定と比較</summary><pre>{JSON.stringify(state.latest, null, 2)}</pre><p>編集中</p><pre>{JSON.stringify(after, null, 2)}</pre></details>}
       <div className="e-actions"><button type="button" className="e-primary" disabled={siteDisabled || !state.canSave || !readyImpact || readyImpact.failed} onClick={() => void state.save()}>サイト共通スタイルを保存</button><button type="button" disabled={state.busy} onClick={state.reset}>サイトの変更を取り消す</button></div>
     </section>}
-    {supported && state.publishedVersion && state.publishedStyles && <section className="e-section" aria-label="サイト共通スタイルの公開">
+    {supported && !state.stylesPublishable && state.publishedStyles && !state.stylesDirty && !equal(state.styles, state.publishedStyles)
+      && <p className="e-help" role="status">保存した共通スタイルは未公開です。サイトを公開すると、公開中のページに反映されます。</p>}
+    {supported && state.stylesPublishable && state.publishedVersion && state.publishedStyles && <section className="e-section" aria-label="サイト共通スタイルの公開">
       <h3>サイト共通スタイルの公開</h3>
       <p>{state.stylesDirty || state.dirty ? "下書きを保存すると公開できます。" : equal(state.styles, state.publishedStyles) ? "公開中の全ページに最新の共通スタイルが反映されています。" : "公開すると公開中の全ページへ一度に反映されます。"}</p>
       {!state.stylesDirty && state.message && <p className={state.message.alert ? "e-help e-problem" : "e-help"} role={state.message.alert ? "alert" : "status"}>{state.message.text}</p>}

@@ -424,7 +424,7 @@ export class CmsStore {
   }
 
   /**
-   * CMS の release を、公開版の切替と同じ batch で確定する条件と文。CMS の公開の入口と `publish --changed` が共通で使う。
+   * CMS の release を、公開版の切替と同じ batch で確定する条件と文。CMS の公開の入口（publishCmsRelease）が使う。
    * 条件は、公開の権限・CMS の state の generation・確認トークン・未記録の operation ID・予約の lease。
    * 文は pointer が切り替わったときだけ効き、CMS の state・release の記録・監査・revision・受領記録・予約の完了を書く。
    */
