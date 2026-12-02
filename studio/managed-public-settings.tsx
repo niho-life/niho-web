@@ -34,6 +34,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
   const [domainVersion, setDomainVersion] = useState("");
   const [domain, setDomain] = useState("");
   const [domainNoindex, setDomainNoindex] = useState(true);
+  const [savedDomain, setSavedDomain] = useState("");
   const [redirectVersion, setRedirectVersion] = useState("");
   const [redirects, setRedirects] = useState<ManagedSiteRedirect[]>([]);
   const [newRedirectLocale, setNewRedirectLocale] = useState("ja");
@@ -64,7 +65,9 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
   }
   function applyDomain(value: unknown) {
     const source = record(value);
-    setDomain(source.domain === null ? "" : text(source.domain, 253));
+    const saved = source.domain === null ? "" : text(source.domain, 253);
+    setDomain(saved);
+    setSavedDomain(saved);
     setDomainNoindex(source.noindex !== false);
     setDomainVersion(text(source.version, 200));
   }
@@ -153,13 +156,31 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
     setBusy(true);
     setMessage("");
     try {
-      applyDomain(await api(domainPath, { method: "POST", body: { expectedVersion: domainVersion, domain: domain.trim() || null, noindex: domainNoindex } }));
+      // 新しいドメインは公開前の確認中（検索に出さない）から始め、「検索に出す」で出す（#708）。
+      const next = domain.trim();
+      applyDomain(await api(domainPath, { method: "POST", body: { expectedVersion: domainVersion, domain: next || null, noindex: next !== savedDomain ? true : domainNoindex } }));
       setMessage("独自ドメインを保存しました。DNS の設定が済むと、このドメインで公開されます。");
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
       else if (error instanceof ApiError && error.status === 409) { if (error.code === "domain_taken") setMessage("このドメインは別のサイトで使用されています。"); else void reloadAfterConflict("domain"); }
       else if (error instanceof ApiError && error.status === 422) setMessage("独自ドメインはホスト名だけで入力してください（例: www.example.com）。");
       else setMessage("独自ドメインを保存できませんでした。");
+    } finally { setBusy(false); }
+  }
+
+  /** 公開前の確認を終えて、このドメインを検索エンジンに出す。一度だけの操作（確認中に戻すときは niho-edit の site-public-save）。 */
+  async function launchDomain() {
+    if (!domainVersion || busy || !savedDomain) return;
+    if (!window.confirm(`${savedDomain} を検索エンジンに出します。よろしいですか？（サイトの SEO の「検索エンジン」が「検索に出さない」のあいだは出しません）`)) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      applyDomain(await api(domainPath, { method: "POST", body: { expectedVersion: domainVersion, domain: savedDomain, noindex: false } }));
+      setMessage("このドメインを検索エンジンに出すようにしました。");
+    } catch (error) {
+      if (error instanceof SessionExpiredError) expire();
+      else if (error instanceof ApiError && error.status === 409) void reloadAfterConflict("domain");
+      else setMessage("変更できませんでした。時間をおいてもう一度お試しください。");
     } finally { setBusy(false); }
   }
 
@@ -222,7 +243,9 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       <label><span className="studio-label-row">独自ドメイン<Help label="独自ドメイン">例: www.example.com（https:// や / は付けません）。管理者が DNS を設定すると、このドメインで公開されます。</Help></span>
         <input disabled={busy} maxLength={253} type="text" autoComplete="off" spellCheck={false} value={domain} onChange={(event) => setDomain(event.target.value)} placeholder="www.example.com" />
       </label>
-      <label className="studio-check"><input type="checkbox" disabled={busy} checked={domainNoindex} onChange={(event) => setDomainNoindex(event.target.checked)} />このドメインを検索エンジンに表示しない<Help label="検索エンジンに表示しない">公開前の確認のための設定です。公開するときは外します。</Help></label>
+      {/* 「検索に出さない」はサイトの SEO（サイト全体）とページ設定（ページごと）にある。ここは公開前の確認の状態だけを出す（#708）。 */}
+      {savedDomain && domainNoindex && <p className="studio-domain-state">{savedDomain} は公開前の確認中で、検索エンジンには出していません。
+        <button type="button" className="studio-secondary" disabled={busy} onClick={() => void launchDomain()}>検索に出す</button></p>}
       <div><button type="submit" disabled={busy} aria-label="独自ドメインを保存">保存</button></div>
     </form>}
     {version && <form className="studio-public-settings-form" onSubmit={(event) => void save(event)}>
@@ -248,9 +271,9 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       <label><span className="studio-label-row">ファビコン（URL）<Help label="ファビコン">ブラウザのタブと、スマートフォンのホーム画面に出るアイコンです。</Help></span>
         <input disabled={busy} maxLength={2048} type="text" autoComplete="off" spellCheck={false} value={favicon} onChange={(event) => setFavicon(event.target.value)} placeholder="https://example.com/icon.png または /images/icon.png" />
       </label>
-      <label>検索エンジン
+      <label>検索エンジン（サイト全体）
         <select disabled={busy} value={robotsPolicy} onChange={(event) => setRobotsPolicy(event.target.value === "noindex" ? "noindex" : "index")}>
-          <option value="index">検索対象にする</option><option value="noindex">検索対象にしない</option>
+          <option value="index">検索に出す</option><option value="noindex">検索に出さない</option>
         </select>
       </label>
       <label>Google アナリティクスの測定 ID

@@ -564,7 +564,7 @@ export function SiteSettingsPanel({ site, state, cover }: { site: EditorSite | u
             alt={<TextInput label="画像の説明" value={form.imageAlt} disabled={metadataLocked || !image} change={(imageAlt) => state.edit({ imageAlt })} />} />
           <TextInput label="ファビコン URL" value={form.favicon} disabled={metadataLocked} change={(favicon) => state.edit({ favicon })} />
           <TextInput label="言語" value={form.locale} disabled={metadataLocked} placeholder="ja / ja-JP" change={(locale) => state.edit({ locale })} />
-          <label className="e-check"><input type="checkbox" checked={form.noindex} disabled={metadataLocked} onChange={(event) => state.edit({ noindex: event.target.checked })} />サイト全体を検索エンジンに表示しない</label>
+          <label className="e-check"><input type="checkbox" checked={form.noindex} disabled={metadataLocked} onChange={(event) => state.edit({ noindex: event.target.checked })} />サイト全体を検索に出さない</label>
           {state.problem && <p className="e-help e-problem" role="alert">{state.problem}</p>}
           {state.message && <p className={state.message.alert ? "e-help e-problem" : "e-help"} role={state.message.alert ? "alert" : "status"}>{state.message.text}</p>}
           {state.publicationResult && <details><summary>公開した URL と SEO 警告</summary>
@@ -622,7 +622,7 @@ export function PageSettings({ document, page, site, settings, field, apply, rep
           alt={image && field("画像の説明", image.alt, (value) => ({ type: "meta", field: "ogImage", value: { ...image, alt: value } }), "meta.ogImage.alt")} />
         {/* ファビコン・noindex・構造化データ・共通のヘッダーとフッターは原文で設定する。 */}
         {!targetMode && <>
-          <label className="e-check"><input type="checkbox" checked={!!meta.noindex} disabled={disabled} onChange={(event) => run({ type: "meta", field: "noindex", value: event.target.checked })} />検索エンジンに表示しない</label>
+          <label className="e-check"><input type="checkbox" checked={!!meta.noindex} disabled={disabled} onChange={(event) => run({ type: "meta", field: "noindex", value: event.target.checked })} />このページを検索に出さない</label>
           {/* 普段は使わない設定は STUDIO の「カスタムコード ⌄」と同じく畳む。設定中のものは見出しに出す。 */}
           {/* 中の欄に確定できない入力が残っている間は閉じない（エラーと「入力を取り消す」を見えるまま残す）。 */}
           <details className="e-advanced" onToggle={(event) => {

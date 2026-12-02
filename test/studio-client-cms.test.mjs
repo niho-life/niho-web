@@ -82,7 +82,8 @@ function fakeApi(t) {
     if (target === `${ORIGIN}${EDITING_API}/sites/kamakura/capabilities`) return json({ apiVersion: "v1", siteId: "kamakura", operations: [EDITING_OPERATIONS[0]] });
     if (target === "/api/projects/project-kamakura/sites/kamakura/membership") return json({
       status: "ready", projectName: project.name, siteName: project.site.name,
-      members: [{ subject: "subject-one", email: "owner@example.test", role: "owner", displayName: "オーナー（架空）", createdAt: at, isCurrent: true }],
+      members: [{ subject: "subject-one", email: "owner@example.test", role: "owner", displayName: "オーナー（架空）", createdAt: at, isCurrent: true },
+        { subject: "subject-two", email: "staff@example.test", role: "editor", displayName: "スタッフ（架空）", createdAt: at, isCurrent: false }],
       invitations: [{ id: "invite-one", email: "editor@example.test", role: "editor", createdAt: at, expiresAt: at, status: "pending" }]
     });
     if (target === `${COMMON_CMS}/cms.schema`) return json({ collections: schema.collections });
@@ -192,6 +193,10 @@ test("Studio のオーナー向けメンバー管理は表を使い、上部の�
   assert.equal(document.querySelectorAll(".studio-admin-list").length, 0);
   assert.equal(document.querySelector(".studio-role")?.textContent, "オーナー");
   assert.equal(document.querySelector(".studio-status")?.textContent, "承諾待ち");
+  // 自分と最後のオーナーの行には、権限の変更と削除を出さない（押しても断られるか、自分が管理できなくなる。#708）
+  const memberRows = [...document.querySelectorAll(".studio-admin-table")[0].querySelectorAll("tbody tr")];
+  assert.deepEqual(memberRows.map((row) => [...row.querySelectorAll("button")].map((button) => button.textContent)), [[], ["オーナーに変更", "削除"]]);
+  assert.doesNotMatch(document.querySelector(".studio-members").textContent, /Cloudflare Access|One-time PIN|bootstrap/u, "ログインの仕組みの名前を出さない");
 
   const invite = byText(".studio-section-actions button", "招待");
   assert.equal(invite.getAttribute("aria-expanded"), "false");

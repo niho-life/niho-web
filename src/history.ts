@@ -114,7 +114,7 @@ export function diffDocuments(before: PageDocument, after: PageDocument, options
     return show(`${"asset" in image ? `アセット ${image.asset.provider}:${image.asset.id}` : image.src}（${image.alt}）`);
   });
   push("ファビコン", oldMeta.favicon, newMeta.favicon);
-  push("検索エンジンに表示しない", !!oldMeta.noindex, !!newMeta.noindex, (value) => value ? "表示しない" : "表示する");
+  push("このページを検索に出さない", !!oldMeta.noindex, !!newMeta.noindex, (value) => value ? "出さない" : "出す");
   push("サイト共通のヘッダー・フッター", !!oldMeta.withoutSiteFrame, !!newMeta.withoutSiteFrame, (value) => value ? "表示しない" : "表示する");
   push("翻訳公開時の旧確認設定", oldMeta.targetReviewBeforePublish, newMeta.targetReviewBeforePublish);
   push("構造化データ", oldMeta.structuredData ?? [], newMeta.structuredData ?? []);

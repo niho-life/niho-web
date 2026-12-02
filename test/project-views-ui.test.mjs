@@ -55,7 +55,7 @@ test("directory is independent from management and supports two Projects, search
     await act(async () => editorButton.focus()); assert.equal(app.calls.preloads[0].site.id, "site_two");
     await act(async () => editorButton.click()); assert.equal(app.calls.editors[0].site.id, "site_two");
     await app.rerender({ editorAction: "pending" });
-    assert.equal(rows()[0].querySelectorAll(".pv-project-menu button")[1].textContent, "エディター接続待ち");
+    assert.equal(rows()[0].querySelectorAll(".pv-project-menu button")[1].textContent, "デザインエディタ接続待ち");
     await app.rerender({ editorAction: "hidden", memberDetails: "hidden", createAction: "disabled" });
     assert.equal(rows()[0].querySelectorAll(".pv-project-menu button").length, 1);
     assert.equal([...document.querySelectorAll("th")].some((node) => node.textContent === "メンバー"), false);
@@ -118,7 +118,7 @@ test("directory empty, loading, failed, forbidden and retry states never retain 
     mode = "failed"; await returnToTab(); assert.equal(cards().length, 0); assert.ok(document.querySelector('[role="alert"]'));
     assert.equal(document.body.textContent.includes("private internal"), false);
     mode = "forbidden"; await click("再試行"); assert.ok(document.body.textContent.includes("権限がありません")); assert.equal(cards().length, 0);
-    assert.equal(button("エディター"), undefined);
+    assert.equal(button("デザインエディタ"), undefined);
     mode = "ready"; await click("再試行"); assert.equal(cards().length, 2);
   } finally { await app.cleanup(); }
 });
