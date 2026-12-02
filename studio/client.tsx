@@ -349,7 +349,8 @@ function App() {
 
   useLayoutEffect(() => {
     if (screen.kind !== "dashboard") return;
-    if (screen.view === "cms") loadScreenStylesheet("collection");
+    // CMS の項目の「英語」の訳文は翻訳の部品（localization.css）を使う。Studio 内サイトには「翻訳」のタブが無いので、CMS でも読む（#678）。
+    if (screen.view === "cms") { loadScreenStylesheet("collection"); loadScreenStylesheet("localization"); }
     if (screen.view === "translations") {
       loadScreenStylesheet("collection");
       loadScreenStylesheet("localization");
