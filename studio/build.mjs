@@ -17,6 +17,8 @@ await mkdir(join(publicOutput, "assets"), { recursive: true });
 await mkdir(publicSitesOutput, { recursive: true });
 await copyFile(join(studioDirectory, "public-sites-assets", "studio-placeholder.svg"),
   join(publicSitesOutput, "studio-placeholder.svg"));
+// 静的ファイルの応答 header（Workers の静的アセットの _headers）。
+await copyFile(join(studioDirectory, "public-sites-assets", "_headers"), join(publicSitesOutput, "_headers"));
 
 await Promise.all([
   (async () => {

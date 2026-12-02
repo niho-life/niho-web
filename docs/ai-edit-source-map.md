@@ -38,12 +38,13 @@ GUI adapterの実装は `studio/kamakura-editor.tsx` と `studio/kamakura-assets
 | --- | --- |
 | `data-nw-scope` | 文書のsiteId、pageId、locale、revisionを長さ付きで連結したscope（文書の根だけに出す） |
 | `data-nw-key` | scopeの短い別名（`pageScopeKey`）。文書の根に `data-nw-scope` と並べて出す |
-| `data-nw-owner` | そのDOMノードを所有する文書のscopeの短い別名。共通枠や入れ子の文書でも所有元を区別する |
+| `data-nw-owner` | 編集画面のキャンバスだけ。そのDOMノードを所有する文書のscopeの短い別名 |
+| `class` | 公開出力だけ。`<data-nw-keyの値>-<出現順>` のノードのclass。生成CSSはこのclassでノードを選ぶ |
 | `data-nw-node` | PageDocumentの安定した要素/ブロック/部品ノードID |
 | `data-nw-block` | 信頼済みhost registryのブロック名 |
 | `data-nw-slot` | ブロックregistryが宣言した表示領域 |
 
-`@niho/web/core` の `parsePageScope` は `data-nw-scope` から `{ siteId, pageId, locale, revision }` を復元します。`pageScope` と同じ検証済みの識別子形式だけを受け入れます。ページURLはホストの公開ルート一覧でpageIdへ引き、scopeのrevisionは出力を作った正確な文書版を示します。ノードIDは `editDocumentById` の対象として使えます。生成CSSも `data-nw-key`・owner・nodeをselectorに使うため、要素の表示を元文書のスタイルへ対応付けられます。ノードの所有元の文書は、最も近い根の `data-nw-scope` を `parsePageScope` で戻して求めます。scope名はSite IDとpage IDを含んで長いため、全ノードの属性と全CSS規則には短い別名だけを繰り返します。
+`@niho/web/core` の `parsePageScope` は `data-nw-scope` から `{ siteId, pageId, locale, revision }` を復元します。`pageScope` と同じ検証済みの識別子形式だけを受け入れます。ページURLはホストの公開ルート一覧でpageIdへ引き、scopeのrevisionは出力を作った正確な文書版を示します。ノードIDは `editDocumentById` の対象として使えます。公開出力の生成CSSは `data-nw-key` とノードのclassをselectorに使い、classは `nodeClassNames(document)` でノードIDへ戻せるため、要素の表示を元文書のスタイルへ対応付けられます。ノードの所有元の文書は、最も近い根の `data-nw-scope` を `parsePageScope` で戻して求めます。scope名はSite IDとpage IDを含んで長いため、全ノードの属性と全CSS規則には短い別名だけを繰り返します。
 
 この属性にGit上のパス、commit、CMS内部ID、素材の保存URLを埋め込みません。これらは公開情報ではありません。コード位置、CMS項目、head/配信設定のようにDOMだけで分からない正本は、認証済みのホスト逆引きAPIで返します。下書きと公開版が異なる場合、`pages.read` の現在の下書きを公開出力の版だと推測せず、ホストの版履歴からscopeのrevisionを取得します。
 

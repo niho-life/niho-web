@@ -10,7 +10,7 @@ import type { CmsPublicAsset, CmsReleaseSnapshot } from "../src/cms-v2.js";
 import { cmsDetailArticle, cmsRichTextContainerIds, matchesCmsPageDetailItem, resolveCmsPageBindings, type CmsDetailArticle, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
 import { cmsRichTextProjection, cmsRichTextText } from "./managed-cms-rich-text.js";
 import type { CmsStore } from "./managed-cms-store.js";
-import { emptyManagedPublicPolicy, managedBlockContracts, parseManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
+import { emptyManagedPublicPolicy, managedBlockContracts, readManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { managedPublicBlocks, planManagedPublicRender, resolvePublishedEmbeds, type PublicImageDimensions } from "./managed-public-policy.js";
 import { kamakuraOgImageUrl } from "./kamakura-public-images.js";
 import type { PublishedEdition } from "./managed-edition.js";
@@ -378,11 +378,12 @@ const publicationFailureMessages: Readonly<Record<string, string>> = {
   "managed page source digest mismatch": "保存済みのページ文書に不整合があります。ページを再保存してから再公開してください。",
   "managed page source scope mismatch": "ページ文書の対象が一致しません。ページを開き直して再公開してください。",
   "publication state unavailable": "公開状態を読み込めませんでした。時間をおいて再公開してください。",
-  "managed publication target scope mismatch": "公開対象サイトの情報が一致しません。ページを開き直して再公開してください。"
+  "managed publication target scope mismatch": "公開対象サイトの情報が一致しません。ページを開き直して再公開してください。",
+  "managed public policy unreadable": "サイトの公開設定（SEO・計測・埋め込み先・素材の配信元）を読めませんでした。サイト設定を開いて保存し直してから、再公開してください。"
 };
 
-/** Return a safe, actionable reason without forwarding arbitrary renderer or storage errors. */
-export function managedPagePublicationFailureMessage(error: unknown): string {
+/** 利用者が直せる、既知の失敗の理由。知らない失敗（一時的な障害など）は undefined。任意の描画・保存のエラーは渡さない。 */
+export function managedPagePublicationFailureReason(error: unknown): string | undefined {
   let current: unknown = error;
   for (let depth = 0; depth < 8; depth++) {
     if (current instanceof DocumentValidationError) {
@@ -394,7 +395,12 @@ export function managedPagePublicationFailureMessage(error: unknown): string {
     if (known) return known;
     current = current.cause;
   }
-  return "ページ文書・CMS 項目・公開設定を検証できませんでした。内容を確認して再公開してください。";
+  return undefined;
+}
+
+/** Return a safe, actionable reason without forwarding arbitrary renderer or storage errors. */
+export function managedPagePublicationFailureMessage(error: unknown): string {
+  return managedPagePublicationFailureReason(error) ?? "ページ文書・CMS 項目・公開設定を検証できませんでした。内容を確認して再公開してください。";
 }
 
 /** 公開の基にする版と Site の設定。呼び出し元が読んで CAS に使う値で、公開の準備では読み直さない。 */
@@ -437,10 +443,8 @@ export async function prepareManagedPagePublicationBatch(input: {
   const siteName = current.siteName;
   const edition = current.published;
   const manifest = edition.manifest;
-  const currentPolicy = parseManagedPublicPolicy(JSON.parse(current.policyJson), origin) ?? emptyManagedPublicPolicy();
-  // 旧形式の manifest が版を持たないときは、今の設定で公開した版として扱う。
-  const policy = input.policyMode === "published" && edition.publicPolicy
-    ? parseManagedPublicPolicy(edition.publicPolicy, origin) ?? currentPolicy : currentPolicy;
+  const policy = readManagedPublicPolicy(input.policyMode === "published" && edition.publicPolicy ? edition.publicPolicy
+    : JSON.parse(current.policyJson), origin);
   const policyVersion = input.policyMode === "published" ? edition.publicPolicyVersion ?? current.policyVersion : current.policyVersion;
   const domainVersion = input.policyMode === "published" ? edition.publicDomainVersion ?? current.domainVersion : current.domainVersion;
 
@@ -478,6 +482,20 @@ export async function prepareManagedPagePublicationBatch(input: {
   const writtenFontStylesheets = new Set<string>();
   const resolveAssets = store.migratedPublicAssetResolver(siteId);
   const imageDimensions = await resolveAssets.dimensions();
+  // CMS 詳細の更新日時は、表す項目の版が変わったときだけ変える。前回の公開の release は1回だけ読む。
+  const previousReleases = new Map<string, Promise<CmsReleaseSnapshot | null>>();
+  const previousRelease = (releaseId: string) => {
+    let loaded = previousReleases.get(releaseId);
+    if (!loaded) { loaded = store.snapshot(siteId, releaseId).catch(() => null); previousReleases.set(releaseId, loaded); }
+    return loaded;
+  };
+  async function sameDetailItem(detail: NonNullable<CmsPageBindingsDocument["detail"]>, snapshot: CmsReleaseSnapshot, previousReleaseId: string, slug: string) {
+    const current = snapshot.items.find((item) => matchesCmsPageDetailItem(detail, item) && item.values[detail.slugFieldId] === slug);
+    if (!current) return false;
+    const previous = (await previousRelease(previousReleaseId))?.items
+      .find((item) => item.collectionId === current.collectionId && item.itemId === current.itemId);
+    return previous?.revision === current.revision;
+  }
   async function* routes(): AsyncGenerator<PublishedRouteInput> {
     for (const target of targets) {
       let document: PageDocument;
@@ -523,8 +541,11 @@ export async function prepareManagedPagePublicationBatch(input: {
           const previousPath = target.previousPath === undefined ? path : target.previousPath + path.slice(target.path.length);
           const previousRoute = manifest?.routes.find((route) => route.pageId === target.pageId && route.locale === target.locale
             && route.path === previousPath && route.sourceRevision === target.sourceRevision);
-          const lastModified = !previousRoute || previousRoute.cmsReleaseId === snapshot?.releaseId
+          let lastModified = !previousRoute || previousRoute.cmsReleaseId === snapshot?.releaseId
             ? previousRoute?.lastModified ?? target.lastModified : undefined;
+          // 別の項目の公開で release が変わっても、この詳細の項目の版が同じなら、更新日時は前回のまま（sitemap の lastmod を揃って変えない）。
+          if (!lastModified && previousRoute?.lastModified && previousRoute.cmsReleaseId && bindings?.detail && snapshot
+            && await sameDetailItem(bindings.detail, snapshot, previousRoute.cmsReleaseId, path.slice(target.path.length + 1))) lastModified = previousRoute.lastModified;
           const route: PublishedRouteInput = { pageId: target.pageId, locale: target.locale, path, sourceRevision: target.sourceRevision,
             html: rendered.html, contentSecurityPolicy: rendered.contentSecurityPolicy,
             embeds: embeds.map(({ refId, src }) => ({ refId, src: src.href })), title: rendered.document.title,

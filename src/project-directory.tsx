@@ -89,7 +89,6 @@ function DirectorySession({ adapter, onCreateProject, onOpenDashboard, onOpenEdi
       : <><div className="pv-toolbar">
         {searchControl === "visible" && <label className="pv-search"><span>名前・ドメイン検索</span><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="プロジェクト名、サイト名、ドメイン" /></label>}
         <label><span>並び順</span><select value={sort} onChange={(event) => setSort(event.target.value)}><option value="updated">更新が新しい順</option><option value="name">名前順</option></select></label>
-        <button type="button" onClick={reload}>再読込</button>
       </div><p className="pv-muted" role="status">{visible.length}件</p>
       {entries?.length === 0 ? <div className="pv-notice"><p>{createAction === "disabled" ? "参加中のプロジェクトはまだありません。管理者に参加を依頼してください。" : "参加中のプロジェクトはまだありません。作成するか、管理者に参加を依頼してください。"}</p></div>
         : visible.length === 0 ? <div className="pv-notice"><p>条件に一致するプロジェクトがありません。</p><button type="button" onClick={() => setQuery("")}>検索解除</button></div>

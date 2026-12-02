@@ -18,6 +18,8 @@ test("Studio serves an index and entry assets whose paths change with their cont
     readFileSync(join(root, "studio", "public-sites-assets", "studio-placeholder.svg")),
     "migrated pages can load the shared 1×1 placeholder at the public Site root"
   );
+  assert.match(readFileSync(join(publicSitesDir, "_headers"), "utf8"), /^\/studio-placeholder\.svg\n  Cache-Control: public, max-age=604800$/mu,
+    "the unversioned placeholder is cached for a week instead of being revalidated on every view");
   const indexNames = readdirSync(publicDir).filter((name) => /^index-[0-9a-f]{12}\.html$/u.test(name));
   assert.equal(indexNames.length, 1);
   const indexName = indexNames[0];

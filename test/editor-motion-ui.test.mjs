@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { publicNodeSelector } from "./public-selector.mjs";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { findLayer } from "./editor-layer-fixtures.mjs";
@@ -95,9 +96,9 @@ test("a link's hover and focus look is created with the keyboard, forced on the 
     assert.ok(pageCss().includes('[data-nw-node="link"]:hover{color:var(--nw-Node-link-state-hover-color);translate:var(--nw-Node-link-state-hover-translate);}'));
     assert.equal(canvasNodeValue("link", "--nw-Node-link-state-hover-color"), "#c0392b");
     assert.equal(canvasNodeValue("link", "--nw-Node-link-state-hover-translate"), "0 -2px");
-    assert.match(css, /@media \(hover:hover\)\{[^}]*link"\]:hover\{color:#c0392b;translate:0 -2px;\}\}/);
-    assert.match(css, /link"\]:focus-visible\{color:#c0392b;translate:0 -2px;\}/);
-    assert.match(css, /@media \(prefers-reduced-motion:no-preference\)\{[^}]*link"\]\{transition-property:color,translate;transition-duration:200ms;\}\}/);
+    assert.ok(css.includes(`@media (hover:hover){${publicNodeSelector(app.stored(), "link")}:hover{color:#c0392b;translate:0 -2px;}}`));
+    assert.ok(css.includes(`${publicNodeSelector(app.stored(), "link")}:focus-visible{color:#c0392b;translate:0 -2px;}`));
+    assert.ok(css.includes(`@media (prefers-reduced-motion:no-preference){${publicNodeSelector(app.stored(), "link")}{transition-property:color,translate;transition-duration:200ms;}}`));
   } finally { await app.cleanup(); }
 });
 
@@ -131,8 +132,8 @@ test("a section hidden only on tablets is marked in layers, cannot hide everywhe
     assert.equal(check("PC 1280px〜").checked, true);
     await click(button("下書き保存"));
     assert.deepEqual(app.calls.saves[0].document.body[0].style.hidden, [{ minWidth: 0, maxWidth: 1279 }]);
-    const css = publishedCss(app.stored()), key = css.match(/data-nw-key="([^"]+)"/)[1];
-    assert.ok(css.endsWith(`@media (max-width:1279.98px){[data-nw-key="${key}"] [data-nw-owner="${key}"][data-nw-node="hero"]{display:none}}`));
+    const css = publishedCss(app.stored());
+    assert.ok(css.endsWith(`@media (max-width:1279.98px){${publicNodeSelector(app.stored(), "hero")}{display:none}}`));
   } finally { await app.cleanup(); }
 });
 

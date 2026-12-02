@@ -222,7 +222,8 @@ test("CMS list more lays the remaining cards out in the list's own container and
   assert.equal(summary.children[0].children[0].text, "記事をもっと見る");
 
   const html = renderPageToHtml(projected);
-  assert.match(html, /::details-content\{display:contents;\}/u);
+  // 公開出力は同じ宣言の規則を束ねるので、::details-content の selector がほかの selector と並ぶことがある。
+  assert.match(html, /::details-content(?:,[^{}]+)?\{display:contents;\}/u);
   const dom = new JSDOM(html), { window } = dom;
   try {
     const details = window.document.querySelector("details"), hiddenCard = details.querySelector(":scope > article");

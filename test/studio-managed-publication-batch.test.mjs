@@ -186,6 +186,30 @@ test("the public reader ignores fields a later version adds and still checks the
   assert.equal(parsePublishedSiteManifest(withoutRoutes, siteId), null, "required fields stay required");
 });
 
+test("the public reader ignores policy fields a later version adds and still checks the policy fields it knows", async () => {
+  const { bucket, objects } = fixture();
+  const seo = { siteName: "Example", description: null, defaultOgImage: null, verificationTags: [{ name: "google-site-verification", content: "abc" }],
+    organization: { name: "Example", url: "https://organization.example", logo: null, sameAs: [] }, robotsPolicy: "index", ga4MeasurementId: "G-ABCDEF1" };
+  const publicPolicy = { frameOrigins: ["https://frame.example"], resourceOrigins: ["https://media.example"], seo };
+  const published = await preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "first", publicBaseUrl: "https://sites.example/s/site_example",
+    publicPolicy, routes: [route(retained, "/keep")] });
+  const manifest = parsePublishedSiteManifest(JSON.parse(objects.get(published.manifestKey)), siteId);
+  assert.deepEqual(manifest.publicPolicy, publicPolicy);
+  // 後の版が SEO と組織・確認タグ・最上位に項目を足した設定。
+  const later = { ...manifest, publicPolicy: { ...publicPolicy, laterPolicyField: ["x"],
+    seo: { ...seo, laterSeoField: "x", organization: { ...seo.organization, laterOrganizationField: 1 },
+      verificationTags: seo.verificationTags.map((tag) => ({ ...tag, laterTagField: true })) } } };
+  const read = parsePublishedSiteManifest(later, siteId);
+  assert.ok(read, "a rolled-back public Worker still serves a manifest whose policy has a later field");
+  assert.deepEqual(read.publicPolicy, publicPolicy, "unknown policy fields are dropped");
+  assert.equal(parsePublishedSiteManifest({ ...later, publicPolicy: { ...later.publicPolicy, resourceOrigins: ["http://media.example"] } }, siteId), null,
+    "known policy fields stay strict");
+  assert.equal(parsePublishedSiteManifest({ ...later, publicPolicy: { ...later.publicPolicy, seo: { ...later.publicPolicy.seo, robotsPolicy: "sometimes" } } }, siteId), null);
+  const { siteName: _siteName, ...seoWithoutName } = later.publicPolicy.seo;
+  assert.equal(parsePublishedSiteManifest({ ...later, publicPolicy: { ...later.publicPolicy, seo: seoWithoutName } }, siteId), null,
+    "required policy fields stay required");
+});
+
 test("rewriting a manifest for new redirects keeps every known field, including ones a later Studio writes", async () => {
   const { bucket, objects } = fixture();
   const published = await preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "first", siteName: "Example",

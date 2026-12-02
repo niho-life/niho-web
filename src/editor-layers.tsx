@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { elementTypeLabel, layerSearchMatches, projectLayers, visibleLayers, type LayerEntry, type LayerLabels } from "./layers.js";
 import type { PageDocument } from "./types.js";
 
@@ -48,6 +48,8 @@ export type LayerTreePanelProps = {
   dragEnd?: () => void;
   dragOver?: (event: DragEvent<HTMLElement>, id: string) => void;
   drop?: (event: DragEvent<HTMLElement>, id: string) => void;
+  /** 行の右クリック（Shift+F10・メニューキーを含む）。選ばれていない行なら先にその行だけを選ぶ。 */
+  contextMenu?: (event: ReactMouseEvent<HTMLElement>, id: string) => void;
 };
 
 const rowHeight = 34, overscan = 4, initialViewportHeight = 408;
@@ -63,7 +65,7 @@ function ancestors(byId: ReadonlyMap<string, LayerEntry>, id: string | null): st
 export function LayerTreePanel({
   document, labels, rootLabel, selectedId, selectedIds = selectedId ? [selectedId] : [], selectionVersion,
   active = true, disabled = false, draggable = false, canRename, rename, trailing, className, select,
-  dragStart, dragEnd, dragOver, drop
+  dragStart, dragEnd, dragOver, drop, contextMenu
 }: LayerTreePanelProps) {
   const entries = useMemo(() => projectLayers(document, labels), [document, labels]);
   const byId = useMemo(() => new Map(entries.map((entry) => [entry.id, entry])), [entries]);
@@ -320,7 +322,13 @@ export function LayerTreePanel({
                   select(id, "range", range);
                 } else if (event.metaKey || event.ctrlKey) { anchorId.current = id; select(id, "toggle"); }
                 else { anchorId.current = id; select(id, "replace"); }
-              }} onKeyDown={(event) => keys(event, entry)} onDoubleClick={() => startRename(entry)} disabled={disabled}>
+              }} onKeyDown={(event) => keys(event, entry)} onDoubleClick={() => startRename(entry)} disabled={disabled}
+              onContextMenu={contextMenu && ((event) => {
+                event.preventDefault();
+                setFocusId(id);
+                if (!selected.has(id)) { anchorId.current = id; select(id, "replace"); }
+                contextMenu(event, id);
+              })}>
                 <LayerGlyph name={glyph} /><span className="e-layer-label">{entry.label}</span>{trailing?.(entry)}
             </button>}
           </div>;

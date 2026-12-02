@@ -23,10 +23,26 @@ export function useProjectRead<T>(reader: (signal: AbortSignal) => Promise<T>) {
       if (!controller.signal.aborted && current === generation.current) setStored({ reader, state: { status: "error" } });
     });
   }, [reader]);
+  // 画面に戻ったとき（別のタブから戻る等）は、表示を残したまま読み直す。結果が失敗・権限なしなら、その状態に置き換える。
+  const refresh = useCallback(() => {
+    active.current?.abort();
+    const controller = new AbortController(), current = ++generation.current;
+    active.current = controller;
+    void Promise.resolve().then(() => controller.signal.aborted ? undefined : reader(controller.signal)).then((value) => {
+      if (!controller.signal.aborted && current === generation.current) setStored({ reader, state: { status: "complete", value: value! } });
+    }).catch(() => {
+      if (!controller.signal.aborted && current === generation.current) setStored({ reader, state: { status: "error" } });
+    });
+  }, [reader]);
   useEffect(() => {
     reload();
     return () => { generation.current++; active.current?.abort(); };
   }, [reload]);
+  useEffect(() => {
+    const visible = () => { if (document.visibilityState === "visible") refresh(); };
+    document.addEventListener("visibilitychange", visible);
+    return () => document.removeEventListener("visibilitychange", visible);
+  }, [refresh]);
   return { state: stored.reader === reader ? stored.state : { status: "loading" as const }, reload };
 }
 
