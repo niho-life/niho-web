@@ -223,6 +223,8 @@ test("managed public HTML uses a local system font stack without web font reques
   assert.match(rendered.html, /<style>html\{font-family:system-ui,-apple-system,BlinkMacSystemFont/u);
   assert.match(rendered.contentSecurityPolicy, /font-src 'none'/u);
   assert.doesNotMatch(rendered.html, /@font-face|text-decoration:none/u);
+  // GA4 の測定 ID が無いサイトには Google の接続先を足さない。
+  assert.doesNotMatch(rendered.contentSecurityPolicy + rendered.html, /google|gtag/u);
 });
 
 test("managed public HTML resets the body margin and applies the migrated reset to framed pages", async () => {
@@ -614,7 +616,10 @@ testWithD1("published page permits only approved embeds and serves NIHO connecti
   assert.ok(html.includes(`data-managed-embed-ref="${refId}"`));
   assert.ok(html.includes(PUBLIC_EMBED_SCRIPT) && html.includes(PUBLIC_PRESENTATION_SCRIPT));
   assert.match(csp, /frame-src https:\/\/calendar\.example\.test https:\/\/lottie\.host https:\/\/niho\.life https:\/\/www\.youtube-nocookie\.com/u);
-  assert.match(csp, /img-src 'self' https:\/\/\*\.google-analytics\.com https:\/\/images\.example\.test https:\/\/www\.googletagmanager\.com;/u);
+  // GA4 は Google タグの公式の CSP 指定に合わせる。
+  assert.match(csp, /script-src 'sha256-[^' ]+' https:\/\/\*\.googletagmanager\.com https:\/\/sites\.example\/_niho\/[^;]+;/u);
+  assert.match(csp, /img-src 'self' https:\/\/\*\.google-analytics\.com https:\/\/\*\.googletagmanager\.com https:\/\/images\.example\.test;/u);
+  assert.match(csp, /connect-src 'self' https:\/\/\*\.analytics\.google\.com https:\/\/\*\.google-analytics\.com https:\/\/\*\.googletagmanager\.com https:\/\/analytics\.google\.com;/u);
   assert.match(csp, /media-src https:\/\/video\.example\.test;/u);
   assert.match(csp, /font-src 'none';/u);
   assert.doesNotMatch(csp, /unused\.example\.test|vimeo\.com|denied\.example\.test|fonts\.example\.test|https:(?:[ ;]|$)|https:\/\/\*\.google\.com/u);
