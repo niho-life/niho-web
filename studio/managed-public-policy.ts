@@ -196,7 +196,10 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
       const imageSource = node.asset ? (resource(assetUrl) ? assetUrl : undefined) : typeof attrs?.src === "string" ? attrs.src : undefined;
       const hints: PublicImageRenderHints = {};
       if (!attrs?.srcSet && imageSource) {
-        const candidates = kamakuraResponsiveImageSrcSet(imageSource) ?? (studioImageOrigin ? studioImageSrcSet(imageSource, studioImageOrigin) : null);
+        // 画像そのものの幅（素材の記録）。分かれば、それより広い候補を出さない。
+        const intrinsicWidth = (node.asset ? manifest.get(assetKey(node.asset))?.width : sizeByUrl.get(absolute(imageSource))?.width) ?? undefined;
+        const candidates = kamakuraResponsiveImageSrcSet(imageSource, intrinsicWidth)
+          ?? (studioImageOrigin ? studioImageSrcSet(imageSource, studioImageOrigin, intrinsicWidth) : null);
         if (candidates) {
           hints.srcSet = candidates;
           hints.sizes = "100vw";
