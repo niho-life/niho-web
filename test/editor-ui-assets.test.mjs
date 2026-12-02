@@ -887,6 +887,9 @@ test("library images can be added inside the selected element and used as its ba
     assert.deepEqual(hero.style.base.backgroundImage, { asset: { provider: "uploads", id: "garden" } }); assert.equal(hero.style.base.backgroundSize, "cover");
     assert.deepEqual(hero.children.at(-1), { type: "element", id: "node_1", tag: "img", asset: { provider: "uploads", id: "garden" }, attrs: { alt: "庭の緑" }, style: { base: { maxWidth: "100%", height: "auto" } }, children: [] });
     await click("背景画像を外す"); assert.ok(!css().includes("background-image"));
+    // 画像を外してもサイズの指定が残るので、欄は開いたまま「なし」とは書かない。
+    assert.equal(document.querySelector(".e-asset-background").open, true); assert.equal(document.querySelector(".e-asset-background summary").textContent, "背景画像");
+    assert.equal(input("背景のサイズ").value, "cover");
   } finally { await app.cleanup(); }
 });
 
