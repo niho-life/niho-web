@@ -586,6 +586,9 @@ test("tokenReplace repoints every page reference to another token and drops the 
   assert.deepEqual(toSite.body[0].style.base.color, { token: "black" });
 
   assert.throws(() => editDocument(original, { type: "tokenReplace", from: "ink", to: "missing" }), /置き換え先/);
+  // pages.apply の無いホストで CLI が保存前に当てる（検証しない）ときは、サイト共通の置き換え先を持たないので確認を保存側に任せる。
+  const local = editDocument(original, { type: "tokenReplace", from: "ink", to: "black" }, {}, [], undefined, undefined, false);
+  assert.equal(local.tokens.ink, undefined); assert.deepEqual(local.body[0].style.base.color, { token: "black" });
   assert.throws(() => editDocument(original, { type: "tokenReplace", from: "ink", to: "space" }), /種類の違う/);
   assert.throws(() => editDocument(original, { type: "tokenReplace", from: "ink", to: "ink" }), /同じ/);
   assert.throws(() => editDocument(original, { type: "tokenReplace", from: "nothing", to: "dark" }), /このページにありません/);

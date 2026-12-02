@@ -521,8 +521,10 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
     styleName(operation.from); styleName(operation.to);
     if (operation.from === operation.to) throw new Error("置き換え元と置き換え先が同じです。");
     const source = draft.tokens[operation.from], target = draft.tokens[operation.to];
-    if (!target) throw new Error(`置き換え先の共通の値「${operation.to}」がありません。`);
-    if (source && source.type !== target.type) throw new Error("種類の違う共通の値には置き換えられません。");
+    // 検証しないローカルの適用（pages.apply の無いホストで CLI が pages.save の前に当てる）ではサイト共通の値を持たないので、
+    // 置き換え先の確認は保存するホストの検証に任せる。
+    if (!target && validateDocument) throw new Error(`置き換え先の共通の値「${operation.to}」がありません。`);
+    if (source && target && source.type !== target.type) throw new Error("種類の違う共通の値には置き換えられません。");
     let count = 0;
     const repoint = (value: unknown): unknown => {
       if (Array.isArray(value)) return value.map(repoint);
