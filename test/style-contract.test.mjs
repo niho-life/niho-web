@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { publicNodeSelector } from "./public-selector.mjs";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { DocumentValidationError, generatePageCss, pageScopeKey, parsePageDocument } from "@niho/web/core";
@@ -30,9 +31,9 @@ test("old documents keep the same output shape and CSS", () => {
   const scope = pageScopeKey(input);
   assert.equal(generatePageCss(input), [
     `[data-nw-key="${scope}"]{box-sizing:border-box;--nw-bodyFont:sans-serif;--nw-ink:#172d25;--nw-space:1.5rem;}`,
-    `[data-nw-key="${scope}"] [data-nw-owner="${scope}"][data-nw-node]{box-sizing:border-box;}`,
-    `[data-nw-key="${scope}"] [data-nw-owner="${scope}"][data-nw-node="hero"]{color:var(--nw-ink);display:flex;flex-direction:column;font-family:var(--nw-bodyFont);gap:16px;padding:var(--nw-space);}`,
-    `@media (min-width:768px){[data-nw-key="${scope}"] [data-nw-owner="${scope}"][data-nw-node="hero"]{margin:0 auto;max-width:64rem;}}`
+    `[data-nw-key="${scope}"] [data-nw-node][data-nw-node]{box-sizing:border-box;}`,
+    `${publicNodeSelector(input, "hero")}{color:var(--nw-ink);display:flex;flex-direction:column;font-family:var(--nw-bodyFont);gap:16px;padding:var(--nw-space);}`,
+    `@media (min-width:768px){${publicNodeSelector(input, "hero")}{margin:0 auto;max-width:64rem;}}`
   ].join("\n"));
 });
 
@@ -162,7 +163,7 @@ test("oversized lengths and stacking orders are rejected at unit specific limits
 
 test("text style rules come before node rules, group their users and skip unused styles", () => {
   const input = withStyles(), css = generatePageCss(input), scope = pageScopeKey(input);
-  const node = (id) => `[data-nw-key="${scope}"] [data-nw-owner="${scope}"][data-nw-node="${id}"]`;
+  const node = (id) => publicNodeSelector(input, id);
   const heading = `${node("heading")},${node("lead")}{font-size:24px;font-weight:700;line-height:1.3;}`;
   const headingTablet = `@media (min-width:768px){${node("heading")},${node("lead")}{font-size:var(--nw-title);}}`;
   const body = `${node("link")}{font-size:16px;line-height:1.6;}`;
@@ -175,7 +176,7 @@ test("text style rules come before node rules, group their users and skip unused
   assert.ok(css.includes("--nw-brand:#195640;"));
   const html = renderPageToHtml(input);
   assert.ok(!html.includes("textStyle") && !html.includes("data-nw-text"));
-  assert.match(html, /<h1 data-nw-node="heading" data-nw-owner="[^"]+">/);
+  assert.match(html, /<h1 data-nw-node="heading" class="[^"]+">/);
 });
 
 test("CSS groups selectors for a shared text style across 1,000 elements", () => {
@@ -185,7 +186,10 @@ test("CSS groups selectors for a shared text style across 1,000 elements", () =>
     body: Array.from({ length: 1000 }, (_, index) => ({ type: "element", id: `node-${index}`, tag: "p", style: { textStyle: "body" }, children: [] }))
   };
   const css = generatePageCss(input);
-  assert.equal((css.match(/\[data-nw-node="node-\d+"\]/g) ?? []).length, 1000);
+  // 1つの規則に、利用ノード 1,000 個のセレクタを束ねる。
+  assert.equal(css.split("\n").filter((rule) => rule.includes("font-size:16px;")).length, 1);
+  assert.equal((css.match(new RegExp(`\\.${publicNodeSelector(input, "node-0").split(".")[1]}`, "g")) ?? []).length, 2);
+  assert.equal((css.match(/ \.nw[0-9a-z]+-[0-9a-z]+\.nw[0-9a-z]+-[0-9a-z]+/g) ?? []).length, 1000);
   assert.ok(css.includes("font-size:16px;"));
 });
 
@@ -194,4 +198,64 @@ test("isolated filtered backgrounds anchor static nodes at base and responsive w
   const css = generatePageCss(document);
   assert.equal(css.includes("position:static"), false);
   assert.ok((css.match(/position:relative/g) ?? []).length >= 2);
+});
+
+test("published CSS selects nodes by class with the same rule order and specificity as the attribute selectors", async () => {
+  const { cssForDocument, nodeClassNames } = await import("../dist/css.js");
+  const input = withStyles();
+  const hero = input.body[0];
+  hero.style.states = { hover: { color: "#ff0000" }, focus: { color: "#00ff00" } };
+  hero.style.appear = { effect: "fade-up", trigger: "load", duration: 400, delay: 0 };
+  hero.style.hidden = [{ minWidth: 1280 }];
+  hero.style.base.backgroundFilter = "sepia(0.2)";
+  hero.children.push({ type: "element", id: "more", tag: "details", style: { base: { display: "contents" } }, children: [
+    { type: "element", id: "more-summary", tag: "summary", style: { textStyle: "body" }, children: [{ type: "text", text: "もっと見る" }] },
+    { type: "element", id: "more-body", tag: "p", style: { base: { color: "#123456" }, responsive: [{ minWidth: 768, declarations: { color: "#654321" } }] }, children: [{ type: "text", text: "中身" }] }
+  ] });
+  const document = parsePageDocument(input), key = pageScopeKey(document);
+  const published = cssForDocument(document), attribute = cssForDocument(document, {}, { nodeSelector: "attribute" });
+  // class を属性の形に戻すと、属性で選ぶ出力と1文字も違わない（規則の順序・宣言・@media が同じ）。
+  let restored = published.replace(`[data-nw-key="${key}"] [data-nw-node][data-nw-node]{box-sizing:border-box;}`,
+    `[data-nw-key="${key}"] [data-nw-owner="${key}"][data-nw-node]{box-sizing:border-box;}`);
+  for (const [nodeId, name] of nodeClassNames(document)) {
+    restored = restored.replace(new RegExp(`\\.${name}\\.${name}(?![0-9a-z-])`, "gu"), `[data-nw-owner="${key}"][data-nw-node="${nodeId}"]`);
+  }
+  assert.equal(restored, attribute);
+  // ノードの規則の selector は、どちらも根の別名＋2つの単純 selector（詳細度 0,3,0）。
+  for (const nodeId of ["hero", "heading", "more-body"]) {
+    const name = nodeClassNames(document).get(nodeId);
+    assert.match(published, new RegExp(`\\[data-nw-key="${key}"\\] \\.${name}\\.${name}[{,:]`, "u"), nodeId);
+  }
+  assert.doesNotMatch(published, /data-nw-owner/u);
+  // 公開 HTML はノードに class を付け、owner 属性を出さない。キャンバスは今のまま owner で選ぶ。
+  const html = renderPageToHtml(document);
+  assert.ok(html.includes(`data-nw-node="more-body" class="${nodeClassNames(document).get("more-body")}"`));
+  assert.doesNotMatch(html, /data-nw-owner/u);
+});
+
+test("published CSS groups node rules by tier, one @media per width, and merges equal declarations within a tier", async () => {
+  const { cssForDocument } = await import("../dist/css.js");
+  const box = (id, color, wide) => ({ type: "element", id, tag: "div", style: { base: { color }, responsive: [{ minWidth: 768, declarations: { color: wide } }, { minWidth: 1280, declarations: { padding: 8 } }] }, children: [] });
+  const document = parsePageDocument({ schemaVersion: 1, siteId: "synthetic", pageId: "tiers", locale: "ja", revision: 1, title: "Tiers", tokens: {},
+    textStyles: { body: { base: { fontSize: 16 }, responsive: [{ minWidth: 768, declarations: { fontSize: 18 } }] } },
+    body: [box("a", "#111111", "#222222"), box("b", "#111111", "#333333"), { type: "element", id: "c", tag: "p", style: { textStyle: "body", base: { fontSize: 20 } }, children: [] }] });
+  const rules = cssForDocument(document).split("\n"), a = publicNodeSelector(document, "a"), b = publicNodeSelector(document, "b"), c = publicNodeSelector(document, "c");
+  // 文字スタイル（幅別を含む）→ 基本の段 → 幅の昇順。同じ要素の基本は幅別より前で、ノード個別の指定が文字スタイルに勝つ。
+  const text = rules.indexOf(`${c}{font-size:16px;}`), textWide = rules.indexOf(`@media (min-width:768px){${c}{font-size:18px;}}`);
+  const base = rules.indexOf(`${a},${b}{color:#111111;}`), nodeBase = rules.indexOf(`${c}{font-size:20px;}`);
+  const w768 = rules.indexOf(`@media (min-width:768px){${a}{color:#222222;}${b}{color:#333333;}}`), w1280 = rules.indexOf(`@media (min-width:1280px){${a},${b}{padding:8px;}}`);
+  for (const index of [text, textWide, base, nodeBase, w768, w1280]) assert.ok(index >= 0, rules.join("\n"));
+  assert.ok(text < textWide && textWide < base && base < nodeBase && nodeBase < w768 && w768 < w1280);
+  assert.equal(rules.filter((rule) => rule.startsWith("@media (min-width:768px){[")).length, 2, "the text style keeps its own rule; node rules share one @media");
+  // 疑似要素の規則は束ねない。知らない疑似要素（::details-content）が並びにあると、ブラウザは規則全体を捨てる。
+  const disclosure = parsePageDocument({ schemaVersion: 1, siteId: "synthetic", pageId: "pseudo", locale: "ja", revision: 1, title: "Pseudo", tokens: {}, body: [
+    { type: "element", id: "more", tag: "details", style: { base: { display: "contents" } }, children: [] },
+    { type: "element", id: "flat", tag: "div", style: { base: { display: "contents" } }, children: [] }] });
+  const pseudo = cssForDocument(disclosure).split("\n"), more = publicNodeSelector(disclosure, "more"), flat = publicNodeSelector(disclosure, "flat");
+  assert.ok(pseudo.includes(`${more}::details-content{display:contents;}`), pseudo.join("\n"));
+  assert.ok(pseudo.includes(`${more},${flat}{display:contents;}`), pseudo.join("\n"));
+  // キャンバスはノードごとの順のまま（値は CSS 変数）。
+  const canvas = cssForDocument(document, {}, { inlineStyleValues: true });
+  const aBase = canvas.indexOf('[data-nw-node="a"]{color:var('), aWide = canvas.indexOf('[data-nw-node="a"]{color:var(--nw-Node-a-responsive-768'), bBase = canvas.indexOf('[data-nw-node="b"]{color:var(');
+  assert.ok(aBase >= 0 && aBase < aWide && aWide < bBase, canvas);
 });

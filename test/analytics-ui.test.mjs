@@ -44,7 +44,7 @@ test("bad scope response is hidden and retry loads a valid response", async () =
   const app = await setup(adapter);
   try {
     assert.match(app.container.textContent, /読み込めませんでした/); assert.doesNotMatch(app.container.textContent, /会社概要/);
-    const button = [...app.container.querySelectorAll("button")].find((node) => node.textContent === "再読み込み");
+    const button = [...app.container.querySelectorAll("button")].find((node) => node.textContent === "再試行");
     await act(async () => button.click()); await flush();
     assert.equal(calls, 2); assert.match(app.container.textContent, /会社概要/);
   } finally { await app.cleanup(); }
@@ -69,5 +69,20 @@ test("site switch aborts old read and ignores a late result", async () => {
     await act(async () => resolveOld(snapshot({ projectId: "project_one", siteId: "site_one", period: "28d" })));
     await flush();
     assert.doesNotMatch(app.container.textContent, /会社概要/);
+  } finally { await app.cleanup(); }
+});
+test("returning to the tab reloads the analytics in place, and a failed reload keeps the shown data (#708)", async () => {
+  let calls = 0, fail = false;
+  const adapter = { loadAnalytics: async (scope) => { calls += 1; if (fail) throw new Error("offline"); return snapshot(scope); } };
+  const app = await setup(adapter);
+  try {
+    assert.equal(calls, 1); assert.match(app.container.textContent, /会社概要/);
+    assert.equal([...app.container.querySelectorAll("button")].some((node) => node.textContent === "再読み込み"), false, "常設の再読み込みは置かない");
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    await act(async () => document.dispatchEvent(new dom.window.Event("visibilitychange"))); await flush();
+    assert.equal(calls, 2); assert.match(app.container.textContent, /会社概要/);
+    fail = true;
+    await act(async () => document.dispatchEvent(new dom.window.Event("visibilitychange"))); await flush();
+    assert.equal(calls, 3); assert.match(app.container.textContent, /会社概要/, "読めなければ今の表示を残す");
   } finally { await app.cleanup(); }
 });

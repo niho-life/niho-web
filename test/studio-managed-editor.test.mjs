@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { build } from "esbuild";
 import { createProjectEditorAdapter } from "../dist/project-editor-adapter.js";
+import { postsDefinition, tagsDefinition } from "./collection-fixtures.mjs";
 
 const bundle = await build({
   entryPoints: [new URL("../studio/managed-editor.tsx", import.meta.url).pathname],
   bundle: true, format: "esm", platform: "node", target: "node22", write: false, logLevel: "silent"
 });
-const { createManagedEditorAdapter, notifyPublicationWrites } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
+const { createManagedEditorAdapter, notifyPublicationWrites, publicationChangeDetail, publicationHistorySummary, publicationLocaleLabel, publicationPageTitle } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
 
 test("managed editor accepts the project's custom domain alongside its shared origin", async (t) => {
   const project = {
@@ -64,4 +65,55 @@ test("the editor re-reads the unpublished changes after a save, a page publicati
   await wrapped.components.saveLibrary({ expectedVersion: "l1" }, signal);
   assert.equal(notified, 4);
   assert.deepEqual(calls.map(([name, owner]) => [name, owner]), [["saveDraft", "kept"], ["publishPageNow", "kept"], ["saveLibrary", "library"]]);
+});
+
+test("the CMS bindings panel reads a site with more than 25 CMS items (#678)", async (t) => {
+  const project = { id: "project-one", name: "Project One", site: { id: "site-one", name: "Site One", domains: ["https://sites.example"] }, members: [] };
+  const fieldId = (key) => key === null ? null : `field-${key}`;
+  const definition = (source) => ({ ...source, titleField: fieldId(source.titleField), slugField: fieldId(source.slugField),
+    imageField: fieldId(source.imageField), subtitleField: fieldId(source.subtitleField),
+    fields: source.fields.filter(({ key }) => key !== "related").map((field) => ({ ...field, fieldId: fieldId(field.key) })) });
+  const schema = { contractVersion: 2, siteId: project.site.id, schemaRevision: "schema-1", retiredFields: [],
+    collections: [definition(postsDefinition()), definition(tagsDefinition())] };
+  const items = (count) => Array.from({ length: count }, (_, index) => ({ collectionId: "posts", itemId: `item-${index}`, revision: `r${index}`, label: `記事 ${index}` }));
+  let returned = items(90);
+  t.mock.method(globalThis, "fetch", async (input) => {
+    assert.equal(String(input), "/api/projects/project-one/sites/site-one/editor/post-template/cms-bindings");
+    return Response.json({ schema, items: returned });
+  });
+  const managed = createManagedEditorAdapter({ sites: [project.site], pages: [] }, project);
+  const target = { siteId: project.site.id, pageId: "post-template", locale: "ja" };
+  const signal = new AbortController().signal;
+
+  const read = await managed.cmsBindings.read(target, signal);
+  assert.equal(read.items.length, 90);
+  assert.deepEqual(read.items[89], { collectionId: "posts", itemId: "item-89", revision: "r89", label: "記事 89" });
+
+  returned = items(501);
+  await assert.rejects(managed.cmsBindings.read(target, signal), /CMS の項目が正しくありません/u);
+});
+
+test("the unpublished changes and the publication history read as page names, languages and kinds of change, not paths (#678)", () => {
+  assert.equal(publicationLocaleLabel("ja"), "日本語");
+  assert.equal(publicationLocaleLabel("en"), "英語");
+  assert.equal(publicationLocaleLabel("fr"), "フランス語");
+  assert.equal(publicationChangeDetail({ kind: "page", title: "ホーム", locale: "ja", reason: "draft" }), "日本語・内容を変更");
+  assert.equal(publicationChangeDetail({ kind: "page", title: "Home", locale: "en", reason: "new" }), "英語・新しいページ");
+  assert.equal(publicationChangeDetail({ kind: "page", title: "会社", locale: "ja", reason: "path" }), "日本語・URL を変更");
+  assert.equal(publicationChangeDetail({ kind: "page", title: "会社", locale: "ja", reason: "visibility" }), "日本語・公開・非公開を変更");
+  assert.equal(publicationChangeDetail({ kind: "cms", title: "朝カフェ", locale: "ja", reason: "new" }), "CMS の項目・日本語・新しい項目");
+  assert.equal(publicationChangeDetail({ kind: "shared", label: "サイト共通設定", appliesToAllPages: true }), "全ページに反映");
+
+  const pages = [{ path: "/", title: "ホーム" }, { path: "/en", title: "Home" }, { path: "/companies", title: "企業" }, { path: "/posts", title: "記事" }];
+  assert.equal(publicationHistorySummary({ changedPaths: ["/", "/companies"], changedPathCount: 2 }, pages), "ホーム、企業");
+  assert.equal(publicationHistorySummary({ changedPaths: ["/posts/a", "/posts/b", "/cms/posts"], changedPathCount: 28 }, pages), "CMS の項目など 28件");
+  assert.equal(publicationHistorySummary({ changedPaths: ["/", "/en", "/companies", "/posts", "/posts/a"], changedPathCount: 5 }, pages),
+    "ホーム、Home、企業 ほか1ページ・ほかに CMS の項目など 1件");
+  assert.equal(publicationHistorySummary({ changedPaths: null, changedPathCount: null }, pages), "変更の記録がありません");
+  // 独自ドメインの無いサイトは、公開 URL に共有配信の /s/<slug> が付く。外してページ名を引く。
+  assert.equal(publicationPageTitle("/s/kamakura/companies", pages), "企業");
+  assert.equal(publicationPageTitle("/s/kamakura", pages), "ホーム");
+  assert.equal(publicationPageTitle("/s/kamakura/posts/a", pages), undefined);
+  assert.equal(publicationHistorySummary({ changedPaths: ["/s/kamakura/", "/s/kamakura/posts/a"], changedPathCount: 2 }, pages), "ホーム・ほかに CMS の項目など 1件");
+  assert.equal(publicationHistorySummary({ changedPaths: [], changedPathCount: 0 }, pages), "変更なし");
 });

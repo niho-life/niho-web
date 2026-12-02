@@ -32,7 +32,7 @@ const adapter: CollectionAdapter = {
   saveDraft: (input, signal) => host.put(`/collections/${input.collectionId}/items/${input.itemId}/draft`, input, signal),
   publish: (input, signal) => host.post(`/collections/${input.collectionId}/items/${input.itemId}/publish`, input, signal),
   uploadImage: ({ collectionId, file }, signal) => host.upload(collectionId, file, signal),
-  // 任意: createItem, discardDraft, unpublish, duplicate, remove, schedule, cancelSchedule, retrySchedule, reorder, bulk,
+  // 任意: createItem, discardDraft, unpublish, duplicate, remove, schedule, cancelSchedule, retrySchedule, reorder, bulk, chooseAsset,
   //       loadEnglishPublications, retryEnglishPublications,
   //       imageUrl, previewUrl, isRichTextImageAllowed
 };
@@ -54,6 +54,8 @@ const adapter: CollectionAdapter = {
 | `itemLanguages` | 任意。`source`・`target` と `targetHref({ collectionId, itemId })` を渡すと、項目の上に言語タブを出します。`renderTarget({ collectionId, itemId, onBack, registerBack })` も渡すと訳文を同じ画面に表示します。`initialLanguage: "target"` で項目の訳文タブを直接開け、`onLanguageChange` で切替後の URL をホストが合わせられます。原文は切替中も保持し、訳文から戻る前の保存処理を `registerBack` へ登録します。訳文は戻った後に開き直すと最新の原文を読みます。`renderTarget` が無い場合は翻訳先を新しいタブで開きます。`targetHref` は同一サイトの `/` から始まる安全な path だけを受けます。 |
 | `timeZone` | 日時の表示と入力のタイムゾーン。既定は `Asia/Tokyo`（「日本時間」と出します）。 |
 | `autosaveDelay` | 直してから下書きを自動で保存するまでの待ち時間（ms）。既定は 1000。 |
+| `listActions` | 任意。一覧の見出しの右（検索と「＋ 追加」の間）に置くホストの操作（例: Studio 内サイトの「⚙ 設定」）。 |
+| `removeBehavior` | 任意。`{ toTrash, redirects }`。`toTrash: true` は削除をごみ箱へ移すだけで戻せるホストで、確かめの文を「ごみ箱へ移します。あとで戻せます。」にします。`redirects: false` は削除のときの移動先（転送）の選択を出しません。無ければ「元に戻せない」削除として確かめます。 |
 
 部品は `<style>` で `collectionCss` を入れます。Studio のように inline の `<style>` を CSP で拒むホストは、`collectionCss`（`src/collection-workspace.tsx` から export）をファイルにして読み込んでください。React の `style` 属性は使いません。色・角丸・文字は `src/ui-tokens.ts` のトークン（`--nw-*`）だけを使い、`collectionCss` の先頭にその定義を持ちます（[見た目と実装の契約](editor-ui-design.md#見た目と実装の契約)）。定義の詳細度は 0 なので、ホストは `:root` や `.nw-collection` で同じ名前を上書きできます。一覧の見出しの「＋ 新しい○○」だけを黒、公開・保存などは青で描きます。クラスの接頭辞は `cw-`、根は `.nw-collection` です。項目の編集の上のバーは画面の上に貼り付くので、ホストに固定のヘッダーがあるときは `--niho-sticky-top` にその高さを入れてください。
 
@@ -68,8 +70,9 @@ const adapter: CollectionAdapter = {
 | `loadItem` | `{ collectionId, itemId }` | `{ status: "ready", item }` / `not_found` |
 | `saveDraft` | `{ collectionId, itemId, version, values }` | `{ status: "saved", item }` / `{ status: "conflict", item }` / `{ status: "invalid", errors: { field, message }[] }` |
 | `publish` | `{ collectionId, itemId, version, redirect? }` | `{ status: "published" \| "publishing", item }` / conflict / invalid |
-| `uploadImage` | `{ collectionId, file }` | リッチテキスト画像用の `{ status: "uploaded", url, width?, height? }` / rejected |
+| `uploadImage` | `{ collectionId, file }` | リッチテキスト画像用の `{ status: "uploaded", url, width?, height? }` / rejected（`reason` は `type`・`size`・`permission`・`invalid`、本文に画像を入れられないホストは `unsupported`） |
 | `uploadAsset?` | `{ collectionId, file }` | `image` / `gallery` 項目用。`{ status: "uploaded", reference, url?, width?, height? }` / rejected。無いホストは `uploadImage` を使い、URL を値にします。 |
+| `chooseAsset?` | `{ collectionId, fieldKey }` | `image` / `gallery` 項目用。あれば「画像を選ぶ」はファイルの選択ではなくホストの素材の画面（ライブラリから選ぶ・新しく上げる）を開きます。`{ status: "chosen", reference, url?, width?, height? }` / `{ status: "cancelled" }`（閉じた）。`url` は表示用で、引けなければ省きます。 |
 | `createItem`（任意） | `{ collectionId }` | `{ status: "created", item }`（下書きとして作る） |
 | `discardDraft`（任意） | `{ collectionId, itemId, version }` | saved（公開中の内容に戻した項目）/ conflict |
 | `unpublish`（任意） | `{ collectionId, itemId, version }` | saved / conflict |
@@ -86,7 +89,7 @@ const adapter: CollectionAdapter = {
 | `previewUrl?(collectionId, item)` | — | 保存済みの下書きを別タブで開く URL（同期）。`null` なら「プレビュー」を出しません。 |
 | `isRichTextImageAllowed?(src)` | — | 本文の画像で、`/` から始まる同じサイトの path を残してよいか。既定は https の画像だけ残します。 |
 
-- 予約は常には出さず、「公開する」の横の ▾（「日時を指定して公開」）から日時を選んで「予約する」で行います（STUDIO と同じ。#678）。予約中は右の「公開」に公開予定と取り消しを出します。
+- 予約公開は owner の決定で無くしました（#678）。`schedule`・`retrySchedule` があっても、画面は予約を作る入口（日時の欄・予約・やり直し）を出しません。ホストが予約中と返した項目は、状態の札（「予約 日時」）と右の「公開予定」で示し、`cancelSchedule` があれば「予約を取り消す」を出します（ホストの予約を外すまでの安全弁）。
 - 任意の操作は、メソッドが無いか、その定義の `capabilities` が `false` のとき出しません（`createItem` は `create`、`duplicate`・`remove`・`unpublish`・`schedule`／`cancelSchedule` は同じ名前、`retrySchedule` は `retrySchedule`、`reorder` は `reorder` と `ordering: "manual"`、`bulk` は `bulk`、`publish`・`schedule` の `redirect` と `remove` の `redirectTo` は `redirects`）。`discardDraft` は状態が「変更あり」のときだけ出します。
 - `loadEnglishPublications` があると、英語版の状態を言語タブの English の横に小さな印で出します（言語タブが無いときは状態の札の横に「英語版」付きで出します）。ページが複数あるときは手当てが要る状態を出し、ページ別の内訳と意味はツールチップに出します。更新のボタンは置かず、開いたとき・保存や公開で版が変わったとき・画面に戻ったときに読み直します。読めなかったときは前の状態のまま何も出しません。日本語の編集と公開は英語版の状態と関係なく続けられます（#678）。`retryEnglishPublications` もあり、どれかの `publication.retryable` が true のときだけ「その他の操作」に「英語公開を再試行」を出します。`key` は画面内だけの安定 key、`label` は「会社ページ」「クリエイターページ」のように人が読める名前、`publication` は `{ state, retryable, updatedAt? }` の完全一致です。raw page ID や内部 error はこの DTO に入れないでください。
 - `redirect`（boolean）は、`capabilities.redirects` で、公開中の項目（`path` と `publishedAt` がある）の slug を公開中のアドレスから変えたときだけ付けます。`true` は前のアドレスを開いた人を新しいアドレスへ移す、`false` は移さない。ほかのときは付けません（ホストの既定に任せます）。
@@ -120,7 +123,7 @@ type CollectionDefinition = {
 };
 ```
 
-項目（field）は共通で `key`・`label`・`placement: "main" | "side"`、任意で `hint`・`required` を持ちます。`key` とコレクションの `id` は `^[A-Za-z0-9_][A-Za-z0-9_-]*$`（80 文字まで・`__proto__` などは不可）。
+項目（field）は共通で `key`・`label`・`placement: "main" | "side" | "hidden"`、任意で `hint`・`required` を持ちます。`"hidden"` は項目の画面に出さない欄（移行用の欄など）で、値はそのまま保ち、必須にはできません（#678）。`key` とコレクションの `id` は `^[A-Za-z0-9_][A-Za-z0-9_-]*$`（80 文字まで・`__proto__` などは不可）。
 
 | type | 追加の設定 | 値 |
 | --- | --- | --- |
@@ -181,7 +184,7 @@ CMS v2 で `pathField` を指定した場合、選んだ `text` field の正規�
 項目の編集:
 
 - 上のバーに「‹ 一覧へ」・状態の印・保存の状態（保存中… / 保存しました / 保存できませんでした［再試行］）・「プレビュー」・「…」（変更を取り消す・非公開にする・複製する・削除する）・主ボタン（「公開する」、変更ありなら「変更を公開する」、公開中で変更が無ければ「公開中」、反映中は「反映中」）。
-- `placement: "main"` の項目を中央の列に、`"side"` の項目を右の欄に並び順どおり出します。`titleField` は大きい題名の入力です。右の欄の一番上に「公開」（状態・公開日時・最終更新・アドレス・予約）を置きます。アドレスは CMS v2 の `pathField` があればその値、なければ `pathPrefix` + slug です。幅 900px 以下は右の欄を本文の下に出します。
+- `placement: "main"` の項目を中央の列に、`"side"` の項目を右の欄に並び順どおり出します。`"hidden"` の項目は出しません。`titleField` は大きい題名の入力です。右の欄の一番上に「公開」（状態・公開日時・最終更新・アドレス・予約）を置きます。アドレスは CMS v2 の `pathField` があればその値、なければ `pathPrefix` + slug です。幅 900px 以下は右の欄を本文の下に出します。
 - 直すたびに `autosaveDelay` 待って下書きを自動で保存します（`version` を付けて 1 回）。保存中にさらに直したら、終わった後にもう一度保存します。
 - `conflict` は上書きせず「ほかの人が先に保存しました」と出し、「最新を読み込む」で読み直します（この画面でいま直したところは消えると書きます）。解決するまで自動保存と公開を止めます。
 - `invalid` は該当の項目の下にエラーを出し、入力に `aria-invalid` と `aria-describedby` を付けます。直すとその項目のエラーを消します。

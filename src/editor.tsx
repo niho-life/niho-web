@@ -1,10 +1,12 @@
 "use client";
 
-import { Component, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { EditorPageRenderer, EditorSitePageRenderer } from "./editor-renderer.js";
+import { NodeOwnerAttributesContext } from "./react.js";
 import { parsePageDocument } from "./document.js";
 import { CmsBindingsPanel } from "./editor-cms-bindings.js";
+import { LayerContextMenu } from "./editor-layer-menu.js";
 import { canvasCss, pageScopeKey } from "./css.js";
 import { DocumentValidationError } from "./validation-utils.js";
 import { acceptSavedRevision, BOX_GROUP_ID_PREFIX, BoxGroupLayoutChange, commitHistory, editDocument, effectiveLocks, fingerprint, lockReason, nodeAt, parseEditorReadOnly, sameTarget, travelHistory, validateReleasePlan, walkNodes, type BoxGroupOperation, type EditorOperation, type NodePath } from "./editor-model.js";
@@ -20,7 +22,7 @@ import { breakpointSettingsFromLegacy, editorTiers, hiddenAt, normalizeBreakpoin
 import { Dialog } from "./editor-dialog.js";
 import { PageChangeDialog, PageSettings, PagePanel, ReleaseSearchSummary, SiteSettingsPanel, chooseSiteCover, coverReferences, pageChangeNotice, publicInfoMessage, useSiteSettings, type FieldOptions, type PageChangeStart, type PageTranslationStatus } from "./editor-pages.js";
 import { PageReleaseSetDialog } from "./editor-release-set.js";
-import { AutosaveSwitch, ConflictDialog, HistoryBar, HistoryDialogs, LibraryRecoveryBanner, RecoveryBanner, RecoveryCompareDialog, ReleaseAffected, SaveStatus, VersionPanel, autosaveDelay, classifySaveError, formatDateTime, isOffline, saveProblemNotice, saveStatus, targetKeyOf, useAutosave, useLibraryRecovery, useOnline, useRecovery, useVersionHistory, type LatestSnapshot, type SaveProblem } from "./editor-history.js";
+import { ConflictDialog, HistoryBar, HistoryDialogs, LibraryRecoveryBanner, RecoveryBanner, RecoveryCompareDialog, ReleaseAffected, SaveStatus, VersionPanel, autosaveDelay, classifySaveError, formatDateTime, isOffline, saveProblemNotice, saveStatus, targetKeyOf, useAutosave, useLibraryRecovery, useOnline, useRecovery, useVersionHistory, type LatestSnapshot, type SaveProblem } from "./editor-history.js";
 import { isDirectlyEditable, readEditableChildren } from "./editor-rich-text.js";
 import { isSafePublicLink } from "./validation-utils.js";
 import type { ComponentUsageEntry, EditorBlockRegistry, EditorCanvasPreviewProps, EditorLocaleReleasePlan, EditorLocaleReleaseState, EditorLock, EditorPage, EditorPageChange, EditorReleasePlan, EditorReleaseRequest, EditorSite, EditorTarget, EnglishPublication, PageEditorProps } from "./editor-types.js";
@@ -595,7 +597,7 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
         .nw-text-toolbar{position:fixed;z-index:2147483001;right:12px;top:12px;display:flex;gap:4px;align-items:center;padding:6px;border:1px solid ${uiColor.borderStrong};background:${uiColor.bg};color:${uiColor.text};border-radius:8px;font:12px Inter,"Noto Sans JP",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}.nw-text-toolbar button,.nw-text-toolbar input{font:inherit;color:inherit;border:1px solid ${uiColor.borderStrong};border-radius:6px;background:${uiColor.bg};padding:5px 7px}.nw-text-toolbar input{width:170px}.nw-text-toolbar .nw-text-hint{padding:0 4px;color:${uiColor.textSub};font-size:11px;white-space:nowrap}.nw-text-toolbar .problem{color:${uiColor.danger}}`}</style>
       <style>{canvasAssetCss + canvasSpacingCss}</style>
       {!preview && <style>{"iframe[data-nw-node]{pointer-events:none}"}</style>}
-      <PreviewBoundary document={rendered}>{PreviewComponent ? <PreviewComponent document={rendered} baseVersion={baseVersion} {...(historyRevision ? { historyRevision } : {})} width={width} breakpoint={breakpoint} mode={mode} readOnly={!editable || preview} blocks={blocks} assets={assets} {...(presentation ? { presentation } : {})} {...(externalFramePolicy ? { externalFramePolicy } : {})} {...(blankEmbeds ? { blankEmbeds } : {})} {...(xPostFrameUrl ? { xPostFrameUrl } : {})}>{defaultPreview}</PreviewComponent> : defaultPreview}</PreviewBoundary>
+      <NodeOwnerAttributesContext.Provider value={true}><PreviewBoundary document={rendered}>{PreviewComponent ? <PreviewComponent document={rendered} baseVersion={baseVersion} {...(historyRevision ? { historyRevision } : {})} width={width} breakpoint={breakpoint} mode={mode} readOnly={!editable || preview} blocks={blocks} assets={assets} {...(presentation ? { presentation } : {})} {...(externalFramePolicy ? { externalFramePolicy } : {})} {...(blankEmbeds ? { blankEmbeds } : {})} {...(xPostFrameUrl ? { xPostFrameUrl } : {})}>{defaultPreview}</PreviewComponent> : defaultPreview}</PreviewBoundary></NodeOwnerAttributesContext.Provider>
       <style>{motionCss}</style>
       {dropPlace && <div aria-hidden className={`nw-drop-marker${dropPlace.marker.inside ? " inside" : ""}`} style={{ left: dropPlace.marker.left, top: dropPlace.marker.top, width: dropPlace.marker.width, height: dropPlace.marker.height }} />}
       {canResize && handleRect && resizePath && <button type="button" className="nw-resize-handle" aria-label="ドラッグして要素のサイズを変更" title={`${Math.round(handleRect.width)} × ${Math.round(handleRect.height)} px`} style={{ left: handleRect.left + handleRect.width - 7, top: handleRect.top + handleRect.height - 7 }}
@@ -755,7 +757,7 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
   const activeSiteStyles = siteSettings.status === "ready" && siteSettings.settings ? siteSettings.styles : session?.siteStyles ?? siteSettings.styles;
   const siteSettingsRef = useRef(siteSettings); siteSettingsRef.current = siteSettings;
   const [problem, setProblem] = useState<SaveProblem | null>(null), [savedAt, setSavedAt] = useState<Date | null>(null), [loadEpoch, setLoadEpoch] = useState(0);
-  const [conflictView, setConflictView] = useState(0), [recoveryCompare, setRecoveryCompare] = useState(false), [autosaveOn, setAutosaveOn] = useState(true);
+  const [conflictView, setConflictView] = useState(0), [recoveryCompare, setRecoveryCompare] = useState(false);
   // 訳文の原文検証・再構成には保存済みのサイト共通スタイルを使う。設定を読むホストでは読込が終わるまで待ち、読めなければ文書と同じ読込で得た設定か文書単体で進める。
   const savedSiteStylesReady = !adapter.readSiteSettings || siteSettings.status === "ready" || siteSettings.status === "error";
   const savedSiteStyles = siteSettings.status === "ready" ? siteSettings.settings : session?.siteStyles;
@@ -813,7 +815,8 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
   // 部品ライブラリはサイトごとに退避する（ストアが部品の退避に対応する場合だけ）。提案は保存済みの最新の部品に重ねた結果で示す。
   const libraryRecovery = useLibraryRecovery({ store: recovery, session: library ? { siteId: library.siteId, version: library.version, present: library.history.present, saved: library.savedLibrary } : undefined, dirty: libraryDirty, blocks, epoch: libraryEpoch, report: setNotice });
   const libraryMerge = useMemo(() => libraryRecovery.offer && library && libraryRecovery.offer.siteId === library.siteId ? mergeRecoveredLibrary(libraryRecovery.offer, library.savedLibrary, blocks) : null, [libraryRecovery.offer, library?.siteId, library?.savedLibrary, blocks]);
-  const autosaveMs = autosaveDelay(autosave), autosaveActive = autosaveMs !== undefined && autosaveOn;
+  // 自動保存は STUDIO と同じく常に有効（切り替えのスイッチは出さない）。手動保存だけのホストでは autosave を省く。
+  const autosaveMs = autosaveDelay(autosave), autosaveActive = autosaveMs !== undefined;
   // オフラインで失敗した後、接続が戻ったら自動保存は1回だけ再試行する。
   const online = useOnline(() => { if (problemRef.current !== "offline") return; if (!autosaveActive) setProblem("failed"); else if (!pendingChanges) setProblem(null); else void save("auto"); });
   const otherModal = !!plan || !!localeReleasePlan || !!navigation || !!pageChange || !!releaseSetPages || breakpointSettingsOpen || conflictView > 0 || recoveryCompare || versions.dialog !== null || !!componentDialog || !!libraryReload || shortcutsOpen || !!groupChange;
@@ -1198,10 +1201,6 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
     if (error) return error;
     if (type === "remove") { setSelection(null); setInspector("page"); }
     return true;
-  }
-  function runBulkStructural(type: "duplicate" | "remove") {
-    const result = bulkStructural(type);
-    if (typeof result === "string") setNotice(result);
   }
   function applyGroupChange(operation: BoxGroupOperation): boolean | string {
     const source = currentDocument();
@@ -1863,6 +1862,8 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
     : resolvePageStylesForEditor(detachRemovedSiteStyles(rawDocument, session?.siteStyles ?? {}, activeSiteStyles), activeSiteStyles)) : undefined,
   [rawDocument, master, activeSiteStyles, siteStylesReady, session?.siteStyles]);
   const documentKey = document ? JSON.stringify([document.siteId, document.pageId, document.locale, masterId]) : "";
+  const [cmsPanelKey, setCmsPanelKey] = useState("");
+  const [layerMenu, setLayerMenu] = useState<{ x: number; y: number; returnTo: HTMLElement | null } | null>(null);
   const selection = document ? pathForNodeId(document, selectedId) : null;
   const entries = useMemo(() => document ? walkNodes(document) : [], [document]);
   const nodesById = useMemo(() => new Map(entries.flatMap((entry) => entry.node.type === "text" ? [] : [[entry.node.id, entry] as const])), [entries]);
@@ -2270,24 +2271,6 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
     if (operations.length > PAGE_OPERATION_LIMIT) return `一度に操作できる要素は${PAGE_OPERATION_LIMIT}件までです。選択数を減らしてください。`;
     return operations.length ? apply(operations) ?? true : false;
   }
-  function moveToEnd() {
-    if (!document || !selection) return;
-    const current = nodeAt(document, selection);
-    const destination = parentId ? nodesById.get(parentId) : undefined;
-    const count = destination?.node.type === "element" ? destination.node.children.length : document.body.length;
-    const oldParent = selection.length > 1 ? nodeAt(document, selection.slice(0, -1)) : null;
-    const sameParent = parentId === (oldParent?.type === "element" ? oldParent.id : "");
-    if (selectedNodeIds.length > 1) {
-      const problem = applyMoveBatch(selectedNodeIds, parentId || null, count);
-      if (problem) setNotice(problem);
-      return;
-    }
-    const index = count - (sameParent ? 1 : 0);
-    const problem = apply({ type: "move", path: selection, parentId: parentId || null, index });
-    if (problem) { setNotice(problem); return; }
-    if (current.type !== "text") selectId(current.id);
-    else { const next = currentDocument(), parentPath = parentId && next ? pathForNodeId(next, parentId) : null; select([...(parentPath ?? []), index]); }
-  }
   function applyAsset(asset: LibraryAsset, action: AssetAction): string | undefined {
     if (action === "pick" && picker?.purpose === "siteOgImage") { const problem = chooseSiteCover(siteSettings, asset); if (!problem) setPicker(null); return problem; }
     const current = currentDocument();
@@ -2553,10 +2536,10 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
         <section hidden={visiblePanel !== "add"} aria-label="要素を追加"><div className="e-panel-head"><h2>追加</h2><p>クリックで追加、ドラッグで配置</p></div>
           {targetMode && <p className="e-help">共通デザインは原文側で編集してください。</p>}
           <div className="e-add-tabs" role="tablist" aria-label="追加カテゴリ">{insertionCategories.map((category, index) => <button type="button" role="tab" id={`e-add-tab-${category.id}`} aria-label={category.ariaLabel} aria-selected={addCategory === category.id} aria-controls="e-add-panel" tabIndex={addCategory === category.id ? 0 : -1} key={category.id} onClick={() => setAddCategory(category.id)} onKeyDown={(event) => chooseInsertionCategoryByKey(event, index)}>{category.label}</button>)}</div>
-          <div className="e-add-category" data-category={addCategory} role="tabpanel" id="e-add-panel" aria-labelledby={`e-add-tab-${addCategory}`}>{paletteGroups.map((group) => <div className="e-palette-group" key={group}><h3>{group}</h3><div className="e-palette">{categoryPalette.filter((item) => item.group === group).map((item) => { const blankUnavailable = item.id === "embed-blank" && !blankEmbedReady; return <button type="button" className="e-preset-card" key={item.id} title={blankUnavailable ? "ホストで承認済みの Blank 埋め込みが接続されていません。" : item.description} draggable={!!document && !editBlocked && !hasInput && !targetMode && !blankUnavailable} onDragStart={(event) => startDrag(event, { kind: "palette", type: item.id })} onDragEnd={() => { dragItem.current = null; }} onClick={() => add(item.id)} disabled={!document || editBlocked || hasInput || targetMode || blankUnavailable}><span className="e-preset-preview" data-category={item.category ?? "basic"} data-preset={item.id} aria-hidden="true"><i /><i /><i /></span><span className="e-preset-label"><i aria-hidden="true">{item.glyph ?? "+"}</i>{item.label}</span>{blankUnavailable && <small>未接続</small>}</button>; })}</div></div>)}</div>
+          <div className="e-add-category" data-category={addCategory} role="tabpanel" id="e-add-panel" aria-labelledby={`e-add-tab-${addCategory}`}>{paletteGroups.map((group) => <div className="e-palette-group" key={group}><h3>{group}</h3><div className="e-palette">{categoryPalette.filter((item) => item.group === group && !(item.id === "embed-blank" && !blankEmbedReady)).map((item) => { const blankUnavailable = item.id === "embed-blank" && !blankEmbedReady; return <button type="button" className="e-preset-card" key={item.id} title={blankUnavailable ? "ホストで承認済みの Blank 埋め込みが接続されていません。" : item.description} draggable={!!document && !editBlocked && !hasInput && !targetMode && !blankUnavailable} onDragStart={(event) => startDrag(event, { kind: "palette", type: item.id })} onDragEnd={() => { dragItem.current = null; }} onClick={() => add(item.id)} disabled={!document || editBlocked || hasInput || targetMode || blankUnavailable}><span className="e-preset-preview" data-category={item.category ?? "basic"} data-preset={item.id} aria-hidden="true"><i /><i /><i /></span><span className="e-preset-label"><i aria-hidden="true">{item.glyph ?? "+"}</i>{item.label}</span>{blankUnavailable && <small>未接続</small>}</button>; })}</div></div>)}</div>
           <details><summary>挿入先と詳細</summary><label className="e-field"><span>追加・移動先</span><select aria-label="追加・移動先" value={parentId} disabled={editBlocked || hasInput || targetMode} onChange={(event) => setParentId(event.target.value)}>{!masterId && <option value="">ページ直下</option>}{entries.filter(({ node }) => node.type === "element" && !["img", "source", "video", "br", "hr"].includes(node.tag) && !node.icon && !node.embed).map(({ node, path }) => node.type === "element" && <option key={node.id} value={node.id}>{destinationLabel(node, path, blocks, names)}</option>)}</select></label>
             <label className="e-field"><span>追加する要素</span><select aria-label="追加する要素" value={addType === "p" ? "text" : addType} onChange={(event) => setAddType(event.target.value)} disabled={editBlocked || targetMode}>
-              {palette.map((item) => { const blankUnavailable = item.id === "embed-blank" && !blankEmbedReady; return <option key={item.id} value={item.id} disabled={blankUnavailable}>{item.label}{blankUnavailable ? "（未接続）" : ""}</option>; })}{availableBlocks.map(([key, block]) => <option key={key} value={`block:${key}`}>{block.label ?? key}</option>)}</select></label>
+              {palette.filter((item) => !(item.id === "embed-blank" && !blankEmbedReady)).map((item) => { const blankUnavailable = item.id === "embed-blank" && !blankEmbedReady; return <option key={item.id} value={item.id} disabled={blankUnavailable}>{item.label}{blankUnavailable ? "（未接続）" : ""}</option>; })}{availableBlocks.map(([key, block]) => <option key={key} value={`block:${key}`}>{block.label ?? key}</option>)}</select></label>
             {blankAddUnavailable && <small className="e-help" role="status">ホストで承認済みの Blank 埋め込みが接続されていないため追加できません。</small>}
             <button onClick={() => add()} title={blankAddUnavailable ? "ホストで承認済みの Blank 埋め込みが接続されていません。" : undefined} disabled={!document || editBlocked || hasInput || targetMode || blankAddUnavailable}>要素を追加</button></details>
         </section>
@@ -2572,7 +2555,7 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
             {localization.supported && !localization.site && !localization.siteBusy && <button type="button" className="e-small" onClick={localization.reloadAll}>言語設定を再読込</button>}
           </PagePanel>
         </section>
-        <section className="e-layer-panel" hidden={visiblePanel !== "layers"} aria-label="レイヤー一覧"><div className="e-panel-head"><h2>レイヤー</h2><p>ドラッグで並べ替え、中央にも配置できます</p></div>
+        <section className="e-layer-panel" hidden={visiblePanel !== "layers"} aria-label="レイヤー一覧"><div className="e-panel-head"><h2>レイヤー</h2><p>ドラッグで並べ替え。右クリックで複製・削除など</p></div>
           {document && <LayerTreePanel key={documentKey} document={document} labels={layerLabels} rootLabel={masterId ? "コンポーネント本体" : isSiteComponent ? "コンポーネント" : "ページ全体"} selectedId={selectedId} selectedIds={selectedNodeIds}
             selectionVersion={layerSelectionVersion} active={visiblePanel === "layers" && leftPanelOpen && !preview}
             canRename={(entry) => !!canNameNode && !editBlocked && !hasInput && !lockReason(document, entry.path, "name", locks)}
@@ -2587,14 +2570,11 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
               const primary = select(id ? pathForNodeId(document, id) : null, null, mode, rangeIds);
               if (primary) setCanvasReveal({ target: documentKey, id: primary });
             }}
+            contextMenu={(event: ReactMouseEvent<HTMLElement>) => setLayerMenu({ x: event.clientX, y: event.clientY, returnTo: event.currentTarget })}
             dragStart={(event, id) => startDrag(event, { kind: "node", id, ids: selectedNodeIds.includes(id) ? selectedNodeIds : [id] })} dragEnd={() => { dragItem.current = null; setLayerDrop(null); }}
             dragOver={(event, id) => { const item = dragItem.current; if (!item) return; const place = layerPlace(event, id); if (!place) return; event.preventDefault(); event.dataTransfer.dropEffect = item.kind === "palette" || copyDrag(item, event.altKey) ? "copy" : "move"; setLayerDrop({ id, position: place.position }); }}
             drop={(event, id) => { const item = dragItem.current; if (!item) return; const place = layerPlace(event, id); if (place) { event.preventDefault(); dropAt(item.kind === "node" && copyDrag(item, event.altKey) ? { ...item, copy: true } : item, place); } dragItem.current = null; setLayerDrop(null); }} />}
-          <label className="e-field"><span>移動先</span><select aria-label="移動先" value={parentId} disabled={editBlocked || hasInput || targetMode} onChange={(event) => setParentId(event.target.value)}>{!masterId && <option value="">ページ直下</option>}{entries.filter(({ node }) => node.type === "element" && !node.embed && ["div", "section", "article", "header", "footer", "main", "nav", "aside", "li", "figure", "blockquote", "form"].includes(node.tag)).map(({ node, path }) => node.type === "element" && <option key={node.id} value={node.id}>{destinationLabel(node, path, blocks, names)}</option>)}</select></label>
-          <div className="e-actions"><button disabled={!!structureUnavailable} title={structureUnavailable} onClick={() => runBulkStructural("duplicate")}>複製</button><button className="e-danger" disabled={!!structureUnavailable} title={structureUnavailable} onClick={() => runBulkStructural("remove")}>削除</button>
-            <button disabled={!!moveUpUnavailable} title={moveUpUnavailable} onClick={() => { const result = moveBy(-1); if (typeof result === "string") setNotice(result); }}>上へ</button><button disabled={!!moveDownUnavailable} title={moveDownUnavailable} onClick={() => { const result = moveBy(1); if (typeof result === "string") setNotice(result); }}>下へ</button>
-            <button disabled={targetMode || !selection || editBlocked || hasInput} onClick={moveToEnd}>指定先の末尾へ</button>
-          </div>
+          {layerMenu && <LayerContextMenu at={layerMenu} commands={commands} close={() => setLayerMenu(null)} notify={setNotice} />}
         </section>
         <section hidden={visiblePanel !== "content"} aria-label="コンテンツ編集"><div className="e-panel-head"><h2>コンテンツ編集</h2><p>文章を選んで右パネルで編集</p></div>
           <label className="e-field"><span>文章を検索</span><input type="search" value={contentSearch} onChange={(event) => setContentSearch(event.target.value)} placeholder="文章を検索" /></label>
@@ -2618,7 +2598,8 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
         {versions.supported && versions.open && <section className="e-history-panel" hidden={visiblePanel !== "history"} aria-label="バージョン管理"><VersionPanel history={versions} status={status.text} snapshotBlock={!session || busy ? "" : session.readOnly ? session.readOnly.reason : dirty || hasInput ? "スナップショットは保存済みの状態にだけ作成できます。" : historyMode ? "版の表示を閉じてから作成できます。" : undefined} /></section>}
           {targetMode ? <details className="e-history" hidden={visiblePanel !== "pages"}><summary>以前の言語全体版へ戻す</summary>{localePublication ? <><label className="e-field"><span>戻す言語全体版</span><select aria-label="戻す言語全体版" value={localeRollbackId} disabled={blocked || localeReleaseLoading || !!session?.readOnly} onChange={(event) => setLocaleRollbackId(event.target.value)}><option value="">版を選択</option>{localeRelease?.history.map((release) => <option key={release.releaseId} value={release.releaseId}>{release.label}（{release.pages}ページ）</option>)}</select></label>
           <button disabled={!localeRollbackId || !!session?.readOnly || dirty || libraryDirty || !!masterId || blocked || hasInput || historyMode || !localizationReady} onClick={() => void prepareLocaleRelease("rollback")}>言語全体の復元内容を確認</button>{session?.readOnly?.reason && <small className="e-help">{session.readOnly.reason}</small>}</> : <small className="e-help">このサイトでは訳文の復元を利用できません。管理者に確認してください。</small>}</details>
-          : <details className="e-history" hidden={versions.supported ? visiblePanel !== "history" : visiblePanel !== "pages"}><summary>公開済みの版に戻す</summary><label className="e-field"><span>戻す版</span><select aria-label="戻す版" value={rollbackRevision} disabled={blocked || !!session?.readOnly} onChange={(event) => setRollbackRevision(event.target.value)}><option value="">版を選択</option>{session?.releases.map((release) => <option key={release.revision} value={release.revision}>{release.label}</option>)}</select></label><button disabled={siteSettings.dirty || siteSettings.busy || !rollbackRevision || !!session?.readOnly || session?.hasSavedDraft === false || dirty || libraryDirty || !!masterId || blocked || hasInput} onClick={() => void prepare("rollback")}>戻す内容を確認</button><small className="e-help">{session?.readOnly?.reason ?? "未保存の変更がある間は実行できません。"}</small>{publishHold && <small className="e-help">{publishHold}</small>}</details>}
+          : versions.supported && adapter.publishPageNow ? null /* 版を選んで「この版に戻す」→ 公開する。公開の取り消しはサイトの公開履歴から。 */
+            : <details className="e-history" hidden={versions.supported ? visiblePanel !== "history" : visiblePanel !== "pages"}><summary>公開済みの版に戻す</summary><label className="e-field"><span>戻す版</span><select aria-label="戻す版" value={rollbackRevision} disabled={blocked || !!session?.readOnly} onChange={(event) => setRollbackRevision(event.target.value)}><option value="">版を選択</option>{session?.releases.map((release) => <option key={release.revision} value={release.revision}>{release.label}</option>)}</select></label><button disabled={siteSettings.dirty || siteSettings.busy || !rollbackRevision || !!session?.readOnly || session?.hasSavedDraft === false || dirty || libraryDirty || !!masterId || blocked || hasInput} onClick={() => void prepare("rollback")}>戻す内容を確認</button><small className="e-help">{session?.readOnly?.reason ?? "未保存の変更がある間は実行できません。"}</small>{publishHold && <small className="e-help">{publishHold}</small>}</details>}
       </div></div>
     </aside>} canvas={<section className="e-canvas" aria-label="ライブプレビュー">{preview && <button className="e-preview-exit" aria-label="編集に戻る" title="編集に戻る" onClick={() => { setCmsPreview(undefined); setPreview(false); }}><WorkspaceIcon name="preview" /><span>編集に戻る</span></button>}{masterComponent && <ComponentBanner name={masterComponent.name} back={leaveComponent} />}{isSiteComponent && page && <SiteComponentBanner name={page.title} {...(siteComponentBack ? { back: () => requestNavigation({ type: "page", target: siteComponentBack }) } : {})} />}
       <CanvasViewportToolbar width={width} widthField={widthField} leftOpen={leftPanelOpen} rightOpen={rightPanelOpen} disabled={historyMode} presets={viewportPresets(breakpoints, basePreviewWidth, baseBreakpointLabel)}
@@ -2634,8 +2615,8 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
       {libraryRecovery.offer && libraryMerge && <LibraryRecoveryBanner offer={libraryRecovery.offer} merge={libraryMerge} disabled={libraryBlocked || libraryDirty || hasInput || !!masterId} restore={restoreLibrary} discard={libraryRecovery.discard} />}
       {recoveryState.offer && session && !session.readOnly && <RecoveryBanner offer={recoveryState.offer} stale={recoveryStale} disabled={!localizationReady || historyMode || (blocked && busy !== "保存中") || !!masterId} compare={() => setRecoveryCompare(true)}
         restore={() => { if (recoveryStale) setRecoveryCompare(true); else void restoreRecovered(); }} discard={recoveryState.discard} />}
-      <div className="e-stage" ref={stageRef}><HistoryBar history={versions} restore={restoreRevision} {...(session?.readOnly ? { restoreBlocked: session.readOnly.reason } : {})} {...(adapter.publishPageNow ? { rollbackLabel: "この版を公開先へ復元" } : {})} rollbackHint={session?.readOnly ? session.readOnly.reason : session?.hasSavedDraft === false ? publishHold : dirty || libraryDirty || hasInput ? "未保存の変更を保存してから公開版を戻せます。" : blocked ? "処理が完了してから操作できます。" : undefined}
-        rollback={session?.readOnly || session?.hasSavedDraft === false || viewedRelease === undefined ? undefined : () => { versions.exit(); setRollbackRevision(String(viewedRelease)); void prepare("rollback", viewedRelease); }} />
+      <div className="e-stage" ref={stageRef}><HistoryBar history={versions} restore={restoreRevision} {...(session?.readOnly ? { restoreBlocked: session.readOnly.reason } : {})}  rollbackHint={session?.readOnly ? session.readOnly.reason : session?.hasSavedDraft === false ? publishHold : dirty || libraryDirty || hasInput ? "未保存の変更を保存してから公開版を戻せます。" : blocked ? "処理が完了してから操作できます。" : undefined}
+        rollback={adapter.publishPageNow || session?.readOnly || session?.hasSavedDraft === false || viewedRelease === undefined ? undefined : () => { versions.exit(); setRollbackRevision(String(viewedRelease)); void prepare("rollback", viewedRelease); }} />
 {document && session && shown && renderedCanvas && localizationReady ? <div className="e-canvas-spacer" data-scale={canvasScale.toFixed(3)} data-viewport-height={canvasHeight} style={{ width: width * canvasScale, height: canvasHeight * canvasScale }}><div className="e-canvas-scaled" style={{ width, transform: `scale(${canvasScale})`, transformOrigin: "0 0" }}><Canvas pageKey={documentKey} document={shown} revealNode={canvasReveal?.target === documentKey ? canvasReveal : null} rendered={renderedCanvas} {...(canvasPresentation ? { presentation: canvasPresentation } : {})} origins={canvasOrigins} openInstance={openInstance} blocks={canvasBlocks} {...(externalFramePolicy ? { externalFramePolicy } : {})} {...(blankEmbeds ? { blankEmbeds } : {})} {...(xPostFrameUrl ? { xPostFrameUrl } : {})} width={width} height={canvasHeight} breakpoint={tier} selection={targetMode ? null : historyMode ? null : selection} {...(!historyMode && canvasSelectedNodeId ? { selectedNodeId: canvasSelectedNodeId } : {})} {...(!historyMode && selectedNodeIds.length > 1 ? { selectedNodeIds } : {})} slot={historyMode ? null : slotName} select={selectCanvas} canEditNode={canEditCanvasNode} dragItem={dragItem} drop={dropAt} pending={pending} editText={editCanvasText} startTextEdit={startTextEdit} onShortcut={onShortcut} resize={(path, width, height) => applyStyle({ type: "resize", path, breakpoint: tier, width, height, ...(until === undefined ? {} : { until }) })}
         spacing={{ allowed: spacingAllowed, commit: (path, property, value) => applyStyle(until === undefined
           ? { type: "style", path, breakpoint: tier, property, value }
@@ -2647,11 +2628,10 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
       {localization.site && selectedLocale && <LanguageSelector config={localization.site.config} locale={selectedLocale} disabled={blocked} select={selectLocale} />}
       <SaveStatus {...status} retry={() => void save()} compare={() => setConflictView((value) => value + 1)} reload={() => void reloadLibrary()} retryDisabled={siteWorkBlocked || blocked || hasInput || historyMode || !localizationReady} compareDisabled={targetMode || !!busy || hasInput || historyMode || !localizationReady}
         reloadDisabled={!library || siteWorkBlocked || blocked || hasInput || historyMode || targetMode || !localizationReady} />
-      {autosaveMs !== undefined && <AutosaveSwitch on={autosaveOn} set={setAutosaveOn} />}
       <button className="e-action-button" aria-label="元に戻す" title={undoUnavailable ?? "元に戻す"} onClick={() => travel("undo")} disabled={!!undoUnavailable}><WorkspaceIcon name="undo" /><span className="e-vh">元に戻す</span></button>
       <button className="e-action-button" aria-label="やり直す" title={redoUnavailable ?? "やり直す"} onClick={() => travel("redo")} disabled={!!redoUnavailable}><WorkspaceIcon name="redo" /><span className="e-vh">やり直す</span></button>
       <button className="e-action-button" aria-label="プレビュー" title="プレビュー" aria-pressed={false} onClick={() => setPreview(true)} disabled={!document || blocked || historyMode}><WorkspaceIcon name="preview" /><span className="e-vh">プレビュー</span></button>
-      <button className="e-action-button e-save-button" aria-label="下書き保存" title="下書き保存" onClick={() => void save()} disabled={siteWorkBlocked || !pendingChanges || blocked || hasInput || historyMode || !localizationReady || !!session?.readOnly && !libraryDirty}><WorkspaceIcon name="save" /><span className="e-vh">下書き保存</span></button>
+      {autosaveMs === undefined && <button className="e-action-button e-save-button" aria-label="下書き保存" title="下書き保存" onClick={() => void save()} disabled={siteWorkBlocked || !pendingChanges || blocked || hasInput || historyMode || !localizationReady || !!session?.readOnly && !libraryDirty}><WorkspaceIcon name="save" /><span className="e-vh">下書き保存</span></button>}
       {targetMode ? localePublication ? <button className="e-primary" title={session?.readOnly?.reason ?? "この言語の全ページと共通内容をまとめて確認します"} onClick={() => void prepareLocaleRelease("publish")}
         disabled={siteSettings.dirty || siteSettings.busy || !localeRelease || localeReleaseLoading || !session || !!session.readOnly || dirty || libraryDirty || !!masterId || blocked || hasInput || historyMode || !localizationReady}>言語全体の公開確認</button>
         : <button className="e-primary" title="このサイトでは訳文の公開を利用できません。管理者に確認してください。" disabled>公開</button>
@@ -2665,8 +2645,10 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
           <option value="element" disabled={!node}>要素</option><option value="page">{masterId || isSiteComponent ? "コンポーネント" : "ページ"}</option><option value="site">サイト</option>{targetMode && <option value="localization">翻訳</option>}
         </select></label><PanelToggle side="right" open onClick={() => setRightPanelOpen(false)} />
       </div>
-      {adapter.cmsBindings && session?.cmsBindings !== undefined && document && !masterId && !targetMode && !isSiteComponent && !historyMode &&
-        <CmsBindingsPanel key={documentKey} adapter={adapter.cmsBindings} target={session.target} document={document} version={session.version}
+      {/* CMS は、CMS を使っているページ（テンプレート・一覧）でだけ常に出す。使っていないページでは「ページ」を開いたときだけ出し、開いた後は残す。 */}
+      {adapter.cmsBindings && session?.cmsBindings !== undefined && document && !masterId && !targetMode && !isSiteComponent && !historyMode
+        && (session.cmsBindings !== null || inspector === "page" || cmsPanelKey === documentKey) &&
+        <CmsBindingsPanel key={documentKey} onOpen={() => setCmsPanelKey(documentKey)} adapter={adapter.cmsBindings} target={session.target} document={document} version={session.version}
           saved={session.cmsBindings} {...(page?.path === undefined ? {} : { path: page.path })}
           {...(node?.type === "element" ? { selectedNode: node.id } : {})} disabled={editBlocked || hasInput}
           insertTemplate={() => {

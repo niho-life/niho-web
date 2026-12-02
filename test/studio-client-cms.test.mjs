@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { JSDOM } from "jsdom";
 import { EDITING_OPERATIONS } from "@niho/web/editing-api";
+import { cmsLegacyCollections } from "@niho/web/cms-v2";
 import { at, dashboard } from "./project-view-fixtures.mjs";
 
 // Studio の client（studio/client.tsx）を jsdom で動かし、Dashboard の「CMS」が Worker の切替（site-admin の cmsView）で
@@ -204,36 +205,31 @@ test("Studio のオーナー向けメンバー管理は表を使い、上部の�
   assert.equal(document.querySelector(".studio-message")?.textContent, "招待メールを送信しました。メールが届かない場合は、下の URL を安全に共有できます。");
 });
 
-test("Studio-native の CMS を Dashboard から開き、下書き作成の再送とプレビューを同じサイトで行う", async (t) => {
+test("Studio-native の CMS は共通のコレクション画面で開き、定義とごみ箱は「⚙ 設定」の小さな画面にまとめる（#678）", async (t) => {
   const project = { id: "project-native", name: "架空の Studio サイト",
     site: { id: "site-native", name: "架空のサイト", domains: ["https://public.example.test"] }, members: [] };
   const root = `/projects/${project.id}/sites/${project.site.id}`, apiRoot = `/api${root}`, endpoint = `${apiRoot}/cms/v2`;
+  const common = `${ORIGIN}/api/edit/v1/sites/${project.site.id}/operations`;
   const schema = { contractVersion: 2, siteId: project.site.id, schemaRevision: "initial", retiredFields: [],
-    collections: [{ id: "posts", label: "お知らせ", addLabel: "項目を追加", pathPrefix: "/cms/posts/", titleField: "title",
-      slugField: "slug", imageField: null, subtitleField: null, capabilities: { create: true, remove: true, schedule: true },
+    collections: [{ id: "posts", label: "お知らせ", addLabel: "項目を追加", ordering: "publishedAt", pathPrefix: null, titleField: "title",
+      slugField: null, imageField: null, subtitleField: null, capabilities: { create: true, duplicate: false, remove: true, unpublish: true, schedule: false, redirects: true },
       fields: [
         { key: "title", fieldId: "title", label: "タイトル", type: "text", placement: "main" },
         { key: "tags", fieldId: "tags", label: "タグ", type: "tags", placement: "side" },
       ] }] };
-  const item = { siteId: project.site.id, schemaRevision: "initial", locale: "ja", itemId: "item_fixture", collectionId: "posts",
-    revision: "rev_fixture", values: { title: "架空の下書き", tags: ["初期"] } };
-  const otherItem = { ...item, itemId: "item_other", revision: "rev_other", values: { title: "別の記事", tags: ["別"] } };
-  let liveOtherItem = otherItem;
+  const item = { itemId: "item_fixture", revision: "rev_fixture", values: { title: "架空の下書き", tags: ["初期"] } };
+  const removedItem = { id: "item_removed", title: "ごみ箱の記事", revision: "rev_removed", removedAt: at, status: "draft" };
+  const summary = { id: item.itemId, title: item.values.title, subtitle: null, imageUrl: null, path: null, status: "draft", publishedAt: null,
+    updatedAt: at, updatedBy: null, scheduledAt: null, publishFailed: false, order: null };
   let liveSchema = schema;
   let plannedSchema = null;
   let schemaPlanCount = 0;
   let schemaApplyCount = 0;
   let replacementProblemStage = 0;
   let failSchemaApplyOnce = false;
+  let restored = false;
   const observed = [];
-  let attempts = 0;
-  let finishSave;
-  let discardEdits = false;
   installDom(root);
-  t.mock.method(window, "confirm", (message) => {
-    observed.push({ path: "confirm", input: message });
-    return discardEdits;
-  });
   t.mock.method(globalThis, "fetch", async (url, init = {}) => {
     if (url === "/api/session") return json({ status: "authenticated", subject: "example-owner", email: "owner@example.test" });
     if (url === "/api/config") return json({ managedProjectsEnabled: true, publicSitesOrigin: project.site.domains[0] });
@@ -241,6 +237,10 @@ test("Studio-native の CMS を Dashboard から開き、下書き作成の再�
       ...directory.entries[0].summary, projectId: project.id, siteId: project.site.id, publishedUrl: project.site.domains[0]
     } }] });
     if (url === `${apiRoot}/dashboard`) return json(dashboard(project));
+    // 一覧と項目の画面は、共通の編集 API の cms.*（鎌倉と同じ形）で読む
+    if (url === `${common}/cms.schema`) return json({ collections: cmsLegacyCollections(liveSchema) });
+    if (url === `${common}/cms.list/posts`) return json({ collectionId: "posts", items: [summary] });
+    if (url === `${common}/cms.read/posts/${item.itemId}`) return json({ item: { ...summary, version: item.revision, values: item.values } });
     if (url === `${endpoint}/discover`) return json({ siteId: project.site.id, contractVersion: 2, schemaRevision: "initial", operations: ["cms.schema.apply"] });
     if (!String(url).startsWith(endpoint)) return json({ error: "not_found" }, 404);
     const path = String(url).slice(endpoint.length + 1), input = JSON.parse(init.body);
@@ -277,30 +277,32 @@ test("Studio-native の CMS を Dashboard から開き、下書き作成の再�
       schemaApplyCount += 1; liveSchema = { ...plannedSchema, schemaRevision: `schema_next_${schemaApplyCount}` };
       return json({ status: "recorded", operationId: input.operationId, result: { schemaRevision: liveSchema.schemaRevision } });
     }
-    if (path === "cms.items.list") return json({ items: attempts < 2 ? [] : [
-      { id: item.itemId, title: item.values.title, revision: item.revision, removedAt: null, scheduleId: null, status: "draft", scheduledAt: null },
-      { id: liveOtherItem.itemId, title: liveOtherItem.values.title, revision: liveOtherItem.revision, removedAt: null, scheduleId: null, status: "draft", scheduledAt: null },
-    ], nextCursor: null });
-    if (path === "cms.items.read") return json({ item: input.itemId === otherItem.itemId ? liveOtherItem : item,
-      summary: { id: input.itemId, title: input.itemId === otherItem.itemId ? liveOtherItem.values.title : item.values.title,
-        revision: input.itemId === otherItem.itemId ? liveOtherItem.revision : item.revision,
-        removedAt: null, scheduleId: null, status: "draft", scheduledAt: null } });
-    if (path === "cms.items.create") return ++attempts === 1 ? json({ error: "service_unavailable" }, 503) : json({ item });
-    if (path === "cms.items.save") return new Promise((resolve) => { finishSave = () => resolve(json({ item: {
-      ...(input.itemId === otherItem.itemId ? liveOtherItem : item), revision: "rev_saved", values: input.values
-    } })); });
-    if (path === "cms.preview.prepare") return json({ previewId: "fixture-preview", expiresAt: at });
-    if (path === "cms.preview.read") return json({ preview: { title: input.previewId === "fixture-preview" ? "編集済みの下書き" : item.values.title, fields: [] }, expiresAt: at });
+    if (path === "cms.items.list") return json({ items: input.deleted && !restored ? [removedItem] : [], nextCursor: null });
+    if (path === "cms.items.restore") { restored = true; return json({ item: { ...item, itemId: removedItem.id } }); }
     return json({ error: "not_found" }, 404);
   });
+  for (const name of ["collection", "localization"]) {
+    const link = document.createElement("link");
+    Object.assign(link, { rel: "stylesheet" }); link.dataset.studioCss = name; link.dataset.href = `/assets/${name}.css`;
+    document.head.append(link);
+  }
   await act(async () => { await import(`${pathToFileURL(bundle).href}?instance=${++instance}`); });
   await flush();
-  assert.ok(byText("button", "CMS"), document.body.textContent);
   await click(byText("button", "CMS"));
-  for (let attempt = 0; attempt < 20 && !byText("button", "項目を追加"); attempt++) await flush();
+  for (let attempt = 0; attempt < 30 && !document.querySelector(".cw-row"); attempt++) await flush();
   assert.equal(window.location.pathname, `${root}/cms`);
-  assert.ok(document.querySelector('[aria-label="CMS"]'));
-  await click(byText("summary", "コレクションの設定"));
+  // 項目の「英語」の訳文は翻訳の部品を使うので、CMS の画面でも localization.css を読む（#678 の UX 監査 1）
+  assert.equal(document.querySelector('link[data-studio-css="localization"]').getAttribute("href"), "/assets/localization.css");
+  // 一覧は鎌倉と同じコレクション画面（表・絞り込み・検索・「…」）。定義とごみ箱は毎回の作業の上に置かない
+  assert.ok(document.querySelector(".studio-site-cms .nw-collection .cw-list"), "共通のコレクション画面");
+  assert.match(document.querySelector(".cw-row").textContent, /架空の下書き/u);
+  assert.equal(byText("summary", "コレクションの設定"), undefined);
+  assert.equal(byText("button", "ごみ箱"), undefined);
+  assert.equal(byText("button", "一覧を更新"), undefined);
+
+  await click([...document.querySelectorAll("button")].find((node) => node.getAttribute("aria-haspopup") === "dialog" && node.textContent.includes("設定")));
+  for (let attempt = 0; attempt < 20 && !document.querySelector(".studio-native-cms-schema"); attempt++) await flush();
+  assert.ok(document.querySelector('[role="dialog"] .studio-native-cms-schema'), "定義は「⚙ 設定」の小さな画面にある");
   const schemaPanel = () => document.querySelector(".studio-native-cms-schema");
   for (const hidden of ["計画を作成・更新", "計画を適用", "利用できる操作", "名前（APIキー）", "表示位置", "選択肢ID", "画像の形", "項目追加ボタン"]) {
     assert.doesNotMatch(schemaPanel().textContent, new RegExp(hidden.replace(/[()（）]/gu, "."), "u"), `${hidden} は出さない`);
@@ -363,174 +365,28 @@ test("Studio-native の CMS を Dashboard から開き、下書き作成の再�
   await click(byText("button", "保存"));
   assert.equal(observed.filter(({ path }) => path === "cms.schema.plan").at(-1).input.expectedSchemaRevision, baseRevision);
 
-  await click(byText("button", "項目を追加"));
-  assert.match(document.querySelector('[aria-label="CMS"]').textContent, /操作が完了しませんでした/u);
-  await click(byText("button", "項目を追加"));
-  const creates = observed.filter(({ path }) => path === "cms.items.create");
-  assert.equal(creates.length, 2);
-  assert.ok(creates[0].key);
-  assert.equal(creates[0].key, creates[1].key);
-  const tagInput = () => document.querySelector('.studio-native-cms-item input[placeholder="入力して Enter で足す"]');
-  const tagChips = () => [...document.querySelectorAll(".studio-native-cms-item .cw-chips li > span")].map((node) => node.textContent);
-  assert.deepEqual(tagChips(), ["初期"], "タグは JSON ではなく札で出す");
-  assert.equal(document.querySelector(".studio-native-cms-item textarea"), null, "値を JSON の textarea で編集させない");
-  await input(tagInput(), "追記");
-  await click(byText("button", "足す"));
-  assert.deepEqual(tagChips(), ["初期", "追記"]);
-  const title = document.querySelector(".studio-native-cms-item input");
-  await input(title, "編集済みの下書き");
-  await click(byText("button", "下書きを保存"));
-  assert.equal(title.closest("fieldset").disabled, true, "保存応答を待つ間の編集を止める");
-  finishSave();
-  await flush();
-  assert.equal(document.querySelector(".studio-native-cms-item input").closest("fieldset").disabled, false);
-  assert.equal(document.querySelector(".studio-native-cms-feedback")?.textContent, "下書きを保存しました。", "結果は保存・公開のボタンの近くに出す");
-  await click(byText("button", "下書きをプレビュー"));
-  assert.equal(document.querySelector('[aria-label="下書きプレビュー"] h2')?.textContent, "編集済みの下書き");
-  assert.equal(observed.find(({ path }) => path === "cms.preview.read")?.input.previewId, "fixture-preview");
-  assert.doesNotMatch(window.location.href, /fixture-preview/u);
-  const schedulePanel = () => document.querySelector('[role="dialog"][aria-label="日時を指定して公開"]');
-  assert.equal(schedulePanel(), null, "予約の欄は常には出さない（#678）");
-  await click(document.querySelector('button[aria-label="日時を指定して公開"]'));
-  assert.ok(schedulePanel()?.querySelector('input[type="datetime-local"]'), "▾ から予約の日時を選べる");
-  await click(document.querySelector('button[aria-label="日時を指定して公開"]'));
-  assert.equal(schedulePanel(), null);
+  // ごみ箱は「⚙ 設定」の中。戻すと下書きに戻る
+  await click(byText('[role="tab"]', "ごみ箱"));
+  for (let attempt = 0; attempt < 10 && !byText('[aria-label="ごみ箱"] span', "ごみ箱の記事"); attempt++) await flush();
+  assert.ok(byText('[aria-label="ごみ箱"] span', "ごみ箱の記事"));
+  await click(byText("button", "下書きに戻す"));
+  const restore = observed.find(({ path }) => path === "cms.items.restore");
+  assert.equal(restore.input.itemId, "item_removed");
+  assert.ok(restore.key, "戻す操作は再送しても1回になるよう操作キーを付ける");
+  assert.match(document.querySelector('[role="dialog"]').textContent, /「ごみ箱の記事」を下書きに戻しました。/u);
 
-  const otherRow = byText('ul[aria-label="項目一覧"] button', "別の記事 下書き");
-  assert.ok(otherRow);
-  await input(tagInput(), "未保存");
-  await click(byText("button", "足す"));
-  assert.equal(byText("button", "公開する").disabled, true, "保存していない変更の間は公開を止める");
-  assert.equal(byText("button", "下書きを保存").disabled, false);
-  assert.match(document.querySelector(".studio-native-cms-state").textContent, /保存していない変更あり/u);
-  await click(otherRow);
-  assert.equal(observed.filter(({ path }) => path === "confirm").length, 1);
-  assert.equal(observed.filter(({ path, input }) => path === "cms.items.read" && input.itemId === otherItem.itemId).length, 0);
-  assert.deepEqual(tagChips(), ["初期", "追記", "未保存"]);
-
-  await input(document.querySelector(".studio-native-cms-item input"), "保存していない変更");
-  await click(otherRow);
-  assert.equal(observed.filter(({ path }) => path === "confirm").length, 2);
-  assert.equal(observed.filter(({ path, input }) => path === "cms.items.read" && input.itemId === otherItem.itemId).length, 0);
-  assert.equal(document.querySelector(".studio-native-cms-item input").value, "保存していない変更");
-
-  discardEdits = true;
-  await click(otherRow);
-  assert.equal(observed.filter(({ path, input }) => path === "cms.items.read" && input.itemId === otherItem.itemId).length, 1);
-  assert.equal(document.querySelector(".studio-native-cms-item input").value, "別の記事");
-  assert.deepEqual(tagChips(), ["別"], "別項目の読込時には値を同期する");
-
-  liveOtherItem = { ...liveOtherItem, revision: "rev_external", values: { title: "別の編集者が保存した内容", tags: ["外部更新"] } };
-  assert.equal(byText("button", "一覧を更新"), undefined, "状態は自動で読み直すので、更新ボタンを置かない（#678）");
-  await act(async () => { window.dispatchEvent(new window.Event("focus")); });
-  for (let attempt = 0; attempt < 10; attempt++) await flush();
-  assert.equal(document.querySelector(".studio-native-cms-item input").value, "別の編集者が保存した内容");
-  assert.deepEqual(tagChips(), ["外部更新"], "新しい revision の読込時には値も同期する");
-  await input(document.querySelector(".studio-native-cms-item input"), "更新後に保存する内容");
-  await click(byText("button", "下書きを保存"));
-  const latestSave = observed.filter(({ path }) => path === "cms.items.save").at(-1);
-  assert.equal(latestSave.input.expectedRevision, "rev_external");
-  finishSave();
-  await flush();
-});
-
-test("Studio-native の CMS 項目は本文・参照・タグ・日時を読める形で出し、公開の反映待ちと完了をボタンの近くに出す", async (t) => {
-  const project = { id: "project-native", name: "架空の Studio サイト",
-    site: { id: "site-native", name: "架空のサイト", domains: ["https://public.example.test"] }, members: [] };
-  const root = `/projects/${project.id}/sites/${project.site.id}`, apiRoot = `/api${root}`, endpoint = `${apiRoot}/cms/v2`;
-  const schema = { contractVersion: 2, siteId: project.site.id, schemaRevision: "initial", retiredFields: [],
-    collections: [{ id: "posts", label: "お知らせ", addLabel: "項目を追加", pathPrefix: "/cms/posts/", titleField: "title",
-      slugField: null, imageField: null, subtitleField: null, capabilities: { create: true }, ordering: "publishedAt",
-      fields: [
-        { key: "title", fieldId: "title", label: "タイトル", type: "text", placement: "main" },
-        { key: "body", fieldId: "body", label: "本文", type: "richText", placement: "main" },
-        { key: "related", fieldId: "related", label: "関連する記事", type: "reference", multiple: true, collectionId: "posts", placement: "side" },
-        { key: "category", fieldId: "category", label: "カテゴリ", type: "reference", multiple: false, collectionId: "posts", placement: "side" },
-        { key: "tags", fieldId: "tags", label: "タグ", type: "tags", placement: "side" },
-        { key: "date", fieldId: "date", label: "日付", type: "datetime", placement: "side" },
-      ] }] };
-  let item = { siteId: project.site.id, schemaRevision: "initial", locale: "ja", itemId: "item_morning", collectionId: "posts", revision: "rev_morning",
-    values: { title: "海辺の朝", body: "<p>朝の<strong>海辺</strong>。</p>", related: ["item_other"], category: [], tags: ["朝"], date: "2026-12-01T03:00:00.000Z" } };
-  const rows = [
-    { id: item.itemId, title: "海辺の朝", revision: item.revision, removedAt: null, scheduleId: null, status: "draft", scheduledAt: null },
-    { id: "item_other", title: "別の記事", revision: "rev_other", removedAt: null, scheduleId: null, status: "published", scheduledAt: null },
-  ];
-  let delivery = "pending", published = false;
-  const observed = [];
-  installDom(root);
-  t.mock.method(globalThis, "fetch", async (url, init = {}) => {
-    if (url === "/api/session") return json({ status: "authenticated", subject: "example-owner", email: "owner@example.test" });
-    if (url === "/api/config") return json({ managedProjectsEnabled: true, publicSitesOrigin: project.site.domains[0] });
-    if (url === "/api/projects") return json({ status: "ready", entries: [{ project, summary: {
-      ...directory.entries[0].summary, projectId: project.id, siteId: project.site.id, publishedUrl: project.site.domains[0]
-    } }] });
-    if (url === `${apiRoot}/dashboard`) return json(dashboard(project));
-    if (url === `${endpoint}/discover`) return json({ siteId: project.site.id, contractVersion: 2, schemaRevision: "initial", operations: [] });
-    if (!String(url).startsWith(endpoint)) return json({ error: "not_found" }, 404);
-    const path = String(url).slice(endpoint.length + 1), input = JSON.parse(init.body);
-    observed.push({ path, input });
-    if (path === "cms.schema.read") return json(schema);
-    if (path === "cms.release.current") return json({ snapshot: published ? { releaseId: "release_next", schema, locale: "ja",
-      items: [{ collectionId: "posts", itemId: item.itemId, revision: item.revision, values: item.values, path: null }], redirects: [] } : null,
-      locale: "ja", routeTableRevision: "routes_initial", collectionRoot: "/s/native/cms" });
-    if (path === "cms.items.list") return json({ items: rows.map((row) => row.id === item.itemId && published ? { ...row, status: "published" } : row), nextCursor: null });
-    if (path === "cms.items.save") {
-      item = { ...item, revision: "rev_saved", values: input.values };
-      rows[0] = { ...rows[0], title: input.values.title, revision: "rev_saved" };
-      return json({ item });
-    }
-    if (path === "cms.items.read") return json({ item, summary: { ...rows[0], status: published ? "published" : delivery === "pending" && observed.some(({ path }) => path === "cms.release.apply") ? "publishing" : "draft" } });
-    if (path === "cms.release.plan") return json({ status: "ready", plan: { operationId: "release_operation", confirmationToken: "release_token" } });
-    if (path === "cms.release.apply") return json({ status: "recorded", operationId: input.operationId, result: { releaseId: "release_next", locale: "ja" } });
-    if (path === "cms.release.status") {
-      if (delivery === "delivered") published = true;
-      return json({ status: "recorded", delivery: { state: delivery, failure: null, deliveredAt: null } });
-    }
-    return json({ error: "not_found" }, 404);
-  });
-  await act(async () => { await import(`${pathToFileURL(bundle).href}?instance=${++instance}`); });
-  await flush();
-  await click(byText("button", "CMS"));
-  for (let attempt = 0; attempt < 20 && !byText('ul[aria-label="項目一覧"] button', "海辺の朝 下書き"); attempt++) await flush();
-  await click(byText('ul[aria-label="項目一覧"] button', "海辺の朝 下書き"));
-  for (let attempt = 0; attempt < 20 && !document.querySelector(".studio-native-cms-item [contenteditable=true]"); attempt++) await flush();
-
-  const editor = document.querySelector(".studio-native-cms-item");
-  assert.equal(editor.querySelector("textarea"), null, "本文を生の HTML で出さない");
-  assert.equal(editor.querySelector("[contenteditable=true]")?.textContent, "朝の海辺。", "本文はリッチテキストで出す");
-  assert.doesNotMatch(editor.textContent, /item_other|☐|<p>|2026-12-01T03/u, "ID・空の印・HTML・ISO 文字列を出さない");
-  const chips = (label) => [...editor.querySelectorAll(`[data-field="${label}"] .cw-chips li > span`)].map((node) => node.textContent);
-  assert.deepEqual(chips("related"), ["別の記事"], "参照は項目名で出す");
-  assert.deepEqual(chips("tags"), ["朝"]);
-  assert.equal(editor.querySelector('[data-field="category"] input[type="search"]')?.placeholder, "題名で探して選ぶ", "空の参照は探して選ぶ欄にする");
-  const date = editor.querySelector('[data-field="date"] input');
-  assert.equal(date.type, "datetime-local");
-  assert.match(date.value, /^2026-12-0[12]T\d\d:00$/u, "日時は日付と時刻の入力で出す");
-  assert.equal(byText("button", "下書きを保存").disabled, true, "開いただけでは変更にしない");
-
-  const listsBeforeSave = observed.filter(({ path }) => path === "cms.items.list").length;
-  await input(document.querySelector('.studio-native-cms-item [data-field="title"] input'), "海辺の朝（改）");
-  await click(byText("button", "下書きを保存"));
-  for (let attempt = 0; attempt < 5; attempt++) await flush();
-  assert.equal(document.querySelector(".studio-native-cms-feedback")?.textContent, "下書きを保存しました。");
-  assert.ok(observed.filter(({ path }) => path === "cms.items.list").length >= listsBeforeSave + 2, "保存の後は一覧と参照の候補を読み直す");
-  assert.deepEqual([...document.querySelectorAll('.studio-native-cms-item [data-field="related"] .cw-chips li > span')].map((node) => node.textContent), ["別の記事"]);
-
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  await click(byText("button", "公開する"));
-  for (let attempt = 0; attempt < 10; attempt++) await flush();
-  assert.equal(observed.filter(({ path }) => path === "cms.release.apply").length, 1);
-  assert.equal(byText("button", "公開を取り下げる"), undefined, "反映待ちの間はまだ公開中ではない");
-  assert.equal(document.querySelector(".studio-native-cms-feedback")?.textContent, "公開を反映しています。完了するとここに表示します。");
-  assert.match(document.querySelector(".studio-native-cms-state").textContent, /反映中/u);
-  assert.equal(byText("button", "公開する").disabled, true, "反映待ちの間は同じ項目を公開し直さない");
-
-  delivery = "delivered";
-  await act(async () => { t.mock.timers.tick(5_000); });
-  for (let attempt = 0; attempt < 10; attempt++) await flush();
-  t.mock.timers.reset();
-  assert.equal(document.querySelector(".studio-native-cms-feedback")?.textContent, "「海辺の朝（改）」の公開が完了しました。");
-  assert.match(document.querySelector(".studio-native-cms-state").textContent, /公開中/u);
-  assert.equal(byText("button", "公開する").disabled, false);
-  assert.ok(byText("button", "公開を取り下げる"), "完了の後は公開中の版も読み直し、取り下げの操作を出す");
+  // 保存していない定義の変更があるときは、背景・Esc・× で閉じる前に確かめる
+  await click(byText('[role="tab"]', "コレクション"));
+  await click(byText("button", "フィールドを追加"));
+  const asked = [], originalConfirm = window.confirm;
+  window.confirm = (message) => { asked.push(message); return false; };
+  try {
+    await act(async () => { document.querySelector('[role="dialog"]').dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    assert.ok(document.querySelector('[role="dialog"]'), "やめると閉じない（変更は残る）");
+    assert.match(asked[0] ?? "", /保存していないコレクションの変更があります/u);
+    window.confirm = (message) => { asked.push(message); return true; };
+    await click(document.querySelector('[role="dialog"] button[aria-label="閉じる"]'));
+    assert.equal(asked.length, 2);
+  } finally { window.confirm = originalConfirm; }
+  assert.equal(document.querySelector('[role="dialog"]'), null);
 });

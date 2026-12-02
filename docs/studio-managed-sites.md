@@ -40,6 +40,8 @@ GUI のページ操作は次のとおり。
 - ページ作成、名前・URL・公開範囲の変更（`pages.change`）
 - 通常ページの作成、タイトル・path更新、visibility更新
 
+要素の名前（レイヤー名、PageDocument のノードの `name`）は本文と一緒に版へ保存する。公開 HTML には出さない。編集 API の discover は `pages.apply` / `pages.save` に `pages.name` を付け、GUI のレイヤーと `niho-edit --studio apply` の `name` 操作から同じ名前を付け替えられる（[編集 API 契約](editing-api-contract.md)）。
+
 公開対象は「未公開変更」一覧で共有する。ページ編集画面からの公開はそのページの下書きを反映する。他のページは公開中の版から作る。共通設定の公開は全ページを公開中の版から再生成する。`publish --changed` は一覧の変更を一括して順に生成し、全URLを用意できた後に公開ポインターを1回だけ切り替える。生成に失敗した場合はポインターを切り替えない。`publish --all` はコード変更や移行時にCLIからだけ使う。
 
 公開・復元・ページ管理は操作ごとに `expectedVersion` を持つ1要求で完結する。公開済みページのURL変更と公開範囲変更は、ページ情報・redirect・新しい manifest・公開ポインターを同じ batch で切り替える。CLI の discovery は呼び出し元に許可された操作を返す。D1 は Project/Site と現行の owner/editor 権限を照合し、ページ版・ポインター・監査記録を確定する。
@@ -62,7 +64,7 @@ GUI のページ操作は次のとおり。
 
 オーナーはプロジェクト設定の「公開配信」で iframe と画像・動画の HTTPS origin をそれぞれ登録する。origin は URL の正規化後に完全一致させる。たとえば YouTube は `https://www.youtube-nocookie.com` を登録する。カレンダーなどの公開 URL はエディターの「外部URL」から追加する。SEO設定には GA4 測定 ID とサイト共通 metadata を保存する。設定は次のページ公開で生成物へ反映する。初期状態で外部 iframe、外部の画像・動画、計測は読み込まない。
 
-`GET /api/projects/{projectId}/sites/{siteId}/editor/public-settings` は `{ settings: { frameOrigins, resourceOrigins, seo }, version }` を返す。同じ URL への `POST` は `{ settings, expectedVersion }` を受け、版が古ければ 409 を返す。SEOだけを編集する `GET` / `POST /api/projects/{projectId}/sites/{siteId}/editor/seo-settings` は `{ settings, version }` を返し、同じ `public_policy_version` をCASに使う。CLI は `site-seo-read` で `{ settings, version }` を読み、編集したsnapshotを `site-seo-save --json` に渡す。古いWorkerとの互換性のため、GA4測定IDは既存public policyにも同じ値を保持する。計測を設定したサイトでは、`noindex` のページも含め、広告連携を無効にした Google tag を読み込む。GA4 を外す場合は `seo.ga4MeasurementId: null` を指定する。
+`GET /api/projects/{projectId}/sites/{siteId}/editor/public-settings` は `{ settings: { frameOrigins, resourceOrigins, seo }, version }` を返す。同じ URL への `POST` は `{ settings, expectedVersion }` を受け、版が古ければ 409 を返す。SEOだけを編集する `GET` / `POST /api/projects/{projectId}/sites/{siteId}/editor/seo-settings` は `{ settings, version }` を返し、同じ `public_policy_version` をCASに使う。CLI は `site-seo-read` で `{ settings, version }` を読み、編集したsnapshotを `site-seo-save --json` に渡す。古いWorkerとの互換性のため、GA4測定IDは既存public policyにも同じ値を保持する。計測を設定したサイトでは、`noindex` のページも含め、広告連携を無効にした Google tag を読み込む。最初の画面の表示を優先するため、計測の設定（`config`）は HTML の中で先に積み、`gtag.js` はページの `load` の後に1回だけ読み込む。`gtag.js` は読み込んだ時点で積んだ設定を処理し、page_view を1回送る。読み込む前に離脱した閲覧は計測されない。GA4 を外す場合は `seo.ga4MeasurementId: null` を指定する。
 ページとCMS項目のURL redirect は `GET` / `PUT /api/projects/{projectId}/sites/{siteId}/editor/redirects` で `{ redirects, version }` を読み書きする。`PUT` は `{ redirects, expectedVersion }` を受け、redirect専用版で競合を検出する。保存全体を一つのD1 batchで置き換える。配列要素は `{ locale, fromPath, toPath }` で、転送元はサイト内で一意。パスは固定ページまたはCMS項目URLの個別パスを指定し、wildcardは使えない。GUIは追加・一覧・削除を行い、CLIは `site-redirects-read` で取得したsnapshotを `site-redirects-save --json` で保存する。ページパス変更時もredirect版を進めるので、古いsnapshotの一括保存で自動作成redirectが消えることはない。
 
 SEO settings の `robotsPolicy: "noindex"` はページの robots meta、`X-Robots-Tag`、`robots.txt`、sitemap/llmsの一覧に反映する。noindex時の `robots.txt` はクロールを許可し、ページの noindex 指示をクローラーが読めるようにする。sitemap と llms の一覧は空にする。既定OGP画像と任意の `favicon` は、同一hostのroot-relative URL、または `resourceOrigins` に登録したHTTPS originだけを使う。`favicon` はページの `meta.favicon` が無いページの favicon と apple-touch-icon に使い、未設定なら項目ごと省く。組織データは検証済みの値からJSON-LDを生成し、所有権確認タグの内容はHTML属性としてescapeして出力する。鎌倉の旧公開経路は移行完了まで従来設定を維持する。
@@ -85,12 +87,12 @@ niho-editのJSON結果はtoken、service credential、Access subjectを標準出
 
 ## 画像ライブラリ
 
-Studio 内サイトは、アップロードした画像をページの画像・背景・OG 画像と CMS の image / gallery 項目に使える。参照は `{ provider: "studio-upload", id: "img_<24 文字>" }`。
+Studio 内サイトは、アップロードした画像をページの画像・背景・OG 画像と、CMS の image / gallery 項目・本文に使える。参照は `{ provider: "studio-upload", id: "img_<24 文字>" }`。
 
 - 保存: バイト列は非公開 R2 `CMS_OBJECTS` の `sites/{siteId}/assets/{sha256}`、メタデータは D1 `managed_site_assets`。同じサイトに同じバイト列を上げると、同じ素材を返す。
 - 形式と上限: JPEG・PNG・WebP・AVIF・GIF（SVG は不可）。1 枚 20 MiB まで。`Content-Type` と先頭バイトの形式が一致すること。`Content-Length` は必須。幅と高さはサーバーで読む（AVIF は null）。
 - API: `POST /api/edit/v2/sites/{siteId}/operations/assets.list`、`PUT .../assets.upload`（本文は画像、`X-Asset-Name` は URI エンコードの名前）。一覧は `pages.read`、アップロードは `pages.edit` と同じ権限（grant の種類は増やさない）。`assets.resolve` はアップロード素材も返す。
-- 配信: `PUBLIC_SITES_ORIGIN` の `/_niho/assets/{id}.{ext}` を公開 Worker が R2 から返す（`Cache-Control: public, max-age=31536000, immutable`、`X-Content-Type-Options: nosniff`）。不明な ID や形式と合わない拡張子は 404。公開 HTML の `src` はこの絶対 URL で、CSP は asset manifest の完全一致で許可する。
+- 配信: `PUBLIC_SITES_ORIGIN` の `/_niho/assets/{id}.{ext}` を公開 Worker が R2 から返す（`Cache-Control: public, max-age=31536000, immutable`、`X-Content-Type-Options: nosniff`）。不明な ID や形式と合わない拡張子は 404。公開 HTML の `src` はこの絶対 URL で、CSP は asset manifest の完全一致で許可する。本文やページに URL で置いた画像も、その Site の素材の記録にある ID なら同じく許可する（`resourceOrigins` の設定は要らない）。別の Site の素材の URL は許可しない。
 - 幅別 `srcset`: 環境変数 `PUBLIC_IMAGE_RESIZING=cloudflare` のときだけ、ページの画像に `/cdn-cgi/image/width=W,format=auto/_niho/assets/...` の候補を出す（ゾーンで Image Resizing が有効なこと）。未設定なら原寸の 1 枚。
 - 削除と使用状況の集計は未実装（上げた画像は残る）。サイトごとの総量上限もない。
 
@@ -98,7 +100,7 @@ Studio 内サイトは、アップロードした画像をページの画像・�
 
 公開 URL は既定で `/s/{slug}/cms` 配下です。CMS v2 でコレクションの `pathField` に text field を指定すると、項目詳細の URL はその値を使い、英語では `/en` を前置します。固定ページ・別の CMS 項目・転送との path 衝突は公開計画で拒否します。
 
-Studio-native site の Dashboard にある「CMS」から、初期コレクション「お知らせ」の項目を編集する。owner はコレクションを追加でき、owner と editor は下書き保存、確認付き公開、公開予約、予約取消、公開の取り下げ、削除、下書きへの復元を行える。公開中の項目は先に取り下げ、予約中の項目は先に予約を取り消す。初期実装は home の言語を CMS 全体に使う。公開リストは `/s/{slug}/cms` と `/s/{slug}/cms/posts`、詳細は `/s/{slug}/cms/posts/{itemSlug}`。固定ページ用にこの名前空間を割り当てることはできない。ページの詳細テンプレート（CMS bindings の `detail`）が表す項目は、汎用の詳細の URL をテンプレートの URL へ 301 で転送し、sitemap にも載せない。テンプレートの絞り込みに入らない項目は汎用の詳細を残す。汎用の一覧は、その言語にテンプレートがあるか、別の言語のテンプレートに譲ってその言語に汎用の詳細が残らない collection では出さない。一覧を持てる collection をすべてテンプレートに譲った言語では、`/s/{slug}/cms` も出さない。テンプレートの公開や取り下げは、その collection の CMS 公開か、共通設定・全量の公開で汎用 route に反映する。CMS release はこの route を不変 HTML として生成し、変更項目を使う一覧・詳細 route と discovery artifact を一つの manifest pointer 更新で公開する。本文はテキストで描画し、詳細の画像とギャラリーは snapshot の公開素材 manifest から描画する。素材付き項目の公開には Site の素材 resolver が必要。既定の Worker に resolver は設定していない。[公開素材の manifest](cms-v2-contract.md#公開素材の-manifest)
+Studio-native site の Dashboard にある「CMS」から、初期コレクション「お知らせ」の項目を編集する。owner はコレクションを追加でき、owner と editor は下書き保存、公開、公開の取り下げ、削除、下書きへの復元を行える（予約公開は無い）。公開中の項目は先に取り下げる。初期実装は home の言語を CMS 全体に使う。公開リストは `/s/{slug}/cms` と `/s/{slug}/cms/posts`、詳細は `/s/{slug}/cms/posts/{itemSlug}`。固定ページ用にこの名前空間を割り当てることはできない。ページの詳細テンプレート（CMS bindings の `detail`）が表す項目は、汎用の詳細の URL をテンプレートの URL へ 301 で転送し、sitemap にも載せない。テンプレートの絞り込みに入らない項目は汎用の詳細を残す。汎用の一覧は、その言語にテンプレートがある collection と、その言語に案内する汎用の詳細が1件も無い collection では出さない（空の一覧を公開しない）。CMS の入口（`/cms`、`/{locale}/cms`）も、出す一覧（一覧を持たない collection だけなら汎用の詳細）が無い言語では出さない。一覧を持てる collection をすべてテンプレートに譲った言語では、`/s/{slug}/cms` も出さない。テンプレートの公開や取り下げは、その collection の CMS 公開か、共通設定・全量の公開で汎用 route に反映する。CMS release はこの route を不変 HTML として生成し、変更項目を使う一覧・詳細 route と discovery artifact を一つの manifest pointer 更新で公開する。本文（richText）は段落や見出しの構造のまま描画し、本文の画像は、その Site の素材と `resourceOrigins` の画像だけを出す。詳細の画像とギャラリーは snapshot の公開素材 manifest から描画する。素材付き項目の公開には Site の素材 resolver が必要。既定の Worker に resolver は設定していない。[公開素材の manifest](cms-v2-contract.md#公開素材の-manifest)
 
 Studio の共通編集 API と CLI の経路は [CMS v2 契約](cms-v2-contract.md) を参照する。CMS の保存先は Studio の D1 と非公開 R2 binding `CMS_OBJECTS`。Kamakura などの外部ホストの編集先や権限は各ホストで管理する。個人情報・予約台帳・資格情報などは CMS に保存しない。
 
@@ -112,7 +114,15 @@ Studio の PageEditor は CMS list と detail を `CmsPageBindingsDocument` side
 
 同じコレクションの詳細を別々の URL 配下へ出す場合は、任意の `detail.filter` で複数選択の選択肢を指定できます。`{ fieldId, includes }` は選択肢を含む項目を公開し、`{ fieldId, excludes }` は値が空の項目を含め、その選択肢を含まない項目を公開します。詳細のプレビューも同じ条件を使います。別言語のページに取り込んだ既存の結び付けは、CLI で読み取り・変更・公開できます。
 
-詳細の結び付けは、任意の `detail.seo` で head を項目ごとの値にできます。`{ title?: string[], titleSuffix?: string, description?: string[], image?: string[] }` で、配列は field ID を 1〜4 件、順に見て最初の空でない値を使います（title・description は文字の field、image は image 型の field）。`titleSuffix`（1〜60 文字）は、`title` の先頭以外の field の値を使ったときだけ後ろに付きます（`title` に 2 件以上が必要）。title がどれも空ならテンプレートのページの題名のままです。description がどれも空なら本文の冒頭の抜粋（項目の最初の richText、無ければ副題以外の最初の長文）を使い、テンプレートのページの説明は使いません。title にサイト名は付けません。title は 300 文字で切ります。description と抜粋は約 120 字で切り、切ったときは「…」を付けます。一覧と関連記事のカードで collection の副題（`subtitleField`）に結び付けた文字が空なら、同じ抜粋を出します。`hideWhenEmpty` もこの値で判定します。OG 画像の代替文は title です。テンプレートの構造化データに Article があれば、`headline`・`image`・`url`（詳細の URL）が項目の値になります。公開日時・更新日時は、リリースの記録に項目ごとの日時が無いため出しません。GUI に編集画面はなく、`niho-edit --studio` の結び付けか取り込みで設定します。
+詳細の結び付けは、任意の `detail.seo` で head を項目ごとの値にできます。`{ title?: string[], titleSuffix?: string, description?: string[], image?: string[] }` で、配列は field ID を 1〜4 件、順に見て最初の空でない値を使います（title・description は文字の field、image は image 型の field）。`titleSuffix`（1〜60 文字）は、`title` の先頭以外の field の値を使ったときだけ後ろに付きます（`title` に 2 件以上が必要）。title がどれも空ならテンプレートのページの題名のままです。description がどれも空なら本文の冒頭の抜粋（項目の最初の richText、無ければ副題以外の最初の長文）を使い、テンプレートのページの説明は使いません。title にサイト名は付けません。title は 300 文字で切ります。description と抜粋は約 120 字で切り、切ったときは「…」を付けます。一覧と関連記事のカードで collection の副題（`subtitleField`）に結び付けた文字が空なら、同じ抜粋を出します。`hideWhenEmpty` もこの値で判定します。OG 画像の代替文は title です。テンプレートの構造化データに Article があれば、`headline`・`image`・`url`（詳細の URL）が項目の値になります。
+
+Article の日付と書き手は、`detail.seo` の `datePublished?: string[]`・`dateModified?: string[]`（datetime 型の field）と `author?: { fieldId, organization?: { fieldId, includes } }` で項目の値から出します。
+- 日付は、配列の順に最初に値のある field を使います。`dateModified` が空なら `datePublished` と同じ値です。どちらも空なら出しません。
+- `author.fieldId` は参照の field で、参照先の先頭の項目の題名を `author.name` にします。参照先が `organization` の複数選択に選択肢を持てば `Organization`、持たなければ `Person` です。
+- 書き手が無い項目は、サイト設定の組織（`#organization`）を書き手にします。組織があれば `publisher` も組織です。
+- どの値も項目のデータとサイト設定だけから決めるので、公開し直しても HTML は変わりません。公開した時刻は使いません。
+
+GUI に編集画面はなく、`niho-edit --studio` の結び付けか取り込みで設定します。
 
 Studio の「ページ設定」で「団体の紹介」「人物の紹介」を選ぶと、CMS 詳細で `ProfilePage` が出ます。`meta.structuredData` の ID はそれぞれ `profileOrganization` と `profilePerson` で、`mainEntity` は `Organization` または `Person` です。名前・説明・画像は項目の `detail.seo` を反映した title・description・OG 画像を使います。名前は項目の値が空ならテンプレートの題名、説明は上の順で決め、説明と画像にはサイト設定の既定値も適用します。URL は項目の公開 URL です。
 
@@ -124,9 +134,9 @@ Studio の固定ページ設定では `localBusiness`・`faqPage`・`place` も�
 
 Studio の CMS 一覧は、現在の定義と項目の値が公開版と一致する項目を「公開中」と表示する。同じ値を保存し直した場合も、表示と未公開の変更一覧が一致する。CMS の定義が変わったときは、新しい定義での公開が必要な項目を「変更あり」と表示する。
 
-GUI の「公開する」と CLI の `cms.publish-now` は、ページの公開と同じく公開要求の中で反映まで終えます（最大500項目の release も同じ）。反映できなかった公開だけが outbox に残り、Cron が再試行します。GUI は反映待ちと完了を公開ボタンの近くに出し、完了まで状態を読み直します。項目の値は、本文をリッチテキスト、選択肢と参照を名前、タグを札、日時を日付と時刻で編集します。本文への画像の追加は未対応で、画像は画像の欄から選びます。オーナーは「コレクションの設定」で、コレクションの名前と一覧の URL（並び順・タイトルと項目の URL と一覧の説明に使う欄は「そのほかの設定」）と、フィールドを1行ずつ（名前・種類・必須・並べ替え・削除。補足と種類ごとの設定は「詳細」）編集し、「保存」の1回で反映します。全項目を新しい定義へ移せないときだけ理由と入力欄を出し、削除や種類の変更で値が消える・変わるフィールドは保存ボタンの近くに出します。API キー・表示位置・選択肢 ID・利用できる操作・画像の欄などは GUI に出さず、保存しても値を保ちます（変えるときは CLI の `cms-schema-save`）。一覧と状態は、画面を開いたとき・保存や公開の後・画面に戻ったときに読み直し、更新のボタンは置きません。予約は「公開する」の横の ▾（「日時を指定して公開」）から行います。
+GUI の「公開する」と CLI の `cms.publish-now` は、ページの公開と同じく公開要求の中で反映まで終えます（最大500項目の release も同じ）。反映できなかった公開だけが outbox に残り、Cron が再試行します。CMS の一覧と項目の画面は、鎌倉と同じコレクション画面（`CollectionWorkspace`）を使います（#678）。一覧は表（状態・公開日時・最終更新）と絞り込み・検索、項目は上部に状態・「…」・「公開する」、自動保存です。読込・保存・作成・公開は共通の編集 API の `cms.*`、取り下げ（「…」の「非公開にする」）と削除は CMS v2 の公開計画と `cms.items.remove` を使います（`studio/managed-cms-adapter.ts`）。公開中の項目の削除は、取り下げてからごみ箱へ移します。項目の値は、本文をリッチテキスト、選択肢と参照を名前、タグを札、日時を日付と時刻で編集します。本文には、ツールバーとドラッグでその Site の画像ライブラリの画像を入れられます。画像の欄の「画像を選ぶ」は、上げた画像の一覧から選ぶか新しく上げる小さな画面を開きます。項目の「英語」は、訳文の画面を同じ項目の中に出します。一覧の見出しの「⚙ 設定」から、オーナーはコレクションの定義を、全員はごみ箱を開きます。定義は、コレクションの名前と一覧の URL（並び順・タイトルと項目の URL と一覧の説明に使う欄は「そのほかの設定」）と、フィールドを1行ずつ（名前・種類・必須・並べ替え・削除。補足・種類ごとの設定・「項目の画面に出さない」は「詳細」）編集し、「保存」の1回で反映します。全項目を新しい定義へ移せないときだけ理由と入力欄を出し、削除や種類の変更で値が消える・変わるフィールドは保存ボタンの近くに出します。移行用の欄などは「項目の画面に出さない」（`placement: "hidden"`）で隠し、値は保ちます。API キー・表示位置・選択肢 ID・利用できる操作・画像の欄などは GUI に出さず、保存しても値を保ちます（変えるときは CLI の `cms-schema-save`）。一覧と状態は、画面を開いたとき・保存や公開の後・画面に戻ったときに読み直し、更新のボタンは置きません。予約公開は owner の決定で無くしたため、GUI と CLI（`cms-v2` の `cms.schedule.create`）に予約を作る入口はありません。残っている予約は「・予約あり」と「予約を取り消す」で示し、取り消せます。サーバーの予約の仕組み（outbox の予約・Cron）は、公開の一本化（#528）でまとめて外します。
 
-CLI からの項目公開は `cms.publish-now` に項目版と operation ID を渡す1要求で受領します。同じ actor・ID・入力の再送は同じ受領結果を返します。`cms.operation-status` は公開ジョブの結果を返します。公開予約・複数項目の選択・定義移行は CMS v2 の各操作で扱います。
+CLI からの項目公開は `cms.publish-now` に項目版と operation ID を渡す1要求で受領します。同じ actor・ID・入力の再送は同じ受領結果を返します。`cms.operation-status` は公開ジョブの結果を返します。複数項目の選択・定義移行は CMS v2 の各操作で扱います。
 
 - 項目の revision、release snapshot、locale ごとの route table は `sites/{siteId}/items/...`、`sites/{siteId}/releases/...`、`sites/{siteId}/routes/{locale}/{revision}.json` に不変オブジェクトとして置く。D1 state は最後に公開した snapshot の route table revision を保持する。CMS の計画時はStudioで管理する固定・予約 pathと組み合わせた現行版を作り、公開 snapshot に保存する。R2 の条件付き PUT により、同じキーの内容を上書きしない。
 - 項目 blob のキーは site、actor、operation ID、入力 digest、項目の識別子から決まり、R2 書込みの応答が不明でも同じ要求は同じ blob を再利用する。D1 に参照が確定していない blob は公開されない。

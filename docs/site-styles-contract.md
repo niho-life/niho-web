@@ -91,5 +91,15 @@ type SiteFrame = { [locale: string]: { header: PageNode[]; footer: PageNode[]; o
 
 - 版・下書きと公開・`site/styles.json` の同期は tokens・textStyles・frame と同じ仕組みです。編集は `site.styles.edit` の `{ type: "fonts", value }` で、配列を丸ごと置き換えます（空配列で外す）。
 - 公開時に、公開設定の `resourceOrigins` にある HTTPS の URL を持つ定義から、サイト共通の `@font-face` の CSS を1つ作ります。許可外の URL は入れません。CSS は中身の sha256 を名前に持つ公開物として保存し、公開 prefix の下の `/_niho/fonts-<sha256>.css` から `Cache-Control: public, max-age=31536000, immutable` で返します。ページの HTML には `@font-face` を書きません。
-- ページ（枠を含む）の tokens・文字スタイル・ノードの `fontFamily` が CSS の family を1つでも参照するページだけ、その CSS を `<link rel="stylesheet">` で読みます。CSP は `style-src` に `'self'`、`font-src` にページが参照する family の定義の URL のディレクトリ（末尾 `/`）だけを許可します。参照しないページは CSS を読まず、`font-src 'none'` です。unicode-range で分割された書体は、ブラウザがページの文字に当たるファイルだけを取得します。
+- ページ（枠を含む）の tokens・文字スタイル・ノードの `fontFamily` が CSS の family を1つでも参照するページだけ、その CSS を `<link rel="stylesheet">` で読みます。`<link>` は本文の後（`</body>` の直前）に置き、最初の描画を止めません（`swap` の書体は届いた後に差し替わります）。`font-display: block` の定義（アイコンなど）は外部 CSS に入れず、そのページが使う分だけを `<head>` の `<style>` に書きます。外部 CSS が届く前に、代替書体で合字の名前などが見えないようにするためです。CSP は `style-src` に `'self'`、`font-src` にページが参照する family の定義の URL のディレクトリ（末尾 `/`）だけを許可します。参照しないページは CSS を読まず、`font-src 'none'` です。unicode-range で分割された書体は、ブラウザがページの文字に当たるファイルだけを取得します。
 - GUI のスタイル・サイト設定は `fonts` を表示も変更もせず、保存しても消しません。`niho-edit styles` か `site/styles.json` で直します。
+
+### アイコンの書体
+
+合字で描く Material Icons や Font Awesome は、書体全体（3書体で約400KB）を読むと最初の画面の表示を遅らせます。`fonts` には、サイトで使う字だけに絞った書体（数KB）を登録します。
+
+1. `niho-edit --studio ... pull <dir>` でサイトを書き出す。
+2. `npm i --no-save subset-font@2.9.0` のあと、`node scripts/subset-icon-fonts.mjs <dir> <出力 dir> --family "Material Icons" --family "Font Awesome 6 Brands" --family "Font Awesome 6 Free"` を実行する。ページと共通の枠の文書から、その書体で描く字（合字の名前・1字）を集め、`fonts` の元の書体（woff2）を絞る。絞った書体で全部の字が元と同じ形になることを確かめ、`<sha256 先頭16桁>-<元の名前>-subset.woff2` と、URL を差し替えた `fonts.json` を書き出す。
+3. 書き出した woff2 を、元の書体と同じ版付きの置き場（中身が変わらない URL。`resourceOrigins` の範囲）に上げ、`fonts.json` を `styles edit` の `{ type: "fonts" }` で保存して共通設定を公開する。
+
+アイコンの字を増やしたときは、同じ手順で作り直します。絞った書体に無い字は表示されないため、作り直すまで新しいアイコンは出ません。

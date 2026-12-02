@@ -349,7 +349,8 @@ function App() {
 
   useLayoutEffect(() => {
     if (screen.kind !== "dashboard") return;
-    if (screen.view === "cms") loadScreenStylesheet("collection");
+    // CMS の項目の「英語」の訳文は翻訳の部品（localization.css）を使う。Studio 内サイトには「翻訳」のタブが無いので、CMS でも読む（#678）。
+    if (screen.view === "cms") { loadScreenStylesheet("collection"); loadScreenStylesheet("localization"); }
     if (screen.view === "translations") {
       loadScreenStylesheet("collection");
       loadScreenStylesheet("localization");
@@ -486,7 +487,7 @@ function App() {
   const editorPerformanceEnabled = screen.kind === "editor" && new URLSearchParams(window.location.search).get("editorPerf") === "1";
   return <div className={`studio-app${kamakuraEditor || managedEditor ? " studio-editor-shell" : ""}`}>
     {!projectShell && <header className="studio-shell-header"><a className="studio-logo" href="/" onClick={screen.kind === "editor" ? undefined : (event) => { event.preventDefault(); navigate({ kind: "directory" }); }}><span>NIHO</span><b>Studio</b></a>{screen.kind === "directory" ? <label className="studio-directory-search"><span>プロジェクトを検索</span><input type="search" value={directoryQuery} onChange={(event) => setDirectoryQuery(event.target.value)} placeholder="プロジェクトを検索" /></label> : <span /> }{account}</header>}
-    <div className={`studio-content${screen.kind === "directory" ? " studio-content-directory" : ""}${screen.kind === "editor" ? " studio-content-editor" : ""}${kamakuraEditor ? " studio-editor-content" : ""}${projectShell ? " studio-content-project" : ""}`}>
+    <div className={`studio-content${screen.kind === "directory" ? " studio-content-directory" : ""}${screen.kind === "editor" ? " studio-content-editor" : ""}${kamakuraEditor || managedEditor ? " studio-editor-content" : ""}${projectShell ? " studio-content-project" : ""}`}>
       {screen.kind === "directory" && <nav className="studio-directory-nav" aria-label="メインメニュー"><a href="/" aria-current="page" onClick={(event) => event.preventDefault()}><span aria-hidden="true">▦</span><b>プロジェクト一覧</b></a></nav>}
       {(screen.kind === "dashboard" || screen.kind === "editor") && !selected
         ? <Notice title="プロジェクトを表示できません">プロジェクトが存在しないか、現在のアカウントには参加資格がありません。</Notice>
