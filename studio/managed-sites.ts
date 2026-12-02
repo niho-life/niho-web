@@ -112,6 +112,12 @@ function exactKeys(value: Record<string, unknown>, expected: readonly string[]):
   const actual = Object.keys(value).sort(), wanted = [...expected].sort();
   return actual.length === wanted.length && actual.every((key, index) => key === wanted[index]);
 }
+function hasExactDeletePageChangeKeys(value: unknown): boolean {
+  const change = record(value);
+  if (change?.action !== "delete") return true;
+  const target = record(change.target);
+  return exactKeys(change, ["action", "target"]) && target !== null && exactKeys(target, ["siteId", "pageId", "locale"]);
+}
 function changed(result: D1Result<unknown> | undefined): boolean {
   // D1 may include rows changed by triggers in `meta.changes`; a guarded single-row
   // mutation is successful when at least its target row changed.
@@ -1988,6 +1994,35 @@ async function changePageOnce(store: CmsStore, actor: ManagedActor, projectId: s
     return json({ error: "invalid_page_change", field: "path", message: "ホームのURLは変更できません。" }, 400);
 
   const auditId = crypto.randomUUID(), version = opaqueVersion();
+  if (change.action === "delete") {
+    // 一度も公開していない非公開のページだけを物理削除する（#708 の 5、統括の決定 A）。列・trigger・CHECK は変えない:
+    // 1) 条件（版・非公開・ホームでない・公開の記録0件・権限）を満たすときだけ、カタログの版を新しい値へ進める。以降の文はこの新しい版を条件にする。
+    // 2) ページの current_revision を、残る版のどれとも一致しない番号へ移す（版の削除禁止 trigger は current/published の版だけを守る。
+    //    一度も公開していないので published_revision は NULL）。3) 埋め込みの接続と版を消す。4) ページを消す。
+    // 監査の action は CHECK で決まった値だけなので、削除の監査の行は残さない。版の R2 オブジェクトは消さない。
+    const { pageId, locale } = change.target, current = previous!, nextCatalog = `catalog.${version}`;
+    const guard = "EXISTS (SELECT 1 FROM managed_sites WHERE site_id = ?1 AND page_catalog_version = ?4)";
+    const results = await db.batch([
+      db.prepare(`UPDATE managed_sites SET page_catalog_version = ?1 WHERE site_id = ?2 AND page_catalog_version = ?3
+          AND EXISTS (SELECT 1 FROM managed_pages AS page JOIN sites AS s ON s.id = page.site_id
+            WHERE page.site_id = ?2 AND page.page_id = ?4 AND page.locale = ?5 AND page.current_version = ?6
+              AND page.visibility = 'private' AND page.path <> '/' AND page.published_revision IS NULL
+              AND NOT EXISTS (SELECT 1 FROM managed_page_publications AS publication
+                WHERE publication.site_id = page.site_id AND publication.page_id = page.page_id AND publication.locale = page.locale)
+              AND s.project_id = ?7 AND ${pagePublishAccess("page.site_id", "s.project_id", "?8", "?9")})`)
+        .bind(nextCatalog, siteId, catalog.version, pageId, locale, expectedVersion, projectId, actor.subject, actor.cliClientId ?? null),
+      db.prepare(`UPDATE managed_pages SET current_revision = (SELECT max(revision) + 1 FROM managed_page_versions
+            WHERE site_id = ?1 AND page_id = ?2 AND locale = ?3)
+          WHERE site_id = ?1 AND page_id = ?2 AND locale = ?3 AND ${guard}`).bind(siteId, pageId, locale, nextCatalog),
+      db.prepare(`DELETE FROM managed_embed_connections WHERE site_id = ?1 AND page_id = ?2 AND locale = ?3 AND ${guard}`).bind(siteId, pageId, locale, nextCatalog),
+      db.prepare(`DELETE FROM managed_page_versions WHERE site_id = ?1 AND page_id = ?2 AND locale = ?3 AND ${guard}`).bind(siteId, pageId, locale, nextCatalog),
+      db.prepare(`DELETE FROM managed_pages WHERE site_id = ?1 AND page_id = ?2 AND locale = ?3 AND ${guard}`).bind(siteId, pageId, locale, nextCatalog)
+    ]);
+    if (results.some((result) => !result.success)) throw new Error("managed page deletion batch failed");
+    if (!changed(results[0])) return json({ error: "version_conflict" }, 409);
+    const { version: _version, ...page } = current;
+    return { status: "applied" as const, page };
+  }
   let resultPage: EditorPage;
   let statements: D1Statement[];
   let commit: PublicationCommit | null = null;
@@ -2254,13 +2289,14 @@ export async function managedEditorOperation(
     if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
     const catalog = await pageCatalog(db, siteId);
     const domains = registration.public_domain ? [`https://${registration.public_domain}`, origin] : [origin];
-    return json({ sites: [{ id: siteId, name: registration.site_name, domains }], ...catalog, pageChangeActions: ["create", "update", "visibility"], pagePathEditable: true });
+    return json({ sites: [{ id: siteId, name: registration.site_name, domains }], ...catalog, pageChangeActions: ["create", "update", "visibility", "delete"], pagePathEditable: true });
   }
   if (action === "/editor/page-changes") {
     if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
     if (!store) return json({ error: "page_storage_unavailable" }, 503);
     const body = await readJson(request, actor, MAX_MUTATION_BODY), change = normalizePageChange(body?.change);
-    if (!body || !exactKeys(body, ["expectedVersion", "change"]) || !isEditingApiVersion(body.expectedVersion) || !change || change.action === "duplicate")
+    if (!body || !exactKeys(body, ["expectedVersion", "change"]) || !isEditingApiVersion(body.expectedVersion)
+      || !change || change.action === "duplicate" || !hasExactDeletePageChangeKeys(body.change))
       return json({ error: "invalid_request" }, 400);
     const result = await changePageOnce(store, actor, projectId, siteId, origin, body.expectedVersion, change);
     return result instanceof Response ? result : json(result);

@@ -2,6 +2,30 @@
 
 import { LocalizationItemWorkspace, type ItemPublishResult, type LocalizationWorkspaceAdapter } from "../src/localization-workspace.js";
 import type { LocalizationCommandInput } from "../src/localization-workspace-model.js";
+import { useMemo } from "react";
+import { createStudioRichText } from "./rich-text-editor.js";
+import { sanitizeStudioRichTextHtml } from "./rich-text-sanitize.js";
+
+/**
+ * 英語の画面で日本語の本文を見せる前の無害化。Studio の本文の許可リストで表・線なども残し、埋め込み（iframe など）は
+ * 管理画面の中で外のページを読み込まないように「［埋め込み: 相手のサイト］」の札にする（#708）。
+ */
+export function studioHtmlForDisplay(html: string): string {
+  const safe = sanitizeStudioRichTextHtml(html, { isImageSrcAllowed: (src) => src.startsWith("/") && !src.startsWith("//") });
+  if (!/<(?:iframe|div[^>]*data-type="embed_code")/iu.test(safe)) return safe;
+  const doc = new DOMParser().parseFromString(`<!doctype html><html><body>${safe}</body></html>`, "text/html");
+  for (const node of [...doc.body.querySelectorAll('div[data-type="embed_code"], iframe')]) {
+    if (!node.isConnected) continue;
+    const frame = node.tagName === "IFRAME" ? node : node.querySelector("iframe");
+    let host = "";
+    try { host = frame?.getAttribute("src") ? new URL(frame.getAttribute("src")!).hostname : ""; } catch { host = ""; }
+    const label = doc.createElement("p");
+    label.className = "lw-embed";
+    label.textContent = host ? `［埋め込み: ${host}］` : "［埋め込み］";
+    node.replaceWith(label);
+  }
+  return doc.body.innerHTML;
+}
 
 const adapters = new Map<string, LocalizationWorkspaceAdapter>();
 
@@ -77,5 +101,8 @@ export function ManagedCmsTranslation({ projectId, siteId, itemKey, onBack, regi
     }
     return { error: false, text: "英語を公開しました。" };
   }
-  return <LocalizationItemWorkspace adapter={adapterFor(projectId, siteId)} itemKey={itemKey} onBack={onBack} registerBack={registerBack} keepCurrent publish={publish} />;
+  // 英語の本文も、日本語の本文と同じリッチテキストの編集欄で直す（#708）。
+  const renderRichText = useMemo(() => createStudioRichText(), []);
+  return <LocalizationItemWorkspace adapter={adapterFor(projectId, siteId)} itemKey={itemKey} onBack={onBack} registerBack={registerBack} keepCurrent publish={publish}
+    renderRichText={renderRichText} htmlForDisplay={studioHtmlForDisplay} />;
 }

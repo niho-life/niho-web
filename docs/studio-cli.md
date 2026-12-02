@@ -155,6 +155,12 @@ niho-edit --studio --origin https://studio.example --site site-id history home -
 niho-edit --studio --origin https://studio.example --site site-id restore home 4 --locale ja --expected-version "$page_version"
 niho-edit --studio --origin https://studio.example --site site-id pages-catalog
 niho-edit --studio --origin https://studio.example --site site-id page-change --expected-version "$catalog_version" --json new-page.json
+# 一度も公開していない非公開のページを削除する。delete.json: {"action":"delete","target":{"siteId":"site-id","pageId":"page-id","locale":"ja"}}
+niho-edit --studio --origin https://studio.example --site site-id page-change --expected-version "$page_version" --json delete.json
+
+# 一覧の名前を短くする（update の title）。検索結果の <title> はページ文書の title（apply の title 操作）で、変わらない
+# short-name.json: {"action":"update","target":{"siteId":"site-id","pageId":"page-id","locale":"ja"},"title":"会社概要","path":"/about"}
+niho-edit --studio --origin https://studio.example --site site-id page-change --expected-version "$page_version" --json short-name.json
 ```
 
 結果は JSON です。ページ単位の `publish` と `restore` は `read` または `save` のスナップショットを `--json` に渡すか、その `version` を `--expected-version` に指定します。`changes` はページ本文・path/visibility・共通設定・CMS 項目の未公開変更を返します。CMS 項目は元の言語の項目で、公開中の版と下書きが違うもの（`reason: "draft"`）と未公開のもの（`"new"`）です。公開予約（v2 API の操作）がある間は、予約を崩さないよう CMS 項目を一覧にも公開にも含めません。`publish --changed` はその全件を一括公開し、CMS 項目は1つの CMS release にまとめ、それを表示する一覧・詳細とページを同じ公開で作り直します。URL を変えた公開済みの CMS 項目は、`cms-publish --redirect true` と同じく旧 URL から新 URL へ転送します。成功後に同じ版で再送すると `version_conflict` になります。`publish --site` は共通設定だけを公開します。複数のページIDを指定すると、指定したページの下書きをまとめて公開します。公開中の版を作り直す `publish --all` はコード変更・移行時の CLI 専用操作です。`publish --migration-all` は移行記録と noindex 検証 host があるサイトだけで使えます。取り込み済みの公開版をページごとに反映し、最後に CMS 静的 route と redirect を追加します。反映中は検証 host に一部ページが見えるため、全件完了と noindex を確認するまで切り替えません。`site-history` は公開版の日時・実行者・変更URLを返し、`rollback <release-id>` は選んだ公開版へ一度で戻します。古い履歴では実行者や変更URLが未記録の場合があります。`restore` の履歴版は `history` の `id` または revision から選びます。`page-change` で `action: "create"` を使う場合は `pages-catalog` の版を、`"update"` または `"visibility"` では対象ページを `read` した版を指定します。例の `new-page.json` は `{ "action": "create", "siteId": "site-id", "locale": "ja", "title": "About", "path": "/about" }` です。

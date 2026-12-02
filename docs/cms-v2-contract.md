@@ -63,7 +63,7 @@ Studio-native site はごみ箱を含めて Site ごとに最大500 CMS item ID�
 
 ## CMS 項目の翻訳と locale snapshot
 
-Studio-native CMS は同じ `CmsSchema` と項目の `fieldId` を使い、テキスト・長文・URL・slug の field ID ごとに翻訳 overlay を作ります。Studio は翻訳サービスを接続していないため、訳文は人が入力します。手編集は後の自動候補で上書きせず、原文 fingerprint が変わった訳文は再確認が必要です。安全な parser / serializer を持たない Studio の rich-text field は翻訳項目として扱わず、値が入っている項目を locale snapshot から省きます。
+Studio-native CMS は同じ `CmsSchema` と項目の `fieldId` を使い、テキスト・長文・URL・slug の field ID ごとに翻訳 overlay を作ります。Studio は翻訳サービスを接続していないため、訳文は人が入力します。手編集は後の自動候補で上書きせず、原文 fingerprint が変わった訳文は再確認が必要です。Studio の rich-text field は、本文の HTML をそのまま1つの訳す項目（`format: "html"`）にします。GUI は日本語の本文と同じリッチテキストの編集欄で訳文を直し、公開の安全性は公開時の HTML の変換で確保します（#708）。
 
 翻訳 workspace は原文 locale の公開版を原文として表示し、訳文を保存します。訳を「確認済み」にする工程はありません（#678）。`cms.localization.release.plan` は原文 locale の公開 snapshot にある項目だけを候補にし、全フィールドに今の原文への訳（`draft` または `reviewed`）がある項目を新しい locale revision として固定します。訳の無いフィールド・原文更新後の訳（`review-needed`）・訳せないフィールドがある項目は公開 snapshot から省き、原文 locale の値へフォールバックしません。原文更新後の訳は、直して保存するか `review-current`（GUI の「このままにする」）で今の原文の訳にします。参照（`reference`）は同じ locale の release の中で解決するので、その locale に無い項目への参照は locale revision から外し、必須の参照が空になった項目は省きます。項目単位で公開する計画には `itemKey` を指定し、その項目だけを更新します。他の英語公開項目は現在の版を引き継ぎます。`cms.localization.release.apply` は route table と現在の target release を再確認してから、locale 専用の不変 CMS snapshot と公開 pointer を更新します。原文 locale の pointer は変わりません。公開 route は `/{locale}/cms/...` で、固定ページや別 route との衝突を検査します。
 
@@ -138,6 +138,8 @@ GUI の「CMS の結び付け」では、詳細ページの「ページを出す
 対応する `PageEditor` は CMS 項目テンプレートの挿入、field の結び付け、下書きデータのプレビューを行います。プレビューは actor・site・page・文書版・CMS schema revision・item revision に結び付いた5分間の一回限り token を使います。`pages.read` / `pages.inspect` は対応 host だけ `cmsBindings` を返し、`pages.apply` は `pages.cms-bindings` capability を公開する host だけ sidecar の更新を受け付けます。`niho-edit apply --cms-bindings <file|->` は JSON sidecar を追加・置換し、JSON `null` で解除します。空の `operations` と sidecar だけの更新も可能です。
 
 Studio-native は page version row に sidecar を一緒に保存します。固定ページの公開要求は現在の CMS route table を照合し、CMS `releaseId` と `schemaRevision` を page publication に固定します。要求中に CMS の世代またはページ一覧の版が変わった場合は HTTP 409 `version_conflict` になります。公開 HTML はその不変 CMS release の項目から描画し、後の CMS schema / 下書き変更を反映しません。CMS release と固定ページの公開は別々の CAS / snapshot であり、両方をまたぐ原子的な切替はありません。固定ページの公開要求では list / detail の field 型と node を検証し、detail slug の生成 URL と現在の固定・予約・CMS route を照合します。schema migration は現在のページ sidecar をすべて検査し、影響する bindings を計画へ含めます。過去の公開 page と CMS release は migration で変更しません。
+
+本文を入れる要素は、段落・見出しなど本文の要素の種類ごとの見た目を `style.richText` に持てます（[文書の契約](document-contract.md#cms-の本文の要素stylerichtext)）。本文の中で個別に指定した見た目のほうが優先されます。
 
 `target: "rich-text"` は `richText` field を `div`・`section`・`article` の中身にします。対象の元の中身は仮の文字だけにします。`resolveCmsPageBindings` は HTML を解析しないため、host が `richText` 変換を渡し、渡さない場合は失敗します。Studio-native は公開時と preview で本文の HTML を許可した要素と属性だけに組み直してから、ページ文書の検証と公開の制限（画像の許可 origin、安全なリンク）を通します。`script`・`style`・`iframe`・フォームは中身ごと落とし、知らない要素は外して中身を残します。表は行ごとの段落になります。見出し ID は `index_` で始まる目次の飛び先だけを残します。最初の目次の置き場（属性も中身も無い `<div></div>`、または `data-type="table_of_contents"` の `div`）には、その本文の飛び先のある `h2`・`h3` から目次（`nav` の中のリンクの一覧。`h3` は一段下げる。本文から取り出す説明文には含めない）を作ります。リンク先は http・https・サイト内パス・`#` の飛び先・安全な mailto/tel を残し、画像は https だけを残します。画像は元の指定が無ければ `max-width:100%`・`height:auto` で本文の幅に収めます。公開ページでは、詳細の本文を入れた要素の直下の段落・見出しを横幅いっぱいにし、移行元と同じ余白（段落 10px、h1 20px、ほかの見出し 10px）と、直下の箇条書きの印を既定で付けます。この既定は reset より強く、本文やページの要素のスタイルより弱いので、ページ側の指定で上書きできます。ページ要素を使わない CMS の標準ページも同じ変換で本文を表示します。公開 release の値はエスケープした文字列のままで、外部ホストへの配信形式は変わりません。
 
