@@ -648,71 +648,59 @@ const englishPublicationStateLabel: Readonly<Record<CollectionEnglishPublication
   publishing: "反映中", published: "公開済み", withdrawn: "取り下げ済み", "retryable-failure": "失敗（再試行可能）", superseded: "新しい版に置換済み",
 };
 
-/** 本文の state・保存・version とは別の request/epoch で英語公開だけを扱う。 */
-function EnglishPublicationsPanel({ adapter, target, timeZone }: { readonly adapter: CollectionAdapter; readonly target: CollectionTarget; readonly timeZone: string }) {
+type EnglishState = CollectionEnglishPublication["publication"]["state"];
+/** 複数の英語ページがあるときに印へ出す状態（手当てが要るものを先に）。 */
+const englishStatePriority: readonly EnglishState[] = ["retryable-failure", "review-required", "translating", "queued", "publishing", "initial-release-required", "withdrawn", "published", "superseded"];
+
+/**
+ * 英語版の公開状態。本文の state・保存・version とは別の request/epoch で扱う。
+ * 「状態を更新」ボタンは置かず、開いたとき・保存や公開で版が変わったとき・画面に戻ったときに読み直す（#678）。
+ * 読めなかったときは前の状態のまま何も出さない（日本語の編集と公開は英語版と関係なく続けられる）。
+ */
+function useEnglishPublications(adapter: CollectionAdapter, target: CollectionTarget, revision: string | undefined) {
   const requests = useRequests();
-  const headingId = useId();
   const epoch = useRef(0);
   const [publications, setPublications] = useState<readonly CollectionEnglishPublication[] | null>(null);
-  const [busy, setBusy] = useState<"refresh" | "retry" | null>("refresh");
-  const [problem, setProblem] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const refresh = useCallback(async () => {
+  const reload = useCallback(async () => {
     if (!adapter.loadEnglishPublications) return;
     const current = ++epoch.current;
-    setBusy("refresh"); setProblem(null); setNotice(null);
-    try {
-      const outcome = await requests.current.run(async (signal) => parseCollectionEnglishPublicationsReadResult(
-        await adapter.loadEnglishPublications!({ collectionId: target.collectionId, itemId: target.itemId }, signal)
-      ));
-      if (current !== epoch.current || outcome.kind === "aborted") return;
-      if (outcome.kind === "error") { setProblem("英語版の状態を取得できませんでした。日本語版の編集は続けられます。"); return; }
-      setPublications(outcome.value.englishPublications);
-    } finally { if (current === epoch.current) setBusy(null); }
+    const outcome = await requests.current.run(async (signal) => parseCollectionEnglishPublicationsReadResult(
+      await adapter.loadEnglishPublications!({ collectionId: target.collectionId, itemId: target.itemId }, signal)
+    ));
+    if (current === epoch.current && outcome.kind === "ok") setPublications(outcome.value.englishPublications);
   }, [adapter, target.collectionId, target.itemId]);
+  useEffect(() => { void reload(); }, [reload, revision]);
   useEffect(() => {
-    void refresh();
-    return () => { epoch.current++; };
-  }, [refresh]);
-  const retry = async () => {
-    if (!adapter.retryEnglishPublications) return;
+    if (!adapter.loadEnglishPublications) return;
+    const onReturn = () => { if (document.visibilityState !== "hidden") void reload(); };
+    window.addEventListener("focus", onReturn);
+    document.addEventListener("visibilitychange", onReturn);
+    return () => { epoch.current++; window.removeEventListener("focus", onReturn); document.removeEventListener("visibilitychange", onReturn); };
+  }, [adapter, reload]);
+  /** 失敗した英語公開をやり直す。結果の文を返す（画面の知らせに出す）。 */
+  const retry = async (): Promise<{ readonly text: string; readonly error: boolean } | null> => {
+    if (!adapter.retryEnglishPublications) return null;
     const current = ++epoch.current;
-    let refreshAfter = false;
-    setBusy("retry"); setProblem(null); setNotice(null);
-    try {
-      const outcome = await requests.current.run(async (signal) => parseCollectionEnglishPublicationsRetryResult(
-        await adapter.retryEnglishPublications!({ collectionId: target.collectionId, itemId: target.itemId }, signal)
-      ));
-      if (current !== epoch.current || outcome.kind === "aborted") return;
-      if (outcome.kind === "error") { setProblem("英語公開を再試行できませんでした。状態を更新して、もう一度試してください。"); return; }
-      if (outcome.value.status === "conflict") {
-        refreshAfter = true;
-        setNotice("英語版の状態が変わったため、最新の状態を読み込みます。");
-      } else {
-        setPublications(outcome.value.englishPublications);
-        setNotice("英語公開の再試行を受け付けました。");
-      }
-    } finally {
-      if (current === epoch.current) setBusy(null);
-    }
-    if (refreshAfter && current === epoch.current) void refresh();
+    const outcome = await requests.current.run(async (signal) => parseCollectionEnglishPublicationsRetryResult(
+      await adapter.retryEnglishPublications!({ collectionId: target.collectionId, itemId: target.itemId }, signal)
+    ));
+    if (current !== epoch.current || outcome.kind === "aborted") return null;
+    if (outcome.kind === "error") return { text: "英語公開を再試行できませんでした。少し待ってから、もう一度試してください。", error: true };
+    if (outcome.value.status === "conflict") { void reload(); return { text: "英語版の状態が変わったため、最新の状態を読み込みました。", error: false }; }
+    setPublications(outcome.value.englishPublications);
+    return { text: "英語公開の再試行を受け付けました。", error: false };
   };
-  const retryable = publications?.some(({ publication }) => publication.retryable) ?? false;
-  return <section className="cw-side-section cw-english-publications" aria-labelledby={headingId}>
-    <h3 id={headingId}>英語版</h3>
-    {publications === null && busy === "refresh" && !problem && <p className="cw-hint" role="status">状態を読み込んでいます…</p>}
-    {publications && <ul>{publications.map(({ key, label, publication }) => <li key={key}>
-      <div><strong>{label}</strong><span className="cw-english-state" data-state={publication.state}>{englishPublicationStateLabel[publication.state]}</span></div>
-      <p>{englishPublicationMeaning[publication.state]}</p>
-      {publication.updatedAt && <small>更新 <time dateTime={publication.updatedAt}>{formatDateTime(publication.updatedAt, timeZone)}</time></small>}
-    </li>)}</ul>}
-    {problem && <p className="cw-error" role="alert"><Icon name="alert" />{problem}</p>}
-    {notice && <p className="cw-hint" role="status">{notice}</p>}
-    <div className="cw-inline">
-      <button type="button" className="cw-button" disabled={busy !== null} onClick={() => void refresh()}>{busy === "refresh" ? "更新中…" : "状態を更新"}</button>
-      {retryable && adapter.retryEnglishPublications && <button type="button" className="cw-button" disabled={busy !== null} onClick={() => void retry()}>{busy === "retry" ? "再試行中…" : "英語公開を再試行"}</button>}
-    </div>
-  </section>;
+  return { publications, retry, retryable: publications?.some(({ publication }) => publication.retryable) ?? false };
+}
+
+/** 英語版の状態の小さな印。意味と、ページごとの内訳はツールチップで伝える。 */
+function EnglishMark({ publications, prefix }: { readonly publications: readonly CollectionEnglishPublication[] | null; readonly prefix?: string }) {
+  if (!publications?.length) return null;
+  const state = englishStatePriority.find((candidate) => publications.some(({ publication }) => publication.state === candidate)) ?? publications[0]!.publication.state;
+  const detail = publications.length > 1 ? `（${publications.map(({ label, publication }) => `${label}: ${englishPublicationStateLabel[publication.state]}`).join("、")}）` : "";
+  return <span className="cw-english-mark" data-state={state} title={`${englishPublicationMeaning[state]}${detail}`}>
+    <span className="cw-sr">英語版の状態: </span>{prefix && <span aria-hidden="true">{prefix} </span>}{englishPublicationStateLabel[state]}
+  </span>;
 }
 
 function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDelay, itemLanguages, renderRichText, references, retryReferences, confirm, redirectCandidates: candidatesFor, onSaved, onBack, onRemoved, onOpenItem }: EditorProps) {
@@ -738,6 +726,18 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
   const [banner, setBanner] = useState<{ readonly text: string; readonly error: boolean } | null>(null);
   const [scheduleInput, setScheduleInput] = useState("");
   const [scheduleError, setScheduleError] = useState<string | null>(null);
+  /** 予約は「公開する」の横の ▾ から開く（STUDIO と同じく常には出さない。#678）。 */
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const scheduleWrap = useRef<HTMLSpanElement>(null);
+  const english = useEnglishPublications(adapter, { collectionId: definition.id, itemId }, item?.version);
+  useEffect(() => {
+    if (!scheduleOpen) return;
+    scheduleField.current?.focus();
+    const close = (event: Event) => { if (!scheduleWrap.current?.contains(event.target as Node | null)) setScheduleOpen(false); };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("touchstart", close);
+    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("touchstart", close); };
+  }, [scheduleOpen]);
   /** 公開中のアドレスを変えたとき、前のアドレスから移すか（capabilities.redirects のときだけ使う）。 */
   const [redirect, setRedirectState] = useState(true);
   const redirectChoice = useRef(true);
@@ -990,7 +990,7 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
     const problems = validateCollectionValues(definition, live.current.values);
     if (problems.length) { showProblems(problems, "local", true); setBanner({ text: "予約できません。印のついた項目を直してください。", error: true }); return; }
     const done = await mutate("schedule", (version, signal) => schedule.call(adapter, { collectionId: definition.id, itemId, version, at, ...(live.current.item ? redirectFor(live.current.item, live.current.values) : {}) }, signal), `予約しました。${formatDateTime(at, timeZone)}（${zoneLabel(timeZone)}）に公開します。`, true);
-    if (done) setScheduleInput("");
+    if (done) { setScheduleInput(""); setScheduleOpen(false); }
   };
   const back = async () => {
     if (busy === "back") return;
@@ -1024,6 +1024,7 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
     run: async () => { await mutate("unpublish", (version, signal) => adapter.unpublish!({ collectionId: definition.id, itemId, version }, signal), "非公開にしました。サイトから外れるまで少しかかります。", true); },
   }) });
   if (capabilities.duplicate && adapter.duplicate) menu.push({ label: "複製する", onSelect: () => void duplicate() });
+  if (english.retryable && adapter.retryEnglishPublications) menu.push({ label: "英語公開を再試行", onSelect: () => void english.retry().then((result) => { if (result) setBanner(result); }) });
   if (capabilities.remove && adapter.remove) menu.push({ label: "削除する", danger: true, onSelect: () => confirm(removeConfirm(definition, titleText(), { path: item.path, status: item.status }, candidatesFor(), removeItem)) });
   const primary = busy === "publish" ? { label: "公開しています…", disabled: true }
     : status === "published" ? { label: "公開中", disabled: true }
@@ -1081,23 +1082,40 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
     {itemLanguages && targetHref && <nav className="cw-language-tabs" aria-label="項目の言語">
       {itemLanguages.renderTarget
         ? <><button type="button" aria-current={language === "source" ? "page" : undefined} onClick={() => language === "target" ? (targetBack.current ? targetBack.current() : showLanguage("source")) : undefined}>{itemLanguages.source}</button>
-          <button type="button" aria-current={language === "target" ? "page" : undefined} onClick={() => showLanguage("target")}>{itemLanguages.target}</button></>
+          <button type="button" aria-current={language === "target" ? "page" : undefined} onClick={() => showLanguage("target")}>{itemLanguages.target}</button><EnglishMark publications={english.publications} /></>
         : <><span aria-current="page">{itemLanguages.source}<span className="cw-sr">（編集中）</span></span>
-          <a href={targetHref} target="_blank" rel="noopener noreferrer">{itemLanguages.target}<span className="cw-sr">（翻訳を新しいタブで開く）</span></a></>}
+          <a href={targetHref} target="_blank" rel="noopener noreferrer">{itemLanguages.target}<span className="cw-sr">（翻訳を新しいタブで開く）</span></a><EnglishMark publications={english.publications} /></>}
     </nav>}
-    {adapter.loadEnglishPublications && <EnglishPublicationsPanel adapter={adapter} target={{ collectionId: definition.id, itemId }} timeZone={timeZone} />}
     <div style={language === "target" ? { display: "none" } : undefined}>
     <header className="cw-editor-bar">
       <button type="button" className="cw-back" onClick={() => void back()} disabled={busy === "back"}><Icon name="back" /><span className="cw-back-label">一覧へ</span></button>
       <div className="cw-editor-status">
         <StatusBadges status={status} scheduledAt={item.scheduledAt} publishFailed={item.publishFailed} timeZone={timeZone} />
+        {!(itemLanguages && targetHref) && <EnglishMark publications={english.publications} prefix="英語版" />}
         <span className="cw-save-state" role="status">{saveText}</span>
         {(saveState === "error" || saveState === "invalid") && !conflict && <button type="button" className="cw-link-button" onClick={() => void save()}>再試行</button>}
       </div>
       <div className="cw-editor-actions">
         {preview && <a className="cw-button" href={preview} target="_blank" rel="noopener noreferrer">プレビュー<span className="cw-sr">（新しいタブで開く）</span></a>}
         <MenuButton label="その他の操作" items={menu} />
-        <button type="button" className="cw-button cw-primary" disabled={primary.disabled} onClick={() => void publish()}>{primary.label}</button>
+        <span className="cw-split" ref={scheduleWrap}>
+          <button type="button" className="cw-button cw-primary" disabled={primary.disabled} onClick={() => void publish()}>{primary.label}</button>
+          {canSchedule && item.scheduledAt === null && status !== "published" && <button type="button" className="cw-button cw-primary cw-split-toggle" aria-label="日時を指定して公開" title="日時を指定して公開"
+            aria-haspopup="dialog" aria-expanded={scheduleOpen} aria-controls={scheduleOpen ? `${baseId}-schedule-panel` : undefined} disabled={!!busy || conflict}
+            onClick={() => setScheduleOpen(!scheduleOpen)}><Icon name="chevron" /></button>}
+          {scheduleOpen && canSchedule && item.scheduledAt === null && status !== "published" && <div className="cw-popover cw-schedule" id={`${baseId}-schedule-panel`} role="dialog" aria-label="日時を指定して公開"
+            onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); setScheduleOpen(false); } }}>
+            <label className="cw-label" htmlFor={`${baseId}-schedule`}>公開する日時</label>
+            <p className="cw-hint" id={`${baseId}-schedule-hint`}>{zoneLabel(timeZone)}で入力します。保存した下書きを、その日時に公開します。</p>
+            <div className="cw-inline">
+              <input ref={scheduleField} id={`${baseId}-schedule`} type="datetime-local" className="cw-input" value={scheduleInput}
+                aria-describedby={`${baseId}-schedule-hint${scheduleError ? ` ${baseId}-schedule-error` : ""}`} aria-invalid={scheduleError ? true : undefined}
+                onChange={(event) => { setScheduleInput(event.target.value); setScheduleError(null); }} />
+              <button type="button" className="cw-button cw-primary" disabled={!scheduleInput || !!busy || conflict} onClick={() => void scheduleIt()}>予約する</button>
+            </div>
+            {scheduleError && <p className="cw-error" id={`${baseId}-schedule-error`}><Icon name="alert" />{scheduleError}</p>}
+          </div>}
+        </span>
       </div>
     </header>
     {conflict && <div className="cw-banner" data-tone="error" role="alert">
@@ -1126,17 +1144,7 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
                 {canRetry && <button type="button" className="cw-button cw-primary" disabled={!!busy || conflict} onClick={() => void mutate("retrySchedule", (version, signal) => adapter.retrySchedule!({ collectionId: definition.id, itemId, version }, signal), "予約していた公開をやり直しました。", true)}>{busy === "retrySchedule" ? "やり直しています…" : "もう一度公開する"}</button>}
                 {adapter.cancelSchedule && <button type="button" className="cw-button" disabled={!!busy || conflict} onClick={() => void mutate("cancelSchedule", (version, signal) => adapter.cancelSchedule!({ collectionId: definition.id, itemId, version }, signal), "予約を取り消しました。", true)}>予約を取り消す</button>}
               </div></div>
-            : <div className="cw-schedule">
-              <label className="cw-label" htmlFor={`${baseId}-schedule`}>予約して公開する日時</label>
-              <p className="cw-hint" id={`${baseId}-schedule-hint`}>{zoneLabel(timeZone)}で入力します。保存した下書きを、その日時に公開します。</p>
-              <div className="cw-inline">
-                <input ref={scheduleField} id={`${baseId}-schedule`} type="datetime-local" className="cw-input" value={scheduleInput}
-                  aria-describedby={`${baseId}-schedule-hint${scheduleError ? ` ${baseId}-schedule-error` : ""}`} aria-invalid={scheduleError ? true : undefined}
-                  onChange={(event) => { setScheduleInput(event.target.value); setScheduleError(null); }} />
-                <button type="button" className="cw-button" disabled={!scheduleInput || !!busy || conflict} onClick={() => void scheduleIt()}>予約する</button>
-              </div>
-              {scheduleError && <p className="cw-error" id={`${baseId}-schedule-error`}><Icon name="alert" />{scheduleError}</p>}
-            </div>)}
+            : null)}
         </section>
         {sideFields.length > 0 && <section className="cw-side-section cw-side-fields" aria-label="項目">{sideFields.map(fieldNode)}</section>}
       </aside>

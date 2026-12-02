@@ -465,9 +465,9 @@ test("forbidden clears content; adapter swap and close abort old reads and disca
   assert.equal(itemSignal.aborted, true);
 });
 
-test("English publication state and retry stay independent from item values, autosave, version, and unmount", async () => {
+test("English publication state is a small mark that refreshes itself, and retry stays independent from item values, autosave, version, and unmount", async () => {
   const plain = await setup({ adapter: createAdapter().adapter, initialCollectionId: "posts", initialItemId: "p1" });
-  try { assert.equal(document.querySelector(".cw-english-publications"), null, "optional adapter が無いホストには出さない"); }
+  try { assert.equal(document.querySelector(".cw-english-mark"), null, "optional adapter が無いホストには出さない"); }
   finally { await plain.cleanup(); }
 
   const fixture = createAdapter(), englishCalls = [];
@@ -487,45 +487,51 @@ test("English publication state and retry stay independent from item values, aut
     source: "日本語", target: "English", targetHref: () => "/translations/posts/p1",
     renderTarget: () => createElement("div", { "data-test-target": "true" }, "英語の編集"),
   } });
+  const reads = () => englishCalls.filter(({ kind }) => kind === "read").length;
+  const returnToWindow = async () => { await act(async () => dom.window.dispatchEvent(new dom.window.Event("focus"))); await flush(); };
   try {
-    const panel = () => document.querySelector(".cw-english-publications");
-    assert.match(panel().textContent, /記事ページ.*失敗（再試行可能）/su);
-    assert.equal(panel().textContent.includes("cms:posts"), false, "raw page ID は表示しない");
-    assert.ok(button("状態を更新", panel()));
-    assert.ok(button("英語公開を再試行", panel()));
+    const mark = () => document.querySelector(".cw-language-tabs .cw-english-mark");
+    await waitFor(() => mark(), "English mark");
+    assert.match(mark().textContent, /失敗（再試行可能）/u, "英語版の状態は English のタブの横に小さく出す（#678）");
+    assert.equal(document.body.textContent.includes("翻訳画面で訳を用意してください"), false, "説明の文を画面の上に大きく出さない");
+    assert.equal(button("状態を更新"), undefined, "状態は自動で読み直すので、更新ボタンを置かない（#678）");
+    assert.equal(document.body.textContent.includes("cms:posts"), false, "raw page ID は表示しない");
     assert.deepEqual(englishCalls[0].target, { collectionId: "posts", itemId: "p1" });
     await press("English", document.querySelector(".cw-language-tabs"));
     assert.ok(document.querySelector('[data-test-target="true"]'));
-    assert.match(panel().textContent, /記事ページ.*失敗（再試行可能）/su, "English タブでも状態が見える");
+    assert.match(mark().textContent, /失敗（再試行可能）/u, "English タブでも状態が見える");
     await press("日本語", document.querySelector(".cw-language-tabs"));
 
     const title = document.querySelector('[data-field="title"] input');
     const versionBefore = fixture.store.posts.get("p1").version;
+    const readsBeforeSave = reads();
     await type(title, "英語の再試行中も残る日本語の変更");
-    await press("英語公開を再試行", panel());
-    assert.equal(title.value, "英語の再試行中も残る日本語の変更");
-    assert.match(panel().textContent, /処理待ち/u);
-    assert.match(panel().textContent, /再試行を受け付けました/u);
-    assert.equal(fixture.named("loadItem").length, 1, "英語操作は項目を読み直さない");
-    await waitFor(() => fixture.named("saveDraft").length === 1, "Japanese autosave while the English retry is in flight"); await flush();
-    assert.equal(fixture.named("saveDraft").length, 1, "日本語の自動保存タイマーは英語操作で止めない");
+    await waitFor(() => fixture.named("saveDraft").length === 1, "Japanese autosave"); await flush();
     assert.equal(fixture.named("saveDraft")[0].input.version, versionBefore);
+    await waitFor(() => reads() > readsBeforeSave, "English state reloaded after the save changed the version"); await flush();
+    await press("その他の操作");
+    await press("英語公開を再試行");
+    readState = { state: "queued", retryable: false }; // サーバーも再試行を受け付けた後の状態を返す
+    assert.equal(title.value, "英語の再試行中も残る日本語の変更");
+    assert.match(mark().textContent, /処理待ち/u);
+    assert.match(document.body.textContent, /再試行を受け付けました/u);
+    assert.equal(fixture.named("loadItem").length, 1, "英語操作は項目を読み直さない");
+    assert.equal(fixture.named("saveDraft").length, 1, "英語操作は日本語を保存し直さない");
 
     failRead = true;
-    await press("状態を更新", panel());
-    assert.match(panel().textContent, /日本語版の編集は続けられます/u);
+    await returnToWindow();
+    assert.match(mark().textContent, /処理待ち/u, "読めなかったときは前の状態のまま");
     assert.equal(title.value, "英語の再試行中も残る日本語の変更");
     assert.equal(document.body.textContent.includes("private upstream detail"), false);
 
     failRead = false;
     readState = { state: "published", retryable: false };
-    await press("状態を更新", panel());
-    assert.match(panel().textContent, /公開済み/u);
+    await returnToWindow();
+    assert.match(mark().textContent, /公開済み/u, "画面に戻ったときに読み直す");
 
     // 項目を閉じた後の遅い応答は abort し、一覧へ反映しない。
     lateResolve = null;
-    await act(async () => button("状態を更新", panel()).click());
-    await flush();
+    await returnToWindow();
     assert.ok(lateSignal && !lateSignal.aborted);
     await press("一覧へ");
     assert.equal(lateSignal.aborted, true);
