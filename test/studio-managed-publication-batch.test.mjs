@@ -131,3 +131,26 @@ test("lastmod tracks the content version independently of rebuilt HTML", async (
   assert.equal(routes.get("/items/one").cmsReleaseId, "release-2");
   assert.deepEqual(rebuilt.changedPaths, ["/items/one", "/keep"]);
 });
+
+test("the public reader ignores fields a later version adds and still checks the fields it knows", async () => {
+  const { bucket, objects } = fixture();
+  const published = await preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "first", publicBaseUrl: "https://sites.example/s/site_example",
+    routes: [{ ...route(retained, "/keep"), embeds: [{ refId: "emb_" + "a".repeat(32), src: "https://embed.example/form" }] }],
+    redirects: [{ locale: "ja", fromPath: "/old", toPath: "/keep" }] });
+  const manifest = parsePublishedSiteManifest(JSON.parse(objects.get(published.manifestKey)), siteId);
+  assert.ok(manifest);
+  const later = { ...manifest, laterField: { any: "value" }, cmsReleases: { ja: "release_ja", en: "release_en" },
+    routes: manifest.routes.map((entry) => ({ ...entry, laterRouteField: 1, embeds: entry.embeds.map((embed) => ({ ...embed, laterEmbedField: true })) })),
+    redirects: manifest.redirects.map((redirect) => ({ ...redirect, laterRedirectField: "x" })),
+    discoveryFiles: manifest.discoveryFiles.map((file) => ({ ...file, laterFileField: 2 })) };
+  const read = parsePublishedSiteManifest(later, siteId);
+  assert.ok(read, "a rolled-back public Worker still serves a manifest written by a later Studio");
+  assert.deepEqual(read, { ...manifest, cmsReleases: { ja: "release_ja", en: "release_en" } }, "unknown fields are dropped");
+  for (const cmsReleases of [[], { ja: "bad id" }, { "not a locale": "release_ja" }, { ja: 1 }]) {
+    assert.equal(parsePublishedSiteManifest({ ...later, cmsReleases }, siteId), null, JSON.stringify(cmsReleases));
+  }
+  assert.equal(parsePublishedSiteManifest({ ...later, robotsPolicy: "sometimes" }, siteId), null, "known fields stay strict");
+  assert.equal(parsePublishedSiteManifest({ ...later, routes: [{ ...later.routes[0], noindex: "yes" }] }, siteId), null);
+  const { routes: _routes, ...withoutRoutes } = later;
+  assert.equal(parsePublishedSiteManifest(withoutRoutes, siteId), null, "required fields stay required");
+});
