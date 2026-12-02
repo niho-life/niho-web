@@ -159,16 +159,17 @@ test("CMS rich text builds the table of contents from h2 and h3 headings at the 
   const html = '<p>前置き</p><div></div><h2 id="index_a">最初の<strong>章</strong></h2><p>本文</p><h3 id="index_b">節</h3>'
     + '<h4 id="index_c">細目</h4><h2>飛び先の無い見出し</h2><div></div>';
   const document = pageWith(html), [, toc, , , , , , second] = document.body[0].children;
-  assert.equal(toc.tag, "div");
+  assert.equal(toc.tag, "nav");
   const items = toc.children[0].children;
   assert.deepEqual(items.map((item) => [item.children[0].attrs.href, cmsRichTextPlainText(item.children), item.style?.base?.paddingLeft]),
     [["#index_a", "最初の章", undefined], ["#index_b", "節", "1em"]]);
   assert.deepEqual(second.children, [], "only the first placeholder becomes the table of contents");
-  assert.match(render(html), /<div><ul><li><a href="#index_a">最初の章<\/a><\/li><li style="padding-left:1em;"><a href="#index_b">節<\/a><\/li><\/ul><\/div>/u);
+  assert.match(render(html), /<nav><ul><li><a href="#index_a">最初の章<\/a><\/li><li style="padding-left:1em;"><a href="#index_b">節<\/a><\/li><\/ul><\/nav>/u);
+  assert.equal(cmsRichTextPlainText(document.body[0].children), "前置き 最初の章 本文 節 細目 飛び先の無い見出し", "the generated table of contents stays out of descriptions");
   assert.equal(render('<div></div><p>見出しなし</p>'), "<div></div><p>見出しなし</p>");
   assert.equal(render('<div class="box"></div><h2 id="index_a">題</h2>'), '<div></div><h2 id="index_a">題</h2>', "a styled empty box is not a placeholder");
   assert.equal(render('<div data-type="table_of_contents"><ul><li>古い目次</li></ul></div><h2 id="index_a">題</h2>'),
-    '<div><ul><li><a href="#index_a">題</a></li></ul></div><h2 id="index_a">題</h2>');
+    '<nav><ul><li><a href="#index_a">題</a></li></ul></nav><h2 id="index_a">題</h2>');
 });
 
 test("CMS rich text keeps http links but never http images or dangerous schemes", () => {
