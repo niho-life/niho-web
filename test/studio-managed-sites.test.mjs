@@ -391,6 +391,21 @@ test("published pages prioritize the first image in main and keep the shared hea
     [[null, null], [null, null], ["high", null], [null, "lazy"], [null, "lazy"]]);
 });
 
+test("published URL images take width and height from the site's asset records when the node has none", () => {
+  const media = "https://media.example.test", image = (id, attrs = {}) => ({ type: "element", id, tag: "img", attrs: { src: `${media}/${id}.jpg`, alt: id, ...attrs }, children: [] });
+  const document = { schemaVersion: 1, siteId: "site", pageId: "home", locale: "ja", revision: 1, title: "画像", tokens: {}, body: [
+    image("body-photo"), image("sized", { width: 10, height: 20 }), image("unknown"), image("cms-photo")
+  ] };
+  const policy = emptyManagedPublicPolicy();
+  policy.resourceOrigins = [media];
+  const dimensions = new Map([[`${media}/body-photo.jpg`, { width: 2048, height: 1365 }], [`${media}/sized.jpg`, { width: 800, height: 600 }]]);
+  const plan = planManagedPublicRender(document, policy, "https://site.example.test", [],
+    [{ reference: { provider: "fixture", id: "cms" }, url: `${media}/cms-photo.jpg`, width: 640, height: 480, altText: "" }], undefined, dimensions);
+  const rendered = new JSDOM(renderPageToHtml(plan.document, managedPublicBlocks, { imageHints: plan.imageHints })).window.document;
+  const size = (id) => { const node = rendered.querySelector(`[data-nw-node="${id}"]`); return [node.getAttribute("width"), node.getAttribute("height")]; };
+  assert.deepEqual(["body-photo", "sized", "unknown", "cms-photo"].map(size), [["2048", "1365"], ["10", "20"], [null, null], ["640", "480"]]);
+});
+
 test("published Kamakura images select a request-sized version and negotiated modern format", async () => {
   const mediaOrigin = "https://kamakura-media.niho.life", reference = { provider: "kamakura-source", id: "cover" };
   const mediaUrl = `${mediaOrigin}/uploads/cover.jpg`, assetUrl = `${mediaOrigin}/uploads/asset.webp`;
