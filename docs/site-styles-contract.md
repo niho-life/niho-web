@@ -115,6 +115,10 @@ type SiteFrame = { [locale: string]: { header: PageNode[]; footer: PageNode[]; o
 - `fonts` の面のうち `subsetFrom: { url, sha256 }` を持つものが、サブセットを作る面です。`url` は元の書体（TrueType・OpenType）の HTTPS の URL、`sha256` はその中身の hash です。この面は `sources` を空にし、`unicodeRange` を持ちません。weight・style・display は作ったサブセットの面に使います。family ごとに1つまでです。
 - 作ったサブセット（WOFF2）は、公開 prefix の下の `/_niho/fonts/<sha256>.woff2` から `Cache-Control: public, max-age=31536000, immutable` で返します。公開 Worker は `/_niho/fonts.css` の後ろにサブセットの面（unicode-range はサブセットに入れた字だけ）を足します。ブラウザは同じ family の面を後ろから探すので、サブセットに入っている字はサブセットから、入っていない字（作り直す前に増えた字）は分割版から読みます。サブセットがまだ無いときや作れなかったときは、分割版だけで表示します。
 - その family を使うページは、`font-src` に `'self'` を足し、書体 CSS を読みます（分割版の無い family でも読みます）。`subsetFrom` を足したり外したりした後は、`publish --site` で全ページの CSP を作り直します。
+- 作り直し: 公開版が切り替わった後（`commitPublication` の `afterPublish`）、Studio は公開の応答を待たせずに、公開中の全ページの字の記録（`<HTML の sha256>.font-text-v1.json`）を合わせ、family ごとに前回求めた字に無い字があれば作り直します。いつも入れる字は ASCII、和文の約物・かな（U+3000–30FF）、全角の英数・記号（U+FF01–FF5E）です。元の書体・weight・style・display が変わったときも作り直します。足りない字が無ければ何もしません（サイト全体の復元でも同じ）。
+  - 元の書体は、公開設定の `resourceOrigins` にある origin から読み、`sha256` が違えば作りません。WASM（harfbuzz の subset と woff2 の圧縮）で、元の書体に無い字を除いた WOFF2 にし、字の対応表が求めた字と一致するかを確かめます。名前表は著作権・名前・ライセンス（ID 0–6, 13, 14）を残し、組版の機能はすべて残します。
+  - 同時の作り直しは1本です（D1 の lease、10分）。失敗したら前のサブセットのまま（無ければ分割版だけ）で、理由を `managed_font_subset_builds.last_error` に残します。同じ字の組では、字が変わるまで作り直しません。
+  - `subsetFrom` の面を外すと、次の作り直しでサブセットの行を外し、分割版だけに戻ります。
 
 ### アイコンの書体
 
