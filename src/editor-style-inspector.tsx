@@ -156,7 +156,9 @@ export function StyleInspector(props: StyleInspectorProps) {
     };
   }
   const tokenChoices = (property: StyleProperty): Choice[] => Object.entries(document.tokens).filter(([, token]) => token.type === styleTokenKind(property)).map(([name, token]) => [name, token.label ?? name]);
-  const colorTokens = Object.entries(document.tokens).filter(([, token]) => token.type === "color").map(([name, token]) => ({ name, label: token.label ?? name, value: String(token.value), origin: props.origins?.[`token:${name}`] }));
+  // 色の候補はサイト共通を先に並べる（見出しは定義した場所ごと）。
+  const colorTokens = Object.entries(document.tokens).filter(([, token]) => token.type === "color").map(([name, token]) => ({ name, label: token.label ?? name, value: String(token.value), origin: props.origins?.[`token:${name}`] }))
+    .sort((a, b) => Number(b.origin === "サイト共通") - Number(a.origin === "サイト共通"));
   const parent = path.length > 1 ? nodeAt(document, path.slice(0, -1)) : null;
   const parentValue = (property: StyleProperty) => {
     if (!parent || parent.type !== "element") return undefined;

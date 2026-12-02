@@ -178,14 +178,20 @@ export function StyleLibrary({ document, selection, apply, select, disabled, bre
     : others.map(([name, token]) => [name, <b className="e-aa" aria-hidden="true">{token.type === "length" ? "↔" : token.type === "fontFamily" ? "F" : "#"}</b>, token.label ?? name,
       `${typeof token.value === "number" && token.type === "length" ? `${token.value}px` : String(token.value)} · ${usageCount(count(name))}`, () => tokenEditor(name, token)]);
   const [, , heading, add] = tabs.find(([value]) => value === tab)!;
+  // ページの一覧では、使われていない値を下に畳む（サイト共通の一覧はページの使用数を持たないので畳まない）。
+  const uses = (name: string) => tab === "text" ? textStyleUsage(document, name).length : count(name);
+  const idle = usageScope === "site" ? [] : rows.filter(([name]) => uses(name) === 0), used = rows.filter((row) => !idle.includes(row));
+  const item = ([name, icon, title, detail, editor]: (typeof rows)[number]) => <li key={name}>
+      <button type="button" className="e-lib-row" aria-expanded={open === name} onClick={() => toggle(name)}>{icon}<span className="e-lib-text"><span className="e-lib-name">{title}</span><small>{scopeLabel ?? origins?.[`${tab === "text" ? "textStyle" : "token"}:${name}`]}{(scopeLabel || origins) && " · "}{detail}</small></span></button>
+      {open === name && <>{editor()}{onPromote && canPromote?.(tab === "text" ? "textStyle" : "token", name) && <button type="button" className="e-small" disabled={disabled} onClick={() => onPromote(tab === "text" ? "textStyle" : "token", name)}>サイト共通へ移す</button>}</>}
+    </li>;
   return <div className="e-library">
     <div className="e-seg e-tabs" role="group" aria-label="スタイルの種類">{tabs.map(([value, text]) =>
       <button type="button" key={value} aria-pressed={tab === value} onClick={() => choose(value)}>{text}</button>)}</div>
     <div className="e-lib-title"><h3>{heading}</h3><button type="button" className="e-add" aria-label={add} title={add} disabled={disabled} onClick={create}>＋</button></div>
     {problem && <p className="e-help e-problem" role="alert">{problem}</p>}
-    {rows.length ? <ul className="e-lib-list">{rows.map(([name, icon, title, detail, editor]) => <li key={name}>
-      <button type="button" className="e-lib-row" aria-expanded={open === name} onClick={() => toggle(name)}>{icon}<span className="e-lib-text"><span className="e-lib-name">{title}</span><small>{scopeLabel ?? origins?.[`${tab === "text" ? "textStyle" : "token"}:${name}`]}{(scopeLabel || origins) && " · "}{detail}</small></span></button>
-      {open === name && <>{editor()}{onPromote && canPromote?.(tab === "text" ? "textStyle" : "token", name) && <button type="button" className="e-small" disabled={disabled} onClick={() => onPromote(tab === "text" ? "textStyle" : "token", name)}>サイト共通へ移す</button>}</>}
-    </li>)}</ul> : <p className="e-help">{tab === "color" ? "共通カラーはまだありません。" : tab === "text" ? "テキストスタイルはまだありません。" : "共通の長さ・フォント・数値はまだありません。"}</p>}
+    {rows.length ? <>{used.length > 0 && <ul className="e-lib-list">{used.map(item)}</ul>}
+      {idle.length > 0 && <details className="e-more e-lib-idle" open={idle.some(([name]) => name === open) || undefined}><summary>使われていない{tab === "color" ? "カラー" : tab === "text" ? "テキストスタイル" : "値"}（{idle.length}）</summary><ul className="e-lib-list">{idle.map(item)}</ul></details>}</>
+      : <p className="e-help">{tab === "color" ? "共通カラーはまだありません。" : tab === "text" ? "テキストスタイルはまだありません。" : "共通の長さ・フォント・数値はまだありません。"}</p>}
   </div>;
 }

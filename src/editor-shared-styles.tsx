@@ -32,7 +32,7 @@ export const sharedTokenReason = (siteEditable: boolean): string =>
 
 /** サイトとページの所有権・変更の影響・移行の確認を共通ライブラリの上に表示する。 */
 export function SharedStyleLibrary({ adapter, pages, blocks, components, siteDisabled, editingComponent, state, rawDocument, pageDirty, sitePending, migrate, ...props }: Props) {
-  const [scope, setScope] = useState<"page" | "site">("page"), [promotion, setPromotion] = useState<Promotion | null>(null), [problem, setProblem] = useState("");
+  const [chosen, setScope] = useState<"page" | "site" | null>(null), [promotion, setPromotion] = useState<Promotion | null>(null), [problem, setProblem] = useState("");
   const [impact, setImpact] = useState<Impact | null>(null), [impactEpoch, setImpactEpoch] = useState(0);
   const [pendingInputs, setPendingInputs] = useState<Record<string, true>>({});
   const trackedPending = useMemo<Pending>(() => (key, value) => {
@@ -43,6 +43,10 @@ export function SharedStyleLibrary({ adapter, pages, blocks, components, siteDis
     });
   }, [sitePending]);
   const supported = !editingComponent && state.supported && state.editable && state.status === "ready";
+  // STUDIO と同じく、色・テキストスタイルはサイト共通が既定。サイトにまだ何も無く、ページだけの値があるあいだ（移行前）は「このページ」を開く。
+  const pageOwnsStyles = Object.keys(rawDocument.tokens).length > 0 || Object.keys(rawDocument.textStyles ?? {}).length > 0;
+  const siteHasStyles = Object.keys(state.styles?.tokens ?? {}).length > 0 || Object.keys(state.styles?.textStyles ?? {}).length > 0;
+  const scope = chosen ?? (pageOwnsStyles && !siteHasStyles ? "page" : "site");
   const before: SiteStyles = state.settings ?? {}, after = state.styles;
   const impactKey = JSON.stringify([impactEpoch, rawDocument.siteId, before.tokens, before.textStyles, after, pages.map((page) => [page.pageId, page.locale, page.title])]);
   useEffect(() => {
@@ -108,7 +112,8 @@ export function SharedStyleLibrary({ adapter, pages, blocks, components, siteDis
   ]);
   const readyImpact = impact?.key === impactKey ? impact : null;
   return <>
-    {supported && <div className="e-seg" role="group" aria-label="スタイルの保存先"><button type="button" aria-pressed={scope === "page"} onClick={() => { setScope("page"); setProblem(""); }}>このページ</button><button type="button" aria-pressed={scope === "site"} onClick={() => { setScope("site"); setProblem(""); }}>サイト共通</button></div>}
+    {/* 「このページ」はページだけの値があるときだけ出す。 */}
+    {supported && (pageOwnsStyles || scope === "page") && <div className="e-seg" role="group" aria-label="スタイルの保存先"><button type="button" aria-pressed={scope === "site"} onClick={() => { setScope("site"); setProblem(""); }}>サイト共通</button><button type="button" aria-pressed={scope === "page"} onClick={() => { setScope("page"); setProblem(""); }}>このページ</button></div>}
     
     {supported && scope === "site" && pageDirty && <p className="e-help">{pageHold}</p>}
     {supported && scope === "site" ? <StyleLibrary {...props} document={siteDocument} selection={null} apply={applySite} preview={undefined} pending={trackedPending}

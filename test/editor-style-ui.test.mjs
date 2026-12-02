@@ -761,3 +761,42 @@ test("a host without site settings shows neither the site scope nor owners and k
     assert.equal(review(), null); assert.equal(button("サイト共通へ移す", left()), undefined);
   } finally { await app.cleanup(); }
 });
+
+test("the style panel opens on the site palette, shows this page only for page-owned values and folds unused colors", async () => {
+  const host = siteStyleHost(), app = await setup({ document: host.page, adapter: host.adapter });
+  try {
+    await click(button("スタイル", left()));
+    const scope = () => document.querySelector('[aria-label="スタイルの保存先"]');
+    // サイトに色があるのでサイト共通を開く。ページにも自分の色があるので「このページ」も出す。
+    assert.equal(scope().querySelector('[aria-pressed="true"]').textContent, "サイト共通");
+    assert.deepEqual([...scope().querySelectorAll("button")].map((node) => node.textContent), ["サイト共通", "このページ"]);
+    await click(button("このページ", left()));
+    assert.equal(left().querySelector(".e-lib-idle"), null, "every color of the page is used");
+    await click(button("カラーを追加", left()));
+    const idle = left().querySelector(".e-lib-idle");
+    assert.equal(idle.querySelector("summary").textContent, "使われていないカラー（1）");
+    assert.equal(idle.open, true, "the color just added stays open inside the folded list");
+    // 欄の色の候補は、サイト共通を先に並べる。
+    await canvasClick("h1"); await editorTab("テキスト");
+    await click(button("文字色の候補を開く", right()));
+    assert.deepEqual([...right().querySelectorAll('[aria-label="文字色の候補"] .e-pop-group')].map((node) => node.getAttribute("aria-label")), ["サイト共通", "このページ"]);
+  } finally { await app.cleanup(); }
+});
+
+test("before migration a site without colors opens the page palette, and a page without its own values shows only the site palette", async () => {
+  const empty = { readSiteSettings: async () => ({ settings: { title: "デモサイト", locale: "ja" }, version: "s1", publishedVersion: "p1", publishedStyles: {} }),
+    saveSiteSettings: async () => ({ status: "saved", version: "s2", styles: {} }), publishSiteStyles: async () => ({ status: "published", version: "p2", styles: {} }) };
+  let app = await setup({ adapter: empty });
+  try {
+    await click(button("スタイル", left()));
+    assert.equal(document.querySelector('[aria-label="スタイルの保存先"] [aria-pressed="true"]').textContent, "このページ");
+  } finally { await app.cleanup(); }
+  const host = siteStyleHost(), page = structuredClone(host.page);
+  page.tokens = {}; page.body[0].style = { base: { display: "flex", flexDirection: "column" } };
+  app = await setup({ document: page, adapter: host.adapter });
+  try {
+    await click(button("スタイル", left()));
+    assert.equal(document.querySelector('[aria-label="スタイルの保存先"]'), null);
+    assert.ok(libraryRow("ブランド"), "the site palette is shown");
+  } finally { await app.cleanup(); }
+});
