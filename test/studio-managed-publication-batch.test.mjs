@@ -7,7 +7,7 @@ const { outputFiles: [bundle] } = await build({
   entryPoints: [fileURLToPath(new URL("../studio/managed-publication.ts", import.meta.url))],
   bundle: true, format: "esm", platform: "node", target: "node22", write: false
 });
-const { parsePublishedSiteManifest, preparePublishedManifest, preparePublishedSiteBatch } =
+const { parsePublishedSiteManifest, preparePublishedSiteBatch } =
   await import("data:text/javascript;base64," + Buffer.from(bundle.contents).toString("base64"));
 
 function fixture() {
@@ -209,22 +209,22 @@ test("the public reader ignores policy fields a later version adds and still che
     "required policy fields stay required");
 });
 
-test("rewriting a manifest for new redirects keeps every known field, including ones a later Studio writes", async () => {
+test("the manifest records the version of the published redirect list, and only a well-formed version is read", async () => {
   const { bucket, objects } = fixture();
-  const published = await preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "first", siteName: "Example",
-    publicBaseUrl: "https://sites.example/s/site_example", routes: [route(retained, "/keep")] });
-  // 後の版の Studio が書いた manifest（言語ごとの CMS release と、この版が知らない項目を持つ）。
-  const written = { ...JSON.parse(objects.get(published.manifestKey)), cmsReleases: { ja: "release_ja" }, laterField: 1 };
-  objects.set(published.manifestKey, JSON.stringify(written));
-  const rewritten = await preparePublishedManifest({ bucket, siteId, publicationId: "second", expectedVersion: published.manifestVersion,
-    currentManifestKey: published.manifestKey, publicBaseUrl: "https://sites.example/s/site_example",
-    redirects: [{ locale: "ja", fromPath: "/old", toPath: "/keep" }] });
-  const manifest = JSON.parse(objects.get(rewritten.manifestKey));
-  assert.deepEqual(manifest.cmsReleases, { ja: "release_ja" }, "the per-language CMS releases survive a redirect change");
-  assert.equal(manifest.siteName, "Example");
-  assert.deepEqual(manifest.redirects, [{ locale: "ja", fromPath: "/old", toPath: "/keep" }]);
-  assert.equal(manifest.publicationId, "second");
-  assert.equal(Object.hasOwn(manifest, "laterField"), false, "a field this version does not know is not carried");
+  const published = await preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "first", publicBaseUrl: "https://sites.example/s/site_example",
+    routes: [route(retained, "/keep")], redirects: [{ locale: "ja", fromPath: "/old", toPath: "/keep" }], redirectVersion: "p.redirects-1" });
+  const written = JSON.parse(objects.get(published.manifestKey));
+  assert.equal(written.redirectVersion, "p.redirects-1");
+  assert.deepEqual(written.redirects, [{ locale: "ja", fromPath: "/old", toPath: "/keep" }]);
+  assert.equal(parsePublishedSiteManifest(written, siteId).redirectVersion, "p.redirects-1");
+  for (const redirectVersion of ["", "x".repeat(201), "bad\u0000", 1]) {
+    assert.equal(parsePublishedSiteManifest({ ...written, redirectVersion }, siteId), null, JSON.stringify(redirectVersion));
+  }
+  const { redirectVersion: _version, ...old } = written;
+  assert.equal(parsePublishedSiteManifest(old, siteId).redirectVersion, undefined, "a manifest without the record still reads");
+  const next = await preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "second", expectedVersion: published.manifestVersion,
+    currentManifestKey: published.manifestKey, publicBaseUrl: "https://sites.example/s/site_example", routes: [route(retained, "/keep")] });
+  assert.equal(Object.hasOwn(JSON.parse(objects.get(next.manifestKey)), "redirectVersion"), false, "a publication writes only the version it published");
 });
 
 test("the manifest lists the published pages, and an import publication carries the pages it does not replace, like its routes", async () => {
@@ -285,25 +285,6 @@ test("the public reader never reads the page list, while Studio checks its shape
   objects.set(brokenKey, broken);
   await assert.rejects(preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "second", expectedVersion: "v", currentManifestKey: brokenKey,
     routes: [route(retained, "/keep")], pages: [{ ...retained, revision: 1, path: "/keep" }] }), /current publication manifest invalid/u);
-  await assert.rejects(preparePublishedManifest({ bucket, siteId, publicationId: "third", expectedVersion: "v", currentManifestKey: brokenKey,
-    publicBaseUrl: "https://sites.example" }), /current publication manifest invalid/u);
-});
-
-test("rewriting an old manifest for new redirects adds the published edition's pages and CMS releases", async () => {
-  const { bucket, objects } = fixture();
-  const published = await preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "first",
-    publicBaseUrl: "https://sites.example/s/site_example", routes: [route(retained, "/keep")] });
-  const edition = { pages: [{ ...retained, revision: 1, path: "/keep" }], cmsReleases: { ja: "release_ja" }, siteStylesVersion: "initial" };
-  const rewrite = (prepared, publicationId, input = {}) => preparePublishedManifest({ bucket, siteId, publicationId,
-    expectedVersion: prepared.manifestVersion, currentManifestKey: prepared.manifestKey, publicBaseUrl: "https://sites.example/s/site_example",
-    redirects: [{ locale: "ja", fromPath: "/old", toPath: "/keep" }], ...input });
-  const upgraded = await rewrite(published, "second", { edition });
-  const manifest = JSON.parse(objects.get(upgraded.manifestKey));
-  assert.deepEqual([manifest.pages, manifest.cmsReleases, manifest.siteStylesVersion], [edition.pages, edition.cmsReleases, "initial"]);
-  const kept = await rewrite(upgraded, "third", { edition: { pages: [], cmsReleases: {}, siteStylesVersion: "other" } });
-  assert.deepEqual(JSON.parse(objects.get(kept.manifestKey)).pages, edition.pages, "a manifest that has the list keeps its own");
-  const untouched = await rewrite(published, "fourth");
-  assert.equal(Object.hasOwn(JSON.parse(objects.get(untouched.manifestKey)), "pages"), false, "without the edition an old manifest stays old");
 });
 
 test("a route whose inputs did not change keeps its artifact and record without writing HTML, and only Studio reads the record", async () => {

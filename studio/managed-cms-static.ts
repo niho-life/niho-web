@@ -195,7 +195,7 @@ export async function prepareManagedCmsStaticRoutes(input: {
   readonly snapshots: readonly CmsReleaseSnapshot[];
   readonly previousRoutes: readonly PublishedRoute[];
   /** CMS の release を今回変えた言語。その言語の route の更新日時は、公開物が変わったときに今にする。 */
-  readonly updatedLocale?: string;
+  readonly updatedLocales?: readonly string[];
   readonly origin: string;
   readonly prefix: string;
   readonly siteName: string;
@@ -244,7 +244,7 @@ export async function prepareManagedCmsStaticRoutes(input: {
     .map(({ snapshot, candidate }) => {
       const previous = previousPaths.get(candidate.path);
       const lastModified = contentModifiedAt(snapshot, candidate)
-        ?? (snapshot.locale !== input.updatedLocale && previous?.pageId === candidate.pageId ? previous.lastModified : undefined);
+        ?? (!input.updatedLocales?.includes(snapshot.locale) && previous?.pageId === candidate.pageId ? previous.lastModified : undefined);
       return { ...candidate, snapshot, ...(lastModified ? { lastModified } : {}) };
     });
   const render = async (candidate: CmsStaticRouteCandidate, reader: RouteReader) => {

@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
-import { NIHO_EDIT_COMMAND_USAGE } from "./niho-edit-usage.mjs";
+import { NIHO_EDIT_COMMAND_NOTES, NIHO_EDIT_COMMAND_USAGE } from "./niho-edit-usage.mjs";
 
 const CLI_PATH = fileURLToPath(new URL("./niho-edit.mjs", import.meta.url));
 const MAX_INPUT_BYTES = 4 * 1024 * 1024;
@@ -84,7 +84,7 @@ export function startMcpServer(config) {
     for (const [command, usage] of Object.entries(NIHO_EDIT_COMMAND_USAGE)) {
       server.registerTool(command, {
         title: `niho-edit ${command}`,
-        description: `CLI command: ${usage}\nPass tokens after the command in args. For file arguments written as -, pass the input text in stdin. The configured origin and site are fixed. Studio-native CMS commands require --studio in args and a Studio origin.`,
+        description: `CLI command: ${usage}\n${Object.hasOwn(NIHO_EDIT_COMMAND_NOTES, command) ? `${NIHO_EDIT_COMMAND_NOTES[command]}\n` : ""}Pass tokens after the command in args. For file arguments written as -, pass the input text in stdin. The configured origin and site are fixed. Studio-native CMS commands require --studio in args and a Studio origin.`,
         inputSchema: TOOL_INPUT_SCHEMA
       }, async ({ args = [], stdin }) => {
         const result = await runCli(command, args, stdin, config);

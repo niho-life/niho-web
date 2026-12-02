@@ -6,7 +6,7 @@ import { createPageEditingApi, EDITING_API_ERRORS, EDITING_OPERATIONS, parseEdit
 const fixture = JSON.parse(readFileSync(new URL("../examples/page.json", import.meta.url), "utf8"));
 const target = { siteId: fixture.siteId, pageId: fixture.pageId, locale: fixture.locale };
 
-function hostFixture({ validationContext, initialDocument = fixture, publishing = false, publishNowResult, initialBreakpointSettings, editorSnapshot = {}, versionedInspection = false, pagePreviewIntent, apiOptions } = {}) {
+function hostFixture({ validationContext, initialDocument = fixture, publishing = false, restoreResult, initialBreakpointSettings, editorSnapshot = {}, versionedInspection = false, pagePreviewIntent, apiOptions } = {}) {
   let document = structuredClone(initialDocument), version = "v1";
   let breakpointSettings = initialBreakpointSettings === undefined ? null : structuredClone(initialBreakpointSettings), breakpointVersion = "b.1";
   const actor = { kind: "human", subject: "owner" };
@@ -54,12 +54,12 @@ function hostFixture({ validationContext, initialDocument = fixture, publishing 
         completedOperations.set(request.operationId, { expectedVersion: request.expectedVersion, confirmationToken: request.confirmationToken, result });
         return result;
       },
-      async publishPageNow(_actor, input, request) {
+      async restorePageRevision(_actor, input, request) {
         if (input.siteId !== target.siteId || input.pageId !== target.pageId || input.locale !== target.locale
-          || request.action !== "publish" && request.action !== "restore") return { status: "conflict" };
-        if (publishNowResult) return publishNowResult;
+          || !Number.isSafeInteger(request.revision)) return { status: "conflict" };
+        if (restoreResult) return restoreResult;
         version = `v${Number(version.slice(1)) + 1}`;
-        return { status: "released", snapshot: { document, version } };
+        return { status: "restored", snapshot: { document, version } };
       }
     } : {})
   }, apiOptions);
@@ -426,7 +426,7 @@ test("page editing API reads and saves through the host adapter with CAS conflic
   assert.equal(reread.body.version, "v2");
 });
 
-test("trusted page storage validates a save once and skips revalidation on read and publish", async () => {
+test("trusted page storage validates a save once and skips revalidation on read, publish and restore", async () => {
   let blockContextReads = 0;
   const context = { get blocks() {
     blockContextReads++;
@@ -450,23 +450,34 @@ test("trusted page storage validates a save once and skips revalidation on read 
   assert.equal(published.status, 200);
   assert.equal(blockContextReads, 1);
 
-  const oneStep = await json(await send("POST", `${route}/pages.publish/${target.pageId}${query}`, { expectedVersion: "released-v3", action: "publish" }));
-  assert.equal(oneStep.status, 200);
+  const restored = await json(await send("POST", `${route}/pages.restore/${target.pageId}${query}`, { expectedVersion: "v3", revision: 1 }));
+  assert.equal(restored.status, 200);
+  assert.equal(restored.body.status, "restored");
   assert.equal(blockContextReads, 1);
+  assert.equal((await send("POST", `${route}/pages.publish/${target.pageId}${query}`, { expectedVersion: "v4", action: "publish" })).status, 404,
+    "page-level publishing is removed");
 });
 
-test("direct publish returns the host's refusal reason as 422 validation_failed", async () => {
-  const route = `/sites/${target.siteId}/operations/pages.publish/${target.pageId}?locale=${encodeURIComponent(target.locale)}`;
-  const reason = "詳細ページの URL /articles/a が、公開中のページと重なっています。";
-  const refused = hostFixture({ publishing: true, publishNowResult: { status: "invalid", message: reason } });
-  assert.deepEqual(await json(await refused.send("POST", route, { expectedVersion: "v1", action: "publish" })),
+test("page restore returns the host's refusal reason as 422 validation_failed and never publishes", async () => {
+  const route = `/sites/${target.siteId}/operations/pages.restore/${target.pageId}?locale=${encodeURIComponent(target.locale)}`;
+  const reason = "この版の CMS の結び付けが今の CMS の定義と合わないため、下書きに戻せません。";
+  const refused = hostFixture({ publishing: true, restoreResult: { status: "invalid", message: reason } });
+  assert.deepEqual(await json(await refused.send("POST", route, { expectedVersion: "v1", revision: 1 })),
     { status: 422, body: { error: "validation_failed", reason } });
   for (const message of ["", "x".repeat(401), undefined]) {
-    const broken = hostFixture({ publishing: true, publishNowResult: { status: "invalid", message } });
-    assert.deepEqual(await json(await broken.send("POST", route, { expectedVersion: "v1", action: "publish" })),
+    const broken = hostFixture({ publishing: true, restoreResult: { status: "invalid", message } });
+    assert.deepEqual(await json(await broken.send("POST", route, { expectedVersion: "v1", revision: 1 })),
       { status: 502, body: { error: "host_contract_violation" } });
   }
-  assert.ok(EDITING_OPERATIONS.find(({ id }) => id === "pages.publish").errors.includes("validation_failed"));
+  const missing = hostFixture({ publishing: true, restoreResult: { status: "not_found" } });
+  assert.deepEqual(await json(await missing.send("POST", route, { expectedVersion: "v1", revision: 9 })), { status: 404, body: { error: "not_found" } });
+  for (const input of [{ expectedVersion: "v1" }, { expectedVersion: "v1", revision: 0 }, { expectedVersion: "v1", action: "restore", revision: 1 }]) {
+    assert.equal((await refused.send("POST", route, input)).status, 400, JSON.stringify(input));
+  }
+  const operation = EDITING_OPERATIONS.find(({ id }) => id === "pages.restore");
+  assert.equal(operation.capability, "pages.edit");
+  assert.ok(operation.errors.includes("validation_failed"));
+  assert.equal(EDITING_OPERATIONS.some(({ id }) => id === "pages.publish"), false);
 });
 
 test("page editing API validates custom blocks with the target host's trusted context", async () => {

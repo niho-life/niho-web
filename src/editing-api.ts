@@ -3,7 +3,7 @@ import { parsePageDocument } from "./document.js";
 import { parseCmsPageBindings, type CmsPageBindingsDocument } from "./cms-page-bindings.js";
 import type { CmsSchema } from "./cms-v2-schema.js";
 import { normalizePageChange, validatePageChangePlan, validateReleasePlan } from "./editor-model.js";
-import type { EditorBreakpointSettings, EditorBreakpointSettingsSaveResult, EditorBreakpointSettingsSnapshot, EditorPage, EditorPageChange, EditorPageChangeResult, EditorPublishPageInput, EditorPageChangePlan, EditorReleasePlan, EditorReleaseRequest, EditorSite } from "./editor-types.js";
+import type { EditorBreakpointSettings, EditorBreakpointSettingsSaveResult, EditorBreakpointSettingsSnapshot, EditorPage, EditorPageChange, EditorPageChangeResult, EditorPageChangePlan, EditorReleasePlan, EditorReleaseRequest, EditorSite } from "./editor-types.js";
 import { EDITOR_RELEASE_WARNING_CODES, type EditorReleaseWarning } from "./editor-types.js";
 import { DocumentValidationError, assetId, identifier, isSafeHttpsOrigin, localeCode, record } from "./validation-utils.js";
 import type { SiteStyles } from "./site-styles.js";
@@ -86,11 +86,10 @@ export type EditingPageTarget = {
   readonly pageId: string;
   readonly locale: string;
 };
+/** サイトの公開が出す、未公開の変更。CMS の項目は項目ごとに公開するので含めない。 */
 export type EditingPublicationChange =
   | { readonly kind: "page"; readonly target: EditingPageTarget; readonly title: string; readonly path: string;
       readonly reason: "new" | "draft" | "path" | "visibility" }
-  | { readonly kind: "cms"; readonly target: EditingCmsTarget & { readonly locale: string }; readonly title: string; readonly path: string | null;
-      readonly reason: "new" | "draft" }
   | { readonly kind: "shared"; readonly id: string; readonly label: string; readonly appliesToAllPages: true };
 export type EditingPublicationChanges = { readonly version: string; readonly changes: readonly EditingPublicationChange[] };
 export type EditingSitePublicationHistory = {
@@ -105,18 +104,23 @@ export type EditingSitePublicationHistory = {
   }[];
 };
 export type EditingSitePublicationRollbackResult = { readonly status: "rolled_back"; readonly releaseId: string } | { readonly status: "conflict" } | { readonly status: "not_found" };
-export type EditingSitePublishScope =
-  | { readonly scope: "site" | "changed" | "all" }
-  | { readonly scope: "pages"; readonly pages: readonly Pick<EditingPageTarget, "pageId" | "locale">[] }
+/** 取込（#492）だけが使う、検証 host への段階反映。通常のサイトの公開は scope を持たない。 */
+export type EditingSiteMigrationScope =
   /** 初回取り込みの検証 host に限って、公開済みの原本ページを小分けに反映する。 */
   | { readonly scope: "migration-pages"; readonly pages: readonly Pick<EditingPageTarget, "pageId" | "locale">[] }
   /** 全ページの反映後、CMS の静的 route と redirect を追加して検証 manifest を完成させる。 */
   | { readonly scope: "migration-finalize" };
-export type EditingSitePublishInput = { readonly expectedVersion: string } & EditingSitePublishScope;
+/** サイトの公開。scope の無い入力は、未公開の変更（ページ・スタイル・設定・転送）をまとめて公開する。CMS の項目は含めない。 */
+export type EditingSitePublishInput = { readonly expectedVersion: string; readonly scope?: never }
+  | ({ readonly expectedVersion: string } & EditingSiteMigrationScope);
 
+/** サイトの公開を止めた入力の問題（CMS の定義の変更で移せない値など）。言語・項目・欄があれば付ける。 */
+export type EditingSitePublishProblem = { readonly message: string; readonly locale?: string; readonly collectionId?: string; readonly itemId?: string; readonly fieldId?: string };
 export type EditingSitePublishResult =
   | { readonly status: "released"; readonly urls: readonly string[]; readonly elapsedMs: number; readonly warnings: readonly EditorReleaseWarning[] }
   | { readonly status: "failed"; readonly failedUrl: string; readonly message: string }
+  /** 直せば公開できる入力の問題。HTTP 422 `validation_failed` と `reason`・`problems` で返し、何も切り替えない。 */
+  | { readonly status: "invalid"; readonly reason: string; readonly problems: readonly EditingSitePublishProblem[] }
   | { readonly status: "conflict" };
 export type EditingAuthorizationScope = { readonly siteId: string; readonly pageId?: string; readonly locale?: string; readonly collectionId?: string; readonly itemId?: string; readonly assetProvider?: string; readonly assetId?: string;
   readonly localizationItemKey?: string; readonly localizationUnitId?: string; readonly localizationJobId?: string; readonly localizationPreviewId?: string;
@@ -133,11 +137,11 @@ export type EditingPageSnapshot = PageOperationVersions & {
 export type EditingPageSaveResult = { readonly status: "saved"; readonly version: string; readonly document: PageDocument } | { readonly status: "conflict" | "invalid" };
 export type EditingPageReleasePrepareResult = { readonly status: "prepared"; readonly plan: EditorReleasePlan } | { readonly status: "conflict" } | { readonly status: "publication_in_progress" };
 export type EditingPagePublishResult = { readonly status: "released"; readonly operationId: string; readonly version: string; readonly document: PageDocument } | { readonly status: "conflict" } | { readonly status: "publication_in_progress" };
-export type EditingPagePublishNowResult = { readonly status: "released"; readonly snapshot: EditingPageSnapshot; readonly url?: string; readonly urls?: readonly string[]; readonly elapsedMs?: number;
-  readonly warnings?: readonly EditorReleaseWarning[] } | { readonly status: "conflict" }
-  /** The host refused to publish; `message` (1–400 characters) tells staff what to fix. Returned as 422 `validation_failed` with `reason`. */
-  | { readonly status: "invalid"; readonly message: string }
-  | Extract<EditingSitePublishResult, { status: "failed" }>;
+/** 選んだ版を新しい下書きの版にした結果。公開はしない。 */
+export type EditingPageRestoreResult = { readonly status: "restored"; readonly snapshot: EditingPageSnapshot } | { readonly status: "conflict" }
+  | { readonly status: "not_found" }
+  /** The host refused to restore; `message` (1–400 characters) tells staff what to fix. Returned as 422 `validation_failed` with `reason`. */
+  | { readonly status: "invalid"; readonly message: string };
 export type EditingPageCatalog = { readonly version: string; readonly pages: readonly EditorPage[] };
 export type EditingPageChange = Exclude<EditorPageChange, { action: "duplicate" }>;
 export type EditingPageManagementPlan = EditorPageChangePlan & { readonly expectedVersion: string; readonly operationId: string };
@@ -438,12 +442,6 @@ const publicationChangeSchema: JsonSchema = Object.freeze({ oneOf: Object.freeze
   Object.freeze({ type: "object", required: Object.freeze(["kind", "target", "title", "path", "reason"]), additionalProperties: false,
     properties: Object.freeze({ kind: Object.freeze({ const: "page" }), target: pageTargetSchema, title: Object.freeze({ type: "string", maxLength: 500 }),
       path: Object.freeze({ type: "string", maxLength: 512 }), reason: Object.freeze({ type: "string", enum: Object.freeze(["new", "draft", "path", "visibility"]) }) }) }),
-  Object.freeze({ type: "object", required: Object.freeze(["kind", "target", "title", "path", "reason"]), additionalProperties: false,
-    properties: Object.freeze({ kind: Object.freeze({ const: "cms" }),
-      target: Object.freeze({ type: "object", required: Object.freeze(["siteId", "collectionId", "itemId", "locale"]), additionalProperties: false,
-        properties: Object.freeze({ siteId: Object.freeze({ type: "string" }), collectionId: cmsCollectionIdSchema, itemId: cmsItemIdSchema, locale: Object.freeze({ type: "string" }) }) }),
-      title: Object.freeze({ type: "string", maxLength: 500 }), path: Object.freeze({ oneOf: Object.freeze([{ type: "string", maxLength: 512 }, { const: null }]) }),
-      reason: Object.freeze({ type: "string", enum: Object.freeze(["new", "draft"]) }) }) }),
   Object.freeze({ type: "object", required: Object.freeze(["kind", "id", "label", "appliesToAllPages"]), additionalProperties: false,
     properties: Object.freeze({ kind: Object.freeze({ const: "shared" }), id: Object.freeze({ type: "string", maxLength: 80 }),
       label: Object.freeze({ type: "string", maxLength: 200 }), appliesToAllPages: Object.freeze({ const: true }) }) })
@@ -550,23 +548,15 @@ export const EDITING_OPERATIONS = Object.freeze([
     errors: Object.freeze(["authentication_required", "forbidden", "host_contract_violation", "host_failure", "invalid_request", "method_not_allowed", "not_found", "version_conflict"] as const)
   }),
   Object.freeze({
-    id: "pages.publish", capability: "pages.publish", method: "POST", path: "/sites/{siteId}/operations/pages.publish/{pageId}?locale={locale}",
-    inputSchema: Object.freeze({ type: "object", required: Object.freeze(["siteId", "pageId", "locale", "expectedVersion", "action"]), additionalProperties: false,
+    id: "pages.restore", capability: "pages.edit", method: "POST", path: "/sites/{siteId}/operations/pages.restore/{pageId}?locale={locale}",
+    inputSchema: Object.freeze({ type: "object", required: Object.freeze(["siteId", "pageId", "locale", "expectedVersion", "revision"]), additionalProperties: false,
       properties: Object.freeze({ siteId: Object.freeze({ type: "string" }), pageId: Object.freeze({ type: "string" }), locale: Object.freeze({ type: "string" }),
-        expectedVersion: versionSchema, action: Object.freeze({ type: "string", enum: Object.freeze(["publish", "restore"]) }), revision: Object.freeze({ type: "integer", minimum: 1 }) }) }),
-    resultSchema: Object.freeze({ oneOf: Object.freeze([Object.freeze({ type: "object", required: Object.freeze(["status", "snapshot"]), additionalProperties: false,
-      properties: Object.freeze({ status: Object.freeze({ const: "released" }), url: Object.freeze({ type: "string", format: "uri", maxLength: 2048 }),
-        urls: Object.freeze({ type: "array", maxItems: 1000, items: Object.freeze({ type: "string", format: "uri", maxLength: 2048 }) }),
-        elapsedMs: Object.freeze({ type: "integer", minimum: 0, maximum: 600_000 }),
-        warnings: Object.freeze({ type: "array", maxItems: 100, items: Object.freeze({ type: "object", required: Object.freeze(["code", "message"]), additionalProperties: false,
-          properties: Object.freeze({ code: Object.freeze({ type: "string", enum: EDITOR_RELEASE_WARNING_CODES }), message: Object.freeze({ type: "string", maxLength: 1000 }) }) }) }),
+        expectedVersion: versionSchema, revision: Object.freeze({ type: "integer", minimum: 1 }) }) }),
+    resultSchema: Object.freeze({ type: "object", required: Object.freeze(["status", "snapshot"]), additionalProperties: false,
+      properties: Object.freeze({ status: Object.freeze({ const: "restored" }),
         snapshot: Object.freeze({ type: "object", required: Object.freeze(["document", "version"]), additionalProperties: false,
-        properties: Object.freeze({ document: documentSchema, version: versionSchema, componentsVersion: versionSchema, presentationVersion: versionSchema,
-          presentation: presentationSchema, editorState: editorStateSchema, cmsBindings: Object.freeze({ oneOf: Object.freeze([{ type: "object" }, { const: null }]) }) }) }) }) }),
-      Object.freeze({ type: "object", required: Object.freeze(["status", "failedUrl", "message"]), additionalProperties: false,
-        properties: Object.freeze({ status: Object.freeze({ const: "failed" }), failedUrl: Object.freeze({ type: "string", format: "uri", maxLength: 512 }),
-          message: Object.freeze({ type: "string", maxLength: 1000 }) }) })
-    ]) }),
+          properties: Object.freeze({ document: documentSchema, version: versionSchema, componentsVersion: versionSchema, presentationVersion: versionSchema,
+            presentation: presentationSchema, editorState: editorStateSchema, cmsBindings: Object.freeze({ oneOf: Object.freeze([{ type: "object" }, { const: null }]) }) }) }) }) }),
     errors: Object.freeze(["authentication_required", "forbidden", "host_contract_violation", "host_failure", "invalid_request", "method_not_allowed", "not_found", "validation_failed", "version_conflict"] as const)
   }),
   Object.freeze({
@@ -618,14 +608,10 @@ export const EDITING_OPERATIONS = Object.freeze([
   Object.freeze({
     id: "site.publish", capability: "pages.publish", method: "POST", path: "/sites/{siteId}/operations/site.publish",
     inputSchema: Object.freeze({ oneOf: Object.freeze([
-      Object.freeze({ type: "object", required: Object.freeze(["siteId", "expectedVersion", "scope"]), additionalProperties: false,
-        properties: Object.freeze({ siteId: Object.freeze({ type: "string" }), expectedVersion: versionSchema,
-          scope: Object.freeze({ enum: Object.freeze(["site", "changed", "all"]) }) }) }),
-      Object.freeze({ type: "object", required: Object.freeze(["siteId", "expectedVersion", "scope", "pages"]), additionalProperties: false,
-        properties: Object.freeze({ siteId: Object.freeze({ type: "string" }), expectedVersion: versionSchema, scope: Object.freeze({ const: "pages" }),
-          pages: Object.freeze({ type: "array", minItems: 1, maxItems: 500, items: Object.freeze({ type: "object",
-            required: Object.freeze(["pageId", "locale"]), additionalProperties: false,
-            properties: Object.freeze({ pageId: Object.freeze({ type: "string" }), locale: Object.freeze({ type: "string" }) }) }) }) }) }),
+      // サイトの公開。未公開の変更（ページ・スタイル・設定・転送）をまとめて公開する。
+      Object.freeze({ type: "object", required: Object.freeze(["siteId", "expectedVersion"]), additionalProperties: false,
+        properties: Object.freeze({ siteId: Object.freeze({ type: "string" }), expectedVersion: versionSchema }) }),
+      // 以下の2つは取込（#492）の検証 host への段階反映だけに使う。
       Object.freeze({ type: "object", required: Object.freeze(["siteId", "expectedVersion", "scope", "pages"]), additionalProperties: false,
         properties: Object.freeze({ siteId: Object.freeze({ type: "string" }), expectedVersion: versionSchema, scope: Object.freeze({ const: "migration-pages" }),
           pages: Object.freeze({ type: "array", minItems: 1, maxItems: 20, items: Object.freeze({ type: "object",
@@ -635,7 +621,7 @@ export const EDITING_OPERATIONS = Object.freeze([
         properties: Object.freeze({ siteId: Object.freeze({ type: "string" }), expectedVersion: versionSchema, scope: Object.freeze({ const: "migration-finalize" }) }) })
     ]) }),
     resultSchema: sitePublishResultSchema,
-    errors: Object.freeze(["authentication_required", "forbidden", "host_contract_violation", "host_failure", "invalid_request", "method_not_allowed", "not_found", "version_conflict"] as const)
+    errors: Object.freeze(["authentication_required", "forbidden", "host_contract_violation", "host_failure", "invalid_request", "method_not_allowed", "not_found", "validation_failed", "version_conflict"] as const)
   }),
   Object.freeze({
     id: "pages.change", capability: "pages.publish", method: "POST", path: "/sites/{siteId}/operations/pages.change",
@@ -693,8 +679,13 @@ export const EDITING_OPERATIONS = Object.freeze([
   Object.freeze({ id: "cms.publish-now", capability: "cms.publish", method: "POST", path: "/sites/{siteId}/operations/cms.publish-now/{collectionId}/{itemId}",
     inputSchema: Object.freeze({ type: "object", required: Object.freeze(["expectedVersion", "operationId"]), additionalProperties: false,
       properties: Object.freeze({ expectedVersion: versionSchema, operationId: operationIdSchema, redirect: Object.freeze({ type: "boolean" }) }) }),
+    // 日本語と、訳（英語）がそろっていればその訳を1つの確定で公開する。locales は切り替えた言語、warnings は訳を出さなかった理由。
     resultSchema: Object.freeze({ type: "object", required: Object.freeze(["status", "operationId", "item"]), additionalProperties: false,
-      properties: Object.freeze({ status: Object.freeze({ const: "published" }), operationId: operationIdSchema, item: cmsItemSchema }) }),
+      properties: Object.freeze({ status: Object.freeze({ const: "published" }), operationId: operationIdSchema, item: cmsItemSchema,
+        locales: Object.freeze({ type: "array", maxItems: 10, items: Object.freeze({ type: "string" }) }),
+        warnings: Object.freeze({ type: "array", maxItems: 10, items: Object.freeze({ type: "object", required: Object.freeze(["code", "message"]), additionalProperties: false,
+          properties: Object.freeze({ code: Object.freeze({ type: "string" }), message: Object.freeze({ type: "string" }),
+            fieldIds: Object.freeze({ type: "array", maxItems: 100, items: Object.freeze({ type: "string" }) }) }) }) }) }) }),
     errors: Object.freeze(["authentication_required", "duplicate_operation", "forbidden", "host_failure", "invalid_request", "method_not_allowed", "not_found", "validation_failed", "version_conflict"] as const) }),
   Object.freeze({ id: "cms.operation-status", capability: "cms.read", method: "GET", path: "/sites/{siteId}/operations/cms.operation-status/{operationId}",
     inputSchema: Object.freeze({ type: "object", required: Object.freeze(["siteId", "operationId"]), additionalProperties: false, properties: Object.freeze({ siteId: Object.freeze({ type: "string" }), operationId: operationIdSchema }) }),
@@ -894,14 +885,14 @@ export type PageEditingHostAdapter = {
   preparePageRelease?(actor: EditingActor, request: EditorReleaseRequest): Promise<EditingPageReleasePrepareResult>;
   /** Atomically publish after validating the one-use token; same actor + operationId + input must return the stored result. */
   publishPage?(actor: EditingActor, target: EditingPageTarget, input: { readonly expectedVersion: string; readonly confirmationToken: string; readonly operationId: string }): Promise<EditingPagePublishResult>;
-  /** Publish the latest saved draft or restore a history revision in one validated request/response. */
-  publishPageNow?(actor: EditingActor, target: EditingPageTarget, input: EditorPublishPageInput): Promise<EditingPagePublishNowResult>;
+  /** Copy a history revision into a new draft revision. Never publishes. */
+  restorePageRevision?(actor: EditingActor, target: EditingPageTarget, input: { readonly expectedVersion: string; readonly revision: number }): Promise<EditingPageRestoreResult>;
   /** One list is shared by editor UI and CLI; version fences the subsequent publish request. */
   readPublicationChanges?(actor: EditingActor, siteId: string): Promise<EditingPublicationChanges | null>;
   /** Site-wide immutable publication history and one-step rollback. */
   readSitePublicationHistory?(actor: EditingActor, siteId: string): Promise<EditingSitePublicationHistory | null>;
   rollbackSitePublication?(actor: EditingActor, siteId: string, input: { readonly expectedVersion: string; readonly releaseId: string }): Promise<EditingSitePublicationRollbackResult>;
-  /** Rebuild selected pending page/site outputs and switch the site manifest once. */
+  /** Publish every pending page/site change (CMS items excluded) and switch the site manifest once. */
   publishSiteNow?(actor: EditingActor, siteId: string, input: EditingSitePublishInput): Promise<EditingSitePublishResult>;
   /**
    * Optional multi-page publish set. Bind every target and version into the one-use token, report each target's
@@ -1013,7 +1004,7 @@ function supportsOperation(adapter: PageEditingHostAdapter, operation: EditingOp
   if (localization) return typeof adapter.localization?.[localization.id] === "function";
   if (operation.id === "pages.history") return typeof adapter.listPageHistory === "function";
   if (operation.id === "pages.history-read") return typeof adapter.readPageHistoryRevision === "function";
-  if (operation.id === "pages.publish") return typeof adapter.publishPageNow === "function";
+  if (operation.id === "pages.restore") return typeof adapter.restorePageRevision === "function";
   if (operation.id === "site.publication-changes") return typeof adapter.readPublicationChanges === "function";
   if (operation.id === "site.publication-history") return typeof adapter.readSitePublicationHistory === "function";
   if (operation.id === "site.publication-rollback") return typeof adapter.rollbackSitePublication === "function";
@@ -1485,15 +1476,6 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
               || !target || target.siteId !== siteId || typeof change.title !== "string" || change.title.length > 500
               || typeof change.path !== "string" || change.path.length > 512
               || !["new", "draft", "path", "visibility"].includes(change.reason)) return fail("host_contract_violation", 502);
-          } else if (change.kind === "cms") {
-            const target = change.target as Record<string, unknown> | undefined;
-            const cms = target && typeof target === "object" && exactKeys(target, ["siteId", "collectionId", "itemId", "locale"])
-              ? cmsTarget(siteId, target.collectionId, target.itemId) : null;
-            if (!exactKeys(change as unknown as Record<string, unknown>, ["kind", "target", "title", "path", "reason"])
-              || !cms || target!.siteId !== siteId || !pageTarget(siteId, "page", target!.locale)
-              || typeof change.title !== "string" || change.title.length > 500
-              || change.path !== null && (typeof change.path !== "string" || change.path.length > 512)
-              || !["new", "draft"].includes(change.reason)) return fail("host_contract_violation", 502);
           } else if (change.kind === "shared") {
             if (!exactKeys(change as unknown as Record<string, unknown>, ["kind", "id", "label", "appliesToAllPages"])
               || typeof change.id !== "string" || change.id.length > 80 || typeof change.label !== "string" || change.label.length > 200
@@ -1521,30 +1503,37 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
       try { body = await readBody(request, 64 * 1024); } catch { return fail("invalid_request", 400); }
       if (!body || !validVersion(body.expectedVersion)) return fail("invalid_request", 400);
       let input: EditingSitePublishInput;
-      if (body.scope === "pages" || body.scope === "migration-pages") {
+      if (body.scope === "migration-pages") {
         if (!exactKeys(body, ["expectedVersion", "scope", "pages"]) || !Array.isArray(body.pages)
-          || body.pages.length < 1 || body.pages.length > (body.scope === "pages" ? 500 : 20)) return fail("invalid_request", 400);
+          || body.pages.length < 1 || body.pages.length > 20) return fail("invalid_request", 400);
         try {
           const pages = body.pages.map((page) => {
             if (!page || typeof page !== "object" || Array.isArray(page) || !exactKeys(page, ["pageId", "locale"])) throw new Error("invalid page target");
             return { pageId: identifier(page.pageId, "$pageId"), locale: localeCode(page.locale, "$locale") };
           });
           if (new Set(pages.map(({ pageId, locale }) => pageId + "\u0000" + locale)).size !== pages.length) return fail("invalid_request", 400);
-          input = { expectedVersion: body.expectedVersion, scope: body.scope, pages };
+          input = { expectedVersion: body.expectedVersion, scope: "migration-pages", pages };
         } catch { return fail("invalid_request", 400); }
       } else if (body.scope === "migration-finalize") {
         if (!exactKeys(body, ["expectedVersion", "scope"])) return fail("invalid_request", 400);
         input = { expectedVersion: body.expectedVersion, scope: "migration-finalize" };
       } else {
-        if (!exactKeys(body, ["expectedVersion", "scope"]) || body.scope !== "site" && body.scope !== "changed" && body.scope !== "all")
-          return fail("invalid_request", 400);
-        input = { expectedVersion: body.expectedVersion, scope: body.scope };
+        // サイトの公開は scope を持たない（ページ単位・共通設定だけの公開は無い）。
+        if (!exactKeys(body, ["expectedVersion"])) return fail("invalid_request", 400);
+        input = { expectedVersion: body.expectedVersion };
       }
       let result: EditingSitePublishResult;
       try { result = await adapter.publishSiteNow!(actor, siteId, input); }
       catch { return fail("host_failure", 503); }
-      if (!result || typeof result !== "object" || !["released", "failed", "conflict"].includes(result.status)) return fail("host_contract_violation", 502);
+      if (!result || typeof result !== "object" || !["released", "failed", "invalid", "conflict"].includes(result.status)) return fail("host_contract_violation", 502);
       if (result.status === "conflict") return fail("version_conflict", 409);
+      if (result.status === "invalid") {
+        const problemKeys = ["message", "locale", "collectionId", "itemId", "fieldId"];
+        return typeof result.reason === "string" && result.reason.length <= 1000 && Array.isArray(result.problems) && result.problems.length <= 100
+          && result.problems.every((problem) => problem && typeof problem === "object" && Object.keys(problem).every((key) => problemKeys.includes(key))
+            && Object.values(problem).every((value) => typeof value === "string" && value.length <= 1000))
+          ? response({ error: "validation_failed", reason: result.reason, problems: result.problems }, 422) : fail("host_contract_violation", 502);
+      }
       if (result.status === "failed") {
         return typeof result.failedUrl === "string" && result.failedUrl.length <= 512
           && typeof result.message === "string" && result.message.length <= 1000 ? response(result) : fail("host_contract_violation", 502);
@@ -1606,7 +1595,7 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
       let input;
       try { input = parseEditingSiteStylesPublishRequest(body); } catch { return fail("invalid_request", 400); }
       let result;
-      try { result = await adapter.siteStyles!.publish(actor, siteId, input); } catch { return fail("host_failure", 503); }
+      try { result = await adapter.siteStyles!.publish!(actor, siteId, input); } catch { return fail("host_failure", 503); }
       if (result.status === "conflict") return fail("version_conflict", 409);
       try { return response(parseEditingSiteStylesPublishResult(result, input.expectedPublishedVersion)); }
       catch { return fail("host_contract_violation", 502); }
@@ -2171,7 +2160,7 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
       if (!matches) return fail("host_contract_violation", 502);
       return response({ status: "applied", operationId: applied.operationId, page });
     }
-    const match = new RegExp(`^${basePath}/sites/([^/]+)/operations/(pages\\.(?:read|history|history-read|inspect|save|apply|preview-intent|publish|release-plan|release))/([^/]+)$`, "u").exec(url.pathname);
+    const match = new RegExp(`^${basePath}/sites/([^/]+)/operations/(pages\\.(?:read|history|history-read|inspect|save|apply|preview-intent|restore|release-plan|release))/([^/]+)$`, "u").exec(url.pathname);
     if (!match) return fail("not_found", 404);
     let siteId: string, pageId: string, locale: string;
     try {
@@ -2182,7 +2171,7 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
     const target = pageTarget(siteId, pageId, locale);
     if (!target) return fail("invalid_request", 400);
     const operation = EDITING_OPERATIONS.find((item) => item.id === match[2]);
-    if (!operation || ["pages.apply", "pages.history", "pages.history-read", "pages.preview-intent"].includes(operation.id) && !supportsOperation(adapter, operation)) return fail("not_found", 404);
+    if (!operation || ["pages.apply", "pages.history", "pages.history-read", "pages.preview-intent", "pages.restore"].includes(operation.id) && !supportsOperation(adapter, operation)) return fail("not_found", 404);
     let inspectQuery: PageInspectQuery | null = null;
     let historyCursor: string | undefined;
     if (operation.id === "pages.inspect") {
@@ -2277,35 +2266,19 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
       if (!intent) return fail("host_contract_violation", 502);
       return response(intent, 200, PAGE_PREVIEW_INTENT_HEADERS);
     }
-    if (operation.id === "pages.publish") {
+    if (operation.id === "pages.restore") {
       let body: Record<string, unknown> | null;
-      try { body = await readBody(request); } catch { return fail("invalid_request", 400); }
-      if (!body || !validVersion(body.expectedVersion) || body.action !== "publish" && body.action !== "restore"
-        || !exactKeys(body, body.action === "restore" ? ["expectedVersion", "action", "revision"] : ["expectedVersion", "action"])
-        || body.action === "restore" && (!Number.isSafeInteger(body.revision) || Number(body.revision) < 1)) return fail("invalid_request", 400);
-      let result: EditingPagePublishNowResult;
-      try { result = await adapter.publishPageNow!(actor, target, { expectedVersion: body.expectedVersion, action: body.action, ...(body.action === "restore" ? { revision: Number(body.revision) } : {}) }); }
+      try { body = await readBody(request, 8 * 1024); } catch { return fail("invalid_request", 400); }
+      if (!body || !exactKeys(body, ["expectedVersion", "revision"]) || !validVersion(body.expectedVersion)
+        || !Number.isSafeInteger(body.revision) || Number(body.revision) < 1) return fail("invalid_request", 400);
+      let result: EditingPageRestoreResult;
+      try { result = await adapter.restorePageRevision!(actor, target, { expectedVersion: body.expectedVersion, revision: Number(body.revision) }); }
       catch { return fail("host_failure", 503); }
-      if (!result || typeof result !== "object" || !["released", "failed", "conflict", "invalid"].includes(result.status)) return fail("host_contract_violation", 502);
+      if (!result || typeof result !== "object" || !["restored", "conflict", "not_found", "invalid"].includes(result.status)) return fail("host_contract_violation", 502);
       if (result.status === "conflict") return fail("version_conflict", 409);
+      if (result.status === "not_found") return fail("not_found", 404);
       if (result.status === "invalid") return typeof result.message === "string" && result.message.length > 0 && result.message.length <= 400
         ? response({ error: "validation_failed", reason: result.message }, 422) : fail("host_contract_violation", 502);
-      if (result.status === "failed") return typeof result.failedUrl === "string" && result.failedUrl.length <= 512
-        && typeof result.message === "string" && result.message.length <= 1000 ? response(result) : fail("host_contract_violation", 502);
-      if (result.elapsedMs !== undefined && (!Number.isSafeInteger(result.elapsedMs) || result.elapsedMs < 0 || result.elapsedMs > 600_000)
-        || result.urls !== undefined && (!Array.isArray(result.urls) || result.urls.length > 1000 || result.urls.some((url) => {
-          if (typeof url !== "string" || url.length > 2048) return true;
-          try { const parsed = new URL(url); return parsed.protocol !== "https:" || !!parsed.username || !!parsed.password; }
-          catch { return true; }
-        }))) return fail("host_contract_violation", 502);
-      if (result.url !== undefined) {
-        try {
-          const publishedUrl = new URL(result.url);
-          if (publishedUrl.protocol !== "https:" || publishedUrl.username || publishedUrl.password || result.url.length > 2048) return fail("host_contract_violation", 502);
-        } catch { return fail("host_contract_violation", 502); }
-      }
-      if (result.warnings !== undefined && (!Array.isArray(result.warnings) || result.warnings.length > 100 || result.warnings.some((warning) =>
-        !warning || !EDITOR_RELEASE_WARNING_CODES.includes(warning.code) || typeof warning.message !== "string" || warning.message.length > 1000))) return fail("host_contract_violation", 502);
       const source = result.snapshot as unknown;
       if (!source || typeof source !== "object" || Array.isArray(source) || ![Object.prototype, null].includes(Object.getPrototypeOf(source))) return fail("host_contract_violation", 502);
       const snapshot = source as EditingPageSnapshot;
@@ -2332,10 +2305,8 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
         presentation = parseEditingPagePresentation(snapshot.presentation, snapshot.presentationVersion, document, context.blocks);
       } catch { return fail("host_contract_violation", 502); }
       const dependencies = Object.fromEntries(PAGE_OPERATION_VERSIONS.flatMap((key) => snapshot[key] === undefined ? [] : [[key, snapshot[key]]]));
-      return response({ status: "released", ...(result.url ? { url: result.url } : {}), ...(result.warnings ? { warnings: result.warnings } : {}),
-        ...(result.urls ? { urls: result.urls } : {}), ...(result.elapsedMs === undefined ? {} : { elapsedMs: result.elapsedMs }),
-        snapshot: { document, version: snapshot.version, ...dependencies,
-          ...(editorState ? { editorState } : {}), ...(presentation ? { presentation } : {}), ...(cmsBindings === undefined ? {} : { cmsBindings }) } });
+      return response({ status: "restored", snapshot: { document, version: snapshot.version, ...dependencies,
+        ...(editorState ? { editorState } : {}), ...(presentation ? { presentation } : {}), ...(cmsBindings === undefined ? {} : { cmsBindings }) } });
     }
     if (operation.id === "pages.read" || operation.id === "pages.inspect") {
       if (request.body !== null || ![null, "0"].includes(request.headers.get("Content-Length"))) return fail("invalid_request", 400);

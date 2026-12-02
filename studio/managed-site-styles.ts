@@ -1,7 +1,6 @@
 import type { SiteFrame, SiteStyles, SiteStylesSnapshot } from "../src/site-styles.js";
 import { parseSiteStylesWithFrame } from "../src/site-frame.js";
-import { renameSiteStyle, type EditingSiteStylesEditRequest, type EditingSiteStylesHostAdapter, type EditingSiteStylesPublishRequest,
-  type EditingSiteStylesPublishResult } from "../src/editing-site-styles.js";
+import { renameSiteStyle, type EditingSiteStylesEditRequest, type EditingSiteStylesHostAdapter } from "../src/editing-site-styles.js";
 import type { CmsStore } from "./managed-cms-store.js";
 import type { ManagedActor, ManagedD1 } from "./managed-sites.js";
 import { readPageSource, type PageSourceRow } from "./managed-page-source.js";
@@ -286,8 +285,8 @@ export async function putManagedSiteStyles(store: CmsStore, siteId: string, styl
   return { version, key, digest, bytes: bytes.byteLength + written, parts: new Set(Object.values(parts)) };
 }
 
-export function managedSiteStylesAdapter(store: CmsStore, projectId: string,
-  publishSiteStyles: (actor: ManagedActor, siteId: string, input: EditingSiteStylesPublishRequest) => Promise<EditingSiteStylesPublishResult>): EditingSiteStylesHostAdapter<ManagedActor> {
+/** styles の draft は、サイトの公開でほかの変更と一緒に公開する。ここには公開の操作を置かない。 */
+export function managedSiteStylesAdapter(store: CmsStore, projectId: string): EditingSiteStylesHostAdapter<ManagedActor> {
   const accessFor = (actor: ManagedActor, siteId: string, capabilities: readonly string[]): Access => ({ projectId, siteId, actor, capabilities });
   return {
     async read(actor, siteId) {
@@ -323,7 +322,6 @@ export function managedSiteStylesAdapter(store: CmsStore, projectId: string,
       if (!result.success) throw new Error("managed site style update failed");
       if (result.meta?.changes !== 1) return { status: "conflict" };
       return { status: "saved", version: object.version, styles };
-    },
-    publish: publishSiteStyles
+    }
   };
 }

@@ -25,7 +25,7 @@ niho-edit --studio --origin https://studio.example --site site-id push ./site
 
 - ファイルの形・state・終了コードは [Studio CLI の契約](studio-cli.md#ファイル同期pullcheckpush) にあります。`.niho/` は CLI のものなので編集しません。版や操作 ID を自分で扱う必要はありません。
 - `check` はサーバーに問い合わせず、変わったファイルを検証します。errors を直してから `push` します。`--html` の出力は本文の参考描画で、head・CMS・埋め込みは公開時に描かれます。
-- `push` は変わったファイルを下書きに保存します。保存後は [公開する](#公開する) の手順で対象を指定して公開します。
+- `push` は変わったファイルを下書きに保存します。保存後は [公開する](#公開する) の手順で公開します。
 - 新しいページは `page-change`、新しい CMS 項目は `cms-create` で作ってから `pull` し直します。ファイルを足しただけでは作られません。
 - ページに紐づく CMS binding はファイルに含めません。変更は `apply --cms-bindings` を使います。
 
@@ -59,31 +59,26 @@ niho-edit --studio --origin https://studio.example --site site-id apply home --l
 
 ## 公開する
 
-ページの公開は、そのページの下書きを1回の操作で公開します。保存済みの版を確認し、公開対象をコマンドに明示します。
+公開の入口は、GUI と同じく2つです。
 
-```sh
-niho-edit --studio --origin https://studio.example --site site-id publish home --locale ja --expected-version '<saved-version>'
-```
-
-CMS 項目は [`cms-publish`](studio-cli.md#studio-native-cms) で対象を指定します。共通設定の下書きは `publish --site` で公開します。
-
-`publish --changed` は、他の編集者の下書きも含めて `changes` の全件を公開します。一覧に出るページ・共通設定・CMS 項目をすべて出すと決めたときに使います。CMS の公開はその要求の中で完了します。公開予約（v2 API の操作）がある間は、CMS 項目はまとめて公開の対象から外れます。
+- **サイトの公開**（`publish`）: サイトの未公開の変更（ページの本文・URL・公開範囲、共通スタイル、SEO・公開許可、転送、ドメインに合わせた HTML）をまとめて公開します。他の編集者の下書きも含めて `changes` の全件が出ます。ページ単位の公開はありません。
+- **CMS 項目の公開**（[`cms-publish`](studio-cli.md#studio-native-cms)）: 項目ごとに公開します。日本語と、英語の訳がそろっていれば英語も1回で公開します（英語が無ければ日本語だけを公開し、理由を `warnings` で返す）。英語だけの公開と予約公開はありません。サイトの公開には含まれません。公開はその要求の中で完了します。
 
 ```sh
 niho-edit --studio --origin https://studio.example --site site-id changes
-niho-edit --studio --origin https://studio.example --site site-id publish --changed
-niho-edit --studio --origin https://studio.example --site site-id publish --site
+niho-edit --studio --origin https://studio.example --site site-id publish
 ```
 
-`publish --all` は、現在の公開版と設定から全ページを再生成する保守操作です。ドメイン・SEO 設定の変更を反映する場合は `publish --site` を使います。
+`push`・`apply`・`save`・`page-change`・`styles edit`・`site-seo-save`・`site-redirects-save` はすべて下書きへの保存で、公開ページは `publish` まで変わりません。公開中のページの URL を `page-change` で変えると、公開中の URL からの転送が転送一覧（下書き）に足され、`publish` で 301 になります。独自ドメイン（`site-public-save` の domain）はすぐ効き、canonical などの HTML は次の `publish` で変わります。`publish` は変更が無くても実行でき、全 URL を確かめます（入力が同じ URL は描きません）。
 
-公開後の履歴と復元は次のとおりです。サイト全体を戻す場合は履歴の release ID を使い、ページだけを戻す場合はページ履歴から版を選びます。
+公開後の履歴と復元は次のとおりです。サイト全体を戻す場合は履歴の release ID を使います。ページの版は `restore` で下書きに戻し、`publish` で公開します。
 
 ```sh
 niho-edit --studio --origin https://studio.example --site site-id site-history
 niho-edit --studio --origin https://studio.example --site site-id rollback '<release-id>'
 niho-edit --studio --origin https://studio.example --site site-id history home --locale ja
 niho-edit --studio --origin https://studio.example --site site-id restore home '<revision>' --locale ja --expected-version '<current-version>'
+niho-edit --studio --origin https://studio.example --site site-id publish
 ```
 
 公開応答の URL・警告・処理時間を記録し、公開サイトの表示を確認します。通信が切れた場合は、新しい公開を始める前に履歴と現在の版を読み、結果が反映済みか確かめます。

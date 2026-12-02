@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { JSDOM } from "jsdom";
 import {
-  cancelCmsSchedule, checkCmsReleaseApply, checkCmsReplay, checkCmsScheduleCreate, checkCmsSchemaApply, checkCmsWriteVersion,
+  cancelCmsSchedule, checkCmsReleaseApply, checkCmsReplay, checkCmsSchemaApply, checkCmsWriteVersion,
   cmsItemKey, cmsLegacyCollections, cmsOperationStatus, cmsRoleCapabilities, cmsWorkspaceItem, collectCmsLocalizationUnits,
   discoverCmsContract, dueCmsSchedule, parseCmsDiscovery, parseCmsDraftWrite, parseCmsItemRevision, parseCmsReleaseAssetManifest, parseCmsSchema,
   parseCmsRouteTable, parseCmsSchemaPlanInput, planCmsMigrationWithRouteTables, planCmsRelease, planCmsRouteTable,
@@ -651,10 +651,11 @@ class MemoryHost {
       this.state.set(key, { ...value, publishedRevision: selected.get(key) ?? null, publishedAt: selected.has(key) ? now : null });
     }
   }
-  schedule(confirmation) {
-    const checked = checkCmsScheduleCreate(editor, this.input(confirmation), confirmation, now, this.context());
+  // 予約の操作（cms.schedule.*）は契約から外した（#528）。ホストが予約の型を使うときは、release を確かめ直してから持つ。
+  schedule(schedule) {
+    const checked = revalidateCmsRelease(schedule.proposal, this.context());
     if (checked.status !== "allowed") return checked;
-    const schedule = checked.candidate;
+    schedule = structuredClone(schedule);
     this.schedules.set(schedule.id, schedule);
     for (const item of schedule.proposal.snapshot.items) this.state.get(cmsItemKey(item)).schedule = schedule;
     return checked;
@@ -787,7 +788,11 @@ test("discovery is authorized and v1 cannot write through either a stale or gues
   assert.throws(() => parseCmsDiscovery({ ...discovery, contractVersion: 3 }, siteId), /unsupported CMS contract version/u);
   assert.ok(discovery.operations.includes("cms.schema.plan"));
   assert.ok(discovery.operations.includes("cms.localization.items.command"));
-  assert.ok(discovery.operations.includes("cms.localization.release.apply"));
+  // 英語は項目の公開で日本語と一緒に出し、予約公開は無い（#528）。英語だけの公開と予約の操作は契約に無い。
+  for (const removed of ["cms.localization.release.plan", "cms.localization.release.apply", "cms.schedule.create", "cms.schedule.cancel", "cms.schedule.status"]) {
+    assert.ok(!discovery.operations.includes(removed), removed);
+  }
+  assert.throws(() => parseCmsDiscovery({ ...discovery, operations: [...discovery.operations, "cms.schedule.create"] }, siteId), /unknown CMS operation/u);
   assert.ok(!discovery.operations.includes("cms.schema.apply"));
   assert.equal(checkCmsWriteVersion({ contractVersion: 1, siteId }, undefined).status, "allowed");
   assert.equal(checkCmsWriteVersion(host.schema, 1).status, "unsupported_version");
@@ -1175,17 +1180,17 @@ test("release planning indexes prior item routes and rejects generated redirects
   assert.ok(overflow.problems.some(({ code, message }) => code === "route" && message.includes("上限")));
 });
 
-test("scheduling pins content, detects new collisions and lets the host retry with a fresh plan", () => {
+test("the schedule model pins content, detects new collisions and lets a host retry with a fresh plan", () => {
   const host = new MemoryHost();
   const first = planCmsSchedule("s1", later, now, host.planRelease().proposal);
-  assert.equal(host.schedule(host.confirm(editor, "cms.schedule.create", first)).status, "allowed");
+  assert.equal(host.schedule(first).status, "allowed");
   host.add(post, { "field-title": "予約の後で編集した下書き", "field-slug": "new-coast" });
   assert.equal(host.runSchedule(first.id, now), "not_due");
   assert.equal(host.runSchedule(first.id, later), "published");
   assert.equal(host.snapshots.get(host.current).items[0].path, "/posts/coast");
   assert.equal(host.getItem(post).status, "changed");
   const replacement = planCmsSchedule("s2", later, now, host.planRelease().proposal);
-  assert.equal(host.schedule(host.confirm(editor, "cms.schedule.create", replacement)).status, "allowed");
+  assert.equal(host.schedule(replacement).status, "allowed");
   host.routeBlocked = true;
   assert.equal(host.runSchedule(replacement.id, later), "failed");
   assert.equal(host.snapshots.get(host.current).items[0].path, "/posts/coast");
