@@ -78,14 +78,11 @@ export function SaveStatus({ text, tone, problem, retry, compare, reload, retryD
   text: string; tone: "saved" | "dirty" | "problem"; problem: SaveProblem | null; retry: () => void; compare: () => void; reload: () => void; retryDisabled: boolean; compareDisabled: boolean; reloadDisabled: boolean;
 }) {
   return <>
-    <span className={`e-status${tone === "saved" ? "" : " is-dirty"}${tone === "problem" ? " is-problem" : ""}`} role="status">{text}</span>
+    <span className={`e-status${tone === "saved" ? " is-saved" : " is-dirty"}${tone === "problem" ? " is-problem" : ""}`} role="status">{text}</span>
     {(problem === "failed" || problem === "auth" || problem === "offline") && <button type="button" className="e-small e-status-action" disabled={retryDisabled} onClick={retry}>再試行</button>}
     {problem === "conflict" && <button type="button" className="e-small e-status-action" disabled={compareDisabled} onClick={compare}>比較する</button>}
     {problem === "library-conflict" && <button type="button" className="e-small e-status-action" disabled={reloadDisabled} onClick={reload}>コンポーネントを読み直す</button>}
   </>;
-}
-export function AutosaveSwitch({ on, set }: { on: boolean; set: (on: boolean) => void }) {
-  return <button type="button" role="switch" className="e-autosave" aria-checked={on} onClick={() => set(!on)}><span className="e-autosave-track" aria-hidden="true"><span className="e-autosave-thumb" /></span>自動保存</button>;
 }
 /** 確定した編集から delay だけ変更が無ければ run(target) を呼ぶ。条件・対象・文書が変わると待ち直す。 */
 export function useAutosave(delay: number | undefined, ready: boolean, document: unknown, target: string, run: (target: string) => void): void {
