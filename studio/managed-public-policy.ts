@@ -106,6 +106,9 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
   const frames = new Set<string>(), images = new Set<string>(), media = new Set<string>();
   let presentation = false, managedEmbed = false;
   let prioritizedImage = false;
+  // main があれば、その前（共通のヘッダー）の画像は遅らせず、優先も付けない。優先は本文（main）の最初の画像に付ける。
+  const hasMain = (nodes: readonly PageNode[]): boolean => nodes.some((node) => node.type === "element" && (node.tag === "main" || hasMain(node.children)));
+  let region: "before-main" | "content" = hasMain(document.body) ? "before-main" : "content";
   const imageHints: Record<string, PublicImageRenderHints> = {};
   const embedByRef = new Map(embeds.map(({ refId, src }) => [refId, src.origin]));
   const approvedAssetUrls = new Set(assetManifest.map(({ url }) => new URL(url, parentOrigin).href));
@@ -149,6 +152,7 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
       return { type: "element", id: node.id, tag: "span", ...(node.style && { style: node.style }),
         children: [{ type: "text", text: caption }] };
     }
+    if (node.tag === "main" && region === "before-main") region = "content";
     const children = project(node.children);
     if (node.interaction?.type === "video-toggle") {
       const video = children[0];
@@ -181,7 +185,8 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
       } else if (attrs?.srcSet) hints.sizes = "100vw";
 
       const hasSource = !!imageSource || typeof attrs?.srcSet === "string";
-      if (hasSource && !prioritizedImage && attrs?.loading !== "lazy") {
+      if (region === "before-main") { /* 最初の画面にあるので既定の読み込みのまま */ }
+      else if (hasSource && !prioritizedImage && attrs?.loading !== "lazy") {
         hints.fetchPriority = "high";
         prioritizedImage = true;
       } else if (hasSource) {
