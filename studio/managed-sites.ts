@@ -1,7 +1,8 @@
 import { CmsStore, MAX_RETAINED_BYTES, MAX_SNAPSHOT, blobSize, cmsPathReserved, digest, nowSeconds, opaque,
   routeTableKey, snapshotKey, type CmsPublishCommit, type CmsState, type Site } from "./managed-cms-store.js";
 import { planCmsDraftRelease } from "./managed-cms-release.js";
-import { ManagedPagePublicationError, localizedPathIdentity, managedPagePublicationFailureMessage, prepareManagedPagePublicationBatch, type ManagedPagePublicationTarget } from "./managed-page-publication.js";
+import { ManagedPagePublicationError, managedPagePublicationFailureMessage, prepareManagedPagePublicationBatch, type ManagedPagePublicationTarget } from "./managed-page-publication.js";
+import { localizedPathIdentity } from "./managed-locale-links.js";
 import { loadPublishedSiteManifest, preparePublishedManifest, type PreparedPublishedManifest, type PublishedRoute, type PublishedSiteManifest } from "./managed-publication.js";
 import { prepareManagedCmsStaticRoutes } from "./managed-cms-static.js";
 import { MAX_MANAGED_PAGE_BYTES, readPageSource, readPageSourceObject, storePageSource, type PageSourceRow } from "./managed-page-source.js";

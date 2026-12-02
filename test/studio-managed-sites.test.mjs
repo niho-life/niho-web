@@ -4797,6 +4797,77 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
   assert.match(await (await lookup("/en")).text(), /nwframe-root[\s\S]*English header[\s\S]*English page/u);
 });
 
+testWithD1("published links follow the page language and hrefLang links switch to the same page in another language", async (t) => {
+  const h = await fixture(t);
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Locale links", slug: "locale-links", locale: "ja" }), 201);
+  const editor = "/api/projects/" + site.projectId + "/sites/" + site.siteId + "/editor";
+  const operations = "/api/edit/v1/sites/" + site.siteId + "/operations/";
+  const admin = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, operations + path, input);
+  const change = (input) => pageChange((method, path, value) => h.send(MANAGEMENT_ORIGIN, method, editor + path, value), input);
+  const page = async (locale, title, path, children) => {
+    const created = (await change({ action: "create", siteId: site.siteId, locale, title, path })).page;
+    const draft = await body(await admin("GET", `pages.read/${created.pageId}?locale=${locale}`), 200);
+    await body(await admin("PUT", `pages.save/${created.pageId}?locale=${locale}`, { expectedVersion: draft.version,
+      document: { ...draft.document, body: [frameElement(`${created.pageId}-body`, "p", children)] } }), 200);
+    return created;
+  };
+  await page("ja", "About", "/about", frameText("会社"));
+  await page("ja", "Only Japanese", "/only-ja", frameText("日本語だけ"));
+  await page("en", "English", "/en", frameText("English home"));
+  const englishAbout = await page("en", "About", "/en/about", [
+    frameElement("about-self", "a", frameText("Top of this page"), { href: "/about?from=en#top" }),
+    frameElement("about-external", "a", frameText("External"), { href: "https://example.test/about" })
+  ]);
+  const frame = (switchLocale, label) => ({ header: [frameElement("nav", "nav", [
+    frameElement("nav-home", "a", frameText("Home"), { href: "/" }),
+    frameElement("nav-about", "a", frameText("About"), { href: "/about" }),
+    frameElement("nav-contact", "a", frameText("Contact"), { href: "/#contact" }),
+    frameElement("nav-only-ja", "a", frameText("Only ja"), { href: "/only-ja" })
+  ])], footer: [frameElement("switch-nav", "nav", [frameElement("switch", "a", frameText(label), { href: "/", hrefLang: switchLocale, lang: switchLocale })],
+    { "aria-label": switchLocale === "en" ? "言語" : "Language" })] });
+  const styles = await body(await admin("GET", "site.styles.read"), 200);
+  assert.equal((await body(await admin("PUT", "site.styles.edit", { expectedVersion: styles.draft.version,
+    edits: [{ type: "frame", locale: "ja", value: frame("en", "English") }, { type: "frame", locale: "en", value: frame("ja", "日本語") }] }), 200)).status, "saved");
+  const pending = await body(await admin("GET", "site.publication-changes"), 200);
+  assert.equal((await body(await admin("POST", "site.publish", { expectedVersion: pending.version, scope: "changed" }), 200)).status, "released");
+
+  const read = async (path) => {
+    const response = await h.send(PUBLIC_ORIGIN, "GET", "/s/locale-links" + path, undefined, { auth: false, headers: { "Cache-Control": "no-cache" } });
+    assert.equal(response.status, 200, path);
+    const document = new JSDOM(await response.text()).window.document;
+    const href = (id) => document.querySelector(`[data-nw-node$="${id}"]`)?.getAttribute("href") ?? null;
+    return { href, switchLink: document.querySelector("a[hreflang]"), switchNav: document.querySelector('[data-nw-node$="switch-nav"]') };
+  };
+  const english = await read("/en");
+  assert.deepEqual(["nav-home", "nav-about", "nav-contact", "nav-only-ja"].map(english.href),
+    ["/s/locale-links/en", "/s/locale-links/en/about", "/s/locale-links/en#contact", "/s/locale-links/only-ja"],
+    "links to pages with an English counterpart stay in English; the rest keep the Japanese page");
+  assert.equal(english.switchLink.getAttribute("href"), "/s/locale-links/");
+  assert.equal(english.switchLink.getAttribute("lang"), "ja");
+  assert.equal(english.switchLink.textContent, "日本語");
+  const about = await read("/en/about");
+  assert.equal(about.href("about-self"), "/s/locale-links/en/about?from=en#top");
+  assert.equal(about.href("about-external"), "https://example.test/about");
+  assert.equal(about.switchLink.getAttribute("href"), "/s/locale-links/about");
+  const japanese = await read("/about");
+  assert.deepEqual(["nav-home", "nav-about", "nav-contact"].map(japanese.href), ["/s/locale-links/", "/s/locale-links/about", "/s/locale-links/#contact"]);
+  assert.equal(japanese.switchLink.getAttribute("href"), "/s/locale-links/en/about");
+  assert.equal(japanese.switchLink.textContent, "English");
+  const onlyJapanese = await read("/only-ja");
+  assert.equal(onlyJapanese.switchLink, null, "a page without a published counterpart has no language switch");
+  assert.equal(onlyJapanese.switchNav, null, "the wrapper that only held the switch is not left empty");
+  assert.equal(japanese.switchNav.getAttribute("aria-label"), "言語");
+
+  // noindex は検索の指定。公開中の訳へは、リンクも言語切替も向ける。
+  const draft = await body(await admin("GET", `pages.read/${englishAbout.pageId}?locale=en`), 200);
+  await body(await admin("PUT", `pages.save/${englishAbout.pageId}?locale=en`, { expectedVersion: draft.version,
+    document: { ...draft.document, meta: { ...draft.document.meta, noindex: true } } }), 200);
+  const noindex = await body(await admin("GET", "site.publication-changes"), 200);
+  assert.equal((await body(await admin("POST", "site.publish", { expectedVersion: noindex.version, scope: "changed" }), 200)).status, "released");
+  assert.equal((await read("/about")).switchLink.getAttribute("href"), "/s/locale-links/en/about");
+  assert.equal((await read("/en")).href("nav-about"), "/s/locale-links/en/about");
+});
+
 async function importWithFrame(t, { cms, draftFrame = false }) {
   const h = await fixture(t, { cms: true });
   if (cms) h.env.KAMAKURA_STUDIO_BRIDGE_SECRET = Buffer.alloc(32, 11).toString("base64url");
