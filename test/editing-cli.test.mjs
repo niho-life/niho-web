@@ -1290,6 +1290,21 @@ test("niho-edit plans Studio CMS schema with current revisions and requires impa
   });
   assert.equal(applied.exitCode, 0);
   assert.equal(JSON.parse(applied.stdout).result.result.schemaRevision, "revision_next");
+
+  // cms-schema-save は GUI の「定義を保存」と同じく、計画と適用を1回で行い、データ消失の確認フラグを求めない（#528）。
+  const saved = await runSequence(["--studio", "cms-schema-save", "--json", "-"], [
+    { url: `${origin}/api/edit/v2/sites/${siteId}/operations/cms.schema.read`, method: "POST", body: { siteId }, result: currentSchema },
+    { url: `${origin}/api/edit/v2/sites/${siteId}/operations/cms.release.current`, method: "POST", body: { siteId }, result: { locale: "ja", routeTableRevision: "routes_current" } },
+    { url: `${origin}/api/edit/v2/sites/${siteId}/operations/cms.schema.plan`, method: "POST",
+      body: { siteId, expectedSchemaRevision: "revision_current", routeTableVersions: [{ locale: "ja", revision: "routes_current" }], nextSchema, replacements: [] },
+      result: { status: "ready", plan } },
+    { url: `${origin}/api/edit/v2/sites/${siteId}/operations/cms.schema.apply`, method: "POST",
+      body: { siteId, operationId: "op_schema_1", confirmationToken: "token_schema_1" },
+      result: { status: "recorded", operationId: "op_schema_1", result: { schemaRevision: "revision_saved" } } }
+  ], { stdin: draft, studio: true });
+  assert.equal(saved.exitCode, 0, saved.stderr || saved.stdout);
+  assert.equal(JSON.parse(saved.stdout).operation, "cms.schema.apply");
+  assert.equal(JSON.parse(saved.stdout).result.result.schemaRevision, "revision_saved");
 });
 
 test("niho-edit only sends node names to a write operation advertising pages.name", async () => {

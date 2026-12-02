@@ -227,6 +227,8 @@
 .studio-native-cms-fields { display: grid; gap: .75rem; min-width: 0; margin: 0; padding: 0; border: 0; }
 .studio-native-cms-state, .studio-native-cms-feedback { margin: 0; }
 .studio-native-cms-state { color: var(--nw-text-sub); font-size: .875rem; }
+/* 定義の保存で値が消える・変わるときだけ、保存ボタンの上に1行で出す（確認の段階は足さない）。 */
+.studio-native-cms-impact { margin: 0; color: var(--nw-warning); font-size: .875rem; }
 .studio-cms-image-field { display: grid; gap: .5rem; border: 1px solid var(--nw-border); padding: .75rem; }
 .studio-cms-image-preview { max-width: 12rem; max-height: 9rem; object-fit: contain; justify-self: start; }
 .studio-cms-image-empty { color: var(--nw-text-sub); font-size: .875rem; overflow-wrap: anywhere; }

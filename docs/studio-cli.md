@@ -163,7 +163,7 @@ niho-edit --studio --origin https://studio.example --site demo-site \
 
 `cms-v2` の入力ファイルには対象の `siteId` を含めます。`cms.release.plan` は事前に `cms.release.current` から得た `routeTableRevision` を含めます。定義計画の `cms.schema.plan` には、同じ応答の locale と `routeTableRevision` を `routeTableVersions` に含めます。予約は `cms.release.plan` にUTCのISO 8601日時 `at` を渡して作った計画を `cms.schedule.create` へ適用します。取消、下書き保存、削除・復元の操作IDは `--operation-id` で渡し、通信障害後は同じ入力とIDを再送します。`cms-publish` は `cms-read` または `cms-save` の項目版を使い、項目公開を1回で要求します。応答に含まれる operation ID を `cms-status` に渡して反映結果を確認できます。転送を作る場合は `--redirect true` も送ります。同じ入力とIDの再送が受領記録を返す CMS の操作には、汎用 Studio CLI の重複拒否規則に代わって CMS の規則が適用されます。[CMS v2 契約](cms-v2-contract.md)
 
-コレクション・フィールドの定義変更は Studio GUI と同じ `cms.schema.plan` / `cms.schema.apply` を使います。`cms-schema-plan` が現行定義の版と公開ルート版を取得するため、JSONには変更後の定義と必要な変換値だけを書きます。`cms-v2 cms.schema.read` の応答 `result` を `nextSchema` として編集し、`schema-draft.json` に保存します。
+コレクション・フィールドの定義変更は Studio GUI の「定義を保存」と同じく、`cms-schema-save` の1回で保存します。内部では `cms.schema.plan` で全項目を新しい定義へ移せるかを確かめ、問題が無ければそのまま `cms.schema.apply` で反映します。現行定義の版と公開ルート版はコマンドが取得するため、JSONには変更後の定義と必要な変換値だけを書きます。`cms-v2 cms.schema.read` の応答 `result` を `nextSchema` として編集し、`schema-draft.json` に保存します。
 
 ```sh
 niho-edit --studio --origin https://studio.example --site demo-site cms-v2 cms.schema.read --json schema-read-request.json > schema-read.json
@@ -190,11 +190,17 @@ niho-edit --studio --origin https://studio.example --site demo-site cms-v2 cms.s
 ```
 
 ```sh
-niho-edit --studio --origin https://studio.example --site demo-site cms-schema-plan --json schema-draft.json > schema-plan.json
-niho-edit --studio --origin https://studio.example --site demo-site cms-schema-apply --json schema-plan.json
+niho-edit --studio --origin https://studio.example --site demo-site cms-schema-save --json schema-draft.json
 ```
 
-計画の `candidate.changes` にフィールド削除または型・設定変更が含まれる場合、値への影響を確認し `--confirm-data-loss` を付けて適用します。変換できない値・壊れる参照・ルート衝突を含む計画は問題一覧を返し、適用できません。フォーム定義の編集には対応しません。
+保存前に影響だけを確かめたいときは、`cms-schema-plan` で計画を作り、その `candidate.changes` を見てから `cms-schema-apply` で適用します。フィールド削除または型・設定変更を含む計画の適用には `--confirm-data-loss` が要ります。
+
+```sh
+niho-edit --studio --origin https://studio.example --site demo-site cms-schema-plan --json schema-draft.json > schema-plan.json
+niho-edit --studio --origin https://studio.example --site demo-site cms-schema-apply --json schema-plan.json --confirm-data-loss
+```
+
+変換できない値・壊れる参照・ルート衝突を含む計画は問題一覧を返し、適用できません。フォーム定義の編集には対応しません。
 
 Studio-native CMS の翻訳には、共通の `localization-*` CLI を `--studio` とともに使います。対象 locale の CMS snapshot を個別に準備・公開し、下書きや未確認の訳は公開されません。
 

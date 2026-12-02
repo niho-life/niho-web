@@ -295,50 +295,52 @@ test("Studio-native の CMS を Dashboard から開き、下書き作成の再�
   for (let attempt = 0; attempt < 20 && !byText("button", "項目を追加"); attempt++) await flush();
   assert.equal(window.location.pathname, `${root}/cms`);
   assert.ok(document.querySelector('[aria-label="CMS"]'));
-  await click(byText("summary", "コレクションとフィールドの定義"));
+  await click(byText("summary", "コレクションの設定"));
+  const schemaPanel = () => document.querySelector(".studio-native-cms-schema");
+  for (const hidden of ["計画を作成・更新", "計画を適用", "利用できる操作", "名前（APIキー）", "表示位置", "選択肢ID", "画像の形", "項目追加ボタン"]) {
+    assert.doesNotMatch(schemaPanel().textContent, new RegExp(hidden.replace(/[()（）]/gu, "."), "u"), `${hidden} は出さない`);
+  }
+  assert.equal(byText("button", "定義を保存").disabled, true, "変更が無い間は保存できない");
   await click(byText("button", "フィールドを追加"));
-  await click(byText("button", "計画を作成・更新"));
+  await click(byText("button", "定義を保存"));
   assert.equal(schemaPlanCount, 1);
-  assert.equal(schemaApplyCount, 0, "計画の確認前には適用しない");
+  assert.equal(schemaApplyCount, 1, "確認の段階を挟まずに1回で保存する");
   assert.equal(plannedSchema.collections[0].fields.length, 3);
-  await click(byText("button", "計画を適用"));
-  assert.equal(schemaApplyCount, 1);
-  assert.equal(observed.find(({ path }) => path === "cms.schema.apply")?.input.confirmationToken, "schema_token_1");
+  const schemaApply = observed.find(({ path }) => path === "cms.schema.apply");
+  assert.equal(schemaApply?.input.confirmationToken, "schema_token_1");
+  assert.equal(schemaApply?.key, null, "計画の operationId と別の操作キーを送らない（送るとサーバーが 400 で拒む）");
+  assert.match(document.querySelector('[aria-label="CMS"]').textContent, /定義を保存しました/u);
   const addedField = [...document.querySelectorAll('[aria-label="フィールド定義"] fieldset')].find((fieldset) => fieldset.querySelector("legend")?.textContent === "新しい項目");
   await click([...addedField.querySelectorAll("button")].find((button) => button.textContent === "削除"));
-  await click(byText("button", "計画を作成・更新"));
-  assert.equal(schemaPlanCount, 2);
-  const applyButton = byText("button", "計画を適用");
-  assert.equal(applyButton.disabled, true, "削除を含む計画は確認前に適用できない");
-  await click(document.querySelector('[aria-label="定義の移行計画"] input[type="checkbox"]'));
-  assert.equal(applyButton.disabled, false);
-  await click(applyButton);
+  assert.equal(document.querySelector(".studio-native-cms-impact")?.textContent, "保存すると、「新しい項目」の値はすべての項目から消えます。", "消える値はボタンの近くに出す");
+  assert.equal(byText("button", "定義を保存").disabled, false, "削除でも確認の段階は足さない");
+  await click(byText("button", "定義を保存"));
   assert.equal(schemaApplyCount, 2);
   await click(byText("button", "フィールドを追加"));
-  await click(byText("button", "計画を作成・更新"));
-  assert.equal(plannedSchema.collections[0].fields.at(-1).fieldId, "field_4", "廃止済み field_3 を再採番しない");
-  assert.deepEqual(plannedSchema.retiredFields, [{ collectionId: "posts", fieldId: "field_3" }]);
 
   replacementProblemStage = 1;
-  await click(byText("button", "計画を作成・更新"));
-  const replacementInputs = () => [...document.querySelectorAll('[aria-label="定義の計画エラー"] textarea')];
+  await click(byText("button", "定義を保存"));
+  assert.equal(schemaApplyCount, 2, "変換できない値があるときは保存しない");
+  const replacementInputs = () => [...document.querySelectorAll('[aria-label="保存できない理由"] textarea')];
   assert.equal(replacementInputs().length, 2);
   await inputTextarea(replacementInputs()[0], "見出しの置換値");
-  await click(byText("button", "計画を作成・更新"));
+  await click(byText("button", "定義を保存"));
   assert.equal(replacementInputs().length, 1, "最初の問題を解決すると二つ目だけ表示する");
   await inputTextarea(replacementInputs()[0], '["タグの置換値"]');
-  await click(byText("button", "計画を作成・更新"));
+  await click(byText("button", "定義を保存"));
   const finalSchemaPlan = observed.filter(({ path }) => path === "cms.schema.plan").at(-1);
   assert.deepEqual(finalSchemaPlan.input.replacements, [{ collectionId: "posts", itemId: item.itemId, locale: "ja",
     values: { title: "見出しの置換値", tags: ["タグの置換値"] } }]);
-  await click(byText("button", "計画を適用"));
+  assert.equal(plannedSchema.collections[0].fields.at(-1).fieldId, "field_4", "廃止済み field_3 を再採番しない");
+  assert.deepEqual(plannedSchema.retiredFields, [{ collectionId: "posts", fieldId: "field_3" }]);
   assert.equal(schemaApplyCount, 3);
   const ordering = [...document.querySelectorAll(".studio-native-cms-schema label")]
     .find((label) => label.textContent.includes("一覧の並び順"))?.querySelector("select");
   await selectValue(ordering, "manual");
-  await click(byText("button", "計画を作成・更新"));
+  await click(byText("button", "定義を保存"));
   assert.equal(plannedSchema.collections[0].ordering, "manual");
-  assert.equal(byText("button", "計画を適用").disabled, false, "一覧の並び順だけの変更も適用できる");
+  assert.equal(schemaApplyCount, 4, "一覧の並び順だけの変更も保存できる");
+  assert.ok(observed.filter(({ path }) => path === "cms.schema.apply").every(({ key }) => key === null));
 
   await click(byText("button", "項目を追加"));
   assert.match(document.querySelector('[aria-label="CMS"]').textContent, /操作が完了しませんでした/u);
