@@ -10,8 +10,14 @@ export function isCspHttpsOrigin(value: unknown): value is string {
   return isSafeHttpsOrigin(value) && /^https:\/\/[a-z0-9.-]+(?::[0-9]+)?$/u.test(value);
 }
 
-export function parseManagedPublicPolicy(value: unknown, parentOrigin: string): ManagedPublicPolicy | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+/**
+ * 公開設定（埋め込み先・素材の origin・SEO）を読む。書込みの入力は項目の完全一致で確かめる。保存済みの設定と公開 manifest の写しは
+ * `ignoreUnknownKeys` で読み、後の版が足した項目を無視する。切り戻した版も、新しい版が書いた設定を読める。
+ */
+export function parseManagedPublicPolicy(input: unknown, parentOrigin: string, options: { readonly ignoreUnknownKeys?: boolean } = {}): ManagedPublicPolicy | null {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  const value = options.ignoreUnknownKeys ? Object.fromEntries(["frameOrigins", "resourceOrigins", "ga4MeasurementId", "seo"]
+    .filter((key) => Object.hasOwn(input, key)).map((key) => [key, (input as Record<string, unknown>)[key]])) : input;
   const keys = Object.keys(value).sort().join(",");
   if (keys !== "frameOrigins,ga4MeasurementId,resourceOrigins" && keys !== "frameOrigins,resourceOrigins,seo"
     && keys !== "frameOrigins,ga4MeasurementId,resourceOrigins,seo") return null;
@@ -23,7 +29,7 @@ export function parseManagedPublicPolicy(value: unknown, parentOrigin: string): 
   if (!validOrigins(frameOrigins) || !validOrigins(resourceOrigins)) return null;
   if (ga4MeasurementId !== undefined && ga4MeasurementId !== null && (typeof ga4MeasurementId !== "string" || !/^G-[A-Z0-9]{4,20}$/u.test(ga4MeasurementId))) return null;
   const rawSeo = (value as Record<string, unknown>).seo;
-  let seo = rawSeo === undefined ? null : parseManagedSiteSeoSettings(rawSeo);
+  let seo = rawSeo === undefined ? null : parseManagedSiteSeoSettings(rawSeo, options);
   if (rawSeo === undefined) seo = { ...emptyManagedSiteSeoSettings(), ga4MeasurementId: typeof ga4MeasurementId === "string" ? ga4MeasurementId : null };
   if (!seo) return null;
   if (ga4MeasurementId !== undefined && ga4MeasurementId !== seo.ga4MeasurementId) return null;
@@ -31,6 +37,16 @@ export function parseManagedPublicPolicy(value: unknown, parentOrigin: string): 
     if (image && /^https:\/\//iu.test(image) && new URL(image).origin !== parentOrigin && !resourceOrigins.includes(new URL(image).origin)) return null;
   }
   return { frameOrigins: [...frameOrigins].sort(), resourceOrigins: [...resourceOrigins].sort(), seo };
+}
+
+/**
+ * 公開に使う設定（保存済みの設定か、公開 manifest の写し）を読む。書込みのときに確かめた設定なので、後の版が足した項目は無視する。
+ * 読めなければ、GA4・SEO・CSP を落としたまま公開しないよう、公開を止める。
+ */
+export function readManagedPublicPolicy(value: unknown, parentOrigin: string): ManagedPublicPolicy {
+  const policy = parseManagedPublicPolicy(value, parentOrigin, { ignoreUnknownKeys: true });
+  if (!policy) throw new Error("managed public policy unreadable");
+  return policy;
 }
 
 const NIHO_ORIGIN = "https://niho.life";

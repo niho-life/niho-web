@@ -53,7 +53,7 @@ test("PageEditor inserts and saves CMS bindings and includes edits that only cha
     }
   } });
   try {
-    const cms = [...right().querySelectorAll("summary")].find((entry) => entry.textContent === "CMS の結び付け");
+    const cms = [...right().querySelectorAll("summary")].find((entry) => entry.textContent === "CMS と連携");
     assert.ok(cms);
     await click(cms);
     await click(button("CMS リストを挿入", right()));
@@ -100,7 +100,7 @@ test("the CMS detail settings choose which items get pages, format the search ti
     await flush();
   };
   try {
-    await click([...right().querySelectorAll("summary")].find((entry) => entry.textContent === "CMS の結び付け"));
+    await click([...right().querySelectorAll("summary")].find((entry) => entry.textContent === "CMS と連携"));
     await choose("ページを出す項目の絞り込み", "usage");
     await choose("値", "post-category");
     await choose("検索結果の題に使う欄", "title");
@@ -332,5 +332,18 @@ test("an element's existing aria-label is editable from the settings tab (#678)"
     await canvasEvent('[data-nw-node="booking-p"]', "click");
     await editorTab("設定");
     assert.equal(input("アクセシブルな名前", right()), undefined, "elements without an aria-label do not get an extra field");
+  } finally { await app.cleanup(); }
+});
+
+test("CMS と連携 stays on CMS pages, and on other pages shows from the page settings until it is opened (#708)", async () => {
+  const cms = () => [...right().querySelectorAll("summary")].find((entry) => entry.textContent === "CMS と連携");
+  const schema = { siteId: fixture.siteId, collections: [{ id: "posts", label: "記事", titleField: "title", slugField: null, fields: [{ fieldId: "title", label: "タイトル", type: "text" }] }] };
+  const app = await setup({ adapter: { readDocument: async () => ({ document: structuredClone(fixture), version: "v1", cmsBindings: null }),
+    cmsBindings: { read: async () => ({ schema, items: [] }) } } });
+  try {
+    assert.ok(cms(), "CMS を使っていないページでも、ページの設定からは連携を始められる");
+    await canvasEvent('[data-nw-node="heading"]', "click");
+    assert.ok(tabs().length > 0, "要素を選んだ");
+    assert.equal(cms(), undefined, "CMS を使っていないページの要素の設定には出さない");
   } finally { await app.cleanup(); }
 });

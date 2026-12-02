@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { JSDOM } from "jsdom";
 import { at, createAdapter, schemaWith, schema } from "./collection-fixtures.mjs";
 
-// 並べ替え・まとめての操作・削除の移動先・アドレスの転送・gallery・予約のやり直し（U2-e）。値はすべて架空。
+// 並べ替え・まとめての操作・削除の移動先・アドレスの転送・gallery・予約の入口が無いこと（U2-e・#678）。値はすべて架空。
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://host.example.test/studio" });
 for (const key of ["window", "document", "navigator", "HTMLElement", "HTMLInputElement", "HTMLTextAreaElement", "HTMLSelectElement", "Element", "Node", "Event", "MouseEvent", "KeyboardEvent", "FocusEvent", "PointerEvent", "DOMParser", "File"]) {
   Object.defineProperty(globalThis, key, { value: dom.window[key], configurable: true, writable: true });
@@ -285,19 +285,14 @@ test("changing a published address offers to move the old address, and publish a
     assert.equal(Object.hasOwn(plain.named("publish")[0].input, "redirect"), false);
   } finally { await old.cleanup(); }
 
-  // 予約にも付ける（公開中の記事のアドレスを変えて予約する）
-  const scheduled = createAdapter({ loadSchema: async () => schemaWith({ redirects: true }) });
+  // 予約公開は owner の決定で無くした（#678）。ホストが schedule を持っていても、画面に予約の入口を出さない。
+  const scheduled = createAdapter({ loadSchema: async () => schemaWith({ redirects: true, schedule: true }) });
   const later = await setup({ adapter: scheduled.adapter, autosaveDelay: 10, initialCollectionId: "posts", initialItemId: "p1" });
   try {
-    await type(field("slug").querySelector('input[type="text"]'), "walk-later");
-    assert.equal(document.querySelector('.cw-schedule input[type="datetime-local"]'), null, "予約の欄は常には出さない（#678）");
-    await press("日時を指定して公開");
-    await type(document.querySelector('.cw-schedule input[type="datetime-local"]'), "2099-11-03T10:30");
-    await press("予約する");
-    await flush();
-    assert.equal(scheduled.named("schedule")[0].input.redirect, true);
-    assert.equal(scheduled.named("schedule")[0].input.at, "2099-11-03T01:30:00.000Z");
-    assert.equal(document.querySelector('[role="dialog"][aria-label="日時を指定して公開"]'), null, "予約したら日時の欄を閉じる");
+    assert.equal(button("日時を指定して公開"), undefined);
+    assert.equal(document.querySelector('input[type="datetime-local"]:not([data-field] input)'), null);
+    assert.equal(document.body.textContent.includes("予約して公開する日時"), false);
+    assert.equal(scheduled.named("schedule").length, 0);
   } finally { await later.cleanup(); }
 });
 
@@ -353,30 +348,17 @@ test("gallery rows: add, upload with the collection id, caption, move, remove an
   } finally { await app.cleanup(); }
 });
 
-test("retrying a failed schedule shows only with the capability, the method, a schedule and a failed publish", async () => {
-  const failing = () => { const fixture = createAdapter({ loadSchema: async () => schemaWith({ retrySchedule: true }) }); fixture.store.posts.get("p4").publishFailed = true; return fixture; };
-  const fixture = failing();
+test("the editor cannot create or retry a schedule; an existing schedule stays visible and can be cancelled (#678)", async () => {
+  const fixture = createAdapter({ loadSchema: async () => schemaWith({ retrySchedule: true, schedule: true }) });
+  fixture.store.posts.get("p4").publishFailed = true;
   const app = await setup({ adapter: fixture.adapter, initialCollectionId: "posts", initialItemId: "p4" });
   try {
-    assert.ok(document.querySelector(".cw-schedule").textContent.includes("予約していた公開に失敗しました。"));
-    await press("もう一度公開する");
+    assert.equal(button("日時を指定して公開"), undefined, "予約を作る入口は無い");
+    assert.equal(button("もう一度公開する"), undefined, "予約のやり直しは無い");
+    assert.match(document.querySelector(".cw-scheduled").textContent, /公開予定/u, "残っている予約は見える（サーバーの予約を外すまでの安全弁）");
+    await press("予約を取り消す");
     await flush();
-    assert.deepEqual(fixture.named("retrySchedule")[0].input, { collectionId: "posts", itemId: "p4", version: "v1" });
-    assert.ok(document.querySelector('.cw-banner[role="status"]').textContent.includes("予約していた公開をやり直しました。"));
-    assert.equal(button("もう一度公開する"), undefined, "the button goes once the publish is no longer failed");
+    assert.equal(fixture.named("cancelSchedule").length, 1);
+    assert.equal(fixture.named("retrySchedule").length, 0);
   } finally { await app.cleanup(); }
-
-  const old = createAdapter();
-  old.store.posts.get("p4").publishFailed = true;
-  const plain = await setup({ adapter: old.adapter, initialCollectionId: "posts", initialItemId: "p4" });
-  try { assert.equal(button("もう一度公開する"), undefined, "old capabilities hide retry"); } finally { await plain.cleanup(); }
-
-  const noMethod = failing();
-  delete noMethod.adapter.retrySchedule;
-  const missing = await setup({ adapter: noMethod.adapter, initialCollectionId: "posts", initialItemId: "p4" });
-  try { assert.equal(button("もう一度公開する"), undefined); } finally { await missing.cleanup(); }
-
-  const notFailed = createAdapter({ loadSchema: async () => schemaWith({ retrySchedule: true }) });
-  const fine = await setup({ adapter: notFailed.adapter, initialCollectionId: "posts", initialItemId: "p4" });
-  try { assert.equal(button("もう一度公開する"), undefined); } finally { await fine.cleanup(); }
 });

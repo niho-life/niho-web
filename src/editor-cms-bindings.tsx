@@ -15,12 +15,14 @@ type Props = {
   insertTemplate(): { root: string; title: string } | undefined;
   apply(bindings: CmsPageBindingsDocument | null): void;
   show(document: PageDocument): void;
+  /** 開いたときに呼ぶ。CMS を使っていないページでも、開いた後は要素を選んでも閉じずに残すため。 */
+  onOpen?(): void;
 };
 
 export function CmsBindingsPanel(props: Props) {
   const [opened, setOpened] = useState(false);
-  return <details className="e-inspector-content" onToggle={(event) => { if (event.currentTarget.open) setOpened(true); }}>
-    <summary>CMS の結び付け</summary>
+  return <details className="e-inspector-content" onToggle={(event) => { if (event.currentTarget.open) { setOpened(true); props.onOpen?.(); } }}>
+    <summary>CMS と連携</summary>
     {opened && <BindingForm {...props} />}
   </details>;
 }

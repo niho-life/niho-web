@@ -94,7 +94,9 @@ export const pageCmsBindingsSchema = nullable(obj({
 }, { detail: obj({ collectionId: cmsIdentifier, slugFieldId: cmsIdentifier, fields: cmsFieldBindings }, { basePath: text, references: cmsReferenceBindings,
   filter: either(obj({ fieldId: cmsIdentifier, includes: cmsIdentifier }), obj({ fieldId: cmsIdentifier, excludes: cmsIdentifier })),
   seo: obj({}, { title: list(cmsIdentifier, 1, 4), titleSuffix: { type: "string", minLength: 1, maxLength: 60 }, titleFormat: { type: "string", minLength: 7, maxLength: 120, pattern: "\\{value\\}" },
-    description: list(cmsIdentifier, 1, 4), descriptionFormat: { type: "string", minLength: 7, maxLength: 300, pattern: "\\{value\\}" }, image: list(cmsIdentifier, 1, 4) }) }) }));
+    description: list(cmsIdentifier, 1, 4), descriptionFormat: { type: "string", minLength: 7, maxLength: 300, pattern: "\\{value\\}" }, image: list(cmsIdentifier, 1, 4),
+    datePublished: list(cmsIdentifier, 1, 4), dateModified: list(cmsIdentifier, 1, 4),
+    author: obj({ fieldId: cmsIdentifier }, { organization: obj({ fieldId: cmsIdentifier, includes: cmsIdentifier }) }) }) }) }));
 const breakpoint = either(constant("base"), widthSchema);
 const asset = obj({ provider: id, id: { type: "string", maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._~-]*$" } });
 const styleValue = either(text, number, obj({ token: id }));

@@ -115,7 +115,7 @@ export function diffDocuments(before: PageDocument, after: PageDocument, options
   });
   push("ファビコン", oldMeta.favicon, newMeta.favicon);
   push("検索エンジンに表示しない", !!oldMeta.noindex, !!newMeta.noindex, (value) => value ? "表示しない" : "表示する");
-  push("共通の枠を表示しない", !!oldMeta.withoutSiteFrame, !!newMeta.withoutSiteFrame, (value) => value ? "表示しない" : "表示する");
+  push("サイト共通のヘッダー・フッター", !!oldMeta.withoutSiteFrame, !!newMeta.withoutSiteFrame, (value) => value ? "表示しない" : "表示する");
   push("翻訳公開時の旧確認設定", oldMeta.targetReviewBeforePublish, newMeta.targetReviewBeforePublish);
   push("構造化データ", oldMeta.structuredData ?? [], newMeta.structuredData ?? []);
   for (const name of unionKeys(Object.keys(after.tokens), Object.keys(before.tokens))) {

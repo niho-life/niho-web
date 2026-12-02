@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { publicNodeSelector } from "./public-selector.mjs";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { DocumentValidationError, detachRemovedSiteStyles, generatePageCss, mergeSiteStyles, parsePageDocument, parseSiteStyles, resolvePageDocument, resolvePageStyles } from "@niho/web/core";
@@ -61,9 +62,10 @@ test("pages keep only their own definitions and SSR, CSS and the resolved docume
   const html = renderPageToHtml(about, {}, { siteStyles: site }), css = generatePageCss(about, {}, undefined, site);
   assert.equal(styleOf(html), css);
   assert.match(css, /--nw-accent:#f2b705;--nw-brand:#195640;--nw-headingSize:2rem;--nw-ink:#111111;/);
-  assert.match(css, /\[data-nw-node="about_heading"\]\{font-size:24px;font-weight:700;line-height:1\.3;\}/);
-  assert.match(css, /@media \(min-width:768px\)\{[^}]*about_heading"\]\{font-size:var\(--nw-headingSize\);\}\}/);
-  assert.match(css, /about_heading"\]\{color:var\(--nw-brand\);\}/);
+  const heading = publicNodeSelector(about, "about_heading");
+  assert.ok(css.includes(`${heading}{font-size:24px;font-weight:700;line-height:1.3;}`));
+  assert.ok(css.includes(`@media (min-width:768px){${heading}{font-size:var(--nw-headingSize);}}`));
+  assert.ok(css.includes(`${heading}{color:var(--nw-brand);}`));
   assert.ok(css.indexOf("font-weight:700") < css.indexOf("color:var(--nw-brand)"), "text style rules come before node rules");
   // 実効値を含む展開済み文書は設定なしで同じ出力になる。
   const effective = resolvePageStyles(page, site);
