@@ -202,7 +202,7 @@ export async function prepareManagedCmsStaticRoutes(input: {
   readonly prefix: string;
   readonly siteName: string;
   readonly policy?: ManagedPublicPolicy;
-  /** 詳細テンプレートが表す項目はテンプレートの URL へ転送し、その言語の一覧を出さない。 */
+  /** 詳細テンプレートが表す項目はテンプレートの URL へ転送し、一覧を出さない。テンプレートの無い言語の、その collection の汎用の詳細も出さない。 */
   readonly detailRoutes?: ManagedCmsDetailRoutes;
   /** 特定の route だけを描く呼び出しでは、その route 以外の HTML を作らない。 */
   readonly includeRoute?: (route: Readonly<CmsStaticRoute>) => boolean;
@@ -219,17 +219,21 @@ export async function prepareManagedCmsStaticRoutes(input: {
   const previousPaths = new Map(input.previousRoutes.map((route) => [route.path, route]));
   const detailPath = (locale: string, collectionId?: string, itemId?: string) => collectionId && itemId
     ? detail?.items.get(managedCmsItemRouteKey(locale, collectionId, itemId)) : undefined;
+  const templatedIn = (locale: string, collectionId: string) => detail?.collections.has(managedCmsCollectionKey(locale, collectionId)) ?? false;
+  // 汎用の詳細を残す項目。テンプレートのある言語では絞り込みに入らない項目だけ。どこかの言語でテンプレートを使う collection は、
+  // テンプレートの無い（非公開の）言語では汎用の詳細を出さない（#776）。
+  const genericItem = (locale: string, collectionId: string, itemId: string) => templatedIn(locale, collectionId)
+    ? !detailPath(locale, collectionId, itemId) : !input.snapshots.some((other) => templatedIn(other.locale, collectionId));
   // 一覧は汎用の詳細へ案内する。その言語にテンプレートがあるか、案内する汎用の詳細が1件も無ければ出さない（空の一覧を index させない）。
   const genericItems = (snapshot: CmsReleaseSnapshot, collectionId?: string) => snapshot.items.some((item) => item.path
-    && (collectionId === undefined || item.collectionId === collectionId) && !detailPath(snapshot.locale, item.collectionId, item.itemId));
-  const listed = (snapshot: CmsReleaseSnapshot, collectionId: string) => !detail?.collections.has(managedCmsCollectionKey(snapshot.locale, collectionId))
-    && genericItems(snapshot, collectionId);
+    && (collectionId === undefined || item.collectionId === collectionId) && genericItem(snapshot.locale, item.collectionId, item.itemId));
+  const listed = (snapshot: CmsReleaseSnapshot, collectionId: string) => !templatedIn(snapshot.locale, collectionId) && genericItems(snapshot, collectionId);
   const routeKey = (locale: string, kind: CmsRouteKind, collectionId = "", itemId = "") => [locale, kind, collectionId, itemId].join("\u0000");
   const candidateKeys = new Set(candidates.flatMap(({ routes }) => routes.map((route) => routeKey(route.locale, route.kind, route.collectionId, route.itemId))));
   // CMS の入口は、一覧を持てる collection をすべて詳細テンプレートに譲ったときは出さない。
   const served = (snapshot: CmsReleaseSnapshot, kind: CmsRouteKind, collectionId?: string, itemId?: string): boolean => {
     if (!candidateKeys.has(routeKey(snapshot.locale, kind, collectionId, itemId))) return false;
-    if (kind === "item") return !detailPath(snapshot.locale, collectionId, itemId);
+    if (kind === "item") return genericItem(snapshot.locale, collectionId!, itemId!);
     if (kind === "list") return listed(snapshot, collectionId ?? "");
     // CMS の入口も、案内する一覧（一覧を持たない collection だけなら汎用の詳細）が無い言語では出さない。
     const lists = snapshot.schema.collections.filter(({ pathPrefix }) => pathPrefix !== null);

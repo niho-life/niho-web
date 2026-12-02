@@ -3995,6 +3995,48 @@ testWithD1("withdrawing a Japanese item withdraws its English page in the same c
   assert.equal((await page("/en/cms/posts/evening-en")).status, 404);
 });
 
+testWithD1("a Japanese detail template removes the English generic CMS details on the next publication and keeps new ones out (#776)", async (t) => {
+  const h = await fixture(t, { cms: true }), site = await cmsSite(h, "template-without-english");
+  const { schemaRevision } = await site.read("cms.schema.read");
+  const translate = async (draft, english, slug) => {
+    const itemKey = cmsLocalizationItemKey("posts", draft.itemId);
+    for (const unit of parseLocalizationItemResult(await site.read("cms.localization.items.read", { itemKey }), itemKey).item.units) {
+      const operationId = crypto.randomUUID();
+      await site.read("cms.localization.items.command", { itemKey, operationId, action: "set-value", unitId: unit.unitId, expectedVersion: unit.version,
+        expectedSourceVersion: draft.revision, value: unit.label === "タイトル" ? english : unit.singleLine ? slug : "English body." }, { headers: headers(operationId) });
+    }
+  };
+  const page = (path) => publishedSiteRequest(new Request(`${PUBLIC_ORIGIN}/s/template-without-english${path}`, { headers: { "Cache-Control": "no-cache" } }), h.env);
+  const morning = await saveDraft(site, await createDraft(site, schemaRevision), "朝の海", "morning");
+  await translate(morning, "Morning sea", "morning-en");
+  assert.deepEqual((await publishCmsItem(site, morning)).locales, ["ja", "en"]);
+  assert.equal((await page("/en/cms/posts/morning-en")).status, 200, "without any template the English generic detail is published");
+
+  // 日本語にだけ詳細テンプレートを置いて公開する（英語のテンプレートは無い）。
+  const api = "/api/projects/" + site.projectId + "/sites/" + site.siteId + "/editor";
+  const browser = (method, path, input, options) => h.send(MANAGEMENT_ORIGIN, method, api + path, input, options);
+  const { page: detailPage } = await pageChange(browser, { action: "create", siteId: site.siteId, locale: "ja", title: "Article", path: "/articles" });
+  const detail = await body(await browser("GET", "/" + detailPage.pageId), 200);
+  const cmsBindings = { schemaVersion: 1, siteId: site.siteId, pageId: detailPage.pageId, locale: "ja", lists: [],
+    detail: { collectionId: "posts", slugFieldId: "slug", fields: [{ nodeId: "article-title", fieldId: "title", target: "text" }] } };
+  const document = { ...detail.document, body: [{ type: "element", id: "article-title", tag: "h1", children: [{ type: "text", text: "Title" }] }] };
+  assert.equal((await body(await browser("PUT", "/" + detailPage.pageId + "/draft", { expectedVersion: detail.version, document, cmsBindings }), 200)).status, "saved");
+  assert.equal((await publishSite(h.send, site.siteId)).status, "released");
+  assert.equal((await page("/articles/morning")).status, 200);
+  assert.equal((await page("/cms/posts/morning")).status, 301);
+  for (const path of ["/en/cms/posts/morning-en", "/en/cms/posts", "/en/cms"]) assert.equal((await page(path)).status, 404, path);
+
+  // 次の項目の公開でも、英語の汎用の詳細は作らない。
+  const evening = await saveDraft(site, await createDraft(site, schemaRevision), "夕方の港", "evening");
+  await translate(evening, "Evening harbor", "evening-en");
+  assert.deepEqual((await publishCmsItem(site, evening)).locales, ["ja", "en"]);
+  assert.equal((await page("/articles/evening")).status, 200);
+  assert.equal((await page("/en/cms/posts/evening-en")).status, 404);
+  const sitemap = await (await page("/sitemap.xml")).text();
+  assert.match(sitemap, /\/articles\/evening</u);
+  assert.doesNotMatch(sitemap, /\/en\/cms/u);
+});
+
 testWithD1("Studio CMS public routes preserve uppercase slug segments", async (t) => {
   const h = await fixture(t, { cms: true }), site = await cmsSite(h, "uppercase-cms-route");
   const { schemaRevision } = await site.read("cms.schema.read");
