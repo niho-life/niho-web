@@ -350,7 +350,11 @@ function apiFailure(body: Record<string, unknown>, status: number): EditingApiCl
     ? { index: body.index, reason } : undefined;
   // 公開できない理由が特定のページにあれば、その URL も渡す（CMS の公開）。
   const failedUrl = reason !== undefined && typeof body.failedUrl === "string" && body.failedUrl.length <= 2048 ? body.failedUrl : undefined;
-  return new EditingApiClientError(code, status, operationFailure ?? details ?? (reason === undefined ? undefined : { reason, ...(failedUrl ? { failedUrl } : {}) }));
+  // 保存で文書の検査に落ちたら、その位置（path）と node の id も渡す（pages.save）。
+  const documentPath = reason !== undefined && typeof body.path === "string" && body.path.startsWith("$") && body.path.length <= 1000 ? body.path : undefined;
+  const nodeId = documentPath !== undefined && typeof body.nodeId === "string" && /^[A-Za-z][A-Za-z0-9_-]{0,79}$/u.test(body.nodeId) ? body.nodeId : undefined;
+  return new EditingApiClientError(code, status, operationFailure ?? details ?? (reason === undefined ? undefined
+    : { reason, ...(failedUrl ? { failedUrl } : {}), ...(documentPath ? { path: documentPath } : {}), ...(nodeId ? { nodeId } : {}) }));
 }
 function stableJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;

@@ -1483,6 +1483,7 @@ main().catch((error) => {
   const result = { error: error instanceof CliError ? error.code : "unexpected_error",
     ...(details && Number.isSafeInteger(details.index) && details.index >= 0 ? { index: details.index } : {}),
     ...(details && typeof details.reason === "string" ? { reason: details.reason.slice(0, 400) } : {}),
+    ...(details && typeof details.path === "string" && details.path.startsWith("$") ? { path: details.path.slice(0, 1000) } : {}),
     ...(details && typeof details.nodeId === "string" && IDENTIFIER.test(details.nodeId) ? { nodeId: details.nodeId } : {}),
     ...(details && typeof details.operationId === "string" && OPERATION_ID.test(details.operationId) ? { operationId: details.operationId } : {}),
     ...(details && typeof details.baseVersion === "string" && isEditingApiVersion(details.baseVersion) ? { baseVersion: details.baseVersion } : {}) };

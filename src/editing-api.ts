@@ -5,7 +5,7 @@ import type { CmsSchema } from "./cms-v2-schema.js";
 import { normalizePageChange, validatePageChangePlan, validateReleasePlan } from "./editor-model.js";
 import type { EditorBreakpointSettings, EditorBreakpointSettingsSaveResult, EditorBreakpointSettingsSnapshot, EditorPage, EditorPageChange, EditorPageChangeResult, EditorPageChangePlan, EditorReleasePlan, EditorReleaseRequest, EditorSite } from "./editor-types.js";
 import { EDITOR_RELEASE_WARNING_CODES, type EditorReleaseWarning } from "./editor-types.js";
-import { DocumentValidationError, assetId, identifier, isSafeHttpsOrigin, localeCode, record } from "./validation-utils.js";
+import { DocumentValidationError, assetId, identifier, isSafeHttpsOrigin, localeCode, pageDocumentProblem, record } from "./validation-utils.js";
 import type { SiteStyles } from "./site-styles.js";
 import { parseBreakpointSettings } from "./style-model.js";
 import {
@@ -537,7 +537,7 @@ export const EDITING_OPERATIONS = Object.freeze([
       properties: Object.freeze({ siteId: Object.freeze({ type: "string" }), pageId: Object.freeze({ type: "string" }), locale: Object.freeze({ type: "string" }), expectedVersion: versionSchema, document: documentSchema }) }),
     resultSchema: Object.freeze({ type: "object", required: Object.freeze(["status", "version", "document"]), additionalProperties: false,
       properties: Object.freeze({ status: Object.freeze({ const: "saved" }), version: versionSchema, document: documentSchema }) }),
-    errors: Object.freeze(["authentication_required", "forbidden", "host_contract_violation", "host_failure", "invalid_request", "method_not_allowed", "not_found", "version_conflict"] as const)
+    errors: Object.freeze(["authentication_required", "forbidden", "host_contract_violation", "host_failure", "invalid_request", "method_not_allowed", "not_found", "validation_failed", "version_conflict"] as const)
   }),
   Object.freeze({
     id: "pages.apply", capability: "pages.edit", method: "POST", path: "/sites/{siteId}/operations/pages.apply/{pageId}?locale={locale}",
@@ -2532,7 +2532,11 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
     catch { return fail("host_failure", 503); }
     let document: PageDocument;
     try { document = validatedDocument(body.document, context); }
-    catch { return fail("invalid_request", 400); }
+    catch (error) {
+      // 文書の検査に落ちた位置（path）と理由を返す。pages.apply の validation_failed（index と reason）にそろえる。
+      const problem = pageDocumentProblem(error, body.document);
+      return problem ? response({ error: "validation_failed", ...problem }, 422) : fail("invalid_request", 400);
+    }
     if (document.siteId !== target.siteId || document.pageId !== target.pageId || document.locale !== target.locale) return fail("invalid_request", 400);
     if (adapter.pageNodeNames !== true && pageNodesHaveNames(document.body)) return fail("forbidden", 403);
     let result: EditingPageSaveResult;

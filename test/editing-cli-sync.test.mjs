@@ -43,6 +43,7 @@ function installFakeStudio(statePath, logPath, site) {
       if (!page) return done(json({ error: "not_found" }, 404));
       if (name === "pages.read") return done(json({ document: page.document, version: page.version }));
       if (body.expectedVersion !== page.version) return done(json({ error: "version_conflict" }, 409));
+      if (state.faults.rejectPageSave) return done(json({ error: "validation_failed", ...state.faults.rejectPageSave }, 422));
       page.document = { ...body.document, revision: body.document.revision + 1 };
       page.version = next("page-v");
       return done(json({ status: "saved", version: page.version, document: page.document }));
@@ -538,4 +539,54 @@ test("check reports a wrong identity and a page that cannot be rendered without 
   assert.deepEqual(push.result.invalid.map(({ path, reason }) => ({ path, reason })), [{ path: ABOUT, reason: "check_failed" }]);
   assert.equal(ws.requests().some(({ operation }) => operation.startsWith("pages.save")), true, "the valid page is still saved");
   assert.equal(ws.requests().filter(({ operation }) => operation.startsWith("pages.save")).length, 1);
+});
+
+// #775: 保存の検査（parsePageDocument）で拒否される文書を、check が先に path と reason 付きで報告する。
+const saveRejectedNodes = {
+  icon: { type: "element", id: "arrow", tag: "span", icon: "arrow-right", attrs: { "aria-hidden": "true" }, children: [] },
+  calc: { type: "element", id: "box", tag: "div", style: { base: { position: "absolute", left: "calc(7% + 54px)" } }, children: [] },
+  fieldset: { type: "element", id: "form", tag: "form", children: [{ type: "element", id: "choice", tag: "fieldset", attrs: { name: "plan" }, children: [
+    { type: "element", id: "legend", tag: "legend", children: [{ type: "text", text: "プラン" }] },
+    { type: "element", id: "row", tag: "div", children: [
+      { type: "element", id: "radio", tag: "input", attrs: { type: "radio", name: "plan", value: "a", id: "plan-a" }, children: [] },
+      { type: "element", id: "radio-label", tag: "label", attrs: { htmlFor: "plan-a" }, children: [{ type: "text", text: "A" }] }] }] }] }
+};
+test("check and push report the save check's path and reason for a page the save would reject", async (t) => {
+  const ws = await pulled(t);
+  const home = await ws.readJson(HOME), about = await ws.readJson(ABOUT), english = await ws.readJson(EN_HOME);
+  home.body[0].children.push(saveRejectedNodes.icon);
+  about.body.push(saveRejectedNodes.calc);
+  english.body.push(saveRejectedNodes.fieldset);
+  await ws.writeJson(HOME, home);
+  await ws.writeJson(ABOUT, about);
+  await ws.writeJson(EN_HOME, english);
+  const expected = {
+    [HOME]: { path: `$.body[0].children[${home.body[0].children.length - 1}]`, reason: "icon requires role img and aria-label", nodeId: "arrow" },
+    [ABOUT]: { path: `$.body[${about.body.length - 1}].style.base.left`, reason: "unsupported style value", nodeId: "box" },
+    [EN_HOME]: { path: `$.body[${english.body.length - 1}].children[0].children`, reason: "fieldset requires one named radio group", nodeId: "choice" }
+  };
+  const errorOf = ({ path, reason, nodeId }) => ({ code: "invalid_document", message: `${path}: ${reason}`, path, reason, nodeId });
+
+  const check = await ws.run(["check", ws.site]);
+  assert.equal(check.exitCode, 1, check.stdout + check.stderr);
+  assert.equal(check.result.errors, 3);
+  const files = Object.fromEntries(check.result.files.map((entry) => [entry.file, entry.errors]));
+  for (const [file, problem] of Object.entries(expected)) assert.deepEqual(files[file], [errorOf(problem)], file);
+
+  // push は同じ検査で送らず、同じ path と reason を invalid に出す。
+  const push = await ws.run(["push", ws.site]);
+  assert.equal(push.exitCode, 1);
+  assert.deepEqual(Object.fromEntries(push.result.invalid.map(({ path, reason, errors }) => [path, { reason, errors }])),
+    Object.fromEntries(Object.entries(expected).map(([file, problem]) => [file, { reason: "check_failed", errors: [errorOf(problem)] }])));
+  assert.equal(ws.requests().some(({ operation }) => operation.startsWith("pages.save")), false);
+
+  // 手元の検査を通っても保存が拒否したら、保存が返した path と reason をそのファイルの invalid に出す。
+  await ws.writeJson(HOME, { ...fixture, title: "Changed" });
+  await ws.writeJson(ABOUT, { ...fixture, pageId: "about", title: "About" });
+  await ws.writeJson(EN_HOME, { ...fixture, locale: "en", title: "Home" });
+  ws.changeServer((state) => { state.faults.rejectPageSave = { path: "$.body[0].children[0]", reason: "unregistered block", nodeId: "heading" }; });
+  const rejected = await ws.run(["push", ws.site]);
+  assert.equal(rejected.exitCode, 1, rejected.stdout + rejected.stderr);
+  assert.deepEqual(rejected.result.invalid, [{ path: HOME, reason: "validation_failed", status: 422,
+    errors: [errorOf({ path: "$.body[0].children[0]", reason: "unregistered block", nodeId: "heading" })] }]);
 });
