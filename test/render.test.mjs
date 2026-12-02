@@ -462,3 +462,23 @@ test("fixed renderer text follows the document locale on public pages", () => {
   assert.equal(japanese.querySelector("[data-nw-facebook-link]").textContent, "Facebook で投稿を見る");
   assert.doesNotMatch(english.body.textContent, /[ぁ-んァ-ヶ]/u, "no fixed Japanese text on an English page");
 });
+
+test("URL embeds from host-approved frame origins render without the fallback link", () => {
+  const doc = structuredClone(fixture);
+  doc.body = [
+    { type: "element", id: "approved-map", tag: "div", embed: { provider: "url", title: "地図", source: "https://maps.example.test/d/embed?mid=1" }, children: [] },
+    { type: "element", id: "travel", tag: "div", embed: { provider: "url", title: "予約", source: "https://travel.niho.life/embed/experiences/sea-kayak/book" }, children: [] },
+    { type: "element", id: "general", tag: "div", embed: { provider: "url", title: "外部", source: "https://public.example.test/embed/view" }, children: [] }
+  ];
+  const blankEmbeds = createBlankEmbedRegistry({ parentOrigin: "https://site.example.test", entries: [], frameOrigins: ["https://maps.example.test", "https://travel.niho.life"] });
+  const parsed = new JSDOM(renderPageToHtml(doc, {}, { blankEmbeds })).window.document;
+  const link = (id) => parsed.querySelector(`[data-nw-node="${id}"] [data-nw-url-fallback]`);
+  assert.ok(parsed.querySelector('[data-nw-node="approved-map"] iframe'));
+  assert.equal(link("approved-map"), null);
+  assert.equal(link("travel"), null);
+  assert.ok(link("general"), "a URL outside the approved origins keeps the link");
+  assert.deepEqual(blankEmbeds.frameOrigins, ["https://maps.example.test", "https://travel.niho.life"]);
+  for (const frameOrigins of [["https://maps.example.test/path"], ["http://maps.example.test"], "https://maps.example.test", Array(33).fill("https://maps.example.test")]) {
+    assert.throws(() => createBlankEmbedRegistry({ parentOrigin: "https://site.example.test", entries: [], frameOrigins }), /frame origins/u, JSON.stringify(frameOrigins).slice(0, 60));
+  }
+});

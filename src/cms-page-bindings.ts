@@ -1,4 +1,5 @@
 import { cmsArray, cmsId, cmsItemKey, uniqueCmsKeys, type CmsField, type CmsItemRevision, type CmsProblem, type CmsSchema } from "./cms-v2-schema.js";
+import { isIsoTimestamp } from "./collection-model.js";
 import { parsePageDocument, type PageParseOptions } from "./document.js";
 import { validatePagePath } from "./pages.js";
 import type { AssetReference, BlockContracts, ElementNode, PageDocument, PageNode } from "./types.js";
@@ -10,7 +11,7 @@ type BindingAttribute = typeof cmsBindingAttributes[number];
 type MappingTarget = { readonly target: "text" | "image" | "link" | "rich-text" }
   | { readonly target: "attribute"; readonly attribute: BindingAttribute }
   | { readonly target: "detail-link"; readonly path: string };
-export const cmsDatePatterns = ["YYYY/MM/DD", "YYYY.MM.DD", "YYYY-MM-DD", "YYYY年M月D日", "MMM D, YYYY", "D MMM YYYY"] as const;
+export const cmsDatePatterns = ["YYYY/MM/DD", "YYYY/M/D", "YYYY.MM.DD", "YYYY-MM-DD", "YYYY年M月D日", "MMM D, YYYY", "D MMM YYYY"] as const;
 export type CmsDatePattern = typeof cmsDatePatterns[number];
 /** `datetime` 型を text に出すときの表示形式。`timeZone` は IANA 名で、省略は UTC。 */
 export type CmsPageDateFormat = { readonly pattern: CmsDatePattern; readonly timeZone?: string };
@@ -43,6 +44,13 @@ export type CmsPageReferenceListBinding = {
   readonly fields: readonly CmsPageFieldBinding[];
 };
 /** 詳細ページの head を項目の値にする。配列は field ID を順に見て、最初の空でない値を使う。 */
+/** 記事の書き手。参照先の項目の題名を、構造化データの author にする。 */
+export type CmsPageDetailAuthor = {
+  /** 参照の field。複数の参照があれば先頭の項目を使う。 */
+  readonly fieldId: string;
+  /** 参照先が、この複数選択の field にこの選択肢を持てば Organization、持たなければ Person。省略時は Person。 */
+  readonly organization?: { readonly fieldId: string; readonly includes: string };
+};
 export type CmsPageDetailSeo = {
   readonly title?: readonly string[];
   /** title の先頭以外の field を使ったときだけ、後ろに付ける。 */
@@ -50,6 +58,17 @@ export type CmsPageDetailSeo = {
   readonly description?: readonly string[];
   /** image 型の field。 */
   readonly image?: readonly string[];
+  /** datetime 型の field。構造化データ（Article）の datePublished に使う。 */
+  readonly datePublished?: readonly string[];
+  /** datetime 型の field。構造化データ（Article）の dateModified に使う。値が無ければ datePublished と同じ。 */
+  readonly dateModified?: readonly string[];
+  readonly author?: CmsPageDetailAuthor;
+};
+/** CMS 詳細の項目から選んだ、構造化データ（Article）の日付と書き手。項目のデータだけから決まる。 */
+export type CmsDetailArticle = {
+  readonly datePublished?: string;
+  readonly dateModified?: string;
+  readonly author?: { readonly type: "Person" | "Organization"; readonly name: string };
 };
 export type CmsPageDetailBinding = {
   readonly collectionId: string;
@@ -122,6 +141,7 @@ function formatDate(value: string, format: CmsPageDateFormat): string | undefine
   const y = String(part("year")), m = part("month"), d = part("day"), two = (n: number) => String(n).padStart(2, "0");
   switch (format.pattern) {
     case "YYYY/MM/DD": return y + "/" + two(m) + "/" + two(d);
+    case "YYYY/M/D": return y + "/" + m + "/" + d;
     case "YYYY.MM.DD": return y + "." + two(m) + "." + two(d);
     case "YYYY-MM-DD": return y + "-" + two(m) + "-" + two(d);
     case "YYYY年M月D日": return y + "年" + m + "月" + d + "日";
@@ -166,7 +186,7 @@ function referenceListBindings(input: unknown, path: string): CmsPageReferenceLi
 
 function parseDetailSeo(input: unknown, path: string): CmsPageDetailSeo {
   const source = record(input, path);
-  keys(source, ["title", "titleSuffix", "description", "image"], path);
+  keys(source, ["title", "titleSuffix", "description", "image", "datePublished", "dateModified", "author"], path);
   const ids = (value: unknown, at: string) => {
     const list = cmsArray(value, at, 4).map((id, index) => cmsId(id, at + "[" + index + "]"));
     if (!list.length || new Set(list).size !== list.length) fail(at, "expected 1 to 4 distinct field IDs");
@@ -175,14 +195,29 @@ function parseDetailSeo(input: unknown, path: string): CmsPageDetailSeo {
   const title = source.title === undefined ? undefined : ids(source.title, path + ".title");
   const description = source.description === undefined ? undefined : ids(source.description, path + ".description");
   const image = source.image === undefined ? undefined : ids(source.image, path + ".image");
+  const datePublished = source.datePublished === undefined ? undefined : ids(source.datePublished, path + ".datePublished");
+  const dateModified = source.dateModified === undefined ? undefined : ids(source.dateModified, path + ".dateModified");
+  let author: CmsPageDetailAuthor | undefined;
+  if (source.author !== undefined) {
+    const at = path + ".author", value = record(source.author, at);
+    keys(value, ["fieldId", "organization"], at);
+    let organization: CmsPageDetailAuthor["organization"];
+    if (value.organization !== undefined) {
+      const rule = record(value.organization, at + ".organization");
+      keys(rule, ["fieldId", "includes"], at + ".organization");
+      organization = { fieldId: cmsId(rule.fieldId, at + ".organization.fieldId"), includes: cmsId(rule.includes, at + ".organization.includes") };
+    }
+    author = { fieldId: cmsId(value.fieldId, at + ".fieldId"), ...(organization ? { organization } : {}) };
+  }
   let titleSuffix: string | undefined;
   if (source.titleSuffix !== undefined) {
     titleSuffix = string(source.titleSuffix, path + ".titleSuffix", 60);
     if (!titleSuffix || /[\u0000-\u001f\u007f]/u.test(titleSuffix)) fail(path + ".titleSuffix", "invalid title suffix");
     if (!title || title.length < 2) fail(path + ".titleSuffix", "title suffix needs a title fallback field");
   }
-  if (!title && !description && !image) fail(path, "SEO bindings are empty");
-  return { ...(title ? { title } : {}), ...(titleSuffix === undefined ? {} : { titleSuffix }), ...(description ? { description } : {}), ...(image ? { image } : {}) };
+  if (!title && !description && !image && !datePublished && !dateModified && !author) fail(path, "SEO bindings are empty");
+  return { ...(title ? { title } : {}), ...(titleSuffix === undefined ? {} : { titleSuffix }), ...(description ? { description } : {}), ...(image ? { image } : {}),
+    ...(datePublished ? { datePublished } : {}), ...(dateModified ? { dateModified } : {}), ...(author ? { author } : {}) };
 }
 
 export function parseCmsPageBindings(input: unknown, target?: Target): CmsPageBindingsDocument {
@@ -360,11 +395,24 @@ export function cmsPageBindingProblems(page: PageDocument, bindings: CmsPageBind
       }
     }
     if ("seo" in source && source.seo) {
-      for (const [name, ids] of [["title", source.seo.title], ["description", source.seo.description], ["image", source.seo.image]] as const) {
+      for (const [name, ids] of [["title", source.seo.title], ["description", source.seo.description], ["image", source.seo.image],
+        ["date", source.seo.datePublished], ["date", source.seo.dateModified]] as const) {
         for (const id of ids ?? []) {
           const definition = field(id);
-          if (!definition || (name === "image" ? definition.type !== "image" : !fieldText.has(definition.type))) {
+          if (!definition || (name === "image" ? definition.type !== "image" : name === "date" ? definition.type !== "datetime" : !fieldText.has(definition.type))) {
             problem("head に結び付けるフィールドがないか、型が一致しません。", id);
+          }
+        }
+      }
+      const { author } = source.seo;
+      if (author) {
+        const definition = field(author.fieldId);
+        const target = definition?.type === "reference" ? schema.collections.find(({ id }) => id === definition.collectionId) : undefined;
+        if (!target) problem("書き手には、項目を参照するフィールドが必要です。", author.fieldId);
+        else if (author.organization) {
+          const rule = author.organization, kind = target.fields.find(({ fieldId }) => fieldId === rule.fieldId);
+          if (kind?.type !== "select" || !kind.multiple || !kind.options.some(({ id }) => id === rule.includes)) {
+            problem("書き手の種別には、参照先の複数選択フィールドの有効な選択肢が必要です。", rule.fieldId, target.id);
           }
         }
       }
@@ -407,7 +455,7 @@ export function cmsPageBindingProblems(page: PageDocument, bindings: CmsPageBind
   return problems;
 }
 
-type DetailSelection = { readonly slug: string } | { readonly itemId: string };
+export type DetailSelection = { readonly slug: string } | { readonly itemId: string };
 /** richText の値を要素へ変える処理は、HTML の解析と許可する要素を持つ host が渡します。ID は `newId` で作ります。 */
 export type CmsRichTextProjection = (value: string, newId: () => string) => PageNode[];
 type ProjectionOptions = { readonly detail?: DetailSelection; readonly blocks?: BlockContracts; readonly page?: PageParseOptions;
@@ -516,6 +564,42 @@ function seoHead(seo: CmsPageDetailSeo, item: CmsItemRevision): { title?: string
     ...(description ? { description: summary(description.line) } : {}), ...(image ? { image } : {}) };
 }
 
+function selectedDetailItem(detail: CmsPageDetailBinding, items: readonly CmsItemRevision[], selection: DetailSelection): CmsItemRevision | undefined {
+  const matching = items.filter((item) => matchesCmsPageDetailItem(detail, item) && ("slug" in selection
+    ? item.values[detail.slugFieldId] === selection.slug : item.itemId === selection.itemId));
+  if (matching.length > 1) fail("$bindings.detail", "ambiguous CMS detail item");
+  return matching[0];
+}
+
+/**
+ * 公開する CMS 詳細の項目から、構造化データ（Article）の日付と書き手を選ぶ。日付は配列の先頭から最初に値のある field、
+ * dateModified が無ければ datePublished。書き手は参照先の項目の題名で、参照が空なら書き手は無い（公開側でサイトの組織にする）。
+ */
+export function cmsDetailArticle(bindings: CmsPageBindingsDocument, source: CmsPageBindingSource, selection: DetailSelection): CmsDetailArticle | undefined {
+  const detail = bindings.detail, seo = detail?.seo;
+  if (!detail || !seo || !seo.datePublished && !seo.dateModified && !seo.author) return undefined;
+  const item = selectedDetailItem(detail, source.items, selection);
+  if (!item) return undefined;
+  const date = (ids: readonly string[] | undefined) => ids?.map((id) => item.values[id]).find(isIsoTimestamp);
+  const datePublished = date(seo.datePublished), dateModified = date(seo.dateModified) ?? datePublished;
+  let author: CmsDetailArticle["author"];
+  if (seo.author) {
+    const field = source.schema.collections.find(({ id }) => id === item.collectionId)?.fields.find(({ fieldId }) => fieldId === seo.author!.fieldId);
+    const value = item.values[seo.author.fieldId], ids = Array.isArray(value) ? value : [value];
+    const referenced = field?.type === "reference" ? ids.flatMap((id) => typeof id === "string"
+      ? source.items.filter((entry) => entry.collectionId === field.collectionId && entry.itemId === id) : [])[0] : undefined;
+    const titleField = referenced ? source.schema.collections.find(({ id }) => id === referenced.collectionId)?.titleField : undefined;
+    const title = referenced && titleField ? referenced.values[titleField] : undefined;
+    const name = typeof title === "string" ? clip(oneLine(title), 300) : "";
+    if (referenced && name) {
+      const rule = seo.author.organization, kinds = rule ? referenced.values[rule.fieldId] : undefined;
+      author = { type: rule && Array.isArray(kinds) && kinds.includes(rule.includes) ? "Organization" : "Person", name };
+    }
+  }
+  const article = { ...(datePublished ? { datePublished } : {}), ...(dateModified ? { dateModified } : {}), ...(author ? { author } : {}) };
+  return Object.keys(article).length ? article : undefined;
+}
+
 /** Composes renderer input using only the supplied release, or the individually authorized preview revisions. */
 export function resolveCmsPageBindings(page: PageDocument, input: unknown, source: CmsPageBindingSource, options: ProjectionOptions = {}): PageDocument | null {
   const bindings = parseCmsPageBindings(input, page), { schema, items } = source;
@@ -523,11 +607,8 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
   if (problems[0]) fail(problems[0].path ?? "$bindings", problems[0].message);
   if (items.some((item) => item.siteId !== page.siteId || item.locale !== page.locale || item.schemaRevision !== schema.schemaRevision)) fail("$bindings", "CMS item scope mismatch");
   const detail = bindings.detail, selection = options.detail;
-  const matching = detail && selection ? items.filter((item) => matchesCmsPageDetailItem(detail, item) && ("slug" in selection
-    ? item.values[detail.slugFieldId] === selection.slug : item.itemId === selection.itemId)) : [];
-  if (matching.length > 1) fail("$bindings.detail", "ambiguous CMS detail item");
-  if (detail && !matching.length) return null;
-  const detailItem = matching[0];
+  const detailItem = detail && selection ? selectedDetailItem(detail, items, selection) : undefined;
+  if (detail && !detailItem) return null;
   const lists = new Map(bindings.lists.map((list) => [list.templateNodeId, list]));
   // 「もっとみる」の見た目に使う要素。元の位置には出さない。
   const moreButtons = new Map(bindings.lists.flatMap((list) => list.more && list.moreButtonNodeId

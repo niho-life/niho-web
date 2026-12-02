@@ -112,7 +112,15 @@ Studio の PageEditor は CMS list と detail を `CmsPageBindingsDocument` side
 
 同じコレクションの詳細を別々の URL 配下へ出す場合は、任意の `detail.filter` で複数選択の選択肢を指定できます。`{ fieldId, includes }` は選択肢を含む項目を公開し、`{ fieldId, excludes }` は値が空の項目を含め、その選択肢を含まない項目を公開します。詳細のプレビューも同じ条件を使います。別言語のページに取り込んだ既存の結び付けは、CLI で読み取り・変更・公開できます。
 
-詳細の結び付けは、任意の `detail.seo` で head を項目ごとの値にできます。`{ title?: string[], titleSuffix?: string, description?: string[], image?: string[] }` で、配列は field ID を 1〜4 件、順に見て最初の空でない値を使います（title・description は文字の field、image は image 型の field）。`titleSuffix`（1〜60 文字）は、`title` の先頭以外の field の値を使ったときだけ後ろに付きます（`title` に 2 件以上が必要）。title がどれも空ならテンプレートのページの題名のままです。description がどれも空なら本文の冒頭の抜粋（項目の最初の richText、無ければ副題以外の最初の長文）を使い、テンプレートのページの説明は使いません。title にサイト名は付けません。title は 300 文字で切ります。description と抜粋は約 120 字で切り、切ったときは「…」を付けます。一覧と関連記事のカードで collection の副題（`subtitleField`）に結び付けた文字が空なら、同じ抜粋を出します。`hideWhenEmpty` もこの値で判定します。OG 画像の代替文は title です。テンプレートの構造化データに Article があれば、`headline`・`image`・`url`（詳細の URL）が項目の値になります。公開日時・更新日時は、リリースの記録に項目ごとの日時が無いため出しません。GUI に編集画面はなく、`niho-edit --studio` の結び付けか取り込みで設定します。
+詳細の結び付けは、任意の `detail.seo` で head を項目ごとの値にできます。`{ title?: string[], titleSuffix?: string, description?: string[], image?: string[] }` で、配列は field ID を 1〜4 件、順に見て最初の空でない値を使います（title・description は文字の field、image は image 型の field）。`titleSuffix`（1〜60 文字）は、`title` の先頭以外の field の値を使ったときだけ後ろに付きます（`title` に 2 件以上が必要）。title がどれも空ならテンプレートのページの題名のままです。description がどれも空なら本文の冒頭の抜粋（項目の最初の richText、無ければ副題以外の最初の長文）を使い、テンプレートのページの説明は使いません。title にサイト名は付けません。title は 300 文字で切ります。description と抜粋は約 120 字で切り、切ったときは「…」を付けます。一覧と関連記事のカードで collection の副題（`subtitleField`）に結び付けた文字が空なら、同じ抜粋を出します。`hideWhenEmpty` もこの値で判定します。OG 画像の代替文は title です。テンプレートの構造化データに Article があれば、`headline`・`image`・`url`（詳細の URL）が項目の値になります。
+
+Article の日付と書き手は、`detail.seo` の `datePublished?: string[]`・`dateModified?: string[]`（datetime 型の field）と `author?: { fieldId, organization?: { fieldId, includes } }` で項目の値から出します。
+- 日付は、配列の順に最初に値のある field を使います。`dateModified` が空なら `datePublished` と同じ値です。どちらも空なら出しません。
+- `author.fieldId` は参照の field で、参照先の先頭の項目の題名を `author.name` にします。参照先が `organization` の複数選択に選択肢を持てば `Organization`、持たなければ `Person` です。
+- 書き手が無い項目は、サイト設定の組織（`#organization`）を書き手にします。組織があれば `publisher` も組織です。
+- どの値も項目のデータとサイト設定だけから決めるので、公開し直しても HTML は変わりません。公開した時刻は使いません。
+
+GUI に編集画面はなく、`niho-edit --studio` の結び付けか取り込みで設定します。
 
 Studio の「ページ設定」で「団体の紹介」「人物の紹介」を選ぶと、CMS 詳細で `ProfilePage` が出ます。`meta.structuredData` の ID はそれぞれ `profileOrganization` と `profilePerson` で、`mainEntity` は `Organization` または `Person` です。名前・説明・画像は項目の `detail.seo` を反映した title・description・OG 画像を使います。名前は項目の値が空ならテンプレートの題名、説明は上の順で決め、説明と画像にはサイト設定の既定値も適用します。URL は項目の公開 URL です。
 
@@ -124,7 +132,7 @@ Studio の固定ページ設定では `localBusiness`・`faqPage`・`place` も�
 
 Studio の CMS 一覧は、現在の定義と項目の値が公開版と一致する項目を「公開中」と表示する。同じ値を保存し直した場合も、表示と未公開の変更一覧が一致する。CMS の定義が変わったときは、新しい定義での公開が必要な項目を「変更あり」と表示する。
 
-GUI の「公開する」と CLI の `cms.publish-now` は、ページの公開と同じく公開要求の中で反映まで終えます（最大500項目の release も同じ）。反映できなかった公開だけが outbox に残り、Cron が再試行します。GUI は反映待ちと完了を公開ボタンの近くに出し、完了まで状態を読み直します。項目の値は、本文をリッチテキスト、選択肢と参照を名前、タグを札、日時を日付と時刻で編集します。本文への画像の追加は未対応で、画像は画像の欄から選びます。オーナーは「コレクションの設定」で、コレクションの名前・一覧の URL・並び順・タイトルと項目の URL と一覧の説明に使う欄、フィールドの名前・種類・必須・補足・種類ごとの設定を編集し、「定義を保存」の1回で反映します。全項目を新しい定義へ移せないときだけ理由と入力欄を出し、削除や種類の変更で値が消える・変わるフィールドは保存ボタンの近くに出します。API キー・表示位置・選択肢 ID・利用できる操作・画像の欄などは GUI に出さず、保存しても値を保ちます（変えるときは CLI の `cms-schema-save`）。
+GUI の「公開する」と CLI の `cms.publish-now` は、ページの公開と同じく公開要求の中で反映まで終えます（最大500項目の release も同じ）。反映できなかった公開だけが outbox に残り、Cron が再試行します。GUI は反映待ちと完了を公開ボタンの近くに出し、完了まで状態を読み直します。項目の値は、本文をリッチテキスト、選択肢と参照を名前、タグを札、日時を日付と時刻で編集します。本文への画像の追加は未対応で、画像は画像の欄から選びます。オーナーは「コレクションの設定」で、コレクションの名前と一覧の URL（並び順・タイトルと項目の URL と一覧の説明に使う欄は「そのほかの設定」）と、フィールドを1行ずつ（名前・種類・必須・並べ替え・削除。補足と種類ごとの設定は「詳細」）編集し、「保存」の1回で反映します。全項目を新しい定義へ移せないときだけ理由と入力欄を出し、削除や種類の変更で値が消える・変わるフィールドは保存ボタンの近くに出します。API キー・表示位置・選択肢 ID・利用できる操作・画像の欄などは GUI に出さず、保存しても値を保ちます（変えるときは CLI の `cms-schema-save`）。一覧と状態は、画面を開いたとき・保存や公開の後・画面に戻ったときに読み直し、更新のボタンは置きません。予約は「公開する」の横の ▾（「日時を指定して公開」）から行います。
 
 CLI からの項目公開は `cms.publish-now` に項目版と operation ID を渡す1要求で受領します。同じ actor・ID・入力の再送は同じ受領結果を返します。`cms.operation-status` は公開ジョブの結果を返します。公開予約・複数項目の選択・定義移行は CMS v2 の各操作で扱います。
 

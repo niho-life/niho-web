@@ -34,7 +34,7 @@ const migrationDirectory = new URL("../studio/migrations/", import.meta.url);
 const migrations = await Promise.all((await readdir(migrationDirectory)).filter((name) => name.endsWith(".sql")).sort().map((name) => readFile(new URL(name, migrationDirectory), "utf8")));
 const bundle = await build({
   stdin: {
-    contents: 'export { default } from "./studio/worker.ts"; export { publishedSiteRequest } from "./studio/managed-publication.ts"; export { managedCmsApi } from "./studio/managed-cms.ts"; export { CmsStore } from "./studio/managed-cms-store.ts"; export { releaseImpacts } from "./studio/managed-cms-release.ts"; export { initializePublicNihoEmbeds } from "./studio/public-niho-embeds.ts"; export { managedPublicBlocks, planManagedPublicRender } from "./studio/managed-public-policy.ts"; export { renderManagedPage } from "./studio/managed-page-publication.ts"; export { emptyManagedPublicPolicy } from "./studio/managed-embed-contract.ts"; export { inspectManagedHtmlSeo } from "./src/managed-html-seo-checks.ts";',
+    contents: 'export { default } from "./studio/worker.ts"; export { publishedSiteRequest } from "./studio/managed-publication.ts"; export { managedCmsApi } from "./studio/managed-cms.ts"; export { CmsStore } from "./studio/managed-cms-store.ts"; export { releaseImpacts } from "./studio/managed-cms-release.ts"; export { initializePublicNihoEmbeds } from "./studio/public-niho-embeds.ts"; export { managedPublicBlocks, planManagedPublicRender } from "./studio/managed-public-policy.ts"; export { renderManagedPage } from "./studio/managed-page-publication.ts"; export { emptyManagedPublicPolicy } from "./studio/managed-embed-contract.ts"; export { inspectManagedHtmlSeo } from "./src/managed-html-seo-checks.ts"; export { readImageDimensions, studioAssetDimensions } from "./studio/managed-assets.ts";',
     resolveDir: fileURLToPath(new URL("..", import.meta.url))
   },
   bundle: true, format: "esm", platform: "node", target: "node22", write: false,
@@ -42,7 +42,7 @@ const bundle = await build({
   banner: { js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(`${process.cwd()}/studio-worker-test.mjs`);' }
 });
 const { default: worker, publishedSiteRequest, managedCmsApi, CmsStore, initializePublicNihoEmbeds, managedPublicBlocks, planManagedPublicRender, emptyManagedPublicPolicy,
-  renderManagedPage, inspectManagedHtmlSeo, releaseImpacts } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
+  renderManagedPage, inspectManagedHtmlSeo, releaseImpacts, readImageDimensions, studioAssetDimensions } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const jwk = { ...publicKey.export({ format: "jwk" }), kid: "managed-test", alg: "RS256", use: "sig" };
 
@@ -434,6 +434,57 @@ test("published URL images take width and height from the site's asset records w
     [["2048", "1365"], ["10", "20"], [null, null], ["640", "480"], ["320", "240"]], "a site path and its full URL are the same image");
 });
 
+test("published image candidates stop at the image's own width when the asset records know it", () => {
+  const media = "https://kamakura-media.niho.life", reference = { provider: "kamakura-source", id: "thumb" };
+  const image = (id, extra) => ({ type: "element", id, tag: "img", attrs: { alt: id }, ...extra, children: [] });
+  const document = { schemaVersion: 1, siteId: "kamakura", pageId: "home", locale: "ja", revision: 1, title: "画像", tokens: {}, body: [
+    image("thumb", { asset: reference }), image("body", { attrs: { alt: "body", src: `${media}/studio/body.jpg` } }),
+    image("tiny", { attrs: { alt: "tiny", src: `${media}/studio/tiny.png` } }), image("unknown", { attrs: { alt: "unknown", src: `${media}/studio/unknown.jpg` } })
+  ] };
+  const policy = emptyManagedPublicPolicy();
+  policy.resourceOrigins = [media];
+  const plan = planManagedPublicRender(document, policy, "https://site.example.test", [],
+    [{ reference, url: `${media}/studio/thumb.webp`, width: 327, height: 327, altText: "" }], undefined,
+    new Map([[`${media}/studio/body.jpg`, { width: 2048, height: 1365 }], [`${media}/studio/tiny.png`, { width: 96, height: 96 }]]));
+  const widths = (id) => plan.imageHints[id].srcSet.split(", ").map((candidate) => Number(candidate.split(" ")[1].slice(0, -1)));
+  assert.deepEqual(widths("thumb"), [320, 327]);
+  assert.deepEqual(widths("body"), [320, 640, 960, 1280, 1920, 2048]);
+  assert.deepEqual(widths("tiny"), [96]);
+  assert.deepEqual(widths("unknown"), [320, 640, 960, 1280, 1920, 2560], "without a known width the candidates stay as before");
+});
+
+test("Studio uploads record the size of the primary AVIF image", () => {
+  const u32 = (value) => [value >>> 24 & 255, value >>> 16 & 255, value >>> 8 & 255, value & 255], u16 = (value) => [value >>> 8 & 255, value & 255];
+  const box = (type, body) => [...u32(8 + body.length), ...[...type].map((character) => character.charCodeAt(0)), ...body];
+  const full = (type, body, version = 0, flags = 0) => box(type, [version, flags >>> 16 & 255, flags >>> 8 & 255, flags & 255, ...body]);
+  const ispe = (width, height) => full("ispe", [...u32(width), ...u32(height)]);
+  const avif = (primary) => new Uint8Array([
+    ...box("ftyp", [..."avif"].map((character) => character.charCodeAt(0)).concat(u32(0))),
+    ...full("meta", [
+      ...full("pitm", u16(primary)),
+      ...box("iprp", [
+        ...box("ipco", [...ispe(1600, 900), ...ispe(4000, 3000)]),
+        // item 1 → ispe 1（1600×900）、item 2（透明度などの補助）→ ispe 2（4000×3000）
+        ...full("ipma", [...u32(2), ...u16(1), 1, 0x81, ...u16(2), 1, 0x02])
+      ])
+    ]),
+    ...box("mdat", [...[..."ispe"].map((character) => character.charCodeAt(0)), 0, 0, 0, 0, ...u32(9999), ...u32(9999)])
+  ]);
+  assert.deepEqual(readImageDimensions(avif(1), "image/avif"), { width: 1600, height: 900 }, "the primary item's size, not the largest one");
+  assert.deepEqual(readImageDimensions(avif(2), "image/avif"), { width: 4000, height: 3000 });
+  assert.equal(readImageDimensions(avif(3), "image/avif"), null, "an unknown primary item has no size");
+  assert.equal(readImageDimensions(avif(1).subarray(0, 40), "image/avif"), null);
+});
+
+test("Studio upload sizes are looked up by their public URL and by their site path", async () => {
+  const db = { prepare() { return { bind() { return this; }, async all() {
+    return { success: true, results: [{ asset_id: `img_${"b".repeat(24)}`, mime_type: "image/webp", width: 1200, height: 800 }] }; } }; } };
+  const entries = await studioAssetDimensions(db, "site", "https://sites.example");
+  assert.deepEqual(entries.map(([url]) => url), [`https://sites.example/_niho/assets/img_${"b".repeat(24)}.webp`, `/_niho/assets/img_${"b".repeat(24)}.webp`]);
+  assert.deepEqual(entries[0][1], { width: 1200, height: 800 });
+  assert.deepEqual(await studioAssetDimensions(db, "site", undefined), []);
+});
+
 test("published Kamakura images select a request-sized version and negotiated modern format", async () => {
   const mediaOrigin = "https://kamakura-media.niho.life", reference = { provider: "kamakura-source", id: "cover" };
   const mediaUrl = `${mediaOrigin}/uploads/cover.jpg`, assetUrl = `${mediaOrigin}/uploads/asset.webp`;
@@ -462,7 +513,8 @@ test("published Kamakura images select a request-sized version and negotiated mo
   assert.equal(explicitLazyImage?.hasAttribute("fetchpriority"), false, "an explicitly lazy image does not consume the high-priority slot");
   assert.equal(explicitLazyImage?.getAttribute("decoding"), "async");
   assert.equal(assetImage?.getAttribute("src"), `${mediaOrigin}/cdn-cgi/image/width=auto,format=auto/uploads/asset.webp`);
-  assert.equal(assetImage?.getAttribute("srcset"), [320, 640, 960, 1280, 1920, 2560].map((width) => `${mediaOrigin}/cdn-cgi/image/width=${width},format=auto/uploads/asset.webp ${width}w`).join(", "));
+  // 素材の幅（800px）より広い候補は出さない。
+  assert.equal(assetImage?.getAttribute("srcset"), [320, 640, 800].map((width) => `${mediaOrigin}/cdn-cgi/image/width=${width},format=auto/uploads/asset.webp ${width}w`).join(", "));
   assert.equal(assetImage?.getAttribute("sizes"), "100vw");
   assert.equal(assetImage?.getAttribute("fetchpriority"), "high");
   assert.equal(assetImage?.hasAttribute("loading"), false);
@@ -1046,6 +1098,12 @@ testWithD1("managed SEO renders alternates and JSON-LD, publishes discovery file
   const slash = await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/about/`);
   assert.equal(slash.status, 301);
   assert.equal(slash.headers.get("Location"), `${PUBLIC_ORIGIN}/s/seo-fixture/about`);
+  for (const [legacyPath, canonicalPath] of [["/index.html", "/"], ["/about.html?from=old", "/about?from=old"], ["/ABOUT.HTML", "/about"], ["/en/index.html", "/en"]]) {
+    const legacyHtml = await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture${legacyPath}`);
+    assert.equal(legacyHtml.status, 301, `${legacyPath} moves to the URL without .html`);
+    assert.equal(legacyHtml.headers.get("Location"), `${PUBLIC_ORIGIN}/s/seo-fixture${canonicalPath}`, legacyPath);
+  }
+  assert.equal((await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/missing.html`)).status, 404, "an .html URL without a page stays 404");
   const redirectBeforeMove = await body(await h.send(MANAGEMENT_ORIGIN, "GET", redirectsPath), 200);
   assert.deepEqual(redirectBeforeMove.redirects, firstRedirects);
   const move = { action: "update", target: { siteId: site.siteId, pageId: aboutCreated.page.pageId, locale: "ja" }, title: "About", path: "/about-us" };
@@ -1070,6 +1128,9 @@ testWithD1("managed SEO renders alternates and JSON-LD, publishes discovery file
   const legacy = await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/legacy-page`);
   assert.equal(legacy.status, 301);
   assert.equal(legacy.headers.get("Location"), `${PUBLIC_ORIGIN}/s/seo-fixture/about-us`);
+  const movedHtml = await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/about.html`);
+  assert.equal(movedHtml.status, 301);
+  assert.equal(movedHtml.headers.get("Location"), `${PUBLIC_ORIGIN}/s/seo-fixture/about-us`, "an .html URL follows the redirect in one hop");
   const conflictPage = await pageChange((method, suffix, input) => h.send(MANAGEMENT_ORIGIN, method, api + suffix, input),
     { action: "create", siteId: site.siteId, locale: "ja", title: "Redirect source", path: "/route-conflict" });
   const conflictDraft = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${api}/${conflictPage.page.pageId}`), 200);
@@ -5275,7 +5336,11 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
   };
   const schema = await site.read("cms.schema.read"), { routeTableRevision } = await site.read("cms.release.current");
   const definition = structuredClone(schema);
-  definition.collections[0].fields.push({ fieldId: "cover", key: "cover", type: "image", label: "表紙", placement: "main" });
+  definition.collections[0].fields.push({ fieldId: "cover", key: "cover", type: "image", label: "表紙", placement: "main" },
+    { fieldId: "published", key: "published", type: "datetime", label: "公開日", placement: "side" },
+    { fieldId: "updated", key: "updated", type: "datetime", label: "更新日", placement: "side" },
+    { fieldId: "writer", key: "writer", type: "reference", multiple: false, collectionId: "posts", label: "書き手", placement: "side" },
+    { fieldId: "kinds", key: "kinds", type: "select", multiple: true, options: [{ id: "org", label: "組織" }], label: "種別", placement: "side" });
   const { plan } = await site.read("cms.schema.plan", { expectedSchemaRevision: schema.schemaRevision,
     routeTableVersions: [{ locale: "ja", revision: routeTableRevision }], replacements: [], nextSchema: definition });
   const { result: { schemaRevision } } = await site.read("cms.schema.apply", { operationId: plan.operationId, confirmationToken: plan.confirmationToken });
@@ -5283,8 +5348,10 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
   const cover = { provider: asset.provider, id: asset.id };
   const items = [];
   for (const [title, slug, body] of [["Alpha", "alpha", "SEO題名 Alpha"], ["Beta", "beta", ""]]) {
-    items.push((await site.read("cms.items.save", { ...versioned(await createDraft(site, schemaRevision)), values: { title, slug, body, ...(slug === "alpha" ? { cover } : {}) } }, { headers: headers() })).item);
+    items.push((await site.read("cms.items.save", { ...versioned(await createDraft(site, schemaRevision)), values: { title, slug, body,
+      ...(slug === "alpha" ? { cover, published: "2026-10-01T09:00:00+09:00", kinds: ["org"] } : { updated: "2026-10-03T09:00:00+09:00" }) } }, { headers: headers() })).item);
   }
+  items[1] = (await site.read("cms.items.save", { ...versioned(items[1]), values: { ...items[1].values, writer: [items[0].itemId] } }, { headers: headers() })).item;
   await site.read("cms.release.apply", await releasePlan(site, schemaRevision, null, items));
   await h.cron();
   const list = await createPage("記事の一覧", "/articles");
@@ -5315,8 +5382,13 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
   const bad = await browser("PUT", "/" + page.pageId + "/draft", { expectedVersion: detail.version, document,
     cmsBindings: bindings({ title: ["title"], image: ["title"] }) });
   assert.equal(bad.status, 422, "an image binding to a text field is rejected");
+  assert.equal((await browser("PUT", "/" + page.pageId + "/draft", { expectedVersion: detail.version, document,
+    cmsBindings: bindings({ title: ["title"], datePublished: ["title"] }) })).status, 422, "a date binding to a text field is rejected");
+  assert.equal((await browser("PUT", "/" + page.pageId + "/draft", { expectedVersion: detail.version, document,
+    cmsBindings: bindings({ title: ["title"], author: { fieldId: "title" } }) })).status, 422, "the author needs a reference field");
   await body(await browser("PUT", "/" + page.pageId + "/draft", { expectedVersion: detail.version, document,
-    cmsBindings: bindings({ title: ["body", "title"], titleSuffix: " | 活動", description: ["body"], image: ["cover"] }) }), 200);
+    cmsBindings: bindings({ title: ["body", "title"], titleSuffix: " | 活動", description: ["body"], image: ["cover"],
+      datePublished: ["published"], dateModified: ["updated"], author: { fieldId: "writer", organization: { fieldId: "kinds", includes: "org" } } }) }), 200);
   await publish("changed");
   const head = async (path) => {
     const response = await lookup(path);
@@ -5345,7 +5417,14 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
   assert.equal(beta.article.headline, "Beta | 活動");
   assert.equal(alpha.article.url, alpha.canonical);
   assert.equal(beta.article.url, beta.canonical);
-  assert.equal("datePublished" in alpha.article, false, "the release record has no per-item dates");
+  const organizationRef = { "@id": PUBLIC_ORIGIN + "/#organization" };
+  assert.equal(alpha.article.datePublished, "2026-10-01T09:00:00+09:00");
+  assert.equal(alpha.article.dateModified, "2026-10-01T09:00:00+09:00", "an item without an update date uses the published date");
+  assert.deepEqual(alpha.article.author, organizationRef, "an item without a writer is written by the site organization");
+  assert.deepEqual(alpha.article.publisher, organizationRef);
+  assert.equal("datePublished" in beta.article, false, "dates come only from the item");
+  assert.equal(beta.article.dateModified, "2026-10-03T09:00:00+09:00");
+  assert.deepEqual(beta.article.author, { "@type": "Organization", name: "Alpha" }, "the writer's kind decides Person or Organization");
   const siteUrl = PUBLIC_ORIGIN + "/s/seo-detail";
   const crumbs = (...items) => items.map(([name, path], index) => ({ "@type": "ListItem", position: index + 1, name, item: siteUrl + path }));
   const home = ["CMS Fixture", "/"], listCrumb = ["記事の一覧", "/articles"], itemCrumb = ["SEO題名 Alpha", "/articles/alpha"];
@@ -5380,7 +5459,9 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
   assert.match(genericAlpha.headers.get("Location"), /\/articles\/alpha$/u);
 
   await publish("all");
-  assert.deepEqual((await head("/articles/alpha")).breadcrumbs, alpha.breadcrumbs);
+  const republished = await head("/articles/alpha");
+  assert.deepEqual(republished.breadcrumbs, alpha.breadcrumbs);
+  assert.deepEqual(republished.article, alpha.article, "republishing keeps the Article dates and writer");
   // niho-edit --studio read/save use this client and retain the CMS bindings on a metadata-only edit.
   const snapshot = await client.read(page);
   const saved = await client.save(page, snapshot.version, { ...snapshot.document,
@@ -5482,8 +5563,8 @@ testWithD1("Studio image library uploads, publishes pages and CMS images, and de
   const pageHtml = await page.text();
   const image = new JSDOM(pageHtml).window.document.querySelector('[data-nw-node="library-image"]');
   assert.equal(image.getAttribute("src"), url);
-  assert.equal(image.getAttribute("srcset"), [320, 640, 960, 1280, 1920, 2560]
-    .map((width) => `${PUBLIC_ORIGIN}/cdn-cgi/image/width=${width},format=auto/_niho/assets/${asset.id}.png ${width}w`).join(", "));
+  assert.equal(image.getAttribute("srcset"), [320, 640]
+    .map((width) => `${PUBLIC_ORIGIN}/cdn-cgi/image/width=${width},format=auto/_niho/assets/${asset.id}.png ${width}w`).join(", "), "the upload is 640px wide");
   assert.match(page.headers.get("Content-Security-Policy"), /img-src[^;]*'self'/u);
 
   // CMS: the uploaded asset is an image field value and a gallery entry.
@@ -5534,7 +5615,7 @@ testWithD1("Studio image srcset is off unless resizing is enabled and keeps anim
     const document = { schemaVersion: 1, siteId: "s", pageId: "home", locale: "ja", revision: 1, title: "T", tokens: {},
       body: [{ type: "element", id: "img", tag: "img", asset: reference, attrs: { alt: "A" }, children: [] }] };
     return planManagedPublicRender(document, emptyManagedPublicPolicy(), origin, [],
-      [{ reference, url: `${origin}/_niho/assets/${id}.${extension}`, width: 10, height: 10, altText: "" }], resizeOrigin).imageHints.img;
+      [{ reference, url: `${origin}/_niho/assets/${id}.${extension}`, width: 4000, height: 3000, altText: "" }], resizeOrigin).imageHints.img;
   };
   assert.equal(render("png", undefined).srcSet, undefined);
   assert.match(render("webp", origin).srcSet, new RegExp(`^${origin}/cdn-cgi/image/width=320,format=auto/_niho/assets/${id}\\.webp 320w, `, "u"));
