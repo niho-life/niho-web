@@ -23,7 +23,7 @@ import type { EditingPageApplied } from "../src/editing-page-operations.js";
 import { normalizePageChange, pageChangeProblems } from "../src/editor-model.js";
 import type { EditorPage, EditorPageChange, EditorPublishPageInput } from "../src/editor-types.js";
 import { matchesTemplatePath, validatePagePath } from "../src/pages.js";
-import { emptyManagedPublicPolicy, managedBlockContracts, parseManagedPublicPolicy, registeredNihoEmbed } from "./managed-embed-contract.js";
+import { managedBlockContracts, parseManagedPublicPolicy, readManagedPublicPolicy, registeredNihoEmbed } from "./managed-embed-contract.js";
 import type { ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { parseManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
 import { parseManagedSiteRedirects, type ManagedSiteRedirect } from "../src/managed-site-redirects.js";
@@ -266,7 +266,7 @@ async function managedPublicSettings(request: Request, db: ManagedD1, actor: Man
     const row = await db.prepare(`SELECT public_policy_json, public_policy_version FROM managed_sites WHERE site_id = ?1 AND ${ownerScope}`)
       .bind(siteId, projectId, actor.subject).first<{ public_policy_json: string; public_policy_version: string }>();
     if (!row) return json({ error: "forbidden" }, 403);
-    const settings = parseManagedPublicPolicy(JSON.parse(row.public_policy_json), origin);
+    const settings = parseManagedPublicPolicy(JSON.parse(row.public_policy_json), origin, { ignoreUnknownKeys: true });
     return settings ? json({ settings, version: row.public_policy_version }) : json({ error: "invalid_settings" }, 500);
   }
   if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
@@ -280,7 +280,7 @@ async function managedPublicSettings(request: Request, db: ManagedD1, actor: Man
     const current = await db.prepare(`SELECT public_policy_json FROM managed_sites WHERE site_id = ?1 AND ${ownerScope}`)
       .bind(siteId, projectId, actor.subject).first<{ public_policy_json: string }>();
     try {
-      const currentPolicy = current && parseManagedPublicPolicy(JSON.parse(current.public_policy_json), origin);
+      const currentPolicy = current && parseManagedPublicPolicy(JSON.parse(current.public_policy_json), origin, { ignoreUnknownKeys: true });
       if (currentPolicy) settingsInput = { ...settingsInput,
         seo: { ...currentPolicy.seo, ...(Object.hasOwn(settingsInput, "ga4MeasurementId") ? { ga4MeasurementId: (settingsInput as Record<string, unknown>).ga4MeasurementId as string | null } : {}) } };
     } catch { return json({ error: "invalid_settings" }, 500); }
@@ -302,7 +302,7 @@ async function managedPublicSeoSettings(request: Request, db: ManagedD1, actor: 
       .bind(siteId, projectId, actor.subject).first<{ public_policy_json: string; public_policy_version: string }>();
     if (!row) return json({ error: "forbidden" }, 403);
     try {
-      const policy = parseManagedPublicPolicy(JSON.parse(row.public_policy_json), origin);
+      const policy = parseManagedPublicPolicy(JSON.parse(row.public_policy_json), origin, { ignoreUnknownKeys: true });
       return policy ? json({ settings: policy.seo, version: row.public_policy_version }) : json({ error: "invalid_settings" }, 500);
     } catch { return json({ error: "invalid_settings" }, 500); }
   }
@@ -316,7 +316,7 @@ async function managedPublicSeoSettings(request: Request, db: ManagedD1, actor: 
   if (!current) return json({ error: "forbidden" }, 403);
   let policy: ManagedPublicPolicy;
   try {
-    const parsed = parseManagedPublicPolicy(JSON.parse(current.public_policy_json), origin);
+    const parsed = parseManagedPublicPolicy(JSON.parse(current.public_policy_json), origin, { ignoreUnknownKeys: true });
     if (!parsed) return json({ error: "invalid_settings" }, 500);
     policy = { ...parsed, seo };
     if (!parseManagedPublicPolicy(policy, origin)) return json({ error: "invalid_settings" }, 422);
@@ -462,7 +462,7 @@ async function registerManagedEmbed(request: Request, db: ManagedD1, actor: Mana
   if (!url) return json({ error: "invalid_embed_url" }, 422);
   const policyRow = await db.prepare("SELECT public_policy_json, public_policy_version FROM managed_sites WHERE site_id = ?1")
     .bind(row.site_id).first<{ public_policy_json: string; public_policy_version: string }>();
-  const policy = policyRow && parseManagedPublicPolicy(JSON.parse(policyRow.public_policy_json), origin);
+  const policy = policyRow && parseManagedPublicPolicy(JSON.parse(policyRow.public_policy_json), origin, { ignoreUnknownKeys: true });
   if (!policy?.frameOrigins.includes(url.origin)) return json({ error: "embed_origin_not_allowed" }, 422);
   const refId = opaqueId("emb");
   const [result] = await db.batch([db.prepare(`INSERT INTO managed_embed_connections (site_id, page_id, locale, ref_id, parent_origin, public_path, src)
@@ -1551,7 +1551,7 @@ async function prepareManagedPublishedPageMutation(store: CmsStore, edition: Man
         readDocument: () => readPageSource(store, pinned, styles.styles) });
     } catch (error) { throw new ManagedPagePublicationError(base.origin + prefix + path, { cause: error }); }
   }
-  const policy = parseManagedPublicPolicy(edition.manifest?.publicPolicy ?? JSON.parse(edition.policyJson), base.origin) ?? emptyManagedPublicPolicy();
+  const policy = readManagedPublicPolicy(edition.manifest?.publicPolicy ?? JSON.parse(edition.policyJson), base.origin);
   const cms = await prepareManagedCmsStaticRoutes({ snapshots, previousRoutes, origin: base.origin, prefix, siteName: edition.siteName, policy,
     detailRoutes: managedCmsDetailRoutes(targets), studioAssetsForUrls: (urls) => store.studioAssetsForUrls(siteId, urls) });
   const prepared = await prepareManagedPagePublicationBatch({ store, siteId, targets, replacePages: [], replaceAll: true,
@@ -1585,7 +1585,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
       // created a manifest using the shared public origin.
       if (edition.publicDomain !== null) return { status: "conflict" };
       const policyOrigin = new URL(verificationBase!).origin;
-      const policy = parseManagedPublicPolicy(JSON.parse(edition.policyJson), policyOrigin);
+      const policy = parseManagedPublicPolicy(JSON.parse(edition.policyJson), policyOrigin, { ignoreUnknownKeys: true });
       if (policy?.seo.robotsPolicy !== "noindex") return { status: "conflict" };
     } catch { return { status: "conflict" }; }
   }
@@ -1840,8 +1840,8 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
       } catch (error) { throw new ManagedPagePublicationError(base.origin + prefix + path, { cause: error }); }
     }
     const policyMode = publishShared ? "current" : "published";
-    const policy = parseManagedPublicPolicy(policyMode === "published" && edition.manifest?.publicPolicy
-      ? edition.manifest.publicPolicy : JSON.parse(edition.policyJson), base.origin) ?? emptyManagedPublicPolicy();
+    const policy = readManagedPublicPolicy(policyMode === "published" && edition.manifest?.publicPolicy
+      ? edition.manifest.publicPolicy : JSON.parse(edition.policyJson), base.origin);
     const includeCmsRoute = selectiveRebuild ? (route: { readonly kind?: string; readonly locale: string; readonly collectionId?: string; readonly itemId?: string; readonly path?: string }) =>
       !!cmsChanges?.collections.size && cmsStaticRouteAffected(route, cmsChanges!)
       || !!route.path && selectedPagePaths.some(({ locale, path }) => locale === route.locale
@@ -1992,7 +1992,7 @@ export async function prepareManagedCmsPublication(store: CmsStore, site: Site, 
     } catch (error) { throw new ManagedPagePublicationError(base.origin + prefix + path, { cause: error }); }
   }
 
-  const policy = parseManagedPublicPolicy(manifest?.publicPolicy ?? JSON.parse(state.public_policy_json), base.origin) ?? emptyManagedPublicPolicy();
+  const policy = readManagedPublicPolicy(manifest?.publicPolicy ?? JSON.parse(state.public_policy_json), base.origin);
   const includeCmsRoute = (routeCandidate: { readonly kind?: string; readonly collectionId?: string }) =>
     cmsStaticRouteAffected(routeCandidate, cmsChanges);
   const cms = await prepareManagedCmsStaticRoutes({ snapshots, previousRoutes: manifest?.routes ?? [], updatedLocale: next.locale,

@@ -15,6 +15,7 @@ import { renderPageToHtml } from "../dist/server.js";
 import { readReleaseSettings, registeredManagedSite, registeredManagedSiteQuery, smokeStudio } from "../studio/release.mjs";
 import { createPageEditingApiClient, EditingApiClientError } from "../dist/editing-client.js";
 import { siteImportDigest } from "../dist/managed-site-import.js";
+import { parseCollectionChooseResult, parseCollectionUploadResult } from "../dist/collection-model.js";
 import { runPull, runPush } from "../cli/niho-edit-sync.mjs";
 
 const { DatabaseSync } = await import("node:sqlite").catch(() => ({}));
@@ -32,7 +33,7 @@ const migrationDirectory = new URL("../studio/migrations/", import.meta.url);
 const migrations = await Promise.all((await readdir(migrationDirectory)).filter((name) => name.endsWith(".sql")).sort().map((name) => readFile(new URL(name, migrationDirectory), "utf8")));
 const bundle = await build({
   stdin: {
-    contents: 'export { default } from "./studio/worker.ts"; export { publishedSiteRequest } from "./studio/managed-publication.ts"; export { managedCmsApi } from "./studio/managed-cms.ts"; export { CmsStore } from "./studio/managed-cms-store.ts"; export { releaseImpacts } from "./studio/managed-cms-release.ts"; export { initializePublicNihoEmbeds } from "./studio/public-niho-embeds.ts"; export { managedPublicBlocks, planManagedPublicRender } from "./studio/managed-public-policy.ts"; export { renderManagedPage } from "./studio/managed-page-publication.ts"; export { emptyManagedPublicPolicy } from "./studio/managed-embed-contract.ts"; export { inspectManagedHtmlSeo } from "./src/managed-html-seo-checks.ts"; export { readImageDimensions, studioAssetDimensions } from "./studio/managed-assets.ts";',
+    contents: 'export { default } from "./studio/worker.ts"; export { publishedSiteRequest } from "./studio/managed-publication.ts"; export { managedCmsApi } from "./studio/managed-cms.ts"; export { CmsStore } from "./studio/managed-cms-store.ts"; export { releaseImpacts } from "./studio/managed-cms-release.ts"; export { initializePublicNihoEmbeds } from "./studio/public-niho-embeds.ts"; export { managedPublicBlocks, planManagedPublicRender } from "./studio/managed-public-policy.ts"; export { renderManagedPage } from "./studio/managed-page-publication.ts"; export { emptyManagedPublicPolicy } from "./studio/managed-embed-contract.ts"; export { inspectManagedHtmlSeo } from "./src/managed-html-seo-checks.ts"; export { readImageDimensions, studioAssetDimensions } from "./studio/managed-assets.ts"; export { managedFontText } from "./studio/managed-public-fonts.ts";',
     resolveDir: fileURLToPath(new URL("..", import.meta.url))
   },
   bundle: true, format: "esm", platform: "node", target: "node22", write: false,
@@ -40,7 +41,7 @@ const bundle = await build({
   banner: { js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(`${process.cwd()}/studio-worker-test.mjs`);' }
 });
 const { default: worker, publishedSiteRequest, managedCmsApi, CmsStore, initializePublicNihoEmbeds, managedPublicBlocks, planManagedPublicRender, emptyManagedPublicPolicy,
-  renderManagedPage, inspectManagedHtmlSeo, releaseImpacts, readImageDimensions, studioAssetDimensions } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
+  renderManagedPage, inspectManagedHtmlSeo, releaseImpacts, readImageDimensions, studioAssetDimensions, managedFontText } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const jwk = { ...publicKey.export({ format: "jwk" }), kid: "managed-test", alg: "RS256", use: "sig" };
 
@@ -784,6 +785,22 @@ testWithD1("published page permits only approved embeds and serves NIHO connecti
   const analyticsScript = /<script>([^<]+)<\/script>/u.exec(html)[1];
   assert.ok(csp.includes(`'sha256-${createHash("sha256").update(analyticsScript).digest("base64")}'`));
   assert.ok(html.includes(`www.googletagmanager.com/gtag/js?id=${measurementId}`));
+  // gtag.js は HTML に script 要素として書かず、load の後に1回だけ足す。config は先に1回だけ積む。
+  assert.doesNotMatch(html, /<script[^>]+src="https:\/\/www\.googletagmanager\.com/u);
+  const tagDom = new JSDOM("<!doctype html><html><head></head><body></body></html>", { runScripts: "outside-only" });
+  const gtagScripts = () => [...tagDom.window.document.querySelectorAll("script[src]")].map((script) => script.src);
+  tagDom.window.eval(analyticsScript);
+  if (tagDom.window.document.readyState !== "complete") {
+    assert.deepEqual(gtagScripts(), [], "gtag.js is not requested before the load event");
+    await new Promise((resolve) => tagDom.window.addEventListener("load", resolve, { once: true }));
+  }
+  await new Promise((resolve) => tagDom.window.setTimeout(resolve, 10));
+  assert.deepEqual(gtagScripts(), [`https://www.googletagmanager.com/gtag/js?id=${measurementId}`]);
+  tagDom.window.dispatchEvent(new tagDom.window.Event("load"));
+  await new Promise((resolve) => tagDom.window.setTimeout(resolve, 10));
+  assert.equal(gtagScripts().length, 1, "a second load event does not add gtag.js again");
+  assert.deepEqual([...tagDom.window.dataLayer].filter((entry) => entry[0] === "config").map((entry) => entry[1]), [measurementId]);
+  tagDom.window.close();
   const resolved = await publicFetch(resolvePath);
   assert.equal(resolved.headers.get("Cache-Control"), "no-store");
   assert.deepEqual(await body(resolved, 200), { src });
@@ -1394,6 +1411,35 @@ testWithD1("Legacy page sources preserve exact D1 bytes and links across a retri
     WHERE site_id = ? AND page_id = 'legacy'`).run(siteId), /immutable/u);
   assert.equal((await publishedSiteRequest(new Request(`${PUBLIC_ORIGIN}/s/${slug}/old`, { headers: { "Cache-Control": "no-cache" } }), h.env)).status, 404,
     "a legacy D1 publication without a generated manifest artifact is not served dynamically");
+});
+
+testWithD1("Publishing reads public settings a later Studio saved, and stops with a reason when they cannot be read", async (t) => {
+  const h = await fixture(t), slug = "policy-reader";
+  const { projectId, siteId } = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Policy reader", slug, locale: "ja" }), 201);
+  const editor = `/api/projects/${projectId}/sites/${siteId}/editor/home`;
+  const gui = (method, suffix = "", input) => h.send(MANAGEMENT_ORIGIN, method, editor + suffix, input);
+  const publish = (expectedVersion) => gui("POST", "/publish", { expectedVersion, action: "publish" });
+  const storePolicy = (policy) => h.sqlite.prepare("UPDATE managed_sites SET public_policy_json = ?, public_policy_version = ? WHERE site_id = ?")
+    .run(JSON.stringify(policy), `p.${crypto.randomUUID()}`, siteId);
+  // 後の版の Studio が、この版の知らない項目を足して保存した設定。知っている項目（GA4）はそのまま公開に効く。
+  storePolicy({ frameOrigins: [], resourceOrigins: [], ga4MeasurementId: "G-LATER123", laterPolicyField: { any: 1 } });
+  const published = await body(await publish((await body(await gui("GET"), 200)).version), 200);
+  const html = await (await publishedSiteRequest(new Request(`${PUBLIC_ORIGIN}/s/${slug}/`, { headers: { "Cache-Control": "no-cache" } }), h.env)).text();
+  assert.match(html, /G-LATER123/u, "GA4 stays on the page");
+  const settings = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `/api/projects/${projectId}/sites/${siteId}/editor/seo-settings`), 200);
+  assert.equal(settings.settings.ga4MeasurementId, "G-LATER123", "the settings screen still opens");
+  // 知っている項目が壊れた設定では、GA4・SEO・CSP を落として公開せず、理由を返して止める。
+  storePolicy({ frameOrigins: "not a list", resourceOrigins: [], ga4MeasurementId: "G-LATER123" });
+  const pointer = () => h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(siteId).manifest_key;
+  const operations = `/api/edit/v1/sites/${siteId}/operations/`;
+  // ページだけの公開は公開中の設定（manifest の写し）を使う。保存済みの設定を使う共通設定の公開（publish --site）で止まる。
+  assert.equal((await body(await publish(published.snapshot.version), 200)).status, "released");
+  const live = pointer();
+  const { version } = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200);
+  const refused = await body(await h.send(MANAGEMENT_ORIGIN, "POST", operations + "site.publish", { expectedVersion: version, scope: "site" }), 200);
+  assert.equal(refused.status, "failed");
+  assert.match(refused.message, /サイトの公開設定.*読めませんでした/u);
+  assert.equal(pointer(), live, "the published site stays as it was");
 });
 
 testWithD1("Missing or modified R2 page sources keep the immutable static publication available", async (t) => {
@@ -2403,6 +2449,18 @@ testWithD1("Studio CMS localization exposes the shared workspace contract and pr
     "the individual locale release removes an optional reference to an untranslated item");
   assert.deepEqual(itemRelease.plan.candidate.proposal.snapshot.items.find(({ itemId }) => itemId === preservedSource.itemId), preservedPinAfterStale,
     "publishing one English item keeps the other published item revision pinned");
+  // 公開 manifest がまだ無く、保存済みの公開設定が壊れているときは、理由を返して止める（host_failure の理由を画面と CLI に出す）。
+  const state = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId);
+  const policy = h.sqlite.prepare("SELECT public_policy_json FROM managed_sites WHERE site_id = ?").get(site.siteId);
+  h.sqlite.prepare("UPDATE managed_site_publication_state SET manifest_key = NULL WHERE site_id = ?").run(site.siteId);
+  h.sqlite.prepare("UPDATE managed_sites SET public_policy_json = ? WHERE site_id = ?")
+    .run(JSON.stringify({ frameOrigins: "not a list", resourceOrigins: [], ga4MeasurementId: null }), site.siteId);
+  const refused = await withAssets.post("cms.localization.release.apply", { operationId: itemRelease.plan.operationId,
+    confirmationToken: itemRelease.plan.confirmationToken }, { headers: headers(itemRelease.plan.operationId) });
+  assert.equal(refused.status, 503);
+  assert.match((await refused.json()).problems[0].message, /サイトの公開設定.*読めませんでした/u);
+  h.sqlite.prepare("UPDATE managed_site_publication_state SET manifest_key = ? WHERE site_id = ?").run(state.manifest_key, site.siteId);
+  h.sqlite.prepare("UPDATE managed_sites SET public_policy_json = ? WHERE site_id = ?").run(policy.public_policy_json, site.siteId);
   const itemApply = await withAssets.read("cms.localization.release.apply", { operationId: itemRelease.plan.operationId,
     confirmationToken: itemRelease.plan.confirmationToken }, { headers: headers(itemRelease.plan.operationId) });
   assert.equal(itemApply.result.updatedItemKey, itemKey);
@@ -3095,6 +3153,118 @@ testWithD1("Studio CMS uses immutable revisions, site/actor boundaries, confirma
   assert.equal((await other.post("cms.items.list", { collectionId: "posts", deleted: false, cursor: page.nextCursor })).status, 404);
   assert.equal((await first.post("cms.items.list", { collectionId: "posts", deleted: false, cursor: page.nextCursor }, { token: h.otherToken })).status, 404);
   assert.equal((await first.read("cms.items.list", { collectionId: "posts", deleted: false, cursor: page.nextCursor })).items.length, 1);
+});
+
+// Studio 内サイトの CMS を鎌倉と同じコレクション画面で使う adapter（#678）。実際の Worker で、保存・公開・取り下げ・削除を通す。
+const adapterBundle = await build({
+  stdin: { contents: 'export { createManagedCmsAdapter } from "./studio/managed-cms-adapter.ts";', resolveDir: fileURLToPath(new URL("..", import.meta.url)) },
+  bundle: true, format: "esm", platform: "node", target: "node22", write: false
+});
+const { createManagedCmsAdapter } = await import(`data:text/javascript;base64,${Buffer.from(adapterBundle.outputFiles[0].contents).toString("base64")}`);
+function managedAdapter(h, site) {
+  const requests = [];
+  const fetcher = (input, init = {}) => {
+    const url = new URL(String(input), MANAGEMENT_ORIGIN), headers = new Headers(init.headers);
+    headers.set("Cf-Access-Jwt-Assertion", h.ownerToken);
+    if (init.body !== undefined) { headers.set("Origin", MANAGEMENT_ORIGIN); headers.set("Sec-Fetch-Site", "same-origin"); }
+    requests.push({ method: init.method ?? "GET", path: url.pathname, key: headers.get("X-Studio-Operation-Key") });
+    return worker.fetch(new Request(url, { method: init.method ?? "GET", headers, ...(init.body === undefined ? {} : { body: init.body }) }), h.env);
+  };
+  const assets = { resolveAssets: async () => ({}), uploadAsset: async () => ({ status: "rejected", reason: "invalid" }) };
+  return { adapter: createManagedCmsAdapter({ projectId: site.projectId, siteId: site.siteId, publicOrigin: PUBLIC_ORIGIN, assets, origin: MANAGEMENT_ORIGIN, fetch: fetcher }), requests };
+}
+
+testWithD1("Studio-native CMS runs in the shared collection screen: save, publish, withdraw and delete to the trash (#678)", async (t) => {
+  const h = await fixture(t, { cms: true }), site = await cmsSite(h, "shared-screen-cms");
+  const { adapter, requests } = managedAdapter(h, site);
+  const signal = new AbortController().signal;
+  const schema = await adapter.loadSchema(signal);
+  assert.equal(schema.status, "ready");
+  assert.deepEqual(schema.collections.map(({ id }) => id), ["posts"]);
+
+  const created = await adapter.createItem({ collectionId: "posts" }, signal);
+  assert.equal(created.status, "created");
+  const itemId = created.item.id;
+  const saved = await adapter.saveDraft({ collectionId: "posts", itemId, version: created.item.version,
+    values: { ...created.item.values, title: "共通の画面の記事", slug: "shared-screen", body: "本文です。" } }, signal);
+  assert.equal(saved.status, "saved");
+  assert.equal(saved.item.values.title, "共通の画面の記事");
+  const stale = await adapter.saveDraft({ collectionId: "posts", itemId, version: created.item.version, values: saved.item.values }, signal);
+  assert.equal(stale.status, "conflict", "古い版の保存は競合として最新を返す");
+  assert.equal(stale.item.version, saved.item.version);
+
+  const published = await adapter.publish({ collectionId: "posts", itemId, version: saved.item.version }, signal);
+  assert.equal(published.status, "published", "公開はその場で完了する");
+  assert.match(await (await site.pub("/posts/shared-screen")).text(), /共通の画面の記事/u);
+  const listed = await adapter.listItems({ collectionId: "posts" }, signal);
+  assert.equal(listed.items.find(({ id }) => id === itemId)?.status, "published");
+
+  const withdrawn = await adapter.unpublish({ collectionId: "posts", itemId, version: published.item.version }, signal);
+  assert.equal(withdrawn.status, "saved");
+  assert.equal(withdrawn.item.status, "draft");
+  assert.equal((await site.pub("/posts/shared-screen")).status, 404, "取り下げるとサイトから外れる");
+
+  const again = await adapter.publish({ collectionId: "posts", itemId, version: withdrawn.item.version }, signal);
+  assert.equal(again.status, "published");
+  const removed = await adapter.remove({ collectionId: "posts", itemId, version: again.item.version }, signal);
+  assert.deepEqual(removed, { status: "removed" }, "公開中の項目も、取り下げてからごみ箱へ移す");
+  assert.equal((await site.pub("/posts/shared-screen")).status, 404);
+  const trash = await site.read("cms.items.list", { collectionId: "posts", deleted: true });
+  assert.deepEqual(trash.items.map(({ id }) => id), [itemId], "削除した項目はごみ箱から戻せる");
+  assert.equal((await adapter.loadItem({ collectionId: "posts", itemId }, signal)).status, "not_found");
+  assert.ok(requests.filter(({ path }) => path.endsWith("/cms.release.apply")).every(({ key }) => key === null), "公開計画の適用に別の操作キーを送らない");
+  assert.deepEqual(await adapter.uploadImage({ collectionId: "posts", file: new Blob(["x"], { type: "image/png" }) }, signal), { status: "rejected", reason: "unsupported" });
+
+  // 予約を作る入口は無いが、移行前に残った予約は共通の画面の「予約を取り消す」で取り消せる
+  const left = await adapter.createItem({ collectionId: "posts" }, signal);
+  await adapter.saveDraft({ collectionId: "posts", itemId: left.item.id, version: left.item.version,
+    values: { ...left.item.values, title: "予約の残った記事", slug: "scheduled-left", body: "本文です。" } }, signal);
+  const leftRevision = (await site.read("cms.items.read", { collectionId: "posts", itemId: left.item.id })).item;
+  const { schemaRevision } = await site.read("cms.schema.read");
+  const releaseNow = await site.read("cms.release.current");
+  const reservationPlan = await releasePlan(site, schemaRevision, releaseNow.snapshot?.releaseId ?? null, [leftRevision], new Date(Date.now() + 120_000).toISOString());
+  const { result: reservation } = await site.read("cms.schedule.create", reservationPlan);
+  const reserved = await adapter.loadItem({ collectionId: "posts", itemId: left.item.id }, signal);
+  assert.ok(reserved.item.scheduledAt, "残った予約は項目の画面に出る");
+  assert.equal(typeof adapter.cancelSchedule, "function");
+  const cancelled = await adapter.cancelSchedule({ collectionId: "posts", itemId: left.item.id, version: reserved.item.version }, signal);
+  assert.equal(cancelled.status, "saved");
+  assert.equal(cancelled.item.scheduledAt, null);
+  assert.equal((await site.read("cms.schedule.status", { scheduleId: reservation.scheduleId })).status, "cancelled");
+});
+
+testWithD1("Studio-native CMS image fields choose from the asset library and keep the reference when the URL cannot be resolved (#678)", async (t) => {
+  const h = await fixture(t, { cms: true }), site = await cmsSite(h, "shared-screen-assets");
+  const fetcher = (input, init = {}) => {
+    const url = new URL(String(input), MANAGEMENT_ORIGIN), headers = new Headers(init.headers);
+    headers.set("Cf-Access-Jwt-Assertion", h.ownerToken);
+    if (init.body !== undefined) { headers.set("Origin", MANAGEMENT_ORIGIN); headers.set("Sec-Fetch-Site", "same-origin"); }
+    return worker.fetch(new Request(url, { method: init.method ?? "GET", headers, ...(init.body === undefined ? {} : { body: init.body }) }), h.env);
+  };
+  const asset = { provider: "studio-upload", id: "asset-1", siteId: site.siteId, kind: "image", status: "ready", name: "photo.jpg", mimeType: "image/jpeg",
+    bytes: 10, alt: "", version: "1", updatedAt: "2026-12-01T00:00:00.000Z" };
+  let resolveFails = true;
+  const assets = {
+    resolveAssets: async () => { if (resolveFails) throw new Error("temporary"); return { "studio-upload:asset-1": { src: "/assets/photo.jpg" } }; },
+    uploadAsset: async () => ({ status: "uploaded", asset: { ...asset, width: 1200, height: 800 } }),
+  };
+  let picks = 0, answer = asset;
+  const options = { projectId: site.projectId, siteId: site.siteId, publicOrigin: PUBLIC_ORIGIN, assets, origin: MANAGEMENT_ORIGIN, fetch: fetcher };
+  const signal = new AbortController().signal;
+  const plain = createManagedCmsAdapter(options);
+  assert.equal(plain.chooseAsset, undefined, "素材の画面が無いホストでは、ファイルを選んで上げる");
+  const uploaded = parseCollectionUploadResult(await plain.uploadAsset({ collectionId: "posts", file: new Blob(["x"], { type: "image/jpeg" }) }, signal));
+  assert.deepEqual(uploaded, { status: "uploaded", reference: { provider: "studio-upload", id: "asset-1" }, width: 1200, height: 800 },
+    "URL が引けなくても、上げた素材の参照は返す（null の URL で全体を失敗にしない）");
+
+  const adapter = createManagedCmsAdapter({ ...options, chooseAsset: async () => { picks += 1; return answer; } });
+  resolveFails = false;
+  const chosen = parseCollectionChooseResult(await adapter.chooseAsset({ collectionId: "posts", fieldKey: "cover" }, signal));
+  assert.deepEqual(chosen, { status: "chosen", reference: { provider: "studio-upload", id: "asset-1" }, url: "/assets/photo.jpg" });
+  assert.equal(adapter.imageUrl({ provider: "studio-upload", id: "asset-1" }, 480), "/assets/photo.jpg", "選んだ素材はすぐ表示できる");
+  answer = null;
+  assert.deepEqual(await adapter.chooseAsset({ collectionId: "posts", fieldKey: "cover" }, signal), { status: "cancelled" });
+  assert.equal(picks, 2);
 });
 
 testWithD1("Studio CMS public routes preserve uppercase slug segments", async (t) => {
@@ -4813,6 +4983,32 @@ const jaFrame = () => ({
 });
 const nodeIds = (html) => [...new JSDOM(html).window.document.querySelectorAll("[data-nw-node]")].map((node) => node.getAttribute("data-nw-node"));
 
+test("published font text follows inherited, text-style and per-width fonts of the site's font families", () => {
+  const face = (family) => ({ family, sources: [{ url: `https://img.example.test/fonts/${family.replaceAll(" ", "-")}.woff2`, format: "woff2" }], display: "swap" });
+  const siteStyles = { tokens: { body: { type: "fontFamily", value: "Nunito, KS Maru L" } }, textStyles: { heading: { base: { fontFamily: "KS Maru B" } } },
+    fonts: [face("KS Maru L"), face("KS Maru B"), face("Nunito")] };
+  const element = (id, children, style, tag = "div") => ({ type: "element", id, tag, ...(style ? { style } : {}), children });
+  const text = (value) => ({ type: "text", text: value });
+  const document = { schemaVersion: 1, siteId: "s", pageId: "p", locale: "ja", revision: 1, title: "t", tokens: {}, body: [
+    element("root", [
+      element("lead", [text("海と山")]),
+      element("title", [text("見出し"), element("inner", [text("中")])], { textStyle: "heading" }, "h1"),
+      element("system", [text("端末")], { base: { fontFamily: "serif" } }),
+      element("wide", [text("幅")], { base: { fontFamily: "serif" }, responsive: [{ minWidth: 768, declarations: { fontFamily: "KS Maru B" } }] }),
+      { type: "component", id: "card", block: "card", props: { label: "部品", count: 2 } },
+      { type: "element", id: "search", tag: "input", attrs: { type: "search", placeholder: "検索", name: "q" }, children: [] }
+    ], { base: { fontFamily: { token: "body" } } })
+  ] };
+  const result = managedFontText(document, siteStyles);
+  assert.equal(result.v, 1);
+  assert.deepEqual(Object.keys(result.families), ["ks maru b", "ks maru l", "nunito"]);
+  const set = (value) => [...new Set(value)].sort((a, b) => a.codePointAt(0) - b.codePointAt(0)).join("");
+  assert.equal(result.families["ks maru l"], set("海と山部品検索"));
+  assert.equal(result.families["nunito"], result.families["ks maru l"]);
+  assert.equal(result.families["ks maru b"], set("見出し中幅"));
+  assert.equal(managedFontText(document, { ...siteStyles, fonts: [] }), null);
+});
+
 testWithD1("a shared frame wraps fixed, bound detail and English-less pages once the site styles are published", async (t) => {
   const h = await fixture(t, { cms: true });
   const site = await cmsSite(h, "frame-site");
@@ -4904,7 +5100,8 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     const scope = root.parentElement.getAttribute("data-nw-scope");
     const css = [...document.querySelectorAll("style")].map((tag) => tag.textContent).join("\n");
     assert.ok(css.includes(`[data-nw-scope="${scope}"] :where(a){color:inherit;text-decoration:none}`));
-    assert.match(css, /\[data-nw-node="nwframe-f-site-social"\]\{text-decoration-line:underline;\}/u);
+    const social = document.querySelector('[data-nw-node="nwframe-f-site-social"]').className;
+    assert.ok(css.includes(` .${social}.${social}{text-decoration-line:underline;}`), "the frame link keeps its own underline in the class selector");
     // 書体は HTML に書かず、サイト共通の版付き CSS を <link> で読む。CSS は許可済み origin の定義だけを持つ。
     assert.doesNotMatch(html, /@font-face/u);
     const stylesheet = document.querySelector('link[rel="stylesheet"]')?.getAttribute("href");
@@ -4921,6 +5118,15 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     assert.match(fontCss, /@font-face\{font-family:"Font Awesome 6 Free";font-weight:900/u);
     assert.doesNotMatch(fontCss, /fonts\.example\.test/u);
     assert.equal((await lookup(`/_niho/fonts-${"0".repeat(64)}.css`)).status, 404);
+    // 和文のサブセットの材料として、family ごとに描く字を HTML の公開物の横に残す（枠の字を含む。配信はしない）。
+    const manifestKey = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
+    const route = JSON.parse(String(h.objects.get(manifestKey))).routes.find((entry) => entry.path === path);
+    const fontText = JSON.parse(String(h.objects.get(route.artifactKey.replace(/\.html$/u, ".font-text-v1.json"))));
+    assert.equal(fontText.v, 1);
+    assert.deepEqual(Object.keys(fontText.families).sort(), ["font awesome 6 brands", "material icons"], path);
+    assert.equal(fontText.families["material icons"], [...new Set("keyboard_arrow_right")].sort().join(""));
+    assert.equal(fontText.families["font awesome 6 brands"], "\uf16d");
+    assert.equal((await lookup(route.artifactKey.replace(/^.*\/artifacts\//u, "/").replace(/\.html$/u, ".font-text-v1.json"))).status, 404);
     assert.deepEqual([...root.children].map((child) => child.getAttribute("data-nw-node")), ["nwframe-h-site-header", "nwframe-main", "nwframe-f-site-footer", "nwframe-o-0"]);
     assert.equal(root.hasAttribute("data-nw-frame"), true);
     assert.equal(root.querySelector("main")?.getAttribute("data-nw-node"), "nwframe-main");
@@ -5366,6 +5572,45 @@ function pngBytes(width, height) {
   bytes.set([8, 6, 0, 0, 0], 24);
   return bytes;
 }
+
+testWithD1("Publishing one CMS item changes only that item's sitemap lastmod, not every detail page's", async (t) => {
+  const h = await fixture(t, { cms: true });
+  const site = await cmsSite(h, "lastmod-detail");
+  const { schemaRevision } = await site.read("cms.schema.read");
+  const alpha = await saveDraft(site, await createDraft(site, schemaRevision), "Alpha", "alpha");
+  const beta = await saveDraft(site, await createDraft(site, schemaRevision), "Beta", "beta");
+  await site.read("cms.release.apply", await releasePlan(site, schemaRevision, null, [alpha, beta]));
+  await h.cron();
+  const api = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`;
+  const browser = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, api + path, input);
+  const { page } = await pageChange(browser, { action: "create", siteId: site.siteId, locale: "ja", title: "記事", path: "/articles" });
+  const detail = await body(await browser("GET", "/" + page.pageId), 200);
+  await body(await browser("PUT", "/" + page.pageId + "/draft", { expectedVersion: detail.version,
+    document: { ...detail.document, body: [frameElement("title", "h1", frameText("題名"))] },
+    cmsBindings: { schemaVersion: 1, siteId: site.siteId, pageId: page.pageId, locale: "ja", lists: [],
+      detail: { collectionId: "posts", slugFieldId: "slug", fields: [{ nodeId: "title", fieldId: "title", target: "text" }] } } }), 200);
+  const client = createPageEditingApiClient({ origin: MANAGEMENT_ORIGIN, siteId: site.siteId, credentials: "omit",
+    headers: { "cf-access-token": h.ownerToken, "User-Agent": "niho-edit/0.1.0", "X-Studio-CMS-Version": "2" }, fetch: h.fetch, preferLegacyDiscovery: true });
+  const { version } = await client.readPublicationChanges();
+  assert.equal((await client.publishSiteNow(version, "changed")).status, "released");
+  const lastmods = async () => {
+    const sitemap = await (await publishedSiteRequest(new Request(`${PUBLIC_ORIGIN}/s/lastmod-detail/sitemap.xml`, { headers: { "Cache-Control": "no-cache" } }), h.env)).text();
+    return Object.fromEntries([...sitemap.matchAll(/<loc>[^<]*\/articles\/([a-z]+)<\/loc><lastmod>([^<]+)<\/lastmod>/gu)].map((match) => [match[1], match[2]]));
+  };
+  const before = await lastmods();
+  assert.deepEqual(Object.keys(before).sort(), ["alpha", "beta"]);
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  // Alpha だけを直し、同じ公開でサイト名も変える。全ページの HTML と release が変わるが、Beta の項目の版は同じ。
+  await saveDraft(site, alpha, "Alpha edited", "alpha");
+  const seo = await body(await browser("GET", "/seo-settings"), 200);
+  await body(await browser("POST", "/seo-settings", { expectedVersion: seo.version, settings: { ...seo.settings, siteName: "Renamed site" } }), 200);
+  const changes = await client.readPublicationChanges();
+  assert.deepEqual([...new Set(changes.changes.map(({ kind }) => kind))].sort(), ["cms", "shared"]);
+  assert.equal((await client.publishSiteNow(changes.version, "changed")).status, "released");
+  const after = await lastmods();
+  assert.ok(Date.parse(after.alpha) > Date.parse(before.alpha), "the edited item's page gets a new lastmod");
+  assert.equal(after.beta, before.beta, "an unchanged item's page keeps its lastmod");
+});
 
 testWithD1("Images placed in a CMS body from this Site's library are published on the Site's own domain; another Site's images are not", async (t) => {
   const h = await fixture(t, { cms: true });

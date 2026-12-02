@@ -296,6 +296,36 @@ test("changing a published address offers to move the old address, and publish a
   } finally { await later.cleanup(); }
 });
 
+test("image and gallery fields open the host asset screen when the adapter can choose assets (#678)", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const value = schema();
+  value.collections[1].fields.push({ key: "portfolio", label: "作品／活動", type: "gallery", captionLabel: "説明", placement: "main", maxItems: 3 });
+  const fixture = createAdapter({ loadSchema: async () => value });
+  const asked = [];
+  const adapter = { ...fixture.adapter, chooseAsset: async (input) => {
+    asked.push(input);
+    return asked.length === 2 ? { status: "cancelled" } : { status: "chosen", reference: { provider: "studio-upload", id: `a${asked.length}` }, url: "https://media.example.test/a.jpg" };
+  } };
+  const app = await setup({ adapter, autosaveDelay: 10, initialCollectionId: "circles", initialItemId: "c1" });
+  try {
+    const imageButton = () => field("photo").querySelector(".cw-image-actions button");
+    await click(imageButton());
+    assert.deepEqual(asked[0], { collectionId: "circles", fieldKey: "photo" }, "the host screen opens instead of a file dialog");
+    await advance(t, 10);
+    assert.deepEqual(lastSave(fixture).values.photo, { provider: "studio-upload", id: "a1" });
+    const saves = fixture.named("saveDraft").length;
+    await click(imageButton());
+    await advance(t, 10);
+    assert.equal(fixture.named("saveDraft").length, saves, "closing the host screen changes nothing");
+    await press("作品／活動を追加");
+    await advance(t, 10);
+    await press("1 件目の画像を選ぶ");
+    assert.deepEqual(asked[2], { collectionId: "circles", fieldKey: "portfolio" });
+    await advance(t, 10);
+    assert.deepEqual(lastSave(fixture).values.portfolio[0].image, { provider: "studio-upload", id: "a3" });
+  } finally { await app.cleanup(); }
+});
+
 test("gallery rows: add, upload with the collection id, caption, move, remove and the item limit keep the {id,image,caption} shape", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const withGallery = () => {
@@ -360,5 +390,26 @@ test("the editor cannot create or retry a schedule; an existing schedule stays v
     await flush();
     assert.equal(fixture.named("cancelSchedule").length, 1);
     assert.equal(fixture.named("retrySchedule").length, 0);
+  } finally { await app.cleanup(); }
+});
+
+test("hosts can hide migration fields, add a list action, and delete to a trash without redirect choices (#678)", async () => {
+  const value = schemaWith({ redirects: true });
+  value.collections[0].fields.find(({ key }) => key === "source").placement = "hidden";
+  const fixture = createAdapter({ loadSchema: async () => value });
+  let opened = 0;
+  const app = await setup({ adapter: fixture.adapter, initialCollectionId: "posts", removeBehavior: { toTrash: true, redirects: false },
+    listActions: createElement("button", { type: "button", onClick: () => { opened += 1; } }, "設定") });
+  try {
+    await press("設定");
+    assert.equal(opened, 1, "一覧の見出しにホストの操作を置ける");
+    await openRow("秋の読書会のお知らせ");
+    assert.equal(document.querySelector('[data-field="source"]'), null, "非表示の欄は項目の画面に出さない");
+    assert.ok(document.querySelector('[data-field="summary"]'));
+    await press("その他の操作");
+    await press("削除する");
+    const dialog = document.querySelector('[role="alertdialog"],[role="dialog"]');
+    assert.match(dialog.textContent, /ごみ箱へ移します。あとで戻せます。/u);
+    assert.doesNotMatch(dialog.textContent, /元に戻せません|移動先/u, "戻せる削除で、転送を扱わないホストには移動先の選択を出さない");
   } finally { await app.cleanup(); }
 });

@@ -27,6 +27,13 @@ async function layerById(nodeId) {
   return findLayer(() => document.querySelector(`[data-node-id="${nodeId}"] button.e-layer`), async (toggle) => { await act(async () => toggle.click()); await flush(); });
 }
 async function clickLayer(nodeId) { const target = await layerById(nodeId); assert.ok(target, nodeId); await act(async () => target.click()); await flush(); }
+/** レイヤーの行を右クリックし、メニューの項目を押す（レイヤーの操作は右クリックのメニューにある）。 */
+async function layerAction(nodeId, label) {
+  const target = await layerById(nodeId); assert.ok(target, nodeId);
+  await act(async () => target.dispatchEvent(new dom.window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 40 }))); await flush();
+  const item = [...document.querySelectorAll('[role="menu"][aria-label="レイヤーの操作"] [role="menuitem"]')].find((node) => node.querySelector("span")?.textContent === label);
+  assert.ok(item, label); assert.equal(item.disabled, false, label); await act(async () => item.click()); await flush();
+}
 async function editorTab(name) { const target = [...document.querySelectorAll('.e-inspector-tabs [role="tab"]')].find((node) => node.textContent === name); assert.ok(target, name); if (target.getAttribute("aria-selected") !== "true") await act(async () => target.click()); await flush(); }
 /** ブラウザの再読込と同じく、エディタを開き直して保存済みの文書を読み直す。 */
 let reloadEditor = async () => {};
@@ -630,18 +637,42 @@ test("layer tree keeps ID selection through sibling edits and clears only a remo
   const app = await setup();
   try {
     await tool("レイヤー"); await clickLayer("heading");
-    const destinations = [...input("移動先").options].map((option) => ({ value: option.value, text: option.textContent }));
+    // レイヤーのパネルに常設の操作は置かない（右クリックのメニュー）。追加・移動先の候補は追加のパネルにある。
+    assert.equal(document.querySelector('[aria-label="移動先"]'), null); assert.equal(button("指定先の末尾へ"), undefined);
+    const destinations = [...input("追加・移動先").options].map((option) => ({ value: option.value, text: option.textContent }));
     assert.deepEqual(destinations.slice(0, 2), [
       { value: "", text: "ページ直下" },
       { value: "hero", text: "セクション" },
     ]);
     assert.equal(destinations.some(({ text }) => text.includes("hero") || text.includes("heading")), false);
-    await click("下へ"); assert.equal(document.querySelector('[data-node-id="heading"] button.e-layer').getAttribute("aria-selected"), "true");
+    await layerAction("heading", "下へ移動"); assert.equal(document.querySelector('[data-node-id="heading"] button.e-layer').getAttribute("aria-selected"), "true");
     await click("元に戻す"); assert.equal(document.querySelector('[data-node-id="heading"] button.e-layer').getAttribute("aria-selected"), "true");
-    await click("複製"); assert.equal(document.querySelector('[data-node-id="heading"] button.e-layer').getAttribute("aria-selected"), "true");
-    await click("削除"); assert.equal(document.querySelector('[data-node-id="heading"]'), null); assert.equal(document.querySelector(".e-layer-root").getAttribute("aria-pressed"), "true");
+    await layerAction("heading", "複製"); assert.equal(document.querySelector('[data-node-id="heading"] button.e-layer').getAttribute("aria-selected"), "true");
+    await layerAction("heading", "削除"); assert.equal(document.querySelector('[data-node-id="heading"]'), null); assert.equal(document.querySelector(".e-layer-root").getAttribute("aria-pressed"), "true");
     assert.deepEqual([...document.querySelectorAll('[role="treeitem"]')].filter((item) => item.tabIndex === 0), [document.querySelector(".e-layer-root")]);
     await click("元に戻す"); assert.ok(document.querySelector('[data-node-id="heading"]')); assert.equal(document.querySelector(".e-layer-root").getAttribute("aria-pressed"), "true");
+  } finally { await app.cleanup(); }
+});
+
+test("layer rows open a context menu with the shared shortcut commands, and Escape returns to the row (#708)", async () => {
+  const app = await setup();
+  try {
+    await tool("レイヤー");
+    const row = await layerById("heading");
+    await act(async () => row.dispatchEvent(new dom.window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 30, clientY: 30 }))); await flush();
+    const menu = document.querySelector('[role="menu"][aria-label="レイヤーの操作"]');
+    assert.ok(menu); assert.equal(row.getAttribute("aria-selected"), "true", "右クリックした行を選ぶ");
+    assert.deepEqual([...menu.querySelectorAll('[role="menuitem"] span')].map((node) => node.textContent),
+      ["複製", "削除", "上へ移動", "下へ移動", "ボックスで囲む", "囲みを解除", "コピー", "カット", "貼り付け", "内側に貼り付け"]);
+    assert.equal(menu.querySelector('[role="menuitem"] small').textContent, "⌘D");
+    assert.equal(document.activeElement, menu.querySelector('[role="menuitem"]'), "開いたら最初の項目へ");
+    await act(async () => document.activeElement.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))); await flush();
+    assert.equal(document.querySelector('[role="menu"][aria-label="レイヤーの操作"]'), null);
+    assert.equal(document.activeElement, await layerById("heading"), "閉じたら行に戻る");
+    // 画面の端で開いても、初めから画面の中に収める。
+    await act(async () => (await layerById("heading")).dispatchEvent(new dom.window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5000, clientY: 5000 }))); await flush();
+    const edge = document.querySelector('[role="menu"][aria-label="レイヤーの操作"]');
+    assert.equal(edge.style.left, `${dom.window.innerWidth - 220}px`); assert.equal(edge.style.top, `${dom.window.innerHeight - 380}px`);
   } finally { await app.cleanup(); }
 });
 

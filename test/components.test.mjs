@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { publicNodeSelector } from "./public-selector.mjs";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createElement } from "react";
@@ -304,8 +305,8 @@ test("resolution renames IDs, applies overrides and styles, merges tokens and re
   assert.deepEqual(result.body.slice(1), parsePageDocument(fixture).body);
   const css = generatePageCss(result);
   assert.ok(css.includes("--nw-accent:#000000;")); assert.ok(css.includes("--nw-gap:12px;"));
-  assert.ok(css.includes('[data-nw-node="nav1--n4"]{color:var(--nw-accent);}'));
-  assert.ok(css.includes('@media (min-width:1024px){') && css.includes('[data-nw-node="nav1"]{gap:32px;}'));
+  assert.ok(css.includes(`${publicNodeSelector(result, "nav1--n4")}{color:var(--nw-accent);}`));
+  assert.ok(css.includes(`@media (min-width:1024px){${publicNodeSelector(result, "nav1")}{gap:32px;}}`));
   assert.deepEqual(origins.get("nav1"), { instance: "nav1", component: "navbar", node: "n1", chain: ["nav1"] });
   assert.deepEqual(origins.get("nav1--n3"), { instance: "nav1", component: "navbar", node: "n3", chain: ["nav1"] });
   assert.deepEqual(origins.get("nav1--n4"), { instance: "nav1", component: "badge", node: "n1", chain: ["nav1", "n4"] });
@@ -454,7 +455,7 @@ test("createComponentFromNode replaces an element with an instance, renumbers ma
   assert.deepEqual(created.library.tokens, { ...source.tokens, space: fixture.tokens.space, bodyFont: fixture.tokens.bodyFont });
   const result = resolved(created.document, created.library);
   assert.equal(result.body[0].id, "hero");
-  assert.ok(generatePageCss(result).includes(`[data-nw-node="hero"]{color:var(--nw-ink);`));
+  assert.ok(generatePageCss(result).includes(`${publicNodeSelector(result, "hero")}{color:var(--nw-ink);`));
   assert.equal(result.tokens.ink.value, "#172d25");
   assert.ok(renderPageToHtml(result).includes(">海のそばで過ごす</h1>"));
   const lead = createComponentFromNode(document, [0, 1], created.library, { name: "リード", kind: "part" }).componentId;
@@ -493,7 +494,7 @@ test("createComponentFromNode validates with site-wide styles, copies the effect
   const changed = { ...siteStyles, tokens: { ...siteStyles.tokens, accent: { type: "color", value: "#0055aa" } } };
   const result = resolvePageDocument(created.document, created.library, {}, changed).document;
   assert.deepEqual([result.tokens.accent.value, result.tokens.ink.value], ["#0055aa", fixture.tokens.ink.value]);
-  assert.ok(generatePageCss(result).includes('[data-nw-node="link"]{border-color:var(--nw-ink);color:var(--nw-accent);}'));
+  assert.ok(generatePageCss(result).includes(`${publicNodeSelector(result, "link")}{border-color:var(--nw-ink);color:var(--nw-accent);}`));
   // ライブラリにある同名の定義は上書きしない。
   assert.deepEqual(createComponentFromNode(document, [0, 2], parseComponentLibrary(library()), { name: "リンク", kind: "part" }, {}, [], siteStyles).library.tokens.accent, library().tokens.accent);
 });
