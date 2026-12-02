@@ -505,8 +505,8 @@ test("published background images use sized versions per screen band, preload th
 
   // 最初の背景画像だけ先読み。広い段で別の画像に替わるので、840px までの段だけ。
   assert.equal(plan.preloads, [
-    `<link rel="preload" as="image" imagesrcset="${url("hero", 640)} 1x, ${url("hero", 960)} 2x, ${url("hero", 1920)} 3x" media="(max-width:480px)" fetchpriority="high">`,
-    `<link rel="preload" as="image" imagesrcset="${url("hero", 960)} 1x, ${url("hero", 1920)} 2x, ${url("hero", 2400)} 3x" media="(min-width:481px) and (max-width:840px)" fetchpriority="high">`
+    `<link rel="preload" as="image" imagesrcset="${url("hero", 640)} 1x, ${url("hero", 960)} 2x" media="(max-width:480px)" fetchpriority="high">`,
+    `<link rel="preload" as="image" imagesrcset="${url("hero", 960)} 1x, ${url("hero", 1920)} 2x" media="(min-width:481px) and (max-width:840px)" fetchpriority="high">`
   ].join(""));
   assert.deepEqual([plan.imageHints.header?.lazyBackground, plan.imageHints["header-bg"]?.lazyBackground, plan.imageHints.hero?.lazyBackground, plan.imageHints.later?.lazyBackground],
     [undefined, undefined, undefined, true]);

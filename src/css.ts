@@ -158,10 +158,13 @@ export function styleDeclarationOrder(values: StyleDeclarations): (StyleProperty
  * 背景画像の要素の幅は分からないので、画面の幅を上限として見込む。
  */
 export const BACKGROUND_IMAGE_BANDS = Object.freeze([{ min: 0, max: 480 }, { min: 481, max: 840 }, { min: 841, max: 1280 }, { min: 1281, max: 1920 }] as const);
-/** 幅 cssWidth に描く背景画像の、画素密度 1〜3 ごとの版（重なる版は低い密度に寄せる）。 */
+/**
+ * 幅 cssWidth に描く背景画像の、画素密度 1・2 ごとの版（重なる版は低い密度に寄せる）。
+ * 背景は 3 倍の密度の差がほとんど見えず、読む量だけが増えるので、3 倍の画面も 2 倍の版を使う。
+ */
 export function backgroundImageCandidates(variants: readonly { width: number; src: string }[], cssWidth: number): { src: string; density: number }[] {
   const result: { src: string; density: number }[] = [];
-  for (const density of [1, 2, 3]) {
+  for (const density of [1, 2]) {
     const variant = variants.find(({ width }) => width >= cssWidth * density) ?? variants.at(-1)!;
     if (!result.some(({ src }) => src === variant.src)) result.push({ src: variant.src, density });
   }
