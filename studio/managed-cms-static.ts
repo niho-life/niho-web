@@ -210,8 +210,9 @@ export async function prepareManagedCmsStaticRoutes(input: {
     [routeKey(route.locale, route.kind, route.collectionId, route.itemId), `${route.pageId}\u0000${route.locale}`] as const)));
   const included = candidates.flatMap(({ snapshot, routes }) => {
     const chosen = routes.filter((route) => !input.includeRoute || input.includeRoute(route));
-    // 一覧を作り直すと、CMS の入口に並ぶ一覧も変わる。
-    const root = chosen.some(({ kind }) => kind === "list") ? routes.filter((route) => route.kind === "root" && !chosen.includes(route)) : [];
+    // CMS の入口は、並ぶ一覧も、出すかどうか（一覧の無い collection では汎用の詳細の有無）も、一覧や項目の変更で変わる。
+    // 最後の項目を消したときは作り直す route が無いので、入口は小さいページとして毎回作り直して決める。
+    const root = routes.filter((route) => route.kind === "root" && !chosen.includes(route));
     return [...root, ...chosen].map((route) => ({ snapshot, route }));
   });
   const includedKeys = new Set(included.map(({ route }) => `${route.pageId}\u0000${route.locale}`));

@@ -92,3 +92,19 @@ test("a template in one language leaves another language's generic list while it
   const empty = await prepare({ snapshots: [snapshot, { ...english, items: [] }], detailRoutes: japaneseTemplate });
   assert.deepEqual(await englishPaths(empty), []);
 });
+
+test("a selective rebuild of an item in a collection without lists also decides the CMS entry", async () => {
+  // 一覧を持たない collection（pathPrefix: null）だけの Site。入口の有無は汎用の詳細の有無で決まる。
+  const unlisted = { ...snapshot, schema: { collections: [{ ...snapshot.schema.collections[0], pathPrefix: null }] },
+    items: [{ collectionId: "posts", itemId: "one", path: "/notes/one", values: { title: "One", slug: "one" } }] };
+  const onlyItems = (route) => route.kind === "item";
+  const first = await prepare({ snapshots: [unlisted], includeRoute: onlyItems });
+  assert.deepEqual(paths(await rendered(first)), ["/cms", "/notes/one"], "publishing the first item also creates the entry");
+  const previousRoutes = (await rendered(first)).map(({ pageId, locale, path }) => ({ pageId, locale, path }));
+  const emptied = await prepare({ snapshots: [{ ...unlisted, items: [] }], previousRoutes, includeRoute: onlyItems });
+  assert.deepEqual(paths(await rendered(emptied)), [], "removing the last item renders no entry");
+  assert.deepEqual(emptied.pages, [], "nothing generic is left to serve");
+  const rootKey = previousRoutes.find(({ path }) => path === "/cms");
+  assert.ok(emptied.routeKeys.some(({ pageId, locale }) => pageId === rootKey.pageId && locale === rootKey.locale),
+    "the previous entry is replaced, so the manifest, sitemap and llms.txt drop it");
+});
