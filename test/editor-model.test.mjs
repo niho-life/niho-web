@@ -495,6 +495,12 @@ test("styleRange edits one tier and keeps wider widths by first copying the valu
   // 次の段が同じプロパティを持っていればコピーしない。値が無ければ中立値を書く。削除でも広い幅の値を保つ。
   assert.deepEqual(nodeAt(only([0], "base", 768, { maxWidth: "40rem" }), [0]).style.responsive[0].declarations, { maxWidth: "64rem", margin: "0 auto" });
   assert.equal(nodeAt(only([0], "base", 768, { width: "50%" }), [0]).style.responsive[0].declarations.width, "auto");
+  // 形・比率・画像の位置も、広い幅に値が無ければ CSS の初期値を書いて、狭い幅だけに反映できる（#727）。
+  for (const [property, value, initial] of [["aspectRatio", "16 / 9", "auto"], ["clipShape", "house", "none"], ["objectPosition", "50% 30%", "50% 50%"]]) {
+    const ranged = nodeAt(only([0], "base", 768, { [property]: value }), [0]).style;
+    assert.equal(ranged.base[property], value);
+    assert.equal(ranged.responsive[0].declarations[property], initial, property);
+  }
   const removed = only([0], "base", 768, { gap: undefined });
   assert.equal(nodeAt(removed, [0]).style.base.gap, undefined); assert.deepEqual(nodeAt(removed, [0]).style.responsive[0].declarations.gap, { token: "gap" });
   // 余白は shorthand と上下左右を組で扱う。

@@ -487,6 +487,30 @@ test("switching margins between one value and four sides is undone in one step",
   } finally { await app.cleanup(); }
 });
 
+test("pebble corners, a house clip and an aspect ratio are chosen from the inspector, shown on the canvas and saved", async () => {
+  const app = await setup();
+  const saved = (property) => { const style = app.calls.saves.at(-1).document.body[0].style; return [style.base, ...(style.responsive ?? []).map((entry) => entry.declarations)].find((values) => values?.[property] !== undefined)?.[property]; };
+  try {
+    await clickLayer("section · hero"); await editorTab("ボックス");
+    assert.equal(field("角の形", right()), undefined);
+    await click(button("角丸を楕円（小石の形）で指定", right()));
+    assert.ok(field("角の形", right())); assert.equal(field("角丸", right()), undefined);
+    await change(field("角の形", right()).querySelector("select"), "k:58% 42% 53% 47% / 46% 54% 46% 54%");
+    assert.equal(field("角の形", right()).querySelector("select").value, "k:58% 42% 53% 47% / 46% 54% 46% 54%");
+    await change(input("角の形", right()), "50% 40% / 30% 60%");
+    assert.equal(input("角の形", right()).value, "50% 40% / 30% 60%");
+    await change(input("形で切り抜く", right()), "house");
+    await change(field("縦横比", right()).querySelector("select"), "k:16 / 9");
+    assert.ok(canvasCss().includes("clip-path:var(--nw-Node-hero-"), "the canvas reads the clip from the node value");
+    assert.match(frame().contentDocument.querySelector('[data-nw-node="hero"]').getAttribute("style"), /polygon\(5% 100%/);
+    await click(button("下書き保存"));
+    assert.equal(saved("borderRadius"), "50% 40% / 30% 60%"); assert.equal(saved("clipShape"), "house"); assert.equal(saved("aspectRatio"), "16 / 9");
+    // 楕円をやめると、横の半径の先頭を全体の角丸にする。
+    await click(button("角丸を楕円（小石の形）で指定", right()));
+    assert.equal(field("角の形", right()), undefined); assert.equal(input("角丸", right()).value, "50");
+  } finally { await app.cleanup(); }
+});
+
 test("business blocks show only the appearance fields they allow", async () => {
   const doc = structuredClone(fixture); doc.body.push({ type: "component", id: "notice", block: "Notice", props: { heading: "表示名" } }, { type: "component", id: "free", block: "Free", props: {} });
   const blocks = {

@@ -299,7 +299,8 @@ export function inheritedStyle(document: PageDocument, node: ElementNode | Compo
 // 広い幅に値が無いときに書く、tag に依存しない初期値。
 const neutral: Partial<Record<StyleProperty, string | number>> = { width: "auto", height: "auto", minWidth: "auto", minHeight: "auto", flexBasis: "auto", maxWidth: "none", maxHeight: "none",
   top: "auto", right: "auto", bottom: "auto", left: "auto", zIndex: "auto", position: "static", flexDirection: "row", flexWrap: "nowrap", flexGrow: 0, gap: 0, rowGap: 0, columnGap: 0,
-  opacity: 1, borderRadius: 0, backgroundColor: "transparent", borderStyle: "none", overflow: "visible", objectFit: "fill" };
+  opacity: 1, borderRadius: 0, backgroundColor: "transparent", borderStyle: "none", overflow: "visible", objectFit: "fill",
+  objectPosition: "50% 50%", aspectRatio: "auto", clipShape: "none" };
 /** 広い幅の見た目を保つために書く初期値。無い欄は undefined。 */
 export const neutralStyleValue = (property: StyleProperty): string | number | undefined => neutral[property];
 const boxGroup = (property: string) => /^margin(?:Top|Right|Bottom|Left)?$/.test(property) ? "margin"
