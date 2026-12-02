@@ -257,38 +257,51 @@ test("managed public HTML uses a local system font stack without web font reques
   assert.doesNotMatch(rendered.contentSecurityPolicy + rendered.html, /google|gtag/u);
 });
 
-test("managed public HTML loads only the site fonts a page uses from allowed origins", async () => {
+test("managed public HTML links one versioned site font stylesheet only on pages that use its families", async () => {
   const face = (family, url, extra = {}) => ({ family, sources: [{ url, format: "woff2" }], ...extra });
   const siteStyles = {
     tokens: { body: { type: "fontFamily", value: "KS Maru L, sans-serif" } },
     textStyles: { label: { base: { fontFamily: "Nunito" }, responsive: [{ minWidth: 960, declarations: { fontFamily: { token: "body" } } }] } },
     fonts: [
       face("KS Maru L", "https://media.example.test/fonts/v1/a1-maru-0.woff2", { unicodeRange: "U+3041-3096", display: "swap" }),
-      face("KS Maru L", "https://media.example.test/fonts/v1/a1-maru-1.woff2", { unicodeRange: "U+4E00-4E10", display: "swap" }),
       face("Nunito", "https://media.example.test/fonts/v2/nunito.woff2?v=b2", { weight: 700 }),
-      face("Lato", "https://media.example.test/fonts/v1/c3-lato.woff2"),
-      face("Nunito", "https://other.example.test/nunito.woff2", { weight: 500 })
+      face("Nunito", "https://other.example.test/nunito.woff2", { weight: 500 }),
+      face("Lato", "https://media.example.test/fonts/lato/c3-lato.woff2")
     ]
   };
-  const document = { schemaVersion: 1, siteId: "font-test", pageId: "home", locale: "ja", revision: 1, title: "Font test", tokens: {}, body: [
-    { type: "element", id: "label", tag: "p", style: { textStyle: "label" }, children: [{ type: "text", text: "ひらがな" }] }
-  ] };
+  const page = (style) => ({ schemaVersion: 1, siteId: "font-test", pageId: "home", locale: "ja", revision: 1, title: "Font test", tokens: {}, body: [
+    { type: "element", id: "label", tag: "p", ...(style ? { style } : {}), children: [{ type: "text", text: "ひらがな" }] }
+  ] });
   const db = { prepare() { return { bind() { return this; }, async all() { return { success: true, results: [] }; } }; } };
   const policy = { ...emptyManagedPublicPolicy(), resourceOrigins: ["https://media.example.test"] };
-  const rendered = await renderManagedPage({ db, document, policy, siteStyles, origin: PUBLIC_ORIGIN,
-    prefix: "", path: "/", alternatePath: "/", publicPath: "/", siteName: "Font test", embeds: [] });
-  const faces = rendered.html.match(/@font-face\{[^}]*\}/gu);
-  assert.deepEqual(faces, [
-    '@font-face{font-family:"KS Maru L";font-display:swap;unicode-range:U+3041-3096;src:url("https://media.example.test/fonts/v1/a1-maru-0.woff2") format("woff2");}',
-    '@font-face{font-family:"KS Maru L";font-display:swap;unicode-range:U+4E00-4E10;src:url("https://media.example.test/fonts/v1/a1-maru-1.woff2") format("woff2");}',
-    '@font-face{font-family:"Nunito";font-weight:700;src:url("https://media.example.test/fonts/v2/nunito.woff2?v=b2") format("woff2");}'
-  ]);
-  assert.equal(rendered.contentSecurityPolicy.split("; ").find((rule) => rule.startsWith("font-src ")),
-    "font-src https://media.example.test/fonts/v1/ https://media.example.test/fonts/v2/");
+  const render = (document, prefix = "") => renderManagedPage({ db, document, policy, siteStyles, origin: PUBLIC_ORIGIN,
+    prefix, path: "/", alternatePath: "/", publicPath: `${prefix}/`, siteName: "Font test", embeds: [] });
 
-  const withoutPolicy = await renderManagedPage({ db, document, policy: emptyManagedPublicPolicy(), siteStyles, origin: PUBLIC_ORIGIN,
+  const rendered = await render(page({ textStyle: "label" }), "/s/fonts");
+  const stylesheet = rendered.fontStylesheet;
+  // CSS はサイト共通（ページの文字で絞らない）。許可外 origin の定義は入れない。
+  assert.equal(stylesheet.css, [
+    '@font-face{font-family:"KS Maru L";font-display:swap;unicode-range:U+3041-3096;src:url("https://media.example.test/fonts/v1/a1-maru-0.woff2") format("woff2");}',
+    '@font-face{font-family:"Nunito";font-weight:700;src:url("https://media.example.test/fonts/v2/nunito.woff2?v=b2") format("woff2");}',
+    '@font-face{font-family:"Lato";src:url("https://media.example.test/fonts/lato/c3-lato.woff2") format("woff2");}'
+  ].join("\n"));
+  assert.equal(stylesheet.digest, createHash("sha256").update(stylesheet.css).digest("hex"));
+  assert.ok(rendered.html.includes(`<link rel="stylesheet" href="/s/fonts/_niho/fonts-${stylesheet.digest}.css">`));
+  assert.doesNotMatch(rendered.html, /@font-face/u);
+  const csp = rendered.contentSecurityPolicy.split("; ");
+  // CSS はサイト共通でも、font-src はページが参照する family（KS Maru L・Nunito）のディレクトリだけ。Lato の分は開けない。
+  assert.equal(csp.find((rule) => rule.startsWith("font-src ")), "font-src https://media.example.test/fonts/v1/ https://media.example.test/fonts/v2/");
+  assert.equal(csp.find((rule) => rule.startsWith("style-src ")), "style-src 'self' 'unsafe-inline'");
+
+  // 書体の family を参照しないページは CSS を読まず、font-src も開けない。
+  const plain = await render(page());
+  assert.equal(plain.fontStylesheet, null);
+  assert.doesNotMatch(plain.html, /rel="stylesheet"/u);
+  assert.match(plain.contentSecurityPolicy, /style-src 'unsafe-inline'; .*font-src 'none'/u);
+  // 許可済み origin が無ければ、書体の定義があっても CSS を作らない。
+  const withoutPolicy = await renderManagedPage({ db, document: page({ textStyle: "label" }), policy: emptyManagedPublicPolicy(), siteStyles, origin: PUBLIC_ORIGIN,
     prefix: "", path: "/", alternatePath: "/", publicPath: "/", siteName: "Font test", embeds: [] });
-  assert.doesNotMatch(withoutPolicy.html, /@font-face/u);
+  assert.equal(withoutPolicy.fontStylesheet, null);
   assert.match(withoutPolicy.contentSecurityPolicy, /font-src 'none'/u);
 });
 
@@ -4959,12 +4972,22 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     const css = [...document.querySelectorAll("style")].map((tag) => tag.textContent).join("\n");
     assert.ok(css.includes(`[data-nw-scope="${scope}"] :where(a){color:inherit;text-decoration:none}`));
     assert.match(css, /\[data-nw-node="nwframe-f-site-social"\]\{text-decoration-line:underline;\}/u);
-    // 使う family の、許可済み origin の定義だけを出す。
-    assert.match(css, /@font-face\{font-family:"Material Icons";font-weight:400;font-display:block;src:url\("https:\/\/img\.example\.test\/fonts\/v1\/aa11-material-icons\.woff2"\) format\("woff2"\);\}/u);
-    assert.match(css, /@font-face\{font-family:"Font Awesome 6 Brands"/u);
-    assert.doesNotMatch(css, /@font-face\{font-family:"Font Awesome 6 Free"|fonts\.example\.test/u);
-    assert.equal(response.headers.get("content-security-policy").split("; ").find((rule) => rule.startsWith("font-src ")),
-      "font-src https://img.example.test/fonts/v1/");
+    // 書体は HTML に書かず、サイト共通の版付き CSS を <link> で読む。CSS は許可済み origin の定義だけを持つ。
+    assert.doesNotMatch(html, /@font-face/u);
+    const stylesheet = document.querySelector('link[rel="stylesheet"]')?.getAttribute("href");
+    assert.match(stylesheet ?? "", /^\/s\/frame-site\/_niho\/fonts-[0-9a-f]{64}\.css$/u, path);
+    const csp = response.headers.get("content-security-policy").split("; ");
+    assert.equal(csp.find((rule) => rule.startsWith("font-src ")), "font-src https://img.example.test/fonts/v1/");
+    assert.equal(csp.find((rule) => rule.startsWith("style-src ")), "style-src 'self' 'unsafe-inline'");
+    const fontResponse = await lookup(stylesheet.slice("/s/frame-site".length));
+    assert.equal(fontResponse.status, 200);
+    assert.equal(fontResponse.headers.get("content-type"), "text/css; charset=utf-8");
+    assert.equal(fontResponse.headers.get("cache-control"), "public, max-age=31536000, immutable");
+    const fontCss = await fontResponse.text();
+    assert.match(fontCss, /@font-face\{font-family:"Material Icons";font-weight:400;font-display:block;src:url\("https:\/\/img\.example\.test\/fonts\/v1\/aa11-material-icons\.woff2"\) format\("woff2"\);\}/u);
+    assert.match(fontCss, /@font-face\{font-family:"Font Awesome 6 Free";font-weight:900/u);
+    assert.doesNotMatch(fontCss, /fonts\.example\.test/u);
+    assert.equal((await lookup(`/_niho/fonts-${"0".repeat(64)}.css`)).status, 404);
     assert.deepEqual([...root.children].map((child) => child.getAttribute("data-nw-node")), ["nwframe-h-site-header", "nwframe-main", "nwframe-f-site-footer", "nwframe-o-0"]);
     assert.equal(root.hasAttribute("data-nw-frame"), true);
     assert.equal(root.querySelector("main")?.getAttribute("data-nw-node"), "nwframe-main");
