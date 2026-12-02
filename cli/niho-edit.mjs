@@ -993,7 +993,14 @@ async function main() {
       const savedPlan = planned.payload?.plan;
       if (planned.payload?.status !== "ready" || savedPlan?.operation !== "cms.schema.apply" || savedPlan?.siteId !== values.site
         || !validCmsItemId(savedPlan?.operationId) || typeof savedPlan?.confirmationToken !== "string") throw new CliError("invalid_cms_schema_plan");
-      const saved = await post("cms.schema.apply", { operationId: savedPlan.operationId, confirmationToken: savedPlan.confirmationToken });
+      // 適用の結果が分からないときは計画を出力する。再実行は新しい計画ではなく、この出力を cms-schema-apply に渡して同じ operationId で送り直す。
+      let saved;
+      try { saved = await post("cms.schema.apply", { operationId: savedPlan.operationId, confirmationToken: savedPlan.confirmationToken }); }
+      catch (error) {
+        if (error instanceof CliError && error.code === "transport_error") { emit({ error: "apply_unconfirmed", plan: savedPlan }, null, 1, "cms.schema.apply"); return; }
+        throw error;
+      }
+      if (saved.status >= 500) { emit({ error: "apply_unconfirmed", httpStatus: saved.status, plan: savedPlan }, saved.status, 1, "cms.schema.apply"); return; }
       emit(saved.payload, saved.status, saved.status >= 300 ? 1 : 0, "cms.schema.apply"); return;
     }
     const plan = source.result?.plan ?? source.plan ?? source;

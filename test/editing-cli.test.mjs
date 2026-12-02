@@ -1305,6 +1305,27 @@ test("niho-edit plans Studio CMS schema with current revisions and requires impa
   assert.equal(saved.exitCode, 0, saved.stderr || saved.stdout);
   assert.equal(JSON.parse(saved.stdout).operation, "cms.schema.apply");
   assert.equal(JSON.parse(saved.stdout).result.result.schemaRevision, "revision_saved");
+
+  // 適用の結果が分からないときは計画を出力し、再実行はその計画を同じ operationId で送り直す（新しい計画で全項目を作り直さない）。
+  const unconfirmed = await runSequence(["--studio", "cms-schema-save", "--json", "-"], [
+    { url: `${origin}/api/edit/v2/sites/${siteId}/operations/cms.schema.read`, method: "POST", body: { siteId }, result: currentSchema },
+    { url: `${origin}/api/edit/v2/sites/${siteId}/operations/cms.release.current`, method: "POST", body: { siteId }, result: { locale: "ja", routeTableRevision: "routes_current" } },
+    { url: `${origin}/api/edit/v2/sites/${siteId}/operations/cms.schema.plan`, method: "POST",
+      body: { siteId, expectedSchemaRevision: "revision_current", routeTableVersions: [{ locale: "ja", revision: "routes_current" }], nextSchema, replacements: [] },
+      result: { status: "ready", plan } },
+    { url: `${origin}/api/edit/v2/sites/${siteId}/operations/cms.schema.apply`, method: "POST",
+      body: { siteId, operationId: "op_schema_1", confirmationToken: "token_schema_1" }, status: 503, result: { error: "service_unavailable" } }
+  ], { stdin: draft, studio: true });
+  assert.equal(unconfirmed.exitCode, 1);
+  const unconfirmedOutput = JSON.parse(unconfirmed.stdout);
+  assert.equal(unconfirmedOutput.result.error, "apply_unconfirmed");
+  assert.equal(unconfirmedOutput.result.plan.operationId, "op_schema_1");
+  const retried = await run(["--studio", "cms-schema-apply", "--json", "-", "--confirm-data-loss"], {
+    studio: true, expectedMethod: "POST", expectedUrl: `${origin}/api/edit/v2/sites/${siteId}/operations/cms.schema.apply`,
+    expectedBody: { siteId, operationId: "op_schema_1", confirmationToken: "token_schema_1" }, stdin: unconfirmed.stdout,
+    result: { status: "recorded", operationId: "op_schema_1", result: { schemaRevision: "revision_saved" } }
+  });
+  assert.equal(retried.exitCode, 0, retried.stderr || retried.stdout);
 });
 
 test("niho-edit only sends node names to a write operation advertising pages.name", async () => {

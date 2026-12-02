@@ -193,6 +193,8 @@ niho-edit --studio --origin https://studio.example --site demo-site cms-v2 cms.s
 niho-edit --studio --origin https://studio.example --site demo-site cms-schema-save --json schema-draft.json
 ```
 
+適用の結果が分からないとき（通信の失敗・5xx）、`cms-schema-save` は `apply_unconfirmed` と計画を出力して終了します。もう一度 `cms-schema-save` を実行せず、その出力を `cms-schema-apply --json` に渡して同じ operationId で送り直します（削除・種類の変更を含むときは `--confirm-data-loss`）。新しい計画を作ると全項目を作り直すためです。
+
 保存前に影響だけを確かめたいときは、`cms-schema-plan` で計画を作り、その `candidate.changes` を見てから `cms-schema-apply` で適用します。フィールド削除または型・設定変更を含む計画の適用には `--confirm-data-loss` が要ります。
 
 ```sh

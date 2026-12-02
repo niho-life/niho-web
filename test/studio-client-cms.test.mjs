@@ -221,6 +221,7 @@ test("Studio-native の CMS を Dashboard から開き、下書き作成の再�
   let schemaPlanCount = 0;
   let schemaApplyCount = 0;
   let replacementProblemStage = 0;
+  let failSchemaApplyOnce = false;
   const observed = [];
   let attempts = 0;
   let finishSave;
@@ -269,6 +270,7 @@ test("Studio-native の CMS を Dashboard から開き、下書き作成の再�
           changes: removed ? [{ collectionId: "posts", fieldId: removed, kind: "remove" }] : added ? [{ collectionId: "posts", fieldId: added, kind: "add" }] : [], items: [], removedItems: [] } } });
     }
     if (path === "cms.schema.apply") {
+      if (failSchemaApplyOnce) { failSchemaApplyOnce = false; return json({ error: "service_unavailable" }, 503); }
       schemaApplyCount += 1; liveSchema = { ...plannedSchema, schemaRevision: `schema_next_${schemaApplyCount}` };
       return json({ status: "recorded", operationId: input.operationId, result: { schemaRevision: liveSchema.schemaRevision } });
     }
@@ -337,7 +339,14 @@ test("Studio-native の CMS を Dashboard から開き、下書き作成の再�
   const ordering = [...document.querySelectorAll(".studio-native-cms-schema label")]
     .find((label) => label.textContent.includes("一覧の並び順"))?.querySelector("select");
   await selectValue(ordering, "manual");
+  failSchemaApplyOnce = true;
   await click(byText("button", "定義を保存"));
+  assert.equal(schemaApplyCount, 3, "適用の結果が分からないときは反映済みにしない");
+  const plansBeforeRetry = schemaPlanCount;
+  await click(byText("button", "定義を保存"));
+  assert.equal(schemaPlanCount, plansBeforeRetry, "送り直しでは新しい計画を作らない");
+  const retriedApplies = observed.filter(({ path }) => path === "cms.schema.apply").slice(-2);
+  assert.equal(retriedApplies[0].input.operationId, retriedApplies[1].input.operationId, "同じ operationId で送り直す");
   assert.equal(plannedSchema.collections[0].ordering, "manual");
   assert.equal(schemaApplyCount, 4, "一覧の並び順だけの変更も保存できる");
   assert.ok(observed.filter(({ path }) => path === "cms.schema.apply").every(({ key }) => key === null));

@@ -59,6 +59,8 @@ const CMS_FIELD_LABELS: Readonly<Record<CollectionFieldType, string>> = {
   reference: "別コレクションの項目", tags: "タグ", datetime: "日時", slug: "スラッグ", gallery: "画像ギャラリー"
 };
 const sameItem = (a: CmsReleasePin, b: CmsReleasePin) => a.collectionId === b.collectionId && a.itemId === b.itemId;
+/** 版（schemaRevision）を除いて定義が同じか。一覧の更新で版だけ進んだ下書きを「変更あり」にしない。 */
+const sameDefinition = (a: CmsSchema, b: CmsSchema) => JSON.stringify({ ...a, schemaRevision: "" }) === JSON.stringify({ ...b, schemaRevision: "" });
 /** 保存で値が消える・変わるフィールドの名前。保存ボタンの近くに出す（確認の段階は足さない。#528）。 */
 function definitionImpact(before: CmsSchema, after: CmsSchema) {
   const removed: string[] = [], converted: string[] = [];
@@ -113,7 +115,7 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
   const editableSchema = schemaDraft ?? settings?.schema ?? null;
   const editableCollection = editableSchema?.collections.find(({ id }) => id === schemaCollectionId)
     ?? editableSchema?.collections.find(({ id }) => id === collectionId) ?? editableSchema?.collections[0];
-  const schemaChanged = !!settings && !!schemaDraft && JSON.stringify(schemaDraft) !== JSON.stringify(settings.schema);
+  const schemaChanged = !!settings && !!schemaDraft && !sameDefinition(schemaDraft, settings.schema);
   const impact = settings && schemaDraft ? definitionImpact(settings.schema, schemaDraft) : { removed: [], converted: [] };
 
   async function call<T>(operation: string, input?: Record<string, unknown>, keyed = false, signal?: AbortSignal): Promise<T> {
@@ -384,14 +386,16 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
   async function saveSchema() {
     if (!settings || !confirmDiscardChanges()) return;
     const candidate = schemaDraft ?? settings.schema;
-    if (JSON.stringify(candidate) === JSON.stringify(settings.schema)) { setFeedback("定義に変更はありません。"); return; }
-    let plan: SchemaPlan;
+    if (sameDefinition(candidate, settings.schema)) { setFeedback("定義に変更はありません。"); return; }
+    const replacements = schemaReplacementInput(candidate);
+    // 適用の結果が分からなかったとき（通信の失敗・5xx）は、同じ計画を同じ operationId で送り直す。新しい計画で全項目を作り直さない。
+    const signature = JSON.stringify(["cms.schema.apply", { ...candidate, schemaRevision: "" }, replacements]);
     try {
-      plan = (await call<{ plan: SchemaPlan }>("cms.schema.plan", {
+      await applyPlan(signature, "cms.schema.apply", async () => (await call<{ plan: SchemaPlan }>("cms.schema.plan", {
         expectedSchemaRevision: settings.schema.schemaRevision,
         routeTableVersions: [{ locale: settings.current.locale, revision: settings.current.routeTableRevision }],
-        nextSchema: candidate, replacements: schemaReplacementInput(candidate)
-      })).plan;
+        nextSchema: candidate, replacements
+      })).plan);
     } catch (error) {
       if (error instanceof RequestFailed && error.problems.length) {
         setSchemaProblems(error.problems);
@@ -407,8 +411,6 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
       }
       throw error;
     }
-    // 操作の識別は計画の operationId。別の操作キーを送ると、サーバーは一致しない要求として拒む。
-    await call("cms.schema.apply", { operationId: plan.operationId, confirmationToken: plan.confirmationToken });
     const next = await loadSettings();
     const selected = next.schema.collections.some(({ id }) => id === schemaCollectionId) ? schemaCollectionId : next.schema.collections[0]?.id ?? "";
     showItem(null); setCollectionId(selected); await loadList(selected, false);
