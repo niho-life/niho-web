@@ -97,6 +97,8 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
   const [at, setAt] = useState("");
   const [newCollection, setNewCollection] = useState({ label: "", slug: "" });
   const [schemaDraft, setSchemaDraft] = useState<CmsSchema | null>(null);
+  /** 下書きの元にした定義。保存の基準版にし、読み直しで settings が進んでも、編集中の下書きの基準は動かさない。 */
+  const [schemaBase, setSchemaBase] = useState<CmsSchema | null>(null);
   const [schemaCollectionId, setSchemaCollectionId] = useState("");
   const [schemaProblems, setSchemaProblems] = useState<CmsProblem[]>([]);
   const [schemaReplacements, setSchemaReplacements] = useState<Record<string, string>>({});
@@ -117,11 +119,18 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
   view.current = { collectionId, deleted, itemId: item?.itemId ?? null, dirty };
   const itemRevision = useRef<string | null>(null);
   itemRevision.current = item?.revision ?? null;
+  const busyNow = useRef(false);
+  busyNow.current = busy;
   const editableSchema = schemaDraft ?? settings?.schema ?? null;
   const editableCollection = editableSchema?.collections.find(({ id }) => id === schemaCollectionId)
     ?? editableSchema?.collections.find(({ id }) => id === collectionId) ?? editableSchema?.collections[0];
-  const schemaChanged = !!settings && !!schemaDraft && !sameDefinition(schemaDraft, settings.schema);
-  const impact = settings && schemaDraft ? definitionImpact(settings.schema, schemaDraft) : { removed: [], converted: [] };
+  const schemaChanged = !!schemaBase && !!schemaDraft && !sameDefinition(schemaDraft, schemaBase);
+  const impact = schemaBase && schemaDraft ? definitionImpact(schemaBase, schemaDraft) : { removed: [], converted: [] };
+  // 下書きに変更が無ければ、読み直した最新の定義に合わせる（変更があれば基準版を保ち、保存で競合として扱う）。
+  useEffect(() => {
+    if (!settings || !schemaDraft || !schemaBase || settings.schema.schemaRevision === schemaBase.schemaRevision || schemaChanged) return;
+    setSchemaDraft(settings.schema); setSchemaBase(settings.schema);
+  }, [settings]);
 
   async function call<T>(operation: string, input?: Record<string, unknown>, keyed = false, signal?: AbortSignal): Promise<T> {
     const signature = JSON.stringify([operation, input]);
@@ -189,22 +198,24 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
 
   // 「一覧を更新」は置かず、画面に戻ったときに一覧と状態を読み直す（開いている項目の入力は書き換えない。#678）。
   useEffect(() => {
-    let last = 0;
+    // focus と visibilitychange は続けて届くので、読み直しの途中なら重ねない。
+    let reading = false;
     const onReturn = () => {
-      if (document.visibilityState === "hidden" || Date.now() - last < 5_000) return;
-      last = Date.now();
-      const shown = view.current;
+      if (document.visibilityState === "hidden" || reading || busyNow.current) return;
+      reading = true;
+      const shown = view.current, startRevision = itemRevision.current;
       void (async () => {
         try {
           await Promise.all([loadSettings(), loadList(shown.collectionId, shown.deleted)]);
-          if (shown.itemId && view.current.itemId === shown.itemId) {
-            const read = await call<ItemRead>("cms.items.read", { collectionId: shown.collectionId, itemId: shown.itemId });
-            if (view.current.itemId !== shown.itemId) return;
-            setItemStatus(read.summary);
-            // 保存していない入力が無ければ、ほかの人が保存した内容に合わせる。
-            if (!view.current.dirty && read.item.revision !== itemRevision.current) showItemKeepingFeedback(read.item, read.summary);
-          }
+          if (!shown.itemId || shown.dirty || view.current.itemId !== shown.itemId) return;
+          const read = await call<ItemRead>("cms.items.read", { collectionId: shown.collectionId, itemId: shown.itemId });
+          // 読む間に保存・公開・切替・入力があれば、この結果は古いので使わない（保存した内容を巻き戻さない）。
+          if (view.current.itemId !== shown.itemId || view.current.dirty || busyNow.current || itemRevision.current !== startRevision) return;
+          setItemStatus(read.summary);
+          // ほかの人が保存した内容に合わせる。
+          if (read.item.revision !== startRevision) showItemKeepingFeedback(read.item, read.summary);
         } catch { /* 表示の更新だけ。操作のときにもう一度読む。 */ }
+        finally { reading = false; }
       })();
     };
     window.addEventListener("focus", onReturn);
@@ -387,7 +398,7 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
   }
   function startSchemaEditing() {
     if (!settings) return;
-    setSchemaDraft(settings.schema); setSchemaCollectionId(collectionId || settings.schema.collections[0]?.id || "");
+    setSchemaDraft(settings.schema); setSchemaBase(settings.schema); setSchemaCollectionId(collectionId || settings.schema.collections[0]?.id || "");
     setSchemaProblems([]); setSchemaReplacements({}); setSchemaReplacementProblems({});
   }
   function prepareNewCollection() {
@@ -419,14 +430,14 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
   /** 定義の保存。サーバーが全項目を新しい定義へ移せるかを確かめ、問題が無ければそのまま反映する。 */
   async function saveSchema() {
     if (!settings || !confirmDiscardChanges()) return;
-    const candidate = schemaDraft ?? settings.schema;
-    if (sameDefinition(candidate, settings.schema)) { setFeedback("定義に変更はありません。"); return; }
+    const candidate = schemaDraft ?? settings.schema, baseSchema = schemaBase ?? settings.schema;
+    if (sameDefinition(candidate, baseSchema)) { setFeedback("定義に変更はありません。"); return; }
     const replacements = schemaReplacementInput(candidate);
     // 適用の結果が分からなかったとき（通信の失敗・5xx）は、同じ計画を同じ operationId で送り直す。新しい計画で全項目を作り直さない。
     const signature = JSON.stringify(["cms.schema.apply", { ...candidate, schemaRevision: "" }, replacements]);
     try {
       await applyPlan(signature, "cms.schema.apply", async () => (await call<{ plan: SchemaPlan }>("cms.schema.plan", {
-        expectedSchemaRevision: settings.schema.schemaRevision,
+        expectedSchemaRevision: baseSchema.schemaRevision,
         routeTableVersions: [{ locale: settings.current.locale, revision: settings.current.routeTableRevision }],
         nextSchema: candidate, replacements
       })).plan);
@@ -449,7 +460,7 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
     const selected = next.schema.collections.some(({ id }) => id === schemaCollectionId) ? schemaCollectionId : next.schema.collections[0]?.id ?? "";
     showItem(null); setCollectionId(selected); await loadList(selected, false);
     requestedReferences.current.clear(); setReferences({});
-    setSchemaDraft(next.schema); setSchemaProblems([]); setSchemaReplacements({}); setSchemaReplacementProblems({});
+    setSchemaDraft(next.schema); setSchemaBase(next.schema); setSchemaProblems([]); setSchemaReplacements({}); setSchemaReplacementProblems({});
     setFeedback("保存しました。");
   }
   function updateField(collectionIdValue: string, fieldId: string, update: (field: CmsCollection["fields"][number]) => CmsCollection["fields"][number]) {
@@ -636,7 +647,7 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
           <div className="studio-site-hub-actions">
             <button type="button" disabled={busy || !schemaChanged} onClick={() => run(saveSchema)}
               aria-describedby={impact.removed.length > 0 || impact.converted.length > 0 ? `${baseId}-schema-impact` : undefined}>保存</button>
-            <button type="button" disabled={busy || !schemaChanged} onClick={() => { setSchemaDraft(settings.schema); setSchemaProblems([]); setSchemaReplacements({}); setSchemaReplacementProblems({}); }}>変更を取り消す</button>
+            <button type="button" disabled={busy || !schemaChanged} onClick={() => { setSchemaDraft(settings.schema); setSchemaBase(settings.schema); setSchemaProblems([]); setSchemaReplacements({}); setSchemaReplacementProblems({}); }}>変更を取り消す</button>
           </div>
           {feedback && feedbackNearDefinition && <p className="studio-native-cms-feedback" role="status">{feedback}</p>}
         </div>}

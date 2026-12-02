@@ -354,6 +354,15 @@ test("Studio-native の CMS を Dashboard から開き、下書き作成の再�
   assert.equal(schemaApplyCount, 4, "一覧の並び順だけの変更も保存できる");
   assert.ok(observed.filter(({ path }) => path === "cms.schema.apply").every(({ key }) => key === null));
 
+  // 編集中の定義は、画面に戻ったときの読み直しで基準版を進めない（ほかの人の変更を消さず、保存で競合として扱う）。
+  const baseRevision = liveSchema.schemaRevision;
+  await click(byText("button", "フィールドを追加"));
+  liveSchema = { ...liveSchema, schemaRevision: "schema_external" };
+  await act(async () => { window.dispatchEvent(new window.Event("focus")); });
+  for (let attempt = 0; attempt < 10; attempt++) await flush();
+  await click(byText("button", "保存"));
+  assert.equal(observed.filter(({ path }) => path === "cms.schema.plan").at(-1).input.expectedSchemaRevision, baseRevision);
+
   await click(byText("button", "項目を追加"));
   assert.match(document.querySelector('[aria-label="CMS"]').textContent, /操作が完了しませんでした/u);
   await click(byText("button", "項目を追加"));
