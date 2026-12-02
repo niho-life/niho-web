@@ -230,6 +230,12 @@
 .studio-native-cms-state { color: var(--nw-text-sub); font-size: .875rem; }
 /* 定義の保存で値が消える・変わるときだけ、保存ボタンの上に1行で出す（確認の段階は足さない）。 */
 .studio-native-cms-impact { margin: 0; color: var(--nw-warning); font-size: .875rem; }
+/* 定義はフィールドを1行ずつ（名前・種類・必須・並べ替え・削除）。補足と種類ごとの設定は「詳細」に畳む（#678）。 */
+.studio-native-cms-schema label.studio-native-cms-required { display: inline-flex; align-items: center; gap: .25rem; white-space: nowrap; }
+.studio-native-cms-row-actions { display: inline-flex; gap: .25rem; }
+/* 予約は「公開する」の横の ▾ から開く小さな面（常には出さない）。 */
+.studio-native-cms-split { position: relative; display: inline-flex; gap: 1px; }
+.studio-native-cms-popover { position: absolute; top: calc(100% + 4px); left: 0; z-index: 20; display: grid; gap: .5rem; width: min(20rem, calc(100vw - 2rem)); padding: .75rem; border: 1px solid var(--nw-border); border-radius: var(--nw-radius-lg); background: var(--nw-bg); }
 .studio-cms-image-field { display: grid; gap: .5rem; border: 1px solid var(--nw-border); padding: .75rem; }
 .studio-cms-image-preview { max-width: 12rem; max-height: 9rem; object-fit: contain; justify-self: start; }
 .studio-cms-image-empty { color: var(--nw-text-sub); font-size: .875rem; overflow-wrap: anywhere; }
@@ -248,9 +254,14 @@
 .studio-native-cms-schema label:has(input[type="checkbox"]) { display: flex; align-items: center; gap: .5rem; }
 .studio-native-cms-schema fieldset { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: .75rem; min-width: 0; margin: 0; border: 1px solid var(--nw-border); border-radius: var(--nw-radius); padding: .9rem; }
 .studio-native-cms-schema fieldset legend { padding: 0 .35rem; font-weight: 600; }
-.studio-native-cms-schema ol { display: grid; gap: .8rem; padding-inline-start: 1.5rem; }
-.studio-native-cms-schema li > fieldset { background: var(--nw-surface); }
+.studio-native-cms-schema ol { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+/* フィールドは1行（名前・種類・必須・並べ替え・削除）。補足と種類ごとの設定は「詳細」に畳む（#678）。 */
+.studio-native-cms-schema li > .studio-native-cms-field-row { grid-template-columns: minmax(8rem, 1fr) minmax(8rem, 12rem) auto auto; align-items: center; gap: .5rem .75rem; padding: .5rem 0; border: 0; border-bottom: 1px solid var(--nw-border); border-radius: 0; }
+.studio-native-cms-field-row > .studio-native-cms-field-more { grid-column: 1 / -1; }
 .studio-native-cms-schema details { border: 1px solid var(--nw-border); border-radius: var(--nw-radius); padding: .75rem; }
+.studio-native-cms-schema details.studio-native-cms-field-more, .studio-native-cms-schema details.studio-native-cms-more { grid-column: 1 / -1; border: 0; padding: 0; }
+.studio-native-cms-schema details.studio-native-cms-field-more > summary, .studio-native-cms-schema details.studio-native-cms-more > summary { color: var(--nw-text-sub); font-size: .8125rem; font-weight: 400; }
+.studio-native-cms-schema details.studio-native-cms-field-more[open], .studio-native-cms-schema details.studio-native-cms-more[open] { display: grid; gap: .5rem; }
 .studio-native-cms-schema summary { cursor: pointer; font-weight: 600; }
 .studio-native-cms-schema section { border: 1px solid var(--nw-border); border-radius: var(--nw-radius); padding: .9rem; background: var(--nw-surface); }
 .studio-native-cms-schema section h3, .studio-native-cms-schema section h4 { margin: .25rem 0 .6rem; }
