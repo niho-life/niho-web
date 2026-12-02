@@ -44,9 +44,13 @@ export async function resolvePublishedEmbeds(db: ManagedD1, document: PageDocume
 }
 
 const GOOGLE_TAG = "https://www.googletagmanager.com";
-const ANALYTICS = "https://*.google-analytics.com";
-// Google タグの設定によっては、GA4 の送信先が analytics.google.com（地域別のサブドメインを含む）になる。
-const ANALYTICS_COLLECT = ["https://analytics.google.com", "https://*.analytics.google.com"];
+// Google タグの公式の CSP 指定（GA4）。Google タグは送信先（測定 ID）ごとに host を変え、
+// analytics.google.com 自体へも送る。CSP の "*." は親ドメイン自体に一致しないので明示する。
+const GA4_CSP = {
+  script: ["https://*.googletagmanager.com"],
+  image: ["https://*.google-analytics.com", "https://*.googletagmanager.com"],
+  connect: ["https://*.google-analytics.com", "https://*.analytics.google.com", "https://analytics.google.com", "https://*.googletagmanager.com"]
+} as const;
 
 async function ga4PublicTag(measurementId: string | null) {
   if (!measurementId) return null;
@@ -54,9 +58,9 @@ async function ga4PublicTag(measurementId: string | null) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source));
   return {
     scripts: `<script>${source}</script><script async src="${GOOGLE_TAG}/gtag/js?id=${measurementId}"></script>`,
-    scriptSources: [`'sha256-${btoa(String.fromCharCode(...new Uint8Array(digest)))}'`, GOOGLE_TAG],
-    imageSources: [GOOGLE_TAG, ANALYTICS],
-    connectSources: [GOOGLE_TAG, ANALYTICS, ...ANALYTICS_COLLECT]
+    scriptSources: [`'sha256-${btoa(String.fromCharCode(...new Uint8Array(digest)))}'`, ...GA4_CSP.script],
+    imageSources: GA4_CSP.image,
+    connectSources: GA4_CSP.connect
   };
 }
 

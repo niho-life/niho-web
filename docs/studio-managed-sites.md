@@ -69,7 +69,7 @@ SEO settings の `robotsPolicy: "noindex"` はページの robots meta、`X-Robo
 
 ページの CSP には、そのページで使う承認済みリソースの origin と必要な専用 JavaScript の URL を入れる。外部画像（`srcSet`、動画の poster、favicon、OG画像を含む）と外部動画は `resourceOrigins` に登録されたものだけが HTML に出る。CMS の一覧・詳細でも、公開素材 manifest と同じ許可リストを照合する。書体は文書で指定されたファミリー名を使う。文書に書体ファイルの URL を指定する入口はなく、書体ファイルの取得は許可しない。
 
-GA4 には計測用に限定した接続先（`www.googletagmanager.com`・`*.google-analytics.com`・`analytics.google.com`・`*.analytics.google.com`）を許可する。Google タグの設定によって、送信先が `analytics.google.com` になる測定 ID がある。標準操作の runtime と NIHO フォームの runtime は別々に必要なページでだけ読み込む。NIHO フォームは iframe 内で送信し、親ページの CSP は `form-action 'none'` を維持する。[ManagedEmbed の保存・公開契約](managed-embed-contract.md)
+GA4 の測定 ID を設定したページだけ、Google タグの公式の CSP 指定に合わせて計測用の接続先を許可する（`script-src` に `*.googletagmanager.com`、`img-src` に `*.google-analytics.com`・`*.googletagmanager.com`、`connect-src` に `*.google-analytics.com`・`*.analytics.google.com`・`analytics.google.com`・`*.googletagmanager.com`）。Google タグは測定 ID ごとに送信先の host を変えるため、一部だけを許可すると、その測定 ID の計測が CSP で止まる。標準操作の runtime と NIHO フォームの runtime は別々に必要なページでだけ読み込む。NIHO フォームは iframe 内で送信し、親ページの CSP は `form-action 'none'` を維持する。[ManagedEmbed の保存・公開契約](managed-embed-contract.md)
 
 既存ページの埋め込みとカルーセルを標準描画へ移す手順は [鎌倉専用ブロックの移行](kamakura-block-migration.md)、移行元の版と素材を検証サイトへ保存する手順は [鎌倉サイトの取込](kamakura-site-import.md) を参照する。
 

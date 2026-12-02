@@ -241,6 +241,46 @@ test("managed public HTML uses a local system font stack without web font reques
   assert.match(rendered.html, /<style>html\{font-family:system-ui,-apple-system,BlinkMacSystemFont/u);
   assert.match(rendered.contentSecurityPolicy, /font-src 'none'/u);
   assert.doesNotMatch(rendered.html, /@font-face|text-decoration:none/u);
+  // GA4 の測定 ID が無いサイトには Google の接続先を足さない。
+  assert.doesNotMatch(rendered.contentSecurityPolicy + rendered.html, /google|gtag/u);
+});
+
+test("managed public HTML resets the body margin and applies the migrated reset to framed pages", async () => {
+  const element = (id, tag, children = [], extra = {}) => ({ type: "element", id, tag, children, ...extra });
+  const text = (value) => ({ type: "text", text: value });
+  const document = { schemaVersion: 1, siteId: "reset-test", pageId: "home", locale: "ja", revision: 1, title: "Reset test", tokens: {}, body: [
+    element("lead", "p", [text("本文")]),
+    element("list", "ul", [element("item", "li", [text("項目")])]),
+    element("figure", "figure", [element("photo", "img", [], { attrs: { src: "/wide.png", alt: "写真" } })]),
+    element("more", "details", [element("more-summary", "summary", [text("もっとみる")]), element("more-item", "div", [text("隠れる")])],
+      { style: { base: { display: "grid" } } })
+  ] };
+  const db = { prepare() { return { bind() { return this; }, async all() { return { success: true, results: [] }; } }; } };
+  const render = (siteStyles) => renderManagedPage({ db, document, policy: emptyManagedPublicPolicy(), origin: PUBLIC_ORIGIN,
+    prefix: "", path: "/", alternatePath: "/", publicPath: "/", siteName: "Reset test", embeds: [], ...(siteStyles ? { siteStyles } : {}) });
+  const computed = (html) => {
+    const dom = new JSDOM(html), { window } = dom, node = (id) => window.document.querySelector(`[data-nw-node="${id}"]`);
+    const style = (target) => window.getComputedStyle(target);
+    const result = { body: style(window.document.body).marginTop, paragraph: style(node("lead")).marginTop, figure: style(node("figure")).marginLeft,
+      list: style(node("list")).listStyle || style(node("list")).listStyleType, link: style(node("lead")).textDecorationLine, image: style(node("photo")).maxWidth,
+      details: style(node("more")).display, hidden: style(node("more-item")).display, summary: style(node("more-summary")).display };
+    window.close();
+    return result;
+  };
+
+  // 枠の無いページ: 編集画面と同じ body の余白 0 と、閉じた details の中身を隠す規則だけを足す。
+  const plain = computed((await render()).html);
+  assert.equal(plain.body, "0px");
+  assert.equal(plain.details, "grid");
+  assert.equal(plain.hidden, "none");
+  assert.notEqual(plain.summary, "none");
+  assert.notEqual(plain.paragraph, "0px");
+  assert.notEqual(plain.image, "100%");
+
+  // 枠のあるページ: 移行元の SitePresentation と同じ reset（neutral-v1）で描く。
+  const framed = computed((await render({ frame: { ja: { header: [], footer: [] } } })).html);
+  assert.deepEqual(framed, { ...framed, body: "0px", paragraph: "0px", figure: "0px", list: "none", image: "100%", details: "grid", hidden: "none" });
+  assert.notEqual(framed.summary, "none");
 });
 
 async function pageChange(send, change) {
@@ -594,8 +634,10 @@ testWithD1("published page permits only approved embeds and serves NIHO connecti
   assert.ok(html.includes(`data-managed-embed-ref="${refId}"`));
   assert.ok(html.includes(PUBLIC_EMBED_SCRIPT) && html.includes(PUBLIC_PRESENTATION_SCRIPT));
   assert.match(csp, /frame-src https:\/\/calendar\.example\.test https:\/\/lottie\.host https:\/\/niho\.life https:\/\/www\.youtube-nocookie\.com/u);
-  assert.match(csp, /img-src 'self' https:\/\/\*\.google-analytics\.com https:\/\/images\.example\.test https:\/\/www\.googletagmanager\.com;/u);
-  assert.match(csp, /connect-src 'self' https:\/\/\*\.analytics\.google\.com https:\/\/\*\.google-analytics\.com https:\/\/analytics\.google\.com https:\/\/www\.googletagmanager\.com;/u);
+  // GA4 は Google タグの公式の CSP 指定に合わせる。
+  assert.match(csp, /script-src 'sha256-[^' ]+' https:\/\/\*\.googletagmanager\.com https:\/\/sites\.example\/_niho\/[^;]+;/u);
+  assert.match(csp, /img-src 'self' https:\/\/\*\.google-analytics\.com https:\/\/\*\.googletagmanager\.com https:\/\/images\.example\.test;/u);
+  assert.match(csp, /connect-src 'self' https:\/\/\*\.analytics\.google\.com https:\/\/\*\.google-analytics\.com https:\/\/\*\.googletagmanager\.com https:\/\/analytics\.google\.com;/u);
   assert.match(csp, /media-src https:\/\/video\.example\.test;/u);
   assert.match(csp, /font-src 'none';/u);
   assert.doesNotMatch(csp, /unused\.example\.test|vimeo\.com|denied\.example\.test|fonts\.example\.test|https:(?:[ ;]|$)|https:\/\/\*\.google\.com/u);
