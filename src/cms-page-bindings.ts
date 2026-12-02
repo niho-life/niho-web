@@ -106,6 +106,13 @@ const richTextTags = new Set(["div", "article", "section"]);
 export function cmsDetailBasePath(detail: Pick<CmsPageDetailBinding, "basePath"> | undefined, pagePath: string): string {
   return detail?.basePath ?? pagePath;
 }
+/**
+ * 詳細の項目の本文（`target: "rich-text"`）を入れる要素の ID。結び付けを解決した後も同じ ID のまま残るので、公開時に本文の既定の組み方を当てられる。
+ * 一覧のカードは繰り返しのたびに ID を作り直すため含めない。
+ */
+export function cmsRichTextContainerIds(bindings: Pick<CmsPageBindingsDocument, "detail">): string[] {
+  return [...new Set((bindings.detail?.fields ?? []).filter(({ target }) => target === "rich-text").map(({ nodeId }) => nodeId))];
+}
 /** 項目 URL（親パス + `/{slug}`）を作れない親パスなら true。 */
 export function cmsDetailBaseInvalid(basePath: string): boolean {
   return basePath === "/" || basePath === "/cms" || basePath.startsWith("/cms/") || validatePagePath(basePath + "/item") !== null;

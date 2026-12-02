@@ -7,7 +7,7 @@ import type { SiteStyles } from "../src/site-styles.js";
 import { composeSiteFrame } from "../src/site-frame.js";
 import { renderPageHead, resolvePageMetadata, validatePagePath, type PageMetadata } from "../src/pages.js";
 import type { CmsPublicAsset, CmsReleaseSnapshot } from "../src/cms-v2.js";
-import { cmsDetailArticle, matchesCmsPageDetailItem, resolveCmsPageBindings, type CmsDetailArticle, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
+import { cmsDetailArticle, cmsRichTextContainerIds, matchesCmsPageDetailItem, resolveCmsPageBindings, type CmsDetailArticle, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
 import { cmsRichTextProjection, cmsRichTextText } from "./managed-cms-rich-text.js";
 import type { CmsStore } from "./managed-cms-store.js";
 import { emptyManagedPublicPolicy, managedBlockContracts, parseManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
@@ -19,7 +19,7 @@ import { loadPublishedSiteManifest, preparePublishedSiteBatch, putPublishedFontS
 import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { inspectManagedHtmlSeo } from "../src/managed-html-seo-checks.js";
 import { localizeSiteLinks, localizedPathIdentity } from "./managed-locale-links.js";
-import { presentationDisclosureCss, presentationOverlayCss, presentationResetCss } from "../src/presentation.js";
+import { presentationDisclosureCss, presentationOverlayCss, presentationResetCss, presentationRichTextCss } from "../src/presentation.js";
 import { managedFontSourcesForPage, managedFontStylesheet, managedFontStylesheetPath, type ManagedFontStylesheet } from "./managed-public-fonts.js";
 import type { EditorReleaseWarning } from "../src/editor-types.js";
 import { DocumentValidationError } from "../src/validation-utils.js";
@@ -269,6 +269,8 @@ export async function renderManagedPage(input: {
   readonly cmsDetailItem?: boolean;
   /** CMS 詳細の項目から選んだ、Article の日付と書き手。 */
   readonly cmsArticle?: CmsDetailArticle;
+  /** CMS の本文を入れた要素の ID。本文の既定の組み方（段落の余白など）を当てる。 */
+  readonly richTextNodeIds?: readonly string[];
   /** PUBLIC_IMAGE_RESIZING=cloudflare のときの Studio 画像 origin。無ければ srcset を作らない。 */
   readonly imageResizeOrigin?: string | undefined;
   /** 素材の URL ごとの寸法。寸法の無い URL の画像に使う。 */
@@ -316,7 +318,8 @@ export async function renderManagedPage(input: {
   const frameOverlayStyle = frameOverlays.length ? `<style>${presentationOverlayCss("[data-nw-frame]")}</style>` : "";
   // 編集画面のキャンバスと同じく body の余白は 0。枠のあるページは移行元と同じ reset で描く。
   const scope = `[data-nw-scope="${pageScope(rendered)}"]`;
-  const publicCss = "body{margin:0}" + (hasFrame ? presentationResetCss(scope) : presentationDisclosureCss(scope));
+  const publicCss = "body{margin:0}" + (hasFrame ? presentationResetCss(scope) : presentationDisclosureCss(scope))
+    + presentationRichTextCss(scope, input.richTextNodeIds ?? []);
   const fontLink = fontStylesheet ? `<link rel="stylesheet" href="${escapeAttribute(`${prefix}${managedFontStylesheetPath(fontStylesheet.digest)}`)}">` : "";
   const publicStyle = `${fontLink}<style>${publicCss}</style>`;
   const html = `<!doctype html><html lang="${escapeAttribute(rendered.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${PUBLIC_SYSTEM_FONT_STYLE}${publicStyle}${head}${frameOverlayStyle}${runtime.scripts}</head><body>${body}</body></html>`;
@@ -536,7 +539,8 @@ export async function prepareManagedPagePublicationBatch(input: {
           const canonicalPath = /[A-Z]/u.test(path) ? path.toLowerCase() : path;
           const rendered = await renderManagedPage({ db: store.db, store, document: framed, policy, origin, prefix: publicPrefix,
             path: canonicalPath, alternatePath: path, publicPath, siteName, embeds, assets: [...assets.values()], imageResizeOrigin: store.imageResizeOrigin, imageDimensions,
-            siteStyles, alternatePages, breadcrumbPages, replacedPages: input.replacePages, ...(bindings?.detail ? { cmsDetailItem: true } : {}),
+            siteStyles, alternatePages, breadcrumbPages, replacedPages: input.replacePages,
+            ...(bindings?.detail ? { cmsDetailItem: true, richTextNodeIds: cmsRichTextContainerIds(bindings) } : {}),
             ...(cmsArticle ? { cmsArticle } : {}) });
           if (rendered.fontStylesheet && !writtenFontStylesheets.has(rendered.fontStylesheet.digest)) {
             // ページの HTML より先に保存し、公開の切替時に参照先が無い状態を作らない。
