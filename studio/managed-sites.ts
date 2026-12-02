@@ -840,10 +840,11 @@ export function managedPageEditingApi(request: Request, store: CmsStore, project
     async issue(_editingActor, targetSiteId, input) {
       if (targetSiteId !== siteId || !Number.isSafeInteger(input.expectedVersion) || input.expectedVersion < 0
         || input.expectedVersion >= Number.MAX_SAFE_INTEGER) return { status: "conflict" };
-      if (!await ownerExists(editingActor.subject)) return { status: "forbidden" };
+      const authorizedActor = actor;
+      if (!authorizedActor || !await ownerExists(authorizedActor.subject)) return { status: "forbidden" };
       const origin = parseLivePreviewOrigin(options.livePreviewOrigin), secret = options.livePreviewSecret;
       if (!origin || !secret) throw new Error("live preview configuration unavailable");
-      const issuedAt = new Date().toISOString(), issuedBy = editingActor.email?.trim() || editingActor.subject;
+      const issuedAt = new Date().toISOString(), issuedBy = authorizedActor.email.trim() || authorizedActor.subject;
       const row = await db.prepare("INSERT INTO managed_live_previews (site_id, version, enabled, issued_at, issued_by) " +
         "SELECT ?1, ?2 + 1, 1, ?3, ?4 WHERE EXISTS (SELECT 1 FROM sites AS site JOIN project_members AS member " +
         "ON member.project_id = site.project_id WHERE site.id = ?1 AND site.project_id = ?5 AND member.access_subject = ?6 AND member.role = 'owner') " +
@@ -851,9 +852,9 @@ export function managedPageEditingApi(request: Request, store: CmsStore, project
         "WHERE managed_live_previews.version = ?2 AND EXISTS (SELECT 1 FROM sites AS site JOIN project_members AS member " +
         "ON member.project_id = site.project_id WHERE site.id = ?1 AND site.project_id = ?5 AND member.access_subject = ?6 AND member.role = 'owner') " +
         "RETURNING version")
-        .bind(siteId, input.expectedVersion, issuedAt, issuedBy, projectId, editingActor.subject)
+        .bind(siteId, input.expectedVersion, issuedAt, issuedBy, projectId, authorizedActor.subject)
         .first<{ readonly version: number }>();
-      if (!row) return await ownerExists(editingActor.subject) ? { status: "conflict" } : { status: "forbidden" };
+      if (!row) return await ownerExists(authorizedActor.subject) ? { status: "conflict" } : { status: "forbidden" };
       const token = await livePreviewToken(secret, siteId, row.version);
       const registration = await managedRegistration(db, projectId, siteId);
       if (!registration) return { status: "conflict" };
@@ -862,7 +863,8 @@ export function managedPageEditingApi(request: Request, store: CmsStore, project
     async disable(_editingActor, targetSiteId, input) {
       if (targetSiteId !== siteId || !Number.isSafeInteger(input.expectedVersion) || input.expectedVersion < 0
         || input.expectedVersion >= Number.MAX_SAFE_INTEGER) return { status: "conflict" };
-      if (!await ownerExists(editingActor.subject)) return { status: "forbidden" };
+      const authorizedActor = actor;
+      if (!authorizedActor || !await ownerExists(authorizedActor.subject)) return { status: "forbidden" };
       const row = await db.prepare("INSERT INTO managed_live_previews (site_id, version, enabled, issued_at, issued_by) " +
         "SELECT ?1, ?2 + 1, 0, NULL, NULL WHERE EXISTS (SELECT 1 FROM sites AS site JOIN project_members AS member " +
         "ON member.project_id = site.project_id WHERE site.id = ?1 AND site.project_id = ?5 AND member.access_subject = ?6 AND member.role = 'owner') " +
@@ -870,9 +872,9 @@ export function managedPageEditingApi(request: Request, store: CmsStore, project
         "WHERE managed_live_previews.version = ?2 AND EXISTS (SELECT 1 FROM sites AS site JOIN project_members AS member " +
         "ON member.project_id = site.project_id WHERE site.id = ?1 AND site.project_id = ?5 AND member.access_subject = ?6 AND member.role = 'owner') " +
         "RETURNING version")
-        .bind(siteId, input.expectedVersion, null, null, projectId, editingActor.subject)
+        .bind(siteId, input.expectedVersion, null, null, projectId, authorizedActor.subject)
         .first<{ readonly version: number }>();
-      if (!row) return await ownerExists(editingActor.subject) ? { status: "conflict" } : { status: "forbidden" };
+      if (!row) return await ownerExists(authorizedActor.subject) ? { status: "conflict" } : { status: "forbidden" };
       return { status: "disabled", enabled: false, version: row.version };
     }
   };

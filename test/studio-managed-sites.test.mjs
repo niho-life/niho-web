@@ -2444,6 +2444,30 @@ testWithD1("共有ライブプレビューはオーナーだけが発行・停�
   assert.equal(stopped.status, 404);
   assert.equal(await stopped.text(), unknownBody);
   assert.equal(draft.values.title, "ライブプレビュー限定の記事");
+
+  h.sqlite.prepare(`INSERT INTO studio_cli_grants (client_id, project_id, site_id, capability, delegated_by_subject)
+    VALUES (?, ?, ?, 'site.settings.write', ?)`).run(SERVICE_CLIENT, site.projectId, site.siteId, OWNER);
+  const machine = { service: true, token: h.serviceToken };
+  const machineIssued = await body(await site.cli("POST", "site.live-preview.issue", { expectedVersion: 3 }, machine), 200);
+  assert.equal(machineIssued.version, 4);
+  assert.equal(machineIssued.issuedBy, OWNER, "委任先 owner を監査主体にする");
+  const machineDisabled = await body(await site.cli("POST", "site.live-preview.disable", { expectedVersion: 4 }, machine), 200);
+  assert.equal(machineDisabled.version, 5);
+});
+
+testWithD1("custom-domain /live pages stay on the published route", async (t) => {
+  const h = await fixture(t);
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Live route", slug: "live-route", locale: "ja" }), 201);
+  await setFixturePublicDomain(h, site, "live-route.example.test", false);
+  const api = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`;
+  const created = await pageChange((method, path, input) => h.send(MANAGEMENT_ORIGIN, method, api + path, input),
+    { action: "create", siteId: site.siteId, locale: "ja", title: "既存の live ページ", path: "/live/about" });
+  const page = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${api}/${created.page.pageId}`), 200);
+  await body(await h.send(MANAGEMENT_ORIGIN, "POST", `${api}/${created.page.pageId}/publish`, { expectedVersion: page.version, action: "publish" }), 200);
+
+  const response = await h.fetch("https://live-route.example.test/live/about", { headers: { "Cache-Control": "no-cache" } });
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /<title>既存の live ページ<\/title>/u);
 });
 
 function cmsOperationsWithAssets(h, site, resolver) {

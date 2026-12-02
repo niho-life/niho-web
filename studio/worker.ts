@@ -3313,8 +3313,8 @@ async function handle(request: Request, env: Env, timing: StudioRequestTiming, a
   const url = new URL(request.url);
   const configuredPublicOrigin = publicSitesOrigin(env.PUBLIC_SITES_ORIGIN);
   const liveOrigin = configuredLivePreviewOrigin(env.LIVE_PREVIEW_ORIGIN);
-  if (url.pathname.startsWith("/live/") || liveOrigin !== null && url.origin === liveOrigin) {
-    if (!liveOrigin || url.origin !== liveOrigin || !env.CMS_OBJECTS) return livePreviewNotFound();
+  if (liveOrigin !== null && url.origin === liveOrigin) {
+    if (!env.CMS_OBJECTS) return livePreviewNotFound();
     return managedLivePreviewRequest({ request, db: env.DB, origin: liveOrigin, secret: env.LIVE_PREVIEW_SECRET,
       render: (siteId, slug, path, prefix) => renderManagedLivePreviewPage({
         store: cmsStore(env, CMS_SCHEDULER_BRIDGE_ACTOR), siteId, slug, path, prefix, origin: liveOrigin
