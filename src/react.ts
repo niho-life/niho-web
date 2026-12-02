@@ -8,6 +8,7 @@ import { parseResolvedAssets, resolvedAsset, type ResolvedAssetMap } from "./ass
 import { cssForValidatedSitePresentation, parseSitePresentation, presentationLayoutDocument, sitePresentationHostViewKey } from "./presentation.js";
 import { editorRendererToken, editorRendererTokenProp } from "./editor-renderer-token.js";
 import { iconGlyph } from "./icons.js";
+import { publicRenderText } from "./render-text.js";
 import { isTrustedNihoTravelEmbedSource, nihoTravelPreviewSource, normalizeEmbedSource, parseBlankEmbedRegistry, resolveBlankEmbed, type BlankEmbedRegistry } from "./embeds.js";
 
 export type BlockDefinition = BlockContract & {
@@ -81,6 +82,8 @@ export type PageRendererProps = {
 const canvasCssText = (css: string, canvas: PageRendererProps["canvas"]) => canvas?.viewportHeight ? resolveViewportHeightUnits(css, canvas.viewportHeight) : css;
 const rootRelative = (value: string) => value.startsWith("/") && !value.startsWith("//");
 const embedAllow = { map: undefined, youtube: "encrypted-media; picture-in-picture; fullscreen", vimeo: "picture-in-picture; fullscreen" } as const;
+/** 埋め込みの中身は、埋め込みの箱（flex の縦並び）の高さいっぱいに広げる。箱の高さが % で決まらないときも flex で伸ばす。 */
+const embedPlayerStyle: CSSProperties = { display: "flex", flexDirection: "column", flex: "1 1 auto", minHeight: 0, width: "100%", height: "100%" };
 const embedLabel = { map: "Map", youtube: "YouTube", vimeo: "Vimeo", lottie: "Lottie", facebook: "Facebook", x: "X", instagram: "Instagram", blank: "Blank", url: "外部URL" } as const;
 const emptyBlocks: BlockRegistry = Object.freeze({});
 const emptyOverlayBindings: readonly OverlayBinding[] = Object.freeze([]);
@@ -154,7 +157,8 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
   const assets = useMemo(() => assetInput === undefined ? emptyAssets : parseResolvedAssets(assetInput), [assetInput]);
   const carousels = useMemo(() => nativeCarousels(document.body), [document.body]);
   const scope = pageScope(document);
-  const context = [blocks, assets, missingAssets, scope, document.textStyles, overlayBindings, hostViews, hostViewBinding, hostViewMode, externalFramePolicy, blankEmbeds, canvas, links, carousels, imageHints] as const;
+  const text = publicRenderText(document.locale);
+  const context = [blocks, assets, missingAssets, scope, document.locale, document.textStyles, overlayBindings, hostViews, hostViewBinding, hostViewMode, externalFramePolicy, blankEmbeds, canvas, links, carousels, imageHints] as const;
   const videoReady = (node: PageNode | undefined): boolean => node?.type === "element" && node.tag === "video" &&
     (typeof node.attrs?.src === "string" || !!node.asset && !!resolvedAsset(assets, node.asset));
   const render = (node: PageNode, videoInteraction?: VideoInteractionChild, index = 0): ReactElement => createElement(MemoizedPageNode, {
@@ -213,7 +217,7 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
     }
     if (videoInteraction?.role === "button") {
       attrs["data-nw-video-toggle"] = "";
-      attrs["aria-label"] = typeof node.attrs?.["aria-label"] === "string" ? node.attrs["aria-label"] : "動画を再生";
+      attrs["aria-label"] = typeof node.attrs?.["aria-label"] === "string" ? node.attrs["aria-label"] : text.playVideo;
       attrs["aria-pressed"] = "false";
       if (!videoInteraction.ready) attrs.disabled = true;
     }
@@ -242,10 +246,10 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
         if (canvas && !canvas.interactive) return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope,
           "data-nw-embed": "blank", "data-nw-blank-static": "", role: "status" }, `${entry.label}（プレビューで表示）`);
         return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope, "data-nw-embed": "blank", "data-nw-blank-key": entry.key },
-          createElement("div", { "data-nw-blank-player": "", style: { display: "flex", flexDirection: "column", width: "100%", height: "100%" } },
+          createElement("div", { "data-nw-blank-player": "", style: embedPlayerStyle },
             createElement("iframe", { src: entry.src, title: node.embed.title, loading: "lazy", referrerPolicy: "strict-origin-when-cross-origin", sandbox: entry.sandboxValue,
               style: { width: "100%", minHeight: 0, flex: "1 1 auto", border: 0, display: "block", ...(canvas ? { pointerEvents: "none" } : {}) } }),
-            createElement("a", { href: entry.src, target: "_blank", rel: "noopener noreferrer", "data-nw-blank-fallback": "", style: { flex: "0 0 auto", padding: 8, textAlign: "center" } }, `${entry.label}を新しいタブで開く`)));
+            createElement("a", { href: entry.src, target: "_blank", rel: "noopener noreferrer", "data-nw-blank-fallback": "", style: { flex: "0 0 auto", padding: 8, textAlign: "center" } }, text.openInNewTab(entry.label))));
       }
       if (node.embed.provider === "url") {
         let source: string;
@@ -274,11 +278,12 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
             : "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox";
         }
         return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope, "data-nw-embed": "url" },
-          createElement("div", { "data-nw-url-player": "", style: { display: "flex", flexDirection: "column", width: "100%", height: "100%" } },
+          createElement("div", { "data-nw-url-player": "", style: embedPlayerStyle },
             createElement("iframe", { src: frameSource, title: node.embed.title, loading: "lazy", referrerPolicy: trustedTravel ? "origin" : "no-referrer", sandbox,
               "data-nw-url-embed-frame": "", style: { width: "100%", minHeight: 0, flex: "1 1 auto", border: 0, display: "block" } }),
-            createElement("a", { href: frameSource, target: "_blank", rel: "noopener noreferrer", "data-nw-url-fallback": "",
-              style: { flex: "0 0 auto", padding: 10, textAlign: "center" } }, "元URLを新しいタブで開く")));
+            // NIHO の予定表は埋め込みで表示できる相手で、予定から別タブへ移れるので、元URLのリンクは出さない。
+            trustedSchedule ? null : createElement("a", { href: frameSource, target: "_blank", rel: "noopener noreferrer", "data-nw-url-fallback": "",
+              style: { flex: "0 0 auto", padding: 10, textAlign: "center" } }, text.openOriginal)));
       }
       if (node.embed.provider === "lottie") return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope,
         "data-nw-embed": "lottie", "data-nw-lottie-source": node.embed.source, "data-nw-lottie-title": node.embed.title,
@@ -290,30 +295,30 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
         "data-nw-embed": "facebook", "data-nw-facebook-source": node.embed.source, "data-nw-facebook-title": node.embed.title,
         ...(canvas ? { "data-nw-facebook-canvas": "" } : {}),
         ...(canvas && !canvas.interactive ? { "data-nw-facebook-static": "" } : {}) },
-        createElement("div", { "data-nw-facebook-player": "", style: { display: "flex", flexDirection: "column", width: "100%", height: "100%" } },
+        createElement("div", { "data-nw-facebook-player": "", style: embedPlayerStyle },
           createElement("div", { "data-nw-facebook-frame-mount": "", style: { display: "grid", flex: "1 1 auto", minHeight: 0 } },
-            createElement("span", { "data-nw-facebook-status": "", role: "status", style: { gridArea: "1 / 1", display: "flex", alignItems: "center", justifyContent: "center", padding: 16, textAlign: "center" } }, "Facebook の投稿はまだ読み込まれていません。")),
+            createElement("span", { "data-nw-facebook-status": "", role: "status", style: { gridArea: "1 / 1", display: "flex", alignItems: "center", justifyContent: "center", padding: 16, textAlign: "center" } }, text.socialPending("facebook"))),
           createElement("div", { style: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "center", gap: 12, padding: 12 } },
-            createElement("button", { type: "button", "data-nw-facebook-load": "", hidden: true }, "Facebook の投稿を表示"),
-            createElement("a", { href: node.embed.source, target: "_blank", rel: "noopener noreferrer", "data-nw-facebook-link": "" }, "Facebook で投稿を見る"))));
+            createElement("button", { type: "button", "data-nw-facebook-load": "", hidden: true }, text.socialShow("facebook")),
+            createElement("a", { href: node.embed.source, target: "_blank", rel: "noopener noreferrer", "data-nw-facebook-link": "" }, text.socialView("facebook")))));
       if (node.embed.provider === "x" || node.embed.provider === "instagram") {
-        const provider = node.embed.provider, service = embedLabel[provider], content = provider === "x" ? "ポスト" : "投稿";
+        const provider = node.embed.provider;
         return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope,
           "data-nw-embed": provider, "data-nw-social-source": node.embed.source, "data-nw-social-title": node.embed.title,
           ...(canvas ? { "data-nw-social-canvas": "" } : {}),
           ...(canvas && !canvas.interactive ? { "data-nw-social-static": "" } : {}) },
-          createElement("div", { "data-nw-social-player": "", style: { display: "flex", flexDirection: "column", width: "100%", height: "100%" } },
+          createElement("div", { "data-nw-social-player": "", style: embedPlayerStyle },
             createElement("div", { "data-nw-social-frame-mount": "", style: { display: "grid", flex: "1 1 auto", minHeight: 0 } },
-              createElement("span", { "data-nw-social-status": "", role: "status", style: { gridArea: "1 / 1", display: "flex", alignItems: "center", justifyContent: "center", padding: 16, textAlign: "center" } }, `${service} の${content}はまだ読み込まれていません。`)),
+              createElement("span", { "data-nw-social-status": "", role: "status", style: { gridArea: "1 / 1", display: "flex", alignItems: "center", justifyContent: "center", padding: 16, textAlign: "center" } }, text.socialPending(provider))),
             createElement("div", { style: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "center", gap: 12, padding: 12 } },
-              createElement("button", { type: "button", "data-nw-social-load": "", hidden: true }, `${service} の${content}を表示`),
-              createElement("a", { href: node.embed.source, target: "_blank", rel: "noopener noreferrer", "data-nw-social-link": "" }, `${service} で${content}を見る`))));
+              createElement("button", { type: "button", "data-nw-social-load": "", hidden: true }, text.socialShow(provider)),
+              createElement("a", { href: node.embed.source, target: "_blank", rel: "noopener noreferrer", "data-nw-social-link": "" }, text.socialView(provider)))));
       }
       const frame = createElement("iframe", {
         src: node.embed.source, title: node.embed.title, loading: "lazy", referrerPolicy: "strict-origin-when-cross-origin",
         sandbox: "allow-scripts allow-same-origin", ...(embedAllow[node.embed.provider] ? { allow: embedAllow[node.embed.provider] } : {}),
         ...(node.embed.provider === "youtube" || node.embed.provider === "vimeo" || node.embed.provider === "map" ? { allowFullScreen: true } : {}),
-        style: { width: "100%", height: "100%", border: 0, display: "block", ...(canvas ? { pointerEvents: "none" } : {}) }
+        style: { width: "100%", height: "100%", flex: "1 1 auto", minHeight: 0, border: 0, display: "block", ...(canvas ? { pointerEvents: "none" } : {}) }
       });
       return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope, "data-nw-embed": node.embed.provider }, frame);
     }
@@ -332,7 +337,7 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
     const frame = hostViewBinding?.externalFrames?.find((candidate) => candidate.nodeId === node.id);
     if (frame) {
       const frameAccess = externalFramePolicy?.(frame);
-      if (frameAccess === "blocked") return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope, "data-nw-frame-blocked": "", role: "status" }, "外部コンテンツを表示できません");
+      if (frameAccess === "blocked") return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope, "data-nw-frame-blocked": "", role: "status" }, text.frameBlocked);
       return createElement("iframe", { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope, src: frame.src, title: frame.title,
       loading: frame.loading ?? "lazy", referrerPolicy: frame.referrerPolicy ?? "strict-origin-when-cross-origin", sandbox: frameAccess === "retain-origin-popups"
         ? "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"
@@ -412,7 +417,7 @@ function SitePageRendererCore({ document: input, presentation: presentationInput
         const editing = document.pageId === overlay.document.pageId, overlayDocument = editing ? document : overlay.document;
         return createElement("div", { key: overlay.id, id: overlay.id, role: "dialog", "aria-modal": "true", "aria-label": overlay.label, tabIndex: -1, "data-nw-overlay": overlay.id,
           ...(editing ? { "data-nw-overlay-editing": "" } : { hidden: true }) },
-          createElement("button", { type: "button", tabIndex: -1, "aria-hidden": "true", "aria-label": overlay.label + "を閉じる", "data-nw-overlay-backdrop": "", "data-nw-overlay-close": overlay.id }),
+          createElement("button", { type: "button", tabIndex: -1, "aria-hidden": "true", "aria-label": publicRenderText(document.locale).close(overlay.label), "data-nw-overlay-backdrop": "", "data-nw-overlay-close": overlay.id }),
           createElement("div", { "data-nw-overlay-content": "" }, createElement(PageView, withTrust({ document: overlayDocument, blocks, assets, missingAssets, overlayBindings: overlays, ...hostOptions }))));
       }))));
 }

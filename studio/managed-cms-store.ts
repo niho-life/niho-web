@@ -62,6 +62,10 @@ export const MAX_RELEASE_BODY = 4 * 1024 * 1024;
 export const MAX_RETAINED_BYTES = 100 * 1024 * 1024;
 export const MAX_SNAPSHOT = 2 * 1024 * 1024;
 const MIGRATED_URL_ASSET_PROVIDER = MIGRATED_PROVIDER;
+/** 移行した素材を参照から解決する。dimensions は同じ目録から、素材の URL ごとの寸法を返す。 */
+export type MigratedPublicAssetResolver = ((references: readonly AssetReference[]) => Promise<CmsPublicAsset[]>) & {
+  readonly dimensions: () => Promise<ReadonlyMap<string, { readonly width: number; readonly height: number }>>;
+};
 export const migratedAssetManifestKey = (siteId: string) => `sites/${siteId}/migration/legacy-assets.json`;
 export const opaque = (prefix: string) => `${prefix}_${crypto.randomUUID().replaceAll("-", "")}`;
 export const nowSeconds = () => Math.floor(Date.now() / 1000);
@@ -130,9 +134,9 @@ export class CmsStore {
   }
 
   /** Reuse the immutable migration manifest across routes in one publication. */
-  migratedPublicAssetResolver(siteId: string): (references: readonly AssetReference[]) => Promise<CmsPublicAsset[]> {
+  migratedPublicAssetResolver(siteId: string): MigratedPublicAssetResolver {
     let manifest: Promise<ReadonlyMap<string, CmsPublicAsset> | null> | undefined;
-    return async (references) => {
+    const resolve = async (references: readonly AssetReference[]) => {
       const uploaded = await resolveStudioAssets(this.db, siteId, references.filter(({ provider }) => provider === STUDIO_UPLOAD_PROVIDER), this.publicOrigin);
       const migrated = references.filter(({ provider }) => provider === MIGRATED_URL_ASSET_PROVIDER);
       if (!migrated.length) return uploaded;
@@ -143,6 +147,10 @@ export class CmsStore {
       });
       return [...uploaded, ...resolved];
     };
+    // 同じ目録の読み込みを使い回す。寸法の分かる素材だけを、URL ごとに返す。
+    const dimensions = async () => new Map([...((await (manifest ??= this.readMigratedAssetManifest(siteId)))?.values() ?? [])]
+      .flatMap(({ url, width, height }) => width !== null && height !== null ? [[url, { width, height }] as const] : []));
+    return Object.assign(resolve, { dimensions });
   }
 
   private async readMigratedAssetManifest(siteId: string): Promise<ReadonlyMap<string, CmsPublicAsset> | null> {

@@ -79,7 +79,17 @@ type SiteFrame = { [locale: string]: { header: PageNode[]; footer: PageNode[]; o
 
 - header・footer・overlay の `body` は、ページの節点と同じ検証を通ります（コンポーネント・インスタンスは使えません）。枠の tokens・textStyles は、サイトの tokens の上に重ねて検証します。節点の ID は60文字までです。
 - `overlays` は最大8件です。`id` は枠内で重複できず、label は160文字までです。各 `triggerIds`・`closeIds` は1〜16個で、header・footer・overlay本文のどこかにある一意な HTML `id` を参照します。開く/閉じる属性は、そのIDを持つ要素に描画時に付けます。
-- 公開時、CMS の結び付けを解決した後の本文を、`withoutSiteFrame` がないページでは `layout` を持つ `div` の中の `main` に入れ、前に header、後に footer を並べます。overlay は枠の最後に `role="dialog"` で置きます。枠の節点の ID には接頭辞（`nwframe-h-`・`nwframe-f-`・`nwframe-o-`）が付きます。overlay があるページだけ、公開 `initializeSitePresentation` runtime と overlay CSS を読み込みます。開閉、Esc、focus trap、閉じた後のフォーカス復帰は既存 runtime が扱います。tokens・textStyles は枠の分を足し、同名ならページを優先します。その言語の枠が無ければ、HTML は変わりません。
+- 公開時、CMS の結び付けを解決した後の本文を、`withoutSiteFrame` がないページでは `layout` を持つ `div` の中の `main` に入れ、前に header、後に footer を並べます。overlay は枠の最後に `role="dialog"` で置きます。枠の節点の ID には接頭辞（`nwframe-h-`・`nwframe-f-`・`nwframe-o-`）が付きます。overlay があるページだけ、公開 `initializeSitePresentation` runtime と overlay CSS を読み込みます。開閉、Esc、focus trap、閉じた後のフォーカス復帰は既存 runtime が扱います。tokens・textStyles は枠の分を足し、同名ならページを優先します。枠のあるページの公開 HTML には、移行元の SitePresentation と同じ reset（`neutral-v1`。見出し・段落・一覧・図の余白、一覧の記号、リンクの色と下線、画像の最大幅、閉じた `details` の中身）をページの scope に出します。その言語の枠が無ければ、HTML は変わりません。
 - 編集は `site.styles.edit` の `{ type: "frame", locale, value }` で、その言語の枠を丸ごと置き換えます（`value: null` で外す）。枠全体の検証に失敗したときは422 `validation_failed` を返し、保存しません。`siteStylesEdits` は `frame` の差分も作ります。名前の変更・削除の使用中判定は、枠を対象にしません。
+- 言語切替は、枠（またはページ）に `attrs.hrefLang` を持つ `a` を置きます（例: 日本語の枠に `{ href: "/en", hrefLang: "en", lang: "en" }` で「English」、英語の枠に `hrefLang: "ja"` で「日本語」）。公開時、`href` は表示中のページに対応する、その言語の公開ページの path になります。対応するページが無いページでは、その `a` と、中身がその `a` だけの包み（`nav` 等）を出しません。見た目は通常の節点と同じ style で決めます。そのほかのサイト内リンクの言語の合わせ方は [studio-managed-sites.md](studio-managed-sites.md) の「公開配信」にあります。
 - GUI のスタイル・サイト設定は `frame` を表示も変更もせず、保存しても消しません。枠は `niho-edit styles` か `site/styles.json` で直します。
 - 保存できる大きさは、`frame` を含めて 1 MiB までです。
+
+## Web フォント（`fonts`）
+
+`SiteStyles.fonts` は、サイトが配信する Web フォントの `@font-face` 定義の配列です（最大512件）。各定義は family・woff/woff2 の URL（1〜4件）・style・weight・display・unicodeRange だけを持ち、`SitePresentation.fonts` と同じ規則で検証します。CSS 文字列は受け付けません。URL は中身が変わらない版付きの素材（ファイル名に hash を含むなど）を指します。
+
+- 版・下書きと公開・`site/styles.json` の同期は tokens・textStyles・frame と同じ仕組みです。編集は `site.styles.edit` の `{ type: "fonts", value }` で、配列を丸ごと置き換えます（空配列で外す）。
+- 公開時に、公開設定の `resourceOrigins` にある HTTPS の URL を持つ定義から、サイト共通の `@font-face` の CSS を1つ作ります。許可外の URL は入れません。CSS は中身の sha256 を名前に持つ公開物として保存し、公開 prefix の下の `/_niho/fonts-<sha256>.css` から `Cache-Control: public, max-age=31536000, immutable` で返します。ページの HTML には `@font-face` を書きません。
+- ページ（枠を含む）の tokens・文字スタイル・ノードの `fontFamily` が CSS の family を1つでも参照するページだけ、その CSS を `<link rel="stylesheet">` で読みます。CSP は `style-src` に `'self'`、`font-src` にページが参照する family の定義の URL のディレクトリ（末尾 `/`）だけを許可します。参照しないページは CSS を読まず、`font-src 'none'` です。unicode-range で分割された書体は、ブラウザがページの文字に当たるファイルだけを取得します。
+- GUI のスタイル・サイト設定は `fonts` を表示も変更もせず、保存しても消しません。`niho-edit styles` か `site/styles.json` で直します。

@@ -13,6 +13,10 @@ await rm(outputDirectory, { recursive: true, force: true });
 /** webFonts() が書き出す @font-face の CSS の名前（assets/fonts/ の中）。index.html の /assets/fonts.css をこれに置き換える */
 let fontsStylesheet = null;
 await mkdir(join(publicOutput, "assets"), { recursive: true });
+// 旧ページの画像なし表示が参照する、透明な1×1 SVGを公開Siteのrootへ配る。
+await mkdir(publicSitesOutput, { recursive: true });
+await copyFile(join(studioDirectory, "public-sites-assets", "studio-placeholder.svg"),
+  join(publicSitesOutput, "studio-placeholder.svg"));
 
 await Promise.all([
   (async () => {

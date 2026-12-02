@@ -68,7 +68,8 @@ test("public runtime toggles VideoWithButton by click and native media events, t
   video.pause = () => { pauses++; paused = true; video.dispatchEvent(new dom.window.Event("pause")); };
   const cleanup = initializeSitePresentation(dom.window.document);
   control.click(); await Promise.resolve();
-  assert.equal(plays, 1); assert.equal(control.getAttribute("aria-label"), "動画を一時停止"); assert.equal(control.getAttribute("aria-pressed"), "true"); assert.equal(control.textContent, "一時停止");
+  // 英語のページなので、再生中の文言は英語になる。
+  assert.equal(plays, 1); assert.equal(control.getAttribute("aria-label"), "Pause video"); assert.equal(control.getAttribute("aria-pressed"), "true"); assert.equal(control.textContent, "Pause");
   control.click(); assert.equal(pauses, 1); assert.equal(control.getAttribute("aria-label"), "動画を視聴"); assert.equal(control.getAttribute("aria-pressed"), "false"); assert.equal(control.textContent, "見る");
   paused = false; video.dispatchEvent(new dom.window.Event("play")); assert.equal(control.getAttribute("aria-pressed"), "true", "native controls also synchronize the button");
   cleanup(); assert.equal(control.getAttribute("aria-label"), "動画を視聴"); assert.equal(control.getAttribute("aria-pressed"), "false"); assert.equal(control.textContent, "見る");
@@ -178,7 +179,14 @@ test("Instagram runtime は明示操作後だけopaque srcdocを生成してclea
   const cleanup = initializeSitePresentation(dom.window.document); assert.equal(button.hidden, false); assert.equal(root.querySelector("iframe"), null);
   button.click(); const frame = root.querySelector("iframe[data-nw-instagram-frame]"), srcdoc = frame.getAttribute("srcdoc");
   assert.equal(frame.hasAttribute("src"), false); assert.equal(frame.getAttribute("sandbox"), "allow-scripts"); assert.ok(srcdoc.includes("instagram-media")); assert.ok(srcdoc.includes("https://www.instagram.com/embed.js")); assert.ok(srcdoc.includes(source));
+  assert.ok(srcdoc.includes(">Instagram で投稿を見る</a>"), "the link inside the frame follows the page locale");
   cleanup(); assert.equal(root.querySelector("iframe"), null); assert.equal(button.hidden, true); dom.window.close();
+
+  const english = new JSDOM(`<!doctype html><body>${renderPageToHtml({ ...document, locale: "en" })}</body>`, { url: "https://site.example.test/page" });
+  const englishRoot = english.window.document.querySelector('[data-nw-embed="instagram"]'), englishCleanup = initializeSitePresentation(english.window.document);
+  englishRoot.querySelector("[data-nw-social-load]").click();
+  assert.ok(englishRoot.querySelector("iframe[data-nw-instagram-frame]").getAttribute("srcdoc").includes(">View the post on Instagram</a>"));
+  englishCleanup(); english.window.close();
 });
 
 test("Loop Box fills the viewport with inert safe copies, pauses, honors reduced motion and cleans up", async () => {
@@ -669,4 +677,24 @@ test("表示専用のリンク対応をSSRとcanvasで共有し原稿・共通�
   }
   assert.equal(JSON.stringify({ document, presentation }), before);
   for (const links of [ { ...presentation.links, origin: "javascript:bad" }, { ...presentation.links, paths: { "/old": "https://other.test" } }, { ...presentation.links, sourcePath: "/../x" } ]) assert.throws(() => parseSitePresentation({ ...presentation, links }, document));
+});
+
+test("CMS rich text containers get one low-specificity set of body defaults", async () => {
+  const { presentationRichTextCss, presentationResetCss } = await import("../dist/presentation.js");
+  const root = '[data-nw-scope="s"]';
+  assert.equal(presentationRichTextCss(root, []), "");
+  assert.equal(presentationRichTextCss(root, ['x"]{}body{color:red']), "", "only identifier node IDs become selectors");
+  const css = presentationRichTextCss(root, ["story-body", "story-body", "notes"]);
+  const box = `${root} :is([data-nw-node="story-body"],[data-nw-node="notes"])`;
+  // Paragraphs and headings span the column and keep the source site's spacing, empty paragraphs keep one line.
+  assert.ok(css.includes(`${box}>:where(p,h1,h2,h3,h4,h5,h6,ul,ol,blockquote,figure,nav,div){align-self:stretch}`));
+  assert.ok(css.includes(`${box}>:where(p){margin:10px 0;min-height:1em}`));
+  assert.ok(css.includes(`${box}>:where(h2,h3,h4,h5,h6){margin:10px 0}`));
+  // Lists directly in the body get markers back; the table of contents (nav > ul) does not.
+  assert.ok(css.includes(`${box}>:where(ul)>:where(li){margin:10px 0;list-style:disc outside}`));
+  assert.doesNotMatch(css, /nav[^{]*li|:where\(ul\)>:where\(li\)[^{]*nav/u);
+  assert.ok(css.includes(`${box} :where(img){vertical-align:bottom;max-width:100%;height:auto}`));
+  // Two attribute selectors beat the reset (one) and lose to node rules (scope + owner + node).
+  for (const rule of css.split("}").filter(Boolean)) assert.ok(rule.startsWith(`${box}`), rule);
+  assert.match(presentationResetCss(root), /\[data-nw-scope="s"\] :where\(h1,h2,h3,h4,h5,h6,p,ul,ol,dl,dd,figure,blockquote\)\{margin:0;padding:0\}/u);
 });

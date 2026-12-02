@@ -105,7 +105,9 @@ export function cmsRichTextNodes(html: string, newId: () => string, headingIds =
       const size = attribute(source, name)?.trim();
       if (size && SIZE.test(size)) attrs[name] = Number(size);
     }
-    return [element("img", [], attrs, style(source))];
+    // 本文の幅に収め、縦横比を保つ。元の HTML に指定があればそれを使う。
+    const base = style(source)?.base ?? {};
+    return [element("img", [], attrs, { base: { ...base, maxWidth: base.maxWidth ?? "100%", height: base.height ?? "auto" } })];
   }
 
   const inside = (context: Context): Context => ({ ...context, depth: context.depth + 1, level: context.level + 1 });
@@ -170,6 +172,12 @@ export function cmsRichTextNodes(html: string, newId: () => string, headingIds =
         const items = listItems(node.childNodes, inside(context));
         return items.length ? [element(block, items, undefined, style(node))] : [];
       }
+      // 目次の置き場（STUDIO の本文の、属性も中身も無い <div></div>。`data-type="table_of_contents"` の形も同じ）。
+      // 最初の 1 つを nav にし、変換後の見出しから目次を作り直す。
+      if (block === "div" && !toc && (!node.attrs.length && !node.childNodes.length || attribute(node, "data-type") === "table_of_contents")) {
+        toc = element("nav", []);
+        return [toc];
+      }
       const attrs: ElementAttributes = {};
       const id = attribute(node, "id");
       if (/^h[2-4]$/u.test(block) && id && HEADING_ID.test(id) && !headingIds.has(id)) {
@@ -180,7 +188,33 @@ export function cmsRichTextNodes(html: string, newId: () => string, headingIds =
     });
   }
 
-  return convert(parseFragment(html).childNodes, { phrasing: false, link: false, depth: 0, level: 0 });
+  let toc: ElementNode | undefined;
+  const nodes = convert(parseFragment(html).childNodes, { phrasing: false, link: false, depth: 0, level: 0 });
+  if (toc) {
+    const list = tableOfContents(nodes, element);
+    // 見出しが無ければ、空の nav（目印）を出さず元の空の div のままにする。
+    if (list.length) toc.children = list;
+    else toc.tag = "div";
+  }
+  return nodes;
+}
+
+/** h2・h3 の見出し（飛び先の id があるもの）の一覧。h3 は一段下げます。見出しが無ければ空です。 */
+function tableOfContents(nodes: readonly PageNode[], element: (tag: ElementTag, children: PageNode[], attrs?: ElementAttributes, nodeStyle?: NodeStyle) => ElementNode): PageNode[] {
+  const items: PageNode[] = [];
+  const visit = (list: readonly PageNode[]) => {
+    for (const node of list) {
+      if (node.type !== "element") continue;
+      const id = node.attrs?.id;
+      if ((node.tag === "h2" || node.tag === "h3") && typeof id === "string") {
+        const text = cmsRichTextPlainText(node.children);
+        if (text) items.push(element("li", [element("a", [{ type: "text", text }], { href: `#${id}` })], undefined,
+          node.tag === "h3" ? { base: { paddingLeft: "1em" } } : undefined));
+      } else visit(node.children);
+    }
+  };
+  visit(nodes);
+  return items.length ? [element("ul", items)] : [];
 }
 
 /** 1ページ分の本文の変換。公開 release の値は `released` を指定してエスケープを戻します。 */
@@ -189,9 +223,14 @@ export function cmsRichTextProjection({ released }: { readonly released: boolean
   return (value: string, newId: () => string): PageNode[] => cmsRichTextNodes(released ? decodeCmsReleaseRichText(value) : value, newId, headingIds);
 }
 
-/** 画面や説明文に使う、本文の文字だけを取り出します。 */
+/** 説明文の抜粋に使う、richText の値の文字。ページに出す本文と見出し ID を共有しない。 */
+export function cmsRichTextText({ released }: { readonly released: boolean }) {
+  return (value: string): string => cmsRichTextPlainText(cmsRichTextNodes(released ? decodeCmsReleaseRichText(value) : value, () => "cms-text"));
+}
+
+/** 画面や説明文に使う、本文の文字だけを取り出します。作った目次（nav）は見出しと重なるので含めません。 */
 export function cmsRichTextPlainText(nodes: readonly PageNode[]): string {
-  return nodes.map((node) => node.type === "text" ? node.text : node.type !== "element" ? ""
+  return nodes.map((node) => node.type === "text" ? node.text : node.type !== "element" || node.tag === "nav" ? ""
     : node.tag === "br" ? " " : `${cmsRichTextPlainText(node.children)}${TEXT_ONLY.has(node.tag) || node.tag === "li" ? " " : ""}`).join("")
     .replace(/\s+/gu, " ").trim();
 }

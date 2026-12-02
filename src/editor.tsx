@@ -230,8 +230,22 @@ function hostPreviewComponent(value: unknown): PageEditorProps["previewComponent
   if (typeof value === "object" && value !== null && !Array.isArray(value) && typeof (value as { $$typeof?: unknown }).$$typeof === "symbol") return value as NonNullable<PageEditorProps["previewComponent"]>;
   return undefined;
 }
-/** キャンバスの直接編集は枠の外のクリック・⌘Enter で確定し、Esc で取り消す。完了のためだけのボタンは置かない（STUDIO と同じ）。 */
-const textEditHint = "枠の外をクリックするか ⌘Enter（Ctrl+Enter）で確定、Esc で取り消します。";
+/**
+ * キャンバスの直接編集は枠の外のクリック・Esc・⌘Enter のどれでも確定する。取り消しは確定後の ⌘Z（#678: Esc で入力が消えない）。
+ * 完了のためだけのボタンは置かず、文字の道具に短い案内を出す。
+ */
+const textEditHint = "枠の外のクリック・Esc・⌘Enter（Ctrl+Enter）で確定します。取り消すときは確定後に ⌘Z（Ctrl+Z）。";
+const textEditShortHint = "Esc で確定・⌘Z で取り消し";
+const localeNames = new Map<string, string>();
+/** 公開の対象に出す言語名（ja → 日本語）。読めない locale はそのまま出す。 */
+function localeName(locale: string): string {
+  let name = localeNames.get(locale);
+  if (name === undefined) {
+    try { name = new Intl.DisplayNames(["ja"], { type: "language" }).of(locale) ?? locale; } catch { name = locale; }
+    localeNames.set(locale, name);
+  }
+  return name;
+}
 type SelectionMode = "replace" | "toggle" | "range";
 type DragItem = { kind: "palette"; type: string } | { kind: "node"; id: string; ids?: readonly string[]; copy?: boolean };
 const copyDrag = (item: DragItem, altKey: boolean) => item.kind === "node" && (item.copy || altKey);
@@ -452,23 +466,21 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
     };
     return () => { startTextEdit.current = null; };
   });
-  function stopEditing(commit: boolean) {
-    // contenteditable を外すと blur が起き、確定の stopEditing が入れ子で呼ばれる。取り消しの途中で確定しないよう、入れ子の呼び出しは無視する。
+  function stopEditing() {
+    // contenteditable を外すと blur が起き、stopEditing が入れ子で呼ばれる。同じ編集を二度確定しないよう、入れ子の呼び出しは無視する。
     if (stopping.current) return;
     if (!body || !editing || editing.node.type !== "element") { if (editingId) pending(`direct-${editingId}`, false); setEditingId(null); return; }
     const element = Array.from(body.querySelectorAll<HTMLElement>("[data-nw-node]")).find((item) => item.dataset.nwNode === editingId && item.dataset.nwOwner === scope);
     if (!element) { pending(`direct-${editingId}`, false); setEditingId(null); return; }
     stopping.current = true;
     try {
-      let restore = !commit;
-      if (commit) {
-        try {
-          restore = !!editText(editing.path, editing.node.id, readEditableChildren(element, editing.node, presentation?.links));
-        } catch (error) { restore = true; reportError(error instanceof Error ? error.message : "文字の変更を適用できませんでした。"); }
-      }
-      // 取り消し・失敗では、作り直すまでの間も元の文字を見せる。
+      let restore: boolean;
+      try {
+        restore = !!editText(editing.path, editing.node.id, readEditableChildren(element, editing.node, presentation?.links));
+      } catch (error) { restore = true; reportError(error instanceof Error ? error.message : "文字の変更を適用できませんでした。"); }
+      // 失敗では、作り直すまでの間も元の文字を見せる。
       if (restore) element.innerHTML = originalHtml.current;
-      // ブラウザの編集や書き戻しで React の子節点が切り離されるため、確定・取り消し・失敗のどれでもその要素を作り直させる。
+      // ブラウザの編集や書き戻しで React の子節点が切り離されるため、確定・失敗のどちらでもその要素を作り直させる。
       const id = editing.node.id; setNodeGenerations((current) => ({ ...current, [id]: (current[id] ?? 0) + 1 }));
       element.removeAttribute("contenteditable"); pending(`direct-${editingId}`, false); setEditingId(null); setLinkOpen(false); setLinkError("");
     } finally { stopping.current = false; }
@@ -502,7 +514,7 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
     const range = selection.getRangeAt(0); range.deleteContents(); const breakNode = body.ownerDocument.createElement("br"); range.insertNode(breakNode); range.setStartAfter(breakNode); range.collapse(true); selection.removeAllRanges(); selection.addRange(range);
   }
   function applyLink() {
-    if (!isSafePublicLink(linkHref)) { setLinkError("HTTPS、サイト内URL、mailto、telを入力してください。"); return; }
+    if (!isSafePublicLink(linkHref)) { setLinkError("http・https、サイト内URL、mailto、telを入力してください。"); return; }
     if (!savedRange.current || savedRange.current.collapsed) { setLinkError("リンクにする文字を選択してください。"); return; }
     const selection = body?.ownerDocument.getSelection();
     if (selection && savedRange.current) { selection.removeAllRanges(); selection.addRange(savedRange.current); }
@@ -568,8 +580,8 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
       }
       const element = editableElement(event.target);
       if (element) { const result = beginTextEdit(element, true); if (typeof result === "string") reportError(result); }
-    }} onBlurCapture={(event) => { const target = asElement(event.target), next = asElement(event.relatedTarget); if (target?.dataset.nwNode === editingId && !linkOpen || linkOpen && target?.closest(".nw-text-toolbar") && !next?.closest(".nw-text-toolbar,[contenteditable=true]")) stopEditing(true); }}
-      onKeyDownCapture={(event) => { if (!editingId || event.nativeEvent.isComposing || event.keyCode === 229) return; if (event.key === "Escape") { event.preventDefault(); stopEditing(false); } else if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); stopEditing(true); } else if (event.key === "Enter" && editing?.node.type === "element" && editing.node.tag !== "div") { event.preventDefault(); insertLineBreak(); } }}
+    }} onBlurCapture={(event) => { const target = asElement(event.target), next = asElement(event.relatedTarget); if (target?.dataset.nwNode === editingId && !linkOpen || linkOpen && target?.closest(".nw-text-toolbar") && !next?.closest(".nw-text-toolbar,[contenteditable=true]")) stopEditing(); }}
+      onKeyDownCapture={(event) => { if (!editingId || event.nativeEvent.isComposing || event.keyCode === 229) return; if (event.key === "Escape" || (event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); stopEditing(); } else if (event.key === "Enter" && editing?.node.type === "element" && editing.node.tag !== "div") { event.preventDefault(); insertLineBreak(); } }}
       onPasteCapture={(event) => { if (!editingId || !asElement(event.target)?.closest("[contenteditable=true]")) return; event.preventDefault(); pastePlainText(event.clipboardData.getData("text/plain")); }}
       onDragStartCapture={(event) => { if (!structureEditable || preview || editingId) return; const target = asElement(event.target)?.closest<HTMLElement>("[data-nw-node][draggable=true]"); if (!target?.dataset.nwNode) return; const id = target.dataset.nwNode, ids = selectedNodeIds?.includes(id) ? selectedNodeIds : [id]; dragItem.current = { kind: "node", id, ids, copy: event.altKey }; event.dataTransfer.effectAllowed = "copyMove"; event.dataTransfer.setData("text/plain", id); }}
       onDragEndCapture={() => { dragItem.current = null; setDropPlace(null); }}
@@ -579,7 +591,7 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
       onSubmitCapture={(event) => { event.preventDefault(); event.stopPropagation(); }}>
       <style>{`body{font-family:sans-serif;position:relative;}[data-nw-node]{cursor:pointer;}[contenteditable=true]{cursor:text!important;outline:2px solid ${uiColor.accent}!important;outline-offset:3px;} ${selectionCss}${selectedId?.type === "component" && slot ? `[data-nw-owner="${scope}"][data-nw-node="${selectedId.id}"] [data-nw-slot="${slot}"]{outline:2px dashed ${uiColor.accent}!important;outline-offset:2px;}` : ""}
         .nw-drop-marker{position:absolute;pointer-events:none;z-index:2147483000;background:${uiColor.accent};box-shadow:0 0 0 2px ${uiColor.bg}}.nw-drop-marker.inside{background:${uiColor.accentTint};outline:2px dashed ${uiColor.accent};box-shadow:none}.nw-resize-handle{position:absolute;z-index:2147483001;width:15px;height:15px;border:2px solid ${uiColor.bg};border-radius:4px;background:${uiColor.accent};box-shadow:0 0 0 1px ${uiColor.accentStrong};cursor:nwse-resize;touch-action:none}
-        .nw-text-toolbar{position:fixed;z-index:2147483001;right:12px;top:12px;display:flex;gap:4px;align-items:center;padding:6px;border:1px solid ${uiColor.borderStrong};background:${uiColor.bg};color:${uiColor.text};border-radius:8px;font:12px Inter,"Noto Sans JP",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}.nw-text-toolbar button,.nw-text-toolbar input{font:inherit;color:inherit;border:1px solid ${uiColor.borderStrong};border-radius:6px;background:${uiColor.bg};padding:5px 7px}.nw-text-toolbar input{width:170px}.nw-text-toolbar .problem{color:${uiColor.danger}}`}</style>
+        .nw-text-toolbar{position:fixed;z-index:2147483001;right:12px;top:12px;display:flex;gap:4px;align-items:center;padding:6px;border:1px solid ${uiColor.borderStrong};background:${uiColor.bg};color:${uiColor.text};border-radius:8px;font:12px Inter,"Noto Sans JP",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}.nw-text-toolbar button,.nw-text-toolbar input{font:inherit;color:inherit;border:1px solid ${uiColor.borderStrong};border-radius:6px;background:${uiColor.bg};padding:5px 7px}.nw-text-toolbar input{width:170px}.nw-text-toolbar .nw-text-hint{padding:0 4px;color:${uiColor.textSub};font-size:11px;white-space:nowrap}.nw-text-toolbar .problem{color:${uiColor.danger}}`}</style>
       <style>{canvasAssetCss + canvasSpacingCss}</style>
       {!preview && <style>{"iframe[data-nw-node]{pointer-events:none}"}</style>}
       <PreviewBoundary document={rendered}>{PreviewComponent ? <PreviewComponent document={rendered} baseVersion={baseVersion} {...(historyRevision ? { historyRevision } : {})} width={width} breakpoint={breakpoint} mode={mode} readOnly={!editable || preview} blocks={blocks} assets={assets} {...(presentation ? { presentation } : {})} {...(externalFramePolicy ? { externalFramePolicy } : {})} {...(blankEmbeds ? { blankEmbeds } : {})} {...(xPostFrameUrl ? { xPostFrameUrl } : {})}>{defaultPreview}</PreviewComponent> : defaultPreview}</PreviewBoundary>
@@ -597,6 +609,7 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
         <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => { savedRange.current = body.ownerDocument.getSelection()?.rangeCount ? body.ownerDocument.getSelection()!.getRangeAt(0).cloneRange() : null; setLinkOpen(true); }}>リンク</button>
         {editing?.node.type === "element" && editing.node.tag === "div" && <><button type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => format("formatBlock", "p")}>段落</button><button type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => format("formatBlock", "h2")}>見出し</button><button type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => format("insertUnorderedList")}>箇条書き</button><button type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => format("insertOrderedList")}>番号</button></>}</> : <span>リンクと装飾を保持して文字だけ編集します</span>}
         {linkOpen && <><input aria-label="リンク先URL" value={linkHref} onChange={(event) => { setLinkHref(event.target.value); setLinkError(""); }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); applyLink(); } }} /><button type="button" onClick={applyLink}>適用</button>{linkError && <span className="problem" role="alert">{linkError}</span>}</>}
+        <span className="nw-text-hint" aria-hidden="true">{textEditShortHint}</span>
         <span style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clip: "rect(0 0 0 0)", whiteSpace: "nowrap" }}>{textEditHint}</span>
       </div>}
     </div>, body)}
@@ -2419,6 +2432,9 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
   const viewed = versions.viewing?.entry, viewedRelease = viewed && (viewed.kind === "publish" || viewed.kind === "rollback")
     && (adapter.publishPageNow || session?.releases.some((release) => release.revision === viewed.revision)) ? viewed.revision : undefined;
   const activeHistory = masterId ? library?.history : session?.history;
+  // 「公開」は確認なしで反映するので、押す前に対象のページと言語をボタンの近くに出す（#678）。
+  const publishTargetPage = session && !targetMode && !masterId && !isSiteComponent ? pages.find((entry) => sameTarget(entry, session.target)) : undefined;
+  const publishTarget = publishTargetPage && session ? `公開の対象: ${publishTargetPage.title || "無題のページ"}（${localeName(session.target.locale)}${publishTargetPage.path ? `・${publishTargetPage.path}` : ""}）` : undefined;
   const publishHold = siteSettings.dirty || siteSettings.busy ? "サイト設定を保存してから公開を確認してください。" : libraryDirty ? "コンポーネントの変更を保存してから公開を確認してください。" : masterId ? "ページに戻ってから公開を確認してください。" : session?.hasSavedDraft === false ? "文字や画像を編集し、下書きを保存してから公開・復元を確認してください。" : undefined;
   const rawSelected = document && selection ? nodeAt(document, selection) : undefined;
   const rawSelectedOwner = document && rawSelected?.type === "text" && selection && selection.length > 1 ? nodeAt(document, selection.slice(0, -1)) : rawSelected;
@@ -2637,7 +2653,8 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
       {targetMode ? localePublication ? <button className="e-primary" title={session?.readOnly?.reason ?? "この言語の全ページと共通内容をまとめて確認します"} onClick={() => void prepareLocaleRelease("publish")}
         disabled={siteSettings.dirty || siteSettings.busy || !localeRelease || localeReleaseLoading || !session || !!session.readOnly || dirty || libraryDirty || !!masterId || blocked || hasInput || historyMode || !localizationReady}>言語全体の公開確認</button>
         : <button className="e-primary" title="このサイトでは訳文の公開を利用できません。管理者に確認してください。" disabled>公開</button>
-        : <button className="e-primary e-publish-button" aria-label="公開" title={session?.readOnly?.reason ?? publishHold ?? (adapter.publishPageNow ? "保存した版を公開" : "公開前に対象と差分を確認")} onClick={() => void prepare("publish")} disabled={siteSettings.dirty || siteSettings.busy || !session || !!session.readOnly || session.hasSavedDraft === false || dirty || libraryDirty || !!masterId || blocked || hasInput || historyMode || !localizationReady}>公開</button>}
+        : <button className="e-primary e-publish-button" aria-label="公開" aria-describedby={publishTarget ? "e-publish-target" : undefined} title={session?.readOnly?.reason ?? publishHold ?? (adapter.publishPageNow ? "保存した版を公開" : "公開前に対象と差分を確認")} onClick={() => void prepare("publish")} disabled={siteSettings.dirty || siteSettings.busy || !session || !!session.readOnly || session.hasSavedDraft === false || dirty || libraryDirty || !!masterId || blocked || hasInput || historyMode || !localizationReady}>公開</button>}
+      {publishTarget && <small className="e-publish-target" id="e-publish-target" title={publishTarget}>{publishTarget}</small>}
       {publishHold && !targetMode && <small className="e-hold">{publishHold}</small>}{targetMode && !localePublication && <small className="e-hold">このサイトでは訳文の公開を利用できません。管理者に確認してください。</small>}</div>
       <div className="e-inspector-scroll"><>
       <div className="e-inspector-context"><strong>{inspector === "element" ? multiSelection ? `${selectedNodeIds.length} 個を選択` : node ? label(node, blocks, names) : "要素を選択" : inspector === "site" ? site?.name ?? "サイト" : inspector === "localization" ? "翻訳" : masterComponent?.name ?? page?.title ?? (masterId || isSiteComponent ? "コンポーネント" : "ページ")}</strong>
@@ -2745,6 +2762,8 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
           <label className="e-field"><span>アイコン</span><select aria-label="アイコン" value={node.icon} disabled={editBlocked || !!reason("icon")} onChange={(event) => { const error = apply({ type: "icon", path: selection, name: event.target.value as IconName }); if (error) setNotice(error); }}>{iconCatalog.map((entry) => <option key={entry.name} value={entry.name}>{entry.glyph} {entry.label}</option>)}</select></label>
           {field("アクセシブルな名前", String(node.attrs?.["aria-label"] ?? ""), (value) => ({ type: "attribute", path: selection, name: "aria-label", value }), "attrs.aria-label", { reason: reason("attrs.aria-label") })}
         </>}
+        {elementTab === "settings" && !node.icon && node.tag !== "video" && typeof node.attrs?.["aria-label"] === "string" &&
+          field("アクセシブルな名前", node.attrs["aria-label"], (value) => ({ type: "attribute", path: selection, name: "aria-label", value }), "attrs.aria-label", { reason: reason("attrs.aria-label") })}
         {elementTab === "settings" && node.embed && <>
           {node.embed.provider === "blank" ? <label className="e-field"><span>承認済みの埋め込み</span><select aria-label="承認済みの埋め込み" value={node.embed.source ?? ""} disabled={editBlocked || !!reason("embed.source") || !blankEmbedReady} onChange={(event) => { const error = apply({ type: "embedSource", path: selection, source: event.target.value }); if (error) setNotice(error); }}><option value="">選択してください</option>{node.embed.source && !blankEmbeds?.entries.some((entry) => entry.key === node.embed!.source) && <option value={node.embed.source}>未承認の設定</option>}{blankEmbeds?.entries.map((entry) => <option key={entry.key} value={entry.key}>{entry.label}</option>)}</select></label>
             : field(node.embed.provider === "url" ? "公開HTTPS URL" : node.embed.provider === "lottie" ? "LottieFiles Asset link" : node.embed.provider === "facebook" ? "Facebook の投稿 URL" : node.embed.provider === "x" ? "X のポスト URL" : node.embed.provider === "instagram" ? "Instagram の投稿・リール URL" : "埋め込み URL", String(node.embed.source ?? ""), (value) => ({ type: "embedSource", path: selection, source: value }), "embed.source", { reason: reason("embed.source"), placeholder: node.embed.provider === "url" ? "https://example.com/public/embed?item=..." : node.embed.provider === "map" ? "https://www.google.com/maps/embed?pb=..." : node.embed.provider === "youtube" ? "https://www.youtube.com/watch?v=..." : node.embed.provider === "vimeo" ? "https://vimeo.com/..." : node.embed.provider === "facebook" ? "https://www.facebook.com/example/posts/123456789" : node.embed.provider === "x" ? "https://x.com/example/status/1234567890123456789" : node.embed.provider === "instagram" ? "https://www.instagram.com/p/AbCdEf12345/" : "https://lottie.host/00000000-0000-4000-8000-000000000000/animation.json" })}

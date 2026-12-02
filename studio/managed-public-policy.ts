@@ -4,8 +4,9 @@ import type { ElementAttributes, ElementNode, EmbedDescriptor, PageDocument, Pag
 import { assetKey, collectAssetReferences, type ResolvedAsset } from "../src/assets.js";
 import type { CmsPublicAsset } from "../src/cms-v2.js";
 import { isSafePublicUrl } from "../src/validation-utils.js";
+import { publicRenderText } from "../src/render-text.js";
 import { MANAGED_EMBED_REF, managedEmbedContract, registeredNihoEmbed, type ManagedPublicPolicy } from "./managed-embed-contract.js";
-import { kamakuraImageUrl, kamakuraResponsiveImageSrcSet, kamakuraResponsiveImageUrl, studioImageSrcSet } from "./kamakura-public-images.js";
+import { kamakuraOgImageUrl, kamakuraResponsiveImageSrcSet, kamakuraResponsiveImageUrl, studioImageSrcSet } from "./kamakura-public-images.js";
 import type { ManagedD1 } from "./managed-sites.js";
 
 declare const __PUBLIC_NIHO_EMBEDS_PATH__: string;
@@ -44,7 +45,13 @@ export async function resolvePublishedEmbeds(db: ManagedD1, document: PageDocume
 }
 
 const GOOGLE_TAG = "https://www.googletagmanager.com";
-const ANALYTICS = "https://*.google-analytics.com";
+// Google タグの公式の CSP 指定（GA4）。Google タグは送信先（測定 ID）ごとに host を変え、
+// analytics.google.com 自体へも送る。CSP の "*." は親ドメイン自体に一致しないので明示する。
+const GA4_CSP = {
+  script: ["https://*.googletagmanager.com"],
+  image: ["https://*.google-analytics.com", "https://*.googletagmanager.com"],
+  connect: ["https://*.google-analytics.com", "https://*.analytics.google.com", "https://analytics.google.com", "https://*.googletagmanager.com"]
+} as const;
 
 async function ga4PublicTag(measurementId: string | null) {
   if (!measurementId) return null;
@@ -52,9 +59,9 @@ async function ga4PublicTag(measurementId: string | null) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source));
   return {
     scripts: `<script>${source}</script><script async src="${GOOGLE_TAG}/gtag/js?id=${measurementId}"></script>`,
-    scriptSources: [`'sha256-${btoa(String.fromCharCode(...new Uint8Array(digest)))}'`, GOOGLE_TAG],
-    imageSources: [GOOGLE_TAG, ANALYTICS],
-    connectSources: [GOOGLE_TAG, ANALYTICS]
+    scriptSources: [`'sha256-${btoa(String.fromCharCode(...new Uint8Array(digest)))}'`, ...GA4_CSP.script],
+    imageSources: GA4_CSP.image,
+    connectSources: GA4_CSP.connect
   };
 }
 
@@ -66,13 +73,16 @@ export function publicResourceSource(value: unknown, parentOrigin: string, allow
 }
 
 export async function managedPublicHead({
-  measurementId = null, scriptUrls = [], frameSources = [], imageSources = [], mediaSources = [], inlineStyles = false, resolveEmbed = false
+  measurementId = null, scriptUrls = [], frameSources = [], imageSources = [], mediaSources = [], fontSources = [], styleSources = [], inlineStyles = false, resolveEmbed = false
 }: {
   measurementId?: string | null;
   scriptUrls?: readonly URL[];
   frameSources?: Iterable<string>;
   imageSources?: Iterable<string>;
   mediaSources?: Iterable<string>;
+  fontSources?: readonly string[];
+  /** 外部 CSS の source（版付きの書体 CSS なら 'self'）。 */
+  styleSources?: readonly string[];
   inlineStyles?: boolean;
   resolveEmbed?: boolean;
 } = {}) {
@@ -86,9 +96,9 @@ export async function managedPublicHead({
     csp: [
       "default-src 'none'",
       directive("script-src", [...scriptUrls.map(({ href }) => href), ...(analytics?.scriptSources ?? [])]),
-      directive("style-src", inlineStyles ? ["'unsafe-inline'"] : []),
+      directive("style-src", [...styleSources, ...(inlineStyles ? ["'unsafe-inline'"] : [])]),
       directive("img-src", [...imageSources, ...(analytics?.imageSources ?? [])]),
-      directive("media-src", mediaSources), "font-src 'none'", directive("frame-src", frameSources),
+      directive("media-src", mediaSources), directive("font-src", fontSources), directive("frame-src", frameSources),
       directive("connect-src", [...(resolveEmbed ? ["'self'"] : []), ...(analytics?.connectSources ?? [])]),
       "object-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"
     ].join("; ")
@@ -100,15 +110,25 @@ function frameOrigin(embed: EmbedDescriptor): string | undefined {
   return new URL(embed.source).origin;
 }
 
+export type PublicImageDimensions = ReadonlyMap<string, { readonly width: number; readonly height: number }>;
+
 export function planManagedPublicRender(document: PageDocument, policy: ManagedPublicPolicy, parentOrigin: string, embeds: readonly PublishedEmbed[],
-  assetManifest: readonly CmsPublicAsset[] = [], studioImageOrigin?: string) {
+  assetManifest: readonly CmsPublicAsset[] = [], studioImageOrigin?: string, imageDimensions: PublicImageDimensions = new Map()) {
   const frames = new Set<string>(), images = new Set<string>(), media = new Set<string>();
   let presentation = false, managedEmbed = false;
   let prioritizedImage = false;
+  // main があれば、その前（共通のヘッダー）の画像は遅らせず、優先も付けない。優先は本文（main）の最初の画像に付ける。
+  const hasMain = (nodes: readonly PageNode[]): boolean => nodes.some((node) => node.type === "element" && (node.tag === "main" || hasMain(node.children)));
+  let region: "before-main" | "content" = hasMain(document.body) ? "before-main" : "content";
   const imageHints: Record<string, PublicImageRenderHints> = {};
   const embedByRef = new Map(embeds.map(({ refId, src }) => [refId, src.origin]));
   const approvedAssetUrls = new Set(assetManifest.map(({ url }) => new URL(url, parentOrigin).href));
   const manifest = new Map(assetManifest.map((asset) => [assetKey(asset.reference), asset]));
+  // URL で置いた画像（CMS の本文など）も、同じ URL の素材の寸法が分かれば width・height を出す（読み込み前に縦横比を決める）。
+  // サイト内の path と完全な URL は、公開 origin で同じ URL にそろえて照らす。
+  const absolute = (url: string) => { try { return new URL(url, parentOrigin).href; } catch { return url; } };
+  const sizeByUrl = new Map([...imageDimensions].map(([url, size]) => [absolute(url), size] as const));
+  for (const { url, width, height } of assetManifest) if (width !== null && height !== null) sizeByUrl.set(absolute(url), { width, height });
   const resource = (value: unknown) => publicResourceSource(value, parentOrigin, policy.resourceOrigins, approvedAssetUrls);
   const resourceAttributes = ["src", "srcSet", "poster"] as const;
   const fallbackImage = (node: ElementNode): ElementNode => {
@@ -144,10 +164,11 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
       attrs.src = attrs.srcSet;
     }
     if (node.tag === "video" && !node.asset && !attrs?.src) {
-      const caption = [attrs?.["aria-label"], attrs?.title].find((value): value is string => typeof value === "string" && !!value.trim()) ?? "動画";
+      const caption = [attrs?.["aria-label"], attrs?.title].find((value): value is string => typeof value === "string" && !!value.trim()) ?? publicRenderText(document.locale).video;
       return { type: "element", id: node.id, tag: "span", ...(node.style && { style: node.style }),
         children: [{ type: "text", text: caption }] };
     }
+    if (node.tag === "main" && region === "before-main") region = "content";
     const children = project(node.children);
     if (node.interaction?.type === "video-toggle") {
       const video = children[0];
@@ -167,6 +188,10 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
       children[children.length - 1] = { ...original, attrs };
     }
     if (node.tag === "img") {
+      if (!node.asset && attrs && typeof attrs.src === "string" && attrs.width === undefined && attrs.height === undefined) {
+        const size = sizeByUrl.get(absolute(attrs.src));
+        if (size) { attrs.width = size.width; attrs.height = size.height; }
+      }
       const assetUrl = node.asset ? manifest.get(assetKey(node.asset))?.url : undefined;
       const imageSource = node.asset ? (resource(assetUrl) ? assetUrl : undefined) : typeof attrs?.src === "string" ? attrs.src : undefined;
       const hints: PublicImageRenderHints = {};
@@ -180,7 +205,8 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
       } else if (attrs?.srcSet) hints.sizes = "100vw";
 
       const hasSource = !!imageSource || typeof attrs?.srcSet === "string";
-      if (hasSource && !prioritizedImage && attrs?.loading !== "lazy") {
+      if (region === "before-main") { /* 最初の画面にあるので既定の読み込みのまま */ }
+      else if (hasSource && !prioritizedImage && attrs?.loading !== "lazy") {
         hints.fetchPriority = "high";
         prioritizedImage = true;
       } else if (hasSource) {
@@ -209,6 +235,9 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
   const faviconSource = resource(meta?.favicon);
   if (faviconSource) images.add(faviconSource);
   else if (meta) delete meta.favicon;
+  // ページに favicon が無ければ、サイトの favicon を描画時に使う（managedSiteMetadata）。
+  const siteFaviconSource = faviconSource ? undefined : resource(policy.seo.favicon);
+  if (siteFaviconSource) images.add(siteFaviconSource);
   const defaultOgSource = resource(policy.seo.defaultOgImage);
   if (defaultOgSource) images.add(defaultOgSource);
   if (meta?.ogImage && "src" in meta.ogImage) {
@@ -216,7 +245,7 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
     if (!source) delete meta.ogImage;
     else {
       images.add(source);
-      meta.ogImage = { ...meta.ogImage, src: kamakuraImageUrl(meta.ogImage.src, 1200) };
+      meta.ogImage = { ...meta.ogImage, src: kamakuraOgImageUrl(meta.ogImage.src) };
     }
   }
   const rendered = { ...document, body, ...(meta && { meta }) };
@@ -226,7 +255,7 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
     const source = resource(asset?.url);
     if (!asset || !source) continue;
     const optimized = target === "video" ? null : target === "ogImage"
-      ? kamakuraImageUrl(asset.url, 1200) : kamakuraResponsiveImageUrl(asset.url);
+      ? kamakuraOgImageUrl(asset.url) : kamakuraResponsiveImageUrl(asset.url);
     assets[key] = { src: optimized ?? asset.url, ...(asset.width === null ? {} : { width: asset.width }), ...(asset.height === null ? {} : { height: asset.height }) };
     if (target === "video") media.add(source);
     else if (target !== "ogImage") images.add(source);
@@ -237,8 +266,10 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
     document: rendered,
     assets,
     imageHints,
-    head: (measurementId: string | null) => managedPublicHead({
-      measurementId, scriptUrls, frameSources: frames, imageSources: images, mediaSources: media, inlineStyles: true, resolveEmbed: managedEmbed
+    head: (measurementId: string | null, fontSources?: readonly string[], styleSources?: readonly string[]) => managedPublicHead({
+      measurementId, scriptUrls, frameSources: frames, imageSources: images, mediaSources: media, ...(fontSources ? { fontSources } : {}),
+      ...(styleSources ? { styleSources } : {}),
+      inlineStyles: true, resolveEmbed: managedEmbed
     })
   };
 }

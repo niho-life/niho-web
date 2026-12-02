@@ -57,7 +57,7 @@ v1 の意味は既存の通りです。v2 を使う Site の v1 の書込み入�
 
 Studio-native の CLI による CMS 項目公開は `cms.publish-now` に `expectedVersion` と `operationId` を渡します。受領記録と outbox は同じ D1 batch で確定し、同じ actor・操作 ID・入力の再送は同じ結果を返します。予約は `cms.release.plan` / `cms.schedule.create` を使い、期限到来後に lease を取得して公開します。
 
-Studio-native site はごみ箱を含めて Site ごとに最大500 CMS item IDを保持します。公開snapshotは2 MiB、保持するCMS revisionは合計100 MiBまでです。公開計画は最大500 itemと25,000転送を受け付け、別途route tableとの衝突を検査します。`cms.release.plan` と `cms.schedule.create` は大きな転送表を受け取るためrequest bodyを4 MiBまで許容しますが、生成snapshotには2 MiB上限が適用されます。上限を超える保存・公開は現在の下書きと公開pointerを変更せず拒否します。公開適用はoutbox経由で非同期に完了する場合があり、`cms.release.status` で状態を確認します。PageEditorのCMS list blockにある表示件数25件は、このCMS保存上限とは別の制約です。
+Studio-native site はごみ箱を含めて Site ごとに最大500 CMS item IDを保持します。公開snapshotは2 MiB、保持するCMS revisionは合計100 MiBまでです。公開計画は最大500 itemと25,000転送を受け付け、別途route tableとの衝突を検査します。`cms.release.plan` と `cms.schedule.create` は大きな転送表を受け取るためrequest bodyを4 MiBまで許容しますが、生成snapshotには2 MiB上限が適用されます。上限を超える保存・公開は現在の下書きと公開pointerを変更せず拒否します。公開適用は要求の中で反映まで終えます。反映できなかったときだけ outbox に残って Cron が再試行するため、`cms.release.status` で状態を確認します。PageEditorのCMS list blockにある表示件数25件は、このCMS保存上限とは別の制約です。
 
 メモリ内参照ホストと Studio-native の適合テストで認可、永続化、公開、復元を確認できます。Studio の保存順序、容量、バックアップと復元は、運用契約を参照してください。[Studio-native site 契約](studio-managed-sites.md#cms-の公開と復旧)
 
@@ -123,13 +123,13 @@ Studio 内で一項目だけ英語公開する場合は `niho-edit --studio loca
 
 Studio-native は page version row に sidecar を一緒に保存します。固定ページの公開要求は現在の CMS route table を照合し、CMS `releaseId` と `schemaRevision` を page publication に固定します。要求中に CMS の世代またはページ一覧の版が変わった場合は HTTP 409 `version_conflict` になります。公開 HTML はその不変 CMS release の項目から描画し、後の CMS schema / 下書き変更を反映しません。CMS release と固定ページの公開は別々の CAS / snapshot であり、両方をまたぐ原子的な切替はありません。固定ページの公開要求では list / detail の field 型と node を検証し、detail slug の生成 URL と現在の固定・予約・CMS route を照合します。schema migration は現在のページ sidecar をすべて検査し、影響する bindings を計画へ含めます。過去の公開 page と CMS release は migration で変更しません。
 
-`target: "rich-text"` は `richText` field を `div`・`section`・`article` の中身にします。対象の元の中身は仮の文字だけにします。`resolveCmsPageBindings` は HTML を解析しないため、host が `richText` 変換を渡し、渡さない場合は失敗します。Studio-native は公開時と preview で本文の HTML を許可した要素と属性だけに組み直してから、ページ文書の検証と公開の制限（画像の許可 origin、安全なリンク）を通します。`script`・`style`・`iframe`・フォームは中身ごと落とし、知らない要素は外して中身を残します。表は行ごとの段落になります。見出し ID は `index_` で始まる目次の飛び先だけを残します。ページ要素を使わない CMS の標準ページも同じ変換で本文を表示します。公開 release の値はエスケープした文字列のままで、外部ホストへの配信形式は変わりません。
+`target: "rich-text"` は `richText` field を `div`・`section`・`article` の中身にします。対象の元の中身は仮の文字だけにします。`resolveCmsPageBindings` は HTML を解析しないため、host が `richText` 変換を渡し、渡さない場合は失敗します。Studio-native は公開時と preview で本文の HTML を許可した要素と属性だけに組み直してから、ページ文書の検証と公開の制限（画像の許可 origin、安全なリンク）を通します。`script`・`style`・`iframe`・フォームは中身ごと落とし、知らない要素は外して中身を残します。表は行ごとの段落になります。見出し ID は `index_` で始まる目次の飛び先だけを残します。最初の目次の置き場（属性も中身も無い `<div></div>`、または `data-type="table_of_contents"` の `div`）には、その本文の飛び先のある `h2`・`h3` から目次（`nav` の中のリンクの一覧。`h3` は一段下げる。本文から取り出す説明文には含めない）を作ります。リンク先は http・https・サイト内パス・`#` の飛び先・安全な mailto/tel を残し、画像は https だけを残します。画像は元の指定が無ければ `max-width:100%`・`height:auto` で本文の幅に収めます。公開ページでは、詳細の本文を入れた要素の直下の段落・見出しを横幅いっぱいにし、移行元と同じ余白（段落 10px、h1 20px、ほかの見出し 10px）と、直下の箇条書きの印を既定で付けます。この既定は reset より強く、本文やページの要素のスタイルより弱いので、ページ側の指定で上書きできます。ページ要素を使わない CMS の標準ページも同じ変換で本文を表示します。公開 release の値はエスケープした文字列のままで、外部ホストへの配信形式は変わりません。
 
 field の結び付け（`fields` の各要素）には、任意のキーを 2 つ付けられます。`format` は `target: "text"` を `datetime` 型の field に結び付けたときだけ使え、`{ pattern, timeZone? }` で表示を決めます。`pattern` は `YYYY/MM/DD`・`YYYY.MM.DD`・`YYYY-MM-DD`・`YYYY年M月D日`・`MMM D, YYYY`・`D MMM YYYY`（月は英語の略称）から選び、`timeZone` は IANA 名で省略は `UTC` です。`format` が無い日時は元の文字列のまま出します。`hideWhenEmpty` はどの target にも付けられ、`true` なら結び付けた要素を、節点 ID の文字列ならその祖先の要素（同じ一覧のひな形・同じ詳細の中で、結び付けた要素を含み、ひな形の根ではないもの）を、値が空のとき出しません。空は `null`・未設定・空白だけの文字列・空の配列です。`target: "text"` には `url` 型の field も結び付けられ、値の文字列をそのまま出します。
 
 `lists[]` と `detail` は任意で `references` を持てます。各要素 `{ templateNodeId, fieldId, fields }` は親 item の `fieldId`（`reference` 型）の参照先を、値の配列にある順で繰り返します。`templateNodeId` は一覧カード内、または詳細本文内にある `div`・`article`・`section`・`li` の繰り返し要素です。`fields` の `fieldId` は参照先 collection の field ID で、名前・画像・リンクなどを結び付けます。リンクの文字と詳細 URL は同じ `a` 要素へ `target: "text"` と `target: "detail-link"` を別々に割り当てられます。参照フィールドと参照先 field の collection・型が合わない設定、別の繰り返し範囲にある node は拒否します。公開時は同じ site・locale・schema revision の公開 release 内にある参照先だけを描画し、存在しない参照先は表示しません。
 
-bindings の image mapping は安定 asset reference を使います。ホストがこの参照を公開描画で解決する場合は、[公開素材の manifest](#公開素材の-manifest) に固定された情報を使います。
+bindings の image mapping は安定 asset reference を使います。ホストがこの参照を公開描画で解決する場合は、[公開素材の manifest](#公開素材の-manifest) に固定された情報を使います。 値のある image mapping の `img` の `alt` が空なら、項目の題名（collection の `titleField`）を `alt` にします。テンプレートで書いた `alt` はそのまま、CMS に結び付けない装飾の画像は `alt=""` のままです。
 
 ## CMS 項目の翻訳
 

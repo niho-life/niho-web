@@ -95,10 +95,10 @@ export async function planCmsDraftRelease(store: CmsStore, site: Site, current: 
 const MAX_ATTEMPTS = 5;
 const LEASE_SECONDS = 60;
 const RELEASE_JOB_OVERHEAD = 10;
-const REQUEST_JOB_BUDGET = 45;
 const MAX_JOB_BUDGET = RELEASE_JOB_OVERHEAD + MAX_ITEMS;
 
-// Keep request-time delivery small; Cron can verify the full maximum item set in one bounded pass.
+// One job of the maximum item set fits in one bounded pass. The publish request delivers its own job with the same
+// budget as Cron, so publishing completes in place like page publication; Cron only retries what the request left pending.
 const JOB_COST = `CASE kind WHEN 'verify' THEN 3 + json_array_length(payload_json, '$.keys')
                      ELSE ${RELEASE_JOB_OVERHEAD} + json_array_length(payload_json, '$.pins') END`;
 
@@ -135,7 +135,7 @@ async function endAttempt(store: CmsStore, job: Job, at: number, outcome: "verif
 }
 
 /** Local publication has no network side effect: the immutable snapshot and its D1 pointer are the delivery. */
-export async function deliverCmsJob(store: CmsStore, id: string | null = null, at = nowSeconds(), budget = REQUEST_JOB_BUDGET): Promise<number> {
+export async function deliverCmsJob(store: CmsStore, id: string | null = null, at = nowSeconds(), budget = MAX_JOB_BUDGET): Promise<number> {
   const job = await claim(store.db, id, at, budget);
   if (!job) return 0;
   if (job.attempts > MAX_ATTEMPTS) {

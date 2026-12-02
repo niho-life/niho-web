@@ -26,6 +26,8 @@ import { capturePagePreview } from "./page-preview.mjs";
 import { NIHO_EDIT_USAGE as USAGE } from "./niho-edit-usage.mjs";
 
 const MAX_INPUT_BYTES = 4 * 1024 * 1024;
+// サイト全体を作り直す公開（publish --site・--all・styles publish）は、同じ時間まで待つ。
+const SITE_PUBLISH_TIMEOUT_MS = 60_000;
 const MAX_PAGE_CHANGE_BYTES = 16 * 1024;
 const MAX_ASSET_UPLOAD_BYTES = 50 * 1024 * 1024;
 /** Studio 内サイトの画像ライブラリ（assets.upload）。サーバーの上限と同じ。 */
@@ -831,7 +833,7 @@ async function main() {
         let result;
         for (let attempt = 0; attempt < 3; attempt++) {
           const pending = await apiCall(() => client.readPublicationChanges(AbortSignal.timeout(30_000)));
-          result = await apiCall(() => client.publishSiteNow(pending.version, scope, AbortSignal.timeout(60_000)));
+          result = await apiCall(() => client.publishSiteNow(pending.version, scope, AbortSignal.timeout(SITE_PUBLISH_TIMEOUT_MS)));
           recordServerElapsed(result);
           if (result.status !== "conflict") return result;
           if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 150 * (attempt + 1)));
@@ -865,7 +867,7 @@ async function main() {
     let result;
     try {
       const pending = await apiCall(() => client.readPublicationChanges(AbortSignal.timeout(30_000)));
-      result = await apiCall(() => client.publishSiteNow(pending.version, scope, AbortSignal.timeout(60_000)));
+      result = await apiCall(() => client.publishSiteNow(pending.version, scope, AbortSignal.timeout(SITE_PUBLISH_TIMEOUT_MS)));
     } catch (error) {
       emit({ error: error instanceof CliError ? error.code : "unexpected_error",
         elapsedMs: Math.max(0, Math.round(performance.now() - startedAt)) },
@@ -946,8 +948,9 @@ async function main() {
     return;
   }
 
-  if (command === "cms-schema-plan" || command === "cms-schema-apply") {
-    const planning = command === "cms-schema-plan";
+  if (command === "cms-schema-plan" || command === "cms-schema-apply" || command === "cms-schema-save") {
+    // cms-schema-save は GUI の「定義を保存」と同じく、確認の段階を挟まずに計画と適用を1回で行う。
+    const saving = command === "cms-schema-save", planning = command === "cms-schema-plan" || saving;
     assertCommandOptions(values, planning ? ["json"] : ["json", "confirm-data-loss"]);
     if (!values.studio || pageId !== undefined || extra.length || planning && values["confirm-data-loss"] || !planning && values["confirm-data-loss"] !== undefined && values["confirm-data-loss"] !== true) {
       throw new CliError("invalid_arguments");
@@ -986,7 +989,19 @@ async function main() {
         nextSchema: source.nextSchema,
         replacements: source.replacements ?? []
       });
-      emit(planned.payload, planned.status, planned.status >= 300 ? 1 : 0, "cms.schema.plan"); return;
+      if (!saving || planned.status >= 300) { emit(planned.payload, planned.status, planned.status >= 300 ? 1 : 0, "cms.schema.plan"); return; }
+      const savedPlan = planned.payload?.plan;
+      if (planned.payload?.status !== "ready" || savedPlan?.operation !== "cms.schema.apply" || savedPlan?.siteId !== values.site
+        || !validCmsItemId(savedPlan?.operationId) || typeof savedPlan?.confirmationToken !== "string") throw new CliError("invalid_cms_schema_plan");
+      // 適用の結果が分からないときは計画を出力する。再実行は新しい計画ではなく、この出力を cms-schema-apply に渡して同じ operationId で送り直す。
+      let saved;
+      try { saved = await post("cms.schema.apply", { operationId: savedPlan.operationId, confirmationToken: savedPlan.confirmationToken }); }
+      catch (error) {
+        if (error instanceof CliError && error.code === "transport_error") { emit({ error: "apply_unconfirmed", plan: savedPlan }, null, 1, "cms.schema.apply"); return; }
+        throw error;
+      }
+      if (saved.status >= 500) { emit({ error: "apply_unconfirmed", httpStatus: saved.status, plan: savedPlan }, saved.status, 1, "cms.schema.apply"); return; }
+      emit(saved.payload, saved.status, saved.status >= 300 ? 1 : 0, "cms.schema.apply"); return;
     }
     const plan = source.result?.plan ?? source.plan ?? source;
     const operationId = plan?.operationId, confirmationToken = plan?.confirmationToken;
@@ -1040,14 +1055,14 @@ async function main() {
   if (command === "styles") {
     assertCommandOptions(values, pageId === "read" ? [] : ["json"]);
     if (!["read", "edit", "publish"].includes(pageId) || extra.length) throw new CliError("invalid_arguments");
-    const signal = AbortSignal.timeout(30_000);
     if (pageId === "read") {
-      process.stdout.write(`${JSON.stringify(await apiCall(() => client.readSiteStyles(signal)))}\n`); return;
+      process.stdout.write(`${JSON.stringify(await apiCall(() => client.readSiteStyles(AbortSignal.timeout(30_000))))}\n`); return;
     }
     const input = await inputPageManagementJson(values.json, MAX_INPUT_BYTES);
-    const result = pageId === "edit"
-      ? await apiCall(() => client.editSiteStyles(input, signal))
-      : await apiCall(() => client.publishSiteStyles(input, signal));
+    let result;
+    if (pageId === "edit") result = await apiCall(() => client.editSiteStyles(input, AbortSignal.timeout(30_000)));
+    // 公開はサイト全体を作り直すので、入力を読んだ後から publish --site と同じ時間を待つ（styles 用の discovery の GET 1回を含む）。
+    else result = await apiCall(() => client.publishSiteStyles(input, AbortSignal.timeout(SITE_PUBLISH_TIMEOUT_MS)));
     if (result.status === "conflict") { emit({ error: "version_conflict" }, 409, 1, `site.styles.${pageId}`); return; }
     emit(result, 200, result.status === "referenced" ? 1 : 0, `site.styles.${pageId}`); return;
   }

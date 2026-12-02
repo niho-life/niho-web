@@ -40,6 +40,9 @@ test("canvas keeps its stylesheet stable when only style and token values change
   const newNode = structuredClone(after);
   newNode.body[0].children.push({ type: "element", id: "new-node", tag: "div", children: [] });
   assert.equal(sameCanvasCssShape(after, newNode), false, "structural edits require a new stylesheet");
+  const embedded = structuredClone(after);
+  embedded.body[0].children[0].embed = { provider: "url", title: "外部", source: "https://public.example.test/embed/view" };
+  assert.equal(sameCanvasCssShape(after, embedded), false, "adding an embed adds the default embed box rule");
   const renderCanvas = (document) => new JSDOM(renderToString(createElement(PageRenderer, { document, canvas: {} }))).window.document;
   const first = renderCanvas(before), second = renderCanvas(after);
   assert.equal(first.querySelector("style[data-nw-style]").textContent, second.querySelector("style[data-nw-style]").textContent);
@@ -313,7 +316,9 @@ test("NIHO schedules keep their origin only when embedded on a separate trusted 
   assert.equal(iframe?.getAttribute("sandbox"), "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox");
   for (const id of ["other-path", "other-origin"]) {
     assert.equal(publicDocument.querySelector(`[data-nw-node="${id}"] iframe`)?.getAttribute("sandbox"), "allow-scripts");
+    assert.ok(publicDocument.querySelector(`[data-nw-node="${id}"] [data-nw-url-fallback]`), `${id} keeps the link for frames that may be refused`);
   }
+  assert.equal(publicDocument.querySelector('[data-nw-node="schedule"] [data-nw-url-fallback]'), null, "the trusted schedule needs no fallback link");
 
   const sameOrigin = createBlankEmbedRegistry({ parentOrigin: "https://niho.life", entries: [] });
   for (const options of [{}, { blankEmbeds: sameOrigin }]) {
@@ -409,4 +414,43 @@ test("canvas rendering resolves viewport-height units and root-relative image UR
   assert.ok(!/\d(?:dvh|svh|lvh|vh)\b/.test(canvasHtml.replace(/<[^>]*data-nw-scope="[^"]*"/g, "")), "no viewport-height unit remains in canvas CSS");
   assert.ok(canvasHtml.includes('src="https://site.example/placeholder.svg"'), "canvas resolves root-relative image URLs against the site origin");
   assert.ok(canvasHtml.includes(`data-nw-scope="${pageScope(doc)}"`), "scope names are not rewritten");
+});
+
+test("embed boxes fill their container unless the node sets its own size, and players grow with flex", () => {
+  const doc = structuredClone(fixture);
+  doc.body = [
+    { type: "element", id: "frame", tag: "div", style: { base: { height: 480 } }, children: [
+      { type: "element", id: "map", tag: "div", embed: { provider: "map", title: "地図", source: "https://www.google.com/maps/embed?pb=!1m2!1m1!1s0x0" }, children: [] }
+    ] },
+    { type: "element", id: "sized", tag: "div", style: { base: { display: "block", height: 640 } },
+      embed: { provider: "url", title: "外部", source: "https://public.example.test/embed/view" }, children: [] }
+  ];
+  const dom = new JSDOM(renderPageToHtml(doc)), { window } = dom, node = (id) => window.document.querySelector(`[data-nw-node="${id}"]`);
+  const style = (element) => window.getComputedStyle(element);
+  assert.deepEqual([style(node("map")).display, style(node("map")).flexDirection, style(node("map")).height], ["flex", "column", "100%"]);
+  assert.deepEqual([style(node("sized")).display, style(node("sized")).height], ["block", "640px"], "the node's own CSS wins over the default");
+  assert.equal(node("map").querySelector("iframe").style.flex, "1 1 auto");
+  assert.equal(node("sized").querySelector("[data-nw-url-player]").style.flex, "1 1 auto");
+  window.close();
+  const plain = structuredClone(fixture);
+  assert.doesNotMatch(renderPageToHtml(plain), /data-nw-embed\]\)\{display:flex/u, "documents without embeds keep their CSS");
+});
+
+test("fixed renderer text follows the document locale on public pages", () => {
+  const body = [
+    { type: "element", id: "general", tag: "div", embed: { provider: "url", title: "Guide", source: "https://public.example.test/embed/view" }, children: [] },
+    { type: "element", id: "post", tag: "div", embed: { provider: "x", title: "Post", source: "https://x.com/niho/status/1234567890" }, children: [] },
+    { type: "element", id: "fb", tag: "div", embed: { provider: "facebook", title: "Post", source: "https://www.facebook.com/niho/posts/1234567890" }, children: [] }
+  ];
+  const render = (locale) => {
+    const doc = { ...structuredClone(fixture), locale, body };
+    return new JSDOM(renderPageToHtml(doc, {}, { blankEmbeds: createBlankEmbedRegistry({ parentOrigin: "https://site.example.test", entries: [] }) })).window.document;
+  };
+  const english = render("en"), japanese = render("ja");
+  assert.equal(english.querySelector("[data-nw-url-fallback]").textContent, "Open the original page in a new tab");
+  assert.equal(japanese.querySelector("[data-nw-url-fallback]").textContent, "元URLを新しいタブで開く");
+  assert.equal(english.querySelector("[data-nw-social-link]").textContent, "View the post on X");
+  assert.equal(english.querySelector("[data-nw-facebook-status]").textContent, "The Facebook post has not loaded yet.");
+  assert.equal(japanese.querySelector("[data-nw-facebook-link]").textContent, "Facebook で投稿を見る");
+  assert.doesNotMatch(english.body.textContent, /[ぁ-んァ-ヶ]/u, "no fixed Japanese text on an English page");
 });

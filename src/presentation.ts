@@ -4,40 +4,14 @@ import { blockSlots, parsePageDocument } from "./document.js";
 import { cssForDocument, pageScope } from "./css.js";
 import { parseResolvedAssets, type ResolvedAssetMap } from "./assets.js";
 import { parseStyle, parseTokens } from "./style-values.js";
-import type { BlockContracts, ComponentNode, ElementNode, PageDocument, PageNode, PublicPropValue, SiteFontFace, SitePresentation, SitePresentationExternalFrame, SitePresentationHostView, SitePresentationOverlay } from "./types.js";
-import { fail, identifier, isSafePublicUrl, keys, line, localeCode, record } from "./validation-utils.js";
+import { SITE_FONT_LIMITS, parseSiteFontFace, siteFontFaceCss } from "./site-fonts.js";
+import type { BlockContracts, ComponentNode, ElementNode, PageDocument, PageNode, PublicPropValue, SitePresentation, SitePresentationExternalFrame, SitePresentationHostView, SitePresentationOverlay } from "./types.js";
+import { fail, identifier, keys, line, localeCode, record } from "./validation-utils.js";
 
-export const SITE_PRESENTATION_LIMITS = Object.freeze({ fonts: 512, sourcesPerFont: 4, versionLength: 256, unicodeRangeLength: 4096, overlays: 8, bindingsPerOverlay: 16, overlayLabelLength: 160,
+export const SITE_PRESENTATION_LIMITS = Object.freeze({ fonts: SITE_FONT_LIMITS.faces, sourcesPerFont: SITE_FONT_LIMITS.sourcesPerFont, versionLength: 256, unicodeRangeLength: SITE_FONT_LIMITS.unicodeRangeLength, overlays: 8, bindingsPerOverlay: 16, overlayLabelLength: 160,
   hostViews: 64, hostViewBytes: 5_000_000, hostViewNodes: 20_000, framesPerView: 8, carouselSlides: CAROUSEL_SLIDE_LIMIT, carouselControls: CAROUSEL_CONTROL_LIMIT });
-const unicodeRange = /^(?:U\+[0-9A-F?]{1,6}(?:-[0-9A-F]{1,6})?)(?:\s*,\s*U\+[0-9A-F?]{1,6}(?:-[0-9A-F]{1,6})?)*$/iu;
 const emptyCompactSharedSnapshot = (document: PageDocument): boolean => document.body.length === 0
   && Object.keys(document.tokens).length === 0 && document.meta === undefined && document.textStyles === undefined;
-
-function fontFace(input: unknown, path: string): SiteFontFace {
-  const source = record(input, path);
-  keys(source, ["family", "sources", "style", "weight", "display", "unicodeRange"], path);
-  const family = line(source.family, `${path}.family`, 80);
-  if (!/^[A-Za-z][A-Za-z0-9 -]*$/u.test(family)) fail(`${path}.family`, "invalid font family");
-  if (!Array.isArray(source.sources) || !source.sources.length || source.sources.length > SITE_PRESENTATION_LIMITS.sourcesPerFont) fail(`${path}.sources`, "invalid font sources");
-  const sources = source.sources.map((value, index) => {
-    const at = `${path}.sources[${index}]`, item = record(value, at);
-    keys(item, ["url", "format"], at);
-    if (!isSafePublicUrl(item.url) || String(item.url).startsWith("#")) fail(`${at}.url`, "unsafe font URL");
-    if (item.format !== "woff2" && item.format !== "woff") fail(`${at}.format`, "unsupported font format");
-    return { url: item.url, format: item.format } as SiteFontFace["sources"][number];
-  });
-  if (source.style !== undefined && source.style !== "normal" && source.style !== "italic") fail(`${path}.style`, "unsupported font style");
-  if (source.display !== undefined && !["auto", "block", "swap", "fallback", "optional"].includes(String(source.display))) fail(`${path}.display`, "unsupported font display");
-  if (source.weight !== undefined && !(typeof source.weight === "number" && Number.isInteger(source.weight) && source.weight >= 1 && source.weight <= 1000 ||
-      typeof source.weight === "string" && /^(?:[1-9]\d{0,2}|1000)(?: (?:[1-9]\d{0,2}|1000))?$/.test(source.weight))) fail(`${path}.weight`, "unsupported font weight");
-  if (typeof source.weight === "string") {
-    const [min, max = min] = source.weight.split(" ").map(Number);
-    if (min! > max!) fail(`${path}.weight`, "font weight range must be ascending");
-  }
-  if (source.unicodeRange !== undefined && (typeof source.unicodeRange !== "string" || source.unicodeRange.length > SITE_PRESENTATION_LIMITS.unicodeRangeLength || !unicodeRange.test(source.unicodeRange))) fail(`${path}.unicodeRange`, "invalid unicode range");
-  return { family, sources, ...(source.style === undefined ? {} : { style: source.style as "normal" | "italic" }), ...(source.weight === undefined ? {} : { weight: source.weight as string | number }),
-    ...(source.display === undefined ? {} : { display: source.display as NonNullable<SiteFontFace["display"]> }), ...(source.unicodeRange === undefined ? {} : { unicodeRange: source.unicodeRange as string }) };
-}
 
 function elements(document: PageDocument): Map<string, ElementNode> {
   const result = new Map<string, ElementNode>();
@@ -120,7 +94,7 @@ export function parseSitePresentation(input: unknown, target: Pick<PageDocument,
   const tokens = parseTokens(source.tokens, "presentation.tokens");
   const layout = source.layout === undefined ? undefined : parseStyle(source.layout, tokens, "presentation.layout", {}, false);
   if (!Array.isArray(source.fonts) || source.fonts.length > SITE_PRESENTATION_LIMITS.fonts) fail("presentation.fonts", "too many fonts");
-  const fonts = source.fonts.map((value, index) => fontFace(value, `presentation.fonts[${index}]`));
+  const fonts = source.fonts.map((value, index) => parseSiteFontFace(value, `presentation.fonts[${index}]`));
   const shared = record(source.shared, "presentation.shared");
   keys(shared, ["header", "footer"], "presentation.shared");
   const header = parsePageDocument(shared.header, blocks), footer = parsePageDocument(shared.footer, blocks);
@@ -203,14 +177,41 @@ export function presentationLayoutDocument(presentation: SitePresentation): Page
     body: [{ type: "element", id: "layout", tag: "div", ...(presentation.layout ? { style: presentation.layout } : {}), children: [] }] };
 }
 
-const quote = (value: string) => JSON.stringify(value);
+export function presentationLinkResetCss(root: string): string {
+  return `${root} :where(a){color:inherit;text-decoration:none}`;
+}
+/**
+ * CMS の本文（rich-text の結び付け先の要素）の既定の組み方。移行元（STUDIO）の本文と同じく、段落と見出しを横幅いっぱいにして
+ * 上下に余白を空け、本文直下の箇条書きに印を付ける。詳細度は reset より高く、各要素のスタイル（本文の指定・ページの指定）より低い。
+ * 文字の大きさ・書体・色は枠（結び付け先）から継ぐ。目次（nav の中の一覧）には箇条書きの印を付けない。
+ */
+export function presentationRichTextCss(root: string, nodeIds: readonly string[]): string {
+  const ids = [...new Set(nodeIds)].filter((id) => /^[A-Za-z][A-Za-z0-9_-]*$/u.test(id));
+  if (!ids.length) return "";
+  const box = `${root} :is(${ids.map((id) => `[data-nw-node="${id}"]`).join(",")})`;
+  return `${box}>:where(p,h1,h2,h3,h4,h5,h6,ul,ol,blockquote,figure,nav,div){align-self:stretch}`
+    + `${box}>:where(p){margin:10px 0;min-height:1em}${box}>:where(h1){margin:20px 0}${box}>:where(h2,h3,h4,h5,h6){margin:10px 0}`
+    + `${box}>:where(ul,ol){margin:0 0 0 20px}${box}>:where(ul)>:where(li){margin:10px 0;list-style:disc outside}`
+    + `${box}>:where(ol)>:where(li){margin:10px 0;list-style:decimal outside}${box}>:where(ul,ol)>:where(li)>:where(p){margin:0}`
+    + `${box} :where(img){vertical-align:bottom;max-width:100%;height:auto}`
+    + `${box}>:where(blockquote){margin:10px 0;padding:10px 15px;border-left:3px solid rgba(0,0,0,.15);font-style:italic}`;
+}
+/** 閉じた details の中身を隠す。details に display（grid など）を指定すると、ブラウザの既定では隠れないため。 */
+export function presentationDisclosureCss(root: string): string {
+  return `${root} details:not([open])>:not(summary){display:none!important}`;
+}
+/** reset `neutral-v1`。移行元のサイトの見た目はこの上で作られているので、共通の枠で公開するページにも同じものを出す。 */
+export function presentationResetCss(root: string): string {
+  return `${root},${root} *{box-sizing:border-box}${root} :where(h1,h2,h3,h4,h5,h6,p,ul,ol,dl,dd,figure,blockquote){margin:0;padding:0}${root} :where(ul,ol){list-style:none}${presentationLinkResetCss(root)}${root} :where(img){max-width:100%}${presentationDisclosureCss(root)}${root} summary{list-style:none}${root} summary::-webkit-details-marker{display:none}`;
+}
+
 export function presentationOverlayCss(root: string): string {
   return `${root} [data-nw-overlay][hidden]{display:none!important}${root} [data-nw-overlay]{position:fixed;inset:0;z-index:2147482000;overflow:auto}${root} [data-nw-overlay-backdrop]{position:fixed;inset:0;width:100%;height:100%;margin:0;padding:0;border:0;background:#00000029;cursor:pointer}${root} [data-nw-overlay-content]{position:relative;z-index:1;height:100%;min-height:100%;pointer-events:none}${root} [data-nw-overlay-content] :where(a[href],button,details,summary,[tabindex="0"]){pointer-events:auto}`;
 }
 export function cssForValidatedSitePresentation(presentation: SitePresentation, assets: ResolvedAssetMap): { css: string; scope: string } {
   const layout = presentationLayoutDocument(presentation), scope = pageScope(layout), root = `[data-nw-presentation="${scope}"]`;
-  const fonts = presentation.fonts.map((face) => `@font-face{font-family:${quote(face.family)};${face.style ? `font-style:${face.style};` : ""}${face.weight ? `font-weight:${face.weight};` : ""}${face.display ? `font-display:${face.display};` : ""}${face.unicodeRange ? `unicode-range:${face.unicodeRange};` : ""}src:${face.sources.map((item) => `url(${quote(item.url)}) format(${quote(item.format)})`).join(",")};}`).join("\n");
-  const reset = `${root},${root} *{box-sizing:border-box}${root} :where(h1,h2,h3,h4,h5,h6,p,ul,ol,dl,dd,figure,blockquote){margin:0;padding:0}${root} :where(ul,ol){list-style:none}${root} :where(a){color:inherit;text-decoration:none}${root} :where(img){max-width:100%}${root} details:not([open])>:not(summary){display:none!important}${root} summary{list-style:none}${root} summary::-webkit-details-marker{display:none}`;
+  const fonts = presentation.fonts.map(siteFontFaceCss).join("\n");
+  const reset = presentationResetCss(root);
   // Only composition wrappers disappear from layout. Authored boxes keep their own display values.
   const slots = `${root} :where([data-nw-presentation-header],[data-nw-presentation-body],[data-nw-presentation-footer],div[data-nw-scope]){display:contents}`;
   const hostViews = `${root} [data-nw-host-view]>[data-nw-scope]{display:contents}${root} [data-nw-carousel-slide][hidden]{display:none!important}`;

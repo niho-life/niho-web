@@ -159,6 +159,11 @@ function applyEdits(current: SiteStyles, input: EditingSiteStylesEditRequest): {
       styles = Object.keys(frame).length ? { ...rest, frame } : rest;
       continue;
     }
+    if (edit.type === "fonts") {
+      const { fonts: _previous, ...rest } = styles;
+      styles = edit.value.length ? { ...rest, fonts: [...edit.value] } : rest;
+      continue;
+    }
     if (edit.type === "set") {
       if (edit.styleKind === "token") {
         const before = styles.tokens?.[edit.name];

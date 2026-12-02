@@ -1,6 +1,8 @@
 import { parsePageDocument } from "./document.js";
+import { publicRenderText } from "./render-text.js";
 import { managedBlockContracts } from "./managed-embed-block.js";
 import { SITE_PRESENTATION_LIMITS } from "./presentation.js";
+import { parseSiteFontFaces } from "./site-fonts.js";
 import { parseSiteStyles, type SiteFrame, type SiteFrameLocale, type SiteFrameOverlay, type SiteStyles } from "./site-styles.js";
 import { MAX_TEXT_STYLES, parseStyle, parseTextStyles, parseTokens } from "./style-values.js";
 import type { ElementNode, PageDocument, PageNode } from "./types.js";
@@ -77,9 +79,10 @@ function parseFrameLocale(input: unknown, locale: string, site: SiteStyles, path
     ...(textStyles ? { textStyles } : {}), ...(layout ? { layout } : {}) };
 }
 
-/** 保存・編集の境界で使う。tokens・textStyles に加えて、言語ごとの共通の枠を検証して返す。 */
+/** 保存・編集の境界で使う。tokens・textStyles に加えて、言語ごとの共通の枠と Web フォントの定義を検証して返す。 */
 export function parseSiteStylesWithFrame(input: SiteStyles): SiteStyles {
-  const base = parseSiteStyles(input);
+  const fonts = input.fonts === undefined ? [] : parseSiteFontFaces(input.fonts, "$.site.fonts");
+  const base = { ...parseSiteStyles(input), ...(fonts.length ? { fonts } : {}) };
   if (input.frame === undefined) return base;
   const source = record(input.frame, "$.site.frame"), locales = Object.keys(source);
   if (locales.length > SITE_FRAME_LIMITS.locales) fail("$.site.frame", "too many frame locales");
@@ -205,7 +208,7 @@ export function composeSiteFrame(document: PageDocument, frame: SiteFrame | unde
       "data-nw-overlay": overlay.id, hidden: true },
     children: [
       { type: "element", id: uniqueNodeId(nodeIds, `${base}-o-${index}-backdrop`), tag: "button",
-        attrs: { type: "button", tabIndex: -1, "aria-hidden": "true", "aria-label": `${overlay.label}を閉じる`,
+        attrs: { type: "button", tabIndex: -1, "aria-hidden": "true", "aria-label": publicRenderText(document.locale).close(overlay.label),
           "data-nw-overlay-backdrop": "", "data-nw-overlay-close": overlay.id }, children: [] },
       { type: "element", id: uniqueNodeId(nodeIds, `${base}-o-${index}-content`), tag: "div", attrs: { "data-nw-overlay-content": "" },
         children: overlayBodies[index]! }

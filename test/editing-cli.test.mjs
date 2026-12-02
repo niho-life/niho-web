@@ -845,7 +845,7 @@ test("niho-edit registers a Studio page embed with a JSON input file", async () 
 });
 
 test("niho-edit reads and edits site styles through the shared operations", async (t) => {
-  const operations = EDITING_OPERATIONS.filter(({ id }) => id === "site.styles.read" || id === "site.styles.edit");
+  const operations = EDITING_OPERATIONS.filter(({ id }) => id.startsWith("site.styles."));
   const discovery = { apiVersion: "v1", siteId, operations };
   const styles = { tokens: { brand: { type: "color", value: "#195640" } } };
   const snapshot = { draft: { version: "draft-1", styles }, published: { version: "published-1", styles: {} } };
@@ -868,6 +868,17 @@ test("niho-edit reads and edits site styles through the shared operations", asyn
   ]);
   assert.equal(save.exitCode, 0, save.stderr);
   assert.deepEqual(JSON.parse(save.stdout), { apiVersion: "v1", httpStatus: 200, operation: "site.styles.edit", result: { status: "saved", version: "draft-2", styles: { tokens: { brand: next.value } } } });
+
+  // publish はサイト全体を作り直すので、publish --site と同じ時間まで待つ。
+  const publishPath = join(directory, "publish.json"), publishInput = { expectedDraftVersion: "draft-2", expectedPublishedVersion: "published-1" };
+  await writeFile(publishPath, JSON.stringify(publishInput));
+  const published = { status: "published", version: "draft-2", styles: { tokens: { brand: next.value } }, urls: ["https://site.example/"], elapsedMs: 53000, warnings: [] };
+  const publish = await runSequence(["styles", "publish", "--json", publishPath], [
+    { method: "GET", url: capabilities, result: discovery },
+    { method: "POST", url: `${origin}/api/edit/v1/sites/${siteId}/operations/site.styles.publish`, body: publishInput, result: published }
+  ]);
+  assert.equal(publish.exitCode, 0, publish.stderr);
+  assert.deepEqual(JSON.parse(publish.stdout).result, published);
 });
 
 test("niho-edit preserves host-specific component blocks on read and save", async (t) => {
@@ -1279,6 +1290,42 @@ test("niho-edit plans Studio CMS schema with current revisions and requires impa
   });
   assert.equal(applied.exitCode, 0);
   assert.equal(JSON.parse(applied.stdout).result.result.schemaRevision, "revision_next");
+
+  // cms-schema-save は GUI の「定義を保存」と同じく、計画と適用を1回で行い、データ消失の確認フラグを求めない（#528）。
+  const saved = await runSequence(["--studio", "cms-schema-save", "--json", "-"], [
+    { url: `${origin}/api/edit/v2/sites/${siteId}/operations/cms.schema.read`, method: "POST", body: { siteId }, result: currentSchema },
+    { url: `${origin}/api/edit/v2/sites/${siteId}/operations/cms.release.current`, method: "POST", body: { siteId }, result: { locale: "ja", routeTableRevision: "routes_current" } },
+    { url: `${origin}/api/edit/v2/sites/${siteId}/operations/cms.schema.plan`, method: "POST",
+      body: { siteId, expectedSchemaRevision: "revision_current", routeTableVersions: [{ locale: "ja", revision: "routes_current" }], nextSchema, replacements: [] },
+      result: { status: "ready", plan } },
+    { url: `${origin}/api/edit/v2/sites/${siteId}/operations/cms.schema.apply`, method: "POST",
+      body: { siteId, operationId: "op_schema_1", confirmationToken: "token_schema_1" },
+      result: { status: "recorded", operationId: "op_schema_1", result: { schemaRevision: "revision_saved" } } }
+  ], { stdin: draft, studio: true });
+  assert.equal(saved.exitCode, 0, saved.stderr || saved.stdout);
+  assert.equal(JSON.parse(saved.stdout).operation, "cms.schema.apply");
+  assert.equal(JSON.parse(saved.stdout).result.result.schemaRevision, "revision_saved");
+
+  // 適用の結果が分からないときは計画を出力し、再実行はその計画を同じ operationId で送り直す（新しい計画で全項目を作り直さない）。
+  const unconfirmed = await runSequence(["--studio", "cms-schema-save", "--json", "-"], [
+    { url: `${origin}/api/edit/v2/sites/${siteId}/operations/cms.schema.read`, method: "POST", body: { siteId }, result: currentSchema },
+    { url: `${origin}/api/edit/v2/sites/${siteId}/operations/cms.release.current`, method: "POST", body: { siteId }, result: { locale: "ja", routeTableRevision: "routes_current" } },
+    { url: `${origin}/api/edit/v2/sites/${siteId}/operations/cms.schema.plan`, method: "POST",
+      body: { siteId, expectedSchemaRevision: "revision_current", routeTableVersions: [{ locale: "ja", revision: "routes_current" }], nextSchema, replacements: [] },
+      result: { status: "ready", plan } },
+    { url: `${origin}/api/edit/v2/sites/${siteId}/operations/cms.schema.apply`, method: "POST",
+      body: { siteId, operationId: "op_schema_1", confirmationToken: "token_schema_1" }, status: 503, result: { error: "service_unavailable" } }
+  ], { stdin: draft, studio: true });
+  assert.equal(unconfirmed.exitCode, 1);
+  const unconfirmedOutput = JSON.parse(unconfirmed.stdout);
+  assert.equal(unconfirmedOutput.result.error, "apply_unconfirmed");
+  assert.equal(unconfirmedOutput.result.plan.operationId, "op_schema_1");
+  const retried = await run(["--studio", "cms-schema-apply", "--json", "-", "--confirm-data-loss"], {
+    studio: true, expectedMethod: "POST", expectedUrl: `${origin}/api/edit/v2/sites/${siteId}/operations/cms.schema.apply`,
+    expectedBody: { siteId, operationId: "op_schema_1", confirmationToken: "token_schema_1" }, stdin: unconfirmed.stdout,
+    result: { status: "recorded", operationId: "op_schema_1", result: { schemaRevision: "revision_saved" } }
+  });
+  assert.equal(retried.exitCode, 0, retried.stderr || retried.stdout);
 });
 
 test("niho-edit only sends node names to a write operation advertising pages.name", async () => {
