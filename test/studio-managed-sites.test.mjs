@@ -1233,9 +1233,11 @@ testWithD1("Studio-native site stores page sources in R2 for GUI, CAS, history a
   assert.equal(first.document.revision, 1);
 
   const edited = structuredClone(first.document);
-  edited.body[0].children.push({ type: "element", id: "link", tag: "a", attrs: { href: "/about" }, children: [{ type: "text", text: "About" }] });
+  // GUI のレイヤーで付けた名前は、下書きの保存で残る（#708）。
+  edited.body[0].children.push({ type: "element", id: "link", name: "About への導線", tag: "a", attrs: { href: "/about" }, children: [{ type: "text", text: "About" }] });
   const saved = await body(await h.send(MANAGEMENT_ORIGIN, "PUT", `${api}/home/draft`, { expectedVersion: first.version, document: edited }), 200);
   assert.equal(saved.revision, 2);
+  assert.equal((await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${api}/home`), 200)).document.body[0].children.at(-1).name, "About への導線");
   assert.equal(h.sqlite.prepare("SELECT count(*) AS count FROM managed_page_versions WHERE site_id = ? AND page_id = 'home'").get(siteId).count, 1);
   assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", `${api}/home/draft`, { expectedVersion: first.version, document: edited })).status, 409);
 
@@ -1247,6 +1249,7 @@ testWithD1("Studio-native site stores page sources in R2 for GUI, CAS, history a
   assert.equal(public2.status, 200);
   const html2 = await public2.text();
   assert.match(html2, /href="\/s\/fixture-site\/about"/u);
+  assert.equal(html2.includes("About への導線"), false, "layer names are not published");
   assert.match(html2, /<link rel="canonical" href="https:\/\/sites\.example\/s\/fixture-site\/">/u);
   assert.match(html2, /<title>Fixture site<\/title>/u);
   assert.match(public2.headers.get("Content-Security-Policy"), /script-src 'none'/u);
@@ -2617,6 +2620,13 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   const applied = await body(await cli("POST", applyPath, write), 200);
   assert.deepEqual(await body(await cli("POST", applyPath, write), 200), applied);
   assert.equal((await cli("POST", applyPath, { ...write, cmsBindings: null })).status, 409);
+  // ノードの名前（レイヤー名）を CLI でも付けられ、読み直しに残り、公開の HTML には出ない（#708）。
+  assert.ok(discovery.operations.find(({ id }) => id === "pages.apply").capabilities.includes("pages.name"));
+  const layerName = "レイヤー名-記事の一覧";
+  const named = await body(await cli("POST", applyPath, { baseVersion: applied.version, operationId: crypto.randomUUID(), operations: [{ type: "name", nodeId: "article-preview", value: layerName }] }), 200);
+  const findNode = (nodes, id) => { for (const node of nodes) { if (node.id === id) return node; const found = node.children ? findNode(node.children, id) : undefined; if (found) return found; } return undefined; };
+  const reread = await body(await cli("GET", "/operations/pages.read/home?locale=ja"), 200);
+  assert.equal(findNode(reread.document.body, "article-preview").name, layerName);
 
   const publish = async (pageId, expectedVersion) => {
     return body(await browser("POST", "/" + pageId + "/publish", { expectedVersion, action: "publish" }), 200);
@@ -2629,16 +2639,18 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   };
   await publish(detailPage.pageId, detailSaved.version);
   assert.equal(imageManifestReads, 1, "all detail URLs share one read of the migrated image manifest");
-  await publish("home", applied.version);
+  await publish("home", named.version);
   assert.equal(h.sqlite.prepare("SELECT count(*) AS count FROM managed_page_publications WHERE cms_release_id = ? AND cms_schema_revision = ?").get(cmsRelease.releaseId, schemaRevision).count, 2);
   const staticPointer = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
   const staticManifest = await (await h.env.CMS_OBJECTS.get(staticPointer)).json();
   const originalReleaseId = (await body(await browser("GET", "/publication-history"), 200)).currentReleaseId;
   assert.equal(staticManifest.routes.some(({ pageId, locale, path }) => pageId === "home" && locale === "ja" && path === "/"), true,
     "publishing a CMS-bound page writes its list output into the static manifest");
-  assert.equal((await publishedSiteRequest(new Request(`${PUBLIC_ORIGIN}/s/bound-articles/`, {
+  const boundPage = await publishedSiteRequest(new Request(`${PUBLIC_ORIGIN}/s/bound-articles/`, {
     headers: { "Cache-Control": "no-cache" }
-  }), h.env)).status, 200, "the static worker serves the CMS-bound page from its manifest");
+  }), h.env);
+  assert.equal(boundPage.status, 200, "the static worker serves the CMS-bound page from its manifest");
+  assert.equal((await boundPage.text()).includes(layerName), false, "layer names stay in the editor and are not published");
   const list = await lookup("/");
   assert.equal(list.status, 200);
   const html = await list.text();
@@ -2755,7 +2767,7 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   await site.read("cms.schema.apply", { operationId: updatedSchemaPlan.operationId, confirmationToken: updatedSchemaPlan.confirmationToken });
   assert.equal(await (await lookup("/")).text(), updatedListHtml);
   assert.equal(await (await lookup("/articles/article-1-moved-again")).text(), updatedDetailHtml);
-  const restored = await body(await browser("POST", "/home/publish", { expectedVersion: unbound.version, action: "restore", revision: applied.revision }), 200);
+  const restored = await body(await browser("POST", "/home/publish", { expectedVersion: unbound.version, action: "restore", revision: named.revision }), 200);
   assert.deepEqual(restored.snapshot.cmsBindings, cmsBindings);
   const restoredHtml = await (await lookup("/")).text();
   assert.deepEqual([...restoredHtml.matchAll(/href="(?:\/s\/bound-articles)?\/articles\/([^"/]+)"/gu)].map((match) => match[1]),

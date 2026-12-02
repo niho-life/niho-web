@@ -40,6 +40,8 @@ GUI のページ操作は次のとおり。
 - ページ作成、名前・URL・公開範囲の変更（`pages.change`）
 - 通常ページの作成、タイトル・path更新、visibility更新
 
+要素の名前（レイヤー名、PageDocument のノードの `name`）は本文と一緒に版へ保存する。公開 HTML には出さない。編集 API の discover は `pages.apply` / `pages.save` に `pages.name` を付け、GUI のレイヤーと `niho-edit --studio apply` の `name` 操作から同じ名前を付け替えられる（[編集 API 契約](editing-api-contract.md)）。
+
 公開対象は「未公開変更」一覧で共有する。ページ編集画面からの公開はそのページの下書きを反映する。他のページは公開中の版から作る。共通設定の公開は全ページを公開中の版から再生成する。`publish --changed` は一覧の変更を一括して順に生成し、全URLを用意できた後に公開ポインターを1回だけ切り替える。生成に失敗した場合はポインターを切り替えない。`publish --all` はコード変更や移行時にCLIからだけ使う。
 
 公開・復元・ページ管理は操作ごとに `expectedVersion` を持つ1要求で完結する。公開済みページのURL変更と公開範囲変更は、ページ情報・redirect・新しい manifest・公開ポインターを同じ batch で切り替える。CLI の discovery は呼び出し元に許可された操作を返す。D1 は Project/Site と現行の owner/editor 権限を照合し、ページ版・ポインター・監査記録を確定する。
