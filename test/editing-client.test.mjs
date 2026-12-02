@@ -263,6 +263,17 @@ test("direct publish preserves URL and SEO warnings while ignoring unknown keys"
   assert.deepEqual(Object.keys(result.snapshot).sort(), ["document", "version"]);
 });
 
+test("direct publish keeps the host's refusal reason on the error", async () => {
+  const reason = "詳細ページの URL /articles/a が、公開中のページと重なっています。";
+  const client = createPageEditingApiClient({
+    origin: "https://host.example",
+    siteId: target.siteId,
+    fetch: async () => Response.json({ error: "validation_failed", reason }, { status: 422 })
+  });
+  await assert.rejects(client.publishPageNow(target, { expectedVersion: "v1", action: "publish" }),
+    (error) => error.code === "validation_failed" && error.status === 422 && error.details?.reason === reason && error.details.index === undefined);
+});
+
 test("shared editing client reads the page catalog and prepares/applies a versioned page change", async () => {
   const client = clientFixture({ pageManagement: true });
   const discovery = await client.discover();

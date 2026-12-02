@@ -213,7 +213,7 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project): 
     publishPageNow: (request, signal) => {
       if (request.target.siteId !== project.site.id || request.action === "restore" && (!Number.isSafeInteger(request.revision) || request.revision! < 1)
         || request.action === "publish" && request.revision !== undefined) throw new Error("公開対象または版が正しくありません。");
-      return conflict(async () => {
+      return (async () => {
         const value = record(await api(`${base}/${encodeURIComponent(request.target.pageId)}/publish`, "POST",
           { expectedVersion: request.expectedVersion, action: request.action, ...(request.action === "restore" ? { revision: request.revision } : {}) }, signal));
         if (value.status !== "released") throw new Error("公開結果が正しくありません。");
@@ -238,8 +238,11 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project): 
         const elapsedMs = typeof value.elapsedMs === "number" && Number.isSafeInteger(value.elapsedMs) && value.elapsedMs >= 0 ? value.elapsedMs : undefined;
         return { status: "released" as const, snapshot: snapshot(value.snapshot, request.target, siteStyles), ...(url ? { url } : {}),
           ...(warnings ? { warnings } : {}), ...(elapsedMs === undefined ? {} : { elapsedMs }) };
-      }).catch((error: unknown) => {
-        if (error instanceof ManagedApiError && error.failedUrl) return { status: "failed" as const, failedUrl: error.failedUrl,
+      })().catch((error: unknown) => {
+        if (!(error instanceof ManagedApiError)) throw error;
+        if (error.status === 409 && (error.code === "version_conflict" || !error.failureMessage)) return { status: "conflict" as const };
+        if ((error.status === 409 || error.status === 422) && error.failureMessage) return { status: "invalid" as const, message: error.failureMessage };
+        if (error.failedUrl) return { status: "failed" as const, failedUrl: error.failedUrl,
           message: error.failureMessage ?? "ページの公開生成に失敗しました。" };
         throw error;
       });
