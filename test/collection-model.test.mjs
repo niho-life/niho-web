@@ -31,12 +31,16 @@ test("schema parses definitions in field order and rejects malformed or unsafe d
     [(definition) => { definition.fields[7].options = []; }, /select needs options/u],
     [(definition) => { definition.fields[7].options.push({ id: "news", label: "重複" }); }, /duplicate option/u],
     [(definition) => { definition.fields[0].placement = "footer"; }, /invalid placement/u],
+    // 非表示の欄（移行用など）は必須にできない（入力できない欄で公開が止まらないように。#678）
+    [(definition) => { definition.fields[0].placement = "hidden"; definition.fields[0].required = true; }, /hidden field cannot be required/u],
     [(definition) => { definition.pathPrefix = "https://evil.example.test/"; }, /invalid path prefix/u],
     [(definition) => { definition.capabilities.publishAll = true; }, /unknown field/u],
     [(definition) => { delete definition.capabilities.schedule; }, /expected a boolean/u],
     [(definition) => { definition.ordering = "random"; }, /invalid ordering/u],
   ];
   for (const [mutate, pattern] of bad) assert.throws(() => parseCollectionSchemaResult(withPosts(mutate)), pattern);
+  const hidden = parseCollectionSchemaResult(withPosts((definition) => { definition.fields[5].placement = "hidden"; delete definition.fields[5].required; }));
+  assert.equal(hidden.collections[0].fields[5].placement, "hidden", "項目の画面に出さない欄を受け付ける");
   const duplicate = schema(); duplicate.collections.push(tagsDefinition());
   assert.throws(() => parseCollectionSchemaResult(duplicate), /duplicate collection/u);
   assert.throws(() => parseCollectionSchemaResult({ status: "ready", collections: [], extra: 1 }), /unknown field/u);

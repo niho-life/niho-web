@@ -26,7 +26,8 @@ export type CollectionCapabilities = {
   /** 失敗した公開予約のやり直し。 */
   readonly retrySchedule?: boolean;
 };
-export type CollectionFieldPlacement = "main" | "side";
+/** hidden = 項目の画面に出さない（移行用の欄など）。値はそのまま保ち、必須にはできない。 */
+export type CollectionFieldPlacement = "main" | "side" | "hidden";
 type FieldBase = {
   readonly key: string;
   readonly label: string;
@@ -125,7 +126,8 @@ export type CollectionListChangeResult =
   | { readonly status: "saved" | "publishing" | "conflict"; readonly items: readonly CollectionItemSummary[] }
   | CollectionInvalid | CollectionNotFound | CollectionForbidden;
 export type CollectionBulkAction = "publish" | "unpublish" | "remove";
-export type CollectionUploadRejectReason = "type" | "size" | "permission" | "invalid";
+/** unsupported = このホストでは本文に画像を入れられない（画像は画像の欄から選ぶ）。 */
+export type CollectionUploadRejectReason = "type" | "size" | "permission" | "invalid" | "unsupported";
 export type CollectionUploadResult =
   | { readonly status: "uploaded"; readonly url: string; readonly reference?: AssetReference; readonly width?: number; readonly height?: number }
   | { readonly status: "uploaded"; readonly reference: AssetReference; readonly url?: string; readonly width?: number; readonly height?: number }
@@ -311,7 +313,8 @@ function parseField(input: unknown, path: string): CollectionField {
   const fieldType = type as CollectionFieldType;
   keys(source, [...baseKeys, ...fieldKeys[fieldType]], path);
   const placement = source.placement;
-  if (placement !== "main" && placement !== "side") fail(`${path}.placement`, "invalid placement");
+  if (placement !== "main" && placement !== "side" && placement !== "hidden") fail(`${path}.placement`, "invalid placement");
+  if (placement === "hidden" && source.required === true) fail(`${path}.required`, "hidden field cannot be required");
   const base = {
     key: key(source.key, `${path}.key`),
     label: label(source.label, `${path}.label`),
@@ -599,7 +602,7 @@ export function parseCollectionUploadResult(input: unknown): CollectionUploadRes
   const value = record(input, "upload");
   if (value.status === "rejected") {
     keys(value, ["status", "reason"], "upload");
-    if (!["type", "size", "permission", "invalid"].includes(value.reason as string)) fail("upload.reason", "invalid reason");
+    if (!["type", "size", "permission", "invalid", "unsupported"].includes(value.reason as string)) fail("upload.reason", "invalid reason");
     return { status: "rejected", reason: value.reason as CollectionUploadRejectReason };
   }
   keys(value, ["status", "url", "reference", "width", "height"], "upload");

@@ -362,3 +362,24 @@ test("the editor cannot create or retry a schedule; an existing schedule stays v
     assert.equal(fixture.named("retrySchedule").length, 0);
   } finally { await app.cleanup(); }
 });
+
+test("hosts can hide migration fields, add a list action, and delete to a trash without redirect choices (#678)", async () => {
+  const value = schemaWith({ redirects: true });
+  value.collections[0].fields.find(({ key }) => key === "source").placement = "hidden";
+  const fixture = createAdapter({ loadSchema: async () => value });
+  let opened = 0;
+  const app = await setup({ adapter: fixture.adapter, initialCollectionId: "posts", removeBehavior: { toTrash: true, redirects: false },
+    listActions: createElement("button", { type: "button", onClick: () => { opened += 1; } }, "設定") });
+  try {
+    await press("設定");
+    assert.equal(opened, 1, "一覧の見出しにホストの操作を置ける");
+    await openRow("秋の読書会のお知らせ");
+    assert.equal(document.querySelector('[data-field="source"]'), null, "非表示の欄は項目の画面に出さない");
+    assert.ok(document.querySelector('[data-field="summary"]'));
+    await press("その他の操作");
+    await press("削除する");
+    const dialog = document.querySelector('[role="alertdialog"],[role="dialog"]');
+    assert.match(dialog.textContent, /ごみ箱へ移します。あとで戻せます。/u);
+    assert.doesNotMatch(dialog.textContent, /元に戻せません|移動先/u, "戻せる削除で、転送を扱わないホストには移動先の選択を出さない");
+  } finally { await app.cleanup(); }
+});

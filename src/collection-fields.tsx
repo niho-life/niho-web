@@ -27,6 +27,7 @@ export const rejectMessages: Record<CollectionUploadRejectReason | "failed", str
   size: "画像が大きすぎます。小さくしてから選び直してください。",
   permission: "画像を上げる権限がありません。",
   invalid: "画像を読み込めませんでした。別の画像を選んでください。",
+  unsupported: "本文には画像を入れられません。画像は画像の欄から選んでください。",
   failed: "画像を上げられませんでした。もう一度試してください。",
 };
 

@@ -3100,6 +3100,67 @@ testWithD1("Studio CMS uses immutable revisions, site/actor boundaries, confirma
   assert.equal((await first.read("cms.items.list", { collectionId: "posts", deleted: false, cursor: page.nextCursor })).items.length, 1);
 });
 
+// Studio 内サイトの CMS を鎌倉と同じコレクション画面で使う adapter（#678）。実際の Worker で、保存・公開・取り下げ・削除を通す。
+const adapterBundle = await build({
+  stdin: { contents: 'export { createManagedCmsAdapter } from "./studio/managed-cms-adapter.ts";', resolveDir: fileURLToPath(new URL("..", import.meta.url)) },
+  bundle: true, format: "esm", platform: "node", target: "node22", write: false
+});
+const { createManagedCmsAdapter } = await import(`data:text/javascript;base64,${Buffer.from(adapterBundle.outputFiles[0].contents).toString("base64")}`);
+function managedAdapter(h, site) {
+  const requests = [];
+  const fetcher = (input, init = {}) => {
+    const url = new URL(String(input), MANAGEMENT_ORIGIN), headers = new Headers(init.headers);
+    headers.set("Cf-Access-Jwt-Assertion", h.ownerToken);
+    if (init.body !== undefined) { headers.set("Origin", MANAGEMENT_ORIGIN); headers.set("Sec-Fetch-Site", "same-origin"); }
+    requests.push({ method: init.method ?? "GET", path: url.pathname, key: headers.get("X-Studio-Operation-Key") });
+    return worker.fetch(new Request(url, { method: init.method ?? "GET", headers, ...(init.body === undefined ? {} : { body: init.body }) }), h.env);
+  };
+  const assets = { resolveAssets: async () => ({}), uploadAsset: async () => ({ status: "rejected", reason: "invalid" }) };
+  return { adapter: createManagedCmsAdapter({ projectId: site.projectId, siteId: site.siteId, publicOrigin: PUBLIC_ORIGIN, assets, origin: MANAGEMENT_ORIGIN, fetch: fetcher }), requests };
+}
+
+testWithD1("Studio-native CMS runs in the shared collection screen: save, publish, withdraw and delete to the trash (#678)", async (t) => {
+  const h = await fixture(t, { cms: true }), site = await cmsSite(h, "shared-screen-cms");
+  const { adapter, requests } = managedAdapter(h, site);
+  const signal = new AbortController().signal;
+  const schema = await adapter.loadSchema(signal);
+  assert.equal(schema.status, "ready");
+  assert.deepEqual(schema.collections.map(({ id }) => id), ["posts"]);
+
+  const created = await adapter.createItem({ collectionId: "posts" }, signal);
+  assert.equal(created.status, "created");
+  const itemId = created.item.id;
+  const saved = await adapter.saveDraft({ collectionId: "posts", itemId, version: created.item.version,
+    values: { ...created.item.values, title: "共通の画面の記事", slug: "shared-screen", body: "本文です。" } }, signal);
+  assert.equal(saved.status, "saved");
+  assert.equal(saved.item.values.title, "共通の画面の記事");
+  const stale = await adapter.saveDraft({ collectionId: "posts", itemId, version: created.item.version, values: saved.item.values }, signal);
+  assert.equal(stale.status, "conflict", "古い版の保存は競合として最新を返す");
+  assert.equal(stale.item.version, saved.item.version);
+
+  const published = await adapter.publish({ collectionId: "posts", itemId, version: saved.item.version }, signal);
+  assert.equal(published.status, "published", "公開はその場で完了する");
+  assert.match(await (await site.pub("/posts/shared-screen")).text(), /共通の画面の記事/u);
+  const listed = await adapter.listItems({ collectionId: "posts" }, signal);
+  assert.equal(listed.items.find(({ id }) => id === itemId)?.status, "published");
+
+  const withdrawn = await adapter.unpublish({ collectionId: "posts", itemId, version: published.item.version }, signal);
+  assert.equal(withdrawn.status, "saved");
+  assert.equal(withdrawn.item.status, "draft");
+  assert.equal((await site.pub("/posts/shared-screen")).status, 404, "取り下げるとサイトから外れる");
+
+  const again = await adapter.publish({ collectionId: "posts", itemId, version: withdrawn.item.version }, signal);
+  assert.equal(again.status, "published");
+  const removed = await adapter.remove({ collectionId: "posts", itemId, version: again.item.version }, signal);
+  assert.deepEqual(removed, { status: "removed" }, "公開中の項目も、取り下げてからごみ箱へ移す");
+  assert.equal((await site.pub("/posts/shared-screen")).status, 404);
+  const trash = await site.read("cms.items.list", { collectionId: "posts", deleted: true });
+  assert.deepEqual(trash.items.map(({ id }) => id), [itemId], "削除した項目はごみ箱から戻せる");
+  assert.equal((await adapter.loadItem({ collectionId: "posts", itemId }, signal)).status, "not_found");
+  assert.ok(requests.filter(({ path }) => path.endsWith("/cms.release.apply")).every(({ key }) => key === null), "公開計画の適用に別の操作キーを送らない");
+  assert.deepEqual(await adapter.uploadImage({ collectionId: "posts", file: new Blob(["x"], { type: "image/png" }) }, signal), { status: "rejected", reason: "unsupported" });
+});
+
 testWithD1("Studio CMS public routes preserve uppercase slug segments", async (t) => {
   const h = await fixture(t, { cms: true }), site = await cmsSite(h, "uppercase-cms-route");
   const { schemaRevision } = await site.read("cms.schema.read");
