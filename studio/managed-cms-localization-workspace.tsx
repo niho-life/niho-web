@@ -1,15 +1,9 @@
 "use client";
 
-import { LocalizationItemWorkspace, type LocalizationWorkspaceAdapter } from "../src/localization-workspace.js";
+import { LocalizationItemWorkspace, type ItemPublishResult, type LocalizationWorkspaceAdapter } from "../src/localization-workspace.js";
 import type { LocalizationCommandInput } from "../src/localization-workspace-model.js";
-import { useState } from "react";
 
 const adapters = new Map<string, LocalizationWorkspaceAdapter>();
-type CmsReleasePlan = {
-  readonly operationId: string;
-  readonly confirmationToken: string;
-  readonly expiresAt: string;
-};
 
 function adapterFor(projectId: string, siteId: string): LocalizationWorkspaceAdapter {
   const key = `${projectId}/${siteId}`, current = adapters.get(key);
@@ -55,55 +49,33 @@ export function ManagedCmsTranslation({ projectId, siteId, itemKey, onBack, regi
   readonly projectId: string; readonly siteId: string; readonly itemKey: string;
   readonly onBack: () => void; readonly registerBack: (back: (() => void) | null) => void;
 }) {
-  const [plan, setPlan] = useState<{ readonly plan: CmsReleasePlan; readonly locale: string; readonly includedItems: number;
-    readonly omittedItems: readonly { readonly collectionId: string; readonly missingFieldIds: readonly string[] }[] } | null>(null);
-  const [busy, setBusy] = useState(false), [feedback, setFeedback] = useState("");
-  async function callRelease(operation: string, input: Record<string, unknown>) {
+  // 英語の「公開する」は、この項目の英語だけを公開する。計画の確認は出さず、計画と適用を続けて行う（#678）。
+  async function publish(): Promise<ItemPublishResult> {
     const base = `/api/projects/${encodeURIComponent(projectId)}/sites/${encodeURIComponent(siteId)}/cms/v2`;
-    const operationId = typeof input.operationId === "string" ? input.operationId : undefined;
-    const response = await fetch(`${base}/${operation}`, { method: "POST", cache: "no-store",
-      headers: { "Content-Type": "application/json", ...(operationId ? { "X-Studio-Operation-Key": operationId } : {}) },
-      body: JSON.stringify({ siteId, ...input }) });
-    const value = await response.json().catch(() => null);
-    if (!response.ok || value === null) throw new Error(value?.problems?.[0]?.message
-      ?? (value?.status === "incomplete" ? "公開前に、この項目の訳をすべて入力して確認してください。" : "CMS の翻訳公開を準備できませんでした。"));
-    return value;
+    const call = async (operation: string, input: Record<string, unknown>) => {
+      const operationId = typeof input.operationId === "string" ? input.operationId : undefined;
+      const response = await fetch(`${base}/${operation}`, { method: "POST", cache: "no-store",
+        headers: { "Content-Type": "application/json", ...(operationId ? { "X-Studio-Operation-Key": operationId } : {}) },
+        body: JSON.stringify({ siteId, ...input }) });
+      return { status: response.status, value: await response.json().catch(() => null) };
+    };
+    const planned = await call("cms.localization.release.plan", { itemKey });
+    if (planned.value?.status === "incomplete") return { error: true, text: "訳の無い欄があります。すべての欄に訳を入れると公開できます。" };
+    if (planned.status === 403) return { error: true, text: "公開する権限がありません。" };
+    if (planned.status === 404) return { error: true, text: "日本語をまだ公開していません。先に日本語を公開してください。" };
+    const plan = planned.value?.plan;
+    if (planned.status !== 200 || planned.value?.status !== "ready" || typeof plan?.operationId !== "string" || typeof plan?.confirmationToken !== "string") {
+      const problem = planned.value?.problems?.[0]?.message;
+      return { error: true, text: typeof problem === "string" ? `公開できませんでした。${problem}` : "公開できませんでした。もう一度試してください。" };
+    }
+    // 公開はこの要求の中で完了する（#528）。公開できない入力（422）と保存先の障害（503）は、サーバーが返す理由を出す。
+    const applied = await call("cms.localization.release.apply", { operationId: plan.operationId, confirmationToken: plan.confirmationToken });
+    if (applied.status !== 200 || applied.value?.status !== "published") {
+      if (applied.status === 409) return { error: true, text: "ほかの公開と重なりました。もう一度「公開する」を押してください。" };
+      const reason = applied.value?.reason ?? applied.value?.problems?.[0]?.message;
+      return { error: true, text: typeof reason === "string" && reason ? `公開できませんでした。${reason}` : "公開できませんでした。もう一度試してください。" };
+    }
+    return { error: false, text: "英語を公開しました。" };
   }
-  async function prepareRelease() {
-    setBusy(true); setFeedback("");
-    try {
-      const result = await callRelease("cms.localization.release.plan", { itemKey });
-      if (result.status !== "ready" || typeof result.plan?.operationId !== "string" || typeof result.plan?.confirmationToken !== "string") {
-        throw new Error("この項目の翻訳公開を準備できませんでした。訳文と公開ルートを確認してください。");
-      }
-      setPlan({ plan: result.plan, locale: result.locale, includedItems: result.includedItems, omittedItems: result.omittedItems });
-    } catch (error) { setFeedback(error instanceof Error ? error.message : "CMS の翻訳公開を準備できませんでした。"); }
-    finally { setBusy(false); }
-  }
-  async function applyRelease() {
-    if (!plan) return;
-    setBusy(true); setFeedback("");
-    try {
-      const result = await callRelease("cms.localization.release.apply", { operationId: plan.plan.operationId, confirmationToken: plan.plan.confirmationToken });
-      if (result.status !== "published") throw new Error("CMS の翻訳公開を反映できませんでした。内容を更新して再計画してください。");
-      setFeedback(`${plan.locale === "en" ? "英語" : "日本語"} CMS のこの項目を公開しました。ほかの公開項目 ${Math.max(0, result.result.itemCount - 1)} 件を維持しました。`);
-      setPlan(null);
-    } catch (error) { setFeedback(error instanceof Error ? error.message : "CMS の翻訳公開を反映できませんでした。"); }
-    finally { setBusy(false); }
-  }
-  return <section aria-label="CMS 項目の翻訳">
-    <div className="studio-site-hub-actions">
-      <button type="button" disabled={busy} onClick={() => void prepareRelease()}>{busy ? "公開計画を作成しています…" : "この項目の英語を公開"}</button>
-    </div>
-    {feedback && <p role="status">{feedback}</p>}
-    {plan && <section aria-label="CMS 翻訳公開の確認">
-      <h2>{plan.locale === "en" ? "英語" : "日本語"} CMS 項目の公開</h2>
-      <p>この項目の訳だけを更新します。ほかの公開項目 {Math.max(0, plan.includedItems - 1)} 件と未公開の訳は含めません。</p>
-      <div className="studio-site-hub-actions">
-        <button type="button" disabled={busy} onClick={() => void applyRelease()}>この項目を公開</button>
-        <button type="button" disabled={busy} onClick={() => setPlan(null)}>計画を破棄</button>
-      </div>
-    </section>}
-    <LocalizationItemWorkspace adapter={adapterFor(projectId, siteId)} itemKey={itemKey} onBack={onBack} registerBack={registerBack} showReviewCurrent />
-  </section>;
+  return <LocalizationItemWorkspace adapter={adapterFor(projectId, siteId)} itemKey={itemKey} onBack={onBack} registerBack={registerBack} keepCurrent publish={publish} />;
 }

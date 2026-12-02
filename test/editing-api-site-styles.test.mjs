@@ -268,6 +268,16 @@ test("site fonts are replaced as a whole, kept by renames and hidden from the GU
     { ...face, sources: [{ url: "javascript:alert(1)", format: "woff2" }] }, { ...face, src: "x" }]) {
     assert.throws(() => parseSiteStylesWithFrame({ fonts: [bad] }));
   }
+  // サイトで使う字だけのサブセットを作る面: 元の書体の HTTPS URL と sha256 を持ち、sources は空、unicode-range は持たない。family ごとに1つ。
+  const subset = { family: "KS Maru L", sources: [], weight: "100 900", display: "swap",
+    subsetFrom: { url: "https://media.example.test/fonts/source/zen-maru-gothic-regular.ttf", sha256: "a".repeat(64) } };
+  assert.deepEqual(parseSiteStylesWithFrame({ fonts: [face, subset] }).fonts, [face, subset]);
+  for (const bad of [{ ...subset, sources: face.sources }, { ...subset, unicodeRange: "U+3041" }, { ...subset, subsetFrom: { ...subset.subsetFrom, sha256: "x" } },
+    { ...subset, subsetFrom: { ...subset.subsetFrom, url: "http://media.example.test/a.ttf" } }, { ...subset, subsetFrom: { ...subset.subsetFrom, extra: true } },
+    { ...face, sources: [] }]) {
+    assert.throws(() => parseSiteStylesWithFrame({ fonts: [bad] }), JSON.stringify(bad));
+  }
+  assert.throws(() => parseSiteStylesWithFrame({ fonts: [subset, { ...subset, weight: 400 }] }), /one subset face per font family/u);
   assert.deepEqual(renameSiteStyle(before, "token", "brand", "primary").fonts, [face]);
   assert.deepEqual(parseEditingSiteStylesEditRequest({ expectedVersion: "v1", edits: [{ type: "fonts", value: [face] }] }).edits, [{ type: "fonts", value: [face] }]);
   assert.throws(() => parseEditingSiteStylesEditRequest({ expectedVersion: "v1", edits: [{ type: "fonts", value: face }] }));

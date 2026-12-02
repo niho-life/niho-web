@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { SiteLanguageSettings, type SiteLanguage } from "../src/site-language-settings.js";
 import type { Project } from "../src/projects.js";
 import { ApiError, api, record, role, SessionExpiredError, text, timestamp } from "./api-client.js";
@@ -68,7 +68,8 @@ function dateLabel(value: string): string {
 
 function roleLabel(value: Role): string { return value === "owner" ? "オーナー" : "編集者"; }
 
-function MemberAdministration({ project, expire }: { readonly project: Project; readonly expire: () => void }) {
+/** Dashboard の「メンバー」に出すメンバー管理（STUDIO と同じく、メンバーの画面の右上で招待する）。管理できない人には fallback（読み取り専用の一覧）を出す。 */
+export function StudioMemberAdministration({ project, expire, fallback }: { readonly project: Project; readonly expire: () => void; readonly fallback?: ReactNode }) {
   const [state, setState] = useState<AdministrationState>({ status: "loading" });
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -135,12 +136,17 @@ function MemberAdministration({ project, expire }: { readonly project: Project; 
     } finally { setBusy(false); }
   };
 
-  if (state.status === "hidden") return <section className="studio-members" aria-label="プロジェクト設定"><div className="studio-section-heading"><div><h2>メンバー管理</h2></div></div><p className="studio-help">メンバーの招待・権限の変更・参加解除はプロジェクトのオーナーだけが行えます。変更が必要なときはオーナーに依頼してください。参加しているメンバーは左の「メンバー」で確認できます。</p></section>;
+  if (state.status === "hidden") return <section className="studio-members" aria-label="メンバー">{fallback}<p className="studio-help">メンバーの招待・権限の変更・参加解除は、プロジェクトのオーナーが行います。</p></section>;
   if (state.status === "loading") return <section className="studio-members studio-members-loading" aria-live="polite">メンバー管理を確認しています。</section>;
-  if (state.status === "error") return <section className="studio-members"><div className="studio-section-heading"><div><h2>メンバー管理</h2></div></div><p role="alert">メンバー情報を取得できませんでした。</p><button type="button" onClick={() => load()}>再試行</button></section>;
+  if (state.status === "error") return <section className="studio-members" aria-label="メンバー">
+    {fallback}
+    <div className="studio-section-heading"><div><h2>メンバー管理</h2></div></div>
+    <p role="alert">メンバー情報を取得できませんでした。</p>
+    <button type="button" onClick={() => load()}>再試行</button>
+  </section>;
   const value = state.value;
   return <section className="studio-members" aria-label="メンバー管理">
-    <div className="studio-section-heading"><div><h2>メンバー管理</h2><p>{value.projectName} / {value.siteName}</p></div><div className="studio-section-actions"><button type="button" aria-expanded={showInvite} aria-controls="studio-invite-fields" onClick={() => setShowInvite((visible) => !visible)}>{showInvite ? "閉じる" : "招待"}</button></div></div>
+    <div className="studio-section-heading"><div><p>{value.projectName} / {value.siteName}</p></div><div className="studio-section-actions"><button type="button" aria-expanded={showInvite} aria-controls="studio-invite-fields" onClick={() => setShowInvite((visible) => !visible)}>{showInvite ? "閉じる" : "メンバーを招待"}</button></div></div>
     {message && <p className="studio-message" role="status">{message}</p>}
     {showInvite && <div id="studio-invite-fields" className="studio-invite-fields"><form className="studio-invite-form" onSubmit={(event) => { void create(event); }}>
       <label><span>招待するメールアドレス</span><input type="email" required maxLength={254} autoComplete="off" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@example.com" /></label>
@@ -148,12 +154,12 @@ function MemberAdministration({ project, expire }: { readonly project: Project; 
       <label><span>有効期間</span><input type="text" readOnly value="7日" /></label>
       <button type="submit" disabled={busy}>招待メールを送信</button>
     </form>
-    <p className="studio-help">招待先には承諾用リンクをメールで送ります。本人が招待したメールアドレス宛の One-time PIN で Cloudflare Access にログインし、内容を確認して承諾します。メールを送信できない場合は、この画面の URL を共有してください。</p>
+    <p className="studio-help">招待した人には承諾用のリンクをメールで送ります。本人がそのメールアドレスに届く確認コードでログインし、内容を確かめて承諾します。メールを送れなかったときは、下の招待 URL を伝えてください。</p>
     {invitationUrl && <div className="studio-copy"><label><span>招待 URL（共有用）</span><input readOnly value={invitationUrl} onFocus={(event) => event.currentTarget.select()} /></label><button type="button" onClick={() => { void navigator.clipboard.writeText(invitationUrl).then(() => setMessage("招待 URL をコピーしました。安全に共有してください。")).catch(() => setMessage("URL 欄を選択してコピーしてください。")); }}>コピー</button></div>}</div>}
     <div className="studio-admin-grid">
       <section><h3>参加メンバー</h3><div className="studio-table-wrap"><table className="studio-admin-table"><thead><tr><th scope="col">メンバー</th><th scope="col">権限</th><th scope="col">操作</th></tr></thead><tbody>{value.members.map((member) => <tr key={member.subject}>
-        <th scope="row"><strong>{member.displayName}</strong>{member.isCurrent && <span className="studio-you">自分</span>}<small>{member.email ?? "メール未登録（bootstrap）"}</small></th>
-        <td data-label="権限"><span className="studio-role">{roleLabel(member.role)}</span></td><td data-label="操作"><div className="studio-row-actions"><button type="button" className="studio-secondary" disabled={busy} onClick={() => { const next = member.role === "owner" ? "editor" : "owner"; if (window.confirm(`${member.displayName} を${roleLabel(next)}に変更しますか？`)) void mutate("/members/role", { subject: member.subject, role: next }, "権限を変更しました。"); }}>{member.role === "owner" ? "編集者に変更" : "オーナーに変更"}</button><button type="button" className="studio-danger" disabled={busy} onClick={() => { if (window.confirm(`${member.displayName} をプロジェクトから削除しますか？`)) void mutate("/members/remove", { subject: member.subject }, "メンバーを削除しました。"); }}>削除</button></div></td>
+        <th scope="row"><strong>{member.displayName}</strong>{member.isCurrent && <span className="studio-you">自分</span>}<small>{member.email ?? "メール未登録"}</small></th>
+        <td data-label="権限"><span className="studio-role">{roleLabel(member.role)}</span></td><td data-label="操作">{/* 自分と最後のオーナーの権限は、ここでは変えない・外さない（押しても断られるか、自分が管理できなくなる。#708） */}{member.isCurrent || (member.role === "owner" && value.members.filter((entry) => entry.role === "owner").length <= 1) ? null : <div className="studio-row-actions"><button type="button" className="studio-secondary" disabled={busy} onClick={() => { const next = member.role === "owner" ? "editor" : "owner"; if (window.confirm(`${member.displayName} を${roleLabel(next)}に変更しますか？`)) void mutate("/members/role", { subject: member.subject, role: next }, "権限を変更しました。"); }}>{member.role === "owner" ? "編集者に変更" : "オーナーに変更"}</button><button type="button" className="studio-danger" disabled={busy} onClick={() => { if (window.confirm(`${member.displayName} をプロジェクトから削除しますか？`)) void mutate("/members/remove", { subject: member.subject }, "メンバーを削除しました。"); }}>削除</button></div>}</td>
       </tr>)}</tbody></table></div></section>
       <section><h3>招待履歴</h3>{value.invitations.length === 0 ? <p className="studio-help">招待はまだありません。</p> : <div className="studio-table-wrap"><table className="studio-admin-table"><thead><tr><th scope="col">招待先</th><th scope="col">状態</th><th scope="col">操作</th></tr></thead><tbody>{value.invitations.map((invitation) => <tr key={invitation.id}>
         <th scope="row"><strong>{invitation.email}</strong><small>{roleLabel(invitation.role)} ・ 期限 {dateLabel(invitation.expiresAt)}</small></th>
@@ -167,6 +173,5 @@ export function StudioProjectSettings({ project, sourceLocale, managed, expire }
   return <div className="studio-project-settings">
     {sourceLocale && <SiteLanguageSettings value={{ sourceLocale, targetLocale: sourceLocale === "ja" ? "en" : "ja" }} locked={false} />}
     {managed && <ManagedPublicSettings key={project.site.id} project={project} expire={expire} />}
-    <MemberAdministration key={`${project.id}:${project.site.id}`} project={project} expire={expire} />
   </div>;
 }

@@ -6,7 +6,7 @@ import type { EditorOperation, NodePath } from "./editor-model.js";
 import { hiddenTiers, rangesForTiers, resolveValue, tierName, type EditorTier } from "./style-model.js";
 import type { Appear, AppearEffect, ComponentNode, ElementNode, InstanceNode, PageDocument, StateName, StateProperty, StyleProperty, StyleValue } from "./types.js";
 
-/** 通常の見た目か、編集中の状態（ホバー・フォーカス・押下中）。 */
+/** 通常の見た目か、編集中の状態（ホバー・フォーカス・押している間）。 */
 export type StyleState = "normal" | StateName;
 type Values = Partial<Record<StyleProperty, StyleValue | undefined>>;
 type Permission = StyleProperty | "states" | "appear" | "hidden";
@@ -22,8 +22,8 @@ export type MotionProps = {
   tier: { key: string; get: (property: StyleProperty) => StyleValue | undefined; set: (values: Values) => string | undefined; preview: (values: Values | null) => void;
     status: (property: StyleProperty) => RowStatus; lock: (property: StyleProperty) => string | undefined; effective: (property: StyleProperty) => string | number | undefined };
 };
-export const stateLabels: Record<StyleState, string> = { normal: "通常", hover: "ホバー", focus: "フォーカス", active: "押下中" };
-const during: Record<StateName, string> = { hover: "ホバー中", focus: "フォーカス中", active: "押下中" };
+export const stateLabels: Record<StyleState, string> = { normal: "通常", hover: "ホバー", focus: "フォーカス", active: "押している間" };
+const during: Record<StateName, string> = { hover: "ホバー中", focus: "フォーカス中", active: "押している間" };
 const easings: Choice[] = [["ease", "なめらか"], ["ease-in", "ゆっくり始まる"], ["ease-out", "ゆっくり終わる"], ["ease-in-out", "ゆっくり始まりゆっくり終わる"], ["linear", "一定"]];
 // fade-left は左へ動く（右から入る）。fade-up が上へ動く（下から入る）のと同じ向きの決め方。
 const effects: Choice[] = [["fade", "ふわっと表示"], ["fade-up", "下から"], ["fade-down", "上から"], ["fade-right", "左から"], ["fade-left", "右から"], ["zoom", "拡大"]];
@@ -154,7 +154,7 @@ export function MotionFields(props: MotionProps) {
   const aligned = JSON.stringify(rangesForTiers(tiers, hiddenKeys)) === JSON.stringify(node.style?.hidden ?? []);
   const transforms = (["translate", "rotate", "scale", "skew", "transformOrigin"] as const).some(can), motion = (["transitionDuration", "transitionDelay", "transitionTimingFunction"] as const).some(can);
   const showTransform = props.section !== "settings", showSettings = props.section !== "transform";
-  const motionReason = hasStates ? undefined : "ホバー・フォーカス・押下中の見た目を作ると使えます。";
+  const motionReason = hasStates ? undefined : "ホバー・フォーカス・押している間の見た目を作ると使えます。";
   const secondsHint = (property: StyleProperty) => { const value = tier.effective(property); return value === undefined ? undefined : String(Number(seconds.read(value)!.toFixed(2))); };
   return <>
     {showTransform && segment}

@@ -22,6 +22,20 @@ niho-edit --studio --origin https://studio.example --site demo-site site-redirec
 niho-edit --studio --origin https://studio.example --site demo-site site-redirects-save --json redirects.json
 ```
 
+`settings.localBusiness`（任意）は、サイトに1件の事業所です。各言語のトップに LocalBusiness（`<サイト>/#localbusiness`）の全項目を出し、構造化データに `localBusiness` を選んだページは WebPage の `about` で同じ `@id` を参照します。`place` を選んだページは EventVenue（住所・最大収容人数・`containedInPlace`）になります。llms.txt の「基本情報」にも同じ値を使います。GUI の「公開設定」→「事業所の情報」も同じ項目を保存します。項目は全部必須のキーで、無い値は `null`（`openingHours` は空の配列）です。
+
+```json
+"localBusiness": {
+  "name": "架空のシェアリビング", "url": "https://example.com/", "image": null, "telephone": "03-0000-0000",
+  "address": { "postalCode": "000-0000", "addressRegion": "架空県", "addressLocality": "架空市", "streetAddress": "架空町1-2-3 2F", "addressCountry": "JP" },
+  "geo": { "latitude": 35.0, "longitude": 139.0 }, "hasMap": "https://maps.example/place",
+  "openingHours": [{ "days": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"], "opens": "07:00", "closes": "24:00" }],
+  "priceRange": "¥700〜", "priceSummary": "1時間700円（1日上限3,300円）", "access": "駅から徒歩2分", "maximumAttendeeCapacity": 40
+}
+```
+
+URL は https、電話は数字・空白・ハイフン（先頭の `+` 可）、曜日は `Monday`〜`Sunday`、時刻は `HH:MM`（閉店は `24:00` まで）、国は2文字のコードです。
+
 `site-redirects-read` は `{ redirects, version }` を返します。各項目は `{ locale, fromPath, toPath }` で、パスはサイト内の相対パスです。固定ページとCMS項目のURLを登録でき、wildcardは使えません。保存は読み込んだversionとの照合を行い、重複した転送元や転送ループは拒否します。ページのURLを変更したとき自動作成された転送も、同じCLIとGUI一覧から確認・削除できます。
 
 ## Studio-native サイト共通スタイル
@@ -42,6 +56,9 @@ niho-edit --studio --origin https://studio.example --site demo-site styles publi
 ```sh
 niho-edit --studio --origin https://studio.example --site demo-site assets-upload --file ./sea.png --name sea.png
 niho-edit --studio --origin https://studio.example --site demo-site assets-list [--provider studio-upload|kamakura-source] [--cursor <cursor>]
+# アップロードした画像の名前と既定の代替テキストを変える（version は assets-list の値。取り込んだ画像は変えられない）
+# asset-name.json: {"version":"<assets-list の version>","changes":{"name":"海の写真","alt":"鎌倉の海"}}
+niho-edit --studio --origin https://studio.example --site demo-site assets-update studio-upload img_xxxxxxxxxxxxxxxxxxxxxxxx --json asset-name.json
 ```
 
 `assets-upload` は JPEG・PNG・WebP・AVIF・GIF（20 MiB まで、拡張子で形式を決める）を 1 回の PUT で送り、`{ status: "uploaded", asset }` を返します。返った `provider` と `id` の参照を、ページの `img` の `asset` や CMS の image / gallery に入れます。`assets-list` は新しい順で、`assets-upload` は `pages.edit`、`assets-list` は `pages.read` の grant が要ります。`pull` / `push` は素材を同期しません（参照だけ）。
@@ -204,7 +221,7 @@ niho-edit --studio --origin https://studio.example --site demo-site cms-schema-a
 
 変換できない値・壊れる参照・ルート衝突を含む計画は問題一覧を返し、適用できません。フォーム定義の編集には対応しません。
 
-Studio-native CMS の翻訳には、共通の `localization-*` CLI を `--studio` とともに使います。対象 locale の CMS snapshot を個別に準備・公開し、下書きや未確認の訳は公開されません。
+Studio-native CMS の翻訳には、共通の `localization-*` CLI を `--studio` とともに使います。対象 locale の CMS snapshot を個別に準備・公開します。訳を確認する工程は無く、全フィールドに今の原文への訳がある項目だけが公開されます（訳の無い項目・原文が変わった後の訳がある項目は省きます）。
 
 ```sh
 niho-edit --studio --origin https://studio.example --site demo-site localization-release-read

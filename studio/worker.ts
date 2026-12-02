@@ -3096,7 +3096,7 @@ async function managedCliPublicSettings(
 }
 
 async function studioEditingApi(request: Request, env: Env, url: URL, timing: StudioRequestTiming, afterPublish?: AfterPublish): Promise<Response> {
-  const match = /^\/api\/edit\/(v1|v2)\/sites\/([A-Za-z][A-Za-z0-9_-]{0,79})\/(capabilities|operations\/((?:cms|pages)\.[^?]+|site\.(?:seo|redirects|public)\.(?:read|save)|site\.styles\.(?:read|edit|publish)|site\.publication-(?:changes|history|rollback)|site\.publish|site\.migration-import(?:\/[a-f0-9]{64})?|assets\.(?:resolve|list|upload)))$/u.exec(url.pathname);
+  const match = /^\/api\/edit\/(v1|v2)\/sites\/([A-Za-z][A-Za-z0-9_-]{0,79})\/(capabilities|operations\/((?:cms|pages)\.[^?]+|site\.(?:seo|redirects|public)\.(?:read|save)|site\.styles\.(?:read|edit|publish)|site\.publication-(?:changes|history|rollback)|site\.publish|site\.migration-import(?:\/[a-f0-9]{64})?|assets\.(?:resolve|list|upload)|assets\.update\/studio-upload\/img_[a-z0-9]{24}))$/u.exec(url.pathname);
   if (!match) return json({ error: "not_found" }, 404);
   let identity: AccessIdentity | ServiceIdentity;
   const accessToken = request.headers.get("cf-access-token");
@@ -3180,13 +3180,15 @@ async function studioEditingApi(request: Request, env: Env, url: URL, timing: St
       settings?.[1] === "redirects" ? "/editor/redirects" : "/editor/seo-settings", url.origin,
       env.CMS_OBJECTS ? cmsStore(env, bridgeIdentity, afterPublish) : undefined);
   }
-  if (version === "v2" && (operation === "assets.list" || operation === "assets.upload")) {
+  // アップロードした画像の名前・既定の代替テキストの変更（GUI と niho-edit --studio assets-update）。取り込んだ画像は読み取り専用。
+  const assetUpdate = operation?.startsWith("assets.update/") ? /^assets\.update\/studio-upload\/(img_[a-z0-9]{24})$/u.exec(operation) : null;
+  if (version === "v2" && (operation === "assets.list" || operation === "assets.upload" || assetUpdate)) {
     const origin = publicSitesOrigin(env.PUBLIC_SITES_ORIGIN);
     if (!env.CMS_OBJECTS || !origin) return json({ error: "not_found" }, 404);
     if (request.method !== (operation === "assets.list" ? "POST" : "PUT") || url.search) return json({ error: "invalid_request" }, 400);
     if (identity.kind === "human" && accessToken === null
       && (request.headers.get("Origin") !== url.origin || request.headers.get("Sec-Fetch-Site") !== "same-origin")) return json({ error: "invalid_request" }, 400);
-    // 一覧は pages.read、アップロードは pages.edit。grant の種類は増やさない。
+    // 一覧は pages.read、アップロードと名前の変更は pages.edit。grant の種類は増やさない。
     const capability = operation === "assets.list" ? "pages.read" : "pages.edit";
     let subject = actor.id;
     if (identity.kind === "service") {
@@ -3199,7 +3201,7 @@ async function studioEditingApi(request: Request, env: Env, url: URL, timing: St
       JOIN managed_sites AS ms ON ms.site_id = s.id WHERE member.access_subject = ?1 AND member.project_id = ?2 AND s.id = ?3
         AND member.role IN ('owner', 'editor')`).bind(subject, registration.project_id, siteId).first<{ allowed: number }>();
     if (!member) return json({ error: "forbidden" }, 403);
-    return managedAssetsOperation(request, operation, cmsStore(env, bridgeIdentity), siteId!, origin, subject);
+    return managedAssetsOperation(request, assetUpdate ? "assets.update" : operation as "assets.list" | "assets.upload", cmsStore(env, bridgeIdentity), siteId!, origin, subject, assetUpdate?.[1]);
   }
   if (!env.CMS_OBJECTS) return json({ error: "not_found" }, 404);
   const store = cmsStore(env, bridgeIdentity, afterPublish);

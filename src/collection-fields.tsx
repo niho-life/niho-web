@@ -121,7 +121,7 @@ export function FieldView({ field, value, error, context, onChange }: {
       const iso = typeof value === "string" ? value : null;
       control = <div className="cw-inline">
         <input {...common} type="datetime-local" className="cw-input" value={collectionDateInputValue(iso, context.timeZone)} onChange={(event) => onChange(event.target.value ? collectionDateFromInput(event.target.value, context.timeZone) : null)} />
-        {iso !== null && <button type="button" className="cw-button" onClick={() => onChange(null)} aria-label={`${field.label}を消す`}>消す</button>}
+        {iso !== null && <button type="button" className="cw-icon-button" onClick={() => onChange(null)} aria-label={`${field.label}を消す`} title="日時を消す"><Icon name="close" /></button>}
       </div>;
       break;
     }
