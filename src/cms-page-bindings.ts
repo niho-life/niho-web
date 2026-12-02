@@ -317,7 +317,10 @@ export function cmsPageBindingProblems(page: PageDocument, bindings: CmsPageBind
       if (!root || root.nested || !listTags.has(root.node.tag) || !repeatable(root.node)) problem("繰り返す要素とその内側の要素を確認してください。");
       if ("moreButtonNodeId" in source && source.moreButtonNodeId !== undefined) {
         const button = findElement(page.body, source.moreButtonNodeId);
-        if (!button || root && findElement([root.node], source.moreButtonNodeId)) problem("「もっとみる」の要素は、繰り返す要素の外にあるページの要素を指定してください。");
+        // 繰り返す要素の中の要素も、繰り返す要素を含む祖先も使えない（ボタンは元の位置から外すため、一覧ごと消える）。
+        if (!button || root && findElement([root.node], source.moreButtonNodeId) || findElement([button], source.templateNodeId)) {
+          problem("「もっとみる」の要素は、繰り返す要素の外にあるページの要素を指定してください。");
+        }
       }
       if (source.filter) {
         const definition = field(source.filter.fieldId), { filter } = source;
@@ -686,7 +689,8 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
         const projected = projectNode(node, entry, list.fields, new Map(), list.references);
         return [orderedList ? setOrderedListItemValue(projected, listStart! + listDirection * (list.limit + index)) : projected];
       });
-      const overflowList: ElementNode | undefined = listParent ? { type: "element", id: newId(), tag: listParent.tag,
+      // 入れ子の一覧にも、元の一覧の配置（列・間隔など）を引き継ぐ。
+      const overflowList: ElementNode | undefined = listParent ? { type: "element", id: newId(), tag: listParent.tag, ...(listParent.style ? { style: listParent.style } : {}),
         ...(orderedList ? { attrs: { ...(reversedList ? { reversed: true } : {}), start: listStart! + listDirection * list.limit } } : {}), children: overflow } : undefined;
       // details を display:contents にし、残りの項目を一覧と同じ容器の配置で並べる（css.ts が中身の箱も contents にする）。
       const disclosure: ElementNode = { type: "element", id: newId(), tag: "details", style: { base: { display: "contents" } },

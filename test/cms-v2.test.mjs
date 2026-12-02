@@ -203,6 +203,9 @@ test("CMS list more lays the remaining cards out in the list's own container and
   assert.equal(fallback.body.length, 2, "without a button binding the page node stays where it is");
   assert.equal(fallback.body[0].children[1].children[0].children[0].text, "もっとみる");
   assert.throws(() => parseCmsPageBindings({ ...bindings, lists: [{ ...bindings.lists[0], more: undefined }] }, page), /moreButtonNodeId requires more/u);
+  const wrapped = parsePageDocument({ ...page, body: [{ type: "element", tag: "section", id: "wrapper", children: page.body }] });
+  assert.throws(() => resolveCmsPageBindings(wrapped, { ...bindings, lists: [{ ...bindings.lists[0], moreButtonNodeId: "wrapper" }] }, { schema: model, items: articles }),
+    /もっとみる/u, "an ancestor of the list cannot be the button");
   for (const moreButtonNodeId of ["missing", "title"]) {
     assert.throws(() => resolveCmsPageBindings(page, { ...bindings, lists: [{ ...bindings.lists[0], moreButtonNodeId }] }, { schema: model, items: articles }),
       /もっとみる/u, moreButtonNodeId);
@@ -244,6 +247,7 @@ test("CMS list more keeps the first page visible and puts the remaining cards in
   assert.match(renderPageToHtml(english), /<summary[^>]*>See more<\/summary>/u);
 
   const listPage = parsePageDocument({ ...page, pageId: "article-list", body: [{ type: "element", tag: "ul", id: "article-list",
+    style: { base: { display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "20px" } },
     children: [{ type: "element", tag: "li", id: "story", children: page.body[0].children[0].children }] }] });
   const listBindings = { ...bindings, pageId: "article-list" };
   const listProjection = resolveCmsPageBindings(listPage, listBindings, { schema: model, items: articles });
@@ -255,6 +259,8 @@ test("CMS list more keeps the first page visible and puts the remaining cards in
     const disclosure = list.children[1].querySelector("details");
     assert.ok(disclosure);
     assert.equal(disclosure.querySelector(":scope > ul").children.length, 3, "overflow items remain list items inside a nested list");
+    disclosure.open = true;
+    assert.equal(listDom.window.getComputedStyle(disclosure.querySelector(":scope > ul")).display, "grid", "the nested list keeps the list's own layout");
   } finally { listDom.window.close(); }
   const orderedPage = parsePageDocument({ ...listPage, pageId: "ordered-article-list", body: [{ ...listPage.body[0], id: "ordered-list", tag: "ol", attrs: { start: 7, reversed: true } }] });
   const orderedProjection = resolveCmsPageBindings(orderedPage, { ...listBindings, pageId: "ordered-article-list" }, { schema: model, items: articles });
