@@ -872,6 +872,14 @@ export function pageChangeProblems(change: EditorPageChange, pages: readonly Edi
   const page = target && pages.find((page) => sameTarget(page, target));
   if (target && !page) return [{ field: "change", message: "対象のページが見つかりません。ページ一覧を再読込してください。" }];
   if (page && (page.kind ?? "page") !== "page") return [{ field: "change", message: `${page.kind === "shared" ? "コンポーネント" : "テンプレート"}はページの操作で変更できません。` }];
+  if (change.action === "delete") {
+    // 公開中の URL が急に 404 にならないよう、非公開のページだけを消す。ホームは消さない。
+    if (page?.path === "/") return [{ field: "change", message: "ホームは削除できません。" }];
+    if ((page?.visibility ?? "public") !== "private") return [{ field: "change", message: "公開中のページは削除できません。先に非公開にしてください。" }];
+    // 公開の記録は消せない（不変）ので、一度でも公開したページは削除しない。非公開のままなら一覧では畳まれる。
+    if (page?.published !== false) return [{ field: "change", message: "一度公開したページは削除できません。非公開のままにしておくと、一覧では畳まれます。" }];
+    return [];
+  }
   if (change.action === "visibility") {
     if (change.visibility !== "public" && change.visibility !== "private") return [{ field: "change", message: "公開状態を選択してください。" }];
     if ((page?.visibility ?? "public") === change.visibility) return [{ field: "change", message: change.visibility === "private" ? "このページはすでに非公開です。" : "このページはすでに公開状態です。" }];
@@ -908,6 +916,7 @@ export function normalizePageChange(value: unknown): EditorPageChange | undefine
     const target = normalizedTarget(change.target);
     return target && (change.visibility === "public" || change.visibility === "private") ? { action: "visibility", target, visibility: change.visibility } : undefined;
   }
+  if (change.action === "delete") { const target = normalizedTarget(change.target); return target && { action: "delete", target }; }
   if (typeof title !== "string" || typeof path !== "string") return undefined;
   if (change.action === "create") return typeof change.siteId === "string" && typeof change.locale === "string" ? { action: "create", siteId: change.siteId, locale: change.locale, title, path } : undefined;
   if (change.action === "duplicate") { const source = normalizedTarget(change.source); return source && { action: "duplicate", source, title, path }; }

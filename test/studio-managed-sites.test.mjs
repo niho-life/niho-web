@@ -1371,7 +1371,7 @@ testWithD1("Studio-native site stores page sources in R2 for GUI, CAS, history a
   assert.equal((await publicRequest("GET", "/s/fixture-site/")).status, 404);
   assert.equal((await publicRequest("GET", "/assets/app.js")).status, 404);
   const catalog = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${api}/catalog`), 200);
-  assert.deepEqual(catalog.pageChangeActions, ["create", "update", "visibility"]);
+  assert.deepEqual(catalog.pageChangeActions, ["create", "update", "visibility", "delete"]);
   assert.equal(catalog.pages[0].pageId, "home");
   const first = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${api}/home`), 200);
   assert.equal(first.document.revision, 1);
@@ -6171,4 +6171,40 @@ testWithD1("Studio image library rejects bad uploads, other scopes and missing r
   const page = await h.send(PUBLIC_ORIGIN, "GET", "/s/image-rejects/", undefined, { auth: false, headers: { "Cache-Control": "no-cache" } });
   assert.equal(page.status, 200);
   assert.doesNotMatch(await page.text(), new RegExp(`${foreign.id}|/_niho/assets/`, "u"));
+});
+
+testWithD1("deleting a page removes only a never-published private page and its rows, and frees the path (#708)", async (t) => {
+  const h = await fixture(t);
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Delete pages", slug: "delete-pages", locale: "ja" }), 201);
+  const api = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`, send = (method, suffix, input) => h.send(MANAGEMENT_ORIGIN, method, api + suffix, input);
+  const tryDelete = async (pageTarget) => {
+    const { version } = await body(await send("GET", `/${pageTarget.pageId}`), 200);
+    return send("POST", "/page-changes", { change: { action: "delete", target: pageTarget }, expectedVersion: version });
+  };
+  const create = async (title, path) => {
+    const { page } = await pageChange(send, { action: "create", siteId: site.siteId, locale: "ja", title, path });
+    return { siteId: site.siteId, pageId: page.pageId, locale: "ja" };
+  };
+  const count = (table, pageId) => h.sqlite.prepare(`SELECT count(*) AS count FROM ${table} WHERE site_id = ? AND page_id = ?`).get(site.siteId, pageId).count;
+  // 試験ページ（一度も公開していない）: 公開状態のままでは消さない。非公開にすると消せる。
+  const trial = await create("試験ページ", "/trial");
+  const publicRefused = await tryDelete(trial);
+  assert.equal(publicRefused.status, 400); assert.match((await publicRefused.json()).message, /先に非公開/u);
+  await pageChange(send, { action: "visibility", target: trial, visibility: "private" });
+  const deleted = await body(await tryDelete(trial), 200);
+  assert.equal(deleted.status, "applied"); assert.equal(deleted.page.pageId, trial.pageId);
+  for (const table of ["managed_pages", "managed_page_versions", "managed_embed_connections"]) assert.equal(count(table, trial.pageId), 0, table);
+  // 一度公開したページは、非公開にしても消さない（公開の記録は不変）。ホームも消さない。
+  const published = await create("公開したページ", "/published");
+  const current = await body(await send("GET", `/${published.pageId}`), 200);
+  await body(await send("POST", `/${published.pageId}/publish`, { expectedVersion: current.version, action: "publish" }), 200);
+  await pageChange(send, { action: "visibility", target: published, visibility: "private" });
+  const publishedRefused = await tryDelete(published);
+  assert.equal(publishedRefused.status, 400); assert.match((await publishedRefused.json()).message, /一度公開したページは削除できません。非公開のままにしておくと、一覧では畳まれます。/u);
+  assert.equal(count("managed_pages", published.pageId), 1); assert.ok(count("managed_page_publications", published.pageId) > 0);
+  assert.equal((await tryDelete({ siteId: site.siteId, pageId: "home", locale: "ja" })).status, 400);
+  const catalog = await body(await send("GET", "/catalog"), 200);
+  assert.deepEqual(catalog.pages.map(({ path }) => path), ["/", "/published"]);
+  // 消したページのパスで作り直せる。
+  assert.equal((await pageChange(send, { action: "create", siteId: site.siteId, locale: "ja", title: "作り直し", path: "/trial" })).page.path, "/trial");
 });

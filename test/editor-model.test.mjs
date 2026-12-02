@@ -247,6 +247,12 @@ test("page changes are checked for title, path, conflicts, host-owned kinds and 
   assert.equal(checkPageChange({ action: "create", siteId: "demo", locale: "ja-JP", title: "新しいページ", path: "/new" }, pages, site), undefined);
   assert.equal(checkPageChange({ action: "update", target: target("about"), title: "会社概要", path: "/about" }, pages, site), undefined);
   assert.match(checkPageChange({ action: "update", target: target("about"), title: "私たちについて", path: "/about" }, pages, site), /変更してください/);
+  // 削除は、一度も公開していない非公開のページだけ。ホームと公開中のページは消さない。
+  const unpublished = pages.map((page) => page.pageId === "secret" ? { ...page, published: false } : page);
+  assert.equal(checkPageChange({ action: "delete", target: target("secret") }, unpublished, site), undefined);
+  assert.match(checkPageChange({ action: "delete", target: target("secret") }, pages, site), /一度公開したページは削除できません/);
+  assert.match(checkPageChange({ action: "delete", target: target("about") }, unpublished, site), /先に非公開/);
+  assert.match(checkPageChange({ action: "delete", target: target("home") }, unpublished, site), /ホームは削除できません/);
   assert.match(checkPageChange({ action: "create", siteId: "demo", locale: "ja-JP", title: "重複", path: "/about" }, pages, site), /「私たちについて」と同じ URL/);
   assert.match(checkPageChange({ action: "duplicate", source: target("about"), title: "体験", path: "/experiences/kayak" }, pages, site), /テンプレート「体験詳細」/);
   assert.match(checkPageChange({ action: "create", siteId: "demo", locale: "ja-JP", title: "大文字", path: "/About" }, pages, site), /半角英小文字/);

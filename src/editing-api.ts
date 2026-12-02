@@ -1164,10 +1164,13 @@ function managementChange(value: unknown, siteId: string): EditingPageChange | n
   if (source.action === "update" && (!exactKeys(source, ["action", "target", "title", "path"])
     || !source.target || typeof source.target !== "object" || Array.isArray(source.target)
     || !exactKeys(source.target as Record<string, unknown>, ["siteId", "pageId", "locale"]))) return null;
+  if (source.action === "delete" && (!exactKeys(source, ["action", "target"])
+    || !source.target || typeof source.target !== "object" || Array.isArray(source.target)
+    || !exactKeys(source.target as Record<string, unknown>, ["siteId", "pageId", "locale"]))) return null;
   if (source.action === "visibility" && (!exactKeys(source, ["action", "target", "visibility"])
     || !source.target || typeof source.target !== "object" || Array.isArray(source.target)
     || !exactKeys(source.target as Record<string, unknown>, ["siteId", "pageId", "locale"]))) return null;
-  if (!["create", "update", "visibility"].includes(String(source.action))) return null;
+  if (!["create", "update", "visibility", "delete"].includes(String(source.action))) return null;
   const change = normalizePageChange(value);
   if (!change || change.action === "duplicate") return null;
   const targetSiteId = change.action === "create" ? change.siteId : change.target.siteId;
@@ -2115,7 +2118,7 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
         if (!page || page.locale !== (change.action === "create" ? change.locale : change.target.locale)
           || change.action !== "create" && page.pageId !== change.target.pageId
           || change.action === "visibility" && page.visibility !== change.visibility
-          || change.action !== "visibility" && (page.title !== change.title || page.path !== change.path)) return fail("host_contract_violation", 502);
+          || (change.action === "create" || change.action === "update") && (page.title !== change.title || page.path !== change.path)) return fail("host_contract_violation", 502);
         return response({ status: "applied", page });
       }
       if (!validOperationId(body.operationId)) return fail("invalid_request", 400);
@@ -2161,6 +2164,7 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
       if (applied.operationId !== body.operationId || !page || page.kind !== "page" || !page.path) return fail("host_contract_violation", 502);
       const matches = change.action === "create" ? page.title === change.title && page.path === change.path && page.visibility === "public" && page.published === false
         : change.action === "update" ? page.pageId === change.target.pageId && page.title === change.title && page.path === change.path
+          : change.action === "delete" ? page.pageId === change.target.pageId
           : page.pageId === change.target.pageId && page.visibility === change.visibility;
       if (!matches) return fail("host_contract_violation", 502);
       return response({ status: "applied", operationId: applied.operationId, page });

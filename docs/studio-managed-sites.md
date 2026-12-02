@@ -37,7 +37,7 @@ GUI のページ操作は次のとおり。
 - page catalog と PageDocument snapshot の読取
 - opaque version CASによる下書き保存
 - 保存済みの現行版の公開、指定の公開版の復元（`pages.publish`）
-- ページ作成、名前・URL・公開範囲の変更（`pages.change`）
+- ページ作成、名前・URL・公開範囲の変更、削除（`pages.change`）。削除できるのは、一度も公開していない非公開のページだけ（ホームは不可）。公開の記録は不変なので、一度公開したページは非公開のまま残す（一覧では「非公開のページ」に畳む）。削除は条件を満たすときだけカタログの版を進め、その版を条件にページの参照を外し、版とページを1つの batch で物理削除する（列・trigger は変えない。版の R2 オブジェクトは残す）
 - 通常ページの作成、タイトル・path更新、visibility更新
 
 要素の名前（レイヤー名、PageDocument のノードの `name`）は本文と一緒に版へ保存する。公開 HTML には出さない。編集 API の discover は `pages.apply` / `pages.save` に `pages.name` を付け、GUI のレイヤーと `niho-edit --studio apply` の `name` 操作から同じ名前を付け替えられる（[編集 API 契約](editing-api-contract.md)）。
