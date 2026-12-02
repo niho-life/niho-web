@@ -59,7 +59,7 @@ export type PublishedSiteManifest = {
   readonly publicBaseUrl?: string;
   readonly publicPolicy?: ManagedPublicPolicy;
   readonly discoveryFiles?: readonly PublishedDiscoveryFile[];
-  /** その公開で使った言語ごとの CMS release。公開 Worker は使わないが、この項目を持つ manifest を読めるようにする。 */
+  /** この公開で使った言語ごとの CMS release。公開中の CMS の版は、公開 route ではなくこの値で決める。 */
   readonly cmsReleases?: Readonly<Record<string, string>>;
 };
 
@@ -315,6 +315,8 @@ type PublishedSiteInput = {
   readonly expectedVersion: string;
   readonly currentManifestKey: string | null;
   readonly redirects?: readonly ManagedSiteRedirect[];
+  /** この公開で使った言語ごとの CMS release。省略すると前回の公開の値を引き継ぐ。 */
+  readonly cmsReleases?: Readonly<Record<string, string>>;
 };
 
 type PreparedPublishedRoute = Pick<PublishedRoute, "pageId" | "locale" | "path"> &
@@ -383,6 +385,8 @@ export async function preparePublishedSiteBatch(input: PublishedSiteInput & {
   if (input.redirects !== undefined && !redirects) throw new Error("invalid managed publication redirects");
 
   const previous = input.currentManifestKey ? await readPublishedManifest(bucket, siteId, input.currentManifestKey) : null;
+  const cmsReleases = input.cmsReleases ?? previous?.cmsReleases;
+  if (cmsReleases && !validCmsReleases(cmsReleases)) throw new Error("invalid managed publication CMS releases");
   const createdAt = new Date().toISOString();
   const artifacts = new Map<string, PreparedPublishedRoute>();
   const previousByPath = new Map(previous?.routes.map((route) => [route.path, route]));
@@ -414,7 +418,8 @@ export async function preparePublishedSiteBatch(input: PublishedSiteInput & {
     ...(input.publicDomainVersion !== undefined ? { publicDomainVersion: input.publicDomainVersion } : {}),
     ...(input.siteStylesVersion !== undefined ? { siteStylesVersion: input.siteStylesVersion } : {}),
     ...(input.publicPolicy !== undefined ? { publicPolicy: input.publicPolicy } : {}),
-    ...(publicBaseUrl !== undefined ? { publicBaseUrl } : {}), ...(discoveryFiles ? { discoveryFiles } : {})
+    ...(publicBaseUrl !== undefined ? { publicBaseUrl } : {}), ...(discoveryFiles ? { discoveryFiles } : {}),
+    ...(cmsReleases ? { cmsReleases } : {})
   };
   const prepared = await writePublishedManifest(bucket, manifest, input.expectedVersion);
   const changedPaths = new Set(previousByPath.keys());
