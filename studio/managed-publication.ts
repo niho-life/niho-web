@@ -157,7 +157,6 @@ export function parsePublishedSiteManifest(value: unknown, siteId: string,
     || Object.hasOwn(value, "publicDomainVersion") && (typeof value.publicDomainVersion !== "string" || !value.publicDomainVersion || value.publicDomainVersion.length > 200 || /[\u0000-\u001f\u007f]/u.test(value.publicDomainVersion))
     || Object.hasOwn(value, "siteStylesVersion") && (typeof value.siteStylesVersion !== "string" || !value.siteStylesVersion || value.siteStylesVersion.length > 200 || /[\u0000-\u001f\u007f]/u.test(value.siteStylesVersion))
     || Object.hasOwn(value, "publicBaseUrl") && (typeof value.publicBaseUrl !== "string" || value.publicBaseUrl.length > 512 || !validPublicBaseUrl(value.publicBaseUrl))
-    || Object.hasOwn(value, "publicPolicy") && !parseManagedPublicPolicy(value.publicPolicy, "https://publication.invalid")
     || Object.hasOwn(value, "robotsPolicy") && value.robotsPolicy !== "index" && value.robotsPolicy !== "noindex"
     || Object.hasOwn(value, "cmsReleases") && !validCmsReleases(value.cmsReleases)) return null;
   const redirects = Object.hasOwn(value, "redirects") ? parseManagedSiteRedirects(Array.isArray(value.redirects)
@@ -166,6 +165,10 @@ export function parsePublishedSiteManifest(value: unknown, siteId: string,
   if (redirects === null) return null;
   const pages = options.pages === "strict" && Object.hasOwn(value, "pages") ? parsePublishedPages(value.pages) : undefined;
   if (pages === null) return null;
+  // 公開設定も、後の版が足した項目は無視して読み、知っている項目だけを残す（切り戻した版も新しい manifest を配信できる）。
+  const publicPolicy = Object.hasOwn(value, "publicPolicy")
+    ? parseManagedPublicPolicy(value.publicPolicy, "https://publication.invalid", { ignoreUnknownKeys: true }) : undefined;
+  if (publicPolicy === null) return null;
   if (Object.hasOwn(value, "discoveryFiles")) {
     if (!Array.isArray(value.discoveryFiles) || value.discoveryFiles.length < DISCOVERY_PATHS.length
       || value.discoveryFiles.length > DISCOVERY_PATHS.length + 1) return null;
@@ -212,7 +215,7 @@ export function parsePublishedSiteManifest(value: unknown, siteId: string,
     routes.push({ ...knownKeys(candidate, ROUTE_KEYS), ...(embeds ? { embeds } : {}) });
   }
   const { pages: _unreadPages, ...known } = knownKeys(value, MANIFEST_KEYS);
-  return { ...known, routes, ...(redirects ? { redirects } : {}), ...(pages ? { pages } : {}),
+  return { ...known, routes, ...(redirects ? { redirects } : {}), ...(publicPolicy ? { publicPolicy } : {}), ...(pages ? { pages } : {}),
     ...(Array.isArray(value.discoveryFiles) ? { discoveryFiles: value.discoveryFiles.map((file) => knownKeys(file as Record<string, unknown>, DISCOVERY_FILE_KEYS)) } : {})
   } as unknown as PublishedSiteManifest;
 }

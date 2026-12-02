@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { publicNodeSelector } from "./public-selector.mjs";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createBlankEmbedRegistry, DocumentValidationError, generatePageCss, isSafePublicUrl, normalizeEmbedSource, pageScope, pageScopeKey, parsePageScope, parseBlankEmbedRegistry, parsePageDocument, validateDocument } from "@niho/web";
@@ -295,7 +296,7 @@ test("depth and node limits reject pathological documents", () => {
 
 test("CSS uses document scoped selectors and mobile first overrides", () => {
   const input = doc(), css = generatePageCss(input), scope = pageScope(input), key = pageScopeKey(input);
-  assert.ok(css.includes(`[data-nw-key="${key}"] [data-nw-owner="${key}"][data-nw-node="hero"]{`));
+  assert.ok(css.includes(`${publicNodeSelector(input, "hero")}{`));
   assert.ok(css.includes("--nw-ink:#172d25;"));
   assert.ok(css.includes("color:var(--nw-ink);"));
   assert.ok(css.includes("gap:16px;"));
@@ -313,7 +314,8 @@ test("CSS uses document scoped selectors and mobile first overrides", () => {
 test("CSS emits gap shorthand before axis-specific gap overrides", () => {
   const input = doc();
   input.body[0].style.base = { display: "flex", gap: 16, columnGap: 26, rowGap: 32 };
-  const declarations = generatePageCss(input).match(/\[data-nw-node="hero"\]\{([^}]*)\}/u)?.[1] ?? "";
+  const css = generatePageCss(input), selector = publicNodeSelector(input, "hero");
+  const declarations = css.slice(css.indexOf(`${selector}{`) + selector.length + 1).split("}")[0];
   assert.ok(declarations.indexOf("gap:16px;") < declarations.indexOf("column-gap:26px;"));
   assert.ok(declarations.indexOf("gap:16px;") < declarations.indexOf("row-gap:32px;"));
 });

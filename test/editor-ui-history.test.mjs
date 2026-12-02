@@ -27,6 +27,13 @@ async function layerById(nodeId) {
   return findLayer(() => document.querySelector(`[data-node-id="${nodeId}"] button.e-layer`), async (toggle) => { await act(async () => toggle.click()); await flush(); });
 }
 async function clickLayer(nodeId) { const target = await layerById(nodeId); assert.ok(target, nodeId); await act(async () => target.click()); await flush(); }
+/** レイヤーの行を右クリックし、メニューの項目を押す（レイヤーの操作は右クリックのメニューにある）。 */
+async function layerAction(nodeId, label) {
+  const target = await layerById(nodeId); assert.ok(target, nodeId);
+  await act(async () => target.dispatchEvent(new dom.window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 40 }))); await flush();
+  const item = [...document.querySelectorAll('[role="menu"][aria-label="レイヤーの操作"] [role="menuitem"]')].find((node) => node.querySelector("span")?.textContent === label);
+  assert.ok(item, label); assert.equal(item.disabled, false, label); await act(async () => item.click()); await flush();
+}
 async function editorTab(name) { const target = [...document.querySelectorAll('.e-inspector-tabs [role="tab"]')].find((node) => node.textContent === name); assert.ok(target, name); if (target.getAttribute("aria-selected") !== "true") await act(async () => target.click()); await flush(); }
 /** ブラウザの再読込と同じく、エディタを開き直して保存済みの文書を読み直す。 */
 let reloadEditor = async () => {};
@@ -176,21 +183,22 @@ test("save problems show conflict, login and failure states with retry or compar
   } finally { await app.cleanup(); }
 });
 
-test("autosave saves the scheduled target after the delay, waits for valid input, can be switched off and pauses after a conflict", async (t) => {
+test("autosave is always on, saves the scheduled target after the delay, waits for valid input and pauses after a conflict", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   let version = 1, conflict = false;
   const app = await setup({ props: { autosave: { delayMs: 100 } }, save: async (request) => conflict ? { status: "conflict" } : { status: "saved", version: `v${++version}`, revision: request.document.revision + 1 } });
   try {
-    const toggle = document.querySelector('[role="switch"]');
-    assert.equal(toggle.textContent, "自動保存"); assert.equal(toggle.getAttribute("aria-checked"), "true");
+    // STUDIO と同じく自動保存は常に有効。切り替えのスイッチと「下書き保存」のボタンは出さない。
+    assert.equal(document.querySelector('[role="switch"]'), null); assert.equal(toolbarButton("下書き保存"), undefined);
+    assert.equal(document.querySelector(".e-status").classList.contains("is-saved"), true, "読み込んだ文書が保存済みなら「✓」を付ける");
     await change(input("ページタイトル"), "自動で保存"); assert.equal(status(), "自動保存を待っています"); assert.equal(app.calls.saves.length, 0);
+    assert.equal(document.querySelector(".e-status").classList.contains("is-saved"), false, "保存を待つ間は「✓」を付けない");
     await advance(t, 100);
     assert.equal(app.calls.saves.length, 1); assert.deepEqual(app.calls.saves[0].target, homeTarget); assert.equal(app.calls.saves[0].expectedVersion, "v1"); assert.equal(app.calls.saves[0].trigger, "autosave");
     assert.equal(app.calls.saves[0].document.title, "自動で保存"); assert.match(status(), /^保存済み（\d{2}:\d{2}）$/);
-    await press(toggle); assert.equal(toggle.getAttribute("aria-checked"), "false");
     await clickLayer("link"); await editorTab("設定"); await change(input("リンク先 URL"), "/news"); await change(input("リンク先 URL"), "javascript:alert(1)");
     assert.equal(status(), "入力を確認中");
-    await press(toggle); await advance(t, 100); assert.equal(app.calls.saves.length, 1, "no autosave while an invalid input is pending");
+    await advance(t, 100); assert.equal(app.calls.saves.length, 1, "no autosave while an invalid input is pending");
     await click("入力を取り消す"); await advance(t, 100);
     assert.equal(app.calls.saves.length, 2); assert.equal(app.calls.saves[1].expectedVersion, "v2"); assert.equal(app.calls.saves[1].document.body[0].children[2].attrs.href, "/news");
     conflict = true; await click("ページ全体"); await change(input("ページタイトル"), "競合する編集"); await advance(t, 100);
@@ -370,10 +378,9 @@ test("the version panel lists revisions, loads more, shows a revision read-only,
     assert.ok(bar.textContent.includes(`${localTime(host.entries[0].createdAt)} · 自動保存`));
     for (const name of ["下書き保存", "公開", "プレビュー", "元に戻す"]) assert.equal(toolbarButton(name).disabled, true, name);
     assert.equal(buttonIn(bar, "公開版をこの版に戻す…"), undefined);
-    await press(buttonIn(bar, "差分を見る"));
-    for (const expected of ["現在の編集内容", "この版", "ページタイトル", "以前のタイトル", fixture.title]) assert.ok(dialog().textContent.includes(expected), expected);
-    await press(buttonIn(dialog(), "閉じる"));
-    await press(buttonIn(document.querySelector(".e-history-bar"), "この版を復元"));
+    // STUDIO と同じく、版を選んだときは「この版に戻す」と「キャンセル」だけ。内部の差分の表は出さない。
+    assert.deepEqual([...bar.querySelectorAll("button")].map((node) => node.textContent), ["この版に戻す", "キャンセル"]);
+    await press(buttonIn(document.querySelector(".e-history-bar"), "この版に戻す"));
     assert.equal(document.querySelector(".e-history-bar"), null); assert.equal(status(), "未保存の変更あり"); assert.equal(toolbarButton("下書き保存").disabled, false);
     assert.ok(document.querySelector(".e-notice").textContent.includes(`${localTime(host.entries[0].createdAt)} の版を作業コピーに復元しました。`));
     await press(historyButton()); assert.equal(input("ページタイトル").value, "以前のタイトル");
@@ -423,11 +430,12 @@ test("Studio page publish and history restore each use one direct adapter call",
     assert.ok(document.querySelector(".e-notice").textContent.includes("https://site.example/"));
     assert.ok(document.querySelector(".e-notice").textContent.includes("SEO警告（1件）"));
     await press(historyButton()); await press(versionRows()[1]);
-    assert.equal(button("この版を公開先へ復元"), undefined, "saved drafts are not publishable revisions");
+    assert.equal(button("この版を公開先へ復元"), undefined);
     await press(versionRows()[2]);
-    await click("この版を公開先へ復元");
-    assert.deepEqual(calls[2], { target: homeTarget, action: "restore", expectedVersion: "direct-2", revision: 2 });
-    assert.ok(document.querySelector(".e-notice").textContent.includes("選んだ版を公開先へ復元しました。"));
+    // 公開した版でも、戻すのは作業コピーへの「この版に戻す」だけ（その後の公開で反映する）。公開の取り消しはサイトの公開履歴から。
+    assert.equal(button("この版を公開先へ復元"), undefined); assert.equal(buttonIn(document.querySelector(".e-history-bar"), "公開版をこの版に戻す…"), undefined);
+    assert.equal(document.querySelector('.e-left [aria-label="戻す版"]'), null, "常設の「公開済みの版に戻す」は出さない");
+    assert.ok(buttonIn(document.querySelector(".e-history-bar"), "この版に戻す"));
   } finally { await app.cleanup(); }
 });
 
@@ -459,12 +467,12 @@ test("published revisions can start the rollback confirmation, snapshots require
     snapshotResult = undefined; await press(buttonIn(dialog(), "作成する"));
     assert.deepEqual(host.calls.snapshots.at(-1), { target: homeTarget, expectedVersion: "v1", label: "公開前" });
     assert.equal(dialog(), null); assert.ok(versionRows()[1].textContent.includes("公開前")); assert.ok(document.querySelector(".e-notice").textContent.includes("スナップショットを作成しました。"));
-    await press(versionRows()[2]); await press(buttonIn(document.querySelector(".e-history-bar"), "この版を復元"));
+    await press(versionRows()[2]); await press(buttonIn(document.querySelector(".e-history-bar"), "この版に戻す"));
     assert.equal(document.querySelector('[aria-label="スナップショットを作成"]').disabled, true, "snapshots need a saved state");
     assert.ok(document.querySelector(".e-versions").textContent.includes("スナップショットは保存済みの状態にだけ作成できます。"));
     await press(versionRows()[4]); assert.equal(buttonIn(document.querySelector(".e-history-bar"), "公開版をこの版に戻す…").disabled, true);
     assert.ok(document.querySelector(".e-versions").textContent.includes("スナップショットは保存済みの状態にだけ作成できます。"));
-    await press(buttonIn(document.querySelector(".e-history-bar"), "閉じる"));
+    await press(buttonIn(document.querySelector(".e-history-bar"), "キャンセル"));
     await click("下書き保存"); assert.equal(document.querySelector('[aria-label="スナップショットを作成"]').disabled, false);
     await click("ページ"); assert.equal(historyButton().getAttribute("aria-pressed"), "false");
     await clickPage("別ページ"); assert.equal(document.querySelector(".e-versions"), null);
@@ -685,7 +693,7 @@ test("an operation-connected editor saves duplication and its inverse", async ()
   const host = pageOperationsAdapter();
   const app = await setup({ adapter: host.adapter });
   try {
-    await clickLayer("heading"); await click("複製"); await click("下書き保存");
+    await layerAction("heading", "複製"); await click("下書き保存");
     const copy = host.saved().body[0].children[1];
     assert.notEqual(copy.id, "heading");
     assert.deepEqual(host.operations[0].operations, [{ type: "duplicate", nodeId: "heading" }]);

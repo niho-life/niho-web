@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { publicNodeSelector } from "./public-selector.mjs";
 import { test } from "node:test";
 import { cssForSitePresentation, initializeSitePresentation, parsePageDocument, parseSitePresentation, presentationAssetDocument } from "@niho/web/core";
 import { renderPageToHtml, renderSitePageToHtml } from "@niho/web/server";
@@ -257,7 +258,8 @@ test("native presentation is generic and canvas/SSR share one reset, font and sc
   assert.match(output.css, /summary::-webkit-details-marker\{display:none\}/);
   assert.ok(html.includes(output.css));
   for (const text of ["Shared header", "Body copy", "Shared footer"]) assert.ok(html.includes(text), text);
-  const owners = [...html.matchAll(/data-nw-owner="([^"]+)"/g)].map((match) => match[1]);
+  // 公開出力では、各文書のノードの class がその文書の別名から始まる。layout/header/body/footer が重ならない。
+  const owners = [...html.matchAll(/data-nw-node="[^"]+" class="(nw[0-9a-z]+)-[0-9a-z]+"/g)].map((match) => match[1]);
   assert.ok(new Set(owners).size >= 3, "layout/header/body/footer scopes must not collide");
   assert.equal(parsed.siteId, "synthetic-two");
   const dom = new JSDOM(html);
@@ -394,7 +396,7 @@ test("host block views require exact normalized props, render in a distinct scop
   assert.match(html, /iframe[^>]*sandbox="allow-scripts"/); assert.equal(/iframe[^>]* allow=/.test(html), false, "view descriptors cannot add feature permissions");
   assert.match(html, /style="width:100%;height:100%;border:0;display:block"/);
   assert.match(html, /data-nw-slot="image"/); assert.match(html, /height:240px/);
-  const owners = [...html.matchAll(/data-nw-owner="([^"]+)"/g)].map((match) => match[1]);
+  const owners = [...html.matchAll(/data-nw-node="[^"]+" class="(nw[0-9a-z]+)-[0-9a-z]+"/g)].map((match) => match[1]);
   assert.ok(new Set(owners).size >= 4, "host view uses its own owner scope");
   assert.equal(document.body[0].type, "component"); assert.equal(Object.hasOwn(document, "hostViews"), false);
   const assets = presentationAssetDocument(document, presentation);
@@ -618,7 +620,7 @@ test("editing keeps frame sizing active without starting interactive controls", 
 test("native disclosure content fills the authored flex box while keeping native closed state", () => {
   const document = page("synthetic", "en", "body", [{ type: "element", id: "disclosure", tag: "details", style: { base: { display: "flex", flexDirection: "column", alignItems: "flex-start" } }, children: [element("summary", "summary", "Read more"), element("content", "div", "Details")] }]);
   const html = renderSitePageToHtml(document, site(), {});
-  assert.match(html, /data-nw-node="disclosure"\]::details-content\{width:100%;min-width:0;\}/);
+  assert.ok(html.includes(`${publicNodeSelector(document, "disclosure")}::details-content{width:100%;min-width:0;}`));
   assert.equal(JSDOM.fragment(html).querySelector("details").open, false);
 });
 

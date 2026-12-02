@@ -646,7 +646,7 @@ test("version history and the 409 comparison read page documents with instances 
   try {
     await click("履歴"); await click([...document.querySelectorAll("button.e-version")].find((node) => !node.classList.contains("is-current")));
     await loadCanvas(); assert.equal(rendered("top_nav--n3").textContent, "過去の値");
-    await click("閉じる"); await click("履歴"); await loadCanvas();
+    await click("キャンセル"); await click("履歴"); await loadCanvas();
     await change(input("ページタイトル"), "競合するタイトル"); await click("下書き保存");
     assert.ok(dialog().textContent.includes("保存内容が競合しています")); assert.ok(!dialog().textContent.includes("最新の内容を取得できませんでした"));
     assert.ok(dialog().querySelector("table.e-diff").textContent.includes("競合するタイトル"));
@@ -1196,7 +1196,9 @@ test("the component panel draws thumbnails with the same-named site-wide definit
     await act(async () => thumbnail.dispatchEvent(new dom.window.Event("load"))); await flush();
     const css = thumbnail.contentDocument.querySelector("style[data-nw-style]").textContent;
     assert.ok(css.includes("--nw-brand:#336655;") && css.includes("--nw-accent:#0055aa;"), "the thumbnail draws the same colors as the page");
-    assert.ok(css.includes('[data-nw-node="n1"]{background-color:var(--nw-accent);color:var(--nw-brand);}'));
+    // 一覧の見本は公開出力と同じ描画（ノードを class で選ぶ）。
+    const n1 = thumbnail.contentDocument.querySelector('[data-nw-node="n1"]').className;
+    assert.ok(css.includes(` .${n1}.${n1}{background-color:var(--nw-accent);color:var(--nw-brand);}`));
     assert.ok(!css.includes("--nw-paper"), "site-wide definitions the library does not have are not added to the thumbnail");
   } finally { await app.cleanup(); }
 });

@@ -5,11 +5,12 @@ Studio-native site の公開出力を、編集・書込みを持つ Studio Worke
 ## 現在の縦切り
 
 - 固定ページと CMS route を公開すると、版付き R2 正本または CMS release snapshot から HTML とサイト共通の SEO 出力を生成し、HTML・sitemap・robots.txt・llms.txt と manifest を内容 hash 付きの R2 key で保存します。[ページ正本と操作](studio-managed-sites.md#ページ正本と操作)
-- 公開時はサイト全体を順に再生成します。指定したページだけ下書きを使い、それ以外は公開中の版から作ります。HTMLが同じURLは既存の生成物を参照し、共通設定の再生成では sitemap の `lastmod` を維持します。
+- 公開時はサイト全体を順に再生成します。指定したページだけ下書きを使い、それ以外は公開中の版から作ります。HTMLが同じURLは既存の生成物を参照し、共通設定の再生成では sitemap の `lastmod` を維持します。CMS 詳細の `lastmod` は、表す項目の版が変わったときだけ変えます。別の項目の公開で CMS release が変わり、同じ公開で枠や共通設定が変わっても、項目の版が同じページは前回の `lastmod` のままです。
 - CMS の予約公開を含む release は、CMS release pointer と公開 manifest pointer を同一 D1 batch で更新します。生成に失敗した URL があればどちらも切り替えません。
 - manifest は、その公開の版の記録として、公開中のページ（`pages`：ページ・言語・revision・ページ自身の公開 path・使った CMS release）、言語ごとの CMS release（`cmsReleases`）、共通スタイル・公開設定・公開ドメインの版を持ちます。`pages` には route の無い項目0件の詳細テンプレートも入ります。Studio は「公開中か」「公開中の版はどれか」（未公開の変更一覧、次の公開の土台、CMS の一覧の公開状態）をこの記録だけで決め、D1 の公開記録や CMS の state、公開 route からは逆引きしません。サイト全体の復元は manifest pointer を切り替えるだけで、次の公開も復元した版から作ります。`pages` を持たない古い manifest では、Studio が D1 からこれまでと同じ規則で組み立て、次に書く manifest から `pages` を持たせます。
 - 取込で公開版を確定しただけで一度も公開していないページは、manifest の版には入りません。次の全ページ公開と移行の公開がその版で描き、公開の変更一覧では公開済みとして扱います。
 - 公開 Worker は manifest を読むとき、知らない項目を無視し、知っている項目だけを形まで確かめます。後の版の Studio が項目を足しても、切り戻した公開 Worker が配信を続けられます。言語ごとの CMS release（`cmsReleases`）は形だけを確かめ、配信には使いません。公開中のページ（`pages`）は読まずに捨てるので、一覧の項目が増えたり崩れたりしても配信は止まりません。Studio は `pages` を形まで厳密に確かめ、崩れていれば旧形式として扱わずに公開を止めます。
+- 公開設定（`publicPolicy`。埋め込み先・素材の配信元・SEO）も同じく、manifest の写しも D1 に保存した設定も、知らない項目を無視して読みます。書込みの入力（サイト設定の保存）は、今までどおり項目の完全一致で確かめます。公開に使う設定を読めないときは、GA4・SEO・CSP を落としたまま公開せず、理由を返して公開を止めます。
 - 1ページ公開の結果には変わった URL・処理時間・SEO 警告を含めます。Studio は URL と警告の件数・先頭3件を表示し、`niho-edit --studio publish` の JSON 応答は警告一覧を保持します。
 - slashの有無だけが異なる公開URLは正規routeへ `301` で転送し、query stringを保ちます。HTMLを入力にする単独の検査関数は [公開HTMLのSEO検査](managed-html-seo-checks.md) を参照してください。
 - `managed_site_publication_state` の manifest pointer は D1 の version を条件に更新します。pointer が変わっていた公開は `409` になり、保存済みの古い manifest で新しい公開を上書きしません。

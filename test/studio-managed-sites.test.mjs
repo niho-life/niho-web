@@ -784,6 +784,22 @@ testWithD1("published page permits only approved embeds and serves NIHO connecti
   const analyticsScript = /<script>([^<]+)<\/script>/u.exec(html)[1];
   assert.ok(csp.includes(`'sha256-${createHash("sha256").update(analyticsScript).digest("base64")}'`));
   assert.ok(html.includes(`www.googletagmanager.com/gtag/js?id=${measurementId}`));
+  // gtag.js は HTML に script 要素として書かず、load の後に1回だけ足す。config は先に1回だけ積む。
+  assert.doesNotMatch(html, /<script[^>]+src="https:\/\/www\.googletagmanager\.com/u);
+  const tagDom = new JSDOM("<!doctype html><html><head></head><body></body></html>", { runScripts: "outside-only" });
+  const gtagScripts = () => [...tagDom.window.document.querySelectorAll("script[src]")].map((script) => script.src);
+  tagDom.window.eval(analyticsScript);
+  if (tagDom.window.document.readyState !== "complete") {
+    assert.deepEqual(gtagScripts(), [], "gtag.js is not requested before the load event");
+    await new Promise((resolve) => tagDom.window.addEventListener("load", resolve, { once: true }));
+  }
+  await new Promise((resolve) => tagDom.window.setTimeout(resolve, 10));
+  assert.deepEqual(gtagScripts(), [`https://www.googletagmanager.com/gtag/js?id=${measurementId}`]);
+  tagDom.window.dispatchEvent(new tagDom.window.Event("load"));
+  await new Promise((resolve) => tagDom.window.setTimeout(resolve, 10));
+  assert.equal(gtagScripts().length, 1, "a second load event does not add gtag.js again");
+  assert.deepEqual([...tagDom.window.dataLayer].filter((entry) => entry[0] === "config").map((entry) => entry[1]), [measurementId]);
+  tagDom.window.close();
   const resolved = await publicFetch(resolvePath);
   assert.equal(resolved.headers.get("Cache-Control"), "no-store");
   assert.deepEqual(await body(resolved, 200), { src });
@@ -1394,6 +1410,35 @@ testWithD1("Legacy page sources preserve exact D1 bytes and links across a retri
     WHERE site_id = ? AND page_id = 'legacy'`).run(siteId), /immutable/u);
   assert.equal((await publishedSiteRequest(new Request(`${PUBLIC_ORIGIN}/s/${slug}/old`, { headers: { "Cache-Control": "no-cache" } }), h.env)).status, 404,
     "a legacy D1 publication without a generated manifest artifact is not served dynamically");
+});
+
+testWithD1("Publishing reads public settings a later Studio saved, and stops with a reason when they cannot be read", async (t) => {
+  const h = await fixture(t), slug = "policy-reader";
+  const { projectId, siteId } = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Policy reader", slug, locale: "ja" }), 201);
+  const editor = `/api/projects/${projectId}/sites/${siteId}/editor/home`;
+  const gui = (method, suffix = "", input) => h.send(MANAGEMENT_ORIGIN, method, editor + suffix, input);
+  const publish = (expectedVersion) => gui("POST", "/publish", { expectedVersion, action: "publish" });
+  const storePolicy = (policy) => h.sqlite.prepare("UPDATE managed_sites SET public_policy_json = ?, public_policy_version = ? WHERE site_id = ?")
+    .run(JSON.stringify(policy), `p.${crypto.randomUUID()}`, siteId);
+  // 後の版の Studio が、この版の知らない項目を足して保存した設定。知っている項目（GA4）はそのまま公開に効く。
+  storePolicy({ frameOrigins: [], resourceOrigins: [], ga4MeasurementId: "G-LATER123", laterPolicyField: { any: 1 } });
+  const published = await body(await publish((await body(await gui("GET"), 200)).version), 200);
+  const html = await (await publishedSiteRequest(new Request(`${PUBLIC_ORIGIN}/s/${slug}/`, { headers: { "Cache-Control": "no-cache" } }), h.env)).text();
+  assert.match(html, /G-LATER123/u, "GA4 stays on the page");
+  const settings = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `/api/projects/${projectId}/sites/${siteId}/editor/seo-settings`), 200);
+  assert.equal(settings.settings.ga4MeasurementId, "G-LATER123", "the settings screen still opens");
+  // 知っている項目が壊れた設定では、GA4・SEO・CSP を落として公開せず、理由を返して止める。
+  storePolicy({ frameOrigins: "not a list", resourceOrigins: [], ga4MeasurementId: "G-LATER123" });
+  const pointer = () => h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(siteId).manifest_key;
+  const operations = `/api/edit/v1/sites/${siteId}/operations/`;
+  // ページだけの公開は公開中の設定（manifest の写し）を使う。保存済みの設定を使う共通設定の公開（publish --site）で止まる。
+  assert.equal((await body(await publish(published.snapshot.version), 200)).status, "released");
+  const live = pointer();
+  const { version } = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200);
+  const refused = await body(await h.send(MANAGEMENT_ORIGIN, "POST", operations + "site.publish", { expectedVersion: version, scope: "site" }), 200);
+  assert.equal(refused.status, "failed");
+  assert.match(refused.message, /サイトの公開設定.*読めませんでした/u);
+  assert.equal(pointer(), live, "the published site stays as it was");
 });
 
 testWithD1("Missing or modified R2 page sources keep the immutable static publication available", async (t) => {
@@ -2403,6 +2448,18 @@ testWithD1("Studio CMS localization exposes the shared workspace contract and pr
     "the individual locale release removes an optional reference to an untranslated item");
   assert.deepEqual(itemRelease.plan.candidate.proposal.snapshot.items.find(({ itemId }) => itemId === preservedSource.itemId), preservedPinAfterStale,
     "publishing one English item keeps the other published item revision pinned");
+  // 公開 manifest がまだ無く、保存済みの公開設定が壊れているときは、理由を返して止める（host_failure の理由を画面と CLI に出す）。
+  const state = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId);
+  const policy = h.sqlite.prepare("SELECT public_policy_json FROM managed_sites WHERE site_id = ?").get(site.siteId);
+  h.sqlite.prepare("UPDATE managed_site_publication_state SET manifest_key = NULL WHERE site_id = ?").run(site.siteId);
+  h.sqlite.prepare("UPDATE managed_sites SET public_policy_json = ? WHERE site_id = ?")
+    .run(JSON.stringify({ frameOrigins: "not a list", resourceOrigins: [], ga4MeasurementId: null }), site.siteId);
+  const refused = await withAssets.post("cms.localization.release.apply", { operationId: itemRelease.plan.operationId,
+    confirmationToken: itemRelease.plan.confirmationToken }, { headers: headers(itemRelease.plan.operationId) });
+  assert.equal(refused.status, 503);
+  assert.match((await refused.json()).problems[0].message, /サイトの公開設定.*読めませんでした/u);
+  h.sqlite.prepare("UPDATE managed_site_publication_state SET manifest_key = ? WHERE site_id = ?").run(state.manifest_key, site.siteId);
+  h.sqlite.prepare("UPDATE managed_sites SET public_policy_json = ? WHERE site_id = ?").run(policy.public_policy_json, site.siteId);
   const itemApply = await withAssets.read("cms.localization.release.apply", { operationId: itemRelease.plan.operationId,
     confirmationToken: itemRelease.plan.confirmationToken }, { headers: headers(itemRelease.plan.operationId) });
   assert.equal(itemApply.result.updatedItemKey, itemKey);
@@ -5021,7 +5078,8 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     const scope = root.parentElement.getAttribute("data-nw-scope");
     const css = [...document.querySelectorAll("style")].map((tag) => tag.textContent).join("\n");
     assert.ok(css.includes(`[data-nw-scope="${scope}"] :where(a){color:inherit;text-decoration:none}`));
-    assert.match(css, /\[data-nw-node="nwframe-f-site-social"\]\{text-decoration-line:underline;\}/u);
+    const social = document.querySelector('[data-nw-node="nwframe-f-site-social"]').className;
+    assert.ok(css.includes(` .${social}.${social}{text-decoration-line:underline;}`), "the frame link keeps its own underline in the class selector");
     // 書体は HTML に書かず、サイト共通の版付き CSS を <link> で読む。CSS は許可済み origin の定義だけを持つ。
     assert.doesNotMatch(html, /@font-face/u);
     const stylesheet = document.querySelector('link[rel="stylesheet"]')?.getAttribute("href");
@@ -5483,6 +5541,45 @@ function pngBytes(width, height) {
   bytes.set([8, 6, 0, 0, 0], 24);
   return bytes;
 }
+
+testWithD1("Publishing one CMS item changes only that item's sitemap lastmod, not every detail page's", async (t) => {
+  const h = await fixture(t, { cms: true });
+  const site = await cmsSite(h, "lastmod-detail");
+  const { schemaRevision } = await site.read("cms.schema.read");
+  const alpha = await saveDraft(site, await createDraft(site, schemaRevision), "Alpha", "alpha");
+  const beta = await saveDraft(site, await createDraft(site, schemaRevision), "Beta", "beta");
+  await site.read("cms.release.apply", await releasePlan(site, schemaRevision, null, [alpha, beta]));
+  await h.cron();
+  const api = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`;
+  const browser = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, api + path, input);
+  const { page } = await pageChange(browser, { action: "create", siteId: site.siteId, locale: "ja", title: "記事", path: "/articles" });
+  const detail = await body(await browser("GET", "/" + page.pageId), 200);
+  await body(await browser("PUT", "/" + page.pageId + "/draft", { expectedVersion: detail.version,
+    document: { ...detail.document, body: [frameElement("title", "h1", frameText("題名"))] },
+    cmsBindings: { schemaVersion: 1, siteId: site.siteId, pageId: page.pageId, locale: "ja", lists: [],
+      detail: { collectionId: "posts", slugFieldId: "slug", fields: [{ nodeId: "title", fieldId: "title", target: "text" }] } } }), 200);
+  const client = createPageEditingApiClient({ origin: MANAGEMENT_ORIGIN, siteId: site.siteId, credentials: "omit",
+    headers: { "cf-access-token": h.ownerToken, "User-Agent": "niho-edit/0.1.0", "X-Studio-CMS-Version": "2" }, fetch: h.fetch, preferLegacyDiscovery: true });
+  const { version } = await client.readPublicationChanges();
+  assert.equal((await client.publishSiteNow(version, "changed")).status, "released");
+  const lastmods = async () => {
+    const sitemap = await (await publishedSiteRequest(new Request(`${PUBLIC_ORIGIN}/s/lastmod-detail/sitemap.xml`, { headers: { "Cache-Control": "no-cache" } }), h.env)).text();
+    return Object.fromEntries([...sitemap.matchAll(/<loc>[^<]*\/articles\/([a-z]+)<\/loc><lastmod>([^<]+)<\/lastmod>/gu)].map((match) => [match[1], match[2]]));
+  };
+  const before = await lastmods();
+  assert.deepEqual(Object.keys(before).sort(), ["alpha", "beta"]);
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  // Alpha だけを直し、同じ公開でサイト名も変える。全ページの HTML と release が変わるが、Beta の項目の版は同じ。
+  await saveDraft(site, alpha, "Alpha edited", "alpha");
+  const seo = await body(await browser("GET", "/seo-settings"), 200);
+  await body(await browser("POST", "/seo-settings", { expectedVersion: seo.version, settings: { ...seo.settings, siteName: "Renamed site" } }), 200);
+  const changes = await client.readPublicationChanges();
+  assert.deepEqual([...new Set(changes.changes.map(({ kind }) => kind))].sort(), ["cms", "shared"]);
+  assert.equal((await client.publishSiteNow(changes.version, "changed")).status, "released");
+  const after = await lastmods();
+  assert.ok(Date.parse(after.alpha) > Date.parse(before.alpha), "the edited item's page gets a new lastmod");
+  assert.equal(after.beta, before.beta, "an unchanged item's page keeps its lastmod");
+});
 
 function assetUploader(h) {
   return (siteId, bytes, { type = "image/png", name = "sea.png", length = String(bytes.length), token = h.ownerToken, service = false } = {}) => {

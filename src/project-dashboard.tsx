@@ -75,16 +75,16 @@ function Analytics({ result, connect, retry, settingsAction }: { result: ReadyDa
   if (result.status === "unavailable") return <><p role="alert">アクセス解析を取得できませんでした。</p><div className="pv-actions"><button type="button" onClick={retry}>再試行</button>{settingsButton}</div></>;
   return <><p className="pv-period">対象期間 <time dateTime={result.data.period.start}>{dateLabel(result.data.period.start)}</time> 〜 <time dateTime={result.data.period.end}>{dateLabel(result.data.period.end)}</time></p>
     <AnalyticsMetrics activeUsers={result.data.activeUsers} pageViews={result.data.pageViews} />
-    <p className="pv-fetched">解析取得日時 <Timestamp value={result.data.fetchedAt} /></p><div className="pv-actions">{settingsButton}</div></>;
+    <div className="pv-actions">{settingsButton}</div></>;
 }
 function AnalyticsSummary({ result, open }: { result: ReadyDashboard["analytics"]; open: () => void }) {
   return <section className="pv-panel pv-analytics-summary"><h3>アクセス解析</h3>
     {result.status === "ready" ? <><AnalyticsMetrics activeUsers={result.data.activeUsers} pageViews={result.data.pageViews} />
       <p className="pv-period">対象期間 <time dateTime={result.data.period.start}>{dateLabel(result.data.period.start)}</time> 〜 <time dateTime={result.data.period.end}>{dateLabel(result.data.period.end)}</time></p>
-      <p className="pv-fetched">解析取得日時 <Timestamp value={result.data.fetchedAt} /></p></>
+      </>
       : result.status === "disconnected" ? <p>{DISCONNECTED_TEXT}</p>
       : <p role="alert">アクセス解析を取得できませんでした。</p>}
-    <div className="pv-actions"><button className="pv-text-link" type="button" onClick={open}>アクセス解析を見る</button></div>
+    {result.status === "ready" && <div className="pv-actions"><button className="pv-text-link" type="button" onClick={open}>アクセス解析を見る</button></div>}
   </section>;
 }
 
@@ -164,7 +164,6 @@ function DashboardSession({ project: inputProject, adapter, onBackToProjects, on
                 <section className="pv-panel"><h3>直近の変更</h3>{result.overview.status === "unavailable" ? <p role="alert">変更履歴を取得できませんでした。</p> : result.overview.data.recentChanges.length === 0 ? <p className="pv-muted">直近の変更はありません。</p> : <table className="pv-changes"><thead><tr><th scope="col">内容</th><th scope="col">更新日時</th></tr></thead><tbody>{result.overview.data.recentChanges.map((change) => <tr key={change.id}><th scope="row">{change.label}</th><td><Timestamp value={change.changedAt} /></td></tr>)}</tbody></table>}</section>
                 <AnalyticsSummary result={result.analytics} open={() => show("analytics")} />
               </div>}
-            <div className="pv-footer"><p className="pv-fetched">ダッシュボード取得日時 <Timestamp value={result.fetchedAt} /></p><button type="button" onClick={reload}>再読込</button></div>
           </main>}
       </div>}
   </section>;

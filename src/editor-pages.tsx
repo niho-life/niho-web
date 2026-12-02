@@ -590,6 +590,7 @@ export function PageSettings({ document, page, site, settings, field, apply, rep
   const run = (operation: EditorOperation) => { const problem = apply(operation); if (problem) report(problem); };
   const offered = (site?.structuredData ?? []).filter((preset, index, all) => all.findIndex((other) => other.id === preset.id) === index);
   const selected = meta.structuredData ?? [], unsupported = selected.filter((value) => !offered.some((preset) => preset.id === value));
+  const advancedSet = [meta.favicon ? "ファビコン" : "", meta.withoutSiteFrame ? "ヘッダー・フッターなし" : "", selected.length ? "構造化データ" : ""].filter(Boolean);
   const structured = (value: string, on: boolean) => run({ type: "meta", field: "structuredData", value: on ? [...selected.filter((other) => other !== value), value] : selected.filter((other) => other !== value) });
   const image = meta.ogImage;
   // 素材の画像のまま URL 欄を空で確定しても画像は外さない。外すのは「画像を外す」。
@@ -616,14 +617,22 @@ export function PageSettings({ document, page, site, settings, field, apply, rep
           locked={targetMode && !image ? "ソーシャルカバーは原文で設定します" : undefined} clear={targetMode ? undefined : () => run({ type: "meta", field: "ogImage", value: undefined })}
           url={field("画像 URL", image && "src" in image ? image.src : "", coverUrl, "meta.ogImage.src", { placeholder: "https://… または /images/cover.jpg" })}
           alt={image && field("画像の説明", image.alt, (value) => ({ type: "meta", field: "ogImage", value: { ...image, alt: value } }), "meta.ogImage.alt")} />
-        {/* ファビコン・noindex・構造化データ・共通枠は原文で設定する。 */}
+        {/* ファビコン・noindex・構造化データ・共通のヘッダーとフッターは原文で設定する。 */}
         {!targetMode && <>
-          {field("ファビコン URL", meta.favicon ?? "", (value) => ({ type: "meta", field: "favicon", value: value || undefined }), "meta.favicon")}
           <label className="e-check"><input type="checkbox" checked={!!meta.noindex} disabled={disabled} onChange={(event) => run({ type: "meta", field: "noindex", value: event.target.checked })} />検索エンジンに表示しない</label>
-          <label className="e-check"><input type="checkbox" checked={!!meta.withoutSiteFrame} disabled={disabled} onChange={(event) => run({ type: "meta", field: "withoutSiteFrame", value: event.target.checked })} />共通の枠を表示しない</label>
+          {/* 普段は使わない設定は STUDIO の「カスタムコード ⌄」と同じく畳む。設定中のものは見出しに出す。 */}
+          {/* 中の欄に確定できない入力が残っている間は閉じない（エラーと「入力を取り消す」を見えるまま残す）。 */}
+          <details className="e-advanced" onToggle={(event) => {
+            const details = event.currentTarget;
+            if (!details.open && details.querySelector('[aria-invalid="true"], .e-problem')) details.open = true;
+          }}>
+            <summary>詳細{advancedSet.length > 0 && <small>{advancedSet.join("・")}</small>}</summary>
+          {field("ファビコン URL", meta.favicon ?? "", (value) => ({ type: "meta", field: "favicon", value: value || undefined }), "meta.favicon")}
+          <label className="e-check"><input type="checkbox" checked={!!meta.withoutSiteFrame} disabled={disabled} onChange={(event) => run({ type: "meta", field: "withoutSiteFrame", value: event.target.checked })} />サイト共通のヘッダー・フッターを表示しない</label>
           {(offered.length > 0 || unsupported.length > 0) && <><h4>構造化データ</h4>
             {offered.map((preset) => <label className="e-check" key={preset.id} title={preset.description}><input type="checkbox" checked={selected.includes(preset.id)} disabled={disabled} onChange={(event) => structured(preset.id, event.target.checked)} />{preset.label}</label>)}
             {unsupported.map((value) => <div className="e-unsupported" key={value}><span>未対応: {value}</span><button type="button" className="e-small" aria-label={`${value} を外す`} disabled={disabled} onClick={() => structured(value, false)}>外す</button></div>)}</>}
+          </details>
         </>}
       </section>
   </div>;
