@@ -55,9 +55,11 @@ export type ManagedFontStylesheet = {
   readonly families: ReadonlyMap<string, readonly string[]>;
 };
 
-/** 公開 Worker が返す、版付きの書体 CSS の path（公開 prefix の下）。 */
+/** 公開 Worker が返す、版付きの書体 CSS の path（公開 prefix の下）。前に公開した HTML が指すので残す。 */
 export const MANAGED_FONT_STYLESHEET_PATH = /^\/_niho\/fonts-([0-9a-f]{64})\.css$/u;
 export const managedFontStylesheetPath = (digest: string) => `/_niho/fonts-${digest}.css`;
+/** 公開中の書体 CSS の、版の無い path。公開 Worker は manifest の fontStylesheet が指す CSS を返す。 */
+export const MANAGED_CURRENT_FONT_STYLESHEET_PATH = "/_niho/fonts.css";
 export const managedFontStylesheetKey = (siteId: string, digest: string) => `managed-sites/${siteId}/artifacts/${digest}.css`;
 
 async function sha256Hex(value: string): Promise<string> {

@@ -251,7 +251,7 @@ test("managed public HTML uses a local system font stack without web font reques
   assert.doesNotMatch(rendered.contentSecurityPolicy + rendered.html, /google|gtag/u);
 });
 
-test("managed public HTML links one versioned site font stylesheet only on pages that use its families", async () => {
+test("managed public HTML links the site font stylesheet only on pages that use its families", async () => {
   const face = (family, url, extra = {}) => ({ family, sources: [{ url, format: "woff2" }], ...extra });
   const siteStyles = {
     tokens: { body: { type: "fontFamily", value: "KS Maru L, sans-serif" } },
@@ -280,7 +280,7 @@ test("managed public HTML links one versioned site font stylesheet only on pages
     '@font-face{font-family:"Lato";src:url("https://media.example.test/fonts/lato/c3-lato.woff2") format("woff2");}'
   ].join("\n"));
   assert.equal(stylesheet.digest, createHash("sha256").update(stylesheet.css).digest("hex"));
-  assert.ok(rendered.html.includes(`<link rel="stylesheet" href="/s/fonts/_niho/fonts-${stylesheet.digest}.css">`));
+  assert.ok(rendered.html.includes('<link rel="stylesheet" href="/s/fonts/_niho/fonts.css"></body>'));
   assert.doesNotMatch(rendered.html, /@font-face/u);
   const csp = rendered.contentSecurityPolicy.split("; ");
   // CSS はサイト共通でも、font-src はページが参照する family（KS Maru L・Nunito）のディレクトリだけ。Lato の分は開けない。
@@ -5126,23 +5126,33 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     const fontLink = document.body.lastElementChild;
     assert.equal(fontLink?.getAttribute("rel"), "stylesheet", "the font stylesheet is the last element of the body");
     const stylesheet = fontLink.getAttribute("href");
-    assert.match(stylesheet ?? "", /^\/s\/frame-site\/_niho\/fonts-[0-9a-f]{64}\.css$/u, path);
+    // 版の無い CSS を指す。書体の定義やサブセットが変わっても HTML を作り直さずに済む。
+    assert.equal(stylesheet, "/s/frame-site/_niho/fonts.css", path);
     const csp = response.headers.get("content-security-policy").split("; ");
     assert.equal(csp.find((rule) => rule.startsWith("font-src ")), "font-src https://img.example.test/fonts/v1/");
     assert.equal(csp.find((rule) => rule.startsWith("style-src ")), "style-src 'self' 'unsafe-inline'");
     const fontResponse = await lookup(stylesheet.slice("/s/frame-site".length));
     assert.equal(fontResponse.status, 200);
     assert.equal(fontResponse.headers.get("content-type"), "text/css; charset=utf-8");
-    assert.equal(fontResponse.headers.get("cache-control"), "public, max-age=31536000, immutable");
+    assert.equal(fontResponse.headers.get("cache-control"), "public, max-age=600, stale-while-revalidate=86400");
+    const etag = fontResponse.headers.get("etag");
     const fontCss = await fontResponse.text();
+    const revalidated = await h.send(PUBLIC_ORIGIN, "GET", "/s/frame-site/_niho/fonts.css", undefined, { auth: false, headers: { "If-None-Match": etag } });
+    assert.equal(revalidated.status, 304);
     assert.match(fontCss, /@font-face\{font-family:"Material Icons";font-weight:500;font-display:swap;src:url\("https:\/\/img\.example\.test\/fonts\/v1\/dd44-material-icons-500\.woff2"\) format\("woff2"\);\}/u);
     assert.match(fontCss, /@font-face\{font-family:"Font Awesome 6 Free";font-weight:900/u);
     assert.doesNotMatch(fontCss, /font-display:block|Font Awesome 6 Brands/u, "block faces are not repeated in the external stylesheet");
     assert.doesNotMatch(fontCss, /fonts\.example\.test/u);
     assert.equal((await lookup(`/_niho/fonts-${"0".repeat(64)}.css`)).status, 404);
-    // 和文のサブセットの材料として、family ごとに描く字を HTML の公開物の横に残す（枠の字を含む。配信はしない）。
     const manifestKey = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
-    const route = JSON.parse(String(h.objects.get(manifestKey))).routes.find((entry) => entry.path === path);
+    const manifest = JSON.parse(String(h.objects.get(manifestKey)));
+    // manifest が公開中の書体 CSS を指す。前に公開した HTML が指す版付きの CSS も、同じ中身を長く cache させて返す。
+    assert.equal(etag, `"${manifest.fontStylesheet}"`);
+    const versioned = await lookup(`/_niho/fonts-${manifest.fontStylesheet}.css`);
+    assert.equal(versioned.headers.get("cache-control"), "public, max-age=31536000, immutable");
+    assert.equal(await versioned.text(), fontCss);
+    // 和文のサブセットの材料として、family ごとに描く字を HTML の公開物の横に残す（枠の字を含む。配信はしない）。
+    const route = manifest.routes.find((entry) => entry.path === path);
     const fontText = JSON.parse(String(h.objects.get(route.artifactKey.replace(/\.html$/u, ".font-text-v1.json"))));
     assert.equal(fontText.v, 1);
     assert.deepEqual(Object.keys(fontText.families).sort(), ["font awesome 6 brands", "material icons"], path);
