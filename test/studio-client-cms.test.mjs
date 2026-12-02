@@ -418,7 +418,7 @@ test("Studio-native の CMS 項目は本文・参照・タグ・日時を読め�
         { key: "tags", fieldId: "tags", label: "タグ", type: "tags", placement: "side" },
         { key: "date", fieldId: "date", label: "日付", type: "datetime", placement: "side" },
       ] }] };
-  const item = { siteId: project.site.id, schemaRevision: "initial", locale: "ja", itemId: "item_morning", collectionId: "posts", revision: "rev_morning",
+  let item = { siteId: project.site.id, schemaRevision: "initial", locale: "ja", itemId: "item_morning", collectionId: "posts", revision: "rev_morning",
     values: { title: "海辺の朝", body: "<p>朝の<strong>海辺</strong>。</p>", related: ["item_other"], category: [], tags: ["朝"], date: "2026-12-01T03:00:00.000Z" } };
   const rows = [
     { id: item.itemId, title: "海辺の朝", revision: item.revision, removedAt: null, scheduleId: null, status: "draft", scheduledAt: null },
@@ -439,8 +439,15 @@ test("Studio-native の CMS 項目は本文・参照・タグ・日時を読め�
     const path = String(url).slice(endpoint.length + 1), input = JSON.parse(init.body);
     observed.push({ path, input });
     if (path === "cms.schema.read") return json(schema);
-    if (path === "cms.release.current") return json({ snapshot: null, locale: "ja", routeTableRevision: "routes_initial", collectionRoot: "/s/native/cms" });
+    if (path === "cms.release.current") return json({ snapshot: published ? { releaseId: "release_next", schema, locale: "ja",
+      items: [{ collectionId: "posts", itemId: item.itemId, revision: item.revision, values: item.values, path: null }], redirects: [] } : null,
+      locale: "ja", routeTableRevision: "routes_initial", collectionRoot: "/s/native/cms" });
     if (path === "cms.items.list") return json({ items: rows.map((row) => row.id === item.itemId && published ? { ...row, status: "published" } : row), nextCursor: null });
+    if (path === "cms.items.save") {
+      item = { ...item, revision: "rev_saved", values: input.values };
+      rows[0] = { ...rows[0], title: input.values.title, revision: "rev_saved" };
+      return json({ item });
+    }
     if (path === "cms.items.read") return json({ item, summary: { ...rows[0], status: published ? "published" : delivery === "pending" && observed.some(({ path }) => path === "cms.release.apply") ? "publishing" : "draft" } });
     if (path === "cms.release.plan") return json({ status: "ready", plan: { operationId: "release_operation", confirmationToken: "release_token" } });
     if (path === "cms.release.apply") return json({ status: "recorded", operationId: input.operationId, result: { releaseId: "release_next", locale: "ja" } });
@@ -470,10 +477,19 @@ test("Studio-native の CMS 項目は本文・参照・タグ・日時を読め�
   assert.match(date.value, /^2026-12-0[12]T\d\d:00$/u, "日時は日付と時刻の入力で出す");
   assert.equal(byText("button", "下書きを保存").disabled, true, "開いただけでは変更にしない");
 
+  const listsBeforeSave = observed.filter(({ path }) => path === "cms.items.list").length;
+  await input(document.querySelector('.studio-native-cms-item [data-field="title"] input'), "海辺の朝（改）");
+  await click(byText("button", "下書きを保存"));
+  for (let attempt = 0; attempt < 5; attempt++) await flush();
+  assert.equal(document.querySelector(".studio-native-cms-feedback")?.textContent, "下書きを保存しました。");
+  assert.ok(observed.filter(({ path }) => path === "cms.items.list").length >= listsBeforeSave + 2, "保存の後は一覧と参照の候補を読み直す");
+  assert.deepEqual([...document.querySelectorAll('.studio-native-cms-item [data-field="related"] .cw-chips li > span')].map((node) => node.textContent), ["別の記事"]);
+
   t.mock.timers.enable({ apis: ["setTimeout"] });
   await click(byText("button", "公開する"));
   for (let attempt = 0; attempt < 10; attempt++) await flush();
   assert.equal(observed.filter(({ path }) => path === "cms.release.apply").length, 1);
+  assert.equal(byText("button", "公開を取り下げる"), undefined, "反映待ちの間はまだ公開中ではない");
   assert.equal(document.querySelector(".studio-native-cms-feedback")?.textContent, "公開を反映しています。完了するとここに表示します。");
   assert.match(document.querySelector(".studio-native-cms-state").textContent, /反映中/u);
   assert.equal(byText("button", "公開する").disabled, true, "反映待ちの間は同じ項目を公開し直さない");
@@ -482,7 +498,8 @@ test("Studio-native の CMS 項目は本文・参照・タグ・日時を読め�
   await act(async () => { t.mock.timers.tick(5_000); });
   for (let attempt = 0; attempt < 10; attempt++) await flush();
   t.mock.timers.reset();
-  assert.equal(document.querySelector(".studio-native-cms-feedback")?.textContent, "「海辺の朝」の公開が完了しました。");
+  assert.equal(document.querySelector(".studio-native-cms-feedback")?.textContent, "「海辺の朝（改）」の公開が完了しました。");
   assert.match(document.querySelector(".studio-native-cms-state").textContent, /公開中/u);
   assert.equal(byText("button", "公開する").disabled, false);
+  assert.ok(byText("button", "公開を取り下げる"), "完了の後は公開中の版も読み直し、取り下げの操作を出す");
 });

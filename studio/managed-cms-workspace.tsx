@@ -223,7 +223,8 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
         : releaseMessage(state, pendingRelease.withdraw, pendingRelease.title));
       const shown = view.current;
       try {
-        await loadList(shown.collectionId, shown.deleted, undefined, controller.signal);
+        // 公開中の版（「公開を取り下げる」の表示の元）も読み直す。
+        await Promise.all([loadSettings(controller.signal), loadList(shown.collectionId, shown.deleted, undefined, controller.signal)]);
         if (shown.itemId === pendingRelease.itemId && !controller.signal.aborted) {
           const summary = (await call<ItemRead>("cms.items.read", { collectionId: shown.collectionId, itemId: shown.itemId }, false, controller.signal)).summary;
           if (!controller.signal.aborted && view.current.itemId === shown.itemId) setItemStatus(summary);
@@ -251,6 +252,16 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
     setValues(item!.values);
     setEditorEpoch((epoch) => epoch + 1);
     return true;
+  }
+  /** 項目の作成・保存・削除の後は、そのコレクションを参照先にする欄の候補（項目名）を読み直す。 */
+  function invalidateReferences(targetId: string) {
+    requestedReferences.current.delete(targetId);
+    setReferences((previous) => {
+      if (!(targetId in previous)) return previous;
+      const next = { ...previous };
+      delete next[targetId];
+      return next;
+    });
   }
   /** 参照の欄に出す候補（参照先コレクションの項目名）。参照先ごとに1回だけ全ページを読む。 */
   async function loadReferences(targetId: string) {
@@ -290,6 +301,7 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
     const next = await call<{ item: CmsItemRevision }>("cms.items.create",
       { collectionId, contractVersion: 2, expectedSchemaRevision: settings!.schema.schemaRevision }, true);
     showItem(next.item, { id: next.item.itemId, title: "", revision: next.item.revision, removedAt: null, scheduleId: null, status: "draft", scheduledAt: null });
+    invalidateReferences(collectionId);
     await loadList(collectionId, false);
   }
   async function save() {
@@ -297,6 +309,7 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
     const next = await call<{ item: CmsItemRevision }>("cms.items.save",
       { collectionId, itemId, locale, contractVersion: 2, expectedSchemaRevision: schemaRevision, expectedRevision: revision, values }, true);
     showItem(next.item, itemStatus ? { ...itemStatus, revision: next.item.revision, status: itemStatus.status === "published" ? "changed" : itemStatus.status } : null);
+    invalidateReferences(collectionId);
     await loadList(collectionId, false);
     setFeedback("下書きを保存しました。");
   }
@@ -347,6 +360,7 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
       { collectionId, itemId: summary.id, expectedRevision: summary.revision, locale: current.locale,
         contractVersion: 2, expectedSchemaRevision: schema.schemaRevision }, true);
     showItem(null);
+    invalidateReferences(collectionId);
     await loadList(collectionId, deleted);
     setFeedback(restore ? "下書きへ復元しました。" : "ごみ箱へ移しました。");
   }
