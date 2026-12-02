@@ -122,8 +122,10 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
   const approvedAssetUrls = new Set(assetManifest.map(({ url }) => new URL(url, parentOrigin).href));
   const manifest = new Map(assetManifest.map((asset) => [assetKey(asset.reference), asset]));
   // URL で置いた画像（CMS の本文など）も、同じ URL の素材の寸法が分かれば width・height を出す（読み込み前に縦横比を決める）。
-  const sizeByUrl = new Map(imageDimensions);
-  for (const { url, width, height } of assetManifest) if (width !== null && height !== null) sizeByUrl.set(url, { width, height });
+  // サイト内の path と完全な URL は、公開 origin で同じ URL にそろえて照らす。
+  const absolute = (url: string) => { try { return new URL(url, parentOrigin).href; } catch { return url; } };
+  const sizeByUrl = new Map([...imageDimensions].map(([url, size]) => [absolute(url), size] as const));
+  for (const { url, width, height } of assetManifest) if (width !== null && height !== null) sizeByUrl.set(absolute(url), { width, height });
   const resource = (value: unknown) => publicResourceSource(value, parentOrigin, policy.resourceOrigins, approvedAssetUrls);
   const resourceAttributes = ["src", "srcSet", "poster"] as const;
   const fallbackImage = (node: ElementNode): ElementNode => {
@@ -184,7 +186,7 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
     }
     if (node.tag === "img") {
       if (!node.asset && attrs && typeof attrs.src === "string" && attrs.width === undefined && attrs.height === undefined) {
-        const size = sizeByUrl.get(attrs.src);
+        const size = sizeByUrl.get(absolute(attrs.src));
         if (size) { attrs.width = size.width; attrs.height = size.height; }
       }
       const assetUrl = node.asset ? manifest.get(assetKey(node.asset))?.url : undefined;
