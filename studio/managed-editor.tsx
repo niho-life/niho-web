@@ -47,7 +47,7 @@ async function api(path: string, method: "GET" | "POST" | "PUT", body: Record<st
   if (!response.ok) {
     const source = record(value), code = typeof source.error === "string" ? source.error : "request_failed";
     throw new ManagedApiError(response.status, code, typeof source.failedUrl === "string" ? source.failedUrl : undefined,
-      typeof source.message === "string" ? source.message : undefined);
+      typeof source.message === "string" ? source.message : typeof source.reason === "string" ? source.reason : undefined);
   }
   return value;
 }
@@ -413,9 +413,12 @@ export function ManagedPublicationPanel({ siteId, catalogPath, writes, hold }: {
       await refresh(controller.signal);
       await refreshHistory(controller.signal);
     } catch (error) {
+      // 直せば公開できる入力の問題（CMS の定義の変更で移せない値など）は、その理由を出す。
       setMessage(error instanceof ManagedApiError && error.status === 409
         ? "未公開の変更の一覧が更新されました。一覧を確認してから、もう一度公開してください。"
-        : "変更を公開できませんでした。時間をおいて再読込してください。");
+        : error instanceof ManagedApiError && error.status === 422 && error.failureMessage
+          ? `公開できませんでした。${error.failureMessage}`
+          : "変更を公開できませんでした。時間をおいて再読込してください。");
       await refresh(controller.signal).catch(() => undefined);
     } finally { setBusy(false); }
   };

@@ -169,7 +169,7 @@ niho-edit --studio --origin https://studio.example --site site-id page-change --
 | `site-public-save` の独自ドメイン・noindex | すぐ効く。HTML の canonical などは次の `publish` で新しいドメインになる |
 | `cms-save` | CMS の下書き。`cms-publish` で項目ごとに公開する（英語の訳がそろっていれば英語も一緒に） |
 
-`changes` は、`publish` が公開する未公開の変更の一覧と、その版を返します。ページ（`reason` は `new`・`draft`・`path`・`visibility`）と、サイト共通の変更（`public-policy`・`public-domain`・`site-styles`・`redirects`）です。CMS の項目は含みません。`publish` は引数を取らず、この一覧の版を条件に、全 URL を用意できた後に公開 manifest を1回だけ切り替えます。どれか1つでも生成できなければ、何も切り替えません。変更が無くても実行でき、全 URL を確かめます。描画が読んだ入力が前回の公開と同じ URL は描かず、前回の生成物を使います（コード変更の後は描き直します）。成功後に同じ版で再送すると `version_conflict` になります。CMS に結び付いたページは、その言語の公開中の CMS release で描きます。
+`changes` は、`publish` が公開する未公開の変更の一覧と、その版を返します。ページ（`reason` は `new`・`draft`・`path`・`visibility`）と、サイト共通の変更（`public-policy`・`public-domain`・`site-styles`・`redirects`・`cms-schema`）です。CMS の項目は含みません。`cms-schema`（CMS の定義の変更）は、公開中の CMS の項目を、その公開中の値を新しい定義へ移して出し直します。移せない値があれば `publish` は 422 `validation_failed` と項目・欄の `reason` を出し、何も切り替えません。`publish` は引数を取らず、この一覧の版を条件に、全 URL を用意できた後に公開 manifest を1回だけ切り替えます。どれか1つでも生成できなければ、何も切り替えません。変更が無くても実行でき、全 URL を確かめます。描画が読んだ入力が前回の公開と同じ URL は描かず、前回の生成物を使います（コード変更の後は描き直します）。成功後に同じ版で再送すると `version_conflict` になります。CMS に結び付いたページは、その言語の公開中の CMS release で描きます。
 
 `publish --changed`・`--site`・`--all` とページ ID の指定は撤去しました。指定すると `publish_scope_removed` を返します。`publish --migration-all` は取込（#492）の専用で、移行記録と noindex 検証 host があるサイトだけで使えます。取り込み済みの公開版をページごとに反映し、最後に CMS 静的 route と redirect を追加します。反映中は検証 host に一部ページが見えるため、全件完了と noindex を確認するまで切り替えません。
 

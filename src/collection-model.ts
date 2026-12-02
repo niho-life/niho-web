@@ -176,6 +176,8 @@ export interface CollectionAdapter {
   /** 公開中の内容に戻す（状態が changed のとき）。 */
   discardDraft?(input: CollectionVersionedTarget, signal: AbortSignal): Promise<unknown>;
   unpublish?(input: CollectionVersionedTarget, signal: AbortSignal): Promise<unknown>;
+  /** 非公開にする確認に足す一言（例: 英語のページも非公開になる）。無い・読めないときは足さない。 */
+  unpublishNote?(input: CollectionTarget, signal: AbortSignal): Promise<string | null>;
   duplicate?(input: CollectionTarget, signal: AbortSignal): Promise<unknown>;
   /**
    * redirectTo は capabilities.redirects で公開中の項目を消すときだけ付く。無ければホストの既定（一覧へ移す）、

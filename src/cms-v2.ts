@@ -142,8 +142,9 @@ export type CmsDraftSaveInput = CmsDraftWriteInput & { readonly values: Collecti
 export type CmsMutationResult<T> = CmsOperationStatus<T> | { readonly status: "conflict" | "expired" | "invalid_confirmation" };
 export type CmsReleaseResult = { readonly releaseId: string; readonly locale: string };
 /** `cms.release.apply` は、その要求の中で公開まで終える（#528）。 */
+/** `locales` はこの適用で切り替えた言語（元の言語から外した項目は、訳の公開中の版からも外す）。 */
 export type CmsReleasePublished = { readonly status: "published"; readonly operationId: string;
-  readonly result: CmsReleaseResult & { readonly publishedAt: string } };
+  readonly result: CmsReleaseResult & { readonly publishedAt: string; readonly locales?: readonly string[] } };
 export type CmsSchemaPlan = CmsConfirmedPlan<CmsRouteBoundMigration>;
 export type CmsReleaseConfirmation = CmsConfirmedPlan<CmsReleaseProposal>;
 

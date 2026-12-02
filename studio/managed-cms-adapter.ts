@@ -5,7 +5,9 @@
  * - 取り下げと削除は CMS v2 の公開計画（`cms.release.*`）と `cms.items.remove` を使う。公開中の項目の削除は、取り下げてから消す。
  * - 画像の参照は、項目を読むときに素材ライブラリで解決して覚える（imageUrl は同期で返す）。
  * - 画像の欄の「画像を選ぶ」は、ホストの素材の画面（chooseAsset）でライブラリから選ぶか上げる。
- * - 公開は日本語と、そろっていれば英語を1回で出す（#528）。英語を出さなかった理由は公開の知らせに添える。予約公開は無い。
+ * - 公開は日本語と、そろっていれば英語を1回で出す（#528）。英語を更新しなかったときは、控えめな一文を公開の知らせに添える
+ *   （英語は公開の必須ではない。英語の訳がまだ無い項目では何も添えない）。予約公開は無い。
+ * - 非公開にすると、英語の公開中の版も一緒に外れる。英語があるときだけ、確認にその一言を足す。
  * - 本文への画像の追加は、公開の素材の許可と合わせるまで受け付けない。
  */
 import { assetKey, type AssetLibraryAdapter, type AssetReference, type LibraryAsset } from "../src/assets.js";
@@ -245,10 +247,11 @@ export function createManagedCmsAdapter(options: ManagedCmsAdapterOptions): Coll
         const published = await common.publishCmsItemNow({ siteId, collectionId, itemId }, version, operationId(signature), signal, redirect);
         settled(signature);
         if (published.status === "conflict") return conflictWithLatest(collectionId, itemId, signal);
-        // 公開はこの要求の中で完了する（#528）。応答の項目をそのまま使い、読み直さない。英語を出さなかった理由は知らせに添える。
+        // 公開はこの要求の中で完了する（#528）。応答の項目をそのまま使い、読み直さない。
+        // 英語は公開の必須ではないので、英語を更新しなかったことは控えめな一文だけにする（訳がまだ無い項目では何も出さない）。
         const item = parseCollectionItem(published.item, definition);
         await resolveImages(collectionId, item, signal);
-        const notice = published.warnings.map(({ message }) => message).join("");
+        const notice = published.warnings.some(({ code }) => code !== "translation-missing") ? "英語は更新していません。" : "";
         return { status: published.status, item, ...(notice ? { notice } : {}) };
       } catch (error) {
         if (error instanceof EditingApiClientError && error.status === 422) {
@@ -268,6 +271,11 @@ export function createManagedCmsAdapter(options: ManagedCmsAdapterOptions): Coll
         settled(signature);
         return { status: "created" as const, item };
       } catch (error) { return mapped(error); }
+    },
+
+    async unpublishNote({ collectionId, itemId }, signal) {
+      const english = await v2<{ snapshot?: { items?: { collectionId?: unknown; itemId?: unknown }[] } | null }>("cms.localization.release.current", {}, signal);
+      return english.snapshot?.items?.some((pin) => pin.collectionId === collectionId && pin.itemId === itemId) ? "英語のページも非公開になります。" : null;
     },
 
     async unpublish({ collectionId, itemId, version }, signal) {

@@ -44,7 +44,7 @@ v1 の意味は既存の通りです。v2 を使う Site の v1 の書込み入�
 3. ホストは `CmsMigrationImpact` で CMS リスト、テンプレート等への結び付けの影響と、公開予定パスの衝突を追加します。確認できる計画だけに期限付きの確認 token を発行します。計画を要求した人が owner に変わっても、別 actor はその token を使えません。owner 本人が plan と apply を行います。
 4. `cms.schema.apply` は `checkCmsSchemaApply` で token、Site、actor、期限、現在の定義と下書き、影響の変化を再確認します。ホストは同じ CAS 内で新しい定義の版と移行した下書き、操作受領記録を確定します。まだ書き込まれていない版と保存済み履歴が重複しないよう、版の採番もホストが管理します。
 
-既存の不変 release は移行で書き換えません。新しい定義で release を作る際は、その定義で検証された項目版を明示的に選びます。ホストは `CmsMigrationImpact` の結果を利用して、公開中または予約された項目への影響も計画に出せます。
+既存の不変 release は移行で書き換えません。Studio-native はサイトの公開で、公開中の release の項目の公開中の値を新しい定義へ移した新しい版（日英）で release を作り直します（項目の下書きは移行で別に移す）。新しい定義で release を作る際は、その定義で検証された項目版を明示的に選びます。ホストは `CmsMigrationImpact` の結果を利用して、公開中または予約された項目への影響も計画に出せます。
 
 ## Release
 
@@ -52,7 +52,7 @@ v1 の意味は既存の通りです。v2 を使う Site の v1 の書込み入�
 
 `planCmsRelease` は同じ Site、locale、版の項目を読んで公開用に変換します。必須値、同じ snapshot 内の参照先、削除済みの項目、スラッグ、重複 path、版付き route table の衝突を検証します。CMS route は route table の case-sensitive な path と CMS slug の大文字・小文字をそのまま保ちます。転送先は公開項目または固定 route です。転送は1回で解決し、転送元は現在の route を占有できません。固定ページ、テンプレート、予約 path、ホスト所有転送との照合は route table を通して行います。slug 変更で自動生成する転送と明示転送の合計は25,000件以下です。上限を超える計画は `invalid` を返します。公開される本文にはホストの無害化と公開素材の検査が必要です。
 
-`cms.release.apply` はサーバーで保持した確認内容を `checkCmsReleaseApply` で再構成し、元の計画と一致する場合に、その要求の中で公開まで終えます。snapshot の保存後、ページの公開と同じ準備で公開物を作り、公開版の切替・CMS の state・release 履歴・項目の公開記録・受領記録・監査を1つの D1 transaction で確定します。応答は `{ status: "published", operationId, result: { releaseId, locale, publishedAt } }` です。公開できない入力（結び付けの値・URL の衝突・公開設定）は 422 `validation_failed` と `reason`・`failedUrl`・`problems`、版の競合は 409、保存先の障害は 503 `host_failure` で、いずれも何も変えません。`cms.release.status` は互換のため残し、現在の権限を再確認して、同じ Site、actor、操作の受領記録の結果を返します（公開済みは `delivery.state: "delivered"`）。完全に同じ request の再送だけ既存結果を返します。同じ ID で異なる操作や入力を送ると conflict です。成功済みの再送は確認期限の判定より先に受領記録を確認します。
+元の言語の release から外した項目は、訳の公開中の release からも同じ確定で外します（応答の `result.locales` に切り替えた言語）。`cms.release.apply` はサーバーで保持した確認内容を `checkCmsReleaseApply` で再構成し、元の計画と一致する場合に、その要求の中で公開まで終えます。snapshot の保存後、ページの公開と同じ準備で公開物を作り、公開版の切替・CMS の state・release 履歴・項目の公開記録・受領記録・監査を1つの D1 transaction で確定します。応答は `{ status: "published", operationId, result: { releaseId, locale, publishedAt } }` です。公開できない入力（結び付けの値・URL の衝突・公開設定）は 422 `validation_failed` と `reason`・`failedUrl`・`problems`、版の競合は 409、保存先の障害は 503 `host_failure` で、いずれも何も変えません。`cms.release.status` は互換のため残し、現在の権限を再確認して、同じ Site、actor、操作の受領記録の結果を返します（公開済みは `delivery.state: "delivered"`）。完全に同じ request の再送だけ既存結果を返します。同じ ID で異なる操作や入力を送ると conflict です。成功済みの再送は確認期限の判定より先に受領記録を確認します。
 
 `planCmsSchedule`・`dueCmsSchedule`・`cancelCmsSchedule` は、予約を持つホストが項目の状態（`schedule`）を作るための型として残します。Studio-native は予約を持ちません。
 

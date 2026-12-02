@@ -114,9 +114,13 @@ export type EditingSiteMigrationScope =
 export type EditingSitePublishInput = { readonly expectedVersion: string; readonly scope?: never }
   | ({ readonly expectedVersion: string } & EditingSiteMigrationScope);
 
+/** サイトの公開を止めた入力の問題（CMS の定義の変更で移せない値など）。言語・項目・欄があれば付ける。 */
+export type EditingSitePublishProblem = { readonly message: string; readonly locale?: string; readonly collectionId?: string; readonly itemId?: string; readonly fieldId?: string };
 export type EditingSitePublishResult =
   | { readonly status: "released"; readonly urls: readonly string[]; readonly elapsedMs: number; readonly warnings: readonly EditorReleaseWarning[] }
   | { readonly status: "failed"; readonly failedUrl: string; readonly message: string }
+  /** 直せば公開できる入力の問題。HTTP 422 `validation_failed` と `reason`・`problems` で返し、何も切り替えない。 */
+  | { readonly status: "invalid"; readonly reason: string; readonly problems: readonly EditingSitePublishProblem[] }
   | { readonly status: "conflict" };
 export type EditingAuthorizationScope = { readonly siteId: string; readonly pageId?: string; readonly locale?: string; readonly collectionId?: string; readonly itemId?: string; readonly assetProvider?: string; readonly assetId?: string;
   readonly localizationItemKey?: string; readonly localizationUnitId?: string; readonly localizationJobId?: string; readonly localizationPreviewId?: string;
@@ -617,7 +621,7 @@ export const EDITING_OPERATIONS = Object.freeze([
         properties: Object.freeze({ siteId: Object.freeze({ type: "string" }), expectedVersion: versionSchema, scope: Object.freeze({ const: "migration-finalize" }) }) })
     ]) }),
     resultSchema: sitePublishResultSchema,
-    errors: Object.freeze(["authentication_required", "forbidden", "host_contract_violation", "host_failure", "invalid_request", "method_not_allowed", "not_found", "version_conflict"] as const)
+    errors: Object.freeze(["authentication_required", "forbidden", "host_contract_violation", "host_failure", "invalid_request", "method_not_allowed", "not_found", "validation_failed", "version_conflict"] as const)
   }),
   Object.freeze({
     id: "pages.change", capability: "pages.publish", method: "POST", path: "/sites/{siteId}/operations/pages.change",
@@ -1521,8 +1525,15 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
       let result: EditingSitePublishResult;
       try { result = await adapter.publishSiteNow!(actor, siteId, input); }
       catch { return fail("host_failure", 503); }
-      if (!result || typeof result !== "object" || !["released", "failed", "conflict"].includes(result.status)) return fail("host_contract_violation", 502);
+      if (!result || typeof result !== "object" || !["released", "failed", "invalid", "conflict"].includes(result.status)) return fail("host_contract_violation", 502);
       if (result.status === "conflict") return fail("version_conflict", 409);
+      if (result.status === "invalid") {
+        const problemKeys = ["message", "locale", "collectionId", "itemId", "fieldId"];
+        return typeof result.reason === "string" && result.reason.length <= 1000 && Array.isArray(result.problems) && result.problems.length <= 100
+          && result.problems.every((problem) => problem && typeof problem === "object" && Object.keys(problem).every((key) => problemKeys.includes(key))
+            && Object.values(problem).every((value) => typeof value === "string" && value.length <= 1000))
+          ? response({ error: "validation_failed", reason: result.reason, problems: result.problems }, 422) : fail("host_contract_violation", 502);
+      }
       if (result.status === "failed") {
         return typeof result.failedUrl === "string" && result.failedUrl.length <= 512
           && typeof result.message === "string" && result.message.length <= 1000 ? response(result) : fail("host_contract_violation", 502);

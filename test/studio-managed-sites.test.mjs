@@ -3523,7 +3523,7 @@ testWithD1("Studio-native CMS runs in the shared collection screen: save, publis
   assert.equal(published.status, "published", "公開はその場で完了する");
   assert.equal(published.item.status, "published");
   assert.equal(requests.filter(({ path }) => path.includes("cms.read/")).length, readsBefore, "公開の応答の項目を使い、読み直さない");
-  assert.match(published.notice, /英語の訳がまだありません。英語は公開せず、日本語だけを公開しました。/u, "英語を出さなかった理由を公開の知らせに添える");
+  assert.equal(published.notice, undefined, "英語の訳がまだ無い項目では、何も添えない（英語は公開の必須ではない）");
   assert.match(await (await site.pub("/posts/shared-screen")).text(), /共通の画面の記事/u);
   const listed = await adapter.listItems({ collectionId: "posts" }, signal);
   assert.equal(listed.items.find(({ id }) => id === itemId)?.status, "published");
@@ -3624,6 +3624,70 @@ testWithD1("the English screen's 公開する and cms-publish release Japanese a
   const refused = await publishFromEnglish({ collectionId: "posts", itemId: other.itemId });
   assert.equal(refused.error, true);
   assert.match(refused.text, /英語の訳がまだありません/u);
+});
+
+testWithD1("withdrawing a Japanese item withdraws its English page in the same commit, and a definition change re-releases both languages (#528)", async (t) => {
+  const h = await fixture(t, { cms: true }), site = await cmsSite(h, "withdraw-english");
+  const { schemaRevision } = await site.read("cms.schema.read");
+  const translate = async (draft, english, slug) => {
+    const itemKey = cmsLocalizationItemKey("posts", draft.itemId);
+    for (const unit of parseLocalizationItemResult(await site.read("cms.localization.items.read", { itemKey }), itemKey).item.units) {
+      const operationId = crypto.randomUUID();
+      await site.read("cms.localization.items.command", { itemKey, operationId, action: "set-value", unitId: unit.unitId, expectedVersion: unit.version,
+        expectedSourceVersion: draft.revision, value: unit.label === "タイトル" ? english : unit.singleLine ? slug : "English body." }, { headers: headers(operationId) });
+    }
+  };
+  const morning = await saveDraft(site, await createDraft(site, schemaRevision), "朝の海", "morning");
+  const evening = await saveDraft(site, await createDraft(site, schemaRevision), "夕方の港", "evening");
+  await translate(morning, "Morning sea", "morning-en");
+  await translate(evening, "Evening harbor", "evening-en");
+  for (const item of [morning, evening]) assert.deepEqual((await publishCmsItem(site, item)).locales, ["ja", "en"]);
+  const page = (path) => publishedSiteRequest(new Request(`${PUBLIC_ORIGIN}/s/withdraw-english${path}`, { headers: { "Cache-Control": "no-cache" } }), h.env);
+  assert.equal((await page("/en/cms/posts/morning-en")).status, 200);
+
+  // 定義の変更は、サイトの公開で日英の公開中の項目を新しい定義の release にする。訳は新しい日本語の版に結び付く。
+  const nextSchema = await applyCmsSchema(site, (definition) => {
+    definition.collections[0].fields.push({ fieldId: "subtitle", key: "subtitle", label: "副題", type: "text", placement: "main" });
+  });
+  const operations = `/api/edit/v1/sites/${site.siteId}/operations/`;
+  const pending = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200);
+  assert.ok(pending.changes.some(({ id }) => id === "cms-schema"));
+  assert.equal((await body(await h.send(MANAGEMENT_ORIGIN, "POST", operations + "site.publish", { expectedVersion: pending.version }), 200)).status, "released");
+  const japanese = (await site.read("cms.release.current")).snapshot, english = (await site.read("cms.localization.release.current")).snapshot;
+  assert.equal(japanese.schema.schemaRevision, nextSchema);
+  assert.equal(english.schema.schemaRevision, nextSchema);
+  assert.deepEqual(english.items.map(({ itemId, sourceRevision }) => [itemId, sourceRevision]),
+    japanese.items.map(({ itemId, revision }) => [itemId, revision]), "the English items follow the re-released Japanese revisions");
+  assert.match(await (await page("/en/cms/posts/morning-en")).text(), /Morning sea/u);
+  const morningKey = cmsLocalizationItemKey("posts", morning.itemId);
+  assert.equal(parseLocalizationItemResult(await site.read("cms.localization.items.read", { itemKey: morningKey }), morningKey).item.state, "reviewed",
+    "moving the published values to the new definition does not make the translation stale");
+
+  // 日本語を取り下げると、英語の公開中の版からも同じ確定で外れる（GUI の確認には一言足す）。
+  const { adapter } = managedAdapter(h, site), signal = new AbortController().signal;
+  assert.equal(await adapter.unpublishNote({ collectionId: "posts", itemId: morning.itemId }, signal), "英語のページも非公開になります。");
+  const publications = () => h.sqlite.prepare("SELECT count(*) AS count FROM managed_site_publication_history WHERE site_id = ?").get(site.siteId).count;
+  const before = publications();
+  const loaded = await adapter.loadItem({ collectionId: "posts", itemId: morning.itemId }, signal);
+  const withdrawn = await adapter.unpublish({ collectionId: "posts", itemId: morning.itemId, version: loaded.item.version }, signal);
+  assert.equal(withdrawn.status, "saved");
+  assert.equal(publications(), before + 1, "Japanese and English are withdrawn by one commit");
+  assert.equal((await page("/cms/posts/morning")).status, 404);
+  assert.equal((await page("/en/cms/posts/morning-en")).status, 404);
+  assert.deepEqual((await site.read("cms.localization.release.current")).snapshot.items.map(({ itemId }) => itemId), [evening.itemId]);
+  const sitemap = await (await page("/sitemap.xml")).text();
+  assert.doesNotMatch(sitemap, /morning/u);
+  assert.match(sitemap, /\/en\/cms\/posts\/evening-en</u);
+  const eveningHtml = await (await page("/cms/posts/evening")).text();
+  assert.match(eveningHtml, /hreflang="en" href="[^"]*\/en\/cms\/posts\/evening-en"/u);
+  assert.doesNotMatch(eveningHtml, /morning/u);
+  assert.equal(await adapter.unpublishNote({ collectionId: "posts", itemId: morning.itemId }, signal), null, "no English page is left to mention");
+  // CLI の取り下げ（cms-v2 の公開計画）も同じ。切り替えた言語を返す。
+  const current = await site.read("cms.release.current");
+  const plan = await releasePlan(site, nextSchema, current.snapshot.releaseId, []);
+  const applied = await site.read("cms.release.apply", plan);
+  assert.deepEqual(applied.result.locales, ["ja", "en"]);
+  assert.equal((await page("/en/cms/posts/evening-en")).status, 404);
 });
 
 testWithD1("Studio CMS public routes preserve uppercase slug segments", async (t) => {
@@ -5301,28 +5365,77 @@ testWithD1("CMS workspace statuses follow the published values, and CMS drafts s
   assert.deepEqual((await f.changes()).changes, []);
 });
 
-testWithD1("after a CMS definition change, items stay changed in the CMS list until each item is published", async (t) => {
-  const f = await cmsChangedFixture(t, "cms-schema-change");
-  const { site } = f;
+/** CMS の定義を保存する（GUI の「保存」・`cms-schema-save` と同じ計画と適用）。 */
+async function applyCmsSchema(site, change, replacements = []) {
   const initial = await site.read("cms.schema.read");
   const { routeTableRevision } = await site.read("cms.release.current");
   const definition = structuredClone(initial);
-  // 表示名だけを変える。項目の値は変わらないが、定義の revision は変わる。
-  definition.collections[0].fields[0].label = "題名";
+  change(definition);
   const plan = (await site.read("cms.schema.plan", { expectedSchemaRevision: initial.schemaRevision,
-    routeTableVersions: [{ locale: "ja", revision: routeTableRevision }], nextSchema: definition, replacements: [] })).plan;
-  const { result: { schemaRevision } } = await site.read("cms.schema.apply", { operationId: plan.operationId, confirmationToken: plan.confirmationToken });
+    routeTableVersions: [{ locale: "ja", revision: routeTableRevision }], nextSchema: definition, replacements })).plan;
+  return (await site.read("cms.schema.apply", { operationId: plan.operationId, confirmationToken: plan.confirmationToken })).result.schemaRevision;
+}
+
+testWithD1("a CMS definition change is published by the site publication with the published values, and items publish again afterwards (#528)", async (t) => {
+  const f = await cmsChangedFixture(t, "cms-schema-change");
+  const { h, site, lookup } = f;
+  const before = (await site.read("cms.release.current")).snapshot;
+  // 公開していない下書きの直しは、定義の変更の公開に混ぜない。
+  const draft = await saveDraft(site, f.first, "First draft only", "first");
+  const schemaRevision = await applyCmsSchema(site, (definition) => {
+    definition.collections[0].fields[0].label = "題名";
+    definition.collections[0].fields.push({ fieldId: "subtitle", key: "subtitle", label: "副題", type: "text", placement: "main" });
+  });
   const { items } = await site.read("cms.items.list", { collectionId: "posts", deleted: false });
   assert.deepEqual(items.map(({ status }) => status), ["changed", "changed"]);
-  assert.deepEqual((await f.changes()).changes, [], "the CMS definition is published with CMS items (#528 段階4b), not by the site publication yet");
-  // 定義を変えた後は、全項目を新しい定義の版でまとめて公開する（CMS の画面の公開と同じ release）。
-  const state = JSON.parse(f.h.sqlite.prepare("SELECT state_json FROM managed_cms_state WHERE site_id = ?").get(site.siteId).state_json);
-  const pins = Object.values(state.items).filter(({ removedAt }) => removedAt === null);
-  const current = (await site.read("cms.release.current")).snapshot.releaseId;
-  assert.equal((await site.read("cms.release.apply", await releasePlan(site, schemaRevision, current, pins))).status, "published");
-  assert.equal((await site.read("cms.release.current")).snapshot.schema.schemaRevision, schemaRevision);
-  const { items: republished } = await site.read("cms.items.list", { collectionId: "posts", deleted: false });
-  assert.deepEqual(republished.map(({ status }) => status), ["published", "published"]);
+  const pending = await f.changes();
+  assert.deepEqual(pending.changes, [{ kind: "shared", id: "cms-schema", label: "CMS の定義", appliesToAllPages: true }]);
+  const pointer = f.pointer();
+  const released = await body(await f.publishChanged(pending.version), 200);
+  assert.equal(released.status, "released", JSON.stringify(released));
+  assert.notEqual(f.pointer(), pointer);
+  const after = (await site.read("cms.release.current")).snapshot;
+  assert.equal(after.schema.schemaRevision, schemaRevision, "the published items are released in the new definition");
+  assert.deepEqual(after.items.map(({ itemId }) => itemId), before.items.map(({ itemId }) => itemId));
+  assert.deepEqual(after.items.map(({ values }) => values.title), before.items.map(({ values }) => values.title), "published values, not drafts");
+  assert.ok(after.items.every(({ values }) => values.subtitle === ""));
+  assert.ok(after.items.every(({ revision }, index) => revision !== before.items[index].revision && revision !== draft.revision));
+  const registered = h.sqlite.prepare("SELECT schema_revision FROM managed_cms_revisions WHERE site_id = ? AND revision = ?");
+  assert.ok(after.items.every(({ revision }) => registered.get(site.siteId, revision)?.schema_revision === schemaRevision));
+  assert.equal(h.sqlite.prepare("SELECT operation FROM managed_cms_audit WHERE site_id = ? ORDER BY rowid DESC LIMIT 1").get(site.siteId).operation, "cms.schema.published");
+  assert.doesNotMatch(await (await lookup("/")).text(), /First draft only/u);
+  assert.match(await (await lookup("/")).text(), /First post/u);
+  assert.deepEqual((await f.changes()).changes, [], "nothing is left unpublished");
+  const { items: listed } = await site.read("cms.items.list", { collectionId: "posts", deleted: false });
+  assert.deepEqual(listed.find(({ id }) => id === f.second.itemId).status, "published", "an unedited item is published in the new definition");
+  // その後は、項目ごとの公開が新しい定義の release で通る。
+  const latest = (await site.read("cms.items.read", { collectionId: "posts", itemId: f.first.itemId })).item;
+  assert.equal((await publishCmsItem(site, latest)).status, "published");
+  assert.match(await (await lookup("/")).text(), /First draft only/u);
+});
+
+testWithD1("a CMS definition change whose published values cannot move stops the site publication with the item and field (#528)", async (t) => {
+  const f = await cmsChangedFixture(t, "cms-schema-blocked");
+  const { h, site } = f;
+  // 下書きには値を入れて定義を保存できるが、公開中の値には必須の欄が無い。
+  const state = JSON.parse(h.sqlite.prepare("SELECT state_json FROM managed_cms_state WHERE site_id = ?").get(site.siteId).state_json);
+  const replacements = Object.values(state.items).map(({ collectionId, itemId }) => ({ collectionId, itemId, locale: "ja", values: { summary: "要約の下書き" } }));
+  await applyCmsSchema(site, (definition) => {
+    definition.collections[0].fields.push({ fieldId: "summary", key: "summary", label: "要約", type: "text", required: true, placement: "main" });
+  }, replacements);
+  const pending = await f.changes();
+  assert.ok(pending.changes.some(({ id }) => id === "cms-schema"));
+  const pointer = f.pointer(), releases = f.releases();
+  const cmsState = () => h.sqlite.prepare("SELECT generation, state_json FROM managed_cms_state WHERE site_id = ?").get(site.siteId);
+  const stateBefore = cmsState();
+  const refused = await body(await f.publishChanged(pending.version), 422);
+  assert.equal(refused.error, "validation_failed");
+  assert.match(refused.reason, /CMS の定義の変更を、公開中の項目に移せません。「[^」]+」の「(First post|Second post)」の「要約」/u);
+  assert.ok(refused.problems.length >= 2);
+  assert.ok(refused.problems.every(({ fieldId, locale }) => fieldId === "summary" && locale === "ja"));
+  assert.equal(f.pointer(), pointer, "nothing switches");
+  assert.equal(f.releases(), releases);
+  assert.deepEqual(cmsState(), stateBefore);
 });
 
 testWithD1("an invalid CMS draft does not block the site publication, and its own publication switches nothing", async (t) => {

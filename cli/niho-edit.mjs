@@ -868,7 +868,9 @@ async function main() {
       const pending = await apiCall(() => client.readPublicationChanges(AbortSignal.timeout(30_000)));
       result = await apiCall(() => client.publishSiteNow(pending.version, AbortSignal.timeout(SITE_PUBLISH_TIMEOUT_MS)));
     } catch (error) {
-      emit({ error: error instanceof CliError ? error.code : "unexpected_error",
+      // 直せば公開できる入力の問題（CMS の定義の変更で移せない値など）は、理由も出す。
+      const reason = error instanceof CliError && typeof error.details?.reason === "string" ? error.details.reason : undefined;
+      emit({ error: error instanceof CliError ? error.code : "unexpected_error", ...(reason ? { reason } : {}),
         elapsedMs: Math.max(0, Math.round(performance.now() - startedAt)) },
       error instanceof CliError ? error.status : null, 1, "site.publish");
       return;

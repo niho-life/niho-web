@@ -431,7 +431,7 @@ test("Studio-native の CMS 公開は、公開済みの応答で完了をすぐ�
     () => json({ error: "host_failure" }, 503),
     (body) => { published = true; return json({ status: "published", operationId: body.operationId,
       item: { ...summary(), version: revision, values: { title: "海辺の朝" } }, locales: ["ja"],
-      warnings: [{ code: "translation-missing", message: "英語の訳がまだありません。英語は公開せず、日本語だけを公開しました。" }] }); }
+      warnings: [{ code: "translation-incomplete", message: "訳の無い欄か、日本語が変わった欄があります。英語は公開せず、日本語だけを公開しました。", fieldIds: ["title"] }] }); }
   ];
   const publishBodies = [], observed = [], commonCalls = [];
   installDom(root);
@@ -496,8 +496,9 @@ test("Studio-native の CMS 公開は、公開済みの応答で完了をすぐ�
   assert.equal(new Set(ids).size, 3, "422・409 の後は別の操作 ID");
   assert.equal(ids[3], ids[2], "保存先の障害の後は、同じ操作 ID で公開し直す");
   assert.ok(publishBodies.every((body) => body.expectedVersion === revision));
-  // 公開済みの応答なら、完了をすぐ出して「公開中」にする。英語を出さなかった理由を添える（#528）。
-  assert.match(banner(), /公開しました。英語の訳がまだありません。英語は公開せず、日本語だけを公開しました。/u);
+  // 公開済みの応答なら、完了をすぐ出して「公開中」にする。英語を更新しなかったことは、強い色にせず控えめな一文だけ添える（#528）。
+  assert.equal(document.querySelector(".cw-editor .cw-banner p").textContent, "公開しました。英語は更新していません。");
+  assert.equal(document.querySelector(".cw-editor .cw-banner").getAttribute("data-tone"), "info");
   assert.equal(itemReads(), readsBeforePublish, "公開の応答の項目を使い、項目を読み直さない");
   assert.doesNotMatch(banner(), /少しかかります/u);
   assert.ok(byText("button", "公開中"), "公開中になる");

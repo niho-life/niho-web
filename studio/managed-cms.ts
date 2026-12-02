@@ -22,7 +22,7 @@ import {
   CmsStore, MAX_BODY, MAX_ITEMS, MAX_REDIRECTS, MAX_RELEASE_BODY, MAX_RETAINED_BYTES, MAX_SNAPSHOT, blobSize, cmsPathReserved, dateNow, digest,
   iso, itemBlobKey, localizationBlobKey, nowSeconds, opaque, type CmsCapability, type CmsScope, type ItemMeta, type Site
 } from "./managed-cms-store.js";
-import { collectionPath, escapeHtml, planCmsDraftRelease, previewContent, releaseContext, releaseImpacts, requestCmsStore } from "./managed-cms-release.js";
+import { collectionPath, localizationReleaseContext, planCmsDraftRelease, previewContent, releaseContext, requestCmsStore, type RequestCmsStore } from "./managed-cms-release.js";
 import { cmsLocalizedSchema, cmsLocalizationBlockingFieldIds, cmsLocalizationItem, cmsLocalizationOverview, cmsLocalizationReady, cmsLocalizationSummary, cmsLocalizationTargetLocale, type CmsLocalizationView } from "./managed-cms-localization.js";
 import { cmsDraftMatchesPublishedValues } from "./managed-cms-model.js";
 import { managedCmsPublicationBase, publishCmsRelease, type CmsReleasePublication } from "./managed-sites.js";
@@ -373,9 +373,47 @@ async function releaseOperation(store: CmsStore, site: Site, capability: CmsCapa
   const checked = checkCmsReleaseApply(siteScope(site), input, { ...plan, operation }, dateNow(),
     await releaseContext(store, site, plan.candidate.snapshot.items));
   if (checked.status !== "allowed") return json(checked, 409);
-  const { snapshot } = checked.candidate, at = dateNow();
-  return publishRelease(store, mutation!, [snapshot], { at, tokenHash: await digest(input.confirmationToken),
-    result: { status: "published", operationId: input.operationId, result: { releaseId: snapshot.releaseId, locale: snapshot.locale, publishedAt: at } } });
+  const { snapshot } = checked.candidate, at = dateNow(), scoped = requestCmsStore(store);
+  scoped.remember(snapshot);
+  // 元の言語の release から外した項目は、訳の公開中の版からも同じ確定で外す（英語だけが公開に残らないように。#528）。
+  const localized = await withdrawnTranslations(scoped, site, snapshot, at);
+  if (localized.status === "conflict") return conflict();
+  if (localized.status === "invalid") {
+    const message = localized.problems[0]?.message ?? "訳の公開中の版を更新できません。";
+    return json({ error: "validation_failed", reason: message, problems: localized.problems.slice(0, 100) }, 422);
+  }
+  const releases = [snapshot, ...(localized.status === "ready" ? [localized.snapshot] : [])];
+  const revisions = localized.status === "ready" ? localized.revisions : [];
+  await Promise.all(revisions.map((item) => scoped.put(itemBlobKey(site.siteId, item.locale, item), item)));
+  return publishRelease(scoped, mutation!, releases, { at, tokenHash: await digest(input.confirmationToken), revisions,
+    result: { status: "published", operationId: input.operationId, result: { releaseId: snapshot.releaseId, locale: snapshot.locale, publishedAt: at,
+      locales: releases.map(({ locale }) => locale) } } });
+}
+
+/**
+ * 元の言語の新しい release（`source`）に無い項目を、訳の公開中の release から外した release。外す項目が無ければ unchanged。
+ * 外した項目への参照は訳の側から外し、必須の参照が空になった訳も外す。訳の release の定義のまま計画する。
+ */
+async function withdrawnTranslations(store: RequestCmsStore, site: Site, source: CmsReleaseSnapshot, at: string): Promise<
+  | { readonly status: "unchanged" } | { readonly status: "conflict" } | { readonly status: "invalid"; readonly problems: readonly CmsProblem[] }
+  | { readonly status: "ready"; readonly snapshot: CmsReleaseSnapshot; readonly revisions: readonly CmsItemRevision[] }> {
+  let targetLocale: string;
+  try { targetLocale = cmsLocalizationTargetLocale(site.state.locale); } catch { return { status: "unchanged" }; }
+  const current = site.state.localizedReleases?.[targetLocale];
+  if (!current) return { status: "unchanged" };
+  const base = await store.snapshot(site.siteId, current.id), kept = new Set(source.items.map((pin) => cmsItemKey(pin)));
+  if (base.items.every((pin) => kept.has(cmsItemKey(pin)))) return { status: "unchanged" };
+  const others = await Promise.all(base.items.filter((pin) => kept.has(cmsItemKey(pin))).map((pin) => store.item(site.siteId, targetLocale, pin)));
+  const previous = new Set(others), resolved = resolveLocalizedReferences(base.schema, others);
+  const revisions = resolved.revisions.map((item) => previous.has(item) ? item : { ...item, revision: opaque("rev") });
+  const planningSite = { ...site, state: { ...site.state, current: { id: source.releaseId, at }, routeTableRevision: source.routeTable.revision } };
+  const context = await localizationReleaseContext(store, planningSite, targetLocale, revisions, base.schema);
+  const items = revisions.map(({ collectionId, itemId, revision }) => ({ collectionId, itemId, revision }));
+  const planned = planCmsRelease({ siteId: site.siteId, locale: targetLocale, schemaRevision: base.schema.schemaRevision,
+    routeTableRevision: context.routeTable.revision, expectedReleaseId: context.currentReleaseId, items, redirects: base.redirects }, opaque("release"), context);
+  if (planned.status === "conflict") return { status: "conflict" };
+  if (planned.status === "invalid") return { status: "invalid", problems: planned.problems };
+  return { status: "ready", snapshot: planned.proposal.snapshot, revisions: revisions.filter((item) => !previous.has(item)) };
 }
 
 function itemSummary(site: Site, draft: CmsItemRevision, meta: ItemMeta, context: EditorContext) {
@@ -523,22 +561,7 @@ async function localizationOperation(store: CmsStore, site: Site, operation: Ope
   return current ? conflictResult(current) : notFound();
 }
 
-export async function localizationReleaseContext(store: CmsStore, site: Site, targetLocale: string,
-  revisions: readonly CmsItemRevision[] = []): Promise<CmsReleaseContext> {
-  const schema = cmsLocalizedSchema(site.state.schema, targetLocale);
-  const [routeTable, publicAssets] = await Promise.all([
-    store.routeTable(site, "cms.publish", targetLocale),
-    store.publicAssets(schema, revisions)
-  ]);
-  const revisionByKey = new Map(revisions.map((item) => [cmsItemKey(item), item]));
-  return {
-    schema, locale: targetLocale, sourceLocale: site.state.locale,
-    currentReleaseId: site.state.localizedReleases?.[targetLocale]?.id ?? null, routeTable, publicAssets,
-    readRevision: (pin) => revisionByKey.get(cmsItemKey(pin)), isRemoved: () => false,
-    impact: (snapshot) => releaseImpacts(snapshot, routeTable),
-    publicRichText: ({ html }) => escapeHtml(html)
-  };
-}
+export { localizationReleaseContext };
 
 type CmsLocalizationReleasePlan =
   | { readonly status: "ready"; readonly proposal: CmsReleaseProposal; readonly revisions: readonly CmsItemRevision[];

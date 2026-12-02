@@ -69,6 +69,7 @@ const adapter: CollectionAdapter = {
 | `listItems` | `{ collectionId }` | `{ status: "ready", collectionId, items: CollectionItemSummary[] }`（`collectionId` は要求と一致） |
 | `loadItem` | `{ collectionId, itemId }` | `{ status: "ready", item }` / `not_found` |
 | `saveDraft` | `{ collectionId, itemId, version, values }` | `{ status: "saved", item }` / `{ status: "conflict", item }` / `{ status: "invalid", errors: { field, message }[] }` |
+| `unpublishNote`（任意） | `{ collectionId, itemId }` | 「非公開にする」の確認に足す一言（例: 「英語のページも非公開になります。」）か null。読めなければ足さない |
 | `publish` | `{ collectionId, itemId, version, redirect? }` | `{ status: "published" \| "publishing", item, notice? }` / conflict / invalid。`notice` は公開に添える知らせ（例: 英語を出さなかった理由）で、画面は「公開しました。」の後ろに出す |
 | `uploadImage` | `{ collectionId, file }` | リッチテキスト画像用の `{ status: "uploaded", url, width?, height? }` / rejected（`reason` は `type`・`size`・`permission`・`invalid`、本文に画像を入れられないホストは `unsupported`） |
 | `uploadAsset?` | `{ collectionId, file }` | `image` / `gallery` 項目用。`{ status: "uploaded", reference, url?, width?, height? }` / rejected。無いホストは `uploadImage` を使い、URL を値にします。 |
