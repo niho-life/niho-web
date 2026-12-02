@@ -4,14 +4,14 @@ import { useId, useMemo, useState, type KeyboardEvent, type ReactNode } from "re
 import { AlignGrid, Collapse, ColorField, FontField, PercentField, Row, Segmented, SelectField, Stepper, Toggle, UnitField, fontChoices, weightChoices, type Align, type Choice, type Pending, type RowStatus } from "./editor-fields.js";
 import { nodeAt, walkNodes, type EditorOperation, type NodePath } from "./editor-model.js";
 import type { EditorBlockRegistry } from "./editor-types.js";
-import { declarationsAt, expandBox, fieldState, resolveValue, tierForWidth, tierName, type EditorTier, type FieldState, type TierKey } from "./style-model.js";
+import { expandBox, resolveValue, tierName, type EditorTier, type FieldState, type TierKey } from "./style-model.js";
+import { differsFromWider, nodeStyleValueAt, styleWriteOperations, textStyleValueAt, widerStyleValues } from "./style-cascade.js";
 import { MotionFields, type StyleState } from "./editor-style-motion.js";
 import { styleTokenKind, textStyleProperties } from "./style-values.js";
 import type { ComponentNode, ElementNode, InstanceNode, PageDocument, PageNode, StyleProperty, StyleValue } from "./types.js";
 
 type Values = Partial<Record<StyleProperty, StyleValue | undefined>>;
 /** wide: 選んだ段から上の幅すべて（mobile first の通常の指定）。only: 次の段の手前まで。 */
-export type StyleRange = "wide" | "only";
 export type InspectorTab = "text" | "image" | "box" | "transform" | "settings";
 export type StyleInspectorProps = {
   document: PageDocument;
@@ -26,10 +26,8 @@ export type StyleInspectorProps = {
   commonOnly?: boolean;
   blocks: EditorBlockRegistry;
   tiers: readonly EditorTier[];
+  /** 編集する段。表示している幅の段（tierForWidth）を渡す。 */
   tier: TierKey;
-  setTier: (tier: TierKey) => void;
-  range: StyleRange;
-  setRange: (range: StyleRange) => void;
   width: number;
   setWidth: (width: number) => void;
   apply: (operation: EditorOperation | readonly EditorOperation[]) => string | undefined;
@@ -37,8 +35,6 @@ export type StyleInspectorProps = {
   pending: Pending;
   fieldKey: string;
   disabled: boolean;
-  /** 入力途中の値がある間は段を切り替えない。 */
-  tierLocked: boolean;
   reason: (field: string) => string | undefined;
   notify: (message: string) => void;
   /** 編集中の状態。通常以外では状態に使える見た目だけを表示し、キャンバスに強制表示する。 */
@@ -99,7 +95,7 @@ type Ui = {
   select: (property: StyleProperty, caption: string, choices: readonly Choice[], number?: boolean) => ReactNode;
 };
 
-/** 右パネルの見た目の編集。段（幅）と反映する範囲を明示して選び、指定・継承・上書き・保存前を表示する。 */
+/** 右パネルの見た目の編集。表示している幅の段を編集し（STUDIO と同じく、別の値を持たない狭い段にも効く）、この段の上書き・継承・保存前を表示する。 */
 export function StyleInspector(props: StyleInspectorProps) {
   const { document, node, path, blocks, tiers, tier, apply, preview, pending, fieldKey, disabled, reason, notify } = props;
   const uid = useId();
@@ -110,59 +106,62 @@ export function StyleInspector(props: StyleInspectorProps) {
     && targets.every((target) => { const properties = target.node.type === "component" ? blocks[target.node.block]?.styleProperties : undefined; return !properties || properties.includes(property); });
   const styleState = props.styleState ?? "normal", normal = styleState === "normal";
   const index = Math.max(0, tiers.findIndex((entry) => entry.key === tier)), current = tiers[index] ?? { key: "base" as const, start: 0, end: null, label: "基本" };
-  const tone = index === 0 ? 0 : (index - 1) % 2 + 1, higher = tiers.slice(index + 1), next = higher[0];
-  const only = props.range === "only" && !!next, shown = tierForWidth(tiers, props.width);
+  const tone = index === 0 ? 0 : (index - 1) % 2 + 1, next = tiers[index + 1], start = current.start;
   const saved = useMemo(() => {
     if (!props.saved) return undefined;
     try { return walkNodes(JSON.parse(props.saved) as PageDocument).find(({ node: entry }) => entry.type !== "text" && entry.id === node.id)?.node as ElementNode | ComponentNode | undefined; } catch { return undefined; }
   }, [props.saved, node.id]);
-  const tierOf = (key: TierKey) => tiers.find((entry) => entry.key === key);
   const styleLabel = (name: string | undefined) => name ? document.textStyles?.[name]?.label ?? name : "";
-  // 「〜だけ」は次の段の responsive にも書くため、responsive のロックも確認する。
-  const lock = (property: StyleProperty) => reason(tier === "base" ? `style.base.${property}` : "style.responsive") ?? (only ? reason("style.responsive") : undefined);
+  // 書込みは base と responsive の両方に及ぶことがある（style-cascade.ts）ので、両方のロックを確かめる。
+  const lock = (property: StyleProperty) => reason(`style.base.${property}`) ?? (tiers.length > 1 ? reason("style.responsive") : undefined);
   const key = (property: string) => `${fieldKey}-${tier}-${property}`;
-  const operation = (values: Values): EditorOperation | readonly EditorOperation[] => {
-    const operations = targets.map((target): EditorOperation => only ? { type: "styleRange", path: target.path, breakpoint: tier, until: next!.start, values } : { type: "styles", path: target.path, breakpoint: tier, values });
-    return operations.length === 1 ? operations[0]! : operations;
+  const plan = (values: Values) => targets.map((target) => styleWriteOperations(document, target.node, target.path, tiers, tier, values));
+  const combine = (operations: EditorOperation[]): EditorOperation | readonly EditorOperation[] => operations.length === 1 ? operations[0]! : operations;
+  const operation = (values: Values) => combine(plan(values).flatMap((entry) => entry.operations));
+  const set = (values: Values) => {
+    const planned = plan(values), error = apply(combine(planned.flatMap((entry) => entry.operations)));
+    // 広い段に残す値が無い欄は、広い段にも同じ値が効く。そのことを知らせる。
+    if (!error && next && planned.some((entry) => entry.spread.length)) notify(`${tierName(next)} にこの欄の値が無いため、広い幅にも同じ値を使います。`);
+    return error;
   };
-  // 表示中の幅では、今の段より上の段の値が使われて見た目が変わらないことがある。保存後にそれを案内する。
-  const announceOverride = (values: Values) => {
-    if (only) return;
-    const widths = targets.flatMap((target) => (Object.keys(values) as StyleProperty[]).flatMap((property) => fieldState(document, target.node, property, tier).overriddenAt)).filter((width) => width <= props.width);
-    if (!widths.length) return;
-    const top = Math.max(...widths), higherTier = tierOf(top);
-    notify(`この変更は${span}に保存しました。表示中の ${props.width}px では ${higherTier ? tierName(higherTier) : `${top}px〜`} の値が使われるため、見た目は変わりません。上の「表示中の段を編集」で、この幅の値を直せます。`);
+  // ⟲: この段を1つ上の段と同じ値にする。対象ごとに広い段の値が違うので、対象ごとに計画する。
+  const resetToWider = (properties: StyleProperty[]) => {
+    const operations = targets.flatMap((target) => styleWriteOperations(document, target.node, target.path, tiers, tier, widerStyleValues(document, target.node, tiers, tier, properties)).operations);
+    return operations.length ? apply(combine(operations)) : undefined;
   };
-  const set = (values: Values) => { const error = apply(operation(values)); if (!error) announceOverride(values); return error; };
+  // 欄の値は、この段で効くノードの値（狭い段の指定を含む）。ノードに値が無ければ、テキストスタイルの値を継承として出す。
+  const fieldOf = (target: ElementNode | ComponentNode | InstanceNode, property: StyleProperty): FieldState => {
+    const own = nodeStyleValueAt(target, property, start);
+    if (own !== undefined) return { own, overriddenAt: [] };
+    const value = textStyleValueAt(document, target, property, start), textStyle = target.style?.textStyle;
+    return value === undefined || !textStyle ? { overriddenAt: [] } : { inherited: { value, from: "base", via: "textStyle", textStyle }, overriddenAt: [] };
+  };
   const report = (error: string | undefined) => { if (error) notify(error); };
   const draft = (property: StyleProperty) => (value: StyleValue | undefined | null) => preview(value === null ? null : operation({ [property]: value }));
-  const statesFor = (property: StyleProperty) => targets.map((target) => fieldState(document, target.node, property, tier));
+  const statesFor = (property: StyleProperty) => targets.map((target) => fieldOf(target.node, property));
   const mixed = (property: StyleProperty) => {
     const values = statesFor(property).map((value) => JSON.stringify(resolveValue(document, value.own ?? value.inherited?.value)));
     return values.length > 1 && values.some((value) => value !== values[0]);
   };
   const state = (property: StyleProperty) => {
-    const value = fieldState(document, node, property, tier);
+    const value = fieldOf(node, property);
     if (!mixed(property)) return value;
     return { overriddenAt: value.overriddenAt };
   };
-  const effective = (property: StyleProperty) => { if (mixed(property)) return undefined; const value = fieldState(document, node, property, tier); return resolveValue(document, value.own ?? value.inherited?.value); };
+  const effective = (property: StyleProperty) => { if (mixed(property)) return undefined; const value = fieldOf(node, property); return resolveValue(document, value.own ?? value.inherited?.value); };
   const text = (value: StyleValue | undefined) => value === undefined ? undefined : typeof value === "object" ? document.tokens[value.token]?.label ?? value.token : String(value);
   function status(properties: StyleProperty[], valueLabel?: string): RowStatus {
-    const states = properties.map((property) => fieldState(document, node, property, tier)), from = states[0]!.inherited;
+    const states = properties.map((property) => fieldOf(node, property)), from = states[0]!.inherited;
     const isMixed = properties.some(mixed);
-    const source = from && (from.via === "textStyle" ? styleLabel(from.textStyle) : tierOf(from.from)?.label ?? `${from.from}px〜`);
-    const sourceLong = from && (from.via === "textStyle" ? `テキストスタイル『${styleLabel(from.textStyle)}』から継承` : `${tierOf(from.from) ? tierName(tierOf(from.from)!) : `${from.from}px〜`}から継承`);
-    const over = [...new Set(states.flatMap((entry) => entry.overriddenAt))].sort((a, b) => a - b).map((width) => tierOf(width));
+    const source = from && styleLabel(from.textStyle), sourceLong = from && `テキストスタイル『${styleLabel(from.textStyle)}』から継承`;
     const inheritedOnly = states.every((entry) => entry.own === undefined) && !!from;
     return {
-      own: properties.some((property) => statesFor(property).some((entry) => entry.own !== undefined)), lock: properties.map(lock).find(Boolean), mixed: isMixed,
-      reset: () => report(set(Object.fromEntries(properties.map((property) => [property, undefined])))),
+      // この段の上書き（STUDIO と同じ）: 1つ上の段と値が違う欄。一番広い段には無い。
+      own: targets.some((target) => properties.some((property) => differsFromWider(document, target.node, tiers, tier, property))), lock: properties.map(lock).find(Boolean), mixed: isMixed,
+      reset: () => report(resetToWider(properties)),
       inherited: !isMixed && inheritedOnly ? `継承: ${source}${valueLabel ? ` · ${valueLabel}` : ""}` : undefined,
       inheritedTitle: !isMixed && inheritedOnly ? `${sourceLong}${valueLabel ? `（${valueLabel}）` : ""}` : undefined,
-      overridden: !isMixed && over.length ? `別の値: ${over.map((entry) => entry?.label).join("・")}` : undefined,
-      overriddenTitle: !isMixed && over.length ? `${over.map((entry) => entry ? tierName(entry) : "").join("・")} では別の値` : undefined,
-      unsaved: targets.length === 1 && properties.some((property, at) => JSON.stringify(declarationsAt(saved?.style, tier)?.[property]) !== JSON.stringify(states[at]!.own))
+      unsaved: targets.length === 1 && properties.some((property, at) => JSON.stringify(saved ? nodeStyleValueAt(saved, property, start) : undefined) !== JSON.stringify(states[at]!.own))
     };
   }
   const tokenChoices = (property: StyleProperty): Choice[] => Object.entries(document.tokens).filter(([, token]) => token.type === styleTokenKind(property)).map(([name, token]) => [name, token.label ?? name]);
@@ -170,7 +169,7 @@ export function StyleInspector(props: StyleInspectorProps) {
   const parent = path.length > 1 ? nodeAt(document, path.slice(0, -1)) : null;
   const parentValue = (property: StyleProperty) => {
     if (!parent || parent.type !== "element") return undefined;
-    const field = fieldState(document, parent, property, tier);
+    const field = fieldOf(parent, property);
     return resolveValue(document, field.own ?? field.inherited?.value);
   };
   const verticalFlex = ["flex", "inline-flex"].includes(String(parentValue("display"))) &&
@@ -235,7 +234,6 @@ export function StyleInspector(props: StyleInspectorProps) {
       onChange={() => report(set({ [property]: !pressed ? on : value.own === on && resolveValue(document, value.inherited?.value) !== on ? undefined : off }))} />;
   };
   const segment = (properties: StyleProperty[], caption: string, control: ReactNode) => properties.some(can) && <Row key={key(properties.join("+"))} caption={caption} group status={status(properties)}>{control}</Row>;
-  const chooseTier = (value: TierKey) => { props.setTier(value); props.setRange("wide"); };
   const fontHint = (() => { const value = state("fontFamily").inherited?.value; return value === undefined ? undefined : typeof value === "object" ? text(value) : fontChoices.find(([name]) => name === String(value))?.[1] ?? String(value); })();
 
   const element = node.type === "element" ? node : undefined;
@@ -254,30 +252,12 @@ export function StyleInspector(props: StyleInspectorProps) {
   const styleGroups = new Map<string, typeof textStyles>();
   for (const entry of textStyles) { const origin = props.origins?.[`textStyle:${entry[0]}`] ?? ""; styleGroups.set(origin, [...(styleGroups.get(origin) ?? []), entry]); }
   const styleOptions = (entries: typeof textStyles) => entries.map(([name, style]) => <option key={name} value={name}>{style.label ?? name}</option>);
-  const span = only ? current.key === "base" ? `〜${next!.start - 1}px` : `${current.start}〜${next!.start - 1}px` : current.key === "base" ? "すべての幅" : `${current.start}px 以上`;
-  const description = only ? `${span}だけに適用。${next!.start}px 以上の見た目は変えません。`
-    : `${span}に適用。${higher.length ? current.key === "base" ? "上の幅で上書きした項目を除きます。" : `${higher.map(tierName).join("・")} で上書きした項目を除きます。` : ""}`;
-  const outside = props.width < current.start || only && props.width >= next!.start;
-  const target = props.width < current.start ? current.start : current.start === 0 ? Math.min(375, next!.start - 1) : current.start;
   const motionVisible = !slot && (["states", "appear", "hidden", "translate", "rotate", "scale", "skew", "transformOrigin", "transitionDuration", "transitionDelay", "transitionTimingFunction"] as const).some(can);
   const show = (section: InspectorTab) => !props.tab || props.tab === section;
   const appearanceExtra = slot ? undefined : props.appearanceExtra;
   return <div className="e-inspector" data-tone={tone}>
-    {normal && <div className="e-tierbar">
-      <details className="e-tier-details">
-        <summary><span className="e-tier-summary"><span title={`編集 ${tierName(current)}`}>編集 <strong>{current.label}</strong></span><span title={`表示 ${props.width}px · ${tierName(shown)}`}>表示 <strong>{props.width}px</strong></span></span><span className="e-tier-open">段・範囲</span></summary>
-        <div className="e-tier-controls">
-          <Segmented label="編集する幅" value={String(tier)} options={tiers.map((entry) => ({ value: String(entry.key), text: tierName(entry) }))} disabled={disabled || props.tierLocked}
-            onChange={(value) => chooseTier(value === "base" ? "base" : Number(value))} />
-          {next && <Segmented label="反映する範囲" className="e-range" value={only ? "only" : "wide"} disabled={disabled || props.tierLocked} onChange={props.setRange}
-            options={[{ value: "wide", text: current.key === "base" ? "すべての幅" : `${current.start}px 以上` }, { value: "only", text: current.key === "base" ? `〜${next.start - 1}px だけ` : `${current.start}〜${next.start - 1}px だけ` }]} />}
-          <p className="e-help">{description}</p>
-        </div>
-      </details>
-      {shown.key !== current.key && <button type="button" className="e-small e-follow" disabled={disabled || props.tierLocked} onClick={() => chooseTier(shown.key)}>表示中の段を編集（{tierName(shown)}）</button>}
-      {outside && <p className="e-tier-out" role="status">表示中の {props.width}px にはこの指定は反映されません
-        <button type="button" className="e-small" onClick={() => props.setWidth(target)}>{target}px で表示</button></p>}
-    </div>}
+    {normal && tiers.length > 1 && <p className="e-tierbar" role="status" title={`この幅で変えた値は、狭い幅で別の値を指定していない欄にも使います。${next ? `${tierName(next)} から上の見た目は変わりません。` : ""}`}>
+      <strong>{current.key === "base" ? `〜${next ? next.start - 1 : ""}px` : tierName(current)}</strong>{current.key !== "base" && current.label === `${current.start}px〜` && "（移行時の指定）"} を編集中</p>}
     {normal && allowed && <p className="e-help">{slot ? "この領域で変更できる見た目だけを表示しています。" : "このブロックで変更できる見た目だけを表示しています。"}</p>}
     {show("text") && normal && textual && (can("textStyle") || textStyleProperties.some(can) || can("color") || can("textAlign")) && <section className="e-sec"><h3>テキスト</h3>
       {can("textStyle") && <Row caption="テキストスタイル" htmlFor={`${uid}-ts`} status={{ unsaved: targets.length === 1 && (saved?.style?.textStyle ?? "") !== (node.style?.textStyle ?? ""), lock: reason("style.textStyle"), mixed: mixedTextStyle }}>
@@ -292,8 +272,12 @@ export function StyleInspector(props: StyleInspectorProps) {
         preview={draft("fontFamily")} pending={pending} fieldKey={key("fontFamily")} disabled={disabled || !!lock("fontFamily")} status={status(["fontFamily"], fontHint)} />}
       <div className="e-grid2">{ui.unit("fontSize", "文字サイズ", { units: ["px", "rem", "em", "%", "vw"] })}{ui.select("fontWeight", "文字の太さ", weightChoices, true)}</div>
       <div className="e-grid2">{ui.unit("lineHeight", "行間", { units: ["", "px", "%", "rem", "em"], numberUnit: "", numberLabel: "倍", keywords: [["normal", "標準"]] })}{ui.unit("letterSpacing", "字間", { units: ["px", "em", "rem"] })}</div>
-      {ui.unit("wordSpacing", "単語間隔", { units: ["px", "em", "rem"], keywords: [["normal", "標準"]] })}
-      {ui.select("fontVariantEastAsian", "日本語の字幅", [["normal", "標準"], ["proportional-width", "プロポーショナル"]])}
+      {/* 普段は使わない文字の設定は、指定が無ければ畳む（STUDIO の「なし」の小さな欄と同じ考え方）。 */}
+      {(["wordSpacing", "fontVariantEastAsian"] as const).some(can) && <Collapse key={key("text-more")} title="そのほかの文字の設定"
+        initial={(["wordSpacing", "fontVariantEastAsian"] as const).some((property) => state(property).own !== undefined)}>
+        {ui.unit("wordSpacing", "単語間隔", { units: ["px", "em", "rem"], keywords: [["normal", "標準"]] })}
+        {ui.select("fontVariantEastAsian", "日本語の字幅", [["normal", "標準"], ["proportional-width", "プロポーショナル"]])}
+      </Collapse>}
       {segment(["textAlign"], "文字揃え", <Segmented label="文字揃え" value={String(effective("textAlign") ?? "")} options={aligns} disabled={disabled || !!lock("textAlign")} onChange={(value) => report(set({ textAlign: value }))} />)}
       {(can("fontStyle") || can("textDecorationLine")) && <div className="e-actions">{toggle("fontStyle", "斜体", "italic", "normal", "I")}{toggle("textDecorationLine", "下線", "underline", "none", "U")}</div>}
     </section>}
@@ -327,10 +311,13 @@ export function StyleInspector(props: StyleInspectorProps) {
       </Collapse>}
       {can("opacity") && <PercentField key={key("opacity")} caption="不透明度" value={state("opacity").own} apply={(value) => set({ opacity: value })} preview={draft("opacity")} pending={pending} fieldKey={key("opacity")}
         disabled={disabled || !!lock("opacity")} status={status(["opacity"])} placeholder={typeof effective("opacity") === "number" ? String(Math.round(Number(effective("opacity")) * 100)) : "100"} />}
-      {ui.unit("boxShadow", "ボックスの影", { units: [], keywords: [["none", "なし"]] })}
-      {ui.unit("textShadow", "文字の影", { units: [], keywords: [["none", "なし"]] })}
-      {ui.unit("backgroundFilter", "背景画像フィルター", { units: [] })}
-      {ui.unit("outlineOffset", "アウトライン位置", { units: ["px", "rem", "em"] })}
+      {(["boxShadow", "textShadow", "backgroundFilter", "outlineOffset"] as const).some(can) && <Collapse key={key("effects")} title="影・フィルター"
+        initial={(["boxShadow", "textShadow", "backgroundFilter", "outlineOffset"] as const).some((property) => state(property).own !== undefined)}>
+        {ui.unit("boxShadow", "ボックスの影", { units: [], keywords: [["none", "なし"]] })}
+        {ui.unit("textShadow", "文字の影", { units: [], keywords: [["none", "なし"]] })}
+        {ui.unit("backgroundFilter", "背景画像フィルター", { units: [] })}
+        {ui.unit("outlineOffset", "アウトライン位置", { units: ["px", "rem", "em"] })}
+      </Collapse>}
     </section>}
     {show("box") && normal && (["position", "top", "right", "bottom", "left", "zIndex", "overflow"] as const).some(can) && <section className="e-sec"><h3>位置</h3>
       {ui.select("position", "配置の基準", positions)}
@@ -490,7 +477,8 @@ function Flow({ ui, flex, grid }: { ui: Ui; flex: boolean; grid: boolean }) {
         const own = ui.state("justifyContent");
         ui.report(ui.set({ justifyContent: !spread ? "space-between" : own.own === "space-between" && resolveValue(ui.document, own.inherited?.value) !== "space-between" ? undefined : "flex-start" }));
       }} /></>)}
-      {ui.select("alignContent", "複数行の揃え", contentAligns)}
+      {/* 複数行の揃えは折り返すときだけ効くので、折り返し・指定があるときだけ出す。 */}
+      {(ui.effective("flexWrap") === "wrap" || ui.effective("flexWrap") === "wrap-reverse" || ui.state("alignContent").own !== undefined) && ui.select("alignContent", "複数行の揃え", contentAligns)}
     </>}
     {grid && <>
       {row(["gridTemplateColumns"], "列の数", <Segmented label="列の数" options={columns} value={String(ui.effective("gridTemplateColumns") ?? "")} disabled={ui.disabled || lock("gridTemplateColumns")} onChange={(value) => ui.report(ui.set({ gridTemplateColumns: value }))} />)}

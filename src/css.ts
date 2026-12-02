@@ -337,16 +337,28 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
       }
     }
   }
+  // 公開出力は、ノード規則を段（基本 → 幅の昇順）ごとにまとめ、各段の中で宣言が同じ規則の selector を束ねる。
+  // 同じ要素に当たる規則の前後（基本 → 幅別）と文字スタイルとの前後は変わらない。キャンバスはノードごとの順のまま。
+  const tiered = !options.inlineStyleValues;
+  const baseTier: [string, string][] = [], widthTiers = new Map<number, [string, string][]>();
+  const pushBase = (selector: string, body: string) => { if (tiered) baseTier.push([selector, body]); else rules.push(`${selector}{${body}}`); };
+  const pushWidth = (minWidth: number, selector: string, body: string) => {
+    if (!tiered) { rules.push(`@media (min-width:${minWidth}px){${selector}{${body}}}`); return; }
+    let tier = widthTiers.get(minWidth);
+    if (!tier) widthTiers.set(minWidth, tier = []);
+    tier.push([selector, body]);
+  };
   function visit(nodes: PageNode[]): void {
     for (const node of nodes) {
       if (node.type === "text") continue;
       const selector = select(node.id);
       // The UA content wrapper is a flex item in modern details; fill the authored box.
-      if (node.type === "element" && node.tag === "details") rules.push(`${selector}::details-content{width:100%;min-width:0;}`);
+      if (node.type === "element" && node.tag === "details") pushBase(`${selector}::details-content`, "width:100%;min-width:0;");
       // display:contents の details は、中身の箱も contents にして親の配置に並べる。閉じているときの中身はここで隠す
       // （中身の箱が contents だと、ブラウザの既定では隠れない）。
       if (node.type === "element" && node.tag === "details" && node.style?.base?.display === "contents") {
-        rules.push(`${selector}::details-content{display:contents;}`, `${selector}:not([open])>:not(summary){display:none!important;}`);
+        pushBase(`${selector}::details-content`, "display:contents;");
+        pushBase(`${selector}:not([open])>:not(summary)`, "display:none!important;");
       }
       const isolatedBackground = [node.style?.base, ...(node.style?.responsive ?? []).map((entry) => entry.declarations)]
         .some((values) => values?.backgroundFilter !== undefined);
@@ -356,29 +368,45 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
       };
       // 遷移だけの指定は動きの規則に出すので、空の規則を残さない（旧文書の空の規則はそのまま）。
       const motionOnly = (values: StyleDeclarations) => Object.keys(values).some((property) => motion.has(property)) && !declarations(values, assets);
-      if (node.style?.base && !motionOnly(node.style.base)) rules.push(`${selector}{${isolatedBackground ? `isolation:isolate;${node.style?.base?.position ? "" : "position:relative;"}` : ""}${boxDeclarations(node.style.base, "base")}}`);
-      else if (isolatedBackground) rules.push(`${selector}{isolation:isolate;position:relative;}`);
+      if (node.style?.base && !motionOnly(node.style.base)) pushBase(selector, `${isolatedBackground ? `isolation:isolate;${node.style?.base?.position ? "" : "position:relative;"}` : ""}${boxDeclarations(node.style.base, "base")}`);
+      else if (isolatedBackground) pushBase(selector, "isolation:isolate;position:relative;");
       for (const responsive of node.style?.responsive ?? []) {
-        if (!motionOnly(responsive.declarations)) rules.push(`@media (min-width:${responsive.minWidth}px){${selector}{${boxDeclarations(responsive.declarations, `responsive-${responsive.minWidth}`)}}}`);
+        if (!motionOnly(responsive.declarations)) pushWidth(responsive.minWidth, selector, boxDeclarations(responsive.declarations, `responsive-${responsive.minWidth}`));
       }
       if (isolatedBackground) {
         const base = options.inlineStyleValues ? canvasVariableDeclarations(node.style?.base ?? {}, assets, node.id, "base", "isolatedBackground") : declarations(node.style?.base ?? {}, assets, "isolatedBackground");
-        rules.push(`${selector}::before{content:"";position:absolute;inset:0;width:100%;height:100%;border-radius:inherit;pointer-events:none;z-index:-1;${base}}`);
+        pushBase(`${selector}::before`, `content:"";position:absolute;inset:0;width:100%;height:100%;border-radius:inherit;pointer-events:none;z-index:-1;${base}`);
         for (const responsive of node.style?.responsive ?? []) {
           const body = options.inlineStyleValues ? canvasVariableDeclarations(responsive.declarations, assets, node.id, `responsive-${responsive.minWidth}`, "isolatedBackground") : declarations(responsive.declarations, assets, "isolatedBackground");
-          if (body) rules.push(`@media (min-width:${responsive.minWidth}px){${selector}::before{${body}}}`);
+          if (body) pushWidth(responsive.minWidth, `${selector}::before`, body);
         }
       }
       if (node.type === "component") for (const [slot, style] of Object.entries(node.slots ?? {}).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
         // ブロックが data-nw-slot を付けた内側の要素。繰り返すカード等、同じ領域のすべてに適用する。
         const inner = `${selector} [data-nw-slot="${slot}"]`;
-        if (style.base) rules.push(`${inner}{${options.inlineStyleValues ? canvasVariableDeclarations(style.base, assets, node.id, `slot-${slot}-base`) : declarations(style.base, assets)}}`);
-        for (const responsive of style.responsive ?? []) rules.push(`@media (min-width:${responsive.minWidth}px){${inner}{${options.inlineStyleValues ? canvasVariableDeclarations(responsive.declarations, assets, node.id, `slot-${slot}-responsive-${responsive.minWidth}`) : declarations(responsive.declarations, assets)}}}`);
+        if (style.base) pushBase(inner, options.inlineStyleValues ? canvasVariableDeclarations(style.base, assets, node.id, `slot-${slot}-base`) : declarations(style.base, assets));
+        for (const responsive of style.responsive ?? []) pushWidth(responsive.minWidth, inner, options.inlineStyleValues ? canvasVariableDeclarations(responsive.declarations, assets, node.id, `slot-${slot}-responsive-${responsive.minWidth}`) : declarations(responsive.declarations, assets));
       }
       if (node.type === "element") visit(node.children);
     }
   }
   visit(document.body);
+  if (tiered) {
+    // 宣言が同じ規則は、段の中で最初に出る位置に selector を束ねる。疑似クラス・疑似要素（":" を含む）は束ねない。
+    // ブラウザが知らない疑似要素（::details-content など）が並びに1つあると、規則全体が捨てられるため。
+    const merged = (entries: readonly [string, string][]) => {
+      const out: { selectors: string[]; body: string }[] = [], groups = new Map<string, string[]>();
+      for (const [selector, body] of entries) {
+        const selectors = selector.includes(":") ? undefined : groups.get(body);
+        if (selectors) { selectors.push(selector); continue; }
+        out.push({ selectors: [selector], body });
+        if (!selector.includes(":")) groups.set(body, out.at(-1)!.selectors);
+      }
+      return out.map(({ selectors, body }) => `${selectors.join(",")}{${body}}`);
+    };
+    rules.push(...merged(baseTier));
+    for (const minWidth of [...widthTiers.keys()].sort((a, b) => a - b)) rules.push(`@media (min-width:${minWidth}px){${merged(widthTiers.get(minWidth)!).join("")}}`);
+  }
   // 状態 → 動き（遷移・登場）→ 幅別の非表示の順。非表示は最後なので、どの段の display より優先する。
   const styled: { selector: string; nodeId: string; style: NodeStyle }[] = [];
   (function each(nodes: PageNode[]): void {

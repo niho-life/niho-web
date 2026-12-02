@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import type { BlockRegistry } from "../src/react.js";
-import type { ElementAttributes, ElementNode, EmbedDescriptor, PageDocument, PageNode, PublicImageRenderHints, PublicPropValue } from "../src/types.js";
+import type { ElementAttributes, ElementNode, EmbedDescriptor, NodeStyle, PageDocument, PageNode, PublicImageRenderHints, PublicPropValue } from "../src/types.js";
 import { assetKey, collectAssetReferences, type ResolvedAsset } from "../src/assets.js";
 import type { CmsPublicAsset } from "../src/cms-v2.js";
 import { isSafePublicUrl } from "../src/validation-utils.js";
@@ -116,6 +116,21 @@ function frameOrigin(embed: EmbedDescriptor): string | undefined {
 
 export type PublicImageDimensions = ReadonlyMap<string, { readonly width: number; readonly height: number }>;
 
+/** 画像の表示幅の見込み（sizes）。節点の幅が px なら、幅の段ごとにその値。それ以外の段は 100vw。 */
+export function layoutImageSizes(style: NodeStyle | undefined): string {
+  const px = (value: unknown) => typeof value === "number" && value > 0 ? value
+    : typeof value === "string" && /^\d+(?:\.\d+)?px$/u.test(value.trim()) ? Number.parseFloat(value) : undefined;
+  const tiers = [{ minWidth: 0, width: style?.base?.width }, ...(style?.responsive ?? []).map(({ minWidth, declarations }) => ({ minWidth, width: declarations.width }))];
+  const entries: { minWidth: number; size: string }[] = [];
+  let current: unknown;
+  for (const { minWidth, width } of tiers) {
+    if (width !== undefined) current = width;
+    const size = px(current) === undefined ? "100vw" : `${px(current)}px`;
+    if (entries.at(-1)?.size !== size) entries.push({ minWidth, size });
+  }
+  return entries.reverse().map(({ minWidth, size }) => minWidth ? `(min-width:${minWidth}px) ${size}` : size).join(", ");
+}
+
 export function planManagedPublicRender(document: PageDocument, policy: ManagedPublicPolicy, parentOrigin: string, embeds: readonly PublishedEmbed[],
   assetManifest: readonly CmsPublicAsset[] = [], studioImageOrigin?: string, imageDimensions: PublicImageDimensions = new Map()) {
   const frames = new Set<string>(), images = new Set<string>(), media = new Set<string>();
@@ -191,6 +206,17 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
       delete attrs.srcSet;
       children[children.length - 1] = { ...original, attrs };
     }
+    // picture の source も img と同じく、変換した幅別の候補にする（原寸の 1 本のままだと、その幅の画面で原寸を読む）。
+    if (node.tag === "picture") {
+      const image = children.at(-1);
+      const imageSizes = image?.type === "element" && image.tag === "img" ? imageHints[image.id]?.sizes : undefined;
+      for (const source of children) {
+        if (source.type !== "element" || source.tag !== "source" || typeof source.attrs?.srcSet !== "string") continue;
+        const url = source.attrs.srcSet, intrinsicWidth = sizeByUrl.get(absolute(url))?.width;
+        const candidates = kamakuraResponsiveImageSrcSet(url, intrinsicWidth) ?? (studioImageOrigin ? studioImageSrcSet(url, studioImageOrigin, intrinsicWidth) : null);
+        if (candidates) imageHints[source.id] = { srcSet: candidates, sizes: imageSizes ?? "100vw" };
+      }
+    }
     if (node.tag === "img") {
       if (!node.asset && attrs && typeof attrs.src === "string" && attrs.width === undefined && attrs.height === undefined) {
         const size = sizeByUrl.get(absolute(attrs.src));
@@ -199,6 +225,7 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
       const assetUrl = node.asset ? manifest.get(assetKey(node.asset))?.url : undefined;
       const imageSource = node.asset ? (resource(assetUrl) ? assetUrl : undefined) : typeof attrs?.src === "string" ? attrs.src : undefined;
       const hints: PublicImageRenderHints = {};
+      let candidateSizes = false;
       if (!attrs?.srcSet && imageSource) {
         // 画像そのものの幅（素材の記録）。分かれば、それより広い候補を出さない。
         const intrinsicWidth = (node.asset ? manifest.get(assetKey(node.asset))?.width : sizeByUrl.get(absolute(imageSource))?.width) ?? undefined;
@@ -206,10 +233,10 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
           ?? (studioImageOrigin ? studioImageSrcSet(imageSource, studioImageOrigin, intrinsicWidth) : null);
         if (candidates) {
           hints.srcSet = candidates;
-          hints.sizes = "100vw";
+          candidateSizes = true;
           if (!node.asset && attrs && typeof attrs.src === "string") attrs.src = kamakuraResponsiveImageUrl(attrs.src) ?? attrs.src;
         }
-      } else if (attrs?.srcSet) hints.sizes = "100vw";
+      } else if (attrs?.srcSet) candidateSizes = true;
 
       const hasSource = !!imageSource || typeof attrs?.srcSet === "string";
       if (region === "before-main") { /* 最初の画面にあるので既定の読み込みのまま */ }
@@ -219,6 +246,11 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
       } else if (hasSource) {
         if (attrs?.loading === undefined) hints.loading = "lazy";
         if (attrs?.decoding === undefined) hints.decoding = "async";
+      }
+      // 遅延読み込みの画像は、ブラウザが実際の表示幅で候補を選ぶ（sizes=auto）。それ以外は節点の幅から見込む。
+      if (candidateSizes) {
+        const lazy = (hints.loading ?? attrs?.loading) === "lazy";
+        hints.sizes = `${lazy ? "auto, " : ""}${layoutImageSizes(node.style)}`;
       }
       if (Object.keys(hints).length) imageHints[node.id] = hints;
     }

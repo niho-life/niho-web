@@ -27,6 +27,7 @@ export const rejectMessages: Record<CollectionUploadRejectReason | "failed", str
   size: "画像が大きすぎます。小さくしてから選び直してください。",
   permission: "画像を上げる権限がありません。",
   invalid: "画像を読み込めませんでした。別の画像を選んでください。",
+  unsupported: "本文には画像を入れられません。画像は画像の欄から選んでください。",
   failed: "画像を上げられませんでした。もう一度試してください。",
 };
 
@@ -48,6 +49,8 @@ export type FieldContext = {
   readonly imageSrc: (image: CollectionImageValue, width: number) => string | null;
   readonly upload: (file: File) => Promise<{ url: string; width?: number; height?: number } | { error: string }>;
   readonly uploadAsset: (file: File) => Promise<{ url?: string; reference?: { readonly provider: string; readonly id: string }; width?: number; height?: number } | { error: string }>;
+  /** ホストの素材の画面を開いて選ぶ（adapter.chooseAsset）。無ければ null で、ファイルを選んで上げる。 */
+  readonly chooseAsset: ((fieldKey: string) => Promise<{ reference: { readonly provider: string; readonly id: string }; url?: string; width?: number; height?: number } | { cancelled: true } | { error: string }>) | null;
   readonly references: (collectionId: string) => ReferenceCandidates;
   readonly retryReferences: (collectionId: string) => void;
   readonly renderRichText: ((props: CollectionRichTextEditorProps) => ReactNode) | undefined;
@@ -175,10 +178,18 @@ function ImageControl({ field, value, context, controlId, labelId, describedBy, 
     if (image) { setState({ busy: false, error: null }); onChange(image); }
     else setState({ busy: false, error: rejectMessages.failed });
   };
+  // ホストに素材の画面があれば、そこで選ぶ（ライブラリから選ぶ・新しく上げる）。無ければファイルを選ぶ。
+  const open = async () => {
+    if (!context.chooseAsset) { file.current?.click(); return; }
+    setState({ busy: false, error: null });
+    const result = await context.chooseAsset(field.key);
+    if ("error" in result) setState({ busy: false, error: result.error });
+    else if ("reference" in result) onChange(result.reference);
+  };
   return <div className="cw-image" data-shape={field.shape ?? "rect"} aria-busy={state.busy}>
     <span className="cw-image-preview">{src && src !== failed ? <img src={src} alt={`${field.label}の画像`} referrerPolicy="no-referrer" onError={() => setFailed(src)} /> : <span className="cw-image-empty"><Icon name="image" /><span>{value ? "表示できません" : "画像なし"}</span></span>}</span>
     <span className="cw-image-actions">
-      <button id={controlId} type="button" className="cw-button" aria-describedby={describedBy} disabled={state.busy} onClick={() => file.current?.click()}>{state.busy ? "上げています…" : value ? "画像を変える" : "画像を選ぶ"}</button>
+      <button id={controlId} type="button" className="cw-button" aria-describedby={describedBy} disabled={state.busy} onClick={() => void open()}>{state.busy ? "上げています…" : value ? "画像を変える" : "画像を選ぶ"}</button>
       {value !== null && <button type="button" className="cw-button" disabled={state.busy} onClick={() => onChange(null)} aria-label={`${field.label}を外す`}>外す</button>}
       <input ref={file} type="file" accept="image/*" hidden tabIndex={-1} aria-labelledby={labelId} onChange={(event) => void pick(event.currentTarget)} />
     </span>
@@ -262,6 +273,13 @@ function GalleryControl({ field, value, context, controlId, describedBy, onChang
       else setRowErrors((previous) => ({ ...previous, [key]: rejectMessages.failed }));
     }
   };
+  const open = async (key: string) => {
+    if (!context.chooseAsset) { files.current.get(key)?.click(); return; }
+    setRowErrors((previous) => { const next = { ...previous }; delete next[key]; return next; });
+    const result = await context.chooseAsset(field.key);
+    if ("error" in result) setRowErrors((previous) => ({ ...previous, [key]: result.error }));
+    else if ("reference" in result) update(key, { image: result.reference });
+  };
   return <div className="cw-gallery" ref={root}>
     {value.length > 0 && <ol className="cw-gallery-rows">{value.map((entry, index) => {
       const key = rows.list[index] ?? `row-missing-${index}`, number = `${index + 1} 件目`, captionId = `${controlId}-${key}-caption`;
@@ -269,7 +287,7 @@ function GalleryControl({ field, value, context, controlId, describedBy, onChang
       return <li key={key} className="cw-gallery-row" data-row={key} role="group" aria-label={`${field.label}の${number}`} aria-busy={rowBusy}>
         <div className="cw-gallery-media">
           <span className="cw-image-preview">{src ? <img src={src} alt={`${number}の画像`} referrerPolicy="no-referrer" /> : <span className="cw-image-empty"><Icon name="image" /><span>{entry.image ? "表示できません" : "画像なし"}</span></span>}</span>
-          <button type="button" className="cw-button" data-part="image" id={index === 0 ? controlId : undefined} disabled={rowBusy} aria-label={`${number}の${rowBusy ? "画像を上げています" : entry.image ? "画像を変える" : "画像を選ぶ"}`} onClick={() => files.current.get(key)?.click()}>
+          <button type="button" className="cw-button" data-part="image" id={index === 0 ? controlId : undefined} disabled={rowBusy} aria-label={`${number}の${rowBusy ? "画像を上げています" : entry.image ? "画像を変える" : "画像を選ぶ"}`} onClick={() => void open(key)}>
             {rowBusy ? "上げています…" : entry.image ? "画像を変える" : "画像を選ぶ"}</button>
           <input ref={(node) => { if (node) files.current.set(key, node); else files.current.delete(key); }} type="file" accept="image/*" hidden tabIndex={-1} aria-label={`${number}の画像`} onChange={(event) => void pick(key, event.currentTarget)} />
         </div>
