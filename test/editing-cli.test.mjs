@@ -423,6 +423,17 @@ test("niho-edit apply reports the failed operation index, reason and target node
     result: { error: "validation_failed", index: 0, reason: "text path not found", nodeId: "heading", operationId, baseVersion: "v1" } });
 });
 
+test("niho-edit publish prints the reason the host refused to publish", async () => {
+  const reason = "詳細ページの URL /articles/a が、公開中のページと重なっています。";
+  const query = `?locale=${encodeURIComponent(locale)}`;
+  const publishUrl = origin + "/api/edit/v1/sites/" + siteId + "/operations/pages.publish/" + pageId + query;
+  const result = await runSequence(["publish", pageId, "--locale", locale, "--expected-version", "v1"], [
+    { method: "POST", url: publishUrl, body: { expectedVersion: "v1", action: "publish" }, status: 422, result: { error: "validation_failed", reason } }
+  ]);
+  assert.equal(result.exitCode, 1);
+  assert.deepEqual(JSON.parse(result.stdout), { apiVersion: "v1", httpStatus: 422, operation: null, result: { error: "validation_failed", reason } });
+});
+
 test("niho-edit falls back to pages.read and resolves public URLs through pages.catalog", async () => {
   const catalogUrl = origin + "/api/edit/v1/sites/" + siteId + "/operations/pages.catalog";
   const discoverUrl = origin + "/api/edit/v1/sites/" + siteId + "/capabilities";
