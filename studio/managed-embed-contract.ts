@@ -27,8 +27,9 @@ export function parseManagedPublicPolicy(value: unknown, parentOrigin: string): 
   if (rawSeo === undefined) seo = { ...emptyManagedSiteSeoSettings(), ga4MeasurementId: typeof ga4MeasurementId === "string" ? ga4MeasurementId : null };
   if (!seo) return null;
   if (ga4MeasurementId !== undefined && ga4MeasurementId !== seo.ga4MeasurementId) return null;
-  const image = seo.defaultOgImage;
-  if (image && /^https:\/\//iu.test(image) && new URL(image).origin !== parentOrigin && !resourceOrigins.includes(new URL(image).origin)) return null;
+  for (const image of [seo.defaultOgImage, seo.favicon]) {
+    if (image && /^https:\/\//iu.test(image) && new URL(image).origin !== parentOrigin && !resourceOrigins.includes(new URL(image).origin)) return null;
+  }
   return { frameOrigins: [...frameOrigins].sort(), resourceOrigins: [...resourceOrigins].sort(), seo };
 }
 

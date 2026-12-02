@@ -1,6 +1,6 @@
 import { parseSiteStyles, type SiteFrameLocale, type SiteStyles, type SiteStylesSnapshot } from "./site-styles.js";
 import { parseSiteStylesWithFrame } from "./site-frame.js";
-import type { DesignToken, TextStyle } from "./types.js";
+import type { DesignToken, SiteFontFace, TextStyle } from "./types.js";
 import { identifier, keys, line, localeCode, record } from "./validation-utils.js";
 import { EDITOR_RELEASE_WARNING_CODES, type EditorReleaseWarning } from "./editor-types.js";
 
@@ -16,7 +16,9 @@ export type EditingSiteStylesEdit =
   | { readonly type: "delete"; readonly styleKind: EditingSiteStyleKind; readonly name: string }
   | { readonly type: "rename"; readonly styleKind: EditingSiteStyleKind; readonly from: string; readonly to: string }
   /** その言語の共通の枠を置き換える。null は枠を外す。中身は保存時に全体で検証する。 */
-  | { readonly type: "frame"; readonly locale: string; readonly value: SiteFrameLocale | null };
+  | { readonly type: "frame"; readonly locale: string; readonly value: SiteFrameLocale | null }
+  /** サイトの Web フォントの定義を丸ごと置き換える。空配列はすべて外す。中身は保存時に全体で検証する。 */
+  | { readonly type: "fonts"; readonly value: readonly SiteFontFace[] };
 
 export type EditingSiteStylesUsage = {
   readonly kind: "page" | "locale" | "component" | "presentation" | "shared" | "template" | "siteStyle";
@@ -53,7 +55,7 @@ const styleName = (value: unknown, path: string) => identifier(value, path);
 export const editingSiteStylesVersion = (value: unknown, path: string): string => line(value, path, VERSION_LIMIT);
 
 function checkedStyles(value: unknown, path: string): SiteStyles {
-  const source = record(value, path); keys(source, ["tokens", "textStyles", "frame"], path);
+  const source = record(value, path); keys(source, ["tokens", "textStyles", "frame", "fonts"], path);
   return parseSiteStylesWithFrame(source as SiteStyles);
 }
 
@@ -86,6 +88,11 @@ function parseEdit(value: unknown, index: number): EditingSiteStylesEdit {
     keys(source, ["type", "locale", "value"], path);
     return { type: "frame", locale: localeCode(source.locale, `${path}.locale`),
       value: source.value === null ? null : record(source.value, `${path}.value`) as unknown as SiteFrameLocale };
+  }
+  if (source.type === "fonts") {
+    keys(source, ["type", "value"], path);
+    if (!Array.isArray(source.value)) throw new TypeError(`${path}.value: expected font faces`);
+    return { type: "fonts", value: source.value as SiteFontFace[] };
   }
   if (source.type === "set") { keys(source, ["type", "styleKind", "name", "value"], path); return parsedSet(source, path); }
   if (source.styleKind !== "token" && source.styleKind !== "textStyle") throw new TypeError(`${path}.styleKind: invalid style kind`);
@@ -184,7 +191,7 @@ export function parseEditingSiteStylesPublishResponse(value: unknown, expectedVe
 /** Rename one local definition and its references inside the draft style library. */
 export function renameSiteStyle(styles: SiteStyles, styleKind: EditingSiteStyleKind, fromValue: string, toValue: string): SiteStyles {
   const renamed = renameStyleDefinitions(styles, styleKind, fromValue, toValue);
-  return styles.frame ? { ...renamed, frame: styles.frame } : renamed;
+  return { ...renamed, ...(styles.frame ? { frame: styles.frame } : {}), ...(styles.fonts ? { fonts: styles.fonts } : {}) };
 }
 function renameStyleDefinitions(styles: SiteStyles, styleKind: EditingSiteStyleKind, fromValue: string, toValue: string): SiteStyles {
   const current = parseSiteStyles(styles), from = styleName(fromValue, "$rename.from"), to = styleName(toValue, "$rename.to");
@@ -248,5 +255,6 @@ export function siteStylesEdits(before: SiteStyles, after: SiteStyles, renames: 
   for (const locale of new Set([...Object.keys(oldFrame), ...Object.keys(nextFrame)])) {
     if (JSON.stringify(oldFrame[locale]) !== JSON.stringify(nextFrame[locale])) edits.push({ type: "frame", locale, value: nextFrame[locale] ?? null });
   }
+  if (JSON.stringify(old.fonts ?? []) !== JSON.stringify(next.fonts ?? [])) edits.push({ type: "fonts", value: next.fonts ?? [] });
   return edits;
 }

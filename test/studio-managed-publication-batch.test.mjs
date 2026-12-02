@@ -7,7 +7,7 @@ const { outputFiles: [bundle] } = await build({
   entryPoints: [fileURLToPath(new URL("../studio/managed-publication.ts", import.meta.url))],
   bundle: true, format: "esm", platform: "node", target: "node22", write: false
 });
-const { parsePublishedSiteManifest, preparePublishedSiteBatch } =
+const { parsePublishedSiteManifest, preparePublishedManifest, preparePublishedSiteBatch } =
   await import("data:text/javascript;base64," + Buffer.from(bundle.contents).toString("base64"));
 
 function fixture() {
@@ -147,4 +147,45 @@ test("the manifest records the CMS releases a publication used and keeps them wh
   }
   await assert.rejects(preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "third", expectedVersion: carried.manifestVersion,
     currentManifestKey: carried.manifestKey, replacePages: [], routes: [], cmsReleases: { ja: "bad id" } }), /CMS releases/u);
+});
+
+test("the public reader ignores fields a later version adds and still checks the fields it knows", async () => {
+  const { bucket, objects } = fixture();
+  const published = await preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "first", publicBaseUrl: "https://sites.example/s/site_example",
+    routes: [{ ...route(retained, "/keep"), embeds: [{ refId: "emb_" + "a".repeat(32), src: "https://embed.example/form" }] }],
+    redirects: [{ locale: "ja", fromPath: "/old", toPath: "/keep" }] });
+  const manifest = parsePublishedSiteManifest(JSON.parse(objects.get(published.manifestKey)), siteId);
+  assert.ok(manifest);
+  const later = { ...manifest, laterField: { any: "value" }, cmsReleases: { ja: "release_ja", en: "release_en" },
+    routes: manifest.routes.map((entry) => ({ ...entry, laterRouteField: 1, embeds: entry.embeds.map((embed) => ({ ...embed, laterEmbedField: true })) })),
+    redirects: manifest.redirects.map((redirect) => ({ ...redirect, laterRedirectField: "x" })),
+    discoveryFiles: manifest.discoveryFiles.map((file) => ({ ...file, laterFileField: 2 })) };
+  const read = parsePublishedSiteManifest(later, siteId);
+  assert.ok(read, "a rolled-back public Worker still serves a manifest written by a later Studio");
+  assert.deepEqual(read, { ...manifest, cmsReleases: { ja: "release_ja", en: "release_en" } }, "unknown fields are dropped");
+  for (const cmsReleases of [[], { ja: "bad id" }, { "not a locale": "release_ja" }, { ja: 1 }]) {
+    assert.equal(parsePublishedSiteManifest({ ...later, cmsReleases }, siteId), null, JSON.stringify(cmsReleases));
+  }
+  assert.equal(parsePublishedSiteManifest({ ...later, robotsPolicy: "sometimes" }, siteId), null, "known fields stay strict");
+  assert.equal(parsePublishedSiteManifest({ ...later, routes: [{ ...later.routes[0], noindex: "yes" }] }, siteId), null);
+  const { routes: _routes, ...withoutRoutes } = later;
+  assert.equal(parsePublishedSiteManifest(withoutRoutes, siteId), null, "required fields stay required");
+});
+
+test("rewriting a manifest for new redirects keeps every known field, including ones a later Studio writes", async () => {
+  const { bucket, objects } = fixture();
+  const published = await preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "first", siteName: "Example",
+    publicBaseUrl: "https://sites.example/s/site_example", routes: [route(retained, "/keep")] });
+  // 後の版の Studio が書いた manifest（言語ごとの CMS release と、この版が知らない項目を持つ）。
+  const written = { ...JSON.parse(objects.get(published.manifestKey)), cmsReleases: { ja: "release_ja" }, laterField: 1 };
+  objects.set(published.manifestKey, JSON.stringify(written));
+  const rewritten = await preparePublishedManifest({ bucket, siteId, publicationId: "second", expectedVersion: published.manifestVersion,
+    currentManifestKey: published.manifestKey, publicBaseUrl: "https://sites.example/s/site_example",
+    redirects: [{ locale: "ja", fromPath: "/old", toPath: "/keep" }] });
+  const manifest = JSON.parse(objects.get(rewritten.manifestKey));
+  assert.deepEqual(manifest.cmsReleases, { ja: "release_ja" }, "the per-language CMS releases survive a redirect change");
+  assert.equal(manifest.siteName, "Example");
+  assert.deepEqual(manifest.redirects, [{ locale: "ja", fromPath: "/old", toPath: "/keep" }]);
+  assert.equal(manifest.publicationId, "second");
+  assert.equal(Object.hasOwn(manifest, "laterField"), false, "a field this version does not know is not carried");
 });

@@ -209,6 +209,24 @@ async function body(response, status) {
   return value;
 }
 
+test("managed public head resizes migrated OG images and falls back to the site favicon", async () => {
+  const media = "https://kamakura-media.niho.life";
+  const db = { prepare() { return { bind() { return this; }, async all() { return { success: true, results: [] }; } }; } };
+  const policy = { ...emptyManagedPublicPolicy(), resourceOrigins: [media], seo: { ...emptyManagedPublicPolicy().seo, favicon: `${media}/studio/os-assets/site-icon` } };
+  const render = (meta) => renderManagedPage({ db, policy, origin: PUBLIC_ORIGIN, prefix: "", path: "/", alternatePath: "/", publicPath: "/", siteName: "Head test", embeds: [],
+    document: { schemaVersion: 1, siteId: "head-test", pageId: "home", locale: "en", revision: 1, title: "Head test", tokens: {}, body: [], meta } });
+  const migrated = await render({ ogImage: { src: `${media}/studio/os-assets/d2da006e-46eb-41db-a5a2-cb7b4e9159f3`, alt: "" } });
+  assert.ok(migrated.html.includes(`<meta property="og:image" content="${media}/cdn-cgi/image/width=1200,format=auto/studio/os-assets/d2da006e-46eb-41db-a5a2-cb7b4e9159f3">`));
+  assert.ok(migrated.html.includes('<meta property="og:locale" content="en_US">'));
+  assert.ok(migrated.html.includes(`<link rel="icon" href="${media}/studio/os-assets/site-icon">`));
+  assert.ok(migrated.html.includes(`<link rel="apple-touch-icon" href="${media}/studio/os-assets/site-icon">`));
+  assert.match(migrated.contentSecurityPolicy, /img-src https:\/\/kamakura-media\.niho\.life;/u);
+  const animated = await render({ ogImage: { src: `${media}/studio/os-assets/loop.gif`, alt: "" }, favicon: `${media}/studio/os-assets/page-icon` });
+  assert.ok(animated.html.includes(`<meta property="og:image" content="${media}/studio/os-assets/loop.gif">`));
+  assert.ok(animated.html.includes(`<link rel="icon" href="${media}/studio/os-assets/page-icon">`));
+  assert.ok(!animated.html.includes("site-icon"));
+});
+
 test("managed HTML SEO checks flag a missing alt attribute and accept intentional empty alt", () => {
   const inspect = (html) => inspectManagedHtmlSeo(html, { locale: "ja", pageUrl: "https://studio.example/page", knownPaths: ["/page"] });
   assert.deepEqual(inspect('<img src="/decorative.svg" alt="">'), []);
@@ -223,6 +241,43 @@ test("managed public HTML uses a local system font stack without web font reques
   assert.match(rendered.html, /<style>html\{font-family:system-ui,-apple-system,BlinkMacSystemFont/u);
   assert.match(rendered.contentSecurityPolicy, /font-src 'none'/u);
   assert.doesNotMatch(rendered.html, /@font-face|text-decoration:none/u);
+  // GA4 の測定 ID が無いサイトには Google の接続先を足さない。
+  assert.doesNotMatch(rendered.contentSecurityPolicy + rendered.html, /google|gtag/u);
+});
+
+test("managed public HTML loads only the site fonts a page uses from allowed origins", async () => {
+  const face = (family, url, extra = {}) => ({ family, sources: [{ url, format: "woff2" }], ...extra });
+  const siteStyles = {
+    tokens: { body: { type: "fontFamily", value: "KS Maru L, sans-serif" } },
+    textStyles: { label: { base: { fontFamily: "Nunito" }, responsive: [{ minWidth: 960, declarations: { fontFamily: { token: "body" } } }] } },
+    fonts: [
+      face("KS Maru L", "https://media.example.test/fonts/v1/a1-maru-0.woff2", { unicodeRange: "U+3041-3096", display: "swap" }),
+      face("KS Maru L", "https://media.example.test/fonts/v1/a1-maru-1.woff2", { unicodeRange: "U+4E00-4E10", display: "swap" }),
+      face("Nunito", "https://media.example.test/fonts/v2/nunito.woff2?v=b2", { weight: 700 }),
+      face("Lato", "https://media.example.test/fonts/v1/c3-lato.woff2"),
+      face("Nunito", "https://other.example.test/nunito.woff2", { weight: 500 })
+    ]
+  };
+  const document = { schemaVersion: 1, siteId: "font-test", pageId: "home", locale: "ja", revision: 1, title: "Font test", tokens: {}, body: [
+    { type: "element", id: "label", tag: "p", style: { textStyle: "label" }, children: [{ type: "text", text: "ひらがな" }] }
+  ] };
+  const db = { prepare() { return { bind() { return this; }, async all() { return { success: true, results: [] }; } }; } };
+  const policy = { ...emptyManagedPublicPolicy(), resourceOrigins: ["https://media.example.test"] };
+  const rendered = await renderManagedPage({ db, document, policy, siteStyles, origin: PUBLIC_ORIGIN,
+    prefix: "", path: "/", alternatePath: "/", publicPath: "/", siteName: "Font test", embeds: [] });
+  const faces = rendered.html.match(/@font-face\{[^}]*\}/gu);
+  assert.deepEqual(faces, [
+    '@font-face{font-family:"KS Maru L";font-display:swap;unicode-range:U+3041-3096;src:url("https://media.example.test/fonts/v1/a1-maru-0.woff2") format("woff2");}',
+    '@font-face{font-family:"KS Maru L";font-display:swap;unicode-range:U+4E00-4E10;src:url("https://media.example.test/fonts/v1/a1-maru-1.woff2") format("woff2");}',
+    '@font-face{font-family:"Nunito";font-weight:700;src:url("https://media.example.test/fonts/v2/nunito.woff2?v=b2") format("woff2");}'
+  ]);
+  assert.equal(rendered.contentSecurityPolicy.split("; ").find((rule) => rule.startsWith("font-src ")),
+    "font-src https://media.example.test/fonts/v1/ https://media.example.test/fonts/v2/");
+
+  const withoutPolicy = await renderManagedPage({ db, document, policy: emptyManagedPublicPolicy(), siteStyles, origin: PUBLIC_ORIGIN,
+    prefix: "", path: "/", alternatePath: "/", publicPath: "/", siteName: "Font test", embeds: [] });
+  assert.doesNotMatch(withoutPolicy.html, /@font-face/u);
+  assert.match(withoutPolicy.contentSecurityPolicy, /font-src 'none'/u);
 });
 
 test("managed public HTML resets the body margin and applies the migrated reset to framed pages", async () => {
@@ -318,6 +373,22 @@ testWithD1("managed site styles persist per site, publish by pointer, and block 
   assert.equal(afterPublish.published.version, saved.version);
   assert.deepEqual(afterPublish.published.styles.tokens.brand, token);
   assert.deepEqual(afterPublish.draft.styles.tokens.brand, token);
+});
+
+test("published pages prioritize the first image in main and keep the shared header images eager", () => {
+  const image = (id) => ({ type: "element", id, tag: "img", attrs: { src: `https://images.example.test/${id}.jpg`, alt: id }, children: [] });
+  const document = { schemaVersion: 1, siteId: "site", pageId: "home", locale: "ja", revision: 1, title: "画像", tokens: {}, body: [
+    { type: "element", id: "header", tag: "header", children: [image("logo"), image("logo-text")] },
+    { type: "element", id: "main", tag: "main", children: [{ type: "element", id: "hero-box", tag: "div", children: [image("hero")] }, image("second")] },
+    { type: "element", id: "footer", tag: "footer", children: [image("footer-logo")] }
+  ] };
+  const policy = emptyManagedPublicPolicy();
+  policy.resourceOrigins = ["https://images.example.test"];
+  const plan = planManagedPublicRender(document, policy, "https://site.example.test", []);
+  const rendered = new JSDOM(renderPageToHtml(plan.document, managedPublicBlocks, { imageHints: plan.imageHints })).window.document;
+  const hints = (id) => { const node = rendered.querySelector(`[data-nw-node="${id}"]`); return [node.getAttribute("fetchpriority"), node.getAttribute("loading")]; };
+  assert.deepEqual(["logo", "logo-text", "hero", "second", "footer-logo"].map(hints),
+    [[null, null], [null, null], ["high", null], [null, "lazy"], [null, "lazy"]]);
 });
 
 test("published Kamakura images select a request-sized version and negotiated modern format", async () => {
@@ -614,7 +685,10 @@ testWithD1("published page permits only approved embeds and serves NIHO connecti
   assert.ok(html.includes(`data-managed-embed-ref="${refId}"`));
   assert.ok(html.includes(PUBLIC_EMBED_SCRIPT) && html.includes(PUBLIC_PRESENTATION_SCRIPT));
   assert.match(csp, /frame-src https:\/\/calendar\.example\.test https:\/\/lottie\.host https:\/\/niho\.life https:\/\/www\.youtube-nocookie\.com/u);
-  assert.match(csp, /img-src 'self' https:\/\/\*\.google-analytics\.com https:\/\/images\.example\.test https:\/\/www\.googletagmanager\.com;/u);
+  // GA4 は Google タグの公式の CSP 指定に合わせる。
+  assert.match(csp, /script-src 'sha256-[^' ]+' https:\/\/\*\.googletagmanager\.com https:\/\/sites\.example\/_niho\/[^;]+;/u);
+  assert.match(csp, /img-src 'self' https:\/\/\*\.google-analytics\.com https:\/\/\*\.googletagmanager\.com https:\/\/images\.example\.test;/u);
+  assert.match(csp, /connect-src 'self' https:\/\/\*\.analytics\.google\.com https:\/\/\*\.google-analytics\.com https:\/\/\*\.googletagmanager\.com https:\/\/analytics\.google\.com;/u);
   assert.match(csp, /media-src https:\/\/video\.example\.test;/u);
   assert.match(csp, /font-src 'none';/u);
   assert.doesNotMatch(csp, /unused\.example\.test|vimeo\.com|denied\.example\.test|fonts\.example\.test|https:(?:[ ;]|$)|https:\/\/\*\.google\.com/u);
@@ -844,7 +918,7 @@ testWithD1("managed SEO renders alternates and JSON-LD, publishes discovery file
   assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", redirectsPath,
     { redirects: [], expectedVersion: initialRedirects.version })).status, 409, "redirect edits use version checking");
   const seoSettings = {
-    siteName: "SEO Site Name", description: "サイト共通の説明", defaultOgImage: "/images/site-og.png",
+    siteName: "SEO Site Name", description: "サイト共通の説明", defaultOgImage: "/images/site-og.png", favicon: "/images/icon.png",
     verificationTags: [{ name: "google-site-verification", content: "verify-code-123" }],
     organization: { name: "SEO Organization", url: "https://organization.example", logo: "https://organization.example/logo.png", sameAs: ["https://social.example/organization"] },
     robotsPolicy: "index", ga4MeasurementId: "G-SEO12345"
@@ -853,6 +927,8 @@ testWithD1("managed SEO renders alternates and JSON-LD, publishes discovery file
     expectedVersion: cliRead.version, settings: { ...seoSettings, defaultOgImage: "/images/og.png#fragment" }
   });
   assert.equal(invalidSeo.status, 422, "OG images cannot include URL fragments");
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "POST", seoPath, { expectedVersion: cliRead.version,
+    settings: { ...seoSettings, favicon: "javascript:alert(1)" } })).status, 422, "favicons must be safe public URLs");
   const savedSeo = await body(await h.send(MANAGEMENT_ORIGIN, "PUT", cliSeoPath.replace("site.seo.read", "site.seo.save"),
     { expectedVersion: cliRead.version, settings: seoSettings }, { cli: true, headers: { "X-Studio-CMS-Version": "2" } }), 200);
   assert.deepEqual(savedSeo.settings, seoSettings);
@@ -909,6 +985,8 @@ testWithD1("managed SEO renders alternates and JSON-LD, publishes discovery file
   assert.match(html, /<meta name="google-site-verification" content="verify-code-123">/u);
   assert.match(html, /<meta property="og:site_name" content="SEO Site Name">/u);
   assert.match(html, /<meta property="og:image" content="https:\/\/sites\.example\/s\/seo-fixture\/images\/site-og\.png">/u);
+  assert.match(html, /<meta property="og:locale" content="ja_JP">/u);
+  assert.match(html, /<link rel="icon" href="https:\/\/sites\.example\/s\/seo-fixture\/images\/icon\.png"><link rel="apple-touch-icon" href="https:\/\/sites\.example\/s\/seo-fixture\/images\/icon\.png">|<link rel="icon" href="https:\/\/sites\.example\/s\/seo-fixture\/images\/icon\.png">\n<link rel="apple-touch-icon" href="https:\/\/sites\.example\/s\/seo-fixture\/images\/icon\.png">/u);
   assert.match(html, /G-SEO12345/u);
   assert.match(html, /<meta name="description" content="日本語の説明">/u);
   const sitemap = await (await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/sitemap.xml`)).text();
@@ -4785,9 +4863,16 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     style: { base: { fontFamily: "Material Icons" } } });
   frame.footer[0].children.push({ ...frameElement("site-social", "a", frameText("\uf16d"), { href: "/social", "aria-label": "Instagram" }),
     style: { textStyle: "social-icon", base: { textDecorationLine: "underline" } } });
+  const font = (family, file, weight = 400) => ({ family, sources: [{ url: `https://img.example.test/fonts/v1/${file}`, format: "woff2" }], weight, display: "block" });
+  const fonts = [font("Material Icons", "aa11-material-icons.woff2"), font("Font Awesome 6 Brands", "bb22-fa-brands.woff2"),
+    font("Font Awesome 6 Free", "cc33-fa-solid.woff2", 900),
+    { family: "Material Icons", sources: [{ url: "https://fonts.example.test/material.woff2", format: "woff2" }], weight: 700 }];
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", stylesPath + ".edit", { expectedVersion: initial.draft.version,
+    edits: [{ type: "fonts", value: [{ family: "Bad", sources: [{ url: "https://img.example.test/a.css", format: "css" }] }] }] })).status, 422);
   const saved = await body(await h.send(MANAGEMENT_ORIGIN, "PUT", stylesPath + ".edit",
-    { expectedVersion: initial.draft.version, edits: [{ type: "frame", locale: "ja", value: frame }] }), 200);
+    { expectedVersion: initial.draft.version, edits: [{ type: "frame", locale: "ja", value: frame }, { type: "fonts", value: fonts }] }), 200);
   assert.equal(saved.status, "saved", JSON.stringify(saved));
+  assert.deepEqual(saved.styles.fonts, fonts);
   assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", stylesPath + ".edit",
     { expectedVersion: saved.version, edits: [{ type: "frame", locale: "ja", value: { header: [frameElement("bad", "script", [])], footer: [] } }] })).status >= 400, true);
   const missingTrigger = jaFrame(); missingTrigger.overlays[0].triggerIds = ["missing-trigger"];
@@ -4810,11 +4895,12 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     const css = [...document.querySelectorAll("style")].map((tag) => tag.textContent).join("\n");
     assert.ok(css.includes(`[data-nw-scope="${scope}"] :where(a){color:inherit;text-decoration:none}`));
     assert.match(css, /\[data-nw-node="nwframe-f-site-social"\]\{text-decoration-line:underline;\}/u);
-    assert.match(css, /@font-face\{font-family:"Material Icons"/u);
+    // 使う family の、許可済み origin の定義だけを出す。
+    assert.match(css, /@font-face\{font-family:"Material Icons";font-weight:400;font-display:block;src:url\("https:\/\/img\.example\.test\/fonts\/v1\/aa11-material-icons\.woff2"\) format\("woff2"\);\}/u);
     assert.match(css, /@font-face\{font-family:"Font Awesome 6 Brands"/u);
-    assert.doesNotMatch(css, /@font-face\{font-family:"Font Awesome 6 Free"/u);
+    assert.doesNotMatch(css, /@font-face\{font-family:"Font Awesome 6 Free"|fonts\.example\.test/u);
     assert.equal(response.headers.get("content-security-policy").split("; ").find((rule) => rule.startsWith("font-src ")),
-      "font-src https://kamakura-media.niho.life/niho-web/fonts/v1/8265f64786397d6b-material-icons-latin-400-normal.woff2 https://kamakura-media.niho.life/niho-web/fonts/v1/d7236a19bf23cbb2-fa-brands-400.woff2");
+      "font-src https://img.example.test/fonts/v1/");
     assert.deepEqual([...root.children].map((child) => child.getAttribute("data-nw-node")), ["nwframe-h-site-header", "nwframe-main", "nwframe-f-site-footer", "nwframe-o-0"]);
     assert.equal(root.hasAttribute("data-nw-frame"), true);
     assert.equal(root.querySelector("main")?.getAttribute("data-nw-node"), "nwframe-main");
@@ -4901,6 +4987,77 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
   assert.equal(english2.status, "saved");
   assert.equal((await publishChanged()).status, "released");
   assert.match(await (await lookup("/en")).text(), /nwframe-root[\s\S]*English header[\s\S]*English page/u);
+});
+
+testWithD1("published links follow the page language and hrefLang links switch to the same page in another language", async (t) => {
+  const h = await fixture(t);
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Locale links", slug: "locale-links", locale: "ja" }), 201);
+  const editor = "/api/projects/" + site.projectId + "/sites/" + site.siteId + "/editor";
+  const operations = "/api/edit/v1/sites/" + site.siteId + "/operations/";
+  const admin = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, operations + path, input);
+  const change = (input) => pageChange((method, path, value) => h.send(MANAGEMENT_ORIGIN, method, editor + path, value), input);
+  const page = async (locale, title, path, children) => {
+    const created = (await change({ action: "create", siteId: site.siteId, locale, title, path })).page;
+    const draft = await body(await admin("GET", `pages.read/${created.pageId}?locale=${locale}`), 200);
+    await body(await admin("PUT", `pages.save/${created.pageId}?locale=${locale}`, { expectedVersion: draft.version,
+      document: { ...draft.document, body: [frameElement(`${created.pageId}-body`, "p", children)] } }), 200);
+    return created;
+  };
+  await page("ja", "About", "/about", frameText("会社"));
+  await page("ja", "Only Japanese", "/only-ja", frameText("日本語だけ"));
+  await page("en", "English", "/en", frameText("English home"));
+  const englishAbout = await page("en", "About", "/en/about", [
+    frameElement("about-self", "a", frameText("Top of this page"), { href: "/about?from=en#top" }),
+    frameElement("about-external", "a", frameText("External"), { href: "https://example.test/about" })
+  ]);
+  const frame = (switchLocale, label) => ({ header: [frameElement("nav", "nav", [
+    frameElement("nav-home", "a", frameText("Home"), { href: "/" }),
+    frameElement("nav-about", "a", frameText("About"), { href: "/about" }),
+    frameElement("nav-contact", "a", frameText("Contact"), { href: "/#contact" }),
+    frameElement("nav-only-ja", "a", frameText("Only ja"), { href: "/only-ja" })
+  ])], footer: [frameElement("switch-nav", "nav", [frameElement("switch", "a", frameText(label), { href: "/", hrefLang: switchLocale, lang: switchLocale })],
+    { "aria-label": switchLocale === "en" ? "言語" : "Language" })] });
+  const styles = await body(await admin("GET", "site.styles.read"), 200);
+  assert.equal((await body(await admin("PUT", "site.styles.edit", { expectedVersion: styles.draft.version,
+    edits: [{ type: "frame", locale: "ja", value: frame("en", "English") }, { type: "frame", locale: "en", value: frame("ja", "日本語") }] }), 200)).status, "saved");
+  const pending = await body(await admin("GET", "site.publication-changes"), 200);
+  assert.equal((await body(await admin("POST", "site.publish", { expectedVersion: pending.version, scope: "changed" }), 200)).status, "released");
+
+  const read = async (path) => {
+    const response = await h.send(PUBLIC_ORIGIN, "GET", "/s/locale-links" + path, undefined, { auth: false, headers: { "Cache-Control": "no-cache" } });
+    assert.equal(response.status, 200, path);
+    const document = new JSDOM(await response.text()).window.document;
+    const href = (id) => document.querySelector(`[data-nw-node$="${id}"]`)?.getAttribute("href") ?? null;
+    return { href, switchLink: document.querySelector("a[hreflang]"), switchNav: document.querySelector('[data-nw-node$="switch-nav"]') };
+  };
+  const english = await read("/en");
+  assert.deepEqual(["nav-home", "nav-about", "nav-contact", "nav-only-ja"].map(english.href),
+    ["/s/locale-links/en", "/s/locale-links/en/about", "/s/locale-links/en#contact", "/s/locale-links/only-ja"],
+    "links to pages with an English counterpart stay in English; the rest keep the Japanese page");
+  assert.equal(english.switchLink.getAttribute("href"), "/s/locale-links/");
+  assert.equal(english.switchLink.getAttribute("lang"), "ja");
+  assert.equal(english.switchLink.textContent, "日本語");
+  const about = await read("/en/about");
+  assert.equal(about.href("about-self"), "/s/locale-links/en/about?from=en#top");
+  assert.equal(about.href("about-external"), "https://example.test/about");
+  assert.equal(about.switchLink.getAttribute("href"), "/s/locale-links/about");
+  const japanese = await read("/about");
+  assert.deepEqual(["nav-home", "nav-about", "nav-contact"].map(japanese.href), ["/s/locale-links/", "/s/locale-links/about", "/s/locale-links/#contact"]);
+  assert.equal(japanese.switchLink.getAttribute("href"), "/s/locale-links/en/about");
+  assert.equal(japanese.switchLink.textContent, "English");
+  const onlyJapanese = await read("/only-ja");
+  assert.equal(onlyJapanese.switchLink, null, "a page without a published counterpart has no language switch");
+  assert.equal(onlyJapanese.switchNav, null, "the wrapper that only held the switch is not left empty");
+  assert.equal(japanese.switchNav.getAttribute("aria-label"), "言語");
+
+  // noindex は検索の指定。公開中の訳へは、リンクも言語切替も向ける。
+  const draft = await body(await admin("GET", `pages.read/${englishAbout.pageId}?locale=en`), 200);
+  await body(await admin("PUT", `pages.save/${englishAbout.pageId}?locale=en`, { expectedVersion: draft.version,
+    document: { ...draft.document, meta: { ...draft.document.meta, noindex: true } } }), 200);
+  const noindex = await body(await admin("GET", "site.publication-changes"), 200);
+  assert.equal((await body(await admin("POST", "site.publish", { expectedVersion: noindex.version, scope: "changed" }), 200)).status, "released");
+  assert.equal((await read("/about")).switchLink.getAttribute("href"), "/s/locale-links/en/about");
+  assert.equal((await read("/en")).href("nav-about"), "/s/locale-links/en/about");
 });
 
 async function importWithFrame(t, { cms, draftFrame = false }) {

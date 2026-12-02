@@ -2,6 +2,7 @@ import { assetKey } from "../src/assets.js";
 import { galleryEntries, type CollectionImageValue } from "../src/collection-model.js";
 import type { CmsPublicAsset, CmsReleaseSnapshot } from "../src/cms-v2.js";
 import { managedVerificationTags } from "../src/managed-seo-settings.js";
+import { openGraphLocale } from "../src/pages.js";
 import { escapeHtml } from "./managed-cms-model.js";
 import { cmsRichTextNodes, cmsRichTextPlainText, decodeCmsReleaseRichText, renderCmsRichTextHtml } from "./managed-cms-rich-text.js";
 import { emptyManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
@@ -136,8 +137,10 @@ async function renderCmsRoute(snapshot: CmsReleaseSnapshot, candidate: CmsStatic
       });
     body = `<ul>${links.map((link) => `<li><a href="${escapeHtml(prefix + link.path)}">${escapeHtml(link.title)}</a></li>`).join("")}</ul>`;
   }
-  const head = await managedPublicHead({ measurementId: policy.seo.ga4MeasurementId, imageSources, inlineStyles: true });
   const seo = policy.seo, effectiveSiteName = seo.siteName ?? siteName;
+  const faviconCandidate = seo.favicon && (/^https:\/\//iu.test(seo.favicon) ? seo.favicon : `${prefix}${seo.favicon}`);
+  const favicon = faviconCandidate && include(faviconCandidate) ? (/^https:\/\//iu.test(faviconCandidate) ? faviconCandidate : `${origin}${faviconCandidate}`) : undefined;
+  const head = await managedPublicHead({ measurementId: policy.seo.ga4MeasurementId, imageSources, inlineStyles: true });
   description ||= seo.description ?? "";
   const noindex = seo.robotsPolicy === "noindex";
   const ogImageCandidate = seo.defaultOgImage && (/^https:\/\//iu.test(seo.defaultOgImage)
@@ -147,10 +150,11 @@ async function renderCmsRoute(snapshot: CmsReleaseSnapshot, candidate: CmsStatic
     `<meta name="robots" content="${noindex ? "noindex, nofollow" : "index, follow"}">`,
     ...(description ? [`<meta name="description" content="${escapeHtml(description)}">`, `<meta property="og:description" content="${escapeHtml(description)}">`] : []),
     `<meta property="og:type" content="${kind === "item" ? "article" : "website"}">`,
-    `<meta property="og:title" content="${escapeHtml(candidate.title ?? "CMS")}">`, `<meta property="og:locale" content="${escapeHtml(snapshot.locale)}">`,
+    `<meta property="og:title" content="${escapeHtml(candidate.title ?? "CMS")}">`, `<meta property="og:locale" content="${escapeHtml(openGraphLocale(snapshot.locale))}">`,
     `<meta property="og:site_name" content="${escapeHtml(effectiveSiteName)}">`, `<meta property="og:url" content="${escapeHtml(publicUrl)}">`,
     ...(ogImage ? [`<meta property="og:image" content="${escapeHtml(/^https:\/\//iu.test(ogImage) ? ogImage : `${origin}${ogImage}`)}">`, `<meta property="og:image:alt" content="${escapeHtml(effectiveSiteName)}">`] : []),
-    ...(!noindex ? [`<link rel="canonical" href="${escapeHtml(publicUrl)}">`] : [])
+    ...(!noindex ? [`<link rel="canonical" href="${escapeHtml(publicUrl)}">`] : []),
+    ...(favicon ? [`<link rel="icon" href="${escapeHtml(favicon)}">`, `<link rel="apple-touch-icon" href="${escapeHtml(favicon)}">`] : [])
   ].join("") + managedVerificationTags(seo);
   const alternatives: { locale: string; url: string }[] = [];
   for (const other of input.alternates.slice(0, 3)) {

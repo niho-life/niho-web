@@ -8,6 +8,7 @@ Studio-native site の公開出力を、編集・書込みを持つ Studio Worke
 - 公開時はサイト全体を順に再生成します。指定したページだけ下書きを使い、それ以外は公開中の版から作ります。HTMLが同じURLは既存の生成物を参照し、共通設定の再生成では sitemap の `lastmod` を維持します。
 - CMS の予約公開を含む release は、CMS release pointer と公開 manifest pointer を同一 D1 batch で更新します。生成に失敗した URL があればどちらも切り替えません。
 - manifest は、その公開で使った言語ごとの CMS release（`cmsReleases`）を持ちます。公開中の CMS の版（未公開の変更一覧と次の公開の土台）はこの値で決め、公開 route からは逆引きしません。値を持たない古い manifest では CMS の公開版を使います。
+- 公開 Worker は manifest を読むとき、知らない項目を無視し、知っている項目だけを形まで確かめます。後の版の Studio が項目を足しても、切り戻した公開 Worker が配信を続けられます。言語ごとの CMS release（`cmsReleases`）は形だけを確かめ、配信には使いません。
 - 1ページ公開の結果には変わった URL・処理時間・SEO 警告を含めます。Studio は URL と警告の件数・先頭3件を表示し、`niho-edit --studio publish` の JSON 応答は警告一覧を保持します。
 - slashの有無だけが異なる公開URLは正規routeへ `301` で転送し、query stringを保ちます。HTMLを入力にする単独の検査関数は [公開HTMLのSEO検査](managed-html-seo-checks.md) を参照してください。
 - `managed_site_publication_state` の manifest pointer は D1 の version を条件に更新します。pointer が変わっていた公開は `409` になり、保存済みの古い manifest で新しい公開を上書きしません。
@@ -17,9 +18,9 @@ Studio-native site の公開出力を、編集・書込みを持つ Studio Worke
 - `managed_site_hosts` は hostname と path prefix を site に結び付けます。verification host には `noindex=1` を保存し、200・304・307・404・503 の全応答に `X-Robots-Tag: noindex, nofollow` を付けます。
 - 公開 manifest の明示した固定 redirect は、同じ path に公開 route がある場合も優先します。ただし転送先が大文字小文字の正規化で同じ公開 routeへ戻る場合は、301ループを避けるためその routeを返します。CMS の path 変更で旧 path が新 URL として再利用される場合は、CMS 公開時に旧 redirect source を除きます。
 - HTML は `Cache-Control: no-cache` と digest の ETag を返します。検証hostもETag再検証を使います。
-- 公開画像は、許可済みメディア origin の JPEG / PNG / WebP / AVIF に限り、HTML に `width=auto,format=auto` の fallback URL と幅別の `srcset` を出します。`sizes` は既定で `100vw` です。幅別候補は 320〜2560 CSS px で、Client Hints を使わない iPhone などでも表示幅に応じた画像を選べます。`loading="lazy"` が明示された画像を除き、ページ内の最初の画像には `fetchpriority="high"` を付けます。それ以外の画像には指定がない場合 `loading="lazy"` と `decoding="async"` を付けます。明示された `loading` と `decoding` は保持します。GIF と許可外 origin は変換しません。[独自ドメインの切替と切戻し](site-domain-cutover-runbook.md)
+- 公開画像は、許可済みメディア origin の JPEG / PNG / WebP / AVIF に限り、HTML に `width=auto,format=auto` の fallback URL と幅別の `srcset` を出します。`sizes` は既定で `100vw` です。幅別候補は 320〜2560 CSS px で、Client Hints を使わない iPhone などでも表示幅に応じた画像を選べます。`loading="lazy"` が明示された画像を除き、本文の最初の画像には `fetchpriority="high"` を付けます。ページに `main` があれば本文は `main` の中で、その前（共通の枠のヘッダーなど）の画像は最初の画面に出るため、遅延読み込みも優先度も付けません。それ以外の画像には指定がない場合 `loading="lazy"` と `decoding="async"` を付けます。明示された `loading` と `decoding` は保持します。GIF と許可外 origin は変換しません。[独自ドメインの切替と切戻し](site-domain-cutover-runbook.md)
 - 公開HTMLは編集画面のキャンバスと同じく `body` の余白を 0 にし、閉じた `details` の `summary` 以外を隠します（`details` に `display` を指定しても開閉が効くようにするため）。共通の枠のあるページの reset は [サイト共通のスタイル](site-styles-contract.md) のとおりです。
-- 公開HTMLの本文は `system-ui` と日本語の OS フォント fallback を使います。移行元の Material Icons / Font Awesome を参照するページには、該当する版付きアイコンフォントの `@font-face` を生成し、そのファイル URL だけを `font-src` に許可します。アイコンフォントの指定が無いページは `font-src 'none'` です。
+- 公開HTMLの既定フォントは `system-ui` と日本語の OS フォント fallback です。サイト共通スタイルの `fonts` に定義があり、ページ（枠を含む）がその family を参照するときだけ、該当する `@font-face` を生成し、そのファイルのディレクトリを `font-src` に許可します（[サイト共通スタイル契約](site-styles-contract.md#web-フォントfonts)）。参照が無いページは `font-src 'none'` です。
 - 公開 Worker は host 対応表と公開 manifest pointer を isolate 内で最大5秒保持します。配信は選んだ目録のルート・公開設定・生成物を使用します。HTML artifactはhost origin・site ID・manifest publication ID・本文digestを含むCache API keyで再利用し、NIHO接続先の解決応答はcacheしません。
 - `studio/public-sites.wrangler.json` が公開 Worker の entry point です。Studio と同じ D1/R2 bindings を読みます。Worker のコードにはD1/R2書込み操作を置きません。Cloudflare binding自体のread-only権限は別途強制できません。
 - `studio:build` は公開 Worker 用 `dist/public-sites` に `/_niho/` の hash 付きランタイムだけを生成します。公開 Worker はそのパスの許可形式だけを静的 asset binding 経由で返します。Studio の dashboard asset は公開配信用 directory に入りません。
