@@ -55,6 +55,11 @@ export type Appear = {
 };
 /** この幅の範囲で非表示。minWidth は 0 または 320〜3840、maxWidth は範囲の最後の幅（含む）。 */
 export type HiddenRange = { minWidth: number; maxWidth?: number };
+/**
+ * CMS の本文を入れる要素（div・section・article）の中で、見た目を変えられる要素の種類。
+ * p・h2〜h4・ul・ol・blockquote・figure・nav（目次）は直下、li は直下のリストの項目、a・strong・img・figcaption は中のすべて。
+ */
+export type RichTextStylePart = "p" | "h2" | "h3" | "h4" | "ul" | "ol" | "li" | "a" | "strong" | "blockquote" | "figure" | "figcaption" | "img" | "nav";
 export type NodeStyle = {
   /** 文書の textStyles のキー。ノード個別の指定が優先する。 */
   textStyle?: string;
@@ -66,6 +71,8 @@ export type NodeStyle = {
   appear?: Appear;
   /** 昇順・重なりなし・最大 12。 */
   hidden?: HiddenRange[];
+  /** CMS の本文を入れる要素だけ。本文の要素の種類ごとの見た目（base / responsive）。本文の要素自身の指定のほうが優先する。 */
+  richText?: Partial<Record<RichTextStylePart, NodeStyle>>;
 };
 export type ElementTag =
   | "div" | "section" | "article" | "header" | "footer" | "main" | "nav" | "aside"
