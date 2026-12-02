@@ -217,18 +217,16 @@ export async function resolveStudioAssets(db: AssetDatabase, siteId: string, ref
   }));
 }
 
-/** サイトの画像ライブラリの素材の寸法。公開の URL と、サイト内の path（/_niho/assets/…）の両方で引ける。 */
-export async function studioAssetDimensions(db: AssetDatabase, siteId: string, publicOrigin: string | undefined)
-  : Promise<[string, { readonly width: number; readonly height: number }][]> {
+/** サイトの画像ライブラリの素材をすべて、公開の素材として読む（公開の入力。公開1回に1度だけ読む）。asset ID の順。 */
+export async function studioPublicAssets(db: AssetDatabase, siteId: string, publicOrigin: string | undefined): Promise<CmsPublicAsset[]> {
   if (!publicOrigin) return [];
-  const rows = await db.prepare(`SELECT asset_id, mime_type, width, height FROM managed_site_assets
-    WHERE site_id = ?1 AND width IS NOT NULL AND height IS NOT NULL`).bind(siteId)
-    .all<{ asset_id: string; mime_type: string; width: number; height: number }>();
-  if (!rows.success) throw new Error("studio asset dimension lookup failed");
-  return (rows.results ?? []).flatMap(({ asset_id, mime_type, width, height }) => {
-    const url = studioAssetUrl(publicOrigin, asset_id, mime_type);
-    return [[url, { width, height }], [new URL(url).pathname, { width, height }]];
-  });
+  const rows = await db.prepare(`SELECT asset_id, mime_type, width, height FROM managed_site_assets WHERE site_id = ?1 ORDER BY asset_id`)
+    .bind(siteId).all<{ asset_id: string; mime_type: string; width: number | null; height: number | null }>();
+  if (!rows.success) throw new Error("studio asset lookup failed");
+  return (rows.results ?? []).map((row) => ({
+    reference: { provider: STUDIO_UPLOAD_PROVIDER, id: row.asset_id }, url: studioAssetUrl(publicOrigin, row.asset_id, row.mime_type),
+    width: row.width, height: row.height, altText: ""
+  }));
 }
 
 /** GET {PUBLIC_SITES_ORIGIN}/_niho/assets/{id}.{ext}。対象でないパスは null。 */

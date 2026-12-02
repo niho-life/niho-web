@@ -1,4 +1,5 @@
 import { cmsArray, cmsId, cmsItemKey, uniqueCmsKeys, type CmsField, type CmsItemRevision, type CmsProblem, type CmsSchema } from "./cms-v2-schema.js";
+import type { CmsReleaseItemTimes } from "./cms-v2-release.js";
 import { isIsoTimestamp } from "./collection-model.js";
 import { parsePageDocument, type PageParseOptions } from "./document.js";
 import { validatePagePath } from "./pages.js";
@@ -91,7 +92,17 @@ export type CmsPageBindingsDocument = Pick<PageDocument, "siteId" | "pageId" | "
   readonly lists: readonly CmsPageListBinding[];
   readonly detail?: CmsPageDetailBinding;
 };
-export type CmsPageBindingSource = { readonly schema: CmsSchema; readonly items: readonly CmsItemRevision[] };
+/**
+ * 結び付けの解決が release から読んだもの。公開は、これを route の入力として記録し、次の公開で同じなら描かない。
+ * `collection` はその collection の全項目（一覧の絞り込み・並び）、`slug` は詳細の項目の選択、`item` は1件（参照・itemId での選択）。
+ */
+export type CmsPageBindingRead = { readonly kind: "schema" } | { readonly kind: "collection"; readonly collectionId: string }
+  | { readonly kind: "slug"; readonly collectionId: string; readonly fieldId: string; readonly slug: string }
+  | { readonly kind: "item"; readonly collectionId: string; readonly itemId: string };
+export type CmsPageBindingSource = { readonly schema: CmsSchema; readonly items: readonly (CmsItemRevision & CmsReleaseItemTimes)[];
+  readonly onRead?: (read: CmsPageBindingRead) => void;
+  /** 一覧に並べた項目（「もっとみる」で隠す項目を含む）。公開は一覧の更新日時に使う。 */
+  readonly onList?: (items: readonly (CmsItemRevision & CmsReleaseItemTimes)[]) => void };
 type Target = Pick<PageDocument, "siteId" | "pageId" | "locale">;
 
 export function matchesCmsPageDetailItem(detail: CmsPageDetailBinding, item: Pick<CmsItemRevision, "collectionId" | "values">): boolean {
@@ -480,11 +491,13 @@ type ProjectionOptions = { readonly detail?: DetailSelection; readonly blocks?: 
   /** richText の値の文字だけ。本文の冒頭の抜粋に使う。無ければ長文の field から抜粋する。 */
   readonly richTextText?: (value: string) => string; readonly listItemRevisions?: readonly Pick<CmsItemRevision, "collectionId" | "itemId" | "revision">[] };
 
-function listItems(list: CmsPageListBinding, items: readonly CmsItemRevision[], schema: CmsSchema, current?: CmsItemRevision): CmsItemRevision[] {
+function listItems(list: CmsPageListBinding, items: readonly CmsItemRevision[], schema: CmsSchema, current?: CmsItemRevision,
+  onRead?: CmsPageBindingSource["onRead"]): CmsItemRevision[] {
   const { filter } = list;
   const currentFilter = !!filter && "includes" in filter && typeof filter.includes === "object";
   // 表示中の項目が要る一覧は、詳細が無ければ何も出さない（保存時の検証で通常は起きない）。
   if (!current && (currentFilter || list.excludeCurrent)) return [];
+  onRead?.({ kind: "collection", collectionId: list.collectionId });
   const selected = items.filter((item) => {
     if (item.collectionId !== list.collectionId) return false;
     if (list.excludeCurrent && current && item.itemId === current.itemId) return false;
@@ -582,7 +595,10 @@ function seoHead(seo: CmsPageDetailSeo, item: CmsItemRevision): { title?: string
     ...(description ? { description: summary(formatted(seo.descriptionFormat, description.line)) } : {}), ...(image ? { image } : {}) };
 }
 
-function selectedDetailItem(detail: CmsPageDetailBinding, items: readonly CmsItemRevision[], selection: DetailSelection): CmsItemRevision | undefined {
+function selectedDetailItem<T extends CmsItemRevision>(detail: CmsPageDetailBinding, items: readonly T[], selection: DetailSelection,
+  onRead?: CmsPageBindingSource["onRead"]): T | undefined {
+  onRead?.("slug" in selection ? { kind: "slug", collectionId: detail.collectionId, fieldId: detail.slugFieldId, slug: selection.slug }
+    : { kind: "item", collectionId: detail.collectionId, itemId: selection.itemId });
   const matching = items.filter((item) => matchesCmsPageDetailItem(detail, item) && ("slug" in selection
     ? item.values[detail.slugFieldId] === selection.slug : item.itemId === selection.itemId));
   if (matching.length > 1) fail("$bindings.detail", "ambiguous CMS detail item");
@@ -590,22 +606,34 @@ function selectedDetailItem(detail: CmsPageDetailBinding, items: readonly CmsIte
 }
 
 /**
- * 公開する CMS 詳細の項目から、構造化データ（Article）の日付と書き手を選ぶ。日付は配列の先頭から最初に値のある field、
- * dateModified が無ければ datePublished。書き手は参照先の項目の題名で、参照が空なら書き手は無い（公開側でサイトの組織にする）。
+ * 公開する CMS 詳細の項目から、構造化データ（Article）の日付と書き手を選ぶ。日付の field は配列の先頭から最初に値のあるもの。
+ * datePublished は日付の field、無ければ release の項目の初回公開の時刻。dateModified は内容の変更の時刻と日付の field の遅いほうで、
+ * どちらも無ければ datePublished。
+ * 書き手は参照先の項目の題名で、参照が空なら書き手は無い（公開側でサイトの組織にする）。
  */
 export function cmsDetailArticle(bindings: CmsPageBindingsDocument, source: CmsPageBindingSource, selection: DetailSelection): CmsDetailArticle | undefined {
   const detail = bindings.detail, seo = detail?.seo;
-  if (!detail || !seo || !seo.datePublished && !seo.dateModified && !seo.author) return undefined;
-  const item = selectedDetailItem(detail, source.items, selection);
+  if (!detail) return undefined;
+  const item = selectedDetailItem(detail, source.items, selection, source.onRead);
   if (!item) return undefined;
   const date = (ids: readonly string[] | undefined) => ids?.map((id) => item.values[id]).find(isIsoTimestamp);
-  const datePublished = date(seo.datePublished), dateModified = date(seo.dateModified) ?? datePublished;
+  const later = (left: string | undefined, right: string | undefined) => !left || right && Date.parse(right) > Date.parse(left) ? right : left;
+  // 公開日は編集者の日付の欄を優先し、無ければ初めて公開した時刻。更新日は、内容が変わって公開した時刻と編集者の更新日の欄の遅いほう。
+  const datePublished = date(seo?.datePublished) ?? item.firstPublishedAt;
+  const modified = later(item.contentModifiedAt, date(seo?.dateModified)) ?? datePublished;
+  // 更新日は公開日より前にしない。
+  const dateModified = modified && datePublished && Date.parse(modified) < Date.parse(datePublished) ? datePublished : modified;
   let author: CmsDetailArticle["author"];
-  if (seo.author) {
+  if (seo?.author) {
+    source.onRead?.({ kind: "schema" });
     const field = source.schema.collections.find(({ id }) => id === item.collectionId)?.fields.find(({ fieldId }) => fieldId === seo.author!.fieldId);
     const value = item.values[seo.author.fieldId], ids = Array.isArray(value) ? value : [value];
+    const referencedItem = (collectionId: string, itemId: string) => {
+      source.onRead?.({ kind: "item", collectionId, itemId });
+      return source.items.filter((entry) => entry.collectionId === collectionId && entry.itemId === itemId);
+    };
     const referenced = field?.type === "reference" ? ids.flatMap((id) => typeof id === "string"
-      ? source.items.filter((entry) => entry.collectionId === field.collectionId && entry.itemId === id) : [])[0] : undefined;
+      ? referencedItem(field.collectionId, id) : [])[0] : undefined;
     const titleField = referenced ? source.schema.collections.find(({ id }) => id === referenced.collectionId)?.titleField : undefined;
     const title = referenced && titleField ? referenced.values[titleField] : undefined;
     const name = typeof title === "string" ? clip(oneLine(title), 300) : "";
@@ -620,12 +648,13 @@ export function cmsDetailArticle(bindings: CmsPageBindingsDocument, source: CmsP
 
 /** Composes renderer input using only the supplied release, or the individually authorized preview revisions. */
 export function resolveCmsPageBindings(page: PageDocument, input: unknown, source: CmsPageBindingSource, options: ProjectionOptions = {}): PageDocument | null {
-  const bindings = parseCmsPageBindings(input, page), { schema, items } = source;
+  const bindings = parseCmsPageBindings(input, page), { schema, items, onRead } = source;
+  onRead?.({ kind: "schema" });
   const problems = cmsPageBindingProblems(page, bindings, schema);
   if (problems[0]) fail(problems[0].path ?? "$bindings", problems[0].message);
   if (items.some((item) => item.siteId !== page.siteId || item.locale !== page.locale || item.schemaRevision !== schema.schemaRevision)) fail("$bindings", "CMS item scope mismatch");
   const detail = bindings.detail, selection = options.detail;
-  const detailItem = detail && selection ? selectedDetailItem(detail, items, selection) : undefined;
+  const detailItem = detail && selection ? selectedDetailItem(detail, items, selection, onRead) : undefined;
   if (detail && !detailItem) return null;
   const lists = new Map(bindings.lists.map((list) => [list.templateNodeId, list]));
   // 「もっとみる」の見た目に使う要素。元の位置には出さない。
@@ -647,12 +676,16 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
     const field = parent?.fields.find(({ fieldId }) => fieldId === reference.fieldId);
     const ids = item.values[reference.fieldId];
     if (field?.type !== "reference" || !Array.isArray(ids)) return [];
-    return ids.flatMap((id) => typeof id === "string" ? itemsByKey.get(cmsItemKey({ collectionId: field.collectionId, itemId: id })) ?? [] : []);
+    return ids.flatMap((id) => {
+      if (typeof id !== "string") return [];
+      onRead?.({ kind: "item", collectionId: field.collectionId, itemId: id });
+      return itemsByKey.get(cmsItemKey({ collectionId: field.collectionId, itemId: id })) ?? [];
+    });
   };
   function directListItemCount(node: PageNode): number {
     if (node.type !== "element" || node.tag !== "li") return 0;
     const list = lists.get(node.id);
-    return list ? listItems(list, listItemsSource, schema, detailItem).length : 1;
+    return list ? listItems(list, listItemsSource, schema, detailItem, onRead).length : 1;
   }
   function setOrderedListItemValue(node: PageNode, value: number): PageNode {
     return node.type === "element" && node.tag === "li" ? { ...node, attrs: { ...(node.attrs ?? {}), value } } : node;
@@ -759,7 +792,8 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
       if (reference) return referencedItems(item!, reference).flatMap((entry) => project([node], entry, reference.fields, new Map(), undefined, parent));
       const list = node.type === "element" ? lists.get(node.id) : undefined;
       if (!list) return [projectNode(node, item, fields, repeated, references)];
-      const entries = listItems(list, listItemsSource, schema, detailItem);
+      const entries = listItems(list, listItemsSource, schema, detailItem, onRead);
+      source.onList?.(entries);
       if (list.noindexWhenEmpty && !entries.length) emptyList = true;
       const visible = entries.slice(0, list.limit).map((entry) => projectNode(node, entry, list.fields, new Map(), list.references));
       if (!list.more || entries.length <= list.limit) return visible;

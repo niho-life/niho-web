@@ -51,7 +51,6 @@ import type { AfterPublish } from "./managed-publication-commit.js";
 import { rebuildManagedFontSubsets } from "./managed-font-subset-build.js";
 import type { CmsPublicAsset } from "../src/cms-v2.js";
 import { managedCmsApi, managedCmsLegacySpec } from "./managed-cms.js";
-import { runCmsCron } from "./managed-cms-release.js";
 import { dashboardAnalyticsSummary, siteAnalyticsApi, siteAnalyticsRoute } from "./site-analytics-host.js";
 
 type D1Meta = { readonly changes?: number };
@@ -131,12 +130,7 @@ type Role = "owner" | "editor";
 type AccessIdentity = { readonly kind: "human"; readonly subject: string; readonly email: string };
 type ServiceIdentity = { readonly kind: "service"; readonly clientId: string };
 type CliActor = { readonly kind: "cli"; readonly subject: string; readonly email: string; readonly requestId: string };
-type SystemBridgeActor = { readonly kind: "system"; readonly subject: string; readonly email: string };
-type BridgeActor = AccessIdentity | CliActor | SystemBridgeActor;
-
-const CMS_SCHEDULER_BRIDGE_ACTOR: SystemBridgeActor = {
-  kind: "system", subject: "niho-studio-cms-scheduler", email: "cms-scheduler@studio.invalid"
-};
+type BridgeActor = AccessIdentity | CliActor;
 
 function cmsPublicAssetResolver(env: Env, identity: BridgeActor): CmsPublicAssetResolver {
   return async ({ siteId, references }) => {
@@ -3429,12 +3423,8 @@ function reportConfiguration(env: Env): void {
   if (invalid.length) console.error("NIHO Studio configuration missing or invalid", invalid.join(", "));
 }
 
+// 定期処理（Cron）は無い。CMS の公開は要求の中で終わり、予約公開は無くした（#528）。
 export default {
-  async scheduled(_controller: unknown, env: Env, ctx?: StudioExecutionContext): Promise<void> {
-    reportConfiguration(env);
-    // 予約の配信も公開版を切り替えるので、同じフックを渡す。
-    if (env.CMS_OBJECTS) await runCmsCron(cmsStore(env, CMS_SCHEDULER_BRIDGE_ACTOR, studioAfterPublish(env, ctx)));
-  },
   async fetch(request: Request, env: Env, ctx?: StudioExecutionContext): Promise<Response> {
     reportConfiguration(env);
     const timing: StudioRequestTiming = { auth: 0, d1: 0, upstream: 0 };

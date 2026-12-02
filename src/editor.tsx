@@ -622,7 +622,7 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
 }
 
 /** 認証済みホストに接続する共通エディター。ネットワーク URL や秘密を所有しない。 */
-export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = emptyBlocks, builder, previewComponent, insertableBlocks, assets, externalFramePolicy, blankEmbeds: blankEmbedInput, xPostFrameUrl, enableUrlEmbeds = false, breakpoints: hostBreakpoints, mobilePreviewWidth, autosave, recovery, measurePerformance }: PageEditorProps) {
+export function PageEditor({ adapter, initialTarget, toolbarStart, publishControl, blocks = emptyBlocks, builder, previewComponent, insertableBlocks, assets, externalFramePolicy, blankEmbeds: blankEmbedInput, xPostFrameUrl, enableUrlEmbeds = false, breakpoints: hostBreakpoints, mobilePreviewWidth, autosave, recovery, measurePerformance }: PageEditorProps) {
   const adapterRef = useRef(adapter); adapterRef.current = adapter;
   const measuredInitialLoad = useRef(false);
   const pendingMeasurement = useRef<{ target: EditorTarget; initial: boolean; signal: AbortSignal; finish: () => void } | null>(null);
@@ -1597,29 +1597,10 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
   async function prepare(actionType: "publish" | "rollback", revision = Number(rollbackRevision)) {
     if (siteSettings.dirty || siteSettings.busy) { setNotice("サイト設定を保存してから公開内容を確認してください。"); return; }
     const current = sessionRef.current, site = sites.find((site) => site.id === current?.target.siteId);
-    if (!current || current.readOnly || !site || action.current || blocked || siteSettings.dirty || siteSettings.busy || dirty || libraryDirty || masterId || hasInput || targetMode || !localizationReady || current.hasSavedDraft === false || (actionType === "rollback" && !adapter.publishPageNow && !current.releases.some((release) => release.revision === revision))) return;
+    if (!current || current.readOnly || !site || action.current || blocked || siteSettings.dirty || siteSettings.busy || dirty || libraryDirty || masterId || hasInput || targetMode || !localizationReady || current.hasSavedDraft === false || (actionType === "rollback" && !current.releases.some((release) => release.revision === revision))) return;
     setAssetResolveEpoch((value) => value + 1);
-    const controller = new AbortController(); action.current = controller; setBusy(adapter.publishPageNow ? "公開中" : "公開差分を取得中"); setNotice("");
-    if (adapter.publishPageNow) {
-      try {
-        const result = await adapter.publishPageNow({ target: current.target, expectedVersion: current.version, action: actionType === "rollback" ? "restore" : "publish", ...(actionType === "rollback" ? { revision } : {}) }, controller.signal);
-        if (controller.signal.aborted) return;
-        if (result.status === "conflict") { setNotice("保存済みの状態が変わりました（409）。最新状態を読み込んでからやり直してください。手元の編集内容は保持しています。"); return; }
-        if (result.status === "failed") { setNotice(result.failedUrl + " の生成に失敗しました。 " + result.message); return; }
-        if (result.status === "invalid") { setNotice("公開できませんでした。" + result.message + "　編集内容は保持しています。"); return; }
-        replace(editorSessionFrom(result.snapshot, current.target, blocks, libraryRef.current?.history.present, siteSettingsRef.current.settings, !siteSettingsRef.current.settings));
-        setSelection(null); setFieldEpoch((value) => value + 1); setProblem(null); setPicker(null);
-        const outcome = actionType === "rollback" ? "選んだ版を公開先へ復元しました。" : "公開しました。";
-        const warningSummary = result.warnings?.length
-          ? `SEO警告（${result.warnings.length}件）: ${result.warnings.slice(0, 3).map(({ message }) => message).join(" / ")}${result.warnings.length > 3 ? " / ほか" : ""}`
-          : "";
-        await reloadPages();
-        setNotice([outcome, result.url ? `公開URL: ${result.url}` : "", result.elapsedMs === undefined ? "" : "公開にかかった時間 " + result.elapsedMs + " ms", warningSummary].filter(Boolean).join("　"));
-      } catch { if (!controller.signal.aborted) setNotice("反映結果を確認できませんでした。再試行前に公開状態をホスト側で確認してください。編集内容は保持しています。"); }
-      finally { if (!controller.signal.aborted) setBusy(""); action.current = null; }
-      return;
-    }
-    if (!adapter.prepareRelease) { setBusy(""); action.current = null; return; }
+    if (!adapter.prepareRelease) return;
+    const controller = new AbortController(); action.current = controller; setBusy("公開差分を取得中"); setNotice("");
     // 確認 token を、表示している部品ライブラリの version にも結び付ける。
     const input: EditorReleaseRequest = { target: current.target, expectedVersion: current.version, action: actionType,
       ...(actionType === "rollback" ? { revision } : {}), ...(components && libraryRef.current ? { componentsVersion: libraryRef.current.version } : {}),
@@ -1773,7 +1754,7 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
     const viewing = versions.viewing; if (!viewing) return;
     const problem = await restoreDocument(viewing.document);
     if (problem) { setNotice(problem); return; }
-    versions.exit(); setNotice(`${formatDateTime(viewing.entry.createdAt)} の版を作業コピーに復元しました。保存すると新しい版として記録されます。`);
+    versions.exit(); setNotice(`${formatDateTime(viewing.entry.createdAt)} の版に戻しました。公開すると公開中のページに反映されます。`);
   }
   /** 最新の保存内容へ切り替え、手元の編集と退避内容を破棄する。 */
   function loadLatest({ snapshot }: LatestSnapshot) {
@@ -2471,11 +2452,14 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
   const status = saveStatus({ busy, hasInput, problem, dirty: pendingChanges, online, autosave: autosaveActive, savedAt, loaded: !!session });
   const recoveryStale = !!recoveryState.offer && !!session && recoveryState.offer.baseVersion !== session.version;
   const viewed = versions.viewing?.entry, viewedRelease = viewed && (viewed.kind === "publish" || viewed.kind === "rollback")
-    && (adapter.publishPageNow || session?.releases.some((release) => release.revision === viewed.revision)) ? viewed.revision : undefined;
+    && session?.releases.some((release) => release.revision === viewed.revision) ? viewed.revision : undefined;
   const activeHistory = masterId ? library?.history : session?.history;
   // 「公開」は確認なしで反映するので、押す前に対象のページと言語をボタンの近くに出す（#678）。
   const publishTargetPage = session && !targetMode && !masterId && !isSiteComponent ? pages.find((entry) => sameTarget(entry, session.target)) : undefined;
   const publishTarget = publishTargetPage && session ? `公開の対象: ${publishTargetPage.title || "無題のページ"}（${localeName(session.target.locale)}${publishTargetPage.path ? `・${publishTargetPage.path}` : ""}）` : undefined;
+  // サイトの公開は保存済みの下書きを出すので、保存が終わるまで待つ。読み取り専用（権限・ロック）のときは、その理由で止める。
+  const sitePublishHold = session?.readOnly?.reason ?? (pendingChanges || hasInput || siteSettings.dirty || siteSettings.busy || busy === "保存中"
+    ? "保存が終わってから公開してください。" : undefined);
   const publishHold = siteSettings.dirty || siteSettings.busy ? "サイト設定を保存してから公開を確認してください。" : libraryDirty ? "コンポーネントの変更を保存してから公開を確認してください。" : masterId ? "ページに戻ってから公開を確認してください。" : session?.hasSavedDraft === false ? "文字や画像を編集し、下書きを保存してから公開・復元を確認してください。" : undefined;
   const rawSelected = document && selection ? nodeAt(document, selection) : undefined;
   const rawSelectedOwner = document && rawSelected?.type === "text" && selection && selection.length > 1 ? nodeAt(document, selection.slice(0, -1)) : rawSelected;
@@ -2654,7 +2638,7 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
         {versions.supported && versions.open && <section className="e-history-panel" hidden={visiblePanel !== "history"} aria-label="履歴"><VersionPanel history={versions} status={status.text} snapshotBlock={!session || busy ? "" : session.readOnly ? session.readOnly.reason : dirty || hasInput ? "スナップショットは保存済みの状態にだけ作成できます。" : historyMode ? "版の表示を閉じてから作成できます。" : undefined} /></section>}
           {targetMode ? <details className="e-history" hidden={visiblePanel !== "pages"}><summary>以前の言語全体版へ戻す</summary>{localePublication ? <><label className="e-field"><span>戻す言語全体版</span><select aria-label="戻す言語全体版" value={localeRollbackId} disabled={blocked || localeReleaseLoading || !!session?.readOnly} onChange={(event) => setLocaleRollbackId(event.target.value)}><option value="">版を選択</option>{localeRelease?.history.map((release) => <option key={release.releaseId} value={release.releaseId}>{release.label}（{release.pages}ページ）</option>)}</select></label>
           <button disabled={!localeRollbackId || !!session?.readOnly || dirty || libraryDirty || !!masterId || blocked || hasInput || historyMode || !localizationReady} onClick={() => void prepareLocaleRelease("rollback")}>言語全体の復元内容を確認</button>{session?.readOnly?.reason && <small className="e-help">{session.readOnly.reason}</small>}</> : <small className="e-help">このサイトでは訳文の復元を利用できません。管理者に確認してください。</small>}</details>
-          : versions.supported && adapter.publishPageNow ? null /* 版を選んで「この版に戻す」→ 公開する。公開の取り消しはサイトの公開履歴から。 */
+          : publishControl ? null /* 版は「この版に戻す」で下書きに戻し、サイトの公開で出す。公開の取り消しはサイトの公開履歴から。 */
             : <details className="e-history" hidden={versions.supported ? visiblePanel !== "history" : visiblePanel !== "pages"}><summary>公開済みの版に戻す</summary><label className="e-field"><span>戻す版</span><select aria-label="戻す版" value={rollbackRevision} disabled={blocked || !!session?.readOnly} onChange={(event) => setRollbackRevision(event.target.value)}><option value="">版を選択</option>{session?.releases.map((release) => <option key={release.revision} value={release.revision}>{release.label}</option>)}</select></label><button disabled={siteSettings.dirty || siteSettings.busy || !rollbackRevision || !!session?.readOnly || session?.hasSavedDraft === false || dirty || libraryDirty || !!masterId || blocked || hasInput} onClick={() => void prepare("rollback")}>戻す内容を確認</button><small className="e-help">{session?.readOnly?.reason ?? "未保存の変更がある間は実行できません。"}</small>{publishHold && <small className="e-help">{publishHold}</small>}</details>}
       </div></div>
     </aside>} canvas={<section className="e-canvas" aria-label="ライブプレビュー">{preview && <button className="e-preview-exit" aria-label="編集に戻る" title="編集に戻る" onClick={() => { setCmsPreview(undefined); setPreview(false); }}><WorkspaceIcon name="preview" /><span>編集に戻る</span></button>}{masterComponent && <ComponentBanner name={masterComponent.name} back={leaveComponent} />}{isSiteComponent && page && <SiteComponentBanner name={page.title} {...(siteComponentBack ? { back: () => requestNavigation({ type: "page", target: siteComponentBack }) } : {})} />}
@@ -2672,7 +2656,7 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
       {recoveryState.offer && session && !session.readOnly && <RecoveryBanner offer={recoveryState.offer} stale={recoveryStale} disabled={!localizationReady || historyMode || (blocked && busy !== "保存中") || !!masterId} compare={() => setRecoveryCompare(true)}
         restore={() => { if (recoveryStale) setRecoveryCompare(true); else void restoreRecovered(); }} discard={recoveryState.discard} />}
       <div className="e-stage" ref={stageRef}><HistoryBar history={versions} restore={restoreRevision} {...(session?.readOnly ? { restoreBlocked: session.readOnly.reason } : {})}  rollbackHint={session?.readOnly ? session.readOnly.reason : session?.hasSavedDraft === false ? publishHold : dirty || libraryDirty || hasInput ? "未保存の変更を保存してから公開版を戻せます。" : blocked ? "処理が完了してから操作できます。" : undefined}
-        rollback={adapter.publishPageNow || session?.readOnly || session?.hasSavedDraft === false || viewedRelease === undefined ? undefined : () => { versions.exit(); setRollbackRevision(String(viewedRelease)); void prepare("rollback", viewedRelease); }} />
+        rollback={publishControl || session?.readOnly || session?.hasSavedDraft === false || viewedRelease === undefined ? undefined : () => { versions.exit(); setRollbackRevision(String(viewedRelease)); void prepare("rollback", viewedRelease); }} />
 {document && session && shown && renderedCanvas && localizationReady ? <div className="e-canvas-spacer" data-scale={canvasScale.toFixed(3)} data-viewport-height={canvasHeight} style={{ width: width * canvasScale, height: canvasHeight * canvasScale }}><div className="e-canvas-scaled" style={{ width, transform: `scale(${canvasScale})`, transformOrigin: "0 0" }}><Canvas pageKey={documentKey} document={shown} revealNode={canvasReveal?.target === documentKey ? canvasReveal : null} rendered={renderedCanvas} {...(canvasPresentation ? { presentation: canvasPresentation } : {})} origins={canvasOrigins} openInstance={openInstance} blocks={canvasBlocks} {...(externalFramePolicy ? { externalFramePolicy } : {})} {...(blankEmbeds ? { blankEmbeds } : {})} {...(xPostFrameUrl ? { xPostFrameUrl } : {})} width={width} height={canvasHeight} breakpoint={tier} selection={targetMode ? null : historyMode ? null : selection} {...(!historyMode && canvasSelectedNodeId ? { selectedNodeId: canvasSelectedNodeId } : {})} {...(!historyMode && selectedNodeIds.length > 1 ? { selectedNodeIds } : {})} slot={historyMode ? null : slotName} select={selectCanvas} canEditNode={canEditCanvasNode} dragItem={dragItem} drop={dropAt} pending={pending} editText={editCanvasText} startTextEdit={startTextEdit} onShortcut={onShortcut} resize={(path, width, height) => ![width, height].every((value) => Number.isFinite(value) && value >= 1 && value <= 10000) ? "幅と高さは1〜10000pxで指定してください。" : writeStyle(path, { width: Math.round(width), height: Math.round(height) })}
         spacing={{ allowed: spacingAllowed, commit: (path, property, value) => writeStyle(path, { [property]: value }) }}
         reportError={setNotice} editable={!editBlocked && !hasInput} structureEditable={!editBlocked && !hasInput && !targetMode && !modal} locks={locks} preview={preview || historyMode} baseVersion={masterId && library ? library.version : session.version} {...(historyMode && versions.viewing ? { historyRevision: versions.viewing.entry } : {})} mode={historyMode ? "history" : preview ? "preview" : "edit"} {...(canvasPreview ? { previewComponent: canvasPreview } : {})} assets={resolvedAssets.map} replay={`${replay}-${preview}`} viewportHeight={canvasReferenceHeight} siteOrigin={site?.domains[0]} onReady={measurePerformance && !blocked && !siteWorkBlocked ? finishCanvasMeasurement : undefined}
@@ -2689,9 +2673,10 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
       {targetMode ? localePublication ? <button className="e-primary" title={session?.readOnly?.reason ?? "この言語の全ページと共通内容をまとめて確認します"} onClick={() => void prepareLocaleRelease("publish")}
         disabled={siteSettings.dirty || siteSettings.busy || !localeRelease || localeReleaseLoading || !session || !!session.readOnly || dirty || libraryDirty || !!masterId || blocked || hasInput || historyMode || !localizationReady}>言語全体の公開確認</button>
         : <button className="e-primary" title="このサイトでは訳文の公開を利用できません。管理者に確認してください。" disabled>公開</button>
-        : <button className="e-primary e-publish-button" aria-label="公開" aria-describedby={publishTarget ? "e-publish-target" : undefined} title={session?.readOnly?.reason ?? publishHold ?? (adapter.publishPageNow ? "保存した版を公開" : "公開前に対象と差分を確認")} onClick={() => void prepare("publish")} disabled={siteSettings.dirty || siteSettings.busy || !session || !!session.readOnly || session.hasSavedDraft === false || dirty || libraryDirty || !!masterId || blocked || hasInput || historyMode || !localizationReady}>公開</button>}
-      {publishTarget && <small className="e-publish-target" id="e-publish-target" title={publishTarget}>{publishTarget}</small>}
-      {publishHold && !targetMode && <small className="e-hold">{publishHold}</small>}{targetMode && !localePublication && <small className="e-hold">このサイトでは訳文の公開を利用できません。管理者に確認してください。</small>}</div>
+        : publishControl ? publishControl({ ...(sitePublishHold ? { hold: sitePublishHold } : {}) })
+        : <button className="e-primary e-publish-button" aria-label="公開" aria-describedby={publishTarget ? "e-publish-target" : undefined} title={session?.readOnly?.reason ?? publishHold ?? "公開前に対象と差分を確認"} onClick={() => void prepare("publish")} disabled={siteSettings.dirty || siteSettings.busy || !session || !!session.readOnly || session.hasSavedDraft === false || dirty || libraryDirty || !!masterId || blocked || hasInput || historyMode || !localizationReady}>公開</button>}
+      {publishTarget && !publishControl && <small className="e-publish-target" id="e-publish-target" title={publishTarget}>{publishTarget}</small>}
+      {publishHold && !targetMode && !publishControl && <small className="e-hold">{publishHold}</small>}{targetMode && !localePublication && <small className="e-hold">このサイトでは訳文の公開を利用できません。管理者に確認してください。</small>}</div>
       <div className="e-inspector-scroll"><>
       <div className="e-inspector-context"><strong>{inspector === "element" ? multiSelection ? `${selectedNodeIds.length} 個を選択` : node ? label(node, blocks, names) : "要素を選択" : inspector === "site" ? site?.name ?? "サイト" : inspector === "localization" ? "翻訳" : masterComponent?.name ?? page?.title ?? (masterId || isSiteComponent ? "コンポーネント" : "ページ")}</strong>
         {inspector === "element" && !multiSelection && node && node.type !== "text" && <label><span className="e-vh">状態</span><select className="e-condition-select" aria-label="状態" title={`${styleState === "normal" ? "通常" : styleState === "hover" ? "ホバー中" : styleState === "focus" ? "フォーカス中" : "押している間"}の見た目を編集`} value={styleState} onChange={(event) => { setStyleState(event.target.value as StyleState); if (event.target.value !== "normal") setElementTab("transform"); }}><option value="normal">通常</option><option value="hover">ホバー</option><option value="focus">フォーカス</option><option value="active">押している間</option></select></label>}

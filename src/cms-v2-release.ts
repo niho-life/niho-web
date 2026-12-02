@@ -4,8 +4,8 @@ import { DocumentValidationError, fail, keys, localeCode, record } from "./valid
 import { cmsReleaseAssetUses, parseCmsPublicAssets, type CmsPublicAsset } from "./cms-v2-assets.js";
 import { CMS_ROUTE_RESERVATION_LIMIT, parseCmsRoutePath, parseCmsRouteRevision, parseCmsRouteTable, planCmsRouteTable, type CmsRouteTable } from "./cms-v2-routes.js";
 import {
-  cmsArray, cmsCollection, cmsId, cmsItemKey, cmsLegacyCollections, cmsLegacyValues, cmsReferenceProblems, cmsValueProblems,
-  parseCmsItemRevision, parseCmsSchema, uniqueCmsKeys, type CmsItemKey, type CmsItemRevision, type CmsProblem, type CmsSchema
+  cmsArray, cmsCollection, cmsId, cmsItemKey, cmsLegacyCollections, cmsLegacyValues, cmsReferenceProblems, cmsValueProblems, migrateCmsFieldValue,
+  parseCmsItemRevision, parseCmsSchema, uniqueCmsKeys, type CmsCollection, type CmsField, type CmsItemKey, type CmsItemRevision, type CmsProblem, type CmsSchema
 } from "./cms-v2-schema.js";
 
 export type CmsReleasePin = CmsItemKey & { readonly revision: string };
@@ -19,7 +19,14 @@ export type CmsReleaseInput = {
   readonly items: readonly CmsReleasePin[];
   readonly redirects: readonly CmsRedirect[];
 };
-export type CmsReleaseEntry = CmsItemRevision & { readonly path: string | null };
+/** release の項目の時刻（#704）。旧形式の release と、取込で作った release の項目には無い。 */
+export type CmsReleaseItemTimes = {
+  /** 初めて公開した時刻。 */
+  readonly firstPublishedAt?: string;
+  /** 値が変わって公開した時刻。 */
+  readonly contentModifiedAt?: string;
+};
+export type CmsReleaseEntry = CmsItemRevision & { readonly path: string | null } & CmsReleaseItemTimes;
 export type CmsReleaseSnapshot = {
   readonly contractVersion: 2;
   readonly releaseId: string;
@@ -68,6 +75,15 @@ export type CmsReleaseContext = {
   readonly impact?: CmsReleaseImpact;
   /** Hosts must sanitize and approve public references before returning HTML here. */
   readonly publicRichText?: (input: CmsItemKey & { readonly fieldId: string; readonly html: string }) => string;
+  /** 公開の時刻。初めて公開する項目と、値が変わった項目の時刻になる。省略すると新しい時刻を付けない（取込の release）。 */
+  readonly now?: string;
+  /** 同じ言語の前回の公開の release。値が同じ項目は、その時刻を引き継ぐ。 */
+  readonly previous?: CmsReleaseSnapshot | null;
+  /**
+   * 前回の release に含まれていて時刻の無い項目（旧形式・取込の release）の初期の時刻。ホストが、項目の日付の欄や
+   * release を公開した時刻から決める。省略すると、その項目は時刻を持たないまま（値が変わった項目だけ内容の変更の時刻を持つ）。
+   */
+  readonly initialTimes?: (entry: CmsReleaseEntry) => CmsReleaseItemTimes;
 };
 export type CmsReleaseProposal = {
   readonly expectedReleaseId: string | null;
@@ -112,6 +128,65 @@ function freezeJson<T>(input: T): T {
   return input;
 }
 
+/** キーを並べた JSON。同じ値は同じ文字列になる。 */
+function canonicalValue(value: unknown): string {
+  return JSON.stringify(value, (_key, entry: unknown) => !entry || typeof entry !== "object" || Array.isArray(entry) ? entry
+    : Object.fromEntries(Object.entries(entry).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)));
+}
+
+/** field の定義のうち、名前と表示名を除いたもの。これが同じ field の値は、定義の移行でそのまま移る。 */
+const fieldConfig = ({ fieldId: _fieldId, key: _key, label: _label, ...field }: CmsField) => canonicalValue(field);
+
+/**
+ * 前回の release の項目と、今回の値が同じか。revision ではなく、公開する値で比べる。
+ * 定義を移行した後は、前回の値を新しい定義に移してから比べる（移せない値は、変わったものとする）。
+ */
+function sameCmsReleaseValues(before: CmsReleaseEntry, beforeSchema: CmsSchema, schema: CmsSchema, collection: CmsCollection,
+  values: Readonly<Record<string, CollectionValue>>): boolean {
+  if (beforeSchema.schemaRevision === schema.schemaRevision) return canonicalValue(before.values) === canonicalValue(values);
+  const previous = beforeSchema.collections.find(({ id }) => id === collection.id);
+  if (!previous) return false;
+  return collection.fields.every((field) => {
+    const oldField = previous.fields.find(({ fieldId }) => fieldId === field.fieldId);
+    const value = values[field.fieldId] ?? null, old = before.values[field.fieldId];
+    if (oldField && fieldConfig(oldField) === fieldConfig(field)) return canonicalValue(old ?? null) === canonicalValue(value);
+    try { return canonicalValue(migrateCmsFieldValue(collection, field, oldField, old)) === canonicalValue(value); }
+    catch (error) {
+      if (error instanceof DocumentValidationError) return false;
+      throw error;
+    }
+  });
+}
+
+const releaseTime = (value: unknown) => isIsoTimestamp(value) ? new Date(value).toISOString() : undefined;
+
+/** 前回の項目の時刻。時刻の無い項目（旧形式・取込の release）は、ホストの初期の時刻で補う。内容の変更は初回公開より前にしない。 */
+function previousItemTimes(before: CmsReleaseEntry, initial: CmsReleaseContext["initialTimes"]): CmsReleaseItemTimes {
+  const fallback = !before.firstPublishedAt || !before.contentModifiedAt ? initial?.(before) : undefined;
+  const firstPublishedAt = releaseTime(before.firstPublishedAt ?? fallback?.firstPublishedAt);
+  let contentModifiedAt = releaseTime(before.contentModifiedAt ?? fallback?.contentModifiedAt);
+  if (firstPublishedAt && contentModifiedAt && Date.parse(contentModifiedAt) < Date.parse(firstPublishedAt)) contentModifiedAt = firstPublishedAt;
+  return { ...(firstPublishedAt ? { firstPublishedAt } : {}), ...(contentModifiedAt ? { contentModifiedAt } : {}) };
+}
+
+/**
+ * 項目の時刻。前回の release に無い項目だけが今の初回公開。前回にあった項目は前回の時刻（無ければ初期の時刻）を引き継ぎ、
+ * 値が変わったら内容の変更の時刻だけを今にする。
+ */
+function cmsReleaseItemTimes(before: CmsReleaseEntry | undefined, beforeSchema: CmsSchema | null, schema: CmsSchema, collection: CmsCollection,
+  values: Readonly<Record<string, CollectionValue>>, now: string | undefined, initial: CmsReleaseContext["initialTimes"]): CmsReleaseItemTimes {
+  if (!before || !beforeSchema) return now ? { firstPublishedAt: now, contentModifiedAt: now } : {};
+  const { firstPublishedAt, contentModifiedAt } = previousItemTimes(before, initial);
+  const first = firstPublishedAt ? { firstPublishedAt } : {};
+  if (sameCmsReleaseValues(before, beforeSchema, schema, collection, values)) return { ...first, ...(contentModifiedAt ? { contentModifiedAt } : {}) };
+  return { ...first, ...(now ? { contentModifiedAt: now } : {}) };
+}
+
+/** 項目の時刻を除いた release。計画と確定の間で、公開の内容が同じかを比べるのに使う。 */
+export function cmsReleaseWithoutTimes(snapshot: CmsReleaseSnapshot): CmsReleaseSnapshot {
+  return { ...snapshot, items: snapshot.items.map(({ firstPublishedAt: _first, contentModifiedAt: _modified, ...entry }) => entry) };
+}
+
 /** Build one complete locale snapshot from exact selected revisions. Host authorization precedes this call. */
 export function planCmsRelease(input: unknown, releaseIdInput: string, context: CmsReleaseContext): CmsReleasePlan {
   const selection = parseCmsReleaseInput(input), schema = parseCmsSchema(context.schema);
@@ -123,6 +198,10 @@ export function planCmsRelease(input: unknown, releaseIdInput: string, context: 
   if (releaseId === selection.expectedReleaseId) fail("release.releaseId", "release ID cannot be reused");
   const problems: CmsProblem[] = [], items: CmsReleaseEntry[] = [];
   const localizedPathPrefix = context.sourceLocale && context.sourceLocale !== selection.locale ? `/${selection.locale}` : "";
+  const now = context.now === undefined ? undefined : cmsTimestamp(context.now, "release.now");
+  // 前回の公開の release は同じ Site・言語のものだけを使う。
+  const previous = context.previous && context.previous.siteId === schema.siteId && context.previous.locale === selection.locale ? context.previous : null;
+  const previousItems = new Map((previous?.items ?? []).map((entry) => [cmsItemKey(entry), entry]));
   for (const pin of selection.items) {
     const target = { collectionId: pin.collectionId, itemId: pin.itemId };
     const raw = context.readRevision(pin);
@@ -151,7 +230,8 @@ export function planCmsRelease(input: unknown, releaseIdInput: string, context: 
       else if (collection.pathPrefix !== null) problems.push({ ...target, code: "route", message: "公開 URL に使えるスラッグを入力してください。" });
     }
     problems.push(...cmsValueProblems(collection, values).map((problem) => ({ ...problem, ...target })));
-    items.push({ ...item, values, path });
+    items.push({ ...item, values, path,
+      ...cmsReleaseItemTimes(previousItems.get(cmsItemKey(item)), previous?.schema ?? null, schema, collection, values, now, context.initialTimes) });
   }
   const assetManifest = new Map<string, CmsPublicAsset>();
   try {

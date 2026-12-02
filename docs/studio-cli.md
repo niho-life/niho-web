@@ -10,7 +10,7 @@ Cloudflareがログイン時に表示する一時URLも認証情報として扱�
 
 人の認証は Cloudflare Access の本人確認・ポリシーに従います。application tokenの有効期間はAccessの設定に従い最大1か月です。開発者の手作業を減らすため、普段は `NIHO_EDIT_TOKEN` を都度発行せず、cloudflaredのcacheを使ってください。CIや無人処理では人のcacheを使わず、個別のService Tokenと対象siteだけのD1 grantをSecret Managerから渡します。Service Tokenは既定で1年、APIでは期限なしも指定できますが、長期固定のsecretではなく期限付き発行と定期ローテーションを推奨します。
 
-Studio-native site の共通SEO設定は owner 権限で読み書きできます。`site-seo-read` は `{ settings, version }` を返します。`site-seo-save` には編集したsnapshot全体を渡してください。設定は公開許可設定と同じ版を使うため、競合したら再読込して編集を確認します。
+Studio-native site の共通SEO設定は owner 権限で読み書きできます。`site-seo-read` は `{ settings, version }` を返します。`site-seo-save` には編集したsnapshot全体を渡してください。設定は公開許可設定と同じ版を使うため、競合したら再読込して編集を確認します。SEO・公開許可・転送の保存は下書きで、公開ページには[サイトの公開](#studio-native-サイトの公開と版履歴)（`publish`）で出ます。
 
 ```sh
 niho-edit --studio --origin https://studio.example --site demo-site site-seo-read > site-seo.json
@@ -38,7 +38,7 @@ URL は https、電話は数字・空白・ハイフン（先頭の `+` 可）�
 
 `settings.organization` には、任意で `legalName`（正式名）・`address`（`localBusiness` と同じ形の住所）・`telephone`（同じ検査）・`email`（表示名や改行を含まないアドレス）を足せます。設定があれば Organization の構造化データに出します。事業所（`localBusiness`）が無いサイトでは、llms.txt の基本情報を組織の正式名（無ければ名前）・所在地・電話・URL から作ります。
 
-`site-redirects-read` は `{ redirects, version }` を返します。各項目は `{ locale, fromPath, toPath }` で、パスはサイト内の相対パスです。固定ページとCMS項目のURLを登録でき、wildcardは使えません。保存は読み込んだversionとの照合を行い、重複した転送元や転送ループは拒否します。ページのURLを変更したとき自動作成された転送も、同じCLIとGUI一覧から確認・削除できます。
+`site-redirects-read` は `{ redirects, version }` を返します。各項目は `{ locale, fromPath, toPath }` で、パスはサイト内の相対パスです。固定ページとCMS項目のURLを登録でき、wildcardは使えません。保存は読み込んだversionとの照合を行い、重複した転送元や転送ループは拒否します。保存した一覧は下書きで、`publish` で公開されます。公開中のページのURLを変更したとき自動作成された転送も、この一覧（下書き）に入り、同じCLIとGUI一覧から確認・削除できます。CMS の公開が作る転送（項目の URL 変更・詳細テンプレート）は一覧に入らず、公開のたびに合成されます。
 
 ## Studio-native サイト共通スタイル
 
@@ -48,10 +48,10 @@ Studio-native site の色 token と文字スタイルは、GUI の「スタイ�
 niho-edit --studio --origin https://studio.example --site demo-site styles read > styles.json
 # styles.json の draft.styles を編集し、snapshot全体を保持
 niho-edit --studio --origin https://studio.example --site demo-site styles edit --json edits.json
-niho-edit --studio --origin https://studio.example --site demo-site styles publish --json publish.json
+niho-edit --studio --origin https://studio.example --site demo-site publish
 ```
 
-`styles read` は `{ draft: { version, styles }, published: { version, styles } }` を返します。`styles edit` には `{ expectedVersion, edits }`、`styles publish` には `{ expectedDraftVersion, expectedPublishedVersion }` を渡します。編集は版照合付きです。ページが参照する共通値の rename/delete は利用箇所を返して拒否し、文字スタイル内の token 参照は rename と同時に更新します。公開済みスタイルはページ生成時の HTML に使われます。スタイルの公開を全ページの作り直しへつなぐ操作は、#527 の共通部分公開に合わせて行います。
+`styles read` は `{ draft: { version, styles }, published: { version, styles } }` を返します。`styles edit` には `{ expectedVersion, edits }` を渡し、draft に保存します。編集は版照合付きです。ページが参照する共通値の rename/delete は利用箇所を返して拒否し、文字スタイル内の token 参照は rename と同時に更新します。styles の draft は `publish`（サイトの公開）でほかの変更と一緒に公開され、全ページの HTML に使われます。スタイルだけを公開する `styles publish` はありません（`styles_publish_removed`）。
 
 ## Studio内サイトの画像ライブラリ
 
@@ -91,7 +91,7 @@ Studio を正本のまま、サイトをディレクトリのファイルとし�
 niho-edit --studio --origin https://studio.example --site site-id pull ./site
 niho-edit --studio --origin https://studio.example --site site-id check ./site --html ./preview
 niho-edit --studio --origin https://studio.example --site site-id push ./site
-niho-edit --studio --origin https://studio.example --site site-id publish --changed
+niho-edit --studio --origin https://studio.example --site site-id publish
 ```
 
 ディレクトリの形です。JSON はキーを再帰的に辞書順に並べ、2スペース字下げ、末尾改行で書きます（配列の順は保ちます）。
@@ -139,17 +139,13 @@ niho-edit --studio --origin https://studio.example --site kamakura release home 
 
 Studio-native の CMS 詳細テンプレートで団体または人物の紹介を出すには、`document.meta.structuredData` に `"profileOrganization"` または `"profilePerson"` を入れて `save` します。Studio のエディターの「ページ設定」から選んだ場合も同じ配列に保存されます。両方を設定した場合は、配列で先に指定した種類を公開します。既に設定されている他の ID は必要に応じて残します。
 
-## Studio-native ページの公開と版履歴
+## Studio-native サイトの公開と版履歴
 
-ページの「公開」は指定ページの下書きを公開します。どの公開操作でも、選ばれなかったページは公開中の版から作り直します。内容が同じHTMLは既存の生成物を使います。`changes` と `publish --changed` は、Studio GUI と同じ未公開変更一覧を使います。複数ページ・共通設定・CMS 項目をまとめて生成し、全URLを用意できた後に公開manifestを1回だけ切り替えます。どれか1つでも生成できなければ、何も切り替えません。対象ページ以外は公開済みの版から生成し、保存しただけの下書きは混ぜません。
+Studio 内サイトの公開の入口は2つです。GUI の右上の「公開」と `publish` は、サイトの未公開の変更（ページの本文・URL・公開範囲、共通スタイル、SEO・公開許可、転送、ドメインに合わせた HTML）をまとめて公開します。CMS の項目は `cms-publish`（GUI の CMS の画面の「公開」）で項目ごとに公開し、サイトの公開には含めません。ページ単位の公開・共通設定だけの公開・スタイルだけの公開はありません。
 
 ```sh
-niho-edit --studio --origin https://studio.example --site site-id publish home --locale ja --json saved.json
 niho-edit --studio --origin https://studio.example --site site-id changes
-niho-edit --studio --origin https://studio.example --site site-id publish page-one page-two --locale ja
-niho-edit --studio --origin https://studio.example --site site-id publish --changed
-niho-edit --studio --origin https://studio.example --site site-id publish --site
-niho-edit --studio --origin https://studio.example --site site-id publish --all
+niho-edit --studio --origin https://studio.example --site site-id publish
 niho-edit --studio --origin https://studio.example --site site-id publish --migration-all
 niho-edit --studio --origin https://studio.example --site site-id site-history
 niho-edit --studio --origin https://studio.example --site site-id rollback <release-id>
@@ -165,11 +161,25 @@ niho-edit --studio --origin https://studio.example --site site-id page-change --
 niho-edit --studio --origin https://studio.example --site site-id page-change --expected-version "$page_version" --json short-name.json
 ```
 
-結果は JSON です。ページ単位の `publish` と `restore` は `read` または `save` のスナップショットを `--json` に渡すか、その `version` を `--expected-version` に指定します。`changes` はページ本文・path/visibility・共通設定・CMS 項目の未公開変更を返します。CMS 項目は元の言語の項目で、公開中の版と下書きが違うもの（`reason: "draft"`）と未公開のもの（`"new"`）です。公開予約（v2 API の操作）がある間は、予約を崩さないよう CMS 項目を一覧にも公開にも含めません。`publish --changed` はその全件を一括公開し、CMS 項目は1つの CMS release にまとめ、それを表示する一覧・詳細とページを同じ公開で作り直します。URL を変えた公開済みの CMS 項目は、`cms-publish --redirect true` と同じく旧 URL から新 URL へ転送します。成功後に同じ版で再送すると `version_conflict` になります。`publish --site` は共通設定だけを公開します。複数のページIDを指定すると、指定したページの下書きをまとめて公開します。公開中の版を作り直す `publish --all` はコード変更・移行時の CLI 専用操作です。`publish --migration-all` は移行記録と noindex 検証 host があるサイトだけで使えます。取り込み済みの公開版をページごとに反映し、最後に CMS 静的 route と redirect を追加します。反映中は検証 host に一部ページが見えるため、全件完了と noindex を確認するまで切り替えません。`site-history` は公開版の日時・実行者・変更URLを返し、`rollback <release-id>` は選んだ公開版へ一度で戻します。古い履歴では実行者や変更URLが未記録の場合があります。`restore` の履歴版は `history` の `id` または revision から選びます。`page-change` で `action: "create"` を使う場合は `pages-catalog` の版を、`"update"` または `"visibility"` では対象ページを `read` した版を指定します。例の `new-page.json` は `{ "action": "create", "siteId": "site-id", "locale": "ja", "title": "About", "path": "/about" }` です。
+下書きと、すぐ効く設定は次のとおりです。
+
+| 操作 | 扱い |
+| --- | --- |
+| ページの本文（`save`・`apply`・`push`）、`restore` | 下書き |
+| `page-change`（作成・題名・URL・公開範囲） | 下書き。公開中のページの URL を変えると、公開中の URL からの転送を転送一覧（下書き）に足す |
+| `styles edit`、`site-seo-save`、`site-public-save` の許可 origin、`site-redirects-save` | 下書き |
+| `site-public-save` の独自ドメイン・noindex | すぐ効く。HTML の canonical などは次の `publish` で新しいドメインになる |
+| `cms-save` | CMS の下書き。`cms-publish` で項目ごとに公開する（英語の訳がそろっていれば英語も一緒に） |
+
+`changes` は、`publish` が公開する未公開の変更の一覧と、その版を返します。ページ（`reason` は `new`・`draft`・`path`・`visibility`）と、サイト共通の変更（`public-policy`・`public-domain`・`site-styles`・`redirects`・`cms-schema`）です。CMS の項目は含みません。`cms-schema`（CMS の定義の変更）は、公開中の CMS の項目を、その公開中の値を新しい定義へ移して出し直します。移せない値があれば `publish` は 422 `validation_failed` と項目・欄の `reason` を出し、何も切り替えません。`publish` は引数を取らず、この一覧の版を条件に、全 URL を用意できた後に公開 manifest を1回だけ切り替えます。どれか1つでも生成できなければ、何も切り替えません。変更が無くても実行でき、全 URL を確かめます。描画が読んだ入力が前回の公開と同じ URL は描かず、前回の生成物を使います（コード変更の後は描き直します）。成功後に同じ版で再送すると `version_conflict` になります。CMS に結び付いたページは、その言語の公開中の CMS release で描きます。
+
+`publish --changed`・`--site`・`--all` とページ ID の指定は撤去しました。指定すると `publish_scope_removed` を返します。`publish --migration-all` は取込（#492）の専用で、移行記録と noindex 検証 host があるサイトだけで使えます。取り込み済みの公開版をページごとに反映し、最後に CMS 静的 route と redirect を追加します。反映中は検証 host に一部ページが見えるため、全件完了と noindex を確認するまで切り替えません。
+
+`restore` は選んだ版を新しい下書きの版にするだけで、公開しません（`pages.restore`）。版は `history` の `id` または revision から選び、`read` または `save` のスナップショットを `--json` に渡すか、その `version` を `--expected-version` に指定します。今の共通スタイルや CMS の定義と合わない版は `validation_failed` で、下書きを変えません。`site-history` は公開版の日時・実行者・変更URLを返し、`rollback <release-id>` は選んだ公開版へ一度で戻します。戻した公開版と下書きの違いは `changes` に残り、次の `publish` で出ます。古い履歴では実行者や変更URLが未記録の場合があります。`page-change` で `action: "create"` を使う場合は `pages-catalog` の版を、`"update"` または `"visibility"` では対象ページを `read` した版を指定します。例の `new-page.json` は `{ "action": "create", "siteId": "site-id", "locale": "ja", "title": "About", "path": "/about" }` です。
 
 公開結果の `elapsedMs` と GUI の表示時間は、変更一覧の取得を含む操作側の壁時計時間です。CLI の `serverElapsedMs` はサーバーが返した参考値で、Cloudflare Workers上のtimerはI/O間だけ進むためCPU処理時間を含みません。`publish --migration-all` はページごとの反映と最終化で返るサーバー時間を合算します。同コマンドの失敗時も `elapsedMs` と `completedBatches` を返し、サーバー時間が得られた場合はそこまでの合計を `serverElapsedMs` に含めます。95 URLの全量公開を15秒以内か判断するときは `elapsedMs` を使います。
 
-版が競合すると HTTP 409 `version_conflict` で終了します。入力ファイルはそのまま使って最新状態と比較できます。機械認証は対象サイトに委任された `pages.publish` grant を使い、読取には対応する読取 grant を使います。CMS 項目は `cms.publish` grant があるときだけ一覧と `publish --changed` に含まれます。
+版が競合すると HTTP 409 `version_conflict` で終了します。入力ファイルはそのまま使って最新状態と比較できます。機械認証は、`publish` に対象サイトに委任された `pages.publish` grant、`changes` に `pages.read`、`restore` に `pages.edit` の grant を使います。CMS の grant はサイトの公開に要りません。
 
 ## Studio-native CMS
 
@@ -186,7 +196,7 @@ niho-edit --studio --origin https://studio.example --site demo-site \
   cms-v2 cms.release.current --json release-current.json
 ```
 
-`cms-v2` の入力ファイルには対象の `siteId` を含めます。`cms.release.plan` は事前に `cms.release.current` から得た `routeTableRevision` を含めます。定義計画の `cms.schema.plan` には、同じ応答の locale と `routeTableRevision` を `routeTableVersions` に含めます。予約公開は無くしたため、`cms-v2` は `cms.schedule.create` を受け付けません（#678）。サーバーの予約を外す #528 までは、残っている予約を `cms.schedule.status` で確かめ、`cms.schedule.cancel` で取り消せます。下書き保存、削除・復元の操作IDは `--operation-id` で渡し、通信障害後は同じ入力とIDを再送します。`cms-publish` は `cms-read` または `cms-save` の項目版を使い、1回の要求で公開まで終えて `{ "status": "published", "operationId": ... }` を出します。公開できない入力は `validation_failed` と理由・URL です。同じ operation ID の結果は `cms-status` でも確認できます。転送を作る場合は `--redirect true` も送ります。同じ入力とIDの再送が受領記録を返す CMS の操作には、汎用 Studio CLI の重複拒否規則に代わって CMS の規則が適用されます。[CMS v2 契約](cms-v2-contract.md)
+`cms-v2` の入力ファイルには対象の `siteId` を含めます。`cms.release.plan` は事前に `cms.release.current` から得た `routeTableRevision` を含めます。定義計画の `cms.schema.plan` には、同じ応答の locale と `routeTableRevision` を `routeTableVersions` に含めます。予約公開と英語だけの公開は無く（#528）、`cms-v2` の `cms.schedule.*`・`cms.localization.release.plan` / `.apply` は `cms_operation_removed` と理由を返します。下書き保存、削除・復元の操作IDは `--operation-id` で渡し、通信障害後は同じ入力とIDを再送します。`cms-publish` は `cms-read` または `cms-save` の項目版（日本語の下書き）を使い、1回の要求で、日本語と、英語の訳がそろっていれば英語も公開して `{ "status": "published", "operationId", "item", "locales", "warnings" }` を出します。`locales` は切り替えた言語です。英語を出さなかったときは日本語だけを公開し、`warnings` に理由（`translation-missing`・`translation-incomplete`・`translation-unavailable` と訳の無い欄の `fieldIds`）を返します。公開できない入力は `validation_failed` と理由・URL です。`--studio` の `cms-publish-plan` と `cms-publish --json`（確認の段階）は `cms_publish_plan_removed` です。同じ operation ID の結果は `cms-status` でも確認できます。転送を作る場合は `--redirect true` も送ります。同じ入力とIDの再送が受領記録を返す CMS の操作には、汎用 Studio CLI の重複拒否規則に代わって CMS の規則が適用されます。[CMS v2 契約](cms-v2-contract.md)
 
 コレクション・フィールドの定義変更は Studio GUI の「コレクションの設定」の「保存」と同じく、`cms-schema-save` の1回で保存します。内部では `cms.schema.plan` で全項目を新しい定義へ移せるかを確かめ、問題が無ければそのまま `cms.schema.apply` で反映します。現行定義の版と公開ルート版はコマンドが取得するため、JSONには変更後の定義と必要な変換値だけを書きます。`cms-v2 cms.schema.read` の応答 `result` を `nextSchema` として編集し、`schema-draft.json` に保存します。
 
@@ -229,17 +239,14 @@ niho-edit --studio --origin https://studio.example --site demo-site cms-schema-a
 
 変換できない値・壊れる参照・ルート衝突を含む計画は問題一覧を返し、適用できません。フォーム定義の編集には対応しません。
 
-Studio-native CMS の翻訳には、共通の `localization-*` CLI を `--studio` とともに使います。対象 locale の CMS snapshot を個別に準備・公開します。訳を確認する工程は無く、全フィールドに今の原文への訳がある項目だけが公開されます（訳の無い項目・原文が変わった後の訳がある項目は省きます）。
+Studio-native CMS の訳は、共通の `localization-*` CLI（`localization-overview`・`localization-items-list` / `-read` / `-command`・`localization-release-read`）を `--studio` とともに使って読み書きします。公開は `cms-publish` で日本語と一緒に行います。訳を確認する工程は無く、公開する日本語の版に対して全フィールドに今の原文への訳がある項目だけ、英語を公開します（日本語への fallback は行いません）。英語だけを公開する入口は無く、`--studio` の `localization-release-prepare`・`localization-release-apply`・`localization-item-release-prepare` は `localization_release_removed` と理由を返します。
 
 ```sh
+niho-edit --studio --origin https://studio.example --site demo-site localization-items-read <item-key>
+niho-edit --studio --origin https://studio.example --site demo-site localization-items-command <item-key> --json command.json
+niho-edit --studio --origin https://studio.example --site demo-site \
+  cms-publish posts item-123 --expected-version "$item_version" --operation-id "$operation_id"
 niho-edit --studio --origin https://studio.example --site demo-site localization-release-read
-niho-edit --studio --origin https://studio.example --site demo-site localization-release-prepare --json locale-publish.json > locale-plan.json
-niho-edit --studio --origin https://studio.example --site demo-site localization-release-apply --json locale-apply.json
-# 指定した CMS 項目だけ英語で公開
-niho-edit --studio --origin https://studio.example --site demo-site localization-item-release-prepare <item-key> --json locale-item-publish.json > locale-item-plan.json
-niho-edit --studio --origin https://studio.example --site demo-site localization-release-apply --json locale-item-apply.json
 ```
 
-`locale-publish.json` には `operation: "publish"`、`releaseId: null`、`expectedVersion`、`expectedCurrentVersion: null`、`resumeToken: null`、一意な UUID `operationId` を指定します。CLI は準備時に操作IDを再送キーとして使います。準備応答の `plan.confirmationToken` を使い、`locale-apply.json` に `operation: "publish"`、`expectedVersion`、`confirmationToken`、`resumeToken: null` を指定します。CMS locale 公開では未完了項目を snapshot から省き、日本語への fallback は行いません。詳細は [CMS v2 契約](cms-v2-contract.md#cms-項目の翻訳と-locale-snapshot) を参照してください。
-
-項目単位の公開では `localization-item-release-prepare` に `localization-items-list` が返す `itemKey` を渡します。確認計画には選んだ項目だけが入り、他の英語公開項目は現在の版のまま新しい locale snapshot に引き継がれます。適用入力は通常の `localization-release-apply` と同じです。
+詳細は [CMS v2 契約](cms-v2-contract.md#cms-項目の翻訳と-locale-snapshot) を参照してください。
