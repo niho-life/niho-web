@@ -130,6 +130,13 @@ test("parsers reject unknown keys, mismatched states and oversized values", asyn
   assert.equal(parseLocalizationUnit(unit).editOrigin, "AUTO");
   assert.equal(parseLocalizationUnit({ ...unit, editOrigin: "MANUAL" }).editOrigin, "MANUAL");
   assert.throws(() => parseLocalizationUnit({ ...unit, editOrigin: "BOT" }), /edit origin/);
+  // 本文の HTML の欄（#708）: format は "html" だけで、印（札）とは一緒に使わない
+  const plainUnit = clone(item.item.units.find((entry) => entry.kind === "text" && entry.marks.length === 0));
+  assert.equal(parseLocalizationUnit({ ...plainUnit, format: "html" }).format, "html");
+  assert.equal("format" in parseLocalizationUnit(plainUnit), false);
+  assert.throws(() => parseLocalizationUnit({ ...plainUnit, format: "markdown" }), /expected html/);
+  const markedUnit = item.item.units.find((entry) => entry.kind === "text" && entry.marks.length > 0);
+  if (markedUnit) assert.throws(() => parseLocalizationUnit({ ...clone(markedUnit), format: "html" }), /cannot have marks/);
   assert.throws(() => parseLocalizationUnit({ ...item.item.units[3], editOrigin: "AUTO" }), /unknown field/);
   assert.throws(() => parseLocalizationUnit({ ...unit, value: "x".repeat(100_001) }), /invalid text/);
   assert.throws(() => parseLocalizationUnit({ ...unit, value: null }), /does not fit the state/);

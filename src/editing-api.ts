@@ -230,7 +230,7 @@ const documentSchema: JsonSchema = Object.freeze({
 });
 const versionSchema: JsonSchema = Object.freeze({ type: "string", minLength: 1 });
 const revisionOperationSchema: JsonSchema = Object.freeze({ type: "object", required: Object.freeze(["type"]), additionalProperties: false, properties: Object.freeze({
-  type: Object.freeze({ type: "string", enum: Object.freeze(["text", "attribute", "booleanAttribute", "formChoices", "formCompletionPage", "icon", "tag", "prop", "style", "resize", "styles", "styleRange", "token", "tokenReplace", "textStyle", "nodeTextStyle", "state", "appear", "motionPreset", "hidden", "title", "add", "addMany", "replaceChildren", "image", "video", "embedSource", "embedTitle", "loopBox", "background", "replaceAsset", "duplicate", "remove", "move", "instanceProp", "detach", "slotStyle", "restore", "meta"]) }),
+  type: Object.freeze({ type: "string", enum: Object.freeze(["text", "attribute", "booleanAttribute", "formChoices", "formCompletionPage", "icon", "tag", "prop", "style", "resize", "styles", "styleRange", "token", "tokenReplace", "textStyle", "nodeTextStyle", "state", "appear", "motionPreset", "hidden", "title", "add", "addMany", "replaceChildren", "image", "video", "embedSource", "embedTitle", "loopBox", "background", "replaceAsset", "duplicate", "remove", "move", "instanceProp", "detach", "slotStyle", "richTextStyle", "restore", "meta"]) }),
   targetId: Object.freeze({ type: "string", minLength: 1, maxLength: 80 }), targetType: Object.freeze({ type: "string", enum: Object.freeze(["element", "component", "instance", "page"]) }),
   targetTag: Object.freeze({ type: "string", pattern: "^[a-z][a-z0-9-]{0,31}$" }), field: Object.freeze({ type: "string", pattern: "^[A-Za-z][A-Za-z0-9_.-]{0,79}$" })
 }) });
@@ -321,7 +321,9 @@ const pageChangeSchema: JsonSchema = Object.freeze({ oneOf: Object.freeze([
   Object.freeze({ type: "object", required: Object.freeze(["action", "target", "title", "path"]), additionalProperties: false,
     properties: Object.freeze({ action: Object.freeze({ const: "update" }), target: pageTargetSchema, title: Object.freeze({ type: "string", minLength: 1, maxLength: 200 }), path: Object.freeze({ type: "string", minLength: 1, maxLength: 300 }) }) }),
   Object.freeze({ type: "object", required: Object.freeze(["action", "target", "visibility"]), additionalProperties: false,
-    properties: Object.freeze({ action: Object.freeze({ const: "visibility" }), target: pageTargetSchema, visibility: Object.freeze({ type: "string", enum: Object.freeze(["public", "private"]) }) }) })
+    properties: Object.freeze({ action: Object.freeze({ const: "visibility" }), target: pageTargetSchema, visibility: Object.freeze({ type: "string", enum: Object.freeze(["public", "private"]) }) }) }),
+  Object.freeze({ type: "object", required: Object.freeze(["action", "target"]), additionalProperties: false,
+    properties: Object.freeze({ action: Object.freeze({ const: "delete" }), target: pageTargetSchema }) })
 ]) });
 const pageCatalogItemSchema: JsonSchema = Object.freeze({ type: "object", required: Object.freeze(["siteId", "pageId", "locale", "title"]), additionalProperties: false,
   properties: Object.freeze({ siteId: Object.freeze({ type: "string" }), pageId: Object.freeze({ type: "string" }), locale: Object.freeze({ type: "string" }), title: Object.freeze({ type: "string" }),
@@ -1146,10 +1148,13 @@ function managementChange(value: unknown, siteId: string): EditingPageChange | n
   if (source.action === "update" && (!exactKeys(source, ["action", "target", "title", "path"])
     || !source.target || typeof source.target !== "object" || Array.isArray(source.target)
     || !exactKeys(source.target as Record<string, unknown>, ["siteId", "pageId", "locale"]))) return null;
+  if (source.action === "delete" && (!exactKeys(source, ["action", "target"])
+    || !source.target || typeof source.target !== "object" || Array.isArray(source.target)
+    || !exactKeys(source.target as Record<string, unknown>, ["siteId", "pageId", "locale"]))) return null;
   if (source.action === "visibility" && (!exactKeys(source, ["action", "target", "visibility"])
     || !source.target || typeof source.target !== "object" || Array.isArray(source.target)
     || !exactKeys(source.target as Record<string, unknown>, ["siteId", "pageId", "locale"]))) return null;
-  if (!["create", "update", "visibility"].includes(String(source.action))) return null;
+  if (!["create", "update", "visibility", "delete"].includes(String(source.action))) return null;
   const change = normalizePageChange(value);
   if (!change || change.action === "duplicate") return null;
   const targetSiteId = change.action === "create" ? change.siteId : change.target.siteId;
@@ -2088,7 +2093,7 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
         if (!page || page.locale !== (change.action === "create" ? change.locale : change.target.locale)
           || change.action !== "create" && page.pageId !== change.target.pageId
           || change.action === "visibility" && page.visibility !== change.visibility
-          || change.action !== "visibility" && (page.title !== change.title || page.path !== change.path)) return fail("host_contract_violation", 502);
+          || (change.action === "create" || change.action === "update") && (page.title !== change.title || page.path !== change.path)) return fail("host_contract_violation", 502);
         return response({ status: "applied", page });
       }
       if (!validOperationId(body.operationId)) return fail("invalid_request", 400);
@@ -2134,6 +2139,7 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
       if (applied.operationId !== body.operationId || !page || page.kind !== "page" || !page.path) return fail("host_contract_violation", 502);
       const matches = change.action === "create" ? page.title === change.title && page.path === change.path && page.visibility === "public" && page.published === false
         : change.action === "update" ? page.pageId === change.target.pageId && page.title === change.title && page.path === change.path
+          : change.action === "delete" ? page.pageId === change.target.pageId
           : page.pageId === change.target.pageId && page.visibility === change.visibility;
       if (!matches) return fail("host_contract_violation", 502);
       return response({ status: "applied", operationId: applied.operationId, page });

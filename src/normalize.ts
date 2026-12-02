@@ -166,6 +166,7 @@ function collectUsage(document: Pick<PageDocument, "body" | "textStyles">, usage
       if (node.type === "text") continue;
       for (const [, style] of nodeStyles(node)) {
         for (const { minWidth } of style.responsive ?? []) use(minWidth);
+        for (const part of Object.values(style.richText ?? {})) for (const { minWidth } of part.responsive ?? []) use(minWidth);
         for (const { minWidth, maxWidth } of style.hidden ?? []) {
           if (minWidth > 0) use(minWidth);
           if (maxWidth !== undefined) use(maxWidth + 1);
@@ -533,6 +534,7 @@ function mergeOperations(document: PageDocument, from: number, into: number): Ed
       if (node.type === "text") continue;
       for (const [slot, style] of nodeStyles(node)) {
         if (style.hidden?.some(({ minWidth, maxWidth }) => minWidth === from || maxWidth === from - 1)) return false;
+        if (Object.values(style.richText ?? {}).some((part) => part.responsive?.some(({ minWidth }) => minWidth === from))) return false;
         const declarations = style.responsive?.find(({ minWidth }) => minWidth === from)?.declarations;
         if (!declarations) continue;
         if (declarations.backgroundImage !== undefined) return false;

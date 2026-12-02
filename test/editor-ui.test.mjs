@@ -1078,7 +1078,9 @@ test("page panel shows the path tree, kinds, states and counts, and selecting a 
   const host = pageHost(), app = await setup({ adapter: host.adapter });
   try {
     assert.equal(document.querySelector('[aria-label="ページ"]')?.getAttribute("aria-pressed"), "true");
-    assert.deepEqual(treeShape(), ["ホーム", "私たちについて", { circles: ["バドミントン", "囲碁"] }], "templates leave the path tree");
+    assert.deepEqual(treeShape(), ["ホーム", "私たちについて", { circles: ["バドミントン"] }], "templates and private pages leave the path tree");
+    // 非公開のページは一覧の下の「非公開のページ（件数）」に畳む。
+    assert.equal(document.querySelector(".e-page-private summary").textContent, "非公開のページ（1）"); assert.ok(document.querySelector(".e-page-private").contains(pageRow("囲碁")));
     assert.equal(pageRow("ホーム").getAttribute("aria-current"), "page"); assert.ok(pageRow("ホーム").textContent.includes("/"));
     // 状態は札ではなく右端の点（緑＝公開中・輪郭＝非公開）とそのツールチップ・読み上げで示す。
     assert.ok(pageRow("囲碁").textContent.includes("/circles/kamakura-go")); assert.equal(pageRow("囲碁").textContent.includes("非公開"), false, "no text badge");
@@ -1301,6 +1303,8 @@ test("renaming a page validates input, reviews impact, applies the exact plan an
     await press(trigger);
     assert.ok(document.querySelector('[role="menu"]')); await press(button("名前とURLを変更"));
     assert.equal(inputIn(dialog(), "ページ名").value, "私たちについて"); assert.equal(inputIn(dialog(), "URL パス").value, "/about");
+    // 一覧の名前と、検索結果・タブのタイトル（ページの設定）は別。欄の説明で伝える。
+    assert.match(document.getElementById(inputIn(dialog(), "ページ名").getAttribute("aria-describedby")).textContent, /一覧とパンくずに出る短い名前です。検索結果やブラウザのタブに出るタイトルは「ページの設定」で変えます。/u);
     assert.equal(buttonIn(dialog(), "影響を確認").disabled, true);
     // まだ変えていないときは本文に注意を出さず、押せないボタンの title で伝える。
     assert.equal(dialog().textContent.includes("変更してください"), false); assert.match(buttonIn(dialog(), "影響を確認").title, /変更してください/);
@@ -1396,6 +1400,36 @@ test("a direct page change keeps entered values on 409 and retries without a rev
     assert.equal(host.calls.prepares.length, 0);
     assert.equal(host.calls.applies.length, 0);
     assert.deepEqual(changes, [{ action: "update", target: { siteId: "demo", pageId: "about", locale: "ja-JP" }, title: "変更後の名前", path: "/company" }]);
+  } finally { await app.cleanup(); }
+});
+
+test("private pages fold under their own heading and only a never-published private page can be deleted", async () => {
+  const host = pageHost(), changes = [];
+  const listed = () => sitePages().map((page) => page.pageId === "go" ? { ...page, published: false }
+    : page.pageId === "badminton" ? { ...page, visibility: "private", published: true } : page);
+  const app = await setup({ adapter: { ...host.adapter, pageChangeActions: ["create", "update", "visibility", "delete"],
+    listPages: async (siteId) => siteId === "demo" ? listed().filter((page) => !changes.some((change) => change.target.pageId === page.pageId)) : [],
+    async changePageNow(change) { changes.push(structuredClone(change)); return { status: "applied", page: listed().find((page) => page.pageId === change.target.pageId) }; } } });
+  try {
+    // 非公開のページは一覧の下に畳む。
+    const folded = document.querySelector(".e-page-private");
+    assert.equal(folded.querySelector("summary").textContent, "非公開のページ（2）"); assert.equal(folded.open, false);
+    assert.deepEqual([...folded.querySelectorAll(".e-page-name")].map((node) => node.textContent).sort(), ["バドミントン", "囲碁"].sort());
+    // 一度公開したページは、削除の画面で理由を出して押せない。
+    await press(document.querySelector('[aria-label="バドミントン の操作"]')); await press(button("削除"));
+    assert.equal(dialog().querySelector("h2").textContent, "ページを削除");
+    assert.match(dialog().querySelector('[role="alert"]').textContent, /一度公開したページは削除できません。非公開のままにしておくと、一覧では畳まれます。/u);
+    assert.equal(buttonIn(dialog(), "削除する").disabled, true);
+    await press(buttonIn(dialog(), "キャンセル"));
+    // 一度も公開していない非公開のページは消せる。公開中のページの操作には「削除」を出さない。
+    await press(document.querySelector('[aria-label="私たちについて の操作"]'));
+    assert.equal(button("削除"), undefined); await shortcut(document.querySelector('[role="menuitem"]'), "Escape");
+    await press(document.querySelector('[aria-label="囲碁 の操作"]')); await press(button("削除"));
+    assert.ok(dialog().textContent.includes("「囲碁」を削除します。このページへのリンクは 404 になります。"));
+    await press(buttonIn(dialog(), "削除する"));
+    assert.deepEqual(changes, [{ action: "delete", target: { siteId: "demo", pageId: "go", locale: "ja-JP" } }]);
+    assert.ok(document.body.textContent.includes("ページを削除しました。"));
+    assert.equal(document.querySelector(".e-page-private summary").textContent, "非公開のページ（1）");
   } finally { await app.cleanup(); }
 });
 

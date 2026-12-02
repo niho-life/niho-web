@@ -27,7 +27,8 @@ import { ConflictDialog, HistoryBar, HistoryDialogs, LibraryRecoveryBanner, Reco
 import { isDirectlyEditable, readEditableChildren } from "./editor-rich-text.js";
 import { isSafePublicLink } from "./validation-utils.js";
 import type { ComponentUsageEntry, EditorBlockRegistry, EditorCanvasPreviewProps, EditorLocaleReleasePlan, EditorLocaleReleaseState, EditorLock, EditorPage, EditorPageChange, EditorReleasePlan, EditorReleaseRequest, EditorSite, EditorTarget, EnglishPublication, PageEditorProps } from "./editor-types.js";
-import type { AssetReference, ComponentKind, ComponentLibrary, ComponentNode, ElementNode, IconName, InstanceNode, PageDocument, PageNode, SitePresentation } from "./types.js";
+import type { AssetReference, ComponentKind, ComponentLibrary, ComponentNode, ElementNode, IconName, InstanceNode, PageDocument, PageNode, RichTextStylePart, SitePresentation } from "./types.js";
+import { RichTextPartInspector, RichTextPartList, richTextEditable, richTextPartNode, richTextTargetIds } from "./rich-text-style-panel.js";
 import { AssetLibraryPanel, BackgroundImageField, ImageSourceField, VideoSourceField, assetPlacement, socialImageProblem, useLocalAssetUsage, useResolvedAssets, type AssetAction, type AssetPicker } from "./editor-assets.js";
 import { assetEditorCss, canvasAssetCss } from "./editor-assets-style.js";
 import { uiColor } from "./ui-tokens.js";
@@ -641,6 +642,8 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, publishContro
   useEffect(() => { setWidthField(String(width)); }, [width]);
   // 選んだ業務ブロックの表示領域。of は安定 ID で、兄弟の挿入・移動でも同じブロックへ留まる。
   const [slotChoice, setSlotChoice] = useState<{ of: string; name: string | null; back?: string } | null>(null);
+  // CMS の本文を入れる要素で選んだ本文の要素の種類。part が null なら要素全体（back は戻る前の種類）。
+  const [richTextChoice, setRichTextChoice] = useState<{ of: string; part: RichTextStylePart | null; back?: RichTextStylePart } | null>(null);
 
   const [fieldEpoch, setFieldEpoch] = useState(0), [assetResolveEpoch, setAssetResolveEpoch] = useState(0), [assetProviderEpoch, setAssetProviderEpoch] = useState(0);
   const [assetPanelMounted, setAssetPanelMounted] = useState(false);
@@ -1025,7 +1028,12 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, publishContro
   }
   async function pageApplied(page: EditorPage, change: EditorPageChange) {
     setBusy("読込中"); setPageChange(null); const done = pageChangeNotice(change, adapter.pagePathEditable);
-    const listed = await reloadPages(), loaded = await load({ siteId: page.siteId, pageId: page.pageId, locale: page.locale }, { metric: "page-switch" });
+    // 消したページは開けないので、同じ言語のホーム（無ければほかのページ）を開く。
+    const opened = change.action === "delete"
+      ? pages.find((entry) => entry.siteId === page.siteId && entry.locale === page.locale && entry.path === "/" && entry.pageId !== page.pageId)
+        ?? pages.find((entry) => entry.siteId === page.siteId && entry.pageId !== page.pageId && (entry.kind ?? "page") === "page")
+      : page;
+    const listed = await reloadPages(), loaded = opened ? await load({ siteId: opened.siteId, pageId: opened.pageId, locale: opened.locale }, { metric: "page-switch" }) : false;
     setNotice(listed && loaded ? done : `${done}${loaded ? "ページ一覧" : "変更後の文書"}を読み込めませんでした。再読込してください。`);
     // ページの追加・複製・公開範囲の変更で使用状況が変わるため取り直す。
     if (libraryRef.current) refreshUsage(libraryRef.current.siteId);
@@ -1113,6 +1121,14 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, publishContro
     setDraft(null);
     setStyleState("normal");
     return primary;
+  }
+  /** 選択中の本文を入れる要素の、本文の要素の種類を選ぶ。null は「要素全体に戻る」。 */
+  function chooseRichTextPart(part: RichTextStylePart | null) {
+    if (hasInput) { setNotice("入力を適用するか取り消してから選択を変えてください。"); return; }
+    if (targetMode || editBlocked || !selectedId) return;
+    const back = !part && richTextChoice?.of === selectedId ? richTextChoice.part ?? undefined : undefined;
+    setElementTab(part && ["p", "h2", "h3", "h4", "li", "a", "strong", "blockquote", "figcaption"].includes(part) ? "text" : part === "img" ? "image" : "box");
+    setRichTextChoice({ of: selectedId, part, ...(back ? { back } : {}) }); setDraft(null); setStyleState("normal");
   }
   /** 選択中の業務ブロックの表示領域を選ぶ。null は「ブロック全体に戻る」。 */
   function chooseSlot(name: string | null) { if (hasInput) { setNotice("入力を適用するか取り消してから選択を変えてください。"); return; } if (!targetMode && !editBlocked && selection && selectedId) { setElementTab(name ? defaultSlotTab(selection, name) : defaultElementTab(selection)); setSlotChoice({ of: selectedId, name, ...(!name && slotName ? { back: slotName } : {}) }); setDraft(null); setStyleState("normal"); } }
@@ -1821,7 +1837,7 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, publishContro
       if (history !== page.history) replace({ ...page, history });
     }
     if (masterId && !state.fresh.history.present.components.some((component) => component.id === masterId)) resetMode();
-    else { setSelection(null); setSlotChoice(null); setInspector("page"); setDraft(null); setFieldEpoch((value) => value + 1); }
+    else { setSelection(null); setSlotChoice(null); setRichTextChoice(null); setInspector("page"); setDraft(null); setFieldEpoch((value) => value + 1); }
     if (problemRef.current === "library-conflict") setProblem(null);
     refreshUsage(current.siteId);
     setNotice(["最新のコンポーネントを読み込みました。", state.plan.discarded.length && state.plan.discardedTokens.length ? "保存していなかったコンポーネントとスタイルの変更は破棄しました。" : state.plan.discarded.length ? "保存していなかったコンポーネントの変更は破棄しました。" : state.plan.discardedTokens.length ? "保存していなかったスタイルの変更は破棄しました。" : "",
@@ -1898,6 +1914,9 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, publishContro
   const pathKey = `${fieldEpoch}-${multiSelection ? selectedTargets.map(({ node: item }) => item.id).join(",") : selection?.join(".") ?? "page"}`;
   const slotName = !targetMode && slotChoice?.name && slotChoice.of === selectedId && node?.type === "component" && declaredSlot(blocks[node.block], slotChoice.name) ? slotChoice.name : null;
   const slotBack = slotChoice && slotChoice.of === selectedId && !slotChoice.name ? slotChoice.back : undefined, canvasBlocks = previewRegistry(blocks);
+  const richTextTargets = richTextTargetIds(session?.cmsBindings), richTextNode = !targetMode && richTextEditable(node, richTextTargets) ? node : undefined;
+  const richTextPart = richTextNode && richTextChoice?.of === selectedId ? richTextChoice.part : null;
+  const richTextBack = richTextNode && richTextChoice?.of === selectedId && !richTextChoice.part ? richTextChoice.back : undefined;
   // 表示領域を選んでいる間は、選択中のブロックへの見た目の操作（キャンバスのサイズ変更・スタイルパネルの適用）をその領域へ写す。
   const applyStyle = (operation: EditorOperation | readonly EditorOperation[]) => {
     const operations: readonly EditorOperation[] = Array.isArray(operation) ? operation : [operation as EditorOperation];
@@ -1983,7 +2002,7 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, publishContro
       return;
     }
     if (remaining.length) { const primary = remaining.includes(selectedId ?? "") ? selectedId! : remaining.at(-1)!; setSelectedId(primary); setSelectedNodeIds(remaining); return; }
-    if (selectedId || selectedNodeIds.length) { setSelectedId(null); setSelectedNodeIds([]); setSlotChoice(null); setSelectedCanvasNode(null); setInspector("page"); }
+    if (selectedId || selectedNodeIds.length) { setSelectedId(null); setSelectedNodeIds([]); setSlotChoice(null); setRichTextChoice(null); setSelectedCanvasNode(null); setInspector("page"); }
   }, [document, validNodeIds, selectedId, selectedNodeIds, selection]);
   useEffect(() => {
     const stage = stageRef.current; if (!stage) return;
@@ -2449,7 +2468,7 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, publishContro
   const textCapable = (item: PageNode) => item.type === "component" || item.type === "instance" || item.type === "element" && (textTagsForSelection.has(item.tag) || item.children.some((child) => child.type === "text" && !!child.text.trim()));
   const activeInspectorTabs = multiSelection
     ? [...(selectedTargets.every(({ node: item }) => textCapable(item)) ? [{ value: "text" as const, label: "テキスト" }] : []), { value: "box" as const, label: "ボックス" }]
-    : inspectorTabsFor(node);
+    : richTextNode && richTextPart ? inspectorTabsFor(richTextPartNode(richTextNode, richTextPart)) : inspectorTabsFor(node);
   const selectedHtmlId = node?.type === "element" && typeof node.attrs?.id === "string" ? node.attrs.id : undefined;
   const associatedLabel = selectedHtmlId ? labelsByHtmlFor.get(selectedHtmlId) : undefined;
   const formItems = useMemo(() => document && node?.type === "element" && node.tag === "form" ? walkNodes({ ...document, body: [node] }).flatMap(({ node: item }) =>
@@ -2549,7 +2568,7 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, publishContro
     {localizationError && <div className="e-localization-gate" role="alert"><span>{localizationError}</span><button type="button" className="e-small" onClick={localization.reloadAll}>再試行</button></div>}</>} left={<aside className="e-rail e-left" aria-label="サイト・ページ・レイヤー" hidden={preview}>
       <nav className="e-tools" aria-label="編集ツール" onKeyDown={moveRailFocus}><PanelToggle side="left" open={leftPanelOpen} onClick={() => setLeftPanelOpen((value) => !value)} />{tools.map(([key, name]) => { const common = targetMode && ["add", "styles"].includes(key); return <button key={key} type="button" aria-label={name} aria-pressed={visiblePanel === key && leftPanelOpen} title={common ? "共通デザインは原文側で編集" : name} disabled={common} onClick={() => { if (["assets", "upload", "stock", "connect"].includes(key)) setAssetPanelMounted(true); if (versions.open) versions.close(); setPicker(null); setPanel(key); setLeftPanelOpen(true); }}><ToolGlyph tool={key} /><small className="e-vh">{name}</small></button>; })}
         {versions.supported && <button type="button" aria-label="履歴" aria-pressed={panel === "history" && leftPanelOpen && versions.open} title="履歴" disabled={!session || !!masterId || targetMode} onClick={() => { setPicker(null); setLeftPanelOpen(true); if (panel === "history" && versions.open) { versions.close(); setPanel("pages"); } else { setPanel("history"); if (!versions.open) versions.toggle(); } }}><WorkspaceIcon name="history" /><small className="e-vh">履歴</small></button>}
-        <button type="button" aria-label="コンテンツ編集" aria-pressed={visiblePanel === "content" && leftPanelOpen} title="コンテンツ編集" disabled={!document || !localizationReady} onClick={() => { if (versions.open) versions.close(); setPicker(null); setPanel("content"); setLeftPanelOpen(true); }}><ToolGlyph tool="content" /><small className="e-vh">コンテンツ編集</small></button>
+        <button type="button" aria-label="文章" aria-pressed={visiblePanel === "content" && leftPanelOpen} title="文章" disabled={!document || !localizationReady} onClick={() => { if (versions.open) versions.close(); setPicker(null); setPanel("content"); setLeftPanelOpen(true); }}><ToolGlyph tool="content" /><small className="e-vh">コンテンツ編集</small></button>
       </nav>
       <div className="e-left-column"><div className="e-project-context" title={`${contextSite} / ${contextTitle}${contextDetail ? ` · ${contextDetail}` : ""}`}><div className="e-toolbar-start">{toolbarStart}</div>
         <strong className="e-crumb"><span className="e-crumb-site">{contextSite}</span><span className="e-crumb-sep" aria-hidden="true">/</span><span className="e-crumb-page">{contextTitle}</span></strong><span className="e-crumb-path">{contextDetail}</span></div>
@@ -2597,7 +2616,7 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, publishContro
             drop={(event, id) => { const item = dragItem.current; if (!item) return; const place = layerPlace(event, id); if (place) { event.preventDefault(); dropAt(item.kind === "node" && copyDrag(item, event.altKey) ? { ...item, copy: true } : item, place); } dragItem.current = null; setLayerDrop(null); }} />}
           {layerMenu && <LayerContextMenu at={layerMenu} commands={commands} close={() => setLayerMenu(null)} notify={setNotice} />}
         </section>
-        <section hidden={visiblePanel !== "content"} aria-label="コンテンツ編集"><div className="e-panel-head"><h2>コンテンツ編集</h2><p>文章を選んで右パネルで編集</p></div>
+        <section hidden={visiblePanel !== "content"} aria-label="文章"><div className="e-panel-head"><h2>文章</h2><p>文章を選んで右パネルで直します</p></div>
           <label className="e-field"><span>文章を検索</span><input type="search" value={contentSearch} onChange={(event) => setContentSearch(event.target.value)} placeholder="文章を検索" /></label>
           <p className="e-help">{visibleContentRows.length} / {contentRows.length} 件の文章</p>
           <ul className="e-content-list">{visibleContentRows.map(({ id, path, tag, value }) => <li key={id}><button type="button" aria-current={selectedId === id ? "true" : undefined} disabled={masterId ? libraryBlocked || hasInput : pageOperationalBlocked || hasInput} onClick={() => select(path)}><small>{elementTypeLabel[tag] ?? tag}</small><span>{value.length > 120 ? value.slice(0, 120) + "…" : value}</span></button></li>)}</ul>
@@ -2703,7 +2722,10 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, publishContro
         unpublish={(name) => reportProblem(updateLibrary((library) => setComponentProp(library, masterComponent.id, name, undefined, blocks)))} back={leaveComponent} />}
       {inspector === "element" && !multiSelection && <section className="e-inspector-content" id="e-inspector-panel" role="tabpanel" aria-labelledby={`e-inspector-tab-${elementTab}`} aria-label={`${activeInspectorTabs.find(({ value }) => value === elementTab)?.label ?? "要素"}設定`}>{slotName && node?.type === "component" && selection && document ? <BlockSlotInspector key={`${pathKey}-slot-${slotName}`} document={document} node={node} path={selection} slot={slotName} blocks={blocks}
         saved={masterId ? savedMaster : session?.saved} back={() => chooseSlot(null)} apply={apply} preview={previewOperation} reason={reason} notify={setNotice} input={input}
-        style={{ tiers, tier, width, setWidth, pending, fieldKey: `${pathKey}-slot-${slotName}`, disabled: editBlocked, tab: elementTab }} /> : <>
+        style={{ tiers, tier, width, setWidth, pending, fieldKey: `${pathKey}-slot-${slotName}`, disabled: editBlocked, tab: elementTab }} />
+        : richTextNode && richTextPart && selection && document ? <RichTextPartInspector key={`${pathKey}-rich-${richTextPart}`} document={document} node={richTextNode} path={selection} part={richTextPart} blocks={blocks}
+          saved={masterId ? savedMaster : session?.saved} back={() => chooseRichTextPart(null)} apply={apply} preview={previewOperation} reason={reason} notify={setNotice}
+          style={{ tiers, tier, width, setWidth, pending, fieldKey: `${pathKey}-rich-${richTextPart}`, disabled: editBlocked, tab: elementTab }} /> : <>
       {!node && <p className="e-help">要素を選択してください。</p>}
       {canNameNode && elementTab === "settings" && node && node.type !== "text" && selection &&
         field("要素の名前", node.name ?? "", (value) => ({ type: "name", path: selection, value: value === "" ? undefined : value }), "name", { reason: reason("name") })}
@@ -2789,6 +2811,7 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, publishContro
         toggle={(name, exposed) => reportProblem(updateLibrary((library) => exposeComponentProp(library, masterComponent.id, node.id, name, exposed, blocks)))} relabel={(name, value) => updateLibrary((library) => relabelComponentProp(library, masterComponent.id, name, value, blocks))} />
         : !targetMode && <CreateComponentSection disabled={libraryBlocked || hasInput} reason={reason("*") ?? (document ? componentCreationLock(document, selection, session?.locks ?? [])?.reason : undefined)} open={() => setComponentDialog({ type: "create", path: selection })} />)}
       {node?.type === "text" && elementTab === "settings" && <p className="e-help">このテキスト要素に追加設定はありません。</p>}
+      {richTextNode && elementTab === "box" && <RichTextPartList node={richTextNode} choose={chooseRichTextPart} disabled={editBlocked} focus={richTextBack} />}
       {node && node.type !== "text" && selection && document && <StyleInspector key={pathKey} document={document} saved={masterId ? savedMaster : session?.saved} node={node} path={selection} blocks={blocks} tiers={tiers} tier={tier} tab={elementTab} origins={styleOrigins}
         width={width} setWidth={setWidth} apply={apply} preview={previewOperation} pending={pending} fieldKey={pathKey} disabled={editBlocked || targetMode} reason={reason} notify={setNotice} styleState={styleState} setStyleState={setStyleState} stateControl="external"
         appearanceExtra={assets && (node.type !== "element" || !["img", "source", "video", "br", "hr"].includes(node.tag) && !node.icon && !node.embed) && <BackgroundImageField key={`${pathKey}-${tier}-background`} declarations={nodeDeclarationsAt(node, shownTier.start)} assets={resolvedAssets.map}

@@ -178,7 +178,9 @@ export type EditorPageChange =
   | { action: "create"; siteId: string; locale: string; title: string; path: string }
   | { action: "duplicate"; source: EditorTarget; title: string; path: string }
   | { action: "update"; target: EditorTarget; title: string; path: string }
-  | { action: "visibility"; target: EditorTarget; visibility: PageVisibility };
+  | { action: "visibility"; target: EditorTarget; visibility: PageVisibility }
+  /** 非公開で一度も公開していないページだけを消す（ホームは不可）。pageChangeActions に "delete" を出すホストだけが受け取る。 */
+  | { action: "delete"; target: EditorTarget };
 export type EditorPageImpact = {
   /** 変更前・変更後の公開URL（完全なURL）。 */
   before?: string;

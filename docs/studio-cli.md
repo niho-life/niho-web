@@ -151,6 +151,12 @@ niho-edit --studio --origin https://studio.example --site site-id history home -
 niho-edit --studio --origin https://studio.example --site site-id restore home 4 --locale ja --expected-version "$page_version"
 niho-edit --studio --origin https://studio.example --site site-id pages-catalog
 niho-edit --studio --origin https://studio.example --site site-id page-change --expected-version "$catalog_version" --json new-page.json
+# 一度も公開していない非公開のページを削除する。delete.json: {"action":"delete","target":{"siteId":"site-id","pageId":"page-id","locale":"ja"}}
+niho-edit --studio --origin https://studio.example --site site-id page-change --expected-version "$page_version" --json delete.json
+
+# 一覧の名前を短くする（update の title）。検索結果の <title> はページ文書の title（apply の title 操作）で、変わらない
+# short-name.json: {"action":"update","target":{"siteId":"site-id","pageId":"page-id","locale":"ja"},"title":"会社概要","path":"/about"}
+niho-edit --studio --origin https://studio.example --site site-id page-change --expected-version "$page_version" --json short-name.json
 ```
 
 下書きと、すぐ効く設定は次のとおりです。

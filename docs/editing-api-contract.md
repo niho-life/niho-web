@@ -116,6 +116,10 @@ Studio が管理するサイトでは、対象 Site の `pages.publish` を委�
 
 `pages.catalog` は管理可能なページと一覧のopaque versionを返します。日本語の取込ページには、同じ原文 ID の英語ページの公開版に応じて `translationStatus` が付きます。値は `untranslated`（英語未公開）、`available`（日本語公開版を元に英語公開済み）、`source-newer`（日本語公開版の方が新しい）です。Studio-native の `pages.change` は作成に一覧の版、名前・URL・公開状態の変更に `pages.read` が返した対象ページの版を使います。対象と版が一致すると一度の要求で操作を確定し、版競合なら HTTP 409 `version_conflict` を返します。変更は下書きで、公開版は切り替えません。公開中のページの URL を変えると、公開中の URL からの転送を転送一覧（下書き）に足します。どちらもサイトの公開で出ます。
 
+`pages.change` の `{ "action": "delete", "target": {...} }` はページを削除します。対応するホストは `pageChangeActions` に `delete` を出します（Studio 内サイト）。一度も公開していない非公開のページだけを消し、公開中・一度公開したページ・ホームは `invalid_page_change` で拒否します。
+
+ページの名前は2つあります。カタログの `title`（`pages.change` の `update` の `title`）は一覧・文脈・パンくずに出る短い名前で、ページ文書の `title`（`pages.apply` の `title` 操作、GUI の「ページの設定」の「ページタイトル」）が公開 HTML の `<title>`・OGP・構造化データに出ます。一覧の名前を短くしても `<title>` は変わりません。
+
 外部ホストの `pages.change-prepare` は作成・名前/URL変更・公開状態変更を実行せずに影響と短期確認tokenを返し、`pages.change-apply` は同じ `expectedVersion`・UUID v4 `operationId`・change・tokenを照合して適用します。stale versionは409 `version_conflict`、別prepareでのoperation ID再利用は409 `duplicate_operation` です。同じactorが同じapplyを再送した場合は、ホストが記録した同じ結果を返します。
 
 Studio の鎌倉エディタは初期表示に editor catalog の一覧を使い、管理操作を確認する時点で `pages.catalog` の版を取得します。既存ページを変更する場合は表示中の対象と現在の管理用一覧を照合し、他の変更で表示が古くなっていれば再読み込みを促します。計画から適用までの変更は同じ `expectedVersion` で検出します。
@@ -264,6 +268,15 @@ niho-edit --origin https://site.example --site site-id localization-release-read
 `--studio localization-items-list` と `--studio localization-items-read` は、機械判定用の `state` を保ったまま、項目に画面向けの `stateLabel` も付けます。日本語を原文にするサイトでは `untranslated` / `draft` は「未翻訳」、`reviewed` は「Englishあり」、`source-changed` は「日本語の方が新しい」です。`excluded` は「対象外」です。
 
 書込の `--json` には操作表の追加フィールドを渡します。`siteId` は `--site` から、commandとtranslateの `itemKey` は位置引数から補います。たとえば `command.json` は `{"action":"set-value","unitId":"title","value":"Workshop by the sea","expectedVersion":"v1","expectedSourceVersion":"s1","operationId":"command-operation-1"}` です。確認・再開tokenを含む `localization-release-prepare` および `localization-release-apply` の入力は `--json -` で標準入力から渡せます。呼出側が応答を確認して続く操作を決めます。CLIの409は終了コード1で、現行値がある場合はJSON出力の `result.current` に保持します。
+
+### 本文の要素の見た目
+
+CMS の本文を入れる要素の、本文の要素の種類ごとの見た目は `richTextStyle` 操作で1宣言ずつ変えます。`part` は `p` `h2` `h3` `h4` `ul` `ol` `li` `a` `strong` `blockquote` `figure` `figcaption` `img` `nav`、`breakpoint` は `"base"` か幅、`value` を省くとその宣言を外します。値の検証は `style` 操作と同じです。GUI の右パネル「本文の要素」も同じ操作を送ります。
+
+```json
+[{"type":"richTextStyle","nodeId":"article-body","part":"p","breakpoint":"base","property":"lineHeight","value":2},
+ {"type":"richTextStyle","nodeId":"article-body","part":"h2","breakpoint":"base","property":"borderLeftColor","value":{"token":"accent"}}]
+```
 
 ### ボックスで囲む・囲みを解除
 
