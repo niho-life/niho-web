@@ -18,7 +18,7 @@ import { kamakuraImageUrl } from "./kamakura-public-images.js";
 import { loadPublishedSiteManifest, preparePublishedSiteBatch, type PublishedRouteInput } from "./managed-publication.js";
 import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { inspectManagedHtmlSeo } from "../src/managed-html-seo-checks.js";
-import { presentationLinkResetCss, presentationOverlayCss } from "../src/presentation.js";
+import { presentationDisclosureCss, presentationOverlayCss, presentationResetCss } from "../src/presentation.js";
 import { managedPublicFonts } from "./managed-public-fonts.js";
 import type { EditorReleaseWarning } from "../src/editor-types.js";
 import { DocumentValidationError } from "../src/validation-utils.js";
@@ -303,9 +303,10 @@ export async function renderManagedPage(input: {
     ? frameRenderer.renderManagedPageFrameToHtml({ document: rendered, blocks: managedPublicBlocks, ...renderOptions, siteStyles: input.siteStyles! })
     : serverRenderer.renderPageToHtml(rendered, managedPublicBlocks, renderOptions);
   const frameOverlayStyle = frameOverlays.length ? `<style>${presentationOverlayCss("[data-nw-frame]")}</style>` : "";
-  const frameLinkStyle = hasFrame ? presentationLinkResetCss(`[data-nw-scope="${pageScope(rendered)}"]`) : "";
-  const publicCss = frameLinkStyle + fonts.css;
-  const publicStyle = publicCss ? `<style>${publicCss}</style>` : "";
+  // 編集画面のキャンバスと同じく body の余白は 0。枠のあるページは移行元と同じ reset で描く。
+  const scope = `[data-nw-scope="${pageScope(rendered)}"]`;
+  const publicCss = "body{margin:0}" + (hasFrame ? presentationResetCss(scope) : presentationDisclosureCss(scope)) + fonts.css;
+  const publicStyle = `<style>${publicCss}</style>`;
   const html = `<!doctype html><html lang="${escapeAttribute(rendered.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${PUBLIC_SYSTEM_FONT_STYLE}${publicStyle}${head}${frameOverlayStyle}${runtime.scripts}</head><body>${body}</body></html>`;
   return { html, contentSecurityPolicy: runtime.csp, metadata, document: rendered };
 }

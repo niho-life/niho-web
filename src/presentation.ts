@@ -180,6 +180,14 @@ export function presentationLayoutDocument(presentation: SitePresentation): Page
 export function presentationLinkResetCss(root: string): string {
   return `${root} :where(a){color:inherit;text-decoration:none}`;
 }
+/** 閉じた details の中身を隠す。details に display（grid など）を指定すると、ブラウザの既定では隠れないため。 */
+export function presentationDisclosureCss(root: string): string {
+  return `${root} details:not([open])>:not(summary){display:none!important}`;
+}
+/** reset `neutral-v1`。移行元のサイトの見た目はこの上で作られているので、共通の枠で公開するページにも同じものを出す。 */
+export function presentationResetCss(root: string): string {
+  return `${root},${root} *{box-sizing:border-box}${root} :where(h1,h2,h3,h4,h5,h6,p,ul,ol,dl,dd,figure,blockquote){margin:0;padding:0}${root} :where(ul,ol){list-style:none}${presentationLinkResetCss(root)}${root} :where(img){max-width:100%}${presentationDisclosureCss(root)}${root} summary{list-style:none}${root} summary::-webkit-details-marker{display:none}`;
+}
 
 export function presentationOverlayCss(root: string): string {
   return `${root} [data-nw-overlay][hidden]{display:none!important}${root} [data-nw-overlay]{position:fixed;inset:0;z-index:2147482000;overflow:auto}${root} [data-nw-overlay-backdrop]{position:fixed;inset:0;width:100%;height:100%;margin:0;padding:0;border:0;background:#00000029;cursor:pointer}${root} [data-nw-overlay-content]{position:relative;z-index:1;height:100%;min-height:100%;pointer-events:none}${root} [data-nw-overlay-content] :where(a[href],button,details,summary,[tabindex="0"]){pointer-events:auto}`;
@@ -187,7 +195,7 @@ export function presentationOverlayCss(root: string): string {
 export function cssForValidatedSitePresentation(presentation: SitePresentation, assets: ResolvedAssetMap): { css: string; scope: string } {
   const layout = presentationLayoutDocument(presentation), scope = pageScope(layout), root = `[data-nw-presentation="${scope}"]`;
   const fonts = presentation.fonts.map(siteFontFaceCss).join("\n");
-  const reset = `${root},${root} *{box-sizing:border-box}${root} :where(h1,h2,h3,h4,h5,h6,p,ul,ol,dl,dd,figure,blockquote){margin:0;padding:0}${root} :where(ul,ol){list-style:none}${presentationLinkResetCss(root)}${root} :where(img){max-width:100%}${root} details:not([open])>:not(summary){display:none!important}${root} summary{list-style:none}${root} summary::-webkit-details-marker{display:none}`;
+  const reset = presentationResetCss(root);
   // Only composition wrappers disappear from layout. Authored boxes keep their own display values.
   const slots = `${root} :where([data-nw-presentation-header],[data-nw-presentation-body],[data-nw-presentation-footer],div[data-nw-scope]){display:contents}`;
   const hostViews = `${root} [data-nw-host-view]>[data-nw-scope]{display:contents}${root} [data-nw-carousel-slide][hidden]{display:none!important}`;
