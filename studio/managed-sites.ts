@@ -1,7 +1,8 @@
 import { CmsStore, MAX_RETAINED_BYTES, MAX_SNAPSHOT, blobSize, cmsPathReserved, digest, nowSeconds, opaque,
   routeTableKey, snapshotKey, type CmsPublishCommit, type CmsState, type Site } from "./managed-cms-store.js";
 import { planCmsDraftRelease } from "./managed-cms-release.js";
-import { ManagedPagePublicationError, managedPagePublicationFailureMessage, prepareManagedPagePublicationBatch, type ManagedPagePublicationTarget } from "./managed-page-publication.js";
+import { ManagedPagePublicationError, managedCmsDetailRoutes, managedPagePublicationFailureMessage, prepareManagedPagePublicationBatch,
+  type ManagedPagePublicationTarget } from "./managed-page-publication.js";
 import { localizedPathIdentity } from "./managed-locale-links.js";
 import { loadPublishedSiteManifest, preparePublishedManifest, type PreparedPublishedManifest, type PublishedRoute, type PublishedSiteManifest } from "./managed-publication.js";
 import { prepareManagedCmsStaticRoutes } from "./managed-cms-static.js";
@@ -1451,12 +1452,21 @@ export async function managedCmsPublicationBase(store: CmsStore, siteId: string,
   return { version: state.version, snapshot: await publishedCmsSnapshotForLocale(store, siteId, locale, manifest) ?? null };
 }
 
-function publicReleaseRedirects(pageRedirects: readonly ManagedSiteRedirect[], cmsSnapshots: readonly CmsReleaseSnapshot[]): ManagedSiteRedirect[] {
+/** `cms` は今回作り直した CMS の汎用 route。そのパスの転送は、詳細テンプレートへの転送として作り直す。 */
+function publicReleaseRedirects(pageRedirects: readonly ManagedSiteRedirect[], cmsSnapshots: readonly CmsReleaseSnapshot[],
+  cms?: { readonly redirects: readonly ManagedSiteRedirect[]; readonly staticPaths: ReadonlySet<string> }): ManagedSiteRedirect[] {
+  const key = (locale: string, path: string) => locale + "\u0000" + path;
   const redirects = new Map<string, ManagedSiteRedirect>();
-  for (const redirect of pageRedirects) redirects.set(redirect.locale + "\u0000" + redirect.fromPath, redirect);
+  for (const redirect of pageRedirects) if (!cms?.staticPaths.has(redirect.fromPath)) redirects.set(key(redirect.locale, redirect.fromPath), redirect);
   for (const snapshot of cmsSnapshots) for (const { from, to } of snapshot.redirects)
-    redirects.set(snapshot.locale + "\u0000" + from, { locale: snapshot.locale, fromPath: from, toPath: to });
-  return [...redirects.values()];
+    redirects.set(key(snapshot.locale, from), { locale: snapshot.locale, fromPath: from, toPath: to });
+  for (const redirect of cms?.redirects ?? []) redirects.set(key(redirect.locale, redirect.fromPath), redirect);
+  // 項目の旧 URL からの CMS の転送も、汎用 route を経ずに詳細テンプレートの URL へ向ける。
+  const detail = new Map(cms?.redirects.map((redirect) => [key(redirect.locale, redirect.fromPath), redirect.toPath]));
+  return [...redirects.values()].map((redirect) => {
+    const toPath = detail.get(key(redirect.locale, redirect.toPath));
+    return toPath && toPath !== redirect.fromPath ? { ...redirect, toPath } : redirect;
+  });
 }
 
 function publishedMetadataWarnings(routes: readonly PublishedRoute[], changedPaths: readonly string[]): ManagedSeoWarning[] {
@@ -1534,12 +1544,13 @@ async function prepareManagedPublishedPageMutation(store: CmsStore, edition: Man
     } catch (error) { throw new ManagedPagePublicationError(base.origin + prefix + path, { cause: error }); }
   }
   const policy = parseManagedPublicPolicy(edition.manifest?.publicPolicy ?? JSON.parse(edition.policyJson), base.origin) ?? emptyManagedPublicPolicy();
-  const cms = await prepareManagedCmsStaticRoutes({ snapshots, previousRoutes, origin: base.origin, prefix, siteName: edition.siteName, policy });
+  const cms = await prepareManagedCmsStaticRoutes({ snapshots, previousRoutes, origin: base.origin, prefix, siteName: edition.siteName, policy,
+    detailRoutes: managedCmsDetailRoutes(targets) });
   const prepared = await prepareManagedPagePublicationBatch({ store, siteId, targets, replacePages: [], replaceAll: true,
     expectedVersion: edition.publicationVersion, publicationId, publicUrl: base, publicPrefix: prefix, policyMode: "published",
     siteStyles: styles.styles, siteStylesVersion: styles.version,
     additionalRoutes: cms.renderRoutes, additionalPages: cms.pages,
-    redirects: publicReleaseRedirects(redirects ?? edition.manifest?.redirects ?? [], snapshots) });
+    redirects: publicReleaseRedirects(redirects ?? edition.manifest?.redirects ?? [], snapshots, cms) });
   if (!prepared || prepared.expectedPolicyVersion !== edition.policyVersion || prepared.expectedDomainVersion !== edition.domainVersion) return null;
   return { ...prepared, url: base.origin + prefix + mutation.path, urls: prepared.changedPaths.map((path) => base.origin + prefix + path) };
 }
@@ -1827,10 +1838,11 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
       !!cmsChanges?.collections.size && cmsStaticRouteAffected(route, cmsChanges!)
       || !!route.path && selectedPagePaths.some(({ locale, path }) => locale === route.locale
         && route.path!.startsWith(`${path.replace(/\/$/u, "")}/`)) : undefined;
-    const cms = migrationPages ? { renderRoutes: async function* () {}, pages: [], routeKeys: [] } : await prepareManagedCmsStaticRoutes({
-      snapshots: cmsSnapshots, previousRoutes: edition.manifest?.routes ?? [],
-      ...(cmsNext ? { updatedLocale: cmsNext.snapshot.locale } : {}), origin: base.origin, prefix, siteName: edition.siteName, policy,
-      ...(includeCmsRoute ? { includeRoute: includeCmsRoute } : {}) });
+    const cms = migrationPages ? { renderRoutes: async function* () {}, pages: [], routeKeys: [], redirects: [], staticPaths: new Set<string>() }
+      : await prepareManagedCmsStaticRoutes({
+        snapshots: cmsSnapshots, previousRoutes: edition.manifest?.routes ?? [],
+        ...(cmsNext ? { updatedLocale: cmsNext.snapshot.locale } : {}), origin: base.origin, prefix, siteName: edition.siteName, policy,
+        ...(includeCmsRoute ? { includeRoute: includeCmsRoute } : {}), detailRoutes: managedCmsDetailRoutes(targets) });
     const previousCmsRoutes = selectiveRebuild && cmsChanges?.collections.size
       ? await prepareManagedCmsStaticRoutes({ snapshots: previousCmsSnapshots, previousRoutes: edition.manifest?.routes ?? [],
         origin: base.origin, prefix, siteName: edition.siteName, policy,
@@ -1849,7 +1861,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
       replaceAll: fullRebuild && !migrationPages && !migrationFinalize,
       expectedVersion: edition.publicationVersion, publicationId: crypto.randomUUID(), publicUrl: base, publicPrefix: prefix,
       policyMode, siteStyles: styles.styles, siteStylesVersion: styles.version, publishSiteStyles: publishStyles,
-      additionalRoutes: cms.renderRoutes, additionalPages: cms.pages, redirects: publicReleaseRedirects(redirectSources, cmsSnapshots) });
+      additionalRoutes: cms.renderRoutes, additionalPages: cms.pages, redirects: publicReleaseRedirects(redirectSources, cmsSnapshots, cms) });
     if (!result || result.expectedPolicyVersion !== edition.policyVersion || result.expectedDomainVersion !== edition.domainVersion) return { status: "conflict" };
     prepared = result;
     if (cmsNext) {
@@ -1973,7 +1985,7 @@ export async function prepareManagedCmsPublication(store: CmsStore, site: Site, 
   const includeCmsRoute = (routeCandidate: { readonly kind?: string; readonly collectionId?: string }) =>
     cmsStaticRouteAffected(routeCandidate, cmsChanges);
   const cms = await prepareManagedCmsStaticRoutes({ snapshots, previousRoutes: manifest?.routes ?? [], updatedLocale: next.locale,
-    origin: base.origin, prefix, siteName: state.site_name, policy, includeRoute: includeCmsRoute });
+    origin: base.origin, prefix, siteName: state.site_name, policy, includeRoute: includeCmsRoute, detailRoutes: managedCmsDetailRoutes(targets) });
   const previousCmsRoutes = await prepareManagedCmsStaticRoutes({ snapshots: previousSnapshots, previousRoutes: manifest?.routes ?? [],
     origin: base.origin, prefix, siteName: state.site_name, policy, includeRoute: includeCmsRoute });
   const cmsRedirectSources = new Set(previousSnapshots.flatMap((snapshot) => snapshot.redirects.map(({ from }) => from)));
@@ -1983,7 +1995,7 @@ export async function prepareManagedCmsPublication(store: CmsStore, site: Site, 
   const prepared = await prepareManagedPagePublicationBatch({ store, siteId, targets, replacePages,
     expectedVersion: state.version, publicationId: crypto.randomUUID(), publicUrl: base, publicPrefix: prefix,
     additionalRoutes: cms.renderRoutes, additionalPages: cms.pages, policyMode: "published", siteStyles: styles, siteStylesVersion,
-    redirects: publicReleaseRedirects(pageRedirects, snapshots) });
+    redirects: publicReleaseRedirects(pageRedirects, snapshots, cms) });
   if (!prepared) throw new Error("managed CMS publication version changed");
   const entries = updatedBindings.map((target) => {
     const row = rows.get(`${target.pageId}\u0000${target.locale}`)!;
