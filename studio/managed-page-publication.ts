@@ -9,6 +9,7 @@ import { renderPageHead, resolvePageMetadata, validatePagePath, type PageMetadat
 import type { CmsPublicAsset, CmsReleaseSnapshot } from "../src/cms-v2.js";
 import { cmsDetailArticle, cmsRichTextContainerIds, matchesCmsPageDetailItem, resolveCmsPageBindings, type CmsDetailArticle, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
 import { cmsRichTextProjection, cmsRichTextText } from "./managed-cms-rich-text.js";
+import { documentResourceUrls, studioAssetReferencesInUrls } from "./managed-assets.js";
 import type { CmsStore } from "./managed-cms-store.js";
 import { emptyManagedPublicPolicy, managedBlockContracts, readManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { readPageSource, type PageSourceRow } from "./managed-page-source.js";
@@ -21,7 +22,7 @@ import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { inspectManagedHtmlSeo } from "../src/managed-html-seo-checks.js";
 import { localizeSiteLinks, localizedPathIdentity } from "./managed-locale-links.js";
 import { presentationDisclosureCss, presentationOverlayCss, presentationResetCss, presentationRichTextCss } from "../src/presentation.js";
-import { managedFontSourcesForPage, managedFontStylesheet, managedFontStylesheetPath, managedFontText, type ManagedFontStylesheet } from "./managed-public-fonts.js";
+import { managedFontStylesheet, managedFontStylesheetPath, managedFontsForPage, managedFontText } from "./managed-public-fonts.js";
 import type { EditorReleaseWarning } from "../src/editor-types.js";
 import { DocumentValidationError } from "../src/validation-utils.js";
 import type { ManagedD1 } from "./managed-sites.js";
@@ -290,8 +291,9 @@ export async function renderManagedPage(input: {
   const metadata = managedSiteMetadata(resolved, policy.seo, siteName, origin, prefix, publicUrl, forceNoindex);
   // 書体はサイト共通の版付き CSS にまとめ、使うページだけが <link> で読む（HTML の大きさに含めない）。
   const siteFonts = await managedFontStylesheet(input.siteStyles, policy.resourceOrigins);
-  const fontSources = siteFonts ? managedFontSourcesForPage(rendered, input.siteStyles, siteFonts) : [];
-  const fontStylesheet: ManagedFontStylesheet | null = siteFonts && fontSources.length ? siteFonts : null;
+  const pageFonts = siteFonts ? managedFontsForPage(rendered, input.siteStyles, siteFonts) : { sources: [], inlineCss: "", external: false };
+  const fontSources = pageFonts.sources;
+  const fontStylesheet = siteFonts?.digest && pageFonts.external ? { digest: siteFonts.digest, css: siteFonts.css } : null;
   const hasFrame = !!input.siteStyles?.frame?.[rendered.locale] && !rendered.meta?.withoutSiteFrame;
   const [serverRenderer, frameRenderer, alternates, runtime] = await Promise.all([
     import("../src/server.js"),
@@ -323,12 +325,14 @@ export async function renderManagedPage(input: {
   const scope = `[data-nw-scope="${pageScope(rendered)}"]`;
   const publicCss = "body{margin:0}" + (hasFrame ? presentationResetCss(scope) : presentationDisclosureCss(scope))
     + presentationRichTextCss(scope, input.richTextNodeIds ?? []);
+  // 外部の書体 CSS は本文の後で読み、最初の描画を止めない（swap の書体は届いた後に差し替わる）。
+  // font-display:block の定義（アイコン）だけは head に書き、代替書体で合字の名前などが見えないようにする。
   const fontLink = fontStylesheet ? `<link rel="stylesheet" href="${escapeAttribute(`${prefix}${managedFontStylesheetPath(fontStylesheet.digest)}`)}">` : "";
-  const publicStyle = `${fontLink}<style>${publicCss}</style>`;
+  const publicStyle = `<style>${pageFonts.inlineCss}${publicCss}</style>`;
   // フォームの runtime の設定。実行しない JSON なので CSP の script-src の対象外。`<` は escape して script を閉じさせない。
   const formsConfig = input.forms?.length && publicFormsSiteKey ? `<script type="application/json" id="nw-forms-config">${JSON.stringify({
     siteKey: publicFormsSiteKey, submitPath: `${prefix}/_niho/forms/submit`, forms: input.forms.map(({ id }) => id) }).replace(/</gu, "\\u003c")}</script>` : "";
-  const html = `<!doctype html><html lang="${escapeAttribute(rendered.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${PUBLIC_SYSTEM_FONT_STYLE}${publicStyle}${head}${frameOverlayStyle}${formsConfig}${runtime.scripts}</head><body>${body}</body></html>`;
+  const html = `<!doctype html><html lang="${escapeAttribute(rendered.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${PUBLIC_SYSTEM_FONT_STYLE}${publicStyle}${head}${frameOverlayStyle}${formsConfig}${runtime.scripts}</head><body>${body}${fontLink}</body></html>`;
   // 和文のサブセットを作る材料として、family ごとに描く字を公開物の横に残す。
   const fontText = managedFontText(rendered, input.siteStyles);
   return { html, contentSecurityPolicy: runtime.csp, metadata, document: rendered, fontStylesheet, fontText };
@@ -582,7 +586,9 @@ export async function prepareManagedPagePublicationBatch(input: {
           const embeds = await resolvePublishedEmbeds(store.db, framed, {
             siteId: projected.siteId, pageId: projected.pageId, locale: projected.locale, parentOrigin: origin, publicPath
           }, policy);
-          const assets = new Map((await resolveAssets(uniqueAssetReferences(framed)))
+          // URL で置いたこの Site の Studio 素材（本文の画像など）も、素材の参照と同じく公開を許す。
+          const assets = new Map((await resolveAssets([...uniqueAssetReferences(framed),
+            ...studioAssetReferencesInUrls(documentResourceUrls(framed.body), store.publicOrigin)]))
             .map((asset) => [assetKey(asset.reference), asset] as const));
           for (const asset of snapshot?.assetManifest ?? []) assets.set(assetKey(asset.reference), asset);
           const canonicalPath = /[A-Z]/u.test(path) ? path.toLowerCase() : path;
