@@ -1048,11 +1048,8 @@ async function main() {
     const input = await inputPageManagementJson(values.json, MAX_INPUT_BYTES);
     let result;
     if (pageId === "edit") result = await apiCall(() => client.editSiteStyles(input, AbortSignal.timeout(30_000)));
-    else {
-      // publish --site と同じく、discovery を済ませてから公開要求だけに待ち時間を与える。
-      await apiCall(() => client.discover(AbortSignal.timeout(30_000)));
-      result = await apiCall(() => client.publishSiteStyles(input, AbortSignal.timeout(SITE_PUBLISH_TIMEOUT_MS)));
-    }
+    // 公開はサイト全体を作り直すので、入力を読んだ後から publish --site と同じ時間を待つ（styles 用の discovery の GET 1回を含む）。
+    else result = await apiCall(() => client.publishSiteStyles(input, AbortSignal.timeout(SITE_PUBLISH_TIMEOUT_MS)));
     if (result.status === "conflict") { emit({ error: "version_conflict" }, 409, 1, `site.styles.${pageId}`); return; }
     emit(result, 200, result.status === "referenced" ? 1 : 0, `site.styles.${pageId}`); return;
   }
