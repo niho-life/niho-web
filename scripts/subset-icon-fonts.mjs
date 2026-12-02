@@ -19,29 +19,32 @@ function fontFamilies(value, tokens) {
 
 /**
  * 文書（ページ・共通の枠）の中で、指定した書体で描く字を集める。ノードの書体はノードの指定、文字スタイル、token の順に見る。
+ * 書体は親から継承し、幅ごとの指定（responsive）があれば、どれかの幅で使う書体をすべて数える。
  * 返り値: 書体の名前 → 描く文字列（合字の名前や1字）の集合。
  */
 export function collectIconText(documents, families, site = {}) {
   const wanted = new Set(families), used = new Map(families.map((family) => [family, new Set()]));
   for (const document of documents) {
     const tokens = { ...site.tokens, ...document.tokens }, textStyles = { ...site.textStyles, ...document.textStyles };
-    const familyOf = (node) => {
+    const names = (values) => values.flatMap((value) => fontFamilies(value, tokens)).filter((name) => wanted.has(name));
+    const responsive = (style) => (style?.responsive ?? []).map((entry) => entry.declarations.fontFamily).filter((value) => value !== undefined);
+    // CSS は文字スタイル → ノードの順に出るので、ノードの base はどの幅でも文字スタイルに勝つ。base が無ければ親から継承する。
+    const familiesOf = (node, inherited) => {
       const style = node.style ?? {}, text = style.textStyle ? textStyles[style.textStyle] : undefined;
-      const values = [style.base?.fontFamily, ...(style.responsive ?? []).map((entry) => entry.declarations.fontFamily),
-        text?.base?.fontFamily, ...(text?.responsive ?? []).map((entry) => entry.declarations.fontFamily)];
-      for (const value of values) for (const name of fontFamilies(value, tokens)) if (wanted.has(name)) return name;
-      return undefined;
+      const base = style.base?.fontFamily !== undefined ? [style.base.fontFamily]
+        : text?.base?.fontFamily !== undefined ? [text.base.fontFamily, ...responsive(text)] : undefined;
+      return new Set([...(base ? names(base) : [...inherited, ...names(responsive(text))]), ...names(responsive(style))]);
     };
-    const visit = (nodes) => {
+    const visit = (nodes, inherited) => {
       for (const node of nodes ?? []) {
         if (node.type !== "element") continue;
-        const family = familyOf(node);
+        const own = familiesOf(node, inherited);
         const text = node.children.filter((child) => child.type === "text").map((child) => child.text).join("").trim();
-        if (family && text) used.get(family).add(text);
-        visit(node.children);
+        if (text) for (const family of own) used.get(family).add(text);
+        visit(node.children, own);
       }
     };
-    visit(document.body);
+    visit(document.body, new Set());
   }
   return used;
 }
