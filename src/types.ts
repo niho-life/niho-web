@@ -80,6 +80,8 @@ export type ElementAttributes = Record<string, string | number | boolean>;
 export type PublicImageRenderHints = {
   srcSet?: string;
   sizes?: "100vw";
+  /** 背景画像を、画面に近づくまで読まない（公開の head の script が外す data-nw-lazy-bg を付ける）。 */
+  lazyBackground?: true;
   fetchPriority?: "high";
   loading?: "lazy";
   decoding?: "async";

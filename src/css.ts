@@ -153,7 +153,33 @@ export function styleDeclarationOrder(values: StyleDeclarations): (StyleProperty
   if (gapIndex > firstAxisGap && firstAxisGap >= 0) properties.splice(firstAxisGap, 0, properties.splice(gapIndex, 1)[0]!);
   return properties;
 }
-function declarations(values: StyleDeclarations, assets: ResolvedAssetMap, mode: "all" | "withoutIsolatedBackground" | "isolatedBackground" = "all"): string {
+/**
+ * 背景画像の版を選ぶ画面の幅の段（min〜max の CSS px）。最後の段は max を超えても同じ。
+ * 背景画像の要素の幅は分からないので、画面の幅を上限として見込む。
+ */
+export const BACKGROUND_IMAGE_BANDS = Object.freeze([{ min: 0, max: 480 }, { min: 481, max: 840 }, { min: 841, max: 1280 }, { min: 1281, max: 1920 }] as const);
+/** 幅 cssWidth に描く背景画像の、画素密度 1〜3 ごとの版（重なる版は低い密度に寄せる）。 */
+export function backgroundImageCandidates(variants: readonly { width: number; src: string }[], cssWidth: number): { src: string; density: number }[] {
+  const result: { src: string; density: number }[] = [];
+  for (const density of [1, 2, 3]) {
+    const variant = variants.find(({ width }) => width >= cssWidth * density) ?? variants.at(-1)!;
+    if (!result.some(({ src }) => src === variant.src)) result.push({ src: variant.src, density });
+  }
+  return result;
+}
+const imageSet = (variants: readonly { width: number; src: string }[], cssWidth: number) =>
+  `image-set(${backgroundImageCandidates(variants, cssWidth).map(({ src, density }) => `url("${src}") ${density}x`).join(",")})`;
+const bandFor = (minWidth: number) => [...BACKGROUND_IMAGE_BANDS].reverse().find(({ min }) => min <= minWidth)!;
+/** その段の規則の背景画像に版があれば、より広い段で版を選び直す規則（同じ selector）。 */
+function backgroundBandRules(selector: string, values: StyleDeclarations | undefined, assets: ResolvedAssetMap, minWidth: number): string[] {
+  const reference = values?.backgroundImage;
+  if (!reference || reference === "none") return [];
+  const variants = resolvedAsset(assets, reference.asset)?.variants;
+  if (!variants?.length) return [];
+  return BACKGROUND_IMAGE_BANDS.filter(({ min }) => min > minWidth)
+    .map(({ min, max }) => `@media (min-width:${min}px){${selector}{background-image:${imageSet(variants, max)};}}`);
+}
+function declarations(values: StyleDeclarations, assets: ResolvedAssetMap, mode: "all" | "withoutIsolatedBackground" | "isolatedBackground" = "all", minWidth?: number): string {
   return styleDeclarationOrder(values).filter((property) => !motion.has(property)
     && (mode === "all" || (mode === "isolatedBackground" ? isolatedBackgroundProperties.has(property) : !isolatedBackgroundProperties.has(property))))
     .map((property) => {
@@ -162,7 +188,11 @@ function declarations(values: StyleDeclarations, assets: ResolvedAssetMap, mode:
       // src は parseResolvedAssets で引用符・空白・<> を拒否済み。解決できない宣言だけ省く。
       if (values.backgroundImage === "none") return "background-image:none;";
       const resolved = resolvedAsset(assets, values.backgroundImage!.asset);
-      return resolved ? `background-image:url("${resolved.src}");` : "";
+      if (!resolved) return "";
+      // 版があれば、この段の画面の幅に合う版を image-set で選ぶ（url は image-set を読めないブラウザ向け）。
+      return resolved.variants?.length && minWidth !== undefined
+        ? `background-image:url("${resolved.src}");background-image:${imageSet(resolved.variants, bandFor(minWidth).max)};`
+        : `background-image:url("${resolved.src}");`;
     }).join("");
 }
 const reduced = "@media (prefers-reduced-motion:no-preference)";
@@ -316,21 +346,28 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
         .some((values) => values?.backgroundFilter !== undefined);
       const boxDeclarations = (values: StyleDeclarations, tier: CanvasValueTier) => {
         const adjusted = isolatedBackground && values.position === "static" ? { ...values, position: "relative" } : values;
-        return options.inlineStyleValues ? canvasVariableDeclarations(adjusted, assets, node.id, tier, isolatedBackground ? "withoutIsolatedBackground" : "all") : declarations(adjusted, assets, isolatedBackground ? "withoutIsolatedBackground" : "all");
+        return options.inlineStyleValues ? canvasVariableDeclarations(adjusted, assets, node.id, tier, isolatedBackground ? "withoutIsolatedBackground" : "all")
+          : declarations(adjusted, assets, isolatedBackground ? "withoutIsolatedBackground" : "all", tier === "base" ? 0 : Number(String(tier).slice("responsive-".length)));
       };
       // 遷移だけの指定は動きの規則に出すので、空の規則を残さない（旧文書の空の規則はそのまま）。
       const motionOnly = (values: StyleDeclarations) => Object.keys(values).some((property) => motion.has(property)) && !declarations(values, assets);
       if (node.style?.base && !motionOnly(node.style.base)) rules.push(`${selector}{${isolatedBackground ? `isolation:isolate;${node.style?.base?.position ? "" : "position:relative;"}` : ""}${boxDeclarations(node.style.base, "base")}}`);
       else if (isolatedBackground) rules.push(`${selector}{isolation:isolate;position:relative;}`);
+      // 背景画像の版は、その段の規則の直後に広い段の規則を足す。後に出る段の背景画像の指定が、常に勝つ。
+      const bands = (target: string, values: StyleDeclarations | undefined, minWidth: number) => options.inlineStyleValues ? [] : backgroundBandRules(target, values, assets, minWidth);
+      if (!isolatedBackground) rules.push(...bands(selector, node.style?.base, 0));
       for (const responsive of node.style?.responsive ?? []) {
         if (!motionOnly(responsive.declarations)) rules.push(`@media (min-width:${responsive.minWidth}px){${selector}{${boxDeclarations(responsive.declarations, `responsive-${responsive.minWidth}`)}}}`);
+        if (!isolatedBackground) rules.push(...bands(selector, responsive.declarations, responsive.minWidth));
       }
       if (isolatedBackground) {
-        const base = options.inlineStyleValues ? canvasVariableDeclarations(node.style?.base ?? {}, assets, node.id, "base", "isolatedBackground") : declarations(node.style?.base ?? {}, assets, "isolatedBackground");
+        const base = options.inlineStyleValues ? canvasVariableDeclarations(node.style?.base ?? {}, assets, node.id, "base", "isolatedBackground") : declarations(node.style?.base ?? {}, assets, "isolatedBackground", 0);
         rules.push(`${selector}::before{content:"";position:absolute;inset:0;width:100%;height:100%;border-radius:inherit;pointer-events:none;z-index:-1;${base}}`);
+        rules.push(...bands(`${selector}::before`, node.style?.base, 0));
         for (const responsive of node.style?.responsive ?? []) {
-          const body = options.inlineStyleValues ? canvasVariableDeclarations(responsive.declarations, assets, node.id, `responsive-${responsive.minWidth}`, "isolatedBackground") : declarations(responsive.declarations, assets, "isolatedBackground");
+          const body = options.inlineStyleValues ? canvasVariableDeclarations(responsive.declarations, assets, node.id, `responsive-${responsive.minWidth}`, "isolatedBackground") : declarations(responsive.declarations, assets, "isolatedBackground", responsive.minWidth);
           if (body) rules.push(`@media (min-width:${responsive.minWidth}px){${selector}::before{${body}}}`);
+          rules.push(...bands(`${selector}::before`, responsive.declarations, responsive.minWidth));
         }
       }
       if (node.type === "component") for (const [slot, style] of Object.entries(node.slots ?? {}).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {

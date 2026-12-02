@@ -190,7 +190,12 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
       return createElement("div", { key: node.id, "data-nw-node": node.id, "data-nw-owner": scope, "data-nw-block": node.block, ...(canvasStyle ? { style: canvasStyle } : {}) }, createElement(definition.component, node.props));
     }
     const attrs = { ...node.attrs };
-    if (node.tag === "img" && imageHints?.[node.id]) Object.assign(attrs, imageHints[node.id]);
+    if (imageHints?.[node.id]) {
+      const { lazyBackground, ...hints } = imageHints[node.id]!;
+      if (node.tag === "img") Object.assign(attrs, hints);
+      // 背景画像の遅延読み込みの目印。公開の head の script が、画面に近づいたら外す。
+      if (lazyBackground) attrs["data-nw-lazy-bg"] = "";
+    }
     if (hasCanvasVariables) Object.assign(attrs, { style: withCanvasStyle((node.attrs as Record<string, unknown> | undefined)?.style as CSSProperties) });
     if (links && typeof attrs.href === "string") attrs.href = resolvePageLink(attrs.href, links);
     if (typeof attrs.autocomplete === "string") { attrs.autoComplete = attrs.autocomplete; delete attrs.autocomplete; }
