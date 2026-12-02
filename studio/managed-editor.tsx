@@ -19,6 +19,8 @@ import { managedEditorBlocks } from "./managed-embed-editor.js";
 import { createManagedAssetLibrary } from "./managed-asset-library.js";
 
 const VERSION = /^[^\u0000-\u001f\u007f]{1,200}$/u;
+/** 結び付けの画面へ返る CMS の項目の上限。サーバーはサイトの全項目を返すので、サイトの項目数の上限（managed-cms-store の MAX_ITEMS）に合わせる。 */
+const CMS_BINDING_ITEMS_MAX = 500;
 const STRUCTURED_DATA_PRESETS = [
   { id: "profileOrganization", label: "団体の紹介", description: "CMS 詳細の項目を団体の紹介として出します。" },
   { id: "profilePerson", label: "人物の紹介", description: "CMS 詳細の項目を人物の紹介として出します。" },
@@ -183,7 +185,7 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project): 
       async read(input, signal) {
         const value = record(await api(`${base}/${encodeURIComponent(input.pageId)}/cms-bindings`, "GET", undefined, signal));
         const schema = parseCmsSchema(value.schema);
-        if (schema.siteId !== input.siteId || !Array.isArray(value.items) || value.items.length > 25) throw new Error("CMS の項目が正しくありません。");
+        if (schema.siteId !== input.siteId || !Array.isArray(value.items) || value.items.length > CMS_BINDING_ITEMS_MAX) throw new Error("CMS の項目が正しくありません。");
         const items = value.items.map((raw) => {
           const item = record(raw);
           if (typeof item.label !== "string" || item.label.length > 500) throw new Error("CMS の項目名が正しくありません。");

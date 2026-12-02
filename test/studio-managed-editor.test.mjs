@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { build } from "esbuild";
 import { createProjectEditorAdapter } from "../dist/project-editor-adapter.js";
+import { postsDefinition, tagsDefinition } from "./collection-fixtures.mjs";
 
 const bundle = await build({
   entryPoints: [new URL("../studio/managed-editor.tsx", import.meta.url).pathname],
@@ -64,4 +65,30 @@ test("the editor re-reads the unpublished changes after a save, a page publicati
   await wrapped.components.saveLibrary({ expectedVersion: "l1" }, signal);
   assert.equal(notified, 4);
   assert.deepEqual(calls.map(([name, owner]) => [name, owner]), [["saveDraft", "kept"], ["publishPageNow", "kept"], ["saveLibrary", "library"]]);
+});
+
+test("the CMS bindings panel reads a site with more than 25 CMS items (#678)", async (t) => {
+  const project = { id: "project-one", name: "Project One", site: { id: "site-one", name: "Site One", domains: ["https://sites.example"] }, members: [] };
+  const fieldId = (key) => key === null ? null : `field-${key}`;
+  const definition = (source) => ({ ...source, titleField: fieldId(source.titleField), slugField: fieldId(source.slugField),
+    imageField: fieldId(source.imageField), subtitleField: fieldId(source.subtitleField),
+    fields: source.fields.filter(({ key }) => key !== "related").map((field) => ({ ...field, fieldId: fieldId(field.key) })) });
+  const schema = { contractVersion: 2, siteId: project.site.id, schemaRevision: "schema-1", retiredFields: [],
+    collections: [definition(postsDefinition()), definition(tagsDefinition())] };
+  const items = (count) => Array.from({ length: count }, (_, index) => ({ collectionId: "posts", itemId: `item-${index}`, revision: `r${index}`, label: `記事 ${index}` }));
+  let returned = items(90);
+  t.mock.method(globalThis, "fetch", async (input) => {
+    assert.equal(String(input), "/api/projects/project-one/sites/site-one/editor/post-template/cms-bindings");
+    return Response.json({ schema, items: returned });
+  });
+  const managed = createManagedEditorAdapter({ sites: [project.site], pages: [] }, project);
+  const target = { siteId: project.site.id, pageId: "post-template", locale: "ja" };
+  const signal = new AbortController().signal;
+
+  const read = await managed.cmsBindings.read(target, signal);
+  assert.equal(read.items.length, 90);
+  assert.deepEqual(read.items[89], { collectionId: "posts", itemId: "item-89", revision: "r89", label: "記事 89" });
+
+  returned = items(501);
+  await assert.rejects(managed.cmsBindings.read(target, signal), /CMS の項目が正しくありません/u);
 });
