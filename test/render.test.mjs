@@ -40,6 +40,9 @@ test("canvas keeps its stylesheet stable when only style and token values change
   const newNode = structuredClone(after);
   newNode.body[0].children.push({ type: "element", id: "new-node", tag: "div", children: [] });
   assert.equal(sameCanvasCssShape(after, newNode), false, "structural edits require a new stylesheet");
+  const embedded = structuredClone(after);
+  embedded.body[0].children[0].embed = { provider: "url", title: "外部", source: "https://public.example.test/embed/view" };
+  assert.equal(sameCanvasCssShape(after, embedded), false, "adding an embed adds the default embed box rule");
   const renderCanvas = (document) => new JSDOM(renderToString(createElement(PageRenderer, { document, canvas: {} }))).window.document;
   const first = renderCanvas(before), second = renderCanvas(after);
   assert.equal(first.querySelector("style[data-nw-style]").textContent, second.querySelector("style[data-nw-style]").textContent);

@@ -199,7 +199,8 @@ export function sameCanvasCssShape(previous: PageDocument, next: PageDocument): 
       }
       if (nextNode.type === "text" || previousNode.type !== nextNode.type || previousNode.id !== nextNode.id || !sameStyle(previousNode.style, nextNode.style)) return false;
       if (previousNode.type === "element" && nextNode.type === "element") {
-        if (previousNode.tag !== nextNode.tag || !sameNodes(previousNode.children, nextNode.children)) return false;
+        // 埋め込みの有無で、埋め込みの箱の既定の規則（cssForDocument）が増減する。
+        if (previousNode.tag !== nextNode.tag || !previousNode.embed !== !nextNode.embed || !sameNodes(previousNode.children, nextNode.children)) return false;
       } else if (previousNode.type === "component" && nextNode.type === "component") {
         const leftSlots = previousNode.slots ?? {}, rightSlots = nextNode.slots ?? {};
         if (!sameKeys(leftSlots, rightSlots) || Object.keys(leftSlots).some((slot) => !sameStyle(leftSlots[slot], rightSlots[slot]))) return false;

@@ -18,9 +18,9 @@ function escapeEmbedAttribute(value: string): string {
 }
 
 /** canonical URLを固定の公式markupへだけ差し込む。文書由来のHTML・script・iframe URLは使わない。 */
-function instagramSrcDoc(source: string): string {
+function instagramSrcDoc(source: string, linkText: string): string {
   const escaped = escapeEmbedAttribute(source);
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><blockquote class="instagram-media" data-instgrm-permalink="${escaped}" data-instgrm-version="14"><a href="${escaped}">Instagramで投稿を見る</a></blockquote><script async src="https://www.instagram.com/embed.js"></script></body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><blockquote class="instagram-media" data-instgrm-permalink="${escaped}" data-instgrm-version="14"><a href="${escaped}">${escapeEmbedAttribute(linkText)}</a></blockquote><script async src="https://www.instagram.com/embed.js"></script></body></html>`;
 }
 
 function trustedXPostFrameEndpoint(value: unknown, ownerDocument: Document): URL | null {
@@ -221,7 +221,7 @@ export function initializeSitePresentation(scope: ParentNode = document, options
         frame.src = source.href;
       } else if (options.externalInstagramFrame) {
         frame.src = `${binding.source}embed/`;
-      } else frame.srcdoc = instagramSrcDoc(binding.source);
+      } else frame.srcdoc = instagramSrcDoc(binding.source, publicRenderText(binding.mount.closest("[lang]")?.getAttribute("lang")).socialView("instagram"));
       frame.title = binding.title;
       frame.setAttribute("loading", "lazy"); frame.setAttribute("referrerpolicy", "no-referrer"); frame.setAttribute("sandbox", binding.provider === "x" || options.externalInstagramFrame ? "allow-scripts allow-same-origin" : "allow-scripts");
       frame.setAttribute(`data-nw-${binding.provider}-frame`, "");

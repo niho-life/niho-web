@@ -179,7 +179,14 @@ test("Instagram runtime は明示操作後だけopaque srcdocを生成してclea
   const cleanup = initializeSitePresentation(dom.window.document); assert.equal(button.hidden, false); assert.equal(root.querySelector("iframe"), null);
   button.click(); const frame = root.querySelector("iframe[data-nw-instagram-frame]"), srcdoc = frame.getAttribute("srcdoc");
   assert.equal(frame.hasAttribute("src"), false); assert.equal(frame.getAttribute("sandbox"), "allow-scripts"); assert.ok(srcdoc.includes("instagram-media")); assert.ok(srcdoc.includes("https://www.instagram.com/embed.js")); assert.ok(srcdoc.includes(source));
+  assert.ok(srcdoc.includes(">Instagram で投稿を見る</a>"), "the link inside the frame follows the page locale");
   cleanup(); assert.equal(root.querySelector("iframe"), null); assert.equal(button.hidden, true); dom.window.close();
+
+  const english = new JSDOM(`<!doctype html><body>${renderPageToHtml({ ...document, locale: "en" })}</body>`, { url: "https://site.example.test/page" });
+  const englishRoot = english.window.document.querySelector('[data-nw-embed="instagram"]'), englishCleanup = initializeSitePresentation(english.window.document);
+  englishRoot.querySelector("[data-nw-social-load]").click();
+  assert.ok(englishRoot.querySelector("iframe[data-nw-instagram-frame]").getAttribute("srcdoc").includes(">View the post on Instagram</a>"));
+  englishCleanup(); english.window.close();
 });
 
 test("Loop Box fills the viewport with inert safe copies, pauses, honors reduced motion and cleans up", async () => {
