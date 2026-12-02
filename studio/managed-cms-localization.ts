@@ -109,8 +109,10 @@ function workspaceUnit(field: CmsLocalizationField, view: CmsLocalizationView): 
   const value = typeof entry?.draftValue === "string" ? entry.draftValue : null;
   const textCandidate = candidate && typeof candidate.value === "string" ? candidate as { candidateId: string; value: string } : null;
   const definition = cmsCollection(view.schema, view.source.collectionId).fields.find(({ fieldId }) => fieldId === field.identity.fieldId)!;
+  // 本文（リッチテキスト）は HTML の文字列のまま訳す単位にしている（html-source）。画面がリッチテキストの欄で直せるように印を付ける（#708）。
   return { ...base, kind: "text", source, value, previousSource: null, candidate: textCandidate,
-    marks: [], maxLength: field.maxLength ?? null, singleLine: definition.type === "text" || definition.type === "slug" || definition.type === "url" };
+    marks: [], maxLength: field.maxLength ?? null, singleLine: definition.type === "text" || definition.type === "slug" || definition.type === "url",
+    ...(definition.type === "richText" ? { format: "html" as const } : {}) };
 }
 
 export function cmsLocalizationItem(view: CmsLocalizationView): LocalizationItem {
