@@ -110,6 +110,12 @@ function exactKeys(value: Record<string, unknown>, expected: readonly string[]):
   const actual = Object.keys(value).sort(), wanted = [...expected].sort();
   return actual.length === wanted.length && actual.every((key, index) => key === wanted[index]);
 }
+function hasExactDeletePageChangeKeys(value: unknown): boolean {
+  const change = record(value);
+  if (change?.action !== "delete") return true;
+  const target = record(change.target);
+  return exactKeys(change, ["action", "target"]) && target !== null && exactKeys(target, ["siteId", "pageId", "locale"]);
+}
 function changed(result: D1Result<unknown> | undefined): boolean {
   // D1 may include rows changed by triggers in `meta.changes`; a guarded single-row
   // mutation is successful when at least its target row changed.
@@ -2529,7 +2535,8 @@ export async function managedEditorOperation(
     if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
     if (!store) return json({ error: "page_storage_unavailable" }, 503);
     const body = await readJson(request, actor, MAX_MUTATION_BODY), change = normalizePageChange(body?.change);
-    if (!body || !exactKeys(body, ["expectedVersion", "change"]) || !isEditingApiVersion(body.expectedVersion) || !change || change.action === "duplicate")
+    if (!body || !exactKeys(body, ["expectedVersion", "change"]) || !isEditingApiVersion(body.expectedVersion)
+      || !change || change.action === "duplicate" || !hasExactDeletePageChangeKeys(body.change))
       return json({ error: "invalid_request" }, 400);
     const result = await changePageOnce(store, actor, projectId, siteId, origin, body.expectedVersion, change);
     return result instanceof Response ? result : json(result);

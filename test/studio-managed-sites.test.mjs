@@ -6205,6 +6205,20 @@ testWithD1("deleting a page removes only a never-published private page and its 
   const publicRefused = await tryDelete(trial);
   assert.equal(publicRefused.status, 400); assert.match((await publicRefused.json()).message, /先に非公開/u);
   await pageChange(send, { action: "visibility", target: trial, visibility: "private" });
+  const { version: privateVersion } = await body(await send("GET", `/${trial.pageId}`), 200);
+  for (const change of [
+    { action: "delete", target: trial, extra: true },
+    { action: "delete", target: { ...trial, extra: true } }
+  ]) {
+    const rejected = await send("POST", "/page-changes", { change, expectedVersion: privateVersion });
+    assert.equal(rejected.status, 400, "unknown delete keys are rejected before mutation");
+    assert.equal(count("managed_pages", trial.pageId), 1);
+  }
+  const rejectedEnvelope = await send("POST", "/page-changes", {
+    change: { action: "delete", target: trial }, expectedVersion: privateVersion, extra: true
+  });
+  assert.equal(rejectedEnvelope.status, 400, "the delete request envelope has exact keys");
+  assert.equal(count("managed_pages", trial.pageId), 1);
   const deleted = await body(await tryDelete(trial), 200);
   assert.equal(deleted.status, "applied"); assert.equal(deleted.page.pageId, trial.pageId);
   for (const table of ["managed_pages", "managed_page_versions", "managed_embed_connections"]) assert.equal(count(table, trial.pageId), 0, table);
