@@ -84,11 +84,11 @@ test("a template in one language leaves another language's generic list while it
   const englishPaths = (prepared) => rendered(prepared).then((routes) => paths(routes.filter(({ locale }) => locale === "en")));
   const japaneseTemplate = detailRoutes(["posts"], { one: "/articles/one", two: "/articles/two" });
   const kept = await prepare({ snapshots: [snapshot, english], detailRoutes: japaneseTemplate });
-  assert.deepEqual(await englishPaths(kept), ["/en/cms", "/en/cms/circles", "/en/cms/posts", "/en/cms/posts/one"],
-    "English items without an English template keep their generic list");
+  assert.deepEqual(await englishPaths(kept), ["/en/cms", "/en/cms/posts", "/en/cms/posts/one"],
+    "English items without an English template keep their generic list; a collection with no English items has no list");
   assert.equal(kept.redirects.some(({ locale }) => locale === "en"), false);
 
-  // 別の言語のテンプレートに譲り、その言語に汎用の詳細が残らない collection は、空の一覧も出さない。
+  // 案内する項目が無い言語では、空の一覧も CMS の入口も出さない（空のページを index させない）。
   const empty = await prepare({ snapshots: [snapshot, { ...english, items: [] }], detailRoutes: japaneseTemplate });
-  assert.deepEqual(await englishPaths(empty), ["/en/cms", "/en/cms/circles"]);
+  assert.deepEqual(await englishPaths(empty), []);
 });

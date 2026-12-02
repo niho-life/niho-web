@@ -200,11 +200,11 @@ export async function prepareManagedCmsStaticRoutes(input: {
   const previousPaths = new Map(input.previousRoutes.map((route) => [route.path, route]));
   const detailPath = (locale: string, collectionId?: string, itemId?: string) => collectionId && itemId
     ? detail?.items.get(managedCmsItemRouteKey(locale, collectionId, itemId)) : undefined;
-  const templated = new Set([...detail?.collections ?? []].map((key) => key.slice(key.indexOf("\u0000") + 1)));
-  // 一覧は汎用の詳細へ案内する。その言語にテンプレートがあるか、別の言語のテンプレートに譲って汎用の詳細が残らなければ出さない。
+  // 一覧は汎用の詳細へ案内する。その言語にテンプレートがあるか、案内する汎用の詳細が1件も無ければ出さない（空の一覧を index させない）。
+  const genericItems = (snapshot: CmsReleaseSnapshot, collectionId?: string) => snapshot.items.some((item) => item.path
+    && (collectionId === undefined || item.collectionId === collectionId) && !detailPath(snapshot.locale, item.collectionId, item.itemId));
   const listed = (snapshot: CmsReleaseSnapshot, collectionId: string) => !detail?.collections.has(managedCmsCollectionKey(snapshot.locale, collectionId))
-    && (!templated.has(collectionId) || snapshot.items.some((item) => item.collectionId === collectionId && item.path
-      && !detailPath(snapshot.locale, collectionId, item.itemId)));
+    && genericItems(snapshot, collectionId);
   const routeKey = (locale: string, kind: RouteKind, collectionId = "", itemId = "") => [locale, kind, collectionId, itemId].join("\u0000");
   const candidateKeys = new Map(candidates.flatMap(({ routes }) => routes.map((route) =>
     [routeKey(route.locale, route.kind, route.collectionId, route.itemId), `${route.pageId}\u0000${route.locale}`] as const)));
@@ -224,8 +224,9 @@ export async function prepareManagedCmsStaticRoutes(input: {
     if (input.includeRoute && !includedKeys.has(key)) return previousKeys.has(key);
     if (kind === "item") return !detailPath(snapshot.locale, collectionId, itemId);
     if (kind === "list") return listed(snapshot, collectionId ?? "");
+    // CMS の入口も、案内する一覧（一覧を持たない collection だけなら汎用の詳細）が無い言語では出さない。
     const lists = snapshot.schema.collections.filter(({ pathPrefix }) => pathPrefix !== null);
-    return !lists.length || lists.some(({ id }) => served(snapshot, "list", id));
+    return lists.length ? lists.some(({ id }) => served(snapshot, "list", id)) : genericItems(snapshot);
   };
   const redirects: ManagedSiteRedirect[] = included.flatMap(({ route }) => {
     const toPath = route.kind === "item" ? detailPath(route.locale, route.collectionId, route.itemId) : undefined;
