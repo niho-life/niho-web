@@ -5,11 +5,11 @@ import type { PageDocument, PageNode, StyleValue, TextStyle } from "../src/types
 // CSP の source expression にそのまま書ける path（区切り文字・空白・引用符を含まない）。
 const CSP_PATH = /^\/[A-Za-z0-9._~!$&()*+=:@%/-]*$/u;
 
-/** 許可済み origin の HTTPS URL を、CSP の font-src に書くディレクトリ（末尾 "/"）にする。許可外は null。 */
+/** 許可済み origin の HTTPS URL を、CSP の font-src に書くディレクトリ（末尾 "/"）にする。許可外は null。query は CSP の照合に関係しないので保つ。 */
 function allowedFontDirectory(value: string, allowedOrigins: readonly string[]): string | null {
   let url: URL;
   try { url = new URL(value); } catch { return null; }
-  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || !allowedOrigins.includes(url.origin)) return null;
+  if (url.protocol !== "https:" || url.username || url.password || !allowedOrigins.includes(url.origin)) return null;
   const directory = url.pathname.slice(0, url.pathname.lastIndexOf("/") + 1);
   return CSP_PATH.test(directory) ? `${url.origin}${directory}` : null;
 }
