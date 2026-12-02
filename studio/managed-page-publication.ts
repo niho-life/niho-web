@@ -2,7 +2,7 @@ import { assetKey, uniqueAssetReferences } from "../src/assets.js";
 import { parsePageDocument, type PageDocument, type PageNode } from "../src/core.js";
 import { createBlankEmbedRegistry } from "../src/embeds.js";
 import { pageScope } from "../src/css.js";
-import { managedVerificationTags, type ManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
+import { managedVerificationTags, type ManagedLocalBusinessSeo, type ManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
 import type { SiteStyles } from "../src/site-styles.js";
 import { composeSiteFrame } from "../src/site-frame.js";
 import { renderPageHead, resolvePageMetadata, validatePagePath, type PageMetadata } from "../src/pages.js";
@@ -145,8 +145,24 @@ export function managedBreadcrumb(input: { readonly locale: string; readonly pat
     itemListElement: items.map(({ name, path: itemPath }, index) => ({ "@type": "ListItem", position: index + 1, name, item: `${origin}${prefix}${itemPath}` })) };
 }
 
-function managedStructuredData(document: PageDocument, publicUrl: string, origin: string, fallbackSiteName: string, seo = emptyManagedPublicPolicy().seo,
-  detail?: ManagedCmsDetailHead, breadcrumb?: Record<string, unknown> | null): string {
+/** サイトに1件の事業所。@id はサイトで1つで、各ページはこの @id で参照する。 */
+function localBusinessEntity(business: ManagedLocalBusinessSeo, origin: string, prefix: string, seo: ManagedSiteSeoSettings): Record<string, unknown> {
+  return { "@type": "LocalBusiness", "@id": `${origin}${prefix}/#localbusiness`, name: business.name, url: business.url,
+    ...(seo.description ? { description: seo.description } : {}), ...(business.image ? { image: business.image } : {}),
+    ...(business.telephone ? { telephone: business.telephone } : {}), address: postalAddress(business),
+    ...(business.geo ? { geo: { "@type": "GeoCoordinates", latitude: business.geo.latitude, longitude: business.geo.longitude } } : {}),
+    ...(business.hasMap ? { hasMap: business.hasMap } : {}),
+    ...(business.openingHours.length ? { openingHoursSpecification: business.openingHours.map(({ days, opens, closes }) =>
+      ({ "@type": "OpeningHoursSpecification", dayOfWeek: days, opens, closes })) } : {}),
+    ...(business.priceRange ? { priceRange: business.priceRange } : {}),
+    ...(business.maximumAttendeeCapacity ? { maximumAttendeeCapacity: business.maximumAttendeeCapacity } : {}),
+    ...(seo.organization ? { parentOrganization: { "@id": `${origin}/#organization` } } : {}) };
+}
+function postalAddress(business: ManagedLocalBusinessSeo): Record<string, unknown> {
+  return { "@type": "PostalAddress", ...business.address };
+}
+function managedStructuredData(document: PageDocument, publicUrl: string, origin: string, prefix: string, fallbackSiteName: string, seo = emptyManagedPublicPolicy().seo,
+  detail?: ManagedCmsDetailHead, breadcrumb?: Record<string, unknown> | null, home = false): string {
   const siteName = seo.siteName ?? fallbackSiteName;
   const description = document.meta?.description ?? seo.description;
   const graph: Record<string, unknown>[] = [
@@ -157,12 +173,19 @@ function managedStructuredData(document: PageDocument, publicUrl: string, origin
   if (seo.organization) graph.push({ "@type": "Organization", "@id": `${origin}/#organization`, name: seo.organization.name,
     url: seo.organization.url, ...(seo.organization.logo ? { logo: seo.organization.logo } : {}), ...(seo.organization.sameAs.length ? { sameAs: seo.organization.sameAs } : {}) });
   if (breadcrumb) graph.push(breadcrumb);
+  // 事業所はサイトに1件。全項目は各言語のトップだけに出し、事業所を扱うページは WebPage の about で同じ @id を参照する。
+  const business = seo.localBusiness, businessId = `${origin}${prefix}/#localbusiness`;
+  const structured = document.meta?.structuredData ?? [];
+  if (business) {
+    if (home) graph.push(localBusinessEntity(business, origin, prefix, seo));
+    if (home || structured.includes("localBusiness")) graph[1] = { ...graph[1], about: { "@id": businessId } };
+  }
   const types: Record<string, string> = {
     organization: "Organization", localBusiness: "LocalBusiness", website: "WebSite", webPage: "WebPage", article: "Article",
     faqPage: "FAQPage", place: "Place"
   };
   let hasProfile = false;
-  for (const id of document.meta?.structuredData ?? []) {
+  for (const id of structured) {
     if (id === "organization" && seo.organization) continue;
     if (id === "profileOrganization" || id === "profilePerson") {
       if (detail && !hasProfile) {
@@ -175,6 +198,14 @@ function managedStructuredData(document: PageDocument, publicUrl: string, origin
       continue;
     }
     const type = types[id];
+    if (business && id === "localBusiness") continue;
+    if (business && id === "place") {
+      // 貸切の会場。事業所の中の場所として、住所と最大収容人数を持つ。
+      graph.push({ "@type": "EventVenue", "@id": `${publicUrl}#place`, name: detail?.title ?? document.title, url: publicUrl,
+        ...(detail?.description ?? description ? { description: detail?.description ?? description } : {}), address: postalAddress(business),
+        ...(business.maximumAttendeeCapacity ? { maximumAttendeeCapacity: business.maximumAttendeeCapacity } : {}), containedInPlace: { "@id": businessId } });
+      continue;
+    }
     if (id === "localBusiness" || id === "place" || id === "faqPage") {
       const name = detail?.title ?? document.title;
       const entry: Record<string, unknown> = { "@type": type, "@id": `${publicUrl}#${id}`, name, url: publicUrl,
@@ -308,7 +339,7 @@ export async function renderManagedPage(input: {
     ...(metadata.openGraph.image ? { image: metadata.openGraph.image.url } : {}), ...(input.cmsArticle ? { article: input.cmsArticle } : {}) } : undefined;
   const frameOverlays = input.siteStyles?.frame?.[rendered.locale]?.overlays ?? [];
   const head = renderPageHead(metadata) + alternates + managedVerificationTags(policy.seo)
-    + managedStructuredData(rendered, publicUrl, origin, siteName, policy.seo, detail, breadcrumb);
+    + managedStructuredData(rendered, publicUrl, origin, prefix, siteName, policy.seo, detail, breadcrumb, localizedPathIdentity(rendered.locale, alternatePath) === "/");
   const renderOptions = { blankEmbeds: createBlankEmbedRegistry({ parentOrigin: origin, entries: [], frameOrigins: policy.frameOrigins }), assets: plan.assets,
     imageHints: plan.imageHints,
     ...(input.siteStyles ? { siteStyles: input.siteStyles } : {}) };
@@ -586,6 +617,7 @@ export async function prepareManagedPagePublicationBatch(input: {
             description: rendered.metadata.description ?? "",
             noindex: rendered.metadata.robots === "noindex, nofollow",
             ...(lastModified ? { lastModified } : {}), ...(bindings && snapshot ? { caseSensitive: true, sourcePath: target.path, cmsReleaseId: snapshot.releaseId } : {}),
+            ...(bindings?.detail && snapshot ? { collection: snapshot.schema.collections.find(({ id }) => id === bindings.detail!.collectionId)?.label ?? bindings.detail.collectionId } : {}),
             ...(rendered.fontText ? { fontText: rendered.fontText } : {}) };
           inspect(route);
           yield route;
