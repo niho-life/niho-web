@@ -55,15 +55,10 @@ test("a collection with a detail template moves its items there and drops its ge
   assert.equal(prepared.routeKeys.length, 6, "every generic route is replaced so an earlier publication cannot keep it");
 });
 
-test("the CMS root stays as the release marker without search exposure when every list has a template", async () => {
+test("the CMS root is left out when every list has a detail template", async () => {
   const prepared = await prepare({ detailRoutes: detailRoutes(["posts", "circles"], { one: "/articles/one", two: "/articles/two", walk: "/circles/walk" }) });
-  const [root, ...others] = await rendered(prepared);
-  assert.deepEqual(others, []);
-  assert.equal(root.path, "/cms");
-  assert.equal(root.cmsReleaseId, "release-2");
-  assert.equal(root.noindex, true);
-  assert.match(root.html, /<meta name="robots" content="noindex, nofollow">/u);
-  assert.doesNotMatch(root.html, /rel="canonical"/u);
+  assert.deepEqual(await rendered(prepared), []);
+  assert.equal(prepared.routeKeys.length, 6, "an earlier root and lists are replaced");
   assert.deepEqual(prepared.redirects.map(({ fromPath, toPath }) => [fromPath, toPath]),
     [["/cms/posts/one", "/articles/one"], ["/cms/posts/two", "/articles/two"], ["/cms/circles/walk", "/circles/walk"]]);
 });
@@ -79,9 +74,6 @@ test("a selective rebuild decides only the routes it rebuilds and keeps the rest
   assert.doesNotMatch(routes[0].html, /href="\/cms\/posts"/u);
   assert.deepEqual([...prepared.staticPaths].sort(), ["/cms", "/cms/posts", "/cms/posts/one", "/cms/posts/two"]);
 
-  // CMS を公開した言語では、どの一覧も作り直さなくても入口を新しい release の目印にする。
-  const marker = await prepare({ previousRoutes, includeRoute: () => false, updatedLocale: "ja" });
-  assert.deepEqual(paths(await rendered(marker)), ["/cms"]);
 });
 
 test("a template in one language leaves another language's generic list while its items stay generic", async () => {

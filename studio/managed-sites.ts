@@ -10,7 +10,7 @@ import { MAX_MANAGED_PAGE_BYTES, readPageSource, readPageSourceObject, storePage
 import { parsePageDocument, type PageDocument } from "../src/core.js";
 import { cmsDetailBaseInvalid, cmsDetailBasePath, cmsPageBindingProblems, matchesCmsPageDetailItem, parseCmsPageBindings, resolveCmsPageBindings, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
 import { cmsDraftMatchesPublishedValues } from "./managed-cms-model.js";
-import { cmsRichTextProjection } from "./managed-cms-rich-text.js";
+import { cmsRichTextProjection, cmsRichTextText } from "./managed-cms-rich-text.js";
 import { cmsId, cmsItemKey } from "../src/cms-v2-schema.js";
 import type { CmsItemRevision, CmsReleaseSnapshot } from "../src/cms-v2.js";
 import { collectionPublicPath } from "../src/collection-model.js";
@@ -682,7 +682,7 @@ async function cmsBindingPreview(request: Request, store: CmsStore, site: Site, 
   let projected: PageDocument | null;
   try { projected = resolveCmsPageBindings(document, bindings, { schema: site.state.schema, items: previewItems }, {
     detail: { itemId: item.itemId }, listItemRevisions: [{ collectionId: item.collectionId, itemId: item.itemId, revision: item.revision }],
-    blocks: managedBlockContracts, page: { siteStyles }, richText: cmsRichTextProjection({ released: false })
+    blocks: managedBlockContracts, page: { siteStyles }, richText: cmsRichTextProjection({ released: false }), richTextText: cmsRichTextText({ released: false })
   }); }
   catch { return json({ error: "invalid_cms_binding_values" }, 422); }
   if (!projected || !await store.consumePreview(site, body.previewId, "page-preview")) return json({ error: "not_found" }, 404);
@@ -1365,18 +1365,17 @@ async function migrationVerificationBase(db: ManagedD1, projectId: string, siteI
   return host?.noindex === 1 ? `${run.verification_origin}/s/${run.slug}` : null;
 }
 
+/** 公開中の言語ごとの CMS release。公開版の目録が持つ値を使い、目録が無いか値を持たない（この形式より前の）公開では CMS の公開版を使う。 */
 async function publishedCmsReleaseIds(store: CmsStore, siteId: string, manifest: PublishedSiteManifest | null) {
-  if (manifest) {
-    // Standalone CMS routes pin the locale release. A bound page can pin a different release.
-    return new Map(manifest.routes.flatMap((route) => route.cmsReleaseId && route.sourcePath === undefined
-      ? [[route.locale, route.cmsReleaseId] as const] : []));
-  }
+  if (manifest?.cmsReleases) return new Map(Object.entries(manifest.cmsReleases));
   const row = await store.db.prepare("SELECT state_json FROM managed_cms_state WHERE site_id = ?1").bind(siteId).first<{ state_json: string }>();
   const state = row ? JSON.parse(row.state_json) as Site["state"] : null;
   const refs = new Map(Object.entries(state?.localizedReleases ?? {}).map(([locale, release]) => [locale, release.id]));
   if (state?.current) refs.set(state.locale, state.current.id);
   return refs;
 }
+
+const cmsReleaseIds = (snapshots: readonly CmsReleaseSnapshot[]) => Object.fromEntries(snapshots.map(({ locale, releaseId }) => [locale, releaseId]));
 
 async function publishedCmsSnapshots(store: CmsStore, siteId: string, manifest: PublishedSiteManifest | null) {
   const refs = await publishedCmsReleaseIds(store, siteId, manifest);
@@ -1547,7 +1546,7 @@ async function prepareManagedPublishedPageMutation(store: CmsStore, edition: Man
   const cms = await prepareManagedCmsStaticRoutes({ snapshots, previousRoutes, origin: base.origin, prefix, siteName: edition.siteName, policy,
     detailRoutes: managedCmsDetailRoutes(targets) });
   const prepared = await prepareManagedPagePublicationBatch({ store, siteId, targets, replacePages: [], replaceAll: true,
-    expectedVersion: edition.publicationVersion, publicationId, publicUrl: base, publicPrefix: prefix, policyMode: "published",
+    expectedVersion: edition.publicationVersion, publicationId, publicUrl: base, publicPrefix: prefix, policyMode: "published", cmsReleases: cmsReleaseIds(snapshots),
     siteStyles: styles.styles, siteStylesVersion: styles.version,
     additionalRoutes: cms.renderRoutes, additionalPages: cms.pages,
     redirects: publicReleaseRedirects(redirects ?? edition.manifest?.redirects ?? [], snapshots, cms) });
@@ -1861,6 +1860,8 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
       replaceAll: fullRebuild && !migrationPages && !migrationFinalize,
       expectedVersion: edition.publicationVersion, publicationId: crypto.randomUUID(), publicUrl: base, publicPrefix: prefix,
       policyMode, siteStyles: styles.styles, siteStylesVersion: styles.version, publishSiteStyles: publishStyles,
+      // 移行のページ反映は CMS を読まないので、前回の公開の release を引き継ぐ。
+      ...(migrationPages ? {} : { cmsReleases: cmsReleaseIds(cmsSnapshots) }),
       additionalRoutes: cms.renderRoutes, additionalPages: cms.pages, redirects: publicReleaseRedirects(redirectSources, cmsSnapshots, cms) });
     if (!result || result.expectedPolicyVersion !== edition.policyVersion || result.expectedDomainVersion !== edition.domainVersion) return { status: "conflict" };
     prepared = result;
@@ -1993,7 +1994,7 @@ export async function prepareManagedCmsPublication(store: CmsStore, site: Site, 
   const replacePages = [...targets.map(({ pageId, locale }) => ({ pageId, locale })),
     ...previousCmsRoutes.routeKeys, ...cms.routeKeys];
   const prepared = await prepareManagedPagePublicationBatch({ store, siteId, targets, replacePages,
-    expectedVersion: state.version, publicationId: crypto.randomUUID(), publicUrl: base, publicPrefix: prefix,
+    expectedVersion: state.version, publicationId: crypto.randomUUID(), publicUrl: base, publicPrefix: prefix, cmsReleases: cmsReleaseIds(snapshots),
     additionalRoutes: cms.renderRoutes, additionalPages: cms.pages, policyMode: "published", siteStyles: styles, siteStylesVersion,
     redirects: publicReleaseRedirects(pageRedirects, snapshots, cms) });
   if (!prepared) throw new Error("managed CMS publication version changed");
