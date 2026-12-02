@@ -87,7 +87,9 @@ test("the CMS detail settings choose which items get pages, format the search ti
         { id: "posts", label: "記事", titleField: "title", slugField: "slug", fields: [{ fieldId: "title", label: "タイトル", type: "text" }, { fieldId: "slug", label: "アドレス", type: "slug" },
           { fieldId: "tags", label: "タグ", type: "reference", multiple: true, collectionId: "tags" }] },
         { id: "tags", label: "タグ", titleField: "title", slugField: "slug", fields: [{ fieldId: "title", label: "名前", type: "text" }, { fieldId: "slug", label: "アドレス", type: "slug" },
-          { fieldId: "usage", label: "用途", type: "select", multiple: true, options: [{ id: "post-category", label: "記事のカテゴリ" }] }] }] }, items: [] })
+          { fieldId: "usage", label: "用途", type: "select", multiple: true, options: [{ id: "post-category", label: "記事のカテゴリ" }] },
+          { fieldId: "featuredPost", label: "代表記事", type: "reference", multiple: false, collectionId: "posts" },
+          { fieldId: "relatedPosts", label: "関連する記事", type: "reference", multiple: true, collectionId: "posts" }] }] }, items: [] })
     },
     saveDraft: async (request) => { saved = request; return { status: "saved", version: "v2", revision: request.document.revision + 1 }; }
   } });
@@ -101,6 +103,10 @@ test("the CMS detail settings choose which items get pages, format the search ti
   };
   try {
     await click([...right().querySelectorAll("summary")].find((entry) => entry.textContent === "CMS と連携"));
+    const detailFilter = [...right().querySelectorAll("label")].find((node) => node.textContent.includes("ページを出す項目の絞り込み")).querySelector("select");
+    assert.ok([...detailFilter.options].some(({ value }) => value === "usage"), "a supported multi-select field is available");
+    assert.equal([...detailFilter.options].some(({ value }) => value === "featuredPost" || value === "relatedPosts"), false,
+      "single and multiple reference fields are not offered as detail filters");
     await choose("ページを出す項目の絞り込み", "usage");
     await choose("値", "post-category");
     await choose("検索結果の題に使う欄", "title");

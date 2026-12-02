@@ -224,7 +224,7 @@ function FieldMappings({ collection, nodes, selectedNode, value, change }: {
 type Detail = NonNullable<CmsPageBindingsDocument["detail"]>;
 /** 詳細ページを出す項目の絞り込み。項目の複数選択・参照の欄が、値を含む（含まない）項目だけページを出す。 */
 function DetailFilter({ collection, detail, change }: { collection: CmsCollection; detail: Detail; change: (detail: Detail) => void }) {
-  const fields = collection.fields.filter((field) => field.type === "select" && field.multiple || field.type === "reference");
+  const fields = collection.fields.filter((field) => field.type === "select" && field.multiple);
   const field = fields.find(({ fieldId }) => fieldId === detail.filter?.fieldId), filter = detail.filter;
   const mode = filter && "excludes" in filter ? "excludes" : "includes", value = filter ? ("excludes" in filter ? filter.excludes : filter.includes) : "";
   const set = (fieldId: string, nextMode: "includes" | "excludes", nextValue: string) => {
