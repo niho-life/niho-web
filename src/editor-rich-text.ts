@@ -42,7 +42,7 @@ export function readEditableChildren(root: HTMLElement, original: ElementNode, l
       ((previous.tag === "i" || previous.tag === "em") && (tag === "i" || tag === "em"))) ? previous.tag : tag;
     if (tag === "a") {
       const href = element.getAttribute("href") ?? "/";
-      if (!isSafePublicLink(href)) throw new Error("リンク先には安全なHTTPS、サイト内URL、mailto、telを指定してください。");
+      if (!isSafePublicLink(href)) throw new Error("リンク先には安全なhttp・https、サイト内URL、mailto、telを指定してください。");
       // 表示用aliasがDOMへ反映されていても、文字だけの編集では原稿のhrefを保持する。
       const originalHref = previous?.attrs?.href;
       attrs.href = typeof originalHref === "string" && links && href === resolvePageLink(originalHref, links) ? originalHref : href;

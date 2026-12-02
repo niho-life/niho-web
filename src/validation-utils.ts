@@ -101,13 +101,22 @@ function isSafeTelephone(value: string): boolean {
   return depth === 0;
 }
 
-/** PageDocument のリンク用。一般 URL 制約は維持し、a.href だけ安全な mailto/tel を追加する。 */
+/**
+ * PageDocument のリンク用。一般 URL 制約は維持し、a.href だけ http の URL と安全な mailto/tel を追加する。
+ * http はページの移動だけで、画像や埋め込みの読み込み（isSafePublicUrl）には使わない。
+ */
 export function isSafePublicLink(value: unknown): value is string {
   if (isSafePublicUrl(value)) return true;
   if (typeof value !== "string" || value.length === 0 || value.length > 2048 || /\s/u.test(value)) return false;
   let decoded: string;
   try { decoded = decodeURIComponent(value); } catch { return false; }
   if (/[\u0000-\u001f\u007f\\<>"']/u.test(value + decoded)) return false;
+  if (/^http:\/\//i.test(value)) {
+    try {
+      const url = new URL(value);
+      return url.protocol === "http:" && !!url.hostname && !url.username && !url.password;
+    } catch { return false; }
+  }
   if (/^mailto:/i.test(value)) return isSafeMailto(value, decoded);
   if (/^tel:/i.test(value)) return isSafeTelephone(value);
   return false;

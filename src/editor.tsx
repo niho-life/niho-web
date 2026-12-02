@@ -502,7 +502,7 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
     const range = selection.getRangeAt(0); range.deleteContents(); const breakNode = body.ownerDocument.createElement("br"); range.insertNode(breakNode); range.setStartAfter(breakNode); range.collapse(true); selection.removeAllRanges(); selection.addRange(range);
   }
   function applyLink() {
-    if (!isSafePublicLink(linkHref)) { setLinkError("HTTPS、サイト内URL、mailto、telを入力してください。"); return; }
+    if (!isSafePublicLink(linkHref)) { setLinkError("http・https、サイト内URL、mailto、telを入力してください。"); return; }
     if (!savedRange.current || savedRange.current.collapsed) { setLinkError("リンクにする文字を選択してください。"); return; }
     const selection = body?.ownerDocument.getSelection();
     if (selection && savedRange.current) { selection.removeAllRanges(); selection.addRange(savedRange.current); }
