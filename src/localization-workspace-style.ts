@@ -93,6 +93,8 @@ const localizationCss = `
 .nw-localization .lw-html img{max-width:100%;height:auto;border-radius:var(--nw-radius-sm)}
 .nw-localization .lw-html a{color:var(--nw-accent-strong)}
 .nw-localization .lw-html-input{min-width:0}
+.nw-localization .lw-html .lw-embed{display:inline-block;padding:2px 8px;border-radius:var(--nw-radius-sm);background:var(--nw-surface-2);color:var(--nw-text-sub);font-size:12px}
+.nw-localization .lw-html table{border-collapse:collapse}.nw-localization .lw-html :is(td,th){padding:4px 8px;border:1px solid var(--nw-border)}
 .nw-localization .lw-input{display:block;min-width:0;min-height:40px;padding:8px 10px;border:1px solid var(--nw-border);border-radius:var(--nw-radius);background:var(--nw-surface-2);white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;cursor:text}
 .nw-localization .lw-input:not([data-single-line]){min-height:72px}
 .nw-localization .lw-input[aria-invalid=true]{border-color:var(--nw-danger);box-shadow:0 0 0 1px var(--nw-danger)}

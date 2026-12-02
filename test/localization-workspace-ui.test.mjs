@@ -215,10 +215,12 @@ test("embedded CMS item: an HTML body is shown formatted and edited in the host 
     command: async (input, signal) => { const result = await memory.adapter.command(input, signal); return result.unit ? { ...result, unit: asHtml(result.unit), ...(result.item ? { item: withHtml(result.item) } : {}) } : result; } };
   const edited = [];
   const renderRichText = (props) => createElement("textarea", { className: "fake-rich", id: props.id, "aria-labelledby": props.labelId, value: props.value,
-    onChange: (event) => { edited.push(event.target.value); props.onChange(props.sanitize(event.target.value)); } });
+    // Studio の編集欄と同じく、ホストの本文の許可リストで無害化した値を渡す（ここでは入れた値をそのまま渡す）
+    onChange: (event) => { edited.push(event.target.value); props.onChange(event.target.value); } });
   const app = await setupEmbeddedItem({ adapter, renderRichText });
   try {
     const intro = () => card("intro");
+    assert.ok(intro().querySelector(".lw-source .lw-html"), "the default sanitizer is used without a host one");
     assert.equal(intro().querySelector(".lw-source .lw-html h2")?.textContent, "見出し", "the source body is shown formatted");
     assert.equal(intro().querySelector(".lw-source .lw-html strong")?.textContent, "太字");
     assert.equal(intro().querySelector(".lw-source .lw-html script"), null, "the source is sanitized before it is shown");
@@ -237,6 +239,14 @@ test("embedded CMS item: an HTML body is shown formatted and edited in the host 
     await advance(t, 1000);
     assert.deepEqual(commands(memory, "clear-value").map((call) => call.input.unitId), ["intro"], "an empty body clears the translation");
     assert.equal(commands(memory, "set-value").length, 1, "an empty body is not saved as HTML");
+    // 埋め込み・表・線だけの本文は空ではない（訳を消さない）
+    const embedOnly = '<div data-type="embed_code"><iframe src="https://www.youtube-nocookie.com/embed/demo"></iframe></div>';
+    await type(embedOnly);
+    await advance(t, 1000);
+    assert.deepEqual(commands(memory, "set-value").at(-1).input.value, embedOnly, "an embed-only body is content, not an empty body");
+    await type("<p></p><hr>");
+    await advance(t, 1000);
+    assert.equal(commands(memory, "clear-value").length, 1, "a rule is content too");
   } finally { await app.cleanup(); }
 });
 

@@ -43,7 +43,7 @@ export function LocalizationWorkspace(props: LocalizationWorkspaceProps) {
 }
 
 /** CMS など、原文の編集画面の中で同じ 1 件だけを直す入口。 */
-export function LocalizationItemWorkspace({ adapter, itemKey, onBack, onOpenRelated, relatedPageLink, registerBack, timeZone = "Asia/Tokyo", autosaveDelay = 1000, pollInterval = 2000, keepCurrent = false, publish, renderRichText }: {
+export function LocalizationItemWorkspace({ adapter, itemKey, onBack, onOpenRelated, relatedPageLink, registerBack, timeZone = "Asia/Tokyo", autosaveDelay = 1000, pollInterval = 2000, keepCurrent = false, publish, renderRichText, htmlForDisplay }: {
   adapter: LocalizationWorkspaceAdapter; itemKey: string; onBack: () => void; onOpenRelated?: (itemKey: string) => void; relatedPageLink?: { readonly href: string; readonly label: string }; registerBack?: (back: (() => void) | null) => void; timeZone?: string; autosaveDelay?: number; pollInterval?: number;
   /** 原文が変わった後の訳に「このままにする」を出す。 */
   keepCurrent?: boolean;
@@ -51,6 +51,8 @@ export function LocalizationItemWorkspace({ adapter, itemKey, onBack, onOpenRela
   publish?: () => Promise<ItemPublishResult>;
   /** 本文の HTML の欄を直すリッチテキストの編集欄（CollectionWorkspace の renderRichText と同じ）。 */
   renderRichText?: (props: CollectionRichTextEditorProps) => ReactNode;
+  /** 本文の HTML の欄の原文を見せる前の無害化（ホストの本文の許可リスト。埋め込み・表などを残す）。 */
+  htmlForDisplay?: (html: string) => string;
 }) {
   const [overview, setOverview] = useState<OverviewState>({ status: "loading" });
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
@@ -84,7 +86,7 @@ export function LocalizationItemWorkspace({ adapter, itemKey, onBack, onOpenRela
     <style dangerouslySetInnerHTML={{ __html: localizationWorkspaceCss }} />
     {overview.status === "ready" && isLocalizationItemKey(itemKey)
       ? <ItemEditor key={itemKey} adapter={adapter} overview={overview.overview} itemKey={itemKey} timeZone={timeZone} autosaveDelay={autosaveDelay} pollInterval={pollInterval}
-          backLabel={`${overview.overview.languages.source}へ`} hideSourceLink embedded keepCurrent={keepCurrent} {...(publish ? { publish } : {})} {...(renderRichText ? { renderRichText } : {})} {...(onOpenRelated ? { onOpenRelated } : {})} {...(relatedPageLink ? { relatedPageLink } : {})} {...(registerBack ? { registerBack } : {})} confirm={setConfirm} onSummary={() => {}} onForbidden={() => setOverview({ status: "forbidden" })} onBack={onBack} />
+          backLabel={`${overview.overview.languages.source}へ`} hideSourceLink embedded keepCurrent={keepCurrent} {...(publish ? { publish } : {})} {...(renderRichText ? { renderRichText } : {})} {...(htmlForDisplay ? { htmlForDisplay } : {})} {...(onOpenRelated ? { onOpenRelated } : {})} {...(relatedPageLink ? { relatedPageLink } : {})} {...(registerBack ? { registerBack } : {})} confirm={setConfirm} onSummary={() => {}} onForbidden={() => setOverview({ status: "forbidden" })} onBack={onBack} />
       : syncProgress && overview.status === "loading" ? <div className="cw-notice"><p role="status">{syncProgress}</p></div>
         : <Notice status={overview.status === "ready" ? "error" : overview.status} noun="翻訳" retry={() => setRetry((count) => count + 1)} />}
     {confirm && <ConfirmDialog request={confirm} onClose={() => setConfirm(null)} />}

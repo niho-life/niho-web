@@ -252,7 +252,7 @@ type LocalizationImage = { asset: LocalizedAsset; url: string };   // asset は 
 - 画面は `⟦id⟧` を表示せず、`label` の小さな札として出します。札は消せず、文字だけを直せます。札の位置は切り取り・貼り付けで動かせます。
 - 訳文の札の数が原文と合わない（足りない・多い・知らない印）ときは保存しません（「札が足りません：リンク先」）。サイトも同じことを確かめ、合わなければ `invalid` を返してください。
 - `maxLength` は印を除いた文字の数（コードポイント）です。`singleLine` なら改行を入れられません。
-- `format: "html"` は、原文と訳文が本文の HTML の文字列の項目です（Studio-native CMS のリッチテキストの欄）。印は持てません。画面は原文を sanitize して書式付きで見せ、`LocalizationItemWorkspace` に `renderRichText`（`CollectionWorkspace` と同じ形）があれば訳文をその編集欄で直します。値は HTML の文字列のまま `set-value` で保存し、文字も画像も無い本文（`<p></p>` など）は `clear-value` にします。`renderRichText` が無ければ HTML の文字のまま直します（#708）。
+- `format: "html"` は、原文と訳文が本文の HTML の文字列の項目です（Studio-native CMS のリッチテキストの欄）。印は持てません。画面は原文を sanitize して書式付きで見せ（ホストは `htmlForDisplay` で本文の許可リストを渡せます。Studio は表・線を残し、埋め込みを「［埋め込み: 相手のサイト］」の札にします）、`LocalizationItemWorkspace` に `renderRichText`（`CollectionWorkspace` と同じ形）があれば訳文をその編集欄で直します。値は HTML の文字列のまま `set-value` で保存し、文字も、画像・埋め込み・表・線なども無い本文（`<p></p>` など）は `clear-value` にします。`renderRichText` が無ければ HTML の文字のまま直します（#708）。
 - 保存済みの訳文（`value`・`candidate.value`）は札の数が合わなくても読めます（画面が知らせて直させます）。ただし `marks` に無い `id` の印を含む値は拒みます。
 
 #### リッチテキスト
