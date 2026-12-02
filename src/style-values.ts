@@ -1,4 +1,4 @@
-import type { Appear, AppearEffect, BackgroundImageValue, DesignToken, HiddenRange, MotionEasing, NodeStyle, StateDeclarations, StateName, StateProperty, StyleDeclarations, StyleProperty, StyleValue, TextStyle, TextStyleDeclarations, TextStyleProperty, TokenKind } from "./types.js";
+import type { Appear, AppearEffect, BackgroundImageValue, DesignToken, HiddenRange, MotionEasing, NodeStyle, RichTextStylePart, StateDeclarations, StateName, StateProperty, StyleDeclarations, StyleProperty, StyleValue, TextStyle, TextStyleDeclarations, TextStyleProperty, TokenKind } from "./types.js";
 import { fail, identifier, keys, parseAssetReference, record } from "./validation-utils.js";
 
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= 100000;
@@ -164,6 +164,16 @@ const specs: Record<StyleProperty, PropertySpec> = {
 /** 状態スタイルで使えるプロパティ。 */
 export const stateProperties: readonly StateProperty[] = ["color", "backgroundColor", "borderColor", "opacity", "textDecorationLine", "translate", "rotate", "scale", "skew"];
 export const stateNames: readonly StateName[] = ["hover", "focus", "active"];
+/** 本文の要素の種類。順は GUI の一覧と生成する CSS の順。 */
+export const richTextStyleParts: readonly RichTextStylePart[] = Object.freeze(["p", "h2", "h3", "h4", "ul", "ol", "li", "a", "strong", "blockquote", "figure", "figcaption", "img", "nav"]);
+/** 本文の要素の見た目を持てる要素（CMS の rich-text の結び付け先と同じ）。 */
+export const richTextStyleTags: readonly string[] = Object.freeze(["div", "section", "article"]);
+/** 本文を入れる要素の selector から、その種類の本文の要素を指す selector。:where で詳細度を足さず、本文の要素自身の指定（後に出る）が勝つ。 */
+export function richTextPartSelector(container: string, part: RichTextStylePart): string {
+  if (part === "li") return `${container}>:where(ul,ol)>:where(li)`;
+  if (part === "a" || part === "strong" || part === "img" || part === "figcaption") return `${container} :where(${part})`;
+  return `${container}>:where(${part})`;
+}
 export const appearEffects: readonly AppearEffect[] = ["fade", "fade-up", "fade-down", "fade-left", "fade-right", "zoom"];
 /** 遷移の指定。通常の規則には出さず、状態スタイルを持つノードの動きの規則だけに出す。 */
 export const motionProperties: readonly StyleProperty[] = ["transitionDuration", "transitionDelay", "transitionTimingFunction"];
@@ -298,7 +308,7 @@ function parseHidden(value: unknown, path: string): HiddenRange[] {
 /** extras: 状態・登場・幅別の非表示・文字スタイル。業務ブロックの表示領域では受け付けない。 */
 export function parseStyle(value: unknown, tokens: Record<string, DesignToken>, path: string, textStyles: Readonly<Record<string, TextStyle>> = {}, extras = true): NodeStyle {
   const source = record(value, path), result: NodeStyle = {};
-  keys(source, extras ? ["textStyle", "base", "responsive", "states", "appear", "hidden"] : ["base", "responsive"], path);
+  keys(source, extras ? ["textStyle", "base", "responsive", "states", "appear", "hidden", "richText"] : ["base", "responsive"], path);
   if (source.textStyle !== undefined) {
     if (typeof source.textStyle !== "string" || !Object.hasOwn(textStyles, source.textStyle)) fail(`${path}.textStyle`, "unknown text style");
     result.textStyle = source.textStyle;
@@ -308,6 +318,12 @@ export function parseStyle(value: unknown, tokens: Record<string, DesignToken>, 
   if (source.states !== undefined) result.states = parseStates(source.states, tokens, `${path}.states`);
   if (source.appear !== undefined) result.appear = parseAppear(source.appear, `${path}.appear`);
   if (source.hidden !== undefined) result.hidden = parseHidden(source.hidden, `${path}.hidden`);
+  if (source.richText !== undefined) {
+    const parts = record(source.richText, `${path}.richText`), richText: Partial<Record<RichTextStylePart, NodeStyle>> = {};
+    keys(parts, richTextStyleParts, `${path}.richText`);
+    for (const part of richTextStyleParts) if (parts[part] !== undefined) richText[part] = parseStyle(parts[part], tokens, `${path}.richText.${part}`, {}, false);
+    result.richText = richText;
+  }
   return result;
 }
 /** ページ文書またはサイト共通スタイルの各スコープが持てるテキストスタイルの数。 */

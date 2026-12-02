@@ -161,6 +161,22 @@ CSS はノード規則の後に、状態 → 遷移 → 登場 → 幅別の非�
 
 幅別の非表示は全ノード規則の最後に `@media (min-width:Apx) and (max-width:B.98px){<sel>{display:none}}`（minWidth 0 は min を省く、maxWidth が無ければ max を省く）として出力し、表示用の display を戻す規則は持ちません。業務ブロックの表示領域（`slots`）の style では `states` / `appear` / `hidden` / `textStyle` を受け付けません。共通部品のインスタンスの style では同じキーを使え、root の指定に重ねます（状態はプロパティ単位、登場と非表示は丸ごと置き換え）。
 
+## CMS の本文の要素（`style.richText`）
+
+CMS の本文（`target: "rich-text"` の結び付け）を入れる要素は、本文の要素の種類ごとの見た目を `style.richText` に持てます。持てるのは `div` / `section` / `article` の要素だけで、それ以外の要素・業務ブロック・インスタンスでは拒否します。
+
+```json
+{ "type": "element", "id": "article-body", "tag": "div", "style": { "richText": {
+  "p": { "base": { "fontSize": "1rem", "lineHeight": 2 }, "responsive": [{ "minWidth": 481, "declarations": { "marginTop": 20 } }] },
+  "h2": { "base": { "backgroundColor": "#ecf9da", "borderLeftWidth": 5, "borderLeftStyle": "solid", "borderLeftColor": { "token": "accent" } } }
+} }, "children": [] }
+```
+
+- 種類は `p` `h2` `h3` `h4` `ul` `ol` `li` `a` `strong` `blockquote` `figure` `figcaption` `img` `nav`（目次）です。各種類は通常の style と同じ `base` / `responsive` の形で、値の検証（プロパティの許可リスト・値の形式・token）も同じです。`states` / `appear` / `hidden` / `textStyle` は受け付けません。
+- CSS は要素の規則の直後に、`<要素の selector>>:where(p){…}` の形で出します。`p` `h2`〜`h4` `ul` `ol` `blockquote` `figure` `nav` は直下、`li` は直下のリストの項目（`>:where(ul,ol)>:where(li)`、目次の一覧は含めない）、`a` `strong` `img` `figcaption` は中のすべてです。
+- `:where` で詳細度を足さないため、本文の要素自身の指定（CMS の本文の style 属性から作る要素の style）が同じ詳細度で後に出て勝ちます。公開ページの reset と本文の既定の組み方には勝ちます。
+- 編集キャンバスでは値を CSS 変数（`--nw-Node-<ID>-rich-<種類>-base-<プロパティ>`）で渡します。共通カラーの使用数・削除の確認・版の差分にも含めます。
+
 scope はページ間の CSS selector の衝突を避けるもので、Shadow DOM のような完全な隔離ではありません。ホストサイトの global CSS、継承、登録ブロックの CSS は描画に影響します。外側のサイトで必要な reset と視覚確認を行ってください。同じ文書の重複表示は同じ style が複数出ることがあります。
 
 ## 動的ブロック

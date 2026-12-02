@@ -1,6 +1,6 @@
 import type { EditorTarget } from "./editor-types.js";
 import type { CmsPageBindingsDocument } from "./cms-page-bindings.js";
-import type { ComponentLibrary, ComponentNode, DesignToken, ElementNode, InstanceNode, NodeStyle, PageDocument, PageImage, PageNode } from "./types.js";
+import type { ComponentLibrary, ComponentNode, DesignToken, ElementNode, InstanceNode, NodeStyle, RichTextStylePart, PageDocument, PageImage, PageNode } from "./types.js";
 
 /** 人が読む差分。path は日本語の箇所名、before / after は表示用の文字列。 */
 export type DocumentChange = { path: string; before: string; after: string };
@@ -83,6 +83,9 @@ function compareNodes(changes: DocumentChange[], before: Owned, after: Owned): v
     compareFields(changes, `${label} の `, before.props ?? {}, after.props ?? {});
   }
   compareStyle(changes, label, before.style, after.style);
+  // CMS の本文の要素の見た目は、種類ごとに同じ形で比べる（richText は compareStyle の対象外）。
+  for (const part of unionKeys(Object.keys(after.style?.richText ?? {}), Object.keys(before.style?.richText ?? {})) as RichTextStylePart[])
+    compareStyle(changes, `${label} の本文の要素 ${part}`, before.style?.richText?.[part], after.style?.richText?.[part]);
 }
 function compareStyle(changes: DocumentChange[], label: string, before: NodeStyle | undefined, after: NodeStyle | undefined): void {
   if (!same(before?.textStyle, after?.textStyle)) changes.push({ path: `${label} のテキストスタイル`, before: show(before?.textStyle), after: show(after?.textStyle) });
@@ -156,7 +159,7 @@ export type EditorRevisionKind = "draft" | "autosave" | "snapshot" | "publish" |
 export type EditorRevisionOperationType = "text" | "attribute" | "booleanAttribute" | "formChoices" | "formCompletionPage" | "icon" | "tag" | "prop"
   | "style" | "resize" | "styles" | "styleRange" | "token" | "textStyle" | "nodeTextStyle" | "state" | "appear" | "motionPreset"
   | "hidden" | "title" | "add" | "addMany" | "replaceChildren" | "image" | "video" | "embedSource" | "embedTitle" | "loopBox"
-  | "background" | "replaceAsset" | "duplicate" | "remove" | "move" | "instanceProp" | "detach" | "slotStyle" | "restore" | "meta";
+  | "background" | "replaceAsset" | "duplicate" | "remove" | "move" | "instanceProp" | "detach" | "slotStyle" | "richTextStyle" | "restore" | "meta";
 /** 値を含めず、操作種別と対象だけを表示する版履歴の要約。 */
 export type EditorRevisionOperationSummary = {
   type: EditorRevisionOperationType;
@@ -172,7 +175,7 @@ export type EditorRevisionEntry = {
 };
 export type EditorRevisionPage = { entries: readonly EditorRevisionEntry[]; next?: string };
 const revisionKinds: readonly string[] = ["draft", "autosave", "snapshot", "publish", "rollback"];
-const revisionOperationTypes: readonly string[] = ["text", "attribute", "booleanAttribute", "formChoices", "formCompletionPage", "icon", "tag", "prop", "style", "resize", "styles", "styleRange", "token", "textStyle", "nodeTextStyle", "state", "appear", "motionPreset", "hidden", "title", "add", "addMany", "replaceChildren", "image", "video", "embedSource", "embedTitle", "loopBox", "background", "replaceAsset", "duplicate", "remove", "move", "instanceProp", "detach", "slotStyle", "restore", "meta"];
+const revisionOperationTypes: readonly string[] = ["text", "attribute", "booleanAttribute", "formChoices", "formCompletionPage", "icon", "tag", "prop", "style", "resize", "styles", "styleRange", "token", "textStyle", "nodeTextStyle", "state", "appear", "motionPreset", "hidden", "title", "add", "addMany", "replaceChildren", "image", "video", "embedSource", "embedTitle", "loopBox", "background", "replaceAsset", "duplicate", "remove", "move", "instanceProp", "detach", "slotStyle", "richTextStyle", "restore", "meta"];
 const control = /[\u0000-\u001f\u007f]/u;
 const plain = (value: unknown, max: number, min = 0): value is string => typeof value === "string" && value.length >= min && value.length <= max && !control.test(value);
 const displayName = (value: unknown): value is string => plain(value, 120) && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(value);

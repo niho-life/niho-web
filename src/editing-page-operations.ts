@@ -3,7 +3,7 @@ import { BOX_GROUP_ID_PREFIX, BOX_GROUP_NODE_LIMIT, boxGroupId, editDocumentById
 import { diffDocuments, type DocumentChange } from "./history.js";
 import { iconCatalog, isIconName } from "./icons.js";
 import { MOTION_BASE_PROPERTIES } from "./builder.js";
-import { appearEffects, easings, isStyleProperty, parseTokens, stateNames, stateProperties, stylePropertyNames, textStyleProperties } from "./style-values.js";
+import { appearEffects, easings, isStyleProperty, parseTokens, richTextStyleParts, stateNames, stateProperties, stylePropertyNames, textStyleProperties } from "./style-values.js";
 import { DocumentValidationError, fail, identifier, keys, parseAssetReference, record, string } from "./validation-utils.js";
 import type { EditingActor, EditingPageSnapshot, EditingPageTarget, JsonSchema, PageEditingValidationContext } from "./editing-api.js";
 import type { PageDocument, PageNode } from "./types.js";
@@ -163,9 +163,11 @@ const applyInputSchema = (nameField: { name?: JsonSchema }, cmsBindings = false)
       operation("unwrap", { nodeId: groupId }, { allowLayoutChange: bool }),
       nodeOperation("move", { parentId: nullable(id), index: indexSchema }), nodeOperation("move", { parentId: nullable(id), anchor }), nodeOperation("detach"),
       nodeOperation("slotStyle", { slot: id, breakpoint, property: valuesOf(stylePropertyNames) }, { value: styleValue }),
+      nodeOperation("richTextStyle", { part: valuesOf(richTextStyleParts), breakpoint, property: valuesOf(stylePropertyNames) }, { value: styleValue }),
       ...Object.entries(metaSchemas).map(([field, schema]) => operation("meta", { field: constant(field) }, { value: schema }))
     ),
-    nodeStyle: obj({}, { base: nodeBaseStyle, responsive: responsive(nodeBaseStyle), textStyle: id, states: styleMap(stateNames, styleMap(stateProperties)), appear, hidden }),
+    nodeStyle: obj({}, { base: nodeBaseStyle, responsive: responsive(nodeBaseStyle), textStyle: id, states: styleMap(stateNames, styleMap(stateProperties)), appear, hidden,
+      richText: styleMap(richTextStyleParts, obj({}, { base: nodeBaseStyle, responsive: responsive(nodeBaseStyle) })) }),
     pageNode: either(
       obj({ type: constant("text"), text }),
       obj({ type: constant("element"), id, tag: text, children: list(node, 0, 5000) }, {
@@ -279,9 +281,12 @@ const checkNodeStyle: Check = (value, path) => {
       }
     }
   };
+  const checkResponsive = array((entry, at) => shape(entry, at, { minWidth: width, declarations: checkBase }), 0, 12);
+  const checkPart: Check = (entry, at) => shape(entry, at, {}, { base: checkBase, responsive: checkResponsive });
   shape(value, path, {}, {
-    base: checkBase, responsive: array((entry, at) => shape(entry, at, { minWidth: width, declarations: checkBase }), 0, 12),
-    textStyle: identifier, states: checkStates, appear: checkAppear, hidden: checkHidden
+    base: checkBase, responsive: checkResponsive,
+    textStyle: identifier, states: checkStates, appear: checkAppear, hidden: checkHidden,
+    richText: (entry, at) => shape(entry, at, {}, Object.fromEntries(richTextStyleParts.map((part) => [part, checkPart])))
   });
 };
 const dictionary = (check: Check, checkKey?: Check): Check => (value, path) => {
@@ -361,6 +366,7 @@ export function parsePageOperation(value: unknown, path: string): EditorOperatio
     case "background": target({ breakpoint: checkBreakpoint }, { asset: parseAssetReference }); break;
     case "move": target({ parentId: checkParent }, { index, anchor: checkAnchor }); if ((source.index === undefined) === (source.anchor === undefined)) fail(path, "move requires exactly one of index or anchor"); break;
     case "slotStyle": target({ slot: identifier, breakpoint: checkBreakpoint, property: checkStyleProperty }, { value: checkStyleValue }); break;
+    case "richTextStyle": target({ part: oneOf(richTextStyleParts), breakpoint: checkBreakpoint, property: checkStyleProperty }, { value: checkStyleValue }); break;
     case "wrap": check({ nodeIds: array(identifier, 1, BOX_GROUP_NODE_LIMIT), wrapperId: boxGroupId }, { allowLayoutChange: boolean }); break;
     case "unwrap": check({ nodeId: boxGroupId }, { allowLayoutChange: boolean }); break;
     case "duplicate": case "remove": case "detach": target(); break;

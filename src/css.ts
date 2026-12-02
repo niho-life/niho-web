@@ -1,7 +1,7 @@
 import { resolvePageStyles, type SiteStyles } from "./site-styles.js";
 import type { AppearEffect, BlockContracts, DesignToken, NodeStyle, PageDocument, PageNode, StateName, StateProperty, StyleDeclarations, StyleProperty } from "./types.js";
 import { parsePageDocument } from "./document.js";
-import { declarationCss, fontFamilyCss, motionProperties, tokenCssValue } from "./style-values.js";
+import { declarationCss, fontFamilyCss, motionProperties, richTextPartSelector, richTextStyleParts, tokenCssValue } from "./style-values.js";
 import { parseResolvedAssets, resolvedAsset, type ResolvedAssetMap } from "./assets.js";
 import { identifier, localeCode } from "./validation-utils.js";
 
@@ -51,7 +51,7 @@ const sideBorderProperties = new Set<string>([
 ]);
 const isolatedBackgroundProperties = new Set<string>(["backgroundImage", "backgroundSize", "backgroundPosition", "backgroundRepeat", "backgroundFilter"]);
 const canvasMotionProperties = new Set<string>(motionProperties);
-type CanvasValueTier = "base" | `responsive-${number}` | `state-${StateName}` | `text-base` | `text-responsive-${number}` | `slot-${string}-base` | `slot-${string}-responsive-${number}`;
+type CanvasValueTier = "base" | `responsive-${number}` | `state-${StateName}` | `text-base` | `text-responsive-${number}` | `slot-${string}-base` | `slot-${string}-responsive-${number}` | `rich-${string}-base` | `rich-${string}-responsive-${number}`;
 // Document token names start with a lowercase letter; the uppercase namespace cannot collide with them.
 const canvasValueName = (nodeId: string, tier: CanvasValueTier, property: string) => `--nw-Node-${nodeId}-${tier}-${property}`;
 function canvasCssValue(property: string, value: StyleDeclarations[keyof StyleDeclarations], assets: ResolvedAssetMap): string | undefined {
@@ -110,6 +110,12 @@ export function canvasNodeStyleValues(node: Exclude<PageNode, { type: "text" | "
   if (node.type === "component") for (const [slot, style] of Object.entries(node.slots ?? {})) {
     putCanvasValues(result, style.base, assets, node.id, `slot-${slot}-base`);
     for (const responsive of style.responsive ?? []) putCanvasValues(result, responsive.declarations, assets, node.id, `slot-${slot}-responsive-${responsive.minWidth}`);
+  }
+  if (node.type === "element") for (const part of richTextStyleParts) {
+    const style = node.style?.richText?.[part];
+    if (!style) continue;
+    putCanvasValues(result, style.base, assets, node.id, `rich-${part}-base`);
+    for (const responsive of style.responsive ?? []) putCanvasValues(result, responsive.declarations, assets, node.id, `rich-${part}-responsive-${responsive.minWidth}`);
   }
   if (viewportHeight) for (const [name, value] of Object.entries(result)) result[name] = resolveViewportHeightUnits(value, viewportHeight);
   return result;
@@ -185,6 +191,8 @@ export function sameCanvasCssShape(previous: PageDocument, next: PageDocument): 
     for (const state of ["hover", "focus", "active"] as const) {
       if (!sameDeclarations(left.states?.[state], right.states?.[state])) return false;
     }
+    const leftRich = left.richText ?? {}, rightRich = right.richText ?? {};
+    if (!sameKeys(leftRich, rightRich) || richTextStyleParts.some((part) => !sameStyle(leftRich[part], rightRich[part]))) return false;
     return true;
   };
   const sameNodes = (left: readonly PageNode[], right: readonly PageNode[]): boolean => {
@@ -312,6 +320,14 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
         const inner = `${selector} [data-nw-slot="${slot}"]`;
         if (style.base) rules.push(`${inner}{${options.inlineStyleValues ? canvasVariableDeclarations(style.base, assets, node.id, `slot-${slot}-base`) : declarations(style.base, assets)}}`);
         for (const responsive of style.responsive ?? []) rules.push(`@media (min-width:${responsive.minWidth}px){${inner}{${options.inlineStyleValues ? canvasVariableDeclarations(responsive.declarations, assets, node.id, `slot-${slot}-responsive-${responsive.minWidth}`) : declarations(responsive.declarations, assets)}}}`);
+      }
+      // CMS の本文の要素。本文の要素自身の規則は子の訪問で後に出るので、同じ詳細度で本文側の指定が勝つ。
+      if (node.type === "element" && node.style?.richText) for (const part of richTextStyleParts) {
+        const style = node.style.richText[part];
+        if (!style) continue;
+        const inner = richTextPartSelector(selector, part);
+        if (style.base && Object.keys(style.base).length) rules.push(`${inner}{${options.inlineStyleValues ? canvasVariableDeclarations(style.base, assets, node.id, `rich-${part}-base`) : declarations(style.base, assets)}}`);
+        for (const responsive of style.responsive ?? []) rules.push(`@media (min-width:${responsive.minWidth}px){${inner}{${options.inlineStyleValues ? canvasVariableDeclarations(responsive.declarations, assets, node.id, `rich-${part}-responsive-${responsive.minWidth}`) : declarations(responsive.declarations, assets)}}}`);
       }
       if (node.type === "element") visit(node.children);
     }

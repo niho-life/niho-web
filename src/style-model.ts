@@ -2,7 +2,7 @@ import { expandDocument, instancesOf } from "./component-expand.js";
 import { inheritedStyle, walkNodes, type InheritedStyle, type NodePath } from "./editor-model.js";
 import type { EditorBreakpoint, EditorBreakpointName, EditorBreakpointSettings } from "./editor-types.js";
 import { detachRemovedSiteStyles, resolvePageStyles, type SiteStyles } from "./site-styles.js";
-import type { ComponentLibrary, ComponentNode, ElementNode, HiddenRange, InstanceNode, NodeStyle, PageDocument, StateName, StyleDeclarations, StyleProperty, StyleValue, TextStyleProperty } from "./types.js";
+import type { ComponentLibrary, ComponentNode, ElementNode, HiddenRange, InstanceNode, NodeStyle, PageDocument, RichTextStylePart, StateName, StyleDeclarations, StyleProperty, StyleValue, TextStyleProperty } from "./types.js";
 import { fail } from "./validation-utils.js";
 
 /** 編集 UI の段の計算・使用状況・表示用の整形。React を使わない純粋関数。 */
@@ -171,8 +171,8 @@ export function fieldState(document: PageDocument, node: ElementNode | Component
     overriddenAt: responsive.filter((entry) => entry.minWidth > start && entry.declarations[property] !== undefined).map((entry) => entry.minWidth) };
 }
 export function tokenUsage(document: PageDocument, name: string): {
-  /** slot は業務ブロックの表示領域での参照。 */
-  nodes: { nodeId: string; path: NodePath; property: StyleProperty; breakpoint: TierKey; state?: StateName; slot?: string }[];
+  /** slot は業務ブロックの表示領域、richText は CMS の本文の要素の見た目での参照。 */
+  nodes: { nodeId: string; path: NodePath; property: StyleProperty; breakpoint: TierKey; state?: StateName; slot?: string; richText?: RichTextStylePart }[];
   textStyles: { name: string; property: TextStyleProperty; breakpoint: TierKey }[];
 } {
   const uses = (values: StyleDeclarations | undefined) => Object.entries(values ?? {}).flatMap(([property, value]) => typeof value === "object" && "token" in value && value.token === name ? [property] : []);
@@ -185,6 +185,10 @@ export function tokenUsage(document: PageDocument, name: string): {
     if (node.type === "component") for (const [slot, style] of Object.entries(node.slots ?? {})) {
       for (const property of uses(style.base)) nodes.push({ nodeId: node.id, path, property: property as StyleProperty, breakpoint: "base", slot });
       for (const entry of style.responsive ?? []) for (const property of uses(entry.declarations)) nodes.push({ nodeId: node.id, path, property: property as StyleProperty, breakpoint: entry.minWidth, slot });
+    }
+    if (node.type === "element") for (const [part, style] of Object.entries(node.style?.richText ?? {}) as [RichTextStylePart, NodeStyle][]) {
+      for (const property of uses(style.base)) nodes.push({ nodeId: node.id, path, property: property as StyleProperty, breakpoint: "base", richText: part });
+      for (const entry of style.responsive ?? []) for (const property of uses(entry.declarations)) nodes.push({ nodeId: node.id, path, property: property as StyleProperty, breakpoint: entry.minWidth, richText: part });
     }
   }
   for (const [style, value] of Object.entries(document.textStyles ?? {})) {
