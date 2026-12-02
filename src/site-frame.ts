@@ -1,4 +1,5 @@
 import { parsePageDocument } from "./document.js";
+import { publicRenderText } from "./render-text.js";
 import { managedBlockContracts } from "./managed-embed-block.js";
 import { SITE_PRESENTATION_LIMITS } from "./presentation.js";
 import { parseSiteFontFaces } from "./site-fonts.js";
@@ -207,7 +208,7 @@ export function composeSiteFrame(document: PageDocument, frame: SiteFrame | unde
       "data-nw-overlay": overlay.id, hidden: true },
     children: [
       { type: "element", id: uniqueNodeId(nodeIds, `${base}-o-${index}-backdrop`), tag: "button",
-        attrs: { type: "button", tabIndex: -1, "aria-hidden": "true", "aria-label": `${overlay.label}を閉じる`,
+        attrs: { type: "button", tabIndex: -1, "aria-hidden": "true", "aria-label": publicRenderText(document.locale).close(overlay.label),
           "data-nw-overlay-backdrop": "", "data-nw-overlay-close": overlay.id }, children: [] },
       { type: "element", id: uniqueNodeId(nodeIds, `${base}-o-${index}-content`), tag: "div", attrs: { "data-nw-overlay-content": "" },
         children: overlayBodies[index]! }

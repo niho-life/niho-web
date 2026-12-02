@@ -68,7 +68,8 @@ test("public runtime toggles VideoWithButton by click and native media events, t
   video.pause = () => { pauses++; paused = true; video.dispatchEvent(new dom.window.Event("pause")); };
   const cleanup = initializeSitePresentation(dom.window.document);
   control.click(); await Promise.resolve();
-  assert.equal(plays, 1); assert.equal(control.getAttribute("aria-label"), "動画を一時停止"); assert.equal(control.getAttribute("aria-pressed"), "true"); assert.equal(control.textContent, "一時停止");
+  // 英語のページなので、再生中の文言は英語になる。
+  assert.equal(plays, 1); assert.equal(control.getAttribute("aria-label"), "Pause video"); assert.equal(control.getAttribute("aria-pressed"), "true"); assert.equal(control.textContent, "Pause");
   control.click(); assert.equal(pauses, 1); assert.equal(control.getAttribute("aria-label"), "動画を視聴"); assert.equal(control.getAttribute("aria-pressed"), "false"); assert.equal(control.textContent, "見る");
   paused = false; video.dispatchEvent(new dom.window.Event("play")); assert.equal(control.getAttribute("aria-pressed"), "true", "native controls also synchronize the button");
   cleanup(); assert.equal(control.getAttribute("aria-label"), "動画を視聴"); assert.equal(control.getAttribute("aria-pressed"), "false"); assert.equal(control.textContent, "見る");
