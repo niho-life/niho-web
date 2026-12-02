@@ -4077,6 +4077,19 @@ testWithD1("saving site redirects keeps CMS redirects and leaves redirected page
   assert.equal((await body(await f.admin("POST", "site.publish", { expectedVersion: (await f.changes()).version, scope: "all" }), 200)).status, "released");
   assert.deepEqual(manifest().redirects.map(({ fromPath }) => fromPath).sort(), ["/cms/posts/second", "/notes"]);
   assert.doesNotMatch(await (await f.lookup("/sitemap.xml")).text(), /\/notes</u);
+
+  // 一覧に CMS の転送と同じ転送元を足しても、公開と同じく CMS の転送が応答し、一覧から消しても CMS の転送は残る。
+  const cmsTarget = () => manifest().redirects.find(({ fromPath }) => fromPath === "/cms/posts/second")?.toPath;
+  const withManual = await body(await f.browser("GET", "/redirects"), 200);
+  await body(await f.browser("PUT", "/redirects", { expectedVersion: withManual.version,
+    redirects: [...withManual.redirects, { locale: "ja", fromPath: "/cms/posts/second", toPath: "/" }] }), 200);
+  assert.equal(cmsTarget(), "/cms/posts/second-moved");
+  assert.equal((await body(await f.admin("POST", "site.publish", { expectedVersion: (await f.changes()).version, scope: "all" }), 200)).status, "released");
+  assert.equal(cmsTarget(), "/cms/posts/second-moved");
+  const removeManual = await body(await f.browser("GET", "/redirects"), 200);
+  await body(await f.browser("PUT", "/redirects", { expectedVersion: removeManual.version,
+    redirects: removeManual.redirects.filter(({ fromPath }) => fromPath !== "/cms/posts/second") }), 200);
+  assert.equal(cmsTarget(), "/cms/posts/second-moved", "removing a manual redirect keeps the CMS redirect with the same source");
 });
 
 testWithD1("publishing one CMS item updates the published CMS release without any generic CMS route", async (t) => {

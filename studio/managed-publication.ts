@@ -252,7 +252,7 @@ export async function preparePublishedManifest(input: {
   readonly currentManifestKey: string | null;
   readonly publicBaseUrl: string;
   readonly redirects?: readonly ManagedSiteRedirect[];
-  /** `redirects` で置き換えるとき、前回の公開の転送のうち残すもの（CMS の公開が作った転送など）。 */
+  /** `redirects` で置き換えるとき、前回の公開の転送のうち残すもの（CMS の公開が作った転送など）。同じ転送元では一覧より優先する。 */
   readonly keepPreviousRedirect?: (redirect: ManagedSiteRedirect) => boolean;
   readonly omitRoute?: { readonly pageId: string; readonly locale: string };
 }): Promise<PreparedPublishedManifest> {
@@ -267,11 +267,12 @@ export async function preparePublishedManifest(input: {
   const activeRoutes = omitRoute
     ? routes.filter((route) => route.pageId !== omitRoute.pageId || route.locale !== omitRoute.locale)
     : routes;
-  const replaced = new Set(input.redirects?.map(({ fromPath }) => fromPath));
   const keptRedirects = input.redirects === undefined || !input.keepPreviousRedirect ? []
-    : (previous.redirects ?? []).filter((redirect) => !replaced.has(redirect.fromPath) && input.keepPreviousRedirect!(redirect));
-  const redirects = input.redirects === undefined ? previous.redirects
-    : parseManagedSiteRedirects([...input.redirects, ...keptRedirects], MAX_PUBLISHED_SITE_REDIRECTS, { includeCmsPaths: true });
+    : (previous.redirects ?? []).filter((redirect) => input.keepPreviousRedirect!(redirect));
+  // 残す転送は、同じ転送元の新しい一覧の転送より優先する（公開時に CMS の転送が勝つのと同じ）。
+  const keptSources = new Set(keptRedirects.map(({ fromPath }) => fromPath));
+  const redirects = input.redirects === undefined ? previous.redirects : parseManagedSiteRedirects(
+    [...input.redirects.filter(({ fromPath }) => !keptSources.has(fromPath)), ...keptRedirects], MAX_PUBLISHED_SITE_REDIRECTS, { includeCmsPaths: true });
   if (input.redirects !== undefined && !redirects) throw new Error("invalid managed publication redirects");
   const createdAt = new Date().toISOString();
   const discoveryFiles = await createDiscoveryFiles(bucket, siteId, activeRoutes, {
