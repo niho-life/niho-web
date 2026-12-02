@@ -28,6 +28,8 @@ export type StyleLibraryProps = {
   breakpoints?: readonly EditorBreakpoint[] | undefined;
   /** 「選択中の要素に適用」で色を書き込む段。省略時は基本。paintStyle を渡すホストでは使わない。 */
   breakpoint?: TierKey | undefined;
+  /** 色の並びと畳みに使う、開いているページの文書（サイト共通の一覧で渡す）。省略時は document の使用数。 */
+  usageDocument?: PageDocument | undefined;
   /** 「選択中の要素に適用」の書込み。エディタは表示中の段の規則（style-cascade.ts）で書く。省略時は breakpoint の段へそのまま書く。 */
   paintStyle?: ((property: StyleProperty, value: StyleValue) => string | undefined) | undefined;
   preview?: ((operation: EditorOperation | null) => void) | undefined;
@@ -43,7 +45,7 @@ const defaultLabel = (node: PageNode) => node.type === "text" ? "テキスト" :
 const sizeText = (value: StyleValue | undefined, document: PageDocument) => { const resolved = resolveValue(document, value); return resolved === undefined ? "—" : typeof resolved === "number" ? `${resolved}px` : resolved; };
 
 /** 左レールの「スタイル」。共通カラー・テキストスタイル・その他の共通の値を props だけで編集する独立部品。 */
-export function StyleLibrary({ document, selection, apply, select, disabled, breakpoints = defaultBreakpoints, breakpoint = "base", paintStyle, preview, pending = noop, fieldKey = "library", nodeLabel = defaultLabel, scopeLabel, usageScope = "document", origins, onPromote, onRename, canPromote, readOnlyToken, reservedNames = [] }: StyleLibraryProps) {
+export function StyleLibrary({ document, selection, apply, select, disabled, breakpoints = defaultBreakpoints, breakpoint = "base", paintStyle, usageDocument, preview, pending = noop, fieldKey = "library", nodeLabel = defaultLabel, scopeLabel, usageScope = "document", origins, onPromote, onRename, canPromote, readOnlyToken, reservedNames = [] }: StyleLibraryProps) {
   const [tab, setTab] = useState<Tab>("color"), [open, setOpen] = useState<string | null>(null), [confirm, setConfirm] = useState(false), [problem, setProblem] = useState("");
   const selected = selection ? (() => { try { const node = nodeAt(document, selection); return node.type === "text" ? undefined : node; } catch { return undefined; } })() : undefined;
   const run = (operation: EditorOperation) => { const inheritedRemoval = (operation.type === "token" && !operation.token || operation.type === "textStyle" && !operation.style) && origins?.[`${operation.type}:${operation.name}`] === "サイト共通"; const error = inheritedRemoval ? "サイト共通の定義は「サイト共通」で削除してください。" : apply(operation); setProblem(error ?? ""); return error; };
@@ -178,14 +180,27 @@ export function StyleLibrary({ document, selection, apply, select, disabled, bre
     : others.map(([name, token]) => [name, <b className="e-aa" aria-hidden="true">{token.type === "length" ? "↔" : token.type === "fontFamily" ? "F" : "#"}</b>, token.label ?? name,
       `${typeof token.value === "number" && token.type === "length" ? `${token.value}px` : String(token.value)} · ${usageCount(count(name))}`, () => tokenEditor(name, token)]);
   const [, , heading, add] = tabs.find(([value]) => value === tab)!;
+  // 色は STUDIO のパレットのように、開いているページでよく使う不透明の色を多い順に上へ並べ、透明・透明度の段階・このページで使わない色は
+  // 「その他の色」に畳む（サイト共通の一覧も開いているページの使用数で並べる）。テキストスタイルとほかの値は、ページの一覧で使われていないものを畳む。
+  const uses = (name: string) => tab === "text" ? textStyleUsage(document, name).length : count(name);
+  let used = rows, idle: typeof rows = [];
+  if (tab === "color") {
+    const pageUses = new Map(rows.map(([name]) => { const usage = tokenUsage(usageDocument ?? document, name); return [name, usage.nodes.length + usage.textStyles.length]; }));
+    const frequent = rows.filter(([name]) => (colorParts(String(document.tokens[name]?.value ?? ""))?.alpha ?? 100) === 100 && pageUses.get(name)! > 0)
+      .sort(([a], [b]) => pageUses.get(b)! - pageUses.get(a)!);
+    if (frequent.length) { used = frequent; idle = rows.filter((row) => !frequent.includes(row)); }
+  } else if (usageScope !== "site") { idle = rows.filter(([name]) => uses(name) === 0); used = rows.filter((row) => !idle.includes(row)); }
+  const item = ([name, icon, title, detail, editor]: (typeof rows)[number]) => <li key={name}>
+      <button type="button" className="e-lib-row" aria-expanded={open === name} onClick={() => toggle(name)}>{icon}<span className="e-lib-text"><span className="e-lib-name">{title}</span><small>{scopeLabel ?? origins?.[`${tab === "text" ? "textStyle" : "token"}:${name}`]}{(scopeLabel || origins) && " · "}{detail}</small></span></button>
+      {open === name && <>{editor()}{onPromote && canPromote?.(tab === "text" ? "textStyle" : "token", name) && <button type="button" className="e-small" disabled={disabled} onClick={() => onPromote(tab === "text" ? "textStyle" : "token", name)}>サイト共通へ移す</button>}</>}
+    </li>;
   return <div className="e-library">
     <div className="e-seg e-tabs" role="group" aria-label="スタイルの種類">{tabs.map(([value, text]) =>
       <button type="button" key={value} aria-pressed={tab === value} onClick={() => choose(value)}>{text}</button>)}</div>
     <div className="e-lib-title"><h3>{heading}</h3><button type="button" className="e-add" aria-label={add} title={add} disabled={disabled} onClick={create}>＋</button></div>
     {problem && <p className="e-help e-problem" role="alert">{problem}</p>}
-    {rows.length ? <ul className="e-lib-list">{rows.map(([name, icon, title, detail, editor]) => <li key={name}>
-      <button type="button" className="e-lib-row" aria-expanded={open === name} onClick={() => toggle(name)}>{icon}<span className="e-lib-text"><span className="e-lib-name">{title}</span><small>{scopeLabel ?? origins?.[`${tab === "text" ? "textStyle" : "token"}:${name}`]}{(scopeLabel || origins) && " · "}{detail}</small></span></button>
-      {open === name && <>{editor()}{onPromote && canPromote?.(tab === "text" ? "textStyle" : "token", name) && <button type="button" className="e-small" disabled={disabled} onClick={() => onPromote(tab === "text" ? "textStyle" : "token", name)}>サイト共通へ移す</button>}</>}
-    </li>)}</ul> : <p className="e-help">{tab === "color" ? "共通カラーはまだありません。" : tab === "text" ? "テキストスタイルはまだありません。" : "共通の長さ・フォント・数値はまだありません。"}</p>}
+    {rows.length ? <>{used.length > 0 && <ul className="e-lib-list">{used.map(item)}</ul>}
+      {idle.length > 0 && <details className="e-more e-lib-idle" open={idle.some(([name]) => name === open) || undefined}><summary>{tab === "color" ? "その他の色" : tab === "text" ? "使われていないテキストスタイル" : "使われていない値"}（{idle.length}）</summary><ul className="e-lib-list">{idle.map(item)}</ul></details>}</>
+      : <p className="e-help">{tab === "color" ? "共通カラーはまだありません。" : tab === "text" ? "テキストスタイルはまだありません。" : "共通の長さ・フォント・数値はまだありません。"}</p>}
   </div>;
 }
