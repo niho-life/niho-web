@@ -5835,6 +5835,17 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
   assert.equal(await rebuildManagedFontSubsets(store, site.siteId, { fetch: sourceFetch }), "failed");
   assert.equal(fetched.length, 2, "the same failing set is not fetched again");
   assert.equal(h.sqlite.prepare("SELECT digest FROM managed_font_subsets WHERE site_id = ?").get(site.siteId).digest, row.digest);
+  // URL を直せば（字が同じでも）もう一度取りに行く。
+  await editFonts([...fonts, { ...subsetFace, subsetFrom: { url: `${sourceUrl}?v=2`, sha256: "f".repeat(64) } }]);
+  assert.equal(await rebuildManagedFontSubsets(store, site.siteId, { fetch: sourceFetch }), "failed");
+  assert.equal(fetched.length, 3, "a corrected URL is fetched again");
+  // 上限を超える元の書体は、全部を読む前に止める。
+  await editFonts([...fonts, { ...subsetFace, subsetFrom: { url: `${sourceUrl}?v=3`, sha256: "e".repeat(64) } }]);
+  let pulled = 0;
+  const hugeFetch = async () => new Response(new ReadableStream({ pull(controller) { pulled += 1; controller.enqueue(new Uint8Array(8 * 1024 * 1024)); } }));
+  assert.equal(await rebuildManagedFontSubsets(store, site.siteId, { fetch: hugeFetch }), "failed");
+  assert.ok(pulled <= 7, `stopped after ${pulled} chunks`);
+  assert.match(h.sqlite.prepare("SELECT last_error FROM managed_font_subset_builds WHERE site_id = ?").get(site.siteId).last_error, /大きさ/u);
   // 作り直し中（lease）なら待たずに抜ける。
   await editFonts([...fonts, { ...subsetFace, weight: 500 }]);
   h.sqlite.prepare("UPDATE managed_font_subset_builds SET lease_until = 9999999999 WHERE site_id = ?").run(site.siteId);
@@ -5842,6 +5853,19 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
   h.sqlite.prepare("UPDATE managed_font_subset_builds SET lease_until = 0 WHERE site_id = ?").run(site.siteId);
   assert.equal(await rebuildManagedFontSubsets(store, site.siteId, { fetch: sourceFetch }), "built", "a changed descriptor rebuilds the face");
   assert.match(h.sqlite.prepare("SELECT css FROM managed_font_subsets WHERE site_id = ?").get(site.siteId).css, /font-weight:500;/u);
+  // 作り直している間に次の公開（字が増える）が成立したら、終わった後に最新の公開版でやり直す。
+  await editFonts([...fonts, { ...subsetFace, weight: 600 }]);
+  const mountainFrame = jaFrame();
+  mountainFrame.header[0].children.push({ ...frameElement("site-kanji", "span", frameText("海山")), style: { base: { fontFamily: "Material Icons" } } });
+  let raced = false;
+  const builtBefore = requested.length;
+  const racingFetch = async (url, init) => {
+    if (!raced) { raced = true; await editFonts([...fonts, { ...subsetFace, weight: 600 }], { type: "frame", locale: "ja", value: mountainFrame }); }
+    return sourceFetch(url, init);
+  };
+  assert.equal(await rebuildManagedFontSubsets(store, site.siteId, { fetch: racingFetch }), "built");
+  assert.equal(requested.length, builtBefore + 2, "the newer publication is rebuilt after the lease is released");
+  assert.ok(requested.at(-1).includes("山".codePointAt(0)));
   // サブセットを作る面を外せば、行も外す（分割版だけに戻る）。
   await editFonts(fonts);
   assert.equal(await rebuildManagedFontSubsets(store, site.siteId, { fetch: sourceFetch }), "built");
