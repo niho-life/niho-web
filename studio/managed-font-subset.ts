@@ -116,13 +116,15 @@ export async function subsetFontToWoff2(source: Uint8Array, requested: Iterable<
   if (!codepoints.length) throw new Error("書体に入れる字がありません");
   const hb = loadHarfBuzz();
   const pointer = hb.malloc(source.byteLength);
-  new Uint8Array(hb.memory.buffer).set(source, pointer);
-  const blob = hb.hb_blob_create(pointer, source.byteLength, HB_MEMORY_MODE_WRITABLE, 0, 0);
-  const face = hb.hb_face_create(blob, 0);
-  hb.hb_blob_destroy(blob);
-  const input = hb.hb_subset_input_create_or_fail();
-  let subset = 0;
+  if (!pointer) throw new Error("harfbuzz のメモリを確保できません");
+  // 失敗しても、共有の WASM のメモリに入力・face・subset を残さない（同じ isolate で次の作り直しを続けられるように）。
+  let face = 0, input = 0, subset = 0, ttf = new Uint8Array(), length = 0;
   try {
+    new Uint8Array(hb.memory.buffer).set(source, pointer);
+    const blob = hb.hb_blob_create(pointer, source.byteLength, HB_MEMORY_MODE_WRITABLE, 0, 0);
+    face = hb.hb_face_create(blob, 0);
+    hb.hb_blob_destroy(blob);
+    input = hb.hb_subset_input_create_or_fail();
     if (!input) throw new Error("harfbuzz の subset を始められません");
     const unicodes = hb.hb_subset_input_unicode_set(input);
     for (const code of codepoints) hb.hb_set_add(unicodes, code);
@@ -135,16 +137,17 @@ export async function subsetFontToWoff2(source: Uint8Array, requested: Iterable<
     hb.hb_set_invert(features);
     subset = hb.hb_subset_or_fail(face, input);
     if (!subset) throw new Error("harfbuzz の subset に失敗しました");
+    const result = hb.hb_face_reference_blob(subset);
+    const offset = hb.hb_blob_get_data(result, 0);
+    length = hb.hb_blob_get_length(result);
+    ttf = new Uint8Array(hb.memory.buffer).slice(offset, offset + length);
+    hb.hb_blob_destroy(result);
   } finally {
     if (input) hb.hb_subset_input_destroy(input);
+    if (subset) hb.hb_face_destroy(subset);
+    if (face) hb.hb_face_destroy(face);
+    hb.free(pointer);
   }
-  const result = hb.hb_face_reference_blob(subset);
-  const offset = hb.hb_blob_get_data(result, 0), length = hb.hb_blob_get_length(result);
-  const ttf = new Uint8Array(hb.memory.buffer).slice(offset, offset + length);
-  hb.hb_blob_destroy(result);
-  hb.hb_face_destroy(subset);
-  hb.hb_face_destroy(face);
-  hb.free(pointer);
   if (!length) throw new Error("harfbuzz の subset が空です");
   const kept = cmapCodepoints(ttf);
   if (kept.size !== codepoints.length || codepoints.some((code) => !kept.has(code))) throw new Error("絞った書体の字が、求めた字と合いません");
