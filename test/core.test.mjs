@@ -446,6 +446,28 @@ test("background images accept only library asset references and bounded backgro
 });
 
 
+test("pebble radii, clip shapes, aspect ratio and object position accept only bounded values", () => {
+  const input = doc();
+  Object.assign(input.body[0].style.base, { borderRadius: "58% 42% 53% 47% / 46% 54% 46% 54%", clipShape: "house", aspectRatio: "16 / 9", objectPosition: "50% 30%" });
+  assert.deepEqual(parsePageDocument(input), input);
+  const css = generatePageCss(input);
+  assert.ok(css.includes("aspect-ratio:16 / 9;"));
+  assert.ok(css.includes("border-radius:58% 42% 53% 47% / 46% 54% 46% 54%;"));
+  assert.match(css, /clip-path:polygon\(5% 100%,95% 100%,[^;]*\);/);
+  assert.ok(css.includes("object-position:50% 30%;"));
+  assert.ok(!css.includes("clip-shape"));
+  const plain = doc(); Object.assign(plain.body[0].style.base, { borderRadius: "72px 48px/56px 72px 48px", aspectRatio: 1.5, clipShape: "none" });
+  const plainCss = generatePageCss(parsePageDocument(plain));
+  assert.ok(plainCss.includes("border-radius:72px 48px/56px 72px 48px;") && plainCss.includes("aspect-ratio:1.5;") && plainCss.includes("clip-path:none;"));
+  assert.ok(!generatePageCss(doc()).includes("clip-path"), "pages without shapes keep their CSS");
+  for (const declarations of [{ borderRadius: "1px / " }, { borderRadius: "1px/2px/3px" }, { borderRadius: "1px 2px 3px 4px 5px / 1px" }, { borderRadius: "1px / -2px" },
+    { borderRadius: "1px / calc(2px)" }, { clipShape: "star" }, { clipShape: "url(#house)" }, { clipShape: "polygon(0 0,1px 1px)" }, { aspectRatio: "0" }, { aspectRatio: "16 / 0" },
+    { aspectRatio: "16:9" }, { aspectRatio: "1 / 2 / 3" }, { aspectRatio: "10001" }, { aspectRatio: "-1" }, { objectPosition: "50px" }, { objectPosition: "center;color:red" },
+    { objectPosition: "50% 50% 50%" }, { objectPosition: "101% 0%" }]) {
+    const copy = doc(); copy.body[0].style.base = declarations; reject(copy);
+  }
+});
+
 test("asset-backed images cannot include independent src or srcSet sources", () => {
   const image = { type: "element", id: "managedPhoto", tag: "img", asset: { provider: "uploads", id: "photo" }, attrs: { alt: "Sea" }, children: [] };
   const input = doc(); input.body.push(image);

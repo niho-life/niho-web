@@ -17,7 +17,7 @@ export type StyleProperty =
   | "borderWidth" | "borderTopWidth" | "borderRightWidth" | "borderBottomWidth" | "borderLeftWidth"
   | "borderStyle" | "borderTopStyle" | "borderRightStyle" | "borderBottomStyle" | "borderLeftStyle"
   | "borderTopColor" | "borderRightColor" | "borderBottomColor" | "borderLeftColor"
-  | "borderRadius" | "overflow" | "objectFit" | "opacity" | "overflowWrap" | "wordBreak"
+  | "borderRadius" | "overflow" | "objectFit" | "objectPosition" | "aspectRatio" | "clipShape" | "opacity" | "overflowWrap" | "wordBreak"
   | "listStyleType" | "listStylePosition" | "verticalAlign"
   | "backgroundSize" | "backgroundPosition" | "backgroundRepeat" | "backgroundFilter"
   | "fontStyle" | "textDecorationLine" | "writingMode" | "boxShadow" | "textShadow" | "outlineOffset"
@@ -186,6 +186,11 @@ export type SiteFontFace = {
   weight?: number | string;
   display?: "auto" | "block" | "swap" | "fallback" | "optional";
   unicodeRange?: string;
+  /**
+   * サイト共通の fonts だけが持てる。公開の後ろで、元の書体（sfnt の HTTPS URL と sha256）からサイトで使う字だけの
+   * WOFF2 を作り、この面の descriptor で同じ family の他の面の後ろに足す。持つ面は sources を空、unicodeRange を省く。
+   */
+  subsetFrom?: { url: string; sha256: string };
 };
 /** JSONからは操作コードを受け取らず、既知のDOM bindingだけを許すnative overlay。 */
 export type SitePresentationOverlay = {
