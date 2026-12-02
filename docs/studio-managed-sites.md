@@ -124,12 +124,14 @@ Studio の固定ページ設定では `localBusiness`・`faqPage`・`place` も�
 
 Studio の CMS 一覧は、現在の定義と項目の値が公開版と一致する項目を「公開中」と表示する。同じ値を保存し直した場合も、表示と未公開の変更一覧が一致する。CMS の定義が変わったときは、新しい定義での公開が必要な項目を「変更あり」と表示する。
 
+GUI の「公開する」と CLI の `cms.publish-now` は、ページの公開と同じく公開要求の中で反映まで終えます（最大500項目の release も同じ）。反映できなかった公開だけが outbox に残り、Cron が再試行します。GUI は反映待ちと完了を公開ボタンの近くに出し、完了まで状態を読み直します。項目の値は、本文をリッチテキスト、選択肢と参照を名前、タグを札、日時を日付と時刻で編集します。本文への画像の追加は未対応で、画像は画像の欄から選びます。
+
 CLI からの項目公開は `cms.publish-now` に項目版と operation ID を渡す1要求で受領します。同じ actor・ID・入力の再送は同じ受領結果を返します。`cms.operation-status` は公開ジョブの結果を返します。公開予約・複数項目の選択・定義移行は CMS v2 の各操作で扱います。
 
 - 項目の revision、release snapshot、locale ごとの route table は `sites/{siteId}/items/...`、`sites/{siteId}/releases/...`、`sites/{siteId}/routes/{locale}/{revision}.json` に不変オブジェクトとして置く。D1 state は最後に公開した snapshot の route table revision を保持する。CMS の計画時はStudioで管理する固定・予約 pathと組み合わせた現行版を作り、公開 snapshot に保存する。R2 の条件付き PUT により、同じキーの内容を上書きしない。
 - 項目 blob のキーは site、actor、operation ID、入力 digest、項目の識別子から決まり、R2 書込みの応答が不明でも同じ要求は同じ blob を再利用する。D1 に参照が確定していない blob は公開されない。
 - オブジェクト保存後に、D1 batch で同一世代への CAS、revision の登録、受領記録、監査、outbox を確定する。配信前の公開は現在の snapshot のまま。必要なオブジェクトが揃い、予約時と現在の公開版・定義が一致した時点で、公開 pointer と outbox 完了を同じ batch で確定する。固定ページの公開は別処理。
-- Cron は毎分、期限到来の outbox を60秒の lease で取得する。一時的な障害は間隔を空けて最大5回まで試す。lease を持つ処理が中断した場合、期限後に別の実行が取得できる。公開前提の不一致と再試行上限は `dead` に残り、現在の公開版を保つ。再実行は現行の公開版・定義・項目版から新しい確認計画を作る。
+- Cron は5分ごとに、期限到来の outbox を60秒の lease で取得する。公開要求の中の反映も同じ lease と予算で、その公開の job だけを取得する。一時的な障害は間隔を空けて最大5回まで試す。lease を持つ処理が中断した場合、期限後に別の実行が取得できる。公開前提の不一致と再試行上限は `dead` に残り、現在の公開版を保つ。再実行は現行の公開版・定義・項目版から新しい確認計画を作る。
 - サイトごとに、復元可能な削除済み項目を含めて500項目、同時に25件の公開・予約、D1で確定したR2履歴は100 MiBまで。公開・予約の1計画には最大500項目と25,000件の明示転送を指定できる。公開時はsnapshotとroute tableの各オブジェクトを履歴サイズに算入する。API本文は `cms.items.save` が128 KiB、`cms.release.plan` と `cms.schedule.create` が4 MiB、その他の操作が64 KiBまで。単一 snapshot は最大2 MiB（確認計画にも収まる大きさが必要）。確定済み履歴を自動削除する期限はなく、上限到達時は新規保存が409になる。未確定の孤立オブジェクトは公開にも使用済み容量にも含めない。
 - 旧CMSの公開画像URLを移行した安定参照は、`sites/<siteId>/migration/legacy-assets.json` に保存するサイト専用manifestから解決する。manifestは非公開R2に置き、対象サイトに属する `kamakura-source` 参照だけを読み取る。画像ファイル自体は既存の公開URLから配信し、manifestが無い参照は公開できない。
 - 死活確認は `managed_cms_outbox` の `kind`、`state`、`attempts`、`available_at`、`failure` を対象にする。失敗したジョブの行や公開ポインターは直接更新せず、現行版から再計画する。

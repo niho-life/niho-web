@@ -1976,13 +1976,7 @@ testWithD1("Studio CMS stores, publishes and schedules 500 items while tombstone
 
   const publish = await releasePlan(site, schemaRevision, null, drafts);
   const { result: { releaseId } } = await site.read("cms.release.apply", publish);
-  assert.equal((await site.read("cms.release.status", { operationId: publish.operationId })).delivery.state, "pending");
-  // Clear older revision-verification jobs within the per-invocation subrequest budget before the large release.
-  for (let attempt = 0; attempt < 10; attempt++) {
-    const status = await site.read("cms.release.status", { operationId: publish.operationId });
-    if (status.delivery.state === "delivered") break;
-    await h.cron();
-  }
+  // The publish request delivers its own release at full capacity, like a page publication; Cron is not needed (#678).
   const delivered = await site.read("cms.release.status", { operationId: publish.operationId });
   assert.equal(delivered.delivery.state, "delivered", JSON.stringify(delivered));
   assert.deepEqual((await site.read("cms.release.current")).snapshot.items.map(pin), drafts.map(pin));
