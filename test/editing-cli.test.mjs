@@ -845,7 +845,7 @@ test("niho-edit registers a Studio page embed with a JSON input file", async () 
 });
 
 test("niho-edit reads and edits site styles through the shared operations", async (t) => {
-  const operations = EDITING_OPERATIONS.filter(({ id }) => id === "site.styles.read" || id === "site.styles.edit");
+  const operations = EDITING_OPERATIONS.filter(({ id }) => id.startsWith("site.styles."));
   const discovery = { apiVersion: "v1", siteId, operations };
   const styles = { tokens: { brand: { type: "color", value: "#195640" } } };
   const snapshot = { draft: { version: "draft-1", styles }, published: { version: "published-1", styles: {} } };
@@ -868,6 +868,17 @@ test("niho-edit reads and edits site styles through the shared operations", asyn
   ]);
   assert.equal(save.exitCode, 0, save.stderr);
   assert.deepEqual(JSON.parse(save.stdout), { apiVersion: "v1", httpStatus: 200, operation: "site.styles.edit", result: { status: "saved", version: "draft-2", styles: { tokens: { brand: next.value } } } });
+
+  // publish はサイト全体を作り直すので、publish --site と同じ時間まで待つ。
+  const publishPath = join(directory, "publish.json"), publishInput = { expectedDraftVersion: "draft-2", expectedPublishedVersion: "published-1" };
+  await writeFile(publishPath, JSON.stringify(publishInput));
+  const published = { status: "published", version: "draft-2", styles: { tokens: { brand: next.value } }, urls: ["https://site.example/"], elapsedMs: 53000, warnings: [] };
+  const publish = await runSequence(["styles", "publish", "--json", publishPath], [
+    { method: "GET", url: capabilities, result: discovery },
+    { method: "POST", url: `${origin}/api/edit/v1/sites/${siteId}/operations/site.styles.publish`, body: publishInput, result: published }
+  ]);
+  assert.equal(publish.exitCode, 0, publish.stderr);
+  assert.deepEqual(JSON.parse(publish.stdout).result, published);
 });
 
 test("niho-edit preserves host-specific component blocks on read and save", async (t) => {
