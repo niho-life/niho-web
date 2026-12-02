@@ -1,6 +1,6 @@
 import type { ManagedD1, ManagedPublicHtmlCache } from "./managed-sites.js";
 import { servePublicStudioAsset } from "./managed-assets.js";
-import { MANAGED_FONT_STYLESHEET_PATH, MANAGED_FONT_TEXT_VERSION, managedFontStylesheetKey, managedFontTextKey, type ManagedFontStylesheet, type ManagedFontText } from "./managed-public-fonts.js";
+import { MANAGED_CURRENT_FONT_STYLESHEET_PATH, MANAGED_FONT_STYLESHEET_PATH, MANAGED_FONT_TEXT_VERSION, managedFontStylesheetKey, managedFontTextKey, type ManagedFontText } from "./managed-public-fonts.js";
 import { MANAGED_EMBED_REF, parseManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { MAX_MANAGED_SITE_REDIRECTS, parseManagedSiteRedirects, type ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 
@@ -76,6 +76,8 @@ export type PublishedSiteManifest = {
   readonly cmsReleases?: Readonly<Record<string, string>>;
   /** 公開中のページと、その版。Studio だけが読む。無い manifest は旧形式。 */
   readonly pages?: readonly PublishedPage[];
+  /** 公開中の書体 CSS（サイト共通の fonts の定義）の sha256。版の無い `/_niho/fonts.css` がこの CSS を返す。 */
+  readonly fontStylesheet?: string;
 };
 
 export type PreparedPublishedSite = {
@@ -132,7 +134,7 @@ export async function sha256Text(value: string): Promise<string> {
 }
 
 const MANIFEST_KEYS = ["formatVersion", "siteId", "publicationId", "createdAt", "routes", "redirects", "siteName", "siteDescription", "robotsPolicy",
-  "publicPolicyVersion", "publicDomainVersion", "siteStylesVersion", "publicBaseUrl", "publicPolicy", "discoveryFiles", "cmsReleases", "pages"] as const;
+  "publicPolicyVersion", "publicDomainVersion", "siteStylesVersion", "publicBaseUrl", "publicPolicy", "discoveryFiles", "cmsReleases", "fontStylesheet", "pages"] as const;
 const PAGE_KEYS = ["pageId", "locale", "revision", "path", "cmsReleaseId"] as const;
 const ROUTE_KEYS = ["pageId", "locale", "path", "sourceRevision", "artifactKey", "digest", "contentType", "contentSecurityPolicy", "embeds", "title",
   "description", "text", "textArtifactKey", "textDigest", "lastModified", "noindex", "caseSensitive", "sourcePath", "cmsReleaseId"] as const;
@@ -158,7 +160,8 @@ export function parsePublishedSiteManifest(value: unknown, siteId: string,
     || Object.hasOwn(value, "siteStylesVersion") && (typeof value.siteStylesVersion !== "string" || !value.siteStylesVersion || value.siteStylesVersion.length > 200 || /[\u0000-\u001f\u007f]/u.test(value.siteStylesVersion))
     || Object.hasOwn(value, "publicBaseUrl") && (typeof value.publicBaseUrl !== "string" || value.publicBaseUrl.length > 512 || !validPublicBaseUrl(value.publicBaseUrl))
     || Object.hasOwn(value, "robotsPolicy") && value.robotsPolicy !== "index" && value.robotsPolicy !== "noindex"
-    || Object.hasOwn(value, "cmsReleases") && !validCmsReleases(value.cmsReleases)) return null;
+    || Object.hasOwn(value, "cmsReleases") && !validCmsReleases(value.cmsReleases)
+    || Object.hasOwn(value, "fontStylesheet") && (typeof value.fontStylesheet !== "string" || !HASH.test(value.fontStylesheet))) return null;
   const redirects = Object.hasOwn(value, "redirects") ? parseManagedSiteRedirects(Array.isArray(value.redirects)
     ? value.redirects.map((redirect) => isRecord(redirect) ? knownKeys(redirect, ["locale", "fromPath", "toPath"]) : redirect) : value.redirects,
   MAX_PUBLISHED_SITE_REDIRECTS, { includeCmsPaths: true }) : undefined;
@@ -260,7 +263,7 @@ async function putImmutable(bucket: PublishedSiteObjectStore, key: string, value
 }
 
 /** 版付きの書体 CSS を、ページの公開物と同じく中身の hash で一度だけ保存する。 */
-export async function putPublishedFontStylesheet(bucket: PublishedSiteObjectStore, siteId: string, stylesheet: Pick<ManagedFontStylesheet, "digest" | "css">): Promise<void> {
+export async function putPublishedFontStylesheet(bucket: PublishedSiteObjectStore, siteId: string, stylesheet: { readonly digest: string; readonly css: string }): Promise<void> {
   await putImmutable(bucket, managedFontStylesheetKey(siteId, stylesheet.digest), stylesheet.css);
 }
 
@@ -400,6 +403,8 @@ type PublishedSiteInput = {
   readonly pages?: readonly PublishedPage[];
   /** 前回の manifest が `pages` を持たない旧形式のときに引き継ぐ、Studio が読んだ公開版のページ。 */
   readonly previousPages?: readonly PublishedPage[];
+  /** 公開中の書体 CSS の sha256。省略すると前回の公開の値を引き継ぎ、null は書体 CSS 無し。CSS は先に保存しておく。 */
+  readonly fontStylesheet?: string | null;
 };
 
 type PreparedPublishedRoute = Pick<PublishedRoute, "pageId" | "locale" | "path"> &
@@ -500,6 +505,8 @@ export async function preparePublishedSiteBatch(input: PublishedSiteInput & {
   const previous = input.currentManifestKey ? await readPublishedManifest(bucket, siteId, input.currentManifestKey) : null;
   const cmsReleases = input.cmsReleases ?? previous?.cmsReleases;
   if (cmsReleases && !validCmsReleases(cmsReleases)) throw new Error("invalid managed publication CMS releases");
+  const fontStylesheet = input.fontStylesheet === undefined ? previous?.fontStylesheet : input.fontStylesheet ?? undefined;
+  if (fontStylesheet !== undefined && !HASH.test(fontStylesheet)) throw new Error("invalid managed publication font stylesheet");
   const createdAt = new Date().toISOString();
   const artifacts = new Map<string, PreparedPublishedRoute>();
   const previousByPath = new Map(previous?.routes.map((route) => [route.path, route]));
@@ -536,7 +543,7 @@ export async function preparePublishedSiteBatch(input: PublishedSiteInput & {
     ...(input.siteStylesVersion !== undefined ? { siteStylesVersion: input.siteStylesVersion } : {}),
     ...(input.publicPolicy !== undefined ? { publicPolicy: input.publicPolicy } : {}),
     ...(publicBaseUrl !== undefined ? { publicBaseUrl } : {}), ...(discoveryFiles ? { discoveryFiles } : {}),
-    ...(cmsReleases ? { cmsReleases } : {}), ...(pages ? { pages } : {})
+    ...(cmsReleases ? { cmsReleases } : {}), ...(fontStylesheet ? { fontStylesheet } : {}), ...(pages ? { pages } : {})
   };
   const prepared = await writePublishedManifest(bucket, manifest, input.expectedVersion);
   const changedPaths = new Set(previousByPath.keys());
@@ -897,6 +904,24 @@ async function publishedFontStylesheet(request: Request, env: PublicEnv, siteId:
   } catch { return unavailable(true); }
 }
 
+/**
+ * 公開中の書体 CSS（版なし）。HTML を公開し直さずに中身を差し替えられるよう、短く cache させて ETag で確かめる。
+ * 本文の後で読むので、取り直しは最初の描画を止めない。
+ */
+async function currentFontStylesheet(request: Request, env: PublicEnv, siteId: string, digest: string | undefined): Promise<Response> {
+  if (!digest) return notFound(true);
+  const headers = noindexHeader(true);
+  headers.set("Content-Type", "text/css; charset=utf-8");
+  headers.set("Cache-Control", "public, max-age=600, stale-while-revalidate=86400");
+  headers.set("ETag", `"${digest}"`);
+  if (etagMatches(request.headers.get("If-None-Match"), `"${digest}"`)) return new Response(null, { status: 304, headers });
+  try {
+    const artifact = await env.CMS_OBJECTS.get(managedFontStylesheetKey(siteId, digest));
+    if (!artifact) return unavailable(true);
+    return new Response(request.method === "HEAD" ? null : await artifact.text(), { status: 200, headers });
+  } catch { return unavailable(true); }
+}
+
 /** 応答する転送。転送が無い、または転送先が大文字小文字の正規化で同じ route に戻るなら null。 */
 function servedRedirect(manifest: PublishedSiteManifest, path: string): ManagedSiteRedirect | null {
   const redirect = manifest.redirects?.find((candidate) => candidate.fromPath === path);
@@ -996,6 +1021,7 @@ export async function publishedSiteRequest(request: Request, env: PublicEnv, con
     if (!manifest) return unavailable(noindex);
     const discovery = await publishedDiscovery(request, env, path, manifest, noindex);
     if (discovery) return discovery;
+    if (path === MANAGED_CURRENT_FONT_STYLESHEET_PATH) return currentFontStylesheet(request, env, host.site_id, manifest.fontStylesheet);
     let page = matchPublishedPage(manifest, path);
     if (!page && cachedPointer && !bypassCache) {
       const latest = await publishedPointer(env.DB, lookups.pointers, host.site_id, true);

@@ -9,6 +9,7 @@ import { renderPageHead, resolvePageMetadata, validatePagePath, type PageMetadat
 import type { CmsPublicAsset, CmsReleaseSnapshot } from "../src/cms-v2.js";
 import { cmsDetailArticle, cmsRichTextContainerIds, matchesCmsPageDetailItem, resolveCmsPageBindings, type CmsDetailArticle, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
 import { cmsRichTextProjection, cmsRichTextText } from "./managed-cms-rich-text.js";
+import { documentResourceUrls, studioAssetReferencesInUrls } from "./managed-assets.js";
 import type { CmsStore } from "./managed-cms-store.js";
 import { emptyManagedPublicPolicy, managedBlockContracts, readManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { managedPublicBlocks, planManagedPublicRender, resolvePublishedEmbeds, type PublicImageDimensions } from "./managed-public-policy.js";
@@ -20,7 +21,7 @@ import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { inspectManagedHtmlSeo } from "../src/managed-html-seo-checks.js";
 import { localizeSiteLinks, localizedPathIdentity } from "./managed-locale-links.js";
 import { presentationDisclosureCss, presentationOverlayCss, presentationResetCss, presentationRichTextCss } from "../src/presentation.js";
-import { managedFontSourcesForPage, managedFontStylesheet, managedFontStylesheetPath, managedFontText, type ManagedFontStylesheet } from "./managed-public-fonts.js";
+import { managedFontStylesheet, managedFontStylesheetPath, managedFontsForPage, managedFontText } from "./managed-public-fonts.js";
 import type { EditorReleaseWarning } from "../src/editor-types.js";
 import { DocumentValidationError } from "../src/validation-utils.js";
 
@@ -263,8 +264,9 @@ export async function renderManagedPage(input: {
   const metadata = managedSiteMetadata(resolved, policy.seo, siteName, origin, prefix, publicUrl, forceNoindex);
   // 書体はサイト共通の版付き CSS にまとめ、使うページだけが <link> で読む（HTML の大きさに含めない）。
   const siteFonts = await managedFontStylesheet(input.siteStyles, policy.resourceOrigins);
-  const fontSources = siteFonts ? managedFontSourcesForPage(rendered, input.siteStyles, siteFonts) : [];
-  const fontStylesheet: ManagedFontStylesheet | null = siteFonts && fontSources.length ? siteFonts : null;
+  const pageFonts = siteFonts ? managedFontsForPage(rendered, input.siteStyles, siteFonts) : { sources: [], inlineCss: "", external: false };
+  const fontSources = pageFonts.sources;
+  const fontStylesheet = siteFonts?.digest && pageFonts.external ? { digest: siteFonts.digest, css: siteFonts.css } : null;
   const hasFrame = !!input.siteStyles?.frame?.[rendered.locale] && !rendered.meta?.withoutSiteFrame;
   const [serverRenderer, frameRenderer, alternates, runtime] = await Promise.all([
     import("../src/server.js"),
@@ -295,9 +297,12 @@ export async function renderManagedPage(input: {
   const scope = `[data-nw-scope="${pageScope(rendered)}"]`;
   const publicCss = "body{margin:0}" + (hasFrame ? presentationResetCss(scope) : presentationDisclosureCss(scope))
     + presentationRichTextCss(scope, input.richTextNodeIds ?? []);
+  // 外部の書体 CSS は本文の後で読み、最初の描画を止めない（swap の書体は届いた後に差し替わる）。
+  // font-display:block の定義（アイコン）だけは head に書き、代替書体で合字の名前などが見えないようにする。
+  // 版の無い /_niho/fonts.css へ切り替えるのは、それを返す公開 Worker を配備した後（切り戻した Worker でも配信できるように）。
   const fontLink = fontStylesheet ? `<link rel="stylesheet" href="${escapeAttribute(`${prefix}${managedFontStylesheetPath(fontStylesheet.digest)}`)}">` : "";
-  const publicStyle = `${fontLink}<style>${publicCss}</style>`;
-  const html = `<!doctype html><html lang="${escapeAttribute(rendered.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${PUBLIC_SYSTEM_FONT_STYLE}${publicStyle}${head}${frameOverlayStyle}${runtime.scripts}</head><body>${body}</body></html>`;
+  const publicStyle = `<style>${pageFonts.inlineCss}${publicCss}</style>`;
+  const html = `<!doctype html><html lang="${escapeAttribute(rendered.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${PUBLIC_SYSTEM_FONT_STYLE}${publicStyle}${head}${frameOverlayStyle}${runtime.scripts}</head><body>${body}${fontLink}</body></html>`;
   // 和文のサブセットを作る材料として、family ごとに描く字を公開物の横に残す。
   const fontText = managedFontText(rendered, input.siteStyles);
   return { html, contentSecurityPolicy: runtime.csp, metadata, document: rendered, fontStylesheet, fontText };
@@ -485,7 +490,9 @@ export async function prepareManagedPagePublicationBatch(input: {
   }
 
   let activeUrl = origin + publicPrefix + "/";
-  const writtenFontStylesheets = new Set<string>();
+  // 公開中の書体 CSS は、ページの HTML と manifest より先に1回だけ保存し、manifest に sha256 を残す（/_niho/fonts.css が返す）。
+  const siteFontStylesheet = await managedFontStylesheet(siteStyles, policy.resourceOrigins);
+  if (siteFontStylesheet?.digest) await putPublishedFontStylesheet(store.bucket, siteId, { digest: siteFontStylesheet.digest, css: siteFontStylesheet.css });
   const resolveAssets = store.migratedPublicAssetResolver(siteId);
   const imageDimensions = await resolveAssets.dimensions();
   // CMS 詳細の更新日時は、表す項目の版が変わったときだけ変える。前回の公開の release は1回だけ読む。
@@ -530,7 +537,9 @@ export async function prepareManagedPagePublicationBatch(input: {
           const embeds = await resolvePublishedEmbeds(store.db, framed, {
             siteId: projected.siteId, pageId: projected.pageId, locale: projected.locale, parentOrigin: origin, publicPath
           }, policy);
-          const assets = new Map((await resolveAssets(uniqueAssetReferences(framed)))
+          // URL で置いたこの Site の Studio 素材（本文の画像など）も、素材の参照と同じく公開を許す。
+          const assets = new Map((await resolveAssets([...uniqueAssetReferences(framed),
+            ...studioAssetReferencesInUrls(documentResourceUrls(framed.body), store.publicOrigin)]))
             .map((asset) => [assetKey(asset.reference), asset] as const));
           for (const asset of snapshot?.assetManifest ?? []) assets.set(assetKey(asset.reference), asset);
           const canonicalPath = /[A-Z]/u.test(path) ? path.toLowerCase() : path;
@@ -539,11 +548,6 @@ export async function prepareManagedPagePublicationBatch(input: {
             siteStyles, alternatePages, breadcrumbPages,
             ...(bindings?.detail ? { cmsDetailItem: true, richTextNodeIds: cmsRichTextContainerIds(bindings) } : {}),
             ...(cmsArticle ? { cmsArticle } : {}) });
-          if (rendered.fontStylesheet && !writtenFontStylesheets.has(rendered.fontStylesheet.digest)) {
-            // ページの HTML より先に保存し、公開の切替時に参照先が無い状態を作らない。
-            await putPublishedFontStylesheet(store.bucket, projected.siteId, rendered.fontStylesheet);
-            writtenFontStylesheets.add(rendered.fontStylesheet.digest);
-          }
           const previousPath = target.previousPath === undefined ? path : target.previousPath + path.slice(target.path.length);
           const previousRoute = manifest?.routes.find((route) => route.pageId === target.pageId && route.locale === target.locale
             && route.path === previousPath && route.sourceRevision === target.sourceRevision);
@@ -583,7 +587,7 @@ export async function prepareManagedPagePublicationBatch(input: {
       pages, previousPages: [...edition.pages.values()],
       ...(input.activePages ? { activePages: input.activePages } : {}), routes: routes(), redirects,
       siteName: policy.seo.siteName ?? siteName, siteDescription: policy.seo.description ?? "",
-      robotsPolicy: policy.seo.robotsPolicy, publicBaseUrl: `${origin}${publicPrefix}` });
+      robotsPolicy: policy.seo.robotsPolicy, publicBaseUrl: `${origin}${publicPrefix}`, fontStylesheet: siteFontStylesheet?.digest ?? null });
   } catch (error) {
     if (error instanceof ManagedPagePublicationError) throw error;
     throw new ManagedPagePublicationError(activeUrl, { cause: error });
