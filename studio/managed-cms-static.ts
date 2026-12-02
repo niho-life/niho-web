@@ -119,6 +119,8 @@ async function renderCmsRoute(snapshot: CmsReleaseSnapshot, candidate: CmsStatic
   readonly served: ServedRoute;
   /** 本文に URL で置いた、この Site の Studio 素材。公開素材の一覧と同じく、URL の完全一致で許す。 */
   readonly richTextAssets: readonly CmsPublicAsset[];
+  /** 共有ライブプレビューでは、サイト内リンクをこのプレビューの cookie path 配下へ留める。 */
+  readonly rewriteInternalLinks?: boolean;
 }) {
   const { origin, prefix, siteName, policy } = input;
   const { path, kind } = candidate;
@@ -146,7 +148,7 @@ async function renderCmsRoute(snapshot: CmsReleaseSnapshot, candidate: CmsStatic
           return rendered ? `<figure>${rendered}${caption ? `<figcaption>${escapeHtml(caption)}</figcaption>` : ""}</figure>` : "";
         }).join("");
         if (typeof value !== "string" || !["text", "longText", "richText", "datetime"].includes(type)) return "";
-        if (type === "richText") return `<div>${renderCmsRichTextHtml(releaseRichText(value), include)}</div>`;
+        if (type === "richText") return `<div>${renderCmsRichTextHtml(releaseRichText(value), include, input.rewriteInternalLinks ? prefix : undefined)}</div>`;
         return `<p>${escapeHtml(value).replaceAll("\n", "<br>")}</p>`;
       }).join("");
   } else {
@@ -216,6 +218,8 @@ export async function prepareManagedCmsStaticRoutes(input: {
   readonly detailRoutes?: ManagedCmsDetailRoutes;
   /** 本文に URL で置いた画像の URL から、この Site の Studio 素材を返す。無ければ本文の画像は公開素材の一覧と resourceOrigins だけで許す。 */
   readonly studioAssetsForUrls?: (urls: readonly string[]) => Promise<readonly CmsPublicAsset[]>;
+  /** 共有ライブプレビューでは、サイト内リンクを専用 path 配下へ留める。 */
+  readonly rewriteInternalLinks?: boolean;
 }) {
   const policy = input.policy ?? emptyManagedPublicPolicy();
   const detail = input.detailRoutes;
@@ -265,7 +269,8 @@ export async function prepareManagedCmsStaticRoutes(input: {
       if (!served(snapshot, route.kind, route.collectionId, route.itemId)) continue;
       try {
         const rendered = await renderCmsRoute(snapshot, route, { origin: input.origin, prefix: input.prefix, siteName: input.siteName,
-          policy, alternates: input.snapshots, breadcrumbPages, served, richTextAssets: await richTextAssets() });
+          policy, alternates: input.snapshots, breadcrumbPages, served, richTextAssets: await richTextAssets(),
+          ...(input.rewriteInternalLinks ? { rewriteInternalLinks: true } : {}) });
         const previous = previousPaths.get(route.path);
         const lastModified = snapshot.locale !== input.updatedLocale && previous?.pageId === route.pageId ? previous.lastModified : undefined;
         const { kind: _kind, collectionId: _collectionId, itemId: _itemId, ...metadata } = route;

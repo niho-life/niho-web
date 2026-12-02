@@ -236,18 +236,33 @@ export function cmsRichTextPlainText(nodes: readonly PageNode[]): string {
 }
 
 /** ページの要素を使わない CMS の標準ページ向けに、変換した本文を HTML にします。 */
-export function renderCmsRichTextHtml(nodes: readonly PageNode[], includeImage: (src: string) => boolean): string {
+export function renderCmsRichTextHtml(nodes: readonly PageNode[], includeImage: (src: string) => boolean, internalLinkPrefix?: string): string {
+  const rewriteInternalHref = (value: string): string | null => {
+    if (!internalLinkPrefix || !value.startsWith("/") || value.startsWith("//")) return null;
+    try {
+      const parsed = new URL(value, "https://niho-preview.invalid");
+      if (parsed.origin !== "https://niho-preview.invalid") return null;
+      const prefix = internalLinkPrefix.replace(/\/+$/u, "");
+      return `${prefix}${parsed.pathname}${parsed.search}${parsed.hash}`;
+    } catch { return null; }
+  };
   return nodes.map((node) => {
     if (node.type === "text") return escapeHtml(node.text);
     if (node.type !== "element") return "";
     if (node.tag === "img" && !includeImage(String(node.attrs?.src))) return "";
-    const attrs = Object.entries(node.attrs ?? {}).map(([name, value]) => ` ${name}="${escapeHtml(value)}"`).join("");
+    const attrs = Object.entries(node.attrs ?? {}).map(([name, value]) => {
+      const href = name === "href" && typeof value === "string" ? rewriteInternalHref(value) : null;
+      if (href !== null) {
+        return ` ${name}="${escapeHtml(href)}"`;
+      }
+      return ` ${name}="${escapeHtml(value)}"`;
+    }).join("");
     const css = Object.entries(node.style?.base ?? {}).flatMap(([property, value]) => {
       if (!isStyleProperty(property) || !RICH_TEXT_STYLE_PROPERTIES.has(property) || typeof value === "object") return [];
       try { return [declarationCss(property, value as StyleValue)]; } catch { return []; }
     }).join("");
     const styleAttribute = css ? ` style="${escapeHtml(css)}"` : "";
     if (node.tag === "img" || node.tag === "br" || node.tag === "hr") return `<${node.tag}${attrs}${styleAttribute}>`;
-    return `<${node.tag}${attrs}${styleAttribute}>${renderCmsRichTextHtml(node.children, includeImage)}</${node.tag}>`;
+    return `<${node.tag}${attrs}${styleAttribute}>${renderCmsRichTextHtml(node.children, includeImage, internalLinkPrefix)}</${node.tag}>`;
   }).join("");
 }

@@ -481,6 +481,12 @@ export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay
   let link: string | null = null;
   try { link = !hideSourceLink && adapter.sourceLink ? adapter.sourceLink(itemKey) : null; } catch { link = null; }
   if (link !== null && !isSafeNavigationUrl(link)) link = null;
+  let previewUrl: string | null = null;
+  try { previewUrl = adapter.previewUrl?.(itemKey, item.path) ?? null; } catch { previewUrl = null; }
+  if (previewUrl !== null && !isSafeNavigationUrl(previewUrl)) previewUrl = null;
+  let previewUnavailable: { readonly message: string; readonly settingsHref?: string } | null = null;
+  try { previewUnavailable = adapter.previewUnavailable?.(itemKey, item.path) ?? null; } catch { previewUnavailable = null; }
+  const previewSettingsHref = previewUnavailable?.settingsHref && isSafeNavigationUrl(previewUnavailable.settingsHref) ? previewUnavailable.settingsHref : null;
   const changed = units.filter((unit) => unit.server.state === "review-needed");
   const rest = units.filter((unit) => unit.server.state !== "review-needed");
   const unitNode = (unit: UnitLive) => <UnitCard key={unit.server.unitId} unit={unit} rev={unit.rev} languages={overview.languages} timeZone={timeZone}
@@ -507,10 +513,13 @@ export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay
       </div>
       <div className="cw-editor-actions">
         {link && <a className="cw-button" href={link} target="_blank" rel="noopener noreferrer">CMS で開く<span className="cw-sr">（新しいタブで開く）</span></a>}
+        {previewUrl ? <a className="cw-button" href={previewUrl} target="_blank" rel="noopener noreferrer">プレビュー<span className="cw-sr">（新しいタブで開く）</span></a>
+          : previewUnavailable && <button type="button" className="cw-button" disabled title={previewUnavailable.message}>プレビュー</button>}
         {canTranslate && <button type="button" className="cw-button" disabled={!!job} onClick={() => void requestTranslation()}>{job ? "翻訳案を作っています…" : "翻訳案を作る"}</button>}
         {publish && canEdit && <button type="button" className="cw-button cw-primary" disabled={publishing || backBusy} onClick={() => void runPublish()}>{publishing ? "公開しています…" : "公開する"}</button>}
       </div>
     </header>
+    {previewUnavailable && <p className="cw-hint" role="note">{previewUnavailable.message}{previewSettingsHref && <> <a href={previewSettingsHref}>プロジェクト設定</a>でライブプレビューを設定できます。</>}</p>}
     {publishNote && <div className="cw-banner" data-tone={publishNote.error ? "error" : "info"} role={publishNote.error ? "alert" : "status"}><p>{publishNote.text}</p>
       <button type="button" className="cw-icon-button" aria-label="知らせを閉じる" onClick={() => setPublishNote(null)}><Icon name="close" /></button></div>}
     {!canEdit && <div className="cw-banner" role="note"><p>訳文を直す権限がありません。見ることだけできます。</p></div>}

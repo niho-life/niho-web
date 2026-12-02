@@ -200,6 +200,8 @@ export interface CollectionAdapter {
   imageUrl?(image: CollectionImageValue, width: number): string | null;
   /** プレビューを別タブで開く URL（保存済みの下書き）。null なら出さない。 */
   previewUrl?(collectionId: string, item: CollectionItem): string | null;
+  /** プレビューが無い場合に表示する理由と、必要なら設定への入口。 */
+  previewUnavailable?(collectionId: string, item: CollectionItem): { readonly message: string; readonly settingsHref?: string } | null;
   /** 本文（richText）の画像で、https 以外（同じサイトの "/" から始まる path）も残してよいか。既定は https だけ。 */
   isRichTextImageAllowed?(src: string): boolean;
 }

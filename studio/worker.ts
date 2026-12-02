@@ -40,8 +40,10 @@ import { managedSiteImport, managedSiteImportAsset } from "./managed-site-import
 import { SERVICE_CLIENT_ID } from "../src/studio-cli-auth.js";
 import {
   createManagedProject, managedDashboardOverview, managedEditorOperation, managedPageEditingApi, managedPageUrl,
-  managedProjectRegistrations, managedRegistration, publicSitesOrigin, readJson as readManagedEditorJson, type ManagedActor, type ManagedPublicHtmlCache
+  managedProjectRegistrations, managedRegistration, publicSitesOrigin, readJson as readManagedEditorJson, renderManagedLivePreviewPage,
+  type ManagedActor, type ManagedPublicHtmlCache
 } from "./managed-sites.js";
+import { livePreviewNotFound, livePreviewOrigin as configuredLivePreviewOrigin, managedLivePreviewRequest } from "./managed-live-preview.js";
 import type { ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { managedFormTestNotification } from "./managed-forms.js";
 import { PUBLIC_FORM_SUBMIT_PATH, publishedSiteRequest, resolvePublishedSiteHost } from "./managed-publication.js";
@@ -100,6 +102,10 @@ export interface Env {
   readonly PUBLIC_HTML_CACHE?: ManagedPublicHtmlCache;
   /** Verification host served by the read-only public worker; every response is noindex. */
   readonly PUBLIC_SITES_PREVIEW_ORIGIN?: string;
+  /** Draft-only live preview host, separate from Studio and public-site origins. */
+  readonly LIVE_PREVIEW_ORIGIN?: string;
+  /** HMAC-SHA256 key used to derive site-scoped live-preview links. */
+  readonly LIVE_PREVIEW_SECRET?: string;
   /** サイト分析（GA4 / Search Console）を読む Studio 専用サービスアカウントの JSON 鍵。未設定なら分析は未接続のまま。 */
   readonly STUDIO_ANALYTICS_GOOGLE_SA_JSON?: string;
 }
@@ -3145,7 +3151,7 @@ async function managedFormsTest(request: Request, env: Env, actor: ManagedActor,
 }
 
 async function studioEditingApi(request: Request, env: Env, url: URL, timing: StudioRequestTiming, afterPublish?: AfterPublish): Promise<Response> {
-  const match = /^\/api\/edit\/(v1|v2)\/sites\/([A-Za-z][A-Za-z0-9_-]{0,79})\/(capabilities|operations\/((?:cms|pages)\.[^?]+|site\.(?:seo|redirects|public)\.(?:read|save)|site\.forms\.test|site\.styles\.(?:read|edit|publish)|site\.publication-(?:changes|history|rollback)|site\.publish|site\.migration-import(?:\/[a-f0-9]{64})?|assets\.(?:resolve|list|upload)|assets\.update\/studio-upload\/img_[a-z0-9]{24}))$/u.exec(url.pathname);
+  const match = /^\/api\/edit\/(v1|v2)\/sites\/([A-Za-z][A-Za-z0-9_-]{0,79})\/(capabilities|operations\/((?:cms|pages)\.[^?]+|site\.(?:seo|redirects|public)\.(?:read|save)|site\.forms\.test|site\.styles\.(?:read|edit|publish)|site\.live-preview\.(?:read|issue|disable)|site\.publication-(?:changes|history|rollback)|site\.publish|site\.migration-import(?:\/[a-f0-9]{64})?|assets\.(?:resolve|list|upload)|assets\.update\/studio-upload\/img_[a-z0-9]{24}))$/u.exec(url.pathname);
   if (!match) return json({ error: "not_found" }, 404);
   let identity: AccessIdentity | ServiceIdentity;
   const accessToken = request.headers.get("cf-access-token");
@@ -3256,7 +3262,8 @@ async function studioEditingApi(request: Request, env: Env, url: URL, timing: St
   }
   if (!env.CMS_OBJECTS) return json({ error: "not_found" }, 404);
   const store = cmsStore(env, bridgeIdentity, afterPublish);
-  if (version === "v1" && (path === "capabilities" || operation === "assets.resolve" || operation?.startsWith("pages.") || operation?.startsWith("site.styles.") || operation?.startsWith("site.publication-") || operation === "site.publish")) {
+  if (version === "v1" && (path === "capabilities" || operation === "assets.resolve" || operation?.startsWith("pages.") || operation?.startsWith("site.styles.")
+    || operation?.startsWith("site.live-preview.") || operation?.startsWith("site.publication-") || operation === "site.publish")) {
     if (request.method !== "GET" && identity.kind === "human" && accessToken === null &&
       (request.headers.get("Origin") !== url.origin || request.headers.get("Sec-Fetch-Site") !== "same-origin")) return json({ error: "invalid_request" }, 400);
     let serviceGrantCache: Promise<ReadonlyMap<string, string>> | undefined;
@@ -3274,7 +3281,9 @@ async function studioEditingApi(request: Request, env: Env, url: URL, timing: St
       const grant = await env.DB.prepare(`SELECT g.delegated_by_subject ${ACTIVE_CLI_GRANTS} AND g.capability = ?4 LIMIT 1`)
         .bind(identity.clientId, registration.project_id, siteId, capability).first<{ delegated_by_subject: string }>();
       return grant ? { subject: grant.delegated_by_subject, email: "", cli: true, cliClientId: identity.clientId } : null;
-    }, { cacheMembership: path === "capabilities" });
+    }, { cacheMembership: path === "capabilities",
+      ...(env.LIVE_PREVIEW_ORIGIN === undefined ? {} : { livePreviewOrigin: env.LIVE_PREVIEW_ORIGIN }),
+      ...(env.LIVE_PREVIEW_SECRET === undefined ? {} : { livePreviewSecret: env.LIVE_PREVIEW_SECRET }) });
     if (path !== "capabilities" || pageApi.status !== 200 && pageApi.status !== 403) return pageApi;
     const pageOperations = pageApi.ok ? (await pageApi.json() as { operations: unknown[] }).operations : [];
     const capabilities = new Set<CmsCapability>();
@@ -3303,6 +3312,14 @@ function publicFormsEnv(env: Env) {
 async function handle(request: Request, env: Env, timing: StudioRequestTiming, afterPublish?: AfterPublish): Promise<Response> {
   const url = new URL(request.url);
   const configuredPublicOrigin = publicSitesOrigin(env.PUBLIC_SITES_ORIGIN);
+  const liveOrigin = configuredLivePreviewOrigin(env.LIVE_PREVIEW_ORIGIN);
+  if (url.pathname.startsWith("/live/") || liveOrigin !== null && url.origin === liveOrigin) {
+    if (!liveOrigin || url.origin !== liveOrigin || !env.CMS_OBJECTS) return livePreviewNotFound();
+    return managedLivePreviewRequest({ request, db: env.DB, origin: liveOrigin, secret: env.LIVE_PREVIEW_SECRET,
+      render: (siteId, slug, path, prefix) => renderManagedLivePreviewPage({
+        store: cmsStore(env, CMS_SCHEDULER_BRIDGE_ACTOR), siteId, slug, path, prefix, origin: liveOrigin
+      }) });
+  }
   if (configuredPublicOrigin !== null && url.origin === configuredPublicOrigin) {
     if (!env.CMS_OBJECTS) return json({ error: "managed_sites_unavailable" }, 503);
     const published = await publishedSiteRequest(request, {
@@ -3419,6 +3436,12 @@ function reportConfiguration(env: Env): void {
   if (!validAccessAudience(env.ACCESS_AUDIENCE)) invalid.push("ACCESS_AUDIENCE");
   if (publicSitesOrigin(env.PUBLIC_SITES_ORIGIN) === null) invalid.push("PUBLIC_SITES_ORIGIN");
   if (env.PUBLIC_SITES_PREVIEW_ORIGIN !== undefined && publicSitesOrigin(env.PUBLIC_SITES_PREVIEW_ORIGIN) === null) invalid.push("PUBLIC_SITES_PREVIEW_ORIGIN");
+  const livePreviewOrigin = configuredLivePreviewOrigin(env.LIVE_PREVIEW_ORIGIN);
+  if (env.LIVE_PREVIEW_ORIGIN !== undefined && (!livePreviewOrigin || livePreviewOrigin === publicSitesOrigin(env.STUDIO_ORIGIN)
+    || livePreviewOrigin === publicSitesOrigin(env.PUBLIC_SITES_ORIGIN)
+    || livePreviewOrigin === publicSitesOrigin(env.PUBLIC_SITES_PREVIEW_ORIGIN))) invalid.push("LIVE_PREVIEW_ORIGIN");
+  if (env.LIVE_PREVIEW_SECRET !== undefined && !/^[\x21-\x7e]{32,512}$/u.test(env.LIVE_PREVIEW_SECRET)
+    || livePreviewOrigin !== null && env.LIVE_PREVIEW_SECRET === undefined) invalid.push("LIVE_PREVIEW_SECRET");
   try { bridgeSecret(env.KAMAKURA_STUDIO_BRIDGE_SECRET); }
   catch { invalid.push("KAMAKURA_STUDIO_BRIDGE_SECRET"); }
   if (invalid.length) console.error("NIHO Studio configuration missing or invalid", invalid.join(", "));

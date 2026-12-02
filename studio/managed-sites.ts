@@ -1,8 +1,11 @@
 import { CmsStore, blobSize, cmsPathReserved, dateNow, digest, nowSeconds,
   routeTableKey, snapshotKey, type CmsReleaseCommit, type CmsReleaseRecords, type Site } from "./managed-cms-store.js";
+import { managedLivePreviewCmsSnapshots } from "./managed-live-preview-cms.js";
+import { livePreviewOrigin as parseLivePreviewOrigin, livePreviewToken, livePreviewUrl } from "./managed-live-preview.js";
 import { planCmsDraftRelease } from "./managed-cms-release.js";
 import { ManagedPagePublicationError, managedCmsDetailRoutes, managedPagePublicationFailureMessage, prepareManagedPagePublicationBatch,
-  type ManagedPagePublicationTarget, type ManagedPublicationCurrent } from "./managed-page-publication.js";
+  managedCmsItemRouteKey, renderManagedPage,
+  type ManagedPageAlternate, type ManagedPagePublicationTarget, type ManagedPublicationCurrent } from "./managed-page-publication.js";
 import { MAX_PUBLICATION_HISTORY_PATHS, commitPublication, preparePublicationSql, publicationCommitStatements, publicationGates, resolvePublicationBase,
   type PublicationCommit, type PublicationSql, type PublicationStatement } from "./managed-publication-commit.js";
 import { localizedPathIdentity } from "./managed-locale-links.js";
@@ -10,9 +13,13 @@ import { loadPublishedSiteManifest, preparePublishedManifest, type PreparedPubli
 import { editionPageKey, editionRecord, importConfirmedPages, readPublishedEdition, type PublishedEdition } from "./managed-edition.js";
 import { prepareManagedCmsStaticRoutes } from "./managed-cms-static.js";
 import { MAX_MANAGED_PAGE_BYTES, readPageSource, readPageSourceObject, storePageSource, type PageSourceRow } from "./managed-page-source.js";
-import { parsePageDocument, type PageDocument } from "../src/core.js";
+import { parsePageDocument, type PageDocument, type PageNode } from "../src/core.js";
+import { composeSiteFrame } from "../src/site-frame.js";
+import { assetKey, uniqueAssetReferences } from "../src/assets.js";
+import { documentResourceUrls, studioAssetReferencesInUrls } from "./managed-assets.js";
 import { DocumentValidationError } from "../src/validation-utils.js";
-import { cmsDetailBaseInvalid, cmsDetailBasePath, cmsPageBindingProblems, matchesCmsPageDetailItem, parseCmsPageBindings, resolveCmsPageBindings, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
+import { cmsDetailArticle, cmsDetailBaseInvalid, cmsDetailBasePath, cmsPageBindingProblems, cmsRichTextContainerIds, matchesCmsPageDetailItem,
+  parseCmsPageBindings, resolveCmsPageBindings, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
 import { cmsDraftMatchesPublishedValues } from "./managed-cms-model.js";
 import { cmsRichTextProjection, cmsRichTextText } from "./managed-cms-rich-text.js";
 import { cmsId, cmsItemKey } from "../src/cms-v2-schema.js";
@@ -20,7 +27,7 @@ import type { CmsItemRevision, CmsReleaseSnapshot } from "../src/cms-v2.js";
 import type { CmsRouteReservation } from "../src/cms-v2-routes.js";
 import { collectionPublicPath } from "../src/collection-model.js";
 import { isEditingApiVersion } from "../src/editing-client.js";
-import { createPageEditingApi, type EditingActor, type EditingCapability, type EditingPageTarget,
+import { createPageEditingApi, type EditingActor, type EditingCapability, type EditingLivePreviewHostAdapter, type EditingPageTarget,
   type EditingPublicationChanges, type EditingSitePublicationHistory, type EditingSitePublicationRollbackResult,
   type EditingSitePublishInput, type EditingSitePublishResult } from "../src/editing-api.js";
 import type { EditingPageApplied } from "../src/editing-page-operations.js";
@@ -792,7 +799,11 @@ async function persistDraft(store: CmsStore, actor: ManagedActor, row: ManagedPa
 }
 
 export function managedPageEditingApi(request: Request, store: CmsStore, projectId: string, siteId: string, publicOrigin: string | null, editingActor: EditingActor,
-  actorFor: (capability: EditingCapability) => Promise<ManagedActor | null>, options: { readonly cacheMembership?: boolean } = {}): Promise<Response> {
+  actorFor: (capability: EditingCapability) => Promise<ManagedActor | null>, options: {
+    readonly cacheMembership?: boolean;
+    readonly livePreviewOrigin?: string | null;
+    readonly livePreviewSecret?: string;
+  } = {}): Promise<Response> {
   const db = store.db;
   let actor: ManagedActor | null = null;
   const membershipCache = new Map<string, Promise<boolean>>();
@@ -804,6 +815,66 @@ export function managedPageEditingApi(request: Request, store: CmsStore, project
       membershipCache.set(managedActor.subject, result);
     }
     return result;
+  };
+  const memberRole = async (subject: string): Promise<"owner" | "editor" | null> => {
+    const row = await db.prepare(`SELECT member.role FROM project_members AS member
+      JOIN sites AS site ON site.project_id = member.project_id
+      WHERE member.access_subject = ?1 AND member.project_id = ?2 AND site.id = ?3 AND member.role IN ('owner', 'editor') LIMIT 1`)
+      .bind(subject, projectId, siteId).first<{ readonly role: "owner" | "editor" }>();
+    return row?.role ?? null;
+  };
+  const ownerExists = async (subject: string): Promise<boolean> => await memberRole(subject) === "owner";
+  const livePreviewAdapter: EditingLivePreviewHostAdapter = {
+    async read(_editingActor, targetSiteId) {
+      if (targetSiteId !== siteId) return null;
+      const row = await db.prepare("SELECT version, enabled, issued_at, issued_by FROM managed_live_previews WHERE site_id = ?1 LIMIT 1")
+        .bind(siteId).first<{ readonly version: number; readonly enabled: number; readonly issued_at: string | null; readonly issued_by: string | null }>();
+      if (!row) return { enabled: false, url: null, version: 0, issuedAt: null, issuedBy: null };
+      if (row.enabled !== 1) return { enabled: false, url: null, version: row.version, issuedAt: null, issuedBy: null };
+      const origin = parseLivePreviewOrigin(options.livePreviewOrigin), secret = options.livePreviewSecret;
+      if (!origin || !secret || !row.issued_at || !row.issued_by) throw new Error("live preview configuration unavailable");
+      const token = await livePreviewToken(secret, siteId, row.version);
+      return { enabled: true, url: livePreviewUrl(origin, (await managedRegistration(db, projectId, siteId))!.slug, token),
+        version: row.version, issuedAt: row.issued_at, issuedBy: row.issued_by };
+    },
+    async issue(_editingActor, targetSiteId, input) {
+      if (targetSiteId !== siteId || !Number.isSafeInteger(input.expectedVersion) || input.expectedVersion < 0
+        || input.expectedVersion >= Number.MAX_SAFE_INTEGER) return { status: "conflict" };
+      if (!await ownerExists(editingActor.subject)) return { status: "forbidden" };
+      const origin = parseLivePreviewOrigin(options.livePreviewOrigin), secret = options.livePreviewSecret;
+      if (!origin || !secret) throw new Error("live preview configuration unavailable");
+      const issuedAt = new Date().toISOString(), issuedBy = editingActor.email?.trim() || editingActor.subject;
+      const row = await db.prepare("INSERT INTO managed_live_previews (site_id, version, enabled, issued_at, issued_by) " +
+        "SELECT ?1, ?2 + 1, 1, ?3, ?4 WHERE EXISTS (SELECT 1 FROM sites AS site JOIN project_members AS member " +
+        "ON member.project_id = site.project_id WHERE site.id = ?1 AND site.project_id = ?5 AND member.access_subject = ?6 AND member.role = 'owner') " +
+        "ON CONFLICT(site_id) DO UPDATE SET version = managed_live_previews.version + 1, enabled = 1, issued_at = excluded.issued_at, issued_by = excluded.issued_by " +
+        "WHERE managed_live_previews.version = ?2 AND EXISTS (SELECT 1 FROM sites AS site JOIN project_members AS member " +
+        "ON member.project_id = site.project_id WHERE site.id = ?1 AND site.project_id = ?5 AND member.access_subject = ?6 AND member.role = 'owner') " +
+        "RETURNING version")
+        .bind(siteId, input.expectedVersion, issuedAt, issuedBy, projectId, editingActor.subject)
+        .first<{ readonly version: number }>();
+      if (!row) return await ownerExists(editingActor.subject) ? { status: "conflict" } : { status: "forbidden" };
+      const token = await livePreviewToken(secret, siteId, row.version);
+      const registration = await managedRegistration(db, projectId, siteId);
+      if (!registration) return { status: "conflict" };
+      return { status: "issued", enabled: true, version: row.version, url: livePreviewUrl(origin, registration.slug, token), issuedAt, issuedBy };
+    },
+    async disable(_editingActor, targetSiteId, input) {
+      if (targetSiteId !== siteId || !Number.isSafeInteger(input.expectedVersion) || input.expectedVersion < 0
+        || input.expectedVersion >= Number.MAX_SAFE_INTEGER) return { status: "conflict" };
+      if (!await ownerExists(editingActor.subject)) return { status: "forbidden" };
+      const row = await db.prepare("INSERT INTO managed_live_previews (site_id, version, enabled, issued_at, issued_by) " +
+        "SELECT ?1, ?2 + 1, 0, NULL, NULL WHERE EXISTS (SELECT 1 FROM sites AS site JOIN project_members AS member " +
+        "ON member.project_id = site.project_id WHERE site.id = ?1 AND site.project_id = ?5 AND member.access_subject = ?6 AND member.role = 'owner') " +
+        "ON CONFLICT(site_id) DO UPDATE SET version = managed_live_previews.version + 1, enabled = 0, issued_at = NULL, issued_by = NULL " +
+        "WHERE managed_live_previews.version = ?2 AND EXISTS (SELECT 1 FROM sites AS site JOIN project_members AS member " +
+        "ON member.project_id = site.project_id WHERE site.id = ?1 AND site.project_id = ?5 AND member.access_subject = ?6 AND member.role = 'owner') " +
+        "RETURNING version")
+        .bind(siteId, input.expectedVersion, null, null, projectId, editingActor.subject)
+        .first<{ readonly version: number }>();
+      if (!row) return await ownerExists(editingActor.subject) ? { status: "conflict" } : { status: "forbidden" };
+      return { status: "disabled", enabled: false, version: row.version };
+    }
   };
   const publishSiteStyles = async (managedActor: ManagedActor, targetSiteId: string,
     input: EditingSiteStylesPublishRequest): Promise<EditingSiteStylesPublishResult> => {
@@ -833,7 +904,8 @@ export function managedPageEditingApi(request: Request, store: CmsStore, project
     async authorize(_editingActor, capability, scope) {
       if (scope.siteId !== siteId || !["pages.read", "pages.edit", "pages.history.read", "pages.publish", "assets.read", "site.settings.read", "site.settings.write"].includes(capability)) return false;
       actor = await actorFor(capability === "pages.history.read" && scope.sitePublicationHistory ? "pages.publish" : capability);
-      return actor !== null && await memberAllowed(actor);
+      if (!actor || !await memberAllowed(actor)) return false;
+      return !scope.livePreviewWrite || capability === "site.settings.write" && await ownerExists(actor.subject);
     },
     async resolveAssets(_editingActor, _siteId, references) {
       return store.resolveMigratedAssets(siteId, references);
@@ -948,6 +1020,7 @@ export function managedPageEditingApi(request: Request, store: CmsStore, project
       publish: async (_editingActor, targetSiteId, input) => actor
         ? styleStorage.publish(actor, targetSiteId, input) : { status: "conflict" }
     },
+    livePreview: livePreviewAdapter,
   }, { maxPageBodyBytes: MAX_MANAGED_PAGE_BYTES, trustedPageStorage: true })(request);
 }
 
@@ -1277,6 +1350,176 @@ async function managedPublicationSources(db: ManagedD1, siteId: string,
   if (!result.success || !result.results) throw new Error("managed publication source lookup failed");
   for (const source of result.results) sources.set(publicationSourceKey(source.page_id, source.locale, source.revision), source);
   return sources;
+}
+
+const liveDetailSlug = /^[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*$/u;
+
+function livePreviewDocument(document: PageDocument): PageDocument {
+  const unavailable = (id: string, message: string): PageNode => ({ type: "element", id, tag: "div", attrs: { role: "status" },
+    children: [{ type: "text", text: message }] });
+  const visit = (nodes: readonly PageNode[], insideForm = false): PageNode[] => nodes.map((node): PageNode => {
+    if (node.type === "component" && node.block === "ManagedEmbed") {
+      return unavailable(node.id, "外部サービスの埋め込みはライブプレビューでは表示できません。");
+    }
+    if (node.type !== "element") return node;
+    if (node.embed) return unavailable(node.id, "外部サービスの埋め込みはライブプレビューでは表示できません。");
+    const attrs = node.attrs ? { ...node.attrs } : undefined;
+    const children = visit(node.children, insideForm || node.tag === "form");
+    if (node.tag === "form") {
+      if (attrs) for (const key of ["action", "method", "target", "name", "enctype", "acceptCharset"]) delete attrs[key];
+      return { ...node, tag: "div", ...(attrs ? { attrs: { ...attrs, "aria-disabled": true } } : {}), children: [
+        ...children, { type: "element", id: node.id + "-preview-note", tag: "p", attrs: { role: "status" },
+          children: [{ type: "text", text: "ライブプレビューではフォームを送信できません。" }] }
+      ] };
+    }
+    if (insideForm && attrs && ["input", "select", "textarea"].includes(node.tag)) attrs.disabled = true;
+    if (insideForm && attrs && node.tag === "button") attrs.type = "button";
+    return { ...node, ...(attrs ? { attrs } : {}), children };
+  });
+  return { ...document, body: visit(document.body) };
+}
+
+function privateLivePreviewHtml(html: string, fontStylesheet?: { readonly css: string } | null): string {
+  let result = html
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/giu, "")
+    .replace(/<link\b(?=[^>]*\brel\s*=\s*["'](?:canonical|alternate)["'])[^>]*>/giu, "")
+    .replace(/<meta\b(?=[^>]*\bproperty\s*=\s*["']og:url["'])[^>]*>/giu, "")
+    .replace(/<meta\b(?=[^>]*\bname\s*=\s*["']google-site-verification["'])[^>]*>/giu, "")
+    .replace(/<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][\s\S]*?<\/script\s*>/giu, "");
+  result = result.replace(/<link\b[^>]*href\s*=\s*["'][^"']*\/_niho\/fonts\.css["'][^>]*>/iu,
+    fontStylesheet?.css ? "<style>" + fontStylesheet.css + "</style>" : "");
+  return result;
+}
+
+function livePreviewHtmlResponse(html: string): Response {
+  const headers = new Headers({
+    "Cache-Control": "no-store",
+    "Content-Security-Policy": "default-src 'none'; script-src 'none'; style-src 'unsafe-inline' https:; img-src https: data:; media-src https:; font-src https: data:; frame-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "Content-Type": "text/html; charset=utf-8",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+    "X-Robots-Tag": "noindex, nofollow"
+  });
+  return new Response(html, { status: 200, headers });
+}
+
+export async function renderManagedLivePreviewPage(input: {
+  readonly store: CmsStore;
+  readonly siteId: string;
+  readonly slug: string;
+  readonly path: string;
+  readonly prefix: string;
+  readonly origin: string;
+}): Promise<Response | null> {
+  const { store, siteId, slug, path, prefix, origin } = input;
+  if (path.startsWith("/_niho/assets/") && store.publicOrigin) {
+    const response = new Response(null, { status: 302, headers: {
+      "Cache-Control": "no-store", "Location": store.publicOrigin + path, "Referrer-Policy": "no-referrer",
+      "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex, nofollow"
+    } });
+    return response;
+  }
+  const owner = await store.db.prepare(`SELECT site.project_id, member.access_subject, member.email
+    FROM sites AS site JOIN project_members AS member ON member.project_id = site.project_id
+    JOIN managed_sites AS managed ON managed.site_id = site.id
+    WHERE site.id = ?1 AND managed.slug = ?2 AND member.role = 'owner'
+    ORDER BY member.access_subject LIMIT 1`).bind(siteId, slug)
+    .first<{ readonly project_id: string; readonly access_subject: string; readonly email: string }>();
+  if (!owner) return null;
+  const actor: ManagedActor = { subject: owner.access_subject, email: owner.email, cli: false };
+  const edition = await managedPublicationSnapshot(store, actor, owner.project_id, siteId, { cmsDrafts: true });
+  if (!edition) return null;
+  const currentSources = await managedPublicationSources(store.db, siteId, edition.pages.map(({ page_id, locale, current_revision }) =>
+    ({ pageId: page_id, locale, revision: current_revision })));
+  const cmsSnapshots = edition.cms ? await managedLivePreviewCmsSnapshots(store, edition.cms.site) : [];
+  const cmsByLocale = new Map(cmsSnapshots.map((snapshot) => [snapshot.locale, snapshot]));
+  const styles = edition.styles.draft.styles;
+  const policy = readManagedPublicPolicy(JSON.parse(edition.policyJson), origin);
+  const safePolicy: ManagedPublicPolicy = { ...policy, frameOrigins: [], seo: { ...policy.seo, ga4MeasurementId: null } };
+  const targets: ManagedPagePublicationTarget[] = [];
+  for (const page of edition.pages) {
+    const source = currentSources.get(publicationSourceKey(page.page_id, page.locale, page.current_revision));
+    if (!source) continue;
+    const identity = { siteId, pageId: page.page_id, locale: page.locale };
+    const sourceDocument = () => source.document_key === null
+      ? readPageSource(undefined, source, styles)
+      : source.document_digest ? readPageSourceObject(store.bucket, source, source.document_key, source.document_digest, styles)
+        : Promise.reject(new Error("managed page source unavailable"));
+    const parsedBindings = source.bindings_json ? parseCmsPageBindings(JSON.parse(source.bindings_json), identity) : null;
+    const cmsSnapshot = cmsByLocale.get(page.locale) ?? null;
+    targets.push({ ...identity, path: parsedBindings?.detail ? cmsDetailBasePath(parsedBindings.detail, page.path) : page.path,
+      title: page.title, sourceRevision: page.current_revision, public: true,
+      ...(parsedBindings ? { bindings: parsedBindings } : {}), ...(cmsSnapshot ? { cmsSnapshot } : {}),
+      readDocument: sourceDocument });
+  }
+  const detailRoutes = managedCmsDetailRoutes(targets);
+  const cmsStatic = cmsSnapshots.length ? await prepareManagedCmsStaticRoutes({ snapshots: cmsSnapshots, previousRoutes: [], origin, prefix,
+    siteName: edition.siteName, policy: safePolicy, detailRoutes,
+    studioAssetsForUrls: (urls) => store.studioAssetsForUrls(siteId, urls) }) : null;
+  const pageAlternates: ManagedPageAlternate[] = [];
+  for (const target of targets) {
+    if (target.bindings?.detail && target.cmsSnapshot) {
+      for (const item of target.cmsSnapshot.items) {
+        if (!matchesCmsPageDetailItem(target.bindings.detail, item)) continue;
+        const itemSlug = item.values[target.bindings.detail.slugFieldId];
+        if (typeof itemSlug !== "string" || !liveDetailSlug.test(itemSlug)) continue;
+        const itemPath = target.path + "/" + itemSlug;
+        const collection = target.cmsSnapshot.schema.collections.find(({ id }) => id === item.collectionId);
+        const itemTitle = collection?.titleField ? item.values[collection.titleField] : null;
+        if (validatePagePath(itemPath) === null) pageAlternates.push({ pageId: "cms_" + item.itemId, locale: item.locale, path: itemPath,
+          title: typeof itemTitle === "string" && itemTitle ? itemTitle : item.itemId });
+      }
+    } else pageAlternates.push({ pageId: target.pageId, locale: target.locale, path: target.path, title: target.title });
+  }
+  const cmsAlternates: ManagedPageAlternate[] = (cmsStatic?.pages ?? []).map((page) => ({ pageId: "cms_" + page.locale, locale: page.locale, path: page.path,
+    title: page.title ?? page.path }));
+  const alternates = [...pageAlternates, ...cmsAlternates];
+  const breadcrumbPages = new Map(alternates.map((page) => [`${page.locale}\u0000${page.path}`, page] as const));
+  const detailRoute = targets.flatMap((candidate) => candidate.bindings?.detail && candidate.cmsSnapshot
+    ? candidate.cmsSnapshot.items.flatMap((item) => detailRoutes.items.get(managedCmsItemRouteKey(candidate.locale, item.collectionId, item.itemId)) === path
+      ? [{ target: candidate, item }] : []) : []).sort((left, right) => left.target.pageId.localeCompare(right.target.pageId))[0];
+  const target = targets.find((candidate) => !candidate.bindings?.detail && candidate.path === path) ?? detailRoute?.target;
+  if (target) {
+    const source = currentSources.get(publicationSourceKey(target.pageId, target.locale, target.sourceRevision));
+    if (!source) return null;
+    let document = await target.readDocument();
+    let cmsArticle: ReturnType<typeof cmsDetailArticle> | undefined;
+    if (target.bindings) {
+      if (!target.cmsSnapshot) return null;
+      const detail = target.bindings.detail;
+      const slugValue = detail && detailRoute ? detailRoute.item.values[detail.slugFieldId] : "";
+      if (detail && (typeof slugValue !== "string" || !liveDetailSlug.test(slugValue))) return null;
+      const cmsSource = { schema: target.cmsSnapshot.schema, items: target.cmsSnapshot.items };
+      document = resolveCmsPageBindings(document, target.bindings, cmsSource, {
+        blocks: managedBlockContracts, page: { siteStyles: styles }, richText: cmsRichTextProjection({ released: false }),
+        richTextText: cmsRichTextText({ released: false }), ...(detail ? { detail: { slug: slugValue as string } } : {})
+      }) ?? document;
+      if (detail) cmsArticle = cmsDetailArticle(target.bindings, cmsSource, { slug: slugValue as string });
+    }
+    document = livePreviewDocument(composeSiteFrame(document, styles.frame));
+    const assetResolver = store.migratedPublicAssetResolver(siteId);
+    const references = [...uniqueAssetReferences(document), ...studioAssetReferencesInUrls(documentResourceUrls(document.body), store.publicOrigin)];
+    const assets = new Map((await assetResolver(references)).map((asset) => [assetKey(asset.reference), asset] as const));
+    for (const asset of await store.studioAssetsForUrls(siteId, documentResourceUrls(document.body))) assets.set(assetKey(asset.reference), asset);
+    for (const asset of target.cmsSnapshot?.assetManifest ?? []) assets.set(assetKey(asset.reference), asset);
+    const rendered = await renderManagedPage({ document, policy: safePolicy, origin, prefix, path, alternatePath: path, publicPath: prefix + path,
+      siteName: edition.siteName, embeds: [], assets: [...assets.values()], imageResizeOrigin: store.imageResizeOrigin,
+      imageDimensions: await assetResolver.dimensions(), siteStyles: styles, forceNoindex: true, alternatePages: alternates, breadcrumbPages,
+      ...(target.bindings?.detail ? { cmsDetailItem: true, richTextNodeIds: cmsRichTextContainerIds(target.bindings) } : {}),
+      ...(cmsArticle ? { cmsArticle } : {}), forms: [] });
+    return livePreviewHtmlResponse(privateLivePreviewHtml(rendered.html, rendered.fontStylesheet));
+  }
+  if (cmsStatic) {
+    const directCms = await prepareManagedCmsStaticRoutes({ snapshots: cmsSnapshots, previousRoutes: [], includeRoute: (route) => route.path === path,
+      origin, prefix, siteName: edition.siteName, policy: safePolicy, detailRoutes,
+      rewriteInternalLinks: true,
+      studioAssetsForUrls: (urls) => store.studioAssetsForUrls(siteId, urls) });
+    for await (const route of directCms.renderRoutes(breadcrumbPages)) {
+      if (route.path === path) return livePreviewHtmlResponse(privateLivePreviewHtml(route.html));
+    }
+  }
+  return null;
 }
 
 function publicationRoute(page: Pick<ManagedPublicationCandidate, "page_id" | "locale">, manifest: PublishedSiteManifest | null) {

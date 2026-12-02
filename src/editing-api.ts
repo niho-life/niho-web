@@ -44,6 +44,14 @@ export {
 } from "./editing-site-styles.js";
 import { parseSitePresentation } from "./presentation.js";
 import { PAGE_PREVIEW_INTENT_HEADERS, parsePagePreviewIntent, type EditingPagePreviewIntent } from "./editing-page-preview.js";
+import {
+  parseEditingLivePreviewDisabled, parseEditingLivePreviewIssued, parseEditingLivePreviewSnapshot,
+  parseEditingLivePreviewWriteInput, type EditingLivePreviewHostAdapter
+} from "./editing-live-preview.js";
+export type {
+  EditingLivePreviewConflict, EditingLivePreviewDisabled, EditingLivePreviewHostAdapter,
+  EditingLivePreviewIssued, EditingLivePreviewSnapshot, EditingLivePreviewWriteInput
+} from "./editing-live-preview.js";
 
 import {
   PAGE_OPERATION_ID, PAGE_OPERATION_LIMIT, PAGE_OPERATION_VERSIONS, editingOperationProblem, legacyPageApplyInputSchema, pageApplyInputSchema, pageNodesHaveNames, pageOperationUsesNodeNames,
@@ -120,7 +128,7 @@ export type EditingSitePublishResult =
   | { readonly status: "conflict" };
 export type EditingAuthorizationScope = { readonly siteId: string; readonly pageId?: string; readonly locale?: string; readonly collectionId?: string; readonly itemId?: string; readonly assetProvider?: string; readonly assetId?: string;
   readonly localizationItemKey?: string; readonly localizationUnitId?: string; readonly localizationJobId?: string; readonly localizationPreviewId?: string;
-  readonly sitePublicationHistory?: true };
+  readonly sitePublicationHistory?: true; readonly livePreviewWrite?: true };
 export type EditingPageSnapshot = PageOperationVersions & {
   readonly document: PageDocument;
   readonly cmsBindings?: CmsPageBindingsDocument | null;
@@ -360,6 +368,19 @@ const cmsItemSchema: JsonSchema = Object.freeze({ type: "object", required: Obje
 const cmsItemIdSchema: JsonSchema = Object.freeze({ type: "string", minLength: 1, maxLength: 128 });
 const cmsCollectionIdSchema: JsonSchema = Object.freeze({ type: "string", minLength: 1, maxLength: 80 });
 const operationIdSchema: JsonSchema = Object.freeze({ type: "string", minLength: 36, maxLength: 36 });
+const livePreviewVersionSchema = Object.freeze({ type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
+const livePreviewWriteSchema = Object.freeze({
+  type: "object", required: Object.freeze(["expectedVersion"]), additionalProperties: false,
+  properties: Object.freeze({ expectedVersion: livePreviewVersionSchema })
+});
+const livePreviewUrlSchema = Object.freeze({ type: "string", maxLength: 2048, format: "uri" });
+const livePreviewIssuedAtSchema = Object.freeze({ type: "string", maxLength: 40, format: "date-time" });
+const livePreviewIssuedBySchema = Object.freeze({ type: "string", minLength: 1, maxLength: 256 });
+const withNull = (schema: JsonSchema) => Object.freeze({ oneOf: Object.freeze([schema, Object.freeze({ type: "null" })]) });
+const livePreviewErrors = Object.freeze([
+  "authentication_required", "forbidden", "host_contract_violation", "host_failure", "invalid_request", "method_not_allowed", "not_found"
+] as const);
+const livePreviewWriteErrors = Object.freeze([...livePreviewErrors, "version_conflict"] as const);
 const siteStylesSchema: JsonSchema = Object.freeze({ type: "object", additionalProperties: false, properties: Object.freeze({
   tokens: Object.freeze({ type: "object", additionalProperties: Object.freeze({ type: "object", additionalProperties: true }) }),
   textStyles: Object.freeze({ type: "object", additionalProperties: Object.freeze({ type: "object", additionalProperties: true }) }),
@@ -717,6 +738,36 @@ export const EDITING_OPERATIONS = Object.freeze([
       properties: Object.freeze({ status: Object.freeze({ const: "saved" }), version: versionSchema }) }),
     errors: Object.freeze(["authentication_required", "forbidden", "host_contract_violation", "host_failure", "invalid_request", "method_not_allowed", "not_found", "version_conflict"] as const)
   }),
+  Object.freeze({
+    id: "site.live-preview.read", capability: "site.settings.read", method: "GET", path: "/sites/{siteId}/operations/site.live-preview.read",
+    inputSchema: Object.freeze({ type: "object", required: Object.freeze(["siteId"]), additionalProperties: false,
+      properties: Object.freeze({ siteId: Object.freeze({ type: "string" }) }) }),
+    resultSchema: Object.freeze({ type: "object", required: Object.freeze(["enabled", "url", "version", "issuedAt", "issuedBy"]), additionalProperties: false,
+      properties: Object.freeze({
+        enabled: Object.freeze({ type: "boolean" }), url: withNull(livePreviewUrlSchema), version: livePreviewVersionSchema,
+        issuedAt: withNull(livePreviewIssuedAtSchema), issuedBy: withNull(livePreviewIssuedBySchema)
+      }) }),
+    errors: livePreviewErrors
+  }),
+  Object.freeze({
+    id: "site.live-preview.issue", capability: "site.settings.write", method: "POST", path: "/sites/{siteId}/operations/site.live-preview.issue",
+    inputSchema: livePreviewWriteSchema,
+    resultSchema: Object.freeze({ type: "object", required: Object.freeze(["status", "enabled", "version", "url", "issuedAt", "issuedBy"]), additionalProperties: false,
+      properties: Object.freeze({
+        status: Object.freeze({ const: "issued" }), enabled: Object.freeze({ const: true }), version: livePreviewVersionSchema,
+        url: livePreviewUrlSchema, issuedAt: livePreviewIssuedAtSchema, issuedBy: livePreviewIssuedBySchema
+      }) }),
+    errors: livePreviewWriteErrors
+  }),
+  Object.freeze({
+    id: "site.live-preview.disable", capability: "site.settings.write", method: "POST", path: "/sites/{siteId}/operations/site.live-preview.disable",
+    inputSchema: livePreviewWriteSchema,
+    resultSchema: Object.freeze({ type: "object", required: Object.freeze(["status", "enabled", "version"]), additionalProperties: false,
+      properties: Object.freeze({
+        status: Object.freeze({ const: "disabled" }), enabled: Object.freeze({ const: false }), version: livePreviewVersionSchema
+      }) }),
+    errors: livePreviewWriteErrors
+  }),
   Object.freeze({ id: "site.styles.read", capability: "site.settings.read", method: "GET", path: "/sites/{siteId}/operations/site.styles.read",
     inputSchema: Object.freeze({ type: "object", required: Object.freeze(["siteId"]), additionalProperties: false, properties: Object.freeze({ siteId: Object.freeze({ type: "string" }) }) }),
     resultSchema: siteStylesSnapshotSchema,
@@ -871,6 +922,8 @@ export type PageEditingHostAdapter = {
   pageNodeNames?: boolean;
   /** Site-scoped draft/published snapshots with atomic edit and publish operations. */
   siteStyles?: EditingSiteStylesHostAdapter<EditingActor>;
+  /** Site-scoped draft-sharing links. Mutations require livePreviewWrite authorization and atomic CAS. */
+  livePreview?: EditingLivePreviewHostAdapter;
   /** The host returns the optional CMS sidecar and atomically stores it using pageOperations. */
   pageCmsBindings?: true;
   /** Trusted host schemas needed for custom blocks, component instances and site-wide style tokens. */
@@ -1029,6 +1082,9 @@ function supportsOperation(adapter: PageEditingHostAdapter, operation: EditingOp
   if (operation.id === "pages.change-apply") return typeof adapter.releaseSite === "function" && typeof adapter.applyPageChange === "function";
   if (operation.id === "site.breakpoints.read") return typeof adapter.readBreakpointSettings === "function";
   if (operation.id === "site.breakpoints.save") return typeof adapter.saveBreakpointSettings === "function";
+  if (operation.id === "site.live-preview.read") return typeof adapter.livePreview?.read === "function";
+  if (operation.id === "site.live-preview.issue") return typeof adapter.livePreview?.issue === "function";
+  if (operation.id === "site.live-preview.disable") return typeof adapter.livePreview?.disable === "function";
   if (operation.id === "site.styles.read") return typeof adapter.siteStyles?.read === "function";
   if (operation.id === "site.styles.edit") return typeof adapter.siteStyles?.edit === "function";
   if (operation.id === "site.styles.publish") return typeof adapter.siteStyles?.publish === "function";
@@ -1382,6 +1438,49 @@ async function handleEditingLocalization<Id extends EditingLocalizationOperation
   } catch { return fail("host_contract_violation", 502); }
 }
 
+type LivePreviewAction = "read" | "issue" | "disable";
+
+async function handleEditingLivePreview(adapter: PageEditingHostAdapter, request: Request, siteId: string, action: LivePreviewAction): Promise<Response> {
+  const reading = action === "read";
+  if (request.method !== (reading ? "GET" : "POST")) return fail("method_not_allowed", 405);
+  let actor: EditingActor | null;
+  try { actor = await adapter.authenticate(request); }
+  catch { return fail("host_failure", 503); }
+  if (!actor) return fail("authentication_required", 401);
+  if (!validActor(actor)) return fail("host_contract_violation", 502);
+  const capability = reading ? "site.settings.read" : "site.settings.write";
+  const scope: EditingAuthorizationScope = reading ? { siteId } : { siteId, livePreviewWrite: true };
+  try {
+    if (await adapter.authorize(actor, capability, scope) !== true) return fail("forbidden", 403);
+  } catch { return fail("host_failure", 503); }
+  const host = adapter.livePreview!;
+  if (reading) {
+    if (request.body !== null || ![null, "0"].includes(request.headers.get("Content-Length"))) return fail("invalid_request", 400);
+    let result: unknown;
+    try { result = await host.read(actor, siteId); }
+    catch { return fail("host_failure", 503); }
+    if (result === null) return fail("not_found", 404);
+    try { return response(parseEditingLivePreviewSnapshot(result, true)); }
+    catch { return fail("host_contract_violation", 502); }
+  }
+  let input;
+  try { input = parseEditingLivePreviewWriteInput(await readBody(request, 8 * 1024)); }
+  catch { return fail("invalid_request", 400); }
+  let result: unknown;
+  try { result = await host[action](actor, siteId, input); }
+  catch { return fail("host_failure", 503); }
+  try {
+    const source = record(result, "$result");
+    if (exactKeys(source, ["status"])) {
+      if (source.status === "forbidden") return fail("forbidden", 403);
+      if (source.status === "conflict") return fail("version_conflict", 409);
+    }
+    return response(action === "issue"
+      ? parseEditingLivePreviewIssued(source, input.expectedVersion, true)
+      : parseEditingLivePreviewDisabled(source, input.expectedVersion, true));
+  } catch { return fail("host_contract_violation", 502); }
+}
+
 export function createPageEditingApi(adapter: PageEditingHostAdapter, options: PageEditingApiOptions = {}): (request: Request) => Promise<Response> {
   const basePath = editingApiBasePath(options.basePath);
   return async (request) => {
@@ -1409,7 +1508,9 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
         if (!supportsOperation(adapter, operation)) continue;
         try {
           const siteWideStyleWrite = operation.id === "site.styles.publish";
-          const scope: EditingAuthorizationScope = operation.id === "site.publication-history" ? { siteId, sitePublicationHistory: true } : { siteId };
+          const scope: EditingAuthorizationScope = operation.id === "site.publication-history" ? { siteId, sitePublicationHistory: true }
+            : operation.id === "site.live-preview.issue" || operation.id === "site.live-preview.disable" ? { siteId, livePreviewWrite: true }
+              : { siteId };
           const allowed = siteWideStyleWrite
             ? await adapter.authorize(actor, "site.settings.write", { siteId }) === true && await adapter.authorize(actor, "pages.publish", { siteId }) === true
             : (await Promise.all(operationCapabilities(operation).map((capability) => adapter.authorize(actor, capability, scope)))).some(Boolean);
@@ -1558,6 +1659,16 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
         return fail("host_contract_violation", 502);
       }
       return response(result);
+    }
+    const livePreviewMatch = new RegExp(`^${basePath}/sites/([^/]+)/operations/site\\.live-preview\\.(read|issue|disable)$`, "u").exec(url.pathname);
+    if (livePreviewMatch) {
+      let siteId: string;
+      try { siteId = identifier(decodeURIComponent(livePreviewMatch[1]!), "$siteId"); }
+      catch { return fail("invalid_request", 400); }
+      if (url.search) return fail("invalid_request", 400);
+      const action = livePreviewMatch[2] as LivePreviewAction;
+      if (typeof adapter.livePreview?.[action] !== "function") return fail("not_found", 404);
+      return handleEditingLivePreview(adapter, request, siteId, action);
     }
     const siteStylesMatch = new RegExp(`^${basePath}/sites/([^/]+)/operations/(site\\.styles\\.(?:read|edit|publish))$`, "u").exec(url.pathname);
     if (siteStylesMatch) {

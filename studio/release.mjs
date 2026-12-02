@@ -17,7 +17,7 @@ const serviceClientId = /^[0-9a-f]{32}\.access$/u;
 const gitSha = /^[0-9a-f]{40}$/u;
 const entryScript = /<script type="module" src="(\/assets\/app-[a-f0-9]{12}\.js)"><\/script>/u;
 const dashboardImport = /import\("\.\/(chunks\/project-dashboard-[A-Za-z0-9_-]{8}\.js)"\)/u;
-const requiredSecrets = ["KAMAKURA_STUDIO_BRIDGE_SECRET"];
+const requiredSecrets = ["KAMAKURA_STUDIO_BRIDGE_SECRET", "LIVE_PREVIEW_SECRET"];
 // List each migration checked against the old Worker's reads and writes before enabling it here.
 const beforeDeployMigrations = new Set([
   "0015_cms_delivery.sql",
@@ -37,7 +37,9 @@ const beforeDeployMigrations = new Set([
   "0029_site_migration_import_grant.sql",
   "0030_translation_provenance.sql",
   // 列の追加だけ（既定値あり）。旧 Worker は列を名指しで読み書きするので、配備前に適用してよい。
-  "0032_managed_site_asset_metadata.sql"
+  "0032_managed_site_asset_metadata.sql",
+  // 共有プレビュー専用の表と index の追加。旧 Worker は参照せず、既存表も変更しない。
+  "0033_managed_live_preview.sql"
 ]);
 
 class ReleaseError extends Error {}
@@ -63,6 +65,8 @@ export function readReleaseSettings(env) {
   const previewOrigin = env.PUBLIC_SITES_PREVIEW_ORIGIN
     ? requireValue(env, "PUBLIC_SITES_PREVIEW_ORIGIN", (value) => value !== studioOrigin && value !== publicOrigin && isHttpsOrigin(value))
     : null;
+  const livePreviewOrigin = requireValue(env, "LIVE_PREVIEW_ORIGIN", (value) => value !== studioOrigin && value !== publicOrigin
+    && value !== previewOrigin && isHttpsOrigin(value));
   const smokePublicOrigin = env.STUDIO_SMOKE_PUBLIC_ORIGIN
     ? requireValue(env, "STUDIO_SMOKE_PUBLIC_ORIGIN", (value) => value === publicOrigin || (previewOrigin !== null && value === previewOrigin))
     : publicOrigin;
@@ -85,7 +89,7 @@ export function readReleaseSettings(env) {
   });
   const clientId = requireValue(env, "STUDIO_SMOKE_ACCESS_CLIENT_ID", (value) => serviceClientId.test(value));
   const clientSecret = requireValue(env, "STUDIO_SMOKE_ACCESS_CLIENT_SECRET", (value) => /^[\x21-\x7e]{32,512}$/u.test(value));
-  return { accountId, databaseId, studioOrigin, publicOrigin, previewOrigin, smokePublicOrigin, smokeCanonicalOrigin,
+  return { accountId, databaseId, studioOrigin, publicOrigin, previewOrigin, livePreviewOrigin, smokePublicOrigin, smokeCanonicalOrigin,
     cpuLimitMs, accessIssuer, accessAudience, project, site, publicPath, clientId, clientSecret };
 }
 
@@ -160,7 +164,8 @@ export function registeredManagedSite(stdout) {
 function childEnv() {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
-    if (key.startsWith("STUDIO_") || key === "PUBLIC_SITES_ORIGIN" || key === "PUBLIC_SITES_PREVIEW_ORIGIN") delete env[key];
+    if (key.startsWith("STUDIO_") || key === "PUBLIC_SITES_ORIGIN" || key === "PUBLIC_SITES_PREVIEW_ORIGIN"
+      || key === "LIVE_PREVIEW_ORIGIN" || key === "LIVE_PREVIEW_SECRET") delete env[key];
   }
   return env;
 }
@@ -199,10 +204,12 @@ export function writeConfig(directory, settings) {
   };
   config.main = resolve(studio, config.main);
   config.assets.directory = resolve(studio, config.assets.directory);
-  config.routes = [settings.studioOrigin, settings.publicOrigin].map((origin) => ({ pattern: new URL(origin).hostname, custom_domain: true }));
+  config.routes = [settings.studioOrigin, settings.publicOrigin, settings.livePreviewOrigin]
+    .map((origin) => ({ pattern: new URL(origin).hostname, custom_domain: true }));
   config.d1_databases[0].database_id = settings.databaseId;
   config.vars = { ACCESS_ISSUER: settings.accessIssuer, ACCESS_AUDIENCE: settings.accessAudience, STUDIO_ORIGIN: settings.studioOrigin, PUBLIC_SITES_ORIGIN: settings.publicOrigin,
-    ...(settings.previewOrigin ? { PUBLIC_SITES_PREVIEW_ORIGIN: settings.previewOrigin } : {}) };
+    ...(settings.previewOrigin ? { PUBLIC_SITES_PREVIEW_ORIGIN: settings.previewOrigin } : {}),
+    LIVE_PREVIEW_ORIGIN: settings.livePreviewOrigin };
   config.send_email = [{ name: "EMAIL", allowed_sender_addresses: ["no-reply@studio-mail.niho.life"] }];
   // 公開ページのフォームの送信の回数制限（#731）。共有の公開 origin を返す Studio Worker も、公開 Worker と同じ上限にする。
   config.ratelimits = [{ name: "FORM_RATE_LIMIT", namespace_id: "731", simple: { limit: 5, period: 60 } }];

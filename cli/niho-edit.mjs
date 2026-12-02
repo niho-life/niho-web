@@ -34,6 +34,11 @@ const MAX_ASSET_UPLOAD_BYTES = 50 * 1024 * 1024;
 const MAX_STUDIO_ASSET_BYTES = 20 * 1024 * 1024;
 const STUDIO_ASSET_TYPES = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", avif: "image/avif", gif: "image/gif" };
 const CLI_USER_AGENT = "niho-edit/0.1.0";
+const LIVE_PREVIEW_COMMANDS = Object.freeze({
+  "site-live-preview-read": "read",
+  "site-live-preview-issue": "issue",
+  "site-live-preview-disable": "disable"
+});
 const IDENTIFIER = /^[A-Za-z][A-Za-z0-9_-]{0,79}$/u;
 const LOCALE = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/u;
 const OPERATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
@@ -740,6 +745,7 @@ async function main() {
   }
   const baseOrigin = origin(values.origin);
   if (values.studio && !["discover", "read", "outline", "find", "get", "apply", "save", "release-plan", "release", "publish", "history", "restore", "assets-resolve", "assets-list", "assets-upload", "assets-update", "pages-catalog", "page-change", "changes", "site-history", "rollback", "normalize", "lint", "styles", "site-seo-read", "site-seo-save", "site-redirects-read", "site-redirects-save", "site-public-read", "site-public-save", "site-forms-test", "page-embed-register", "pull", "check", "push"].includes(command)
+    && !Object.hasOwn(LIVE_PREVIEW_COMMANDS, command)
     && !command?.startsWith("cms-") && !command?.startsWith("localization-")) throw new CliError("invalid_arguments");
   if (!IDENTIFIER.test(values.site ?? "")) throw new CliError("invalid_site");
   const syncDeps = { origin: baseOrigin, siteId: values.site, apiCall, emit, CliError, parsePublicSettings,
@@ -784,6 +790,27 @@ async function main() {
     if (!values.studio || pageId !== undefined || extra.length) throw new CliError("invalid_arguments");
     const result = await apiCall(() => client.readPublicationChanges(AbortSignal.timeout(30_000)));
     process.stdout.write(`${JSON.stringify(result)}\n`); return;
+  }
+
+  if (Object.hasOwn(LIVE_PREVIEW_COMMANDS, command)) {
+    const action = LIVE_PREVIEW_COMMANDS[command];
+    assertCommandOptions(values, action === "read" ? [] : ["expected-version"]);
+    if (!values.studio || pageId !== undefined || extra.length) throw new CliError("invalid_arguments");
+    if (action === "read") {
+      const result = await apiCall(() => client.readSiteLivePreview(AbortSignal.timeout(30_000)));
+      process.stdout.write(`${JSON.stringify(result)}\n`);
+      return;
+    }
+    const raw = values["expected-version"] ?? "";
+    const expectedVersion = Number(raw);
+    if (!/^(?:0|[1-9][0-9]{0,15})$/u.test(raw) || !Number.isSafeInteger(expectedVersion)) throw new CliError("invalid_arguments");
+    const result = await apiCall(() => action === "issue"
+      ? client.issueSiteLivePreview({ expectedVersion }, AbortSignal.timeout(30_000))
+      : client.disableSiteLivePreview({ expectedVersion }, AbortSignal.timeout(30_000)));
+    const operation = `site.live-preview.${action}`;
+    if (result.status === "conflict") emit({ error: "version_conflict" }, 409, 1, operation);
+    else emit(result, 200, 0, operation);
+    return;
   }
 
   if (command === "site-history") {

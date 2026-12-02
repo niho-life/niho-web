@@ -46,6 +46,16 @@ GUI のページ操作は次のとおり。
 
 公開・復元・ページ管理は操作ごとに `expectedVersion` を持つ1要求で完結する。公開済みページのURL変更と公開範囲変更は、ページ情報・redirect・新しい manifest・公開ポインターを同じ batch で切り替える。CLI の discovery は呼び出し元に許可された操作を返す。D1 は Project/Site と現行の owner/editor 権限を照合し、ページ版・ポインター・監査記録を確定する。
 
+## 共有ライブプレビュー
+
+`LIVE_PREVIEW_ORIGIN` は Studio 管理 origin、公開 origin、共有検証 origin と別の HTTPS custom hostname に設定します。`LIVE_PREVIEW_SECRET` は環境ごとに用意する Worker secret で、リポジトリやログへ記録しません。DNS と Cloudflare custom domain を用意してから release します。専用 hostname では Studio Access を有効にしません。
+
+サイト設定の共有プレビュー行は、閲覧メンバーに状態を見せ、owner だけにリンクの発行・作り直し・無効化を許可します。発行 token は `HMAC-SHA256(secret, siteId:version)` の先頭 128 bit で、D1 には保存しません。作り直しと無効化は version CAS で行い、前のリンクを直ちに失効させます。共有リンクを知っている人は、無効化されるまでログインせず最新の保存済み下書きを見られます。
+
+Studio Worker は専用 origin でのみ `/live/{slug}/...` を処理します。初回 query token は HttpOnly・Secure・SameSite=Strict cookie に移し、clean URL に redirect します。Worker log の query string は redaction されます。描画対象は固定ページ・共通スタイル・CMS 原文/訳文の現行下書きです。HTML は実際のページと同じ公開 renderer を使い、フォーム送信を無効化し、外部埋め込みと script を除き、GA4 を外します。`X-Robots-Tag: noindex, nofollow`、`Cache-Control: private, no-store`、`Referrer-Policy: no-referrer` を返し、同じ site/IP の要求を分あたり300件に制限します。
+
+CMS 項目の「プレビュー」とデザインエディタの共有プレビュー入口は、項目または現在開いているページの path を付けます。英語項目は locale の path で開きます。リンクが無効、または path が決まっていない場合はプレビューを開けない理由を表示します。
+
 ## 公開配信
 
 固定ページと CMS の一覧・詳細は公開操作の中で HTML、CSP、hreflang、JSON-LD、埋め込み参照、sitemap・robots・llms を生成し、内容 hash 付きの不変 R2 artifact と manifest を保存する。CMS の項目公開では新しいCMS公開版を使い、サイト全体を作り直す。HTMLが同じURLは、既存の生成物を使う。公開 Worker は登録 host、現在の manifest pointer、manifest、要求された artifact を読むだけで HTML を返す。manifest は hash key ごとに isolate 内で再利用し、host 対応表と公開 pointer は最大5秒だけキャッシュする。通常のページ表示で行う D1 lookup は host 解決と公開 pointer の2つだけで、ページ状態の再照合や manifest 全体の毎回検証はしない。sitemap と llms.txt は本文を読まず、目録の URL と metadata から生成する。

@@ -35,6 +35,8 @@ Studio-native site の公開出力を、編集・書込みを持つ Studio Worke
 
 `PUBLIC_SITES_PREVIEW_ORIGIN` を Studio Worker に設定すると、新規 managed site の hostname/path prefix が `noindex=1` で登録されます。公開 Worker 側にも同じ origin を設定すると、D1 障害時を含む未登録hostのエラー応答にも noindex を付けます。公開hostの割当ては Cloudflare の Custom Domain/Route と合わせて行います。
 
+共有下書きプレビューは、Studio の編集 Worker が返す別機能です。`LIVE_PREVIEW_ORIGIN` に Studio 管理、公開サイト、`PUBLIC_SITES_PREVIEW_ORIGIN` と異なる専用 HTTPS custom hostname を設定し、Worker secret `LIVE_PREVIEW_SECRET` を設定します。Studio release はこの hostname の route と secret 要件を追加します。プレビューは公開 manifest を使わず、現在のページ・CMS・サイトスタイルの下書きを読みます。HTML と応答は `noindex`・`private, no-store` で、公開 Worker と共有検証 Worker の配信には影響しません。実際に有効化する前に、hostname の DNS/Cloudflare custom domain と secret を用意してください。
+
 ## TTFB の比較
 
 `scripts/compare-public-ttfb.mjs` は、同じ route を基準 host と候補 host に順番を交互にして要求し、最初の要求と後続要求の TTFB を JSON で出します。計測は対象地域のネットワークから実行し、`--location` に地域を記録します。

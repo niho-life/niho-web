@@ -357,6 +357,8 @@ export type PageEditorProps = {
   initialTarget?: EditorTarget;
   /** ホストが用意する戻るなどの操作をツールバーの先頭へ表示する。 */
   toolbarStart?: ReactNode;
+  /** ホストが現在の編集対象の追加操作を表示する。 */
+  toolbarAction?: (context: { readonly target: EditorTarget | null; readonly pagePath: string | null }) => ReactNode;
   blocks?: EditorBlockRegistry;
   /** 信頼する外部サービスにだけorigin保持を許す、ホスト所有の実行時policy。 */
   externalFramePolicy?: ExternalFramePolicy;

@@ -18,6 +18,7 @@ import { parseProjectSite, type Project } from "../src/projects.js";
 import { managedBlockContracts } from "./managed-embed-contract.js";
 import { managedEditorBlocks } from "./managed-embed-editor.js";
 import { createManagedAssetLibrary } from "./managed-asset-library.js";
+import { ManagedLivePreviewToolbarLink } from "./managed-live-preview-ui.js";
 
 const VERSION = /^[^\u0000-\u001f\u007f]{1,200}$/u;
 /** 結び付けの画面へ返る CMS の項目の上限。サーバーはサイトの全項目を返すので、サイトの項目数の上限（managed-cms-store の MAX_ITEMS）に合わせる。 */
@@ -554,6 +555,6 @@ export function ManagedEditor({ project, actorId }: { readonly project: Project;
     <StudioPageEditor adapter={adapter} blocks={blocks} assets={assets} builder={MANAGED_BUILDER} enableUrlEmbeds autosave recovery={recovery} toolbarStart={<>
       <a href={`/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}`} aria-label="ダッシュボードに戻る" title="ダッシュボードに戻る">←</a>
       <ManagedPublicationPanel siteId={project.site.id} catalogPath={`${base}/catalog`} writes={writes} />
-    </>} />
+    </>} toolbarAction={({ pagePath }) => <ManagedLivePreviewToolbarLink siteId={project.site.id} path={pagePath} />} />
   </main>;
 }
