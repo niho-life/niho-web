@@ -359,9 +359,16 @@ async function managedSiteRedirects(request: Request, db: ManagedD1, actor: Mana
   let preparedManifest: PreparedPublishedManifest | null = null;
   if (state?.manifest_key) {
     if (!store) return json({ error: "publication_storage_unavailable" }, 503);
+    // 公開中の転送のうち、保存前の一覧と転送元・転送先が一致しないもの（CMS の URL 変更や詳細テンプレートが作った転送）は残す。
+    // 公開時と同じく、同じ転送元では CMS の転送が一覧の転送より優先する。
+    const siteRedirectRows = await db.prepare("SELECT from_path, to_path FROM managed_site_redirects WHERE site_id = ?1").bind(siteId)
+      .all<{ from_path: string; to_path: string }>();
+    if (!siteRedirectRows.success) return json({ error: "publication_storage_unavailable" }, 503);
+    const siteRedirects = new Set((siteRedirectRows.results ?? []).map(({ from_path, to_path }) => from_path + "\u0000" + to_path));
     try {
       preparedManifest = await preparePublishedManifest({ bucket: store.bucket, siteId, publicationId: crypto.randomUUID(),
         expectedVersion: state.version, currentManifestKey: state.manifest_key, redirects,
+        keepPreviousRedirect: ({ fromPath, toPath }) => !siteRedirects.has(fromPath + "\u0000" + toPath),
         publicBaseUrl: registration.public_domain ? `https://${registration.public_domain}` : `${origin}/s/${registration.slug}` });
     } catch { return json({ error: "publication_artifact_generation_failed" }, 503); }
   }
@@ -1468,9 +1475,11 @@ function publicReleaseRedirects(pageRedirects: readonly ManagedSiteRedirect[], c
   });
 }
 
-function publishedMetadataWarnings(routes: readonly PublishedRoute[], changedPaths: readonly string[]): ManagedSeoWarning[] {
-  const changed = new Set(changedPaths), warnings: ManagedSeoWarning[] = [];
-  const indexed = routes.filter((route) => !route.noindex);
+function publishedMetadataWarnings(routes: readonly PublishedRoute[], changedPaths: readonly string[],
+  redirectedPaths: readonly string[] = []): ManagedSeoWarning[] {
+  const changed = new Set(changedPaths), redirected = new Set(redirectedPaths), warnings: ManagedSeoWarning[] = [];
+  // 転送が応答する route は配信されないので、題名・説明の重複に数えない。
+  const indexed = routes.filter((route) => !route.noindex && !redirected.has(route.path));
   for (const route of indexed) {
     if (!changed.has(route.path)) continue;
     const title = seoComparisonKey(route.title), description = seoComparisonKey(route.description);
@@ -1884,7 +1893,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
     ...(cmsNext ? { cms: { store, site: cmsPublish!.site, ...cmsNext } } : {}), prepared, writes: writtenPages })) return { status: "conflict" };
 
   const urls = prepared.changedPaths.map((path) => base.origin + prefix + path);
-  const warnings = boundedManagedSeoWarnings([...prepared.warnings, ...publishedMetadataWarnings(prepared.routes, prepared.changedPaths)]);
+  const warnings = boundedManagedSeoWarnings([...prepared.warnings, ...publishedMetadataWarnings(prepared.routes, prepared.changedPaths, prepared.redirectedPaths)]);
   const output = { status: "released" as const, urls, elapsedMs: Date.now() - startedAt, warnings };
   if (!requestedPage || !requestedDocument) return output;
   const row = await pageRow(db, projectId, siteId, requestedPage.page_id, requestedPage.locale);
@@ -2198,7 +2207,7 @@ async function publishPageOnce(store: CmsStore, actor: ManagedActor, row: Manage
   ]);
   if (results.some((result) => !result.success)) throw new Error("managed page mutation batch failed");
   if (!changed(results[0])) return json({ error: "version_conflict" }, 409);
-  const warnings = boundedManagedSeoWarnings([...preparedPublication.warnings, ...publishedMetadataWarnings(preparedPublication.routes, preparedPublication.changedPaths)]);
+  const warnings = boundedManagedSeoWarnings([...preparedPublication.warnings, ...publishedMetadataWarnings(preparedPublication.routes, preparedPublication.changedPaths, preparedPublication.redirectedPaths)]);
   return { status: "released" as const, snapshot: { document, version, hasSavedDraft: true, releases: await releases(db, row),
     ...(bindings || row.locale === row.cms_locale ? { cmsBindings: bindings } : {}) }, url: preparedPublication.url,
     urls: preparedPublication.urls, elapsedMs: Date.now() - startedAt, warnings };
