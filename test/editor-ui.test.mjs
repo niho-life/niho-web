@@ -569,7 +569,7 @@ test("Basic Icon and Video can be selected, edited, saved, reloaded and rendered
   };
   try {
     await click("追加");
-    assert.deepEqual([...document.querySelectorAll(".e-add-category .e-preset-preview")].slice(0, 10).map((item) => item.dataset.preset), ["section", "box", "img", "text", "icon", "richtext", "video", "embed-blank", "embed-map", "embed-youtube"]);
+    assert.deepEqual([...document.querySelectorAll(".e-add-category .e-preset-preview")].slice(0, 10).map((item) => item.dataset.preset), ["section", "box", "img", "text", "icon", "richtext", "video", "embed-map", "embed-youtube", "embed-vimeo"], "接続していない Blank は出さない");
     await addPreset("icon");
     assert.equal(document.querySelector('[aria-label="インスペクタ"] .e-inspector-context strong').textContent, "アイコン");
     assert.deepEqual([...document.querySelectorAll('.e-inspector-tabs [role="tab"]')].map((tab) => tab.textContent), ["アイコン", "文字", "ボックス", "変形"]);
@@ -660,7 +660,7 @@ test("Basic の標準埋め込みはカード UI、URL 正規化、保存・再�
   try {
     await click("追加");
     const embedGroup = [...document.querySelectorAll(".e-palette-group")].find((group) => group.querySelector("h3")?.textContent === "埋め込み");
-    assert.deepEqual([...embedGroup.querySelectorAll(".e-preset-card")].map((card) => card.querySelector(".e-preset-label").lastChild.textContent), ["Blank", "Map", "YouTube", "Vimeo", "Lottie", "Facebook", "X", "Instagram"]);
+    assert.deepEqual([...embedGroup.querySelectorAll(".e-preset-card")].map((card) => card.querySelector(".e-preset-label").lastChild.textContent), ["Map", "YouTube", "Vimeo", "Lottie", "Facebook", "X", "Instagram"], "接続していない Blank は出さない");
     await addPreset("embed-map");
     assert.equal(document.querySelector('[aria-label="インスペクタ"] .e-inspector-context strong').textContent, "Map");
     assert.ok(document.querySelector("iframe").contentDocument.body.textContent.includes("Map の URL を設定してください"));
@@ -787,25 +787,15 @@ test("外部URLの新規追加はopt-inで、保存とTravel previewの制限権
     assert.equal(root.querySelector("[data-nw-url-fallback]").getAttribute("href"), preview.href);
   } finally { await app.cleanup(); }
 });
-test("Blank は承認済み key だけを選択し、未接続案内・保存・undo・preview を共有する", async () => {
+test("Blank は承認済み key だけを選択し、未接続では追加に出さず、既存の Blank には案内・保存・undo・preview を共有する", async () => {
   const disconnectedDocument = structuredClone(fixture);
   disconnectedDocument.body.push({ type: "element", id: "blank_existing", tag: "div", embed: { provider: "blank", title: "公開ガイド" }, children: [] });
   const disconnected = await setup({ document: disconnectedDocument });
   try {
     await click("追加");
-    const card = document.querySelector('.e-preset-preview[data-preset="embed-blank"]').closest("button");
-    assert.equal(card.disabled, true); assert.match(card.textContent, /未接続/u); assert.match(card.title, /接続されていません/u);
-    const detailSelect = input("追加する要素"), blankOption = [...detailSelect.options].find((option) => option.value === "embed-blank");
-    assert.equal(blankOption.disabled, true); assert.match(blankOption.textContent, /未接続/u);
-    await change(detailSelect, "embed-blank");
-    const addButton = button("要素を追加");
-    assert.equal(addButton.disabled, true); assert.match(addButton.title, /接続されていません/u); assert.match(document.body.textContent, /追加できません/u);
-    const blankCount = document.querySelector("iframe").contentDocument.querySelectorAll('[data-nw-embed="blank"]').length;
-    const reactProps = Object.keys(addButton).find((key) => key.startsWith("__reactProps$"));
-    assert.ok(reactProps, "中心 add handler");
-    await act(async () => addButton[reactProps].onClick()); await flush();
-    assert.match(document.querySelector('[role="alert"]').textContent, /追加できません/u);
-    assert.equal(document.querySelector("iframe").contentDocument.querySelectorAll('[data-nw-embed="blank"]').length, blankCount, "中心の add 経路も未接続 Blank を拒否する");
+    // 接続していない Blank は、追加のカードにも「追加する要素」にも出さない（使えない機能を見せない）。
+    assert.equal(document.querySelector('.e-preset-preview[data-preset="embed-blank"]'), null);
+    assert.equal([...input("追加する要素").options].some((option) => option.value === "embed-blank"), false);
     await clickLayer("blank_existing");
     assert.equal(input("承認済みの埋め込み").disabled, true);
     assert.match(document.querySelector('[aria-label="インスペクタ"]').textContent, /Blank 埋め込みが未接続です/u);
