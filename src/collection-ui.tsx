@@ -68,6 +68,7 @@ const paths: Record<string, ReactNode> = {
   alert: <><path d="M12 4 2.8 19.5h18.4z" /><path d="M12 10v4.5M12 17v.3" /></>,
   close: <path d="m6 6 12 12M18 6 6 18" />,
   back: <path d="m14.5 5.5-6.5 6.5 6.5 6.5" />,
+  chevron: <path d="m7 10 5 5 5-5" />,
   grip: <><circle cx="9" cy="6.5" r="1.2" /><circle cx="15" cy="6.5" r="1.2" /><circle cx="9" cy="12" r="1.2" /><circle cx="15" cy="12" r="1.2" /><circle cx="9" cy="17.5" r="1.2" /><circle cx="15" cy="17.5" r="1.2" /></>,
 };
 export function Icon({ name }: { name: CollectionIcon | keyof typeof paths }) {
