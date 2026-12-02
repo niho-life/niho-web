@@ -99,7 +99,10 @@ test("page metadata falls back to site settings and resolves absolute URLs and c
   assert.equal(own.description, "ページの説明"); assert.equal(own.openGraph.image.url, "https://cdn.example.test/a.jpg"); assert.deepEqual(own.structuredData, ["organization"]);
   assert.equal(own.canonical, undefined); assert.equal(own.openGraph.url, undefined); assert.equal(own.icon, "/favicon.ico");
   const bare = resolvePageMetadata({ document: { title: "t", locale: "ja" } });
-  assert.deepEqual(bare, { title: "t", locale: "ja", robots: "index, follow", openGraph: { type: "website", title: "t", locale: "ja" }, structuredData: [] });
+  assert.deepEqual(bare, { title: "t", locale: "ja", robots: "index, follow", openGraph: { type: "website", title: "t", locale: "ja_JP" }, structuredData: [] });
+  for (const [locale, expected] of [["en", "en_US"], ["pt-br", "pt_BR"], ["zh-Hant", "zh_TW"]]) {
+    assert.equal(resolvePageMetadata({ document: { title: "t", locale } }).openGraph.locale, expected, locale);
+  }
 });
 
 test("preview, private pages, page noindex and site noindex suppress indexing and canonical", () => {
@@ -124,6 +127,7 @@ test("rendered head escapes every value, omits JSON-LD and only adds the Twitter
   assert.ok(head.includes('<meta name="twitter:card" content="summary_large_image">'));
   assert.ok(head.includes('<meta property="og:locale" content="ja_JP">'));
   assert.ok(head.includes('<link rel="icon" href="https://example.test/favicon.ico">'));
+  assert.ok(head.includes('<link rel="apple-touch-icon" href="https://example.test/favicon.ico">'));
   assert.ok(!head.includes("ld+json"));
   const plain = renderPageHead(resolvePageMetadata({ document: { title: "t", locale: "ja" }, preview: true }));
   assert.ok(!plain.includes("twitter:card")); assert.ok(plain.includes('<meta name="robots" content="noindex, nofollow">')); assert.ok(!plain.includes("canonical"));

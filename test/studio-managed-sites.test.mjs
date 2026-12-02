@@ -209,6 +209,24 @@ async function body(response, status) {
   return value;
 }
 
+test("managed public head resizes migrated OG images and falls back to the site favicon", async () => {
+  const media = "https://kamakura-media.niho.life";
+  const db = { prepare() { return { bind() { return this; }, async all() { return { success: true, results: [] }; } }; } };
+  const policy = { ...emptyManagedPublicPolicy(), resourceOrigins: [media], seo: { ...emptyManagedPublicPolicy().seo, favicon: `${media}/studio/os-assets/site-icon` } };
+  const render = (meta) => renderManagedPage({ db, policy, origin: PUBLIC_ORIGIN, prefix: "", path: "/", alternatePath: "/", publicPath: "/", siteName: "Head test", embeds: [],
+    document: { schemaVersion: 1, siteId: "head-test", pageId: "home", locale: "en", revision: 1, title: "Head test", tokens: {}, body: [], meta } });
+  const migrated = await render({ ogImage: { src: `${media}/studio/os-assets/d2da006e-46eb-41db-a5a2-cb7b4e9159f3`, alt: "" } });
+  assert.ok(migrated.html.includes(`<meta property="og:image" content="${media}/cdn-cgi/image/width=1200,format=auto/studio/os-assets/d2da006e-46eb-41db-a5a2-cb7b4e9159f3">`));
+  assert.ok(migrated.html.includes('<meta property="og:locale" content="en_US">'));
+  assert.ok(migrated.html.includes(`<link rel="icon" href="${media}/studio/os-assets/site-icon">`));
+  assert.ok(migrated.html.includes(`<link rel="apple-touch-icon" href="${media}/studio/os-assets/site-icon">`));
+  assert.match(migrated.contentSecurityPolicy, /img-src https:\/\/kamakura-media\.niho\.life;/u);
+  const animated = await render({ ogImage: { src: `${media}/studio/os-assets/loop.gif`, alt: "" }, favicon: `${media}/studio/os-assets/page-icon` });
+  assert.ok(animated.html.includes(`<meta property="og:image" content="${media}/studio/os-assets/loop.gif">`));
+  assert.ok(animated.html.includes(`<link rel="icon" href="${media}/studio/os-assets/page-icon">`));
+  assert.ok(!animated.html.includes("site-icon"));
+});
+
 test("managed HTML SEO checks flag a missing alt attribute and accept intentional empty alt", () => {
   const inspect = (html) => inspectManagedHtmlSeo(html, { locale: "ja", pageUrl: "https://studio.example/page", knownPaths: ["/page"] });
   assert.deepEqual(inspect('<img src="/decorative.svg" alt="">'), []);
@@ -900,7 +918,7 @@ testWithD1("managed SEO renders alternates and JSON-LD, publishes discovery file
   assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", redirectsPath,
     { redirects: [], expectedVersion: initialRedirects.version })).status, 409, "redirect edits use version checking");
   const seoSettings = {
-    siteName: "SEO Site Name", description: "サイト共通の説明", defaultOgImage: "/images/site-og.png",
+    siteName: "SEO Site Name", description: "サイト共通の説明", defaultOgImage: "/images/site-og.png", favicon: "/images/icon.png",
     verificationTags: [{ name: "google-site-verification", content: "verify-code-123" }],
     organization: { name: "SEO Organization", url: "https://organization.example", logo: "https://organization.example/logo.png", sameAs: ["https://social.example/organization"] },
     robotsPolicy: "index", ga4MeasurementId: "G-SEO12345"
@@ -909,6 +927,8 @@ testWithD1("managed SEO renders alternates and JSON-LD, publishes discovery file
     expectedVersion: cliRead.version, settings: { ...seoSettings, defaultOgImage: "/images/og.png#fragment" }
   });
   assert.equal(invalidSeo.status, 422, "OG images cannot include URL fragments");
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "POST", seoPath, { expectedVersion: cliRead.version,
+    settings: { ...seoSettings, favicon: "javascript:alert(1)" } })).status, 422, "favicons must be safe public URLs");
   const savedSeo = await body(await h.send(MANAGEMENT_ORIGIN, "PUT", cliSeoPath.replace("site.seo.read", "site.seo.save"),
     { expectedVersion: cliRead.version, settings: seoSettings }, { cli: true, headers: { "X-Studio-CMS-Version": "2" } }), 200);
   assert.deepEqual(savedSeo.settings, seoSettings);
@@ -965,6 +985,8 @@ testWithD1("managed SEO renders alternates and JSON-LD, publishes discovery file
   assert.match(html, /<meta name="google-site-verification" content="verify-code-123">/u);
   assert.match(html, /<meta property="og:site_name" content="SEO Site Name">/u);
   assert.match(html, /<meta property="og:image" content="https:\/\/sites\.example\/s\/seo-fixture\/images\/site-og\.png">/u);
+  assert.match(html, /<meta property="og:locale" content="ja_JP">/u);
+  assert.match(html, /<link rel="icon" href="https:\/\/sites\.example\/s\/seo-fixture\/images\/icon\.png"><link rel="apple-touch-icon" href="https:\/\/sites\.example\/s\/seo-fixture\/images\/icon\.png">|<link rel="icon" href="https:\/\/sites\.example\/s\/seo-fixture\/images\/icon\.png">\n<link rel="apple-touch-icon" href="https:\/\/sites\.example\/s\/seo-fixture\/images\/icon\.png">/u);
   assert.match(html, /G-SEO12345/u);
   assert.match(html, /<meta name="description" content="日本語の説明">/u);
   const sitemap = await (await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/sitemap.xml`)).text();

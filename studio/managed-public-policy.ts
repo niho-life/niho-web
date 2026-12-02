@@ -5,7 +5,7 @@ import { assetKey, collectAssetReferences, type ResolvedAsset } from "../src/ass
 import type { CmsPublicAsset } from "../src/cms-v2.js";
 import { isSafePublicUrl } from "../src/validation-utils.js";
 import { MANAGED_EMBED_REF, managedEmbedContract, registeredNihoEmbed, type ManagedPublicPolicy } from "./managed-embed-contract.js";
-import { kamakuraImageUrl, kamakuraResponsiveImageSrcSet, kamakuraResponsiveImageUrl, studioImageSrcSet } from "./kamakura-public-images.js";
+import { kamakuraOgImageUrl, kamakuraResponsiveImageSrcSet, kamakuraResponsiveImageUrl, studioImageSrcSet } from "./kamakura-public-images.js";
 import type { ManagedD1 } from "./managed-sites.js";
 
 declare const __PUBLIC_NIHO_EMBEDS_PATH__: string;
@@ -221,6 +221,9 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
   const faviconSource = resource(meta?.favicon);
   if (faviconSource) images.add(faviconSource);
   else if (meta) delete meta.favicon;
+  // ページに favicon が無ければ、サイトの favicon を描画時に使う（managedSiteMetadata）。
+  const siteFaviconSource = faviconSource ? undefined : resource(policy.seo.favicon);
+  if (siteFaviconSource) images.add(siteFaviconSource);
   const defaultOgSource = resource(policy.seo.defaultOgImage);
   if (defaultOgSource) images.add(defaultOgSource);
   if (meta?.ogImage && "src" in meta.ogImage) {
@@ -228,7 +231,7 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
     if (!source) delete meta.ogImage;
     else {
       images.add(source);
-      meta.ogImage = { ...meta.ogImage, src: kamakuraImageUrl(meta.ogImage.src, 1200) };
+      meta.ogImage = { ...meta.ogImage, src: kamakuraOgImageUrl(meta.ogImage.src) };
     }
   }
   const rendered = { ...document, body, ...(meta && { meta }) };
@@ -238,7 +241,7 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
     const source = resource(asset?.url);
     if (!asset || !source) continue;
     const optimized = target === "video" ? null : target === "ogImage"
-      ? kamakuraImageUrl(asset.url, 1200) : kamakuraResponsiveImageUrl(asset.url);
+      ? kamakuraOgImageUrl(asset.url) : kamakuraResponsiveImageUrl(asset.url);
     assets[key] = { src: optimized ?? asset.url, ...(asset.width === null ? {} : { width: asset.width }), ...(asset.height === null ? {} : { height: asset.height }) };
     if (target === "video") media.add(source);
     else if (target !== "ogImage") images.add(source);

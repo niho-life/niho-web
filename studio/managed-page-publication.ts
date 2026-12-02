@@ -14,7 +14,7 @@ import { emptyManagedPublicPolicy, managedBlockContracts, parseManagedPublicPoli
 import { readPageSource, type PageSourceRow } from "./managed-page-source.js";
 import { managedPublicBlocks, planManagedPublicRender, resolvePublishedEmbeds } from "./managed-public-policy.js";
 import { readManagedPublishedSiteStyles, readManagedSiteStyles, siteStylesForPublication } from "./managed-site-styles.js";
-import { kamakuraImageUrl } from "./kamakura-public-images.js";
+import { kamakuraOgImageUrl } from "./kamakura-public-images.js";
 import { loadPublishedSiteManifest, preparePublishedSiteBatch, type PublishedRouteInput } from "./managed-publication.js";
 import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { inspectManagedHtmlSeo } from "../src/managed-html-seo-checks.js";
@@ -94,23 +94,24 @@ function faqSchemaEntities(nodes: readonly PageNode[]): Record<string, unknown>[
   return entities;
 }
 
-function managedSeoImageUrl(value: string, origin: string, prefix: string): string {
-  const source = /^https:\/\//iu.test(value) ? value
+function managedSeoUrl(value: string, origin: string, prefix: string): string {
+  return /^https:\/\//iu.test(value) ? value
     : `${origin}${prefix && value.startsWith("/") && value !== prefix && !value.startsWith(`${prefix}/`) ? `${prefix}${value}` : value}`;
-  return kamakuraImageUrl(source, 1200);
 }
 
 function managedSiteMetadata(metadata: PageMetadata, seo: ManagedSiteSeoSettings, fallbackSiteName: string, origin: string, prefix: string,
   publicUrl: string, forceNoindex = false): PageMetadata {
   const siteName = seo.siteName ?? fallbackSiteName;
   const description = metadata.description ?? seo.description ?? metadata.openGraph.description;
-  const image = metadata.openGraph.image ?? (seo.defaultOgImage ? { url: managedSeoImageUrl(seo.defaultOgImage, origin, prefix), alt: siteName } : undefined);
+  const image = metadata.openGraph.image ?? (seo.defaultOgImage ? { url: kamakuraOgImageUrl(managedSeoUrl(seo.defaultOgImage, origin, prefix)), alt: siteName } : undefined);
+  const icon = metadata.icon ?? (seo.favicon ? managedSeoUrl(seo.favicon, origin, prefix) : undefined);
   const noindex = forceNoindex || seo.robotsPolicy === "noindex" || metadata.robots === "noindex, nofollow";
   const { canonical, ...withoutCanonical } = metadata;
   return {
     ...withoutCanonical,
     ...(noindex ? {} : canonical ? { canonical: publicUrl } : {}),
     ...(description ? { description } : {}),
+    ...(icon ? { icon } : {}),
     robots: noindex ? "noindex, nofollow" : "index, follow",
     openGraph: { ...metadata.openGraph, ...(description ? { description } : {}), siteName, url: publicUrl, ...(image ? { image } : {}) }
   };
