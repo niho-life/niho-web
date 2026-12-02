@@ -28,6 +28,34 @@ export function pageScopeKey(document: Pick<PageDocument, "siteId" | "pageId" | 
   second = Math.imul(second ^ (second >>> 16), 2246822507) ^ Math.imul(first ^ (first >>> 13), 3266489909);
   return "nw" + (4294967296 * (2097151 & second) + (first >>> 0)).toString(36);
 }
+const nodeClassCache = new WeakMap<readonly PageNode[], { readonly key: string; readonly names: ReadonlyMap<string, string> }>();
+// 文字だけの編集など、ノードの並びが変わらない新しい本文では同じ対応表を返し、描画の使い回しを壊さない。
+const lastNodeClasses = new Map<string, ReadonlyMap<string, string>>();
+const lastNodeClassesLimit = 32;
+/**
+ * 公開出力でノードを選ぶ class 名（ノード ID → class）。文書の短い別名と本文の出現順から作るので、
+ * 入れ子の別文書の class と重ならない。ブラウザは class で規則を振り分けるため、各ノードは自分の規則だけを照合する。
+ */
+export function nodeClassNames(document: Pick<PageDocument, "siteId" | "pageId" | "locale" | "revision" | "body">): ReadonlyMap<string, string> {
+  const key = pageScopeKey(document), cached = nodeClassCache.get(document.body);
+  if (cached?.key === key) return cached.names;
+  const names = new Map<string, string>();
+  const visit = (nodes: readonly PageNode[]) => {
+    for (const node of nodes) {
+      if (node.type === "text") continue;
+      if (!names.has(node.id)) names.set(node.id, `${key}-${names.size.toString(36)}`);
+      if (node.type === "element") visit(node.children);
+    }
+  };
+  visit(document.body);
+  const previous = lastNodeClasses.get(key);
+  const result = previous && previous.size === names.size && [...names].every(([id, name]) => previous.get(id) === name) ? previous : names;
+  lastNodeClasses.delete(key);
+  if (lastNodeClasses.size >= lastNodeClassesLimit) lastNodeClasses.delete(lastNodeClasses.keys().next().value!);
+  lastNodeClasses.set(key, result);
+  nodeClassCache.set(document.body, { key, names: result });
+  return result;
+}
 export type PageScopeIdentity = Pick<PageDocument, "siteId" | "pageId" | "locale" | "revision">;
 /** 公開DOMの data-nw-scope から、元の文書識別子とrevisionを安全に復元する。 */
 export function parsePageScope(value: unknown): PageScopeIdentity | undefined {
@@ -178,7 +206,9 @@ const keyframes: Record<AppearEffect, string> = { fade: "opacity:0", "fade-up": 
   "fade-left": "opacity:0;translate:24px 0", "fade-right": "opacity:0;translate:-24px 0", zoom: "opacity:0;scale:.92" };
 const stateRule = (selector: string, state: StateName, body: string) => state === "hover" ? `@media (hover:hover){${selector}:hover{${body}}}` : `${selector}:${state === "focus" ? "focus-visible" : "active"}{${body}}`;
 /** @internal エディターのキャンバス用。forceState は選択中の要素へ状態の見た目を擬似クラスなしで重ね、paused は動きを止める。 */
-export type CanvasCssOptions = { forceState?: { nodeId: string; state: StateName } | undefined; motion?: "paused" | "play" | undefined; /** @internal Keep dynamic declarations out of the editor's style sheet. */ inlineStyleValues?: boolean | undefined };
+export type CanvasCssOptions = { forceState?: { nodeId: string; state: StateName } | undefined; motion?: "paused" | "play" | undefined; /** @internal Keep dynamic declarations out of the editor's style sheet. */ inlineStyleValues?: boolean | undefined;
+  /** @internal ノードの選び方。キャンバス（inlineStyleValues）は属性、公開出力は class が既定。 */
+  nodeSelector?: "attribute" | "class" | undefined };
 /** @internal True when an immutable value-only edit leaves the editor stylesheet structure unchanged. */
 export function sameCanvasCssShape(previous: PageDocument, next: PageDocument): boolean {
   if (previous === next) return true;
@@ -264,7 +294,13 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
     .map(([name, token]) => `--nw-${name}:${token.type === "fontFamily" ? fontFamilyCss(tokenCssValue(token)) : tokenCssValue(token)};`).join("");
   // box sizing の規則も文書の外には出さない。
   const owner = `[data-nw-owner="${key}"]`;
-  rules.push(`${scope}{box-sizing:border-box;${tokens}}`, `${scope} ${owner}[data-nw-node]{box-sizing:border-box;}`);
+  // 公開出力はノードを class で選ぶ（詳細度は属性3つと同じ 0,3,0）。キャンバスは選択・編集の境界に owner 属性を使う。
+  const classes = (options.nodeSelector ?? (options.inlineStyleValues ? "attribute" : "class")) === "class" ? nodeClassNames(document) : undefined;
+  const select = (nodeId: string) => {
+    const name = classes?.get(nodeId);
+    return name ? `${scope} .${name}.${name}` : `${scope} ${owner}[data-nw-node="${nodeId}"]`;
+  };
+  rules.push(`${scope}{box-sizing:border-box;${tokens}}`, classes ? `${scope} [data-nw-node][data-nw-node]{box-sizing:border-box;}` : `${scope} ${owner}[data-nw-node]{box-sizing:border-box;}`);
   // 埋め込みの箱は、高さの指定が無ければ外枠の高さいっぱいに広げ、中の iframe を flex で伸ばす。
   // :where で詳細度を 0 にし、節点に書いた display・高さが常に勝つ。
   if (hasEmbed(document.body)) rules.push(`${scope} :where([data-nw-embed]){display:flex;flex-direction:column;height:100%}`);
@@ -276,7 +312,7 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
       if (node.style?.textStyle) {
         let selectors = users.get(node.style.textStyle);
         if (!selectors) { selectors = []; users.set(node.style.textStyle, selectors); }
-        selectors.push({ selector: `${scope} ${owner}[data-nw-node="${node.id}"]`, nodeId: node.id });
+        selectors.push({ selector: select(node.id), nodeId: node.id });
       }
       if (node.type === "element") collect(node.children);
     }
@@ -304,7 +340,7 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
   function visit(nodes: PageNode[]): void {
     for (const node of nodes) {
       if (node.type === "text") continue;
-      const selector = `${scope} ${owner}[data-nw-node="${node.id}"]`;
+      const selector = select(node.id);
       // The UA content wrapper is a flex item in modern details; fill the authored box.
       if (node.type === "element" && node.tag === "details") rules.push(`${selector}::details-content{width:100%;min-width:0;}`);
       // display:contents の details は、中身の箱も contents にして親の配置に並べる。閉じているときの中身はここで隠す
@@ -348,7 +384,7 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
   (function each(nodes: PageNode[]): void {
     for (const node of nodes) {
       if (node.type === "text") continue;
-      if (node.style) styled.push({ selector: `${scope} ${owner}[data-nw-node="${node.id}"]`, nodeId: node.id, style: node.style });
+      if (node.style) styled.push({ selector: select(node.id), nodeId: node.id, style: node.style });
       if (node.type === "element") each(node.children);
     }
   })(document.body);

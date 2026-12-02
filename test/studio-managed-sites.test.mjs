@@ -4904,7 +4904,8 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     const scope = root.parentElement.getAttribute("data-nw-scope");
     const css = [...document.querySelectorAll("style")].map((tag) => tag.textContent).join("\n");
     assert.ok(css.includes(`[data-nw-scope="${scope}"] :where(a){color:inherit;text-decoration:none}`));
-    assert.match(css, /\[data-nw-node="nwframe-f-site-social"\]\{text-decoration-line:underline;\}/u);
+    const social = document.querySelector('[data-nw-node="nwframe-f-site-social"]').className;
+    assert.ok(css.includes(` .${social}.${social}{text-decoration-line:underline;}`), "the frame link keeps its own underline in the class selector");
     // 書体は HTML に書かず、サイト共通の版付き CSS を <link> で読む。CSS は許可済み origin の定義だけを持つ。
     assert.doesNotMatch(html, /@font-face/u);
     const stylesheet = document.querySelector('link[rel="stylesheet"]')?.getAttribute("href");
