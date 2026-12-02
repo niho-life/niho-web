@@ -435,6 +435,19 @@ test("niho-edit restore prints the reason the host refused to restore the revisi
   assert.deepEqual(JSON.parse(result.stdout), { apiVersion: "v1", httpStatus: 422, operation: "pages.restore", result: { error: "validation_failed", reason } });
 });
 
+// #701: ページの変更で直せる誤りは、誤りのある入力欄（field）と理由を出す。
+test("niho-edit page-change prints the field and reason of a change the host refused", async () => {
+  const change = { action: "create", siteId, locale, title: "New Page", path: "/new" }, reason = "「About」と同じ URL です。";
+  const result = await run(["--studio", "page-change", "--expected-version", "v2", "--json", "-"], {
+    studio: true, expectedMethod: "POST", expectedUrl: `${origin}/api/edit/v1/sites/${siteId}/operations/pages.change`,
+    expectedBody: { expectedVersion: "v2", change }, stdin: JSON.stringify(change), status: 422, result: { error: "validation_failed", field: "path", reason }
+  });
+  assert.equal(result.exitCode, 1);
+  const output = JSON.parse(result.stdout);
+  assert.equal(output.httpStatus, 422);
+  assert.deepEqual(output.result, { error: "validation_failed", reason, field: "path" });
+});
+
 test("niho-edit publish takes no scope or page, and removed publish and styles commands fail with a reason", async () => {
   for (const args of [["publish", "--changed"], ["publish", "--site"], ["publish", "--all"], ["publish", pageId, "--locale", locale, "--expected-version", "v1"],
     ["publish", pageId, "other-page", "--locale", locale]]) {

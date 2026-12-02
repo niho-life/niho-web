@@ -32,7 +32,7 @@ import type { EditorPage, EditorPageChange } from "../src/editor-types.js";
 import { managedBlockContracts, parseManagedPublicPolicy, readManagedPublicPolicy, registeredNihoEmbed } from "./managed-embed-contract.js";
 import type { ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { parseManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
-import { parseManagedSiteRedirects, type ManagedSiteRedirect } from "../src/managed-site-redirects.js";
+import { MAX_MANAGED_SITE_REDIRECTS, parseManagedSiteRedirects, type ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { managedSiteStylesAdapter, readManagedSiteStyles, siteStylesForPublication } from "./managed-site-styles.js";
 import { PublicationCatalog, PublicationInputs } from "./managed-publication-inputs.js";
 import { validatePagePath } from "../src/pages.js";
@@ -937,10 +937,8 @@ export function managedPageEditingApi(request: Request, store: CmsStore, project
     async changePageNow(_editingActor, _siteId, expectedVersion, change) {
       if (!actor) return { status: "invalid" };
       const result = await changePageOnce(store, actor, projectId, siteId, expectedVersion, change);
-      if (!(result instanceof Response)) return result;
-      if (result.status === 409) return { status: "conflict" };
-      if (result.status === 400) return { status: "invalid" };
-      throw new Error("managed page change failed");
+      if (result.status === "unavailable") throw new Error("managed page storage unavailable");
+      return result.status === "invalid" ? { status: "invalid", field: result.field, reason: result.reason } : result;
     },
     async restorePageRevision(_editingActor, target, input) {
       if (!actor || target.siteId !== siteId) return { status: "conflict" };
@@ -1936,6 +1934,29 @@ export async function publishCmsRelease(store: CmsStore, site: Site, releases: r
 }
 
 type ManagedPageChange = Exclude<EditorPageChange, { action: "duplicate" }>;
+/**
+ * ページの変更の結果。invalid は利用者が直せる誤りで、`code` は GUI の管理用 route の今の error（editing API は 422 `validation_failed`）。
+ * unavailable は保存先の障害。
+ */
+type ManagedPageChangeResult =
+  | { readonly status: "applied"; readonly page: EditorPage }
+  | { readonly status: "conflict" }
+  | { readonly status: "invalid"; readonly code: "invalid_page_change" | "invalid_document" | "invalid_redirects";
+      readonly field: "title" | "path" | "change"; readonly reason: string }
+  | { readonly status: "unavailable" };
+const pageChangeInvalid = (code: Extract<ManagedPageChangeResult, { status: "invalid" }>["code"], field: "title" | "path" | "change", reason: string) =>
+  ({ status: "invalid", code, field, reason }) as const;
+/** GUI の管理用 route の応答。表示は今のまま（入力の誤りは 400 の field・message、転送の検査は 422）。 */
+function pageChangeResponse(result: ManagedPageChangeResult): Response {
+  switch (result.status) {
+    case "applied": return json(result);
+    case "conflict": return json({ error: "version_conflict" }, 409);
+    case "unavailable": return json({ error: "page_storage_unavailable" }, 503);
+    case "invalid": return result.code === "invalid_page_change"
+      ? json({ error: result.code, field: result.field, message: result.reason }, 400)
+      : json({ error: result.code }, result.code === "invalid_redirects" ? 422 : 400);
+  }
+}
 
 /** 公開中のページを動かしたときの、転送一覧（下書き）。公開中の URL から新しい URL への転送を足す。変わらなければ null。 */
 function movedPageRedirects(rows: readonly ManagedSiteRedirect[], move: { readonly locale: string; readonly livePath: string;
@@ -1956,19 +1977,18 @@ function movedPageRedirects(rows: readonly ManagedSiteRedirect[], move: { readon
  * 公開中のページの URL を変えたときの転送は、転送一覧（下書き）に足す。どちらもサイトの公開で出る。
  */
 async function changePageOnce(store: CmsStore, actor: ManagedActor, projectId: string, siteId: string,
-  expectedVersion: string, change: ManagedPageChange) {
+  expectedVersion: string, change: ManagedPageChange): Promise<ManagedPageChangeResult> {
   const { db } = store;
   const catalog = await pageCatalog(db, siteId);
   const previous = change.action === "create" ? undefined : catalog.pages.find((page) =>
     page.siteId === change.target.siteId && page.pageId === change.target.pageId && page.locale === change.target.locale);
-  if ((change.action === "create" ? catalog.version : previous?.version) !== expectedVersion)
-    return json({ error: "version_conflict" }, 409);
+  if ((change.action === "create" ? catalog.version : previous?.version) !== expectedVersion) return { status: "conflict" };
   const [problem] = pageChangeProblems(change, catalog.pages, { id: siteId, name: "Managed site", domains: [] });
-  if (problem) return json({ error: "invalid_page_change", field: problem.field, message: problem.message }, 400);
+  if (problem) return pageChangeInvalid("invalid_page_change", problem.field, problem.message);
   if ((change.action === "create" || change.action === "update" && change.path !== previous?.path) && cmsPathReserved(change.path))
-    return json({ error: "invalid_page_change", field: "path", message: "/cms は CMS の公開 URL に使います。" }, 400);
+    return pageChangeInvalid("invalid_page_change", "path", "/cms は CMS の公開 URL に使います。");
   if (change.action === "update" && previous?.path === "/" && change.path !== "/")
-    return json({ error: "invalid_page_change", field: "path", message: "ホームのURLは変更できません。" }, 400);
+    return pageChangeInvalid("invalid_page_change", "path", "ホームのURLは変更できません。");
 
   const auditId = crypto.randomUUID(), version = opaqueVersion();
   if (change.action === "delete") {
@@ -1996,7 +2016,7 @@ async function changePageOnce(store: CmsStore, actor: ManagedActor, projectId: s
       db.prepare(`DELETE FROM managed_pages WHERE site_id = ?1 AND page_id = ?2 AND locale = ?3 AND ${guard}`).bind(siteId, pageId, locale, nextCatalog)
     ]);
     if (results.some((result) => !result.success)) throw new Error("managed page deletion batch failed");
-    if (!changed(results[0])) return json({ error: "version_conflict" }, 409);
+    if (!changed(results[0])) return { status: "conflict" };
     const { version: _version, ...page } = current;
     return { status: "applied" as const, page };
   }
@@ -2005,7 +2025,7 @@ async function changePageOnce(store: CmsStore, actor: ManagedActor, projectId: s
   if (change.action === "create") {
     const pageId = opaqueId("page"), { locale, title, path } = change;
     const source = await storePageSource(store.bucket, initialDocument(siteId, pageId, locale, title), version);
-    if (!source) return json({ error: "invalid_document" }, 400);
+    if (!source) return pageChangeInvalid("invalid_document", "title", "ページの本文がサイズ上限を超えています。");
     statements = [
       db.prepare(`INSERT INTO managed_pages (site_id, page_id, locale, title, path, visibility, current_version, current_revision)
           SELECT ?1, ?2, ?3, ?4, ?5, 'public', ?6, 1
@@ -2042,13 +2062,15 @@ async function changePageOnce(store: CmsStore, actor: ManagedActor, projectId: s
           FROM managed_sites AS ms LEFT JOIN managed_site_redirects AS redirect ON redirect.site_id = ms.site_id
           WHERE ms.site_id = ?1 ORDER BY redirect.from_path`).bind(siteId)
           .all<{ redirect_version: string; locale: string | null; from_path: string | null; to_path: string | null }>();
-        if (!redirectRows.success || !redirectRows.results?.length) return json({ error: "page_storage_unavailable" }, 503);
+        if (!redirectRows.success || !redirectRows.results?.length) return { status: "unavailable" };
         const rows = redirectRows.results.flatMap((row): ManagedSiteRedirect[] => row.locale === null || row.from_path === null || row.to_path === null
           ? [] : [{ locale: row.locale, fromPath: row.from_path, toPath: row.to_path }]);
         const moved = movedPageRedirects(rows, { locale, livePath, from: current.path, to: path });
         if (moved) {
           const redirects = parseManagedSiteRedirects(moved, undefined, { includeCmsPaths: true });
-          if (!redirects) return json({ error: "invalid_redirects" }, 422);
+          if (!redirects) return pageChangeInvalid("invalid_redirects", "path", moved.length > MAX_MANAGED_SITE_REDIRECTS
+            ? `転送一覧が上限の ${MAX_MANAGED_SITE_REDIRECTS} 件を超えます。不要な転送を消してから URL を変えてください。`
+            : "この URL の変更で足す転送が、転送一覧の検査に通りません。転送一覧を確かめてください。");
           replaced = { version: redirectRows.results[0]!.redirect_version, redirects };
         }
       }
@@ -2090,8 +2112,8 @@ async function changePageOnce(store: CmsStore, actor: ManagedActor, projectId: s
   }
   const results = await db.batch(statements);
   if (results.some((result) => !result.success)) throw new Error("managed page mutation batch failed");
-  if (!changed(results[0])) return json({ error: "version_conflict" }, 409);
-  if (change.action !== "create" && !changed(results[1])) return json({ error: "version_conflict" }, 409);
+  if (!changed(results[0])) return { status: "conflict" };
+  if (change.action !== "create" && !changed(results[1])) return { status: "conflict" };
   return { status: "applied" as const, page: resultPage };
 }
 
@@ -2229,8 +2251,7 @@ export async function managedEditorOperation(
     if (!body || !exactKeys(body, ["expectedVersion", "change"]) || !isEditingApiVersion(body.expectedVersion)
       || !change || change.action === "duplicate" || !hasExactDeletePageChangeKeys(body.change))
       return json({ error: "invalid_request" }, 400);
-    const result = await changePageOnce(store, actor, projectId, siteId, body.expectedVersion, change);
-    return result instanceof Response ? result : json(result);
+    return pageChangeResponse(await changePageOnce(store, actor, projectId, siteId, body.expectedVersion, change));
   }
   const match = /^\/editor\/([A-Za-z][A-Za-z0-9_-]{0,79})(\/draft|\/history|\/history-read|\/embed-connection|\/cms-bindings|\/cms-preview-plan|\/cms-preview)?$/u.exec(action);
   if (!match) return json({ error: "not_found" }, 404);

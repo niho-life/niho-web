@@ -1,6 +1,7 @@
 import type { SiteFrame, SiteStyles, SiteStylesSnapshot } from "../src/site-styles.js";
 import { parseSiteStylesWithFrame } from "../src/site-frame.js";
-import { renameSiteStyle, type EditingSiteStylesEditRequest, type EditingSiteStylesHostAdapter } from "../src/editing-site-styles.js";
+import { SiteStylesEditError, renameSiteStyle, type EditingSiteStyleKind, type EditingSiteStylesEditRequest,
+  type EditingSiteStylesHostAdapter } from "../src/editing-site-styles.js";
 import type { CmsStore } from "./managed-cms-store.js";
 import type { ManagedActor, ManagedD1 } from "./managed-sites.js";
 import { readPageSource, type PageSourceRow } from "./managed-page-source.js";
@@ -211,9 +212,15 @@ async function pageUsages(store: CmsStore, access: Access, styleKind: "token" | 
   return [...usages.values()];
 }
 
+const styleLabel = (kind: EditingSiteStyleKind) => kind === "token" ? "トークン" : "文字スタイル";
+function definesStyle(styles: SiteStyles, kind: EditingSiteStyleKind, name: string): boolean {
+  const definitions = kind === "token" ? styles.tokens : styles.textStyles;
+  return !!definitions && Object.hasOwn(definitions, name);
+}
+
 function applyEdits(current: SiteStyles, input: EditingSiteStylesEditRequest): { readonly styles: SiteStyles; readonly changed: boolean } {
   let styles: SiteStyles = parseSiteStylesWithFrame(current);
-  for (const edit of input.edits) {
+  for (const [index, edit] of input.edits.entries()) {
     if (edit.type === "frame") {
       const { frame: previous, ...rest } = styles, frame = { ...previous };
       if (edit.value === null) delete frame[edit.locale]; else frame[edit.locale] = edit.value;
@@ -238,16 +245,20 @@ function applyEdits(current: SiteStyles, input: EditingSiteStylesEditRequest): {
       continue;
     }
     if (edit.type === "rename") {
+      if (!definesStyle(styles, edit.styleKind, edit.from))
+        throw new SiteStylesEditError("validation_failed", `名前を変える${styleLabel(edit.styleKind)}がありません。`, `$.edits[${index}].from`);
+      if (definesStyle(styles, edit.styleKind, edit.to))
+        throw new SiteStylesEditError("validation_failed", `同じ名前の${styleLabel(edit.styleKind)}がすでにあります。`, `$.edits[${index}].to`);
       styles = renameSiteStyle(styles, edit.styleKind, edit.from, edit.to);
       continue;
     }
+    if (!definesStyle(styles, edit.styleKind, edit.name))
+      throw new SiteStylesEditError("validation_failed", `消す${styleLabel(edit.styleKind)}がありません。`, `$.edits[${index}].name`);
     if (edit.styleKind === "token") {
-      if (!styles.tokens || !Object.hasOwn(styles.tokens, edit.name)) throw new Error("site style does not exist");
       const tokens = { ...styles.tokens };
       delete tokens[edit.name];
       styles = { ...styles, tokens };
     } else {
-      if (!styles.textStyles || !Object.hasOwn(styles.textStyles, edit.name)) throw new Error("site style does not exist");
       const textStyles = { ...styles.textStyles };
       delete textStyles[edit.name];
       styles = { ...styles, textStyles };
@@ -263,7 +274,8 @@ function applyEdits(current: SiteStyles, input: EditingSiteStylesEditRequest): {
 export async function putManagedSiteStyles(store: CmsStore, siteId: string, styles: SiteStyles, known: ReadonlySet<string> = new Set()): Promise<{
   readonly version: string; readonly key: string; readonly digest: string; readonly bytes: number; readonly parts: ReadonlySet<string> }> {
   const parsed = parseSiteStylesWithFrame(styles), encoder = new TextEncoder();
-  if (encoder.encode(JSON.stringify(parsed)).byteLength > MAX_STYLE_BYTES) throw new Error("managed site styles exceed size limit");
+  if (encoder.encode(JSON.stringify(parsed)).byteLength > MAX_STYLE_BYTES)
+    throw new SiteStylesEditError("validation_failed", `共通スタイル（共通の枠・フォントを含む）が上限の ${MAX_STYLE_BYTES / 1024 / 1024} MiB を超えます。`);
   const parts: Record<string, string> = {}, bodies = new Map<string, Uint8Array>();
   for (const [name, value] of splitStyleParts(parsed)) {
     const body = encoder.encode(JSON.stringify(value)), digest = await sha256(body);
@@ -312,7 +324,8 @@ export function managedSiteStylesAdapter(store: CmsStore, projectId: string): Ed
       }
       const styles = parseSiteStylesWithFrame(applied.styles);
       const object = await putManagedSiteStyles(store, siteId, styles, new Set(currentParts?.values() ?? []));
-      if (state.retained_bytes + object.bytes > MAX_RETAINED_STYLE_BYTES) throw new Error("managed site styles retained size limit exceeded");
+      if (state.retained_bytes + object.bytes > MAX_RETAINED_STYLE_BYTES)
+        throw new SiteStylesEditError("quota_exceeded", `共通スタイルの保存の容量が上限の ${MAX_RETAINED_STYLE_BYTES / 1024 / 1024} MiB を超えます。`);
       const scope = accessSql(access, "managed_site_styles", 8);
       const result = await store.db.prepare(`UPDATE managed_site_styles
         SET draft_version = ?1, draft_key = ?2, draft_digest = ?3, retained_bytes = retained_bytes + ?4,

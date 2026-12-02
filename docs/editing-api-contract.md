@@ -28,7 +28,7 @@ Kamakura の Studio GUI は editor snapshot profile から共通APIでページs
 | `pages.release-set` | POST | `/sites/{siteId}/operations/pages.release-set` | `pages.publish` per target | the exact plan's site, operation ID, confirmation token and items | `{ status: "completed" | "publishing", operationId, items: [...] }` |
 | `pages.release-set-status` | GET | `/sites/{siteId}/operations/pages.release-set-status/{operationId}` | `pages.read` | site / operation ID | `{ status, operationId, ... }` |
 | `pages.catalog` | GET | `/sites/{siteId}/operations/pages.catalog` | `pages.read` | site ID | `{ version, pages }` |
-| `pages.change` | POST | `/sites/{siteId}/operations/pages.change` | `pages.publish` | `{ expectedVersion, change }` | `{ status: "applied", page }` |
+| `pages.change` | POST | `/sites/{siteId}/operations/pages.change` | `pages.publish` | `{ expectedVersion, change }` | `{ status: "applied", page }`。直せる誤りは 422 `validation_failed` と `field`・`reason` |
 | `pages.change-prepare` | POST | `/sites/{siteId}/operations/pages.change-prepare` | `pages.publish` | `{ expectedVersion, operationId, change }` | `{ plan }` |
 | `pages.change-apply` | POST | `/sites/{siteId}/operations/pages.change-apply` | `pages.publish` | `{ expectedVersion, operationId, confirmationToken, change }` | `{ status: "applied", operationId, page }` |
 | `site.breakpoints.read` | GET | `/sites/{siteId}/operations/site.breakpoints.read` | `site.settings.read` | site ID | `{ settings, version }` |
@@ -37,7 +37,7 @@ Kamakura の Studio GUI は editor snapshot profile から共通APIでページs
 | `site.live-preview.issue` | POST | `/sites/{siteId}/operations/site.live-preview.issue` | `site.settings.write`（オーナー） | `{ expectedVersion }` | `{ status: "issued", enabled: true, version, url, issuedAt, issuedBy }` |
 | `site.live-preview.disable` | POST | `/sites/{siteId}/operations/site.live-preview.disable` | `site.settings.write`（オーナー） | `{ expectedVersion }` | `{ status: "disabled", enabled: false, version }` |
 | `site.styles.read` | GET | `/sites/{siteId}/operations/site.styles.read` | `site.settings.read` | site ID | `{ draft: { version, styles }, published: { version, styles } }` |
-| `site.styles.edit` | PUT | `/sites/{siteId}/operations/site.styles.edit` | `site.settings.write` | `{ expectedVersion, edits }` | `saved` または `{ status: "referenced", usages }` |
+| `site.styles.edit` | PUT | `/sites/{siteId}/operations/site.styles.edit` | `site.settings.write` | `{ expectedVersion, edits }` | `saved` または `{ status: "referenced", usages }`。直せる誤りは 422 `validation_failed` と `reason`（分かれば `path`）、保持容量の超過は 409 `quota_exceeded` |
 | `site.styles.publish` | POST | `/sites/{siteId}/operations/site.styles.publish` | `site.settings.write` + site-wide `pages.publish` | `{ expectedDraftVersion, expectedPublishedVersion }` | `{ status: "published", version, styles }` |
 | `site.publication-changes` | GET | `/sites/{siteId}/operations/site.publication-changes` | `pages.read` | site ID | `{ version, changes }` |
 | `site.publish` | POST | `/sites/{siteId}/operations/site.publish` | `pages.publish` | `{ expectedVersion }`（取込だけ `scope: "migration-pages"` / `"migration-finalize"`） | `{ status: "released", urls, elapsedMs, warnings }` |
@@ -111,7 +111,7 @@ release-setはページとcomponents/presentationの版だけを固定します�
 
 `site.live-preview.*` は Studio 内サイトの下書きを共有するリンクを管理します。対応ホストだけが discover に載せ、発行・無効化はオーナーに限ります。無効のとき `url` は `null`、発行履歴が無い場合は `issuedAt` と `issuedBy` も `null` です。`version` と `expectedVersion` は 0 以上の安全な整数です。発行と無効化は読み取りで得た版を比較し、競合時は HTTP 409 `version_conflict` を返します。発行するたびに新しいリンクができ、前のリンクはすぐ無効になります。読み取りと発行が返す URL は、知っている人なら下書きを閲覧できる共有リンクです。初回の GET は query の bearer token を HttpOnly・Secure・SameSite=Strict cookie に移し、clean URL へリダイレクトします。Studio release は Worker invocation log の query string redaction を有効にします。リンクの失効までは、cookie のある同一ブラウザーでサイト内のページを移動できます。
 
-`site.styles.read` はdraft/publishedの2状態を返します。`site.styles.edit` はdraft versionをCASし、set/delete/rename/frameを一つのtransactionで適用します。renameは全参照を同時に書き換え、参照中のdeleteは書き込まず利用箇所を返します。変更後のsite styles検証に失敗した場合は422 `validation_failed` で保存しません。`site.styles.publish` はdraft/publishedの両versionを照合し、サイトのpublished pointerを一度に切り替えます。ページごとのstyle版、publication epoch、migration fenceはありません。Studio-native はこの操作を提供せず、styles の draft をサイトの公開（`site.publish`）でほかの変更と一緒に出します（ホストの adapter は `siteStyles.publish` を省略できます）。
+`site.styles.read` はdraft/publishedの2状態を返します。`site.styles.edit` はdraft versionをCASし、set/delete/rename/frameを一つのtransactionで適用します。renameは全参照を同時に書き換え、参照中のdeleteは書き込まず利用箇所を返します。利用者が直せる誤り（変更後のsite styles検証の失敗、存在しない名前の削除・rename、rename先の名前の重複、大きさの上限の超過）は422 `validation_failed` と `reason`（入力値を含まない理由）・分かれば `path`（例 `$.edits[2].name`）を返し、保存しません。保持容量の超過は409 `quota_exceeded` と `reason` です。ホストの adapter は `SiteStylesEditError`（`code`・`status`・`reason`・`path`）を投げ、editing API が一度だけ HTTP に写します。保存先の読込みの不整合（digest の不一致・オブジェクトが無い）は503 `host_failure` です。`site.styles.publish` はdraft/publishedの両versionを照合し、サイトのpublished pointerを一度に切り替えます。ページごとのstyle版、publication epoch、migration fenceはありません。Studio-native はこの操作を提供せず、styles の draft をサイトの公開（`site.publish`）でほかの変更と一緒に出します（ホストの adapter は `siteStyles.publish` を省略できます）。
 
 `site.publication-history` はサイトの公開版、日時、実行者、変更URLを返します。古い履歴では実行者や変更URLが記録されていないことがあります。`site.publication-rollback` は `expectedVersion` を比較して、選んだ不変manifestへのポインターを一度で切り替えます。追加応答項目はクライアントが使うフィールドを壊さない限り無視します。
 
@@ -119,9 +119,9 @@ release-setはページとcomponents/presentationの版だけを固定します�
 
 Studio が管理するサイトでは、対象 Site の `pages.publish` を委任されたサービスがサイトの公開履歴を取得し、公開版を復元できます。
 
-`pages.catalog` は管理可能なページと一覧のopaque versionを返します。日本語の取込ページには、同じ原文 ID の英語ページの公開版に応じて `translationStatus` が付きます。値は `untranslated`（英語未公開）、`available`（日本語公開版を元に英語公開済み）、`source-newer`（日本語公開版の方が新しい）です。Studio-native の `pages.change` は作成に一覧の版、名前・URL・公開状態の変更に `pages.read` が返した対象ページの版を使います。対象と版が一致すると一度の要求で操作を確定し、版競合なら HTTP 409 `version_conflict` を返します。変更は下書きで、公開版は切り替えません。公開中のページの URL を変えると、公開中の URL からの転送を転送一覧（下書き）に足します。どちらもサイトの公開で出ます。
+`pages.catalog` は管理可能なページと一覧のopaque versionを返します。日本語の取込ページには、同じ原文 ID の英語ページの公開版に応じて `translationStatus` が付きます。値は `untranslated`（英語未公開）、`available`（日本語公開版を元に英語公開済み）、`source-newer`（日本語公開版の方が新しい）です。Studio-native の `pages.change` は作成に一覧の版、名前・URL・公開状態の変更に `pages.read` が返した対象ページの版を使います。対象と版が一致すると一度の要求で操作を確定し、版競合なら HTTP 409 `version_conflict` を返します。URL の形・重なり・予約パス、題名、公開状態、削除の条件、URL の変更で足す転送の検査（転送一覧の上限など）に落ちたときは、HTTP 422 `validation_failed` と `field`（`title`・`path`・`change`）・`reason` を返し、何も変えません。ホストの adapter は `changePageNow` で `{ status: "invalid", field, reason }` を返します（理由の無い `invalid` は 400 `invalid_request`）。変更は下書きで、公開版は切り替えません。公開中のページの URL を変えると、公開中の URL からの転送を転送一覧（下書き）に足します。どちらもサイトの公開で出ます。
 
-`pages.change` の `{ "action": "delete", "target": {...} }` はページを削除します。対応するホストは `pageChangeActions` に `delete` を出します（Studio 内サイト）。一度も公開していない非公開のページだけを消し、公開中・一度公開したページ・ホームは `invalid_page_change` で拒否します。
+`pages.change` の `{ "action": "delete", "target": {...} }` はページを削除します。対応するホストは `pageChangeActions` に `delete` を出します（Studio 内サイト）。一度も公開していない非公開のページだけを消し、公開中・一度公開したページ・ホームは拒否します（Studio GUI の管理用 route は 400 `invalid_page_change` と `field`・`message`、editing API は 422 `validation_failed` と `field`・`reason`）。
 
 ページの名前は2つあります。カタログの `title`（`pages.change` の `update` の `title`）は一覧・文脈・パンくずに出る短い名前で、ページ文書の `title`（`pages.apply` の `title` 操作、GUI の「ページの設定」の「ページタイトル」）が公開 HTML の `<title>`・OGP・構造化データに出ます。一覧の名前を短くしても `<title>` は変わりません。
 
@@ -323,7 +323,7 @@ Cookie認証を使うホストは、write requestのCSRF境界とCORSも自分�
 - 成功・エラーの応答は、知っているキーだけを読み、未知のキーを無視します。型と範囲は、知っているキーについてだけ確かめます。CLI が出力し、次の入力に使う値（公開の計画・SEO 設定・転送など）は、知っているキーだけで作り直します。
 - discovery は知っている操作だけを読みます。未知の操作・未知のキー・`capabilities` の未知の値は無視し、知っている操作は method と path だけを照らします（`inputSchema`・`resultSchema`・`errors` の違いは問いません）。要る操作が無いときは、その操作を呼ぶ時点で 404 `not_found` と、対応していない操作名を含む `reason` を返します。
 - 公開の警告（`warnings[].code`）は、未知の code も文字列のまま受け取り、`message` を表示・出力します。未公開の変更（`site.publication-changes`）の未知の `kind` は読み飛ばし、ページの `reason` は未知の値も文字列のまま受け取ります。
-- エラーの code は、未知のものも丸めずに保ちます。本文に code が無いときだけ `request_failed` です。読める理由（`reason`・`message`・`failedUrl`・`path`・`problems`・`fields`・`index`）も保ち、`niho-edit` は code・理由・HTTP status（`httpStatus`）を出力します。
+- エラーの code は、未知のものも丸めずに保ちます。本文に code が無いときだけ `request_failed` です。読める理由（`reason`・`message`・`field`・`failedUrl`・`path`・`problems`・`fields`・`index`）も保ち、`niho-edit` は code・理由・HTTP status（`httpStatus`）を出力します。
 - ページ文書・CMS の値（`values`）・ブレークポイント設定など、読み取って保存し直すデータの中身は、従来どおり閉じた契約で確かめます。
 
 ## 安定エラー
@@ -333,11 +333,12 @@ Cookie認証を使うホストは、write requestのCSRF境界とCORSも自分�
 | `authentication_required` | 401 | 認証主体を確定できない |
 | `forbidden` | 403 | 操作権限がない |
 | `duplicate_operation` | 409 | 別の入力または計画に結び付いたoperation IDを再利用した |
+| `quota_exceeded` | 409 | ホストの保持容量の上限を超える。`site.styles.edit` では `reason` を含む |
 | `host_failure` | 503 | ホストの認証/検証context/保存adapterが一時的に失敗した |
 | `invalid_request` | 400 | path、query、JSON、PageDocument、確認・再開tokenが契約に合わない |
 | `method_not_allowed` | 405 | 操作に定義されていないmethod |
 | `not_found` | 404 | 対象または操作が存在しない |
-| `validation_failed` | 422 | ホストの値検証に失敗した。CMSでは `fields` に項目別の問題を含む。`pages.save` では、文書の検査に落ちた `path`・`reason`・分かれば `nodeId` を含む。`pages.restore` では、版を下書きに戻せない理由を `reason` に含む |
+| `validation_failed` | 422 | ホストの値検証に失敗した。CMSでは `fields` に項目別の問題を含む。`pages.save` では、文書の検査に落ちた `path`・`reason`・分かれば `nodeId` を含む。`pages.restore` では、版を下書きに戻せない理由を `reason` に含む。`pages.change` では誤りのある入力欄 `field` と `reason`、`site.styles.edit` では `reason` と分かれば `path` を含む |
 | `version_conflict` | 409 | expectedVersionが現行版と一致しない |
 | `host_contract_violation` | 502 | ホスト保存層の応答がこの契約に合わない |
 
