@@ -141,8 +141,11 @@ test("Studio の CMS は、コレクション画面で項目を開き、本文�
   assert.ok(calls.includes(`GET ${COMMON_CMS}/cms.read/posts/morning-walk`), JSON.stringify(calls));
   assert.ok(calls.includes(`GET ${CMS}/collections/posts/items/morning-walk/english-publication`));
   assert.equal(document.querySelector('[data-field="title"] input')?.value, "海辺の朝さんぽ");
-  assert.match(document.querySelector(".cw-english-publications")?.textContent ?? "", /記事ページ.*失敗（再試行可能）/su);
-  assert.equal(document.querySelector(".cw-english-publications")?.textContent.includes("cms:posts"), false);
+  // 英語版の状態は English のタブの横の小さな印。ページごとの内訳はツールチップ（#678）
+  const englishMark = document.querySelector(".cw-language-tabs .cw-english-mark");
+  assert.match(englishMark?.textContent ?? "", /失敗（再試行可能）/u);
+  assert.equal(englishMark?.textContent.includes("cms:posts"), false);
+  assert.equal(document.body.textContent.includes("状態を更新"), false);
   const prose = document.querySelector('[data-field="body"] .studio-rich-mount .ProseMirror');
   assert.ok(prose, "TipTap");
   assert.match(prose.textContent, /はじめに/u);
@@ -302,34 +305,34 @@ test("Studio-native の CMS を Dashboard から開き、下書き作成の再�
   for (const hidden of ["計画を作成・更新", "計画を適用", "利用できる操作", "名前（APIキー）", "表示位置", "選択肢ID", "画像の形", "項目追加ボタン"]) {
     assert.doesNotMatch(schemaPanel().textContent, new RegExp(hidden.replace(/[()（）]/gu, "."), "u"), `${hidden} は出さない`);
   }
-  assert.equal(byText("button", "定義を保存").disabled, true, "変更が無い間は保存できない");
+  assert.equal(byText("button", "保存").disabled, true, "変更が無い間は保存できない");
   await click(byText("button", "フィールドを追加"));
-  await click(byText("button", "定義を保存"));
+  await click(byText("button", "保存"));
   assert.equal(schemaPlanCount, 1);
   assert.equal(schemaApplyCount, 1, "確認の段階を挟まずに1回で保存する");
   assert.equal(plannedSchema.collections[0].fields.length, 3);
   const schemaApply = observed.find(({ path }) => path === "cms.schema.apply");
   assert.equal(schemaApply?.input.confirmationToken, "schema_token_1");
   assert.equal(schemaApply?.key, null, "計画の operationId と別の操作キーを送らない（送るとサーバーが 400 で拒む）");
-  assert.match(document.querySelector('[aria-label="CMS"]').textContent, /定義を保存しました/u);
+  assert.match(document.querySelector('[aria-label="CMS"]').textContent, /保存しました/u);
   const addedField = [...document.querySelectorAll('[aria-label="フィールド定義"] fieldset')].find((fieldset) => fieldset.querySelector("legend")?.textContent === "新しい項目");
   await click([...addedField.querySelectorAll("button")].find((button) => button.textContent === "削除"));
   assert.equal(document.querySelector(".studio-native-cms-impact")?.textContent, "保存すると、「新しい項目」の値はすべての項目から消えます。", "消える値はボタンの近くに出す");
-  assert.equal(byText("button", "定義を保存").disabled, false, "削除でも確認の段階は足さない");
-  await click(byText("button", "定義を保存"));
+  assert.equal(byText("button", "保存").disabled, false, "削除でも確認の段階は足さない");
+  await click(byText("button", "保存"));
   assert.equal(schemaApplyCount, 2);
   await click(byText("button", "フィールドを追加"));
 
   replacementProblemStage = 1;
-  await click(byText("button", "定義を保存"));
+  await click(byText("button", "保存"));
   assert.equal(schemaApplyCount, 2, "変換できない値があるときは保存しない");
   const replacementInputs = () => [...document.querySelectorAll('[aria-label="保存できない理由"] textarea')];
   assert.equal(replacementInputs().length, 2);
   await inputTextarea(replacementInputs()[0], "見出しの置換値");
-  await click(byText("button", "定義を保存"));
+  await click(byText("button", "保存"));
   assert.equal(replacementInputs().length, 1, "最初の問題を解決すると二つ目だけ表示する");
   await inputTextarea(replacementInputs()[0], '["タグの置換値"]');
-  await click(byText("button", "定義を保存"));
+  await click(byText("button", "保存"));
   const finalSchemaPlan = observed.filter(({ path }) => path === "cms.schema.plan").at(-1);
   assert.deepEqual(finalSchemaPlan.input.replacements, [{ collectionId: "posts", itemId: item.itemId, locale: "ja",
     values: { title: "見出しの置換値", tags: ["タグの置換値"] } }]);
@@ -340,16 +343,25 @@ test("Studio-native の CMS を Dashboard から開き、下書き作成の再�
     .find((label) => label.textContent.includes("一覧の並び順"))?.querySelector("select");
   await selectValue(ordering, "manual");
   failSchemaApplyOnce = true;
-  await click(byText("button", "定義を保存"));
+  await click(byText("button", "保存"));
   assert.equal(schemaApplyCount, 3, "適用の結果が分からないときは反映済みにしない");
   const plansBeforeRetry = schemaPlanCount;
-  await click(byText("button", "定義を保存"));
+  await click(byText("button", "保存"));
   assert.equal(schemaPlanCount, plansBeforeRetry, "送り直しでは新しい計画を作らない");
   const retriedApplies = observed.filter(({ path }) => path === "cms.schema.apply").slice(-2);
   assert.equal(retriedApplies[0].input.operationId, retriedApplies[1].input.operationId, "同じ operationId で送り直す");
   assert.equal(plannedSchema.collections[0].ordering, "manual");
   assert.equal(schemaApplyCount, 4, "一覧の並び順だけの変更も保存できる");
   assert.ok(observed.filter(({ path }) => path === "cms.schema.apply").every(({ key }) => key === null));
+
+  // 編集中の定義は、画面に戻ったときの読み直しで基準版を進めない（ほかの人の変更を消さず、保存で競合として扱う）。
+  const baseRevision = liveSchema.schemaRevision;
+  await click(byText("button", "フィールドを追加"));
+  liveSchema = { ...liveSchema, schemaRevision: "schema_external" };
+  await act(async () => { window.dispatchEvent(new window.Event("focus")); });
+  for (let attempt = 0; attempt < 10; attempt++) await flush();
+  await click(byText("button", "保存"));
+  assert.equal(observed.filter(({ path }) => path === "cms.schema.plan").at(-1).input.expectedSchemaRevision, baseRevision);
 
   await click(byText("button", "項目を追加"));
   assert.match(document.querySelector('[aria-label="CMS"]').textContent, /操作が完了しませんでした/u);
@@ -377,6 +389,12 @@ test("Studio-native の CMS を Dashboard から開き、下書き作成の再�
   assert.equal(document.querySelector('[aria-label="下書きプレビュー"] h2')?.textContent, "編集済みの下書き");
   assert.equal(observed.find(({ path }) => path === "cms.preview.read")?.input.previewId, "fixture-preview");
   assert.doesNotMatch(window.location.href, /fixture-preview/u);
+  const schedulePanel = () => document.querySelector('[role="dialog"][aria-label="日時を指定して公開"]');
+  assert.equal(schedulePanel(), null, "予約の欄は常には出さない（#678）");
+  await click(document.querySelector('button[aria-label="日時を指定して公開"]'));
+  assert.ok(schedulePanel()?.querySelector('input[type="datetime-local"]'), "▾ から予約の日時を選べる");
+  await click(document.querySelector('button[aria-label="日時を指定して公開"]'));
+  assert.equal(schedulePanel(), null);
 
   const otherRow = byText('ul[aria-label="項目一覧"] button', "別の記事 下書き");
   assert.ok(otherRow);
@@ -403,7 +421,9 @@ test("Studio-native の CMS を Dashboard から開き、下書き作成の再�
   assert.deepEqual(tagChips(), ["別"], "別項目の読込時には値を同期する");
 
   liveOtherItem = { ...liveOtherItem, revision: "rev_external", values: { title: "別の編集者が保存した内容", tags: ["外部更新"] } };
-  await click(byText("button", "一覧を更新"));
+  assert.equal(byText("button", "一覧を更新"), undefined, "状態は自動で読み直すので、更新ボタンを置かない（#678）");
+  await act(async () => { window.dispatchEvent(new window.Event("focus")); });
+  for (let attempt = 0; attempt < 10; attempt++) await flush();
   assert.equal(document.querySelector(".studio-native-cms-item input").value, "別の編集者が保存した内容");
   assert.deepEqual(tagChips(), ["外部更新"], "新しい revision の読込時には値も同期する");
   await input(document.querySelector(".studio-native-cms-item input"), "更新後に保存する内容");

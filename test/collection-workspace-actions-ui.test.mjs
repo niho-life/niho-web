@@ -290,11 +290,14 @@ test("changing a published address offers to move the old address, and publish a
   const later = await setup({ adapter: scheduled.adapter, autosaveDelay: 10, initialCollectionId: "posts", initialItemId: "p1" });
   try {
     await type(field("slug").querySelector('input[type="text"]'), "walk-later");
+    assert.equal(document.querySelector('.cw-schedule input[type="datetime-local"]'), null, "予約の欄は常には出さない（#678）");
+    await press("日時を指定して公開");
     await type(document.querySelector('.cw-schedule input[type="datetime-local"]'), "2099-11-03T10:30");
     await press("予約する");
     await flush();
     assert.equal(scheduled.named("schedule")[0].input.redirect, true);
     assert.equal(scheduled.named("schedule")[0].input.at, "2099-11-03T01:30:00.000Z");
+    assert.equal(document.querySelector('[role="dialog"][aria-label="日時を指定して公開"]'), null, "予約したら日時の欄を閉じる");
   } finally { await later.cleanup(); }
 });
 
