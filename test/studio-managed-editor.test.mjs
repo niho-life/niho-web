@@ -7,7 +7,7 @@ const bundle = await build({
   entryPoints: [new URL("../studio/managed-editor.tsx", import.meta.url).pathname],
   bundle: true, format: "esm", platform: "node", target: "node22", write: false, logLevel: "silent"
 });
-const { createManagedEditorAdapter } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
+const { createManagedEditorAdapter, notifyPublicationWrites } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
 
 test("managed editor accepts the project's custom domain alongside its shared origin", async (t) => {
   const project = {
@@ -36,4 +36,32 @@ test("managed editor accepts the project's custom domain alongside its shared or
   catalogDomains = ["https://sites.example"];
   await adapter.listPages(project.site.id, signal);
   await assert.rejects(adapter.listSites(signal), /プロジェクトのサイト情報を確認できません/u);
+});
+
+test("the editor re-reads the unpublished changes after a save, a page publication or a page change, even when it fails (#678)", async () => {
+  let notified = 0;
+  const calls = [];
+  const adapter = {
+    label: "kept",
+    listSites: async () => [], listPages: async () => [], readDocument: async () => { throw new Error("not used"); },
+    async saveDraft(request) { calls.push(["saveDraft", this.label, request]); return { status: "saved", version: "v2", revision: 2 }; },
+    async publishPageNow(request) { calls.push(["publishPageNow", this.label, request]); return { status: "conflict" }; },
+    async changePageNow() { throw new Error("rejected"); },
+    components: { label: "library", async saveLibrary(request) { calls.push(["saveLibrary", this.label, request]); return { status: "saved", version: "l2" }; } }
+  };
+  const wrapped = notifyPublicationWrites(adapter, () => { notified += 1; });
+  const signal = new AbortController().signal;
+  assert.equal(wrapped.label, "kept");
+  assert.equal(wrapped.listPages, adapter.listPages, "reads are not wrapped");
+  assert.equal(wrapped.releaseSet, undefined, "missing capabilities stay missing");
+
+  assert.deepEqual(await wrapped.saveDraft({ expectedVersion: "v1" }, signal), { status: "saved", version: "v2", revision: 2 });
+  assert.equal(notified, 1);
+  assert.deepEqual(await wrapped.publishPageNow({ expectedVersion: "v2" }, signal), { status: "conflict" });
+  assert.equal(notified, 2);
+  await assert.rejects(wrapped.changePageNow({}, signal), /rejected/u);
+  assert.equal(notified, 3, "a failed write may still have changed the list");
+  await wrapped.components.saveLibrary({ expectedVersion: "l1" }, signal);
+  assert.equal(notified, 4);
+  assert.deepEqual(calls.map(([name, owner]) => [name, owner]), [["saveDraft", "kept"], ["publishPageNow", "kept"], ["saveLibrary", "library"]]);
 });
