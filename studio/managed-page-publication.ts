@@ -1,5 +1,5 @@
 import { uniqueAssetReferences } from "../src/assets.js";
-import { parsePageDocument, type PageDocument, type PageNode } from "../src/core.js";
+import type { PageDocument, PageNode } from "../src/core.js";
 import { createBlankEmbedRegistry } from "../src/embeds.js";
 import { pageScope } from "../src/css.js";
 import { managedVerificationTags, type ManagedLocalBusinessSeo, type ManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
@@ -41,16 +41,15 @@ function prefixedNodes(nodes: readonly PageNode[], prefix: string): PageNode[] {
     return { ...node, ...(attrs ? { attrs } : {}), children: prefixedNodes(node.children, prefix) };
   });
 }
-function prefixedDocument(document: PageDocument, prefix: string, siteStyles?: SiteStyles): PageDocument {
+/** 検証済みの文書の root-relative な URL に接頭辞を付ける。枠の有無によらず、文書を document API で読み直さない。 */
+function prefixedDocument(document: PageDocument, prefix: string): PageDocument {
   const meta = document.meta && structuredClone(document.meta);
   const copy = { ...document, ...(meta ? { meta } : {}), body: prefixedNodes(document.body, prefix) };
   if (copy.meta?.favicon?.startsWith("/") && !copy.meta.favicon.startsWith("//")) copy.meta.favicon = `${prefix}${copy.meta.favicon}`;
   if (copy.meta?.ogImage && "src" in copy.meta.ogImage && copy.meta.ogImage.src.startsWith("/") && !copy.meta.ogImage.src.startsWith("//")) {
     copy.meta.ogImage.src = `${prefix}${copy.meta.ogImage.src}`;
   }
-  // frame がある場合は、直前までに検証済みのページと枠を composeSiteFrame が結合した文書。
-  // overlay の runtime 属性を含む生成済みの枠を document API へ再投入しない。
-  return siteStyles?.frame?.[document.locale] ? copy : parsePageDocument(copy, managedBlockContracts, siteStyles ? { siteStyles } : {});
+  return copy;
 }
 function escapeAttribute(value: string): string { return value.replace(/[&<>"']/gu, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!); }
 const PUBLIC_SYSTEM_FONT_STYLE = '<style>html{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Hiragino Sans","Yu Gothic","Meiryo",sans-serif}</style>';
@@ -258,7 +257,10 @@ function managedPageHreflang(locale: string, path: string, origin: string, prefi
   return tags.join("");
 }
 
-/** Render one page of the immutable publication. */
+/**
+ * Render one page of the immutable publication.
+ * `document` は検証済みの文書（保存した文書の読込み・CMS の結び付けの解決で検証し、枠は composeSiteFrame で合成済み）。ここでは読み直さない。
+ */
 export async function renderManagedPage(input: {
   readonly document: PageDocument;
   readonly policy: ManagedPublicPolicy;
@@ -292,7 +294,7 @@ export async function renderManagedPage(input: {
   const { document, policy, origin, prefix, path, alternatePath, publicPath, siteName, embeds, forceNoindex, catalog } = input;
   // 同じ Site のリンクと言語切替を、このページの言語の公開ページへ合わせてから接頭辞を付ける。
   const localized = catalog ? localizeSiteLinks(document, { path: alternatePath, origin, routes: catalog.localizedRoutes }) : document;
-  const plan = planManagedPublicRender(prefixedDocument(localized, prefix, input.siteStyles), policy, origin, embeds, input.assets, input.imageResizeOrigin, input.imageDimensions);
+  const plan = planManagedPublicRender(prefixedDocument(localized, prefix), policy, origin, embeds, input.assets, input.imageResizeOrigin, input.imageDimensions);
   const rendered = plan.document;
   // Validate the document path before projecting canonical and OpenGraph URLs onto the shared prefix.
   const resolved = resolvePageMetadata({ document: rendered, domain: origin, path, visibility: "public", assets: plan.assets });
@@ -305,9 +307,9 @@ export async function renderManagedPage(input: {
   const fontSources = pageFonts.sources;
   const fontStylesheet = siteFonts?.digest && pageFonts.external ? { digest: siteFonts.digest, css: siteFonts.css } : null;
   const hasFrame = !!input.siteStyles?.frame?.[rendered.locale] && !rendered.meta?.withoutSiteFrame;
-  const [serverRenderer, frameRenderer, alternates, runtime] = await Promise.all([
-    import("../src/server.js"),
-    input.siteStyles?.frame?.[rendered.locale] ? import("./managed-page-renderer.js") : Promise.resolve(undefined),
+  const [{ renderManagedPageBody }, alternates, runtime] = await Promise.all([
+    // 描画器は動的に読み、ページを描かない Worker の route では react-dom/server を読み込まない。
+    import("../src/managed-page-body.js"),
     managedPageHreflang(document.locale, alternatePath, origin, prefix,
       metadata.robots === "noindex, nofollow", input.includeCandidate ? document : undefined,
       catalog ? () => catalog.alternates(document.locale, alternatePath) : undefined),
@@ -323,14 +325,9 @@ export async function renderManagedPage(input: {
   const head = renderPageHead(metadata) + plan.preloads + alternates + managedVerificationTags(policy.seo)
     + managedStructuredData(rendered, publicUrl, origin, prefix, siteName, policy.seo, detail, breadcrumb, localizedPathIdentity(rendered.locale, alternatePath) === "/",
       input.inputs ? () => input.inputs!.localBusiness() : undefined);
-  const renderOptions = { blankEmbeds: createBlankEmbedRegistry({ parentOrigin: origin, entries: [], frameOrigins: policy.frameOrigins }), assets: plan.assets,
-    imageHints: plan.imageHints,
-    ...(input.siteStyles ? { siteStyles: input.siteStyles } : {}) };
-  const body = frameRenderer
-    // Pages and frame were validated before composition. Keep the trusted renderer behind a dynamic import so
-    // Worker routes that do not render pages do not eagerly load react-dom/server into the Worker bundle.
-    ? frameRenderer.renderManagedPageFrameToHtml({ document: rendered, blocks: managedPublicBlocks, ...renderOptions, siteStyles: input.siteStyles! })
-    : serverRenderer.renderPageToHtml(rendered, managedPublicBlocks, renderOptions);
+  // 枠の有無によらず、編集画面のキャンバスと同じ描画器で描く。
+  const body = renderManagedPageBody(rendered, { blocks: managedPublicBlocks, siteStyles: input.siteStyles, assets: plan.assets, imageHints: plan.imageHints,
+    blankEmbeds: createBlankEmbedRegistry({ parentOrigin: origin, entries: [], frameOrigins: policy.frameOrigins }) });
   const frameOverlayStyle = frameOverlays.length ? `<style>${presentationOverlayCss("[data-nw-frame]")}</style>` : "";
   // 編集画面のキャンバスと同じく body の余白は 0。枠のあるページは移行元と同じ reset で描く。
   const scope = `[data-nw-scope="${pageScope(rendered)}"]`;

@@ -7,7 +7,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { EDITING_OPERATIONS } from "@niho/web/editing-api";
+import { renderPageToHtml } from "@niho/web/server";
 import { canonicalJson } from "../cli/niho-edit-sync.mjs";
+import { parseSiteStyles } from "../dist/site-styles.js";
 import { schema, seed } from "./collection-fixtures.mjs";
 
 const cliPath = fileURLToPath(new URL("../cli/niho-edit.mjs", import.meta.url));
@@ -471,6 +473,10 @@ test("check validates locally, warns about large pages, and renders reference HT
   const rendered = await readFile(join(output, locale, "home.html"), "utf8");
   assert.match(rendered, /data-nw-block="booking-panel"/u);
   assert.match(rendered, /<h1/u);
+  // 公開ページと同じ描画の関数で描く。以前の PageRenderer（公開用の parser で読み直す）と同じ本文になる。
+  const placeholders = { "booking-panel": { props: { title: { type: "string" } }, component: () => null } };
+  const siteStyles = parseSiteStyles(await ws.readJson("site/styles.json"));
+  assert.ok(rendered.includes(`<body>${renderPageToHtml(home, placeholders, { siteStyles })}</body>`));
   assert.equal(check.result.html.length, 1);
   await assert.rejects(readFile(join(output, locale, "about.html")), "a page with errors is not rendered");
 
