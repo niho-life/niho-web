@@ -228,7 +228,7 @@ test("documents with instances require a same-site library and validate referenc
   const parse = (props, component = "navbar") => parsePageDocument(page([instance("nav1", component, { props })]), {}, { components });
   for (const [props, pattern, component] of [
     [{ aboutHref: "javascript:alert(1)" }, /^\$\.body\[0\]\.props\.aboutHref: unsafe URL$/],
-    [{ aboutHref: "http://example.com" }, /props\.aboutHref: unsafe URL/],
+    [{ aboutHref: "ftp://example.com" }, /props\.aboutHref: unsafe URL/],
     [{ aboutLabel: "x".repeat(4097) }, /props\.aboutLabel: invalid string/],
     [{ aboutLabel: 1 }, /props\.aboutLabel: invalid string/],
     [{ image: "data:image/png;base64,AAAA" }, /props\.image: unsafe URL/, "card"],
