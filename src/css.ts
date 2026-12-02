@@ -218,7 +218,9 @@ export function sameCanvasCssShape(previous: PageDocument, next: PageDocument): 
       if (nextNode.type === "text" || previousNode.type !== nextNode.type || previousNode.id !== nextNode.id || !sameStyle(previousNode.style, nextNode.style)) return false;
       if (previousNode.type === "element" && nextNode.type === "element") {
         // 埋め込みの有無で、埋め込みの箱の既定の規則（cssForDocument）が増減する。
-        if (previousNode.tag !== nextNode.tag || !previousNode.embed !== !nextNode.embed || !sameNodes(previousNode.children, nextNode.children)) return false;
+        const contentsDetails = (node: typeof previousNode) => node.tag === "details" && node.style?.base?.display === "contents";
+        if (previousNode.tag !== nextNode.tag || !previousNode.embed !== !nextNode.embed || contentsDetails(previousNode) !== contentsDetails(nextNode)
+          || !sameNodes(previousNode.children, nextNode.children)) return false;
       } else if (previousNode.type === "component" && nextNode.type === "component") {
         const leftSlots = previousNode.slots ?? {}, rightSlots = nextNode.slots ?? {};
         if (!sameKeys(leftSlots, rightSlots) || Object.keys(leftSlots).some((slot) => !sameStyle(leftSlots[slot], rightSlots[slot]))) return false;
@@ -305,6 +307,11 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
       const selector = `${scope} ${owner}[data-nw-node="${node.id}"]`;
       // The UA content wrapper is a flex item in modern details; fill the authored box.
       if (node.type === "element" && node.tag === "details") rules.push(`${selector}::details-content{width:100%;min-width:0;}`);
+      // display:contents の details は、中身の箱も contents にして親の配置に並べる。閉じているときの中身はここで隠す
+      // （中身の箱が contents だと、ブラウザの既定では隠れない）。
+      if (node.type === "element" && node.tag === "details" && node.style?.base?.display === "contents") {
+        rules.push(`${selector}::details-content{display:contents;}`, `${selector}:not([open])>:not(summary){display:none!important;}`);
+      }
       const isolatedBackground = [node.style?.base, ...(node.style?.responsive ?? []).map((entry) => entry.declarations)]
         .some((values) => values?.backgroundFilter !== undefined);
       const boxDeclarations = (values: StyleDeclarations, tier: CanvasValueTier) => {
