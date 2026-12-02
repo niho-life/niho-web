@@ -489,16 +489,15 @@ test("height auto is shown once in the size control", async () => {
   } finally { await app.cleanup(); }
 });
 
-test("tier summary keeps its editing tier and displayed width readable", async () => {
+test("the tier band names the tier of the shown width in one line", async () => {
   const app = await setup();
   try {
     await tool("レイヤー"); await clickLayer("hero");
-    const summary = document.querySelector(".e-tier-details > summary");
-    assert.match(summary.textContent, /編集\s*基本/u);
-    assert.match(summary.textContent, /表示\s*1280px/u);
-    assert.doesNotMatch(summary.textContent, /PC 1280px〜/u);
-    assert.ok(summary.textContent.includes("段・範囲"));
-    assert.match(summary.querySelector(".e-tier-summary > span:nth-child(2)").title, /PC 1280px〜/u);
+    const band = document.querySelector(".e-tierbar");
+    assert.equal(band.textContent, "PC 1280px〜 を編集中");
+    assert.equal(band.getAttribute("role"), "status");
+    assert.ok(band.title.includes("狭い幅で別の値を指定していない欄にも使います"));
+    assert.equal(document.querySelector(".e-tier-details"), null);
   } finally { await app.cleanup(); }
 });
 

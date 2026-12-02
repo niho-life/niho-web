@@ -59,9 +59,12 @@ export function slotOperations(document: PageDocument, path: NodePath, slot: str
   });
 }
 /** slotOperations の結果を 1 回の履歴として apply する。 */
-export function applyToSlot(document: PageDocument, path: NodePath, slot: string, blocks: EditorBlockRegistry, operation: EditorOperation, apply: (operations: readonly EditorOperation[]) => string | undefined): string | undefined {
-  const operations = slotOperations(document, path, slot, blocks, operation);
-  return typeof operations === "string" ? operations : operations.length ? apply(operations) : undefined;
+export function applyToSlot(document: PageDocument, path: NodePath, slot: string, blocks: EditorBlockRegistry, operation: EditorOperation | readonly EditorOperation[], apply: (operations: readonly EditorOperation[]) => string | undefined): string | undefined {
+  const converted = (Array.isArray(operation) ? operation : [operation as EditorOperation]).map((entry) => slotOperations(document, path, slot, blocks, entry));
+  const problem = converted.find((entry): entry is string => typeof entry === "string");
+  if (problem) return problem;
+  const operations = converted.flatMap((entry) => typeof entry === "string" ? [] : entry);
+  return operations.length ? apply(operations) : undefined;
 }
 
 /** 押した行・ボタンが消えてフォーカスを失ったときだけ、次に操作する要素へ移す。キャンバスから選んだときは動かさない。 */
@@ -94,7 +97,7 @@ function replaceAt(nodes: readonly PageNode[], path: NodePath, next: PageNode): 
   return nodes.map((node, at) => at !== index ? node : !rest.length ? next : node.type === "element" ? { ...node, children: replaceAt(node.children, rest, next) } : node);
 }
 /** StyleInspector に渡す、エディターの段・表示幅・入力中の状態。fieldKey は領域ごとに分ける。 */
-export type SlotStyleContext = Pick<StyleInspectorProps, "tiers" | "tier" | "setTier" | "range" | "setRange" | "width" | "setWidth" | "pending" | "fieldKey" | "disabled" | "tierLocked" | "tab">;
+export type SlotStyleContext = Pick<StyleInspectorProps, "tiers" | "tier" | "width" | "setWidth" | "pending" | "fieldKey" | "disabled" | "tab">;
 /**
  * 選んだ表示領域の設定。見た目は StyleInspector を領域の見た目で使い（ブロックの style を領域の style に置き換えた文書とノード、
  * styleProperties を領域の style にした registry）、操作は slotStyle へ写す。text は表示用の文字だけ、data は理由と正本だけを示す。

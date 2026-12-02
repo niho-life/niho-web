@@ -169,10 +169,11 @@ async function cmsLocalizationViews(store: CmsStore, site: Site): Promise<CmsLoc
   return views.filter((view): view is CmsLocalizationView => view !== null);
 }
 
+/** 一覧の「公開中」は、公開中の版（公開 manifest）が使う CMS release の項目で決める。サイト全体の復元の後も公開ページと食い違わない。 */
 async function editorContext(store: CmsStore, site: Site, capability: CmsCapability) {
-  const [current, jobs] = await Promise.all([currentSnapshot(store, site), store.jobs(site, capability)]);
+  const [published, jobs] = await Promise.all([managedCmsPublicationBase(store, site.siteId, site.state.locale), store.jobs(site, capability)]);
   return {
-    current,
+    current: published.snapshot, publishedAt: published.publishedAt,
     jobs: jobs.map((job) => ({ id: job.id, kind: job.kind, at: iso(job.scheduled_at),
       payload: JSON.parse(job.payload_json) as Extract<JobPayload, { releaseId: string }> }))
   };
@@ -188,7 +189,7 @@ function workspaceItem(site: Site, item: CmsItemRevision, meta: ItemMeta, contex
     && (job.payload.pins.includes(cmsItemKey(item)) || selected !== undefined));
   const subtitle = collection.subtitleField === null ? null : item.values[collection.subtitleField];
   const entry = cmsWorkspaceItem(site.state.schema, item, {
-    draftRevision: item.revision, publishedRevision: selected?.revision ?? null, publishedAt: selected ? site.state.current?.at ?? null : null,
+    draftRevision: item.revision, publishedRevision: selected?.revision ?? null, publishedAt: selected ? context.publishedAt : null,
     deliveryState: pending ? { state: "pending", releaseId: pending.payload.releaseId } : { state: "idle" },
     schedule: schedule ? { id: schedule.id, at: schedule.at, state: "scheduled" } : null, tombstone: null
   }, { subtitle: typeof subtitle === "string" && subtitle ? subtitle : null, imageUrl: null,

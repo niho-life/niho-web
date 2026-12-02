@@ -154,7 +154,7 @@ export function diffDocuments(before: PageDocument, after: PageDocument, options
 
 export type EditorRevisionKind = "draft" | "autosave" | "snapshot" | "publish" | "rollback";
 export type EditorRevisionOperationType = "text" | "attribute" | "booleanAttribute" | "formChoices" | "formCompletionPage" | "icon" | "tag" | "prop"
-  | "style" | "resize" | "styles" | "styleRange" | "token" | "textStyle" | "nodeTextStyle" | "state" | "appear" | "motionPreset"
+  | "style" | "resize" | "styles" | "styleRange" | "token" | "tokenReplace" | "textStyle" | "nodeTextStyle" | "state" | "appear" | "motionPreset"
   | "hidden" | "title" | "add" | "addMany" | "replaceChildren" | "image" | "video" | "embedSource" | "embedTitle" | "loopBox"
   | "background" | "replaceAsset" | "duplicate" | "remove" | "move" | "instanceProp" | "detach" | "slotStyle" | "restore" | "meta";
 /** 値を含めず、操作種別と対象だけを表示する版履歴の要約。 */
@@ -172,7 +172,7 @@ export type EditorRevisionEntry = {
 };
 export type EditorRevisionPage = { entries: readonly EditorRevisionEntry[]; next?: string };
 const revisionKinds: readonly string[] = ["draft", "autosave", "snapshot", "publish", "rollback"];
-const revisionOperationTypes: readonly string[] = ["text", "attribute", "booleanAttribute", "formChoices", "formCompletionPage", "icon", "tag", "prop", "style", "resize", "styles", "styleRange", "token", "textStyle", "nodeTextStyle", "state", "appear", "motionPreset", "hidden", "title", "add", "addMany", "replaceChildren", "image", "video", "embedSource", "embedTitle", "loopBox", "background", "replaceAsset", "duplicate", "remove", "move", "instanceProp", "detach", "slotStyle", "restore", "meta"];
+const revisionOperationTypes: readonly string[] = ["text", "attribute", "booleanAttribute", "formChoices", "formCompletionPage", "icon", "tag", "prop", "style", "resize", "styles", "styleRange", "token", "tokenReplace", "textStyle", "nodeTextStyle", "state", "appear", "motionPreset", "hidden", "title", "add", "addMany", "replaceChildren", "image", "video", "embedSource", "embedTitle", "loopBox", "background", "replaceAsset", "duplicate", "remove", "move", "instanceProp", "detach", "slotStyle", "restore", "meta"];
 const control = /[\u0000-\u001f\u007f]/u;
 const plain = (value: unknown, max: number, min = 0): value is string => typeof value === "string" && value.length >= min && value.length <= max && !control.test(value);
 const displayName = (value: unknown): value is string => plain(value, 120) && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(value);

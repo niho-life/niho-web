@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { applyKamakuraSiteImport, finalizeKamakuraSiteImport, prepareKamakuraSiteImport } from "../scripts/import-kamakura-site.mjs";
 import { JSDOM } from "jsdom";
+import { createElement } from "react";
 import { EDITING_OPERATIONS } from "@niho/web/editing-api";
 import { parseLocalizationItemResult, parseLocalizationListResult, parseLocalizationOverviewResult } from "../dist/localization-workspace-model.js";
 import { cmsLocalizationItemKey } from "@niho/web/cms-v2";
@@ -33,7 +34,7 @@ const migrationDirectory = new URL("../studio/migrations/", import.meta.url);
 const migrations = await Promise.all((await readdir(migrationDirectory)).filter((name) => name.endsWith(".sql")).sort().map((name) => readFile(new URL(name, migrationDirectory), "utf8")));
 const bundle = await build({
   stdin: {
-    contents: 'export { default } from "./studio/worker.ts"; export { publishedSiteRequest } from "./studio/managed-publication.ts"; export { managedCmsApi } from "./studio/managed-cms.ts"; export { CmsStore } from "./studio/managed-cms-store.ts"; export { releaseImpacts } from "./studio/managed-cms-release.ts"; export { initializePublicNihoEmbeds } from "./studio/public-niho-embeds.ts"; export { managedPublicBlocks, planManagedPublicRender } from "./studio/managed-public-policy.ts"; export { renderManagedPage } from "./studio/managed-page-publication.ts"; export { emptyManagedPublicPolicy } from "./studio/managed-embed-contract.ts"; export { inspectManagedHtmlSeo } from "./src/managed-html-seo-checks.ts"; export { readImageDimensions, studioAssetDimensions } from "./studio/managed-assets.ts"; export { managedFontText } from "./studio/managed-public-fonts.ts";',
+    contents: 'export { default } from "./studio/worker.ts"; export { publishedSiteRequest } from "./studio/managed-publication.ts"; export { managedCmsApi } from "./studio/managed-cms.ts"; export { CmsStore } from "./studio/managed-cms-store.ts"; export { releaseImpacts } from "./studio/managed-cms-release.ts"; export { initializePublicNihoEmbeds } from "./studio/public-niho-embeds.ts"; export { managedPublicBlocks, planManagedPublicRender } from "./studio/managed-public-policy.ts"; export { renderManagedPage } from "./studio/managed-page-publication.ts"; export { emptyManagedPublicPolicy } from "./studio/managed-embed-contract.ts"; export { inspectManagedHtmlSeo } from "./src/managed-html-seo-checks.ts"; export { readImageDimensions, studioAssetDimensions } from "./studio/managed-assets.ts"; export { managedFontText } from "./studio/managed-public-fonts.ts"; export { readPublishedEdition } from "./studio/managed-edition.ts";',
     resolveDir: fileURLToPath(new URL("..", import.meta.url))
   },
   bundle: true, format: "esm", platform: "node", target: "node22", write: false,
@@ -41,7 +42,7 @@ const bundle = await build({
   banner: { js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(`${process.cwd()}/studio-worker-test.mjs`);' }
 });
 const { default: worker, publishedSiteRequest, managedCmsApi, CmsStore, initializePublicNihoEmbeds, managedPublicBlocks, planManagedPublicRender, emptyManagedPublicPolicy,
-  renderManagedPage, inspectManagedHtmlSeo, releaseImpacts, readImageDimensions, studioAssetDimensions, managedFontText } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
+  renderManagedPage, inspectManagedHtmlSeo, releaseImpacts, readImageDimensions, studioAssetDimensions, readPublishedEdition, managedFontText } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const jwk = { ...publicKey.export({ format: "jwk" }), kid: "managed-test", alg: "RS256", use: "sig" };
 
@@ -251,7 +252,7 @@ test("managed public HTML uses a local system font stack without web font reques
   assert.doesNotMatch(rendered.contentSecurityPolicy + rendered.html, /google|gtag/u);
 });
 
-test("managed public HTML links one versioned site font stylesheet only on pages that use its families", async () => {
+test("managed public HTML links the site font stylesheet only on pages that use its families", async () => {
   const face = (family, url, extra = {}) => ({ family, sources: [{ url, format: "woff2" }], ...extra });
   const siteStyles = {
     tokens: { body: { type: "fontFamily", value: "KS Maru L, sans-serif" } },
@@ -280,7 +281,7 @@ test("managed public HTML links one versioned site font stylesheet only on pages
     '@font-face{font-family:"Lato";src:url("https://media.example.test/fonts/lato/c3-lato.woff2") format("woff2");}'
   ].join("\n"));
   assert.equal(stylesheet.digest, createHash("sha256").update(stylesheet.css).digest("hex"));
-  assert.ok(rendered.html.includes(`<link rel="stylesheet" href="/s/fonts/_niho/fonts-${stylesheet.digest}.css">`));
+  assert.ok(rendered.html.includes(`<link rel="stylesheet" href="/s/fonts/_niho/fonts-${stylesheet.digest}.css"></body>`));
   assert.doesNotMatch(rendered.html, /@font-face/u);
   const csp = rendered.contentSecurityPolicy.split("; ");
   // CSS はサイト共通でも、font-src はページが参照する family（KS Maru L・Nunito）のディレクトリだけ。Lato の分は開けない。
@@ -375,8 +376,16 @@ testWithD1("managed site styles persist per site, publish by pointer, and block 
 
   const editorPath = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`;
   const page = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${editorPath}/home`), 200);
-  page.document.body[0].style = { ...(page.document.body[0].style ?? {}), base: { ...(page.document.body[0].style?.base ?? {}), color: { token: "brand" } } };
-  await body(await h.send(MANAGEMENT_ORIGIN, "PUT", `${editorPath}/home/draft`, { expectedVersion: page.version, document: page.document }), 200);
+  // ページの色（同じ値）をサイト共通の色へ寄せる（#708 の色のサイト共通化）。CLI の pages.apply の tokenReplace で付け替える。
+  page.document.tokens = { ...page.document.tokens, "old-blue": { type: "color", value: "#0055aa", label: "古い青" } };
+  page.document.body[0].style = { ...(page.document.body[0].style ?? {}), base: { ...(page.document.body[0].style?.base ?? {}), color: { token: "old-blue" } } };
+  const pageSaved = await body(await h.send(MANAGEMENT_ORIGIN, "PUT", `${editorPath}/home/draft`, { expectedVersion: page.version, document: page.document }), 200);
+  const replaced = await body(await h.send(MANAGEMENT_ORIGIN, "POST", `/api/edit/v1/sites/${site.siteId}/operations/pages.apply/home?locale=ja`,
+    { baseVersion: pageSaved.version, operationId: crypto.randomUUID(), operations: [{ type: "tokenReplace", from: "old-blue", to: "brand" }] }, { cli: true }), 200);
+  assert.equal(replaced.status, "applied");
+  const repointed = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${editorPath}/home`), 200);
+  assert.equal(repointed.document.tokens["old-blue"], undefined); assert.equal(repointed.document.tokens.brand, undefined, "the site color stays in site styles");
+  assert.deepEqual(repointed.document.body[0].style.base.color, { token: "brand" });
   const refused = await body(await h.send(MANAGEMENT_ORIGIN, "PUT", `${stylesPath(site.siteId)}.edit`, {
     expectedVersion: saved.version, edits: [{ type: "delete", styleKind: "token", name: "brand" }]
   }), 200);
@@ -479,6 +488,105 @@ test("Studio upload sizes are looked up by their public URL and by their site pa
   assert.deepEqual(await studioAssetDimensions(db, "site", undefined), []);
 });
 
+test("published image sizes follow the node width and lazy images use auto sizes", () => {
+  const media = "https://kamakura-media.niho.life";
+  const image = (id, style, attrs = {}) => ({ type: "element", id, tag: "img", attrs: { src: `${media}/studio/${id}.jpg`, alt: id, ...attrs }, ...(style ? { style } : {}), children: [] });
+  const document = { schemaVersion: 1, siteId: "kamakura", pageId: "home", locale: "ja", revision: 1, title: "画像", tokens: {}, body: [
+    { type: "element", id: "main", tag: "main", children: [
+      image("hero", { base: { width: "100%" }, responsive: [{ minWidth: 841, declarations: { width: 800 } }, { minWidth: 992, declarations: { width: "960px" } }] }),
+      image("card", { base: { width: 327 } }),
+      { type: "element", id: "art", tag: "picture", children: [
+        { type: "element", id: "art-mobile", tag: "source", attrs: { media: "(max-width: 480px)", srcSet: `${media}/studio/art-mobile.webp` }, children: [] },
+        image("art-image")
+      ] }
+    ] }
+  ] };
+  const policy = emptyManagedPublicPolicy();
+  policy.resourceOrigins = [media];
+  const plan = planManagedPublicRender(document, policy, "https://site.example.test", [], [], undefined,
+    new Map([[`${media}/studio/art-mobile.webp`, { width: 1000, height: 600 }]]));
+  assert.equal(plan.imageHints.hero.sizes, "(min-width:992px) 960px, (min-width:841px) 800px, 100vw", "the first image's sizes come from its px widths");
+  assert.equal(plan.imageHints.card.sizes, "auto, 327px");
+  assert.equal(plan.imageHints["art-image"].sizes, "auto, 100vw");
+  assert.deepEqual(plan.imageHints["art-mobile"], {
+    srcSet: [320, 640, 960, 1000].map((width) => `${media}/cdn-cgi/image/width=${width},format=auto/studio/art-mobile.webp ${width}w`).join(", "),
+    sizes: "auto, 100vw" }, "a picture source gets transformed candidates and the image's sizes");
+  const html = renderPageToHtml(plan.document, managedPublicBlocks, { imageHints: plan.imageHints });
+  const source = new JSDOM(html).window.document.querySelector('[data-nw-node="art-mobile"]');
+  assert.match(source.getAttribute("srcset"), /width=320,format=auto\/studio\/art-mobile\.webp 320w/u);
+  assert.equal(source.getAttribute("sizes"), "auto, 100vw");
+  assert.equal(source.getAttribute("media"), "(max-width: 480px)");
+});
+
+test("published background images use sized versions per screen band, preload the first one and lazy-load the rest", async () => {
+  const media = "https://kamakura-media.niho.life";
+  const ref = (id) => ({ provider: "kamakura-source", id });
+  const box = (id, style, children = []) => ({ type: "element", id, tag: "div", style, children });
+  const document = { schemaVersion: 1, siteId: "kamakura", pageId: "home", locale: "ja", revision: 1, title: "背景", tokens: {}, body: [
+    { type: "element", id: "header", tag: "header", children: [box("header-bg", { base: { backgroundImage: { asset: ref("header") } } })] },
+    { type: "element", id: "main", tag: "main", children: [
+      box("hero", { base: { height: 400, backgroundImage: { asset: ref("hero") } }, responsive: [{ minWidth: 841, declarations: { backgroundImage: { asset: ref("wide") } } }] }),
+      box("later", { base: { backgroundImage: { asset: ref("later") }, backgroundFilter: "brightness(90%)" } })
+    ] }
+  ] };
+  const policy = emptyManagedPublicPolicy();
+  policy.resourceOrigins = [media];
+  const asset = (id, width) => ({ reference: ref(id), url: `${media}/studio/${id}.jpg`, width, height: Math.round(width / 2), altText: "" });
+  const plan = planManagedPublicRender(document, policy, "https://site.example.test", [],
+    [asset("header", 600), asset("hero", 2400), asset("wide", 3000), asset("later", 1000)]);
+  const url = (id, width) => `${media}/cdn-cgi/image/width=${width},format=auto/studio/${id}.jpg`;
+
+  // 最初の背景画像だけ先読み。広い段で別の画像に替わるので、840px までの段だけ。
+  assert.equal(plan.preloads, [
+    `<link rel="preload" as="image" imagesrcset="${url("hero", 640)} 1x, ${url("hero", 960)} 2x" media="(max-width:480px)" fetchpriority="high">`,
+    `<link rel="preload" as="image" imagesrcset="${url("hero", 960)} 1x, ${url("hero", 1920)} 2x" media="(min-width:481px) and (max-width:840px)" fetchpriority="high">`
+  ].join(""));
+  assert.deepEqual([plan.imageHints.header?.lazyBackground, plan.imageHints["header-bg"]?.lazyBackground, plan.imageHints.hero?.lazyBackground, plan.imageHints.later?.lazyBackground],
+    [undefined, undefined, undefined, true]);
+  assert.match(plan.css, /html\[data-nw-js\] \[data-nw-lazy-bg\]/u);
+
+  const html = renderPageToHtml(plan.document, managedPublicBlocks, { assets: plan.assets, imageHints: plan.imageHints });
+  const css = [...new JSDOM(html).window.document.querySelectorAll("style")].map((tag) => tag.textContent).join("");
+  const heroSets = css.match(/image-set\(url\("[^"]*\/hero\.jpg"\)[^)]*\)/gu) ?? [];
+  assert.deepEqual(heroSets.map((value) => value.match(/width=(\d+)/u)[1]), ["640", "960"], "the hero picks a version for each band up to 840px only");
+  assert.match(css, /@media \(min-width:1281px\)\{[^@]*background-image:image-set\(url\("[^"]*width=1920[^"]*\/wide\.jpg"\)/u, "the author's wide image chooses its own versions above 840px");
+  assert.match(css, /::before\{[^}]*background-image:image-set\(url\("[^"]*later\.jpg"\)/u, "an isolated background chooses its version on ::before");
+  assert.equal((css.match(/header\.jpg"\) 1x\)/gu) ?? []).length, 1, "a small image does not repeat the same version in every band");
+  assert.equal(new JSDOM(html).window.document.querySelector('[data-nw-node="later"]').hasAttribute("data-nw-lazy-bg"), true);
+
+  const head = await plan.head(null);
+  assert.match(head.scripts, /^<script>\(\(\)=>\{const d=document;d\.documentElement\.setAttribute\("data-nw-js",""\)/u);
+  assert.match(head.csp, /script-src 'sha256-[A-Za-z0-9+/=]+'/u);
+
+  const dom = new JSDOM(`<!doctype html><html data-nw-js><head><style>${plan.css}[data-nw-node="x"]{background-image:url("https://example.test/a.png")}</style></head><body><div data-nw-node="x" data-nw-lazy-bg></div></body></html>`);
+  const element = dom.window.document.querySelector("div");
+  assert.equal(dom.window.getComputedStyle(element).backgroundImage, "none", "the background waits while the element is far away");
+  element.removeAttribute("data-nw-lazy-bg");
+  assert.match(dom.window.getComputedStyle(element).backgroundImage, /a\.png/u);
+  dom.window.close();
+});
+
+
+test("published backgrounds treat main's own background as the first one and lazy-load component backgrounds", () => {
+  const media = "https://kamakura-media.niho.life", ref = (id) => ({ provider: "kamakura-source", id });
+  const document = { schemaVersion: 1, siteId: "kamakura", pageId: "home", locale: "ja", revision: 1, title: "背景", tokens: {}, body: [
+    { type: "element", id: "main", tag: "main", style: { base: { backgroundImage: { asset: ref("main") } } }, children: [
+      { type: "element", id: "inner", tag: "div", style: { base: { backgroundImage: { asset: ref("inner") } } }, children: [] },
+      { type: "component", id: "card", block: "Card", props: {}, style: { base: { backgroundImage: { asset: ref("card") } } } }
+    ] }
+  ] };
+  const policy = emptyManagedPublicPolicy();
+  policy.resourceOrigins = [media];
+  const asset = (id) => ({ reference: ref(id), url: `${media}/studio/${id}.jpg`, width: 1200, height: 800, altText: "" });
+  const plan = planManagedPublicRender(document, policy, "https://site.example.test", [], [asset("main"), asset("inner"), asset("card")]);
+  assert.match(plan.preloads, /\/studio\/main\.jpg 1x/u, "the background of main itself is the first one");
+  assert.deepEqual([plan.imageHints.main?.lazyBackground, plan.imageHints.inner?.lazyBackground, plan.imageHints.card?.lazyBackground], [undefined, true, true]);
+  const blocks = { ...managedPublicBlocks, Card: { props: {}, component: () => createElement("p", null, "card") } };
+  const html = renderPageToHtml(plan.document, blocks, { assets: plan.assets, imageHints: plan.imageHints });
+  assert.equal(new JSDOM(html).window.document.querySelector('[data-nw-node="card"]').hasAttribute("data-nw-lazy-bg"), true, "the component wrapper carries the marker");
+});
+
+
 test("published Kamakura images select a request-sized version and negotiated modern format", async () => {
   const mediaOrigin = "https://kamakura-media.niho.life", reference = { provider: "kamakura-source", id: "cover" };
   const mediaUrl = `${mediaOrigin}/uploads/cover.jpg`, assetUrl = `${mediaOrigin}/uploads/asset.webp`;
@@ -514,7 +622,7 @@ test("published Kamakura images select a request-sized version and negotiated mo
   assert.equal(assetImage?.hasAttribute("loading"), false);
   assert.equal(urlImage?.getAttribute("src"), `${mediaOrigin}/cdn-cgi/image/width=auto,format=auto/uploads/cover.jpg`);
   assert.equal(urlImage?.getAttribute("srcset"), [320, 640, 960, 1280, 1920, 2560].map((width) => `${mediaOrigin}/cdn-cgi/image/width=${width},format=auto/uploads/cover.jpg ${width}w`).join(", "));
-  assert.equal(urlImage?.getAttribute("sizes"), "100vw");
+  assert.equal(urlImage?.getAttribute("sizes"), "auto, 100vw", "lazy images let the browser use the laid-out width");
   assert.equal(urlImage?.getAttribute("loading"), "lazy");
   assert.equal(urlImage?.getAttribute("decoding"), "async");
   assert.equal(rendered.querySelector('[data-nw-node="gif-image"]')?.getAttribute("src"), `${mediaOrigin}/uploads/animated.gif`);
@@ -1026,6 +1134,11 @@ testWithD1("managed SEO renders alternates and JSON-LD, publishes discovery file
     siteName: "SEO Site Name", description: "サイト共通の説明", defaultOgImage: "/images/site-og.png", favicon: "/images/icon.png",
     verificationTags: [{ name: "google-site-verification", content: "verify-code-123" }],
     organization: { name: "SEO Organization", url: "https://organization.example", logo: "https://organization.example/logo.png", sameAs: ["https://social.example/organization"] },
+    // 架空の事業所。サイトに1件だけ持ち、構造化データと llms.txt の基本情報に使う。
+    localBusiness: { name: "架空のリビング", url: "https://organization.example/", image: null, telephone: "000-0000-0000",
+      address: { postalCode: "000-0000", addressRegion: "架空県", addressLocality: "架空市", streetAddress: "架空町1-2-3 2F", addressCountry: "JP" },
+      geo: { latitude: 35.3, longitude: 139.5 }, hasMap: "https://maps.example/place", openingHours: [{ days: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"], opens: "07:00", closes: "24:00" }],
+      priceRange: "¥700〜", priceSummary: "1時間700円（1日上限3,300円）", access: "架空駅から徒歩2分", maximumAttendeeCapacity: 40 },
     robotsPolicy: "index", ga4MeasurementId: "G-SEO12345"
   };
   const invalidSeo = await h.send(MANAGEMENT_ORIGIN, "POST", seoPath, {
@@ -1063,7 +1176,7 @@ testWithD1("managed SEO renders alternates and JSON-LD, publishes discovery file
   const aboutCreated = await pageChange((method, suffix, input) => h.send(MANAGEMENT_ORIGIN, method, api + suffix, input), aboutChange);
   const about = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${api}/${aboutCreated.page.pageId}`), 200);
   about.document.title = "SEO Fixture";
-  about.document.meta = { description: "日本語の説明" };
+  about.document.meta = { description: "日本語の説明", structuredData: ["localBusiness", "place"] };
   const longMissingPath = `/not-published/${"x".repeat(1100)}`;
   about.document.body[0].children.push({ type: "element", id: "missing-link", tag: "a", attrs: { href: longMissingPath },
     children: [{ type: "text", text: "未公開ページ" }] });
@@ -1098,7 +1211,24 @@ testWithD1("managed SEO renders alternates and JSON-LD, publishes discovery file
   assert.match(sitemap, /<loc>https:\/\/sites\.example\/s\/seo-fixture\/en<\/loc>/u);
   assert.match(sitemap, /hreflang="en"/u);
   assert.match(await (await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/robots.txt`)).text(), /Sitemap: https:\/\/sites\.example\/s\/seo-fixture\/sitemap\.xml/u);
-  assert.match(await (await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/llms.txt`)).text(), /English home/u);
+  const graph = JSON.parse(/<script type="application\/ld\+json">(.*?)<\/script>/u.exec(html)[1])["@graph"];
+  const business = graph.find((entry) => entry["@type"] === "LocalBusiness");
+  assert.equal(business["@id"], "https://sites.example/s/seo-fixture/#localbusiness", "the site path prefix keeps businesses on one host distinct");
+  assert.deepEqual(business.address, { "@type": "PostalAddress", postalCode: "000-0000", addressRegion: "架空県", addressLocality: "架空市", streetAddress: "架空町1-2-3 2F", addressCountry: "JP" });
+  assert.deepEqual(business.openingHoursSpecification, [{ "@type": "OpeningHoursSpecification", dayOfWeek: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"], opens: "07:00", closes: "24:00" }]);
+  assert.equal(business.telephone, "000-0000-0000"); assert.equal(business.maximumAttendeeCapacity, 40);
+  assert.deepEqual(business.parentOrganization, { "@id": graph.find((entry) => entry["@type"] === "Organization")["@id"] });
+  assert.deepEqual(graph.find((entry) => entry["@type"] === "WebPage").about, { "@id": business["@id"] }, "the home page is about the site's business");
+  const aboutGraph = JSON.parse((await (await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/about`)).text()).match(/<script type="application\/ld\+json">(.*?)<\/script>/u)[1])["@graph"];
+  assert.equal(aboutGraph.some((entry) => entry["@type"] === "LocalBusiness"), false, "other pages refer to the business instead of repeating it");
+  assert.deepEqual(aboutGraph.find((entry) => entry["@type"] === "WebPage").about, { "@id": business["@id"] });
+  const venue = aboutGraph.find((entry) => entry["@type"] === "EventVenue");
+  assert.deepEqual([venue.maximumAttendeeCapacity, venue.containedInPlace, venue.address.postalCode], [40, { "@id": business["@id"] }, "000-0000"]);
+  const llms = await (await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/llms.txt`)).text();
+  assert.match(llms, /English home/u);
+  assert.match(llms, /^# SEO Site Name\n\n> サイト共通の説明\n\n## 基本情報\n\n- 名称: 架空のリビング\n- 所在地: 〒000-0000 架空県架空市架空町1-2-3 2F\n- アクセス: 架空駅から徒歩2分\n- 営業時間: 毎日 07:00〜24:00\n- 料金: 1時間700円（1日上限3,300円）\n- 定員: 最大40名\n/u);
+  assert.match(llms, /- SNS: https:\/\/social\.example\/organization/u);
+  assert.ok(llms.indexOf("## ページ") < llms.indexOf("## Pages (English)"), "Japanese pages come before English pages");
   assert.equal((await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/llms-full.txt`)).status, 404);
   const siteDefaultPage = await (await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/about`)).text();
   assert.match(siteDefaultPage, /"description":"サイト共通の説明"/u);
@@ -4362,11 +4492,21 @@ testWithD1("site restore keeps the pinned CMS release and styles on the next pub
     const result = await body(await f.admin("POST", "site.publish", { expectedVersion: (await f.changes()).version, scope }), 200);
     assert.equal(result.status, "released", JSON.stringify(result));
   };
+  // 復元で戻すページの版。D1 の公開記録は復元の後も新しい版を指したまま残る。
+  const { page: story } = await pageChange(f.browser, { action: "create", siteId: site.siteId, locale: "ja", title: "Story", path: "/story" });
+  const storyHeading = async (text) => {
+    const page = await body(await f.admin("GET", `pages.read/${story.pageId}?locale=ja`), 200);
+    await body(await f.admin("PUT", `pages.save/${story.pageId}?locale=ja`, { expectedVersion: page.version,
+      document: { ...page.document, body: [frameElement("story-heading", "h1", frameText(text))] } }), 200);
+  };
+  await storyHeading("Story restored");
+  await publishSite("changed");
   await editFooter("Restored shared footer");
   await publishSite("site");
   const restoredVersion = f.pointer();
   await editFooter("Newer shared footer");
-  const moved = (await site.read("cms.items.save", { ...versioned(f.second), values: values("Second moved", "second-moved") }, { headers: headers() })).item;
+  await storyHeading("Story newer");
+  const moved =(await site.read("cms.items.save", { ...versioned(f.second), values: values("Second moved", "second-moved") }, { headers: headers() })).item;
   const added = await saveDraft(site, await createDraft(site, schemaRevision), "Added article", "added");
   const { page: detail } = await pageChange(f.browser,
     { action: "create", siteId: site.siteId, locale: "ja", title: "Added detail template", path: "/article" });
@@ -4382,15 +4522,36 @@ testWithD1("site restore keeps the pinned CMS release and styles on the next pub
   assert.equal(addedGeneric.status, 301, "the new detail template owns the item's public URL");
   assert.match(addedGeneric.headers.get("Location"), /\/article\/added$/u);
   assert.equal((await lookup("/article/added")).status, 200);
+  assert.match(await (await lookup("/story")).text(), /Story newer/u);
   const draftStyles = await editFooter("Unpublished shared footer");
+  await storyHeading("Story draft only");
   const cmsState = () => h.sqlite.prepare("SELECT state_json FROM managed_cms_state WHERE site_id = ?").get(site.siteId).state_json;
   const beforeRestore = cmsState();
   const restore = await body(await f.admin("POST", "site.publication-rollback", {
     expectedVersion: f.pointer(), releaseId: restoredVersion
   }), 200);
   assert.equal(restore.status, "rolled_back");
+  const storyPublishedRevision = h.sqlite.prepare("SELECT published_revision FROM managed_pages WHERE site_id = ? AND page_id = ?")
+    .get(site.siteId, story.pageId).published_revision;
+  const restoredStory = (await readPublishedEdition({ db: h.env.DB, bucket: h.env.CMS_OBJECTS }, site.siteId)).pages.get(`${story.pageId}\u0000ja`);
+  assert.ok(restoredStory && restoredStory.revision < storyPublishedRevision, "the restored edition pins an older revision than D1's publication record");
+  // CMS の一覧の公開状態は、公開中の版の CMS release で決まる。D1 の CMS state は復元前の release を指したまま。
+  const restoredRelease = JSON.parse(h.objects.get(h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?")
+    .get(site.siteId).manifest_key)).cmsReleases.ja;
+  assert.notEqual(restoredRelease, JSON.parse(beforeRestore).current.id);
+  h.sqlite.prepare("UPDATE managed_cms_releases SET released_at = ? WHERE site_id = ? AND release_id = ?").run(1_700_000_000, site.siteId, restoredRelease);
+  const verifyCmsList = async () => {
+    const listed = new Map((await site.read("cms.items.list", { collectionId: "posts", deleted: false })).items.map((item) => [item.id, item]));
+    assert.deepEqual([f.first, f.second, added].map(({ itemId }) => [listed.get(itemId)?.status, listed.get(itemId)?.publishedAt ?? null]),
+      [["published", "2023-11-14T22:13:20.000Z"], ["changed", "2023-11-14T22:13:20.000Z"], ["draft", null]],
+      "the list shows the restored release's items and its publication date, matching the public pages");
+  };
 
   const verifyRestored = async () => {
+    const storyHtml = await (await lookup("/story")).text();
+    assert.match(storyHtml, /Story restored/u);
+    assert.doesNotMatch(storyHtml, /Story newer|Story draft only/u);
+    await verifyCmsList();
     for (const path of ["/", "/cms/posts"]) {
       const html = await (await lookup(path)).text();
       assert.match(html, /Second post/u);
@@ -4437,6 +4598,100 @@ testWithD1("site restore keeps the pinned CMS release and styles on the next pub
   await publishItem(moved);
   assert.equal((await lookup("/cms/posts/second", { redirect: "manual" })).status, 301);
   assert.equal((await lookup("/cms/posts/second-moved")).status, 200);
+});
+
+testWithD1("the published manifest lists every public page, and an old manifest without the list reads as the same edition", async (t) => {
+  const h = await fixture(t, { cms: true });
+  const slug = "edition-pages";
+  const site = await cmsSite(h, slug);
+  const editor = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`;
+  const browser = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, editor + path, input);
+  const admin = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, `/api/edit/v1/sites/${site.siteId}/operations/${path}`, input);
+  const changes = () => admin("GET", "site.publication-changes").then((response) => body(response, 200));
+  const publish = async (scope) => {
+    const result = await body(await admin("POST", "site.publish", { expectedVersion: (await changes()).version, scope }), 200);
+    assert.equal(result.status, "released", JSON.stringify(result));
+  };
+  const pointer = () => h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
+  const manifest = () => JSON.parse(h.objects.get(pointer()));
+  const store = { db: h.env.DB, bucket: h.env.CMS_OBJECTS };
+  const { schemaRevision } = await site.read("cms.schema.read");
+  // 項目0件の release。詳細テンプレートは項目の route を持たないが、公開中のページとして一覧に入る。
+  await site.read("cms.release.apply", await releasePlan(site, schemaRevision, null, []));
+  await h.cron();
+  const emptyRelease = (await site.read("cms.release.current")).snapshot.releaseId;
+  const { page: template } = await pageChange(browser, { action: "create", siteId: site.siteId, locale: "ja", title: "Articles", path: "/articles" });
+  const templateDraft = await body(await browser("GET", `/${template.pageId}`), 200);
+  await body(await browser("PUT", `/${template.pageId}/draft`, { expectedVersion: templateDraft.version,
+    document: { ...templateDraft.document, body: [frameElement("article-title", "h1", frameText("Title"))] },
+    cmsBindings: { schemaVersion: 1, siteId: site.siteId, pageId: template.pageId, locale: "ja", lists: [],
+      detail: { collectionId: "posts", slugFieldId: "slug", fields: [{ nodeId: "article-title", fieldId: "title", target: "text" }] } }
+  }), 200);
+  await publish("changed");
+  const published = manifest();
+  const templatePage = published.pages.find(({ pageId }) => pageId === template.pageId);
+  assert.deepEqual(templatePage, { pageId: template.pageId, locale: "ja", revision: templatePage.revision, path: "/articles", cmsReleaseId: emptyRelease });
+  assert.equal(published.routes.some(({ pageId }) => pageId === template.pageId), false, "the empty detail template has no route");
+  assert.ok(published.pages.some(({ pageId }) => pageId === "home"));
+  assert.deepEqual(published.cmsReleases, { ja: emptyRelease });
+  assert.equal(published.siteStylesVersion, "initial");
+  for (const field of ["publicPolicy", "publicPolicyVersion", "publicDomainVersion", "publicBaseUrl"]) assert.ok(Object.hasOwn(published, field), field);
+  assert.deepEqual((await changes()).changes, [], "the published empty template is not a pending change");
+
+  // 公開 Worker は一覧を読まないので、一覧が崩れた manifest も配信する。Studio は公開中の版として読まずに止まる。
+  const servingKey = pointer();
+  const brokenText = JSON.stringify({ ...published, pages: published.pages.map((page) => ({ ...page, revision: 0, laterPageField: true })) });
+  const brokenKey = `managed-sites/${site.siteId}/manifests/${createHash("sha256").update(brokenText).digest("hex")}.json`;
+  h.objects.set(brokenKey, brokenText);
+  h.sqlite.prepare("UPDATE managed_site_publication_state SET manifest_key = ? WHERE site_id = ?").run(brokenKey, site.siteId);
+  const served = await h.fetch(`${PUBLIC_ORIGIN}/s/${slug}/`, { headers: { "Cache-Control": "no-cache" } });
+  assert.equal(served.status, 200, "a broken page list does not stop public delivery");
+  await assert.rejects(readPublishedEdition(store, site.siteId), /current publication manifest invalid/u);
+  h.sqlite.prepare("UPDATE managed_site_publication_state SET manifest_key = ? WHERE site_id = ?").run(servingKey, site.siteId);
+
+  // 旧形式（ページの一覧と CMS release を持たない manifest）に置き換えても、公開中の版は同じに組み立てられる。
+  const edition = await readPublishedEdition(store, site.siteId);
+  const pending = await changes();
+  const useLegacyManifest = () => {
+    const { pages: _pages, cmsReleases: _cmsReleases, ...legacy } = manifest();
+    const text = JSON.stringify(legacy);
+    const key = `managed-sites/${site.siteId}/manifests/${createHash("sha256").update(text).digest("hex")}.json`;
+    h.objects.set(key, text);
+    h.sqlite.prepare("UPDATE managed_site_publication_state SET manifest_key = ? WHERE site_id = ?").run(key, site.siteId);
+  };
+  useLegacyManifest();
+  const legacy = await readPublishedEdition(store, site.siteId);
+  assert.equal(legacy.manifest.pages, undefined);
+  assert.deepEqual([...legacy.pages.entries()].sort(), [...edition.pages.entries()].sort());
+  assert.deepEqual([...legacy.cmsReleases], [...edition.cmsReleases]);
+  assert.equal(legacy.siteStylesVersion, edition.siteStylesVersion);
+  assert.deepEqual((await changes()).changes, pending.changes);
+  await publish("all");
+  assert.deepEqual(manifest().pages, published.pages, "a full publication from an old manifest writes the same page list");
+  assert.deepEqual(manifest().cmsReleases, published.cmsReleases);
+  useLegacyManifest();
+  const redirects = await body(await browser("GET", "/redirects"), 200);
+  await body(await browser("PUT", "/redirects", { expectedVersion: redirects.version, redirects: [{ locale: "ja", fromPath: "/old-articles", toPath: "/articles" }] }), 200);
+  assert.deepEqual(manifest().pages, published.pages, "saving redirects writes the page list into an old manifest");
+  assert.deepEqual(manifest().cmsReleases, published.cmsReleases);
+
+  // 公開中の空の詳細テンプレートは、項目を公開すると CMS の公開で作り直される。
+  const item = await saveDraft(site, await createDraft(site, schemaRevision), "First article", "first");
+  await site.read("cms.release.apply", await releasePlan(site, schemaRevision, emptyRelease, [item]));
+  await h.cron();
+  const release = (await site.read("cms.release.current")).snapshot.releaseId;
+  assert.notEqual(release, emptyRelease);
+  const lookup = (path) => h.fetch(`${PUBLIC_ORIGIN}/s/${slug}${path}`, { headers: { "Cache-Control": "no-cache" } });
+  assert.match(await (await lookup("/articles/first")).text(), /First article/u);
+  assert.equal(manifest().pages.find(({ pageId }) => pageId === template.pageId).cmsReleaseId, release);
+
+  // 一覧を持たない旧形式の manifest へ戻すと、空の詳細テンプレートは、D1 の最新の公開記録ではなく、その manifest の時点の記録で読む。
+  const { pages: _publishedPages, ...oldFormat } = published;
+  h.objects.set(servingKey, JSON.stringify(oldFormat));
+  h.sqlite.prepare("UPDATE managed_site_publication_state SET manifest_key = ? WHERE site_id = ?").run(servingKey, site.siteId);
+  const rolledBack = await readPublishedEdition(store, site.siteId);
+  assert.deepEqual(rolledBack.pages.get(`${template.pageId}\u0000ja`), templatePage,
+    "the template keeps the release recorded with the old manifest after a later CMS release");
 });
 
 testWithD1("publish --changed keeps CMS generation and publish-grant fences when pages are unchanged", async (t) => {
@@ -5137,23 +5392,35 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     const fontLink = document.body.lastElementChild;
     assert.equal(fontLink?.getAttribute("rel"), "stylesheet", "the font stylesheet is the last element of the body");
     const stylesheet = fontLink.getAttribute("href");
+    // HTML は、切り戻した公開 Worker でも配信できる版付きの CSS を指す（版の無い CSS へは、この Worker の配備の後に切り替える）。
     assert.match(stylesheet ?? "", /^\/s\/frame-site\/_niho\/fonts-[0-9a-f]{64}\.css$/u, path);
     const csp = response.headers.get("content-security-policy").split("; ");
     assert.equal(csp.find((rule) => rule.startsWith("font-src ")), "font-src https://img.example.test/fonts/v1/");
     assert.equal(csp.find((rule) => rule.startsWith("style-src ")), "style-src 'self' 'unsafe-inline'");
-    const fontResponse = await lookup(stylesheet.slice("/s/frame-site".length));
+    // 版の無い CSS は、manifest が指す公開中の CSS を短い cache と ETag で返す。
+    const fontResponse = await lookup("/_niho/fonts.css");
     assert.equal(fontResponse.status, 200);
     assert.equal(fontResponse.headers.get("content-type"), "text/css; charset=utf-8");
-    assert.equal(fontResponse.headers.get("cache-control"), "public, max-age=31536000, immutable");
+    assert.equal(fontResponse.headers.get("cache-control"), "public, max-age=600, stale-while-revalidate=86400");
+    const etag = fontResponse.headers.get("etag");
     const fontCss = await fontResponse.text();
+    const revalidated = await h.send(PUBLIC_ORIGIN, "GET", "/s/frame-site/_niho/fonts.css", undefined, { auth: false, headers: { "If-None-Match": etag } });
+    assert.equal(revalidated.status, 304);
     assert.match(fontCss, /@font-face\{font-family:"Material Icons";font-weight:500;font-display:swap;src:url\("https:\/\/img\.example\.test\/fonts\/v1\/dd44-material-icons-500\.woff2"\) format\("woff2"\);\}/u);
     assert.match(fontCss, /@font-face\{font-family:"Font Awesome 6 Free";font-weight:900/u);
     assert.doesNotMatch(fontCss, /font-display:block|Font Awesome 6 Brands/u, "block faces are not repeated in the external stylesheet");
     assert.doesNotMatch(fontCss, /fonts\.example\.test/u);
     assert.equal((await lookup(`/_niho/fonts-${"0".repeat(64)}.css`)).status, 404);
-    // 和文のサブセットの材料として、family ごとに描く字を HTML の公開物の横に残す（枠の字を含む。配信はしない）。
     const manifestKey = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
-    const route = JSON.parse(String(h.objects.get(manifestKey))).routes.find((entry) => entry.path === path);
+    const manifest = JSON.parse(String(h.objects.get(manifestKey)));
+    // manifest が公開中の書体 CSS を指す。HTML が指す版付きの CSS も、同じ中身を長く cache させて返す。
+    assert.equal(etag, `"${manifest.fontStylesheet}"`);
+    assert.equal(stylesheet, `/s/frame-site/_niho/fonts-${manifest.fontStylesheet}.css`);
+    const versioned = await lookup(stylesheet.slice("/s/frame-site".length));
+    assert.equal(versioned.headers.get("cache-control"), "public, max-age=31536000, immutable");
+    assert.equal(await versioned.text(), fontCss);
+    // 和文のサブセットの材料として、family ごとに描く字を HTML の公開物の横に残す（枠の字を含む。配信はしない）。
+    const route = manifest.routes.find((entry) => entry.path === path);
     const fontText = JSON.parse(String(h.objects.get(route.artifactKey.replace(/\.html$/u, ".font-text-v1.json"))));
     assert.equal(fontText.v, 1);
     assert.deepEqual(Object.keys(fontText.families).sort(), ["font awesome 6 brands", "material icons"], path);

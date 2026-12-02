@@ -79,7 +79,10 @@ export type ElementAttributes = Record<string, string | number | boolean>;
 /** @internal Server-generated image hints for immutable public HTML, keyed by node ID. */
 export type PublicImageRenderHints = {
   srcSet?: string;
-  sizes?: "100vw";
+  /** 表示幅の見込み。遅延読み込みの画像は "auto, …"（ブラウザが実際の表示幅で選ぶ）。 */
+  sizes?: string;
+  /** 背景画像を、画面に近づくまで読まない（公開の head の script が外す data-nw-lazy-bg を付ける）。 */
+  lazyBackground?: true;
   fetchPriority?: "high";
   loading?: "lazy";
   decoding?: "async";

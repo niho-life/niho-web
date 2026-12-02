@@ -119,6 +119,22 @@ Studio 内で一項目だけ英語公開する場合は `niho-edit --studio loca
 
 `CmsPageBindingsDocument` は `PageDocument` に含めず、ページごとの版付き sidecar として保存します。`schemaVersion: 1`、`siteId`、`pageId`、`locale` に加え、繰り返す list node と collection、上限25件、任意の field filter / sort、node・`fieldId`・target の対応を持てます。filter は `{ fieldId, equals }` か `{ fieldId, includes }` のどちらか一方です（両方・空は拒否）。`equals` は文字の field と単数の select の値の一致です。`includes` は参照（単数・複数）と複数選択の select で、値の配列が指定した項目 ID（select は option id）を含むと一致します。select の option id は保存時に確かめますが、参照の項目 ID の存在は確かめません。`includes` には `{ current: true }` も書けます。一覧の項目のうち、参照の field が、同じ文書の `detail` で表示中の項目の ID を含むものだけを出します（サークルの詳細に、そのサークルを参照する記事を並べるなど）。この形は、`detail` の結び付けが同じ文書にあり、field が参照で、参照先が `detail.collectionId` と同じときだけ保存できます。一覧の結び付けには任意の `excludeCurrent: true` も付けられ、一覧と詳細が同じコレクションのとき、表示中の項目を一覧から外します（関連記事）。件数の上限と並び順は、外した後の項目に掛かります。詳細の項目が決まらない一覧（詳細の無い文書）には使えず、保存・取り込みで拒否します。detail は collection の slug field を使い、ページ path に slug を足した URL で公開します。field は名前が変わらない `fieldId` で参照します。 一覧の `more: true` と `moreButtonNodeId` の表示は [鎌倉サイトの取込](kamakura-site-import.md) の `cms-list` と同じです。
 
+一覧の結び付けには任意の `noindexWhenEmpty: true` を付けられ、その一覧の項目が0件のとき、ページを noindex にします（検索に出さず、sitemap からも外れます）。detail の `basePath` は項目の URL の親を変え（例 `/posts/category` → `/posts/category/<slug>`）、`filter`（`{ fieldId, includes }` か `{ fieldId, excludes }`）は、項目の複数選択・参照の欄が値を含む（含まない）項目だけページを出します。detail の `seo` は検索結果の題・説明・画像に使う欄（各1〜4、先頭から空でない値）を持ち、任意の `titleFormat` / `descriptionFormat`（`{value}` をちょうど1つ含む書式。題は120字、説明は300字まで）で値を差し込みます。書式は欄の指定があるときだけ保存できます。
+
+カテゴリ別の記事一覧は、記事が参照するタグのコレクションを detail にし、記事の一覧を `includes: { current: true }` で絞って作れます。
+
+```json
+{ "schemaVersion": 1, "siteId": "demo", "pageId": "category-template", "locale": "ja",
+  "lists": [{ "templateNodeId": "post-card", "collectionId": "posts", "limit": 12, "more": true, "noindexWhenEmpty": true,
+    "filter": { "fieldId": "tags", "includes": { "current": true } }, "order": { "fieldId": "publishedAt", "direction": "desc" },
+    "fields": [{ "nodeId": "post-title", "target": "text", "fieldId": "title" }] }],
+  "detail": { "collectionId": "tags", "slugFieldId": "slug", "basePath": "/posts/category", "filter": { "fieldId": "usage", "includes": "post-category" },
+    "seo": { "title": ["title"], "titleFormat": "{value}の記事｜サイト名", "description": ["title"], "descriptionFormat": "「{value}」に関する記事の一覧です。" },
+    "fields": [{ "nodeId": "category-name", "target": "text", "fieldId": "title" }] } }
+```
+
+GUI の「CMS の結び付け」では、詳細ページの「ページを出す項目の絞り込み」「検索結果の題・説明に使う欄と書式」と、一覧の「0件ならページを検索に出さない」で同じ項目を設定します。CLI は同じ JSON を `niho-edit apply <page> --locale <locale> --cms-bindings <file|->` で保存します。
+
 対応する `PageEditor` は CMS 項目テンプレートの挿入、field の結び付け、下書きデータのプレビューを行います。プレビューは actor・site・page・文書版・CMS schema revision・item revision に結び付いた5分間の一回限り token を使います。`pages.read` / `pages.inspect` は対応 host だけ `cmsBindings` を返し、`pages.apply` は `pages.cms-bindings` capability を公開する host だけ sidecar の更新を受け付けます。`niho-edit apply --cms-bindings <file|->` は JSON sidecar を追加・置換し、JSON `null` で解除します。空の `operations` と sidecar だけの更新も可能です。
 
 Studio-native は page version row に sidecar を一緒に保存します。固定ページの公開要求は現在の CMS route table を照合し、CMS `releaseId` と `schemaRevision` を page publication に固定します。要求中に CMS の世代またはページ一覧の版が変わった場合は HTTP 409 `version_conflict` になります。公開 HTML はその不変 CMS release の項目から描画し、後の CMS schema / 下書き変更を反映しません。CMS release と固定ページの公開は別々の CAS / snapshot であり、両方をまたぐ原子的な切替はありません。固定ページの公開要求では list / detail の field 型と node を検証し、detail slug の生成 URL と現在の固定・予約・CMS route を照合します。schema migration は現在のページ sidecar をすべて検査し、影響する bindings を計画へ含めます。過去の公開 page と CMS release は migration で変更しません。

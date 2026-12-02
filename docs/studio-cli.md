@@ -22,6 +22,20 @@ niho-edit --studio --origin https://studio.example --site demo-site site-redirec
 niho-edit --studio --origin https://studio.example --site demo-site site-redirects-save --json redirects.json
 ```
 
+`settings.localBusiness`（任意）は、サイトに1件の事業所です。各言語のトップに LocalBusiness（`<サイト>/#localbusiness`）の全項目を出し、構造化データに `localBusiness` を選んだページは WebPage の `about` で同じ `@id` を参照します。`place` を選んだページは EventVenue（住所・最大収容人数・`containedInPlace`）になります。llms.txt の「基本情報」にも同じ値を使います。GUI の「公開設定」→「事業所の情報」も同じ項目を保存します。項目は全部必須のキーで、無い値は `null`（`openingHours` は空の配列）です。
+
+```json
+"localBusiness": {
+  "name": "架空のシェアリビング", "url": "https://example.com/", "image": null, "telephone": "03-0000-0000",
+  "address": { "postalCode": "000-0000", "addressRegion": "架空県", "addressLocality": "架空市", "streetAddress": "架空町1-2-3 2F", "addressCountry": "JP" },
+  "geo": { "latitude": 35.0, "longitude": 139.0 }, "hasMap": "https://maps.example/place",
+  "openingHours": [{ "days": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"], "opens": "07:00", "closes": "24:00" }],
+  "priceRange": "¥700〜", "priceSummary": "1時間700円（1日上限3,300円）", "access": "駅から徒歩2分", "maximumAttendeeCapacity": 40
+}
+```
+
+URL は https、電話は数字・空白・ハイフン（先頭の `+` 可）、曜日は `Monday`〜`Sunday`、時刻は `HH:MM`（閉店は `24:00` まで）、国は2文字のコードです。
+
 `site-redirects-read` は `{ redirects, version }` を返します。各項目は `{ locale, fromPath, toPath }` で、パスはサイト内の相対パスです。固定ページとCMS項目のURLを登録でき、wildcardは使えません。保存は読み込んだversionとの照合を行い、重複した転送元や転送ループは拒否します。ページのURLを変更したとき自動作成された転送も、同じCLIとGUI一覧から確認・削除できます。
 
 ## Studio-native サイト共通スタイル

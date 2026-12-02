@@ -76,6 +76,8 @@ async function change(target, value) {
   if (target.tagName !== "SELECT") await act(async () => target.dispatchEvent(new dom.window.FocusEvent("focusout", { bubbles: true })));
   await flush();
 }
+/** 表示幅を変える。編集する段は表示幅の段。 */
+async function showWidth(value) { await change(document.querySelector('[aria-label="表示幅"]'), String(value)); }
 async function loadCanvas() { await act(async () => frame().dispatchEvent(new dom.window.Event("load"))); await flush(); }
 async function setup(options = {}) {
   const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
@@ -215,17 +217,19 @@ test("the region resets when another node or the block body is selected, and the
   } finally { await app.cleanup(); }
 });
 
-test("region edits follow the edited width and keep wider widths with the only range", async () => {
+test("region edits follow the shown width: the phone keeps its own columns and a tablet gap keeps PC", async () => {
   const app = await setup();
   try {
     await canvasClick('[data-nw-node="cards"] ul[data-nw-slot="list"]'); assert.equal(heading(), "体験カード一覧 · カードの並び");
-    await change(input("配置方式", right()), "grid"); await change(input("ギャップ", right()), "16");
-    await click(button("タブレット 768px〜", right())); await click(button("3 列", right()));
-    assert.ok(field("ギャップ", right()).textContent.includes("継承: 基本"));
-    await click(button("768〜1279px だけ", right())); await change(input("ギャップ", right()), "24");
+    // PC で決めた値は、すべての幅に効く。
+    await change(input("配置方式", right()), "grid"); await change(input("ギャップ", right()), "16"); await click(button("3 列", right()));
+    // スマホだけ1列にする（タブレットから上は3列のまま）。
+    await showWidth(375); await click(button("1 列", right()));
+    // タブレットのギャップは、同じ値だったスマホにも効き、PC は前の値のまま。
+    await showWidth(768); await change(input("ギャップ", right()), "24");
     await click(button("下書き保存"));
-    assert.deepEqual(app.calls.saves[0].document.body.at(-1).slots.list, { base: { display: "grid", gap: 16 }, responsive: [
-      { minWidth: 768, declarations: { gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 24 } }, { minWidth: 1280, declarations: { gap: 16 } }] });
+    assert.deepEqual(app.calls.saves[0].document.body.at(-1).slots.list, { base: { display: "grid", gap: 24, gridTemplateColumns: "repeat(1, minmax(0, 1fr))" }, responsive: [
+      { minWidth: 768, declarations: { gridTemplateColumns: "repeat(3, minmax(0, 1fr))" } }, { minWidth: 1280, declarations: { gap: 16 } }] });
   } finally { await app.cleanup(); }
 });
 
@@ -271,9 +275,9 @@ test("shared colors used only by regions are counted and kept on delete, and reg
   const app = await setup({ document: doc });
   try {
     await canvasClick('[data-nw-node="cards"] [data-nw-slot="title"]');
-    const wide = [...right().querySelectorAll('[aria-label="編集する幅"] button')].find((node) => node.textContent.includes("1024px〜"));
-    assert.ok(wide, "a width used only by a region is offered as a tier");
-    await click(wide); assert.equal(input("文字サイズ", right()).value, "22");
+    // 領域だけが使う幅も段になる。その幅を表示すると、その段を編集する。
+    await showWidth(1100); assert.equal(right().querySelector(".e-tierbar").textContent, "1024px〜（移行時の指定） を編集中");
+    assert.equal(input("文字サイズ", right()).value, "22");
     await click(button("スタイル", left()));
     const row = [...left().querySelectorAll("button.e-lib-row")].find((node) => node.querySelector(".e-lib-name")?.textContent === "アクセント");
     assert.ok(row.textContent.includes("1 か所")); await click(row);
