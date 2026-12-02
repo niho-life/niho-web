@@ -233,9 +233,6 @@
 /* 定義はフィールドを1行ずつ（名前・種類・必須・並べ替え・削除）。補足と種類ごとの設定は「詳細」に畳む（#678）。 */
 .studio-native-cms-schema label.studio-native-cms-required { display: inline-flex; align-items: center; gap: .25rem; white-space: nowrap; }
 .studio-native-cms-row-actions { display: inline-flex; gap: .25rem; }
-/* 予約は「公開する」の横の ▾ から開く小さな面（常には出さない）。 */
-.studio-native-cms-split { position: relative; display: inline-flex; gap: 1px; }
-.studio-native-cms-popover { position: absolute; top: calc(100% + 4px); left: 0; z-index: 20; display: grid; gap: .5rem; width: min(20rem, calc(100vw - 2rem)); padding: .75rem; border: 1px solid var(--nw-border); border-radius: var(--nw-radius-lg); background: var(--nw-bg); }
 .studio-cms-image-field { display: grid; gap: .5rem; border: 1px solid var(--nw-border); padding: .75rem; }
 .studio-cms-image-preview { max-width: 12rem; max-height: 9rem; object-fit: contain; justify-self: start; }
 .studio-cms-image-empty { color: var(--nw-text-sub); font-size: .875rem; overflow-wrap: anywhere; }
