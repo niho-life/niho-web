@@ -10,6 +10,24 @@ export function pageScope(document: Pick<PageDocument, "siteId" | "pageId" | "lo
   return "nw-" + [document.siteId, document.pageId, document.locale, String(document.revision)]
     .map((value) => `${value.length}-${value}`).join("-");
 }
+/**
+ * scope 名の短い別名。文書の CSS の selector・data-nw-owner・scope の根の data-nw-key に使う。
+ * scope 名は Site ID と page ID を含み長いので、全ノードの属性と全規則に繰り返すと HTML が大きくなる。
+ * 根の data-nw-scope は元の scope 名のまま残し、文書の識別子は parsePageScope で戻せる。
+ */
+export function pageScopeKey(document: Pick<PageDocument, "siteId" | "pageId" | "locale" | "revision">): string {
+  const value = pageScope(document);
+  // 53bit の非暗号 hash（cyrb53）。1ページに並ぶ文書は数個なので、衝突は実用上起きない。
+  let first = 0xdeadbeef, second = 0x41c6ce57;
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    first = Math.imul(first ^ code, 2654435761);
+    second = Math.imul(second ^ code, 1597334677);
+  }
+  first = Math.imul(first ^ (first >>> 16), 2246822507) ^ Math.imul(second ^ (second >>> 13), 3266489909);
+  second = Math.imul(second ^ (second >>> 16), 2246822507) ^ Math.imul(first ^ (first >>> 13), 3266489909);
+  return "nw" + (4294967296 * (2097151 & second) + (first >>> 0)).toString(36);
+}
 export type PageScopeIdentity = Pick<PageDocument, "siteId" | "pageId" | "locale" | "revision">;
 /** 公開DOMの data-nw-scope から、元の文書識別子とrevisionを安全に復元する。 */
 export function parsePageScope(value: unknown): PageScopeIdentity | undefined {
@@ -222,13 +240,13 @@ export function sameCanvasCssShape(previous: PageDocument, next: PageDocument): 
 }
 /** @internal 文書の CSS の後に置く、キャンバスだけの規則。 */
 export function canvasCss(document: PageDocument, options: CanvasCssOptions, assets: ResolvedAssetMap = {}): string {
-  const rules: string[] = [], scope = pageScope(document), forced = options.forceState;
+  const rules: string[] = [], scope = pageScopeKey(document), forced = options.forceState;
   if (forced) {
     const visit = (nodes: PageNode[]): NodeStyle | undefined => { for (const node of nodes) { if (node.type === "text") continue; if (node.id === forced.nodeId) return node.style; if (node.type === "element") { const found = visit(node.children); if (found) return found; } } return undefined; };
     const values = visit(document.body)?.states?.[forced.state];
-    if (values && Object.keys(values).length) rules.push(`[data-nw-scope="${scope}"] [data-nw-owner="${scope}"][data-nw-node="${forced.nodeId}"][data-nw-node="${forced.nodeId}"]{${options.inlineStyleValues ? canvasVariableDeclarations(values, assets, forced.nodeId, `state-${forced.state}`) : declarations(values, assets)}}`);
+    if (values && Object.keys(values).length) rules.push(`[data-nw-key="${scope}"] [data-nw-owner="${scope}"][data-nw-node="${forced.nodeId}"][data-nw-node="${forced.nodeId}"]{${options.inlineStyleValues ? canvasVariableDeclarations(values, assets, forced.nodeId, `state-${forced.state}`) : declarations(values, assets)}}`);
   }
-  if (options.motion === "paused") rules.push(`[data-nw-scope="${scope}"],[data-nw-scope="${scope}"] *{animation:none!important;transition:none!important}`);
+  if (options.motion === "paused") rules.push(`[data-nw-key="${scope}"],[data-nw-key="${scope}"] *{animation:none!important;transition:none!important}`);
   return rules.join("\n");
 }
 /**
@@ -245,12 +263,13 @@ function hasEmbed(nodes: readonly PageNode[]): boolean {
 }
 /** @internal 検証済み文書と素材マップだけで利用。公開 API は必ず再検証する。 */
 export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap = {}, options: CanvasCssOptions = {}): string {
-  const scope = `[data-nw-scope="${pageScope(document)}"]`;
+  // 根は data-nw-key、ノードは data-nw-owner の短い別名で選ぶ。詳細度は従来の scope 名と同じ。
+  const key = pageScopeKey(document), scope = `[data-nw-key="${key}"]`;
   const rules: string[] = [];
   const tokens = options.inlineStyleValues ? "" : Object.entries(document.tokens).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
     .map(([name, token]) => `--nw-${name}:${token.type === "fontFamily" ? fontFamilyCss(tokenCssValue(token)) : tokenCssValue(token)};`).join("");
   // box sizing の規則も文書の外には出さない。
-  const owner = `[data-nw-owner="${pageScope(document)}"]`;
+  const owner = `[data-nw-owner="${key}"]`;
   rules.push(`${scope}{box-sizing:border-box;${tokens}}`, `${scope} ${owner}[data-nw-node]{box-sizing:border-box;}`);
   // 埋め込みの箱は、高さの指定が無ければ外枠の高さいっぱいに広げ、中の iframe を flex で伸ばす。
   // :where で詳細度を 0 にし、節点に書いた display・高さが常に勝つ。
@@ -346,7 +365,7 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
     const values = style.states?.[state];
     if (values && Object.keys(values).length) rules.push(stateRule(selector, state, options.inlineStyleValues ? canvasVariableDeclarations(values, assets, nodeId, `state-${state}`) : declarations(values, assets)));
   }
-  const paused = options.motion === "paused", effects = new Set<AppearEffect>(), name = (effect: AppearEffect) => `${pageScope(document)}-${effect}`;
+  const paused = options.motion === "paused", effects = new Set<AppearEffect>(), name = (effect: AppearEffect) => `${pageScopeKey(document)}-${effect}`;
   for (const { selector, nodeId, style } of paused ? [] : styled) {
     const properties = stateTransitionProperties(style).join(",");
     const timing = (values: StyleDeclarations | undefined, nodeId: string, tier: CanvasValueTier) => motionProperties.filter((property) => values?.[property] !== undefined).map((property) => options.inlineStyleValues

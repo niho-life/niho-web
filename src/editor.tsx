@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { EditorPageRenderer, EditorSitePageRenderer } from "./editor-renderer.js";
 import { parsePageDocument } from "./document.js";
 import { CmsBindingsPanel } from "./editor-cms-bindings.js";
-import { canvasCss, pageScope } from "./css.js";
+import { canvasCss, pageScopeKey } from "./css.js";
 import { DocumentValidationError } from "./validation-utils.js";
 import { acceptSavedRevision, BOX_GROUP_ID_PREFIX, BoxGroupLayoutChange, commitHistory, editDocument, effectiveLocks, fingerprint, lockReason, nodeAt, parseEditorReadOnly, sameTarget, travelHistory, validateReleasePlan, walkNodes, type BoxGroupOperation, type EditorOperation, type NodePath } from "./editor-model.js";
 import { editorCss, historyCss, pagesCss } from "./editor-style.js";
@@ -333,7 +333,8 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
   const resizing = useRef<{ element: HTMLElement; path: NodePath; x: number; y: number; width: number; height: number; inlineWidth: string; inlineHeight: string } | null>(null);
   const [linkOpen, setLinkOpen] = useState(false), [linkHref, setLinkHref] = useState("/"), [linkError, setLinkError] = useState("");
   const originalHtml = useRef(""), stopping = useRef(false), savedRange = useRef<Range | null>(null);
-  const scope = pageScope(rendered), entries = useMemo(() => walkNodes(document), [document]);
+  // キャンバスのノードは data-nw-owner に scope 名の短い別名を持つ。選択・編集の境界はこの値で判定する。
+  const scope = pageScopeKey(rendered), entries = useMemo(() => walkNodes(document), [document]);
   const renderedEntries = useMemo(() => rendered === document ? entries : walkNodes(rendered), [rendered, document, entries]);
   useEffect(() => { if (body) body.ownerDocument.documentElement.lang = rendered.locale; }, [body, rendered.locale]);
   useEffect(() => {
