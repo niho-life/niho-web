@@ -6033,6 +6033,20 @@ testWithD1("Studio image library uploads, publishes pages and CMS images, and de
   assert.deepEqual(list.assets.map(({ id }) => id), [asset.id]);
   assert.equal(list.upload.maxBytes, 20 * 1024 * 1024);
   assert.ok(list.upload.accept.includes("image/avif") && !list.upload.accept.includes("image/svg+xml"));
+  // 名前と既定の代替テキストを変える（GUI の素材の詳細と niho-edit --studio assets-update の経路）。版を照合する（#708 の 9）。
+  assert.equal(list.providers.find(({ id }) => id === "studio-upload").capabilities.editMetadata, true);
+  assert.equal(list.providers.find(({ id }) => id !== "studio-upload").capabilities.editMetadata, false, "取り込んだ画像は読み取り専用");
+  const updatePath = `/api/edit/v2/sites/${siteId}/operations/assets.update/studio-upload/${asset.id}`;
+  const renamed = await body(await h.send(MANAGEMENT_ORIGIN, "PUT", updatePath, { expectedVersion: asset.version, changes: { name: "海の写真", alt: "鎌倉の海" } }), 200);
+  assert.equal(renamed.status, "saved"); assert.equal(renamed.asset.name, "海の写真"); assert.equal(renamed.asset.alt, "鎌倉の海");
+  assert.notEqual(renamed.asset.version, asset.version);
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", updatePath, { expectedVersion: asset.version, changes: { name: "古い版から" } })).status, 409, "古い版からは保存しない");
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", updatePath, { expectedVersion: renamed.asset.version, changes: { folderId: null } })).status, 400, "フォルダは無い");
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", updatePath, { expectedVersion: renamed.asset.version, changes: { name: "  " } })).status, 400);
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", `/api/edit/v2/sites/${siteId}/operations/assets.update/kamakura-source/legacy-1`,
+    { expectedVersion: "legacy", changes: { name: "x" } })).status, 404, "取り込んだ画像は変えられない");
+  const relisted = await body(await h.send(MANAGEMENT_ORIGIN, "POST", `/api/edit/v2/sites/${siteId}/operations/assets.list`, { provider: "studio-upload" }), 200);
+  assert.deepEqual([relisted.assets[0].name, relisted.assets[0].alt, relisted.assets[0].version], ["海の写真", "鎌倉の海", renamed.asset.version]);
   const reference = { provider: "studio-upload", id: asset.id };
   const resolved = await body(await h.send(MANAGEMENT_ORIGIN, "POST", `${base}/operations/assets.resolve`, { references: [reference] }), 200);
   assert.deepEqual(resolved.assets[`studio-upload:${asset.id}`], { src: url, width: 640, height: 480 });
@@ -6096,7 +6110,7 @@ testWithD1("Studio image library lists imported images right after the uploads o
     "with no uploads the first page already shows the imported images");
   assert.equal(empty.nextCursor, undefined);
   assert.deepEqual(empty.providers.map(({ id, capabilities }) => [id, capabilities.upload, capabilities.editMetadata, capabilities.delete]),
-    [["studio-upload", true, false, false], ["kamakura-source", false, false, false]]);
+    [["studio-upload", true, true, false], ["kamakura-source", false, false, false]]);
   const uploaded = (await body(await assetUploader(h)(siteId, pngBytes(64, 48)), 200)).asset;
   const firstPage = await list({ limit: 2 });
   assert.deepEqual(firstPage.assets.map(({ id }) => id), [uploaded.id, imported[0].reference.id]);
