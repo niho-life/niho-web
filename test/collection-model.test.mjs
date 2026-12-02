@@ -4,7 +4,7 @@ import { JSDOM } from "jsdom";
 import {
   collectionDateFromInput, collectionDateInputValue, collectionItemFilter, collectionReorderSequence, moveCollectionIds, parseCollectionBulkResult,
   parseCollectionCreateResult, parseCollectionEnglishPublicationsReadResult, parseCollectionEnglishPublicationsRetryResult, parseCollectionItemResult, parseCollectionListResult, parseCollectionPublishResult, parseCollectionRemoveResult,
-  parseCollectionReorderResult, parseCollectionSaveResult, parseCollectionSchemaResult, parseCollectionUploadResult, parseCollectionValues,
+  parseCollectionReorderResult, parseCollectionSaveResult, parseCollectionSchemaResult, parseCollectionUploadResult, parseCollectionValues, parseCollectionChooseResult,
   sanitizeRichTextHtml, sortCollectionItems, validateCollectionValues,
 } from "@niho/web/collection-model";
 import { circlesDefinition, post, postsDefinition, schema, seed, tagsDefinition, toSummary } from "./collection-fixtures.mjs";
@@ -31,12 +31,16 @@ test("schema parses definitions in field order and rejects malformed or unsafe d
     [(definition) => { definition.fields[7].options = []; }, /select needs options/u],
     [(definition) => { definition.fields[7].options.push({ id: "news", label: "重複" }); }, /duplicate option/u],
     [(definition) => { definition.fields[0].placement = "footer"; }, /invalid placement/u],
+    // 非表示の欄（移行用など）は必須にできない（入力できない欄で公開が止まらないように。#678）
+    [(definition) => { definition.fields[0].placement = "hidden"; definition.fields[0].required = true; }, /hidden field cannot be required/u],
     [(definition) => { definition.pathPrefix = "https://evil.example.test/"; }, /invalid path prefix/u],
     [(definition) => { definition.capabilities.publishAll = true; }, /unknown field/u],
     [(definition) => { delete definition.capabilities.schedule; }, /expected a boolean/u],
     [(definition) => { definition.ordering = "random"; }, /invalid ordering/u],
   ];
   for (const [mutate, pattern] of bad) assert.throws(() => parseCollectionSchemaResult(withPosts(mutate)), pattern);
+  const hidden = parseCollectionSchemaResult(withPosts((definition) => { definition.fields[5].placement = "hidden"; delete definition.fields[5].required; }));
+  assert.equal(hidden.collections[0].fields[5].placement, "hidden", "項目の画面に出さない欄を受け付ける");
   const duplicate = schema(); duplicate.collections.push(tagsDefinition());
   assert.throws(() => parseCollectionSchemaResult(duplicate), /duplicate collection/u);
   assert.throws(() => parseCollectionSchemaResult({ status: "ready", collections: [], extra: 1 }), /unknown field/u);
@@ -98,6 +102,13 @@ test("mutation and upload results keep their closed shapes", () => {
   assert.equal(parseCollectionCreateResult({ status: "created", item }, definition).item.id, "p1");
   assert.deepEqual(parseCollectionUploadResult({ status: "uploaded", url: "https://media.example.test/a.jpg", width: 10 }), { status: "uploaded", url: "https://media.example.test/a.jpg", width: 10 });
   assert.equal(parseCollectionUploadResult({ status: "uploaded", url: "/media/a.png" }).url, "/media/a.png");
+  // 素材の画面で選んだ結果（#678）: 参照は必須、URL と寸法は任意。閉じたら cancelled
+  assert.deepEqual(parseCollectionChooseResult({ status: "chosen", reference: { provider: "studio-upload", id: "a1" }, url: "/media/a.png", width: 10 }),
+    { status: "chosen", reference: { provider: "studio-upload", id: "a1" }, url: "/media/a.png", width: 10 });
+  assert.deepEqual(parseCollectionChooseResult({ status: "cancelled" }), { status: "cancelled" });
+  assert.throws(() => parseCollectionChooseResult({ status: "chosen", url: "/media/a.png" }), /reference/u);
+  assert.throws(() => parseCollectionChooseResult({ status: "chosen", reference: { provider: "studio-upload", id: "a1" }, url: null }));
+  assert.throws(() => parseCollectionChooseResult({ status: "cancelled", extra: true }));
   const reference = { provider: "kamakura-upload", id: "123e4567-e89b-42d3-a456-426614174000" };
   assert.deepEqual(parseCollectionUploadResult({ status: "uploaded", reference }), { status: "uploaded", reference });
   for (const url of ["javascript:alert(1)", "data:image/png;base64,AAAA", "http://media.example.test/a.jpg", "//evil.example.test/a.jpg", "https://user:pw@example.test/a.jpg"]) {
