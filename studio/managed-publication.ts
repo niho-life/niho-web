@@ -828,7 +828,9 @@ async function currentFontStylesheet(request: Request, env: PublicEnv, siteId: s
     faces = rows.success ? (rows.results ?? []).filter(validManagedFontSubsetFace) : [];
   } catch { faces = []; }
   if (!digest && !faces.length) return notFound(true);
-  const etag = `"${[digest ?? "none", ...faces.map((face) => face.digest.slice(0, 16))].join(".")}"`;
+  // ETag は足す面の CSS 全体の hash も含める（WOFF2 が同じでも descriptor が変われば変える）。
+  const overlay = faces.map((face) => face.css).join("\n");
+  const etag = faces.length ? `"${digest ?? "none"}.${(await sha256Text(overlay)).slice(0, 32)}"` : `"${digest}"`;
   const headers = noindexHeader(true);
   headers.set("Content-Type", "text/css; charset=utf-8");
   headers.set("Cache-Control", "public, max-age=600, stale-while-revalidate=86400");

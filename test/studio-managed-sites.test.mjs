@@ -5180,6 +5180,10 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
       assert.equal(woff2.headers.get("cache-control"), "public, max-age=31536000, immutable");
       assert.deepEqual([...new Uint8Array(await woff2.arrayBuffer())], [0x77, 0x4f, 0x46, 0x32]);
       assert.equal((await lookup(`/_niho/fonts/${"d".repeat(64)}.woff2`)).status, 404);
+      // WOFF2 が同じでも、面の descriptor が変われば ETag を変える。
+      const before = withSubset.headers.get("etag");
+      putSubset(subsetCss.replace("font-display:swap", "font-display:block"));
+      assert.notEqual((await lookup("/_niho/fonts.css")).headers.get("etag"), before);
       // 形の違う行は使わず、分割版だけを返す。
       putSubset("</style>");
       assert.equal(await (await lookup("/_niho/fonts.css")).text(), fontCss);
