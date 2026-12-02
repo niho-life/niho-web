@@ -1091,6 +1091,12 @@ testWithD1("managed SEO renders alternates and JSON-LD, publishes discovery file
   const slash = await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/about/`);
   assert.equal(slash.status, 301);
   assert.equal(slash.headers.get("Location"), `${PUBLIC_ORIGIN}/s/seo-fixture/about`);
+  for (const [legacyPath, canonicalPath] of [["/index.html", "/"], ["/about.html?from=old", "/about?from=old"], ["/ABOUT.HTML", "/about"], ["/en/index.html", "/en"]]) {
+    const legacyHtml = await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture${legacyPath}`);
+    assert.equal(legacyHtml.status, 301, `${legacyPath} moves to the URL without .html`);
+    assert.equal(legacyHtml.headers.get("Location"), `${PUBLIC_ORIGIN}/s/seo-fixture${canonicalPath}`, legacyPath);
+  }
+  assert.equal((await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/missing.html`)).status, 404, "an .html URL without a page stays 404");
   const redirectBeforeMove = await body(await h.send(MANAGEMENT_ORIGIN, "GET", redirectsPath), 200);
   assert.deepEqual(redirectBeforeMove.redirects, firstRedirects);
   const move = { action: "update", target: { siteId: site.siteId, pageId: aboutCreated.page.pageId, locale: "ja" }, title: "About", path: "/about-us" };
@@ -1115,6 +1121,9 @@ testWithD1("managed SEO renders alternates and JSON-LD, publishes discovery file
   const legacy = await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/legacy-page`);
   assert.equal(legacy.status, 301);
   assert.equal(legacy.headers.get("Location"), `${PUBLIC_ORIGIN}/s/seo-fixture/about-us`);
+  const movedHtml = await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/about.html`);
+  assert.equal(movedHtml.status, 301);
+  assert.equal(movedHtml.headers.get("Location"), `${PUBLIC_ORIGIN}/s/seo-fixture/about-us`, "an .html URL follows the redirect in one hop");
   const conflictPage = await pageChange((method, suffix, input) => h.send(MANAGEMENT_ORIGIN, method, api + suffix, input),
     { action: "create", siteId: site.siteId, locale: "ja", title: "Redirect source", path: "/route-conflict" });
   const conflictDraft = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${api}/${conflictPage.page.pageId}`), 200);
