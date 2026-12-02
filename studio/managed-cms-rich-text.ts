@@ -223,6 +223,11 @@ export function cmsRichTextProjection({ released }: { readonly released: boolean
   return (value: string, newId: () => string): PageNode[] => cmsRichTextNodes(released ? decodeCmsReleaseRichText(value) : value, newId, headingIds);
 }
 
+/** 説明文の抜粋に使う、richText の値の文字。ページに出す本文と見出し ID を共有しない。 */
+export function cmsRichTextText({ released }: { readonly released: boolean }) {
+  return (value: string): string => cmsRichTextPlainText(cmsRichTextNodes(released ? decodeCmsReleaseRichText(value) : value, () => "cms-text"));
+}
+
 /** 画面や説明文に使う、本文の文字だけを取り出します。作った目次（nav）は見出しと重なるので含めません。 */
 export function cmsRichTextPlainText(nodes: readonly PageNode[]): string {
   return nodes.map((node) => node.type === "text" ? node.text : node.type !== "element" || node.tag === "nav" ? ""
