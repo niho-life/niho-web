@@ -18,7 +18,7 @@ Project と Site の ID、ページの版はサーバーが発行する。共有
 
 ## メンバー招待とログアウト
 
-owner はメールアドレスと role を指定してメンバーを招待する。招待の有効期間は作成時から7日間に固定し、`POST /api/projects/{projectId}/sites/{siteId}/invitations` の `expiresInDays` は `7` だけを受け付ける。作成した招待は Cloudflare Email Service から指定のメールアドレスへ送信し、招待 URL の token は D1 に保存せず SHA-256 hash だけを保存する。メールのリンクを開いた人は招待先アドレス宛の Cloudflare Access One-time PIN でログインし、招待内容を確認してから明示的に承諾する。送信に失敗した場合も招待は保持し、owner に共有用の招待 URL を返す。preview と accept は token、Project/Site、期限、未使用状態、認証済みメールを検証する。token が有効でも認証メールが招待先と異なる場合は `403 invitation_email_mismatch` を返し、招待先のメールアドレスは応答に含めない。
+owner はプロジェクトの「メンバー」の画面の「メンバーを招待」から、メールアドレスと role を指定してメンバーを招待する（権限の変更・参加解除も同じ画面。プロジェクト設定には置かない）。招待の有効期間は作成時から7日間に固定し、`POST /api/projects/{projectId}/sites/{siteId}/invitations` の `expiresInDays` は `7` だけを受け付ける。作成した招待は Cloudflare Email Service から指定のメールアドレスへ送信し、招待 URL の token は D1 に保存せず SHA-256 hash だけを保存する。メールのリンクを開いた人は招待先アドレス宛の Cloudflare Access One-time PIN でログインし、招待内容を確認してから明示的に承諾する。送信に失敗した場合も招待は保持し、owner に共有用の招待 URL を返す。preview と accept は token、Project/Site、期限、未使用状態、認証済みメールを検証する。token が有効でも認証メールが招待先と異なる場合は `403 invitation_email_mismatch` を返し、招待先のメールアドレスは応答に含めない。
 
 Studio は招待 URL を読み取った後、token をアドレス欄から除く。アカウント切替では同じ招待へ戻れるよう token をタブ単位の `sessionStorage` に最大10分だけ保持し、Cloudflare Access の logout `returnTo` には含めない。Access JWT、個人情報、招待 token をアプリのログには出さない。
 

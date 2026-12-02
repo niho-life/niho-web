@@ -183,17 +183,20 @@ test("Studio の CMS は、コレクション画面で項目を開き、本文�
   assert.equal(calls.some((call) => !call.startsWith("GET ")), false);
 });
 
-test("Studio のオーナー向けメンバー管理は表を使い、上部の招待ボタンでフォームを開く", async (t) => {
+test("Studio のオーナー向けメンバー管理は「メンバー」の画面にあり、右上の「メンバーを招待」でフォームを開く", async (t) => {
   const calls = await openStudio(t, "/projects/kamakura-site/admin", "workspace");
+  // STUDIO と同じく、招待・権限の変更はメンバーの画面で行い、プロジェクト設定には置かない。
   await click(byText(".pv-dashboard-nav button", "プロジェクト設定"));
-  assert.ok(document.querySelector(".studio-members"));
+  assert.equal(document.querySelector(".studio-members"), null, "プロジェクト設定にメンバー管理を重ねない");
+  await click(byText(".pv-dashboard-nav button", "メンバー"));
+  assert.ok(document.querySelector(".pv-members-content .studio-members"));
   assert.equal(document.querySelector(".studio-invite-form"), null, "招待フォームを常時表示しない");
   assert.equal(document.querySelectorAll(".studio-admin-table").length, 2);
   assert.equal(document.querySelectorAll(".studio-admin-list").length, 0);
   assert.equal(document.querySelector(".studio-role")?.textContent, "オーナー");
   assert.equal(document.querySelector(".studio-status")?.textContent, "承諾待ち");
 
-  const invite = byText(".studio-section-actions button", "招待");
+  const invite = byText(".studio-section-actions button", "メンバーを招待");
   assert.equal(invite.getAttribute("aria-expanded"), "false");
   await click(invite);
   assert.ok(document.querySelector("#studio-invite-fields .studio-invite-form"));
