@@ -45,9 +45,7 @@ import {
 import { publishedSiteRequest, resolvePublishedSiteHost } from "./managed-publication.js";
 import { managedAssetsOperation } from "./managed-assets.js";
 import { CmsStore, type CmsActor, type CmsBucket, type CmsCapability, type CmsPublicAssetResolver } from "./managed-cms-store.js";
-import { CMS_DELIVERY_PREFIX } from "../src/cms-delivery-contract.js";
 import type { CmsPublicAsset } from "../src/cms-v2.js";
-import { managedCmsDelivery, managedCmsDeliveryAdmin } from "./managed-cms-delivery.js";
 import { managedCmsApi, managedCmsLegacySpec } from "./managed-cms.js";
 import { runCmsCron } from "./managed-cms-release.js";
 import { dashboardAnalyticsSummary, siteAnalyticsApi, siteAnalyticsRoute } from "./site-analytics-host.js";
@@ -72,8 +70,6 @@ export interface Env {
   readonly EMAIL?: {
     send(message: { readonly to: string; readonly from: string; readonly subject: string; readonly html: string; readonly text: string }): Promise<unknown>;
   };
-  /** 32-byte hex master key exclusively for issuing and verifying CMS delivery credentials. */
-  readonly CMS_DELIVERY_MASTER_KEY?: string;
   readonly ASSETS: AssetBinding;
   /** 同一 Cloudflare account の kamakura-site Worker。 */
   readonly KAMAKURA_SITE: AssetBinding;
@@ -2927,11 +2923,6 @@ async function scopedApi(request: Request, env: Env, identity: AccessIdentity, u
       }
     }
   }
-  if (action.startsWith("/cms/delivery/")) {
-    if (!env.CMS_OBJECTS) return json({ error: "not_found" }, 404);
-    return managedCmsDeliveryAdmin(request, new CmsStore(env.DB, env.CMS_OBJECTS),
-      { projectId, siteId, actor: { id: identity.subject, cli: false } }, action, env.CMS_DELIVERY_MASTER_KEY);
-  }
   if (action.startsWith("/cms/v2/")) {
     if (!env.CMS_OBJECTS) return json({ error: "not_found" }, 404);
     return managedCmsApi(request, cmsStore(env, identity),
@@ -3254,7 +3245,7 @@ async function handle(request: Request, env: Env, timing: StudioRequestTiming): 
   const publicMethod = request.method === "GET" || request.method === "HEAD";
   const accessProtected = request.headers.has("Cf-Access-Jwt-Assertion") || request.headers.has("cf-access-token");
   if (publicMethod && !accessProtected && url.protocol === "https:" && !url.port
-    && url.pathname !== "/api" && !url.pathname.startsWith("/api/") && !url.pathname.startsWith(CMS_DELIVERY_PREFIX)
+    && url.pathname !== "/api" && !url.pathname.startsWith("/api/")
     && env.CMS_OBJECTS) {
     const bypassHostCache = request.headers.get("Cache-Control")?.toLowerCase().split(",").some((value) => value.trim() === "no-cache") ?? false;
     const host = await resolvePublishedSiteHost(request, env.DB, bypassHostCache);
@@ -3265,10 +3256,6 @@ async function handle(request: Request, env: Env, timing: StudioRequestTiming): 
         ...(env.PUBLIC_HTML_CACHE ? { PUBLIC_HTML_CACHE: env.PUBLIC_HTML_CACHE } : {})
       }, undefined, host);
     }
-  }
-  if (url.pathname.startsWith(CMS_DELIVERY_PREFIX)) {
-    if (!env.CMS_OBJECTS) return json({ error: "not_found" }, 404);
-    return managedCmsDelivery(request, new CmsStore(env.DB, env.CMS_OBJECTS), env.CMS_DELIVERY_MASTER_KEY);
   }
   if (url.pathname.startsWith("/api/edit/")) return studioEditingApi(request, env, url, timing);
   const isApi = url.pathname === "/api" || url.pathname.startsWith("/api/");
@@ -3360,7 +3347,6 @@ function reportConfiguration(env: Env): void {
   if (!validAccessAudience(env.ACCESS_AUDIENCE)) invalid.push("ACCESS_AUDIENCE");
   if (publicSitesOrigin(env.PUBLIC_SITES_ORIGIN) === null) invalid.push("PUBLIC_SITES_ORIGIN");
   if (env.PUBLIC_SITES_PREVIEW_ORIGIN !== undefined && publicSitesOrigin(env.PUBLIC_SITES_PREVIEW_ORIGIN) === null) invalid.push("PUBLIC_SITES_PREVIEW_ORIGIN");
-  if (!/^[0-9a-f]{64}$/u.test(env.CMS_DELIVERY_MASTER_KEY ?? "")) invalid.push("CMS_DELIVERY_MASTER_KEY");
   try { bridgeSecret(env.KAMAKURA_STUDIO_BRIDGE_SECRET); }
   catch { invalid.push("KAMAKURA_STUDIO_BRIDGE_SECRET"); }
   if (invalid.length) console.error("NIHO Studio configuration missing or invalid", invalid.join(", "));
