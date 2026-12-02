@@ -539,7 +539,15 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
     return options.richText ? options.richText(value, newId) : fail("$bindings", "CMS rich-text binding requires a rich-text projection");
   }
   /** 本文の冒頭の抜粋。本文は最初の richText、無ければ副題以外の最初の長文。 */
+  const excerpts = new Map<CmsItemRevision, string>();
   function excerpt(item: CmsItemRevision): string {
+    const known = excerpts.get(item);
+    if (known !== undefined) return known;
+    const text = itemExcerpt(item);
+    excerpts.set(item, text);
+    return text;
+  }
+  function itemExcerpt(item: CmsItemRevision): string {
     const collection = schema.collections.find(({ id }) => id === item.collectionId);
     const fields = [...collection?.fields.filter(({ type }) => type === "richText") ?? [],
       ...collection?.fields.filter(({ type, fieldId }) => type === "longText" && fieldId !== collection.subtitleField) ?? []];
@@ -590,8 +598,9 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
   }
   function project(nodes: readonly PageNode[], item: CmsItemRevision | undefined, fields: readonly CmsPageFieldBinding[], repeated: Map<string, string> | undefined,
     references: readonly CmsPageReferenceListBinding[] | undefined, parent?: ElementNode): PageNode[] {
-    // 値が空の結び付けが指す要素（または祖先）は出さない。
-    const hidden = item ? new Set(fields.flatMap((binding) => binding.hideWhenEmpty !== undefined && emptyValue(item.values[binding.fieldId])
+    // 値が空の結び付けが指す要素（または祖先）は出さない。カードの副題は、本文の冒頭で補った値で判定する。
+    const hidden = item ? new Set(fields.flatMap((binding) => binding.hideWhenEmpty !== undefined
+      && emptyValue((repeated ? cardItem(item, binding) : item).values[binding.fieldId])
       ? [binding.hideWhenEmpty === true ? binding.nodeId : binding.hideWhenEmpty] : [])) : undefined;
     return nodes.flatMap((node, index) => {
       if (hidden?.size && node.type === "element" && hidden.has(node.id)) return [];

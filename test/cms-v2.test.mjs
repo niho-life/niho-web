@@ -1169,4 +1169,12 @@ test("CMS list cards show the beginning of the body when the subtitle is empty",
   ] }, { richTextText: (value) => value.replace(/<[^>]+>/gu, "") });
   assert.deepEqual(projected.body.map((node) => node.children[0].children.map(({ text }) => text).join("")),
     ["書いた要約", "本文の冒頭です。", ""]);
+  // 空の副題を隠すカードでも、本文の冒頭で補った値があれば出す。
+  const hiding = structuredClone(bindings);
+  hiding.lists[0].fields[0].hideWhenEmpty = true;
+  const hidden = resolveCmsPageBindings(page, hiding, { schema: model, items: [
+    card("b-empty", { "field-summary": "", "field-body": "<p>本文の冒頭です。</p>" }), card("c-nothing", { "field-summary": "" })
+  ] }, { richTextText: (value) => value.replace(/<[^>]+>/gu, "") });
+  assert.deepEqual(hidden.body.map((node) => node.children.map((child) => child.children.map(({ text }) => text).join(""))),
+    [["本文の冒頭です。"], []]);
 });
