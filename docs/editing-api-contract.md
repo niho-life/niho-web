@@ -82,6 +82,8 @@ outline/find/subtreeは `limit`（既定1000、最大1000件）と `cursor` で�
 
 `{ "type": "name", "nodeId": "hero", "value": "ヒーロー" }` で要素の名前を設定・変更し、`value` を省略すると解除します。ホストは保存・読取・公開側で `name` を扱えるようにした後、`PageEditingHostAdapter.pageNodeNames: true` を指定します。通常の `pages.edit` 認可を満たす `pages.apply` / `pages.save` の discover 定義に `capabilities: ["pages.name"]` が付き、`pages.apply` の入力 schema は `name` 操作と名前付きの追加ノードを含みます。未対応ホストの定義もクライアントは読み取れます。GUI と CLI は、書込先の操作がこの機能を公開した場合だけ `name` 操作や名前を含むノードを送ります。`schemaVersion` は 1 のままです。CLI の `apply` で未対応の名前を含む入力を受けた場合は、書き込む前に `name_not_supported` を返します。
 
+`{ "type": "tokenReplace", "from": "border-000000", "to": "black" }` は、ページの中の token `from` の参照（各段・状態・表示領域の見た目）をすべて `to` に付け替え、ページの token `from` を外します。ページの色をサイト共通の色へ寄せる移行で使います。`to` はページかサイト共通に定義があり、`from` と同じ種類であること。`from` がページに無く参照も無い、`to` が無い、種類が違う場合は書き込まずに拒否します。見た目は `to` の値で決まるので、値が同じ token へ寄せるときだけ見た目が変わりません。
+
 `add` / `addMany` / `move` は、`{ before: nodeId }` / `{ after: nodeId }` または `{ edge: "start" | "end" }` の `anchor` で位置を指定できます。アンカーは移動先の同じ親にある要素IDを指します。既存の数値 `index` も受け付けますが、indexとanchorは同時に指定できず、`move` はどちらか一方が必須です。位置を省略した追加は末尾へ挿入します。
 
 `wrap` / `unwrap` は囲みボックスの追加・解除を1操作で適用します。[CLIでの入力例](#ボックスで囲む囲みを解除)を参照してください。
@@ -113,6 +115,10 @@ release-setはページとcomponents/presentationの版だけを固定します�
 Studio が管理するサイトでは、対象 Site の `pages.publish` を委任されたサービスがサイトの公開履歴を取得し、公開版を復元できます。
 
 `pages.catalog` は管理可能なページと一覧のopaque versionを返します。日本語の取込ページには、同じ原文 ID の英語ページの公開版に応じて `translationStatus` が付きます。値は `untranslated`（英語未公開）、`available`（日本語公開版を元に英語公開済み）、`source-newer`（日本語公開版の方が新しい）です。Studio-native の `pages.change` は作成に一覧の版、名前・URL・公開状態の変更に `pages.read` が返した対象ページの版を使います。対象と版が一致すると一度の要求で操作を確定し、版競合なら HTTP 409 `version_conflict` を返します。
+
+`pages.change` の `{ "action": "delete", "target": {...} }` はページを削除します。対応するホストは `pageChangeActions` に `delete` を出します（Studio 内サイト）。一度も公開していない非公開のページだけを消し、公開中・一度公開したページ・ホームは `invalid_page_change` で拒否します。
+
+ページの名前は2つあります。カタログの `title`（`pages.change` の `update` の `title`）は一覧・文脈・パンくずに出る短い名前で、ページ文書の `title`（`pages.apply` の `title` 操作、GUI の「ページの設定」の「ページタイトル」）が公開 HTML の `<title>`・OGP・構造化データに出ます。一覧の名前を短くしても `<title>` は変わりません。
 
 外部ホストの `pages.change-prepare` は作成・名前/URL変更・公開状態変更を実行せずに影響と短期確認tokenを返し、`pages.change-apply` は同じ `expectedVersion`・UUID v4 `operationId`・change・tokenを照合して適用します。stale versionは409 `version_conflict`、別prepareでのoperation ID再利用は409 `duplicate_operation` です。同じactorが同じapplyを再送した場合は、ホストが記録した同じ結果を返します。
 

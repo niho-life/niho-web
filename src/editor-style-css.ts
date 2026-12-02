@@ -26,6 +26,8 @@ export const styleEditorCss: string = `
 .nw-editor .e-swatch-dot{display:inline-block;flex:none;width:14px;height:14px;border-radius:50%;border:1px solid var(--e-border-strong);vertical-align:middle;margin-right:6px}
 .nw-editor .e-chip{display:inline-flex;align-items:center;gap:4px;font-size:12px;background:var(--e-input);border:1px solid var(--e-input-border);border-radius:var(--nw-radius-pill);padding:2px 4px 2px 8px;max-width:100%;min-width:0}
 .nw-editor .e-pop{display:block;flex:1 1 100%;background:var(--nw-bg);border:1px solid var(--e-border);border-radius:var(--nw-radius-lg);padding:8px;margin:4px 0;min-width:0}.nw-editor .e-pop-tokens{display:flex;flex-wrap:wrap;gap:4px;margin:4px 0 8px}.nw-editor .e-token{font-size:12px;padding:3px 8px;display:inline-flex;align-items:center;max-width:100%}.nw-editor .e-pop-row{display:flex;gap:6px;align-items:center}.nw-editor .e-pop input[type=color]{width:46px;height:30px;padding:2px;flex:none}
+/* 色の候補の「その他の色」（透明・あまり使わない色）。最初に見える色を少なくする。 */
+.nw-editor .e-pop-more{margin:4px 0 6px}.nw-editor .e-pop-more>summary{font-size:12px;color:var(--e-muted);cursor:pointer;margin-bottom:4px}
 .nw-editor .e-grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 8px}.nw-editor .e-grid2>*{min-width:0}
 .nw-editor .e-stepper>button{flex:0 0 28px;min-height:28px;border:0;border-radius:0;background:none;padding:5px 0}.nw-editor .e-stepper>input{text-align:center}
 .nw-editor .e-percent{display:flex;gap:8px;align-items:center;flex:1 1 100%;min-width:0}.nw-editor .e-percent>.e-narrow{flex:0 0 76px}.nw-editor input[type=range]{min-height:0;flex:1 1 60px;min-width:0;padding:0;border:0;background:none;accent-color:var(--e-blue)}

@@ -264,7 +264,7 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project): 
       });
     },
     pagePathEditable: true,
-    pageChangeActions: ["create", "update", "visibility"],
+    pageChangeActions: ["create", "update", "visibility", "delete"],
     changePageNow: (change: EditorPageChange, signal: AbortSignal, pageVersion?: string) => conflict(async () => {
       if (change.action === "duplicate") throw new Error("このページ操作は利用できません。");
       const expectedVersion = change.action === "create" ? current.version : pageVersion ?? current.versions?.get(pageKey(change.target));

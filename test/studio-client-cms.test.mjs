@@ -66,7 +66,7 @@ const flush = () => act(async () => { await new Promise((resolve) => setImmediat
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
 
 /** 偽の Studio API と CMS の BFF。呼ばれた path を返す。 */
-function fakeApi(t) {
+function fakeApi(t, options = {}) {
   const calls = [];
   t.mock.method(globalThis, "fetch", async (url, init = {}) => {
     const target = String(url), method = init.method ?? "GET";
@@ -80,9 +80,11 @@ function fakeApi(t) {
     if (target === "/api/projects/project-kamakura/sites/kamakura/dashboard") return json(dashboard(project));
     if (target === "/api/projects/project-kamakura/sites/kamakura/site-admin") return json({ connected: true });
     if (target === `${ORIGIN}${EDITING_API}/sites/kamakura/capabilities`) return json({ apiVersion: "v1", siteId: "kamakura", operations: [EDITING_OPERATIONS[0]] });
+    if (target === "/api/projects/project-kamakura/sites/kamakura/membership" && options.membershipStatus && options.membershipStatus !== 200) return json({ error: "service_unavailable" }, options.membershipStatus);
     if (target === "/api/projects/project-kamakura/sites/kamakura/membership") return json({
       status: "ready", projectName: project.name, siteName: project.site.name,
-      members: [{ subject: "subject-one", email: "owner@example.test", role: "owner", displayName: "オーナー（架空）", createdAt: at, isCurrent: true }],
+      members: [{ subject: "subject-one", email: "owner@example.test", role: "owner", displayName: "オーナー（架空）", createdAt: at, isCurrent: true },
+        { subject: "subject-two", email: "staff@example.test", role: "editor", displayName: "スタッフ（架空）", createdAt: at, isCurrent: false }],
       invitations: [{ id: "invite-one", email: "editor@example.test", role: "editor", createdAt: at, expiresAt: at, status: "pending" }]
     });
     if (target === `${COMMON_CMS}/cms.schema`) return json({ collections: schema.collections });
@@ -95,9 +97,9 @@ function fakeApi(t) {
 }
 
 let instance = 0;
-async function openStudio(t, pathname) {
+async function openStudio(t, pathname, options) {
   installDom(pathname);
-  const calls = fakeApi(t);
+  const calls = fakeApi(t, typeof options === "object" && options !== null ? options : {});
   await act(async () => { await import(`${pathToFileURL(bundle).href}?instance=${++instance}`); });
   await flush();
   return calls;
@@ -183,17 +185,24 @@ test("Studio の CMS は、コレクション画面で項目を開き、本文�
   assert.equal(calls.some((call) => !call.startsWith("GET ")), false);
 });
 
-test("Studio のオーナー向けメンバー管理は表を使い、上部の招待ボタンでフォームを開く", async (t) => {
+test("Studio のオーナー向けメンバー管理は「メンバー」の画面にあり、右上の「メンバーを招待」でフォームを開く", async (t) => {
   const calls = await openStudio(t, "/projects/kamakura-site/admin", "workspace");
+  // STUDIO と同じく、招待・権限の変更はメンバーの画面で行い、プロジェクト設定には置かない。
   await click(byText(".pv-dashboard-nav button", "プロジェクト設定"));
-  assert.ok(document.querySelector(".studio-members"));
+  assert.equal(document.querySelector(".studio-members"), null, "プロジェクト設定にメンバー管理を重ねない");
+  await click(byText(".pv-dashboard-nav button", "メンバー"));
+  assert.ok(document.querySelector(".pv-members-content .studio-members"));
   assert.equal(document.querySelector(".studio-invite-form"), null, "招待フォームを常時表示しない");
   assert.equal(document.querySelectorAll(".studio-admin-table").length, 2);
   assert.equal(document.querySelectorAll(".studio-admin-list").length, 0);
   assert.equal(document.querySelector(".studio-role")?.textContent, "オーナー");
   assert.equal(document.querySelector(".studio-status")?.textContent, "承諾待ち");
+  // 自分と最後のオーナーの行には、権限の変更と削除を出さない（押しても断られるか、自分が管理できなくなる。#708）
+  const memberRows = [...document.querySelectorAll(".studio-admin-table")[0].querySelectorAll("tbody tr")];
+  assert.deepEqual(memberRows.map((row) => [...row.querySelectorAll("button")].map((button) => button.textContent)), [[], ["オーナーに変更", "削除"]]);
+  assert.doesNotMatch(document.querySelector(".studio-members").textContent, /Cloudflare Access|One-time PIN|bootstrap/u, "ログインの仕組みの名前を出さない");
 
-  const invite = byText(".studio-section-actions button", "招待");
+  const invite = byText(".studio-section-actions button", "メンバーを招待");
   assert.equal(invite.getAttribute("aria-expanded"), "false");
   await click(invite);
   assert.ok(document.querySelector("#studio-invite-fields .studio-invite-form"));
@@ -203,6 +212,15 @@ test("Studio のオーナー向けメンバー管理は表を使い、上部の�
   assert.ok(calls.includes("POST /api/projects/project-kamakura/sites/kamakura/invitations"));
   assert.equal(document.querySelector(".studio-copy input")?.value, `${ORIGIN}/invite/example`);
   assert.equal(document.querySelector(".studio-message")?.textContent, "招待メールを送信しました。メールが届かない場合は、下の URL を安全に共有できます。");
+});
+
+test("メンバー管理 API の一時失敗でも既取得の読み取り専用一覧を残して再試行できる", async (t) => {
+  await openStudio(t, "/projects/kamakura-site/admin", { membershipStatus: 503 });
+  await click(byText(".pv-dashboard-nav button", "メンバー"));
+  assert.ok(document.querySelector(".pv-members-content .pv-members"), "読み取り専用一覧を残す");
+  assert.match(document.querySelector(".pv-members-content")?.textContent ?? "", /参加者（架空）/u);
+  assert.ok(document.querySelector(".pv-members-content [role=alert]")?.textContent.includes("メンバー情報を取得できませんでした。"));
+  assert.ok(byText(".pv-members-content button", "再試行"));
 });
 
 test("Studio-native の CMS は共通のコレクション画面で開き、定義とごみ箱は「⚙ 設定」の小さな画面にまとめる（#678）", async (t) => {

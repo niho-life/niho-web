@@ -67,6 +67,8 @@ export type EditorOperation =
   | { type: "styleRange"; path: NodePath; breakpoint: number | "base"; until: number; values: Partial<Record<StyleProperty, StyleValue | undefined>> }
   /** 作成・更新。undefined は削除で、参照は現在の値の literal へ置き換える。 */
   | { type: "token"; name: string; token: DesignToken | undefined }
+  /** ページの中の token from の参照をすべて to に付け替え、ページの token from を外す（ページの色をサイト共通の色へ寄せる移行）。to はページかサイト共通に定義があること。 */
+  | { type: "tokenReplace"; from: string; to: string }
   /** 作成・更新。undefined は削除で、利用ノードへ宣言をコピーしてから参照を外す。 */
   | { type: "textStyle"; name: string; style: TextStyle | undefined }
   | { type: "nodeTextStyle"; path: NodePath; name: string | undefined; detach?: boolean }
@@ -297,7 +299,8 @@ export function inheritedStyle(document: PageDocument, node: ElementNode | Compo
 // 広い幅に値が無いときに書く、tag に依存しない初期値。
 const neutral: Partial<Record<StyleProperty, string | number>> = { width: "auto", height: "auto", minWidth: "auto", minHeight: "auto", flexBasis: "auto", maxWidth: "none", maxHeight: "none",
   top: "auto", right: "auto", bottom: "auto", left: "auto", zIndex: "auto", position: "static", flexDirection: "row", flexWrap: "nowrap", flexGrow: 0, gap: 0, rowGap: 0, columnGap: 0,
-  opacity: 1, borderRadius: 0, backgroundColor: "transparent", borderStyle: "none", overflow: "visible", objectFit: "fill" };
+  opacity: 1, borderRadius: 0, backgroundColor: "transparent", borderStyle: "none", overflow: "visible", objectFit: "fill",
+  objectPosition: "50% 50%", aspectRatio: "auto", clipShape: "none" };
 /** 広い幅の見た目を保つために書く初期値。無い欄は undefined。 */
 export const neutralStyleValue = (property: StyleProperty): string | number | undefined => neutral[property];
 const boxGroup = (property: string) => /^margin(?:Top|Right|Bottom|Left)?$/.test(property) ? "margin"
@@ -517,6 +520,30 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
       eachDeclarations(draft, (values) => { for (const [property, value] of Object.entries(values)) if (typeof value === "object" && "token" in value && value.token === operation.name) values[property] = token.value; });
       delete draft.tokens[operation.name];
     }
+  } else if (operation.type === "tokenReplace") {
+    styleName(operation.from); styleName(operation.to);
+    if (operation.from === operation.to) throw new Error("置き換え元と置き換え先が同じです。");
+    const source = draft.tokens[operation.from], target = draft.tokens[operation.to];
+    // 検証しないローカルの適用（pages.apply の無いホストで CLI が pages.save の前に当てる）ではサイト共通の値を持たないので、
+    // 置き換え先の確認は保存するホストの検証に任せる。
+    if (!target && validateDocument) throw new Error(`置き換え先の共通の値「${operation.to}」がありません。`);
+    if (source && target && source.type !== target.type) throw new Error("種類の違う共通の値には置き換えられません。");
+    let count = 0;
+    const repoint = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(repoint);
+      if (!value || typeof value !== "object") return value;
+      if ("token" in value && (value as { token: unknown }).token === operation.from) { count++; return { token: operation.to }; }
+      return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, repoint(entry)]));
+    };
+    eachDeclarations(draft, (values) => {
+      for (const [property, value] of Object.entries(values)) {
+        if (!value || typeof value !== "object") continue;
+        const before = count, next = repoint(value);
+        if (count !== before) values[property] = next as never;
+      }
+    });
+    if (!count && !Object.hasOwn(document.tokens, operation.from)) throw new Error(`置き換える共通の値「${operation.from}」がこのページにありません。`);
+    delete draft.tokens[operation.from];
   } else if (operation.type === "textStyle") {
     styleName(operation.name);
     const styles = draft.textStyles ??= {};
@@ -562,7 +589,7 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
       if (!video && !form) throw new Error("この要素では切り替えられない設定です。");
       (node.attrs ??= {})[operation.name] = operation.value;
     } else if (operation.type === "loopBox") {
-      if (node.type !== "element" || node.interaction?.type !== "loop-box") throw new Error("Loop Boxを選択してください。");
+      if (node.type !== "element" || node.interaction?.type !== "loop-box") throw new Error("流れる帯を選択してください。");
       if (!Number.isFinite(operation.speed) || operation.speed < 0 || operation.speed > 1000) throw new Error("速度は0〜1000px/秒で指定してください。");
       node.interaction = { type: "loop-box", speed: operation.speed, pauseOnHover: operation.pauseOnHover };
     } else if (operation.type === "formChoices") {
@@ -745,6 +772,7 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
   const ownership = operation.type === "restore" ? operation.document : operation.type === "token" && operation.token ? { ...document, tokens: { ...document.tokens, [operation.name]: operation.token } }
     : operation.type === "textStyle" && operation.style ? { ...document, textStyles: { ...document.textStyles, [operation.name]: operation.style } } : { ...document };
   if (operation.type === "token" && !operation.token) { ownership.tokens = { ...ownership.tokens }; delete ownership.tokens[operation.name]; }
+  if (operation.type === "tokenReplace") { ownership.tokens = { ...ownership.tokens }; delete ownership.tokens[operation.from]; }
   if (operation.type === "textStyle" && !operation.style && ownership.textStyles) { ownership.textStyles = { ...ownership.textStyles }; delete ownership.textStyles[operation.name]; }
   if (!siteStyles) return candidate;
   const result = retainPageStyles(candidate, ownership, siteStyles);
@@ -844,6 +872,14 @@ export function pageChangeProblems(change: EditorPageChange, pages: readonly Edi
   const page = target && pages.find((page) => sameTarget(page, target));
   if (target && !page) return [{ field: "change", message: "対象のページが見つかりません。ページ一覧を再読込してください。" }];
   if (page && (page.kind ?? "page") !== "page") return [{ field: "change", message: `${page.kind === "shared" ? "コンポーネント" : "テンプレート"}はページの操作で変更できません。` }];
+  if (change.action === "delete") {
+    // 公開中の URL が急に 404 にならないよう、非公開のページだけを消す。ホームは消さない。
+    if (page?.path === "/") return [{ field: "change", message: "ホームは削除できません。" }];
+    if ((page?.visibility ?? "public") !== "private") return [{ field: "change", message: "公開中のページは削除できません。先に非公開にしてください。" }];
+    // 公開の記録は消せない（不変）ので、一度でも公開したページは削除しない。非公開のままなら一覧では畳まれる。
+    if (page?.published !== false) return [{ field: "change", message: "一度公開したページは削除できません。非公開のままにしておくと、一覧では畳まれます。" }];
+    return [];
+  }
   if (change.action === "visibility") {
     if (change.visibility !== "public" && change.visibility !== "private") return [{ field: "change", message: "公開状態を選択してください。" }];
     if ((page?.visibility ?? "public") === change.visibility) return [{ field: "change", message: change.visibility === "private" ? "このページはすでに非公開です。" : "このページはすでに公開状態です。" }];
@@ -880,6 +916,7 @@ export function normalizePageChange(value: unknown): EditorPageChange | undefine
     const target = normalizedTarget(change.target);
     return target && (change.visibility === "public" || change.visibility === "private") ? { action: "visibility", target, visibility: change.visibility } : undefined;
   }
+  if (change.action === "delete") { const target = normalizedTarget(change.target); return target && { action: "delete", target }; }
   if (typeof title !== "string" || typeof path !== "string") return undefined;
   if (change.action === "create") return typeof change.siteId === "string" && typeof change.locale === "string" ? { action: "create", siteId: change.siteId, locale: change.locale, title, path } : undefined;
   if (change.action === "duplicate") { const source = normalizedTarget(change.source); return source && { action: "duplicate", source, title, path }; }

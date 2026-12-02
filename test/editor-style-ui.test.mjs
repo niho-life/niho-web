@@ -487,6 +487,30 @@ test("switching margins between one value and four sides is undone in one step",
   } finally { await app.cleanup(); }
 });
 
+test("pebble corners, a house clip and an aspect ratio are chosen from the inspector, shown on the canvas and saved", async () => {
+  const app = await setup();
+  const saved = (property) => { const style = app.calls.saves.at(-1).document.body[0].style; return [style.base, ...(style.responsive ?? []).map((entry) => entry.declarations)].find((values) => values?.[property] !== undefined)?.[property]; };
+  try {
+    await clickLayer("section · hero"); await editorTab("ボックス");
+    assert.equal(field("角の形", right()), undefined);
+    await click(button("角丸を楕円（小石の形）で指定", right()));
+    assert.ok(field("角の形", right())); assert.equal(field("角丸", right()), undefined);
+    await change(field("角の形", right()).querySelector("select"), "k:58% 42% 53% 47% / 46% 54% 46% 54%");
+    assert.equal(field("角の形", right()).querySelector("select").value, "k:58% 42% 53% 47% / 46% 54% 46% 54%");
+    await change(input("角の形", right()), "50% 40% / 30% 60%");
+    assert.equal(input("角の形", right()).value, "50% 40% / 30% 60%");
+    await change(input("形で切り抜く", right()), "house");
+    await change(field("縦横比", right()).querySelector("select"), "k:16 / 9");
+    assert.ok(canvasCss().includes("clip-path:var(--nw-Node-hero-"), "the canvas reads the clip from the node value");
+    assert.match(frame().contentDocument.querySelector('[data-nw-node="hero"]').getAttribute("style"), /polygon\(5% 100%/);
+    await click(button("下書き保存"));
+    assert.equal(saved("borderRadius"), "50% 40% / 30% 60%"); assert.equal(saved("clipShape"), "house"); assert.equal(saved("aspectRatio"), "16 / 9");
+    // 楕円をやめると、横の半径の先頭を全体の角丸にする。
+    await click(button("角丸を楕円（小石の形）で指定", right()));
+    assert.equal(field("角の形", right()), undefined); assert.equal(input("角丸", right()).value, "50");
+  } finally { await app.cleanup(); }
+});
+
 test("business blocks show only the appearance fields they allow", async () => {
   const doc = structuredClone(fixture); doc.body.push({ type: "component", id: "notice", block: "Notice", props: { heading: "表示名" } }, { type: "component", id: "free", block: "Free", props: {} });
   const blocks = {
@@ -759,5 +783,76 @@ test("a host without site settings shows neither the site scope nor owners and k
     await click(button("カラーを追加", left()));
     assert.equal(left().querySelectorAll(".e-lib-row").length, 2, "page-only colors are still created");
     assert.equal(review(), null); assert.equal(button("サイト共通へ移す", left()), undefined);
+  } finally { await app.cleanup(); }
+});
+
+test("the style panel opens on the site palette, shows this page only for page-owned values and folds unused colors", async () => {
+  const host = siteStyleHost(), app = await setup({ document: host.page, adapter: host.adapter });
+  try {
+    await click(button("スタイル", left()));
+    const scope = () => document.querySelector('[aria-label="スタイルの保存先"]');
+    // サイトに色があるのでサイト共通を開く。ページにも自分の色があるので「このページ」も出す。
+    assert.equal(scope().querySelector('[aria-pressed="true"]').textContent, "サイト共通");
+    assert.deepEqual([...scope().querySelectorAll("button")].map((node) => node.textContent), ["サイト共通", "このページ"]);
+    await click(button("このページ", left()));
+    assert.equal(left().querySelector(".e-lib-idle"), null, "every color of the page is used");
+    await click(button("カラーを追加", left()));
+    const idle = left().querySelector(".e-lib-idle");
+    assert.equal(idle.querySelector("summary").textContent, "その他の色（1）", "a color this page does not use is folded");
+    assert.equal(idle.open, true, "the color just added stays open inside the folded list");
+    // 欄の色の候補は、サイト共通を先に並べ、このページで使わない色は「その他の色」に畳む。
+    await canvasClick("h1"); await editorTab("テキスト");
+    await click(button("文字色の候補を開く", right()));
+    assert.deepEqual([...right().querySelectorAll('[aria-label="文字色の候補"] .e-pop-group')].map((node) => node.getAttribute("aria-label")), ["サイト共通", "このページ"]);
+    const more = right().querySelector('[aria-label="文字色の候補"] .e-pop-more');
+    assert.equal(more.querySelector("summary").textContent, "その他の色（1）"); assert.equal(more.open, false);
+  } finally { await app.cleanup(); }
+});
+
+test("before migration a site without colors opens the page palette, and a page without its own values shows only the site palette", async () => {
+  // サイトに色以外の値（長さ）しか無いあいだも、移行前として「このページ」を開く。
+  const empty = { readSiteSettings: async () => ({ settings: { title: "デモサイト", locale: "ja", tokens: { gap: { type: "length", value: 8 } } }, version: "s1", publishedVersion: "p1", publishedStyles: {} }),
+    saveSiteSettings: async () => ({ status: "saved", version: "s2", styles: {} }), publishSiteStyles: async () => ({ status: "published", version: "p2", styles: {} }) };
+  let app = await setup({ adapter: empty });
+  try {
+    await click(button("スタイル", left()));
+    assert.equal(document.querySelector('[aria-label="スタイルの保存先"] [aria-pressed="true"]').textContent, "このページ");
+  } finally { await app.cleanup(); }
+  const host = siteStyleHost(), page = structuredClone(host.page);
+  page.tokens = {}; page.body[0].style = { base: { display: "flex", flexDirection: "column" } };
+  app = await setup({ document: page, adapter: host.adapter });
+  try {
+    await click(button("スタイル", left()));
+    assert.equal(document.querySelector('[aria-label="スタイルの保存先"]'), null);
+    assert.ok(libraryRow("ブランド"), "the site palette is shown");
+  } finally { await app.cleanup(); }
+  // ページの最後の値を消すと、「このページ」を選んでいてもサイト共通に戻る。
+  const owned = structuredClone(host.page);
+  owned.tokens = { accent: { type: "color", value: "#123456", label: "アクセント" } }; owned.body[0].style = { base: { display: "flex", flexDirection: "column", color: { token: "accent" } } };
+  app = await setup({ document: owned, adapter: siteStyleHost().adapter });
+  try {
+    await click(button("スタイル", left())); await click(button("このページ", left()));
+    await click(libraryRow("アクセント")); await click(button("このカラーを削除", left())); await click(button("削除する", left()));
+    assert.equal(document.querySelector('[aria-label="スタイルの保存先"]'), null);
+    assert.ok(libraryRow("ブランド"), "the site palette is shown again");
+  } finally { await app.cleanup(); }
+});
+
+test("the site palette lists the colors this page uses most on top and folds transparent and unused colors", async () => {
+  const tokens = { brand: { type: "color", value: "#336655", label: "ブランド" }, ink: { type: "color", value: "#222222", label: "墨" },
+    clear: { type: "color", value: "#ffffff00", label: "透明（白）" }, gray: { type: "color", value: "#818181", label: "グレー #818181" } };
+  const adapter = { readSiteSettings: async () => ({ settings: { title: "デモサイト", locale: "ja", tokens }, version: "s1", publishedVersion: "p1", publishedStyles: { tokens } }),
+    saveSiteSettings: async () => ({ status: "saved", version: "s2", styles: { tokens } }), publishSiteStyles: async () => ({ status: "published", version: "p2", styles: { tokens } }) };
+  const page = structuredClone(fixture);
+  page.tokens = {}; page.body[0].style = { base: { display: "flex", flexDirection: "column", color: { token: "ink" }, backgroundColor: { token: "clear" } } };
+  page.body[0].children[0].style = { base: { color: { token: "ink" } } }; page.body[0].children[1].style = { base: { color: { token: "brand" } } };
+  const app = await setup({ document: page, adapter });
+  try {
+    await click(button("スタイル", left()));
+    const top = [...left().querySelectorAll(".e-library > .e-lib-list .e-lib-name")].map((node) => node.textContent);
+    assert.deepEqual(top, ["墨", "ブランド"], "opaque colors used on this page, most used first");
+    const more = left().querySelector(".e-lib-idle");
+    assert.equal(more.querySelector("summary").textContent, "その他の色（2）"); assert.equal(more.open, false);
+    assert.deepEqual([...more.querySelectorAll(".e-lib-name")].map((node) => node.textContent).sort(), ["グレー #818181", "透明（白）"]);
   } finally { await app.cleanup(); }
 });

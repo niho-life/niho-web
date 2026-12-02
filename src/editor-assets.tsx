@@ -433,7 +433,7 @@ export function AssetLibraryPanel(props: AssetLibraryPanelProps) {
     
     {(showFolders || !!uploadTarget) && <div className="e-asset-tools">
       {showFolders && <select aria-label="フォルダ" value={folderId ?? ""} onChange={(event) => setFolderId(event.target.value || null)}><option value="">すべて</option>{visibleList.folders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}</select>}
-      {visibleList.upload && (legacy || uploadTarget) && <><button type="button" className="e-primary" title={all && uploadTarget ? `${uploadTarget.label}へ追加` : undefined} onClick={() => fileInput.current?.click()}>アップロード</button>
+      {visibleList.upload && (legacy || uploadTarget) && <><button type="button" className="e-primary" onClick={() => fileInput.current?.click()}>アップロード</button>
         <input ref={fileInput} className="e-asset-file" type="file" multiple hidden accept={visibleList.upload.accept.join(",")} onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; void uploadFiles(files); }} /></>}
     </div>}
     {visibleList.status === "ready" && !visibleList.upload && (legacy || !!uploadTarget) && <small className="e-help">このサイトにアセットを追加する権限がありません。</small>}
@@ -463,7 +463,8 @@ export function AssetLibraryPanel(props: AssetLibraryPanelProps) {
           return <li key={key}><button type="button" className="e-asset-card" aria-pressed={mode === "library" && lastKey === key} aria-label={label} disabled={acquiring} onClick={() => void choose(asset)}
             ref={(element) => { if (element) cards.current.set(key, element); else cards.current.delete(key); }}>
             <span className="e-asset-thumb"><Thumbnail asset={asset} />{(inUse || processing || licensed) && <span className="e-asset-badges">{inUse && <span className="e-asset-badge">使用中</span>}{processing && <span className="e-asset-badge e-asset-wait">処理中</span>}{licensed && <span className="e-asset-badge">ライセンス</span>}</span>}</span>
-            <span className="e-asset-name">{asset.name}</span>{origin && <span className="e-asset-source">{origin.label}</span>}</button></li>;
+            {/* STUDIO と同じく、カードは見本と名前だけ。出所（アップロード・取り込み）は読み上げと詳細と上の絞り込みに出す。 */}
+            <span className="e-asset-name">{asset.name}</span></button></li>;
         })}</ul>}
         {visibleList.nextCursor && visibleList.status === "ready" && <button type="button" className="e-asset-more" disabled={visibleList.more === "loading"} onClick={() => void loadMore()}>さらに読み込む</button>}
         {visibleList.more === "error" && <small className="e-help e-problem" role="alert">続きを読み込めませんでした。</small>}

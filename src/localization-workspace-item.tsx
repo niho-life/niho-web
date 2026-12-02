@@ -18,7 +18,6 @@ type UnitStatus = "idle" | "pending" | "saving" | "saved" | "error" | "conflict"
 type CommandPayload =
   | { readonly action: "adopt-candidate"; readonly candidateId: string }
   | { readonly action: "review-current" }
-  | { readonly action: "clear-value" }
   | { readonly action: "set-image"; readonly image: LocalizedAsset | null };
 /** 項目ごとの、画面の中の状態（変えるたびに rev を上げて描き直す）。 */
 type UnitLive = {
@@ -28,6 +27,8 @@ type UnitLive = {
   problem: string | null;
   lastValid: MarkSegment[] | null;
   dirty: boolean; seq: number; timer: ReturnType<typeof setTimeout> | undefined; saving: Promise<boolean> | null;
+  /** 入力を空にした（保存すると訳を消して未翻訳に戻す）。 */
+  blank: boolean;
   baseVersion: string; baseSourceVersion: string;
   status: UnitStatus; conflict: "edited" | "source" | null; message: string | null;
   retry: { readonly operationId: string; readonly seq: number } | null;
@@ -42,6 +43,8 @@ const rejectText: Record<LocalizationImageRejectReason | "failed", string> = {
   permission: "画像を上げる権限がありません。", invalid: "画像を読めませんでした。別のファイルを選んでください。", failed: "画像を上げられませんでした。もう一度試してください。",
 };
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+/** 文字が1つも無い入力（札だけ・空白だけも含む）。 */
+const isBlank = (segments: readonly MarkSegment[]) => segments.every((segment) => segment.type === "mark" || !segment.text.trim());
 
 function sourceSkeleton(unit: LocalizationTextUnit | LocalizationRichTextUnit): MarkSegment[] {
   if (unit.kind === "text") return textSegments(unit.source).filter((segment) => segment.type === "mark");
@@ -64,7 +67,7 @@ function describerFor(unit: LocalizationWorkspaceUnit): MarkDescriber {
 }
 function liveFor(server: LocalizationWorkspaceUnit): UnitLive {
   return {
-    server, segments: null, value: null, problem: null, lastValid: null, dirty: false, seq: 0, timer: undefined, saving: null,
+    server, segments: null, value: null, problem: null, lastValid: null, dirty: false, blank: false, seq: 0, timer: undefined, saving: null,
     baseVersion: server.version, baseSourceVersion: server.sourceVersion, status: "idle", conflict: null, message: null, retry: null, actionRetry: null,
     busy: null, actionMessage: null, renderKey: 0, rev: 0,
   };
@@ -72,12 +75,19 @@ function liveFor(server: LocalizationWorkspaceUnit): UnitLive {
 
 export type ItemEditorProps = {
   adapter: LocalizationWorkspaceAdapter; overview: LocalizationOverview; itemKey: string; timeZone: string; autosaveDelay: number; pollInterval: number;
-  confirm: (request: ConfirmRequest) => void; onSummary: (summary: LocalizationItemSummary) => void; onBack: () => void; onOpenRelated?: (itemKey: string) => void; relatedPageLink?: { readonly href: string; readonly label: string }; onForbidden: () => void; backLabel?: string; hideSourceLink?: boolean; showReviewCurrent?: boolean;
+  confirm: (request: ConfirmRequest) => void; onSummary: (summary: LocalizationItemSummary) => void; onBack: () => void; onOpenRelated?: (itemKey: string) => void; relatedPageLink?: { readonly href: string; readonly label: string }; onForbidden: () => void; backLabel?: string; hideSourceLink?: boolean;
+  /** 原文が変わった後の訳に「このままにする」（今の原文の訳として扱う）を出す。 */
+  keepCurrent?: boolean;
+  /** CMS の項目の言語タブの中に置く。戻るボタンと題名は出さない（タブと原文の画面にある）。 */
+  embedded?: boolean;
+  /** 上のバーの「公開する」。保存待ちを済ませてから呼ぶ。返した文を知らせに出す。 */
+  publish?: () => Promise<ItemPublishResult>;
   registerBack?: (back: (() => void) | null) => void;
 };
+export type ItemPublishResult = { readonly text: string; readonly error: boolean };
 
 /** 1 件の編集。項目ごとに原文と訳文を並べ、約 1 秒後に項目ごとに自動で保存する。競合は上書きしない。 */
-export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay, pollInterval, confirm, onSummary, onBack, onOpenRelated, relatedPageLink, onForbidden, backLabel = "一覧へ", hideSourceLink = false, showReviewCurrent = false, registerBack }: ItemEditorProps) {
+export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay, pollInterval, confirm, onSummary, onBack, onOpenRelated, relatedPageLink, onForbidden, backLabel = "一覧へ", hideSourceLink = false, keepCurrent = false, embedded = false, publish, registerBack }: ItemEditorProps) {
   const requests = useRequests();
   const baseId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -86,6 +96,8 @@ export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay
   const [job, setJob] = useState<LocalizationJob | null>(null);
   const [jobNote, setJobNote] = useState<{ readonly text: string; readonly error: boolean } | null>(null);
   const [backBusy, setBackBusy] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const [publishNote, setPublishNote] = useState<ItemPublishResult | null>(null);
   const live = useRef<Live>({ item: null, units: new Map(), order: [], closed: false, uploads: new Set() });
   const latest = useRef({ onSummary, onForbidden });
   latest.current = { onSummary, onForbidden };
@@ -211,12 +223,15 @@ export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay
       return unit.dirty ? save(unitId) : true;
     }
     if (!unit.dirty) return true;
-    if (unit.problem || unit.value === null || unit.status === "conflict" || unit.status === "gone") return false;
-    const seq = unit.seq, value = unit.value, expectedVersion = unit.baseVersion, expectedSourceVersion = unit.baseSourceVersion;
+    if (unit.problem || (unit.value === null && !unit.blank) || unit.status === "conflict" || unit.status === "gone") return false;
+    const seq = unit.seq, value = unit.value, blank = unit.blank, expectedVersion = unit.baseVersion, expectedSourceVersion = unit.baseSourceVersion;
     const operationId = unit.retry && unit.retry.seq === seq ? unit.retry.operationId : createOperationId();
     unit.status = "saving";
     touch(unit);
-    const input: LocalizationCommandInput = { itemKey, operationId, unitId, expectedVersion, expectedSourceVersion, action: "set-value", value };
+    // 空にした入力は「訳を消す」（未翻訳に戻す）として保存する。消すためのボタンは置かない（#678）。
+    const input: LocalizationCommandInput = blank || value === null
+      ? { itemKey, operationId, unitId, expectedVersion, expectedSourceVersion, action: "clear-value" }
+      : { itemKey, operationId, unitId, expectedVersion, expectedSourceVersion, action: "set-value", value };
     const task = (async (): Promise<boolean> => {
       try {
         const outcome = await requests.current.run(async (signal) => parseLocalizationCommandResult(await adapter.command(input, signal), { itemKey, unitId }));
@@ -228,7 +243,7 @@ export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay
           unit.server = result.unit;
           unit.baseVersion = result.unit.version;
           unit.baseSourceVersion = result.unit.sourceVersion;
-          if (unit.seq === seq) { unit.dirty = false; unit.segments = null; unit.value = null; unit.status = "saved"; }
+          if (unit.seq === seq) { unit.dirty = false; unit.blank = false; unit.segments = blank ? unit.segments : null; unit.value = null; unit.status = "saved"; }
           else unit.status = "pending";
           unit.message = null;
           if (result.item) applyItem(result.item);
@@ -259,8 +274,20 @@ export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay
     if (!unit || unit.server.kind === "image" || !canEdit) return;
     if (!unit.dirty) { unit.baseVersion = unit.server.version; unit.baseSourceVersion = unit.server.sourceVersion; }
     unit.segments = segments; unit.dirty = true; unit.seq++;
-    const checked = localizedInputProblem(unit.server, segments);
     clearTimeout(unit.timer);
+    if (isBlank(segments)) {
+      // 空にしたら、訳を消して未翻訳に戻す（訳の無い欄なら何もしない）
+      unit.problem = null; unit.value = null; unit.blank = true;
+      if (unit.status === "invalid") unit.message = null;
+      if (unit.server.value === null && !unit.saving) { unit.dirty = false; unit.blank = false; unit.status = "idle"; touch(unit); return; }
+      if (unit.status === "conflict" || unit.status === "gone") { touch(unit); return; }
+      unit.status = "pending";
+      unit.timer = setTimeout(() => { void save(unitId); }, autosaveDelay);
+      touch(unit);
+      return;
+    }
+    unit.blank = false;
+    const checked = localizedInputProblem(unit.server, segments);
     if ("message" in checked) { unit.problem = checked.message; unit.value = null; touch(unit); return; }
     unit.problem = null; unit.value = checked.value; unit.lastValid = segments;
     if (unit.status === "invalid") { unit.message = null; }
@@ -281,7 +308,7 @@ export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay
     const unit = live.current.units.get(unitId);
     if (!unit) return;
     clearTimeout(unit.timer);
-    Object.assign(unit, { dirty: false, segments: null, value: null, problem: null, lastValid: null, status: "idle", conflict: null, message: null, retry: null,
+    Object.assign(unit, { dirty: false, blank: false, segments: null, value: null, problem: null, lastValid: null, status: "idle", conflict: null, message: null, retry: null,
       baseVersion: unit.server.version, baseSourceVersion: unit.server.sourceVersion });
     unit.renderKey++;
     touch(unit);
@@ -301,16 +328,11 @@ export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay
     return results.every(Boolean);
   };
 
-  /* ---------- 項目ごとの操作（翻訳案・画像・訳を消す）。確認の操作（review-current / review-image）は画面から出さない（2026-11-12） ---------- */
+  /* ---------- 項目ごとの操作（翻訳案・画像・原文が変わった訳をこのままにする）。訳を消すのは入力を空にする（#678） ---------- */
   const runCommand = async (unitId: string, payload: CommandPayload, success: string) => {
     const unit = live.current.units.get(unitId);
     if (!unit || unit.busy) return;
-    // 訳を消すときは、保存していない入力も一緒に捨てる（保存してから消すと、直せない入力で止まる）
-    if (payload.action === "clear-value") {
-      clearTimeout(unit.timer);
-      if (unit.saving) await unit.saving;
-      unit.dirty = false; unit.seq++; unit.segments = null; unit.value = null; unit.problem = null; unit.lastValid = null; unit.retry = null;
-    } else if (unit.dirty && !(await save(unitId))) {
+    if (unit.dirty && !(await save(unitId))) {
       unit.actionMessage = { text: "保存できていないため、操作しませんでした。", error: true };
       touch(unit);
       return;
@@ -328,7 +350,7 @@ export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay
       unit.actionRetry = null;
       const result = outcome.value;
       if (result.status === "applied") {
-        applyServer(unit, result.unit, payload.action === "adopt-candidate" || payload.action === "clear-value");
+        applyServer(unit, result.unit, payload.action === "adopt-candidate");
         unit.status = "idle";
         unit.actionMessage = { text: success, error: false };
         if (result.item) applyItem(result.item);
@@ -371,18 +393,12 @@ export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay
     await runCommand(unitId, { action: "set-image", image: result.image.asset }, "画像を差し替えました。");
   };
 
-  const clearValue = (unitId: string) => confirm({
-    title: "この項目の訳を消しますか", body: "訳文を消して未翻訳に戻します。翻訳案は残ります。", confirmLabel: "訳を消す", tone: "danger",
-    run: () => runCommand(unitId, { action: "clear-value" }, "訳を消しました。"),
-  });
-
-  const actions = useRef({ change, save, restoreMarks, reloadUnit, runCommand, pickImage, uploadImage, clearValue });
-  actions.current = { change, save, restoreMarks, reloadUnit, runCommand, pickImage, uploadImage, clearValue };
+  const actions = useRef({ change, save, restoreMarks, reloadUnit, runCommand, pickImage, uploadImage });
+  actions.current = { change, save, restoreMarks, reloadUnit, runCommand, pickImage, uploadImage };
   const stable = useRef<UnitActions>({
     change: (id, segments) => actions.current.change(id, segments), retry: (id) => void actions.current.save(id), restoreMarks: (id) => actions.current.restoreMarks(id),
     reload: (id) => actions.current.reloadUnit(id), command: (id, payload, success) => void actions.current.runCommand(id, payload, success),
     pick: (id) => void actions.current.pickImage(id), upload: (id, file) => void actions.current.uploadImage(id, file),
-    clear: (id) => actions.current.clearValue(id),
   });
 
   const leave = async (next: () => void, body: string, confirmLabel: string) => {
@@ -395,6 +411,28 @@ export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay
       title: "保存できていない変更があります", body, confirmLabel, tone: "danger",
       run: () => { live.current.units.forEach((unit) => { clearTimeout(unit.timer); unit.dirty = false; }); next(); },
     });
+  };
+  const runPublish = async () => {
+    if (!publish || publishing || backBusy) return;
+    setPublishNote(null);
+    const s = live.current, list = s.order.map((unitId) => s.units.get(unitId)).filter((unit): unit is UnitLive => !!unit);
+    if (list.some((unit) => unit.problem)) { setPublishNote({ text: "直すところがある欄があります。直してから公開してください。", error: true }); return; }
+    setPublishing(true);
+    try {
+      if (!(await flushAll())) { setPublishNote({ text: "保存できていない欄があります。保存できてから公開してください。", error: true }); return; }
+      const units = live.current.order.map((unitId) => live.current.units.get(unitId)).filter((unit): unit is UnitLive => !!unit);
+      const missing = units.filter((unit) => unit.server.state === "missing").length;
+      const stale = units.filter((unit) => unit.server.state === "review-needed").length;
+      if (missing || stale) {
+        setPublishNote({ error: true, text: [missing ? `訳の無い欄が ${missing} つあります。` : "",
+          stale ? `${overview.languages.source}が変わった欄が ${stale} つあります。訳を直すか「このままにする」を押してください。` : "",
+          "すべての欄に訳を入れると公開できます。"].join("") });
+        return;
+      }
+      setPublishNote(await publish());
+      await load(true);
+    } catch { setPublishNote({ text: "公開できませんでした。もう一度試してください。", error: true }); }
+    finally { setPublishing(false); }
   };
   const back = () => leave(onBack, `${backLabel}戻ると、この画面でいま直したところのうち、保存できていないものは消えます。`, "変更を捨てて戻る");
 
@@ -421,7 +459,7 @@ export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay
   const anySaving = units.some((unit) => unit.status === "pending" || unit.status === "saving");
   const anyTrouble = units.some((unit) => unit.problem || unit.status === "error" || unit.status === "conflict" || unit.status === "invalid");
   const anySaved = units.some((unit) => unit.status === "saved");
-  const saveText = anySaving ? "保存中…" : anyTrouble ? "保存できていない項目があります" : anySaved ? "保存しました" : "";
+  const saveText = publishing ? "" : anySaving ? "保存中…" : anyTrouble ? "保存できていない欄があります" : anySaved ? "保存しました" : "";
   // プレビューには、画面が今持っている各項目の訳文を渡す（保存していない入力を含む。材料を読み直さなくても保存後の値が映る）
   const overrides: PreviewOverride[] = units.map((unit) => ({ unitId: unit.server.unitId,
     value: unit.server.kind !== "image" && unit.dirty && unit.value !== null && !unit.problem ? unit.value : unit.server.value }));
@@ -432,7 +470,7 @@ export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay
   const changed = units.filter((unit) => unit.server.state === "review-needed");
   const rest = units.filter((unit) => unit.server.state !== "review-needed");
   const unitNode = (unit: UnitLive) => <UnitCard key={unit.server.unitId} unit={unit} rev={unit.rev} languages={overview.languages} timeZone={timeZone}
-    canEdit={canEdit} canPick={!!adapter.pickAsset} canUpload={!!adapter.uploadImage} showReviewCurrent={showReviewCurrent} actions={stable.current} />;
+    canEdit={canEdit} canPick={!!adapter.pickAsset} canUpload={!!adapter.uploadImage} keepCurrent={keepCurrent} actions={stable.current} />;
   const sectioned = (list: readonly UnitLive[]) => {
     const nodes: ReactNode[] = [];
     let section: string | null = null;
@@ -447,18 +485,20 @@ export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay
   return <div className="cw-editor lw-item">
     <h2 className="cw-sr" tabIndex={-1} ref={heading}>{`「${item.title || "無題"}」の${overview.languages.target}版を直す`}</h2>
     <header className="cw-editor-bar">
-      <button type="button" className="cw-back" onClick={() => void back()} disabled={backBusy}><Icon name="back" /><span className="cw-back-label">{backLabel}</span></button>
+      {!embedded && <button type="button" className="cw-back" onClick={() => void back()} disabled={backBusy}><Icon name="back" /><span className="cw-back-label">{backLabel}</span></button>}
       <div className="cw-editor-status">
-        <span className="lw-item-title">{item.title || "無題"}</span>
+        {!embedded && <span className="lw-item-title">{item.title || "無題"}</span>}
         <ItemStateBadge state={item.state} sourceLabel={overview.languages.source} targetLabel={overview.languages.target} />
-        <span className="cw-save-state" role="status">{saveText}</span>
+        <span className="cw-save-state" role="status">{publishing ? "公開しています…" : saveText}</span>
       </div>
       <div className="cw-editor-actions">
         {link && <a className="cw-button" href={link} target="_blank" rel="noopener noreferrer">CMS で開く<span className="cw-sr">（新しいタブで開く）</span></a>}
         {canTranslate && <button type="button" className="cw-button" disabled={!!job} onClick={() => void requestTranslation()}>{job ? "翻訳案を作っています…" : "翻訳案を作る"}</button>}
+        {publish && canEdit && <button type="button" className="cw-button cw-primary" disabled={publishing || backBusy} onClick={() => void runPublish()}>{publishing ? "公開しています…" : "公開する"}</button>}
       </div>
     </header>
-    {item.sourceDraftPending && <div className="cw-banner" role="note"><p><strong>{overview.languages.source}の原文に未公開の下書きがあります。</strong>訳文は保存済みの原文をもとに確認してください。公開前に原文と訳文を確かめましょう。</p></div>}
+    {publishNote && <div className="cw-banner" data-tone={publishNote.error ? "error" : "info"} role={publishNote.error ? "alert" : "status"}><p>{publishNote.text}</p>
+      <button type="button" className="cw-icon-button" aria-label="知らせを閉じる" onClick={() => setPublishNote(null)}><Icon name="close" /></button></div>}
     {!canEdit && <div className="cw-banner" role="note"><p>訳文を直す権限がありません。見ることだけできます。</p></div>}
     {item.state === "excluded" && item.excludedReason && <div className="cw-banner" role="note"><p>この 1 件は訳しません：{item.excludedReason}</p></div>}
     {job && <div className="cw-banner" role="status"><p>翻訳案を作っています（{job.state === "queued" ? "順番を待っています" : "作っています"}）。できたら項目ごとに出ます。</p></div>}
@@ -468,6 +508,7 @@ export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay
       <div className="lw-units">
         <p className="lw-item-meta">{item.path && <span className="cw-address">{item.path}</span>}<span>翻訳済み {item.reviewedUnits}/{item.totalUnits}</span>
           {item.updatedAt && <span>最終更新 <DateTime value={item.updatedAt} timeZone={timeZone} />{item.updatedBy ? `・${item.updatedBy}` : ""}</span>}</p>
+        {item.sourceDraftPending && <p className="cw-hint">{overview.languages.source}の未公開の変更は、{overview.languages.source}を公開するとここに出ます。</p>}
         {((onOpenRelated && !!item.relatedItems?.length) || (relatedPageLink && isSafeNavigationUrl(relatedPageLink.href))) && <nav className="lw-related" aria-label="関連する訳文とページ">
           <span className="lw-related-label">あわせて確認</span>
           {onOpenRelated && item.relatedItems?.map((related) => <button type="button" className="lw-related-link" key={related.key} disabled={backBusy}
@@ -491,15 +532,14 @@ export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay
 type UnitActions = {
   change: (unitId: string, segments: MarkSegment[]) => void; retry: (unitId: string) => void; restoreMarks: (unitId: string) => void; reload: (unitId: string) => void;
   command: (unitId: string, payload: CommandPayload, success: string) => void; pick: (unitId: string) => void; upload: (unitId: string, file: File) => void;
-  clear: (unitId: string) => void;
 };
 type UnitCardProps = {
   unit: UnitLive; rev: number; languages: LocalizationOverview["languages"]; timeZone: string;
-  canEdit: boolean; canPick: boolean; canUpload: boolean; showReviewCurrent: boolean; actions: UnitActions;
+  canEdit: boolean; canPick: boolean; canUpload: boolean; keepCurrent: boolean; actions: UnitActions;
 };
 
 /** 1 つの項目。原文（読むだけ）と訳文を並べる。 */
-const UnitCard = memo(function UnitCard({ unit, languages, timeZone, canEdit, canPick, canUpload, showReviewCurrent, actions }: UnitCardProps) {
+const UnitCard = memo(function UnitCard({ unit, languages, timeZone, canEdit, canPick, canUpload, keepCurrent, actions }: UnitCardProps) {
   const baseId = useId();
   const [protectedNote, setProtectedNote] = useState(0);
   const server = unit.server, unitId = server.unitId;
@@ -516,11 +556,10 @@ const UnitCard = memo(function UnitCard({ unit, languages, timeZone, canEdit, ca
   const goneBox = status === "gone" && <p className="cw-error" role="alert"><Icon name="alert" />この項目は原文から無くなりました。一覧へ戻って開き直してください。</p>;
   const actionNote = unit.actionMessage && <p className={unit.actionMessage.error ? "cw-error" : "lw-note"} role={unit.actionMessage.error ? "alert" : "status"}>
     {unit.actionMessage.error && <Icon name="alert" />}{unit.actionMessage.text}</p>;
-  const clearButton = canEdit && server.kind !== "image" && server.value !== null && status !== "conflict" && status !== "gone"
-    && <button type="button" className="cw-link-button" disabled={busy} onClick={() => actions.clear(unitId)}>{unit.busy === "clear-value" ? "消しています…" : "訳を消す"}</button>;
-  const reviewButton = showReviewCurrent && canEdit && server.kind !== "image" && server.value !== null && server.state !== "reviewed"
+  // 原文が変わった後の訳だけに出す。訳を直さずに、今の原文の訳として扱う（#678）。
+  const keepButton = keepCurrent && canEdit && server.kind !== "image" && server.value !== null && server.state === "review-needed" && !unit.dirty
     && status !== "conflict" && status !== "gone"
-    && <button type="button" className="cw-button" disabled={busy || !!unit.problem} onClick={() => actions.command(unitId, { action: "review-current" }, "この訳を確認済みにしました。")}>{unit.busy === "review-current" ? "確認しています…" : "この訳を確認済みにする"}</button>;
+    && <button type="button" className="cw-link-button" disabled={busy} onClick={() => actions.command(unitId, { action: "review-current" }, "この訳のままにしました。")}>{unit.busy === "review-current" ? "保存しています…" : "このままにする"}</button>;
 
   let target: ReactNode, sourceNode: ReactNode;
   if (server.kind === "image") {
@@ -569,8 +608,10 @@ const UnitCard = memo(function UnitCard({ unit, languages, timeZone, canEdit, ca
   </details>;
   return <section className="lw-unit" data-unit-id={unitId} data-state={server.state} aria-labelledby={labelId}>
     <header className="lw-unit-head">
-      <h4 id={labelId} className="lw-unit-label">{server.label}{server.required && <span className="cw-required">必須</span>}</h4>
-      <UnitStateBadge state={server.state} sourceLabel={languages.source} targetLabel={languages.target} />
+      <h4 id={labelId} className="lw-unit-label">{server.label}</h4>
+      {/* 状態は気にするものだけ出す（原文が変わった・原文のまま）。未翻訳は空の入力、訳ありは入っている文で分かる（#678） */}
+      {(server.state === "review-needed" || server.state === "source") && <UnitStateBadge state={server.state} sourceLabel={languages.source} targetLabel={languages.target} />}
+      {keepButton}
       <span className="cw-save-state lw-unit-save">{unitSave}{status === "error" && <button type="button" className="cw-link-button" onClick={() => actions.retry(unitId)}>再試行</button>}</span>
     </header>
     <div className="lw-pair">
@@ -578,10 +619,9 @@ const UnitCard = memo(function UnitCard({ unit, languages, timeZone, canEdit, ca
       <div className="lw-target"><span className="lw-col-label" id={targetId}>{languages.target}</span>{target}</div>
     </div>
     {conflictBox}{goneBox}{actionNote}
-    {(clearButton || reviewButton || server.updatedAt) && <footer className="lw-unit-foot">
-      {server.updatedAt && <span className="cw-by">最終更新 <DateTime value={server.updatedAt} timeZone={timeZone} />{server.updatedBy ? `・${server.updatedBy}` : ""}</span>}
-      {(clearButton || reviewButton) && <span style={{ display: "flex", alignItems: "center", gap: 12, marginInlineStart: "auto" }}>{reviewButton}{clearButton}</span>}
+    {server.updatedAt && <footer className="lw-unit-foot">
+      <span className="cw-by">最終更新 <DateTime value={server.updatedAt} timeZone={timeZone} />{server.updatedBy ? `・${server.updatedBy}` : ""}</span>
     </footer>}
   </section>;
 }, (previous, next) => previous.rev === next.rev && previous.unit === next.unit && previous.canEdit === next.canEdit
-  && previous.languages === next.languages && previous.canPick === next.canPick && previous.canUpload === next.canUpload && previous.showReviewCurrent === next.showReviewCurrent);
+  && previous.languages === next.languages && previous.canPick === next.canPick && previous.canUpload === next.canUpload && previous.keepCurrent === next.keepCurrent);

@@ -1,7 +1,8 @@
 import { MANAGED_FORM_MAX_BODY, managedFormNotification, parseManagedFormSchemas, parseManagedFormSubmission, type ManagedFormSchema } from "./managed-forms.js";
 import type { ManagedD1, ManagedPublicHtmlCache } from "./managed-sites.js";
 import { servePublicStudioAsset } from "./managed-assets.js";
-import { MANAGED_CURRENT_FONT_STYLESHEET_PATH, MANAGED_FONT_STYLESHEET_PATH, MANAGED_FONT_TEXT_VERSION, managedFontStylesheetKey, managedFontTextKey, type ManagedFontText } from "./managed-public-fonts.js";
+import { MANAGED_CURRENT_FONT_STYLESHEET_PATH, MANAGED_FONT_STYLESHEET_PATH, MANAGED_FONT_SUBSET_PATH, MANAGED_FONT_TEXT_VERSION, managedFontStylesheetKey,
+  managedFontSubsetKey, managedFontTextKey, validManagedFontSubsetFace, type ManagedFontSubsetFace, type ManagedFontText } from "./managed-public-fonts.js";
 import { MANAGED_EMBED_REF, parseManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { MAX_MANAGED_SITE_REDIRECTS, parseManagedSiteRedirects, type ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import type { ManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
@@ -9,7 +10,7 @@ import type { ManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
 const MAX_PUBLISHED_SITE_REDIRECTS = 25_000 + MAX_MANAGED_SITE_REDIRECTS;
 
 export type PublishedSiteReadObjectStore = {
-  get(key: string): Promise<{ json<T>(): Promise<T>; text(): Promise<string> } | null>;
+  get(key: string): Promise<{ json<T>(): Promise<T>; text(): Promise<string>; arrayBuffer(): Promise<ArrayBuffer> } | null>;
 };
 export type PublishedSiteObjectStore = PublishedSiteReadObjectStore & {
   put(key: string, value: string, options: { onlyIf: Headers }): Promise<unknown>;
@@ -42,6 +43,18 @@ export type PublishedRoute = {
   readonly collection?: string;
 };
 
+/**
+ * 公開中のページ1つ（公開範囲が public で、この公開の版に入っているもの）。route を持たない項目0件の詳細テンプレートも含む。
+ * `path` はページ自身の公開パス。詳細テンプレートは項目の URL の親パス（route の `sourcePath` と同じ値）。
+ */
+export type PublishedPage = {
+  readonly pageId: string;
+  readonly locale: string;
+  readonly revision: number;
+  readonly path: string;
+  readonly cmsReleaseId?: string;
+};
+
 export type PublishedRouteEmbed = { readonly refId: string; readonly src: string };
 export type PublishedDiscoveryFile = {
   readonly path: "/sitemap.xml" | "/robots.txt" | "/llms.txt" | "/llms-full.txt";
@@ -68,6 +81,8 @@ export type PublishedSiteManifest = {
   readonly discoveryFiles?: readonly PublishedDiscoveryFile[];
   /** この公開で使った言語ごとの CMS release。公開中の CMS の版は、公開 route ではなくこの値で決める。 */
   readonly cmsReleases?: Readonly<Record<string, string>>;
+  /** 公開中のページと、その版。Studio だけが読む。無い manifest は旧形式。 */
+  readonly pages?: readonly PublishedPage[];
   /** 公開中の書体 CSS（サイト共通の fonts の定義）の sha256。版の無い `/_niho/fonts.css` がこの CSS を返す。 */
   readonly fontStylesheet?: string;
 };
@@ -126,7 +141,8 @@ export async function sha256Text(value: string): Promise<string> {
 }
 
 const MANIFEST_KEYS = ["formatVersion", "siteId", "publicationId", "createdAt", "routes", "redirects", "siteName", "siteDescription", "robotsPolicy",
-  "publicPolicyVersion", "publicDomainVersion", "siteStylesVersion", "publicBaseUrl", "publicPolicy", "discoveryFiles", "cmsReleases", "fontStylesheet"] as const;
+  "publicPolicyVersion", "publicDomainVersion", "siteStylesVersion", "publicBaseUrl", "publicPolicy", "discoveryFiles", "cmsReleases", "fontStylesheet", "pages"] as const;
+const PAGE_KEYS = ["pageId", "locale", "revision", "path", "cmsReleaseId"] as const;
 const ROUTE_KEYS = ["pageId", "locale", "path", "sourceRevision", "artifactKey", "digest", "contentType", "contentSecurityPolicy", "embeds", "forms", "title",
   "description", "text", "textArtifactKey", "textDigest", "lastModified", "noindex", "caseSensitive", "sourcePath", "cmsReleaseId", "collection"] as const;
 const DISCOVERY_FILE_KEYS = ["path", "artifactKey", "digest", "contentType"] as const;
@@ -135,8 +151,12 @@ function knownKeys(value: Record<string, unknown>, keys: readonly string[]): Rec
   return Object.fromEntries(keys.filter((key) => Object.hasOwn(value, key)).map((key) => [key, value[key]]));
 }
 
-/** 公開 manifest を読む。知らない項目は無視し、知っている項目は形を厳密に確かめる。 */
-export function parsePublishedSiteManifest(value: unknown, siteId: string): PublishedSiteManifest | null {
+/**
+ * 公開 manifest を読む。知らない項目は無視し、知っている項目は形を厳密に確かめる。
+ * 公開中のページの一覧（`pages`）は Studio だけが `pages: "strict"` で読む。公開 Worker は使わないので読まずに捨て、一覧の崩れで配信を止めない。
+ */
+export function parsePublishedSiteManifest(value: unknown, siteId: string,
+  options: { readonly pages?: "strict" | "ignore" } = {}): PublishedSiteManifest | null {
   if (!SAFE_ID.test(siteId) || !isRecord(value)
     || value.formatVersion !== 1 || value.siteId !== siteId || typeof value.publicationId !== "string" || !SAFE_ID.test(value.publicationId)
     || typeof value.createdAt !== "string" || !Number.isFinite(Date.parse(value.createdAt)) || !Array.isArray(value.routes)
@@ -153,6 +173,8 @@ export function parsePublishedSiteManifest(value: unknown, siteId: string): Publ
     ? value.redirects.map((redirect) => isRecord(redirect) ? knownKeys(redirect, ["locale", "fromPath", "toPath"]) : redirect) : value.redirects,
   MAX_PUBLISHED_SITE_REDIRECTS, { includeCmsPaths: true }) : undefined;
   if (redirects === null) return null;
+  const pages = options.pages === "strict" && Object.hasOwn(value, "pages") ? parsePublishedPages(value.pages) : undefined;
+  if (pages === null) return null;
   // 公開設定も、後の版が足した項目は無視して読み、知っている項目だけを残す（切り戻した版も新しい manifest を配信できる）。
   const publicPolicy = Object.hasOwn(value, "publicPolicy")
     ? parseManagedPublicPolicy(value.publicPolicy, "https://publication.invalid", { ignoreUnknownKeys: true }) : undefined;
@@ -205,9 +227,28 @@ export function parsePublishedSiteManifest(value: unknown, siteId: string): Publ
     seenPaths.add(candidate.path);
     routes.push({ ...knownKeys(candidate, ROUTE_KEYS), ...(embeds ? { embeds } : {}), ...(forms ? { forms } : {}) });
   }
-  return { ...knownKeys(value, MANIFEST_KEYS), routes, ...(redirects ? { redirects } : {}), ...(publicPolicy ? { publicPolicy } : {}),
+  const { pages: _unreadPages, ...known } = knownKeys(value, MANIFEST_KEYS);
+  return { ...known, routes, ...(redirects ? { redirects } : {}), ...(publicPolicy ? { publicPolicy } : {}), ...(pages ? { pages } : {}),
     ...(Array.isArray(value.discoveryFiles) ? { discoveryFiles: value.discoveryFiles.map((file) => knownKeys(file as Record<string, unknown>, DISCOVERY_FILE_KEYS)) } : {})
   } as unknown as PublishedSiteManifest;
+}
+
+/** 公開中のページの一覧。公開 Worker は使わないが、形は他の項目と同じく確かめる。 */
+function parsePublishedPages(value: unknown): PublishedPage[] | null {
+  if (!Array.isArray(value)) return null;
+  const seen = new Set<string>(), pages: PublishedPage[] = [];
+  for (const candidate of value) {
+    if (!isRecord(candidate) || typeof candidate.pageId !== "string" || !SAFE_ID.test(candidate.pageId)
+      || typeof candidate.locale !== "string" || !SAFE_LOCALE.test(candidate.locale)
+      || !Number.isSafeInteger(candidate.revision) || Number(candidate.revision) < 1
+      || typeof candidate.path !== "string" || !SAFE_PATH.test(candidate.path) || candidate.path !== "/" && candidate.path.endsWith("/")
+      || Object.hasOwn(candidate, "cmsReleaseId") && (typeof candidate.cmsReleaseId !== "string" || !SAFE_ID.test(candidate.cmsReleaseId))) return null;
+    const key = candidate.pageId + "\u0000" + candidate.locale;
+    if (seen.has(key)) return null;
+    seen.add(key);
+    pages.push(knownKeys(candidate, PAGE_KEYS) as PublishedPage);
+  }
+  return pages;
 }
 
 function validCmsReleases(value: unknown): boolean {
@@ -240,6 +281,7 @@ function withoutLegacyText({ text: _text, textArtifactKey: _key, textDigest: _di
   return route;
 }
 
+/** Studio が読む。公開中のページの一覧が崩れていたら、旧形式として扱わずに公開を止める。 */
 async function readPublishedManifest(bucket: PublishedSiteObjectStore, siteId: string, key: string): Promise<PublishedSiteManifest> {
   const prefix = "managed-sites/" + siteId + "/manifests/";
   if (!key.startsWith(prefix) || !key.endsWith(".json") || !HASH.test(key.slice(prefix.length, -5))) {
@@ -247,7 +289,7 @@ async function readPublishedManifest(bucket: PublishedSiteObjectStore, siteId: s
   }
   const object = await bucket.get(key);
   if (!object) throw new Error("current publication manifest missing");
-  const manifest = parsePublishedSiteManifest(await object.json<unknown>(), siteId);
+  const manifest = parsePublishedSiteManifest(await object.json<unknown>(), siteId, { pages: "strict" });
   if (!manifest) throw new Error("current publication manifest invalid");
   return manifest;
 }
@@ -276,6 +318,8 @@ export async function preparePublishedManifest(input: {
   /** `redirects` で置き換えるとき、前回の公開の転送のうち残すもの（CMS の公開が作った転送など）。同じ転送元では一覧より優先する。 */
   readonly keepPreviousRedirect?: (redirect: ManagedSiteRedirect) => boolean;
   readonly omitRoute?: { readonly pageId: string; readonly locale: string };
+  /** 前回の manifest が旧形式で持たない公開中の版の記録。Studio が読んだ公開版から渡し、書く manifest を新形式にする。 */
+  readonly edition?: PublishedEditionRecord;
 }): Promise<PreparedPublishedManifest> {
   const { bucket, siteId, publicationId } = input;
   if (!SAFE_ID.test(siteId) || !SAFE_ID.test(publicationId) || !input.expectedVersion || input.expectedVersion.length > 200
@@ -303,11 +347,29 @@ export async function preparePublishedManifest(input: {
   // 前回の公開の項目（読込みで知っている項目だけに整えてある）を引き継ぎ、この操作で変わる項目だけを置き換える。
   // 項目を1つずつ写すと、後で足した項目（言語ごとの CMS release など）を落とす。
   const { redirects: _previousRedirects, ...kept } = previous;
+  const pages = (previous.pages ?? input.edition?.pages)?.filter((page) => !omitRoute
+    || page.pageId !== omitRoute.pageId || page.locale !== omitRoute.locale);
+  const cmsReleases = previous.cmsReleases ?? input.edition?.cmsReleases;
+  if (cmsReleases && !validCmsReleases(cmsReleases)) throw new Error("invalid managed publication CMS releases");
+  const siteStylesVersion = previous.siteStylesVersion ?? input.edition?.siteStylesVersion;
   const manifest: PublishedSiteManifest = {
     ...kept, formatVersion: 1, siteId, publicationId, createdAt, routes: activeRoutes,
-    ...(redirects ? { redirects } : {}), publicBaseUrl: input.publicBaseUrl, discoveryFiles
+    ...(redirects ? { redirects } : {}), publicBaseUrl: input.publicBaseUrl, discoveryFiles,
+    ...(pages ? { pages: checkedPublishedPages([...pages].sort(comparePages)) } : {}), ...(cmsReleases ? { cmsReleases } : {}),
+    ...(siteStylesVersion ? { siteStylesVersion } : {})
   };
   return writePublishedManifest(bucket, manifest, input.expectedVersion);
+}
+
+/** 旧形式の manifest から新形式を書くときに足す、公開中の版の記録。 */
+export type PublishedEditionRecord = {
+  readonly pages: readonly PublishedPage[];
+  readonly cmsReleases: Readonly<Record<string, string>>;
+  readonly siteStylesVersion: string;
+};
+
+function comparePages(a: PublishedPage, b: PublishedPage): number {
+  return a.path.localeCompare(b.path) || a.locale.localeCompare(b.locale) || a.pageId.localeCompare(b.pageId);
 }
 
 type PublishedPageKey = Pick<PublishedRoute, "pageId" | "locale">;
@@ -349,6 +411,10 @@ type PublishedSiteInput = {
   readonly redirects?: readonly ManagedSiteRedirect[];
   /** この公開で使った言語ごとの CMS release。省略すると前回の公開の値を引き継ぐ。 */
   readonly cmsReleases?: Readonly<Record<string, string>>;
+  /** この公開で描いた公開中のページ。前回の公開のページのうち置き換えないものは引き継ぐ。省略すると `pages` を書かない。 */
+  readonly pages?: readonly PublishedPage[];
+  /** 前回の manifest が `pages` を持たない旧形式のときに引き継ぐ、Studio が読んだ公開版のページ。 */
+  readonly previousPages?: readonly PublishedPage[];
   /** 公開中の書体 CSS の sha256。省略すると前回の公開の値を引き継ぎ、null は書体 CSS 無し。CSS は先に保存しておく。 */
   readonly fontStylesheet?: string | null;
 };
@@ -366,6 +432,27 @@ type PreparedPublishedSiteBatch = PreparedPublishedManifest & {
 function pageKey({ pageId, locale }: PublishedPageKey): string {
   if (!SAFE_ID.test(pageId) || !SAFE_LOCALE.test(locale)) throw new Error("invalid managed publication page");
   return pageId + "\u0000" + locale;
+}
+
+/** 前回の公開のページのうち置き換えないものと、この公開で描いたページ。 */
+function nextPublishedPages(previous: readonly PublishedPage[], published: readonly PublishedPage[],
+  replacePages: ReadonlySet<string>, activePages: ReadonlySet<string> | undefined): PublishedPage[] {
+  const pages = new Map<string, PublishedPage>();
+  for (const page of previous) {
+    const key = pageKey(page);
+    if (!replacePages.has(key) && (!activePages || activePages.has(key))) pages.set(key, page);
+  }
+  for (const { pageId, locale, revision, path, cmsReleaseId } of published) {
+    pages.set(pageKey({ pageId, locale }), { pageId, locale, revision, path, ...(cmsReleaseId !== undefined ? { cmsReleaseId } : {}) });
+  }
+  return checkedPublishedPages([...pages.values()].sort(comparePages));
+}
+
+/** 公開 Worker が読めない一覧を書くと配信が止まるので、書く前に読込みと同じ規則で確かめる。 */
+function checkedPublishedPages(pages: readonly PublishedPage[]): PublishedPage[] {
+  const checked = parsePublishedPages(pages);
+  if (!checked) throw new Error("invalid managed publication page");
+  return checked;
 }
 
 async function writePublishedRoute(bucket: PublishedSiteObjectStore, siteId: string, input: PublishedRouteInput, lastModified: string,
@@ -456,6 +543,10 @@ export async function preparePublishedSiteBatch(input: PublishedSiteInput & {
   if (retained.some(({ path }) => artifacts.has(path))) throw new Error("published route is already owned by another page");
   const routes = [...retained.map(withoutLegacyText), ...newRoutes];
   routes.sort((a, b) => a.path.localeCompare(b.path) || a.locale.localeCompare(b.locale) || a.pageId.localeCompare(b.pageId));
+  // ページの一覧は route と同じ規則で引き継ぐ。旧形式の前回の manifest では、呼び出し元が読んだ公開版のページを使う。
+  const basePages = input.replaceAll || !previous ? [] : previous.pages ?? input.previousPages;
+  const pages = input.pages === undefined || basePages === undefined ? undefined
+    : nextPublishedPages(basePages, input.pages, replacePages, activePages);
   const discoveryFiles = publicBaseUrl ? await createDiscoveryFiles(bucket, siteId, routes, {
     publicBaseUrl, siteName: siteName ?? "", siteDescription: siteDescription ?? "", robotsPolicy: robotsPolicy ?? "index", redirects: redirects ?? undefined,
     seo: input.publicPolicy?.seo
@@ -468,7 +559,7 @@ export async function preparePublishedSiteBatch(input: PublishedSiteInput & {
     ...(input.siteStylesVersion !== undefined ? { siteStylesVersion: input.siteStylesVersion } : {}),
     ...(input.publicPolicy !== undefined ? { publicPolicy: input.publicPolicy } : {}),
     ...(publicBaseUrl !== undefined ? { publicBaseUrl } : {}), ...(discoveryFiles ? { discoveryFiles } : {}),
-    ...(cmsReleases ? { cmsReleases } : {}), ...(fontStylesheet ? { fontStylesheet } : {})
+    ...(cmsReleases ? { cmsReleases } : {}), ...(fontStylesheet ? { fontStylesheet } : {}), ...(pages ? { pages } : {})
   };
   const prepared = await writePublishedManifest(bucket, manifest, input.expectedVersion);
   const changedPaths = new Set(previousByPath.keys());
@@ -883,20 +974,45 @@ async function publishedFontStylesheet(request: Request, env: PublicEnv, siteId:
 }
 
 /**
- * 公開中の書体 CSS（版なし）。HTML を公開し直さずに中身を差し替えられるよう、短く cache させて ETag で確かめる。
- * 本文の後で読むので、取り直しは最初の描画を止めない。
+ * 公開中の書体 CSS（版なし）。manifest が指すサイト共通の CSS の後ろに、作ったサブセットの面を足す（後に書いた面が優先され、
+ * サブセットに無い字だけを分割版から読む）。HTML を公開し直さずに中身を差し替えられるよう、短く cache させて ETag で確かめる。
+ * 本文の後で読むので、取り直しは最初の描画を止めない。サブセットの行を読めなければ分割版だけを返す。
  */
 async function currentFontStylesheet(request: Request, env: PublicEnv, siteId: string, digest: string | undefined): Promise<Response> {
-  if (!digest) return notFound(true);
+  let faces: ManagedFontSubsetFace[] = [];
+  try {
+    const rows = await env.DB.prepare("SELECT family, digest, css FROM managed_font_subsets WHERE site_id = ?1 ORDER BY family")
+      .bind(siteId).all<{ family: string; digest: string; css: string }>();
+    faces = rows.success ? (rows.results ?? []).filter(validManagedFontSubsetFace) : [];
+  } catch { faces = []; }
+  if (!digest && !faces.length) return notFound(true);
+  // ETag は足す面の CSS 全体の hash も含める（WOFF2 が同じでも descriptor が変われば変える）。
+  const overlay = faces.map((face) => face.css).join("\n");
+  const etag = faces.length ? `"${digest ?? "none"}.${(await sha256Text(overlay)).slice(0, 32)}"` : `"${digest}"`;
   const headers = noindexHeader(true);
   headers.set("Content-Type", "text/css; charset=utf-8");
   headers.set("Cache-Control", "public, max-age=600, stale-while-revalidate=86400");
+  headers.set("ETag", etag);
+  if (etagMatches(request.headers.get("If-None-Match"), etag)) return new Response(null, { status: 304, headers });
+  try {
+    const artifact = digest ? await env.CMS_OBJECTS.get(managedFontStylesheetKey(siteId, digest)) : null;
+    if (digest && !artifact) return unavailable(true);
+    const css = [artifact ? await artifact.text() : "", ...faces.map((face) => face.css)].filter(Boolean).join("\n");
+    return new Response(request.method === "HEAD" ? null : css, { status: 200, headers });
+  } catch { return unavailable(true); }
+}
+
+/** 作ったサブセットの WOFF2。中身の hash を名前に持つので長く cache させる。 */
+async function publishedFontSubset(request: Request, env: PublicEnv, siteId: string, digest: string): Promise<Response> {
+  const headers = noindexHeader(true);
+  headers.set("Content-Type", "font/woff2");
+  headers.set("Cache-Control", "public, max-age=31536000, immutable");
   headers.set("ETag", `"${digest}"`);
   if (etagMatches(request.headers.get("If-None-Match"), `"${digest}"`)) return new Response(null, { status: 304, headers });
   try {
-    const artifact = await env.CMS_OBJECTS.get(managedFontStylesheetKey(siteId, digest));
-    if (!artifact) return unavailable(true);
-    return new Response(request.method === "HEAD" ? null : await artifact.text(), { status: 200, headers });
+    const artifact = await env.CMS_OBJECTS.get(managedFontSubsetKey(siteId, digest));
+    if (!artifact) return notFound(true);
+    return new Response(request.method === "HEAD" ? null : await artifact.arrayBuffer(), { status: 200, headers });
   } catch { return unavailable(true); }
 }
 
@@ -1055,6 +1171,8 @@ export async function publishedSiteRequest(request: Request, env: PublicEnv, con
   const { host, path, missingRootSlash } = selected;
   const fontStylesheet = MANAGED_FONT_STYLESHEET_PATH.exec(path);
   if (fontStylesheet) return publishedFontStylesheet(request, env, host.site_id, fontStylesheet[1]!);
+  const fontSubset = MANAGED_FONT_SUBSET_PATH.exec(path);
+  if (fontSubset) return publishedFontSubset(request, env, host.site_id, fontSubset[1]!);
   try {
     const cachedPointer = bypassCache ? undefined : cachedLookup(lookups.pointers, host.site_id);
     let pointer = await publishedPointer(env.DB, lookups.pointers, host.site_id, bypassCache);

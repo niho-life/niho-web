@@ -15,7 +15,9 @@ const requiredPublicMigrations = new Set([
   "0019_managed_site_redirects.sql",
   "0020_managed_published_paths.sql",
   "0021_managed_page_sources.sql",
-  "0023_managed_site_primary_host.sql"
+  "0023_managed_site_primary_host.sql",
+  // 公開 Worker が /_niho/fonts.css の後ろに足す、和文のサブセットの面。
+  "0031_managed_font_subsets.sql"
 ]);
 const allowedStudioOnlyMigrations = new Set([
   "0022_managed_site_redirect_versions.sql",
@@ -26,7 +28,9 @@ const allowedStudioOnlyMigrations = new Set([
   // 素材管理と移行用の machine grant は Studio 本体だけが読む。
   "0028_managed_site_assets.sql",
   "0029_site_migration_import_grant.sql",
-  "0030_translation_provenance.sql"
+  "0030_translation_provenance.sql",
+  // 素材の名前・既定の代替テキストは Studio 本体だけが読み書きする（公開 Worker は配信の列だけを読む）。
+  "0032_managed_site_asset_metadata.sql"
 ]);
 
 export function classifyPublicReleaseMigrations(pending) {

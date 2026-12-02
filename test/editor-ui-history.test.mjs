@@ -364,7 +364,7 @@ test("the version panel lists revisions, loads more, shows a revision read-only,
     assert.equal(rollbackPanel.hidden, true, "版の復元操作は履歴パネルに集約する");
     await press(historyButton()); assert.equal(historyButton().getAttribute("aria-pressed"), "true");
     assert.equal(rollbackPanel.hidden, false);
-    assert.ok(document.querySelector('.e-left [aria-label="バージョン管理"]')); assert.ok(document.querySelector(".e-inspector-context"));
+    assert.ok(document.querySelector('.e-left [aria-label="履歴"]')); assert.ok(document.querySelector(".e-inspector-context"));
     assert.deepEqual(host.calls.lists[0], { target: homeTarget });
     assert.deepEqual(versionRows().map((row) => row.querySelector(".e-version-time").textContent), ["現在の編集内容", localTime(host.entries[0].createdAt), localTime(host.entries[1].createdAt)]);
     assert.ok(versionRows()[1].textContent.includes("自動保存") && versionRows()[1].textContent.includes("AI · 編集AI") && versionRows()[1].textContent.includes("委任元: 編集者A"));

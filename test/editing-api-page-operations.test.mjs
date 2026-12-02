@@ -35,6 +35,16 @@ function host(context, authenticatedActor = actor, pageNodeNames = false) {
   return { storage, client, call, api };
 }
 
+test("pages.change schema advertises strict page deletion", () => {
+  const operation = EDITING_OPERATIONS.find(({ id }) => id === "pages.change");
+  const deleteSchema = operation.inputSchema.properties.change.oneOf.find(({ properties }) => properties.action.const === "delete");
+  assert.ok(deleteSchema);
+  assert.deepEqual(deleteSchema.required, ["action", "target"]);
+  assert.equal(deleteSchema.additionalProperties, false);
+  assert.deepEqual(deleteSchema.properties.target.required, ["siteId", "pageId", "locale"]);
+  assert.equal(deleteSchema.properties.target.additionalProperties, false);
+});
+
 test("pages.apply discovers the stable operation schema and retries the exact applied result", async () => {
   const { storage, client, call } = host();
   const discovered = (await client.discover()).operations.find(({ id }) => id === "pages.apply");
@@ -304,4 +314,18 @@ test("name support is explicitly advertised for writable operations while old ca
   const saved = await current.client.save(target, removed.version, { ...named, revision: removed.document.revision });
   assert.equal(saved.status, "saved");
   assert.equal((await current.client.read(target)).document.body[0].name, rename.value);
+});
+
+test("pages.apply repoints a page token to another token in one batch and rejects a missing target", async () => {
+  const { client, call } = host();
+  const discovered = (await client.discover()).operations.find(({ id }) => id === "pages.apply");
+  assert.ok(discovered.inputSchema.$defs.editorOperationById.oneOf.some((schema) => schema.properties.type.const === "tokenReplace"));
+  const applied = await client.applyOperations(target, operation([
+    { type: "token", name: "dark", token: { type: "color", value: "#172d25", label: "濃い緑" } }, { type: "tokenReplace", from: "ink", to: "dark" }]));
+  assert.equal(applied.status, "applied");
+  assert.equal(applied.document.tokens.ink, undefined);
+  assert.deepEqual(applied.document.body[0].style.base.color, { token: "dark" });
+  const failed = await call(operation([{ type: "tokenReplace", from: "dark", to: "missing" }], { baseVersion: applied.version }));
+  assert.ok(failed.status >= 400 && failed.status < 500, String(failed.status));
+  assert.equal((await client.read(target)).version, applied.version, "a rejected replace writes nothing");
 });

@@ -27,7 +27,7 @@ export function Icon({ name, className }: { name: keyof typeof iconPaths; classN
   return <svg className={className ? `e-icon ${className}` : "e-icon"} viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d={iconPaths[name]} /></svg>;
 }
 
-export type PageChangeStart = { action: "create" } | { action: "duplicate"; page: EditorPage } | { action: "update"; page: EditorPage } | { action: "visibility"; page: EditorPage; visibility: PageVisibility };
+export type PageChangeStart = { action: "create" } | { action: "duplicate"; page: EditorPage } | { action: "update"; page: EditorPage } | { action: "visibility"; page: EditorPage; visibility: PageVisibility } | { action: "delete"; page: EditorPage };
 export type PageTranslationStatus = "untranslated" | "available" | "source-newer";
 export type FieldOptions = { reason?: string | undefined; multiline?: boolean; placeholder?: string; hint?: (value: string) => ReactNode };
 /** editor.tsx の Field を描く関数。未確定・無効な入力の扱いを共通にする。 */
@@ -93,6 +93,8 @@ function PageMenu({ page, open, setOpen, disabled, start, actions, pathEditable 
       {(!actions || actions.includes("update")) && <button type="button" role="menuitem" onClick={() => choose({ action: "update", page })}>{pathEditable && page.path !== "/" ? "名前とURLを変更" : "ページ名を変更"}</button>}
       {(!actions || actions.includes("duplicate")) && <button type="button" role="menuitem" onClick={() => choose({ action: "duplicate", page })}>複製</button>}
       {(!actions || actions.includes("visibility")) && <button type="button" role="menuitem" className={makePrivate ? "e-danger" : undefined} onClick={() => choose({ action: "visibility", page, visibility: makePrivate ? "private" : "public" })}>{makePrivate ? "非公開にする" : "公開する"}</button>}
+      {/* 削除は、対応を宣言したホストの非公開のページだけ（ホームは不可）。公開中の URL を急に 404 にしない。 */}
+      {actions?.includes("delete") && page.visibility === "private" && page.path !== "/" && <button type="button" role="menuitem" className="e-danger" onClick={() => choose({ action: "delete", page })}>削除</button>}
     </div>}
   </>;
 }
@@ -121,7 +123,9 @@ export function PagePanel({ pages, current, disabled, operations, actions, pathE
   // テンプレート（CMS の詳細ページの型）は、パスの階層ではなく「テンプレート」の見出しの下にまとめる。検索はどちらにも同じ条件で効く。
   const needle = searching ? query.trim().toLowerCase() : "";
   const templates = visiblePages.filter((page) => page.kind === "template" && (!needle || [page.title, page.path ?? "", page.pageId].some((value) => String(value).toLowerCase().includes(needle))));
-  const tree = buildPageTree(visiblePages.filter((page) => page.kind !== "template"), searching ? query : undefined), multiLocale = new Set(visiblePages.map((page) => page.locale)).size > 1;
+  // 非公開のページ（試験・準備中）は、一覧の下に「非公開のページ（件数）」として畳む。検索中は畳まずに探せるようにする。
+  const foldedPrivate = needle ? [] : visiblePages.filter((page) => page.kind !== "template" && page.visibility === "private");
+  const tree = buildPageTree(visiblePages.filter((page) => page.kind !== "template" && !foldedPrivate.includes(page)), searching ? query : undefined), multiLocale = new Set(visiblePages.map((page) => page.locale)).size > 1;
   const normal = visiblePages.filter((page) => (page.kind ?? "page") === "page");
   const published = normal.filter((page) => page.visibility !== "private" && page.published !== false).length;
   const releaseCandidates = visiblePages.filter((page) => page.kind !== "shared");
@@ -183,16 +187,18 @@ export function PagePanel({ pages, current, disabled, operations, actions, pathE
       onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); closeSearch(); } }} />}
     {tree.length > 0 && <ul className="e-page-tree">{tree.map(row)}</ul>}
     {templates.length > 0 && <section className="e-page-section" aria-label="テンプレート"><h3>テンプレート</h3><ul className="e-page-tree e-page-templates">{templates.map((page) => row({ type: "page", page, depth: 0 }))}</ul></section>}
-    {!tree.length && !templates.length && <p className="e-help">{searching && query.trim() ? "一致するページはありません" : "ページがありません"}</p>}
+    {foldedPrivate.length > 0 && <details className="e-page-section e-page-private" open={foldedPrivate.some((page) => !!current && sameTarget(page, current)) || undefined}>
+      <summary>非公開のページ（{foldedPrivate.length}）</summary><ul className="e-page-tree">{foldedPrivate.map((page) => row({ type: "page", page, depth: 0 }))}</ul></details>}
+    {!tree.length && !templates.length && !foldedPrivate.length && <p className="e-help">{searching && query.trim() ? "一致するページはありません" : "ページがありません"}</p>}
     <p className="e-page-count">公開中 {published} / {normal.length} ページ</p>
   </div>;
 }
 
 export function pageChangeNotice(change: EditorPageChange, pathEditable = true): string {
   return change.action === "create" ? "ページを作成しました。" : change.action === "duplicate" ? "ページを複製しました。" : change.action === "update" ? pathEditable && change.path !== "/" ? "ページ名とURLを変更しました。" : "ページ名を変更しました。"
-    : change.visibility === "private" ? "ページを非公開にしました。" : "ページを公開状態にしました。";
+    : change.action === "delete" ? "ページを削除しました。" : change.visibility === "private" ? "ページを非公開にしました。" : "ページを公開状態にしました。";
 }
-const dialogTitle = (start: PageChangeStart, pathEditable = true) => start.action === "visibility" ? start.visibility === "private" ? "ページを非公開にする" : "ページを公開する"
+const dialogTitle = (start: PageChangeStart, pathEditable = true) => start.action === "delete" ? "ページを削除" : start.action === "visibility" ? start.visibility === "private" ? "ページを非公開にする" : "ページを公開する"
   : start.action === "create" ? "ページを追加" : start.action === "duplicate" ? "ページを複製" : pathEditable ? "ページ名とURLを変更" : "ページ名を変更";
 function initialValues(start: PageChangeStart, pages: readonly EditorPage[], site: EditorSite, locale: string): { title: string; path: string } {
   const free = (base: string, pageLocale: string) => {
@@ -227,8 +233,9 @@ export function PageChangeDialog({ start, site, pages, locale, prepare, apply, d
   const change: EditorPageChange = start.action === "create" ? { action: "create", siteId: site.id, locale, title, path }
     : start.action === "duplicate" ? { action: "duplicate", source: targetOf(start.page), title, path }
     : start.action === "update" ? { action: "update", target: targetOf(start.page), title, path }
+    : start.action === "delete" ? { action: "delete", target: targetOf(start.page) }
     : { action: "visibility", target: targetOf(start.page), visibility: start.visibility };
-  const problems = pageChangeProblems(change, pages, site), makePrivate = start.action === "visibility" && start.visibility === "private";
+  const problems = pageChangeProblems(change, pages, site), makePrivate = start.action === "visibility" && start.visibility === "private" || start.action === "delete";
   const problemFor = (field: "title" | "path", value: string) => touched.includes(field) || value !== "" ? problems.find((problem) => problem.field === field)?.message : undefined;
   // 変えていないときの「変更してください」は、開いた直後から文で出さず、押せないボタンの title で伝える。
   const titleProblem = problemFor("title", title), pathProblem = problemFor("path", path), changeProblem = problems.find((problem) => problem.field === "change")?.message;
@@ -297,18 +304,25 @@ export function PageChangeDialog({ start, site, pages, locale, prepare, apply, d
       <h2>{dialogTitle(start, canEditPath)}</h2>
       {start.action !== "create" && <p className="e-help">{start.page.title}{start.page.path ? ` · ${start.page.path}` : ""}</p>}
       {start.action === "update" && !canEditPath && <p className="e-help">{start.page.path === "/" && pathEditable ? "ホームのURLは固定です。ページ名だけ変更できます。" : "URL変更はまだ利用できません。ページ名だけを変更できます。"}</p>}
-      {start.action === "visibility" ? <p>{makePrivate ? "公開中のURLは表示されなくなり、検索エンジンと sitemap からも外れます。" + (direct ? "" : "次の画面でリンク元とナビゲーションへの影響を確認できます。") : "公開サイトにこのページを表示できる状態にします。表示する内容は、公開済みの版です。"}</p> : <>
+      {start.action === "delete" ? <p>「{start.page.title}」を削除します。このページへのリンクは 404 になります。削除したページは元に戻せません。</p>
+      : start.action === "visibility" ? <p>{makePrivate ? "公開中のURLは表示されなくなり、検索エンジンと sitemap からも外れます。" + (direct ? "" : "次の画面でリンク元とナビゲーションへの影響を確認できます。") : "公開サイトにこのページを表示できる状態にします。表示する内容は、公開済みの版です。"}</p> : <>
         <label className="e-field" htmlFor={`${id}-title`}><span>ページ名</span>
-          <input id={`${id}-title`} value={title} autoFocus disabled={!!busy} aria-invalid={!!titleProblem} aria-describedby={titleProblem ? `${id}-title-problem` : undefined}
+          <input id={`${id}-title`} value={title} autoFocus disabled={!!busy} aria-invalid={!!titleProblem}
+            aria-describedby={titleProblem ? `${id}-title-problem` : start.action === "update" ? `${id}-title-help` : undefined}
             onChange={(event) => setTitle(event.target.value)} onBlur={() => touch("title")} />
           {titleProblem && <small id={`${id}-title-problem`} className="e-help e-problem" role="alert">{titleProblem}</small>}
+          {/* 一覧の名前と、検索結果・タブのタイトル（ページの設定の「ページタイトル」）は別の値。変えても検索結果のタイトルは変わらない。 */}
+          {start.action === "update" && !titleProblem && <small id={`${id}-title-help`} className="e-help">一覧とパンくずに出る短い名前です。検索結果やブラウザのタブに出るタイトルは「ページの設定」で変えます。</small>}
         </label>
         <label className="e-field" htmlFor={`${id}-path`}><span>URL パス</span>
           <span className="e-url-input">{site.domains[0] && <span className="e-url-prefix" aria-hidden="true">{site.domains[0]}</span>}
-            <input id={`${id}-path`} readOnly={start.action === "update" && !canEditPath} value={path} disabled={!!busy} spellCheck={false} autoCapitalize="off" aria-invalid={!!pathProblem} aria-describedby={`${id}-path-help`}
+            <input id={`${id}-path`} readOnly={start.action === "update" && !canEditPath} value={path} disabled={!!busy} spellCheck={false} autoCapitalize="off" placeholder="/about/team" aria-invalid={!!pathProblem}
+              aria-describedby={(start.action === "update" && !canEditPath) || pathProblem ? `${id}-path-help` : undefined}
               onChange={(event) => setPath(event.target.value)} onBlur={() => touch("path")} /></span>
           {pathProblem && <small className="e-help e-problem" role="alert">{pathProblem}</small>}
-          <small id={`${id}-path-help`} className="e-help">{start.action === "update" && !canEditPath ? start.page.path === "/" && pathEditable ? "ホームのURLは変更できません。" : "このホストではURLは表示のみです。" : "半角英小文字・数字と - _ を / で区切ります。例: /about/team"}</small>
+          {/* 書き方の説明は、誤ったときだけ出す（#708）。 */}
+          {start.action === "update" && !canEditPath ? <small id={`${id}-path-help`} className="e-help">{start.page.path === "/" && pathEditable ? "ホームのURLは変更できません。" : "このホストではURLは表示のみです。"}</small>
+            : pathProblem ? <small id={`${id}-path-help`} className="e-help">半角英小文字・数字と - _ を / で区切ります。例: /about/team</small> : null}
         </label>
       </>}
       {direct && start.action === "update" && canEditPath && path !== start.page.path && <p className="e-help">変更後の URL は、次にページを公開したときに使われます。</p>}
@@ -317,7 +331,7 @@ export function PageChangeDialog({ start, site, pages, locale, prepare, apply, d
       <div className="e-actions"><button type="button" disabled={!!busy} onClick={close}>キャンセル</button>{unknown && direct ? <button type="button" className="e-primary" disabled={!!busy} onClick={() => {
         setBusy("読込中…");
         void conflicted().then((refreshed) => { if (refreshed) { version.current = undefined; setUnknown(false); setMessage(""); } }).finally(() => setBusy(""));
-      }}>ページ一覧を再読込</button> : <button type="button" className={direct && makePrivate ? "e-danger-primary" : "e-primary"} title={changeProblem} disabled={problems.length > 0 || !!busy} onClick={() => void review()}>{direct ? makePrivate ? "非公開にする" : start.action === "create" ? "ページを作成" : "変更を反映" : "影響を確認"}</button>}</div>
+      }}>ページ一覧を再読込</button> : <button type="button" className={direct && makePrivate ? "e-danger-primary" : "e-primary"} title={changeProblem} disabled={problems.length > 0 || !!busy} onClick={() => void review()}>{direct ? start.action === "delete" ? "削除する" : makePrivate ? "非公開にする" : start.action === "create" ? "ページを作成" : "変更を反映" : "影響を確認"}</button>}</div>
     </>;
   } else {
     const { impact } = plan, list = (items: readonly string[], empty: string) => items.length ? <ul>{items.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p className="e-help">{empty}</p>;
@@ -564,7 +578,7 @@ export function SiteSettingsPanel({ site, state, cover }: { site: EditorSite | u
             alt={<TextInput label="画像の説明" value={form.imageAlt} disabled={metadataLocked || !image} change={(imageAlt) => state.edit({ imageAlt })} />} />
           <TextInput label="ファビコン URL" value={form.favicon} disabled={metadataLocked} change={(favicon) => state.edit({ favicon })} />
           <TextInput label="言語" value={form.locale} disabled={metadataLocked} placeholder="ja / ja-JP" change={(locale) => state.edit({ locale })} />
-          <label className="e-check"><input type="checkbox" checked={form.noindex} disabled={metadataLocked} onChange={(event) => state.edit({ noindex: event.target.checked })} />サイト全体を検索エンジンに表示しない</label>
+          <label className="e-check"><input type="checkbox" checked={form.noindex} disabled={metadataLocked} onChange={(event) => state.edit({ noindex: event.target.checked })} />サイト全体を検索に出さない</label>
           {state.problem && <p className="e-help e-problem" role="alert">{state.problem}</p>}
           {state.message && <p className={state.message.alert ? "e-help e-problem" : "e-help"} role={state.message.alert ? "alert" : "status"}>{state.message.text}</p>}
           {state.publicationResult && <details><summary>公開した URL と SEO 警告</summary>
@@ -622,7 +636,7 @@ export function PageSettings({ document, page, site, settings, field, apply, rep
           alt={image && field("画像の説明", image.alt, (value) => ({ type: "meta", field: "ogImage", value: { ...image, alt: value } }), "meta.ogImage.alt")} />
         {/* ファビコン・noindex・構造化データ・共通のヘッダーとフッターは原文で設定する。 */}
         {!targetMode && <>
-          <label className="e-check"><input type="checkbox" checked={!!meta.noindex} disabled={disabled} onChange={(event) => run({ type: "meta", field: "noindex", value: event.target.checked })} />検索エンジンに表示しない</label>
+          <label className="e-check"><input type="checkbox" checked={!!meta.noindex} disabled={disabled} onChange={(event) => run({ type: "meta", field: "noindex", value: event.target.checked })} />このページを検索に出さない</label>
           {/* 普段は使わない設定は STUDIO の「カスタムコード ⌄」と同じく畳む。設定中のものは見出しに出す。 */}
           {/* 中の欄に確定できない入力が残っている間は閉じない（エラーと「入力を取り消す」を見えるまま残す）。 */}
           <details className="e-advanced" onToggle={(event) => {

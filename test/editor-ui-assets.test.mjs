@@ -1012,7 +1012,7 @@ test("upload, stock and connect tools scope their libraries while the image pick
   const { adapter } = spy(sourceLibrary());
   const app = await setup({ document: withImage(), assets: adapter });
   try {
-    assert.deepEqual([...document.querySelectorAll(".e-tools button")].filter((node) => !node.classList.contains("e-panel-toggle")).map((node) => node.title), ["追加", "ページ", "レイヤー", "スタイル", "アップロード", "ストック", "接続", "コンポーネント", "コンテンツ編集"]);
+    assert.deepEqual([...document.querySelectorAll(".e-tools button")].filter((node) => !node.classList.contains("e-panel-toggle")).map((node) => node.title), ["追加", "ページ", "レイヤー", "スタイル", "アップロード", "ストック", "接続", "コンポーネント", "文章"]);
     await tool("アップロード");
     assert.deepEqual(sourceTabs().map((node) => node.getAttribute("aria-label") ?? node.textContent), ["サイト"]);
     assert.deepEqual(cardNames(), ["庭の緑.png"]); assert.ok(button("アップロード"));
@@ -1022,6 +1022,9 @@ test("upload, stock and connect tools scope their libraries while the image pick
     await tool("レイヤー"); await clickCanvas("photo"); await editorTab("画像"); await click("画像を置き換え");
     assert.equal(assetPanel().querySelector("h2").textContent, "画像を選ぶ");
     assert.deepEqual(sourceTabs().map((node) => node.getAttribute("aria-label") ?? node.textContent), ["すべて", "サイト", "体験写真", "ストック（未接続）"]);
+    // カードは見本と名前だけ（出所の札を付けない）。出所は読み上げと上の絞り込みに出す。
+    const yoga = [...assetPanel().querySelectorAll(".e-asset-card")].find((node) => node.getAttribute("aria-label").startsWith("朝ヨガ.png"));
+    assert.ok(yoga.getAttribute("aria-label").includes("出所: 体験写真")); assert.equal(yoga.textContent.includes("体験写真"), false);
     await click("体験写真");
     await chooseAsset("朝ヨガ.png");
     assert.equal(canvasNode("photo").getAttribute("src"), "/cms/yoga.png"); assert.equal(canvasNode("photo").getAttribute("alt"), "海辺で朝ヨガ");

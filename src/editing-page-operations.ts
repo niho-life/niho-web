@@ -150,6 +150,7 @@ const applyInputSchema = (nameField: { name?: JsonSchema }, cmsBindings = false)
       nodeOperation("styles", { breakpoint, values: styleChanges }), nodeOperation("styleRange", { breakpoint, until: widthSchema, values: styleChanges }),
       nodeOperation("resize", { breakpoint, width: number, height: number }, { until: widthSchema }),
       operation("token", { name: id, token: obj({ type: valuesOf(tokenKinds), value: either(text, number) }, { label: text }) }),
+      operation("tokenReplace", { from: id, to: id }),
       operation("textStyle", { name: id, style: obj({ base: textStyles }, { label: text, responsive: responsive(textStyles) }) }),
       nodeOperation("nodeTextStyle", {}, { name: id, detach: bool }),
       nodeOperation("state", { state: valuesOf(stateNames), values: styleMap(stateProperties, nullable(styleValue)) }, { also: list(valuesOf(stateNames), 0, 3) }),
@@ -348,6 +349,7 @@ export function parsePageOperation(value: unknown, path: string): EditorOperatio
     case "styleRange": target({ breakpoint: checkBreakpoint, until: width, values: declarations(checkStyleProperty, true) }); break;
     case "resize": target({ breakpoint: checkBreakpoint, width: finite, height: finite }, { until: width }); break;
     case "token": check({ name: identifier, token: (token, at) => parseTokens({ [String(source.name)]: token }, at) }); break;
+    case "tokenReplace": check({ from: identifier, to: identifier }); break;
     case "textStyle": check({ name: identifier, style: checkTextStyle }); break;
     case "nodeTextStyle": target({}, { name: identifier, detach: boolean }); break;
     case "state": target({ state: oneOf(stateNames), values: declarations(oneOf(stateProperties), true) }, { also: array(oneOf(stateNames), 0, 3) }); break;

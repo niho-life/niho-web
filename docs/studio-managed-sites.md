@@ -18,7 +18,7 @@ Project と Site の ID、ページの版はサーバーが発行する。共有
 
 ## メンバー招待とログアウト
 
-owner はメールアドレスと role を指定してメンバーを招待する。招待の有効期間は作成時から7日間に固定し、`POST /api/projects/{projectId}/sites/{siteId}/invitations` の `expiresInDays` は `7` だけを受け付ける。作成した招待は Cloudflare Email Service から指定のメールアドレスへ送信し、招待 URL の token は D1 に保存せず SHA-256 hash だけを保存する。メールのリンクを開いた人は招待先アドレス宛の Cloudflare Access One-time PIN でログインし、招待内容を確認してから明示的に承諾する。送信に失敗した場合も招待は保持し、owner に共有用の招待 URL を返す。preview と accept は token、Project/Site、期限、未使用状態、認証済みメールを検証する。token が有効でも認証メールが招待先と異なる場合は `403 invitation_email_mismatch` を返し、招待先のメールアドレスは応答に含めない。
+owner はプロジェクトの「メンバー」の画面の「メンバーを招待」から、メールアドレスと role を指定してメンバーを招待する（権限の変更・参加解除も同じ画面。プロジェクト設定には置かない）。招待の有効期間は作成時から7日間に固定し、`POST /api/projects/{projectId}/sites/{siteId}/invitations` の `expiresInDays` は `7` だけを受け付ける。作成した招待は Cloudflare Email Service から指定のメールアドレスへ送信し、招待 URL の token は D1 に保存せず SHA-256 hash だけを保存する。メールのリンクを開いた人は招待先アドレス宛の Cloudflare Access One-time PIN でログインし、招待内容を確認してから明示的に承諾する。送信に失敗した場合も招待は保持し、owner に共有用の招待 URL を返す。preview と accept は token、Project/Site、期限、未使用状態、認証済みメールを検証する。token が有効でも認証メールが招待先と異なる場合は `403 invitation_email_mismatch` を返し、招待先のメールアドレスは応答に含めない。
 
 Studio は招待 URL を読み取った後、token をアドレス欄から除く。アカウント切替では同じ招待へ戻れるよう token をタブ単位の `sessionStorage` に最大10分だけ保持し、Cloudflare Access の logout `returnTo` には含めない。Access JWT、個人情報、招待 token をアプリのログには出さない。
 
@@ -37,7 +37,7 @@ GUI のページ操作は次のとおり。
 - page catalog と PageDocument snapshot の読取
 - opaque version CASによる下書き保存
 - 保存済みの現行版の公開、指定の公開版の復元（`pages.publish`）
-- ページ作成、名前・URL・公開範囲の変更（`pages.change`）
+- ページ作成、名前・URL・公開範囲の変更、削除（`pages.change`）。削除できるのは、一度も公開していない非公開のページだけ（ホームは不可）。公開の記録は不変なので、一度公開したページは非公開のまま残す（一覧では「非公開のページ」に畳む）。削除は条件を満たすときだけカタログの版を進め、その版を条件にページの参照を外し、版とページを1つの batch で物理削除する（列・trigger は変えない。版の R2 オブジェクトは残す）
 - 通常ページの作成、タイトル・path更新、visibility更新
 
 要素の名前（レイヤー名、PageDocument のノードの `name`）は本文と一緒に版へ保存する。公開 HTML には出さない。編集 API の discover は `pages.apply` / `pages.save` に `pages.name` を付け、GUI のレイヤーと `niho-edit --studio apply` の `name` 操作から同じ名前を付け替えられる（[編集 API 契約](editing-api-contract.md)）。
@@ -50,7 +50,7 @@ GUI のページ操作は次のとおり。
 
 固定ページと CMS の一覧・詳細は公開操作の中で HTML、CSP、hreflang、JSON-LD、埋め込み参照、sitemap・robots・llms を生成し、内容 hash 付きの不変 R2 artifact と manifest を保存する。CMS の項目公開では新しいCMS公開版を使い、サイト全体を作り直す。HTMLが同じURLは、既存の生成物を使う。公開 Worker は登録 host、現在の manifest pointer、manifest、要求された artifact を読むだけで HTML を返す。manifest は hash key ごとに isolate 内で再利用し、host 対応表と公開 pointer は最大5秒だけキャッシュする。通常のページ表示で行う D1 lookup は host 解決と公開 pointer の2つだけで、ページ状態の再照合や manifest 全体の毎回検証はしない。sitemap と llms.txt は本文を読まず、目録の URL と metadata から生成する。
 
-共有 origin の URL は `/s/{siteSlug}/`、主 host の URL は `/`。`managed_site_hosts` が host・path prefix・noindex・主 host の唯一の正本で、公開時の canonical、sitemap、hreflang はその主 host から生成する。独自ドメインの追加・DNS・Worker route は Cloudflare の運用手順に従う。host 設定を変えたときは、そのサイトの公開済み固定ページを再公開して、HTML と discovery file の URL を更新する。旧 `managed_sites.public_domain` / `public_domain_noindex` 列は新 Worker が参照しない。すべての rollback 対象 Worker から依存がなくなった後に `studio/post-deploy/0026_drop_managed_site_domain_mirror.sql` で削除する。
+共有 origin の URL は `/s/{siteSlug}/`、主 host の URL は `/`。`managed_site_hosts` が host・path prefix・noindex・主 host の唯一の正本で、公開時の canonical、sitemap、hreflang はその主 host から生成する。独自ドメインの追加・DNS・Worker route は Cloudflare の運用手順に従う。GUI のプロジェクト設定は、新しい独自ドメインを公開前の確認中（その host の `noindex`）で保存し、確認中のあいだだけ「検索に出す」を出す（確認中に戻すときは `niho-edit --studio site-public-save`）。検索に出さない設定は、サイト全体を SEO の「検索エンジン（サイト全体）」（`robotsPolicy`）、ページごとをページ設定に置く（#708）。host 設定を変えたときは、そのサイトの公開済み固定ページを再公開して、HTML と discovery file の URL を更新する。旧 `managed_sites.public_domain` / `public_domain_noindex` 列は新 Worker が参照しない。すべての rollback 対象 Worker から依存がなくなった後に `studio/post-deploy/0026_drop_managed_site_domain_mirror.sql` で削除する。
 
 ページ URL の変更と非公開化はページ管理の1操作で新しい manifest を作る。公開 URL の移動は301 redirectになり、非公開ページは manifest と sitemap から外れる。サイト全体の公開履歴から戻すときは、対象 release の manifest pointer だけを切り替える。HTML は immutable、ブラウザーには `Cache-Control: no-cache` と ETag を返し、一致する `If-None-Match` には304で応答する。noindex host では HTML、SEO file、redirect、404、公開 runtime に `X-Robots-Tag: noindex, nofollow` を付け、robots は全体をDisallowし、sitemapとllmsの一覧は空にする。
 
@@ -71,7 +71,7 @@ SEO settings の `robotsPolicy: "noindex"` はページの robots meta、`X-Robo
 
 トップ以外の公開ページの `BreadcrumbList` は、同じ言語のホーム、URL の上位階層にある公開ページ、表示中のページを順に並べる。名前にはサイト名、ページ一覧名、CMS 詳細では項目から解決した title を使う。CMS 詳細の直上には、詳細の `basePath` にある一覧ページを使う。サイト全体を `noindex` にした検証用の公開では祖先に noindex ページも含める。通常の公開では noindex の祖先を外し、2項目以上あるときに出力する。
 
-ページの CSP には、そのページで使う承認済みリソースの origin と必要な専用 JavaScript の URL を入れる。外部画像（`srcSet`、動画の poster、favicon、OG画像を含む）と外部動画は `resourceOrigins` に登録されたものだけが HTML に出る。CMS の一覧・詳細でも、公開素材 manifest と同じ許可リストを照合する。書体は文書で指定されたファミリー名を使う。文書に書体ファイルの URL を指定する入口はない。書体ファイルは、サイト共通スタイルの `fonts` に定義し、`resourceOrigins` の範囲の定義をサイト共通の版付きの外部 CSS にまとめて、その family を使うページだけが読む（[サイト共通スタイル契約](site-styles-contract.md#web-フォントfonts)）。
+ページの CSP には、そのページで使う承認済みリソースの origin と必要な専用 JavaScript の URL を入れる。外部画像（`srcSet`、動画の poster、favicon、OG画像を含む）と外部動画は `resourceOrigins` に登録されたものだけが HTML に出る。CMS の一覧・詳細でも、公開素材 manifest と同じ許可リストを照合する。書体は文書で指定されたファミリー名を使う。文書に書体ファイルの URL を指定する入口はない。書体ファイルは、サイト共通スタイルの `fonts` に定義し、`resourceOrigins` の範囲の定義をサイト共通の外部 CSS（`/_niho/fonts.css`）にまとめて、その family を使うページだけが読む（[サイト共通スタイル契約](site-styles-contract.md#web-フォントfonts)）。
 
 GA4 の測定 ID を設定したページだけ、Google タグの公式の CSP 指定に合わせて計測用の接続先を許可する（`script-src` に `*.googletagmanager.com`、`img-src` に `*.google-analytics.com`・`*.googletagmanager.com`、`connect-src` に `*.google-analytics.com`・`*.analytics.google.com`・`analytics.google.com`・`*.googletagmanager.com`）。Google タグは測定 ID ごとに送信先の host を変えるため、一部だけを許可すると、その測定 ID の計測が CSP で止まる。標準操作の runtime と NIHO フォームの runtime は別々に必要なページでだけ読み込む。NIHO フォームは iframe 内で送信し、親ページの CSP は `form-action 'none'` を維持する。[ManagedEmbed の保存・公開契約](managed-embed-contract.md)
 
@@ -105,6 +105,7 @@ Studio 内サイトは、アップロードした画像をページの画像・�
 - API: `POST /api/edit/v2/sites/{siteId}/operations/assets.list`、`PUT .../assets.upload`（本文は画像、`X-Asset-Name` は URI エンコードの名前）。一覧は `pages.read`、アップロードは `pages.edit` と同じ権限（grant の種類は増やさない）。`assets.resolve` はアップロード素材も返す。
 - 配信: `PUBLIC_SITES_ORIGIN` の `/_niho/assets/{id}.{ext}` を公開 Worker が R2 から返す（`Cache-Control: public, max-age=31536000, immutable`、`X-Content-Type-Options: nosniff`）。不明な ID や形式と合わない拡張子は 404。公開 HTML の `src` はこの絶対 URL で、CSP は asset manifest の完全一致で許可する。本文やページに URL で置いた画像も、その Site の素材の記録にある ID なら同じく許可する（`resourceOrigins` の設定は要らない）。別の Site の素材の URL は許可しない。
 - 幅別 `srcset`: 環境変数 `PUBLIC_IMAGE_RESIZING=cloudflare` のときだけ、ページの画像に `/cdn-cgi/image/width=W,format=auto/_niho/assets/...` の候補を出す（ゾーンで Image Resizing が有効なこと）。未設定なら原寸の 1 枚。
+- 名前と既定の代替テキストの変更: `PUT .../assets.update/studio-upload/{id}`（本文 `{ expectedVersion, changes: { name?, alt? } }`。`pages.edit` と同じ権限）。素材の版は `{sha256}.{変更回数}` で、古い版からの保存は 409、フォルダなど他の項目は 400。取り込んだ画像（`kamakura-source`）は読み取り専用で、出所の `capabilities.editMetadata` は false。GUI の素材の詳細と `niho-edit --studio assets-update studio-upload <id> --json` が同じ経路を使う。
 - 削除と使用状況の集計は未実装（上げた画像は残る）。サイトごとの総量上限もない。
 
 ## CMS
@@ -145,7 +146,7 @@ Studio の固定ページ設定では `localBusiness`・`faqPage`・`place` も�
 
 Studio の CMS 一覧は、現在の定義と項目の値が公開版と一致する項目を「公開中」と表示する。同じ値を保存し直した場合も、表示と未公開の変更一覧が一致する。CMS の定義が変わったときは、新しい定義での公開が必要な項目を「変更あり」と表示する。
 
-GUI の「公開する」と CLI の `cms.publish-now` は、ページの公開と同じく公開要求の中で反映まで終えます（最大500項目の release も同じ）。反映できなかった公開だけが outbox に残り、Cron が再試行します。CMS の一覧と項目の画面は、鎌倉と同じコレクション画面（`CollectionWorkspace`）を使います（#678）。一覧は表（状態・公開日時・最終更新）と絞り込み・検索、項目は上部に状態・「…」・「公開する」、自動保存です。読込・保存・作成・公開は共通の編集 API の `cms.*`、取り下げ（「…」の「非公開にする」）と削除は CMS v2 の公開計画と `cms.items.remove` を使います（`studio/managed-cms-adapter.ts`）。公開中の項目の削除は、取り下げてからごみ箱へ移します。項目の値は、本文をリッチテキスト、選択肢と参照を名前、タグを札、日時を日付と時刻で編集します。本文には、ツールバーとドラッグでその Site の画像ライブラリの画像を入れられます。画像の欄の「画像を選ぶ」は、上げた画像の一覧から選ぶか新しく上げる小さな画面を開きます。項目の「英語」は、訳文の画面を同じ項目の中に出します。一覧の見出しの「⚙ 設定」から、オーナーはコレクションの定義を、全員はごみ箱を開きます。定義は、コレクションの名前と一覧の URL（並び順・タイトルと項目の URL と一覧の説明に使う欄は「そのほかの設定」）と、フィールドを1行ずつ（名前・種類・必須・並べ替え・削除。補足・種類ごとの設定・「項目の画面に出さない」は「詳細」）編集し、「保存」の1回で反映します。全項目を新しい定義へ移せないときだけ理由と入力欄を出し、削除や種類の変更で値が消える・変わるフィールドは保存ボタンの近くに出します。移行用の欄などは「項目の画面に出さない」（`placement: "hidden"`）で隠し、値は保ちます。API キー・表示位置・選択肢 ID・利用できる操作・画像の欄などは GUI に出さず、保存しても値を保ちます（変えるときは CLI の `cms-schema-save`）。一覧と状態は、画面を開いたとき・保存や公開の後・画面に戻ったときに読み直し、更新のボタンは置きません。予約公開は owner の決定で無くしたため、GUI と CLI（`cms-v2` の `cms.schedule.create`）に予約を作る入口はありません。残っている予約は「・予約あり」と「予約を取り消す」で示し、取り消せます。サーバーの予約の仕組み（outbox の予約・Cron）は、公開の一本化（#528）でまとめて外します。
+GUI の「公開する」と CLI の `cms.publish-now` は、ページの公開と同じく公開要求の中で反映まで終えます（最大500項目の release も同じ）。反映できなかった公開だけが outbox に残り、Cron が再試行します。CMS の一覧と項目の画面は、鎌倉と同じコレクション画面（`CollectionWorkspace`）を使います（#678）。一覧は表（状態・公開日時・最終更新）と絞り込み・検索、項目は上部に状態・「…」・「公開する」、自動保存です。読込・保存・作成・公開は共通の編集 API の `cms.*`、取り下げ（「…」の「非公開にする」）と削除は CMS v2 の公開計画と `cms.items.remove` を使います（`studio/managed-cms-adapter.ts`）。公開中の項目の削除は、取り下げてからごみ箱へ移します。項目の値は、本文をリッチテキスト、選択肢と参照を名前、タグを札、日時を日付と時刻で編集します。本文には、ツールバーとドラッグでその Site の画像ライブラリの画像を入れられます。画像の欄の「画像を選ぶ」は、上げた画像の一覧から選ぶか新しく上げる小さな画面を開きます。項目の「英語」は、訳文の画面を同じ項目の中に出します。英語も上のバーの「公開する」1つでこの項目の英語だけを公開し、訳を確認する工程はありません。入力を空にすると訳を消します。一覧の見出しの「⚙ 設定」から、オーナーはコレクションの定義を、全員はごみ箱を開きます。定義は、コレクションの名前と一覧の URL（並び順・タイトルと項目の URL と一覧の説明に使う欄は「そのほかの設定」）と、フィールドを1行ずつ（名前・種類・必須・並べ替え・削除。補足・種類ごとの設定・「項目の画面に出さない」は「詳細」）編集し、「保存」の1回で反映します。全項目を新しい定義へ移せないときだけ理由と入力欄を出し、削除や種類の変更で値が消える・変わるフィールドは保存ボタンの近くに出します。移行用の欄などは「項目の画面に出さない」（`placement: "hidden"`）で隠し、値は保ちます。API キー・表示位置・選択肢 ID・利用できる操作・画像の欄などは GUI に出さず、保存しても値を保ちます（変えるときは CLI の `cms-schema-save`）。一覧と状態は、画面を開いたとき・保存や公開の後・画面に戻ったときに読み直し、更新のボタンは置きません。予約公開は owner の決定で無くしたため、GUI と CLI（`cms-v2` の `cms.schedule.create`）に予約を作る入口はありません。残っている予約は「・予約あり」と「予約を取り消す」で示し、取り消せます。サーバーの予約の仕組み（outbox の予約・Cron）は、公開の一本化（#528）でまとめて外します。
 
 CLI からの項目公開は `cms.publish-now` に項目版と operation ID を渡す1要求で受領します。同じ actor・ID・入力の再送は同じ受領結果を返します。`cms.operation-status` は公開ジョブの結果を返します。複数項目の選択・定義移行は CMS v2 の各操作で扱います。
 

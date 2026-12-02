@@ -23,7 +23,7 @@ import {
   iso, itemBlobKey, localizationBlobKey, nowSeconds, opaque, routeTableKey, snapshotKey, type CmsCapability, type CmsScope, type ItemMeta, type JobPayload, type Site
 } from "./managed-cms-store.js";
 import { collectionPath, deliverCmsJob, escapeHtml, planCmsDraftRelease, previewContent, releaseContext, releaseImpacts } from "./managed-cms-release.js";
-import { cmsLocalizedSchema, cmsLocalizationItem, cmsLocalizationOverview, cmsLocalizationSummary, cmsLocalizationTargetLocale, type CmsLocalizationView } from "./managed-cms-localization.js";
+import { cmsLocalizedSchema, cmsLocalizationBlockingFieldIds, cmsLocalizationItem, cmsLocalizationOverview, cmsLocalizationReady, cmsLocalizationSummary, cmsLocalizationTargetLocale, type CmsLocalizationView } from "./managed-cms-localization.js";
 import { cmsDraftMatchesPublishedValues } from "./managed-cms-model.js";
 import { managedCmsPublicationBase, prepareManagedCmsPublication } from "./managed-sites.js";
 import { managedPagePublicationFailureReason } from "./managed-page-publication.js";
@@ -169,10 +169,11 @@ async function cmsLocalizationViews(store: CmsStore, site: Site): Promise<CmsLoc
   return views.filter((view): view is CmsLocalizationView => view !== null);
 }
 
+/** 一覧の「公開中」は、公開中の版（公開 manifest）が使う CMS release の項目で決める。サイト全体の復元の後も公開ページと食い違わない。 */
 async function editorContext(store: CmsStore, site: Site, capability: CmsCapability) {
-  const [current, jobs] = await Promise.all([currentSnapshot(store, site), store.jobs(site, capability)]);
+  const [published, jobs] = await Promise.all([managedCmsPublicationBase(store, site.siteId, site.state.locale), store.jobs(site, capability)]);
   return {
-    current,
+    current: published.snapshot, publishedAt: published.publishedAt,
     jobs: jobs.map((job) => ({ id: job.id, kind: job.kind, at: iso(job.scheduled_at),
       payload: JSON.parse(job.payload_json) as Extract<JobPayload, { releaseId: string }> }))
   };
@@ -188,7 +189,7 @@ function workspaceItem(site: Site, item: CmsItemRevision, meta: ItemMeta, contex
     && (job.payload.pins.includes(cmsItemKey(item)) || selected !== undefined));
   const subtitle = collection.subtitleField === null ? null : item.values[collection.subtitleField];
   const entry = cmsWorkspaceItem(site.state.schema, item, {
-    draftRevision: item.revision, publishedRevision: selected?.revision ?? null, publishedAt: selected ? site.state.current?.at ?? null : null,
+    draftRevision: item.revision, publishedRevision: selected?.revision ?? null, publishedAt: selected ? context.publishedAt : null,
     deliveryState: pending ? { state: "pending", releaseId: pending.payload.releaseId } : { state: "idle" },
     schedule: schedule ? { id: schedule.id, at: schedule.at, state: "scheduled" } : null, tombstone: null
   }, { subtitle: typeof subtitle === "string" && subtitle ? subtitle : null, imageUrl: null,
@@ -462,7 +463,8 @@ async function localizationOperation(store: CmsStore, site: Site, operation: Ope
     const currentItem = cmsLocalizationItem(current), currentUnit = currentItem.units.find((entry) => entry.unitId === input.unitId);
     return currentUnit ? json({ status: "conflict", unit: currentUnit, summary: cmsLocalizationSummary(current) }, 409) : notFound();
   };
-  if (input.expectedSourceVersion !== view.source.revision || input.expectedVersion !== String(view.overlay.version)) return conflictResult(view);
+  // 欄ごとの版で比べる（同じ項目のほかの欄の保存では競合にしない）。原文の版は項目ごと。
+  if (input.expectedSourceVersion !== view.source.revision || input.expectedVersion !== unit.version) return conflictResult(view);
   let overlay: CmsLocalizationOverlay;
   switch (input.action) {
     case "set-value":
@@ -576,11 +578,8 @@ export async function planCmsLocalizationRelease(input: {
     if (target.collectionId !== source.collectionId || target.itemId !== source.itemId) return { status: "conflict" };
     const collection = await collectCmsLocalizationUnits(input.schema, source, input.targetLocale, STUDIO_CMS_LOCALIZATION_OPTIONS);
     const status = cmsLocalizationStatus(overlay, collection);
-    if (!status.complete) {
-      const stateByUnit = new Map(status.details.map(({ unitId, state }) => [unitId, state]));
-      const missingFieldIds = [...collection.fields.filter(({ unitId }) => stateByUnit.get(unitId) !== "reviewed").map(({ identity }) => identity.fieldId),
-        ...collection.issues.map(({ fieldId }) => fieldId)];
-      omittedItems.push({ collectionId: source.collectionId, itemId: source.itemId, missingFieldIds: [...new Set(missingFieldIds)] });
+    if (!cmsLocalizationReady(status)) {
+      omittedItems.push({ collectionId: source.collectionId, itemId: source.itemId, missingFieldIds: cmsLocalizationBlockingFieldIds(status, collection) });
       continue;
     }
     const materialized = materializeCmsLocalizedItem(overlay, collection, { revision: target.revision, sourceRevision: source.revision, fallback: "omit" });
@@ -632,16 +631,15 @@ async function localizationReleaseOperation(store: CmsStore, site: Site, operati
       const identity = parseCmsLocalizationItemKey(body.itemKey), itemKey = cmsItemKey(identity);
       const updatedItemKey = cmsLocalizationItemKey(identity.collectionId, identity.itemId);
       const sourceSnapshot = await currentSnapshot(store, site);
-      if (!sourceSnapshot || sourceSnapshot.locale !== site.state.locale) return conflict();
-      const sourcePin = sourceSnapshot.items.find((pin) => cmsItemKey(pin) === itemKey);
-      if (!sourcePin) return notFound();
+      if (sourceSnapshot && sourceSnapshot.locale !== site.state.locale) return conflict();
+      // 原文の言語でまだ公開していない項目（サイトに公開版が1つも無いときも）は 404。GUI は「先に日本語を公開」と案内する。
+      const sourcePin = sourceSnapshot?.items.find((pin) => cmsItemKey(pin) === itemKey);
+      if (!sourceSnapshot || !sourcePin) return notFound();
       const sourceItem = await store.item(site.siteId, site.state.locale, sourcePin);
       const collection = await collectCmsLocalizationUnits(site.state.schema, sourceItem, targetLocale, STUDIO_CMS_LOCALIZATION_OPTIONS);
       const overlay = await cmsLocalizationOverlay(store, site, collection), status = cmsLocalizationStatus(overlay, collection);
-      if (!status.complete) {
-        const missingFieldIds = [...collection.fields.filter(({ unitId }) => status.details.find((detail) => detail.unitId === unitId)?.state !== "reviewed")
-          .map(({ identity: field }) => field.fieldId), ...collection.issues.map(({ fieldId }) => fieldId)];
-        return json({ status: "incomplete", itemKey, missingFieldIds }, 422);
+      if (!cmsLocalizationReady(status)) {
+        return json({ status: "incomplete", itemKey, missingFieldIds: cmsLocalizationBlockingFieldIds(status, collection) }, 422);
       }
       const localized = materializeCmsLocalizedItem(overlay, collection, { revision: opaque("rev"), sourceRevision: sourceItem.revision, fallback: "omit" });
       if (localized.status === "omitted") return json({ status: "incomplete", itemKey, missingFieldIds: localized.missingFieldIds }, 422);

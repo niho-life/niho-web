@@ -62,12 +62,12 @@ async function setup(props) {
   await render();
   return { navigations, render, container, cleanup: async () => { await act(async () => root.unmount()); container.remove(); } };
 }
-async function setupEmbeddedItem({ adapter, itemKey = "YWJvdXQ", showReviewCurrent = false, autosaveDelay = 1000 }) {
+async function setupEmbeddedItem({ adapter, itemKey = "YWJvdXQ", keepCurrent = false, publish, autosaveDelay = 1000 }) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   await act(async () => root.render(createElement(LocalizationItemWorkspace, {
-    adapter, itemKey, showReviewCurrent, autosaveDelay, onBack: () => {},
+    adapter, itemKey, keepCurrent, autosaveDelay, onBack: () => {}, ...(publish ? { publish } : {}),
   })));
   await flush();
   return { container, cleanup: async () => { await act(async () => root.unmount()); container.remove(); } };
@@ -144,13 +144,17 @@ test("list and editor: a legacy draft item is untranslated, while draft and revi
     assert.ok(footer.textContent.includes("未翻訳"));
     assert.deepEqual([footer.querySelector(".lw-pill").dataset.lwState, footer.querySelector(".lw-pill").dataset.lwItemState], ["untranslated", "draft"]);
     await openRow("私たちについて");
+    // 欄の状態の札は、気にするものだけ（原文が変わった・原文のまま）に出す。訳あり・未翻訳は入力の中身で分かる（#678）。
     const head = (unitId) => card(unitId).querySelector(".lw-unit-head .lw-pill");
-    assert.deepEqual([head("title").textContent, head("title").dataset.lwUnitState, head("title").dataset.lwState], ["英語あり", "reviewed", "reviewed"]);
+    assert.equal(head("title"), null, "a reviewed translation has no badge");
+    assert.equal(card("title").dataset.state, "reviewed");
     assert.deepEqual([head("intro").textContent, head("intro").dataset.lwUnitState, head("intro").dataset.lwState], ["日本語の方が新しい", "review-needed", "source-newer"], "an outdated translation is identified as stale");
     await press("一覧へ");
     await openRow("トップ");
-    assert.deepEqual([head("title").textContent, head("title").dataset.lwUnitState], ["英語あり", "draft"], "a current translation is available without review");
-    assert.deepEqual([head("lead").textContent, head("lead").dataset.lwUnitState], ["未翻訳", "missing"]);
+    assert.equal(head("title"), null, "a current translation is available without review");
+    assert.equal(card("title").dataset.state, "draft");
+    assert.equal(head("lead"), null, "an untranslated field is just an empty input");
+    assert.equal(card("lead").dataset.state, "missing");
     assert.deepEqual([head("cover").textContent, head("cover").dataset.lwUnitState], ["原文のまま", "source"]);
     assert.doesNotMatch(document.querySelector(".lw-item").textContent, /確認済み|未確認|自動翻訳（|手修正（/);
   } finally { await app.cleanup(); }
@@ -175,15 +179,27 @@ test("editor: an outdated translation can adopt a candidate even when the wordin
   } finally { await app.cleanup(); }
 });
 
-test("embedded Studio CMS can explicitly review a translated field", async () => {
+test("embedded CMS item: a stale translation can be kept as is, and the translation is published from the top bar (#678)", async () => {
   const memory = createLocalizationMemory();
-  const app = await setupEmbeddedItem({ adapter: memory.adapter, showReviewCurrent: true });
+  const published = [];
+  const app = await setupEmbeddedItem({ adapter: memory.adapter, keepCurrent: true,
+    publish: async () => { published.push(true); return { text: "英語を公開しました。", error: false }; } });
   try {
-    assert.ok(button("この訳を確認済みにする", card("intro")));
-    await click(button("この訳を確認済みにする", card("intro")), "review current translation");
+    const bar = () => document.querySelector(".cw-editor-bar");
+    assert.equal(bar().querySelector(".cw-back"), null, "the language tabs go back, so the bar has no back button");
+    assert.equal(bar().querySelector(".lw-item-title"), null, "the title is already on the source tab");
+    assert.equal(buttons().some((node) => nameOf(node).includes("確認済み")), false, "there is no review action");
+    assert.equal(button("このままにする", card("title")), undefined, "only a translation of an older source can be kept");
+    await click(button("公開する", bar()), "publish while stale");
+    assert.equal(published.length, 0, "a field whose source changed stops the publish before asking the host");
+    assert.match(document.querySelector('.cw-banner[data-tone="error"] p').textContent, /日本語が変わった欄が 1 つあります/u);
+    await click(button("このままにする", card("intro")), "keep current");
     assert.deepEqual(commands(memory, "review-current").map((call) => [call.input.itemKey, call.input.unitId]), [["YWJvdXQ", "intro"]]);
     assert.equal(card("intro").dataset.state, "reviewed");
-    assert.equal(button("この訳を確認済みにする", card("intro")), undefined);
+    assert.equal(button("このままにする", card("intro")), undefined);
+    await click(button("公開する", bar()), "publish");
+    assert.equal(published.length, 1);
+    assert.equal(document.querySelector('.cw-banner[data-tone="info"] p').textContent, "英語を公開しました。");
   } finally { await app.cleanup(); }
 });
 
@@ -304,7 +320,7 @@ test("editor: source and translation side by side, autosave about a second after
     assert.deepEqual([...card("title").querySelectorAll(".lw-col-label")].map((node) => node.textContent), ["日本語（読むだけ）", "English"]);
     assert.equal(card("title").querySelector(".lw-source .lw-text").textContent, "海の見える工房");
     assert.equal(inputText("title"), "Workshop by the sea");
-    assert.ok(card("title").querySelector(".lw-unit-head").textContent.includes("英語あり"), "a current translation is available without review");
+    assert.equal(card("title").querySelector(".lw-unit-head .lw-pill"), null, "a current translation is available without review or a badge");
     assert.ok(document.querySelector(".lw-item-meta").textContent.includes("翻訳済み 1/3"));
     assert.doesNotMatch(document.querySelector(".lw-item").textContent, /確認済み|未確認/);
     assert.equal(input("title").getAttribute("role"), "textbox");
@@ -316,7 +332,7 @@ test("editor: source and translation side by side, autosave about a second after
 
     await setText("title", "Workshop by");
     await setText("title", "Workshop by the sea!");
-    assert.ok(card("title").querySelector(".lw-unit-head").textContent.includes("英語あり"));
+    assert.equal(card("title").querySelector(".lw-unit-head .lw-pill"), null);
     assert.doesNotMatch(card("title").querySelector(".lw-unit-head").textContent, /未確認|手修正|自動翻訳/);
     assert.equal(document.querySelector(".cw-editor-status .cw-save-state").textContent, "保存中…");
     await advance(t, 500);
@@ -338,7 +354,8 @@ test("editor: source and translation side by side, autosave about a second after
     await click(button("翻訳案を使う", lead), "adopt");
     assert.equal(commands(memory, "adopt-candidate")[0].input.candidateId, "c-lead-1");
     assert.equal(inputText("lead"), "Open [m0]. Contact us at [m1].", "the input is rebuilt from the adopted candidate");
-    assert.ok(card("lead").querySelector(".lw-unit-head").textContent.includes("英語あり"));
+    assert.notEqual(card("lead").dataset.state, "missing");
+    assert.equal(card("lead").querySelector(".lw-unit-head .lw-pill"), null);
     assert.equal(card("lead").querySelector(".lw-note").textContent, "翻訳案を入れました。");
     const row = await (async () => { await press("一覧へ"); return rows().find((entry) => entry.querySelector(".cw-row-title").textContent === "トップ"); })();
     assert.equal(document.activeElement, row.querySelector("button.cw-row-open"), "focus returns to the row");
@@ -346,30 +363,25 @@ test("editor: source and translation side by side, autosave about a second after
   } finally { await app.cleanup(); }
 });
 
-test("clear: the translation is cleared only after confirming, and the input is emptied", async (t) => {
+test("clear: emptying a translation clears it with the autosave, without a button (#678)", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const memory = createLocalizationMemory();
   const app = await setup({ adapter: memory.adapter });
   try {
     await openRow("トップ");
-    assert.equal(button("訳を消す", card("cover")), undefined, "images are put back with their own button");
-    await click(button("訳を消す", card("title")), "clear");
-    assert.ok(dialog().textContent.includes("この項目の訳を消しますか"));
-    assert.ok(dialog().textContent.includes("訳文を消して未翻訳に戻します。翻訳案は残ります。"));
-    assert.ok(!dialog().textContent.includes("確認済み"));
-    await press("やめる", dialog());
-    assert.equal(commands(memory, "clear-value").length, 0, "cancel sends nothing");
-    assert.equal(inputText("title"), "Workshop by the sea");
-    await setText("title", "Workshop by the sea, unsaved");
-    await click(button("訳を消す", card("title")), "clear");
-    await press("訳を消す", dialog());
+    assert.equal(button("訳を消す"), undefined, "there is no clear button");
+    await setText("title", "");
+    assert.equal(card("title").querySelector(".cw-error"), null, "an empty input is not an error");
+    assert.equal(commands(memory).length, 0, "waits before saving");
+    await advance(t, 1000);
     assert.deepEqual({ ...commands(memory, "clear-value")[0].input, operationId: "x" }, { itemKey: "aG9tZQ", operationId: "x", unitId: "title", expectedVersion: "v1", expectedSourceVersion: "s1", action: "clear-value" });
-    assert.equal(commands(memory, "set-value").length, 0, "the unsaved input is dropped, not saved first");
-    assert.equal(inputText("title"), "", "the input is emptied");
-    assert.ok(card("title").querySelector(".lw-unit-head").textContent.includes("未翻訳"));
-    assert.equal(button("訳を消す", card("title")), undefined, "nothing left to clear");
+    assert.equal(commands(memory, "set-value").length, 0, "an empty input is not saved as text");
+    assert.equal(card("title").dataset.state, "missing");
+    assert.equal(document.querySelector(".cw-editor-status .cw-save-state").textContent, "保存しました");
+    await setText("title", "Work");
+    await setText("title", " ");
     await advance(t, 1300);
-    assert.equal(commands(memory, "set-value").length, 0, "the dropped input is not saved later");
+    assert.equal(commands(memory).length, 1, "typing into an untranslated field and emptying it again sends nothing");
   } finally { await app.cleanup(); }
 });
 
@@ -464,7 +476,7 @@ test("images: pick and go back to the source image", async () => {
     await click(button("素材から選ぶ", cover()), "pick");
     assert.deepEqual(commands(memory, "set-image")[0].input.image, { kind: "image-url", src: "https://media.example.test/cover-en.svg" });
     assert.equal(cover().querySelector(".lw-target img").getAttribute("src"), "https://media.example.test/cover-en.svg");
-    assert.equal(cover().querySelector(".lw-unit-head .lw-pill").textContent, "英語あり", "a replaced image for the current source is used without review");
+    assert.equal(cover().querySelector(".lw-unit-head .lw-pill"), null, "a replaced image for the current source is used without review");
     assert.equal(cover().querySelector(".lw-note").textContent, "画像を差し替えました。");
     assert.equal(button("確認済みにする", cover()), undefined);
     assert.equal(commands(memory, "review-image").length, 0);
@@ -718,7 +730,7 @@ test("stale responses: a late item, list or adapter response is dropped", async 
     assert.equal(document.querySelector(".lw-changed .cw-hint").textContent, "原文が変わりました。訳を直すか、翻訳案を入れてください。");
     assert.equal(card("intro").querySelector("details summary").textContent, "前の日本語を見る");
     assert.ok(card("intro").querySelector("details").textContent.includes("小さな町の工房です。"));
-    assert.ok(document.body.textContent.includes("原文に未公開の下書きがあります"));
+    assert.ok(document.body.textContent.includes("日本語の未公開の変更は、日本語を公開するとここに出ます。"));
   } finally { await app.cleanup(); }
 
   const slow = createLocalizationMemory();
