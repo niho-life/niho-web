@@ -204,7 +204,8 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
     const attrs = { ...node.attrs };
     if (imageHints?.[node.id]) {
       const { lazyBackground, ...hints } = imageHints[node.id]!;
-      if (node.tag === "img") Object.assign(attrs, hints);
+      // 公開の画像の候補と読み込み方。picture の source には候補（srcSet・sizes）だけが入る。
+      if (node.tag === "img" || node.tag === "source") Object.assign(attrs, hints);
       // 背景画像の遅延読み込みの目印。公開の head の script が、画面に近づいたら外す。
       if (lazyBackground) attrs["data-nw-lazy-bg"] = "";
     }

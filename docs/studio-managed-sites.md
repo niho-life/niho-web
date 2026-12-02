@@ -71,7 +71,7 @@ SEO settings の `robotsPolicy: "noindex"` はページの robots meta、`X-Robo
 
 トップ以外の公開ページの `BreadcrumbList` は、同じ言語のホーム、URL の上位階層にある公開ページ、表示中のページを順に並べる。名前にはサイト名、ページ一覧名、CMS 詳細では項目から解決した title を使う。CMS 詳細の直上には、詳細の `basePath` にある一覧ページを使う。サイト全体を `noindex` にした検証用の公開では祖先に noindex ページも含める。通常の公開では noindex の祖先を外し、2項目以上あるときに出力する。
 
-ページの CSP には、そのページで使う承認済みリソースの origin と必要な専用 JavaScript の URL を入れる。外部画像（`srcSet`、動画の poster、favicon、OG画像を含む）と外部動画は `resourceOrigins` に登録されたものだけが HTML に出る。CMS の一覧・詳細でも、公開素材 manifest と同じ許可リストを照合する。書体は文書で指定されたファミリー名を使う。文書に書体ファイルの URL を指定する入口はない。書体ファイルは、サイト共通スタイルの `fonts` に定義し、`resourceOrigins` の範囲の定義を版付きの外部 CSS にまとめて、その family を使うページだけが読む（[サイト共通スタイル契約](site-styles-contract.md#web-フォントfonts)）。
+ページの CSP には、そのページで使う承認済みリソースの origin と必要な専用 JavaScript の URL を入れる。外部画像（`srcSet`、動画の poster、favicon、OG画像を含む）と外部動画は `resourceOrigins` に登録されたものだけが HTML に出る。CMS の一覧・詳細でも、公開素材 manifest と同じ許可リストを照合する。書体は文書で指定されたファミリー名を使う。文書に書体ファイルの URL を指定する入口はない。書体ファイルは、サイト共通スタイルの `fonts` に定義し、`resourceOrigins` の範囲の定義をサイト共通の版付きの外部 CSS にまとめて、その family を使うページだけが読む（[サイト共通スタイル契約](site-styles-contract.md#web-フォントfonts)）。
 
 GA4 の測定 ID を設定したページだけ、Google タグの公式の CSP 指定に合わせて計測用の接続先を許可する（`script-src` に `*.googletagmanager.com`、`img-src` に `*.google-analytics.com`・`*.googletagmanager.com`、`connect-src` に `*.google-analytics.com`・`*.analytics.google.com`・`analytics.google.com`・`*.googletagmanager.com`）。Google タグは測定 ID ごとに送信先の host を変えるため、一部だけを許可すると、その測定 ID の計測が CSP で止まる。標準操作の runtime と NIHO フォームの runtime は別々に必要なページでだけ読み込む。NIHO フォームは iframe 内で送信し、親ページの CSP は `form-action 'none'` を維持する。[ManagedEmbed の保存・公開契約](managed-embed-contract.md)
 

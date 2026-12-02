@@ -255,10 +255,10 @@ test("Alt-drag duplicates and moves to another parent in one undo step", async (
   } finally { await app.cleanup(); }
 });
 
-test("spacing handles preview without history and commit only to the selected breakpoint", async () => {
+test("spacing handles preview without history and commit to the shown width with the inspector's rule", async () => {
   const app = await setup();
   try {
-    await clickCanvas("hero"); await editorTab("ボックス"); await click("タブレット 768px〜");
+    await clickCanvas("hero"); await editorTab("ボックス"); await change(document.querySelector('[aria-label="表示幅"]'), "768");
     const canvas = canvasBody(), handle = (property) => canvas.querySelector(`[data-spacing="${property}"]`);
     const hero = canvasNode("hero"), originalStyle = hero.getAttribute("style");
     assert.ok(handle("paddingTop")); assert.ok(handle("gap"));
@@ -273,19 +273,18 @@ test("spacing handles preview without history and commit only to the selected br
     await pointer(handle("paddingTop"), "pointermove", 42);
     await pointer(handle("paddingTop"), "pointerup", 42);
     await click("下書き保存");
-    const lastStyle = () => app.calls.saves.at(-1).document.body[0].style;
-    assert.equal(lastStyle().base.paddingTop, undefined);
-    assert.equal(lastStyle().responsive.find((entry) => entry.minWidth === 768).declarations.paddingTop, preview);
+    // タブレットで変えた値は、同じ値だったスマホにも効き、PC には前の値を残す。
+    const lastStyle = () => app.calls.saves.at(-1).document.body[0].style, pc = () => lastStyle().responsive.find((entry) => entry.minWidth === 1280)?.declarations;
+    assert.equal(lastStyle().base.paddingTop, preview);
+    assert.deepEqual(pc().paddingTop, { token: "space" });
     await click("元に戻す");
     assert.equal(button("元に戻す").disabled, true);
     await pointer(handle("gap"), "pointerdown", 20);
     await pointer(handle("gap"), "pointermove", 30);
     await pointer(handle("gap"), "pointerup", 30);
     await click("下書き保存");
-    assert.equal(lastStyle().base.gap, 16);
-    const tablet = lastStyle().responsive.find((entry) => entry.minWidth === 768).declarations;
-    assert.equal(tablet.gap, 26);
-    assert.equal(tablet.paddingTop, undefined);
+    assert.equal(lastStyle().base.gap, 26); assert.equal(pc().gap, 16);
+    assert.equal(lastStyle().base.paddingTop, undefined); assert.equal(pc().paddingTop, undefined);
     await click("元に戻す");
     assert.equal(button("元に戻す").disabled, true);
   } finally { await app.cleanup(); }
@@ -307,7 +306,7 @@ test("spacing handles hide percent-based gaps instead of treating percentages as
 test("spacing handles hide breakpoint properties protected by a specific style lock", async () => {
   const app = await setup({ locks: [{ nodeId: "hero", fields: ["style.responsive.paddingTop"], reason: "Tablet padding is host-managed" }] });
   try {
-    await clickCanvas("hero"); await editorTab("ボックス"); await click("タブレット 768px〜");
+    await clickCanvas("hero"); await editorTab("ボックス"); await change(document.querySelector('[aria-label="表示幅"]'), "768");
     const canvas = canvasBody();
     assert.equal(canvas.querySelector('[data-spacing="paddingTop"]'), null);
     assert.ok(canvas.querySelector('[data-spacing="paddingRight"]'));

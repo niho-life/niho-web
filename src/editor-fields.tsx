@@ -62,7 +62,7 @@ export function Field({ name, value, apply, pending, fieldKey, disabled = false,
   </label>;
 }
 
-/** 段の状態（この段で指定・継承・上の段で上書き・保存前）。ヒントは 1 行の短文、詳しい文は title と読み上げ用。 */
+/** 欄の状態（この段の上書き＝広い段と違う値・継承・保存前）。ヒントは 1 行の短文、詳しい文は title と読み上げ用。 */
 export type RowStatus = {
   own?: boolean; reset?: (() => void) | undefined; unsaved?: boolean; lock?: string | undefined;
   inherited?: string | undefined; inheritedTitle?: string | undefined; overridden?: string | undefined; overriddenTitle?: string | undefined; mixed?: boolean;
@@ -78,7 +78,7 @@ export function Row({ caption, htmlFor, hintId, status, group = false, extra, ch
   const body = <>
     <span className="e-cap" id={captionId} title={caption}>{caption}</span>
     {status?.unsaved && <><i className="e-dot" title="保存前の変更" aria-hidden="true" /><em className="e-vh">保存前</em></>}
-    {status?.own && status.reset && !status.lock && <button type="button" className="e-reset" aria-label={`${caption}のこの幅の指定を解除`} title="この幅の指定を解除" onMouseDown={keep} onClick={status.reset}>↺</button>}
+    {status?.own && status.reset && !status.lock && <button type="button" className="e-reset" aria-label={`${caption}を広い幅と同じ値に戻す`} title="広い幅と同じ値に戻す" onMouseDown={keep} onClick={status.reset}>↺</button>}
     {extra}
     <span className="e-control">{children}</span>
     {status?.lock && <small className="e-help">ロック: {status.lock}</small>}
