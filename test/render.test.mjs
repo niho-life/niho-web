@@ -313,7 +313,9 @@ test("NIHO schedules keep their origin only when embedded on a separate trusted 
   assert.equal(iframe?.getAttribute("sandbox"), "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox");
   for (const id of ["other-path", "other-origin"]) {
     assert.equal(publicDocument.querySelector(`[data-nw-node="${id}"] iframe`)?.getAttribute("sandbox"), "allow-scripts");
+    assert.ok(publicDocument.querySelector(`[data-nw-node="${id}"] [data-nw-url-fallback]`), `${id} keeps the link for frames that may be refused`);
   }
+  assert.equal(publicDocument.querySelector('[data-nw-node="schedule"] [data-nw-url-fallback]'), null, "the trusted schedule needs no fallback link");
 
   const sameOrigin = createBlankEmbedRegistry({ parentOrigin: "https://niho.life", entries: [] });
   for (const options of [{}, { blankEmbeds: sameOrigin }]) {
