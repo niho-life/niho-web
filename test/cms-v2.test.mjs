@@ -162,6 +162,55 @@ test("CMS image fields fill an empty alt with the item title and keep authored o
   assert.equal(altFrom("写真の説明"), "写真の説明");
 });
 
+test("CMS list more lays the remaining cards out in the list's own container and can borrow a page button's look", () => {
+  const model = schema(), pageId = "articles";
+  const item = (id) => parseCmsItemRevision({ ...post, itemId: id, siteId, schemaRevision: model.schemaRevision, revision: "rev-" + id,
+    values: { "field-title": id, "field-slug": id } }, model);
+  const articles = ["one", "two", "three"].map(item);
+  const page = parsePageDocument({ schemaVersion: 1, siteId, pageId, locale, revision: 1, title: "Stories", tokens: {}, body: [
+    { type: "element", tag: "div", id: "grid", style: { base: { display: "flex", flexWrap: "wrap", gap: "20px" } }, children: [
+      { type: "element", tag: "article", id: "story", style: { base: { width: "calc(33.3% - 20px)" } }, children: [
+        { type: "element", tag: "h2", id: "title", children: [{ type: "text", text: "Title" }] }
+      ] }
+    ] },
+    { type: "element", tag: "div", id: "more-button", style: { base: { width: 282, borderRadius: 20, backgroundColor: "#ffffff" } },
+      children: [{ type: "element", tag: "p", id: "more-label", children: [{ type: "text", text: " 記事をもっと見る " }] }] }
+  ] });
+  const bindings = { schemaVersion: 1, siteId, pageId, locale, lists: [{ templateNodeId: "story", collectionId: "posts", limit: 1, more: true,
+    moreButtonNodeId: "more-button", fields: [{ nodeId: "title", fieldId: "field-title", target: "text" }] }] };
+  const projected = resolveCmsPageBindings(page, bindings, { schema: model, items: articles });
+  assert.deepEqual(projected.body.map((node) => node.id), ["grid"], "the button node leaves its original place");
+  const disclosure = projected.body[0].children[1], summary = disclosure.children[0];
+  assert.equal(disclosure.tag, "details");
+  assert.deepEqual(disclosure.style.base, { display: "contents" });
+  assert.equal(summary.children[0].tag, "span");
+  assert.deepEqual(summary.children[0].style, page.body[1].style, "the summary carries the button's look");
+  assert.equal(summary.children[0].children[0].text, "記事をもっと見る");
+
+  const html = renderPageToHtml(projected);
+  assert.match(html, /::details-content\{display:contents;\}/u);
+  const dom = new JSDOM(html), { window } = dom;
+  try {
+    const details = window.document.querySelector("details"), hiddenCard = details.querySelector(":scope > article");
+    assert.equal(window.getComputedStyle(details).display, "contents");
+    assert.equal(window.getComputedStyle(hiddenCard).display, "none", "closed cards stay hidden");
+    details.open = true;
+    assert.notEqual(window.getComputedStyle(hiddenCard).display, "none");
+  } finally { window.close(); }
+
+  const fallback = resolveCmsPageBindings(page, { ...bindings, lists: [{ ...bindings.lists[0], moreButtonNodeId: undefined }] }, { schema: model, items: articles });
+  assert.equal(fallback.body.length, 2, "without a button binding the page node stays where it is");
+  assert.equal(fallback.body[0].children[1].children[0].children[0].text, "もっとみる");
+  assert.throws(() => parseCmsPageBindings({ ...bindings, lists: [{ ...bindings.lists[0], more: undefined }] }, page), /moreButtonNodeId requires more/u);
+  const wrapped = parsePageDocument({ ...page, body: [{ type: "element", tag: "section", id: "wrapper", children: page.body }] });
+  assert.throws(() => resolveCmsPageBindings(wrapped, { ...bindings, lists: [{ ...bindings.lists[0], moreButtonNodeId: "wrapper" }] }, { schema: model, items: articles }),
+    /もっとみる/u, "an ancestor of the list cannot be the button");
+  for (const moreButtonNodeId of ["missing", "title"]) {
+    assert.throws(() => resolveCmsPageBindings(page, { ...bindings, lists: [{ ...bindings.lists[0], moreButtonNodeId }] }, { schema: model, items: articles }),
+      /もっとみる/u, moreButtonNodeId);
+  }
+});
+
 test("CMS list more keeps the first page visible and puts the remaining cards in an accessible disclosure", () => {
   const model = schema(), pageId = "articles";
   const item = (id) => parseCmsItemRevision({ ...post, itemId: id, siteId, schemaRevision: model.schemaRevision, revision: "rev-" + id,
@@ -197,6 +246,7 @@ test("CMS list more keeps the first page visible and puts the remaining cards in
   assert.match(renderPageToHtml(english), /<summary[^>]*>See more<\/summary>/u);
 
   const listPage = parsePageDocument({ ...page, pageId: "article-list", body: [{ type: "element", tag: "ul", id: "article-list",
+    style: { base: { display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "20px" } },
     children: [{ type: "element", tag: "li", id: "story", children: page.body[0].children[0].children }] }] });
   const listBindings = { ...bindings, pageId: "article-list" };
   const listProjection = resolveCmsPageBindings(listPage, listBindings, { schema: model, items: articles });
@@ -208,6 +258,8 @@ test("CMS list more keeps the first page visible and puts the remaining cards in
     const disclosure = list.children[1].querySelector("details");
     assert.ok(disclosure);
     assert.equal(disclosure.querySelector(":scope > ul").children.length, 3, "overflow items remain list items inside a nested list");
+    disclosure.open = true;
+    assert.equal(listDom.window.getComputedStyle(disclosure.querySelector(":scope > ul")).display, "grid", "the nested list keeps the list's own layout");
   } finally { listDom.window.close(); }
   const orderedPage = parsePageDocument({ ...listPage, pageId: "ordered-article-list", body: [{ ...listPage.body[0], id: "ordered-list", tag: "ol", attrs: { start: 7, reversed: true } }] });
   const orderedProjection = resolveCmsPageBindings(orderedPage, { ...listBindings, pageId: "ordered-article-list" }, { schema: model, items: articles });

@@ -2448,9 +2448,13 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
 
   const collisionChange = { action: "create", siteId: site.siteId, locale: "ja", title: "Static collision", path: "/articles/article-7" };
   const { page: collisionPage } = await pageChange(browser, collisionChange);
-  assert.equal((await browser("POST", detailPath + "/publish", {
+  const refusal = await body(await browser("POST", detailPath + "/publish", {
     expectedVersion: detailSaved.version, action: "publish"
-  })).status, 422, "detail paths must not override fixed page reservations");
+  }), 422);
+  assert.deepEqual(refusal, { error: "invalid_cms_binding_values", message: "詳細ページの URL /articles/article-7 が、ほかのページか、転送一覧の転送元と重なっています。"
+    + "転送一覧・ページの URL・詳細テンプレートの対象の絞り込みのどれかを見直してください。" }, "detail paths must not override fixed page reservations, and staff see why");
+  assert.deepEqual(await body(await h.send(MANAGEMENT_ORIGIN, "POST", `/api/edit/v1/sites/${site.siteId}/operations/pages.publish/${detailPage.pageId}?locale=ja`,
+    { expectedVersion: detailSaved.version, action: "publish" }), 422), { error: "validation_failed", reason: refusal.message }, "the CLI sees the same reason instead of host_failure");
   const moveCollision = { action: "update", target: { siteId: site.siteId, pageId: collisionPage.pageId, locale: "ja" }, title: "Static collision", path: "/articles/article-7-static" };
   await pageChange(browser, moveCollision);
 
