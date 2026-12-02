@@ -232,6 +232,8 @@ export function PageChangeDialog({ start, site, pages, locale, prepare, apply, d
   const problemFor = (field: "title" | "path", value: string) => touched.includes(field) || value !== "" ? problems.find((problem) => problem.field === field)?.message : undefined;
   // 変えていないときの「変更してください」は、開いた直後から文で出さず、押せないボタンの title で伝える。
   const titleProblem = problemFor("title", title), pathProblem = problemFor("path", path), changeProblem = problems.find((problem) => problem.field === "change")?.message;
+  // 本文に出さないのは「まだ変えていない」ときだけ。ページが見つからない・すでに非公開などの理由は本文に出す。
+  const unchanged = start.action === "update" && title === start.page.title && path === start.page.path;
   const begin = () => { controller.current?.abort(); const next = new AbortController(); controller.current = next; return next; };
   async function review() {
     if (problems.length || busy || unknown) return;
@@ -310,6 +312,7 @@ export function PageChangeDialog({ start, site, pages, locale, prepare, apply, d
         </label>
       </>}
       {direct && start.action === "update" && canEditPath && path !== start.page.path && <p className="e-help">変更後の URL は、次にページを公開したときに使われます。</p>}
+      {changeProblem && !unchanged && <p className="e-help" role="alert">{changeProblem}</p>}
       {status}
       <div className="e-actions"><button type="button" disabled={!!busy} onClick={close}>キャンセル</button>{unknown && direct ? <button type="button" className="e-primary" disabled={!!busy} onClick={() => {
         setBusy("読込中…");

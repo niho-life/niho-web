@@ -1302,6 +1302,8 @@ test("renaming a page validates input, reviews impact, applies the exact plan an
     assert.ok(document.querySelector('[role="menu"]')); await press(button("名前とURLを変更"));
     assert.equal(inputIn(dialog(), "ページ名").value, "私たちについて"); assert.equal(inputIn(dialog(), "URL パス").value, "/about");
     assert.equal(buttonIn(dialog(), "影響を確認").disabled, true);
+    // まだ変えていないときは本文に注意を出さず、押せないボタンの title で伝える。
+    assert.equal(dialog().textContent.includes("変更してください"), false); assert.match(buttonIn(dialog(), "影響を確認").title, /変更してください/);
     await change(inputIn(dialog(), "URL パス"), "/About");
     assert.match(dialog().querySelector('[role="alert"]').textContent, /半角英小文字/); assert.equal(buttonIn(dialog(), "影響を確認").disabled, true);
     await change(inputIn(dialog(), "URL パス"), "/experiences/kayak");
