@@ -54,6 +54,7 @@ export class PublicationCatalog {
   readonly routes: LocalizedRoutes;
   private readonly groups = new Map<string, ManagedPageAlternate[]>();
   private readonly pages = new Map<string, ManagedBreadcrumbPage>();
+  private readonly pagePaths = new Map<string, string>();
 
   constructor(readonly alternates: readonly ManagedPageAlternate[], additional: readonly ManagedBreadcrumbPage[] = []) {
     for (const page of alternates) {
@@ -63,12 +64,15 @@ export class PublicationCatalog {
       else this.groups.set(identity, [page]);
     }
     for (const page of [...alternates, ...additional]) this.pages.set(catalogKey(page.locale, page.path), page);
+    for (const { pageId, locale, path } of alternates) if (!this.pagePaths.has(publicationPageKey(pageId, locale))) this.pagePaths.set(publicationPageKey(pageId, locale), path);
     this.routes = localizedRoutes(alternates);
   }
 
   /** 言語の接頭辞を除いた path が `identity` のページ。目録の順。 */
   group(identity: string): readonly ManagedPageAlternate[] { return this.groups.get(identity) ?? []; }
   page(locale: string, path: string): ManagedBreadcrumbPage | undefined { return this.pages.get(catalogKey(locale, path)); }
+  /** ページ（ID と言語）の公開中の path。目録で最初のもの。 */
+  pagePath(pageId: string, locale: string): string | undefined { return this.pagePaths.get(publicationPageKey(pageId, locale)); }
   /** 公開後に配信されるパス。SEO の検査に使う。 */
   paths(): string[] { return [...this.pages.values()].map(({ path }) => path); }
 }
@@ -242,6 +246,10 @@ export class PublicationInputs {
         const [locale, path] = args(2);
         return this.catalog.routes.linkTarget(locale!, path!) ?? "";
       }
+      case "catalog-page": {
+        const [pageId, locale] = args(2);
+        return this.catalog.pagePath(pageId!, locale!) ?? "";
+      }
       case "catalog-path": {
         const [locale, path] = args(2);
         const page = this.catalog.page(locale!, path!);
@@ -374,6 +382,12 @@ export class RouteReader {
   readonly breadcrumbs: ManagedBreadcrumbPages = (locale, path) => {
     this.read(`catalog-path:${locale}:${path}`);
     return this.inputs.catalog.page(locale, path);
+  };
+
+  /** ページ（ID と言語）の公開中の path。フォームの完了ページに使う。 */
+  readonly pagePath = (pageId: string, locale: string): string | undefined => {
+    this.read(`catalog-page:${pageId}:${locale}`);
+    return this.inputs.catalog.pagePath(pageId, locale);
   };
 
   /** 事業所の情報（公開設定の SEO の `localBusiness`）。 */

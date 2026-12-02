@@ -1,3 +1,4 @@
+import { defineBuilder } from "../src/builder.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { StudioPageEditor } from "./editor-performance.js";
 import { parseResolvedAssets } from "../src/assets.js";
@@ -152,6 +153,13 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project): 
     listPages: async (siteId, signal) => {
       if (siteId !== project.site.id) throw new Error("別サイトは参照できません。");
       return (await refresh(signal)).pages;
+    },
+    // フォームの完了ページの候補（#731）。同じ言語の、公開中の通常ページ。最終の判定は公開時にもう一度行う。
+    listFormCompletionPages: async (target, signal) => {
+      if (target.siteId !== project.site.id) throw new Error("別サイトは参照できません。");
+      return (await refresh(signal)).pages.filter((page) => page.locale === target.locale && page.pageId !== target.pageId && page.kind === "page"
+        && !!page.path && page.visibility !== "private" && page.published === true)
+        .map((page) => ({ ...page, visibility: "public" as const, published: true }));
     },
     readDocument: async (input, signal) => {
       const [value, siteStyles] = await Promise.all([
@@ -496,6 +504,9 @@ export function ManagedPublicationPanel({ siteId, catalogPath, writes, hold }: {
   </details>;
 }
 
+/** Studio 内サイトのフォームは、メールで通知できる欄だけを出す（#731）。ファイル・パスワード・検索・確認入力と、それを含む Form3 は外す。 */
+const MANAGED_BUILDER = defineBuilder({ omitInsertions: ["form-3", "form-file", "form-password", "form-search", "form-confirm"] });
+
 export function ManagedEditor({ project, actorId }: { readonly project: Project; readonly actorId: string }) {
   const writes = useMemo(() => new EventTarget(), []);
   const adapter = useMemo(() => notifyPublicationWrites(createProjectEditorAdapter(createManagedEditorAdapter({ sites: [{ id: project.site.id, name: project.site.name, domains: project.site.domains }], pages: [] }, project), project),
@@ -505,7 +516,7 @@ export function ManagedEditor({ project, actorId }: { readonly project: Project;
   const blocks = useMemo(() => managedEditorBlocks(base), [base]);
   const assets = useMemo(() => createManagedAssetLibrary(project.site.id), [project.site.id]);
   return <main className="studio-editor studio-managed-editor">
-    <StudioPageEditor adapter={adapter} blocks={blocks} assets={assets} enableUrlEmbeds autosave recovery={recovery}
+    <StudioPageEditor adapter={adapter} blocks={blocks} assets={assets} builder={MANAGED_BUILDER} enableUrlEmbeds autosave recovery={recovery}
       toolbarStart={<a href={`/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}`} aria-label="ダッシュボードに戻る" title="ダッシュボードに戻る">←</a>}
       publishControl={({ hold }) => <ManagedPublicationPanel siteId={project.site.id} catalogPath={`${base}/catalog`} writes={writes} hold={hold} />} />
   </main>;

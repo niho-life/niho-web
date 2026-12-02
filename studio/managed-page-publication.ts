@@ -2,7 +2,7 @@ import { uniqueAssetReferences } from "../src/assets.js";
 import type { PageDocument, PageNode } from "../src/core.js";
 import { createBlankEmbedRegistry } from "../src/embeds.js";
 import { pageScope } from "../src/css.js";
-import { managedVerificationTags, type ManagedLocalBusinessSeo, type ManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
+import { managedOrganizationJsonLd, managedVerificationTags, type ManagedLocalBusinessSeo, type ManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
 import type { SiteStyles } from "../src/site-styles.js";
 import { composeSiteFrame } from "../src/site-frame.js";
 import { renderPageHead, resolvePageMetadata, validatePagePath, type PageMetadata } from "../src/pages.js";
@@ -12,8 +12,9 @@ import { cmsRichTextProjection, cmsRichTextText } from "./managed-cms-rich-text.
 import { documentResourceUrls, studioAssetReferencesInUrls } from "./managed-assets.js";
 import type { CmsStore } from "./managed-cms-store.js";
 import { emptyManagedPublicPolicy, managedBlockContracts, readManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
-import { managedEmbedConnections, managedPublicBlocks, planManagedPublicRender, publishedEmbeds, type PublicAssetLookup, type PublicImageDimensions,
-  type PublishedEmbed } from "./managed-public-policy.js";
+import { managedEmbedConnections, managedPublicBlocks, planManagedPublicRender, publicFormsSiteKey, publishedEmbeds, type PublicAssetLookup,
+  type PublicImageDimensions, type PublishedEmbed } from "./managed-public-policy.js";
+import { extractManagedForms, type ManagedFormSchema } from "./managed-forms.js";
 import { kamakuraOgImageUrl } from "./kamakura-public-images.js";
 import type { PublishedEdition } from "./managed-edition.js";
 import { preparePublishedSiteBatch, putPublishedFontStylesheet, type PublishedRoute, type PublishedRouteInput } from "./managed-publication.js";
@@ -170,8 +171,7 @@ function managedStructuredData(document: PageDocument, publicUrl: string, origin
     { "@type": "WebPage", "@id": `${publicUrl}#webpage`, url: publicUrl, name: document.title,
       inLanguage: document.locale, isPartOf: { "@id": `${origin}/#website` }, ...(description ? { description } : {}) }
   ];
-  if (seo.organization) graph.push({ "@type": "Organization", "@id": `${origin}/#organization`, name: seo.organization.name,
-    url: seo.organization.url, ...(seo.organization.logo ? { logo: seo.organization.logo } : {}), ...(seo.organization.sameAs.length ? { sameAs: seo.organization.sameAs } : {}) });
+  if (seo.organization) graph.push(managedOrganizationJsonLd(seo.organization, origin));
   if (breadcrumb) graph.push(breadcrumb);
   // 事業所はサイトに1件。全項目は各言語のトップだけに出し、事業所を扱うページは WebPage の about で同じ @id を参照する。
   // 事業所を読むのは、トップと、事業所・会場を扱うページだけ（ほかのページの出力は事業所の情報に依らない）。
@@ -290,6 +290,8 @@ export async function renderManagedPage(input: {
   readonly imageDimensions?: PublicImageDimensions;
   /** 公開1回の入力。事業所の情報と書体の定義を引き、route の入力として記録する。無ければ公開設定とスタイルの値を使う。 */
   readonly inputs?: Pick<RouteReader, "localBusiness" | "fontFamilies">;
+  /** このページで送れるフォーム（#731）。あれば runtime と Turnstile を読み、送信先と site key を head に置く。 */
+  readonly forms?: readonly ManagedFormSchema[];
 }) {
   const { document, policy, origin, prefix, path, alternatePath, publicPath, siteName, embeds, forceNoindex, catalog } = input;
   // 同じ Site のリンクと言語切替を、このページの言語の公開ページへ合わせてから接頭辞を付ける。
@@ -313,7 +315,7 @@ export async function renderManagedPage(input: {
     managedPageHreflang(document.locale, alternatePath, origin, prefix,
       metadata.robots === "noindex, nofollow", input.includeCandidate ? document : undefined,
       catalog ? () => catalog.alternates(document.locale, alternatePath) : undefined),
-    plan.head(policy.seo.ga4MeasurementId, fontSources, pageFonts.external ? ["'self'"] : undefined)
+    plan.head(policy.seo.ga4MeasurementId, fontSources, pageFonts.external ? ["'self'"] : undefined, !!input.forms?.length)
   ]);
   const breadcrumb = catalog ? managedBreadcrumb({ locale: rendered.locale, path: alternatePath, origin, prefix,
     siteName: policy.seo.siteName ?? siteName, pages: catalog.breadcrumbs, keepNoindex: policy.seo.robotsPolicy === "noindex",
@@ -338,7 +340,10 @@ export async function renderManagedPage(input: {
   // 版の無い CSS を指し、書体の定義やサブセットが変わっても HTML を作り直さずに済むようにする（サブセットの面もこの CSS が足す）。
   const fontLink = pageFonts.external ? `<link rel="stylesheet" href="${escapeAttribute(`${prefix}${MANAGED_CURRENT_FONT_STYLESHEET_PATH}`)}">` : "";
   const publicStyle = `<style>${pageFonts.inlineCss}${publicCss}</style>`;
-  const html = `<!doctype html><html lang="${escapeAttribute(rendered.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${PUBLIC_SYSTEM_FONT_STYLE}${publicStyle}${head}${frameOverlayStyle}${runtime.scripts}</head><body>${body}${fontLink}</body></html>`;
+  // フォームの runtime の設定。実行しない JSON なので CSP の script-src の対象外。`<` は escape して script を閉じさせない。
+  const formsConfig = input.forms?.length && publicFormsSiteKey ? `<script type="application/json" id="nw-forms-config">${JSON.stringify({
+    siteKey: publicFormsSiteKey, submitPath: `${prefix}/_niho/forms/submit`, forms: input.forms.map(({ id }) => id) }).replace(/</gu, "\\u003c")}</script>` : "";
+  const html = `<!doctype html><html lang="${escapeAttribute(rendered.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${PUBLIC_SYSTEM_FONT_STYLE}${publicStyle}${head}${frameOverlayStyle}${formsConfig}${runtime.scripts}</head><body>${body}${fontLink}</body></html>`;
   // 和文のサブセットを作る材料として、family ごとに描く字を公開物の横に残す。
   const fontText = managedFontText(rendered, input.siteStyles);
   return { html, contentSecurityPolicy: runtime.csp, metadata, document: rendered, fontStylesheet, fontText };
@@ -413,6 +418,23 @@ export function managedCmsDetailRoutes(targets: readonly ManagedPagePublicationT
   return { collections, items };
 }
 
+/**
+ * 公開するページのフォーム（#731）。送れないフォームと、通知先・Turnstile の鍵が無いサイトは公開を止める。
+ * 完了ページは同じ言語の公開中のページだけを、公開の接頭辞付きの path にする（`pagePath` が route の入力として記録する）。
+ */
+function publishedForms(document: PageDocument, policy: ManagedPublicPolicy, pagePath: (pageId: string, locale: string) => string | undefined,
+  prefix: string): ManagedFormSchema[] {
+  const { forms, problems } = extractManagedForms(document, (form) => {
+    const path = form.formCompletionPageId ? pagePath(form.formCompletionPageId, document.locale) : undefined;
+    return path === undefined ? null : `${prefix}${path}`;
+  });
+  if (problems.length) throw new Error(`managed form ${problems[0]!.code}`);
+  if (!forms.length) return [];
+  if (!policy.forms?.notifyEmails.length) throw new Error("managed form notify missing");
+  if (!publicFormsSiteKey) throw new Error("managed form turnstile missing");
+  return forms;
+}
+
 export class ManagedPagePublicationError extends Error {
   constructor(readonly url: string, options?: ErrorOptions) {
     super("managed page artifact generation failed", options);
@@ -421,6 +443,12 @@ export class ManagedPagePublicationError extends Error {
 }
 
 const publicationFailureMessages: Readonly<Record<string, string>> = {
+  "managed form unsupported_control": "フォームにファイルかパスワードの欄があります。Studio のフォームでは送れないので、外してから公開してください。",
+  "managed form duplicate_name": "1つのフォームの中に、同じ名前の欄があります。欄の名前を変えてから公開してください。",
+  "managed form missing_submit": "フォームに送信ボタンがありません。送信ボタンを置いてから公開してください。",
+  "managed form too_many_controls": "フォームの欄が30を超えています。欄を減らしてから公開してください。",
+  "managed form notify missing": "フォームの通知先がありません。公開設定の「フォームの通知先」を保存してから公開してください。",
+  "managed form turnstile missing": "この Studio では、フォームの送信の確認（Turnstile）の設定がありません。運用の担当に連絡してください。",
   "managed page source missing": "保存済みのページ文書が見つかりません。ページを保存し直してから再公開してください。",
   "managed page source unavailable": "ページ文書を読み込めませんでした。時間をおいて再公開してください。",
   "managed page source digest mismatch": "保存済みのページ文書に不整合があります。ページを再保存してから再公開してください。",
@@ -494,11 +522,12 @@ async function renderPageRoute(reader: RouteReader, target: ManagedPagePublicati
   const canonicalPath = /[A-Z]/u.test(path) ? path.toLowerCase() : path;
   // URL で置いたこの Site の Studio 素材（本文の画像など）も、素材の参照と同じく公開を許す。
   const references = [...uniqueAssetReferences(framed), ...studioAssetReferencesInUrls(documentResourceUrls(framed.body), reader.sources.assetOrigin)];
+  const forms = publishedForms(framed, policy, reader.pagePath, prefix);
   const rendered = await renderManagedPage({ document: framed, policy, origin, prefix, path: canonicalPath, alternatePath: path, publicPath, siteName, embeds,
     assets: reader.pageAssets(references), imageResizeOrigin, siteStyles, catalog: reader, inputs: reader,
     ...(bindings?.detail ? { cmsDetailItem: true, richTextNodeIds: cmsRichTextContainerIds(bindings) } : {}),
-    ...(cmsArticle ? { cmsArticle } : {}) });
-  return { rendered, embeds };
+    ...(cmsArticle ? { cmsArticle } : {}), ...(forms.length ? { forms } : {}) });
+  return { rendered, embeds, forms };
 }
 
 /**
@@ -653,7 +682,7 @@ export async function prepareManagedPagePublicationBatch(input: {
           rendering(reader, [...PAGE_ROUTE_INPUTS, `page:${target.pageId}:${target.locale}`], metadata);
           const result = await renderPageRoute(reader, target, document, path);
           if (!result) continue;
-          const { rendered, embeds } = result;
+          const { rendered, embeds, forms } = result;
           // CMS の一覧を持つページは、ページが同じ版のあいだ、並べた項目の内容が変わった時刻の最大を更新日時にする（前回より戻さない）。
           const listedAt = !bindings?.detail && previousRoute ? latestCmsContentModifiedAt(reader.listed) : undefined;
           const listModified = listedAt && (!previousRoute?.lastModified || Date.parse(listedAt) > Date.parse(previousRoute.lastModified))
@@ -662,7 +691,7 @@ export async function prepareManagedPagePublicationBatch(input: {
             embeds: embeds.map(({ refId, src }) => ({ refId, src: src.href })), title: rendered.document.title,
             description: rendered.metadata.description ?? "",
             noindex: rendered.metadata.robots === "noindex, nofollow",
-            ...(rendered.fontText ? { fontText: rendered.fontText } : {}), inputs: await inputs.record(reader.names, snapshot) };
+            ...(rendered.fontText ? { fontText: rendered.fontText } : {}), ...(forms.length ? { forms } : {}), inputs: await inputs.record(reader.names, snapshot) };
           inspect(route);
           yield route;
         } catch (error) { throw new ManagedPagePublicationError(activeUrl, { cause: error }); }

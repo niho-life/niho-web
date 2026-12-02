@@ -12,10 +12,17 @@ import type { ManagedD1 } from "./managed-sites.js";
 
 declare const __PUBLIC_NIHO_EMBEDS_PATH__: string;
 declare const __PUBLIC_PRESENTATION_PATH__: string;
+declare const __PUBLIC_FORMS_PATH__: string;
+declare const __PUBLIC_FORMS_SITE_KEY__: string;
 export const publicScriptPaths = {
   nihoEmbeds: typeof __PUBLIC_NIHO_EMBEDS_PATH__ === "string" ? __PUBLIC_NIHO_EMBEDS_PATH__ : null,
-  presentation: typeof __PUBLIC_PRESENTATION_PATH__ === "string" ? __PUBLIC_PRESENTATION_PATH__ : null
+  presentation: typeof __PUBLIC_PRESENTATION_PATH__ === "string" ? __PUBLIC_PRESENTATION_PATH__ : null,
+  forms: typeof __PUBLIC_FORMS_PATH__ === "string" ? __PUBLIC_FORMS_PATH__ : null
 };
+/** フォームの Turnstile の site key（公開値）。build のときに入れる。無ければフォームを含むページを公開しない。 */
+export const publicFormsSiteKey: string | null = typeof __PUBLIC_FORMS_SITE_KEY__ === "string" && /^[0-9A-Za-z_-]{8,100}$/u.test(__PUBLIC_FORMS_SITE_KEY__) ? __PUBLIC_FORMS_SITE_KEY__ : null;
+/** Turnstile の script と確認の枠の配信元。フォームのあるページだけ CSP に足す。 */
+export const TURNSTILE_ORIGIN = "https://challenges.cloudflare.com";
 
 export type EmbedScope = { siteId: string; pageId: string; locale: string; parentOrigin: string; publicPath: string };
 export type PublishedEmbed = { refId: string; src: URL };
@@ -102,7 +109,7 @@ export function publicResourceSource(value: unknown, parentOrigin: string, allow
 
 export async function managedPublicHead({
   measurementId = null, scriptUrls = [], frameSources = [], imageSources = [], mediaSources = [], fontSources = [], styleSources = [], inlineStyles = false, resolveEmbed = false,
-  lazyBackgrounds = false
+  lazyBackgrounds = false, forms = false
 }: {
   measurementId?: string | null;
   scriptUrls?: readonly URL[];
@@ -116,6 +123,8 @@ export async function managedPublicHead({
   resolveEmbed?: boolean;
   /** 背景画像の遅延読み込みの script を head に出す。 */
   lazyBackgrounds?: boolean;
+  /** フォームのあるページ。Turnstile の script と枠、同じ host への送信を許す。form-action は 'none' のまま。 */
+  forms?: boolean;
 } = {}) {
   const analytics = await ga4PublicTag(measurementId);
   const lazyScriptHash = lazyBackgrounds ? await inlineScriptHash(LAZY_BACKGROUND_SCRIPT) : null;
@@ -128,11 +137,11 @@ export async function managedPublicHead({
       + scriptUrls.map((url) => `<script type="module" src="${url.pathname}"></script>`).join("") + (analytics?.scripts ?? ""),
     csp: [
       "default-src 'none'",
-      directive("script-src", [...(lazyScriptHash ? [lazyScriptHash] : []), ...scriptUrls.map(({ href }) => href), ...(analytics?.scriptSources ?? [])]),
+      directive("script-src", [...(lazyScriptHash ? [lazyScriptHash] : []), ...scriptUrls.map(({ href }) => href), ...(forms ? [TURNSTILE_ORIGIN] : []), ...(analytics?.scriptSources ?? [])]),
       directive("style-src", [...styleSources, ...(inlineStyles ? ["'unsafe-inline'"] : [])]),
       directive("img-src", [...imageSources, ...(analytics?.imageSources ?? [])]),
-      directive("media-src", mediaSources), directive("font-src", fontSources), directive("frame-src", frameSources),
-      directive("connect-src", [...(resolveEmbed ? ["'self'"] : []), ...(analytics?.connectSources ?? [])]),
+      directive("media-src", mediaSources), directive("font-src", fontSources), directive("frame-src", [...frameSources, ...(forms ? [TURNSTILE_ORIGIN] : [])]),
+      directive("connect-src", [...(resolveEmbed || forms ? ["'self'"] : []), ...(analytics?.connectSources ?? [])]),
       "object-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"
     ].join("; ")
   };
@@ -370,10 +379,10 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
     preloads: heroBackground ? backgroundPreloads(heroBackground.style, resolvedAssets) : "",
     /** 背景画像を遅延読み込みにするときの CSS（公開 CSS に足す）。 */
     css: lazyBackgrounds ? LAZY_BACKGROUND_CSS : "",
-    head: (measurementId: string | null, fontSources?: readonly string[], styleSources?: readonly string[]) => managedPublicHead({
-      measurementId, scriptUrls, frameSources: frames, imageSources: images, mediaSources: media, ...(fontSources ? { fontSources } : {}),
+    head: (measurementId: string | null, fontSources?: readonly string[], styleSources?: readonly string[], forms = false) => managedPublicHead({
+      measurementId, scriptUrls: forms && publicScriptPaths.forms ? [...scriptUrls, new URL(publicScriptPaths.forms, parentOrigin)] : scriptUrls, frameSources: frames, imageSources: images, mediaSources: media, ...(fontSources ? { fontSources } : {}),
       ...(styleSources ? { styleSources } : {}),
-      inlineStyles: true, resolveEmbed: managedEmbed, lazyBackgrounds
+      inlineStyles: true, resolveEmbed: managedEmbed, lazyBackgrounds, forms
     })
   };
 }

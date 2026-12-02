@@ -83,7 +83,7 @@ export function writePublicSitesProductionConfig(directory, settings) {
 }
 
 export function findProductionSmokeAsset(directory = join(studio, "dist", "public-sites", "_niho")) {
-  const names = readdirSync(directory).filter((name) => /^(?:niho-embeds|presentation)-[a-f0-9]{12}\.js$/u.test(name));
+  const names = readdirSync(directory).filter((name) => /^(?:niho-embeds|presentation|forms)-[a-f0-9]{12}\.js$/u.test(name));
   const embeds = names.filter((name) => name.startsWith("niho-embeds-"));
   if (embeds.length !== 1) throw new ProductionReleaseError("build 後の公開 Worker smoke 用 asset を一意に決められません。");
   const bytes = readFileSync(join(directory, embeds[0]));

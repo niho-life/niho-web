@@ -1,8 +1,11 @@
 import { isSafeHttpsOrigin } from "../src/validation-utils.js";
 import { emptyManagedSiteSeoSettings, parseManagedSiteSeoSettings, type ManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
+import { isManagedFormEmail, MANAGED_FORM_MAX_NOTIFY_EMAILS } from "./managed-forms.js";
 export { MANAGED_EMBED_REF, managedBlockContracts, managedEmbedContract } from "../src/managed-embed-block.js";
 
-export type ManagedPublicPolicy = { frameOrigins: string[]; resourceOrigins: string[]; seo: ManagedSiteSeoSettings };
+/** フォームの通知先（#731）。owner だけが変えられ、サイトの公開で反映する。空なら項目ごと持たない。 */
+export type ManagedFormSettings = { notifyEmails: string[] };
+export type ManagedPublicPolicy = { frameOrigins: string[]; resourceOrigins: string[]; seo: ManagedSiteSeoSettings; forms?: ManagedFormSettings };
 export function emptyManagedPublicPolicy(): ManagedPublicPolicy {
   return { frameOrigins: [], resourceOrigins: [], seo: emptyManagedSiteSeoSettings() };
 }
@@ -16,9 +19,9 @@ export function isCspHttpsOrigin(value: unknown): value is string {
  */
 export function parseManagedPublicPolicy(input: unknown, parentOrigin: string, options: { readonly ignoreUnknownKeys?: boolean } = {}): ManagedPublicPolicy | null {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
-  const value = options.ignoreUnknownKeys ? Object.fromEntries(["frameOrigins", "resourceOrigins", "ga4MeasurementId", "seo"]
+  const value = options.ignoreUnknownKeys ? Object.fromEntries(["frameOrigins", "resourceOrigins", "ga4MeasurementId", "seo", "forms"]
     .filter((key) => Object.hasOwn(input, key)).map((key) => [key, (input as Record<string, unknown>)[key]])) : input;
-  const keys = Object.keys(value).sort().join(",");
+  const keys = Object.keys(value).filter((key) => key !== "forms").sort().join(",");
   if (keys !== "frameOrigins,ga4MeasurementId,resourceOrigins" && keys !== "frameOrigins,resourceOrigins,seo"
     && keys !== "frameOrigins,ga4MeasurementId,resourceOrigins,seo") return null;
   const { frameOrigins, resourceOrigins, ga4MeasurementId } = value as Record<string, unknown>;
@@ -36,7 +39,19 @@ export function parseManagedPublicPolicy(input: unknown, parentOrigin: string, o
   for (const image of [seo.defaultOgImage, seo.favicon]) {
     if (image && /^https:\/\//iu.test(image) && new URL(image).origin !== parentOrigin && !resourceOrigins.includes(new URL(image).origin)) return null;
   }
-  return { frameOrigins: [...frameOrigins].sort(), resourceOrigins: [...resourceOrigins].sort(), seo };
+  const forms = parseManagedFormSettings((value as Record<string, unknown>).forms);
+  if (forms === null) return null;
+  return { frameOrigins: [...frameOrigins].sort(), resourceOrigins: [...resourceOrigins].sort(), seo, ...(forms.notifyEmails.length ? { forms } : {}) };
+}
+
+/** `forms` は無くてもよい。通知先は 0〜5 件、重複なし、表示名や改行を含まないメールアドレスだけ。 */
+export function parseManagedFormSettings(value: unknown): ManagedFormSettings | null {
+  if (value === undefined) return { notifyEmails: [] };
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).join(",") !== "notifyEmails") return null;
+  const { notifyEmails } = value as { notifyEmails: unknown };
+  if (!Array.isArray(notifyEmails) || notifyEmails.length > MANAGED_FORM_MAX_NOTIFY_EMAILS || !notifyEmails.every(isManagedFormEmail)) return null;
+  const emails = notifyEmails.map((email) => email.toLowerCase());
+  return new Set(emails).size === emails.length ? { notifyEmails: emails } : null;
 }
 
 /**
