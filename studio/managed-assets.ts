@@ -54,7 +54,7 @@ function validDimension(value: number): number | null {
   return Number.isSafeInteger(value) && value >= 1 && value <= ASSET_LIMITS.dimension ? value : null;
 }
 
-/** PNG・JPEG・GIF・WebP の幅と高さ。読めなければ null（AVIF など）。 */
+/** PNG・JPEG・GIF・WebP・AVIF の幅と高さ。読めなければ null。 */
 export function readImageDimensions(bytes: Uint8Array, mimeType: string): { width: number; height: number } | null {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const pair = (width: number, height: number) => {
@@ -78,6 +78,16 @@ export function readImageDimensions(bytes: Uint8Array, mimeType: string): { widt
         offset += 2 + length;
       }
       return null;
+    }
+    if (mimeType === "image/avif") {
+      // ispe（画像の大きさ）の box: 種類 "ispe"、version・flags 4 バイト、幅、高さ。縮小版や透明度の画像より主画像が大きいので、最も大きいものを使う。
+      let best: { width: number; height: number } | null = null;
+      for (let offset = 4, end = Math.min(bytes.length, 65_536) - 16; offset <= end; offset += 1) {
+        if (bytes[offset] !== 0x69 || bytes[offset + 1] !== 0x73 || bytes[offset + 2] !== 0x70 || bytes[offset + 3] !== 0x65) continue;
+        const size = pair(view.getUint32(offset + 8), view.getUint32(offset + 12));
+        if (size && (!best || size.width * size.height > best.width * best.height)) best = size;
+      }
+      return best;
     }
     if (mimeType === "image/webp") {
       const chunk = String.fromCharCode(...bytes.subarray(12, 16));
@@ -120,6 +130,20 @@ export async function resolveStudioAssets(db: AssetDatabase, siteId: string, ref
     reference: { provider: STUDIO_UPLOAD_PROVIDER, id: row.asset_id }, url: studioAssetUrl(publicOrigin, row.asset_id, row.mime_type),
     width: row.width, height: row.height, altText: ""
   }));
+}
+
+/** サイトの画像ライブラリの素材の寸法。公開の URL と、サイト内の path（/_niho/assets/…）の両方で引ける。 */
+export async function studioAssetDimensions(db: AssetDatabase, siteId: string, publicOrigin: string | undefined)
+  : Promise<[string, { readonly width: number; readonly height: number }][]> {
+  if (!publicOrigin) return [];
+  const rows = await db.prepare(`SELECT asset_id, mime_type, width, height FROM managed_site_assets
+    WHERE site_id = ?1 AND width IS NOT NULL AND height IS NOT NULL`).bind(siteId)
+    .all<{ asset_id: string; mime_type: string; width: number; height: number }>();
+  if (!rows.success) throw new Error("studio asset dimension lookup failed");
+  return (rows.results ?? []).flatMap(({ asset_id, mime_type, width, height }) => {
+    const url = studioAssetUrl(publicOrigin, asset_id, mime_type);
+    return [[url, { width, height }], [new URL(url).pathname, { width, height }]];
+  });
 }
 
 /** GET {PUBLIC_SITES_ORIGIN}/_niho/assets/{id}.{ext}。対象でないパスは null。 */
