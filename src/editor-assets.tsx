@@ -463,7 +463,8 @@ export function AssetLibraryPanel(props: AssetLibraryPanelProps) {
           return <li key={key}><button type="button" className="e-asset-card" aria-pressed={mode === "library" && lastKey === key} aria-label={label} disabled={acquiring} onClick={() => void choose(asset)}
             ref={(element) => { if (element) cards.current.set(key, element); else cards.current.delete(key); }}>
             <span className="e-asset-thumb"><Thumbnail asset={asset} />{(inUse || processing || licensed) && <span className="e-asset-badges">{inUse && <span className="e-asset-badge">使用中</span>}{processing && <span className="e-asset-badge e-asset-wait">処理中</span>}{licensed && <span className="e-asset-badge">ライセンス</span>}</span>}</span>
-            <span className="e-asset-name">{asset.name}</span>{origin && <span className="e-asset-source">{origin.label}</span>}</button></li>;
+            {/* STUDIO と同じく、カードは見本と名前だけ。出所（アップロード・取り込み）は読み上げと詳細と上の絞り込みに出す。 */}
+            <span className="e-asset-name">{asset.name}</span></button></li>;
         })}</ul>}
         {visibleList.nextCursor && visibleList.status === "ready" && <button type="button" className="e-asset-more" disabled={visibleList.more === "loading"} onClick={() => void loadMore()}>さらに読み込む</button>}
         {visibleList.more === "error" && <small className="e-help e-problem" role="alert">続きを読み込めませんでした。</small>}
