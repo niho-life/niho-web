@@ -901,7 +901,7 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
       if (result.status === "published" || result.status === "publishing") {
         setItem(result.item);
         setRedirect(true);
-        setBanner({ text: result.status === "publishing" ? "公開しました。サイトに出るまで少しかかります。" : "公開しました。", error: false });
+        setBanner({ text: `${result.status === "publishing" ? "公開しました。サイトに出るまで少しかかります。" : "公開しました。"}${"notice" in result && result.notice ? result.notice : ""}`, error: false });
       } else if (result.status === "conflict") { s.blocked = true; setConflict(true); }
       else if (result.status === "invalid") { showProblems(result.errors, "server", true); setBanner({ text: "公開できません。印のついた項目を直してください。", error: true }); }
       else lose(result.status);

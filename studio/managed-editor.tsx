@@ -469,7 +469,6 @@ export function ManagedPublicationPanel({ siteId, catalogPath, writes, hold }: {
         {busy ? "公開中…" : changes.length ? `公開する（${changes.length}件）` : "公開する"}
       </button>
       {hold && <p className="studio-publication-hold">{hold}</p>}
-      <p className="studio-publication-note">CMS の項目は、CMS の画面で項目ごとに公開します。</p>
       {message && <p role="status">{message}</p>}
       {publicationResult && (publicationResult.urls.length > 0 || publicationResult.warnings.length > 0) && <details>
         <summary>公開したページ{publicationResult.warnings.length ? "と SEO の注意" : ""}</summary>

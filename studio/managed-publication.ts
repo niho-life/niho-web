@@ -482,6 +482,8 @@ export async function preparePublishedSiteBatch(input: PublishedSiteInput & {
   readonly routes: Iterable<PublishedRouteInput> | AsyncIterable<PublishedRouteInput>;
   /** 取込のページ反映だけ: 前回の公開の route のうち、この公開でも残すもの。 */
   readonly retain?: (route: PublishedRoute) => boolean;
+  /** `currentManifestKey` の manifest を呼び出し元が同じ要求で読んでいれば、それを使い、読み直さない。 */
+  readonly currentManifest?: PublishedSiteManifest;
 }): Promise<PreparedPublishedSiteBatch> {
   const { bucket, siteId, publicationId, siteName, siteDescription, robotsPolicy, publicBaseUrl } = input;
   if (!SAFE_ID.test(siteId) || !SAFE_ID.test(publicationId) || !input.expectedVersion || input.expectedVersion.length > 200
@@ -490,7 +492,7 @@ export async function preparePublishedSiteBatch(input: PublishedSiteInput & {
   const redirects = input.redirects === undefined ? undefined : parseManagedSiteRedirects(input.redirects, MAX_PUBLISHED_SITE_REDIRECTS, { includeCmsPaths: true });
   if (input.redirects !== undefined && !redirects) throw new Error("invalid managed publication redirects");
 
-  const previous = input.currentManifestKey ? await readPublishedManifest(bucket, siteId, input.currentManifestKey) : null;
+  const previous = input.currentManifestKey ? input.currentManifest ?? await readPublishedManifest(bucket, siteId, input.currentManifestKey) : null;
   const cmsReleases = input.cmsReleases ?? previous?.cmsReleases;
   if (cmsReleases && !validCmsReleases(cmsReleases)) throw new Error("invalid managed publication CMS releases");
   const fontStylesheet = input.fontStylesheet === undefined ? previous?.fontStylesheet : input.fontStylesheet ?? undefined;

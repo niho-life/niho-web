@@ -82,6 +82,14 @@ export type EditingPagePublishResult = { readonly status: "released"; readonly o
 export type EditingPageReleaseInput = Omit<EditorReleaseRequest, "target">;
 export type EditingCmsSaveResult = { readonly status: "saved"; readonly item: CollectionItem } | { readonly status: "conflict"; readonly current: CollectionItem };
 export type EditingCmsPublishResult = { readonly status: "published" | "publishing"; readonly operationId: string; readonly item: CollectionItem } | { readonly status: "conflict" };
+/** 項目の公開で、訳（英語）を出さなかった理由。日本語の公開は止めない。 */
+export type EditingCmsPublishWarning = { readonly code: string; readonly message: string; readonly fieldIds?: readonly string[] };
+/**
+ * Studio 内サイトの項目の公開（`cms.publish-now`）。`item` は公開後の項目（定義で読むのは呼び出し元）。
+ * `locales` はこの公開で切り替えた言語、`warnings` は訳を出さなかった理由。古いホストの応答では空。
+ */
+export type EditingCmsPublishNowResult = { readonly status: "published" | "publishing"; readonly operationId: string;
+  readonly item: Readonly<Record<string, unknown>>; readonly locales: readonly string[]; readonly warnings: readonly EditingCmsPublishWarning[] } | { readonly status: "conflict" };
 export type EditingPageReleaseSetResult = { readonly status: "completed" | "publishing"; readonly operationId: string; readonly items: readonly EditingPageReleaseSetItemResult[] } | { readonly status: "conflict" };
 export type EditingApiClient = {
   discover(signal?: AbortSignal): Promise<EditingApiDiscovery>;
@@ -128,7 +136,7 @@ export type EditingApiClient = {
   prepareCmsPublish(target: EditingCmsTarget, expectedVersion: string, operationId: string, signal?: AbortSignal, redirect?: boolean): Promise<EditingCmsPublishPlan>;
   /** 公開は要求の中で完了し、`published` を返す。`publishing` は、それより前のホストの受領応答。 */
   publishCmsItemNow(target: EditingCmsTarget, expectedVersion: string, operationId: string, signal?: AbortSignal, redirect?: boolean):
-    Promise<{ status: "published" | "publishing"; operationId: string } | { status: "conflict" }>;
+    Promise<EditingCmsPublishNowResult>;
   publishCmsItem(plan: EditingCmsPublishPlan, signal?: AbortSignal): Promise<EditingCmsPublishResult>;
   cmsOperationStatus(operationId: string, signal?: AbortSignal): Promise<EditingCmsOperationStatus>;
   listAssets(query: Omit<AssetListQuery, "siteId">, signal?: AbortSignal): Promise<ReturnType<typeof parseAssetListResult>>;
@@ -1136,7 +1144,14 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       if (!plainRecord(body) || body.status !== "published" && body.status !== "publishing" || body.operationId !== operationId
         || !plainRecord(body.item) || body.item.id !== target.itemId || body.item.version !== expectedVersion || body.item.status !== body.status)
         throw new EditingApiClientError("invalid_response", response.status);
-      return { status: body.status, operationId };
+      // 言語と警告は無くても読む（古い応答）。知らない形の警告は捨てる。
+      const locales = Array.isArray(body.locales) ? body.locales.filter((locale): locale is string => typeof locale === "string" && /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/u.test(locale)).slice(0, 10) : [];
+      const warnings = Array.isArray(body.warnings) ? body.warnings.flatMap((entry): EditingCmsPublishWarning[] => {
+        if (!plainRecord(entry) || typeof entry.code !== "string" || entry.code.length > 80 || typeof entry.message !== "string" || entry.message.length > 1000) return [];
+        const fieldIds = Array.isArray(entry.fieldIds) ? entry.fieldIds.filter((id): id is string => typeof id === "string" && id.length <= 200).slice(0, 100) : [];
+        return [{ code: entry.code, message: entry.message, ...(fieldIds.length ? { fieldIds } : {}) }];
+      }).slice(0, 10) : [];
+      return { status: body.status, operationId, item: body.item, locales, warnings };
     },
     async publishCmsItem(planValue, signal) {
       if (!plainRecord(planValue) || !exactKeys(planValue, planValue.redirect === undefined ? ["target", "expectedVersion", "operationId", "confirmationToken", "item"] : ["target", "expectedVersion", "operationId", "confirmationToken", "item", "redirect"])) throw new TypeError("invalid CMS publish plan");

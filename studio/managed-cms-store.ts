@@ -33,13 +33,6 @@ export type CmsState = {
   retainedBytes: number;
 };
 export type Site = CmsScope & { readonly generation: string | null; readonly slug: string; readonly role: "owner" | "editor"; readonly state: CmsState };
-export type JobPayload = { keys: readonly string[] } | { releaseId: string; expectedReleaseId: string | null; pins: readonly string[];
-  locale?: string; sourceReleaseId?: string | null; expectedPublishedReleaseId?: string | null };
-export type Job = {
-  id: string; site_id: string; project_id: string; actor_id: string; client_id: string | null;
-  kind: "verify" | "release" | "schedule"; payload_json: string; scheduled_at: number; attempts: number;
-  state: "pending" | "delivered" | "dead" | "cancelled"; lease_id: string | null;
-};
 /** CMS の release を公開版と同じ batch で確定するときに、一緒に書く記録。 */
 export type CmsReleaseRecords = {
   /** CMS の監査に書く操作名。 */
@@ -54,8 +47,6 @@ export type CmsReleaseRecords = {
   readonly tokenHash?: string;
   /** 一緒に登録する項目の revision（訳の公開）。 */
   readonly revisions?: readonly CmsItemRevision[];
-  /** 予約の配信。この lease を持つ job のときだけ公開し、配信済みにする。 */
-  readonly job?: { readonly id: string; readonly leaseId: string };
 };
 
 /** 公開版の切替に足す、CMS の条件と文。`after` の最初の文が CMS の state を切り替える。 */
@@ -325,20 +316,17 @@ export class CmsStore {
       .bind(...scopeValues(site, capability), operationId).first<Receipt>();
   }
 
-  async deliveryForReceipt(site: Site, id: string) {
-    return this.db.prepare(`SELECT j.state, j.failure, r.released_at FROM managed_cms_outbox AS j
-      LEFT JOIN managed_cms_releases AS r ON r.release_id = j.id AND r.site_id = j.site_id
-      WHERE j.site_id = ?2 AND j.actor_id = ?3 AND j.receipt_id = ?6 AND j.kind = 'release' AND EXISTS (SELECT 1 ${AUTH})`)
-      .bind(...scopeValues(site, "cms.read"), id).first<{ state: Job["state"]; failure: string | null; released_at: number | null }>();
-  }
-
   async makeToken(site: Site, capability: CmsCapability, purpose: string, payload: unknown, expiresAt: number) {
     const token = opaque("token");
-    const result = await this.db.prepare(`INSERT INTO managed_cms_tokens (token_hash, site_id, actor_id, purpose, payload_json, expires_at)
+    // 期限の切れたトークンは、同じサイトで新しいトークンを作るときに消す（定期処理は無い）。
+    const [cleared, result] = await this.db.batch([
+      this.db.prepare("DELETE FROM managed_cms_tokens WHERE site_id = ?1 AND expires_at <= unixepoch()").bind(site.siteId),
+      this.db.prepare(`INSERT INTO managed_cms_tokens (token_hash, site_id, actor_id, purpose, payload_json, expires_at)
       SELECT ?6, ?2, ?3, ?7, ?8, ?9 WHERE EXISTS (SELECT 1 ${AUTH}) AND
       (SELECT count(*) FROM managed_cms_tokens WHERE site_id = ?2 AND actor_id = ?3 AND purpose = ?7 AND expires_at > unixepoch()) < 100`)
-      .bind(...scopeValues(site, capability), await digest(token), purpose, JSON.stringify(payload), expiresAt).all();
-    if (!result.success) throw new Error("CMS token write failed");
+        .bind(...scopeValues(site, capability), await digest(token), purpose, JSON.stringify(payload), expiresAt)
+    ]);
+    if (!cleared?.success || !result?.success) throw new Error("CMS token write failed");
     return result.meta?.changes === 1 ? token : null;
   }
 
@@ -364,32 +352,20 @@ export class CmsStore {
     return row ? this.snapshot(site.siteId, row.release_id) : null;
   }
 
-  async jobs(site: Site, capability: CmsCapability, id?: string) {
-    const results = await this.db.prepare(`SELECT id, site_id, actor_id, kind, payload_json, scheduled_at, state
-      FROM managed_cms_outbox WHERE site_id = ?2 AND kind IN ('release', 'schedule') AND
-      ((?6 IS NULL AND state = 'pending') OR id = ?6) AND EXISTS (SELECT 1 ${AUTH}) ORDER BY scheduled_at, id`)
-      .bind(...scopeValues(site, capability), id ?? null).all<Job>();
-    if (!results.success || !results.results) throw new Error("CMS job lookup failed");
-    return results.results;
-  }
-
   async commit(site: Site, capability: CmsCapability, change: {
     operation: string; operationId: string; inputDigest: string; result: object; state: CmsState;
-    revisions?: readonly CmsItemRevision[]; job?: { id: string; kind: Job["kind"]; at: number; payload: JobPayload };
-    cancel?: string; tokenHash?: string; requireFreeSlot?: boolean; bindingsGeneration?: number;
+    revisions?: readonly CmsItemRevision[]; tokenHash?: string; bindingsGeneration?: number;
   }): Promise<boolean> {
     const transactionId = opaque("tx"), auditGuard = "EXISTS (SELECT 1 FROM managed_cms_receipts WHERE transaction_id = ?1)";
-    const { operation, operationId, inputDigest, state, result, job, revisions, cancel } = change;
+    const { operation, operationId, inputDigest, state, result, revisions } = change;
     const statements = [
       this.db.prepare(`INSERT INTO managed_cms_receipts (site_id, actor_id, operation_id, operation, input_digest, transaction_id, result_json)
         SELECT ?2, ?3, ?6, ?7, ?8, ?9, ?10 WHERE EXISTS (SELECT 1 ${AUTH})
           AND (SELECT generation FROM managed_cms_state WHERE site_id = ?2) IS ?11
-          AND (?12 IS NULL OR EXISTS (SELECT 1 FROM managed_cms_outbox WHERE site_id = ?2 AND id = ?12 AND kind = 'schedule' AND state = 'pending'))
-          AND (?13 IS NULL OR EXISTS (SELECT 1 FROM managed_cms_tokens WHERE token_hash = ?13 AND site_id = ?2 AND actor_id = ?3 AND expires_at > unixepoch()))
-          AND (?14 = 0 OR (SELECT count(*) FROM managed_cms_outbox WHERE site_id = ?2 AND state = 'pending' AND kind IN ('release', 'schedule')) < 25)
-          AND (?15 IS NULL OR (SELECT bindings_generation FROM managed_sites WHERE site_id = ?2) = ?15)
+          AND (?12 IS NULL OR EXISTS (SELECT 1 FROM managed_cms_tokens WHERE token_hash = ?12 AND site_id = ?2 AND actor_id = ?3 AND expires_at > unixepoch()))
+          AND (?13 IS NULL OR (SELECT bindings_generation FROM managed_sites WHERE site_id = ?2) = ?13)
         ON CONFLICT(site_id, actor_id, operation_id) DO NOTHING`).bind(...scopeValues(site, capability), operationId, operation,
-        inputDigest, transactionId, JSON.stringify(result), site.generation, cancel ?? null, change.tokenHash ?? null, Number(change.requireFreeSlot ?? false), change.bindingsGeneration ?? null),
+        inputDigest, transactionId, JSON.stringify(result), site.generation, change.tokenHash ?? null, change.bindingsGeneration ?? null),
       this.db.prepare(`INSERT INTO managed_cms_state (site_id, generation, state_json) SELECT ?2, ?1, ?3 WHERE ${auditGuard}
         ON CONFLICT(site_id) DO UPDATE SET generation = excluded.generation, state_json = excluded.state_json`)
         .bind(transactionId, site.siteId, JSON.stringify(state)),
@@ -397,41 +373,40 @@ export class CmsStore {
         .bind(transactionId, site.siteId, site.actor.id, operation),
       ...(revisions ?? []).map((item) => this.db.prepare(`INSERT INTO managed_cms_revisions (site_id, revision, collection_id, item_id, locale, schema_revision)
         SELECT ?2, ?3, ?4, ?5, ?6, ?7 WHERE ${auditGuard}`)
-        .bind(transactionId, site.siteId, item.revision, item.collectionId, item.itemId, item.locale, item.schemaRevision)),
-      this.db.prepare(`INSERT INTO managed_cms_outbox (id, site_id, actor_id, client_id, receipt_id, kind, payload_json, scheduled_at, available_at)
-        SELECT ?2, ?3, ?4, ?5, ?1, ?6, ?7, ?8, ?8 WHERE ${auditGuard}`).bind(transactionId, job?.id ?? transactionId,
-        site.siteId, site.actor.id, site.actor.clientId ?? null, job?.kind ?? "verify",
-        JSON.stringify(job?.payload ?? { keys: (revisions ?? []).map((item) => itemBlobKey(site.siteId, item.locale, item)) }), job?.at ?? nowSeconds())
+        .bind(transactionId, site.siteId, item.revision, item.collectionId, item.itemId, item.locale, item.schemaRevision))
     ];
-    if (cancel) statements.push(this.db.prepare(`UPDATE managed_cms_outbox SET state = 'cancelled', lease_id = NULL, lease_until = NULL
-      WHERE id = ?2 AND site_id = ?3 AND ${auditGuard}`).bind(transactionId, cancel, site.siteId));
     const results = await this.db.batch(statements);
     if (results.length !== statements.length || results.some((entry) => !entry.success)) throw new Error("CMS transaction failed");
     return results[0]?.meta?.changes === 1;
   }
 
   /**
-   * `snapshot` を公開した後の CMS の state。元の言語は `current` を、訳はその言語の release を進める。
+   * `snapshots`（言語ごとに1つ）を公開した後の CMS の state。元の言語は `current` を、訳はその言語の release を進める。
    * 保存の上限を超えるときは null。
    */
-  releasedState(site: Site, snapshot: CmsReleaseSnapshot, at: string, storedBytes: number): CmsState | null {
-    const released = { id: snapshot.releaseId, at, routeTableRevision: snapshot.routeTable.revision };
+  releasedState(site: Site, snapshots: readonly CmsReleaseSnapshot[], at: string, storedBytes: number): CmsState | null {
     const retainedBytes = site.state.retainedBytes + storedBytes;
-    const state = snapshot.locale === site.state.locale
-      ? { ...site.state, current: { id: released.id, at }, routeTableRevision: released.routeTableRevision, retainedBytes }
-      : { ...site.state, localizedReleases: { ...(site.state.localizedReleases ?? {}), [snapshot.locale]: released }, retainedBytes };
-    return blobSize(snapshot) > MAX_SNAPSHOT || retainedBytes > MAX_RETAINED_BYTES || blobSize(state) > 256 * 1024 ? null : state;
+    let state: CmsState = { ...site.state, retainedBytes };
+    for (const snapshot of snapshots) {
+      const released = { id: snapshot.releaseId, at, routeTableRevision: snapshot.routeTable.revision };
+      state = snapshot.locale === site.state.locale
+        ? { ...state, current: { id: released.id, at }, routeTableRevision: released.routeTableRevision }
+        : { ...state, localizedReleases: { ...(state.localizedReleases ?? {}), [snapshot.locale]: released } };
+    }
+    return snapshots.some((snapshot) => blobSize(snapshot) > MAX_SNAPSHOT) || retainedBytes > MAX_RETAINED_BYTES || blobSize(state) > 256 * 1024 ? null : state;
   }
 
   /**
    * CMS の release を、公開版の切替と同じ batch で確定する条件と文。CMS の公開の入口（publishCmsRelease）が使う。
-   * 条件は、公開の権限・CMS の state の generation・確認トークン・未記録の operation ID・予約の lease。
-   * 文は pointer が切り替わったときだけ効き、CMS の state・release の記録・監査・revision・受領記録・予約の完了を書く。
+   * `snapshots` は言語ごとに1つで、日本語と英語を同じ確定で切り替える。
+   * 条件は、公開の権限・CMS の state の generation・確認トークン・未記録の operation ID。
+   * 文は pointer が切り替わったときだけ効き、CMS の state・release の記録・監査・revision・受領記録を書く。
    */
-  releaseCommit(site: Site, snapshot: CmsReleaseSnapshot, records: CmsReleaseRecords): CmsReleaseCommit | null {
-    const state = this.releasedState(site, snapshot, records.at, records.storedBytes);
+  releaseCommit(site: Site, snapshots: readonly CmsReleaseSnapshot[], records: CmsReleaseRecords): CmsReleaseCommit | null {
+    if (!snapshots.length || new Set(snapshots.map(({ locale }) => locale)).size !== snapshots.length) throw new Error("CMS release locales must be unique");
+    const state = this.releasedState(site, snapshots, records.at, records.storedBytes);
     if (!state) return null;
-    const generation = opaque("tx"), { siteId } = site, { receipt, tokenHash, job } = records;
+    const generation = opaque("tx"), { siteId } = site, { receipt, tokenHash } = records;
     const access: PublicationSql = (bind) => `EXISTS (SELECT 1 ${auth(bind(site.projectId), bind(siteId), bind(site.actor.id),
       bind(site.actor.clientId ?? null), bind("cms.publish"))})`;
     const gates: PublicationSql[] = [access,
@@ -439,9 +414,7 @@ export class CmsStore {
       ...tokenHash === undefined ? [] : [(bind: PublicationBind) => `EXISTS (SELECT 1 FROM managed_cms_tokens
         WHERE token_hash = ${bind(tokenHash)} AND site_id = ${bind(siteId)} AND actor_id = ${bind(site.actor.id)} AND expires_at > unixepoch())`],
       ...receipt === undefined ? [] : [(bind: PublicationBind) => `NOT EXISTS (SELECT 1 FROM managed_cms_receipts
-        WHERE site_id = ${bind(siteId)} AND actor_id = ${bind(site.actor.id)} AND operation_id = ${bind(receipt.operationId)})`],
-      ...job === undefined ? [] : [(bind: PublicationBind) => `EXISTS (SELECT 1 FROM managed_cms_outbox
-        WHERE site_id = ${bind(siteId)} AND id = ${bind(job.id)} AND state = 'pending' AND lease_id = ${bind(job.leaseId)} AND lease_until > unixepoch())`]];
+        WHERE site_id = ${bind(siteId)} AND actor_id = ${bind(site.actor.id)} AND operation_id = ${bind(receipt.operationId)})`]];
     // state を切り替えた後の文は、この公開の generation になったときだけ効く。
     const committed = (bind: PublicationBind) =>
       `EXISTS (SELECT 1 FROM managed_cms_state WHERE site_id = ${bind(siteId)} AND generation = ${bind(generation)})`;
@@ -450,7 +423,8 @@ export class CmsStore {
         SELECT ${bind(siteId)}, ${bind(generation)}, ${bind(JSON.stringify(state))}
         WHERE ${switched} AND (SELECT generation FROM managed_cms_state WHERE site_id = ${bind(siteId)}) IS ${bind(site.generation)}
         ON CONFLICT(site_id) DO UPDATE SET generation = excluded.generation, state_json = excluded.state_json`,
-      (bind) => `INSERT INTO managed_cms_releases (site_id, release_id) SELECT ${bind(siteId)}, ${bind(snapshot.releaseId)} WHERE ${committed(bind)}`,
+      ...snapshots.map((snapshot): PublicationStatement => (bind) => `INSERT INTO managed_cms_releases (site_id, release_id)
+        SELECT ${bind(siteId)}, ${bind(snapshot.releaseId)} WHERE ${committed(bind)}`),
       (bind) => `INSERT INTO managed_cms_audit (id, site_id, actor_id, operation)
         SELECT ${bind(generation)}, ${bind(siteId)}, ${bind(site.actor.id)}, ${bind(records.operation)} WHERE ${committed(bind)}`,
       ...(records.revisions ?? []).map((item): PublicationStatement => (bind) => `INSERT INTO managed_cms_revisions
@@ -460,10 +434,7 @@ export class CmsStore {
       ...receipt === undefined ? [] : [(bind: PublicationBind) => `INSERT INTO managed_cms_receipts
           (site_id, actor_id, operation_id, operation, input_digest, transaction_id, result_json)
         SELECT ${bind(siteId)}, ${bind(site.actor.id)}, ${bind(receipt.operationId)}, ${bind(records.operation)}, ${bind(receipt.inputDigest)},
-          ${bind(generation)}, ${bind(JSON.stringify(receipt.result))} WHERE ${committed(bind)}`],
-      ...job === undefined ? [] : [(bind: PublicationBind) => `UPDATE managed_cms_outbox
-        SET state = 'delivered', lease_id = NULL, lease_until = NULL, failure = NULL
-        WHERE site_id = ${bind(siteId)} AND id = ${bind(job.id)} AND ${committed(bind)}`]
+          ${bind(generation)}, ${bind(JSON.stringify(receipt.result))} WHERE ${committed(bind)}`]
     ];
     return { state, gates, after };
   }

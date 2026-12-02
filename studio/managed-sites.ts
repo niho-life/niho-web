@@ -1210,7 +1210,7 @@ export async function managedCmsPublicationBase(store: CmsStore, siteId: string,
   const releaseId = published.cmsReleases.get(locale);
   const released = releaseId ? await store.db.prepare("SELECT released_at FROM managed_cms_releases WHERE site_id = ?1 AND release_id = ?2")
     .bind(siteId, releaseId).first<{ released_at: number }>() : null;
-  return { version: published.version, snapshot: releaseId ? await store.snapshot(siteId, releaseId) : null,
+  return { version: published.version, edition: published, snapshot: releaseId ? await store.snapshot(siteId, releaseId) : null,
     publishedAt: released ? new Date(released.released_at * 1000).toISOString() : null };
 }
 
@@ -1456,22 +1456,26 @@ type ManagedCmsBoundPage = {
 };
 
 /**
- * CMS の release を、その要求の中で公開する（#528）。GUI・CLI・訳の公開と予約の配信が、すべてこれを通る。
- * 今の公開版に新しい release を入れた公開物を、ページの公開と同じ準備で作り、公開版の切替と、CMS の state・release の記録・
- * 項目の公開記録・受領記録・監査を1つの batch で確定する。release と URL 表は、呼び出し元が先に保存する。
- * `expectedEdition` を渡すと、その公開版を基に計画した release だけを公開する。
+ * CMS の release を、その要求の中で公開する（#528）。CMS の項目の公開（日英）と公開計画の適用が、すべてこれを通る。
+ * 今の公開版に新しい release（言語ごとに1つ。日本語と英語を一緒に出せる）を入れた公開物を、ページの公開と同じ準備で作り、
+ * 公開版の切替と、CMS の state・release の記録・項目の公開記録・受領記録・監査を1つの batch で確定する。
+ * release と URL 表は、公開物の準備と検証が通ってから保存する。
+ * `expectedEdition` を渡すと、その公開版を基に計画した release だけを公開する。`edition` は呼び出し元が同じ要求で読んだ公開版で、
+ * pointer が同じなら読み直さない。
  */
-export async function publishCmsRelease(store: CmsStore, site: Site, next: CmsReleaseSnapshot, records: CmsReleaseRecords,
-  options: { readonly expectedEdition?: string } = {}): Promise<CmsReleasePublication> {
-  const cmsCommit = store.releaseCommit(site, next, records);
+export async function publishCmsRelease(store: CmsStore, site: Site, releases: readonly CmsReleaseSnapshot[], records: CmsReleaseRecords,
+  options: { readonly expectedEdition?: string; readonly edition?: PublishedEdition } = {}): Promise<CmsReleasePublication> {
+  const cmsCommit = store.releaseCommit(site, releases, records);
   if (!cmsCommit) return { status: "quota_exceeded" };
+  const nextByLocale = new Map(releases.map((release) => [release.locale, release]));
   const { db } = store, siteId = site.siteId, actor: ManagedActor = {
     subject: site.actor.id, email: "", cli: site.actor.cli,
     ...(site.actor.clientId ? { cliClientId: site.actor.clientId } : {})
   };
   const state = await publicationSiteState(db, siteId, site.projectId);
   if (!state || options.expectedEdition !== undefined && state.version !== options.expectedEdition) return { status: "conflict" };
-  const published = await readPublishedEdition(store, siteId, { version: state.version, manifestKey: state.manifest_key });
+  const published = options.edition && options.edition.version === state.version && options.edition.manifestKey === state.manifest_key
+    ? options.edition : await readPublishedEdition(store, siteId, { version: state.version, manifestKey: state.manifest_key });
   const manifest = published.manifest;
   const pageResult = await db.prepare(`SELECT mp.page_id, mp.locale, mp.title, mp.published_revision, mp.published_publication_id
     FROM managed_pages AS mp JOIN sites AS s ON s.id = mp.site_id
@@ -1485,7 +1489,7 @@ export async function publishCmsRelease(store: CmsStore, site: Site, next: CmsRe
   const styleSnapshot = await readManagedSiteStyles(store, siteId);
   const { styles, version: siteStylesVersion } = await siteStylesForPublication(store, siteId, styleSnapshot.published, published.siteStylesVersion);
   const previousSnapshots = await publishedCmsSnapshots(store, siteId, published);
-  const snapshots = [...previousSnapshots.filter(({ locale }) => locale !== next.locale), next];
+  const snapshots = [...previousSnapshots.filter(({ locale }) => !nextByLocale.has(locale)), ...releases];
   const snapshotsById = new Map(snapshots.map((snapshot) => [snapshot.releaseId, snapshot]));
   const targets: ManagedPagePublicationTarget[] = [], updatedBindings: ManagedPagePublicationTarget[] = [];
   const rows = new Map<string, ManagedCmsBoundPage>();
@@ -1504,9 +1508,9 @@ export async function publishCmsRelease(store: CmsStore, site: Site, next: CmsRe
         const identity = { siteId, pageId: page.page_id, locale: page.locale };
         const bindings = source.bindings_json ? parseCmsPageBindings(JSON.parse(source.bindings_json), identity) : null;
         // CMS に結び付いたページは、その言語の新しい release で描く。ほかの言語は公開中の版の release のまま。
-        const releaseId = publishedPage.cmsReleaseId;
-        const cms = !bindings ? undefined : page.locale === next.locale ? next
-          : !releaseId ? undefined : snapshotsById.get(releaseId) ?? await store.snapshot(siteId, releaseId);
+        const releaseId = publishedPage.cmsReleaseId, next = nextByLocale.get(page.locale);
+        const cms = !bindings ? undefined : next
+          ?? (!releaseId ? undefined : snapshotsById.get(releaseId) ?? await store.snapshot(siteId, releaseId));
         if (bindings && !cms) throw new Error("missing CMS release");
         if (cms) snapshotsById.set(cms.releaseId, cms);
         const target = { ...identity, path: bindings?.detail ? cmsDetailBasePath(bindings.detail, path) : path, title: page.title,
@@ -1515,7 +1519,7 @@ export async function publishCmsRelease(store: CmsStore, site: Site, next: CmsRe
           readDocument: () => readPageSource(store, source, styles) };
         targets.push(target);
         // D1 の公開記録が公開中の版と同じページだけ、新しい release の公開記録を足す。
-        if (cms === next && page.published_publication_id !== null && target.sourceRevision === page.published_revision) {
+        if (cms && cms === next && page.published_publication_id !== null && target.sourceRevision === page.published_revision) {
           updatedBindings.push(target);
           rows.set(key, page);
         }
@@ -1523,7 +1527,7 @@ export async function publishCmsRelease(store: CmsStore, site: Site, next: CmsRe
     }
 
     const policy = readManagedPublicPolicy(published.publicPolicy ?? JSON.parse(state.public_policy_json), base.origin);
-    const cms = await prepareManagedCmsStaticRoutes({ snapshots, previousRoutes: manifest?.routes ?? [], updatedLocale: next.locale,
+    const cms = await prepareManagedCmsStaticRoutes({ snapshots, previousRoutes: manifest?.routes ?? [], updatedLocales: [...nextByLocale.keys()],
       origin: base.origin, prefix, siteName: state.site_name, policy, detailRoutes: managedCmsDetailRoutes(targets) });
     const cmsRedirectSources = new Set(previousSnapshots.flatMap((snapshot) => snapshot.redirects.map(({ from }) => from)));
     const pageRedirects = published.redirects.filter(({ fromPath }) => !cmsRedirectSources.has(fromPath));
@@ -1543,6 +1547,7 @@ export async function publishCmsRelease(store: CmsStore, site: Site, next: CmsRe
   const entries = updatedBindings.filter((target) => prepared.changedPages.has(editionPageKey(target.pageId, target.locale))).map((target) => {
     const row = rows.get(`${target.pageId}\u0000${target.locale}`)!;
     const artifact = [...prepared.artifacts.values()].find((candidate) => candidate.pageId === target.pageId && candidate.locale === target.locale);
+    const next = nextByLocale.get(target.locale)!;
     return { auditId: crypto.randomUUID(), pageId: target.pageId, locale: target.locale,
       sourceRevision: target.sourceRevision, revision: target.sourceRevision, publicationId: crypto.randomUUID(), cmsReleaseId: next.releaseId,
       cmsSchemaRevision: next.schema.schemaRevision, publishedPath: target.path, artifactKey: artifact?.artifactKey ?? null,
@@ -1587,8 +1592,10 @@ export async function publishCmsRelease(store: CmsStore, site: Site, next: CmsRe
     after: cmsCommit.after
   });
   // release と URL 表は、公開物の準備と検証が通ってから保存する。公開できない入力（422）を繰り返しても、容量に数えない object を残さない。
-  await store.put(routeTableKey(siteId, next.locale, next.routeTable.revision), next.routeTable);
-  await store.put(snapshotKey(siteId, next.releaseId), next);
+  await Promise.all(releases.map(async (next) => {
+    await store.put(routeTableKey(siteId, next.locale, next.routeTable.revision), next.routeTable);
+    await store.put(snapshotKey(siteId, next.releaseId), next);
+  }));
   const { committed, results } = await commitPublication(store, commit);
   // pointer と CMS の state は、同じ条件でそろって切り替わる。pointer が動かなければ、何も変えていない。
   if (!committed || !changed(results[commit.after])) return { status: "conflict" };

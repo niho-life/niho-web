@@ -681,7 +681,9 @@ test("a host that publishes styles with the site shows no style publish button a
     await click(button("サイト共通", left()));
     assert.equal(button("サイト共通スタイルを公開"), undefined, "styles are published by the site publication");
     assert.equal(left().querySelector('[aria-label="サイト共通スタイルの公開"]'), null);
-    assert.ok(left().textContent.includes("サイトを公開すると、公開中のページに反映されます。"));
+    // 未公開かどうかは右上の「公開」の印と一覧で分かるので、常時の説明は出さない。保存の結果だけ出す。
+    assert.equal(left().textContent.includes("未公開"), false);
+    assert.ok(left().textContent.includes("サイト設定を保存しました。"));
     assert.equal(host.publishes.length, 0);
   } finally { await app.cleanup(); }
 });

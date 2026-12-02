@@ -167,7 +167,7 @@ niho-edit --studio --origin https://studio.example --site site-id page-change --
 | `page-change`（作成・題名・URL・公開範囲） | 下書き。公開中のページの URL を変えると、公開中の URL からの転送を転送一覧（下書き）に足す |
 | `styles edit`、`site-seo-save`、`site-public-save` の許可 origin、`site-redirects-save` | 下書き |
 | `site-public-save` の独自ドメイン・noindex | すぐ効く。HTML の canonical などは次の `publish` で新しいドメインになる |
-| `cms-save` | CMS の下書き。`cms-publish` で項目ごとに公開する |
+| `cms-save` | CMS の下書き。`cms-publish` で項目ごとに公開する（英語の訳がそろっていれば英語も一緒に） |
 
 `changes` は、`publish` が公開する未公開の変更の一覧と、その版を返します。ページ（`reason` は `new`・`draft`・`path`・`visibility`）と、サイト共通の変更（`public-policy`・`public-domain`・`site-styles`・`redirects`）です。CMS の項目は含みません。`publish` は引数を取らず、この一覧の版を条件に、全 URL を用意できた後に公開 manifest を1回だけ切り替えます。どれか1つでも生成できなければ、何も切り替えません。変更が無くても実行でき、全 URL を確かめます。描画が読んだ入力が前回の公開と同じ URL は描かず、前回の生成物を使います（コード変更の後は描き直します）。成功後に同じ版で再送すると `version_conflict` になります。CMS に結び付いたページは、その言語の公開中の CMS release で描きます。
 
@@ -194,7 +194,7 @@ niho-edit --studio --origin https://studio.example --site demo-site \
   cms-v2 cms.release.current --json release-current.json
 ```
 
-`cms-v2` の入力ファイルには対象の `siteId` を含めます。`cms.release.plan` は事前に `cms.release.current` から得た `routeTableRevision` を含めます。定義計画の `cms.schema.plan` には、同じ応答の locale と `routeTableRevision` を `routeTableVersions` に含めます。予約公開は無くしたため、`cms-v2` は `cms.schedule.create` を受け付けません（#678）。サーバーの予約を外す #528 までは、残っている予約を `cms.schedule.status` で確かめ、`cms.schedule.cancel` で取り消せます。下書き保存、削除・復元の操作IDは `--operation-id` で渡し、通信障害後は同じ入力とIDを再送します。`cms-publish` は `cms-read` または `cms-save` の項目版を使い、1回の要求で公開まで終えて `{ "status": "published", "operationId": ... }` を出します。公開できない入力は `validation_failed` と理由・URL です。同じ operation ID の結果は `cms-status` でも確認できます。転送を作る場合は `--redirect true` も送ります。同じ入力とIDの再送が受領記録を返す CMS の操作には、汎用 Studio CLI の重複拒否規則に代わって CMS の規則が適用されます。[CMS v2 契約](cms-v2-contract.md)
+`cms-v2` の入力ファイルには対象の `siteId` を含めます。`cms.release.plan` は事前に `cms.release.current` から得た `routeTableRevision` を含めます。定義計画の `cms.schema.plan` には、同じ応答の locale と `routeTableRevision` を `routeTableVersions` に含めます。予約公開と英語だけの公開は無く（#528）、`cms-v2` の `cms.schedule.*`・`cms.localization.release.plan` / `.apply` は `cms_operation_removed` と理由を返します。下書き保存、削除・復元の操作IDは `--operation-id` で渡し、通信障害後は同じ入力とIDを再送します。`cms-publish` は `cms-read` または `cms-save` の項目版（日本語の下書き）を使い、1回の要求で、日本語と、英語の訳がそろっていれば英語も公開して `{ "status": "published", "operationId", "item", "locales", "warnings" }` を出します。`locales` は切り替えた言語です。英語を出さなかったときは日本語だけを公開し、`warnings` に理由（`translation-missing`・`translation-incomplete`・`translation-unavailable` と訳の無い欄の `fieldIds`）を返します。公開できない入力は `validation_failed` と理由・URL です。`--studio` の `cms-publish-plan` と `cms-publish --json`（確認の段階）は `cms_publish_plan_removed` です。同じ operation ID の結果は `cms-status` でも確認できます。転送を作る場合は `--redirect true` も送ります。同じ入力とIDの再送が受領記録を返す CMS の操作には、汎用 Studio CLI の重複拒否規則に代わって CMS の規則が適用されます。[CMS v2 契約](cms-v2-contract.md)
 
 コレクション・フィールドの定義変更は Studio GUI の「コレクションの設定」の「保存」と同じく、`cms-schema-save` の1回で保存します。内部では `cms.schema.plan` で全項目を新しい定義へ移せるかを確かめ、問題が無ければそのまま `cms.schema.apply` で反映します。現行定義の版と公開ルート版はコマンドが取得するため、JSONには変更後の定義と必要な変換値だけを書きます。`cms-v2 cms.schema.read` の応答 `result` を `nextSchema` として編集し、`schema-draft.json` に保存します。
 
@@ -237,17 +237,14 @@ niho-edit --studio --origin https://studio.example --site demo-site cms-schema-a
 
 変換できない値・壊れる参照・ルート衝突を含む計画は問題一覧を返し、適用できません。フォーム定義の編集には対応しません。
 
-Studio-native CMS の翻訳には、共通の `localization-*` CLI を `--studio` とともに使います。対象 locale の CMS snapshot を個別に準備・公開します。訳を確認する工程は無く、全フィールドに今の原文への訳がある項目だけが公開されます（訳の無い項目・原文が変わった後の訳がある項目は省きます）。
+Studio-native CMS の訳は、共通の `localization-*` CLI（`localization-overview`・`localization-items-list` / `-read` / `-command`・`localization-release-read`）を `--studio` とともに使って読み書きします。公開は `cms-publish` で日本語と一緒に行います。訳を確認する工程は無く、公開する日本語の版に対して全フィールドに今の原文への訳がある項目だけ、英語を公開します（日本語への fallback は行いません）。英語だけを公開する入口は無く、`--studio` の `localization-release-prepare`・`localization-release-apply`・`localization-item-release-prepare` は `localization_release_removed` と理由を返します。
 
 ```sh
+niho-edit --studio --origin https://studio.example --site demo-site localization-items-read <item-key>
+niho-edit --studio --origin https://studio.example --site demo-site localization-items-command <item-key> --json command.json
+niho-edit --studio --origin https://studio.example --site demo-site \
+  cms-publish posts item-123 --expected-version "$item_version" --operation-id "$operation_id"
 niho-edit --studio --origin https://studio.example --site demo-site localization-release-read
-niho-edit --studio --origin https://studio.example --site demo-site localization-release-prepare --json locale-publish.json > locale-plan.json
-niho-edit --studio --origin https://studio.example --site demo-site localization-release-apply --json locale-apply.json
-# 指定した CMS 項目だけ英語で公開
-niho-edit --studio --origin https://studio.example --site demo-site localization-item-release-prepare <item-key> --json locale-item-publish.json > locale-item-plan.json
-niho-edit --studio --origin https://studio.example --site demo-site localization-release-apply --json locale-item-apply.json
 ```
 
-`locale-publish.json` には `operation: "publish"`、`releaseId: null`、`expectedVersion`、`expectedCurrentVersion: null`、`resumeToken: null`、一意な UUID `operationId` を指定します。CLI は準備時に操作IDを再送キーとして使います。準備応答の `plan.confirmationToken` を使い、`locale-apply.json` に `operation: "publish"`、`expectedVersion`、`confirmationToken`、`resumeToken: null` を指定します。CMS locale 公開では未完了項目を snapshot から省き、日本語への fallback は行いません。詳細は [CMS v2 契約](cms-v2-contract.md#cms-項目の翻訳と-locale-snapshot) を参照してください。
-
-項目単位の公開では `localization-item-release-prepare` に `localization-items-list` が返す `itemKey` を渡します。確認計画には選んだ項目だけが入り、他の英語公開項目は現在の版のまま新しい locale snapshot に引き継がれます。適用入力は通常の `localization-release-apply` と同じです。
+詳細は [CMS v2 契約](cms-v2-contract.md#cms-項目の翻訳と-locale-snapshot) を参照してください。

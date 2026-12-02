@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -84,7 +84,7 @@ test("the top-right 公開 shows the unpublished changes and publishes the whole
     await app.open();
     const list = app.container.querySelector('[aria-label="未公開の変更"]');
     assert.deepEqual([...list.querySelectorAll("li")].map((item) => item.textContent), ["会社案内日本語・URL を変更", "転送全ページに反映"]);
-    assert.match(app.container.textContent, /CMS の項目は、CMS の画面で項目ごとに公開します。/u);
+    assert.doesNotMatch(app.container.textContent, /CMS の項目は/u, "no standing note about CMS items");
     const confirm = [...app.container.querySelectorAll("button")].find((button) => button.textContent === "公開する（2件）");
     assert.ok(confirm);
     assert.equal(confirm.disabled, false);
@@ -109,6 +109,31 @@ test("the top-right 公開 waits until the editor has saved its changes (#528)",
     await flush();
     assert.deepEqual(app.posts, []);
   } finally { await app.cleanup(); }
+});
+
+test("the top-right 公開 shows the read-only reason the editor holds it with (#528)", async (t) => {
+  const reason = "このページは別の人が編集中のため、読み取り専用です。";
+  const app = await render(t, reason);
+  try {
+    await app.open();
+    const confirm = [...app.container.querySelectorAll("button")].find((button) => button.textContent.startsWith("公開する"));
+    assert.equal(confirm.disabled, true);
+    assert.equal(app.container.querySelector(".studio-publication-hold").textContent, reason);
+  } finally { await app.cleanup(); }
+});
+
+test("the publication list opens below the 公開 button and fits a 390px screen (#528)", () => {
+  const css = readFileSync(new URL("../studio/public/studio.css", import.meta.url), "utf8");
+  const rule = css.match(/\.studio-publication-panel\.is-publish \.studio-publication-popover\{([^}]*)\}/u)?.[1] ?? "";
+  // ボタンは上端から 30〜60px。一覧はその下端より下から出す（重ならない）。
+  const top = Number(/(?:^|;)top:(\d+)px/u.exec(rule)?.[1]);
+  assert.ok(top >= 60, `top ${top}px is below the button`);
+  assert.match(rule, /position:fixed/u);
+  // 390px でも左右に収まり、縦は画面の下で切れない。
+  assert.match(rule, /width:min\(320px,calc\(100vw - 32px\)\)/u);
+  assert.match(rule, /right:8px/u);
+  assert.ok(Math.min(320, 390 - 32) + 8 <= 390);
+  assert.match(rule, new RegExp(`max-height:min\\(70dvh,calc\\(100dvh - ${top + 8}px\\)\\)`, "u"));
 });
 
 test("the top-right 公開 publishes only the list it showed, and re-reads the list when another change arrived (#528)", async (t) => {

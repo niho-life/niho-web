@@ -1754,7 +1754,7 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, publishContro
     const viewing = versions.viewing; if (!viewing) return;
     const problem = await restoreDocument(viewing.document);
     if (problem) { setNotice(problem); return; }
-    versions.exit(); setNotice(`${formatDateTime(viewing.entry.createdAt)} の版を下書きに戻しました。保存すると新しい版として記録され、公開するまで公開中のページは変わりません。`);
+    versions.exit(); setNotice(`${formatDateTime(viewing.entry.createdAt)} の版に戻しました。公開すると公開中のページに反映されます。`);
   }
   /** 最新の保存内容へ切り替え、手元の編集と退避内容を破棄する。 */
   function loadLatest({ snapshot }: LatestSnapshot) {
@@ -2457,9 +2457,9 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, publishContro
   // 「公開」は確認なしで反映するので、押す前に対象のページと言語をボタンの近くに出す（#678）。
   const publishTargetPage = session && !targetMode && !masterId && !isSiteComponent ? pages.find((entry) => sameTarget(entry, session.target)) : undefined;
   const publishTarget = publishTargetPage && session ? `公開の対象: ${publishTargetPage.title || "無題のページ"}（${localeName(session.target.locale)}${publishTargetPage.path ? `・${publishTargetPage.path}` : ""}）` : undefined;
-  // サイトの公開は保存済みの下書きを出すので、保存が終わるまで待つ。
-  const sitePublishHold = pendingChanges || hasInput || siteSettings.dirty || siteSettings.busy || busy === "保存中"
-    ? "保存が終わってから公開してください。" : undefined;
+  // サイトの公開は保存済みの下書きを出すので、保存が終わるまで待つ。読み取り専用（権限・ロック）のときは、その理由で止める。
+  const sitePublishHold = session?.readOnly?.reason ?? (pendingChanges || hasInput || siteSettings.dirty || siteSettings.busy || busy === "保存中"
+    ? "保存が終わってから公開してください。" : undefined);
   const publishHold = siteSettings.dirty || siteSettings.busy ? "サイト設定を保存してから公開を確認してください。" : libraryDirty ? "コンポーネントの変更を保存してから公開を確認してください。" : masterId ? "ページに戻ってから公開を確認してください。" : session?.hasSavedDraft === false ? "文字や画像を編集し、下書きを保存してから公開・復元を確認してください。" : undefined;
   const rawSelected = document && selection ? nodeAt(document, selection) : undefined;
   const rawSelectedOwner = document && rawSelected?.type === "text" && selection && selection.length > 1 ? nodeAt(document, selection.slice(0, -1)) : rawSelected;
@@ -2638,7 +2638,7 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, publishContro
         {versions.supported && versions.open && <section className="e-history-panel" hidden={visiblePanel !== "history"} aria-label="履歴"><VersionPanel history={versions} status={status.text} snapshotBlock={!session || busy ? "" : session.readOnly ? session.readOnly.reason : dirty || hasInput ? "スナップショットは保存済みの状態にだけ作成できます。" : historyMode ? "版の表示を閉じてから作成できます。" : undefined} /></section>}
           {targetMode ? <details className="e-history" hidden={visiblePanel !== "pages"}><summary>以前の言語全体版へ戻す</summary>{localePublication ? <><label className="e-field"><span>戻す言語全体版</span><select aria-label="戻す言語全体版" value={localeRollbackId} disabled={blocked || localeReleaseLoading || !!session?.readOnly} onChange={(event) => setLocaleRollbackId(event.target.value)}><option value="">版を選択</option>{localeRelease?.history.map((release) => <option key={release.releaseId} value={release.releaseId}>{release.label}（{release.pages}ページ）</option>)}</select></label>
           <button disabled={!localeRollbackId || !!session?.readOnly || dirty || libraryDirty || !!masterId || blocked || hasInput || historyMode || !localizationReady} onClick={() => void prepareLocaleRelease("rollback")}>言語全体の復元内容を確認</button>{session?.readOnly?.reason && <small className="e-help">{session.readOnly.reason}</small>}</> : <small className="e-help">このサイトでは訳文の復元を利用できません。管理者に確認してください。</small>}</details>
-          : publishControl ? null /* 版は「この版を下書きに戻す」で下書きに戻し、サイトの公開で出す。公開の取り消しはサイトの公開履歴から。 */
+          : publishControl ? null /* 版は「この版に戻す」で下書きに戻し、サイトの公開で出す。公開の取り消しはサイトの公開履歴から。 */
             : <details className="e-history" hidden={versions.supported ? visiblePanel !== "history" : visiblePanel !== "pages"}><summary>公開済みの版に戻す</summary><label className="e-field"><span>戻す版</span><select aria-label="戻す版" value={rollbackRevision} disabled={blocked || !!session?.readOnly} onChange={(event) => setRollbackRevision(event.target.value)}><option value="">版を選択</option>{session?.releases.map((release) => <option key={release.revision} value={release.revision}>{release.label}</option>)}</select></label><button disabled={siteSettings.dirty || siteSettings.busy || !rollbackRevision || !!session?.readOnly || session?.hasSavedDraft === false || dirty || libraryDirty || !!masterId || blocked || hasInput} onClick={() => void prepare("rollback")}>戻す内容を確認</button><small className="e-help">{session?.readOnly?.reason ?? "未保存の変更がある間は実行できません。"}</small>{publishHold && <small className="e-help">{publishHold}</small>}</details>}
       </div></div>
     </aside>} canvas={<section className="e-canvas" aria-label="ライブプレビュー">{preview && <button className="e-preview-exit" aria-label="編集に戻る" title="編集に戻る" onClick={() => { setCmsPreview(undefined); setPreview(false); }}><WorkspaceIcon name="preview" /><span>編集に戻る</span></button>}{masterComponent && <ComponentBanner name={masterComponent.name} back={leaveComponent} />}{isSiteComponent && page && <SiteComponentBanner name={page.title} {...(siteComponentBack ? { back: () => requestNavigation({ type: "page", target: siteComponentBack }) } : {})} />}

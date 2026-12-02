@@ -111,7 +111,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       apply(result);
       const updatedVersion = text(record(result).version, 200);
       setSeoVersion(updatedVersion);
-      setMessage("公開配信の設定を保存しました。未公開の変更があります。編集画面の右上の「公開」で公開中のページに反映されます。");
+      setMessage("保存しました。公開すると反映されます。");
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
       else if (error instanceof ApiError && error.status === 409) void reloadAfterConflict("policy");
@@ -136,7 +136,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
         ...(localBusiness ? { localBusiness } : {}), robotsPolicy, ga4MeasurementId: measurementId.trim() || null };
       const result = await api(seoPath, { method: "POST", body: { expectedVersion: seoVersion, settings } });
       applySeo(result);
-      setMessage("SEO の設定を保存しました。未公開の変更があります。編集画面の右上の「公開」で公開中のページに反映されます。");
+      setMessage("保存しました。公開すると反映されます。");
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
       else if (error instanceof ApiError && error.status === 409) void reloadAfterConflict("seo");
@@ -156,7 +156,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       const next = domain.trim();
       const changed = next.toLowerCase() !== savedDomain.toLowerCase();
       applyDomain(await api(domainPath, { method: "POST", body: { expectedVersion: domainVersion, domain: next || null, noindex: changed ? true : domainNoindex } }));
-      setMessage("独自ドメインを保存しました。DNS の設定が済むと、このドメインで公開されます。ページの URL（canonical など）は、次にサイトを公開したときに変わります。");
+      setMessage("独自ドメインを保存しました。DNS の設定が済むと、このドメインで公開されます。公開中のページは、次に公開したときに新しいドメインで作り直されます。");
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
       else if (error instanceof ApiError && error.status === 409) { if (error.code === "domain_taken") setMessage("このドメインは別のサイトで使用されています。"); else void reloadAfterConflict("domain"); }
@@ -198,7 +198,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
     setMessage("");
     try {
       applyRedirects(await api(redirectsPath, { method: "PUT", body: { expectedVersion: redirectVersion, redirects } }));
-      setMessage("転送を保存しました。未公開の変更があります。編集画面の右上の「公開」で公開中のページに反映されます。");
+      setMessage("保存しました。公開すると反映されます。");
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
       else if (error instanceof ApiError && error.status === 409) void reloadAfterConflict("redirects");

@@ -483,14 +483,12 @@ async function runNormalization(action, values, client, scope) {
 
 async function runLocalization(client, operation, values, positionals, studioAccessHeaders) {
   const { id, method } = operation;
-  const itemReleasePrepare = id === "localization.release.prepare" && positionals.length === 1;
-  const itemTarget = ["localization.items.read", "localization.items.command", "localization.items.translate", "localization.preview"].includes(id) || itemReleasePrepare;
+  const itemTarget = ["localization.items.read", "localization.items.command", "localization.items.translate", "localization.preview"].includes(id);
   const hasCursor = id === "localization.items.list" || id === "localization.preview";
   const argumentCount = id === "localization.preview" ? 2 : Number(itemTarget || id === "localization.jobs.read");
   assertCommandOptions(values, method === "GET" ? (hasCursor ? ["cursor"] : []) : ["json"]);
   if (positionals.length !== argumentCount) throw new CliError("invalid_arguments");
   const [target, previewId] = positionals;
-  if (itemReleasePrepare && !values.studio) throw new CliError("invalid_arguments");
   let input = itemTarget ? { itemKey: target } : {};
   if (id === "localization.jobs.read") input.jobId = target;
   if (id === "localization.preview") input.previewId = previewId;
@@ -508,9 +506,7 @@ async function runLocalization(client, operation, values, positionals, studioAcc
       "localization.items.list": "cms.localization.items.list",
       "localization.items.read": "cms.localization.items.read",
       "localization.items.command": "cms.localization.items.command",
-      "localization.release.read": "cms.localization.release.current",
-      "localization.release.prepare": "cms.localization.release.plan",
-      "localization.release.apply": "cms.localization.release.apply"
+      "localization.release.read": "cms.localization.release.current"
     }[id];
     if (!studioOperation || itemTarget && !isCmsLocalizationItemKey(input.itemKey)) throw new CliError("invalid_arguments");
     let studioInput = input;
@@ -519,15 +515,6 @@ async function runLocalization(client, operation, values, positionals, studioAcc
       studioInput = {};
     }
     if (id === "localization.release.read") studioInput = {};
-    if (id === "localization.release.prepare") {
-      if (input.operation !== "publish" || input.resumeToken !== null) throw new CliError("invalid_arguments");
-      studioInput = { ...(typeof input.operationId === "string" ? { operationId: input.operationId } : {}),
-        ...(itemReleasePrepare ? { itemKey: input.itemKey } : {}) };
-    }
-    if (id === "localization.release.apply") {
-      if (input.operation !== "publish" || input.resumeToken !== null || typeof input.confirmationToken !== "string") throw new CliError("invalid_arguments");
-      studioInput = { confirmationToken: input.confirmationToken };
-    }
     const base = `${origin(values.origin)}/api/edit/v2/sites/${encodeURIComponent(values.site)}/operations`;
     const studioHeaders = { "User-Agent": CLI_USER_AGENT, "Content-Type": "application/json", "X-Studio-CMS-Version": "2", ...studioAccessHeaders };
     const studioPost = async (name, body) => {
@@ -706,6 +693,18 @@ async function main() {
   }
   if (command === "styles" && pageId === "publish") {
     throw new CliError("styles_publish_removed", null, { reason: "共通スタイルは styles edit で下書きに保存し、publish でサイトと一緒に公開します。" });
+  }
+  // Studio の CMS の公開は cms-publish の1つ（#528）。英語は日本語と一緒に公開し、予約公開は無い。撤去した入口は、分かる誤りにする。
+  if (values.studio && (command === "cms-publish-plan" || command === "cms-publish" && pageId === undefined)) {
+    throw new CliError("cms_publish_plan_removed", null, { reason: "Studio の CMS 項目は cms-publish <collectionId> <itemId> で、確認の段階を挟まずに公開します。英語の訳がそろっていれば一緒に公開します。" });
+  }
+  if (values.studio && (command === "localization-item-release-prepare" || command === "localization-release-prepare" || command === "localization-release-apply")) {
+    throw new CliError("localization_release_removed", null, { reason: "英語は、日本語の項目と一緒に cms-publish <collectionId> <itemId> で公開します。英語だけを公開する入口はありません。" });
+  }
+  if (values.studio && command === "cms-v2" && /^cms\.(?:schedule\.|localization\.release\.(?:plan|apply)$)/u.test(pageId ?? "")) {
+    throw new CliError("cms_operation_removed", null, { reason: pageId.startsWith("cms.schedule.")
+      ? "予約公開は無くなりました。項目は cms-publish <collectionId> <itemId> で公開します。"
+      : "英語は、日本語の項目と一緒に cms-publish <collectionId> <itemId> で公開します。" });
   }
   if (command !== "preview" && [values.widths, values.compare, values.out].some((value) => value !== undefined)) throw new CliError("invalid_arguments");
   if (command !== "check" && values.html !== undefined) throw new CliError("invalid_arguments");
@@ -1019,10 +1018,7 @@ async function main() {
     const discovery = command === "cms-discover";
     assertCommandOptions(values, discovery ? [] : ["json", "operation-id"]);
     const operation = discovery ? null : pageId;
-    // 予約公開は owner の決定で無くした（#678）。予約を作る入口だけを外し、サーバーの予約を外す #528 までは、
-    // 残っている予約の確認（cms.schedule.status）と取り消し（cms.schedule.cancel）は使える。
-    const knownOperation = (Object.hasOwn(CMS_V2_OPERATIONS, operation) || Object.hasOwn(MANAGED_CMS_EXTRA_OPERATIONS, operation))
-      && operation !== "cms.schedule.create";
+    const knownOperation = Object.hasOwn(CMS_V2_OPERATIONS, operation) || Object.hasOwn(MANAGED_CMS_EXTRA_OPERATIONS, operation);
     if (!values.studio || extra.length || (discovery ? pageId !== undefined : !knownOperation)) throw new CliError("invalid_arguments");
     const key = values["operation-id"];
     if (key !== undefined && !OPERATION_ID.test(key)) throw new CliError("invalid_arguments");
@@ -1043,12 +1039,6 @@ async function main() {
   if (command === "preview") { await runPagePreview(client, pageId, extra, values, baseOrigin, authorizationHeaders); return; }
 
   if (command?.startsWith("localization-")) {
-    if (command === "localization-item-release-prepare") {
-      const operation = EDITING_OPERATIONS.find((entry) => entry.id === "localization.release.prepare");
-      if (!operation || !values.studio) throw new CliError("invalid_arguments");
-      await runLocalization(client, operation, values, positionals.slice(1), studioAccessHeaders);
-      return;
-    }
     const operation = EDITING_OPERATIONS.find((entry) => entry.id.startsWith("localization.") && entry.id.replaceAll(".", "-") === command);
     if (!operation) throw new CliError("invalid_arguments");
     await runLocalization(client, operation, values, positionals.slice(1), studioAccessHeaders);

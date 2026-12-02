@@ -1,7 +1,7 @@
 import type { CollectionValues } from "./collection-model.js";
 import { fail, keys, localeCode, record, string } from "./validation-utils.js";
-import { cmsTimestamp, parseCmsReleaseInput, planCmsRelease,
-  type CmsReleaseContext, type CmsReleaseInput, type CmsReleaseProposal, type CmsSchedule } from "./cms-v2-release.js";
+import { cmsTimestamp, planCmsRelease,
+  type CmsReleaseContext, type CmsReleaseInput, type CmsReleaseProposal } from "./cms-v2-release.js";
 import {
   cmsArray, cmsCollection, cmsId, parseCmsSchema, parseCmsValues, uniqueCmsKeys,
   planCmsMigrationWithRouteTables,
@@ -48,16 +48,11 @@ export const CMS_V2_OPERATIONS = Object.freeze({
   "cms.release.plan": "cms.publish",
   "cms.release.apply": "cms.publish",
   "cms.release.status": "cms.read",
-  "cms.schedule.create": "cms.publish",
-  "cms.schedule.cancel": "cms.publish",
-  "cms.schedule.status": "cms.read",
   "cms.localization.overview": "cms.read",
   "cms.localization.items.list": "cms.read",
   "cms.localization.items.read": "cms.read",
   "cms.localization.items.command": "cms.edit",
   "cms.localization.release.current": "cms.read",
-  "cms.localization.release.plan": "cms.publish",
-  "cms.localization.release.apply": "cms.publish",
 } as const);
 export type CmsV2Operation = keyof typeof CMS_V2_OPERATIONS;
 export type CmsV2Capability = typeof CMS_V2_OPERATIONS[CmsV2Operation];
@@ -112,7 +107,7 @@ export function cmsRoleCapabilities(role: "owner" | "editor"): readonly CmsV2Cap
 export type CmsApplyInput = { readonly siteId: string; readonly operationId: string; readonly confirmationToken: string };
 export type CmsPlanScope = { readonly siteId: string; readonly actorId: string };
 export type CmsConfirmedPlan<T> = CmsPlanScope & {
-  readonly operation: "cms.schema.apply" | "cms.release.apply" | "cms.schedule.create";
+  readonly operation: "cms.schema.apply" | "cms.release.apply";
   readonly operationId: string;
   readonly confirmationToken: string;
   readonly expiresAt: string;
@@ -149,10 +144,8 @@ export type CmsReleaseResult = { readonly releaseId: string; readonly locale: st
 /** `cms.release.apply` は、その要求の中で公開まで終える（#528）。 */
 export type CmsReleasePublished = { readonly status: "published"; readonly operationId: string;
   readonly result: CmsReleaseResult & { readonly publishedAt: string } };
-export type CmsScheduleRequest = CmsReleaseInput & { readonly at: string };
 export type CmsSchemaPlan = CmsConfirmedPlan<CmsRouteBoundMigration>;
 export type CmsReleaseConfirmation = CmsConfirmedPlan<CmsReleaseProposal>;
-export type CmsScheduleConfirmation = CmsConfirmedPlan<CmsSchedule>;
 
 export function parseCmsApplyInput(input: unknown, expectedSiteId: string): CmsApplyInput {
   const value = record(input, "apply");
@@ -230,15 +223,6 @@ export function checkCmsReleaseApply(scope: CmsPlanScope, input: unknown, plan: 
   if (checked.candidate.snapshot.siteId !== scope.siteId) return { status: "conflict" };
   return revalidateCmsRelease(checked.candidate, context);
 }
-export function checkCmsScheduleCreate(scope: CmsPlanScope, input: unknown, plan: CmsScheduleConfirmation,
-  now: string, context: CmsReleaseContext): CmsApplyCheck<CmsSchedule> {
-  const checked = verifyCmsConfirmation(scope, input, "cms.schedule.create", plan, now);
-  if (checked.status !== "allowed") return checked;
-  const schedule = checked.candidate;
-  if (schedule.state !== "scheduled" || schedule.at <= cmsTimestamp(now, "now") || schedule.proposal.snapshot.siteId !== scope.siteId) return { status: "conflict" };
-  const release = revalidateCmsRelease(schedule.proposal, context);
-  return release.status === "allowed" ? { status: "allowed", candidate: structuredClone(schedule) } : release;
-}
 
 export type CmsV2Input = {
   "cms.schema.read": { readonly siteId: string };
@@ -247,23 +231,17 @@ export type CmsV2Input = {
   "cms.items.save": CmsDraftSaveInput;
   "cms.items.remove": CmsDraftWriteInput;
   "cms.items.restore": CmsDraftWriteInput;
-  "cms.release.plan": CmsReleaseInput | CmsScheduleRequest;
+  "cms.release.plan": CmsReleaseInput;
   "cms.release.apply": CmsApplyInput;
   "cms.release.status": { readonly siteId: string; readonly operationId: string };
-  "cms.schedule.create": CmsApplyInput;
-  "cms.schedule.cancel": { readonly siteId: string; readonly scheduleId: string };
-  "cms.schedule.status": { readonly siteId: string; readonly scheduleId: string };
   "cms.localization.overview": { readonly siteId: string };
   "cms.localization.items.list": { readonly siteId: string };
   "cms.localization.items.read": { readonly siteId: string; readonly itemKey: string };
   "cms.localization.items.command": { readonly siteId: string } & LocalizationCommandInput;
   "cms.localization.release.current": { readonly siteId: string };
-  "cms.localization.release.plan": { readonly siteId: string; readonly operationId?: string };
-  "cms.localization.release.apply": CmsApplyInput;
 };
 export type CmsPlanResult<T> = { readonly status: "ready"; readonly plan: T } | { readonly status: "conflict" }
   | { readonly status: "invalid"; readonly problems: readonly CmsProblem[] };
-export type CmsScheduleResult = { readonly scheduleId: string; readonly at: string; readonly releaseId: string };
 export type CmsV2Result = {
   "cms.schema.read": CmsSchema;
   "cms.schema.plan": CmsPlanResult<CmsSchemaPlan>;
@@ -271,19 +249,14 @@ export type CmsV2Result = {
   "cms.items.save": { readonly status: "saved"; readonly item: CmsItemRevision } | { readonly status: "conflict" | "not_found" };
   "cms.items.remove": { readonly status: "removed" | "conflict" | "not_found" };
   "cms.items.restore": { readonly status: "restored" | "conflict" | "not_found" };
-  "cms.release.plan": CmsPlanResult<CmsReleaseConfirmation> | CmsPlanResult<CmsScheduleConfirmation>;
+  "cms.release.plan": CmsPlanResult<CmsReleaseConfirmation>;
   "cms.release.apply": CmsReleasePublished | { readonly status: "conflict" | "expired" | "invalid_confirmation" };
   "cms.release.status": CmsOperationStatus<CmsReleaseResult>;
-  "cms.schedule.create": CmsMutationResult<CmsScheduleResult>;
-  "cms.schedule.cancel": { readonly status: "cancelled" | "conflict" | "not_found" };
-  "cms.schedule.status": { readonly status: "scheduled" | "failed" | "released" | "cancelled"; readonly schedule: CmsScheduleResult } | { readonly status: "not_found" };
   "cms.localization.overview": unknown;
   "cms.localization.items.list": unknown;
   "cms.localization.items.read": unknown;
   "cms.localization.items.command": unknown;
   "cms.localization.release.current": unknown;
-  "cms.localization.release.plan": unknown;
-  "cms.localization.release.apply": unknown;
 };
 export type CmsV2Host = { readonly [Operation in CmsV2Operation]: (scope: CmsPlanScope, input: CmsV2Input[Operation]) => Promise<CmsV2Result[Operation]> };
 
@@ -327,7 +300,4 @@ export function parseCmsDraftWrite(input: unknown, schema: CmsSchema, operation:
     collectionId: collection.id, itemId: cmsId(value.itemId, "draftWrite.itemId") };
   return operation === "save" ? { ...target, values: parseCmsValues(value.values, collection, "draftWrite.values") } : target;
 }
-export function parseCmsScheduleRequest(input: unknown): CmsScheduleRequest {
-  const { at, ...release } = record(input, "schedule");
-  return { ...parseCmsReleaseInput(release), at: cmsTimestamp(at, "schedule.at") };
-}
+

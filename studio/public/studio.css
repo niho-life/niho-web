@@ -318,6 +318,6 @@
 .studio-publication-panel.is-publish>summary::after{display:none}
 .studio-publication-panel.is-publish>summary:hover{background:var(--nw-accent-strong)}
 /* 右上の「公開」は右の列（overflow:hidden）の中にあるので、一覧は画面に対して置く。 */
-.studio-publication-panel.is-publish .studio-publication-popover{position:fixed;top:52px;left:auto;right:8px;width:min(320px,calc(100vw - 32px))}
+.studio-publication-panel.is-publish .studio-publication-popover{position:fixed;top:64px;left:auto;right:8px;width:min(320px,calc(100vw - 32px));max-height:min(70dvh,calc(100dvh - 72px))}
 .studio-publication-mark{min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--nw-bg);color:var(--nw-accent);font-size:10px;line-height:16px;text-align:center}
 .studio-publication-hold,.studio-publication-note{color:var(--nw-text-sub);font-size:var(--nw-font-size-sub)}

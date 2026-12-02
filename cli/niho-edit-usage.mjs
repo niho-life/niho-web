@@ -85,7 +85,6 @@ niho-edit --origin <https-origin> --site <site-id> localization-catalog-advance 
 niho-edit --origin <https-origin> --site <site-id> localization-preview <item-key> <preview-id> [--cursor <cursor>]
 niho-edit --origin <https-origin> --site <site-id> localization-release-read
 niho-edit --origin <https-origin> --site <site-id> localization-release-prepare --json <input-file|->
-niho-edit --studio --origin <studio-origin> --site <site-id> localization-item-release-prepare <item-key> --json <input-file|->
 niho-edit --origin <https-origin> --site <site-id> localization-release-apply --json <input-file|->
 niho-edit --origin <https-origin> --site <site-id> localization-settings-save --json <input-file|->
 
@@ -94,6 +93,7 @@ Edit document while keeping version, then pass the snapshot to save for version-
 Review the release plan before applying it. Keep and reuse the same operation ID when retrying a release.
 styles read returns { draft: { version, styles }, published: { version, styles } }. styles edit accepts { expectedVersion, edits }; rename rewrites references atomically and a referenced delete reports usages. styles edit は下書きに保存します。公開は publish です。
 Studio 内サイトの公開の入口は2つです。publish は未公開の変更（ページの本文・URL・公開範囲、共通スタイル、SEO・公開許可、転送、ドメインに合わせた HTML）をまとめて公開します。変更が無くても実行でき、全 URL を確かめます。CMS の項目は cms-publish で項目ごとに公開します。
+cms-publish（--studio）は日本語の下書きと、英語の訳がそろっていれば英語も1回で公開します。英語を出さなかったときは日本語だけを公開し、理由を warnings に返します。英語だけを公開する入口と予約公開はありません（--studio の cms-publish-plan・localization-release-prepare / apply は理由付きの誤りです）。
 restore は選んだ版を下書きに戻すだけで、公開しません。page-change・site-seo-save・site-public-save の許可 origin・site-redirects-save・styles edit も下書きに保存し、publish で公開されます。独自ドメイン（site-public-save の domain）はすぐ効きます。
 site-seo-read returns { settings, version } with the version shared by the site's public settings. Edit its settings object and pass the snapshot to site-seo-save; the write uses version checking. The SEO fields include site name, description, default OGP image, verification tags, organization data, robots policy, and GA4 measurement ID.
 site-public-read は独自ドメインと許可 origin を個別の版付きで返します。編集した snapshot を site-public-save に渡します。
@@ -118,10 +118,10 @@ Studio 内サイトの GUI 操作と niho-edit --studio の対応
   サイト共通 SEO                             site-seo-read → site-seo-save
   サイト共通スタイル（下書き）               styles read / edit
   旧 URL の転送                              site-redirects-read → site-redirects-save
-  CMS の項目一覧・作成・編集・公開            cms-list / cms-create / cms-read / cms-save / cms-publish
-  CMS のプレビュー・公開予約・取下げ・ごみ箱  cms-v2（操作は cms-discover で確認）
+  CMS の項目一覧・作成・編集・公開（日英）    cms-list / cms-create / cms-read / cms-save / cms-publish
+  CMS のプレビュー・取下げ・ごみ箱            cms-v2（操作は cms-discover で確認）
   CMS の定義を編集                           cms-schema / cms-schema-save（計画の確認だけは cms-schema-plan / cms-schema-apply）
-  CMS の翻訳と locale 公開                   localization-* または cms-v2
+  CMS の英語の訳（公開は cms-publish）        localization-overview / localization-items-* または cms-v2
 
 素材ライブラリは、Studio 内サイトの GUI では提供していません。サイト共通スタイルは、Studio GUI と \`niho-edit --studio styles\` で共通操作を使います。
 Studio-native site の未公開変更は GUI の右上の「公開」と CLI の changes / publish で共通の一覧です。`;
@@ -142,7 +142,10 @@ export const NIHO_EDIT_COMMAND_USAGE = Object.freeze(Object.fromEntries(
 /** 公開の入口は2つ（サイトの公開・CMS 項目の公開）。MCP の説明に足す。 */
 export const NIHO_EDIT_COMMAND_NOTES = Object.freeze({
   publish: "Studio 内サイトの公開の入口（サイトの公開）。未公開の変更（ページ・共通スタイル・SEO・公開許可・転送・ドメインに合わせた HTML）をまとめて公開する。変更が無くても全 URL を確かめる。CMS の項目は含めない（cms-publish）。",
-  "cms-publish": "CMS の項目ごとの公開の入口。サイトの未公開の変更は含めない（publish）。",
+  "cms-publish": "CMS の項目ごとの公開の入口。日本語と、英語の訳がそろっていれば英語も1回で公開する。英語を出さなかった理由は warnings。サイトの未公開の変更は含めない（publish）。",
+  "localization-release-prepare": "--studio では使えない。Studio の英語は cms-publish で日本語と一緒に公開する。",
+  "localization-release-apply": "--studio では使えない。Studio の英語は cms-publish で日本語と一緒に公開する。",
+  "cms-publish-plan": "--studio では使えない。Studio の CMS 項目は cms-publish <collection-id> <item-id> で公開する。",
   changes: "publish が公開する未公開の変更の一覧と、その版。",
   restore: "選んだ版を下書きに戻すだけで、公開しない。公開は publish。",
   "page-change": "ページの作成・URL・公開範囲の変更を下書きに保存する。公開は publish。",

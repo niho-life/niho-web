@@ -1083,14 +1083,22 @@ test("Studio page management and CMS publish send the selected version only once
   assert.equal(pageResult.exitCode, 0, pageResult.stdout);
   assert.deepEqual(JSON.parse(pageResult.stdout).result, changed);
 
-  // 公開は要求の中で完了し、公開済みを出す（#528）。
-  const published = { status: "published", operationId, item: { id: "entry-1", version, status: "published", publishedAt: "2026-12-01T03:00:00.000Z" } };
+  // 公開は要求の中で完了し、公開済みの項目・切り替えた言語・英語を出さなかった理由を出す（#528）。
+  const published = { status: "published", operationId, item: { id: "entry-1", version, status: "published", publishedAt: "2026-12-01T03:00:00.000Z" },
+    locales: ["ja"], warnings: [{ code: "translation-incomplete", message: "訳の無い欄があります。英語は公開せず、日本語だけを公開しました。", fieldIds: ["title"] }] };
   const cmsResult = await run([...base, "cms-publish", "posts", "entry-1", "--expected-version", version, "--operation-id", operationId], {
     studio: true, expectedMethod: "POST", expectedUrl: `${origin}/api/edit/v1/sites/${siteId}/operations/cms.publish-now/posts/entry-1`,
     expectedBody: { expectedVersion: version, operationId }, result: published
   });
   assert.equal(cmsResult.exitCode, 0, cmsResult.stdout);
-  assert.deepEqual(JSON.parse(cmsResult.stdout).result, { status: "published", operationId });
+  assert.deepEqual(JSON.parse(cmsResult.stdout).result, published);
+  // Studio には公開計画の段階が無い。英語だけを出す入口と予約も無い。
+  for (const args of [["cms-publish-plan", "posts", "entry-1", "--expected-version", version, "--operation-id", operationId], ["cms-publish", "--json", "-"]]) {
+    const removed = await runSequence([...base, ...args], [], { studio: true, stdin: "{}" });
+    assert.equal(removed.exitCode, 1, args.join(" "));
+    assert.equal(JSON.parse(removed.stdout).result.error, "cms_publish_plan_removed");
+    assert.match(JSON.parse(removed.stdout).result.reason, /cms-publish <collectionId> <itemId>/u);
+  }
 });
 
 test("niho-edit prepares, applies and checks an idempotent multi-page release set", async (t) => {
@@ -1238,16 +1246,13 @@ test("niho-edit selects managed CMS v2 with Access authentication and an explici
   });
   assert.equal(updated.exitCode, 0);
   assert.deepEqual(JSON.parse(updated.stdout).result, { status: "saved" });
-  // 予約公開は無くしたので、CLI は予約を作る操作を送らない（#678）。残っている予約の確認と取り消しは #528 まで使える。
-  const scheduled = await run(["--studio", "cms-v2", "cms.schedule.create", "--json", "-"], { studio: true, stdin: JSON.stringify({ siteId }) });
-  assert.notEqual(scheduled.exitCode, 0);
-  assert.match(scheduled.stdout + scheduled.stderr, /invalid_arguments/u);
-  const cancel = { siteId, scheduleId: "schedule_example" };
-  const cancelled = await run(["--studio", "cms-v2", "cms.schedule.cancel", "--json", "-"], {
-    studio: true, expectedMethod: "POST", expectedUrl: `${origin}/api/edit/v2/sites/${siteId}/operations/cms.schedule.cancel`,
-    expectedBody: cancel, stdin: JSON.stringify(cancel), result: { status: "cancelled" }
-  });
-  assert.equal(cancelled.exitCode, 0, cancelled.stdout);
+  // 予約公開と英語だけの公開は無い（#528）。CLI は送らず、理由付きの誤りにする。
+  for (const operation of ["cms.schedule.create", "cms.schedule.cancel", "cms.schedule.status", "cms.localization.release.plan", "cms.localization.release.apply"]) {
+    const removed = await runSequence(["--studio", "cms-v2", operation, "--json", "-"], [], { studio: true, stdin: JSON.stringify({ siteId }) });
+    assert.equal(removed.exitCode, 1, operation);
+    assert.equal(JSON.parse(removed.stdout).result.error, "cms_operation_removed");
+    assert.match(JSON.parse(removed.stdout).result.reason, /cms-publish/u);
+  }
 
   const itemKey = Buffer.from("cms:posts:item_example").toString("base64url");
   const localization = await run(["--studio", "localization-items-read", itemKey], {
@@ -1257,39 +1262,13 @@ test("niho-edit selects managed CMS v2 with Access authentication and an explici
   assert.equal(localization.exitCode, 0, localization.stderr);
   assert.deepEqual(JSON.parse(localization.stdout).result, { status: "not_found" });
 
-  const releaseOperationId = crypto.randomUUID();
-  const prepareInput = { operation: "publish", releaseId: null, expectedVersion: "overview-v1", expectedCurrentVersion: null,
-    resumeToken: null, operationId: releaseOperationId };
-  const prepared = await run(["--studio", "localization-release-prepare", "--json", "-"], {
-    studio: true, operationKey: releaseOperationId, expectedMethod: "POST",
-    expectedUrl: `${origin}/api/edit/v2/sites/${siteId}/operations/cms.localization.release.plan`,
-    expectedBody: { siteId, operationId: releaseOperationId }, stdin: JSON.stringify(prepareInput),
-    result: { status: "ready", plan: { operationId: releaseOperationId, confirmationToken: "token_locale_1" } }
-  });
-  assert.equal(prepared.exitCode, 0, prepared.stderr);
-  assert.equal(JSON.parse(prepared.stdout).result.status, "ready");
-
-  const itemOperationId = crypto.randomUUID();
-  const itemPrepareInput = { operation: "publish", releaseId: null, expectedVersion: "overview-v1", expectedCurrentVersion: null,
-    resumeToken: null, operationId: itemOperationId };
-  const itemPrepared = await run(["--studio", "localization-item-release-prepare", itemKey, "--json", "-"], {
-    studio: true, operationKey: itemOperationId, expectedMethod: "POST",
-    expectedUrl: `${origin}/api/edit/v2/sites/${siteId}/operations/cms.localization.release.plan`,
-    expectedBody: { siteId, operationId: itemOperationId, itemKey }, stdin: JSON.stringify(itemPrepareInput),
-    result: { status: "ready", plan: { operationId: itemOperationId, confirmationToken: "token_locale_item_1" }, updatedItemKey: itemKey }
-  });
-  assert.equal(itemPrepared.exitCode, 0, itemPrepared.stderr || itemPrepared.stdout);
-  assert.equal(JSON.parse(itemPrepared.stdout).result.updatedItemKey, itemKey);
-
-  const applyInput = { operation: "publish", expectedVersion: "overview-v1", confirmationToken: "token_locale_1", resumeToken: null };
-  const applied = await run(["--studio", "localization-release-apply", "--json", "-"], {
-    studio: true, expectedMethod: "POST",
-    expectedUrl: `${origin}/api/edit/v2/sites/${siteId}/operations/cms.localization.release.apply`,
-    expectedBody: { siteId, confirmationToken: "token_locale_1" }, stdin: JSON.stringify(applyInput),
-    result: { status: "published", result: { releaseId: "release_en_1", locale: "en", itemCount: 1 } }
-  });
-  assert.equal(applied.exitCode, 0, applied.stderr);
-  assert.deepEqual(JSON.parse(applied.stdout).result.result, { releaseId: "release_en_1", locale: "en", itemCount: 1 });
+  // 英語は cms-publish で日本語と一緒に公開する。Studio の英語の公開の準備・適用は理由付きの誤り。
+  for (const args of [["localization-release-prepare", "--json", "-"], ["localization-item-release-prepare", itemKey, "--json", "-"], ["localization-release-apply", "--json", "-"]]) {
+    const removed = await runSequence(["--studio", ...args], [], { studio: true, stdin: "{}" });
+    assert.equal(removed.exitCode, 1, args.join(" "));
+    assert.equal(JSON.parse(removed.stdout).result.error, "localization_release_removed");
+    assert.match(JSON.parse(removed.stdout).result.reason, /日本語の項目と一緒に cms-publish/u);
+  }
 });
 
 test("niho-edit plans Studio CMS schema with current revisions and requires impact confirmation to apply", async () => {

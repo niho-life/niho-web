@@ -688,7 +688,7 @@ export async function prepareManagedPagePublicationBatch(input: {
   let prepared: Awaited<ReturnType<typeof preparePublishedSiteBatch>>;
   try {
     prepared = await preparePublishedSiteBatch({ bucket: store.bucket, siteId, publicationId: input.publicationId,
-      expectedVersion: edition.version, currentManifestKey: edition.manifestKey, ...(retain ? { retain } : {}),
+      expectedVersion: edition.version, currentManifestKey: edition.manifestKey, ...(edition.manifest ? { currentManifest: edition.manifest } : {}), ...(retain ? { retain } : {}),
       publicPolicyVersion: policyVersion, publicDomainVersion: domainVersion, publicPolicy: policy,
       ...(input.redirectVersion === undefined ? {} : { redirectVersion: input.redirectVersion }),
       siteStylesVersion, cmsReleases: input.cmsReleases ?? Object.fromEntries(edition.cmsReleases),

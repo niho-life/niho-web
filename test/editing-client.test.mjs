@@ -306,8 +306,21 @@ test("shared editing client ignores unknown fields in one-step page and CMS publ
   assert.deepEqual(await client.changePageNow({ action: "create", siteId: target.siteId, locale: "ja", title: "New Page", path: "/new-page" }, "catalog-v1"), {
     status: "applied", page: { siteId: target.siteId, pageId: "new-page", locale: "ja", title: "New Page", path: "/new-page" }
   });
+  // 応答の項目は呼び出し元が定義で読む。言語と警告が無い古い応答は空として読む（#528）。
   assert.deepEqual(await client.publishCmsItemNow({ siteId: target.siteId, collectionId: "posts", itemId: "entry-1" }, "v1", operationId), {
-    status: "published", operationId
+    status: "published", operationId, item: { id: "entry-1", version: "v1", status: "published", futureItemField: true }, locales: [], warnings: []
+  });
+});
+
+test("shared editing client returns the published languages and why English was not published", async () => {
+  const operationId = "123e4567-e89b-42d3-a456-426614174000";
+  const item = { id: "entry-1", version: "v1", status: "published" };
+  const warning = { code: "translation-incomplete", message: "訳の無い欄があります。英語は公開せず、日本語だけを公開しました。", fieldIds: ["title"] };
+  const client = createPageEditingApiClient({ origin: "https://host.example", siteId: target.siteId,
+    fetch: async () => Response.json({ status: "published", operationId, item, locales: ["ja", "not a locale", 3],
+      warnings: [warning, { code: 1, message: "ignored" }, { code: "future", message: "残す", futureField: true }] }) });
+  assert.deepEqual(await client.publishCmsItemNow({ siteId: target.siteId, collectionId: "posts", itemId: "entry-1" }, "v1", operationId), {
+    status: "published", operationId, item, locales: ["ja"], warnings: [warning, { code: "future", message: "残す" }]
   });
 });
 

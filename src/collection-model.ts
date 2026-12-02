@@ -119,7 +119,8 @@ export type CollectionListResult = { readonly status: "ready"; readonly collecti
 export type CollectionItemResult = { readonly status: "ready"; readonly item: CollectionItem } | CollectionNotFound | CollectionForbidden;
 export type CollectionCreateResult = { readonly status: "created"; readonly item: CollectionItem } | CollectionNotFound | CollectionForbidden;
 export type CollectionSaveResult = { readonly status: "saved"; readonly item: CollectionItem } | CollectionConflict | CollectionInvalid | CollectionNotFound | CollectionForbidden;
-export type CollectionPublishResult = { readonly status: "published" | "publishing"; readonly item: CollectionItem } | CollectionConflict | CollectionInvalid | CollectionNotFound | CollectionForbidden;
+/** `notice` は公開に添える知らせ（例: 訳を出さなかった理由）。公開は済んでいる。 */
+export type CollectionPublishResult = { readonly status: "published" | "publishing"; readonly item: CollectionItem; readonly notice?: string } | CollectionConflict | CollectionInvalid | CollectionNotFound | CollectionForbidden;
 export type CollectionRemoveResult = { readonly status: "removed" } | CollectionConflict | CollectionInvalid | CollectionNotFound | CollectionForbidden;
 /** reorder・bulk の応答。items は操作の後（conflict は今）の一覧で、画面はこれで一覧を置き換える。 */
 export type CollectionListChangeResult =
@@ -578,7 +579,10 @@ export function parseCollectionPublishResult(input: unknown, definition: Collect
   if (shared) return shared;
   if (value.status === "invalid") return parseErrors(value, "publish");
   if (value.status !== "published" && value.status !== "publishing" && value.status !== "conflict") fail("publish.status", "invalid status");
-  return { status: value.status, item: withItem(value, definition, expectedItemId, "publish") };
+  if (value.status === "conflict" || value.notice === undefined) return { status: value.status, item: withItem(value, definition, expectedItemId, "publish") };
+  const { notice, ...rest } = value;
+  if (typeof notice !== "string" || !notice || notice.length > 1000) fail("publish.notice", "invalid notice");
+  return { status: value.status, item: withItem(rest, definition, expectedItemId, "publish"), notice };
 }
 
 export function parseCollectionRemoveResult(input: unknown, definition: CollectionDefinition, expectedItemId?: string): CollectionRemoveResult {

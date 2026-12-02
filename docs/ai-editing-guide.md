@@ -62,7 +62,7 @@ niho-edit --studio --origin https://studio.example --site site-id apply home --l
 公開の入口は、GUI と同じく2つです。
 
 - **サイトの公開**（`publish`）: サイトの未公開の変更（ページの本文・URL・公開範囲、共通スタイル、SEO・公開許可、転送、ドメインに合わせた HTML）をまとめて公開します。他の編集者の下書きも含めて `changes` の全件が出ます。ページ単位の公開はありません。
-- **CMS 項目の公開**（[`cms-publish`](studio-cli.md#studio-native-cms)）: 項目ごとに公開します。サイトの公開には含まれません。公開はその要求の中で完了します。
+- **CMS 項目の公開**（[`cms-publish`](studio-cli.md#studio-native-cms)）: 項目ごとに公開します。日本語と、英語の訳がそろっていれば英語も1回で公開します（英語が無ければ日本語だけを公開し、理由を `warnings` で返す）。英語だけの公開と予約公開はありません。サイトの公開には含まれません。公開はその要求の中で完了します。
 
 ```sh
 niho-edit --studio --origin https://studio.example --site site-id changes
