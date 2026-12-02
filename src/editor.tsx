@@ -1863,6 +1863,7 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
     : resolvePageStylesForEditor(detachRemovedSiteStyles(rawDocument, session?.siteStyles ?? {}, activeSiteStyles), activeSiteStyles)) : undefined,
   [rawDocument, master, activeSiteStyles, siteStylesReady, session?.siteStyles]);
   const documentKey = document ? JSON.stringify([document.siteId, document.pageId, document.locale, masterId]) : "";
+  const [cmsPanelKey, setCmsPanelKey] = useState("");
   const selection = document ? pathForNodeId(document, selectedId) : null;
   const entries = useMemo(() => document ? walkNodes(document) : [], [document]);
   const nodesById = useMemo(() => new Map(entries.flatMap((entry) => entry.node.type === "text" ? [] : [[entry.node.id, entry] as const])), [entries]);
@@ -2665,8 +2666,10 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
           <option value="element" disabled={!node}>要素</option><option value="page">{masterId || isSiteComponent ? "コンポーネント" : "ページ"}</option><option value="site">サイト</option>{targetMode && <option value="localization">翻訳</option>}
         </select></label><PanelToggle side="right" open onClick={() => setRightPanelOpen(false)} />
       </div>
-      {adapter.cmsBindings && session?.cmsBindings !== undefined && document && !masterId && !targetMode && !isSiteComponent && !historyMode &&
-        <CmsBindingsPanel key={documentKey} adapter={adapter.cmsBindings} target={session.target} document={document} version={session.version}
+      {/* CMS は、CMS を使っているページ（テンプレート・一覧）でだけ常に出す。使っていないページでは「ページ」を開いたときだけ出し、開いた後は残す。 */}
+      {adapter.cmsBindings && session?.cmsBindings !== undefined && document && !masterId && !targetMode && !isSiteComponent && !historyMode
+        && (session.cmsBindings !== null || inspector === "page" || cmsPanelKey === documentKey) &&
+        <CmsBindingsPanel key={documentKey} onOpen={() => setCmsPanelKey(documentKey)} adapter={adapter.cmsBindings} target={session.target} document={document} version={session.version}
           saved={session.cmsBindings} {...(page?.path === undefined ? {} : { path: page.path })}
           {...(node?.type === "element" ? { selectedNode: node.id } : {})} disabled={editBlocked || hasInput}
           insertTemplate={() => {
