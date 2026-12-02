@@ -453,14 +453,27 @@ test("published image candidates stop at the image's own width when the asset re
   assert.deepEqual(widths("unknown"), [320, 640, 960, 1280, 1920, 2560], "without a known width the candidates stay as before");
 });
 
-test("Studio uploads record the size of AVIF images too", () => {
-  const avif = new Uint8Array(96);
-  const ascii = (offset, text) => [...text].forEach((character, index) => { avif[offset + index] = character.charCodeAt(0); });
-  const box = (offset, width, height) => { ascii(offset, "ispe"); new DataView(avif.buffer).setUint32(offset + 8, width); new DataView(avif.buffer).setUint32(offset + 12, height); };
-  new DataView(avif.buffer).setUint32(0, 24); ascii(4, "ftypavif");
-  box(40, 160, 90); box(64, 1600, 900);
-  assert.deepEqual(readImageDimensions(avif, "image/avif"), { width: 1600, height: 900 }, "the largest image (not the thumbnail) is the main one");
-  assert.equal(readImageDimensions(avif.subarray(0, 32), "image/avif"), null);
+test("Studio uploads record the size of the primary AVIF image", () => {
+  const u32 = (value) => [value >>> 24 & 255, value >>> 16 & 255, value >>> 8 & 255, value & 255], u16 = (value) => [value >>> 8 & 255, value & 255];
+  const box = (type, body) => [...u32(8 + body.length), ...[...type].map((character) => character.charCodeAt(0)), ...body];
+  const full = (type, body, version = 0, flags = 0) => box(type, [version, flags >>> 16 & 255, flags >>> 8 & 255, flags & 255, ...body]);
+  const ispe = (width, height) => full("ispe", [...u32(width), ...u32(height)]);
+  const avif = (primary) => new Uint8Array([
+    ...box("ftyp", [..."avif"].map((character) => character.charCodeAt(0)).concat(u32(0))),
+    ...full("meta", [
+      ...full("pitm", u16(primary)),
+      ...box("iprp", [
+        ...box("ipco", [...ispe(1600, 900), ...ispe(4000, 3000)]),
+        // item 1 → ispe 1（1600×900）、item 2（透明度などの補助）→ ispe 2（4000×3000）
+        ...full("ipma", [...u32(2), ...u16(1), 1, 0x81, ...u16(2), 1, 0x02])
+      ])
+    ]),
+    ...box("mdat", [...[..."ispe"].map((character) => character.charCodeAt(0)), 0, 0, 0, 0, ...u32(9999), ...u32(9999)])
+  ]);
+  assert.deepEqual(readImageDimensions(avif(1), "image/avif"), { width: 1600, height: 900 }, "the primary item's size, not the largest one");
+  assert.deepEqual(readImageDimensions(avif(2), "image/avif"), { width: 4000, height: 3000 });
+  assert.equal(readImageDimensions(avif(3), "image/avif"), null, "an unknown primary item has no size");
+  assert.equal(readImageDimensions(avif(1).subarray(0, 40), "image/avif"), null);
 });
 
 test("Studio upload sizes are looked up by their public URL and by their site path", async () => {
