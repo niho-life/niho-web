@@ -4,11 +4,11 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
 const bundle = await build({
-  stdin: { contents: 'export { prepareManagedCmsStaticRoutes } from "./studio/managed-cms-static.ts"; export { managedCmsItemRouteKey } from "./studio/managed-page-publication.ts";',
+  stdin: { contents: 'export { prepareManagedCmsStaticRoutes } from "./studio/managed-cms-static.ts"; export { managedCmsCollectionKey, managedCmsItemRouteKey } from "./studio/managed-page-publication.ts";',
     resolveDir: fileURLToPath(new URL("..", import.meta.url)) },
   bundle: true, format: "esm", platform: "node", target: "node22", write: false
 });
-const { managedCmsItemRouteKey, prepareManagedCmsStaticRoutes } =
+const { managedCmsCollectionKey, managedCmsItemRouteKey, prepareManagedCmsStaticRoutes } =
   await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
 
 const fields = [{ fieldId: "title", type: "text", label: "題名" }, { fieldId: "slug", type: "text", label: "slug" }];
@@ -32,7 +32,7 @@ const rendered = async (prepared) => {
   return routes;
 };
 const paths = (routes) => routes.map(({ path }) => path).sort();
-const detailRoutes = (collections, items) => ({ collections: new Set(collections),
+const detailRoutes = (collections, items) => ({ collections: new Set(collections.map((id) => managedCmsCollectionKey("ja", id))),
   items: new Map(Object.entries(items).map(([itemId, path]) => [managedCmsItemRouteKey("ja", itemId === "walk" ? "circles" : "posts", itemId), path])) });
 
 test("a site without detail templates keeps every generic CMS route", async () => {
@@ -82,4 +82,21 @@ test("a selective rebuild decides only the routes it rebuilds and keeps the rest
   // CMS を公開した言語では、どの一覧も作り直さなくても入口を新しい release の目印にする。
   const marker = await prepare({ previousRoutes, includeRoute: () => false, updatedLocale: "ja" });
   assert.deepEqual(paths(await rendered(marker)), ["/cms"]);
+});
+
+test("a template in one language leaves another language's generic list while its items stay generic", async () => {
+  const english = { ...snapshot, releaseId: "release-en", locale: "en", schema: { collections: snapshot.schema.collections
+    .map((collection) => ({ ...collection, pathPrefix: collection.pathPrefix.replace("/cms/", "/en/cms/") })) }, items: [
+    { collectionId: "posts", itemId: "one", path: "/en/cms/posts/one", values: { title: "One", slug: "one" } }
+  ] };
+  const englishPaths = (prepared) => rendered(prepared).then((routes) => paths(routes.filter(({ locale }) => locale === "en")));
+  const japaneseTemplate = detailRoutes(["posts"], { one: "/articles/one", two: "/articles/two" });
+  const kept = await prepare({ snapshots: [snapshot, english], detailRoutes: japaneseTemplate });
+  assert.deepEqual(await englishPaths(kept), ["/en/cms", "/en/cms/circles", "/en/cms/posts", "/en/cms/posts/one"],
+    "English items without an English template keep their generic list");
+  assert.equal(kept.redirects.some(({ locale }) => locale === "en"), false);
+
+  // 別の言語のテンプレートに譲り、その言語に汎用の詳細が残らない collection は、空の一覧も出さない。
+  const empty = await prepare({ snapshots: [snapshot, { ...english, items: [] }], detailRoutes: japaneseTemplate });
+  assert.deepEqual(await englishPaths(empty), ["/en/cms", "/en/cms/circles"]);
 });

@@ -345,7 +345,7 @@ function publicationPaths(target: ManagedPagePublicationTarget): string[] {
 }
 
 export type ManagedCmsDetailRoutes = {
-  /** 公開する詳細テンプレートを持つ collection。 */
+  /** 公開する詳細テンプレートを持つ collection。`managedCmsCollectionKey` で言語ごとに持つ。 */
   readonly collections: ReadonlySet<string>;
   /** `managedCmsItemRouteKey` ごとの詳細ページの公開パス。 */
   readonly items: ReadonlyMap<string, string>;
@@ -353,6 +353,7 @@ export type ManagedCmsDetailRoutes = {
 
 export const managedCmsItemRouteKey = (locale: string, collectionId: string, itemId: string) =>
   `${locale}\u0000${collectionId}\u0000${itemId}`;
+export const managedCmsCollectionKey = (locale: string, collectionId: string) => `${locale}\u0000${collectionId}`;
 
 /**
  * 公開する詳細テンプレートと、それが表す CMS 項目の URL。CMS の汎用 route（`/cms/...`）はこの URL に譲る。
@@ -363,7 +364,7 @@ export function managedCmsDetailRoutes(targets: readonly ManagedPagePublicationT
   for (const target of targets) {
     const detail = target.public ? target.bindings?.detail : undefined;
     if (!detail || !target.cmsSnapshot) continue;
-    collections.add(detail.collectionId);
+    collections.add(managedCmsCollectionKey(target.locale, detail.collectionId));
     for (const item of target.cmsSnapshot.items) {
       const path = detailItemPath(target, item);
       const key = managedCmsItemRouteKey(target.locale, item.collectionId, item.itemId);
