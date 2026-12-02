@@ -30,7 +30,8 @@ test("public release allows pending known Studio-only migrations but blocks requ
   assert.deepEqual(classifyPublicReleaseMigrations([
     "0022_managed_site_redirect_versions.sql", "0024_managed_one_step_publish.sql",
     "0025_managed_site_imports.sql", "0026_managed_site_styles.sql", "0027_managed_site_publication_history_details.sql",
-    "0028_managed_site_assets.sql", "0029_site_migration_import_grant.sql", "0030_translation_provenance.sql"
+    "0028_managed_site_assets.sql", "0029_site_migration_import_grant.sql", "0030_translation_provenance.sql",
+    "0032_managed_site_asset_metadata.sql"
   ]), { required: [], unknown: [] });
   assert.deepEqual(classifyPublicReleaseMigrations([
     "0021_managed_page_sources.sql", "0022_managed_site_redirect_versions.sql"
