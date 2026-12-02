@@ -73,7 +73,7 @@ export function publicResourceSource(value: unknown, parentOrigin: string, allow
 }
 
 export async function managedPublicHead({
-  measurementId = null, scriptUrls = [], frameSources = [], imageSources = [], mediaSources = [], fontSources = [], inlineStyles = false, resolveEmbed = false
+  measurementId = null, scriptUrls = [], frameSources = [], imageSources = [], mediaSources = [], fontSources = [], styleSources = [], inlineStyles = false, resolveEmbed = false
 }: {
   measurementId?: string | null;
   scriptUrls?: readonly URL[];
@@ -81,6 +81,8 @@ export async function managedPublicHead({
   imageSources?: Iterable<string>;
   mediaSources?: Iterable<string>;
   fontSources?: readonly string[];
+  /** 外部 CSS の source（版付きの書体 CSS なら 'self'）。 */
+  styleSources?: readonly string[];
   inlineStyles?: boolean;
   resolveEmbed?: boolean;
 } = {}) {
@@ -94,7 +96,7 @@ export async function managedPublicHead({
     csp: [
       "default-src 'none'",
       directive("script-src", [...scriptUrls.map(({ href }) => href), ...(analytics?.scriptSources ?? [])]),
-      directive("style-src", inlineStyles ? ["'unsafe-inline'"] : []),
+      directive("style-src", [...styleSources, ...(inlineStyles ? ["'unsafe-inline'"] : [])]),
       directive("img-src", [...imageSources, ...(analytics?.imageSources ?? [])]),
       directive("media-src", mediaSources), directive("font-src", fontSources), directive("frame-src", frameSources),
       directive("connect-src", [...(resolveEmbed ? ["'self'"] : []), ...(analytics?.connectSources ?? [])]),
@@ -264,8 +266,9 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
     document: rendered,
     assets,
     imageHints,
-    head: (measurementId: string | null, fontSources?: readonly string[]) => managedPublicHead({
+    head: (measurementId: string | null, fontSources?: readonly string[], styleSources?: readonly string[]) => managedPublicHead({
       measurementId, scriptUrls, frameSources: frames, imageSources: images, mediaSources: media, ...(fontSources ? { fontSources } : {}),
+      ...(styleSources ? { styleSources } : {}),
       inlineStyles: true, resolveEmbed: managedEmbed
     })
   };
