@@ -69,7 +69,7 @@ SEO settings の `robotsPolicy: "noindex"` はページの robots meta、`X-Robo
 
 トップ以外の公開ページの `BreadcrumbList` は、同じ言語のホーム、URL の上位階層にある公開ページ、表示中のページを順に並べる。名前にはサイト名、ページ一覧名、CMS 詳細では項目から解決した title を使う。CMS 詳細の直上には、詳細の `basePath` にある一覧ページを使う。サイト全体を `noindex` にした検証用の公開では祖先に noindex ページも含める。通常の公開では noindex の祖先を外し、2項目以上あるときに出力する。
 
-ページの CSP には、そのページで使う承認済みリソースの origin と必要な専用 JavaScript の URL を入れる。外部画像（`srcSet`、動画の poster、favicon、OG画像を含む）と外部動画は `resourceOrigins` に登録されたものだけが HTML に出る。CMS の一覧・詳細でも、公開素材 manifest と同じ許可リストを照合する。書体は文書で指定されたファミリー名を使う。文書に書体ファイルの URL を指定する入口はない。書体ファイルは、サイト共通スタイルの `fonts` に定義し、ページが使う family のものだけを `resourceOrigins` の範囲で取得する（[サイト共通スタイル契約](site-styles-contract.md#web-フォントfonts)）。
+ページの CSP には、そのページで使う承認済みリソースの origin と必要な専用 JavaScript の URL を入れる。外部画像（`srcSet`、動画の poster、favicon、OG画像を含む）と外部動画は `resourceOrigins` に登録されたものだけが HTML に出る。CMS の一覧・詳細でも、公開素材 manifest と同じ許可リストを照合する。書体は文書で指定されたファミリー名を使う。文書に書体ファイルの URL を指定する入口はない。書体ファイルは、サイト共通スタイルの `fonts` に定義し、`resourceOrigins` の範囲の定義を版付きの外部 CSS にまとめて、その family を使うページだけが読む（[サイト共通スタイル契約](site-styles-contract.md#web-フォントfonts)）。
 
 GA4 の測定 ID を設定したページだけ、Google タグの公式の CSP 指定に合わせて計測用の接続先を許可する（`script-src` に `*.googletagmanager.com`、`img-src` に `*.google-analytics.com`・`*.googletagmanager.com`、`connect-src` に `*.google-analytics.com`・`*.analytics.google.com`・`analytics.google.com`・`*.googletagmanager.com`）。Google タグは測定 ID ごとに送信先の host を変えるため、一部だけを許可すると、その測定 ID の計測が CSP で止まる。標準操作の runtime と NIHO フォームの runtime は別々に必要なページでだけ読み込む。NIHO フォームは iframe 内で送信し、親ページの CSP は `form-action 'none'` を維持する。[ManagedEmbed の保存・公開契約](managed-embed-contract.md)
 
@@ -124,7 +124,7 @@ Studio の固定ページ設定では `localBusiness`・`faqPage`・`place` も�
 
 Studio の CMS 一覧は、現在の定義と項目の値が公開版と一致する項目を「公開中」と表示する。同じ値を保存し直した場合も、表示と未公開の変更一覧が一致する。CMS の定義が変わったときは、新しい定義での公開が必要な項目を「変更あり」と表示する。
 
-GUI の「公開する」と CLI の `cms.publish-now` は、ページの公開と同じく公開要求の中で反映まで終えます（最大500項目の release も同じ）。反映できなかった公開だけが outbox に残り、Cron が再試行します。GUI は反映待ちと完了を公開ボタンの近くに出し、完了まで状態を読み直します。項目の値は、本文をリッチテキスト、選択肢と参照を名前、タグを札、日時を日付と時刻で編集します。本文への画像の追加は未対応で、画像は画像の欄から選びます。
+GUI の「公開する」と CLI の `cms.publish-now` は、ページの公開と同じく公開要求の中で反映まで終えます（最大500項目の release も同じ）。反映できなかった公開だけが outbox に残り、Cron が再試行します。GUI は反映待ちと完了を公開ボタンの近くに出し、完了まで状態を読み直します。項目の値は、本文をリッチテキスト、選択肢と参照を名前、タグを札、日時を日付と時刻で編集します。本文への画像の追加は未対応で、画像は画像の欄から選びます。オーナーは「コレクションの設定」で、コレクションの名前・一覧の URL・並び順・タイトルと項目の URL と一覧の説明に使う欄、フィールドの名前・種類・必須・補足・種類ごとの設定を編集し、「定義を保存」の1回で反映します。全項目を新しい定義へ移せないときだけ理由と入力欄を出し、削除や種類の変更で値が消える・変わるフィールドは保存ボタンの近くに出します。API キー・表示位置・選択肢 ID・利用できる操作・画像の欄などは GUI に出さず、保存しても値を保ちます（変えるときは CLI の `cms-schema-save`）。
 
 CLI からの項目公開は `cms.publish-now` に項目版と operation ID を渡す1要求で受領します。同じ actor・ID・入力の再送は同じ受領結果を返します。`cms.operation-status` は公開ジョブの結果を返します。公開予約・複数項目の選択・定義移行は CMS v2 の各操作で扱います。
 

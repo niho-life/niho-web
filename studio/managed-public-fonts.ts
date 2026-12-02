@@ -42,24 +42,66 @@ function usedFontFamilies(document: PageDocument, siteStyles: SiteStyles | undef
   return families;
 }
 
+export type ManagedFontStylesheet = {
+  /** 公開物の CSS の sha256。配信 path と保存 key の両方に使う。 */
+  readonly digest: string;
+  readonly css: string;
+  /** 小文字の family 名ごとの、font-src に許可するディレクトリ（末尾 "/"）。 */
+  readonly families: ReadonlyMap<string, readonly string[]>;
+};
+
+/** 公開 Worker が返す、版付きの書体 CSS の path（公開 prefix の下）。 */
+export const MANAGED_FONT_STYLESHEET_PATH = /^\/_niho\/fonts-([0-9a-f]{64})\.css$/u;
+export const managedFontStylesheetPath = (digest: string) => `/_niho/fonts-${digest}.css`;
+export const managedFontStylesheetKey = (siteId: string, digest: string) => `managed-sites/${siteId}/artifacts/${digest}.css`;
+
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+const stylesheets = new WeakMap<readonly unknown[], Map<string, Promise<ManagedFontStylesheet | null>>>();
 /**
- * Site の fonts のうち、ページ（枠を含む）が使う family の定義だけを @font-face にする。
- * URL は公開設定で許可した origin の HTTPS に限り、font-src にはそのディレクトリだけを許可する。
+ * Site の fonts のうち、公開設定で許可した origin の HTTPS URL を持つ定義を、サイト共通の1つの CSS にする。
+ * ページの HTML には書かず、版付きの外部 CSS としてページ間で cache させる。定義が無ければ null。
  */
-export function managedPublicFonts(document: PageDocument, siteStyles: SiteStyles | undefined, allowedOrigins: readonly string[]): { css: string; sources: string[] } {
-  const faces = siteStyles?.fonts ?? [];
-  if (!faces.length) return { css: "", sources: [] };
-  const families = usedFontFamilies(document, siteStyles);
-  const rules: string[] = [], directories = new Set<string>();
-  for (const face of faces) {
-    if (!families.has(face.family.toLowerCase())) continue;
-    const sources = face.sources.flatMap((source) => {
-      const directory = allowedFontDirectory(source.url, allowedOrigins);
-      if (!directory) return [];
-      directories.add(directory);
-      return [source];
-    });
-    if (sources.length) rules.push(siteFontFaceCss({ ...face, sources }));
+export function managedFontStylesheet(siteStyles: SiteStyles | undefined, allowedOrigins: readonly string[]): Promise<ManagedFontStylesheet | null> {
+  const faces = siteStyles?.fonts;
+  if (!faces?.length) return Promise.resolve(null);
+  const key = allowedOrigins.join(" ");
+  let byOrigins = stylesheets.get(faces);
+  if (!byOrigins) stylesheets.set(faces, byOrigins = new Map());
+  let result = byOrigins.get(key);
+  if (!result) {
+    result = (async () => {
+      const rules: string[] = [], families = new Map<string, Set<string>>();
+      for (const face of faces) {
+        const directories = new Set<string>();
+        const sources = face.sources.filter((source) => {
+          const directory = allowedFontDirectory(source.url, allowedOrigins);
+          if (directory) directories.add(directory);
+          return !!directory;
+        });
+        if (!sources.length) continue;
+        rules.push(siteFontFaceCss({ ...face, sources }));
+        const family = face.family.toLowerCase();
+        families.set(family, new Set([...(families.get(family) ?? []), ...directories]));
+      }
+      if (!rules.length) return null;
+      const css = rules.join("\n");
+      return { digest: await sha256Hex(css), css, families: new Map([...families].map(([family, directories]) => [family, [...directories]])) };
+    })();
+    byOrigins.set(key, result);
   }
-  return { css: rules.join(""), sources: [...directories] };
+  return result;
+}
+
+/**
+ * ページ（枠を含む）が参照する書体 CSS の family の、font-src に許可するディレクトリ。
+ * 空ならページは CSS を読まない。CSS はサイト共通でも、CSP はページが使う family の分だけを開ける。
+ */
+export function managedFontSourcesForPage(document: PageDocument, siteStyles: SiteStyles | undefined, stylesheet: ManagedFontStylesheet): string[] {
+  const sources = new Set<string>();
+  for (const family of usedFontFamilies(document, siteStyles)) for (const source of stylesheet.families.get(family) ?? []) sources.add(source);
+  return [...sources];
 }
