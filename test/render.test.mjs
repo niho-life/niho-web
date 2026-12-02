@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { publicNodeClass, publicNodeSelector } from "./public-selector.mjs";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createElement } from "react";
@@ -21,8 +22,10 @@ test("React server rendering and Astro HTML helper produce the same initial cont
   assert.ok(html.includes(`data-nw-scope="${pageScope(fixture)}" data-nw-key="${pageScopeKey(fixture)}" lang="ja-JP"`));
   assert.deepEqual(parsePageScope(pageScope(fixture)), { siteId: fixture.siteId, pageId: fixture.pageId, locale: fixture.locale, revision: fixture.revision });
   assert.ok(html.includes("<style data-nw-style="));
-  assert.ok(html.includes(`[data-nw-key="${pageScopeKey(fixture)}"] [data-nw-owner="${pageScopeKey(fixture)}"][data-nw-node="hero"]`));
-  assert.ok(!html.includes(`[data-nw-owner="${pageScope(fixture)}"]`), "the long scope name is not repeated per node");
+  // 公開出力はノードを class で選び、owner 属性を出さない。
+  assert.ok(html.includes(`${publicNodeSelector(fixture, "hero")}{`));
+  assert.ok(html.includes(`data-nw-node="hero" class="${publicNodeClass(fixture, "hero")}"`));
+  assert.ok(!html.includes("data-nw-owner"), "published HTML does not repeat an owner attribute per node");
   assert.ok(html.includes("padding:var(--nw-space)"));
 });
 
@@ -129,15 +132,18 @@ test("void media elements have accessible image attributes and no children", () 
   assert.ok(!html.includes("</img>"));
 });
 
-test("nested document nodes carry their own CSS owner rather than the ancestor scope", () => {
+test("nested document nodes carry their own CSS class rather than the ancestor scope", () => {
   const inner = { ...structuredClone(fixture), pageId: "inner" };
   const outer = structuredClone(fixture);
   outer.body.push({ type: "component", id: "nested", block: "NestedPage", props: {} });
   const html = renderPageToHtml(outer, { NestedPage: { props: {}, component: () => createElement(PageRenderer, { document: inner }) } });
   const outerScope = pageScopeKey(outer), innerScope = pageScopeKey(inner);
   assert.notEqual(outerScope, innerScope);
-  assert.ok(html.includes(`data-nw-node="heading" data-nw-owner="${innerScope}"`));
-  assert.ok(html.includes(`[data-nw-key="${outerScope}"] [data-nw-owner="${outerScope}"][data-nw-node="hero"]`));
+  // 入れ子の文書のノードは、その文書の別名から作る class を持ち、外側の文書の規則に当たらない。
+  assert.ok(html.includes(`data-nw-node="heading" class="${publicNodeClass(inner, "heading")}"`));
+  assert.notEqual(publicNodeClass(inner, "heading"), publicNodeClass(outer, "heading"));
+  assert.ok(publicNodeClass(inner, "heading").startsWith(`${innerScope}-`));
+  assert.ok(html.includes(`${publicNodeSelector(outer, "hero")}{`));
 });
 
 const imageDocument = () => {
@@ -158,7 +164,7 @@ test("asset images render resolved URLs with intrinsic size and omit or mark unr
   assert.ok(sized.includes('width="300"')); assert.ok(!sized.includes("height="));
   assert.ok(!html.includes('data-nw-node="lost"'));
   const placeholder = renderToString(createElement(PageRenderer, { document: doc, assets: seaAssets, missingAssets: "placeholder" }));
-  assert.match(placeholder, /<span data-nw-node="lost" data-nw-owner="[^"]+" data-nw-missing-asset="" role="img" aria-label="画像を表示できません"><\/span>/);
+  assert.match(placeholder, /<span data-nw-node="lost" class="[^"]+" data-nw-missing-asset="" role="img" aria-label="画像を表示できません"><\/span>/);
   assert.ok(!renderPageToHtml(doc).includes("<img"));
 });
 

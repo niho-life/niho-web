@@ -1,9 +1,14 @@
 import { resolvePageLink } from "./presentation-links.js";
 import { resolvePageStyles, type SiteStyles } from "./site-styles.js";
-import { createElement, Fragment, memo, useMemo, useRef, type ComponentType, type CSSProperties, type ReactElement, type ReactNode } from "react";
+import { createContext, createElement, Fragment, memo, useContext, useMemo, useRef, type ComponentType, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import type { BlockContract, CarouselBinding, PageDocument, PageNode, PublicImageRenderHints, PublicPropValue, SitePresentation, SitePresentationExternalFrame, SitePresentationHostView, SitePresentationOverlay } from "./types.js";
 import { parsePageDocument } from "./document.js";
-import { canvasNodeStyleValues, canvasTokenStyleValues, cssForDocument, pageScope, pageScopeKey, resolveViewportHeightUnits, sameCanvasCssShape } from "./css.js";
+import { canvasNodeStyleValues, canvasTokenStyleValues, cssForDocument, nodeClassNames, pageScope, pageScopeKey, resolveViewportHeightUnits, sameCanvasCssShape } from "./css.js";
+/**
+ * @internal 編集画面のキャンバスの中では true。ホストが自分の表示部品で PageRenderer を描いても、
+ * ノードに data-nw-owner を出し、CSS も属性で選ぶ（エディタの選択・編集の境界が owner を使うため）。
+ */
+export const NodeOwnerAttributesContext = createContext(false);
 import { parseResolvedAssets, resolvedAsset, type ResolvedAssetMap } from "./assets.js";
 import { cssForValidatedSitePresentation, parseSitePresentation, presentationLayoutDocument, sitePresentationHostViewKey } from "./presentation.js";
 import { editorRendererToken, editorRendererTokenProp } from "./editor-renderer-token.js";
@@ -158,8 +163,13 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
   const carousels = useMemo(() => nativeCarousels(document.body), [document.body]);
   // ノードの data-nw-owner と CSS の selector は scope 名の短い別名（根の data-nw-key）を使う。
   const scope = pageScopeKey(document);
+  // 公開出力はノードを class で選び、owner 属性を出さない。キャンバス（ホストの表示部品で描く場合を含む）は
+  // 選択・編集の境界に owner を使う。
+  const ownerAttributes = useContext(NodeOwnerAttributesContext);
+  const classes = canvas || ownerAttributes ? undefined : nodeClassNames(document);
+  const owned = (nodeId: string): Record<string, string> => classes ? { className: classes.get(nodeId)! } : { "data-nw-owner": scope };
   const text = publicRenderText(document.locale);
-  const context = [blocks, assets, missingAssets, scope, document.locale, document.textStyles, overlayBindings, hostViews, hostViewBinding, hostViewMode, externalFramePolicy, blankEmbeds, canvas, links, carousels, imageHints] as const;
+  const context = [blocks, assets, missingAssets, scope, classes, document.locale, document.textStyles, overlayBindings, hostViews, hostViewBinding, hostViewMode, externalFramePolicy, blankEmbeds, canvas, links, carousels, imageHints] as const;
   const videoReady = (node: PageNode | undefined): boolean => node?.type === "element" && node.tag === "video" &&
     (typeof node.attrs?.src === "string" || !!node.asset && !!resolvedAsset(assets, node.asset));
   const render = (node: PageNode, videoInteraction?: VideoInteractionChild, index = 0): ReactElement => createElement(MemoizedPageNode, {
@@ -178,16 +188,16 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
       const definition = blocks[node.block]!;
       if (candidates.length && hostViewMode !== "off" && (hostViewMode === "prefer" || !definition?.component)) {
         const view = candidates.find((candidate) => sitePresentationHostViewKey(candidate.block, candidate.props) === sitePresentationHostViewKey(node.block, node.props));
-        if (view) return createElement("div", { key: node.id, "data-nw-node": node.id, "data-nw-owner": scope, "data-nw-block": node.block, "data-nw-host-view": view.id, ...(canvasStyle ? { style: canvasStyle } : {}) },
+        if (view) return createElement("div", { key: node.id, "data-nw-node": node.id, ...owned(node.id), "data-nw-block": node.block, "data-nw-host-view": view.id, ...(canvasStyle ? { style: canvasStyle } : {}) },
           createElement(PageRenderer, { document: view.document, assets, missingAssets, hostViewBinding: view, hostViewMode: "off", overlayBindings, ...(links ? { links } : {}), ...(externalFramePolicy ? { externalFramePolicy } : {}), ...(blankEmbeds ? { blankEmbeds } : {}), ...(canvas ? { canvas } : {}) }));
         if (!canvas) throw new Error(`Registered host view is missing for block props: ${node.block}`);
       }
       if (!definition?.component) {
-        if (canvas) return createElement("div", { key: node.id, "data-nw-node": node.id, "data-nw-owner": scope, "data-nw-block": node.block, "data-nw-missing-host-view": "", role: "status", ...(canvasStyle ? { style: canvasStyle } : {}) }, "このブロックの表示例はありません");
+        if (canvas) return createElement("div", { key: node.id, "data-nw-node": node.id, ...owned(node.id), "data-nw-block": node.block, "data-nw-missing-host-view": "", role: "status", ...(canvasStyle ? { style: canvasStyle } : {}) }, "このブロックの表示例はありません");
         throw new Error(`Registered block has no React component: ${node.block}`);
       }
       // 枠の属性や style をブロックの props へ混ぜない。
-      return createElement("div", { key: node.id, "data-nw-node": node.id, "data-nw-owner": scope, "data-nw-block": node.block, ...(canvasStyle ? { style: canvasStyle } : {}) }, createElement(definition.component, node.props));
+      return createElement("div", { key: node.id, "data-nw-node": node.id, ...owned(node.id), "data-nw-block": node.block, ...(canvasStyle ? { style: canvasStyle } : {}) }, createElement(definition.component, node.props));
     }
     const attrs = { ...node.attrs };
     if (node.tag === "img" && imageHints?.[node.id]) Object.assign(attrs, imageHints[node.id]);
@@ -229,24 +239,24 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
     if (closes) attrs["data-nw-overlay-close"] = closes.id;
     if (node.asset) {
       const resolved = resolvedAsset(assets, node.asset);
-      if (!resolved) return missingAssets === "placeholder" ? createElement("span", { key: node.id, "data-nw-node": node.id, "data-nw-owner": scope, "data-nw-missing-asset": "", role: node.tag === "img" ? "img" : "status", ...(canvasStyle ? { style: canvasStyle } : {}),
+      if (!resolved) return missingAssets === "placeholder" ? createElement("span", { key: node.id, "data-nw-node": node.id, ...owned(node.id), "data-nw-missing-asset": "", role: node.tag === "img" ? "img" : "status", ...(canvasStyle ? { style: canvasStyle } : {}),
         "aria-label": node.tag === "img" ? typeof attrs.alt === "string" && attrs.alt ? attrs.alt : "画像を表示できません" : "動画を表示できません" }) : null;
       attrs.src = resolved.src;
       // 寸法を持たない画像にだけ付け、レイアウトのずれを防ぐ。
       if (node.tag === "img" && attrs.width === undefined && attrs.height === undefined && resolved.width !== undefined && resolved.height !== undefined) { attrs.width = resolved.width; attrs.height = resolved.height; }
     }
-    if (node.icon) return createElement("span", { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope }, iconGlyph(node.icon));
+    if (node.icon) return createElement("span", { ...attrs, key: node.id, "data-nw-node": node.id, ...owned(node.id) }, iconGlyph(node.icon));
     // trusted presentation binding は従来どおり空div置換を優先し、標準embedのpolicyへ混ぜない。
     if (node.embed && !hostViewBinding?.externalFrames?.some((candidate) => candidate.nodeId === node.id)) {
-      if (!node.embed.source) return missingAssets === "placeholder" ? createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope,
+      if (!node.embed.source) return missingAssets === "placeholder" ? createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, ...owned(node.id),
         "data-nw-empty-embed": node.embed.provider, role: "status" }, node.embed.provider === "blank" ? "承認済みの埋め込みを選択してください" : `${embedLabel[node.embed.provider]} の URL を設定してください`) : null;
       if (node.embed.provider === "blank") {
         const entry = resolveBlankEmbed(blankEmbeds, node.embed.source);
-        if (!entry) return missingAssets === "placeholder" ? createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope,
+        if (!entry) return missingAssets === "placeholder" ? createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, ...owned(node.id),
           "data-nw-empty-embed": "blank", role: "status" }, blankEmbeds ? "この埋め込みはホストで承認されていません" : "Blank 埋め込み registry が接続されていません") : null;
-        if (canvas && !canvas.interactive) return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope,
+        if (canvas && !canvas.interactive) return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, ...owned(node.id),
           "data-nw-embed": "blank", "data-nw-blank-static": "", role: "status" }, `${entry.label}（プレビューで表示）`);
-        return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope, "data-nw-embed": "blank", "data-nw-blank-key": entry.key },
+        return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, ...owned(node.id), "data-nw-embed": "blank", "data-nw-blank-key": entry.key },
           createElement("div", { "data-nw-blank-player": "", style: embedPlayerStyle },
             createElement("iframe", { src: entry.src, title: node.embed.title, loading: "lazy", referrerPolicy: "strict-origin-when-cross-origin", sandbox: entry.sandboxValue,
               style: { width: "100%", minHeight: 0, flex: "1 1 auto", border: 0, display: "block", ...(canvas ? { pointerEvents: "none" } : {}) } }),
@@ -256,10 +266,10 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
         let source: string;
         try { source = normalizeEmbedSource("url", node.embed.source); }
         catch {
-          return missingAssets === "placeholder" ? createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope,
+          return missingAssets === "placeholder" ? createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, ...owned(node.id),
             "data-nw-empty-embed": "url", role: "status" }, "公開HTTPS URLを確認できません") : null;
         }
-        if (canvas && !canvas.interactive) return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope,
+        if (canvas && !canvas.interactive) return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, ...owned(node.id),
           "data-nw-embed": "url", "data-nw-url-static": "", role: "status" }, `${node.embed.title}（プレビューで表示）`);
         const travelBooking = isTrustedNihoTravelEmbedSource(source);
         const sourceUrl = new URL(source);
@@ -278,7 +288,7 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
           sandbox = preview ? "allow-scripts allow-same-origin"
             : "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox";
         }
-        return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope, "data-nw-embed": "url" },
+        return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, ...owned(node.id), "data-nw-embed": "url" },
           createElement("div", { "data-nw-url-player": "", style: embedPlayerStyle },
             createElement("iframe", { src: frameSource, title: node.embed.title, loading: "lazy", referrerPolicy: trustedTravel ? "origin" : "no-referrer", sandbox,
               "data-nw-url-embed-frame": "", style: { width: "100%", minHeight: 0, flex: "1 1 auto", border: 0, display: "block" } }),
@@ -286,13 +296,13 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
             trustedSchedule ? null : createElement("a", { href: frameSource, target: "_blank", rel: "noopener noreferrer", "data-nw-url-fallback": "",
               style: { flex: "0 0 auto", padding: 10, textAlign: "center" } }, text.openOriginal)));
       }
-      if (node.embed.provider === "lottie") return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope,
+      if (node.embed.provider === "lottie") return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, ...owned(node.id),
         "data-nw-embed": "lottie", "data-nw-lottie-source": node.embed.source, "data-nw-lottie-title": node.embed.title,
         ...(canvas && !canvas.interactive ? { "data-nw-lottie-static": "" } : {}) },
         createElement("div", { "data-nw-lottie-player": "", style: { display: "grid", width: "100%", height: "100%" } },
           createElement("span", { "data-nw-lottie-fallback": "", role: "img", "aria-label": node.embed.title,
             style: { gridArea: "1 / 1", display: "flex", alignItems: "center", justifyContent: "center", width: "100%", height: "100%" } }, node.embed.title)));
-      if (node.embed.provider === "facebook") return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope,
+      if (node.embed.provider === "facebook") return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, ...owned(node.id),
         "data-nw-embed": "facebook", "data-nw-facebook-source": node.embed.source, "data-nw-facebook-title": node.embed.title,
         ...(canvas ? { "data-nw-facebook-canvas": "" } : {}),
         ...(canvas && !canvas.interactive ? { "data-nw-facebook-static": "" } : {}) },
@@ -304,7 +314,7 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
             createElement("a", { href: node.embed.source, target: "_blank", rel: "noopener noreferrer", "data-nw-facebook-link": "" }, text.socialView("facebook")))));
       if (node.embed.provider === "x" || node.embed.provider === "instagram") {
         const provider = node.embed.provider;
-        return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope,
+        return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, ...owned(node.id),
           "data-nw-embed": provider, "data-nw-social-source": node.embed.source, "data-nw-social-title": node.embed.title,
           ...(canvas ? { "data-nw-social-canvas": "" } : {}),
           ...(canvas && !canvas.interactive ? { "data-nw-social-static": "" } : {}) },
@@ -321,10 +331,10 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
         ...(node.embed.provider === "youtube" || node.embed.provider === "vimeo" || node.embed.provider === "map" ? { allowFullScreen: true } : {}),
         style: { width: "100%", height: "100%", flex: "1 1 auto", minHeight: 0, border: 0, display: "block", ...(canvas ? { pointerEvents: "none" } : {}) }
       });
-      return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope, "data-nw-embed": node.embed.provider }, frame);
+      return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, ...owned(node.id), "data-nw-embed": node.embed.provider }, frame);
     }
     if (node.tag === "video") {
-      if (typeof attrs.src !== "string") return missingAssets === "placeholder" ? createElement("span", { key: node.id, "data-nw-node": node.id, "data-nw-owner": scope, ...(canvasStyle ? { style: canvasStyle } : {}),
+      if (typeof attrs.src !== "string") return missingAssets === "placeholder" ? createElement("span", { key: node.id, "data-nw-node": node.id, ...owned(node.id), ...(canvasStyle ? { style: canvasStyle } : {}),
         "data-nw-missing-asset": "", role: "status", "aria-label": "動画を選んでください" }, "動画を選んでください") : null;
       if (attrs.controls === undefined) attrs.controls = true;
       if (attrs.preload === undefined) attrs.preload = "metadata";
@@ -338,8 +348,8 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
     const frame = hostViewBinding?.externalFrames?.find((candidate) => candidate.nodeId === node.id);
     if (frame) {
       const frameAccess = externalFramePolicy?.(frame);
-      if (frameAccess === "blocked") return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope, "data-nw-frame-blocked": "", role: "status" }, text.frameBlocked);
-      return createElement("iframe", { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope, src: frame.src, title: frame.title,
+      if (frameAccess === "blocked") return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, ...owned(node.id), "data-nw-frame-blocked": "", role: "status" }, text.frameBlocked);
+      return createElement("iframe", { ...attrs, key: node.id, "data-nw-node": node.id, ...owned(node.id), src: frame.src, title: frame.title,
       loading: frame.loading ?? "lazy", referrerPolicy: frame.referrerPolicy ?? "strict-origin-when-cross-origin", sandbox: frameAccess === "retain-origin-popups"
         ? "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"
         : frameAccess === "retain-origin" ? "allow-scripts allow-same-origin" : "allow-scripts",
@@ -350,13 +360,13 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
     }
     if (node.interaction?.type === "loop-box") {
       const children = node.children.map((child, index) => render(child, undefined, index));
-      return createElement(node.tag, { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope },
+      return createElement(node.tag, { ...attrs, key: node.id, "data-nw-node": node.id, ...owned(node.id) },
         createElement("div", { "data-nw-loop-box-track": "", style: { display: "flex", flexDirection: "inherit", alignItems: "inherit", gap: "inherit", flex: "0 0 auto" } }, ...children),
         createElement("div", { "data-nw-loop-box-clones": "", "aria-hidden": "true", style: { display: "contents" } }));
     }
     // children を渡さないことで React の void element 契約を守る。
     return createElement(node.tag, { ...attrs,
-      ...(canvas && node.tag === "video" && (!canvas.interactive || videoInteraction?.role !== "video") ? { onPlay: (event: { currentTarget: { pause(): void } }) => event.currentTarget.pause() } : {}), key: node.id, "data-nw-node": node.id, "data-nw-owner": scope },
+      ...(canvas && node.tag === "video" && (!canvas.interactive || videoInteraction?.role !== "video") ? { onPlay: (event: { currentTarget: { pause(): void } }) => event.currentTarget.pause() } : {}), key: node.id, "data-nw-node": node.id, ...owned(node.id) },
       ...(node.children.length ? node.children.map((child, index) => render(child, node.interaction?.type === "video-toggle"
         ? { role: index === 0 ? "video" : "button", ready: videoReady(node.children[0]) } : undefined, index)) : []));
   }
@@ -368,10 +378,10 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
     cachedCanvasCss.document = document;
     styleText = cachedCanvasCss.css;
   } else {
-    styleText = canvasCssText(cssForDocument(document, assets, { inlineStyleValues: !!canvas }), canvas);
+    styleText = canvasCssText(cssForDocument(document, assets, { inlineStyleValues: !!canvas, nodeSelector: classes ? "class" : "attribute" }), canvas);
     if (canvas) canvasCssCache.current = { document, assets, viewportHeight: canvas.viewportHeight, css: styleText };
   }
-  if (carousels) styleText += `[data-nw-owner="${scope}"][data-nw-carousel-slide][hidden]{display:none!important}`;
+  if (carousels) styleText += classes ? `[data-nw-key="${scope}"] [data-nw-carousel-slide][hidden]{display:none!important}` : `[data-nw-owner="${scope}"][data-nw-carousel-slide][hidden]{display:none!important}`;
   return createElement(Fragment, null,
     // React 18 HTML-escapes text children inside <style>, which changes CSS selectors.
     // cssForDocument only emits identifiers and values accepted by the closed CSS schema.
@@ -410,7 +420,8 @@ function SitePageRendererCore({ document: input, presentation: presentationInput
   return createElement(Fragment, null,
     createElement("style", { "data-nw-presentation-style": output.scope, dangerouslySetInnerHTML: { __html: canvasCssText(output.css, canvas) } }),
     createElement("div", { "data-nw-presentation": output.scope, "data-nw-scope": layoutScope, "data-nw-key": layoutKey, lang: document.locale },
-      createElement("div", { "data-nw-owner": layoutKey, "data-nw-node": "layout" },
+      // layout の CSS（cssForValidatedSitePresentation）は常に class で選ぶ。
+      createElement("div", { ...(canvas ? { "data-nw-owner": layoutKey } : {}), className: nodeClassNames(layout).get("layout"), "data-nw-node": "layout" },
       createElement("div", { "data-nw-presentation-header": "" }, createElement(PageView, withTrust({ document: header, blocks, assets, missingAssets, overlayBindings: overlays, ...hostOptions }))),
       body,
       createElement("div", { "data-nw-presentation-footer": "" }, createElement(PageView, withTrust({ document: footer, blocks, assets, missingAssets, overlayBindings: overlays, ...hostOptions }))),

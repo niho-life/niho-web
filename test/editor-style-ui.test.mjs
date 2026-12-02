@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { publicNodeSelector } from "./public-selector.mjs";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { findLayer } from "./editor-layer-fixtures.mjs";
@@ -590,7 +591,7 @@ test("editing only below the next tier keeps wider widths, is undone in one step
     assert.equal(saved.base.flexDirection, "column");
     assert.deepEqual(saved.responsive, [{ minWidth: 768, declarations: { maxWidth: "64rem", margin: "0 auto", flexDirection: "row" } }]);
     const html = renderPageToHtml(app.stored()), published = html.match(/<style data-nw-style="[^"]+">([^]*?)<\/style>/)[1];
-    assert.match(published, /@media \(min-width:768px\)\{[^}]*hero"\]\{flex-direction:row;margin:0 auto;max-width:64rem;\}/);
+    assert.ok(published.includes(`@media (min-width:768px){${publicNodeSelector(app.stored(), "hero")}{flex-direction:row;margin:0 auto;max-width:64rem;}}`));
   } finally { await app.cleanup(); }
 });
 
