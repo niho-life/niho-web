@@ -293,11 +293,18 @@ test("Studio-native の CMS を Dashboard から開き、下書き作成の再�
     if (path === "cms.preview.read") return json({ preview: { title: input.previewId === "fixture-preview" ? "編集済みの下書き" : item.values.title, fields: [] }, expiresAt: at });
     return json({ error: "not_found" }, 404);
   });
+  for (const name of ["collection", "localization"]) {
+    const link = document.createElement("link");
+    Object.assign(link, { rel: "stylesheet" }); link.dataset.studioCss = name; link.dataset.href = `/assets/${name}.css`;
+    document.head.append(link);
+  }
   await act(async () => { await import(`${pathToFileURL(bundle).href}?instance=${++instance}`); });
   await flush();
   assert.ok(byText("button", "CMS"), document.body.textContent);
   await click(byText("button", "CMS"));
   for (let attempt = 0; attempt < 20 && !byText("button", "項目を追加"); attempt++) await flush();
+  // 項目の「英語」の訳文は翻訳の部品を使うので、CMS の画面でも localization.css を読む（#678 の UX 監査 1）
+  assert.equal(document.querySelector('link[data-studio-css="localization"]').getAttribute("href"), "/assets/localization.css");
   assert.equal(window.location.pathname, `${root}/cms`);
   assert.ok(document.querySelector('[aria-label="CMS"]'));
   await click(byText("summary", "コレクションの設定"));
@@ -389,12 +396,9 @@ test("Studio-native の CMS を Dashboard から開き、下書き作成の再�
   assert.equal(document.querySelector('[aria-label="下書きプレビュー"] h2')?.textContent, "編集済みの下書き");
   assert.equal(observed.find(({ path }) => path === "cms.preview.read")?.input.previewId, "fixture-preview");
   assert.doesNotMatch(window.location.href, /fixture-preview/u);
-  const schedulePanel = () => document.querySelector('[role="dialog"][aria-label="日時を指定して公開"]');
-  assert.equal(schedulePanel(), null, "予約の欄は常には出さない（#678）");
-  await click(document.querySelector('button[aria-label="日時を指定して公開"]'));
-  assert.ok(schedulePanel()?.querySelector('input[type="datetime-local"]'), "▾ から予約の日時を選べる");
-  await click(document.querySelector('button[aria-label="日時を指定して公開"]'));
-  assert.equal(schedulePanel(), null);
+  // 予約公開は owner の決定で無くした（#678）。
+  assert.equal(document.querySelector('button[aria-label="日時を指定して公開"]'), null);
+  assert.equal(byText("button", "公開を予約"), undefined);
 
   const otherRow = byText('ul[aria-label="項目一覧"] button', "別の記事 下書き");
   assert.ok(otherRow);

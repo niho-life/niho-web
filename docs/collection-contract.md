@@ -86,7 +86,7 @@ const adapter: CollectionAdapter = {
 | `previewUrl?(collectionId, item)` | — | 保存済みの下書きを別タブで開く URL（同期）。`null` なら「プレビュー」を出しません。 |
 | `isRichTextImageAllowed?(src)` | — | 本文の画像で、`/` から始まる同じサイトの path を残してよいか。既定は https の画像だけ残します。 |
 
-- 予約は常には出さず、「公開する」の横の ▾（「日時を指定して公開」）から日時を選んで「予約する」で行います（STUDIO と同じ。#678）。予約中は右の「公開」に公開予定と取り消しを出します。
+- 予約公開は owner の決定で無くしました（#678）。`schedule`・`retrySchedule` があっても、画面は予約を作る入口（日時の欄・予約・やり直し）を出しません。ホストが予約中と返した項目は、状態の札（「予約 日時」）と右の「公開予定」で示し、`cancelSchedule` があれば「予約を取り消す」を出します（ホストの予約を外すまでの安全弁）。
 - 任意の操作は、メソッドが無いか、その定義の `capabilities` が `false` のとき出しません（`createItem` は `create`、`duplicate`・`remove`・`unpublish`・`schedule`／`cancelSchedule` は同じ名前、`retrySchedule` は `retrySchedule`、`reorder` は `reorder` と `ordering: "manual"`、`bulk` は `bulk`、`publish`・`schedule` の `redirect` と `remove` の `redirectTo` は `redirects`）。`discardDraft` は状態が「変更あり」のときだけ出します。
 - `loadEnglishPublications` があると、英語版の状態を言語タブの English の横に小さな印で出します（言語タブが無いときは状態の札の横に「英語版」付きで出します）。ページが複数あるときは手当てが要る状態を出し、ページ別の内訳と意味はツールチップに出します。更新のボタンは置かず、開いたとき・保存や公開で版が変わったとき・画面に戻ったときに読み直します。読めなかったときは前の状態のまま何も出しません。日本語の編集と公開は英語版の状態と関係なく続けられます（#678）。`retryEnglishPublications` もあり、どれかの `publication.retryable` が true のときだけ「その他の操作」に「英語公開を再試行」を出します。`key` は画面内だけの安定 key、`label` は「会社ページ」「クリエイターページ」のように人が読める名前、`publication` は `{ state, retryable, updatedAt? }` の完全一致です。raw page ID や内部 error はこの DTO に入れないでください。
 - `redirect`（boolean）は、`capabilities.redirects` で、公開中の項目（`path` と `publishedAt` がある）の slug を公開中のアドレスから変えたときだけ付けます。`true` は前のアドレスを開いた人を新しいアドレスへ移す、`false` は移さない。ほかのときは付けません（ホストの既定に任せます）。
