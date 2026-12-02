@@ -1067,13 +1067,14 @@ test("Studio page management and CMS publish send the selected version only once
   assert.equal(pageResult.exitCode, 0, pageResult.stdout);
   assert.deepEqual(JSON.parse(pageResult.stdout).result, changed);
 
-  const published = { status: "publishing", operationId, item: { id: "entry-1", version, status: "publishing" } };
+  // 公開は要求の中で完了し、公開済みを出す（#528）。
+  const published = { status: "published", operationId, item: { id: "entry-1", version, status: "published", publishedAt: "2026-12-01T03:00:00.000Z" } };
   const cmsResult = await run([...base, "cms-publish", "posts", "entry-1", "--expected-version", version, "--operation-id", operationId], {
     studio: true, expectedMethod: "POST", expectedUrl: `${origin}/api/edit/v1/sites/${siteId}/operations/cms.publish-now/posts/entry-1`,
     expectedBody: { expectedVersion: version, operationId }, result: published
   });
   assert.equal(cmsResult.exitCode, 0, cmsResult.stdout);
-  assert.deepEqual(JSON.parse(cmsResult.stdout).result, { status: "publishing", operationId });
+  assert.deepEqual(JSON.parse(cmsResult.stdout).result, { status: "published", operationId });
 });
 
 test("niho-edit prepares, applies and checks an idempotent multi-page release set", async (t) => {

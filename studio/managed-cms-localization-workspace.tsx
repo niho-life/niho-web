@@ -92,9 +92,12 @@ export function ManagedCmsTranslation({ projectId, siteId, itemKey, onBack, regi
       const problem = planned.value?.problems?.[0]?.message;
       return { error: true, text: typeof problem === "string" ? `公開できませんでした。${problem}` : "公開できませんでした。もう一度試してください。" };
     }
+    // 公開はこの要求の中で完了する（#528）。公開できない入力（422）と保存先の障害（503）は、サーバーが返す理由を出す。
     const applied = await call("cms.localization.release.apply", { operationId: plan.operationId, confirmationToken: plan.confirmationToken });
     if (applied.status !== 200 || applied.value?.status !== "published") {
-      return { error: true, text: applied.status === 409 ? "ほかの公開と重なりました。もう一度「公開する」を押してください。" : "公開できませんでした。もう一度試してください。" };
+      if (applied.status === 409) return { error: true, text: "ほかの公開と重なりました。もう一度「公開する」を押してください。" };
+      const reason = applied.value?.reason ?? applied.value?.problems?.[0]?.message;
+      return { error: true, text: typeof reason === "string" && reason ? `公開できませんでした。${reason}` : "公開できませんでした。もう一度試してください。" };
     }
     return { error: false, text: "英語を公開しました。" };
   }

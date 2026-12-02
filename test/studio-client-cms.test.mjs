@@ -408,3 +408,102 @@ test("Studio-native の CMS は共通のコレクション画面で開き、定�
   } finally { window.confirm = originalConfirm; }
   assert.equal(document.querySelector('[role="dialog"]'), null);
 });
+
+test("Studio-native の CMS 公開は、公開済みの応答で完了をすぐ出し、失敗は画面の表示にする（#528）", async (t) => {
+  const project = { id: "project-native", name: "架空の Studio サイト",
+    site: { id: "site-native", name: "架空のサイト", domains: ["https://public.example.test"] }, members: [] };
+  const root = `/projects/${project.id}/sites/${project.site.id}`, apiRoot = `/api${root}`, endpoint = `${apiRoot}/cms/v2`;
+  const common = `${ORIGIN}/api/edit/v1/sites/${project.site.id}/operations`;
+  const schema = { contractVersion: 2, siteId: project.site.id, schemaRevision: "initial", retiredFields: [],
+    collections: [{ id: "posts", label: "お知らせ", addLabel: "項目を追加", pathPrefix: null, titleField: "title",
+      slugField: null, imageField: null, subtitleField: null, capabilities: { create: true, duplicate: false, remove: true, unpublish: true, schedule: false, redirects: true }, ordering: "publishedAt",
+      fields: [{ key: "title", fieldId: "title", label: "タイトル", type: "text", placement: "main" }] }] };
+  const itemId = "item_morning", revision = "rev_morning";
+  const routeProblem = "公開する URL が、ほかのページか CMS 項目の URL と重なっています。項目のスラッグかページのパスを変えてから公開してください。";
+  let published = false;
+  const summary = () => ({ id: itemId, title: "海辺の朝", subtitle: null, imageUrl: null, path: null, status: published ? "published" : "draft",
+    publishedAt: published ? at : null, updatedAt: at, updatedBy: null, scheduledAt: null, publishFailed: false, order: null });
+  // 公開の応答を順に返す：入力の問題（422）・版の競合（409）・保存先の障害（503）・公開済み（200）。
+  const publishResponses = [
+    () => json({ error: "validation_failed", reason: routeProblem, failedUrl: "https://public.example.test/s/native/articles/clash",
+      problems: [{ code: "route", message: routeProblem, url: "https://public.example.test/s/native/articles/clash" }] }, 422),
+    () => json({ status: "conflict" }, 409),
+    () => json({ error: "host_failure" }, 503),
+    (body) => { published = true; return json({ status: "published", operationId: body.operationId, item: { ...summary(), version: revision } }); }
+  ];
+  const publishBodies = [], observed = [], commonCalls = [];
+  installDom(root);
+  t.mock.method(globalThis, "fetch", async (url, init = {}) => {
+    if (url === "/api/session") return json({ status: "authenticated", subject: "example-owner", email: "owner@example.test" });
+    if (url === "/api/config") return json({ managedProjectsEnabled: true, publicSitesOrigin: project.site.domains[0] });
+    if (url === "/api/projects") return json({ status: "ready", entries: [{ project, summary: {
+      ...directory.entries[0].summary, projectId: project.id, siteId: project.site.id, publishedUrl: project.site.domains[0]
+    } }] });
+    if (url === `${apiRoot}/dashboard`) return json(dashboard(project));
+    if (String(url).startsWith(common)) commonCalls.push(`${init.method ?? "GET"} ${String(url).slice(common.length + 1)}`);
+    if (url === `${common}/cms.schema`) return json({ collections: cmsLegacyCollections(schema) });
+    if (url === `${common}/cms.list/posts`) return json({ collectionId: "posts", items: [summary()] });
+    if (url === `${common}/cms.read/posts/${itemId}`) return json({ item: { ...summary(), version: revision, values: { title: "海辺の朝" } } });
+    if (url === `${common}/cms.publish-now/posts/${itemId}`) {
+      const body = JSON.parse(init.body);
+      publishBodies.push(body);
+      return publishResponses.shift()(body);
+    }
+    if (url === `${endpoint}/discover`) return json({ siteId: project.site.id, contractVersion: 2, schemaRevision: "initial", operations: [] });
+    if (!String(url).startsWith(endpoint)) return json({ error: "not_found" }, 404);
+    observed.push(String(url).slice(endpoint.length + 1));
+    return json({ error: "not_found" }, 404);
+  });
+  await act(async () => { await import(`${pathToFileURL(bundle).href}?instance=${++instance}`); });
+  await flush();
+  await click(byText("button", "CMS"));
+  for (let attempt = 0; attempt < 30 && !document.querySelector(".cw-row-open"); attempt++) await flush();
+  await click(document.querySelector(`.cw-row-open[data-item-id="${itemId}"]`));
+  for (let attempt = 0; attempt < 20 && !byText("button", "公開する"); attempt++) await flush();
+  const banner = () => document.querySelector(".cw-editor .cw-banner")?.textContent ?? document.querySelector(".cw-banner")?.textContent ?? "";
+  const publish = async () => { await click(byText("button", "公開する")); for (let attempt = 0; attempt < 10; attempt++) await flush(); };
+  const statusText = () => document.querySelector(".cw-side-section dl")?.textContent ?? "";
+
+  // 入力の問題（422）：公開できず、項目は下書きのまま。公開できない理由（reason）を画面に出す。
+  await publish();
+  assert.match(banner(), /公開できません。印のついた項目を直してください。/u);
+  assert.ok(document.body.textContent.includes(routeProblem), "公開できない理由をその場に出す");
+  assert.match(statusText(), /下書き/u);
+  assert.ok(byText("button", "公開する"), "入力の問題の後も、直して公開し直せる");
+
+  // 版の競合（409）：競合の帯を出し、最新を読み込むまで公開できない。
+  await publish();
+  assert.match(document.querySelector('[role="alert"]')?.textContent ?? "", /ほかの人が先に保存しました。/u);
+  assert.equal(byText("button", "公開する").disabled, true, "競合の間は公開できない");
+  await click(byText("button", "最新を読み込む"));
+  assert.match(banner(), /最新の内容を読み込みました。/u);
+  assert.equal(byText("button", "公開する").disabled, false);
+
+  // 保存先の障害（503）：失敗の表示になり、公開中にしない。
+  await publish();
+  assert.match(banner(), /公開できませんでした。もう一度試してください。/u);
+  assert.equal(byText("button", "公開中"), undefined, "失敗の後は公開中にしない");
+  assert.match(statusText(), /下書き/u);
+
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await publish();
+  // 503 の後の再送は同じ操作 ID。422・409 のあと（結果が確定した後）は新しい操作 ID。
+  const ids = publishBodies.map(({ operationId }) => operationId);
+  assert.equal(ids.length, 4);
+  assert.equal(new Set(ids).size, 3, "422・409 の後は別の操作 ID");
+  assert.equal(ids[3], ids[2], "保存先の障害の後は、同じ操作 ID で公開し直す");
+  assert.ok(publishBodies.every((body) => body.expectedVersion === revision));
+  // 公開済みの応答なら、完了をすぐ出して「公開中」にする
+  assert.match(banner(), /公開しました。/u);
+  assert.doesNotMatch(banner(), /少しかかります/u);
+  assert.ok(byText("button", "公開中"), "公開中になる");
+  assert.equal(byText("button", "公開中").disabled, true);
+  assert.doesNotMatch(statusText(), /反映中/u);
+  const statusReads = () => [...commonCalls, ...observed].filter((call) => /cms\.operation-status|cms\.release\.status/u.test(call));
+  assert.deepEqual(statusReads(), [], "公開済みなら、状態を読み直さない");
+  await act(async () => { t.mock.timers.tick(60_000); });
+  for (let attempt = 0; attempt < 5; attempt++) await flush();
+  t.mock.timers.reset();
+  assert.deepEqual(statusReads(), [], "時間を進めても、状態を読み直さない");
+  assert.match(banner(), /公開しました。/u);
+});
