@@ -77,17 +77,18 @@ SQL の正本は `studio/migrations/` です。適用済みの SQL は保持し�
 - 列や表の削除、既存データの意味や制約の変更は、新 Worker が安定して旧 schema に依存する version が切り戻し対象から外れた後、別の release で行います。対象 D1 のバックアップと復元手順を確認し、その作業用の非公開 Wrangler 設定で `d1 migrations list DB --remote` と `d1 migrations apply DB --remote` を使います。
 - `studio/post-deploy/0025_drop_managed_editor_plans.sql` は Studio の旧確認計画テーブルとその index を削除します。一回要求の Worker を配備・検証し、その表を参照する旧 Worker が稼働中の版と切り戻し候補の両方から外れたことを確認してください。復元可能な D1 バックアップを用意し、対象環境の非公開 Wrangler 設定で `wrangler d1 execute DB --remote --file studio/post-deploy/0025_drop_managed_editor_plans.sql` を実行します。SQLite schema から表が消え、ページの公開・復元・管理が動作することを確認します。
 - `studio/post-deploy/0026_drop_managed_site_domain_mirror.sql` は `managed_site_hosts` に移した後の重複列 `managed_sites.public_domain` / `public_domain_noindex` と旧一意 index を削除します。これらの列を読む Worker が稼働中の版と切り戻し候補の両方から外れた後、復元可能な D1 バックアップを用意して `wrangler d1 execute DB --remote --file studio/post-deploy/0026_drop_managed_site_domain_mirror.sql` を実行します。主 host・noindex の読み書きとページ公開を確認します。
+- `studio/post-deploy/0031_drop_managed_cms_delivery.sql` は、撤去した外部 CMS 配信の表 `managed_cms_delivery_acks` / `managed_cms_delivery_events` / `managed_cms_delivery_credentials` を削除します。配信 API を持たず配信 event を書かない Worker を配備・検証し、それより前の version が稼働中の版と切り戻し候補の両方から外れた後、復元可能な D1 バックアップを用意して `wrangler d1 execute DB --remote --file studio/post-deploy/0031_drop_managed_cms_delivery.sql` を実行します。SQLite schema から3表が消え、CMS の公開・予約公開・復元が動作することを確認します。同じ時期に、対象環境の非公開 Wrangler 設定で `wrangler secret delete CMS_DELIVERY_MASTER_KEY` を実行し、Studio Worker の secret を削除します。新しい Worker はこの secret を読みません。
 - `0014` までの履歴 migration は事前適用済みであることを前提にしています。空の D1 の初期化は、既存 Worker への通常配備と別に行います。
 
 ## Worker secret と設定診断
 
-`KAMAKURA_STUDIO_BRIDGE_SECRET` を事前に設定します。CMS delivery を使う環境では `CMS_DELIVERY_MASTER_KEY` も設定します。値は Wrangler の対話入力または承認済みの secret 管理を使って設定し、環境ごとに分けます。
+`KAMAKURA_STUDIO_BRIDGE_SECRET` を事前に設定します。値は Wrangler の対話入力または承認済みの secret 管理を使って設定し、環境ごとに分けます。
 
 ```sh
 WRANGLER_WRITE_LOGS=false npx wrangler secret put <SECRET_NAME> --name niho-web-studio
 ```
 
-Worker は最初の HTTP または cron イベントで設定を確認します。必要な binding、Access 設定、公開 origin、Kamakura bridge・CMS delivery の鍵に不足や形式違いがあると、設定名だけをエラーログに出します。cron は 5 分ごとに実行します。
+Worker は最初の HTTP または cron イベントで設定を確認します。必要な binding、Access 設定、公開 origin、Kamakura bridge の鍵に不足や形式違いがあると、設定名だけをエラーログに出します。cron は 5 分ごとに実行します。
 
 ## Worker と asset の切り戻し
 

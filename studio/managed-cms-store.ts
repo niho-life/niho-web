@@ -1,11 +1,10 @@
-import { CMS_DELIVERY_RENDERER_VERSION, serializeCmsDeliverySnapshot } from "../src/cms-delivery-contract.js";
 import { starterCollection } from "./managed-cms-model.js";
 import { assetKey, type ResolvedAssetMap } from "../src/assets.js";
 import { collectCmsReleaseAssetReferences, parseCmsReleaseAssetManifest, parseCmsRouteTable, type CmsItemRevision, type CmsPublicAsset, type CmsReleasePin, type CmsReleaseSnapshot, type CmsRouteTable, type CmsSchema } from "../src/cms-v2.js";
 import { parseCmsPublicAssets } from "../src/cms-v2-assets.js";
 import type { AssetReference } from "../src/types.js";
 import type { ManagedD1 } from "./managed-sites.js";
-import { MIGRATED_PROVIDER, STUDIO_UPLOAD_PROVIDER, resolveStudioAssets, studioAssetDimensions } from "./managed-assets.js";
+import { MIGRATED_PROVIDER, STUDIO_UPLOAD_PROVIDER, resolveStudioAssets, studioAssetDimensions, studioAssetReferencesInUrls } from "./managed-assets.js";
 
 export type CmsBucket = {
   get(key: string): Promise<{ json<T>(): Promise<T>; text(): Promise<string>; arrayBuffer(): Promise<ArrayBuffer> } | null>;
@@ -134,6 +133,11 @@ export class CmsStore {
     return this.migratedPublicAssetResolver(siteId)(references);
   }
 
+  /** 本文などに URL で置いた、この Site の Studio 素材。素材の記録にある ID だけを返し、別の Site の素材は含めない。 */
+  async studioAssetsForUrls(siteId: string, urls: Iterable<string>): Promise<CmsPublicAsset[]> {
+    return resolveStudioAssets(this.db, siteId, studioAssetReferencesInUrls(urls, this.publicOrigin), this.publicOrigin);
+  }
+
   /** Reuse the immutable migration manifest across routes in one publication. */
   migratedPublicAssetResolver(siteId: string): MigratedPublicAssetResolver {
     let manifest: Promise<ReadonlyMap<string, CmsPublicAsset> | null> | undefined;
@@ -173,14 +177,6 @@ export class CmsStore {
     return Object.fromEntries((await this.migratedPublicAssets(siteId, references)).map((asset) => [assetKey(asset.reference), {
       src: asset.url, ...(asset.width === null ? {} : { width: asset.width }), ...(asset.height === null ? {} : { height: asset.height })
     }]));
-  }
-
-  async deliveryEvent(transaction: string, snapshot: CmsReleaseSnapshot, guard: string) {
-    const { snapshotDigest } = await serializeCmsDeliverySnapshot(snapshot);
-    return this.db.prepare(`INSERT INTO managed_cms_delivery_events
-      (site_id, sequence, release_id, locale, snapshot_digest, renderer_version)
-      SELECT ?2, COALESCE((SELECT max(sequence) FROM managed_cms_delivery_events WHERE site_id = ?2), 0) + 1, ?3, ?4, ?5, ?6
-      WHERE ${guard}`).bind(transaction, snapshot.siteId, snapshot.releaseId, snapshot.locale, snapshotDigest, CMS_DELIVERY_RENDERER_VERSION);
   }
 
   async site(scope: CmsScope, capability: CmsCapability): Promise<Site | null> {
@@ -384,7 +380,6 @@ export class CmsStore {
       ...(change.publishedSnapshot ? [
         this.db.prepare(`INSERT INTO managed_cms_releases (site_id, release_id) SELECT ?2, ?3 WHERE ${auditGuard}`)
           .bind(transactionId, site.siteId, change.publishedSnapshot.releaseId),
-        await this.deliveryEvent(transactionId, change.publishedSnapshot, auditGuard)
       ] : []),
       ...(revisions ?? []).map((item) => this.db.prepare(`INSERT INTO managed_cms_revisions (site_id, revision, collection_id, item_id, locale, schema_revision)
         SELECT ?2, ?3, ?4, ?5, ?6, ?7 WHERE ${auditGuard}`)
@@ -410,12 +405,11 @@ export class CmsStore {
       : { ...site.state, localizedReleases: { ...(site.state.localizedReleases ?? {}), [snapshot.locale]: released } };
   }
 
-  /** Release ledger, delivery event and audit rows. `guard` may refer to ?1 (generation) and ?2 (site). */
-  async releaseRecords(site: Site, snapshot: CmsReleaseSnapshot, generation: string, guard: string, operation: string) {
+  /** Release ledger and audit rows. `guard` may refer to ?1 (generation) and ?2 (site). */
+  releaseRecords(site: Site, snapshot: CmsReleaseSnapshot, generation: string, guard: string, operation: string) {
     return [
       this.db.prepare(`INSERT INTO managed_cms_releases (site_id, release_id) SELECT ?2, ?3 WHERE ${guard}`)
         .bind(generation, site.siteId, snapshot.releaseId),
-      await this.deliveryEvent(generation, snapshot, guard),
       this.db.prepare(`INSERT INTO managed_cms_audit (id, site_id, actor_id, operation) SELECT ?1, ?2, ?3, ?4 WHERE ${guard}`)
         .bind(generation, site.siteId, site.actor.id, operation)
     ];

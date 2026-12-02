@@ -1,6 +1,6 @@
 import type { ManagedD1, ManagedPublicHtmlCache } from "./managed-sites.js";
 import { servePublicStudioAsset } from "./managed-assets.js";
-import { MANAGED_FONT_STYLESHEET_PATH, managedFontStylesheetKey, type ManagedFontStylesheet } from "./managed-public-fonts.js";
+import { MANAGED_FONT_STYLESHEET_PATH, MANAGED_FONT_TEXT_VERSION, managedFontStylesheetKey, managedFontTextKey, type ManagedFontText } from "./managed-public-fonts.js";
 import { MANAGED_EMBED_REF, parseManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { MAX_MANAGED_SITE_REDIRECTS, parseManagedSiteRedirects, type ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 
@@ -138,13 +138,16 @@ export function parsePublishedSiteManifest(value: unknown, siteId: string): Publ
     || Object.hasOwn(value, "publicDomainVersion") && (typeof value.publicDomainVersion !== "string" || !value.publicDomainVersion || value.publicDomainVersion.length > 200 || /[\u0000-\u001f\u007f]/u.test(value.publicDomainVersion))
     || Object.hasOwn(value, "siteStylesVersion") && (typeof value.siteStylesVersion !== "string" || !value.siteStylesVersion || value.siteStylesVersion.length > 200 || /[\u0000-\u001f\u007f]/u.test(value.siteStylesVersion))
     || Object.hasOwn(value, "publicBaseUrl") && (typeof value.publicBaseUrl !== "string" || value.publicBaseUrl.length > 512 || !validPublicBaseUrl(value.publicBaseUrl))
-    || Object.hasOwn(value, "publicPolicy") && !parseManagedPublicPolicy(value.publicPolicy, "https://publication.invalid")
     || Object.hasOwn(value, "robotsPolicy") && value.robotsPolicy !== "index" && value.robotsPolicy !== "noindex"
     || Object.hasOwn(value, "cmsReleases") && !validCmsReleases(value.cmsReleases)) return null;
   const redirects = Object.hasOwn(value, "redirects") ? parseManagedSiteRedirects(Array.isArray(value.redirects)
     ? value.redirects.map((redirect) => isRecord(redirect) ? knownKeys(redirect, ["locale", "fromPath", "toPath"]) : redirect) : value.redirects,
   MAX_PUBLISHED_SITE_REDIRECTS, { includeCmsPaths: true }) : undefined;
   if (redirects === null) return null;
+  // 公開設定も、後の版が足した項目は無視して読み、知っている項目だけを残す（切り戻した版も新しい manifest を配信できる）。
+  const publicPolicy = Object.hasOwn(value, "publicPolicy")
+    ? parseManagedPublicPolicy(value.publicPolicy, "https://publication.invalid", { ignoreUnknownKeys: true }) : undefined;
+  if (publicPolicy === null) return null;
   if (Object.hasOwn(value, "discoveryFiles")) {
     if (!Array.isArray(value.discoveryFiles) || value.discoveryFiles.length < DISCOVERY_PATHS.length
       || value.discoveryFiles.length > DISCOVERY_PATHS.length + 1) return null;
@@ -190,7 +193,7 @@ export function parsePublishedSiteManifest(value: unknown, siteId: string): Publ
     seenPaths.add(candidate.path);
     routes.push({ ...knownKeys(candidate, ROUTE_KEYS), ...(embeds ? { embeds } : {}) });
   }
-  return { ...knownKeys(value, MANIFEST_KEYS), routes, ...(redirects ? { redirects } : {}),
+  return { ...knownKeys(value, MANIFEST_KEYS), routes, ...(redirects ? { redirects } : {}), ...(publicPolicy ? { publicPolicy } : {}),
     ...(Array.isArray(value.discoveryFiles) ? { discoveryFiles: value.discoveryFiles.map((file) => knownKeys(file as Record<string, unknown>, DISCOVERY_FILE_KEYS)) } : {})
   } as unknown as PublishedSiteManifest;
 }
@@ -217,7 +220,7 @@ async function putImmutable(bucket: PublishedSiteObjectStore, key: string, value
 }
 
 /** 版付きの書体 CSS を、ページの公開物と同じく中身の hash で一度だけ保存する。 */
-export async function putPublishedFontStylesheet(bucket: PublishedSiteObjectStore, siteId: string, stylesheet: Pick<ManagedFontStylesheet, "digest" | "css">): Promise<void> {
+export async function putPublishedFontStylesheet(bucket: PublishedSiteObjectStore, siteId: string, stylesheet: { readonly digest: string; readonly css: string }): Promise<void> {
   await putImmutable(bucket, managedFontStylesheetKey(siteId, stylesheet.digest), stylesheet.css);
 }
 
@@ -311,6 +314,8 @@ export type PublishedRouteInput = PublishedPageKey & {
   readonly caseSensitive?: true;
   readonly sourcePath?: string;
   readonly cmsReleaseId?: string;
+  /** family ごとに描く字。HTML の公開物の横（`<digest>.font-text.json`）に保存する。配信には使わない。 */
+  readonly fontText?: ManagedFontText;
 };
 
 type PublishedSiteInput = {
@@ -362,12 +367,19 @@ async function writePublishedRoute(bucket: PublishedSiteObjectStore, siteId: str
     throw new Error("invalid managed publication input");
   }
   if (input.embeds !== undefined && !embeds) throw new Error("invalid managed publication embeds");
+  if (input.fontText !== undefined && (input.fontText.v !== MANAGED_FONT_TEXT_VERSION
+    || Object.values(input.fontText.families).some((chars) => typeof chars !== "string" || chars.length > 200_000))) throw new Error("invalid managed publication font text");
 
   const artifactDigest = await sha256Text(html);
   const artifactKey = "managed-sites/" + siteId + "/artifacts/" + artifactDigest + ".html";
   if (!knownArtifacts.has(artifactKey)) {
     await putImmutable(bucket, artifactKey, html);
     knownArtifacts.add(artifactKey);
+  }
+  // 同じ HTML は同じ文書から作るので、字の記録も HTML の hash で引ける。前の版の公開物にも足すため、HTML が既にあっても書く。
+  if (input.fontText) {
+    const key = managedFontTextKey(artifactKey);
+    if (!knownArtifacts.has(key)) { await putImmutable(bucket, key, JSON.stringify(input.fontText)); knownArtifacts.add(key); }
   }
   const artifact = { pageId, locale, path, artifactKey, artifactDigest, contentSecurityPolicy };
   if (input.isPublic === false) return { artifact, route: null };

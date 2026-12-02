@@ -5,10 +5,11 @@ Studio-native site の公開出力を、編集・書込みを持つ Studio Worke
 ## 現在の縦切り
 
 - 固定ページと CMS route を公開すると、版付き R2 正本または CMS release snapshot から HTML とサイト共通の SEO 出力を生成し、HTML・sitemap・robots.txt・llms.txt と manifest を内容 hash 付きの R2 key で保存します。[ページ正本と操作](studio-managed-sites.md#ページ正本と操作)
-- 公開時はサイト全体を順に再生成します。指定したページだけ下書きを使い、それ以外は公開中の版から作ります。HTMLが同じURLは既存の生成物を参照し、共通設定の再生成では sitemap の `lastmod` を維持します。
+- 公開時はサイト全体を順に再生成します。指定したページだけ下書きを使い、それ以外は公開中の版から作ります。HTMLが同じURLは既存の生成物を参照し、共通設定の再生成では sitemap の `lastmod` を維持します。CMS 詳細の `lastmod` は、表す項目の版が変わったときだけ変えます。別の項目の公開で CMS release が変わり、同じ公開で枠や共通設定が変わっても、項目の版が同じページは前回の `lastmod` のままです。
 - CMS の予約公開を含む release は、CMS release pointer と公開 manifest pointer を同一 D1 batch で更新します。生成に失敗した URL があればどちらも切り替えません。
 - manifest は、その公開で使った言語ごとの CMS release（`cmsReleases`）を持ちます。公開中の CMS の版（未公開の変更一覧と次の公開の土台）はこの値で決め、公開 route からは逆引きしません。値を持たない古い manifest では CMS の公開版を使います。
 - 公開 Worker は manifest を読むとき、知らない項目を無視し、知っている項目だけを形まで確かめます。後の版の Studio が項目を足しても、切り戻した公開 Worker が配信を続けられます。言語ごとの CMS release（`cmsReleases`）は形だけを確かめ、配信には使いません。
+- 公開設定（`publicPolicy`。埋め込み先・素材の配信元・SEO）も同じく、manifest の写しも D1 に保存した設定も、知らない項目を無視して読みます。書込みの入力（サイト設定の保存）は、今までどおり項目の完全一致で確かめます。公開に使う設定を読めないときは、GA4・SEO・CSP を落としたまま公開せず、理由を返して公開を止めます。
 - 1ページ公開の結果には変わった URL・処理時間・SEO 警告を含めます。Studio は URL と警告の件数・先頭3件を表示し、`niho-edit --studio publish` の JSON 応答は警告一覧を保持します。
 - slashの有無だけが異なる公開URLは正規routeへ `301` で転送し、query stringを保ちます。HTMLを入力にする単独の検査関数は [公開HTMLのSEO検査](managed-html-seo-checks.md) を参照してください。
 - `managed_site_publication_state` の manifest pointer は D1 の version を条件に更新します。pointer が変わっていた公開は `409` になり、保存済みの古い manifest で新しい公開を上書きしません。
@@ -23,6 +24,7 @@ Studio-native site の公開出力を、編集・書込みを持つ Studio Worke
 - 背景画像（`backgroundImage`）は、変換できる画像なら幅別の版を持ち、画面の幅の段（〜480・〜840・〜1280・それ以上）ごとに `image-set()` で画素密度 1・2 に合う版を選びます（3 倍の画面も 2 倍の版。背景では差がほとんど見えず、読む量だけ増えるため）（`url()` は image-set を読めないブラウザ向け）。段の規則はその背景画像を指定した段の規則の直後に出すので、より広い段で作者が指定した背景画像が常に勝ちます。`main` の最初の背景画像は `<link rel="preload" as="image" fetchpriority="high">` で段ごとに先に読み、`main` より前（共通の枠のヘッダー）の背景画像はそのまま読みます。それ以外の背景画像は `data-nw-lazy-bg` を付け、head の小さな script（CSP は hash で許可）が画面の 1 画面分手前で外すまで読みません。script が動かなければ、従来どおりすべて読みます。
 - 公開HTMLは編集画面のキャンバスと同じく `body` の余白を 0 にし、閉じた `details` の `summary` 以外を隠します（`details` に `display` を指定しても開閉が効くようにするため）。共通の枠のあるページの reset は [サイト共通のスタイル](site-styles-contract.md) のとおりです。
 - 公開HTMLの既定フォントは `system-ui` と日本語の OS フォント fallback です。サイト共通スタイルの `fonts` の定義は、公開時にサイト共通の版付き CSS（`/_niho/fonts-<sha256>.css`）にまとめ、ページ（枠を含む）がその family を参照するときだけ `<link>` で読みます（[サイト共通スタイル契約](site-styles-contract.md#web-フォントfonts)）。参照が無いページは `font-src 'none'` です。公開 Worker は、その Site の公開物として保存済みの CSS だけを返します。
+- 公開時に、ページ（枠を含む、解決後の文書）でサイトの `fonts` の family ごとに描く字を集め、HTML の公開物の横（`<HTML の sha256>.font-text-v<版>.json`。集め方を変えたら版を上げる。`{ "v": 1, "families": { "<小文字の family>": "<字>" } }`）に保存します。和文の書体をサイトで使う字だけに絞る材料です。配信はしません。family は親から継承し、ノードと文字スタイルの base に書体があれば継承を切ります。幅ごとの書体と family の並びに含まれる family にも数えます。部品の props と、画面に出る属性（placeholder・value・label・alt）の字も入れます。
 - 公開 Worker は host 対応表と公開 manifest pointer を isolate 内で最大5秒保持します。配信は選んだ目録のルート・公開設定・生成物を使用します。HTML artifactはhost origin・site ID・manifest publication ID・本文digestを含むCache API keyで再利用し、NIHO接続先の解決応答はcacheしません。
 - `studio/public-sites.wrangler.json` が公開 Worker の entry point です。Studio と同じ D1/R2 bindings を読みます。Worker のコードにはD1/R2書込み操作を置きません。Cloudflare binding自体のread-only権限は別途強制できません。
 - `studio:build` は公開 Worker 用 `dist/public-sites` に `/_niho/` の hash 付きランタイムだけを生成します。公開 Worker はそのパスの許可形式だけを静的 asset binding 経由で返します。Studio の dashboard asset は公開配信用 directory に入りません。

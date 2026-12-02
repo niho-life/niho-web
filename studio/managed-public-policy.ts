@@ -67,10 +67,14 @@ const GA4_CSP = {
 
 async function ga4PublicTag(measurementId: string | null) {
   if (!measurementId) return null;
-  const source = `window.dataLayer=window.dataLayer||[];function gtag(){window.dataLayer.push(arguments)}gtag("js",new Date());gtag("config","${measurementId}",{allow_google_signals:false,allow_ad_personalization_signals:false,page_location:location.origin+location.pathname});`;
+  // 計測の設定は先に積み、gtag.js（約190KB）は最初の画面の表示を優先して load の後に読む。
+  // gtag.js は読み込まれた時点で dataLayer に積んだ config を1回だけ処理し、page_view を1回送る。
+  const source = `window.dataLayer=window.dataLayer||[];function gtag(){window.dataLayer.push(arguments)}gtag("js",new Date());gtag("config","${measurementId}",{allow_google_signals:false,allow_ad_personalization_signals:false,page_location:location.origin+location.pathname});`
+    + `(function(){function l(){var s=document.createElement("script");s.async=true;s.src="${GOOGLE_TAG}/gtag/js?id=${measurementId}";document.head.appendChild(s)}`
+    + `if(document.readyState==="complete")setTimeout(l,0);else window.addEventListener("load",function(){setTimeout(l,0)},{once:true})})();`;
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source));
   return {
-    scripts: `<script>${source}</script><script async src="${GOOGLE_TAG}/gtag/js?id=${measurementId}"></script>`,
+    scripts: `<script>${source}</script>`,
     scriptSources: [`'sha256-${btoa(String.fromCharCode(...new Uint8Array(digest)))}'`, ...GA4_CSP.script],
     imageSources: GA4_CSP.image,
     connectSources: GA4_CSP.connect

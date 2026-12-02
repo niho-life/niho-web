@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { createPageEditingApiClient, EditingApiClientError } from "../src/editing-client.js";
 import type { EditingSitePublishResult } from "../src/editing-api.js";
 import type { Project } from "../src/projects.js";
@@ -28,7 +28,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
   const [message, setMessage] = useState("");
   const [hidden, setHidden] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [attempt, setAttempt] = useState(0);
+  const [attempt, setAttempt] = useState(0), [loadFailed, setLoadFailed] = useState(false);
   const [domainVersion, setDomainVersion] = useState("");
   const [domain, setDomain] = useState("");
   const [domainNoindex, setDomainNoindex] = useState(true);
@@ -67,9 +67,22 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
   }
   function applyRedirects(value: unknown) {
     const source = record(value), parsed = parseManagedSiteRedirects(source.redirects, undefined, { includeCmsPaths: true });
-    if (!parsed) throw new Error("redirect設定の形式を確認できません。");
+    if (!parsed) throw new Error("転送の設定の形式を確認できません。");
     setRedirects(parsed);
     setRedirectVersion(text(source.version, 200));
+  }
+
+  // 別の変更と競合したら、競合した設定だけを最新に読み直して知らせる（再読込のボタンは置かない）。
+  // ほかのフォームの未保存の入力は書き換えない。古いままのフォームは、その保存が競合したときに読み直す。
+  async function reloadAfterConflict(section: "policy" | "seo" | "domain" | "redirects") {
+    setMessage("別の変更が先に保存されていたため、この設定を最新に読み直しました。確認して、もう一度保存してください。");
+    try {
+      const value = await api(section === "policy" ? path : section === "seo" ? seoPath : section === "domain" ? domainPath : redirectsPath);
+      if (section === "policy") apply(value); else if (section === "seo") applySeo(value); else if (section === "domain") applyDomain(value); else applyRedirects(value);
+    } catch (error) {
+      if (error instanceof SessionExpiredError) expire();
+      else setMessage("最新の設定を読み込めませんでした。時間をおいて、もう一度お試しください。");
+    }
   }
 
   useEffect(() => {
@@ -80,7 +93,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       if (controller.signal.aborted) return;
       if (error instanceof SessionExpiredError) expire();
       else if (error instanceof ApiError && error.status === 403) setHidden(true);
-      else setMessage("公開配信の設定を読み込めませんでした。");
+      else { setLoadFailed(true); setMessage("公開配信の設定を読み込めませんでした。"); }
     });
     return () => controller.abort();
   }, [path, seoPath, domainPath, redirectsPath, expire, attempt]);
@@ -100,8 +113,8 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       setMessage("公開配信の設定を保存しました。");
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
-      else if (error instanceof ApiError && error.status === 409) setMessage("別の変更が保存されました。再読込して設定を確認してください。");
-      else if (error instanceof ApiError && error.status === 422) setMessage("HTTPS origin と GA4 測定 ID の形式を確認してください。");
+      else if (error instanceof ApiError && error.status === 409) void reloadAfterConflict("policy");
+      else if (error instanceof ApiError && error.status === 422) setMessage("サイトの URL（https:// から始まる形）を確認してください。");
       else setMessage("公開配信の設定を保存できませんでした。");
     } finally { setBusy(false); }
   }
@@ -120,12 +133,12 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
         robotsPolicy, ga4MeasurementId: measurementId.trim() || null };
       const result = await api(seoPath, { method: "POST", body: { expectedVersion: seoVersion, settings } });
       applySeo(result);
-      setMessage("SEO設定を保存しました。「共通設定を公開」で公開済みのページに反映できます。");
+      setMessage("SEO の設定を保存しました。「共通設定を公開」で公開中のページに反映されます。");
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
-      else if (error instanceof ApiError && error.status === 409) setMessage("公開設定が別に更新されました。再読込して確認してください。");
+      else if (error instanceof ApiError && error.status === 409) void reloadAfterConflict("seo");
       else if (error instanceof ApiError && error.status === 422) setMessage("SEO設定のURL・確認タグ・組織データを確認してください。");
-      else setMessage("SEO設定を保存できませんでした。");
+      else setMessage("SEO の設定を保存できませんでした。");
     } finally { setBusy(false); }
   }
 
@@ -136,10 +149,10 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
     setMessage("");
     try {
       applyDomain(await api(domainPath, { method: "POST", body: { expectedVersion: domainVersion, domain: domain.trim() || null, noindex: domainNoindex } }));
-      setMessage("独自ドメインを保存しました。DNS と Worker の経路設定後に配信されます。");
+      setMessage("独自ドメインを保存しました。DNS の設定が済むと、このドメインで公開されます。");
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
-      else if (error instanceof ApiError && error.status === 409) setMessage(error.code === "domain_taken" ? "このドメインは別のサイトで使用されています。" : "別の変更が保存されました。再読込して確認してください。");
+      else if (error instanceof ApiError && error.status === 409) { if (error.code === "domain_taken") setMessage("このドメインは別のサイトで使用されています。"); else void reloadAfterConflict("domain"); }
       else if (error instanceof ApiError && error.status === 422) setMessage("独自ドメインはホスト名だけで入力してください（例: www.example.com）。");
       else setMessage("独自ドメインを保存できませんでした。");
     } finally { setBusy(false); }
@@ -162,12 +175,12 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
     setMessage("");
     try {
       applyRedirects(await api(redirectsPath, { method: "PUT", body: { expectedVersion: redirectVersion, redirects } }));
-      setMessage("redirectを保存しました。旧URLから新URLへ301で転送します。");
+      setMessage("転送を保存しました。");
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
-      else if (error instanceof ApiError && error.status === 409) setMessage("redirectが別に更新されました。再読込して確認してください。");
-      else if (error instanceof ApiError && error.status === 422) setMessage("redirectの言語とURLパスを確認してください。");
-      else setMessage("redirectを保存できませんでした。");
+      else if (error instanceof ApiError && error.status === 409) void reloadAfterConflict("redirects");
+      else if (error instanceof ApiError && error.status === 422) setMessage("転送の言語と URL のパスを確認してください。");
+      else setMessage("転送を保存できませんでした。");
     } finally { setBusy(false); }
   }
 
@@ -184,7 +197,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
         return;
       }
       const result = await client.publishSiteNow(pending.version, "site", AbortSignal.timeout(60_000));
-      if (result.status === "conflict") setMessage("設定が更新されました。再読込してから公開してください。");
+      if (result.status === "conflict") setMessage("公開する内容が変わりました。もう一度「共通設定を公開」を押してください。");
       else if (result.status === "failed") setMessage(result.failedUrl + " の生成に失敗しました。 " + result.message);
       else {
         const elapsedMs = Math.max(0, Math.round(performance.now() - startedAt));
@@ -193,65 +206,64 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       }
     } catch (error) {
       if (error instanceof EditingApiClientError && error.status === 401) expire();
-      else setMessage("共通設定を公開できませんでした。時間をおいて再読込してください。");
+      else setMessage("共通設定を公開できませんでした。時間をおいてもう一度お試しください。");
     } finally { setBusy(false); }
   }
 
   if (hidden) return null;
   return <section className="studio-members" aria-label="公開配信">
-    <div className="studio-section-heading"><h2>公開配信</h2><button className="studio-secondary" type="button" disabled={busy} onClick={() => { setMessage(""); setVersion(""); setAttempt((value) => value + 1); }}>再読込</button></div>
+    <div className="studio-section-heading"><h2>公開配信</h2></div>
     {domainVersion && <form className="studio-public-settings-form" onSubmit={(event) => void saveDomain(event)}>
-      <label>独自ドメイン
+      <label><span className="studio-label-row">独自ドメイン<Help label="独自ドメイン">例: www.example.com（https:// や / は付けません）。管理者が DNS を設定すると、このドメインで公開されます。</Help></span>
         <input disabled={busy} maxLength={253} type="text" autoComplete="off" spellCheck={false} value={domain} onChange={(event) => setDomain(event.target.value)} placeholder="www.example.com" />
       </label>
-      <p className="studio-help">https:// や path は含めず、ホスト名だけを入力します。DNS と Worker の経路設定が済むと、公開ページをこのドメインの root path から配信します。</p>
-      <label><input type="checkbox" disabled={busy} checked={domainNoindex} onChange={(event) => setDomainNoindex(event.target.checked)} />検索エンジンに表示しない（検証用の初期設定）</label>
-      <div><button type="submit" disabled={busy}>独自ドメインを保存</button></div>
+      <label className="studio-check"><input type="checkbox" disabled={busy} checked={domainNoindex} onChange={(event) => setDomainNoindex(event.target.checked)} />このドメインを検索エンジンに表示しない<Help label="検索エンジンに表示しない">公開前の確認のための設定です。公開するときは外します。</Help></label>
+      <div><button type="submit" disabled={busy} aria-label="独自ドメインを保存">保存</button></div>
     </form>}
     {version && <form className="studio-public-settings-form" onSubmit={(event) => void save(event)}>
-      <label>埋め込みを許可する HTTPS origin
+      <label><span className="studio-label-row">埋め込みを許可するサイト<Help label="埋め込みを許可するサイト">地図・動画・予約フォームなど、ページに埋め込むサイトの URL（https:// とドメイン）を1行に1件入れます。保存した後、「共通設定を公開」で公開中のページに反映されます。</Help></span>
         <textarea disabled={busy} rows={4} maxLength={6100} spellCheck={false} value={frames} onChange={(event) => setFrames(event.target.value)} placeholder="https://www.youtube-nocookie.com" />
       </label>
-      <p className="studio-help">URL の先頭にある https:// とドメインを、1行に1件入力します。保存した変更は「共通設定を公開」で公開済みのページに反映されます。</p>
-      <label>画像・動画を許可する HTTPS origin
+      <label><span className="studio-label-row">画像・動画を読み込むサイト<Help label="画像・動画を読み込むサイト">ページの画像・動画・フォントを置いているサイトの URL（https:// とドメイン）を1行に1件入れます。</Help></span>
         <textarea disabled={busy} rows={4} maxLength={6100} spellCheck={false} value={resources} onChange={(event) => setResources(event.target.value)} placeholder="https://media.example.com" />
       </label>
-      <div><button type="submit" disabled={busy}>保存</button></div>
+      <div><button type="submit" disabled={busy} aria-label="埋め込みと画像のサイトを保存">保存</button></div>
     </form>}
     {seoVersion && <form className="studio-public-settings-form" onSubmit={(event) => void saveSeo(event)}>
-      <h3>サイトのSEO</h3>
+      <h3>サイトの SEO</h3>
       <label>サイト名
         <input disabled={busy} maxLength={200} type="text" value={siteName} onChange={(event) => setSiteName(event.target.value)} placeholder={project.site.name} />
       </label>
       <label>サイトの説明
         <textarea disabled={busy} rows={3} maxLength={500} value={description} onChange={(event) => setDescription(event.target.value)} />
       </label>
-      <label>既定のOGP画像URL
+      <label><span className="studio-label-row">SNS で共有したときの画像（URL）<Help label="SNS で共有したときの画像">ページに画像を設定していないときに使います。</Help></span>
         <input disabled={busy} maxLength={2048} type="text" autoComplete="off" spellCheck={false} value={defaultOgImage} onChange={(event) => setDefaultOgImage(event.target.value)} placeholder="https://example.com/og.png または /images/og.png" />
       </label>
-      <label>ファビコンURL（ホーム画面のアイコンにも使います）
+      <label><span className="studio-label-row">ファビコン（URL）<Help label="ファビコン">ブラウザのタブと、スマートフォンのホーム画面に出るアイコンです。</Help></span>
         <input disabled={busy} maxLength={2048} type="text" autoComplete="off" spellCheck={false} value={favicon} onChange={(event) => setFavicon(event.target.value)} placeholder="https://example.com/icon.png または /images/icon.png" />
       </label>
-      <label>所有権確認タグ（JSON配列）
-        <textarea disabled={busy} rows={3} maxLength={5000} spellCheck={false} value={verificationTags} onChange={(event) => setVerificationTags(event.target.value)} />
-      </label>
-      <details><summary>組織の構造化データ（JSON）</summary>
-        <textarea disabled={busy} rows={6} maxLength={5000} spellCheck={false} value={organization} onChange={(event) => setOrganization(event.target.value)} />
-        <p className="studio-help">null または {`{"name":"組織名","url":"https://example.com","logo":null,"sameAs":[]}`} を指定します。</p>
-      </details>
-      <label>robots
+      <label>検索エンジン
         <select disabled={busy} value={robotsPolicy} onChange={(event) => setRobotsPolicy(event.target.value === "noindex" ? "noindex" : "index")}>
           <option value="index">検索対象にする</option><option value="noindex">検索対象にしない</option>
         </select>
       </label>
-      <label>GA4 測定 ID
+      <label>Google アナリティクスの測定 ID
         <input disabled={busy} maxLength={22} type="text" autoComplete="off" spellCheck={false} value={measurementId} onChange={(event) => setMeasurementId(event.target.value)} placeholder="G-XXXXXXXXXX" />
       </label>
-      <div><button type="submit" disabled={busy}>SEO設定を保存</button></div>
+      {/* 普段は使わない JSON の設定は畳む。 */}
+      <details className="studio-advanced"><summary>上級者向けの設定</summary>
+        <label><span className="studio-label-row">所有権の確認タグ（JSON の配列）<Help label="所有権の確認タグ">Google Search Console などの所有権の確認に使うタグです。例: {`[{"name":"google-site-verification","content":"…"}]`}</Help></span>
+          <textarea disabled={busy} rows={3} maxLength={5000} spellCheck={false} value={verificationTags} onChange={(event) => setVerificationTags(event.target.value)} />
+        </label>
+        <label><span className="studio-label-row">組織の構造化データ（JSON）<Help label="組織の構造化データ">null または {`{"name":"組織名","url":"https://example.com","logo":null,"sameAs":[]}`} を入れます。</Help></span>
+          <textarea disabled={busy} rows={6} maxLength={5000} spellCheck={false} value={organization} onChange={(event) => setOrganization(event.target.value)} />
+        </label>
+      </details>
+      <div><button type="submit" disabled={busy} aria-label="SEO の設定を保存">保存</button></div>
     </form>}
     {redirectVersion && <div className="studio-public-settings-form">
-      <h3>旧URLからの転送</h3>
-      <p className="studio-help">サイト内のURLパスを登録すると、旧URLから新URLへ301で転送します。同じ旧URLは1件だけ登録できます。言語は一覧の管理用です。</p>
+      <h3 className="studio-label-row">旧 URL からの転送<Help label="旧 URL からの転送">古い URL を開いた人を、新しい URL へ自動で移します（301）。同じ旧 URL は1件だけ登録できます。言語は一覧の整理用です。</Help></h3>
       <form onSubmit={addRedirect}>
         <label>言語
           <input disabled={busy} maxLength={40} type="text" value={newRedirectLocale} onChange={(event) => setNewRedirectLocale(event.target.value)} placeholder="ja" />
@@ -264,13 +276,13 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
         </label>
         <button type="submit" disabled={busy}>一覧に追加</button>
       </form>
-      {redirects.length ? <ul aria-label="登録済みredirect">
+      {redirects.length ? <ul aria-label="登録済みの転送">
         {redirects.map((redirect) => <li key={redirect.fromPath}>
           <code>{redirect.fromPath}</code> → <code>{redirect.toPath}</code> <span>({redirect.locale})</span>
           <button className="studio-secondary" type="button" disabled={busy} onClick={() => { setRedirects(redirects.filter(({ fromPath }) => fromPath !== redirect.fromPath)); setMessage("変更はまだ保存されていません。"); }}>削除</button>
         </li>)}
-      </ul> : <p className="studio-help">redirectは登録されていません。</p>}
-      <div><button type="button" disabled={busy} onClick={() => void saveRedirects()}>redirectを保存</button></div>
+      </ul> : <p className="studio-help">転送は登録されていません。</p>}
+      <div><button type="button" disabled={busy} onClick={() => void saveRedirects()} aria-label="転送を保存">保存</button></div>
     </div>}
     {version && <button type="button" disabled={busy} onClick={() => void publishSettings()}>共通設定を公開</button>}
     {published && (published.urls.length > 0 || published.warnings.length > 0) && <details>
@@ -279,5 +291,14 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       <ul>{published.warnings.map((warning, index) => <li key={index}>{warning.message}</li>)}</ul>
     </details>}
     {(message || !version) && <p role="status">{message || "公開配信の設定を読み込んでいます。"}</p>}
+    {loadFailed && <button className="studio-secondary" type="button" onClick={() => { setLoadFailed(false); setMessage(""); setVersion(""); setAttempt((value) => value + 1); }}>再試行</button>}
   </section>;
+}
+
+/** 説明は STUDIO と同じく「?」を押したときだけ出す。 */
+function Help({ label, children }: { readonly label: string; readonly children: ReactNode }) {
+  return <details className="studio-help-tip" onClick={(event) => event.stopPropagation()}>
+    <summary aria-label={`${label}の説明`} title={`${label}の説明`}>?</summary>
+    <p>{children}</p>
+  </details>;
 }

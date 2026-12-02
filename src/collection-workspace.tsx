@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import {
   COLLECTION_BULK_LIMIT, collectionItemFilter, collectionPublicPath, collectionReorderSequence, isDisplayableImageUrl, moveCollectionIds,
-  parseCollectionBulkResult, parseCollectionCreateResult, parseCollectionEnglishPublicationsReadResult, parseCollectionEnglishPublicationsRetryResult, parseCollectionItemResult, parseCollectionListResult, parseCollectionPublishResult,
+  parseCollectionBulkResult, parseCollectionChooseResult, parseCollectionCreateResult, parseCollectionEnglishPublicationsReadResult, parseCollectionEnglishPublicationsRetryResult, parseCollectionItemResult, parseCollectionListResult, parseCollectionPublishResult,
   parseCollectionRemoveResult, parseCollectionReorderResult, parseCollectionSaveResult, parseCollectionSchemaResult, parseCollectionUploadResult,
   sanitizeRichTextHtml, sortCollectionItems, validateCollectionValues,
   type CollectionAdapter, type CollectionBulkAction, type CollectionDefinition, type CollectionEnglishPublication, type CollectionFieldError, type CollectionFilter, type CollectionItem,
@@ -15,7 +15,7 @@ import { collectionCss } from "./collection-style.js";
 
 export {
   collectionDateFromInput, collectionDateInputValue, collectionItemFilter, collectionReorderSequence, isIsoTimestamp, isRichTextLinkAllowed,
-  moveCollectionIds, parseCollectionBulkResult, parseCollectionCreateResult, parseCollectionItem, parseCollectionItemResult, parseCollectionItemSummary,
+  moveCollectionIds, parseCollectionBulkResult, parseCollectionChooseResult, parseCollectionCreateResult, parseCollectionItem, parseCollectionItemResult, parseCollectionItemSummary,
   parseCollectionEnglishPublicationsReadResult, parseCollectionEnglishPublicationsRetryResult, parseCollectionListResult, parseCollectionPublishResult, parseCollectionRemoveResult, parseCollectionReorderResult, parseCollectionSaveResult,
   parseCollectionSchemaResult, parseCollectionUploadResult, parseCollectionValues, sanitizeRichTextHtml, sortCollectionItems, validateCollectionValues,
 } from "./collection-model.js";
@@ -37,6 +37,8 @@ export type CollectionItemLanguages = {
   /** 訳文を同じ項目画面内で編集するホストの画面。戻る前の保存処理を registerBack に登録する。 */
   readonly renderTarget?: (input: { readonly collectionId: string; readonly itemId: string; readonly onBack: () => void; readonly registerBack: (back: (() => void) | null) => void }) => ReactNode;
 };
+/** 削除の扱い。toTrash = ごみ箱へ移し、あとで戻せる。redirects = 削除のときの転送の選択を扱う（既定は扱う）。 */
+export type CollectionRemoveBehavior = { readonly toTrash: boolean; readonly redirects: boolean };
 export type CollectionWorkspaceProps = {
   adapter: CollectionAdapter;
   /** 最初に開くコレクション。無い・見つからないときは先頭。 */
@@ -53,6 +55,10 @@ export type CollectionWorkspaceProps = {
   timeZone?: string;
   /** 直してから下書きを自動で保存するまでの待ち時間（ms）。既定は 1000。 */
   autosaveDelay?: number;
+  /** 一覧の見出しの右に置くホストの操作（例: 「⚙ 設定」）。 */
+  listActions?: ReactNode;
+  /** 削除の扱い（ごみ箱へ移すホストなど）。無ければ「元に戻せない」削除として確かめる。 */
+  removeBehavior?: CollectionRemoveBehavior;
 };
 
 type ListState = { readonly status: "loading" | "error" | "forbidden" } | { readonly status: "ready"; readonly items: readonly CollectionItemSummary[] };
@@ -101,8 +107,14 @@ function RedirectChoices({ label, path, candidates, onChange }: { label: string;
   </fieldset>;
 }
 /** 削除の確認。転送できるホストで公開中の項目なら、移動先の 3 つの選択を出す。 */
-function removeConfirm(definition: CollectionDefinition, title: string, summary: Pick<CollectionItemSummary, "path" | "status">, candidates: readonly RedirectCandidate[], run: (redirectTo: RedirectTo) => Promise<void>): ConfirmRequest {
+function removeConfirm(definition: CollectionDefinition, title: string, summary: Pick<CollectionItemSummary, "path" | "status">, candidates: readonly RedirectCandidate[], run: (redirectTo: RedirectTo) => Promise<void>,
+  behavior?: CollectionRemoveBehavior): ConfirmRequest {
   const heading = `「${title}」を削除しますか？`;
+  if (behavior?.toTrash) {
+    // 削除はごみ箱へ移すだけで、あとで戻せるホスト。転送の選択を扱わないホストには出さない。
+    const body = summary.status === "draft" ? "ごみ箱へ移します。あとで戻せます。" : "サイトから外れ、ごみ箱へ移します。あとで戻せます。";
+    if (!behavior.redirects || !definition.capabilities.redirects || !isLive(summary)) return { title: heading, body, confirmLabel: "削除する", tone: "danger", run: () => run(undefined) };
+  }
   if (!definition.capabilities.redirects || !isLive(summary)) {
     return { title: heading, body: summary.status === "draft" ? "削除は元に戻せません。" : "サイトからも外れます。削除は元に戻せません。", confirmLabel: "削除する", tone: "danger", run: () => run(undefined) };
   }
@@ -143,7 +155,7 @@ function Notice({ status, noun, retry }: { status: "loading" | "error" | "forbid
   </div>;
 }
 
-function WorkspaceSession({ adapter, initialCollectionId, initialItemId, onNavigate, renderRichText, itemLanguages, timeZone = "Asia/Tokyo", autosaveDelay = 1000 }: CollectionWorkspaceProps) {
+function WorkspaceSession({ adapter, initialCollectionId, initialItemId, onNavigate, renderRichText, itemLanguages, timeZone = "Asia/Tokyo", autosaveDelay = 1000, listActions, removeBehavior }: CollectionWorkspaceProps) {
   const requests = useRequests();
   const [schema, setSchema] = useState<SchemaState>({ status: "loading" });
   const [lists, setLists] = useState<Readonly<Record<string, ListState>>>({});
@@ -261,7 +273,7 @@ function WorkspaceSession({ adapter, initialCollectionId, initialItemId, onNavig
         if (result.status === "removed") drop(target.id, item.id);
         afterListAction(target, result.status, "削除しました。");
       } else if (outcome.kind === "error") failed();
-    }))) });
+    }), removeBehavior)) });
     return items;
   };
 
@@ -331,7 +343,7 @@ function WorkspaceSession({ adapter, initialCollectionId, initialItemId, onNavig
     const target = definition, itemId = view.itemId;
     body = <ItemEditor key={`${target.id}/${itemId}`} adapter={adapter} definition={target} itemId={itemId} created={view.created} timeZone={timeZone} autosaveDelay={autosaveDelay} itemLanguages={itemLanguages}
       renderRichText={renderRichText} references={references} retryReferences={(collectionId) => void loadList(collectionId)} confirm={setConfirm}
-      redirectCandidates={() => redirectCandidates(listedItems(target.id), target.ordering, itemId)}
+      redirectCandidates={() => redirectCandidates(listedItems(target.id), target.ordering, itemId)} removeBehavior={removeBehavior}
       onSaved={(item) => upsert(target.id, item)}
       onBack={() => { go(target.id, null); setFocusItem(itemId); void loadList(target.id, true); }}
       onRemoved={(message) => { drop(target.id, itemId); notify(message); go(target.id, null); void loadList(target.id, true); }}
@@ -352,7 +364,7 @@ function WorkspaceSession({ adapter, initialCollectionId, initialItemId, onNavig
       <div className="cw-main">
         <ItemList key={definition.id} definition={definition} state={state} timeZone={timeZone} focusItem={focusItem} onFocused={() => setFocusItem(null)}
           imageSrc={(url, width) => displayImage(url, width, adapter.imageUrl ? (value, size) => adapter.imageUrl!(value, size) : undefined)}
-          canCreate={definition.capabilities.create && !!adapter.createItem} creating={creating} onCreate={() => void create(definition)}
+          canCreate={definition.capabilities.create && !!adapter.createItem} creating={creating} onCreate={() => void create(definition)} actions={listActions}
           onOpen={(itemId) => go(definition.id, itemId)} onRetry={() => void loadList(definition.id)} menuFor={(summary) => rowMenu(definition, summary)} confirm={setConfirm}
           reorder={definition.capabilities.reorder && adapter.reorder && definition.ordering === "manual"
             ? { pending: moving?.collectionId === definition.id ? moving.ids : null, onMove: (ids, from, to) => reorder(definition, ids, from, to) } : null}
@@ -380,8 +392,8 @@ type ReorderControl = { readonly pending: readonly string[] | null; readonly onM
 type BulkRun = (action: CollectionBulkAction, chosen: readonly CollectionItemSummary[]) => Promise<BulkOutcome>;
 const bulkFailed: Record<CollectionBulkAction, string> = { publish: "まとめて公開できませんでした。", unpublish: "まとめて下書きに戻せませんでした。", remove: "まとめて削除できませんでした。" };
 
-function ItemList({ definition, state, timeZone, focusItem, onFocused, imageSrc, canCreate, creating, onCreate, onOpen, onRetry, menuFor, confirm, reorder, bulk }: {
-  definition: CollectionDefinition; state: ListState; timeZone: string; focusItem: string | null; onFocused: () => void;
+function ItemList({ definition, state, timeZone, focusItem, onFocused, imageSrc, canCreate, creating, onCreate, onOpen, onRetry, menuFor, confirm, reorder, bulk, actions }: {
+  definition: CollectionDefinition; state: ListState; timeZone: string; focusItem: string | null; onFocused: () => void; actions?: ReactNode;
   imageSrc: (url: string | null, width: number) => string | null; canCreate: boolean; creating: boolean; onCreate: () => void;
   onOpen: (itemId: string) => void; onRetry: () => void; menuFor: (summary: CollectionItemSummary) => MenuItem[]; confirm: (request: ConfirmRequest) => void;
   /** 並べ替えられるとき（capabilities.reorder・adapter.reorder・manual）。 */
@@ -536,6 +548,7 @@ function ItemList({ definition, state, timeZone, focusItem, onFocused, imageSrc,
       <div className="cw-list-actions">
         <label className="cw-search"><Icon name="search" /><span className="cw-sr">題名で検索</span>
           <input type="search" value={query} placeholder="題名で検索" autoComplete="off" onChange={(event) => setQuery(event.target.value)} /></label>
+        {actions}
         {canCreate && <button type="button" className="cw-button cw-primary" onClick={onCreate} disabled={creating}><Icon name="plus" />{creating ? "作っています…" : definition.addLabel}</button>}
       </div>
     </header>
@@ -605,6 +618,7 @@ type EditorProps = {
   confirm: (request: ConfirmRequest) => void;
   /** 削除の移動先にできる、同じコレクションのほかの公開中の項目。 */
   redirectCandidates: () => readonly RedirectCandidate[];
+  removeBehavior: CollectionRemoveBehavior | undefined;
   onSaved: (item: CollectionItem) => void; onBack: () => void; onRemoved: (message: string) => void; onOpenItem: (item: CollectionItem) => void;
 };
 type Live = {
@@ -703,7 +717,7 @@ function EnglishMark({ publications, prefix }: { readonly publications: readonly
   </span>;
 }
 
-function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDelay, itemLanguages, renderRichText, references, retryReferences, confirm, redirectCandidates: candidatesFor, onSaved, onBack, onRemoved, onOpenItem }: EditorProps) {
+function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDelay, itemLanguages, renderRichText, references, retryReferences, confirm, redirectCandidates: candidatesFor, removeBehavior, onSaved, onBack, onRemoved, onOpenItem }: EditorProps) {
   let targetHref: string | null = null;
   try { targetHref = itemLanguages?.targetHref({ collectionId: definition.id, itemId }) ?? null; } catch { targetHref = null; }
   if (targetHref !== null && (!targetHref.startsWith("/") || targetHref.startsWith("//") || /[\s\u0000-\u001f\u007f<>"'\\]/u.test(targetHref))) targetHref = null;
@@ -1001,7 +1015,7 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
   }) });
   if (capabilities.duplicate && adapter.duplicate) menu.push({ label: "複製する", onSelect: () => void duplicate() });
   if (english.retryable && adapter.retryEnglishPublications) menu.push({ label: "英語公開を再試行", onSelect: () => void english.retry().then((result) => { if (result) setBanner(result); }) });
-  if (capabilities.remove && adapter.remove) menu.push({ label: "削除する", danger: true, onSelect: () => confirm(removeConfirm(definition, titleText(), { path: item.path, status: item.status }, candidatesFor(), removeItem)) });
+  if (capabilities.remove && adapter.remove) menu.push({ label: "削除する", danger: true, onSelect: () => confirm(removeConfirm(definition, titleText(), { path: item.path, status: item.status }, candidatesFor(), removeItem, removeBehavior)) });
   const primary = busy === "publish" ? { label: "公開しています…", disabled: true }
     : status === "published" ? { label: "公開中", disabled: true }
     : status === "publishing" && !dirty ? { label: "反映中", disabled: true }
@@ -1042,11 +1056,19 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
       return { ...(url === undefined ? {} : { url }), ...(reference === undefined ? {} : { reference }), ...(width === undefined ? {} : { width }), ...(height === undefined ? {} : { height }) };
     } finally { s.uploads.delete(task); }
   };
+  const chooseAsset: FieldContext["chooseAsset"] = adapter.chooseAsset ? async (fieldKey) => {
+    const outcome = await requests.current.run(async (signal) => parseCollectionChooseResult(await adapter.chooseAsset!({ collectionId: definition.id, fieldKey }, signal)));
+    if (outcome.kind === "aborted") return { cancelled: true };
+    if (outcome.kind !== "ok") return { error: rejectMessages.failed };
+    if (outcome.value.status === "cancelled") return { cancelled: true };
+    const { reference, url, width, height } = outcome.value;
+    return { reference, ...(url === undefined ? {} : { url }), ...(width === undefined ? {} : { width }), ...(height === undefined ? {} : { height }) };
+  } : null;
   const context: FieldContext = {
     baseId, timeZone, pathPrefix: definition.pathField ? null : definition.pathPrefix, isTitle: false, publishedSlug, self: { collectionId: definition.id, itemId },
     redirect: capabilities.redirects && publishedSlug !== null && item.path !== null ? { from: item.path, checked: redirect, onChange: setRedirect } : null,
     imageSrc: (image, width) => displayImage(image, width, adapter.imageUrl ? (value, size) => adapter.imageUrl!(value, size) : undefined),
-    upload, uploadAsset, references, retryReferences, renderRichText, sanitize,
+    upload, uploadAsset, chooseAsset, references, retryReferences, renderRichText, sanitize,
   };
   const fieldNode = (field: CollectionDefinition["fields"][number]) => <FieldView key={field.key} field={field} value={values[field.key]} error={errors[field.key]?.message}
     context={field.key === definition.titleField ? { ...context, isTitle: true } : context} onChange={(value) => change(field.key, value)} />;

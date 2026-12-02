@@ -45,6 +45,25 @@ function publicImage(image: CollectionImageValue | null, assets: ReadonlyMap<str
   return `<img src="${escapeHtml(asset.url)}" alt="${escapeHtml(asset.altText)}"${width}${height}>`;
 }
 
+/** release の本文（richText）に置いた画像の src。 */
+function richTextImageUrls(snapshot: CmsReleaseSnapshot): string[] {
+  const rich = new Set(snapshot.schema.collections.flatMap(({ id, fields }) => fields.filter(({ type }) => type === "richText").map(({ fieldId }) => `${id}\u0000${fieldId}`)));
+  const urls: string[] = [];
+  const walk = (nodes: ReturnType<typeof releaseRichText>) => {
+    for (const node of nodes) {
+      if (node.type !== "element") continue;
+      if (node.tag === "img" && typeof node.attrs?.src === "string") urls.push(node.attrs.src);
+      walk(node.children);
+    }
+  };
+  for (const item of snapshot.items) {
+    for (const [fieldId, value] of Object.entries(item.values)) {
+      if (typeof value === "string" && rich.has(`${item.collectionId}\u0000${fieldId}`)) walk(releaseRichText(value));
+    }
+  }
+  return urls;
+}
+
 function releaseRichText(value: string) {
   let counter = 0;
   return cmsRichTextNodes(decodeCmsReleaseRichText(value), () => `cms-text-${++counter}`);
@@ -98,6 +117,8 @@ async function renderCmsRoute(snapshot: CmsReleaseSnapshot, candidate: CmsStatic
   readonly alternates: readonly CmsReleaseSnapshot[];
   readonly breadcrumbPages: ManagedBreadcrumbPages;
   readonly served: ServedRoute;
+  /** 本文に URL で置いた、この Site の Studio 素材。公開素材の一覧と同じく、URL の完全一致で許す。 */
+  readonly richTextAssets: readonly CmsPublicAsset[];
 }) {
   const { origin, prefix, siteName, policy } = input;
   const { path, kind } = candidate;
@@ -106,7 +127,7 @@ async function renderCmsRoute(snapshot: CmsReleaseSnapshot, candidate: CmsStatic
   const collection = kind === "root" ? undefined : snapshot.schema.collections.find(({ id }) => id === candidate.collectionId);
   const publicUrl = `${origin}${prefix}${path}`;
   const imageSources = new Set<string>();
-  const approvedAssetUrls = new Set(snapshot.assetManifest.map(({ url }) => new URL(url, origin).href));
+  const approvedAssetUrls = new Set([...snapshot.assetManifest, ...input.richTextAssets].map(({ url }) => new URL(url, origin).href));
   const include = (url: string) => {
     const source = publicResourceSource(url, origin, policy.resourceOrigins, approvedAssetUrls);
     if (source) imageSources.add(source);
@@ -193,6 +214,8 @@ export async function prepareManagedCmsStaticRoutes(input: {
   readonly policy?: ManagedPublicPolicy;
   /** 詳細テンプレートが表す項目はテンプレートの URL へ転送し、その言語の一覧を出さない。 */
   readonly detailRoutes?: ManagedCmsDetailRoutes;
+  /** 本文に URL で置いた画像の URL から、この Site の Studio 素材を返す。無ければ本文の画像は公開素材の一覧と resourceOrigins だけで許す。 */
+  readonly studioAssetsForUrls?: (urls: readonly string[]) => Promise<readonly CmsPublicAsset[]>;
 }) {
   const policy = input.policy ?? emptyManagedPublicPolicy();
   const detail = input.detailRoutes;
@@ -200,18 +223,19 @@ export async function prepareManagedCmsStaticRoutes(input: {
   const previousPaths = new Map(input.previousRoutes.map((route) => [route.path, route]));
   const detailPath = (locale: string, collectionId?: string, itemId?: string) => collectionId && itemId
     ? detail?.items.get(managedCmsItemRouteKey(locale, collectionId, itemId)) : undefined;
-  const templated = new Set([...detail?.collections ?? []].map((key) => key.slice(key.indexOf("\u0000") + 1)));
-  // 一覧は汎用の詳細へ案内する。その言語にテンプレートがあるか、別の言語のテンプレートに譲って汎用の詳細が残らなければ出さない。
+  // 一覧は汎用の詳細へ案内する。その言語にテンプレートがあるか、案内する汎用の詳細が1件も無ければ出さない（空の一覧を index させない）。
+  const genericItems = (snapshot: CmsReleaseSnapshot, collectionId?: string) => snapshot.items.some((item) => item.path
+    && (collectionId === undefined || item.collectionId === collectionId) && !detailPath(snapshot.locale, item.collectionId, item.itemId));
   const listed = (snapshot: CmsReleaseSnapshot, collectionId: string) => !detail?.collections.has(managedCmsCollectionKey(snapshot.locale, collectionId))
-    && (!templated.has(collectionId) || snapshot.items.some((item) => item.collectionId === collectionId && item.path
-      && !detailPath(snapshot.locale, collectionId, item.itemId)));
+    && genericItems(snapshot, collectionId);
   const routeKey = (locale: string, kind: RouteKind, collectionId = "", itemId = "") => [locale, kind, collectionId, itemId].join("\u0000");
   const candidateKeys = new Map(candidates.flatMap(({ routes }) => routes.map((route) =>
     [routeKey(route.locale, route.kind, route.collectionId, route.itemId), `${route.pageId}\u0000${route.locale}`] as const)));
   const included = candidates.flatMap(({ snapshot, routes }) => {
     const chosen = routes.filter((route) => !input.includeRoute || input.includeRoute(route));
-    // 一覧を作り直すと、CMS の入口に並ぶ一覧も変わる。
-    const root = chosen.some(({ kind }) => kind === "list") ? routes.filter((route) => route.kind === "root" && !chosen.includes(route)) : [];
+    // CMS の入口は、並ぶ一覧も、出すかどうか（一覧の無い collection では汎用の詳細の有無）も、一覧や項目の変更で変わる。
+    // 最後の項目を消したときは作り直す route が無いので、入口は小さいページとして毎回作り直して決める。
+    const root = routes.filter((route) => route.kind === "root" && !chosen.includes(route));
     return [...root, ...chosen].map((route) => ({ snapshot, route }));
   });
   const includedKeys = new Set(included.map(({ route }) => `${route.pageId}\u0000${route.locale}`));
@@ -224,19 +248,24 @@ export async function prepareManagedCmsStaticRoutes(input: {
     if (input.includeRoute && !includedKeys.has(key)) return previousKeys.has(key);
     if (kind === "item") return !detailPath(snapshot.locale, collectionId, itemId);
     if (kind === "list") return listed(snapshot, collectionId ?? "");
+    // CMS の入口も、案内する一覧（一覧を持たない collection だけなら汎用の詳細）が無い言語では出さない。
     const lists = snapshot.schema.collections.filter(({ pathPrefix }) => pathPrefix !== null);
-    return !lists.length || lists.some(({ id }) => served(snapshot, "list", id));
+    return lists.length ? lists.some(({ id }) => served(snapshot, "list", id)) : genericItems(snapshot);
   };
   const redirects: ManagedSiteRedirect[] = included.flatMap(({ route }) => {
     const toPath = route.kind === "item" ? detailPath(route.locale, route.collectionId, route.itemId) : undefined;
     return toPath ? [{ locale: route.locale, fromPath: route.path, toPath }] : [];
   });
+  // 本文の画像の URL から、この Site の Studio 素材を1回だけ引く（作り直す route があるときだけ）。
+  let studioAssets: Promise<readonly CmsPublicAsset[]> | undefined;
+  const richTextAssets = () => studioAssets ??= input.studioAssetsForUrls
+    ? input.studioAssetsForUrls([...new Set(included.flatMap(({ snapshot }) => richTextImageUrls(snapshot)))]) : Promise.resolve([]);
   async function* renderRoutes(breadcrumbPages: ManagedBreadcrumbPages): AsyncGenerator<PublishedRouteInput> {
     for (const { snapshot, route } of included) {
       if (!served(snapshot, route.kind, route.collectionId, route.itemId)) continue;
       try {
         const rendered = await renderCmsRoute(snapshot, route, { origin: input.origin, prefix: input.prefix, siteName: input.siteName,
-          policy, alternates: input.snapshots, breadcrumbPages, served });
+          policy, alternates: input.snapshots, breadcrumbPages, served, richTextAssets: await richTextAssets() });
         const previous = previousPaths.get(route.path);
         const lastModified = snapshot.locale !== input.updatedLocale && previous?.pageId === route.pageId ? previous.lastModified : undefined;
         const { kind: _kind, collectionId: _collectionId, itemId: _itemId, ...metadata } = route;

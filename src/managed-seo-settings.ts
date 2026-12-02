@@ -50,7 +50,22 @@ function safeSiteImage(value: unknown): value is string | null {
 
 const SEO_KEYS = ["siteName", "description", "defaultOgImage", "verificationTags", "organization", "robotsPolicy", "ga4MeasurementId"] as const;
 
-export function parseManagedSiteSeoSettings(value: unknown): ManagedSiteSeoSettings | null {
+/** 後の版が足した項目を読み飛ばすときに使う。知っている項目だけを残す。 */
+function knownKeys(value: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
+  return Object.fromEntries(keys.filter((key) => Object.hasOwn(value, key)).map((key) => [key, value[key]]));
+}
+
+/**
+ * SEO 設定を読む。書込みの入力は項目の完全一致で確かめる。保存済みの設定や公開 manifest の写しは `ignoreUnknownKeys` で読み、
+ * 後の版が足した項目を無視する（知っている項目の検査は同じ）。
+ */
+export function parseManagedSiteSeoSettings(input: unknown, options: { readonly ignoreUnknownKeys?: boolean } = {}): ManagedSiteSeoSettings | null {
+  const lenient = options.ignoreUnknownKeys === true && isRecord(input);
+  const value = lenient ? knownKeys(input, [...SEO_KEYS, "favicon"]) : input;
+  if (lenient && isRecord(value)) {
+    if (Array.isArray(value.verificationTags)) value.verificationTags = value.verificationTags.map((tag) => isRecord(tag) ? knownKeys(tag, ["name", "content"]) : tag);
+    if (isRecord(value.organization)) value.organization = knownKeys(value.organization, ["name", "url", "logo", "sameAs"]);
+  }
   if (!isRecord(value) || !exactKeys(value, Object.hasOwn(value, "favicon") ? [...SEO_KEYS, "favicon"] : SEO_KEYS)) return null;
   const { siteName, description, defaultOgImage, verificationTags, organization, robotsPolicy, ga4MeasurementId } = value;
   const favicon = value.favicon ?? null;
