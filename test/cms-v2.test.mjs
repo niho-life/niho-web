@@ -146,6 +146,14 @@ test("CMS image fields fill an empty alt with the item title and keep authored o
   const alts = projected.body.map((card) => card.children.map((image) => image.attrs.alt));
   assert.deepEqual(alts, [["鎌倉の 記事", "", "作者が書いた説明"], ["", "", "作者が書いた説明"]],
     "only a bound image with a value takes the title; decorative images and authored alt text stay as they are");
+
+  // alt の結び付けが画像の後にあっても、すべての結び付けの後で判定する。値のある alt はそのまま。
+  const ordered = structuredClone(bindings);
+  ordered.lists[0].fields.push({ nodeId: "story-cover", target: "attribute", attribute: "alt", fieldId: "field-summary" });
+  const altFrom = (summary) => resolveCmsPageBindings(page, ordered, { schema: model,
+    items: [item("ordered", { "field-cover": cover, "field-summary": summary })] }).body[0].children[0].attrs.alt;
+  assert.equal(altFrom(""), "鎌倉の 記事");
+  assert.equal(altFrom("写真の説明"), "写真の説明");
 });
 
 test("CMS list more keeps the first page visible and puts the remaining cards in an accessible disclosure", () => {

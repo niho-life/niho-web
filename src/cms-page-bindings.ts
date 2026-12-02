@@ -559,10 +559,15 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
         copy.interaction = { type: "carousel", binding: remapCarouselBinding(copy.interaction.binding, (id) => repeated.get(id) ?? id) };
       }
     }
-    if (item) for (const binding of fields) if (binding.nodeId === node.id) {
-      applyMapping(copy, binding, item, richText, textNodes, fieldTypes.get(`${item.collectionId}/${binding.fieldId}`) === "longText");
-      // CMS の画像 field の画像は内容の画像なので、alt が空なら項目の題名を使う。装飾の画像は CMS に結び付けず alt="" のまま。
-      if (binding.target === "image" && copy.tag === "img" && !copy.attrs?.alt && !emptyValue(item.values[binding.fieldId])) {
+    if (item) {
+      let boundImage = false;
+      for (const binding of fields) if (binding.nodeId === node.id) {
+        applyMapping(copy, binding, item, richText, textNodes, fieldTypes.get(`${item.collectionId}/${binding.fieldId}`) === "longText");
+        if (binding.target === "image" && !emptyValue(item.values[binding.fieldId])) boundImage = true;
+      }
+      // CMS の画像 field の画像は内容の画像なので、すべての結び付けの後で alt が空なら項目の題名を使う。
+      // 装飾の画像は CMS に結び付けず alt="" のまま。
+      if (boundImage && copy.tag === "img" && !copy.attrs?.alt) {
         const title = itemTitle(item);
         if (title) copy.attrs = { ...copy.attrs, alt: title };
       }
