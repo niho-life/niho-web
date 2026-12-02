@@ -84,3 +84,11 @@ type SiteFrame = { [locale: string]: { header: PageNode[]; footer: PageNode[]; o
 - 言語切替は、枠（またはページ）に `attrs.hrefLang` を持つ `a` を置きます（例: 日本語の枠に `{ href: "/en", hrefLang: "en", lang: "en" }` で「English」、英語の枠に `hrefLang: "ja"` で「日本語」）。公開時、`href` は表示中のページに対応する、その言語の公開ページの path になります。対応するページが無いページでは、その `a` と、中身がその `a` だけの包み（`nav` 等）を出しません。見た目は通常の節点と同じ style で決めます。そのほかのサイト内リンクの言語の合わせ方は [studio-managed-sites.md](studio-managed-sites.md) の「公開配信」にあります。
 - GUI のスタイル・サイト設定は `frame` を表示も変更もせず、保存しても消しません。枠は `niho-edit styles` か `site/styles.json` で直します。
 - 保存できる大きさは、`frame` を含めて 1 MiB までです。
+
+## Web フォント（`fonts`）
+
+`SiteStyles.fonts` は、サイトが配信する Web フォントの `@font-face` 定義の配列です（最大512件）。各定義は family・woff/woff2 の URL（1〜4件）・style・weight・display・unicodeRange だけを持ち、`SitePresentation.fonts` と同じ規則で検証します。CSS 文字列は受け付けません。URL は中身が変わらない版付きの素材（ファイル名に hash を含むなど）を指します。
+
+- 版・下書きと公開・`site/styles.json` の同期は tokens・textStyles・frame と同じ仕組みです。編集は `site.styles.edit` の `{ type: "fonts", value }` で、配列を丸ごと置き換えます（空配列で外す）。
+- 公開 HTML には、ページ（枠を含む）の tokens・文字スタイル・ノードの `fontFamily` が参照する family の定義だけを `@font-face` として出します。URL は公開設定の `resourceOrigins` にある HTTPS に限り、許可外の URL は出しません。CSP の `font-src` には、出した URL のディレクトリ（末尾 `/`）だけを許可します。使う定義が無いページは `font-src 'none'` です。
+- GUI のスタイル・サイト設定は `fonts` を表示も変更もせず、保存しても消しません。`niho-edit styles` か `site/styles.json` で直します。
