@@ -157,8 +157,10 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
     setMessage("");
     try {
       // 新しいドメインは公開前の確認中（検索に出さない）から始め、「検索に出す」で出す（#708）。
+      // 同じドメインかどうかは、サーバーと同じく小文字にしてから比べる（大文字で打ち直しても検索から外さない）。
       const next = domain.trim();
-      applyDomain(await api(domainPath, { method: "POST", body: { expectedVersion: domainVersion, domain: next || null, noindex: next !== savedDomain ? true : domainNoindex } }));
+      const changed = next.toLowerCase() !== savedDomain.toLowerCase();
+      applyDomain(await api(domainPath, { method: "POST", body: { expectedVersion: domainVersion, domain: next || null, noindex: changed ? true : domainNoindex } }));
       setMessage("独自ドメインを保存しました。DNS の設定が済むと、このドメインで公開されます。");
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();

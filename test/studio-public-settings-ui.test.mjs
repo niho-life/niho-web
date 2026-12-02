@@ -88,14 +88,20 @@ test("新しい独自ドメインは公開前の確認中（検索に出さな�
   const app = await render(t, { domain: "www.example.test", noindex: false, version: "domain-v1" });
   try {
     assert.equal(document.querySelector(".studio-domain-state"), null, "検索に出しているドメインには何も出さない");
-    const input = document.querySelector('input[placeholder="www.example.com"]');
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(input, "new.example.test");
-      input.dispatchEvent(new window.Event("input", { bubbles: true }));
-    });
-    await act(async () => input.closest("form").requestSubmit());
-    await flush();
-    assert.deepEqual(app.posts.at(-1), { expectedVersion: "domain-v1", domain: "new.example.test", noindex: true });
+    const input = () => document.querySelector('input[placeholder="www.example.com"]');
+    const submit = async (value) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(input(), value);
+        input().dispatchEvent(new window.Event("input", { bubbles: true }));
+      });
+      await act(async () => input().closest("form").requestSubmit());
+      await flush();
+    };
+    await submit("WWW.Example.TEST");
+    assert.deepEqual(app.posts.at(-1), { expectedVersion: "domain-v1", domain: "WWW.Example.TEST", noindex: false },
+      "大文字で打ち直しただけの同じドメインは、検索に出したまま（サーバーは小文字にして保存する）");
+    await submit("new.example.test");
+    assert.deepEqual(app.posts.at(-1), { expectedVersion: "domain-v2", domain: "new.example.test", noindex: true });
     assert.match(document.querySelector(".studio-domain-state").textContent, /new\.example\.test は公開前の確認中/u);
   } finally { await app.cleanup(); }
 });
