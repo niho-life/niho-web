@@ -117,7 +117,7 @@ function canvasVariableDeclarations(values: StyleDeclarations, assets: ResolvedA
     .map((property) => {
       const value = canvasCssValue(property, values[property], assets);
       if (value === undefined) return "";
-      const cssName = property === "backgroundFilter" ? "filter" : property === "skew" ? "transform" : property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+      const cssName = property === "backgroundFilter" ? "filter" : property === "skew" ? "transform" : property === "clipShape" ? "clip-path" : property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
       return `${cssName}:var(${canvasValueName(nodeId, tier, property)});`;
     }).join("");
 }

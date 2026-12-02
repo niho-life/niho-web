@@ -17,7 +17,7 @@ export type StyleProperty =
   | "borderWidth" | "borderTopWidth" | "borderRightWidth" | "borderBottomWidth" | "borderLeftWidth"
   | "borderStyle" | "borderTopStyle" | "borderRightStyle" | "borderBottomStyle" | "borderLeftStyle"
   | "borderTopColor" | "borderRightColor" | "borderBottomColor" | "borderLeftColor"
-  | "borderRadius" | "overflow" | "objectFit" | "opacity" | "overflowWrap" | "wordBreak"
+  | "borderRadius" | "overflow" | "objectFit" | "objectPosition" | "aspectRatio" | "clipShape" | "opacity" | "overflowWrap" | "wordBreak"
   | "listStyleType" | "listStylePosition" | "verticalAlign"
   | "backgroundSize" | "backgroundPosition" | "backgroundRepeat" | "backgroundFilter"
   | "fontStyle" | "textDecorationLine" | "writingMode" | "boxShadow" | "textShadow" | "outlineOffset"

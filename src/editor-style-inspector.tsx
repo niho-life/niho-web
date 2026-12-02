@@ -71,6 +71,15 @@ const wrapChoices: Choice[] = [["normal", "標準"], ["break-word", "長い単�
 const wordBreakChoices: Choice[] = [["normal", "標準"], ["break-all", "文字単位で折る"], ["keep-all", "単語を保つ"], ["break-word", "長い単語を折る"]];
 const listStyleChoices: Choice[] = [["none", "なし"], ["disc", "黒丸"], ["circle", "白丸"], ["square", "四角"], ["decimal", "番号"], ["decimal-leading-zero", "ゼロ付き番号"], ["lower-alpha", "小文字アルファベット"], ["upper-alpha", "大文字アルファベット"], ["lower-roman", "小文字ローマ数字"], ["upper-roman", "大文字ローマ数字"]];
 const fits: Choice[] = [["fill", "引き伸ばす"], ["contain", "全体を収める"], ["cover", "全体を覆う"], ["none", "元のサイズ"], ["scale-down", "縮小のみ"]];
+const objectPositions: Choice[] = [["center", "中央"], ["top", "上"], ["bottom", "下"], ["left", "左"], ["right", "右"], ["left top", "左上"], ["right top", "右上"], ["left bottom", "左下"], ["right bottom", "右下"]];
+const aspectRatios: Choice[] = [["auto", "自動"], ["1 / 1", "1:1"], ["4 / 3", "4:3"], ["3 / 2", "3:2"], ["16 / 9", "16:9"], ["3 / 4", "3:4（縦長）"], ["2 / 3", "2:3（縦長）"]];
+const clipShapeChoices: Choice[] = [["none", "なし"], ["house", "家"]];
+/** 角ごとの横と縦の半径を「/」で分けた、小石の形の例。自由に書き換えられる。 */
+const pebbleShapes: Choice[] = [
+  ["58% 42% 53% 47% / 46% 54% 46% 54%", "小石 1"], ["44% 56% 41% 59% / 57% 42% 58% 43%", "小石 2"],
+  ["63% 37% 48% 52% / 55% 58% 42% 45%", "小石 3"], ["50% 50% 38% 62% / 42% 47% 53% 58%", "小石 4"]
+];
+const elliptical = (value: StyleValue | undefined) => typeof value === "string" && value.includes("/");
 const hasText = (node: PageNode): boolean => node.type === "text" ? !!node.text.trim() : node.type === "element" && node.children.some(hasText);
 const norm = (value: unknown): Align | undefined => value === "flex-start" || value === "start" ? "start" : value === "flex-end" || value === "end" ? "end" : value === "center" ? "center" : undefined;
 const flip = (value: Align | undefined): Align | undefined => value === "start" ? "end" : value === "end" ? "start" : value;
@@ -297,10 +306,11 @@ export function StyleInspector(props: StyleInspectorProps) {
       fieldKey={`${fieldKey}-settings`} disabled={disabled} reason={reason} notify={notify} can={can} colorTokens={colorTokens}
       tier={{ key: String(tier), get: (property) => state(property).own, set, preview: (values) => preview(values === null ? null : operation(values)), status: (property) => status([property]), lock, effective }} section="settings" />}
     {show("box") && normal && <Layout ui={ui} flex={flex} grid={grid} flow={!!element || slot} />}
-    {show("box") && normal && (!!appearanceExtra || (["backgroundColor", "borderRadius", "borderWidth", "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth", "borderStyle", "borderTopStyle", "borderRightStyle", "borderBottomStyle", "borderLeftStyle", "borderColor", "borderTopColor", "borderRightColor", "borderBottomColor", "borderLeftColor", "opacity", "boxShadow", "textShadow", "outlineOffset", "backgroundFilter"] as const).some(can)) && <section className="e-sec"><h3>外観</h3>
+    {show("box") && normal && (!!appearanceExtra || (["backgroundColor", "borderRadius", "borderWidth", "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth", "borderStyle", "borderTopStyle", "borderRightStyle", "borderBottomStyle", "borderLeftStyle", "borderColor", "borderTopColor", "borderRightColor", "borderBottomColor", "borderLeftColor", "opacity", "boxShadow", "textShadow", "outlineOffset", "backgroundFilter", "clipShape"] as const).some(can)) && <section className="e-sec"><h3>外観</h3>
       {color("backgroundColor", "背景色", true)}
       {appearanceExtra}
       {can("borderRadius") && <Corners key={key("radius")} ui={ui} />}
+      {ui.select("clipShape", "形で切り抜く", clipShapeChoices)}
       {(["borderWidth", "borderStyle"] as const).some(can) && <div className="e-grid2">{ui.unit("borderWidth", "枠線の太さ", { units: ["px", "rem", "em"] })}{ui.select("borderStyle", "枠線の種類", borders)}</div>}
       {(["borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth"] as const).some(can) && <Collapse key={key("border-width-sides")} title="辺ごとの太さ"
         initial={!can("borderWidth") || (["borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth"] as const).some((property) => state(property).own !== undefined)}>
@@ -329,7 +339,7 @@ export function StyleInspector(props: StyleInspectorProps) {
         disabled={disabled || !!lock("zIndex")} status={status(["zIndex"])} placeholder={text(state("zIndex").inherited?.value)} />}
       {ui.select("overflow", "はみ出し", overflows)}
     </section>}
-    {show("box") && normal && (["flexGrow", "flexShrink", "flexBasis", "gridColumn", "gridRow", "alignSelf", "objectFit", "overflowWrap", "wordBreak", "writingMode", "listStyleType", "listStylePosition", "verticalAlign"] as const).some(can) && <Collapse key={key("detail-section")} title="詳細">
+    {show("box") && normal && (["flexGrow", "flexShrink", "flexBasis", "gridColumn", "gridRow", "alignSelf", "objectFit", "objectPosition", "overflowWrap", "wordBreak", "writingMode", "listStyleType", "listStylePosition", "verticalAlign"] as const).some(can) && <Collapse key={key("detail-section")} title="詳細">
       <div className="e-grid2">{ui.unit("flexGrow", "伸びる比率", { units: [""], numberUnit: "" })}{ui.unit("flexShrink", "縮む比率", { units: [""], numberUnit: "" })}</div>
       {ui.unit("flexBasis", "基準サイズ", { keywords: sizes })}
       <div className="e-grid2">{ui.unit("gridColumn", "グリッドの列位置", { units: [] })}{ui.unit("gridRow", "グリッドの行位置", { units: [] })}</div>
@@ -340,17 +350,19 @@ export function StyleInspector(props: StyleInspectorProps) {
       {!props.commonOnly && (element?.tag === "img" || element?.tag === "video") && ui.unit("verticalAlign", "行内の縦位置", { units: ["px", "rem", "em", "%"], keywords: [["baseline", "基準線"], ["top", "上"], ["middle", "中央"], ["bottom", "下"], ["text-top", "文字の上端"], ["text-bottom", "文字の下端"], ["sub", "下付き"], ["super", "上付き"]] })}
       {ui.select("writingMode", "文字の向き", [["horizontal-tb", "横書き"], ["vertical-rl", "縦書き（右から）"], ["vertical-lr", "縦書き（左から）"]])}
       {!props.commonOnly && (element?.tag === "img" || element?.tag === "video" || slot) && ui.select("objectFit", element?.tag === "video" ? "動画の収まり" : "画像の収まり", fits)}
+      {!props.commonOnly && (element?.tag === "img" || element?.tag === "video" || slot) && ui.unit("objectPosition", element?.tag === "video" ? "動画の位置" : "画像の位置", { units: [], keywords: objectPositions })}
     </Collapse>}
   </div>;
 }
 
 function Layout({ ui, flex, grid, flow }: { ui: Ui; flex: boolean; grid: boolean; flow: boolean }) {
   const limits = (["minWidth", "maxWidth", "minHeight", "maxHeight"] as const);
-  const layout = (["width", "height", "margin", "padding", ...limits] as StyleProperty[]).some(ui.can) || (["marginTop", "paddingTop"] as StyleProperty[]).some(ui.can);
+  const layout = (["width", "height", "aspectRatio", "margin", "padding", ...limits] as StyleProperty[]).some(ui.can) || (["marginTop", "paddingTop"] as StyleProperty[]).some(ui.can);
   const flowProperties: StyleProperty[] = ["display", "flexDirection", "flexWrap", "justifyContent", "alignItems", "alignContent", "gap", "gridTemplateColumns", "gridTemplateRows"];
   if (!layout && !(flow && flowProperties.some(ui.can))) return null;
   return <section className="e-sec"><h3>レイアウト</h3>
     <div className="e-grid2">{ui.size("width", "幅")}{ui.size("height", "高さ")}</div>
+    {ui.unit("aspectRatio", "縦横比", { units: [], keywords: aspectRatios })}
     <Box key={`${ui.tier}-margin`} ui={ui} kind="margin" />
     <Box key={`${ui.tier}-padding`} ui={ui} kind="padding" />
     {flow && <Flow ui={ui} flex={flex} grid={grid} />}
@@ -391,17 +403,29 @@ function Box({ ui, kind }: { ui: Ui; kind: "margin" | "padding" }) {
     <div className="e-grid2">{sides.map((property, at) => ui.unit(property, `${["上", "右", "下", "左"][at]}の${short}`, { keywords }))}</div></div>;
 }
 
-/** 角丸は 1 つの値の 1〜4 個の並び（左上・右上・右下・左下）。 */
+/**
+ * 角丸は 1 つの値の 1〜4 個の並び（左上・右上・右下・左下）。
+ * 「/」で横と縦の半径を分けた楕円の指定（小石の形）は、文字の 1 欄と形の例で扱う。
+ */
 function Corners({ ui }: { ui: Ui }) {
-  const own = ui.state("borderRadius").own, resolved = resolveValue(ui.document, own), [choice, setChoice] = useState(false);
-  const parts = resolved === undefined ? undefined : expandBox(resolved);
-  const split = choice || !!parts && new Set(parts.map(String)).size > 1;
+  const own = ui.state("borderRadius").own, resolved = resolveValue(ui.document, own), [choice, setChoice] = useState(false), [shapeChoice, setShapeChoice] = useState(false);
+  const shaped = elliptical(resolved) || shapeChoice && own === undefined;
+  const parts = resolved === undefined || elliptical(resolved) ? undefined : expandBox(resolved);
+  const split = !shaped && (choice || !!parts && new Set(parts.map(String)).size > 1);
   const css = (value: string | number) => typeof value === "number" ? `${value}px` : value;
   function toggle() {
     setChoice(!split);
     if (split && parts && new Set(parts.map(String)).size > 1) ui.report(ui.set({ borderRadius: parts[0] }));
   }
-  const mode = <button type="button" className="e-mode e-small" aria-pressed={split} aria-label="角丸を四隅で個別に指定" title="四隅で個別に指定" disabled={ui.disabled} onClick={toggle}>四隅</button>;
+  function toggleShape() {
+    if (!shaped) { setChoice(false); setShapeChoice(true); return; }
+    setShapeChoice(false);
+    // 楕円をやめるときは、横の半径の先頭（左上）を全体の角丸にする。
+    if (elliptical(resolved)) ui.report(ui.set({ borderRadius: String(resolved).split("/")[0]!.trim().split(/\s+/)[0]! }));
+  }
+  const shapeMode = <button type="button" className="e-mode e-small" aria-pressed={shaped} aria-label="角丸を楕円（小石の形）で指定" title="楕円（小石の形）で指定" disabled={ui.disabled} onClick={toggleShape}>楕円</button>;
+  if (shaped) return <>{ui.unit("borderRadius", "角の形", { units: [], keywords: pebbleShapes, extra: shapeMode })}</>;
+  const mode = <><button type="button" className="e-mode e-small" aria-pressed={split} aria-label="角丸を四隅で個別に指定" title="四隅で個別に指定" disabled={ui.disabled} onClick={toggle}>四隅</button>{shapeMode}</>;
   if (!split) return <>{ui.unit("borderRadius", "角丸", { units: ["px", "%", "rem"], extra: mode })}</>;
   return <div className="e-box"><div className="e-box-head"><span className="e-cap-text">角丸</span>{mode}</div>
     <div className="e-grid2">{["左上", "右上", "右下", "左下"].map((corner, at) => ui.unit("borderRadius", `${corner}の角丸`, {
