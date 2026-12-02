@@ -1,5 +1,5 @@
-import { CmsStore, blobSize, cmsPathReserved, dateNow, digest, nowSeconds,
-  routeTableKey, snapshotKey, type CmsReleaseCommit, type CmsReleaseRecords, type Site } from "./managed-cms-store.js";
+import { CmsStore, cmsPathReserved, dateNow, digest, nowSeconds,
+  type CmsReleaseCommit, type CmsReleaseRecords, type CmsReleaseStorage, type Site } from "./managed-cms-store.js";
 import { planCmsDraftRelease } from "./managed-cms-release.js";
 import { ManagedPagePublicationError, managedCmsDetailRoutes, managedPagePublicationFailureMessage, prepareManagedPagePublicationBatch,
   type ManagedPagePublicationTarget, type ManagedPublicationCurrent } from "./managed-page-publication.js";
@@ -1496,6 +1496,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
   let requestedDocument: PageDocument | undefined, requestedBindings: CmsPageBindingsDocument | null = null;
   let prepared: NonNullable<Awaited<ReturnType<typeof prepareManagedPagePublicationBatch>>>;
   let cmsNext: { readonly snapshot: CmsReleaseSnapshot; readonly commit: CmsReleaseCommit } | null = null;
+  let cmsStorage: CmsReleaseStorage | null = null;
   if (cmsPublish) {
     const failed = (message: string, failedUrl = baseUrl) => ({ status: "failed" as const, failedUrl, message: `CMS 項目を公開できません。${message}` });
     try {
@@ -1508,8 +1509,10 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
         return failed(problem?.message ?? "", path ? base.origin + prefix + path : baseUrl);
       }
       const { snapshot } = planned.proposal;
+      // 保存するのは、公開中の release と CMS の state の release が参照しない内容だけ。
+      cmsStorage = await store.releaseStorage(snapshot, [cmsPublish.current?.releaseId, cmsPublish.site.state.current?.id]);
       const commit = store.releaseCommit(cmsPublish.site, snapshot, { operation: "cms.release.published-with-site", at: dateNow(),
-        storedBytes: blobSize(snapshot) + blobSize(snapshot.routeTable) });
+        storedBytes: cmsStorage.bytes });
       if (!commit) return failed("CMS の保存容量が上限を超えています。");
       cmsNext = { snapshot, commit };
     } catch { return failed(""); }
@@ -1606,11 +1609,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
       ...(cms ? { cms } : {}), redirects: publicReleaseRedirects(redirectSources, cmsSnapshots, cms) });
     // 公開の応答は、公開したページの文書を返す。入力が前回と同じで描かなかったときも読む。
     if (requestedPage) await targets.find(({ pageId, locale }) => pageId === requestedPage!.page_id && locale === requestedPage!.locale)?.readDocument();
-    if (cmsNext) {
-      const { snapshot } = cmsNext;
-      await store.put(routeTableKey(siteId, snapshot.locale, snapshot.routeTable.revision), snapshot.routeTable);
-      await store.put(snapshotKey(siteId, snapshot.releaseId), snapshot);
-    }
+    await cmsStorage?.write();
   } catch (error) {
     return { status: "failed", failedUrl: error instanceof ManagedPagePublicationError ? error.url : baseUrl,
       message: managedPagePublicationFailureMessage(error) };
@@ -1681,9 +1680,7 @@ type ManagedCmsBoundPage = {
  * `expectedEdition` を渡すと、その公開版を基に計画した release だけを公開する。
  */
 export async function publishCmsRelease(store: CmsStore, site: Site, next: CmsReleaseSnapshot, records: CmsReleaseRecords,
-  options: { readonly expectedEdition?: string } = {}): Promise<CmsReleasePublication> {
-  const cmsCommit = store.releaseCommit(site, next, records);
-  if (!cmsCommit) return { status: "quota_exceeded" };
+  options: { readonly expectedEdition?: string; readonly stored?: boolean } = {}): Promise<CmsReleasePublication> {
   const { db } = store, siteId = site.siteId, actor: ManagedActor = {
     subject: site.actor.id, email: "", cli: site.actor.cli,
     ...(site.actor.clientId ? { cliClientId: site.actor.clientId } : {})
@@ -1691,6 +1688,12 @@ export async function publishCmsRelease(store: CmsStore, site: Site, next: CmsRe
   const state = await publicationSiteState(db, siteId, site.projectId);
   if (!state || options.expectedEdition !== undefined && state.version !== options.expectedEdition) return { status: "conflict" };
   const published = await readPublishedEdition(store, siteId, { version: state.version, manifestKey: state.manifest_key });
+  // 保存するのは、公開中の版と CMS の state の、同じ言語の release が参照しない内容だけ。予約の release は保存済み（`stored`）。
+  const currentRelease = next.locale === site.state.locale ? site.state.current : site.state.localizedReleases?.[next.locale];
+  const storage = options.stored ? null : await store.releaseStorage(next, [published.cmsReleases.get(next.locale), currentRelease?.id]);
+  // 上限を超えるときは、公開物も release も保存しない。
+  const cmsCommit = store.releaseCommit(site, next, { ...records, storedBytes: records.storedBytes + (storage?.bytes ?? 0) });
+  if (!cmsCommit) return { status: "quota_exceeded" };
   const manifest = published.manifest;
   const pageResult = await db.prepare(`SELECT mp.page_id, mp.locale, mp.title, mp.published_revision, mp.published_publication_id
     FROM managed_pages AS mp JOIN sites AS s ON s.id = mp.site_id
@@ -1804,9 +1807,8 @@ export async function publishCmsRelease(store: CmsStore, site: Site, next: CmsRe
     committed: [siteVersions],
     after: cmsCommit.after
   });
-  // release と URL 表は、公開物の準備と検証が通ってから保存する。公開できない入力（422）を繰り返しても、容量に数えない object を残さない。
-  await store.put(routeTableKey(siteId, next.locale, next.routeTable.revision), next.routeTable);
-  await store.put(snapshotKey(siteId, next.releaseId), next);
+  // release と内容は、公開物の準備と検証が通ってから保存する。公開できない入力（422）を繰り返しても、容量に数えない object を残さない。
+  await storage?.write();
   const { committed, results } = await commitPublication(store, commit);
   // pointer と CMS の state は、同じ条件でそろって切り替わる。pointer が動かなければ、何も変えていない。
   if (!committed || !changed(results[commit.after])) return { status: "conflict" };

@@ -117,6 +117,19 @@ test("CMS detail seo picks the Article dates and writer only from the item", () 
   assert.deepEqual(article({ "field-category": ["company"] }, { author: { fieldId: "field-category" } }).author, { type: "Person", name: "NIHO" },
     "without a kind rule every writer is a Person");
   assert.equal(article({}, { title: ["field-title"] }), undefined, "an Article without date or writer bindings is unchanged");
+  // release の項目の時刻（#704）は、結び付けた日付の field より優先する。時刻の無い項目だけが field を使う。
+  const released = (values, times, seo) => cmsDetailArticle(bindings(seo ?? { datePublished: ["field-eventAt"] }), { schema: model, items: [{ ...parseCmsItemRevision({ ...post, siteId,
+    schemaRevision: model.schemaRevision, revision: "rev-story", values: { "field-slug": "story", "field-title": "題名", ...values } }, model), ...times }] }, { slug: "story" });
+  // 公開日は編集者の日付の欄を優先し、更新日は内容の変更の時刻と更新日の欄の遅いほう（#704）。
+  assert.deepEqual(released({ "field-eventAt": "2026-10-01T09:00:00+09:00" }, { firstPublishedAt: "2026-11-01T00:00:00.000Z", contentModifiedAt: "2026-11-05T00:00:00.000Z" }),
+    { datePublished: "2026-10-01T09:00:00+09:00", dateModified: "2026-11-05T00:00:00.000Z" }, "the editor's date wins and a later content time moves dateModified");
+  assert.deepEqual(released({ "field-eventAt": "2026-10-01T09:00:00+09:00" }, { firstPublishedAt: "2026-09-01T00:00:00.000Z", contentModifiedAt: "2026-09-01T00:00:00.000Z" },
+    { datePublished: ["field-eventAt"], dateModified: ["field-eventAt"] }), { datePublished: "2026-10-01T09:00:00+09:00", dateModified: "2026-10-01T09:00:00+09:00" },
+    "a later update field wins over an earlier content time");
+  assert.deepEqual(released({}, { firstPublishedAt: "2026-11-01T00:00:00.000Z", contentModifiedAt: "2026-11-03T00:00:00.000Z" }, { title: ["field-title"] }),
+    { datePublished: "2026-11-01T00:00:00.000Z", dateModified: "2026-11-03T00:00:00.000Z" }, "without a date field the release times are used");
+  assert.deepEqual(released({ "field-eventAt": "2026-12-01T09:00:00+09:00" }, { contentModifiedAt: "2026-11-05T00:00:00.000Z" }),
+    { datePublished: "2026-12-01T09:00:00+09:00", dateModified: "2026-12-01T09:00:00+09:00" }, "the modified date never precedes the published date");
   const problems = (seo) => cmsPageBindingProblems(page, bindings(seo), model).map(({ message }) => message);
   assert.deepEqual(problems({ datePublished: ["field-title"] }), ["head に結び付けるフィールドがないか、型が一致しません。"]);
   assert.deepEqual(problems({ author: { fieldId: "field-title" } }), ["書き手には、項目を参照するフィールドが必要です。"]);
@@ -701,6 +714,69 @@ function largeReleaseFixture(count, changeSlugs = false) {
       expectedReleaseId: null, items, redirects: [] },
   };
 }
+
+test("release items keep their first-publish and content-modified times while the published values stay the same (#704)", () => {
+  const host = new MemoryHost();
+  const t1 = "2026-11-01T00:00:00.000Z", t2 = "2026-11-02T00:00:00.000Z", t3 = "2026-11-03T00:00:00.000Z", t4 = "2026-11-04T00:00:00.000Z";
+  const plan = (at, previous, initialTimes, context = host.context()) => {
+    const planned = planCmsRelease({ siteId, locale, schemaRevision: host.schema.schemaRevision, routeTableRevision: context.routeTable.revision,
+      expectedReleaseId: null, items: host.draftList().map(pin), redirects: [] }, host.newId(),
+      { ...context, ...(at ? { now: at } : {}), previous, ...(initialTimes ? { initialTimes } : {}) });
+    assert.equal(planned.status, "ready", JSON.stringify(planned));
+    return planned.proposal.snapshot;
+  };
+  const times = (snapshot) => Object.fromEntries(snapshot.items.map(({ itemId, firstPublishedAt, contentModifiedAt }) =>
+    [itemId, [firstPublishedAt ?? null, contentModifiedAt ?? null]]));
+  const first = plan(t1, null);
+  assert.deepEqual(times(first), { "post-1": [t1, t1], "tag-1": [t1, t1] }, "an item published for the first time gets both times");
+
+  const draft = host.drafts.get(cmsItemKey(post));
+  assert.equal(host.save({ ...host.target(post), values: { ...draft.values, "field-summary": "本文を直した" } }).status, "saved");
+  const second = plan(t2, first);
+  assert.deepEqual(times(second), { "post-1": [t1, t2], "tag-1": [t1, t1] }, "only the edited item gets a new content time");
+
+  const edited = host.drafts.get(cmsItemKey(post));
+  assert.equal(host.save({ ...host.target(post), values: edited.values }).status, "saved");
+  assert.notEqual(host.drafts.get(cmsItemKey(post)).revision, edited.revision);
+  const third = plan(t3, second);
+  assert.deepEqual(times(third), times(second), "saving the same values again changes the revision but not the times");
+
+  // 定義の移行：表示名の変更と field の追加。値が同じ項目の時刻は変えない。
+  const next = structuredClone(host.schema);
+  next.schemaRevision = "schema-2";
+  Object.assign(next.collections[0].fields.find(({ fieldId }) => fieldId === "field-title"), { key: "headline", label: "見出し" });
+  next.collections[0].fields.push({ fieldId: "field-added", key: "added", label: "追加", type: "text", placement: "main" });
+  const { migration } = host.planSchema(next);
+  assert.equal(host.applySchema(owner, host.confirm(owner, "cms.schema.apply", migration)).status, "applied");
+  const migrated = plan(t4, third);
+  assert.equal(migrated.schema.schemaRevision, "schema-2");
+  assert.deepEqual(times(migrated), times(third), "a definition migration keeps the times of items whose values did not change");
+
+  // 確定は確定のときの時刻で付け直す。時刻だけの違いは競合にしない。
+  const proposal = { expectedReleaseId: null, snapshot: plan(t4, null) };
+  const checked = revalidateCmsRelease(proposal, { ...host.context(), now: later, previous: null });
+  assert.equal(checked.status, "allowed");
+  assert.equal(checked.candidate.snapshot.items[0].firstPublishedAt, new Date(later).toISOString());
+
+  // 前回の release にあって時刻の無い項目（旧形式）は、今ではなくホストの初期の時刻を引き継ぐ。値が変わった項目は内容の変更の時刻だけが今。
+  const legacy = { ...migrated, items: migrated.items.map(({ firstPublishedAt: _first, contentModifiedAt: _modified, ...entry }) => entry) };
+  const current = host.drafts.get(cmsItemKey(post));
+  assert.equal(host.save({ ...host.target(post), values: { ...current.values, "field-summary": "旧形式の後に直した" } }).status, "saved");
+  const seeded = [];
+  const initial = (entry) => {
+    seeded.push(entry.itemId);
+    return entry.itemId === "tag-1" ? { firstPublishedAt: "2025-04-01T09:00:00+09:00", contentModifiedAt: "2025-03-01T00:00:00Z" }
+      : { firstPublishedAt: "2025-01-01T00:00:00Z", contentModifiedAt: "2025-02-01T00:00:00Z" };
+  };
+  assert.deepEqual(times(plan(t4, legacy, initial)), { "post-1": ["2025-01-01T00:00:00.000Z", t4], "tag-1": ["2025-04-01T00:00:00.000Z", "2025-04-01T00:00:00.000Z"] },
+    "an earlier content time than the first publication is raised to it");
+  assert.deepEqual(seeded.sort(), ["post-1", "tag-1"]);
+  assert.deepEqual(times(plan(t4, migrated, () => assert.fail("items with times need no initial time"))), { "post-1": [t1, t4], "tag-1": [t1, t1] });
+  // 初期の時刻が無いホストでは、時刻の無い項目は時刻を持たないまま。
+  assert.deepEqual(times(plan(t4, legacy)), { "post-1": [null, t4], "tag-1": [null, null] });
+  // 取込（時刻を渡さない）は、新しい時刻を付けない。
+  assert.deepEqual(times(plan(undefined, null)), { "post-1": [null, null], "tag-1": [null, null] });
+});
 
 test("discovery is authorized and v1 cannot write through either a stale or guessed version", () => {
   const host = new MemoryHost();

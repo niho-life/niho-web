@@ -16,7 +16,7 @@ import { renderPageToHtml } from "../dist/server.js";
 import { readReleaseSettings, registeredManagedSite, registeredManagedSiteQuery, smokeStudio } from "../studio/release.mjs";
 import { createPageEditingApiClient, EditingApiClientError } from "../dist/editing-client.js";
 import { siteImportDigest } from "../dist/managed-site-import.js";
-import { parseCollectionChooseResult, parseCollectionUploadResult } from "../dist/collection-model.js";
+import { parseCollectionChooseResult, parseCollectionUploadResult, sortCollectionItems } from "../dist/collection-model.js";
 import { runPull, runPush } from "../cli/niho-edit-sync.mjs";
 
 const { DatabaseSync } = await import("node:sqlite").catch(() => ({}));
@@ -375,6 +375,58 @@ async function setFixturePublicDomain(h, site, domain, noindex = true) {
   const { version } = await body(await h.send(MANAGEMENT_ORIGIN, "GET", path), 200);
   return body(await h.send(MANAGEMENT_ORIGIN, "POST", path, { expectedVersion: version, domain, noindex }), 200);
 }
+
+testWithD1("a site styles save stores only the changed part, and a part saved before is not stored again (#528)", async (t) => {
+  const h = await fixture(t);
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Style parts", slug: "style-parts", locale: "ja" }), 201);
+  const stylesPath = `/api/edit/v1/sites/${site.siteId}/operations/site.styles`;
+  const read = async () => body(await h.send(MANAGEMENT_ORIGIN, "GET", `${stylesPath}.read`), 200);
+  const edit = async (edits) => {
+    const saved = await body(await h.send(MANAGEMENT_ORIGIN, "PUT", `${stylesPath}.edit`, { expectedVersion: (await read()).draft.version, edits }), 200);
+    assert.equal(saved.status, "saved", JSON.stringify(saved));
+    return saved;
+  };
+  const retained = () => h.sqlite.prepare("SELECT retained_bytes FROM managed_site_styles WHERE site_id = ?").get(site.siteId).retained_bytes;
+  const parts = () => [...h.objects.keys()].filter((key) => key.startsWith(`sites/${site.siteId}/site-styles/parts/`)).length;
+  const footer = (label) => ({ header: [], footer: [{ type: "element", id: "parts-footer", tag: "footer", children: [{ type: "text", text: `${label} ${"共通の枠".repeat(3000)}` }] }] });
+  const frameBytes = Buffer.byteLength(JSON.stringify(footer("Footer")));
+  await edit([{ type: "frame", locale: "ja", value: footer("Footer") }]);
+  const afterFrame = retained();
+  assert.ok(afterFrame > frameBytes && afterFrame < frameBytes + 1024, `the frame part and a small list: ${afterFrame}`);
+  assert.equal(parts(), 1);
+  const version = (await read()).draft.version;
+  assert.equal(JSON.parse(h.objects.get(`sites/${site.siteId}/site-styles/${version}.json`)).format, "site-styles-parts/1");
+
+  // 色を1つ変えても、共通の枠は保存し直さない。
+  await edit([{ type: "set", styleKind: "token", name: "brand", value: { type: "color", value: "#0055aa" } }]);
+  const afterToken = retained();
+  assert.ok(afterToken - afterFrame < 1024, `only the tokens part and the list: ${afterToken - afterFrame}`);
+  assert.equal(parts(), 2);
+  await edit([{ type: "set", styleKind: "token", name: "brand", value: { type: "color", value: "#aa5500" } }]);
+  assert.equal(parts(), 3);
+  // 前に保存した内容に戻すと、部分は増えず、一覧の分だけ増える。
+  const beforeRevert = retained();
+  await edit([{ type: "set", styleKind: "token", name: "brand", value: { type: "color", value: "#0055aa" } }]);
+  assert.equal(parts(), 3);
+  assert.ok(retained() - beforeRevert < 512, "a part saved before is not stored or counted again");
+  const current = await read();
+  assert.deepEqual(current.draft.styles.tokens.brand, { type: "color", value: "#0055aa" });
+  assert.deepEqual(current.draft.styles.frame.ja, footer("Footer"));
+
+  // 旧形式（styles 全体を1つの blob）の版も読み、次の保存から部分に分ける。
+  const legacyJson = JSON.stringify(current.draft.styles), legacyVersion = `style.${crypto.randomUUID()}`;
+  const legacyKey = `sites/${encodeURIComponent(site.siteId)}/site-styles/${legacyVersion}.json`;
+  h.objects.set(legacyKey, legacyJson);
+  h.sqlite.prepare("UPDATE managed_site_styles SET draft_version = ?, draft_key = ?, draft_digest = ? WHERE site_id = ?")
+    .run(legacyVersion, legacyKey, createHash("sha256").update(legacyJson).digest("hex"), site.siteId);
+  assert.deepEqual((await read()).draft.styles, current.draft.styles);
+  await edit([{ type: "frame", locale: "en", value: footer("English") }]);
+  const next = await read();
+  assert.deepEqual(next.draft.styles.frame.ja, footer("Footer"));
+  assert.deepEqual(next.draft.styles.frame.en, footer("English"));
+  assert.equal(JSON.parse(h.objects.get(`sites/${site.siteId}/site-styles/${next.draft.version}.json`)).format, "site-styles-parts/1");
+  assert.equal(parts(), 4, "only the English frame is a new part");
+});
 
 testWithD1("managed site styles persist per site, publish by pointer, and block deletion while referenced", async (t) => {
   const h = await fixture(t);
@@ -3143,7 +3195,7 @@ testWithD1("Studio CMS renders only assets approved for the published revision",
 
   let available = [coverAsset, slideAsset], revokeOnRequest = Infinity;
   const requests = [];
-  const { store, post } = cmsOperationsWithAssets(h, site, async ({ siteId, references }) => {
+  const { post } = cmsOperationsWithAssets(h, site, async ({ siteId, references }) => {
     assert.equal(siteId, site.siteId);
     requests.push(references);
     if (requests.length === revokeOnRequest) available = [slideAsset];
@@ -3183,9 +3235,10 @@ testWithD1("Studio CMS renders only assets approved for the published revision",
   assert.equal((await post("cms.release.apply", { operationId: retry.operationId, confirmationToken: retry.confirmationToken })).status, 409);
   assert.equal((await site.read("cms.release.current")).snapshot.releaseId, releaseId);
 
+  // 旧形式（値を内包した snapshot）の release も読み、公開素材を同じ規則で確かめる。release は要求ごとの store が読む。
   const key = `sites/${site.siteId}/releases/${releaseId}.json`;
   h.objects.set(key, JSON.stringify({ ...released.snapshot, assetManifest: [slideAsset] }));
-  await assert.rejects(store.snapshot(site.siteId, releaseId), /unresolved public asset/u);
+  await assert.rejects(new CmsStore(h.env.DB, h.env.CMS_OBJECTS).snapshot(site.siteId, releaseId), /unresolved public asset/u);
 });
 
 testWithD1("Kamakura CMS releases resolve stable image references for plans and scheduled delivery", async (t) => {
@@ -3333,7 +3386,7 @@ testWithD1("Studio CMS uses immutable revisions, site/actor boundaries, confirma
   // 保存先の障害は 503。公開中の内容・CMS の state・記録を変えず、同じ操作の再送で公開まで終わる（#528）。
   const cmsState = () => ({ ...h.sqlite.prepare("SELECT generation, state_json FROM managed_cms_state WHERE site_id = ?").get(first.siteId) });
   const stateBeforeFailure = cmsState(), pointerBeforeFailure = first.pointer();
-  h.faults.release = true;
+  h.faults.put = "before";
   const unavailable = await body(await first.post("cms.release.apply", secondPlan), 503);
   assert.equal(unavailable.error, "host_failure");
   assert.match(await (await first.pub("/posts/notice")).text(), /Published first/u);
@@ -4930,12 +4983,18 @@ testWithD1("site restore keeps the pinned CMS release and styles on the next pub
   const restoredRelease = JSON.parse(h.objects.get(h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?")
     .get(site.siteId).manifest_key)).cmsReleases.ja;
   assert.notEqual(restoredRelease, JSON.parse(beforeRestore).current.id);
-  h.sqlite.prepare("UPDATE managed_cms_releases SET released_at = ? WHERE site_id = ? AND release_id = ?").run(1_700_000_000, site.siteId, restoredRelease);
+  // 一覧の公開日時は、公開中の版の release の項目ごとの時刻（その項目を最後に公開した時刻）。復元で時刻も戻る（#704）。
+  const restoredItems = new Map((await new CmsStore(h.env.DB, h.env.CMS_OBJECTS).snapshot(site.siteId, restoredRelease)).items
+    .map((item) => [item.itemId, item.contentModifiedAt]));
+  const newerItems = new Map((await new CmsStore(h.env.DB, h.env.CMS_OBJECTS).snapshot(site.siteId, JSON.parse(beforeRestore).current.id)).items
+    .map((item) => [item.itemId, item.contentModifiedAt]));
+  assert.ok(restoredItems.get(f.second.itemId) && newerItems.get(f.second.itemId), "both releases carry the item's times");
+  assert.equal(newerItems.has(added.itemId), true, "the newer release published the added item");
   const verifyCmsList = async () => {
     const listed = new Map((await site.read("cms.items.list", { collectionId: "posts", deleted: false })).items.map((item) => [item.id, item]));
     assert.deepEqual([f.first, f.second, added].map(({ itemId }) => [listed.get(itemId)?.status, listed.get(itemId)?.publishedAt ?? null]),
-      [["published", "2023-11-14T22:13:20.000Z"], ["changed", "2023-11-14T22:13:20.000Z"], ["draft", null]],
-      "the list shows the restored release's items and its publication date, matching the public pages");
+      [["published", restoredItems.get(f.first.itemId)], ["changed", restoredItems.get(f.second.itemId)], ["draft", null]],
+      "the list shows the restored release's items and their times, matching the public pages");
   };
 
   const verifyRestored = async () => {
@@ -6392,12 +6451,16 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
   assert.equal(alpha.article.url, alpha.canonical);
   assert.equal(beta.article.url, beta.canonical);
   const organizationRef = { "@id": PUBLIC_ORIGIN + "/#organization" };
+  // 公開日は編集者の日付の欄、無ければ初めて公開した時刻。更新日は内容が変わって公開した時刻と更新日の欄の遅いほう（#704）。
+  const releasedItems = new Map((await site.read("cms.release.current")).snapshot.items.map((item) => [item.itemId, item]));
+  const alphaTimes = releasedItems.get(items[0].itemId), betaTimes = releasedItems.get(items[1].itemId);
+  assert.ok(alphaTimes.firstPublishedAt && alphaTimes.contentModifiedAt && betaTimes.firstPublishedAt);
   assert.equal(alpha.article.datePublished, "2026-10-01T09:00:00+09:00");
-  assert.equal(alpha.article.dateModified, "2026-10-01T09:00:00+09:00", "an item without an update date uses the published date");
+  assert.equal(alpha.article.dateModified, alphaTimes.contentModifiedAt);
   assert.deepEqual(alpha.article.author, organizationRef, "an item without a writer is written by the site organization");
   assert.deepEqual(alpha.article.publisher, organizationRef);
-  assert.equal("datePublished" in beta.article, false, "dates come only from the item");
-  assert.equal(beta.article.dateModified, "2026-10-03T09:00:00+09:00");
+  assert.equal(beta.article.datePublished, betaTimes.firstPublishedAt, "without a published date field, the first-publish time");
+  assert.equal(beta.article.dateModified, betaTimes.contentModifiedAt, "the content time is later than the update field");
   assert.deepEqual(beta.article.author, { "@type": "Organization", name: "Alpha" }, "the writer's kind decides Person or Organization");
   const siteUrl = PUBLIC_ORIGIN + "/s/seo-detail";
   const crumbs = (...items) => items.map(([name, path], index) => ({ "@type": "ListItem", position: index + 1, name, item: siteUrl + path }));
@@ -6517,6 +6580,260 @@ testWithD1("Publishing one CMS item changes only that item's sitemap lastmod, no
   assert.ok(Date.parse(after.alpha) > Date.parse(before.alpha), "the edited item's page gets a new lastmod");
   assert.equal(after.beta, before.beta, "an unchanged item's page keeps its lastmod");
 });
+
+/** CMS の state の保持容量と、内容の blob の数。 */
+const cmsRetainedBytes = (h, siteId) => JSON.parse(h.sqlite.prepare("SELECT state_json FROM managed_cms_state WHERE site_id = ?").get(siteId).state_json).retainedBytes;
+const cmsContentKeys = (h, siteId) => [...h.objects.keys()].filter((key) => key.startsWith(`sites/${siteId}/cms/content/`));
+
+testWithD1("a CMS publication stores only the changed item's content and a small reference list, and the same values store no new content (#528)", async (t) => {
+  const h = await fixture(t, { cms: true }), site = await cmsSite(h, "release-refs");
+  const { schemaRevision } = await site.read("cms.schema.read");
+  const longBody = (label) => `<p>${label} ${"本文".repeat(1500)}</p>`;
+  const save = async (draft, title, slug, text) =>
+    (await site.read("cms.items.save", { ...versioned(draft), values: { title, slug, body: text } }, { headers: headers() })).item;
+  const items = [];
+  for (let number = 1; number <= 8; number++) items.push(await save(await createDraft(site, schemaRevision), `Item ${number}`, `item-${number}`, longBody(`Item ${number}`)));
+  await site.read("cms.release.apply", await releasePlan(site, schemaRevision, null, items));
+  const current = async () => (await site.read("cms.release.current")).snapshot;
+  const first = await current();
+  const stored = JSON.parse(h.objects.get(`sites/${site.siteId}/releases/${first.releaseId}.json`));
+  assert.equal(stored.storage, 2);
+  assert.equal(stored.items.length, 8);
+  assert.doesNotMatch(JSON.stringify(stored), /本文/u, "the release holds references to the content, not the values");
+  assert.equal(cmsContentKeys(h, site.siteId).length, 8 + 4, "each item's content, the definition, URL table, redirects and assets once");
+
+  // 1件だけ直して公開すると、増えるのはその項目の内容と、小さな参照の一覧だけ。
+  const edited = await save(items[0], "Item 1", "item-1", longBody("Item 1 edited"));
+  const beforePublish = cmsRetainedBytes(h, site.siteId), keysBefore = cmsContentKeys(h, site.siteId).length;
+  await site.read("cms.release.apply", await releasePlan(site, schemaRevision, first.releaseId, [edited, ...items.slice(1)]));
+  const second = await current();
+  const grown = cmsRetainedBytes(h, site.siteId) - beforePublish;
+  const itemBytes = Buffer.byteLength(JSON.stringify(second.items.find(({ itemId }) => itemId === edited.itemId).values));
+  assert.equal(cmsContentKeys(h, site.siteId).length, keysBefore + 1, "only the edited item's content is new");
+  assert.ok(grown > itemBytes && grown < itemBytes + 4096, `grown ${grown} bytes for an item of ${itemBytes} bytes`);
+  assert.ok(grown < Buffer.byteLength(JSON.stringify(second)) / 4, "the release with every value is not stored again");
+
+  // 同じ値を保存し直して公開しても、内容は増えない（revision だけが変わる）。
+  const resaved = await save(edited, "Item 1", "item-1", longBody("Item 1 edited"));
+  assert.notEqual(resaved.revision, edited.revision);
+  const beforeResave = cmsRetainedBytes(h, site.siteId), keysBeforeResave = cmsContentKeys(h, site.siteId).length;
+  await site.read("cms.release.apply", await releasePlan(site, schemaRevision, second.releaseId, [resaved, ...items.slice(1)]));
+  assert.equal(cmsContentKeys(h, site.siteId).length, keysBeforeResave);
+  assert.ok(cmsRetainedBytes(h, site.siteId) - beforeResave < 4096, "only the small reference list is retained");
+  const third = await current();
+  assert.equal(third.items.find(({ itemId }) => itemId === edited.itemId).revision, resaved.revision);
+  assert.deepEqual(third.items.map(({ values }) => values), second.items.map(({ values }) => values));
+});
+
+testWithD1("an item's times change only when its values do: Article dates, sitemap lastmod and the CMS list date (#704)", async (t) => {
+  const f = await cmsChangedFixture(t, "item-times");
+  const { h, site, schemaRevision, browser, lookup } = f;
+  const released = async (response) => assert.equal((await body(await response, 200)).status, "released");
+  const { page: detailPage } = await pageChange(browser, { action: "create", siteId: site.siteId, locale: "ja", title: "Article", path: "/articles" });
+  const detailDraft = await body(await browser("GET", "/" + detailPage.pageId), 200);
+  await body(await browser("PUT", "/" + detailPage.pageId + "/draft", { expectedVersion: detailDraft.version,
+    document: { ...detailDraft.document, meta: { structuredData: ["article"] }, body: [frameElement("post-title", "h1", frameText("Placeholder"))] },
+    cmsBindings: { schemaVersion: 1, siteId: site.siteId, pageId: detailPage.pageId, locale: "ja", lists: [],
+      detail: { collectionId: "posts", slugFieldId: "slug", fields: [{ nodeId: "post-title", fieldId: "title", target: "text" }] } } }), 200);
+  await released(f.publishChanged());
+  const items = async () => new Map((await site.read("cms.release.current")).snapshot.items.map((item) => [item.itemId, item]));
+  const times = async () => new Map([...await items()].map(([itemId, { firstPublishedAt, contentModifiedAt }]) => [itemId, [firstPublishedAt, contentModifiedAt]]));
+  const listed = async () => (await site.read("cms.items.list", { collectionId: "posts", deleted: false })).items;
+  const listDates = async () => new Map((await listed()).map(({ id, publishedAt }) => [id, publishedAt]));
+  const lastmods = async () => {
+    const sitemap = await (await lookup("/sitemap.xml")).text();
+    const home = sitemap.match(/<loc>[^<]*\/s\/item-times\/?<\/loc><lastmod>([^<]+)<\/lastmod>/u)?.[1];
+    return { ...Object.fromEntries([...sitemap.matchAll(/<loc>[^<]*\/articles\/([a-z]+)<\/loc><lastmod>([^<]+)<\/lastmod>/gu)].map((match) => [match[1], match[2]])), home };
+  };
+  const article = async (slug) => {
+    const dom = new JSDOM(await (await lookup(`/articles/${slug}`)).text()).window.document;
+    const { datePublished, dateModified } = JSON.parse(dom.querySelector('script[type="application/ld+json"]').textContent)["@graph"]
+      .find((entry) => entry["@type"] === "Article");
+    return { datePublished, dateModified };
+  };
+  const { first, second } = f;
+  const before = await times();
+  assert.ok(before.get(first.itemId).every(Boolean) && before.get(second.itemId).every(Boolean), "a new release gives each item both times");
+  assert.deepEqual(await article("first"), { datePublished: before.get(first.itemId)[0], dateModified: before.get(first.itemId)[1] });
+  const listBefore = await listDates(), lastmodBefore = await lastmods(), secondArticle = await article("second");
+  assert.equal(listBefore.get(first.itemId), before.get(first.itemId)[1], "the list date is the time the item was last published");
+  assert.equal(lastmodBefore.first, new Date(before.get(first.itemId)[1]).toISOString());
+
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  // First の本文だけを直して公開する。Second の時刻・一覧の日付・lastmod・Article は前のまま。
+  await site.read("cms.items.save", { ...versioned((await items()).get(first.itemId)), values: values("First post edited", "first") }, { headers: headers() });
+  await released(f.publishChanged());
+  const after = await times();
+  assert.equal(after.get(first.itemId)[0], before.get(first.itemId)[0], "the first-publish time stays");
+  assert.ok(Date.parse(after.get(first.itemId)[1]) > Date.parse(before.get(first.itemId)[1]), "the edited item gets a new content time");
+  assert.deepEqual(after.get(second.itemId), before.get(second.itemId));
+  const listAfter = await listDates(), lastmodAfter = await lastmods();
+  assert.equal(listAfter.get(first.itemId), after.get(first.itemId)[1]);
+  assert.equal(listAfter.get(second.itemId), listBefore.get(second.itemId), "publishing one item does not change another item's list date");
+  assert.ok(Date.parse(lastmodAfter.first) > Date.parse(lastmodBefore.first));
+  assert.equal(lastmodAfter.second, lastmodBefore.second);
+  assert.equal(lastmodAfter.home, new Date(after.get(first.itemId)[1]).toISOString(), "a list page's lastmod is the latest time among its items");
+  assert.deepEqual(await article("first"), { datePublished: before.get(first.itemId)[0], dateModified: after.get(first.itemId)[1] });
+  assert.deepEqual(await article("second"), secondArticle);
+  // 「公開日時の新しい順」は、項目ごとの時刻で並ぶ。
+  assert.deepEqual(sortCollectionItems(await listed(), "publishedAt").map(({ id }) => id), [first.itemId, second.itemId]);
+
+  // 値を変えずに保存し直して公開しても、時刻は変わらない。
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  const secondItem = (await items()).get(second.itemId);
+  const resaved = (await site.read("cms.items.save", { ...versioned(secondItem), values: secondItem.values }, { headers: headers() })).item;
+  const live = await site.read("cms.release.current");
+  await site.read("cms.release.apply", await releasePlan(site, schemaRevision, live.snapshot.releaseId,
+    [...live.snapshot.items.filter(({ itemId }) => itemId !== second.itemId), resaved]));
+  assert.equal((await items()).get(second.itemId).revision, resaved.revision);
+  assert.deepEqual(await times(), after);
+  assert.deepEqual(await listDates(), listAfter);
+  assert.deepEqual(await lastmods(), lastmodAfter);
+});
+
+testWithD1("a release stored in the old form (values inside) publishes the same output, and the next publication stores references (#528)", async (t) => {
+  const f = await cmsChangedFixture(t, "legacy-release");
+  const { h, site, admin } = f;
+  const released = async (response) => assert.equal((await body(await response, 200)).status, "released");
+  const publishAll = async () => released(admin("POST", "site.publish", { expectedVersion: (await f.changes()).version, scope: "all" }));
+  t.after(() => { delete globalThis.__NIHO_TEST_RENDERER_VERSION__; });
+  let renderer = 0;
+  const fullOutput = async () => {
+    globalThis.__NIHO_TEST_RENDERER_VERSION__ = `legacy-${++renderer}`;
+    await publishAll();
+    return publishedOutput(h, site.siteId);
+  };
+  const before = await fullOutput();
+  const { releaseId } = (await site.read("cms.release.current")).snapshot;
+  const releaseKey = `sites/${site.siteId}/releases/${releaseId}.json`;
+  const snapshot = await new CmsStore(h.env.DB, h.env.CMS_OBJECTS).snapshot(site.siteId, releaseId);
+  // 同じ release を旧形式（値を内包した snapshot）で読んでも、公開の出力は同じ。
+  h.objects.set(releaseKey, JSON.stringify(snapshot));
+  assert.deepEqual(await fullOutput(), before);
+
+  // 旧形式の release に時刻は無く、内容の blob も無い。そこから1件を直して公開する。
+  h.objects.set(releaseKey, JSON.stringify({ ...snapshot, items: snapshot.items.map(({ firstPublishedAt: _first, contentModifiedAt: _modified, ...entry }) => entry) }));
+  for (const key of cmsContentKeys(h, site.siteId)) h.objects.delete(key);
+  h.sqlite.prepare("UPDATE managed_cms_releases SET released_at = ? WHERE site_id = ? AND release_id = ?").run(1_700_000_000, site.siteId, releaseId);
+  const listBefore = new Map((await site.read("cms.items.list", { collectionId: "posts", deleted: false })).items.map(({ id, publishedAt }) => [id, publishedAt]));
+  const firstItem = snapshot.items.find(({ itemId }) => itemId === f.first.itemId);
+  await site.read("cms.items.save", { ...versioned(firstItem), values: values("First post edited", "first") }, { headers: headers() });
+  const beforePublish = cmsRetainedBytes(h, site.siteId);
+  await released(f.publishChanged());
+  const next = (await site.read("cms.release.current")).snapshot;
+  assert.notEqual(next.releaseId, releaseId);
+  assert.equal(JSON.parse(h.objects.get(`sites/${site.siteId}/releases/${next.releaseId}.json`)).storage, 2);
+  assert.equal(cmsContentKeys(h, site.siteId).length, next.items.length + 4, "the first publication after an old release stores every content once");
+  assert.ok(cmsRetainedBytes(h, site.siteId) - beforePublish > 0);
+  const nextItems = new Map(next.items.map((item) => [item.itemId, item]));
+  const oldRelease = "2023-11-14T22:13:20.000Z";
+  assert.equal(nextItems.get(f.first.itemId).firstPublishedAt, oldRelease, "an item from an old release keeps the old release's time as published");
+  assert.ok(Date.parse(nextItems.get(f.first.itemId).contentModifiedAt) > Date.parse(oldRelease), "a changed item gets its content time");
+  assert.deepEqual([nextItems.get(f.second.itemId).firstPublishedAt, nextItems.get(f.second.itemId).contentModifiedAt], [oldRelease, oldRelease]);
+  assert.match(await (await f.lookup("/")).text(), /First post edited/u);
+  const listAfter = new Map((await site.read("cms.items.list", { collectionId: "posts", deleted: false })).items.map(({ id, publishedAt }) => [id, publishedAt]));
+  assert.equal(listBefore.get(f.second.itemId), oldRelease, "before the first new publication the list shows the old release's time");
+  assert.equal(listAfter.get(f.first.itemId), nextItems.get(f.first.itemId).contentModifiedAt);
+  assert.equal(listAfter.get(f.second.itemId), oldRelease);
+  // 旧形式から作った release でも、入力が同じ route を描かない公開は、すべてを描く公開と同じ。
+  const reused = publishedOutput(h, site.siteId);
+  assert.deepEqual(await fullOutput(), reused);
+});
+
+/**
+ * 旧形式（値を内包し、時刻の無い）release を公開中にした Site。`dates` なら、詳細テンプレートが Article の公開日・更新日に欄を割り当てる。
+ * 旧形式の release を公開した時刻は 2023-11-14T22:13:20Z。
+ */
+async function legacyTimesFixture(t, slug, dates) {
+  const h = await fixture(t, { cms: true }), site = await cmsSite(h, slug);
+  const editor = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`, operations = `/api/edit/v1/sites/${site.siteId}/operations/`;
+  const browser = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, editor + path, input);
+  const admin = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, operations + path, input);
+  const lookup = (path) => h.fetch(`${PUBLIC_ORIGIN}/s/${slug}${path}`, { headers: { "Cache-Control": "no-cache" } });
+  const publishChanged = async () => {
+    const { version } = await body(await admin("GET", "site.publication-changes"), 200);
+    assert.equal((await body(await admin("POST", "site.publish", { expectedVersion: version, scope: "changed" }), 200)).status, "released");
+  };
+  let { schemaRevision, ...schema } = await site.read("cms.schema.read");
+  if (dates) {
+    const { routeTableRevision } = await site.read("cms.release.current"), next = structuredClone({ schemaRevision, ...schema });
+    next.collections[0].fields.push({ fieldId: "published", key: "published", type: "datetime", label: "公開日", placement: "side" },
+      { fieldId: "updated", key: "updated", type: "datetime", label: "更新日", placement: "side" });
+    const { plan } = await site.read("cms.schema.plan", { expectedSchemaRevision: schemaRevision,
+      routeTableVersions: [{ locale: "ja", revision: routeTableRevision }], replacements: [], nextSchema: next });
+    ({ result: { schemaRevision } } = await site.read("cms.schema.apply", { operationId: plan.operationId, confirmationToken: plan.confirmationToken }));
+  }
+  const save = async (draft, title, itemSlug, extra = {}) =>
+    (await site.read("cms.items.save", { ...versioned(draft), values: { title, slug: itemSlug, body: `${title} の本文`, ...extra } }, { headers: headers() })).item;
+  const first = await save(await createDraft(site, schemaRevision), "First", "first",
+    dates ? { published: "2025-04-01T09:00:00+09:00", updated: "2025-05-01T09:00:00+09:00" } : {});
+  const second = await save(await createDraft(site, schemaRevision), "Second", "second", dates ? { published: "2025-06-01T09:00:00+09:00" } : {});
+  await site.read("cms.release.apply", await releasePlan(site, schemaRevision, null, [first, second]));
+  const { page } = await pageChange(browser, { action: "create", siteId: site.siteId, locale: "ja", title: "Article", path: "/articles" });
+  const draft = await body(await browser("GET", "/" + page.pageId), 200);
+  await body(await browser("PUT", "/" + page.pageId + "/draft", { expectedVersion: draft.version,
+    document: { ...draft.document, meta: { structuredData: ["article"] }, body: [frameElement("post-title", "h1", frameText("Placeholder"))] },
+    cmsBindings: { schemaVersion: 1, siteId: site.siteId, pageId: page.pageId, locale: "ja", lists: [], detail: { collectionId: "posts", slugFieldId: "slug",
+      ...(dates ? { seo: { datePublished: ["published"], dateModified: ["updated"] } } : {}),
+      fields: [{ nodeId: "post-title", fieldId: "title", target: "text" }] } } }), 200);
+  await publishChanged();
+  // 公開中の release を、時刻の無い旧形式にする。
+  const live = (await site.read("cms.release.current")).snapshot;
+  h.objects.set(`sites/${site.siteId}/releases/${live.releaseId}.json`, JSON.stringify({ ...live,
+    items: live.items.map(({ firstPublishedAt: _first, contentModifiedAt: _modified, ...entry }) => entry) }));
+  h.sqlite.prepare("UPDATE managed_cms_releases SET released_at = ? WHERE site_id = ? AND release_id = ?").run(1_700_000_000, site.siteId, live.releaseId);
+  const items = async () => new Map((await site.read("cms.release.current")).snapshot.items.map((item) => [item.itemId, item]));
+  const times = async () => new Map([...await items()].map(([itemId, { firstPublishedAt, contentModifiedAt }]) => [itemId, [firstPublishedAt, contentModifiedAt]]));
+  const listDates = async () => new Map((await site.read("cms.items.list", { collectionId: "posts", deleted: false })).items.map(({ id, publishedAt }) => [id, publishedAt]));
+  const article = async (itemSlug) => {
+    const dom = new JSDOM(await (await lookup(`/articles/${itemSlug}`)).text()).window.document;
+    const { datePublished, dateModified } = JSON.parse(dom.querySelector('script[type="application/ld+json"]').textContent)["@graph"]
+      .find((entry) => entry["@type"] === "Article");
+    return { datePublished, dateModified };
+  };
+  const edit = async (itemId, title) => {
+    const item = (await items()).get(itemId);
+    await site.read("cms.items.save", { ...versioned(item), values: { ...item.values, title } }, { headers: headers() });
+    await publishChanged();
+  };
+  return { first, second, times, listDates, article, edit };
+}
+
+for (const dates of [false, true]) {
+  testWithD1(`the first publication after an old release keeps every other item's dates ${dates ? "from the template's date fields" : "at the old release's time"} (#704)`, async (t) => {
+    const f = await legacyTimesFixture(t, dates ? "legacy-dates-fields" : "legacy-dates-release", dates);
+    const started = Date.now(), oldRelease = "2023-11-14T22:13:20.000Z";
+    // 初期の時刻：割り当てた欄の値（更新日が無ければ公開日）、無ければ旧形式の release を公開した時刻。
+    const firstInitial = dates ? ["2025-04-01T00:00:00.000Z", "2025-05-01T00:00:00.000Z"] : [oldRelease, oldRelease];
+    const secondInitial = dates ? ["2025-06-01T00:00:00.000Z", "2025-06-01T00:00:00.000Z"] : [oldRelease, oldRelease];
+    await f.edit(f.first.itemId, "First edited");
+    const afterFirst = await f.times();
+    assert.equal(afterFirst.get(f.first.itemId)[0], firstInitial[0], "the edited item keeps its initial first-publish time");
+    assert.ok(Date.parse(afterFirst.get(f.first.itemId)[1]) >= started - 1000, "only the edited item gets a new content time");
+    assert.deepEqual(afterFirst.get(f.second.itemId), secondInitial);
+    for (const slug of ["first", "second"]) {
+      const { datePublished } = await f.article(slug);
+      assert.ok(Date.parse(datePublished) < started - 60_000, `${slug}: datePublished is not the publication time (${datePublished})`);
+    }
+    assert.deepEqual(await f.article("second"), dates ? { datePublished: "2025-06-01T09:00:00+09:00", dateModified: secondInitial[1] }
+      : { datePublished: oldRelease, dateModified: oldRelease });
+    assert.equal((await f.article("first")).dateModified, afterFirst.get(f.first.itemId)[1]);
+    const listAfterFirst = await f.listDates();
+    assert.equal(listAfterFirst.get(f.second.itemId), secondInitial[1]);
+    assert.equal(listAfterFirst.get(f.first.itemId), afterFirst.get(f.first.itemId)[1]);
+
+    // 続けて別の1件を公開しても、ほかの項目の時刻と一覧の公開日時は動かない。
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    await f.edit(f.second.itemId, "Second edited");
+    const afterSecond = await f.times();
+    assert.deepEqual(afterSecond.get(f.first.itemId), afterFirst.get(f.first.itemId));
+    assert.equal(afterSecond.get(f.second.itemId)[0], secondInitial[0]);
+    assert.ok(Date.parse(afterSecond.get(f.second.itemId)[1]) > Date.parse(afterFirst.get(f.first.itemId)[1]));
+    const listAfterSecond = await f.listDates();
+    assert.equal(listAfterSecond.get(f.first.itemId), listAfterFirst.get(f.first.itemId));
+    assert.equal(listAfterSecond.get(f.second.itemId), afterSecond.get(f.second.itemId)[1]);
+  });
+}
 
 testWithD1("Images placed in a CMS body from this Site's library are published on the Site's own domain; another Site's images are not", async (t) => {
   const h = await fixture(t, { cms: true });

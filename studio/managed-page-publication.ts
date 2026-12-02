@@ -21,7 +21,7 @@ import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { inspectManagedHtmlSeo } from "../src/managed-html-seo-checks.js";
 import { localizeSiteLinks, localizedPathIdentity } from "./managed-locale-links.js";
 import type { ManagedCmsStaticRoutes } from "./managed-cms-static.js";
-import { CMS_ROUTE_INPUTS, PAGE_ROUTE_INPUTS, PublicationCatalog, PublicationInputs, publicationPageKey,
+import { CMS_ROUTE_INPUTS, PAGE_ROUTE_INPUTS, PublicationCatalog, PublicationInputs, latestCmsContentModifiedAt, publicationPageKey,
   type ManagedBreadcrumbPages, type ManagedPageAlternate, type RouteReader } from "./managed-publication-inputs.js";
 import { presentationDisclosureCss, presentationOverlayCss, presentationResetCss, presentationRichTextCss } from "../src/presentation.js";
 import { MANAGED_CURRENT_FONT_STYLESHEET_PATH, managedFontStylesheet, managedFontsForPage, managedFontText, usedFontFamilies } from "./managed-public-fonts.js";
@@ -597,8 +597,9 @@ export async function prepareManagedPagePublicationBatch(input: {
     if (!loaded) { loaded = store.snapshot(siteId, releaseId).catch(() => null); previousReleases.set(releaseId, loaded); }
     return loaded;
   };
-  async function sameDetailItem(detail: NonNullable<CmsPageBindingsDocument["detail"]>, snapshot: CmsReleaseSnapshot, previousReleaseId: string, slug: string) {
-    const current = snapshot.items.find((item) => matchesCmsPageDetailItem(detail, item) && item.values[detail.slugFieldId] === slug);
+  const detailItem = (detail: NonNullable<CmsPageBindingsDocument["detail"]>, snapshot: CmsReleaseSnapshot, slug: string) =>
+    snapshot.items.find((item) => matchesCmsPageDetailItem(detail, item) && item.values[detail.slugFieldId] === slug);
+  async function sameDetailItem(current: CmsReleaseSnapshot["items"][number] | undefined, previousReleaseId: string) {
     if (!current) return false;
     const previous = (await previousRelease(previousReleaseId))?.items
       .find((item) => item.collectionId === current.collectionId && item.itemId === current.itemId);
@@ -612,10 +613,13 @@ export async function prepareManagedPagePublicationBatch(input: {
       && route.path === previousPath && route.sourceRevision === target.sourceRevision);
     let lastModified = !previousRoute || previousRoute.cmsReleaseId === snapshot?.releaseId
       ? previousRoute?.lastModified ?? target.lastModified : undefined;
-    // 別の項目の公開で release が変わっても、この詳細の項目の版が同じなら、更新日時は前回のまま（sitemap の lastmod を揃って変えない）。
-    if (!lastModified && previousRoute?.lastModified && previousRoute.cmsReleaseId && bindings?.detail && snapshot
-      && await sameDetailItem(bindings.detail, snapshot, previousRoute.cmsReleaseId, path.slice(target.path.length + 1))) lastModified = previousRoute.lastModified;
-    return { pageId: target.pageId, locale: target.locale, path, sourceRevision: target.sourceRevision,
+    const item = bindings?.detail && snapshot ? detailItem(bindings.detail, snapshot, path.slice(target.path.length + 1)) : undefined;
+    // CMS 詳細の更新日時は、項目の内容が変わって公開した時刻（#704）。
+    if (item?.contentModifiedAt) lastModified = item.contentModifiedAt;
+    // 時刻の無い項目（旧形式の release）は、別の項目の公開で release が変わっても、この項目の版が同じなら前回のまま。
+    else if (!lastModified && previousRoute?.lastModified && previousRoute.cmsReleaseId
+      && await sameDetailItem(item, previousRoute.cmsReleaseId)) lastModified = previousRoute.lastModified;
+    return { previousRoute, pageId: target.pageId, locale: target.locale, path, sourceRevision: target.sourceRevision,
       ...(lastModified ? { lastModified } : {}), ...(bindings && snapshot ? { caseSensitive: true as const, sourcePath: target.path, cmsReleaseId: snapshot.releaseId } : {}),
       ...(bindings?.detail && snapshot ? { collection: snapshot.schema.collections.find(({ id }) => id === bindings.detail!.collectionId)?.label ?? bindings.detail.collectionId } : {}) };
   }
@@ -632,7 +636,7 @@ export async function prepareManagedPagePublicationBatch(input: {
       for (const path of publicationPaths(target)) {
         activeUrl = `${origin}${publicPrefix}${path}`;
         try {
-          const metadata = await pageRouteMetadata(target, path);
+          const { previousRoute, ...metadata } = await pageRouteMetadata(target, path);
           const reused = !target.inspect && await unchanged(metadata, snapshot);
           if (reused) {
             reusedRoutes++;
@@ -645,7 +649,11 @@ export async function prepareManagedPagePublicationBatch(input: {
           const result = await renderPageRoute(reader, target, document, path);
           if (!result) continue;
           const { rendered, embeds } = result;
-          const route = { ...metadata, html: rendered.html, contentSecurityPolicy: rendered.contentSecurityPolicy,
+          // CMS の一覧を持つページは、ページが同じ版のあいだ、並べた項目の内容が変わった時刻の最大を更新日時にする（前回より戻さない）。
+          const listedAt = !bindings?.detail && previousRoute ? latestCmsContentModifiedAt(reader.listed) : undefined;
+          const listModified = listedAt && (!previousRoute?.lastModified || Date.parse(listedAt) > Date.parse(previousRoute.lastModified))
+            ? listedAt : listedAt && previousRoute?.lastModified;
+          const route = { ...metadata, ...(listModified ? { lastModified: listModified } : {}), html: rendered.html, contentSecurityPolicy: rendered.contentSecurityPolicy,
             embeds: embeds.map(({ refId, src }) => ({ refId, src: src.href })), title: rendered.document.title,
             description: rendered.metadata.description ?? "",
             noindex: rendered.metadata.robots === "noindex, nofollow",

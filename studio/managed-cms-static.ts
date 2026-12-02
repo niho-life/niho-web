@@ -9,7 +9,7 @@ import { emptyManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-em
 import { managedPublicHead, publicResourceSource } from "./managed-public-policy.js";
 import { ManagedPagePublicationError, managedBreadcrumb, managedCmsCollectionKey, managedCmsItemRouteKey,
   type ManagedCmsDetailRoutes } from "./managed-page-publication.js";
-import { PublicationInputs, type CmsRouteKind, type RouteReader } from "./managed-publication-inputs.js";
+import { PublicationInputs, latestCmsContentModifiedAt, type CmsRouteKind, type RouteReader } from "./managed-publication-inputs.js";
 import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { sha256Text, type PublishedRoute, type PublishedRouteInput } from "./managed-publication.js";
 
@@ -176,7 +176,9 @@ async function renderCmsRoute(candidate: CmsStaticRoute, reader: RouteReader) {
     ...(seo.organization ? [{ "@type": "Organization", "@id": `${origin}/#organization`, name: seo.organization.name, url: seo.organization.url,
       ...(seo.organization.logo ? { logo: seo.organization.logo } : {}), ...(seo.organization.sameAs.length ? { sameAs: seo.organization.sameAs } : {}) }] : []),
     { "@type": kind === "item" ? "Article" : "CollectionPage", "@id": `${publicUrl}#page`, url: publicUrl, headline: title,
-      inLanguage: locale, isPartOf: { "@id": `${origin}/#website` }, ...(description ? { description } : {}) },
+      inLanguage: locale, isPartOf: { "@id": `${origin}/#website` }, ...(description ? { description } : {}),
+      // 記事の日付は、release の項目の時刻（初回公開・内容の変更）。時刻の無い項目は出さない。
+      ...(entry?.firstPublishedAt ? { datePublished: entry.firstPublishedAt } : {}), ...(entry?.contentModifiedAt ? { dateModified: entry.contentModifiedAt } : {}) },
     ...(breadcrumb ? [breadcrumb] : [])
   ] });
   return { html: `<!doctype html><html lang="${escapeHtml(locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title>${metadata}${links}${structured}${head.scripts}</head><body><main><h1>${escapeHtml(title)}</h1>${body}</main></body></html>`,
@@ -234,10 +236,15 @@ export async function prepareManagedCmsStaticRoutes(input: {
     const toPath = candidate.kind === "item" ? detailPath(candidate.locale, candidate.collectionId, candidate.itemId) : undefined;
     return toPath ? [{ locale: candidate.locale, fromPath: candidate.path, toPath }] : [];
   });
+  // 詳細は項目の内容が変わった時刻、一覧は並ぶ項目のその最大（#704）。時刻の無い項目（旧形式の release）は、これまでどおり前回の公開から決める。
+  const contentModifiedAt = (snapshot: CmsReleaseSnapshot, { kind, collectionId, itemId }: CmsStaticRoute) => kind === "item"
+    ? snapshot.items.find((item) => item.collectionId === collectionId && item.itemId === itemId)?.contentModifiedAt
+    : kind === "list" ? latestCmsContentModifiedAt(snapshot.items.filter((item) => item.collectionId === collectionId && item.path)) : undefined;
   const routes: CmsStaticRouteCandidate[] = all.filter(({ snapshot, candidate }) => served(snapshot, candidate.kind, candidate.collectionId, candidate.itemId))
     .map(({ snapshot, candidate }) => {
       const previous = previousPaths.get(candidate.path);
-      const lastModified = snapshot.locale !== input.updatedLocale && previous?.pageId === candidate.pageId ? previous.lastModified : undefined;
+      const lastModified = contentModifiedAt(snapshot, candidate)
+        ?? (snapshot.locale !== input.updatedLocale && previous?.pageId === candidate.pageId ? previous.lastModified : undefined);
       return { ...candidate, snapshot, ...(lastModified ? { lastModified } : {}) };
     });
   const render = async (candidate: CmsStaticRouteCandidate, reader: RouteReader) => {

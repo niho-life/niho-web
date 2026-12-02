@@ -34,6 +34,19 @@ type CmsEntry = CmsReleaseSnapshot["items"][number];
 const catalogKey = (locale: string, path: string) => `${locale}\u0000${path}`;
 
 /**
+ * 項目の内容が変わった時刻の最大（#704）。一覧の更新日時に使う。
+ * 時刻の無い項目（旧形式の release・取込の release）を含むときは決められないので undefined。
+ */
+export function latestCmsContentModifiedAt(items: readonly Pick<CmsEntry, "contentModifiedAt">[]): string | undefined {
+  let latest: string | undefined;
+  for (const { contentModifiedAt } of items) {
+    if (!contentModifiedAt) return undefined;
+    if (!latest || Date.parse(contentModifiedAt) > Date.parse(latest)) latest = contentModifiedAt;
+  }
+  return latest;
+}
+
+/**
  * 公開後に公開中となるページの目録。対訳・言語切替・リンクはページ（`alternates`）から、
  * パンくずは CMS の汎用 route（`additional`）も含めて引く。同じ言語と path は後のものが勝つ。
  */
@@ -266,7 +279,8 @@ export class PublicationInputs {
   private itemDigest(index: CmsIndex, item: CmsEntry): Promise<string> {
     let digest = index.itemDigests.get(item);
     if (!digest) {
-      digest = sha256Text(canonical([item.values, item.path]));
+      // 項目の時刻は、詳細の構造化データ（Article）の日付になる。
+      digest = sha256Text(canonical([item.values, item.path, item.firstPublishedAt ?? null, item.contentModifiedAt ?? null]));
       index.itemDigests.set(item, digest);
     }
     return digest;
@@ -328,6 +342,8 @@ export class PublicationInputs {
  */
 export class RouteReader {
   readonly names = new Set<string>();
+  /** 結び付けの解決が一覧に並べた項目。一覧のページの更新日時に使う。 */
+  readonly listed: CmsEntry[] = [];
 
   constructor(readonly inputs: PublicationInputs, readonly snapshot: CmsReleaseSnapshot | null) {}
 
@@ -419,7 +435,7 @@ export class RouteReader {
       else if (read.kind === "collection") this.read(`cms-list:${read.collectionId}`);
       else if (read.kind === "slug") this.read(`cms-slug:${read.collectionId}:${read.fieldId}:${read.slug}`);
       else this.read(`cms-item:${read.collectionId}:${read.itemId}`);
-    } };
+    }, onList: (items) => { this.listed.push(...items as readonly CmsEntry[]); } };
   }
 
   cmsSchema(): CmsReleaseSnapshot["schema"] {

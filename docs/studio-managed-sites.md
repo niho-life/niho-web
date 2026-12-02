@@ -118,10 +118,10 @@ Studio の PageEditor は CMS list と detail を `CmsPageBindingsDocument` side
 詳細の結び付けは、任意の `detail.seo` で head を項目ごとの値にできます。`{ title?: string[], titleSuffix?: string, description?: string[], image?: string[] }` で、配列は field ID を 1〜4 件、順に見て最初の空でない値を使います（title・description は文字の field、image は image 型の field）。`titleSuffix`（1〜60 文字）は、`title` の先頭以外の field の値を使ったときだけ後ろに付きます（`title` に 2 件以上が必要）。title がどれも空ならテンプレートのページの題名のままです。description がどれも空なら本文の冒頭の抜粋（項目の最初の richText、無ければ副題以外の最初の長文）を使い、テンプレートのページの説明は使いません。title にサイト名は付けません。title は 300 文字で切ります。description と抜粋は約 120 字で切り、切ったときは「…」を付けます。一覧と関連記事のカードで collection の副題（`subtitleField`）に結び付けた文字が空なら、同じ抜粋を出します。`hideWhenEmpty` もこの値で判定します。OG 画像の代替文は title です。テンプレートの構造化データに Article があれば、`headline`・`image`・`url`（詳細の URL）が項目の値になります。
 
 Article の日付と書き手は、`detail.seo` の `datePublished?: string[]`・`dateModified?: string[]`（datetime 型の field）と `author?: { fieldId, organization?: { fieldId, includes } }` で項目の値から出します。
-- 日付は、配列の順に最初に値のある field を使います。`dateModified` が空なら `datePublished` と同じ値です。どちらも空なら出しません。
+- 日付の field は、配列の順に最初に値のあるものを使います。`datePublished` は日付の field、無ければ CMS release の項目を初めて公開した時刻（`firstPublishedAt`）です。`dateModified` は、値が変わって公開した時刻（`contentModifiedAt`）と更新日の field の遅いほうで、どちらも無ければ `datePublished` と同じ値です。`datePublished` より前にはしません。どれも無ければ出しません。
 - `author.fieldId` は参照の field で、参照先の先頭の項目の題名を `author.name` にします。参照先が `organization` の複数選択に選択肢を持てば `Organization`、持たなければ `Person` です。
 - 書き手が無い項目は、サイト設定の組織（`#organization`）を書き手にします。組織があれば `publisher` も組織です。
-- どの値も項目のデータとサイト設定だけから決めるので、公開し直しても HTML は変わりません。公開した時刻は使いません。
+- どの値も release の項目とサイト設定だけから決めるので、項目の値を変えずに公開し直しても HTML は変わりません。
 
 GUI に編集画面はなく、`niho-edit --studio` の結び付けか取り込みで設定します。
 
@@ -139,11 +139,12 @@ GUI の「公開する」・CLI の `cms.publish-now`・英語の公開は、ペ
 
 CLI からの項目公開は `cms.publish-now` に項目版と operation ID を渡す1要求で公開まで終えます。同じ actor・ID・入力の再送は同じ結果を返します。`cms.operation-status` は受領記録の結果を返します。複数項目の選択・定義移行は CMS v2 の各操作で扱います。
 
-- 項目の revision、release snapshot、locale ごとの route table は `sites/{siteId}/items/...`、`sites/{siteId}/releases/...`、`sites/{siteId}/routes/{locale}/{revision}.json` に不変オブジェクトとして置く。D1 state は最後に公開した snapshot の route table revision を保持する。CMS の計画時はStudioで管理する固定・予約 pathと組み合わせた現行版を作り、公開 snapshot に保存する。R2 の条件付き PUT により、同じキーの内容を上書きしない。
+- 項目の revision は `sites/{siteId}/items/...` に不変オブジェクトとして置く。release（`sites/{siteId}/releases/{releaseId}.json`）は、項目ごとの `{ collectionId, itemId, revision, contentDigest, path, firstPublishedAt?, contentModifiedAt? }` の一覧と、定義・route table・転送・公開素材の digest だけを持つ。項目の公開する値・定義・route table の予約・転送・公開素材は、内容の SHA-256 をキーにした不変の blob（`sites/{siteId}/cms/content/{sha256}.json`）として1回だけ保存し、読むときに digest と照らす。D1 state は最後に公開した release の route table revision を保持し、route table はその release から読む。CMS の計画時はStudioで管理する固定・予約 pathと組み合わせた現行版を作り、release に保存する。R2 の条件付き PUT により、同じキーの内容を上書きしない。値を内包した旧形式の release も読める。
+- release の項目の時刻は、同じ言語の前回の公開の release と、項目の公開する値で比べて決める（revision では比べない。定義を移行した後は、前回の値を新しい定義に移してから比べる）。前回の release に無い項目だけを両方とも公開の時刻にし、前回にあった項目は前回の時刻を引き継ぐ（値が変わった項目は `contentModifiedAt` だけを公開の時刻にする）。旧形式の release と取込の release の項目は時刻を持たないので、その次の公開で初期の時刻を決める。初期の時刻は、その collection の詳細テンプレートが Article の公開日・更新日に割り当てた field の値（更新日が無ければ公開日）、無ければ前回の release を公開した時刻（`managed_cms_releases.released_at`）。時刻は、記事の構造化データの日付、CMS 詳細の `lastmod`（`contentModifiedAt`）、CMS 一覧の `lastmod`（並ぶ項目の最大。時刻の無い項目を含む一覧は従来どおり）、Studio の CMS 一覧の公開日時（その項目を最後に公開した時刻 `contentModifiedAt`。時刻の無い項目は release を公開した時刻）に使う。
 - 項目 blob のキーは site、actor、operation ID、入力 digest、項目の識別子から決まり、R2 書込みの応答が不明でも同じ要求は同じ blob を再利用する。D1 に参照が確定していない blob は公開されない。
 - オブジェクト保存後に、D1 batch で同一世代への CAS、revision の登録、受領記録、監査、outbox（保存した revision の確認）を確定する。CMS の公開は、公開物を作った後、公開版の pointer の CAS と CMS の state の CAS を同じ batch で確定する（`publishCmsRelease`）。公開版の切替はすべて `commitPublication` を通し、成立したときだけ `afterPublish` を1回呼ぶ。
 - Cron は5分ごとに、期限到来の outbox（予約と、#528 より前に積んだ公開）を60秒の lease で取得し、要求の中の公開と同じ関数で公開する。一時的な障害は間隔を空けて最大5回まで試す。lease を持つ処理が中断した場合、期限後に別の実行が取得できる。公開前提の不一致と再試行上限は `dead` に残り、現在の公開版を保つ。再実行は現行の公開版・定義・項目版から新しい確認計画を作る。
-- サイトごとに、復元可能な削除済み項目を含めて500項目、同時に25件の公開・予約、D1で確定したR2履歴は100 MiBまで。公開・予約の1計画には最大500項目と25,000件の明示転送を指定できる。公開時はsnapshotとroute tableの各オブジェクトを履歴サイズに算入する。API本文は `cms.items.save` が128 KiB、`cms.release.plan` と `cms.schedule.create` が4 MiB、その他の操作が64 KiBまで。単一 snapshot は最大2 MiB（確認計画にも収まる大きさが必要）。確定済み履歴を自動削除する期限はなく、上限到達時は新規保存が409になる。未確定の孤立オブジェクトは公開にも使用済み容量にも含めない。
+- サイトごとに、復元可能な削除済み項目を含めて500項目、同時に25件の公開・予約、D1で確定したR2履歴は100 MiBまで。公開・予約の1計画には最大500項目と25,000件の明示転送を指定できる。公開時は、release の一覧と、公開中の release（公開中の版と CMS の state の同じ言語の release）が参照しない内容の blob だけを書き、その大きさを履歴サイズに算入する。項目を1件直した公開で増えるのは、その項目の内容と一覧だけ。API本文は `cms.items.save` が128 KiB、`cms.release.plan` と `cms.schedule.create` が4 MiB、その他の操作が64 KiBまで。値を持つ release は最大2 MiB（確認計画にも収まる大きさが必要）。確定済み履歴を自動削除する期限はなく、上限到達時は新規保存が409になる。未確定の孤立オブジェクトは公開にも使用済み容量にも含めない。
 - 旧CMSの公開画像URLを移行した安定参照は、`sites/<siteId>/migration/legacy-assets.json` に保存するサイト専用manifestから解決する。manifestは非公開R2に置き、対象サイトに属する `kamakura-source` 参照だけを読み取る。画像ファイル自体は既存の公開URLから配信し、manifestが無い参照は公開できない。
 - 死活確認は `managed_cms_outbox` の `kind`、`state`、`attempts`、`available_at`、`failure` を対象にする。失敗したジョブの行や公開ポインターは直接更新せず、現行版から再計画する。
 

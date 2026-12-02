@@ -20,9 +20,9 @@ import { OPERATION_KEY_HEADER, UUID_V4 } from "../src/studio-cli-auth.js";
 import { MANAGED_CMS_EXTRA_OPERATIONS } from "../src/managed-cms-operations.js";
 import {
   CmsStore, MAX_BODY, MAX_ITEMS, MAX_REDIRECTS, MAX_RELEASE_BODY, MAX_RETAINED_BYTES, MAX_SNAPSHOT, blobSize, cmsPathReserved, dateNow, digest,
-  iso, itemBlobKey, localizationBlobKey, nowSeconds, opaque, routeTableKey, snapshotKey, type CmsCapability, type CmsScope, type ItemMeta, type JobPayload, type Site
+  iso, itemBlobKey, localizationBlobKey, nowSeconds, opaque, type CmsCapability, type CmsScope, type ItemMeta, type JobPayload, type Site
 } from "./managed-cms-store.js";
-import { collectionPath, escapeHtml, planCmsDraftRelease, previewContent, releaseContext, releaseImpacts } from "./managed-cms-release.js";
+import { cmsInitialItemTimes, collectionPath, escapeHtml, planCmsDraftRelease, previewContent, releaseContext, releaseImpacts } from "./managed-cms-release.js";
 import { cmsLocalizedSchema, cmsLocalizationBlockingFieldIds, cmsLocalizationItem, cmsLocalizationOverview, cmsLocalizationReady, cmsLocalizationSummary, cmsLocalizationTargetLocale, type CmsLocalizationView } from "./managed-cms-localization.js";
 import { cmsDraftMatchesPublishedValues } from "./managed-cms-model.js";
 import { managedCmsPublicationBase, publishCmsRelease, type CmsReleasePublication } from "./managed-sites.js";
@@ -120,11 +120,10 @@ async function publishRelease(store: CmsStore, mutation: Mutation, snapshot: Cms
 }) {
   const { site, capability, operation, operationId, inputDigest } = mutation;
   const revisions = change.revisions ?? [];
-  const storedBytes = blobSize(snapshot) + blobSize(snapshot.routeTable) + revisions.reduce((sum, item) => sum + blobSize(item), 0);
+  // release の保存の大きさは、公開の中で前の release と比べて足す（上限を超えるときは何も保存しない）。
+  const storedBytes = revisions.reduce((sum, item) => sum + blobSize(item), 0);
   let published: CmsReleasePublication;
   try {
-    // 上限を超える release は保存しない。上限は公開の確定でもう一度確かめる。
-    if (!store.releasedState(site, snapshot, change.at, storedBytes)) return error("quota_exceeded", 409);
     published = await publishCmsRelease(store, site, snapshot, { operation, at: change.at, storedBytes,
       receipt: { operationId, inputDigest, result: change.result }, revisions,
       ...(change.tokenHash === undefined ? {} : { tokenHash: change.tokenHash }) },
@@ -225,8 +224,10 @@ function workspaceItem(site: Site, item: CmsItemRevision, meta: ItemMeta, contex
   const pending = context.jobs.find((job) => job.kind === "release"
     && (job.payload.pins.includes(cmsItemKey(item)) || selected !== undefined));
   const subtitle = collection.subtitleField === null ? null : item.values[collection.subtitleField];
+  // 公開日時は、その項目を最後に（内容が変わって）公開した時刻。ほかの項目の公開では変わらない。
+  // 時刻の無い項目（旧形式の release）は、公開中の release を公開した時刻。
   const entry = cmsWorkspaceItem(site.state.schema, item, {
-    draftRevision: item.revision, publishedRevision: selected?.revision ?? null, publishedAt: selected ? context.publishedAt : null,
+    draftRevision: item.revision, publishedRevision: selected?.revision ?? null, publishedAt: selected ? selected.contentModifiedAt ?? context.publishedAt : null,
     deliveryState: pending ? { state: "pending", releaseId: pending.payload.releaseId } : { state: "idle" },
     schedule: schedule ? { id: schedule.id, at: schedule.at, state: "scheduled" } : null, tombstone: null
   }, { subtitle: typeof subtitle === "string" && subtitle ? subtitle : null, imageUrl: null,
@@ -278,11 +279,10 @@ async function readPlan<T>(store: CmsStore, site: Site, capability: CmsCapabilit
 /** 予約を outbox に積む。予約を作る入口は #678 で外した（段階4で予約の仕組みごと外す）。公開はこれを通らない。 */
 async function queueSchedule(store: CmsStore, mutation: Mutation, schedule: CmsSchedule, token: string, result: object) {
   const site = mutation.site, { snapshot, expectedReleaseId } = schedule.proposal;
-  const size = blobSize(snapshot), routeTableSize = blobSize(snapshot.routeTable);
-  const state = { ...site.state, retainedBytes: site.state.retainedBytes + size + routeTableSize };
-  if (size > MAX_SNAPSHOT || state.retainedBytes > MAX_RETAINED_BYTES) return error("quota_exceeded", 409);
-  await store.put(routeTableKey(site.siteId, snapshot.locale, snapshot.routeTable.revision), snapshot.routeTable);
-  await store.put(snapshotKey(site.siteId, snapshot.releaseId), snapshot);
+  const storage = await store.releaseStorage(snapshot, [site.state.current?.id]);
+  const state = { ...site.state, retainedBytes: site.state.retainedBytes + storage.bytes };
+  if (blobSize(snapshot) > MAX_SNAPSHOT || state.retainedBytes > MAX_RETAINED_BYTES) return error("quota_exceeded", 409);
+  await storage.write();
   return mutate(store, mutation, { state, result, tokenHash: await digest(token), requireFreeSlot: true, job: {
     kind: "schedule", id: schedule.id, at: Math.ceil(Date.parse(schedule.at) / 1000),
     payload: { releaseId: snapshot.releaseId, expectedReleaseId, locale: snapshot.locale, pins: snapshot.items.map(cmsItemKey) }
@@ -547,17 +547,20 @@ async function localizationOperation(store: CmsStore, site: Site, operation: Ope
 export async function localizationReleaseContext(store: CmsStore, site: Site, targetLocale: string,
   revisions: readonly CmsItemRevision[] = []): Promise<CmsReleaseContext> {
   const schema = cmsLocalizedSchema(site.state.schema, targetLocale);
-  const [routeTable, publicAssets] = await Promise.all([
+  const current = site.state.localizedReleases?.[targetLocale];
+  const [routeTable, publicAssets, previous] = await Promise.all([
     store.routeTable(site, "cms.publish", targetLocale),
-    store.publicAssets(schema, revisions)
+    store.publicAssets(schema, revisions),
+    current ? store.snapshot(site.siteId, current.id) : null
   ]);
+  const initialTimes = await cmsInitialItemTimes(store, site.siteId, targetLocale, previous);
   const revisionByKey = new Map(revisions.map((item) => [cmsItemKey(item), item]));
   return {
     schema, locale: targetLocale, sourceLocale: site.state.locale,
     currentReleaseId: site.state.localizedReleases?.[targetLocale]?.id ?? null, routeTable, publicAssets,
     readRevision: (pin) => revisionByKey.get(cmsItemKey(pin)), isRemoved: () => false,
     impact: (snapshot) => releaseImpacts(snapshot, routeTable),
-    publicRichText: ({ html }) => escapeHtml(html)
+    publicRichText: ({ html }) => escapeHtml(html), now: dateNow(), previous, ...(initialTimes ? { initialTimes } : {})
   };
 }
 
@@ -893,10 +896,11 @@ async function publishCmsItemOnce(store: CmsStore, site: Site, draft: CmsItemRev
   const ready = await planCmsDraftRelease(store, site, base.snapshot, [{ item: draft, path: item.path }], body.redirect === true);
   if (ready.status === "conflict") return error("version_conflict", 409);
   if (ready.status === "invalid") return json({ error: "validation_failed", fields: legacyFields(site, ready.problems) }, 422);
-  // 計画の基にした公開版のときだけ公開する。応答は公開済みの項目。
+  // 計画の基にした公開版のときだけ公開する。応答は公開済みの項目で、公開日時はその項目を最後に（内容が変わって）公開した時刻。
   const at = dateNow();
+  const publishedAt = ready.proposal.snapshot.items.find((entry) => cmsItemKey(entry) === cmsItemKey(draft))?.contentModifiedAt ?? at;
   return publishRelease(store, mutation, ready.proposal.snapshot, { at, expectedEdition: base.version, legacy: true,
-    result: { status: "published", operationId: mutation.operationId, item: { ...item, status: "published", publishedAt: at } } });
+    result: { status: "published", operationId: mutation.operationId, item: { ...item, status: "published", publishedAt } } });
 }
 
 export function managedCmsLegacySpec(operation: string) {

@@ -1,6 +1,6 @@
 import type { CollectionValues } from "./collection-model.js";
 import { fail, keys, localeCode, record, string } from "./validation-utils.js";
-import { cmsTimestamp, parseCmsReleaseInput, planCmsRelease,
+import { cmsReleaseWithoutTimes, cmsTimestamp, parseCmsReleaseInput, planCmsRelease,
   type CmsReleaseContext, type CmsReleaseInput, type CmsReleaseProposal, type CmsSchedule } from "./cms-v2-release.js";
 import {
   cmsArray, cmsCollection, cmsId, parseCmsSchema, parseCmsValues, uniqueCmsKeys,
@@ -20,10 +20,10 @@ export type {
 } from "./cms-v2-schema.js";
 export { cmsItemKey, cmsLegacyCollections, cmsReferenceProblems, parseCmsItemRevision, parseCmsSchema, parseCmsValues, planCmsMigration, planCmsMigrationWithRouteTables } from "./cms-v2-schema.js";
 export type {
-  CmsDeliveryState, CmsItemState, CmsRedirect, CmsReleaseContext, CmsReleaseEntry, CmsReleaseImpact, CmsReleaseInput, CmsReleasePin,
+  CmsDeliveryState, CmsItemState, CmsRedirect, CmsReleaseContext, CmsReleaseEntry, CmsReleaseImpact, CmsReleaseInput, CmsReleaseItemTimes, CmsReleasePin,
   CmsReleasePlan, CmsReleaseProposal, CmsReleaseSnapshot, CmsSchedule, CmsWorkspacePresentation
 } from "./cms-v2-release.js";
-export { cancelCmsSchedule, cmsWorkspaceItem, cmsWorkspaceStatus, dueCmsSchedule, parseCmsReleaseInput, planCmsRelease, planCmsSchedule, removeCmsItem, restoreCmsItem } from "./cms-v2-release.js";
+export { cancelCmsSchedule, cmsReleaseWithoutTimes, cmsWorkspaceItem, cmsWorkspaceStatus, dueCmsSchedule, parseCmsReleaseInput, planCmsRelease, planCmsSchedule, removeCmsItem, restoreCmsItem } from "./cms-v2-release.js";
 export { collectCmsReleaseAssetReferences, parseCmsReleaseAssetManifest, type CmsPublicAsset } from "./cms-v2-assets.js";
 export type { CmsRouteCandidate, CmsRouteProblem, CmsRouteReservation, CmsRouteTable, CmsRouteTablePlan, CmsRouteTableVersion } from "./cms-v2-routes.js";
 export { parseCmsRoutePath, parseCmsRouteTable, planCmsRouteTable } from "./cms-v2-routes.js";
@@ -220,7 +220,9 @@ export function revalidateCmsRelease(proposal: CmsReleaseProposal, context: CmsR
   const planned = planCmsRelease({ siteId: snapshot.siteId, locale: snapshot.locale, schemaRevision: snapshot.schema.schemaRevision, routeTableRevision: snapshot.routeTableRevision, expectedReleaseId,
     items: snapshot.items.map(({ collectionId, itemId, revision }) => ({ collectionId, itemId, revision })), redirects: snapshot.redirects }, snapshot.releaseId, context);
   const previous = snapshot.assetManifest === undefined ? { ...proposal, snapshot: { ...snapshot, assetManifest: [] } } : proposal;
-  return planned.status === "ready" && canonicalJson(planned.proposal) === canonicalJson(previous)
+  // 項目の時刻は確定のときの時刻で付け直すので、比べない。返す候補は確定のときの時刻を持つ。
+  const comparable = (entry: CmsReleaseProposal) => canonicalJson({ ...entry, snapshot: cmsReleaseWithoutTimes(entry.snapshot) });
+  return planned.status === "ready" && comparable(planned.proposal) === comparable(previous)
     ? { status: "allowed", candidate: planned.proposal } : { status: "conflict" };
 }
 export function checkCmsReleaseApply(scope: CmsPlanScope, input: unknown, plan: CmsReleaseConfirmation,

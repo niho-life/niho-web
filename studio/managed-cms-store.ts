@@ -6,6 +6,9 @@ import type { AssetReference } from "../src/types.js";
 import type { ManagedD1 } from "./managed-sites.js";
 import type { AfterPublish, PublicationBind, PublicationSql, PublicationStatement } from "./managed-publication-commit.js";
 import { MIGRATED_PROVIDER, STUDIO_UPLOAD_PROVIDER, resolveStudioAssets, studioPublicAssets } from "./managed-assets.js";
+import {
+  byteLength, cmsContentKey, decodeCmsRelease, encodeCmsRelease, isStoredCmsRelease, sha256Hex, storedCmsReleaseDigests, type CmsContentBlob
+} from "./managed-cms-release-storage.js";
 
 export type CmsBucket = {
   get(key: string): Promise<{ json<T>(): Promise<T>; text(): Promise<string>; arrayBuffer(): Promise<ArrayBuffer> } | null>;
@@ -46,7 +49,7 @@ export type CmsReleaseRecords = {
   readonly operation: string;
   /** 公開した日時。CMS の state の公開日時になる。 */
   readonly at: string;
-  /** この公開で新しく保持する byte 数（release・URL 表・revision）。 */
+  /** この公開で新しく保持する byte 数（release の一覧・前の release に無い内容の blob・revision）。 */
   readonly storedBytes: number;
   /** 操作の受領記録。同じ operation ID の再送に、同じ結果を返す。 */
   readonly receipt?: { readonly operationId: string; readonly inputDigest: string; readonly result: object };
@@ -96,7 +99,46 @@ export const blobSize = (value: unknown) => new TextEncoder().encode(JSON.string
 export const itemBlobKey = (siteId: string, locale: string, pin: CmsReleasePin) =>
   `sites/${siteId}/items/${locale}/${pin.collectionId}/${pin.itemId}/${pin.revision}.json`;
 export const snapshotKey = (siteId: string, releaseId: string) => `sites/${siteId}/releases/${releaseId}.json`;
-export const routeTableKey = (siteId: string, locale: string, revision: string) => `sites/${siteId}/routes/${locale}/${revision}.json`;
+
+/** release の保存。`bytes` は新しく保持する byte 数で、`write` は、まだ無い内容の blob と release の一覧を書く。 */
+export type CmsReleaseStorage = { readonly bytes: number; write(): Promise<void> };
+
+/**
+ * 内容の blob は digest をキーにした不変の値なので、isolate の中で使い回す。保存先（bucket）ごとに持ち、大きさに上限を置く。
+ * 多く使う release の内容が残るよう、引いたものを新しい側へ移す。
+ */
+const CONTENT_CACHE_BYTES = 8 * 1024 * 1024;
+type ContentCache = { readonly entries: Map<string, { readonly blob: CmsContentBlob; readonly bytes: number }>; total: number };
+const contentCaches = new WeakMap<object, ContentCache>();
+function contentCache(bucket: object): ContentCache {
+  let cache = contentCaches.get(bucket);
+  if (!cache) contentCaches.set(bucket, cache = { entries: new Map(), total: 0 });
+  return cache;
+}
+function cachedContent(cache: ContentCache, key: string): CmsContentBlob | undefined {
+  const entry = cache.entries.get(key);
+  if (!entry) return undefined;
+  cache.entries.delete(key);
+  cache.entries.set(key, entry);
+  return entry.blob;
+}
+function rememberContent(cache: ContentCache, key: string, blob: CmsContentBlob, bytes: number) {
+  if (bytes > CONTENT_CACHE_BYTES / 8 || cache.entries.has(key)) return;
+  for (const [oldest, entry] of cache.entries) {
+    if (cache.total + bytes <= CONTENT_CACHE_BYTES) break;
+    cache.entries.delete(oldest);
+    cache.total -= entry.bytes;
+  }
+  cache.entries.set(key, { blob: deepFreeze(blob), bytes });
+  cache.total += bytes;
+}
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    for (const entry of Object.values(value)) deepFreeze(entry);
+    Object.freeze(value);
+  }
+  return value;
+}
 export const localizationBlobKey = (siteId: string, locale: string, itemKey: string, revision: string) =>
   `sites/${siteId}/localizations/${locale}/${itemKey}/${revision}.json`;
 
@@ -133,6 +175,11 @@ function scopeValues(scope: CmsScope, capability: CmsCapability) {
 }
 
 export class CmsStore {
+  /** 1回の要求の中で読んだ release（保存した形と、値を持つ形）。release は不変なので、同じ要求の中では1回だけ読む。 */
+  private readonly storedReleases = new Map<string, Promise<unknown>>();
+  private readonly releases = new Map<string, Promise<CmsReleaseSnapshot>>();
+  private readonly pendingContent = new Map<string, Promise<CmsContentBlob>>();
+
   /** `afterPublish` は、公開版の切替が成立した後に1回だけ呼ぶ（`commitPublication`）。 */
   constructor(readonly db: ManagedD1, readonly bucket: CmsBucket, readonly resolvePublicAssets?: CmsPublicAssetResolver,
     readonly publicOrigin?: string, readonly publicImageResizing = false, readonly afterPublish?: AfterPublish) {}
@@ -227,13 +274,105 @@ export class CmsStore {
     return item;
   }
 
-  async snapshot(siteId: string, releaseId: string): Promise<CmsReleaseSnapshot> {
-    const object = await this.bucket.get(snapshotKey(siteId, releaseId));
-    if (!object) throw new Error("CMS snapshot unavailable");
-    const snapshot = await object.json<CmsReleaseSnapshot>();
+  /** 値を持つ release。保存した一覧と、参照する内容の blob から作る。 */
+  snapshot(siteId: string, releaseId: string): Promise<CmsReleaseSnapshot> {
+    const key = snapshotKey(siteId, releaseId);
+    let loaded = this.releases.get(key);
+    if (!loaded) {
+      loaded = this.readSnapshot(siteId, releaseId);
+      this.releases.set(key, loaded);
+      loaded.catch(() => this.releases.delete(key));
+    }
+    return loaded;
+  }
+
+  private async readSnapshot(siteId: string, releaseId: string): Promise<CmsReleaseSnapshot> {
+    const stored = await this.storedRelease(siteId, releaseId);
+    const snapshot = isStoredCmsRelease(stored)
+      ? decodeCmsRelease(stored, await this.contentBlobs(siteId, storedCmsReleaseDigests(stored)))
+      // 旧形式（値を内包した snapshot）。鎌倉の本番 Site の公開中の release が新形式になったら、この分岐を削除する。
+      : stored as CmsReleaseSnapshot;
     if (snapshot.contractVersion !== 2 || snapshot.siteId !== siteId || snapshot.releaseId !== releaseId || snapshot.schema.siteId !== siteId)
       throw new Error("CMS snapshot scope mismatch");
     return { ...snapshot, assetManifest: parseCmsReleaseAssetManifest(snapshot.schema, snapshot.items, snapshot.assetManifest) };
+  }
+
+  /** 保存した release（新形式は参照の一覧、旧形式は値を内包した snapshot）。 */
+  private storedRelease(siteId: string, releaseId: string): Promise<unknown> {
+    const key = snapshotKey(siteId, releaseId);
+    let loaded = this.storedReleases.get(key);
+    if (!loaded) {
+      loaded = this.bucket.get(key).then((object) => {
+        if (!object) throw new Error("CMS snapshot unavailable");
+        return object.json<unknown>();
+      });
+      this.storedReleases.set(key, loaded);
+      loaded.catch(() => this.storedReleases.delete(key));
+    }
+    return loaded;
+  }
+
+  /** 内容の blob を digest ごとに1回だけ読む。読んだ blob は digest と照らし、isolate の中で使い回す。 */
+  private async contentBlobs(siteId: string, digests: readonly string[]): Promise<(digest: string) => CmsContentBlob> {
+    const loaded = new Map(await Promise.all([...new Set(digests)].map(async (digest) => [digest, await this.contentBlob(siteId, digest)] as const)));
+    return (digest) => {
+      const blob = loaded.get(digest);
+      if (!blob) throw new Error("CMS release content unavailable");
+      return blob;
+    };
+  }
+
+  private contentBlob(siteId: string, digest: string): Promise<CmsContentBlob> {
+    const key = cmsContentKey(siteId, digest), cache = contentCache(this.bucket);
+    const cached = cachedContent(cache, key);
+    if (cached) return Promise.resolve(cached);
+    let pending = this.pendingContent.get(key);
+    if (!pending) {
+      pending = (async () => {
+        const object = await this.bucket.get(key);
+        if (!object) throw new Error("CMS release content unavailable");
+        const text = await object.text();
+        if (await sha256Hex(text) !== digest) throw new Error("CMS release content digest mismatch");
+        const blob = JSON.parse(text) as CmsContentBlob;
+        rememberContent(cache, key, blob, byteLength(text));
+        return blob;
+      })();
+      this.pendingContent.set(key, pending);
+      pending.catch(() => this.pendingContent.delete(key));
+    }
+    return pending;
+  }
+
+  /**
+   * release の保存。内容・定義・URL 表・転送・公開素材を digest ごとの blob にし、`bases`（同じ言語の前の release）が参照しない blob だけを書く。
+   * 保持容量に足す `bytes` は、release の一覧と、書く blob の大きさ。旧形式の前の release は参照を持たないので、すべての blob を書く。
+   */
+  async releaseStorage(snapshot: CmsReleaseSnapshot, bases: readonly (string | null | undefined)[]): Promise<CmsReleaseStorage> {
+    const { siteId, releaseId } = snapshot;
+    const { release, blobs } = await encodeCmsRelease(snapshot);
+    const known = new Set<string>();
+    for (const base of new Set(bases)) {
+      if (!base || base === releaseId) continue;
+      // 読めない前の release は参照の重複を除かない（多めに数え、blob は書き直さない）。
+      const stored = await this.storedRelease(siteId, base).catch(() => null);
+      if (isStoredCmsRelease(stored)) for (const digest of storedCmsReleaseDigests(stored)) known.add(digest);
+    }
+    const fresh = [...blobs].filter(([digest]) => !known.has(digest));
+    const body = JSON.stringify(release);
+    return {
+      bytes: byteLength(body) + fresh.reduce((total, [, text]) => total + byteLength(text), 0),
+      write: async () => {
+        const cache = contentCache(this.bucket);
+        // 一覧より先に内容を書く。同じ digest の blob は同じ内容なので、既にあれば書かない。
+        await Promise.all(fresh.map(async ([digest, text]) => {
+          const key = cmsContentKey(siteId, digest);
+          await this.bucket.put(key, text, { onlyIf: new Headers({ "If-None-Match": "*" }) });
+          rememberContent(cache, key, JSON.parse(text) as CmsContentBlob, byteLength(text));
+        }));
+        await this.put(snapshotKey(siteId, releaseId), release);
+        this.storedReleases.set(snapshotKey(siteId, releaseId), Promise.resolve(release));
+      }
+    };
   }
 
   async approvedPins(site: Site, pins: readonly CmsReleasePin[]) {
@@ -264,13 +403,14 @@ export class CmsStore {
     let stored: CmsRouteTable | null = null;
     const localized = site.state.localizedReleases?.[locale];
     const revision = locale === site.state.locale ? site.state.routeTableRevision : localized?.routeTableRevision;
-    if (revision && revision !== "routes_initial") {
-      const object = await this.bucket.get(routeTableKey(site.siteId, locale, revision));
-      if (!object) throw new Error("CMS route table unavailable");
-      stored = await object.json<CmsRouteTable>();
-    }
     const published = locale === site.state.locale ? site.state.current : localized ?? null;
-    const snapshot = !stored && !revision && published ? await this.snapshot(site.siteId, published.id) : null;
+    const release = published ? await this.snapshot(site.siteId, published.id) : null;
+    if (revision && revision !== "routes_initial") {
+      // URL 表は、その言語の公開中の release が持つ（state の版と release は同じ確定で切り替わる）。
+      if (release?.routeTable?.revision !== revision) throw new Error("CMS route table unavailable");
+      stored = release.routeTable;
+    }
+    const snapshot = !stored && !revision ? release : null;
     if (!stored && snapshot?.routeTable) stored = snapshot.routeTable;
     const legacyReservations = snapshot ? [
       ...snapshot.items.flatMap((item) => item.path ? [{ kind: "cms-item" as const, path: item.path,
