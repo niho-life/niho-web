@@ -1120,9 +1120,14 @@ test("CMS bindings format datetime fields per pattern and time zone, and keep th
     const projected = resolveCmsPageBindings(page, bind([{ nodeId: id, target: "text", fieldId, ...(format ? { format } : {}) }]), { schema: model, items: [article] }, { detail: { slug: "story" } });
     return projected.body.find((node) => node.id === id).children[0].text;
   };
-  const expected = { "YYYY/MM/DD": "2026/11/28", "YYYY.MM.DD": "2026.11.28", "YYYY-MM-DD": "2026-11-28", "YYYY年M月D日": "2026年11月28日", "MMM D, YYYY": "Nov 28, 2026", "D MMM YYYY": "28 Nov 2026" };
+  const expected = { "YYYY/MM/DD": "2026/11/28", "YYYY/M/D": "2026/11/28", "YYYY.MM.DD": "2026.11.28", "YYYY-MM-DD": "2026-11-28", "YYYY年M月D日": "2026年11月28日", "MMM D, YYYY": "Nov 28, 2026", "D MMM YYYY": "28 Nov 2026" };
   for (const [pattern, output] of Object.entries(expected)) assert.equal(text({ pattern, timeZone: "Asia/Tokyo" }), output, pattern);
   assert.equal(text({ pattern: "YYYY/MM/DD" }), "2026/11/27", "UTC by default");
+  const early = parseCmsItemRevision({ ...post, siteId, schemaRevision: model.schemaRevision, revision: "rev-early", values: { ...values, "field-eventAt": "2025-12-04T01:00:00Z" } }, model);
+  const earlyText = (pattern) => resolveCmsPageBindings(page, bind([{ nodeId: "when", target: "text", fieldId: "field-eventAt", format: { pattern, timeZone: "Asia/Tokyo" } }]),
+    { schema: model, items: [early] }, { detail: { slug: "story" } }).body[0].children[0].text;
+  assert.equal(earlyText("YYYY/M/D"), "2025/12/4", "no zero padding");
+  assert.equal(earlyText("YYYY/MM/DD"), "2025/12/04");
   assert.equal(text({ pattern: "YYYY/MM/DD", timeZone: "UTC" }), "2026/11/27");
   assert.equal(text(undefined), "2026-11-27T20:00:00Z", "no format keeps the raw string");
   assert.equal(text(undefined, "src", "field-source"), "https://example.test/story", "a url field renders as text");

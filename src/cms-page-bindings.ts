@@ -10,7 +10,7 @@ type BindingAttribute = typeof cmsBindingAttributes[number];
 type MappingTarget = { readonly target: "text" | "image" | "link" | "rich-text" }
   | { readonly target: "attribute"; readonly attribute: BindingAttribute }
   | { readonly target: "detail-link"; readonly path: string };
-export const cmsDatePatterns = ["YYYY/MM/DD", "YYYY.MM.DD", "YYYY-MM-DD", "YYYY年M月D日", "MMM D, YYYY", "D MMM YYYY"] as const;
+export const cmsDatePatterns = ["YYYY/MM/DD", "YYYY/M/D", "YYYY.MM.DD", "YYYY-MM-DD", "YYYY年M月D日", "MMM D, YYYY", "D MMM YYYY"] as const;
 export type CmsDatePattern = typeof cmsDatePatterns[number];
 /** `datetime` 型を text に出すときの表示形式。`timeZone` は IANA 名で、省略は UTC。 */
 export type CmsPageDateFormat = { readonly pattern: CmsDatePattern; readonly timeZone?: string };
@@ -113,6 +113,7 @@ function formatDate(value: string, format: CmsPageDateFormat): string | undefine
   const y = String(part("year")), m = part("month"), d = part("day"), two = (n: number) => String(n).padStart(2, "0");
   switch (format.pattern) {
     case "YYYY/MM/DD": return y + "/" + two(m) + "/" + two(d);
+    case "YYYY/M/D": return y + "/" + m + "/" + d;
     case "YYYY.MM.DD": return y + "." + two(m) + "." + two(d);
     case "YYYY-MM-DD": return y + "-" + two(m) + "-" + two(d);
     case "YYYY年M月D日": return y + "年" + m + "月" + d + "日";
