@@ -245,6 +245,41 @@ test("managed public HTML uses a local system font stack without web font reques
   assert.doesNotMatch(rendered.contentSecurityPolicy + rendered.html, /google|gtag/u);
 });
 
+test("managed public HTML loads only the site fonts a page uses from allowed origins", async () => {
+  const face = (family, url, extra = {}) => ({ family, sources: [{ url, format: "woff2" }], ...extra });
+  const siteStyles = {
+    tokens: { body: { type: "fontFamily", value: "KS Maru L, sans-serif" } },
+    textStyles: { label: { base: { fontFamily: "Nunito" }, responsive: [{ minWidth: 960, declarations: { fontFamily: { token: "body" } } }] } },
+    fonts: [
+      face("KS Maru L", "https://media.example.test/fonts/v1/a1-maru-0.woff2", { unicodeRange: "U+3041-3096", display: "swap" }),
+      face("KS Maru L", "https://media.example.test/fonts/v1/a1-maru-1.woff2", { unicodeRange: "U+4E00-4E10", display: "swap" }),
+      face("Nunito", "https://media.example.test/fonts/v2/nunito.woff2?v=b2", { weight: 700 }),
+      face("Lato", "https://media.example.test/fonts/v1/c3-lato.woff2"),
+      face("Nunito", "https://other.example.test/nunito.woff2", { weight: 500 })
+    ]
+  };
+  const document = { schemaVersion: 1, siteId: "font-test", pageId: "home", locale: "ja", revision: 1, title: "Font test", tokens: {}, body: [
+    { type: "element", id: "label", tag: "p", style: { textStyle: "label" }, children: [{ type: "text", text: "ひらがな" }] }
+  ] };
+  const db = { prepare() { return { bind() { return this; }, async all() { return { success: true, results: [] }; } }; } };
+  const policy = { ...emptyManagedPublicPolicy(), resourceOrigins: ["https://media.example.test"] };
+  const rendered = await renderManagedPage({ db, document, policy, siteStyles, origin: PUBLIC_ORIGIN,
+    prefix: "", path: "/", alternatePath: "/", publicPath: "/", siteName: "Font test", embeds: [] });
+  const faces = rendered.html.match(/@font-face\{[^}]*\}/gu);
+  assert.deepEqual(faces, [
+    '@font-face{font-family:"KS Maru L";font-display:swap;unicode-range:U+3041-3096;src:url("https://media.example.test/fonts/v1/a1-maru-0.woff2") format("woff2");}',
+    '@font-face{font-family:"KS Maru L";font-display:swap;unicode-range:U+4E00-4E10;src:url("https://media.example.test/fonts/v1/a1-maru-1.woff2") format("woff2");}',
+    '@font-face{font-family:"Nunito";font-weight:700;src:url("https://media.example.test/fonts/v2/nunito.woff2?v=b2") format("woff2");}'
+  ]);
+  assert.equal(rendered.contentSecurityPolicy.split("; ").find((rule) => rule.startsWith("font-src ")),
+    "font-src https://media.example.test/fonts/v1/ https://media.example.test/fonts/v2/");
+
+  const withoutPolicy = await renderManagedPage({ db, document, policy: emptyManagedPublicPolicy(), siteStyles, origin: PUBLIC_ORIGIN,
+    prefix: "", path: "/", alternatePath: "/", publicPath: "/", siteName: "Font test", embeds: [] });
+  assert.doesNotMatch(withoutPolicy.html, /@font-face/u);
+  assert.match(withoutPolicy.contentSecurityPolicy, /font-src 'none'/u);
+});
+
 test("managed public HTML resets the body margin and applies the migrated reset to framed pages", async () => {
   const element = (id, tag, children = [], extra = {}) => ({ type: "element", id, tag, children, ...extra });
   const text = (value) => ({ type: "text", text: value });
@@ -4760,9 +4795,16 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     style: { base: { fontFamily: "Material Icons" } } });
   frame.footer[0].children.push({ ...frameElement("site-social", "a", frameText("\uf16d"), { href: "/social", "aria-label": "Instagram" }),
     style: { textStyle: "social-icon", base: { textDecorationLine: "underline" } } });
+  const font = (family, file, weight = 400) => ({ family, sources: [{ url: `https://img.example.test/fonts/v1/${file}`, format: "woff2" }], weight, display: "block" });
+  const fonts = [font("Material Icons", "aa11-material-icons.woff2"), font("Font Awesome 6 Brands", "bb22-fa-brands.woff2"),
+    font("Font Awesome 6 Free", "cc33-fa-solid.woff2", 900),
+    { family: "Material Icons", sources: [{ url: "https://fonts.example.test/material.woff2", format: "woff2" }], weight: 700 }];
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", stylesPath + ".edit", { expectedVersion: initial.draft.version,
+    edits: [{ type: "fonts", value: [{ family: "Bad", sources: [{ url: "https://img.example.test/a.css", format: "css" }] }] }] })).status, 422);
   const saved = await body(await h.send(MANAGEMENT_ORIGIN, "PUT", stylesPath + ".edit",
-    { expectedVersion: initial.draft.version, edits: [{ type: "frame", locale: "ja", value: frame }] }), 200);
+    { expectedVersion: initial.draft.version, edits: [{ type: "frame", locale: "ja", value: frame }, { type: "fonts", value: fonts }] }), 200);
   assert.equal(saved.status, "saved", JSON.stringify(saved));
+  assert.deepEqual(saved.styles.fonts, fonts);
   assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", stylesPath + ".edit",
     { expectedVersion: saved.version, edits: [{ type: "frame", locale: "ja", value: { header: [frameElement("bad", "script", [])], footer: [] } }] })).status >= 400, true);
   const missingTrigger = jaFrame(); missingTrigger.overlays[0].triggerIds = ["missing-trigger"];
@@ -4785,11 +4827,12 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     const css = [...document.querySelectorAll("style")].map((tag) => tag.textContent).join("\n");
     assert.ok(css.includes(`[data-nw-scope="${scope}"] :where(a){color:inherit;text-decoration:none}`));
     assert.match(css, /\[data-nw-node="nwframe-f-site-social"\]\{text-decoration-line:underline;\}/u);
-    assert.match(css, /@font-face\{font-family:"Material Icons"/u);
+    // 使う family の、許可済み origin の定義だけを出す。
+    assert.match(css, /@font-face\{font-family:"Material Icons";font-weight:400;font-display:block;src:url\("https:\/\/img\.example\.test\/fonts\/v1\/aa11-material-icons\.woff2"\) format\("woff2"\);\}/u);
     assert.match(css, /@font-face\{font-family:"Font Awesome 6 Brands"/u);
-    assert.doesNotMatch(css, /@font-face\{font-family:"Font Awesome 6 Free"/u);
+    assert.doesNotMatch(css, /@font-face\{font-family:"Font Awesome 6 Free"|fonts\.example\.test/u);
     assert.equal(response.headers.get("content-security-policy").split("; ").find((rule) => rule.startsWith("font-src ")),
-      "font-src https://kamakura-media.niho.life/niho-web/fonts/v1/8265f64786397d6b-material-icons-latin-400-normal.woff2 https://kamakura-media.niho.life/niho-web/fonts/v1/d7236a19bf23cbb2-fa-brands-400.woff2");
+      "font-src https://img.example.test/fonts/v1/");
     assert.deepEqual([...root.children].map((child) => child.getAttribute("data-nw-node")), ["nwframe-h-site-header", "nwframe-main", "nwframe-f-site-footer", "nwframe-o-0"]);
     assert.equal(root.hasAttribute("data-nw-frame"), true);
     assert.equal(root.querySelector("main")?.getAttribute("data-nw-node"), "nwframe-main");
