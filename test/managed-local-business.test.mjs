@@ -24,6 +24,14 @@ test("the site business is optional and strictly checked", () => {
   ]) assert.equal(parseManagedSiteSeoSettings(settings(bad)), null, why);
 });
 
+test("saved settings and manifest copies read the business with keys a later version adds ignored", () => {
+  const later = { ...business, email: "x@example.test", address: { ...business.address, floor: "2F" }, geo: { ...business.geo, elevation: 10 },
+    openingHours: [{ ...business.openingHours[0], note: "祝日も" }] };
+  assert.equal(parseManagedSiteSeoSettings(settings(later)), null, "a save request is still checked key for key");
+  assert.deepEqual(parseManagedSiteSeoSettings(settings(later), { ignoreUnknownKeys: true }).localBusiness, parseManagedSiteSeoSettings(settings(business)).localBusiness);
+  assert.equal(parseManagedSiteSeoSettings(settings({ ...later, url: "http://example.test/" }), { ignoreUnknownKeys: true }), null, "known keys keep the same check");
+});
+
 test("opening hours round-trip through the one-line-per-row text the settings screen uses", () => {
   const every = { days: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"], opens: "07:00", closes: "24:00" };
   const weekdays = { days: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"], opens: "10:00", closes: "19:00" };

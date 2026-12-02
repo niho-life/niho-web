@@ -76,14 +76,16 @@ function safeSiteImage(value: unknown): value is string | null {
 const SEO_KEYS = ["siteName", "description", "defaultOgImage", "verificationTags", "organization", "robotsPolicy", "ga4MeasurementId"] as const;
 
 const HOURS = /^(?:[01]\d|2[0-3]):[0-5]\d$|^24:00$/u;
+const LOCAL_BUSINESS_KEYS = ["name", "url", "image", "telephone", "address", "geo", "hasMap", "openingHours", "priceRange", "priceSummary", "access", "maximumAttendeeCapacity"] as const;
+const ADDRESS_KEYS = ["postalCode", "addressRegion", "addressLocality", "streetAddress", "addressCountry"] as const;
 function parseLocalBusiness(value: unknown): ManagedLocalBusinessSeo | null {
-  if (!isRecord(value) || !exactKeys(value, ["name", "url", "image", "telephone", "address", "geo", "hasMap", "openingHours", "priceRange", "priceSummary", "access", "maximumAttendeeCapacity"])) return null;
+  if (!isRecord(value) || !exactKeys(value, LOCAL_BUSINESS_KEYS)) return null;
   const { name, url, image, telephone, address, geo, hasMap, openingHours, priceRange, priceSummary, access, maximumAttendeeCapacity } = value;
   if (!optionalLine(name, 200) || name === null || !absoluteHttps(url) || !(image === null || absoluteHttps(image)) || !(hasMap === null || absoluteHttps(hasMap))
     || !(telephone === null || typeof telephone === "string" && /^\+?\d[\d -]{5,28}\d$/u.test(telephone))
     || !optionalLine(priceRange, 100) || !optionalLine(priceSummary, 300) || !optionalLine(access, 200)
     || !(maximumAttendeeCapacity === null || Number.isSafeInteger(maximumAttendeeCapacity) && (maximumAttendeeCapacity as number) >= 1 && (maximumAttendeeCapacity as number) <= 100_000)) return null;
-  if (!isRecord(address) || !exactKeys(address, ["postalCode", "addressRegion", "addressLocality", "streetAddress", "addressCountry"])) return null;
+  if (!isRecord(address) || !exactKeys(address, ADDRESS_KEYS)) return null;
   const { postalCode, addressRegion, addressLocality, streetAddress, addressCountry } = address;
   if (![postalCode, addressRegion, addressLocality, streetAddress].every((part) => optionalLine(part, 200) && part !== null)
     || typeof addressCountry !== "string" || !/^[A-Z]{2}$/u.test(addressCountry)) return null;
@@ -107,7 +109,32 @@ function parseLocalBusiness(value: unknown): ManagedLocalBusinessSeo | null {
     access: access as string | null, maximumAttendeeCapacity: maximumAttendeeCapacity as number | null };
 }
 
-export function parseManagedSiteSeoSettings(value: unknown): ManagedSiteSeoSettings | null {
+/** 後の版が足した項目を読み飛ばすときに使う。知っている項目だけを残す。 */
+function knownKeys(value: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
+  return Object.fromEntries(keys.filter((key) => Object.hasOwn(value, key)).map((key) => [key, value[key]]));
+}
+
+function knownLocalBusinessKeys(value: unknown): unknown {
+  if (!isRecord(value)) return value;
+  const business = knownKeys(value, LOCAL_BUSINESS_KEYS);
+  if (isRecord(business.address)) business.address = knownKeys(business.address, ADDRESS_KEYS);
+  if (isRecord(business.geo)) business.geo = knownKeys(business.geo, ["latitude", "longitude"]);
+  if (Array.isArray(business.openingHours)) business.openingHours = business.openingHours.map((entry) => isRecord(entry) ? knownKeys(entry, ["days", "opens", "closes"]) : entry);
+  return business;
+}
+
+/**
+ * SEO 設定を読む。書込みの入力は項目の完全一致で確かめる。保存済みの設定や公開 manifest の写しは `ignoreUnknownKeys` で読み、
+ * 後の版が足した項目を無視する（知っている項目の検査は同じ）。
+ */
+export function parseManagedSiteSeoSettings(input: unknown, options: { readonly ignoreUnknownKeys?: boolean } = {}): ManagedSiteSeoSettings | null {
+  const lenient = options.ignoreUnknownKeys === true && isRecord(input);
+  const value = lenient ? knownKeys(input, [...SEO_KEYS, "favicon", "localBusiness"]) : input;
+  if (lenient && isRecord(value)) {
+    if (Array.isArray(value.verificationTags)) value.verificationTags = value.verificationTags.map((tag) => isRecord(tag) ? knownKeys(tag, ["name", "content"]) : tag);
+    if (isRecord(value.organization)) value.organization = knownKeys(value.organization, ["name", "url", "logo", "sameAs"]);
+    if (Object.hasOwn(value, "localBusiness")) value.localBusiness = knownLocalBusinessKeys(value.localBusiness);
+  }
   if (!isRecord(value) || !exactKeys(value, [...SEO_KEYS, ...(["favicon", "localBusiness"] as const).filter((key) => Object.hasOwn(value, key))])) return null;
   const { siteName, description, defaultOgImage, verificationTags, organization, robotsPolicy, ga4MeasurementId } = value;
   const favicon = value.favicon ?? null;

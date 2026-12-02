@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { publicNodeSelector } from "./public-selector.mjs";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { findLayer } from "./editor-layer-fixtures.mjs";
@@ -418,7 +419,7 @@ test("a wider breakpoint can switch an inherited flex ratio to a fixed width and
     const node = app.calls.saves[0].document.body[0].children[0];
     assert.deepEqual(node.style.base, { width: "auto", flexGrow: 2, flexBasis: "0px" });
     assert.deepEqual(node.style.responsive, [{ minWidth: 768, declarations: { width: 2, flexGrow: 0, flexBasis: "auto" } }]);
-    assert.match(renderPageToHtml(app.stored()), /@media \(min-width:768px\)\{[^}]*flex-basis:auto;flex-grow:0;width:2px;/);
+    assert.match(renderPageToHtml(app.stored()), /@media \(min-width:768px\)\{(?:[^{}]*\{[^{}]*\})*[^{}]*\{[^{}]*flex-basis:auto;flex-grow:0;width:2px;/);
   } finally { await app.cleanup(); }
 });
 
@@ -466,7 +467,7 @@ test("a wider breakpoint overrides inherited height flex without leaving the inh
     await click(button("下書き保存"));
     const node = app.calls.saves[0].document.body[0].children[0];
     assert.deepEqual(node.style.responsive, [{ minWidth: 768, declarations: { height: 2, flexGrow: 0, flexBasis: "auto" } }]);
-    assert.match(renderPageToHtml(app.stored()), /@media \(min-width:768px\)\{[^}]*flex-basis:auto;flex-grow:0;height:2px;/);
+    assert.match(renderPageToHtml(app.stored()), /@media \(min-width:768px\)\{(?:[^{}]*\{[^{}]*\})*[^{}]*\{[^{}]*flex-basis:auto;flex-grow:0;height:2px;/);
   } finally { await app.cleanup(); }
 });
 
@@ -590,7 +591,7 @@ test("editing only below the next tier keeps wider widths, is undone in one step
     assert.equal(saved.base.flexDirection, "column");
     assert.deepEqual(saved.responsive, [{ minWidth: 768, declarations: { maxWidth: "64rem", margin: "0 auto", flexDirection: "row" } }]);
     const html = renderPageToHtml(app.stored()), published = html.match(/<style data-nw-style="[^"]+">([^]*?)<\/style>/)[1];
-    assert.match(published, /@media \(min-width:768px\)\{[^}]*hero"\]\{flex-direction:row;margin:0 auto;max-width:64rem;\}/);
+    assert.ok(published.includes(`@media (min-width:768px){${publicNodeSelector(app.stored(), "hero")}{flex-direction:row;margin:0 auto;max-width:64rem;}}`));
   } finally { await app.cleanup(); }
 });
 
