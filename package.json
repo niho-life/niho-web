@@ -55,10 +55,6 @@
       "types": "./dist/editor-model.d.ts",
       "import": "./dist/editor-model.js"
     },
-    "./cms-delivery": {
-      "types": "./dist/cms-delivery.d.ts",
-      "import": "./dist/cms-delivery.js"
-    },
     "./cms-v2": {
       "types": "./dist/cms-v2.d.ts",
       "import": "./dist/cms-v2.js"
