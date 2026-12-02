@@ -32,12 +32,12 @@ import { inspectPageDocument, PAGE_INSPECT_LIMITS, PageInspectError, parsePageIn
 import { parseRevisionPage } from "./history.js";
 import { parseSiteStyles } from "./site-styles.js";
 import {
-  SITE_STYLES_FEATURE, SITE_STYLES_OPERATION_IDS,
+  SITE_STYLES_FEATURE, SITE_STYLES_OPERATION_IDS, SiteStylesEditError,
   parseEditingSiteStylesEditRequest, parseEditingSiteStylesEditResult, parseEditingSiteStylesPublishRequest,
   parseEditingSiteStylesPublishResult, parseEditingSiteStylesSnapshot, type EditingSiteStylesHostAdapter,
 } from "./editing-site-styles.js";
 export {
-  SITE_STYLES_FEATURE, SITE_STYLES_OPERATION_IDS,
+  SITE_STYLES_FEATURE, SITE_STYLES_OPERATION_IDS, SiteStylesEditError,
   type EditingSiteStylesEdit, type EditingSiteStylesEditRequest, type EditingSiteStylesEditResult,
   type EditingSiteStylesHostAdapter, type EditingSiteStylesOperationId, type EditingSiteStylesPublishRequest,
   type EditingSiteStylesPublishResult, type EditingSiteStylesUsage,
@@ -76,7 +76,7 @@ export { EDITING_EDITOR_SNAPSHOT_ACCEPT, type EditingPageEditorState } from "./e
 /** Stable errors returned by the host-neutral page editing wire contract. */
 export const EDITING_API_ERRORS = Object.freeze([
   "authentication_required", "duplicate_operation", "forbidden", "host_contract_violation", "host_failure", "invalid_cursor", "invalid_request", "method_not_allowed", "node_not_found", "not_found", "result_too_large",
-  "site_publication_in_progress", "validation_failed", "version_conflict"
+  "quota_exceeded", "site_publication_in_progress", "validation_failed", "version_conflict"
 ] as const);
 export type EditingApiErrorCode = typeof EDITING_API_ERRORS[number];
 
@@ -651,7 +651,7 @@ export const EDITING_OPERATIONS = Object.freeze([
       properties: Object.freeze({ expectedVersion: versionSchema, change: pageChangeSchema }) }),
     resultSchema: Object.freeze({ type: "object", required: Object.freeze(["status", "page"]), additionalProperties: false,
       properties: Object.freeze({ status: Object.freeze({ const: "applied" }), page: pageCatalogItemSchema }) }),
-    errors: Object.freeze(["authentication_required", "forbidden", "host_contract_violation", "host_failure", "invalid_request", "method_not_allowed", "not_found", "version_conflict"] as const)
+    errors: Object.freeze(["authentication_required", "forbidden", "host_contract_violation", "host_failure", "invalid_request", "method_not_allowed", "not_found", "validation_failed", "version_conflict"] as const)
   }),
   Object.freeze({
     id: "pages.change-prepare", capability: "pages.publish", method: "POST", path: "/sites/{siteId}/operations/pages.change-prepare",
@@ -773,7 +773,7 @@ export const EDITING_OPERATIONS = Object.freeze([
       Object.freeze({ type: "object", required: Object.freeze(["status", "usages"]), additionalProperties: false,
         properties: Object.freeze({ status: Object.freeze({ const: "referenced" }), usages: Object.freeze({ type: "array", minItems: 1, maxItems: 10000, items: siteStylesUsageSchema }) }) })
     ]) }),
-    errors: Object.freeze(["authentication_required", "forbidden", "host_contract_violation", "host_failure", "invalid_request", "method_not_allowed", "not_found", "validation_failed", "version_conflict"] as const) }),
+    errors: Object.freeze(["authentication_required", "forbidden", "host_contract_violation", "host_failure", "invalid_request", "method_not_allowed", "not_found", "quota_exceeded", "validation_failed", "version_conflict"] as const) }),
   Object.freeze({ id: "site.styles.publish", capability: "site.settings.write", method: "POST", path: "/sites/{siteId}/operations/site.styles.publish",
     inputSchema: Object.freeze({ type: "object", required: Object.freeze(["expectedDraftVersion", "expectedPublishedVersion"]), additionalProperties: false,
       properties: Object.freeze({ expectedDraftVersion: versionSchema, expectedPublishedVersion: versionSchema }) }),
@@ -973,7 +973,12 @@ export type PageEditingHostAdapter = {
   saveBreakpointSettings?(actor: EditingActor, siteId: string, expectedVersion: string, settings: EditorBreakpointSettings): Promise<EditorBreakpointSettingsSaveResult>;
   /** Optional native page catalog and two phase page management operations. */
   readPageCatalog?(actor: EditingActor, siteId: string): Promise<EditingPageCatalog | null>;
-  changePageNow?(actor: EditingActor, siteId: string, expectedVersion: string, change: EditingPageChange): Promise<EditorPageChangeResult | { status: "invalid" }>;
+  /**
+   * `invalid` に `reason`（1〜400文字、入力欄は `field`）があれば、利用者が直せる誤りとして 422 `validation_failed` で返す。
+   * 理由の無い `invalid` は 400 `invalid_request`。
+   */
+  changePageNow?(actor: EditingActor, siteId: string, expectedVersion: string, change: EditingPageChange): Promise<EditorPageChangeResult
+    | { status: "invalid"; field?: string; reason?: string }>;
   preparePageChange?(actor: EditingActor, siteId: string, expectedVersion: string, operationId: string, change: EditingPageChange): Promise<EditingPageManagementPrepareResult>;
   applyPageChange?(actor: EditingActor, siteId: string, input: EditingPageManagementApplyInput): Promise<EditingPageManagementApplyResult>;
   /** Optional CMS operations use the same site authentication, authorization, audit and wire contract as pages. */
@@ -1309,6 +1314,15 @@ function editingApiBasePath(value: string | undefined): string {
   const basePath = value ?? "/api/edit/v1";
   if (!/^\/[a-z0-9/_-]+$/u.test(basePath) || basePath.endsWith("/") || basePath.includes("//")) throw new Error("invalid editing API base path");
   return basePath;
+}
+
+/** 共通スタイルの編集の失敗を、ここで一度だけ HTTP にする。利用者が直せる誤り以外は保存先の障害（503）。 */
+function siteStylesEditFailure(error: unknown): Response {
+  if (error instanceof SiteStylesEditError) {
+    return response({ error: error.code, reason: error.reason.slice(0, 400), ...(error.path ? { path: error.path.slice(0, 1000) } : {}) }, error.status);
+  }
+  if (error instanceof DocumentValidationError) return response({ error: "validation_failed", path: error.path.slice(0, 1000), reason: error.reason.slice(0, 400) }, 422);
+  return fail("host_failure", 503);
 }
 
 async function handlePageApply(store: EditingPageOperationStore, pageNodeNames: boolean, pageCmsBindings: boolean, request: Request, actor: EditingActor, target: EditingPageTarget, maxBodyBytes?: number): Promise<Response> {
@@ -1711,7 +1725,7 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
         try { input = parseEditingSiteStylesEditRequest(body); } catch { return fail("invalid_request", 400); }
         let result;
         try { result = await adapter.siteStyles!.edit(actor, siteId, input); }
-        catch (error) { return error instanceof DocumentValidationError ? fail("validation_failed", 422) : fail("host_failure", 503); }
+        catch (error) { return siteStylesEditFailure(error); }
         if (result.status === "conflict") return fail("version_conflict", 409);
         try { return response(parseEditingSiteStylesEditResult(result, input.expectedVersion)); }
         catch { return fail("host_contract_violation", 502); }
@@ -2228,7 +2242,14 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
         try { result = await adapter.changePageNow!(actor, siteId, body.expectedVersion, change); }
         catch { return fail("host_failure", 503); }
         if (result?.status === "conflict") return fail("version_conflict", 409);
-        if (result?.status === "invalid") return fail("invalid_request", 400);
+        if (result?.status === "invalid") {
+          // 理由のある誤りは、pages.apply・pages.save の validation_failed にそろえて返す。
+          const { field, reason } = result;
+          if (reason === undefined) return fail("invalid_request", 400);
+          if (typeof reason !== "string" || !reason || reason.length > 400
+            || field !== undefined && (typeof field !== "string" || !/^[A-Za-z][A-Za-z0-9_.-]{0,79}$/u.test(field))) return fail("host_contract_violation", 502);
+          return response({ error: "validation_failed", ...(field === undefined ? {} : { field }), reason }, 422);
+        }
         const page = result?.status === "applied" ? catalogPage(result.page, siteId) : null;
         if (!page || page.locale !== (change.action === "create" ? change.locale : change.target.locale)
           || change.action !== "create" && page.pageId !== change.target.pageId

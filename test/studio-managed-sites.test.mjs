@@ -479,6 +479,38 @@ testWithD1("a site styles save stores only the changed part, and a part saved be
   assert.equal(parts(), 4, "only the English frame is a new part");
 });
 
+// #701: 共通スタイルの編集で直せる誤りは 422 と理由、保持容量の超過は 409 quota_exceeded。どちらも保存しない。
+testWithD1("site styles edits return the reason of a fixable mistake and quota_exceeded for the retained size", async (t) => {
+  const h = await fixture(t);
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Style errors", slug: "style-errors", locale: "ja" }), 201);
+  const stylesPath = `/api/edit/v1/sites/${site.siteId}/operations/site.styles`;
+  const read = async () => body(await h.send(MANAGEMENT_ORIGIN, "GET", `${stylesPath}.read`, undefined, { cli: true }), 200);
+  const edit = async (edits, status) => body(await h.send(MANAGEMENT_ORIGIN, "PUT", `${stylesPath}.edit`,
+    { expectedVersion: (await read()).draft.version, edits }, { cli: true }), status);
+  const color = (value) => ({ type: "color", value });
+  await edit([{ type: "set", styleKind: "token", name: "brand", value: color("#0055aa") }], 200);
+  const saved = (await read()).draft.version;
+  assert.deepEqual(await edit([{ type: "set", styleKind: "token", name: "accent", value: color("#aa5500") }, { type: "delete", styleKind: "token", name: "missing" }], 422),
+    { error: "validation_failed", reason: "消すトークンがありません。", path: "$.edits[1].name" });
+  assert.deepEqual(await edit([{ type: "rename", styleKind: "textStyle", from: "missing", to: "body" }], 422),
+    { error: "validation_failed", reason: "名前を変える文字スタイルがありません。", path: "$.edits[0].from" });
+  // 共通の枠を含めて大きさの上限（1 MiB）を超える。
+  const large = { header: [], footer: [{ type: "element", id: "large-footer", tag: "footer",
+    children: Array.from({ length: 4 }, () => ({ type: "text", text: "共".repeat(100000) })) }] };
+  const tooLarge = await edit([{ type: "frame", locale: "ja", value: large }], 422);
+  assert.equal(tooLarge.error, "validation_failed"); assert.match(tooLarge.reason, /上限の 1 MiB/u);
+  assert.equal((await read()).draft.version, saved, "a refused edit saves nothing");
+  // 保持容量の超過は、CMS と同じ quota_exceeded。
+  h.sqlite.prepare("UPDATE managed_site_styles SET retained_bytes = ? WHERE site_id = ?").run(100 * 1024 * 1024 - 16, site.siteId);
+  const quota = await edit([{ type: "set", styleKind: "token", name: "brand", value: color("#aa5500") }], 409);
+  assert.equal(quota.error, "quota_exceeded"); assert.match(quota.reason, /上限の 100 MiB/u);
+  assert.equal((await read()).draft.version, saved);
+  // 保存先の読込みの不整合は、本当の障害なので 503 のまま。
+  h.sqlite.prepare("UPDATE managed_site_styles SET retained_bytes = 0, draft_digest = ? WHERE site_id = ?").run("0".repeat(64), site.siteId);
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", `${stylesPath}.edit`, { expectedVersion: saved,
+    edits: [{ type: "set", styleKind: "token", name: "brand", value: color("#aa5500") }] }, { cli: true })).status, 503);
+});
+
 testWithD1("managed site styles persist per site, publish with the site, and block deletion while referenced", async (t) => {
   const h = await fixture(t);
   const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Shared styles", slug: "shared-styles", locale: "ja" }), 201);
@@ -2231,6 +2263,43 @@ testWithD1("Studio Editing API page changes use the catalog and page versions in
   assert.deepEqual(await body(await request("POST", "pages.change", { change, expectedVersion: current.version }), 409), { error: "version_conflict" });
   const { page: updated } = await body(await request("POST", "pages.change", { change, expectedVersion: snapshot.version }), 200);
   assert.deepEqual(updated, { ...page, title: "About us", path: "/about-us" });
+
+  // #701: 直せる誤りは、CLI でも 422 validation_failed と field・reason で返り、何も変えない。
+  const latest = await body(await request("GET", "pages.catalog"), 200);
+  for (const [path, reason] of [["about-2", "URL パスは / から始めてください。"], ["/about-us", "「About us」と同じ URL です。"],
+    ["/cms/news", "/cms は CMS の公開 URL に使います。"]]) {
+    assert.deepEqual(await body(await request("POST", "pages.change", { expectedVersion: latest.version, change: { ...create.change, title: "Another", path } }), 422),
+      { error: "validation_failed", field: "path", reason }, path);
+  }
+  assert.equal((await body(await request("GET", "pages.catalog"), 200)).version, latest.version);
+  // 共通の client（niho-edit）も code・field・reason を保つ。
+  const client = createPageEditingApiClient({ origin: MANAGEMENT_ORIGIN, siteId, credentials: "omit",
+    headers: { "cf-access-token": h.ownerToken, "User-Agent": "niho-edit/0.1.0" }, fetch: h.fetch, preferLegacyDiscovery: true });
+  await assert.rejects(client.changePageNow({ ...create.change, title: "Another", path: "about-2" }, latest.version), (error) => {
+    assert.ok(error instanceof EditingApiClientError);
+    assert.equal(error.code, "validation_failed"); assert.equal(error.status, 422);
+    assert.deepEqual(error.details, { reason: "URL パスは / から始めてください。", field: "path" });
+    return true;
+  });
+});
+
+// #701: 公開中のページの URL を変えて、足す転送が転送一覧の検査に落ちるときも、理由付きで返す（503 にしない）。
+testWithD1("a page URL change whose redirect the redirect list refuses returns the reason instead of a host failure", async (t) => {
+  const h = await fixture(t);
+  const { projectId, siteId } = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Full redirects", slug: "full-redirects", locale: "ja" }), 201);
+  const gui = (method, suffix, input) => h.send(MANAGEMENT_ORIGIN, method, `/api/projects/${projectId}/sites/${siteId}/editor${suffix}`, input);
+  const cli = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, `/api/edit/v1/sites/${siteId}/operations/${path}`, input, { cli: true });
+  const { page } = await pageChange(gui, { action: "create", siteId, locale: "ja", title: "About", path: "/about" });
+  await publishSite(h.send, siteId);
+  const insert = h.sqlite.prepare("INSERT INTO managed_site_redirects (site_id, locale, from_path, to_path) VALUES (?, 'ja', ?, '/')");
+  for (let index = 0; index < 500; index += 1) insert.run(siteId, `/old-${index}`);
+  const { version } = await body(await cli("GET", `pages.read/${page.pageId}?locale=ja`), 200);
+  const change = { action: "update", target: { siteId, pageId: page.pageId, locale: "ja" }, title: "About", path: "/company" };
+  assert.deepEqual(await body(await cli("POST", "pages.change", { expectedVersion: version, change }), 422),
+    { error: "validation_failed", field: "path", reason: "転送一覧が上限の 500 件を超えます。不要な転送を消してから URL を変えてください。" });
+  // GUI の管理用 route は今の応答のまま。
+  assert.deepEqual(await body(await gui("POST", "/page-changes", { expectedVersion: version, change }), 422), { error: "invalid_redirects" });
+  assert.equal((await body(await cli("GET", "pages.catalog"), 200)).pages.find(({ pageId }) => pageId === page.pageId).path, "/about");
 });
 
 testWithD1("Static publication serves immutable HTML and applies noindex to the verification host", async (t) => {

@@ -40,6 +40,19 @@ export type EditingSiteStylesPublishResult =
   | { readonly status: "conflict" };
 
 /**
+ * 利用者が直せる、共通スタイルの編集の誤り。ホストの `edit` が投げ、editing API の境界で一度だけ HTTP にする
+ * （422 `validation_failed`、保持容量の超過は 409 `quota_exceeded`）。`reason` に入力値を含めない。`path` は要求の中の位置。
+ */
+export class SiteStylesEditError extends Error {
+  readonly status: 409 | 422;
+  constructor(readonly code: "validation_failed" | "quota_exceeded", readonly reason: string, readonly path?: string) {
+    super(reason);
+    this.name = "SiteStylesEditError";
+    this.status = code === "quota_exceeded" ? 409 : 422;
+  }
+}
+
+/**
  * `edit` is one storage transaction: rename rewrites every reference with the definition, while a
  * referenced delete returns all usages without writing. `publish` switches the style pointer and
  * static publication manifest in the same transaction. Hosts that publish the style draft with the

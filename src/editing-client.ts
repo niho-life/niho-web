@@ -366,7 +366,7 @@ async function responseJson(response: Response): Promise<Record<string, unknown>
   } catch { throw new EditingApiClientError("invalid_response", response.status); }
 }
 /**
- * エラーの本文は知っているキーだけを読む。知らない code は丸めずに保ち、読める理由（reason・message・failedUrl・path・problems・fields・index）を details に残す。
+ * エラーの本文は知っているキーだけを読む。知らない code は丸めずに保ち、読める理由（reason・message・field・failedUrl・path・problems・fields・index）を details に残す。
  * 入力欄ごとの問題（fields）は、従来どおり配列で渡す。
  */
 export function editingApiFailure(body: unknown, status: number): EditingApiClientError {
@@ -385,6 +385,8 @@ function apiFailure(body: Record<string, unknown>, status: number): EditingApiCl
   const index = typeof body.index === "number" && Number.isSafeInteger(body.index) && body.index >= 0 && body.index < 500 ? body.index : undefined;
   const details = Object.fromEntries(Object.entries({
     index, reason: boundedText(body.reason, 1000), message: boundedText(body.message, 1000),
+    // ページの変更で誤りのある入力欄（#701）。
+    field: typeof body.field === "string" && /^[A-Za-z][A-Za-z0-9_.-]{0,79}$/u.test(body.field) ? body.field : undefined,
     failedUrl: boundedText(body.failedUrl, 2048), path: boundedText(body.path, 2048), problems: problems.length ? problems : undefined,
     // 保存で文書の検査に落ちたときの node の id（#775）。
     nodeId: typeof body.nodeId === "string" && /^[A-Za-z][A-Za-z0-9_-]{0,79}$/u.test(body.nodeId) ? body.nodeId : undefined,

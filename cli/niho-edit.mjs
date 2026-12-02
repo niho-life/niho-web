@@ -55,7 +55,7 @@ function validCmsItemId(value) { return typeof value === "string" && CMS_ITEM_ID
 class CliError extends Error {
   constructor(readonlyCode, status = null, details = undefined) { super(readonlyCode); this.code = readonlyCode; this.status = status; this.details = details; }
 }
-/** Studio のエラー本文を CliError にする。知らない code もそのまま保ち、読める理由（reason・message・failedUrl・path・problems・fields）を残す。 */
+/** Studio のエラー本文を CliError にする。知らない code もそのまま保ち、読める理由（reason・message・field・failedUrl・path・problems・fields）を残す。 */
 function studioFailure(payload, status, fallback = "request_failed") {
   const error = editingApiFailure(payload, status);
   return new CliError(error.code === "request_failed" ? fallback : error.code, status, error.details);
@@ -67,6 +67,7 @@ function failureFields(details) {
   return {
     ...(typeof details.reason === "string" ? { reason: details.reason.slice(0, 1000) } : {}),
     ...(typeof details.message === "string" ? { message: details.message.slice(0, 1000) } : {}),
+    ...(typeof details.field === "string" ? { field: details.field.slice(0, 80) } : {}),
     ...(typeof details.failedUrl === "string" ? { failedUrl: details.failedUrl.slice(0, 2048) } : {}),
     ...(typeof details.path === "string" ? { path: details.path.slice(0, 2048) } : {}),
     ...(Array.isArray(details.problems) && details.problems.length ? { problems: details.problems } : {})
@@ -1506,7 +1507,7 @@ main().catch((error) => {
     return;
   }
   const details = error instanceof CliError ? error.details : undefined;
-  // 知らない code も丸めずに出し、読める理由（reason・message・failedUrl・path・problems・fields）を添える。HTTP status は httpStatus に出す。
+  // 知らない code も丸めずに出し、読める理由（reason・message・field・failedUrl・path・problems・fields）を添える。HTTP status は httpStatus に出す。
   const result = { error: error instanceof CliError ? error.code : "unexpected_error", ...failureFields(details),
     ...(details && Number.isSafeInteger(details.index) && details.index >= 0 ? { index: details.index } : {}),
     ...(details && typeof details.nodeId === "string" && IDENTIFIER.test(details.nodeId) ? { nodeId: details.nodeId } : {}),
