@@ -1246,10 +1246,24 @@ test("public information edits are undoable document edits saved in meta", async
     await change(inputIn(page, "画像 URL"), "javascript:alert(1)");
     assert.ok(page.textContent.includes("URL は https:// か / から始まる形式")); assert.equal(button("下書き保存").disabled, true);
     await change(inputIn(page, "画像 URL"), "/cover.jpg"); await change(inputIn(page, "画像の説明"), "海の写真");
-    await act(async () => [...page.querySelectorAll("label.e-check")].find((node) => node.textContent.includes("共通の枠を表示しない")).querySelector("input").click()); await flush();
+    // 普段は使わない設定（ファビコン・ヘッダーとフッター・構造化データ）は「詳細」に畳む。検索エンジンの設定は外に残す。
+    const advanced = page.querySelector("details.e-advanced");
+    assert.equal(advanced.open, false); assert.equal(advanced.querySelector("summary").textContent, "詳細");
+    assert.ok(inputIn(page, "ファビコン URL").closest("details.e-advanced")); assert.ok([...advanced.querySelectorAll("label.e-check")].some((node) => node.textContent.includes("組織")));
+    assert.equal([...page.querySelectorAll("label.e-check")].find((node) => node.textContent.includes("検索エンジンに表示しない")).closest("details"), null);
+    // 確定できない入力が残っている間は「詳細」を閉じない（エラーと「入力を取り消す」を隠さない）。
+    advanced.open = true; await flush();
+    await change(inputIn(page, "ファビコン URL"), "javascript:alert(1)");
+    assert.equal(inputIn(page, "ファビコン URL").getAttribute("aria-invalid"), "true");
+    advanced.open = false; await act(async () => advanced.dispatchEvent(new dom.window.Event("toggle"))); await flush();
+    assert.equal(advanced.open, true, "入力エラーがある間は開いたまま");
+    await click("入力を取り消す"); assert.equal(inputIn(page, "ファビコン URL").getAttribute("aria-invalid"), "false");
+    advanced.open = false; await act(async () => advanced.dispatchEvent(new dom.window.Event("toggle"))); await flush();
+    assert.equal(advanced.open, false);
+    await act(async () => [...page.querySelectorAll("label.e-check")].find((node) => node.textContent.includes("ヘッダー・フッターを表示しない")).querySelector("input").click()); await flush();
     await click("元に戻す");
-    assert.equal([...page.querySelectorAll("label.e-check")].find((node) => node.textContent.includes("共通の枠を表示しない")).querySelector("input").checked, false);
-    await act(async () => [...page.querySelectorAll("label.e-check")].find((node) => node.textContent.includes("共通の枠を表示しない")).querySelector("input").click()); await flush();
+    assert.equal([...page.querySelectorAll("label.e-check")].find((node) => node.textContent.includes("ヘッダー・フッターを表示しない")).querySelector("input").checked, false);
+    await act(async () => [...page.querySelectorAll("label.e-check")].find((node) => node.textContent.includes("ヘッダー・フッターを表示しない")).querySelector("input").click()); await flush();
     await act(async () => [...page.querySelectorAll("label.e-check")].find((node) => node.textContent.includes("検索エンジンに表示しない")).querySelector("input").click()); await flush();
     await act(async () => [...page.querySelectorAll("label.e-check")].find((node) => node.textContent.includes("組織")).querySelector("input").click()); await flush();
     assert.ok(!page.textContent.includes("検索結果での見え方"), "検索結果の見本は出さない");
@@ -1257,8 +1271,9 @@ test("public information edits are undoable document edits saved in meta", async
     await click("下書き保存");
     assert.deepEqual(app.calls.saves[0].document.meta, { description: "海のそばの暮らしを 紹介します。", ogImage: { src: "/cover.jpg", alt: "海の写真" }, noindex: true, withoutSiteFrame: true, structuredData: ["organization"] });
     await click("元に戻す"); assert.equal(button("下書き保存").disabled, false);
-    assert.equal([...page.querySelectorAll("label.e-check")].find((node) => node.textContent.includes("共通の枠を表示しない")).querySelector("input").checked, true);
+    assert.equal([...page.querySelectorAll("label.e-check")].find((node) => node.textContent.includes("ヘッダー・フッターを表示しない")).querySelector("input").checked, true);
     assert.equal([...page.querySelectorAll("label.e-check")].find((node) => node.textContent.includes("組織")).querySelector("input").checked, false);
+    assert.equal(page.querySelector("details.e-advanced summary small").textContent, "ヘッダー・フッターなし", "設定中のものは見出しに出す");
   } finally { await app.cleanup(); }
 });
 
