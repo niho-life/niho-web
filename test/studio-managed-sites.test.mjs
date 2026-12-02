@@ -1342,6 +1342,35 @@ testWithD1("Legacy page sources preserve exact D1 bytes and links across a retri
     "a legacy D1 publication without a generated manifest artifact is not served dynamically");
 });
 
+testWithD1("Publishing reads public settings a later Studio saved, and stops with a reason when they cannot be read", async (t) => {
+  const h = await fixture(t), slug = "policy-reader";
+  const { projectId, siteId } = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Policy reader", slug, locale: "ja" }), 201);
+  const editor = `/api/projects/${projectId}/sites/${siteId}/editor/home`;
+  const gui = (method, suffix = "", input) => h.send(MANAGEMENT_ORIGIN, method, editor + suffix, input);
+  const publish = (expectedVersion) => gui("POST", "/publish", { expectedVersion, action: "publish" });
+  const storePolicy = (policy) => h.sqlite.prepare("UPDATE managed_sites SET public_policy_json = ?, public_policy_version = ? WHERE site_id = ?")
+    .run(JSON.stringify(policy), `p.${crypto.randomUUID()}`, siteId);
+  // 後の版の Studio が、この版の知らない項目を足して保存した設定。知っている項目（GA4）はそのまま公開に効く。
+  storePolicy({ frameOrigins: [], resourceOrigins: [], ga4MeasurementId: "G-LATER123", laterPolicyField: { any: 1 } });
+  const published = await body(await publish((await body(await gui("GET"), 200)).version), 200);
+  const html = await (await publishedSiteRequest(new Request(`${PUBLIC_ORIGIN}/s/${slug}/`, { headers: { "Cache-Control": "no-cache" } }), h.env)).text();
+  assert.match(html, /G-LATER123/u, "GA4 stays on the page");
+  const settings = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `/api/projects/${projectId}/sites/${siteId}/editor/seo-settings`), 200);
+  assert.equal(settings.settings.ga4MeasurementId, "G-LATER123", "the settings screen still opens");
+  // 知っている項目が壊れた設定では、GA4・SEO・CSP を落として公開せず、理由を返して止める。
+  storePolicy({ frameOrigins: "not a list", resourceOrigins: [], ga4MeasurementId: "G-LATER123" });
+  const pointer = () => h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(siteId).manifest_key;
+  const operations = `/api/edit/v1/sites/${siteId}/operations/`;
+  // ページだけの公開は公開中の設定（manifest の写し）を使う。保存済みの設定を使う共通設定の公開（publish --site）で止まる。
+  assert.equal((await body(await publish(published.snapshot.version), 200)).status, "released");
+  const live = pointer();
+  const { version } = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200);
+  const refused = await body(await h.send(MANAGEMENT_ORIGIN, "POST", operations + "site.publish", { expectedVersion: version, scope: "site" }), 200);
+  assert.equal(refused.status, "failed");
+  assert.match(refused.message, /サイトの公開設定.*読めませんでした/u);
+  assert.equal(pointer(), live, "the published site stays as it was");
+});
+
 testWithD1("Missing or modified R2 page sources keep the immutable static publication available", async (t) => {
   const h = await fixture(t), slug = "damaged-source";
   const { projectId, siteId } = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Verified page", slug, locale: "ja" }), 201);
