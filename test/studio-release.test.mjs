@@ -74,6 +74,8 @@ test("release parses Wrangler list and blocks pending migrations outside the add
     "0023_managed_site_primary_host.sql", "0024_managed_one_step_publish.sql", "0025_managed_site_imports.sql",
     "0026_managed_site_styles.sql"];
   assert.deepEqual(pendingMigrations(list(additive)), additive);
+  // 素材の名前・既定の代替テキストの列（#708 の 9）も、列の追加だけなので配備前に適用できる。
+  assert.deepEqual(pendingMigrations(list(["0032_managed_site_asset_metadata.sql"])), ["0032_managed_site_asset_metadata.sql"]);
   assert.throws(() => pendingMigrations(list(["0015_cms_delivery.sql", "0016_drop_old_table.sql"])), /一致しません/u);
   assert.throws(() => pendingMigrations("unknown Wrangler output"), /読み取れません/u);
 });

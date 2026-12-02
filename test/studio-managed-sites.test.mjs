@@ -281,7 +281,7 @@ test("managed public HTML links the site font stylesheet only on pages that use 
     '@font-face{font-family:"Lato";src:url("https://media.example.test/fonts/lato/c3-lato.woff2") format("woff2");}'
   ].join("\n"));
   assert.equal(stylesheet.digest, createHash("sha256").update(stylesheet.css).digest("hex"));
-  assert.ok(rendered.html.includes(`<link rel="stylesheet" href="/s/fonts/_niho/fonts-${stylesheet.digest}.css"></body>`));
+  assert.ok(rendered.html.includes('<link rel="stylesheet" href="/s/fonts/_niho/fonts.css"></body>'));
   assert.doesNotMatch(rendered.html, /@font-face/u);
   const csp = rendered.contentSecurityPolicy.split("; ");
   // CSS はサイト共通でも、font-src はページが参照する family（KS Maru L・Nunito）のディレクトリだけ。Lato の分は開けない。
@@ -308,7 +308,10 @@ test("managed public HTML links the site font stylesheet only on pages that use 
     "font-src 'self' https://media.example.test/fonts/v1/ https://media.example.test/fonts/v2/");
   const onlySubset = await renderManagedPage({ db, document: page({ base: { fontFamily: "Noto Serif JP" } }), policy, origin: PUBLIC_ORIGIN,
     siteStyles: { fonts: [{ family: "Noto Serif JP", sources: [], subsetFrom }] }, prefix: "", path: "/", alternatePath: "/", publicPath: "/", siteName: "Font test", embeds: [] });
+  // 分割版の無い family でも書体 CSS を読む（サブセットの面は公開 Worker が CSS の後ろに足す）。
+  assert.ok(onlySubset.html.includes('<link rel="stylesheet" href="/_niho/fonts.css"></body>'));
   assert.match(onlySubset.contentSecurityPolicy, /font-src 'self'; /u);
+  assert.match(onlySubset.contentSecurityPolicy, /style-src 'self' 'unsafe-inline'/u);
 });
 
 test("managed public HTML resets the body margin and applies the migrated reset to framed pages", async () => {
@@ -5403,8 +5406,8 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     const fontLink = document.body.lastElementChild;
     assert.equal(fontLink?.getAttribute("rel"), "stylesheet", "the font stylesheet is the last element of the body");
     const stylesheet = fontLink.getAttribute("href");
-    // HTML は、切り戻した公開 Worker でも配信できる版付きの CSS を指す（版の無い CSS へは、この Worker の配備の後に切り替える）。
-    assert.match(stylesheet ?? "", /^\/s\/frame-site\/_niho\/fonts-[0-9a-f]{64}\.css$/u, path);
+    // 版の無い CSS を指す。書体の定義やサブセットが変わっても HTML を作り直さずに済む。
+    assert.equal(stylesheet, "/s/frame-site/_niho/fonts.css", path);
     const csp = response.headers.get("content-security-policy").split("; ");
     assert.equal(csp.find((rule) => rule.startsWith("font-src ")), "font-src https://img.example.test/fonts/v1/");
     assert.equal(csp.find((rule) => rule.startsWith("style-src ")), "style-src 'self' 'unsafe-inline'");
@@ -5424,10 +5427,9 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     assert.equal((await lookup(`/_niho/fonts-${"0".repeat(64)}.css`)).status, 404);
     const manifestKey = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
     const manifest = JSON.parse(String(h.objects.get(manifestKey)));
-    // manifest が公開中の書体 CSS を指す。HTML が指す版付きの CSS も、同じ中身を長く cache させて返す。
+    // manifest が公開中の書体 CSS を指す。前に公開した HTML が指す版付きの CSS も、同じ中身を長く cache させて返す。
     assert.equal(etag, `"${manifest.fontStylesheet}"`);
-    assert.equal(stylesheet, `/s/frame-site/_niho/fonts-${manifest.fontStylesheet}.css`);
-    const versioned = await lookup(stylesheet.slice("/s/frame-site".length));
+    const versioned = await lookup(`/_niho/fonts-${manifest.fontStylesheet}.css`);
     assert.equal(versioned.headers.get("cache-control"), "public, max-age=31536000, immutable");
     assert.equal(await versioned.text(), fontCss);
     if (path === "/") {
@@ -6033,6 +6035,20 @@ testWithD1("Studio image library uploads, publishes pages and CMS images, and de
   assert.deepEqual(list.assets.map(({ id }) => id), [asset.id]);
   assert.equal(list.upload.maxBytes, 20 * 1024 * 1024);
   assert.ok(list.upload.accept.includes("image/avif") && !list.upload.accept.includes("image/svg+xml"));
+  // 名前と既定の代替テキストを変える（GUI の素材の詳細と niho-edit --studio assets-update の経路）。版を照合する（#708 の 9）。
+  assert.equal(list.providers.find(({ id }) => id === "studio-upload").capabilities.editMetadata, true);
+  assert.equal(list.providers.find(({ id }) => id !== "studio-upload").capabilities.editMetadata, false, "取り込んだ画像は読み取り専用");
+  const updatePath = `/api/edit/v2/sites/${siteId}/operations/assets.update/studio-upload/${asset.id}`;
+  const renamed = await body(await h.send(MANAGEMENT_ORIGIN, "PUT", updatePath, { expectedVersion: asset.version, changes: { name: "海の写真", alt: "鎌倉の海" } }), 200);
+  assert.equal(renamed.status, "saved"); assert.equal(renamed.asset.name, "海の写真"); assert.equal(renamed.asset.alt, "鎌倉の海");
+  assert.notEqual(renamed.asset.version, asset.version);
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", updatePath, { expectedVersion: asset.version, changes: { name: "古い版から" } })).status, 409, "古い版からは保存しない");
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", updatePath, { expectedVersion: renamed.asset.version, changes: { folderId: null } })).status, 400, "フォルダは無い");
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", updatePath, { expectedVersion: renamed.asset.version, changes: { name: "  " } })).status, 400);
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", `/api/edit/v2/sites/${siteId}/operations/assets.update/kamakura-source/legacy-1`,
+    { expectedVersion: "legacy", changes: { name: "x" } })).status, 404, "取り込んだ画像は変えられない");
+  const relisted = await body(await h.send(MANAGEMENT_ORIGIN, "POST", `/api/edit/v2/sites/${siteId}/operations/assets.list`, { provider: "studio-upload" }), 200);
+  assert.deepEqual([relisted.assets[0].name, relisted.assets[0].alt, relisted.assets[0].version], ["海の写真", "鎌倉の海", renamed.asset.version]);
   const reference = { provider: "studio-upload", id: asset.id };
   const resolved = await body(await h.send(MANAGEMENT_ORIGIN, "POST", `${base}/operations/assets.resolve`, { references: [reference] }), 200);
   assert.deepEqual(resolved.assets[`studio-upload:${asset.id}`], { src: url, width: 640, height: 480 });
@@ -6096,7 +6112,7 @@ testWithD1("Studio image library lists imported images right after the uploads o
     "with no uploads the first page already shows the imported images");
   assert.equal(empty.nextCursor, undefined);
   assert.deepEqual(empty.providers.map(({ id, capabilities }) => [id, capabilities.upload, capabilities.editMetadata, capabilities.delete]),
-    [["studio-upload", true, false, false], ["kamakura-source", false, false, false]]);
+    [["studio-upload", true, true, false], ["kamakura-source", false, false, false]]);
   const uploaded = (await body(await assetUploader(h)(siteId, pngBytes(64, 48)), 200)).asset;
   const firstPage = await list({ limit: 2 });
   assert.deepEqual(firstPage.assets.map(({ id }) => id), [uploaded.id, imported[0].reference.id]);

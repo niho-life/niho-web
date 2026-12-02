@@ -70,6 +70,7 @@ const ProjectDashboard = lazy(() => import("../src/project-dashboard.js").then((
 const ProjectDirectory = lazy(() => import("../src/project-directory.js").then(({ ProjectDirectory: Component }) => ({ default: Component })));
 const StudioSiteAnalytics = lazy(() => import("./analytics-panel.js").then(({ StudioSiteAnalytics: Component }) => ({ default: Component })));
 const StudioProjectSettings = lazy(() => import("./settings-panel.js").then(({ StudioProjectSettings: Component }) => ({ default: Component })));
+const StudioMemberAdministration = lazy(() => import("./settings-panel.js").then(({ StudioMemberAdministration: Component }) => ({ default: Component })));
 
 function screenFromLocation(): Screen {
   const projectAlias = parseProjectAliasPath(window.location.pathname);
@@ -515,6 +516,8 @@ function App() {
                 // 共有 origin + path で配信する Studio-native site は分析の接続に未対応（集計は未接続のまま表示する）
                 connectable={!managedProject(selected, session.config)} /></Suspense>}
               settingsContent={<Suspense fallback={<StudioLoading />}><StudioProjectSettings project={selected} managed={managedProject(selected, session.config)} {...(selectedSourceLocale ? { sourceLocale: selectedSourceLocale } : {})} expire={expire} /></Suspense>}
+              // メンバーの招待・権限の変更は「メンバー」の画面で行う（STUDIO と同じ。プロジェクト設定には置かない）
+              membersContent={(list) => <Suspense fallback={<StudioLoading />}><StudioMemberAdministration key={`${selected.id}:${selected.site.id}`} project={selected} expire={expire} fallback={list} /></Suspense>}
               siteViews={siteViews(selected)}
               activeSiteView={screen.view ?? null}
               onSiteViewChange={(view) => {

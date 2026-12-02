@@ -104,7 +104,7 @@ type SiteFrame = { [locale: string]: { header: PageNode[]; footer: PageNode[]; o
 `SiteStyles.fonts` は、サイトが配信する Web フォントの `@font-face` 定義の配列です（最大512件）。各定義は family・woff/woff2 の URL（1〜4件）・style・weight・display・unicodeRange だけを持ち、`SitePresentation.fonts` と同じ規則で検証します。CSS 文字列は受け付けません。URL は中身が変わらない版付きの素材（ファイル名に hash を含むなど）を指します。
 
 - 版・下書きと公開・`site/styles.json` の同期は tokens・textStyles・frame と同じ仕組みです。編集は `site.styles.edit` の `{ type: "fonts", value }` で、配列を丸ごと置き換えます（空配列で外す）。
-- 公開時に、公開設定の `resourceOrigins` にある HTTPS の URL を持つ定義から、サイト共通の `@font-face` の CSS を1つ作ります。許可外の URL は入れません。CSS は中身の sha256 を名前に持つ公開物として保存し、公開 manifest の `fontStylesheet` にその sha256 を残します。ページは公開 prefix の下の版付きの `/_niho/fonts-<sha256>.css` を読み、公開 Worker は `Cache-Control: public, max-age=31536000, immutable` で返します。公開 Worker は、manifest が指す公開中の CSS を版の無い `/_niho/fonts.css` からも `Cache-Control: public, max-age=600, stale-while-revalidate=86400` と ETag（sha256）で返します。ページを版の無い CSS へ切り替えるのは、この公開 Worker を配備した後です（切り戻した Worker でも配信できるように）。ページの HTML には `@font-face` を書きません（`font-display: block` の定義を除く）。
+- 公開時に、公開設定の `resourceOrigins` にある HTTPS の URL を持つ定義から、サイト共通の `@font-face` の CSS を1つ作ります。許可外の URL は入れません。CSS は中身の sha256 を名前に持つ公開物として保存し、公開 manifest の `fontStylesheet` にその sha256 を残します。ページは公開 prefix の下の版の無い `/_niho/fonts.css` を読み、公開 Worker は manifest が指す CSS を `Cache-Control: public, max-age=600, stale-while-revalidate=86400` と ETag で返します。CSS の中身やサブセットが変わっても、ページの HTML を作り直さずに済みます。前に公開した HTML が指す版付きの `/_niho/fonts-<sha256>.css` も `Cache-Control: public, max-age=31536000, immutable` で返します。ページの HTML には `@font-face` を書きません（`font-display: block` の定義を除く）。
 - ページ（枠を含む）の tokens・文字スタイル・ノードの `fontFamily` が CSS の family を1つでも参照するページだけ、その CSS を `<link rel="stylesheet">` で読みます。`<link>` は本文の後（`</body>` の直前）に置き、最初の描画を止めません（`swap` の書体は届いた後に差し替わります）。`font-display: block` の定義（アイコンなど）は外部 CSS に入れず、そのページが使う分だけを `<head>` の `<style>` に書きます。外部 CSS が届く前に、代替書体で合字の名前などが見えないようにするためです。CSP は `style-src` に `'self'`、`font-src` にページが参照する family の定義の URL のディレクトリ（末尾 `/`）だけを許可します。参照しないページは CSS を読まず、`font-src 'none'` です。unicode-range で分割された書体は、ブラウザがページの文字に当たるファイルだけを取得します。
 - GUI のスタイル・サイト設定は `fonts` を表示も変更もせず、保存しても消しません。`niho-edit styles` か `site/styles.json` で直します。
 
@@ -114,7 +114,7 @@ type SiteFrame = { [locale: string]: { header: PageNode[]; footer: PageNode[]; o
 
 - `fonts` の面のうち `subsetFrom: { url, sha256 }` を持つものが、サブセットを作る面です。`url` は元の書体（TrueType・OpenType）の HTTPS の URL、`sha256` はその中身の hash です。この面は `sources` を空にし、`unicodeRange` を持ちません。weight・style・display は作ったサブセットの面に使います。family ごとに1つまでです。
 - 作ったサブセット（WOFF2）は、公開 prefix の下の `/_niho/fonts/<sha256>.woff2` から `Cache-Control: public, max-age=31536000, immutable` で返します。公開 Worker は `/_niho/fonts.css` の後ろにサブセットの面（unicode-range はサブセットに入れた字だけ）を足します。ブラウザは同じ family の面を後ろから探すので、サブセットに入っている字はサブセットから、入っていない字（作り直す前に増えた字）は分割版から読みます。サブセットがまだ無いときや作れなかったときは、分割版だけで表示します。
-- その family を使うページは、`font-src` に `'self'` を足します。サブセットの面は版の無い `/_niho/fonts.css` にだけ足すので、ページが版の無い CSS を読むようになってから効きます。`subsetFrom` を足したり外したりした後は、`publish --site` で全ページの CSP を作り直します。
+- その family を使うページは、`font-src` に `'self'` を足し、書体 CSS を読みます（分割版の無い family でも読みます）。`subsetFrom` を足したり外したりした後は、`publish --site` で全ページの CSP を作り直します。
 
 ### アイコンの書体
 
