@@ -27,7 +27,7 @@ test("CMS rich text keeps formatting and passes the page document rules", () => 
     + '<p><a href="https://example.test/" target="_blank">外部</a><a href="/contact">内部</a><a href="#index_top">目次</a></p>';
   assert.equal(render(html), '<h2 id="index_top">見出し</h2><h4>小見出し</h4><p>本文<br><strong>太字</strong><em>斜体</em></p>'
     + '<ul><li>前置き</li><li>一つ<ul><li>入れ子</li></ul></li></ul><ol><li>順序</li></ol><blockquote><p>引用</p></blockquote>'
-    + '<figure><img src="https://media.example.test/a.webp" alt="写真" width="640" height="480"><figcaption>説明</figcaption></figure>'
+    + '<figure><img src="https://media.example.test/a.webp" alt="写真" width="640" height="480" style="max-width:100%;height:auto;"><figcaption>説明</figcaption></figure>'
     + '<p><a href="https://example.test/" target="_blank" rel="noopener">外部</a><a href="/contact">内部</a><a href="#index_top">目次</a></p>');
   pageWith(html);
 });
@@ -153,4 +153,35 @@ test("CMS release rich text is decoded once and rendered with escaped text and a
   assert.equal(decodeCmsReleaseRichText(escapeHtml(source)), source);
   assert.equal(renderCmsRichTextHtml(convert(source), () => false), "<p>&quot;引用&quot; &amp; &lt;記号&gt;</p>");
   assert.equal(cmsRichTextPlainText(convert("<h2>題</h2><p>本文</p>")), "題 本文");
+});
+
+test("CMS rich text builds the table of contents from h2 and h3 headings at the empty placeholder", () => {
+  const html = '<p>前置き</p><div></div><h2 id="index_a">最初の<strong>章</strong></h2><p>本文</p><h3 id="index_b">節</h3>'
+    + '<h4 id="index_c">細目</h4><h2>飛び先の無い見出し</h2><div></div>';
+  const document = pageWith(html), [, toc, , , , , , second] = document.body[0].children;
+  assert.equal(toc.tag, "nav");
+  const items = toc.children[0].children;
+  assert.deepEqual(items.map((item) => [item.children[0].attrs.href, cmsRichTextPlainText(item.children), item.style?.base?.paddingLeft]),
+    [["#index_a", "最初の章", undefined], ["#index_b", "節", "1em"]]);
+  assert.deepEqual(second.children, [], "only the first placeholder becomes the table of contents");
+  assert.match(render(html), /<nav><ul><li><a href="#index_a">最初の章<\/a><\/li><li style="padding-left:1em;"><a href="#index_b">節<\/a><\/li><\/ul><\/nav>/u);
+  assert.equal(cmsRichTextPlainText(document.body[0].children), "前置き 最初の章 本文 節 細目 飛び先の無い見出し", "the generated table of contents stays out of descriptions");
+  assert.equal(render('<div></div><p>見出しなし</p>'), "<div></div><p>見出しなし</p>");
+  assert.equal(render('<div class="box"></div><h2 id="index_a">題</h2>'), '<div></div><h2 id="index_a">題</h2>', "a styled empty box is not a placeholder");
+  assert.equal(render('<div data-type="table_of_contents"><ul><li>古い目次</li></ul></div><h2 id="index_a">題</h2>'),
+    '<nav><ul><li><a href="#index_a">題</a></li></ul></nav><h2 id="index_a">題</h2>');
+});
+
+test("CMS rich text keeps http links but never http images or dangerous schemes", () => {
+  const html = '<p><a href="http://example.test/shop" target="_blank">店</a><a href="javascript:alert(1)">危険</a><a href="data:text/html,x">データ</a></p>'
+    + '<img src="http://example.test/a.png" alt="x">';
+  assert.equal(render(html), '<p><a href="http://example.test/shop" target="_blank" rel="noopener">店</a>危険データ</p>');
+  pageWith(html);
+});
+
+test("CMS rich text images fit the body column unless the source sizes them", () => {
+  const [plain, sized] = pageWith('<img src="https://media.example.test/a.webp" alt="">'
+    + '<img src="https://media.example.test/b.webp" alt="" style="max-width: 640px; height: 320px">').body[0].children;
+  assert.deepEqual(plain.style.base, { maxWidth: "100%", height: "auto" });
+  assert.deepEqual(sized.style.base, { maxWidth: "640px", height: "320px" });
 });
