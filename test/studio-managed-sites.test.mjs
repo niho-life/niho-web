@@ -2469,9 +2469,13 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
 
   const collisionChange = { action: "create", siteId: site.siteId, locale: "ja", title: "Static collision", path: "/articles/article-7" };
   const { page: collisionPage } = await pageChange(browser, collisionChange);
-  assert.equal((await browser("POST", detailPath + "/publish", {
+  const refusal = await body(await browser("POST", detailPath + "/publish", {
     expectedVersion: detailSaved.version, action: "publish"
-  })).status, 422, "detail paths must not override fixed page reservations");
+  }), 422);
+  assert.deepEqual(refusal, { error: "invalid_cms_binding_values", message: "詳細ページの URL /articles/article-7 が、ほかのページか、転送一覧の転送元と重なっています。"
+    + "転送一覧・ページの URL・詳細テンプレートの対象の絞り込みのどれかを見直してください。" }, "detail paths must not override fixed page reservations, and staff see why");
+  assert.deepEqual(await body(await h.send(MANAGEMENT_ORIGIN, "POST", `/api/edit/v1/sites/${site.siteId}/operations/pages.publish/${detailPage.pageId}?locale=ja`,
+    { expectedVersion: detailSaved.version, action: "publish" }), 422), { error: "validation_failed", reason: refusal.message }, "the CLI sees the same reason instead of host_failure");
   const moveCollision = { action: "update", target: { siteId: site.siteId, pageId: collisionPage.pageId, locale: "ja" }, title: "Static collision", path: "/articles/article-7-static" };
   await pageChange(browser, moveCollision);
 
@@ -3348,9 +3352,14 @@ testWithD1("Kamakura import publishes rich text bodies and their translations as
   for (const [path, heading] of [["/stories/story", "見出し"], ["/en/stories/translated", "Heading"]]) {
     const html = await publicHtml(path);
     assert.match(html, new RegExp(`<h2 [^>]*id="index_intro"[^>]*>${heading}</h2>`, "u"), path);
+    // The element that receives the CMS body gets the body defaults (paragraph spacing, full width), not the rest of the page.
+    const container = html.match(/:is\(\[data-nw-node="([A-Za-z][A-Za-z0-9_-]*)"\]\)>:where\(p\)\{margin:10px 0;min-height:1em\}/u);
+    assert.ok(container, path);
+    assert.match(html, new RegExp(`data-nw-node="${container[1]}"[^>]*><h2 `, "u"), path);
     assert.match(html, /<a [^>]*href="https:\/\/example\.test\/"/u, path);
     assert.doesNotMatch(html, /&lt;h2|unsafe\(\)/u, path);
   }
+  assert.doesNotMatch(await publicHtml("/"), /:where\(p\)\{margin:10px 0;min-height:1em\}/u, "pages without a CMS body get no body defaults");
   const generic = await publishedSiteRequest(new Request(`${target.verificationOrigin}/s/migration-rich-text/cms/posts/story`,
     { headers: { "Cache-Control": "no-cache" } }), h.env);
   assert.equal(generic.status, 301, "the imported template owns the item's public URL");

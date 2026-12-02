@@ -131,8 +131,8 @@ test("a section hidden only on tablets is marked in layers, cannot hide everywhe
     assert.equal(check("PC 1280px〜").checked, true);
     await click(button("下書き保存"));
     assert.deepEqual(app.calls.saves[0].document.body[0].style.hidden, [{ minWidth: 0, maxWidth: 1279 }]);
-    const css = publishedCss(app.stored()), scope = css.match(/data-nw-scope="([^"]+)"/)[1];
-    assert.ok(css.endsWith(`@media (max-width:1279.98px){[data-nw-scope="${scope}"] [data-nw-owner="${scope}"][data-nw-node="hero"]{display:none}}`));
+    const css = publishedCss(app.stored()), key = css.match(/data-nw-key="([^"]+)"/)[1];
+    assert.ok(css.endsWith(`@media (max-width:1279.98px){[data-nw-key="${key}"] [data-nw-owner="${key}"][data-nw-node="hero"]{display:none}}`));
   } finally { await app.cleanup(); }
 });
 
