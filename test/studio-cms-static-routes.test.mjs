@@ -153,6 +153,36 @@ test("a private template does not keep its language's generic details, and the t
   assert.doesNotMatch(after.html, /hreflang="en"/u);
 });
 
+test("one function decides an item's detail page (template, generic or none), and pages with lists record it (#780)", async () => {
+  const english = { ...snapshot, releaseId: "release-en", locale: "en", schema: englishSchema, items: [
+    { collectionId: "posts", itemId: "one", path: "/en/cms/posts/one", values: { title: "One", slug: "one" } },
+    { collectionId: "circles", itemId: "walk", path: "/en/cms/circles/walk", values: { title: "Walk", slug: "walk" } }
+  ] };
+  const template = (locale, cmsSnapshot, visible) => ({ siteId: "site", pageId: `articles-${locale}`, locale, title: "記事", sourceRevision: 1, source: "source",
+    path: locale === "ja" ? "/articles" : "/en/articles", public: visible, cmsSnapshot, readDocument: async () => { throw new Error("not read"); },
+    bindings: { schemaVersion: 1, siteId: "site", pageId: `articles-${locale}`, locale, lists: [], detail: { collectionId: "posts", slugFieldId: "slug", fields: [] } } });
+  const publish = (englishPublic) => prepare({ snapshots: [snapshot, english],
+    detailRoutes: managedCmsDetailRoutes([template("ja", snapshot, true), template("en", english, englishPublic)]) });
+  const hidden = await publish(false), shown = await publish(true);
+  assert.equal(hidden.itemDetailPath("ja", "posts", "one"), "/articles/one");
+  assert.equal(hidden.itemDetailPath("en", "posts", "one"), null, "an English item whose English template is private has no detail page");
+  assert.equal(shown.itemDetailPath("en", "posts", "one"), "/en/articles/one");
+  assert.equal(hidden.itemDetailPath("en", "circles", "walk"), "/en/cms/circles/walk", "a collection without templates keeps its generic detail");
+  assert.equal(hidden.itemDetailPath("en", "posts", "missing"), null);
+
+  // ページの一覧は、collection の項目の詳細ページを入力に記録する。テンプレートの公開・非公開で値が変わり、ページを描き直す。
+  const recorded = async (prepared) => {
+    const inputs = new PublicationInputs({ origin: "https://example.test", prefix: "", siteName: "Example", policy: emptyManagedPublicPolicy(),
+      snapshots: [snapshot, english], cmsRoute: prepared.route, cmsItemDetailPath: prepared.itemDetailPath });
+    const reader = inputs.reader(english);
+    assert.equal(reader.cmsSource().itemDetailPath(english.items[0]), prepared.itemDetailPath("en", "posts", "one"));
+    assert.ok(reader.names.has("cms-detail:posts"));
+    return inputs.digest("cms-detail:posts", english);
+  };
+  assert.notEqual(await recorded(hidden), await recorded(shown));
+  assert.equal(await recorded(hidden), await recorded(await publish(false)));
+});
+
 test("the CMS entry of a site whose collections have no lists follows its generic items", async () => {
   // 一覧を持たない collection（pathPrefix: null）だけの Site。入口の有無は汎用の詳細の有無で決まる。
   const unlisted = { ...snapshot, schema: { collections: [{ ...snapshot.schema.collections[0], pathPrefix: null }] },

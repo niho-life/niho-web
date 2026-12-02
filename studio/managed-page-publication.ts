@@ -610,7 +610,7 @@ export async function prepareManagedPagePublicationBatch(input: {
   const [assets, embeds] = await Promise.all([store.publicationAssets(siteId), managedEmbedConnections(store.db, siteId, origin)]);
   const inputs = new PublicationInputs({ origin, prefix: publicPrefix, siteName, policy, styles: { version: siteStylesVersion, styles: siteStyles },
     imageResizeOrigin: store.imageResizeOrigin, assetOrigin: store.publicOrigin, catalog, pages: new Map(targets.map((target) => [publicationPageKey(target.pageId, target.locale), target.source])),
-    embeds, assets, snapshots: input.cms?.snapshots ?? [], ...(input.cms ? { cmsRoute: input.cms.route } : {}) });
+    embeds, assets, snapshots: input.cms?.snapshots ?? [], ...(input.cms ? { cmsRoute: input.cms.route, cmsItemDetailPath: input.cms.itemDetailPath } : {}) });
   const previousByPath = new Map((manifest?.routes ?? []).map((route) => [route.path, route]));
   /** 前回の同じ path の route が読んだ入力が、今も同じなら、その route。 */
   async function unchanged(route: { readonly pageId: string; readonly locale: string; readonly path: string }, snapshot: CmsReleaseSnapshot | null) {

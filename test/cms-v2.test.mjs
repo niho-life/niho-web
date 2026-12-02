@@ -259,6 +259,43 @@ test("CMS list more lays the remaining cards out in the list's own container and
   }
 });
 
+test("CMS lists and references that link to details leave out items without a detail page in the language (#780)", () => {
+  const withRelated = { ...definition(postsDefinition()), fields: postsDefinition().fields.map((field) => ({ ...field, fieldId: fieldId(field.key) })) };
+  const model = parseCmsSchema({ contractVersion: 2, siteId, schemaRevision: "schema-1", retiredFields: [],
+    collections: [withRelated, definition(circlesDefinition()), definition(tagsDefinition())] });
+  const revision = (collectionId, id, values) => parseCmsItemRevision({ collectionId, itemId: id, locale, siteId, schemaRevision: model.schemaRevision,
+    revision: "rev-" + id, values: { "field-title": id, "field-slug": id, ...values } }, model);
+  const circles = ["open", "closed"].map((id) => revision("circles", id, {}));
+  const articles = ["one", "two", "three"].map((id) => revision("posts", id, { "field-related": ["open", "closed"] }));
+  const element = (id, tag, children = [], attrs) => ({ type: "element", id, tag, children, ...(attrs ? { attrs } : {}) });
+  const page = parsePageDocument({ schemaVersion: 1, siteId, pageId: "home", locale, revision: 1, title: "Home", tokens: {}, body: [
+    element("card", "article", [element("card-link", "a", [{ type: "text", text: "Title" }], { href: "/posts" }),
+      element("related", "div", [element("related-link", "a", [{ type: "text", text: "Circle" }], { href: "/circles" })])]),
+    element("plain", "article", [element("plain-title", "h2", [{ type: "text", text: "Title" }])])
+  ] });
+  const bindings = { schemaVersion: 1, siteId, pageId: "home", locale, lists: [
+    { templateNodeId: "card", collectionId: "posts", limit: 1, more: true, noindexWhenEmpty: true, fields: [{ nodeId: "card-link", fieldId: "field-title", target: "text" },
+      { nodeId: "card-link", fieldId: "field-slug", target: "detail-link", path: "/posts" }],
+    references: [{ templateNodeId: "related", fieldId: "field-related", fields: [{ nodeId: "related-link", fieldId: "field-slug", target: "detail-link", path: "/circles" }] }] },
+    { templateNodeId: "plain", collectionId: "posts", limit: 5, fields: [{ nodeId: "plain-title", fieldId: "field-title", target: "text" }] }] };
+  // 詳細ページ（テンプレートか汎用の詳細）を持つのは記事の one・three と、サークルの open だけ。
+  const detailPaths = new Map([["posts/one", "/posts/one"], ["posts/three", "/posts/three"], ["circles/open", "/circles/open"]]);
+  const listed = [];
+  const resolve = (itemDetailPath) => resolveCmsPageBindings(page, bindings, { schema: model, items: [...articles, ...circles],
+    onList: (entries) => listed.push(entries.map(({ itemId }) => itemId)), itemDetailPath });
+  const html = renderPageToHtml(resolve((item) => detailPaths.get(`${item.collectionId}/${item.itemId}`) ?? null));
+  assert.deepEqual([...html.matchAll(/href="([^"]+)"/gu)].map(([, href]) => href),
+    ["/posts/one", "/circles/open", "/posts/three", "/circles/open"], "linked cards and references skip items without a detail page");
+  assert.match(html, /<details[^>]*><summary[^>]*>もっとみる/u, "the show-more count follows the items that are left");
+  assert.equal((html.match(/<h2/gu) ?? []).length, 3, "a list that does not link to details keeps every item");
+  assert.deepEqual(listed, [["one", "three"], ["one", "two", "three"]]);
+
+  // 詳細ページが1件も無ければ一覧は空で、noindexWhenEmpty でページを検索に出さない。決められない（undefined）項目は並べる。
+  assert.equal(resolve(() => null).meta?.noindex, true);
+  assert.equal(renderPageToHtml(resolve(() => undefined)).match(/href="\/posts\//gu).length, 3);
+  assert.equal(resolve(undefined).meta?.noindex, undefined);
+});
+
 test("CMS list more keeps the first page visible and puts the remaining cards in an accessible disclosure", () => {
   const model = schema(), pageId = "articles";
   const item = (id) => parseCmsItemRevision({ ...post, itemId: id, siteId, schemaRevision: model.schemaRevision, revision: "rev-" + id,

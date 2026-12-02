@@ -1423,7 +1423,7 @@ export async function renderManagedLivePreviewPage(input: {
   const catalog = new PublicationCatalog(alternates, cmsStatic?.pages ?? []);
   const pageInputs = new PublicationInputs({ origin, prefix, siteName: edition.siteName, policy: safePolicy,
     styles: { version: edition.styles.draft.version, styles }, assets: assetSources, assetOrigin: store.publicOrigin,
-    imageResizeOrigin: store.imageResizeOrigin, snapshots: cmsSnapshots, catalog, ...(cmsStatic ? { cmsRoute: cmsStatic.route } : {}) });
+    imageResizeOrigin: store.imageResizeOrigin, snapshots: cmsSnapshots, catalog, ...(cmsStatic ? { cmsRoute: cmsStatic.route, cmsItemDetailPath: cmsStatic.itemDetailPath } : {}) });
   const detailRoute = targets.flatMap((candidate) => candidate.bindings?.detail && candidate.cmsSnapshot
     ? candidate.cmsSnapshot.items.flatMap((item) => detailRoutes.items.get(managedCmsItemRouteKey(candidate.locale, item.collectionId, item.itemId)) === path
       ? [{ target: candidate, item }] : []) : []).sort((left, right) => left.target.pageId.localeCompare(right.target.pageId))[0];
