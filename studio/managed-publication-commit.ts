@@ -123,6 +123,8 @@ export type PublicationCommitInput = {
 
 export type PublicationCommit = {
   readonly statements: readonly D1Statement[];
+  /** 切り替えた後の公開版。成立した後のフックに渡す。 */
+  readonly publication: PublishedPublication;
   /** `statements` の中の位置。 */
   readonly audit: number | null;
   readonly before: number;
@@ -186,7 +188,31 @@ export function publicationCommitStatements(db: ManagedD1, input: PublicationCom
   for (const statement of input.after ?? []) {
     statements.push(typeof statement === "function" ? preparePublicationSql(db, (bind) => statement(bind, switched(bind))) : statement);
   }
-  return { statements, audit: audits ? 0 : null, before, pointer, after };
+  return { statements, audit: audits ? 0 : null, before, pointer, after,
+    publication: { siteId, manifestKey: next.manifestKey, manifestVersion: next.version } };
+}
+
+/** 成立した公開。 */
+export type PublishedPublication = { readonly siteId: string; readonly manifestKey: string; readonly manifestVersion: string };
+/**
+ * 公開が成立した後に1回だけ呼ぶフック（書体のサブセットの作り直しなど）。公開の要求は、この処理を待たない。
+ * Worker は `ctx.waitUntil` で包んで渡す。例外はフック側で扱う。
+ */
+export type AfterPublish = (publication: PublishedPublication) => void;
+
+/**
+ * 公開版を切り替える batch を実行する。公開の入口はすべてこれを通す。
+ * 成立は、pointer が切り替わったこと（`statements` の他の文は、それと同じ条件で効く）。成立したときだけ `afterPublish` を1回呼ぶ。
+ * 入口ごとの文の結果は `results` で確かめる。
+ */
+export async function commitPublication(store: { readonly db: ManagedD1; readonly afterPublish?: AfterPublish | undefined },
+  commit: PublicationCommit): Promise<{ readonly committed: boolean; readonly results: Awaited<ReturnType<ManagedD1["batch"]>> }> {
+  const results = await store.db.batch(commit.statements);
+  if (results.length !== commit.statements.length || results.some((result) => !result.success)) throw new Error("managed publication batch failed");
+  // D1 の変更数には trigger の行も入る。pointer の行が変わったかだけを見る。
+  const committed = (results[commit.pointer]?.meta?.changes ?? 0) >= 1;
+  if (committed) store.afterPublish?.(commit.publication);
+  return { committed, results };
 }
 
 /** 公開の入口に共通の条件。 */

@@ -47,7 +47,7 @@ Kamakura の Studio GUI は editor snapshot profile から共通APIでページs
 | `cms.save` | PUT | `/sites/{siteId}/operations/cms.save/{collectionId}/{itemId}` | `cms.edit` | `{ expectedVersion, operationId, values }` | `{ status: "saved", item }` |
 | `cms.publish-plan` | POST | `/sites/{siteId}/operations/cms.publish-plan/{collectionId}/{itemId}` | `cms.publish` | `{ expectedVersion, operationId, redirect? }` | `{ plan }` |
 | `cms.publish` | POST | `/sites/{siteId}/operations/cms.publish/{collectionId}/{itemId}` | `cms.publish` | `{ expectedVersion, operationId, confirmationToken, redirect? }` | `{ status, operationId, item }` |
-| `cms.publish-now` | POST | `/sites/{siteId}/operations/cms.publish-now/{collectionId}/{itemId}` | `cms.publish` | `{ expectedVersion, operationId, redirect? }` | `{ status: "publishing", operationId, item }` |
+| `cms.publish-now` | POST | `/sites/{siteId}/operations/cms.publish-now/{collectionId}/{itemId}` | `cms.publish` | `{ expectedVersion, operationId, redirect? }` | `{ status: "published", operationId, item }` |
 | `cms.operation-status` | GET | `/sites/{siteId}/operations/cms.operation-status/{operationId}` | `cms.read` | site / operation ID | `{ status, operationId, ... }` |
 | `assets.list` | GET | `/sites/{siteId}/operations/assets.list` | `assets.read` | search, kind, folder, provider, cursor, recent | `{ assets, folders, ... }` |
 | `assets.usages` | GET | `/sites/{siteId}/operations/assets.usages/{provider}/{assetId}` | `assets.read` | stable asset reference | `{ usages }` |
@@ -124,7 +124,7 @@ Studio の鎌倉エディタは初期表示に editor catalog の一覧を使い
 
 pages.read と pages.catalog は version から生成する opaque な ETag を返します。pages.read の tag は文書・components・presentation の各 versionと編集状態の応答形式を含み、pages.catalog は catalog version を使います。同じ版ならホストは認証・権限を毎回確認した後に本文なしの304を返します。200と304には Cache-Control: private, no-cache と Vary: Authorization, Cookie（pages.read は Accept も）を設定します。ホストは応答内容が変わるとき version も更新してください。`EditingApiClient.readIfChanged(target, etag)` は呼び出し側からETagを受け取り、200のsnapshotまたは304の状態を返します。clientはページ本文を独自にキャッシュせず、GUIは未編集のeditor sessionとETagを同じページキャッシュへ置きます。
 
-Studio-native の `cms.publish-now` は項目の版と UUID v4 operation ID を照合し、公開ジョブを受領します。同じ actor・ID・入力なら同じ受領結果を返し、同じ ID の入力が異なれば `duplicate_operation`、版が古ければ `version_conflict` を返します。`cms.operation-status` が公開完了と失敗を伝えます。外部ホストの `cms.publish-plan` / `cms.publish` は確認計画を使います。
+Studio-native の `cms.publish-now` は項目の版と UUID v4 operation ID を照合し、その要求の中で公開まで終えて公開済みの項目を返します。同じ actor・ID・入力なら同じ結果を返し、同じ ID の入力が異なれば `duplicate_operation`、版が古いか公開版が動けば `version_conflict`、公開できない入力なら 422 `validation_failed` と `reason`・`failedUrl` を返します。`cms.operation-status` は受領記録の結果を返します。外部ホストの `cms.publish-plan` / `cms.publish` は確認計画を使います。
 
 ## ページと CMS の結び付け
 

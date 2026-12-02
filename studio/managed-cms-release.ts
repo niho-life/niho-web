@@ -1,11 +1,11 @@
 import { planCmsRelease, revalidateCmsRelease, type CmsItemRevision, type CmsProblem, type CmsReleaseContext, type CmsReleasePin, type CmsReleaseSnapshot, type CmsRouteTable } from "../src/cms-v2.js";
 import { cmsItemKey } from "../src/cms-v2-schema.js";
 import { cmsLocalizedSchema } from "./managed-cms-localization.js";
-import { managedCmsPublicationBase, prepareManagedCmsPublication, type ManagedD1 } from "./managed-sites.js";
+import { managedCmsPublicationBase, publishCmsRelease, type ManagedD1 } from "./managed-sites.js";
 import { escapeHtml } from "./managed-cms-model.js";
 import { cmsCollectionPath as collectionPath, previewCmsContent as previewContent } from "./managed-cms-static.js";
 import {
-  CmsStore, MAX_ITEMS, cmsPathReserved, nowSeconds, opaque, type Site, type Job, type JobPayload
+  CmsStore, MAX_ITEMS, cmsPathReserved, dateNow, nowSeconds, opaque, type Site, type Job, type JobPayload
 } from "./managed-cms-store.js";
 
 export { escapeHtml };
@@ -97,8 +97,8 @@ const LEASE_SECONDS = 60;
 const RELEASE_JOB_OVERHEAD = 10;
 const MAX_JOB_BUDGET = RELEASE_JOB_OVERHEAD + MAX_ITEMS;
 
-// One job of the maximum item set fits in one bounded pass. The publish request delivers its own job with the same
-// budget as Cron, so publishing completes in place like page publication; Cron only retries what the request left pending.
+// One job of the maximum item set fits in one bounded pass. Publishing completes in its own request (publishCmsRelease);
+// Cron only delivers reservations and release jobs recorded before that (#528). Both go away in stage 4.
 const JOB_COST = `CASE kind WHEN 'verify' THEN 3 + json_array_length(payload_json, '$.keys')
                      ELSE ${RELEASE_JOB_OVERHEAD} + json_array_length(payload_json, '$.pins') END`;
 
@@ -134,7 +134,7 @@ async function endAttempt(store: CmsStore, job: Job, at: number, outcome: "verif
   if (!result.success) throw new Error("CMS job acknowledgement failed");
 }
 
-/** Local publication has no network side effect: the immutable snapshot and its D1 pointer are the delivery. */
+/** 予約と、要求の中の公開（#528）より前に積んだ release の job を配信する。公開の経路からは呼ばない。段階4で外す。 */
 export async function deliverCmsJob(store: CmsStore, id: string | null = null, at = nowSeconds(), budget = MAX_JOB_BUDGET): Promise<number> {
   const job = await claim(store.db, id, at, budget);
   if (!job) return 0;
@@ -177,9 +177,12 @@ export async function deliverCmsJob(store: CmsStore, id: string | null = null, a
               && context.impact?.(snapshot)?.length === 0;
           if (!valid) outcome = "conflict";
           else {
-            const staticPublication = await prepareManagedCmsPublication(store, site, snapshot, base?.version);
-            if (await store.publish(site, job, snapshot, staticPublication)) return job.cost;
-            outcome = "unavailable";
+            // 予約の release は予約のときに保存し、容量にも数えた。公開は要求の中の公開と同じ関数で行う。
+            const published = await publishCmsRelease(store, site, snapshot, { operation: "cms.release.delivered", at: dateNow(),
+              storedBytes: 0, job: { id: job.id, leaseId: job.lease_id! } }, base ? { expectedEdition: base.version } : {});
+            if (published.status === "published") return job.cost;
+            // 競合は、次の試行で前提を確かめ直す。公開できない入力と容量の超過は、再試行しても変わらない。
+            outcome = published.status === "conflict" ? "unavailable" : "conflict";
           }
         }
       }

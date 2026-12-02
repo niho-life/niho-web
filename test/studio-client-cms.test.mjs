@@ -538,3 +538,82 @@ test("Studio-native の CMS 項目は本文・参照・タグ・日時を読め�
   assert.equal(byText("button", "公開する").disabled, false);
   assert.ok(byText("button", "公開を取り下げる"), "完了の後は公開中の版も読み直し、取り下げの操作を出す");
 });
+
+test("Studio-native の CMS 公開は、公開済みの応答で完了をすぐ出し、失敗の理由をその場に出す", async (t) => {
+  const project = { id: "project-native", name: "架空の Studio サイト",
+    site: { id: "site-native", name: "架空のサイト", domains: ["https://public.example.test"] }, members: [] };
+  const root = `/projects/${project.id}/sites/${project.site.id}`, apiRoot = `/api${root}`, endpoint = `${apiRoot}/cms/v2`;
+  const schema = { contractVersion: 2, siteId: project.site.id, schemaRevision: "initial", retiredFields: [],
+    collections: [{ id: "posts", label: "お知らせ", addLabel: "項目を追加", pathPrefix: "/cms/posts/", titleField: "title",
+      slugField: null, imageField: null, subtitleField: null, capabilities: { create: true }, ordering: "publishedAt",
+      fields: [{ key: "title", fieldId: "title", label: "タイトル", type: "text", placement: "main" }] }] };
+  const item = { siteId: project.site.id, schemaRevision: "initial", locale: "ja", itemId: "item_morning", collectionId: "posts", revision: "rev_morning",
+    values: { title: "海辺の朝" } };
+  const row = { id: item.itemId, title: "海辺の朝", revision: item.revision, removedAt: null, scheduleId: null, status: "draft", scheduledAt: null };
+  const routeProblem = "公開する URL が、ほかのページか CMS 項目の URL と重なっています。項目のスラッグかページのパスを変えてから公開してください。";
+  // 公開の応答を順に返す：入力の問題（422）・版の競合（409）・保存先の障害（503）・公開済み（200）。
+  const applyResponses = [
+    () => json({ error: "validation_failed", reason: routeProblem, failedUrl: "https://public.example.test/s/native/articles/clash",
+      problems: [{ code: "route", message: routeProblem, url: "https://public.example.test/s/native/articles/clash" }] }, 422),
+    () => json({ status: "conflict" }, 409),
+    () => json({ error: "host_failure" }, 503),
+    (input) => { published = true; return json({ status: "published", operationId: input.operationId,
+      result: { releaseId: "release_next", locale: "ja", publishedAt: "2026-12-01T03:00:00.000Z" } }); }
+  ];
+  let published = false, plans = 0;
+  const observed = [];
+  installDom(root);
+  t.mock.method(globalThis, "fetch", async (url, init = {}) => {
+    if (url === "/api/session") return json({ status: "authenticated", subject: "example-owner", email: "owner@example.test" });
+    if (url === "/api/config") return json({ managedProjectsEnabled: true, publicSitesOrigin: project.site.domains[0] });
+    if (url === "/api/projects") return json({ status: "ready", entries: [{ project, summary: {
+      ...directory.entries[0].summary, projectId: project.id, siteId: project.site.id, publishedUrl: project.site.domains[0]
+    } }] });
+    if (url === `${apiRoot}/dashboard`) return json(dashboard(project));
+    if (url === `${endpoint}/discover`) return json({ siteId: project.site.id, contractVersion: 2, schemaRevision: "initial", operations: [] });
+    if (!String(url).startsWith(endpoint)) return json({ error: "not_found" }, 404);
+    const path = String(url).slice(endpoint.length + 1), input = JSON.parse(init.body);
+    observed.push({ path, input });
+    if (path === "cms.schema.read") return json(schema);
+    if (path === "cms.release.current") return json({ snapshot: published ? { releaseId: "release_next", schema, locale: "ja",
+      items: [{ collectionId: "posts", itemId: item.itemId, revision: item.revision, values: item.values, path: null }], redirects: [] } : null,
+      locale: "ja", routeTableRevision: "routes_initial", collectionRoot: "/s/native/cms" });
+    if (path === "cms.items.list") return json({ items: [{ ...row, status: published ? "published" : "draft" }], nextCursor: null });
+    if (path === "cms.items.read") return json({ item, summary: { ...row, status: published ? "published" : "draft" } });
+    if (path === "cms.release.plan") return json({ status: "ready", plan: { operationId: `release_operation_${++plans}`, confirmationToken: `release_token_${plans}` } });
+    if (path === "cms.release.apply") return applyResponses.shift()(input);
+    return json({ error: "not_found" }, 404);
+  });
+  await act(async () => { await import(`${pathToFileURL(bundle).href}?instance=${++instance}`); });
+  await flush();
+  await click(byText("button", "CMS"));
+  for (let attempt = 0; attempt < 20 && !byText('ul[aria-label="項目一覧"] button', "海辺の朝 下書き"); attempt++) await flush();
+  await click(byText('ul[aria-label="項目一覧"] button', "海辺の朝 下書き"));
+  for (let attempt = 0; attempt < 20 && !byText("button", "公開する"); attempt++) await flush();
+  const feedback = () => document.querySelector(".studio-native-cms-item .studio-native-cms-feedback")?.textContent;
+  const publish = async () => { await click(byText("button", "公開する")); for (let attempt = 0; attempt < 10; attempt++) await flush(); };
+
+  await publish();
+  assert.equal(feedback(), routeProblem, "公開できない理由は、公開ボタンの近くに出す");
+  await publish();
+  assert.equal(feedback(), "編集中に内容が更新されました。画面を読み込み直して、操作をやり直してください。");
+  await publish();
+  assert.equal(feedback(), "操作が完了しませんでした。内容を確認して再度お試しください。");
+  assert.match(document.querySelector(".studio-native-cms-state").textContent, /下書き/u, "失敗の後は公開中にしない");
+
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await publish();
+  const applies = observed.filter(({ path }) => path === "cms.release.apply").map(({ input }) => input.operationId);
+  assert.deepEqual(applies, ["release_operation_1", "release_operation_2", "release_operation_3", "release_operation_3"],
+    "保存先の障害の後は、同じ操作 ID で公開し直す");
+  assert.equal(feedback(), "公開が完了しました。", "公開済みの応答なら、完了をすぐ出す");
+  assert.match(document.querySelector(".studio-native-cms-state").textContent, /公開中/u);
+  assert.doesNotMatch(document.querySelector(".studio-native-cms-state").textContent, /反映中/u);
+  assert.equal(byText("button", "公開する").disabled, false);
+  assert.ok(byText("button", "公開を取り下げる"));
+  await act(async () => { t.mock.timers.tick(60_000); });
+  for (let attempt = 0; attempt < 5; attempt++) await flush();
+  t.mock.timers.reset();
+  assert.equal(observed.filter(({ path }) => path === "cms.release.status").length, 0, "公開済みなら、状態を読み直さない");
+  assert.equal(feedback(), "公開が完了しました。");
+});

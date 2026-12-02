@@ -301,15 +301,25 @@ test("shared editing client ignores unknown fields in one-step page and CMS publ
     origin: "https://host.example", siteId: target.siteId,
     fetch: async (input) => new URL(input).pathname.endsWith("/pages.change")
       ? Response.json({ status: "applied", page, futureResponseField: true })
-      : Response.json({ status: "publishing", operationId, item: { id: "entry-1", version: "v1", status: "publishing", futureItemField: true }, futureResponseField: true })
+      : Response.json({ status: "published", operationId, item: { id: "entry-1", version: "v1", status: "published", futureItemField: true }, futureResponseField: true })
   });
 
   assert.deepEqual(await client.changePageNow({ action: "create", siteId: target.siteId, locale: "ja", title: "New Page", path: "/new-page" }, "catalog-v1"), {
     status: "applied", page: { siteId: target.siteId, pageId: "new-page", locale: "ja", title: "New Page", path: "/new-page" }
   });
   assert.deepEqual(await client.publishCmsItemNow({ siteId: target.siteId, collectionId: "posts", itemId: "entry-1" }, "v1", operationId), {
-    status: "publishing", operationId
+    status: "published", operationId
   });
+});
+
+test("shared editing client returns the reason and URL when a CMS item cannot be published", async () => {
+  const operationId = "123e4567-e89b-42d3-a456-426614174000";
+  const reason = "公開する URL が、ほかのページか CMS 項目の URL と重なっています。", failedUrl = "https://host.example/articles/clash";
+  const client = createPageEditingApiClient({ origin: "https://host.example", siteId: target.siteId,
+    fetch: async () => Response.json({ error: "validation_failed", reason, failedUrl, problems: [{ code: "route", message: reason, url: failedUrl }] }, { status: 422 }) });
+  await assert.rejects(client.publishCmsItemNow({ siteId: target.siteId, collectionId: "posts", itemId: "entry-1" }, "v1", operationId),
+    (error) => error instanceof EditingApiClientError && error.code === "validation_failed" && error.status === 422
+      && JSON.stringify(error.details) === JSON.stringify({ reason, failedUrl }));
 });
 
 test("shared editing client reads and saves site breakpoint settings through the discoverable API", async () => {

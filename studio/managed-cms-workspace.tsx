@@ -340,7 +340,7 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
   async function release(withdraw: boolean) {
     const draft = item!, operation = "cms.release.apply";
     const signature = JSON.stringify([operation, draft.revision, withdraw]);
-    const { plan } = await applyPlan<{ result: { releaseId: string } }>(signature, operation, async () => {
+    const { plan, result } = await applyPlan<{ status: string; result: { releaseId: string } }>(signature, operation, async () => {
       const now = await call<Current>("cms.release.current", {}), snapshot = now.snapshot;
       const selected = (snapshot?.items ?? []).filter((pin) => !sameItem(pin, draft));
       const pins = await Promise.all(selected.map(async ({ revision, itemId, collectionId, values }) => {
@@ -360,12 +360,13 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
       return (await call<{ plan: Confirmation }>("cms.release.plan", input)).plan;
     });
     await refresh();
-    // 公開は通常この要求の中で反映まで終わる。終わらなかったときだけ、完了まで状態を読み直す。
-    const status = await call<{ delivery: { state: string } }>("cms.release.status", { operationId: plan.operationId });
-    if (status.delivery.state === "pending") {
+    // 公開はこの要求の中で完了する（#528）。公開済みの応答なら読み直さない。それより前の受領記録のときだけ、完了まで状態を読み直す。
+    const state = result.status === "published" ? "delivered"
+      : (await call<{ delivery: { state: string } }>("cms.release.status", { operationId: plan.operationId })).delivery.state;
+    if (state === "pending") {
       setPendingRelease({ itemId: draft.itemId, title: String(draft.values[currentCollection!.titleField] ?? ""), operationId: plan.operationId, withdraw });
     }
-    setFeedback(releaseMessage(status.delivery.state, withdraw));
+    setFeedback(releaseMessage(state, withdraw));
   }
   async function publishItem(withdraw: boolean) {
     setPublishing(withdraw ? "withdraw" : "publish");

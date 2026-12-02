@@ -146,6 +146,9 @@ export type CmsApplyCheck<T> = { readonly status: "allowed"; readonly candidate:
 export type CmsDraftSaveInput = CmsDraftWriteInput & { readonly values: CollectionValues };
 export type CmsMutationResult<T> = CmsOperationStatus<T> | { readonly status: "conflict" | "expired" | "invalid_confirmation" };
 export type CmsReleaseResult = { readonly releaseId: string; readonly locale: string };
+/** `cms.release.apply` は、その要求の中で公開まで終える（#528）。 */
+export type CmsReleasePublished = { readonly status: "published"; readonly operationId: string;
+  readonly result: CmsReleaseResult & { readonly publishedAt: string } };
 export type CmsScheduleRequest = CmsReleaseInput & { readonly at: string };
 export type CmsSchemaPlan = CmsConfirmedPlan<CmsRouteBoundMigration>;
 export type CmsReleaseConfirmation = CmsConfirmedPlan<CmsReleaseProposal>;
@@ -269,7 +272,7 @@ export type CmsV2Result = {
   "cms.items.remove": { readonly status: "removed" | "conflict" | "not_found" };
   "cms.items.restore": { readonly status: "restored" | "conflict" | "not_found" };
   "cms.release.plan": CmsPlanResult<CmsReleaseConfirmation> | CmsPlanResult<CmsScheduleConfirmation>;
-  "cms.release.apply": CmsMutationResult<CmsReleaseResult>;
+  "cms.release.apply": CmsReleasePublished | { readonly status: "conflict" | "expired" | "invalid_confirmation" };
   "cms.release.status": CmsOperationStatus<CmsReleaseResult>;
   "cms.schedule.create": CmsMutationResult<CmsScheduleResult>;
   "cms.schedule.cancel": { readonly status: "cancelled" | "conflict" | "not_found" };

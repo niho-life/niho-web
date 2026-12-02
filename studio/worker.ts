@@ -45,6 +45,7 @@ import {
 import { publishedSiteRequest, resolvePublishedSiteHost } from "./managed-publication.js";
 import { managedAssetsOperation } from "./managed-assets.js";
 import { CmsStore, type CmsActor, type CmsBucket, type CmsCapability, type CmsPublicAssetResolver } from "./managed-cms-store.js";
+import type { AfterPublish } from "./managed-publication-commit.js";
 import type { CmsPublicAsset } from "../src/cms-v2.js";
 import { managedCmsApi, managedCmsLegacySpec } from "./managed-cms.js";
 import { runCmsCron } from "./managed-cms-release.js";
@@ -177,10 +178,19 @@ function cmsPublicAssetResolver(env: Env, identity: BridgeActor): CmsPublicAsset
   };
 }
 
-function cmsStore(env: Env, identity: BridgeActor): CmsStore {
+function cmsStore(env: Env, identity: BridgeActor, afterPublish?: AfterPublish): CmsStore {
   if (!env.CMS_OBJECTS) throw new Error("CMS storage unavailable");
   return new CmsStore(env.DB, env.CMS_OBJECTS, cmsPublicAssetResolver(env, identity), publicSitesOrigin(env.PUBLIC_SITES_ORIGIN) ?? undefined,
-    env.PUBLIC_IMAGE_RESIZING === "cloudflare");
+    env.PUBLIC_IMAGE_RESIZING === "cloudflare", afterPublish);
+}
+
+type StudioExecutionContext = { waitUntil(promise: Promise<unknown>): void };
+/**
+ * 公開版の切替が成立した後に1回だけ呼ぶ処理（`commitPublication`）。Studio の要求で作る CmsStore に渡す。
+ * 中身（書体のサブセットの作り直し）は後で足す。足すときは `ctx.waitUntil` で包み、公開の応答を待たせない。
+ */
+function studioAfterPublish(_env: Env, _ctx: StudioExecutionContext | undefined): AfterPublish | undefined {
+  return undefined;
 }
 const CLI_SUBJECT_PREFIX = "studio-cli:";
 type JwtHeader = { readonly alg?: unknown; readonly kid?: unknown; readonly typ?: unknown };
@@ -2907,7 +2917,8 @@ async function siteAnalyticsHttp(request: Request, env: Env, identity: AccessIde
   return json(result.body, result.status);
 }
 
-async function scopedApi(request: Request, env: Env, identity: AccessIdentity, url: URL, timing: StudioRequestTiming): Promise<Response | null> {
+async function scopedApi(request: Request, env: Env, identity: AccessIdentity, url: URL, timing: StudioRequestTiming,
+  afterPublish?: AfterPublish): Promise<Response | null> {
   const match = /^\/api\/projects\/([A-Za-z][A-Za-z0-9_-]{0,79})\/sites\/([A-Za-z][A-Za-z0-9_-]{0,79})(\/[^?]*)?$/u.exec(url.pathname);
   if (!match) return null;
   const projectId = match[1]!;
@@ -2919,13 +2930,13 @@ async function scopedApi(request: Request, env: Env, identity: AccessIdentity, u
       const managed = await managedRegistration(env.DB, projectId, siteId);
       if (managed) {
         return managedEditorOperation(request, env.DB, { subject: identity.subject, email: identity.email, cli: false }, projectId, siteId, action, origin,
-          env.CMS_OBJECTS ? new CmsStore(env.DB, env.CMS_OBJECTS, undefined, origin, env.PUBLIC_IMAGE_RESIZING === "cloudflare") : undefined);
+          env.CMS_OBJECTS ? new CmsStore(env.DB, env.CMS_OBJECTS, undefined, origin, env.PUBLIC_IMAGE_RESIZING === "cloudflare", afterPublish) : undefined);
       }
     }
   }
   if (action.startsWith("/cms/v2/")) {
     if (!env.CMS_OBJECTS) return json({ error: "not_found" }, 404);
-    return managedCmsApi(request, cmsStore(env, identity),
+    return managedCmsApi(request, cmsStore(env, identity, afterPublish),
       { projectId, siteId, actor: { id: identity.subject, cli: false } }, action.slice("/cms/v2/".length), 2);
   }
   if (action === "/cms" || action.startsWith("/cms/")) return kamakuraCmsApi(request, env, identity, url, projectId, siteId, action.slice("/cms".length));
@@ -3084,7 +3095,7 @@ async function managedCliPublicSettings(
   });
 }
 
-async function studioEditingApi(request: Request, env: Env, url: URL, timing: StudioRequestTiming): Promise<Response> {
+async function studioEditingApi(request: Request, env: Env, url: URL, timing: StudioRequestTiming, afterPublish?: AfterPublish): Promise<Response> {
   const match = /^\/api\/edit\/(v1|v2)\/sites\/([A-Za-z][A-Za-z0-9_-]{0,79})\/(capabilities|operations\/((?:cms|pages)\.[^?]+|site\.(?:seo|redirects|public)\.(?:read|save)|site\.styles\.(?:read|edit|publish)|site\.publication-(?:changes|history|rollback)|site\.publish|site\.migration-import(?:\/[a-f0-9]{64})?|assets\.(?:resolve|list|upload)))$/u.exec(url.pathname);
   if (!match) return json({ error: "not_found" }, 404);
   let identity: AccessIdentity | ServiceIdentity;
@@ -3125,7 +3136,7 @@ async function studioEditingApi(request: Request, env: Env, url: URL, timing: St
     }
     const asset = operation.split("/")[1];
     if (!env.CMS_OBJECTS || request.method !== (asset ? "PUT" : "POST") || url.search) return json({ error: "invalid_request" }, 400);
-    const previewOrigin = publicSitesOrigin(env.PUBLIC_SITES_PREVIEW_ORIGIN), store = cmsStore(env, bridgeIdentity);
+    const previewOrigin = publicSitesOrigin(env.PUBLIC_SITES_PREVIEW_ORIGIN), store = cmsStore(env, bridgeIdentity, afterPublish);
     try {
       const input = asset ? null : await readManagedEditorJson(request, {
         subject: ownerSubject, email: identity.kind === "human" ? identity.email : "", cli: true
@@ -3167,7 +3178,7 @@ async function studioEditingApi(request: Request, env: Env, url: URL, timing: St
     }
     return managedEditorOperation(request, env.DB, managedActor, projectId, siteId!,
       settings?.[1] === "redirects" ? "/editor/redirects" : "/editor/seo-settings", url.origin,
-      env.CMS_OBJECTS ? cmsStore(env, bridgeIdentity) : undefined);
+      env.CMS_OBJECTS ? cmsStore(env, bridgeIdentity, afterPublish) : undefined);
   }
   if (version === "v2" && (operation === "assets.list" || operation === "assets.upload")) {
     const origin = publicSitesOrigin(env.PUBLIC_SITES_ORIGIN);
@@ -3191,7 +3202,7 @@ async function studioEditingApi(request: Request, env: Env, url: URL, timing: St
     return managedAssetsOperation(request, operation, cmsStore(env, bridgeIdentity), siteId!, origin, subject);
   }
   if (!env.CMS_OBJECTS) return json({ error: "not_found" }, 404);
-  const store = cmsStore(env, bridgeIdentity);
+  const store = cmsStore(env, bridgeIdentity, afterPublish);
   if (version === "v1" && (path === "capabilities" || operation === "assets.resolve" || operation?.startsWith("pages.") || operation?.startsWith("site.styles.") || operation?.startsWith("site.publication-") || operation === "site.publish")) {
     if (request.method !== "GET" && identity.kind === "human" && accessToken === null &&
       (request.headers.get("Origin") !== url.origin || request.headers.get("Sec-Fetch-Site") !== "same-origin")) return json({ error: "invalid_request" }, 400);
@@ -3230,7 +3241,7 @@ async function studioEditingApi(request: Request, env: Env, url: URL, timing: St
   return managedCmsApi(request, store, scope, operation ?? "discover", version === "v2" ? 2 : 1);
 }
 
-async function handle(request: Request, env: Env, timing: StudioRequestTiming): Promise<Response> {
+async function handle(request: Request, env: Env, timing: StudioRequestTiming, afterPublish?: AfterPublish): Promise<Response> {
   const url = new URL(request.url);
   const configuredPublicOrigin = publicSitesOrigin(env.PUBLIC_SITES_ORIGIN);
   if (configuredPublicOrigin !== null && url.origin === configuredPublicOrigin) {
@@ -3257,7 +3268,7 @@ async function handle(request: Request, env: Env, timing: StudioRequestTiming): 
       }, undefined, host);
     }
   }
-  if (url.pathname.startsWith("/api/edit/")) return studioEditingApi(request, env, url, timing);
+  if (url.pathname.startsWith("/api/edit/")) return studioEditingApi(request, env, url, timing, afterPublish);
   const isApi = url.pathname === "/api" || url.pathname.startsWith("/api/");
   let identity: AccessIdentity;
   try {
@@ -3284,7 +3295,7 @@ async function handle(request: Request, env: Env, timing: StudioRequestTiming): 
       }
       return json({ error: "method_not_allowed" }, 405);
     }
-    const scoped = await scopedApi(request, env, identity, url, timing);
+    const scoped = await scopedApi(request, env, identity, url, timing, afterPublish);
     if (scoped) return scoped;
     return json({ error: request.method === "GET" ? "not_found" : "method_not_allowed" }, request.method === "GET" ? 404 : 405);
   }
@@ -3353,14 +3364,15 @@ function reportConfiguration(env: Env): void {
 }
 
 export default {
-  async scheduled(_controller: unknown, env: Env): Promise<void> {
+  async scheduled(_controller: unknown, env: Env, ctx?: StudioExecutionContext): Promise<void> {
     reportConfiguration(env);
-    if (env.CMS_OBJECTS) await runCmsCron(cmsStore(env, CMS_SCHEDULER_BRIDGE_ACTOR));
+    // 予約の配信も公開版を切り替えるので、同じフックを渡す。
+    if (env.CMS_OBJECTS) await runCmsCron(cmsStore(env, CMS_SCHEDULER_BRIDGE_ACTOR, studioAfterPublish(env, ctx)));
   },
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: StudioExecutionContext): Promise<Response> {
     reportConfiguration(env);
     const timing: StudioRequestTiming = { auth: 0, d1: 0, upstream: 0 };
-    try { return withServerTiming(await handle(request, env, timing), timing); }
+    try { return withServerTiming(await handle(request, env, timing, studioAfterPublish(env, ctx)), timing); }
     catch (error) {
       if (error instanceof KamakuraBridgeFailureError) return withServerTiming(kamakuraBridgeErrorResponse(error), timing);
       console.error("NIHO Studio request failed", error instanceof Error ? error.name : "UnknownError");

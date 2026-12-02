@@ -22,10 +22,10 @@ import {
   CmsStore, MAX_BODY, MAX_ITEMS, MAX_REDIRECTS, MAX_RELEASE_BODY, MAX_RETAINED_BYTES, MAX_SNAPSHOT, blobSize, cmsPathReserved, dateNow, digest,
   iso, itemBlobKey, localizationBlobKey, nowSeconds, opaque, routeTableKey, snapshotKey, type CmsCapability, type CmsScope, type ItemMeta, type JobPayload, type Site
 } from "./managed-cms-store.js";
-import { collectionPath, deliverCmsJob, escapeHtml, planCmsDraftRelease, previewContent, releaseContext, releaseImpacts } from "./managed-cms-release.js";
+import { collectionPath, escapeHtml, planCmsDraftRelease, previewContent, releaseContext, releaseImpacts } from "./managed-cms-release.js";
 import { cmsLocalizedSchema, cmsLocalizationItem, cmsLocalizationOverview, cmsLocalizationSummary, cmsLocalizationTargetLocale, type CmsLocalizationView } from "./managed-cms-localization.js";
 import { cmsDraftMatchesPublishedValues } from "./managed-cms-model.js";
-import { managedCmsPublicationBase, prepareManagedCmsPublication } from "./managed-sites.js";
+import { managedCmsPublicationBase, publishCmsRelease, type CmsReleasePublication } from "./managed-sites.js";
 import { managedPagePublicationFailureReason } from "./managed-page-publication.js";
 
 const PLAN_TTL = 10 * 60;
@@ -106,8 +106,47 @@ async function mutate(store: CmsStore, mutation: Mutation, change: Omit<Paramete
     if (same) return same;
     return await store.site(site, capability) ? conflict() : forbidden();
   }
-  if (change.job?.kind === "release") await deliverCmsJob(store, change.job.id).catch(() => {});
   return json(change.result);
+}
+
+/**
+ * release を保存し、この要求の中で公開まで終える（#528）。GUI・CLI・訳の公開の入口が共通で使う。
+ * 受領記録は公開と同じ batch で書くので、同じ operation ID の再送は受領記録から同じ結果を返す。
+ * 公開できない入力は 422 `validation_failed`、版の競合は 409、保存先の障害は 503 `host_failure`。
+ */
+async function publishRelease(store: CmsStore, mutation: Mutation, snapshot: CmsReleaseSnapshot, change: {
+  readonly at: string; readonly result: object; readonly tokenHash?: string; readonly revisions?: readonly CmsItemRevision[];
+  readonly expectedEdition?: string; readonly legacy?: boolean;
+}) {
+  const { site, capability, operation, operationId, inputDigest } = mutation;
+  const revisions = change.revisions ?? [];
+  const storedBytes = blobSize(snapshot) + blobSize(snapshot.routeTable) + revisions.reduce((sum, item) => sum + blobSize(item), 0);
+  let published: CmsReleasePublication;
+  try {
+    // 上限を超える release は保存しない。上限は公開の確定でもう一度確かめる。
+    if (!store.releasedState(site, snapshot, change.at, storedBytes)) return error("quota_exceeded", 409);
+    await store.put(routeTableKey(site.siteId, snapshot.locale, snapshot.routeTable.revision), snapshot.routeTable);
+    await store.put(snapshotKey(site.siteId, snapshot.releaseId), snapshot);
+    published = await publishCmsRelease(store, site, snapshot, { operation, at: change.at, storedBytes,
+      receipt: { operationId, inputDigest, result: change.result }, revisions,
+      ...(change.tokenHash === undefined ? {} : { tokenHash: change.tokenHash }) },
+      change.expectedEdition === undefined ? {} : { expectedEdition: change.expectedEdition });
+  } catch (cause) {
+    console.error("NIHO Studio CMS publication failed", cause instanceof Error ? cause.name : "UnknownError");
+    // 利用者が直せる理由（時間をおいて再公開する、など）があれば返す。
+    const reason = managedPagePublicationFailureReason(cause);
+    return json({ error: "host_failure", ...(reason ? { problems: [{ message: reason }] } : {}) }, 503);
+  }
+  if (published.status === "published") return json(change.result);
+  if (published.status === "quota_exceeded") return error("quota_exceeded", 409);
+  if (published.status === "invalid") {
+    const { code, message, url } = published.problem;
+    return json({ error: "validation_failed", reason: message, failedUrl: url, problems: [{ code, message, url }] }, 422);
+  }
+  const same = await replay(store, mutation);
+  if (same) return same;
+  if (!await store.site(site, capability)) return forbidden();
+  return change.legacy ? error("version_conflict", 409) : conflict();
 }
 
 async function currentSnapshot(store: CmsStore, site: Site) {
@@ -238,18 +277,17 @@ async function readPlan<T>(store: CmsStore, site: Site, capability: CmsCapabilit
     expiresAt: iso(row.expires), confirmationToken: token as string };
 }
 
-async function queueRelease(store: CmsStore, mutation: Mutation, proposal: CmsReleaseProposal, token: string | null, result: object,
-  schedule?: CmsSchedule, expectedPublishedReleaseId?: string | null) {
-  const site = mutation.site, { snapshot, expectedReleaseId } = proposal;
+/** 予約を outbox に積む。予約を作る入口は #678 で外した（段階4で予約の仕組みごと外す）。公開はこれを通らない。 */
+async function queueSchedule(store: CmsStore, mutation: Mutation, schedule: CmsSchedule, token: string, result: object) {
+  const site = mutation.site, { snapshot, expectedReleaseId } = schedule.proposal;
   const size = blobSize(snapshot), routeTableSize = blobSize(snapshot.routeTable);
   const state = { ...site.state, retainedBytes: site.state.retainedBytes + size + routeTableSize };
   if (size > MAX_SNAPSHOT || state.retainedBytes > MAX_RETAINED_BYTES) return error("quota_exceeded", 409);
   await store.put(routeTableKey(site.siteId, snapshot.locale, snapshot.routeTable.revision), snapshot.routeTable);
   await store.put(snapshotKey(site.siteId, snapshot.releaseId), snapshot);
-  return mutate(store, mutation, { state, result, ...(token === null ? {} : { tokenHash: await digest(token) }), requireFreeSlot: true, job: {
-    kind: schedule ? "schedule" : "release", id: schedule?.id ?? snapshot.releaseId, at: schedule ? Math.ceil(Date.parse(schedule.at) / 1000) : nowSeconds(),
-    payload: { releaseId: snapshot.releaseId, expectedReleaseId, locale: snapshot.locale, pins: snapshot.items.map(cmsItemKey),
-      ...(expectedPublishedReleaseId === undefined ? {} : { expectedPublishedReleaseId }) }
+  return mutate(store, mutation, { state, result, tokenHash: await digest(token), requireFreeSlot: true, job: {
+    kind: "schedule", id: schedule.id, at: Math.ceil(Date.parse(schedule.at) / 1000),
+    payload: { releaseId: snapshot.releaseId, expectedReleaseId, locale: snapshot.locale, pins: snapshot.items.map(cmsItemKey) }
   } });
 }
 
@@ -348,9 +386,9 @@ async function releaseOperation(store: CmsStore, site: Site, capability: CmsCapa
     const checked = checkCmsReleaseApply(siteScope(site), input, { ...plan, operation }, dateNow(),
       await releaseContext(store, site, plan.candidate.snapshot.items));
     if (checked.status !== "allowed") return json(checked, 409);
-    const { releaseId, locale } = checked.candidate.snapshot;
-    return queueRelease(store, mutation!, checked.candidate, input.confirmationToken,
-      { status: "recorded", operationId: input.operationId, result: { releaseId, locale } });
+    const { snapshot } = checked.candidate, at = dateNow();
+    return publishRelease(store, mutation!, snapshot, { at, tokenHash: await digest(input.confirmationToken),
+      result: { status: "published", operationId: input.operationId, result: { releaseId: snapshot.releaseId, locale: snapshot.locale, publishedAt: at } } });
   }
   const plan = await readPlan<CmsSchedule>(store, site, capability, operation, input.operationId, input.confirmationToken);
   if (!plan) return notFound();
@@ -358,8 +396,8 @@ async function releaseOperation(store: CmsStore, site: Site, capability: CmsCapa
     await releaseContext(store, site, plan.candidate.proposal.snapshot.items));
   if (checked.status !== "allowed") return json(checked, 409);
   const { proposal, id, at } = checked.candidate;
-  return queueRelease(store, mutation!, proposal, input.confirmationToken,
-    { status: "recorded", operationId: input.operationId, result: { scheduleId: id, at, releaseId: proposal.snapshot.releaseId } }, checked.candidate);
+  return queueSchedule(store, mutation!, checked.candidate, input.confirmationToken,
+    { status: "recorded", operationId: input.operationId, result: { scheduleId: id, at, releaseId: proposal.snapshot.releaseId } });
 }
 
 function itemSummary(site: Site, draft: CmsItemRevision, meta: ItemMeta, context: EditorContext) {
@@ -713,35 +751,12 @@ async function localizationReleaseOperation(store: CmsStore, site: Site, operati
   const previousSnapshot = current ? await store.snapshot(site.siteId, current.id) : null;
   const previousRevisions = new Set(previousSnapshot?.items.map(({ revision }) => revision) ?? []);
   const newRevisions = revisions.filter(({ revision }) => !previousRevisions.has(revision));
-  const snapshotBytes = blobSize(snapshot), routeBytes = blobSize(snapshot.routeTable), itemBytes = newRevisions.reduce((sum, item) => sum + blobSize(item), 0);
-  const retainedBytes = site.state.retainedBytes + snapshotBytes + routeBytes + itemBytes;
-  if (snapshotBytes > MAX_SNAPSHOT || retainedBytes > MAX_RETAINED_BYTES) return error("quota_exceeded", 409);
-  await Promise.all([
-    store.put(routeTableKey(site.siteId, targetLocale, snapshot.routeTable.revision), snapshot.routeTable),
-    store.put(snapshotKey(site.siteId, snapshot.releaseId), snapshot),
-    ...revisions.map((item) => store.put(itemBlobKey(site.siteId, targetLocale, item), item))
-  ]);
-  if (await digest(await store.snapshot(site.siteId, snapshot.releaseId)) !== await digest(snapshot))
-    throw new Error("CMS localized snapshot verification failed");
-  let publication;
-  try { publication = await prepareManagedCmsPublication(store, site, snapshot); }
-  catch (cause) {
-    // 公開設定が読めないなど、利用者が直せる理由は画面と CLI に返す（problems[0].message）。それ以外は今までどおり。
-    const reason = managedPagePublicationFailureReason(cause);
-    return reason ? json({ error: "host_failure", problems: [{ message: reason }] }, 503) : error("host_failure", 503);
-  }
-  const localizedReleases = { ...(site.state.localizedReleases ?? {}), [targetLocale]: {
-    id: snapshot.releaseId, at: dateNow(), routeTableRevision: snapshot.routeTable.revision
-  } };
+  await Promise.all(revisions.map((item) => store.put(itemBlobKey(site.siteId, targetLocale, item), item)));
   const result = { status: "published", operationId: mutation.operationId, result: { releaseId: snapshot.releaseId,
     locale: targetLocale, itemCount: snapshot.items.length, omittedItems: candidate.omittedItems,
     ...(candidate.updatedItemKey ? { updatedItemKey: candidate.updatedItemKey } : {}) } };
-  return mutate(store, mutation!, { state: { ...site.state, localizedReleases, retainedBytes }, revisions: newRevisions,
-    publishedSnapshot: snapshot, tokenHash: await digest(body.confirmationToken), ...(publication ? { publication } : {}),
-    job: { kind: "verify", id: opaque("verify"), at: nowSeconds(), payload: { keys: [
-      snapshotKey(site.siteId, snapshot.releaseId), routeTableKey(site.siteId, targetLocale, snapshot.routeTable.revision),
-      ...newRevisions.map((item) => itemBlobKey(site.siteId, targetLocale, item))
-    ] } }, result });
+  return publishRelease(store, mutation, snapshot, { at: dateNow(), result, revisions: newRevisions,
+    tokenHash: await digest(body.confirmationToken) });
 }
 
 async function previewOperation(store: CmsStore, site: Site, operation: "cms.preview.prepare" | "cms.preview.read", body: Record<string, unknown>) {
@@ -819,9 +834,13 @@ async function executeV2(request: Request, store: CmsStore, scope: CmsScope, rou
       exact(body, ["siteId", "operationId"]);
       const receipt = await store.receipt(site, cap, parseOperationId(body.operationId));
       if (receipt?.operation !== "cms.release.apply") return json({ status: "not_found" }, 404);
+      const result = record(JSON.parse(receipt.result_json), "receipt");
+      // 要求の中で公開した受領記録は、公開と同時に書いた。待っている job は無い。
+      if (result.status === "published") return json({ ...result, delivery: { state: "delivered", failure: null,
+        deliveredAt: record(result.result, "receipt.result").publishedAt ?? null } });
       const delivery = await store.deliveryForReceipt(site, receipt.transaction_id);
       if (!delivery) return json({ status: "not_found" }, 404);
-      return json({ ...record(JSON.parse(receipt.result_json), "receipt"), delivery: {
+      return json({ ...result, delivery: {
         state: delivery.state, failure: delivery.failure, deliveredAt: delivery.released_at === null ? null : iso(delivery.released_at)
       } });
     }
@@ -879,8 +898,10 @@ async function publishCmsItemOnce(store: CmsStore, site: Site, draft: CmsItemRev
   const ready = await planCmsDraftRelease(store, site, base.snapshot, [{ item: draft, path: item.path }], body.redirect === true);
   if (ready.status === "conflict") return error("version_conflict", 409);
   if (ready.status === "invalid") return json({ error: "validation_failed", fields: legacyFields(site, ready.problems) }, 422);
-  return queueRelease(store, mutation, ready.proposal, null,
-    { status: "publishing", operationId: mutation.operationId, item: { ...item, status: "publishing" } }, undefined, base.snapshot?.releaseId ?? null);
+  // 計画の基にした公開版のときだけ公開する。応答は公開済みの項目。
+  const at = dateNow();
+  return publishRelease(store, mutation, ready.proposal.snapshot, { at, expectedEdition: base.version, legacy: true,
+    result: { status: "published", operationId: mutation.operationId, item: { ...item, status: "published", publishedAt: at } } });
 }
 
 export function managedCmsLegacySpec(operation: string) {
@@ -901,7 +922,11 @@ async function executeLegacy(request: Request, store: CmsStore, scope: CmsScope,
     if (!UUID_V4.test(id.toLowerCase())) return invalid();
     const receipt = await store.receipt(site, capability, id);
     if (!receipt) return json({ status: "unknown", operationId: id });
-    const result = JSON.parse(receipt.result_json) as { item?: CollectionItem };
+    const result = JSON.parse(receipt.result_json) as { status?: string; item?: CollectionItem };
+    // 要求の中で公開した受領記録は、そのまま公開済みの結果。
+    if (receipt.operation === "cms.publish-now" && result.status === "published") {
+      return json({ status: "completed", operationId: id, httpStatus: 200, result });
+    }
     if (receipt.operation === "cms.publish" || receipt.operation === "cms.publish-now") {
       const delivery = await store.deliveryForReceipt(site, receipt.transaction_id);
       if (!delivery || delivery.state === "pending") return json({ status: "received", operationId: id });
