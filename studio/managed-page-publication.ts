@@ -145,8 +145,8 @@ export function managedBreadcrumb(input: { readonly locale: string; readonly pat
 }
 
 /** サイトに1件の事業所。@id はサイトで1つで、各ページはこの @id で参照する。 */
-function localBusinessEntity(business: ManagedLocalBusinessSeo, origin: string, seo: ManagedSiteSeoSettings): Record<string, unknown> {
-  return { "@type": "LocalBusiness", "@id": `${origin}/#localbusiness`, name: business.name, url: business.url,
+function localBusinessEntity(business: ManagedLocalBusinessSeo, origin: string, prefix: string, seo: ManagedSiteSeoSettings): Record<string, unknown> {
+  return { "@type": "LocalBusiness", "@id": `${origin}${prefix}/#localbusiness`, name: business.name, url: business.url,
     ...(seo.description ? { description: seo.description } : {}), ...(business.image ? { image: business.image } : {}),
     ...(business.telephone ? { telephone: business.telephone } : {}), address: postalAddress(business),
     ...(business.geo ? { geo: { "@type": "GeoCoordinates", latitude: business.geo.latitude, longitude: business.geo.longitude } } : {}),
@@ -160,7 +160,7 @@ function localBusinessEntity(business: ManagedLocalBusinessSeo, origin: string, 
 function postalAddress(business: ManagedLocalBusinessSeo): Record<string, unknown> {
   return { "@type": "PostalAddress", ...business.address };
 }
-function managedStructuredData(document: PageDocument, publicUrl: string, origin: string, fallbackSiteName: string, seo = emptyManagedPublicPolicy().seo,
+function managedStructuredData(document: PageDocument, publicUrl: string, origin: string, prefix: string, fallbackSiteName: string, seo = emptyManagedPublicPolicy().seo,
   detail?: ManagedCmsDetailHead, breadcrumb?: Record<string, unknown> | null, home = false): string {
   const siteName = seo.siteName ?? fallbackSiteName;
   const description = document.meta?.description ?? seo.description;
@@ -173,10 +173,10 @@ function managedStructuredData(document: PageDocument, publicUrl: string, origin
     url: seo.organization.url, ...(seo.organization.logo ? { logo: seo.organization.logo } : {}), ...(seo.organization.sameAs.length ? { sameAs: seo.organization.sameAs } : {}) });
   if (breadcrumb) graph.push(breadcrumb);
   // 事業所はサイトに1件。全項目は各言語のトップだけに出し、事業所を扱うページは WebPage の about で同じ @id を参照する。
-  const business = seo.localBusiness, businessId = `${origin}/#localbusiness`;
+  const business = seo.localBusiness, businessId = `${origin}${prefix}/#localbusiness`;
   const structured = document.meta?.structuredData ?? [];
   if (business) {
-    if (home) graph.push(localBusinessEntity(business, origin, seo));
+    if (home) graph.push(localBusinessEntity(business, origin, prefix, seo));
     if (home || structured.includes("localBusiness")) graph[1] = { ...graph[1], about: { "@id": businessId } };
   }
   const types: Record<string, string> = {
@@ -337,7 +337,7 @@ export async function renderManagedPage(input: {
     ...(metadata.openGraph.image ? { image: metadata.openGraph.image.url } : {}), ...(input.cmsArticle ? { article: input.cmsArticle } : {}) } : undefined;
   const frameOverlays = input.siteStyles?.frame?.[rendered.locale]?.overlays ?? [];
   const head = renderPageHead(metadata) + alternates + managedVerificationTags(policy.seo)
-    + managedStructuredData(rendered, publicUrl, origin, siteName, policy.seo, detail, breadcrumb, localizedPathIdentity(rendered.locale, alternatePath) === "/");
+    + managedStructuredData(rendered, publicUrl, origin, prefix, siteName, policy.seo, detail, breadcrumb, localizedPathIdentity(rendered.locale, alternatePath) === "/");
   const renderOptions = { blankEmbeds: createBlankEmbedRegistry({ parentOrigin: origin, entries: [], frameOrigins: policy.frameOrigins }), assets: plan.assets,
     imageHints: plan.imageHints,
     ...(input.siteStyles ? { siteStyles: input.siteStyles } : {}) };
