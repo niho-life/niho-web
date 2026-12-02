@@ -1,4 +1,5 @@
 import { isSafeHttpsOrigin } from "../src/validation-utils.js";
+import { isStudioAssetDeliveryUrl } from "./managed-assets.js";
 import { emptyManagedSiteSeoSettings, parseManagedSiteSeoSettings, type ManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
 export { MANAGED_EMBED_REF, managedBlockContracts, managedEmbedContract } from "../src/managed-embed-block.js";
 
@@ -34,7 +35,11 @@ export function parseManagedPublicPolicy(input: unknown, parentOrigin: string, o
   if (!seo) return null;
   if (ga4MeasurementId !== undefined && ga4MeasurementId !== seo.ga4MeasurementId) return null;
   for (const image of [seo.defaultOgImage, seo.favicon]) {
-    if (image && /^https:\/\//iu.test(image) && new URL(image).origin !== parentOrigin && !resourceOrigins.includes(new URL(image).origin)) return null;
+    if (image && /^https:\/\//iu.test(image) && new URL(image).origin !== parentOrigin && !resourceOrigins.includes(new URL(image).origin)) {
+      // 画像で選んだファビコンは Studio 素材の配信 URL（共有の公開 origin）。この Site の素材かどうかは公開のときに素材の参照として確かめる（#708 の 3）。
+      if (image === seo.favicon && isStudioAssetDeliveryUrl(image)) continue;
+      return null;
+    }
   }
   return { frameOrigins: [...frameOrigins].sort(), resourceOrigins: [...resourceOrigins].sort(), seo };
 }

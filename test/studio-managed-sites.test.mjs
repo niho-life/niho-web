@@ -6186,3 +6186,36 @@ testWithD1("Studio image library rejects bad uploads, other scopes and missing r
   assert.equal(page.status, 200);
   assert.doesNotMatch(await page.text(), new RegExp(`${foreign.id}|/_niho/assets/`, "u"));
 });
+
+testWithD1("a favicon chosen as an image resolves on the shared public origin and on a custom domain (#708)", async (t) => {
+  const h = await fixture(t, { cms: true });
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Favicon", slug: "favicon-site", locale: "ja" }), 201);
+  const editor = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`, operations = `/api/edit/v1/sites/${site.siteId}/operations/`;
+  const admin = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, operations + path, input);
+  // 画像で選んだファビコンは、本文の Studio 素材と同じ形の公開 URL（共有の公開 origin）で保存する。
+  const { asset } = await body(await assetUploader(h)(site.siteId, pngBytes(64, 64), { name: "icon.png" }), 200);
+  const iconUrl = asset.thumbnailUrl, iconLink = new RegExp(`<link rel="icon" href="${iconUrl.replaceAll(".", "\\.")}">`, "u");
+  assert.equal(iconUrl, `${PUBLIC_ORIGIN}/_niho/assets/${asset.id}.png`);
+  const seoEndpoint = editor + "/seo-settings", seo = await body(await h.send(MANAGEMENT_ORIGIN, "GET", seoEndpoint), 200);
+  await body(await h.send(MANAGEMENT_ORIGIN, "POST", seoEndpoint, { expectedVersion: seo.version, settings: { ...seo.settings, favicon: iconUrl } }), 200);
+  const changes = () => admin("GET", "site.publication-changes").then((response) => body(response, 200));
+  const publish = async (scope) => body(await admin("POST", "site.publish", { expectedVersion: (await changes()).version, scope }), 200);
+  const homeRoute = () => {
+    const pointer = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
+    const manifest = JSON.parse(h.objects.get(pointer));
+    return { manifest, route: manifest.routes.find(({ path }) => path === "/") };
+  };
+  assert.equal((await publish("changed")).status, "released");
+  const shared = await publishedSiteRequest(new Request(`${PUBLIC_ORIGIN}/s/favicon-site/`, { headers: { "Cache-Control": "no-cache" } }), h.env);
+  assert.equal(shared.status, 200); assert.match(await shared.text(), iconLink, "shared public origin");
+  // 独自ドメインでも、同じ URL の素材として公開を許し、CSP の画像に共有の公開 origin を入れる。
+  await setFixturePublicDomain(h, site, "favicon.example.test", false);
+  assert.equal((await publish("site")).status, "released");
+  const { manifest, route } = homeRoute();
+  assert.equal(manifest.publicBaseUrl, "https://favicon.example.test");
+  assert.match(h.objects.get(route.artifactKey), iconLink, "custom domain");
+  assert.match(route.contentSecurityPolicy, new RegExp(`img-src[^;]*${PUBLIC_ORIGIN.replaceAll(".", "\\.")}`, "u"));
+  // 別の Site の素材やほかの URL の形は、許可された origin でなければ保存しない（今までどおり）。
+  const latest = await body(await h.send(MANAGEMENT_ORIGIN, "GET", seoEndpoint), 200);
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "POST", seoEndpoint, { expectedVersion: latest.version, settings: { ...latest.settings, favicon: "https://evil.example/icon.png" } })).status, 422);
+});

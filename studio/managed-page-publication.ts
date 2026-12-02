@@ -569,8 +569,10 @@ export async function prepareManagedPagePublicationBatch(input: {
             siteId: projected.siteId, pageId: projected.pageId, locale: projected.locale, parentOrigin: origin, publicPath
           }, policy);
           // URL で置いたこの Site の Studio 素材（本文の画像など）も、素材の参照と同じく公開を許す。
+          // 画像で選んだファビコン（ページとサイト）も、同じ URL の Studio 素材として引く（#708 の 3）。
+          const faviconUrls = [framed.meta?.favicon, policy.seo.favicon].filter((url): url is string => typeof url === "string");
           const assets = new Map((await resolveAssets([...uniqueAssetReferences(framed),
-            ...studioAssetReferencesInUrls(documentResourceUrls(framed.body), store.publicOrigin)]))
+            ...studioAssetReferencesInUrls([...documentResourceUrls(framed.body), ...faviconUrls], store.publicOrigin)]))
             .map((asset) => [assetKey(asset.reference), asset] as const));
           for (const asset of snapshot?.assetManifest ?? []) assets.set(assetKey(asset.reference), asset);
           const canonicalPath = /[A-Z]/u.test(path) ? path.toLowerCase() : path;

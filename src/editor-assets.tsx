@@ -13,7 +13,9 @@ import type { AssetReference, ElementNode, PageDocument, StyleDeclarations, Styl
 
 /** ogImage = ページのソーシャルカバー。siteOgImage = サイト設定のソーシャルカバー（文書ではなくサイト設定の入力へ入れる）。 */
 export type AssetPicker = { purpose: "image"; path: NodePath } | { purpose: "video"; path: NodePath } | { purpose: "background"; path: NodePath; breakpoint: number | "base" } | { purpose: "replace"; from: AssetReference; kind: "image" | "video" }
-  | { purpose: "ogImage" } | { purpose: "siteOgImage" };
+  | { purpose: "ogImage" } | { purpose: "siteOgImage" }
+  /** ページのファビコン。選んだ素材の公開 URL を meta.favicon に入れる（本文に URL で置いた素材と同じ扱い。#708 の 3）。 */
+  | { purpose: "favicon" };
 /** SNS のリンクプレビューが表示できる形式。AVIF は多くのサービスで表示されない。 */
 export const SOCIAL_IMAGE_TYPES = Object.freeze(["image/jpeg", "image/png", "image/webp", "image/gif"] as const);
 export function socialImageProblem(asset: Pick<LibraryAsset, "mimeType">): string | undefined {
@@ -47,6 +49,10 @@ export function assetPlacement(document: PageDocument, asset: LibraryAsset, targ
     const cover = document.meta?.ogImage, problem = cover && "asset" in cover && assetKey(cover.asset) === assetKey(target.from) ? socialImageProblem(asset) : undefined;
     if (problem) throw new Error(`この画像はソーシャルカバーにも使われています。${problem}`);
     return { operation: { type: "replaceAsset", from: target.from, to: reference }, notice: "このページの使用箇所を置き換えました。" };
+  }
+  if (target.purpose === "favicon") {
+    if (!asset.thumbnailUrl) throw new Error("この素材は公開 URL が無いため、ファビコンにできません。");
+    return { operation: { type: "meta", field: "favicon", value: asset.thumbnailUrl }, notice: "ファビコンを設定しました。" };
   }
   if (target.purpose === "ogImage") {
     const problem = socialImageProblem(asset);

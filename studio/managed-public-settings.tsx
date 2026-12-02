@@ -5,6 +5,8 @@ import type { Project } from "../src/projects.js";
 import { parseManagedSiteRedirects, type ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { api, ApiError, record, SessionExpiredError, text } from "./api-client.js";
 import { LocalBusinessFields, localBusinessDraft, localBusinessFromDraft } from "./managed-local-business-fields.js";
+import { createManagedAssetLibrary } from "./managed-asset-library.js";
+import { ManagedAssetPicker } from "./managed-asset-picker.js";
 
 export function ManagedPublicSettings({ project, expire }: { project: Project; expire: () => void }) {
   const path = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/editor/public-settings`;
@@ -21,7 +23,9 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
   const [siteName, setSiteName] = useState("");
   const [description, setDescription] = useState("");
   const [defaultOgImage, setDefaultOgImage] = useState("");
-  const [favicon, setFavicon] = useState("");
+  const [favicon, setFavicon] = useState(""), [pickingFavicon, setPickingFavicon] = useState(false);
+  // ファビコンは画像で選ぶ（選んだ素材の公開 URL を入れる。本文に URL で置いた素材と同じ扱い。#708 の 3）。
+  const faviconAssets = useMemo(() => createManagedAssetLibrary(project.site.id), [project.site.id]);
   const [verificationTags, setVerificationTags] = useState("[]");
   const [organization, setOrganization] = useState("null");
   const [business, setBusiness] = useState(() => localBusinessDraft(undefined));
@@ -270,9 +274,12 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       <label><span className="studio-label-row">SNS で共有したときの画像（URL）<Help label="SNS で共有したときの画像">ページに画像を設定していないときに使います。</Help></span>
         <input disabled={busy} maxLength={2048} type="text" autoComplete="off" spellCheck={false} value={defaultOgImage} onChange={(event) => setDefaultOgImage(event.target.value)} placeholder="https://example.com/og.png または /images/og.png" />
       </label>
-      <label><span className="studio-label-row">ファビコン（URL）<Help label="ファビコン">ブラウザのタブと、スマートフォンのホーム画面に出るアイコンです。</Help></span>
-        <input disabled={busy} maxLength={2048} type="text" autoComplete="off" spellCheck={false} value={favicon} onChange={(event) => setFavicon(event.target.value)} placeholder="https://example.com/icon.png または /images/icon.png" />
-      </label>
+      <div className="studio-favicon-field" role="group" aria-label="ファビコン"><span className="studio-label-row">ファビコン<Help label="ファビコン">ブラウザのタブと、スマートフォンのホーム画面に出るアイコンです。</Help></span>
+        <div className="studio-favicon-row">{favicon ? <img className="studio-favicon" src={favicon} alt="" /> : <span className="studio-help">未設定</span>}
+          <button type="button" className="studio-secondary" disabled={busy} onClick={() => setPickingFavicon(true)}>{favicon ? "画像を変更" : "画像を選ぶ"}</button>
+          {favicon && <button type="button" className="studio-secondary" disabled={busy} onClick={() => setFavicon("")}>外す</button>}</div>
+        {pickingFavicon && <ManagedAssetPicker assets={faviconAssets} siteId={project.site.id} onPick={(asset) => { if (asset.thumbnailUrl) setFavicon(asset.thumbnailUrl); setPickingFavicon(false); }} onClose={() => setPickingFavicon(false)} />}
+      </div>
       <label>検索エンジン（サイト全体）
         <select disabled={busy} value={robotsPolicy} onChange={(event) => setRobotsPolicy(event.target.value === "noindex" ? "noindex" : "index")}>
           <option value="index">検索に出す</option><option value="noindex">検索に出さない</option>

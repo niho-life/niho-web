@@ -259,7 +259,9 @@ export async function prepareManagedCmsStaticRoutes(input: {
   // 本文の画像の URL から、この Site の Studio 素材を1回だけ引く（作り直す route があるときだけ）。
   let studioAssets: Promise<readonly CmsPublicAsset[]> | undefined;
   const richTextAssets = () => studioAssets ??= input.studioAssetsForUrls
-    ? input.studioAssetsForUrls([...new Set(included.flatMap(({ snapshot }) => richTextImageUrls(snapshot)))]) : Promise.resolve([]);
+    ? input.studioAssetsForUrls([...new Set([...included.flatMap(({ snapshot }) => richTextImageUrls(snapshot)),
+      // 画像で選んだサイトのファビコン（Studio 素材の URL）も同じく許す（#708 の 3）。
+      ...(policy.seo.favicon ? [policy.seo.favicon] : [])])]) : Promise.resolve([]);
   async function* renderRoutes(breadcrumbPages: ManagedBreadcrumbPages): AsyncGenerator<PublishedRouteInput> {
     for (const { snapshot, route } of included) {
       if (!served(snapshot, route.kind, route.collectionId, route.itemId)) continue;
