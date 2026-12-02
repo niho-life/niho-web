@@ -1,5 +1,5 @@
 import type { EmbedDescriptor, EmbedProvider } from "./types.js";
-import { fail, keys, line, record } from "./validation-utils.js";
+import { fail, isSafeHttpsOrigin, keys, line, record } from "./validation-utils.js";
 
 const youtubeId = /^[A-Za-z0-9_-]{11}$/u;
 const vimeoId = /^[0-9]{1,20}$/u;
@@ -19,7 +19,8 @@ const nihoTravelBookingPath = /^\/embed\/experiences\/[a-z0-9]+(?:-[a-z0-9]+)*\/
 
 export type BlankEmbedSandboxMode = "strict" | "scripts" | "forms" | "scripts-forms" | "same-origin" | "same-origin-forms" | "same-origin-scripts" | "same-origin-scripts-forms";
 export type BlankEmbedRegistryEntry = Readonly<{ key: string; label: string; src: string; sandbox: BlankEmbedSandboxMode }>;
-export type BlankEmbedRegistry = Readonly<{ parentOrigin: string; entries: readonly BlankEmbedRegistryEntry[] }>;
+/** frameOrigins: ホストが埋め込みを許可した origin。読み込める前提なので、その origin の URL 埋め込みには元URLのリンクを出さない。 */
+export type BlankEmbedRegistry = Readonly<{ parentOrigin: string; entries: readonly BlankEmbedRegistryEntry[]; frameOrigins?: readonly string[] }>;
 const blankSandbox: Readonly<Record<BlankEmbedSandboxMode, string>> = {
   strict: "", scripts: "allow-scripts", forms: "allow-forms", "scripts-forms": "allow-scripts allow-forms",
   "same-origin": "allow-same-origin", "same-origin-forms": "allow-same-origin allow-forms",
@@ -40,7 +41,7 @@ function blankUrl(value: unknown, label: string): URL {
 export function parseBlankEmbedRegistry(value: unknown): BlankEmbedRegistry {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid blank embed registry");
   const source = value as Record<string, unknown>;
-  if (Object.getPrototypeOf(source) !== Object.prototype && Object.getPrototypeOf(source) !== null || Object.keys(source).some((key) => !["parentOrigin", "entries"].includes(key))) throw new Error("Invalid blank embed registry");
+  if (Object.getPrototypeOf(source) !== Object.prototype && Object.getPrototypeOf(source) !== null || Object.keys(source).some((key) => !["parentOrigin", "entries", "frameOrigins"].includes(key))) throw new Error("Invalid blank embed registry");
   const parent = blankUrl(source.parentOrigin, "parent origin");
   if (parent.pathname !== "/") throw new Error("Blank embed parentOrigin must be an HTTPS origin");
   if (!Array.isArray(source.entries) || source.entries.length > 16) throw new Error("Blank embed registry accepts at most 16 entries");
@@ -56,11 +57,16 @@ export function parseBlankEmbedRegistry(value: unknown): BlankEmbedRegistry {
     found.add(entry.key);
     return Object.freeze({ key: entry.key, label: entry.label, src: src.href, sandbox });
   });
-  return Object.freeze({ parentOrigin: parent.origin, entries: Object.freeze(entries) });
+  if (source.frameOrigins !== undefined && (!Array.isArray(source.frameOrigins) || source.frameOrigins.length > 32)) throw new Error("Blank embed registry accepts at most 32 frame origins");
+  const frameOrigins = source.frameOrigins === undefined ? undefined : [...new Set((source.frameOrigins as unknown[]).map((value) => {
+    if (!isSafeHttpsOrigin(value)) throw new Error("Blank embed frame origins must be HTTPS origins");
+    return value;
+  }))];
+  return Object.freeze({ parentOrigin: parent.origin, entries: Object.freeze(entries), ...(frameOrigins ? { frameOrigins: Object.freeze(frameOrigins) } : {}) });
 }
 
 /** 型付きの trusted host 設定口。JavaScript 入力も parseBlankEmbedRegistry と同じ規則で検証する。 */
-export function createBlankEmbedRegistry(value: { parentOrigin: string; entries: readonly BlankEmbedRegistryEntry[] }): BlankEmbedRegistry {
+export function createBlankEmbedRegistry(value: { parentOrigin: string; entries: readonly BlankEmbedRegistryEntry[]; frameOrigins?: readonly string[] }): BlankEmbedRegistry {
   return parseBlankEmbedRegistry(value);
 }
 
