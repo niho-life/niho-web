@@ -78,11 +78,14 @@ function installFakeStudio(statePath, logPath, site) {
       state.redirectVersion = next("redirect-v");
       return done(json({ redirects: state.redirects, version: state.redirectVersion }));
     }
-    const publicSettings = () => ({ domain: { ...state.domain, version: state.domainVersion }, origins: { ...state.origins, version: state.policyVersion } });
+    const publicSettings = () => ({ domain: { ...state.domain, version: state.domainVersion }, origins: { ...state.origins, version: state.policyVersion },
+      ...(state.forms ? { forms: { ...state.forms, version: state.policyVersion } } : {}) });
     if (name === "site.public.read") return done(json(publicSettings()));
     if (name === "site.public.save") {
       if (body.domain && body.domain.version !== state.domainVersion) return done(json({ error: "conflict", part: "domain" }, 409));
       if (body.origins && body.origins.version !== state.policyVersion) return done(json({ error: "conflict", part: "origins" }, 409));
+      if (body.forms && body.forms.version !== state.policyVersion) return done(json({ error: "conflict", part: "forms" }, 409));
+      if (body.forms) { state.forms = { notifyEmails: body.forms.notifyEmails }; if (!body.origins) state.policyVersion = next("policy-v"); }
       if (body.domain) { state.domain = { hostname: body.domain.hostname, noindex: body.domain.noindex }; state.domainVersion = next("domain-v"); }
       if (body.origins) {
         state.origins = { frameOrigins: body.origins.frameOrigins, resourceOrigins: body.origins.resourceOrigins };
@@ -406,6 +409,28 @@ test("push saves seo first and gives the shared version to the origins that foll
   const conflict = await ws.run(["push", ws.site]);
   assert.equal(conflict.exitCode, 1);
   assert.deepEqual(conflict.result.conflicts.map(({ path }) => path), ["site/seo.json"]);
+});
+
+test("form notify emails from a Studio that returns them pull, check and push like the other public parts", async (t) => {
+  const ws = await workspace(t);
+  ws.changeServer((server) => { server.forms = { notifyEmails: [] }; });
+  const pull = await ws.run(["pull", ws.site]);
+  assert.equal(pull.exitCode, 0, pull.stdout);
+  const settings = await ws.readJson("site/public.json");
+  assert.deepEqual(settings.forms, { notifyEmails: [] });
+  const state = await ws.state();
+  assert.deepEqual(Object.keys(state.files["site/public.json"].versions).sort(), ["domain", "forms", "origins"]);
+  const check = await ws.run(["check", ws.site, "--all"]);
+  assert.notEqual(check.result?.error, "sync_state_invalid", check.stdout);
+  settings.forms.notifyEmails = ["owner@example.test"];
+  await ws.writeJson("site/public.json", settings);
+  const push = await ws.run(["push", ws.site]);
+  assert.equal(push.exitCode, 0, push.stdout);
+  const body = ws.requests().find(({ operation }) => operation === "site.public.save").body;
+  assert.deepEqual(Object.keys(body), ["forms"]);
+  assert.deepEqual(body.forms, { notifyEmails: ["owner@example.test"], version: "policy-v0" });
+  assert.deepEqual(ws.server().forms, { notifyEmails: ["owner@example.test"] });
+  assert.equal((await ws.run(["check", ws.site])).result?.error, undefined, "the state written after the push stays readable");
 });
 
 test("push turns style changes into edits and reports a version conflict or a referenced delete", async (t) => {
