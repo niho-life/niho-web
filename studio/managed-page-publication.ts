@@ -8,7 +8,7 @@ import { composeSiteFrame } from "../src/site-frame.js";
 import { renderPageHead, resolvePageMetadata, validatePagePath, type PageMetadata } from "../src/pages.js";
 import type { CmsPublicAsset, CmsReleaseSnapshot } from "../src/cms-v2.js";
 import { matchesCmsPageDetailItem, resolveCmsPageBindings, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
-import { cmsRichTextProjection } from "./managed-cms-rich-text.js";
+import { cmsRichTextProjection, cmsRichTextText } from "./managed-cms-rich-text.js";
 import type { CmsStore } from "./managed-cms-store.js";
 import { emptyManagedPublicPolicy, managedBlockContracts, parseManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { readPageSource, type PageSourceRow } from "./managed-page-source.js";
@@ -500,7 +500,7 @@ export async function prepareManagedPagePublicationBatch(input: {
           const projected = bindings && snapshot
             ? resolveCmsPageBindings(document, bindings, { schema: snapshot.schema, items: snapshot.items }, {
               blocks: managedBlockContracts, page: { siteStyles },
-              richText: cmsRichTextProjection({ released: true }),
+              richText: cmsRichTextProjection({ released: true }), richTextText: cmsRichTextText({ released: true }),
               ...(bindings.detail ? { detail: { slug: path.slice(target.path.length + 1) } } : {})
             })
             : document;

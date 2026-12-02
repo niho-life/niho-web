@@ -67,7 +67,9 @@ test("CMS detail seo takes the first non-empty field, adds the suffix only to a 
   const bindings = (seo) => ({ schemaVersion: 1, siteId, pageId, locale, lists: [], detail: { collectionId: "posts", slugFieldId: "field-slug", seo,
     fields: [{ nodeId: "heading", target: "text", fieldId: "field-title" }] } });
   const seo = { title: ["field-summary", "field-title"], titleSuffix: " | 活動", description: ["field-summary"], image: ["field-cover"] };
-  const resolve = (values, input = seo) => resolveCmsPageBindings(page, bindings(input), { schema: model, items: [item(values)] }, { detail: { slug: "story" } });
+  const richTextText = (value) => value.replace(/<[^>]+>/gu, "");
+  const resolve = (values, input = seo) => resolveCmsPageBindings(page, bindings(input), { schema: model, items: [item(values)] },
+    { detail: { slug: "story" }, richTextText });
   const cover = { provider: "fixture", id: "cover-1" };
   const first = resolve({ "field-summary": "  見出し\nです ", "field-cover": cover });
   assert.equal(first.title, "見出し です", "the first field has no suffix");
@@ -75,8 +77,13 @@ test("CMS detail seo takes the first non-empty field, adds the suffix only to a 
   assert.deepEqual(first.meta.ogImage, { asset: cover, alt: "見出し です" });
   const fallback = resolve({ "field-summary": "" });
   assert.equal(fallback.title, "題名 | 活動", "a later field gets the suffix");
-  assert.equal(fallback.meta.description, "テンプレートの説明", "empty fields keep the template value");
-  assert.equal(fallback.meta.ogImage, undefined);
+  assert.equal(fallback.meta?.description, undefined, "an item without a description or body never shows the template's own description");
+  assert.equal(fallback.meta?.ogImage, undefined);
+  assert.equal(resolve({ "field-summary": "", "field-body": "<p>本文の<strong>冒頭</strong>です。</p>" }).meta.description, "本文の冒頭です。",
+    "an empty description falls back to the beginning of the body");
+  const long = resolve({ "field-summary": "あ".repeat(400) }).meta.description;
+  assert.equal(long.length, 120, "descriptions are clipped to about 120 characters");
+  assert.ok(long.endsWith("…"));
   assert.equal(resolve({ "field-summary": "あ".repeat(400) }).title.length, 300);
   assert.equal(resolve({}, { description: ["field-summary"] }).title, "テンプレート");
   assert.throws(() => resolve({}, { title: ["field-cover"] }), /型が一致しません|head に結び付ける/u);
@@ -1143,4 +1150,23 @@ test("CMS bindings hide the bound element or a scoped ancestor when the value is
   assert.throws(() => resolveCmsPageBindings(page, inList, { schema: model, items }), /祖先の要素が無効/u, "the template root is not allowed");
   inList.lists[0].fields[1].hideWhenEmpty = false;
   assert.throws(() => parseCmsPageBindings(inList, page));
+});
+
+test("CMS list cards show the beginning of the body when the subtitle is empty", () => {
+  const model = parseCmsSchema({ contractVersion: 2, siteId, schemaRevision: "schema-1", retiredFields: [],
+    collections: [definition({ ...postsDefinition(), subtitleField: "summary" }), definition(tagsDefinition())] });
+  const card = (itemId, values) => parseCmsItemRevision({ ...post, itemId, siteId, schemaRevision: model.schemaRevision, revision: "rev-" + itemId,
+    values: { "field-title": itemId, "field-slug": itemId, ...values } }, model);
+  const page = parsePageDocument({ schemaVersion: 1, siteId, pageId: "articles", locale, revision: 1, title: "Articles", tokens: {}, body: [
+    { type: "element", tag: "article", id: "card", children: [{ type: "element", tag: "p", id: "card-summary", children: [{ type: "text", text: "抜粋" }] }] }
+  ] });
+  const bindings = { schemaVersion: 1, siteId, pageId: "articles", locale, lists: [{ templateNodeId: "card", collectionId: "posts", limit: 6,
+    order: { fieldId: "field-slug", direction: "asc" }, fields: [{ nodeId: "card-summary", target: "text", fieldId: "field-summary" }] }] };
+  const projected = resolveCmsPageBindings(page, bindings, { schema: model, items: [
+    card("a-written", { "field-summary": "書いた要約", "field-body": "<p>本文A</p>" }),
+    card("b-empty", { "field-summary": "", "field-body": "<p>本文の<strong>冒頭</strong>です。</p>" }),
+    card("c-nothing", { "field-summary": "" })
+  ] }, { richTextText: (value) => value.replace(/<[^>]+>/gu, "") });
+  assert.deepEqual(projected.body.map((node) => node.children[0].children.map(({ text }) => text).join("")),
+    ["書いた要約", "本文の冒頭です。", ""]);
 });

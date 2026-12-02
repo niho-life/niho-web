@@ -9,7 +9,7 @@ import { MAX_MANAGED_PAGE_BYTES, readPageSource, readPageSourceObject, storePage
 import { parsePageDocument, type PageDocument } from "../src/core.js";
 import { cmsDetailBaseInvalid, cmsDetailBasePath, cmsPageBindingProblems, matchesCmsPageDetailItem, parseCmsPageBindings, resolveCmsPageBindings, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
 import { cmsDraftMatchesPublishedValues } from "./managed-cms-model.js";
-import { cmsRichTextProjection } from "./managed-cms-rich-text.js";
+import { cmsRichTextProjection, cmsRichTextText } from "./managed-cms-rich-text.js";
 import { cmsId, cmsItemKey } from "../src/cms-v2-schema.js";
 import type { CmsItemRevision, CmsReleaseSnapshot } from "../src/cms-v2.js";
 import { collectionPublicPath } from "../src/collection-model.js";
@@ -681,7 +681,7 @@ async function cmsBindingPreview(request: Request, store: CmsStore, site: Site, 
   let projected: PageDocument | null;
   try { projected = resolveCmsPageBindings(document, bindings, { schema: site.state.schema, items: previewItems }, {
     detail: { itemId: item.itemId }, listItemRevisions: [{ collectionId: item.collectionId, itemId: item.itemId, revision: item.revision }],
-    blocks: managedBlockContracts, page: { siteStyles }, richText: cmsRichTextProjection({ released: false })
+    blocks: managedBlockContracts, page: { siteStyles }, richText: cmsRichTextProjection({ released: false }), richTextText: cmsRichTextText({ released: false })
   }); }
   catch { return json({ error: "invalid_cms_binding_values" }, 422); }
   if (!projected || !await store.consumePreview(site, body.previewId, "page-preview")) return json({ error: "not_found" }, 404);

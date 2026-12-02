@@ -4994,7 +4994,7 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
   assert.equal(alpha.description, "SEO題名 Alpha");
   assert.match(alpha.canonical, /\/s\/seo-detail\/articles\/alpha$/u);
   assert.equal(beta.title, "Beta | 活動", "an empty first field falls back to the title with the suffix");
-  assert.equal(beta.description, "テンプレートの説明", "an empty description keeps the template value");
+  assert.equal(beta.description, undefined, "an item without a description or body text never shows the template's own description");
   assert.match(beta.canonical, /\/s\/seo-detail\/articles\/beta$/u);
   assert.equal(alpha.page.name, "SEO題名 Alpha");
   assert.equal(alpha.article.headline, "SEO題名 Alpha");
