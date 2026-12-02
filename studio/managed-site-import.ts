@@ -278,7 +278,7 @@ async function importPage(scope: Scope, value: unknown) {
     node.type === "component" && node.block === "ManagedEmbed" ? [node.props.refId] : [])));
   const policy = refs.size ? await db.prepare("SELECT slug, public_policy_json, public_policy_version FROM managed_sites WHERE site_id = ?1")
     .bind(target.siteId).first<{ slug: string; public_policy_json: string; public_policy_version: string }>() : null;
-  const frameOrigins = policy && parseManagedPublicPolicy(JSON.parse(policy.public_policy_json), target.verificationOrigin)?.frameOrigins;
+  const frameOrigins = policy && parseManagedPublicPolicy(JSON.parse(policy.public_policy_json), target.verificationOrigin, { ignoreUnknownKeys: true })?.frameOrigins;
   const publicPath = policy ? `/s/${policy.slug}${path}` : "";
   const connections = cmsArray(input.connections ?? [], "page.connections", 100).map((raw, index) => {
     const at = `page.connections[${index}]`, entry = record(raw, at);

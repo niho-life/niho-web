@@ -26,6 +26,7 @@ import { collectionPath, deliverCmsJob, escapeHtml, planCmsDraftRelease, preview
 import { cmsLocalizedSchema, cmsLocalizationItem, cmsLocalizationOverview, cmsLocalizationSummary, cmsLocalizationTargetLocale, type CmsLocalizationView } from "./managed-cms-localization.js";
 import { cmsDraftMatchesPublishedValues } from "./managed-cms-model.js";
 import { managedCmsPublicationBase, prepareManagedCmsPublication } from "./managed-sites.js";
+import { managedPagePublicationFailureReason } from "./managed-page-publication.js";
 
 const PLAN_TTL = 10 * 60;
 const PREVIEW_TTL = 5 * 60;
@@ -723,7 +724,11 @@ async function localizationReleaseOperation(store: CmsStore, site: Site, operati
     throw new Error("CMS localized snapshot verification failed");
   let publication;
   try { publication = await prepareManagedCmsPublication(store, site, snapshot); }
-  catch { return error("host_failure", 503); }
+  catch (cause) {
+    // 公開設定が読めないなど、利用者が直せる理由は画面と CLI に返す（problems[0].message）。それ以外は今までどおり。
+    const reason = managedPagePublicationFailureReason(cause);
+    return reason ? json({ error: "host_failure", problems: [{ message: reason }] }, 503) : error("host_failure", 503);
+  }
   const localizedReleases = { ...(site.state.localizedReleases ?? {}), [targetLocale]: {
     id: snapshot.releaseId, at: dateNow(), routeTableRevision: snapshot.routeTable.revision
   } };

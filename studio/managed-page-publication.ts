@@ -10,7 +10,7 @@ import type { CmsPublicAsset, CmsReleaseSnapshot } from "../src/cms-v2.js";
 import { cmsDetailArticle, cmsRichTextContainerIds, matchesCmsPageDetailItem, resolveCmsPageBindings, type CmsDetailArticle, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
 import { cmsRichTextProjection, cmsRichTextText } from "./managed-cms-rich-text.js";
 import type { CmsStore } from "./managed-cms-store.js";
-import { emptyManagedPublicPolicy, managedBlockContracts, parseManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
+import { emptyManagedPublicPolicy, managedBlockContracts, readManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { readPageSource, type PageSourceRow } from "./managed-page-source.js";
 import { managedPublicBlocks, planManagedPublicRender, resolvePublishedEmbeds, type PublicImageDimensions } from "./managed-public-policy.js";
 import { readManagedPublishedSiteStyles, readManagedSiteStyles, siteStylesForPublication } from "./managed-site-styles.js";
@@ -404,11 +404,12 @@ const publicationFailureMessages: Readonly<Record<string, string>> = {
   "managed page source digest mismatch": "保存済みのページ文書に不整合があります。ページを再保存してから再公開してください。",
   "managed page source scope mismatch": "ページ文書の対象が一致しません。ページを開き直して再公開してください。",
   "publication state unavailable": "公開状態を読み込めませんでした。時間をおいて再公開してください。",
-  "managed publication target scope mismatch": "公開対象サイトの情報が一致しません。ページを開き直して再公開してください。"
+  "managed publication target scope mismatch": "公開対象サイトの情報が一致しません。ページを開き直して再公開してください。",
+  "managed public policy unreadable": "サイトの公開設定（SEO・計測・埋め込み先・素材の配信元）を読めませんでした。サイト設定を開いて保存し直してから、再公開してください。"
 };
 
-/** Return a safe, actionable reason without forwarding arbitrary renderer or storage errors. */
-export function managedPagePublicationFailureMessage(error: unknown): string {
+/** 利用者が直せる、既知の失敗の理由。知らない失敗（一時的な障害など）は undefined。任意の描画・保存のエラーは渡さない。 */
+export function managedPagePublicationFailureReason(error: unknown): string | undefined {
   let current: unknown = error;
   for (let depth = 0; depth < 8; depth++) {
     if (current instanceof DocumentValidationError) {
@@ -420,7 +421,12 @@ export function managedPagePublicationFailureMessage(error: unknown): string {
     if (known) return known;
     current = current.cause;
   }
-  return "ページ文書・CMS 項目・公開設定を検証できませんでした。内容を確認して再公開してください。";
+  return undefined;
+}
+
+/** Return a safe, actionable reason without forwarding arbitrary renderer or storage errors. */
+export function managedPagePublicationFailureMessage(error: unknown): string {
+  return managedPagePublicationFailureReason(error) ?? "ページ文書・CMS 項目・公開設定を検証できませんでした。内容を確認して再公開してください。";
 }
 
 /** Render fixed and CMS pages sequentially, then write one manifest. */
@@ -462,9 +468,8 @@ export async function prepareManagedPagePublicationBatch(input: {
   const manifest = await loadPublishedSiteManifest(store.bucket, siteId, state.manifest_key);
   const siteStylesVersion = input.siteStylesVersion ?? (manifest ? manifest.siteStylesVersion ?? "initial" : styleSnapshot.published.version);
   const siteStyles = input.siteStyles ?? (await siteStylesForPublication(store, siteId, styleSnapshot.published, siteStylesVersion)).styles;
-  const currentPolicy = parseManagedPublicPolicy(JSON.parse(state.public_policy_json), origin) ?? emptyManagedPublicPolicy();
-  const policy = input.policyMode === "published" && manifest?.publicPolicy
-    ? parseManagedPublicPolicy(manifest.publicPolicy, origin) ?? currentPolicy : currentPolicy;
+  const policy = readManagedPublicPolicy(input.policyMode === "published" && manifest?.publicPolicy ? manifest.publicPolicy
+    : JSON.parse(state.public_policy_json), origin);
   const policyVersion = input.policyMode === "published" ? manifest?.publicPolicyVersion ?? state.public_policy_version : state.public_policy_version;
   const domainVersion = input.policyMode === "published" ? manifest?.publicDomainVersion ?? state.public_domain_version : state.public_domain_version;
   const redirectRows = input.redirects === undefined ? await store.db.prepare(`SELECT locale, from_path AS fromPath, to_path AS toPath
