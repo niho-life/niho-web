@@ -3145,6 +3145,15 @@ testWithD1("retired external CMS delivery endpoint is unavailable", async (t) =>
   const response = await h.send(MANAGEMENT_ORIGIN, "GET", "/api/cms-delivery/v1/sites/retired/ja/snapshot");
   assert.equal(response.status, 404);
   assert.equal(h.sqlite.prepare("SELECT count(*) AS count FROM managed_cms_delivery_credentials").get().count, 0);
+
+  // 配信の3表を消した後も、CMS の公開は続けられる。
+  h.sqlite.exec(await readFile(new URL("../studio/post-deploy/0031_drop_managed_cms_delivery.sql", import.meta.url), "utf8"));
+  assert.deepEqual(h.sqlite.prepare("SELECT name FROM sqlite_schema WHERE name LIKE 'managed_cms_delivery_%'").all(), []);
+  const site = await cmsSite(h, "retired-delivery");
+  const { schemaRevision } = await site.read("cms.schema.read");
+  const draft = await saveDraft(site, await createDraft(site, schemaRevision), "After delivery tables");
+  await site.read("cms.release.apply", await releasePlan(site, schemaRevision, null, [draft]));
+  assert.match(await (await site.pub("/posts/notice")).text(), /After delivery tables/u);
 });
 
 testWithD1("Kamakura import publishes rich text bodies and their translations as formatted HTML", async (t) => {
