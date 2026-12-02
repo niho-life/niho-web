@@ -1042,14 +1042,17 @@ async function main() {
   if (command === "styles") {
     assertCommandOptions(values, pageId === "read" ? [] : ["json"]);
     if (!["read", "edit", "publish"].includes(pageId) || extra.length) throw new CliError("invalid_arguments");
-    const signal = AbortSignal.timeout(pageId === "publish" ? SITE_PUBLISH_TIMEOUT_MS : 30_000);
     if (pageId === "read") {
-      process.stdout.write(`${JSON.stringify(await apiCall(() => client.readSiteStyles(signal)))}\n`); return;
+      process.stdout.write(`${JSON.stringify(await apiCall(() => client.readSiteStyles(AbortSignal.timeout(30_000))))}\n`); return;
     }
     const input = await inputPageManagementJson(values.json, MAX_INPUT_BYTES);
-    const result = pageId === "edit"
-      ? await apiCall(() => client.editSiteStyles(input, signal))
-      : await apiCall(() => client.publishSiteStyles(input, signal));
+    let result;
+    if (pageId === "edit") result = await apiCall(() => client.editSiteStyles(input, AbortSignal.timeout(30_000)));
+    else {
+      // publish --site と同じく、discovery を済ませてから公開要求だけに待ち時間を与える。
+      await apiCall(() => client.discover(AbortSignal.timeout(30_000)));
+      result = await apiCall(() => client.publishSiteStyles(input, AbortSignal.timeout(SITE_PUBLISH_TIMEOUT_MS)));
+    }
     if (result.status === "conflict") { emit({ error: "version_conflict" }, 409, 1, `site.styles.${pageId}`); return; }
     emit(result, 200, result.status === "referenced" ? 1 : 0, `site.styles.${pageId}`); return;
   }
