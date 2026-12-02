@@ -252,7 +252,7 @@ test("managed public HTML loads only the site fonts a page uses from allowed ori
     textStyles: { label: { base: { fontFamily: "Nunito" }, responsive: [{ minWidth: 960, declarations: { fontFamily: { token: "body" } } }] } },
     fonts: [
       face("KS Maru L", "https://media.example.test/fonts/v1/a1-maru-0.woff2", { unicodeRange: "U+3041-3096", display: "swap" }),
-      face("KS Maru L", "https://media.example.test/fonts/v1/a1-maru-1.woff2", { unicodeRange: "U+4E00-4E10", display: "swap" }),
+      face("KS Maru L", "https://media.example.test/fonts/v1/a1-maru-1.woff2", { unicodeRange: "U+4E00-4E10, U+4F??", display: "swap" }),
       face("Nunito", "https://media.example.test/fonts/v2/nunito.woff2?v=b2", { weight: 700 }),
       face("Lato", "https://media.example.test/fonts/v1/c3-lato.woff2"),
       face("Nunito", "https://other.example.test/nunito.woff2", { weight: 500 })
@@ -265,10 +265,10 @@ test("managed public HTML loads only the site fonts a page uses from allowed ori
   const policy = { ...emptyManagedPublicPolicy(), resourceOrigins: ["https://media.example.test"] };
   const rendered = await renderManagedPage({ db, document, policy, siteStyles, origin: PUBLIC_ORIGIN,
     prefix: "", path: "/", alternatePath: "/", publicPath: "/", siteName: "Font test", embeds: [] });
+  // unicode-range の定義は、本文に現れる文字（ここではひらがな）が当たるものだけを出す。
   const faces = rendered.html.match(/@font-face\{[^}]*\}/gu);
   assert.deepEqual(faces, [
     '@font-face{font-family:"KS Maru L";font-display:swap;unicode-range:U+3041-3096;src:url("https://media.example.test/fonts/v1/a1-maru-0.woff2") format("woff2");}',
-    '@font-face{font-family:"KS Maru L";font-display:swap;unicode-range:U+4E00-4E10;src:url("https://media.example.test/fonts/v1/a1-maru-1.woff2") format("woff2");}',
     '@font-face{font-family:"Nunito";font-weight:700;src:url("https://media.example.test/fonts/v2/nunito.woff2?v=b2") format("woff2");}'
   ]);
   assert.equal(rendered.contentSecurityPolicy.split("; ").find((rule) => rule.startsWith("font-src ")),
@@ -278,6 +278,12 @@ test("managed public HTML loads only the site fonts a page uses from allowed ori
     prefix: "", path: "/", alternatePath: "/", publicPath: "/", siteName: "Font test", embeds: [] });
   assert.doesNotMatch(withoutPolicy.html, /@font-face/u);
   assert.match(withoutPolicy.contentSecurityPolicy, /font-src 'none'/u);
+
+  // 漢字（U+4F60）が本文に入れば、その範囲の定義も出す。wildcard の範囲も同じ規則で照合する。
+  document.body[0].children = [{ type: "text", text: "ひらがなと你" }];
+  const withKanji = await renderManagedPage({ db, document, policy, siteStyles, origin: PUBLIC_ORIGIN,
+    prefix: "", path: "/", alternatePath: "/", publicPath: "/", siteName: "Font test", embeds: [] });
+  assert.match(withKanji.html, /a1-maru-1\.woff2/u);
 });
 
 test("managed public HTML resets the body margin and applies the migrated reset to framed pages", async () => {

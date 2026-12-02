@@ -90,5 +90,5 @@ type SiteFrame = { [locale: string]: { header: PageNode[]; footer: PageNode[]; o
 `SiteStyles.fonts` は、サイトが配信する Web フォントの `@font-face` 定義の配列です（最大512件）。各定義は family・woff/woff2 の URL（1〜4件）・style・weight・display・unicodeRange だけを持ち、`SitePresentation.fonts` と同じ規則で検証します。CSS 文字列は受け付けません。URL は中身が変わらない版付きの素材（ファイル名に hash を含むなど）を指します。
 
 - 版・下書きと公開・`site/styles.json` の同期は tokens・textStyles・frame と同じ仕組みです。編集は `site.styles.edit` の `{ type: "fonts", value }` で、配列を丸ごと置き換えます（空配列で外す）。
-- 公開 HTML には、ページ（枠を含む）の tokens・文字スタイル・ノードの `fontFamily` が参照する family の定義だけを `@font-face` として出します。URL は公開設定の `resourceOrigins` にある HTTPS に限り、許可外の URL は出しません。CSP の `font-src` には、出した URL のディレクトリ（末尾 `/`）だけを許可します。使う定義が無いページは `font-src 'none'` です。
+- 公開 HTML には、ページ（枠を含む）の tokens・文字スタイル・ノードの `fontFamily` が参照する family の定義だけを `@font-face` として出します。`unicodeRange` を持つ定義は、描画した本文の HTML（属性値を含む）に現れる文字が当たるものだけを出します。URL は公開設定の `resourceOrigins` にある HTTPS に限り、許可外の URL は出しません。CSP の `font-src` には、出した URL のディレクトリ（末尾 `/`）だけを許可します。使う定義が無いページは `font-src 'none'` です。
 - GUI のスタイル・サイト設定は `fonts` を表示も変更もせず、保存しても消しません。`niho-edit styles` か `site/styles.json` で直します。

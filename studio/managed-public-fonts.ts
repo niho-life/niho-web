@@ -42,17 +42,31 @@ function usedFontFamilies(document: PageDocument, siteStyles: SiteStyles | undef
   return families;
 }
 
+/** 検証済みの unicode-range（"U+3041-3096, U+30??" など）を、昇順の符号位置の配列のどれかが含むか。 */
+function coversAny(range: string, codePoints: readonly number[]): boolean {
+  for (const part of range.split(",")) {
+    const [startText, endText] = part.trim().slice(2).split("-") as [string, string | undefined];
+    const start = parseInt(startText.replaceAll("?", "0"), 16), end = parseInt((endText ?? startText).replaceAll("?", "F"), 16);
+    let low = 0, high = codePoints.length;
+    while (low < high) { const middle = (low + high) >> 1; if (codePoints[middle]! < start) low = middle + 1; else high = middle; }
+    if (low < codePoints.length && codePoints[low]! <= end) return true;
+  }
+  return false;
+}
+
 /**
  * Site の fonts のうち、ページ（枠を含む）が使う family の定義だけを @font-face にする。
+ * unicode-range を持つ定義は、描画済みの本文 HTML（属性値を含む）に現れる文字が当たるものだけを出す。
  * URL は公開設定で許可した origin の HTTPS に限り、font-src にはそのディレクトリだけを許可する。
  */
-export function managedPublicFonts(document: PageDocument, siteStyles: SiteStyles | undefined, allowedOrigins: readonly string[]): { css: string; sources: string[] } {
+export function managedPublicFonts(document: PageDocument, siteStyles: SiteStyles | undefined, allowedOrigins: readonly string[], bodyHtml: string): { css: string; sources: string[] } {
   const faces = siteStyles?.fonts ?? [];
   if (!faces.length) return { css: "", sources: [] };
   const families = usedFontFamilies(document, siteStyles);
+  const codePoints = [...new Set(Array.from(bodyHtml, (character) => character.codePointAt(0)!))].sort((a, b) => a - b);
   const rules: string[] = [], directories = new Set<string>();
   for (const face of faces) {
-    if (!families.has(face.family.toLowerCase())) continue;
+    if (!families.has(face.family.toLowerCase()) || face.unicodeRange && !coversAny(face.unicodeRange, codePoints)) continue;
     const sources = face.sources.flatMap((source) => {
       const directory = allowedFontDirectory(source.url, allowedOrigins);
       if (!directory) return [];

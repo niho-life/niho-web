@@ -274,15 +274,13 @@ export async function renderManagedPage(input: {
   const resolved = resolvePageMetadata({ document: rendered, domain: origin, path, visibility: "public", assets: plan.assets });
   const publicUrl = `${origin}${publicPath}`;
   const metadata = managedSiteMetadata(resolved, policy.seo, siteName, origin, prefix, publicUrl, forceNoindex);
-  const fonts = managedPublicFonts(rendered, input.siteStyles, policy.resourceOrigins);
   const hasFrame = !!input.siteStyles?.frame?.[rendered.locale] && !rendered.meta?.withoutSiteFrame;
-  const [serverRenderer, frameRenderer, alternates, runtime] = await Promise.all([
+  const [serverRenderer, frameRenderer, alternates] = await Promise.all([
     import("../src/server.js"),
     input.siteStyles?.frame?.[rendered.locale] ? import("./managed-page-renderer.js") : Promise.resolve(undefined),
     managedPageHreflang(db, document.siteId, document.locale, alternatePath, origin, prefix,
       metadata.robots === "noindex, nofollow", store, input.includeCandidate ? document : undefined,
-      input.alternatePages, input.replacedPages),
-    plan.head(policy.seo.ga4MeasurementId, fonts.sources)
+      input.alternatePages, input.replacedPages)
   ]);
   const breadcrumb = input.breadcrumbPages ? managedBreadcrumb({ locale: rendered.locale, path: alternatePath, origin, prefix,
     siteName: policy.seo.siteName ?? siteName, pages: input.breadcrumbPages, keepNoindex: policy.seo.robotsPolicy === "noindex",
@@ -301,6 +299,9 @@ export async function renderManagedPage(input: {
     // Worker routes that do not render pages do not eagerly load react-dom/server into the Worker bundle.
     ? frameRenderer.renderManagedPageFrameToHtml({ document: rendered, blocks: managedPublicBlocks, ...renderOptions, siteStyles: input.siteStyles! })
     : serverRenderer.renderPageToHtml(rendered, managedPublicBlocks, renderOptions);
+  // 書体の分割ファイルは、描画した本文に現れる文字の分だけを出す。
+  const fonts = managedPublicFonts(rendered, input.siteStyles, policy.resourceOrigins, body);
+  const runtime = await plan.head(policy.seo.ga4MeasurementId, fonts.sources);
   const frameOverlayStyle = frameOverlays.length ? `<style>${presentationOverlayCss("[data-nw-frame]")}</style>` : "";
   // 編集画面のキャンバスと同じく body の余白は 0。枠のあるページは移行元と同じ reset で描く。
   const scope = `[data-nw-scope="${pageScope(rendered)}"]`;
