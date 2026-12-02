@@ -218,7 +218,7 @@ niho-edit --studio --origin https://studio.example --site demo-site cms-schema-a
 
 変換できない値・壊れる参照・ルート衝突を含む計画は問題一覧を返し、適用できません。フォーム定義の編集には対応しません。
 
-Studio-native CMS の翻訳には、共通の `localization-*` CLI を `--studio` とともに使います。対象 locale の CMS snapshot を個別に準備・公開し、下書きや未確認の訳は公開されません。
+Studio-native CMS の翻訳には、共通の `localization-*` CLI を `--studio` とともに使います。対象 locale の CMS snapshot を個別に準備・公開します。訳を確認する工程は無く、全フィールドに今の原文への訳がある項目だけが公開されます（訳の無い項目・原文が変わった後の訳がある項目は省きます）。
 
 ```sh
 niho-edit --studio --origin https://studio.example --site demo-site localization-release-read
