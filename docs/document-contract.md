@@ -68,7 +68,7 @@ Blank は trusted host code が `createBlankEmbedRegistry({ parentOrigin, entrie
 
 rendererはsource未設定なら公開HTMLにnodeもiframeも出さず、外部リクエストを発生させません。埋め込みの節点は、節点に `display` や高さの指定が無ければ縦並びの flex で外枠の高さいっぱい（`height:100%`）に広がり、中の iframe と再生部品は flex で伸びます（外枠の高さが % で決まらない flex の中でも埋まる）。公開ページに出る描画部品の固定の文言（元URLのリンク、SNS 投稿の読み込みの案内、動画の再生ボタンの名前など）は、文書の locale が `en` で始まれば英語、それ以外は日本語です。editorのplaceholder modeだけ設定案内を出します。Map / YouTube / Vimeoはsource設定後にnodeの`div`内へtrusted rendererがiframeを生成し、`sandbox="allow-scripts allow-same-origin"`、`loading="lazy"`、`referrerPolicy="strict-origin-when-cross-origin"` を固定します。YouTube/Vimeoのallowとfullscreenもrendererのprovider別定数だけから付与します。
 
-外部URLはrendererで`normalizeEmbedSource("url", source)`を再実行し、一般URLを`data-nw-url-embed-frame=""`付きの`sandbox="allow-scripts"`、`referrerPolicy="no-referrer"`、権限なしのopaque-origin iframeとして描画します。別originから同じoriginへredirectしてもoriginは復元しません。iframeが表示を拒否されても元URLの`noopener noreferrer`リンクを残します。編集canvasは静的案内だけでiframeを作らず、interactive previewと公開SSRだけがiframeを出します。
+外部URLはrendererで`normalizeEmbedSource("url", source)`を再実行し、一般URLを`data-nw-url-embed-frame=""`付きの`sandbox="allow-scripts"`、`referrerPolicy="no-referrer"`、権限なしのopaque-origin iframeとして描画します。別originから同じoriginへredirectしてもoriginは復元しません。iframeが表示を拒否されても元URLの`noopener noreferrer`リンクを残します。ただし、ホストが埋め込みを許可した origin（`BlankEmbedRegistry.frameOrigins`。Studio の公開では Site の `frameOrigins`）の埋め込みは読み込める前提なので、このリンクを出しません。編集canvasは静的案内だけでiframeを作らず、interactive previewと公開SSRだけがiframeを出します。
 
 NIHO Travelの信頼判定は、正規化後URLのoriginが`https://travel.niho.life`または`https://travel-stg.niho.life`で、pathnameが`/embed/experiences/<slug>/book`（slugは小文字ASCII英数字と内側の`-`）に完全一致する場合だけです。信頼済みホスト設定の `blankEmbeds.parentOrigin` があり、埋め込み先と異なる場合に限り、公開SSRは`sandbox="allow-scripts allow-same-origin allow-forms allow-top-navigation-by-user-activation allow-popups allow-popups-to-escape-sandbox"`、`referrerPolicy="origin"`とし、予約画面のAPI・formとユーザー操作によるStripe遷移だけを許可します。Studio previewは元queryを保って`preview=1`を強制し、同じ別origin条件で`sandbox="allow-scripts allow-same-origin allow-forms"`でtop navigationとpopupを許可しません。一般URLはTravel originへredirectしてもこの権限に昇格しません。親へデータを転送するruntimeやmessage bindingはありません。
 
@@ -125,7 +125,7 @@ tokens は最大 128 件です。名前は小文字英字から始まる英数�
 | `textDecorationLine` | `none` / `underline` / `line-through` |
 
 
-node の `style` は `base` と `responsive` の宣言を持ちます。base を先に、続いて minWidth 昇順の `@media` を生成します。Grid はトラック列と限定した `repeat()` / `minmax()` に対応します。生の selector や CSS ファイルを JSON から読み込みません。CSS と token 変数は文書の `data-nw-scope` の下だけに出力し、ノードごとの `data-nw-owner` でも所属を限定するため、入れ子の別文書へ同じノード ID のルールが漏れません。ノードへ任意 class / style / data 属性を付ける入口は設けません。
+node の `style` は `base` と `responsive` の宣言を持ちます。base を先に、続いて minWidth 昇順の `@media` を生成します。Grid はトラック列と限定した `repeat()` / `minmax()` に対応します。生の selector や CSS ファイルを JSON から読み込みません。CSS と token 変数は文書の根（`data-nw-scope` と、その短い別名の `data-nw-key` を持つ要素）の下だけに出力し、ノードごとの `data-nw-owner`（同じ短い別名）でも所属を限定するため、入れ子の別文書へ同じノード ID のルールが漏れません。selector は根の `data-nw-key` を基点にし、長い scope 名を全規則に繰り返しません。ノードへ任意 class / style / data 属性を付ける入口は設けません。
 
 ## 文字スタイル
 
@@ -140,7 +140,7 @@ node の `style` は `base` と `responsive` の宣言を持ちます。base を
 }
 ```
 
-element と component の `style.textStyle` には存在する textStyles のキーだけを指定できます。CSS は token 変数 → box-sizing → 文字スタイル → ノード個別の順に出力します。文字スタイルは使われているものだけ、利用ノードの selector をカンマで束ねて base → `@media` 昇順で出力し、未使用のスタイルは出力しません。selector はノード規則と同じ `[data-nw-scope] [data-nw-owner][data-nw-node]` で詳細度が等しいため、後に出るノード個別の指定が全幅で文字スタイルより優先します。HTML の出力（data 属性）は変わりません。
+element と component の `style.textStyle` には存在する textStyles のキーだけを指定できます。CSS は token 変数 → box-sizing → 文字スタイル → ノード個別の順に出力します。文字スタイルは使われているものだけ、利用ノードの selector をカンマで束ねて base → `@media` 昇順で出力し、未使用のスタイルは出力しません。selector はノード規則と同じ `[data-nw-key] [data-nw-owner][data-nw-node]` で詳細度が等しいため、後に出るノード個別の指定が全幅で文字スタイルより優先します。HTML の出力（data 属性）は変わりません。
 
 ## 演出（状態・変形・遷移・登場・幅別の表示）
 

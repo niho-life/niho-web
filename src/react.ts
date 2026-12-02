@@ -3,7 +3,7 @@ import { resolvePageStyles, type SiteStyles } from "./site-styles.js";
 import { createElement, Fragment, memo, useMemo, useRef, type ComponentType, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import type { BlockContract, CarouselBinding, PageDocument, PageNode, PublicImageRenderHints, PublicPropValue, SitePresentation, SitePresentationExternalFrame, SitePresentationHostView, SitePresentationOverlay } from "./types.js";
 import { parsePageDocument } from "./document.js";
-import { canvasNodeStyleValues, canvasTokenStyleValues, cssForDocument, pageScope, resolveViewportHeightUnits, sameCanvasCssShape } from "./css.js";
+import { canvasNodeStyleValues, canvasTokenStyleValues, cssForDocument, pageScope, pageScopeKey, resolveViewportHeightUnits, sameCanvasCssShape } from "./css.js";
 import { parseResolvedAssets, resolvedAsset, type ResolvedAssetMap } from "./assets.js";
 import { cssForValidatedSitePresentation, parseSitePresentation, presentationLayoutDocument, sitePresentationHostViewKey } from "./presentation.js";
 import { editorRendererToken, editorRendererTokenProp } from "./editor-renderer-token.js";
@@ -156,7 +156,8 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
   const blankEmbeds = useMemo(() => blankEmbedInput === undefined ? undefined : parseBlankEmbedRegistry(blankEmbedInput), [blankEmbedInput]);
   const assets = useMemo(() => assetInput === undefined ? emptyAssets : parseResolvedAssets(assetInput), [assetInput]);
   const carousels = useMemo(() => nativeCarousels(document.body), [document.body]);
-  const scope = pageScope(document);
+  // ノードの data-nw-owner と CSS の selector は scope 名の短い別名（根の data-nw-key）を使う。
+  const scope = pageScopeKey(document);
   const text = publicRenderText(document.locale);
   const context = [blocks, assets, missingAssets, scope, document.locale, document.textStyles, overlayBindings, hostViews, hostViewBinding, hostViewMode, externalFramePolicy, blankEmbeds, canvas, links, carousels, imageHints] as const;
   const videoReady = (node: PageNode | undefined): boolean => node?.type === "element" && node.tag === "video" &&
@@ -281,8 +282,9 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
           createElement("div", { "data-nw-url-player": "", style: embedPlayerStyle },
             createElement("iframe", { src: frameSource, title: node.embed.title, loading: "lazy", referrerPolicy: trustedTravel ? "origin" : "no-referrer", sandbox,
               "data-nw-url-embed-frame": "", style: { width: "100%", minHeight: 0, flex: "1 1 auto", border: 0, display: "block" } }),
-            // NIHO の予定表は埋め込みで表示できる相手で、予定から別タブへ移れるので、元URLのリンクは出さない。
-            trustedSchedule ? null : createElement("a", { href: frameSource, target: "_blank", rel: "noopener noreferrer", "data-nw-url-fallback": "",
+            // 元URLのリンクは、表示を拒否されうる一般の URL のため。ホストが許可した origin（frameOrigins）と
+            // NIHO の予定表は表示できる前提なので出さない。
+            trustedSchedule || blankEmbeds?.frameOrigins?.includes(sourceUrl.origin) ? null : createElement("a", { href: frameSource, target: "_blank", rel: "noopener noreferrer", "data-nw-url-fallback": "",
               style: { flex: "0 0 auto", padding: 10, textAlign: "center" } }, text.openOriginal)));
       }
       if (node.embed.provider === "lottie") return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, "data-nw-owner": scope,
@@ -375,7 +377,7 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
     // React 18 HTML-escapes text children inside <style>, which changes CSS selectors.
     // cssForDocument only emits identifiers and values accepted by the closed CSS schema.
     createElement("style", { "data-nw-style": scope, dangerouslySetInnerHTML: { __html: styleText } }),
-    createElement("div", { "data-nw-scope": scope, lang: document.locale, ...(canvas ? { style: canvasTokenStyleValues(document.tokens, canvas.viewportHeight) as CSSProperties } : {}) }, ...document.body.map((node, index) => render(node, undefined, index))));
+    createElement("div", { "data-nw-scope": pageScope(document), "data-nw-key": scope, lang: document.locale, ...(canvas ? { style: canvasTokenStyleValues(document.tokens, canvas.viewportHeight) as CSSProperties } : {}) }, ...document.body.map((node, index) => render(node, undefined, index))));
 }
 
 export type SitePageRendererProps = PageRendererProps & { presentation: unknown };
@@ -396,7 +398,7 @@ function SitePageRendererCore({ document: input, presentation: presentationInput
   const assets = useMemo(() => assetInput === undefined ? emptyAssets : parseResolvedAssets(assetInput), [assetInput]);
   const output = useMemo(() => cssForValidatedSitePresentation(presentation, assets), [presentation, assets]);
   const layout = useMemo(() => presentationLayoutDocument(presentation), [presentation]);
-  const layoutScope = pageScope(layout), shared = presentation.shared;
+  const layoutScope = pageScope(layout), layoutKey = pageScopeKey(layout), shared = presentation.shared;
   const overlays = presentation.overlays ?? [], hostViews = presentation.hostViews ?? [];
   const hostOptions = { hostViews, hostViewMode, ...(presentation.links ? { links: presentation.links } : {}), ...(externalFramePolicy ? { externalFramePolicy } : {}), ...(blankEmbeds ? { blankEmbeds } : {}), ...(canvas ? { canvas } : {}) };
   const PageView = trusted ? StableEditorPageRenderer : PageRenderer;
@@ -408,8 +410,8 @@ function SitePageRendererCore({ document: input, presentation: presentationInput
     : createElement("main", { "data-nw-presentation-body": "" }, createElement(PageView, withTrust({ document, blocks, assets, missingAssets, overlayBindings: overlays, ...hostOptions, ...(siteStyles ? { siteStyles } : {}) })));
   return createElement(Fragment, null,
     createElement("style", { "data-nw-presentation-style": output.scope, dangerouslySetInnerHTML: { __html: canvasCssText(output.css, canvas) } }),
-    createElement("div", { "data-nw-presentation": output.scope, "data-nw-scope": layoutScope, lang: document.locale },
-      createElement("div", { "data-nw-owner": layoutScope, "data-nw-node": "layout" },
+    createElement("div", { "data-nw-presentation": output.scope, "data-nw-scope": layoutScope, "data-nw-key": layoutKey, lang: document.locale },
+      createElement("div", { "data-nw-owner": layoutKey, "data-nw-node": "layout" },
       createElement("div", { "data-nw-presentation-header": "" }, createElement(PageView, withTrust({ document: header, blocks, assets, missingAssets, overlayBindings: overlays, ...hostOptions }))),
       body,
       createElement("div", { "data-nw-presentation-footer": "" }, createElement(PageView, withTrust({ document: footer, blocks, assets, missingAssets, overlayBindings: overlays, ...hostOptions }))),

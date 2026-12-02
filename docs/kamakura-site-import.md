@@ -127,7 +127,7 @@ node scripts/compare-sites.mjs --baseline "$CURRENT_ORIGIN" --candidate "$VERIFI
 - 検証 host の `noindex` など、わざと違うものは `--ignore robots` で要約から外せます。
 - Playwright はこの repo の依存に入れていません。入っている場所を `--playwright` で渡します。
 
-`cms-list` の `binding.more: true` は最初の `limit` 件を表示し、残りを日本語「もっとみる」または英語「See more」の開閉に入れます。1つの開閉一覧は100件までです。
+`cms-list` の `binding.more: true` は最初の `limit` 件を表示し、残りを日本語「もっとみる」または英語「See more」の開閉に入れます。1つの開閉一覧は100件までです。開閉（`details`）は `display:contents` で、残りの項目は一覧と同じ容器の配置（列・間隔）で並びます。`binding.moreButtonNodeId` にページの要素の ID を書くと、その要素の見た目（style）と文字で「もっとみる」を出し、その要素は元の位置には出しません（繰り返す要素の外にある要素だけ。`more: true` のときだけ書けます）。
 
 ## Studio API
 

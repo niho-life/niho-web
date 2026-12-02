@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { DocumentValidationError, generatePageCss, pageScope, parseComponentLibrary, parsePageDocument, resolvePageDocument } from "@niho/web/core";
+import { DocumentValidationError, generatePageCss, pageScopeKey, parseComponentLibrary, parsePageDocument, resolvePageDocument } from "@niho/web/core";
 import { renderPageToHtml } from "@niho/web/server";
 import { canvasCss } from "../dist/css.js";
 import { carouselPreset, togglePreset } from "../dist/interaction-presets.js";
@@ -11,7 +11,7 @@ const doc = () => structuredClone(fixture);
 const reject = (input, blocks = {}, options) => assert.throws(() => parsePageDocument(input, blocks, options), DocumentValidationError);
 const withBase = (declarations) => { const input = doc(); input.body[0].style.base = declarations; return input; };
 const withStyle = (style) => { const input = doc(); input.body[0].children[2].style = style; return input; };
-const link = (scope) => `[data-nw-scope="${scope}"] [data-nw-owner="${scope}"][data-nw-node="link"]`;
+const link = (scope) => `[data-nw-key="${scope}"] [data-nw-owner="${scope}"][data-nw-node="link"]`;
 
 test("transform, transition and carousel properties accept only closed values at their limits", () => {
   for (const declarations of [{ translate: "12px" }, { translate: "12px -4px" }, { translate: 1000 }, { translate: "-1000px 64rem" }, { translate: "100% -100%" }, { translate: 0 },
@@ -72,7 +72,7 @@ test("details and summary make a script-free toggle with closed attributes and n
 });
 
 test("state, motion, appear and hidden CSS respect hover devices, focus, reduced motion and rule order", () => {
-  const input = doc(), scope = pageScope(input), selector = link(scope);
+  const input = doc(), scope = pageScopeKey(input), selector = link(scope);
   input.body[0].children[2].style = { base: { transitionDuration: 200, transitionTimingFunction: "ease-out" }, responsive: [{ minWidth: 768, declarations: { transitionDuration: "0.4s" } }],
     states: { hover: { color: "#ff0000", translate: "0 -2px" }, focus: { color: "#ff0000", textDecorationLine: "underline" }, active: { scale: 0.98, skew: "2deg 3deg" } } };
   input.body[0].style.appear = { effect: "fade-up", trigger: "load", duration: 600, delay: 100 };
@@ -85,12 +85,12 @@ test("state, motion, appear and hidden CSS respect hover devices, focus, reduced
   assert.ok(rules.includes(`@media (prefers-reduced-motion:no-preference){${selector}{transition-property:color,translate,scale,transform,text-decoration-color;transition-duration:200ms;transition-timing-function:ease-out;}}`));
   assert.ok(rules.includes(`@media (prefers-reduced-motion:no-preference) and (min-width:768px){${selector}{transition-duration:0.4s;}}`));
   assert.ok(!css.includes(`@media (min-width:768px){${selector}{}}`), "transition-only entries do not leave empty rules");
-  assert.ok(rules.includes(`@media (prefers-reduced-motion:no-preference){[data-nw-scope="${scope}"] [data-nw-owner="${scope}"][data-nw-node="hero"]{animation:${scope}-fade-up 600ms ease 100ms both}}`));
-  assert.ok(rules.includes(`@media (prefers-reduced-motion:no-preference){@supports (animation-timeline: view()){[data-nw-scope="${scope}"] [data-nw-owner="${scope}"][data-nw-node="heading"]{animation:${scope}-zoom auto ease-in-out both;animation-timeline:view();animation-range:entry 0% entry 60%}}}`));
+  assert.ok(rules.includes(`@media (prefers-reduced-motion:no-preference){[data-nw-key="${scope}"] [data-nw-owner="${scope}"][data-nw-node="hero"]{animation:${scope}-fade-up 600ms ease 100ms both}}`));
+  assert.ok(rules.includes(`@media (prefers-reduced-motion:no-preference){@supports (animation-timeline: view()){[data-nw-key="${scope}"] [data-nw-owner="${scope}"][data-nw-node="heading"]{animation:${scope}-zoom auto ease-in-out both;animation-timeline:view();animation-range:entry 0% entry 60%}}}`));
   assert.deepEqual(rules.filter((rule) => rule.startsWith("@keyframes")), [`@keyframes ${scope}-fade-up{from{opacity:0;translate:0 24px}}`, `@keyframes ${scope}-zoom{from{opacity:0;scale:.92}}`]);
   for (const rule of rules) if (/animation|transition/.test(rule)) assert.ok(rule.startsWith("@media (prefers-reduced-motion:no-preference)"), rule);
-  const hidden = [`@media (min-width:768px) and (max-width:1279.98px){[data-nw-scope="${scope}"] [data-nw-owner="${scope}"][data-nw-node="heading"]{display:none}}`,
-    `@media (min-width:1440px){[data-nw-scope="${scope}"] [data-nw-owner="${scope}"][data-nw-node="heading"]{display:none}}`, `@media (max-width:767.98px){[data-nw-scope="${scope}"] [data-nw-owner="${scope}"][data-nw-node="lead"]{display:none}}`];
+  const hidden = [`@media (min-width:768px) and (max-width:1279.98px){[data-nw-key="${scope}"] [data-nw-owner="${scope}"][data-nw-node="heading"]{display:none}}`,
+    `@media (min-width:1440px){[data-nw-key="${scope}"] [data-nw-owner="${scope}"][data-nw-node="heading"]{display:none}}`, `@media (max-width:767.98px){[data-nw-key="${scope}"] [data-nw-owner="${scope}"][data-nw-node="lead"]{display:none}}`];
   assert.deepEqual(rules.slice(-3), hidden);
   // 状態スタイルの無いノードの遷移の指定は出さない。
   const still = withStyle({ base: { transitionDuration: 300, color: "#123456" } });
@@ -104,8 +104,8 @@ test("old documents keep their exact output and editor canvas options stay inter
   assert.equal(JSON.stringify(parsed), JSON.stringify(input));
   assert.ok(!/hover|keyframes|reduced-motion|display:none/.test(generatePageCss(input)));
   const styled = withStyle({ states: { hover: { color: "#ff0000" } }, base: { transitionDuration: 200 }, appear: { effect: "fade", trigger: "load", duration: 500, delay: 0 } });
-  const document = parsePageDocument(styled), scope = pageScope(document);
-  assert.equal(canvasCss(document, { forceState: { nodeId: "link", state: "hover" }, motion: "paused" }), `${link(scope)}[data-nw-node="link"]{color:#ff0000;}\n[data-nw-scope="${scope}"],[data-nw-scope="${scope}"] *{animation:none!important;transition:none!important}`);
+  const document = parsePageDocument(styled), scope = pageScopeKey(document);
+  assert.equal(canvasCss(document, { forceState: { nodeId: "link", state: "hover" }, motion: "paused" }), `${link(scope)}[data-nw-node="link"]{color:#ff0000;}\n[data-nw-key="${scope}"],[data-nw-key="${scope}"] *{animation:none!important;transition:none!important}`);
   assert.equal(canvasCss(document, { motion: "play" }), "");
   assert.equal(canvasCss(document, { forceState: { nodeId: "heading", state: "hover" } }), "");
 });
