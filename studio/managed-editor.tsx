@@ -258,13 +258,30 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project): 
   };
 }
 
+/** 未公開の変更の一覧が変わりうる書込み。終わったら（失敗でも）一覧を読み直す。 */
+const PUBLICATION_WRITES = ["saveDraft", "applyOperations", "publishPageNow", "releaseSet", "changePageNow", "applyPageChange",
+  "saveSiteSettings", "publishSiteStyles"] as const satisfies readonly (keyof EditorAdapter)[];
+const PUBLICATION_REFRESH_DELAY_MS = 1_000;
+export function notifyPublicationWrites(adapter: EditorAdapter, notify: () => void): EditorAdapter {
+  const after = <T,>(write: (...args: never[]) => Promise<T>, owner: object) => async (...args: never[]) => {
+    try { return await write.apply(owner, args); } finally { notify(); }
+  };
+  const wrapped: Record<string, unknown> = { ...adapter };
+  for (const name of PUBLICATION_WRITES) {
+    const write = adapter[name] as ((...args: never[]) => Promise<unknown>) | undefined;
+    if (typeof write === "function") wrapped[name] = after(write, adapter);
+  }
+  if (adapter.components) wrapped.components = { ...adapter.components, saveLibrary: after(adapter.components.saveLibrary as (...args: never[]) => Promise<unknown>, adapter.components) };
+  return wrapped as unknown as EditorAdapter;
+}
+
 type PublicationChange = { readonly kind: "page"; readonly title: string; readonly path: string; readonly reason: string }
   | { readonly kind: "cms"; readonly title: string; readonly path: string | null }
   | { readonly kind: "shared"; readonly label: string; readonly appliesToAllPages: true };
 type PublicationHistoryEntry = { readonly releaseId: string; readonly createdAt: string; readonly actorName: string | null;
   readonly changedPaths: readonly string[] | null; readonly changedPathCount: number | null; readonly current: boolean };
 
-function ManagedPublicationPanel({ siteId }: { readonly siteId: string }) {
+function ManagedPublicationPanel({ siteId, writes }: { readonly siteId: string; readonly writes: EventTarget }) {
   const [changes, setChanges] = useState<readonly PublicationChange[]>([]);
   const [version, setVersion] = useState("");
   const [history, setHistory] = useState<{ readonly currentReleaseId: string | null; readonly releases: readonly PublicationHistoryEntry[] }>({ currentReleaseId: null, releases: [] });
@@ -316,6 +333,20 @@ function ManagedPublicationPanel({ siteId }: { readonly siteId: string }) {
       .catch(() => setMessage("未公開変更または公開履歴を読み込めませんでした。"));
     return () => controller.abort();
   }, [siteId]);
+  // 編集画面での保存・公開・ページ操作のあと、件数と履歴を読み直す（続けて保存しても1回にまとめる）。
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const changed = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = undefined;
+        void Promise.all([refresh(controller.signal), refreshHistory(controller.signal)]).catch(() => undefined);
+      }, PUBLICATION_REFRESH_DELAY_MS);
+    };
+    writes.addEventListener("change", changed);
+    return () => { writes.removeEventListener("change", changed); controller.abort(); if (timer !== undefined) clearTimeout(timer); };
+  }, [siteId, writes]);
   const publish = async () => {
     if (busy) return;
     const startedAt = performance.now();
@@ -416,7 +447,9 @@ function ManagedPublicationPanel({ siteId }: { readonly siteId: string }) {
 }
 
 export function ManagedEditor({ project, actorId }: { readonly project: Project; readonly actorId: string }) {
-  const adapter = useMemo(() => createProjectEditorAdapter(createManagedEditorAdapter({ sites: [{ id: project.site.id, name: project.site.name, domains: project.site.domains }], pages: [] }, project), project), [project]);
+  const writes = useMemo(() => new EventTarget(), []);
+  const adapter = useMemo(() => notifyPublicationWrites(createProjectEditorAdapter(createManagedEditorAdapter({ sites: [{ id: project.site.id, name: project.site.name, domains: project.site.domains }], pages: [] }, project), project),
+    () => writes.dispatchEvent(new Event("change"))), [project, writes]);
   const recovery = useMemo(() => createBrowserRecoveryStore({ scope: actorId }), [actorId]);
   const base = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/editor`;
   const blocks = useMemo(() => managedEditorBlocks(base), [base]);
@@ -424,7 +457,7 @@ export function ManagedEditor({ project, actorId }: { readonly project: Project;
   return <main className="studio-editor studio-managed-editor">
     <StudioPageEditor adapter={adapter} blocks={blocks} assets={assets} enableUrlEmbeds autosave recovery={recovery} toolbarStart={<>
       <a href={`/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}`} aria-label="ダッシュボードに戻る" title="ダッシュボードに戻る">←</a>
-      <ManagedPublicationPanel siteId={project.site.id} />
+      <ManagedPublicationPanel siteId={project.site.id} writes={writes} />
     </>} />
   </main>;
 }
