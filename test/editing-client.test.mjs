@@ -510,3 +510,15 @@ test("publication changes carry CMS items and reject malformed ones on both side
   const unknown = await publicationChangesClient({ ...cmsChange, extra: true }, { server: true }).readPublicationChanges().catch((error) => error);
   assert.ok(unknown instanceof EditingApiClientError, "the host contract is exact");
 });
+
+test("shared editing client sends and reads the short page name apart from the page title", async () => {
+  const sent = [], page = { siteId: target.siteId, pageId: "about", locale: "ja", title: "会社概要｜サイト", name: "会社概要", path: "/about" };
+  const client = createPageEditingApiClient({ origin: "https://host.example", siteId: target.siteId,
+    fetch: async (_input, init) => { sent.push(JSON.parse(init.body)); return Response.json({ status: "applied", page }); } });
+  const change = { action: "update", target: { siteId: target.siteId, pageId: "about", locale: "ja" }, title: page.title, path: "/about", name: "会社概要" };
+  assert.deepEqual(await client.changePageNow(change, "page-v1"), { status: "applied", page });
+  assert.deepEqual(sent[0].change, change);
+  await client.changePageNow({ ...change, name: null }, "page-v2");
+  assert.equal(sent[1].change.name, null, "null clears the name");
+  await assert.rejects(client.changePageNow({ ...change, name: "改行\nあり" }, "page-v3"), TypeError);
+});

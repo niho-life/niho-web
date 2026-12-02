@@ -39,7 +39,10 @@ export type EditorSite = {
  * ページ一覧・ページ設定・サイト全体のコンポーネントに文字で出す。label は短い語、description はその意味と編集の影響。
  */
 export type EditorPagePublication = { label: string; description: string };
-export type EditorPage = EditorTarget & { title: string; path?: string; kind?: PageKind; visibility?: PageVisibility; published?: boolean;
+/**
+ * title は公開 HTML の `<title>`（ページタイトル）。name は一覧・文脈・公開の対象に出す短いページ名で、無ければ title を出す（STUDIO の「ページ名」と「ページタイトル」）。
+ */
+export type EditorPage = EditorTarget & { title: string; name?: string; path?: string; kind?: PageKind; visibility?: PageVisibility; published?: boolean;
   translationStatus?: "untranslated" | "available" | "source-newer"; publication?: EditorPagePublication };
 export type EditorLocalizationPageState = "source" | "missing" | "translating" | "review-needed" | "reviewed" | "failed";
 export type EditorLocalizationLanguageStatus = { state: EditorLocalizationPageState; changed?: number; published?: boolean };
@@ -178,7 +181,8 @@ export interface EditorComponentAdapter {
 export type EditorPageChange =
   | { action: "create"; siteId: string; locale: string; title: string; path: string }
   | { action: "duplicate"; source: EditorTarget; title: string; path: string }
-  | { action: "update"; target: EditorTarget; title: string; path: string }
+  /** name: 省略は変えない、null はページ名を外して title を出す。pageNameEditable のホストだけが受け取る。 */
+  | { action: "update"; target: EditorTarget; title: string; path: string; name?: string | null }
   | { action: "visibility"; target: EditorTarget; visibility: PageVisibility };
 export type EditorPageImpact = {
   /** 変更前・変更後の公開URL（完全なURL）。 */
@@ -257,6 +261,8 @@ export interface EditorAdapter {
   localization?: EditorLocalizationAdapter;
   /** false のホストでは update はページ名だけ。URL は表示のみ。 */
   pagePathEditable?: boolean;
+  /** ページ名（一覧に出す短い名前）をページタイトル（`<title>`）と別に持てるホスト。true のときだけ、ページの設定に「ページ名」の欄を出し、update に name を送る。 */
+  pageNameEditable?: boolean;
   /** 省略時は全操作。部分接続するホストは対応する操作だけを宣言する。 */
   pageChangeActions?: readonly EditorPageChange["action"][];
   /** ページ操作の影響と確認 token。両方を実装した場合だけページ操作を表示する。 */

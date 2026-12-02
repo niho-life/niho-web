@@ -12,8 +12,10 @@ export type SitePage = {
   siteId: string;
   pageId: string;
   locale: string;
-  /** ページ一覧に出す名前。検索結果の title は文書の title。 */
+  /** ページタイトル（公開 HTML の `<title>`）。name が無ければ一覧にも出す。 */
   title: string;
+  /** 一覧・文脈・公開の対象に出す短いページ名。無ければ title。 */
+  name?: string;
   /** `/` か `/a/b`。テンプレートは `/articles/[slug]`。 */
   path?: string;
   kind?: PageKind;
@@ -94,6 +96,8 @@ export function matchesTemplatePath(template: string, path: string): boolean {
   return pattern.length === parts.length && pattern.every((part, index) => dynamicSegment.test(part) ? !!parts[index] : part === parts[index]);
 }
 /** 同じサイト・locale で同じパスのページか、動的パスが一致するテンプレートを返す。 */
+/** 一覧・文脈・公開の対象に出す名前。ページ名が無ければページタイトル。 */
+export const pageDisplayName = (page: { readonly name?: string | undefined; readonly title: string }): string => page.name ?? page.title;
 export function findPathConflict<T extends SitePage>(pages: readonly T[], request: { siteId: string; locale: string; path: string; exceptPageId?: string | undefined }): T | undefined {
   return pages.find((page) => page.siteId === request.siteId && page.locale === request.locale && page.pageId !== request.exceptPageId && typeof page.path === "string" &&
     (page.path === request.path || page.kind === "template" && matchesTemplatePath(page.path, request.path)));
@@ -102,7 +106,7 @@ export function findPathConflict<T extends SitePage>(pages: readonly T[], reques
 /** ホームを先頭に、パスの親ごとのフォルダへ入れる。検索語があれば一致したページだけを平らに返す。 */
 export function buildPageTree(pages: readonly SitePage[], query?: string): PageTreeNode[] {
   const needle = query?.trim().toLowerCase();
-  if (needle) return pages.filter((page) => [page.title, page.path ?? "", page.pageId].some((value) => String(value).toLowerCase().includes(needle)))
+  if (needle) return pages.filter((page) => [page.name ?? "", page.title, page.path ?? "", page.pageId].some((value) => String(value).toLowerCase().includes(needle)))
     .map((page) => ({ type: "page", page, depth: 0 }));
   const root: PageTreeNode[] = [], folders = new Map<string, PageTreeNode[]>();
   for (const page of [...pages.filter((page) => page.path === "/"), ...pages.filter((page) => page.path !== "/")]) {

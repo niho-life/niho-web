@@ -1879,6 +1879,17 @@ testWithD1("Studio Editing API page changes use the catalog and page versions in
   assert.deepEqual(await body(await request("POST", "pages.change", { change, expectedVersion: current.version }), 409), { error: "version_conflict" });
   const { page: updated } = await body(await request("POST", "pages.change", { change, expectedVersion: snapshot.version }), 200);
   assert.deepEqual(updated, { ...page, title: "About us", path: "/about-us" });
+
+  // ページ名（一覧の短い名前）はページタイトル（<title>）と別に持てる（#708 の 4）。省略は変えない、null は外す。
+  const versionOf = async () => (await body(await request("GET", `pages.read/${page.pageId}?locale=ja`), 200)).version;
+  const { page: named } = await body(await request("POST", "pages.change", { change: { ...change, name: "会社概要" }, expectedVersion: await versionOf() }), 200);
+  assert.deepEqual(named, { ...updated, name: "会社概要" });
+  const listed = (await body(await request("GET", "pages.catalog"), 200)).pages.find(({ pageId }) => pageId === page.pageId);
+  assert.deepEqual([listed.name, listed.title], ["会社概要", "About us"], "the page title stays for <title>");
+  assert.equal((await request("POST", "pages.change", { change: { ...change, name: "会社概要" }, expectedVersion: await versionOf() })).status, 400, "nothing changed");
+  assert.equal((await request("POST", "pages.change", { change: { ...change, name: "改行\nあり" }, expectedVersion: await versionOf() })).status, 400);
+  const { page: cleared } = await body(await request("POST", "pages.change", { change: { ...change, name: null }, expectedVersion: await versionOf() }), 200);
+  assert.deepEqual(cleared, updated, "clearing the name shows the page title again");
 });
 
 testWithD1("Static publication serves immutable HTML and applies noindex to the verification host", async (t) => {

@@ -116,6 +116,8 @@ Studio が管理するサイトでは、対象 Site の `pages.publish` を委�
 
 `pages.catalog` は管理可能なページと一覧のopaque versionを返します。日本語の取込ページには、同じ原文 ID の英語ページの公開版に応じて `translationStatus` が付きます。値は `untranslated`（英語未公開）、`available`（日本語公開版を元に英語公開済み）、`source-newer`（日本語公開版の方が新しい）です。Studio-native の `pages.change` は作成に一覧の版、名前・URL・公開状態の変更に `pages.read` が返した対象ページの版を使います。対象と版が一致すると一度の要求で操作を確定し、版競合なら HTTP 409 `version_conflict` を返します。
 
+ページには、一覧・文脈・公開の対象に出す短い「ページ名」`name`（1〜120 文字。無ければ `title` を出す）を持てます。`title` は公開 HTML の `<title>`（ページタイトル）です。`name` を持つホストは `pages.catalog` の各ページに `name` を返し、`pages.change` の `update` で `name` を受けます（省略は変えない、`null` は外す）。`name` だけの変更は公開物を変えません。GUI は `EditorAdapter.pageNameEditable: true` のホストでだけ「ページ名」の欄を出し、`niho-edit page-change` の JSON にも同じ `name` を書けます（Studio 内サイトが対応）。
+
 外部ホストの `pages.change-prepare` は作成・名前/URL変更・公開状態変更を実行せずに影響と短期確認tokenを返し、`pages.change-apply` は同じ `expectedVersion`・UUID v4 `operationId`・change・tokenを照合して適用します。stale versionは409 `version_conflict`、別prepareでのoperation ID再利用は409 `duplicate_operation` です。同じactorが同じapplyを再送した場合は、ホストが記録した同じ結果を返します。
 
 Studio の鎌倉エディタは初期表示に editor catalog の一覧を使い、管理操作を確認する時点で `pages.catalog` の版を取得します。既存ページを変更する場合は表示中の対象と現在の管理用一覧を照合し、他の変更で表示が古くなっていれば再読み込みを促します。計画から適用までの変更は同じ `expectedVersion` で検出します。

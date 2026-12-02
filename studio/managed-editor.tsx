@@ -62,7 +62,9 @@ function page(value: unknown): EditorPage {
     || source.visibility !== "public" && source.visibility !== "private" || typeof source.published !== "boolean") throw new Error("ページ一覧が正しくありません。");
   const translationStatus = source.translationStatus === "untranslated" || source.translationStatus === "available" || source.translationStatus === "source-newer"
     ? source.translationStatus : undefined;
-  return { ...checked, title: source.title, path: source.path, kind: "page", visibility: source.visibility, published: source.published,
+  // ページ名（一覧に出す短い名前）は無ければ出さない（ページタイトルを出す）。
+  const name = typeof source.name === "string" && source.name.trim() && source.name.length <= 120 ? source.name : undefined;
+  return { ...checked, title: source.title, ...(name ? { name } : {}), path: source.path, kind: "page", visibility: source.visibility, published: source.published,
     ...(translationStatus ? { translationStatus } : {}) };
 }
 type Catalog = { readonly sites: readonly EditorSite[]; readonly pages: readonly EditorPage[];
@@ -256,6 +258,8 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project): 
       });
     },
     pagePathEditable: true,
+    // ページ名とページタイトル（<title>）を別に持つ（#708 の 4）。
+    pageNameEditable: true,
     pageChangeActions: ["create", "update", "visibility"],
     changePageNow: (change: EditorPageChange, signal: AbortSignal, pageVersion?: string) => conflict(async () => {
       if (change.action === "duplicate") throw new Error("このページ操作は利用できません。");
@@ -403,7 +407,8 @@ function ManagedPublicationPanel({ siteId, catalogPath, writes }: { readonly sit
     if (!Array.isArray(value.pages)) return;
     setPageNames(value.pages.flatMap((raw) => {
       const page = record(raw);
-      return typeof page.path === "string" && typeof page.title === "string" && page.title ? [{ path: page.path, title: page.title }] : [];
+      const name = typeof page.name === "string" && page.name ? page.name : page.title;
+      return typeof page.path === "string" && typeof name === "string" && name ? [{ path: page.path, title: name }] : [];
     }));
   };
   // 開いた面は、外を押すか Esc で閉じる。

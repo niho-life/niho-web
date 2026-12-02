@@ -519,7 +519,7 @@ async function pageRow(db: ManagedD1, projectId: string, siteId: string, pageId:
 
 async function pageCatalog(db: ManagedD1, siteId: string) {
   const result = await db.prepare(`
-    SELECT ms.page_catalog_version, mp.page_id, mp.locale, mp.title, mp.path, mp.visibility, mp.published_revision, mp.current_version,
+    SELECT ms.page_catalog_version, mp.page_id, mp.locale, mp.title, mp.name, mp.path, mp.visibility, mp.published_revision, mp.current_version,
       CASE WHEN lower(substr(mp.locale, 1, 2)) = 'ja' AND mp.published_revision IS NOT NULL THEN
         CASE WHEN NOT EXISTS (SELECT 1 FROM managed_pages AS english WHERE english.site_id = mp.site_id
             AND english.source_page_id = mp.source_page_id AND lower(substr(english.locale, 1, 2)) = 'en'
@@ -539,13 +539,13 @@ async function pageCatalog(db: ManagedD1, siteId: string) {
      ORDER BY CASE mp.path WHEN '/' THEN 0 ELSE 1 END, mp.path, mp.page_id
      LIMIT 500
   `).bind(siteId).all<{
-    page_catalog_version: string; page_id: string; locale: string; title: string; path: string;
+    page_catalog_version: string; page_id: string; locale: string; title: string; name: string | null; path: string;
     visibility: "public" | "private"; published_revision: number | null; current_version: string;
     translation_status: "untranslated" | "available" | "source-newer" | null;
   }>();
   if (!result.success || !result.results?.length) throw new Error("managed pages query failed");
   return { version: result.results[0]!.page_catalog_version, pages: result.results.map((page) => ({
-    siteId, pageId: page.page_id, locale: page.locale, title: page.title, path: page.path, version: page.current_version,
+    siteId, pageId: page.page_id, locale: page.locale, title: page.title, ...(page.name ? { name: page.name } : {}), path: page.path, version: page.current_version,
     kind: "page" as const, visibility: page.visibility, published: page.published_revision !== null,
     ...(page.translation_status ? { translationStatus: page.translation_status } : {})
   })) };
@@ -1174,7 +1174,7 @@ async function commitManagedPagePublicationBatch(input: {
 
 type ManagedPublicationCandidate = {
   readonly project_id: string; readonly site_id: string; readonly slug: string; readonly public_domain: string | null;
-  readonly cms_locale: string; readonly page_id: string; readonly locale: string; readonly title: string; readonly path: string;
+  readonly cms_locale: string; readonly page_id: string; readonly locale: string; readonly title: string; readonly name?: string | null; readonly path: string;
   readonly visibility: "public" | "private"; readonly current_version: string; readonly page_catalog_version: string;
   readonly current_revision: number; readonly published_revision: number | null;
   readonly current_detail_base_path: string | null;
@@ -1255,7 +1255,7 @@ async function managedPublicationSnapshot(store: CmsStore, actor: ManagedActor, 
   if (!state) return null;
   const pageResult = await db.prepare(`SELECT s.project_id, mp.site_id, ms.slug, ${PRIMARY_DOMAIN} AS public_domain,
       COALESCE((SELECT locale FROM managed_pages WHERE site_id = mp.site_id AND page_id = 'home' ORDER BY locale LIMIT 1), mp.locale) AS cms_locale,
-      mp.page_id, mp.locale, mp.title, mp.path, mp.visibility, mp.current_version, ms.page_catalog_version,
+      mp.page_id, mp.locale, mp.title, mp.name, mp.path, mp.visibility, mp.current_version, ms.page_catalog_version,
       mp.current_revision, mp.published_revision, mp.published_publication_id,
       CASE WHEN json_type(current_version.bindings_json, '$.detail.basePath') = 'text'
         THEN json_extract(current_version.bindings_json, '$.detail.basePath') END AS current_detail_base_path,
@@ -1284,7 +1284,8 @@ async function managedPublicationSnapshot(store: CmsStore, actor: ManagedActor, 
     else if (!publishedPage) reason = page.published_revision === null ? "new" : "visibility";
     else if (publishedPage.path !== livePath) reason = "path";
     else if (page.current_revision !== publishedPage.revision) reason = "draft";
-    if (reason) changes.push({ kind: "page", target: { siteId, pageId: page.page_id, locale: page.locale }, title: page.title, path: page.path, reason });
+    // 未公開の変更の一覧はページ名で見せる（公開 HTML の <title> は title のまま）。
+    if (reason) changes.push({ kind: "page", target: { siteId, pageId: page.page_id, locale: page.locale }, title: page.name ?? page.title, path: page.path, reason });
   }
   const cms = await managedCmsPublication(store, actor, projectId, siteId, options.cmsDrafts === true, published);
   for (const { item, path, title, reason } of cms?.drafts ?? []) {
@@ -2249,6 +2250,8 @@ async function changePageOnce(store: CmsStore, actor: ManagedActor, projectId: s
     const { pageId, locale } = change.target;
     const current = previous!;
     const { title, path, visibility } = change.action === "update" ? { ...current, title: change.title, path: change.path } : { ...current, visibility: change.visibility };
+    // ページ名: 省略は今のまま、null は外す（ページタイトルを出す）。公開物には影響しない。
+    const name = change.action === "update" && change.name !== undefined ? change.name === null ? null : change.name.trim() : current.name ?? null;
     const movedFrom = path === current.path ? null : current.path;
     const auditAction = change.action === "update" ? "page.updated" : "page.visibility";
     const currentIsPublic = current.visibility === "public";
@@ -2314,11 +2317,11 @@ async function changePageOnce(store: CmsStore, actor: ManagedActor, projectId: s
             AND (?14 IS NULL OR ms.public_domain_version = ?14)`)
         .bind(auditId, projectId, siteId, actor.subject, auditAction, pageId, locale, expectedVersion, currentCatalogVersion,
           actor.cliClientId ?? null, prepared?.expectedVersion ?? null, redirectVersion, prepared?.expectedPolicyVersion ?? null, prepared?.expectedDomainVersion ?? null),
-      db.prepare(`UPDATE managed_pages SET title = ?1, path = ?2, visibility = ?3, current_version = ?4, updated_at = unixepoch()
+      db.prepare(`UPDATE managed_pages SET title = ?1, path = ?2, visibility = ?3, current_version = ?4, name = ?10, updated_at = unixepoch()
           WHERE site_id = ?5 AND page_id = ?6 AND locale = ?7 AND current_version = ?8
             AND EXISTS (SELECT 1 FROM managed_site_audit WHERE id = ?9)
             AND NOT EXISTS (SELECT 1 FROM managed_pages WHERE site_id = ?5 AND path = ?2 AND (page_id <> ?6 OR locale <> ?7))`)
-        .bind(title, path, visibility, version, siteId, pageId, locale, expectedVersion, auditId),
+        .bind(title, path, visibility, version, siteId, pageId, locale, expectedVersion, auditId, name),
       ...(redirectsChanged && redirects && redirectVersion ? [
         db.prepare(`DELETE FROM managed_site_redirects WHERE site_id = ?1 AND EXISTS (SELECT 1 FROM managed_site_audit WHERE id = ?2)
           AND EXISTS (SELECT 1 FROM managed_sites WHERE site_id = ?1 AND redirect_version = ?3)`)
@@ -2342,8 +2345,8 @@ async function changePageOnce(store: CmsStore, actor: ManagedActor, projectId: s
         .bind(prepared.manifestVersion, prepared.manifestKey, siteId, prepared.expectedVersion, auditId, pageId, locale, version, `catalog.${version}`),
         publicationHistoryDetails(db, siteId, projectId, actor.subject, prepared.manifestVersion, prepared.changedPaths, actor.cli)] : [])
     ];
-    const { version: _version, ...page } = current;
-    resultPage = { ...page, title, path, visibility };
+    const { version: _version, name: _name, ...page } = current;
+    resultPage = { ...page, title, ...(name ? { name } : {}), path, visibility };
   }
   const results = await db.batch(change.action === "create" ? [...statements, db.prepare(`UPDATE managed_sites SET page_catalog_version = ?1 WHERE site_id = ?2
       AND page_catalog_version = ?3 AND EXISTS (SELECT 1 FROM managed_site_audit WHERE id = ?4)`)

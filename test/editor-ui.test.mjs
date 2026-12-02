@@ -1327,6 +1327,22 @@ test("renaming a page validates input, reviews impact, applies the exact plan an
   } finally { await app.cleanup(); }
 });
 
+test("a host with page names edits the short page name apart from the page title", async () => {
+  const host = pageHost(), app = await setup({ adapter: { ...host.adapter, pageNameEditable: true } });
+  try {
+    await press(document.querySelector('[aria-label="私たちについて の操作"]')); await press(button("名前とURLを変更"));
+    assert.equal(dialog().querySelector("h2").textContent, "ページの設定");
+    // ページ名は一覧の短い名前（空ならページタイトル）。ページタイトルは検索結果とタブの <title>。
+    assert.equal(inputIn(dialog(), "ページ名").value, ""); assert.equal(inputIn(dialog(), "ページ名").placeholder, "私たちについて");
+    assert.equal(inputIn(dialog(), "ページタイトル").value, "私たちについて"); assert.ok(dialog().textContent.includes("検索結果とブラウザのタブに出ます。"));
+    assert.equal(buttonIn(dialog(), "影響を確認").disabled, true);
+    await change(inputIn(dialog(), "ページ名"), "会社");
+    assert.equal(buttonIn(dialog(), "影響を確認").disabled, false, "changing only the name is a change");
+    await press(buttonIn(dialog(), "影響を確認"));
+    assert.deepEqual(host.calls.prepares[0], { action: "update", target: { siteId: "demo", pageId: "about", locale: "ja-JP" }, title: "私たちについて", path: "/about", name: "会社" });
+  } finally { await app.cleanup(); }
+});
+
 test("page edits stay disabled while the page list reloads after an applied change", async () => {
   const host = pageHost(), listPages = host.adapter.listPages;
   let waitForList = false, releaseList;

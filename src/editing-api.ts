@@ -1161,7 +1161,8 @@ function managementChange(value: unknown, siteId: string): EditingPageChange | n
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const source = value as Record<string, unknown>;
   if (source.action === "create" && !exactKeys(source, ["action", "siteId", "locale", "title", "path"])) return null;
-  if (source.action === "update" && (!exactKeys(source, ["action", "target", "title", "path"])
+  if (source.action === "update" && (!(exactKeys(source, ["action", "target", "title", "path"]) || exactKeys(source, ["action", "target", "title", "path", "name"]))
+    || source.name !== undefined && source.name !== null && (typeof source.name !== "string" || !source.name.trim() || source.name.length > 120 || /[\u0000-\u001f\u007f]/u.test(source.name))
     || !source.target || typeof source.target !== "object" || Array.isArray(source.target)
     || !exactKeys(source.target as Record<string, unknown>, ["siteId", "pageId", "locale"]))) return null;
   if (source.action === "visibility" && (!exactKeys(source, ["action", "target", "visibility"])
@@ -1176,8 +1177,9 @@ function managementChange(value: unknown, siteId: string): EditingPageChange | n
 function catalogPage(value: unknown, siteId: string): EditorPage | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const source = value as Record<string, unknown>;
-  if (Object.keys(source).some((key) => !["siteId", "pageId", "locale", "title", "path", "kind", "visibility", "published", "translationStatus"].includes(key))
+  if (Object.keys(source).some((key) => !["siteId", "pageId", "locale", "title", "name", "path", "kind", "visibility", "published", "translationStatus"].includes(key))
     || source.siteId !== siteId || typeof source.title !== "string" || !source.title.trim() || source.title.length > 300
+    || source.name !== undefined && (typeof source.name !== "string" || !source.name.trim() || source.name.length > 120 || /[\u0000-\u001f\u007f]/u.test(source.name))
     || source.path !== undefined && (typeof source.path !== "string" || source.path.length > 300)
     || source.kind !== undefined && !["page", "template", "shared"].includes(String(source.kind))
     || source.visibility !== undefined && !["public", "private"].includes(String(source.visibility))
@@ -1185,7 +1187,7 @@ function catalogPage(value: unknown, siteId: string): EditorPage | null {
     || source.translationStatus !== undefined && !["untranslated", "available", "source-newer"].includes(String(source.translationStatus))) return null;
   try {
     return { siteId, pageId: identifier(source.pageId, "$page.pageId"), locale: localeCode(source.locale, "$page.locale"), title: source.title,
-      ...(source.path === undefined ? {} : { path: source.path as string }), ...(source.kind === undefined ? {} : { kind: source.kind as NonNullable<EditorPage["kind"]> }),
+      ...(source.name === undefined ? {} : { name: source.name as string }), ...(source.path === undefined ? {} : { path: source.path as string }), ...(source.kind === undefined ? {} : { kind: source.kind as NonNullable<EditorPage["kind"]> }),
       ...(source.visibility === undefined ? {} : { visibility: source.visibility as NonNullable<EditorPage["visibility"]> }), ...(source.published === undefined ? {} : { published: source.published }),
       ...(source.translationStatus === undefined ? {} : { translationStatus: source.translationStatus as NonNullable<EditorPage["translationStatus"]> }) };
   } catch { return null; }
@@ -2161,6 +2163,7 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
       if (applied.operationId !== body.operationId || !page || page.kind !== "page" || !page.path) return fail("host_contract_violation", 502);
       const matches = change.action === "create" ? page.title === change.title && page.path === change.path && page.visibility === "public" && page.published === false
         : change.action === "update" ? page.pageId === change.target.pageId && page.title === change.title && page.path === change.path
+          && (change.name === undefined || (change.name ?? undefined) === page.name)
           : page.pageId === change.target.pageId && page.visibility === change.visibility;
       if (!matches) return fail("host_contract_violation", 502);
       return response({ status: "applied", operationId: applied.operationId, page });

@@ -864,7 +864,7 @@ export function validateReleasePlan(plan: EditorReleasePlan, request: EditorRele
     !affectedValid || !warningsValid) throw new Error("公開対象または差分確認の情報が一致しません。再取得してください。");
 }
 const changeTarget = (change: EditorPageChange): EditorTarget | undefined => change.action === "create" ? undefined : change.action === "duplicate" ? change.source : change.target;
-type PageChangeProblem = { field: "title" | "path" | "change"; message: string };
+type PageChangeProblem = { field: "title" | "name" | "path" | "change"; message: string };
 /** 入力欄ごとに表示するための問題。対象・権限の問題は change として1件だけ返す。 */
 export function pageChangeProblems(change: EditorPageChange, pages: readonly EditorPage[], site: EditorSite): PageChangeProblem[] {
   const target = changeTarget(change), siteId = target ? target.siteId : change.action === "create" ? change.siteId : undefined;
@@ -887,7 +887,13 @@ export function pageChangeProblems(change: EditorPageChange, pages: readonly Edi
   const conflict = pathProblem ? undefined : findPathConflict(pages, { siteId: site.id, locale, path: change.path, ...(change.action === "update" && page ? { exceptPageId: page.pageId } : {}) });
   if (pathProblem) problems.push({ field: "path", message: pathProblem });
   else if (conflict) problems.push({ field: "path", message: conflict.kind === "template" ? `テンプレート「${conflict.title}」の URL と重なります。` : `「${conflict.title}」と同じ URL です。` });
-  if (!problems.length && change.action === "update" && page && page.title === change.title && page.path === change.path) problems.push({ field: "change", message: "ページ名か URL パスを変更してください。" });
+  if (change.action === "update" && typeof change.name === "string") {
+    if (!change.name.trim()) problems.push({ field: "name", message: "ページ名を入力してください。" });
+    else if (change.name.length > 120) problems.push({ field: "name", message: "ページ名は120文字以内にしてください。" });
+    else if (/[\u0000-\u001f\u007f]/u.test(change.name)) problems.push({ field: "name", message: "ページ名に改行や制御文字は使えません。" });
+  }
+  const sameName = change.action !== "update" || change.name === undefined || (change.name ?? undefined) === page?.name;
+  if (!problems.length && change.action === "update" && page && page.title === change.title && page.path === change.path && sameName) problems.push({ field: "change", message: "ページ名・ページタイトル・URL パスのどれかを変更してください。" });
   return problems;
 }
 /** UI 補助の事前確認。ホストは applyPageChange でも同じ規則と予約パスを検査する。 */
@@ -911,7 +917,11 @@ export function normalizePageChange(value: unknown): EditorPageChange | undefine
   if (typeof title !== "string" || typeof path !== "string") return undefined;
   if (change.action === "create") return typeof change.siteId === "string" && typeof change.locale === "string" ? { action: "create", siteId: change.siteId, locale: change.locale, title, path } : undefined;
   if (change.action === "duplicate") { const source = normalizedTarget(change.source); return source && { action: "duplicate", source, title, path }; }
-  if (change.action === "update") { const target = normalizedTarget(change.target); return target && { action: "update", target, title, path }; }
+  if (change.action === "update") {
+    const target = normalizedTarget(change.target), name = change.name;
+    if (name !== undefined && name !== null && typeof name !== "string") return undefined;
+    return target && { action: "update", target, title, path, ...(name === undefined ? {} : { name }) };
+  }
   return undefined;
 }
 /** 要求と一致し、許可済みドメインの影響だけを持つ plan の複製を返す。 */

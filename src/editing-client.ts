@@ -222,22 +222,26 @@ export function parseEditingPageDocumentEnvelope(value: unknown): PageDocument {
     } as unknown as PageDocument;
   } catch { throw new EditingApiClientError("invalid_response"); }
 }
+/** ページ名（一覧に出す短い名前）。1〜120 文字、改行・制御文字なし。 */
+const validPageName = (value: unknown): value is string => typeof value === "string" && !!value.trim() && value.length <= 120 && !/[\u0000-\u001f\u007f]/u.test(value);
 function parseEditingCatalogPage(value: unknown, siteId: string): EditorPage {
   if (!plainRecord(value) || value.siteId !== siteId || typeof value.title !== "string" || !value.title.trim() || value.title.length > 300
+    || value.name !== undefined && !validPageName(value.name)
     || value.path !== undefined && (typeof value.path !== "string" || value.path.length > 300 || /[\u0000-\u001f\u007f]/u.test(value.path))
     || value.kind !== undefined && !["page", "template", "shared"].includes(String(value.kind))
     || value.visibility !== undefined && !["public", "private"].includes(String(value.visibility))
     || value.published !== undefined && typeof value.published !== "boolean") throw new EditingApiClientError("invalid_response");
   try {
     return { siteId, pageId: identifier(value.pageId, "$page.pageId"), locale: localeCode(value.locale, "$page.locale"), title: value.title,
-      ...(value.path === undefined ? {} : { path: value.path }), ...(value.kind === undefined ? {} : { kind: value.kind as NonNullable<EditorPage["kind"]> }),
+      ...(value.name === undefined ? {} : { name: value.name as string }), ...(value.path === undefined ? {} : { path: value.path }), ...(value.kind === undefined ? {} : { kind: value.kind as NonNullable<EditorPage["kind"]> }),
       ...(value.visibility === undefined ? {} : { visibility: value.visibility as NonNullable<EditorPage["visibility"]> }), ...(value.published === undefined ? {} : { published: value.published }) };
   } catch { throw new EditingApiClientError("invalid_response"); }
 }
 function normalizedManagementChange(value: EditorPageChange, siteId: string): Exclude<EditorPageChange, { action: "duplicate" }> {
   if (!plainRecord(value)) throw new TypeError("invalid page change");
   if (value.action === "create" && !exactKeys(value, ["action", "siteId", "locale", "title", "path"])) throw new TypeError("invalid page change");
-  if (value.action === "update" && (!exactKeys(value, ["action", "target", "title", "path"]) || !plainRecord(value.target)
+  if (value.action === "update" && (!(exactKeys(value, ["action", "target", "title", "path"]) || exactKeys(value, ["action", "target", "title", "path", "name"]))
+    || value.name !== undefined && value.name !== null && !validPageName(value.name) || !plainRecord(value.target)
     || !exactKeys(value.target, ["siteId", "pageId", "locale"]))) throw new TypeError("invalid page change");
   if (value.action === "visibility" && (!exactKeys(value, ["action", "target", "visibility"]) || !plainRecord(value.target)
     || !exactKeys(value.target, ["siteId", "pageId", "locale"]))) throw new TypeError("invalid page change");

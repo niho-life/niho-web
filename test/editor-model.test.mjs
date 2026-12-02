@@ -247,6 +247,12 @@ test("page changes are checked for title, path, conflicts, host-owned kinds and 
   assert.equal(checkPageChange({ action: "create", siteId: "demo", locale: "ja-JP", title: "新しいページ", path: "/new" }, pages, site), undefined);
   assert.equal(checkPageChange({ action: "update", target: target("about"), title: "会社概要", path: "/about" }, pages, site), undefined);
   assert.match(checkPageChange({ action: "update", target: target("about"), title: "私たちについて", path: "/about" }, pages, site), /変更してください/);
+  // ページ名（一覧の短い名前）だけを変える・外すのも変更。空白・改行・長すぎる名前は拒否する。
+  assert.equal(checkPageChange({ action: "update", target: target("about"), title: "私たちについて", path: "/about", name: "会社" }, pages, site), undefined);
+  assert.match(checkPageChange({ action: "update", target: target("about"), title: "私たちについて", path: "/about", name: null }, pages, site), /変更してください/, "no name to clear");
+  assert.equal(checkPageChange({ action: "update", target: target("about"), title: "私たちについて", path: "/about", name: null }, pages.map((page) => page.pageId === "about" ? { ...page, name: "会社" } : page), site), undefined);
+  assert.match(checkPageChange({ action: "update", target: target("about"), title: "私たちについて", path: "/about", name: "改行\nあり" }, pages, site), /改行/);
+  assert.match(checkPageChange({ action: "update", target: target("about"), title: "私たちについて", path: "/about", name: "あ".repeat(121) }, pages, site), /120文字/);
   assert.match(checkPageChange({ action: "create", siteId: "demo", locale: "ja-JP", title: "重複", path: "/about" }, pages, site), /「私たちについて」と同じ URL/);
   assert.match(checkPageChange({ action: "duplicate", source: target("about"), title: "体験", path: "/experiences/kayak" }, pages, site), /テンプレート「体験詳細」/);
   assert.match(checkPageChange({ action: "create", siteId: "demo", locale: "ja-JP", title: "大文字", path: "/About" }, pages, site), /半角英小文字/);

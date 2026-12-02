@@ -14,6 +14,7 @@ import { editorCss, historyCss, pagesCss } from "./editor-style.js";
 import { styleEditorCss } from "./editor-style-css.js";
 import { Field } from "./editor-fields.js";
 import { StyleInspector, type InspectorTab } from "./editor-style-inspector.js";
+import { pageDisplayName } from "./pages.js";
 import { nodeDeclarationsAt, styleWriteOperations, type StylePlanValues } from "./style-cascade.js";
 import { SharedStyleLibrary, sharedTokenReason } from "./editor-shared-styles.js";
 import { detachRemovedSiteStyles, parseSiteStyles, resolveComponentStyles, resolvePageStyles, resolvePageStylesForEditor, type SiteStyles } from "./site-styles.js";
@@ -1896,7 +1897,7 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
   }, [rawDocument, document, masterId, activeSiteStyles]);
   const names = useMemo(() => new Map(libraryPresent?.components.map((component) => [component.id, component.name] as const)), [libraryPresent]);
   const layerLabels = useMemo(() => ({ blocks: Object.fromEntries(Object.entries(blocks).map(([id, block]) => [id, block.label ?? "コンポーネント"])), components: names }), [blocks, names]);
-  const pageDocument = session?.history.present, pageTitle = session ? pages.find((page) => sameTarget(page, session.target))?.title ?? session.history.present.title : undefined;
+  const pageDocument = session?.history.present, pageTitle = session ? (() => { const entry = pages.find((page) => sameTarget(page, session.target)); return entry ? pageDisplayName(entry) : session.history.present.title; })() : undefined;
   const usageSummary = useMemo(() => libraryPresent && summarizeUsage(usage, session && pageDocument && pageTitle !== undefined ? { target: session.target, title: pageTitle, counts: componentUsage(pageDocument, libraryPresent) } : undefined, libraryPresent, pages),
     [usage, session?.target, pageDocument, pageTitle, libraryPresent, pages]);
   const masterComponent = masterId ? libraryPresent?.components.find((component) => component.id === masterId) : undefined;
@@ -2456,7 +2457,7 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
   const activeHistory = masterId ? library?.history : session?.history;
   // 「公開」は確認なしで反映するので、押す前に対象のページと言語をボタンの近くに出す（#678）。
   const publishTargetPage = session && !targetMode && !masterId && !isSiteComponent ? pages.find((entry) => sameTarget(entry, session.target)) : undefined;
-  const publishTarget = publishTargetPage && session ? `公開の対象: ${publishTargetPage.title || "無題のページ"}（${localeName(session.target.locale)}${publishTargetPage.path ? `・${publishTargetPage.path}` : ""}）` : undefined;
+  const publishTarget = publishTargetPage && session ? `公開の対象: ${pageDisplayName(publishTargetPage) || "無題のページ"}（${localeName(session.target.locale)}${publishTargetPage.path ? `・${publishTargetPage.path}` : ""}）` : undefined;
   const publishHold = siteSettings.dirty || siteSettings.busy ? "サイト設定を保存してから公開を確認してください。" : libraryDirty ? "コンポーネントの変更を保存してから公開を確認してください。" : masterId ? "ページに戻ってから公開を確認してください。" : session?.hasSavedDraft === false ? "文字や画像を編集し、下書きを保存してから公開・復元を確認してください。" : undefined;
   const rawSelected = document && selection ? nodeAt(document, selection) : undefined;
   const rawSelectedOwner = document && rawSelected?.type === "text" && selection && selection.length > 1 ? nodeAt(document, selection.slice(0, -1)) : rawSelected;
@@ -2483,7 +2484,7 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
     return ["row", "row-reverse", "column", "column-reverse"].includes(String(value)) ? String(value) : "row";
   })();
   // 左上の文脈: サイト / 開いているもの（ページ・コンポーネント）と、そのパスか種類。常に現在地が分かるようにする。
-  const contextSite = site?.name ?? "サイト", contextTitle = masterComponent?.name ?? page?.title ?? session?.history.present.title ?? "ページ編集";
+  const contextSite = site?.name ?? "サイト", contextTitle = masterComponent?.name ?? (page ? pageDisplayName(page) : undefined) ?? session?.history.present.title ?? "ページ編集";
   const contextDetail = masterComponent ? "コンポーネント本体" : isSiteComponent ? "サイト全体のコンポーネント" : page?.path ?? (page?.kind === "template" ? "テンプレート" : "");
   const localizationError = localization.supported && !localizationReady && (localization.siteState === "error" || localization.pageState === "error")
     ? "言語設定または翻訳状態を確認できません。編集内容を保持したまま停止しています。再試行してください。" : "";
@@ -2847,7 +2848,7 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
     </Dialog>}
     {componentDialog && libraryPresent && <Dialog name={componentDialogTitle(componentDialog)} dismiss={() => setComponentDialog(null)}>
       <ComponentDialogBody dialog={componentDialog} library={libraryPresent} cancel={() => setComponentDialog(null)} submit={(values) => submitComponentDialog(componentDialog, values)} notice={componentDialogNotice} /></Dialog>}
-    {pageChange && site && pageOperations && <PageChangeDialog pathEditable={adapter.pagePathEditable ?? true} start={pageChange} site={site} pages={pages} locale={session?.target.locale ?? pages[0]?.locale ?? siteSettings.settings?.locale ?? "ja"}
+    {pageChange && site && pageOperations && <PageChangeDialog pathEditable={adapter.pagePathEditable ?? true} nameEditable={adapter.pageNameEditable ?? false} start={pageChange} site={site} pages={pages} locale={session?.target.locale ?? pages[0]?.locale ?? siteSettings.settings?.locale ?? "ja"}
       {...(adapter.changePageNow ? {
         direct: adapter.changePageNow,
         ...(session && pageChange.action !== "create" && sameTarget(session.target, pageChange.page) ? { directVersion: session.version } : {})
