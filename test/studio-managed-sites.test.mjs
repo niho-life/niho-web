@@ -4077,6 +4077,74 @@ testWithD1("a Japanese detail template removes the English generic CMS details o
   assert.doesNotMatch(sitemap, /\/en\/cms/u);
 });
 
+testWithD1("an English list leaves out items whose English detail template is private, and shows them once it is public (#780)", async (t) => {
+  const h = await fixture(t, { cms: true }), site = await cmsSite(h, "list-without-english-detail");
+  const target = { projectId: site.projectId, siteId: site.siteId, verificationOrigin: h.env.PUBLIC_SITES_PREVIEW_ORIGIN };
+  const schema = await site.read("cms.schema.read");
+  const collection = schema.collections[0];
+  const field = (key) => collection.fields.find((entry) => entry.key === key).fieldId;
+  const origin = "https://migration-english-list.example.test", siteId = "fixture-english-list";
+  const document = (pageId, locale, title, nodes = []) => ({ document: { schemaVersion: 1, siteId, pageId, locale, revision: 1, title, tokens: {}, body: nodes } });
+  const component = (block) => [{ type: "component", id: "cms", block, props: {} }];
+  const template = (pageId, locale) => ({ ...document(pageId, locale, "記事", component("KamakuraCmsDetail")),
+    sourceBlocks: { KamakuraCmsDetail: { props: {} } }, replacements: [{ nodeId: "cms", kind: "cms-detail",
+      body: [{ type: "element", id: "story-title", tag: "h1", children: [] }],
+      binding: { collectionId: collection.id, slugFieldId: collection.slugField, fields: [{ nodeId: "story-title", fieldId: field("title"), target: "text" }] } }] });
+  // 英語のトップに、英語の記事の詳細へリンクする一覧を置く。
+  const englishHome = { ...document("home-source", "en", "Home", component("KamakuraCmsList")), sourceBlocks: { KamakuraCmsList: { props: {} } },
+    replacements: [{ nodeId: "cms", kind: "cms-list", body: [{ type: "element", id: "card", tag: "article", children: [
+      { type: "element", id: "card-link", tag: "a", attrs: { href: "/en/stories" }, children: [{ type: "text", text: "Story" }] }] }],
+      binding: { templateNodeId: "card", collectionId: collection.id, limit: 6, noindexWhenEmpty: true, fields: [
+        { nodeId: "card-link", fieldId: field("title"), target: "text" }, { nodeId: "card-link", fieldId: collection.slugField, target: "detail-link", path: "/en/stories" }] } }] };
+  const page = (path, locale, sourcePageId, version, visibility = "public") => ({ sourceUrl: origin + path, sourcePageId, path, locale, visibility,
+    published: version, draft: version });
+  const title = { [field("title")]: { value: "Story in English", reviewed: true } };
+  const itemValues = { title: "記事", slug: "story", body: "本文" };
+  // 記事の詳細テンプレートは、日本語は公開、英語は非公開。
+  const source = { formatVersion: 1, origin, siteId, locale: "ja", assets: [], assetVariants: [],
+    pages: [page("/", "ja", "home-source", document("home-source", "ja", "Home")), page("/en", "en", "home-source", englishHome),
+      page("/stories", "ja", "stories-source", template("stories-source", "ja")),
+      page("/en/stories", "en", "stories-en-source", template("stories-en-source", "en"), "private")],
+    cms: { schema: { ...schema, siteId }, items: [{ collectionId: collection.id, itemId: "story", published: itemValues, draft: itemValues,
+      translations: { targetLocale: "en", published: title, draft: title } }] },
+    redirects: [], scheduled: [] };
+  const bytes = Buffer.from(JSON.stringify(source));
+  const prepared = await prepareKamakuraSiteImport(bytes, createHash("sha256").update(bytes).digest("hex"), target);
+  await applyKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, h.ownerToken, h.fetch);
+  await finalizeKamakuraSiteImport(prepared, MANAGEMENT_ORIGIN, h.ownerToken, h.fetch);
+  const lookup = (path) => publishedSiteRequest(new Request(`${target.verificationOrigin}/s/list-without-english-detail${path}`,
+    { headers: { "Cache-Control": "no-cache" } }), h.env);
+
+  const renders = observeRenders(t);
+  const hidden = await publishSite(h.send, site.siteId);
+  assert.equal(hidden.status, "released");
+  assert.deepEqual(hidden.warnings.filter(({ code }) => code === "broken-internal-link"), []);
+  const hiddenHome = await (await lookup("/en")).text();
+  assert.doesNotMatch(hiddenHome, /Story in English|\/en\/stories\/story/u, "the English item without an English detail page is not listed");
+  assert.match(hiddenHome, /name="robots" content="noindex, nofollow"/u, "the list counts as empty after leaving the item out");
+  assert.equal((await lookup("/en/stories/story")).status, 404);
+  assert.equal((await lookup("/stories/story")).status, 200);
+  // 取込の後の最初の公開の記録がそろうまで、もう1回公開する。以後は入力の変わった route だけを描く。
+  assert.equal((await publishSite(h.send, site.siteId)).status, "released");
+  renders.take();
+
+  // 英語のテンプレートを公開すると、一覧のページも描き直して英語の記事を出す。
+  const api = "/api/projects/" + site.projectId + "/sites/" + site.siteId + "/editor";
+  const browser = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, api + path, input);
+  const englishTemplate = prepared.mapping.pages.find(({ path }) => path === "/en/stories").pageId;
+  await pageChange(browser, { action: "visibility", target: { siteId: site.siteId, pageId: englishTemplate, locale: "en" }, visibility: "public" });
+  const shown = await publishSite(h.send, site.siteId);
+  assert.equal(shown.status, "released");
+  const drawn = renders.take();
+  assert.ok(drawn.includes("/en"), "the English home is drawn again when its item gains a detail page");
+  assert.equal(drawn.includes("/"), false, "a page without the list is not drawn again");
+  assert.deepEqual(shown.warnings.filter(({ code }) => code === "broken-internal-link"), []);
+  const shownHome = await (await lookup("/en")).text();
+  assert.match(shownHome, /href="[^"]*\/en\/stories\/story"[^>]*>Story in English</u);
+  assert.match(shownHome, /name="robots" content="index, follow"/u);
+  assert.equal((await lookup("/en/stories/story")).status, 200);
+});
+
 testWithD1("Studio CMS public routes preserve uppercase slug segments", async (t) => {
   const h = await fixture(t, { cms: true }), site = await cmsSite(h, "uppercase-cms-route");
   const { schemaRevision } = await site.read("cms.schema.read");

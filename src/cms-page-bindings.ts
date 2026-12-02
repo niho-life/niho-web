@@ -102,8 +102,18 @@ export type CmsPageBindingRead = { readonly kind: "schema" } | { readonly kind: 
 export type CmsPageBindingSource = { readonly schema: CmsSchema; readonly items: readonly (CmsItemRevision & CmsReleaseItemTimes)[];
   readonly onRead?: (read: CmsPageBindingRead) => void;
   /** 一覧に並べた項目（「もっとみる」で隠す項目を含む）。公開は一覧の更新日時に使う。 */
-  readonly onList?: (items: readonly (CmsItemRevision & CmsReleaseItemTimes)[]) => void };
+  readonly onList?: (items: readonly (CmsItemRevision & CmsReleaseItemTimes)[]) => void;
+  /**
+   * 項目の、この言語の詳細ページの path。null なら詳細ページが無く、詳細へリンクする（`detail-link` を持つ）一覧・参照の繰り返しに並べない。
+   * 省略時と undefined（決められない）は並べる。
+   */
+  readonly itemDetailPath?: (item: CmsItemRevision) => string | null | undefined };
 type Target = Pick<PageDocument, "siteId" | "pageId" | "locale">;
+/** 詳細へリンクする結び付けなら、詳細ページの無い項目を除く関数（#780）。 */
+function detailPageFilter(fields: readonly CmsPageFieldBinding[], itemDetailPath: CmsPageBindingSource["itemDetailPath"]) {
+  return itemDetailPath && fields.some(({ target }) => target === "detail-link")
+    ? (item: CmsItemRevision) => itemDetailPath(item) !== null : undefined;
+}
 
 export function matchesCmsPageDetailItem(detail: CmsPageDetailBinding, item: Pick<CmsItemRevision, "collectionId" | "values">): boolean {
   if (item.collectionId !== detail.collectionId) return false;
@@ -492,15 +502,18 @@ type ProjectionOptions = { readonly detail?: DetailSelection; readonly blocks?: 
   readonly richTextText?: (value: string) => string; readonly listItemRevisions?: readonly Pick<CmsItemRevision, "collectionId" | "itemId" | "revision">[] };
 
 function listItems(list: CmsPageListBinding, items: readonly CmsItemRevision[], schema: CmsSchema, current?: CmsItemRevision,
-  onRead?: CmsPageBindingSource["onRead"]): CmsItemRevision[] {
+  source?: Pick<CmsPageBindingSource, "onRead" | "itemDetailPath">): CmsItemRevision[] {
   const { filter } = list;
   const currentFilter = !!filter && "includes" in filter && typeof filter.includes === "object";
   // 表示中の項目が要る一覧は、詳細が無ければ何も出さない（保存時の検証で通常は起きない）。
   if (!current && (currentFilter || list.excludeCurrent)) return [];
-  onRead?.({ kind: "collection", collectionId: list.collectionId });
+  source?.onRead?.({ kind: "collection", collectionId: list.collectionId });
+  // 件数の上限・「もっとみる」・0件の noindex は、詳細ページの無い項目を除いた後の項目に掛かる。
+  const linked = detailPageFilter(list.fields, source?.itemDetailPath);
   const selected = items.filter((item) => {
     if (item.collectionId !== list.collectionId) return false;
     if (list.excludeCurrent && current && item.itemId === current.itemId) return false;
+    if (linked && !linked(item)) return false;
     if (!filter) return true;
     const value = item.values[filter.fieldId];
     if ("includes" in filter) return Array.isArray(value) && value.includes(typeof filter.includes === "object" ? current!.itemId : filter.includes);
@@ -676,16 +689,18 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
     const field = parent?.fields.find(({ fieldId }) => fieldId === reference.fieldId);
     const ids = item.values[reference.fieldId];
     if (field?.type !== "reference" || !Array.isArray(ids)) return [];
+    const linked = detailPageFilter(reference.fields, source.itemDetailPath);
     return ids.flatMap((id) => {
       if (typeof id !== "string") return [];
       onRead?.({ kind: "item", collectionId: field.collectionId, itemId: id });
-      return itemsByKey.get(cmsItemKey({ collectionId: field.collectionId, itemId: id })) ?? [];
+      const entry = itemsByKey.get(cmsItemKey({ collectionId: field.collectionId, itemId: id }));
+      return entry && (!linked || linked(entry)) ? [entry] : [];
     });
   };
   function directListItemCount(node: PageNode): number {
     if (node.type !== "element" || node.tag !== "li") return 0;
     const list = lists.get(node.id);
-    return list ? listItems(list, listItemsSource, schema, detailItem, onRead).length : 1;
+    return list ? listItems(list, listItemsSource, schema, detailItem, source).length : 1;
   }
   function setOrderedListItemValue(node: PageNode, value: number): PageNode {
     return node.type === "element" && node.tag === "li" ? { ...node, attrs: { ...(node.attrs ?? {}), value } } : node;
@@ -792,7 +807,7 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
       if (reference) return referencedItems(item!, reference).flatMap((entry) => project([node], entry, reference.fields, new Map(), undefined, parent));
       const list = node.type === "element" ? lists.get(node.id) : undefined;
       if (!list) return [projectNode(node, item, fields, repeated, references)];
-      const entries = listItems(list, listItemsSource, schema, detailItem, onRead);
+      const entries = listItems(list, listItemsSource, schema, detailItem, source);
       source.onList?.(entries);
       if (list.noindexWhenEmpty && !entries.length) emptyList = true;
       const visible = entries.slice(0, list.limit).map((entry) => projectNode(node, entry, list.fields, new Map(), list.references));

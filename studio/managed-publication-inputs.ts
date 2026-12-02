@@ -97,6 +97,8 @@ export type PublicationSources = {
   readonly snapshots?: readonly CmsReleaseSnapshot[];
   /** CMS の汎用 route の公開 path。出さない route は null。 */
   readonly cmsRoute?: (locale: string, kind: CmsRouteKind, collectionId?: string, itemId?: string) => string | null;
+  /** CMS の項目の、その言語の詳細ページ（テンプレートか汎用の詳細）の公開 path。無ければ null（`prepareManagedCmsStaticRoutes` の `itemDetailPath`）。 */
+  readonly cmsItemDetailPath?: (locale: string, collectionId: string, itemId: string) => string | null;
 };
 
 export const publicationPageKey = (pageId: string, locale: string) => `${pageId}\u0000${locale}`;
@@ -110,7 +112,7 @@ export const PAGE_ROUTE_INPUTS = ["renderer", "base", "site", "policy", "styles"
 export const CMS_ROUTE_INPUTS = ["renderer", "base", "site", "policy"] as const;
 
 /** route の CMS の release から読む入力。digest は、その route が今使う release で計算する。 */
-const RELEASE_INPUTS = new Set(["cms-schema", "cms-item", "cms-list", "cms-slug", "cms-asset", "cms-asset-url"]);
+const RELEASE_INPUTS = new Set(["cms-schema", "cms-item", "cms-list", "cms-slug", "cms-asset", "cms-asset-url", "cms-detail"]);
 
 /** キーを並べた JSON。同じ値は同じ文字列になる。 */
 function canonical(value: unknown): string {
@@ -280,6 +282,11 @@ export class PublicationInputs {
       }
       case "cms-asset": return hash(index.assets.get(rest) ?? null);
       case "cms-asset-url": return hash(index.assetUrls.get(rest) ?? []);
+      // collection の項目ごとの詳細ページ。テンプレートの公開・非公開で変わり、詳細へリンクする一覧を描き直す（#780）。
+      case "cms-detail": {
+        const detailPath = sources.cmsItemDetailPath;
+        return detailPath ? hash((index.collections.get(rest) ?? []).map((item) => [item.itemId, detailPath(snapshot.locale, rest, item.itemId)])) : "absent";
+      }
     }
     return `unknown:${crypto.randomUUID()}`;
   }
@@ -443,13 +450,18 @@ export class RouteReader {
 
   /** 結び付けの解決に渡す release。読んだ項目・一覧を記録する。 */
   cmsSource(): CmsPageBindingSource {
-    const snapshot = this.requireSnapshot();
+    const snapshot = this.requireSnapshot(), detailPath = this.sources.cmsItemDetailPath;
     return { schema: snapshot.schema, items: snapshot.items, onRead: (read: CmsPageBindingRead) => {
       if (read.kind === "schema") this.read("cms-schema");
       else if (read.kind === "collection") this.read(`cms-list:${read.collectionId}`);
       else if (read.kind === "slug") this.read(`cms-slug:${read.collectionId}:${read.fieldId}:${read.slug}`);
       else this.read(`cms-item:${read.collectionId}:${read.itemId}`);
-    }, onList: (items) => { this.listed.push(...items as readonly CmsEntry[]); } };
+    }, onList: (items) => { this.listed.push(...items as readonly CmsEntry[]); },
+    // CMS の汎用 route を作らない公開（取込のページ反映）では決められないので、項目を外さない。記録は残し、次の公開で描き直す。
+    itemDetailPath: (item) => {
+      this.read(`cms-detail:${item.collectionId}`);
+      return detailPath ? detailPath(snapshot.locale, item.collectionId, item.itemId) : undefined;
+    } };
   }
 
   cmsSchema(): CmsReleaseSnapshot["schema"] {

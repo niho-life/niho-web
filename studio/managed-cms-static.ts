@@ -220,16 +220,28 @@ export async function prepareManagedCmsStaticRoutes(input: {
   const detailPath = (locale: string, collectionId?: string, itemId?: string) => collectionId && itemId
     ? detail?.items.get(managedCmsItemRouteKey(locale, collectionId, itemId)) : undefined;
   const templatedIn = (locale: string, collectionId: string) => detail?.collections.has(managedCmsCollectionKey(locale, collectionId)) ?? false;
-  // 汎用の詳細を残す項目。テンプレートのある言語では絞り込みに入らない項目だけ。どこかの言語でテンプレートを使う collection は、
-  // テンプレートの無い（非公開の）言語では汎用の詳細を出さない（#776）。
-  const genericItem = (locale: string, collectionId: string, itemId: string) => templatedIn(locale, collectionId)
-    ? !detailPath(locale, collectionId, itemId) : !input.snapshots.some((other) => templatedIn(other.locale, collectionId));
-  // 一覧は汎用の詳細へ案内する。その言語にテンプレートがあるか、案内する汎用の詳細が1件も無ければ出さない（空の一覧を index させない）。
-  const genericItems = (snapshot: CmsReleaseSnapshot, collectionId?: string) => snapshot.items.some((item) => item.path
-    && (collectionId === undefined || item.collectionId === collectionId) && genericItem(snapshot.locale, item.collectionId, item.itemId));
-  const listed = (snapshot: CmsReleaseSnapshot, collectionId: string) => !templatedIn(snapshot.locale, collectionId) && genericItems(snapshot, collectionId);
   const routeKey = (locale: string, kind: CmsRouteKind, collectionId = "", itemId = "") => [locale, kind, collectionId, itemId].join("\u0000");
   const candidateKeys = new Set(candidates.flatMap(({ routes }) => routes.map((route) => routeKey(route.locale, route.kind, route.collectionId, route.itemId))));
+  const byLocale = new Map(input.snapshots.map((snapshot) => [snapshot.locale, snapshot]));
+  /**
+   * 項目の、その言語の詳細ページの公開 path。詳細テンプレートが表せばその URL、無ければ汎用の詳細の URL、どちらも無ければ null。
+   * どこかの言語でテンプレートを使う collection は、テンプレートの無い（非公開の）言語では汎用の詳細を出さない（#776）。
+   * 汎用 route と、ページの CMS の一覧（#780）の両方が、これだけで項目の詳細ページの有無を決める。
+   */
+  const itemDetailPath = (locale: string, collectionId: string, itemId: string): string | null => {
+    const template = detailPath(locale, collectionId, itemId);
+    if (template) return template;
+    if (!templatedIn(locale, collectionId) && input.snapshots.some((other) => templatedIn(other.locale, collectionId))) return null;
+    const snapshot = byLocale.get(locale);
+    return snapshot && candidateKeys.has(routeKey(locale, "item", collectionId, itemId)) ? routePath(snapshot, "item", collectionId, itemId) : null;
+  };
+  // 汎用の詳細を残す項目。詳細ページがテンプレートではない項目（テンプレートのある言語では、その絞り込みに入らない項目）。
+  const genericItem = (locale: string, collectionId: string, itemId: string) => !detailPath(locale, collectionId, itemId)
+    && itemDetailPath(locale, collectionId, itemId) !== null;
+  // 一覧は汎用の詳細へ案内する。その言語にテンプレートがあるか、案内する汎用の詳細が1件も無ければ出さない（空の一覧を index させない）。
+  const genericItems = (snapshot: CmsReleaseSnapshot, collectionId?: string) => snapshot.items.some((item) =>
+    (collectionId === undefined || item.collectionId === collectionId) && genericItem(snapshot.locale, item.collectionId, item.itemId));
+  const listed = (snapshot: CmsReleaseSnapshot, collectionId: string) => !templatedIn(snapshot.locale, collectionId) && genericItems(snapshot, collectionId);
   // CMS の入口は、一覧を持てる collection をすべて詳細テンプレートに譲ったときは出さない。
   const served = (snapshot: CmsReleaseSnapshot, kind: CmsRouteKind, collectionId?: string, itemId?: string): boolean => {
     if (!candidateKeys.has(routeKey(snapshot.locale, kind, collectionId, itemId))) return false;
@@ -239,7 +251,6 @@ export async function prepareManagedCmsStaticRoutes(input: {
     const lists = snapshot.schema.collections.filter(({ pathPrefix }) => pathPrefix !== null);
     return lists.length ? lists.some(({ id }) => served(snapshot, "list", id)) : genericItems(snapshot);
   };
-  const byLocale = new Map(input.snapshots.map((snapshot) => [snapshot.locale, snapshot]));
   /** 公開後の、CMS の汎用 route の公開 path。出さない route は null。 */
   const route = (locale: string, kind: CmsRouteKind, collectionId?: string, itemId?: string): string | null => {
     const snapshot = byLocale.get(locale);
@@ -281,5 +292,5 @@ export async function prepareManagedCmsStaticRoutes(input: {
   const routeKeys = all.map(({ candidate: { pageId, locale } }) => ({ pageId, locale }));
   /** 汎用 route のパス。前回の公開で同じパスに作った転送は、今回の `redirects` で置き換える。 */
   const staticPaths = new Set(all.map(({ candidate }) => candidate.path));
-  return { snapshots: input.snapshots, routes, render, route, renderRoutes, pages, routeKeys, redirects, staticPaths };
+  return { snapshots: input.snapshots, routes, render, route, itemDetailPath, renderRoutes, pages, routeKeys, redirects, staticPaths };
 }
