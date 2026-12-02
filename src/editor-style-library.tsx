@@ -26,10 +26,10 @@ export type StyleLibraryProps = {
   select: (path: NodePath) => void;
   disabled: boolean;
   breakpoints?: readonly EditorBreakpoint[] | undefined;
-  /** 「選択中の要素に適用」で色を書き込む段。省略時は基本。 */
+  /** 「選択中の要素に適用」で色を書き込む段。省略時は基本。paintStyle を渡すホストでは使わない。 */
   breakpoint?: TierKey | undefined;
-  /** 「〜だけ」の編集中は次の段の開始幅。広い幅の見た目を保つ styleRange で書き込む。 */
-  until?: number | undefined;
+  /** 「選択中の要素に適用」の書込み。エディタは表示中の段の規則（style-cascade.ts）で書く。省略時は breakpoint の段へそのまま書く。 */
+  paintStyle?: ((property: StyleProperty, value: StyleValue) => string | undefined) | undefined;
   preview?: ((operation: EditorOperation | null) => void) | undefined;
   pending?: Pending | undefined;
   fieldKey?: string | undefined;
@@ -43,12 +43,14 @@ const defaultLabel = (node: PageNode) => node.type === "text" ? "テキスト" :
 const sizeText = (value: StyleValue | undefined, document: PageDocument) => { const resolved = resolveValue(document, value); return resolved === undefined ? "—" : typeof resolved === "number" ? `${resolved}px` : resolved; };
 
 /** 左レールの「スタイル」。共通カラー・テキストスタイル・その他の共通の値を props だけで編集する独立部品。 */
-export function StyleLibrary({ document, selection, apply, select, disabled, breakpoints = defaultBreakpoints, breakpoint = "base", until, preview, pending = noop, fieldKey = "library", nodeLabel = defaultLabel, scopeLabel, usageScope = "document", origins, onPromote, onRename, canPromote, readOnlyToken, reservedNames = [] }: StyleLibraryProps) {
+export function StyleLibrary({ document, selection, apply, select, disabled, breakpoints = defaultBreakpoints, breakpoint = "base", paintStyle, preview, pending = noop, fieldKey = "library", nodeLabel = defaultLabel, scopeLabel, usageScope = "document", origins, onPromote, onRename, canPromote, readOnlyToken, reservedNames = [] }: StyleLibraryProps) {
   const [tab, setTab] = useState<Tab>("color"), [open, setOpen] = useState<string | null>(null), [confirm, setConfirm] = useState(false), [problem, setProblem] = useState("");
   const selected = selection ? (() => { try { const node = nodeAt(document, selection); return node.type === "text" ? undefined : node; } catch { return undefined; } })() : undefined;
   const run = (operation: EditorOperation) => { const inheritedRemoval = (operation.type === "token" && !operation.token || operation.type === "textStyle" && !operation.style) && origins?.[`${operation.type}:${operation.name}`] === "サイト共通"; const error = inheritedRemoval ? "サイト共通の定義は「サイト共通」で削除してください。" : apply(operation); setProblem(error ?? ""); return error; };
-  const paint = (property: StyleProperty, name: string): EditorOperation => until === undefined ? { type: "styles", path: selection!, breakpoint, values: { [property]: { token: name } } }
-    : { type: "styleRange", path: selection!, breakpoint, until, values: { [property]: { token: name } } };
+  const paint = (property: StyleProperty, name: string) => {
+    if (!paintStyle) return run({ type: "styles", path: selection!, breakpoint, values: { [property]: { token: name } } });
+    const error = paintStyle(property, { token: name }); setProblem(error ?? ""); return error;
+  };
   const tokens = Object.entries(document.tokens), styles = Object.entries(document.textStyles ?? {});
   const colors = tokens.filter(([, token]) => token.type === "color"), others = tokens.filter(([, token]) => token.type !== "color");
   const usageCount = (count: number) => usageScope === "site" ? `定義内 ${count} か所` : `${count} か所`;
@@ -116,8 +118,8 @@ export function StyleLibrary({ document, selection, apply, select, disabled, bre
       {count > 0 && !reason && <p className="e-help e-reach">{usageCount(count)}に反映されます</p>}
       {usageList(usage.nodes, [...new Set(usage.textStyles.map((entry) => `テキストスタイル『${document.textStyles?.[entry.name]?.label ?? entry.name}』`))])}
       {selected && token.type === "color" && <div className="e-actions">
-        <button type="button" className="e-small" disabled={disabled} onClick={() => run(paint("color", name))}>選択中の要素の文字色に適用</button>
-        <button type="button" className="e-small" disabled={disabled} onClick={() => run(paint("backgroundColor", name))}>背景色に適用</button></div>}
+        <button type="button" className="e-small" disabled={disabled} onClick={() => paint("color", name)}>選択中の要素の文字色に適用</button>
+        <button type="button" className="e-small" disabled={disabled} onClick={() => paint("backgroundColor", name)}>背景色に適用</button></div>}
       {!reason && removal(count, token.type === "color" ? "カラー" : "値", { type: "token", name, token: undefined })}
     </div>;
   }
