@@ -250,6 +250,21 @@ test("dashboard members are read-only with roles, host fallback, empty, unavaila
   } finally { await app.cleanup(); }
 });
 
+test("dashboard shows the host member management in Members and hands it the read-only list for people who cannot manage", async () => {
+  const selected = project();
+  let manage = true;
+  const membersContent = (list) => manage ? createElement("div", { id: "host-members" }, createElement("button", { type: "button" }, "メンバーを招待")) : createElement("div", { id: "host-readonly" }, list);
+  const app = await setup(ProjectDashboard, { project: selected, adapter: dashboardAdapter(async () => dashboard(selected)), membersContent, settingsContent: createElement("p", { id: "settings-body" }, "設定") });
+  try {
+    await click("メンバー");
+    assert.ok(document.querySelector(".pv-members-content #host-members")); assert.ok(button("メンバーを招待"));
+    assert.equal(button("プロジェクト設定を開く"), undefined, "招待のためにプロジェクト設定へ移らない");
+    manage = false; await app.rerender({ membersContent: (list) => membersContent(list) });
+    assert.ok(document.querySelector("#host-readonly .pv-members"), "管理できない人には読み取り専用の一覧を出す");
+    assert.ok(document.body.textContent.includes("メンバー（1名）")); assert.equal(document.body.textContent.includes("プロジェクト設定で行います"), false);
+  } finally { await app.cleanup(); }
+});
+
 test("dashboard shows host site views as top tabs and project settings content in Home", async () => {
   const selected = project(), changes = [];
   const siteViews = [{ id: "cms", label: "CMS", content: createElement("p", { id: "cms-body" }, "CMS の中身"), actions: createElement("a", { id: "cms-action", href: "#legacy" }, "旧画面") }, { id: "translations", label: "翻訳", content: createElement("p", { id: "translations-body" }, "翻訳の中身") }];
