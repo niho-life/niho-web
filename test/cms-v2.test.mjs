@@ -135,6 +135,34 @@ test("CMS page projection filters single selects and resolves only approved asse
   assert.throws(() => resolveCmsPageBindings(page, invalid, { schema: model, items: [article] }), /フィールド/u);
 });
 
+test("CMS image fields fill an empty alt with the item title and keep authored or decorative alt text", () => {
+  const model = schema(), pageId = "articles", cover = { provider: "cms-fixture", id: "cover-1" };
+  const item = (id, values) => parseCmsItemRevision({ ...post, itemId: id, siteId, schemaRevision: model.schemaRevision, revision: "rev-" + id,
+    values: { "field-title": "  鎌倉の\n記事 ", "field-slug": id, ...values } }, model);
+  const page = parsePageDocument({ schemaVersion: 1, siteId, pageId, locale, revision: 1, title: "Stories", tokens: {}, body: [
+    { type: "element", tag: "article", id: "story", children: [
+      { type: "element", tag: "img", id: "story-cover", attrs: { src: "/fallback.png", alt: "" }, children: [] },
+      { type: "element", tag: "img", id: "story-badge", attrs: { src: "/badge.svg", alt: "" }, children: [] },
+      { type: "element", tag: "img", id: "story-named", attrs: { src: "/named.png", alt: "作者が書いた説明" }, children: [] }
+    ] }
+  ] });
+  const bindings = { schemaVersion: 1, siteId, pageId, locale, lists: [{ templateNodeId: "story", collectionId: "posts", limit: 10, fields: [
+    { nodeId: "story-cover", target: "image", fieldId: "field-cover" }, { nodeId: "story-named", target: "image", fieldId: "field-cover" }
+  ] }] };
+  const projected = resolveCmsPageBindings(page, bindings, { schema: model, items: [item("with-cover", { "field-cover": cover }), item("without-cover", {})] });
+  const alts = projected.body.map((card) => card.children.map((image) => image.attrs.alt));
+  assert.deepEqual(alts, [["鎌倉の 記事", "", "作者が書いた説明"], ["", "", "作者が書いた説明"]],
+    "only a bound image with a value takes the title; decorative images and authored alt text stay as they are");
+
+  // alt の結び付けが画像の後にあっても、すべての結び付けの後で判定する。値のある alt はそのまま。
+  const ordered = structuredClone(bindings);
+  ordered.lists[0].fields.push({ nodeId: "story-cover", target: "attribute", attribute: "alt", fieldId: "field-summary" });
+  const altFrom = (summary) => resolveCmsPageBindings(page, ordered, { schema: model,
+    items: [item("ordered", { "field-cover": cover, "field-summary": summary })] }).body[0].children[0].attrs.alt;
+  assert.equal(altFrom(""), "鎌倉の 記事");
+  assert.equal(altFrom("写真の説明"), "写真の説明");
+});
+
 test("CMS list more keeps the first page visible and puts the remaining cards in an accessible disclosure", () => {
   const model = schema(), pageId = "articles";
   const item = (id) => parseCmsItemRevision({ ...post, itemId: id, siteId, schemaRevision: model.schemaRevision, revision: "rev-" + id,
