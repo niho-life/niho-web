@@ -8,10 +8,16 @@ import { test } from "node:test";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const publicDir = join(root, "studio", "dist", "public");
+const publicSitesDir = join(root, "studio", "dist", "public-sites");
 const fingerprint = (value) => createHash("sha256").update(value).digest("hex").slice(0, 12);
 
 test("Studio serves an index and entry assets whose paths change with their contents", () => {
   execFileSync(process.execPath, ["studio/build.mjs"], { cwd: root });
+  assert.deepEqual(
+    readFileSync(join(publicSitesDir, "studio-placeholder.svg")),
+    readFileSync(join(root, "studio", "public-sites-assets", "studio-placeholder.svg")),
+    "migrated pages can load the shared 1×1 placeholder at the public Site root"
+  );
   const indexNames = readdirSync(publicDir).filter((name) => /^index-[0-9a-f]{12}\.html$/u.test(name));
   assert.equal(indexNames.length, 1);
   const indexName = indexNames[0];
