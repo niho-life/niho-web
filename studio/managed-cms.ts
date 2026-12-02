@@ -125,8 +125,6 @@ async function publishRelease(store: CmsStore, mutation: Mutation, snapshot: Cms
   try {
     // 上限を超える release は保存しない。上限は公開の確定でもう一度確かめる。
     if (!store.releasedState(site, snapshot, change.at, storedBytes)) return error("quota_exceeded", 409);
-    await store.put(routeTableKey(site.siteId, snapshot.locale, snapshot.routeTable.revision), snapshot.routeTable);
-    await store.put(snapshotKey(site.siteId, snapshot.releaseId), snapshot);
     published = await publishCmsRelease(store, site, snapshot, { operation, at: change.at, storedBytes,
       receipt: { operationId, inputDigest, result: change.result }, revisions,
       ...(change.tokenHash === undefined ? {} : { tokenHash: change.tokenHash }) },

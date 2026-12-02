@@ -1972,6 +1972,9 @@ export async function publishCmsRelease(store: CmsStore, site: Site, next: CmsRe
     committed: [siteVersions],
     after: cmsCommit.after
   });
+  // release と URL 表は、公開物の準備と検証が通ってから保存する。公開できない入力（422）を繰り返しても、容量に数えない object を残さない。
+  await store.put(routeTableKey(siteId, next.locale, next.routeTable.revision), next.routeTable);
+  await store.put(snapshotKey(siteId, next.releaseId), next);
   const { committed, results } = await commitPublication(store, commit);
   // pointer と CMS の state は、同じ条件でそろって切り替わる。pointer が動かなければ、何も変えていない。
   if (!committed || !changed(results[commit.after])) return { status: "conflict" };

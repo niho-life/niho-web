@@ -5002,6 +5002,10 @@ testWithD1("GUI and CLI CMS publications finish in the request, replay by operat
   const clash = (await site.read("cms.items.save", { ...versioned(firstV3), values: values("Clash post", "clash") }, { headers: headers() })).item;
   const clashPlan = await releasePlan(site, f.schemaRevision, (await current()).releaseId, [clash, secondV2]);
   const stateBeforeInvalid = cmsState(), pointerBeforeInvalid = f.pointer(), ledgerBeforeInvalid = f.releases();
+  // 公開できない入力では、release と URL 表を保存しない（容量に数えない object を残さない）。
+  const releaseObjects = () => [...f.h.objects.keys()].filter((key) => key.startsWith(`sites/${site.siteId}/releases/`)
+    || key.startsWith(`sites/${site.siteId}/routes/`)).length;
+  const objectsBeforeInvalid = releaseObjects();
   const invalid = await body(await site.post("cms.release.apply", clashPlan), 422);
   assert.equal(invalid.error, "validation_failed");
   assert.equal(invalid.problems[0].code, "route");
@@ -5013,12 +5017,14 @@ testWithD1("GUI and CLI CMS publications finish in the request, replay by operat
   assert.equal(f.pointer(), pointerBeforeInvalid);
   assert.equal(f.releases(), ledgerBeforeInvalid);
   assert.equal(receipts(clashPlan.operationId), 0);
+  assert.equal(releaseObjects(), objectsBeforeInvalid, "a refused publication stores no release or route table");
   const cliInvalid = await body(await site.cli("POST", `cms.publish-now/posts/${clash.itemId}`,
     { expectedVersion: clash.revision, operationId: crypto.randomUUID() }), 422);
   assert.equal(cliInvalid.error, "validation_failed");
   assert.equal(cliInvalid.reason, invalid.reason);
   assert.deepEqual(cmsState(), stateBeforeInvalid);
   assert.equal(releaseJobs(), 0);
+  assert.equal(releaseObjects(), objectsBeforeInvalid);
 });
 
 test("the publication commit calls the after-publish hook once, only when the pointer switches", async () => {
