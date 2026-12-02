@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { DocumentValidationError, generatePageCss, pageScope, parsePageDocument } from "@niho/web/core";
+import { DocumentValidationError, generatePageCss, pageScopeKey, parsePageDocument } from "@niho/web/core";
 import { renderPageToHtml } from "@niho/web/server";
 
 const fixture = JSON.parse(readFileSync(new URL("../examples/page.json", import.meta.url), "utf8"));
@@ -27,12 +27,12 @@ test("old documents keep the same output shape and CSS", () => {
   assert.equal(Object.hasOwn(result, "textStyles"), false);
   assert.ok(Object.values(result.tokens).every((token) => !Object.hasOwn(token, "label")));
   assert.equal(JSON.stringify(result), JSON.stringify(input));
-  const scope = pageScope(input);
+  const scope = pageScopeKey(input);
   assert.equal(generatePageCss(input), [
-    `[data-nw-scope="${scope}"]{box-sizing:border-box;--nw-bodyFont:sans-serif;--nw-ink:#172d25;--nw-space:1.5rem;}`,
-    `[data-nw-scope="${scope}"] [data-nw-owner="${scope}"][data-nw-node]{box-sizing:border-box;}`,
-    `[data-nw-scope="${scope}"] [data-nw-owner="${scope}"][data-nw-node="hero"]{color:var(--nw-ink);display:flex;flex-direction:column;font-family:var(--nw-bodyFont);gap:16px;padding:var(--nw-space);}`,
-    `@media (min-width:768px){[data-nw-scope="${scope}"] [data-nw-owner="${scope}"][data-nw-node="hero"]{margin:0 auto;max-width:64rem;}}`
+    `[data-nw-key="${scope}"]{box-sizing:border-box;--nw-bodyFont:sans-serif;--nw-ink:#172d25;--nw-space:1.5rem;}`,
+    `[data-nw-key="${scope}"] [data-nw-owner="${scope}"][data-nw-node]{box-sizing:border-box;}`,
+    `[data-nw-key="${scope}"] [data-nw-owner="${scope}"][data-nw-node="hero"]{color:var(--nw-ink);display:flex;flex-direction:column;font-family:var(--nw-bodyFont);gap:16px;padding:var(--nw-space);}`,
+    `@media (min-width:768px){[data-nw-key="${scope}"] [data-nw-owner="${scope}"][data-nw-node="hero"]{margin:0 auto;max-width:64rem;}}`
   ].join("\n"));
 });
 
@@ -161,8 +161,8 @@ test("oversized lengths and stacking orders are rejected at unit specific limits
 });
 
 test("text style rules come before node rules, group their users and skip unused styles", () => {
-  const input = withStyles(), css = generatePageCss(input), scope = pageScope(input);
-  const node = (id) => `[data-nw-scope="${scope}"] [data-nw-owner="${scope}"][data-nw-node="${id}"]`;
+  const input = withStyles(), css = generatePageCss(input), scope = pageScopeKey(input);
+  const node = (id) => `[data-nw-key="${scope}"] [data-nw-owner="${scope}"][data-nw-node="${id}"]`;
   const heading = `${node("heading")},${node("lead")}{font-size:24px;font-weight:700;line-height:1.3;}`;
   const headingTablet = `@media (min-width:768px){${node("heading")},${node("lead")}{font-size:var(--nw-title);}}`;
   const body = `${node("link")}{font-size:16px;line-height:1.6;}`;

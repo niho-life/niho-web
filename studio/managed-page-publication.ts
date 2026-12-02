@@ -307,7 +307,7 @@ export async function renderManagedPage(input: {
   const frameOverlays = input.siteStyles?.frame?.[rendered.locale]?.overlays ?? [];
   const head = renderPageHead(metadata) + alternates + managedVerificationTags(policy.seo)
     + managedStructuredData(rendered, publicUrl, origin, siteName, policy.seo, detail, breadcrumb);
-  const renderOptions = { blankEmbeds: createBlankEmbedRegistry({ parentOrigin: origin, entries: [] }), assets: plan.assets,
+  const renderOptions = { blankEmbeds: createBlankEmbedRegistry({ parentOrigin: origin, entries: [], frameOrigins: policy.frameOrigins }), assets: plan.assets,
     imageHints: plan.imageHints,
     ...(input.siteStyles ? { siteStyles: input.siteStyles } : {}) };
   const body = frameRenderer

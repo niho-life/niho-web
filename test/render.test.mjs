@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { JSDOM } from "jsdom";
-import { createBlankEmbedRegistry, DocumentValidationError, pageScope, parsePageScope, PageRenderer as RootPageRenderer } from "@niho/web";
+import { createBlankEmbedRegistry, DocumentValidationError, pageScope, pageScopeKey, parsePageScope, PageRenderer as RootPageRenderer } from "@niho/web";
 import { PageRenderer, SitePageRenderer } from "@niho/web/react";
 import { renderPageToHtml, renderSitePageToHtml } from "@niho/web/server";
 import { generatePageCss } from "@niho/web/core";
@@ -17,10 +17,12 @@ test("React server rendering and Astro HTML helper produce the same initial cont
   assert.equal(RootPageRenderer, PageRenderer);
   assert.equal(html, renderToString(createElement(PageRenderer, { document: fixture })));
   assert.match(html, /<h1 data-nw-node="heading"[^>]*>海のそばで過ごす<\/h1>/);
-  assert.ok(html.includes(`data-nw-scope="${pageScope(fixture)}" lang="ja-JP"`));
+  // 根は元の scope 名（文書の識別子を戻せる）と、selector・owner に使う短い別名の両方を持つ。
+  assert.ok(html.includes(`data-nw-scope="${pageScope(fixture)}" data-nw-key="${pageScopeKey(fixture)}" lang="ja-JP"`));
   assert.deepEqual(parsePageScope(pageScope(fixture)), { siteId: fixture.siteId, pageId: fixture.pageId, locale: fixture.locale, revision: fixture.revision });
   assert.ok(html.includes("<style data-nw-style="));
-  assert.ok(html.includes(`data-nw-scope="${pageScope(fixture)}"] [data-nw-owner="${pageScope(fixture)}"][data-nw-node="hero"]`));
+  assert.ok(html.includes(`[data-nw-key="${pageScopeKey(fixture)}"] [data-nw-owner="${pageScopeKey(fixture)}"][data-nw-node="hero"]`));
+  assert.ok(!html.includes(`[data-nw-owner="${pageScope(fixture)}"]`), "the long scope name is not repeated per node");
   assert.ok(html.includes("padding:var(--nw-space)"));
 });
 
@@ -132,10 +134,10 @@ test("nested document nodes carry their own CSS owner rather than the ancestor s
   const outer = structuredClone(fixture);
   outer.body.push({ type: "component", id: "nested", block: "NestedPage", props: {} });
   const html = renderPageToHtml(outer, { NestedPage: { props: {}, component: () => createElement(PageRenderer, { document: inner }) } });
-  const outerScope = pageScope(outer), innerScope = pageScope(inner);
+  const outerScope = pageScopeKey(outer), innerScope = pageScopeKey(inner);
   assert.notEqual(outerScope, innerScope);
   assert.ok(html.includes(`data-nw-node="heading" data-nw-owner="${innerScope}"`));
-  assert.ok(html.includes(`[data-nw-scope="${outerScope}"] [data-nw-owner="${outerScope}"][data-nw-node="hero"]`));
+  assert.ok(html.includes(`[data-nw-key="${outerScope}"] [data-nw-owner="${outerScope}"][data-nw-node="hero"]`));
 });
 
 const imageDocument = () => {
@@ -453,4 +455,24 @@ test("fixed renderer text follows the document locale on public pages", () => {
   assert.equal(english.querySelector("[data-nw-facebook-status]").textContent, "The Facebook post has not loaded yet.");
   assert.equal(japanese.querySelector("[data-nw-facebook-link]").textContent, "Facebook で投稿を見る");
   assert.doesNotMatch(english.body.textContent, /[ぁ-んァ-ヶ]/u, "no fixed Japanese text on an English page");
+});
+
+test("URL embeds from host-approved frame origins render without the fallback link", () => {
+  const doc = structuredClone(fixture);
+  doc.body = [
+    { type: "element", id: "approved-map", tag: "div", embed: { provider: "url", title: "地図", source: "https://maps.example.test/d/embed?mid=1" }, children: [] },
+    { type: "element", id: "travel", tag: "div", embed: { provider: "url", title: "予約", source: "https://travel.niho.life/embed/experiences/sea-kayak/book" }, children: [] },
+    { type: "element", id: "general", tag: "div", embed: { provider: "url", title: "外部", source: "https://public.example.test/embed/view" }, children: [] }
+  ];
+  const blankEmbeds = createBlankEmbedRegistry({ parentOrigin: "https://site.example.test", entries: [], frameOrigins: ["https://maps.example.test", "https://travel.niho.life"] });
+  const parsed = new JSDOM(renderPageToHtml(doc, {}, { blankEmbeds })).window.document;
+  const link = (id) => parsed.querySelector(`[data-nw-node="${id}"] [data-nw-url-fallback]`);
+  assert.ok(parsed.querySelector('[data-nw-node="approved-map"] iframe'));
+  assert.equal(link("approved-map"), null);
+  assert.equal(link("travel"), null);
+  assert.ok(link("general"), "a URL outside the approved origins keeps the link");
+  assert.deepEqual(blankEmbeds.frameOrigins, ["https://maps.example.test", "https://travel.niho.life"]);
+  for (const frameOrigins of [["https://maps.example.test/path"], ["http://maps.example.test"], "https://maps.example.test", Array(33).fill("https://maps.example.test")]) {
+    assert.throws(() => createBlankEmbedRegistry({ parentOrigin: "https://site.example.test", entries: [], frameOrigins }), /frame origins/u, JSON.stringify(frameOrigins).slice(0, 60));
+  }
 });

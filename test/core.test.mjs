@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { createBlankEmbedRegistry, DocumentValidationError, generatePageCss, isSafePublicUrl, normalizeEmbedSource, pageScope, parsePageScope, parseBlankEmbedRegistry, parsePageDocument, validateDocument } from "@niho/web";
+import { createBlankEmbedRegistry, DocumentValidationError, generatePageCss, isSafePublicUrl, normalizeEmbedSource, pageScope, pageScopeKey, parsePageScope, parseBlankEmbedRegistry, parsePageDocument, validateDocument } from "@niho/web";
 import { parsePageScope as parsePageScopeCore, validateDocument as validateCore } from "@niho/web/core";
 
 const fixture = JSON.parse(readFileSync(new URL("../examples/page.json", import.meta.url), "utf8"));
@@ -294,12 +294,16 @@ test("depth and node limits reject pathological documents", () => {
 });
 
 test("CSS uses document scoped selectors and mobile first overrides", () => {
-  const input = doc(), css = generatePageCss(input), scope = pageScope(input);
-  assert.ok(css.includes(`[data-nw-scope="${scope}"] [data-nw-owner="${scope}"][data-nw-node="hero"]{`));
+  const input = doc(), css = generatePageCss(input), scope = pageScope(input), key = pageScopeKey(input);
+  assert.ok(css.includes(`[data-nw-key="${key}"] [data-nw-owner="${key}"][data-nw-node="hero"]{`));
   assert.ok(css.includes("--nw-ink:#172d25;"));
   assert.ok(css.includes("color:var(--nw-ink);"));
   assert.ok(css.includes("gap:16px;"));
-  assert.ok(css.includes(`@media (min-width:768px){[data-nw-scope="${scope}"]`));
+  assert.ok(css.includes(`@media (min-width:768px){[data-nw-key="${key}"]`));
+  // 短い別名も文書ごとに異なり、scope 名より十分短い。
+  assert.notEqual(key, pageScopeKey({ ...input, siteId: "another" }));
+  assert.notEqual(key, pageScopeKey({ ...input, revision: 2 }));
+  assert.match(key, /^nw[0-9a-z]{1,11}$/u);
   assert.ok(css.indexOf("padding:var(--nw-space)") < css.indexOf("@media"));
   assert.notEqual(scope, pageScope({ ...input, siteId: "another" }));
   assert.notEqual(scope, pageScope({ ...input, revision: 2 }));
