@@ -1,9 +1,10 @@
 import { MANAGED_FORM_MAX_BODY, managedFormNotification, parseManagedFormSchemas, parseManagedFormSubmission, type ManagedFormSchema } from "./managed-forms.js";
 import type { ManagedD1, ManagedPublicHtmlCache } from "./managed-sites.js";
 import { servePublicStudioAsset } from "./managed-assets.js";
-import { MANAGED_FONT_STYLESHEET_PATH, MANAGED_FONT_TEXT_VERSION, managedFontStylesheetKey, managedFontTextKey, type ManagedFontText } from "./managed-public-fonts.js";
+import { MANAGED_CURRENT_FONT_STYLESHEET_PATH, MANAGED_FONT_STYLESHEET_PATH, MANAGED_FONT_TEXT_VERSION, managedFontStylesheetKey, managedFontTextKey, type ManagedFontText } from "./managed-public-fonts.js";
 import { MANAGED_EMBED_REF, parseManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { MAX_MANAGED_SITE_REDIRECTS, parseManagedSiteRedirects, type ManagedSiteRedirect } from "../src/managed-site-redirects.js";
+import type { ManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
 
 const MAX_PUBLISHED_SITE_REDIRECTS = 25_000 + MAX_MANAGED_SITE_REDIRECTS;
 
@@ -37,6 +38,8 @@ export type PublishedRoute = {
   readonly caseSensitive?: true;
   readonly sourcePath?: string;
   readonly cmsReleaseId?: string;
+  /** CMS 詳細の route のコレクション名。llms.txt でページを種類ごとに分ける。 */
+  readonly collection?: string;
 };
 
 export type PublishedRouteEmbed = { readonly refId: string; readonly src: string };
@@ -65,6 +68,8 @@ export type PublishedSiteManifest = {
   readonly discoveryFiles?: readonly PublishedDiscoveryFile[];
   /** この公開で使った言語ごとの CMS release。公開中の CMS の版は、公開 route ではなくこの値で決める。 */
   readonly cmsReleases?: Readonly<Record<string, string>>;
+  /** 公開中の書体 CSS（サイト共通の fonts の定義）の sha256。版の無い `/_niho/fonts.css` がこの CSS を返す。 */
+  readonly fontStylesheet?: string;
 };
 
 export type PreparedPublishedSite = {
@@ -121,9 +126,9 @@ export async function sha256Text(value: string): Promise<string> {
 }
 
 const MANIFEST_KEYS = ["formatVersion", "siteId", "publicationId", "createdAt", "routes", "redirects", "siteName", "siteDescription", "robotsPolicy",
-  "publicPolicyVersion", "publicDomainVersion", "siteStylesVersion", "publicBaseUrl", "publicPolicy", "discoveryFiles", "cmsReleases"] as const;
+  "publicPolicyVersion", "publicDomainVersion", "siteStylesVersion", "publicBaseUrl", "publicPolicy", "discoveryFiles", "cmsReleases", "fontStylesheet"] as const;
 const ROUTE_KEYS = ["pageId", "locale", "path", "sourceRevision", "artifactKey", "digest", "contentType", "contentSecurityPolicy", "embeds", "forms", "title",
-  "description", "text", "textArtifactKey", "textDigest", "lastModified", "noindex", "caseSensitive", "sourcePath", "cmsReleaseId"] as const;
+  "description", "text", "textArtifactKey", "textDigest", "lastModified", "noindex", "caseSensitive", "sourcePath", "cmsReleaseId", "collection"] as const;
 const DISCOVERY_FILE_KEYS = ["path", "artifactKey", "digest", "contentType"] as const;
 /** 後の版が足した項目は読み飛ばし、この版が知っている項目だけを残す。切り戻した公開 Worker も新しい形式の manifest を配信できる。 */
 function knownKeys(value: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
@@ -142,7 +147,8 @@ export function parsePublishedSiteManifest(value: unknown, siteId: string): Publ
     || Object.hasOwn(value, "siteStylesVersion") && (typeof value.siteStylesVersion !== "string" || !value.siteStylesVersion || value.siteStylesVersion.length > 200 || /[\u0000-\u001f\u007f]/u.test(value.siteStylesVersion))
     || Object.hasOwn(value, "publicBaseUrl") && (typeof value.publicBaseUrl !== "string" || value.publicBaseUrl.length > 512 || !validPublicBaseUrl(value.publicBaseUrl))
     || Object.hasOwn(value, "robotsPolicy") && value.robotsPolicy !== "index" && value.robotsPolicy !== "noindex"
-    || Object.hasOwn(value, "cmsReleases") && !validCmsReleases(value.cmsReleases)) return null;
+    || Object.hasOwn(value, "cmsReleases") && !validCmsReleases(value.cmsReleases)
+    || Object.hasOwn(value, "fontStylesheet") && (typeof value.fontStylesheet !== "string" || !HASH.test(value.fontStylesheet))) return null;
   const redirects = Object.hasOwn(value, "redirects") ? parseManagedSiteRedirects(Array.isArray(value.redirects)
     ? value.redirects.map((redirect) => isRecord(redirect) ? knownKeys(redirect, ["locale", "fromPath", "toPath"]) : redirect) : value.redirects,
   MAX_PUBLISHED_SITE_REDIRECTS, { includeCmsPaths: true }) : undefined;
@@ -188,6 +194,7 @@ export function parsePublishedSiteManifest(value: unknown, siteId: string): Publ
       || Object.hasOwn(candidate, "caseSensitive") && candidate.caseSensitive !== true
       || Object.hasOwn(candidate, "sourcePath") && (typeof candidate.sourcePath !== "string" || !SAFE_PATH.test(candidate.sourcePath))
       || Object.hasOwn(candidate, "cmsReleaseId") && (typeof candidate.cmsReleaseId !== "string" || !SAFE_ID.test(candidate.cmsReleaseId))
+      || Object.hasOwn(candidate, "collection") && (typeof candidate.collection !== "string" || !candidate.collection || candidate.collection.length > 100 || /[\u0000-\u001f\u007f]/u.test(candidate.collection))
       || Object.hasOwn(candidate, "noindex") && typeof candidate.noindex !== "boolean") return null;
     const embeds = hasEmbeds ? parsePublishedEmbeds(Array.isArray(candidate.embeds)
       ? candidate.embeds.map((embed) => isRecord(embed) ? knownKeys(embed, ["refId", "src"]) : embed) : candidate.embeds) : undefined;
@@ -291,7 +298,7 @@ export async function preparePublishedManifest(input: {
   const createdAt = new Date().toISOString();
   const discoveryFiles = await createDiscoveryFiles(bucket, siteId, activeRoutes, {
     publicBaseUrl: input.publicBaseUrl, siteName: previous.siteName ?? "", siteDescription: previous.siteDescription ?? "",
-    robotsPolicy: previous.robotsPolicy ?? "index", redirects: redirects ?? undefined
+    robotsPolicy: previous.robotsPolicy ?? "index", redirects: redirects ?? undefined, seo: previous.publicPolicy?.seo
   });
   // 前回の公開の項目（読込みで知っている項目だけに整えてある）を引き継ぎ、この操作で変わる項目だけを置き換える。
   // 項目を1つずつ写すと、後で足した項目（言語ごとの CMS release など）を落とす。
@@ -320,6 +327,7 @@ export type PublishedRouteInput = PublishedPageKey & {
   readonly caseSensitive?: true;
   readonly sourcePath?: string;
   readonly cmsReleaseId?: string;
+  readonly collection?: string;
   /** family ごとに描く字。HTML の公開物の横（`<digest>.font-text.json`）に保存する。配信には使わない。 */
   readonly fontText?: ManagedFontText;
 };
@@ -341,6 +349,8 @@ type PublishedSiteInput = {
   readonly redirects?: readonly ManagedSiteRedirect[];
   /** この公開で使った言語ごとの CMS release。省略すると前回の公開の値を引き継ぐ。 */
   readonly cmsReleases?: Readonly<Record<string, string>>;
+  /** 公開中の書体 CSS の sha256。省略すると前回の公開の値を引き継ぎ、null は書体 CSS 無し。CSS は先に保存しておく。 */
+  readonly fontStylesheet?: string | null;
 };
 
 type PreparedPublishedRoute = Pick<PublishedRoute, "pageId" | "locale" | "path"> &
@@ -401,7 +411,8 @@ async function writePublishedRoute(bucket: PublishedSiteObjectStore, siteId: str
     ...(title !== undefined ? { title } : {}), ...(description !== undefined ? { description } : {}),
     lastModified: input.lastModified ?? previousContentDate ?? lastModified,
     ...(input.noindex ? { noindex: true } : {}), ...(input.caseSensitive ? { caseSensitive: true } : {}),
-    ...(input.sourcePath ? { sourcePath: input.sourcePath } : {}), ...(input.cmsReleaseId ? { cmsReleaseId: input.cmsReleaseId } : {}) };
+    ...(input.sourcePath ? { sourcePath: input.sourcePath } : {}), ...(input.cmsReleaseId ? { cmsReleaseId: input.cmsReleaseId } : {}),
+    ...(input.collection ? { collection: input.collection } : {}) };
   return { artifact, route };
 }
 
@@ -422,6 +433,8 @@ export async function preparePublishedSiteBatch(input: PublishedSiteInput & {
   const previous = input.currentManifestKey ? await readPublishedManifest(bucket, siteId, input.currentManifestKey) : null;
   const cmsReleases = input.cmsReleases ?? previous?.cmsReleases;
   if (cmsReleases && !validCmsReleases(cmsReleases)) throw new Error("invalid managed publication CMS releases");
+  const fontStylesheet = input.fontStylesheet === undefined ? previous?.fontStylesheet : input.fontStylesheet ?? undefined;
+  if (fontStylesheet !== undefined && !HASH.test(fontStylesheet)) throw new Error("invalid managed publication font stylesheet");
   const createdAt = new Date().toISOString();
   const artifacts = new Map<string, PreparedPublishedRoute>();
   const previousByPath = new Map(previous?.routes.map((route) => [route.path, route]));
@@ -444,7 +457,8 @@ export async function preparePublishedSiteBatch(input: PublishedSiteInput & {
   const routes = [...retained.map(withoutLegacyText), ...newRoutes];
   routes.sort((a, b) => a.path.localeCompare(b.path) || a.locale.localeCompare(b.locale) || a.pageId.localeCompare(b.pageId));
   const discoveryFiles = publicBaseUrl ? await createDiscoveryFiles(bucket, siteId, routes, {
-    publicBaseUrl, siteName: siteName ?? "", siteDescription: siteDescription ?? "", robotsPolicy: robotsPolicy ?? "index", redirects: redirects ?? undefined
+    publicBaseUrl, siteName: siteName ?? "", siteDescription: siteDescription ?? "", robotsPolicy: robotsPolicy ?? "index", redirects: redirects ?? undefined,
+    seo: input.publicPolicy?.seo
   }) : undefined;
   const manifest: PublishedSiteManifest = {
     formatVersion: 1, siteId, publicationId, createdAt, routes, ...(redirects ? { redirects } : {}),
@@ -454,7 +468,7 @@ export async function preparePublishedSiteBatch(input: PublishedSiteInput & {
     ...(input.siteStylesVersion !== undefined ? { siteStylesVersion: input.siteStylesVersion } : {}),
     ...(input.publicPolicy !== undefined ? { publicPolicy: input.publicPolicy } : {}),
     ...(publicBaseUrl !== undefined ? { publicBaseUrl } : {}), ...(discoveryFiles ? { discoveryFiles } : {}),
-    ...(cmsReleases ? { cmsReleases } : {})
+    ...(cmsReleases ? { cmsReleases } : {}), ...(fontStylesheet ? { fontStylesheet } : {})
   };
   const prepared = await writePublishedManifest(bucket, manifest, input.expectedVersion);
   const changedPaths = new Set(previousByPath.keys());
@@ -491,9 +505,56 @@ function localePathIdentity(locale: string, path: string): string {
   return path === localePrefix ? "/" : path.startsWith(`${localePrefix}/`) ? path.slice(localePrefix.length) : path;
 }
 
+/** 1行の文。リンクの書式を壊す文字（[ ] ( ) \\）と、行頭で見出し・引用・箇条書きになる記号だけをエスケープする。 */
 function markdownText(value: string): string {
   const source = value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu, " ");
-  return source.replace(/\s+/gu, " ").trim().replace(/[\\`*_{}\[\]()<>#+.!|\-]/gu, "\\$&");
+  return source.replace(/\s+/gu, " ").trim().replace(/[\\\[\]()]/gu, "\\$&").replace(/^([#>*+-])/u, "\\$1");
+}
+
+const DAY_LABELS: Record<string, string> = { Monday: "月", Tuesday: "火", Wednesday: "水", Thursday: "木", Friday: "金", Saturday: "土", Sunday: "日" };
+/**
+ * llms.txt（https://llmstxt.org）。サイトの要約（`>`）、基本情報（公開設定の事業所と SNS）、ページを言語×種類（固定ページ・CMS のコレクション）ごとの節に並べる。
+ * 値は公開設定と各ページの題名・説明だけから作り、本文は読み直さない。
+ */
+function llmsText(routes: readonly PublishedRoute[], absolute: (route: PublishedRoute) => string,
+  input: { readonly siteName: string; readonly siteDescription: string; readonly seo?: ManagedSiteSeoSettings | undefined }): string {
+  const lines = [`# ${markdownText(input.siteName || "Site")}`];
+  const summary = markdownText(input.siteDescription);
+  if (summary) lines.push("", `> ${summary}`);
+  const business = input.seo?.localBusiness, sameAs = input.seo?.organization?.sameAs ?? [];
+  const facts: string[] = [];
+  if (business) {
+    const { postalCode, addressRegion, addressLocality, streetAddress } = business.address;
+    facts.push(`- 名称: ${markdownText(business.name)}`, `- 所在地: 〒${markdownText(postalCode)} ${markdownText(addressRegion + addressLocality + streetAddress)}`);
+    if (business.access) facts.push(`- アクセス: ${markdownText(business.access)}`);
+    if (business.openingHours.length) facts.push(`- 営業時間: ${business.openingHours.map(({ days, opens, closes }) =>
+      `${days.length === 7 ? "毎日" : days.map((day) => DAY_LABELS[day]).join("・")} ${opens}〜${closes}`).join("、")}`);
+    if (business.priceSummary) facts.push(`- 料金: ${markdownText(business.priceSummary)}`);
+    if (business.maximumAttendeeCapacity) facts.push(`- 定員: 最大${business.maximumAttendeeCapacity}名`);
+    if (business.telephone) facts.push(`- 電話: ${markdownText(business.telephone)}`);
+    if (business.hasMap) facts.push(`- 地図: ${business.hasMap}`);
+    facts.push(`- ウェブサイト: ${business.url}`);
+  }
+  if (sameAs.length) facts.push(`- SNS: ${sameAs.join(" ")}`);
+  if (facts.length) lines.push("", "## 基本情報", "", ...facts);
+  // 言語ごとに、固定ページを先に、CMS のコレクションをその後に並べる。節の順は route の出現順。
+  const sections = new Map<string, string[]>();
+  const english = (locale: string) => locale.toLowerCase().startsWith("en");
+  for (const route of routes) {
+    const kind = route.collection ?? (english(route.locale) ? "Pages" : "ページ");
+    const heading = `${kind}${english(route.locale) ? " (English)" : ""}`;
+    const key = `${route.locale}\u0000${route.collection ? 1 : 0}\u0000${heading}`;
+    const line = `- [${markdownText(route.title || route.path)}](${absolute(route)})${route.description ? `: ${markdownText(route.description)}` : ""}`;
+    sections.set(key, [...(sections.get(key) ?? []), line]);
+  }
+  const order = [...sections.keys()].sort((a, b) => {
+    const [la, ca] = a.split("\u0000"), [lb, cb] = b.split("\u0000");
+    return Number(english(la!)) - Number(english(lb!)) || la!.localeCompare(lb!) || Number(ca) - Number(cb);
+  });
+  // 見出しはリンクにならないので、改行と制御文字だけを除く。
+  const heading = (value: string) => value.replace(/[\u0000-\u001f\u007f\s]+/gu, " ").trim();
+  for (const key of order) lines.push("", `## ${heading(key.split("\u0000")[2]!)}`, "", ...sections.get(key)!);
+  return lines.join("\n");
 }
 
 /** 大文字小文字の正規化で同じ route へ戻る転送は、301 の繰り返しを避けるため route が応答する。 */
@@ -514,6 +575,8 @@ export function redirectedRoutePaths(routes: readonly PublishedRoute[], redirect
 async function createDiscoveryFiles(bucket: PublishedSiteObjectStore, siteId: string, servedRoutes: readonly PublishedRoute[], input: {
   readonly publicBaseUrl: string; readonly siteName: string; readonly siteDescription: string; readonly robotsPolicy: "index" | "noindex";
   readonly redirects?: readonly ManagedSiteRedirect[] | undefined;
+  /** 公開設定の SEO。事業所（localBusiness）と SNS（organization.sameAs）を llms.txt の基本情報に使う。 */
+  readonly seo?: ManagedSiteSeoSettings | undefined;
 }): Promise<PublishedDiscoveryFile[]> {
   const redirected = redirectedRoutePaths(servedRoutes, input.redirects);
   const allRoutes = servedRoutes.filter(({ path }) => !redirected.has(path));
@@ -538,10 +601,7 @@ async function createDiscoveryFiles(bucket: PublishedSiteObjectStore, siteId: st
   const sitemap = `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">${sitemapEntries}</urlset>`;
   const robots = input.robotsPolicy === "noindex" ? "User-agent: *\nAllow: /\n"
     : `User-agent: *\nAllow: /\nSitemap: ${new URL("sitemap.xml", base.href.endsWith("/") ? base : `${base.href}/`).href}\n`;
-  const pageLines = routes.map((route) => `- [${markdownText(route.title || route.path)}](${absolute(route)})${route.description ? `: ${markdownText(route.description)}` : ""}`);
-  const siteName = markdownText(input.siteName || "Site");
-  const siteDescription = markdownText(input.siteDescription);
-  const markdown = [`# ${siteName}`, ...(siteDescription ? ["", siteDescription] : []), "", "## Pages", "", ...pageLines].join("\n");
+  const markdown = llmsText(routes, absolute, input);
   const bodies = new Map<string, { body: string; contentType: PublishedDiscoveryFile["contentType"] }>([
     ["/sitemap.xml", { body: sitemap, contentType: "application/xml; charset=utf-8" }],
     ["/robots.txt", { body: robots, contentType: "text/plain; charset=utf-8" }],
@@ -822,6 +882,24 @@ async function publishedFontStylesheet(request: Request, env: PublicEnv, siteId:
   } catch { return unavailable(true); }
 }
 
+/**
+ * 公開中の書体 CSS（版なし）。HTML を公開し直さずに中身を差し替えられるよう、短く cache させて ETag で確かめる。
+ * 本文の後で読むので、取り直しは最初の描画を止めない。
+ */
+async function currentFontStylesheet(request: Request, env: PublicEnv, siteId: string, digest: string | undefined): Promise<Response> {
+  if (!digest) return notFound(true);
+  const headers = noindexHeader(true);
+  headers.set("Content-Type", "text/css; charset=utf-8");
+  headers.set("Cache-Control", "public, max-age=600, stale-while-revalidate=86400");
+  headers.set("ETag", `"${digest}"`);
+  if (etagMatches(request.headers.get("If-None-Match"), `"${digest}"`)) return new Response(null, { status: 304, headers });
+  try {
+    const artifact = await env.CMS_OBJECTS.get(managedFontStylesheetKey(siteId, digest));
+    if (!artifact) return unavailable(true);
+    return new Response(request.method === "HEAD" ? null : await artifact.text(), { status: 200, headers });
+  } catch { return unavailable(true); }
+}
+
 /** 応答する転送。転送が無い、または転送先が大文字小文字の正規化で同じ route に戻るなら null。 */
 function servedRedirect(manifest: PublishedSiteManifest, path: string): ManagedSiteRedirect | null {
   const redirect = manifest.redirects?.find((candidate) => candidate.fromPath === path);
@@ -985,6 +1063,7 @@ export async function publishedSiteRequest(request: Request, env: PublicEnv, con
     if (!manifest) return unavailable(noindex);
     const discovery = await publishedDiscovery(request, env, path, manifest, noindex);
     if (discovery) return discovery;
+    if (path === MANAGED_CURRENT_FONT_STYLESHEET_PATH) return currentFontStylesheet(request, env, host.site_id, manifest.fontStylesheet);
     let page = matchPublishedPage(manifest, path);
     if (!page && cachedPointer && !bypassCache) {
       const latest = await publishedPointer(env.DB, lookups.pointers, host.site_id, true);

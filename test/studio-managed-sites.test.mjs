@@ -255,7 +255,7 @@ test("managed public HTML uses a local system font stack without web font reques
   assert.doesNotMatch(rendered.contentSecurityPolicy + rendered.html, /google|gtag/u);
 });
 
-test("managed public HTML links one versioned site font stylesheet only on pages that use its families", async () => {
+test("managed public HTML links the site font stylesheet only on pages that use its families", async () => {
   const face = (family, url, extra = {}) => ({ family, sources: [{ url, format: "woff2" }], ...extra });
   const siteStyles = {
     tokens: { body: { type: "fontFamily", value: "KS Maru L, sans-serif" } },
@@ -284,7 +284,7 @@ test("managed public HTML links one versioned site font stylesheet only on pages
     '@font-face{font-family:"Lato";src:url("https://media.example.test/fonts/lato/c3-lato.woff2") format("woff2");}'
   ].join("\n"));
   assert.equal(stylesheet.digest, createHash("sha256").update(stylesheet.css).digest("hex"));
-  assert.ok(rendered.html.includes(`<link rel="stylesheet" href="/s/fonts/_niho/fonts-${stylesheet.digest}.css">`));
+  assert.ok(rendered.html.includes(`<link rel="stylesheet" href="/s/fonts/_niho/fonts-${stylesheet.digest}.css"></body>`));
   assert.doesNotMatch(rendered.html, /@font-face/u);
   const csp = rendered.contentSecurityPolicy.split("; ");
   // CSS はサイト共通でも、font-src はページが参照する family（KS Maru L・Nunito）のディレクトリだけ。Lato の分は開けない。
@@ -483,6 +483,36 @@ test("Studio upload sizes are looked up by their public URL and by their site pa
   assert.deepEqual(await studioAssetDimensions(db, "site", undefined), []);
 });
 
+test("published image sizes follow the node width and lazy images use auto sizes", () => {
+  const media = "https://kamakura-media.niho.life";
+  const image = (id, style, attrs = {}) => ({ type: "element", id, tag: "img", attrs: { src: `${media}/studio/${id}.jpg`, alt: id, ...attrs }, ...(style ? { style } : {}), children: [] });
+  const document = { schemaVersion: 1, siteId: "kamakura", pageId: "home", locale: "ja", revision: 1, title: "画像", tokens: {}, body: [
+    { type: "element", id: "main", tag: "main", children: [
+      image("hero", { base: { width: "100%" }, responsive: [{ minWidth: 841, declarations: { width: 800 } }, { minWidth: 992, declarations: { width: "960px" } }] }),
+      image("card", { base: { width: 327 } }),
+      { type: "element", id: "art", tag: "picture", children: [
+        { type: "element", id: "art-mobile", tag: "source", attrs: { media: "(max-width: 480px)", srcSet: `${media}/studio/art-mobile.webp` }, children: [] },
+        image("art-image")
+      ] }
+    ] }
+  ] };
+  const policy = emptyManagedPublicPolicy();
+  policy.resourceOrigins = [media];
+  const plan = planManagedPublicRender(document, policy, "https://site.example.test", [], [], undefined,
+    new Map([[`${media}/studio/art-mobile.webp`, { width: 1000, height: 600 }]]));
+  assert.equal(plan.imageHints.hero.sizes, "(min-width:992px) 960px, (min-width:841px) 800px, 100vw", "the first image's sizes come from its px widths");
+  assert.equal(plan.imageHints.card.sizes, "auto, 327px");
+  assert.equal(plan.imageHints["art-image"].sizes, "auto, 100vw");
+  assert.deepEqual(plan.imageHints["art-mobile"], {
+    srcSet: [320, 640, 960, 1000].map((width) => `${media}/cdn-cgi/image/width=${width},format=auto/studio/art-mobile.webp ${width}w`).join(", "),
+    sizes: "auto, 100vw" }, "a picture source gets transformed candidates and the image's sizes");
+  const html = renderPageToHtml(plan.document, managedPublicBlocks, { imageHints: plan.imageHints });
+  const source = new JSDOM(html).window.document.querySelector('[data-nw-node="art-mobile"]');
+  assert.match(source.getAttribute("srcset"), /width=320,format=auto\/studio\/art-mobile\.webp 320w/u);
+  assert.equal(source.getAttribute("sizes"), "auto, 100vw");
+  assert.equal(source.getAttribute("media"), "(max-width: 480px)");
+});
+
 test("published Kamakura images select a request-sized version and negotiated modern format", async () => {
   const mediaOrigin = "https://kamakura-media.niho.life", reference = { provider: "kamakura-source", id: "cover" };
   const mediaUrl = `${mediaOrigin}/uploads/cover.jpg`, assetUrl = `${mediaOrigin}/uploads/asset.webp`;
@@ -518,7 +548,7 @@ test("published Kamakura images select a request-sized version and negotiated mo
   assert.equal(assetImage?.hasAttribute("loading"), false);
   assert.equal(urlImage?.getAttribute("src"), `${mediaOrigin}/cdn-cgi/image/width=auto,format=auto/uploads/cover.jpg`);
   assert.equal(urlImage?.getAttribute("srcset"), [320, 640, 960, 1280, 1920, 2560].map((width) => `${mediaOrigin}/cdn-cgi/image/width=${width},format=auto/uploads/cover.jpg ${width}w`).join(", "));
-  assert.equal(urlImage?.getAttribute("sizes"), "100vw");
+  assert.equal(urlImage?.getAttribute("sizes"), "auto, 100vw", "lazy images let the browser use the laid-out width");
   assert.equal(urlImage?.getAttribute("loading"), "lazy");
   assert.equal(urlImage?.getAttribute("decoding"), "async");
   assert.equal(rendered.querySelector('[data-nw-node="gif-image"]')?.getAttribute("src"), `${mediaOrigin}/uploads/animated.gif`);
@@ -1136,6 +1166,11 @@ testWithD1("managed SEO renders alternates and JSON-LD, publishes discovery file
     siteName: "SEO Site Name", description: "サイト共通の説明", defaultOgImage: "/images/site-og.png", favicon: "/images/icon.png",
     verificationTags: [{ name: "google-site-verification", content: "verify-code-123" }],
     organization: { name: "SEO Organization", url: "https://organization.example", logo: "https://organization.example/logo.png", sameAs: ["https://social.example/organization"] },
+    // 架空の事業所。サイトに1件だけ持ち、構造化データと llms.txt の基本情報に使う。
+    localBusiness: { name: "架空のリビング", url: "https://organization.example/", image: null, telephone: "000-0000-0000",
+      address: { postalCode: "000-0000", addressRegion: "架空県", addressLocality: "架空市", streetAddress: "架空町1-2-3 2F", addressCountry: "JP" },
+      geo: { latitude: 35.3, longitude: 139.5 }, hasMap: "https://maps.example/place", openingHours: [{ days: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"], opens: "07:00", closes: "24:00" }],
+      priceRange: "¥700〜", priceSummary: "1時間700円（1日上限3,300円）", access: "架空駅から徒歩2分", maximumAttendeeCapacity: 40 },
     robotsPolicy: "index", ga4MeasurementId: "G-SEO12345"
   };
   const invalidSeo = await h.send(MANAGEMENT_ORIGIN, "POST", seoPath, {
@@ -1173,7 +1208,7 @@ testWithD1("managed SEO renders alternates and JSON-LD, publishes discovery file
   const aboutCreated = await pageChange((method, suffix, input) => h.send(MANAGEMENT_ORIGIN, method, api + suffix, input), aboutChange);
   const about = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${api}/${aboutCreated.page.pageId}`), 200);
   about.document.title = "SEO Fixture";
-  about.document.meta = { description: "日本語の説明" };
+  about.document.meta = { description: "日本語の説明", structuredData: ["localBusiness", "place"] };
   const longMissingPath = `/not-published/${"x".repeat(1100)}`;
   about.document.body[0].children.push({ type: "element", id: "missing-link", tag: "a", attrs: { href: longMissingPath },
     children: [{ type: "text", text: "未公開ページ" }] });
@@ -1208,7 +1243,24 @@ testWithD1("managed SEO renders alternates and JSON-LD, publishes discovery file
   assert.match(sitemap, /<loc>https:\/\/sites\.example\/s\/seo-fixture\/en<\/loc>/u);
   assert.match(sitemap, /hreflang="en"/u);
   assert.match(await (await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/robots.txt`)).text(), /Sitemap: https:\/\/sites\.example\/s\/seo-fixture\/sitemap\.xml/u);
-  assert.match(await (await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/llms.txt`)).text(), /English home/u);
+  const graph = JSON.parse(/<script type="application\/ld\+json">(.*?)<\/script>/u.exec(html)[1])["@graph"];
+  const business = graph.find((entry) => entry["@type"] === "LocalBusiness");
+  assert.equal(business["@id"], "https://sites.example/s/seo-fixture/#localbusiness", "the site path prefix keeps businesses on one host distinct");
+  assert.deepEqual(business.address, { "@type": "PostalAddress", postalCode: "000-0000", addressRegion: "架空県", addressLocality: "架空市", streetAddress: "架空町1-2-3 2F", addressCountry: "JP" });
+  assert.deepEqual(business.openingHoursSpecification, [{ "@type": "OpeningHoursSpecification", dayOfWeek: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"], opens: "07:00", closes: "24:00" }]);
+  assert.equal(business.telephone, "000-0000-0000"); assert.equal(business.maximumAttendeeCapacity, 40);
+  assert.deepEqual(business.parentOrganization, { "@id": graph.find((entry) => entry["@type"] === "Organization")["@id"] });
+  assert.deepEqual(graph.find((entry) => entry["@type"] === "WebPage").about, { "@id": business["@id"] }, "the home page is about the site's business");
+  const aboutGraph = JSON.parse((await (await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/about`)).text()).match(/<script type="application\/ld\+json">(.*?)<\/script>/u)[1])["@graph"];
+  assert.equal(aboutGraph.some((entry) => entry["@type"] === "LocalBusiness"), false, "other pages refer to the business instead of repeating it");
+  assert.deepEqual(aboutGraph.find((entry) => entry["@type"] === "WebPage").about, { "@id": business["@id"] });
+  const venue = aboutGraph.find((entry) => entry["@type"] === "EventVenue");
+  assert.deepEqual([venue.maximumAttendeeCapacity, venue.containedInPlace, venue.address.postalCode], [40, { "@id": business["@id"] }, "000-0000"]);
+  const llms = await (await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/llms.txt`)).text();
+  assert.match(llms, /English home/u);
+  assert.match(llms, /^# SEO Site Name\n\n> サイト共通の説明\n\n## 基本情報\n\n- 名称: 架空のリビング\n- 所在地: 〒000-0000 架空県架空市架空町1-2-3 2F\n- アクセス: 架空駅から徒歩2分\n- 営業時間: 毎日 07:00〜24:00\n- 料金: 1時間700円（1日上限3,300円）\n- 定員: 最大40名\n/u);
+  assert.match(llms, /- SNS: https:\/\/social\.example\/organization/u);
+  assert.ok(llms.indexOf("## ページ") < llms.indexOf("## Pages (English)"), "Japanese pages come before English pages");
   assert.equal((await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/llms-full.txt`)).status, 404);
   const siteDefaultPage = await (await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/about`)).text();
   assert.match(siteDefaultPage, /"description":"サイト共通の説明"/u);
@@ -5236,23 +5288,35 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     const fontLink = document.body.lastElementChild;
     assert.equal(fontLink?.getAttribute("rel"), "stylesheet", "the font stylesheet is the last element of the body");
     const stylesheet = fontLink.getAttribute("href");
+    // HTML は、切り戻した公開 Worker でも配信できる版付きの CSS を指す（版の無い CSS へは、この Worker の配備の後に切り替える）。
     assert.match(stylesheet ?? "", /^\/s\/frame-site\/_niho\/fonts-[0-9a-f]{64}\.css$/u, path);
     const csp = response.headers.get("content-security-policy").split("; ");
     assert.equal(csp.find((rule) => rule.startsWith("font-src ")), "font-src https://img.example.test/fonts/v1/");
     assert.equal(csp.find((rule) => rule.startsWith("style-src ")), "style-src 'self' 'unsafe-inline'");
-    const fontResponse = await lookup(stylesheet.slice("/s/frame-site".length));
+    // 版の無い CSS は、manifest が指す公開中の CSS を短い cache と ETag で返す。
+    const fontResponse = await lookup("/_niho/fonts.css");
     assert.equal(fontResponse.status, 200);
     assert.equal(fontResponse.headers.get("content-type"), "text/css; charset=utf-8");
-    assert.equal(fontResponse.headers.get("cache-control"), "public, max-age=31536000, immutable");
+    assert.equal(fontResponse.headers.get("cache-control"), "public, max-age=600, stale-while-revalidate=86400");
+    const etag = fontResponse.headers.get("etag");
     const fontCss = await fontResponse.text();
+    const revalidated = await h.send(PUBLIC_ORIGIN, "GET", "/s/frame-site/_niho/fonts.css", undefined, { auth: false, headers: { "If-None-Match": etag } });
+    assert.equal(revalidated.status, 304);
     assert.match(fontCss, /@font-face\{font-family:"Material Icons";font-weight:500;font-display:swap;src:url\("https:\/\/img\.example\.test\/fonts\/v1\/dd44-material-icons-500\.woff2"\) format\("woff2"\);\}/u);
     assert.match(fontCss, /@font-face\{font-family:"Font Awesome 6 Free";font-weight:900/u);
     assert.doesNotMatch(fontCss, /font-display:block|Font Awesome 6 Brands/u, "block faces are not repeated in the external stylesheet");
     assert.doesNotMatch(fontCss, /fonts\.example\.test/u);
     assert.equal((await lookup(`/_niho/fonts-${"0".repeat(64)}.css`)).status, 404);
-    // 和文のサブセットの材料として、family ごとに描く字を HTML の公開物の横に残す（枠の字を含む。配信はしない）。
     const manifestKey = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
-    const route = JSON.parse(String(h.objects.get(manifestKey))).routes.find((entry) => entry.path === path);
+    const manifest = JSON.parse(String(h.objects.get(manifestKey)));
+    // manifest が公開中の書体 CSS を指す。HTML が指す版付きの CSS も、同じ中身を長く cache させて返す。
+    assert.equal(etag, `"${manifest.fontStylesheet}"`);
+    assert.equal(stylesheet, `/s/frame-site/_niho/fonts-${manifest.fontStylesheet}.css`);
+    const versioned = await lookup(stylesheet.slice("/s/frame-site".length));
+    assert.equal(versioned.headers.get("cache-control"), "public, max-age=31536000, immutable");
+    assert.equal(await versioned.text(), fontCss);
+    // 和文のサブセットの材料として、family ごとに描く字を HTML の公開物の横に残す（枠の字を含む。配信はしない）。
+    const route = manifest.routes.find((entry) => entry.path === path);
     const fontText = JSON.parse(String(h.objects.get(route.artifactKey.replace(/\.html$/u, ".font-text-v1.json"))));
     assert.equal(fontText.v, 1);
     assert.deepEqual(Object.keys(fontText.families).sort(), ["font awesome 6 brands", "material icons"], path);
