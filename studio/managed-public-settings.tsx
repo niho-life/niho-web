@@ -4,6 +4,7 @@ import type { EditingSitePublishResult } from "../src/editing-api.js";
 import type { Project } from "../src/projects.js";
 import { parseManagedSiteRedirects, type ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { api, ApiError, record, SessionExpiredError, text } from "./api-client.js";
+import { LocalBusinessFields, localBusinessDraft, localBusinessFromDraft } from "./managed-local-business-fields.js";
 
 export function ManagedPublicSettings({ project, expire }: { project: Project; expire: () => void }) {
   const path = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/editor/public-settings`;
@@ -23,6 +24,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
   const [favicon, setFavicon] = useState("");
   const [verificationTags, setVerificationTags] = useState("[]");
   const [organization, setOrganization] = useState("null");
+  const [business, setBusiness] = useState(() => localBusinessDraft(undefined));
   const [robotsPolicy, setRobotsPolicy] = useState<"index" | "noindex">("index");
   const [measurementId, setMeasurementId] = useState("");
   const [message, setMessage] = useState("");
@@ -53,6 +55,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
     setFavicon(typeof settings.favicon === "string" ? text(settings.favicon, 2048) : "");
     setVerificationTags(JSON.stringify(Array.isArray(settings.verificationTags) ? settings.verificationTags : []));
     setOrganization(JSON.stringify(settings.organization ?? null, null, 2));
+    setBusiness(localBusinessDraft(settings.localBusiness));
     setRobotsPolicy(settings.robotsPolicy === "noindex" ? "noindex" : "index");
     setMeasurementId(settings.ga4MeasurementId === null ? "" : text(settings.ga4MeasurementId, 22));
     const currentVersion = text(source.version, 200);
@@ -115,16 +118,18 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       let tags: unknown, structured: unknown;
       try { tags = JSON.parse(verificationTags); structured = JSON.parse(organization); }
       catch { setMessage("確認タグと組織データのJSON形式を確認してください。"); return; }
+      const localBusiness = localBusinessFromDraft(business);
+      if (typeof localBusiness === "string") { setMessage(localBusiness); return; }
       const settings = { siteName: siteName.trim() || null, description: description.trim() || null,
         defaultOgImage: defaultOgImage.trim() || null, ...(favicon.trim() ? { favicon: favicon.trim() } : {}), verificationTags: tags, organization: structured,
-        robotsPolicy, ga4MeasurementId: measurementId.trim() || null };
+        ...(localBusiness ? { localBusiness } : {}), robotsPolicy, ga4MeasurementId: measurementId.trim() || null };
       const result = await api(seoPath, { method: "POST", body: { expectedVersion: seoVersion, settings } });
       applySeo(result);
       setMessage("SEO設定を保存しました。「共通設定を公開」で公開済みのページに反映できます。");
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
       else if (error instanceof ApiError && error.status === 409) setMessage("公開設定が別に更新されました。再読込して確認してください。");
-      else if (error instanceof ApiError && error.status === 422) setMessage("SEO設定のURL・確認タグ・組織データを確認してください。");
+      else if (error instanceof ApiError && error.status === 422) setMessage("SEO設定のURL・確認タグ・組織データ・事業所の情報（URL は https、電話は数字とハイフン、緯度経度・人数は数）を確認してください。");
       else setMessage("SEO設定を保存できませんでした。");
     } finally { setBusy(false); }
   }
@@ -239,6 +244,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
         <textarea disabled={busy} rows={6} maxLength={5000} spellCheck={false} value={organization} onChange={(event) => setOrganization(event.target.value)} />
         <p className="studio-help">null または {`{"name":"組織名","url":"https://example.com","logo":null,"sameAs":[]}`} を指定します。</p>
       </details>
+      <LocalBusinessFields draft={business} change={setBusiness} disabled={busy} />
       <label>robots
         <select disabled={busy} value={robotsPolicy} onChange={(event) => setRobotsPolicy(event.target.value === "noindex" ? "noindex" : "index")}>
           <option value="index">検索対象にする</option><option value="noindex">検索対象にしない</option>

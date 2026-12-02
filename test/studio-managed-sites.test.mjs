@@ -1016,6 +1016,11 @@ testWithD1("managed SEO renders alternates and JSON-LD, publishes discovery file
     siteName: "SEO Site Name", description: "サイト共通の説明", defaultOgImage: "/images/site-og.png", favicon: "/images/icon.png",
     verificationTags: [{ name: "google-site-verification", content: "verify-code-123" }],
     organization: { name: "SEO Organization", url: "https://organization.example", logo: "https://organization.example/logo.png", sameAs: ["https://social.example/organization"] },
+    // 架空の事業所。サイトに1件だけ持ち、構造化データと llms.txt の基本情報に使う。
+    localBusiness: { name: "架空のリビング", url: "https://organization.example/", image: null, telephone: "000-0000-0000",
+      address: { postalCode: "000-0000", addressRegion: "架空県", addressLocality: "架空市", streetAddress: "架空町1-2-3 2F", addressCountry: "JP" },
+      geo: { latitude: 35.3, longitude: 139.5 }, hasMap: "https://maps.example/place", openingHours: [{ days: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"], opens: "07:00", closes: "24:00" }],
+      priceRange: "¥700〜", priceSummary: "1時間700円（1日上限3,300円）", access: "架空駅から徒歩2分", maximumAttendeeCapacity: 40 },
     robotsPolicy: "index", ga4MeasurementId: "G-SEO12345"
   };
   const invalidSeo = await h.send(MANAGEMENT_ORIGIN, "POST", seoPath, {
@@ -1053,7 +1058,7 @@ testWithD1("managed SEO renders alternates and JSON-LD, publishes discovery file
   const aboutCreated = await pageChange((method, suffix, input) => h.send(MANAGEMENT_ORIGIN, method, api + suffix, input), aboutChange);
   const about = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${api}/${aboutCreated.page.pageId}`), 200);
   about.document.title = "SEO Fixture";
-  about.document.meta = { description: "日本語の説明" };
+  about.document.meta = { description: "日本語の説明", structuredData: ["localBusiness", "place"] };
   const longMissingPath = `/not-published/${"x".repeat(1100)}`;
   about.document.body[0].children.push({ type: "element", id: "missing-link", tag: "a", attrs: { href: longMissingPath },
     children: [{ type: "text", text: "未公開ページ" }] });
@@ -1088,7 +1093,24 @@ testWithD1("managed SEO renders alternates and JSON-LD, publishes discovery file
   assert.match(sitemap, /<loc>https:\/\/sites\.example\/s\/seo-fixture\/en<\/loc>/u);
   assert.match(sitemap, /hreflang="en"/u);
   assert.match(await (await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/robots.txt`)).text(), /Sitemap: https:\/\/sites\.example\/s\/seo-fixture\/sitemap\.xml/u);
-  assert.match(await (await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/llms.txt`)).text(), /English home/u);
+  const graph = JSON.parse(/<script type="application\/ld\+json">(.*?)<\/script>/u.exec(html)[1])["@graph"];
+  const business = graph.find((entry) => entry["@type"] === "LocalBusiness");
+  assert.match(business["@id"], /\/#localbusiness$/u);
+  assert.deepEqual(business.address, { "@type": "PostalAddress", postalCode: "000-0000", addressRegion: "架空県", addressLocality: "架空市", streetAddress: "架空町1-2-3 2F", addressCountry: "JP" });
+  assert.deepEqual(business.openingHoursSpecification, [{ "@type": "OpeningHoursSpecification", dayOfWeek: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"], opens: "07:00", closes: "24:00" }]);
+  assert.equal(business.telephone, "000-0000-0000"); assert.equal(business.maximumAttendeeCapacity, 40);
+  assert.deepEqual(business.parentOrganization, { "@id": graph.find((entry) => entry["@type"] === "Organization")["@id"] });
+  assert.deepEqual(graph.find((entry) => entry["@type"] === "WebPage").about, { "@id": business["@id"] }, "the home page is about the site's business");
+  const aboutGraph = JSON.parse((await (await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/about`)).text()).match(/<script type="application\/ld\+json">(.*?)<\/script>/u)[1])["@graph"];
+  assert.equal(aboutGraph.some((entry) => entry["@type"] === "LocalBusiness"), false, "other pages refer to the business instead of repeating it");
+  assert.deepEqual(aboutGraph.find((entry) => entry["@type"] === "WebPage").about, { "@id": business["@id"] });
+  const venue = aboutGraph.find((entry) => entry["@type"] === "EventVenue");
+  assert.deepEqual([venue.maximumAttendeeCapacity, venue.containedInPlace, venue.address.postalCode], [40, { "@id": business["@id"] }, "000-0000"]);
+  const llms = await (await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/llms.txt`)).text();
+  assert.match(llms, /English home/u);
+  assert.match(llms, /^# SEO Site Name\n\n> サイト共通の説明\n\n## 基本情報\n\n- 名称: 架空のリビング\n- 所在地: 〒000-0000 架空県架空市架空町1-2-3 2F\n- アクセス: 架空駅から徒歩2分\n- 営業時間: 毎日 07:00〜24:00\n- 料金: 1時間700円（1日上限3,300円）\n- 定員: 最大40名\n/u);
+  assert.match(llms, /- SNS: https:\/\/social\.example\/organization/u);
+  assert.ok(llms.indexOf("## ページ") < llms.indexOf("## Pages (English)"), "Japanese pages come before English pages");
   assert.equal((await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/llms-full.txt`)).status, 404);
   const siteDefaultPage = await (await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/about`)).text();
   assert.match(siteDefaultPage, /"description":"サイト共通の説明"/u);

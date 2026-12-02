@@ -7,6 +7,29 @@ export type ManagedOrganizationSeo = {
   readonly sameAs: readonly string[];
 };
 
+export const MANAGED_BUSINESS_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"] as const;
+export type ManagedBusinessDay = typeof MANAGED_BUSINESS_DAYS[number];
+/** 営業時間の1行。opens・closes は "HH:MM"（closes は 24:00 まで）。 */
+export type ManagedOpeningHours = { readonly days: readonly ManagedBusinessDay[]; readonly opens: string; readonly closes: string };
+/** サイトに1件の事業所。構造化データの LocalBusiness と llms.txt の基本情報に使う。 */
+export type ManagedLocalBusinessSeo = {
+  readonly name: string;
+  readonly url: string;
+  readonly image: string | null;
+  readonly telephone: string | null;
+  readonly address: { readonly postalCode: string; readonly addressRegion: string; readonly addressLocality: string; readonly streetAddress: string; readonly addressCountry: string };
+  readonly geo: { readonly latitude: number; readonly longitude: number } | null;
+  readonly hasMap: string | null;
+  readonly openingHours: readonly ManagedOpeningHours[];
+  /** 構造化データの priceRange（短い料金の表記）。 */
+  readonly priceRange: string | null;
+  /** llms.txt の料金の概要（1文）。 */
+  readonly priceSummary: string | null;
+  /** 最寄り駅からの道順など（llms.txt）。 */
+  readonly access: string | null;
+  readonly maximumAttendeeCapacity: number | null;
+};
+
 export type ManagedSiteSeoSettings = {
   readonly siteName: string | null;
   readonly description: string | null;
@@ -15,6 +38,8 @@ export type ManagedSiteSeoSettings = {
   readonly favicon?: string;
   readonly verificationTags: readonly { readonly name: string; readonly content: string }[];
   readonly organization: ManagedOrganizationSeo | null;
+  /** サイトに1件の事業所。未設定なら項目ごと省く（従来の設定のまま読める）。 */
+  readonly localBusiness?: ManagedLocalBusinessSeo;
   readonly robotsPolicy: "index" | "noindex";
   readonly ga4MeasurementId: string | null;
 };
@@ -50,8 +75,40 @@ function safeSiteImage(value: unknown): value is string | null {
 
 const SEO_KEYS = ["siteName", "description", "defaultOgImage", "verificationTags", "organization", "robotsPolicy", "ga4MeasurementId"] as const;
 
+const HOURS = /^(?:[01]\d|2[0-3]):[0-5]\d$|^24:00$/u;
+function parseLocalBusiness(value: unknown): ManagedLocalBusinessSeo | null {
+  if (!isRecord(value) || !exactKeys(value, ["name", "url", "image", "telephone", "address", "geo", "hasMap", "openingHours", "priceRange", "priceSummary", "access", "maximumAttendeeCapacity"])) return null;
+  const { name, url, image, telephone, address, geo, hasMap, openingHours, priceRange, priceSummary, access, maximumAttendeeCapacity } = value;
+  if (!optionalLine(name, 200) || name === null || !absoluteHttps(url) || !(image === null || absoluteHttps(image)) || !(hasMap === null || absoluteHttps(hasMap))
+    || !(telephone === null || typeof telephone === "string" && /^\+?\d[\d -]{5,28}\d$/u.test(telephone))
+    || !optionalLine(priceRange, 100) || !optionalLine(priceSummary, 300) || !optionalLine(access, 200)
+    || !(maximumAttendeeCapacity === null || Number.isSafeInteger(maximumAttendeeCapacity) && (maximumAttendeeCapacity as number) >= 1 && (maximumAttendeeCapacity as number) <= 100_000)) return null;
+  if (!isRecord(address) || !exactKeys(address, ["postalCode", "addressRegion", "addressLocality", "streetAddress", "addressCountry"])) return null;
+  const { postalCode, addressRegion, addressLocality, streetAddress, addressCountry } = address;
+  if (![postalCode, addressRegion, addressLocality, streetAddress].every((part) => optionalLine(part, 200) && part !== null)
+    || typeof addressCountry !== "string" || !/^[A-Z]{2}$/u.test(addressCountry)) return null;
+  let parsedGeo: ManagedLocalBusinessSeo["geo"] = null;
+  if (geo !== null) {
+    if (!isRecord(geo) || !exactKeys(geo, ["latitude", "longitude"]) || typeof geo.latitude !== "number" || typeof geo.longitude !== "number"
+      || !(Math.abs(geo.latitude) <= 90) || !(Math.abs(geo.longitude) <= 180)) return null;
+    parsedGeo = { latitude: geo.latitude, longitude: geo.longitude };
+  }
+  if (!Array.isArray(openingHours) || openingHours.length > 7) return null;
+  const hours: ManagedOpeningHours[] = [];
+  for (const entry of openingHours) {
+    if (!isRecord(entry) || !exactKeys(entry, ["days", "opens", "closes"]) || !Array.isArray(entry.days) || !entry.days.length
+      || !entry.days.every((day) => (MANAGED_BUSINESS_DAYS as readonly unknown[]).includes(day)) || new Set(entry.days).size !== entry.days.length
+      || typeof entry.opens !== "string" || !HOURS.test(entry.opens) || entry.opens === "24:00" || typeof entry.closes !== "string" || !HOURS.test(entry.closes)) return null;
+    hours.push({ days: MANAGED_BUSINESS_DAYS.filter((day) => (entry.days as unknown[]).includes(day)), opens: entry.opens, closes: entry.closes });
+  }
+  return { name, url: url as string, image: image as string | null, telephone: telephone as string | null,
+    address: { postalCode: postalCode as string, addressRegion: addressRegion as string, addressLocality: addressLocality as string, streetAddress: streetAddress as string, addressCountry },
+    geo: parsedGeo, hasMap: hasMap as string | null, openingHours: hours, priceRange: priceRange as string | null, priceSummary: priceSummary as string | null,
+    access: access as string | null, maximumAttendeeCapacity: maximumAttendeeCapacity as number | null };
+}
+
 export function parseManagedSiteSeoSettings(value: unknown): ManagedSiteSeoSettings | null {
-  if (!isRecord(value) || !exactKeys(value, Object.hasOwn(value, "favicon") ? [...SEO_KEYS, "favicon"] : SEO_KEYS)) return null;
+  if (!isRecord(value) || !exactKeys(value, [...SEO_KEYS, ...(["favicon", "localBusiness"] as const).filter((key) => Object.hasOwn(value, key))])) return null;
   const { siteName, description, defaultOgImage, verificationTags, organization, robotsPolicy, ga4MeasurementId } = value;
   const favicon = value.favicon ?? null;
   if (!optionalLine(siteName, 200) || !optionalLine(description, 500)
@@ -80,7 +137,10 @@ export function parseManagedSiteSeoSettings(value: unknown): ManagedSiteSeoSetti
     parsedOrganization = { name: organization.name, url: organization.url, logo: organization.logo, sameAs: [...organization.sameAs] };
   }
 
-  return { siteName, description, defaultOgImage, ...(favicon === null ? {} : { favicon }), verificationTags: tags, organization: parsedOrganization, robotsPolicy, ga4MeasurementId };
+  const localBusiness = value.localBusiness === undefined ? undefined : parseLocalBusiness(value.localBusiness);
+  if (localBusiness === null) return null;
+  return { siteName, description, defaultOgImage, ...(favicon === null ? {} : { favicon }), verificationTags: tags, organization: parsedOrganization,
+    ...(localBusiness ? { localBusiness } : {}), robotsPolicy, ga4MeasurementId };
 }
 
 export function managedVerificationTags(settings: ManagedSiteSeoSettings): string {
@@ -89,4 +149,22 @@ export function managedVerificationTags(settings: ManagedSiteSeoSettings): strin
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/gu, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!);
+}
+
+const DAY_CHARACTERS: Readonly<Record<ManagedBusinessDay, string>> = { Monday: "月", Tuesday: "火", Wednesday: "水", Thursday: "木", Friday: "金", Saturday: "土", Sunday: "日" };
+/** 営業時間を、編集画面の1行1件の文（例「毎日 07:00-24:00」「月火水木金 10:00-19:00」）にする。 */
+export function managedOpeningHoursText(hours: readonly ManagedOpeningHours[]): string {
+  return hours.map(({ days, opens, closes }) => `${days.length === 7 ? "毎日" : days.map((day) => DAY_CHARACTERS[day]).join("")} ${opens}-${closes}`).join("\n");
+}
+/** managedOpeningHoursText の逆。形が違う行があれば null。 */
+export function parseManagedOpeningHoursText(source: string): ManagedOpeningHours[] | null {
+  const hours: ManagedOpeningHours[] = [];
+  for (const line of source.split("\n").map((entry) => entry.trim()).filter(Boolean)) {
+    const match = /^(毎日|[月火水木金土日]+)\s+(\d{2}:\d{2})\s*[-〜~]\s*(\d{2}:\d{2})$/u.exec(line);
+    if (!match) return null;
+    const days = match[1] === "毎日" ? [...MANAGED_BUSINESS_DAYS] : MANAGED_BUSINESS_DAYS.filter((day) => match[1]!.includes(DAY_CHARACTERS[day]));
+    if (match[1] !== "毎日" && days.length !== [...match[1]!].length) return null;
+    hours.push({ days, opens: match[2]!, closes: match[3]! });
+  }
+  return hours;
 }
