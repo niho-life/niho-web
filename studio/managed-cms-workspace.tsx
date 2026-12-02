@@ -89,12 +89,9 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
   const [references, setReferences] = useState<Readonly<Record<string, ReferenceCandidates>>>({});
   const [publishing, setPublishing] = useState<"publish" | "withdraw" | null>(null);
   const [pendingRelease, setPendingRelease] = useState<PendingRelease | null>(null);
-  /** 予約は「公開する」の横の ▾ から開く（STUDIO と同じく常には出さない。#678）。 */
-  const [scheduleOpen, setScheduleOpen] = useState(false);
   const [definitionOpen, setDefinitionOpen] = useState(false);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [showTranslation, setShowTranslation] = useState(false);
-  const [at, setAt] = useState("");
   const [newCollection, setNewCollection] = useState({ label: "", slug: "" });
   const [schemaDraft, setSchemaDraft] = useState<CmsSchema | null>(null);
   /** 下書きの元にした定義。保存の基準版にし、読み直しで settings が進んでも、編集中の下書きの基準は動かさない。 */
@@ -268,9 +265,9 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
     setItem(next); setItemStatus(summary); setValues(next.values); setEditorEpoch((epoch) => epoch + 1);
   }
   function showItem(next: CmsItemRevision | null, summary: ItemSummary | null = null) {
-    setShowTranslation(false); setScheduleOpen(false);
+    setShowTranslation(false);
     setItem(next); setItemStatus(summary); setValues(next?.values ?? {});
-    setEditorEpoch((epoch) => epoch + 1); setPreview(null); setAt("");
+    setEditorEpoch((epoch) => epoch + 1); setPreview(null);
   }
   function confirmDiscardChanges(): boolean {
     if (!dirty) return true;
@@ -339,10 +336,11 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
     await loadList(collectionId, false);
     setFeedback("下書きを保存しました。");
   }
-  async function release(withdraw: boolean, scheduled = false) {
-    const draft = item!, operation = scheduled ? "cms.schedule.create" : "cms.release.apply";
-    const signature = JSON.stringify([operation, draft.revision, withdraw, scheduled ? at : null]);
-    const { plan, result } = await applyPlan<{ result: { releaseId: string; scheduleId?: string } }>(signature, operation, async () => {
+  /** 予約公開は owner の決定で無くした（#678）。公開と取り下げだけを、その場で反映する。 */
+  async function release(withdraw: boolean) {
+    const draft = item!, operation = "cms.release.apply";
+    const signature = JSON.stringify([operation, draft.revision, withdraw]);
+    const { plan } = await applyPlan<{ result: { releaseId: string } }>(signature, operation, async () => {
       const now = await call<Current>("cms.release.current", {}), snapshot = now.snapshot;
       const selected = (snapshot?.items ?? []).filter((pin) => !sameItem(pin, draft));
       const pins = await Promise.all(selected.map(async ({ revision, itemId, collectionId, values }) => {
@@ -358,17 +356,10 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
       const path = collectionPublicPath(currentCollection!, draft.values);
       const redirects = redirectsForCmsRelease(snapshot?.redirects ?? [], oldPath ?? null, path, withdraw);
       const input = { locale: now.locale, schemaRevision: draft.schemaRevision, routeTableRevision: now.routeTableRevision,
-        expectedReleaseId: snapshot?.releaseId ?? null, items: pins, redirects,
-        ...(scheduled ? { at: new Date(at).toISOString() } : {}) };
+        expectedReleaseId: snapshot?.releaseId ?? null, items: pins, redirects };
       return (await call<{ plan: Confirmation }>("cms.release.plan", input)).plan;
     });
     await refresh();
-    if (scheduled) {
-      const status = await call<{ status: string }>("cms.schedule.status", { scheduleId: result.result.scheduleId! });
-      setScheduleOpen(false); setAt("");
-      setFeedback(status.status === "scheduled" ? "公開を予約しました。" : status.status === "released" ? "予約した公開が反映されました。" : "予約した公開に失敗しました。公開内容を確認して再計画してください。");
-      return;
-    }
     // 公開は通常この要求の中で反映まで終わる。終わらなかったときだけ、完了まで状態を読み直す。
     const status = await call<{ delivery: { state: string } }>("cms.release.status", { operationId: plan.operationId });
     if (status.delivery.state === "pending") {
@@ -671,7 +662,7 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
                     const selected = await readItem(summary.id);
                     showItem(selected.item, selected.summary);
                   })}>
-                  {summary.title || "無題"} <small>{STATUS[summary.status]}{summary.scheduledAt ? "・予約あり" : ""}</small>
+                  {summary.title || "無題"} <small>{STATUS[summary.status]}</small>
                 </button>}
             </li>)}
           </ul>
@@ -704,24 +695,14 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
                 { collectionId, itemId: item.itemId, revision: item.revision });
               setPreview((await call<{ preview: Preview }>("cms.preview.read", { previewId })).preview);
             })}>下書きをプレビュー</button>
-            <span className="studio-native-cms-split">
-              <button disabled={busy || dirty || pendingRelease?.itemId === item.itemId} onClick={() => run(() => publishItem(false))}>
-                {publishing === "publish" ? "公開しています…" : "公開する"}</button>
-              {currentCollection.capabilities.schedule && !itemStatus?.scheduleId && itemStatus?.status !== "published" && <button type="button" aria-label="日時を指定して公開" title="日時を指定して公開"
-                aria-haspopup="dialog" aria-expanded={scheduleOpen} disabled={busy || dirty} onClick={() => setScheduleOpen(!scheduleOpen)}>▾</button>}
-              {scheduleOpen && currentCollection.capabilities.schedule && !itemStatus?.scheduleId && itemStatus?.status !== "published" && <form className="studio-native-cms-popover" role="dialog" aria-label="日時を指定して公開"
-                onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); setScheduleOpen(false); } }}
-                onSubmit={(event) => { event.preventDefault(); run(() => release(false, true)); }}>
-                <label>公開する日時 <input type="datetime-local" required autoFocus value={at} onChange={(event) => setAt(event.target.value)} /></label>
-                <button disabled={busy || dirty || !at}>予約する</button>
-              </form>}
-            </span>
+            <button disabled={busy || dirty || pendingRelease?.itemId === item.itemId} onClick={() => run(() => publishItem(false))}>
+              {publishing === "publish" ? "公開しています…" : "公開する"}</button>
             {settings.current.snapshot?.items.some((pin) => sameItem(pin, item)) &&
               <button disabled={busy || dirty || pendingRelease?.itemId === item.itemId} onClick={() => run(() => publishItem(true))}>
                 {publishing === "withdraw" ? "取り下げています…" : "公開を取り下げる"}</button>}
           </div>
           {itemStatus && <p className="studio-native-cms-state">状態: {pendingRelease?.itemId === item.itemId ? STATUS.publishing : STATUS[itemStatus.status] ?? itemStatus.status}
-            {itemStatus.scheduledAt && itemStatus.status !== "scheduled" ? "・予約あり" : ""}{dirty ? "・保存していない変更あり" : ""}</p>}
+            {dirty ? "・保存していない変更あり" : ""}</p>}
           {feedback && <p className="studio-native-cms-feedback" role="status">{feedback}</p>}
           {preview && <section aria-label="下書きプレビュー">
             <h2>{preview.title || "無題"}</h2>
@@ -730,12 +711,6 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
           </section>}
 
           {itemStatus && <div className="studio-site-hub-actions">
-            {itemStatus.scheduleId && <button disabled={busy} onClick={() => run(async () => {
-              if (!confirmDiscardChanges()) return;
-              await call("cms.schedule.cancel", { scheduleId: itemStatus.scheduleId }, true);
-              await refresh();
-              setFeedback("予約を取り消しました。");
-            })}>予約を取り消す</button>}
             {itemStatus.status === "draft" && !itemStatus.scheduleId && currentCollection.capabilities.remove &&
               <button disabled={busy || dirty} onClick={() => run(() => remove(itemStatus, false))}>ごみ箱へ移す</button>}
           </div>}

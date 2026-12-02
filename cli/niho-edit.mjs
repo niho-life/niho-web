@@ -1019,7 +1019,9 @@ async function main() {
     const discovery = command === "cms-discover";
     assertCommandOptions(values, discovery ? [] : ["json", "operation-id"]);
     const operation = discovery ? null : pageId;
-    const knownOperation = Object.hasOwn(CMS_V2_OPERATIONS, operation) || Object.hasOwn(MANAGED_CMS_EXTRA_OPERATIONS, operation);
+    // 予約公開は owner の決定で無くした（#678）。サーバーの予約の撤去は #528 でまとめて行うので、CLI の入口だけを外す。
+    const knownOperation = (Object.hasOwn(CMS_V2_OPERATIONS, operation) || Object.hasOwn(MANAGED_CMS_EXTRA_OPERATIONS, operation))
+      && !String(operation).startsWith("cms.schedule.");
     if (!values.studio || extra.length || (discovery ? pageId !== undefined : !knownOperation)) throw new CliError("invalid_arguments");
     const key = values["operation-id"];
     if (key !== undefined && !OPERATION_ID.test(key)) throw new CliError("invalid_arguments");

@@ -1210,6 +1210,12 @@ test("niho-edit selects managed CMS v2 with Access authentication and an explici
   });
   assert.equal(updated.exitCode, 0);
   assert.deepEqual(JSON.parse(updated.stdout).result, { status: "saved" });
+  // 予約公開は無くしたので、CLI は予約の操作を送らない（#678）。
+  for (const operation of ["cms.schedule.create", "cms.schedule.cancel", "cms.schedule.status"]) {
+    const scheduled = await run(["--studio", "cms-v2", operation, "--json", "-"], { studio: true, stdin: JSON.stringify({ siteId }) });
+    assert.notEqual(scheduled.exitCode, 0, operation);
+    assert.match(scheduled.stdout + scheduled.stderr, /invalid_arguments/u, operation);
+  }
 
   const itemKey = Buffer.from("cms:posts:item_example").toString("base64url");
   const localization = await run(["--studio", "localization-items-read", itemKey], {
