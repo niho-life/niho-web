@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
-import { DocumentValidationError, generatePageCss, parseComponentLibrary, parsePageDocument, resolvePageDocument } from "@niho/web/core";
+import { DocumentValidationError, generatePageCss, pageScopeKey, parseComponentLibrary, parsePageDocument, resolvePageDocument } from "@niho/web/core";
 import { PageRenderer } from "@niho/web/react";
 import { renderPageToHtml } from "@niho/web/server";
 import { editDocument } from "../dist/editor-model.js";
@@ -59,7 +59,8 @@ test("slot styles round trip and generate one scoped rule per declared region fo
   const css = generatePageCss(page([cards({ slots: design })]), blocks);
   const node = '[data-nw-node="cards"]';
   assert.ok(css.includes(`${node} [data-nw-slot="title"]{color:var(--nw-accent);font-size:18px;font-weight:700;}`));
-  assert.ok(css.includes(`@media (min-width:768px){[data-nw-scope="nw-10-experience-11-experiences-2-ja-1-3"] [data-nw-owner="nw-10-experience-11-experiences-2-ja-1-3"]${node} [data-nw-slot="list"]{grid-template-columns:repeat(3, minmax(0, 1fr));}}`));
+  const key = pageScopeKey(page([]));
+  assert.ok(css.includes(`@media (min-width:768px){[data-nw-key="${key}"] [data-nw-owner="${key}"]${node} [data-nw-slot="list"]{grid-template-columns:repeat(3, minmax(0, 1fr));}}`));
   assert.ok(css.indexOf('[data-nw-slot="cta"]') < css.indexOf('[data-nw-slot="image"]'), "slot rules are sorted by name");
   const html = renderPageToHtml(page([cards({ slots: design })]), blocks);
   assert.equal(html.match(/ data-nw-slot="title"/g)?.length, experiences.length);

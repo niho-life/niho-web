@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { EditorPageRenderer, EditorSitePageRenderer } from "./editor-renderer.js";
 import { parsePageDocument } from "./document.js";
 import { CmsBindingsPanel } from "./editor-cms-bindings.js";
-import { canvasCss, pageScope } from "./css.js";
+import { canvasCss, pageScopeKey } from "./css.js";
 import { DocumentValidationError } from "./validation-utils.js";
 import { acceptSavedRevision, BOX_GROUP_ID_PREFIX, BoxGroupLayoutChange, commitHistory, editDocument, effectiveLocks, fingerprint, lockReason, nodeAt, parseEditorReadOnly, sameTarget, travelHistory, validateReleasePlan, walkNodes, type BoxGroupOperation, type EditorOperation, type NodePath } from "./editor-model.js";
 import { editorCss, historyCss, pagesCss } from "./editor-style.js";
@@ -332,7 +332,8 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
   const resizing = useRef<{ element: HTMLElement; path: NodePath; x: number; y: number; width: number; height: number; inlineWidth: string; inlineHeight: string } | null>(null);
   const [linkOpen, setLinkOpen] = useState(false), [linkHref, setLinkHref] = useState("/"), [linkError, setLinkError] = useState("");
   const originalHtml = useRef(""), stopping = useRef(false), savedRange = useRef<Range | null>(null);
-  const scope = pageScope(rendered), entries = useMemo(() => walkNodes(document), [document]);
+  // キャンバスのノードは data-nw-owner に scope 名の短い別名を持つ。選択・編集の境界はこの値で判定する。
+  const scope = pageScopeKey(rendered), entries = useMemo(() => walkNodes(document), [document]);
   const renderedEntries = useMemo(() => rendered === document ? entries : walkNodes(rendered), [rendered, document, entries]);
   useEffect(() => { if (body) body.ownerDocument.documentElement.lang = rendered.locale; }, [body, rendered.locale]);
   useEffect(() => {
@@ -1589,6 +1590,7 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
         if (controller.signal.aborted) return;
         if (result.status === "conflict") { setNotice("保存済みの状態が変わりました（409）。最新状態を読み込んでからやり直してください。手元の編集内容は保持しています。"); return; }
         if (result.status === "failed") { setNotice(result.failedUrl + " の生成に失敗しました。 " + result.message); return; }
+        if (result.status === "invalid") { setNotice("公開できませんでした。" + result.message + "　編集内容は保持しています。"); return; }
         replace(editorSessionFrom(result.snapshot, current.target, blocks, libraryRef.current?.history.present, siteSettingsRef.current.settings, !siteSettingsRef.current.settings));
         setSelection(null); setFieldEpoch((value) => value + 1); setProblem(null); setPicker(null);
         const outcome = actionType === "rollback" ? "選んだ版を公開先へ復元しました。" : "公開しました。";

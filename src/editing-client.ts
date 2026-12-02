@@ -321,9 +321,10 @@ function apiFailure(body: Record<string, unknown>, status: number): EditingApiCl
     && body.fields.every((field) => plainRecord(field) && exactKeys(field, ["field", "message"]) && typeof field.field === "string" && field.field.length <= 80
       && typeof field.message === "string" && field.message.length <= 400)
     ? body.fields.map((field) => ({ field: (field as Record<string, string>).field, message: (field as Record<string, string>).message })) : undefined;
-  const operationFailure = code === "validation_failed" && typeof body.index === "number" && Number.isSafeInteger(body.index) && body.index >= 0 && body.index < 500
-    && typeof body.reason === "string" && body.reason.length <= 400 ? { index: body.index, reason: body.reason } : undefined;
-  return new EditingApiClientError(code, status, operationFailure ?? details);
+  const reason = code === "validation_failed" && typeof body.reason === "string" && body.reason.length <= 400 ? body.reason : undefined;
+  const operationFailure = reason !== undefined && typeof body.index === "number" && Number.isSafeInteger(body.index) && body.index >= 0 && body.index < 500
+    ? { index: body.index, reason } : undefined;
+  return new EditingApiClientError(code, status, operationFailure ?? details ?? (reason === undefined ? undefined : { reason }));
 }
 function stableJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
