@@ -510,3 +510,13 @@ test("publication changes carry CMS items and reject malformed ones on both side
   const unknown = await publicationChangesClient({ ...cmsChange, extra: true }, { server: true }).readPublicationChanges().catch((error) => error);
   assert.ok(unknown instanceof EditingApiClientError, "the host contract is exact");
 });
+
+test("shared editing client sends a page deletion with only its target", async () => {
+  const sent = [], page = { siteId: target.siteId, pageId: "trial", locale: "ja", title: "試験", path: "/trial", visibility: "private", published: false };
+  const client = createPageEditingApiClient({ origin: "https://host.example", siteId: target.siteId,
+    fetch: async (_input, init) => { sent.push(JSON.parse(init.body)); return Response.json({ status: "applied", page }); } });
+  const change = { action: "delete", target: { siteId: target.siteId, pageId: "trial", locale: "ja" } };
+  assert.equal((await client.changePageNow(change, "page-v1")).page.pageId, "trial");
+  assert.deepEqual(sent[0].change, change);
+  await assert.rejects(client.changePageNow({ ...change, title: "x" }, "page-v1"), TypeError);
+});
