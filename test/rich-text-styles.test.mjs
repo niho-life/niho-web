@@ -7,6 +7,7 @@ import { parsePageOperation } from "../dist/editing-page-operations.js";
 import { tokenUsage } from "../dist/style-model.js";
 import { diffDocuments } from "../dist/history.js";
 import { richTextOperations, richTextTargetIds } from "../dist/rich-text-style-panel.js";
+import { publicNodeSelector } from "./public-selector.mjs";
 
 // CMS の本文を入れる要素の「本文の要素」の見た目（style.richText）。値は記事テンプレートの移行元の指定に近い架空の値。
 const paragraph = (id, text, style) => ({ type: "element", id, tag: "p", ...(style ? { style } : {}), children: [{ type: "text", text }] });
@@ -31,8 +32,9 @@ test("only the elements that receive a CMS body accept rich text styles, with th
 });
 
 test("rich text parts become child rules that lose to the body element's own styles", () => {
-  const css = generatePageCss(parsePageDocument(doc(body({ base: { display: "flex" }, richText }))));
-  const node = (id) => `[data-nw-scope="nw-1-s-1-p-2-ja-1-1"] [data-nw-owner="nw-1-s-1-p-2-ja-1-1"][data-nw-node="${id}"]`;
+  const page = parsePageDocument(doc(body({ base: { display: "flex" }, richText })));
+  const css = generatePageCss(page);
+  const node = (id) => publicNodeSelector(page, id);
   const box = node("article-body");
   for (const rule of [
     `${box}>:where(p){font-size:16px;line-height:2;margin-bottom:15px;margin-top:20px;}`,
