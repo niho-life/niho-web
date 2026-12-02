@@ -66,6 +66,20 @@ export function SiteAnalytics({ projectId, siteId, adapter, initialPeriod = "28d
     }).catch(() => { if (!controller.signal.aborted) setLoad({ key, adapter, status: "error" }); });
     return () => controller.abort();
   }, [adapter, key, period, projectId, siteId]);
+  // 画面に戻ったとき（別のタブで接続や集計が変わった後など）は、表示を残したまま読み直す。読めなければ今の表示を残す。
+  useEffect(() => {
+    let controller: AbortController | undefined;
+    const visible = () => {
+      if (document.visibilityState !== "visible") return;
+      controller?.abort();
+      const current = controller = new AbortController();
+      Promise.resolve().then(() => adapter.loadAnalytics({ projectId, siteId, period }, current.signal)).then((input) => {
+        if (!current.signal.aborted) setLoad({ key, adapter, status: "ready", snapshot: parseSiteAnalyticsSnapshot(input, { projectId, siteId, period }) });
+      }).catch(() => undefined);
+    };
+    document.addEventListener("visibilitychange", visible);
+    return () => { document.removeEventListener("visibilitychange", visible); controller?.abort(); };
+  }, [adapter, key, period, projectId, siteId]);
   const current = load.key === key && load.adapter === adapter ? load : { key, adapter, status: "loading" as const };
   return <div className="nw-analytics"><style dangerouslySetInnerHTML={{ __html: siteAnalyticsCss }} />
     <header className="an-header"><div><h1>サイト分析</h1><p className="an-muted">GA4 と Search Console の集計</p></div></header>

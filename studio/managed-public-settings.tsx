@@ -72,10 +72,17 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
     setRedirectVersion(text(source.version, 200));
   }
 
-  // 別の変更と競合したら、最新の設定を読み直して知らせる（再読込のボタンは置かない）。
-  function reloadAfterConflict() {
-    setMessage("別の変更が先に保存されていたため、最新の設定を読み直しました。確認して、もう一度保存してください。");
-    setVersion(""); setAttempt((value) => value + 1);
+  // 別の変更と競合したら、競合した設定だけを最新に読み直して知らせる（再読込のボタンは置かない）。
+  // ほかのフォームの未保存の入力は書き換えない。古いままのフォームは、その保存が競合したときに読み直す。
+  async function reloadAfterConflict(section: "policy" | "seo" | "domain" | "redirects") {
+    setMessage("別の変更が先に保存されていたため、この設定を最新に読み直しました。確認して、もう一度保存してください。");
+    try {
+      const value = await api(section === "policy" ? path : section === "seo" ? seoPath : section === "domain" ? domainPath : redirectsPath);
+      if (section === "policy") apply(value); else if (section === "seo") applySeo(value); else if (section === "domain") applyDomain(value); else applyRedirects(value);
+    } catch (error) {
+      if (error instanceof SessionExpiredError) expire();
+      else setMessage("最新の設定を読み込めませんでした。時間をおいて、もう一度お試しください。");
+    }
   }
 
   useEffect(() => {
@@ -106,7 +113,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       setMessage("公開配信の設定を保存しました。");
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
-      else if (error instanceof ApiError && error.status === 409) reloadAfterConflict();
+      else if (error instanceof ApiError && error.status === 409) void reloadAfterConflict("policy");
       else if (error instanceof ApiError && error.status === 422) setMessage("HTTPS origin と GA4 測定 ID の形式を確認してください。");
       else setMessage("公開配信の設定を保存できませんでした。");
     } finally { setBusy(false); }
@@ -129,7 +136,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       setMessage("SEO設定を保存しました。「共通設定を公開」で公開済みのページに反映できます。");
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
-      else if (error instanceof ApiError && error.status === 409) reloadAfterConflict();
+      else if (error instanceof ApiError && error.status === 409) void reloadAfterConflict("seo");
       else if (error instanceof ApiError && error.status === 422) setMessage("SEO設定のURL・確認タグ・組織データを確認してください。");
       else setMessage("SEO設定を保存できませんでした。");
     } finally { setBusy(false); }
@@ -145,7 +152,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       setMessage("独自ドメインを保存しました。DNS と Worker の経路設定後に配信されます。");
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
-      else if (error instanceof ApiError && error.status === 409) { if (error.code === "domain_taken") setMessage("このドメインは別のサイトで使用されています。"); else reloadAfterConflict(); }
+      else if (error instanceof ApiError && error.status === 409) { if (error.code === "domain_taken") setMessage("このドメインは別のサイトで使用されています。"); else void reloadAfterConflict("domain"); }
       else if (error instanceof ApiError && error.status === 422) setMessage("独自ドメインはホスト名だけで入力してください（例: www.example.com）。");
       else setMessage("独自ドメインを保存できませんでした。");
     } finally { setBusy(false); }
@@ -171,7 +178,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       setMessage("redirectを保存しました。旧URLから新URLへ301で転送します。");
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
-      else if (error instanceof ApiError && error.status === 409) reloadAfterConflict();
+      else if (error instanceof ApiError && error.status === 409) void reloadAfterConflict("redirects");
       else if (error instanceof ApiError && error.status === 422) setMessage("redirectの言語とURLパスを確認してください。");
       else setMessage("redirectを保存できませんでした。");
     } finally { setBusy(false); }
@@ -190,7 +197,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
         return;
       }
       const result = await client.publishSiteNow(pending.version, "site", AbortSignal.timeout(60_000));
-      if (result.status === "conflict") reloadAfterConflict();
+      if (result.status === "conflict") setMessage("公開する内容が変わりました。もう一度「共通設定を公開」を押してください。");
       else if (result.status === "failed") setMessage(result.failedUrl + " の生成に失敗しました。 " + result.message);
       else {
         const elapsedMs = Math.max(0, Math.round(performance.now() - startedAt));
