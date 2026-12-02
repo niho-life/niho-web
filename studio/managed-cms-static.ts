@@ -113,8 +113,6 @@ async function renderCmsRoute(snapshot: CmsReleaseSnapshot, candidate: CmsStatic
     return source !== undefined;
   };
   let body: string;
-  // 一覧を詳細テンプレートに譲った CMS の入口は、公開中の release の目印として残し、検索には出さない。
-  let hiddenRoot = false;
   let description = candidate.description;
   if (entry && collection) {
     const assets = new Map(snapshot.assetManifest.map((asset) => [assetKey(asset.reference), asset] as const));
@@ -137,7 +135,6 @@ async function renderCmsRoute(snapshot: CmsReleaseSnapshot, candidate: CmsStatic
         const collectionRoute = cmsCollectionPath(item.pathPrefix);
         return collectionRoute && input.served(snapshot, "list", item.id) ? [{ path: collectionRoute, title: item.label }] : [];
       });
-    hiddenRoot = kind === "root" && !links.length && snapshot.schema.collections.some(({ pathPrefix }) => pathPrefix !== null);
     body = `<ul>${links.map((link) => `<li><a href="${escapeHtml(prefix + link.path)}">${escapeHtml(link.title)}</a></li>`).join("")}</ul>`;
   }
   const seo = policy.seo, effectiveSiteName = seo.siteName ?? siteName;
@@ -145,7 +142,7 @@ async function renderCmsRoute(snapshot: CmsReleaseSnapshot, candidate: CmsStatic
   const favicon = faviconCandidate && include(faviconCandidate) ? (/^https:\/\//iu.test(faviconCandidate) ? faviconCandidate : `${origin}${faviconCandidate}`) : undefined;
   const head = await managedPublicHead({ measurementId: policy.seo.ga4MeasurementId, imageSources, inlineStyles: true });
   description ||= seo.description ?? "";
-  const noindex = seo.robotsPolicy === "noindex" || hiddenRoot;
+  const noindex = seo.robotsPolicy === "noindex";
   const ogImageCandidate = seo.defaultOgImage && (/^https:\/\//iu.test(seo.defaultOgImage)
     ? seo.defaultOgImage : `${prefix}${seo.defaultOgImage}`);
   const ogImage = ogImageCandidate && (include(ogImageCandidate) ? ogImageCandidate : undefined);
@@ -213,21 +210,22 @@ export async function prepareManagedCmsStaticRoutes(input: {
     [routeKey(route.locale, route.kind, route.collectionId, route.itemId), `${route.pageId}\u0000${route.locale}`] as const)));
   const included = candidates.flatMap(({ snapshot, routes }) => {
     const chosen = routes.filter((route) => !input.includeRoute || input.includeRoute(route));
-    // 一覧を作り直すと入口に並ぶ一覧も変わる。CMS を公開した言語では、入口を新しい release の目印にする。
-    const root = chosen.some(({ kind }) => kind === "list") || snapshot.locale === input.updatedLocale
-      ? routes.filter((route) => route.kind === "root" && !chosen.includes(route)) : [];
+    // 一覧を作り直すと、CMS の入口に並ぶ一覧も変わる。
+    const root = chosen.some(({ kind }) => kind === "list") ? routes.filter((route) => route.kind === "root" && !chosen.includes(route)) : [];
     return [...root, ...chosen].map((route) => ({ snapshot, route }));
   });
   const includedKeys = new Set(included.map(({ route }) => `${route.pageId}\u0000${route.locale}`));
   const previousKeys = new Set(input.previousRoutes.map(({ pageId, locale }) => `${pageId}\u0000${locale}`));
   // 公開後に残る route。今回作り直す route は詳細テンプレートとの関係で決め、それ以外は前回の公開のまま残る。
-  // CMS の入口は公開中の release の目印なので常に出す。
+  // CMS の入口は、一覧を持てる collection をすべて詳細テンプレートに譲ったときは出さない。
   const served: ServedRoute = (snapshot, kind, collectionId, itemId) => {
     const key = candidateKeys.get(routeKey(snapshot.locale, kind, collectionId, itemId));
     if (!key) return false;
     if (input.includeRoute && !includedKeys.has(key)) return previousKeys.has(key);
     if (kind === "item") return !detailPath(snapshot.locale, collectionId, itemId);
-    return kind !== "list" || listed(snapshot, collectionId ?? "");
+    if (kind === "list") return listed(snapshot, collectionId ?? "");
+    const lists = snapshot.schema.collections.filter(({ pathPrefix }) => pathPrefix !== null);
+    return !lists.length || lists.some(({ id }) => served(snapshot, "list", id));
   };
   const redirects: ManagedSiteRedirect[] = included.flatMap(({ route }) => {
     const toPath = route.kind === "item" ? detailPath(route.locale, route.collectionId, route.itemId) : undefined;
