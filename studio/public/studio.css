@@ -306,3 +306,5 @@
 .studio-advanced[open]{display:grid;gap:12px}
 .studio-public-settings-form .studio-check{display:flex;align-items:center;gap:8px}
 .studio-public-settings-form .studio-check input{width:auto;height:auto;min-height:0;margin:0;padding:0}
+/* 狭い画面では、説明を画面の下に左右いっぱいで出し、はみ出さないようにする。 */
+@media (max-width: 720px){.studio-help-tip>p{position:fixed;left:16px;right:16px;top:auto;bottom:16px;width:auto;max-height:50dvh;overflow:auto}}
