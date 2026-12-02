@@ -4,7 +4,7 @@ import { useId, useMemo, useState, type KeyboardEvent, type ReactNode } from "re
 import { AlignGrid, Collapse, ColorField, FontField, PercentField, Row, Segmented, SelectField, Stepper, Toggle, UnitField, fontChoices, weightChoices, type Align, type Choice, type Pending, type RowStatus } from "./editor-fields.js";
 import { nodeAt, walkNodes, type EditorOperation, type NodePath } from "./editor-model.js";
 import type { EditorBlockRegistry } from "./editor-types.js";
-import { expandBox, resolveValue, tierName, type EditorTier, type FieldState, type TierKey } from "./style-model.js";
+import { colorParts, expandBox, resolveValue, tierName, tokenUsage, type EditorTier, type FieldState, type TierKey } from "./style-model.js";
 import { differsFromWider, nodeStyleValueAt, styleWriteOperations, textStyleValueAt, widerStyleValues } from "./style-cascade.js";
 import { MotionFields, type StyleState } from "./editor-style-motion.js";
 import { styleTokenKind, textStyleProperties } from "./style-values.js";
@@ -156,9 +156,11 @@ export function StyleInspector(props: StyleInspectorProps) {
     };
   }
   const tokenChoices = (property: StyleProperty): Choice[] => Object.entries(document.tokens).filter(([, token]) => token.type === styleTokenKind(property)).map(([name, token]) => [name, token.label ?? name]);
-  // 色の候補はサイト共通を先に並べる（見出しは定義した場所ごと）。
-  const colorTokens = Object.entries(document.tokens).filter(([, token]) => token.type === "color").map(([name, token]) => ({ name, label: token.label ?? name, value: String(token.value), origin: props.origins?.[`token:${name}`] }))
-    .sort((a, b) => Number(b.origin === "サイト共通") - Number(a.origin === "サイト共通"));
+  // 色の候補はサイト共通を先に、このページでよく使う色を多い順に並べる。透明・透明度の段階・このページで使わない色は「その他の色」に畳む。
+  const colorUses = (name: string) => { const usage = tokenUsage(document, name); return usage.nodes.length + usage.textStyles.length; };
+  const colorTokens = Object.entries(document.tokens).filter(([, token]) => token.type === "color").map(([name, token]) => ({ name, label: token.label ?? name, value: String(token.value), origin: props.origins?.[`token:${name}`],
+    uses: colorUses(name), more: (colorParts(String(token.value))?.alpha ?? 100) < 100 || colorUses(name) === 0 }))
+    .sort((a, b) => Number(b.origin === "サイト共通") - Number(a.origin === "サイト共通") || b.uses - a.uses);
   const parent = path.length > 1 ? nodeAt(document, path.slice(0, -1)) : null;
   const parentValue = (property: StyleProperty) => {
     if (!parent || parent.type !== "element") return undefined;

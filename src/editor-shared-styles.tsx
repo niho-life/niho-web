@@ -45,8 +45,9 @@ export function SharedStyleLibrary({ adapter, pages, blocks, components, siteDis
   const supported = !editingComponent && state.supported && state.editable && state.status === "ready";
   // STUDIO と同じく、色・テキストスタイルはサイト共通が既定。サイトにまだ何も無く、ページだけの値があるあいだ（移行前）は「このページ」を開く。
   const pageOwnsStyles = Object.keys(rawDocument.tokens).length > 0 || Object.keys(rawDocument.textStyles ?? {}).length > 0;
-  const siteHasStyles = Object.keys(state.styles?.tokens ?? {}).length > 0 || Object.keys(state.styles?.textStyles ?? {}).length > 0;
-  const scope = chosen ?? (pageOwnsStyles && !siteHasStyles ? "page" : "site");
+  const siteHasStyles = Object.values(state.styles?.tokens ?? {}).some((token) => token.type === "color") || Object.keys(state.styles?.textStyles ?? {}).length > 0;
+  // ページだけの値が無くなったら（別のページへ移った・最後の値をサイト共通へ移した）サイト共通へ戻す。
+  const scope = !pageOwnsStyles ? "site" : chosen ?? (siteHasStyles ? "site" : "page");
   const before: SiteStyles = state.settings ?? {}, after = state.styles;
   const impactKey = JSON.stringify([impactEpoch, rawDocument.siteId, before.tokens, before.textStyles, after, pages.map((page) => [page.pageId, page.locale, page.title])]);
   useEffect(() => {
@@ -113,11 +114,11 @@ export function SharedStyleLibrary({ adapter, pages, blocks, components, siteDis
   const readyImpact = impact?.key === impactKey ? impact : null;
   return <>
     {/* 「このページ」はページだけの値があるときだけ出す。 */}
-    {supported && (pageOwnsStyles || scope === "page") && <div className="e-seg" role="group" aria-label="スタイルの保存先"><button type="button" aria-pressed={scope === "site"} onClick={() => { setScope("site"); setProblem(""); }}>サイト共通</button><button type="button" aria-pressed={scope === "page"} onClick={() => { setScope("page"); setProblem(""); }}>このページ</button></div>}
+    {supported && pageOwnsStyles && <div className="e-seg" role="group" aria-label="スタイルの保存先"><button type="button" aria-pressed={scope === "site"} onClick={() => { setScope("site"); setProblem(""); }}>サイト共通</button><button type="button" aria-pressed={scope === "page"} onClick={() => { setScope("page"); setProblem(""); }}>このページ</button></div>}
     
     {supported && scope === "site" && pageDirty && <p className="e-help">{pageHold}</p>}
     {supported && scope === "site" ? <StyleLibrary {...props} document={siteDocument} selection={null} apply={applySite} preview={undefined} pending={trackedPending}
-      onRename={(kind, from, to) => pageDirty ? pageHold : state.renameStyle(kind, from, to)} disabled={siteDisabled || state.busy || pageDirty} scopeLabel="サイト共通" usageScope="site" fieldKey={`${props.fieldKey}-site`} />
+      onRename={(kind, from, to) => pageDirty ? pageHold : state.renameStyle(kind, from, to)} disabled={siteDisabled || state.busy || pageDirty} scopeLabel="サイト共通" usageScope="site" usageDocument={props.document} fieldKey={`${props.fieldKey}-site`} />
       : <StyleLibrary {...props} origins={supported ? origins : undefined} onPromote={supported && !state.stylesDirty ? promote : undefined} canPromote={(kind, name) => Object.hasOwn(kind === "token" ? rawDocument.tokens : rawDocument.textStyles ?? {}, name)} />}
     {problem && <p className="e-help e-problem" role="alert">{problem}</p>}
     {supported && state.stylesDirty && <section className="e-section" aria-label="サイト共通スタイルの変更確認"><h3>サイト共通スタイルの変更</h3>

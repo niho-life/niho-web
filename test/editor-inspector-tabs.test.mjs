@@ -177,7 +177,8 @@ test("the text tab lists text styles and shared colors under the place they are 
     assert.deepEqual(groups, { "サイト共通": ["見出し"], "このページ": ["注記"] });
     await click(button("文字色の候補を開く", right()));
     const pop = right().querySelector(".e-pop"), colors = Object.fromEntries([...pop.querySelectorAll(".e-pop-group")].map((group) => [group.getAttribute("aria-label"), [...group.querySelectorAll(".e-token")].map((node) => node.textContent)]));
-    assert.deepEqual(colors, { "サイト共通": ["ブランド"], "このページ": ["ink", "アクセント"] }, "page colors keep their own name when they have no label");
+    assert.deepEqual(colors, { "このページ": ["ink"] }, "page colors keep their own name when they have no label, and only colors this page uses come first");
+    assert.deepEqual([...pop.querySelectorAll(".e-pop-more .e-token")].map((node) => node.textContent), ["ブランド", "アクセント"], "colors this page does not use are folded, site colors first");
   } finally { await app.cleanup(); }
 });
 
