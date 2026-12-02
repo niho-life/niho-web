@@ -298,6 +298,17 @@ test("managed public HTML links the site font stylesheet only on pages that use 
     prefix: "", path: "/", alternatePath: "/", publicPath: "/", siteName: "Font test", embeds: [] });
   assert.equal(withoutPolicy.fontStylesheet, null);
   assert.match(withoutPolicy.contentSecurityPolicy, /font-src 'none'/u);
+  // サブセットを作る family を使うページは、同じ origin の WOFF2 を読めるよう font-src に 'self' を足す。
+  const subsetFrom = { url: "https://media.example.test/fonts/source/maru.ttf", sha256: "b".repeat(64) };
+  const subsetStyles = { ...siteStyles, fonts: [...siteStyles.fonts, { family: "KS Maru L", sources: [], weight: "100 900", display: "swap", subsetFrom }] };
+  const withSubset = await renderManagedPage({ db, document: page({ textStyle: "label" }), policy, siteStyles: subsetStyles, origin: PUBLIC_ORIGIN,
+    prefix: "", path: "/", alternatePath: "/", publicPath: "/", siteName: "Font test", embeds: [] });
+  assert.equal(withSubset.fontStylesheet.css, stylesheet.css, "the subset face is not part of the published stylesheet");
+  assert.equal(withSubset.contentSecurityPolicy.split("; ").find((rule) => rule.startsWith("font-src ")),
+    "font-src 'self' https://media.example.test/fonts/v1/ https://media.example.test/fonts/v2/");
+  const onlySubset = await renderManagedPage({ db, document: page({ base: { fontFamily: "Noto Serif JP" } }), policy, origin: PUBLIC_ORIGIN,
+    siteStyles: { fonts: [{ family: "Noto Serif JP", sources: [], subsetFrom }] }, prefix: "", path: "/", alternatePath: "/", publicPath: "/", siteName: "Font test", embeds: [] });
+  assert.match(onlySubset.contentSecurityPolicy, /font-src 'self'; /u);
 });
 
 test("managed public HTML resets the body margin and applies the migrated reset to framed pages", async () => {
@@ -5419,6 +5430,31 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     const versioned = await lookup(stylesheet.slice("/s/frame-site".length));
     assert.equal(versioned.headers.get("cache-control"), "public, max-age=31536000, immutable");
     assert.equal(await versioned.text(), fontCss);
+    if (path === "/") {
+      // 公開の後ろで作ったサブセットの面を、書体 CSS の後ろに足す（後の面が優先され、無い字だけを分割版から読む）。
+      const subsetDigest = "c".repeat(64), subsetCss = `@font-face{font-family:"KS Maru L";font-weight:100 900;font-display:swap;unicode-range:U+3042;src:url("fonts/${subsetDigest}.woff2") format("woff2");}`;
+      const putSubset = (css) => h.sqlite.prepare(`INSERT INTO managed_font_subsets (site_id, family, source_sha256, digest, chars, css) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(site_id, family) DO UPDATE SET css = excluded.css`).run(site.siteId, "KS Maru L", "e".repeat(64), subsetDigest, "あ", css);
+      putSubset(subsetCss);
+      h.objects.set(`managed-sites/${site.siteId}/artifacts/${subsetDigest}.woff2`, new Uint8Array([0x77, 0x4f, 0x46, 0x32]));
+      const withSubset = await lookup("/_niho/fonts.css");
+      assert.notEqual(withSubset.headers.get("etag"), etag, "a new subset changes the ETag");
+      assert.equal(await withSubset.text(), `${fontCss}\n${subsetCss}`);
+      const woff2 = await lookup(`/_niho/fonts/${subsetDigest}.woff2`);
+      assert.equal(woff2.status, 200);
+      assert.equal(woff2.headers.get("content-type"), "font/woff2");
+      assert.equal(woff2.headers.get("cache-control"), "public, max-age=31536000, immutable");
+      assert.deepEqual([...new Uint8Array(await woff2.arrayBuffer())], [0x77, 0x4f, 0x46, 0x32]);
+      assert.equal((await lookup(`/_niho/fonts/${"d".repeat(64)}.woff2`)).status, 404);
+      // WOFF2 が同じでも、面の descriptor が変われば ETag を変える。
+      const before = withSubset.headers.get("etag");
+      putSubset(subsetCss.replace("font-display:swap", "font-display:block"));
+      assert.notEqual((await lookup("/_niho/fonts.css")).headers.get("etag"), before);
+      // 形の違う行は使わず、分割版だけを返す。
+      putSubset("</style>");
+      assert.equal(await (await lookup("/_niho/fonts.css")).text(), fontCss);
+      h.sqlite.prepare("DELETE FROM managed_font_subsets WHERE site_id = ?").run(site.siteId);
+    }
     // 和文のサブセットの材料として、family ごとに描く字を HTML の公開物の横に残す（枠の字を含む。配信はしない）。
     const route = manifest.routes.find((entry) => entry.path === path);
     const fontText = JSON.parse(String(h.objects.get(route.artifactKey.replace(/\.html$/u, ".font-text-v1.json"))));
