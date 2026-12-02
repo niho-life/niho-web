@@ -550,9 +550,36 @@ test("page editing API rejects unauthenticated, denied, malformed and mismatched
   assert.deepEqual(await json(await send("PUT", `/sites/${target.siteId}/operations/pages.read/${target.pageId}?locale=${target.locale}`, {}, "Bearer owner")), { status: 405, body: { error: "method_not_allowed" } });
 
   const invalid = structuredClone(fixture); invalid.body[0].attrs = { onclick: "alert(1)" };
-  assert.deepEqual(await json(await send("PUT", path, { expectedVersion: "v1", document: invalid })), { status: 400, body: { error: "invalid_request" } });
+  assert.deepEqual(await json(await send("PUT", path, { expectedVersion: "v1", document: invalid })),
+    { status: 422, body: { error: "validation_failed", path: "$.body[0].attrs", reason: "unknown field", nodeId: "hero" } });
   const mismatched = structuredClone(fixture); mismatched.siteId = "another-site";
   assert.deepEqual(await json(await send("PUT", path, { expectedVersion: "v1", document: mismatched })), { status: 400, body: { error: "invalid_request" } });
   assert.deepEqual(await json(await send("GET", `/sites/${target.siteId}/operations/pages.read/${target.pageId}?locale=${target.locale}&extra=1`)), { status: 400, body: { error: "invalid_request" } });
   assert.deepEqual(await json(await send("GET", `/sites/${target.siteId}/operations/pages.read/${target.pageId}?locale=${target.locale}`, undefined, "Bearer other")), { status: 403, body: { error: "forbidden" } });
+});
+
+// #775: 保存の検査に落ちたら、どの node のどの項目が悪いかを 422 validation_failed で返す。
+test("pages.save returns the path, reason and node of a document the save check rejects", async () => {
+  const { send } = hostFixture({ validationContext: { siteStyles: { tokens: { brand: { type: "color", value: "#195640" } } } } });
+  const path = `/sites/${target.siteId}/operations/pages.save/${target.pageId}?locale=${encodeURIComponent(target.locale)}`;
+  const rejected = [
+    [{ type: "element", id: "arrow", tag: "span", icon: "arrow-right", attrs: { "aria-hidden": "true" }, children: [] }, "", "icon requires role img and aria-label", "arrow"],
+    [{ type: "element", id: "box", tag: "div", style: { base: { position: "absolute", left: "calc(7% + 54px)" } }, children: [] }, ".style.base.left", "unsupported style value", "box"],
+    [{ type: "element", id: "form", tag: "form", children: [{ type: "element", id: "choice", tag: "fieldset", attrs: { name: "plan" }, children: [
+      { type: "element", id: "legend", tag: "legend", children: [{ type: "text", text: "Plan" }] },
+      { type: "element", id: "row", tag: "div", children: [
+        { type: "element", id: "radio", tag: "input", attrs: { type: "radio", name: "plan", value: "a", id: "plan-a" }, children: [] },
+        { type: "element", id: "radio-label", tag: "label", attrs: { htmlFor: "plan-a" }, children: [{ type: "text", text: "A" }] }] }] }] },
+    ".children[0].children", "fieldset requires one named radio group", "choice"]
+  ];
+  for (const [node, suffix, reason, nodeId] of rejected) {
+    const document = structuredClone(fixture); document.body.push(node);
+    assert.deepEqual(await json(await send("PUT", path, { expectedVersion: "v1", document })),
+      { status: 422, body: { error: "validation_failed", path: `$.body[1]${suffix}`, reason, nodeId } });
+  }
+  // サイトの共通スタイルの値は、保存の検査でも使える。
+  const styled = structuredClone(fixture); styled.body[0].style = { base: { color: { token: "brand" } } };
+  assert.equal((await json(await send("PUT", path, { expectedVersion: "v1", document: styled }))).status, 200);
+  const discovered = await json(await send("GET", `/sites/${target.siteId}/capabilities`));
+  assert.ok(discovered.body.operations.find(({ id }) => id === "pages.save").errors.includes("validation_failed"));
 });

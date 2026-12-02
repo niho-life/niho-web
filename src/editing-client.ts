@@ -386,6 +386,8 @@ function apiFailure(body: Record<string, unknown>, status: number): EditingApiCl
   const details = Object.fromEntries(Object.entries({
     index, reason: boundedText(body.reason, 1000), message: boundedText(body.message, 1000),
     failedUrl: boundedText(body.failedUrl, 2048), path: boundedText(body.path, 2048), problems: problems.length ? problems : undefined,
+    // 保存で文書の検査に落ちたときの node の id（#775）。
+    nodeId: typeof body.nodeId === "string" && /^[A-Za-z][A-Za-z0-9_-]{0,79}$/u.test(body.nodeId) ? body.nodeId : undefined,
   }).filter(([, value]) => value !== undefined));
   return new EditingApiClientError(code, status, Object.keys(details).length ? details : undefined);
 }

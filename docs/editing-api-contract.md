@@ -70,7 +70,7 @@ Kamakura の Studio GUI は editor snapshot profile から共通APIでページs
 
 プレビューHTMLのhost responseには `Cache-Control: no-store`、`Referrer-Policy: no-referrer`、`X-Robots-Tag: noindex` を付け、公開ページ用cache経路を通しません。共通APIが返すintent JSONにも `PAGE_PREVIEW_INTENT_HEADERS` を付けますが、プレビューHTML自体の安全な配信はhostの責務です。HTMLは公開時と同じrenderer・登録block・presentation・host viewで描画します。clientは期限を15分以内に制限し、HTTPSかつAPIと同じoriginのURLだけを受け入れます。
 
-`pages.save` は `expectedVersion` を原子的に比較します。競合時はHTTP 409と `version_conflict` を返し、ホストは古い下書きを上書きしません。documentは受信側で `parsePageDocument` を通し、pathのsite/pageとqueryのlocaleに一致しない文書、任意HTML・JavaScript・CSSなど検証に失敗する値はHTTP 400 `invalid_request` で拒否します。登録ブロック・部品インスタンス・サイト共通スタイルを使うホストは、adapterの `validationContext(actor, target)` から信頼済みの `blocks`・`components`・`siteStyles` を渡します。読み取り、入力文書、保存後の正規文書の検証に同じcontextを使います。
+`pages.save` は `expectedVersion` を原子的に比較します。競合時はHTTP 409と `version_conflict` を返し、ホストは古い下書きを上書きしません。documentは受信側で `parsePageDocument` を通し、pathのsite/pageとqueryのlocaleに一致しない文書はHTTP 400 `invalid_request` で拒否します。任意HTML・JavaScript・CSSなど `parsePageDocument` の検査に失敗する文書はHTTP 422 `validation_failed` と `path`（文書の中の位置。例 `$.body[0].children[2].style.base.left`）・`reason`（入力値を含まない理由）・分かれば `nodeId`（`path` が指す最も深いノードのID）で拒否し、何も保存しません。`pages.apply` の `validation_failed`（`index` と `reason`）にそろえた形です。登録ブロック・部品インスタンス・サイト共通スタイルを使うホストは、adapterの `validationContext(actor, target)` から信頼済みの `blocks`・`components`・`siteStyles` を渡します。読み取り、入力文書、保存後の正規文書の検証に同じcontextを使います。
 
 site.styles対応hostもページrequest/responseへstyle版を追加しません。ページの検証はその操作時点のサイトdraft、公開描画はサイトpublishedを使います。スタイル公開は全公開ページへサイト単位で反映されます。
 
@@ -337,7 +337,7 @@ Cookie認証を使うホストは、write requestのCSRF境界とCORSも自分�
 | `invalid_request` | 400 | path、query、JSON、PageDocument、確認・再開tokenが契約に合わない |
 | `method_not_allowed` | 405 | 操作に定義されていないmethod |
 | `not_found` | 404 | 対象または操作が存在しない |
-| `validation_failed` | 422 | ホストの値検証に失敗した。CMSでは `fields` に項目別の問題を含む。`pages.restore` では、版を下書きに戻せない理由を `reason` に含む |
+| `validation_failed` | 422 | ホストの値検証に失敗した。CMSでは `fields` に項目別の問題を含む。`pages.save` では、文書の検査に落ちた `path`・`reason`・分かれば `nodeId` を含む。`pages.restore` では、版を下書きに戻せない理由を `reason` に含む |
 | `version_conflict` | 409 | expectedVersionが現行版と一致しない |
 | `host_contract_violation` | 502 | ホスト保存層の応答がこの契約に合わない |
 

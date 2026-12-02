@@ -2,7 +2,7 @@ import { defineBuilder } from "../src/builder.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { StudioPageEditor } from "./editor-performance.js";
 import { parseResolvedAssets } from "../src/assets.js";
-import { parsePageDocument } from "../src/core.js";
+import { DocumentValidationError, parsePageDocument } from "../src/core.js";
 import { cmsId, parseCmsSchema } from "../src/cms-v2-schema.js";
 import { parseCmsPageBindings } from "../src/cms-page-bindings.js";
 import { createProjectEditorAdapter } from "../src/project-editor-adapter.js";
@@ -31,7 +31,7 @@ const STRUCTURED_DATA_PRESETS = [
 ] as const;
 
 class ManagedApiError extends Error {
-  constructor(readonly status: number, readonly code: string, readonly failedUrl?: string, readonly failureMessage?: string) { super(code); }
+  constructor(readonly status: number, readonly code: string, readonly failedUrl?: string, readonly failureMessage?: string, readonly failedPath?: string) { super(code); }
 }
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("編集APIの応答が正しくありません。");
@@ -48,7 +48,8 @@ async function api(path: string, method: "GET" | "POST" | "PUT", body: Record<st
   if (!response.ok) {
     const source = record(value), code = typeof source.error === "string" ? source.error : "request_failed";
     throw new ManagedApiError(response.status, code, typeof source.failedUrl === "string" ? source.failedUrl : undefined,
-      typeof source.message === "string" ? source.message : typeof source.reason === "string" ? source.reason : undefined);
+      typeof source.message === "string" ? source.message : typeof source.reason === "string" ? source.reason : undefined,
+      typeof source.path === "string" ? source.path : undefined);
   }
   return value;
 }
@@ -219,7 +220,11 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project): 
     },
     saveDraft: (input, signal) => conflict(async () => {
       const value = record(await api(`${base}/${encodeURIComponent(input.target.pageId)}/draft`, "PUT", { expectedVersion: input.expectedVersion, document: input.document,
-        ...(input.cmsBindings === undefined ? {} : { cmsBindings: input.cmsBindings }) }, signal));
+        ...(input.cmsBindings === undefined ? {} : { cmsBindings: input.cmsBindings }) }, signal).catch((error: unknown) => {
+        // 文書の検査に落ちた位置と理由を、編集画面の保存の失敗に出す。
+        if (error instanceof ManagedApiError && error.code === "validation_failed" && error.failedPath && error.failureMessage) throw new DocumentValidationError(error.failedPath, error.failureMessage);
+        throw error;
+      }));
       if (value.status !== "saved" || typeof value.version !== "string" || !VERSION.test(value.version) || !Number.isSafeInteger(value.revision)) throw new Error("保存結果が正しくありません。");
       return { status: "saved", version: value.version, revision: Number(value.revision) } satisfies EditorSaveResult;
     }) as Promise<EditorSaveResult>,

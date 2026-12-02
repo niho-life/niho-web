@@ -349,6 +349,13 @@ async function scanLocal(deps, root, state) {
 }
 
 const problem = (code, message) => ({ code, message });
+/** 保存と同じ形の文書の検査の失敗（path・reason・nodeId）を、ファイルのエラーにする。 */
+const documentProblem = ({ path, reason, nodeId }) => ({ code: "invalid_document", message: `${path}: ${reason}`, path, reason, ...(nodeId ? { nodeId } : {}) });
+async function documentCheckModules() {
+  const [{ parsePageDocument }, { pageDocumentProblem }, { isStyleProperty }] = await Promise.all([
+    import("../dist/document.js"), import("../dist/validation-utils.js"), import("../dist/style-values.js")]);
+  return { parsePageDocument, pageDocumentProblem, isStyleProperty };
+}
 function messageOf(error) { return String(error instanceof Error ? error.message : error).slice(0, 400); }
 function isPlainPublicValue(value) {
   const forms = value && typeof value === "object" && Object.hasOwn(value, "forms") ? value.forms : undefined;
@@ -359,24 +366,38 @@ function isPlainPublicValue(value) {
     && [value.origins.frameOrigins, value.origins.resourceOrigins].every((list) => Array.isArray(list) && list.every((item) => typeof item === "string"));
 }
 const placeholderComponent = () => null;
-/** Every block used by the page renders as its empty `data-nw-block` wrapper; the contract is read off the page itself. */
-function placeholderBlocks(document) {
+/**
+ * Every block used by the page renders as its empty `data-nw-block` wrapper; the contract is read off the page itself.
+ * 領域（slots）も、ページが使う名前と見た目のプロパティをそのまま許す（ホストの契約は保存の検査で確かめる）。
+ */
+function placeholderBlocks(document, isStyleProperty) {
   const blocks = {};
   const visit = (nodes) => {
     for (const node of Array.isArray(nodes) ? nodes : []) {
       if (!isRecord(node)) continue;
       if (node.type === "component" && typeof node.block === "string") {
-        const props = blocks[node.block]?.props ?? {};
+        const props = blocks[node.block]?.props ?? {}, slots = blocks[node.block]?.slots ?? {};
         for (const [name, value] of Object.entries(isRecord(node.props) ? node.props : {})) {
           props[name] = { type: typeof value === "number" ? "number" : typeof value === "boolean" ? "boolean" : "string" };
         }
-        Object.defineProperty(blocks, node.block, { value: { props, component: placeholderComponent }, enumerable: true, configurable: true, writable: true });
+        for (const [name, style] of Object.entries(isRecord(node.slots) ? node.slots : {})) {
+          if (!/^[A-Za-z][A-Za-z0-9_-]{0,79}$/u.test(name) || Object.hasOwn(props, name) || !isRecord(style)) continue;
+          const declarations = [style.base, ...(Array.isArray(style.responsive) ? style.responsive.map((entry) => isRecord(entry) ? entry.declarations : undefined) : [])];
+          const properties = new Set(slots[name]?.style ?? []);
+          for (const entry of declarations) for (const property of Object.keys(isRecord(entry) ? entry : {})) if (isStyleProperty(property)) properties.add(property);
+          Object.defineProperty(slots, name, { value: { label: name, style: [...properties] }, enumerable: true, configurable: true, writable: true });
+        }
+        Object.defineProperty(blocks, node.block, { value: { props, slots, component: placeholderComponent }, enumerable: true, configurable: true, writable: true });
       }
       visit(node.children);
     }
   };
   visit(document.body);
   return blocks;
+}
+/** 部品（instance）は手元に部品のライブラリが無いので、その文書の全体の検査は保存に任せる。 */
+function hasInstances(nodes) {
+  return Array.isArray(nodes) && nodes.some((node) => isRecord(node) && (node.type === "instance" || hasInstances(node.children)));
 }
 const htmlShell = (document, body) => `<!doctype html>\n<html lang="${document.locale.replace(/[^A-Za-z0-9-]/gu, "")}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">`
   + `<title>${document.title.replace(/[&<>"]/gu, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[character])}</title></head><body>${body}</body></html>\n`;
@@ -390,6 +411,7 @@ async function validateFiles(deps, root, targets, { all, html }) {
   const results = new Map();
   const resultFor = (file) => { if (!results.has(file)) results.set(file, { file, errors: [], warnings: [] }); return results.get(file); };
   const documents = [];
+  let documentChecks;
 
   const stylesLocal = await readLocal(deps, root, STYLES_PATH);
   let siteStyles = {};
@@ -412,6 +434,16 @@ async function validateFiles(deps, root, targets, { all, html }) {
         }
         if (item.local.bytes > PAGE_WARNING_BYTES) {
           result.warnings.push(problem("page_too_large", `ページが ${Math.round(item.local.bytes / 1024)}KB あります。${PAGE_WARNING_BYTES / 1024}KB 以下に分けることを検討してください`));
+        }
+        // 保存と同じ検査（parsePageDocument）を、pull したサイトの共通スタイル付きで通す。
+        if (!hasInstances(value.body)) {
+          documentChecks ??= await documentCheckModules();
+          try { documentChecks.parsePageDocument(value, placeholderBlocks(value, documentChecks.isStyleProperty), { siteStyles }); }
+          catch (error) {
+            const found = documentChecks.pageDocumentProblem(error, value);
+            result.errors.push(found ? documentProblem(found) : problem("invalid_document", messageOf(error)));
+            break;
+          }
         }
         documents.push({ item, document });
         break;
@@ -459,6 +491,7 @@ async function validateFiles(deps, root, targets, { all, html }) {
   const rendered = [];
   if (html) {
     const { parsePageDocument } = await import("../dist/document.js");
+    const { isStyleProperty } = await import("../dist/style-values.js");
     const { renderManagedPageBody } = await import("../dist/managed-page-body.js");
     const { inspectManagedHtmlSeo } = await import("../dist/managed-html-seo-checks.js");
     const out = resolve(html);
@@ -467,7 +500,7 @@ async function validateFiles(deps, root, targets, { all, html }) {
       if (result.errors.length) continue;
       let body;
       // 公開ページと同じ描画の関数で描く。文書はここで一度だけ検証する。
-      try { const blocks = placeholderBlocks(document); body = renderManagedPageBody(parsePageDocument(document, blocks, { siteStyles }), { blocks, siteStyles }); }
+      try { const blocks = placeholderBlocks(document, isStyleProperty); body = renderManagedPageBody(parsePageDocument(document, blocks, { siteStyles }), { blocks, siteStyles }); }
       catch (error) {
         result.warnings.push(problem("html_render_unavailable", `この環境では描画できませんでした: ${messageOf(error)}`));
         continue;
@@ -505,7 +538,16 @@ export async function runCheck(directory, options, deps) {
 
 /** 保存の失敗。code（reason）と HTTP status に、読める理由（detail・message・failedUrl・path・problems・fields）を添える。 */
 function failureOf(deps, error) {
-  if (error instanceof deps.CliError) return { reason: error.code, ...(error.status ? { status: error.status } : {}), ...failureDetail(error.details) };
+  if (error instanceof deps.CliError) {
+    const details = error.details;
+    // 保存が文書の検査で拒否したら、check と同じ形（path・reason・nodeId）で出す（#775）。
+    if (isRecord(details) && typeof details.reason === "string" && typeof details.path === "string" && details.path.startsWith("$")) {
+      const nodeId = typeof details.nodeId === "string" ? details.nodeId : undefined;
+      return { reason: error.code, ...(error.status ? { status: error.status } : {}),
+        errors: [documentProblem({ path: details.path, reason: details.reason.slice(0, 400), nodeId })] };
+    }
+    return { reason: error.code, ...(error.status ? { status: error.status } : {}), ...failureDetail(details) };
+  }
   if (error instanceof TypeError) return { reason: "invalid_request", detail: messageOf(error) };
   throw error;
 }

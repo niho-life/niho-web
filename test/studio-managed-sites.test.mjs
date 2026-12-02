@@ -991,7 +991,12 @@ testWithD1("published page permits only approved embeds and serves NIHO connecti
   for (const fontOrigin of ["https://fonts.example.test", "https://denied.example.test"]) {
     const document = structuredClone(snapshot.document);
     document.body[0].style = { base: { fontFamily: `url(${fontOrigin}/font.woff2)` } };
-    assert.equal((await send("PUT", api + "/home/draft", { expectedVersion: snapshot.version, document })).status, 400);
+    // 文書の検査に落ちた位置と理由を返す（#775）。
+    const rejected = await body(await send("PUT", api + "/home/draft", { expectedVersion: snapshot.version, document }), 422);
+    assert.equal(rejected.error, "validation_failed");
+    assert.equal(rejected.path, "$.body[0].style.base.fontFamily");
+    assert.equal(rejected.nodeId, document.body[0].id);
+    assert.equal(typeof rejected.reason, "string");
   }
   const saved = await body(await send("PUT", api + "/home/draft", { expectedVersion: snapshot.version, document: snapshot.document }), 200);
   assert.equal((await publicFetch(resolvePath)).status, 404);
@@ -7870,4 +7875,31 @@ testWithD1("deleting a page removes only a never-published private page and its 
   assert.deepEqual(catalog.pages.map(({ path }) => path), ["/", "/published"]);
   // 消したページのパスで作り直せる。
   assert.equal((await pageChange(send, { action: "create", siteId: site.siteId, locale: "ja", title: "作り直し", path: "/trial" })).page.path, "/trial");
+});
+
+// #775: GUI の下書き保存と niho-edit の pages.save は、文書の検査に落ちた位置・理由・node を 422 で返す。
+testWithD1("Managed draft saves return the path, reason and node of a document the save check rejects", async (t) => {
+  const h = await fixture(t);
+  const { projectId, siteId } = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Rejected page", slug: "rejected-page", locale: "ja" }), 201);
+  const editor = `/api/projects/${projectId}/sites/${siteId}/editor/home`;
+  const gui = (method, suffix = "", input) => h.send(MANAGEMENT_ORIGIN, method, editor + suffix, input);
+  const cli = (method, operation, input) => h.send(MANAGEMENT_ORIGIN, method, `/api/edit/v1/sites/${siteId}/operations/pages.${operation}/home?locale=ja`, input, { cli: true });
+  const original = await body(await gui("GET"), 200);
+  const rejected = [
+    [{ type: "element", id: "arrow", tag: "span", icon: "arrow-right", attrs: { "aria-hidden": "true" }, children: [] }, "", "icon requires role img and aria-label", "arrow"],
+    [{ type: "element", id: "box", tag: "div", style: { base: { position: "absolute", left: "calc(7% + 54px)" } }, children: [] }, ".style.base.left", "unsupported style value", "box"],
+    [{ type: "element", id: "form", tag: "form", children: [{ type: "element", id: "choice", tag: "fieldset", attrs: { name: "plan" }, children: [
+      { type: "element", id: "legend", tag: "legend", children: [{ type: "text", text: "プラン" }] },
+      { type: "element", id: "row", tag: "div", children: [
+        { type: "element", id: "radio", tag: "input", attrs: { type: "radio", name: "plan", value: "a", id: "plan-a" }, children: [] },
+        { type: "element", id: "radio-label", tag: "label", attrs: { htmlFor: "plan-a" }, children: [{ type: "text", text: "A" }] }] }] }] },
+    ".children[0].children", "fieldset requires one named radio group", "choice"]
+  ];
+  for (const [node, suffix, reason, nodeId] of rejected) {
+    const document = structuredClone(original.document); document.body.push(node);
+    const expected = { error: "validation_failed", path: `$.body[${document.body.length - 1}]${suffix}`, reason, nodeId };
+    assert.deepEqual(await body(await gui("PUT", "/draft", { expectedVersion: original.version, document }), 422), expected);
+    assert.deepEqual(await body(await cli("PUT", "save", { expectedVersion: original.version, document }), 422), expected);
+  }
+  assert.equal((await body(await gui("GET"), 200)).version, original.version, "nothing is saved");
 });
