@@ -113,7 +113,7 @@ Studio 内で一項目だけ英語公開する場合は `niho-edit --studio loca
 
 ## 外部ホストへの配信
 
-外部ホストは Site 専用の配信資格で、locale ごとの公開 snapshot と通知イベントを読みます。ホストが配備した成果物の ack は Studio の公開状態と独立しており、現行の release ID、snapshot digest、renderer 版を照合します。認証、ETag、通知 cursor、Astro / Next.js のビルド用関数は [外部ホストへの CMS 配信契約](cms-delivery-contract.md) を参照してください。
+公開 CMS は immutable な release と Site の公開目録を使い、後の schema / 下書き変更を公開済みページへ反映しません。
 
 ## PageDocument と CMS の結び付け
 
@@ -133,4 +133,4 @@ bindings の image mapping は安定 asset reference を使います。ホスト
 
 ## CMS 項目の翻訳
 
-CMS v2 の翻訳 identity、下書き overlay、翻訳状態、target locale revision の生成は [CMS翻訳契約](cms-localization-contract.md) を使います。英語の公開 snapshot と素材配信は別の境界で、[素材契約](asset-contract.md) と [外部ホストへの CMS 配信契約](cms-delivery-contract.md) に従います。
+CMS v2 の翻訳 identity、下書き overlay、翻訳状態、target locale revision の生成は [CMS翻訳契約](cms-localization-contract.md) を使います。素材参照と公開時の解決は [素材契約](asset-contract.md) に従います。
