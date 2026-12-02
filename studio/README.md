@@ -57,6 +57,8 @@ Worker は service token に対し、`/api/edit/` の委任済み操作と版付
 
 本番公開配信 Worker は `npm run studio:public:production:release` で配備します。`studio/public-sites.wrangler.json` の固定 Worker 名を使い、`PUBLIC_SITES_PREVIEW_ORIGIN` と同じ Cloudflare account suffix から本番 `workers.dev` origin を導出します。preview と production で同じ D1・R2・静的 asset binding を使い、D1 migration は適用しません。対象 migration の適用状況と既存の production traffic を読取確認し、既存 traffic が単一 version の 100% の場合だけ進みます。release は full test・Studio typecheck・Studio build を実行し、main SHA と環境設定の不可逆 fingerprint を version tag/message に記録します。同じ SHA でも D1・origin の設定が変われば別 version として配備します。Mac Studio の GUI-domain Wrangler OAuth を使い、`CLOUDFLARE_API_TOKEN` は release process から除外します。Wrangler の `versions upload` でコードと設定を登録し、`versions deploy <version-id>@100% --yes` で version traffic だけを切替えます。`triggers deploy` は実行しません。配備後は traffic 100% と SHA を readback し、version 付き埋め込み JS の checksum、noindex、immutable cache、nosniff を認証なしで smoke します。custom domain、route、DNS binding は変更しません。
 
+Studio Worker と本番公開配信 Worker を同じ変更で配備するときは、本番公開配信 Worker を先に配備し、traffic 100% を確認してから `npm run studio:release` を実行します。公開 Worker は manifest の未知の項目を拒否するので、Studio が新しい形式の manifest を書く前に読めるようにしておきます。
+
 ## 配備と smoke
 
 1. `npm test`（パッケージの build と全テスト）、`npm run studio:typecheck`、`npm run studio:build` を実行します。

@@ -59,6 +59,8 @@ export type PublishedSiteManifest = {
   readonly publicBaseUrl?: string;
   readonly publicPolicy?: ManagedPublicPolicy;
   readonly discoveryFiles?: readonly PublishedDiscoveryFile[];
+  /** この公開で使った言語ごとの CMS release。公開中の CMS の版は、公開 route ではなくこの値で決める。 */
+  readonly cmsReleases?: Readonly<Record<string, string>>;
 };
 
 export type PreparedPublishedSite = {
@@ -121,7 +123,7 @@ export function parsePublishedSiteManifest(value: unknown, siteId: string): Publ
     ...(Object.hasOwn(value, "publicPolicyVersion") ? ["publicPolicyVersion"] : []), ...(Object.hasOwn(value, "publicDomainVersion") ? ["publicDomainVersion"] : []),
     ...(Object.hasOwn(value, "siteStylesVersion") ? ["siteStylesVersion"] : []),
     ...(Object.hasOwn(value, "publicBaseUrl") ? ["publicBaseUrl"] : []), ...(Object.hasOwn(value, "publicPolicy") ? ["publicPolicy"] : []),
-    ...(Object.hasOwn(value, "redirects") ? ["redirects"] : [])])
+    ...(Object.hasOwn(value, "redirects") ? ["redirects"] : []), ...(Object.hasOwn(value, "cmsReleases") ? ["cmsReleases"] : [])])
     || value.formatVersion !== 1 || value.siteId !== siteId || typeof value.publicationId !== "string" || !SAFE_ID.test(value.publicationId)
     || typeof value.createdAt !== "string" || !Number.isFinite(Date.parse(value.createdAt)) || !Array.isArray(value.routes)
     || Object.hasOwn(value, "siteName") && (typeof value.siteName !== "string" || value.siteName.length > 300)
@@ -131,7 +133,8 @@ export function parsePublishedSiteManifest(value: unknown, siteId: string): Publ
     || Object.hasOwn(value, "siteStylesVersion") && (typeof value.siteStylesVersion !== "string" || !value.siteStylesVersion || value.siteStylesVersion.length > 200 || /[\u0000-\u001f\u007f]/u.test(value.siteStylesVersion))
     || Object.hasOwn(value, "publicBaseUrl") && (typeof value.publicBaseUrl !== "string" || value.publicBaseUrl.length > 512 || !validPublicBaseUrl(value.publicBaseUrl))
     || Object.hasOwn(value, "publicPolicy") && !parseManagedPublicPolicy(value.publicPolicy, "https://publication.invalid")
-    || Object.hasOwn(value, "robotsPolicy") && value.robotsPolicy !== "index" && value.robotsPolicy !== "noindex") return null;
+    || Object.hasOwn(value, "robotsPolicy") && value.robotsPolicy !== "index" && value.robotsPolicy !== "noindex"
+    || Object.hasOwn(value, "cmsReleases") && !validCmsReleases(value.cmsReleases)) return null;
   if (Object.hasOwn(value, "redirects") && !parseManagedSiteRedirects(value.redirects, MAX_PUBLISHED_SITE_REDIRECTS, { includeCmsPaths: true })) return null;
   if (Object.hasOwn(value, "discoveryFiles")) {
     if (!Array.isArray(value.discoveryFiles) || value.discoveryFiles.length < DISCOVERY_PATHS.length
@@ -181,6 +184,13 @@ export function parsePublishedSiteManifest(value: unknown, siteId: string): Publ
     seenPaths.add(candidate.path);
   }
   return value as unknown as PublishedSiteManifest;
+}
+
+function validCmsReleases(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  const entries = Object.entries(value);
+  return entries.length <= 50 && entries.every(([locale, releaseId]) => SAFE_LOCALE.test(locale)
+    && typeof releaseId === "string" && SAFE_ID.test(releaseId));
 }
 
 function validPublicBaseUrl(value: string): boolean {
@@ -265,6 +275,7 @@ export async function preparePublishedManifest(input: {
     ...(previous.siteStylesVersion !== undefined ? { siteStylesVersion: previous.siteStylesVersion } : {}),
     publicBaseUrl: input.publicBaseUrl,
     ...(previous.publicPolicy !== undefined ? { publicPolicy: previous.publicPolicy } : {}),
+    ...(previous.cmsReleases !== undefined ? { cmsReleases: previous.cmsReleases } : {}),
     discoveryFiles
   };
   return writePublishedManifest(bucket, manifest, input.expectedVersion);
@@ -303,6 +314,8 @@ type PublishedSiteInput = {
   readonly expectedVersion: string;
   readonly currentManifestKey: string | null;
   readonly redirects?: readonly ManagedSiteRedirect[];
+  /** この公開で使った言語ごとの CMS release。省略すると前回の公開の値を引き継ぐ。 */
+  readonly cmsReleases?: Readonly<Record<string, string>>;
 };
 
 type PreparedPublishedRoute = Pick<PublishedRoute, "pageId" | "locale" | "path"> &
@@ -371,6 +384,8 @@ export async function preparePublishedSiteBatch(input: PublishedSiteInput & {
   if (input.redirects !== undefined && !redirects) throw new Error("invalid managed publication redirects");
 
   const previous = input.currentManifestKey ? await readPublishedManifest(bucket, siteId, input.currentManifestKey) : null;
+  const cmsReleases = input.cmsReleases ?? previous?.cmsReleases;
+  if (cmsReleases && !validCmsReleases(cmsReleases)) throw new Error("invalid managed publication CMS releases");
   const createdAt = new Date().toISOString();
   const artifacts = new Map<string, PreparedPublishedRoute>();
   const previousByPath = new Map(previous?.routes.map((route) => [route.path, route]));
@@ -402,7 +417,8 @@ export async function preparePublishedSiteBatch(input: PublishedSiteInput & {
     ...(input.publicDomainVersion !== undefined ? { publicDomainVersion: input.publicDomainVersion } : {}),
     ...(input.siteStylesVersion !== undefined ? { siteStylesVersion: input.siteStylesVersion } : {}),
     ...(input.publicPolicy !== undefined ? { publicPolicy: input.publicPolicy } : {}),
-    ...(publicBaseUrl !== undefined ? { publicBaseUrl } : {}), ...(discoveryFiles ? { discoveryFiles } : {})
+    ...(publicBaseUrl !== undefined ? { publicBaseUrl } : {}), ...(discoveryFiles ? { discoveryFiles } : {}),
+    ...(cmsReleases ? { cmsReleases } : {})
   };
   const prepared = await writePublishedManifest(bucket, manifest, input.expectedVersion);
   const changedPaths = new Set(previousByPath.keys());

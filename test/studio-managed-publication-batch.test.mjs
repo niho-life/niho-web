@@ -131,3 +131,20 @@ test("lastmod tracks the content version independently of rebuilt HTML", async (
   assert.equal(routes.get("/items/one").cmsReleaseId, "release-2");
   assert.deepEqual(rebuilt.changedPaths, ["/items/one", "/keep"]);
 });
+
+test("the manifest records the CMS releases a publication used and keeps them when a publication does not read CMS", async () => {
+  const { bucket, objects } = fixture();
+  const first = await preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "first", routes: [route(retained, "/keep")],
+    cmsReleases: { ja: "release_ja", en: "release_en" } });
+  const manifest = (prepared) => parsePublishedSiteManifest(JSON.parse(objects.get(prepared.manifestKey)), siteId);
+  assert.deepEqual(manifest(first).cmsReleases, { ja: "release_ja", en: "release_en" });
+  const carried = await preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "second", expectedVersion: first.manifestVersion,
+    currentManifestKey: first.manifestKey, replacePages: [retained], routes: [route(retained, "/keep", "Kept")] });
+  assert.deepEqual(manifest(carried).cmsReleases, { ja: "release_ja", en: "release_en" }, "a publication without CMS keeps the previous releases");
+  const parsed = manifest(carried);
+  for (const cmsReleases of [[], { ja: "bad id" }, { "not a locale": "release_ja" }, { ja: 1 }]) {
+    assert.equal(parsePublishedSiteManifest({ ...parsed, cmsReleases }, siteId), null, JSON.stringify(cmsReleases));
+  }
+  await assert.rejects(preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "third", expectedVersion: carried.manifestVersion,
+    currentManifestKey: carried.manifestKey, replacePages: [], routes: [], cmsReleases: { ja: "bad id" } }), /CMS releases/u);
+});
