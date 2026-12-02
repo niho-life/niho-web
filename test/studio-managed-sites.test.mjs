@@ -3391,9 +3391,14 @@ testWithD1("Kamakura import publishes rich text bodies and their translations as
   for (const [path, heading] of [["/stories/story", "見出し"], ["/en/stories/translated", "Heading"]]) {
     const html = await publicHtml(path);
     assert.match(html, new RegExp(`<h2 [^>]*id="index_intro"[^>]*>${heading}</h2>`, "u"), path);
+    // The element that receives the CMS body gets the body defaults (paragraph spacing, full width), not the rest of the page.
+    const container = html.match(/:is\(\[data-nw-node="([A-Za-z][A-Za-z0-9_-]*)"\]\)>:where\(p\)\{margin:10px 0;min-height:1em\}/u);
+    assert.ok(container, path);
+    assert.match(html, new RegExp(`data-nw-node="${container[1]}"[^>]*><h2 `, "u"), path);
     assert.match(html, /<a [^>]*href="https:\/\/example\.test\/"/u, path);
     assert.doesNotMatch(html, /&lt;h2|unsafe\(\)/u, path);
   }
+  assert.doesNotMatch(await publicHtml("/"), /:where\(p\)\{margin:10px 0;min-height:1em\}/u, "pages without a CMS body get no body defaults");
   const generic = await publishedSiteRequest(new Request(`${target.verificationOrigin}/s/migration-rich-text/cms/posts/story`,
     { headers: { "Cache-Control": "no-cache" } }), h.env);
   assert.equal(generic.status, 301, "the imported template owns the item's public URL");

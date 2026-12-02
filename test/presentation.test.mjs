@@ -678,3 +678,23 @@ test("表示専用のリンク対応をSSRとcanvasで共有し原稿・共通�
   assert.equal(JSON.stringify({ document, presentation }), before);
   for (const links of [ { ...presentation.links, origin: "javascript:bad" }, { ...presentation.links, paths: { "/old": "https://other.test" } }, { ...presentation.links, sourcePath: "/../x" } ]) assert.throws(() => parseSitePresentation({ ...presentation, links }, document));
 });
+
+test("CMS rich text containers get one low-specificity set of body defaults", async () => {
+  const { presentationRichTextCss, presentationResetCss } = await import("../dist/presentation.js");
+  const root = '[data-nw-scope="s"]';
+  assert.equal(presentationRichTextCss(root, []), "");
+  assert.equal(presentationRichTextCss(root, ['x"]{}body{color:red']), "", "only identifier node IDs become selectors");
+  const css = presentationRichTextCss(root, ["story-body", "story-body", "notes"]);
+  const box = `${root} :is([data-nw-node="story-body"],[data-nw-node="notes"])`;
+  // Paragraphs and headings span the column and keep the source site's spacing, empty paragraphs keep one line.
+  assert.ok(css.includes(`${box}>:where(p,h1,h2,h3,h4,h5,h6,ul,ol,blockquote,figure,nav,div){align-self:stretch}`));
+  assert.ok(css.includes(`${box}>:where(p){margin:10px 0;min-height:1em}`));
+  assert.ok(css.includes(`${box}>:where(h2,h3,h4,h5,h6){margin:10px 0}`));
+  // Lists directly in the body get markers back; the table of contents (nav > ul) does not.
+  assert.ok(css.includes(`${box}>:where(ul)>:where(li){margin:10px 0;list-style:disc outside}`));
+  assert.doesNotMatch(css, /nav[^{]*li|:where\(ul\)>:where\(li\)[^{]*nav/u);
+  assert.ok(css.includes(`${box} :where(img){vertical-align:bottom;max-width:100%;height:auto}`));
+  // Two attribute selectors beat the reset (one) and lose to node rules (scope + owner + node).
+  for (const rule of css.split("}").filter(Boolean)) assert.ok(rule.startsWith(`${box}`), rule);
+  assert.match(presentationResetCss(root), /\[data-nw-scope="s"\] :where\(h1,h2,h3,h4,h5,h6,p,ul,ol,dl,dd,figure,blockquote\)\{margin:0;padding:0\}/u);
+});
