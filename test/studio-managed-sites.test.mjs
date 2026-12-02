@@ -5367,6 +5367,45 @@ function pngBytes(width, height) {
   return bytes;
 }
 
+testWithD1("Publishing one CMS item changes only that item's sitemap lastmod, not every detail page's", async (t) => {
+  const h = await fixture(t, { cms: true });
+  const site = await cmsSite(h, "lastmod-detail");
+  const { schemaRevision } = await site.read("cms.schema.read");
+  const alpha = await saveDraft(site, await createDraft(site, schemaRevision), "Alpha", "alpha");
+  const beta = await saveDraft(site, await createDraft(site, schemaRevision), "Beta", "beta");
+  await site.read("cms.release.apply", await releasePlan(site, schemaRevision, null, [alpha, beta]));
+  await h.cron();
+  const api = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`;
+  const browser = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, api + path, input);
+  const { page } = await pageChange(browser, { action: "create", siteId: site.siteId, locale: "ja", title: "記事", path: "/articles" });
+  const detail = await body(await browser("GET", "/" + page.pageId), 200);
+  await body(await browser("PUT", "/" + page.pageId + "/draft", { expectedVersion: detail.version,
+    document: { ...detail.document, body: [frameElement("title", "h1", frameText("題名"))] },
+    cmsBindings: { schemaVersion: 1, siteId: site.siteId, pageId: page.pageId, locale: "ja", lists: [],
+      detail: { collectionId: "posts", slugFieldId: "slug", fields: [{ nodeId: "title", fieldId: "title", target: "text" }] } } }), 200);
+  const client = createPageEditingApiClient({ origin: MANAGEMENT_ORIGIN, siteId: site.siteId, credentials: "omit",
+    headers: { "cf-access-token": h.ownerToken, "User-Agent": "niho-edit/0.1.0", "X-Studio-CMS-Version": "2" }, fetch: h.fetch, preferLegacyDiscovery: true });
+  const { version } = await client.readPublicationChanges();
+  assert.equal((await client.publishSiteNow(version, "changed")).status, "released");
+  const lastmods = async () => {
+    const sitemap = await (await publishedSiteRequest(new Request(`${PUBLIC_ORIGIN}/s/lastmod-detail/sitemap.xml`, { headers: { "Cache-Control": "no-cache" } }), h.env)).text();
+    return Object.fromEntries([...sitemap.matchAll(/<loc>[^<]*\/articles\/([a-z]+)<\/loc><lastmod>([^<]+)<\/lastmod>/gu)].map((match) => [match[1], match[2]]));
+  };
+  const before = await lastmods();
+  assert.deepEqual(Object.keys(before).sort(), ["alpha", "beta"]);
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  // Alpha だけを直し、同じ公開でサイト名も変える。全ページの HTML と release が変わるが、Beta の項目の版は同じ。
+  await saveDraft(site, alpha, "Alpha edited", "alpha");
+  const seo = await body(await browser("GET", "/seo-settings"), 200);
+  await body(await browser("POST", "/seo-settings", { expectedVersion: seo.version, settings: { ...seo.settings, siteName: "Renamed site" } }), 200);
+  const changes = await client.readPublicationChanges();
+  assert.deepEqual([...new Set(changes.changes.map(({ kind }) => kind))].sort(), ["cms", "shared"]);
+  assert.equal((await client.publishSiteNow(changes.version, "changed")).status, "released");
+  const after = await lastmods();
+  assert.ok(Date.parse(after.alpha) > Date.parse(before.alpha), "the edited item's page gets a new lastmod");
+  assert.equal(after.beta, before.beta, "an unchanged item's page keeps its lastmod");
+});
+
 function assetUploader(h) {
   return (siteId, bytes, { type = "image/png", name = "sea.png", length = String(bytes.length), token = h.ownerToken, service = false } = {}) => {
     const headers = { "Cf-Access-Jwt-Assertion": token, "Content-Type": type, "X-Asset-Name": encodeURIComponent(name),

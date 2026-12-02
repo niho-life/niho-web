@@ -1,0 +1,3 @@
+# 公開 Site の静的ファイル。名前に版が無いので immutable にはせず、1週間だけ保持する。
+/studio-placeholder.svg
+  Cache-Control: public, max-age=604800

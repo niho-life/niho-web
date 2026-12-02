@@ -84,11 +84,27 @@ test("a template in one language leaves another language's generic list while it
   const englishPaths = (prepared) => rendered(prepared).then((routes) => paths(routes.filter(({ locale }) => locale === "en")));
   const japaneseTemplate = detailRoutes(["posts"], { one: "/articles/one", two: "/articles/two" });
   const kept = await prepare({ snapshots: [snapshot, english], detailRoutes: japaneseTemplate });
-  assert.deepEqual(await englishPaths(kept), ["/en/cms", "/en/cms/circles", "/en/cms/posts", "/en/cms/posts/one"],
-    "English items without an English template keep their generic list");
+  assert.deepEqual(await englishPaths(kept), ["/en/cms", "/en/cms/posts", "/en/cms/posts/one"],
+    "English items without an English template keep their generic list; a collection with no English items has no list");
   assert.equal(kept.redirects.some(({ locale }) => locale === "en"), false);
 
-  // 別の言語のテンプレートに譲り、その言語に汎用の詳細が残らない collection は、空の一覧も出さない。
+  // 案内する項目が無い言語では、空の一覧も CMS の入口も出さない（空のページを index させない）。
   const empty = await prepare({ snapshots: [snapshot, { ...english, items: [] }], detailRoutes: japaneseTemplate });
-  assert.deepEqual(await englishPaths(empty), ["/en/cms", "/en/cms/circles"]);
+  assert.deepEqual(await englishPaths(empty), []);
+});
+
+test("a selective rebuild of an item in a collection without lists also decides the CMS entry", async () => {
+  // 一覧を持たない collection（pathPrefix: null）だけの Site。入口の有無は汎用の詳細の有無で決まる。
+  const unlisted = { ...snapshot, schema: { collections: [{ ...snapshot.schema.collections[0], pathPrefix: null }] },
+    items: [{ collectionId: "posts", itemId: "one", path: "/notes/one", values: { title: "One", slug: "one" } }] };
+  const onlyItems = (route) => route.kind === "item";
+  const first = await prepare({ snapshots: [unlisted], includeRoute: onlyItems });
+  assert.deepEqual(paths(await rendered(first)), ["/cms", "/notes/one"], "publishing the first item also creates the entry");
+  const previousRoutes = (await rendered(first)).map(({ pageId, locale, path }) => ({ pageId, locale, path }));
+  const emptied = await prepare({ snapshots: [{ ...unlisted, items: [] }], previousRoutes, includeRoute: onlyItems });
+  assert.deepEqual(paths(await rendered(emptied)), [], "removing the last item renders no entry");
+  assert.deepEqual(emptied.pages, [], "nothing generic is left to serve");
+  const rootKey = previousRoutes.find(({ path }) => path === "/cms");
+  assert.ok(emptied.routeKeys.some(({ pageId, locale }) => pageId === rootKey.pageId && locale === rootKey.locale),
+    "the previous entry is replaced, so the manifest, sitemap and llms.txt drop it");
 });
