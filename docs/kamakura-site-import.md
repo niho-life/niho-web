@@ -92,11 +92,11 @@ node scripts/import-kamakura-site.mjs "$EXPORT" \
    niho-edit --studio --origin "$STUDIO_ORIGIN" --site "$SITE_ID" site-seo-save --json "$SEO_SETTINGS"
    ```
 
-   保存時に版が競合したら読み直します。公開済みのサイトでは `publish --changed` で設定を反映します。
+   保存時に版が競合したら読み直します。公開済みのサイトでは `publish`（サイトの公開）で設定を反映します。
 2. `niho-edit --studio ... publish --migration-all` を実行します。取り込んだ公開版を noindex 検証 host へ1ページずつ反映し、最後に CMS 静的 route を追加します。途中で停止した場合は同じコマンドを再実行できます。全件がそろうまで検証 host には一部ページのみ表示されます。
 3. 主 host と検証 host の両方で、公開ページが `X-Robots-Tag: noindex, nofollow` を返すことを確かめます。
 
-本番に切り替えるときは、本番の主 host と `robotsPolicy: "index"` を保存し、`publish --site` で共通設定を公開します。検証用 host の応答は noindex を維持します。本番の生成物とフォーム接続の確認は [切替手順](site-domain-cutover-runbook.md)に従います。
+本番に切り替えるときは、本番の主 host と `robotsPolicy: "index"` を保存し、`publish`（サイトの公開）で公開します。検証用 host の応答は noindex を維持します。本番の生成物とフォーム接続の確認は [切替手順](site-domain-cutover-runbook.md)に従います。
 
 ## 変換で指定する SEO 値
 

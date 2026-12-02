@@ -8,13 +8,14 @@
 
 | 操作 | 権限 |
 | --- | --- |
-| `cms.schema.read` / `cms.schema.plan` / `cms.release.status` / `cms.schedule.status` | `cms.read` |
+| `cms.schema.read` / `cms.schema.plan` / `cms.release.status` | `cms.read` |
 | `cms.items.save` / `cms.items.remove` / `cms.items.restore` | `cms.edit` |
-| `cms.release.plan` / `cms.release.apply` / `cms.schedule.create` / `cms.schedule.cancel` | `cms.publish` |
+| `cms.release.plan` / `cms.release.apply` | `cms.publish` |
 | `cms.localization.overview` / `cms.localization.items.list` / `cms.localization.items.read` / `cms.localization.release.current` | `cms.read` |
 | `cms.localization.items.command` | `cms.edit` |
-| `cms.localization.release.plan` / `cms.localization.release.apply` | `cms.publish` |
 | `cms.schema.apply` | `cms.schema.apply`（owner のみ） |
+
+予約公開（`cms.schedule.*`）と、英語だけの公開（`cms.localization.release.plan` / `.apply`）は契約から外しました（#528）。Studio-native はこれらの要求に 410 `operation_removed` と理由を返します。英語は項目の公開（`cms.publish-now`）で日本語と一緒に出します。
 
 v1 の意味は既存の通りです。v2 を使う Site の v1 の書込み入口は、`checkCmsWriteVersion` により本文を処理する前に閉じます。旧クライアントから版番号が届かない場合は v1 と判断します。v2 の項目変更は、読取り時の `expectedSchemaRevision` と `expectedRevision` の両方が必要です。確認付きの適用要求にも `siteId` を含め、scope と照合します。定義・release 操作は v2 の経路だけに公開します。未対応版と競合は区別し、v2 の変更要求を v1 へフォールバックしません。
 
@@ -43,21 +44,21 @@ v1 の意味は既存の通りです。v2 を使う Site の v1 の書込み入�
 3. ホストは `CmsMigrationImpact` で CMS リスト、テンプレート等への結び付けの影響と、公開予定パスの衝突を追加します。確認できる計画だけに期限付きの確認 token を発行します。計画を要求した人が owner に変わっても、別 actor はその token を使えません。owner 本人が plan と apply を行います。
 4. `cms.schema.apply` は `checkCmsSchemaApply` で token、Site、actor、期限、現在の定義と下書き、影響の変化を再確認します。ホストは同じ CAS 内で新しい定義の版と移行した下書き、操作受領記録を確定します。まだ書き込まれていない版と保存済み履歴が重複しないよう、版の採番もホストが管理します。
 
-既存の不変 release は移行で書き換えません。新しい定義で release を作る際は、その定義で検証された項目版を明示的に選びます。ホストは `CmsMigrationImpact` の結果を利用して、公開中または予約された項目への影響も計画に出せます。
+既存の不変 release は移行で書き換えません。Studio-native はサイトの公開で、公開中の release の項目の公開中の値を新しい定義へ移した新しい版（日英）で release を作り直します（項目の下書きは移行で別に移す）。新しい定義で release を作る際は、その定義で検証された項目版を明示的に選びます。ホストは `CmsMigrationImpact` の結果を利用して、公開中または予約された項目への影響も計画に出せます。
 
-## Release と予約
+## Release
 
-`cms.release.plan` は1つの Site と locale の現在の release ID、定義の版、ルート表の版、公開後に含めたい全項目の `collectionId` / `itemId` / `revision`、明示する転送表を固定します。日時 `at` を指定した入力は予約用の確認計画です。対象に残す既存項目の版も選択に含めます。snapshot の順序は項目選択の順序で、ホストは適用時も同じ順序を使います。
+`cms.release.plan` は1つの Site と locale の現在の release ID、定義の版、ルート表の版、公開後に含めたい全項目の `collectionId` / `itemId` / `revision`、明示する転送表を固定します。日時 `at`（予約）は受け付けません。対象に残す既存項目の版も選択に含めます。snapshot の順序は項目選択の順序で、ホストは適用時も同じ順序を使います。
 
 `planCmsRelease` は同じ Site、locale、版の項目を読んで公開用に変換します。必須値、同じ snapshot 内の参照先、削除済みの項目、スラッグ、重複 path、版付き route table の衝突を検証します。CMS route は route table の case-sensitive な path と CMS slug の大文字・小文字をそのまま保ちます。転送先は公開項目または固定 route です。転送は1回で解決し、転送元は現在の route を占有できません。固定ページ、テンプレート、予約 path、ホスト所有転送との照合は route table を通して行います。slug 変更で自動生成する転送と明示転送の合計は25,000件以下です。上限を超える計画は `invalid` を返します。公開される本文にはホストの無害化と公開素材の検査が必要です。
 
-`cms.release.apply` はサーバーで保持した確認内容を `checkCmsReleaseApply` で再構成し、元の計画と一致する場合に、その要求の中で公開まで終えます。snapshot の保存後、ページの公開と同じ準備で公開物を作り、公開版の切替・CMS の state・release 履歴・項目の公開記録・受領記録・監査を1つの D1 transaction で確定します。応答は `{ status: "published", operationId, result: { releaseId, locale, publishedAt } }` です。公開できない入力（結び付けの値・URL の衝突・公開設定）は 422 `validation_failed` と `reason`・`failedUrl`・`problems`、版の競合は 409、保存先の障害は 503 `host_failure` で、いずれも何も変えません。`cms.release.status` は現在の権限を再確認し、同じ Site、actor、操作の受領記録と配信状態を返します。要求の中で公開した受領記録は `delivered` です。完全に同じ request の再送だけ既存結果を返します。同じ ID で異なる操作や入力を送ると conflict です。成功済みの再送は確認期限の判定より先に受領記録を確認します。
+元の言語の release から外した項目は、訳の公開中の release からも同じ確定で外します（応答の `result.locales` に切り替えた言語）。`cms.release.apply` はサーバーで保持した確認内容を `checkCmsReleaseApply` で再構成し、元の計画と一致する場合に、その要求の中で公開まで終えます。snapshot の保存後、ページの公開と同じ準備で公開物を作り、公開版の切替・CMS の state・release 履歴・項目の公開記録・受領記録・監査を1つの D1 transaction で確定します。応答は `{ status: "published", operationId, result: { releaseId, locale, publishedAt } }` です。公開できない入力（結び付けの値・URL の衝突・公開設定）は 422 `validation_failed` と `reason`・`failedUrl`・`problems`、版の競合は 409、保存先の障害は 503 `host_failure` で、いずれも何も変えません。`cms.release.status` は互換のため残し、現在の権限を再確認して、同じ Site、actor、操作の受領記録の結果を返します（公開済みは `delivery.state: "delivered"`）。完全に同じ request の再送だけ既存結果を返します。同じ ID で異なる操作や入力を送ると conflict です。成功済みの再送は確認期限の判定より先に受領記録を確認します。
 
-`cms.schedule.create` は release で固定した内容と時刻を保存します。実行時は `dueCmsSchedule` と `revalidateCmsRelease` を使い、時刻、公開 pointer、定義、選んだ版の存在、削除、現在のルート制約を確認します。あとから保存した新しい下書きは予約へ混ぜません。前提が変われば失敗を保存し、現在の公開を維持します。取消は未確定の予約だけに適用し、scheduler の実行と競合させないよう CAS を使います。再試行では現在の前提にもとづく新しい計画を確認します。
+`planCmsSchedule`・`dueCmsSchedule`・`cancelCmsSchedule` は、予約を持つホストが項目の状態（`schedule`）を作るための型として残します。Studio-native は予約を持ちません。
 
-Studio-native の CLI による CMS 項目公開は `cms.publish-now` に `expectedVersion` と `operationId` を渡し、`cms.release.apply` と同じ1つの batch で公開まで終えます。応答は公開済みの項目です。同じ actor・操作 ID・入力の再送は受領記録から同じ結果を返します。予約は `cms.release.plan` / `cms.schedule.create` を使い、期限到来後に lease を取得して公開します。
+Studio-native の CMS 項目の公開（GUI の「公開する」と CLI の `cms-publish`）は `cms.publish-now` に `expectedVersion`（日本語の下書きの版）と `operationId` を渡し、`cms.release.apply` と同じ1つの batch で公開まで終えます。英語の訳がそろっていれば、英語の release も同じ batch で切り替えます（言語ごとの release を1つの確定で切り替える）。英語が無い・そろっていない・公開できないときは日本語だけを公開し、理由を返します。日本語が公開中の版と同じなら、英語だけを切り替えます。応答は `{ status: "published", operationId, item, locales, warnings }` で、`item` は公開後の項目、`locales` はこの公開で切り替えた言語、`warnings` は `{ code, message, fieldIds? }`（`translation-missing` / `translation-incomplete` / `translation-unavailable`）です。同じ actor・操作 ID・入力の再送は受領記録から同じ結果を返します。
 
-Studio-native site はごみ箱を含めて Site ごとに最大500 CMS item IDを保持します。公開snapshotは2 MiB、保持するCMS revisionは合計100 MiBまでです。公開計画は最大500 itemと25,000転送を受け付け、別途route tableとの衝突を検査します。`cms.release.plan` と `cms.schedule.create` は大きな転送表を受け取るためrequest bodyを4 MiBまで許容しますが、生成snapshotには2 MiB上限が適用されます。上限を超える保存・公開は現在の下書きと公開pointerを変更せず拒否します。公開適用は要求の中で反映まで終え、outbox に job を残しません。PageEditorのCMS list blockにある表示件数25件は、このCMS保存上限とは別の制約です。
+Studio-native site はごみ箱を含めて Site ごとに最大500 CMS item IDを保持します。公開snapshotは2 MiB、保持するCMS revisionは合計100 MiBまでです。snapshot の項目は、任意の `firstPublishedAt`（初めて公開した時刻）と `contentModifiedAt`（値が変わって公開した時刻）を持ちます。`planCmsRelease` は context の `now` と `previous`（同じ locale の前回の release）から、値で比べて決めます。前回の release にあって時刻の無い項目は、ホストの `initialTimes` で初期の時刻を決めます（`now` にはしません）。確定（`checkCmsReleaseApply`）は時刻を除いて計画と比べ、確定の時刻で付け直します。Studio-native は release を項目の内容への参照の一覧として保存し、同じ内容は1回だけ保存します。公開計画は最大500 itemと25,000転送を受け付け、別途route tableとの衝突を検査します。`cms.release.plan` は大きな転送表を受け取るためrequest bodyを4 MiBまで許容しますが、生成snapshotには2 MiB上限が適用されます。上限を超える保存・公開は現在の下書きと公開pointerを変更せず拒否します。公開適用は要求の中で反映まで終え、outbox に job を残しません。PageEditorのCMS list blockにある表示件数25件は、このCMS保存上限とは別の制約です。
 
 メモリ内参照ホストと Studio-native の適合テストで認可、永続化、公開、復元を確認できます。Studio の保存順序、容量、バックアップと復元は、運用契約を参照してください。[Studio-native site 契約](studio-managed-sites.md#cms-の公開と復旧)
 
@@ -65,9 +66,9 @@ Studio-native site はごみ箱を含めて Site ごとに最大500 CMS item ID�
 
 Studio-native CMS は同じ `CmsSchema` と項目の `fieldId` を使い、テキスト・長文・URL・slug の field ID ごとに翻訳 overlay を作ります。Studio は翻訳サービスを接続していないため、訳文は人が入力します。手編集は後の自動候補で上書きせず、原文 fingerprint が変わった訳文は再確認が必要です。Studio の rich-text field は、本文の HTML をそのまま1つの訳す項目（`format: "html"`）にします。GUI は日本語の本文と同じリッチテキストの編集欄で訳文を直し、公開の安全性は公開時の HTML の変換で確保します（#708）。
 
-翻訳 workspace は原文 locale の公開版を原文として表示し、訳文を保存します。訳を「確認済み」にする工程はありません（#678）。`cms.localization.release.plan` は原文 locale の公開 snapshot にある項目だけを候補にし、全フィールドに今の原文への訳（`draft` または `reviewed`）がある項目を新しい locale revision として固定します。訳の無いフィールド・原文更新後の訳（`review-needed`）・訳せないフィールドがある項目は公開 snapshot から省き、原文 locale の値へフォールバックしません。原文更新後の訳は、直して保存するか `review-current`（GUI の「このままにする」）で今の原文の訳にします。参照（`reference`）は同じ locale の release の中で解決するので、その locale に無い項目への参照は locale revision から外し、必須の参照が空になった項目は省きます。項目単位で公開する計画には `itemKey` を指定し、その項目だけを更新します。他の英語公開項目は現在の版を引き継ぎます。`cms.localization.release.apply` は route table と現在の target release を再確認してから、locale 専用の不変 CMS snapshot と公開 pointer を更新します。原文 locale の pointer は変わりません。公開 route は `/{locale}/cms/...` で、固定ページや別 route との衝突を検査します。
+翻訳 workspace は原文 locale の公開版を原文として表示し、訳文を保存します。訳を「確認済み」にする工程はありません（#678）。訳は項目の公開（`cms.publish-now`）で、公開する原文の版に対して全フィールドに今の原文への訳（`draft` または `reviewed`）があるときだけ、新しい locale revision として固定します。訳の無いフィールド・原文更新後の訳（`review-needed`）・訳せないフィールドがある項目の訳は出さず（公開中の訳はそのまま）、原文 locale の値へフォールバックしません。原文更新後の訳は、直して保存するか `review-current`（GUI の「このままにする」）で今の原文の訳にします。参照（`reference`）は同じ locale の release の中で解決するので、その locale に無い項目への参照は locale revision から外し、必須の参照が空になる項目の訳は出しません。ほかの英語公開項目は現在の版を引き継ぎます（英語の公開中の項目は1回だけ読み、新しい訳の版だけを書く）。英語の URL 表は、同じ公開で出す原文 locale の release の公開パスを予約済みにします。公開 route は `/{locale}/cms/...` で、固定ページや別 route との衝突を検査します。
 
-CMS 定義は Site ごとに一つです。editor は項目を翻訳して locale snapshot を公開できます。定義の変更・適用は owner のみです。Studio-native の CMS snapshot と固定ページは別の CAS / snapshot で公開し、同じ切替にはまとめません。外部 host も CMS 全体の locale snapshot を一単位として公開します。自サイトの認証、保存先、配信・公開 pointer は host が管理します。
+CMS 定義は Site ごとに一つです。editor は項目と訳を公開できます。定義の変更・適用は owner のみです。Studio-native の CMS の公開は、ページの公開と同じ公開版の切替で行います。外部 host も CMS 全体の locale snapshot を一単位として公開します。自サイトの認証、保存先、配信・公開 pointer は host が管理します。
 
 ### 公開素材の manifest
 
@@ -81,9 +82,9 @@ CMS 定義は Site ごとに一つです。editor は項目を翻訳して local
 
 管理画面は `/api/projects/{projectId}/sites/{siteId}/cms/v2/discover`（GET）と、その `/cms/v2/{operation}`（POST）を使います。機械クライアントには同じ操作を `/api/edit/v2/sites/{siteId}/capabilities`（GET）と `/api/edit/v2/sites/{siteId}/operations/{operation}`（POST）に公開します。POST 本文に `siteId` を含めます。R2 を有効にした Studio-native site のみが対象です。
 
-JSON リクエスト本文は `cms.items.save` が128 KiB、`cms.release.plan` と `cms.schedule.create` が4 MiB、その他の操作が64 KiBまでです。本文全体を UTF-8 のバイト数で数え、上限超過は `400 invalid_request` を返します。
+JSON リクエスト本文は `cms.items.save` が128 KiB、`cms.release.plan` が4 MiB、その他の操作が64 KiBまでです。本文全体を UTF-8 のバイト数で数え、上限超過は `400 invalid_request` を返します。
 
-Studio-native の1サイトに保存できる CMS 項目は、全コレクションの復元可能な削除済み項目を含めて500件です。上限を超える作成は `409 quota_exceeded` を返します。公開・予約の1計画には最大500項目と25,000件の明示転送を指定できます。配信待ちの公開・予約は1サイトで合計25件までです。[Studio-native site の容量制限](studio-managed-sites.md#cms-の公開と復旧)
+Studio-native の1サイトに保存できる CMS 項目は、全コレクションの復元可能な削除済み項目を含めて500件です。上限を超える作成は `409 quota_exceeded` を返します。公開計画には最大500項目と25,000件の明示転送を指定できます。[Studio-native site の容量制限](studio-managed-sites.md#cms-の公開と復旧)
 
 旧CMSの公開画像URLを移行する場合、ホストは `kamakura-source` provider の安定参照へ変換し、サイト専用の非公開 `CMS_OBJECTS` manifest に URL と公開metadataを保存できます。公開計画は同じサイトのmanifestにあり、許可された安定参照だけを公開snapshotのasset manifestへ含めます。manifestが無い、別サイトのもの、またはURLが契約外の場合は公開を止めます。
 
@@ -95,21 +96,18 @@ Studio-native の1サイトに保存できる CMS 項目は、全コレクショ
 | `cms.release.current` / `cms.release.snapshot` | 現在の公開 snapshot、または `releaseId` で公開済みの snapshot を取得 |
 | `cms.localization.overview` / `cms.localization.items.list` / `cms.localization.items.read` | 翻訳対象、項目の安定 unit ID、原文版に対する訳文状態を取得 |
 | `cms.localization.items.command` | `set-value` / `review-current` で訳文を保存・確認。項目 overlay 版と原文 revision の両方を CAS で照合 |
-| `cms.localization.release.current` / `.plan` / `.apply` | 現在の locale snapshot を読む、新しい snapshot の内容と省略項目を確認し、確認 token を適用 |
+| `cms.localization.release.current` | 現在の locale snapshot を読む |
 | `cms.preview.prepare` / `cms.preview.read` | `collectionId`、`itemId`、現行の `revision` から5分間に1度だけ使える `previewId` を発行し、POST の `previewId` でプレビューを読む。認証中の actor、site、版、定義を照合 |
-| `cms.schedule.cancel` / `cms.schedule.status` | `scheduleId` で予約を取り消すか状態を読む。配信開始済みでも公開 pointer 確定前なら取消と配信の CAS で先着のみ成功 |
 
 翻訳原文は最後に公開した原文 locale のリリース snapshot から読みます。公開前の CMS 下書きは `sourceDraftPending` で知らせますが、その下書きだけでは英訳を古い状態にしません。原文 locale を公開すると snapshot の版が切り替わり、その版を元にしていない英訳が `source-changed` になります。
 
-作成・保存・削除・復元・予約取消は `X-Studio-Operation-Key` に不透明な操作IDを指定します。定義と公開の適用および予約作成は plan に含まれる `operationId` を本文に入れます。D1 が確定済みの同じ actor、site、操作ID、操作、入力には保存済みの同じ受領記録を返します。公開受領は `cms.release.status`、現在反映された版は `cms.release.current` で確認します。予約を作った後の下書き保存は予約版を変更しません。現在の公開版、schema、固定ルートなどの前提が変わった場合、別の確認計画が必要です。
+作成・保存・削除・復元は `X-Studio-Operation-Key` に不透明な操作IDを指定します。定義と公開計画の適用は plan に含まれる `operationId` を本文に入れます。D1 が確定済みの同じ actor、site、操作ID、操作、入力には保存済みの同じ受領記録を返します。公開受領は `cms.release.status`、現在反映された版は `cms.release.current` で確認します。現在の公開版、schema、固定ルートなどの前提が変わった場合、別の確認計画が必要です。
 
 GUI、Access 人トークン、Access サービスの現在の権限を操作ごとに照合します。定義の適用は人の owner のみです。プレビューの参照IDはURLに載せず、ログ・履歴・公開 snapshot にも含めません。読み込み応答は no-store / no-referrer / noindex。使い切った参照ID、期限切れ、対象の下書きが更新された参照IDは404になります。
 
-locale 公開の確認・適用は `niho-edit --studio localization-release-read`、`localization-release-prepare`、`localization-release-apply` からも同じ Studio CMS 操作を呼びます。準備は publish 操作、`releaseId: null`、`resumeToken: null` と一意な `operationId` を入力し、適用は準備済み `confirmationToken` を使います。
+英語の公開中の snapshot は `niho-edit --studio localization-release-read` で読めます。英語の公開は `niho-edit --studio cms-publish <collectionId> <itemId>` で日本語と一緒に行います。`--studio` の `localization-release-prepare`・`localization-release-apply`・`localization-item-release-prepare` は理由付きの誤りです。
 
-Studio 内で一項目だけ英語公開する場合は `niho-edit --studio localization-item-release-prepare <itemKey>` を使います。準備要求の `itemKey` が指定する訳だけを更新し、他の英語公開項目は現在の版を保ちます。
-
-既存の共通 `cms.schema` / `cms.list` / `cms.read` には従来の DTO を返します。同じ `/api/edit/v1` の形式で書き込む Studio クライアントは、`X-Studio-CMS-Version: 2` を送ります。このヘッダーによって版を宣言した要求は内部の v2 revision と release で処理します。宣言のない書込みは `409 unsupported_version` です。公開 apply の応答は再送時も保持されます。v2 の `cms.release.status` と legacy の `cms.operation-status` は、受領記録から公開済みの結果を返します（それより前に outbox に積んだ公開は、その配信状態を返します）。
+既存の共通 `cms.schema` / `cms.list` / `cms.read` には従来の DTO を返します。同じ `/api/edit/v1` の形式で書き込む Studio クライアントは、`X-Studio-CMS-Version: 2` を送ります。このヘッダーによって版を宣言した要求は内部の v2 revision と release で処理します。宣言のない書込みは `409 unsupported_version` です。公開 apply の応答は再送時も保持されます。v2 の `cms.release.status` と legacy の `cms.operation-status` は、互換のため受領記録の結果だけを返します。
 
 ## 外部ホストへの配信
 
@@ -137,7 +135,7 @@ GUI の「CMS の結び付け」では、詳細ページの「ページを出す
 
 対応する `PageEditor` は CMS 項目テンプレートの挿入、field の結び付け、下書きデータのプレビューを行います。プレビューは actor・site・page・文書版・CMS schema revision・item revision に結び付いた5分間の一回限り token を使います。`pages.read` / `pages.inspect` は対応 host だけ `cmsBindings` を返し、`pages.apply` は `pages.cms-bindings` capability を公開する host だけ sidecar の更新を受け付けます。`niho-edit apply --cms-bindings <file|->` は JSON sidecar を追加・置換し、JSON `null` で解除します。空の `operations` と sidecar だけの更新も可能です。
 
-Studio-native は page version row に sidecar を一緒に保存します。固定ページの公開要求は現在の CMS route table を照合し、CMS `releaseId` と `schemaRevision` を page publication に固定します。要求中に CMS の世代またはページ一覧の版が変わった場合は HTTP 409 `version_conflict` になります。公開 HTML はその不変 CMS release の項目から描画し、後の CMS schema / 下書き変更を反映しません。CMS release と固定ページの公開は別々の CAS / snapshot であり、両方をまたぐ原子的な切替はありません。固定ページの公開要求では list / detail の field 型と node を検証し、detail slug の生成 URL と現在の固定・予約・CMS route を照合します。schema migration は現在のページ sidecar をすべて検査し、影響する bindings を計画へ含めます。過去の公開 page と CMS release は migration で変更しません。
+Studio-native は page version row に sidecar を一緒に保存します。サイトの公開は、結び付いたページをその言語の公開中の CMS release で描き、CMS `releaseId` と `schemaRevision` を page publication に固定します。要求中にページ一覧の版が変わった場合は HTTP 409 `version_conflict` になります。詳細の URL が固定ページなどと重なると、公開を切り替えずに理由と URL を返します。公開 HTML はその不変 CMS release の項目から描画し、後の CMS schema / 下書き変更を反映しません。CMS release と固定ページの公開は別々の CAS / snapshot であり、両方をまたぐ原子的な切替はありません。固定ページの公開要求では list / detail の field 型と node を検証し、detail slug の生成 URL と現在の固定・予約・CMS route を照合します。schema migration は現在のページ sidecar をすべて検査し、影響する bindings を計画へ含めます。過去の公開 page と CMS release は migration で変更しません。
 
 本文を入れる要素は、段落・見出しなど本文の要素の種類ごとの見た目を `style.richText` に持てます（[文書の契約](document-contract.md#cms-の本文の要素stylerichtext)）。本文の中で個別に指定した見た目のほうが優先されます。
 

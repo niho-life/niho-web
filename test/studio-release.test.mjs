@@ -267,17 +267,22 @@ test("release smoke treats page revisions without a manifest as unpublished", as
   await smokeStudio(settings, assets, request, readRegisteredSite);
 });
 
-test("Studio reports missing bindings and invalid settings on its first cron event", async (t) => {
+test("Studio reports missing bindings and invalid settings on its first request, and has no Cron handler", async (t) => {
   const bundle = await build({ entryPoints: [new URL("../studio/worker.ts", import.meta.url).pathname],
     bundle: true, format: "esm", platform: "node", target: "node22", write: false });
   const url = `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`;
   const { default: worker } = await import(url);
+  // CMS の公開は要求の中で終わり、予約公開は無い（#528）。定期処理の入口と Cron の trigger を持たない。
+  assert.equal(worker.scheduled, undefined);
+  assert.deepEqual(JSON.parse(readFileSync(new URL("../studio/wrangler.json", import.meta.url), "utf8")).triggers, { crons: [] },
+    "the empty list removes the deployed Cron trigger");
   const runtimeEnv = { ACCESS_ISSUER: "invalid-private-issuer", PUBLIC_SITES_ORIGIN: "invalid-private-origin" };
   const warnings = t.mock.method(console, "error", () => {});
-  await worker.scheduled({}, runtimeEnv);
-  await worker.scheduled({}, runtimeEnv);
-  assert.equal(warnings.mock.callCount(), 1);
-  const [label, names] = warnings.mock.calls[0].arguments;
+  await worker.fetch(new Request("https://studio.example.test/api/session"), runtimeEnv).catch(() => undefined);
+  await worker.fetch(new Request("https://studio.example.test/api/session"), runtimeEnv).catch(() => undefined);
+  const reports = warnings.mock.calls.filter(({ arguments: [label] }) => /configuration missing or invalid/u.test(String(label)));
+  assert.equal(reports.length, 1);
+  const [label, names] = reports[0].arguments;
   assert.match(label, /configuration missing or invalid/u);
   for (const name of ["DB", "CMS_OBJECTS", "ACCESS_ISSUER", "ACCESS_AUDIENCE", "PUBLIC_SITES_ORIGIN"]) assert.ok(names.split(", ").includes(name));
   assert.ok(!names.includes("invalid-private"));

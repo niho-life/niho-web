@@ -1,13 +1,13 @@
 import {
-  CMS_V2_OPERATIONS, checkCmsReleaseApply, checkCmsScheduleCreate, checkCmsSchemaApply, checkCmsWriteVersion,
+  CMS_V2_OPERATIONS, checkCmsReleaseApply, checkCmsSchemaApply, checkCmsWriteVersion,
   cmsLegacyCollections, cmsRoleCapabilities, cmsWorkspaceItem, discoverCmsContract, parseCmsApplyInput,
-  parseCmsDraftWrite, parseCmsReleaseInput, parseCmsScheduleRequest, parseCmsSchemaPlanInput,
-  planCmsMigrationWithRouteTables, planCmsRelease, planCmsSchedule, revalidateCmsRelease,
+  parseCmsDraftWrite, parseCmsReleaseInput, parseCmsSchemaPlanInput,
+  planCmsMigrationWithRouteTables, planCmsRelease,
   cmsLocalizationItemKey, cmsLocalizationStatus, collectCmsLocalizationUnits, materializeCmsLocalizedItem, STUDIO_CMS_LOCALIZATION_OPTIONS,
   createCmsLocalizationOverlay, editCmsLocalizedValue, parseCmsLocalizationItemKey, parseCmsLocalizationOverlay,
   reviewCmsLocalizedValue, type CmsItemRevision, type CmsLocalizationOverlay, type CmsSchema,
   type CmsMigrationDraft, type CmsProblem, type CmsReleaseInput, type CmsReleaseProposal, type CmsRouteBoundMigration,
-  type CmsPublicAsset, type CmsReleaseContext, type CmsReleaseSnapshot, type CmsSchedule, type CmsV2Operation
+  type CmsPublicAsset, type CmsReleaseContext, type CmsReleaseSnapshot, type CmsV2Operation
 } from "../src/cms-v2.js";
 import { parseEditingLocalizationInput } from "../src/editing-localization.js";
 import { cmsCollection, cmsId, cmsItemKey, parseCmsValues } from "../src/cms-v2-schema.js";
@@ -20,13 +20,14 @@ import { OPERATION_KEY_HEADER, UUID_V4 } from "../src/studio-cli-auth.js";
 import { MANAGED_CMS_EXTRA_OPERATIONS } from "../src/managed-cms-operations.js";
 import {
   CmsStore, MAX_BODY, MAX_ITEMS, MAX_REDIRECTS, MAX_RELEASE_BODY, MAX_RETAINED_BYTES, MAX_SNAPSHOT, blobSize, cmsPathReserved, dateNow, digest,
-  iso, itemBlobKey, localizationBlobKey, nowSeconds, opaque, routeTableKey, snapshotKey, type CmsCapability, type CmsScope, type ItemMeta, type JobPayload, type Site
+  iso, itemBlobKey, localizationBlobKey, nowSeconds, opaque, type CmsCapability, type CmsScope, type ItemMeta, type Site
 } from "./managed-cms-store.js";
-import { collectionPath, escapeHtml, planCmsDraftRelease, previewContent, releaseContext, releaseImpacts } from "./managed-cms-release.js";
+import { collectionPath, localizationReleaseContext, planCmsDraftRelease, previewContent, releaseContext } from "./managed-cms-release.js";
 import { cmsLocalizedSchema, cmsLocalizationBlockingFieldIds, cmsLocalizationItem, cmsLocalizationOverview, cmsLocalizationReady, cmsLocalizationSummary, cmsLocalizationTargetLocale, type CmsLocalizationView } from "./managed-cms-localization.js";
 import { cmsDraftMatchesPublishedValues } from "./managed-cms-model.js";
 import { managedCmsPublicationBase, publishCmsRelease, type CmsReleasePublication } from "./managed-sites.js";
 import { managedPagePublicationFailureReason } from "./managed-page-publication.js";
+import type { PublishedEdition } from "./managed-edition.js";
 
 const PLAN_TTL = 10 * 60;
 const PREVIEW_TTL = 5 * 60;
@@ -46,8 +47,16 @@ type LegacyOp = keyof typeof LEGACY;
 type Operation = CmsV2Operation | keyof typeof MANAGED_CMS_EXTRA_OPERATIONS;
 const MUTATIONS = new Set<Operation>([
   "cms.items.create", "cms.items.save", "cms.items.remove", "cms.items.restore", "cms.schema.apply",
-  "cms.release.apply", "cms.schedule.create", "cms.schedule.cancel", "cms.localization.items.command", "cms.localization.release.apply"
+  "cms.release.apply", "cms.localization.items.command"
 ]);
+/** 撤去した操作（#528）。古い画面や CLI からの要求に、理由を返す。 */
+const REMOVED_OPERATIONS: Readonly<Record<string, string>> = {
+  "cms.schedule.create": "予約公開は無くなりました。項目は CMS の画面か cms-publish で公開します。",
+  "cms.schedule.cancel": "予約公開は無くなりました。残っている予約はありません。",
+  "cms.schedule.status": "予約公開は無くなりました。残っている予約はありません。",
+  "cms.localization.release.plan": "英語は、日本語の項目と一緒に公開します。項目の「公開する」（cms-publish）を使ってください。",
+  "cms.localization.release.apply": "英語は、日本語の項目と一緒に公開します。項目の「公開する」（cms-publish）を使ってください。"
+};
 const json = (value: unknown, status = 200) => Response.json(value, { status, headers: {
   "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
   "Cross-Origin-Resource-Policy": "same-origin", "X-Robots-Tag": "noindex"
@@ -110,25 +119,24 @@ async function mutate(store: CmsStore, mutation: Mutation, change: Omit<Paramete
 }
 
 /**
- * release を保存し、この要求の中で公開まで終える（#528）。GUI・CLI・訳の公開の入口が共通で使う。
+ * release（言語ごとに1つ）を保存し、この要求の中で公開まで終える（#528）。項目の公開（日英）と公開計画の適用が共通で使う。
  * 受領記録は公開と同じ batch で書くので、同じ operation ID の再送は受領記録から同じ結果を返す。
  * 公開できない入力は 422 `validation_failed`、版の競合は 409、保存先の障害は 503 `host_failure`。
  */
-async function publishRelease(store: CmsStore, mutation: Mutation, snapshot: CmsReleaseSnapshot, change: {
+async function publishRelease(store: CmsStore, mutation: Mutation, releases: readonly CmsReleaseSnapshot[], change: {
   readonly at: string; readonly result: object; readonly tokenHash?: string; readonly revisions?: readonly CmsItemRevision[];
-  readonly expectedEdition?: string; readonly legacy?: boolean;
+  readonly expectedEdition?: string; readonly edition?: PublishedEdition; readonly legacy?: boolean;
 }) {
   const { site, capability, operation, operationId, inputDigest } = mutation;
   const revisions = change.revisions ?? [];
-  const storedBytes = blobSize(snapshot) + blobSize(snapshot.routeTable) + revisions.reduce((sum, item) => sum + blobSize(item), 0);
+  // release の保存の大きさは、公開の中で前の release と比べて足す（上限を超えるときは何も保存しない）。
+  const storedBytes = revisions.reduce((sum, item) => sum + blobSize(item), 0);
   let published: CmsReleasePublication;
   try {
-    // 上限を超える release は保存しない。上限は公開の確定でもう一度確かめる。
-    if (!store.releasedState(site, snapshot, change.at, storedBytes)) return error("quota_exceeded", 409);
-    published = await publishCmsRelease(store, site, snapshot, { operation, at: change.at, storedBytes,
+    published = await publishCmsRelease(store, site, releases, { operation, at: change.at, storedBytes,
       receipt: { operationId, inputDigest, result: change.result }, revisions,
       ...(change.tokenHash === undefined ? {} : { tokenHash: change.tokenHash }) },
-      change.expectedEdition === undefined ? {} : { expectedEdition: change.expectedEdition });
+      { ...(change.expectedEdition === undefined ? {} : { expectedEdition: change.expectedEdition }), ...(change.edition ? { edition: change.edition } : {}) });
   } catch (cause) {
     console.error("NIHO Studio CMS publication failed", cause instanceof Error ? cause.name : "UnknownError");
     // 利用者が直せる理由（時間をおいて再公開する、など）があれば返す。
@@ -206,14 +214,13 @@ async function cmsLocalizationViews(store: CmsStore, site: Site): Promise<CmsLoc
   return views.filter((view): view is CmsLocalizationView => view !== null);
 }
 
-/** 一覧の「公開中」は、公開中の版（公開 manifest）が使う CMS release の項目で決める。サイト全体の復元の後も公開ページと食い違わない。 */
-async function editorContext(store: CmsStore, site: Site, capability: CmsCapability) {
-  const [published, jobs] = await Promise.all([managedCmsPublicationBase(store, site.siteId, site.state.locale), store.jobs(site, capability)]);
-  return {
-    current: published.snapshot, publishedAt: published.publishedAt,
-    jobs: jobs.map((job) => ({ id: job.id, kind: job.kind, at: iso(job.scheduled_at),
-      payload: JSON.parse(job.payload_json) as Extract<JobPayload, { releaseId: string }> }))
-  };
+/**
+ * 一覧の「公開中」は、公開中の版（公開 manifest）が使う CMS release の項目で決める。サイト全体の復元の後も公開ページと食い違わない。
+ * 公開は要求の中で終わるので、配信待ちと予約は無い（#528）。`edition` は項目の公開が同じ要求で使い回す。
+ */
+async function editorContext(store: CmsStore, site: Site) {
+  const published = await managedCmsPublicationBase(store, site.siteId, site.state.locale);
+  return { current: published.snapshot, publishedAt: published.publishedAt, edition: published.edition };
 }
 
 type EditorContext = Awaited<ReturnType<typeof editorContext>>;
@@ -221,14 +228,12 @@ function workspaceItem(site: Site, item: CmsItemRevision, meta: ItemMeta, contex
   const collection = cmsCollection(site.state.schema, item.collectionId);
   const current = context.current;
   const selected = current?.items.find((pin) => cmsItemKey(pin) === cmsItemKey(item));
-  const schedule = context.jobs.find((job) => job.kind === "schedule" && job.payload.pins.includes(cmsItemKey(item)));
-  const pending = context.jobs.find((job) => job.kind === "release"
-    && (job.payload.pins.includes(cmsItemKey(item)) || selected !== undefined));
   const subtitle = collection.subtitleField === null ? null : item.values[collection.subtitleField];
+  // 公開日時は、その項目を最後に（内容が変わって）公開した時刻。ほかの項目の公開では変わらない。
+  // 時刻の無い項目（旧形式の release）は、公開中の release を公開した時刻。
   const entry = cmsWorkspaceItem(site.state.schema, item, {
-    draftRevision: item.revision, publishedRevision: selected?.revision ?? null, publishedAt: selected ? context.publishedAt : null,
-    deliveryState: pending ? { state: "pending", releaseId: pending.payload.releaseId } : { state: "idle" },
-    schedule: schedule ? { id: schedule.id, at: schedule.at, state: "scheduled" } : null, tombstone: null
+    draftRevision: item.revision, publishedRevision: selected?.revision ?? null, publishedAt: selected ? selected.contentModifiedAt ?? context.publishedAt : null,
+    deliveryState: { state: "idle" }, schedule: null, tombstone: null
   }, { subtitle: typeof subtitle === "string" && subtitle ? subtitle : null, imageUrl: null,
     path: collectionPublicPath(collection, item.values),
     updatedAt: meta.updatedAt, updatedBy: null, order: null })!;
@@ -242,7 +247,7 @@ function workspaceItem(site: Site, item: CmsItemRevision, meta: ItemMeta, contex
 async function saveDraft(store: CmsStore, mutation: Mutation, input: {
   collectionId: string; itemId: string; values: CollectionValues; create: boolean; legacy: boolean;
 }) {
-  const { site, capability } = mutation;
+  const { site } = mutation;
   const itemId = input.create ? await mutationObjectId("item", mutation) : input.itemId;
   const item: CmsItemRevision = {
     siteId: site.siteId, schemaRevision: site.state.schema.schemaRevision, collectionId: input.collectionId, itemId,
@@ -252,7 +257,7 @@ async function saveDraft(store: CmsStore, mutation: Mutation, input: {
   const state = { ...site.state, items: { ...site.state.items, [cmsItemKey(meta)]: meta }, retainedBytes: site.state.retainedBytes + blobSize(item) };
   if (Object.keys(state.items).length > MAX_ITEMS || state.retainedBytes > MAX_RETAINED_BYTES) return error("quota_exceeded", 409);
   const result = input.legacy ? {
-    ...(input.create ? {} : { status: "saved" }), item: workspaceItem(site, item, meta, await editorContext(store, site, capability))
+    ...(input.create ? {} : { status: "saved" }), item: workspaceItem(site, item, meta, await editorContext(store, site))
   } : { status: input.create ? "created" : "saved", item };
   await store.put(itemBlobKey(site.siteId, item.locale, item), item);
   return mutate(store, mutation, { state, revisions: [item], result });
@@ -273,20 +278,6 @@ async function readPlan<T>(store: CmsStore, site: Site, capability: CmsCapabilit
   if (!row || row.payload.operationId !== operationId) return null;
   return { siteId: site.siteId, actorId: site.actor.id, operationId, operation, candidate: row.payload.candidate,
     expiresAt: iso(row.expires), confirmationToken: token as string };
-}
-
-/** 予約を outbox に積む。予約を作る入口は #678 で外した（段階4で予約の仕組みごと外す）。公開はこれを通らない。 */
-async function queueSchedule(store: CmsStore, mutation: Mutation, schedule: CmsSchedule, token: string, result: object) {
-  const site = mutation.site, { snapshot, expectedReleaseId } = schedule.proposal;
-  const size = blobSize(snapshot), routeTableSize = blobSize(snapshot.routeTable);
-  const state = { ...site.state, retainedBytes: site.state.retainedBytes + size + routeTableSize };
-  if (size > MAX_SNAPSHOT || state.retainedBytes > MAX_RETAINED_BYTES) return error("quota_exceeded", 409);
-  await store.put(routeTableKey(site.siteId, snapshot.locale, snapshot.routeTable.revision), snapshot.routeTable);
-  await store.put(snapshotKey(site.siteId, snapshot.releaseId), snapshot);
-  return mutate(store, mutation, { state, result, tokenHash: await digest(token), requireFreeSlot: true, job: {
-    kind: "schedule", id: schedule.id, at: Math.ceil(Date.parse(schedule.at) / 1000),
-    payload: { releaseId: snapshot.releaseId, expectedReleaseId, locale: snapshot.locale, pins: snapshot.items.map(cmsItemKey) }
-  } });
 }
 
 async function migrationContext(store: CmsStore, site: Site, capability: CmsCapability) {
@@ -364,44 +355,70 @@ async function schemaOperation(store: CmsStore, site: Site, capability: CmsCapab
 
 const siteScope = (site: Site) => ({ siteId: site.siteId, actorId: site.actor.id });
 
+/** 公開計画（取り下げなど、元の言語の release を選んで作り直す）。予約（日時 `at`）は無くした（#528）。 */
 async function releaseOperation(store: CmsStore, site: Site, capability: CmsCapability,
-  operation: "cms.release.plan" | "cms.release.apply" | "cms.schedule.create", body: Record<string, unknown>, mutation: Mutation | null) {
+  operation: "cms.release.plan" | "cms.release.apply", body: Record<string, unknown>, mutation: Mutation | null) {
   if (operation === "cms.release.plan") {
-    const scheduled = Object.hasOwn(body, "at"), input = scheduled ? parseCmsScheduleRequest(body) : parseCmsReleaseInput(body);
+    if (Object.hasOwn(body, "at")) return json({ error: "operation_removed", reason: REMOVED_OPERATIONS["cms.schedule.create"] }, 410);
+    const input = parseCmsReleaseInput(body);
     if (input.locale !== site.state.locale || input.items.length > MAX_ITEMS || input.redirects.length > MAX_REDIRECTS) return invalid();
-    const { ...selection } = input as CmsReleaseInput & { at?: string };
-    delete selection.at;
-    const ready = planCmsRelease(selection, opaque("release"), await releaseContext(store, site, input.items));
+    const ready = planCmsRelease(input, opaque("release"), await releaseContext(store, site, input.items));
     if (ready.status !== "ready") return json(ready, ready.status === "invalid" ? 422 : 409);
-    const candidate = scheduled ? planCmsSchedule(opaque("schedule"), (input as ReturnType<typeof parseCmsScheduleRequest>).at, dateNow(), ready.proposal) : ready.proposal;
-    const plan = await storePlan(store, site, capability, scheduled ? "cms.schedule.create" : "cms.release.apply", opaque("op"), candidate);
+    const plan = await storePlan(store, site, capability, "cms.release.apply", opaque("op"), ready.proposal);
     return plan ? json({ status: "ready", plan }) : error("plan_unavailable", 409);
   }
   const input = parseCmsApplyInput(body, site.siteId);
-  if (operation === "cms.release.apply") {
-    const plan = await readPlan<CmsReleaseProposal>(store, site, capability, operation, input.operationId, input.confirmationToken);
-    if (!plan) return notFound();
-    const checked = checkCmsReleaseApply(siteScope(site), input, { ...plan, operation }, dateNow(),
-      await releaseContext(store, site, plan.candidate.snapshot.items));
-    if (checked.status !== "allowed") return json(checked, 409);
-    const { snapshot } = checked.candidate, at = dateNow();
-    return publishRelease(store, mutation!, snapshot, { at, tokenHash: await digest(input.confirmationToken),
-      result: { status: "published", operationId: input.operationId, result: { releaseId: snapshot.releaseId, locale: snapshot.locale, publishedAt: at } } });
-  }
-  const plan = await readPlan<CmsSchedule>(store, site, capability, operation, input.operationId, input.confirmationToken);
+  const plan = await readPlan<CmsReleaseProposal>(store, site, capability, operation, input.operationId, input.confirmationToken);
   if (!plan) return notFound();
-  const checked = checkCmsScheduleCreate(siteScope(site), input, { ...plan, operation }, dateNow(),
-    await releaseContext(store, site, plan.candidate.proposal.snapshot.items));
+  const checked = checkCmsReleaseApply(siteScope(site), input, { ...plan, operation }, dateNow(),
+    await releaseContext(store, site, plan.candidate.snapshot.items));
   if (checked.status !== "allowed") return json(checked, 409);
-  const { proposal, id, at } = checked.candidate;
-  return queueSchedule(store, mutation!, checked.candidate, input.confirmationToken,
-    { status: "recorded", operationId: input.operationId, result: { scheduleId: id, at, releaseId: proposal.snapshot.releaseId } });
+  const { snapshot } = checked.candidate, at = dateNow();
+  store.remember(snapshot);
+  // 元の言語の release から外した項目は、訳の公開中の版からも同じ確定で外す（英語だけが公開に残らないように。#528）。
+  const localized = await withdrawnTranslations(store, site, snapshot, at);
+  if (localized.status === "conflict") return conflict();
+  if (localized.status === "invalid") {
+    const message = localized.problems[0]?.message ?? "訳の公開中の版を更新できません。";
+    return json({ error: "validation_failed", reason: message, problems: localized.problems.slice(0, 100) }, 422);
+  }
+  const releases = [snapshot, ...(localized.status === "ready" ? [localized.snapshot] : [])];
+  const revisions = localized.status === "ready" ? localized.revisions : [];
+  await Promise.all(revisions.map((item) => store.put(itemBlobKey(site.siteId, item.locale, item), item)));
+  return publishRelease(store, mutation!, releases, { at, tokenHash: await digest(input.confirmationToken), revisions,
+    result: { status: "published", operationId: input.operationId, result: { releaseId: snapshot.releaseId, locale: snapshot.locale, publishedAt: at,
+      locales: releases.map(({ locale }) => locale) } } });
+}
+
+/**
+ * 元の言語の新しい release（`source`）に無い項目を、訳の公開中の release から外した release。外す項目が無ければ unchanged。
+ * 外した項目への参照は訳の側から外し、必須の参照が空になった訳も外す。訳の release の定義のまま計画する。
+ */
+async function withdrawnTranslations(store: CmsStore, site: Site, source: CmsReleaseSnapshot, at: string): Promise<
+  | { readonly status: "unchanged" } | { readonly status: "conflict" } | { readonly status: "invalid"; readonly problems: readonly CmsProblem[] }
+  | { readonly status: "ready"; readonly snapshot: CmsReleaseSnapshot; readonly revisions: readonly CmsItemRevision[] }> {
+  let targetLocale: string;
+  try { targetLocale = cmsLocalizationTargetLocale(site.state.locale); } catch { return { status: "unchanged" }; }
+  const current = site.state.localizedReleases?.[targetLocale];
+  if (!current) return { status: "unchanged" };
+  const base = await store.snapshot(site.siteId, current.id), kept = new Set(source.items.map((pin) => cmsItemKey(pin)));
+  if (base.items.every((pin) => kept.has(cmsItemKey(pin)))) return { status: "unchanged" };
+  const others = await Promise.all(base.items.filter((pin) => kept.has(cmsItemKey(pin))).map((pin) => store.item(site.siteId, targetLocale, pin)));
+  const previous = new Set(others), resolved = resolveLocalizedReferences(base.schema, others);
+  const revisions = resolved.revisions.map((item) => previous.has(item) ? item : { ...item, revision: opaque("rev") });
+  const planningSite = { ...site, state: { ...site.state, current: { id: source.releaseId, at }, routeTableRevision: source.routeTable.revision } };
+  const context = await localizationReleaseContext(store, planningSite, targetLocale, revisions, { schema: base.schema, previous: base });
+  const items = revisions.map(({ collectionId, itemId, revision }) => ({ collectionId, itemId, revision }));
+  const planned = planCmsRelease({ siteId: site.siteId, locale: targetLocale, schemaRevision: base.schema.schemaRevision,
+    routeTableRevision: context.routeTable.revision, expectedReleaseId: context.currentReleaseId, items, redirects: base.redirects }, opaque("release"), context);
+  if (planned.status === "conflict") return { status: "conflict" };
+  if (planned.status === "invalid") return { status: "invalid", problems: planned.problems };
+  return { status: "ready", snapshot: planned.proposal.snapshot, revisions: revisions.filter((item) => !previous.has(item)) };
 }
 
 function itemSummary(site: Site, draft: CmsItemRevision, meta: ItemMeta, context: EditorContext) {
   const { values: _values, version: _version, ...summary } = workspaceItem(site, draft, meta, context);
-  const schedule = context.jobs.find((job) => job.kind === "schedule" && job.payload.pins.includes(cmsItemKey(meta)));
-  return { ...summary, revision: draft.revision, removedAt: meta.removedAt, scheduleId: schedule?.id ?? null };
+  return { ...summary, revision: draft.revision, removedAt: meta.removedAt };
 }
 
 async function readItems(store: CmsStore, site: Site, body: Record<string, unknown>) {
@@ -420,7 +437,7 @@ async function readItems(store: CmsStore, site: Site, body: Record<string, unkno
     last = entry.payload.last;
   }
   const page = items.filter((item) => item.itemId > last).slice(0, LIST_SIZE + 1);
-  const context = await editorContext(store, site, "cms.read");
+  const context = await editorContext(store, site);
   const result = await Promise.all(page.slice(0, LIST_SIZE).map(async (item) =>
     itemSummary(site, await store.item(site.siteId, site.state.locale, item), item, context)));
   const nextCursor = page.length > LIST_SIZE
@@ -445,7 +462,7 @@ async function itemOperation(store: CmsStore, site: Site, operation: Operation, 
   if (operation === "cms.items.read") {
     exact(body, ["siteId", "collectionId", "itemId"]);
     if (!item || item.removedAt !== null) return notFound();
-    const [draft, context] = await Promise.all([store.item(site.siteId, site.state.locale, item), editorContext(store, site, "cms.read")]);
+    const [draft, context] = await Promise.all([store.item(site.siteId, site.state.locale, item), editorContext(store, site)]);
     return json({ item: draft, summary: itemSummary(site, draft, item, context) });
   }
   if (!item || (operation === "cms.items.restore" ? item.removedAt === null : item.removedAt !== null)) return notFound();
@@ -461,8 +478,8 @@ async function itemOperation(store: CmsStore, site: Site, operation: Operation, 
   parseCmsDraftWrite(body, site.state.schema, action);
   if (action === "remove") {
     if (!collection.capabilities.remove) return forbidden();
-    const { current, jobs } = await editorContext(store, site, "cms.edit"), key = cmsItemKey(item);
-    if (current?.items.some((pin) => cmsItemKey(pin) === key) || jobs.some((job) => job.payload.pins.includes(key))) return conflict();
+    const { current } = await editorContext(store, site), key = cmsItemKey(item);
+    if (current?.items.some((pin) => cmsItemKey(pin) === key)) return conflict();
   }
   const next = { ...item, removedAt: action === "remove" ? dateNow() : null, updatedAt: dateNow() };
   return mutate(store, mutation!, { state: { ...site.state, items: { ...site.state.items, [cmsItemKey(item)]: next } },
@@ -544,22 +561,7 @@ async function localizationOperation(store: CmsStore, site: Site, operation: Ope
   return current ? conflictResult(current) : notFound();
 }
 
-export async function localizationReleaseContext(store: CmsStore, site: Site, targetLocale: string,
-  revisions: readonly CmsItemRevision[] = []): Promise<CmsReleaseContext> {
-  const schema = cmsLocalizedSchema(site.state.schema, targetLocale);
-  const [routeTable, publicAssets] = await Promise.all([
-    store.routeTable(site, "cms.publish", targetLocale),
-    store.publicAssets(schema, revisions)
-  ]);
-  const revisionByKey = new Map(revisions.map((item) => [cmsItemKey(item), item]));
-  return {
-    schema, locale: targetLocale, sourceLocale: site.state.locale,
-    currentReleaseId: site.state.localizedReleases?.[targetLocale]?.id ?? null, routeTable, publicAssets,
-    readRevision: (pin) => revisionByKey.get(cmsItemKey(pin)), isRemoved: () => false,
-    impact: (snapshot) => releaseImpacts(snapshot, routeTable),
-    publicRichText: ({ html }) => escapeHtml(html)
-  };
-}
+export { localizationReleaseContext };
 
 type CmsLocalizationReleasePlan =
   | { readonly status: "ready"; readonly proposal: CmsReleaseProposal; readonly revisions: readonly CmsItemRevision[];
@@ -642,116 +644,62 @@ export async function planCmsLocalizationRelease(input: {
   return { status: "ready", proposal: planned.proposal, revisions, omittedItems };
 }
 
-type CmsLocalizationReleaseCandidate = {
-  readonly proposal: CmsReleaseProposal;
-  readonly revisions: readonly CmsItemRevision[];
-  readonly expectedGeneration: string | null;
-  readonly targetLocale: string;
-  readonly omittedItems: readonly { readonly collectionId: string; readonly itemId: string; readonly missingFieldIds: readonly string[] }[];
-  readonly updatedItemKey?: string;
-};
+/** 項目の公開の警告。英語（訳）を出さなかった理由。日本語の公開は止めない（owner の決定。英語は公開の必須にしない）。 */
+type CmsPublishWarning = { readonly code: "translation-missing" | "translation-incomplete" | "translation-unavailable";
+  readonly message: string; readonly fieldIds?: readonly string[] };
+type CmsLocalizedPublication =
+  | { readonly status: "ready"; readonly snapshot: CmsReleaseSnapshot; readonly revisions: readonly CmsItemRevision[] }
+  | { readonly status: "skipped"; readonly warning: CmsPublishWarning };
+const LANGUAGE_NAMES: Readonly<Record<string, string>> = { ja: "日本語", en: "英語" };
+const languageName = (locale: string) => LANGUAGE_NAMES[locale.split("-", 1)[0]!.toLowerCase()] ?? locale;
 
-async function localizationReleaseOperation(store: CmsStore, site: Site, operation: Operation,
-  body: Record<string, unknown>, mutation: Mutation | null) {
+/**
+ * 項目の訳（英語）の release を計画する。訳がそろっていれば、訳の公開中の項目にこの項目の新しい版を入れた release を返す。
+ * `site` の `current` は、同じ公開で出す元の言語の release（訳の URL 表は、その公開パスを予約済みにする）。
+ * 訳の公開中の項目は、ここで1回だけ読む。新しい版は、この項目と、参照を外して値が変わった項目だけ。
+ */
+async function planLocalizedItemRelease(store: CmsStore, site: Site, source: CmsItemRevision, targetLocale: string): Promise<CmsLocalizedPublication> {
+  const target = languageName(targetLocale), original = languageName(site.state.locale), key = cmsItemKey(source);
+  const skipped = (code: CmsPublishWarning["code"], reason: string, fieldIds: readonly string[] = []): CmsLocalizedPublication => ({ status: "skipped",
+    warning: { code, message: `${reason}${target}は公開せず、${original}だけを公開しました。`, ...(fieldIds.length ? { fieldIds } : {}) } });
+  if (!site.state.localizations?.[cmsLocalizationItemKey(source.collectionId, source.itemId)]) return skipped("translation-missing", `${target}の訳がまだありません。`);
+  const collection = await collectCmsLocalizationUnits(site.state.schema, source, targetLocale, STUDIO_CMS_LOCALIZATION_OPTIONS);
+  const overlay = await cmsLocalizationOverlay(store, site, collection), status = cmsLocalizationStatus(overlay, collection);
+  const incomplete = `訳の無い欄か、${original}が変わった欄があります。`;
+  if (!cmsLocalizationReady(status)) return skipped("translation-incomplete", incomplete, cmsLocalizationBlockingFieldIds(status, collection));
+  const localized = materializeCmsLocalizedItem(overlay, collection, { revision: opaque("rev"), sourceRevision: source.revision, fallback: "omit" });
+  if (localized.status === "omitted") return skipped("translation-incomplete", incomplete, localized.missingFieldIds);
+  if (localized.status === "invalid") return skipped("translation-unavailable", `${target}の訳を公開できません。${localized.problems[0]?.message ?? ""}`);
+  const current = site.state.localizedReleases?.[targetLocale] ?? null;
+  const base = current ? await store.snapshot(site.siteId, current.id) : null;
+  if (base && base.locale !== targetLocale) return skipped("translation-unavailable", `${target}の公開中の版を読めません。`);
+  const others = await Promise.all((base?.items ?? []).filter((pin) => cmsItemKey(pin) !== key).map((pin) => store.item(site.siteId, targetLocale, pin)));
+  // 参照は同じ言語の release の中で解決する。訳の無い項目への参照は訳の側から外す。
+  const resolved = resolveLocalizedReferences(site.state.schema, [...others, localized.item]);
+  const omitted = resolved.omittedItems.find((entry) => cmsItemKey(entry) === key);
+  if (omitted) return skipped("translation-incomplete", `${target}の参照先が公開されていません。`, omitted.missingFieldIds);
+  // 参照を外して値が変わった項目は、新しい版にする（同じ版の中身は変えない）。
+  const previous = new Set(others);
+  const revisions = resolved.revisions.map((item) => previous.has(item) || item === localized.item ? item : { ...item, revision: opaque("rev") });
+  const kept = new Set(others.map(({ revision }) => revision));
+  const context = await localizationReleaseContext(store, site, targetLocale, revisions, { previous: base });
+  const planned = planCmsRelease({ siteId: site.siteId, locale: targetLocale, schemaRevision: site.state.schema.schemaRevision,
+    routeTableRevision: context.routeTable.revision, expectedReleaseId: context.currentReleaseId,
+    items: revisions.map(({ collectionId, itemId, revision }) => ({ collectionId, itemId, revision })), redirects: base?.redirects ?? [] },
+  opaque("release"), context);
+  if (planned.status === "conflict") return skipped("translation-unavailable", `${target}の公開中の版が変わりました。もう一度公開してください。`);
+  if (planned.status === "invalid") return skipped("translation-unavailable", `${target}の訳を公開できません。${planned.problems[0]?.message ?? ""}`);
+  return { status: "ready", snapshot: planned.proposal.snapshot, revisions: revisions.filter(({ revision }) => !kept.has(revision)) };
+}
+
+async function localizationReleaseOperation(store: CmsStore, site: Site, operation: Operation, body: Record<string, unknown>) {
+  if (operation !== "cms.localization.release.current") return notFound();
+  exact(body, ["siteId"]);
   const targetLocale = cmsLocalizationTargetLocale(site.state.locale);
-  if (operation === "cms.localization.release.current") {
-    exact(body, ["siteId"]);
-    const current = site.state.localizedReleases?.[targetLocale] ?? null;
-    return json({ snapshot: current ? await store.snapshot(site.siteId, current.id) : null, sourceLocale: site.state.locale,
-      locale: targetLocale, releaseId: current?.id ?? null, routeTableRevision: (await store.routeTable(site, "cms.read", targetLocale)).revision,
-      collectionRoot: `/s/${site.slug}/${targetLocale}/cms` });
-  }
-  if (operation === "cms.localization.release.plan") {
-    exact(body, [...(body.operationId === undefined ? ["siteId"] : ["siteId", "operationId"]), ...(body.itemKey === undefined ? [] : ["itemKey"])]);
-    if (body.itemKey !== undefined) {
-      const identity = parseCmsLocalizationItemKey(body.itemKey), itemKey = cmsItemKey(identity);
-      const updatedItemKey = cmsLocalizationItemKey(identity.collectionId, identity.itemId);
-      const sourceSnapshot = await currentSnapshot(store, site);
-      if (sourceSnapshot && sourceSnapshot.locale !== site.state.locale) return conflict();
-      // 原文の言語でまだ公開していない項目（サイトに公開版が1つも無いときも）は 404。GUI は「先に日本語を公開」と案内する。
-      const sourcePin = sourceSnapshot?.items.find((pin) => cmsItemKey(pin) === itemKey);
-      if (!sourceSnapshot || !sourcePin) return notFound();
-      const sourceItem = await store.item(site.siteId, site.state.locale, sourcePin);
-      const collection = await collectCmsLocalizationUnits(site.state.schema, sourceItem, targetLocale, STUDIO_CMS_LOCALIZATION_OPTIONS);
-      const overlay = await cmsLocalizationOverlay(store, site, collection), status = cmsLocalizationStatus(overlay, collection);
-      if (!cmsLocalizationReady(status)) {
-        return json({ status: "incomplete", itemKey, missingFieldIds: cmsLocalizationBlockingFieldIds(status, collection) }, 422);
-      }
-      const localized = materializeCmsLocalizedItem(overlay, collection, { revision: opaque("rev"), sourceRevision: sourceItem.revision, fallback: "omit" });
-      if (localized.status === "omitted") return json({ status: "incomplete", itemKey, missingFieldIds: localized.missingFieldIds }, 422);
-      if (localized.status === "invalid") return json(localized, 422);
-      const targetRelease = site.state.localizedReleases?.[targetLocale] ?? null;
-      const targetSnapshot = targetRelease ? await store.snapshot(site.siteId, targetRelease.id) : null;
-      if (targetSnapshot && targetSnapshot.locale !== targetLocale) return conflict();
-      const revisions = [
-        ...await Promise.all((targetSnapshot?.items ?? []).filter((pin) => cmsItemKey(pin) !== itemKey)
-          .map((pin) => store.item(site.siteId, targetLocale, pin))), localized.item
-      ];
-      const referencePlan = resolveLocalizedReferences(site.state.schema, revisions);
-      const omittedUpdatedItem = referencePlan.omittedItems.find((entry) => entry.collectionId === identity.collectionId && entry.itemId === identity.itemId);
-      if (omittedUpdatedItem) return json({ status: "incomplete", itemKey: updatedItemKey, missingFieldIds: omittedUpdatedItem.missingFieldIds }, 422);
-      revisions.splice(0, revisions.length, ...referencePlan.revisions);
-      const context = await localizationReleaseContext(store, site, targetLocale, revisions);
-      const planned = planCmsRelease({ siteId: site.siteId, locale: targetLocale, schemaRevision: site.state.schema.schemaRevision,
-        routeTableRevision: context.routeTable.revision, expectedReleaseId: targetRelease?.id ?? null,
-        items: revisions.map(({ collectionId, itemId, revision }) => ({ collectionId, itemId, revision })),
-        redirects: targetSnapshot?.redirects ?? [] }, opaque("release"), context);
-      if (planned.status === "conflict") return conflict();
-      if (planned.status === "invalid") return json(planned, 422);
-      const candidate: CmsLocalizationReleaseCandidate = { proposal: planned.proposal, revisions, expectedGeneration: site.generation,
-        targetLocale, omittedItems: [], updatedItemKey };
-      const saved = await storePlan(store, site, "cms.publish", "cms.localization.release.apply",
-        body.operationId === undefined ? opaque("op") : parseOperationId(body.operationId), candidate);
-      if (!saved) return error("plan_unavailable", 409);
-      return json({ status: "ready", plan: saved, locale: targetLocale, updatedItemKey,
-        includedItems: planned.proposal.snapshot.items.length, omittedItems: [] });
-    }
-    const sourceSnapshot = await currentSnapshot(store, site);
-    if (sourceSnapshot && sourceSnapshot.locale !== site.state.locale) return conflict();
-    const sourceItems = sourceSnapshot ? await Promise.all(sourceSnapshot.items.map((pin) => store.item(site.siteId, site.state.locale, pin))) : [];
-    const collections = await Promise.all(sourceItems.map((item) => collectCmsLocalizationUnits(site.state.schema, item, targetLocale, STUDIO_CMS_LOCALIZATION_OPTIONS)));
-    const overlays = await Promise.all(collections.map((collection) => cmsLocalizationOverlay(store, site, collection)));
-    const targetRevisions = sourceItems.map((item) => ({ collectionId: item.collectionId, itemId: item.itemId, revision: opaque("rev") }));
-    const context = await localizationReleaseContext(store, site, targetLocale);
-    const planned = await planCmsLocalizationRelease({ schema: site.state.schema, sourceLocale: site.state.locale, targetLocale,
-      sourceItems, overlays, targetRevisions, redirects: [], routeTableRevision: context.routeTable.revision,
-      expectedReleaseId: context.currentReleaseId, releaseId: opaque("release"), context,
-      publicAssets: (schema, items) => store.publicAssets(schema, items) });
-    if (planned.status === "conflict") return conflict();
-    if (planned.status === "invalid") return json(planned, 422);
-    const candidate: CmsLocalizationReleaseCandidate = { proposal: planned.proposal, revisions: planned.revisions, expectedGeneration: site.generation,
-      targetLocale, omittedItems: planned.omittedItems.map(({ collectionId, itemId, missingFieldIds }) => ({ collectionId, itemId, missingFieldIds })) };
-    const saved = await storePlan(store, site, "cms.publish", "cms.localization.release.apply",
-      body.operationId === undefined ? opaque("op") : parseOperationId(body.operationId), candidate);
-    if (!saved) return error("plan_unavailable", 409);
-    return json({ status: "ready", plan: saved, locale: targetLocale, releaseId: planned.proposal.snapshot.releaseId,
-      includedItems: planned.proposal.snapshot.items.length, omittedItems: planned.omittedItems });
-  }
-  if (operation !== "cms.localization.release.apply") return notFound();
-  exact(body, body.operationId === undefined ? ["siteId", "confirmationToken"] : ["siteId", "operationId", "confirmationToken"]);
-  if (body.operationId !== undefined && body.operationId !== mutation?.operationId) return invalid();
-  if (typeof body.confirmationToken !== "string" || !mutation) return invalid();
-  const saved = await store.readToken<{ operationId: string; candidate: CmsLocalizationReleaseCandidate }>(
-    site, "cms.publish", operation, body.confirmationToken);
-  if (!saved || saved.expires <= nowSeconds()) return notFound();
-  const candidate = saved.payload.candidate, current = site.state.localizedReleases?.[targetLocale] ?? null;
-  if (candidate.targetLocale !== targetLocale || candidate.expectedGeneration !== site.generation
-    || (current?.id ?? null) !== candidate.proposal.expectedReleaseId) return conflict();
-  const context = await localizationReleaseContext(store, site, targetLocale, candidate.revisions);
-  const checked = revalidateCmsRelease(candidate.proposal, context);
-  if (checked.status !== "allowed") return conflict();
-  const snapshot = checked.candidate.snapshot, revisions = candidate.revisions;
-  if (revisions.length !== snapshot.items.length || revisions.some((item) => !snapshot.items.some((entry) =>
-    entry.collectionId === item.collectionId && entry.itemId === item.itemId && entry.revision === item.revision && entry.locale === targetLocale))) return conflict();
-  const previousSnapshot = current ? await store.snapshot(site.siteId, current.id) : null;
-  const previousRevisions = new Set(previousSnapshot?.items.map(({ revision }) => revision) ?? []);
-  const newRevisions = revisions.filter(({ revision }) => !previousRevisions.has(revision));
-  await Promise.all(revisions.map((item) => store.put(itemBlobKey(site.siteId, targetLocale, item), item)));
-  const result = { status: "published", operationId: mutation.operationId, result: { releaseId: snapshot.releaseId,
-    locale: targetLocale, itemCount: snapshot.items.length, omittedItems: candidate.omittedItems,
-    ...(candidate.updatedItemKey ? { updatedItemKey: candidate.updatedItemKey } : {}) } };
-  return publishRelease(store, mutation, snapshot, { at: dateNow(), result, revisions: newRevisions,
-    tokenHash: await digest(body.confirmationToken) });
+  const current = site.state.localizedReleases?.[targetLocale] ?? null;
+  return json({ snapshot: current ? await store.snapshot(site.siteId, current.id) : null, sourceLocale: site.state.locale,
+    locale: targetLocale, releaseId: current?.id ?? null, routeTableRevision: (await store.routeTable(site, "cms.read", targetLocale)).revision,
+    collectionRoot: `/s/${site.slug}/${targetLocale}/cms` });
 }
 
 async function previewOperation(store: CmsStore, site: Site, operation: "cms.preview.prepare" | "cms.preview.read", body: Record<string, unknown>) {
@@ -778,6 +726,7 @@ async function executeV2(request: Request, store: CmsStore, scope: CmsScope, rou
   const operation = route as Operation;
   const capability = Object.hasOwn(CMS_V2_OPERATIONS, operation) ? CMS_V2_OPERATIONS[operation as CmsV2Operation]
     : Object.hasOwn(MANAGED_CMS_EXTRA_OPERATIONS, operation) ? MANAGED_CMS_EXTRA_OPERATIONS[operation as keyof typeof MANAGED_CMS_EXTRA_OPERATIONS] : null;
+  if (Object.hasOwn(REMOVED_OPERATIONS, route)) return json({ error: "operation_removed", reason: REMOVED_OPERATIONS[route] }, 410);
   if (!capability && route !== "discover") return notFound();
   if (route === "discover") {
     if (request.method !== "GET") return error("method_not_allowed", 405);
@@ -794,21 +743,15 @@ async function executeV2(request: Request, store: CmsStore, scope: CmsScope, rou
   const site = await store.site(scope, capability!);
   if (!site) return forbidden();
   if (request.method !== "POST") return error("method_not_allowed", 405);
-  const maxBody = operation === "cms.release.plan" || operation === "cms.schedule.create"
-    ? MAX_RELEASE_BODY : operation === "cms.items.save" ? MAX_ITEM_SAVE_BODY : MAX_BODY;
+  const maxBody = operation === "cms.release.plan" ? MAX_RELEASE_BODY : operation === "cms.items.save" ? MAX_ITEM_SAVE_BODY : MAX_BODY;
   const body = await readBody(request, scope, maxBody);
   if (!body || body.siteId !== site.siteId) return invalid();
   const cap = capability!;
   let mutation: Mutation | null = null;
   if (MUTATIONS.has(operation)) {
-    if (operation === "cms.localization.release.apply" && typeof body.confirmationToken !== "string") return invalid();
     const header = request.headers.get(OPERATION_KEY_HEADER);
-    const operationId = operation === "cms.localization.release.apply"
-      ? body.operationId === undefined
-        ? `cmsloc_${(await digest(body.confirmationToken)).slice(0, 32)}`
-        : parseOperationId(body.operationId)
-      : operation === "cms.schema.apply" || operation === "cms.release.apply" || operation === "cms.schedule.create"
-        ? parseCmsApplyInput(body, scope.siteId).operationId : parseOperationId(header);
+    const operationId = operation === "cms.schema.apply" || operation === "cms.release.apply"
+      ? parseCmsApplyInput(body, scope.siteId).operationId : parseOperationId(header);
     if (header !== null && header !== operationId) return invalid();
     mutation = { site, capability: cap, operation, operationId, inputDigest: await digest(body) };
     const same = await replay(store, mutation);
@@ -823,21 +766,16 @@ async function executeV2(request: Request, store: CmsStore, scope: CmsScope, rou
       return schemaOperation(store, site, cap, operation, body, mutation);
     case "cms.release.plan":
     case "cms.release.apply":
-    case "cms.schedule.create":
       return releaseOperation(store, site, cap, operation, body, mutation);
     case "cms.release.status": {
+      // 互換のため残す。公開は要求の中で終わるので、受領記録の結果をそのまま返す（#528）。
       exact(body, ["siteId", "operationId"]);
       const receipt = await store.receipt(site, cap, parseOperationId(body.operationId));
       if (receipt?.operation !== "cms.release.apply") return json({ status: "not_found" }, 404);
       const result = record(JSON.parse(receipt.result_json), "receipt");
-      // 要求の中で公開した受領記録は、公開と同時に書いた。待っている job は無い。
-      if (result.status === "published") return json({ ...result, delivery: { state: "delivered", failure: null,
+      if (result.status !== "published") return json(result);
+      return json({ ...result, delivery: { state: "delivered", failure: null,
         deliveredAt: record(result.result, "receipt.result").publishedAt ?? null } });
-      const delivery = await store.deliveryForReceipt(site, receipt.transaction_id);
-      if (!delivery) return json({ status: "not_found" }, 404);
-      return json({ ...result, delivery: {
-        state: delivery.state, failure: delivery.failure, deliveredAt: delivery.released_at === null ? null : iso(delivery.released_at)
-      } });
     }
     case "cms.release.current":
       exact(body, ["siteId"]);
@@ -857,23 +795,7 @@ async function executeV2(request: Request, store: CmsStore, scope: CmsScope, rou
     case "cms.localization.items.command":
       return localizationOperation(store, site, operation, body, mutation);
     case "cms.localization.release.current":
-    case "cms.localization.release.plan":
-    case "cms.localization.release.apply":
-      return localizationReleaseOperation(store, site, operation, body, mutation);
-    case "cms.schedule.status":
-    case "cms.schedule.cancel": {
-      exact(body, ["siteId", "scheduleId"]);
-      const id = cmsId(body.scheduleId, "scheduleId");
-      const [job] = await store.jobs(site, cap, id);
-      if (!job || job.kind !== "schedule") return notFound();
-      if (operation === "cms.schedule.cancel") {
-        if (job.state !== "pending") return conflict();
-        return mutate(store, mutation!, { state: site.state, result: { status: "cancelled" }, cancel: id });
-      }
-      const { releaseId } = JSON.parse(job.payload_json) as Extract<JobPayload, { releaseId: string }>;
-      const status = { pending: "scheduled", delivered: "released", dead: "failed", cancelled: "cancelled" }[job.state];
-      return json({ status, schedule: { scheduleId: id, at: iso(job.scheduled_at), releaseId } });
-    }
+      return localizationReleaseOperation(store, site, operation, body);
     default:
       return itemOperation(store, site, operation, body, mutation);
   }
@@ -884,19 +806,47 @@ function legacyFields(site: Site, problems: readonly CmsProblem[]) {
     .find(({ fieldId }) => fieldId === problem.fieldId)?.key ?? "_base", message: problem.message }));
 }
 
+/**
+ * CMS の項目の公開（#528）。日本語の下書きと、訳（英語）がそろっていればその訳を、1つの確定で公開する。
+ * 訳が無い・そろっていない・公開できないときは、日本語だけを公開し、理由を `warnings` で返す。
+ * 公開中の版・release・URL 表は、この要求の中で1回ずつだけ読む。応答は公開後の項目で、画面は読み直さない。
+ */
 async function publishCmsItemOnce(store: CmsStore, site: Site, draft: CmsItemRevision, item: CollectionItem,
-  body: Record<string, unknown>, mutation: Mutation) {
+  body: Record<string, unknown>, mutation: Mutation, context: EditorContext) {
   exact(body, ["expectedVersion", "operationId", ...(Object.hasOwn(body, "redirect") ? ["redirect"] : [])]);
   if (typeof body.expectedVersion !== "string" || body.redirect !== undefined && typeof body.redirect !== "boolean") return invalid();
   if (body.expectedVersion !== draft.revision) return error("version_conflict", 409);
-  const base = await managedCmsPublicationBase(store, site.siteId, site.state.locale);
-  const ready = await planCmsDraftRelease(store, site, base.snapshot, [{ item: draft, path: item.path }], body.redirect === true);
-  if (ready.status === "conflict") return error("version_conflict", 409);
-  if (ready.status === "invalid") return json({ error: "validation_failed", fields: legacyFields(site, ready.problems) }, 422);
-  // 計画の基にした公開版のときだけ公開する。応答は公開済みの項目。
+  const base = context.current;
+  if (base) store.remember(base);
+  // 公開中の版と同じ版なら、元の言語の release は作り直さない（英語だけが変わる公開）。
+  const unchanged = base?.items.some((pin) => cmsItemKey(pin) === cmsItemKey(draft) && pin.revision === draft.revision) === true;
+  let source: CmsReleaseSnapshot | null = null;
+  if (!unchanged) {
+    const ready = await planCmsDraftRelease(store, site, base, [{ item: draft, path: item.path }], body.redirect === true);
+    if (ready.status === "conflict") return error("version_conflict", 409);
+    if (ready.status === "invalid") return json({ error: "validation_failed", fields: legacyFields(site, ready.problems) }, 422);
+    source = ready.proposal.snapshot;
+    store.remember(source);
+  }
+  let targetLocale: string | null = null;
+  try { targetLocale = cmsLocalizationTargetLocale(site.state.locale); } catch { targetLocale = null; }
   const at = dateNow();
-  return publishRelease(store, mutation, ready.proposal.snapshot, { at, expectedEdition: base.version, legacy: true,
-    result: { status: "published", operationId: mutation.operationId, item: { ...item, status: "published", publishedAt: at } } });
+  // 訳の URL 表は、同じ公開で出す元の言語の release の公開パスを予約済みにする。
+  const localized = targetLocale === null ? null : await planLocalizedItemRelease(store,
+    source ? { ...site, state: { ...site.state, current: { id: source.releaseId, at }, routeTableRevision: source.routeTable.revision } } : site,
+    draft, targetLocale);
+  const releases = [...(source ? [source] : []), ...(localized?.status === "ready" ? [localized.snapshot] : [])];
+  // 応答の公開日時は、その項目を最後に（内容が変わって）公開した時刻。
+  const publishedAt = source ? source.items.find((entry) => cmsItemKey(entry) === cmsItemKey(draft))?.contentModifiedAt ?? at : item.publishedAt ?? at;
+  const result = { status: "published", operationId: mutation.operationId, item: { ...item, status: "published", publishedAt },
+    locales: releases.map(({ locale }) => locale), warnings: localized?.status === "skipped" ? [localized.warning] : [] };
+  // 元の言語も訳も変わらなければ、何も切り替えない。
+  if (!releases.length) return json(result);
+  const revisions = localized?.status === "ready" ? localized.revisions : [];
+  await Promise.all(revisions.map((entry) => store.put(itemBlobKey(site.siteId, entry.locale, entry), entry)));
+  // 計画の基にした公開版のときだけ公開する。
+  return publishRelease(store, mutation, releases, { at, expectedEdition: context.edition.version, edition: context.edition, legacy: true,
+    revisions, result });
 }
 
 export function managedCmsLegacySpec(operation: string) {
@@ -917,23 +867,8 @@ async function executeLegacy(request: Request, store: CmsStore, scope: CmsScope,
     if (!UUID_V4.test(id.toLowerCase())) return invalid();
     const receipt = await store.receipt(site, capability, id);
     if (!receipt) return json({ status: "unknown", operationId: id });
-    const result = JSON.parse(receipt.result_json) as { status?: string; item?: CollectionItem };
-    // 要求の中で公開した受領記録は、そのまま公開済みの結果。
-    if (receipt.operation === "cms.publish-now" && result.status === "published") {
-      return json({ status: "completed", operationId: id, httpStatus: 200, result });
-    }
-    if (receipt.operation === "cms.publish" || receipt.operation === "cms.publish-now") {
-      const delivery = await store.deliveryForReceipt(site, receipt.transaction_id);
-      if (!delivery || delivery.state === "pending") return json({ status: "received", operationId: id });
-      if (delivery.state !== "delivered") {
-        const changed = delivery.failure === "conflict";
-        return json({ status: "completed", operationId: id, httpStatus: changed ? 409 : 503,
-          result: { error: changed ? "version_conflict" : "host_failure" } });
-      }
-      return json({ status: "completed", operationId: id, httpStatus: 200,
-        result: { status: "published", operationId: id, item: { ...result.item, status: "published", publishedAt: iso(delivery.released_at!) } } });
-    }
-    return json({ status: "completed", operationId: id, httpStatus: 200, result });
+    // 互換のため残す。公開は要求の中で終わり、受領記録は公開と同じ確定で書くので、記録の結果をそのまま返す（#528）。
+    return json({ status: "completed", operationId: id, httpStatus: 200, result: JSON.parse(receipt.result_json) as unknown });
   }
   let body: Record<string, unknown> | null = null, mutation: Mutation | null = null;
   if (method !== "GET") {
@@ -955,7 +890,7 @@ async function executeLegacy(request: Request, store: CmsStore, scope: CmsScope,
     if (!collection.capabilities.create) return forbidden();
     return saveDraft(store, mutation!, { collectionId, itemId: opaque("item"), values: parseCmsValues({}, collection), create: true, legacy: true });
   }
-  const context = await editorContext(store, site, capability);
+  const context = await editorContext(store, site);
   if (operation === "cms.list") {
     const items = await Promise.all(Object.values(site.state.items).filter((item) => item.collectionId === collectionId && item.removedAt === null)
       .map(async (meta) => {
@@ -978,7 +913,7 @@ async function executeLegacy(request: Request, store: CmsStore, scope: CmsScope,
     const values = parseCmsValues(Object.fromEntries(collection.fields.map(({ fieldId, key }) => [fieldId, normalized[key]])), collection);
     return saveDraft(store, mutation!, { collectionId, itemId, values, create: false, legacy: true });
   }
-  return publishCmsItemOnce(store, site, draft, item, body!, mutation!);
+  return publishCmsItemOnce(store, site, draft, item, body!, mutation!, context);
 }
 
 export async function managedCmsApi(request: Request, store: CmsStore, scope: CmsScope, operation: string, version: 1 | 2) {

@@ -12,14 +12,16 @@ export function parsePresentationLinks(input: unknown): SitePresentationLinks {
   if (Object.keys(paths).length > 2000 || Object.entries(paths).some(([from, to]) => !validPath(from) || !validPath(to))) fail("presentation.links.paths", "invalid paths");
   return { origin: origin.origin, sourcePath: value.sourcePath, paths: { ...paths } as Record<string, string> };
 }
-export function resolvePageLink(value: string, routing: SitePresentationLinks): string {
+/** `paths` の代わりに、path ごとの行き先を返す関数で引く経路。公開は、引いた path を route の入力として記録する。 */
+export type PageLinkTargets = { readonly origin: string; readonly sourcePath: string; readonly target: (path: string) => string | undefined };
+export function resolvePageLink(value: string, routing: SitePresentationLinks | PageLinkTargets): string {
   if (!value || /^[#?]/.test(value) || /[\\\u0000-\u0020]/u.test(value)) return value;
   const split = /^([^?#]*)([?#].*)?$/.exec(value);
   if (!split) return value;
   let url: URL;
   try { url = new URL(split[1]!, new URL(routing.sourcePath, routing.origin)); } catch { return value; }
   if (url.origin !== routing.origin || url.username || url.password || !["https:", "http:"].includes(url.protocol)) return value;
-  const path = url.pathname.replace(/\/+$/, "") || "/", target = routing.paths[path];
+  const path = url.pathname.replace(/\/+$/, "") || "/", target = "target" in routing ? routing.target(path) : routing.paths[path];
   if (!target) return value;
   const suffix = split[2] ?? "";
   return /^[a-z][a-z0-9+.-]*:/i.test(value) ? routing.origin + target + suffix : value.startsWith("//") ? "//" + url.host + target + suffix : target + suffix;
