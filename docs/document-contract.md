@@ -125,7 +125,7 @@ tokens は最大 128 件です。名前は小文字英字から始まる英数�
 | `textDecorationLine` | `none` / `underline` / `line-through` |
 
 
-node の `style` は `base` と `responsive` の宣言を持ちます。base を先に、続いて minWidth 昇順の `@media` を生成します。Grid はトラック列と限定した `repeat()` / `minmax()` に対応します。生の selector や CSS ファイルを JSON から読み込みません。CSS と token 変数は文書の `data-nw-scope` の下だけに出力し、ノードごとの `data-nw-owner` でも所属を限定するため、入れ子の別文書へ同じノード ID のルールが漏れません。ノードへ任意 class / style / data 属性を付ける入口は設けません。
+node の `style` は `base` と `responsive` の宣言を持ちます。base を先に、続いて minWidth 昇順の `@media` を生成します。Grid はトラック列と限定した `repeat()` / `minmax()` に対応します。生の selector や CSS ファイルを JSON から読み込みません。CSS と token 変数は文書の根（`data-nw-scope` と、その短い別名の `data-nw-key` を持つ要素）の下だけに出力し、ノードごとの `data-nw-owner`（同じ短い別名）でも所属を限定するため、入れ子の別文書へ同じノード ID のルールが漏れません。selector は根の `data-nw-key` を基点にし、長い scope 名を全規則に繰り返しません。ノードへ任意 class / style / data 属性を付ける入口は設けません。
 
 ## 文字スタイル
 
@@ -140,7 +140,7 @@ node の `style` は `base` と `responsive` の宣言を持ちます。base を
 }
 ```
 
-element と component の `style.textStyle` には存在する textStyles のキーだけを指定できます。CSS は token 変数 → box-sizing → 文字スタイル → ノード個別の順に出力します。文字スタイルは使われているものだけ、利用ノードの selector をカンマで束ねて base → `@media` 昇順で出力し、未使用のスタイルは出力しません。selector はノード規則と同じ `[data-nw-scope] [data-nw-owner][data-nw-node]` で詳細度が等しいため、後に出るノード個別の指定が全幅で文字スタイルより優先します。HTML の出力（data 属性）は変わりません。
+element と component の `style.textStyle` には存在する textStyles のキーだけを指定できます。CSS は token 変数 → box-sizing → 文字スタイル → ノード個別の順に出力します。文字スタイルは使われているものだけ、利用ノードの selector をカンマで束ねて base → `@media` 昇順で出力し、未使用のスタイルは出力しません。selector はノード規則と同じ `[data-nw-key] [data-nw-owner][data-nw-node]` で詳細度が等しいため、後に出るノード個別の指定が全幅で文字スタイルより優先します。HTML の出力（data 属性）は変わりません。
 
 ## 演出（状態・変形・遷移・登場・幅別の表示）
 

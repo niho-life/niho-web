@@ -55,6 +55,7 @@ niho-edit --studio --origin <studio-origin> --site <site-id> page-embed-register
 niho-edit --origin <https-origin> --site <site-id> page-change-prepare --expected-version <version> --json <change-file|->
 niho-edit --origin <https-origin> --site <site-id> page-change-apply --json <plan-file|->
 niho-edit --origin <https-origin> --site <site-id> cms-schema
+niho-edit --studio --origin <studio-origin> --site <site-id> cms-schema-save --json <schema-draft-file|->
 niho-edit --studio --origin <studio-origin> --site <site-id> cms-schema-plan --json <schema-draft-file|->
 niho-edit --studio --origin <studio-origin> --site <site-id> cms-schema-apply --json <schema-plan-file|-> [--confirm-data-loss]
 niho-edit --origin <https-origin> --site <site-id> cms-list <collection-id>
@@ -124,7 +125,7 @@ Studio 内サイトの GUI 操作と niho-edit --studio の対応
   旧 URL の転送                              site-redirects-read → site-redirects-save
   CMS の項目一覧・作成・編集・公開            cms-list / cms-create / cms-read / cms-save / cms-publish
   CMS のプレビュー・公開予約・取下げ・ごみ箱  cms-v2（操作は cms-discover で確認）
-  CMS の定義を編集                           cms-schema / cms-schema-plan / cms-schema-apply
+  CMS の定義を編集                           cms-schema / cms-schema-save（計画の確認だけは cms-schema-plan / cms-schema-apply）
   CMS の翻訳と locale 公開                   localization-* または cms-v2
 
 素材ライブラリは、Studio 内サイトの GUI では提供していません。サイト共通スタイルは、Studio GUI と \`niho-edit --studio styles\` で共通操作を使います。
