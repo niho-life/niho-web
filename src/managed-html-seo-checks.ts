@@ -17,6 +17,8 @@ const MAX_HTML_LENGTH = 2_000_000;
 const MAX_KNOWN_PATHS = 10_000;
 const MAX_WARNINGS = 100;
 const JAPANESE_TEXT = /[ぁ-ゖァ-ヺ一-龯]/u;
+const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]);
+const languageOf = (value: string) => value.trim().split("-")[0]!.toLowerCase();
 
 function boundedWarnings(warnings: readonly ManagedHtmlSeoWarning[]): ManagedHtmlSeoWarning[] {
   return warnings.slice(0, MAX_WARNINGS).map((warning) => ({
@@ -122,14 +124,18 @@ export function inspectManagedHtmlSeo(
     if (warnings.length < MAX_WARNINGS) warnings.push(warning);
   };
   const textParts: string[] = [];
+  // lang を持つ要素の入れ子。ページと別の言語の要素（言語切替の「日本語」等）の文字は、日本語の残りとして数えない。
+  const pageLanguage = languageOf(options.locale);
+  const languages: { tag: string; depth: number; foreign: boolean }[] = [];
+  const addText = (text: string) => { if (!languages.at(-1)?.foreign) textParts.push(text); };
   let index = 0;
   while (index < html.length) {
     const open = html.indexOf("<", index);
     if (open < 0) {
-      textParts.push(html.slice(index));
+      addText(html.slice(index));
       break;
     }
-    if (open > index) textParts.push(html.slice(index, open));
+    if (open > index) addText(html.slice(index, open));
     if (html.startsWith("<!--", open)) {
       const close = html.indexOf("-->", open + 4);
       index = close < 0 ? html.length : close + 3;
@@ -137,15 +143,24 @@ export function inspectManagedHtmlSeo(
     }
     const end = tagEnd(html, open + 1);
     if (end < 0) {
-      textParts.push(html.slice(open));
+      addText(html.slice(open));
       break;
     }
     const rawTag = html.slice(open + 1, end);
     const tagMatch = /^\s*(\/)?\s*([A-Za-z][A-Za-z0-9:-]*)/u.exec(rawTag);
     index = end + 1;
-    if (!tagMatch || tagMatch[1]) continue;
-    const tag = tagMatch[2]!.toLowerCase();
+    if (!tagMatch) continue;
+    const tag = tagMatch[2]!.toLowerCase(), current = languages.at(-1);
+    if (tagMatch[1]) {
+      if (current?.tag === tag && --current.depth === 0) languages.pop();
+      continue;
+    }
     const attributes = parseAttributes(rawTag.slice(tagMatch[0].length));
+    const lang = attributes.get("lang");
+    if (!VOID_TAGS.has(tag) && !/\/\s*$/u.test(rawTag)) {
+      if (lang !== undefined) languages.push({ tag, depth: 1, foreign: !!lang.trim() && languageOf(lang) !== pageLanguage });
+      else if (current?.tag === tag) current.depth += 1;
+    }
     if (tag === "img" && !attributes.has("alt")) {
       addWarning({ code: "missing-alt", message: "画像に代替テキストがありません。" });
     } else if (tag === "a") {
