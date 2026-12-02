@@ -5011,9 +5011,11 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
   frame.footer[0].children.push({ ...frameElement("site-social", "a", frameText("\uf16d"), { href: "/social", "aria-label": "Instagram" }),
     style: { textStyle: "social-icon", base: { textDecorationLine: "underline" } } });
   const font = (family, file, weight = 400) => ({ family, sources: [{ url: `https://img.example.test/fonts/v1/${file}`, format: "woff2" }], weight, display: "block" });
-  // アイコン（block）は head に、本文などの書体（swap）はページの末尾で読む外部 CSS に出す。
-  const fonts = [font("Material Icons", "aa11-material-icons.woff2"), { ...font("Font Awesome 6 Brands", "bb22-fa-brands.woff2"), display: "swap" },
+  // block の定義は head に、swap の定義はページの末尾で読む外部 CSS に出す。Material Icons は block と swap が混ざり、
+  // ページが外部 CSS を要るのはこの family だけ（FA Brands は block、FA Free は使わない）。
+  const fonts = [font("Material Icons", "aa11-material-icons.woff2"), font("Font Awesome 6 Brands", "bb22-fa-brands.woff2"),
     { ...font("Font Awesome 6 Free", "cc33-fa-solid.woff2", 900), display: "swap" },
+    { ...font("Material Icons", "dd44-material-icons-500.woff2", 500), display: "swap" },
     { family: "Material Icons", sources: [{ url: "https://fonts.example.test/material.woff2", format: "woff2" }], weight: 700 }];
   assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", stylesPath + ".edit", { expectedVersion: initial.draft.version,
     edits: [{ type: "fonts", value: [{ family: "Bad", sources: [{ url: "https://img.example.test/a.css", format: "css" }] }] }] })).status, 422);
@@ -5046,7 +5048,8 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     // block の書体（アイコン）だけを head に書き、ほかはサイト共通の版付き CSS を本文の後で読む（最初の描画を止めない）。
     const head = html.slice(0, html.indexOf("</head>"));
     assert.match(head, /@font-face\{font-family:"Material Icons";font-weight:400;font-display:block;src:url\("https:\/\/img\.example\.test\/fonts\/v1\/aa11-material-icons\.woff2"\) format\("woff2"\);\}/u);
-    assert.equal((html.match(/@font-face/gu) ?? []).length, 1, "only the block face is written into the page");
+    assert.match(head, /@font-face\{font-family:"Font Awesome 6 Brands";font-weight:400;font-display:block;/u);
+    assert.equal((html.match(/@font-face/gu) ?? []).length, 2, "only the block faces are written into the page");
     assert.doesNotMatch(head, /rel="stylesheet"/u);
     const fontLink = document.body.lastElementChild;
     assert.equal(fontLink?.getAttribute("rel"), "stylesheet", "the font stylesheet is the last element of the body");
@@ -5060,9 +5063,9 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     assert.equal(fontResponse.headers.get("content-type"), "text/css; charset=utf-8");
     assert.equal(fontResponse.headers.get("cache-control"), "public, max-age=31536000, immutable");
     const fontCss = await fontResponse.text();
-    assert.match(fontCss, /@font-face\{font-family:"Font Awesome 6 Brands";font-weight:400;font-display:swap;src:url\("https:\/\/img\.example\.test\/fonts\/v1\/bb22-fa-brands\.woff2"\) format\("woff2"\);\}/u);
+    assert.match(fontCss, /@font-face\{font-family:"Material Icons";font-weight:500;font-display:swap;src:url\("https:\/\/img\.example\.test\/fonts\/v1\/dd44-material-icons-500\.woff2"\) format\("woff2"\);\}/u);
     assert.match(fontCss, /@font-face\{font-family:"Font Awesome 6 Free";font-weight:900/u);
-    assert.doesNotMatch(fontCss, /Material Icons/u, "block faces are not repeated in the external stylesheet");
+    assert.doesNotMatch(fontCss, /font-display:block|Font Awesome 6 Brands/u, "block faces are not repeated in the external stylesheet");
     assert.doesNotMatch(fontCss, /fonts\.example\.test/u);
     assert.equal((await lookup(`/_niho/fonts-${"0".repeat(64)}.css`)).status, 404);
     assert.deepEqual([...root.children].map((child) => child.getAttribute("data-nw-node")), ["nwframe-h-site-header", "nwframe-main", "nwframe-f-site-footer", "nwframe-o-0"]);

@@ -49,6 +49,8 @@ export type ManagedFontStylesheet = {
   readonly css: string;
   /** font-display:block の定義（アイコンなど）。family ごとの @font-face。代替書体で字が見えないよう head に書く。 */
   readonly inline: ReadonlyMap<string, string>;
+  /** 外部 CSS に定義を持つ、小文字の family 名。同じ family に block と swap の定義が混ざることもある。 */
+  readonly external: ReadonlySet<string>;
   /** 小文字の family 名ごとの、font-src に許可するディレクトリ（末尾 "/"）。 */
   readonly families: ReadonlyMap<string, readonly string[]>;
 };
@@ -77,7 +79,7 @@ export function managedFontStylesheet(siteStyles: SiteStyles | undefined, allowe
   let result = byOrigins.get(key);
   if (!result) {
     result = (async () => {
-      const rules: string[] = [], inline = new Map<string, string>(), families = new Map<string, Set<string>>();
+      const rules: string[] = [], inline = new Map<string, string>(), external = new Set<string>(), families = new Map<string, Set<string>>();
       for (const face of faces) {
         const directories = new Set<string>();
         const sources = face.sources.filter((source) => {
@@ -87,12 +89,13 @@ export function managedFontStylesheet(siteStyles: SiteStyles | undefined, allowe
         });
         if (!sources.length) continue;
         const family = face.family.toLowerCase(), rule = siteFontFaceCss({ ...face, sources });
-        if (face.display === "block") inline.set(family, (inline.get(family) ?? "") + rule); else rules.push(rule);
+        if (face.display === "block") inline.set(family, (inline.get(family) ?? "") + rule);
+        else { rules.push(rule); external.add(family); }
         families.set(family, new Set([...(families.get(family) ?? []), ...directories]));
       }
       if (!families.size) return null;
       const css = rules.join("\n");
-      return { digest: rules.length ? await sha256Hex(css) : null, css, inline,
+      return { digest: rules.length ? await sha256Hex(css) : null, css, inline, external,
         families: new Map([...families].map(([family, directories]) => [family, [...directories]])) };
     })();
     byOrigins.set(key, result);
@@ -111,8 +114,8 @@ export function managedFontsForPage(document: PageDocument, siteStyles: SiteStyl
     const directories = stylesheet.families.get(family);
     if (!directories) continue;
     for (const source of directories) sources.add(source);
-    const rule = stylesheet.inline.get(family);
-    if (rule) inlineCss += rule; else external = !!stylesheet.digest;
+    inlineCss += stylesheet.inline.get(family) ?? "";
+    if (stylesheet.external.has(family)) external = true;
   }
   return { sources: [...sources], inlineCss, external };
 }
