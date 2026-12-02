@@ -18,6 +18,7 @@ Studio-native site の公開出力を、編集・書込みを持つ Studio Worke
 - 公開 manifest の明示した固定 redirect は、同じ path に公開 route がある場合も優先します。ただし転送先が大文字小文字の正規化で同じ公開 routeへ戻る場合は、301ループを避けるためその routeを返します。CMS の path 変更で旧 path が新 URL として再利用される場合は、CMS 公開時に旧 redirect source を除きます。
 - HTML は `Cache-Control: no-cache` と digest の ETag を返します。検証hostもETag再検証を使います。
 - 公開画像は、許可済みメディア origin の JPEG / PNG / WebP / AVIF に限り、HTML に `width=auto,format=auto` の fallback URL と幅別の `srcset` を出します。`sizes` は既定で `100vw` です。幅別候補は 320〜2560 CSS px で、Client Hints を使わない iPhone などでも表示幅に応じた画像を選べます。`loading="lazy"` が明示された画像を除き、ページ内の最初の画像には `fetchpriority="high"` を付けます。それ以外の画像には指定がない場合 `loading="lazy"` と `decoding="async"` を付けます。明示された `loading` と `decoding` は保持します。GIF と許可外 origin は変換しません。[独自ドメインの切替と切戻し](site-domain-cutover-runbook.md)
+- 公開HTMLは編集画面のキャンバスと同じく `body` の余白を 0 にし、閉じた `details` の `summary` 以外を隠します（`details` に `display` を指定しても開閉が効くようにするため）。共通の枠のあるページの reset は [サイト共通のスタイル](site-styles-contract.md) のとおりです。
 - 公開HTMLの本文は `system-ui` と日本語の OS フォント fallback を使います。移行元の Material Icons / Font Awesome を参照するページには、該当する版付きアイコンフォントの `@font-face` を生成し、そのファイル URL だけを `font-src` に許可します。アイコンフォントの指定が無いページは `font-src 'none'` です。
 - 公開 Worker は host 対応表と公開 manifest pointer を isolate 内で最大5秒保持します。配信は選んだ目録のルート・公開設定・生成物を使用します。HTML artifactはhost origin・site ID・manifest publication ID・本文digestを含むCache API keyで再利用し、NIHO接続先の解決応答はcacheしません。
 - `studio/public-sites.wrangler.json` が公開 Worker の entry point です。Studio と同じ D1/R2 bindings を読みます。Worker のコードにはD1/R2書込み操作を置きません。Cloudflare binding自体のread-only権限は別途強制できません。

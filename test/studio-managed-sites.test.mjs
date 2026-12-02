@@ -225,6 +225,44 @@ test("managed public HTML uses a local system font stack without web font reques
   assert.doesNotMatch(rendered.html, /@font-face|text-decoration:none/u);
 });
 
+test("managed public HTML resets the body margin and applies the migrated reset to framed pages", async () => {
+  const element = (id, tag, children = [], extra = {}) => ({ type: "element", id, tag, children, ...extra });
+  const text = (value) => ({ type: "text", text: value });
+  const document = { schemaVersion: 1, siteId: "reset-test", pageId: "home", locale: "ja", revision: 1, title: "Reset test", tokens: {}, body: [
+    element("lead", "p", [text("本文")]),
+    element("list", "ul", [element("item", "li", [text("項目")])]),
+    element("figure", "figure", [element("photo", "img", [], { attrs: { src: "/wide.png", alt: "写真" } })]),
+    element("more", "details", [element("more-summary", "summary", [text("もっとみる")]), element("more-item", "div", [text("隠れる")])],
+      { style: { base: { display: "grid" } } })
+  ] };
+  const db = { prepare() { return { bind() { return this; }, async all() { return { success: true, results: [] }; } }; } };
+  const render = (siteStyles) => renderManagedPage({ db, document, policy: emptyManagedPublicPolicy(), origin: PUBLIC_ORIGIN,
+    prefix: "", path: "/", alternatePath: "/", publicPath: "/", siteName: "Reset test", embeds: [], ...(siteStyles ? { siteStyles } : {}) });
+  const computed = (html) => {
+    const dom = new JSDOM(html), { window } = dom, node = (id) => window.document.querySelector(`[data-nw-node="${id}"]`);
+    const style = (target) => window.getComputedStyle(target);
+    const result = { body: style(window.document.body).marginTop, paragraph: style(node("lead")).marginTop, figure: style(node("figure")).marginLeft,
+      list: style(node("list")).listStyle || style(node("list")).listStyleType, link: style(node("lead")).textDecorationLine, image: style(node("photo")).maxWidth,
+      details: style(node("more")).display, hidden: style(node("more-item")).display, summary: style(node("more-summary")).display };
+    window.close();
+    return result;
+  };
+
+  // 枠の無いページ: 編集画面と同じ body の余白 0 と、閉じた details の中身を隠す規則だけを足す。
+  const plain = computed((await render()).html);
+  assert.equal(plain.body, "0px");
+  assert.equal(plain.details, "grid");
+  assert.equal(plain.hidden, "none");
+  assert.notEqual(plain.summary, "none");
+  assert.notEqual(plain.paragraph, "0px");
+  assert.notEqual(plain.image, "100%");
+
+  // 枠のあるページ: 移行元の SitePresentation と同じ reset（neutral-v1）で描く。
+  const framed = computed((await render({ frame: { ja: { header: [], footer: [] } } })).html);
+  assert.deepEqual(framed, { ...framed, body: "0px", paragraph: "0px", figure: "0px", list: "none", image: "100%", details: "grid", hidden: "none" });
+  assert.notEqual(framed.summary, "none");
+});
+
 async function pageChange(send, change) {
   const { version } = await body(await send("GET", change.action === "create" ? "/catalog" : `/${change.target.pageId}`), 200);
   return body(await send("POST", "/page-changes", { change, expectedVersion: version }), 200);
