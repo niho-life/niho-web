@@ -98,7 +98,7 @@ Studio 内サイトは、アップロードした画像をページの画像・�
 
 公開 URL は既定で `/s/{slug}/cms` 配下です。CMS v2 でコレクションの `pathField` に text field を指定すると、項目詳細の URL はその値を使い、英語では `/en` を前置します。固定ページ・別の CMS 項目・転送との path 衝突は公開計画で拒否します。
 
-Studio-native site の Dashboard にある「CMS」から、初期コレクション「お知らせ」の項目を編集する。owner はコレクションを追加でき、owner と editor は下書き保存、確認付き公開、公開予約、予約取消、公開の取り下げ、削除、下書きへの復元を行える。公開中の項目は先に取り下げ、予約中の項目は先に予約を取り消す。初期実装は home の言語を CMS 全体に使う。公開リストは `/s/{slug}/cms` と `/s/{slug}/cms/posts`、詳細は `/s/{slug}/cms/posts/{itemSlug}`。固定ページ用にこの名前空間を割り当てることはできない。ページの詳細テンプレート（CMS bindings の `detail`）が表す項目は、汎用の詳細の URL をテンプレートの URL へ 301 で転送し、sitemap にも載せない。テンプレートの絞り込みに入らない項目は汎用の詳細を残す。汎用の一覧は、その言語にテンプレートがあるか、別の言語のテンプレートに譲ってその言語に汎用の詳細が残らない collection では出さない。`/s/{slug}/cms` は公開中の CMS release の目印として常に生成し、並べる一覧が無ければ noindex にする。テンプレートの公開や取り下げは、その collection の CMS 公開か、共通設定・全量の公開で汎用 route に反映する。CMS release はこの route を不変 HTML として生成し、変更項目を使う一覧・詳細 route と discovery artifact を一つの manifest pointer 更新で公開する。本文はテキストで描画し、詳細の画像とギャラリーは snapshot の公開素材 manifest から描画する。素材付き項目の公開には Site の素材 resolver が必要。既定の Worker に resolver は設定していない。[公開素材の manifest](cms-v2-contract.md#公開素材の-manifest)
+Studio-native site の Dashboard にある「CMS」から、初期コレクション「お知らせ」の項目を編集する。owner はコレクションを追加でき、owner と editor は下書き保存、確認付き公開、公開予約、予約取消、公開の取り下げ、削除、下書きへの復元を行える。公開中の項目は先に取り下げ、予約中の項目は先に予約を取り消す。初期実装は home の言語を CMS 全体に使う。公開リストは `/s/{slug}/cms` と `/s/{slug}/cms/posts`、詳細は `/s/{slug}/cms/posts/{itemSlug}`。固定ページ用にこの名前空間を割り当てることはできない。ページの詳細テンプレート（CMS bindings の `detail`）が表す項目は、汎用の詳細の URL をテンプレートの URL へ 301 で転送し、sitemap にも載せない。テンプレートの絞り込みに入らない項目は汎用の詳細を残す。汎用の一覧は、その言語にテンプレートがあるか、別の言語のテンプレートに譲ってその言語に汎用の詳細が残らない collection では出さない。一覧を持てる collection をすべてテンプレートに譲った言語では、`/s/{slug}/cms` も出さない。テンプレートの公開や取り下げは、その collection の CMS 公開か、共通設定・全量の公開で汎用 route に反映する。CMS release はこの route を不変 HTML として生成し、変更項目を使う一覧・詳細 route と discovery artifact を一つの manifest pointer 更新で公開する。本文はテキストで描画し、詳細の画像とギャラリーは snapshot の公開素材 manifest から描画する。素材付き項目の公開には Site の素材 resolver が必要。既定の Worker に resolver は設定していない。[公開素材の manifest](cms-v2-contract.md#公開素材の-manifest)
 
 Studio の共通編集 API と CLI の経路は [CMS v2 契約](cms-v2-contract.md) を参照する。CMS の保存先は Studio の D1 と非公開 R2 binding `CMS_OBJECTS`。Kamakura などの外部ホストの編集先や権限は各ホストで管理する。個人情報・予約台帳・資格情報などは CMS に保存しない。
 
@@ -112,9 +112,9 @@ Studio の PageEditor は CMS list と detail を `CmsPageBindingsDocument` side
 
 同じコレクションの詳細を別々の URL 配下へ出す場合は、任意の `detail.filter` で複数選択の選択肢を指定できます。`{ fieldId, includes }` は選択肢を含む項目を公開し、`{ fieldId, excludes }` は値が空の項目を含め、その選択肢を含まない項目を公開します。詳細のプレビューも同じ条件を使います。別言語のページに取り込んだ既存の結び付けは、CLI で読み取り・変更・公開できます。
 
-詳細の結び付けは、任意の `detail.seo` で head を項目ごとの値にできます。`{ title?: string[], titleSuffix?: string, description?: string[], image?: string[] }` で、配列は field ID を 1〜4 件、順に見て最初の空でない値を使います（title・description は文字の field、image は image 型の field）。`titleSuffix`（1〜60 文字）は、`title` の先頭以外の field の値を使ったときだけ後ろに付きます（`title` に 2 件以上が必要）。どれも空ならテンプレートのページの値のままです。title にサイト名は付けません。title は 300 文字、description は 500 文字で切ります。OG 画像の代替文は title です。テンプレートの構造化データに Article があれば、`headline`・`image`・`url`（詳細の URL）が項目の値になります。公開日時・更新日時は、リリースの記録に項目ごとの日時が無いため出しません。GUI に編集画面はなく、`niho-edit --studio` の結び付けか取り込みで設定します。
+詳細の結び付けは、任意の `detail.seo` で head を項目ごとの値にできます。`{ title?: string[], titleSuffix?: string, description?: string[], image?: string[] }` で、配列は field ID を 1〜4 件、順に見て最初の空でない値を使います（title・description は文字の field、image は image 型の field）。`titleSuffix`（1〜60 文字）は、`title` の先頭以外の field の値を使ったときだけ後ろに付きます（`title` に 2 件以上が必要）。title がどれも空ならテンプレートのページの題名のままです。description がどれも空なら本文の冒頭の抜粋（項目の最初の richText、無ければ副題以外の最初の長文）を使い、テンプレートのページの説明は使いません。title にサイト名は付けません。title は 300 文字で切ります。description と抜粋は約 120 字で切り、切ったときは「…」を付けます。一覧と関連記事のカードで collection の副題（`subtitleField`）に結び付けた文字が空なら、同じ抜粋を出します。`hideWhenEmpty` もこの値で判定します。OG 画像の代替文は title です。テンプレートの構造化データに Article があれば、`headline`・`image`・`url`（詳細の URL）が項目の値になります。公開日時・更新日時は、リリースの記録に項目ごとの日時が無いため出しません。GUI に編集画面はなく、`niho-edit --studio` の結び付けか取り込みで設定します。
 
-Studio の「ページ設定」で「団体の紹介」「人物の紹介」を選ぶと、CMS 詳細で `ProfilePage` が出ます。`meta.structuredData` の ID はそれぞれ `profileOrganization` と `profilePerson` で、`mainEntity` は `Organization` または `Person` です。名前・説明・画像は項目の `detail.seo` を反映した title・description・OG 画像を使います。項目の値が空ならテンプレートの値を使い、説明と画像にはサイト設定の既定値も適用します。URL は項目の公開 URL です。
+Studio の「ページ設定」で「団体の紹介」「人物の紹介」を選ぶと、CMS 詳細で `ProfilePage` が出ます。`meta.structuredData` の ID はそれぞれ `profileOrganization` と `profilePerson` で、`mainEntity` は `Organization` または `Person` です。名前・説明・画像は項目の `detail.seo` を反映した title・description・OG 画像を使います。名前は項目の値が空ならテンプレートの題名、説明は上の順で決め、説明と画像にはサイト設定の既定値も適用します。URL は項目の公開 URL です。
 
 Studio の固定ページ設定では `localBusiness`・`faqPage`・`place` も選べます。`LocalBusiness` と `Place` はページの題名・公開 URL・説明を使い、住所など文書にない値は生成しません。`FAQPage` は本文の `<details>` にある `<summary>` を質問、残りの本文を回答として出します。質問か回答が空の組は含めません。
 
@@ -124,12 +124,14 @@ Studio の固定ページ設定では `localBusiness`・`faqPage`・`place` も�
 
 Studio の CMS 一覧は、現在の定義と項目の値が公開版と一致する項目を「公開中」と表示する。同じ値を保存し直した場合も、表示と未公開の変更一覧が一致する。CMS の定義が変わったときは、新しい定義での公開が必要な項目を「変更あり」と表示する。
 
+GUI の「公開する」と CLI の `cms.publish-now` は、ページの公開と同じく公開要求の中で反映まで終えます（最大500項目の release も同じ）。反映できなかった公開だけが outbox に残り、Cron が再試行します。GUI は反映待ちと完了を公開ボタンの近くに出し、完了まで状態を読み直します。項目の値は、本文をリッチテキスト、選択肢と参照を名前、タグを札、日時を日付と時刻で編集します。本文への画像の追加は未対応で、画像は画像の欄から選びます。
+
 CLI からの項目公開は `cms.publish-now` に項目版と operation ID を渡す1要求で受領します。同じ actor・ID・入力の再送は同じ受領結果を返します。`cms.operation-status` は公開ジョブの結果を返します。公開予約・複数項目の選択・定義移行は CMS v2 の各操作で扱います。
 
 - 項目の revision、release snapshot、locale ごとの route table は `sites/{siteId}/items/...`、`sites/{siteId}/releases/...`、`sites/{siteId}/routes/{locale}/{revision}.json` に不変オブジェクトとして置く。D1 state は最後に公開した snapshot の route table revision を保持する。CMS の計画時はStudioで管理する固定・予約 pathと組み合わせた現行版を作り、公開 snapshot に保存する。R2 の条件付き PUT により、同じキーの内容を上書きしない。
 - 項目 blob のキーは site、actor、operation ID、入力 digest、項目の識別子から決まり、R2 書込みの応答が不明でも同じ要求は同じ blob を再利用する。D1 に参照が確定していない blob は公開されない。
 - オブジェクト保存後に、D1 batch で同一世代への CAS、revision の登録、受領記録、監査、outbox を確定する。配信前の公開は現在の snapshot のまま。必要なオブジェクトが揃い、予約時と現在の公開版・定義が一致した時点で、公開 pointer と outbox 完了を同じ batch で確定する。固定ページの公開は別処理。
-- Cron は毎分、期限到来の outbox を60秒の lease で取得する。一時的な障害は間隔を空けて最大5回まで試す。lease を持つ処理が中断した場合、期限後に別の実行が取得できる。公開前提の不一致と再試行上限は `dead` に残り、現在の公開版を保つ。再実行は現行の公開版・定義・項目版から新しい確認計画を作る。
+- Cron は5分ごとに、期限到来の outbox を60秒の lease で取得する。公開要求の中の反映も同じ lease と予算で、その公開の job だけを取得する。一時的な障害は間隔を空けて最大5回まで試す。lease を持つ処理が中断した場合、期限後に別の実行が取得できる。公開前提の不一致と再試行上限は `dead` に残り、現在の公開版を保つ。再実行は現行の公開版・定義・項目版から新しい確認計画を作る。
 - サイトごとに、復元可能な削除済み項目を含めて500項目、同時に25件の公開・予約、D1で確定したR2履歴は100 MiBまで。公開・予約の1計画には最大500項目と25,000件の明示転送を指定できる。公開時はsnapshotとroute tableの各オブジェクトを履歴サイズに算入する。API本文は `cms.items.save` が128 KiB、`cms.release.plan` と `cms.schedule.create` が4 MiB、その他の操作が64 KiBまで。単一 snapshot は最大2 MiB（確認計画にも収まる大きさが必要）。確定済み履歴を自動削除する期限はなく、上限到達時は新規保存が409になる。未確定の孤立オブジェクトは公開にも使用済み容量にも含めない。
 - 旧CMSの公開画像URLを移行した安定参照は、`sites/<siteId>/migration/legacy-assets.json` に保存するサイト専用manifestから解決する。manifestは非公開R2に置き、対象サイトに属する `kamakura-source` 参照だけを読み取る。画像ファイル自体は既存の公開URLから配信し、manifestが無い参照は公開できない。
 - 死活確認は `managed_cms_outbox` の `kind`、`state`、`attempts`、`available_at`、`failure` を対象にする。失敗したジョブの行や公開ポインターは直接更新せず、現行版から再計画する。

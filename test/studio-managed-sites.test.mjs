@@ -1994,13 +1994,7 @@ testWithD1("Studio CMS stores, publishes and schedules 500 items while tombstone
 
   const publish = await releasePlan(site, schemaRevision, null, drafts);
   const { result: { releaseId } } = await site.read("cms.release.apply", publish);
-  assert.equal((await site.read("cms.release.status", { operationId: publish.operationId })).delivery.state, "pending");
-  // Clear older revision-verification jobs within the per-invocation subrequest budget before the large release.
-  for (let attempt = 0; attempt < 10; attempt++) {
-    const status = await site.read("cms.release.status", { operationId: publish.operationId });
-    if (status.delivery.state === "delivered") break;
-    await h.cron();
-  }
+  // The publish request delivers its own release at full capacity, like a page publication; Cron is not needed (#678).
   const delivered = await site.read("cms.release.status", { operationId: publish.operationId });
   assert.equal(delivered.delivery.state, "delivered", JSON.stringify(delivered));
   assert.deepEqual((await site.read("cms.release.current")).snapshot.items.map(pin), drafts.map(pin));
@@ -2554,15 +2548,16 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   assert.equal(newUnchangedDetail.digest, oldUnchangedDetail.digest, "unchanged sibling HTML remains byte-identical");
   assert.notEqual(newUnchangedDetail.cmsReleaseId, oldUnchangedDetail.cmsReleaseId,
     "the sibling detail route is replaced with the changed collection release");
-  assert.deepEqual(genericRoutes(staticManifest), [{ path: "/cms", noindex: true }],
+  assert.deepEqual(genericRoutes(staticManifest), [],
     "publishing the list page under / rebuilds the generic CMS routes beside the published detail template");
   assert.equal(Object.keys(genericRedirects(staticManifest)).length, 7);
   assert.equal(nextStaticManifest.routes.some(({ pageId, path }) => pageId === detailPage.pageId && path === "/articles/article-1"), false,
     "the old static detail path is removed when an item slug changes");
   // 詳細テンプレートのある collection は、CMS の汎用一覧と詳細を出さず、項目をテンプレートの URL へ転送する。
-  assert.deepEqual(genericRoutes(nextStaticManifest), [{ path: "/cms", noindex: true }],
-    "only the unlisted CMS root remains as the marker of the published CMS release");
-  assert.equal(nextStaticManifest.routes.find(({ path }) => path === "/cms").cmsReleaseId, nextCmsRelease.releaseId);
+  assert.deepEqual(genericRoutes(nextStaticManifest), [], "the CMS root is left out when every list has a detail template");
+  assert.deepEqual(nextStaticManifest.cmsReleases, { ja: nextCmsRelease.releaseId },
+    "the manifest records the CMS release without a generic route to pin it");
+  assert.equal((await lookup("/cms")).status, 404);
   const nextGenericRedirects = genericRedirects(nextStaticManifest);
   assert.equal(nextGenericRedirects["/cms/posts/article-1-moved"], "/articles/article-1-moved");
   assert.equal(nextGenericRedirects["/cms/posts/article-2"], "/articles/article-2");
@@ -2588,7 +2583,7 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   assert.equal(movedAgainManifest.routes.some(({ pageId, path }) => pageId === detailPage.pageId && path === "/articles/article-1-moved"), false,
     "the previous detail path is removed after consecutive CMS slug changes");
   assert.equal(movedAgainManifest.routes.some(({ pageId, path }) => pageId === detailPage.pageId && path === "/articles/article-1-moved-again"), true);
-  assert.deepEqual(genericRoutes(movedAgainManifest), [{ path: "/cms", noindex: true }]);
+  assert.deepEqual(genericRoutes(movedAgainManifest), []);
   assert.equal(genericRedirects(movedAgainManifest)["/cms/posts/article-1-moved-again"], "/articles/article-1-moved-again");
   updatedListHtml = await (await lookup("/")).text();
   updatedDetailHtml = await (await lookup("/articles/article-1-moved-again")).text();
@@ -4069,6 +4064,97 @@ testWithD1("publish --changed releases CMS items with the pages in one switch", 
     .get(site.siteId).cms_release_id, finalCms.releaseId, "the list page records the new CMS release");
 });
 
+testWithD1("saving site redirects keeps CMS redirects and leaves redirected pages out of discovery", async (t) => {
+  const f = await cmsChangedFixture(t, "cms-redirect-keep");
+  const { h, site } = f;
+  await site.read("cms.items.save", { ...versioned(f.second), values: values("Second post moved", "second-moved") }, { headers: headers() });
+  assert.equal((await body(await f.publishChanged(), 200)).status, "released");
+  const manifest = () => JSON.parse(h.objects.get(h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?")
+    .get(site.siteId).manifest_key));
+  assert.ok(manifest().redirects.some(({ fromPath }) => fromPath === "/cms/posts/second"), "the CMS publication redirects the old item URL");
+
+  const current = await body(await f.browser("GET", "/redirects"), 200);
+  await body(await f.browser("PUT", "/redirects", { expectedVersion: current.version,
+    redirects: [...current.redirects, { locale: "ja", fromPath: "/notes", toPath: "/" }] }), 200);
+  assert.deepEqual(manifest().redirects.map(({ fromPath }) => fromPath).sort(), ["/cms/posts/second", "/notes"],
+    "saving the site redirects keeps the redirects a CMS publication made");
+  const moved = await f.lookup("/cms/posts/second", { redirect: "manual" });
+  assert.equal(moved.status, 301);
+  assert.match(moved.headers.get("Location"), /\/cms\/posts\/second-moved$/u);
+  assert.equal((await f.lookup("/notes", { redirect: "manual" })).status, 301);
+  const sitemap = await (await f.lookup("/sitemap.xml")).text();
+  assert.doesNotMatch(sitemap, /\/notes</u, "a page answered by a redirect is left out of the sitemap");
+
+  // 全量の公開でも同じ転送と sitemap になる。
+  assert.equal((await body(await f.admin("POST", "site.publish", { expectedVersion: (await f.changes()).version, scope: "all" }), 200)).status, "released");
+  assert.deepEqual(manifest().redirects.map(({ fromPath }) => fromPath).sort(), ["/cms/posts/second", "/notes"]);
+  assert.doesNotMatch(await (await f.lookup("/sitemap.xml")).text(), /\/notes</u);
+
+  // 一覧に CMS の転送と同じ転送元を足しても、公開と同じく CMS の転送が応答し、一覧から消しても CMS の転送は残る。
+  const cmsTarget = () => manifest().redirects.find(({ fromPath }) => fromPath === "/cms/posts/second")?.toPath;
+  const withManual = await body(await f.browser("GET", "/redirects"), 200);
+  await body(await f.browser("PUT", "/redirects", { expectedVersion: withManual.version,
+    redirects: [...withManual.redirects, { locale: "ja", fromPath: "/cms/posts/second", toPath: "/" }] }), 200);
+  assert.equal(cmsTarget(), "/cms/posts/second-moved");
+  assert.equal((await body(await f.admin("POST", "site.publish", { expectedVersion: (await f.changes()).version, scope: "all" }), 200)).status, "released");
+  assert.equal(cmsTarget(), "/cms/posts/second-moved");
+  const removeManual = await body(await f.browser("GET", "/redirects"), 200);
+  await body(await f.browser("PUT", "/redirects", { expectedVersion: removeManual.version,
+    redirects: removeManual.redirects.filter(({ fromPath }) => fromPath !== "/cms/posts/second") }), 200);
+  assert.equal(cmsTarget(), "/cms/posts/second-moved", "removing a manual redirect keeps the CMS redirect with the same source");
+});
+
+testWithD1("publishing one CMS item updates the published CMS release without any generic CMS route", async (t) => {
+  const f = await cmsChangedFixture(t, "cms-release-pin");
+  const { h, site } = f;
+  // 詳細テンプレートを公開して、記事の汎用 route を無くす（本番の companies と同じく、release を指す公開 route が無い）。
+  const { page: detailPage } = await pageChange(f.browser, { action: "create", siteId: site.siteId, locale: "ja", title: "Article", path: "/articles" });
+  const detailDraft = await body(await f.browser("GET", "/" + detailPage.pageId), 200);
+  await body(await f.browser("PUT", "/" + detailPage.pageId + "/draft", { expectedVersion: detailDraft.version,
+    document: { ...detailDraft.document, body: [{ type: "element", id: "post-title", tag: "h1", children: [{ type: "text", text: "Placeholder" }] }] },
+    cmsBindings: { schemaVersion: 1, siteId: site.siteId, pageId: detailPage.pageId, locale: "ja", lists: [],
+      detail: { collectionId: "posts", slugFieldId: "slug", fields: [{ nodeId: "post-title", fieldId: "title", target: "text" }] } } }), 200);
+  assert.equal((await body(await f.publishChanged(), 200)).status, "released");
+  // テンプレートだけの公開では汎用 route は残る。全量の公開で汎用 route を詳細テンプレートへの転送に変える。
+  assert.equal((await body(await f.admin("POST", "site.publish", { expectedVersion: (await f.changes()).version, scope: "all" }), 200)).status, "released");
+  const manifest = () => JSON.parse(h.objects.get(h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?")
+    .get(site.siteId).manifest_key));
+  assert.deepEqual(manifest().routes.filter(({ pageId }) => pageId.startsWith("cms_")), []);
+  assert.deepEqual((await f.changes()).changes, []);
+
+  const edited = (await site.read("cms.items.save", { ...versioned(f.first), values: values("First post edited", "first") }, { headers: headers() })).item;
+  assert.deepEqual((await f.changes()).changes.map(({ kind, reason }) => [kind, reason]), [["cms", "draft"]]);
+  const operationId = crypto.randomUUID();
+  await body(await site.cli("POST", `cms.publish-now/posts/${edited.itemId}`, { expectedVersion: edited.revision, operationId }), 200);
+  await h.cron();
+  assert.equal((await body(await site.cli("GET", `cms.operation-status/${operationId}`), 200)).result.status, "published");
+  const current = (await site.read("cms.release.current")).snapshot.releaseId;
+  assert.equal(manifest().cmsReleases.ja, current);
+  assert.deepEqual((await f.changes()).changes, [], "a published item is no longer listed as an unpublished draft");
+  const published = async (label) => {
+    for (const path of ["/", "/articles/first"]) assert.match(await (await f.lookup(path)).text(), /First post edited/u, `${label}: ${path}`);
+    assert.equal(manifest().cmsReleases.ja, current, label);
+    assert.deepEqual((await f.changes()).changes, [], label);
+  };
+  await published("item publication");
+
+  // 共通設定の公開と全量の公開で全ページを作り直しても、公開中の release を使う。
+  const seo = await body(await f.browser("GET", "/seo-settings"), 200);
+  await body(await f.browser("POST", "/seo-settings", { expectedVersion: seo.version, settings: { ...seo.settings, description: "Release pin" } }), 200);
+  assert.equal((await body(await f.admin("POST", "site.publish", { expectedVersion: (await f.changes()).version, scope: "site" }), 200)).status, "released");
+  await published("publish --site");
+  assert.equal((await body(await f.admin("POST", "site.publish", { expectedVersion: (await f.changes()).version, scope: "all" }), 200)).status, "released");
+  await published("publish --all");
+
+  // CMS に結び付いたページの下書きを公開しても、公開中の release で描く。
+  const home = await body(await f.browser("GET", "/home"), 200);
+  await body(await f.browser("PUT", "/home/draft", { expectedVersion: home.version, document: { ...home.document, title: "Home edited" },
+    cmsBindings: { schemaVersion: 1, siteId: site.siteId, pageId: "home", locale: "ja", lists: [{ templateNodeId: "post-item", collectionId: "posts", limit: 6,
+      fields: [{ nodeId: "post-title", fieldId: "title", target: "text" }] }] } }), 200);
+  assert.equal((await body(await f.publishChanged(), 200)).status, "released");
+  await published("a bound page draft");
+});
+
 testWithD1("publish --changed rebuilds a translated page only when its noindex setting changes", async (t) => {
   const h = await fixture(t);
   const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Indexability", slug: "indexability", locale: "ja" }), 201);
@@ -5207,7 +5293,7 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
   assert.equal(alpha.description, "SEO題名 Alpha");
   assert.match(alpha.canonical, /\/s\/seo-detail\/articles\/alpha$/u);
   assert.equal(beta.title, "Beta | 活動", "an empty first field falls back to the title with the suffix");
-  assert.equal(beta.description, "テンプレートの説明", "an empty description keeps the template value");
+  assert.equal(beta.description, undefined, "an item without a description or body text never shows the template's own description");
   assert.match(beta.canonical, /\/s\/seo-detail\/articles\/beta$/u);
   assert.equal(alpha.page.name, "SEO題名 Alpha");
   assert.equal(alpha.article.headline, "SEO題名 Alpha");

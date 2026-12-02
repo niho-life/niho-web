@@ -1,10 +1,12 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
 import { cmsLocalizationItemKey, type CmsCollection, type CmsDiscovery, type CmsItemRevision, type CmsProblem, type CmsReleasePin, type CmsReleaseSnapshot, type CmsSchema } from "../src/cms-v2.js";
 import { cmsDraftMatchesPublishedValues, redirectsForCmsRelease, starterCollection } from "./managed-cms-model.js";
 import { CmsGalleryField, CmsImageField } from "./managed-cms-image-field.js";
 import { createManagedAssetLibrary } from "./managed-asset-library.js";
+import { createStudioRichText } from "./rich-text-editor.js";
 import type { AssetLibraryAdapter } from "../src/assets.js";
-import { collectionPublicPath, type CollectionFieldType, type CollectionValues, type CollectionValue } from "../src/collection-model.js";
+import { FieldView, type FieldContext, type ReferenceCandidates } from "../src/collection-fields.js";
+import { collectionPublicPath, sanitizeRichTextHtml, type CollectionFieldType, type CollectionItemSummary, type CollectionValues, type CollectionValue } from "../src/collection-model.js";
 
 const ManagedCmsTranslation = lazy(() => import("./managed-cms-localization-workspace.js").then((module) => ({ default: module.ManagedCmsTranslation })));
 
@@ -17,6 +19,24 @@ type Confirmation = { operationId: string; confirmationToken: string };
 type SchemaPlan = Confirmation & { candidate: { schema: CmsSchema; changes: { collectionId: string; fieldId: string; kind: "add" | "rename" | "convert" | "remove" }[]; items: unknown[]; removedItems: unknown[] } };
 type Preview = { title: string; fields: { label: string; text: string }[] };
 type Settings = { schema: CmsSchema; current: Current; owner: boolean };
+/** 公開要求の中で反映が終わらなかった公開。完了するまで状態を読み直し、ボタンの近くに結果を出す。 */
+type PendingRelease = { itemId: string; title: string; operationId: string; withdraw: boolean };
+const RELEASE_POLL_MS = 5_000;
+const RELEASE_POLL_LIMIT = 120;
+const NO_BODY_IMAGE = "本文には画像を入れられません。画像は画像の欄から選んでください。";
+function releaseMessage(state: string, withdraw: boolean, title?: string) {
+  const name = title === undefined ? "" : `「${title || "無題"}」の`;
+  if (state === "delivered") return withdraw ? `${name}公開を取り下げました。` : `${name}公開が完了しました。`;
+  if (state === "dead") return `${name}公開に失敗しました。公開中の内容は維持されています。`;
+  return `${name}公開を反映しています。完了するとここに表示します。`;
+}
+function referenceSummary(summary: ItemSummary): CollectionItemSummary {
+  return { id: summary.id, title: summary.title, subtitle: null, imageUrl: null, path: null,
+    status: summary.status in STATUS ? summary.status as CollectionItemSummary["status"] : "draft",
+    publishedAt: null, updatedAt: null, updatedBy: null, scheduledAt: summary.scheduledAt, publishFailed: false, order: null };
+}
+/** 本文の "/" から始まる画像は同じサイトの path として残す（公開側は CSP と素材の許可で別に確かめる）。 */
+const sanitizeBody = (html: string) => sanitizeRichTextHtml(html, { isImageSrcAllowed: (src) => src.startsWith("/") && !src.startsWith("//") });
 
 class RequestFailed extends Error {
   constructor(readonly status: number, readonly explanation: string | null, readonly problems: CmsProblem[] = []) { super("CMS request failed"); }
@@ -81,8 +101,10 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
   const [item, setItem] = useState<CmsItemRevision | null>(null);
   const [itemStatus, setItemStatus] = useState<ItemSummary | null>(null);
   const [values, setValues] = useState<CollectionValues>({});
-  const [jsonInvalidFields, setJsonInvalidFields] = useState<Record<string, boolean>>({});
-  const [jsonEditorEpoch, setJsonEditorEpoch] = useState(0);
+  const [editorEpoch, setEditorEpoch] = useState(0);
+  const [references, setReferences] = useState<Readonly<Record<string, ReferenceCandidates>>>({});
+  const [publishing, setPublishing] = useState<"publish" | "withdraw" | null>(null);
+  const [pendingRelease, setPendingRelease] = useState<PendingRelease | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [showTranslation, setShowTranslation] = useState(false);
   const [at, setAt] = useState("");
@@ -96,12 +118,18 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
   const [confirmSchemaImpact, setConfirmSchemaImpact] = useState(false);
   const [busy, setBusy] = useState(false);
   const assetLibrary = useMemo(() => createManagedAssetLibrary(siteId), [siteId]);
+  const renderRichText = useMemo(() => createStudioRichText(), []);
+  const timeZone = useMemo(() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Tokyo"; } catch { return "Asia/Tokyo"; } }, []);
+  const baseId = useId();
   const pendingKeys = useRef(new Map<string, string>());
   const pendingPlans = useRef(new Map<string, Confirmation>());
+  const requestedReferences = useRef(new Set<string>());
   const [feedback, setFeedback] = useState("");
   const currentCollection = settings?.schema.collections.find(({ id }) => id === collectionId);
-  const jsonInvalid = Object.values(jsonInvalidFields).some(Boolean);
-  const dirty = item !== null && (JSON.stringify(item.values) !== JSON.stringify(values) || jsonInvalid);
+  const dirty = item !== null && JSON.stringify(item.values) !== JSON.stringify(values);
+  /** 反映待ちの公開が終わったとき、そのとき開いている一覧と項目だけを読み直す。 */
+  const view = useRef({ collectionId, deleted, itemId: item?.itemId ?? null, dirty });
+  view.current = { collectionId, deleted, itemId: item?.itemId ?? null, dirty };
   const editableSchema = schemaDraft ?? settings?.schema ?? null;
   const editableCollection = editableSchema?.collections.find(({ id }) => id === schemaCollectionId)
     ?? editableSchema?.collections.find(({ id }) => id === collectionId) ?? editableSchema?.collections[0];
@@ -172,6 +200,41 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
     return () => controller.abort();
   }, [base]);
 
+  useEffect(() => {
+    if (!item || !currentCollection) return;
+    for (const field of currentCollection.fields) {
+      if (field.type === "reference" && !requestedReferences.current.has(field.collectionId)) void loadReferences(field.collectionId);
+    }
+  }, [item, currentCollection, references]);
+
+  useEffect(() => {
+    if (!pendingRelease) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined, attempts = 0;
+    const check = async () => {
+      let state = "pending";
+      try {
+        state = (await call<{ delivery: { state: string } }>("cms.release.status", { operationId: pendingRelease.operationId }, false, controller.signal)).delivery.state;
+      } catch { if (controller.signal.aborted) return; }
+      if (controller.signal.aborted) return;
+      if (state === "pending" && ++attempts < RELEASE_POLL_LIMIT) { timer = setTimeout(() => void check(), RELEASE_POLL_MS); return; }
+      setPendingRelease(null);
+      setFeedback(state === "pending" ? "反映の完了を確認できませんでした。「一覧を更新」で状態を確かめてください。"
+        : releaseMessage(state, pendingRelease.withdraw, pendingRelease.title));
+      const shown = view.current;
+      try {
+        // 公開中の版（「公開を取り下げる」の表示の元）も読み直す。
+        await Promise.all([loadSettings(controller.signal), loadList(shown.collectionId, shown.deleted, undefined, controller.signal)]);
+        if (shown.itemId === pendingRelease.itemId && !controller.signal.aborted) {
+          const summary = (await call<ItemRead>("cms.items.read", { collectionId: shown.collectionId, itemId: shown.itemId }, false, controller.signal)).summary;
+          if (!controller.signal.aborted && view.current.itemId === shown.itemId) setItemStatus(summary);
+        }
+      } catch { /* 状態の表示だけ。次の「一覧を更新」で読み直せる。 */ }
+    };
+    timer = setTimeout(() => void check(), RELEASE_POLL_MS);
+    return () => { controller.abort(); if (timer !== undefined) clearTimeout(timer); };
+  }, [pendingRelease]);
+
   function run(action: () => Promise<void>) {
     if (busy) return;
     setBusy(true);
@@ -180,21 +243,50 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
   }
   function showItem(next: CmsItemRevision | null, summary: ItemSummary | null = null) {
     setShowTranslation(false);
-    setItem(next); setItemStatus(summary); setValues(next?.values ?? {}); setJsonInvalidFields({});
-    setJsonEditorEpoch((epoch) => epoch + 1); setPreview(null); setAt("");
+    setItem(next); setItemStatus(summary); setValues(next?.values ?? {});
+    setEditorEpoch((epoch) => epoch + 1); setPreview(null); setAt("");
   }
   function confirmDiscardChanges(): boolean {
     if (!dirty) return true;
     if (!window.confirm("保存していない変更を破棄して切り替えますか？")) return false;
     setValues(item!.values);
-    setJsonInvalidFields({}); setJsonEditorEpoch((epoch) => epoch + 1);
+    setEditorEpoch((epoch) => epoch + 1);
     return true;
+  }
+  /** 項目の作成・保存・削除の後は、そのコレクションを参照先にする欄の候補（項目名）を読み直す。 */
+  function invalidateReferences(targetId: string) {
+    requestedReferences.current.delete(targetId);
+    setReferences((previous) => {
+      if (!(targetId in previous)) return previous;
+      const next = { ...previous };
+      delete next[targetId];
+      return next;
+    });
+  }
+  /** 参照の欄に出す候補（参照先コレクションの項目名）。参照先ごとに1回だけ全ページを読む。 */
+  async function loadReferences(targetId: string) {
+    requestedReferences.current.add(targetId);
+    setReferences((previous) => ({ ...previous, [targetId]: { status: "loading" } }));
+    try {
+      const items: CollectionItemSummary[] = [];
+      let cursor: string | null = null;
+      do {
+        const page: List = await call<List>("cms.items.list", { collectionId: targetId, deleted: false, ...(cursor ? { cursor } : {}) });
+        items.push(...page.items.map(referenceSummary));
+        cursor = page.nextCursor;
+      } while (cursor && items.length < 500);
+      setReferences((previous) => ({ ...previous, [targetId]: { status: "ready", items } }));
+    } catch (error) {
+      requestedReferences.current.delete(targetId);
+      setReferences((previous) => ({ ...previous, [targetId]: { status: error instanceof RequestFailed && error.status === 403 ? "forbidden" : "error" } }));
+    }
   }
   async function readItem(id: string) {
     return call<ItemRead>("cms.items.read", { collectionId, itemId: id });
   }
   async function refresh() {
     if (!confirmDiscardChanges()) return;
+    requestedReferences.current.clear(); setReferences({});
     const next = await loadSettings();
     const id = next.schema.collections.some(({ id }) => id === collectionId) ? collectionId : next.schema.collections[0]?.id ?? "";
     if (id !== collectionId) { showItem(null); setCollectionId(id); }
@@ -209,6 +301,7 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
     const next = await call<{ item: CmsItemRevision }>("cms.items.create",
       { collectionId, contractVersion: 2, expectedSchemaRevision: settings!.schema.schemaRevision }, true);
     showItem(next.item, { id: next.item.itemId, title: "", revision: next.item.revision, removedAt: null, scheduleId: null, status: "draft", scheduledAt: null });
+    invalidateReferences(collectionId);
     await loadList(collectionId, false);
   }
   async function save() {
@@ -216,6 +309,7 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
     const next = await call<{ item: CmsItemRevision }>("cms.items.save",
       { collectionId, itemId, locale, contractVersion: 2, expectedSchemaRevision: schemaRevision, expectedRevision: revision, values }, true);
     showItem(next.item, itemStatus ? { ...itemStatus, revision: next.item.revision, status: itemStatus.status === "published" ? "changed" : itemStatus.status } : null);
+    invalidateReferences(collectionId);
     await loadList(collectionId, false);
     setFeedback("下書きを保存しました。");
   }
@@ -248,9 +342,16 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
       setFeedback(status.status === "scheduled" ? "公開を予約しました。" : status.status === "released" ? "予約した公開が反映されました。" : "予約した公開に失敗しました。公開内容を確認して再計画してください。");
       return;
     }
+    // 公開は通常この要求の中で反映まで終わる。終わらなかったときだけ、完了まで状態を読み直す。
     const status = await call<{ delivery: { state: string } }>("cms.release.status", { operationId: plan.operationId });
-    setFeedback(status.delivery.state === "delivered" ? withdraw ? "公開を取り下げました。" : "公開しました。"
-      : status.delivery.state === "dead" ? "公開に失敗しました。公開中の内容は維持されています。" : "公開の反映を待っています。");
+    if (status.delivery.state === "pending") {
+      setPendingRelease({ itemId: draft.itemId, title: String(draft.values[currentCollection!.titleField] ?? ""), operationId: plan.operationId, withdraw });
+    }
+    setFeedback(releaseMessage(status.delivery.state, withdraw));
+  }
+  async function publishItem(withdraw: boolean) {
+    setPublishing(withdraw ? "withdraw" : "publish");
+    try { await release(withdraw); } finally { setPublishing(null); }
   }
   async function remove(summary: ItemSummary, restore: boolean) {
     if (!confirmDiscardChanges()) return;
@@ -259,6 +360,7 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
       { collectionId, itemId: summary.id, expectedRevision: summary.revision, locale: current.locale,
         contractVersion: 2, expectedSchemaRevision: schema.schemaRevision }, true);
     showItem(null);
+    invalidateReferences(collectionId);
     await loadList(collectionId, deleted);
     setFeedback(restore ? "下書きへ復元しました。" : "ごみ箱へ移しました。");
   }
@@ -399,8 +501,18 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
     await loadList(id, false);
   }
 
+  // 項目を開いているときは、結果を保存・公開のボタンのすぐ下に出す。
+  const feedbackNearItem = item !== null && !showTranslation;
+  const fieldContext = (collection: CmsCollection, itemId: string): FieldContext => ({
+    baseId, timeZone, pathPrefix: collection.pathField ? null : collection.pathPrefix, isTitle: false, publishedSlug: null, redirect: null,
+    self: { collectionId: collection.id, itemId }, imageSrc: () => null,
+    upload: async () => ({ error: NO_BODY_IMAGE }), uploadAsset: async () => ({ error: NO_BODY_IMAGE }),
+    references: (id) => references[id] ?? { status: "loading" }, retryReferences: (id) => void loadReferences(id),
+    renderRichText, sanitize: sanitizeBody
+  });
+
   return <section className="studio-native-cms" aria-label="CMS">
-    {feedback && <p role="status">{feedback}</p>}
+    {feedback && !feedbackNearItem && <p role="status">{feedback}</p>}
     {!settings ? busy ? <p role="status">CMS を読み込んでいます…</p> : <button onClick={() => run(refresh)}>再読み込み</button> : <>
       <div className="studio-site-hub-actions">
         <label>コレクション <select value={collectionId} disabled={busy || !settings.schema.collections.length}
@@ -583,27 +695,28 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
               {item.locale === "ja" ? "English の訳文" : "日本語の訳文"}
             </button>}
           </div>
-          <form onSubmit={(event) => { event.preventDefault(); run(save); }}>
-            {currentCollection.fields.map((field) => <CmsFieldEditor key={`${collectionId}/${item.itemId}/${item.revision}/${field.fieldId}/${jsonEditorEpoch}`} siteId={siteId} assets={assetLibrary} field={field} value={values[field.fieldId] ?? null}
-              invalidChange={(invalid) => setJsonInvalidFields((previous) => {
-                if (previous[field.fieldId] === invalid) return previous;
-                const next = { ...previous };
-                if (invalid) next[field.fieldId] = true; else delete next[field.fieldId];
-                return next;
-              })}
-              disabled={busy} update={(value) => setValues({ ...values, [field.fieldId]: value })} />)}
-            <button disabled={busy || !dirty || jsonInvalid}>下書きを保存</button>
+          <form className="nw-collection studio-native-cms-form" onSubmit={(event) => { event.preventDefault(); run(save); }}>
+            <fieldset className="studio-native-cms-fields" disabled={busy}>
+              {currentCollection.fields.map((field) => <CmsFieldEditor key={`${collectionId}/${item.itemId}/${item.revision}/${field.fieldId}/${editorEpoch}`} siteId={siteId} assets={assetLibrary} field={field} value={values[field.fieldId] ?? null}
+                context={fieldContext(currentCollection, item.itemId)} disabled={busy} update={(value) => setValues((previous) => ({ ...previous, [field.fieldId]: value }))} />)}
+            </fieldset>
+            <button className="cw-button" disabled={busy || !dirty}>下書きを保存</button>
           </form>
-          <div className="studio-site-hub-actions">
+          <div className="studio-site-hub-actions studio-native-cms-publish">
             <button disabled={busy || dirty} onClick={() => run(async () => {
               const { previewId } = await call<{ previewId: string }>("cms.preview.prepare",
                 { collectionId, itemId: item.itemId, revision: item.revision });
               setPreview((await call<{ preview: Preview }>("cms.preview.read", { previewId })).preview);
             })}>下書きをプレビュー</button>
-            <button disabled={busy || dirty} onClick={() => run(() => release(false))}>公開する</button>
+            <button disabled={busy || dirty || pendingRelease?.itemId === item.itemId} onClick={() => run(() => publishItem(false))}>
+              {publishing === "publish" ? "公開しています…" : "公開する"}</button>
             {settings.current.snapshot?.items.some((pin) => sameItem(pin, item)) &&
-              <button disabled={busy || dirty} onClick={() => run(() => release(true))}>公開を取り下げる</button>}
+              <button disabled={busy || dirty || pendingRelease?.itemId === item.itemId} onClick={() => run(() => publishItem(true))}>
+                {publishing === "withdraw" ? "取り下げています…" : "公開を取り下げる"}</button>}
           </div>
+          {itemStatus && <p className="studio-native-cms-state">状態: {pendingRelease?.itemId === item.itemId ? STATUS.publishing : STATUS[itemStatus.status] ?? itemStatus.status}
+            {itemStatus.scheduledAt ? "・予約あり" : ""}{dirty ? "・保存していない変更あり" : ""}</p>}
+          {feedback && <p className="studio-native-cms-feedback" role="status">{feedback}</p>}
           {preview && <section aria-label="下書きプレビュー">
             <h2>{preview.title || "無題"}</h2>
             {preview.fields.map(({ label, text }, index) => <div key={index}><strong>{label}</strong><p>{text}</p></div>)}
@@ -678,37 +791,15 @@ function CmsSchemaFieldOptions({ field, collections, disabled, update }: {
   return null;
 }
 
-function CmsFieldEditor({ field, value, disabled, update, invalidChange, siteId, assets }: {
-  siteId: string; assets: AssetLibraryAdapter;
+/**
+ * 項目の値の入力。画像は Studio の素材ライブラリ、それ以外は鎌倉の CMS と同じ部品（本文はリッチテキスト、
+ * 選択肢・参照は名前、タグは札、日時は日付と時刻）で、スタッフが読める形のまま編集する。
+ */
+function CmsFieldEditor({ field, value, disabled, update, siteId, assets, context }: {
+  siteId: string; assets: AssetLibraryAdapter; context: FieldContext;
   field: CmsCollection["fields"][number]; value: CollectionValue; disabled: boolean; update: (value: CollectionValue) => void;
-  invalidChange: (invalid: boolean) => void;
 }) {
-  const text = typeof value === "string" ? value : "";
-  if (field.type === "longText" || field.type === "richText") return <label>{field.label}
-    <textarea disabled={disabled} value={text} rows={field.type === "longText" ? field.rows : 6} onChange={(event) => update(event.target.value)} />
-  </label>;
-  if (["text", "slug", "url", "datetime"].includes(field.type)) return <label>{field.label}
-    <input disabled={disabled} value={text} onChange={(event) => update(field.type === "datetime" && !event.target.value ? null : event.target.value)} />
-  </label>;
   if (field.type === "image") return <CmsImageField label={field.label} value={value} disabled={disabled} siteId={siteId} assets={assets} update={update} />;
   if (field.type === "gallery") return <CmsGalleryField label={field.label} captionLabel={field.captionLabel} value={value} disabled={disabled} siteId={siteId} assets={assets} update={update} />;
-  return <JsonFieldEditor label={field.label} value={value} disabled={disabled} update={update} invalidChange={invalidChange} />;
-}
-
-function JsonFieldEditor({ label, value, disabled, update, invalidChange }: {
-  label: string; value: CollectionValue; disabled: boolean; update: (value: CollectionValue) => void; invalidChange: (invalid: boolean) => void;
-}) {
-  const [text, setText] = useState(JSON.stringify(value));
-  return <label>{label} <textarea disabled={disabled} value={text} onChange={(event) => {
-    const next = event.target.value;
-    setText(next);
-    try {
-      update(JSON.parse(next) as CollectionValue);
-      invalidChange(false);
-      event.target.setCustomValidity("");
-    } catch {
-      invalidChange(true);
-      event.target.setCustomValidity("有効な JSON を入力してください。");
-    }
-  }} /></label>;
+  return <FieldView field={field} value={value} error={undefined} context={context} onChange={update} />;
 }

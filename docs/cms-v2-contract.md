@@ -57,7 +57,7 @@ v1 の意味は既存の通りです。v2 を使う Site の v1 の書込み入�
 
 Studio-native の CLI による CMS 項目公開は `cms.publish-now` に `expectedVersion` と `operationId` を渡します。受領記録と outbox は同じ D1 batch で確定し、同じ actor・操作 ID・入力の再送は同じ結果を返します。予約は `cms.release.plan` / `cms.schedule.create` を使い、期限到来後に lease を取得して公開します。
 
-Studio-native site はごみ箱を含めて Site ごとに最大500 CMS item IDを保持します。公開snapshotは2 MiB、保持するCMS revisionは合計100 MiBまでです。公開計画は最大500 itemと25,000転送を受け付け、別途route tableとの衝突を検査します。`cms.release.plan` と `cms.schedule.create` は大きな転送表を受け取るためrequest bodyを4 MiBまで許容しますが、生成snapshotには2 MiB上限が適用されます。上限を超える保存・公開は現在の下書きと公開pointerを変更せず拒否します。公開適用はoutbox経由で非同期に完了する場合があり、`cms.release.status` で状態を確認します。PageEditorのCMS list blockにある表示件数25件は、このCMS保存上限とは別の制約です。
+Studio-native site はごみ箱を含めて Site ごとに最大500 CMS item IDを保持します。公開snapshotは2 MiB、保持するCMS revisionは合計100 MiBまでです。公開計画は最大500 itemと25,000転送を受け付け、別途route tableとの衝突を検査します。`cms.release.plan` と `cms.schedule.create` は大きな転送表を受け取るためrequest bodyを4 MiBまで許容しますが、生成snapshotには2 MiB上限が適用されます。上限を超える保存・公開は現在の下書きと公開pointerを変更せず拒否します。公開適用は要求の中で反映まで終えます。反映できなかったときだけ outbox に残って Cron が再試行するため、`cms.release.status` で状態を確認します。PageEditorのCMS list blockにある表示件数25件は、このCMS保存上限とは別の制約です。
 
 メモリ内参照ホストと Studio-native の適合テストで認可、永続化、公開、復元を確認できます。Studio の保存順序、容量、バックアップと復元は、運用契約を参照してください。[Studio-native site 契約](studio-managed-sites.md#cms-の公開と復旧)
 
@@ -129,7 +129,7 @@ field の結び付け（`fields` の各要素）には、任意のキーを 2 �
 
 `lists[]` と `detail` は任意で `references` を持てます。各要素 `{ templateNodeId, fieldId, fields }` は親 item の `fieldId`（`reference` 型）の参照先を、値の配列にある順で繰り返します。`templateNodeId` は一覧カード内、または詳細本文内にある `div`・`article`・`section`・`li` の繰り返し要素です。`fields` の `fieldId` は参照先 collection の field ID で、名前・画像・リンクなどを結び付けます。リンクの文字と詳細 URL は同じ `a` 要素へ `target: "text"` と `target: "detail-link"` を別々に割り当てられます。参照フィールドと参照先 field の collection・型が合わない設定、別の繰り返し範囲にある node は拒否します。公開時は同じ site・locale・schema revision の公開 release 内にある参照先だけを描画し、存在しない参照先は表示しません。
 
-bindings の image mapping は安定 asset reference を使います。ホストがこの参照を公開描画で解決する場合は、[公開素材の manifest](#公開素材の-manifest) に固定された情報を使います。
+bindings の image mapping は安定 asset reference を使います。ホストがこの参照を公開描画で解決する場合は、[公開素材の manifest](#公開素材の-manifest) に固定された情報を使います。 値のある image mapping の `img` の `alt` が空なら、項目の題名（collection の `titleField`）を `alt` にします。テンプレートで書いた `alt` はそのまま、CMS に結び付けない装飾の画像は `alt=""` のままです。
 
 ## CMS 項目の翻訳
 

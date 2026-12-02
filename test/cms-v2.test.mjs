@@ -67,7 +67,9 @@ test("CMS detail seo takes the first non-empty field, adds the suffix only to a 
   const bindings = (seo) => ({ schemaVersion: 1, siteId, pageId, locale, lists: [], detail: { collectionId: "posts", slugFieldId: "field-slug", seo,
     fields: [{ nodeId: "heading", target: "text", fieldId: "field-title" }] } });
   const seo = { title: ["field-summary", "field-title"], titleSuffix: " | 活動", description: ["field-summary"], image: ["field-cover"] };
-  const resolve = (values, input = seo) => resolveCmsPageBindings(page, bindings(input), { schema: model, items: [item(values)] }, { detail: { slug: "story" } });
+  const richTextText = (value) => value.replace(/<[^>]+>/gu, "");
+  const resolve = (values, input = seo) => resolveCmsPageBindings(page, bindings(input), { schema: model, items: [item(values)] },
+    { detail: { slug: "story" }, richTextText });
   const cover = { provider: "fixture", id: "cover-1" };
   const first = resolve({ "field-summary": "  見出し\nです ", "field-cover": cover });
   assert.equal(first.title, "見出し です", "the first field has no suffix");
@@ -75,8 +77,13 @@ test("CMS detail seo takes the first non-empty field, adds the suffix only to a 
   assert.deepEqual(first.meta.ogImage, { asset: cover, alt: "見出し です" });
   const fallback = resolve({ "field-summary": "" });
   assert.equal(fallback.title, "題名 | 活動", "a later field gets the suffix");
-  assert.equal(fallback.meta.description, "テンプレートの説明", "empty fields keep the template value");
-  assert.equal(fallback.meta.ogImage, undefined);
+  assert.equal(fallback.meta?.description, undefined, "an item without a description or body never shows the template's own description");
+  assert.equal(fallback.meta?.ogImage, undefined);
+  assert.equal(resolve({ "field-summary": "", "field-body": "<p>本文の<strong>冒頭</strong>です。</p>" }).meta.description, "本文の冒頭です。",
+    "an empty description falls back to the beginning of the body");
+  const long = resolve({ "field-summary": "あ".repeat(400) }).meta.description;
+  assert.equal(long.length, 120, "descriptions are clipped to about 120 characters");
+  assert.ok(long.endsWith("…"));
   assert.equal(resolve({ "field-summary": "あ".repeat(400) }).title.length, 300);
   assert.equal(resolve({}, { description: ["field-summary"] }).title, "テンプレート");
   assert.throws(() => resolve({}, { title: ["field-cover"] }), /型が一致しません|head に結び付ける/u);
@@ -126,6 +133,34 @@ test("CMS page projection filters single selects and resolves only approved asse
   const invalid = structuredClone(bindings);
   invalid.lists[0].fields[0].fieldId = "field-missing";
   assert.throws(() => resolveCmsPageBindings(page, invalid, { schema: model, items: [article] }), /フィールド/u);
+});
+
+test("CMS image fields fill an empty alt with the item title and keep authored or decorative alt text", () => {
+  const model = schema(), pageId = "articles", cover = { provider: "cms-fixture", id: "cover-1" };
+  const item = (id, values) => parseCmsItemRevision({ ...post, itemId: id, siteId, schemaRevision: model.schemaRevision, revision: "rev-" + id,
+    values: { "field-title": "  鎌倉の\n記事 ", "field-slug": id, ...values } }, model);
+  const page = parsePageDocument({ schemaVersion: 1, siteId, pageId, locale, revision: 1, title: "Stories", tokens: {}, body: [
+    { type: "element", tag: "article", id: "story", children: [
+      { type: "element", tag: "img", id: "story-cover", attrs: { src: "/fallback.png", alt: "" }, children: [] },
+      { type: "element", tag: "img", id: "story-badge", attrs: { src: "/badge.svg", alt: "" }, children: [] },
+      { type: "element", tag: "img", id: "story-named", attrs: { src: "/named.png", alt: "作者が書いた説明" }, children: [] }
+    ] }
+  ] });
+  const bindings = { schemaVersion: 1, siteId, pageId, locale, lists: [{ templateNodeId: "story", collectionId: "posts", limit: 10, fields: [
+    { nodeId: "story-cover", target: "image", fieldId: "field-cover" }, { nodeId: "story-named", target: "image", fieldId: "field-cover" }
+  ] }] };
+  const projected = resolveCmsPageBindings(page, bindings, { schema: model, items: [item("with-cover", { "field-cover": cover }), item("without-cover", {})] });
+  const alts = projected.body.map((card) => card.children.map((image) => image.attrs.alt));
+  assert.deepEqual(alts, [["鎌倉の 記事", "", "作者が書いた説明"], ["", "", "作者が書いた説明"]],
+    "only a bound image with a value takes the title; decorative images and authored alt text stay as they are");
+
+  // alt の結び付けが画像の後にあっても、すべての結び付けの後で判定する。値のある alt はそのまま。
+  const ordered = structuredClone(bindings);
+  ordered.lists[0].fields.push({ nodeId: "story-cover", target: "attribute", attribute: "alt", fieldId: "field-summary" });
+  const altFrom = (summary) => resolveCmsPageBindings(page, ordered, { schema: model,
+    items: [item("ordered", { "field-cover": cover, "field-summary": summary })] }).body[0].children[0].attrs.alt;
+  assert.equal(altFrom(""), "鎌倉の 記事");
+  assert.equal(altFrom("写真の説明"), "写真の説明");
 });
 
 test("CMS list more keeps the first page visible and puts the remaining cards in an accessible disclosure", () => {
@@ -1143,4 +1178,31 @@ test("CMS bindings hide the bound element or a scoped ancestor when the value is
   assert.throws(() => resolveCmsPageBindings(page, inList, { schema: model, items }), /祖先の要素が無効/u, "the template root is not allowed");
   inList.lists[0].fields[1].hideWhenEmpty = false;
   assert.throws(() => parseCmsPageBindings(inList, page));
+});
+
+test("CMS list cards show the beginning of the body when the subtitle is empty", () => {
+  const model = parseCmsSchema({ contractVersion: 2, siteId, schemaRevision: "schema-1", retiredFields: [],
+    collections: [definition({ ...postsDefinition(), subtitleField: "summary" }), definition(tagsDefinition())] });
+  const card = (itemId, values) => parseCmsItemRevision({ ...post, itemId, siteId, schemaRevision: model.schemaRevision, revision: "rev-" + itemId,
+    values: { "field-title": itemId, "field-slug": itemId, ...values } }, model);
+  const page = parsePageDocument({ schemaVersion: 1, siteId, pageId: "articles", locale, revision: 1, title: "Articles", tokens: {}, body: [
+    { type: "element", tag: "article", id: "card", children: [{ type: "element", tag: "p", id: "card-summary", children: [{ type: "text", text: "抜粋" }] }] }
+  ] });
+  const bindings = { schemaVersion: 1, siteId, pageId: "articles", locale, lists: [{ templateNodeId: "card", collectionId: "posts", limit: 6,
+    order: { fieldId: "field-slug", direction: "asc" }, fields: [{ nodeId: "card-summary", target: "text", fieldId: "field-summary" }] }] };
+  const projected = resolveCmsPageBindings(page, bindings, { schema: model, items: [
+    card("a-written", { "field-summary": "書いた要約", "field-body": "<p>本文A</p>" }),
+    card("b-empty", { "field-summary": "", "field-body": "<p>本文の<strong>冒頭</strong>です。</p>" }),
+    card("c-nothing", { "field-summary": "" })
+  ] }, { richTextText: (value) => value.replace(/<[^>]+>/gu, "") });
+  assert.deepEqual(projected.body.map((node) => node.children[0].children.map(({ text }) => text).join("")),
+    ["書いた要約", "本文の冒頭です。", ""]);
+  // 空の副題を隠すカードでも、本文の冒頭で補った値があれば出す。
+  const hiding = structuredClone(bindings);
+  hiding.lists[0].fields[0].hideWhenEmpty = true;
+  const hidden = resolveCmsPageBindings(page, hiding, { schema: model, items: [
+    card("b-empty", { "field-summary": "", "field-body": "<p>本文の冒頭です。</p>" }), card("c-nothing", { "field-summary": "" })
+  ] }, { richTextText: (value) => value.replace(/<[^>]+>/gu, "") });
+  assert.deepEqual(hidden.body.map((node) => node.children.map((child) => child.children.map(({ text }) => text).join(""))),
+    [["本文の冒頭です。"], []]);
 });

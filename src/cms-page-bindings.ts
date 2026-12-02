@@ -380,7 +380,9 @@ type DetailSelection = { readonly slug: string } | { readonly itemId: string };
 /** richText の値を要素へ変える処理は、HTML の解析と許可する要素を持つ host が渡します。ID は `newId` で作ります。 */
 export type CmsRichTextProjection = (value: string, newId: () => string) => PageNode[];
 type ProjectionOptions = { readonly detail?: DetailSelection; readonly blocks?: BlockContracts; readonly page?: PageParseOptions;
-  readonly richText?: CmsRichTextProjection; readonly listItemRevisions?: readonly Pick<CmsItemRevision, "collectionId" | "itemId" | "revision">[] };
+  readonly richText?: CmsRichTextProjection;
+  /** richText の値の文字だけ。本文の冒頭の抜粋に使う。無ければ長文の field から抜粋する。 */
+  readonly richTextText?: (value: string) => string; readonly listItemRevisions?: readonly Pick<CmsItemRevision, "collectionId" | "itemId" | "revision">[] };
 
 function listItems(list: CmsPageListBinding, items: readonly CmsItemRevision[], schema: CmsSchema, current?: CmsItemRevision): CmsItemRevision[] {
   const { filter } = list;
@@ -456,6 +458,13 @@ function clip(value: string, max: number): string {
   for (const character of value) { if (result.length + character.length > max) break; result += character; }
   return result;
 }
+/** 検索結果とカードに出す説明の長さ。旧サイトと同じく約120字で切り、切ったことを「…」で示す。 */
+const SUMMARY_LENGTH = 120;
+function summary(value: string): string {
+  const line = oneLine(value);
+  const clipped = clip(line, SUMMARY_LENGTH);
+  return clipped === line ? line : clip(line, SUMMARY_LENGTH - 1).trimEnd() + "…";
+}
 /** 項目の値から head の title・description・OG 画像を選ぶ。配列の先頭から、最初の空でない値を使う。 */
 function seoHead(seo: CmsPageDetailSeo, item: CmsItemRevision): { title?: string; description?: string; image?: AssetReference } {
   const text = (ids: readonly string[] | undefined) => {
@@ -473,7 +482,7 @@ function seoHead(seo: CmsPageDetailSeo, item: CmsItemRevision): { title?: string
     if (value !== null && value !== undefined && value !== "") { image = parseAssetReference(value, "$binding.seoImage"); break; }
   }
   return { ...(title ? { title: clip(title.index > 0 && seo.titleSuffix ? title.line + seo.titleSuffix : title.line, 300) } : {}),
-    ...(description ? { description: clip(description.line, 500) } : {}), ...(image ? { image } : {}) };
+    ...(description ? { description: summary(description.line) } : {}), ...(image ? { image } : {}) };
 }
 
 /** Composes renderer input using only the supplied release, or the individually authorized preview revisions. */
@@ -494,6 +503,11 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
   const listItemsSource = listItemRevisions?.map(({ collectionId, itemId, revision }) => items.find((item) => item.collectionId === collectionId
     && item.itemId === itemId && item.revision === revision) ?? fail("$bindings.listItemRevisions", "CMS item scope mismatch")) ?? items;
   const fieldTypes = new Map(schema.collections.flatMap((collection) => collection.fields.map((field) => [`${collection.id}/${field.fieldId}`, field.type] as const)));
+  const titleFields = new Map(schema.collections.map((collection) => [collection.id, collection.titleField] as const));
+  const itemTitle = (item: CmsItemRevision) => {
+    const value = item.values[titleFields.get(item.collectionId) ?? ""];
+    return typeof value === "string" ? clip(oneLine(value), 300) : "";
+  };
   const itemsByKey = new Map(items.map((item) => [cmsItemKey(item), item] as const));
   const referencedItems = (item: CmsItemRevision, reference: CmsPageReferenceListBinding): CmsItemRevision[] => {
     const parent = schema.collections.find(({ id }) => id === item.collectionId);
@@ -529,6 +543,35 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
   function richText(value: string): PageNode[] {
     return options.richText ? options.richText(value, newId) : fail("$bindings", "CMS rich-text binding requires a rich-text projection");
   }
+  /** 本文の冒頭の抜粋。本文は最初の richText、無ければ副題以外の最初の長文。 */
+  const excerpts = new Map<CmsItemRevision, string>();
+  function excerpt(item: CmsItemRevision): string {
+    const known = excerpts.get(item);
+    if (known !== undefined) return known;
+    const text = itemExcerpt(item);
+    excerpts.set(item, text);
+    return text;
+  }
+  function itemExcerpt(item: CmsItemRevision): string {
+    const collection = schema.collections.find(({ id }) => id === item.collectionId);
+    const fields = [...collection?.fields.filter(({ type }) => type === "richText") ?? [],
+      ...collection?.fields.filter(({ type, fieldId }) => type === "longText" && fieldId !== collection.subtitleField) ?? []];
+    for (const { fieldId, type } of fields) {
+      const value = item.values[fieldId];
+      if (typeof value !== "string" || !value) continue;
+      const text = type === "richText" ? options.richTextText?.(value) ?? "" : value;
+      if (oneLine(text)) return summary(text);
+    }
+    return "";
+  }
+  /** カードの副題が空なら、本文の冒頭を出す。 */
+  function cardItem(item: CmsItemRevision, binding: CmsPageFieldBinding): CmsItemRevision {
+    const value = item.values[binding.fieldId];
+    if (binding.target !== "text" || typeof value === "string" && oneLine(value)
+      || schema.collections.find(({ id }) => id === item.collectionId)?.subtitleField !== binding.fieldId) return item;
+    const text = excerpt(item);
+    return text ? { ...item, values: { ...item.values, [binding.fieldId]: text } } : item;
+  }
   function textNodes(value: string): PageNode[] {
     const lines = value.replace(/\r\n?/gu, "\n").split("\n");
     count += lines.length - 1;
@@ -554,14 +597,27 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
         copy.interaction = { type: "carousel", binding: remapCarouselBinding(copy.interaction.binding, (id) => repeated.get(id) ?? id) };
       }
     }
-    if (item) for (const binding of fields) if (binding.nodeId === node.id) applyMapping(copy, binding, item, richText, textNodes,
-      fieldTypes.get(`${item.collectionId}/${binding.fieldId}`) === "longText");
+    if (item) {
+      let boundImage = false;
+      for (const binding of fields) if (binding.nodeId === node.id) {
+        const source = repeated ? cardItem(item, binding) : item;
+        applyMapping(copy, binding, source, richText, textNodes, fieldTypes.get(`${item.collectionId}/${binding.fieldId}`) === "longText");
+        if (binding.target === "image" && !emptyValue(source.values[binding.fieldId])) boundImage = true;
+      }
+      // CMS の画像 field の画像は内容の画像なので、すべての結び付けの後で alt が空なら項目の題名を使う。
+      // 装飾の画像は CMS に結び付けず alt="" のまま。
+      if (boundImage && copy.tag === "img" && !copy.attrs?.alt) {
+        const title = itemTitle(item);
+        if (title) copy.attrs = { ...copy.attrs, alt: title };
+      }
+    }
     return copy;
   }
   function project(nodes: readonly PageNode[], item: CmsItemRevision | undefined, fields: readonly CmsPageFieldBinding[], repeated: Map<string, string> | undefined,
     references: readonly CmsPageReferenceListBinding[] | undefined, parent?: ElementNode): PageNode[] {
-    // 値が空の結び付けが指す要素（または祖先）は出さない。
-    const hidden = item ? new Set(fields.flatMap((binding) => binding.hideWhenEmpty !== undefined && emptyValue(item.values[binding.fieldId])
+    // 値が空の結び付けが指す要素（または祖先）は出さない。カードの副題は、本文の冒頭で補った値で判定する。
+    const hidden = item ? new Set(fields.flatMap((binding) => binding.hideWhenEmpty !== undefined
+      && emptyValue((repeated ? cardItem(item, binding) : item).values[binding.fieldId])
       ? [binding.hideWhenEmpty === true ? binding.nodeId : binding.hideWhenEmpty] : [])) : undefined;
     return nodes.flatMap((node, index) => {
       if (hidden?.size && node.type === "element" && hidden.has(node.id)) return [];
@@ -612,7 +668,12 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
   }
   const body = project(page.body, detailItem, detail?.fields ?? [], undefined, detail?.references);
   const head = detail?.seo && detailItem ? seoHead(detail.seo, detailItem) : {};
-  const meta = head.description !== undefined || head.image ? { ...page.meta, ...(head.description === undefined ? {} : { description: head.description }),
+  // 詳細の説明は項目の値、無ければ本文の冒頭。テンプレートのページ自身の説明は項目の説明に使わない。
+  const description = detailItem ? head.description ?? (excerpt(detailItem) || undefined) : head.description;
+  const { description: _templateDescription, ...pageMeta } = page.meta ?? {};
+  const projectedMeta = detailItem || head.image ? { ...(detailItem ? pageMeta : page.meta), ...(description === undefined ? {} : { description }),
     ...(head.image ? { ogImage: { asset: head.image, alt: clip(oneLine(head.title ?? page.title), 300) } } : {}) } : page.meta;
-  return parsePageDocument({ ...page, ...(head.title === undefined ? {} : { title: head.title }), ...(meta ? { meta } : {}), body }, options.blocks, options.page);
+  const meta = projectedMeta && Object.keys(projectedMeta).length ? projectedMeta : undefined;
+  const { meta: _pageMeta, ...document } = page;
+  return parsePageDocument({ ...document, ...(head.title === undefined ? {} : { title: head.title }), ...(meta ? { meta } : {}), body }, options.blocks, options.page);
 }

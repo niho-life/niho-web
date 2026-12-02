@@ -83,14 +83,15 @@ function siteStyled() {
   return { page, adapter: { readSiteSettings: async () => ({ settings: structuredClone(settings), version: "s1" }), saveSiteSettings: async () => { throw new Error("not used"); } } };
 }
 
-test("canvas text is committed by ⌘Enter or leaving the element and cancelled by Esc, with no finish-only button", async () => {
+test("canvas text is committed by ⌘Enter, Esc or leaving the element, with a visible hint and no finish-only button", async () => {
   const app = await setup();
   try {
     let heading = await canvasEvent("h1", "dblclick");
     assert.equal(heading.contentEditable, "true");
     const toolbar = frame().contentDocument.querySelector(".nw-text-toolbar");
     assert.ok(toolbar); assert.equal([...toolbar.querySelectorAll("button")].map((node) => node.textContent).includes("完了"), false, "no finish button");
-    assert.match(toolbar.getAttribute("title"), /⌘Enter/); assert.match(toolbar.textContent, /Esc で取り消し/);
+    assert.match(toolbar.getAttribute("title"), /⌘Enter/);
+    assert.equal(toolbar.querySelector(".nw-text-hint")?.textContent, "Esc で確定・⌘Z で取り消し", "the hint is visible, not only a tooltip");
     heading.firstChild.textContent = "直接編集した見出し";
     heading = await canvasEvent("h1", "keydown", { key: "Enter", metaKey: true });
     // jsdom は contentEditable を反映属性として実装しないため、属性とツールバーの有無で判定する。
@@ -98,35 +99,35 @@ test("canvas text is committed by ⌘Enter or leaving the element and cancelled 
     assert.equal(editing(), false, "⌘Enter commits and leaves editing");
     assert.equal(tabs()[0], "テキスト"); await editorTab("テキスト");
     assert.equal(input("テキスト", right()).value, "直接編集した見出し");
-    heading = await canvasEvent("h1", "dblclick"); assert.equal(editing(), true); heading.firstChild.textContent = "捨てる変更";
+    heading = await canvasEvent("h1", "dblclick"); assert.equal(editing(), true); heading.firstChild.textContent = "Esc で確定した見出し";
     heading = await canvasEvent("h1", "keydown", { key: "Escape" });
-    assert.equal(editing(), false); assert.equal(heading.textContent, "直接編集した見出し", "Esc restores the committed text");
-    assert.equal(input("テキスト", right()).value, "直接編集した見出し");
+    assert.equal(editing(), false); assert.equal(heading.textContent, "Esc で確定した見出し", "Esc keeps the typed text (#678)");
+    assert.equal(input("テキスト", right()).value, "Esc で確定した見出し");
+    await click(button("元に戻す"));
+    assert.equal(frame().contentDocument.querySelector("h1").textContent, "直接編集した見出し", "undo cancels the committed edit");
     heading = await canvasEvent("h1", "dblclick"); heading.firstChild.textContent = "枠の外で確定";
     await act(async () => heading.dispatchEvent(new (frame().contentWindow.FocusEvent)("focusout", { bubbles: true }))); await flush();
     assert.equal(input("テキスト", right()).value, "枠の外で確定", "leaving the element commits like STUDIO");
   } finally { await app.cleanup(); }
 });
 
-test("a canvas text edit that was cancelled, redone and undone leaves the canvas matching the draft", async () => {
+test("a canvas text edit committed by Esc is recorded once and undo leaves the canvas matching the draft", async () => {
   const app = await setup();
   try {
     const original = fixture.body[0].children[0].children[0].text;
-    let heading = await canvasEvent("h1", "dblclick"); heading.firstChild.textContent = "取り消す変更";
-    // ブラウザは contenteditable を外すと blur を送る。取り消しの途中で、その blur が確定にならないことも確かめる。
+    let heading = await canvasEvent("h1", "dblclick"); heading.firstChild.textContent = "Esc で確定する変更";
+    // ブラウザは contenteditable を外すと blur を送る。確定の途中のその blur で、同じ編集を二度確定しないことも確かめる。
     const removeAttribute = heading.removeAttribute.bind(heading);
     heading.removeAttribute = (name) => { removeAttribute(name); if (name === "contenteditable") heading.dispatchEvent(new (frame().contentWindow.FocusEvent)("focusout", { bubbles: true })); };
     heading = await canvasEvent("h1", "keydown", { key: "Escape" });
-    assert.equal(heading.textContent, original);
-    assert.equal(input("テキスト", right()).value, original, "Escape does not save the cancelled text");
-    heading = await canvasEvent("h1", "dblclick"); heading.firstChild.textContent = "確定する変更";
-    await act(async () => heading.dispatchEvent(new (frame().contentWindow.FocusEvent)("focusout", { bubbles: true }))); await flush();
-    assert.equal(frame().contentDocument.querySelector("h1").textContent, "確定する変更");
+    assert.equal(heading.textContent, "Esc で確定する変更");
+    assert.equal(input("テキスト", right()).value, "Esc で確定する変更");
     await click(button("元に戻す"));
-    assert.equal(frame().contentDocument.querySelector("h1").textContent, original, "undo reaches the canvas after a cancelled direct edit");
+    assert.equal(frame().contentDocument.querySelector("h1").textContent, original, "one undo reaches the original text");
     assert.equal(input("テキスト", right()).value, original);
   } finally { await app.cleanup(); }
 });
+
 
 function twoSections() {
   const page = structuredClone(fixture);
@@ -253,4 +254,42 @@ test("a name is editable and saved only after discovery enables the setting", as
     await click(button("下書き保存"));
     assert.equal(Object.hasOwn(writes[1].body[0].children[0], "name"), false);
   } finally { await enabled.cleanup(); }
+});
+
+test("the publish button shows which page and language it publishes before it is pressed (#678)", async () => {
+  const page = structuredClone(fixture);
+  const app = await setup({ document: page, adapter: {
+    listPages: async () => [{ siteId: page.siteId, pageId: page.pageId, locale: page.locale, title: "会社案内", path: "/about" }],
+    publishPageNow: async () => { throw new Error("not used"); }
+  } });
+  try {
+    const target = right().querySelector(".e-publish-target");
+    const language = new Intl.DisplayNames(["ja"], { type: "language" }).of(page.locale);
+    assert.match(language, /^日本語/u);
+    assert.equal(target?.textContent, `公開の対象: 会社案内（${language}・/about）`);
+    assert.equal(button("公開", right()).getAttribute("aria-describedby"), target.id, "the button's description names the target");
+  } finally { await app.cleanup(); }
+});
+
+test("an element's existing aria-label is editable from the settings tab (#678)", async () => {
+  const page = structuredClone(fixture);
+  page.body = [{ type: "element", id: "booking", tag: "section", attrs: { "aria-label": "予約フォーム" },
+    children: [{ type: "element", id: "booking-p", tag: "p", children: [{ type: "text", text: "Booking" }] }] }];
+  const app = await setup({ document: page });
+  try {
+    await canvasEvent('[data-nw-node="booking"]', "click");
+    await editorTab("設定");
+    const label = input("アクセシブルな名前", right());
+    assert.equal(label?.value, "予約フォーム");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value").set.call(label, "Booking form");
+      label.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+    await act(async () => label.dispatchEvent(new dom.window.FocusEvent("focusout", { bubbles: true })));
+    await flush();
+    assert.equal(frame().contentDocument.querySelector('[data-nw-node="booking"]').getAttribute("aria-label"), "Booking form");
+    await canvasEvent('[data-nw-node="booking-p"]', "click");
+    await editorTab("設定");
+    assert.equal(input("アクセシブルな名前", right()), undefined, "elements without an aria-label do not get an extra field");
+  } finally { await app.cleanup(); }
 });

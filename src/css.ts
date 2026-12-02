@@ -199,7 +199,8 @@ export function sameCanvasCssShape(previous: PageDocument, next: PageDocument): 
       }
       if (nextNode.type === "text" || previousNode.type !== nextNode.type || previousNode.id !== nextNode.id || !sameStyle(previousNode.style, nextNode.style)) return false;
       if (previousNode.type === "element" && nextNode.type === "element") {
-        if (previousNode.tag !== nextNode.tag || !sameNodes(previousNode.children, nextNode.children)) return false;
+        // 埋め込みの有無で、埋め込みの箱の既定の規則（cssForDocument）が増減する。
+        if (previousNode.tag !== nextNode.tag || !previousNode.embed !== !nextNode.embed || !sameNodes(previousNode.children, nextNode.children)) return false;
       } else if (previousNode.type === "component" && nextNode.type === "component") {
         const leftSlots = previousNode.slots ?? {}, rightSlots = nextNode.slots ?? {};
         if (!sameKeys(leftSlots, rightSlots) || Object.keys(leftSlots).some((slot) => !sameStyle(leftSlots[slot], rightSlots[slot]))) return false;
@@ -231,6 +232,9 @@ export function resolveViewportHeightUnits(css: string, viewportHeight: number):
   if (!Number.isFinite(viewportHeight) || viewportHeight <= 0) return css;
   return css.replace(/(?<![\w.-])(-?(?:\d+(?:\.\d+)?|\.\d+))(?:dvh|svh|lvh|vh)\b/g, (_match, value: string) => `${Number((Number(value) * viewportHeight / 100).toFixed(3))}px`);
 }
+function hasEmbed(nodes: readonly PageNode[]): boolean {
+  return nodes.some((node) => node.type === "element" && (!!node.embed || hasEmbed(node.children)));
+}
 /** @internal 検証済み文書と素材マップだけで利用。公開 API は必ず再検証する。 */
 export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap = {}, options: CanvasCssOptions = {}): string {
   const scope = `[data-nw-scope="${pageScope(document)}"]`;
@@ -240,6 +244,9 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
   // box sizing の規則も文書の外には出さない。
   const owner = `[data-nw-owner="${pageScope(document)}"]`;
   rules.push(`${scope}{box-sizing:border-box;${tokens}}`, `${scope} ${owner}[data-nw-node]{box-sizing:border-box;}`);
+  // 埋め込みの箱は、高さの指定が無ければ外枠の高さいっぱいに広げ、中の iframe を flex で伸ばす。
+  // :where で詳細度を 0 にし、節点に書いた display・高さが常に勝つ。
+  if (hasEmbed(document.body)) rules.push(`${scope} :where([data-nw-embed]){display:flex;flex-direction:column;height:100%}`);
   // 文字スタイルはノード規則より前に出す。selector の詳細度が同じなので、後に出るノード個別の指定が全幅で勝つ。
   const users = new Map<string, { selector: string; nodeId: string }[]>();
   (function collect(nodes: PageNode[]): void {
