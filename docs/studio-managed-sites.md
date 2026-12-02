@@ -63,13 +63,13 @@ GUI のページ操作は次のとおり。
 `GET /api/projects/{projectId}/sites/{siteId}/editor/public-settings` は `{ settings: { frameOrigins, resourceOrigins, seo }, version }` を返す。同じ URL への `POST` は `{ settings, expectedVersion }` を受け、版が古ければ 409 を返す。SEOだけを編集する `GET` / `POST /api/projects/{projectId}/sites/{siteId}/editor/seo-settings` は `{ settings, version }` を返し、同じ `public_policy_version` をCASに使う。CLI は `site-seo-read` で `{ settings, version }` を読み、編集したsnapshotを `site-seo-save --json` に渡す。古いWorkerとの互換性のため、GA4測定IDは既存public policyにも同じ値を保持する。計測を設定したサイトでは、`noindex` のページも含め、広告連携を無効にした Google tag を読み込む。GA4 を外す場合は `seo.ga4MeasurementId: null` を指定する。
 ページとCMS項目のURL redirect は `GET` / `PUT /api/projects/{projectId}/sites/{siteId}/editor/redirects` で `{ redirects, version }` を読み書きする。`PUT` は `{ redirects, expectedVersion }` を受け、redirect専用版で競合を検出する。保存全体を一つのD1 batchで置き換える。配列要素は `{ locale, fromPath, toPath }` で、転送元はサイト内で一意。パスは固定ページまたはCMS項目URLの個別パスを指定し、wildcardは使えない。GUIは追加・一覧・削除を行い、CLIは `site-redirects-read` で取得したsnapshotを `site-redirects-save --json` で保存する。ページパス変更時もredirect版を進めるので、古いsnapshotの一括保存で自動作成redirectが消えることはない。
 
-SEO settings の `robotsPolicy: "noindex"` はページの robots meta、`X-Robots-Tag`、`robots.txt`、sitemap/llmsの一覧に反映する。noindex時の `robots.txt` はクロールを許可し、ページの noindex 指示をクローラーが読めるようにする。sitemap と llms の一覧は空にする。既定OGP画像は同一hostのroot-relative URL、または `resourceOrigins` に登録したHTTPS originだけを使う。組織データは検証済みの値からJSON-LDを生成し、所有権確認タグの内容はHTML属性としてescapeして出力する。鎌倉の旧公開経路は移行完了まで従来設定を維持する。
+SEO settings の `robotsPolicy: "noindex"` はページの robots meta、`X-Robots-Tag`、`robots.txt`、sitemap/llmsの一覧に反映する。noindex時の `robots.txt` はクロールを許可し、ページの noindex 指示をクローラーが読めるようにする。sitemap と llms の一覧は空にする。既定OGP画像と任意の `favicon` は、同一hostのroot-relative URL、または `resourceOrigins` に登録したHTTPS originだけを使う。`favicon` はページの `meta.favicon` が無いページの favicon と apple-touch-icon に使い、未設定なら項目ごと省く。組織データは検証済みの値からJSON-LDを生成し、所有権確認タグの内容はHTML属性としてescapeして出力する。鎌倉の旧公開経路は移行完了まで従来設定を維持する。
 
 トップ以外の公開ページの `BreadcrumbList` は、同じ言語のホーム、URL の上位階層にある公開ページ、表示中のページを順に並べる。名前にはサイト名、ページ一覧名、CMS 詳細では項目から解決した title を使う。CMS 詳細の直上には、詳細の `basePath` にある一覧ページを使う。サイト全体を `noindex` にした検証用の公開では祖先に noindex ページも含める。通常の公開では noindex の祖先を外し、2項目以上あるときに出力する。
 
 ページの CSP には、そのページで使う承認済みリソースの origin と必要な専用 JavaScript の URL を入れる。外部画像（`srcSet`、動画の poster、favicon、OG画像を含む）と外部動画は `resourceOrigins` に登録されたものだけが HTML に出る。CMS の一覧・詳細でも、公開素材 manifest と同じ許可リストを照合する。書体は文書で指定されたファミリー名を使う。文書に書体ファイルの URL を指定する入口はなく、書体ファイルの取得は許可しない。
 
-GA4 には計測用に限定した接続先を許可する。標準操作の runtime と NIHO フォームの runtime は別々に必要なページでだけ読み込む。NIHO フォームは iframe 内で送信し、親ページの CSP は `form-action 'none'` を維持する。[ManagedEmbed の保存・公開契約](managed-embed-contract.md)
+GA4 には計測用に限定した接続先（`www.googletagmanager.com`・`*.google-analytics.com`・`analytics.google.com`・`*.analytics.google.com`）を許可する。Google タグの設定によって、送信先が `analytics.google.com` になる測定 ID がある。標準操作の runtime と NIHO フォームの runtime は別々に必要なページでだけ読み込む。NIHO フォームは iframe 内で送信し、親ページの CSP は `form-action 'none'` を維持する。[ManagedEmbed の保存・公開契約](managed-embed-contract.md)
 
 既存ページの埋め込みとカルーセルを標準描画へ移す手順は [鎌倉専用ブロックの移行](kamakura-block-migration.md)、移行元の版と素材を検証サイトへ保存する手順は [鎌倉サイトの取込](kamakura-site-import.md) を参照する。
 

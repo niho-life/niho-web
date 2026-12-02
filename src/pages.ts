@@ -181,7 +181,13 @@ export function parseSiteSettings(input: unknown): SiteSettings {
   };
 }
 
-const ogLocale = (locale: string): string => locale.replace(/^([a-z]{2,3})-([A-Za-z]{2})$/, (_, language: string, region: string) => `${language}_${region.toUpperCase()}`);
+/** Open Graph の「言語_地域」（ja → ja_JP、en → en_US）。地域を推定できない値はそのまま返す。 */
+export function openGraphLocale(locale: string): string {
+  try {
+    const { language, region } = new Intl.Locale(locale).maximize();
+    return region ? `${language}_${region}` : locale;
+  } catch { return locale; }
+}
 /**
  * ページの値が無い項目はサイト設定で補い、プレビュー・非公開・noindex では canonical を出さない。
  * 素材参照の OG 画像は assets で解決できた場合だけ出す。解決できないページの画像はサイトの画像で補い、それも無ければ og:image を出さない。
@@ -229,7 +235,7 @@ export function resolvePageMetadata(input: {
       ...(description === undefined ? {} : { description }),
       ...(url ? { url } : {}),
       ...(site ? { siteName: site.title } : {}),
-      locale: ogLocale(locale),
+      locale: openGraphLocale(locale),
       ...(image ? { image } : {})
     },
     ...(icon === undefined ? {} : { icon: absolute(icon) }),
@@ -278,7 +284,7 @@ export function renderPageHead(metadata: PageMetadata): string {
     meta("name", "twitter:card", "summary_large_image");
   }
   const icon = href(source.icon, "$.metadata.icon", false);
-  if (icon) tags.push(`<link rel="icon" href="${escapeHtml(icon)}">`);
+  if (icon) tags.push(`<link rel="icon" href="${escapeHtml(icon)}">`, `<link rel="apple-touch-icon" href="${escapeHtml(icon)}">`);
   return tags.join("\n");
 }
 

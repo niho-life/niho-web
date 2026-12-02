@@ -5,7 +5,7 @@ import { assetKey, collectAssetReferences, type ResolvedAsset } from "../src/ass
 import type { CmsPublicAsset } from "../src/cms-v2.js";
 import { isSafePublicUrl } from "../src/validation-utils.js";
 import { MANAGED_EMBED_REF, managedEmbedContract, registeredNihoEmbed, type ManagedPublicPolicy } from "./managed-embed-contract.js";
-import { kamakuraImageUrl, kamakuraResponsiveImageSrcSet, kamakuraResponsiveImageUrl, studioImageSrcSet } from "./kamakura-public-images.js";
+import { kamakuraOgImageUrl, kamakuraResponsiveImageSrcSet, kamakuraResponsiveImageUrl, studioImageSrcSet } from "./kamakura-public-images.js";
 import type { ManagedD1 } from "./managed-sites.js";
 
 declare const __PUBLIC_NIHO_EMBEDS_PATH__: string;
@@ -45,6 +45,8 @@ export async function resolvePublishedEmbeds(db: ManagedD1, document: PageDocume
 
 const GOOGLE_TAG = "https://www.googletagmanager.com";
 const ANALYTICS = "https://*.google-analytics.com";
+// Google タグの設定によっては、GA4 の送信先が analytics.google.com（地域別のサブドメインを含む）になる。
+const ANALYTICS_COLLECT = ["https://analytics.google.com", "https://*.analytics.google.com"];
 
 async function ga4PublicTag(measurementId: string | null) {
   if (!measurementId) return null;
@@ -54,7 +56,7 @@ async function ga4PublicTag(measurementId: string | null) {
     scripts: `<script>${source}</script><script async src="${GOOGLE_TAG}/gtag/js?id=${measurementId}"></script>`,
     scriptSources: [`'sha256-${btoa(String.fromCharCode(...new Uint8Array(digest)))}'`, GOOGLE_TAG],
     imageSources: [GOOGLE_TAG, ANALYTICS],
-    connectSources: [GOOGLE_TAG, ANALYTICS]
+    connectSources: [GOOGLE_TAG, ANALYTICS, ...ANALYTICS_COLLECT]
   };
 }
 
@@ -210,6 +212,9 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
   const faviconSource = resource(meta?.favicon);
   if (faviconSource) images.add(faviconSource);
   else if (meta) delete meta.favicon;
+  // ページに favicon が無ければ、サイトの favicon を描画時に使う（managedSiteMetadata）。
+  const siteFaviconSource = faviconSource ? undefined : resource(policy.seo.favicon);
+  if (siteFaviconSource) images.add(siteFaviconSource);
   const defaultOgSource = resource(policy.seo.defaultOgImage);
   if (defaultOgSource) images.add(defaultOgSource);
   if (meta?.ogImage && "src" in meta.ogImage) {
@@ -217,7 +222,7 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
     if (!source) delete meta.ogImage;
     else {
       images.add(source);
-      meta.ogImage = { ...meta.ogImage, src: kamakuraImageUrl(meta.ogImage.src, 1200) };
+      meta.ogImage = { ...meta.ogImage, src: kamakuraOgImageUrl(meta.ogImage.src) };
     }
   }
   const rendered = { ...document, body, ...(meta && { meta }) };
@@ -227,7 +232,7 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
     const source = resource(asset?.url);
     if (!asset || !source) continue;
     const optimized = target === "video" ? null : target === "ogImage"
-      ? kamakuraImageUrl(asset.url, 1200) : kamakuraResponsiveImageUrl(asset.url);
+      ? kamakuraOgImageUrl(asset.url) : kamakuraResponsiveImageUrl(asset.url);
     assets[key] = { src: optimized ?? asset.url, ...(asset.width === null ? {} : { width: asset.width }), ...(asset.height === null ? {} : { height: asset.height }) };
     if (target === "video") media.add(source);
     else if (target !== "ogImage") images.add(source);
