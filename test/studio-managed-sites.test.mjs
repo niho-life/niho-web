@@ -479,6 +479,36 @@ test("Studio upload sizes are looked up by their public URL and by their site pa
   assert.deepEqual(await studioAssetDimensions(db, "site", undefined), []);
 });
 
+test("published image sizes follow the node width and lazy images use auto sizes", () => {
+  const media = "https://kamakura-media.niho.life";
+  const image = (id, style, attrs = {}) => ({ type: "element", id, tag: "img", attrs: { src: `${media}/studio/${id}.jpg`, alt: id, ...attrs }, ...(style ? { style } : {}), children: [] });
+  const document = { schemaVersion: 1, siteId: "kamakura", pageId: "home", locale: "ja", revision: 1, title: "画像", tokens: {}, body: [
+    { type: "element", id: "main", tag: "main", children: [
+      image("hero", { base: { width: "100%" }, responsive: [{ minWidth: 841, declarations: { width: 800 } }, { minWidth: 992, declarations: { width: "960px" } }] }),
+      image("card", { base: { width: 327 } }),
+      { type: "element", id: "art", tag: "picture", children: [
+        { type: "element", id: "art-mobile", tag: "source", attrs: { media: "(max-width: 480px)", srcSet: `${media}/studio/art-mobile.webp` }, children: [] },
+        image("art-image")
+      ] }
+    ] }
+  ] };
+  const policy = emptyManagedPublicPolicy();
+  policy.resourceOrigins = [media];
+  const plan = planManagedPublicRender(document, policy, "https://site.example.test", [], [], undefined,
+    new Map([[`${media}/studio/art-mobile.webp`, { width: 1000, height: 600 }]]));
+  assert.equal(plan.imageHints.hero.sizes, "(min-width:992px) 960px, (min-width:841px) 800px, 100vw", "the first image's sizes come from its px widths");
+  assert.equal(plan.imageHints.card.sizes, "auto, 327px");
+  assert.equal(plan.imageHints["art-image"].sizes, "auto, 100vw");
+  assert.deepEqual(plan.imageHints["art-mobile"], {
+    srcSet: [320, 640, 960, 1000].map((width) => `${media}/cdn-cgi/image/width=${width},format=auto/studio/art-mobile.webp ${width}w`).join(", "),
+    sizes: "auto, 100vw" }, "a picture source gets transformed candidates and the image's sizes");
+  const html = renderPageToHtml(plan.document, managedPublicBlocks, { imageHints: plan.imageHints });
+  const source = new JSDOM(html).window.document.querySelector('[data-nw-node="art-mobile"]');
+  assert.match(source.getAttribute("srcset"), /width=320,format=auto\/studio\/art-mobile\.webp 320w/u);
+  assert.equal(source.getAttribute("sizes"), "auto, 100vw");
+  assert.equal(source.getAttribute("media"), "(max-width: 480px)");
+});
+
 test("published Kamakura images select a request-sized version and negotiated modern format", async () => {
   const mediaOrigin = "https://kamakura-media.niho.life", reference = { provider: "kamakura-source", id: "cover" };
   const mediaUrl = `${mediaOrigin}/uploads/cover.jpg`, assetUrl = `${mediaOrigin}/uploads/asset.webp`;
@@ -514,7 +544,7 @@ test("published Kamakura images select a request-sized version and negotiated mo
   assert.equal(assetImage?.hasAttribute("loading"), false);
   assert.equal(urlImage?.getAttribute("src"), `${mediaOrigin}/cdn-cgi/image/width=auto,format=auto/uploads/cover.jpg`);
   assert.equal(urlImage?.getAttribute("srcset"), [320, 640, 960, 1280, 1920, 2560].map((width) => `${mediaOrigin}/cdn-cgi/image/width=${width},format=auto/uploads/cover.jpg ${width}w`).join(", "));
-  assert.equal(urlImage?.getAttribute("sizes"), "100vw");
+  assert.equal(urlImage?.getAttribute("sizes"), "auto, 100vw", "lazy images let the browser use the laid-out width");
   assert.equal(urlImage?.getAttribute("loading"), "lazy");
   assert.equal(urlImage?.getAttribute("decoding"), "async");
   assert.equal(rendered.querySelector('[data-nw-node="gif-image"]')?.getAttribute("src"), `${mediaOrigin}/uploads/animated.gif`);
