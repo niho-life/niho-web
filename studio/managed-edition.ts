@@ -74,15 +74,24 @@ async function legacyEditionFromD1(db: ManagedD1, siteId: string, pointer: Publi
   // 旧形式の分岐。鎌倉の本番 Site で全量を1回公開して新形式にした後に削除する。
   const cmsReleases = new Map(Object.entries(manifest.cmsReleases ?? await d1CmsReleases(db, siteId)));
   const siteStylesVersion = manifest.siteStylesVersion ?? "initial";
-  const result = await db.prepare(`SELECT mp.page_id, mp.locale, mp.path, mp.visibility, mp.published_revision,
+  // 公開記録は、D1 が今指す最新の記録ではなく、この manifest の時点の記録を使う（復元で古い manifest に戻したときも同じ版になる）。
+  // この manifest で書いた記録を優先し、無ければ manifest を作った時刻までの最新の記録。
+  const createdAt = Date.parse(manifest.createdAt);
+  const manifestTime = Number.isFinite(createdAt) ? Math.floor(createdAt / 1000) : Number.MAX_SAFE_INTEGER;
+  const result = await db.prepare(`SELECT mp.page_id, mp.locale, mp.path, mp.visibility,
+      COALESCE(publication.source_revision, mp.published_revision) AS published_revision,
       publication.published_path, publication.cms_release_id,
       (publication.id IS NOT NULL AND published_version.bindings_json IS NOT NULL AND publication.artifact_key IS NULL) AS published_empty_template
     FROM managed_pages AS mp
-    LEFT JOIN managed_page_publications AS publication ON publication.id = mp.published_publication_id
-      AND publication.site_id = mp.site_id AND publication.page_id = mp.page_id AND publication.locale = mp.locale
+    LEFT JOIN managed_page_publications AS publication ON publication.id = (
+      SELECT candidate.id FROM managed_page_publications AS candidate
+      WHERE candidate.site_id = mp.site_id AND candidate.page_id = mp.page_id AND candidate.locale = mp.locale
+        AND (candidate.manifest_key IS ?2 OR candidate.created_at <= ?3)
+      ORDER BY candidate.manifest_key IS ?2 DESC, candidate.created_at DESC, candidate.rowid DESC LIMIT 1)
     LEFT JOIN managed_page_versions AS published_version ON published_version.site_id = mp.site_id AND published_version.page_id = mp.page_id
-      AND published_version.locale = mp.locale AND published_version.revision = mp.published_revision
-    WHERE mp.site_id = ?1 AND mp.published_revision IS NOT NULL`).bind(siteId).all<LegacyPageRow>();
+      AND published_version.locale = mp.locale AND published_version.revision = publication.source_revision
+    WHERE mp.site_id = ?1 AND (mp.published_revision IS NOT NULL OR publication.id IS NOT NULL)`)
+    .bind(siteId, pointer.manifestKey, manifestTime).all<LegacyPageRow>();
   if (!result.success || !result.results) throw new Error("legacy publication page lookup failed");
   const routes = new Map(manifest.routes.map((route) => [editionPageKey(route.pageId, route.locale), route]));
   const releaseIds = new Set(cmsReleases.values());

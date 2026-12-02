@@ -4531,6 +4531,14 @@ testWithD1("the published manifest lists every public page, and an old manifest 
   const lookup = (path) => h.fetch(`${PUBLIC_ORIGIN}/s/${slug}${path}`, { headers: { "Cache-Control": "no-cache" } });
   assert.match(await (await lookup("/articles/first")).text(), /First article/u);
   assert.equal(manifest().pages.find(({ pageId }) => pageId === template.pageId).cmsReleaseId, release);
+
+  // 一覧を持たない旧形式の manifest へ戻すと、空の詳細テンプレートは、D1 の最新の公開記録ではなく、その manifest の時点の記録で読む。
+  const { pages: _publishedPages, ...oldFormat } = published;
+  h.objects.set(servingKey, JSON.stringify(oldFormat));
+  h.sqlite.prepare("UPDATE managed_site_publication_state SET manifest_key = ? WHERE site_id = ?").run(servingKey, site.siteId);
+  const rolledBack = await readPublishedEdition(store, site.siteId);
+  assert.deepEqual(rolledBack.pages.get(`${template.pageId}\u0000ja`), templatePage,
+    "the template keeps the release recorded with the old manifest after a later CMS release");
 });
 
 testWithD1("publish --changed keeps CMS generation and publish-grant fences when pages are unchanged", async (t) => {
