@@ -88,12 +88,13 @@ export const pageCmsBindingsSchema = nullable(obj({
   schemaVersion: { const: 1 }, siteId: id, pageId: id, locale: text,
   lists: list(obj({ templateNodeId: id, collectionId: cmsIdentifier, fields: cmsFieldBindings,
     limit: { type: "integer", minimum: 1, maximum: 25 } }, {
-    more: { const: true }, filter: either(obj({ fieldId: cmsIdentifier, equals: text }), obj({ fieldId: cmsIdentifier, includes: cmsListIncludes })),
+    more: { const: true }, noindexWhenEmpty: { const: true }, filter: either(obj({ fieldId: cmsIdentifier, equals: text }), obj({ fieldId: cmsIdentifier, includes: cmsListIncludes })),
     excludeCurrent: { const: true }, order: obj({ fieldId: cmsIdentifier, direction: valuesOf(["asc", "desc"]) }), references: cmsReferenceBindings
   }), 0, 12)
 }, { detail: obj({ collectionId: cmsIdentifier, slugFieldId: cmsIdentifier, fields: cmsFieldBindings }, { basePath: text, references: cmsReferenceBindings,
   filter: either(obj({ fieldId: cmsIdentifier, includes: cmsIdentifier }), obj({ fieldId: cmsIdentifier, excludes: cmsIdentifier })),
-  seo: obj({}, { title: list(cmsIdentifier, 1, 4), titleSuffix: { type: "string", minLength: 1, maxLength: 60 }, description: list(cmsIdentifier, 1, 4), image: list(cmsIdentifier, 1, 4),
+  seo: obj({}, { title: list(cmsIdentifier, 1, 4), titleSuffix: { type: "string", minLength: 1, maxLength: 60 }, titleFormat: { type: "string", minLength: 7, maxLength: 120, pattern: "\\{value\\}" },
+    description: list(cmsIdentifier, 1, 4), descriptionFormat: { type: "string", minLength: 7, maxLength: 300, pattern: "\\{value\\}" }, image: list(cmsIdentifier, 1, 4),
     datePublished: list(cmsIdentifier, 1, 4), dateModified: list(cmsIdentifier, 1, 4),
     author: obj({ fieldId: cmsIdentifier }, { organization: obj({ fieldId: cmsIdentifier, includes: cmsIdentifier }) }) }) }) }));
 const breakpoint = either(constant("base"), widthSchema);
