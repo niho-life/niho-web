@@ -46,7 +46,7 @@ function failureMessage(error: unknown) {
   if (error.explanation) return error.explanation;
   if (error.status === 401) return "セッションが切れました。ページを読み込み直してください。";
   if (error.status === 403) return "この操作を行う権限がありません。";
-  if (error.status === 409) return "編集中に内容が更新されました。一覧を更新して操作をやり直してください。";
+  if (error.status === 409) return "編集中に内容が更新されました。画面を読み込み直して、操作をやり直してください。";
   return "操作が完了しませんでした。内容を確認して再度お試しください。";
 }
 
@@ -89,6 +89,9 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
   const [references, setReferences] = useState<Readonly<Record<string, ReferenceCandidates>>>({});
   const [publishing, setPublishing] = useState<"publish" | "withdraw" | null>(null);
   const [pendingRelease, setPendingRelease] = useState<PendingRelease | null>(null);
+  /** 予約は「公開する」の横の ▾ から開く（STUDIO と同じく常には出さない。#678）。 */
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [definitionOpen, setDefinitionOpen] = useState(false);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [showTranslation, setShowTranslation] = useState(false);
   const [at, setAt] = useState("");
@@ -112,6 +115,8 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
   /** 反映待ちの公開が終わったとき、そのとき開いている一覧と項目だけを読み直す。 */
   const view = useRef({ collectionId, deleted, itemId: item?.itemId ?? null, dirty });
   view.current = { collectionId, deleted, itemId: item?.itemId ?? null, dirty };
+  const itemRevision = useRef<string | null>(null);
+  itemRevision.current = item?.revision ?? null;
   const editableSchema = schemaDraft ?? settings?.schema ?? null;
   const editableCollection = editableSchema?.collections.find(({ id }) => id === schemaCollectionId)
     ?? editableSchema?.collections.find(({ id }) => id === collectionId) ?? editableSchema?.collections[0];
@@ -182,6 +187,31 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
     return () => controller.abort();
   }, [base]);
 
+  // 「一覧を更新」は置かず、画面に戻ったときに一覧と状態を読み直す（開いている項目の入力は書き換えない。#678）。
+  useEffect(() => {
+    let last = 0;
+    const onReturn = () => {
+      if (document.visibilityState === "hidden" || Date.now() - last < 5_000) return;
+      last = Date.now();
+      const shown = view.current;
+      void (async () => {
+        try {
+          await Promise.all([loadSettings(), loadList(shown.collectionId, shown.deleted)]);
+          if (shown.itemId && view.current.itemId === shown.itemId) {
+            const read = await call<ItemRead>("cms.items.read", { collectionId: shown.collectionId, itemId: shown.itemId });
+            if (view.current.itemId !== shown.itemId) return;
+            setItemStatus(read.summary);
+            // 保存していない入力が無ければ、ほかの人が保存した内容に合わせる。
+            if (!view.current.dirty && read.item.revision !== itemRevision.current) showItemKeepingFeedback(read.item, read.summary);
+          }
+        } catch { /* 表示の更新だけ。操作のときにもう一度読む。 */ }
+      })();
+    };
+    window.addEventListener("focus", onReturn);
+    document.addEventListener("visibilitychange", onReturn);
+    return () => { window.removeEventListener("focus", onReturn); document.removeEventListener("visibilitychange", onReturn); };
+  }, [base]);
+
   useEffect(() => {
     if (!item || !currentCollection) return;
     for (const field of currentCollection.fields) {
@@ -201,7 +231,7 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
       if (controller.signal.aborted) return;
       if (state === "pending" && ++attempts < RELEASE_POLL_LIMIT) { timer = setTimeout(() => void check(), RELEASE_POLL_MS); return; }
       setPendingRelease(null);
-      setFeedback(state === "pending" ? "反映の完了を確認できませんでした。「一覧を更新」で状態を確かめてください。"
+      setFeedback(state === "pending" ? "反映の完了を確認できませんでした。少し待ってから画面を読み込み直して、状態を確かめてください。"
         : releaseMessage(state, pendingRelease.withdraw, pendingRelease.title));
       const shown = view.current;
       try {
@@ -211,7 +241,7 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
           const summary = (await call<ItemRead>("cms.items.read", { collectionId: shown.collectionId, itemId: shown.itemId }, false, controller.signal)).summary;
           if (!controller.signal.aborted && view.current.itemId === shown.itemId) setItemStatus(summary);
         }
-      } catch { /* 状態の表示だけ。次の「一覧を更新」で読み直せる。 */ }
+      } catch { /* 状態の表示だけ。画面に戻ったときにも読み直す。 */ }
     };
     timer = setTimeout(() => void check(), RELEASE_POLL_MS);
     return () => { controller.abort(); if (timer !== undefined) clearTimeout(timer); };
@@ -223,8 +253,11 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
     setFeedback("");
     void action().catch((error) => setFeedback(failureMessage(error))).finally(() => setBusy(false));
   }
+  function showItemKeepingFeedback(next: CmsItemRevision, summary: ItemSummary) {
+    setItem(next); setItemStatus(summary); setValues(next.values); setEditorEpoch((epoch) => epoch + 1);
+  }
   function showItem(next: CmsItemRevision | null, summary: ItemSummary | null = null) {
-    setShowTranslation(false);
+    setShowTranslation(false); setScheduleOpen(false);
     setItem(next); setItemStatus(summary); setValues(next?.values ?? {});
     setEditorEpoch((epoch) => epoch + 1); setPreview(null); setAt("");
   }
@@ -321,6 +354,7 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
     await refresh();
     if (scheduled) {
       const status = await call<{ status: string }>("cms.schedule.status", { scheduleId: result.result.scheduleId! });
+      setScheduleOpen(false); setAt("");
       setFeedback(status.status === "scheduled" ? "公開を予約しました。" : status.status === "released" ? "予約した公開が反映されました。" : "予約した公開に失敗しました。公開内容を確認して再計画してください。");
       return;
     }
@@ -416,7 +450,7 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
     showItem(null); setCollectionId(selected); await loadList(selected, false);
     requestedReferences.current.clear(); setReferences({});
     setSchemaDraft(next.schema); setSchemaProblems([]); setSchemaReplacements({}); setSchemaReplacementProblems({});
-    setFeedback("定義を保存しました。");
+    setFeedback("保存しました。");
   }
   function updateField(collectionIdValue: string, fieldId: string, update: (field: CmsCollection["fields"][number]) => CmsCollection["fields"][number]) {
     updateSchemaDraft((schema) => ({ ...schema, collections: schema.collections.map((collection) => collection.id !== collectionIdValue ? collection : {
@@ -481,7 +515,8 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
   }
 
   // 項目を開いているときは、結果を保存・公開のボタンのすぐ下に出す。
-  const feedbackNearItem = item !== null && !showTranslation;
+  const feedbackNearDefinition = definitionOpen;
+  const feedbackNearItem = !feedbackNearDefinition && item !== null && !showTranslation;
   const fieldContext = (collection: CmsCollection, itemId: string): FieldContext => ({
     baseId, timeZone, pathPrefix: collection.pathField ? null : collection.pathPrefix, isTitle: false, publishedSlug: null, redirect: null,
     self: { collectionId: collection.id, itemId }, imageSrc: () => null,
@@ -491,17 +526,20 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
   });
 
   return <section className="studio-native-cms" aria-label="CMS">
-    {feedback && !feedbackNearItem && <p role="status">{feedback}</p>}
+    {feedback && !feedbackNearItem && !feedbackNearDefinition && <p role="status">{feedback}</p>}
     {!settings ? busy ? <p role="status">CMS を読み込んでいます…</p> : <button onClick={() => run(refresh)}>再読み込み</button> : <>
       <div className="studio-site-hub-actions">
         <label>コレクション <select value={collectionId} disabled={busy || !settings.schema.collections.length}
           onChange={(event) => { const id = event.target.value; run(() => selectCollection(id)); }}>
           {settings.schema.collections.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
         </select></label>
-        <button disabled={busy} onClick={() => run(refresh)}>一覧を更新</button>
         {origin && settings.current.snapshot && <a href={origin + settings.current.collectionRoot} target="_blank" rel="noreferrer">公開ページを開く</a>}
       </div>
-      {settings.owner && <details className="studio-native-cms-definition" onToggle={(event) => { if (event.currentTarget.open && !schemaDraft) startSchemaEditing(); }}>
+      {settings.owner && <details className="studio-native-cms-definition" onToggle={(event) => {
+        const open = event.currentTarget.open;
+        setDefinitionOpen(open);
+        if (open && !schemaDraft) startSchemaEditing();
+      }}>
         <summary>コレクションの設定</summary>
         {editableSchema && <div className="studio-native-cms-schema">
           {editableSchema.collections.length > 1 && <label>設定するコレクション <select disabled={busy} value={editableCollection?.id ?? ""} onChange={(event) => setSchemaCollectionId(event.target.value)}>
@@ -516,6 +554,8 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
               <label>一覧の URL <input value={editableCollection.pathPrefix ?? ""} placeholder="/cms/posts/" onChange={(event) => updateSchemaDraft((schema) => ({
                 ...schema, collections: schema.collections.map((entry) => entry.id === editableCollection.id ? { ...entry, pathPrefix: event.target.value || null } : entry)
               }))} /></label>
+              <details className="studio-native-cms-more">
+              <summary>そのほかの設定</summary>
               <label>一覧の並び順 <select value={editableCollection.ordering} onChange={(event) => updateSchemaDraft((schema) => ({
                 ...schema, collections: schema.collections.map((entry) => entry.id === editableCollection.id ? { ...entry, ordering: event.target.value as "publishedAt" | "manual" } : entry)
               }))}><option value="publishedAt">公開日時</option><option value="manual">手動</option></select></label>
@@ -529,29 +569,33 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
               <label>一覧の説明に使う欄 <select value={editableCollection.subtitleField ?? ""} onChange={(event) => updateSchemaDraft((schema) => ({
                 ...schema, collections: schema.collections.map((entry) => entry.id === editableCollection.id ? { ...entry, subtitleField: event.target.value || null } : entry)
               }))}><option value="">使わない</option>{editableCollection.fields.map(({ fieldId, label }) => <option key={fieldId} value={fieldId}>{label}</option>)}</select></label>
+              </details>
             </fieldset>
             <h3>フィールド</h3>
             <ol aria-label="フィールド定義">
               {editableCollection.fields.map((field, index) => <li key={field.fieldId}>
-                <fieldset disabled={busy}>
-                  <legend>{field.label || "名前のないフィールド"}</legend>
-                  <label>名前 <input value={field.label} maxLength={80} onChange={(event) => updateField(editableCollection.id, field.fieldId, (current) => ({ ...current, label: event.target.value }))} /></label>
-                  <label>種類 <select value={field.type} onChange={(event) => changeFieldType(editableCollection, field.fieldId, event.target.value)}>
+                <fieldset disabled={busy} className="studio-native-cms-field-row">
+                  <legend className="studio-sr">{field.label || "名前のないフィールド"}</legend>
+                  <input aria-label="名前" value={field.label} maxLength={80} onChange={(event) => updateField(editableCollection.id, field.fieldId, (current) => ({ ...current, label: event.target.value }))} />
+                  <select aria-label="種類" value={field.type} onChange={(event) => changeFieldType(editableCollection, field.fieldId, event.target.value)}>
                     {CMS_FIELD_TYPES.map((type) => <option key={type} value={type}>{CMS_FIELD_LABELS[type]}</option>)}
-                  </select></label>
-                  <label><input type="checkbox" checked={field.required ?? false} onChange={(event) => updateField(editableCollection.id, field.fieldId, (current) => ({ ...current, required: event.target.checked }))} /> 必須</label>
-                  <label>補足 <input value={field.hint ?? ""} maxLength={600} placeholder="入力欄の下に出す説明" onChange={(event) => updateField(editableCollection.id, field.fieldId, (current) => {
-                    if (event.target.value) return { ...current, hint: event.target.value };
-                    const { hint: _hint, ...rest } = current; return rest;
-                  })} /></label>
-                  <CmsSchemaFieldOptions field={field} collections={editableSchema.collections} disabled={busy}
-                    update={(next) => updateField(editableCollection.id, field.fieldId, () => next)} />
-                  <div className="studio-site-hub-actions">
-                    <button type="button" disabled={busy || index === 0} onClick={() => reorderField(editableCollection.id, field.fieldId, -1)}>上へ</button>
-                    <button type="button" disabled={busy || index === editableCollection.fields.length - 1} onClick={() => reorderField(editableCollection.id, field.fieldId, 1)}>下へ</button>
+                  </select>
+                  <label className="studio-native-cms-required"><input type="checkbox" checked={field.required ?? false} onChange={(event) => updateField(editableCollection.id, field.fieldId, (current) => ({ ...current, required: event.target.checked }))} /> 必須</label>
+                  <span className="studio-native-cms-row-actions">
+                    <button type="button" aria-label="上へ" title="上へ" disabled={busy || index === 0} onClick={() => reorderField(editableCollection.id, field.fieldId, -1)}>↑</button>
+                    <button type="button" aria-label="下へ" title="下へ" disabled={busy || index === editableCollection.fields.length - 1} onClick={() => reorderField(editableCollection.id, field.fieldId, 1)}>↓</button>
                     <button type="button" disabled={busy || editableCollection.fields.length === 1 || field.fieldId === editableCollection.titleField && !editableCollection.fields.some((candidate) => candidate.fieldId !== field.fieldId && candidate.type === "text")}
                       onClick={() => removeField(editableCollection, field.fieldId)}>削除</button>
-                  </div>
+                  </span>
+                  <details className="studio-native-cms-field-more">
+                    <summary>詳細</summary>
+                    <label>補足 <input value={field.hint ?? ""} maxLength={600} placeholder="入力欄の下に出す説明" onChange={(event) => updateField(editableCollection.id, field.fieldId, (current) => {
+                      if (event.target.value) return { ...current, hint: event.target.value };
+                      const { hint: _hint, ...rest } = current; return rest;
+                    })} /></label>
+                    <CmsSchemaFieldOptions field={field} collections={editableSchema.collections} disabled={busy}
+                      update={(next) => updateField(editableCollection.id, field.fieldId, () => next)} />
+                  </details>
                 </fieldset>
               </li>)}
             </ol>
@@ -583,7 +627,7 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
                 </label>}
               </li>;
             })}</ul>
-            <p>値を入れてから、もう一度「定義を保存」を押してください。</p>
+            <p>値を入れてから、もう一度「保存」を押してください。</p>
           </section>}
           {(impact.removed.length > 0 || impact.converted.length > 0) && <p className="studio-native-cms-impact" id={`${baseId}-schema-impact`}>
             {impact.removed.length > 0 && `保存すると、${impact.removed.join("・")}の値はすべての項目から消えます。`}
@@ -591,9 +635,10 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
           </p>}
           <div className="studio-site-hub-actions">
             <button type="button" disabled={busy || !schemaChanged} onClick={() => run(saveSchema)}
-              aria-describedby={impact.removed.length > 0 || impact.converted.length > 0 ? `${baseId}-schema-impact` : undefined}>定義を保存</button>
+              aria-describedby={impact.removed.length > 0 || impact.converted.length > 0 ? `${baseId}-schema-impact` : undefined}>保存</button>
             <button type="button" disabled={busy || !schemaChanged} onClick={() => { setSchemaDraft(settings.schema); setSchemaProblems([]); setSchemaReplacements({}); setSchemaReplacementProblems({}); }}>変更を取り消す</button>
           </div>
+          {feedback && feedbackNearDefinition && <p className="studio-native-cms-feedback" role="status">{feedback}</p>}
         </div>}
       </details>}
       {currentCollection && <div className="studio-native-cms-columns">
@@ -648,24 +693,31 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
                 { collectionId, itemId: item.itemId, revision: item.revision });
               setPreview((await call<{ preview: Preview }>("cms.preview.read", { previewId })).preview);
             })}>下書きをプレビュー</button>
-            <button disabled={busy || dirty || pendingRelease?.itemId === item.itemId} onClick={() => run(() => publishItem(false))}>
-              {publishing === "publish" ? "公開しています…" : "公開する"}</button>
+            <span className="studio-native-cms-split">
+              <button disabled={busy || dirty || pendingRelease?.itemId === item.itemId} onClick={() => run(() => publishItem(false))}>
+                {publishing === "publish" ? "公開しています…" : "公開する"}</button>
+              {currentCollection.capabilities.schedule && !itemStatus?.scheduleId && itemStatus?.status !== "published" && <button type="button" aria-label="日時を指定して公開" title="日時を指定して公開"
+                aria-haspopup="dialog" aria-expanded={scheduleOpen} disabled={busy || dirty} onClick={() => setScheduleOpen(!scheduleOpen)}>▾</button>}
+              {scheduleOpen && currentCollection.capabilities.schedule && !itemStatus?.scheduleId && itemStatus?.status !== "published" && <form className="studio-native-cms-popover" role="dialog" aria-label="日時を指定して公開"
+                onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); setScheduleOpen(false); } }}
+                onSubmit={(event) => { event.preventDefault(); run(() => release(false, true)); }}>
+                <label>公開する日時 <input type="datetime-local" required autoFocus value={at} onChange={(event) => setAt(event.target.value)} /></label>
+                <button disabled={busy || dirty || !at}>予約する</button>
+              </form>}
+            </span>
             {settings.current.snapshot?.items.some((pin) => sameItem(pin, item)) &&
               <button disabled={busy || dirty || pendingRelease?.itemId === item.itemId} onClick={() => run(() => publishItem(true))}>
                 {publishing === "withdraw" ? "取り下げています…" : "公開を取り下げる"}</button>}
           </div>
           {itemStatus && <p className="studio-native-cms-state">状態: {pendingRelease?.itemId === item.itemId ? STATUS.publishing : STATUS[itemStatus.status] ?? itemStatus.status}
-            {itemStatus.scheduledAt ? "・予約あり" : ""}{dirty ? "・保存していない変更あり" : ""}</p>}
+            {itemStatus.scheduledAt && itemStatus.status !== "scheduled" ? "・予約あり" : ""}{dirty ? "・保存していない変更あり" : ""}</p>}
           {feedback && <p className="studio-native-cms-feedback" role="status">{feedback}</p>}
           {preview && <section aria-label="下書きプレビュー">
             <h2>{preview.title || "無題"}</h2>
             {preview.fields.map(({ label, text }, index) => <div key={index}><strong>{label}</strong><p>{text}</p></div>)}
             <button type="button" onClick={() => setPreview(null)}>プレビューを閉じる</button>
           </section>}
-          {currentCollection.capabilities.schedule && <form onSubmit={(event) => { event.preventDefault(); run(() => release(false, true)); }}>
-            <label>公開日時 <input type="datetime-local" required value={at} onChange={(event) => setAt(event.target.value)} /></label>
-            <button disabled={busy || dirty || itemStatus?.scheduleId != null}>公開を予約</button>
-          </form>}
+
           {itemStatus && <div className="studio-site-hub-actions">
             {itemStatus.scheduleId && <button disabled={busy} onClick={() => run(async () => {
               if (!confirmDiscardChanges()) return;
