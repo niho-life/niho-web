@@ -566,3 +566,30 @@ test("release plans may carry a public URL under the domain and a bounded affect
     { ...plan, warnings: [{ code: "unknown-warning", message: "無効" }] }])
     assert.throws(() => validateReleasePlan(invalid, request, site), /一致しません/);
 });
+
+test("tokenReplace repoints every page reference to another token and drops the page token", () => {
+  const original = doc();
+  original.tokens.dark = { type: "color", value: "#172d25", label: "濃い緑" };
+  original.body[0].children[0].style = { base: { color: { token: "ink" } }, responsive: [{ minWidth: 768, declarations: { borderColor: { token: "ink" } } }], states: { hover: { color: { token: "ink" } } } };
+  const next = editDocument(original, { type: "tokenReplace", from: "ink", to: "dark" });
+  assert.equal(next.tokens.ink, undefined);
+  assert.equal(JSON.stringify(next).includes('"token":"ink"'), false);
+  assert.deepEqual(next.body[0].style.base.color, { token: "dark" });
+  assert.deepEqual(next.body[0].children[0].style.responsive[0].declarations.borderColor, { token: "dark" });
+  assert.deepEqual(next.body[0].children[0].style.states.hover.color, { token: "dark" });
+  assert.equal(generatePageCss(next).includes("#172d25"), true, "the color stays the same");
+
+  // サイト共通の色へ寄せる。サイト共通の色はページに写さない。
+  const site = { tokens: { black: { type: "color", value: "#172d25", label: "黒" } } };
+  const toSite = editDocument(original, { type: "tokenReplace", from: "ink", to: "black" }, {}, [], undefined, site);
+  assert.equal(toSite.tokens.ink, undefined); assert.equal(toSite.tokens.black, undefined, "the site token stays in site styles");
+  assert.deepEqual(toSite.body[0].style.base.color, { token: "black" });
+
+  assert.throws(() => editDocument(original, { type: "tokenReplace", from: "ink", to: "missing" }), /置き換え先/);
+  // pages.apply の無いホストで CLI が保存前に当てる（検証しない）ときは、サイト共通の置き換え先を持たないので確認を保存側に任せる。
+  const local = editDocument(original, { type: "tokenReplace", from: "ink", to: "black" }, {}, [], undefined, undefined, false);
+  assert.equal(local.tokens.ink, undefined); assert.deepEqual(local.body[0].style.base.color, { token: "black" });
+  assert.throws(() => editDocument(original, { type: "tokenReplace", from: "ink", to: "space" }), /種類の違う/);
+  assert.throws(() => editDocument(original, { type: "tokenReplace", from: "ink", to: "ink" }), /同じ/);
+  assert.throws(() => editDocument(original, { type: "tokenReplace", from: "nothing", to: "dark" }), /このページにありません/);
+});
