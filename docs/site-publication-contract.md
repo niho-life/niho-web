@@ -31,7 +31,7 @@ Studio-native site の公開出力を、編集・書込みを持つ Studio Worke
 - 公開 Worker は host 対応表と公開 manifest pointer を isolate 内で最大5秒保持します。配信は選んだ目録のルート・公開設定・生成物を使用します。HTML artifactはhost origin・site ID・manifest publication ID・本文digestを含むCache API keyで再利用し、NIHO接続先の解決応答はcacheしません。
 - `studio/public-sites.wrangler.json` が公開 Worker の entry point です。Studio と同じ D1/R2 bindings を読みます。Worker のコードにはD1/R2書込み操作を置きません。Cloudflare binding自体のread-only権限は別途強制できません。
 - フォームの送信（#731）だけは、公開 Worker が `POST {サイトの接頭辞}/_niho/forms/submit` を受け、公開 manifest の route の `forms` で検査して、通知先へメールを送ります（binding `FORM_EMAIL`・`FORM_RATE_LIMIT`、secret `TURNSTILE_SECRET_KEY`）。送信内容は保存せず、D1/R2 への書込みも持ちません。共有の公開 origin と独自ドメインを Studio Worker が返す間は、Studio Worker も同じ関数で受けます。
-- `studio:build` は公開 Worker 用 `dist/public-sites` に `/_niho/` の hash 付きランタイムだけを生成します。公開 Worker はそのパスの許可形式だけを静的 asset binding 経由で返します。Studio の dashboard asset は公開配信用 directory に入りません。
+- `studio:build` は公開 Worker 用 `dist/public-sites` に `/_niho/` の hash 付きランタイムと、その版の無い写し（`niho-embeds.js` など）だけを生成します。公開 Worker は hash 付きの許可形式だけを静的 asset binding 経由で返し、その名前を `immutable` で返します。配備の後、次の公開までのページが参照する前の版の名前（この配備に無い hash）には、同じ種類の今の版を `no-cache` で返します（#777）。版の無い名前そのものは返しません。Studio の dashboard asset は公開配信用 directory に入りません。
 
 `PUBLIC_SITES_PREVIEW_ORIGIN` を Studio Worker に設定すると、新規 managed site の hostname/path prefix が `noindex=1` で登録されます。公開 Worker 側にも同じ origin を設定すると、D1 障害時を含む未登録hostのエラー応答にも noindex を付けます。公開hostの割当ては Cloudflare の Custom Domain/Route と合わせて行います。
 

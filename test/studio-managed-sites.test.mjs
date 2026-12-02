@@ -241,6 +241,46 @@ test("managed public head resizes migrated OG images and falls back to the site 
   assert.ok(!animated.html.includes("site-icon"));
 });
 
+test("public runtimes answer a previous deploy's name with the current runtime without immutable caching", async () => {
+  // 静的 asset binding の代わり。この配備の版付きの名前と、版の無い写しだけを持つ（#777）
+  const files = new Map([[PUBLIC_EMBED_SCRIPT, "current embeds"], ["/_niho/niho-embeds.js", "current embeds"],
+    [PUBLIC_PRESENTATION_SCRIPT, "current presentation"], ["/_niho/presentation.js", "current presentation"]]);
+  const requested = [];
+  const env = { ASSETS: { async fetch(request) {
+    const path = new URL(request.url).pathname;
+    requested.push(path);
+    return files.has(path) ? new Response(files.get(path), { headers: { "Content-Type": "text/javascript" } }) : new Response(null, { status: 404 });
+  } }, DB: { prepare: () => ({ bind: () => ({ all: async () => ({ success: true, results: [] }) }) }) } };
+  const get = (path, init) => publishedSiteRequest(new Request(`https://site.example.test${path}`, init), env);
+
+  const current = await get(PUBLIC_EMBED_SCRIPT);
+  assert.equal(current.status, 200);
+  assert.equal(await current.text(), "current embeds");
+  assert.equal(current.headers.get("Cache-Control"), "public, max-age=31536000, immutable");
+
+  for (const [path, body] of [["/_niho/niho-embeds-fedcba987654.js", "current embeds"], ["/_niho/presentation-fedcba987654.js", "current presentation"]]) {
+    const previous = await get(path);
+    assert.equal(previous.status, 200, path);
+    assert.equal(await previous.text(), body);
+    assert.equal(previous.headers.get("Cache-Control"), "no-cache");
+    assert.equal(previous.headers.get("Content-Type"), "text/javascript");
+    assert.equal(previous.headers.get("X-Robots-Tag"), "noindex, nofollow");
+  }
+  const head = await get("/_niho/niho-embeds-fedcba987654.js", { method: "HEAD" });
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), "");
+
+  // 種類の写しが無ければ 404。許可していない種類や形・query 付きは binding を読まずに断る
+  assert.equal((await get("/_niho/forms-fedcba987654.js")).status, 404);
+  requested.length = 0;
+  for (const path of ["/_niho/niho-embeds.js", "/_niho/other-fedcba987654.js", "/_niho/niho-embeds-FEDCBA987654.js",
+    "/_niho/niho-embeds-fedcba98765.js", "/_niho/../niho-embeds-fedcba987654.js", `${PUBLIC_EMBED_SCRIPT}?v=1`]) {
+    const response = await get(path);
+    assert.notEqual(response.status, 200, path);
+  }
+  assert.deepEqual(requested, []);
+});
+
 test("managed HTML SEO checks flag a missing alt attribute and accept intentional empty alt", () => {
   const inspect = (html) => inspectManagedHtmlSeo(html, { locale: "ja", pageUrl: "https://studio.example/page", knownPaths: ["/page"] });
   assert.deepEqual(inspect('<img src="/decorative.svg" alt="">'), []);
