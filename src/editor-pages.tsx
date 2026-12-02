@@ -621,7 +621,11 @@ export function PageSettings({ document, page, site, settings, field, apply, rep
         {!targetMode && <>
           <label className="e-check"><input type="checkbox" checked={!!meta.noindex} disabled={disabled} onChange={(event) => run({ type: "meta", field: "noindex", value: event.target.checked })} />検索エンジンに表示しない</label>
           {/* 普段は使わない設定は STUDIO の「カスタムコード ⌄」と同じく畳む。設定中のものは見出しに出す。 */}
-          <details className="e-advanced">
+          {/* 中の欄に確定できない入力が残っている間は閉じない（エラーと「入力を取り消す」を見えるまま残す）。 */}
+          <details className="e-advanced" onToggle={(event) => {
+            const details = event.currentTarget;
+            if (!details.open && details.querySelector('[aria-invalid="true"], .e-problem')) details.open = true;
+          }}>
             <summary>詳細{advancedSet.length > 0 && <small>{advancedSet.join("・")}</small>}</summary>
           {field("ファビコン URL", meta.favicon ?? "", (value) => ({ type: "meta", field: "favicon", value: value || undefined }), "meta.favicon")}
           <label className="e-check"><input type="checkbox" checked={!!meta.withoutSiteFrame} disabled={disabled} onChange={(event) => run({ type: "meta", field: "withoutSiteFrame", value: event.target.checked })} />サイト共通のヘッダー・フッターを表示しない</label>
