@@ -81,7 +81,6 @@ test("release parses Wrangler list and blocks pending migrations outside the add
   assert.deepEqual(pendingMigrations(list(additive)), additive);
   // 素材の名前・既定の代替テキストの列（#708 の 9）も、列の追加だけなので配備前に適用できる。
   assert.deepEqual(pendingMigrations(list(["0032_managed_site_asset_metadata.sql"])), ["0032_managed_site_asset_metadata.sql"]);
-  assert.deepEqual(pendingMigrations(list(["0033_managed_live_preview.sql"])), ["0033_managed_live_preview.sql"]);
   assert.throws(() => pendingMigrations(list(["0015_cms_delivery.sql", "0016_drop_old_table.sql"])), /一致しません/u);
   assert.throws(() => pendingMigrations("unknown Wrangler output"), /読み取れません/u);
 });
@@ -297,4 +296,9 @@ test("Studio reports missing bindings and invalid settings on its first cron eve
   assert.match(label, /configuration missing or invalid/u);
   for (const name of ["DB", "CMS_OBJECTS", "ACCESS_ISSUER", "ACCESS_AUDIENCE", "PUBLIC_SITES_ORIGIN"]) assert.ok(names.split(", ").includes(name));
   assert.ok(!names.includes("invalid-private"));
+});
+
+test("release allows the additive shared live-preview migration", () => {
+  const list = (rows) => ["Resource location: remote", "Migrations to be applied:", "│ Name │", ...rows.map((name) => `│ ${name} │`)].join("\n");
+  assert.deepEqual(pendingMigrations(list(["0033_managed_live_preview.sql"])), ["0033_managed_live_preview.sql"]);
 });
