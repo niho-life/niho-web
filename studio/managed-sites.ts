@@ -1555,7 +1555,7 @@ async function prepareManagedPublishedPageMutation(store: CmsStore, edition: Man
   }
   const policy = readManagedPublicPolicy(edition.manifest?.publicPolicy ?? JSON.parse(edition.policyJson), base.origin);
   const cms = await prepareManagedCmsStaticRoutes({ snapshots, previousRoutes, origin: base.origin, prefix, siteName: edition.siteName, policy,
-    detailRoutes: managedCmsDetailRoutes(targets) });
+    detailRoutes: managedCmsDetailRoutes(targets), studioAssetsForUrls: (urls) => store.studioAssetsForUrls(siteId, urls) });
   const prepared = await prepareManagedPagePublicationBatch({ store, siteId, targets, replacePages: [], replaceAll: true,
     expectedVersion: edition.publicationVersion, publicationId, publicUrl: base, publicPrefix: prefix, policyMode: "published", cmsReleases: cmsReleaseIds(snapshots),
     siteStyles: styles.styles, siteStylesVersion: styles.version,
@@ -1852,7 +1852,8 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
       : await prepareManagedCmsStaticRoutes({
         snapshots: cmsSnapshots, previousRoutes: edition.manifest?.routes ?? [],
         ...(cmsNext ? { updatedLocale: cmsNext.snapshot.locale } : {}), origin: base.origin, prefix, siteName: edition.siteName, policy,
-        ...(includeCmsRoute ? { includeRoute: includeCmsRoute } : {}), detailRoutes: managedCmsDetailRoutes(targets) });
+        ...(includeCmsRoute ? { includeRoute: includeCmsRoute } : {}), detailRoutes: managedCmsDetailRoutes(targets),
+        studioAssetsForUrls: (urls) => store.studioAssetsForUrls(siteId, urls) });
     const previousCmsRoutes = selectiveRebuild && cmsChanges?.collections.size
       ? await prepareManagedCmsStaticRoutes({ snapshots: previousCmsSnapshots, previousRoutes: edition.manifest?.routes ?? [],
         origin: base.origin, prefix, siteName: edition.siteName, policy,
@@ -1997,7 +1998,8 @@ export async function prepareManagedCmsPublication(store: CmsStore, site: Site, 
   const includeCmsRoute = (routeCandidate: { readonly kind?: string; readonly collectionId?: string }) =>
     cmsStaticRouteAffected(routeCandidate, cmsChanges);
   const cms = await prepareManagedCmsStaticRoutes({ snapshots, previousRoutes: manifest?.routes ?? [], updatedLocale: next.locale,
-    origin: base.origin, prefix, siteName: state.site_name, policy, includeRoute: includeCmsRoute, detailRoutes: managedCmsDetailRoutes(targets) });
+    origin: base.origin, prefix, siteName: state.site_name, policy, includeRoute: includeCmsRoute, detailRoutes: managedCmsDetailRoutes(targets),
+    studioAssetsForUrls: (urls) => store.studioAssetsForUrls(siteId, urls) });
   const previousCmsRoutes = await prepareManagedCmsStaticRoutes({ snapshots: previousSnapshots, previousRoutes: manifest?.routes ?? [],
     origin: base.origin, prefix, siteName: state.site_name, policy, includeRoute: includeCmsRoute });
   const cmsRedirectSources = new Set(previousSnapshots.flatMap((snapshot) => snapshot.redirects.map(({ from }) => from)));
