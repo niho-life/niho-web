@@ -141,7 +141,7 @@ function DashboardSession({ project: inputProject, adapter, onBackToProjects, on
       </nav>}
       <div className="pv-project-end">
         {siteView?.actions}
-        {result && project && <button type="button" className="pv-editor-link" onPointerEnter={() => { if (editorAction === "enabled") onPreloadEditor?.(project); }} onFocus={() => { if (editorAction === "enabled") onPreloadEditor?.(project); }} onClick={() => onOpenEditor(project)}>{editorAction === "pending" ? "エディター接続待ち" : "デザインエディタ"}</button>}
+        {result && project && <button type="button" className="pv-editor-link" onPointerEnter={() => { if (editorAction === "enabled") onPreloadEditor?.(project); }} onFocus={() => { if (editorAction === "enabled") onPreloadEditor?.(project); }} onClick={() => onOpenEditor(project)}>{editorAction === "pending" ? "デザインエディタ接続待ち" : "デザインエディタ"}</button>}
         {headerEnd}
       </div>
     </header>

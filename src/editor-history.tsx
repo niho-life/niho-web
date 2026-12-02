@@ -27,7 +27,7 @@ const revisionOperationLabels: Readonly<Record<EditorRevisionOperationType, stri
   text: "テキスト", attribute: "属性", booleanAttribute: "フォーム属性", formChoices: "選択肢", formCompletionPage: "完了ページ", icon: "アイコン", tag: "タグ", prop: "ブロック設定",
   style: "見た目", resize: "サイズ", styles: "見た目", styleRange: "見た目", token: "デザイントークン", tokenReplace: "色の置き換え", textStyle: "文字スタイル", nodeTextStyle: "文字スタイルの割当",
   state: "状態別の見た目", appear: "登場演出", motionPreset: "動き", hidden: "表示幅", title: "ページタイトル", add: "要素追加", addMany: "要素追加", replaceChildren: "子要素の置換",
-  image: "画像", video: "動画", embedSource: "埋め込み元", embedTitle: "埋め込み名", loopBox: "Loop Box", background: "背景画像", replaceAsset: "素材の置換", duplicate: "複製", remove: "削除", move: "移動",
+  image: "画像", video: "動画", embedSource: "埋め込み元", embedTitle: "埋め込み名", loopBox: "流れる帯", background: "背景画像", replaceAsset: "素材の置換", duplicate: "複製", remove: "削除", move: "移動",
   instanceProp: "部品設定", detach: "部品を解除", slotStyle: "表示領域の見た目", restore: "版の復元", meta: "公開情報"
 };
 function revisionActorLabel(entry: EditorRevisionEntry): string | undefined {
@@ -437,13 +437,13 @@ export function useVersionHistory({ adapter, blocks, components, target, version
 }
 export type VersionHistory = ReturnType<typeof useVersionHistory>;
 
-/** 左レールの「バージョン管理」。先頭は現在の編集内容、続いて新しい順の版。 */
+/** 左レールの「履歴」。先頭は現在の編集内容、続いて新しい順の版。 */
 export function VersionPanel({ history, status, snapshotBlock }: { history: VersionHistory; status: string;
   /** 作成できない理由。空文字は理由を出さずに無効化、undefined は作成できる。 */
   snapshotBlock: string | undefined }) {
   const { list } = history, snapshotDisabled = snapshotBlock !== undefined;
-  return <section className="e-versions" aria-label="バージョン管理">
-    <div className="e-versions-head"><h2>バージョン管理</h2><div className="e-versions-actions">
+  return <section className="e-versions" aria-label="履歴">
+    <div className="e-versions-head"><h2>履歴</h2><div className="e-versions-actions">
       {history.canSnapshot && <button type="button" className="e-icon-button" aria-label="スナップショットを作成" title={snapshotBlock || "スナップショットを作成"} disabled={snapshotDisabled} onClick={history.startSnapshot}><Icon name="plus" /></button>}
       <button type="button" className="e-icon-button" aria-label="履歴を閉じる" title="履歴を閉じる" onClick={history.close}><Icon name="close" /></button></div></div>
     {history.canSnapshot && snapshotBlock && <p className="e-help">{snapshotBlock}</p>}

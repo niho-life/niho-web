@@ -310,3 +310,6 @@
 .studio-public-settings-form .studio-check input{width:auto;height:auto;min-height:0;margin:0;padding:0}
 /* 狭い画面では、説明を画面の下に左右いっぱいで出し、はみ出さないようにする。 */
 @media (max-width: 720px){.studio-help-tip>p{position:fixed;left:16px;right:16px;top:auto;bottom:16px;width:auto;max-height:50dvh;overflow:auto}}
+/* 独自ドメインが公開前の確認中のときだけ出す1行と「検索に出す」（#708）。 */
+.studio-domain-state{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:0;color:var(--nw-text-sub);font-size:var(--nw-font-size-label)}
+.studio-domain-state button{margin:0}

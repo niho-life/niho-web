@@ -633,7 +633,7 @@ test("Loop Box palette and inspector save, reload and activate only in preview",
     const card = document.querySelector('.e-preset-preview[data-preset="loop-box"]')?.closest("button");
     assert.ok(card); assert.equal(card.closest(".e-palette-group").querySelector("h3").textContent, "インタラクション");
     await act(async () => card.click()); await settle();
-    assert.deepEqual([...document.querySelectorAll('.e-inspector-tabs [role="tab"]')].map((tab) => tab.textContent), ["Loop Box", "ボックス", "変形"]);
+    assert.deepEqual([...document.querySelectorAll('.e-inspector-tabs [role="tab"]')].map((tab) => tab.textContent), ["流れる帯", "ボックス", "変形"]);
     let frame = document.querySelector("iframe"), rootElement = frame.contentDocument.querySelector("[data-nw-loop-box-static]");
     assert.ok(rootElement); assert.equal(frame.contentDocument.querySelector("[data-nw-loop-box]"), null, "edit canvas stays inert");
     const rootId = rootElement.dataset.nwNode;
@@ -660,7 +660,7 @@ test("Basic の標準埋め込みはカード UI、URL 正規化、保存・再�
   try {
     await click("追加");
     const embedGroup = [...document.querySelectorAll(".e-palette-group")].find((group) => group.querySelector("h3")?.textContent === "埋め込み");
-    assert.deepEqual([...embedGroup.querySelectorAll(".e-preset-card")].map((card) => card.querySelector(".e-preset-label").lastChild.textContent), ["Map", "YouTube", "Vimeo", "Lottie", "Facebook", "X", "Instagram"], "接続していない Blank は出さない");
+    assert.deepEqual([...embedGroup.querySelectorAll(".e-preset-card")].map((card) => card.querySelector(".e-preset-label").lastChild.textContent), ["地図", "YouTube", "Vimeo", "Lottie", "Facebook", "X", "Instagram"], "接続していない Blank は出さない");
     await addPreset("embed-map");
     assert.equal(document.querySelector('[aria-label="インスペクタ"] .e-inspector-context strong').textContent, "Map");
     assert.ok(document.querySelector("iframe").contentDocument.body.textContent.includes("Map の URL を設定してください"));
@@ -848,7 +848,7 @@ test("Basic のフォーム一覧とインスペクタでフォーム項目を�
   try {
     await click("追加");
     const labels = [...document.querySelectorAll(".e-add-category .e-preset-card")].map((item) => item.textContent);
-    for (const label of ["Form1", "Form2", "Form3", "Input", "Textarea", "Select", "Radio", "Confirm", "Checkbox", "File", "Submit", "Search", "Password"]) assert.ok(labels.some((text) => text.endsWith(label)), label);
+    for (const label of ["お問い合わせ", "申し込み", "1行の入力", "複数行の入力", "プルダウン", "ひとつ選ぶ", "確認の入力", "チェック", "ファイル", "送信ボタン", "検索"]) assert.ok(labels.some((text) => text.endsWith(label)), label);
     await addPreset("form-1");
     assert.ok(input("フォーム名")); assert.ok(document.body.textContent.includes("完了設定")); assert.ok(document.body.textContent.includes("項目一覧"));
     await change(input("フォーム名"), "contact_form");
@@ -1252,7 +1252,7 @@ test("public information edits are undoable document edits saved in meta", async
     const advanced = page.querySelector("details.e-advanced");
     assert.equal(advanced.open, false); assert.equal(advanced.querySelector("summary").textContent, "詳細");
     assert.ok(inputIn(page, "ファビコン URL").closest("details.e-advanced")); assert.ok([...advanced.querySelectorAll("label.e-check")].some((node) => node.textContent.includes("組織")));
-    assert.equal([...page.querySelectorAll("label.e-check")].find((node) => node.textContent.includes("検索エンジンに表示しない")).closest("details"), null);
+    assert.equal([...page.querySelectorAll("label.e-check")].find((node) => node.textContent.includes("このページを検索に出さない")).closest("details"), null);
     // 確定できない入力が残っている間は「詳細」を閉じない（エラーと「入力を取り消す」を隠さない）。
     advanced.open = true; await flush();
     await change(inputIn(page, "ファビコン URL"), "javascript:alert(1)");
@@ -1266,7 +1266,7 @@ test("public information edits are undoable document edits saved in meta", async
     await click("元に戻す");
     assert.equal([...page.querySelectorAll("label.e-check")].find((node) => node.textContent.includes("ヘッダー・フッターを表示しない")).querySelector("input").checked, false);
     await act(async () => [...page.querySelectorAll("label.e-check")].find((node) => node.textContent.includes("ヘッダー・フッターを表示しない")).querySelector("input").click()); await flush();
-    await act(async () => [...page.querySelectorAll("label.e-check")].find((node) => node.textContent.includes("検索エンジンに表示しない")).querySelector("input").click()); await flush();
+    await act(async () => [...page.querySelectorAll("label.e-check")].find((node) => node.textContent.includes("このページを検索に出さない")).querySelector("input").click()); await flush();
     await act(async () => [...page.querySelectorAll("label.e-check")].find((node) => node.textContent.includes("組織")).querySelector("input").click()); await flush();
     assert.ok(!page.textContent.includes("検索結果での見え方"), "検索結果の見本は出さない");
     assert.equal(inputIn(page, "説明文").value, "海のそばの暮らしを 紹介します。");

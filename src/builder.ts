@@ -162,28 +162,23 @@ const partForm = (id: BuilderIdFactory, child: PageNode | PageNode[]): ElementNo
 
 /** Basic のフォーム／フォームパーツ。単体パーツも root 配置時に有効な form で包む。 */
 export const formInsertionPresets: readonly InsertionPreset[] = [
-  { id: "form-1", label: "Form1", group: "フォーム", glyph: "F1", create: ({ id }) => formShell(id, "contact", [
+  { id: "form-1", label: "お問い合わせ", group: "フォーム", glyph: "F1", create: ({ id }) => formShell(id, "contact", [
     ...formInput(id, "お名前", "name", "text", "山田 花子", true), ...formInput(id, "メールアドレス", "email", "email", "name@example.com", true),
     ...formTextarea(id, "お問い合わせ内容", "message", "お問い合わせ内容を入力してください"), submitButton(id)
   ]) },
-  { id: "form-2", label: "Form2", group: "フォーム", glyph: "F2", create: ({ id }) => formShell(id, "application", [
+  { id: "form-2", label: "申し込み", group: "フォーム", glyph: "F2", create: ({ id }) => formShell(id, "application", [
     ...formSelect(id, "ご希望", "plan", ["選択してください", "プラン A", "プラン B"]), radioGroup(id, "ご連絡方法", "contact", ["メール", "電話"]),
     ...checkbox(id, "内容を確認しました", "confirmed"), submitButton(id, "申し込む")
   ]) },
-  { id: "form-3", label: "Form3", group: "フォーム", glyph: "F3", create: ({ id }) => formShell(id, "registration", [
-    ...formInput(id, "キーワード", "query", "search", "検索"), ...formInput(id, "パスワード", "password", "password", "パスワード", true),
-    ...formInput(id, "添付ファイル", "attachment", "file"), submitButton(id, "確認する")
-  ]) },
-  { id: "form-input", label: "Input", group: "フォームパーツ", glyph: "I", create: ({ id }) => partForm(id, formInput(id, "項目名", "field", "text", "入力してください")) },
-  { id: "form-textarea", label: "Textarea", group: "フォームパーツ", glyph: "TA", create: ({ id }) => partForm(id, formTextarea(id, "項目名", "message", "入力してください")) },
-  { id: "form-select", label: "Select", group: "フォームパーツ", glyph: "▾", create: ({ id }) => partForm(id, formSelect(id, "項目名", "choice", ["選択してください", "選択肢 1", "選択肢 2"])) },
-  { id: "form-radio", label: "Radio", group: "フォームパーツ", glyph: "◉", create: ({ id }) => partForm(id, radioGroup(id, "項目名", "choice", ["選択肢 1", "選択肢 2"])) },
-  { id: "form-confirm", label: "Confirm", group: "フォームパーツ", glyph: "✓", create: ({ id }) => partForm(id, formInput(id, "確認入力", "confirmation", "text", "もう一度入力してください", true)) },
-  { id: "form-checkbox", label: "Checkbox", group: "フォームパーツ", glyph: "☑", create: ({ id }) => partForm(id, checkbox(id, "同意する", "agreement")) },
-  { id: "form-file", label: "File", group: "フォームパーツ", glyph: "↑", create: ({ id }) => partForm(id, formInput(id, "ファイル", "attachment", "file")) },
-  { id: "form-submit", label: "Submit", group: "フォームパーツ", glyph: "→", create: ({ id }) => partForm(id, submitButton(id)) },
-  { id: "form-search", label: "Search", group: "フォームパーツ", glyph: "⌕", create: ({ id }) => partForm(id, formInput(id, "検索", "query", "search", "キーワード")) },
-  { id: "form-password", label: "Password", group: "フォームパーツ", glyph: "●", create: ({ id }) => partForm(id, formInput(id, "パスワード", "password", "password", "パスワード", true)) }
+  { id: "form-input", label: "1行の入力", group: "フォームパーツ", glyph: "I", create: ({ id }) => partForm(id, formInput(id, "項目名", "field", "text", "入力してください")) },
+  { id: "form-textarea", label: "複数行の入力", group: "フォームパーツ", glyph: "TA", create: ({ id }) => partForm(id, formTextarea(id, "項目名", "message", "入力してください")) },
+  { id: "form-select", label: "プルダウン", group: "フォームパーツ", glyph: "▾", create: ({ id }) => partForm(id, formSelect(id, "項目名", "choice", ["選択してください", "選択肢 1", "選択肢 2"])) },
+  { id: "form-radio", label: "ひとつ選ぶ", group: "フォームパーツ", glyph: "◉", create: ({ id }) => partForm(id, radioGroup(id, "項目名", "choice", ["選択肢 1", "選択肢 2"])) },
+  { id: "form-confirm", label: "確認の入力", group: "フォームパーツ", glyph: "✓", create: ({ id }) => partForm(id, formInput(id, "確認入力", "confirmation", "text", "もう一度入力してください", true)) },
+  { id: "form-checkbox", label: "チェック", group: "フォームパーツ", glyph: "☑", create: ({ id }) => partForm(id, checkbox(id, "同意する", "agreement")) },
+  { id: "form-file", label: "ファイル", group: "フォームパーツ", glyph: "↑", create: ({ id }) => partForm(id, formInput(id, "ファイル", "attachment", "file")) },
+  { id: "form-submit", label: "送信ボタン", group: "フォームパーツ", glyph: "→", create: ({ id }) => partForm(id, submitButton(id)) },
+  { id: "form-search", label: "検索", group: "フォームパーツ", glyph: "⌕", create: ({ id }) => partForm(id, formInput(id, "検索", "query", "search", "キーワード")) },
 ];
 
 /** 複数ページで再利用しやすい、小さな編集可能部品。 */
@@ -221,10 +216,10 @@ export const sectionInsertionPresets: readonly InsertionPreset[] = [
     styled(id, "div", [element(id, "h2", "選ばれる理由"), element(id, "p", "大切な特徴をわかりやすく紹介します。")], column(8)),
     styled(id, "div", [featureCard(id, "特徴 1", "特徴の説明を入力します。"), featureCard(id, "特徴 2", "特徴の説明を入力します。"), featureCard(id, "特徴 3", "特徴の説明を入力します。")], { base: { display: "grid", gridTemplateColumns: "1fr", gap: 16 }, responsive: [{ minWidth: 768, declarations: { gridTemplateColumns: "repeat(3, minmax(0, 1fr))" } }] })
   ], { base: { display: "flex", flexDirection: "column", gap: 28, padding: "56px 24px" } }) },
-  { id: "section-cta", label: "CTA", description: "行動を促す見出し、説明、ボタン", group: "コンテンツ", category: "sections", glyph: "→", create: ({ id }) => styled(id, "section", [
+  { id: "section-cta", label: "ボタン付きの案内", description: "行動を促す見出し、説明、ボタン", group: "コンテンツ", category: "sections", glyph: "→", create: ({ id }) => styled(id, "section", [
     styled(id, "div", [element(id, "h2", "次の一歩をはじめましょう"), element(id, "p", "詳しい情報や相談はこちらから。")], column(8)), link(id, "お問い合わせ", { base: { display: "inline-flex", width: "fit-content", padding: "10px 18px", borderRadius: 999, backgroundColor: "#ffffff", color: "#0f70eb", fontWeight: 700 } })
   ], { base: { ...responsiveRow.base, padding: "40px 24px", backgroundColor: "#0f70eb", color: "#ffffff", borderRadius: 16 }, responsive: [{ minWidth: 768, declarations: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", padding: "48px" } }] }) },
-  { id: "section-faq", label: "FAQ", description: "編集可能な質問と回答の一覧", group: "コンテンツ", category: "sections", glyph: "?", create: ({ id }) => styled(id, "section", [element(id, "h2", "よくある質問"), styled(id, "div", [
+  { id: "section-faq", label: "よくある質問", description: "編集可能な質問と回答の一覧", group: "コンテンツ", category: "sections", glyph: "?", create: ({ id }) => styled(id, "section", [element(id, "h2", "よくある質問"), styled(id, "div", [
     styled(id, "details", [element(id, "summary", "質問を入力します"), element(id, "p", "回答を入力します。")], { base: { padding: "16px 0", borderBottomWidth: 1, borderBottomStyle: "solid", borderBottomColor: "#dedede" } }),
     styled(id, "details", [element(id, "summary", "もう一つの質問"), element(id, "p", "回答を入力します。")], { base: { padding: "16px 0", borderBottomWidth: 1, borderBottomStyle: "solid", borderBottomColor: "#dedede" } })
   ], { base: { display: "flex", flexDirection: "column" } })], { base: { display: "grid", gridTemplateColumns: "1fr", gap: 24, padding: "56px 24px" }, responsive: [{ minWidth: 768, declarations: { gridTemplateColumns: "1fr 2fr", gap: 48 } }] }) },
@@ -250,21 +245,21 @@ export const standardBuilderDefinition: BuilderDefinition = {
     { id: "icon", label: "アイコン", group: "基本", glyph: "✓", create: ({ id }) => icon(id) },
     { id: "richtext", label: "リッチテキスト", group: "基本", glyph: "¶", create: ({ id }) => richText(id) },
     { id: "video", label: "動画", group: "基本", glyph: "▶", create: ({ id }) => element(id, "video") },
-    { id: "embed-blank", label: "Blank", description: "ホストが承認した iframe", group: "埋め込み", glyph: "□", create: ({ id }) => embed(id, "blank", "埋め込みコンテンツ") },
-    { id: "embed-map", label: "Map", description: "Google Maps の共有地図", group: "埋め込み", glyph: "⌖", create: ({ id }) => embed(id, "map", "地図") },
+    { id: "embed-blank", label: "承認済みの埋め込み", description: "ホストが承認した iframe", group: "埋め込み", glyph: "□", create: ({ id }) => embed(id, "blank", "埋め込みコンテンツ") },
+    { id: "embed-map", label: "地図", description: "Google Maps の共有地図", group: "埋め込み", glyph: "⌖", create: ({ id }) => embed(id, "map", "地図") },
     { id: "embed-youtube", label: "YouTube", description: "YouTube の動画", group: "埋め込み", glyph: "▶", create: ({ id }) => embed(id, "youtube", "YouTube 動画") },
     { id: "embed-vimeo", label: "Vimeo", description: "Vimeo の動画", group: "埋め込み", glyph: "▶", create: ({ id }) => embed(id, "vimeo", "Vimeo 動画") },
     { id: "embed-lottie", label: "Lottie", description: "LottieFiles のアニメーション", group: "埋め込み", glyph: "◌", create: ({ id }) => embed(id, "lottie", "Lottie アニメーション") },
     { id: "embed-facebook", label: "Facebook", description: "Facebook の公開投稿", group: "埋め込み", glyph: "f", create: ({ id }) => embed(id, "facebook", "Facebook の投稿", 650) },
     { id: "embed-x", label: "X", description: "X の公開ポスト", group: "埋め込み", glyph: "X", create: ({ id }) => embed(id, "x", "X のポスト", 650) },
     { id: "embed-instagram", label: "Instagram", description: "Instagram の公開投稿・リール", group: "埋め込み", glyph: "◎", create: ({ id }) => embed(id, "instagram", "Instagram の投稿", 720) },
-    { id: "embed-url", label: "外部URL", description: "公開HTTPS URLの埋め込み", group: "埋め込み", glyph: "↗", create: ({ id }) => embed(id, "url", "外部コンテンツ", 640) },
+    { id: "embed-url", label: "外部URL", description: "ほかのサイトのページを埋め込む（https の公開ページ）", group: "埋め込み", glyph: "↗", create: ({ id }) => embed(id, "url", "外部コンテンツ", 640) },
     { id: "h2", label: "見出し", group: "文字", glyph: "H", create: ({ id }) => element(id, "h2", "新しいテキスト") },
     { id: "a", label: "リンク", group: "文字", glyph: "↗", create: ({ id }) => element(id, "a", "リンク") },
     { id: "carousel", label: "カルーセル", group: "インタラクション", glyph: "⇆", create: ({ id }) => carouselPreset(id) },
     { id: "toggle", label: "トグル（開閉）", group: "インタラクション", glyph: "▾", create: ({ id }) => togglePreset(id) },
-    { id: "video-with-button", label: "VideoWithButton", description: "動画に重なる再生・一時停止ボタン", group: "インタラクション", glyph: "▶", create: ({ id }) => videoWithButtonPreset(id) },
-    { id: "loop-box", label: "Loop Box", description: "内容を途切れなく流すマーキー", group: "インタラクション", glyph: "∞", create: ({ id }) => loopBoxPreset(id) },
+    { id: "video-with-button", label: "再生ボタン付き動画", description: "動画に重なる再生・一時停止ボタン", group: "インタラクション", glyph: "▶", create: ({ id }) => videoWithButtonPreset(id) },
+    { id: "loop-box", label: "流れる帯", description: "文字や画像を途切れなく横に流す", group: "インタラクション", glyph: "∞", create: ({ id }) => loopBoxPreset(id) },
     ...formInsertionPresets,
     ...partInsertionPresets,
     ...sectionInsertionPresets

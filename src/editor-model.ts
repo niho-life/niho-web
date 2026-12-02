@@ -589,7 +589,7 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
       if (!video && !form) throw new Error("この要素では切り替えられない設定です。");
       (node.attrs ??= {})[operation.name] = operation.value;
     } else if (operation.type === "loopBox") {
-      if (node.type !== "element" || node.interaction?.type !== "loop-box") throw new Error("Loop Boxを選択してください。");
+      if (node.type !== "element" || node.interaction?.type !== "loop-box") throw new Error("流れる帯を選択してください。");
       if (!Number.isFinite(operation.speed) || operation.speed < 0 || operation.speed > 1000) throw new Error("速度は0〜1000px/秒で指定してください。");
       node.interaction = { type: "loop-box", speed: operation.speed, pauseOnHover: operation.pauseOnHover };
     } else if (operation.type === "formChoices") {

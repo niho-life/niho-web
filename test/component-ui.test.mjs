@@ -101,7 +101,7 @@ async function openPage(title) { await click(document.querySelector('nav[aria-la
 const text = () => document.body.textContent;
 const status = () => document.querySelector(".e-status").textContent;
 const right = () => document.querySelector('[aria-label="インスペクタ"]');
-const stateSelect = () => right().querySelector('select[aria-label="条件スタイル"]');
+const stateSelect = () => right().querySelector('select[aria-label="状態"]');
 const canvasExtra = () => [...canvas().contentDocument.querySelectorAll("style")].at(-1).textContent;
 
 async function setup(options = {}) {
