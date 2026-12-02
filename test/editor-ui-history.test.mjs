@@ -370,10 +370,9 @@ test("the version panel lists revisions, loads more, shows a revision read-only,
     assert.ok(bar.textContent.includes(`${localTime(host.entries[0].createdAt)} · 自動保存`));
     for (const name of ["下書き保存", "公開", "プレビュー", "元に戻す"]) assert.equal(toolbarButton(name).disabled, true, name);
     assert.equal(buttonIn(bar, "公開版をこの版に戻す…"), undefined);
-    await press(buttonIn(bar, "差分を見る"));
-    for (const expected of ["現在の編集内容", "この版", "ページタイトル", "以前のタイトル", fixture.title]) assert.ok(dialog().textContent.includes(expected), expected);
-    await press(buttonIn(dialog(), "閉じる"));
-    await press(buttonIn(document.querySelector(".e-history-bar"), "この版を復元"));
+    // STUDIO と同じく、版を選んだときは「この版に戻す」と「キャンセル」だけ。内部の差分の表は出さない。
+    assert.deepEqual([...bar.querySelectorAll("button")].map((node) => node.textContent), ["この版に戻す", "キャンセル"]);
+    await press(buttonIn(document.querySelector(".e-history-bar"), "この版に戻す"));
     assert.equal(document.querySelector(".e-history-bar"), null); assert.equal(status(), "未保存の変更あり"); assert.equal(toolbarButton("下書き保存").disabled, false);
     assert.ok(document.querySelector(".e-notice").textContent.includes(`${localTime(host.entries[0].createdAt)} の版を作業コピーに復元しました。`));
     await press(historyButton()); assert.equal(input("ページタイトル").value, "以前のタイトル");
@@ -423,11 +422,12 @@ test("Studio page publish and history restore each use one direct adapter call",
     assert.ok(document.querySelector(".e-notice").textContent.includes("https://site.example/"));
     assert.ok(document.querySelector(".e-notice").textContent.includes("SEO警告（1件）"));
     await press(historyButton()); await press(versionRows()[1]);
-    assert.equal(button("この版を公開先へ復元"), undefined, "saved drafts are not publishable revisions");
+    assert.equal(button("この版を公開先へ復元"), undefined);
     await press(versionRows()[2]);
-    await click("この版を公開先へ復元");
-    assert.deepEqual(calls[2], { target: homeTarget, action: "restore", expectedVersion: "direct-2", revision: 2 });
-    assert.ok(document.querySelector(".e-notice").textContent.includes("選んだ版を公開先へ復元しました。"));
+    // 公開した版でも、戻すのは作業コピーへの「この版に戻す」だけ（その後の公開で反映する）。公開の取り消しはサイトの公開履歴から。
+    assert.equal(button("この版を公開先へ復元"), undefined); assert.equal(buttonIn(document.querySelector(".e-history-bar"), "公開版をこの版に戻す…"), undefined);
+    assert.equal(document.querySelector('.e-left [aria-label="戻す版"]'), null, "常設の「公開済みの版に戻す」は出さない");
+    assert.ok(buttonIn(document.querySelector(".e-history-bar"), "この版に戻す"));
   } finally { await app.cleanup(); }
 });
 
@@ -459,12 +459,12 @@ test("published revisions can start the rollback confirmation, snapshots require
     snapshotResult = undefined; await press(buttonIn(dialog(), "作成する"));
     assert.deepEqual(host.calls.snapshots.at(-1), { target: homeTarget, expectedVersion: "v1", label: "公開前" });
     assert.equal(dialog(), null); assert.ok(versionRows()[1].textContent.includes("公開前")); assert.ok(document.querySelector(".e-notice").textContent.includes("スナップショットを作成しました。"));
-    await press(versionRows()[2]); await press(buttonIn(document.querySelector(".e-history-bar"), "この版を復元"));
+    await press(versionRows()[2]); await press(buttonIn(document.querySelector(".e-history-bar"), "この版に戻す"));
     assert.equal(document.querySelector('[aria-label="スナップショットを作成"]').disabled, true, "snapshots need a saved state");
     assert.ok(document.querySelector(".e-versions").textContent.includes("スナップショットは保存済みの状態にだけ作成できます。"));
     await press(versionRows()[4]); assert.equal(buttonIn(document.querySelector(".e-history-bar"), "公開版をこの版に戻す…").disabled, true);
     assert.ok(document.querySelector(".e-versions").textContent.includes("スナップショットは保存済みの状態にだけ作成できます。"));
-    await press(buttonIn(document.querySelector(".e-history-bar"), "閉じる"));
+    await press(buttonIn(document.querySelector(".e-history-bar"), "キャンセル"));
     await click("下書き保存"); assert.equal(document.querySelector('[aria-label="スナップショットを作成"]').disabled, false);
     await click("ページ"); assert.equal(historyButton().getAttribute("aria-pressed"), "false");
     await clickPage("別ページ"); assert.equal(document.querySelector(".e-versions"), null);
