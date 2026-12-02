@@ -75,6 +75,17 @@ SEO settings の `robotsPolicy: "noindex"` はページの robots meta、`X-Robo
 
 GA4 の測定 ID を設定したページだけ、Google タグの公式の CSP 指定に合わせて計測用の接続先を許可する（`script-src` に `*.googletagmanager.com`、`img-src` に `*.google-analytics.com`・`*.googletagmanager.com`、`connect-src` に `*.google-analytics.com`・`*.analytics.google.com`・`analytics.google.com`・`*.googletagmanager.com`）。Google タグは測定 ID ごとに送信先の host を変えるため、一部だけを許可すると、その測定 ID の計測が CSP で止まる。標準操作の runtime と NIHO フォームの runtime は別々に必要なページでだけ読み込む。NIHO フォームは iframe 内で送信し、親ページの CSP は `form-action 'none'` を維持する。[ManagedEmbed の保存・公開契約](managed-embed-contract.md)
 
+### フォーム
+
+ページに置いたフォーム（`form` と `label`・`input`・`textarea`・`select`）から送信でき、届いた内容を通知先へメールで送る（owner 2026-12-02、#731）。**送信内容は保存しない。** D1・R2・KV・Queue・Worker のログのどこにも残さない。
+
+- 通知先は公開設定の `forms.notifyEmails`（1〜5件。表示名・改行を含まないアドレスだけ）。owner だけが変えられ、版は公開設定と同じ。反映はサイトの公開。GUI の「公開設定 › フォームの通知先」と `niho-edit --studio site-public-save`（`forms`）で保存し、「テスト送信」・`site-forms-test` で保存済みの通知先へ確認のメールを送る。
+- 送れる部品は input の text・email・tel・search・radio・checkbox、textarea、select。メールの項目名は `label`（radio は `fieldset` の `legend`）の文字、無ければ name。ファイル・パスワードの欄、同じフォーム内の name の重複、送信ボタンの無いフォーム、31以上の欄、通知先や Turnstile の site key の無いサイトは、公開を止めて理由を返す。Studio の追加メニューには、送れない部品（ファイル・パスワード・検索・確認入力）と、それを含む Form3 を出さない。
+- 公開時、route ごとにフォームの欄の一覧（name・種類・項目名・必須・選択肢）と完了ページの path を manifest に記録する。完了ページは `formCompletionPageId` の、同じ言語の公開中のページ。無ければフォームの場所に決まった文を出す。
+- フォームのあるページだけ、head に `#nw-forms-config`（site key・送信先・フォーム ID の JSON。実行しない）と、信頼済みの runtime を置く。CSP は `script-src` と `frame-src` に Turnstile の `https://challenges.cloudflare.com`、`connect-src` に `'self'` を足し、`form-action 'none'` は保つ。
+- runtime は Turnstile を送信ボタンの前に置き、サイトの接頭辞の下の `POST /_niho/forms/submit` に `{ path, formId, fields, turnstileToken }`（32 KiB まで）を送る。サーバーは同じ origin からの要求だけを受け、公開 manifest のフォームの一覧だけで1回検査する（知らない項目・必須・選択肢・メールの形式・長さ。1行 200 字、電話 30 字、複数行 5,000 字）。Turnstile は siteverify の成功・hostname・action を確かめる。接続元 IP ごとに1分5回まで。
+- 通知メールの宛先は通知先だけで、送信者には送らない（自動返信はしない）。件名はサイト名とフォーム名だけで、入力値を入れない。返信先は、フォームの email の欄が1つだけのときのその値。メールを送れなければ 503 `delivery_failed` を返し、画面は入力を残す。再試行の列は持たない。送信 API が受け付けた後の不達は検出できないので、テスト送信で確かめる。
+
 既存ページの埋め込みとカルーセルを標準描画へ移す手順は [鎌倉専用ブロックの移行](kamakura-block-migration.md)、移行元の版と素材を検証サイトへ保存する手順は [鎌倉サイトの取込](kamakura-site-import.md) を参照する。
 
 ## CLI認証

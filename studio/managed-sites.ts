@@ -286,13 +286,15 @@ async function managedPublicSettings(request: Request, db: ManagedD1, actor: Man
   const body = await readJson(request, actor, MAX_MUTATION_BODY);
   if (!body || !exactKeys(body, ["settings", "expectedVersion"]) || typeof body.expectedVersion !== "string") return json({ error: "invalid_request" }, 400);
   let settingsInput = body.settings;
-  if (settingsInput && typeof settingsInput === "object" && !Array.isArray(settingsInput) && !Object.hasOwn(settingsInput, "seo")) {
+  // 送らなかった SEO とフォームの通知先は、今の値を引き継ぐ（origin だけの保存で消さない）。
+  if (settingsInput && typeof settingsInput === "object" && !Array.isArray(settingsInput) && (!Object.hasOwn(settingsInput, "seo") || !Object.hasOwn(settingsInput, "forms"))) {
     const current = await db.prepare(`SELECT public_policy_json FROM managed_sites WHERE site_id = ?1 AND ${ownerScope}`)
       .bind(siteId, projectId, actor.subject).first<{ public_policy_json: string }>();
     try {
       const currentPolicy = current && parseManagedPublicPolicy(JSON.parse(current.public_policy_json), origin, { ignoreUnknownKeys: true });
-      if (currentPolicy) settingsInput = { ...settingsInput,
+      if (currentPolicy && !Object.hasOwn(settingsInput, "seo")) settingsInput = { ...settingsInput,
         seo: { ...currentPolicy.seo, ...(Object.hasOwn(settingsInput, "ga4MeasurementId") ? { ga4MeasurementId: (settingsInput as Record<string, unknown>).ga4MeasurementId as string | null } : {}) } };
+      if (currentPolicy?.forms && !Object.hasOwn(settingsInput as object, "forms")) settingsInput = { ...(settingsInput as object), forms: currentPolicy.forms };
     } catch { return json({ error: "invalid_settings" }, 500); }
   }
   const settings = parseManagedPublicPolicy(settingsInput, origin);

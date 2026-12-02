@@ -98,7 +98,7 @@ form は任意の `formCompletionPageId` を持てます。値は他の ID と�
 
 `PageRenderer` / SSR は label、required、option 等をそのまま意味のあるHTMLとして出力します。一方、このリリースは問い合わせ送信、ファイル保存、完了画面、スパム対策、認証・認可を実装しません。`formCompletionPageId` があっても文書から送信先を指定できず、renderer は form を trusted な `method="dialog"` で出力します。dialog外のformではこのmethodの送信処理が中止されるため、静的HTMLでも既定では現在URLにも外部URLにも入力値を送りません。ホストは検証済み文書を描画した外側で、認証・CSRF・サーバー側再検証を含む独自の送信bindingを実装してください。静的HTML中の `method="dialog"` は保存文書へ逆輸入せず、ホスト接続後も action URL や実行コードをページJSONへ追加しません。
 
-trusted public host は送信成功後に `resolveFormCompletionPath(document, formNodeId, currentCandidates)` を呼べます。検証済み文書と、その時点でホストが取得した候補を渡すと、同じ site/locale、通常ページ、public、published、安全な root-relative 非template path、現在ページ以外という条件を毎回再検証し、現在の path または `null` を返します。削除、別サイト・別言語化、非公開化、未公開化、template化、不正path、重複ID、保存IDの不一致では `null` です。この関数は送信、通信、遷移を行いません。ホストが成功判定、利用者入力の保持、失敗表示、永続化、CSRF、実際の navigation を所有します。
+Studio 内サイトでは Studio がこのホストで、送信内容を保存せずに通知先へメールで送ります（[studio-managed-sites.md](studio-managed-sites.md) の「フォーム」）。trusted public host は送信成功後に `resolveFormCompletionPath(document, formNodeId, currentCandidates)` を呼べます。検証済み文書と、その時点でホストが取得した候補を渡すと、同じ site/locale、通常ページ、public、published、安全な root-relative 非template path、現在ページ以外という条件を毎回再検証し、現在の path または `null` を返します。削除、別サイト・別言語化、非公開化、未公開化、template化、不正path、重複ID、保存IDの不一致では `null` です。この関数は送信、通信、遷移を行いません。ホストが成功判定、利用者入力の保持、失敗表示、永続化、CSRF、実際の navigation を所有します。
 
 複数候補の srcset、任意 SVG、任意 iframe tag/HTML、script、style、イベント属性は v1 の対象外です。
 

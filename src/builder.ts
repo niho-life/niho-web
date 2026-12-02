@@ -39,6 +39,8 @@ export type MotionPreset = { id: string; label: string; description?: string; st
 export type BuilderDefinition = {
   insertions?: readonly InsertionPreset[];
   motions?: readonly MotionPreset[];
+  /** 標準の追加メニューから外す項目の ID。ホストが扱えない部品（送れないフォームの欄など）を出さない。 */
+  omitInsertions?: readonly string[];
 };
 
 export type InsertionBuildOptions = {
@@ -299,9 +301,11 @@ function merged<T extends { id: string }>(base: readonly T[], custom: readonly T
 /** custom は同じ ID の標準項目を置換し、新しい ID は末尾へ追加する。 */
 export function resolveBuilderDefinition(custom?: BuilderDefinition): Required<BuilderDefinition> {
   defineBuilder(custom ?? {});
+  const omitted = new Set(custom?.omitInsertions ?? []);
   return {
-    insertions: merged(standardBuilderDefinition.insertions ?? [], custom?.insertions ?? []),
-    motions: merged(standardBuilderDefinition.motions ?? [], custom?.motions ?? [])
+    insertions: merged(standardBuilderDefinition.insertions ?? [], custom?.insertions ?? []).filter((entry) => !omitted.has(entry.id)),
+    motions: merged(standardBuilderDefinition.motions ?? [], custom?.motions ?? []),
+    omitInsertions: [...omitted]
   };
 }
 
