@@ -1,3 +1,4 @@
+import { MANAGED_FORM_MAX_BODY, managedFormNotification, parseManagedFormSchemas, parseManagedFormSubmission, type ManagedFormSchema } from "./managed-forms.js";
 import type { ManagedD1, ManagedPublicHtmlCache } from "./managed-sites.js";
 import { servePublicStudioAsset } from "./managed-assets.js";
 import { MANAGED_FONT_STYLESHEET_PATH, MANAGED_FONT_TEXT_VERSION, managedFontStylesheetKey, managedFontTextKey, type ManagedFontStylesheet, type ManagedFontText } from "./managed-public-fonts.js";
@@ -23,6 +24,8 @@ export type PublishedRoute = {
   readonly contentType: "text/html; charset=utf-8";
   readonly contentSecurityPolicy: string;
   readonly embeds?: readonly PublishedRouteEmbed[];
+  /** このページで送れるフォーム（#731）。送信の検査は、この一覧だけで行う。 */
+  readonly forms?: readonly ManagedFormSchema[];
   readonly title?: string;
   readonly description?: string;
   /** Legacy manifests may contain page text until the next publication. */
@@ -119,7 +122,7 @@ export async function sha256Text(value: string): Promise<string> {
 
 const MANIFEST_KEYS = ["formatVersion", "siteId", "publicationId", "createdAt", "routes", "redirects", "siteName", "siteDescription", "robotsPolicy",
   "publicPolicyVersion", "publicDomainVersion", "siteStylesVersion", "publicBaseUrl", "publicPolicy", "discoveryFiles", "cmsReleases"] as const;
-const ROUTE_KEYS = ["pageId", "locale", "path", "sourceRevision", "artifactKey", "digest", "contentType", "contentSecurityPolicy", "embeds", "title",
+const ROUTE_KEYS = ["pageId", "locale", "path", "sourceRevision", "artifactKey", "digest", "contentType", "contentSecurityPolicy", "embeds", "forms", "title",
   "description", "text", "textArtifactKey", "textDigest", "lastModified", "noindex", "caseSensitive", "sourcePath", "cmsReleaseId"] as const;
 const DISCOVERY_FILE_KEYS = ["path", "artifactKey", "digest", "contentType"] as const;
 /** 後の版が足した項目は読み飛ばし、この版が知っている項目だけを残す。切り戻した公開 Worker も新しい形式の manifest を配信できる。 */
@@ -189,9 +192,11 @@ export function parsePublishedSiteManifest(value: unknown, siteId: string): Publ
     const embeds = hasEmbeds ? parsePublishedEmbeds(Array.isArray(candidate.embeds)
       ? candidate.embeds.map((embed) => isRecord(embed) ? knownKeys(embed, ["refId", "src"]) : embed) : candidate.embeds) : undefined;
     if (embeds === null) return null;
+    const forms = Object.hasOwn(candidate, "forms") ? parseManagedFormSchemas(candidate.forms, { ignoreUnknownKeys: true }) : undefined;
+    if (forms === null) return null;
     if (seenPaths.has(candidate.path)) return null;
     seenPaths.add(candidate.path);
-    routes.push({ ...knownKeys(candidate, ROUTE_KEYS), ...(embeds ? { embeds } : {}) });
+    routes.push({ ...knownKeys(candidate, ROUTE_KEYS), ...(embeds ? { embeds } : {}), ...(forms ? { forms } : {}) });
   }
   return { ...knownKeys(value, MANIFEST_KEYS), routes, ...(redirects ? { redirects } : {}), ...(publicPolicy ? { publicPolicy } : {}),
     ...(Array.isArray(value.discoveryFiles) ? { discoveryFiles: value.discoveryFiles.map((file) => knownKeys(file as Record<string, unknown>, DISCOVERY_FILE_KEYS)) } : {})
@@ -306,6 +311,7 @@ export type PublishedRouteInput = PublishedPageKey & {
   readonly html: string;
   readonly contentSecurityPolicy?: string;
   readonly embeds?: readonly PublishedRouteEmbed[];
+  readonly forms?: readonly ManagedFormSchema[];
   readonly title?: string;
   readonly description?: string;
   readonly noindex?: boolean;
@@ -357,6 +363,7 @@ async function writePublishedRoute(bucket: PublishedSiteObjectStore, siteId: str
   const { pageId, locale, path, sourceRevision, html, title, description } = input;
   const contentSecurityPolicy = input.contentSecurityPolicy ?? DEFAULT_PUBLISHED_CSP;
   const embeds = input.embeds === undefined ? undefined : parsePublishedEmbeds(input.embeds);
+  const forms = input.forms === undefined ? undefined : parseManagedFormSchemas(input.forms);
   pageKey(input);
   if (!SAFE_PATH.test(path) || path !== "/" && path.endsWith("/")
     || !Number.isSafeInteger(sourceRevision) || sourceRevision < 1 || !html || html.length > 2_000_000
@@ -367,6 +374,7 @@ async function writePublishedRoute(bucket: PublishedSiteObjectStore, siteId: str
     throw new Error("invalid managed publication input");
   }
   if (input.embeds !== undefined && !embeds) throw new Error("invalid managed publication embeds");
+  if (input.forms !== undefined && !forms) throw new Error("invalid managed publication forms");
   if (input.fontText !== undefined && (input.fontText.v !== MANAGED_FONT_TEXT_VERSION
     || Object.values(input.fontText.families).some((chars) => typeof chars !== "string" || chars.length > 200_000))) throw new Error("invalid managed publication font text");
 
@@ -389,7 +397,7 @@ async function writePublishedRoute(bucket: PublishedSiteObjectStore, siteId: str
     && previous.sourceRevision === sourceRevision
     && (previous.cmsReleaseId === input.cmsReleaseId || previous.digest === artifactDigest) ? previous.lastModified : undefined;
   const route: PublishedRoute = { pageId, locale, path, sourceRevision, artifactKey, digest: artifactDigest,
-    contentType: "text/html; charset=utf-8", contentSecurityPolicy, ...(embeds ? { embeds } : {}),
+    contentType: "text/html; charset=utf-8", contentSecurityPolicy, ...(embeds ? { embeds } : {}), ...(forms?.length ? { forms } : {}),
     ...(title !== undefined ? { title } : {}), ...(description !== undefined ? { description } : {}),
     lastModified: input.lastModified ?? previousContentDate ?? lastModified,
     ...(input.noindex ? { noindex: true } : {}), ...(input.caseSensitive ? { caseSensitive: true } : {}),
@@ -453,7 +461,8 @@ export async function preparePublishedSiteBatch(input: PublishedSiteInput & {
   for (const route of routes) {
     const old = previousByPath.get(route.path);
     if (old && old.digest === route.digest && old.contentSecurityPolicy === route.contentSecurityPolicy
-      && old.noindex === route.noindex && JSON.stringify(old.embeds) === JSON.stringify(route.embeds)) changedPaths.delete(route.path);
+      && old.noindex === route.noindex && JSON.stringify(old.embeds) === JSON.stringify(route.embeds)
+      && JSON.stringify(old.forms) === JSON.stringify(route.forms)) changedPaths.delete(route.path);
     else changedPaths.add(route.path);
   }
   const oldRedirects = new Map(previous?.redirects?.map((redirect) => [redirect.fromPath, redirect.toPath]));
@@ -561,6 +570,12 @@ type PublicEnv = {
   readonly PUBLIC_SITES_ORIGIN?: string;
   readonly PUBLIC_SITES_PREVIEW_ORIGIN?: string;
   readonly PUBLIC_HTML_CACHE?: ManagedPublicHtmlCache;
+  /** フォームの通知メール（#731）。Cloudflare Email Service の binding。無ければフォームの送信は 503。 */
+  readonly FORM_EMAIL?: { send(message: { readonly to: string; readonly from: string; readonly subject: string; readonly html: string; readonly text: string; readonly replyTo?: string }): Promise<unknown> };
+  /** Turnstile の secret（wrangler secret）。値はログ・応答に出さない。 */
+  readonly TURNSTILE_SECRET_KEY?: string;
+  /** 接続元 IP ごとの送信の回数制限（Workers の Rate Limiting binding。任意）。 */
+  readonly FORM_RATE_LIMIT?: { limit(options: { key: string }): Promise<{ success: boolean }> };
 };
 type HostRow = { readonly site_id: string; readonly path_prefix: string; readonly noindex: number; readonly slug: string };
 type PointerRow = { readonly manifest_key: string | null };
@@ -853,12 +868,75 @@ function publishedHtmlExtensionRedirect(url: URL, host: HostRow, manifest: Publi
   return toPath ? movedPermanently(url, host, toPath, noindex) : null;
 }
 
+/** サイトの接頭辞の下の、フォームの送信先（#731）。 */
+export const PUBLIC_FORM_SUBMIT_PATH = "/_niho/forms/submit";
+const TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
+/** フォームの通知の送信元。Studio の招待と同じ送信用ドメイン。 */
+export const MANAGED_FORM_MAIL_FROM = "no-reply@studio-mail.niho.life";
+
+/**
+ * フォームの送信を受け、公開版のフォームの一覧だけで検査し、通知先へメールで送る（#731）。
+ * 送信内容は D1・R2・ログに残さない。メールを送れなければ 503 を返し、成功とは扱わない。
+ */
+async function publishedFormSubmit(request: Request, env: PublicEnv, url: URL, host: HostRow, lookups: PublicationLookups): Promise<Response> {
+  const respond = (status: number, body: Record<string, unknown>) => {
+    const headers = noindexHeader(true);
+    headers.set("Cache-Control", "no-store");
+    headers.set("Content-Type", "application/json; charset=utf-8");
+    return new Response(JSON.stringify(body), { status, headers });
+  };
+  if (request.method !== "POST") return respond(405, { error: "method_not_allowed" });
+  if (request.headers.get("Origin") !== url.origin) return respond(403, { error: "forbidden" });
+  if (!(request.headers.get("Content-Type") ?? "").toLowerCase().startsWith("application/json")) return respond(415, { error: "unsupported_media_type" });
+  if (!env.FORM_EMAIL || !env.TURNSTILE_SECRET_KEY) return respond(503, { error: "forms_not_configured" });
+  const declared = Number(request.headers.get("Content-Length") ?? "0");
+  if (Number.isFinite(declared) && declared > MANAGED_FORM_MAX_BODY) return respond(413, { error: "too_large" });
+  const raw = await request.text();
+  if (new TextEncoder().encode(raw).length > MANAGED_FORM_MAX_BODY) return respond(413, { error: "too_large" });
+  let body: Record<string, unknown>;
+  try { body = JSON.parse(raw) as Record<string, unknown>; } catch { return respond(400, { error: "invalid_request" }); }
+  // path はページの location.pathname。共有の公開 origin のトップのように、末尾の `/` は1つだけ許す。
+  if (!isRecord(body) || !exactKeys(body, ["fields", "formId", "path", "turnstileToken"]) || typeof body.path !== "string" || body.path.length > 2048
+    || !SAFE_PATH.test(body.path.length > 1 ? body.path.replace(/\/$/u, "") : body.path) || typeof body.formId !== "string" || typeof body.turnstileToken !== "string"
+    || !body.turnstileToken || body.turnstileToken.length > 2048) return respond(400, { error: "invalid_request" });
+  const page = resolveSitePath(body.path, host.path_prefix);
+  if (!page) return respond(400, { error: "invalid_request" });
+  const pointer = await publishedPointer(env.DB, lookups.pointers, host.site_id);
+  const manifest = pointer ? await publishedManifest(env, lookups, host.site_id, pointer) : null;
+  const route = manifest ? matchPublishedPage(manifest, page.path)?.route : undefined;
+  const form = route?.forms?.find(({ id }) => id === body.formId);
+  if (!manifest || !form) return respond(404, { error: "form_not_found" });
+  const remoteIp = request.headers.get("CF-Connecting-IP") ?? "";
+  if (env.FORM_RATE_LIMIT && !(await env.FORM_RATE_LIMIT.limit({ key: `${host.site_id}:${remoteIp}` })).success) return respond(429, { error: "rate_limited" });
+  const submission = parseManagedFormSubmission(body.fields, form);
+  if (!submission.ok) return respond(400, { error: "invalid_fields", fields: submission.errors });
+  let verified = false;
+  try {
+    const form = new URLSearchParams({ secret: env.TURNSTILE_SECRET_KEY, response: body.turnstileToken, ...(remoteIp ? { remoteip: remoteIp } : {}) });
+    const result = await fetch(TURNSTILE_VERIFY_URL, { method: "POST", body: form, signal: AbortSignal.timeout(10_000) });
+    const outcome = await result.json() as { success?: unknown; hostname?: unknown; action?: unknown };
+    verified = result.ok && outcome.success === true && outcome.hostname === url.hostname && outcome.action === "form";
+  } catch { return respond(503, { error: "turnstile_unavailable" }); }
+  if (!verified) return respond(403, { error: "turnstile_failed" });
+  const recipients = manifest.publicPolicy?.forms?.notifyEmails ?? [];
+  if (!recipients.length) return respond(503, { error: "forms_not_configured" });
+  const mail = managedFormNotification({ siteName: manifest.siteName ?? "", form, pageUrl: `${url.origin}${body.path}`, receivedAt: new Date(), entries: submission.entries });
+  try {
+    for (const to of recipients) await env.FORM_EMAIL.send({ to, from: MANAGED_FORM_MAIL_FROM, ...mail, ...(submission.replyTo ? { replyTo: submission.replyTo } : {}) });
+  } catch {
+    // 送信内容・宛先・送信 API の詳細は出さない。件数を数えるための印だけを残す。
+    console.error("Managed form delivery failed", host.site_id, form.id);
+    return respond(503, { error: "delivery_failed" });
+  }
+  return respond(200, { ok: true, ...(form.completionPath ? { completionPath: form.completionPath } : {}) });
+}
+
 export async function publishedSiteRequest(request: Request, env: PublicEnv, context?: CacheWriteContext,
   resolvedHost?: PublishedSiteHost): Promise<Response> {
   const url = new URL(request.url);
   const configuredPreview = isConfiguredPreview(url, env);
   const bypassCache = request.headers.get("Cache-Control")?.toLowerCase().split(",").some((value) => value.trim() === "no-cache") ?? false;
-  if (/^\/_niho\/(?:niho-embeds|presentation)-[a-f0-9]{12}\.js$/u.test(url.pathname)) {
+  if (/^\/_niho\/(?:niho-embeds|presentation|forms)-[a-f0-9]{12}\.js$/u.test(url.pathname)) {
     if (!env.ASSETS || url.search || request.method !== "GET" && request.method !== "HEAD") return notFound(true);
     try {
       const asset = await env.ASSETS.fetch(request);
@@ -894,6 +972,7 @@ export async function publishedSiteRequest(request: Request, env: PublicEnv, con
   }
   let noindex = configuredPreview || selected?.host.noindex === 1 || hosts.length > 0 && hosts.every((host) => host.noindex === 1);
   if (!selected) return notFound(noindex);
+  if (selected.path === PUBLIC_FORM_SUBMIT_PATH) return publishedFormSubmit(request, env, url, selected.host, lookups);
   if (request.method !== "GET" && request.method !== "HEAD") return notFound(noindex);
   const { host, path, missingRootSlash } = selected;
   const fontStylesheet = MANAGED_FONT_STYLESHEET_PATH.exec(path);

@@ -14,5 +14,11 @@
   ],
   "r2_buckets": [
     { "binding": "CMS_OBJECTS", "bucket_name": "niho-web-studio-cms" }
+  ],
+  "send_email": [
+    { "name": "FORM_EMAIL", "allowed_sender_addresses": ["no-reply@studio-mail.niho.life"] }
+  ],
+  "ratelimits": [
+    { "name": "FORM_RATE_LIMIT", "namespace_id": "731", "simple": { "limit": 5, "period": 60 } }
   ]
 }

@@ -12,7 +12,8 @@ import { cmsRichTextProjection, cmsRichTextText } from "./managed-cms-rich-text.
 import type { CmsStore } from "./managed-cms-store.js";
 import { emptyManagedPublicPolicy, managedBlockContracts, readManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { readPageSource, type PageSourceRow } from "./managed-page-source.js";
-import { managedPublicBlocks, planManagedPublicRender, resolvePublishedEmbeds, type PublicImageDimensions } from "./managed-public-policy.js";
+import { managedPublicBlocks, planManagedPublicRender, publicFormsSiteKey, resolvePublishedEmbeds, type PublicImageDimensions } from "./managed-public-policy.js";
+import { extractManagedForms, type ManagedFormSchema } from "./managed-forms.js";
 import { readManagedPublishedSiteStyles, readManagedSiteStyles, siteStylesForPublication } from "./managed-site-styles.js";
 import { kamakuraOgImageUrl } from "./kamakura-public-images.js";
 import { loadPublishedSiteManifest, preparePublishedSiteBatch, putPublishedFontStylesheet, type PublishedRouteInput } from "./managed-publication.js";
@@ -275,6 +276,8 @@ export async function renderManagedPage(input: {
   readonly imageResizeOrigin?: string | undefined;
   /** 素材の URL ごとの寸法。寸法の無い URL の画像に使う。 */
   readonly imageDimensions?: PublicImageDimensions;
+  /** このページで送れるフォーム（#731）。あれば runtime と Turnstile を読み、送信先と site key を head に置く。 */
+  readonly forms?: readonly ManagedFormSchema[];
 }) {
   const { db, store, document, policy, origin, prefix, path, alternatePath, publicPath, siteName, embeds, forceNoindex } = input;
   // 同じ Site のリンクと言語切替を、このページの言語の公開ページへ合わせてから接頭辞を付ける。
@@ -296,7 +299,7 @@ export async function renderManagedPage(input: {
     managedPageHreflang(db, document.siteId, document.locale, alternatePath, origin, prefix,
       metadata.robots === "noindex, nofollow", store, input.includeCandidate ? document : undefined,
       input.alternatePages, input.replacedPages),
-    plan.head(policy.seo.ga4MeasurementId, fontSources, fontStylesheet ? ["'self'"] : undefined)
+    plan.head(policy.seo.ga4MeasurementId, fontSources, fontStylesheet ? ["'self'"] : undefined, !!input.forms?.length)
   ]);
   const breadcrumb = input.breadcrumbPages ? managedBreadcrumb({ locale: rendered.locale, path: alternatePath, origin, prefix,
     siteName: policy.seo.siteName ?? siteName, pages: input.breadcrumbPages, keepNoindex: policy.seo.robotsPolicy === "noindex",
@@ -322,7 +325,10 @@ export async function renderManagedPage(input: {
     + presentationRichTextCss(scope, input.richTextNodeIds ?? []);
   const fontLink = fontStylesheet ? `<link rel="stylesheet" href="${escapeAttribute(`${prefix}${managedFontStylesheetPath(fontStylesheet.digest)}`)}">` : "";
   const publicStyle = `${fontLink}<style>${publicCss}</style>`;
-  const html = `<!doctype html><html lang="${escapeAttribute(rendered.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${PUBLIC_SYSTEM_FONT_STYLE}${publicStyle}${head}${frameOverlayStyle}${runtime.scripts}</head><body>${body}</body></html>`;
+  // フォームの runtime の設定。実行しない JSON なので CSP の script-src の対象外。`<` は escape して script を閉じさせない。
+  const formsConfig = input.forms?.length && publicFormsSiteKey ? `<script type="application/json" id="nw-forms-config">${JSON.stringify({
+    siteKey: publicFormsSiteKey, submitPath: `${prefix}/_niho/forms/submit`, forms: input.forms.map(({ id }) => id) }).replace(/</gu, "\\u003c")}</script>` : "";
+  const html = `<!doctype html><html lang="${escapeAttribute(rendered.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${PUBLIC_SYSTEM_FONT_STYLE}${publicStyle}${head}${frameOverlayStyle}${formsConfig}${runtime.scripts}</head><body>${body}</body></html>`;
   // 和文のサブセットを作る材料として、family ごとに描く字を公開物の横に残す。
   const fontText = managedFontText(rendered, input.siteStyles);
   return { html, contentSecurityPolicy: runtime.csp, metadata, document: rendered, fontStylesheet, fontText };
@@ -393,6 +399,22 @@ export function managedCmsDetailRoutes(targets: readonly ManagedPagePublicationT
   return { collections, items };
 }
 
+/**
+ * 公開するページのフォーム（#731）。送れないフォームと、通知先・Turnstile の鍵が無いサイトは公開を止める。
+ * 完了ページは同じ言語の公開中のページだけを、公開の接頭辞付きの path にする。
+ */
+function publishedForms(document: PageDocument, policy: ManagedPublicPolicy, pages: readonly ManagedPageAlternate[], prefix: string): ManagedFormSchema[] {
+  const { forms, problems } = extractManagedForms(document, (form) => {
+    const page = form.formCompletionPageId ? pages.find((candidate) => candidate.pageId === form.formCompletionPageId && candidate.locale === document.locale) : undefined;
+    return page ? `${prefix}${page.path}` : null;
+  });
+  if (problems.length) throw new Error(`managed form ${problems[0]!.code}`);
+  if (!forms.length) return [];
+  if (!policy.forms?.notifyEmails.length) throw new Error("managed form notify missing");
+  if (!publicFormsSiteKey) throw new Error("managed form turnstile missing");
+  return forms;
+}
+
 export class ManagedPagePublicationError extends Error {
   constructor(readonly url: string, options?: ErrorOptions) {
     super("managed page artifact generation failed", options);
@@ -401,6 +423,12 @@ export class ManagedPagePublicationError extends Error {
 }
 
 const publicationFailureMessages: Readonly<Record<string, string>> = {
+  "managed form unsupported_control": "フォームにファイルかパスワードの欄があります。Studio のフォームでは送れないので、外してから公開してください。",
+  "managed form duplicate_name": "1つのフォームの中に、同じ名前の欄があります。欄の名前を変えてから公開してください。",
+  "managed form missing_submit": "フォームに送信ボタンがありません。送信ボタンを置いてから公開してください。",
+  "managed form too_many_controls": "フォームの欄が30を超えています。欄を減らしてから公開してください。",
+  "managed form notify missing": "フォームの通知先がありません。公開設定の「フォームの通知先」を保存してから公開してください。",
+  "managed form turnstile missing": "この Studio では、フォームの送信の確認（Turnstile）の設定がありません。運用の担当に連絡してください。",
   "managed page source missing": "保存済みのページ文書が見つかりません。ページを保存し直してから再公開してください。",
   "managed page source unavailable": "ページ文書を読み込めませんでした。時間をおいて再公開してください。",
   "managed page source digest mismatch": "保存済みのページ文書に不整合があります。ページを再保存してから再公開してください。",
@@ -558,11 +586,12 @@ export async function prepareManagedPagePublicationBatch(input: {
             .map((asset) => [assetKey(asset.reference), asset] as const));
           for (const asset of snapshot?.assetManifest ?? []) assets.set(assetKey(asset.reference), asset);
           const canonicalPath = /[A-Z]/u.test(path) ? path.toLowerCase() : path;
+          const forms = publishedForms(framed, policy, alternatePages, publicPrefix);
           const rendered = await renderManagedPage({ db: store.db, store, document: framed, policy, origin, prefix: publicPrefix,
             path: canonicalPath, alternatePath: path, publicPath, siteName, embeds, assets: [...assets.values()], imageResizeOrigin: store.imageResizeOrigin, imageDimensions,
             siteStyles, alternatePages, breadcrumbPages, replacedPages: input.replacePages,
             ...(bindings?.detail ? { cmsDetailItem: true, richTextNodeIds: cmsRichTextContainerIds(bindings) } : {}),
-            ...(cmsArticle ? { cmsArticle } : {}) });
+            ...(cmsArticle ? { cmsArticle } : {}), ...(forms.length ? { forms } : {}) });
           if (rendered.fontStylesheet && !writtenFontStylesheets.has(rendered.fontStylesheet.digest)) {
             // ページの HTML より先に保存し、公開の切替時に参照先が無い状態を作らない。
             await putPublishedFontStylesheet(store.bucket, projected.siteId, rendered.fontStylesheet);
@@ -582,7 +611,7 @@ export async function prepareManagedPagePublicationBatch(input: {
             description: rendered.metadata.description ?? "",
             noindex: rendered.metadata.robots === "noindex, nofollow",
             ...(lastModified ? { lastModified } : {}), ...(bindings && snapshot ? { caseSensitive: true, sourcePath: target.path, cmsReleaseId: snapshot.releaseId } : {}),
-            ...(rendered.fontText ? { fontText: rendered.fontText } : {}) };
+            ...(rendered.fontText ? { fontText: rendered.fontText } : {}), ...(forms.length ? { forms } : {}) };
           inspect(route);
           yield route;
         } catch (error) { throw new ManagedPagePublicationError(activeUrl, { cause: error }); }

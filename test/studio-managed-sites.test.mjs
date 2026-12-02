@@ -26,6 +26,9 @@ const OWNER = "managed-owner";
 const OTHER = "managed-other";
 const PUBLIC_EMBED_SCRIPT = "/_niho/niho-embeds-012345abcdef.js";
 const PUBLIC_PRESENTATION_SCRIPT = "/_niho/presentation-012345abcdef.js";
+const PUBLIC_FORMS_SCRIPT = "/_niho/forms-012345abcdef.js";
+// Cloudflare の試験用の Turnstile の site key（常に通る）。
+const TEST_TURNSTILE_SITE_KEY = "1x00000000000000000000AA";
 const SERVICE_CLIENT = `${"c".repeat(32)}.access`;
 const SERVICE_SECRET = "e".repeat(64);
 
@@ -37,7 +40,8 @@ const bundle = await build({
     resolveDir: fileURLToPath(new URL("..", import.meta.url))
   },
   bundle: true, format: "esm", platform: "node", target: "node22", write: false,
-  define: { __PUBLIC_NIHO_EMBEDS_PATH__: JSON.stringify(PUBLIC_EMBED_SCRIPT), __PUBLIC_PRESENTATION_PATH__: JSON.stringify(PUBLIC_PRESENTATION_SCRIPT) },
+  define: { __PUBLIC_NIHO_EMBEDS_PATH__: JSON.stringify(PUBLIC_EMBED_SCRIPT), __PUBLIC_PRESENTATION_PATH__: JSON.stringify(PUBLIC_PRESENTATION_SCRIPT),
+    __PUBLIC_FORMS_PATH__: JSON.stringify(PUBLIC_FORMS_SCRIPT), __PUBLIC_FORMS_SITE_KEY__: JSON.stringify(TEST_TURNSTILE_SITE_KEY) },
   banner: { js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(`${process.cwd()}/studio-worker-test.mjs`);' }
 });
 const { default: worker, publishedSiteRequest, managedCmsApi, CmsStore, initializePublicNihoEmbeds, managedPublicBlocks, planManagedPublicRender, emptyManagedPublicPolicy,
@@ -170,7 +174,7 @@ async function fixture(t, { cms = false, restore, restoredObjects = [] } = {}) {
       catch (error) { sqlite.exec("ROLLBACK"); throw error; }
     } },
     ASSETS: { async fetch(request) {
-      if ([PUBLIC_EMBED_SCRIPT, PUBLIC_PRESENTATION_SCRIPT].includes(new URL(request.url).pathname)) return new Response("export {};", { headers: { "Content-Type": "text/javascript" } });
+      if ([PUBLIC_EMBED_SCRIPT, PUBLIC_PRESENTATION_SCRIPT, PUBLIC_FORMS_SCRIPT].includes(new URL(request.url).pathname)) return new Response("export {};", { headers: { "Content-Type": "text/javascript" } });
       return new Response('<div id="root"></div>', { headers: { "Content-Type": "text/html" } });
     } },
     KAMAKURA_SITE: { async fetch() { throw new Error("existing host must not be called"); } }
@@ -985,6 +989,112 @@ testWithD1("custom domain serves a noindex root page with its private NIHO embed
     expectedVersion: postMigrationUpdate.version, domain: null, noindex: false
   }), 200);
   assert.deepEqual({ domain: clearedDomain.domain, noindex: clearedDomain.noindex }, { domain: null, noindex: true });
+});
+
+testWithD1("a page form is published with its fields, sends one notification without storing the input, and refuses bad submissions", async (t) => {
+  const h = await fixture(t);
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Forms", slug: "forms-site", locale: "ja" }), 201);
+  const api = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`;
+  const t_ = (text) => ({ type: "text", text });
+  const el = (id, tag, attrs, children = [], extra = {}) => ({ type: "element", id, tag, attrs, children, ...extra });
+  const snapshot = await body(await h.send(MANAGEMENT_ORIGIN, "GET", api + "/home"), 200);
+  snapshot.document.body[0].children.push(el("contact", "form", { name: "contact" }, [
+    el("l-name", "label", { htmlFor: "name" }, [t_("お名前")]), el("name", "input", { id: "name", name: "name", type: "text", required: true }),
+    el("l-mail", "label", { htmlFor: "mail" }, [t_("メールアドレス")]), el("mail", "input", { id: "mail", name: "email", type: "email", required: true }),
+    el("l-kind", "label", { htmlFor: "kind" }, [t_("ご相談の種類")]), el("kind", "select", { id: "kind", name: "category", required: true }, [
+      el("k1", "option", { value: "service" }, [t_("サービスの導入")]), el("k2", "option", { value: "press" }, [t_("取材")])]),
+    el("l-msg", "label", { htmlFor: "msg" }, [t_("お問い合わせ内容")]), el("msg", "textarea", { id: "msg", name: "message", required: true }),
+    el("send", "button", { type: "submit" }, [t_("送信する")])
+  ], { name: "お問い合わせ" }));
+  const saved = await body(await h.send(MANAGEMENT_ORIGIN, "PUT", api + "/home/draft", { expectedVersion: snapshot.version, document: snapshot.document }), 200);
+
+  // 通知先が無いと、フォームのあるページは公開しない。
+  const refused = await h.send(MANAGEMENT_ORIGIN, "POST", api + "/home/publish", { expectedVersion: saved.version, action: "publish" });
+  assert.notEqual(refused.status, 200);
+  assert.match(JSON.stringify(await refused.json()), /フォームの通知先/u);
+
+  const settings = await body(await h.send(MANAGEMENT_ORIGIN, "GET", api + "/public-settings"), 200);
+  assert.equal(settings.settings.forms, undefined);
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "POST", api + "/public-settings", { expectedVersion: settings.version,
+    settings: { frameOrigins: [], resourceOrigins: [], forms: { notifyEmails: ["Owner <owner@example.test>"] } } })).status, 422);
+  const withForms = await body(await h.send(MANAGEMENT_ORIGIN, "POST", api + "/public-settings", { expectedVersion: settings.version,
+    settings: { frameOrigins: [], resourceOrigins: [], forms: { notifyEmails: ["Owner@Example.test"] } } }), 200);
+  assert.deepEqual(withForms.settings.forms, { notifyEmails: ["owner@example.test"] });
+  // origin だけの保存（今の GUI と同じ形）でも、通知先は消えない。
+  const originsOnly = await body(await h.send(MANAGEMENT_ORIGIN, "POST", api + "/public-settings", { expectedVersion: withForms.version,
+    settings: { frameOrigins: [], resourceOrigins: ["https://media.example.test"] } }), 200);
+  assert.deepEqual(originsOnly.settings.forms, { notifyEmails: ["owner@example.test"] });
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "POST", api + "/public-settings", { expectedVersion: originsOnly.version,
+    settings: { frameOrigins: [], resourceOrigins: [] } }, { token: h.otherToken })).status, 403);
+
+  // テスト送信は保存済みの通知先へ、返信先付きで送る。
+  const studioMail = [];
+  h.env.EMAIL = { async send(message) { studioMail.push(message); } };
+  assert.deepEqual(await body(await h.send(MANAGEMENT_ORIGIN, "POST", api + "/forms-test", {}), 200), { status: "sent", recipients: 1 });
+  assert.equal(studioMail.length, 1);
+  assert.equal(studioMail[0].to, "owner@example.test"); assert.equal(studioMail[0].replyTo, "owner@example.test");
+  assert.match(studioMail[0].subject, /フォームの通知の確認/u);
+
+  const current = await body(await h.send(MANAGEMENT_ORIGIN, "GET", api + "/home"), 200);
+  await body(await h.send(MANAGEMENT_ORIGIN, "POST", api + "/home/publish", { expectedVersion: current.version, action: "publish" }), 200);
+  const page = await h.fetch(`${PUBLIC_ORIGIN}/s/forms-site/`);
+  const html = await page.text();
+  assert.equal(page.status, 200);
+  const config = JSON.parse(/<script type="application\/json" id="nw-forms-config">([^<]*)<\/script>/u.exec(html)[1]);
+  assert.deepEqual(config, { siteKey: TEST_TURNSTILE_SITE_KEY, submitPath: "/s/forms-site/_niho/forms/submit", forms: ["contact"] });
+  assert.ok(html.includes(`<script type="module" src="${PUBLIC_FORMS_SCRIPT}"></script>`));
+  const csp = page.headers.get("Content-Security-Policy");
+  assert.match(csp, /script-src [^;]*https:\/\/challenges\.cloudflare\.com/u);
+  assert.match(csp, /frame-src [^;]*https:\/\/challenges\.cloudflare\.com/u);
+  assert.match(csp, /connect-src 'self'/u);
+  assert.match(csp, /form-action 'none'/u);
+  assert.equal((await h.fetch(`${PUBLIC_ORIGIN}${PUBLIC_FORMS_SCRIPT}`)).status, 200);
+
+  const publicMail = [];
+  let mailFails = false, turnstile = { success: true, hostname: "sites.example", action: "form" };
+  h.env.EMAIL = { async send(message) { if (mailFails) throw new Error("provider down"); publicMail.push(message); } };
+  h.env.TURNSTILE_SECRET_KEY = "test-secret";
+  const originalFetch = globalThis.fetch;
+  const verified = [];
+  globalThis.fetch = async (url, init) => {
+    if (String(url) === "https://challenges.cloudflare.com/turnstile/v0/siteverify") {
+      verified.push(Object.fromEntries(new URLSearchParams(String(init.body))));
+      return new Response(JSON.stringify(turnstile), { headers: { "Content-Type": "application/json" } });
+    }
+    return originalFetch(url, init);
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const marker = "鎌倉で場を開きたい-7f3a";
+  const valid = { name: "鎌倉 花子", email: "hanako@example.test", category: "press", message: `${marker}\n2行目` };
+  const submit = (payload, headers = {}) => h.send(PUBLIC_ORIGIN, "POST", "/s/forms-site/_niho/forms/submit",
+    { path: "/s/forms-site/", formId: "contact", fields: valid, turnstileToken: "token", ...payload }, { auth: false, cli: true, headers: { Origin: PUBLIC_ORIGIN, ...headers } });
+
+  assert.deepEqual(await body(await submit({}), 200), { ok: true });
+  assert.equal(verified.at(-1).secret, "test-secret"); assert.equal(verified.at(-1).response, "token");
+  assert.equal(publicMail.length, 1);
+  assert.equal(publicMail[0].to, "owner@example.test");
+  assert.equal(publicMail[0].replyTo, "hanako@example.test");
+  assert.equal(publicMail[0].subject, "【Forms】お問い合わせに送信がありました");
+  assert.ok(publicMail[0].text.includes(marker) && publicMail[0].text.includes("■ ご相談の種類\n取材"));
+
+  assert.deepEqual((await body(await submit({ fields: { ...valid, category: "other", extra: "x" } }), 400)).fields, { category: "invalid", extra: "unknown" });
+  assert.equal((await body(await submit({ formId: "missing" }), 404)).error, "form_not_found");
+  assert.equal((await body(await submit({}, { Origin: "https://evil.example" }), 403)).error, "forbidden");
+  turnstile = { success: true, hostname: "other.example", action: "form" };
+  assert.equal((await body(await submit({}), 403)).error, "turnstile_failed");
+  turnstile = { success: true, hostname: "sites.example", action: "form" };
+  mailFails = true;
+  assert.equal((await body(await submit({}), 503)).error, "delivery_failed");
+  mailFails = false;
+  assert.equal((await h.send(PUBLIC_ORIGIN, "GET", "/s/forms-site/_niho/forms/submit", undefined, { auth: false })).status, 405);
+  assert.equal(publicMail.length, 1, "refused submissions send nothing");
+
+  // 送信内容は D1 にも R2 にも残らない。
+  for (const { name } of h.sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()) {
+    const rows = h.sqlite.prepare(`SELECT * FROM "${name}"`).all();
+    assert.ok(!JSON.stringify(rows).includes(marker), `table ${name} keeps no submission`);
+  }
+  for (const [key, value] of h.objects) assert.ok(!String(value?.body ?? value).includes(marker), `object ${key} keeps no submission`);
 });
 
 testWithD1("managed SEO renders alternates and JSON-LD, publishes discovery files, redirects old paths and returns a 404 page", async (t) => {

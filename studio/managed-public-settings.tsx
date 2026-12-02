@@ -10,6 +10,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
   const seoPath = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/editor/seo-settings`;
   const domainPath = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/editor/public-domain`;
   const redirectsPath = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/editor/redirects`;
+  const formsTestPath = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/editor/forms-test`;
   const client = useMemo(() => createPageEditingApiClient({ origin: window.location.origin, basePath: "/api/edit/v1",
     siteId: project.site.id, credentials: "same-origin", preferLegacyDiscovery: true }), [project.site.id]);
   const [published, setPublished] = useState<Extract<EditingSitePublishResult, { status: "released" }> | null>(null);
@@ -17,6 +18,9 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
   const [seoVersion, setSeoVersion] = useState("");
   const [frames, setFrames] = useState("");
   const [resources, setResources] = useState("");
+  // フォームの通知先（#731）。保存済みの origin は、通知先だけの保存で送り直すために持つ。
+  const [notifyEmails, setNotifyEmails] = useState("");
+  const [savedOrigins, setSavedOrigins] = useState<{ frameOrigins: string[]; resourceOrigins: string[] }>({ frameOrigins: [], resourceOrigins: [] });
   const [siteName, setSiteName] = useState("");
   const [description, setDescription] = useState("");
   const [defaultOgImage, setDefaultOgImage] = useState("");
@@ -43,6 +47,9 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
     if (!Array.isArray(settings.frameOrigins) || !Array.isArray(settings.resourceOrigins)) throw new Error("配信設定の形式を確認できません。");
     setFrames(settings.frameOrigins.map((entry) => text(entry, 253)).join("\n"));
     setResources(settings.resourceOrigins.map((entry) => text(entry, 253)).join("\n"));
+    setSavedOrigins({ frameOrigins: settings.frameOrigins.map((entry) => text(entry, 253)), resourceOrigins: settings.resourceOrigins.map((entry) => text(entry, 253)) });
+    const forms = settings.forms === undefined ? null : record(settings.forms);
+    setNotifyEmails(forms && Array.isArray(forms.notifyEmails) ? forms.notifyEmails.map((entry) => text(entry, 254)).join("\n") : "");
     setVersion(text(source.version, 200));
   }
   function applySeo(value: unknown) {
@@ -116,6 +123,39 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       else if (error instanceof ApiError && error.status === 409) void reloadAfterConflict("policy");
       else if (error instanceof ApiError && error.status === 422) setMessage("サイトの URL（https:// から始まる形）を確認してください。");
       else setMessage("公開配信の設定を保存できませんでした。");
+    } finally { setBusy(false); }
+  }
+
+  async function saveForms(event: FormEvent) {
+    event.preventDefault();
+    if (!version || busy) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      const emails = [...new Set(notifyEmails.split(/\s+/u).filter(Boolean))];
+      const result = await api(path, { method: "POST", body: { expectedVersion: version, settings: { ...savedOrigins, forms: { notifyEmails: emails } } } });
+      apply(result);
+      setSeoVersion(text(record(result).version, 200));
+      setMessage("フォームの通知先を保存しました。サイトを公開すると反映されます。");
+    } catch (error) {
+      if (error instanceof SessionExpiredError) expire();
+      else if (error instanceof ApiError && error.status === 409) void reloadAfterConflict("policy");
+      else if (error instanceof ApiError && error.status === 422) setMessage("メールアドレスを1行に1件（5件まで）で確認してください。");
+      else setMessage("フォームの通知先を保存できませんでした。");
+    } finally { setBusy(false); }
+  }
+
+  async function sendFormsTest() {
+    if (busy) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      await api(formsTestPath, { method: "POST", body: {} });
+      setMessage("保存済みの通知先に、確認のメールを送りました。届いたか（迷惑メールに入っていないか）確かめてください。");
+    } catch (error) {
+      if (error instanceof SessionExpiredError) expire();
+      else if (error instanceof ApiError && error.status === 409) setMessage("通知先を保存してから送ってください。");
+      else setMessage("確認のメールを送れませんでした。時間をおいてもう一度お試しください。");
     } finally { setBusy(false); }
   }
 
@@ -228,6 +268,12 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
         <textarea disabled={busy} rows={4} maxLength={6100} spellCheck={false} value={resources} onChange={(event) => setResources(event.target.value)} placeholder="https://media.example.com" />
       </label>
       <div><button type="submit" disabled={busy} aria-label="埋め込みと画像のサイトを保存">保存</button></div>
+    </form>}
+    {version && <form className="studio-public-settings-form" onSubmit={(event) => void saveForms(event)}>
+      <label><span className="studio-label-row">フォームの通知先<Help label="フォームの通知先">ページのフォームから送信があると、このメールアドレスに内容を送ります。1行に1件、5件まで。送信の内容は Studio に保存しません。</Help></span>
+        <textarea disabled={busy} rows={3} maxLength={1300} spellCheck={false} value={notifyEmails} onChange={(event) => setNotifyEmails(event.target.value)} placeholder="info@example.com" />
+      </label>
+      <div><button type="submit" disabled={busy} aria-label="フォームの通知先を保存">保存</button> <button type="button" disabled={busy} onClick={() => void sendFormsTest()}>テスト送信</button></div>
     </form>}
     {seoVersion && <form className="studio-public-settings-form" onSubmit={(event) => void saveSeo(event)}>
       <h3>サイトの SEO</h3>
