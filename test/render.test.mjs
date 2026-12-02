@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { JSDOM } from "jsdom";
-import { createBlankEmbedRegistry, DocumentValidationError, pageScope, parsePageScope, PageRenderer as RootPageRenderer } from "@niho/web";
+import { createBlankEmbedRegistry, DocumentValidationError, pageScope, pageScopeKey, parsePageScope, PageRenderer as RootPageRenderer } from "@niho/web";
 import { PageRenderer, SitePageRenderer } from "@niho/web/react";
 import { renderPageToHtml, renderSitePageToHtml } from "@niho/web/server";
 import { generatePageCss } from "@niho/web/core";
@@ -17,10 +17,12 @@ test("React server rendering and Astro HTML helper produce the same initial cont
   assert.equal(RootPageRenderer, PageRenderer);
   assert.equal(html, renderToString(createElement(PageRenderer, { document: fixture })));
   assert.match(html, /<h1 data-nw-node="heading"[^>]*>海のそばで過ごす<\/h1>/);
-  assert.ok(html.includes(`data-nw-scope="${pageScope(fixture)}" lang="ja-JP"`));
+  // 根は元の scope 名（文書の識別子を戻せる）と、selector・owner に使う短い別名の両方を持つ。
+  assert.ok(html.includes(`data-nw-scope="${pageScope(fixture)}" data-nw-key="${pageScopeKey(fixture)}" lang="ja-JP"`));
   assert.deepEqual(parsePageScope(pageScope(fixture)), { siteId: fixture.siteId, pageId: fixture.pageId, locale: fixture.locale, revision: fixture.revision });
   assert.ok(html.includes("<style data-nw-style="));
-  assert.ok(html.includes(`data-nw-scope="${pageScope(fixture)}"] [data-nw-owner="${pageScope(fixture)}"][data-nw-node="hero"]`));
+  assert.ok(html.includes(`[data-nw-key="${pageScopeKey(fixture)}"] [data-nw-owner="${pageScopeKey(fixture)}"][data-nw-node="hero"]`));
+  assert.ok(!html.includes(`[data-nw-owner="${pageScope(fixture)}"]`), "the long scope name is not repeated per node");
   assert.ok(html.includes("padding:var(--nw-space)"));
 });
 
@@ -132,10 +134,10 @@ test("nested document nodes carry their own CSS owner rather than the ancestor s
   const outer = structuredClone(fixture);
   outer.body.push({ type: "component", id: "nested", block: "NestedPage", props: {} });
   const html = renderPageToHtml(outer, { NestedPage: { props: {}, component: () => createElement(PageRenderer, { document: inner }) } });
-  const outerScope = pageScope(outer), innerScope = pageScope(inner);
+  const outerScope = pageScopeKey(outer), innerScope = pageScopeKey(inner);
   assert.notEqual(outerScope, innerScope);
   assert.ok(html.includes(`data-nw-node="heading" data-nw-owner="${innerScope}"`));
-  assert.ok(html.includes(`[data-nw-scope="${outerScope}"] [data-nw-owner="${outerScope}"][data-nw-node="hero"]`));
+  assert.ok(html.includes(`[data-nw-key="${outerScope}"] [data-nw-owner="${outerScope}"][data-nw-node="hero"]`));
 });
 
 const imageDocument = () => {
