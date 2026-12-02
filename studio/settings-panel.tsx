@@ -3,6 +3,7 @@ import { SiteLanguageSettings, type SiteLanguage } from "../src/site-language-se
 import type { Project } from "../src/projects.js";
 import { ApiError, api, record, role, SessionExpiredError, text, timestamp } from "./api-client.js";
 import { ManagedPublicSettings } from "./managed-public-settings.js";
+import { ManagedLivePreviewSettings } from "./managed-live-preview-ui.js";
 
 type Role = "owner" | "editor";
 type Member = {
@@ -173,5 +174,6 @@ export function StudioProjectSettings({ project, sourceLocale, managed, expire }
   return <div className="studio-project-settings">
     {sourceLocale && <SiteLanguageSettings value={{ sourceLocale, targetLocale: sourceLocale === "ja" ? "en" : "ja" }} locked={false} />}
     {managed && <ManagedPublicSettings key={project.site.id} project={project} expire={expire} />}
+    {managed && <ManagedLivePreviewSettings key={`live:${project.site.id}`} project={project} expire={expire} />}
   </div>;
 }

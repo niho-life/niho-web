@@ -4,6 +4,8 @@ import { LocalizationItemWorkspace, type ItemPublishResult, type LocalizationWor
 import type { LocalizationCommandInput } from "../src/localization-workspace-model.js";
 import { parseCmsLocalizationItemKey } from "../src/cms-v2.js";
 import { publishCmsItemWithTranslation } from "./managed-cms-adapter.js";
+import { managedLivePreviewPageUrl } from "./managed-live-preview-links.js";
+import { useManagedLivePreviewUrl } from "./managed-live-preview-ui.js";
 import { useMemo } from "react";
 import { createStudioRichText } from "./rich-text-editor.js";
 import { sanitizeStudioRichTextHtml } from "./rich-text-sanitize.js";
@@ -46,8 +48,8 @@ async function adapterCall(projectId: string, siteId: string, operation: string,
   return value;
 }
 
-function adapterFor(projectId: string, siteId: string): LocalizationWorkspaceAdapter {
-  const key = `${projectId}/${siteId}`, current = adapters.get(key);
+function adapterFor(projectId: string, siteId: string, livePreviewUrl: string | null | undefined): LocalizationWorkspaceAdapter {
+  const key = `${projectId}/${siteId}/${livePreviewUrl === undefined ? "loading" : livePreviewUrl ?? "disabled"}`, current = adapters.get(key);
   if (current) return current;
   const call = (operation: string, input: Record<string, unknown>, signal?: AbortSignal) => adapterCall(projectId, siteId, operation, input, signal);
   const adapter: LocalizationWorkspaceAdapter = {
@@ -68,7 +70,14 @@ function adapterFor(projectId: string, siteId: string): LocalizationWorkspaceAda
     async readRelease() { return { status: "ready", current: null, history: [], pending: null }; },
     async prepareRelease() { return { status: "blocked", blockers: [{ code: "translation_incomplete", message: "CMS locale 公開は CMS の公開操作から行ってください。" }] }; },
     async applyRelease() { return { status: "expired" }; },
-    async saveSettings() { return { status: "invalid", message: "Studio CMS 翻訳設定は変更できません。" }; }
+    async saveSettings() { return { status: "invalid", message: "Studio CMS 翻訳設定は変更できません。" }; },
+    previewUrl(_itemKey, path) { return livePreviewUrl ? managedLivePreviewPageUrl(livePreviewUrl, path) : null; },
+    previewUnavailable(_itemKey, path) {
+      if (!path) return { message: "アドレスが決まっていないため、プレビューを開けません。" };
+      if (livePreviewUrl === undefined) return null;
+      return livePreviewUrl ? null : { message: "公開前の見た目を確かめるには、ライブプレビューを有効にしてください。",
+        settingsHref: `/projects/${encodeURIComponent(projectId)}/sites/${encodeURIComponent(siteId)}` };
+    }
   };
   adapters.set(key, adapter);
   return adapter;
@@ -78,10 +87,12 @@ export function ManagedCmsTranslation({ projectId, siteId, itemKey, onBack, regi
   readonly projectId: string; readonly siteId: string; readonly itemKey: string;
   readonly onBack: () => void; readonly registerBack: (back: (() => void) | null) => void;
 }) {
+  const livePreviewUrl = useManagedLivePreviewUrl(siteId);
+  const workspaceAdapter = useMemo(() => adapterFor(projectId, siteId, livePreviewUrl), [projectId, siteId, livePreviewUrl]);
   // 英語の「公開する」は、日本語の画面と同じ項目の公開を呼ぶ。日本語の下書きと英語を1回で公開する（#528）。
   const publish = (): Promise<ItemPublishResult> => publishCmsItemWithTranslation({ projectId, siteId }, parseCmsLocalizationItemKey(itemKey));
   // 英語の本文も、日本語の本文と同じリッチテキストの編集欄で直す（#708）。
   const renderRichText = useMemo(() => createStudioRichText(), []);
-  return <LocalizationItemWorkspace adapter={adapterFor(projectId, siteId)} itemKey={itemKey} onBack={onBack} registerBack={registerBack} keepCurrent publish={publish}
+  return <LocalizationItemWorkspace adapter={workspaceAdapter} itemKey={itemKey} onBack={onBack} registerBack={registerBack} keepCurrent publish={publish}
     renderRichText={renderRichText} htmlForDisplay={studioHtmlForDisplay} />;
 }

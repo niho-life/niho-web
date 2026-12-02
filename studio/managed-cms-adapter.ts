@@ -18,6 +18,7 @@ import {
 } from "../src/collection-model.js";
 import { createPageEditingApiClient, EditingApiClientError, type EditingApiClient } from "../src/editing-client.js";
 import { cmsDraftMatchesPublishedValues, redirectsForCmsRelease } from "./managed-cms-model.js";
+import { managedLivePreviewPageUrl } from "./managed-live-preview-links.js";
 
 /** 422 の詳細を画面の問題の一覧にする。欄の問題（配列）はそのまま、公開できない理由（reason）は欄に属さない問題として出す。 */
 function validationErrors(details: unknown): CollectionFieldError[] {
@@ -31,6 +32,10 @@ export type ManagedCmsAdapterOptions = {
   readonly siteId: string;
   /** 公開サイトの origin（プレビューの URL に使う）。無ければプレビューを出さない。 */
   readonly publicOrigin: string | null;
+  /** 有効な共有ライブプレビューの基点 URL。設定されていれば下書き項目を開く。 */
+  readonly livePreviewUrl?: string | null | undefined;
+  /** プロジェクト設定を開く同一 Studio origin の URL。 */
+  readonly livePreviewSettingsHref?: string;
   readonly assets: AssetLibraryAdapter;
   /** 素材の画面を開き、選んだ素材を返す（閉じたら null）。無ければ画像はファイルを選んで上げる。 */
   readonly chooseAsset?: (signal: AbortSignal) => Promise<LibraryAsset | null>;
@@ -87,7 +92,7 @@ export async function publishCmsItemWithTranslation(options: Pick<ManagedCmsAdap
 }
 
 export function createManagedCmsAdapter(options: ManagedCmsAdapterOptions): CollectionAdapter {
-  const { projectId, siteId, publicOrigin, assets } = options;
+  const { projectId, siteId, assets, livePreviewUrl } = options;
   const fetcher = options.fetch ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
   const origin = options.origin ?? window.location.origin;
   // 書込みは CMS v2 の定義に対して行うので、版の印を付ける（読取りには影響しない）。
@@ -333,14 +338,21 @@ export function createManagedCmsAdapter(options: ManagedCmsAdapterOptions): Coll
       return resolvedImages.get(assetKey(image)) ?? null;
     },
 
-    previewUrl(_collectionId, item) {
-      // 下書きのプレビューは無い。公開中（変更ありを含む）の項目だけ、公開中のページを開く。
-      if (!publicOrigin || item.path === null || (item.status !== "published" && item.status !== "changed")) return null;
-      if (!item.path.startsWith("/") || item.path.startsWith("//")) return null;
-      try {
-        const url = new URL(item.path, publicOrigin);
-        return url.origin === new URL(publicOrigin).origin ? url.href : null;
-      } catch { return null; }
+    previewUrl(collectionId, item) {
+      const definition = definitions.get(collectionId);
+      const path = definition ? collectionPublicPath(definition, item.values) : item.path;
+      return livePreviewUrl ? managedLivePreviewPageUrl(livePreviewUrl, path) : null;
+    },
+
+    previewUnavailable(collectionId, item) {
+      const definition = definitions.get(collectionId);
+      const path = definition ? collectionPublicPath(definition, item.values) : item.path;
+      if (!path) return { message: "アドレスが決まっていないため、プレビューを開けません。" };
+      if (livePreviewUrl === undefined) return null;
+      return livePreviewUrl ? null : {
+        message: "公開前の見た目を確かめるには、ライブプレビューを有効にしてください。",
+        ...(options.livePreviewSettingsHref ? { settingsHref: options.livePreviewSettingsHref } : {})
+      };
     },
 
     isRichTextImageAllowed: (src: string) => src.startsWith("/") && !src.startsWith("//")

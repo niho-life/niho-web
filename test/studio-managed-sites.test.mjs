@@ -749,7 +749,7 @@ testWithD1("release smoke passes against the Studio Worker with only a pages.rea
   const { slug } = await readRegisteredSite(site.projectId, site.siteId);
   const settings = readReleaseSettings({
     CLOUDFLARE_ACCOUNT_ID: "a".repeat(32), STUDIO_DATABASE_ID: "dddddddd-eeee-4444-8888-ffffffffffff",
-    STUDIO_ORIGIN: MANAGEMENT_ORIGIN, PUBLIC_SITES_ORIGIN: PUBLIC_ORIGIN,
+    STUDIO_ORIGIN: MANAGEMENT_ORIGIN, PUBLIC_SITES_ORIGIN: PUBLIC_ORIGIN, LIVE_PREVIEW_ORIGIN: "https://draft.example.test",
     STUDIO_ACCESS_ISSUER: "https://access.example.test", STUDIO_ACCESS_AUDIENCE: "b".repeat(64),
     STUDIO_SMOKE_PROJECT_ID: site.projectId, STUDIO_SMOKE_SITE_ID: site.siteId, STUDIO_SMOKE_PUBLIC_PATH: `/s/${slug}/`,
     STUDIO_SMOKE_ACCESS_CLIENT_ID: SERVICE_CLIENT, STUDIO_SMOKE_ACCESS_CLIENT_SECRET: "e".repeat(64)
@@ -2573,6 +2573,111 @@ function cmsAt(h, slug, { projectId, siteId }) {
   const pointer = () => h.sqlite.prepare("SELECT version FROM managed_site_publication_state WHERE site_id = ?").get(siteId).version;
   return { projectId, siteId, endpoint, post, read, pub, cli, pointer };
 }
+
+testWithD1("共有ライブプレビューはオーナーだけが発行・停止でき、現在のCMS下書きだけを非公開応答で表示する", async (t) => {
+  const h = await fixture(t, { cms: true }), site = await cmsSite(h, "live-preview-site");
+  const origin = "https://draft.example.test", secret = "live-preview-test-secret-0123456789abcdef";
+  h.env.LIVE_PREVIEW_ORIGIN = origin;
+  h.env.LIVE_PREVIEW_SECRET = secret;
+  h.sqlite.prepare("INSERT INTO project_members (project_id, access_subject, role, display_name, email) VALUES (?, ?, 'editor', '編集者', 'editor@example.test')")
+    .run(site.projectId, OTHER);
+  const endpoint = `/api/edit/v1/sites/${site.siteId}`;
+  const discovery = await body(await h.send(MANAGEMENT_ORIGIN, "GET", endpoint + "/capabilities"), 200);
+  assert.ok(discovery.operations.some(({ id }) => id === "site.live-preview.read"));
+  assert.ok(discovery.operations.some(({ id }) => id === "site.live-preview.issue"));
+  const editorDiscovery = await body(await h.send(MANAGEMENT_ORIGIN, "GET", endpoint + "/capabilities", undefined, { token: h.otherToken }), 200);
+  assert.ok(editorDiscovery.operations.some(({ id }) => id === "site.live-preview.read"));
+  assert.ok(!editorDiscovery.operations.some(({ id }) => id === "site.live-preview.issue"));
+  assert.ok(!editorDiscovery.operations.some(({ id }) => id === "site.live-preview.disable"));
+
+  const schema = await site.read("cms.schema.read");
+  const created = await createDraft(site, schema.schemaRevision);
+  const draft = await saveDraft(site, created, "ライブプレビュー限定の記事", "live-only");
+  assert.equal((await site.pub("/cms/posts/live-only")).status, 404, "この項目はまだ未公開");
+
+  const issuePath = endpoint + "/operations/site.live-preview.issue";
+  const issued = await body(await h.send(MANAGEMENT_ORIGIN, "POST", issuePath, { expectedVersion: 0 }), 200);
+  assert.equal(issued.status, "issued");
+  assert.equal(issued.version, 1);
+  const initialUrl = new URL(issued.url);
+  assert.equal(initialUrl.origin, origin);
+  assert.equal(initialUrl.pathname, "/live/live-preview-site/");
+  assert.match(initialUrl.search, /^\?token=[A-Za-z0-9_-]{22}$/u);
+
+  const readPath = endpoint + "/operations/site.live-preview.read";
+  const editorRead = await body(await h.send(MANAGEMENT_ORIGIN, "GET", readPath, undefined, { token: h.otherToken }), 200);
+  assert.equal(editorRead.url, issued.url, "編集者は共有 URL を読み取れる");
+  const initialArticle = initialUrl.pathname + "cms/posts/live-only" + initialUrl.search;
+  const handoff = await h.send(origin, "GET", initialArticle, undefined, { auth: false, headers: { "CF-Connecting-IP": "192.0.2.8" } });
+  assert.equal(handoff.status, 302);
+  assert.equal(new URL(handoff.headers.get("Location")).search, "", "リダイレクト先は clean URL");
+  const cookie = handoff.headers.get("Set-Cookie").split(";", 1)[0];
+  assert.match(handoff.headers.get("Set-Cookie"), /HttpOnly; Secure; SameSite=Strict/u);
+  const cleanArticle = new URL(handoff.headers.get("Location")).pathname;
+  const live = await h.send(origin, "GET", cleanArticle, undefined, { auth: false, headers: { Cookie: cookie, "CF-Connecting-IP": "192.0.2.8" } });
+  assert.equal(live.status, 200);
+  assert.equal(live.headers.get("Cache-Control"), "private, no-store");
+  assert.equal(live.headers.get("Referrer-Policy"), "no-referrer");
+  assert.equal(live.headers.get("X-Robots-Tag"), "noindex, nofollow");
+  assert.match(live.headers.get("Content-Security-Policy"), /script-src 'none'/u);
+  const html = await live.text();
+  assert.match(html, /ライブプレビュー限定の記事/u);
+  assert.match(html, /<meta name="robots" content="noindex, nofollow">/u);
+  assert.doesNotMatch(html, /rel="canonical"|hreflang=|application\/ld\+json|googletagmanager/u);
+  const head = await h.send(origin, "HEAD", cleanArticle, undefined, { auth: false, headers: { Cookie: cookie } });
+  assert.equal(head.status, 200);
+  assert.equal((await head.arrayBuffer()).byteLength, 0);
+  assert.equal(head.headers.get("Cache-Control"), "private, no-store");
+
+  const reissued = await body(await h.send(MANAGEMENT_ORIGIN, "POST", issuePath, { expectedVersion: 1 }), 200);
+  assert.equal(reissued.version, 2);
+  assert.notEqual(reissued.url, issued.url);
+  const invalidated = await h.send(origin, "GET", cleanArticle, undefined, { auth: false, headers: { Cookie: cookie, "CF-Connecting-IP": "192.0.2.8" } });
+  const bad = new URL(reissued.url);
+  bad.searchParams.set("token", "BBBBBBBBBBBBBBBBBBBBBB");
+  const unknown = await h.send(origin, "GET", bad.pathname + "cms/posts/live-only" + bad.search, undefined,
+    { auth: false, headers: { "CF-Connecting-IP": "192.0.2.8" } });
+  assert.equal(invalidated.status, 404);
+  const unknownBody = await unknown.text();
+  assert.equal(await invalidated.text(), unknownBody, "無効なリンクと存在しないリンクは同じ404を返す");
+
+  const reissuedArticle = new URL(reissued.url);
+  const reissuedHandoff = await h.send(origin, "GET", reissuedArticle.pathname + "cms/posts/live-only" + reissuedArticle.search, undefined, { auth: false });
+  assert.equal(reissuedHandoff.status, 302);
+  const reissuedCookie = reissuedHandoff.headers.get("Set-Cookie").split(";", 1)[0];
+  const reissuedCleanPath = new URL(reissuedHandoff.headers.get("Location")).pathname;
+  assert.equal((await h.send(origin, "GET", reissuedCleanPath, undefined, { auth: false, headers: { Cookie: reissuedCookie } })).status, 200);
+  await body(await h.send(MANAGEMENT_ORIGIN, "POST", endpoint + "/operations/site.live-preview.disable", { expectedVersion: 2 }), 200);
+  const stopped = await h.send(origin, "GET", reissuedCleanPath, undefined, { auth: false, headers: { Cookie: reissuedCookie } });
+  assert.equal(stopped.status, 404);
+  assert.equal(await stopped.text(), unknownBody);
+  assert.equal(draft.values.title, "ライブプレビュー限定の記事");
+
+  h.sqlite.prepare(`INSERT INTO studio_cli_grants (client_id, project_id, site_id, capability, delegated_by_subject)
+    VALUES (?, ?, ?, 'site.settings.write', ?)`).run(SERVICE_CLIENT, site.projectId, site.siteId, OWNER);
+  const machine = { service: true, token: h.serviceToken };
+  const machineIssued = await body(await site.cli("POST", "site.live-preview.issue", { expectedVersion: 3 }, machine), 200);
+  assert.equal(machineIssued.version, 4);
+  assert.equal(machineIssued.issuedBy, OWNER, "委任先 owner を監査主体にする");
+  const machineDisabled = await body(await site.cli("POST", "site.live-preview.disable", { expectedVersion: 4 }, machine), 200);
+  assert.equal(machineDisabled.version, 5);
+});
+
+testWithD1("custom-domain /live pages stay on the published route", async (t) => {
+  const h = await fixture(t);
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Live route", slug: "live-route", locale: "ja" }), 201);
+  await setFixturePublicDomain(h, site, "live-route.example.test", false);
+  const api = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`;
+  const created = await pageChange((method, path, input) => h.send(MANAGEMENT_ORIGIN, method, api + path, input),
+    { action: "create", siteId: site.siteId, locale: "ja", title: "既存の live ページ", path: "/live/about" });
+  await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${api}/${created.page.pageId}`), 200);
+  await publishSite(h.send, site.siteId);
+
+  const response = await h.fetch("https://live-route.example.test/live/about", { headers: { "Cache-Control": "no-cache" } });
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /<title>既存の live ページ<\/title>/u);
+});
+
 function cmsOperationsWithAssets(h, site, resolver) {
   const store = new CmsStore(h.env.DB, h.env.CMS_OBJECTS, resolver);
   const scope = { siteId: site.siteId, projectId: site.projectId, actor: { id: OWNER, cli: false } };
@@ -3662,11 +3767,11 @@ testWithD1("Studio CMS uses immutable revisions, site/actor boundaries, confirma
 
 // Studio 内サイトの CMS を鎌倉と同じコレクション画面で使う adapter（#678）。実際の Worker で、保存・公開・取り下げ・削除を通す。
 const adapterBundle = await build({
-  stdin: { contents: 'export { createManagedCmsAdapter, publishCmsItemWithTranslation } from "./studio/managed-cms-adapter.ts";', resolveDir: fileURLToPath(new URL("..", import.meta.url)) },
+  stdin: { contents: 'export { createManagedCmsAdapter, publishCmsItemWithTranslation } from "./studio/managed-cms-adapter.ts"; export { managedLivePreviewPageUrl } from "./studio/managed-live-preview-links.ts";', resolveDir: fileURLToPath(new URL("..", import.meta.url)) },
   bundle: true, format: "esm", platform: "node", target: "node22", write: false
 });
-const { createManagedCmsAdapter, publishCmsItemWithTranslation } = await import(`data:text/javascript;base64,${Buffer.from(adapterBundle.outputFiles[0].contents).toString("base64")}`);
-function managedAdapter(h, site) {
+const { createManagedCmsAdapter, publishCmsItemWithTranslation, managedLivePreviewPageUrl } = await import(`data:text/javascript;base64,${Buffer.from(adapterBundle.outputFiles[0].contents).toString("base64")}`);
+function managedAdapter(h, site, livePreviewUrl = null) {
   const requests = [];
   const fetcher = (input, init = {}) => {
     const url = new URL(String(input), MANAGEMENT_ORIGIN), headers = new Headers(init.headers);
@@ -3676,14 +3781,24 @@ function managedAdapter(h, site) {
     return worker.fetch(new Request(url, { method: init.method ?? "GET", headers, ...(init.body === undefined ? {} : { body: init.body }) }), h.env);
   };
   const assets = { resolveAssets: async () => ({}), uploadAsset: async () => ({ status: "rejected", reason: "invalid" }) };
-  return { adapter: createManagedCmsAdapter({ projectId: site.projectId, siteId: site.siteId, publicOrigin: PUBLIC_ORIGIN, assets, origin: MANAGEMENT_ORIGIN, fetch: fetcher }), requests,
+  return { adapter: createManagedCmsAdapter({ projectId: site.projectId, siteId: site.siteId, publicOrigin: PUBLIC_ORIGIN, livePreviewUrl, assets, origin: MANAGEMENT_ORIGIN, fetch: fetcher }), requests,
     // 英語の画面の「公開する」。
     publishFromEnglish: (target) => publishCmsItemWithTranslation({ projectId: site.projectId, siteId: site.siteId, origin: MANAGEMENT_ORIGIN, fetch: fetcher }, target) };
 }
 
+test("共有プレビューのページ URL は cookie scope 内に保ち、パス逸脱を拒否する", () => {
+  const base = "https://draft.example.test/live/demo-site/?token=AAAAAAAAAAAAAAAAAAAAAA";
+  assert.equal(managedLivePreviewPageUrl(base, "/cms/posts/article"), "https://draft.example.test/live/demo-site/cms/posts/article?token=AAAAAAAAAAAAAAAAAAAAAA");
+  assert.equal(managedLivePreviewPageUrl(base, "/"), base);
+  for (const path of [null, "//attacker.example/path", "/../other", "/%2e%2e/other", "/foo%2fbar", "/foo?redirect=1", "/foo#hash"]) {
+    assert.equal(managedLivePreviewPageUrl(base, path), null, String(path));
+  }
+});
+
 testWithD1("Studio-native CMS runs in the shared collection screen: save, publish, withdraw and delete to the trash (#678)", async (t) => {
   const h = await fixture(t, { cms: true }), site = await cmsSite(h, "shared-screen-cms");
-  const { adapter, requests } = managedAdapter(h, site);
+  const livePreviewUrl = "https://draft.example.test/live/shared-screen-cms/?token=AAAAAAAAAAAAAAAAAAAAAA";
+  const { adapter, requests } = managedAdapter(h, site, livePreviewUrl);
   const signal = new AbortController().signal;
   const schema = await adapter.loadSchema(signal);
   assert.equal(schema.status, "ready");
@@ -3696,6 +3811,13 @@ testWithD1("Studio-native CMS runs in the shared collection screen: save, publis
     values: { ...created.item.values, title: "共通の画面の記事", slug: "shared-screen", body: "本文です。" } }, signal);
   assert.equal(saved.status, "saved");
   assert.equal(saved.item.values.title, "共通の画面の記事");
+  assert.equal(adapter.previewUrl("posts", saved.item), "https://draft.example.test/live/shared-screen-cms/cms/posts/shared-screen?token=AAAAAAAAAAAAAAAAAAAAAA",
+    "共有プレビューは未公開の項目の現在のパスを開く");
+  assert.equal(adapter.previewUnavailable("posts", saved.item), null);
+  const { adapter: disabledPreview } = managedAdapter(h, site, null);
+  await disabledPreview.loadSchema(signal);
+  assert.equal(disabledPreview.previewUrl("posts", saved.item), null, "共有リンクが無効なとき公開 URL へ誘導しない");
+  assert.match(disabledPreview.previewUnavailable("posts", saved.item).message, /ライブプレビューを有効/u);
   const stale = await adapter.saveDraft({ collectionId: "posts", itemId, version: created.item.version, values: saved.item.values }, signal);
   assert.equal(stale.status, "conflict", "古い版の保存は競合として最新を返す");
   assert.equal(stale.item.version, saved.item.version);

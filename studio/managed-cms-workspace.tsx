@@ -13,6 +13,7 @@ import { ManagedAssetPicker } from "./managed-asset-picker.js";
 import type { LibraryAsset } from "../src/assets.js";
 import { createManagedCmsAdapter } from "./managed-cms-adapter.js";
 import { createStudioRichText } from "./rich-text-editor.js";
+import { useManagedLivePreviewUrl } from "./managed-live-preview-ui.js";
 
 const ManagedCmsTranslation = lazy(() => import("./managed-cms-localization-workspace.js").then((module) => ({ default: module.ManagedCmsTranslation })));
 
@@ -60,6 +61,7 @@ function definitionImpact(before: CmsSchema, after: CmsSchema) {
 
 export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWorkspaceProps) {
   const assets = useMemo(() => createManagedAssetLibrary(siteId), [siteId]);
+  const livePreviewUrl = useManagedLivePreviewUrl(siteId);
   // 画像の欄の「画像を選ぶ」で開く素材の画面。選ぶか閉じるまで adapter.chooseAsset を待たせる。
   const [picker, setPicker] = useState<{ readonly resolve: (asset: LibraryAsset | null) => void } | null>(null);
   const chooseAsset = useRef((signal: AbortSignal) => new Promise<LibraryAsset | null>((resolve) => {
@@ -69,8 +71,10 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
     signal.addEventListener("abort", cancel, { once: true });
     setPicker({ resolve: finish });
   }));
-  const adapter = useMemo(() => createManagedCmsAdapter({ projectId, siteId, publicOrigin: origin, assets, chooseAsset: (signal) => chooseAsset.current(signal) }),
-    [projectId, siteId, origin, assets]);
+  const adapter = useMemo(() => createManagedCmsAdapter({ projectId, siteId, publicOrigin: origin, livePreviewUrl,
+    livePreviewSettingsHref: `/projects/${encodeURIComponent(projectId)}/sites/${encodeURIComponent(siteId)}`,
+    assets, chooseAsset: (signal) => chooseAsset.current(signal) }),
+    [projectId, siteId, origin, livePreviewUrl, assets]);
   const renderRichText = useMemo(() => createStudioRichText(), []);
   // 定義を保存したり、ごみ箱から戻したりしたら、コレクション画面を作り直して読み直す。
   const [epoch, setEpoch] = useState(0);

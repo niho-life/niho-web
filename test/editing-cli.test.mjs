@@ -149,6 +149,7 @@ test("niho-edit reads a page over the host API without Studio or a browser", asy
   assert.deepEqual(JSON.parse(result.stdout), { document: fixture, version: "v1" });
   assert.deepEqual(EDITING_OPERATIONS.filter(({ id }) => !id.startsWith("localization.")).map(({ id }) => id), ["pages.inspect", "pages.read", "pages.history", "pages.history-read", "pages.save", "pages.apply", "pages.preview-intent", "pages.release-plan", "pages.release", "pages.restore", "pages.release-set-plan", "pages.release-set", "pages.release-set-status", "pages.catalog", "site.publication-changes", "site.publication-history", "site.publication-rollback", "site.publish", "pages.change", "pages.change-prepare", "pages.change-apply",
     "cms.schema", "cms.list", "cms.read", "cms.create", "cms.save", "cms.publish-plan", "cms.publish", "cms.publish-now", "cms.operation-status", "site.breakpoints.read", "site.breakpoints.save",
+    "site.live-preview.read", "site.live-preview.issue", "site.live-preview.disable",
     "site.styles.read", "site.styles.edit", "site.styles.publish",
     "assets.list", "assets.usages", "assets.resolve", "assets.update", "assets.upload-intent", "assets.delete", "assets.restore"]);
 });
@@ -685,6 +686,51 @@ test("niho-edit publish reports client elapsed time when the host request fails"
   assert.equal(output.result.error, "request_failed");
   assert.equal(typeof output.result.elapsedMs, "number");
   assert.equal(output.result.serverElapsedMs, undefined);
+});
+
+test("niho-edit Studio live preview commands read, issue, and disable a site link", async () => {
+  const base = `${origin}/api/edit/v1/sites/${siteId}`;
+  const operations = EDITING_OPERATIONS.filter(({ id }) => id.startsWith("site.live-preview."));
+  const discovery = { method: "GET", url: base + "/capabilities", result: { apiVersion: "v1", siteId, operations } };
+  const url = "https://preview.example/live/demo-site/?token=AAAAAAAAAAAAAAAAAAAAAA";
+  const snapshot = { enabled: true, url, version: 3, issuedAt: "2026-12-02T12:00:00.000Z", issuedBy: "owner" };
+  const read = await runSequence(["--studio", "site-live-preview-read"], [
+    discovery, { method: "GET", url: base + "/operations/site.live-preview.read", result: snapshot }
+  ], { studio: true });
+  assert.equal(read.exitCode, 0, read.stderr);
+  assert.deepEqual(JSON.parse(read.stdout), snapshot);
+
+  for (const [action, expectedVersion, result] of [
+    ["issue", 2, { status: "issued", ...snapshot }],
+    ["disable", 3, { status: "disabled", enabled: false, version: 4 }]
+  ]) {
+    const operation = "site.live-preview." + action;
+    const runResult = await runSequence(["--studio", "site-live-preview-" + action, "--expected-version", String(expectedVersion)], [
+      discovery, { method: "POST", url: base + "/operations/" + operation, body: { expectedVersion }, result }
+    ], { studio: true });
+    assert.equal(runResult.exitCode, 0, runResult.stderr);
+    assert.deepEqual(JSON.parse(runResult.stdout), { apiVersion: "v1", httpStatus: 200, operation, result });
+  }
+
+  const conflict = await runSequence(["--studio", "site-live-preview-issue", "--expected-version", "0"], [
+    discovery, { method: "POST", url: base + "/operations/site.live-preview.issue", body: { expectedVersion: 0 },
+      status: 409, result: { error: "version_conflict" } }
+  ], { studio: true });
+  assert.equal(conflict.exitCode, 1);
+  assert.equal(JSON.parse(conflict.stdout).result.error, "version_conflict");
+});
+
+test("niho-edit Studio live preview commands reject invalid versions locally", async () => {
+  for (const args of [
+    ["site-live-preview-read"], ["--studio", "site-live-preview-disable"],
+    ["--studio", "site-live-preview-issue", "--expected-version", "1.5"],
+    ["--studio", "site-live-preview-issue", "--expected-version", "9007199254740992"]
+  ]) {
+    const result = await runSequence(args, [], { studio: args.includes("--studio") });
+    assert.equal(result.exitCode, 1);
+    assert.equal(JSON.parse(result.stdout).result.error, "invalid_arguments");
+    assert.equal(result.stderr, "");
+  }
 });
 
 test("niho-edit lint returns zero for a clean page", async () => {

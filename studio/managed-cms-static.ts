@@ -10,6 +10,7 @@ import { managedPublicHead, publicResourceSource } from "./managed-public-policy
 import { ManagedPagePublicationError, managedBreadcrumb, managedCmsCollectionKey, managedCmsItemRouteKey,
   type ManagedCmsDetailRoutes } from "./managed-page-publication.js";
 import { PublicationInputs, latestCmsContentModifiedAt, type CmsRouteKind, type RouteReader } from "./managed-publication-inputs.js";
+import type { PublicationAssetSources } from "./managed-cms-store.js";
 import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { sha256Text, type PublishedRoute, type PublishedRouteInput } from "./managed-publication.js";
 
@@ -97,7 +98,7 @@ async function routeCandidates(snapshot: CmsReleaseSnapshot): Promise<CmsStaticR
 }
 
 /** CMS の汎用 route を1つ描く。release・目録・設定は `reader` から引き、引いたものを route の入力として記録する。 */
-async function renderCmsRoute(candidate: CmsStaticRoute, reader: RouteReader) {
+async function renderCmsRoute(candidate: CmsStaticRoute, reader: RouteReader, rewriteInternalLinks = false) {
   const { origin, prefix, siteName, policy } = reader.sources;
   const { path, kind } = candidate;
   const locale = reader.snapshot!.locale;
@@ -129,7 +130,7 @@ async function renderCmsRoute(candidate: CmsStaticRoute, reader: RouteReader) {
           return rendered ? `<figure>${rendered}${caption ? `<figcaption>${escapeHtml(caption)}</figcaption>` : ""}</figure>` : "";
         }).join("");
         if (typeof value !== "string" || !["text", "longText", "richText", "datetime"].includes(type)) return "";
-        if (type === "richText") return `<div>${renderCmsRichTextHtml(releaseRichText(value), include)}</div>`;
+        if (type === "richText") return `<div>${renderCmsRichTextHtml(releaseRichText(value), include, rewriteInternalLinks ? prefix : undefined)}</div>`;
         return `<p>${escapeHtml(value).replaceAll("\n", "<br>")}</p>`;
       }).join("");
   } else {
@@ -203,6 +204,14 @@ export async function prepareManagedCmsStaticRoutes(input: {
   readonly policy?: ManagedPublicPolicy;
   /** 詳細テンプレートが表す項目はテンプレートの URL へ転送し、その言語の一覧を出さない。 */
   readonly detailRoutes?: ManagedCmsDetailRoutes;
+  /** 特定の route だけを描く呼び出しでは、その route 以外の HTML を作らない。 */
+  readonly includeRoute?: (route: Readonly<CmsStaticRoute>) => boolean;
+  /** 共有ライブプレビューでは、サイト内リンクを専用 path 配下へ留める。 */
+  readonly rewriteInternalLinks?: boolean;
+  /** ページ本文と CMS 本文が参照する、この Site の Studio 素材。 */
+  readonly assets?: PublicationAssetSources;
+  readonly assetOrigin?: string | undefined;
+  readonly imageResizeOrigin?: string | undefined;
 }) {
   const policy = input.policy ?? emptyManagedPublicPolicy();
   const detail = input.detailRoutes;
@@ -241,7 +250,8 @@ export async function prepareManagedCmsStaticRoutes(input: {
   const contentModifiedAt = (snapshot: CmsReleaseSnapshot, { kind, collectionId, itemId }: CmsStaticRoute) => kind === "item"
     ? snapshot.items.find((item) => item.collectionId === collectionId && item.itemId === itemId)?.contentModifiedAt
     : kind === "list" ? latestCmsContentModifiedAt(snapshot.items.filter((item) => item.collectionId === collectionId && item.path)) : undefined;
-  const routes: CmsStaticRouteCandidate[] = all.filter(({ snapshot, candidate }) => served(snapshot, candidate.kind, candidate.collectionId, candidate.itemId))
+  const routes: CmsStaticRouteCandidate[] = all.filter(({ snapshot, candidate }) =>
+    served(snapshot, candidate.kind, candidate.collectionId, candidate.itemId) && (!input.includeRoute || input.includeRoute(candidate)))
     .map(({ snapshot, candidate }) => {
       const previous = previousPaths.get(candidate.path);
       const lastModified = contentModifiedAt(snapshot, candidate)
@@ -249,12 +259,13 @@ export async function prepareManagedCmsStaticRoutes(input: {
       return { ...candidate, snapshot, ...(lastModified ? { lastModified } : {}) };
     });
   const render = async (candidate: CmsStaticRouteCandidate, reader: RouteReader) => {
-    try { return await renderCmsRoute(candidate, reader); }
+    try { return await renderCmsRoute(candidate, reader, input.rewriteInternalLinks); }
     catch (error) { throw new ManagedPagePublicationError(input.origin + input.prefix + candidate.path, { cause: error }); }
   };
   /** すべての route を描く（公開の外で、ページの目録を持たずに描くとき）。 */
   async function* renderRoutes(): AsyncGenerator<PublishedRouteInput> {
-    const inputs = new PublicationInputs({ origin: input.origin, prefix: input.prefix, siteName: input.siteName, policy, snapshots: input.snapshots, cmsRoute: route });
+    const inputs = new PublicationInputs({ origin: input.origin, prefix: input.prefix, siteName: input.siteName, policy, snapshots: input.snapshots,
+      ...(input.assets ? { assets: input.assets } : {}), assetOrigin: input.assetOrigin, imageResizeOrigin: input.imageResizeOrigin, cmsRoute: route });
     for (const candidate of routes) {
       const rendered = await render(candidate, inputs.reader(candidate.snapshot));
       yield { pageId: candidate.pageId, locale: candidate.locale, path: candidate.path, sourceRevision: 1, cmsReleaseId: candidate.snapshot.releaseId,

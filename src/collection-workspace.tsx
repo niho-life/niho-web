@@ -1033,6 +1033,9 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
     : saveState === "invalid" ? "保存できませんでした（直すところがあります）" : saveState === "error" ? conflict ? "保存していません" : "保存できませんでした" : "";
   let preview: string | null = null;
   try { preview = adapter.previewUrl ? safeLink(adapter.previewUrl(definition.id, item)) : null; } catch { preview = null; }
+  let previewUnavailable: { readonly message: string; readonly settingsHref?: string } | null = null;
+  try { previewUnavailable = adapter.previewUnavailable?.(definition.id, item) ?? null; } catch { previewUnavailable = null; }
+  const previewSettingsHref = previewUnavailable?.settingsHref ? safeLink(previewUnavailable.settingsHref) : null;
   const slugValue = definition.slugField ? values[definition.slugField] : null;
   const address = definition.pathField ? collectionPublicPath(definition, values) : definition.pathPrefix !== null && definition.slugField !== null
     ? typeof slugValue === "string" && slugValue.trim() ? `${definition.pathPrefix}${slugValue.trim()}` : null
@@ -1101,11 +1104,13 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
         {(saveState === "error" || saveState === "invalid") && !conflict && <button type="button" className="cw-link-button" onClick={() => void save()}>再試行</button>}
       </div>
       <div className="cw-editor-actions">
-        {preview && <a className="cw-button" href={preview} target="_blank" rel="noopener noreferrer">プレビュー<span className="cw-sr">（新しいタブで開く）</span></a>}
+        {preview ? <a className="cw-button" href={preview} target="_blank" rel="noopener noreferrer">プレビュー<span className="cw-sr">（新しいタブで開く）</span></a>
+          : previewUnavailable && <button type="button" className="cw-button" disabled title={previewUnavailable.message}>プレビュー</button>}
         <MenuButton label="その他の操作" items={menu} />
         <button type="button" className="cw-button cw-primary" disabled={primary.disabled} onClick={() => void publish()}>{primary.label}</button>
       </div>
     </header>
+    {previewUnavailable && <p className="cw-hint" role="note">{previewUnavailable.message}{previewSettingsHref && <> <a href={previewSettingsHref}>プロジェクト設定</a>でライブプレビューを設定できます。</>}</p>}
     {conflict && <div className="cw-banner" data-tone="error" role="alert">
       <p><strong>ほかの人が先に保存しました。</strong>この画面の変更は保存していません。「最新を読み込む」と、ほかの人が保存した内容を開きます（この画面でいま直したところは消えます）。</p>
       <button type="button" className="cw-button" disabled={busy === "reload"} onClick={() => void reloadLatest()}>最新を読み込む</button>

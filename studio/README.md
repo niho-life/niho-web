@@ -15,6 +15,7 @@ Studio Worker の配備、D1 migration、secret、切り戻しの手順です。
 | `STUDIO_ORIGIN` | Access で保護された Studio の HTTPS origin |
 | `PUBLIC_SITES_ORIGIN` | Studio と異なる公開配信用の HTTPS origin |
 | `PUBLIC_SITES_PREVIEW_ORIGIN` | 検証 Worker 用の `https://<worker-name>.<account-subdomain>.workers.dev` origin。公開 origin と異なる host を使う |
+| `LIVE_PREVIEW_ORIGIN` | 共有下書きプレビュー専用の HTTPS origin。Studio・公開 origin・検証 origin と別の custom hostname を使う |
 | `PUBLIC_SITES_WORKER_NAME` | 検証用 `workers.dev` hostname に使う専用 Worker 名。公開配信用 Worker と異なる名前を使う |
 | `PUBLIC_SITES_SMOKE_PATH` | 検証 host 上で HTTP 200 の HTML と noindex を確認する、公開済みページのパス |
 | `STUDIO_ACCESS_ISSUER` / `STUDIO_ACCESS_AUDIENCE` | Studio の Access JWT の `iss` と application の AUD。Worker では `ACCESS_ISSUER` / `ACCESS_AUDIENCE` |
@@ -83,7 +84,7 @@ Studio 内サイトのフォームを使うには、次をそろえます。値�
 
 SQL の正本は `studio/migrations/` です。適用済みの SQL は保持し、修正は新規 migration を追加します。配備前に、対象 D1 と復元できるバックアップがあることを確認します。
 
-- 新 Worker の配備前に実行できるのは、旧 Worker の読み書きがそのまま動く列、表、index、補助的な trigger の追加だけです。`0016_static_page_publication.sql` は旧 Worker の `managed_sites` INSERT を変えずに公開 pointer を初期化します。`0017`〜`0020` は embed・domain・redirect・公開 path を追加し、`0021_managed_page_sources.sql` は既存の版行と旧 Worker の INSERT を保ったまま R2 参照欄を追加します。`0022` は redirect 編集の版番号、`0023` は公開 host、`0024` はページ一覧の版、`0025` は検証用移行受領・素材・対応表、`0026` はサイト共通スタイルの版参照表、`0027` は公開履歴の実行者と変更 URL、`0028` は Studio の素材、`0029` は移行専用 Service Token grant を追加します。D1 はファイル名で適用済みを判定するため、適用した migration のファイル名は変えません。既存行と旧 Worker の INSERT・UPDATE・SELECT への影響を確認した SQL を、`studio/release.mjs` の `beforeDeployMigrations` に追加します。未登録の migration が保留中なら配備を止めます。
+- 新 Worker の配備前に実行できるのは、旧 Worker の読み書きがそのまま動く列、表、index、補助的な trigger の追加だけです。`0016_static_page_publication.sql` は旧 Worker の `managed_sites` INSERT を変えずに公開 pointer を初期化します。`0017`〜`0020` は embed・domain・redirect・公開 path を追加し、`0021_managed_page_sources.sql` は既存の版行と旧 Worker の INSERT を保ったまま R2 参照欄を追加します。`0022` は redirect 編集の版番号、`0023` は公開 host、`0024` はページ一覧の版、`0025` は検証用移行受領・素材・対応表、`0026` はサイト共通スタイルの版参照表、`0027` は公開履歴の実行者と変更 URL、`0028` は Studio の素材、`0029` は移行専用 Service Token grant、`0033` は共有プレビュー専用の表と rate limit index を追加します。D1 はファイル名で適用済みを判定するため、適用した migration のファイル名は変えません。既存行と旧 Worker の INSERT・UPDATE・SELECT への影響を確認した SQL を、`studio/release.mjs` の `beforeDeployMigrations` に追加します。未登録の migration が保留中なら配備を止めます。
 - 列や表の削除、既存データの意味や制約の変更は、新 Worker が安定して旧 schema に依存する version が切り戻し対象から外れた後、別の release で行います。対象 D1 のバックアップと復元手順を確認し、その作業用の非公開 Wrangler 設定で `d1 migrations list DB --remote` と `d1 migrations apply DB --remote` を使います。
 - `studio/post-deploy/0025_drop_managed_editor_plans.sql` は Studio の旧確認計画テーブルとその index を削除します。一回要求の Worker を配備・検証し、その表を参照する旧 Worker が稼働中の版と切り戻し候補の両方から外れたことを確認してください。復元可能な D1 バックアップを用意し、対象環境の非公開 Wrangler 設定で `wrangler d1 execute DB --remote --file studio/post-deploy/0025_drop_managed_editor_plans.sql` を実行します。SQLite schema から表が消え、ページの公開・復元・管理が動作することを確認します。
 - `studio/post-deploy/0026_drop_managed_site_domain_mirror.sql` は `managed_site_hosts` に移した後の重複列 `managed_sites.public_domain` / `public_domain_noindex` と旧一意 index を削除します。これらの列を読む Worker が稼働中の版と切り戻し候補の両方から外れた後、復元可能な D1 バックアップを用意して `wrangler d1 execute DB --remote --file studio/post-deploy/0026_drop_managed_site_domain_mirror.sql` を実行します。主 host・noindex の読み書きとページ公開を確認します。
@@ -93,6 +94,10 @@ SQL の正本は `studio/migrations/` です。適用済みの SQL は保持し�
 ## Worker secret と設定診断
 
 `KAMAKURA_STUDIO_BRIDGE_SECRET` を事前に設定します。値は Wrangler の対話入力または承認済みの secret 管理を使って設定し、環境ごとに分けます。
+
+release 前に、共有下書きプレビュー専用 hostname の DNS と Cloudflare custom domain を用意し、`LIVE_PREVIEW_ORIGIN` と `LIVE_PREVIEW_SECRET` を必ず設定します。origin は Studio、公開サイト、公開検証用 origin と重ならない HTTPS origin にします。`LIVE_PREVIEW_SECRET` は32〜512文字の印字可能な ASCII にし、環境ごとに異なるランダム値を使います。release はこの origin と secret の設定を検査します。secret の値はリポジトリ、ログ、Issue、PR、shell history に記録しません。
+
+共有プレビューは認証なしの bearer link です。リンクを知っている人は、無効化されるまでサイトの現在の下書きを閲覧できます。専用 origin では Studio Access を有効にせず、他サイトや別 Worker と共有しないでください。リンクは Studio のサイト設定から発行・更新・無効化します。
 
 ```sh
 WRANGLER_WRITE_LOGS=false npx wrangler secret put <SECRET_NAME> --name niho-web-studio

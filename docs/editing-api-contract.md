@@ -33,6 +33,9 @@ Kamakura の Studio GUI は editor snapshot profile から共通APIでページs
 | `pages.change-apply` | POST | `/sites/{siteId}/operations/pages.change-apply` | `pages.publish` | `{ expectedVersion, operationId, confirmationToken, change }` | `{ status: "applied", operationId, page }` |
 | `site.breakpoints.read` | GET | `/sites/{siteId}/operations/site.breakpoints.read` | `site.settings.read` | site ID | `{ settings, version }` |
 | `site.breakpoints.save` | PUT | `/sites/{siteId}/operations/site.breakpoints.save` | `site.settings.write` | `{ expectedVersion, settings }` | `{ status: "saved", version }` |
+| `site.live-preview.read` | GET | `/sites/{siteId}/operations/site.live-preview.read` | `site.settings.read` | site ID | `{ enabled, url, version, issuedAt, issuedBy }` |
+| `site.live-preview.issue` | POST | `/sites/{siteId}/operations/site.live-preview.issue` | `site.settings.write`（オーナー） | `{ expectedVersion }` | `{ status: "issued", enabled: true, version, url, issuedAt, issuedBy }` |
+| `site.live-preview.disable` | POST | `/sites/{siteId}/operations/site.live-preview.disable` | `site.settings.write`（オーナー） | `{ expectedVersion }` | `{ status: "disabled", enabled: false, version }` |
 | `site.styles.read` | GET | `/sites/{siteId}/operations/site.styles.read` | `site.settings.read` | site ID | `{ draft: { version, styles }, published: { version, styles } }` |
 | `site.styles.edit` | PUT | `/sites/{siteId}/operations/site.styles.edit` | `site.settings.write` | `{ expectedVersion, edits }` | `saved` または `{ status: "referenced", usages }` |
 | `site.styles.publish` | POST | `/sites/{siteId}/operations/site.styles.publish` | `site.settings.write` + site-wide `pages.publish` | `{ expectedDraftVersion, expectedPublishedVersion }` | `{ status: "published", version, styles }` |
@@ -105,6 +108,8 @@ release-setはページとcomponents/presentationの版だけを固定します�
 確認tokenは対象と全版を含む計画に結び付けます。同じactor・operation ID・入力の再送では、完了済み対象を二重に公開せず、前回の項目別状態を返します。タイムアウト時は同じ計画を再適用して処理を再開でき、`pages.release-set-status` で最終結果を照会できます。競合したページは再読込して新しい計画を作ります。ホストはactor、対象版、各項目の結果を監査記録へ保存します。自動mergeは行いません。
 
 `site.breakpoints.*` は、hostの設定正本へ保存するsite単位の操作です。各操作は対応するadapter関数が登録されているhostだけがdiscoverに出します。settingsは `parseBreakpointSettings` の閉じた契約で検証し、saveはhostの永続層でexpectedVersionを原子的に比較します。stale versionは409 `version_conflict` です。
+
+`site.live-preview.*` は Studio 内サイトの下書きを共有するリンクを管理します。対応ホストだけが discover に載せ、発行・無効化はオーナーに限ります。無効のとき `url` は `null`、発行履歴が無い場合は `issuedAt` と `issuedBy` も `null` です。`version` と `expectedVersion` は 0 以上の安全な整数です。発行と無効化は読み取りで得た版を比較し、競合時は HTTP 409 `version_conflict` を返します。発行するたびに新しいリンクができ、前のリンクはすぐ無効になります。読み取りと発行が返す URL は、知っている人なら下書きを閲覧できる共有リンクです。初回の GET は query の bearer token を HttpOnly・Secure・SameSite=Strict cookie に移し、clean URL へリダイレクトします。Studio release は Worker invocation log の query string redaction を有効にします。リンクの失効までは、cookie のある同一ブラウザーでサイト内のページを移動できます。
 
 `site.styles.read` はdraft/publishedの2状態を返します。`site.styles.edit` はdraft versionをCASし、set/delete/rename/frameを一つのtransactionで適用します。renameは全参照を同時に書き換え、参照中のdeleteは書き込まず利用箇所を返します。変更後のsite styles検証に失敗した場合は422 `validation_failed` で保存しません。`site.styles.publish` はdraft/publishedの両versionを照合し、サイトのpublished pointerを一度に切り替えます。ページごとのstyle版、publication epoch、migration fenceはありません。Studio-native はこの操作を提供せず、styles の draft をサイトの公開（`site.publish`）でほかの変更と一緒に出します（ホストの adapter は `siteStyles.publish` を省略できます）。
 

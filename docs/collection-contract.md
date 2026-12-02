@@ -87,7 +87,10 @@ const adapter: CollectionAdapter = {
 | `reorder`（任意） | `{ collectionId, ids, from, to }` | `{ status: "saved" \| "publishing", items }` / `{ status: "conflict", items }` / invalid |
 | `bulk`（任意） | `{ collectionId, action: "publish" \| "unpublish" \| "remove", items: { id, version }[] }` | `{ status: "saved" \| "publishing", items }` / `{ status: "conflict", items }` / invalid |
 | `imageUrl?(image, width)` | — | URL または素材参照の表示用 URL（同期）。素材参照は先に `resolveAssets` で解決し、未解決なら `null` を返します。 |
-| `previewUrl?(collectionId, item)` | — | 保存済みの下書きを別タブで開く URL（同期）。`null` なら「プレビュー」を出しません。 |
+| `previewUrl?(collectionId, item)` | — | 保存済みの下書きを別タブで開く URL（同期）。`null` なら通常は「プレビュー」を出しません。 |
+| `previewUnavailable?(collectionId, item)` | — | URL を出せない理由と任意の設定 URL。返すとプレビュー操作を無効表示し、理由と設定への入口を示します。 |
+
+Studio-native CMS は、サイトの共有ライブプレビューが有効な場合だけ、最新の下書きで項目の詳細ページを開きます。リンクが無効なら公開中のページへ誘導せず、設定を案内します。住所（path/slug）が決まらない項目はプレビューを無効にして理由を表示します。
 | `isRichTextImageAllowed?(src)` | — | 本文の画像で、`/` から始まる同じサイトの path を残してよいか。既定は https の画像だけ残します。 |
 
 - 予約公開は owner の決定で無くしました（#678）。`schedule`・`retrySchedule` があっても、画面は予約を作る入口（日時の欄・予約・やり直し）を出しません。ホストが予約中と返した項目は、状態の札（「予約 日時」）と右の「公開予定」で示し、`cancelSchedule` があれば「予約を取り消す」を出します（ホストの予約を外すまでの安全弁）。

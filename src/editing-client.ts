@@ -9,6 +9,11 @@ import { parseCmsPageBindings } from "./cms-page-bindings.js";
 import { parsePageInspectQuery, type PageInspectQuery, type PageInspectView } from "./page-inspect.js";
 import { parsePagePreviewIntent, type EditingPagePreviewIntent } from "./editing-page-preview.js";
 import {
+  parseEditingLivePreviewDisabled, parseEditingLivePreviewIssued, parseEditingLivePreviewSnapshot, parseEditingLivePreviewWriteInput,
+  type EditingLivePreviewConflict, type EditingLivePreviewDisabled, type EditingLivePreviewIssued,
+  type EditingLivePreviewSnapshot, type EditingLivePreviewWriteInput
+} from "./editing-live-preview.js";
+import {
   editingLocalizationOperation, EDITING_LOCALIZATION_RESULT_BYTES, parseEditingLocalizationConflict,
   parseEditingLocalizationInput, parseEditingLocalizationResult,
   type EditingLocalizationInput, type EditingLocalizationOperationId, type EditingLocalizationResult,
@@ -59,6 +64,10 @@ export type EditingApiClientOptions = {
 };
 export type { EditingLocalizationInput, EditingLocalizationOperationId, EditingLocalizationResult } from "./editing-localization.js";
 export type { EditingPagePreviewIntent } from "./editing-page-preview.js";
+export type {
+  EditingLivePreviewConflict, EditingLivePreviewDisabled, EditingLivePreviewIssued,
+  EditingLivePreviewSnapshot, EditingLivePreviewWriteInput
+} from "./editing-live-preview.js";
 export type {
   EditingSiteStylesEdit, EditingSiteStylesEditRequest, EditingSiteStylesEditResult,
   EditingSiteStylesPublishRequest, EditingSiteStylesPublishResult, EditingSiteStylesUsage,
@@ -125,6 +134,9 @@ export type EditingApiClient = {
   pageReleaseSetStatus(operationId: string, signal?: AbortSignal): Promise<EditingPageReleaseSetStatus>;
   readBreakpointSettings(signal?: AbortSignal): Promise<EditorBreakpointSettingsSnapshot>;
   saveBreakpointSettings(expectedVersion: string, settings: EditorBreakpointSettings, signal?: AbortSignal): Promise<EditorBreakpointSettingsSaveResult>;
+  readSiteLivePreview(signal?: AbortSignal): Promise<EditingLivePreviewSnapshot>;
+  issueSiteLivePreview(input: EditingLivePreviewWriteInput, signal?: AbortSignal): Promise<EditingLivePreviewIssued | EditingLivePreviewConflict>;
+  disableSiteLivePreview(input: EditingLivePreviewWriteInput, signal?: AbortSignal): Promise<EditingLivePreviewDisabled | EditingLivePreviewConflict>;
   readSiteStyles(signal?: AbortSignal): Promise<ReturnType<typeof parseEditingSiteStylesSnapshot>>;
   editSiteStyles(input: EditingSiteStylesEditRequest, signal?: AbortSignal): Promise<EditingSiteStylesEditResult>;
   publishSiteStyles(input: EditingSiteStylesPublishRequest, signal?: AbortSignal): Promise<EditingSiteStylesPublishResult>;
@@ -541,6 +553,21 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
     discoveryRequest = { withSiteStyles, promise: pending };
     try { return await pending; }
     finally { if (discoveryRequest?.promise === pending) discoveryRequest = undefined; }
+  }
+  const livePreviewPath = (action: "read" | "issue" | "disable") => `/sites/${encodeURIComponent(siteId)}/operations/site.live-preview.${action}`;
+  async function requireLivePreviewOperation(action: "read" | "issue" | "disable", signal?: AbortSignal): Promise<void> {
+    const discovery = await client.discover(signal);
+    if (!discovery.operations.some((operation) => operation.id === `site.live-preview.${action}`)) throw new EditingApiClientError("not_found", 404);
+  }
+  async function writeLivePreview<T>(action: "issue" | "disable", value: EditingLivePreviewWriteInput,
+    parse: (body: unknown, expectedVersion: number) => T, signal?: AbortSignal): Promise<T | EditingLivePreviewConflict> {
+    const input = parseEditingLivePreviewWriteInput(value);
+    await requireLivePreviewOperation(action, signal);
+    const { response, body } = await send(livePreviewPath(action), "POST", input, signal);
+    if (response.status === 409 && body.error === "version_conflict") return { status: "conflict" };
+    if (!response.ok) throw apiFailure(body, response.status);
+    try { return parse(body, input.expectedVersion); }
+    catch { throw new EditingApiClientError("invalid_response", response.status); }
   }
   const client: EditingApiClient = {
     async executeLocalization<Id extends EditingLocalizationOperationId>(id: Id, value: EditingLocalizationInput<Id>, signal?: AbortSignal) {
@@ -1009,6 +1036,19 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       if (!response.ok) throw apiFailure(body, response.status);
       if (!exactKeys(body, ["status", "version"]) || body.status !== "saved" || !isEditingApiVersion(body.version)) throw new EditingApiClientError("invalid_response", response.status);
       return { status: "saved", version: body.version };
+    },
+    async readSiteLivePreview(signal) {
+      await requireLivePreviewOperation("read", signal);
+      const { response, body } = await send(livePreviewPath("read"), "GET", undefined, signal);
+      if (!response.ok) throw apiFailure(body, response.status);
+      try { return parseEditingLivePreviewSnapshot(body); }
+      catch { throw new EditingApiClientError("invalid_response", response.status); }
+    },
+    issueSiteLivePreview(input, signal) {
+      return writeLivePreview("issue", input, parseEditingLivePreviewIssued, signal);
+    },
+    disableSiteLivePreview(input, signal) {
+      return writeLivePreview("disable", input, parseEditingLivePreviewDisabled, signal);
     },
     async readSiteStyles(signal) {
       await requireSiteStylesOperation("site.styles.read", signal);

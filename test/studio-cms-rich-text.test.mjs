@@ -90,6 +90,27 @@ test("CMS static detail renders validated inline styles with a matching CSP", as
   assert.doesNotMatch(detail.html, /position:fixed/u);
 });
 
+test("共有ライブプレビューは日本語と英語の CMS 内部リンクをプレビュー path に保つ", async () => {
+  const schema = { collections: [{ id: "posts", label: "記事", titleField: "title", slugField: "slug", pathPrefix: "/cms/posts/", fields: [
+    { fieldId: "title", type: "text", label: "題名" }, { fieldId: "slug", type: "text", label: "slug" }, { fieldId: "body", type: "richText", label: "本文" }
+  ] }] };
+  const snapshots = ["ja", "en"].map((locale) => ({
+    releaseId: `release-${locale}`, locale, sourceLocale: "ja", assetManifest: [], schema,
+    items: [{ collectionId: "posts", itemId: "one", locale, path: locale === "ja" ? "/cms/posts/one" : "/en/cms/posts/one", values: {
+      title: locale === "ja" ? "記事" : "Article", slug: "one", body: '<p><a href="/about?from=cms#top">ページ</a></p>'
+    } }]
+  }));
+  const prepared = await prepareManagedCmsStaticRoutes({ snapshots, previousRoutes: [], origin: "https://draft.example.test", prefix: "/live/site/",
+    siteName: "Example", rewriteInternalLinks: true });
+  const routes = [];
+  for await (const route of prepared.renderRoutes(new Map())) routes.push(route);
+  for (const path of ["/cms/posts/one", "/en/cms/posts/one"]) {
+    const detail = routes.find((route) => route.path === path);
+    assert.ok(detail, path);
+    assert.match(detail.html, /href="\/live\/site\/about\?from=cms#top"/u, path);
+  }
+});
+
 test("CMS long text keeps line breaks in the body but normalizes SEO descriptions", async () => {
   const snapshot = {
     releaseId: "release-1", locale: "en", sourceLocale: "ja", assetManifest: [],

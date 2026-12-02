@@ -83,6 +83,18 @@ niho-edit --studio --origin https://studio.example --site demo-site page-embed-r
 
 `embed.json` の `src` に対象ページ用に NIHO で発行した埋め込み URL を指定します。出力の `result.refId` をページの `ManagedEmbed` ブロックに設定して、`apply` または `save` で保存します。埋め込み先の origin はサイト設定で許可してください。HTTP 操作は POST `/api/edit/v2/sites/{siteId}/operations/pages.embed-register/{pageId}` で、入力は `{ locale, src }` です。GUI と同じ編集権限を使い、機械認証には `pages.edit` の grant が必要です。
 
+## ライブプレビューの共有リンク
+
+```sh
+niho-edit --studio --origin https://studio.example --site demo-site site-live-preview-read
+niho-edit --studio --origin https://studio.example --site demo-site site-live-preview-issue --expected-version 0
+niho-edit --studio --origin https://studio.example --site demo-site site-live-preview-disable --expected-version 1
+```
+
+`site-live-preview-read` は設定と `version` を JSON で返します。変更時には、直前に読み取った `version` を `--expected-version` に指定します。`site-live-preview-issue` は新しいリンクを `result.url` に返し、前のリンクを無効にします。`site-live-preview-disable` は現在のリンクを無効にします。`version_conflict` が返ったら状態を読み直してください。
+
+発行・無効化はオーナーが行えます。機械認証には読み取りで `site.settings.read`、発行・無効化で `site.settings.write` の grant が必要です。対応する HTTP 操作は [編集 API v1 の操作一覧](editing-api-contract.md) を参照してください。
+
 ## ファイル同期（pull・check・push）
 
 Studio を正本のまま、サイトをディレクトリのファイルとして直すための3コマンドです。3つとも `--studio` が必須で、無ければ `invalid_arguments` です。`[dir]` の既定は `.` です。
