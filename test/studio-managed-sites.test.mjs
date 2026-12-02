@@ -1098,6 +1098,12 @@ testWithD1("managed SEO renders alternates and JSON-LD, publishes discovery file
   const slash = await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/about/`);
   assert.equal(slash.status, 301);
   assert.equal(slash.headers.get("Location"), `${PUBLIC_ORIGIN}/s/seo-fixture/about`);
+  for (const [legacyPath, canonicalPath] of [["/index.html", "/"], ["/about.html?from=old", "/about?from=old"], ["/ABOUT.HTML", "/about"], ["/en/index.html", "/en"]]) {
+    const legacyHtml = await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture${legacyPath}`);
+    assert.equal(legacyHtml.status, 301, `${legacyPath} moves to the URL without .html`);
+    assert.equal(legacyHtml.headers.get("Location"), `${PUBLIC_ORIGIN}/s/seo-fixture${canonicalPath}`, legacyPath);
+  }
+  assert.equal((await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/missing.html`)).status, 404, "an .html URL without a page stays 404");
   const redirectBeforeMove = await body(await h.send(MANAGEMENT_ORIGIN, "GET", redirectsPath), 200);
   assert.deepEqual(redirectBeforeMove.redirects, firstRedirects);
   const move = { action: "update", target: { siteId: site.siteId, pageId: aboutCreated.page.pageId, locale: "ja" }, title: "About", path: "/about-us" };
@@ -1122,6 +1128,9 @@ testWithD1("managed SEO renders alternates and JSON-LD, publishes discovery file
   const legacy = await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/legacy-page`);
   assert.equal(legacy.status, 301);
   assert.equal(legacy.headers.get("Location"), `${PUBLIC_ORIGIN}/s/seo-fixture/about-us`);
+  const movedHtml = await publicFetch(`${PUBLIC_ORIGIN}/s/seo-fixture/about.html`);
+  assert.equal(movedHtml.status, 301);
+  assert.equal(movedHtml.headers.get("Location"), `${PUBLIC_ORIGIN}/s/seo-fixture/about-us`, "an .html URL follows the redirect in one hop");
   const conflictPage = await pageChange((method, suffix, input) => h.send(MANAGEMENT_ORIGIN, method, api + suffix, input),
     { action: "create", siteId: site.siteId, locale: "ja", title: "Redirect source", path: "/route-conflict" });
   const conflictDraft = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${api}/${conflictPage.page.pageId}`), 200);
@@ -5326,7 +5335,11 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
   };
   const schema = await site.read("cms.schema.read"), { routeTableRevision } = await site.read("cms.release.current");
   const definition = structuredClone(schema);
-  definition.collections[0].fields.push({ fieldId: "cover", key: "cover", type: "image", label: "表紙", placement: "main" });
+  definition.collections[0].fields.push({ fieldId: "cover", key: "cover", type: "image", label: "表紙", placement: "main" },
+    { fieldId: "published", key: "published", type: "datetime", label: "公開日", placement: "side" },
+    { fieldId: "updated", key: "updated", type: "datetime", label: "更新日", placement: "side" },
+    { fieldId: "writer", key: "writer", type: "reference", multiple: false, collectionId: "posts", label: "書き手", placement: "side" },
+    { fieldId: "kinds", key: "kinds", type: "select", multiple: true, options: [{ id: "org", label: "組織" }], label: "種別", placement: "side" });
   const { plan } = await site.read("cms.schema.plan", { expectedSchemaRevision: schema.schemaRevision,
     routeTableVersions: [{ locale: "ja", revision: routeTableRevision }], replacements: [], nextSchema: definition });
   const { result: { schemaRevision } } = await site.read("cms.schema.apply", { operationId: plan.operationId, confirmationToken: plan.confirmationToken });
@@ -5334,8 +5347,10 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
   const cover = { provider: asset.provider, id: asset.id };
   const items = [];
   for (const [title, slug, body] of [["Alpha", "alpha", "SEO題名 Alpha"], ["Beta", "beta", ""]]) {
-    items.push((await site.read("cms.items.save", { ...versioned(await createDraft(site, schemaRevision)), values: { title, slug, body, ...(slug === "alpha" ? { cover } : {}) } }, { headers: headers() })).item);
+    items.push((await site.read("cms.items.save", { ...versioned(await createDraft(site, schemaRevision)), values: { title, slug, body,
+      ...(slug === "alpha" ? { cover, published: "2026-10-01T09:00:00+09:00", kinds: ["org"] } : { updated: "2026-10-03T09:00:00+09:00" }) } }, { headers: headers() })).item);
   }
+  items[1] = (await site.read("cms.items.save", { ...versioned(items[1]), values: { ...items[1].values, writer: [items[0].itemId] } }, { headers: headers() })).item;
   await site.read("cms.release.apply", await releasePlan(site, schemaRevision, null, items));
   await h.cron();
   const list = await createPage("記事の一覧", "/articles");
@@ -5366,8 +5381,13 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
   const bad = await browser("PUT", "/" + page.pageId + "/draft", { expectedVersion: detail.version, document,
     cmsBindings: bindings({ title: ["title"], image: ["title"] }) });
   assert.equal(bad.status, 422, "an image binding to a text field is rejected");
+  assert.equal((await browser("PUT", "/" + page.pageId + "/draft", { expectedVersion: detail.version, document,
+    cmsBindings: bindings({ title: ["title"], datePublished: ["title"] }) })).status, 422, "a date binding to a text field is rejected");
+  assert.equal((await browser("PUT", "/" + page.pageId + "/draft", { expectedVersion: detail.version, document,
+    cmsBindings: bindings({ title: ["title"], author: { fieldId: "title" } }) })).status, 422, "the author needs a reference field");
   await body(await browser("PUT", "/" + page.pageId + "/draft", { expectedVersion: detail.version, document,
-    cmsBindings: bindings({ title: ["body", "title"], titleSuffix: " | 活動", description: ["body"], image: ["cover"] }) }), 200);
+    cmsBindings: bindings({ title: ["body", "title"], titleSuffix: " | 活動", description: ["body"], image: ["cover"],
+      datePublished: ["published"], dateModified: ["updated"], author: { fieldId: "writer", organization: { fieldId: "kinds", includes: "org" } } }) }), 200);
   await publish("changed");
   const head = async (path) => {
     const response = await lookup(path);
@@ -5396,7 +5416,14 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
   assert.equal(beta.article.headline, "Beta | 活動");
   assert.equal(alpha.article.url, alpha.canonical);
   assert.equal(beta.article.url, beta.canonical);
-  assert.equal("datePublished" in alpha.article, false, "the release record has no per-item dates");
+  const organizationRef = { "@id": PUBLIC_ORIGIN + "/#organization" };
+  assert.equal(alpha.article.datePublished, "2026-10-01T09:00:00+09:00");
+  assert.equal(alpha.article.dateModified, "2026-10-01T09:00:00+09:00", "an item without an update date uses the published date");
+  assert.deepEqual(alpha.article.author, organizationRef, "an item without a writer is written by the site organization");
+  assert.deepEqual(alpha.article.publisher, organizationRef);
+  assert.equal("datePublished" in beta.article, false, "dates come only from the item");
+  assert.equal(beta.article.dateModified, "2026-10-03T09:00:00+09:00");
+  assert.deepEqual(beta.article.author, { "@type": "Organization", name: "Alpha" }, "the writer's kind decides Person or Organization");
   const siteUrl = PUBLIC_ORIGIN + "/s/seo-detail";
   const crumbs = (...items) => items.map(([name, path], index) => ({ "@type": "ListItem", position: index + 1, name, item: siteUrl + path }));
   const home = ["CMS Fixture", "/"], listCrumb = ["記事の一覧", "/articles"], itemCrumb = ["SEO題名 Alpha", "/articles/alpha"];
@@ -5431,7 +5458,9 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
   assert.match(genericAlpha.headers.get("Location"), /\/articles\/alpha$/u);
 
   await publish("all");
-  assert.deepEqual((await head("/articles/alpha")).breadcrumbs, alpha.breadcrumbs);
+  const republished = await head("/articles/alpha");
+  assert.deepEqual(republished.breadcrumbs, alpha.breadcrumbs);
+  assert.deepEqual(republished.article, alpha.article, "republishing keeps the Article dates and writer");
   // niho-edit --studio read/save use this client and retain the CMS bindings on a metadata-only edit.
   const snapshot = await client.read(page);
   const saved = await client.save(page, snapshot.version, { ...snapshot.document,
