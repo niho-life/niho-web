@@ -12,11 +12,11 @@ import { cmsRichTextProjection, cmsRichTextText } from "./managed-cms-rich-text.
 import { documentResourceUrls, studioAssetReferencesInUrls } from "./managed-assets.js";
 import type { CmsStore } from "./managed-cms-store.js";
 import { emptyManagedPublicPolicy, managedBlockContracts, readManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
-import { readPageSource, type PageSourceRow } from "./managed-page-source.js";
 import { managedPublicBlocks, planManagedPublicRender, resolvePublishedEmbeds, type PublicImageDimensions } from "./managed-public-policy.js";
-import { readManagedPublishedSiteStyles, readManagedSiteStyles, siteStylesForPublication } from "./managed-site-styles.js";
+import { readManagedSiteStyles, siteStylesForPublication } from "./managed-site-styles.js";
 import { kamakuraOgImageUrl } from "./kamakura-public-images.js";
-import { loadPublishedSiteManifest, preparePublishedSiteBatch, putPublishedFontStylesheet, type PublishedRouteInput } from "./managed-publication.js";
+import { readPublishedEdition } from "./managed-edition.js";
+import { preparePublishedSiteBatch, putPublishedFontStylesheet, type PublishedRouteInput } from "./managed-publication.js";
 import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { inspectManagedHtmlSeo } from "../src/managed-html-seo-checks.js";
 import { localizeSiteLinks, localizedPathIdentity } from "./managed-locale-links.js";
@@ -24,7 +24,6 @@ import { presentationDisclosureCss, presentationOverlayCss, presentationResetCss
 import { managedFontStylesheet, managedFontStylesheetPath, managedFontsForPage, managedFontText } from "./managed-public-fonts.js";
 import type { EditorReleaseWarning } from "../src/editor-types.js";
 import { DocumentValidationError } from "../src/validation-utils.js";
-import type { ManagedD1 } from "./managed-sites.js";
 
 function prefixedNodes(nodes: readonly PageNode[], prefix: string): PageNode[] {
   return nodes.map((node): PageNode => {
@@ -237,35 +236,15 @@ function managedStructuredData(document: PageDocument, publicUrl: string, origin
 
 export type ManagedPageAlternate = { readonly pageId: string; readonly locale: string; readonly path: string; readonly noindex?: boolean; readonly title?: string };
 
-async function managedPageHreflang(db: ManagedD1, siteId: string, locale: string, path: string, origin: string, prefix: string,
-  hidden: boolean, store?: CmsStore, candidate?: PageDocument,
-  candidatePages?: readonly ManagedPageAlternate[], replacedPages: readonly Pick<ManagedPageAlternate, "pageId" | "locale">[] = []): Promise<string> {
+/** 対訳は、この公開の版のページ（呼び出し元が公開 manifest と今回の対象から作る一覧）だけから選ぶ。 */
+function managedPageHreflang(locale: string, path: string, origin: string, prefix: string,
+  hidden: boolean, candidate?: PageDocument, candidatePages: readonly ManagedPageAlternate[] = []): string {
   if (hidden) return "";
-  const replaced = new Set(replacedPages.map(({ pageId, locale: pageLocale }) => `${pageId}\u0000${pageLocale}`));
   const alternates: { locale: string; url: string }[] = [];
   const identity = localizedPathIdentity(locale, path);
-  if (candidatePages !== undefined) {
-    for (const page of candidatePages) {
-      if (page.noindex || localizedPathIdentity(page.locale, page.path) !== identity) continue;
-      alternates.push({ locale: page.locale.toLowerCase(), url: `${origin}${prefix}${page.path}` });
-    }
-  } else {
-    const siteStyles = store ? await readManagedPublishedSiteStyles(store, siteId) : undefined;
-    const result = await db.prepare(`SELECT mp.site_id, mp.page_id, mp.locale, version.revision, publication.published_path AS path,
-        version.document_json, version.document_key, version.document_digest FROM managed_pages AS mp
-      JOIN managed_page_publications AS publication ON publication.id = mp.published_publication_id
-      JOIN managed_page_versions AS version ON version.site_id = mp.site_id AND version.page_id = mp.page_id
-        AND version.locale = mp.locale AND version.revision = mp.published_revision
-      WHERE mp.site_id = ?1 AND mp.visibility = 'public' AND mp.published_revision IS NOT NULL
-      ORDER BY mp.locale`).bind(siteId).all<PageSourceRow & { locale: string; path: string }>();
-    for (const row of result.results ?? []) {
-      if (replaced.has(`${row.page_id}\u0000${row.locale}`)) continue;
-      if (localizedPathIdentity(row.locale, row.path) !== identity) continue;
-      try {
-        const document = await readPageSource(store, row, siteStyles);
-        if (!document.meta?.noindex) alternates.push({ locale: row.locale.toLowerCase(), url: `${origin}${prefix}${row.path}` });
-      } catch { /* invalid historical documents are omitted from hreflang */ }
-    }
+  for (const page of candidatePages) {
+    if (page.noindex || localizedPathIdentity(page.locale, page.path) !== identity) continue;
+    alternates.push({ locale: page.locale.toLowerCase(), url: `${origin}${prefix}${page.path}` });
   }
   if (candidate && !alternates.some(({ locale: alternateLocale, url }) => alternateLocale === candidate.locale.toLowerCase()
     && url === `${origin}${prefix}${path}`)) alternates.push({ locale: candidate.locale.toLowerCase(), url: `${origin}${prefix}${path}` });
@@ -277,10 +256,8 @@ async function managedPageHreflang(db: ManagedD1, siteId: string, locale: string
   return tags.join("");
 }
 
-/** Shared by the immutable publication writer and the public fallback renderer. */
+/** Render one page of the immutable publication. */
 export async function renderManagedPage(input: {
-  readonly db: ManagedD1;
-  readonly store?: CmsStore | undefined;
   readonly document: PageDocument;
   readonly policy: ManagedPublicPolicy;
   readonly origin: string;
@@ -296,7 +273,6 @@ export async function renderManagedPage(input: {
   readonly includeCandidate?: boolean;
   readonly alternatePages?: readonly ManagedPageAlternate[];
   readonly breadcrumbPages?: ManagedBreadcrumbPages;
-  readonly replacedPages?: readonly Pick<ManagedPageAlternate, "pageId" | "locale">[];
   /** CMS 詳細で項目が決まっているとき true。構造化データに項目の head を使う。 */
   readonly cmsDetailItem?: boolean;
   /** CMS 詳細の項目から選んだ、Article の日付と書き手。 */
@@ -308,7 +284,7 @@ export async function renderManagedPage(input: {
   /** 素材の URL ごとの寸法。寸法の無い URL の画像に使う。 */
   readonly imageDimensions?: PublicImageDimensions;
 }) {
-  const { db, store, document, policy, origin, prefix, path, alternatePath, publicPath, siteName, embeds, forceNoindex } = input;
+  const { document, policy, origin, prefix, path, alternatePath, publicPath, siteName, embeds, forceNoindex } = input;
   // 同じ Site のリンクと言語切替を、このページの言語の公開ページへ合わせてから接頭辞を付ける。
   const localized = input.alternatePages ? localizeSiteLinks(document, { path: alternatePath, origin, routes: input.alternatePages }) : document;
   const plan = planManagedPublicRender(prefixedDocument(localized, prefix, input.siteStyles), policy, origin, embeds, input.assets, input.imageResizeOrigin, input.imageDimensions);
@@ -326,9 +302,8 @@ export async function renderManagedPage(input: {
   const [serverRenderer, frameRenderer, alternates, runtime] = await Promise.all([
     import("../src/server.js"),
     input.siteStyles?.frame?.[rendered.locale] ? import("./managed-page-renderer.js") : Promise.resolve(undefined),
-    managedPageHreflang(db, document.siteId, document.locale, alternatePath, origin, prefix,
-      metadata.robots === "noindex, nofollow", store, input.includeCandidate ? document : undefined,
-      input.alternatePages, input.replacedPages),
+    managedPageHreflang(document.locale, alternatePath, origin, prefix,
+      metadata.robots === "noindex, nofollow", input.includeCandidate ? document : undefined, input.alternatePages),
     plan.head(policy.seo.ga4MeasurementId, fontSources, fontStylesheet ? ["'self'"] : undefined)
   ]);
   const breadcrumb = input.breadcrumbPages ? managedBreadcrumb({ locale: rendered.locale, path: alternatePath, origin, prefix,
@@ -503,13 +478,14 @@ export async function prepareManagedPagePublicationBatch(input: {
   const origin = publicUrl.origin;
   const siteName = state.site_name;
   const styleSnapshot = await readManagedSiteStyles(store, siteId);
-  const manifest = await loadPublishedSiteManifest(store.bucket, siteId, state.manifest_key);
-  const siteStylesVersion = input.siteStylesVersion ?? (manifest ? manifest.siteStylesVersion ?? "initial" : styleSnapshot.published.version);
+  const edition = await readPublishedEdition(store, siteId, { version: state.version, manifestKey: state.manifest_key });
+  const manifest = edition.manifest;
+  const siteStylesVersion = input.siteStylesVersion ?? edition.siteStylesVersion;
   const siteStyles = input.siteStyles ?? (await siteStylesForPublication(store, siteId, styleSnapshot.published, siteStylesVersion)).styles;
-  const policy = readManagedPublicPolicy(input.policyMode === "published" && manifest?.publicPolicy ? manifest.publicPolicy
+  const policy = readManagedPublicPolicy(input.policyMode === "published" && edition.publicPolicy ? edition.publicPolicy
     : JSON.parse(state.public_policy_json), origin);
-  const policyVersion = input.policyMode === "published" ? manifest?.publicPolicyVersion ?? state.public_policy_version : state.public_policy_version;
-  const domainVersion = input.policyMode === "published" ? manifest?.publicDomainVersion ?? state.public_domain_version : state.public_domain_version;
+  const policyVersion = input.policyMode === "published" ? edition.publicPolicyVersion ?? state.public_policy_version : state.public_policy_version;
+  const domainVersion = input.policyMode === "published" ? edition.publicDomainVersion ?? state.public_domain_version : state.public_domain_version;
   const redirectRows = input.redirects === undefined ? await store.db.prepare(`SELECT locale, from_path AS fromPath, to_path AS toPath
     FROM managed_site_redirects WHERE site_id = ?1 ORDER BY from_path`).bind(siteId).all<ManagedSiteRedirect>() : null;
   if (redirectRows && !redirectRows.success) throw new Error("public redirect lookup failed");
@@ -598,9 +574,9 @@ export async function prepareManagedPagePublicationBatch(input: {
             .map((asset) => [assetKey(asset.reference), asset] as const));
           for (const asset of snapshot?.assetManifest ?? []) assets.set(assetKey(asset.reference), asset);
           const canonicalPath = /[A-Z]/u.test(path) ? path.toLowerCase() : path;
-          const rendered = await renderManagedPage({ db: store.db, store, document: framed, policy, origin, prefix: publicPrefix,
+          const rendered = await renderManagedPage({ document: framed, policy, origin, prefix: publicPrefix,
             path: canonicalPath, alternatePath: path, publicPath, siteName, embeds, assets: [...assets.values()], imageResizeOrigin: store.imageResizeOrigin, imageDimensions,
-            siteStyles, alternatePages, breadcrumbPages, replacedPages: input.replacePages,
+            siteStyles, alternatePages, breadcrumbPages,
             ...(bindings?.detail ? { cmsDetailItem: true, richTextNodeIds: cmsRichTextContainerIds(bindings) } : {}),
             ...(cmsArticle ? { cmsArticle } : {}) });
           const previousPath = target.previousPath === undefined ? path : target.previousPath + path.slice(target.path.length);
@@ -630,13 +606,17 @@ export async function prepareManagedPagePublicationBatch(input: {
       yield route;
     }
   }
+  // 公開中のページの一覧は、この公開で描いたページと、置き換えないページの前回の版。
+  const pages = targets.filter((target) => target.public).map((target) => ({ pageId: target.pageId, locale: target.locale,
+    revision: target.sourceRevision, path: target.path, ...(target.cmsSnapshot ? { cmsReleaseId: target.cmsSnapshot.releaseId } : {}) }));
   let prepared: Awaited<ReturnType<typeof preparePublishedSiteBatch>>;
   try {
     prepared = await preparePublishedSiteBatch({ bucket: store.bucket, siteId, publicationId: input.publicationId,
       expectedVersion: state.version, currentManifestKey: state.manifest_key, replacePages: input.replacePages,
       ...(input.replaceAll ? { replaceAll: true } : {}),
       publicPolicyVersion: policyVersion, publicDomainVersion: domainVersion, publicPolicy: policy,
-      siteStylesVersion, ...(input.cmsReleases ? { cmsReleases: input.cmsReleases } : {}),
+      siteStylesVersion, cmsReleases: input.cmsReleases ?? Object.fromEntries(edition.cmsReleases),
+      pages, previousPages: [...edition.pages.values()],
       ...(input.activePages ? { activePages: input.activePages } : {}), routes: routes(), redirects,
       siteName: policy.seo.siteName ?? siteName, siteDescription: policy.seo.description ?? "",
       robotsPolicy: policy.seo.robotsPolicy, publicBaseUrl: `${origin}${publicPrefix}`, fontStylesheet: siteFontStylesheet?.digest ?? null });
