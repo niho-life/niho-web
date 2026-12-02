@@ -96,6 +96,11 @@ export interface AssetLibraryAdapter {
   readonly combinedPanel?: boolean;
   /** false のとき「最近使った」の絞り込みを出さない（使った記録を持たない host）。 */
   readonly recent?: boolean;
+  /**
+   * true のとき、素材の thumbnailUrl は認証なしで読める公開の配信 URL で、そのまま公開ページに出せる。
+   * ページのファビコンを画像で選ぶ欄は、このときだけ出す（認証付きのプレビュー URL を公開 HTML に保存しない）。
+   */
+  readonly publicThumbnailUrls?: boolean;
   acquireAsset?(request: { siteId: string; reference: AssetReference; expectedVersion: string }, signal: AbortSignal): Promise<AssetAcquireResult>;
 }
 

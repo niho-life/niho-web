@@ -321,3 +321,6 @@
 .studio-publication-panel.is-publish .studio-publication-popover{position:fixed;top:64px;left:auto;right:8px;width:min(320px,calc(100vw - 32px));max-height:min(70dvh,calc(100dvh - 72px))}
 .studio-publication-mark{min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--nw-bg);color:var(--nw-accent);font-size:10px;line-height:16px;text-align:center}
 .studio-publication-hold,.studio-publication-note{color:var(--nw-text-sub);font-size:var(--nw-font-size-sub)}
+
+/* サイトのファビコン（画像で選ぶ。#708 の 3） */
+.studio-favicon-field{display:grid;gap:6px}.studio-favicon-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.studio-favicon{width:32px;height:32px;object-fit:contain;border:1px solid var(--nw-border);border-radius:6px}

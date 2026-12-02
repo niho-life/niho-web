@@ -479,6 +479,15 @@ export class RouteReader {
     return this.inputs.cmsTextAssetUrls().has(url);
   }
 
+  /** URL がこの Site の Studio 素材の配信 URL か（共有の公開 origin で、素材の記録を引けたもの）。サイトのファビコンに使う（#708 の 3）。 */
+  studioAssetUrl(url: string): boolean {
+    this.read("env");
+    const [reference] = studioAssetReferencesInUrls([url], this.sources.assetOrigin);
+    if (!reference) return false;
+    this.read(`asset:${assetKey(reference)}`);
+    return this.inputs.asset(reference) !== undefined;
+  }
+
   /** release の素材のうち、URL（公開 origin で絶対にしたもの）が同じもの。release の順。 */
   cmsAssetUrl(url: string): readonly CmsPublicAsset[] {
     this.read(`cms-asset-url:${url}`);

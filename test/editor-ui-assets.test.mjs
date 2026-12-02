@@ -794,6 +794,36 @@ test("staff upload an image, set its alt, replace a page image, save the draft a
 const night = { id: "night", name: "夜の海.avif", mimeType: "image/avif", bytes: 1024, width: 1200, height: 630, alt: "夜の海", src: "/media/night.avif", thumbnailUrl: "/media/night.avif" };
 const coverFrame = (root) => root.querySelector(".e-cover-frame");
 const coverRemove = (root) => root.querySelector(".e-cover-remove") ?? undefined;
+test("a library whose images need sign-in to view offers no favicon picker and keeps the URL field (#708)", async () => {
+  // 鎌倉の素材ライブラリのように、thumbnailUrl が認証付きのプレビューなら、公開 HTML に保存しないよう画像では選ばせない。
+  const app = await setup({ adapter: pageHost().adapter, assets: createMemoryAssetLibrary({ siteId: "demo", seed: [garden] }) });
+  try {
+    const page = await panel("ページ");
+    assert.equal(page.querySelector('[role="group"][aria-label="ファビコン"]'), null);
+    assert.ok(inputIn(page, "ファビコン URL"));
+  } finally { await app.cleanup(); }
+});
+
+test("staff choose the page favicon as an image and it is saved as the image's public URL (#708)", async () => {
+  const host = pageHost(), library = { ...createMemoryAssetLibrary({ siteId: "demo", seed: [garden, night] }), publicThumbnailUrls: true };
+  const app = await setup({ adapter: host.adapter, assets: library });
+  try {
+    let page = await panel("ページ");
+    const favicon = () => page.querySelector('[role="group"][aria-label="ファビコン"]');
+    assert.ok(favicon()); assert.equal(inputIn(page, "ファビコン URL"), undefined, "素材を選べる画面では URL 入力を出さない");
+    assert.equal(favicon().querySelector("img"), null);
+    await press([...favicon().querySelectorAll("button")].find((node) => node.textContent === "画像を選ぶ"));
+    assert.equal(assetPanel().querySelector("h2").textContent, "ファビコンを選ぶ");
+    await chooseAsset("庭の緑.png");
+    assert.ok(document.body.textContent.includes("ファビコンを設定しました。"));
+    await click("下書き保存"); assert.equal(app.stored().meta.favicon, "/media/garden.png", "the image's public URL is saved as the favicon");
+    page = await panel("ページ");
+    assert.equal(favicon().querySelector("img").getAttribute("src"), "/media/garden.png");
+    await press([...favicon().querySelectorAll("button")].find((node) => node.textContent === "外す"));
+    assert.equal(favicon().querySelector("img"), null);
+  } finally { await app.cleanup(); }
+});
+
 test("staff choose the page social cover from the library, save it as an asset reference and see it after reload", async () => {
   let app;
   const terrace = { id: "terrace", name: "テラス.jpg", mimeType: "image/jpeg", bytes: 1024, width: 1200, height: 630, alt: "テラス", src: "/media/terrace.jpg", thumbnailUrl: "/media/terrace.jpg" };
