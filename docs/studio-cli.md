@@ -56,6 +56,9 @@ niho-edit --studio --origin https://studio.example --site demo-site styles publi
 ```sh
 niho-edit --studio --origin https://studio.example --site demo-site assets-upload --file ./sea.png --name sea.png
 niho-edit --studio --origin https://studio.example --site demo-site assets-list [--provider studio-upload|kamakura-source] [--cursor <cursor>]
+# アップロードした画像の名前と既定の代替テキストを変える（version は assets-list の値。取り込んだ画像は変えられない）
+# asset-name.json: {"version":"<assets-list の version>","changes":{"name":"海の写真","alt":"鎌倉の海"}}
+niho-edit --studio --origin https://studio.example --site demo-site assets-update studio-upload img_xxxxxxxxxxxxxxxxxxxxxxxx --json asset-name.json
 ```
 
 `assets-upload` は JPEG・PNG・WebP・AVIF・GIF（20 MiB まで、拡張子で形式を決める）を 1 回の PUT で送り、`{ status: "uploaded", asset }` を返します。返った `provider` と `id` の参照を、ページの `img` の `asset` や CMS の image / gallery に入れます。`assets-list` は新しい順で、`assets-upload` は `pages.edit`、`assets-list` は `pages.read` の grant が要ります。`pull` / `push` は素材を同期しません（参照だけ）。
