@@ -646,7 +646,7 @@ test("version history and the 409 comparison read page documents with instances 
   try {
     await click("履歴"); await click([...document.querySelectorAll("button.e-version")].find((node) => !node.classList.contains("is-current")));
     await loadCanvas(); assert.equal(rendered("top_nav--n3").textContent, "過去の値");
-    await click("閉じる"); await click("履歴"); await loadCanvas();
+    await click("キャンセル"); await click("履歴"); await loadCanvas();
     await change(input("ページタイトル"), "競合するタイトル"); await click("下書き保存");
     assert.ok(dialog().textContent.includes("保存内容が競合しています")); assert.ok(!dialog().textContent.includes("最新の内容を取得できませんでした"));
     assert.ok(dialog().querySelector("table.e-diff").textContent.includes("競合するタイトル"));
