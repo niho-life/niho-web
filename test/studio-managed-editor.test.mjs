@@ -125,3 +125,17 @@ test("the unpublished changes and the publication history read as page names, la
   assert.equal(publicationHistorySummary({ changedPaths: ["/s/kamakura/", "/s/kamakura/posts/a"], changedPathCount: 2 }, pages), "ホーム・ほかに CMS の項目など 1件");
   assert.equal(publicationHistorySummary({ changedPaths: [], changedPathCount: 0 }, pages), "変更なし");
 });
+
+test("a draft save rejected by the save check reports its path and reason to the editor (#775)", async (t) => {
+  const project = { id: "project-one", name: "Project One", site: { id: "site-one", name: "Site One", domains: ["https://sites.example"] }, members: [] };
+  const rejection = { error: "validation_failed", path: "$.body[1].style.base.left", reason: "unsupported style value", nodeId: "box" };
+  t.mock.method(globalThis, "fetch", async (input, init) => {
+    assert.equal(String(input), "/api/projects/project-one/sites/site-one/editor/home/draft");
+    assert.equal(init.method, "PUT");
+    return Response.json(rejection, { status: 422 });
+  });
+  const managed = createManagedEditorAdapter({ sites: [project.site], pages: [] }, project);
+  const target = { siteId: "site-one", pageId: "home", locale: "ja" };
+  await assert.rejects(managed.saveDraft({ target, expectedVersion: "v1", document: { siteId: "site-one", pageId: "home", locale: "ja" } }, new AbortController().signal),
+    (error) => error.name === "DocumentValidationError" && error.path === rejection.path && error.reason === rejection.reason);
+});

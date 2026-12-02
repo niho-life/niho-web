@@ -21,10 +21,14 @@ const POST_2 = "cms/posts/p2.json";
 /* A stateful stand-in for Studio. It runs inside the CLI process (preloaded) and keeps its state in a file, so
  * the state survives from one CLI run to the next and the test can change it between runs like another editor. */
 function installFakeStudio(statePath, logPath, site) {
-  const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  // drift: 新しい版の Studio のように、成功の応答の最上位に知らないキーを足す（#701）。
+  let drift = false;
+  const json = (body, status = 200) => new Response(JSON.stringify(drift && status < 300 && body && typeof body === "object" && !Array.isArray(body)
+    ? { ...body, servedBy: "next" } : body), { status, headers: { "Content-Type": "application/json" } });
   globalThis.fetch = async (url, init) => {
     const u = new URL(String(url));
     const state = JSON.parse(readFileSync(statePath, "utf8"));
+    drift = state.drift === true;
     const match = new RegExp(`^/api/edit/(?:v1|v2)/sites/${site}/(capabilities|operations/(.+))$`, "u").exec(u.pathname);
     if (!match) throw new Error(`unexpected URL ${u.pathname}`);
     const operation = match[2] ?? "capabilities", method = init.method;
@@ -33,7 +37,12 @@ function installFakeStudio(statePath, logPath, site) {
     const done = (response) => { writeFileSync(statePath, JSON.stringify(state)); return response; };
     const next = (prefix) => `${prefix}${++state.counter}`;
     const [name, first, second] = operation.split("/");
-    if (operation === "capabilities") return done(json({ apiVersion: "v1", siteId: site, operations: state.operations }));
+    if (operation === "capabilities") {
+      const operations = drift ? [...state.operations.map((entry) => ({ ...entry, errors: [...entry.errors, "brand_new_error"], hint: "added later" })),
+        { id: "site.future-operation", capability: "pages.read", method: "GET", path: "/sites/{siteId}/operations/site.future-operation", inputSchema: {}, resultSchema: {}, errors: [] }]
+        : state.operations;
+      return done(json({ apiVersion: "v1", siteId: site, operations }));
+    }
     if (name === "pages.catalog") {
       return done(json({ version: "catalog-1", pages: Object.values(state.pages).map((page) => ({ siteId: site, pageId: page.document.pageId, locale: page.document.locale,
         title: page.document.title, path: page.path, kind: "page", visibility: "public", published: true })) }));
@@ -43,13 +52,14 @@ function installFakeStudio(statePath, logPath, site) {
       if (!page) return done(json({ error: "not_found" }, 404));
       if (name === "pages.read") return done(json({ document: page.document, version: page.version }));
       if (body.expectedVersion !== page.version) return done(json({ error: "version_conflict" }, 409));
+      if (state.faults.rejectPageSave) return done(json({ error: "validation_failed", ...state.faults.rejectPageSave }, 422));
       page.document = { ...body.document, revision: body.document.revision + 1 };
       page.version = next("page-v");
       return done(json({ status: "saved", version: page.version, document: page.document }));
     }
     if (name === "cms.schema") return done(json({ collections: state.collections }));
     if (name === "cms.list") {
-      return done(json({ collectionId: first, items: Object.values(state.items[first] ?? {}).map(({ version, values, ...summary }) => summary) }));
+      return done(json({ collectionId: first, items: Object.values(state.items[first] ?? {}).map(({ version, values, ...summary }) => drift ? { ...summary, thumbnailUrl: "/thumb.webp" } : summary) }));
     }
     if (name === "cms.read") return done(json({ item: state.items[first][second] }));
     if (name === "cms.save") {
@@ -66,14 +76,15 @@ function installFakeStudio(statePath, logPath, site) {
       }
       return done(json({ status: "saved", item }));
     }
-    if (name === "site.seo.read") return done(json({ settings: state.seo, version: state.policyVersion }));
+    if (name === "site.seo.read") return done(json({ settings: drift ? { ...state.seo, newSetting: true } : state.seo, version: state.policyVersion }));
     if (name === "site.seo.save") {
+      if (state.faults.rejectSeo) return done(json({ error: "seo_rejected", reason: "説明文が長すぎます。", path: "description", traceId: "x" }, 422));
       if (body.expectedVersion !== state.policyVersion) return done(json({ error: "conflict" }, 409));
       state.seo = body.settings;
       state.policyVersion = next("policy-v");
       return done(json({ settings: state.seo, version: state.policyVersion }));
     }
-    if (name === "site.redirects.read") return done(json({ redirects: state.redirects, version: state.redirectVersion }));
+    if (name === "site.redirects.read") return done(json({ redirects: drift ? state.redirects.map((entry) => ({ ...entry, note: "added later" })) : state.redirects, version: state.redirectVersion }));
     if (name === "site.redirects.save") {
       if (body.expectedVersion !== state.redirectVersion) return done(json({ error: "conflict" }, 409));
       state.redirects = body.redirects;
@@ -539,3 +550,70 @@ test("check reports a wrong identity and a page that cannot be rendered without 
   assert.equal(ws.requests().some(({ operation }) => operation.startsWith("pages.save")), true, "the valid page is still saved");
   assert.equal(ws.requests().filter(({ operation }) => operation.startsWith("pages.save")).length, 1);
 });
+
+test("pull reads a newer Studio's added keys and operations, and push reports an unknown error code with its reason", async (t) => {
+  const ws = await workspace(t);
+  ws.changeServer((state) => { state.drift = true; });
+  const pull = await ws.run(["pull", ws.site]);
+  assert.equal(pull.exitCode, 0, pull.stdout + pull.stderr);
+  assert.deepEqual(await ws.readJson("site/seo.json"), ws.server().seo, "知らない設定のキーは書かない");
+  assert.deepEqual(await ws.readJson("site/redirects.json"), ws.server().redirects);
+  assert.deepEqual(await ws.readJson(POST_2), ws.server().items.posts.p2.values);
+
+  ws.changeServer((state) => { state.faults.rejectSeo = true; });
+  await ws.writeJson("site/seo.json", { ...ws.server().seo, description: "Changed" });
+  const push = await ws.run(["push", ws.site]);
+  assert.equal(push.exitCode, 1);
+  assert.deepEqual(push.result.invalid, [{ path: "site/seo.json", reason: "seo_rejected", status: 422, detail: "説明文が長すぎます。", at: "description" }]);
+});
+
+// #775: 保存の検査（parsePageDocument）で拒否される文書を、check が先に path と reason 付きで報告する。
+const saveRejectedNodes = {
+  icon: { type: "element", id: "arrow", tag: "span", icon: "arrow-right", attrs: { "aria-hidden": "true" }, children: [] },
+  calc: { type: "element", id: "box", tag: "div", style: { base: { position: "absolute", left: "calc(7% + 54px)" } }, children: [] },
+  fieldset: { type: "element", id: "form", tag: "form", children: [{ type: "element", id: "choice", tag: "fieldset", attrs: { name: "plan" }, children: [
+    { type: "element", id: "legend", tag: "legend", children: [{ type: "text", text: "プラン" }] },
+    { type: "element", id: "row", tag: "div", children: [
+      { type: "element", id: "radio", tag: "input", attrs: { type: "radio", name: "plan", value: "a", id: "plan-a" }, children: [] },
+      { type: "element", id: "radio-label", tag: "label", attrs: { htmlFor: "plan-a" }, children: [{ type: "text", text: "A" }] }] }] }] }
+};
+test("check and push report the save check's path and reason for a page the save would reject", async (t) => {
+  const ws = await pulled(t);
+  const home = await ws.readJson(HOME), about = await ws.readJson(ABOUT), english = await ws.readJson(EN_HOME);
+  home.body[0].children.push(saveRejectedNodes.icon);
+  about.body.push(saveRejectedNodes.calc);
+  english.body.push(saveRejectedNodes.fieldset);
+  await ws.writeJson(HOME, home);
+  await ws.writeJson(ABOUT, about);
+  await ws.writeJson(EN_HOME, english);
+  const expected = {
+    [HOME]: { path: `$.body[0].children[${home.body[0].children.length - 1}]`, reason: "icon requires role img and aria-label", nodeId: "arrow" },
+    [ABOUT]: { path: `$.body[${about.body.length - 1}].style.base.left`, reason: "unsupported style value", nodeId: "box" },
+    [EN_HOME]: { path: `$.body[${english.body.length - 1}].children[0].children`, reason: "fieldset requires one named radio group", nodeId: "choice" }
+  };
+  const errorOf = ({ path, reason, nodeId }) => ({ code: "invalid_document", message: `${path}: ${reason}`, path, reason, nodeId });
+
+  const check = await ws.run(["check", ws.site]);
+  assert.equal(check.exitCode, 1, check.stdout + check.stderr);
+  assert.equal(check.result.errors, 3);
+  const files = Object.fromEntries(check.result.files.map((entry) => [entry.file, entry.errors]));
+  for (const [file, problem] of Object.entries(expected)) assert.deepEqual(files[file], [errorOf(problem)], file);
+
+  // push は同じ検査で送らず、同じ path と reason を invalid に出す。
+  const push = await ws.run(["push", ws.site]);
+  assert.equal(push.exitCode, 1);
+  assert.deepEqual(Object.fromEntries(push.result.invalid.map(({ path, reason, errors }) => [path, { reason, errors }])),
+    Object.fromEntries(Object.entries(expected).map(([file, problem]) => [file, { reason: "check_failed", errors: [errorOf(problem)] }])));
+  assert.equal(ws.requests().some(({ operation }) => operation.startsWith("pages.save")), false);
+
+  // 手元の検査を通っても保存が拒否したら、保存が返した path と reason をそのファイルの invalid に出す。
+  await ws.writeJson(HOME, { ...fixture, title: "Changed" });
+  await ws.writeJson(ABOUT, { ...fixture, pageId: "about", title: "About" });
+  await ws.writeJson(EN_HOME, { ...fixture, locale: "en", title: "Home" });
+  ws.changeServer((state) => { state.faults.rejectPageSave = { path: "$.body[0].children[0]", reason: "unregistered block", nodeId: "heading" }; });
+  const rejected = await ws.run(["push", ws.site]);
+  assert.equal(rejected.exitCode, 1, rejected.stdout + rejected.stderr);
+  assert.deepEqual(rejected.result.invalid, [{ path: HOME, reason: "validation_failed", status: 422,
+    errors: [errorOf({ path: "$.body[0].children[0]", reason: "unregistered block", nodeId: "heading" })] }]);
+});
+

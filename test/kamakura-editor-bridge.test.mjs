@@ -555,13 +555,17 @@ test("Kamakura editor adapter は英語読取を共通 pages.read に揃え、�
 
   replies.set(`PUT ${breakpointSavePath}`, Response.json({ error: "version_conflict" }, { status: 409 }));
   assert.deepEqual(await adapter.breakpointSettings.save({ siteId: "kamakura", settings: breakpointSettings, expectedVersion: "b.1" }, signal), { status: "conflict" });
+  // 共通 client は応答の知らないキーを無視する（版のずれで失敗しない）。
   replies.set(`GET ${breakpointReadPath}`, { settings: breakpointSettings, version: "b.2", extra: true });
-  await assert.rejects(adapter.breakpointSettings.read("kamakura", signal), (error) => error?.code === "invalid_response");
+  const breakpointsRead = await adapter.breakpointSettings.read("kamakura", signal);
+  assert.equal(breakpointsRead.version, "b.2");
+  assert.equal(JSON.stringify(breakpointsRead).includes("extra"), false);
 
   replies.set(`GET ${base}/editing-api/v1/sites/kamakura/operations/pages.read/${pageId}?locale=en`, {
     document: englishDocument, version: versions.expectedVersion, presentationVersion: presentation.version, coordinatorEpoch: 1, presentation
   });
-  await assert.rejects(adapter.readDocument(en, signal), (error) => error.code === "invalid_response", "internal coordinator epochs are rejected by the common read contract");
+  const epochRead = await adapter.readDocument(en, signal);
+  assert.equal(JSON.stringify(epochRead).includes("coordinatorEpoch"), false, "内部の coordinator epoch は共通の読取で捨てる（知らないキー）");
   replies.set(`GET ${base}/editing-api/v1/sites/kamakura/operations/pages.read/${pageId}?locale=en`, Response.json({ error: "version_conflict" }, { status: 409 }));
   await assert.rejects(adapter.readDocument(en, signal), (error) => error.status === 409);
   replies.set(`GET /api/projects/project-kamakura/sites/kamakura/editor/editing-api/v1/sites/kamakura/operations/pages.read/${pageId}?locale=ja`, {

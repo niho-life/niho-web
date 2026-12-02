@@ -1,8 +1,8 @@
 import { PAGE_OPERATION_VERSIONS, pageNodesHaveNames, pageOperationUsesNodeNames, pageOperationWire, type EditingPageApplyConflict, type EditingPageApplyInput, type EditingPageApplyResult } from "./editing-page-operations.js";
-import { EDITING_API_ERRORS, PAGE_CMS_BINDINGS_CAPABILITY, PAGE_NODE_NAME_CAPABILITY, parseEditingApiDiscovery, type EditingApiErrorCode, type EditingCmsOperationStatus, type EditingCmsPublishPlan, type EditingCmsTarget, type EditingDiscoveredOperation, type EditingPageCatalog, type EditingPageReleaseSetItem, type EditingPageReleaseSetItemResult, type EditingPageReleaseSetPlan, type EditingPageReleaseSetStatus, type EditingPageSnapshot, type EditingPageTarget, type EditingPublicationChanges, type EditingSitePublicationHistory, type EditingSitePublicationRollbackResult, type EditingPageRestoreResult, type EditingSiteMigrationScope, type EditingSitePublishResult } from "./editing-api.js";
+import { PAGE_CMS_BINDINGS_CAPABILITY, PAGE_NODE_NAME_CAPABILITY, parseEditingApiDiscovery, type EditingApiErrorCode, type EditingCmsOperationStatus, type EditingCmsPublishPlan, type EditingCmsTarget, type EditingDiscoveredOperation, type EditingPageCatalog, type EditingPageReleaseSetItem, type EditingPageReleaseSetItemResult, type EditingPageReleaseSetPlan, type EditingPageReleaseSetStatus, type EditingPageSnapshot, type EditingPageTarget, type EditingPublicationChange, type EditingPublicationChanges, type EditingSitePublicationHistory, type EditingSitePublicationRollbackResult, type EditingPageRestoreResult, type EditingSiteMigrationScope, type EditingSitePublishResult } from "./editing-api.js";
 import {
   SITE_STYLES_FEATURE, parseEditingSiteStylesEditRequest, parseEditingSiteStylesEditResponse,
-  parseEditingSiteStylesPublishRequest, parseEditingSiteStylesPublishResponse, parseEditingSiteStylesSnapshot, siteStylesEdits,
+  parseEditingSiteStylesPublishRequest, parseEditingSiteStylesPublishResponse, parseEditingSiteStylesSnapshot, parseEditingSiteStylesSnapshotResponse, siteStylesEdits,
   type EditingSiteStylesEditRequest, type EditingSiteStylesEditResult, type EditingSiteStylesPublishRequest, type EditingSiteStylesPublishResult,
 } from "./editing-site-styles.js";
 import { parseCmsPageBindings } from "./cms-page-bindings.js";
@@ -23,7 +23,7 @@ import { EDITING_EDITOR_SNAPSHOT_ACCEPT, parseEditingPageEditorState, parseEditi
 import type { BlockContracts, PageDocument } from "./types.js";
 import type { EditorAdapter, EditorPage, EditorPageChange, EditorPageChangePlan, EditorPageChangeResult, EditorReleasePlan, EditorReleaseRequest, EditorSite } from "./editor-types.js";
 import type { EditorBreakpointSettings, EditorBreakpointSettingsSaveResult, EditorBreakpointSettingsSnapshot } from "./editor-types.js";
-import { EDITOR_RELEASE_WARNING_CODES, type EditorReleaseWarning } from "./editor-types.js";
+import type { EditorReleaseWarning } from "./editor-types.js";
 import { identifier, localeCode } from "./validation-utils.js";
 import { parseBreakpointSettings } from "./style-model.js";
 import { parseRevisionPage, type EditorRevisionPage } from "./history.js";
@@ -42,11 +42,10 @@ import {
 } from "./collection-model.js";
 
 const MAX_RESPONSE_BYTES = EDITING_LOCALIZATION_RESULT_BYTES;
-const LOCALIZATION_ERROR_STATUS: Record<EditingApiErrorCode, number> = {
-  authentication_required: 401, duplicate_operation: 409, forbidden: 403, host_contract_violation: 502, host_failure: 503,
-  invalid_cursor: 400, invalid_request: 400, method_not_allowed: 405, node_not_found: 404, not_found: 404, result_too_large: 413,
-  site_publication_in_progress: 409, validation_failed: 422, version_conflict: 409,
-};
+/** 応答のエラーの code。知らない値も、この形ならそのまま保つ（新しいサーバーが足した code）。 */
+const WIRE_ERROR_CODE = /^[a-z][a-z0-9_]{0,63}$/u;
+/** 公開できない理由（problems）の1件で読むキー。 */
+const PROBLEM_KEYS = ["message", "locale", "collectionId", "itemId", "fieldId", "path"] as const;
 const DOCUMENT_KEYS = ["schemaVersion", "siteId", "pageId", "locale", "revision", "title", "meta", "tokens", "textStyles", "body"] as const;
 
 export type EditingApiClientOptions = {
@@ -209,9 +208,12 @@ export function createEditingApiSiteSettingsFacade(
   };
 }
 
-/** A stable wire error; response bodies and host messages are intentionally not copied into its message. */
+/**
+ * A stable wire error; response bodies and host messages are intentionally not copied into its message.
+ * `code` はサーバーの code をそのまま保つ（知らない code も）。本文に code が無い・形が違うときだけ `request_failed`。
+ */
 export class EditingApiClientError extends Error {
-  constructor(readonly code: EditingApiErrorCode | "request_failed" | "invalid_response" | "response_too_large" | "transport_error" | "redirect_response", readonly status: number | null = null, readonly details?: unknown) {
+  constructor(readonly code: EditingApiErrorCode | "request_failed" | "invalid_response" | "response_too_large" | "transport_error" | "redirect_response" | (string & {}), readonly status: number | null = null, readonly details?: unknown) {
     super(code);
     this.name = "EditingApiClientError";
   }
@@ -222,9 +224,33 @@ function plainRecord(value: unknown): value is Record<string, unknown> {
   const prototype = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
 }
+/** 要求（クライアントが送る値）の検査に使う。応答は知っているキーだけを読み、未知のキーは無視する。 */
 function exactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
   const actual = Object.keys(value).sort(), wanted = [...expected].sort();
   return actual.length === wanted.length && actual.every((key, index) => key === wanted[index]);
+}
+/** discovery に要る操作が無い（サーバーが古い・未対応）。404 のまま、どの操作かを理由に添える。 */
+function unsupportedOperation(operationId: string): EditingApiClientError {
+  return new EditingApiClientError("not_found", 404, { reason: `サーバーが ${operationId} に対応していません。`, operation: operationId });
+}
+function boundedText(value: unknown, max: number): string | undefined {
+  return typeof value === "string" && value.length <= max ? value : undefined;
+}
+function pageTarget(value: unknown, siteId: string): EditingPageTarget {
+  if (!plainRecord(value) || value.siteId !== siteId) throw new EditingApiClientError("invalid_response");
+  try { return { siteId, pageId: identifier(value.pageId, "$target.pageId"), locale: localeCode(value.locale, "$target.locale") }; }
+  catch { throw new EditingApiClientError("invalid_response"); }
+}
+/** 公開の警告。知らない code も文字列のまま受け取る（表示は message）。 */
+function releaseWarnings(value: unknown): EditorReleaseWarning[] | null {
+  if (!Array.isArray(value) || value.length > 100) return null;
+  const warnings: EditorReleaseWarning[] = [];
+  for (const entry of value) {
+    if (!plainRecord(entry) || typeof entry.code !== "string" || !entry.code || entry.code.length > 80
+      || typeof entry.message !== "string" || entry.message.length > 1000) return null;
+    warnings.push({ code: entry.code, message: entry.message });
+  }
+  return warnings;
 }
 export function isEditingApiVersion(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 200 && !/[\u0000-\u001f\u007f]/u.test(value);
@@ -339,18 +365,31 @@ async function responseJson(response: Response): Promise<Record<string, unknown>
     return value;
   } catch { throw new EditingApiClientError("invalid_response", response.status); }
 }
+/**
+ * エラーの本文は知っているキーだけを読む。知らない code は丸めずに保ち、読める理由（reason・message・failedUrl・path・problems・fields・index）を details に残す。
+ * 入力欄ごとの問題（fields）は、従来どおり配列で渡す。
+ */
+export function editingApiFailure(body: unknown, status: number): EditingApiClientError {
+  return apiFailure(plainRecord(body) ? body : {}, status);
+}
 function apiFailure(body: Record<string, unknown>, status: number): EditingApiClientError {
-  const code = EDITING_API_ERRORS.includes(body.error as EditingApiErrorCode) ? body.error as EditingApiErrorCode : "request_failed";
-  const details = code === "validation_failed" && Array.isArray(body.fields) && body.fields.length <= 100
-    && body.fields.every((field) => plainRecord(field) && exactKeys(field, ["field", "message"]) && typeof field.field === "string" && field.field.length <= 80
-      && typeof field.message === "string" && field.message.length <= 400)
-    ? body.fields.map((field) => ({ field: (field as Record<string, string>).field, message: (field as Record<string, string>).message })) : undefined;
-  const reason = code === "validation_failed" && typeof body.reason === "string" && body.reason.length <= 400 ? body.reason : undefined;
-  const operationFailure = reason !== undefined && typeof body.index === "number" && Number.isSafeInteger(body.index) && body.index >= 0 && body.index < 500
-    ? { index: body.index, reason } : undefined;
-  // 公開できない理由が特定のページにあれば、その URL も渡す（CMS の公開）。
-  const failedUrl = reason !== undefined && typeof body.failedUrl === "string" && body.failedUrl.length <= 2048 ? body.failedUrl : undefined;
-  return new EditingApiClientError(code, status, operationFailure ?? details ?? (reason === undefined ? undefined : { reason, ...(failedUrl ? { failedUrl } : {}) }));
+  const code = typeof body.error === "string" && WIRE_ERROR_CODE.test(body.error) ? body.error : "request_failed";
+  const fields = Array.isArray(body.fields) ? body.fields.slice(0, 100).flatMap((field) => plainRecord(field) && typeof field.field === "string" && field.field.length <= 80
+    && typeof field.message === "string" && field.message.length <= 400 ? [{ field: field.field, message: field.message }] : []) : [];
+  if (fields.length) return new EditingApiClientError(code, status, fields);
+  const problems = Array.isArray(body.problems) ? body.problems.slice(0, 100).flatMap((problem) => {
+    if (!plainRecord(problem)) return [];
+    const known = Object.fromEntries(PROBLEM_KEYS.flatMap((key) => boundedText(problem[key], 1000) === undefined ? [] : [[key, problem[key] as string]]));
+    return Object.keys(known).length ? [known] : [];
+  }) : [];
+  const index = typeof body.index === "number" && Number.isSafeInteger(body.index) && body.index >= 0 && body.index < 500 ? body.index : undefined;
+  const details = Object.fromEntries(Object.entries({
+    index, reason: boundedText(body.reason, 1000), message: boundedText(body.message, 1000),
+    failedUrl: boundedText(body.failedUrl, 2048), path: boundedText(body.path, 2048), problems: problems.length ? problems : undefined,
+    // 保存で文書の検査に落ちたときの node の id（#775）。
+    nodeId: typeof body.nodeId === "string" && /^[A-Za-z][A-Za-z0-9_-]{0,79}$/u.test(body.nodeId) ? body.nodeId : undefined,
+  }).filter(([, value]) => value !== undefined));
+  return new EditingApiClientError(code, status, Object.keys(details).length ? details : undefined);
 }
 function stableJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
@@ -378,12 +417,17 @@ function assertTarget(document: PageDocument, target: EditingPageTarget): void {
   if (document.siteId !== target.siteId || document.pageId !== target.pageId || document.locale !== target.locale) throw new EditingApiClientError("invalid_response");
 }
 const OPERATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
-function normalizePageReleaseSetItems(value: unknown, siteId: string): EditingPageReleaseSetItem[] {
+/** 応答を読む共通の指定。知らないキーを無視する（知っているキーの型と範囲は同じに確かめる）。 */
+const RESPONSE_PARSE = { ignoreUnknownKeys: true } as const;
+/** release に渡す計画のキー（要求の検査）。prepareRelease の結果はこのキーだけを持つ。 */
+const RELEASE_PLAN_KEYS = ["target", "expectedVersion", "action", "revision", "componentsVersion", "presentationVersion", "confirmationToken", "domain", "changes", "url", "affected"];
+/** `fromResponse` は計画の応答の items を読むとき。知らないキーを無視する（要求の items は厳格に確かめる）。 */
+function normalizePageReleaseSetItems(value: unknown, siteId: string, fromResponse = false): EditingPageReleaseSetItem[] {
   if (!Array.isArray(value) || value.length < 1 || value.length > 50) throw new TypeError("page release set must contain 1 to 50 items");
   const items: EditingPageReleaseSetItem[] = [], seen = new Set<string>();
   for (const raw of value) {
-    if (!plainRecord(raw) || Object.keys(raw).some((key) => !["target", "expectedVersion", "componentsVersion", "presentationVersion"].includes(key))
-      || !plainRecord(raw.target) || !exactKeys(raw.target, ["siteId", "pageId", "locale"]) || raw.target.siteId !== siteId
+    if (!plainRecord(raw) || !fromResponse && Object.keys(raw).some((key) => !["target", "expectedVersion", "componentsVersion", "presentationVersion"].includes(key))
+      || !plainRecord(raw.target) || !fromResponse && !exactKeys(raw.target, ["siteId", "pageId", "locale"]) || raw.target.siteId !== siteId
       || !isEditingApiVersion(raw.expectedVersion) || raw.componentsVersion !== undefined && !isEditingApiVersion(raw.componentsVersion)
       || raw.presentationVersion !== undefined && !isEditingApiVersion(raw.presentationVersion)) throw new TypeError("invalid page release set item");
     let target: EditingPageTarget;
@@ -399,40 +443,34 @@ function normalizePageReleaseSetItems(value: unknown, siteId: string): EditingPa
   return items;
 }
 function parsePageReleaseSetPlan(value: unknown, siteId: string, operationId: string, expectedItems: readonly EditingPageReleaseSetItem[]): EditingPageReleaseSetPlan {
-  if (!plainRecord(value) || !exactKeys(value, ["siteId", "operationId", "confirmationToken", "domain", "items"])
-    || value.siteId !== siteId || value.operationId !== operationId || !isEditingApiVersion(value.confirmationToken) || typeof value.domain !== "string") {
+  if (!plainRecord(value) || value.siteId !== siteId || value.operationId !== operationId || !isEditingApiVersion(value.confirmationToken) || typeof value.domain !== "string") {
     throw new EditingApiClientError("invalid_response");
   }
   let items: EditingPageReleaseSetItem[], domain: URL;
-  try { items = normalizePageReleaseSetItems(value.items, siteId); domain = new URL(value.domain); }
+  try { items = normalizePageReleaseSetItems(value.items, siteId, true); domain = new URL(value.domain); }
   catch { throw new EditingApiClientError("invalid_response"); }
   if (stableJson(items) !== stableJson(expectedItems) || domain.protocol !== "https:" || domain.origin !== value.domain || domain.username || domain.password
     || domain.pathname !== "/" || domain.search || domain.hash) throw new EditingApiClientError("invalid_response");
   return { siteId, operationId, confirmationToken: value.confirmationToken, domain: value.domain, items };
 }
 function parsePageReleaseSetResult(value: unknown, siteId: string, operationId: string, expectedItems?: readonly EditingPageReleaseSetItem[]): Exclude<EditingPageReleaseSetResult, { status: "conflict" }> {
-  if (!plainRecord(value) || !exactKeys(value, ["status", "operationId", "items"]) || value.operationId !== operationId
+  if (!plainRecord(value) || value.operationId !== operationId
     || value.status !== "completed" && value.status !== "publishing" || !Array.isArray(value.items) || value.items.length < 1 || value.items.length > 50
     || expectedItems && value.items.length !== expectedItems.length) throw new EditingApiClientError("invalid_response");
   const seen = new Set<string>(), items: EditingPageReleaseSetItemResult[] = [];
   let hasPending = false;
   for (const [index, raw] of value.items.entries()) {
-    if (!plainRecord(raw) || !plainRecord(raw.target) || !exactKeys(raw.target, ["siteId", "pageId", "locale"]) || raw.target.siteId !== siteId) {
-      throw new EditingApiClientError("invalid_response");
-    }
-    let target: EditingPageTarget;
-    try { target = { siteId, pageId: identifier(raw.target.pageId, "$target.pageId"), locale: localeCode(raw.target.locale, "$target.locale") }; }
-    catch { throw new EditingApiClientError("invalid_response"); }
+    if (!plainRecord(raw)) throw new EditingApiClientError("invalid_response");
+    const target = pageTarget(raw.target, siteId);
     const expected = expectedItems?.[index];
     if (expected && (target.pageId !== expected.target.pageId || target.locale !== expected.target.locale)) throw new EditingApiClientError("invalid_response");
     const key = `${target.pageId}\u0000${target.locale}`;
     if (seen.has(key)) throw new EditingApiClientError("invalid_response");
     seen.add(key);
     if (raw.status === "released") {
-      if (!exactKeys(raw, ["target", "status", "version"]) || !isEditingApiVersion(raw.version)) throw new EditingApiClientError("invalid_response");
+      if (!isEditingApiVersion(raw.version)) throw new EditingApiClientError("invalid_response");
       items.push({ target, status: "released", version: raw.version });
     } else if (raw.status === "conflict" || raw.status === "pending") {
-      if (!exactKeys(raw, ["target", "status"])) throw new EditingApiClientError("invalid_response");
       if (raw.status === "pending") hasPending = true;
       items.push({ target, status: raw.status });
     } else throw new EditingApiClientError("invalid_response");
@@ -451,10 +489,10 @@ function releaseRequestBody(value: EditingPageReleaseInput): Record<string, unkn
     || request.presentationVersion !== undefined && !isEditingApiVersion(request.presentationVersion)) throw new TypeError("invalid release request");
   return request;
 }
+/** 公開の計画を読む。知らないキーは捨て、知っているキーだけで計画を作り直す（release に渡す計画も同じ形）。 */
 function parseReleasePlan(value: unknown, target: EditingPageTarget, request: EditingPageReleaseInput): EditorReleasePlan {
-  const allowed = ["target", "expectedVersion", "action", "revision", "componentsVersion", "presentationVersion", "confirmationToken", "domain", "changes", "url", "affected"];
-  if (!plainRecord(value) || Object.keys(value).some((key) => !allowed.includes(key)) || !plainRecord(value.target)
-    || !exactKeys(value.target, ["siteId", "pageId", "locale"]) || value.target.siteId !== target.siteId || value.target.pageId !== target.pageId || value.target.locale !== target.locale
+  if (!plainRecord(value) || !plainRecord(value.target)
+    || value.target.siteId !== target.siteId || value.target.pageId !== target.pageId || value.target.locale !== target.locale
     || value.expectedVersion !== request.expectedVersion || value.action !== request.action || value.revision !== request.revision
     || value.componentsVersion !== request.componentsVersion || value.presentationVersion !== request.presentationVersion
     || value.action !== "publish" && value.action !== "rollback"
@@ -463,7 +501,7 @@ function parseReleasePlan(value: unknown, target: EditingPageTarget, request: Ed
     || value.componentsVersion !== undefined && !isEditingApiVersion(value.componentsVersion)
     || value.presentationVersion !== undefined && !isEditingApiVersion(value.presentationVersion)
     || !isEditingApiVersion(value.confirmationToken) || typeof value.domain !== "string" || !Array.isArray(value.changes) || value.changes.length > 100
-    || value.changes.some((change) => !plainRecord(change) || !exactKeys(change, ["path", "before", "after"])
+    || value.changes.some((change) => !plainRecord(change)
       || typeof change.path !== "string" || change.path.length > 300 || typeof change.before !== "string" || change.before.length > 1200
       || typeof change.after !== "string" || change.after.length > 1200)) throw new EditingApiClientError("invalid_response");
   let domain: URL;
@@ -471,9 +509,19 @@ function parseReleasePlan(value: unknown, target: EditingPageTarget, request: Ed
   if (domain.protocol !== "https:" || domain.origin !== value.domain || domain.username || domain.password || domain.pathname !== "/" || domain.search || domain.hash) throw new EditingApiClientError("invalid_response");
   if (value.url !== undefined && (typeof value.url !== "string" || !value.url.startsWith(`${value.domain}/`) || value.url.length > 2048)) throw new EditingApiClientError("invalid_response");
   if (value.affected !== undefined && (!Array.isArray(value.affected) || value.affected.length > 100 || value.affected.some((item) => !plainRecord(item)
-    || Object.keys(item).some((key) => !["kind", "name", "detail"].includes(key)) || !["shared", "page", "site"].includes(String(item.kind))
+    || !["shared", "page", "site"].includes(String(item.kind))
     || typeof item.name !== "string" || !item.name || item.name.length > 120 || item.detail !== undefined && (typeof item.detail !== "string" || item.detail.length > 300)))) throw new EditingApiClientError("invalid_response");
-  return value as unknown as EditorReleasePlan;
+  const changes = (value.changes as Record<string, string>[]).map(({ path, before, after }) => ({ path: path!, before: before!, after: after! }));
+  const affected = (value.affected as Record<string, string>[] | undefined)?.map(({ kind, name, detail }) => ({
+    kind: kind as "shared" | "page" | "site", name: name!, ...(detail === undefined ? {} : { detail }) }));
+  return {
+    target: { siteId: target.siteId, pageId: target.pageId, locale: target.locale }, expectedVersion: value.expectedVersion as string, action: value.action,
+    ...(value.revision === undefined ? {} : { revision: value.revision as number }),
+    ...(value.componentsVersion === undefined ? {} : { componentsVersion: value.componentsVersion }),
+    ...(value.presentationVersion === undefined ? {} : { presentationVersion: value.presentationVersion }),
+    confirmationToken: value.confirmationToken, domain: value.domain, changes,
+    ...(value.url === undefined ? {} : { url: value.url as string }), ...(affected === undefined ? {} : { affected }),
+  };
 }
 
 /** Studio GUI and machine clients can call the same host-owned JSON wire API through this React-free client. */
@@ -507,10 +555,9 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
     const collectionId = cmsCollection(collectionIdValue);
     const { response, body } = await send(`/sites/${encodeURIComponent(siteId)}/operations/cms.schema`, "GET", undefined, signal);
     if (!response.ok) throw apiFailure(body, response.status);
-    if (!exactKeys(body, ["collections"])) throw new EditingApiClientError("invalid_response", response.status);
     let collections: readonly CollectionDefinition[];
     try {
-      const result = parseCollectionSchemaResult({ status: "ready", collections: body.collections });
+      const result = parseCollectionSchemaResult({ status: "ready", collections: body.collections }, RESPONSE_PARSE);
       if (result.status !== "ready") throw new Error("forbidden");
       collections = result.collections;
     }
@@ -528,7 +575,7 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
   }
   async function requireSiteStylesOperation(id: string, signal?: AbortSignal): Promise<void> {
     const discovery = await getDiscovery(true, signal);
-    if (!siteStylesFeature || !discovery.operations.some((operation) => operation.id === id)) throw new EditingApiClientError("not_found", 404);
+    if (!siteStylesFeature || !discovery.operations.some((operation) => operation.id === id)) throw unsupportedOperation(id);
   }
   async function performDiscovery(requestSiteStyles: boolean, signal?: AbortSignal): Promise<EditingApiDiscovery> {
     let result = await send(`/sites/${encodeURIComponent(siteId)}/capabilities${requestSiteStyles ? `?features=${SITE_STYLES_FEATURE}` : ""}`, "GET", undefined, signal);
@@ -540,7 +587,7 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
     const { response, body } = result;
     if (!response.ok) throw apiFailure(body, response.status);
     let discovery: EditingApiDiscovery;
-    try { discovery = parseEditingApiDiscovery(body, siteId); }
+    try { discovery = parseEditingApiDiscovery(body, siteId, RESPONSE_PARSE); }
     catch { throw new EditingApiClientError("invalid_response", response.status); }
     siteStylesFeature = negotiated;
     discovered = discovery;
@@ -557,7 +604,7 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
   const livePreviewPath = (action: "read" | "issue" | "disable") => `/sites/${encodeURIComponent(siteId)}/operations/site.live-preview.${action}`;
   async function requireLivePreviewOperation(action: "read" | "issue" | "disable", signal?: AbortSignal): Promise<void> {
     const discovery = await client.discover(signal);
-    if (!discovery.operations.some((operation) => operation.id === `site.live-preview.${action}`)) throw new EditingApiClientError("not_found", 404);
+    if (!discovery.operations.some((operation) => operation.id === `site.live-preview.${action}`)) throw unsupportedOperation(`site.live-preview.${action}`);
   }
   async function writeLivePreview<T>(action: "issue" | "disable", value: EditingLivePreviewWriteInput,
     parse: (body: unknown, expectedVersion: number) => T, signal?: AbortSignal): Promise<T | EditingLivePreviewConflict> {
@@ -592,15 +639,7 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
         try { return parseEditingLocalizationConflict<Id>(id, body, input) as unknown as EditingLocalizationResult<Id>; }
         catch { throw new EditingApiClientError("invalid_response", response.status); }
       }
-      if (!response.ok) {
-        const code = body.error;
-        const errors = operation.errors;
-        if (typeof code !== "string" || !exactKeys(body, ["error"]) || !errors.includes(code as EditingApiErrorCode)
-          || response.status !== LOCALIZATION_ERROR_STATUS[code as EditingApiErrorCode]) {
-          throw new EditingApiClientError("invalid_response", response.status);
-        }
-        throw new EditingApiClientError(code as EditingApiErrorCode, response.status);
-      }
+      if (!response.ok) throw apiFailure(body, response.status);
       try {
         if (response.status !== 200) throw new Error("unexpected success status");
         const result = parseEditingLocalizationResult(id, body, input);
@@ -613,34 +652,35 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
     },
     async readPublicationChanges(signal) {
       const discovery = await client.discover(signal);
-      if (!discovery.operations.some((operation) => operation.id === "site.publication-changes")) throw new EditingApiClientError("not_found", 404);
+      if (!discovery.operations.some((operation) => operation.id === "site.publication-changes")) throw unsupportedOperation("site.publication-changes");
       const { response, body } = await send(`/sites/${encodeURIComponent(siteId)}/operations/site.publication-changes`, "GET", undefined, signal);
       if (!response.ok) throw apiFailure(body, response.status);
       if (!isEditingApiVersion(body.version) || !Array.isArray(body.changes) || body.changes.length > 1003) {
         throw new EditingApiClientError("invalid_response", response.status);
       }
-      const changes = body.changes.map((value) => {
+      // 知らない種類（kind）の変更は読み飛ばす。ページの変更の理由（reason）は、知らない値も文字列のまま受け取る。
+      const changes = body.changes.flatMap((value): EditingPublicationChange[] => {
         if (!plainRecord(value)) throw new EditingApiClientError("invalid_response", response.status);
-        if (value.kind === "page" && plainRecord(value.target)
-          && typeof value.title === "string" && value.title.length <= 500
-          && typeof value.path === "string" && value.path.length <= 512
-          && ["new", "draft", "path", "visibility"].includes(String(value.reason))) {
-          try {
-            const target = { siteId: identifier(value.target.siteId, "$target.siteId"), pageId: identifier(value.target.pageId, "$target.pageId"), locale: localeCode(value.target.locale, "$target.locale") };
-            if (target.siteId !== siteId) throw new Error("target site mismatch");
-            return { kind: "page" as const, target, title: value.title, path: value.path, reason: value.reason as "new" | "draft" | "path" | "visibility" };
-          } catch { throw new EditingApiClientError("invalid_response", response.status); }
+        if (value.kind === "page") {
+          if (typeof value.title !== "string" || value.title.length > 500 || typeof value.path !== "string" || value.path.length > 512
+            || typeof value.reason !== "string" || !/^[a-z][a-z0-9_-]{0,39}$/u.test(value.reason)) throw new EditingApiClientError("invalid_response", response.status);
+          let target: EditingPageTarget;
+          try { target = pageTarget(value.target, siteId); } catch { throw new EditingApiClientError("invalid_response", response.status); }
+          return [{ kind: "page", target, title: value.title, path: value.path, reason: value.reason }];
         }
-        if (value.kind === "shared"
-          && typeof value.id === "string" && value.id.length <= 80 && typeof value.label === "string" && value.label.length <= 200
-          && value.appliesToAllPages === true) return { kind: "shared" as const, id: value.id, label: value.label, appliesToAllPages: true as const };
-        throw new EditingApiClientError("invalid_response", response.status);
+        if (value.kind === "shared") {
+          if (typeof value.id !== "string" || value.id.length > 80 || typeof value.label !== "string" || value.label.length > 200
+            || value.appliesToAllPages !== true) throw new EditingApiClientError("invalid_response", response.status);
+          return [{ kind: "shared", id: value.id, label: value.label, appliesToAllPages: true }];
+        }
+        if (typeof value.kind !== "string") throw new EditingApiClientError("invalid_response", response.status);
+        return [];
       });
       return { version: body.version, changes };
     },
     async readSitePublicationHistory(signal) {
       const discovery = await client.discover(signal);
-      if (!discovery.operations.some((operation) => operation.id === "site.publication-history")) throw new EditingApiClientError("not_found", 404);
+      if (!discovery.operations.some((operation) => operation.id === "site.publication-history")) throw unsupportedOperation("site.publication-history");
       const { response, body } = await send(`/sites/${encodeURIComponent(siteId)}/operations/site.publication-history`, "GET", undefined, signal);
       if (!response.ok) throw apiFailure(body, response.status);
       if (body.currentReleaseId !== null && !isEditingApiVersion(body.currentReleaseId)
@@ -660,7 +700,7 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
     },
     async rollbackSitePublication(expectedVersion, releaseId, signal) {
       const discovery = await client.discover(signal);
-      if (!discovery.operations.some((operation) => operation.id === "site.publication-rollback")) throw new EditingApiClientError("not_found", 404);
+      if (!discovery.operations.some((operation) => operation.id === "site.publication-rollback")) throw unsupportedOperation("site.publication-rollback");
       const { response, body } = await send(`/sites/${encodeURIComponent(siteId)}/operations/site.publication-rollback`, "POST", { expectedVersion, releaseId }, signal);
       if (response.status === 409 && body.error === "version_conflict") return { status: "conflict" };
       if (!response.ok) throw apiFailure(body, response.status);
@@ -672,7 +712,7 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       const startedAt = performance.now();
       const input = migration ? { expectedVersion, ...migration } : { expectedVersion };
       const discovery = await client.discover(signal);
-      if (!discovery.operations.some((operation) => operation.id === "site.publish")) throw new EditingApiClientError("not_found", 404);
+      if (!discovery.operations.some((operation) => operation.id === "site.publish")) throw unsupportedOperation("site.publish");
       const { response, body } = await send(`/sites/${encodeURIComponent(siteId)}/operations/site.publish`, "POST", input, signal);
       if (response.status === 409 && body.error === "version_conflict") return { status: "conflict" };
       if (!response.ok) throw apiFailure(body, response.status);
@@ -681,18 +721,14 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
         && typeof body.failedUrl === "string" && body.failedUrl.length <= 512 && typeof body.message === "string" && body.message.length <= 1000) {
         return { status: "failed", failedUrl: body.failedUrl, message: body.message };
       }
+      const warnings = releaseWarnings(body.warnings);
       if (body.status !== "released"
         || !Array.isArray(body.urls) || body.urls.length > 1000 || body.urls.some((value) => {
           if (typeof value !== "string" || value.length > 2048) return true;
           try { const parsed = new URL(value); return parsed.protocol !== "https:" || !!parsed.username || !!parsed.password; } catch { return true; }
-        }) || !Number.isSafeInteger(body.elapsedMs) || Number(body.elapsedMs) < 0 || Number(body.elapsedMs) > 600_000
-        || !Array.isArray(body.warnings) || body.warnings.length > 100 || body.warnings.some((value) => {
-          if (!plainRecord(value)) return true;
-          return typeof value.code !== "string" || !EDITOR_RELEASE_WARNING_CODES.includes(value.code as EditorReleaseWarning["code"])
-            || typeof value.message !== "string" || value.message.length > 1000;
-        })) throw new EditingApiClientError("invalid_response", response.status);
+        }) || !Number.isSafeInteger(body.elapsedMs) || Number(body.elapsedMs) < 0 || Number(body.elapsedMs) > 600_000 || !warnings) throw new EditingApiClientError("invalid_response", response.status);
       return { status: "released", urls: body.urls as string[], elapsedMs: Math.max(0, Math.round(performance.now() - startedAt)),
-        serverElapsedMs: Number(body.elapsedMs), warnings: body.warnings as EditorReleaseWarning[] };
+        serverElapsedMs: Number(body.elapsedMs), warnings };
     },
     async readPageCatalog(signal) {
       const path = `/sites/${encodeURIComponent(siteId)}/operations/pages.catalog`;
@@ -702,7 +738,7 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       const { response, body } = result;
       if (response.status === 304) throw new EditingApiClientError("invalid_response", response.status);
       if (!response.ok) throw apiFailure(body, response.status);
-      if (!exactKeys(body, ["version", "pages"]) || !isEditingApiVersion(body.version) || !Array.isArray(body.pages) || body.pages.length > 500) {
+      if (!isEditingApiVersion(body.version) || !Array.isArray(body.pages) || body.pages.length > 500) {
         throw new EditingApiClientError("invalid_response", response.status);
       }
       const pages = body.pages.map((page) => parseEditingCatalogPage(page, siteId));
@@ -734,9 +770,7 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       const { response, body } = await send(path, "POST", { expectedVersion, operationId: requestedOperationId, change }, signal);
       if (response.status === 409 && body.error === "version_conflict") throw new EditingApiClientError("version_conflict", 409);
       if (!response.ok) throw apiFailure(body, response.status);
-      if (!exactKeys(body, ["plan"]) || !plainRecord(body.plan)
-        || !exactKeys(body.plan, ["expectedVersion", "operationId", "change", "confirmationToken", "domain", "impact"])
-        || body.plan.expectedVersion !== expectedVersion || body.plan.operationId !== requestedOperationId) throw new EditingApiClientError("invalid_response", response.status);
+      if (!plainRecord(body.plan) || body.plan.expectedVersion !== expectedVersion || body.plan.operationId !== requestedOperationId) throw new EditingApiClientError("invalid_response", response.status);
       const plan = validatePageChangePlan(body.plan, change, managementSite(siteId, body.plan.domain));
       if (plan.expectedVersion !== expectedVersion || plan.operationId !== requestedOperationId) throw new EditingApiClientError("invalid_response", response.status);
       return plan;
@@ -755,7 +789,7 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       }, signal);
       if (response.status === 409 && body.error === "version_conflict") return { status: "conflict" };
       if (!response.ok) throw apiFailure(body, response.status);
-      if (!exactKeys(body, ["status", "operationId", "page"]) || body.status !== "applied" || body.operationId !== checked.operationId) {
+      if (body.status !== "applied" || body.operationId !== checked.operationId) {
         throw new EditingApiClientError("invalid_response", response.status);
       }
       const page = parseEditingCatalogPage(body.page, siteId);
@@ -806,7 +840,7 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       const path = targetPath(target, siteId).replace("{operation}", "pages.history-read");
       const { response, body } = await send(path, "POST", { id }, signal);
       if (!response.ok) throw apiFailure(body, response.status);
-      if (response.status !== 200 || Object.keys(body).some((key) => !["document", "siteStyles", "presentation"].includes(key)) || !Object.hasOwn(body, "document")
+      if (response.status !== 200 || !Object.hasOwn(body, "document")
         || body.siteStyles !== undefined && !plainRecord(body.siteStyles) || body.presentation !== undefined && !plainRecord(body.presentation)) throw new EditingApiClientError("invalid_response", response.status);
       try {
         const document = parseEditingPageDocumentEnvelope(body.document);
@@ -843,20 +877,16 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       if (!response.ok) throw apiFailure(body, response.status);
       const dependencyFields = PAGE_OPERATION_VERSIONS;
       const dependencies = Object.fromEntries(dependencyFields.flatMap((key) => body[key] === undefined ? [] : [[key, body[key]]]));
-      const snapshotKeys = [
-        ...(body.cmsBindings === undefined ? [] : ["cmsBindings"]),
-        ...(options.editorSnapshot && body.editorState !== undefined ? ["editorState"] : []),
-        ...(options.editorSnapshot && body.presentation !== undefined ? ["presentation"] : [])
-      ];
-      if (!exactKeys(body, ["document", "version", ...Object.keys(dependencies), ...snapshotKeys]) || !isEditingApiVersion(body.version)
-        || Object.values(dependencies).some((value) => !isEditingApiVersion(value))) throw new EditingApiClientError("invalid_response", response.status);
+      if (!isEditingApiVersion(body.version) || Object.values(dependencies).some((value) => !isEditingApiVersion(value))) throw new EditingApiClientError("invalid_response", response.status);
       const document = parseEditingPageDocumentEnvelope(body.document);
       assertTarget(document, target);
+      // 表示コンテキスト（editorState・presentation）は、求めたときだけ読む。求めていない応答のものは知らないキーと同じく無視する。
+      const editorStateValue = options.editorSnapshot ? body.editorState : undefined, presentationValue = options.editorSnapshot ? body.presentation : undefined;
       let editorSnapshot: Pick<EditingPageSnapshot, "editorState" | "presentation"> = {};
-      if (body.editorState !== undefined || body.presentation !== undefined) {
+      if (editorStateValue !== undefined || presentationValue !== undefined) {
         try {
-          const editorState = body.editorState === undefined ? undefined : parseEditingPageEditorState(body.editorState);
-          const presentation = parseEditingPagePresentation(body.presentation, body.presentationVersion, document, options.editorSnapshot?.blocks);
+          const editorState = editorStateValue === undefined ? undefined : parseEditingPageEditorState(editorStateValue);
+          const presentation = parseEditingPagePresentation(presentationValue, body.presentationVersion, document, options.editorSnapshot?.blocks);
           editorSnapshot = { ...(editorState ? { editorState } : {}), ...(presentation ? { presentation } : {}) };
         } catch { throw new EditingApiClientError("invalid_response", response.status); }
       }
@@ -874,12 +904,12 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       const wireInput = { ...input, operations: input.operations.map(pageOperationWire) };
       const { response, body } = await send(path, "POST", wireInput, signal);
       if (response.status === 409 && body.error === "version_conflict") {
-        if (exactKeys(body, ["error"])) return { status: "conflict" };
+        if (body.unmetPreconditions === undefined) return { status: "conflict" };
         const conditions = ["rebase_supported", "preconditions", "node_exists", "parent_id", "old_value", "child_path"];
         const seen = new Set<string>();
-        if (!exactKeys(body, ["error", "unmetPreconditions"]) || !Array.isArray(body.unmetPreconditions) || !body.unmetPreconditions.length || body.unmetPreconditions.length > input.operations.length * 2
+        if (!Array.isArray(body.unmetPreconditions) || !body.unmetPreconditions.length || body.unmetPreconditions.length > input.operations.length * 2
           || body.unmetPreconditions.some((item) => {
-            if (!plainRecord(item) || !exactKeys(item, ["index", "condition"])) return true;
+            if (!plainRecord(item)) return true;
             const index = item.index, condition = item.condition;
             if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0 || index >= input.operations.length
               || typeof condition !== "string" || !conditions.includes(condition)) return true;
@@ -890,17 +920,16 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
           })) {
           throw new EditingApiClientError("invalid_response", response.status);
         }
-        return { status: "conflict", unmetPreconditions: body.unmetPreconditions };
+        return { status: "conflict", unmetPreconditions: (body.unmetPreconditions as Record<string, unknown>[]).map(({ index, condition }) => ({ index, condition })) as NonNullable<EditingPageApplyConflict["unmetPreconditions"]> };
       }
       if (!response.ok) throw apiFailure(body, response.status);
-      if (input.dryRun && body.status === "valid" && exactKeys(body, ["status", "diff", "touched"])
+      if (input.dryRun && body.status === "valid"
         && Array.isArray(body.diff) && body.diff.length <= 301 && Array.isArray(body.touched) && body.touched.length <= 10000
-        && body.diff.every((item) => plainRecord(item) && exactKeys(item, ["path", "before", "after"]) && [item.path, item.before, item.after].every((value) => typeof value === "string"))
+        && body.diff.every((item) => plainRecord(item) && [item.path, item.before, item.after].every((value) => typeof value === "string"))
         && body.touched.every((item) => typeof item === "string")) {
-        return { status: "valid", diff: body.diff, touched: body.touched };
+        return { status: "valid", diff: (body.diff as Record<string, string>[]).map(({ path, before, after }) => ({ path: path!, before: before!, after: after! })), touched: body.touched };
       }
-      if (input.dryRun || body.status !== "applied" || !exactKeys(body, ["status", "version", "revision", "document"])
-        || !isEditingApiVersion(body.version) || body.version === input.baseVersion) throw new EditingApiClientError("invalid_response", response.status);
+      if (input.dryRun || body.status !== "applied" || !isEditingApiVersion(body.version) || body.version === input.baseVersion) throw new EditingApiClientError("invalid_response", response.status);
       const document = parseEditingPageDocumentEnvelope(body.document);
       assertTarget(document, target);
       if (body.revision !== document.revision) throw new EditingApiClientError("invalid_response", response.status);
@@ -915,7 +944,7 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       const { response, body } = await send(path, "PUT", { expectedVersion, document }, signal);
       if (response.status === 409 && body.error === "version_conflict") return { status: "conflict" };
       if (!response.ok) throw apiFailure(body, response.status);
-      if (!exactKeys(body, ["status", "version", "document"]) || body.status !== "saved" || !isEditingApiVersion(body.version)) throw new EditingApiClientError("invalid_response", response.status);
+      if (body.status !== "saved" || !isEditingApiVersion(body.version)) throw new EditingApiClientError("invalid_response", response.status);
       const savedDocument = parseEditingPageDocumentEnvelope(body.document);
       assertTarget(savedDocument, target);
       return { status: "saved", version: body.version, document: savedDocument };
@@ -926,12 +955,13 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       const { response, body } = await send(path, "POST", input, signal);
       if (response.status === 409 && body.error === "version_conflict") throw new EditingApiClientError("version_conflict", 409);
       if (!response.ok) throw apiFailure(body, response.status);
-      if (!exactKeys(body, ["plan"])) throw new EditingApiClientError("invalid_response", response.status);
-      return parseReleasePlan(body.plan, target, request);
+      try { return parseReleasePlan(body.plan, target, request); }
+      catch (error) { throw error instanceof EditingApiClientError ? new EditingApiClientError("invalid_response", response.status) : error; }
     },
     async release(target, plan, operationId, signal) {
       const path = targetPath(target, siteId).replace("{operation}", "pages.release");
-      if (!plan || !plainRecord(plan) || !plainRecord(plan.target) || !OPERATION_ID.test(operationId)) throw new TypeError("invalid release plan");
+      if (!plan || !plainRecord(plan) || !plainRecord(plan.target) || !OPERATION_ID.test(operationId)
+        || Object.keys(plan).some((key) => !RELEASE_PLAN_KEYS.includes(key)) || !exactKeys(plan.target, ["siteId", "pageId", "locale"])) throw new TypeError("invalid release plan");
       const request: EditingPageReleaseInput = {
         expectedVersion: String(plan.expectedVersion), action: plan.action as "publish" | "rollback",
         ...(plan.revision === undefined ? {} : { revision: Number(plan.revision) }),
@@ -942,7 +972,7 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       const { response, body } = await send(path, "POST", { expectedVersion: safePlan.expectedVersion, confirmationToken: safePlan.confirmationToken, operationId }, signal);
       if (response.status === 409 && body.error === "version_conflict") return { status: "conflict" };
       if (!response.ok) throw apiFailure(body, response.status);
-      if (!exactKeys(body, ["status", "operationId", "version", "document"]) || body.status !== "released" || body.operationId !== operationId || !isEditingApiVersion(body.version)) throw new EditingApiClientError("invalid_response", response.status);
+      if (body.status !== "released" || body.operationId !== operationId || !isEditingApiVersion(body.version)) throw new EditingApiClientError("invalid_response", response.status);
       const document = parseEditingPageDocumentEnvelope(body.document);
       assertTarget(document, target);
       return { status: "released", operationId, version: body.version, document };
@@ -982,11 +1012,12 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       if (response.status === 409 && body.error === "version_conflict") throw new EditingApiClientError("version_conflict", 409);
       if (response.status === 409 && body.error === "duplicate_operation") throw new EditingApiClientError("duplicate_operation", 409);
       if (!response.ok) throw apiFailure(body, response.status);
-      if (!exactKeys(body, ["plan"])) throw new EditingApiClientError("invalid_response", response.status);
-      return parsePageReleaseSetPlan(body.plan, siteId, requestedOperationId, items);
+      try { return parsePageReleaseSetPlan(body.plan, siteId, requestedOperationId, items); }
+      catch (error) { throw error instanceof EditingApiClientError ? new EditingApiClientError("invalid_response", response.status) : error; }
     },
     async publishPageReleaseSet(planValue, signal) {
-      if (!plainRecord(planValue) || typeof planValue.operationId !== "string" || !OPERATION_ID.test(planValue.operationId)) throw new TypeError("invalid page release set plan");
+      if (!plainRecord(planValue) || !exactKeys(planValue, ["siteId", "operationId", "confirmationToken", "domain", "items"])
+        || typeof planValue.operationId !== "string" || !OPERATION_ID.test(planValue.operationId)) throw new TypeError("invalid page release set plan");
       const itemsValue = normalizePageReleaseSetItems(planValue.items, siteId);
       const plan = parsePageReleaseSetPlan(planValue, siteId, planValue.operationId, itemsValue);
       const path = `/sites/${encodeURIComponent(siteId)}/operations/pages.release-set`;
@@ -1005,23 +1036,19 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       const { response, body } = await send(`/sites/${encodeURIComponent(siteId)}/operations/pages.release-set-status/${encodeURIComponent(operationId)}`, "GET", undefined, signal);
       if (!response.ok) throw apiFailure(body, response.status);
       if (body.operationId !== operationId || !["unknown", "received", "completed"].includes(String(body.status))) throw new EditingApiClientError("invalid_response", response.status);
-      if (body.status !== "completed") {
-        if (!exactKeys(body, ["status", "operationId"])) throw new EditingApiClientError("invalid_response", response.status);
-        return body as EditingPageReleaseSetStatus;
-      }
-      if (!exactKeys(body, ["status", "operationId", "httpStatus", "result"]) || !Number.isInteger(body.httpStatus)
-        || Number(body.httpStatus) < 100 || Number(body.httpStatus) > 599 || !plainRecord(body.result)) throw new EditingApiClientError("invalid_response", response.status);
+      if (body.status !== "completed") return { status: body.status, operationId } as EditingPageReleaseSetStatus;
+      if (!Number.isInteger(body.httpStatus) || Number(body.httpStatus) < 100 || Number(body.httpStatus) > 599 || !plainRecord(body.result)) throw new EditingApiClientError("invalid_response", response.status);
       if (body.httpStatus === 200) {
         try { return { status: "completed", operationId, httpStatus: 200, result: parsePageReleaseSetResult(body.result, siteId, operationId) }; }
         catch { throw new EditingApiClientError("invalid_response", response.status); }
       }
-      return body as EditingPageReleaseSetStatus;
+      return { status: "completed", operationId, httpStatus: body.httpStatus, result: body.result } as EditingPageReleaseSetStatus;
     },
     async readBreakpointSettings(signal) {
       const path = `/sites/${encodeURIComponent(siteId)}/operations/site.breakpoints.read`;
       const { response, body } = await send(path, "GET", undefined, signal);
       if (!response.ok) throw apiFailure(body, response.status);
-      if (!exactKeys(body, ["settings", "version"]) || !isEditingApiVersion(body.version)) throw new EditingApiClientError("invalid_response", response.status);
+      if (!isEditingApiVersion(body.version)) throw new EditingApiClientError("invalid_response", response.status);
       try { return { settings: parseBreakpointSettings(body.settings), version: body.version }; }
       catch { throw new EditingApiClientError("invalid_response", response.status); }
     },
@@ -1034,7 +1061,7 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       const { response, body } = await send(path, "PUT", { expectedVersion, settings: checked }, signal);
       if (response.status === 409 && body.error === "version_conflict") return { status: "conflict" };
       if (!response.ok) throw apiFailure(body, response.status);
-      if (!exactKeys(body, ["status", "version"]) || body.status !== "saved" || !isEditingApiVersion(body.version)) throw new EditingApiClientError("invalid_response", response.status);
+      if (body.status !== "saved" || !isEditingApiVersion(body.version)) throw new EditingApiClientError("invalid_response", response.status);
       return { status: "saved", version: body.version };
     },
     async readSiteLivePreview(signal) {
@@ -1054,7 +1081,7 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       await requireSiteStylesOperation("site.styles.read", signal);
       const { response, body } = await send(`/sites/${encodeURIComponent(siteId)}/operations/site.styles.read`, "GET", undefined, signal);
       if (!response.ok) throw apiFailure(body, response.status);
-      try { return parseEditingSiteStylesSnapshot(body); }
+      try { return parseEditingSiteStylesSnapshotResponse(body); }
       catch { throw new EditingApiClientError("invalid_response", response.status); }
     },
     async editSiteStyles(inputValue, signal) {
@@ -1080,9 +1107,8 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
     async readCmsSchema(signal) {
       const { response, body } = await send(`/sites/${encodeURIComponent(siteId)}/operations/cms.schema`, "GET", undefined, signal);
       if (!response.ok) throw apiFailure(body, response.status);
-      if (!exactKeys(body, ["collections"])) throw new EditingApiClientError("invalid_response", response.status);
       try {
-        const result = parseCollectionSchemaResult({ status: "ready", collections: body.collections });
+        const result = parseCollectionSchemaResult({ status: "ready", collections: body.collections }, RESPONSE_PARSE);
         if (result.status !== "ready") throw new Error("forbidden");
         return result.collections;
       }
@@ -1093,8 +1119,7 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       const { response, body } = await send(`/sites/${encodeURIComponent(siteId)}/operations/cms.list/${encodeURIComponent(collectionId)}`, "GET", undefined, signal);
       if (!response.ok) throw apiFailure(body, response.status);
       try {
-        const result = parseCollectionListResult({ status: "ready", collectionId: body.collectionId, items: body.items }, collectionId);
-        if (!exactKeys(body, ["collectionId", "items"])) throw new Error("shape");
+        const result = parseCollectionListResult({ status: "ready", collectionId: body.collectionId, items: body.items }, collectionId, RESPONSE_PARSE);
         if (result.status !== "ready") throw new Error("forbidden");
         return result.items;
       } catch { throw new EditingApiClientError("invalid_response", response.status); }
@@ -1103,9 +1128,8 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       const target = cmsTarget(targetValue, siteId), definition = await readCmsDefinition(target.collectionId, signal);
       const { response, body } = await send(`/sites/${encodeURIComponent(siteId)}/operations/cms.read/${encodeURIComponent(target.collectionId)}/${encodeURIComponent(target.itemId)}`, "GET", undefined, signal);
       if (!response.ok) throw apiFailure(body, response.status);
-      if (!exactKeys(body, ["item"])) throw new EditingApiClientError("invalid_response", response.status);
       try {
-        const result = parseCollectionItemResult({ status: "ready", item: body.item }, definition, target.itemId);
+        const result = parseCollectionItemResult({ status: "ready", item: body.item }, definition, target.itemId, RESPONSE_PARSE);
         if (result.status !== "ready") throw new Error("not ready");
         return result.item;
       }
@@ -1117,9 +1141,8 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       const definition = await readCmsDefinition(collectionId, signal);
       const { response, body } = await send(`/sites/${encodeURIComponent(siteId)}/operations/cms.create/${encodeURIComponent(collectionId)}`, "POST", { operationId }, signal);
       if (!response.ok) throw apiFailure(body, response.status);
-      if (!exactKeys(body, ["item"])) throw new EditingApiClientError("invalid_response", response.status);
       try {
-        const result = parseCollectionCreateResult({ status: "created", item: body.item }, definition);
+        const result = parseCollectionCreateResult({ status: "created", item: body.item }, definition, RESPONSE_PARSE);
         if (result.status !== "created") throw new Error("not created");
         return result.item;
       }
@@ -1134,18 +1157,17 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       catch { throw new TypeError("invalid CMS values"); }
       const { response, body } = await send(`/sites/${encodeURIComponent(siteId)}/operations/cms.save/${encodeURIComponent(target.collectionId)}/${encodeURIComponent(target.itemId)}`, "PUT", { expectedVersion, operationId, values: normalizedValues }, signal);
       if (response.status === 409 && body.error === "version_conflict") {
-        if (!exactKeys(body, ["error", "current"])) throw new EditingApiClientError("invalid_response", response.status);
         try {
-          const result = parseCollectionSaveResult({ status: "conflict", item: body.current }, definition, target.itemId);
+          const result = parseCollectionSaveResult({ status: "conflict", item: body.current }, definition, target.itemId, RESPONSE_PARSE);
           if (result.status !== "conflict") throw new Error("not conflict");
           return { status: "conflict", current: result.item };
         }
         catch { throw new EditingApiClientError("invalid_response", response.status); }
       }
       if (!response.ok) throw apiFailure(body, response.status);
-      if (!exactKeys(body, ["status", "item"]) || body.status !== "saved") throw new EditingApiClientError("invalid_response", response.status);
+      if (body.status !== "saved") throw new EditingApiClientError("invalid_response", response.status);
       try {
-        const result = parseCollectionSaveResult({ status: "saved", item: body.item }, definition, target.itemId);
+        const result = parseCollectionSaveResult({ status: "saved", item: body.item }, definition, target.itemId, RESPONSE_PARSE);
         if (result.status !== "saved") throw new Error("not saved");
         return { status: "saved", item: result.item };
       }
@@ -1159,14 +1181,13 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
         { expectedVersion, operationId, ...(redirect === undefined ? {} : { redirect }) }, signal);
       if (response.status === 409) throw apiFailure(body, response.status);
       if (!response.ok) throw apiFailure(body, response.status);
-      if (!exactKeys(body, ["plan"]) || !plainRecord(body.plan)
-        || !exactKeys(body.plan, body.plan.redirect === undefined ? ["target", "expectedVersion", "operationId", "confirmationToken", "item"] : ["target", "expectedVersion", "operationId", "confirmationToken", "item", "redirect"])) throw new EditingApiClientError("invalid_response", response.status);
+      if (!plainRecord(body.plan)) throw new EditingApiClientError("invalid_response", response.status);
       const plan = body.plan;
-      if (!plainRecord(plan.target) || !exactKeys(plan.target, ["siteId", "collectionId", "itemId"]) || plan.target.siteId !== siteId
+      if (!plainRecord(plan.target) || plan.target.siteId !== siteId
         || plan.target.collectionId !== target.collectionId || plan.target.itemId !== target.itemId || plan.expectedVersion !== expectedVersion
         || plan.operationId !== operationId || !isEditingApiVersion(plan.confirmationToken) || plan.redirect !== redirect) throw new EditingApiClientError("invalid_response", response.status);
       try {
-        const itemResult = parseCollectionItemResult({ status: "ready", item: plan.item }, definition, target.itemId);
+        const itemResult = parseCollectionItemResult({ status: "ready", item: plan.item }, definition, target.itemId, RESPONSE_PARSE);
         if (itemResult.status !== "ready") throw new Error("not ready");
         return { target, expectedVersion, operationId, confirmationToken: plan.confirmationToken, item: itemResult.item,
           ...(plan.redirect === undefined ? {} : { redirect: plan.redirect as boolean }) };
@@ -1208,9 +1229,9 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
           ...(planValue.redirect === undefined ? {} : { redirect: planValue.redirect }) }, signal);
       if (response.status === 409 && body.error === "version_conflict") return { status: "conflict" };
       if (!response.ok) throw apiFailure(body, response.status);
-      if (!exactKeys(body, ["status", "operationId", "item"]) || (body.status !== "published" && body.status !== "publishing") || body.operationId !== planValue.operationId) throw new EditingApiClientError("invalid_response", response.status);
+      if ((body.status !== "published" && body.status !== "publishing") || body.operationId !== planValue.operationId) throw new EditingApiClientError("invalid_response", response.status);
       try {
-        const result = parseCollectionPublishResult({ status: body.status, item: body.item }, definition, target.itemId);
+        const result = parseCollectionPublishResult({ status: body.status, item: body.item }, definition, target.itemId, RESPONSE_PARSE);
         if (result.status !== "published" && result.status !== "publishing") throw new Error("not published");
         return { status: result.status, operationId: body.operationId, item: result.item };
       }
@@ -1221,14 +1242,11 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       const { response, body } = await send(`/sites/${encodeURIComponent(siteId)}/operations/cms.operation-status/${encodeURIComponent(operationId)}`, "GET", undefined, signal);
       if (!response.ok) throw apiFailure(body, response.status);
       if (body.operationId !== operationId || !["unknown", "received", "completed"].includes(String(body.status))) throw new EditingApiClientError("invalid_response", response.status);
-      if (body.status !== "completed") {
-        if (!exactKeys(body, ["status", "operationId"])) throw new EditingApiClientError("invalid_response", response.status);
-        return body as EditingCmsOperationStatus;
-      }
-      if (!exactKeys(body, ["status", "operationId", "httpStatus", "result"]) || !Number.isInteger(body.httpStatus) || Number(body.httpStatus) < 100 || Number(body.httpStatus) > 599 || !plainRecord(body.result)) {
+      if (body.status !== "completed") return { status: body.status, operationId } as EditingCmsOperationStatus;
+      if (!Number.isInteger(body.httpStatus) || Number(body.httpStatus) < 100 || Number(body.httpStatus) > 599 || !plainRecord(body.result)) {
         throw new EditingApiClientError("invalid_response", response.status);
       }
-      return body as EditingCmsOperationStatus;
+      return { status: "completed", operationId, httpStatus: body.httpStatus, result: body.result } as EditingCmsOperationStatus;
     },
     async listAssets(query, signal) {
       const allowed = ["search", "kind", "folderId", "limit", "cursor", "provider", "recent"];
@@ -1256,7 +1274,6 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       const path = `/sites/${encodeURIComponent(siteId)}/operations/assets.usages/${encodeURIComponent(reference.provider)}/${encodeURIComponent(reference.id)}`;
       const { response, body } = await send(path, "GET", undefined, signal);
       if (!response.ok) throw apiFailure(body, response.status);
-      if (!exactKeys(body, ["usages"])) throw new EditingApiClientError("invalid_response", response.status);
       try { return parseAssetUsages(body.usages); } catch { throw new EditingApiClientError("invalid_response", response.status); }
     },
     async resolveAssets(referenceValues, signal) {
@@ -1264,7 +1281,6 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       const references = referenceValues.map(assetReference), requested = new Set(references.map(({ provider, id }) => `${provider}:${id}`));
       const { response, body } = await send(`/sites/${encodeURIComponent(siteId)}/operations/assets.resolve`, "POST", { references }, signal);
       if (!response.ok) throw apiFailure(body, response.status);
-      if (!exactKeys(body, ["assets"])) throw new EditingApiClientError("invalid_response", response.status);
       try {
         const assets = parseResolvedAssets(body.assets);
         if (Object.keys(assets).some((key) => !requested.has(key))) throw new Error("unrequested asset");

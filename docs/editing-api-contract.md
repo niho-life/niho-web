@@ -70,7 +70,7 @@ Kamakura の Studio GUI は editor snapshot profile から共通APIでページs
 
 プレビューHTMLのhost responseには `Cache-Control: no-store`、`Referrer-Policy: no-referrer`、`X-Robots-Tag: noindex` を付け、公開ページ用cache経路を通しません。共通APIが返すintent JSONにも `PAGE_PREVIEW_INTENT_HEADERS` を付けますが、プレビューHTML自体の安全な配信はhostの責務です。HTMLは公開時と同じrenderer・登録block・presentation・host viewで描画します。clientは期限を15分以内に制限し、HTTPSかつAPIと同じoriginのURLだけを受け入れます。
 
-`pages.save` は `expectedVersion` を原子的に比較します。競合時はHTTP 409と `version_conflict` を返し、ホストは古い下書きを上書きしません。documentは受信側で `parsePageDocument` を通し、pathのsite/pageとqueryのlocaleに一致しない文書、任意HTML・JavaScript・CSSなど検証に失敗する値はHTTP 400 `invalid_request` で拒否します。登録ブロック・部品インスタンス・サイト共通スタイルを使うホストは、adapterの `validationContext(actor, target)` から信頼済みの `blocks`・`components`・`siteStyles` を渡します。読み取り、入力文書、保存後の正規文書の検証に同じcontextを使います。
+`pages.save` は `expectedVersion` を原子的に比較します。競合時はHTTP 409と `version_conflict` を返し、ホストは古い下書きを上書きしません。documentは受信側で `parsePageDocument` を通し、pathのsite/pageとqueryのlocaleに一致しない文書はHTTP 400 `invalid_request` で拒否します。任意HTML・JavaScript・CSSなど `parsePageDocument` の検査に失敗する文書はHTTP 422 `validation_failed` と `path`（文書の中の位置。例 `$.body[0].children[2].style.base.left`）・`reason`（入力値を含まない理由）・分かれば `nodeId`（`path` が指す最も深いノードのID）で拒否し、何も保存しません。`pages.apply` の `validation_failed`（`index` と `reason`）にそろえた形です。登録ブロック・部品インスタンス・サイト共通スタイルを使うホストは、adapterの `validationContext(actor, target)` から信頼済みの `blocks`・`components`・`siteStyles` を渡します。読み取り、入力文書、保存後の正規文書の検証に同じcontextを使います。
 
 site.styles対応hostもページrequest/responseへstyle版を追加しません。ページの検証はその操作時点のサイトdraft、公開描画はサイトpublishedを使います。スタイル公開は全公開ページへサイト単位で反映されます。
 
@@ -316,6 +316,16 @@ Flex / Grid などで見た目が変わりうる場合は、操作に `"allowLay
 
 Cookie認証を使うホストは、write requestのCSRF境界とCORSも自分のrouterで強制します。公開HTMLにcredential・内部ID・Git source pathを含めません。Handlerは認証方法、DB、CMS、素材、翻訳、Gitへ依存しないので、Studioを使わないホストも同じ契約を組み込めます。
 
+## クライアントの応答の読み方
+
+サーバーとクライアント（Studio GUI・`niho-edit`）の版は、配備の間に少しずれます。クライアントは応答を一度だけ読み、次のように扱います。要求（サーバーへの入力）の検証はサーバーが一度だけ厳格に行い、未知のキーは HTTP 400 のままです。
+
+- 成功・エラーの応答は、知っているキーだけを読み、未知のキーを無視します。型と範囲は、知っているキーについてだけ確かめます。CLI が出力し、次の入力に使う値（公開の計画・SEO 設定・転送など）は、知っているキーだけで作り直します。
+- discovery は知っている操作だけを読みます。未知の操作・未知のキー・`capabilities` の未知の値は無視し、知っている操作は method と path だけを照らします（`inputSchema`・`resultSchema`・`errors` の違いは問いません）。要る操作が無いときは、その操作を呼ぶ時点で 404 `not_found` と、対応していない操作名を含む `reason` を返します。
+- 公開の警告（`warnings[].code`）は、未知の code も文字列のまま受け取り、`message` を表示・出力します。未公開の変更（`site.publication-changes`）の未知の `kind` は読み飛ばし、ページの `reason` は未知の値も文字列のまま受け取ります。
+- エラーの code は、未知のものも丸めずに保ちます。本文に code が無いときだけ `request_failed` です。読める理由（`reason`・`message`・`failedUrl`・`path`・`problems`・`fields`・`index`）も保ち、`niho-edit` は code・理由・HTTP status（`httpStatus`）を出力します。
+- ページ文書・CMS の値（`values`）・ブレークポイント設定など、読み取って保存し直すデータの中身は、従来どおり閉じた契約で確かめます。
+
 ## 安定エラー
 
 | Error | HTTP | 意味 |
@@ -327,7 +337,7 @@ Cookie認証を使うホストは、write requestのCSRF境界とCORSも自分�
 | `invalid_request` | 400 | path、query、JSON、PageDocument、確認・再開tokenが契約に合わない |
 | `method_not_allowed` | 405 | 操作に定義されていないmethod |
 | `not_found` | 404 | 対象または操作が存在しない |
-| `validation_failed` | 422 | ホストの値検証に失敗した。CMSでは `fields` に項目別の問題を含む。`pages.restore` では、版を下書きに戻せない理由を `reason` に含む |
+| `validation_failed` | 422 | ホストの値検証に失敗した。CMSでは `fields` に項目別の問題を含む。`pages.save` では、文書の検査に落ちた `path`・`reason`・分かれば `nodeId` を含む。`pages.restore` では、版を下書きに戻せない理由を `reason` に含む |
 | `version_conflict` | 409 | expectedVersionが現行版と一致しない |
 | `host_contract_violation` | 502 | ホスト保存層の応答がこの契約に合わない |
 

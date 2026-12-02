@@ -16,7 +16,7 @@ import { parsePageDocument, type PageDocument, type PageNode } from "../src/core
 import { composeSiteFrame } from "../src/site-frame.js";
 import { uniqueAssetReferences } from "../src/assets.js";
 import { documentResourceUrls, studioAssetReferencesInUrls } from "./managed-assets.js";
-import { DocumentValidationError } from "../src/validation-utils.js";
+import { DocumentValidationError, pageDocumentProblem } from "../src/validation-utils.js";
 import { cmsDetailArticle, cmsDetailBaseInvalid, cmsDetailBasePath, cmsPageBindingProblems, cmsRichTextContainerIds, matchesCmsPageDetailItem,
   parseCmsPageBindings, resolveCmsPageBindings, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
 import { cmsRichTextProjection, cmsRichTextText } from "./managed-cms-rich-text.js";
@@ -693,7 +693,11 @@ async function saveDraft(request: Request, actor: ManagedActor, row: ManagedPage
   try {
     const siteStyles = store ? (await readManagedSiteStyles(store, row.site_id)).draft.styles : undefined;
     submitted = parsePageDocument(body.document, managedBlockContracts, siteStyles ? { siteStyles } : {});
-  } catch { return json({ error: "invalid_document" }, 400); }
+  } catch (error) {
+    // 文書の検査に落ちた位置と理由を返す（編集 API の pages.save と同じ形）。
+    const problem = pageDocumentProblem(error, body.document);
+    return problem ? json({ error: "validation_failed", ...problem }, 422) : json({ error: "invalid_document" }, 400);
+  }
   if (submitted.siteId !== row.site_id || submitted.pageId !== row.page_id || submitted.locale !== row.locale || submitted.revision !== row.current_revision) return json({ error: "invalid_document" }, 400);
   let bindings: CmsPageBindingsDocument | null;
   try { bindings = pageBindings(Object.hasOwn(body, "cmsBindings") ? body.cmsBindings : row.bindings_json ? JSON.parse(row.bindings_json) : null, submitted, row.path); }

@@ -12,9 +12,12 @@ export const MAX_MANAGED_SITE_REDIRECTS = 500;
 const LOCALE = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/u;
 const REDIRECT_KEYS = ["fromPath", "locale", "toPath"] as const;
 
-/** Parse an entire versioned redirect snapshot, rejecting ambiguous paths and loops. */
+/**
+ * Parse an entire versioned redirect snapshot, rejecting ambiguous paths and loops.
+ * 書込みの入力はキーの完全一致で確かめる。応答を読むクライアントは `ignoreUnknownKeys` で、後の版が足したキーを無視する。
+ */
 export function parseManagedSiteRedirects(value: unknown, maximum = MAX_MANAGED_SITE_REDIRECTS,
-  options: { readonly includeCmsPaths?: boolean } = {}): ManagedSiteRedirect[] | null {
+  options: { readonly includeCmsPaths?: boolean; readonly ignoreUnknownKeys?: boolean } = {}): ManagedSiteRedirect[] | null {
   if (!Array.isArray(value) || value.length > maximum) return null;
   const redirects: ManagedSiteRedirect[] = [];
   const bySource = new Map<string, string>();
@@ -24,7 +27,7 @@ export function parseManagedSiteRedirects(value: unknown, maximum = MAX_MANAGED_
     if (!item || typeof item !== "object" || Array.isArray(item)) return null;
     const record = item as Record<string, unknown>;
     const keys = Object.keys(record).sort();
-    if (keys.length !== REDIRECT_KEYS.length || keys.some((key, index) => key !== REDIRECT_KEYS[index])) return null;
+    if (!options.ignoreUnknownKeys && (keys.length !== REDIRECT_KEYS.length || keys.some((key, index) => key !== REDIRECT_KEYS[index]))) return null;
     const { locale, fromPath, toPath } = record;
     if (typeof locale !== "string" || locale.length > 40 || !LOCALE.test(locale)
       || !pathAllowed(fromPath) || !pathAllowed(toPath) || fromPath === toPath || bySource.has(fromPath)) return null;

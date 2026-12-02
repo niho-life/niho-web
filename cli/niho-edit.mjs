@@ -5,7 +5,7 @@ import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { basename } from "node:path";
 import { parseArgs } from "node:util";
-import { createPageEditingApiClient, EditingApiClientError, isEditingApiVersion, parseEditingPageDocumentEnvelope, supportsPageCmsBindings, supportsPageNodeNames } from "../dist/editing-client.js";
+import { createPageEditingApiClient, EditingApiClientError, editingApiFailure, isEditingApiVersion, parseEditingPageDocumentEnvelope, supportsPageCmsBindings, supportsPageNodeNames } from "../dist/editing-client.js";
 import { CMS_PAGE_BINDINGS_MAX_BYTES, parseCmsPageBindings } from "../dist/cms-page-bindings.js";
 import { EDITING_OPERATIONS } from "../dist/editing-api.js";
 import { editingLocalizationConflictBody, EDITING_LOCALIZATION_INPUT_BYTES } from "../dist/editing-localization.js";
@@ -54,6 +54,23 @@ function validCmsItemId(value) { return typeof value === "string" && CMS_ITEM_ID
 
 class CliError extends Error {
   constructor(readonlyCode, status = null, details = undefined) { super(readonlyCode); this.code = readonlyCode; this.status = status; this.details = details; }
+}
+/** Studio のエラー本文を CliError にする。知らない code もそのまま保ち、読める理由（reason・message・failedUrl・path・problems・fields）を残す。 */
+function studioFailure(payload, status, fallback = "request_failed") {
+  const error = editingApiFailure(payload, status);
+  return new CliError(error.code === "request_failed" ? fallback : error.code, status, error.details);
+}
+/** 出力するエラーの理由。知っている形のものだけを出す（index・nodeId などは呼び出し元が足す）。 */
+function failureFields(details) {
+  if (Array.isArray(details)) return details.length ? { fields: details } : {};
+  if (!details || typeof details !== "object") return {};
+  return {
+    ...(typeof details.reason === "string" ? { reason: details.reason.slice(0, 1000) } : {}),
+    ...(typeof details.message === "string" ? { message: details.message.slice(0, 1000) } : {}),
+    ...(typeof details.failedUrl === "string" ? { failedUrl: details.failedUrl.slice(0, 2048) } : {}),
+    ...(typeof details.path === "string" ? { path: details.path.slice(0, 2048) } : {}),
+    ...(Array.isArray(details.problems) && details.problems.length ? { problems: details.problems } : {})
+  };
 }
 
 function argsFromCli() {
@@ -196,11 +213,12 @@ async function inputPageOperations(path) {
   return operations;
 }
 function operationFailureDetails(details, operations) {
-  if (!details || typeof details !== "object" || Array.isArray(details)) return {};
+  if (!details || typeof details !== "object") return {};
+  if (Array.isArray(details)) return failureFields(details);
   const index = Number.isSafeInteger(details.index) && details.index >= 0 && details.index < operations.length ? details.index : undefined;
   return {
+    ...failureFields(details),
     ...(index === undefined ? {} : { index }),
-    ...(typeof details.reason === "string" ? { reason: details.reason.slice(0, 400) } : {}),
     ...(index === undefined || !operationNodeId(operations[index]) ? {} : { nodeId: operationNodeId(operations[index]) })
   };
 }
@@ -854,7 +872,7 @@ async function main() {
       const publishTimings = () => ({ elapsedMs: Math.max(0, Math.round(performance.now() - startedAt)),
         ...(hasServerElapsedMs ? { serverElapsedMs: Math.round(serverElapsedMs) } : {}) });
       const emitPublishError = (error, completedBatches) => emit({
-        error: error instanceof CliError ? error.code : "unexpected_error", completedBatches, ...publishTimings()
+        error: error instanceof CliError ? error.code : "unexpected_error", ...(error instanceof CliError ? failureFields(error.details) : {}), completedBatches, ...publishTimings()
       }, error instanceof CliError ? error.status : null, 1, "site.publish");
       let catalog;
       try { catalog = await apiCall(() => client.readPageCatalog(AbortSignal.timeout(30_000))); }
@@ -899,9 +917,8 @@ async function main() {
       const pending = await apiCall(() => client.readPublicationChanges(AbortSignal.timeout(30_000)));
       result = await apiCall(() => client.publishSiteNow(pending.version, AbortSignal.timeout(SITE_PUBLISH_TIMEOUT_MS)));
     } catch (error) {
-      // 直せば公開できる入力の問題（CMS の定義の変更で移せない値など）は、理由も出す。
-      const reason = error instanceof CliError && typeof error.details?.reason === "string" ? error.details.reason : undefined;
-      emit({ error: error instanceof CliError ? error.code : "unexpected_error", ...(reason ? { reason } : {}),
+      // 直せば公開できる入力の問題（CMS の定義の変更で移せない値など）は、理由も出す。知らない code もそのまま出す。
+      emit({ error: error instanceof CliError ? error.code : "unexpected_error", ...(error instanceof CliError ? failureFields(error.details) : {}),
         elapsedMs: Math.max(0, Math.round(performance.now() - startedAt)) },
       error instanceof CliError ? error.status : null, 1, "site.publish");
       return;
@@ -961,7 +978,12 @@ async function main() {
     const snapshot = saving ? await inputSiteSeoSnapshot(values.json) : undefined;
     const { status, ok, payload } = await studioOperation(saving ? "PUT" : "GET", `site.seo.${saving ? "save" : "read"}`,
       snapshot && { expectedVersion: snapshot.version, settings: snapshot.settings }, 64 * 1024);
-    if (!saving && ok) { process.stdout.write(`${JSON.stringify(payload)}\n`); return; }
+    if (!saving && ok) {
+      // 知っているキーだけを出す（そのまま site-seo-save に渡せる形）。新しいサーバーが足したキーは無視する。
+      const settings = parseManagedSiteSeoSettings(payload.settings, { ignoreUnknownKeys: true });
+      if (!settings || !isEditingApiVersion(payload.version)) throw new CliError("invalid_response", status);
+      process.stdout.write(`${JSON.stringify({ settings, version: payload.version })}\n`); return;
+    }
     emit(payload, status, ok ? 0 : 1, saving ? "site.seo.save" : "site.seo.read");
     return;
   }
@@ -973,7 +995,11 @@ async function main() {
     const snapshot = saving ? await inputSiteRedirectSnapshot(values.json) : undefined;
     const { status, ok, payload } = await studioOperation(saving ? "PUT" : "GET", `site.redirects.${saving ? "save" : "read"}`,
       snapshot && { expectedVersion: snapshot.version, redirects: snapshot.redirects }, 512 * 1024);
-    if (!saving && ok) { process.stdout.write(`${JSON.stringify(payload)}\n`); return; }
+    if (!saving && ok) {
+      const redirects = parseManagedSiteRedirects(payload.redirects, undefined, { includeCmsPaths: true, ignoreUnknownKeys: true });
+      if (!redirects || !isEditingApiVersion(payload.version)) throw new CliError("invalid_response", status);
+      process.stdout.write(`${JSON.stringify({ redirects, version: payload.version })}\n`); return;
+    }
     emit(payload, status, ok ? 0 : 1, saving ? "site.redirects.save" : "site.redirects.read");
     return;
   }
@@ -1109,7 +1135,7 @@ async function main() {
       || values.provider !== undefined && !["studio-upload", "kamakura-source"].includes(values.provider)) throw new CliError("invalid_arguments");
     const response = await studioOperation("POST", "assets.list", { ...(values.provider === undefined ? {} : { provider: values.provider }),
       ...(values.cursor === undefined ? {} : { cursor: values.cursor }), ...(limit === undefined ? {} : { limit }) }, 1024 * 1024);
-    if (!response.ok) throw new CliError(typeof response.payload?.error === "string" ? response.payload.error : "request_failed", response.status);
+    if (!response.ok) throw studioFailure(response.payload, response.status);
     process.stdout.write(`${JSON.stringify(response.payload)}\n`); return;
   }
 
@@ -1131,7 +1157,7 @@ async function main() {
     } catch { throw new CliError("transport_error"); }
     if (response.status >= 300 && response.status < 400) throw new CliError("redirect_response", response.status);
     const payload = await readJson(response.body, 1024 * 1024);
-    if (!response.ok && payload?.status !== "rejected") throw new CliError(typeof payload?.error === "string" ? payload.error : "upload_rejected", response.status);
+    if (!response.ok && payload?.status !== "rejected") throw studioFailure(payload, response.status, "upload_rejected");
     emit(payload, response.status, response.ok ? 0 : 1, "assets.upload"); return;
   }
 
@@ -1148,7 +1174,7 @@ async function main() {
     } catch { throw new CliError("transport_error"); }
     if (response.status >= 300 && response.status < 400) throw new CliError("redirect_response", response.status);
     const payload = await readJson(response.body, 1024 * 1024);
-    if (!response.ok && response.status !== 409 && payload?.status !== "rejected") throw new CliError(typeof payload?.error === "string" ? payload.error : "request_failed", response.status);
+    if (!response.ok && response.status !== 409 && payload?.status !== "rejected") throw studioFailure(payload, response.status);
     emit(payload, response.status, response.ok ? 0 : 1, "assets.update"); return;
   }
 
@@ -1480,9 +1506,9 @@ main().catch((error) => {
     return;
   }
   const details = error instanceof CliError ? error.details : undefined;
-  const result = { error: error instanceof CliError ? error.code : "unexpected_error",
+  // 知らない code も丸めずに出し、読める理由（reason・message・failedUrl・path・problems・fields）を添える。HTTP status は httpStatus に出す。
+  const result = { error: error instanceof CliError ? error.code : "unexpected_error", ...failureFields(details),
     ...(details && Number.isSafeInteger(details.index) && details.index >= 0 ? { index: details.index } : {}),
-    ...(details && typeof details.reason === "string" ? { reason: details.reason.slice(0, 400) } : {}),
     ...(details && typeof details.nodeId === "string" && IDENTIFIER.test(details.nodeId) ? { nodeId: details.nodeId } : {}),
     ...(details && typeof details.operationId === "string" && OPERATION_ID.test(details.operationId) ? { operationId: details.operationId } : {}),
     ...(details && typeof details.baseVersion === "string" && isEditingApiVersion(details.baseVersion) ? { baseVersion: details.baseVersion } : {}) };

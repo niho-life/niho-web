@@ -26,7 +26,7 @@ import { CMS_ROUTE_INPUTS, PAGE_ROUTE_INPUTS, PublicationCatalog, PublicationInp
   type ManagedBreadcrumbPages, type ManagedPageAlternate, type RouteReader } from "./managed-publication-inputs.js";
 import { presentationDisclosureCss, presentationOverlayCss, presentationResetCss, presentationRichTextCss } from "../src/presentation.js";
 import { MANAGED_CURRENT_FONT_STYLESHEET_PATH, managedFontStylesheet, managedFontsForPage, managedFontText, usedFontFamilies } from "./managed-public-fonts.js";
-import type { EditorReleaseWarning } from "../src/editor-types.js";
+import type { EditorReleaseWarningCode } from "../src/editor-types.js";
 import { DocumentValidationError } from "../src/validation-utils.js";
 
 function prefixedNodes(nodes: readonly PageNode[], prefix: string): PageNode[] {
@@ -598,7 +598,8 @@ export async function prepareManagedPagePublicationBatch(input: {
   const catalog = new PublicationCatalog(alternatePages, input.cms?.pages ?? []);
   const redirects = input.redirects;
   const knownPaths = [...catalog.paths(), ...redirects.map(({ fromPath }) => fromPath)].map((path) => publicPrefix + path);
-  const warnings: EditorReleaseWarning[] = [];
+  // サーバーが出す警告は、知っている code だけ（クライアントは知らない code も受け取る）。
+  const warnings: { code: EditorReleaseWarningCode; message: string }[] = [];
   function inspect(route: PublishedRouteInput & { readonly html: string }) {
     if (warnings.length >= 100) return;
     const pageUrl = origin + publicPrefix + route.path;

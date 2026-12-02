@@ -5,7 +5,7 @@ import type { CmsSchema } from "./cms-v2-schema.js";
 import { normalizePageChange, validatePageChangePlan, validateReleasePlan } from "./editor-model.js";
 import type { EditorBreakpointSettings, EditorBreakpointSettingsSaveResult, EditorBreakpointSettingsSnapshot, EditorPage, EditorPageChange, EditorPageChangeResult, EditorPageChangePlan, EditorReleasePlan, EditorReleaseRequest, EditorSite } from "./editor-types.js";
 import { EDITOR_RELEASE_WARNING_CODES, type EditorReleaseWarning } from "./editor-types.js";
-import { DocumentValidationError, assetId, identifier, isSafeHttpsOrigin, localeCode, record } from "./validation-utils.js";
+import { DocumentValidationError, assetId, identifier, isSafeHttpsOrigin, localeCode, pageDocumentProblem, record } from "./validation-utils.js";
 import type { SiteStyles } from "./site-styles.js";
 import { parseBreakpointSettings } from "./style-model.js";
 import {
@@ -97,7 +97,8 @@ export type EditingPageTarget = {
 /** サイトの公開が出す、未公開の変更。CMS の項目は項目ごとに公開するので含めない。 */
 export type EditingPublicationChange =
   | { readonly kind: "page"; readonly target: EditingPageTarget; readonly title: string; readonly path: string;
-      readonly reason: "new" | "draft" | "path" | "visibility" }
+      /** ホストが返すのは4つ。クライアントは、新しいサーバーが足した理由も文字列のまま受け取る。 */
+      readonly reason: "new" | "draft" | "path" | "visibility" | (string & {}) }
   | { readonly kind: "shared"; readonly id: string; readonly label: string; readonly appliesToAllPages: true };
 export type EditingPublicationChanges = { readonly version: string; readonly changes: readonly EditingPublicationChange[] };
 export type EditingSitePublicationHistory = {
@@ -537,7 +538,7 @@ export const EDITING_OPERATIONS = Object.freeze([
       properties: Object.freeze({ siteId: Object.freeze({ type: "string" }), pageId: Object.freeze({ type: "string" }), locale: Object.freeze({ type: "string" }), expectedVersion: versionSchema, document: documentSchema }) }),
     resultSchema: Object.freeze({ type: "object", required: Object.freeze(["status", "version", "document"]), additionalProperties: false,
       properties: Object.freeze({ status: Object.freeze({ const: "saved" }), version: versionSchema, document: documentSchema }) }),
-    errors: Object.freeze(["authentication_required", "forbidden", "host_contract_violation", "host_failure", "invalid_request", "method_not_allowed", "not_found", "version_conflict"] as const)
+    errors: Object.freeze(["authentication_required", "forbidden", "host_contract_violation", "host_failure", "invalid_request", "method_not_allowed", "not_found", "validation_failed", "version_conflict"] as const)
   }),
   Object.freeze({
     id: "pages.apply", capability: "pages.edit", method: "POST", path: "/sites/{siteId}/operations/pages.apply/{pageId}?locale={locale}",
@@ -867,7 +868,8 @@ function stableDiscoveryJson(value: unknown): string {
   if (discoveryRecord(value)) return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableDiscoveryJson(value[key])}`).join(",")}}`;
   return JSON.stringify(value) ?? "undefined";
 }
-function canonicalDiscoveredOperation(value: unknown): EditingDiscoveredOperation | null {
+/** `lenient` は応答を読むクライアント。schema・errors・capability の違いは問わず、method・path が同じなら自分の catalog の定義を使う。 */
+function canonicalDiscoveredOperation(value: unknown, lenient = false): EditingDiscoveredOperation | null {
   if (!discoveryRecord(value)) return null;
   const expected = EDITING_OPERATIONS.find((operation) => operation.id === value.id);
   if (!expected) return null;
@@ -876,21 +878,32 @@ function canonicalDiscoveredOperation(value: unknown): EditingDiscoveredOperatio
     ? withPageCmsBindingsCapability(expected as PageBindingOperation, capabilities.includes(PAGE_NODE_NAME_CAPABILITY))
     : capabilities.includes(PAGE_NODE_NAME_CAPABILITY) && (expected.id === "pages.apply" || expected.id === "pages.save")
     ? withPageNodeNameCapability(expected as PageWriteOperation) : expected;
+  if (lenient) return value.method === expected.method && value.path === expected.path ? definition : null;
   return exactKeys(value, Object.keys(definition)) && stableDiscoveryJson(value) === stableDiscoveryJson(definition) ? definition : null;
 }
-/** Validate capability metadata against the shared catalog and return catalog-owned descriptors. */
+/**
+ * Validate capability metadata against the shared catalog and return catalog-owned descriptors.
+ * `ignoreUnknownKeys` はクライアントが応答を読むとき。知らないキー・知らない id の操作・知らない capability の値を無視し、
+ * 知っている操作は method・path だけを照らす（schema・errors・capability が変わっても使える）。経路の違う操作は使えないものとして外す。
+ * 要る操作が無いことは、その操作を呼ぶときに分かる誤りにする（ここでは失敗しない）。
+ */
 export function parseEditingApiDiscovery(
   value: unknown,
-  siteId: string
+  siteId: string,
+  options: { readonly ignoreUnknownKeys?: boolean } = {}
 ): { readonly apiVersion: "v1"; readonly siteId: string; readonly operations: readonly EditingDiscoveredOperation[] } {
-  if (!discoveryRecord(value) || !exactKeys(value, ["apiVersion", "siteId", "operations"]) || value.apiVersion !== "v1"
-    || value.siteId !== siteId || !Array.isArray(value.operations) || value.operations.length === 0 || value.operations.length > EDITING_OPERATIONS.length) {
+  const lenient = options.ignoreUnknownKeys === true;
+  if (!discoveryRecord(value) || !lenient && !exactKeys(value, ["apiVersion", "siteId", "operations"]) || value.apiVersion !== "v1"
+    || value.siteId !== siteId || !Array.isArray(value.operations) || !lenient && value.operations.length === 0
+    || value.operations.length > (lenient ? 1000 : EDITING_OPERATIONS.length)) {
     throw new TypeError("invalid editing API discovery");
   }
   const ids = new Set<string>();
   const operations: EditingDiscoveredOperation[] = [];
   for (const entry of value.operations) {
-    const operation = canonicalDiscoveredOperation(entry);
+    if (lenient && !discoveryRecord(entry)) throw new TypeError("invalid editing API discovery");
+    const operation = canonicalDiscoveredOperation(entry, lenient);
+    if (lenient && !operation) continue;
     if (!operation || ids.has(operation.id)) throw new TypeError("invalid editing API discovery");
     ids.add(operation.id);
     operations.push(operation);
@@ -1644,7 +1657,7 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
         try { const parsed = new URL(value); return parsed.protocol !== "https:" || !!parsed.username || !!parsed.password; } catch { return true; }
       }) || !Number.isSafeInteger(result.elapsedMs) || result.elapsedMs < 0 || result.elapsedMs > 600_000
         || !Array.isArray(result.warnings) || result.warnings.length > 100 || result.warnings.some((warning) =>
-          !warning || !EDITOR_RELEASE_WARNING_CODES.includes(warning.code) || typeof warning.message !== "string" || warning.message.length > 1000)) {
+          !warning || !(EDITOR_RELEASE_WARNING_CODES as readonly string[]).includes(warning.code) || typeof warning.message !== "string" || warning.message.length > 1000)) {
         return fail("host_contract_violation", 502);
       }
       return response(result);
@@ -2532,7 +2545,11 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
     catch { return fail("host_failure", 503); }
     let document: PageDocument;
     try { document = validatedDocument(body.document, context); }
-    catch { return fail("invalid_request", 400); }
+    catch (error) {
+      // 文書の検査に落ちた位置（path）と理由を返す。pages.apply の validation_failed（index と reason）にそろえる。
+      const problem = pageDocumentProblem(error, body.document);
+      return problem ? response({ error: "validation_failed", ...problem }, 422) : fail("invalid_request", 400);
+    }
     if (document.siteId !== target.siteId || document.pageId !== target.pageId || document.locale !== target.locale) return fail("invalid_request", 400);
     if (adapter.pageNodeNames !== true && pageNodesHaveNames(document.body)) return fail("forbidden", 403);
     let result: EditingPageSaveResult;

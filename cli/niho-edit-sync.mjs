@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
-import { isEditingApiVersion, parseEditingPageDocumentEnvelope } from "../dist/editing-client.js";
+import { editingApiFailure, isEditingApiVersion, parseEditingPageDocumentEnvelope } from "../dist/editing-client.js";
 import { siteStylesEdits } from "../dist/editing-site-styles.js";
 import { parseSiteStyles } from "../dist/site-styles.js";
 import { parseSiteStylesWithFrame } from "../dist/site-frame.js";
@@ -40,6 +40,15 @@ const hashOf = (value) => createHash("sha256").update(canonicalJson(value)).dige
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const hasExactKeys = (value, keys) => isRecord(value) && Object.keys(value).sort().join(",") === [...keys].sort().join(",");
 const errorCode = (payload) => typeof payload?.error === "string" && /^[a-z0-9_]{1,64}$/u.test(payload.error) ? payload.error : "request_failed";
+/** 応答の設定は知っているキーだけを読む（新しいサーバーが足したキーは無視する）。入力の検査（check・push の前）は厳格なまま。 */
+const RESPONSE_PARSE = { ignoreUnknownKeys: true };
+const readSeo = (value) => parseManagedSiteSeoSettings(value, RESPONSE_PARSE);
+const readRedirects = (value) => parseManagedSiteRedirects(value, undefined, { includeCmsPaths: true, ...RESPONSE_PARSE });
+/** エラー本文の読める理由（reason・message・failedUrl・path・problems・fields）。知らない code もそのまま保つ。 */
+function studioFailure(deps, status, payload) {
+  const error = editingApiFailure(payload, status);
+  return new deps.CliError(error.code, status, error.details);
+}
 
 /* ---------- paths ---------- */
 
@@ -191,7 +200,7 @@ function optional(deps, run) {
 }
 async function studioRead(deps, name, maximumBytes) {
   const { status, ok, payload } = await deps.studioOperation("GET", name, undefined, maximumBytes);
-  if (!ok) throw fail(deps, errorCode(payload), status);
+  if (!ok) throw studioFailure(deps, status, payload);
   return { status, payload };
 }
 const publicContent = (settings) => ({
@@ -235,11 +244,12 @@ async function fetchRemote(deps) {
   });
 
   const seo = (await studioRead(deps, "site.seo.read", 64 * 1024));
-  if (!isRecord(seo.payload) || !parseManagedSiteSeoSettings(seo.payload.settings) || !isEditingApiVersion(seo.payload.version)) throw fail(deps, "invalid_response", seo.status);
-  add(SEO_PATH, { kind: "seo", version: seo.payload.version }, parseManagedSiteSeoSettings(seo.payload.settings));
+  const seoSettings = isRecord(seo.payload) ? readSeo(seo.payload.settings) : null;
+  if (!seoSettings || !isEditingApiVersion(seo.payload.version)) throw fail(deps, "invalid_response", seo.status);
+  add(SEO_PATH, { kind: "seo", version: seo.payload.version }, seoSettings);
 
   const redirects = await studioRead(deps, "site.redirects.read", 512 * 1024);
-  const parsedRedirects = isRecord(redirects.payload) ? parseManagedSiteRedirects(redirects.payload.redirects, undefined, { includeCmsPaths: true }) : null;
+  const parsedRedirects = isRecord(redirects.payload) ? readRedirects(redirects.payload.redirects) : null;
   if (!parsedRedirects || !isEditingApiVersion(redirects.payload.version)) throw fail(deps, "invalid_response", redirects.status);
   add(REDIRECTS_PATH, { kind: "redirects", version: redirects.payload.version }, parsedRedirects);
 
@@ -339,6 +349,13 @@ async function scanLocal(deps, root, state) {
 }
 
 const problem = (code, message) => ({ code, message });
+/** 保存と同じ形の文書の検査の失敗（path・reason・nodeId）を、ファイルのエラーにする。 */
+const documentProblem = ({ path, reason, nodeId }) => ({ code: "invalid_document", message: `${path}: ${reason}`, path, reason, ...(nodeId ? { nodeId } : {}) });
+async function documentCheckModules() {
+  const [{ parsePageDocument }, { pageDocumentProblem }, { isStyleProperty }] = await Promise.all([
+    import("../dist/document.js"), import("../dist/validation-utils.js"), import("../dist/style-values.js")]);
+  return { parsePageDocument, pageDocumentProblem, isStyleProperty };
+}
 function messageOf(error) { return String(error instanceof Error ? error.message : error).slice(0, 400); }
 function isPlainPublicValue(value) {
   const forms = value && typeof value === "object" && Object.hasOwn(value, "forms") ? value.forms : undefined;
@@ -349,24 +366,38 @@ function isPlainPublicValue(value) {
     && [value.origins.frameOrigins, value.origins.resourceOrigins].every((list) => Array.isArray(list) && list.every((item) => typeof item === "string"));
 }
 const placeholderComponent = () => null;
-/** Every block used by the page renders as its empty `data-nw-block` wrapper; the contract is read off the page itself. */
-function placeholderBlocks(document) {
+/**
+ * Every block used by the page renders as its empty `data-nw-block` wrapper; the contract is read off the page itself.
+ * 領域（slots）も、ページが使う名前と見た目のプロパティをそのまま許す（ホストの契約は保存の検査で確かめる）。
+ */
+function placeholderBlocks(document, isStyleProperty) {
   const blocks = {};
   const visit = (nodes) => {
     for (const node of Array.isArray(nodes) ? nodes : []) {
       if (!isRecord(node)) continue;
       if (node.type === "component" && typeof node.block === "string") {
-        const props = blocks[node.block]?.props ?? {};
+        const props = blocks[node.block]?.props ?? {}, slots = blocks[node.block]?.slots ?? {};
         for (const [name, value] of Object.entries(isRecord(node.props) ? node.props : {})) {
           props[name] = { type: typeof value === "number" ? "number" : typeof value === "boolean" ? "boolean" : "string" };
         }
-        Object.defineProperty(blocks, node.block, { value: { props, component: placeholderComponent }, enumerable: true, configurable: true, writable: true });
+        for (const [name, style] of Object.entries(isRecord(node.slots) ? node.slots : {})) {
+          if (!/^[A-Za-z][A-Za-z0-9_-]{0,79}$/u.test(name) || Object.hasOwn(props, name) || !isRecord(style)) continue;
+          const declarations = [style.base, ...(Array.isArray(style.responsive) ? style.responsive.map((entry) => isRecord(entry) ? entry.declarations : undefined) : [])];
+          const properties = new Set(slots[name]?.style ?? []);
+          for (const entry of declarations) for (const property of Object.keys(isRecord(entry) ? entry : {})) if (isStyleProperty(property)) properties.add(property);
+          Object.defineProperty(slots, name, { value: { label: name, style: [...properties] }, enumerable: true, configurable: true, writable: true });
+        }
+        Object.defineProperty(blocks, node.block, { value: { props, slots, component: placeholderComponent }, enumerable: true, configurable: true, writable: true });
       }
       visit(node.children);
     }
   };
   visit(document.body);
   return blocks;
+}
+/** 部品（instance）は手元に部品のライブラリが無いので、その文書の全体の検査は保存に任せる。 */
+function hasInstances(nodes) {
+  return Array.isArray(nodes) && nodes.some((node) => isRecord(node) && (node.type === "instance" || hasInstances(node.children)));
 }
 const htmlShell = (document, body) => `<!doctype html>\n<html lang="${document.locale.replace(/[^A-Za-z0-9-]/gu, "")}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">`
   + `<title>${document.title.replace(/[&<>"]/gu, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[character])}</title></head><body>${body}</body></html>\n`;
@@ -380,6 +411,7 @@ async function validateFiles(deps, root, targets, { all, html }) {
   const results = new Map();
   const resultFor = (file) => { if (!results.has(file)) results.set(file, { file, errors: [], warnings: [] }); return results.get(file); };
   const documents = [];
+  let documentChecks;
 
   const stylesLocal = await readLocal(deps, root, STYLES_PATH);
   let siteStyles = {};
@@ -402,6 +434,16 @@ async function validateFiles(deps, root, targets, { all, html }) {
         }
         if (item.local.bytes > PAGE_WARNING_BYTES) {
           result.warnings.push(problem("page_too_large", `ページが ${Math.round(item.local.bytes / 1024)}KB あります。${PAGE_WARNING_BYTES / 1024}KB 以下に分けることを検討してください`));
+        }
+        // 保存と同じ検査（parsePageDocument）を、pull したサイトの共通スタイル付きで通す。
+        if (!hasInstances(value.body)) {
+          documentChecks ??= await documentCheckModules();
+          try { documentChecks.parsePageDocument(value, placeholderBlocks(value, documentChecks.isStyleProperty), { siteStyles }); }
+          catch (error) {
+            const found = documentChecks.pageDocumentProblem(error, value);
+            result.errors.push(found ? documentProblem(found) : problem("invalid_document", messageOf(error)));
+            break;
+          }
         }
         documents.push({ item, document });
         break;
@@ -449,6 +491,7 @@ async function validateFiles(deps, root, targets, { all, html }) {
   const rendered = [];
   if (html) {
     const { parsePageDocument } = await import("../dist/document.js");
+    const { isStyleProperty } = await import("../dist/style-values.js");
     const { renderManagedPageBody } = await import("../dist/managed-page-body.js");
     const { inspectManagedHtmlSeo } = await import("../dist/managed-html-seo-checks.js");
     const out = resolve(html);
@@ -457,7 +500,7 @@ async function validateFiles(deps, root, targets, { all, html }) {
       if (result.errors.length) continue;
       let body;
       // 公開ページと同じ描画の関数で描く。文書はここで一度だけ検証する。
-      try { const blocks = placeholderBlocks(document); body = renderManagedPageBody(parsePageDocument(document, blocks, { siteStyles }), { blocks, siteStyles }); }
+      try { const blocks = placeholderBlocks(document, isStyleProperty); body = renderManagedPageBody(parsePageDocument(document, blocks, { siteStyles }), { blocks, siteStyles }); }
       catch (error) {
         result.warnings.push(problem("html_render_unavailable", `この環境では描画できませんでした: ${messageOf(error)}`));
         continue;
@@ -493,10 +536,17 @@ export async function runCheck(directory, options, deps) {
 
 /* ---------- push ---------- */
 
+/** 保存の失敗。code（reason）と HTTP status に、読める理由（detail・message・failedUrl・path・problems・fields）を添える。 */
 function failureOf(deps, error) {
   if (error instanceof deps.CliError) {
-    const reason = typeof error.details?.reason === "string" ? error.details.reason.slice(0, 400) : undefined;
-    return { reason: error.code, ...(error.status ? { status: error.status } : {}), ...(reason ? { detail: reason } : {}) };
+    const details = error.details;
+    // 保存が文書の検査で拒否したら、check と同じ形（path・reason・nodeId）で出す（#775）。
+    if (isRecord(details) && typeof details.reason === "string" && typeof details.path === "string" && details.path.startsWith("$")) {
+      const nodeId = typeof details.nodeId === "string" ? details.nodeId : undefined;
+      return { reason: error.code, ...(error.status ? { status: error.status } : {}),
+        errors: [documentProblem({ path: details.path, reason: details.reason.slice(0, 400), nodeId })] };
+    }
+    return { reason: error.code, ...(error.status ? { status: error.status } : {}), ...failureDetail(details) };
   }
   if (error instanceof TypeError) return { reason: "invalid_request", detail: messageOf(error) };
   throw error;
@@ -559,7 +609,7 @@ export async function runPush(directory, deps) {
       } else if (entry.kind === "seo") {
         const { status, ok, payload } = await deps.studioOperation("PUT", "site.seo.save", { expectedVersion: entry.version, settings: local.value }, 64 * 1024);
         if (!ok) { reportStudioFailure(out, item, status, payload); continue; }
-        const settings = isRecord(payload) ? parseManagedSiteSeoSettings(payload.settings) : null;
+        const settings = isRecord(payload) ? readSeo(payload.settings) : null;
         if (!settings || !isEditingApiVersion(payload.version)) throw fail(deps, "invalid_response", status);
         // The SEO settings and the allowed origins share one version in the server. Move the origins base along with it.
         const publicEntryState = files[PUBLIC_PATH];
@@ -568,7 +618,7 @@ export async function runPush(directory, deps) {
       } else if (entry.kind === "redirects") {
         const { status, ok, payload } = await deps.studioOperation("PUT", "site.redirects.save", { expectedVersion: entry.version, redirects: local.value }, 512 * 1024);
         if (!ok) { reportStudioFailure(out, item, status, payload); continue; }
-        const redirects = isRecord(payload) ? parseManagedSiteRedirects(payload.redirects, undefined, { includeCmsPaths: true }) : null;
+        const redirects = isRecord(payload) ? readRedirects(payload.redirects) : null;
         if (!redirects || !isEditingApiVersion(payload.version)) throw fail(deps, "invalid_response", status);
         await settle(item, { kind: "redirects", version: payload.version, hash: hashOf(redirects) }, redirects);
       } else if (entry.kind === "public") await pushPublic(deps, root, state, item, out, settle);
@@ -589,10 +639,23 @@ export async function runPush(directory, deps) {
   }, null, code, "sync.push");
 }
 
+function failureDetail(details) {
+  if (Array.isArray(details)) return details.length ? { fields: details } : {};
+  if (!isRecord(details)) return {};
+  return {
+    ...(typeof details.reason === "string" ? { detail: details.reason.slice(0, 1000) } : {}),
+    ...(typeof details.message === "string" ? { message: details.message.slice(0, 1000) } : {}),
+    ...(typeof details.failedUrl === "string" ? { failedUrl: details.failedUrl } : {}),
+    // path は同期のファイルの path と紛らわしいので、サーバーの値は at で出す。
+    ...(typeof details.path === "string" ? { at: details.path } : {}),
+    ...(Array.isArray(details.problems) && details.problems.length ? { problems: details.problems } : {})
+  };
+}
+
 function reportStudioFailure(out, item, status, payload) {
   const reason = errorCode(payload);
   if (status === 409 && reason === "conflict") out.conflicts.push({ path: item.path, reason: "version_conflict", ...(typeof payload.part === "string" ? { part: payload.part } : {}) });
-  else out.invalid.push({ path: item.path, reason, status });
+  else out.invalid.push({ path: item.path, reason, status, ...failureDetail(editingApiFailure(payload, status).details) });
 }
 
 async function pushPublic(deps, root, state, item, out, settle) {

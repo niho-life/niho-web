@@ -7,7 +7,7 @@ import { createMemoryPageOperationHost } from "../examples/memory-page-operation
 import { createPageEditingApi } from "@niho/web/editing-api";
 import { createPageEditingApiClient } from "@niho/web/editing-client";
 import { editDocumentById } from "@niho/web/editor-model";
-import { createBlankEmbedRegistry, pageScope, parsePageDocument } from "@niho/web/core";
+import { DocumentValidationError, createBlankEmbedRegistry, pageScope, parsePageDocument } from "@niho/web/core";
 import { editorShortcuts } from "../dist/editor-shortcuts.js";
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: "https://editor.example.test" });
 for (const key of ["window", "document", "HTMLElement", "HTMLInputElement", "Element", "Event", "MouseEvent"]) globalThis[key] = dom.window[key];
@@ -165,6 +165,7 @@ test("save problems show conflict, login and failure states with retry or compar
   let mode = "auth";
   const app = await setup({ save: async () => {
     if (mode === "auth") throw { status: 401 }; if (mode === "forbidden") throw { status: 403 }; if (mode === "fail") throw new Error("server");
+    if (mode === "invalid") throw new DocumentValidationError("$.body[0].children[1]", "icon requires role img and aria-label");
     return mode === "conflict" ? { status: "conflict" } : { status: "saved", version: "v2", revision: 2 };
   } });
   try {
@@ -173,6 +174,9 @@ test("save problems show conflict, login and failure states with retry or compar
     assert.ok(document.querySelector(".e-notice").textContent.includes("再度ログイン"));
     mode = "forbidden"; await press(toolbarButton("再試行")); assert.equal(status(), "ログインを確認してください");
     mode = "fail"; await press(toolbarButton("再試行")); assert.equal(status(), "保存できませんでした");
+    // 保存が文書の検査で拒否したら、位置と理由を見せる（#775）。
+    mode = "invalid"; await press(toolbarButton("再試行")); assert.equal(status(), "保存できませんでした");
+    assert.ok(document.querySelector(".e-notice").textContent.includes("$.body[0].children[1]: icon requires role img and aria-label"));
     mode = "conflict"; await press(toolbarButton("再試行"));
     assert.equal(status(), "競合しています"); assert.ok(toolbarButton("比較する")); assert.equal(toolbarButton("再試行"), undefined);
     assert.ok(dialog(), "a manual conflict opens the comparison"); await press(buttonIn(dialog(), "閉じて編集を続ける")); assert.equal(dialog(), null);

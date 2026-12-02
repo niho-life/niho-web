@@ -1580,7 +1580,15 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, toolbarAction
           currentSettings.status === "ready" ? currentSettings.version : currentSettings.status === "error" ? null : undefined);
       }
       pageSaved = true; return true;
-    } catch (error) { performanceOutcome = "failed"; if (!controller.signal.aborted) failed(classifySaveError(error), true); return false; }
+    } catch (error) {
+      performanceOutcome = "failed";
+      if (!controller.signal.aborted) {
+        failed(classifySaveError(error), true);
+        // 文書の検査に落ちたら、その位置と理由を見せる（保存の API の validation_failed も同じ）。
+        if (error instanceof DocumentValidationError && sameSession()) setNotice(`下書きを保存できませんでした。文書のルールに合いません（${error.path}: ${error.reason}）。編集内容を保持しています。`);
+      }
+      return false;
+    }
     finally {
       if (!controller.signal.aborted) {
         finishEditorPerformance(measurement, performanceOutcome);

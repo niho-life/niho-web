@@ -250,13 +250,22 @@ test("localization validates host results and rejects a response with wrong scop
   await assert.rejects(client.executeLocalization("localization.jobs.read", { jobId: "job-1" }), stableError("host_contract_violation", 502));
   await assert.rejects(client.executeLocalization("localization.preview", { itemKey, previewId: "home" }), stableError("host_contract_violation", 502));
   await assert.rejects(client.executeLocalization("localization.release.apply", applyInput), stableError("host_contract_violation", 502));
-  for (const [status, body] of [
-    [200, { status: "conflict" }],
-    [409, { error: "version_conflict" }],
-    [400, { error: "version_conflict" }],
-    [403, { error: "forbidden", leakedField: true }],
-  ]) {
+  // 成功の形が違う応答と、競合の現在の状態が無い 409 は読めない。
+  for (const [status, body] of [[200, { status: "conflict" }], [409, { error: "version_conflict" }]]) {
     const invalid = createPageEditingApiClient({ origin, siteId, fetch: () => Response.json(body, { status }) });
     await assert.rejects(invalid.executeLocalization("localization.items.command", commandInput), stableError("invalid_response", status));
   }
+  // エラーの応答は、知らない code・知らないキー・status の違う code でも、code と status をそのまま返す（版のずれで invalid_response にしない）。
+  for (const [status, body, code] of [
+    [400, { error: "version_conflict" }, "version_conflict"],
+    [403, { error: "forbidden", leakedField: true }, "forbidden"],
+    [503, { error: "translation_paused", reason: "翻訳は止めています。" }, "translation_paused"],
+  ]) {
+    const failing = createPageEditingApiClient({ origin, siteId, fetch: () => Response.json(body, { status }) });
+    await assert.rejects(failing.executeLocalization("localization.items.command", commandInput), stableError(code, status));
+  }
+  const paused = await createPageEditingApiClient({ origin, siteId,
+    fetch: () => Response.json({ error: "translation_paused", reason: "翻訳は止めています。", leaked: "x" }, { status: 503 }) })
+    .executeLocalization("localization.items.command", commandInput).catch((error) => error);
+  assert.deepEqual(paused.details, { reason: "翻訳は止めています。" });
 });

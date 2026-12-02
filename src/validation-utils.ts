@@ -10,6 +10,24 @@ export class DocumentValidationError extends Error {
 export function fail(path: string, reason: string): never {
   throw new DocumentValidationError(path, reason);
 }
+/** 保存などで返す、ページ文書の検査の失敗。nodeId は path が指す最も深い node の id（分かるときだけ）。 */
+export type PageDocumentProblem = { readonly path: string; readonly reason: string; readonly nodeId?: string };
+/** DocumentValidationError を、検査した元の値から path・reason・nodeId にする。それ以外の失敗は null。 */
+export function pageDocumentProblem(error: unknown, input: unknown): PageDocumentProblem | null {
+  if (!(error instanceof DocumentValidationError)) return null;
+  const path = error.path.slice(0, 1000), reason = error.reason.slice(0, 400);
+  let nodes = input && typeof input === "object" ? (input as Record<string, unknown>).body : undefined, nodeId: string | undefined;
+  let rest = path.startsWith("$.body[") ? path.slice("$.body".length) : "";
+  for (let step = /^\[(\d+)\]/u.exec(rest); step; step = /^\.children\[(\d+)\]/u.exec(rest)) {
+    const node: unknown = Array.isArray(nodes) ? nodes[Number(step[1])] : undefined;
+    if (!node || typeof node !== "object") break;
+    const id = (node as Record<string, unknown>).id;
+    if (typeof id === "string" && id.length <= 80 && /^[A-Za-z][A-Za-z0-9_-]*$/u.test(id)) nodeId = id;
+    nodes = (node as Record<string, unknown>).children;
+    rest = rest.slice(step[0].length);
+  }
+  return { path, reason, ...(nodeId ? { nodeId } : {}) };
+}
 export function record(value: unknown, path: string): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value) ||
       ![Object.prototype, null].includes(Object.getPrototypeOf(value))) fail(path, "expected a JSON object");

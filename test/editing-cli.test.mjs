@@ -644,7 +644,7 @@ test("niho-edit migration-all records elapsed time and completed batches after a
   assert.equal(result.exitCode, 1);
   const output = JSON.parse(result.stdout);
   assert.equal(output.httpStatus, 503);
-  assert.equal(output.result.error, "request_failed");
+  assert.equal(output.result.error, "unavailable", "知らない code も丸めずに出す");
   assert.equal(output.result.completedBatches, 1);
   assert.equal(typeof output.result.elapsedMs, "number");
   assert.equal(output.result.serverElapsedMs, 11);
@@ -683,7 +683,7 @@ test("niho-edit publish reports client elapsed time when the host request fails"
   assert.equal(result.exitCode, 1);
   const output = JSON.parse(result.stdout);
   assert.equal(output.httpStatus, 503);
-  assert.equal(output.result.error, "request_failed");
+  assert.equal(output.result.error, "unavailable", "知らない code も丸めずに出す");
   assert.equal(typeof output.result.elapsedMs, "number");
   assert.equal(output.result.serverElapsedMs, undefined);
 });
@@ -1497,4 +1497,103 @@ test("niho-edit --studio assets-update renames an uploaded image through the Stu
     const refused = await run(["--studio", "assets-update", "kamakura-source", "legacy-1", "--json", "-"], { token: null, studio: true, env, stdin: JSON.stringify({ version, changes }) });
     assert.notEqual(refused.exitCode, 0); assert.match(refused.stdout, /invalid_arguments/u);
   } finally { await rm(binDir, { recursive: true, force: true }); }
+});
+
+/* ---------- 版のずれ（#701）：新しいサーバーの応答でも changes・cms-list・publish が動く ---------- */
+
+function driftedCliDiscovery(ids) {
+  const known = EDITING_OPERATIONS.filter(({ id }) => ids.includes(id)).map((operation) => ({
+    ...operation, errors: [...operation.errors, "brand_new_error"], capabilities: ["future.capability"], hint: "added later" }));
+  return { apiVersion: "v1", siteId, deployedAt: "2026-12-03", operations: [...known,
+    { id: "site.future-operation", capability: "pages.read", method: "GET", path: "/sites/{siteId}/operations/site.future-operation",
+      inputSchema: { type: "object" }, resultSchema: { type: "object" }, errors: ["not_found"] }] };
+}
+const driftCapabilities = `${origin}/api/edit/v1/sites/${siteId}/capabilities`;
+const driftChanges = `${origin}/api/edit/v1/sites/${siteId}/operations/site.publication-changes`;
+const driftPublish = `${origin}/api/edit/v1/sites/${siteId}/operations/site.publish`;
+
+test("niho-edit changes and publish work with a newer server's discovery, keys, change kinds and warning codes", async () => {
+  const discovery = driftedCliDiscovery(["site.publication-changes", "site.publish"]);
+  const page = { kind: "page", target: { siteId, pageId, locale: "ja" }, title: "Home", path: "/", reason: "draft" };
+  const changesBody = { version: "publication-v1", generatedAt: "now", changes: [{ ...page, badge: "new" }, { kind: "styles", label: "共通スタイル" }] };
+  const listed = await runSequence(["--studio", "changes"], [
+    { method: "GET", url: driftCapabilities, result: discovery },
+    { method: "GET", url: driftChanges, result: changesBody }
+  ], { studio: true });
+  assert.equal(listed.exitCode, 0, `${listed.stderr}\n${listed.stdout}`);
+  assert.deepEqual(JSON.parse(listed.stdout), { version: "publication-v1", changes: [page] });
+
+  const published = await runSequence(["--studio", "publish"], [
+    { method: "GET", url: driftCapabilities, result: discovery },
+    { method: "GET", url: driftChanges, result: changesBody },
+    { method: "POST", url: driftPublish, body: { expectedVersion: "publication-v1" }, result: { status: "released", urls: [`${origin}/`], elapsedMs: 9, cacheHint: "warm",
+      warnings: [{ code: "future-warning", message: "新しい種類の注意", severity: "info" }] } }
+  ], { studio: true });
+  assert.equal(published.exitCode, 0, `${published.stderr}\n${published.stdout}`);
+  const output = JSON.parse(published.stdout);
+  assert.equal(output.result.status, "released");
+  assert.deepEqual(output.result.warnings, [{ code: "future-warning", message: "新しい種類の注意" }]);
+  assert.equal(Object.hasOwn(output.result, "cacheHint"), false);
+});
+
+test("niho-edit cms-list ignores keys a newer server adds to the list and its items", async () => {
+  const summary = { id: "entry-1", title: "お知らせ", subtitle: null, imageUrl: null, path: "/news/entry-1", status: "published",
+    publishedAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z", updatedBy: null, scheduledAt: null, publishFailed: false, order: null };
+  const result = await runSequence(["--studio", "cms-list", "posts"], [
+    { method: "GET", url: `${origin}/api/edit/v1/sites/${siteId}/operations/cms.list/posts`,
+      result: { collectionId: "posts", cursor: null, items: [{ ...summary, thumbnailUrl: "/thumb.webp", locales: ["ja", "en"] }] } }
+  ], { studio: true });
+  assert.equal(result.exitCode, 0, `${result.stderr}\n${result.stdout}`);
+  assert.deepEqual(JSON.parse(result.stdout), [summary]);
+});
+
+test("niho-edit prints an unknown error code with its reasons and HTTP status", async () => {
+  const discovery = driftedCliDiscovery(["site.publication-changes", "site.publish"]);
+  const failed = await runSequence(["--studio", "publish"], [
+    { method: "GET", url: driftCapabilities, result: discovery },
+    { method: "GET", url: driftChanges, result: { version: "publication-v1", changes: [] } },
+    { method: "POST", url: driftPublish, body: { expectedVersion: "publication-v1" }, status: 422,
+      result: { error: "document_rejected", reason: "保存の検査に落ちた文書があります。", path: "/about", traceId: "x",
+        problems: [{ message: "見出しが空です", locale: "ja", severity: "error" }] } }
+  ], { studio: true });
+  assert.equal(failed.exitCode, 1);
+  const output = JSON.parse(failed.stdout);
+  assert.equal(output.httpStatus, 422);
+  assert.equal(output.result.error, "document_rejected");
+  assert.equal(output.result.reason, "保存の検査に落ちた文書があります。");
+  assert.equal(output.result.path, "/about");
+  assert.deepEqual(output.result.problems, [{ message: "見出しが空です", locale: "ja" }]);
+  assert.equal(Object.hasOwn(output.result, "traceId"), false);
+
+  const listFailed = await runSequence(["--studio", "cms-list", "posts"], [
+    { method: "GET", url: `${origin}/api/edit/v1/sites/${siteId}/operations/cms.list/posts`, status: 503,
+      result: { error: "storage_paused", message: "保存先を切り替えています。", retryAfter: 30 } }
+  ], { studio: true });
+  assert.equal(listFailed.exitCode, 1);
+  const listOutput = JSON.parse(listFailed.stdout);
+  assert.equal(listOutput.httpStatus, 503);
+  assert.deepEqual(listOutput.result, { error: "storage_paused", message: "保存先を切り替えています。" });
+
+  const missing = await runSequence(["--studio", "changes"], [
+    { method: "GET", url: driftCapabilities, result: driftedCliDiscovery(["site.publish"]) }
+  ], { studio: true });
+  assert.equal(missing.exitCode, 1);
+  const missingOutput = JSON.parse(missing.stdout);
+  assert.equal(missingOutput.httpStatus, 404);
+  assert.equal(missingOutput.result.error, "not_found");
+  assert.match(missingOutput.result.reason, /site\.publication-changes/u, "要る操作が無いことは分かる誤りにする");
+});
+
+test("niho-edit site-seo-read and site-redirects-read print only known keys, so the output can be saved back", async () => {
+  const settings = { siteName: "Example", description: "Description", defaultOgImage: null, verificationTags: [], organization: null,
+    robotsPolicy: "index", ga4MeasurementId: null };
+  const seo = await run(["--studio", "site-seo-read"], { studio: true, expectedMethod: "GET", expectedUrl: `${origin}/api/edit/v2/sites/${siteId}/operations/site.seo.read`,
+    result: { settings: { ...settings, newSetting: true }, version: "seo-v1", updatedAt: "now" } });
+  assert.equal(seo.exitCode, 0, seo.stderr);
+  assert.deepEqual(JSON.parse(seo.stdout), { settings, version: "seo-v1" });
+  const redirects = [{ locale: "ja", fromPath: "/old-page", toPath: "/new-page" }];
+  const read = await run(["--studio", "site-redirects-read"], { studio: true, expectedMethod: "GET", expectedUrl: `${origin}/api/edit/v2/sites/${siteId}/operations/site.redirects.read`,
+    result: { redirects: redirects.map((entry) => ({ ...entry, note: "added later" })), version: "redirects-v1", count: 1 } });
+  assert.equal(read.exitCode, 0, read.stderr);
+  assert.deepEqual(JSON.parse(read.stdout), { redirects, version: "redirects-v1" });
 });

@@ -2,14 +2,13 @@ import { defineBuilder } from "../src/builder.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { StudioPageEditor } from "./editor-performance.js";
 import { parseResolvedAssets } from "../src/assets.js";
-import { parsePageDocument } from "../src/core.js";
+import { DocumentValidationError, parsePageDocument } from "../src/core.js";
 import { cmsId, parseCmsSchema } from "../src/cms-v2-schema.js";
 import { parseCmsPageBindings } from "../src/cms-page-bindings.js";
 import { createProjectEditorAdapter } from "../src/project-editor-adapter.js";
 import { createEditingApiSiteSettingsFacade, createPageEditingApiClient, supportsPageNodeNames } from "../src/editing-client.js";
 import { createBrowserRecoveryStore, parseRevisionPage } from "../src/history.js";
 import type { SiteStyles } from "../src/site-styles.js";
-import { EDITOR_RELEASE_WARNING_CODES } from "../src/editor-types.js";
 import type {
   EditorAdapter, EditorPage, EditorPageChange, EditorReleaseWarning,
   EditorSaveResult, EditorSite, EditorSnapshot, EditorTarget
@@ -32,7 +31,7 @@ const STRUCTURED_DATA_PRESETS = [
 ] as const;
 
 class ManagedApiError extends Error {
-  constructor(readonly status: number, readonly code: string, readonly failedUrl?: string, readonly failureMessage?: string) { super(code); }
+  constructor(readonly status: number, readonly code: string, readonly failedUrl?: string, readonly failureMessage?: string, readonly failedPath?: string) { super(code); }
 }
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("編集APIの応答が正しくありません。");
@@ -49,7 +48,8 @@ async function api(path: string, method: "GET" | "POST" | "PUT", body: Record<st
   if (!response.ok) {
     const source = record(value), code = typeof source.error === "string" ? source.error : "request_failed";
     throw new ManagedApiError(response.status, code, typeof source.failedUrl === "string" ? source.failedUrl : undefined,
-      typeof source.message === "string" ? source.message : typeof source.reason === "string" ? source.reason : undefined);
+      typeof source.message === "string" ? source.message : typeof source.reason === "string" ? source.reason : undefined,
+      typeof source.path === "string" ? source.path : undefined);
   }
   return value;
 }
@@ -220,7 +220,11 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project): 
     },
     saveDraft: (input, signal) => conflict(async () => {
       const value = record(await api(`${base}/${encodeURIComponent(input.target.pageId)}/draft`, "PUT", { expectedVersion: input.expectedVersion, document: input.document,
-        ...(input.cmsBindings === undefined ? {} : { cmsBindings: input.cmsBindings }) }, signal));
+        ...(input.cmsBindings === undefined ? {} : { cmsBindings: input.cmsBindings }) }, signal).catch((error: unknown) => {
+        // 文書の検査に落ちた位置と理由を、編集画面の保存の失敗に出す。
+        if (error instanceof ManagedApiError && error.code === "validation_failed" && error.failedPath && error.failureMessage) throw new DocumentValidationError(error.failedPath, error.failureMessage);
+        throw error;
+      }));
       if (value.status !== "saved" || typeof value.version !== "string" || !VERSION.test(value.version) || !Number.isSafeInteger(value.revision)) throw new Error("保存結果が正しくありません。");
       return { status: "saved", version: value.version, revision: Number(value.revision) } satisfies EditorSaveResult;
     }) as Promise<EditorSaveResult>,
@@ -313,15 +317,17 @@ export function ManagedPublicationPanel({ siteId, catalogPath, writes, hold }: {
   const refresh = async (signal: AbortSignal): Promise<{ readonly version: string; readonly changes: readonly PublicationChange[] }> => {
     const value = record(await api(`${endpoint}/site.publication-changes`, "GET", undefined, signal));
     if (typeof value.version !== "string" || !Array.isArray(value.changes) || value.changes.length > 1003) throw new Error("未公開変更の一覧が正しくありません。");
-    const next = value.changes.map((raw): PublicationChange => {
+    const next = value.changes.map((raw): PublicationChange | null => {
       const change = record(raw);
       const locale = change.kind === "page" ? record(change.target).locale : undefined;
       if (change.kind === "page" && typeof change.title === "string" && typeof locale === "string" && locale.length <= 35 && typeof change.reason === "string")
         return { kind: "page", title: change.title, locale, reason: change.reason };
       if (change.kind === "shared" && typeof change.label === "string" && change.appliesToAllPages === true)
         return { kind: "shared", label: change.label, appliesToAllPages: true };
+      // 知らない種類の変更（新しいサーバーが足したもの）は一覧に出さない。
+      if (typeof change.kind === "string" && change.kind !== "page" && change.kind !== "shared") return null;
       throw new Error("未公開変更の一覧が正しくありません。");
-    });
+    }).filter((change): change is PublicationChange => change !== null);
     setChanges(next);
     setVersion(value.version);
     return { version: value.version, changes: next };
@@ -411,10 +417,12 @@ export function ManagedPublicationPanel({ siteId, catalogPath, writes, hold }: {
         && Array.isArray(value.warnings) && value.warnings.length <= 100 && value.warnings.every((warning) => {
           if (!warning || typeof warning !== "object" || Array.isArray(warning)) return false;
           const entry = warning as Record<string, unknown>;
-          return EDITOR_RELEASE_WARNING_CODES.includes(entry.code as EditorReleaseWarning["code"])
+          // 知らない code の警告も、message をそのまま出す。
+          return typeof entry.code === "string" && entry.code.length > 0 && entry.code.length <= 80
             && typeof entry.message === "string" && entry.message.length <= 1000;
         })) {
-        const urls = value.urls as string[], warnings = value.warnings as EditorReleaseWarning[], elapsedMs = Math.max(0, Math.round(performance.now() - startedAt));
+        const urls = value.urls as string[], elapsedMs = Math.max(0, Math.round(performance.now() - startedAt));
+        const warnings: EditorReleaseWarning[] = (value.warnings as Record<string, string>[]).map(({ code, message }) => ({ code: code!, message: message! }));
         setPublicationResult({ urls, elapsedMs, warnings, undoReleaseId: urls.length ? previousHistory.currentReleaseId : null });
         setMessage(`${shown.changes.length ? `${shown.changes.length}件の変更を公開しました。` : "公開しました。変更はありませんでした。"}${warnings.length ? `SEO の注意が ${warnings.length}件あります。` : ""}`);
       }
