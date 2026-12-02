@@ -120,6 +120,16 @@ type SiteFrame = { [locale: string]: { header: PageNode[]; footer: PageNode[]; o
   - 同時の作り直しは1本です（D1 の lease、10分）。作り直している間に次の公開が成立したら、終わった後に公開版を読み直してやり直します。失敗したら前のサブセットのまま（無ければ分割版だけ）で、理由を `managed_font_subset_builds.last_error` に残します。同じ組（字・元の書体の URL と sha256・descriptor・許可 origin）では、どれかが変わるまで作り直しません。
   - `subsetFrom` の面を外すと、次の作り直しでサブセットの行を外し、分割版だけに戻ります。
 
+#### 元の書体を置く手順と切り戻し
+
+1. 元の書体（TrueType）と、そのライセンス文（OFL.txt）を、書体の公式の配布元から取得します。Google Fonts の書体は、公式リポジトリ（`google/fonts`）の `ofl/<書体>/` だけから取得します。
+2. 各ファイルの sha256 を計算し、取得元の URL・sha256・OFL.txt を、サイトの運用記録（非公開）に残します。サイトの書体がその書体であることの根拠（移行元の書体の指定など）も1行残します。値はこのリポジトリに書きません。
+3. 元の書体と OFL.txt を、公開設定の `resourceOrigins` にある素材の置き場に置きます。置いた後、公開 URL の中身の sha256 が手元と一致することを確かめます。
+4. `niho-edit --studio ... styles read` で版を読み、`styles edit` で `fonts` に family ごとの面を1つ足します（`{ family, sources: [], weight, style, display, subsetFrom: { url, sha256 } }`。weight・style・display は同じ family の分割版に合わせます）。その後、`publish --site` を1回流します。
+5. 公開の後ろで作られたことを確かめます。D1 の `managed_font_subsets` に family ごとの行があり、`managed_font_subset_builds.last_error` が空であること。書体 CSS（`/_niho/fonts.css`）の後ろにサブセットの面があること。代表のページ（トップと記事）で、PC・スマホの表示が前と同じで、字の欠け・豆腐が無いこと。
+
+切り戻し: `styles edit` で `subsetFrom` の面を外し、`publish --site` を流します。次の作り直しでサブセットの行が外れ、分割版だけの表示に戻ります。元の書体の差し替え（版を上げる）は、新しいファイルを置いて `subsetFrom` の URL と sha256 を変え、`publish --site` を流します。
+
 ### アイコンの書体
 
 合字で描く Material Icons や Font Awesome は、書体全体（3書体で約400KB）を読むと最初の画面の表示を遅らせます。`fonts` には、サイトで使う字だけに絞った書体（数KB）を登録します。
