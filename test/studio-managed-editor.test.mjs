@@ -8,7 +8,7 @@ const bundle = await build({
   entryPoints: [new URL("../studio/managed-editor.tsx", import.meta.url).pathname],
   bundle: true, format: "esm", platform: "node", target: "node22", write: false, logLevel: "silent"
 });
-const { createManagedEditorAdapter, notifyPublicationWrites } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
+const { createManagedEditorAdapter, notifyPublicationWrites, publicationChangeDetail, publicationHistorySummary, publicationLocaleLabel } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
 
 test("managed editor accepts the project's custom domain alongside its shared origin", async (t) => {
   const project = {
@@ -91,4 +91,24 @@ test("the CMS bindings panel reads a site with more than 25 CMS items (#678)", a
 
   returned = items(501);
   await assert.rejects(managed.cmsBindings.read(target, signal), /CMS の項目が正しくありません/u);
+});
+
+test("the unpublished changes and the publication history read as page names, languages and kinds of change, not paths (#678)", () => {
+  assert.equal(publicationLocaleLabel("ja"), "日本語");
+  assert.equal(publicationLocaleLabel("en"), "英語");
+  assert.equal(publicationLocaleLabel("fr"), "フランス語");
+  assert.equal(publicationChangeDetail({ kind: "page", title: "ホーム", locale: "ja", reason: "draft" }), "日本語・内容を変更");
+  assert.equal(publicationChangeDetail({ kind: "page", title: "Home", locale: "en", reason: "new" }), "英語・新しいページ");
+  assert.equal(publicationChangeDetail({ kind: "page", title: "会社", locale: "ja", reason: "path" }), "日本語・URL を変更");
+  assert.equal(publicationChangeDetail({ kind: "page", title: "会社", locale: "ja", reason: "visibility" }), "日本語・公開・非公開を変更");
+  assert.equal(publicationChangeDetail({ kind: "cms", title: "朝カフェ", locale: "ja", reason: "new" }), "CMS の項目・日本語・新しい項目");
+  assert.equal(publicationChangeDetail({ kind: "shared", label: "サイト共通設定", appliesToAllPages: true }), "全ページに反映");
+
+  const pages = [{ path: "/", title: "ホーム" }, { path: "/en", title: "Home" }, { path: "/companies", title: "企業" }, { path: "/posts", title: "記事" }];
+  assert.equal(publicationHistorySummary({ changedPaths: ["/", "/companies"], changedPathCount: 2 }, pages), "ホーム、企業");
+  assert.equal(publicationHistorySummary({ changedPaths: ["/posts/a", "/posts/b", "/cms/posts"], changedPathCount: 28 }, pages), "CMS の項目など 28件");
+  assert.equal(publicationHistorySummary({ changedPaths: ["/", "/en", "/companies", "/posts", "/posts/a"], changedPathCount: 5 }, pages),
+    "ホーム、Home、企業 ほか1ページ・ほかに CMS の項目など 1件");
+  assert.equal(publicationHistorySummary({ changedPaths: null, changedPathCount: null }, pages), "変更の記録がありません");
+  assert.equal(publicationHistorySummary({ changedPaths: [], changedPathCount: 0 }, pages), "変更なし");
 });
