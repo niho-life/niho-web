@@ -1233,9 +1233,11 @@ testWithD1("Studio-native site stores page sources in R2 for GUI, CAS, history a
   assert.equal(first.document.revision, 1);
 
   const edited = structuredClone(first.document);
-  edited.body[0].children.push({ type: "element", id: "link", tag: "a", attrs: { href: "/about" }, children: [{ type: "text", text: "About" }] });
+  // GUI のレイヤーで付けた名前は、下書きの保存で残る（#708）。
+  edited.body[0].children.push({ type: "element", id: "link", name: "About への導線", tag: "a", attrs: { href: "/about" }, children: [{ type: "text", text: "About" }] });
   const saved = await body(await h.send(MANAGEMENT_ORIGIN, "PUT", `${api}/home/draft`, { expectedVersion: first.version, document: edited }), 200);
   assert.equal(saved.revision, 2);
+  assert.equal((await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${api}/home`), 200)).document.body[0].children.at(-1).name, "About への導線");
   assert.equal(h.sqlite.prepare("SELECT count(*) AS count FROM managed_page_versions WHERE site_id = ? AND page_id = 'home'").get(siteId).count, 1);
   assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", `${api}/home/draft`, { expectedVersion: first.version, document: edited })).status, 409);
 
@@ -1247,6 +1249,7 @@ testWithD1("Studio-native site stores page sources in R2 for GUI, CAS, history a
   assert.equal(public2.status, 200);
   const html2 = await public2.text();
   assert.match(html2, /href="\/s\/fixture-site\/about"/u);
+  assert.equal(html2.includes("About への導線"), false, "layer names are not published");
   assert.match(html2, /<link rel="canonical" href="https:\/\/sites\.example\/s\/fixture-site\/">/u);
   assert.match(html2, /<title>Fixture site<\/title>/u);
   assert.match(public2.headers.get("Content-Security-Policy"), /script-src 'none'/u);
@@ -2616,6 +2619,13 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   const applied = await body(await cli("POST", applyPath, write), 200);
   assert.deepEqual(await body(await cli("POST", applyPath, write), 200), applied);
   assert.equal((await cli("POST", applyPath, { ...write, cmsBindings: null })).status, 409);
+  // ノードの名前（レイヤー名）を CLI でも付けられ、読み直しに残り、公開の HTML には出ない（#708）。
+  assert.ok(discovery.operations.find(({ id }) => id === "pages.apply").capabilities.includes("pages.name"));
+  const layerName = "レイヤー名-記事の一覧";
+  const named = await body(await cli("POST", applyPath, { baseVersion: applied.version, operationId: crypto.randomUUID(), operations: [{ type: "name", nodeId: "article-preview", value: layerName }] }), 200);
+  const findNode = (nodes, id) => { for (const node of nodes) { if (node.id === id) return node; const found = node.children ? findNode(node.children, id) : undefined; if (found) return found; } return undefined; };
+  const reread = await body(await cli("GET", "/operations/pages.read/home?locale=ja"), 200);
+  assert.equal(findNode(reread.document.body, "article-preview").name, layerName);
 
   const publish = async (pageId, expectedVersion) => {
     return body(await browser("POST", "/" + pageId + "/publish", { expectedVersion, action: "publish" }), 200);
@@ -2628,16 +2638,18 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   };
   await publish(detailPage.pageId, detailSaved.version);
   assert.equal(imageManifestReads, 1, "all detail URLs share one read of the migrated image manifest");
-  await publish("home", applied.version);
+  await publish("home", named.version);
   assert.equal(h.sqlite.prepare("SELECT count(*) AS count FROM managed_page_publications WHERE cms_release_id = ? AND cms_schema_revision = ?").get(cmsRelease.releaseId, schemaRevision).count, 2);
   const staticPointer = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
   const staticManifest = await (await h.env.CMS_OBJECTS.get(staticPointer)).json();
   const originalReleaseId = (await body(await browser("GET", "/publication-history"), 200)).currentReleaseId;
   assert.equal(staticManifest.routes.some(({ pageId, locale, path }) => pageId === "home" && locale === "ja" && path === "/"), true,
     "publishing a CMS-bound page writes its list output into the static manifest");
-  assert.equal((await publishedSiteRequest(new Request(`${PUBLIC_ORIGIN}/s/bound-articles/`, {
+  const boundPage = await publishedSiteRequest(new Request(`${PUBLIC_ORIGIN}/s/bound-articles/`, {
     headers: { "Cache-Control": "no-cache" }
-  }), h.env)).status, 200, "the static worker serves the CMS-bound page from its manifest");
+  }), h.env);
+  assert.equal(boundPage.status, 200, "the static worker serves the CMS-bound page from its manifest");
+  assert.equal((await boundPage.text()).includes(layerName), false, "layer names stay in the editor and are not published");
   const list = await lookup("/");
   assert.equal(list.status, 200);
   const html = await list.text();
@@ -2754,7 +2766,7 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   await site.read("cms.schema.apply", { operationId: updatedSchemaPlan.operationId, confirmationToken: updatedSchemaPlan.confirmationToken });
   assert.equal(await (await lookup("/")).text(), updatedListHtml);
   assert.equal(await (await lookup("/articles/article-1-moved-again")).text(), updatedDetailHtml);
-  const restored = await body(await browser("POST", "/home/publish", { expectedVersion: unbound.version, action: "restore", revision: applied.revision }), 200);
+  const restored = await body(await browser("POST", "/home/publish", { expectedVersion: unbound.version, action: "restore", revision: named.revision }), 200);
   assert.deepEqual(restored.snapshot.cmsBindings, cmsBindings);
   const restoredHtml = await (await lookup("/")).text();
   assert.deepEqual([...restoredHtml.matchAll(/href="(?:\/s\/bound-articles)?\/articles\/([^"/]+)"/gu)].map((match) => match[1]),
@@ -5081,8 +5093,11 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
   frame.footer[0].children.push({ ...frameElement("site-social", "a", frameText("\uf16d"), { href: "/social", "aria-label": "Instagram" }),
     style: { textStyle: "social-icon", base: { textDecorationLine: "underline" } } });
   const font = (family, file, weight = 400) => ({ family, sources: [{ url: `https://img.example.test/fonts/v1/${file}`, format: "woff2" }], weight, display: "block" });
+  // block の定義は head に、swap の定義はページの末尾で読む外部 CSS に出す。Material Icons は block と swap が混ざり、
+  // ページが外部 CSS を要るのはこの family だけ（FA Brands は block、FA Free は使わない）。
   const fonts = [font("Material Icons", "aa11-material-icons.woff2"), font("Font Awesome 6 Brands", "bb22-fa-brands.woff2"),
-    font("Font Awesome 6 Free", "cc33-fa-solid.woff2", 900),
+    { ...font("Font Awesome 6 Free", "cc33-fa-solid.woff2", 900), display: "swap" },
+    { ...font("Material Icons", "dd44-material-icons-500.woff2", 500), display: "swap" },
     { family: "Material Icons", sources: [{ url: "https://fonts.example.test/material.woff2", format: "woff2" }], weight: 700 }];
   assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", stylesPath + ".edit", { expectedVersion: initial.draft.version,
     edits: [{ type: "fonts", value: [{ family: "Bad", sources: [{ url: "https://img.example.test/a.css", format: "css" }] }] }] })).status, 422);
@@ -5113,9 +5128,15 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     assert.ok(css.includes(`[data-nw-scope="${scope}"] :where(a){color:inherit;text-decoration:none}`));
     const social = document.querySelector('[data-nw-node="nwframe-f-site-social"]').className;
     assert.ok(css.includes(` .${social}.${social}{text-decoration-line:underline;}`), "the frame link keeps its own underline in the class selector");
-    // 書体は HTML に書かず、サイト共通の版付き CSS を <link> で読む。CSS は許可済み origin の定義だけを持つ。
-    assert.doesNotMatch(html, /@font-face/u);
-    const stylesheet = document.querySelector('link[rel="stylesheet"]')?.getAttribute("href");
+    // block の書体（アイコン）だけを head に書き、ほかはサイト共通の版付き CSS を本文の後で読む（最初の描画を止めない）。
+    const head = html.slice(0, html.indexOf("</head>"));
+    assert.match(head, /@font-face\{font-family:"Material Icons";font-weight:400;font-display:block;src:url\("https:\/\/img\.example\.test\/fonts\/v1\/aa11-material-icons\.woff2"\) format\("woff2"\);\}/u);
+    assert.match(head, /@font-face\{font-family:"Font Awesome 6 Brands";font-weight:400;font-display:block;/u);
+    assert.equal((html.match(/@font-face/gu) ?? []).length, 2, "only the block faces are written into the page");
+    assert.doesNotMatch(head, /rel="stylesheet"/u);
+    const fontLink = document.body.lastElementChild;
+    assert.equal(fontLink?.getAttribute("rel"), "stylesheet", "the font stylesheet is the last element of the body");
+    const stylesheet = fontLink.getAttribute("href");
     assert.match(stylesheet ?? "", /^\/s\/frame-site\/_niho\/fonts-[0-9a-f]{64}\.css$/u, path);
     const csp = response.headers.get("content-security-policy").split("; ");
     assert.equal(csp.find((rule) => rule.startsWith("font-src ")), "font-src https://img.example.test/fonts/v1/");
@@ -5125,8 +5146,9 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     assert.equal(fontResponse.headers.get("content-type"), "text/css; charset=utf-8");
     assert.equal(fontResponse.headers.get("cache-control"), "public, max-age=31536000, immutable");
     const fontCss = await fontResponse.text();
-    assert.match(fontCss, /@font-face\{font-family:"Material Icons";font-weight:400;font-display:block;src:url\("https:\/\/img\.example\.test\/fonts\/v1\/aa11-material-icons\.woff2"\) format\("woff2"\);\}/u);
+    assert.match(fontCss, /@font-face\{font-family:"Material Icons";font-weight:500;font-display:swap;src:url\("https:\/\/img\.example\.test\/fonts\/v1\/dd44-material-icons-500\.woff2"\) format\("woff2"\);\}/u);
     assert.match(fontCss, /@font-face\{font-family:"Font Awesome 6 Free";font-weight:900/u);
+    assert.doesNotMatch(fontCss, /font-display:block|Font Awesome 6 Brands/u, "block faces are not repeated in the external stylesheet");
     assert.doesNotMatch(fontCss, /fonts\.example\.test/u);
     assert.equal((await lookup(`/_niho/fonts-${"0".repeat(64)}.css`)).status, 404);
     // 和文のサブセットの材料として、family ごとに描く字を HTML の公開物の横に残す（枠の字を含む。配信はしない）。
@@ -5621,6 +5643,59 @@ testWithD1("Publishing one CMS item changes only that item's sitemap lastmod, no
   const after = await lastmods();
   assert.ok(Date.parse(after.alpha) > Date.parse(before.alpha), "the edited item's page gets a new lastmod");
   assert.equal(after.beta, before.beta, "an unchanged item's page keeps its lastmod");
+});
+
+testWithD1("Images placed in a CMS body from this Site's library are published on the Site's own domain; another Site's images are not", async (t) => {
+  const h = await fixture(t, { cms: true });
+  const site = await cmsSite(h, "body-images"), other = await cmsSite(h, "body-images-other");
+  // 本番と同じく、Site は自分の domain で配信し、素材は共通の origin（/_niho/assets/）から配信する。
+  h.sqlite.prepare("UPDATE managed_site_hosts SET is_primary = 0 WHERE site_id = ?").run(site.siteId);
+  h.sqlite.prepare("INSERT INTO managed_site_hosts (hostname, path_prefix, site_id, noindex, is_primary) VALUES (?, '', ?, 0, 1)").run("body-images.example", site.siteId);
+  const upload = assetUploader(h);
+  const own = (await body(await upload(site.siteId, pngBytes(320, 240)), 200)).asset;
+  const ownWide = (await body(await upload(site.siteId, pngBytes(640, 480)), 200)).asset;
+  const foreign = (await body(await upload(other.siteId, pngBytes(200, 100)), 200)).asset;
+  const schema = await site.read("cms.schema.read"), { routeTableRevision } = await site.read("cms.release.current");
+  const definition = structuredClone(schema);
+  definition.collections[0].fields.push({ fieldId: "story", key: "story", type: "richText", label: "本文", placement: "main" });
+  const { plan } = await site.read("cms.schema.plan", { expectedSchemaRevision: schema.schemaRevision,
+    routeTableVersions: [{ locale: "ja", revision: routeTableRevision }], replacements: [], nextSchema: definition });
+  const { result: { schemaRevision } } = await site.read("cms.schema.apply", { operationId: plan.operationId, confirmationToken: plan.confirmationToken });
+  const story = `<p>写真です。</p><p><img src="${own.thumbnailUrl}" alt="自分の写真"></p><p><img src="${foreign.thumbnailUrl}" alt="別の Site の写真"></p>`;
+  const item = (await site.read("cms.items.save", { ...versioned(await createDraft(site, schemaRevision)),
+    values: { title: "Photo", slug: "photo", story } }, { headers: headers() })).item;
+  await site.read("cms.release.apply", await releasePlan(site, schemaRevision, null, [item]));
+  await h.cron();
+  const lookup = async (path) => {
+    const response = await publishedSiteRequest(new Request(`https://body-images.example${path}`, { headers: { "Cache-Control": "no-cache" } }), h.env);
+    assert.equal(response.status, 200, path);
+    return { html: await response.text(), csp: response.headers.get("Content-Security-Policy") ?? "" };
+  };
+  const expectImages = ({ html, csp }, path) => {
+    assert.match(html, new RegExp(`<img [^>]*src="${own.thumbnailUrl.replaceAll(".", "\\.")}"`, "u"), `${path}: this Site's upload stays without resourceOrigins`);
+    assert.doesNotMatch(html, new RegExp(foreign.id, "u"), `${path}: another Site's upload is not published`);
+    assert.match(csp, new RegExp(`img-src [^;]*${PUBLIC_ORIGIN.replaceAll(".", "\\.")}`, "u"), path);
+  };
+  expectImages(await lookup("/cms/posts/photo"), "/cms/posts/photo");
+
+  const api = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`;
+  const browser = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, api + path, input);
+  const { page } = await pageChange(browser, { action: "create", siteId: site.siteId, locale: "ja", title: "記事", path: "/articles" });
+  const detail = await body(await browser("GET", "/" + page.pageId), 200);
+  await body(await browser("PUT", "/" + page.pageId + "/draft", { expectedVersion: detail.version,
+    document: { ...detail.document, body: [frameElement("story-body", "div", []),
+      frameElement("cover", "img", [], { src: own.thumbnailUrl, srcSet: ownWide.thumbnailUrl, alt: "表紙" })] },
+    cmsBindings: { schemaVersion: 1, siteId: site.siteId, pageId: page.pageId, locale: "ja", lists: [],
+      detail: { collectionId: "posts", slugFieldId: "slug", fields: [{ nodeId: "story-body", fieldId: "story", target: "rich-text" }] } } }), 200);
+  const client = createPageEditingApiClient({ origin: MANAGEMENT_ORIGIN, siteId: site.siteId, credentials: "omit",
+    headers: { "cf-access-token": h.ownerToken, "User-Agent": "niho-edit/0.1.0", "X-Studio-CMS-Version": "2" }, fetch: h.fetch, preferLegacyDiscovery: true });
+  const { version } = await client.readPublicationChanges();
+  assert.equal((await client.publishSiteNow(version, "changed")).status, "released");
+  const published = await lookup("/articles/photo");
+  expectImages(published, "/articles/photo");
+  assert.match(published.html, /<span [^>]*aria-label="別の Site の写真"/u, "a page keeps the alt text where it cannot show the image");
+  assert.match(published.html, new RegExp(`<img [^>]*srcSet="${ownWide.thumbnailUrl.replaceAll(".", "\\.")}"`, "u"), "a responsive URL from this Site's library stays too");
+  assert.match(published.html, /<img [^>]*width="320"[^>]*height="240"|<img [^>]*height="240"[^>]*width="320"/u, "the library's size is used before the image loads");
 });
 
 function assetUploader(h) {
