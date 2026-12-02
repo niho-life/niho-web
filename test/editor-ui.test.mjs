@@ -1303,6 +1303,8 @@ test("renaming a page validates input, reviews impact, applies the exact plan an
     await press(trigger);
     assert.ok(document.querySelector('[role="menu"]')); await press(button("名前とURLを変更"));
     assert.equal(inputIn(dialog(), "ページ名").value, "私たちについて"); assert.equal(inputIn(dialog(), "URL パス").value, "/about");
+    // 一覧の名前と、検索結果・タブのタイトル（ページの設定）は別。欄の説明で伝える。
+    assert.match(document.getElementById(inputIn(dialog(), "ページ名").getAttribute("aria-describedby")).textContent, /一覧とパンくずに出る短い名前です。検索結果やブラウザのタブに出るタイトルは「ページの設定」で変えます。/u);
     assert.equal(buttonIn(dialog(), "影響を確認").disabled, true);
     // まだ変えていないときは本文に注意を出さず、押せないボタンの title で伝える。
     assert.equal(dialog().textContent.includes("変更してください"), false); assert.match(buttonIn(dialog(), "影響を確認").title, /変更してください/);

@@ -735,7 +735,7 @@ async function main() {
     process.stdout.write(`${JSON.stringify({ id: edited.id ?? base.id ?? null, version: base.version, changes })}\n`); return;
   }
   const baseOrigin = origin(values.origin);
-  if (values.studio && !["discover", "read", "outline", "find", "get", "apply", "save", "release-plan", "release", "publish", "history", "restore", "assets-resolve", "assets-list", "assets-upload", "pages-catalog", "page-change", "changes", "site-history", "rollback", "normalize", "lint", "styles", "site-seo-read", "site-seo-save", "site-redirects-read", "site-redirects-save", "site-public-read", "site-public-save", "page-embed-register", "pull", "check", "push"].includes(command)
+  if (values.studio && !["discover", "read", "outline", "find", "get", "apply", "save", "release-plan", "release", "publish", "history", "restore", "assets-resolve", "assets-list", "assets-upload", "assets-update", "pages-catalog", "page-change", "changes", "site-history", "rollback", "normalize", "lint", "styles", "site-seo-read", "site-seo-save", "site-redirects-read", "site-redirects-save", "site-public-read", "site-public-save", "page-embed-register", "pull", "check", "push"].includes(command)
     && !command?.startsWith("cms-") && !command?.startsWith("localization-")) throw new CliError("invalid_arguments");
   if (!IDENTIFIER.test(values.site ?? "")) throw new CliError("invalid_site");
   const syncDeps = { origin: baseOrigin, siteId: values.site, apiCall, emit, CliError, parsePublicSettings,
@@ -1101,6 +1101,23 @@ async function main() {
     const payload = await readJson(response.body, 1024 * 1024);
     if (!response.ok && payload?.status !== "rejected") throw new CliError(typeof payload?.error === "string" ? payload.error : "upload_rejected", response.status);
     emit(payload, response.status, response.ok ? 0 : 1, "assets.upload"); return;
+  }
+
+  if (values.studio && command === "assets-update") {
+    // Studio 内サイトでは、アップロードした画像（studio-upload）の名前と既定の代替テキストだけを変えられる（GUI の素材の詳細と同じ）。
+    assertCommandOptions(values, ["json"]);
+    if (pageId !== "studio-upload" || extra.length !== 1 || !/^img_[a-z0-9]{24}$/u.test(extra[0] ?? "")) throw new CliError("invalid_arguments");
+    const snapshot = await inputAssetUpdate(values.json);
+    let response;
+    try {
+      response = await fetch(`${baseOrigin}/api/edit/v2/sites/${encodeURIComponent(values.site)}/operations/assets.update/studio-upload/${extra[0]}`, {
+        method: "PUT", credentials: "omit", cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(30_000),
+        headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ expectedVersion: snapshot.version, changes: snapshot.changes }) });
+    } catch { throw new CliError("transport_error"); }
+    if (response.status >= 300 && response.status < 400) throw new CliError("redirect_response", response.status);
+    const payload = await readJson(response.body, 1024 * 1024);
+    if (!response.ok && response.status !== 409 && payload?.status !== "rejected") throw new CliError(typeof payload?.error === "string" ? payload.error : "request_failed", response.status);
+    emit(payload, response.status, response.ok ? 0 : 1, "assets.update"); return;
   }
 
   if (command === "assets-list") {

@@ -94,6 +94,7 @@ Studio 内サイトは、アップロードした画像をページの画像・�
 - API: `POST /api/edit/v2/sites/{siteId}/operations/assets.list`、`PUT .../assets.upload`（本文は画像、`X-Asset-Name` は URI エンコードの名前）。一覧は `pages.read`、アップロードは `pages.edit` と同じ権限（grant の種類は増やさない）。`assets.resolve` はアップロード素材も返す。
 - 配信: `PUBLIC_SITES_ORIGIN` の `/_niho/assets/{id}.{ext}` を公開 Worker が R2 から返す（`Cache-Control: public, max-age=31536000, immutable`、`X-Content-Type-Options: nosniff`）。不明な ID や形式と合わない拡張子は 404。公開 HTML の `src` はこの絶対 URL で、CSP は asset manifest の完全一致で許可する。本文やページに URL で置いた画像も、その Site の素材の記録にある ID なら同じく許可する（`resourceOrigins` の設定は要らない）。別の Site の素材の URL は許可しない。
 - 幅別 `srcset`: 環境変数 `PUBLIC_IMAGE_RESIZING=cloudflare` のときだけ、ページの画像に `/cdn-cgi/image/width=W,format=auto/_niho/assets/...` の候補を出す（ゾーンで Image Resizing が有効なこと）。未設定なら原寸の 1 枚。
+- 名前と既定の代替テキストの変更: `PUT .../assets.update/studio-upload/{id}`（本文 `{ expectedVersion, changes: { name?, alt? } }`。`pages.edit` と同じ権限）。素材の版は `{sha256}.{変更回数}` で、古い版からの保存は 409、フォルダなど他の項目は 400。取り込んだ画像（`kamakura-source`）は読み取り専用で、出所の `capabilities.editMetadata` は false。GUI の素材の詳細と `niho-edit --studio assets-update studio-upload <id> --json` が同じ経路を使う。
 - 削除と使用状況の集計は未実装（上げた画像は残る）。サイトごとの総量上限もない。
 
 ## CMS
