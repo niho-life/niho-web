@@ -5,7 +5,7 @@ import { collectCmsReleaseAssetReferences, parseCmsReleaseAssetManifest, parseCm
 import { parseCmsPublicAssets } from "../src/cms-v2-assets.js";
 import type { AssetReference } from "../src/types.js";
 import type { ManagedD1 } from "./managed-sites.js";
-import { MIGRATED_PROVIDER, STUDIO_UPLOAD_PROVIDER, resolveStudioAssets, studioAssetReferencesInUrls } from "./managed-assets.js";
+import { MIGRATED_PROVIDER, STUDIO_UPLOAD_PROVIDER, resolveStudioAssets, studioAssetDimensions, studioAssetReferencesInUrls } from "./managed-assets.js";
 
 export type CmsBucket = {
   get(key: string): Promise<{ json<T>(): Promise<T>; text(): Promise<string>; arrayBuffer(): Promise<ArrayBuffer> } | null>;
@@ -153,9 +153,12 @@ export class CmsStore {
       });
       return [...uploaded, ...resolved];
     };
-    // 同じ目録の読み込みを使い回す。寸法の分かる素材だけを、URL ごとに返す。
-    const dimensions = async () => new Map([...((await (manifest ??= this.readMigratedAssetManifest(siteId)))?.values() ?? [])]
-      .flatMap(({ url, width, height }) => width !== null && height !== null ? [[url, { width, height }] as const] : []));
+    // 同じ目録の読み込みを使い回す。寸法の分かる素材（移行した素材と、Studio に上げた素材）だけを、URL ごとに返す。
+    const dimensions = async () => new Map([
+      ...[...((await (manifest ??= this.readMigratedAssetManifest(siteId)))?.values() ?? [])]
+        .flatMap(({ url, width, height }) => width !== null && height !== null ? [[url, { width, height }] as const] : []),
+      ...await studioAssetDimensions(this.db, siteId, this.publicOrigin)
+    ]);
     return Object.assign(resolve, { dimensions });
   }
 
