@@ -66,19 +66,21 @@ export function saveProblemNotice(problem: SaveProblem, auto: boolean, thrown: b
 }
 const problemLabels: Record<SaveProblem, string> = { failed: "保存できませんでした", conflict: "競合しています", "library-conflict": "コンポーネントが競合しています", auth: "ログインを確認してください", offline: "オフラインです" };
 /** ツールバーの保存状態。競合・部品の競合とログイン切れは内容が戻っても残し（保存の基準が古いため）、失敗とオフラインは未保存の間だけ出す。 */
-export function saveStatus(state: { busy: string; hasInput: boolean; problem: SaveProblem | null; dirty: boolean; online: boolean; autosave: boolean; savedAt: Date | null; loaded: boolean }): { text: string; tone: "saved" | "dirty" | "problem"; problem: SaveProblem | null } {
+export function saveStatus(state: { busy: string; hasInput: boolean; problem: SaveProblem | null; dirty: boolean; online: boolean; autosave: boolean; savedAt: Date | null; loaded: boolean }): { text: string; tone: "saved" | "dirty" | "problem"; problem: SaveProblem | null; saved: boolean } {
   const problem = state.problem === "conflict" || state.problem === "library-conflict" || state.problem === "auth" || state.dirty ? state.problem : null;
   const tone = problem || state.dirty && !state.online ? "problem" : state.dirty ? "dirty" : "saved";
   const text = state.busy ? `${state.busy}…` : state.hasInput ? "入力を確認中" : problem ? problemLabels[problem] : state.dirty && !state.online ? "オフラインです"
     : state.dirty ? state.autosave ? "自動保存を待っています" : "未保存の変更あり" : !state.loaded ? "文書を選択してください" : state.savedAt ? `保存済み（${formatTime(state.savedAt)}）` : "保存済み";
-  return { text, tone, problem };
+  // 「✓」を付けるのは、読み込んだ文書が保存済みで、処理中・入力中でないときだけ（読込中や文書の未選択には付けない）。
+  const saved = !state.busy && !state.hasInput && !problem && !state.dirty && state.loaded;
+  return { text, tone, problem, saved };
 }
 /** 失敗・ログイン切れ・オフラインは「再試行」、ページの競合は「比較する」、部品の競合は「部品を読み直す」。 */
-export function SaveStatus({ text, tone, problem, retry, compare, reload, retryDisabled, compareDisabled, reloadDisabled }: {
-  text: string; tone: "saved" | "dirty" | "problem"; problem: SaveProblem | null; retry: () => void; compare: () => void; reload: () => void; retryDisabled: boolean; compareDisabled: boolean; reloadDisabled: boolean;
+export function SaveStatus({ text, tone, problem, saved = false, retry, compare, reload, retryDisabled, compareDisabled, reloadDisabled }: {
+  text: string; tone: "saved" | "dirty" | "problem"; problem: SaveProblem | null; saved?: boolean; retry: () => void; compare: () => void; reload: () => void; retryDisabled: boolean; compareDisabled: boolean; reloadDisabled: boolean;
 }) {
   return <>
-    <span className={`e-status${tone === "saved" ? " is-saved" : " is-dirty"}${tone === "problem" ? " is-problem" : ""}`} role="status">{text}</span>
+    <span className={`e-status${tone === "saved" ? "" : " is-dirty"}${saved ? " is-saved" : ""}${tone === "problem" ? " is-problem" : ""}`} role="status">{text}</span>
     {(problem === "failed" || problem === "auth" || problem === "offline") && <button type="button" className="e-small e-status-action" disabled={retryDisabled} onClick={retry}>再試行</button>}
     {problem === "conflict" && <button type="button" className="e-small e-status-action" disabled={compareDisabled} onClick={compare}>比較する</button>}
     {problem === "library-conflict" && <button type="button" className="e-small e-status-action" disabled={reloadDisabled} onClick={reload}>コンポーネントを読み直す</button>}

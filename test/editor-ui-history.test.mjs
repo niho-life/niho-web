@@ -183,7 +183,9 @@ test("autosave is always on, saves the scheduled target after the delay, waits f
   try {
     // STUDIO と同じく自動保存は常に有効。切り替えのスイッチと「下書き保存」のボタンは出さない。
     assert.equal(document.querySelector('[role="switch"]'), null); assert.equal(toolbarButton("下書き保存"), undefined);
+    assert.equal(document.querySelector(".e-status").classList.contains("is-saved"), true, "読み込んだ文書が保存済みなら「✓」を付ける");
     await change(input("ページタイトル"), "自動で保存"); assert.equal(status(), "自動保存を待っています"); assert.equal(app.calls.saves.length, 0);
+    assert.equal(document.querySelector(".e-status").classList.contains("is-saved"), false, "保存を待つ間は「✓」を付けない");
     await advance(t, 100);
     assert.equal(app.calls.saves.length, 1); assert.deepEqual(app.calls.saves[0].target, homeTarget); assert.equal(app.calls.saves[0].expectedVersion, "v1"); assert.equal(app.calls.saves[0].trigger, "autosave");
     assert.equal(app.calls.saves[0].document.title, "自動で保存"); assert.match(status(), /^保存済み（\d{2}:\d{2}）$/);
