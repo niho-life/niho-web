@@ -6670,9 +6670,27 @@ testWithD1("a favicon chosen as an image resolves on the shared public origin an
   assert.equal(manifest.publicBaseUrl, "https://favicon.example.test");
   assert.match(h.objects.get(route.artifactKey), iconLink, "custom domain");
   assert.match(route.contentSecurityPolicy, new RegExp(`img-src[^;]*${PUBLIC_ORIGIN.replaceAll(".", "\\.")}`, "u"));
-  // 別の Site の素材やほかの URL の形は、許可された origin でなければ保存しない（今までどおり）。
+  // 許可していない origin の URL は、素材の配信パスの形でも、画面からも CLI からも保存しない（origin は共有の公開 origin と完全一致）。
   const latest = await body(await h.send(MANAGEMENT_ORIGIN, "GET", seoEndpoint), 200);
-  assert.equal((await h.send(MANAGEMENT_ORIGIN, "POST", seoEndpoint, { expectedVersion: latest.version, settings: { ...latest.settings, favicon: "https://evil.example/icon.png" } })).status, 422);
+  const cliSave = `/api/edit/v2/sites/${site.siteId}/operations/site.seo.save`;
+  const saveSeo = (favicon, expectedVersion, cli = false) => cli
+    ? h.send(MANAGEMENT_ORIGIN, "PUT", cliSave, { expectedVersion, settings: { ...latest.settings, favicon } }, { cli: true })
+    : h.send(MANAGEMENT_ORIGIN, "POST", seoEndpoint, { expectedVersion, settings: { ...latest.settings, favicon } });
+  for (const favicon of ["https://evil.example/icon.png", `https://evil.example/_niho/assets/${asset.id}.png`]) {
+    assert.equal((await saveSeo(favicon, latest.version)).status, 422, favicon);
+    assert.equal((await saveSeo(favicon, latest.version, true)).status, 422, `cli: ${favicon}`);
+  }
+  // CLI（site-seo-save）も、同じ素材の URL を受ける。
+  const viaCli = await body(await saveSeo(iconUrl, latest.version, true), 200);
+  assert.equal(viaCli.settings.favicon, iconUrl);
+  // 別の Site の素材の URL は形と origin が正しくても、この Site の素材として引けないので、公開の <link rel="icon"> と CSP に出さない。
+  const other = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Other", slug: "favicon-other", locale: "ja" }), 201);
+  const { asset: foreign } = await body(await assetUploader(h)(other.siteId, pngBytes(32, 32), { name: "other.png" }), 200);
+  await body(await saveSeo(`${PUBLIC_ORIGIN}/_niho/assets/${foreign.id}.png`, viaCli.version), 200);
+  assert.equal((await publish("site")).status, "released");
+  const foreignRoute = homeRoute().route, foreignHtml = h.objects.get(foreignRoute.artifactKey);
+  assert.doesNotMatch(foreignHtml, /<link rel="(?:icon|apple-touch-icon)"/u);
+  assert.doesNotMatch(foreignHtml, new RegExp(foreign.id, "u"));
 });
 
 testWithD1("deleting a page removes only a never-published private page and its rows, and frees the path (#708)", async (t) => {

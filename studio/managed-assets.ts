@@ -10,9 +10,15 @@ const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 const EXTENSION: Readonly<Record<string, string>> = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/avif": "avif", "image/gif": "gif" };
 const MIME_BY_EXTENSION = Object.fromEntries(Object.entries(EXTENSION).map(([mime, extension]) => [extension, mime]));
 const DELIVERY_PATH = /^\/_niho\/assets\/(img_[a-z0-9]{24})\.(jpg|png|webp|avif|gif)$/u;
-/** Studio 素材の配信 URL の形（https・/_niho/assets/{id}.{ext}）。どの Site の素材かと公開の許可は、公開のときに素材の参照として確かめる。 */
-export function isStudioAssetDeliveryUrl(value: string): boolean {
-  try { const url = new URL(value); return url.protocol === "https:" && !url.search && !url.hash && DELIVERY_PATH.test(url.pathname); } catch { return false; }
+/**
+ * Studio 素材の配信 URL（{共有の公開 origin}/_niho/assets/{id}.{ext}）。origin は完全一致で比べる。
+ * どの Site の素材かと公開の許可は、公開のときに素材の参照として確かめる。
+ */
+export function isStudioAssetDeliveryUrl(value: string, publicOrigin: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.origin === publicOrigin && !url.search && !url.hash && DELIVERY_PATH.test(url.pathname);
+  } catch { return false; }
 }
 const ASSET_ID = /^img_[a-z0-9]{24}$/u;
 

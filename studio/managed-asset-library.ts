@@ -22,6 +22,8 @@ export function createManagedAssetLibrary(siteId: string): AssetLibraryAdapter {
     combinedPanel: true,
     // 使った記録はまだ持たないので、「最近使った」は出さない。
     recent: false,
+    // 素材の URL は共有の公開 origin の配信 URL（/_niho/assets/…）。ファビコンを画像で選べる。
+    publicThumbnailUrls: true,
     async listAssets(query, signal) {
       assertSite(query.siteId);
       const value = await list({ ...(query.provider === undefined ? {} : { provider: query.provider }),

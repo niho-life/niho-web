@@ -2729,7 +2729,7 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
       {inspector === "localization" && localization.context && document && <section className="e-inspector-content"><LocalizationPanel context={localization.context} document={document} disabled={blocked || !!session?.readOnly || dirty || libraryDirty || pageInputPending || !localizationReady} selectedUnit={selectedLocalizationUnit} run={runLocalizationCommand} refresh={localization.reloadAll} requestTranslation={adapter.localization?.requestPageTranslation !== false} manualBuffer={localizationManual} setManualBuffer={setLocalizationManual} pickAsset={(unit) => { setPicker(null); setLocalizationAssetUnit(unit.unitId); }} /></section>}
       {inspector === "page" && !masterComponent && !isSiteComponent && <section className="e-inspector-content">{document && <PageSettings document={document} page={page} site={site} settings={siteSettings} field={field} apply={apply} report={setNotice} disabled={editBlocked} targetMode={targetMode}
         cover={assets ? { assets: resolvedAssets.map, failed: resolvedAssets.failed, pick: () => setPicker({ purpose: "ogImage" }) } : undefined}
-        faviconPick={assets ? () => setPicker({ purpose: "favicon" }) : undefined}
+        faviconPick={assets?.publicThumbnailUrls ? () => setPicker({ purpose: "favicon" }) : undefined}
 
         operations={pageOperations} pathEditable={adapter.pagePathEditable ?? true} {...(adapter.pageChangeActions ? { actions: adapter.pageChangeActions } : {})} operationsDisabled={pageOperationsDisabled} unsaved={unsaved} start={startPageChange} />}</section>}
       {inspector === "page" && isSiteComponent && page && <SiteComponentSettings name={page.title} readOnly={session?.readOnly?.reason} />}

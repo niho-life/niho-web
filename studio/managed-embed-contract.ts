@@ -18,7 +18,8 @@ export function isCspHttpsOrigin(value: unknown): value is string {
  * 公開設定（埋め込み先・素材の origin・SEO）を読む。書込みの入力は項目の完全一致で確かめる。保存済みの設定と公開 manifest の写しは
  * `ignoreUnknownKeys` で読み、後の版が足した項目を無視する。切り戻した版も、新しい版が書いた設定を読める。
  */
-export function parseManagedPublicPolicy(input: unknown, parentOrigin: string, options: { readonly ignoreUnknownKeys?: boolean } = {}): ManagedPublicPolicy | null {
+export function parseManagedPublicPolicy(input: unknown, parentOrigin: string,
+  options: { readonly ignoreUnknownKeys?: boolean; readonly studioAssetOrigin?: string | undefined } = {}): ManagedPublicPolicy | null {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
   const value = options.ignoreUnknownKeys ? Object.fromEntries(["frameOrigins", "resourceOrigins", "ga4MeasurementId", "seo", "forms"]
     .filter((key) => Object.hasOwn(input, key)).map((key) => [key, (input as Record<string, unknown>)[key]])) : input;
@@ -39,8 +40,11 @@ export function parseManagedPublicPolicy(input: unknown, parentOrigin: string, o
   if (ga4MeasurementId !== undefined && ga4MeasurementId !== seo.ga4MeasurementId) return null;
   for (const image of [seo.defaultOgImage, seo.favicon]) {
     if (image && /^https:\/\//iu.test(image) && new URL(image).origin !== parentOrigin && !resourceOrigins.includes(new URL(image).origin)) {
-      // 画像で選んだファビコンは Studio 素材の配信 URL（共有の公開 origin）。この Site の素材かどうかは公開のときに素材の参照として確かめる（#708 の 3）。
-      if (image === seo.favicon && isStudioAssetDeliveryUrl(image)) continue;
+      // 画像で選んだファビコンは Studio 素材の配信 URL（#708 の 3）。書込みでは共有の公開 origin（studioAssetOrigin）と完全一致だけを受ける。
+      // 保存済みの設定と manifest の写しは書込みで確かめた値なので、配信のパスの形だけを見る。どちらでも、公開ではこの Site の素材として
+      // 引けた URL だけを <link rel="icon"> と CSP に出す（planManagedPublicRender の siteFavicon）。
+      const assetOrigin = options.ignoreUnknownKeys ? new URL(image).origin : options.studioAssetOrigin;
+      if (image === seo.favicon && assetOrigin && isStudioAssetDeliveryUrl(image, assetOrigin)) continue;
       return null;
     }
   }

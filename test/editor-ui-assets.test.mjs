@@ -794,8 +794,18 @@ test("staff upload an image, set its alt, replace a page image, save the draft a
 const night = { id: "night", name: "夜の海.avif", mimeType: "image/avif", bytes: 1024, width: 1200, height: 630, alt: "夜の海", src: "/media/night.avif", thumbnailUrl: "/media/night.avif" };
 const coverFrame = (root) => root.querySelector(".e-cover-frame");
 const coverRemove = (root) => root.querySelector(".e-cover-remove") ?? undefined;
+test("a library whose images need sign-in to view offers no favicon picker and keeps the URL field (#708)", async () => {
+  // 鎌倉の素材ライブラリのように、thumbnailUrl が認証付きのプレビューなら、公開 HTML に保存しないよう画像では選ばせない。
+  const app = await setup({ adapter: pageHost().adapter, assets: createMemoryAssetLibrary({ siteId: "demo", seed: [garden] }) });
+  try {
+    const page = await panel("ページ");
+    assert.equal(page.querySelector('[role="group"][aria-label="ファビコン"]'), null);
+    assert.ok(inputIn(page, "ファビコン URL"));
+  } finally { await app.cleanup(); }
+});
+
 test("staff choose the page favicon as an image and it is saved as the image's public URL (#708)", async () => {
-  const host = pageHost(), library = createMemoryAssetLibrary({ siteId: "demo", seed: [garden, night] });
+  const host = pageHost(), library = { ...createMemoryAssetLibrary({ siteId: "demo", seed: [garden, night] }), publicThumbnailUrls: true };
   const app = await setup({ adapter: host.adapter, assets: library });
   try {
     let page = await panel("ページ");

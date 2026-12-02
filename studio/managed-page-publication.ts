@@ -293,7 +293,9 @@ export async function renderManagedPage(input: {
   // Validate the document path before projecting canonical and OpenGraph URLs onto the shared prefix.
   const resolved = resolvePageMetadata({ document: rendered, domain: origin, path, visibility: "public", assets: plan.assets });
   const publicUrl = `${origin}${publicPath}`;
-  const metadata = managedSiteMetadata(resolved, policy.seo, siteName, origin, prefix, publicUrl, forceNoindex);
+  // サイトの favicon は、公開を許した URL（plan.siteFavicon）だけを出す。CSP の画像と同じ判定にそろえる。
+  const { favicon: _siteFavicon, ...seo } = policy.seo;
+  const metadata = managedSiteMetadata(resolved, plan.siteFavicon ? { ...seo, favicon: plan.siteFavicon } : seo, siteName, origin, prefix, publicUrl, forceNoindex);
   // 書体はサイト共通の版付き CSS にまとめ、使うページだけが <link> で読む（HTML の大きさに含めない）。
   const siteFonts = await managedFontStylesheet(input.siteStyles, policy.resourceOrigins);
   const pageFonts = siteFonts ? managedFontsForPage(rendered, input.siteStyles, siteFonts) : { sources: [], inlineCss: "", external: false };
