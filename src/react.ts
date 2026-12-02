@@ -184,11 +184,13 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
     const canvasStyle = hasCanvasVariables ? canvasVariables as CSSProperties : undefined;
     const withCanvasStyle = (style?: CSSProperties) => hasCanvasVariables ? { ...style, ...canvasVariables } as CSSProperties : style;
     if (node.type === "component") {
+      // 公開の背景画像の遅延読み込みの目印は、コンポーネントの包みに付ける。
+      const lazyBackground = imageHints?.[node.id]?.lazyBackground ? { "data-nw-lazy-bg": "" } : {};
       const candidates = hostViews.filter((view) => view.block === node.block);
       const definition = blocks[node.block]!;
       if (candidates.length && hostViewMode !== "off" && (hostViewMode === "prefer" || !definition?.component)) {
         const view = candidates.find((candidate) => sitePresentationHostViewKey(candidate.block, candidate.props) === sitePresentationHostViewKey(node.block, node.props));
-        if (view) return createElement("div", { key: node.id, "data-nw-node": node.id, ...owned(node.id), "data-nw-block": node.block, "data-nw-host-view": view.id, ...(canvasStyle ? { style: canvasStyle } : {}) },
+        if (view) return createElement("div", { key: node.id, "data-nw-node": node.id, ...owned(node.id), ...lazyBackground, "data-nw-block": node.block, "data-nw-host-view": view.id, ...(canvasStyle ? { style: canvasStyle } : {}) },
           createElement(PageRenderer, { document: view.document, assets, missingAssets, hostViewBinding: view, hostViewMode: "off", overlayBindings, ...(links ? { links } : {}), ...(externalFramePolicy ? { externalFramePolicy } : {}), ...(blankEmbeds ? { blankEmbeds } : {}), ...(canvas ? { canvas } : {}) }));
         if (!canvas) throw new Error(`Registered host view is missing for block props: ${node.block}`);
       }
@@ -197,11 +199,16 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
         throw new Error(`Registered block has no React component: ${node.block}`);
       }
       // 枠の属性や style をブロックの props へ混ぜない。
-      return createElement("div", { key: node.id, "data-nw-node": node.id, ...owned(node.id), "data-nw-block": node.block, ...(canvasStyle ? { style: canvasStyle } : {}) }, createElement(definition.component, node.props));
+      return createElement("div", { key: node.id, "data-nw-node": node.id, ...owned(node.id), ...lazyBackground, "data-nw-block": node.block, ...(canvasStyle ? { style: canvasStyle } : {}) }, createElement(definition.component, node.props));
     }
     const attrs = { ...node.attrs };
-    // 公開の画像の候補と読み込み方。picture の source には候補（srcSet・sizes）だけが入る。
-    if ((node.tag === "img" || node.tag === "source") && imageHints?.[node.id]) Object.assign(attrs, imageHints[node.id]);
+    if (imageHints?.[node.id]) {
+      const { lazyBackground, ...hints } = imageHints[node.id]!;
+      // 公開の画像の候補と読み込み方。picture の source には候補（srcSet・sizes）だけが入る。
+      if (node.tag === "img" || node.tag === "source") Object.assign(attrs, hints);
+      // 背景画像の遅延読み込みの目印。公開の head の script が、画面に近づいたら外す。
+      if (lazyBackground) attrs["data-nw-lazy-bg"] = "";
+    }
     if (hasCanvasVariables) Object.assign(attrs, { style: withCanvasStyle((node.attrs as Record<string, unknown> | undefined)?.style as CSSProperties) });
     if (links && typeof attrs.href === "string") attrs.href = resolvePageLink(attrs.href, links);
     if (typeof attrs.autocomplete === "string") { attrs.autoComplete = attrs.autocomplete; delete attrs.autocomplete; }

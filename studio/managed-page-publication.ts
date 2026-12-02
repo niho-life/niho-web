@@ -313,7 +313,7 @@ export async function renderManagedPage(input: {
     ...(metadata.description ? { description: metadata.description } : {}),
     ...(metadata.openGraph.image ? { image: metadata.openGraph.image.url } : {}), ...(input.cmsArticle ? { article: input.cmsArticle } : {}) } : undefined;
   const frameOverlays = input.siteStyles?.frame?.[rendered.locale]?.overlays ?? [];
-  const head = renderPageHead(metadata) + alternates + managedVerificationTags(policy.seo)
+  const head = renderPageHead(metadata) + plan.preloads + alternates + managedVerificationTags(policy.seo)
     + managedStructuredData(rendered, publicUrl, origin, prefix, siteName, policy.seo, detail, breadcrumb, localizedPathIdentity(rendered.locale, alternatePath) === "/");
   const renderOptions = { blankEmbeds: createBlankEmbedRegistry({ parentOrigin: origin, entries: [], frameOrigins: policy.frameOrigins }), assets: plan.assets,
     imageHints: plan.imageHints,
@@ -327,7 +327,7 @@ export async function renderManagedPage(input: {
   // 編集画面のキャンバスと同じく body の余白は 0。枠のあるページは移行元と同じ reset で描く。
   const scope = `[data-nw-scope="${pageScope(rendered)}"]`;
   const publicCss = "body{margin:0}" + (hasFrame ? presentationResetCss(scope) : presentationDisclosureCss(scope))
-    + presentationRichTextCss(scope, input.richTextNodeIds ?? []);
+    + presentationRichTextCss(scope, input.richTextNodeIds ?? []) + plan.css;
   // 外部の書体 CSS は本文の後で読み、最初の描画を止めない（swap の書体は届いた後に差し替わる）。
   // font-display:block の定義（アイコン）だけは head に書き、代替書体で合字の名前などが見えないようにする。
   // 版の無い /_niho/fonts.css へ切り替えるのは、それを返す公開 Worker を配備した後（切り戻した Worker でも配信できるように）。

@@ -81,6 +81,8 @@ export type PublicImageRenderHints = {
   srcSet?: string;
   /** 表示幅の見込み。遅延読み込みの画像は "auto, …"（ブラウザが実際の表示幅で選ぶ）。 */
   sizes?: string;
+  /** 背景画像を、画面に近づくまで読まない（公開の head の script が外す data-nw-lazy-bg を付ける）。 */
+  lazyBackground?: true;
   fetchPriority?: "high";
   loading?: "lazy";
   decoding?: "async";
