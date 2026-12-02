@@ -784,6 +784,22 @@ testWithD1("published page permits only approved embeds and serves NIHO connecti
   const analyticsScript = /<script>([^<]+)<\/script>/u.exec(html)[1];
   assert.ok(csp.includes(`'sha256-${createHash("sha256").update(analyticsScript).digest("base64")}'`));
   assert.ok(html.includes(`www.googletagmanager.com/gtag/js?id=${measurementId}`));
+  // gtag.js は HTML に script 要素として書かず、load の後に1回だけ足す。config は先に1回だけ積む。
+  assert.doesNotMatch(html, /<script[^>]+src="https:\/\/www\.googletagmanager\.com/u);
+  const tagDom = new JSDOM("<!doctype html><html><head></head><body></body></html>", { runScripts: "outside-only" });
+  const gtagScripts = () => [...tagDom.window.document.querySelectorAll("script[src]")].map((script) => script.src);
+  tagDom.window.eval(analyticsScript);
+  if (tagDom.window.document.readyState !== "complete") {
+    assert.deepEqual(gtagScripts(), [], "gtag.js is not requested before the load event");
+    await new Promise((resolve) => tagDom.window.addEventListener("load", resolve, { once: true }));
+  }
+  await new Promise((resolve) => tagDom.window.setTimeout(resolve, 10));
+  assert.deepEqual(gtagScripts(), [`https://www.googletagmanager.com/gtag/js?id=${measurementId}`]);
+  tagDom.window.dispatchEvent(new tagDom.window.Event("load"));
+  await new Promise((resolve) => tagDom.window.setTimeout(resolve, 10));
+  assert.equal(gtagScripts().length, 1, "a second load event does not add gtag.js again");
+  assert.deepEqual([...tagDom.window.dataLayer].filter((entry) => entry[0] === "config").map((entry) => entry[1]), [measurementId]);
+  tagDom.window.close();
   const resolved = await publicFetch(resolvePath);
   assert.equal(resolved.headers.get("Cache-Control"), "no-store");
   assert.deepEqual(await body(resolved, 200), { src });
