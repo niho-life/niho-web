@@ -630,9 +630,10 @@ async function localizationReleaseOperation(store: CmsStore, site: Site, operati
       const identity = parseCmsLocalizationItemKey(body.itemKey), itemKey = cmsItemKey(identity);
       const updatedItemKey = cmsLocalizationItemKey(identity.collectionId, identity.itemId);
       const sourceSnapshot = await currentSnapshot(store, site);
-      if (!sourceSnapshot || sourceSnapshot.locale !== site.state.locale) return conflict();
-      const sourcePin = sourceSnapshot.items.find((pin) => cmsItemKey(pin) === itemKey);
-      if (!sourcePin) return notFound();
+      if (sourceSnapshot && sourceSnapshot.locale !== site.state.locale) return conflict();
+      // 原文の言語でまだ公開していない項目（サイトに公開版が1つも無いときも）は 404。GUI は「先に日本語を公開」と案内する。
+      const sourcePin = sourceSnapshot?.items.find((pin) => cmsItemKey(pin) === itemKey);
+      if (!sourceSnapshot || !sourcePin) return notFound();
       const sourceItem = await store.item(site.siteId, site.state.locale, sourcePin);
       const collection = await collectCmsLocalizationUnits(site.state.schema, sourceItem, targetLocale, STUDIO_CMS_LOCALIZATION_OPTIONS);
       const overlay = await cmsLocalizationOverlay(store, site, collection), status = cmsLocalizationStatus(overlay, collection);

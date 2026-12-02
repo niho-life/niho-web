@@ -3266,6 +3266,18 @@ testWithD1("Studio-native CMS image fields choose from the asset library and kee
   assert.equal(picks, 2);
 });
 
+testWithD1("Studio CMS English item publish asks for the Japanese release first, even before any release exists (#678)", async (t) => {
+  const h = await fixture(t, { cms: true }), site = await cmsSite(h, "english-before-japanese");
+  const { schemaRevision } = await site.read("cms.schema.read");
+  const draft = await saveDraft(site, await createDraft(site, schemaRevision), "Unpublished", "unpublished");
+  const itemKey = cmsLocalizationItemKey("posts", draft.itemId);
+  assert.equal((await site.post("cms.localization.release.plan", { itemKey })).status, 404,
+    "with no Japanese release at all, the item is reported as not published (not a retryable conflict)");
+  const plan = await releasePlan(site, schemaRevision, null, [await saveDraft(site, await createDraft(site, schemaRevision), "Other", "other")]);
+  await site.read("cms.release.apply", plan);
+  assert.equal((await site.post("cms.localization.release.plan", { itemKey })).status, 404, "an item missing from the Japanese release is also 404");
+});
+
 testWithD1("Studio CMS public routes preserve uppercase slug segments", async (t) => {
   const h = await fixture(t, { cms: true }), site = await cmsSite(h, "uppercase-cms-route");
   const { schemaRevision } = await site.read("cms.schema.read");
