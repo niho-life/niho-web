@@ -21,6 +21,8 @@ const BASELINE: readonly (readonly [number, number])[] = [[0x20, 0x7e], [0x3000,
 const LEASE_SECONDS = 600;
 const MAX_SOURCE_BYTES = 40 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 30_000;
+/** 作り直しの処理の版。処理を直したら上げ、前の版で失敗した組も、配備の後の公開でもう一度作る。 */
+const REBUILD_VERSION = 2;
 
 async function sha256Hex(bytes: Uint8Array | string): Promise<string> {
   const data = typeof bytes === "string" ? new TextEncoder().encode(bytes) : new Uint8Array(bytes);
@@ -122,7 +124,7 @@ async function rebuildOnce(store: CmsStore, siteId: string, manifestKey: string 
 
   // 失敗の記録は、取得できるかを左右する設定（URL・許可 origin）も含めて見分ける。直せば作り直す。
   const allowed = [...new Set(manifest.publicPolicy?.resourceOrigins ?? [])].sort();
-  const failedKey = await sha256Hex(JSON.stringify([allowed, stale.map(([family, face]) => [family, face.subsetFrom!.url, face.subsetFrom!.sha256,
+  const failedKey = await sha256Hex(JSON.stringify([REBUILD_VERSION, allowed, stale.map(([family, face]) => [family, face.subsetFrom!.url, face.subsetFrom!.sha256,
     face.weight ?? null, face.style ?? null, face.display ?? null, wanted.get(family)])]));
   const [lease] = await store.db.batch([store.db.prepare(`INSERT INTO managed_font_subset_builds (site_id, lease_until, updated_at) VALUES (?1, ?2, ?3)
     ON CONFLICT(site_id) DO UPDATE SET lease_until = excluded.lease_until, updated_at = excluded.updated_at
@@ -171,7 +173,12 @@ async function fetchSource(face: SiteFontFace, allowed: ReadonlySet<string>, fet
   const { url, sha256 } = face.subsetFrom!;
   const parsed = new URL(url);
   if (parsed.protocol !== "https:" || !allowed.has(parsed.origin)) throw new Error(`元の書体の origin が公開設定で許可されていません: ${parsed.origin}`);
-  const response = await fetcher(parsed.href, { redirect: "error", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+  // Workers の fetch は redirect: "error" を使えない（compatibility flag が要る）。manual で受け、転送は失敗にする。
+  const response = await fetcher(parsed.href, { redirect: "manual", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+  if (response.type === "opaqueredirect" || response.status >= 300 && response.status < 400) {
+    await response.body?.cancel();
+    throw new Error(`元の書体の URL が転送されました: ${response.status}`);
+  }
   if (!response.ok) throw new Error(`元の書体を読めません: ${response.status}`);
   // 上限を超える応答は、全部を読む前に止める（Worker のメモリを使い切らない）。
   const declared = Number(response.headers.get("content-length") ?? "0");

@@ -6522,7 +6522,7 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     return { woff2: new Uint8Array([0x77, 0x4f, 0x46, 0x32, requested.length]), codepoints: wanted.filter((code) => code < 0x3000) };
   });
   t.after(() => registerFontSubsetter(undefined));
-  const sourceFetch = async (url, init) => { fetched.push(String(url)); assert.equal(init.redirect, "error"); return new Response(source); };
+  const sourceFetch = async (url, init) => { fetched.push(String(url)); assert.equal(init.redirect, "manual"); return new Response(source); };
   // 公開の commit の後に（afterPublish）、応答を待たせず waitUntil で作り直す。
   const scheduled = [], certsFetch = globalThis.fetch;
   globalThis.fetch = (url, init) => String(url) === sourceUrl ? sourceFetch(url, init) : certsFetch(url, init);
@@ -6557,6 +6557,10 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
   await editFonts([...fonts, { ...subsetFace, subsetFrom: { url: `${sourceUrl}?v=2`, sha256: "f".repeat(64) } }]);
   assert.equal(await rebuildManagedFontSubsets(store, site.siteId, { fetch: sourceFetch }), "failed");
   assert.equal(fetched.length, 3, "a corrected URL is fetched again");
+  // 転送する URL は失敗にする（Workers の fetch は redirect: "error" を使えないので manual で受ける）。
+  await editFonts([...fonts, { ...subsetFace, subsetFrom: { url: `${sourceUrl}?v=moved`, sha256: "d".repeat(64) } }]);
+  assert.equal(await rebuildManagedFontSubsets(store, site.siteId, { fetch: async () => new Response(null, { status: 302, headers: { Location: "https://elsewhere.example/x.ttf" } }) }), "failed");
+  assert.match(h.sqlite.prepare("SELECT last_error FROM managed_font_subset_builds WHERE site_id = ?").get(site.siteId).last_error, /転送/u);
   // 上限を超える元の書体は、全部を読む前に止める。
   await editFonts([...fonts, { ...subsetFace, subsetFrom: { url: `${sourceUrl}?v=3`, sha256: "e".repeat(64) } }]);
   let pulled = 0;
