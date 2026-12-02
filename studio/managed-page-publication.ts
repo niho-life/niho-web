@@ -14,12 +14,13 @@ import { emptyManagedPublicPolicy, managedBlockContracts, parseManagedPublicPoli
 import { readPageSource, type PageSourceRow } from "./managed-page-source.js";
 import { managedPublicBlocks, planManagedPublicRender, resolvePublishedEmbeds } from "./managed-public-policy.js";
 import { readManagedPublishedSiteStyles, readManagedSiteStyles, siteStylesForPublication } from "./managed-site-styles.js";
-import { kamakuraImageUrl } from "./kamakura-public-images.js";
+import { kamakuraOgImageUrl } from "./kamakura-public-images.js";
 import { loadPublishedSiteManifest, preparePublishedSiteBatch, type PublishedRouteInput } from "./managed-publication.js";
 import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { inspectManagedHtmlSeo } from "../src/managed-html-seo-checks.js";
+import { localizeSiteLinks, localizedPathIdentity } from "./managed-locale-links.js";
 import { presentationDisclosureCss, presentationOverlayCss, presentationResetCss } from "../src/presentation.js";
-import { managedPublicIconFonts } from "./managed-public-icon-fonts.js";
+import { managedPublicFonts } from "./managed-public-fonts.js";
 import type { EditorReleaseWarning } from "../src/editor-types.js";
 import { DocumentValidationError } from "../src/validation-utils.js";
 import type { ManagedD1 } from "./managed-sites.js";
@@ -94,23 +95,24 @@ function faqSchemaEntities(nodes: readonly PageNode[]): Record<string, unknown>[
   return entities;
 }
 
-function managedSeoImageUrl(value: string, origin: string, prefix: string): string {
-  const source = /^https:\/\//iu.test(value) ? value
+function managedSeoUrl(value: string, origin: string, prefix: string): string {
+  return /^https:\/\//iu.test(value) ? value
     : `${origin}${prefix && value.startsWith("/") && value !== prefix && !value.startsWith(`${prefix}/`) ? `${prefix}${value}` : value}`;
-  return kamakuraImageUrl(source, 1200);
 }
 
 function managedSiteMetadata(metadata: PageMetadata, seo: ManagedSiteSeoSettings, fallbackSiteName: string, origin: string, prefix: string,
   publicUrl: string, forceNoindex = false): PageMetadata {
   const siteName = seo.siteName ?? fallbackSiteName;
   const description = metadata.description ?? seo.description ?? metadata.openGraph.description;
-  const image = metadata.openGraph.image ?? (seo.defaultOgImage ? { url: managedSeoImageUrl(seo.defaultOgImage, origin, prefix), alt: siteName } : undefined);
+  const image = metadata.openGraph.image ?? (seo.defaultOgImage ? { url: kamakuraOgImageUrl(managedSeoUrl(seo.defaultOgImage, origin, prefix)), alt: siteName } : undefined);
+  const icon = metadata.icon ?? (seo.favicon ? managedSeoUrl(seo.favicon, origin, prefix) : undefined);
   const noindex = forceNoindex || seo.robotsPolicy === "noindex" || metadata.robots === "noindex, nofollow";
   const { canonical, ...withoutCanonical } = metadata;
   return {
     ...withoutCanonical,
     ...(noindex ? {} : canonical ? { canonical: publicUrl } : {}),
     ...(description ? { description } : {}),
+    ...(icon ? { icon } : {}),
     robots: noindex ? "noindex, nofollow" : "index, follow",
     openGraph: { ...metadata.openGraph, ...(description ? { description } : {}), siteName, url: publicUrl, ...(image ? { image } : {}) }
   };
@@ -196,11 +198,6 @@ function managedStructuredData(document: PageDocument, publicUrl: string, origin
     .replaceAll("<", "\\u003c").replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029")}</script>`;
 }
 
-export function localizedPathIdentity(locale: string, path: string): string {
-  const localePrefix = `/${locale.split("-")[0]!.toLowerCase()}`;
-  return path === localePrefix ? "/" : path.startsWith(`${localePrefix}/`) ? path.slice(localePrefix.length) : path;
-}
-
 export type ManagedPageAlternate = { readonly pageId: string; readonly locale: string; readonly path: string; readonly noindex?: boolean; readonly title?: string };
 
 async function managedPageHreflang(db: ManagedD1, siteId: string, locale: string, path: string, origin: string, prefix: string,
@@ -269,13 +266,15 @@ export async function renderManagedPage(input: {
   readonly imageResizeOrigin?: string | undefined;
 }) {
   const { db, store, document, policy, origin, prefix, path, alternatePath, publicPath, siteName, embeds, forceNoindex } = input;
-  const plan = planManagedPublicRender(prefixedDocument(document, prefix, input.siteStyles), policy, origin, embeds, input.assets, input.imageResizeOrigin);
+  // 同じ Site のリンクと言語切替を、このページの言語の公開ページへ合わせてから接頭辞を付ける。
+  const localized = input.alternatePages ? localizeSiteLinks(document, { path: alternatePath, origin, routes: input.alternatePages }) : document;
+  const plan = planManagedPublicRender(prefixedDocument(localized, prefix, input.siteStyles), policy, origin, embeds, input.assets, input.imageResizeOrigin);
   const rendered = plan.document;
   // Validate the document path before projecting canonical and OpenGraph URLs onto the shared prefix.
   const resolved = resolvePageMetadata({ document: rendered, domain: origin, path, visibility: "public", assets: plan.assets });
   const publicUrl = `${origin}${publicPath}`;
   const metadata = managedSiteMetadata(resolved, policy.seo, siteName, origin, prefix, publicUrl, forceNoindex);
-  const iconFonts = managedPublicIconFonts(rendered, input.siteStyles);
+  const fonts = managedPublicFonts(rendered, input.siteStyles, policy.resourceOrigins);
   const hasFrame = !!input.siteStyles?.frame?.[rendered.locale] && !rendered.meta?.withoutSiteFrame;
   const [serverRenderer, frameRenderer, alternates, runtime] = await Promise.all([
     import("../src/server.js"),
@@ -283,7 +282,7 @@ export async function renderManagedPage(input: {
     managedPageHreflang(db, document.siteId, document.locale, alternatePath, origin, prefix,
       metadata.robots === "noindex, nofollow", store, input.includeCandidate ? document : undefined,
       input.alternatePages, input.replacedPages),
-    plan.head(policy.seo.ga4MeasurementId, iconFonts.sources)
+    plan.head(policy.seo.ga4MeasurementId, fonts.sources)
   ]);
   const breadcrumb = input.breadcrumbPages ? managedBreadcrumb({ locale: rendered.locale, path: alternatePath, origin, prefix,
     siteName: policy.seo.siteName ?? siteName, pages: input.breadcrumbPages, keepNoindex: policy.seo.robotsPolicy === "noindex",
@@ -305,7 +304,7 @@ export async function renderManagedPage(input: {
   const frameOverlayStyle = frameOverlays.length ? `<style>${presentationOverlayCss("[data-nw-frame]")}</style>` : "";
   // 編集画面のキャンバスと同じく body の余白は 0。枠のあるページは移行元と同じ reset で描く。
   const scope = `[data-nw-scope="${pageScope(rendered)}"]`;
-  const publicCss = "body{margin:0}" + (hasFrame ? presentationResetCss(scope) : presentationDisclosureCss(scope)) + iconFonts.css;
+  const publicCss = "body{margin:0}" + (hasFrame ? presentationResetCss(scope) : presentationDisclosureCss(scope)) + fonts.css;
   const publicStyle = `<style>${publicCss}</style>`;
   const html = `<!doctype html><html lang="${escapeAttribute(rendered.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${PUBLIC_SYSTEM_FONT_STYLE}${publicStyle}${head}${frameOverlayStyle}${runtime.scripts}</head><body>${body}</body></html>`;
   return { html, contentSecurityPolicy: runtime.csp, metadata, document: rendered };
