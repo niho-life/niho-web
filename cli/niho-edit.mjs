@@ -26,6 +26,8 @@ import { capturePagePreview } from "./page-preview.mjs";
 import { NIHO_EDIT_USAGE as USAGE } from "./niho-edit-usage.mjs";
 
 const MAX_INPUT_BYTES = 4 * 1024 * 1024;
+// サイト全体を作り直す公開（publish --site・--all・styles publish）は、同じ時間まで待つ。
+const SITE_PUBLISH_TIMEOUT_MS = 60_000;
 const MAX_PAGE_CHANGE_BYTES = 16 * 1024;
 const MAX_ASSET_UPLOAD_BYTES = 50 * 1024 * 1024;
 /** Studio 内サイトの画像ライブラリ（assets.upload）。サーバーの上限と同じ。 */
@@ -831,7 +833,7 @@ async function main() {
         let result;
         for (let attempt = 0; attempt < 3; attempt++) {
           const pending = await apiCall(() => client.readPublicationChanges(AbortSignal.timeout(30_000)));
-          result = await apiCall(() => client.publishSiteNow(pending.version, scope, AbortSignal.timeout(60_000)));
+          result = await apiCall(() => client.publishSiteNow(pending.version, scope, AbortSignal.timeout(SITE_PUBLISH_TIMEOUT_MS)));
           recordServerElapsed(result);
           if (result.status !== "conflict") return result;
           if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 150 * (attempt + 1)));
@@ -865,7 +867,7 @@ async function main() {
     let result;
     try {
       const pending = await apiCall(() => client.readPublicationChanges(AbortSignal.timeout(30_000)));
-      result = await apiCall(() => client.publishSiteNow(pending.version, scope, AbortSignal.timeout(60_000)));
+      result = await apiCall(() => client.publishSiteNow(pending.version, scope, AbortSignal.timeout(SITE_PUBLISH_TIMEOUT_MS)));
     } catch (error) {
       emit({ error: error instanceof CliError ? error.code : "unexpected_error",
         elapsedMs: Math.max(0, Math.round(performance.now() - startedAt)) },
@@ -1040,14 +1042,14 @@ async function main() {
   if (command === "styles") {
     assertCommandOptions(values, pageId === "read" ? [] : ["json"]);
     if (!["read", "edit", "publish"].includes(pageId) || extra.length) throw new CliError("invalid_arguments");
-    const signal = AbortSignal.timeout(30_000);
     if (pageId === "read") {
-      process.stdout.write(`${JSON.stringify(await apiCall(() => client.readSiteStyles(signal)))}\n`); return;
+      process.stdout.write(`${JSON.stringify(await apiCall(() => client.readSiteStyles(AbortSignal.timeout(30_000))))}\n`); return;
     }
     const input = await inputPageManagementJson(values.json, MAX_INPUT_BYTES);
-    const result = pageId === "edit"
-      ? await apiCall(() => client.editSiteStyles(input, signal))
-      : await apiCall(() => client.publishSiteStyles(input, signal));
+    let result;
+    if (pageId === "edit") result = await apiCall(() => client.editSiteStyles(input, AbortSignal.timeout(30_000)));
+    // 公開はサイト全体を作り直すので、入力を読んだ後から publish --site と同じ時間を待つ（styles 用の discovery の GET 1回を含む）。
+    else result = await apiCall(() => client.publishSiteStyles(input, AbortSignal.timeout(SITE_PUBLISH_TIMEOUT_MS)));
     if (result.status === "conflict") { emit({ error: "version_conflict" }, 409, 1, `site.styles.${pageId}`); return; }
     emit(result, 200, result.status === "referenced" ? 1 : 0, `site.styles.${pageId}`); return;
   }

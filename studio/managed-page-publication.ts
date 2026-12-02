@@ -18,6 +18,7 @@ import { kamakuraOgImageUrl } from "./kamakura-public-images.js";
 import { loadPublishedSiteManifest, preparePublishedSiteBatch, type PublishedRouteInput } from "./managed-publication.js";
 import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { inspectManagedHtmlSeo } from "../src/managed-html-seo-checks.js";
+import { localizeSiteLinks, localizedPathIdentity } from "./managed-locale-links.js";
 import { presentationDisclosureCss, presentationOverlayCss, presentationResetCss } from "../src/presentation.js";
 import { managedPublicFonts } from "./managed-public-fonts.js";
 import type { EditorReleaseWarning } from "../src/editor-types.js";
@@ -197,11 +198,6 @@ function managedStructuredData(document: PageDocument, publicUrl: string, origin
     .replaceAll("<", "\\u003c").replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029")}</script>`;
 }
 
-export function localizedPathIdentity(locale: string, path: string): string {
-  const localePrefix = `/${locale.split("-")[0]!.toLowerCase()}`;
-  return path === localePrefix ? "/" : path.startsWith(`${localePrefix}/`) ? path.slice(localePrefix.length) : path;
-}
-
 export type ManagedPageAlternate = { readonly pageId: string; readonly locale: string; readonly path: string; readonly noindex?: boolean; readonly title?: string };
 
 async function managedPageHreflang(db: ManagedD1, siteId: string, locale: string, path: string, origin: string, prefix: string,
@@ -270,7 +266,9 @@ export async function renderManagedPage(input: {
   readonly imageResizeOrigin?: string | undefined;
 }) {
   const { db, store, document, policy, origin, prefix, path, alternatePath, publicPath, siteName, embeds, forceNoindex } = input;
-  const plan = planManagedPublicRender(prefixedDocument(document, prefix, input.siteStyles), policy, origin, embeds, input.assets, input.imageResizeOrigin);
+  // 同じ Site のリンクと言語切替を、このページの言語の公開ページへ合わせてから接頭辞を付ける。
+  const localized = input.alternatePages ? localizeSiteLinks(document, { path: alternatePath, origin, routes: input.alternatePages }) : document;
+  const plan = planManagedPublicRender(prefixedDocument(localized, prefix, input.siteStyles), policy, origin, embeds, input.assets, input.imageResizeOrigin);
   const rendered = plan.document;
   // Validate the document path before projecting canonical and OpenGraph URLs onto the shared prefix.
   const resolved = resolvePageMetadata({ document: rendered, domain: origin, path, visibility: "public", assets: plan.assets });
