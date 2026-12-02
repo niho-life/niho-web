@@ -8,7 +8,7 @@ import { composeSiteFrame } from "../src/site-frame.js";
 import { renderPageHead, resolvePageMetadata, validatePagePath, type PageMetadata } from "../src/pages.js";
 import type { CmsPublicAsset, CmsReleaseSnapshot } from "../src/cms-v2.js";
 import { matchesCmsPageDetailItem, resolveCmsPageBindings, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
-import { cmsRichTextProjection } from "./managed-cms-rich-text.js";
+import { cmsRichTextProjection, cmsRichTextText } from "./managed-cms-rich-text.js";
 import type { CmsStore } from "./managed-cms-store.js";
 import { emptyManagedPublicPolicy, managedBlockContracts, parseManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { readPageSource, type PageSourceRow } from "./managed-page-source.js";
@@ -426,6 +426,8 @@ export async function prepareManagedPagePublicationBatch(input: {
   readonly additionalRoutes?: (pages: ManagedBreadcrumbPages) => AsyncIterable<PublishedRouteInput>;
   readonly additionalPages?: readonly ManagedBreadcrumbPage[];
   readonly redirects?: readonly ManagedSiteRedirect[];
+  /** この公開で使った言語ごとの CMS release。省略すると前回の公開の値を引き継ぐ。 */
+  readonly cmsReleases?: Readonly<Record<string, string>>;
 }) {
   const { store, targets, publicUrl, publicPrefix } = input;
   const siteId = input.siteId ?? targets[0]?.siteId;
@@ -500,7 +502,7 @@ export async function prepareManagedPagePublicationBatch(input: {
           const projected = bindings && snapshot
             ? resolveCmsPageBindings(document, bindings, { schema: snapshot.schema, items: snapshot.items }, {
               blocks: managedBlockContracts, page: { siteStyles },
-              richText: cmsRichTextProjection({ released: true }),
+              richText: cmsRichTextProjection({ released: true }), richTextText: cmsRichTextText({ released: true }),
               ...(bindings.detail ? { detail: { slug: path.slice(target.path.length + 1) } } : {})
             })
             : document;
@@ -546,7 +548,7 @@ export async function prepareManagedPagePublicationBatch(input: {
       expectedVersion: state.version, currentManifestKey: state.manifest_key, replacePages: input.replacePages,
       ...(input.replaceAll ? { replaceAll: true } : {}),
       publicPolicyVersion: policyVersion, publicDomainVersion: domainVersion, publicPolicy: policy,
-      siteStylesVersion,
+      siteStylesVersion, ...(input.cmsReleases ? { cmsReleases: input.cmsReleases } : {}),
       ...(input.activePages ? { activePages: input.activePages } : {}), routes: routes(), redirects,
       siteName: policy.seo.siteName ?? siteName, siteDescription: policy.seo.description ?? "",
       robotsPolicy: policy.seo.robotsPolicy, publicBaseUrl: `${origin}${publicPrefix}` });
