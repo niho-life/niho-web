@@ -109,12 +109,16 @@ export function managedFontSourcesForPage(document: PageDocument, siteStyles: Si
 /** 公開物の横に置く、family ごとに描く字の記録の版。集め方を変えたら上げる。 */
 export const MANAGED_FONT_TEXT_VERSION = 1;
 export type ManagedFontText = { readonly v: typeof MANAGED_FONT_TEXT_VERSION; readonly families: Readonly<Record<string, string>> };
-export const managedFontTextKey = (htmlArtifactKey: string) => htmlArtifactKey.replace(/\.html$/u, ".font-text.json");
+/** 集め方の版をキーに含め、版を上げたら HTML が同じでも新しい記録を書く。 */
+export const managedFontTextKey = (htmlArtifactKey: string) => htmlArtifactKey.replace(/\.html$/u, `.font-text-v${MANAGED_FONT_TEXT_VERSION}.json`);
+/** 子ではなく属性で画面に出る字（入力欄の placeholder・value、option の label、読めない画像の alt）。 */
+const DISPLAYED_ATTRIBUTES = ["placeholder", "value", "label", "alt"] as const;
 
 /**
  * ページ（枠を含む、解決後の文書）で、サイトの fonts に定義した family ごとに描く字を集める（和文のサブセットを作る材料）。
  * family は親から継承し、ノードと文字スタイルの base に書体があれば継承を切る。幅ごとの書体はすべて数え、
- * family の並び（`Nunito, KS Maru L`）に含まれる family にも数える（多めに入れる側）。部品の props の文字列も入れる。
+ * family の並び（`Nunito, KS Maru L`）に含まれる family にも数える（多めに入れる側）。部品の props の文字列と、
+ * 画面に出る属性（placeholder・value・label・alt）の字も入れる。
  * 返り値は、小文字の family 名 → 字（code point 順、重複なし）。字が無い family は入れない。
  */
 export function managedFontText(document: PageDocument, siteStyles: SiteStyles | undefined): ManagedFontText | null {
@@ -144,7 +148,10 @@ export function managedFontText(document: PageDocument, siteStyles: SiteStyles |
       const base = style?.base?.fontFamily !== undefined ? [style.base.fontFamily]
         : textStyle?.base?.fontFamily !== undefined ? [textStyle.base.fontFamily, ...responsive(textStyle)] : undefined;
       const own = new Set([...(base ? names(base) : [...inherited, ...names(responsive(textStyle))]), ...names(responsive(style))]);
-      if (node.type === "element") visit(node.children, own);
+      if (node.type === "element") {
+        for (const name of DISPLAYED_ATTRIBUTES) { const value = node.attrs?.[name]; if (typeof value === "string") add(own, value); }
+        visit(node.children, own);
+      }
       else add(own, strings(node.props).join(""));
     }
   };

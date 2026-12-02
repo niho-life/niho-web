@@ -4882,14 +4882,15 @@ test("published font text follows inherited, text-style and per-width fonts of t
       element("title", [text("見出し"), element("inner", [text("中")])], { textStyle: "heading" }, "h1"),
       element("system", [text("端末")], { base: { fontFamily: "serif" } }),
       element("wide", [text("幅")], { base: { fontFamily: "serif" }, responsive: [{ minWidth: 768, declarations: { fontFamily: "KS Maru B" } }] }),
-      { type: "component", id: "card", block: "card", props: { label: "部品", count: 2 } }
+      { type: "component", id: "card", block: "card", props: { label: "部品", count: 2 } },
+      { type: "element", id: "search", tag: "input", attrs: { type: "search", placeholder: "検索", name: "q" }, children: [] }
     ], { base: { fontFamily: { token: "body" } } })
   ] };
   const result = managedFontText(document, siteStyles);
   assert.equal(result.v, 1);
   assert.deepEqual(Object.keys(result.families), ["ks maru b", "ks maru l", "nunito"]);
   const set = (value) => [...new Set(value)].sort((a, b) => a.codePointAt(0) - b.codePointAt(0)).join("");
-  assert.equal(result.families["ks maru l"], set("海と山部品"));
+  assert.equal(result.families["ks maru l"], set("海と山部品検索"));
   assert.equal(result.families["nunito"], result.families["ks maru l"]);
   assert.equal(result.families["ks maru b"], set("見出し中幅"));
   assert.equal(managedFontText(document, { ...siteStyles, fonts: [] }), null);
@@ -5007,12 +5008,12 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     // 和文のサブセットの材料として、family ごとに描く字を HTML の公開物の横に残す（枠の字を含む。配信はしない）。
     const manifestKey = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
     const route = JSON.parse(String(h.objects.get(manifestKey))).routes.find((entry) => entry.path === path);
-    const fontText = JSON.parse(String(h.objects.get(route.artifactKey.replace(/\.html$/u, ".font-text.json"))));
+    const fontText = JSON.parse(String(h.objects.get(route.artifactKey.replace(/\.html$/u, ".font-text-v1.json"))));
     assert.equal(fontText.v, 1);
     assert.deepEqual(Object.keys(fontText.families).sort(), ["font awesome 6 brands", "material icons"], path);
     assert.equal(fontText.families["material icons"], [...new Set("keyboard_arrow_right")].sort().join(""));
     assert.equal(fontText.families["font awesome 6 brands"], "\uf16d");
-    assert.equal((await lookup(route.artifactKey.replace(/^.*\/artifacts\//u, "/").replace(/\.html$/u, ".font-text.json"))).status, 404);
+    assert.equal((await lookup(route.artifactKey.replace(/^.*\/artifacts\//u, "/").replace(/\.html$/u, ".font-text-v1.json"))).status, 404);
     assert.deepEqual([...root.children].map((child) => child.getAttribute("data-nw-node")), ["nwframe-h-site-header", "nwframe-main", "nwframe-f-site-footer", "nwframe-o-0"]);
     assert.equal(root.hasAttribute("data-nw-frame"), true);
     assert.equal(root.querySelector("main")?.getAttribute("data-nw-node"), "nwframe-main");
