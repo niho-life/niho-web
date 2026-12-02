@@ -23,7 +23,7 @@ Kamakura の Studio GUI は editor snapshot profile から共通APIでページs
 | `pages.preview-intent` | POST | `/sites/{siteId}/operations/pages.preview-intent/{pageId}?locale={locale}` | `pages.read` | `{}` | `{ url, expiresAt }` |
 | `pages.release-plan` | POST | `/sites/{siteId}/operations/pages.release-plan/{pageId}?locale={locale}` | `pages.publish` | expected page versionとpublish/rollback action | `{ plan }` |
 | `pages.release` | POST | `/sites/{siteId}/operations/pages.release/{pageId}?locale={locale}` | `pages.publish` | plan、one-use confirmation token、UUID v4 operation ID | `{ status: "released", operationId, version, document }` |
-| `pages.publish` | POST | `/sites/{siteId}/operations/pages.publish/{pageId}?locale={locale}` | `pages.publish` | `{ expectedVersion, action: "publish" }` または `{ expectedVersion, action: "restore", revision }` | `{ status: "released", snapshot, url?, warnings? }` |
+| `pages.publish` | POST | `/sites/{siteId}/operations/pages.publish/{pageId}?locale={locale}` | `pages.publish` | `{ expectedVersion, action: "publish" }` または `{ expectedVersion, action: "restore", revision }` | `{ status: "released", snapshot, url?, warnings? }`。ホストが公開を止めたときは 422 `validation_failed` と `reason` |
 | `pages.release-set-plan` | POST | `/sites/{siteId}/operations/pages.release-set-plan` | `pages.publish` per target | `{ siteId, operationId, items: [{ target, expectedVersion, componentsVersion?, presentationVersion? }] }` (1–50 pages) | `{ plan }` |
 | `pages.release-set` | POST | `/sites/{siteId}/operations/pages.release-set` | `pages.publish` per target | the exact plan's site, operation ID, confirmation token and items | `{ status: "completed" | "publishing", operationId, items: [...] }` |
 | `pages.release-set-status` | GET | `/sites/{siteId}/operations/pages.release-set-status/{operationId}` | `pages.read` | site / operation ID | `{ status, operationId, ... }` |
@@ -316,7 +316,7 @@ Cookie認証を使うホストは、write requestのCSRF境界とCORSも自分�
 | `invalid_request` | 400 | path、query、JSON、PageDocument、確認・再開tokenが契約に合わない |
 | `method_not_allowed` | 405 | 操作に定義されていないmethod |
 | `not_found` | 404 | 対象または操作が存在しない |
-| `validation_failed` | 422 | ホストの値検証に失敗した。CMSでは `fields` に項目別の問題を含む |
+| `validation_failed` | 422 | ホストの値検証に失敗した。CMSでは `fields` に項目別の問題を含む。`pages.publish` では、公開を止めた理由（予約済みの URL との衝突など）を `reason` に含む |
 | `version_conflict` | 409 | expectedVersionが現行版と一致しない |
 | `host_contract_violation` | 502 | ホスト保存層の応答がこの契約に合わない |
 
