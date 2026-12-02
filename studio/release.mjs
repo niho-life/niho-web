@@ -87,8 +87,10 @@ export function readReleaseSettings(env) {
   });
   const clientId = requireValue(env, "STUDIO_SMOKE_ACCESS_CLIENT_ID", (value) => serviceClientId.test(value));
   const clientSecret = requireValue(env, "STUDIO_SMOKE_ACCESS_CLIENT_SECRET", (value) => /^[\x21-\x7e]{32,512}$/u.test(value));
+  // フォームの Turnstile の site key（公開値）。Studio の build が Worker に埋め込み、無いとフォームを含むページを公開しない（#731）。
+  const turnstileSiteKey = requireValue(env, "STUDIO_TURNSTILE_SITE_KEY", (value) => /^[0-9A-Za-z_-]{8,100}$/u.test(value));
   return { accountId, databaseId, studioOrigin, publicOrigin, previewOrigin, smokePublicOrigin, smokeCanonicalOrigin,
-    cpuLimitMs, accessIssuer, accessAudience, project, site, publicPath, clientId, clientSecret };
+    cpuLimitMs, accessIssuer, accessAudience, project, site, publicPath, clientId, clientSecret, turnstileSiteKey };
 }
 
 export function workerReleaseVersion(revision) {
@@ -159,22 +161,35 @@ export function registeredManagedSite(stdout) {
   return { slug, publishedPageCount, hasPublicationManifest: hasPublicationManifest === 1 };
 }
 
-function childEnv() {
-  const env = { ...process.env };
+function childEnv(source = process.env) {
+  const env = { ...source };
   for (const key of Object.keys(env)) {
     if (key.startsWith("STUDIO_") || key === "PUBLIC_SITES_ORIGIN" || key === "PUBLIC_SITES_PREVIEW_ORIGIN") delete env[key];
   }
   return env;
 }
 
-function buildAndTest() {
-  const env = childEnv();
+/**
+ * test・型検査・build に渡す環境変数。本番の設定（STUDIO_*・Cloudflare の資格情報）は渡さない。
+ * ただし build には、Worker に埋め込む公開値の Turnstile の site key だけを渡す。
+ */
+export function releaseTaskEnv(task, settings, source = process.env) {
+  const env = childEnv(source);
   delete env.CLOUDFLARE_ACCOUNT_ID;
   delete env.CLOUDFLARE_API_TOKEN;
+  if (task === "studio:build") env.STUDIO_TURNSTILE_SITE_KEY = settings.turnstileSiteKey;
+  return env;
+}
+
+function buildAndTest(settings) {
   for (const task of ["test", "studio:typecheck", "studio:build"]) {
     console.log(`npm run ${task}`);
-    const result = spawnSync("npm", ["run", task], { cwd: root, env, stdio: "inherit" });
+    const result = spawnSync("npm", ["run", task], { cwd: root, env: releaseTaskEnv(task, settings), stdio: "inherit" });
     if (result.status !== 0) throw new ReleaseError(`npm run ${task} が失敗しました。`);
+  }
+  // 埋め込みに失敗すると、配備は通ってもフォームを含むページの公開が止まる。配備の前に止める。
+  if (!readFileSync(join(studio, "dist", "worker.js"), "utf8").includes(JSON.stringify(settings.turnstileSiteKey))) {
+    throw new ReleaseError("Studio Worker の build に Turnstile の site key が入っていません。STUDIO_TURNSTILE_SITE_KEY を確認してください。");
   }
 }
 
@@ -304,7 +319,7 @@ async function release() {
   if (process.argv.length !== 2) throw new ReleaseError("studio:release には引数を渡さず、studio/README.md の環境変数を設定してください。");
   const settings = readReleaseSettings(process.env);
   const revision = currentGitRevision(), releaseVersion = workerReleaseVersion(revision);
-  buildAndTest();
+  buildAndTest(settings);
   const assets = buildAssets();
   const directory = mkdtempSync(join(tmpdir(), "niho-studio-release-"));
   let deployStarted = false;

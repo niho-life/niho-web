@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { build } from "esbuild";
-import { pendingMigrations, readReleaseSettings, registeredManagedSite, smokeStudio, workerReleaseVersion, writeConfig } from "../studio/release.mjs";
+import { pendingMigrations, readReleaseSettings, registeredManagedSite, releaseTaskEnv, smokeStudio, workerReleaseVersion, writeConfig } from "../studio/release.mjs";
 
 const env = {
   CLOUDFLARE_ACCOUNT_ID: "a".repeat(32),
@@ -18,7 +18,8 @@ const env = {
   STUDIO_SMOKE_SITE_ID: "site-fixture",
   STUDIO_SMOKE_PUBLIC_PATH: "/s/example/",
   STUDIO_SMOKE_ACCESS_CLIENT_ID: `${"c".repeat(32)}.access`,
-  STUDIO_SMOKE_ACCESS_CLIENT_SECRET: "e".repeat(64)
+  STUDIO_SMOKE_ACCESS_CLIENT_SECRET: "e".repeat(64),
+  STUDIO_TURNSTILE_SITE_KEY: "0x4AAAAAAA-fixture_key"
 };
 const capabilities = (siteId, ids = ["pages.read"]) => Response.json({ apiVersion: "v1", siteId, operations: ids.map((id) => ({ id })) });
 
@@ -55,6 +56,30 @@ test("release preflight rejects missing settings and unsuitable Access credentia
   assert.equal(readReleaseSettings({ ...env, STUDIO_WORKER_CPU_LIMIT_MS: "300000" }).cpuLimitMs, 300000);
   assert.equal(readReleaseSettings({ ...env, STUDIO_SMOKE_PUBLIC_ORIGIN: env.PUBLIC_SITES_PREVIEW_ORIGIN }).smokePublicOrigin, env.PUBLIC_SITES_PREVIEW_ORIGIN);
   assert.equal(readReleaseSettings({ ...env, STUDIO_SMOKE_CANONICAL_ORIGIN: env.PUBLIC_SITES_PREVIEW_ORIGIN }).smokeCanonicalOrigin, env.PUBLIC_SITES_PREVIEW_ORIGIN);
+});
+
+test("release requires the Turnstile site key and passes it only to the Studio build", () => {
+  // 鍵が無い・形が違うと、配備の前に止まる（値は出さない）。
+  assert.throws(() => readReleaseSettings({ ...env, STUDIO_TURNSTILE_SITE_KEY: undefined }), /STUDIO_TURNSTILE_SITE_KEY/u);
+  const invalid = "has space";
+  assert.throws(() => readReleaseSettings({ ...env, STUDIO_TURNSTILE_SITE_KEY: invalid }), (error) => {
+    assert.match(error.message, /STUDIO_TURNSTILE_SITE_KEY/u);
+    assert.ok(!error.message.includes(invalid));
+    return true;
+  });
+  const settings = readReleaseSettings(env);
+  assert.equal(settings.turnstileSiteKey, env.STUDIO_TURNSTILE_SITE_KEY);
+  const source = { ...env, CLOUDFLARE_API_TOKEN: "token", PATH: "/usr/bin" };
+  // 以前は STUDIO_* をまとめて消していたので、build に site key が渡らず、フォームを含むページを公開できなかった。
+  assert.equal(releaseTaskEnv("studio:build", settings, source).STUDIO_TURNSTILE_SITE_KEY, env.STUDIO_TURNSTILE_SITE_KEY);
+  for (const task of ["test", "studio:typecheck", "studio:build"]) {
+    const taskEnv = releaseTaskEnv(task, settings, source);
+    assert.equal(taskEnv.PATH, "/usr/bin");
+    for (const key of ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "STUDIO_DATABASE_ID", "STUDIO_SMOKE_ACCESS_CLIENT_SECRET", "PUBLIC_SITES_ORIGIN"]) {
+      assert.equal(Object.hasOwn(taskEnv, key), false, `${task} must not receive ${key}`);
+    }
+    if (task !== "studio:build") assert.equal(Object.hasOwn(taskEnv, "STUDIO_TURNSTILE_SITE_KEY"), false, `${task} does not need the site key`);
+  }
 });
 
 test("release version tag records the exact clean Git revision", () => {
