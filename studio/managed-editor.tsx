@@ -301,14 +301,21 @@ export function publicationChangeDetail(change: PublicationChange): string {
   const labels = change.kind === "page" ? PAGE_CHANGE_LABELS : CMS_CHANGE_LABELS;
   return [change.kind === "cms" ? "CMS の項目" : "", publicationLocaleLabel(change.locale), labels[change.reason] ?? "内容を変更"].filter(Boolean).join("・");
 }
+/** パスに当たるページ名。独自ドメインの無いサイトは共有配信の `/s/<slug>` が付くので、外して引き直す。 */
+export function publicationPageTitle(path: string, pages: readonly PublicationPageName[]): string | undefined {
+  const exact = pages.find((page) => page.path === path)?.title;
+  if (exact !== undefined) return exact;
+  const shared = /^\/s\/[^/]+(\/.*)?$/u.exec(path);
+  return shared ? pages.find((page) => page.path === (shared[1] || "/"))?.title : undefined;
+}
 /** 公開履歴の1件で変わった URL を、ページ名と CMS の項目の件数にまとめる（URL を並べない）。 */
 export function publicationHistorySummary(release: Pick<PublicationHistoryEntry, "changedPaths" | "changedPathCount">,
   pages: readonly PublicationPageName[]): string {
   if (release.changedPathCount === null) return "変更の記録がありません";
   if (release.changedPathCount === 0) return "変更なし";
-  const titles = new Map(pages.map(({ path, title }) => [path, title]));
-  const named = [...new Set((release.changedPaths ?? []).flatMap((path) => titles.get(path) ?? []))];
-  const others = release.changedPathCount - (release.changedPaths ?? []).filter((path) => titles.has(path)).length;
+  const titled = (release.changedPaths ?? []).map((path) => publicationPageTitle(path, pages));
+  const named = [...new Set(titled.flatMap((title) => title ?? []))];
+  const others = release.changedPathCount - titled.filter((title) => title !== undefined).length;
   const parts: string[] = [];
   if (named.length) parts.push(named.slice(0, 3).join("、") + (named.length > 3 ? ` ほか${named.length - 3}ページ` : ""));
   if (others > 0) parts.push(`${named.length ? "ほかに " : ""}CMS の項目など ${others}件`);
@@ -475,7 +482,7 @@ function ManagedPublicationPanel({ siteId, catalogPath, writes }: { readonly sit
   const pageTitle = (url: string) => {
     let path = url;
     try { path = new URL(url).pathname; } catch { /* URL でなければそのまま */ }
-    return pageNames.find((page) => page.path === path)?.title ?? path;
+    return publicationPageTitle(path, pageNames) ?? path;
   };
   return <details ref={panel} className="studio-publication-panel" onToggle={(event) => {
       if (!event.currentTarget.open) return;

@@ -8,7 +8,7 @@ const bundle = await build({
   entryPoints: [new URL("../studio/managed-editor.tsx", import.meta.url).pathname],
   bundle: true, format: "esm", platform: "node", target: "node22", write: false, logLevel: "silent"
 });
-const { createManagedEditorAdapter, notifyPublicationWrites, publicationChangeDetail, publicationHistorySummary, publicationLocaleLabel } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
+const { createManagedEditorAdapter, notifyPublicationWrites, publicationChangeDetail, publicationHistorySummary, publicationLocaleLabel, publicationPageTitle } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
 
 test("managed editor accepts the project's custom domain alongside its shared origin", async (t) => {
   const project = {
@@ -110,5 +110,10 @@ test("the unpublished changes and the publication history read as page names, la
   assert.equal(publicationHistorySummary({ changedPaths: ["/", "/en", "/companies", "/posts", "/posts/a"], changedPathCount: 5 }, pages),
     "ホーム、Home、企業 ほか1ページ・ほかに CMS の項目など 1件");
   assert.equal(publicationHistorySummary({ changedPaths: null, changedPathCount: null }, pages), "変更の記録がありません");
+  // 独自ドメインの無いサイトは、公開 URL に共有配信の /s/<slug> が付く。外してページ名を引く。
+  assert.equal(publicationPageTitle("/s/kamakura/companies", pages), "企業");
+  assert.equal(publicationPageTitle("/s/kamakura", pages), "ホーム");
+  assert.equal(publicationPageTitle("/s/kamakura/posts/a", pages), undefined);
+  assert.equal(publicationHistorySummary({ changedPaths: ["/s/kamakura/", "/s/kamakura/posts/a"], changedPathCount: 2 }, pages), "ホーム・ほかに CMS の項目など 1件");
   assert.equal(publicationHistorySummary({ changedPaths: [], changedPathCount: 0 }, pages), "変更なし");
 });
