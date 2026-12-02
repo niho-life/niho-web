@@ -20,6 +20,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
   const [siteName, setSiteName] = useState("");
   const [description, setDescription] = useState("");
   const [defaultOgImage, setDefaultOgImage] = useState("");
+  const [favicon, setFavicon] = useState("");
   const [verificationTags, setVerificationTags] = useState("[]");
   const [organization, setOrganization] = useState("null");
   const [robotsPolicy, setRobotsPolicy] = useState<"index" | "noindex">("index");
@@ -49,6 +50,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
     setSiteName(settings.siteName === null ? "" : text(settings.siteName, 200));
     setDescription(settings.description === null ? "" : text(settings.description, 500));
     setDefaultOgImage(settings.defaultOgImage === null ? "" : text(settings.defaultOgImage, 2048));
+    setFavicon(typeof settings.favicon === "string" ? text(settings.favicon, 2048) : "");
     setVerificationTags(JSON.stringify(Array.isArray(settings.verificationTags) ? settings.verificationTags : []));
     setOrganization(JSON.stringify(settings.organization ?? null, null, 2));
     setRobotsPolicy(settings.robotsPolicy === "noindex" ? "noindex" : "index");
@@ -114,7 +116,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       try { tags = JSON.parse(verificationTags); structured = JSON.parse(organization); }
       catch { setMessage("確認タグと組織データのJSON形式を確認してください。"); return; }
       const settings = { siteName: siteName.trim() || null, description: description.trim() || null,
-        defaultOgImage: defaultOgImage.trim() || null, verificationTags: tags, organization: structured,
+        defaultOgImage: defaultOgImage.trim() || null, ...(favicon.trim() ? { favicon: favicon.trim() } : {}), verificationTags: tags, organization: structured,
         robotsPolicy, ga4MeasurementId: measurementId.trim() || null };
       const result = await api(seoPath, { method: "POST", body: { expectedVersion: seoVersion, settings } });
       applySeo(result);
@@ -226,6 +228,9 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       </label>
       <label>既定のOGP画像URL
         <input disabled={busy} maxLength={2048} type="text" autoComplete="off" spellCheck={false} value={defaultOgImage} onChange={(event) => setDefaultOgImage(event.target.value)} placeholder="https://example.com/og.png または /images/og.png" />
+      </label>
+      <label>ファビコンURL（ホーム画面のアイコンにも使います）
+        <input disabled={busy} maxLength={2048} type="text" autoComplete="off" spellCheck={false} value={favicon} onChange={(event) => setFavicon(event.target.value)} placeholder="https://example.com/icon.png または /images/icon.png" />
       </label>
       <label>所有権確認タグ（JSON配列）
         <textarea disabled={busy} rows={3} maxLength={5000} spellCheck={false} value={verificationTags} onChange={(event) => setVerificationTags(event.target.value)} />
