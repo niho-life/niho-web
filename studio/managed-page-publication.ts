@@ -20,7 +20,7 @@ import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { inspectManagedHtmlSeo } from "../src/managed-html-seo-checks.js";
 import { localizeSiteLinks, localizedPathIdentity } from "./managed-locale-links.js";
 import { presentationDisclosureCss, presentationOverlayCss, presentationResetCss, presentationRichTextCss } from "../src/presentation.js";
-import { managedFontSourcesForPage, managedFontStylesheet, managedFontStylesheetPath, type ManagedFontStylesheet } from "./managed-public-fonts.js";
+import { managedFontStylesheet, managedFontStylesheetPath, managedFontsForPage } from "./managed-public-fonts.js";
 import type { EditorReleaseWarning } from "../src/editor-types.js";
 import { DocumentValidationError } from "../src/validation-utils.js";
 import type { ManagedD1 } from "./managed-sites.js";
@@ -287,8 +287,9 @@ export async function renderManagedPage(input: {
   const metadata = managedSiteMetadata(resolved, policy.seo, siteName, origin, prefix, publicUrl, forceNoindex);
   // 書体はサイト共通の版付き CSS にまとめ、使うページだけが <link> で読む（HTML の大きさに含めない）。
   const siteFonts = await managedFontStylesheet(input.siteStyles, policy.resourceOrigins);
-  const fontSources = siteFonts ? managedFontSourcesForPage(rendered, input.siteStyles, siteFonts) : [];
-  const fontStylesheet: ManagedFontStylesheet | null = siteFonts && fontSources.length ? siteFonts : null;
+  const pageFonts = siteFonts ? managedFontsForPage(rendered, input.siteStyles, siteFonts) : { sources: [], inlineCss: "", external: false };
+  const fontSources = pageFonts.sources;
+  const fontStylesheet = siteFonts?.digest && pageFonts.external ? { digest: siteFonts.digest, css: siteFonts.css } : null;
   const hasFrame = !!input.siteStyles?.frame?.[rendered.locale] && !rendered.meta?.withoutSiteFrame;
   const [serverRenderer, frameRenderer, alternates, runtime] = await Promise.all([
     import("../src/server.js"),
@@ -320,9 +321,11 @@ export async function renderManagedPage(input: {
   const scope = `[data-nw-scope="${pageScope(rendered)}"]`;
   const publicCss = "body{margin:0}" + (hasFrame ? presentationResetCss(scope) : presentationDisclosureCss(scope))
     + presentationRichTextCss(scope, input.richTextNodeIds ?? []);
+  // 外部の書体 CSS は本文の後で読み、最初の描画を止めない（swap の書体は届いた後に差し替わる）。
+  // font-display:block の定義（アイコン）だけは head に書き、代替書体で合字の名前などが見えないようにする。
   const fontLink = fontStylesheet ? `<link rel="stylesheet" href="${escapeAttribute(`${prefix}${managedFontStylesheetPath(fontStylesheet.digest)}`)}">` : "";
-  const publicStyle = `${fontLink}<style>${publicCss}</style>`;
-  const html = `<!doctype html><html lang="${escapeAttribute(rendered.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${PUBLIC_SYSTEM_FONT_STYLE}${publicStyle}${head}${frameOverlayStyle}${runtime.scripts}</head><body>${body}</body></html>`;
+  const publicStyle = `<style>${pageFonts.inlineCss}${publicCss}</style>`;
+  const html = `<!doctype html><html lang="${escapeAttribute(rendered.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${PUBLIC_SYSTEM_FONT_STYLE}${publicStyle}${head}${frameOverlayStyle}${runtime.scripts}</head><body>${body}${fontLink}</body></html>`;
   return { html, contentSecurityPolicy: runtime.csp, metadata, document: rendered, fontStylesheet };
 }
 

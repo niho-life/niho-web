@@ -1,6 +1,6 @@
 import type { ManagedD1, ManagedPublicHtmlCache } from "./managed-sites.js";
 import { servePublicStudioAsset } from "./managed-assets.js";
-import { MANAGED_FONT_STYLESHEET_PATH, managedFontStylesheetKey, type ManagedFontStylesheet } from "./managed-public-fonts.js";
+import { MANAGED_FONT_STYLESHEET_PATH, managedFontStylesheetKey } from "./managed-public-fonts.js";
 import { MANAGED_EMBED_REF, parseManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { MAX_MANAGED_SITE_REDIRECTS, parseManagedSiteRedirects, type ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 
@@ -217,7 +217,7 @@ async function putImmutable(bucket: PublishedSiteObjectStore, key: string, value
 }
 
 /** 版付きの書体 CSS を、ページの公開物と同じく中身の hash で一度だけ保存する。 */
-export async function putPublishedFontStylesheet(bucket: PublishedSiteObjectStore, siteId: string, stylesheet: Pick<ManagedFontStylesheet, "digest" | "css">): Promise<void> {
+export async function putPublishedFontStylesheet(bucket: PublishedSiteObjectStore, siteId: string, stylesheet: { readonly digest: string; readonly css: string }): Promise<void> {
   await putImmutable(bucket, managedFontStylesheetKey(siteId, stylesheet.digest), stylesheet.css);
 }
 
