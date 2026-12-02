@@ -21,10 +21,14 @@ const POST_2 = "cms/posts/p2.json";
 /* A stateful stand-in for Studio. It runs inside the CLI process (preloaded) and keeps its state in a file, so
  * the state survives from one CLI run to the next and the test can change it between runs like another editor. */
 function installFakeStudio(statePath, logPath, site) {
-  const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  // drift: 新しい版の Studio のように、成功の応答の最上位に知らないキーを足す（#701）。
+  let drift = false;
+  const json = (body, status = 200) => new Response(JSON.stringify(drift && status < 300 && body && typeof body === "object" && !Array.isArray(body)
+    ? { ...body, servedBy: "next" } : body), { status, headers: { "Content-Type": "application/json" } });
   globalThis.fetch = async (url, init) => {
     const u = new URL(String(url));
     const state = JSON.parse(readFileSync(statePath, "utf8"));
+    drift = state.drift === true;
     const match = new RegExp(`^/api/edit/(?:v1|v2)/sites/${site}/(capabilities|operations/(.+))$`, "u").exec(u.pathname);
     if (!match) throw new Error(`unexpected URL ${u.pathname}`);
     const operation = match[2] ?? "capabilities", method = init.method;
@@ -33,7 +37,12 @@ function installFakeStudio(statePath, logPath, site) {
     const done = (response) => { writeFileSync(statePath, JSON.stringify(state)); return response; };
     const next = (prefix) => `${prefix}${++state.counter}`;
     const [name, first, second] = operation.split("/");
-    if (operation === "capabilities") return done(json({ apiVersion: "v1", siteId: site, operations: state.operations }));
+    if (operation === "capabilities") {
+      const operations = drift ? [...state.operations.map((entry) => ({ ...entry, errors: [...entry.errors, "brand_new_error"], hint: "added later" })),
+        { id: "site.future-operation", capability: "pages.read", method: "GET", path: "/sites/{siteId}/operations/site.future-operation", inputSchema: {}, resultSchema: {}, errors: [] }]
+        : state.operations;
+      return done(json({ apiVersion: "v1", siteId: site, operations }));
+    }
     if (name === "pages.catalog") {
       return done(json({ version: "catalog-1", pages: Object.values(state.pages).map((page) => ({ siteId: site, pageId: page.document.pageId, locale: page.document.locale,
         title: page.document.title, path: page.path, kind: "page", visibility: "public", published: true })) }));
@@ -49,7 +58,7 @@ function installFakeStudio(statePath, logPath, site) {
     }
     if (name === "cms.schema") return done(json({ collections: state.collections }));
     if (name === "cms.list") {
-      return done(json({ collectionId: first, items: Object.values(state.items[first] ?? {}).map(({ version, values, ...summary }) => summary) }));
+      return done(json({ collectionId: first, items: Object.values(state.items[first] ?? {}).map(({ version, values, ...summary }) => drift ? { ...summary, thumbnailUrl: "/thumb.webp" } : summary) }));
     }
     if (name === "cms.read") return done(json({ item: state.items[first][second] }));
     if (name === "cms.save") {
@@ -66,14 +75,15 @@ function installFakeStudio(statePath, logPath, site) {
       }
       return done(json({ status: "saved", item }));
     }
-    if (name === "site.seo.read") return done(json({ settings: state.seo, version: state.policyVersion }));
+    if (name === "site.seo.read") return done(json({ settings: drift ? { ...state.seo, newSetting: true } : state.seo, version: state.policyVersion }));
     if (name === "site.seo.save") {
+      if (state.faults.rejectSeo) return done(json({ error: "seo_rejected", reason: "説明文が長すぎます。", path: "description", traceId: "x" }, 422));
       if (body.expectedVersion !== state.policyVersion) return done(json({ error: "conflict" }, 409));
       state.seo = body.settings;
       state.policyVersion = next("policy-v");
       return done(json({ settings: state.seo, version: state.policyVersion }));
     }
-    if (name === "site.redirects.read") return done(json({ redirects: state.redirects, version: state.redirectVersion }));
+    if (name === "site.redirects.read") return done(json({ redirects: drift ? state.redirects.map((entry) => ({ ...entry, note: "added later" })) : state.redirects, version: state.redirectVersion }));
     if (name === "site.redirects.save") {
       if (body.expectedVersion !== state.redirectVersion) return done(json({ error: "conflict" }, 409));
       state.redirects = body.redirects;
@@ -538,4 +548,20 @@ test("check reports a wrong identity and a page that cannot be rendered without 
   assert.deepEqual(push.result.invalid.map(({ path, reason }) => ({ path, reason })), [{ path: ABOUT, reason: "check_failed" }]);
   assert.equal(ws.requests().some(({ operation }) => operation.startsWith("pages.save")), true, "the valid page is still saved");
   assert.equal(ws.requests().filter(({ operation }) => operation.startsWith("pages.save")).length, 1);
+});
+
+test("pull reads a newer Studio's added keys and operations, and push reports an unknown error code with its reason", async (t) => {
+  const ws = await workspace(t);
+  ws.changeServer((state) => { state.drift = true; });
+  const pull = await ws.run(["pull", ws.site]);
+  assert.equal(pull.exitCode, 0, pull.stdout + pull.stderr);
+  assert.deepEqual(await ws.readJson("site/seo.json"), ws.server().seo, "知らない設定のキーは書かない");
+  assert.deepEqual(await ws.readJson("site/redirects.json"), ws.server().redirects);
+  assert.deepEqual(await ws.readJson(POST_2), ws.server().items.posts.p2.values);
+
+  ws.changeServer((state) => { state.faults.rejectSeo = true; });
+  await ws.writeJson("site/seo.json", { ...ws.server().seo, description: "Changed" });
+  const push = await ws.run(["push", ws.site]);
+  assert.equal(push.exitCode, 1);
+  assert.deepEqual(push.result.invalid, [{ path: "site/seo.json", reason: "seo_rejected", status: 422, detail: "説明文が長すぎます。", at: "description" }]);
 });

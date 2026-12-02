@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
-import { isEditingApiVersion, parseEditingPageDocumentEnvelope } from "../dist/editing-client.js";
+import { editingApiFailure, isEditingApiVersion, parseEditingPageDocumentEnvelope } from "../dist/editing-client.js";
 import { siteStylesEdits } from "../dist/editing-site-styles.js";
 import { parseSiteStyles } from "../dist/site-styles.js";
 import { parseSiteStylesWithFrame } from "../dist/site-frame.js";
@@ -40,6 +40,15 @@ const hashOf = (value) => createHash("sha256").update(canonicalJson(value)).dige
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const hasExactKeys = (value, keys) => isRecord(value) && Object.keys(value).sort().join(",") === [...keys].sort().join(",");
 const errorCode = (payload) => typeof payload?.error === "string" && /^[a-z0-9_]{1,64}$/u.test(payload.error) ? payload.error : "request_failed";
+/** 応答の設定は知っているキーだけを読む（新しいサーバーが足したキーは無視する）。入力の検査（check・push の前）は厳格なまま。 */
+const RESPONSE_PARSE = { ignoreUnknownKeys: true };
+const readSeo = (value) => parseManagedSiteSeoSettings(value, RESPONSE_PARSE);
+const readRedirects = (value) => parseManagedSiteRedirects(value, undefined, { includeCmsPaths: true, ...RESPONSE_PARSE });
+/** エラー本文の読める理由（reason・message・failedUrl・path・problems・fields）。知らない code もそのまま保つ。 */
+function studioFailure(deps, status, payload) {
+  const error = editingApiFailure(payload, status);
+  return new deps.CliError(error.code, status, error.details);
+}
 
 /* ---------- paths ---------- */
 
@@ -191,7 +200,7 @@ function optional(deps, run) {
 }
 async function studioRead(deps, name, maximumBytes) {
   const { status, ok, payload } = await deps.studioOperation("GET", name, undefined, maximumBytes);
-  if (!ok) throw fail(deps, errorCode(payload), status);
+  if (!ok) throw studioFailure(deps, status, payload);
   return { status, payload };
 }
 const publicContent = (settings) => ({
@@ -235,11 +244,12 @@ async function fetchRemote(deps) {
   });
 
   const seo = (await studioRead(deps, "site.seo.read", 64 * 1024));
-  if (!isRecord(seo.payload) || !parseManagedSiteSeoSettings(seo.payload.settings) || !isEditingApiVersion(seo.payload.version)) throw fail(deps, "invalid_response", seo.status);
-  add(SEO_PATH, { kind: "seo", version: seo.payload.version }, parseManagedSiteSeoSettings(seo.payload.settings));
+  const seoSettings = isRecord(seo.payload) ? readSeo(seo.payload.settings) : null;
+  if (!seoSettings || !isEditingApiVersion(seo.payload.version)) throw fail(deps, "invalid_response", seo.status);
+  add(SEO_PATH, { kind: "seo", version: seo.payload.version }, seoSettings);
 
   const redirects = await studioRead(deps, "site.redirects.read", 512 * 1024);
-  const parsedRedirects = isRecord(redirects.payload) ? parseManagedSiteRedirects(redirects.payload.redirects, undefined, { includeCmsPaths: true }) : null;
+  const parsedRedirects = isRecord(redirects.payload) ? readRedirects(redirects.payload.redirects) : null;
   if (!parsedRedirects || !isEditingApiVersion(redirects.payload.version)) throw fail(deps, "invalid_response", redirects.status);
   add(REDIRECTS_PATH, { kind: "redirects", version: redirects.payload.version }, parsedRedirects);
 
@@ -493,11 +503,9 @@ export async function runCheck(directory, options, deps) {
 
 /* ---------- push ---------- */
 
+/** 保存の失敗。code（reason）と HTTP status に、読める理由（detail・message・failedUrl・path・problems・fields）を添える。 */
 function failureOf(deps, error) {
-  if (error instanceof deps.CliError) {
-    const reason = typeof error.details?.reason === "string" ? error.details.reason.slice(0, 400) : undefined;
-    return { reason: error.code, ...(error.status ? { status: error.status } : {}), ...(reason ? { detail: reason } : {}) };
-  }
+  if (error instanceof deps.CliError) return { reason: error.code, ...(error.status ? { status: error.status } : {}), ...failureDetail(error.details) };
   if (error instanceof TypeError) return { reason: "invalid_request", detail: messageOf(error) };
   throw error;
 }
@@ -559,7 +567,7 @@ export async function runPush(directory, deps) {
       } else if (entry.kind === "seo") {
         const { status, ok, payload } = await deps.studioOperation("PUT", "site.seo.save", { expectedVersion: entry.version, settings: local.value }, 64 * 1024);
         if (!ok) { reportStudioFailure(out, item, status, payload); continue; }
-        const settings = isRecord(payload) ? parseManagedSiteSeoSettings(payload.settings) : null;
+        const settings = isRecord(payload) ? readSeo(payload.settings) : null;
         if (!settings || !isEditingApiVersion(payload.version)) throw fail(deps, "invalid_response", status);
         // The SEO settings and the allowed origins share one version in the server. Move the origins base along with it.
         const publicEntryState = files[PUBLIC_PATH];
@@ -568,7 +576,7 @@ export async function runPush(directory, deps) {
       } else if (entry.kind === "redirects") {
         const { status, ok, payload } = await deps.studioOperation("PUT", "site.redirects.save", { expectedVersion: entry.version, redirects: local.value }, 512 * 1024);
         if (!ok) { reportStudioFailure(out, item, status, payload); continue; }
-        const redirects = isRecord(payload) ? parseManagedSiteRedirects(payload.redirects, undefined, { includeCmsPaths: true }) : null;
+        const redirects = isRecord(payload) ? readRedirects(payload.redirects) : null;
         if (!redirects || !isEditingApiVersion(payload.version)) throw fail(deps, "invalid_response", status);
         await settle(item, { kind: "redirects", version: payload.version, hash: hashOf(redirects) }, redirects);
       } else if (entry.kind === "public") await pushPublic(deps, root, state, item, out, settle);
@@ -589,10 +597,23 @@ export async function runPush(directory, deps) {
   }, null, code, "sync.push");
 }
 
+function failureDetail(details) {
+  if (Array.isArray(details)) return details.length ? { fields: details } : {};
+  if (!isRecord(details)) return {};
+  return {
+    ...(typeof details.reason === "string" ? { detail: details.reason.slice(0, 1000) } : {}),
+    ...(typeof details.message === "string" ? { message: details.message.slice(0, 1000) } : {}),
+    ...(typeof details.failedUrl === "string" ? { failedUrl: details.failedUrl } : {}),
+    // path は同期のファイルの path と紛らわしいので、サーバーの値は at で出す。
+    ...(typeof details.path === "string" ? { at: details.path } : {}),
+    ...(Array.isArray(details.problems) && details.problems.length ? { problems: details.problems } : {})
+  };
+}
+
 function reportStudioFailure(out, item, status, payload) {
   const reason = errorCode(payload);
   if (status === 409 && reason === "conflict") out.conflicts.push({ path: item.path, reason: "version_conflict", ...(typeof payload.part === "string" ? { part: payload.part } : {}) });
-  else out.invalid.push({ path: item.path, reason, status });
+  else out.invalid.push({ path: item.path, reason, status, ...failureDetail(editingApiFailure(payload, status).details) });
 }
 
 async function pushPublic(deps, root, state, item, out, settle) {

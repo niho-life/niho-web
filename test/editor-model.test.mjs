@@ -207,7 +207,11 @@ test("release confirmation binds domain, target, version, action and rollback re
   for (const code of ["missing-description", "missing-alt", "japanese-in-english", "duplicate-title", "duplicate-description", "broken-internal-link"]) {
     assert.doesNotThrow(() => validateReleasePlan({ ...plan, warnings: [{ code, message: "SEO warning" }] }, request, site), code);
   }
-  assert.throws(() => validateReleasePlan({ ...plan, warnings: [{ code: "unknown-warning", message: "SEO warning" }] }, request, site));
+  // 新しいホストが足した警告の code も受け取る（表示は message）。形の違う警告は拒否する。
+  assert.doesNotThrow(() => validateReleasePlan({ ...plan, warnings: [{ code: "unknown-warning", message: "SEO warning" }] }, request, site));
+  for (const warning of [{ code: 1, message: "SEO warning" }, { code: "", message: "SEO warning" }, { code: "missing-alt", message: "" }]) {
+    assert.throws(() => validateReleasePlan({ ...plan, warnings: [warning] }, request, site));
+  }
   for (const invalid of [{ ...plan, domain: "https://evil.example" }, { ...plan, domain: "https://example.com/path" }, { ...plan, expectedVersion: "v1" },
     { ...plan, target: { ...plan.target, pageId: "other" } }, { ...plan, action: "rollback", revision: 1 }, { ...plan, confirmationToken: "" }]) assert.throws(() => validateReleasePlan(invalid, request, site));
 });
@@ -575,7 +579,7 @@ test("release plans may carry a public URL under the domain and a bounded affect
     { ...plan, url: `https://example.com/${"a".repeat(2048)}` }, { ...plan, url: "https://example.com/a\nb" }, { ...plan, affected: "ヘッダー" },
     { ...plan, affected: [{ kind: "layout", name: "x" }] }, { ...plan, affected: [{ kind: "page", name: "" }] }, { ...plan, affected: [{ kind: "page", name: "a".repeat(121) }] },
     { ...plan, affected: [{ kind: "page", name: "x", detail: "a".repeat(301) }] }, { ...plan, affected: [null] }, { ...plan, affected: Array.from({ length: 101 }, () => ({ kind: "page", name: "x" })) },
-    { ...plan, warnings: [{ code: "unknown-warning", message: "無効" }] }])
+    { ...plan, warnings: [{ code: 1, message: "無効" }] }])
     assert.throws(() => validateReleasePlan(invalid, request, site), /一致しません/);
 });
 

@@ -331,7 +331,8 @@ test("shared editing client returns the reason and URL when a CMS item cannot be
     fetch: async () => Response.json({ error: "validation_failed", reason, failedUrl, problems: [{ code: "route", message: reason, url: failedUrl }] }, { status: 422 }) });
   await assert.rejects(client.publishCmsItemNow({ siteId: target.siteId, collectionId: "posts", itemId: "entry-1" }, "v1", operationId),
     (error) => error instanceof EditingApiClientError && error.code === "validation_failed" && error.status === 422
-      && JSON.stringify(error.details) === JSON.stringify({ reason, failedUrl }));
+      // problems は知っているキー（message など）だけを残す。
+      && JSON.stringify(error.details) === JSON.stringify({ reason, failedUrl, problems: [{ message: reason }] }));
 });
 
 test("shared editing client reads and saves site breakpoint settings through the discoverable API", async () => {
@@ -518,17 +519,23 @@ test("publication changes list what the site publication releases, and reject CM
     for (const change of [pageChange, sharedChange]) {
       assert.deepEqual(await publicationChangesClient(change, { server }).readPublicationChanges(), { version: "changes.v1", changes: [change] });
     }
-    // CMS の項目は項目ごとに公開するので、サイトの公開の一覧には出ない。
-    const cmsChange = { kind: "cms", target: { siteId: target.siteId, collectionId: "posts", itemId: "item_1", locale: "ja" },
-      title: "お知らせ", path: "/cms/posts/notice", reason: "draft" };
-    for (const broken of [cmsChange, { ...pageChange, reason: "removed" }, { ...pageChange, path: 1 }, { ...pageChange, title: 1 },
+    for (const broken of [{ ...pageChange, path: 1 }, { ...pageChange, title: 1 },
       { ...pageChange, target: { ...target, siteId: "another-site" } }, { ...sharedChange, appliesToAllPages: false }]) {
       await assert.rejects(publicationChangesClient(broken, { server }).readPublicationChanges(),
         (error) => error instanceof EditingApiClientError && ["invalid_response", "host_contract_violation"].includes(error.code));
     }
   }
-  const unknown = await publicationChangesClient({ ...pageChange, extra: true }, { server: true }).readPublicationChanges().catch((error) => error);
-  assert.ok(unknown instanceof EditingApiClientError, "the host contract is exact");
+  // CMS の項目は項目ごとに公開するので、サイトの公開の一覧には出ない。ホストの結果は完全一致で確かめる。
+  const cmsChange = { kind: "cms", target: { siteId: target.siteId, collectionId: "posts", itemId: "item_1", locale: "ja" },
+    title: "お知らせ", path: "/cms/posts/notice", reason: "draft" };
+  for (const strict of [cmsChange, { ...pageChange, reason: "removed" }, { ...pageChange, extra: true }]) {
+    const error = await publicationChangesClient(strict, { server: true }).readPublicationChanges().catch((caught) => caught);
+    assert.ok(error instanceof EditingApiClientError && error.code === "host_contract_violation", "the host contract is exact");
+  }
+  // クライアントは、新しいサーバーが足した種類（kind）を読み飛ばし、理由（reason）とキーの追加はそのまま受け取る。
+  assert.deepEqual(await publicationChangesClient(cmsChange).readPublicationChanges(), { version: "changes.v1", changes: [] });
+  assert.deepEqual(await publicationChangesClient({ ...pageChange, reason: "removed", extra: true }).readPublicationChanges(),
+    { version: "changes.v1", changes: [{ ...pageChange, reason: "removed" }] });
 });
 
 test("shared editing client sends a page deletion with only its target", async () => {
@@ -539,4 +546,87 @@ test("shared editing client sends a page deletion with only its target", async (
   assert.equal((await client.changePageNow(change, "page-v1")).page.pageId, "trial");
   assert.deepEqual(sent[0].change, change);
   await assert.rejects(client.changePageNow({ ...change, title: "x" }, "page-v1"), TypeError);
+});
+
+/* ---------- 版のずれ（#701）：応答の知らないキー・code を無視・保持する ---------- */
+
+/** 新しいサーバーの discovery。知らない操作・知らないキー・errors の知らない code・capabilities の知らない値を足す。 */
+function driftedDiscovery(ids) {
+  const known = EDITING_OPERATIONS.filter(({ id }) => ids.includes(id)).map((operation) => ({
+    ...operation, errors: [...operation.errors, "brand_new_error"], capabilities: ["future.capability"], hint: "added later" }));
+  return { apiVersion: "v1", siteId: target.siteId, deployedAt: "2026-12-03", operations: [...known,
+    { id: "site.future-operation", capability: "pages.read", method: "GET", path: "/sites/{siteId}/operations/site.future-operation",
+      inputSchema: { type: "object" }, resultSchema: { type: "object" }, errors: ["not_found"] }] };
+}
+function driftClient(routes) {
+  const calls = [];
+  const client = createPageEditingApiClient({ origin: "https://host.example", siteId: target.siteId,
+    fetch: async (input, init) => {
+      const url = new URL(String(input)), key = `${init.method} ${url.pathname.replace(`/api/edit/v1/sites/${target.siteId}`, "")}`;
+      calls.push(key);
+      const reply = routes[key];
+      if (!reply) throw new Error(`unexpected ${key}`);
+      return Response.json(reply.body, { status: reply.status ?? 200 });
+    } });
+  return { client, calls };
+}
+
+test("the shared client reads a newer server's discovery, keys, change kinds and warning codes without invalid_response", async () => {
+  const page = { kind: "page", target, title: "Home", path: "/", reason: "draft" };
+  const { client } = driftClient({
+    "GET /capabilities": { body: driftedDiscovery(["site.publication-changes", "site.publish", "pages.catalog"]) },
+    "GET /operations/site.publication-changes": { body: { version: "changes.v1", generatedAt: "now", changes: [
+      { ...page, badge: "new" }, { kind: "styles", label: "共通スタイル" }] } },
+    "POST /operations/site.publish": { body: { status: "released", urls: ["https://host.example/"], elapsedMs: 12, cacheHint: "warm",
+      warnings: [{ code: "future-warning", message: "新しい種類の注意", severity: "info" }, { code: "missing-alt", message: "代替テキストがありません" }] } },
+    "GET /operations/pages.catalog": { body: { version: "catalog.v1", total: 1, pages: [
+      { siteId: target.siteId, pageId: target.pageId, locale: target.locale, title: "Home", path: "/", kind: "page", visibility: "public", published: true, translationStatus: "available" }] } },
+  });
+  const discovery = await client.discover();
+  assert.deepEqual(discovery.operations.map(({ id }) => id), ["pages.catalog", "site.publication-changes", "site.publish"], "知らない操作は無視する");
+  assert.deepEqual(discovery.operations.find(({ id }) => id === "site.publish"), EDITING_OPERATIONS.find(({ id }) => id === "site.publish"),
+    "知っている操作は自分の catalog の定義で読む");
+  assert.deepEqual(await client.readPublicationChanges(), { version: "changes.v1", changes: [page] });
+  const published = await client.publishSiteNow("changes.v1");
+  assert.deepEqual(published.warnings, [{ code: "future-warning", message: "新しい種類の注意" }, { code: "missing-alt", message: "代替テキストがありません" }]);
+  assert.equal(Object.hasOwn(published, "cacheHint"), false);
+  const catalog = await client.readPageCatalog();
+  assert.deepEqual(catalog.pages[0], { siteId: target.siteId, pageId: target.pageId, locale: target.locale, title: "Home", path: "/", kind: "page", visibility: "public", published: true });
+});
+
+test("the shared client keeps an unknown error code and its readable reasons instead of request_failed", async () => {
+  const { client } = driftClient({
+    "GET /capabilities": { body: driftedDiscovery(["site.publication-changes", "site.publish"]) },
+    "GET /operations/site.publication-changes": { body: { version: "changes.v1", changes: [] } },
+    "POST /operations/site.publish": { status: 422, body: { error: "document_rejected", reason: "保存の検査に落ちた文書があります。", path: "/about",
+      problems: [{ message: "見出しが空です", locale: "ja", fieldId: "title", severity: "error" }], traceId: "x" } },
+  });
+  const error = await client.publishSiteNow("changes.v1").catch((caught) => caught);
+  assert.ok(error instanceof EditingApiClientError);
+  assert.equal(error.code, "document_rejected");
+  assert.equal(error.status, 422);
+  assert.deepEqual(error.details, { reason: "保存の検査に落ちた文書があります。", path: "/about", problems: [{ message: "見出しが空です", locale: "ja", fieldId: "title" }] });
+  const shapeless = await driftClient({ "GET /capabilities": { status: 503, body: { message: "busy" } } }).client.discover().catch((caught) => caught);
+  assert.equal(shapeless.code, "request_failed", "code の無い本文だけ request_failed にする");
+  assert.deepEqual(shapeless.details, { message: "busy" });
+});
+
+test("the shared client reports a missing operation clearly and keeps unknown keys out of CMS lists and release plans", async () => {
+  const missing = await driftClient({ "GET /capabilities": { body: driftedDiscovery(["site.publish"]) } }).client.readPublicationChanges().catch((error) => error);
+  assert.equal(missing.code, "not_found");
+  assert.equal(missing.status, 404);
+  assert.match(missing.details.reason, /site\.publication-changes/u);
+
+  const summary = { id: "entry-1", title: "お知らせ", subtitle: null, imageUrl: null, path: "/news/entry-1", status: "published",
+    publishedAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z", updatedBy: null, scheduledAt: null, publishFailed: false, order: null };
+  const { client } = driftClient({
+    "GET /operations/cms.list/posts": { body: { collectionId: "posts", cursor: null, items: [{ ...summary, thumbnailUrl: "/thumb.webp" }] } },
+    [`POST /operations/pages.release-plan/${target.pageId}`]: { body: { requestId: "r", plan: { target, expectedVersion: "v1", action: "publish",
+      confirmationToken: "token", domain: "https://host.example", changes: [{ path: "title", before: "a", after: "b", kind: "text" }], warnings: [], preview: "x" } } },
+  });
+  assert.deepEqual(await client.listCmsItems("posts"), [summary]);
+  const plan = await client.prepareRelease(target, { expectedVersion: "v1", action: "publish" });
+  assert.deepEqual(plan, { target, expectedVersion: "v1", action: "publish", confirmationToken: "token", domain: "https://host.example",
+    changes: [{ path: "title", before: "a", after: "b" }] }, "計画は知っているキーだけで作り直す（release にそのまま渡せる）");
+  await assert.rejects(client.release(target, { ...plan, preview: "x" }, "123e4567-e89b-42d3-a456-426614174000"), TypeError, "要求の計画は厳格なまま");
 });

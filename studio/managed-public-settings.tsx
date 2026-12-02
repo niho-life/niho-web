@@ -78,7 +78,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
     setDomainVersion(text(source.version, 200));
   }
   function applyRedirects(value: unknown) {
-    const source = record(value), parsed = parseManagedSiteRedirects(source.redirects, undefined, { includeCmsPaths: true });
+    const source = record(value), parsed = parseManagedSiteRedirects(source.redirects, undefined, { includeCmsPaths: true, ignoreUnknownKeys: true });
     if (!parsed) throw new Error("転送の設定の形式を確認できません。");
     setRedirects(parsed);
     setRedirectVersion(text(source.version, 200));

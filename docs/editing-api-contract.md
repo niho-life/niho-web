@@ -316,6 +316,16 @@ Flex / Grid などで見た目が変わりうる場合は、操作に `"allowLay
 
 Cookie認証を使うホストは、write requestのCSRF境界とCORSも自分のrouterで強制します。公開HTMLにcredential・内部ID・Git source pathを含めません。Handlerは認証方法、DB、CMS、素材、翻訳、Gitへ依存しないので、Studioを使わないホストも同じ契約を組み込めます。
 
+## クライアントの応答の読み方
+
+サーバーとクライアント（Studio GUI・`niho-edit`）の版は、配備の間に少しずれます。クライアントは応答を一度だけ読み、次のように扱います。要求（サーバーへの入力）の検証はサーバーが一度だけ厳格に行い、未知のキーは HTTP 400 のままです。
+
+- 成功・エラーの応答は、知っているキーだけを読み、未知のキーを無視します。型と範囲は、知っているキーについてだけ確かめます。CLI が出力し、次の入力に使う値（公開の計画・SEO 設定・転送など）は、知っているキーだけで作り直します。
+- discovery は知っている操作だけを読みます。未知の操作・未知のキー・`capabilities` の未知の値は無視し、知っている操作は method と path だけを照らします（`inputSchema`・`resultSchema`・`errors` の違いは問いません）。要る操作が無いときは、その操作を呼ぶ時点で 404 `not_found` と、対応していない操作名を含む `reason` を返します。
+- 公開の警告（`warnings[].code`）は、未知の code も文字列のまま受け取り、`message` を表示・出力します。未公開の変更（`site.publication-changes`）の未知の `kind` は読み飛ばし、ページの `reason` は未知の値も文字列のまま受け取ります。
+- エラーの code は、未知のものも丸めずに保ちます。本文に code が無いときだけ `request_failed` です。読める理由（`reason`・`message`・`failedUrl`・`path`・`problems`・`fields`・`index`）も保ち、`niho-edit` は code・理由・HTTP status（`httpStatus`）を出力します。
+- ページ文書・CMS の値（`values`）・ブレークポイント設定など、読み取って保存し直すデータの中身は、従来どおり閉じた契約で確かめます。
+
 ## 安定エラー
 
 | Error | HTTP | 意味 |

@@ -136,7 +136,8 @@ export const EDITOR_RELEASE_WARNING_CODES = [
   "missing-description", "missing-alt", "japanese-in-english", "duplicate-title", "duplicate-description", "broken-internal-link"
 ] as const;
 export type EditorReleaseWarningCode = typeof EDITOR_RELEASE_WARNING_CODES[number];
-export type EditorReleaseWarning = { code: EditorReleaseWarningCode; message: string };
+/** ホストが出す code は EDITOR_RELEASE_WARNING_CODES。クライアントは知らない code も文字列のまま受け取り、message を表示する。 */
+export type EditorReleaseWarning = { code: EditorReleaseWarningCode | (string & {}); message: string };
 export type EditorReleasePlan = EditorReleaseRequest & {
   confirmationToken: string;
   domain: string;

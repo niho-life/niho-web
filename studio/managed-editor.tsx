@@ -9,7 +9,6 @@ import { createProjectEditorAdapter } from "../src/project-editor-adapter.js";
 import { createEditingApiSiteSettingsFacade, createPageEditingApiClient, supportsPageNodeNames } from "../src/editing-client.js";
 import { createBrowserRecoveryStore, parseRevisionPage } from "../src/history.js";
 import type { SiteStyles } from "../src/site-styles.js";
-import { EDITOR_RELEASE_WARNING_CODES } from "../src/editor-types.js";
 import type {
   EditorAdapter, EditorPage, EditorPageChange, EditorReleaseWarning,
   EditorSaveResult, EditorSite, EditorSnapshot, EditorTarget
@@ -313,15 +312,17 @@ export function ManagedPublicationPanel({ siteId, catalogPath, writes, hold }: {
   const refresh = async (signal: AbortSignal): Promise<{ readonly version: string; readonly changes: readonly PublicationChange[] }> => {
     const value = record(await api(`${endpoint}/site.publication-changes`, "GET", undefined, signal));
     if (typeof value.version !== "string" || !Array.isArray(value.changes) || value.changes.length > 1003) throw new Error("未公開変更の一覧が正しくありません。");
-    const next = value.changes.map((raw): PublicationChange => {
+    const next = value.changes.map((raw): PublicationChange | null => {
       const change = record(raw);
       const locale = change.kind === "page" ? record(change.target).locale : undefined;
       if (change.kind === "page" && typeof change.title === "string" && typeof locale === "string" && locale.length <= 35 && typeof change.reason === "string")
         return { kind: "page", title: change.title, locale, reason: change.reason };
       if (change.kind === "shared" && typeof change.label === "string" && change.appliesToAllPages === true)
         return { kind: "shared", label: change.label, appliesToAllPages: true };
+      // 知らない種類の変更（新しいサーバーが足したもの）は一覧に出さない。
+      if (typeof change.kind === "string" && change.kind !== "page" && change.kind !== "shared") return null;
       throw new Error("未公開変更の一覧が正しくありません。");
-    });
+    }).filter((change): change is PublicationChange => change !== null);
     setChanges(next);
     setVersion(value.version);
     return { version: value.version, changes: next };
@@ -411,10 +412,12 @@ export function ManagedPublicationPanel({ siteId, catalogPath, writes, hold }: {
         && Array.isArray(value.warnings) && value.warnings.length <= 100 && value.warnings.every((warning) => {
           if (!warning || typeof warning !== "object" || Array.isArray(warning)) return false;
           const entry = warning as Record<string, unknown>;
-          return EDITOR_RELEASE_WARNING_CODES.includes(entry.code as EditorReleaseWarning["code"])
+          // 知らない code の警告も、message をそのまま出す。
+          return typeof entry.code === "string" && entry.code.length > 0 && entry.code.length <= 80
             && typeof entry.message === "string" && entry.message.length <= 1000;
         })) {
-        const urls = value.urls as string[], warnings = value.warnings as EditorReleaseWarning[], elapsedMs = Math.max(0, Math.round(performance.now() - startedAt));
+        const urls = value.urls as string[], elapsedMs = Math.max(0, Math.round(performance.now() - startedAt));
+        const warnings: EditorReleaseWarning[] = (value.warnings as Record<string, string>[]).map(({ code, message }) => ({ code: code!, message: message! }));
         setPublicationResult({ urls, elapsedMs, warnings, undoReleaseId: urls.length ? previousHistory.currentReleaseId : null });
         setMessage(`${shown.changes.length ? `${shown.changes.length}件の変更を公開しました。` : "公開しました。変更はありませんでした。"}${warnings.length ? `SEO の注意が ${warnings.length}件あります。` : ""}`);
       }

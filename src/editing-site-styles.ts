@@ -55,19 +55,33 @@ const VERSION_LIMIT = 200;
 const styleName = (value: unknown, path: string) => identifier(value, path);
 export const editingSiteStylesVersion = (value: unknown, path: string): string => line(value, path, VERSION_LIMIT);
 
-function checkedStyles(value: unknown, path: string): SiteStyles {
-  const source = record(value, path); keys(source, ["tokens", "textStyles", "frame", "fonts"], path);
-  return parseSiteStylesWithFrame(source as SiteStyles);
+const STYLE_KEYS = ["tokens", "textStyles", "frame", "fonts"] as const;
+/** `strict` でないとき（クライアントが応答を読むとき）は、知らない最上位のキーを捨てる。中身の検査は同じ。 */
+function checkedStyles(value: unknown, path: string, strict = true): SiteStyles {
+  const source = record(value, path);
+  if (strict) keys(source, STYLE_KEYS, path);
+  const known = strict ? source : Object.fromEntries(STYLE_KEYS.filter((key) => Object.hasOwn(source, key)).map((key) => [key, source[key]]));
+  return parseSiteStylesWithFrame(known as SiteStyles);
 }
 
-export function parseEditingSiteStylesSnapshot(value: unknown): SiteStylesSnapshot {
-  const source = record(value, "$result"); keys(source, ["draft", "published"], "$result");
+function parseSiteStylesSnapshot(value: unknown, strict: boolean): SiteStylesSnapshot {
+  const source = record(value, "$result");
   const draft = record(source.draft, "$result.draft"), published = record(source.published, "$result.published");
-  keys(draft, ["version", "styles"], "$result.draft"); keys(published, ["version", "styles"], "$result.published");
+  if (strict) { keys(source, ["draft", "published"], "$result"); keys(draft, ["version", "styles"], "$result.draft"); keys(published, ["version", "styles"], "$result.published"); }
   return {
-    draft: { version: editingSiteStylesVersion(draft.version, "$result.draft.version"), styles: checkedStyles(draft.styles, "$result.draft.styles") },
-    published: { version: editingSiteStylesVersion(published.version, "$result.published.version"), styles: checkedStyles(published.styles, "$result.published.styles") }
+    draft: { version: editingSiteStylesVersion(draft.version, "$result.draft.version"), styles: checkedStyles(draft.styles, "$result.draft.styles", strict) },
+    published: { version: editingSiteStylesVersion(published.version, "$result.published.version"), styles: checkedStyles(published.styles, "$result.published.styles", strict) }
   };
+}
+
+/** Strict host-result validation used by the server adapter boundary. */
+export function parseEditingSiteStylesSnapshot(value: unknown): SiteStylesSnapshot {
+  return parseSiteStylesSnapshot(value, true);
+}
+
+/** Tolerant client-result parsing that drops fields added by a newer server. */
+export function parseEditingSiteStylesSnapshotResponse(value: unknown): SiteStylesSnapshot {
+  return parseSiteStylesSnapshot(value, false);
 }
 
 function parsedSet(source: Record<string, unknown>, path: string): EditingSiteStylesEdit {
@@ -141,7 +155,7 @@ function parseSiteStylesEditResult(value: unknown, expectedVersion: string, stri
   if (strict) keys(source, ["status", "version", "styles"], "$result");
   const version = editingSiteStylesVersion(source.version, "$result.version");
   if (source.status !== "saved" || version === expectedVersion) throw new TypeError("$result: invalid saved result");
-  return { status: "saved", version, styles: checkedStyles(source.styles, "$result.styles") };
+  return { status: "saved", version, styles: checkedStyles(source.styles, "$result.styles", strict) };
 }
 
 /** Strict host-result validation used by the server adapter boundary. */
@@ -172,11 +186,13 @@ function parseSiteStylesPublishResult(value: unknown, expectedVersion: string, s
     || !Array.isArray(source.warnings) || source.warnings.length > 100 || source.warnings.some((warning) => {
       if (!warning || typeof warning !== "object" || Array.isArray(warning)) return true;
       const item = warning as Record<string, unknown>;
-      return !EDITOR_RELEASE_WARNING_CODES.includes(item.code as EditorReleaseWarning["code"])
+      // 警告の code は、サーバー側では知っている code に限る。クライアントは知らない code も文字列のまま受け取る。
+      return (strict ? !(EDITOR_RELEASE_WARNING_CODES as readonly unknown[]).includes(item.code) : typeof item.code !== "string" || !item.code || item.code.length > 80)
         || typeof item.message !== "string" || item.message.length > 1000;
     })) throw new TypeError("$result: invalid publication summary");
-  return { status: "published", version, styles: checkedStyles(source.styles, "$result.styles"),
-    urls: source.urls as string[], elapsedMs: Number(source.elapsedMs), warnings: source.warnings as EditorReleaseWarning[] };
+  const warnings = (source.warnings as Record<string, string>[]).map(({ code, message }) => ({ code: code!, message: message! }));
+  return { status: "published", version, styles: checkedStyles(source.styles, "$result.styles", strict),
+    urls: source.urls as string[], elapsedMs: Number(source.elapsedMs), warnings };
 }
 
 /** Strict host-result validation used by the server adapter boundary. */

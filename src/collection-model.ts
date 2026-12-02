@@ -320,12 +320,21 @@ const fieldKeys: Record<CollectionFieldType, readonly string[]> = {
 };
 const baseKeys = ["key", "label", "hint", "required", "placement", "type"];
 
-function parseField(input: unknown, path: string): CollectionField {
+/**
+ * 応答を読む指定。`ignoreUnknownKeys` はクライアントが応答を読むとき（新しいサーバーが足したキーを無視する）。
+ * ホストの結果を確かめるサーバーは指定しない（キーの完全一致のまま）。値（values）の形はどちらも同じに確かめる。
+ */
+export type CollectionParseOptions = { readonly ignoreUnknownKeys?: boolean };
+function knownKeys(value: Record<string, unknown>, allowed: readonly string[], path: string, options: CollectionParseOptions | undefined): void {
+  if (options?.ignoreUnknownKeys !== true) keys(value, allowed, path);
+}
+
+function parseField(input: unknown, path: string, parseOptions?: CollectionParseOptions): CollectionField {
   const source = record(input, path);
   const type = source.type;
   if (typeof type !== "string" || !Object.hasOwn(fieldKeys, type)) fail(`${path}.type`, "unknown field type");
   const fieldType = type as CollectionFieldType;
-  keys(source, [...baseKeys, ...fieldKeys[fieldType]], path);
+  knownKeys(source, [...baseKeys, ...fieldKeys[fieldType]], path, parseOptions);
   const placement = source.placement;
   if (placement !== "main" && placement !== "side" && placement !== "hidden") fail(`${path}.placement`, "invalid placement");
   if (placement === "hidden" && source.required === true) fail(`${path}.required`, "hidden field cannot be required");
@@ -350,7 +359,7 @@ function parseField(input: unknown, path: string): CollectionField {
     case "select": {
       const options = array(source.options, `${path}.options`, 200).map((inputOption, index) => {
         const option = record(inputOption, `${path}.options[${index}]`);
-        keys(option, ["id", "label"], `${path}.options[${index}]`);
+        knownKeys(option, ["id", "label"], `${path}.options[${index}]`, parseOptions);
         return { id: key(option.id, `${path}.options[${index}].id`), label: label(option.label, `${path}.options[${index}].label`) };
       });
       if (!options.length) fail(`${path}.options`, "select needs options");
@@ -381,10 +390,10 @@ function fieldRef(value: unknown, fields: readonly CollectionField[], types: rea
   return name;
 }
 
-function parseDefinition(input: unknown, path: string): CollectionDefinition {
+function parseDefinition(input: unknown, path: string, options?: CollectionParseOptions): CollectionDefinition {
   const source = record(input, path);
-  keys(source, ["id", "label", "addLabel", "icon", "ordering", "pathPrefix", "pathField", "titleField", "slugField", "imageField", "subtitleField", "capabilities", "fields"], path);
-  const fields = array(source.fields, `${path}.fields`, 100).map((field, index) => parseField(field, `${path}.fields[${index}]`));
+  knownKeys(source, ["id", "label", "addLabel", "icon", "ordering", "pathPrefix", "pathField", "titleField", "slugField", "imageField", "subtitleField", "capabilities", "fields"], path, options);
+  const fields = array(source.fields, `${path}.fields`, 100).map((field, index) => parseField(field, `${path}.fields[${index}]`, options));
   if (!fields.length) fail(`${path}.fields`, "a collection needs fields");
   if (new Set(fields.map((field) => field.key)).size !== fields.length) fail(`${path}.fields`, "duplicate field key");
   const icon = source.icon;
@@ -396,7 +405,7 @@ function parseDefinition(input: unknown, path: string): CollectionDefinition {
   const capabilitySource = record(source.capabilities, `${path}.capabilities`);
   const capabilityNames = ["create", "duplicate", "remove", "unpublish", "schedule"] as const;
   const optionalCapabilities = ["redirects", "reorder", "bulk", "retrySchedule"] as const;
-  keys(capabilitySource, [...capabilityNames, ...optionalCapabilities], `${path}.capabilities`);
+  knownKeys(capabilitySource, [...capabilityNames, ...optionalCapabilities], `${path}.capabilities`, options);
   const capabilities = Object.fromEntries([
     ...capabilityNames.map((name) => [name, bool(capabilitySource[name], `${path}.capabilities.${name}`)]),
     ...optionalCapabilities.map((name) => [name, capabilitySource[name] === undefined ? false : bool(capabilitySource[name], `${path}.capabilities.${name}`)]),
@@ -418,12 +427,12 @@ function parseDefinition(input: unknown, path: string): CollectionDefinition {
   };
 }
 
-export function parseCollectionSchemaResult(input: unknown): CollectionSchemaResult {
+export function parseCollectionSchemaResult(input: unknown, options?: CollectionParseOptions): CollectionSchemaResult {
   const value = record(input, "schema");
-  if (value.status === "forbidden") { keys(value, ["status"], "schema"); return { status: "forbidden" }; }
-  keys(value, ["status", "collections"], "schema");
+  if (value.status === "forbidden") { knownKeys(value, ["status"], "schema", options); return { status: "forbidden" }; }
+  knownKeys(value, ["status", "collections"], "schema", options);
   if (value.status !== "ready") fail("schema.status", "invalid status");
-  const collections = array(value.collections, "schema.collections", 50).map((definition, index) => parseDefinition(definition, `schema.collections[${index}]`));
+  const collections = array(value.collections, "schema.collections", 50).map((definition, index) => parseDefinition(definition, `schema.collections[${index}]`, options));
   const ids = new Set(collections.map((definition) => definition.id));
   if (ids.size !== collections.length) fail("schema.collections", "duplicate collection");
   collections.forEach((definition, index) => definition.fields.forEach((field, fieldIndex) => {
@@ -461,9 +470,9 @@ function parseSummaryFields(source: Record<string, unknown>, path: string): Coll
     order: order as number | null,
   };
 }
-export function parseCollectionItemSummary(input: unknown, path = "item"): CollectionItemSummary {
+export function parseCollectionItemSummary(input: unknown, path = "item", options?: CollectionParseOptions): CollectionItemSummary {
   const source = record(input, path);
-  keys(source, summaryKeys, path);
+  knownKeys(source, summaryKeys, path, options);
   return parseSummaryFields(source, path);
 }
 
@@ -511,9 +520,9 @@ export function parseGalleryEntries(input: unknown, path: string): CollectionGal
   return entries;
 }
 
-export function parseCollectionItem(input: unknown, definition: CollectionDefinition, path = "item"): CollectionItem {
+export function parseCollectionItem(input: unknown, definition: CollectionDefinition, path = "item", options?: CollectionParseOptions): CollectionItem {
   const source = record(input, path);
-  keys(source, [...summaryKeys, "version", "values"], path);
+  knownKeys(source, [...summaryKeys, "version", "values"], path, options);
   return { ...parseSummaryFields(source, path), version: label(source.version, `${path}.version`, 200), values: parseCollectionValues(source.values, definition, `${path}.values`) };
 }
 
@@ -521,72 +530,72 @@ function expectId(item: CollectionItem, expected: string | undefined, path: stri
   if (expected !== undefined && item.id !== expected) fail(path, "item identity mismatch");
   return item;
 }
-function common(value: Record<string, unknown>, path: string): CollectionForbidden | CollectionNotFound | null {
-  if (value.status === "forbidden" || value.status === "not_found") { keys(value, ["status"], path); return { status: value.status }; }
+function common(value: Record<string, unknown>, path: string, options?: CollectionParseOptions): CollectionForbidden | CollectionNotFound | null {
+  if (value.status === "forbidden" || value.status === "not_found") { knownKeys(value, ["status"], path, options); return { status: value.status }; }
   return null;
 }
-function withItem(value: Record<string, unknown>, definition: CollectionDefinition, itemIdExpected: string | undefined, path: string): CollectionItem {
-  keys(value, ["status", "item"], path);
-  return expectId(parseCollectionItem(value.item, definition, `${path}.item`), itemIdExpected, `${path}.item`);
+function withItem(value: Record<string, unknown>, definition: CollectionDefinition, itemIdExpected: string | undefined, path: string, options?: CollectionParseOptions): CollectionItem {
+  knownKeys(value, ["status", "item"], path, options);
+  return expectId(parseCollectionItem(value.item, definition, `${path}.item`, options), itemIdExpected, `${path}.item`);
 }
-function parseErrors(value: Record<string, unknown>, path: string): CollectionInvalid {
-  keys(value, ["status", "errors"], path);
+function parseErrors(value: Record<string, unknown>, path: string, options?: CollectionParseOptions): CollectionInvalid {
+  knownKeys(value, ["status", "errors"], path, options);
   const errors = array(value.errors, `${path}.errors`, 100).map((inputError, index) => {
     const error = record(inputError, `${path}.errors[${index}]`);
-    keys(error, ["field", "message"], `${path}.errors[${index}]`);
+    knownKeys(error, ["field", "message"], `${path}.errors[${index}]`, options);
     return { field: lineText(error.field, `${path}.errors[${index}].field`, 80), message: label(error.message, `${path}.errors[${index}].message`, 400) };
   });
   return { status: "invalid", errors };
 }
 
-export function parseCollectionListResult(input: unknown, collectionId: string): CollectionListResult {
+export function parseCollectionListResult(input: unknown, collectionId: string, options?: CollectionParseOptions): CollectionListResult {
   const value = record(input, "list");
-  if (value.status === "forbidden") { keys(value, ["status"], "list"); return { status: "forbidden" }; }
-  keys(value, ["status", "collectionId", "items"], "list");
+  if (value.status === "forbidden") { knownKeys(value, ["status"], "list", options); return { status: "forbidden" }; }
+  knownKeys(value, ["status", "collectionId", "items"], "list", options);
   if (value.status !== "ready") fail("list.status", "invalid status");
   if (key(value.collectionId, "list.collectionId") !== collectionId) fail("list.collectionId", "collection identity mismatch");
-  const items = array(value.items, "list.items", 10_000).map((item, index) => parseCollectionItemSummary(item, `list.items[${index}]`));
+  const items = array(value.items, "list.items", 10_000).map((item, index) => parseCollectionItemSummary(item, `list.items[${index}]`, options));
   if (new Set(items.map((item) => item.id)).size !== items.length) fail("list.items", "duplicate item");
   return { status: "ready", collectionId, items };
 }
 
-export function parseCollectionItemResult(input: unknown, definition: CollectionDefinition, expectedItemId?: string): CollectionItemResult {
+export function parseCollectionItemResult(input: unknown, definition: CollectionDefinition, expectedItemId?: string, options?: CollectionParseOptions): CollectionItemResult {
   const value = record(input, "load");
-  const shared = common(value, "load");
+  const shared = common(value, "load", options);
   if (shared) return shared;
   if (value.status !== "ready") fail("load.status", "invalid status");
-  return { status: "ready", item: withItem(value, definition, expectedItemId, "load") };
+  return { status: "ready", item: withItem(value, definition, expectedItemId, "load", options) };
 }
 
 /** createItem・duplicate の応答。 */
-export function parseCollectionCreateResult(input: unknown, definition: CollectionDefinition): CollectionCreateResult {
+export function parseCollectionCreateResult(input: unknown, definition: CollectionDefinition, options?: CollectionParseOptions): CollectionCreateResult {
   const value = record(input, "create");
-  const shared = common(value, "create");
+  const shared = common(value, "create", options);
   if (shared) return shared;
   if (value.status !== "created") fail("create.status", "invalid status");
-  return { status: "created", item: withItem(value, definition, undefined, "create") };
+  return { status: "created", item: withItem(value, definition, undefined, "create", options) };
 }
 
 /** saveDraft・discardDraft・unpublish・schedule・cancelSchedule の応答。 */
-export function parseCollectionSaveResult(input: unknown, definition: CollectionDefinition, expectedItemId?: string): CollectionSaveResult {
+export function parseCollectionSaveResult(input: unknown, definition: CollectionDefinition, expectedItemId?: string, options?: CollectionParseOptions): CollectionSaveResult {
   const value = record(input, "save");
-  const shared = common(value, "save");
+  const shared = common(value, "save", options);
   if (shared) return shared;
-  if (value.status === "invalid") return parseErrors(value, "save");
+  if (value.status === "invalid") return parseErrors(value, "save", options);
   if (value.status !== "saved" && value.status !== "conflict") fail("save.status", "invalid status");
-  return { status: value.status, item: withItem(value, definition, expectedItemId, "save") };
+  return { status: value.status, item: withItem(value, definition, expectedItemId, "save", options) };
 }
 
-export function parseCollectionPublishResult(input: unknown, definition: CollectionDefinition, expectedItemId?: string): CollectionPublishResult {
+export function parseCollectionPublishResult(input: unknown, definition: CollectionDefinition, expectedItemId?: string, options?: CollectionParseOptions): CollectionPublishResult {
   const value = record(input, "publish");
-  const shared = common(value, "publish");
+  const shared = common(value, "publish", options);
   if (shared) return shared;
-  if (value.status === "invalid") return parseErrors(value, "publish");
+  if (value.status === "invalid") return parseErrors(value, "publish", options);
   if (value.status !== "published" && value.status !== "publishing" && value.status !== "conflict") fail("publish.status", "invalid status");
-  if (value.status === "conflict" || value.notice === undefined) return { status: value.status, item: withItem(value, definition, expectedItemId, "publish") };
+  if (value.status === "conflict" || value.notice === undefined) return { status: value.status, item: withItem(value, definition, expectedItemId, "publish", options) };
   const { notice, ...rest } = value;
   if (typeof notice !== "string" || !notice || notice.length > 1000) fail("publish.notice", "invalid notice");
-  return { status: value.status, item: withItem(rest, definition, expectedItemId, "publish"), notice };
+  return { status: value.status, item: withItem(rest, definition, expectedItemId, "publish", options), notice };
 }
 
 export function parseCollectionRemoveResult(input: unknown, definition: CollectionDefinition, expectedItemId?: string): CollectionRemoveResult {
