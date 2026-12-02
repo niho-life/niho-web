@@ -27,6 +27,13 @@ async function layerById(nodeId) {
   return findLayer(() => document.querySelector(`[data-node-id="${nodeId}"] button.e-layer`), async (toggle) => { await act(async () => toggle.click()); await flush(); });
 }
 async function clickLayer(nodeId) { const target = await layerById(nodeId); assert.ok(target, nodeId); await act(async () => target.click()); await flush(); }
+/** レイヤーの行を右クリックし、メニューの項目を押す（レイヤーの操作は右クリックのメニューにある）。 */
+async function layerAction(nodeId, label) {
+  const target = await layerById(nodeId); assert.ok(target, nodeId);
+  await act(async () => target.dispatchEvent(new dom.window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 40 }))); await flush();
+  const item = [...document.querySelectorAll('[role="menu"][aria-label="レイヤーの操作"] [role="menuitem"]')].find((node) => node.querySelector("span")?.textContent === label);
+  assert.ok(item, label); assert.equal(item.disabled, false, label); await act(async () => item.click()); await flush();
+}
 async function editorTab(name) { const target = [...document.querySelectorAll('.e-inspector-tabs [role="tab"]')].find((node) => node.textContent === name); assert.ok(target, name); if (target.getAttribute("aria-selected") !== "true") await act(async () => target.click()); await flush(); }
 /** ブラウザの再読込と同じく、エディタを開き直して保存済みの文書を読み直す。 */
 let reloadEditor = async () => {};
@@ -685,7 +692,7 @@ test("an operation-connected editor saves duplication and its inverse", async ()
   const host = pageOperationsAdapter();
   const app = await setup({ adapter: host.adapter });
   try {
-    await clickLayer("heading"); await click("複製"); await click("下書き保存");
+    await layerAction("heading", "複製"); await click("下書き保存");
     const copy = host.saved().body[0].children[1];
     assert.notEqual(copy.id, "heading");
     assert.deepEqual(host.operations[0].operations, [{ type: "duplicate", nodeId: "heading" }]);

@@ -1,10 +1,11 @@
 "use client";
 
-import { Component, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { EditorPageRenderer, EditorSitePageRenderer } from "./editor-renderer.js";
 import { parsePageDocument } from "./document.js";
 import { CmsBindingsPanel } from "./editor-cms-bindings.js";
+import { LayerContextMenu } from "./editor-layer-menu.js";
 import { canvasCss, pageScopeKey } from "./css.js";
 import { DocumentValidationError } from "./validation-utils.js";
 import { acceptSavedRevision, BOX_GROUP_ID_PREFIX, BoxGroupLayoutChange, commitHistory, editDocument, effectiveLocks, fingerprint, lockReason, nodeAt, parseEditorReadOnly, sameTarget, travelHistory, validateReleasePlan, walkNodes, type BoxGroupOperation, type EditorOperation, type NodePath } from "./editor-model.js";
@@ -1199,10 +1200,6 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
     if (type === "remove") { setSelection(null); setInspector("page"); }
     return true;
   }
-  function runBulkStructural(type: "duplicate" | "remove") {
-    const result = bulkStructural(type);
-    if (typeof result === "string") setNotice(result);
-  }
   function applyGroupChange(operation: BoxGroupOperation): boolean | string {
     const source = currentDocument();
     if (!source) return "ページを読み込んでから操作してください。";
@@ -1863,6 +1860,7 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
     : resolvePageStylesForEditor(detachRemovedSiteStyles(rawDocument, session?.siteStyles ?? {}, activeSiteStyles), activeSiteStyles)) : undefined,
   [rawDocument, master, activeSiteStyles, siteStylesReady, session?.siteStyles]);
   const documentKey = document ? JSON.stringify([document.siteId, document.pageId, document.locale, masterId]) : "";
+  const [layerMenu, setLayerMenu] = useState<{ x: number; y: number; returnTo: HTMLElement | null } | null>(null);
   const selection = document ? pathForNodeId(document, selectedId) : null;
   const entries = useMemo(() => document ? walkNodes(document) : [], [document]);
   const nodesById = useMemo(() => new Map(entries.flatMap((entry) => entry.node.type === "text" ? [] : [[entry.node.id, entry] as const])), [entries]);
@@ -2270,24 +2268,6 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
     if (operations.length > PAGE_OPERATION_LIMIT) return `一度に操作できる要素は${PAGE_OPERATION_LIMIT}件までです。選択数を減らしてください。`;
     return operations.length ? apply(operations) ?? true : false;
   }
-  function moveToEnd() {
-    if (!document || !selection) return;
-    const current = nodeAt(document, selection);
-    const destination = parentId ? nodesById.get(parentId) : undefined;
-    const count = destination?.node.type === "element" ? destination.node.children.length : document.body.length;
-    const oldParent = selection.length > 1 ? nodeAt(document, selection.slice(0, -1)) : null;
-    const sameParent = parentId === (oldParent?.type === "element" ? oldParent.id : "");
-    if (selectedNodeIds.length > 1) {
-      const problem = applyMoveBatch(selectedNodeIds, parentId || null, count);
-      if (problem) setNotice(problem);
-      return;
-    }
-    const index = count - (sameParent ? 1 : 0);
-    const problem = apply({ type: "move", path: selection, parentId: parentId || null, index });
-    if (problem) { setNotice(problem); return; }
-    if (current.type !== "text") selectId(current.id);
-    else { const next = currentDocument(), parentPath = parentId && next ? pathForNodeId(next, parentId) : null; select([...(parentPath ?? []), index]); }
-  }
   function applyAsset(asset: LibraryAsset, action: AssetAction): string | undefined {
     if (action === "pick" && picker?.purpose === "siteOgImage") { const problem = chooseSiteCover(siteSettings, asset); if (!problem) setPicker(null); return problem; }
     const current = currentDocument();
@@ -2572,7 +2552,7 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
             {localization.supported && !localization.site && !localization.siteBusy && <button type="button" className="e-small" onClick={localization.reloadAll}>言語設定を再読込</button>}
           </PagePanel>
         </section>
-        <section className="e-layer-panel" hidden={visiblePanel !== "layers"} aria-label="レイヤー一覧"><div className="e-panel-head"><h2>レイヤー</h2><p>ドラッグで並べ替え、中央にも配置できます</p></div>
+        <section className="e-layer-panel" hidden={visiblePanel !== "layers"} aria-label="レイヤー一覧"><div className="e-panel-head"><h2>レイヤー</h2><p>ドラッグで並べ替え。右クリックで複製・削除など</p></div>
           {document && <LayerTreePanel key={documentKey} document={document} labels={layerLabels} rootLabel={masterId ? "コンポーネント本体" : isSiteComponent ? "コンポーネント" : "ページ全体"} selectedId={selectedId} selectedIds={selectedNodeIds}
             selectionVersion={layerSelectionVersion} active={visiblePanel === "layers" && leftPanelOpen && !preview}
             canRename={(entry) => !!canNameNode && !editBlocked && !hasInput && !lockReason(document, entry.path, "name", locks)}
@@ -2587,14 +2567,11 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, blocks = empt
               const primary = select(id ? pathForNodeId(document, id) : null, null, mode, rangeIds);
               if (primary) setCanvasReveal({ target: documentKey, id: primary });
             }}
+            {...(editBlocked || hasInput ? {} : { contextMenu: (event: ReactMouseEvent<HTMLElement>) => setLayerMenu({ x: event.clientX, y: event.clientY, returnTo: event.currentTarget }) })}
             dragStart={(event, id) => startDrag(event, { kind: "node", id, ids: selectedNodeIds.includes(id) ? selectedNodeIds : [id] })} dragEnd={() => { dragItem.current = null; setLayerDrop(null); }}
             dragOver={(event, id) => { const item = dragItem.current; if (!item) return; const place = layerPlace(event, id); if (!place) return; event.preventDefault(); event.dataTransfer.dropEffect = item.kind === "palette" || copyDrag(item, event.altKey) ? "copy" : "move"; setLayerDrop({ id, position: place.position }); }}
             drop={(event, id) => { const item = dragItem.current; if (!item) return; const place = layerPlace(event, id); if (place) { event.preventDefault(); dropAt(item.kind === "node" && copyDrag(item, event.altKey) ? { ...item, copy: true } : item, place); } dragItem.current = null; setLayerDrop(null); }} />}
-          <label className="e-field"><span>移動先</span><select aria-label="移動先" value={parentId} disabled={editBlocked || hasInput || targetMode} onChange={(event) => setParentId(event.target.value)}>{!masterId && <option value="">ページ直下</option>}{entries.filter(({ node }) => node.type === "element" && !node.embed && ["div", "section", "article", "header", "footer", "main", "nav", "aside", "li", "figure", "blockquote", "form"].includes(node.tag)).map(({ node, path }) => node.type === "element" && <option key={node.id} value={node.id}>{destinationLabel(node, path, blocks, names)}</option>)}</select></label>
-          <div className="e-actions"><button disabled={!!structureUnavailable} title={structureUnavailable} onClick={() => runBulkStructural("duplicate")}>複製</button><button className="e-danger" disabled={!!structureUnavailable} title={structureUnavailable} onClick={() => runBulkStructural("remove")}>削除</button>
-            <button disabled={!!moveUpUnavailable} title={moveUpUnavailable} onClick={() => { const result = moveBy(-1); if (typeof result === "string") setNotice(result); }}>上へ</button><button disabled={!!moveDownUnavailable} title={moveDownUnavailable} onClick={() => { const result = moveBy(1); if (typeof result === "string") setNotice(result); }}>下へ</button>
-            <button disabled={targetMode || !selection || editBlocked || hasInput} onClick={moveToEnd}>指定先の末尾へ</button>
-          </div>
+          {layerMenu && <LayerContextMenu at={layerMenu} commands={commands} close={() => setLayerMenu(null)} notify={setNotice} />}
         </section>
         <section hidden={visiblePanel !== "content"} aria-label="コンテンツ編集"><div className="e-panel-head"><h2>コンテンツ編集</h2><p>文章を選んで右パネルで編集</p></div>
           <label className="e-field"><span>文章を検索</span><input type="search" value={contentSearch} onChange={(event) => setContentSearch(event.target.value)} placeholder="文章を検索" /></label>
