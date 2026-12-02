@@ -1,4 +1,5 @@
 import { build } from "esbuild";
+import { fontSubsetWasmPlugin } from "./font-subset-wasm.mjs";
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
@@ -123,8 +124,10 @@ const [publicNihoEmbedsPath, publicPresentationPath, publicFormsPath] = await Pr
   publicScript("niho-embeds"), publicScript("presentation"), publicScript("forms")
 ]);
 await build({
-  entryPoints: [join(studioDirectory, "worker.ts")],
+  // 入口は worker-entry.ts（和文のサブセットを作る WASM を登録する）。WASM は dist/font-subset/ に置き、wrangler が module にする。
+  entryPoints: [join(studioDirectory, "worker-entry.ts")],
   outfile: join(outputDirectory, "worker.js"),
+  plugins: [fontSubsetWasmPlugin({ mode: "worker", outdir: outputDirectory })],
   bundle: true,
   format: "esm",
   platform: "browser",

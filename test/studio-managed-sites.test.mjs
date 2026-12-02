@@ -37,7 +37,7 @@ const migrationDirectory = new URL("../studio/migrations/", import.meta.url);
 const migrations = await Promise.all((await readdir(migrationDirectory)).filter((name) => name.endsWith(".sql")).sort().map((name) => readFile(new URL(name, migrationDirectory), "utf8")));
 const bundle = await build({
   stdin: {
-    contents: 'export { default } from "./studio/worker.ts"; export { publishedSiteRequest } from "./studio/managed-publication.ts"; export { managedCmsApi } from "./studio/managed-cms.ts"; export { CmsStore } from "./studio/managed-cms-store.ts"; export { releaseImpacts } from "./studio/managed-cms-release.ts"; export { initializePublicNihoEmbeds } from "./studio/public-niho-embeds.ts"; export { managedPublicBlocks, planManagedPublicRender } from "./studio/managed-public-policy.ts"; export { renderManagedPage } from "./studio/managed-page-publication.ts"; export { emptyManagedPublicPolicy } from "./studio/managed-embed-contract.ts"; export { inspectManagedHtmlSeo } from "./src/managed-html-seo-checks.ts"; export { readImageDimensions, studioAssetDimensions } from "./studio/managed-assets.ts"; export { managedFontText } from "./studio/managed-public-fonts.ts"; export { readPublishedEdition } from "./studio/managed-edition.ts"; export { commitPublication } from "./studio/managed-publication-commit.ts";',
+    contents: 'export { default } from "./studio/worker.ts"; export { publishedSiteRequest } from "./studio/managed-publication.ts"; export { managedCmsApi } from "./studio/managed-cms.ts"; export { CmsStore } from "./studio/managed-cms-store.ts"; export { releaseImpacts } from "./studio/managed-cms-release.ts"; export { initializePublicNihoEmbeds } from "./studio/public-niho-embeds.ts"; export { managedPublicBlocks, planManagedPublicRender } from "./studio/managed-public-policy.ts"; export { renderManagedPage } from "./studio/managed-page-publication.ts"; export { emptyManagedPublicPolicy } from "./studio/managed-embed-contract.ts"; export { inspectManagedHtmlSeo } from "./src/managed-html-seo-checks.ts"; export { readImageDimensions, studioAssetDimensions } from "./studio/managed-assets.ts"; export { managedFontText } from "./studio/managed-public-fonts.ts"; export { registerFontSubsetter, rebuildManagedFontSubsets, unicodeRangeOf } from "./studio/managed-font-subset-build.ts"; export { readPublishedEdition } from "./studio/managed-edition.ts"; export { commitPublication } from "./studio/managed-publication-commit.ts";',
     resolveDir: fileURLToPath(new URL("..", import.meta.url))
   },
   bundle: true, format: "esm", platform: "node", target: "node22", write: false,
@@ -46,7 +46,7 @@ const bundle = await build({
   banner: { js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(`${process.cwd()}/studio-worker-test.mjs`);' }
 });
 const { default: worker, publishedSiteRequest, managedCmsApi, CmsStore, initializePublicNihoEmbeds, managedPublicBlocks, planManagedPublicRender, emptyManagedPublicPolicy,
-  renderManagedPage, inspectManagedHtmlSeo, releaseImpacts, readImageDimensions, studioAssetDimensions, readPublishedEdition, managedFontText, commitPublication } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
+  renderManagedPage, inspectManagedHtmlSeo, releaseImpacts, readImageDimensions, studioAssetDimensions, readPublishedEdition, managedFontText, commitPublication, registerFontSubsetter, rebuildManagedFontSubsets, unicodeRangeOf } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const jwk = { ...publicKey.export({ format: "jwk" }), kid: "managed-test", alg: "RS256", use: "sig" };
 
@@ -192,7 +192,7 @@ async function fixture(t, { cms = false, restore, restoredObjects = [] } = {}) {
       headers.set("Content-Type", "application/json");
       if (!options.cli) { headers.set("Origin", MANAGEMENT_ORIGIN); headers.set("Sec-Fetch-Site", "same-origin"); }
     }
-    return worker.fetch(new Request(`${origin}${path}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), env);
+    return worker.fetch(new Request(`${origin}${path}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), env, options.ctx);
   };
   const fetch = (url, init = {}) => {
     const headers = new Headers(init.headers);
@@ -5913,6 +5913,99 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
   assert.equal(english2.status, "saved");
   assert.equal((await publishChanged()).status, "released");
   assert.match(await (await lookup("/en")).text(), /nwframe-root[\s\S]*English header[\s\S]*English page/u);
+
+  // 公開の後ろで、サイトで使う字だけのサブセットを作り直す。WASM の代わりに、求めた字のうち 0x3000 未満を返す subset 関数を登録する。
+  const source = new TextEncoder().encode("source font bytes"), sourceUrl = "https://img.example.test/fonts/source/material.ttf";
+  const subsetFace = { family: "Material Icons", sources: [], weight: 400, display: "block", subsetFrom: { url: sourceUrl, sha256: createHash("sha256").update(source).digest("hex") } };
+  const saveFonts = async (value, ...edits) => {
+    const read = await body(await h.send(MANAGEMENT_ORIGIN, "GET", stylesPath + ".read"), 200);
+    assert.equal((await body(await h.send(MANAGEMENT_ORIGIN, "PUT", stylesPath + ".edit", { expectedVersion: read.draft.version, edits: [{ type: "fonts", value }, ...edits] }), 200)).status, "saved");
+  };
+  const editFonts = async (value, ...edits) => {
+    await saveFonts(value, ...edits);
+    assert.equal((await publishChanged()).status, "released");
+  };
+  // 枠に、サブセットを作る family で描く字（海）を置く。
+  const kanjiFrame = jaFrame();
+  kanjiFrame.header[0].children.push({ ...frameElement("site-kanji", "span", frameText("海")), style: { base: { fontFamily: "Material Icons" } } });
+  await saveFonts([...fonts, subsetFace], { type: "frame", locale: "ja", value: kanjiFrame });
+  const store = new CmsStore(h.env.DB, h.env.CMS_OBJECTS), requested = [], fetched = [];
+  registerFontSubsetter(async (bytes, codepoints) => {
+    assert.deepEqual([...bytes], [...source]);
+    const wanted = [...codepoints];
+    requested.push(wanted);
+    return { woff2: new Uint8Array([0x77, 0x4f, 0x46, 0x32, requested.length]), codepoints: wanted.filter((code) => code < 0x3000) };
+  });
+  t.after(() => registerFontSubsetter(undefined));
+  const sourceFetch = async (url, init) => { fetched.push(String(url)); assert.equal(init.redirect, "error"); return new Response(source); };
+  // 公開の commit の後に（afterPublish）、応答を待たせず waitUntil で作り直す。
+  const scheduled = [], certsFetch = globalThis.fetch;
+  globalThis.fetch = (url, init) => String(url) === sourceUrl ? sourceFetch(url, init) : certsFetch(url, init);
+  try {
+    const released = await body(await h.send(MANAGEMENT_ORIGIN, "POST", operations + "site.publish", { expectedVersion: (await changes()).version, scope: "changed" },
+      { ctx: { waitUntil: (promise) => scheduled.push(promise) } }), 200);
+    assert.equal(released.status, "released");
+    assert.equal(scheduled.length, 1, "one rebuild is scheduled after the publish response");
+    await Promise.all(scheduled);
+  } finally { globalThis.fetch = certsFetch; }
+  assert.deepEqual(fetched, [sourceUrl]);
+  assert.ok(requested[0].includes("海".codePointAt(0)), "characters the published pages draw in the family");
+  assert.ok(!requested[0].includes("共".codePointAt(0)), "characters drawn in other fonts are left out");
+  assert.ok(requested[0].includes(0x3042) && requested[0].includes(0xff01), "kana and full-width forms are always included");
+  const row = h.sqlite.prepare("SELECT family, digest, css FROM managed_font_subsets WHERE site_id = ?").get(site.siteId);
+  assert.equal(row.css, `@font-face{font-family:"Material Icons";font-weight:400;font-display:block;unicode-range:U+20-7E;src:url("fonts/${row.digest}.woff2") format("woff2");}`);
+  assert.equal(h.sqlite.prepare("SELECT chars FROM managed_font_subsets WHERE site_id = ?").get(site.siteId).chars, String.fromCodePoint(...requested[0]));
+  assert.ok((await (await lookup("/_niho/fonts.css")).text()).endsWith(`\n${row.css}`));
+  assert.deepEqual([...new Uint8Array(await (await lookup(`/_niho/fonts/${row.digest}.woff2`)).arrayBuffer())], [0x77, 0x4f, 0x46, 0x32, 1]);
+  assert.match((await lookup("/")).headers.get("content-security-policy"), /font-src 'self' /u);
+  // 同じ字なら作り直さない。
+  assert.equal(await rebuildManagedFontSubsets(store, site.siteId, { fetch: sourceFetch }), "unchanged");
+  assert.equal(fetched.length, 1);
+  // 元の書体の sha256 が設定と違えば失敗にし、前のサブセットのまま。同じ組では作り直さない。
+  await editFonts([...fonts, { ...subsetFace, subsetFrom: { url: sourceUrl, sha256: "f".repeat(64) } }]);
+  assert.equal(await rebuildManagedFontSubsets(store, site.siteId, { fetch: sourceFetch }), "failed");
+  assert.match(h.sqlite.prepare("SELECT last_error FROM managed_font_subset_builds WHERE site_id = ?").get(site.siteId).last_error, /sha256/u);
+  assert.equal(await rebuildManagedFontSubsets(store, site.siteId, { fetch: sourceFetch }), "failed");
+  assert.equal(fetched.length, 2, "the same failing set is not fetched again");
+  assert.equal(h.sqlite.prepare("SELECT digest FROM managed_font_subsets WHERE site_id = ?").get(site.siteId).digest, row.digest);
+  // URL を直せば（字が同じでも）もう一度取りに行く。
+  await editFonts([...fonts, { ...subsetFace, subsetFrom: { url: `${sourceUrl}?v=2`, sha256: "f".repeat(64) } }]);
+  assert.equal(await rebuildManagedFontSubsets(store, site.siteId, { fetch: sourceFetch }), "failed");
+  assert.equal(fetched.length, 3, "a corrected URL is fetched again");
+  // 上限を超える元の書体は、全部を読む前に止める。
+  await editFonts([...fonts, { ...subsetFace, subsetFrom: { url: `${sourceUrl}?v=3`, sha256: "e".repeat(64) } }]);
+  let pulled = 0;
+  const hugeFetch = async () => new Response(new ReadableStream({ pull(controller) { pulled += 1; controller.enqueue(new Uint8Array(8 * 1024 * 1024)); } }));
+  assert.equal(await rebuildManagedFontSubsets(store, site.siteId, { fetch: hugeFetch }), "failed");
+  assert.ok(pulled <= 7, `stopped after ${pulled} chunks`);
+  assert.match(h.sqlite.prepare("SELECT last_error FROM managed_font_subset_builds WHERE site_id = ?").get(site.siteId).last_error, /大きさ/u);
+  // 作り直し中（lease）なら待たずに抜ける。
+  await editFonts([...fonts, { ...subsetFace, weight: 500 }]);
+  h.sqlite.prepare("UPDATE managed_font_subset_builds SET lease_until = 9999999999 WHERE site_id = ?").run(site.siteId);
+  assert.equal(await rebuildManagedFontSubsets(store, site.siteId, { fetch: sourceFetch }), "busy");
+  h.sqlite.prepare("UPDATE managed_font_subset_builds SET lease_until = 0 WHERE site_id = ?").run(site.siteId);
+  assert.equal(await rebuildManagedFontSubsets(store, site.siteId, { fetch: sourceFetch }), "built", "a changed descriptor rebuilds the face");
+  assert.match(h.sqlite.prepare("SELECT css FROM managed_font_subsets WHERE site_id = ?").get(site.siteId).css, /font-weight:500;/u);
+  // 作り直している間に次の公開（字が増える）が成立したら、終わった後に最新の公開版でやり直す。
+  await editFonts([...fonts, { ...subsetFace, weight: 600 }]);
+  const mountainFrame = jaFrame();
+  mountainFrame.header[0].children.push({ ...frameElement("site-kanji", "span", frameText("海山")), style: { base: { fontFamily: "Material Icons" } } });
+  let raced = false;
+  const builtBefore = requested.length;
+  const racingFetch = async (url, init) => {
+    if (!raced) { raced = true; await editFonts([...fonts, { ...subsetFace, weight: 600 }], { type: "frame", locale: "ja", value: mountainFrame }); }
+    return sourceFetch(url, init);
+  };
+  assert.equal(await rebuildManagedFontSubsets(store, site.siteId, { fetch: racingFetch }), "built");
+  assert.equal(requested.length, builtBefore + 2, "the newer publication is rebuilt after the lease is released");
+  assert.ok(requested.at(-1).includes("山".codePointAt(0)));
+  // サブセットを作る面を外せば、行も外す（分割版だけに戻る）。
+  await editFonts(fonts);
+  assert.equal(await rebuildManagedFontSubsets(store, site.siteId, { fetch: sourceFetch }), "built");
+  assert.equal(h.sqlite.prepare("SELECT count(*) AS count FROM managed_font_subsets WHERE site_id = ?").get(site.siteId).count, 0);
+  registerFontSubsetter(undefined);
+  assert.equal(await rebuildManagedFontSubsets(store, site.siteId), "skipped", "without a registered subsetter nothing is built");
+  assert.equal(unicodeRangeOf([0x41, 0x42, 0x43, 0x45, 0x3042]), "U+41-43,U+45,U+3042");
 });
 
 testWithD1("published links follow the page language and hrefLang links switch to the same page in another language", async (t) => {
