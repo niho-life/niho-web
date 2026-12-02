@@ -683,7 +683,8 @@ testWithD1("release smoke passes against the Studio Worker with only a pages.rea
     STUDIO_ORIGIN: MANAGEMENT_ORIGIN, PUBLIC_SITES_ORIGIN: PUBLIC_ORIGIN,
     STUDIO_ACCESS_ISSUER: "https://access.example.test", STUDIO_ACCESS_AUDIENCE: "b".repeat(64),
     STUDIO_SMOKE_PROJECT_ID: site.projectId, STUDIO_SMOKE_SITE_ID: site.siteId, STUDIO_SMOKE_PUBLIC_PATH: `/s/${slug}/`,
-    STUDIO_SMOKE_ACCESS_CLIENT_ID: SERVICE_CLIENT, STUDIO_SMOKE_ACCESS_CLIENT_SECRET: "e".repeat(64)
+    STUDIO_SMOKE_ACCESS_CLIENT_ID: SERVICE_CLIENT, STUDIO_SMOKE_ACCESS_CLIENT_SECRET: "e".repeat(64),
+    STUDIO_TURNSTILE_SITE_KEY: "0x4AAAAAAA-fixture_key"
   });
   const script = Buffer.from("export {};");
   h.env.ASSETS = { async fetch() { return new Response(script, { headers: { "Content-Type": "text/javascript" } }); } };
