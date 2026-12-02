@@ -76,6 +76,9 @@ test("release parses Wrangler list and blocks pending migrations outside the add
   assert.deepEqual(pendingMigrations(list(additive)), additive);
   // 素材の名前・既定の代替テキストの列（#708 の 9）も、列の追加だけなので配備前に適用できる。
   assert.deepEqual(pendingMigrations(list(["0032_managed_site_asset_metadata.sql"])), ["0032_managed_site_asset_metadata.sql"]);
+  // 書体のサブセットの表（#747）は表の追加だけ。公開 Worker の release が必須にするので、Studio release が先に適用できる。
+  const subsets = ["0031_managed_font_subsets.sql", "0032_managed_site_asset_metadata.sql"];
+  assert.deepEqual(pendingMigrations(list(subsets)), subsets);
   assert.throws(() => pendingMigrations(list(["0015_cms_delivery.sql", "0016_drop_old_table.sql"])), /一致しません/u);
   assert.throws(() => pendingMigrations("unknown Wrangler output"), /読み取れません/u);
 });
