@@ -7,7 +7,7 @@ import type { SiteStyles } from "../src/site-styles.js";
 import { composeSiteFrame } from "../src/site-frame.js";
 import { renderPageHead, resolvePageMetadata, validatePagePath, type PageMetadata } from "../src/pages.js";
 import type { CmsPublicAsset, CmsReleaseSnapshot } from "../src/cms-v2.js";
-import { cmsRichTextContainerIds, matchesCmsPageDetailItem, resolveCmsPageBindings, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
+import { cmsDetailArticle, cmsRichTextContainerIds, matchesCmsPageDetailItem, resolveCmsPageBindings, type CmsDetailArticle, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
 import { cmsRichTextProjection, cmsRichTextText } from "./managed-cms-rich-text.js";
 import type { CmsStore } from "./managed-cms-store.js";
 import { emptyManagedPublicPolicy, managedBlockContracts, parseManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
@@ -118,7 +118,7 @@ function managedSiteMetadata(metadata: PageMetadata, seo: ManagedSiteSeoSettings
   };
 }
 
-type ManagedCmsDetailHead = { readonly title: string; readonly description?: string; readonly image?: string };
+type ManagedCmsDetailHead = { readonly title: string; readonly description?: string; readonly image?: string; readonly article?: CmsDetailArticle };
 type ManagedBreadcrumbPage = Pick<ManagedPageAlternate, "locale" | "path" | "noindex" | "title">;
 export type ManagedBreadcrumbPages = ReadonlyMap<string, ManagedBreadcrumbPage>;
 const breadcrumbPageKey = (locale: string, path: string) => `${locale}\u0000${path}`;
@@ -187,8 +187,13 @@ function managedStructuredData(document: PageDocument, publicUrl: string, origin
       continue;
     }
     if (id === "article" && detail) {
+      // 書き手が項目に無ければサイトの組織を書き手にする。日付と書き手は項目のデータだけから決め、公開し直しても変わらない。
+      const organization = seo.organization ? { "@id": `${origin}/#organization` } : undefined;
+      const { article } = detail, author = article?.author ? { "@type": article.author.type, name: article.author.name } : organization;
       graph.push({ "@type": "Article", "@id": `${publicUrl}#${id}`, name: detail.title, headline: detail.title, url: publicUrl,
-        ...(detail.image ? { image: detail.image } : {}), ...(detail.description ? { description: detail.description } : {}) });
+        ...(detail.image ? { image: detail.image } : {}), ...(detail.description ? { description: detail.description } : {}),
+        ...(article?.datePublished ? { datePublished: article.datePublished } : {}), ...(article?.dateModified ? { dateModified: article.dateModified } : {}),
+        ...(author ? { author } : {}), ...(organization ? { publisher: organization } : {}) });
       continue;
     }
     if (type) graph.push({ "@type": type, "@id": `${publicUrl}#${id}`, name: siteName, url: origin,
@@ -262,6 +267,8 @@ export async function renderManagedPage(input: {
   readonly replacedPages?: readonly Pick<ManagedPageAlternate, "pageId" | "locale">[];
   /** CMS 詳細で項目が決まっているとき true。構造化データに項目の head を使う。 */
   readonly cmsDetailItem?: boolean;
+  /** CMS 詳細の項目から選んだ、Article の日付と書き手。 */
+  readonly cmsArticle?: CmsDetailArticle;
   /** CMS の本文を入れた要素の ID。本文の既定の組み方（段落の余白など）を当てる。 */
   readonly richTextNodeIds?: readonly string[];
   /** PUBLIC_IMAGE_RESIZING=cloudflare のときの Studio 画像 origin。無ければ srcset を作らない。 */
@@ -296,7 +303,7 @@ export async function renderManagedPage(input: {
     ownName: input.cmsDetailItem ? rendered.title : input.breadcrumbPages.get(breadcrumbPageKey(rendered.locale, alternatePath))?.title ?? rendered.title }) : null;
   const detail = input.cmsDetailItem ? { title: metadata.title,
     ...(metadata.description ? { description: metadata.description } : {}),
-    ...(metadata.openGraph.image ? { image: metadata.openGraph.image.url } : {}) } : undefined;
+    ...(metadata.openGraph.image ? { image: metadata.openGraph.image.url } : {}), ...(input.cmsArticle ? { article: input.cmsArticle } : {}) } : undefined;
   const frameOverlays = input.siteStyles?.frame?.[rendered.locale]?.overlays ?? [];
   const head = renderPageHead(metadata) + alternates + managedVerificationTags(policy.seo)
     + managedStructuredData(rendered, publicUrl, origin, siteName, policy.seo, detail, breadcrumb);
@@ -518,6 +525,8 @@ export async function prepareManagedPagePublicationBatch(input: {
             })
             : document;
           if (!projected) continue;
+          const cmsArticle = bindings?.detail && snapshot
+            ? cmsDetailArticle(bindings, { schema: snapshot.schema, items: snapshot.items }, { slug: path.slice(target.path.length + 1) }) : undefined;
           // 共通の枠は CMS の結び付けを解決した後の本文を包む。以降の素材・CSP・SEO 検査は枠も含めて走る。
           const framed = composeSiteFrame(projected, siteStyles.frame);
           const publicPath = `${publicPrefix}${path}`;
@@ -531,7 +540,8 @@ export async function prepareManagedPagePublicationBatch(input: {
           const rendered = await renderManagedPage({ db: store.db, store, document: framed, policy, origin, prefix: publicPrefix,
             path: canonicalPath, alternatePath: path, publicPath, siteName, embeds, assets: [...assets.values()], imageResizeOrigin: store.imageResizeOrigin, imageDimensions,
             siteStyles, alternatePages, breadcrumbPages, replacedPages: input.replacePages,
-            ...(bindings?.detail ? { cmsDetailItem: true, richTextNodeIds: cmsRichTextContainerIds(bindings) } : {}) });
+            ...(bindings?.detail ? { cmsDetailItem: true, richTextNodeIds: cmsRichTextContainerIds(bindings) } : {}),
+            ...(cmsArticle ? { cmsArticle } : {}) });
           if (rendered.fontStylesheet && !writtenFontStylesheets.has(rendered.fontStylesheet.digest)) {
             // ページの HTML より先に保存し、公開の切替時に参照先が無い状態を作らない。
             await putPublishedFontStylesheet(store.bucket, projected.siteId, rendered.fontStylesheet);
