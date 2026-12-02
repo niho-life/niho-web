@@ -66,13 +66,14 @@ export function publicResourceSource(value: unknown, parentOrigin: string, allow
 }
 
 export async function managedPublicHead({
-  measurementId = null, scriptUrls = [], frameSources = [], imageSources = [], mediaSources = [], inlineStyles = false, resolveEmbed = false
+  measurementId = null, scriptUrls = [], frameSources = [], imageSources = [], mediaSources = [], fontSources = [], inlineStyles = false, resolveEmbed = false
 }: {
   measurementId?: string | null;
   scriptUrls?: readonly URL[];
   frameSources?: Iterable<string>;
   imageSources?: Iterable<string>;
   mediaSources?: Iterable<string>;
+  fontSources?: readonly string[];
   inlineStyles?: boolean;
   resolveEmbed?: boolean;
 } = {}) {
@@ -88,7 +89,7 @@ export async function managedPublicHead({
       directive("script-src", [...scriptUrls.map(({ href }) => href), ...(analytics?.scriptSources ?? [])]),
       directive("style-src", inlineStyles ? ["'unsafe-inline'"] : []),
       directive("img-src", [...imageSources, ...(analytics?.imageSources ?? [])]),
-      directive("media-src", mediaSources), "font-src 'none'", directive("frame-src", frameSources),
+      directive("media-src", mediaSources), directive("font-src", fontSources), directive("frame-src", frameSources),
       directive("connect-src", [...(resolveEmbed ? ["'self'"] : []), ...(analytics?.connectSources ?? [])]),
       "object-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"
     ].join("; ")
@@ -237,8 +238,9 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
     document: rendered,
     assets,
     imageHints,
-    head: (measurementId: string | null) => managedPublicHead({
-      measurementId, scriptUrls, frameSources: frames, imageSources: images, mediaSources: media, inlineStyles: true, resolveEmbed: managedEmbed
+    head: (measurementId: string | null, fontSources?: readonly string[]) => managedPublicHead({
+      measurementId, scriptUrls, frameSources: frames, imageSources: images, mediaSources: media, ...(fontSources ? { fontSources } : {}),
+      inlineStyles: true, resolveEmbed: managedEmbed
     })
   };
 }
