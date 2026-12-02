@@ -2327,26 +2327,28 @@ testWithD1("Studio CMS localization exposes the shared workspace contract and pr
     expectedVersion: currentTitle.version, expectedSourceVersion: source.revision }, { headers: headers(reviewId) });
   assert.equal(reviewed.unit.state, "reviewed");
 
+  const incompletePlan = await withAssets.read("cms.localization.release.plan");
+  assert.equal(incompletePlan.includedItems, 1, "the incomplete translation stays out while the complete item remains releasable");
+  assert.equal(incompletePlan.omittedItems.length, 2, "the untranslated reference target also stays out of the English release");
+
+  // Studio の CMS に訳を確認する操作は無い（#678）。今の原文に対して入れた訳は、そのまま公開できる。
+  // 版は欄ごと。同じ読込みの版のまま、続けて別の欄を保存しても競合にならない（#678）
   item = (await readItem()).item;
-  for (const unit of item.units.filter(({ unitId }) => unitId !== title.unitId)) {
+  const readOnce = item;
+  for (const unit of readOnce.units.filter(({ unitId }) => unitId !== title.unitId)) {
     const operationId = crypto.randomUUID();
     const value = unit.singleLine ? "morning-walk-en" : "A walk beside the sea.";
-    const beforeEditUnit = item.units.find(({ unitId }) => unitId === unit.unitId);
-    await site.read("cms.localization.items.command", { itemKey, operationId, action: "set-value", unitId: unit.unitId,
-      expectedVersion: beforeEditUnit.version, expectedSourceVersion: source.revision, value }, { headers: headers(operationId) });
-    item = (await readItem()).item;
+    const applied = await site.read("cms.localization.items.command", { itemKey, operationId, action: "set-value", unitId: unit.unitId,
+      expectedVersion: unit.version, expectedSourceVersion: source.revision, value }, { headers: headers(operationId) });
+    assert.equal(applied.status, "applied", "saving another field of the same item is not a conflict");
   }
-  const unreviewedPlan = await withAssets.read("cms.localization.release.plan");
-  assert.equal(unreviewedPlan.includedItems, 1, "the incomplete translation stays out while the reviewed item remains releasable");
-  assert.equal(unreviewedPlan.omittedItems.length, 2, "the untranslated reference target also stays out of the English release");
-
-  for (const unit of item.units.filter(({ unitId }) => unitId !== title.unitId)) {
-    const currentUnit = item.units.find(({ unitId }) => unitId === unit.unitId), reviewId = crypto.randomUUID();
-    await site.read("cms.localization.items.command", { itemKey, operationId: reviewId, action: "review-current", unitId: unit.unitId,
-      expectedVersion: currentUnit.version, expectedSourceVersion: source.revision }, { headers: headers(reviewId) });
-    item = (await readItem()).item;
-  }
-  assert.equal(item.state, "reviewed");
+  item = (await readItem()).item;
+  const sameFieldId = crypto.randomUUID(), firstOther = readOnce.units.find(({ unitId }) => unitId !== title.unitId);
+  assert.equal((await site.post("cms.localization.items.command", { itemKey, operationId: sameFieldId, action: "set-value", unitId: firstOther.unitId,
+    expectedVersion: firstOther.version, expectedSourceVersion: source.revision, value: "Overwrite" }, { headers: headers(sameFieldId) })).status, 409,
+    "an old version of the same field is still a conflict");
+  assert.ok(item.units.some(({ state }) => state === "draft"), "manual values stay draft on the wire");
+  assert.equal(item.state, "reviewed", "an item whose every field has a current translation is ready without review");
   const localizedPlan = await withAssets.read("cms.localization.release.plan");
   assert.equal(localizedPlan.status, "ready");
   assert.equal(localizedPlan.locale, "en");
@@ -2437,10 +2439,7 @@ testWithD1("Studio CMS localization exposes the shared workspace contract and pr
   await site.read("cms.localization.items.command", { itemKey, operationId: refreshId, action: "set-value", unitId: title.unitId,
     expectedVersion: staleTitle.version, expectedSourceVersion: nextSource.revision, value: "Walk beside the new shore" }, { headers: headers(refreshId) });
   item = (await readItem()).item;
-  const refreshedTitle = item.units.find(({ unitId }) => unitId === title.unitId), refreshReviewId = crypto.randomUUID();
-  await site.read("cms.localization.items.command", { itemKey, operationId: refreshReviewId, action: "review-current", unitId: title.unitId,
-    expectedVersion: refreshedTitle.version, expectedSourceVersion: nextSource.revision }, { headers: headers(refreshReviewId) });
-  item = (await readItem()).item;
+  assert.equal(item.units.find(({ unitId }) => unitId === title.unitId).state, "draft", "re-entering the stale field is enough; there is no review step");
   const itemRelease = await withAssets.read("cms.localization.release.plan", { itemKey });
   assert.equal(itemRelease.status, "ready");
   assert.equal(itemRelease.updatedItemKey, itemKey);
@@ -2470,7 +2469,7 @@ testWithD1("Studio CMS localization exposes the shared workspace contract and pr
     { auth: false, headers: { "Cache-Control": "no-cache" } })).status, 200);
   assert.equal((await readItem()).item.state, "reviewed", "publishing the English item resolves the source-newer state");
   assert.equal(nextSource.revision === source.revision, false);
-  assert.equal(h.sqlite.prepare("SELECT count(*) AS count FROM managed_cms_audit WHERE operation = 'cms.localization.items.command'").get().count, 12);
+  assert.equal(h.sqlite.prepare("SELECT count(*) AS count FROM managed_cms_audit WHERE operation = 'cms.localization.items.command'").get().count, 10);
 });
 
 testWithD1("Studio page bindings publish a six-item list and static detail from an immutable CMS release", async (t) => {
