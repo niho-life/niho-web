@@ -222,6 +222,7 @@ test("managed public HTML uses a local system font stack without web font reques
     prefix: "", path: "/", alternatePath: "/", publicPath: "/", siteName: "Font test", embeds: [] });
   assert.match(rendered.html, /<style>html\{font-family:system-ui,-apple-system,BlinkMacSystemFont/u);
   assert.match(rendered.contentSecurityPolicy, /font-src 'none'/u);
+  assert.doesNotMatch(rendered.html, /@font-face|text-decoration:none/u);
 });
 
 async function pageChange(send, change) {
@@ -4670,8 +4671,16 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
   // ja の枠だけを保存する。公開するまでは公開 HTML が変わらず、未公開の変更に共通設定として出る。
   const stylesPath = operations + "site.styles";
   const initial = await body(await h.send(MANAGEMENT_ORIGIN, "GET", stylesPath + ".read"), 200);
+  const frame = jaFrame();
+  frame.tokens = { "icon-family": { type: "fontFamily", value: "Font Awesome 6 Brands" } };
+  frame.textStyles = { "social-icon": { base: { fontFamily: { token: "icon-family" } } } };
+  const navLink = frame.header[0].children[1];
+  navLink.children.push({ ...frameElement("site-arrow", "i", frameText("keyboard_arrow_right"), { "aria-hidden": "true" }),
+    style: { base: { fontFamily: "Material Icons" } } });
+  frame.footer[0].children.push({ ...frameElement("site-social", "a", frameText("\uf16d"), { href: "/social", "aria-label": "Instagram" }),
+    style: { textStyle: "social-icon", base: { textDecorationLine: "underline" } } });
   const saved = await body(await h.send(MANAGEMENT_ORIGIN, "PUT", stylesPath + ".edit",
-    { expectedVersion: initial.draft.version, edits: [{ type: "frame", locale: "ja", value: jaFrame() }] }), 200);
+    { expectedVersion: initial.draft.version, edits: [{ type: "frame", locale: "ja", value: frame }] }), 200);
   assert.equal(saved.status, "saved", JSON.stringify(saved));
   assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", stylesPath + ".edit",
     { expectedVersion: saved.version, edits: [{ type: "frame", locale: "ja", value: { header: [frameElement("bad", "script", [])], footer: [] } }] })).status >= 400, true);
@@ -4691,6 +4700,15 @@ testWithD1("a shared frame wraps fixed, bound detail and English-less pages once
     const document = new JSDOM(html).window.document;
     const root = document.querySelector('[data-nw-node="nwframe-root"]');
     assert.ok(root, path);
+    const scope = root.parentElement.getAttribute("data-nw-scope");
+    const css = [...document.querySelectorAll("style")].map((tag) => tag.textContent).join("\n");
+    assert.ok(css.includes(`[data-nw-scope="${scope}"] :where(a){color:inherit;text-decoration:none}`));
+    assert.match(css, /\[data-nw-node="nwframe-f-site-social"\]\{text-decoration-line:underline;\}/u);
+    assert.match(css, /@font-face\{font-family:"Material Icons"/u);
+    assert.match(css, /@font-face\{font-family:"Font Awesome 6 Brands"/u);
+    assert.doesNotMatch(css, /@font-face\{font-family:"Font Awesome 6 Free"/u);
+    assert.equal(response.headers.get("content-security-policy").split("; ").find((rule) => rule.startsWith("font-src ")),
+      "font-src https://kamakura-media.niho.life/niho-web/fonts/v1/8265f64786397d6b-material-icons-latin-400-normal.woff2 https://kamakura-media.niho.life/niho-web/fonts/v1/d7236a19bf23cbb2-fa-brands-400.woff2");
     assert.deepEqual([...root.children].map((child) => child.getAttribute("data-nw-node")), ["nwframe-h-site-header", "nwframe-main", "nwframe-f-site-footer", "nwframe-o-0"]);
     assert.equal(root.hasAttribute("data-nw-frame"), true);
     assert.equal(root.querySelector("main")?.getAttribute("data-nw-node"), "nwframe-main");
