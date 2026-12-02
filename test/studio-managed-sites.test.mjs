@@ -296,6 +296,14 @@ test("published pages prioritize the first image in main and keep the shared hea
   const hints = (id) => { const node = rendered.querySelector(`[data-nw-node="${id}"]`); return [node.getAttribute("fetchpriority"), node.getAttribute("loading")]; };
   assert.deepEqual(["logo", "logo-text", "hero", "second", "footer-logo"].map(hints),
     [[null, null], [null, null], ["high", null], [null, "lazy"], [null, "lazy"]]);
+
+  // main に優先できる画像が無くても、main の後（フッター）の画像は優先しない。
+  const lazyMain = structuredClone(document);
+  lazyMain.body[1].children = [{ ...image("hero"), attrs: { ...image("hero").attrs, loading: "lazy" } }];
+  const lazyPlan = planManagedPublicRender(lazyMain, policy, "https://site.example.test", []);
+  const lazyRendered = new JSDOM(renderPageToHtml(lazyPlan.document, managedPublicBlocks, { imageHints: lazyPlan.imageHints })).window.document;
+  assert.deepEqual(["hero", "footer-logo"].map((id) => { const node = lazyRendered.querySelector(`[data-nw-node="${id}"]`); return [node.getAttribute("fetchpriority"), node.getAttribute("loading")]; }),
+    [[null, "lazy"], [null, "lazy"]]);
 });
 
 test("published Kamakura images select a request-sized version and negotiated modern format", async () => {
