@@ -180,6 +180,22 @@ export function presentationLayoutDocument(presentation: SitePresentation): Page
 export function presentationLinkResetCss(root: string): string {
   return `${root} :where(a){color:inherit;text-decoration:none}`;
 }
+/**
+ * CMS の本文（rich-text の結び付け先の要素）の既定の組み方。移行元（STUDIO）の本文と同じく、段落と見出しを横幅いっぱいにして
+ * 上下に余白を空け、本文直下の箇条書きに印を付ける。詳細度は reset より高く、各要素のスタイル（本文の指定・ページの指定）より低い。
+ * 文字の大きさ・書体・色は枠（結び付け先）から継ぐ。目次（nav の中の一覧）には箇条書きの印を付けない。
+ */
+export function presentationRichTextCss(root: string, nodeIds: readonly string[]): string {
+  const ids = [...new Set(nodeIds)].filter((id) => /^[A-Za-z][A-Za-z0-9_-]*$/u.test(id));
+  if (!ids.length) return "";
+  const box = `${root} :is(${ids.map((id) => `[data-nw-node="${id}"]`).join(",")})`;
+  return `${box}>:where(p,h1,h2,h3,h4,h5,h6,ul,ol,blockquote,figure,nav,div){align-self:stretch}`
+    + `${box}>:where(p){margin:10px 0;min-height:1em}${box}>:where(h1){margin:20px 0}${box}>:where(h2,h3,h4,h5,h6){margin:10px 0}`
+    + `${box}>:where(ul,ol){margin:0 0 0 20px}${box}>:where(ul)>:where(li){margin:10px 0;list-style:disc outside}`
+    + `${box}>:where(ol)>:where(li){margin:10px 0;list-style:decimal outside}${box}>:where(ul,ol)>:where(li)>:where(p){margin:0}`
+    + `${box} :where(img){vertical-align:bottom;max-width:100%;height:auto}`
+    + `${box}>:where(blockquote){margin:10px 0;padding:10px 15px;border-left:3px solid rgba(0,0,0,.15);font-style:italic}`;
+}
 /** 閉じた details の中身を隠す。details に display（grid など）を指定すると、ブラウザの既定では隠れないため。 */
 export function presentationDisclosureCss(root: string): string {
   return `${root} details:not([open])>:not(summary){display:none!important}`;
