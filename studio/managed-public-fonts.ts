@@ -46,10 +46,8 @@ export type ManagedFontStylesheet = {
   /** 公開物の CSS の sha256。配信 path と保存 key の両方に使う。 */
   readonly digest: string;
   readonly css: string;
-  /** font-src に許可するディレクトリ（末尾 "/"）。 */
-  readonly sources: readonly string[];
-  /** 小文字の family 名。 */
-  readonly families: ReadonlySet<string>;
+  /** 小文字の family 名ごとの、font-src に許可するディレクトリ（末尾 "/"）。 */
+  readonly families: ReadonlyMap<string, readonly string[]>;
 };
 
 /** 公開 Worker が返す、版付きの書体 CSS の path（公開 prefix の下）。 */
@@ -76,29 +74,34 @@ export function managedFontStylesheet(siteStyles: SiteStyles | undefined, allowe
   let result = byOrigins.get(key);
   if (!result) {
     result = (async () => {
-      const rules: string[] = [], directories = new Set<string>(), families = new Set<string>();
+      const rules: string[] = [], families = new Map<string, Set<string>>();
       for (const face of faces) {
-        const sources = face.sources.flatMap((source) => {
+        const directories = new Set<string>();
+        const sources = face.sources.filter((source) => {
           const directory = allowedFontDirectory(source.url, allowedOrigins);
-          if (!directory) return [];
-          directories.add(directory);
-          return [source];
+          if (directory) directories.add(directory);
+          return !!directory;
         });
         if (!sources.length) continue;
         rules.push(siteFontFaceCss({ ...face, sources }));
-        families.add(face.family.toLowerCase());
+        const family = face.family.toLowerCase();
+        families.set(family, new Set([...(families.get(family) ?? []), ...directories]));
       }
       if (!rules.length) return null;
       const css = rules.join("\n");
-      return { digest: await sha256Hex(css), css, sources: [...directories], families };
+      return { digest: await sha256Hex(css), css, families: new Map([...families].map(([family, directories]) => [family, [...directories]])) };
     })();
     byOrigins.set(key, result);
   }
   return result;
 }
 
-/** ページ（枠を含む）が書体 CSS の family を1つでも参照するか。参照しないページは CSS を読まない。 */
-export function usesManagedFonts(document: PageDocument, siteStyles: SiteStyles | undefined, stylesheet: ManagedFontStylesheet): boolean {
-  for (const family of usedFontFamilies(document, siteStyles)) if (stylesheet.families.has(family)) return true;
-  return false;
+/**
+ * ページ（枠を含む）が参照する書体 CSS の family の、font-src に許可するディレクトリ。
+ * 空ならページは CSS を読まない。CSS はサイト共通でも、CSP はページが使う family の分だけを開ける。
+ */
+export function managedFontSourcesForPage(document: PageDocument, siteStyles: SiteStyles | undefined, stylesheet: ManagedFontStylesheet): string[] {
+  const sources = new Set<string>();
+  for (const family of usedFontFamilies(document, siteStyles)) for (const source of stylesheet.families.get(family) ?? []) sources.add(source);
+  return [...sources];
 }

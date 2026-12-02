@@ -20,7 +20,7 @@ import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { inspectManagedHtmlSeo } from "../src/managed-html-seo-checks.js";
 import { localizeSiteLinks, localizedPathIdentity } from "./managed-locale-links.js";
 import { presentationDisclosureCss, presentationOverlayCss, presentationResetCss } from "../src/presentation.js";
-import { managedFontStylesheet, managedFontStylesheetPath, usesManagedFonts, type ManagedFontStylesheet } from "./managed-public-fonts.js";
+import { managedFontSourcesForPage, managedFontStylesheet, managedFontStylesheetPath, type ManagedFontStylesheet } from "./managed-public-fonts.js";
 import type { EditorReleaseWarning } from "../src/editor-types.js";
 import { DocumentValidationError } from "../src/validation-utils.js";
 import type { ManagedD1 } from "./managed-sites.js";
@@ -276,7 +276,8 @@ export async function renderManagedPage(input: {
   const metadata = managedSiteMetadata(resolved, policy.seo, siteName, origin, prefix, publicUrl, forceNoindex);
   // 書体はサイト共通の版付き CSS にまとめ、使うページだけが <link> で読む（HTML の大きさに含めない）。
   const siteFonts = await managedFontStylesheet(input.siteStyles, policy.resourceOrigins);
-  const fontStylesheet: ManagedFontStylesheet | null = siteFonts && usesManagedFonts(rendered, input.siteStyles, siteFonts) ? siteFonts : null;
+  const fontSources = siteFonts ? managedFontSourcesForPage(rendered, input.siteStyles, siteFonts) : [];
+  const fontStylesheet: ManagedFontStylesheet | null = siteFonts && fontSources.length ? siteFonts : null;
   const hasFrame = !!input.siteStyles?.frame?.[rendered.locale] && !rendered.meta?.withoutSiteFrame;
   const [serverRenderer, frameRenderer, alternates, runtime] = await Promise.all([
     import("../src/server.js"),
@@ -284,7 +285,7 @@ export async function renderManagedPage(input: {
     managedPageHreflang(db, document.siteId, document.locale, alternatePath, origin, prefix,
       metadata.robots === "noindex, nofollow", store, input.includeCandidate ? document : undefined,
       input.alternatePages, input.replacedPages),
-    plan.head(policy.seo.ga4MeasurementId, fontStylesheet?.sources, fontStylesheet ? ["'self'"] : undefined)
+    plan.head(policy.seo.ga4MeasurementId, fontSources, fontStylesheet ? ["'self'"] : undefined)
   ]);
   const breadcrumb = input.breadcrumbPages ? managedBreadcrumb({ locale: rendered.locale, path: alternatePath, origin, prefix,
     siteName: policy.seo.siteName ?? siteName, pages: input.breadcrumbPages, keepNoindex: policy.seo.robotsPolicy === "noindex",

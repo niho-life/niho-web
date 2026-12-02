@@ -253,7 +253,8 @@ test("managed public HTML links one versioned site font stylesheet only on pages
     fonts: [
       face("KS Maru L", "https://media.example.test/fonts/v1/a1-maru-0.woff2", { unicodeRange: "U+3041-3096", display: "swap" }),
       face("Nunito", "https://media.example.test/fonts/v2/nunito.woff2?v=b2", { weight: 700 }),
-      face("Nunito", "https://other.example.test/nunito.woff2", { weight: 500 })
+      face("Nunito", "https://other.example.test/nunito.woff2", { weight: 500 }),
+      face("Lato", "https://media.example.test/fonts/lato/c3-lato.woff2")
     ]
   };
   const page = (style) => ({ schemaVersion: 1, siteId: "font-test", pageId: "home", locale: "ja", revision: 1, title: "Font test", tokens: {}, body: [
@@ -269,12 +270,14 @@ test("managed public HTML links one versioned site font stylesheet only on pages
   // CSS はサイト共通（ページの文字で絞らない）。許可外 origin の定義は入れない。
   assert.equal(stylesheet.css, [
     '@font-face{font-family:"KS Maru L";font-display:swap;unicode-range:U+3041-3096;src:url("https://media.example.test/fonts/v1/a1-maru-0.woff2") format("woff2");}',
-    '@font-face{font-family:"Nunito";font-weight:700;src:url("https://media.example.test/fonts/v2/nunito.woff2?v=b2") format("woff2");}'
+    '@font-face{font-family:"Nunito";font-weight:700;src:url("https://media.example.test/fonts/v2/nunito.woff2?v=b2") format("woff2");}',
+    '@font-face{font-family:"Lato";src:url("https://media.example.test/fonts/lato/c3-lato.woff2") format("woff2");}'
   ].join("\n"));
   assert.equal(stylesheet.digest, createHash("sha256").update(stylesheet.css).digest("hex"));
   assert.ok(rendered.html.includes(`<link rel="stylesheet" href="/s/fonts/_niho/fonts-${stylesheet.digest}.css">`));
   assert.doesNotMatch(rendered.html, /@font-face/u);
   const csp = rendered.contentSecurityPolicy.split("; ");
+  // CSS はサイト共通でも、font-src はページが参照する family（KS Maru L・Nunito）のディレクトリだけ。Lato の分は開けない。
   assert.equal(csp.find((rule) => rule.startsWith("font-src ")), "font-src https://media.example.test/fonts/v1/ https://media.example.test/fonts/v2/");
   assert.equal(csp.find((rule) => rule.startsWith("style-src ")), "style-src 'self' 'unsafe-inline'");
 
