@@ -1,7 +1,7 @@
 import { assetKey } from "../src/assets.js";
 import { galleryEntries, type CollectionImageValue } from "../src/collection-model.js";
 import type { CmsPublicAsset, CmsReleaseSnapshot } from "../src/cms-v2.js";
-import { managedVerificationTags } from "../src/managed-seo-settings.js";
+import { managedOrganizationJsonLd, managedVerificationTags } from "../src/managed-seo-settings.js";
 import { openGraphLocale } from "../src/pages.js";
 import { escapeHtml } from "./managed-cms-model.js";
 import { cmsRichTextNodes, cmsRichTextPlainText, decodeCmsReleaseRichText, renderCmsRichTextHtml } from "./managed-cms-rich-text.js";
@@ -192,8 +192,7 @@ async function renderCmsRoute(snapshot: CmsReleaseSnapshot, candidate: CmsStatic
     ownName: candidate.title ?? "CMS", pages: input.breadcrumbPages, keepNoindex: noindex });
   const structured = jsonLd({ "@context": "https://schema.org", "@graph": [
     { "@type": "WebSite", "@id": `${origin}/#website`, url: `${origin}/`, name: effectiveSiteName, ...(seo.description ? { description: seo.description } : {}) },
-    ...(seo.organization ? [{ "@type": "Organization", "@id": `${origin}/#organization`, name: seo.organization.name, url: seo.organization.url,
-      ...(seo.organization.logo ? { logo: seo.organization.logo } : {}), ...(seo.organization.sameAs.length ? { sameAs: seo.organization.sameAs } : {}) }] : []),
+    ...(seo.organization ? [managedOrganizationJsonLd(seo.organization, origin)] : []),
     { "@type": kind === "item" ? "Article" : "CollectionPage", "@id": `${publicUrl}#page`, url: publicUrl, headline: candidate.title ?? "CMS",
       inLanguage: snapshot.locale, isPartOf: { "@id": `${origin}/#website` }, ...(description ? { description } : {}) },
     ...(breadcrumb ? [breadcrumb] : [])

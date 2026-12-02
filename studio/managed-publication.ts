@@ -625,6 +625,16 @@ function llmsText(routes: readonly PublishedRoute[], absolute: (route: Published
     if (business.telephone) facts.push(`- 電話: ${markdownText(business.telephone)}`);
     if (business.hasMap) facts.push(`- 地図: ${business.hasMap}`);
     facts.push(`- ウェブサイト: ${business.url}`);
+  } else if (input.seo?.organization && (input.seo.organization.address || input.seo.organization.legalName || input.seo.organization.telephone)) {
+    // 事業所の情報が無いサイト（会社など）は、組織の情報から基本情報を作る（#730）。
+    const organization = input.seo.organization;
+    facts.push(`- 名称: ${markdownText(organization.legalName ?? organization.name)}`);
+    if (organization.address) {
+      const { postalCode, addressRegion, addressLocality, streetAddress } = organization.address;
+      facts.push(`- 所在地: 〒${markdownText(postalCode)} ${markdownText(addressRegion + addressLocality + streetAddress)}`);
+    }
+    if (organization.telephone) facts.push(`- 電話: ${markdownText(organization.telephone)}`);
+    facts.push(`- ウェブサイト: ${organization.url}`);
   }
   if (sameAs.length) facts.push(`- SNS: ${sameAs.join(" ")}`);
   if (facts.length) lines.push("", "## 基本情報", "", ...facts);
