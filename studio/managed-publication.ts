@@ -1,5 +1,6 @@
 import type { ManagedD1, ManagedPublicHtmlCache } from "./managed-sites.js";
 import { servePublicStudioAsset } from "./managed-assets.js";
+import { MANAGED_FONT_STYLESHEET_PATH, managedFontStylesheetKey, type ManagedFontStylesheet } from "./managed-public-fonts.js";
 import { MANAGED_EMBED_REF, parseManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { MAX_MANAGED_SITE_REDIRECTS, parseManagedSiteRedirects, type ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 
@@ -213,6 +214,11 @@ async function putImmutable(bucket: PublishedSiteObjectStore, key: string, value
   const result = await bucket.put(key, value, { onlyIf: new Headers({ "If-None-Match": "*" }) });
   // A conditional conflict is expected for an identical content-addressed object.
   if (result === null) return;
+}
+
+/** 版付きの書体 CSS を、ページの公開物と同じく中身の hash で一度だけ保存する。 */
+export async function putPublishedFontStylesheet(bucket: PublishedSiteObjectStore, siteId: string, stylesheet: Pick<ManagedFontStylesheet, "digest" | "css">): Promise<void> {
+  await putImmutable(bucket, managedFontStylesheetKey(siteId, stylesheet.digest), stylesheet.css);
 }
 
 function withoutLegacyText({ text: _text, textArtifactKey: _key, textDigest: _digest, ...route }: PublishedRoute): PublishedRoute {
@@ -775,6 +781,20 @@ async function publishedDiscovery(request: Request, env: PublicEnv, path: string
   return new Response(body, { status: 200, headers });
 }
 
+/** 中身の hash を path に持つ書体 CSS。公開物として保存済みのものだけを長く cache させて返す。 */
+async function publishedFontStylesheet(request: Request, env: PublicEnv, siteId: string, digest: string): Promise<Response> {
+  const headers = noindexHeader(true);
+  headers.set("Content-Type", "text/css; charset=utf-8");
+  headers.set("Cache-Control", "public, max-age=31536000, immutable");
+  headers.set("ETag", `"${digest}"`);
+  if (etagMatches(request.headers.get("If-None-Match"), `"${digest}"`)) return new Response(null, { status: 304, headers });
+  try {
+    const artifact = await env.CMS_OBJECTS.get(managedFontStylesheetKey(siteId, digest));
+    if (!artifact) return notFound(true);
+    return new Response(request.method === "HEAD" ? null : await artifact.text(), { status: 200, headers });
+  } catch { return unavailable(true); }
+}
+
 function publishedRedirect(url: URL, host: HostRow, manifest: PublishedSiteManifest, path: string, noindex: boolean): Response | null {
   const redirect = manifest.redirects?.find((candidate) => candidate.fromPath === path);
   if (!redirect) return null;
@@ -844,6 +864,8 @@ export async function publishedSiteRequest(request: Request, env: PublicEnv, con
   if (!selected) return notFound(noindex);
   if (request.method !== "GET" && request.method !== "HEAD") return notFound(noindex);
   const { host, path, missingRootSlash } = selected;
+  const fontStylesheet = MANAGED_FONT_STYLESHEET_PATH.exec(path);
+  if (fontStylesheet) return publishedFontStylesheet(request, env, host.site_id, fontStylesheet[1]!);
   try {
     const cachedPointer = bypassCache ? undefined : cachedLookup(lookups.pointers, host.site_id);
     let pointer = await publishedPointer(env.DB, lookups.pointers, host.site_id, bypassCache);
