@@ -158,9 +158,10 @@ async function publicScript(name) {
   const bytes = result.outputFiles[0].contents;
   const directories = [join(publicOutput, "_niho"), join(publicSitesOutput, "_niho")];
   const file = `${name}-${fingerprint(bytes)}.js`;
+  // 版の無い写しは、公開 Worker が前の版の名前に今の版を返すときに読む（#777）。HTML からは参照しない。
   await Promise.all(directories.map(async (directory) => {
     await mkdir(directory, { recursive: true });
-    await writeFile(join(directory, file), bytes);
+    await Promise.all([writeFile(join(directory, file), bytes), writeFile(join(directory, `${name}.js`), bytes)]);
   }));
   return `/_niho/${file}`;
 }

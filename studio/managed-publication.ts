@@ -1109,15 +1109,20 @@ export async function publishedSiteRequest(request: Request, env: PublicEnv, con
   const url = new URL(request.url);
   const configuredPreview = isConfiguredPreview(url, env);
   const bypassCache = request.headers.get("Cache-Control")?.toLowerCase().split(",").some((value) => value.trim() === "no-cache") ?? false;
-  if (/^\/_niho\/(?:niho-embeds|presentation|forms)-[a-f0-9]{12}\.js$/u.test(url.pathname)) {
+  const runtime = /^\/_niho\/(niho-embeds|presentation|forms)-[a-f0-9]{12}\.js$/u.exec(url.pathname);
+  if (runtime) {
     if (!env.ASSETS || url.search || request.method !== "GET" && request.method !== "HEAD") return notFound(true);
     try {
-      const asset = await env.ASSETS.fetch(request);
+      // 配備の後、次の公開までのページは前の版の名前を参照する（#777）。この配備に無い版の名前には、同じ種類の今の版
+      // （build が置く版の無い写し）を返す。名前と中身が一致しないので immutable にしない。
+      let asset = await env.ASSETS.fetch(request);
+      const exact = asset.status !== 404;
+      if (!exact) asset = await env.ASSETS.fetch(new Request(new URL(`/_niho/${runtime[1]}.js`, url), { method: request.method, headers: request.headers }));
       if (asset.status === 404) return notFound(true);
       if (!asset.ok) return unavailable(true);
       const headers = noindexHeader(true);
       headers.set("Content-Type", asset.headers.get("Content-Type") ?? "text/javascript; charset=utf-8");
-      headers.set("Cache-Control", "public, max-age=31536000, immutable");
+      headers.set("Cache-Control", exact ? "public, max-age=31536000, immutable" : "no-cache");
       return new Response(request.method === "HEAD" ? null : asset.body, { status: asset.status, headers });
     } catch { return unavailable(true); }
   }

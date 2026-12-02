@@ -20,6 +20,15 @@ test("Studio serves an index and entry assets whose paths change with their cont
   );
   assert.match(readFileSync(join(publicSitesDir, "_headers"), "utf8"), /^\/studio-placeholder\.svg\n  Cache-Control: public, max-age=604800$/mu,
     "the unversioned placeholder is cached for a week instead of being revalidated on every view");
+  // 公開 runtime は版付きの名前と、前の版の名前に返す版の無い写しを持つ（#777）
+  const runtimeDir = join(publicSitesDir, "_niho");
+  for (const name of ["niho-embeds", "presentation", "forms"]) {
+    const versioned = readdirSync(runtimeDir).filter((file) => new RegExp(`^${name}-[0-9a-f]{12}\\.js$`, "u").test(file));
+    assert.equal(versioned.length, 1, name);
+    const bytes = readFileSync(join(runtimeDir, versioned[0]));
+    assert.equal(versioned[0], `${name}-${fingerprint(bytes)}.js`);
+    assert.deepEqual(readFileSync(join(runtimeDir, `${name}.js`)), bytes, `${name}.js is the current runtime`);
+  }
   const indexNames = readdirSync(publicDir).filter((name) => /^index-[0-9a-f]{12}\.html$/u.test(name));
   assert.equal(indexNames.length, 1);
   const indexName = indexNames[0];
