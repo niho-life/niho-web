@@ -636,11 +636,12 @@ export function BackgroundImageField({ declarations, assets, lock, disabled, onP
 }) {
   const background = declarations?.backgroundImage, image = background && background !== "none" ? background : undefined;
   const src = image ? resolvedAsset(assets, image.asset)?.src : undefined, imageLock = lock("backgroundImage");
-  return <details open className="e-asset-background"><summary>背景画像</summary>
+  // 背景画像が無いときは「背景画像 なし」の1行に畳む。画像を選ぶと開いて、サイズ・位置・繰り返しを出す。
+  return <details open={image ? true : undefined} className="e-asset-background"><summary>背景画像{!image && <small className="e-none">なし</small>}</summary>
     <div className="e-asset-preview e-asset-mini">{src ? <img src={src} alt="" /> : <span className="e-asset-missing">{image ? "画像を表示できません" : "背景画像はありません"}</span>}</div>
     <div className="e-actions"><button type="button" disabled={disabled || !!imageLock} onClick={onPick}>背景画像を選ぶ</button>{image && <button type="button" disabled={disabled || !!imageLock} onClick={onClear}>背景画像を外す</button>}</div>
     {imageLock && <small className="e-help">ロック: {imageLock}</small>}
-    {backgroundChoices.map(([property, caption, choices]) => {
+    {(image || backgroundChoices.some(([property]) => declarations?.[property] !== undefined)) && backgroundChoices.map(([property, caption, choices]) => {
       const locked = lock(property), value = declarations?.[property];
       return <label key={property} className="e-field"><span>{caption}</span><select aria-label={caption} value={typeof value === "string" ? value : ""} disabled={disabled || !!locked} onChange={(event) => onStyle(property, event.target.value || undefined)}>
         <option value="">指定なし</option>{choices.map(([choice, text]) => <option key={choice} value={choice}>{text}</option>)}</select>{locked && <small className="e-help">ロック: {locked}</small>}</label>;

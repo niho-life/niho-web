@@ -867,12 +867,18 @@ test("library images can be added inside the selected element and used as its ba
     assert.ok(document.querySelector('[data-node-id="node_1"]'));
     assert.equal(canvasNode("node_1").parentElement.getAttribute("data-nw-node"), "hero");
     assert.equal(canvasNode("node_1").getAttribute("src"), "/media/garden.png"); assert.equal(canvasNode("node_1").getAttribute("width"), "600");
-    await tool("レイヤー"); await clickLayer("hero"); assert.equal(document.querySelector('[aria-label="インスペクタ"] [role="tab"][aria-selected="true"]').textContent, "ボックス"); await click("背景画像を選ぶ");
+    await tool("レイヤー"); await clickLayer("hero"); assert.equal(document.querySelector('[aria-label="インスペクタ"] [role="tab"][aria-selected="true"]').textContent, "ボックス");
+    // 値の無い欄は畳む: 背景画像は「なし」の1行、サイズ・位置・繰り返しは出さない。影・フィルターも閉じておく。
+    const backgroundDetails = document.querySelector(".e-asset-background");
+    assert.equal(backgroundDetails.open, false); assert.equal(backgroundDetails.querySelector("summary").textContent, "背景画像なし"); assert.equal(input("背景のサイズ"), undefined);
+    assert.equal([...document.querySelectorAll('[aria-label="インスペクタ"] details.e-more')].find((node) => node.querySelector("summary").textContent === "影・フィルター")?.open, false);
+    await click("背景画像を選ぶ");
     assert.equal(assetPanel().querySelector("h2").textContent, "背景画像を選ぶ");
     await chooseAsset("庭の緑.png");
     const css = () => document.querySelector("iframe").contentDocument.querySelector("style[data-nw-style]").textContent;
     assert.ok(css().includes("background-image:var(--nw-Node-hero-base-backgroundImage);"));
     assert.equal(canvasNode("hero").style.getPropertyValue("--nw-Node-hero-base-backgroundImage"), 'url("/media/garden.png")');
+    assert.equal(document.querySelector(".e-asset-background").open, true, "画像を選ぶと開く");
     await change(input("背景のサイズ"), "cover");
     assert.ok(css().includes("background-size:var(--nw-Node-hero-base-backgroundSize);"));
     assert.equal(canvasNode("hero").style.getPropertyValue("--nw-Node-hero-base-backgroundSize"), "cover");
