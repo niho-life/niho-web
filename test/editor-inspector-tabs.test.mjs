@@ -74,6 +74,47 @@ test("PageEditor inserts and saves CMS bindings and includes edits that only cha
     assert.deepEqual(saved.document.body, before.document.body);
   } finally { await app.cleanup(); }
 });
+test("the CMS detail settings choose which items get pages, format the search title, and keep empty lists out of search", async () => {
+  let saved;
+  const template = fixture.body[0].id;
+  const detail = { collectionId: "tags", slugFieldId: "slug", basePath: "/posts/category", fields: [] };
+  const app = await setup({ adapter: {
+    readDocument: async () => ({ document: structuredClone(fixture), version: "v1",
+      cmsBindings: { schemaVersion: 1, siteId: fixture.siteId, pageId: fixture.pageId, locale: fixture.locale,
+        lists: [{ templateNodeId: template, collectionId: "posts", limit: 6, filter: { fieldId: "tags", includes: { current: true } }, fields: [] }], detail } }),
+    cmsBindings: {
+      read: async () => ({ schema: { siteId: fixture.siteId, collections: [
+        { id: "posts", label: "記事", titleField: "title", slugField: "slug", fields: [{ fieldId: "title", label: "タイトル", type: "text" }, { fieldId: "slug", label: "アドレス", type: "slug" },
+          { fieldId: "tags", label: "タグ", type: "reference", multiple: true, collectionId: "tags" }] },
+        { id: "tags", label: "タグ", titleField: "title", slugField: "slug", fields: [{ fieldId: "title", label: "名前", type: "text" }, { fieldId: "slug", label: "アドレス", type: "slug" },
+          { fieldId: "usage", label: "用途", type: "select", multiple: true, options: [{ id: "post-category", label: "記事のカテゴリ" }] }] }] }, items: [] })
+    },
+    saveDraft: async (request) => { saved = request; return { status: "saved", version: "v2", revision: request.document.revision + 1 }; }
+  } });
+  const choose = async (caption, value) => {
+    const target = input(caption, right()); assert.ok(target, caption);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(target.tagName === "SELECT" ? dom.window.HTMLSelectElement.prototype : dom.window.HTMLInputElement.prototype, "value").set.call(target, value);
+      target.dispatchEvent(new dom.window.Event(target.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
+    });
+    await flush();
+  };
+  try {
+    await click([...right().querySelectorAll("summary")].find((entry) => entry.textContent === "CMS の結び付け"));
+    await choose("ページを出す項目の絞り込み", "usage");
+    await choose("値", "post-category");
+    await choose("検索結果の題に使う欄", "title");
+    await choose("題の書式（{value} に欄の値）", "{value}の記事｜デモサイト");
+    await choose("検索結果の説明に使う欄", "title");
+    await choose("説明の書式（{value} に欄の値）", "{value}に関する記事の一覧です。");
+    await click([...right().querySelectorAll("label")].find((node) => node.textContent.includes("0件ならページを検索に出さない")).querySelector("input"));
+    await click(button("結び付けを適用", right()));
+    await click(button("下書き保存", right()));
+    assert.deepEqual(saved.cmsBindings.detail, { ...detail, filter: { fieldId: "usage", includes: "post-category" },
+      seo: { title: ["title"], titleFormat: "{value}の記事｜デモサイト", description: ["title"], descriptionFormat: "{value}に関する記事の一覧です。" } });
+    assert.equal(saved.cmsBindings.lists[0].noindexWhenEmpty, true);
+  } finally { await app.cleanup(); }
+});
 /** サイト共通のカラーとテキストスタイルを持つホストと、このページだけの定義を 1 つずつ持つ文書。 */
 function siteStyled() {
   const settings = { title: "デモサイト", locale: "ja", tokens: { brand: { type: "color", value: "#336655", label: "ブランド" } }, textStyles: { heading: { label: "見出し", base: { fontSize: 28, fontWeight: 700 } } } };

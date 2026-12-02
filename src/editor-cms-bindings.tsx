@@ -115,6 +115,10 @@ function BindingForm({ adapter, target, document, version, saved, selectedNode, 
           const { more: _more, ...without } = list;
           replaceList(index, event.target.checked ? { ...without, more: true } : without);
         }} /> <span>「もっとみる」を表示</span></label>
+        <label className="e-field"><input type="checkbox" checked={list.noindexWhenEmpty === true} onChange={(event) => {
+          const { noindexWhenEmpty: _noindex, ...without } = list;
+          replaceList(index, event.target.checked ? { ...without, noindexWhenEmpty: true } : without);
+        }} /> <span>0件ならページを検索に出さない</span></label>
         <label className="e-field"><span>絞り込むフィールド</span><select value={list.filter?.fieldId ?? ""} onChange={(event) => {
           const { filter: _filter, ...without } = list;
           replaceList(index, event.target.value ? { ...without, filter: { fieldId: event.target.value, ...(["reference"].includes(collection?.fields.find(({ fieldId }) => fieldId === event.target.value)?.type ?? "") || collection?.fields.some((field) => field.fieldId === event.target.value && field.type === "select" && field.multiple) ? { includes: "" } : { equals: "" }) } } : without);
@@ -149,6 +153,8 @@ function BindingForm({ adapter, target, document, version, saved, selectedNode, 
         const next = capableDetailCollections.find(({ id }) => id === event.target.value);
         if (next) withDetail(next);
       }}>{!detailCollection && <option value={working.detail.collectionId}>{working.detail.collectionId}</option>}{capableDetailCollections.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}</select></label>
+      {detailCollection && <DetailFilter collection={detailCollection} detail={working.detail} change={(detail) => setWorking({ ...working, detail })} />}
+      {detailCollection && <DetailSeo collection={detailCollection} detail={working.detail} change={(detail) => setWorking({ ...working, detail })} />}
       {detailCollection && <FieldMappings collection={detailCollection} nodes={elementOptions(entries.filter((entry) => !repeated.has(entry)))} selectedNode={selectedNode}
         value={working.detail.fields} change={(fields) => setWorking({ ...working, detail: { ...working.detail!, fields } })} />}
       <button type="button" onClick={() => { const { detail: _detail, ...without } = working; setWorking(without); }}>詳細ページの結び付けを解除</button>
@@ -211,4 +217,54 @@ function FieldMappings({ collection, nodes, selectedNode, value, change }: {
       if (node) change([...value, { nodeId: node.id, fieldId: collection.titleField, target: "text" }]);
     }}>フィールドを結び付ける</button>
   </div>;
+}
+
+type Detail = NonNullable<CmsPageBindingsDocument["detail"]>;
+/** 詳細ページを出す項目の絞り込み。項目の複数選択・参照の欄が、値を含む（含まない）項目だけページを出す。 */
+function DetailFilter({ collection, detail, change }: { collection: CmsCollection; detail: Detail; change: (detail: Detail) => void }) {
+  const fields = collection.fields.filter((field) => field.type === "select" && field.multiple || field.type === "reference");
+  const field = fields.find(({ fieldId }) => fieldId === detail.filter?.fieldId), filter = detail.filter;
+  const mode = filter && "excludes" in filter ? "excludes" : "includes", value = filter ? ("excludes" in filter ? filter.excludes : filter.includes) : "";
+  const set = (fieldId: string, nextMode: "includes" | "excludes", nextValue: string) => {
+    const { filter: _filter, ...without } = detail;
+    change(fieldId ? { ...without, filter: nextMode === "excludes" ? { fieldId, excludes: nextValue } : { fieldId, includes: nextValue } } : without);
+  };
+  if (!fields.length && !filter) return null;
+  return <>
+    <label className="e-field"><span>ページを出す項目の絞り込み</span><select value={filter?.fieldId ?? ""} onChange={(event) => set(event.target.value, mode, "")}>
+      <option value="">すべての項目</option>{fields.map(({ fieldId, label }) => <option key={fieldId} value={fieldId}>{label}</option>)}</select></label>
+    {filter && <label className="e-field"><span>条件</span><select value={mode} onChange={(event) => set(filter.fieldId, event.target.value === "excludes" ? "excludes" : "includes", value)}>
+      <option value="includes">値を含む項目だけ</option><option value="excludes">値を含まない項目だけ</option></select></label>}
+    {filter && <label className="e-field"><span>値</span>{field?.type === "select"
+      ? <select value={value} onChange={(event) => set(filter.fieldId, mode, event.target.value)}><option value="">選択</option>{field.options.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}</select>
+      : <input value={value} onChange={(event) => set(filter.fieldId, mode, event.target.value)} />}</label>}
+  </>;
+}
+/** 検索結果の題と説明。項目の欄の値を、書式（`{value}` を1つ含む）に差し込む。書式が空なら値そのまま。 */
+function DetailSeo({ collection, detail, change }: { collection: CmsCollection; detail: Detail; change: (detail: Detail) => void }) {
+  const textFields = collection.fields.filter(({ type }) => ["text", "longText", "slug"].includes(type));
+  const seo = detail.seo ?? {};
+  const update = (next: NonNullable<Detail["seo"]>) => {
+    const { seo: _seo, ...without } = detail;
+    change(Object.keys(next).length ? { ...without, seo: next } : without);
+  };
+  const setFirst = (key: "title" | "description", fieldId: string) => {
+    const { [key]: current, [key === "title" ? "titleFormat" : "descriptionFormat"]: format, ...rest } = seo as Record<string, unknown>;
+    const others = ((current as string[] | undefined) ?? []).slice(1).filter((id) => id !== fieldId);
+    // 題の欄を外すときは、予備の欄に付ける titleSuffix も外す（欄の無い指定は保存できない）。
+    if (!fieldId && key === "title") delete rest.titleSuffix;
+    update((fieldId ? { ...rest, [key]: [fieldId, ...others], ...(format === undefined ? {} : { [key === "title" ? "titleFormat" : "descriptionFormat"]: format }) } : rest) as NonNullable<Detail["seo"]>);
+  };
+  const setFormat = (key: "titleFormat" | "descriptionFormat", value: string) => {
+    const { [key]: _format, ...rest } = seo;
+    update(value ? { ...rest, [key]: value } : rest);
+  };
+  return <>
+    <label className="e-field"><span>検索結果の題に使う欄</span><select value={seo.title?.[0] ?? ""} onChange={(event) => setFirst("title", event.target.value)}>
+      <option value="">ページの題</option>{textFields.map(({ fieldId, label }) => <option key={fieldId} value={fieldId}>{label}</option>)}</select></label>
+    {seo.title && <label className="e-field"><span>題の書式（{"{value}"} に欄の値）</span><input value={seo.titleFormat ?? ""} placeholder="{value}" onChange={(event) => setFormat("titleFormat", event.target.value)} /></label>}
+    <label className="e-field"><span>検索結果の説明に使う欄</span><select value={seo.description?.[0] ?? ""} onChange={(event) => setFirst("description", event.target.value)}>
+      <option value="">本文の冒頭</option>{textFields.map(({ fieldId, label }) => <option key={fieldId} value={fieldId}>{label}</option>)}</select></label>
+    {seo.description && <label className="e-field"><span>説明の書式（{"{value}"} に欄の値）</span><input value={seo.descriptionFormat ?? ""} placeholder="{value}" onChange={(event) => setFormat("descriptionFormat", event.target.value)} /></label>}
+  </>;
 }
