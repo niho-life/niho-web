@@ -4051,6 +4051,33 @@ testWithD1("publish --changed releases CMS items with the pages in one switch", 
     .get(site.siteId).cms_release_id, finalCms.releaseId, "the list page records the new CMS release");
 });
 
+testWithD1("saving site redirects keeps CMS redirects and leaves redirected pages out of discovery", async (t) => {
+  const f = await cmsChangedFixture(t, "cms-redirect-keep");
+  const { h, site } = f;
+  await site.read("cms.items.save", { ...versioned(f.second), values: values("Second post moved", "second-moved") }, { headers: headers() });
+  assert.equal((await body(await f.publishChanged(), 200)).status, "released");
+  const manifest = () => JSON.parse(h.objects.get(h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?")
+    .get(site.siteId).manifest_key));
+  assert.ok(manifest().redirects.some(({ fromPath }) => fromPath === "/cms/posts/second"), "the CMS publication redirects the old item URL");
+
+  const current = await body(await f.browser("GET", "/redirects"), 200);
+  await body(await f.browser("PUT", "/redirects", { expectedVersion: current.version,
+    redirects: [...current.redirects, { locale: "ja", fromPath: "/notes", toPath: "/" }] }), 200);
+  assert.deepEqual(manifest().redirects.map(({ fromPath }) => fromPath).sort(), ["/cms/posts/second", "/notes"],
+    "saving the site redirects keeps the redirects a CMS publication made");
+  const moved = await f.lookup("/cms/posts/second", { redirect: "manual" });
+  assert.equal(moved.status, 301);
+  assert.match(moved.headers.get("Location"), /\/cms\/posts\/second-moved$/u);
+  assert.equal((await f.lookup("/notes", { redirect: "manual" })).status, 301);
+  const sitemap = await (await f.lookup("/sitemap.xml")).text();
+  assert.doesNotMatch(sitemap, /\/notes</u, "a page answered by a redirect is left out of the sitemap");
+
+  // 全量の公開でも同じ転送と sitemap になる。
+  assert.equal((await body(await f.admin("POST", "site.publish", { expectedVersion: (await f.changes()).version, scope: "all" }), 200)).status, "released");
+  assert.deepEqual(manifest().redirects.map(({ fromPath }) => fromPath).sort(), ["/cms/posts/second", "/notes"]);
+  assert.doesNotMatch(await (await f.lookup("/sitemap.xml")).text(), /\/notes</u);
+});
+
 testWithD1("publish --changed rebuilds a translated page only when its noindex setting changes", async (t) => {
   const h = await fixture(t);
   const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Indexability", slug: "indexability", locale: "ja" }), 201);
