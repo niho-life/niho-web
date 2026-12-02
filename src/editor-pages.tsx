@@ -299,9 +299,12 @@ export function PageChangeDialog({ start, site, pages, locale, prepare, apply, d
       {start.action === "update" && !canEditPath && <p className="e-help">{start.page.path === "/" && pathEditable ? "ホームのURLは固定です。ページ名だけ変更できます。" : "URL変更はまだ利用できません。ページ名だけを変更できます。"}</p>}
       {start.action === "visibility" ? <p>{makePrivate ? "公開中のURLは表示されなくなり、検索エンジンと sitemap からも外れます。" + (direct ? "" : "次の画面でリンク元とナビゲーションへの影響を確認できます。") : "公開サイトにこのページを表示できる状態にします。表示する内容は、公開済みの版です。"}</p> : <>
         <label className="e-field" htmlFor={`${id}-title`}><span>ページ名</span>
-          <input id={`${id}-title`} value={title} autoFocus disabled={!!busy} aria-invalid={!!titleProblem} aria-describedby={titleProblem ? `${id}-title-problem` : undefined}
+          <input id={`${id}-title`} value={title} autoFocus disabled={!!busy} aria-invalid={!!titleProblem}
+            aria-describedby={titleProblem ? `${id}-title-problem` : start.action === "update" ? `${id}-title-help` : undefined}
             onChange={(event) => setTitle(event.target.value)} onBlur={() => touch("title")} />
           {titleProblem && <small id={`${id}-title-problem`} className="e-help e-problem" role="alert">{titleProblem}</small>}
+          {/* 一覧の名前と、検索結果・タブのタイトル（ページの設定の「ページタイトル」）は別の値。変えても検索結果のタイトルは変わらない。 */}
+          {start.action === "update" && !titleProblem && <small id={`${id}-title-help`} className="e-help">一覧とパンくずに出る短い名前です。検索結果やブラウザのタブに出るタイトルは「ページの設定」で変えます。</small>}
         </label>
         <label className="e-field" htmlFor={`${id}-path`}><span>URL パス</span>
           <span className="e-url-input">{site.domains[0] && <span className="e-url-prefix" aria-hidden="true">{site.domains[0]}</span>}
