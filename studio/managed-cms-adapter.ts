@@ -11,10 +11,18 @@
 import { assetKey, type AssetLibraryAdapter, type AssetReference, type LibraryAsset } from "../src/assets.js";
 import type { CmsCollection, CmsItemRevision, CmsReleaseSnapshot, CmsSchema } from "../src/cms-v2.js";
 import {
-  collectionPublicPath, type CollectionAdapter, type CollectionDefinition, type CollectionImageValue, type CollectionItem, type CollectionValues
+  collectionPublicPath, type CollectionAdapter, type CollectionDefinition, type CollectionFieldError, type CollectionImageValue, type CollectionItem,
+  type CollectionValues
 } from "../src/collection-model.js";
 import { createPageEditingApiClient, EditingApiClientError, type EditingApiClient } from "../src/editing-client.js";
 import { cmsDraftMatchesPublishedValues, redirectsForCmsRelease } from "./managed-cms-model.js";
+
+/** 422 の詳細を画面の問題の一覧にする。欄の問題（配列）はそのまま、公開できない理由（reason）は欄に属さない問題として出す。 */
+function validationErrors(details: unknown): CollectionFieldError[] {
+  if (Array.isArray(details)) return details as CollectionFieldError[];
+  const reason = details && typeof details === "object" ? (details as { reason?: unknown }).reason : undefined;
+  return typeof reason === "string" && reason ? [{ field: "_base", message: reason }] : [];
+}
 
 export type ManagedCmsAdapterOptions = {
   readonly projectId: string;
@@ -169,7 +177,9 @@ export function createManagedCmsAdapter(options: ManagedCmsAdapterOptions): Coll
     const plan = (await v2<{ plan: Confirmation }>("cms.release.plan", { locale: now.locale, schemaRevision: draft.schemaRevision,
       routeTableRevision: now.routeTableRevision, expectedReleaseId: snapshot?.releaseId ?? null, items: pins, redirects }, signal)).plan;
     // 適用の識別は計画の operationId。別の操作キーは送らない（送るとサーバーが拒む）。
-    await v2("cms.release.apply", { operationId: plan.operationId, confirmationToken: plan.confirmationToken }, signal);
+    const applied = await v2<{ status?: string }>("cms.release.apply", { operationId: plan.operationId, confirmationToken: plan.confirmationToken }, signal);
+    // 公開はこの要求の中で完了する（#528）。公開済みの応答なら状態を読み直さない。それより前の受領記録のときだけ待つ。
+    if (applied.status === "published") return;
     for (let attempt = 0; attempt < PUBLISH_WAIT_LIMIT; attempt++) {
       const status = await v2<{ delivery: { state: string } }>("cms.release.status", { operationId: plan.operationId }, signal);
       if (status.delivery.state === "delivered") return;
@@ -201,7 +211,7 @@ export function createManagedCmsAdapter(options: ManagedCmsAdapterOptions): Coll
       } catch (error) {
         if (error instanceof EditingApiClientError && (error.status === 400 || error.status === 422)) {
           settled(signature);
-          return { status: "invalid" as const, errors: Array.isArray(error.details) ? error.details : [] };
+          return { status: "invalid" as const, errors: validationErrors(error.details) };
         }
         if (error instanceof EditingApiClientError && typeof error.status === "number" && error.status < 500) settled(signature);
         return mapped(error);
@@ -215,8 +225,9 @@ export function createManagedCmsAdapter(options: ManagedCmsAdapterOptions): Coll
         const id = operationId(signature);
         const started = await common.publishCmsItemNow({ siteId, collectionId, itemId }, version, id, signal, redirect);
         if (started.status === "conflict") { settled(signature); return conflictWithLatest(collectionId, itemId, signal); }
-        // 公開は通常この要求の中で反映まで終わる。終わっていなければ少し待つ。
-        for (let attempt = 0; attempt < PUBLISH_WAIT_LIMIT; attempt++) {
+        // 公開はこの要求の中で完了する（#528）。公開済みの応答なら状態を読み直さない。それより前の受領記録のときだけ待つ。
+        if (started.status === "published") settled(signature);
+        else for (let attempt = 0; attempt < PUBLISH_WAIT_LIMIT; attempt++) {
           const status = await common.cmsOperationStatus(id, signal);
           if (status.status === "completed") {
             settled(signature);
@@ -233,7 +244,7 @@ export function createManagedCmsAdapter(options: ManagedCmsAdapterOptions): Coll
       } catch (error) {
         if (error instanceof EditingApiClientError && error.status === 422) {
           settled(signature);
-          return { status: "invalid" as const, errors: Array.isArray(error.details) ? error.details : [] };
+          return { status: "invalid" as const, errors: validationErrors(error.details) };
         }
         return mapped(error);
       }

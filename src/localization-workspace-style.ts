@@ -86,6 +86,15 @@ const localizationCss = `
 .nw-localization .lw-source>.lw-text{display:block;min-height:40px;padding:8px 10px;border-radius:var(--nw-radius-lg);background:var(--nw-surface);box-shadow:inset 0 0 0 1px var(--nw-border)}
 .nw-localization .lw-col-label{color:var(--nw-text-sub);font-size:12px;font-weight:600}
 .nw-localization .lw-text{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7}
+.nw-localization .lw-html{display:block;min-height:40px;padding:8px 12px;border-radius:var(--nw-radius-lg);background:var(--nw-surface);box-shadow:inset 0 0 0 1px var(--nw-border);overflow-wrap:anywhere;line-height:1.7}
+.nw-localization .lw-html>:first-child{margin-top:0}.nw-localization .lw-html>:last-child{margin-bottom:0}
+.nw-localization .lw-html :is(h2,h3,h4){margin:1em 0 .4em;font-size:1.05em;font-weight:600;line-height:1.4}
+.nw-localization .lw-html :is(p,ul,ol,blockquote){margin:.5em 0}.nw-localization .lw-html :is(ul,ol){padding-inline-start:1.4em}
+.nw-localization .lw-html img{max-width:100%;height:auto;border-radius:var(--nw-radius-sm)}
+.nw-localization .lw-html a{color:var(--nw-accent-strong)}
+.nw-localization .lw-html-input{min-width:0}
+.nw-localization .lw-html .lw-embed{display:inline-block;padding:2px 8px;border-radius:var(--nw-radius-sm);background:var(--nw-surface-2);color:var(--nw-text-sub);font-size:12px}
+.nw-localization .lw-html table{border-collapse:collapse}.nw-localization .lw-html :is(td,th){padding:4px 8px;border:1px solid var(--nw-border)}
 .nw-localization .lw-input{display:block;min-width:0;min-height:40px;padding:8px 10px;border:1px solid var(--nw-border);border-radius:var(--nw-radius);background:var(--nw-surface-2);white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;cursor:text}
 .nw-localization .lw-input:not([data-single-line]){min-height:72px}
 .nw-localization .lw-input[aria-invalid=true]{border-color:var(--nw-danger);box-shadow:0 0 0 1px var(--nw-danger)}
