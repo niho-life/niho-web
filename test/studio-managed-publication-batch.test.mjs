@@ -33,7 +33,7 @@ function fixture() {
 }
 
 const siteId = "site_example";
-const defaults = { siteId, expectedVersion: "initial", currentManifestKey: null, replacePages: [] };
+const defaults = { siteId, expectedVersion: "initial", currentManifestKey: null };
 const detail = { pageId: "detail", locale: "ja" };
 const retained = { pageId: "retained", locale: "ja" };
 const inactive = { pageId: "inactive", locale: "ja" };
@@ -49,18 +49,17 @@ test("batch publication stores each URL before reading the next and writes one f
   });
   writes.length = 0;
   reads.length = 0;
-  const replacePages = [];
   const nextRoutes = [route(detail, "/items/a", "First new item"), route(detail, "/items/b", "Second new item")];
   async function* renderRoutes() {
     for (const [index, input] of nextRoutes.entries()) {
       assert.equal(writes.length, index, "previous HTML was written");
       yield input;
     }
-    replacePages.push(detail);
   }
+  // 取込のページ反映だけが、前回の公開の route を残す。
   const published = await preparePublishedSiteBatch({
     ...defaults, bucket, publicationId: "second", expectedVersion: initial.manifestVersion,
-    currentManifestKey: initial.manifestKey, replacePages, activePages: [detail, retained],
+    currentManifestKey: initial.manifestKey, retain: (previous) => previous.pageId === retained.pageId,
     publicBaseUrl: "https://sites.example/s/site_example", siteName: "Example", routes: renderRoutes()
   });
 
@@ -99,7 +98,7 @@ test("a duplicate path in a publication does not write a new manifest", async ()
   }), /duplicate published route path/u);
   await assert.rejects(preparePublishedSiteBatch({
     ...defaults, bucket, publicationId: "occupied", currentManifestKey: original.manifestKey,
-    expectedVersion: original.manifestVersion, routes: [route(detail, "/keep")]
+    expectedVersion: original.manifestVersion, retain: () => true, routes: [route(detail, "/keep")]
   }), /published route is already owned by another page/u);
   assert.ok(writes.every((key) => !key.includes("/manifests/")));
 });
@@ -116,7 +115,7 @@ test("lastmod tracks the content version independently of rebuilt HTML", async (
   });
   const rebuilt = await preparePublishedSiteBatch({
     ...defaults, bucket, publicationId: "rebuild", expectedVersion: original.manifestVersion, currentManifestKey: original.manifestKey,
-    replaceAll: true, publicBaseUrl: "https://sites.example",
+    publicBaseUrl: "https://sites.example",
     routes: [
       { ...page, html: "Rebuilt HTML", lastModified: undefined },
       { ...detailOne, html: "Updated article", lastModified: undefined, cmsReleaseId: "release-2" },
@@ -153,14 +152,14 @@ test("the manifest records the CMS releases a publication used and keeps them wh
   const manifest = (prepared) => parsePublishedSiteManifest(JSON.parse(objects.get(prepared.manifestKey)), siteId);
   assert.deepEqual(manifest(first).cmsReleases, { ja: "release_ja", en: "release_en" });
   const carried = await preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "second", expectedVersion: first.manifestVersion,
-    currentManifestKey: first.manifestKey, replacePages: [retained], routes: [route(retained, "/keep", "Kept")] });
+    currentManifestKey: first.manifestKey, routes: [route(retained, "/keep", "Kept")] });
   assert.deepEqual(manifest(carried).cmsReleases, { ja: "release_ja", en: "release_en" }, "a publication without CMS keeps the previous releases");
   const parsed = manifest(carried);
   for (const cmsReleases of [[], { ja: "bad id" }, { "not a locale": "release_ja" }, { ja: 1 }]) {
     assert.equal(parsePublishedSiteManifest({ ...parsed, cmsReleases }, siteId), null, JSON.stringify(cmsReleases));
   }
   await assert.rejects(preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "third", expectedVersion: carried.manifestVersion,
-    currentManifestKey: carried.manifestKey, replacePages: [], routes: [], cmsReleases: { ja: "bad id" } }), /CMS releases/u);
+    currentManifestKey: carried.manifestKey, routes: [], cmsReleases: { ja: "bad id" } }), /CMS releases/u);
 });
 
 test("the public reader ignores fields a later version adds and still checks the fields it knows", async () => {
@@ -228,7 +227,7 @@ test("rewriting a manifest for new redirects keeps every known field, including 
   assert.equal(Object.hasOwn(manifest, "laterField"), false, "a field this version does not know is not carried");
 });
 
-test("the manifest lists the published pages and carries the pages a publication does not replace, like its routes", async () => {
+test("the manifest lists the published pages, and an import publication carries the pages it does not replace, like its routes", async () => {
   const { bucket, objects } = fixture();
   const manifest = (prepared) => parsePublishedSiteManifest(JSON.parse(objects.get(prepared.manifestKey)), siteId, { pages: "strict" });
   const page = (key, revision, path, extra = {}) => ({ ...key, revision, path, ...extra });
@@ -240,12 +239,14 @@ test("the manifest lists the published pages and carries the pages a publication
   assert.deepEqual(manifest(first).pages, [page(template, 2, "/articles", { cmsReleaseId: "release_1" }),
     page(detail, 1, "/items", { cmsReleaseId: "release_1" }), page(retained, 1, "/keep")]);
   const second = await preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "second", expectedVersion: first.manifestVersion,
-    currentManifestKey: first.manifestKey, replacePages: [detail, inactive], activePages: [detail, retained],
+    currentManifestKey: first.manifestKey, retain: (previous) => previous.pageId !== detail.pageId,
     routes: [{ ...route(detail, "/items/b"), sourceRevision: 3 }], pages: [page(detail, 3, "/items", { cmsReleaseId: "release_2" })] });
-  assert.deepEqual(manifest(second).pages, [page(detail, 3, "/items", { cmsReleaseId: "release_2" }), page(retained, 1, "/keep")],
-    "a replaced page takes its new version and an inactive page leaves the list");
+  assert.deepEqual(manifest(second).pages, [page(template, 2, "/articles", { cmsReleaseId: "release_1" }),
+    page(detail, 3, "/items", { cmsReleaseId: "release_2" }), page(retained, 1, "/keep")], "a replaced page takes its new version");
+  assert.deepEqual(manifest(second).routes.map(({ path }) => path), ["/items/b", "/keep"]);
+  // 取込のほかの公開は、この公開の対象のページだけを一覧にする。
   const rebuilt = await preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "third", expectedVersion: second.manifestVersion,
-    currentManifestKey: second.manifestKey, replaceAll: true, routes: [route(retained, "/keep")], pages: [page(retained, 1, "/keep")] });
+    currentManifestKey: second.manifestKey, routes: [route(retained, "/keep")], pages: [page(retained, 1, "/keep")] });
   assert.deepEqual(manifest(rebuilt).pages, [page(retained, 1, "/keep")]);
   await assert.rejects(preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "bad", routes: [], pages: [page(retained, 0, "/keep")] }),
     /invalid managed publication page/u);
@@ -254,7 +255,7 @@ test("the manifest lists the published pages and carries the pages a publication
   const legacy = await preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "legacy", routes: [route(retained, "/keep")] });
   assert.equal(Object.hasOwn(manifest(legacy), "pages"), false);
   const upgraded = await preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "upgraded", expectedVersion: legacy.manifestVersion,
-    currentManifestKey: legacy.manifestKey, replacePages: [detail], routes: [route(detail, "/items/a")],
+    currentManifestKey: legacy.manifestKey, retain: (previous) => previous.pageId !== detail.pageId, routes: [route(detail, "/items/a")],
     pages: [page(detail, 1, "/items")], previousPages: [page(retained, 1, "/keep"), page(template, 2, "/articles")] });
   assert.deepEqual(manifest(upgraded).pages, [page(template, 2, "/articles"), page(detail, 1, "/items"), page(retained, 1, "/keep")]);
 });
@@ -303,4 +304,34 @@ test("rewriting an old manifest for new redirects adds the published edition's p
   assert.deepEqual(JSON.parse(objects.get(kept.manifestKey)).pages, edition.pages, "a manifest that has the list keeps its own");
   const untouched = await rewrite(published, "fourth");
   assert.equal(Object.hasOwn(JSON.parse(objects.get(untouched.manifestKey)), "pages"), false, "without the edition an old manifest stays old");
+});
+
+test("a route whose inputs did not change keeps its artifact and record without writing HTML, and only Studio reads the record", async () => {
+  const { bucket, objects, writes } = fixture();
+  const inputs = { digest: "a".repeat(64), names: ["page:retained:ja", "renderer"] };
+  const first = await preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "first", publicBaseUrl: "https://sites.example",
+    routes: [{ ...route(retained, "/keep"), inputs, lastModified: "2024-01-23T04:05:06.000Z" }] });
+  const studio = (prepared) => parsePublishedSiteManifest(JSON.parse(objects.get(prepared.manifestKey)), siteId, { pages: "strict", inputs: true });
+  const previous = studio(first).routes[0];
+  assert.deepEqual(previous.inputs, inputs);
+  assert.equal(Object.hasOwn(parsePublishedSiteManifest(JSON.parse(objects.get(first.manifestKey)), siteId).routes[0], "inputs"), false,
+    "the public reader drops the record");
+  writes.length = 0;
+  const second = await preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "second", expectedVersion: first.manifestVersion,
+    currentManifestKey: first.manifestKey, publicBaseUrl: "https://sites.example",
+    routes: [{ pageId: retained.pageId, locale: retained.locale, path: "/keep", sourceRevision: 1, reused: previous }] });
+  const reused = studio(second).routes[0];
+  assert.equal(reused.artifactKey, previous.artifactKey);
+  assert.deepEqual(reused, previous, "the route keeps its artifact, metadata and record");
+  assert.equal(writes.some((key) => key.endsWith(".html")), false, "no HTML is written for a reused route");
+  assert.deepEqual(second.changedPaths, []);
+  await assert.rejects(preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "third", expectedVersion: second.manifestVersion,
+    currentManifestKey: second.manifestKey, routes: [{ ...detail, path: "/keep", sourceRevision: 1, reused: previous }] }),
+  /invalid managed publication input/u, "a route reuses only its own page's artifact");
+  const written = JSON.parse(objects.get(first.manifestKey));
+  for (const broken of [{ digest: "x", names: [] }, { digest: "a".repeat(64), names: [1] }, { digest: "a".repeat(64) }]) {
+    const read = parsePublishedSiteManifest({ ...written, routes: [{ ...written.routes[0], inputs: broken }] }, siteId, { pages: "strict", inputs: true });
+    assert.ok(read, JSON.stringify(broken));
+    assert.equal(Object.hasOwn(read.routes[0], "inputs"), false, "a broken record reads as none, so the route is rendered again");
+  }
 });

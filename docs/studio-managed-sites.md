@@ -28,7 +28,7 @@ Studio のログアウトは Cloudflare Access のセッションを終了し、
 
 `managed_pages` は編集中の版、公開中の版、公開範囲を保持する。`managed_page_versions` は現在の下書きと公開済みの版の R2 キー、本文バイトの SHA-256、リンク索引を保持する。各版の PageDocument は `CMS_OBJECTS` の `sites/{siteId}/pages/{pageId}/{locale}/{revision}/{version}.json` に条件付き PUT で一度だけ保存する。R2 の保存後に D1 の参照を確定する。読取時はキーと文書が対象版に属すること、および本文の digest を照合する。
 
-下書き保存リクエスト（GUI と Editing API）、`pages.apply` のリクエスト、保存する PageDocument のシリアライズ済み UTF-8 はそれぞれ 2 MiB まで。保存するたびに公開されなかった前の下書きの D1 版行を削除する。CLI の操作受領記録には確定時の R2 参照を残し、再送にはそのときの文書を返す。復元では選んだ公開版の内容を新しい版として R2 に保存し、編集中の版と公開中の版に設定する。保存・公開・ページ情報の更新は `current_version` を SQL の更新条件に含める。ページ作成は `page_catalog_version` と一覧の版を照合する。競合時は HTTP 409 `version_conflict` を返し、ページの下書き、公開ポインター、監査履歴は保持する。
+下書き保存リクエスト（GUI と Editing API）、`pages.apply` のリクエスト、保存する PageDocument のシリアライズ済み UTF-8 はそれぞれ 2 MiB まで。保存するたびに公開されなかった前の下書きの D1 版行を削除する。CLI の操作受領記録には確定時の R2 参照を残し、再送にはそのときの文書を返す。復元では選んだ公開版の内容を新しい版として R2 に保存し、編集中の版と公開中の版に設定する。保存・下書きからの公開・ページ情報の更新は `current_version` を SQL の更新条件に含める（CMS の公開や全量の公開で、公開中の版から描き直すだけのページは含めない）。ページ作成は `page_catalog_version` と一覧の版を照合する。競合時は HTTP 409 `version_conflict` を返し、ページの下書き、公開ポインター、監査履歴は保持する。
 
 D1 に本文が残る旧版は、初回読取時に元の JSON を `legacy.json` として同じ版の R2 キーに保存する。R2 の保存が成功したあとに D1 の参照とリンク索引を確定し、`document_json` を `{}` に置き換える。移行処理が途中で失敗した場合は D1 の本文から読める。
 
@@ -46,7 +46,7 @@ GUI のページ操作は次のとおり。
 
 ## 公開配信
 
-固定ページと CMS の一覧・詳細は公開操作の中で HTML、CSP、hreflang、JSON-LD、埋め込み参照、sitemap・robots・llms を生成し、内容 hash 付きの不変 R2 artifact と manifest を保存する。CMS の項目公開では新しいCMS公開版を使い、サイト全体を作り直す。HTMLが同じURLは、既存の生成物を使う。公開 Worker は登録 host、現在の manifest pointer、manifest、要求された artifact を読むだけで HTML を返す。manifest は hash key ごとに isolate 内で再利用し、host 対応表と公開 pointer は最大5秒だけキャッシュする。通常のページ表示で行う D1 lookup は host 解決と公開 pointer の2つだけで、ページ状態の再照合や manifest 全体の毎回検証はしない。sitemap と llms.txt は本文を読まず、目録の URL と metadata から生成する。
+固定ページと CMS の一覧・詳細は公開操作の中で HTML、CSP、hreflang、JSON-LD、埋め込み参照、sitemap・robots・llms を生成し、内容 hash 付きの不変 R2 artifact と manifest を保存する。どの公開もサイトのすべての route を対象にし、CMS の項目公開では新しいCMS公開版を使う。route ごとに描画が読んだ入力の digest を manifest に記録し、入力が前回と同じ route は描かずに前回の生成物を使う（[公開生成物と配信](site-publication-contract.md)）。HTMLが同じURLは、既存の生成物を使う。公開 Worker は登録 host、現在の manifest pointer、manifest、要求された artifact を読むだけで HTML を返す。manifest は hash key ごとに isolate 内で再利用し、host 対応表と公開 pointer は最大5秒だけキャッシュする。通常のページ表示で行う D1 lookup は host 解決と公開 pointer の2つだけで、ページ状態の再照合や manifest 全体の毎回検証はしない。sitemap と llms.txt は本文を読まず、目録の URL と metadata から生成する。
 
 共有 origin の URL は `/s/{siteSlug}/`、主 host の URL は `/`。`managed_site_hosts` が host・path prefix・noindex・主 host の唯一の正本で、公開時の canonical、sitemap、hreflang はその主 host から生成する。独自ドメインの追加・DNS・Worker route は Cloudflare の運用手順に従う。host 設定を変えたときは、そのサイトの公開済み固定ページを再公開して、HTML と discovery file の URL を更新する。旧 `managed_sites.public_domain` / `public_domain_noindex` 列は新 Worker が参照しない。すべての rollback 対象 Worker から依存がなくなった後に `studio/post-deploy/0026_drop_managed_site_domain_mirror.sql` で削除する。
 
@@ -54,7 +54,7 @@ GUI のページ操作は次のとおり。
 
 固定ページ、CMS binding を持つページ、CMS route、sitemap・llms は公開 manifest から配信する。CMS の予約公開も同じ静的生成経路を使い、失敗があれば CMS 公開 pointer と manifest pointer の両方を切り替えない。サイト共通設定だけの再生成では route の `lastmod` を維持する。画像の幅別変換と、1サイトへの複数の独自 host 登録は対象外。
 
-公開時、固定ページと CMS の結び付けを持つページ（一覧・詳細）の本文と共通の枠にある同じ Site へのリンクは、表示中のページの言語に合わせる。標準の CMS 静的 route（`/cms` 以下）は対象外。別の言語の公開ページへのリンクは、言語の接頭辞を除いた path が同じページ（`/about` と `/en/about`）が表示中の言語で公開中なら、そちらへ向け、query と hash は保つ。対応するページが無ければ元のリンクのまま。`hrefLang` を持つリンクは言語切替で、表示中のページに対応する、その言語の公開ページへ向け、無ければ出さない（[site-styles-contract.md](site-styles-contract.md)）。対応の判断は公開中かどうかだけで、noindex は見ない。リンク先の言語版を後から公開・非公開にしたとき、そのページを指す他のページは次の公開で作り直したときに変わる（`publish --all` で揃う）。文書の `href` は変えない。
+公開時、固定ページと CMS の結び付けを持つページ（一覧・詳細）の本文と共通の枠にある同じ Site へのリンクは、表示中のページの言語に合わせる。標準の CMS 静的 route（`/cms` 以下）は対象外。別の言語の公開ページへのリンクは、言語の接頭辞を除いた path が同じページ（`/about` と `/en/about`）が表示中の言語で公開中なら、そちらへ向け、query と hash は保つ。対応するページが無ければ元のリンクのまま。`hrefLang` を持つリンクは言語切替で、表示中のページに対応する、その言語の公開ページへ向け、無ければ出さない（[site-styles-contract.md](site-styles-contract.md)）。対応の判断は公開中かどうかだけで、noindex は見ない。リンク先の言語版を公開・非公開にした公開で、そのページを指す他のページも同じ公開で変わる（リンク先の対応は route の入力として記録する）。文書の `href` は変えない。
 
 公開SEO出力は `/s/{siteSlug}/sitemap.xml`、`robots.txt`、`llms.txt`。ページ文書の metadata から canonical、robots、OG、title、description を出し、同じ path の翻訳が公開済みの場合だけ hreflang を付ける。公開応答は description・画像 alt・英語本文中の日本語（ページと別の言語の `lang` を持つ要素の中は除く）、同じ言語の公開ページと重複する title/description、ページまたは CMS route が見つからないサイト内リンクを警告として返す。CMS route を取得できないときは警告の対象から外す。サイト名、説明、既定 OGP 画像、所有権確認タグ、組織 JSON-LD、robots 方針、GA4 を含む SEO 設定は公開許可設定と同じ版で管理し、GUI と `niho-edit --studio site-seo-read` / `site-seo-save` から読み書きする。ページとCMS項目のURL redirect は Studio GUI または `niho-edit --studio site-redirects-read` / `site-redirects-save` で管理し、実在するページ・CMS項目URLの個別パスを指定する（wildcard不可）。ページ移動時に自動作成した redirect も同じ一覧へ反映する。旧データの取込みと95 URLの実サイト受入は未完了で、#489の残りとして扱う。
 
@@ -98,7 +98,7 @@ Studio 内サイトは、アップロードした画像をページの画像・�
 
 公開 URL は既定で `/s/{slug}/cms` 配下です。CMS v2 でコレクションの `pathField` に text field を指定すると、項目詳細の URL はその値を使い、英語では `/en` を前置します。固定ページ・別の CMS 項目・転送との path 衝突は公開計画で拒否します。
 
-Studio-native site の Dashboard にある「CMS」から、初期コレクション「お知らせ」の項目を編集する。owner はコレクションを追加でき、owner と editor は下書き保存、公開、公開の取り下げ、削除、下書きへの復元を行える（予約公開は無い）。公開中の項目は先に取り下げる。初期実装は home の言語を CMS 全体に使う。公開リストは `/s/{slug}/cms` と `/s/{slug}/cms/posts`、詳細は `/s/{slug}/cms/posts/{itemSlug}`。固定ページ用にこの名前空間を割り当てることはできない。ページの詳細テンプレート（CMS bindings の `detail`）が表す項目は、汎用の詳細の URL をテンプレートの URL へ 301 で転送し、sitemap にも載せない。テンプレートの絞り込みに入らない項目は汎用の詳細を残す。汎用の一覧は、その言語にテンプレートがある collection と、その言語に案内する汎用の詳細が1件も無い collection では出さない（空の一覧を公開しない）。CMS の入口（`/cms`、`/{locale}/cms`）も、出す一覧（一覧を持たない collection だけなら汎用の詳細）が無い言語では出さない。一覧を持てる collection をすべてテンプレートに譲った言語では、`/s/{slug}/cms` も出さない。テンプレートの公開や取り下げは、その collection の CMS 公開か、共通設定・全量の公開で汎用 route に反映する。CMS release はこの route を不変 HTML として生成し、変更項目を使う一覧・詳細 route と discovery artifact を一つの manifest pointer 更新で公開する。本文はテキストで描画し、詳細の画像とギャラリーは snapshot の公開素材 manifest から描画する。素材付き項目の公開には Site の素材 resolver が必要。既定の Worker に resolver は設定していない。[公開素材の manifest](cms-v2-contract.md#公開素材の-manifest)
+Studio-native site の Dashboard にある「CMS」から、初期コレクション「お知らせ」の項目を編集する。owner はコレクションを追加でき、owner と editor は下書き保存、公開、公開の取り下げ、削除、下書きへの復元を行える（予約公開は無い）。公開中の項目は先に取り下げる。初期実装は home の言語を CMS 全体に使う。公開リストは `/s/{slug}/cms` と `/s/{slug}/cms/posts`、詳細は `/s/{slug}/cms/posts/{itemSlug}`。固定ページ用にこの名前空間を割り当てることはできない。ページの詳細テンプレート（CMS bindings の `detail`）が表す項目は、汎用の詳細の URL をテンプレートの URL へ 301 で転送し、sitemap にも載せない。テンプレートの絞り込みに入らない項目は汎用の詳細を残す。汎用の一覧は、その言語にテンプレートがある collection と、その言語に案内する汎用の詳細が1件も無い collection では出さない（空の一覧を公開しない）。CMS の入口（`/cms`、`/{locale}/cms`）も、出す一覧（一覧を持たない collection だけなら汎用の詳細）が無い言語では出さない。一覧を持てる collection をすべてテンプレートに譲った言語では、`/s/{slug}/cms` も出さない。テンプレートの公開や取り下げは、その公開で汎用 route に反映する。CMS release はこの route を不変 HTML として生成し、変更項目を読む一覧・詳細 route を描き直して、discovery artifact と一つの manifest pointer 更新で公開する。本文はテキストで描画し、詳細の画像とギャラリーは snapshot の公開素材 manifest から描画する。素材付き項目の公開には Site の素材 resolver が必要。既定の Worker に resolver は設定していない。[公開素材の manifest](cms-v2-contract.md#公開素材の-manifest)
 
 Studio の共通編集 API と CLI の経路は [CMS v2 契約](cms-v2-contract.md) を参照する。CMS の保存先は Studio の D1 と非公開 R2 binding `CMS_OBJECTS`。Kamakura などの外部ホストの編集先や権限は各ホストで管理する。個人情報・予約台帳・資格情報などは CMS に保存しない。
 

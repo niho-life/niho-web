@@ -122,7 +122,9 @@ await Promise.all([
 const [publicNihoEmbedsPath, publicPresentationPath] = await Promise.all([
   publicScript("niho-embeds"), publicScript("presentation")
 ]);
-await build({
+// 描画のコードの版は Worker の bundle の hash。公開は route の入力にこの版を含め、描画を変えた配備の後の最初の公開ですべての route を描き直す。
+const rendererVersionPlaceholder = "__niho_studio_renderer_version__";
+const { outputFiles: [worker] } = await build({
   entryPoints: [join(studioDirectory, "worker.ts")],
   outfile: join(outputDirectory, "worker.js"),
   bundle: true,
@@ -131,12 +133,16 @@ await build({
   target: "es2022",
   minify: true,
   legalComments: "none",
+  write: false,
   define: {
     __STUDIO_INDEX_PATH__: JSON.stringify(`/${indexName}`),
     __PUBLIC_NIHO_EMBEDS_PATH__: JSON.stringify(publicNihoEmbedsPath),
-    __PUBLIC_PRESENTATION_PATH__: JSON.stringify(publicPresentationPath)
+    __PUBLIC_PRESENTATION_PATH__: JSON.stringify(publicPresentationPath),
+    __STUDIO_RENDERER_VERSION__: JSON.stringify(rendererVersionPlaceholder)
   }
 });
+if (!worker.text.includes(rendererVersionPlaceholder)) throw new Error("The Studio worker bundle lost the renderer version");
+await writeFile(join(outputDirectory, "worker.js"), worker.text.replaceAll(rendererVersionPlaceholder, fingerprint(worker.text)));
 
 async function publicScript(name) {
   const result = await build({
