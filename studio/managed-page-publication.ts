@@ -7,7 +7,7 @@ import type { SiteStyles } from "../src/site-styles.js";
 import { composeSiteFrame } from "../src/site-frame.js";
 import { renderPageHead, resolvePageMetadata, validatePagePath, type PageMetadata } from "../src/pages.js";
 import type { CmsPublicAsset, CmsReleaseSnapshot } from "../src/cms-v2.js";
-import { matchesCmsPageDetailItem, resolveCmsPageBindings, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
+import { cmsRichTextContainerIds, matchesCmsPageDetailItem, resolveCmsPageBindings, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
 import { cmsRichTextProjection, cmsRichTextText } from "./managed-cms-rich-text.js";
 import type { CmsStore } from "./managed-cms-store.js";
 import { emptyManagedPublicPolicy, managedBlockContracts, parseManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
@@ -15,12 +15,12 @@ import { readPageSource, type PageSourceRow } from "./managed-page-source.js";
 import { managedPublicBlocks, planManagedPublicRender, resolvePublishedEmbeds, type PublicImageDimensions } from "./managed-public-policy.js";
 import { readManagedPublishedSiteStyles, readManagedSiteStyles, siteStylesForPublication } from "./managed-site-styles.js";
 import { kamakuraOgImageUrl } from "./kamakura-public-images.js";
-import { loadPublishedSiteManifest, preparePublishedSiteBatch, type PublishedRouteInput } from "./managed-publication.js";
+import { loadPublishedSiteManifest, preparePublishedSiteBatch, putPublishedFontStylesheet, type PublishedRouteInput } from "./managed-publication.js";
 import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { inspectManagedHtmlSeo } from "../src/managed-html-seo-checks.js";
 import { localizeSiteLinks, localizedPathIdentity } from "./managed-locale-links.js";
-import { presentationDisclosureCss, presentationOverlayCss, presentationResetCss } from "../src/presentation.js";
-import { managedPublicFonts } from "./managed-public-fonts.js";
+import { presentationDisclosureCss, presentationOverlayCss, presentationResetCss, presentationRichTextCss } from "../src/presentation.js";
+import { managedFontSourcesForPage, managedFontStylesheet, managedFontStylesheetPath, type ManagedFontStylesheet } from "./managed-public-fonts.js";
 import type { EditorReleaseWarning } from "../src/editor-types.js";
 import { DocumentValidationError } from "../src/validation-utils.js";
 import type { ManagedD1 } from "./managed-sites.js";
@@ -262,6 +262,8 @@ export async function renderManagedPage(input: {
   readonly replacedPages?: readonly Pick<ManagedPageAlternate, "pageId" | "locale">[];
   /** CMS 詳細で項目が決まっているとき true。構造化データに項目の head を使う。 */
   readonly cmsDetailItem?: boolean;
+  /** CMS の本文を入れた要素の ID。本文の既定の組み方（段落の余白など）を当てる。 */
+  readonly richTextNodeIds?: readonly string[];
   /** PUBLIC_IMAGE_RESIZING=cloudflare のときの Studio 画像 origin。無ければ srcset を作らない。 */
   readonly imageResizeOrigin?: string | undefined;
   /** 素材の URL ごとの寸法。寸法の無い URL の画像に使う。 */
@@ -276,7 +278,10 @@ export async function renderManagedPage(input: {
   const resolved = resolvePageMetadata({ document: rendered, domain: origin, path, visibility: "public", assets: plan.assets });
   const publicUrl = `${origin}${publicPath}`;
   const metadata = managedSiteMetadata(resolved, policy.seo, siteName, origin, prefix, publicUrl, forceNoindex);
-  const fonts = managedPublicFonts(rendered, input.siteStyles, policy.resourceOrigins);
+  // 書体はサイト共通の版付き CSS にまとめ、使うページだけが <link> で読む（HTML の大きさに含めない）。
+  const siteFonts = await managedFontStylesheet(input.siteStyles, policy.resourceOrigins);
+  const fontSources = siteFonts ? managedFontSourcesForPage(rendered, input.siteStyles, siteFonts) : [];
+  const fontStylesheet: ManagedFontStylesheet | null = siteFonts && fontSources.length ? siteFonts : null;
   const hasFrame = !!input.siteStyles?.frame?.[rendered.locale] && !rendered.meta?.withoutSiteFrame;
   const [serverRenderer, frameRenderer, alternates, runtime] = await Promise.all([
     import("../src/server.js"),
@@ -284,7 +289,7 @@ export async function renderManagedPage(input: {
     managedPageHreflang(db, document.siteId, document.locale, alternatePath, origin, prefix,
       metadata.robots === "noindex, nofollow", store, input.includeCandidate ? document : undefined,
       input.alternatePages, input.replacedPages),
-    plan.head(policy.seo.ga4MeasurementId, fonts.sources)
+    plan.head(policy.seo.ga4MeasurementId, fontSources, fontStylesheet ? ["'self'"] : undefined)
   ]);
   const breadcrumb = input.breadcrumbPages ? managedBreadcrumb({ locale: rendered.locale, path: alternatePath, origin, prefix,
     siteName: policy.seo.siteName ?? siteName, pages: input.breadcrumbPages, keepNoindex: policy.seo.robotsPolicy === "noindex",
@@ -306,10 +311,12 @@ export async function renderManagedPage(input: {
   const frameOverlayStyle = frameOverlays.length ? `<style>${presentationOverlayCss("[data-nw-frame]")}</style>` : "";
   // 編集画面のキャンバスと同じく body の余白は 0。枠のあるページは移行元と同じ reset で描く。
   const scope = `[data-nw-scope="${pageScope(rendered)}"]`;
-  const publicCss = "body{margin:0}" + (hasFrame ? presentationResetCss(scope) : presentationDisclosureCss(scope)) + fonts.css;
-  const publicStyle = `<style>${publicCss}</style>`;
+  const publicCss = "body{margin:0}" + (hasFrame ? presentationResetCss(scope) : presentationDisclosureCss(scope))
+    + presentationRichTextCss(scope, input.richTextNodeIds ?? []);
+  const fontLink = fontStylesheet ? `<link rel="stylesheet" href="${escapeAttribute(`${prefix}${managedFontStylesheetPath(fontStylesheet.digest)}`)}">` : "";
+  const publicStyle = `${fontLink}<style>${publicCss}</style>`;
   const html = `<!doctype html><html lang="${escapeAttribute(rendered.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${PUBLIC_SYSTEM_FONT_STYLE}${publicStyle}${head}${frameOverlayStyle}${runtime.scripts}</head><body>${body}</body></html>`;
-  return { html, contentSecurityPolicy: runtime.csp, metadata, document: rendered };
+  return { html, contentSecurityPolicy: runtime.csp, metadata, document: rendered, fontStylesheet };
 }
 
 export type ManagedPagePublicationTarget = {
@@ -488,6 +495,7 @@ export async function prepareManagedPagePublicationBatch(input: {
   }
 
   let activeUrl = origin + publicPrefix + "/";
+  const writtenFontStylesheets = new Set<string>();
   const resolveAssets = store.migratedPublicAssetResolver(siteId);
   const imageDimensions = await resolveAssets.dimensions();
   async function* routes(): AsyncGenerator<PublishedRouteInput> {
@@ -522,7 +530,13 @@ export async function prepareManagedPagePublicationBatch(input: {
           const canonicalPath = /[A-Z]/u.test(path) ? path.toLowerCase() : path;
           const rendered = await renderManagedPage({ db: store.db, store, document: framed, policy, origin, prefix: publicPrefix,
             path: canonicalPath, alternatePath: path, publicPath, siteName, embeds, assets: [...assets.values()], imageResizeOrigin: store.imageResizeOrigin, imageDimensions,
-            siteStyles, alternatePages, breadcrumbPages, replacedPages: input.replacePages, ...(bindings?.detail ? { cmsDetailItem: true } : {}) });
+            siteStyles, alternatePages, breadcrumbPages, replacedPages: input.replacePages,
+            ...(bindings?.detail ? { cmsDetailItem: true, richTextNodeIds: cmsRichTextContainerIds(bindings) } : {}) });
+          if (rendered.fontStylesheet && !writtenFontStylesheets.has(rendered.fontStylesheet.digest)) {
+            // ページの HTML より先に保存し、公開の切替時に参照先が無い状態を作らない。
+            await putPublishedFontStylesheet(store.bucket, projected.siteId, rendered.fontStylesheet);
+            writtenFontStylesheets.add(rendered.fontStylesheet.digest);
+          }
           const previousPath = target.previousPath === undefined ? path : target.previousPath + path.slice(target.path.length);
           const previousRoute = manifest?.routes.find((route) => route.pageId === target.pageId && route.locale === target.locale
             && route.path === previousPath && route.sourceRevision === target.sourceRevision);

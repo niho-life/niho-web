@@ -58,38 +58,22 @@ const CMS_FIELD_LABELS: Readonly<Record<CollectionFieldType, string>> = {
   text: "短いテキスト", longText: "複数行テキスト", richText: "リッチテキスト", url: "URL", image: "画像", select: "選択肢",
   reference: "別コレクションの項目", tags: "タグ", datetime: "日時", slug: "スラッグ", gallery: "画像ギャラリー"
 };
-const CMS_CAPABILITIES: readonly [keyof CmsCollection["capabilities"], string][] = [
-  ["create", "新規項目"], ["duplicate", "複製"], ["remove", "削除"], ["unpublish", "公開取り下げ"], ["schedule", "公開予約"],
-  ["redirects", "旧URLからの転送"], ["reorder", "手動並べ替え"], ["bulk", "複数項目の一括操作"], ["retrySchedule", "失敗した予約の再試行"]
-];
-const CMS_CHANGE_LABELS = { add: "追加", rename: "名前変更", convert: "設定変更・型変換", remove: "削除" } as const;
-const CMS_PROBLEM_LABELS: Readonly<Record<CmsProblem["code"], string>> = {
-  conversion: "値の変換", binding: "結び付け", route: "ルート", reference: "参照", value: "値の検証"
-};
 const sameItem = (a: CmsReleasePin, b: CmsReleasePin) => a.collectionId === b.collectionId && a.itemId === b.itemId;
-function cmsDefinitionChanges(before: CmsSchema, after: CmsSchema): string[] {
-  const changes: string[] = [];
-  for (const collection of after.collections) {
-    const old = before.collections.find(({ id }) => id === collection.id);
-    if (!old) { changes.push(`コレクション追加: ${collection.label}`); continue; }
-    if (old.label !== collection.label) changes.push(`${collection.label}: 表示名変更`);
-    if (old.pathPrefix !== collection.pathPrefix) changes.push(`${collection.label}: 公開一覧パス変更`);
-    if (old.pathField !== collection.pathField) changes.push(`${collection.label}: 項目の公開パスのフィールドを変更`);
-    if (old.ordering !== collection.ordering) changes.push(`${collection.label}: 一覧の並び順変更`);
-    if (old.addLabel !== collection.addLabel) changes.push(`${collection.label}: 追加ボタン名変更`);
-    const oldFields = new Set(old.fields.map(({ fieldId }) => fieldId));
-    const nextFields = new Set(collection.fields.map(({ fieldId }) => fieldId));
-    if (JSON.stringify(old.fields.map(({ fieldId }) => fieldId).filter((fieldId) => nextFields.has(fieldId)))
-      !== JSON.stringify(collection.fields.map(({ fieldId }) => fieldId).filter((fieldId) => oldFields.has(fieldId)))) {
-      changes.push(`${collection.label}: フィールドの並び替え`);
-    }
-    if (old.titleField !== collection.titleField || old.slugField !== collection.slugField || old.imageField !== collection.imageField
-      || old.subtitleField !== collection.subtitleField || JSON.stringify(old.capabilities) !== JSON.stringify(collection.capabilities)) {
-      changes.push(`${collection.label}: コレクション設定変更`);
+/** 版（schemaRevision）を除いて定義が同じか。一覧の更新で版だけ進んだ下書きを「変更あり」にしない。 */
+const sameDefinition = (a: CmsSchema, b: CmsSchema) => JSON.stringify({ ...a, schemaRevision: "" }) === JSON.stringify({ ...b, schemaRevision: "" });
+/** 保存で値が消える・変わるフィールドの名前。保存ボタンの近くに出す（確認の段階は足さない。#528）。 */
+function definitionImpact(before: CmsSchema, after: CmsSchema) {
+  const removed: string[] = [], converted: string[] = [];
+  for (const collection of before.collections) {
+    const next = after.collections.find(({ id }) => id === collection.id);
+    if (!next) { removed.push(`コレクション「${collection.label}」`); continue; }
+    for (const field of collection.fields) {
+      const kept = next.fields.find(({ fieldId }) => fieldId === field.fieldId);
+      if (!kept) removed.push(`「${field.label}」`);
+      else if (kept.type !== field.type) converted.push(`「${kept.label}」`);
     }
   }
-  for (const collection of before.collections) if (!after.collections.some(({ id }) => id === collection.id)) changes.push(`コレクション削除: ${collection.label}`);
-  return changes;
+  return { removed, converted };
 }
 
 export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWorkspaceProps) {
@@ -111,11 +95,9 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
   const [newCollection, setNewCollection] = useState({ label: "", slug: "" });
   const [schemaDraft, setSchemaDraft] = useState<CmsSchema | null>(null);
   const [schemaCollectionId, setSchemaCollectionId] = useState("");
-  const [schemaPlan, setSchemaPlan] = useState<SchemaPlan | null>(null);
   const [schemaProblems, setSchemaProblems] = useState<CmsProblem[]>([]);
   const [schemaReplacements, setSchemaReplacements] = useState<Record<string, string>>({});
   const [schemaReplacementProblems, setSchemaReplacementProblems] = useState<Record<string, CmsProblem>>({});
-  const [confirmSchemaImpact, setConfirmSchemaImpact] = useState(false);
   const [busy, setBusy] = useState(false);
   const assetLibrary = useMemo(() => createManagedAssetLibrary(siteId), [siteId]);
   const renderRichText = useMemo(() => createStudioRichText(), []);
@@ -133,8 +115,8 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
   const editableSchema = schemaDraft ?? settings?.schema ?? null;
   const editableCollection = editableSchema?.collections.find(({ id }) => id === schemaCollectionId)
     ?? editableSchema?.collections.find(({ id }) => id === collectionId) ?? editableSchema?.collections[0];
-  const schemaPlanDiff = settings && schemaPlan ? cmsDefinitionChanges(settings.schema, schemaPlan.candidate.schema) : [];
-  const schemaPlanHasChanges = schemaPlanDiff.length > 0 || Boolean(schemaPlan?.candidate.changes.length);
+  const schemaChanged = !!settings && !!schemaDraft && !sameDefinition(schemaDraft, settings.schema);
+  const impact = settings && schemaDraft ? definitionImpact(settings.schema, schemaDraft) : { removed: [], converted: [] };
 
   async function call<T>(operation: string, input?: Record<string, unknown>, keyed = false, signal?: AbortSignal): Promise<T> {
     const signature = JSON.stringify([operation, input]);
@@ -368,12 +350,11 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
     if (!settings) return;
     const next = update(schemaDraft ?? settings.schema);
     setSchemaDraft(next);
-    setSchemaPlan(null); setSchemaProblems([]); setConfirmSchemaImpact(false);
   }
   function startSchemaEditing() {
     if (!settings) return;
     setSchemaDraft(settings.schema); setSchemaCollectionId(collectionId || settings.schema.collections[0]?.id || "");
-    setSchemaPlan(null); setSchemaProblems([]); setSchemaReplacements({}); setSchemaReplacementProblems({}); setConfirmSchemaImpact(false);
+    setSchemaProblems([]); setSchemaReplacements({}); setSchemaReplacementProblems({});
   }
   function prepareNewCollection() {
     if (!settings || !newCollection.label.trim() || !/^[a-z0-9]+(-[a-z0-9]+)*$/u.test(newCollection.slug)) return;
@@ -401,17 +382,20 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
     }
     return [...groups.values()];
   }
-  async function planSchema() {
+  /** 定義の保存。サーバーが全項目を新しい定義へ移せるかを確かめ、問題が無ければそのまま反映する。 */
+  async function saveSchema() {
     if (!settings || !confirmDiscardChanges()) return;
     const candidate = schemaDraft ?? settings.schema;
-    setSchemaPlan(null); setSchemaProblems([]); setConfirmSchemaImpact(false);
+    if (sameDefinition(candidate, settings.schema)) { setFeedback("定義に変更はありません。"); return; }
+    const replacements = schemaReplacementInput(candidate);
+    // 適用の結果が分からなかったとき（通信の失敗・5xx）は、同じ計画を同じ operationId で送り直す。新しい計画で全項目を作り直さない。
+    const signature = JSON.stringify(["cms.schema.apply", { ...candidate, schemaRevision: "" }, replacements]);
     try {
-      const result = await call<{ plan: SchemaPlan }>("cms.schema.plan", {
+      await applyPlan(signature, "cms.schema.apply", async () => (await call<{ plan: SchemaPlan }>("cms.schema.plan", {
         expectedSchemaRevision: settings.schema.schemaRevision,
         routeTableVersions: [{ locale: settings.current.locale, revision: settings.current.routeTableRevision }],
-        nextSchema: candidate, replacements: schemaReplacementInput(candidate)
-      });
-      setSchemaPlan(result.plan); setSchemaProblems([]);
+        nextSchema: candidate, replacements
+      })).plan);
     } catch (error) {
       if (error instanceof RequestFailed && error.problems.length) {
         setSchemaProblems(error.problems);
@@ -427,17 +411,12 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
       }
       throw error;
     }
-  }
-  async function applySchema() {
-    if (!settings || !schemaPlan || !confirmDiscardChanges()) return;
-    const needsImpactConfirmation = schemaPlan.candidate.changes.some(({ kind }) => kind === "remove" || kind === "convert");
-    if (needsImpactConfirmation && !confirmSchemaImpact) return;
-    await call("cms.schema.apply", { operationId: schemaPlan.operationId, confirmationToken: schemaPlan.confirmationToken }, true);
     const next = await loadSettings();
     const selected = next.schema.collections.some(({ id }) => id === schemaCollectionId) ? schemaCollectionId : next.schema.collections[0]?.id ?? "";
     showItem(null); setCollectionId(selected); await loadList(selected, false);
-    setSchemaDraft(next.schema); setSchemaPlan(null); setSchemaProblems([]); setSchemaReplacements({}); setSchemaReplacementProblems({}); setConfirmSchemaImpact(false);
-    setFeedback("定義を適用しました。");
+    requestedReferences.current.clear(); setReferences({});
+    setSchemaDraft(next.schema); setSchemaProblems([]); setSchemaReplacements({}); setSchemaReplacementProblems({});
+    setFeedback("定義を保存しました。");
   }
   function updateField(collectionIdValue: string, fieldId: string, update: (field: CmsCollection["fields"][number]) => CmsCollection["fields"][number]) {
     updateSchemaDraft((schema) => ({ ...schema, collections: schema.collections.map((collection) => collection.id !== collectionIdValue ? collection : {
@@ -522,52 +501,32 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
         <button disabled={busy} onClick={() => run(refresh)}>一覧を更新</button>
         {origin && settings.current.snapshot && <a href={origin + settings.current.collectionRoot} target="_blank" rel="noreferrer">公開ページを開く</a>}
       </div>
-      {settings.owner && <details onToggle={(event) => { if (event.currentTarget.open && !schemaDraft) startSchemaEditing(); }}>
-        <summary>コレクションとフィールドの定義</summary>
+      {settings.owner && <details className="studio-native-cms-definition" onToggle={(event) => { if (event.currentTarget.open && !schemaDraft) startSchemaEditing(); }}>
+        <summary>コレクションの設定</summary>
         {editableSchema && <div className="studio-native-cms-schema">
-          <p>定義の変更は計画を確認してから適用します。フォーム定義はここでは編集しません。</p>
-          <label>編集するコレクション <select disabled={busy} value={editableCollection?.id ?? ""} onChange={(event) => setSchemaCollectionId(event.target.value)}>
+          {editableSchema.collections.length > 1 && <label>設定するコレクション <select disabled={busy} value={editableCollection?.id ?? ""} onChange={(event) => setSchemaCollectionId(event.target.value)}>
             {editableSchema.collections.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
-          </select></label>
+          </select></label>}
           {editableCollection && <>
             <fieldset disabled={busy}>
               <legend>コレクション</legend>
-              <label>表示名 <input value={editableCollection.label} maxLength={80} onChange={(event) => updateSchemaDraft((schema) => ({
+              <label>名前 <input value={editableCollection.label} maxLength={80} onChange={(event) => updateSchemaDraft((schema) => ({
                 ...schema, collections: schema.collections.map((entry) => entry.id === editableCollection.id ? { ...entry, label: event.target.value } : entry)
               }))} /></label>
-              <label>項目追加ボタン <input value={editableCollection.addLabel} maxLength={40} onChange={(event) => updateSchemaDraft((schema) => ({
-                ...schema, collections: schema.collections.map((entry) => entry.id === editableCollection.id ? { ...entry, addLabel: event.target.value } : entry)
-              }))} /></label>
-              <label>公開一覧パス <input value={editableCollection.pathPrefix ?? ""} placeholder="/cms/posts/" onChange={(event) => updateSchemaDraft((schema) => ({
+              <label>一覧の URL <input value={editableCollection.pathPrefix ?? ""} placeholder="/cms/posts/" onChange={(event) => updateSchemaDraft((schema) => ({
                 ...schema, collections: schema.collections.map((entry) => entry.id === editableCollection.id ? { ...entry, pathPrefix: event.target.value || null } : entry)
               }))} /></label>
               <label>一覧の並び順 <select value={editableCollection.ordering} onChange={(event) => updateSchemaDraft((schema) => ({
                 ...schema, collections: schema.collections.map((entry) => entry.id === editableCollection.id ? { ...entry, ordering: event.target.value as "publishedAt" | "manual" } : entry)
               }))}><option value="publishedAt">公開日時</option><option value="manual">手動</option></select></label>
-              <fieldset aria-label="コレクションの操作">
-                <legend>利用できる操作</legend>
-                {CMS_CAPABILITIES.map(([capability, label]) => <label key={capability}>
-                  <input type="checkbox" checked={editableCollection.capabilities[capability] ?? false} onChange={(event) => updateSchemaDraft((schema) => ({
-                    ...schema, collections: schema.collections.map((entry) => entry.id === editableCollection.id ? {
-                      ...entry, capabilities: { ...entry.capabilities, [capability]: event.target.checked }
-                    } : entry)
-                  }))} /> {label}
-                </label>)}
-              </fieldset>
-              <label>タイトルに使うフィールド <select value={editableCollection.titleField} onChange={(event) => updateSchemaDraft((schema) => ({
+              <label>タイトルに使う欄 <select value={editableCollection.titleField} onChange={(event) => updateSchemaDraft((schema) => ({
                 ...schema, collections: schema.collections.map((entry) => entry.id === editableCollection.id ? { ...entry, titleField: event.target.value } : entry)
               }))}>{editableCollection.fields.filter(({ type }) => type === "text").map(({ fieldId, label }) => <option key={fieldId} value={fieldId}>{label}</option>)}</select></label>
-              <label>スラッグフィールド <select value={editableCollection.slugField ?? ""} onChange={(event) => updateSchemaDraft((schema) => ({
+              <label>項目の URL に使う欄 <select value={editableCollection.slugField ?? ""} onChange={(event) => updateSchemaDraft((schema) => ({
                 ...schema, collections: schema.collections.map((entry) => entry.id === editableCollection.id ? { ...entry,
                   slugField: event.target.value || null, pathPrefix: event.target.value ? entry.pathPrefix : null } : entry)
               }))}><option value="">使わない</option>{editableCollection.fields.filter(({ type }) => type === "slug").map(({ fieldId, label }) => <option key={fieldId} value={fieldId}>{label}</option>)}</select></label>
-              <label>項目の公開パスのフィールド <select value={editableCollection.pathField ?? ""} onChange={(event) => updateSchemaDraft((schema) => ({
-                ...schema, collections: schema.collections.map((entry) => entry.id === editableCollection.id ? { ...entry, pathField: event.target.value || null } : entry)
-              }))}><option value="">使わない</option>{editableCollection.fields.filter(({ type }) => type === "text").map(({ fieldId, label }) => <option key={fieldId} value={fieldId}>{label}</option>)}</select></label>
-              <label>画像フィールド <select value={editableCollection.imageField ?? ""} onChange={(event) => updateSchemaDraft((schema) => ({
-                ...schema, collections: schema.collections.map((entry) => entry.id === editableCollection.id ? { ...entry, imageField: event.target.value || null } : entry)
-              }))}><option value="">使わない</option>{editableCollection.fields.filter(({ type }) => type === "image").map(({ fieldId, label }) => <option key={fieldId} value={fieldId}>{label}</option>)}</select></label>
-              <label>副題フィールド <select value={editableCollection.subtitleField ?? ""} onChange={(event) => updateSchemaDraft((schema) => ({
+              <label>一覧の説明に使う欄 <select value={editableCollection.subtitleField ?? ""} onChange={(event) => updateSchemaDraft((schema) => ({
                 ...schema, collections: schema.collections.map((entry) => entry.id === editableCollection.id ? { ...entry, subtitleField: event.target.value || null } : entry)
               }))}><option value="">使わない</option>{editableCollection.fields.map(({ fieldId, label }) => <option key={fieldId} value={fieldId}>{label}</option>)}</select></label>
             </fieldset>
@@ -575,17 +534,13 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
             <ol aria-label="フィールド定義">
               {editableCollection.fields.map((field, index) => <li key={field.fieldId}>
                 <fieldset disabled={busy}>
-                  <legend>{field.label || field.key}</legend>
-                  <label>名前（APIキー） <input value={field.key} maxLength={80} onChange={(event) => updateField(editableCollection.id, field.fieldId, (current) => ({ ...current, key: event.target.value }))} /></label>
-                  <label>表示名 <input value={field.label} maxLength={80} onChange={(event) => updateField(editableCollection.id, field.fieldId, (current) => ({ ...current, label: event.target.value }))} /></label>
-                  <label>型 <select value={field.type} onChange={(event) => changeFieldType(editableCollection, field.fieldId, event.target.value)}>
+                  <legend>{field.label || "名前のないフィールド"}</legend>
+                  <label>名前 <input value={field.label} maxLength={80} onChange={(event) => updateField(editableCollection.id, field.fieldId, (current) => ({ ...current, label: event.target.value }))} /></label>
+                  <label>種類 <select value={field.type} onChange={(event) => changeFieldType(editableCollection, field.fieldId, event.target.value)}>
                     {CMS_FIELD_TYPES.map((type) => <option key={type} value={type}>{CMS_FIELD_LABELS[type]}</option>)}
                   </select></label>
-                  <label>表示位置 <select value={field.placement} onChange={(event) => updateField(editableCollection.id, field.fieldId, (current) => ({ ...current, placement: event.target.value as "main" | "side" }))}>
-                    <option value="main">本文</option><option value="side">サイド</option>
-                  </select></label>
                   <label><input type="checkbox" checked={field.required ?? false} onChange={(event) => updateField(editableCollection.id, field.fieldId, (current) => ({ ...current, required: event.target.checked }))} /> 必須</label>
-                  <label>補足 <input value={field.hint ?? ""} maxLength={600} onChange={(event) => updateField(editableCollection.id, field.fieldId, (current) => {
+                  <label>補足 <input value={field.hint ?? ""} maxLength={600} placeholder="入力欄の下に出す説明" onChange={(event) => updateField(editableCollection.id, field.fieldId, (current) => {
                     if (event.target.value) return { ...current, hint: event.target.value };
                     const { hint: _hint, ...rest } = current; return rest;
                   })} /></label>
@@ -606,54 +561,39 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
             <summary>コレクションを追加</summary>
             <form onSubmit={(event) => { event.preventDefault(); prepareNewCollection(); }}>
               <label>コレクション名 <input value={newCollection.label} maxLength={80} required onChange={(event) => setNewCollection({ ...newCollection, label: event.target.value })} /></label>
-              <label>URL に使う名前 <input value={newCollection.slug} pattern="[a-z0-9]+(-[a-z0-9]+)*" maxLength={44} required onChange={(event) => setNewCollection({ ...newCollection, slug: event.target.value })} /></label>
-              <button disabled={busy}>定義に追加</button>
+              <label>URL に使う名前 <input value={newCollection.slug} pattern="[a-z0-9]+(-[a-z0-9]+)*" maxLength={44} required placeholder="news" onChange={(event) => setNewCollection({ ...newCollection, slug: event.target.value })} /></label>
+              <button disabled={busy}>追加</button>
             </form>
           </details>
-          <div className="studio-site-hub-actions">
-            <button type="button" disabled={busy} onClick={() => run(planSchema)}>計画を作成・更新</button>
-            <button type="button" disabled={busy || !schemaPlan || !schemaPlanHasChanges || dirty || schemaPlan.candidate.changes.some(({ kind }) => kind === "remove" || kind === "convert") && !confirmSchemaImpact}
-              onClick={() => run(applySchema)}>計画を適用</button>
-            <button type="button" disabled={busy} onClick={() => { setSchemaDraft(settings.schema); setSchemaPlan(null); setSchemaProblems([]); setSchemaReplacements({}); setSchemaReplacementProblems({}); setConfirmSchemaImpact(false); }}>変更を取り消す</button>
-          </div>
-          {schemaProblems.length > 0 && <section aria-label="定義の計画エラー">
-            <h3>計画を修正してください</h3>
+          {schemaProblems.length > 0 && <section aria-label="保存できない理由">
+            <h3>保存できませんでした</h3>
             <ul>{schemaProblems.map((problem, index) => {
               const field = problem.collectionId && problem.fieldId
                 ? editableSchema.collections.find(({ id }) => id === problem.collectionId)?.fields.find(({ fieldId }) => fieldId === problem.fieldId) : undefined;
+              const itemTitle = problem.itemId ? list.items.find(({ id }) => id === problem.itemId)?.title : undefined;
+              const where = [problem.itemId ? `「${itemTitle || "無題の項目"}」` : null, field ? `「${field.label}」` : null].filter(Boolean).join("の");
               const replacementKey = `${problem.locale}/${problem.collectionId}/${problem.itemId}/${problem.fieldId}`;
-              const jsonReplacement = field && ["image", "gallery", "select", "reference", "tags"].includes(field.type);
+              const listValue = field && ["image", "gallery", "select", "reference", "tags"].includes(field.type);
               return <li key={`${problem.code}/${problem.collectionId}/${problem.itemId}/${problem.fieldId}/${index}`}>
-                <strong>{CMS_PROBLEM_LABELS[problem.code]}:</strong> {problem.message}
-                {(problem.pageId || problem.collectionId || problem.itemId || field || problem.locale) && <small>
-                  {[problem.pageId && `ページ ${problem.pageId}`, problem.collectionId && `コレクション ${problem.collectionId}`, problem.itemId && `項目 ${problem.itemId}`,
-                    problem.fieldId && `フィールド ${field?.label ?? problem.fieldId}`, problem.locale && `locale ${problem.locale}`, problem.path && `path ${problem.path}`].filter(Boolean).join(" / ")}
-                </small>}
+                {where && <strong>{where}: </strong>}{problem.message}
                 {(problem.code === "conversion" || problem.code === "value") && problem.collectionId && problem.itemId && problem.locale && problem.fieldId && <label>
-                  設定する値 <textarea value={schemaReplacements[replacementKey] ?? ""}
-                    placeholder={jsonReplacement ? "JSON 値を入力" : "値を入力"}
+                  新しい値 <textarea value={schemaReplacements[replacementKey] ?? ""}
+                    placeholder={listValue ? '例: ["値1", "値2"]' : "値を入力"}
                     onChange={(event) => setSchemaReplacements((previous) => ({ ...previous, [replacementKey]: event.target.value }))} />
                 </label>}
               </li>;
             })}</ul>
-            <p>変換値を入力したら、もう一度「計画を作成・更新」を押してください。</p>
+            <p>値を入れてから、もう一度「定義を保存」を押してください。</p>
           </section>}
-          {schemaPlan && <section aria-label="定義の移行計画">
-            <h3>移行計画</h3>
-            <p>{schemaPlan.candidate.items.length} 件の項目を移行し、削除済みコレクションの {schemaPlan.candidate.removedItems.length} 件を確認しました。</p>
-            <h4>定義の差分</h4>
-            {schemaPlanDiff.length ? <ul>{schemaPlanDiff.map((change, index) => <li key={`${change}/${index}`}>{change}</li>)}</ul> : <p>コレクション設定に差分はありません。</p>}
-            <h4>フィールドの移行</h4>
-            <ul>{schemaPlan.candidate.changes.map((change, index) => {
-              const field = settings.schema.collections.find(({ id }) => id === change.collectionId)?.fields.find(({ fieldId }) => fieldId === change.fieldId)
-                ?? schemaPlan.candidate.schema.collections.find(({ id }) => id === change.collectionId)?.fields.find(({ fieldId }) => fieldId === change.fieldId);
-              return <li key={`${change.collectionId}/${change.fieldId}/${index}`}>{change.collectionId} / {field?.label ?? change.fieldId}: {CMS_CHANGE_LABELS[change.kind]}</li>;
-            })}</ul>
-            {schemaPlan.candidate.changes.some(({ kind }) => kind === "remove" || kind === "convert") && <label>
-              <input type="checkbox" checked={confirmSchemaImpact} onChange={(event) => setConfirmSchemaImpact(event.target.checked)} />
-              削除または型変換を含む計画を確認し、値への影響を理解しました
-            </label>}
-          </section>}
+          {(impact.removed.length > 0 || impact.converted.length > 0) && <p className="studio-native-cms-impact" id={`${baseId}-schema-impact`}>
+            {impact.removed.length > 0 && `保存すると、${impact.removed.join("・")}の値はすべての項目から消えます。`}
+            {impact.converted.length > 0 && `${impact.converted.join("・")}の値は新しい種類に変換します。`}
+          </p>}
+          <div className="studio-site-hub-actions">
+            <button type="button" disabled={busy || !schemaChanged} onClick={() => run(saveSchema)}
+              aria-describedby={impact.removed.length > 0 || impact.converted.length > 0 ? `${baseId}-schema-impact` : undefined}>定義を保存</button>
+            <button type="button" disabled={busy || !schemaChanged} onClick={() => { setSchemaDraft(settings.schema); setSchemaProblems([]); setSchemaReplacements({}); setSchemaReplacementProblems({}); }}>変更を取り消す</button>
+          </div>
         </div>}
       </details>}
       {currentCollection && <div className="studio-native-cms-columns">
@@ -767,19 +707,20 @@ function CmsSchemaFieldOptions({ field, collections, disabled, update }: {
         else { const { maxLength: _maxLength, ...rest } = field; update(rest); }
       }} /></label>
   </>;
-  if (field.type === "image") return <label>画像の形 <select disabled={disabled} value={field.shape ?? "rect"} onChange={(event) => update({ ...field, shape: event.target.value as "rect" | "round" })}>
-    <option value="rect">四角</option><option value="round">丸</option>
-  </select></label>;
   if (field.type === "select") return <>
     <label><input type="checkbox" disabled={disabled} checked={field.multiple} onChange={(event) => update({ ...field, multiple: event.target.checked })} /> 複数選択</label>
     <div aria-label="選択肢">
       {field.options.map((option, index) => <div key={`${field.fieldId}/${index}`}>
-        <label>選択肢ID <input disabled={disabled} value={option.id} onChange={(event) => update({ ...field, options: field.options.map((entry, i) => i === index ? { ...entry, id: event.target.value } : entry) })} /></label>
-        <label>選択肢名 <input disabled={disabled} value={option.label} onChange={(event) => update({ ...field, options: field.options.map((entry, i) => i === index ? { ...entry, label: event.target.value } : entry) })} /></label>
+        <label>選択肢 <input disabled={disabled} value={option.label} onChange={(event) => update({ ...field, options: field.options.map((entry, i) => i === index ? { ...entry, label: event.target.value } : entry) })} /></label>
         <button type="button" disabled={disabled || field.options.length < 2} onClick={() => update({ ...field, options: field.options.filter((_, i) => i !== index) })}>選択肢を削除</button>
       </div>)}
     </div>
-    <button type="button" disabled={disabled || field.options.length >= 200} onClick={() => update({ ...field, options: [...field.options, { id: `option_${field.options.length + 1}`, label: `選択肢 ${field.options.length + 1}` }] })}>選択肢を追加</button>
+    <button type="button" disabled={disabled || field.options.length >= 200} onClick={() => {
+      // 選択肢の ID は保存の識別子なので、画面には出さずに重ならない値を付ける。
+      let number = field.options.length + 1;
+      while (field.options.some(({ id }) => id === `option_${number}`)) number += 1;
+      update({ ...field, options: [...field.options, { id: `option_${number}`, label: `選択肢 ${field.options.length + 1}` }] });
+    }}>選択肢を追加</button>
   </>;
   if (field.type === "reference") return <>
     <label>参照先 <select disabled={disabled} value={field.collectionId} onChange={(event) => update({ ...field, collectionId: event.target.value })}>
