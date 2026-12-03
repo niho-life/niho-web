@@ -23,7 +23,7 @@ import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { inspectManagedHtmlSeo } from "../src/managed-html-seo-checks.js";
 import { localizeSiteLinks, localizedPathIdentity } from "./managed-locale-links.js";
 import type { ManagedCmsStaticRoutes } from "./managed-cms-static.js";
-import { CMS_ROUTE_INPUTS, PAGE_ROUTE_INPUTS, PublicationCatalog, PublicationInputs, latestCmsContentModifiedAt, publicationPageKey,
+import { CMS_ROUTE_INPUTS, PAGE_ROUTE_INPUTS, PublicationCatalog, PublicationInputs, latestCmsContentModifiedAt, publicationPageKey, publicationPath,
   type ManagedBreadcrumbPages, type ManagedPageAlternate, type RouteReader } from "./managed-publication-inputs.js";
 import { presentationDisclosureCss, presentationOverlayCss, presentationResetCss, presentationRichTextCss } from "../src/presentation.js";
 import { MANAGED_CURRENT_FONT_STYLESHEET_PATH, managedFontStylesheet, managedFontsForPage, managedFontText, usedFontFamilies } from "./managed-public-fonts.js";
@@ -31,23 +31,25 @@ import { managedPreviewDocument, managedPreviewResource, type ManagedPreviewUrlR
 import type { EditorReleaseWarningCode } from "../src/editor-types.js";
 import { DocumentValidationError } from "../src/validation-utils.js";
 
-function prefixedNodes(nodes: readonly PageNode[], prefix: string): PageNode[] {
+function prefixedNodes(nodes: readonly PageNode[], prefix: string, slashlessRoot: boolean): PageNode[] {
   return nodes.map((node): PageNode => {
     if (node.type !== "element") return node;
     const attrs = node.attrs && { ...node.attrs };
     if (attrs) {
       for (const name of ["href", "src", "srcSet", "poster"] as const) {
         const value = attrs[name];
-        if (typeof value === "string" && value.startsWith("/") && !value.startsWith("//")) attrs[name] = `${prefix}${value}`;
+        if (typeof value === "string" && value.startsWith("/") && !value.startsWith("//")) {
+          attrs[name] = publicationPath(prefix, value, name === "href" && slashlessRoot);
+        }
       }
     }
-    return { ...node, ...(attrs ? { attrs } : {}), children: prefixedNodes(node.children, prefix) };
+    return { ...node, ...(attrs ? { attrs } : {}), children: prefixedNodes(node.children, prefix, slashlessRoot) };
   });
 }
 /** 検証済みの文書の root-relative な URL に接頭辞を付ける。枠の有無によらず、文書を document API で読み直さない。 */
-function prefixedDocument(document: PageDocument, prefix: string): PageDocument {
+function prefixedDocument(document: PageDocument, prefix: string, slashlessRoot: boolean): PageDocument {
   const meta = document.meta && structuredClone(document.meta);
-  const copy = { ...document, ...(meta ? { meta } : {}), body: prefixedNodes(document.body, prefix) };
+  const copy = { ...document, ...(meta ? { meta } : {}), body: prefixedNodes(document.body, prefix, slashlessRoot) };
   if (copy.meta?.favicon?.startsWith("/") && !copy.meta.favicon.startsWith("//")) copy.meta.favicon = `${prefix}${copy.meta.favicon}`;
   if (copy.meta?.ogImage && "src" in copy.meta.ogImage && copy.meta.ogImage.src.startsWith("/") && !copy.meta.ogImage.src.startsWith("//")) {
     copy.meta.ogImage.src = `${prefix}${copy.meta.ogImage.src}`;
@@ -128,7 +130,7 @@ export type { ManagedBreadcrumbPage, ManagedBreadcrumbPages, ManagedPageAlternat
 
 /** ホーム、同じ言語で公開中の親ページ、このページの順に並べる。 */
 export function managedBreadcrumb(input: { readonly locale: string; readonly path: string; readonly origin: string; readonly prefix: string; readonly siteName: string;
-  readonly ownName: string; readonly pages: ManagedBreadcrumbPages; readonly keepNoindex: boolean;
+  readonly ownName: string; readonly pages: ManagedBreadcrumbPages; readonly keepNoindex: boolean; readonly slashlessRoot?: boolean;
 }): Record<string, unknown> | null {
   const { locale, path, origin, prefix } = input;
   const language = locale.split("-")[0]!.toLowerCase();
@@ -144,7 +146,9 @@ export function managedBreadcrumb(input: { readonly locale: string; readonly pat
   if (home && (input.keepNoindex || !pageAt(home)?.noindex)) items.unshift({ name: input.siteName, path: home });
   if (items.length < 2) return null;
   return { "@type": "BreadcrumbList", "@id": `${origin}${prefix}${path}#breadcrumb`,
-    itemListElement: items.map(({ name, path: itemPath }, index) => ({ "@type": "ListItem", position: index + 1, name, item: `${origin}${prefix}${itemPath}` })) };
+    itemListElement: items.map(({ name, path: itemPath }, index) => ({
+      "@type": "ListItem", position: index + 1, name, item: origin + publicationPath(prefix, itemPath, input.slashlessRoot)
+    })) };
 }
 
 /** サイトに1件の事業所。@id はサイトで1つで、各ページはこの @id で参照する。 */
@@ -165,14 +169,15 @@ function postalAddress(business: ManagedLocalBusinessSeo): Record<string, unknow
 }
 function managedStructuredData(document: PageDocument, publicUrl: string, origin: string, prefix: string, fallbackSiteName: string, seo = emptyManagedPublicPolicy().seo,
   detail?: ManagedCmsDetailHead, breadcrumb?: Record<string, unknown> | null, home = false,
-  localBusiness: () => ManagedLocalBusinessSeo | undefined = () => seo.localBusiness): string {
+  localBusiness: () => ManagedLocalBusinessSeo | undefined = () => seo.localBusiness, slashlessRoot = false): string {
   const siteName = seo.siteName ?? fallbackSiteName;
   const description = document.meta?.description ?? seo.description;
   const siteRoot = `${origin}${prefix}`;
+  const homeUrl = origin + publicationPath(prefix, "/", slashlessRoot);
   const graph: Record<string, unknown>[] = [
-    { "@type": "WebSite", "@id": `${siteRoot}/#website`, url: `${siteRoot}/`, name: siteName, inLanguage: document.locale, ...(seo.description ? { description: seo.description } : {}) },
+    { "@type": "WebSite", "@id": `${homeUrl}#website`, url: homeUrl, name: siteName, inLanguage: document.locale, ...(seo.description ? { description: seo.description } : {}) },
     { "@type": "WebPage", "@id": `${publicUrl}#webpage`, url: publicUrl, name: document.title,
-      inLanguage: document.locale, isPartOf: { "@id": `${siteRoot}/#website` }, ...(description ? { description } : {}) }
+      inLanguage: document.locale, isPartOf: { "@id": `${homeUrl}#website` }, ...(description ? { description } : {}) }
   ];
   if (seo.organization) graph.push(managedOrganizationJsonLd(seo.organization, siteRoot));
   if (breadcrumb) graph.push(breadcrumb);
@@ -233,7 +238,7 @@ function managedStructuredData(document: PageDocument, publicUrl: string, origin
         ...(author ? { author } : {}), ...(organization ? { publisher: organization } : {}) });
       continue;
     }
-    if (type) graph.push({ "@type": type, "@id": `${publicUrl}#${id}`, name: siteName, url: `${siteRoot}/`,
+    if (type) graph.push({ "@type": type, "@id": `${publicUrl}#${id}`, name: siteName, url: homeUrl,
       ...(description ? { description } : {}) });
   }
   return `<script type="application/ld+json">${JSON.stringify({ "@context": "https://schema.org", "@graph": graph })
@@ -242,16 +247,17 @@ function managedStructuredData(document: PageDocument, publicUrl: string, origin
 
 /** 対訳は、この公開の版のページ（同じページの言語ごとの版）だけから選ぶ。 */
 function managedPageHreflang(locale: string, path: string, origin: string, prefix: string,
-  hidden: boolean, candidate?: PageDocument, candidatePages: () => readonly ManagedPageAlternate[] = () => []): string {
+  hidden: boolean, candidate?: PageDocument, candidatePages: () => readonly ManagedPageAlternate[] = () => [], slashlessRoot = false): string {
   if (hidden) return "";
   const alternates: { locale: string; url: string }[] = [];
   const identity = localizedPathIdentity(locale, path);
   for (const page of candidatePages()) {
     if (page.noindex || localizedPathIdentity(page.locale, page.path) !== identity) continue;
-    alternates.push({ locale: page.locale.toLowerCase(), url: `${origin}${prefix}${page.path}` });
+    alternates.push({ locale: page.locale.toLowerCase(), url: origin + publicationPath(prefix, page.path, slashlessRoot) });
   }
+  const ownUrl = origin + publicationPath(prefix, path, slashlessRoot);
   if (candidate && !alternates.some(({ locale: alternateLocale, url }) => alternateLocale === candidate.locale.toLowerCase()
-    && url === `${origin}${prefix}${path}`)) alternates.push({ locale: candidate.locale.toLowerCase(), url: `${origin}${prefix}${path}` });
+    && url === ownUrl)) alternates.push({ locale: candidate.locale.toLowerCase(), url: ownUrl });
   alternates.sort((first, second) => first.locale.localeCompare(second.locale));
   if (alternates.length < 2) return "";
   const tags = alternates.map(({ locale, url }) => `<link rel="alternate" hreflang="${escapeAttribute(locale)}" href="${escapeAttribute(url)}">`);
@@ -272,6 +278,7 @@ export async function renderManagedPage(input: {
   readonly path: string;
   readonly alternatePath: string;
   readonly publicPath: string;
+  readonly slashlessRoot?: boolean;
   readonly siteName: string;
   readonly embeds: readonly PublishedEmbed[];
   /** ページが使える素材。配列なら、配列の素材と `imageDimensions` から引く。 */
@@ -298,14 +305,14 @@ export async function renderManagedPage(input: {
   /** 選択内容プレビューだけ。検証済み文書のサイト内移動と素材 URL を候補配信先へ写す。 */
   readonly previewUrls?: ManagedPreviewUrlRewrite;
 }) {
-  const { document, origin, prefix, path, alternatePath, publicPath, siteName, embeds, forceNoindex, catalog } = input;
+  const { document, origin, prefix, path, alternatePath, publicPath, siteName, embeds, forceNoindex, catalog, slashlessRoot = false } = input;
   const policy = input.previewUrls ? { ...input.policy, seo: { ...input.policy.seo,
     ...(input.policy.seo.favicon ? { favicon: managedPreviewResource(input.policy.seo.favicon, input.previewUrls) } : {}),
     ...(input.policy.seo.defaultOgImage ? { defaultOgImage: managedPreviewResource(input.policy.seo.defaultOgImage, input.previewUrls) } : {})
   } } : input.policy;
   // 同じ Site のリンクと言語切替を、このページの言語の公開ページへ合わせてから接頭辞を付ける。
   const localized = catalog ? localizeSiteLinks(document, { path: alternatePath, origin, routes: catalog.localizedRoutes }) : document;
-  const preparedDocument = input.previewUrls ? managedPreviewDocument(localized, input.previewUrls) : prefixedDocument(localized, prefix);
+  const preparedDocument = input.previewUrls ? managedPreviewDocument(localized, input.previewUrls) : prefixedDocument(localized, prefix, slashlessRoot);
   const plan = planManagedPublicRender(preparedDocument, policy, origin, embeds, input.assets, input.imageResizeOrigin, input.imageDimensions, prefix);
   const rendered = plan.document;
   // Validate the document path before projecting canonical and OpenGraph URLs onto the shared prefix.
@@ -327,11 +334,11 @@ export async function renderManagedPage(input: {
     import("../src/managed-page-body.js"),
     managedPageHreflang(document.locale, alternatePath, origin, prefix,
       metadata.robots === "noindex, nofollow", input.includeCandidate ? document : undefined,
-      catalog ? () => catalog.alternates(document.locale, alternatePath) : undefined),
+      catalog ? () => catalog.alternates(document.locale, alternatePath) : undefined, slashlessRoot),
     plan.head(policy.seo.ga4MeasurementId, fontSources, pageFonts.external ? ["'self'"] : undefined, !!input.forms?.length)
   ]);
   const breadcrumb = catalog ? managedBreadcrumb({ locale: rendered.locale, path: alternatePath, origin, prefix,
-    siteName: policy.seo.siteName ?? siteName, pages: catalog.breadcrumbs, keepNoindex: policy.seo.robotsPolicy === "noindex",
+    siteName: policy.seo.siteName ?? siteName, pages: catalog.breadcrumbs, keepNoindex: policy.seo.robotsPolicy === "noindex", slashlessRoot,
     ownName: input.cmsDetailItem ? rendered.title : catalog.breadcrumbs(rendered.locale, alternatePath)?.title ?? rendered.title }) : null;
   const detail = input.cmsDetailItem ? { title: metadata.title,
     ...(metadata.description ? { description: metadata.description } : {}),
@@ -339,7 +346,7 @@ export async function renderManagedPage(input: {
   const frameOverlays = input.siteStyles?.frame?.[rendered.locale]?.overlays ?? [];
   const head = renderPageHead(metadata) + plan.preloads + alternates + managedVerificationTags(policy.seo)
     + managedStructuredData(rendered, publicUrl, origin, prefix, siteName, policy.seo, detail, breadcrumb, localizedPathIdentity(rendered.locale, alternatePath) === "/",
-      input.inputs ? () => input.inputs!.localBusiness() : undefined);
+      input.inputs ? () => input.inputs!.localBusiness() : undefined, slashlessRoot);
   // 枠の有無によらず、編集画面のキャンバスと同じ描画器で描く。
   const body = renderManagedPageBody(rendered, { blocks: managedPublicBlocks, siteStyles: input.siteStyles, assets: plan.assets, imageHints: plan.imageHints,
     blankEmbeds: createBlankEmbedRegistry({ parentOrigin: origin, entries: [], frameOrigins: policy.frameOrigins }) });
@@ -436,10 +443,10 @@ export function managedCmsDetailRoutes(targets: readonly ManagedPagePublicationT
  * 完了ページは同じ言語の公開中のページだけを、公開の接頭辞付きの path にする（`pagePath` が route の入力として記録する）。
  */
 function publishedForms(document: PageDocument, policy: ManagedPublicPolicy, pagePath: (pageId: string, locale: string) => string | undefined,
-  prefix: string): ManagedFormSchema[] {
+  prefix: string, slashlessRoot: boolean): ManagedFormSchema[] {
   const { forms, problems } = extractManagedForms(document, (form) => {
     const path = form.formCompletionPageId ? pagePath(form.formCompletionPageId, document.locale) : undefined;
-    return path === undefined ? null : `${prefix}${path}`;
+    return path === undefined ? null : publicationPath(prefix, path, slashlessRoot);
   });
   if (problems.length) throw new Error(`managed form ${problems[0]!.code}`);
   if (!forms.length) return [];
@@ -515,7 +522,7 @@ export const managedRouteRenders: { observe?: ((route: { readonly pageId: string
  */
 async function renderPageRoute(reader: RouteReader, target: ManagedPagePublicationTarget, document: PageDocument, path: string,
   previewUrls?: ManagedPreviewUrlRewrite) {
-  const { origin, prefix, policy, siteName, imageResizeOrigin } = reader.sources;
+  const { origin, prefix, policy, siteName, imageResizeOrigin, slashlessRoot = false } = reader.sources;
   const siteStyles = reader.sources.styles!.styles;
   const bindings = target.bindings ?? null, snapshot = reader.snapshot;
   const selection = bindings?.detail ? { slug: path.slice(target.path.length + 1) } : undefined;
@@ -530,8 +537,8 @@ async function renderPageRoute(reader: RouteReader, target: ManagedPagePublicati
   const cmsArticle = bindings?.detail && snapshot && selection ? cmsDetailArticle(bindings, reader.cmsSource(), selection) : undefined;
   // 共通の枠は CMS の結び付けを解決した後の本文を包む。以降の素材・CSP・SEO 検査は枠も含めて走る。
   const framed = composeSiteFrame(projected, siteStyles.frame);
-  const publicPath = `${prefix}${path}`;
-  const embeds = publishedEmbeds(framed, { siteId: projected.siteId, pageId: projected.pageId, locale: projected.locale, parentOrigin: origin, publicPath },
+  const publicPath = publicationPath(prefix, path, slashlessRoot);
+  const embeds = publishedEmbeds(framed, { siteId: projected.siteId, pageId: projected.pageId, locale: projected.locale, parentOrigin: origin, publicPath: prefix + path },
     policy, reader.embedConnections);
   const canonicalPath = /[A-Z]/u.test(path) ? path.toLowerCase() : path;
   // URL で置いたこの Site の Studio 素材（本文の画像など）も、素材の参照と同じく公開を許す。
@@ -543,8 +550,8 @@ async function renderPageRoute(reader: RouteReader, target: ManagedPagePublicati
       const asset = reader.seoImageAsset(url);
       return asset ? [asset.reference] : [];
     })];
-  const forms = publishedForms(framed, policy, reader.pagePath, prefix);
-  const rendered = await renderManagedPage({ document: framed, policy, origin, prefix, path: canonicalPath, alternatePath: path, publicPath, siteName, embeds,
+  const forms = publishedForms(framed, policy, reader.pagePath, prefix, slashlessRoot);
+  const rendered = await renderManagedPage({ document: framed, policy, origin, prefix, path: canonicalPath, alternatePath: path, publicPath, siteName, embeds, slashlessRoot,
     assets: reader.pageAssets(references), imageResizeOrigin, siteStyles, catalog: reader, inputs: reader,
     ...(bindings?.detail ? { cmsDetailItem: true, richTextNodeIds: cmsRichTextContainerIds(bindings) } : {}),
     ...(cmsArticle ? { cmsArticle } : {}), ...(forms.length ? { forms } : {}), ...(previewUrls ? { previewUrls } : {}) });
@@ -583,6 +590,8 @@ export async function prepareManagedPagePublicationBatch(input: {
   const siteId = input.siteId ?? targets[0]?.siteId;
   if (!siteId || targets.some((target) => target.siteId !== siteId)) throw new Error("managed publication target scope mismatch");
   const origin = publicUrl.origin;
+  const publicBaseUrl = origin + publicPrefix;
+  const slashlessRoot = Boolean(publicPrefix && !input.previewUrls && store.slashlessRootUrl === publicBaseUrl);
   const siteName = current.siteName;
   const edition = current.published;
   const manifest = edition.manifest;
@@ -620,19 +629,19 @@ export async function prepareManagedPagePublicationBatch(input: {
   }
   const catalog = new PublicationCatalog(alternatePages, input.cms?.pages ?? []);
   const redirects = input.redirects;
-  const knownPaths = [...catalog.paths(), ...redirects.map(({ fromPath }) => fromPath)].map((path) => publicPrefix + path);
+  const knownPaths = [...catalog.paths(), ...redirects.map(({ fromPath }) => fromPath)].map((path) => publicationPath(publicPrefix, path, slashlessRoot));
   // サーバーが出す警告は、知っている code だけ（クライアントは知らない code も受け取る）。
   const warnings: { code: EditorReleaseWarningCode; message: string }[] = [];
   function inspect(route: PublishedRouteInput & { readonly html: string }) {
     if (warnings.length >= 100) return;
-    const pageUrl = origin + publicPrefix + route.path;
+    const pageUrl = origin + publicationPath(publicPrefix, route.path, slashlessRoot);
     if (!route.description?.trim()) warnings.push({ code: "missing-description", message: "検索結果に出す説明文がありません: " + route.path });
     warnings.push(...inspectManagedHtmlSeo(route.html, { locale: route.locale, pageUrl, knownPaths }));
   }
 
   // 公開1回の入力。素材と埋め込みの接続は Site の分を1回ずつ読む。
   const [assets, embeds] = await Promise.all([store.publicationAssets(siteId), managedEmbedConnections(store.db, siteId, origin)]);
-  const inputs = new PublicationInputs({ origin, prefix: publicPrefix, siteName, policy, styles: { version: siteStylesVersion, styles: siteStyles },
+  const inputs = new PublicationInputs({ origin, prefix: publicPrefix, slashlessRoot, siteName, policy, styles: { version: siteStylesVersion, styles: siteStyles },
     imageResizeOrigin: store.imageResizeOrigin, assetOrigin: store.publicOrigin, catalog, pages: new Map(targets.map((target) => [publicationPageKey(target.pageId, target.locale), target.source])),
     embeds, assets, snapshots: input.cms?.snapshots ?? [], ...(input.cms ? { cmsRoute: input.cms.route, cmsItemDetailPath: input.cms.itemDetailPath } : {}) });
   const previousByPath = new Map((manifest?.routes ?? []).map((route) => [route.path, route]));
@@ -758,7 +767,7 @@ export async function prepareManagedPagePublicationBatch(input: {
       siteStylesVersion, cmsReleases: input.cmsReleases ?? Object.fromEntries(edition.cmsReleases),
       pages, previousPages: [...edition.pages.values()], routes: routes(), redirects,
       siteName: policy.seo.siteName ?? siteName, siteDescription: policy.seo.description ?? "",
-      robotsPolicy: policy.seo.robotsPolicy, publicBaseUrl: `${origin}${publicPrefix}`, fontStylesheet: siteFontStylesheet?.digest ?? null });
+      robotsPolicy: policy.seo.robotsPolicy, publicBaseUrl, slashlessRoot, fontStylesheet: siteFontStylesheet?.digest ?? null });
   } catch (error) {
     if (error instanceof ManagedPagePublicationError) throw error;
     throw new ManagedPagePublicationError(activeUrl, { cause: error });

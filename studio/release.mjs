@@ -60,8 +60,16 @@ export function readReleaseSettings(env) {
   const imageResizing = env.PUBLIC_IMAGE_RESIZING === undefined
     ? undefined
     : requireValue(env, "PUBLIC_IMAGE_RESIZING", (value) => value === "cloudflare");
+  const slashlessRootUrl = env.PUBLIC_SLASHLESS_ROOT_URL === undefined
+    ? undefined
+    : requireValue(env, "PUBLIC_SLASHLESS_ROOT_URL", (value) => {
+      if (!URL.canParse(value)) return false;
+      const { origin, pathname } = new URL(value);
+      return isHttpsOrigin(origin) && ![studioOrigin, publicOrigin, previewOrigin, livePreviewOrigin].includes(origin)
+        && value === origin + pathname && /^(?:\/[a-z0-9][a-z0-9_-]*)+$/u.test(pathname);
+    });
   return { accountId, databaseId, studioOrigin, publicOrigin, previewOrigin, livePreviewOrigin, smokePublicOrigin, smokeCanonicalOrigin,
-    cpuLimitMs, accessIssuer, accessAudience, project, site, publicPath, clientId, clientSecret, turnstileSiteKey, imageResizing };
+    cpuLimitMs, accessIssuer, accessAudience, project, site, publicPath, clientId, clientSecret, turnstileSiteKey, imageResizing, slashlessRootUrl };
 }
 
 export function workerReleaseVersion(revision) {
@@ -164,6 +172,7 @@ export function writeConfig(directory, settings) {
   config.vars = { ACCESS_ISSUER: settings.accessIssuer, ACCESS_AUDIENCE: settings.accessAudience, STUDIO_ORIGIN: settings.studioOrigin, PUBLIC_SITES_ORIGIN: settings.publicOrigin,
     ...(settings.previewOrigin ? { PUBLIC_SITES_PREVIEW_ORIGIN: settings.previewOrigin } : {}),
     LIVE_PREVIEW_ORIGIN: settings.livePreviewOrigin,
+    ...(settings.slashlessRootUrl ? { PUBLIC_SLASHLESS_ROOT_URL: settings.slashlessRootUrl } : {}),
     ...(settings.imageResizing ? { PUBLIC_IMAGE_RESIZING: settings.imageResizing } : {}) };
   config.send_email = [{ name: "EMAIL", allowed_sender_addresses: ["no-reply@studio-mail.niho.life"] }];
   config.secrets = { required: requiredSecrets };

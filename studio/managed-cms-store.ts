@@ -174,7 +174,8 @@ export class CmsStore {
 
   /** `afterPublish` は、公開版の切替が成立した後に1回だけ呼ぶ（`commitPublication`）。 */
   constructor(readonly db: ManagedD1, readonly bucket: CmsBucket, readonly resolvePublicAssets?: CmsPublicAssetResolver,
-    readonly publicOrigin?: string, readonly publicImageResizing = false, readonly afterPublish?: AfterPublish) {}
+    readonly publicOrigin?: string, readonly publicImageResizing = false, readonly afterPublish?: AfterPublish,
+    readonly slashlessRootUrl?: string) {}
 
   /** PUBLIC_IMAGE_RESIZING=cloudflare のときだけ、Studio 画像の srcset を作る origin。 */
   get imageResizeOrigin(): string | undefined { return this.publicImageResizing ? this.publicOrigin : undefined; }

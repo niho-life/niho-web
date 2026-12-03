@@ -95,6 +95,7 @@ export interface Env {
   readonly PUBLIC_SITES_ORIGIN?: string;
   /** "cloudflare" のとき、Studio 画像の幅別 srcset を /cdn-cgi/image/ で作る。 */
   readonly PUBLIC_IMAGE_RESIZING?: string;
+  readonly PUBLIC_SLASHLESS_ROOT_URL?: string;
   /** Verification host served by the read-only public worker; every response is noindex. */
   readonly PUBLIC_SITES_PREVIEW_ORIGIN?: string;
   /** Draft-only live preview host, separate from Studio and public-site origins. */
@@ -188,7 +189,7 @@ function cmsPublicAssetResolver(env: Env, identity: BridgeActor): CmsPublicAsset
 function cmsStore(env: Env, identity: BridgeActor, afterPublish?: AfterPublish): CmsStore {
   if (!env.CMS_OBJECTS) throw new Error("CMS storage unavailable");
   return new CmsStore(env.DB, env.CMS_OBJECTS, cmsPublicAssetResolver(env, identity), publicSitesOrigin(env.PUBLIC_SITES_ORIGIN) ?? undefined,
-    env.PUBLIC_IMAGE_RESIZING === "cloudflare", afterPublish);
+    env.PUBLIC_IMAGE_RESIZING === "cloudflare", afterPublish, env.PUBLIC_SLASHLESS_ROOT_URL);
 }
 
 type StudioExecutionContext = { waitUntil(promise: Promise<unknown>): void };
@@ -2949,7 +2950,8 @@ async function scopedApi(request: Request, env: Env, identity: AccessIdentity, u
       if (managed) {
         if (action === "/editor/forms-test") return managedFormsTest(request, env, { subject: identity.subject, email: identity.email, cli: false }, projectId, siteId, origin);
         return managedEditorOperation(request, env.DB, { subject: identity.subject, email: identity.email, cli: false }, projectId, siteId, action, origin,
-          env.CMS_OBJECTS ? new CmsStore(env.DB, env.CMS_OBJECTS, undefined, origin, env.PUBLIC_IMAGE_RESIZING === "cloudflare", afterPublish) : undefined);
+          env.CMS_OBJECTS ? new CmsStore(env.DB, env.CMS_OBJECTS, undefined, origin, env.PUBLIC_IMAGE_RESIZING === "cloudflare", afterPublish,
+            env.PUBLIC_SLASHLESS_ROOT_URL) : undefined);
       }
     }
   }

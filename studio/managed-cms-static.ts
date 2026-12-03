@@ -181,7 +181,7 @@ async function renderCmsRoute(candidate: CmsStaticRoute, reader: RouteReader, re
       + `<link rel="alternate" hreflang="x-default" href="${escapeHtml(fallback.url)}">`;
   }
   const breadcrumb = managedBreadcrumb({ locale, path, origin, prefix, siteName: effectiveSiteName,
-    ownName: title, pages: reader.breadcrumbs, keepNoindex: noindex });
+    ownName: title, pages: reader.breadcrumbs, keepNoindex: noindex, slashlessRoot: reader.sources.slashlessRoot ?? false });
   const structured = jsonLd({ "@context": "https://schema.org", "@graph": [
     { "@type": "WebSite", "@id": `${origin}/#website`, url: `${origin}/`, name: effectiveSiteName, ...(seo.description ? { description: seo.description } : {}) },
     ...(seo.organization ? [managedOrganizationJsonLd(seo.organization, origin)] : []),

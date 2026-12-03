@@ -102,6 +102,7 @@ type PublishedSiteInput = {
   readonly redirectVersion?: string;
   readonly publicPolicy?: ManagedPublicPolicy;
   readonly publicBaseUrl?: string;
+  readonly slashlessRoot?: boolean;
   readonly expectedVersion: string;
   readonly currentManifestKey: string | null;
   readonly redirects?: readonly ManagedSiteRedirect[];
@@ -255,7 +256,7 @@ export async function preparePublishedSiteBatch(input: PublishedSiteInput & {
   const pages = input.pages === undefined || basePages === undefined ? undefined : nextPublishedPages(basePages, input.pages);
   const discoveryFiles = publicBaseUrl ? await createDiscoveryFiles(bucket, siteId, routes, {
     publicBaseUrl, siteName: siteName ?? "", siteDescription: siteDescription ?? "", robotsPolicy: robotsPolicy ?? "index", redirects: redirects ?? undefined,
-    seo: input.publicPolicy?.seo
+    seo: input.publicPolicy?.seo, slashlessRoot: input.slashlessRoot ?? false
   }) : undefined;
   const manifest: PublishedSiteManifest = {
     formatVersion: 1, siteId, publicationId, createdAt, routes, ...(redirects ? { redirects } : {}),
@@ -357,6 +358,7 @@ function llmsText(routes: readonly PublishedRoute[], absolute: (route: Published
 
 async function createDiscoveryFiles(bucket: PublishedSiteObjectStore, siteId: string, servedRoutes: readonly PublishedRoute[], input: {
   readonly publicBaseUrl: string; readonly siteName: string; readonly siteDescription: string; readonly robotsPolicy: "index" | "noindex";
+  readonly slashlessRoot: boolean;
   readonly redirects?: readonly ManagedSiteRedirect[] | undefined;
   /** 公開設定の SEO。事業所（localBusiness）と SNS（organization.sameAs）を llms.txt の基本情報に使う。 */
   readonly seo?: ManagedSiteSeoSettings | undefined;
@@ -367,7 +369,9 @@ async function createDiscoveryFiles(bucket: PublishedSiteObjectStore, siteId: st
   try { base = new URL(input.publicBaseUrl); } catch { throw new Error("invalid managed publication public base URL"); }
   if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) throw new Error("invalid managed publication public base URL");
   const routes = input.robotsPolicy === "noindex" ? [] : allRoutes.filter((route) => !route.noindex);
-  const absolute = (route: PublishedRoute) => new URL(route.path.replace(/^\//u, ""), base.href.endsWith("/") ? base : `${base.href}/`).href;
+  const directory = base.href.endsWith("/") ? base.href : `${base.href}/`;
+  const absolute = (route: PublishedRoute) => input.slashlessRoot && route.path === "/"
+    ? base.href : new URL(route.path.replace(/^\//u, ""), directory).href;
   const groups = new Map<string, PublishedRoute[]>();
   for (const route of routes) {
     const key = localePathIdentity(route.locale, route.path);
@@ -383,7 +387,7 @@ async function createDiscoveryFiles(bucket: PublishedSiteObjectStore, siteId: st
   }).join("");
   const sitemap = `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">${sitemapEntries}</urlset>`;
   const robots = input.robotsPolicy === "noindex" ? "User-agent: *\nAllow: /\n"
-    : `User-agent: *\nAllow: /\nSitemap: ${new URL("sitemap.xml", base.href.endsWith("/") ? base : `${base.href}/`).href}\n`;
+    : `User-agent: *\nAllow: /\nSitemap: ${new URL("sitemap.xml", directory).href}\n`;
   const markdown = llmsText(routes, absolute, input);
   const bodies = new Map<string, { body: string; contentType: PublishedDiscoveryFile["contentType"] }>([
     ["/sitemap.xml", { body: sitemap, contentType: "application/xml; charset=utf-8" }],
