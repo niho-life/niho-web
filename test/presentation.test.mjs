@@ -533,9 +533,13 @@ test("only the displayed carousel advances after 15 seconds, and its stop contro
   const dom = new JSDOM(renderSitePageToHtml(document, presentation, hostBlocks));
   const { window } = dom;
   const [desktop, mobile] = window.document.querySelectorAll("[data-nw-carousel]");
+  const mobileWrapper = mobile.closest("[data-nw-host-view]");
+  mobile.style.display = "contents";
+  mobileWrapper.style.display = "none";
   const observed = new Map(), timers = new Map();
-  let shown = desktop, nextTimer = 0;
-  desktop.getClientRects = mobile.getClientRects = function () { return this === shown ? [{}] : []; };
+  let showDesktop = true, nextTimer = 0;
+  desktop.getClientRects = () => showDesktop ? [{}] : [];
+  mobile.getClientRects = () => [];
   window.ResizeObserver = class {
     constructor(callback) { this.callback = callback; }
     observe(root) { this.root = root; observed.set(root, this.callback); }
@@ -551,9 +555,10 @@ test("only the displayed carousel advances after 15 seconds, and its stop contro
   desktopTimer.advance();
   assert.deepEqual([active(desktop), active(mobile)], ["1", "0"]);
 
-  shown = mobile;
+  showDesktop = false;
+  mobileWrapper.style.display = "contents";
   observed.get(desktop)();
-  observed.get(mobile)();
+  window.dispatchEvent(new window.Event("resize"));
   assert.equal(timers.size, 1);
   const [mobileTimer] = timers.values();
   mobileTimer.advance();

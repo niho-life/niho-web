@@ -390,7 +390,15 @@ export function initializeSitePresentation(scope: ParentNode = document, options
       slides.forEach((slide, at) => { slide.hidden = at !== index; slide.setAttribute("aria-hidden", String(at !== index)); });
       playPause.forEach((control) => control.setAttribute("aria-pressed", String(userPaused)));
     };
-    const isShown = () => root.getClientRects().length > 0;
+    const isShown = () => {
+      if (root.getClientRects().length > 0) return true;
+      // A display: contents root has no box of its own, even when its slides are displayed.
+      if (!root.isConnected || view?.getComputedStyle(root).display !== "contents") return false;
+      for (let parent = root.parentElement; parent; parent = parent.parentElement) {
+        if (view.getComputedStyle(parent).display === "none") return false;
+      }
+      return true;
+    };
     const stopTimer = () => { if (timer !== undefined) view?.clearInterval(timer); timer = undefined; };
     const syncTimer = () => {
       if (!autoplay || hoverPaused || focusPaused || userPaused || reducedMotion?.matches || !isShown()) {
@@ -438,7 +446,9 @@ export function initializeSitePresentation(scope: ParentNode = document, options
         const observer = new view.ResizeObserver(syncTimer);
         observer.observe(root);
         cleanups.push(() => observer.disconnect());
-      } else listen(view, "resize", syncTimer);
+      }
+      // A display: contents carousel has no box for ResizeObserver to report.
+      listen(view, "resize", syncTimer);
     }
     if (swipe) {
       // Let the browser scroll vertically and pinch-zoom while keeping horizontal swipes as pointer events.
