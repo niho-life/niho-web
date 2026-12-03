@@ -27,7 +27,7 @@ import { CMS_ROUTE_INPUTS, PAGE_ROUTE_INPUTS, PublicationCatalog, PublicationInp
   type ManagedBreadcrumbPages, type ManagedPageAlternate, type RouteReader } from "./managed-publication-inputs.js";
 import { presentationDisclosureCss, presentationOverlayCss, presentationResetCss, presentationRichTextCss } from "../src/presentation.js";
 import { MANAGED_CURRENT_FONT_STYLESHEET_PATH, managedFontStylesheet, managedFontsForPage, managedFontText, usedFontFamilies } from "./managed-public-fonts.js";
-import { managedPreviewDocument, type ManagedPreviewUrlRewrite } from "./managed-preview-urls.js";
+import { managedPreviewDocument, managedPreviewResource, type ManagedPreviewUrlRewrite } from "./managed-preview-urls.js";
 import type { EditorReleaseWarningCode } from "../src/editor-types.js";
 import { DocumentValidationError } from "../src/validation-utils.js";
 
@@ -297,7 +297,11 @@ export async function renderManagedPage(input: {
   /** 選択内容プレビューだけ。検証済み文書のサイト内移動と素材 URL を候補配信先へ写す。 */
   readonly previewUrls?: ManagedPreviewUrlRewrite;
 }) {
-  const { document, policy, origin, prefix, path, alternatePath, publicPath, siteName, embeds, forceNoindex, catalog } = input;
+  const { document, origin, prefix, path, alternatePath, publicPath, siteName, embeds, forceNoindex, catalog } = input;
+  const policy = input.previewUrls ? { ...input.policy, seo: { ...input.policy.seo,
+    ...(input.policy.seo.favicon ? { favicon: managedPreviewResource(input.policy.seo.favicon, input.previewUrls) } : {}),
+    ...(input.policy.seo.defaultOgImage ? { defaultOgImage: managedPreviewResource(input.policy.seo.defaultOgImage, input.previewUrls) } : {})
+  } } : input.policy;
   // 同じ Site のリンクと言語切替を、このページの言語の公開ページへ合わせてから接頭辞を付ける。
   const localized = catalog ? localizeSiteLinks(document, { path: alternatePath, origin, routes: catalog.localizedRoutes }) : document;
   const preparedDocument = input.previewUrls ? managedPreviewDocument(localized, input.previewUrls) : prefixedDocument(localized, prefix);

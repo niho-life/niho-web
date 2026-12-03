@@ -1255,7 +1255,7 @@ async function managedPublicationSnapshot(store: CmsStore, actor: ManagedActor, 
     if (page.visibility === "private") reason = publishedPage ? "visibility" : null;
     else if (!publishedPage) reason = page.published_revision === null ? "new" : "visibility";
     else if (publishedPage.path !== livePath) reason = "path";
-    else if (page.current_revision !== publishedPage.revision) reason = "draft";
+    else if (page.current_revision !== publishedPage.revision || publishedPage.title !== undefined && page.title !== publishedPage.title) reason = "draft";
     if (reason) changes.push({ kind: "page", target: { siteId, pageId: page.page_id, locale: page.locale }, title: page.title, path: page.path, reason });
   }
   if (published.publicPolicyVersion !== state.public_policy_version) {
@@ -1775,8 +1775,8 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
         if (cms) cmsById.set(cms.releaseId, cms);
         // 項目の URL は詳細の親パス基準。ページ自身のパスは公開しない。
         if (bindings?.detail) path = cmsDetailBasePath(bindings.detail, pagePath);
-        const publishedTitle = version?.title
-          ?? edition.manifest?.routes.find((route) => route.pageId === page.page_id && route.locale === page.locale)?.title ?? "";
+        // 題名のない旧 manifest は、従来と同じカタログの値を引き継ぐ。route の題名は SEO 用や CMS 項目の題名。
+        const publishedTitle = version?.title ?? page.title;
         let selectedDocument: Promise<PageDocument> | undefined;
         if (current && selective && !selectedShared.has("site-styles") && edition.styles.draft.version !== edition.publishedStyleVersion) {
           selectedDocument = readPageSource(store, source, edition.styles.draft.styles);
@@ -2021,7 +2021,7 @@ export async function publishCmsRelease(store: CmsStore, site: Site, releases: r
           ?? (!releaseId ? undefined : snapshotsById.get(releaseId) ?? await store.snapshot(siteId, releaseId));
         if (bindings && !cms) throw new Error("missing CMS release");
         if (cms) snapshotsById.set(cms.releaseId, cms);
-        const catalogTitle = publishedPage.title ?? manifest?.routes.find((route) => route.pageId === page.page_id && route.locale === page.locale)?.title ?? path;
+        const catalogTitle = publishedPage.title ?? page.title;
         const target = { ...identity, path: bindings?.detail ? cmsDetailBasePath(bindings.detail, path) : path, title: catalogTitle,
           sourceRevision: publishedPage.revision, public: true, source: await publicationSourceDigest(source),
           ...(bindings && cms ? { bindings, cmsSnapshot: cms } : {}),

@@ -2194,7 +2194,8 @@ testWithD1("selection publication releases only selected page drafts and its req
   const first = (await change({ action: "create", siteId: site.siteId, locale: "ja", title: "First", path: "/first" })).page;
   const second = (await change({ action: "create", siteId: site.siteId, locale: "en", title: "Second", path: "/en" })).page;
   const hidden = (await change({ action: "create", siteId: site.siteId, locale: "ja", title: "Hidden", path: "/hidden" })).page;
-  await setFixturePublicPolicy(h, site, { frameOrigins: [], resourceOrigins: ["https://media.example.test"] });
+  await setFixturePublicPolicy(h, site, { frameOrigins: [], resourceOrigins: ["https://media.example.test"],
+    seo: { ...emptyManagedPublicPolicy().seo, favicon: "/images/icon.png", defaultOgImage: "/images/share.png" } });
   await setFixturePublicDomain(h, site, "site.example", false);
   const initialStyles = await body(await admin("GET", "site.styles.read"), 200);
   await body(await admin("PUT", "site.styles.edit", { expectedVersion: initialStyles.draft.version, edits: [{ type: "fonts", value: [
@@ -2266,6 +2267,8 @@ testWithD1("selection publication releases only selected page drafts and its req
   const previewHtml = await previewPage.text();
   assert.match(previewHtml, /<title>Selected draft<\/title>/u);
   const previewDocument = new JSDOM(previewHtml).window.document;
+  assert.equal(previewDocument.querySelector('link[rel="icon"]')?.getAttribute("href"), "https://site.example/images/icon.png");
+  assert.equal(previewDocument.querySelector('meta[property="og:image"]')?.getAttribute("content"), "https://site.example/images/share.png");
   const prefix = new URL(firstPreview.headers.get("Location")).pathname.replace(/\/first-new$/u, "");
   assert.equal(previewDocument.querySelector('[data-nw-node="prod-link"]')?.getAttribute("href"), `${prefix}/en`);
   assert.equal(previewDocument.querySelector('[data-nw-node="shared-link"]')?.getAttribute("href"), `${prefix}/en`);
@@ -2339,6 +2342,41 @@ testWithD1("selection publication releases only selected page drafts and its req
   h.sqlite.prepare("UPDATE projects SET archived_at = unixepoch() WHERE id = ?").run(site.projectId);
   assert.equal((await h.fetch(firstPreview.headers.get("Location"), { headers: { Cookie: cookie } })).status, 404,
     "an archived project cannot serve a publication preview");
+});
+
+testWithD1("selection publication carries legacy catalog names forward without substituting document SEO titles", async (t) => {
+  const h = await fixture(t);
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Legacy names", slug: "legacy-names", locale: "ja" }), 201);
+  const editor = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`;
+  const browser = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, editor + path, input);
+  const admin = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, `/api/edit/v1/sites/${site.siteId}/operations/${path}`, input);
+  const page = (await pageChange(browser, { action: "create", siteId: site.siteId, locale: "ja", title: "Short name", path: "/about" })).page;
+  const draft = await body(await admin("GET", `pages.read/${page.pageId}?locale=ja`), 200);
+  await body(await admin("PUT", `pages.save/${page.pageId}?locale=ja`, { expectedVersion: draft.version,
+    document: { ...draft.document, title: "Long document SEO title" } }), 200);
+  await publishSite(h.send, site.siteId);
+  const key = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
+  const legacy = JSON.parse(h.objects.get(key));
+  legacy.pages = legacy.pages.map(({ title: _title, ...value }) => value);
+  h.objects.set(key, JSON.stringify(legacy));
+  const home = await body(await admin("GET", "pages.read/home?locale=ja"), 200);
+  await body(await admin("PUT", "pages.save/home?locale=ja", { expectedVersion: home.version, document: { ...home.document, title: "Updated home" } }), 200);
+  const pending = await body(await admin("GET", "site.publication-changes"), 200);
+  await body(await admin("POST", "site.publish", { expectedVersion: pending.version, scope: "selection", pages: [{ pageId: "home", locale: "ja" }], shared: [] }), 200);
+  const nextKey = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
+  const next = JSON.parse(h.objects.get(nextKey));
+  assert.equal(next.pages.find(({ pageId }) => pageId === page.pageId).title, "Short name");
+  const route = next.routes.find(({ pageId }) => pageId === page.pageId);
+  assert.match(h.objects.get(route.artifactKey), /<title>Long document SEO title<\/title>/u);
+  assert.match(h.objects.get(route.artifactKey), /"name":"Short name","item":/u);
+  await pageChange(browser, { action: "update", target: { siteId: site.siteId, pageId: page.pageId, locale: "ja" }, title: "Renamed catalog", path: "/about" });
+  const renamed = await body(await admin("GET", "site.publication-changes"), 200);
+  assert.ok(renamed.changes.some((change) => change.kind === "page" && change.target.pageId === page.pageId), "a catalog-only rename is selectable");
+  await body(await admin("POST", "site.publish", { expectedVersion: renamed.version, scope: "selection", pages: [{ pageId: page.pageId, locale: "ja" }], shared: [] }), 200);
+  const renamedKey = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
+  assert.equal(JSON.parse(h.objects.get(renamedKey)).pages.find(({ pageId }) => pageId === page.pageId).title, "Renamed catalog");
+  const settled = await body(await admin("GET", "site.publication-changes"), 200);
+  assert.ok(!settled.changes.some((change) => change.kind === "page" && change.target.pageId === page.pageId));
 });
 
 testWithD1("a first selection publication uses initial shared defaults and keeps unselected shared drafts pending", async (t) => {
@@ -5372,11 +5410,22 @@ testWithD1("CMS 項目の公開は未公開のページ名とドメインを公�
   const { h, site } = f;
   const manifest = () => JSON.parse(h.objects.get(h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?")
     .get(site.siteId).manifest_key));
+  const notes = await body(await f.browser("GET", "/" + f.notes.pageId), 200);
+  await body(await f.browser("PUT", "/" + f.notes.pageId + "/draft", { expectedVersion: notes.version,
+    document: { ...notes.document, title: "Long notes SEO title" } }), 200);
+  await body(await f.publishChanged(), 200);
+  const legacy = manifest();
+  legacy.pages = legacy.pages.map(({ title: _title, ...page }) => page);
+  const manifestKey = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
+  h.objects.set(manifestKey, JSON.stringify(legacy));
+  const legacyItem = (await site.read("cms.items.save", { ...versioned(f.first), values: values("Legacy transition", "first") }, { headers: headers() })).item;
+  assert.equal((await publishCmsItem(site, legacyItem)).status, "published");
+  assert.equal(manifest().pages.find(({ pageId }) => pageId === f.notes.pageId).title, "Notes", "legacy CMS rendering keeps the catalog title separate from the SEO title");
   const publishedDomainVersion = manifest().publicDomainVersion;
   await pageChange(f.browser, { action: "update", target: { siteId: site.siteId, pageId: f.notes.pageId, locale: "ja" },
     title: "Secret draft name", path: "/notes" });
   await setFixturePublicDomain(h, site, "pending-cms-domain.example.test", false);
-  const item = (await site.read("cms.items.save", { ...versioned(f.first), values: values("Updated post", "first") }, { headers: headers() })).item;
+  const item = (await site.read("cms.items.save", { ...versioned(legacyItem), values: values("Updated post", "first") }, { headers: headers() })).item;
   assert.equal((await publishCmsItem(site, item)).status, "published");
   assert.equal(manifest().pages.find(({ pageId }) => pageId === f.notes.pageId).title, "Notes");
   assert.equal(manifest().publicDomainVersion, publishedDomainVersion);
