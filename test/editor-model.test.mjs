@@ -568,6 +568,21 @@ test("restore replaces content as an ordinary validated edit while keeping ident
   assert.throws(() => editDocument(withBlock, { type: "restore", document: old }, blocks), /データ連動値/);
   assert.doesNotThrow(() => editDocument(withBlock, { type: "restore", document: { ...oldBlock, body: [...old.body, { ...oldBlock.body.at(-1), props: { count: 3 } }] } }, blocks));
 });
+
+test("restoring a page keeps site text styles and tokens as inherited definitions", () => {
+  const source = { ...doc(), title: "復元する編集" };
+  const heading = nodeAt(source, [0, 0]);
+  heading.style = { textStyle: "heading", base: { color: { token: "sharedInk" } } };
+  const siteStyles = {
+    tokens: { sharedInk: { type: "color", value: "#123456" } },
+    textStyles: { heading: { label: "サイトの見出し", base: { fontSize: 24 } } },
+  };
+  const restored = editDocument(doc(), { type: "restore", document: source }, {}, [], undefined, siteStyles);
+  assert.equal(restored.title, source.title);
+  assert.deepEqual(nodeAt(restored, [0, 0]).style, heading.style);
+  assert.deepEqual(restored.tokens, source.tokens);
+  assert.equal(restored.textStyles, undefined);
+});
 test("release plans may carry a public URL under the domain and a bounded affected list", () => {
   const request = { target: { siteId: "demo", pageId: "home", locale: "ja-JP" }, expectedVersion: "v2", action: "publish" };
   const plan = { ...request, domain: "https://example.com", confirmationToken: "token", changes: [], url: "https://example.com/about",

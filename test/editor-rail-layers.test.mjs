@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { JSDOM } from "jsdom";
+import { uiColor } from "../dist/ui-tokens.js";
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: "https://editor.example.test" });
 for (const key of ["window", "document", "HTMLElement", "HTMLInputElement", "Element", "Event", "MouseEvent"]) globalThis[key] = dom.window[key];
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -100,7 +101,7 @@ test("the tool rail shows one line icon per STUDIO tool, names it for assistive 
     for (const icon of actionIcons) assert.equal(icon.getAttribute("stroke-width"), "1.5");
     assert.ok(css.includes(".nw-editor .e-action-icon{display:block;width:18px;height:18px}"), "the action icons are 18px like the tool icons");
     assert.ok(css.includes(".nw-editor .e-tools button[aria-pressed=true]{border-color:transparent;background:var(--nw-pressed);color:var(--e-ink)}"), "the open tool has a small grey square");
-    assert.ok(css.includes("--nw-pressed:#e6e6e6"), "…drawn from the shared tokens");
+    assert.ok(css.includes(`--nw-pressed:${uiColor.pressed}`), "the open tool uses the shared pressed color");
   } finally { await app.cleanup(); }
 });
 

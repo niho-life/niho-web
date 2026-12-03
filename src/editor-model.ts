@@ -491,9 +491,11 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
   else if (operation.type === "restore") {
     const source = operation.document;
     if (!source || typeof source !== "object") throw new Error("復元する内容を確認できません。");
-    draft.title = source.title; draft.tokens = cloneEditorValue(source.tokens); draft.body = cloneEditorValue(source.body);
+    // 他の編集と同じ実効スタイルで検証し、継承した定義はページの保存形式へ戻すときに外す。
+    const styled = validateDocument && siteStyles ? resolvePageStylesForEditor(source, siteStyles) : source;
+    draft.title = source.title; draft.tokens = cloneEditorValue(styled.tokens); draft.body = cloneEditorValue(source.body);
     if (source.meta === undefined) delete draft.meta; else draft.meta = cloneEditorValue(source.meta);
-    if (source.textStyles === undefined) delete draft.textStyles; else draft.textStyles = cloneEditorValue(source.textStyles);
+    if (styled.textStyles === undefined) delete draft.textStyles; else draft.textStyles = cloneEditorValue(styled.textStyles);
   }
   else if (operation.type === "meta") {
     const meta: Record<string, unknown> = { ...draft.meta }, value = operation.value;

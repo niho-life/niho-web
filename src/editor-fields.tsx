@@ -257,10 +257,17 @@ export function FontField({ caption, value, fonts, tokens, apply, preview, pendi
   </Row>;
 }
 
+function opacityPercentage(value: StyleValue | undefined): number | undefined {
+  if (typeof value !== "number" && (typeof value !== "string" || !numeric.test(value))) return undefined;
+  const fraction = Number(value);
+  return fraction >= 0 && fraction <= 1 ? Math.round(fraction * 100) : undefined;
+}
+
 /** 0〜1 の値を % の数値とスライダーで編集する。スライダーは操作中にプレビューし、離したときに確定する。 */
-export function PercentField({ caption, value, apply, preview, pending = noop, fieldKey, disabled = false, status, placeholder }: Common & { value: StyleValue | undefined }) {
+export function PercentField({ caption, value, effective, apply, preview, pending = noop, fieldKey, disabled = false, status }: Common & { value: StyleValue | undefined; effective?: string | number | undefined }) {
   const id = useId(), hintId = useId(), [range, setRange] = useState<number | null>(null);
-  const text = typeof value === "number" ? String(Math.round(value * 100)) : typeof value === "object" ? `@${value.token}` : value ?? "";
+  const own = opacityPercentage(value), percent = own ?? opacityPercentage(effective) ?? 100;
+  const text = typeof value === "object" ? `@${value.token}` : own === undefined ? "" : String(own);
   const parse = (input: string): StyleValue | undefined | string => {
     const trimmed = input.trim();
     if (!trimmed || trimmed.startsWith("@")) return parseText(trimmed);
@@ -272,8 +279,8 @@ export function PercentField({ caption, value, apply, preview, pending = noop, f
   function release() { if (range === null) return; const next = range / 100; setRange(null); state.setError(apply(next) ?? ""); }
   return <Row caption={caption} htmlFor={id} hintId={hintId} status={status}>
     <span className="e-percent">
-      <Frame states={[state]} className="e-unit e-narrow"><input {...inputProps(state, id, disabled, placeholder, hasHint(status) ? hintId : undefined)} inputMode="numeric" /><small aria-hidden="true">%</small></Frame>
-      <input type="range" min={0} max={100} step={1} aria-label={`${caption}のスライダー`} disabled={disabled} value={range ?? (typeof value === "number" ? Math.round(value * 100) : Number(placeholder) || 100)}
+      <Frame states={[state]} className="e-unit e-narrow"><input {...inputProps(state, id, disabled, String(percent), hasHint(status) ? hintId : undefined)} value={range ?? state.buffer} inputMode="numeric" /><small aria-hidden="true">%</small></Frame>
+      <input type="range" min={0} max={100} step={1} aria-label={`${caption}のスライダー`} disabled={disabled} value={range ?? opacityPercentage(parse(state.buffer)) ?? percent}
         onChange={(event) => { const next = Number(event.target.value); setRange(next); preview?.(next / 100); }} onPointerUp={release} onKeyUp={release} onBlur={release} />
     </span>
     <Problems states={[state]} />

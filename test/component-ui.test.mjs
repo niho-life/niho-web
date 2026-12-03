@@ -868,10 +868,12 @@ test("unsaved component changes are kept on the device per site and offered agai
     await flush();
     const banner = libraryBanner();
     assert.ok(banner.textContent.includes("保存されていないコンポーネントの変更があります")); assert.ok(banner.textContent.includes("復元するコンポーネント: 端末の帯（変更）"));
+    assert.ok(banner.closest(".e-right"));
+    assert.match(banner.textContent, /使用するページの次回公開時に反映/);
     await openPanel(); assert.ok(card("予備の帯"), "nothing is applied before restoring");
     await click(button("復元する", libraryBanner()));
     assert.equal(libraryBanner(), null); assert.ok(card("端末の帯")); assert.equal(status(), "未保存の変更あり");
-    assert.ok(text().includes("端末に残っていたコンポーネントの変更を復元しました。保存後、使用するページには各ページの次回公開時に反映されます。"));
+    assert.equal(document.querySelector(".e-notice"), null);
     await click("下書き保存"); await flush();
     assert.equal(second.calls.librarySaves[0].library.components.find((component) => component.id === "spare").name, "端末の帯");
     assert.equal(storage.data.has(key), false, "a successful save removes the device copy");

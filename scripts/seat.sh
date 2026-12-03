@@ -12,7 +12,7 @@ else
   seat_number=""
 fi
 repo_root="$(cd "$repo_root" && pwd)"
-seat_count=4
+seat_count=6
 
 dirty_count() {
   git -C "$1" status --porcelain | wc -l | tr -d ' '
