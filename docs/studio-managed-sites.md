@@ -77,9 +77,11 @@ CMS 項目の「プレビュー」とデザインエディタの共有プレビ�
 
 ## 公開配信
 
+独自 host/prefix の重なりは、owner と `public_domain_version` の CAS と同じ D1 batch の最初の guarded write で再確認する。競合時は host 行も version も変更しない。比較には `LIKE` を使わず、path に使える `_` を wildcard ではなく文字として扱う（percent encode は入力 grammar が拒否する）。
+
 固定ページと CMS の一覧・詳細は公開操作の中で HTML、CSP、hreflang、JSON-LD、埋め込み参照、sitemap・robots・llms を生成し、内容 hash 付きの不変 R2 artifact と manifest を保存する。どの公開もサイトのすべての route を対象にし、CMS の項目公開では新しいCMS公開版を使う。route ごとに描画が読んだ入力の digest を manifest に記録し、入力が前回と同じ route は描かずに前回の生成物を使う（[公開生成物と配信](site-publication-contract.md)）。HTMLが同じURLは、既存の生成物を使う。公開 Worker は登録 host、現在の manifest pointer、manifest、要求された artifact を読むだけで HTML を返す。manifest は hash key ごとに isolate 内で再利用し、host 対応表と公開 pointer は最大5秒だけキャッシュする。通常のページ表示で行う D1 lookup は host 解決と公開 pointer の2つだけで、ページ状態の再照合や manifest 全体の毎回検証はしない。sitemap と llms.txt は本文を読まず、目録の URL と metadata から生成する。
 
-共有 origin の URL は `/s/{siteSlug}/`、主 host の URL は `/`。`managed_site_hosts` が host・path prefix・noindex・主 host の唯一の正本で、公開時の canonical、sitemap、hreflang はその主 host から生成する。主 host でない host（独自ドメインを持つサイトの共有 origin の写しなど）は、行の noindex に関わらず noindex で返す。独自ドメインの追加・DNS・Worker route は Cloudflare の運用手順に従う。GUI のプロジェクト設定は、新しい独自ドメインを公開前の確認中（その host の `noindex`）で保存し、確認中のあいだだけ「検索に出す」を出す（確認中に戻すときは `niho-edit --studio site-public-save`）。検索に出さない設定は、サイト全体を SEO の「検索エンジン（サイト全体）」（`robotsPolicy`）、ページごとをページ設定に置く（#708）。host 設定を変えたときは、サイトを公開して、HTML と discovery file の URL を更新する。旧 `managed_sites.public_domain` / `public_domain_noindex` 列は新 Worker が参照しない。すべての rollback 対象 Worker から依存がなくなった後に `studio/post-deploy/0026_drop_managed_site_domain_mirror.sql` で削除する。
+共有 origin の URL は `/s/{siteSlug}/`、独自ドメインは root または任意の `pathPrefix`（例 `/guides`）で公開する。`managed_site_hosts` が host・path prefix・noindex・主 host の唯一の正本で、公開時の canonical、サイト内 URL、sitemap、hreflang、JSON-LD、redirect、公開 runtime はすべて接頭辞を1回だけ付ける。空文字は root、空でない値は `/` から始め、末尾 slash・query・fragment・重複 slash・`.` / `..`・backslash・percent encode の slash を許さない。共有経路 `/s/{slug}`、`/_niho`、`/cdn-cgi` と衝突する接頭辞も許さない。同一 host の root と他 Site の接頭辞、祖先・子孫関係の接頭辞は409 `domain_taken` で拒否し、交差しない兄弟接頭辞だけを別 Site に割り当てられる。主 host でない host（独自ドメインを持つサイトの共有 origin の写しなど）は、行の noindex に関わらず noindex で返し、canonical は主 URL を指す。独自ドメインの追加・DNS・Worker route は Cloudflare の運用手順に従う。GUI のプロジェクト設定は既存の独自ドメイン欄に任意の「公開パス」を持ち、新しい host/prefix を公開前の確認中（その host の `noindex`）で保存する。確認中のあいだだけ「検索に出す」を出す（確認中に戻すときは `niho-edit --studio site-public-save`）。検索に出さない設定は、サイト全体を SEO の「検索エンジン（サイト全体）」（`robotsPolicy`）、ページごとをページ設定に置く（#708）。host 設定を変えたときは、サイトを公開して、HTML と discovery file の URL を更新する。旧 `managed_sites.public_domain` / `public_domain_noindex` 列は新 Worker が参照しない。すべての rollback 対象 Worker から依存がなくなった後に `studio/post-deploy/0026_drop_managed_site_domain_mirror.sql` で削除する。
 
 ページ URL の変更と非公開化は下書きで、サイトの公開で新しい manifest に出る。公開 URL の移動は301 redirectになり、非公開ページは manifest と sitemap から外れる。サイト全体の公開履歴から戻すときは、対象 release の manifest pointer だけを切り替える。HTML は immutable、ブラウザーには `Cache-Control: no-cache` と ETag を返し、一致する `If-None-Match` には304で応答する。noindex host では HTML、SEO file、redirect、404、公開 runtime に `X-Robots-Tag: noindex, nofollow` を付け、robots は全体をDisallowし、sitemapとllmsの一覧は空にする。
 
@@ -148,6 +150,10 @@ Studio-native site の Dashboard にある「CMS」から、初期コレクシ�
 Studio の共通編集 API と CLI の経路は [CMS v2 契約](cms-v2-contract.md) を参照する。CMS の保存先は Studio の D1 と非公開 R2 binding `CMS_OBJECTS`。Kamakura などの外部ホストの編集先や権限は各ホストで管理する。個人情報・予約台帳・資格情報などは CMS に保存しない。
 
 ### PageDocument との結び付け
+
+通常一覧の表示件数は25件まで、`search` 付き一覧は100件まで。検索対象が100件を超える公開は静かに切り詰めず失敗し、0件でも runtime は件数と0件説明を表示する。
+
+一覧は任意の `search: { inputNodeId, statusNodeId, emptyNodeId, fieldIds }` を持てる。検索入力は繰り返しの外の `input[type=search]`（送信しないため form 外に置けるが、可視のラベルに一致する `aria-label` は必須）、件数と0件の説明も繰り返しの外の単純なテキスト要素に結び付ける。フィールドは同じ collection の text・longText・richText・select・tags・slug だけで、`more` とは併用しない。公開時にその release の値だけから escape 済みの検索文字列を生成し、SSR の一覧は全件残す。JavaScript 無効時は検索入力を disabled のままにする。公開 runtime は `?q=`、NFKC、大小文字の吸収、空白区切り AND で同じ HTML の項目を `hidden` にし、一覧ごとの DOM scope・件数の `aria-live`・0件表示を更新する。下書き・参照先・別 Site の値を検索のために追加取得しない。GUI は既存の CMS list editor、CLI は `apply --cms-bindings` で同じ sidecar を編集する。
 
 CMS bindings が生成した画像の参照は、ページ公開版が固定する CMS snapshot の公開素材 manifest から解決する。公開ページで実際に参照され、サイトの配信設定が許可した素材を renderer に渡す。CSP に登録するのも、ページ内で使う素材の origin に限る。
 

@@ -508,6 +508,7 @@ function createStudioOperation({ origin: baseOrigin, siteId, headers }) {
 function parsePublicSettings(payload) {
   const { domain, origins, forms } = payload;
   if (!domain || (domain.hostname !== null && typeof domain.hostname !== "string") || typeof domain.noindex !== "boolean"
+    || domain.pathPrefix !== undefined && typeof domain.pathPrefix !== "string"
     || !isEditingApiVersion(domain.version) || !origins || !isEditingApiVersion(origins.version)
     || !Array.isArray(origins.frameOrigins) || !origins.frameOrigins.every((value) => typeof value === "string")
     || !Array.isArray(origins.resourceOrigins) || !origins.resourceOrigins.every((value) => typeof value === "string")) return null;
@@ -515,7 +516,7 @@ function parsePublicSettings(payload) {
   if (forms !== undefined && (!forms || !isEditingApiVersion(forms.version) || !Array.isArray(forms.notifyEmails)
     || !forms.notifyEmails.every((value) => typeof value === "string"))) return null;
   return {
-    domain: { hostname: domain.hostname, noindex: domain.noindex, version: domain.version },
+    domain: { hostname: domain.hostname, pathPrefix: domain.pathPrefix ?? "", noindex: domain.noindex, version: domain.version },
     origins: { frameOrigins: origins.frameOrigins, resourceOrigins: origins.resourceOrigins, version: origins.version },
     ...(forms ? { forms: { notifyEmails: forms.notifyEmails, version: forms.version } } : {})
   };

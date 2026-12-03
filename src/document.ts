@@ -314,7 +314,10 @@ export function parseNode(raw: unknown, at: string, context: NodeContext, depth 
   if (tag === "form" && insideForm) fail(at, "forms cannot be nested");
   const buttonAttrs = node.attrs && typeof node.attrs === "object" && !Array.isArray(node.attrs) ? node.attrs as Record<string, unknown> : undefined;
   const standaloneButton = tag === "button" && context.allowStandaloneButtons && buttonAttrs?.type !== "submit";
-  if (["label", "input", "textarea", "select", "button", "fieldset"].includes(tag) && !insideForm && !standaloneButton && !(tag === "button" && ancestorInteraction === "video-toggle")) fail(at, "form control requires a form parent");
+  // 公開済み CMS 一覧のローカル検索は送信しないため、検索欄だけは form の外に置ける。accessible name は通常どおり必須。
+  const standaloneSearch = tag === "input" && buttonAttrs?.type === "search";
+  if (["label", "input", "textarea", "select", "button", "fieldset"].includes(tag) && !insideForm && !standaloneButton && !standaloneSearch
+    && !(tag === "button" && ancestorInteraction === "video-toggle")) fail(at, "form control requires a form parent");
   if (tag === "option" && parent !== "select") fail(at, "option requires select parent");
   if (tag === "legend" && parent !== "fieldset") fail(at, "legend requires fieldset parent");
   if (tag === "summary" && parent !== "details") fail(at, "summary must be the first child of details");

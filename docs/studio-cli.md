@@ -77,7 +77,7 @@ niho-edit --studio --origin https://studio.example --site demo-site site-public-
 niho-edit --studio --origin https://studio.example --site demo-site page-embed-register home --locale ja --json embed.json
 ```
 
-`site-public-read` は `{ domain: { hostname, noindex, version }, origins: { frameOrigins, resourceOrigins, version }, forms: { notifyEmails, version } }` を返します。`forms` はフォームの通知先（5件まで）で、版は `origins` と同じです。`site-forms-test` は保存済みの通知先へ確認のメールを送ります（GUI の「テスト送信」と同じ）。独自ドメインにはホスト名を指定し、解除は `hostname: null` を使います。各 origin は `https://` で始まる origin の配列で指定します。編集した JSON を両方の版を保って `site-public-save` へ渡します。変更する項目だけを保存する場合は、`domain` または `origins` の片方を指定できます。`origins.version` は SEO 設定と共有します。
+`site-public-read` は `{ domain: { hostname, pathPrefix, noindex, version }, origins: { frameOrigins, resourceOrigins, version }, forms: { notifyEmails, version } }` を返します。`forms` はフォームの通知先（5件まで）で、版は `origins` と同じです。`site-forms-test` は保存済みの通知先へ確認のメールを送ります（GUI の「テスト送信」と同じ）。独自ドメインにはホスト名と任意の `pathPrefix`（例 `/guides`。root は空文字）を指定し、解除は `hostname: null` と空の `pathPrefix` を使います。`pathPrefix` を省略した入力は、ホスト名が同じなら保存済みの公開パスを維持し、ホスト名を変えた場合は root として扱います。root への変更は空文字を明示します。各 origin は `https://` で始まる origin の配列で指定します。編集した JSON を両方の版を保って `site-public-save` へ渡します。変更する項目だけを保存する場合は、`domain` または `origins` の片方を指定できます。`origins.version` は SEO 設定と共有します。
 
 保存時に版が競合したら読み直して編集内容を確認します。両方を変更した際にドメインだけが保存されて後続の許可 origin の保存が失敗すると、CLI は失敗として終了し、`partial_save` と保存済みの項目を返します。再読込してから残りを適用してください。
 
@@ -118,7 +118,7 @@ niho-edit --studio --origin https://studio.example --site site-id publish
 | `cms/<collectionId>/<itemId>.json` | CMS 項目の `values`（訳は含めません） |
 | `site/seo.json` | `site-seo-read` の `settings` |
 | `site/redirects.json` | `site-redirects-read` の `redirects` 配列 |
-| `site/public.json` | `{ domain: { hostname, noindex }, origins: { frameOrigins, resourceOrigins }, forms?: { notifyEmails } }`（`forms` は対応する Studio だけが返す） |
+| `site/public.json` | `{ domain: { hostname, pathPrefix, noindex }, origins: { frameOrigins, resourceOrigins }, forms?: { notifyEmails } }`（`pathPrefix` の省略は同一 host の保存済みパスを維持、`forms` は対応する Studio だけが返す） |
 | `site/styles.json` | `styles read` の `draft.styles`（共通の枠 `frame` を含む。[site-styles-contract.md](site-styles-contract.md)） |
 | `.niho/state.json` | CLI だけが書く。各ファイルの種別・識別子・版・内容の hash・CMS 保存の操作 ID |
 | `.niho/context.json` | `check` が使う読取専用の文脈（ブレークポイント設定、公開パス一覧） |

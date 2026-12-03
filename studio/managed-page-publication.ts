@@ -158,7 +158,7 @@ function localBusinessEntity(business: ManagedLocalBusinessSeo, origin: string, 
       ({ "@type": "OpeningHoursSpecification", dayOfWeek: days, opens, closes })) } : {}),
     ...(business.priceRange ? { priceRange: business.priceRange } : {}),
     ...(business.maximumAttendeeCapacity ? { maximumAttendeeCapacity: business.maximumAttendeeCapacity } : {}),
-    ...(seo.organization ? { parentOrganization: { "@id": `${origin}/#organization` } } : {}) };
+    ...(seo.organization ? { parentOrganization: { "@id": `${origin}${prefix}/#organization` } } : {}) };
 }
 function postalAddress(business: ManagedLocalBusinessSeo): Record<string, unknown> {
   return { "@type": "PostalAddress", ...business.address };
@@ -168,12 +168,13 @@ function managedStructuredData(document: PageDocument, publicUrl: string, origin
   localBusiness: () => ManagedLocalBusinessSeo | undefined = () => seo.localBusiness): string {
   const siteName = seo.siteName ?? fallbackSiteName;
   const description = document.meta?.description ?? seo.description;
+  const siteRoot = `${origin}${prefix}`;
   const graph: Record<string, unknown>[] = [
-    { "@type": "WebSite", "@id": `${origin}/#website`, url: `${origin}/`, name: siteName, inLanguage: document.locale, ...(seo.description ? { description: seo.description } : {}) },
+    { "@type": "WebSite", "@id": `${siteRoot}/#website`, url: `${siteRoot}/`, name: siteName, inLanguage: document.locale, ...(seo.description ? { description: seo.description } : {}) },
     { "@type": "WebPage", "@id": `${publicUrl}#webpage`, url: publicUrl, name: document.title,
-      inLanguage: document.locale, isPartOf: { "@id": `${origin}/#website` }, ...(description ? { description } : {}) }
+      inLanguage: document.locale, isPartOf: { "@id": `${siteRoot}/#website` }, ...(description ? { description } : {}) }
   ];
-  if (seo.organization) graph.push(managedOrganizationJsonLd(seo.organization, origin));
+  if (seo.organization) graph.push(managedOrganizationJsonLd(seo.organization, siteRoot));
   if (breadcrumb) graph.push(breadcrumb);
   // 事業所はサイトに1件。全項目は各言語のトップだけに出し、事業所を扱うページは WebPage の about で同じ @id を参照する。
   // 事業所を読むのは、トップと、事業所・会場を扱うページだけ（ほかのページの出力は事業所の情報に依らない）。
@@ -224,7 +225,7 @@ function managedStructuredData(document: PageDocument, publicUrl: string, origin
     }
     if (id === "article" && detail) {
       // 書き手が項目に無ければサイトの組織を書き手にする。日付と書き手は項目のデータだけから決め、公開し直しても変わらない。
-      const organization = seo.organization ? { "@id": `${origin}/#organization` } : undefined;
+      const organization = seo.organization ? { "@id": `${siteRoot}/#organization` } : undefined;
       const { article } = detail, author = article?.author ? { "@type": article.author.type, name: article.author.name } : organization;
       graph.push({ "@type": "Article", "@id": `${publicUrl}#${id}`, name: detail.title, headline: detail.title, url: publicUrl,
         ...(detail.image ? { image: detail.image } : {}), ...(detail.description ? { description: detail.description } : {}),
@@ -232,7 +233,7 @@ function managedStructuredData(document: PageDocument, publicUrl: string, origin
         ...(author ? { author } : {}), ...(organization ? { publisher: organization } : {}) });
       continue;
     }
-    if (type) graph.push({ "@type": type, "@id": `${publicUrl}#${id}`, name: siteName, url: origin,
+    if (type) graph.push({ "@type": type, "@id": `${publicUrl}#${id}`, name: siteName, url: `${siteRoot}/`,
       ...(description ? { description } : {}) });
   }
   return `<script type="application/ld+json">${JSON.stringify({ "@context": "https://schema.org", "@graph": graph })
@@ -305,7 +306,7 @@ export async function renderManagedPage(input: {
   // 同じ Site のリンクと言語切替を、このページの言語の公開ページへ合わせてから接頭辞を付ける。
   const localized = catalog ? localizeSiteLinks(document, { path: alternatePath, origin, routes: catalog.localizedRoutes }) : document;
   const preparedDocument = input.previewUrls ? managedPreviewDocument(localized, input.previewUrls) : prefixedDocument(localized, prefix);
-  const plan = planManagedPublicRender(preparedDocument, policy, origin, embeds, input.assets, input.imageResizeOrigin, input.imageDimensions);
+  const plan = planManagedPublicRender(preparedDocument, policy, origin, embeds, input.assets, input.imageResizeOrigin, input.imageDimensions, prefix);
   const rendered = plan.document;
   // Validate the document path before projecting canonical and OpenGraph URLs onto the shared prefix.
   const resolved = resolvePageMetadata({ document: rendered, domain: origin, path, visibility: "public", assets: plan.assets });

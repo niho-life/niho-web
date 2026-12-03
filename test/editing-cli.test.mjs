@@ -914,10 +914,10 @@ test("niho-edit reads and CAS-saves page and CMS item redirects through Studio",
 test("niho-edit reads and version-saves public delivery settings through Studio", async () => {
   const route = `${origin}/api/edit/v2/sites/${siteId}/operations/site.public`;
   const snapshot = {
-    domain: { hostname: null, noindex: true, version: "domain-v1" },
+    domain: { hostname: null, pathPrefix: "", noindex: true, version: "domain-v1" },
     origins: { frameOrigins: [], resourceOrigins: [], version: "origins-v1" }
   };
-  const next = { ...snapshot, domain: { ...snapshot.domain, hostname: "www.example.test" } };
+  const next = { ...snapshot, domain: { ...snapshot.domain, hostname: "www.example.test", pathPrefix: "/guides" } };
   const read = await run(["--studio", "site-public-read"], { studio: true, expectedMethod: "GET", expectedUrl: route + ".read",
     result: { ...snapshot, futureResponseField: true } });
   assert.equal(read.exitCode, 0, read.stderr);
@@ -941,7 +941,7 @@ test("niho-edit reads and version-saves public delivery settings through Studio"
 test("niho-edit reads form notify emails with the public settings and sends a test notification", async () => {
   const route = `${origin}/api/edit/v2/sites/${siteId}/operations/site.public`;
   const snapshot = {
-    domain: { hostname: null, noindex: true, version: "domain-v1" },
+    domain: { hostname: null, pathPrefix: "", noindex: true, version: "domain-v1" },
     origins: { frameOrigins: [], resourceOrigins: [], version: "policy-v1" },
     forms: { notifyEmails: ["owner@example.test"], version: "policy-v1" }
   };

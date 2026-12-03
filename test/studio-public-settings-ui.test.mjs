@@ -41,7 +41,7 @@ function fakeApi(t, domain) {
     if (method === "POST" && target === `${BASE}/public-domain`) {
       const body = JSON.parse(init.body);
       posts.push(body);
-      domain = { domain: body.domain, noindex: body.noindex, version: `domain-v${posts.length + 1}` };
+      domain = { domain: body.domain, pathPrefix: body.pathPrefix, noindex: body.noindex, version: `domain-v${posts.length + 1}` };
       return json(domain);
     }
     if (method !== "GET") return json({ error: "method_not_allowed" }, 405);
@@ -66,7 +66,7 @@ async function render(t, domain) {
 }
 
 test("「検索に出さない」はサイトの SEO にだけ置き、独自ドメインは公開前の確認中の1行と「検索に出す」にする（#708）", async (t) => {
-  const app = await render(t, { domain: "www.example.test", noindex: true, version: "domain-v1" });
+  const app = await render(t, { domain: "www.example.test", pathPrefix: "", noindex: true, version: "domain-v1" });
   const confirmed = [];
   t.mock.method(window, "confirm", (message) => { confirmed.push(message); return true; });
   try {
@@ -79,13 +79,13 @@ test("「検索に出さない」はサイトの SEO にだけ置き、独自ド
     await act(async () => byText(".studio-domain-state button", "検索に出す").click());
     await flush();
     assert.equal(confirmed.length, 1);
-    assert.deepEqual(app.posts.at(-1), { expectedVersion: "domain-v1", domain: "www.example.test", noindex: false });
+    assert.deepEqual(app.posts.at(-1), { expectedVersion: "domain-v1", domain: "www.example.test", pathPrefix: "", noindex: false });
     assert.equal(document.querySelector(".studio-domain-state"), null, "検索に出したら、確認中の1行は消える");
   } finally { await app.cleanup(); }
 });
 
 test("新しい独自ドメインは公開前の確認中（検索に出さない）から始める（#708）", async (t) => {
-  const app = await render(t, { domain: "www.example.test", noindex: false, version: "domain-v1" });
+  const app = await render(t, { domain: "www.example.test", pathPrefix: "", noindex: false, version: "domain-v1" });
   try {
     assert.equal(document.querySelector(".studio-domain-state"), null, "検索に出しているドメインには何も出さない");
     const input = () => document.querySelector('input[placeholder="www.example.com"]');
@@ -98,10 +98,15 @@ test("新しい独自ドメインは公開前の確認中（検索に出さな�
       await flush();
     };
     await submit("WWW.Example.TEST");
-    assert.deepEqual(app.posts.at(-1), { expectedVersion: "domain-v1", domain: "WWW.Example.TEST", noindex: false },
+    assert.deepEqual(app.posts.at(-1), { expectedVersion: "domain-v1", domain: "WWW.Example.TEST", pathPrefix: "", noindex: false },
       "大文字で打ち直しただけの同じドメインは、検索に出したまま（サーバーは小文字にして保存する）");
+    const pathInput = document.querySelector('input[placeholder="/guides"]');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(pathInput, "/guides");
+      pathInput.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
     await submit("new.example.test");
-    assert.deepEqual(app.posts.at(-1), { expectedVersion: "domain-v2", domain: "new.example.test", noindex: true });
+    assert.deepEqual(app.posts.at(-1), { expectedVersion: "domain-v2", domain: "new.example.test", pathPrefix: "/guides", noindex: true });
     assert.match(document.querySelector(".studio-domain-state").textContent, /new\.example\.test は公開前の確認中/u);
   } finally { await app.cleanup(); }
 });

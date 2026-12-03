@@ -7,7 +7,7 @@ type D1Statement = ReturnType<ManagedD1["prepare"]>;
 export type PublicationBase = {
   /** `https://host`。 */
   readonly origin: string;
-  /** path の接頭辞。独自ドメインは ""、共有 origin は "/s/<slug>"。 */
+  /** path の接頭辞。独自ドメインは設定値（root は ""）、共有 origin は "/s/<slug>"。 */
   readonly prefix: string;
   /** `origin + prefix`。 */
   readonly url: string;
@@ -40,7 +40,8 @@ export async function resolvePublicationBase(db: ManagedD1, siteId: string,
   if (mode.kind === "live" && mode.published.publicBaseUrl) return baseFromUrl(mode.published.publicBaseUrl);
   if (mode.kind === "migration") {
     const run = await db.prepare(`SELECT imports.verification_origin, managed.slug,
-        EXISTS (SELECT 1 FROM managed_site_hosts WHERE site_id = imports.site_id AND is_primary = 1 AND path_prefix = '') AS custom_domain
+        EXISTS (SELECT 1 FROM managed_site_hosts WHERE site_id = imports.site_id AND is_primary = 1
+          AND path_prefix <> ('/s/' || managed.slug)) AS custom_domain
       FROM managed_site_imports AS imports
       JOIN sites ON sites.id = imports.site_id JOIN managed_sites AS managed ON managed.site_id = imports.site_id
       WHERE imports.site_id = ?1 AND sites.project_id = ?2 LIMIT 1`).bind(siteId, mode.projectId)

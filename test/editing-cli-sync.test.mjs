@@ -99,7 +99,9 @@ function installFakeStudio(statePath, logPath, site) {
       if (body.origins && body.origins.version !== state.policyVersion) return done(json({ error: "conflict", part: "origins" }, 409));
       if (body.forms && body.forms.version !== state.policyVersion) return done(json({ error: "conflict", part: "forms" }, 409));
       if (body.forms) { state.forms = { notifyEmails: body.forms.notifyEmails }; if (!body.origins) state.policyVersion = next("policy-v"); }
-      if (body.domain) { state.domain = { hostname: body.domain.hostname, noindex: body.domain.noindex }; state.domainVersion = next("domain-v"); }
+      if (body.domain) { state.domain = { hostname: body.domain.hostname,
+        pathPrefix: body.domain.pathPrefix ?? (body.domain.hostname === state.domain.hostname ? state.domain.pathPrefix ?? "" : ""),
+        noindex: body.domain.noindex }; state.domainVersion = next("domain-v"); }
       if (body.origins) {
         state.origins = { frameOrigins: body.origins.frameOrigins, resourceOrigins: body.origins.resourceOrigins };
         state.policyVersion = next("policy-v");
@@ -201,7 +203,7 @@ test("pull writes every resource and the state, and refuses a directory it does 
   assert.ok(homeText.startsWith('{\n  "body": ['), "keys are sorted and indented by 2 spaces");
   assert.deepEqual(await ws.readJson("site/seo.json"), ws.server().seo);
   assert.deepEqual(await ws.readJson("site/redirects.json"), ws.server().redirects);
-  assert.deepEqual(await ws.readJson("site/public.json"), { domain: { hostname: null, noindex: false }, origins: { frameOrigins: [], resourceOrigins: [] } });
+  assert.deepEqual(await ws.readJson("site/public.json"), { domain: { hostname: null, pathPrefix: "", noindex: false }, origins: { frameOrigins: [], resourceOrigins: [] } });
   assert.deepEqual(await ws.readJson("site/styles.json"), ws.server().styles.styles);
   assert.deepEqual(await ws.readJson(POST_2), ws.server().items.posts.p2.values);
   assert.equal(JSON.stringify(await ws.readJson("site/seo.json")).includes("version"), false, "versions stay out of the edited files");
@@ -617,3 +619,18 @@ test("check and push report the save check's path and reason for a page the save
     errors: [errorOf({ path: "$.body[0].children[0]", reason: "unregistered block", nodeId: "heading" })] }]);
 });
 
+test("a synced legacy public snapshot omitting pathPrefix preserves the remote scope and settles the explicit value", async (t) => {
+  const ws = await workspace(t);
+  ws.changeServer((server) => { server.domain = { hostname: "docs.example.test", pathPrefix: "/guides", noindex: true }; });
+  assert.equal((await ws.run(["pull", ws.site])).exitCode, 0);
+  const settings = await ws.readJson("site/public.json");
+  assert.equal(settings.domain.pathPrefix, "/guides");
+  delete settings.domain.pathPrefix;
+  settings.domain.noindex = false;
+  await ws.writeJson("site/public.json", settings);
+  const result = await ws.run(["push", ws.site]);
+  assert.equal(result.exitCode, 0, result.stdout);
+  assert.equal(ws.server().domain.pathPrefix, "/guides");
+  assert.equal((await ws.readJson("site/public.json")).domain.pathPrefix, "/guides");
+  assert.equal((await ws.run(["check", ws.site])).result?.error, undefined);
+});

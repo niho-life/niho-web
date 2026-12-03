@@ -128,6 +128,58 @@ export function initializeSitePresentation(scope: ParentNode = document, options
   }
   // Frame sizing is required while editing too. Navigation and animation are preview-only.
   if (options.interactive === false) return () => { for (const cleanup of cleanups.splice(0)) cleanup(); };
+  const searchInputs = Array.from(scope.querySelectorAll<HTMLInputElement>('input[type="search"][data-nw-cms-search-input]'));
+  for (const input of searchInputs) {
+    const key = input.dataset.nwCmsSearchInput ?? "";
+    const statuses = Array.from(scope.querySelectorAll<HTMLElement>("[data-nw-cms-search-status]")).filter((node) => node.dataset.nwCmsSearchStatus === key);
+    const emptyMessages = Array.from(scope.querySelectorAll<HTMLElement>("[data-nw-cms-search-empty]")).filter((node) => node.dataset.nwCmsSearchEmpty === key);
+    const items = Array.from(scope.querySelectorAll<HTMLElement>("[data-nw-cms-search-item]")).filter((node) => node.dataset.nwCmsSearchItem === key);
+    if (!key || statuses.length !== 1 || emptyMessages.length !== 1 || items.length > 100
+      || items.some((item) => (item.dataset.nwCmsSearchText?.length ?? 16_001) > 16_000)) continue;
+    const status = statuses[0]!, empty = emptyMessages[0]!;
+    const initial = { disabled: input.disabled, value: input.value, autocomplete: input.autocomplete, statusHidden: status.hidden, statusText: status.textContent,
+      emptyHidden: empty.hidden, itemHidden: items.map((item) => item.hidden) };
+    const normalize = (value: string) => value.normalize("NFKC").toLocaleLowerCase(ownerDocument.documentElement.lang || undefined)
+      .trim().split(/\s+/u).filter(Boolean).slice(0, 16);
+    let initialQuery = "";
+    try {
+      const query = new URL(ownerDocument.location.href).searchParams.get("q") ?? "";
+      if (query.length <= 200) initialQuery = query;
+    } catch { /* A document without a normal location starts with an empty search. */ }
+    const render = () => {
+      const tokens = normalize(input.value.slice(0, 200));
+      let count = 0;
+      items.forEach((item) => {
+        const haystack = (item.dataset.nwCmsSearchText ?? "").normalize("NFKC").toLocaleLowerCase(ownerDocument.documentElement.lang || undefined);
+        const match = tokens.every((token) => haystack.includes(token));
+        item.hidden = !match;
+        if (match) count += 1;
+      });
+      status.textContent = ownerDocument.documentElement.lang.toLowerCase().startsWith("en") ? `${count} results` : `${count}件`;
+      status.hidden = false;
+      empty.hidden = count !== 0;
+    };
+    input.disabled = false;
+    input.autocomplete = "off";
+    input.value = initialQuery;
+    const change = () => {
+      if (input.value.length > 200) input.value = input.value.slice(0, 200);
+      render();
+      try {
+        const url = new URL(ownerDocument.location.href);
+        if (input.value) url.searchParams.set("q", input.value); else url.searchParams.delete("q");
+        ownerDocument.defaultView?.history.replaceState(ownerDocument.defaultView.history.state, "", url.href);
+      } catch { /* Search still works when history is unavailable. */ }
+    };
+    listen(input, "input", change as EventListener);
+    render();
+    cleanups.push(() => {
+      input.disabled = initial.disabled; input.value = initial.value; input.autocomplete = initial.autocomplete;
+      status.hidden = initial.statusHidden; status.textContent = initial.statusText;
+      empty.hidden = initial.emptyHidden;
+      items.forEach((item, index) => { item.hidden = initial.itemHidden[index] ?? false; });
+    });
+  }
   const lottieSource = /^https:\/\/lottie\.host\/embed\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/[A-Za-z0-9](?:[A-Za-z0-9._-]{0,198}[A-Za-z0-9_-])?\.(?:json|lottie)$/u;
   const lottieBindings = Array.from(scope.querySelectorAll<HTMLElement>('[data-nw-embed="lottie"][data-nw-lottie-source]')).flatMap((root) => {
     if (root.hasAttribute("data-nw-lottie-static")) return [];
