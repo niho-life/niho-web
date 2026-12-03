@@ -21,6 +21,12 @@ export type CmsPageFieldBinding = { readonly nodeId: string; readonly fieldId: s
 /** `equals` は値の一致、`includes` は参照・複数選択の値の配列が指定した ID を含むこと。どちらか一方だけを指定する。
  * `includes: { current: true }` は参照の field が、詳細で表示中の項目の ID を含むこと（同じ文書に `detail` が要る）。 */
 export type CmsPageListFilter = { readonly fieldId: string; readonly equals: string } | { readonly fieldId: string; readonly includes: string | { readonly current: true } };
+export type CmsPageListSearch = {
+  readonly inputNodeId: string;
+  readonly statusNodeId: string;
+  readonly emptyNodeId: string;
+  readonly fieldIds: readonly string[];
+};
 export type CmsPageListBinding = {
   readonly templateNodeId: string;
   readonly collectionId: string;
@@ -35,6 +41,8 @@ export type CmsPageListBinding = {
   /** true なら、一覧と詳細が同じコレクションのとき、表示中の項目を一覧から外す。 */
   readonly excludeCurrent?: true;
   readonly order?: { readonly fieldId: string; readonly direction: "asc" | "desc" };
+  /** 公開済みの一覧項目だけを、同じHTML上で絞り込む軽量検索。 */
+  readonly search?: CmsPageListSearch;
   readonly fields: readonly CmsPageFieldBinding[];
   readonly references?: readonly CmsPageReferenceListBinding[];
 };
@@ -126,11 +134,14 @@ export function matchesCmsPageDetailItem(detail: CmsPageDetailBinding, item: Pic
 
 const LIMIT = 25;
 const MORE_ITEMS_LIMIT = 100;
+const SEARCH_ITEMS_LIMIT = 100;
 export const CMS_PAGE_BINDINGS_MAX_BYTES = 64 * 1024;
 const fieldText = new Set(["text", "longText", "slug", "datetime"]);
 const textTags = new Set("div section article header footer main nav aside h1 h2 h3 h4 h5 h6 p span a li dt dd strong em b i small blockquote figure figcaption time".split(" "));
 const listTags = new Set(["div", "article", "section", "li"]);
 const richTextTags = new Set(["div", "article", "section"]);
+const searchFieldTypes = new Set(["text", "longText", "richText", "select", "tags", "slug"]);
+const searchMessageTags = new Set("div section article p span small aside".split(" "));
 /** 詳細の項目 URL の親になるパス。`basePath` があればそれ、なければページのパス。 */
 export function cmsDetailBasePath(detail: Pick<CmsPageDetailBinding, "basePath"> | undefined, pagePath: string): string {
   return detail?.basePath ?? pagePath;
@@ -265,9 +276,10 @@ export function parseCmsPageBindings(input: unknown, target?: Target): CmsPageBi
   if (target && (scope.siteId !== target.siteId || scope.pageId !== target.pageId || scope.locale !== target.locale)) fail(path, "CMS page binding scope mismatch");
   const lists = cmsArray(value.lists, path + ".lists", 12).map((entry, index): CmsPageListBinding => {
     const at = path + ".lists[" + index + "]", source = record(entry, at);
-    keys(source, ["templateNodeId", "collectionId", "limit", "more", "moreButtonNodeId", "noindexWhenEmpty", "filter", "excludeCurrent", "order", "fields", "references"], at);
+    keys(source, ["templateNodeId", "collectionId", "limit", "more", "moreButtonNodeId", "noindexWhenEmpty", "filter", "excludeCurrent", "order", "search", "fields", "references"], at);
     const limit = source.limit;
-    if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > LIMIT) fail(at + ".limit", "invalid CMS list limit");
+    const listLimit = source.search === undefined ? LIMIT : SEARCH_ITEMS_LIMIT;
+    if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > listLimit) fail(at + ".limit", "invalid CMS list limit");
     const value = { templateNodeId: identifier(source.templateNodeId, at + ".templateNodeId"), collectionId: cmsId(source.collectionId, at + ".collectionId"), limit,
       ...(source.more === undefined ? {} : source.more === true ? { more: true as const } : fail(at + ".more", "more must be true")),
       ...(source.moreButtonNodeId === undefined ? {} : source.more === true ? { moreButtonNodeId: identifier(source.moreButtonNodeId, at + ".moreButtonNodeId") }
@@ -277,6 +289,11 @@ export function parseCmsPageBindings(input: unknown, target?: Target): CmsPageBi
     if (source.excludeCurrent !== undefined && source.excludeCurrent !== true) fail(at + ".excludeCurrent", "excludeCurrent must be true");
     const filter = source.filter === undefined ? undefined : record(source.filter, at + ".filter");
     const order = source.order === undefined ? undefined : record(source.order, at + ".order");
+    const search = source.search === undefined ? undefined : record(source.search, at + ".search");
+    if (search) {
+      keys(search, ["inputNodeId", "statusNodeId", "emptyNodeId", "fieldIds"], at + ".search");
+      if (source.more === true) fail(at + ".search", "CMS list search cannot be combined with more");
+    }
     if (filter) keys(filter, ["fieldId", "equals", "includes"], at + ".filter");
     if (filter && (filter.equals === undefined) === (filter.includes === undefined)) fail(at + ".filter", "filter needs exactly one of equals or includes");
     if (order) keys(order, ["fieldId", "direction"], at + ".order");
@@ -290,12 +307,18 @@ export function parseCmsPageBindings(input: unknown, target?: Target): CmsPageBi
         includes = { current: true };
       } else includes = string(filter.includes, at + ".filter.includes", 2048);
     }
+    const searchFieldIds = search ? cmsArray(search.fieldIds, at + ".search.fieldIds", 20)
+      .map((fieldId, fieldIndex) => cmsId(fieldId, `${at}.search.fieldIds[${fieldIndex}]`)) : undefined;
+    if (searchFieldIds && (!searchFieldIds.length || new Set(searchFieldIds).size !== searchFieldIds.length)) fail(at + ".search.fieldIds", "expected distinct search field IDs");
     return { ...value,
       ...(filter ? { filter: includes === undefined
         ? { fieldId: cmsId(filter.fieldId, at + ".filter.fieldId"), equals: string(filter.equals, at + ".filter.equals", 2048) }
         : { fieldId: cmsId(filter.fieldId, at + ".filter.fieldId"), includes } } : {}),
       ...(source.excludeCurrent ? { excludeCurrent: true as const } : {}),
-      ...(order ? { order: { fieldId: cmsId(order.fieldId, at + ".order.fieldId"), direction: order.direction as "asc" | "desc" } } : {}) };
+      ...(order ? { order: { fieldId: cmsId(order.fieldId, at + ".order.fieldId"), direction: order.direction as "asc" | "desc" } } : {}),
+      ...(search && searchFieldIds ? { search: { inputNodeId: identifier(search.inputNodeId, at + ".search.inputNodeId"),
+        statusNodeId: identifier(search.statusNodeId, at + ".search.statusNodeId"), emptyNodeId: identifier(search.emptyNodeId, at + ".search.emptyNodeId"),
+        fieldIds: searchFieldIds } } : {}) };
   });
   const detail = value.detail === undefined ? undefined : record(value.detail, path + ".detail");
   if (detail) keys(detail, ["collectionId", "slugFieldId", "basePath", "filter", "seo", "fields", "references"], path + ".detail");
@@ -318,6 +341,7 @@ export function parseCmsPageBindings(input: unknown, target?: Target): CmsPageBi
   } } : {}) };
   uniqueCmsKeys([...lists.map(({ templateNodeId }) => templateNodeId), ...lists.flatMap(({ references }) => references?.map(({ templateNodeId }) => templateNodeId) ?? []),
     ...(document.detail?.references?.map(({ templateNodeId }) => templateNodeId) ?? [])], path + ".templates");
+  uniqueCmsKeys(lists.flatMap(({ search }) => search ? [search.inputNodeId, search.statusNodeId, search.emptyNodeId] : []), path + ".searchNodes");
   if (new TextEncoder().encode(JSON.stringify(document)).byteLength > CMS_PAGE_BINDINGS_MAX_BYTES) fail(path, "CMS page bindings are too large");
   return document;
 }
@@ -385,6 +409,11 @@ export function cmsPageBindingProblems(page: PageDocument, bindings: CmsPageBind
   const allReferences = [...bindings.lists.flatMap(({ references }) => references ?? []), ...(bindings.detail?.references ?? [])];
   const nodes = elementIndex(page.body, new Set([...bindings.lists.map(({ templateNodeId }) => templateNodeId), ...allReferences.map(({ templateNodeId }) => templateNodeId)]));
   const problems: CmsProblem[] = [];
+  const searchReservedNodes = new Set([
+    ...bindings.lists.map(({ templateNodeId }) => templateNodeId),
+    ...bindings.lists.flatMap(({ moreButtonNodeId }) => moreButtonNodeId ? [moreButtonNodeId] : []),
+    ...(bindings.detail?.fields.map(({ nodeId }) => nodeId) ?? [])
+  ]);
   function check(source: CmsPageListBinding | CmsPageDetailBinding, path: string) {
     const collection = schema.collections.find(({ id }) => id === source.collectionId);
     const problem = (message: string, fieldId?: string, collectionId = source.collectionId, problemPath = path) => problems.push({ code: "binding", message, path: problemPath, pageId: page.pageId, locale: page.locale,
@@ -419,6 +448,28 @@ export function cmsPageBindingProblems(page: PageDocument, bindings: CmsPageBind
         else if (bindings.detail.collectionId !== source.collectionId) problem("表示中の項目を除くには、一覧と詳細が同じコレクションである必要があります。");
       }
       if (source.order && !fieldText.has(field(source.order.fieldId)?.type ?? "")) problem("このフィールドは並べ替えに使えません。", source.order.fieldId);
+      if (source.search) {
+        const { search } = source;
+        const control = (id: string) => nodes.get(id);
+        const input = control(search.inputNodeId), status = control(search.statusNodeId), empty = control(search.emptyNodeId);
+        const outsideTemplate = (entry: ReturnType<typeof control>) => !!entry && entry.template === undefined
+          && !containsNode(entry.node, source.templateNodeId);
+        if (!outsideTemplate(input) || input!.node.tag !== "input" || input!.node.attrs?.type !== "search" || input!.node.children.length) {
+          problem("検索入力は、繰り返す要素の外にある type=search の input を指定してください。", undefined, source.collectionId, path + ".search.inputNodeId");
+        }
+        for (const [name, entry] of [["statusNodeId", status], ["emptyNodeId", empty]] as const) {
+          if (!outsideTemplate(entry) || !searchMessageTags.has(entry!.node.tag) || entry!.node.children.some(({ type }) => type !== "text")) {
+            problem("検索の表示要素は、繰り返す要素の外にある単純なテキスト要素を指定してください。", undefined, source.collectionId, path + ".search." + name);
+          }
+        }
+        for (const id of [search.inputNodeId, search.statusNodeId, search.emptyNodeId]) {
+          if (searchReservedNodes.has(id)) problem("検索の要素は、他の結び付けや「もっとみる」と共用できません。", undefined, source.collectionId, path + ".search");
+        }
+        for (const fieldId of search.fieldIds) {
+          const definition = field(fieldId);
+          if (!definition || !searchFieldTypes.has(definition.type)) problem("このフィールドは一覧検索に使えません。", fieldId, source.collectionId, path + ".search.fieldIds");
+        }
+      }
     } else {
       if (collection.slugField !== source.slugFieldId || field(source.slugFieldId)?.type !== "slug") {
         problem("詳細 URL に使うスラッグのフィールドがありません。", source.slugFieldId);
@@ -520,8 +571,9 @@ function listItems(list: CmsPageListBinding, items: readonly CmsItemRevision[], 
     return value === filter.equals || Array.isArray(value) && value.length === 1 && value[0] === filter.equals;
   });
   const { order } = list;
-  const itemLimit = list.more ? MORE_ITEMS_LIMIT : list.limit;
+  const itemLimit = list.search ? SEARCH_ITEMS_LIMIT : list.more ? MORE_ITEMS_LIMIT : list.limit;
   if (list.more && selected.length > MORE_ITEMS_LIMIT) fail("$bindings.lists", `show-more list exceeds ${MORE_ITEMS_LIMIT} items`);
+  if (list.search && selected.length > SEARCH_ITEMS_LIMIT) fail("$bindings.lists", `検索対象は${SEARCH_ITEMS_LIMIT}件までです。公開項目を絞り込んでください。`);
   if (!order) return selected.slice(0, itemLimit);
   const timestamp = schema.collections.find(({ id }) => id === list.collectionId)?.fields.find(({ fieldId }) => fieldId === order.fieldId)?.type === "datetime";
   return selected.sort((a, b) => {
@@ -684,6 +736,28 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
     return typeof value === "string" ? clip(oneLine(value), 300) : "";
   };
   const itemsByKey = new Map(items.map((item) => [cmsItemKey(item), item] as const));
+  const searchControls = new Map<string, { readonly role: "input" | "status" | "empty"; readonly scope: string }>(bindings.lists.flatMap((list) => list.search ? [
+    [list.search.inputNodeId, { role: "input" as const, scope: list.templateNodeId }],
+    [list.search.statusNodeId, { role: "status" as const, scope: list.templateNodeId }],
+    [list.search.emptyNodeId, { role: "empty" as const, scope: list.templateNodeId }]
+  ] : []));
+  const searchItems = new Map<string, { readonly scope: string; readonly text: string }>();
+  function itemSearchText(list: CmsPageListBinding, item: CmsItemRevision): string {
+    if (!list.search) return "";
+    const collection = schema.collections.find(({ id }) => id === list.collectionId);
+    const values = list.search.fieldIds.flatMap((fieldId) => {
+      const definition = collection?.fields.find((field) => field.fieldId === fieldId), value = item.values[fieldId];
+      if (!definition || value === null || value === undefined) return [];
+      if (definition.type === "richText") return typeof value === "string" ? [options.richTextText?.(value) ?? ""] : [];
+      if (definition.type === "select") {
+        const selected = Array.isArray(value) ? value : [value];
+        return selected.flatMap((id) => typeof id === "string" ? [definition.options.find((option) => option.id === id)?.label ?? ""] : []);
+      }
+      if (definition.type === "tags") return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
+      return typeof value === "string" ? [value] : [];
+    });
+    return clip(oneLine(values.join(" ")), 16_000);
+  }
   const referencedItems = (item: CmsItemRevision, reference: CmsPageReferenceListBinding): CmsItemRevision[] => {
     const parent = schema.collections.find(({ id }) => id === item.collectionId);
     const field = parent?.fields.find(({ fieldId }) => fieldId === reference.fieldId);
@@ -810,7 +884,11 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
       const entries = listItems(list, listItemsSource, schema, detailItem, source);
       source.onList?.(entries);
       if (list.noindexWhenEmpty && !entries.length) emptyList = true;
-      const visible = entries.slice(0, list.limit).map((entry) => projectNode(node, entry, list.fields, new Map(), list.references));
+      const visible = (list.search ? entries : entries.slice(0, list.limit)).map((entry) => {
+        const projected = projectNode(node, entry, list.fields, new Map(), list.references);
+        if (list.search && projected.type === "element") searchItems.set(projected.id, { scope: list.templateNodeId, text: itemSearchText(list, entry) });
+        return projected;
+      });
       if (!list.more || entries.length <= list.limit) return visible;
       const listParent = node.type === "element" && node.tag === "li" && (parent?.tag === "ul" || parent?.tag === "ol") ? parent : undefined;
       const listItemTemplate = !!listParent;
@@ -869,5 +947,29 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
   const indexedMeta = emptyList ? { ...projectedMeta, noindex: true } : projectedMeta;
   const meta = indexedMeta && Object.keys(indexedMeta).length ? indexedMeta : undefined;
   const { meta: _pageMeta, ...document } = page;
-  return parsePageDocument({ ...document, ...(head.title === undefined ? {} : { title: head.title }), ...(meta ? { meta } : {}), body }, options.blocks, options.page);
+  const projected = parsePageDocument({ ...document, ...(head.title === undefined ? {} : { title: head.title }), ...(meta ? { meta } : {}), body }, options.blocks, options.page);
+  // data-nw-cms-search-* は保存契約ではなく、検証済みの binding と公開 release からだけ作る公開用 marker。
+  const markSearch = (nodes: readonly PageNode[]) => {
+    for (const node of nodes) {
+      if (node.type !== "element") continue;
+      const control = searchControls.get(node.id), item = searchItems.get(node.id);
+      if (control) {
+        const attrs = node.attrs ??= {};
+        attrs[`data-nw-cms-search-${control.role}`] = control.scope;
+        if (control.role === "input") attrs.disabled = true;
+        else {
+          attrs.hidden = true;
+          if (control.role === "status") { attrs.role = "status"; attrs["aria-live"] = "polite"; }
+        }
+      }
+      if (item) {
+        const attrs = node.attrs ??= {};
+        attrs["data-nw-cms-search-item"] = item.scope;
+        attrs["data-nw-cms-search-text"] = item.text;
+      }
+      markSearch(node.children);
+    }
+  };
+  markSearch(projected.body);
+  return projected;
 }

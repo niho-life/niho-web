@@ -103,6 +103,16 @@ function BindingForm({ adapter, target, document, version, saved, selectedNode, 
       const sortFields = collection?.fields.filter(({ type }) => ["text", "longText", "datetime", "slug"].includes(type)) ?? [];
       const filterFields = collection?.fields.filter((field) => sortFields.includes(field) || field.type === "select" || field.type === "reference") ?? [];
       const filterField = filterFields.find(({ fieldId }) => fieldId === list.filter?.fieldId);
+      const searchFields = collection?.fields.filter(({ type }) => ["text", "longText", "richText", "select", "tags", "slug"].includes(type)) ?? [];
+      const root = entries.find(({ node }) => node.type === "element" && node.id === list.templateNodeId);
+      const separateFromTemplate = root ? entries.filter(({ path: candidate }) => {
+        const shared = Math.min(candidate.length, root.path.length);
+        return Array.from({ length: shared }).some((_, depth) => candidate[depth] !== root.path[depth]);
+      }) : [];
+      const searchInputs = elementOptions(separateFromTemplate.filter(({ node }) => node.type === "element" && node.tag === "input" && node.attrs?.type === "search"));
+      const searchMessages = elementOptions(separateFromTemplate.filter(({ node }) => node.type === "element"
+        && ["div", "section", "article", "p", "span", "small", "aside"].includes(node.tag) && node.children.every(({ type }) => type === "text")));
+      const searchReady = searchFields.length > 0 && searchInputs.length > 0 && searchMessages.length > 1;
       return <details key={list.templateNodeId} open>
         <summary>CMS リスト {index + 1}</summary>
         <label className="e-field"><span>コレクション</span><select value={list.collectionId} onChange={(event) => replaceList(index, { templateNodeId: list.templateNodeId, collectionId: event.target.value, limit: list.limit, fields: [] })}>
@@ -112,11 +122,37 @@ function BindingForm({ adapter, target, document, version, saved, selectedNode, 
           {!templates.some(({ id }) => id === list.templateNodeId) && <option value={list.templateNodeId}>{list.templateNodeId}（要素なし）</option>}
           {templates.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
         </select></label>
-        <label className="e-field"><span>表示件数</span><input type="number" min={1} max={25} value={list.limit || ""} onChange={(event) => replaceList(index, { ...list, limit: Number(event.target.value) })} /></label>
+        <label className="e-field"><span>表示件数</span><input type="number" min={1} max={list.search ? 100 : 25} disabled={!!list.search} value={list.search ? 100 : list.limit || ""} onChange={(event) => replaceList(index, { ...list, limit: Number(event.target.value) })} /></label>
         <label className="e-field"><input type="checkbox" checked={list.more === true} onChange={(event) => {
           const { more: _more, ...without } = list;
-          replaceList(index, event.target.checked ? { ...without, more: true } : without);
+          if (!event.target.checked) replaceList(index, { ...without, limit: Math.min(without.limit, 25) });
+          else {
+            const { search: _search, moreButtonNodeId: _moreButtonNodeId, ...plain } = without;
+            replaceList(index, { ...plain, limit: Math.min(plain.limit, 25), more: true });
+          }
         }} /> <span>「もっとみる」を表示</span></label>
+        <label className="e-field"><input type="checkbox" checked={list.search !== undefined} disabled={!list.search && (!searchReady || list.more === true)} onChange={(event) => {
+          const { search: _search, more: _more, moreButtonNodeId: _moreButtonNodeId, ...without } = list;
+          if (!event.target.checked) replaceList(index, { ...without, limit: Math.min(without.limit, 25) });
+          else replaceList(index, { ...without, search: { inputNodeId: searchInputs[0]!.id, statusNodeId: searchMessages[0]!.id,
+            emptyNodeId: searchMessages[1]!.id, fieldIds: [searchFields.find(({ fieldId }) => fieldId === collection?.titleField)?.fieldId ?? searchFields[0]!.fieldId] } });
+        }} /> <span>公開一覧を検索できるようにする</span></label>
+        {list.search && <fieldset>
+          <legend>一覧の検索</legend>
+          <label className="e-field"><span>検索入力</span><select value={list.search.inputNodeId} onChange={(event) => replaceList(index, { ...list, search: { ...list.search!, inputNodeId: event.target.value } })}>
+            {!searchInputs.some(({ id }) => id === list.search!.inputNodeId) && <option value={list.search.inputNodeId}>{list.search.inputNodeId}（要素なし）</option>}
+            {searchInputs.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}</select></label>
+          <label className="e-field"><span>件数表示</span><select value={list.search.statusNodeId} onChange={(event) => replaceList(index, { ...list, search: { ...list.search!, statusNodeId: event.target.value } })}>
+            {!searchMessages.some(({ id }) => id === list.search!.statusNodeId) && <option value={list.search.statusNodeId}>{list.search.statusNodeId}（要素なし）</option>}
+            {searchMessages.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}</select></label>
+          <label className="e-field"><span>0件の説明</span><select value={list.search.emptyNodeId} onChange={(event) => replaceList(index, { ...list, search: { ...list.search!, emptyNodeId: event.target.value } })}>
+            {!searchMessages.some(({ id }) => id === list.search!.emptyNodeId) && <option value={list.search.emptyNodeId}>{list.search.emptyNodeId}（要素なし）</option>}
+            {searchMessages.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}</select></label>
+          <span>検索するフィールド</span>
+          {searchFields.map(({ fieldId, label }) => <label className="e-field" key={fieldId}><input type="checkbox" checked={list.search!.fieldIds.includes(fieldId)}
+            disabled={list.search!.fieldIds.length === 1 && list.search!.fieldIds[0] === fieldId} onChange={(event) => replaceList(index, { ...list, search: { ...list.search!,
+              fieldIds: event.target.checked ? [...list.search!.fieldIds, fieldId] : list.search!.fieldIds.filter((id) => id !== fieldId) } })} /> <span>{label}</span></label>)}
+        </fieldset>}
         <label className="e-field"><input type="checkbox" checked={list.noindexWhenEmpty === true} onChange={(event) => {
           const { noindexWhenEmpty: _noindex, ...without } = list;
           replaceList(index, event.target.checked ? { ...without, noindexWhenEmpty: true } : without);

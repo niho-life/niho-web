@@ -64,6 +64,7 @@ export type ManagedProjectRegistration = {
   readonly site_id: string;
   readonly slug: string;
   readonly public_domain: string | null;
+  readonly public_path_prefix: string | null;
   readonly published_page_count: number;
   readonly published_path: string | null;
   readonly updated_at: number | null;
@@ -75,6 +76,7 @@ type ManagedPageRow = PageSourceRow & {
   readonly site_id: string;
   readonly slug: string;
   readonly public_domain: string | null;
+  readonly public_path_prefix: string | null;
   readonly cms_locale: string;
   readonly title: string;
   readonly path: string;
@@ -90,7 +92,10 @@ type ManagedPageRow = PageSourceRow & {
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 const LOCALE = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/u;
 const MANIFEST_VERSION = /^[0-9a-f]{64}$/u;
-const PRIMARY_DOMAIN = "(SELECT host.hostname FROM managed_site_hosts AS host WHERE host.site_id = ms.site_id AND host.is_primary = 1 AND host.path_prefix = '' LIMIT 1)";
+// The shared /s/{slug} host can be primary while no custom host is configured. A custom host
+// is the other primary row, whether it owns the host root or a path below it.
+const PRIMARY_DOMAIN = "(SELECT host.hostname FROM managed_site_hosts AS host WHERE host.site_id = ms.site_id AND host.is_primary = 1 AND host.path_prefix <> ('/s/' || ms.slug) LIMIT 1)";
+const PRIMARY_PATH_PREFIX = "(SELECT host.path_prefix FROM managed_site_hosts AS host WHERE host.site_id = ms.site_id AND host.is_primary = 1 AND host.path_prefix <> ('/s/' || ms.slug) LIMIT 1)";
 const MAX_EDITOR_BODY = MAX_MANAGED_PAGE_BYTES;
 const MAX_MUTATION_BODY = 16 * 1024;
 
@@ -159,8 +164,8 @@ export function publicSitesOrigin(value: string | undefined): string | null {
     return url.protocol === "https:" && !url.username && !url.password && url.origin === value && url.pathname === "/" && !url.search && !url.hash ? value : null;
   } catch { return null; }
 }
-export function managedPageUrl(origin: string, slug: string, path: string, customDomain?: string | null): string {
-  return customDomain ? `https://${customDomain}${path}` : `${origin}/s/${slug}${path}`;
+export function managedPageUrl(origin: string, slug: string, path: string, customDomain?: string | null, pathPrefix = ""): string {
+  return customDomain ? `https://${customDomain}${pathPrefix}${path}` : `${origin}/s/${slug}${path}`;
 }
 
 function normalizeManagedPublicDomain(value: unknown, requestHost: string, publicHost: string): string | null {
@@ -170,6 +175,30 @@ function normalizeManagedPublicDomain(value: unknown, requestHost: string, publi
   if (domain.length < 4 || domain === requestHost || domain === publicHost ||
     !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(domain)) return null;
   return domain;
+}
+
+/** Empty is the host root. Custom prefixes use the same conservative path grammar as pages. */
+export function normalizeManagedPublicPathPrefix(value: unknown): string | null {
+  if (value === undefined || value === "") return "";
+  if (typeof value !== "string" || value === "/" || value !== value.trim() || validatePagePath(value) !== null) return null;
+  const first = value.split("/")[1];
+  if (first === "s" || first === "_niho" || first === "cdn-cgi") return null;
+  return value;
+}
+
+// Avoid LIKE here: `_` is a valid path character and must never become a SQL wildcard.
+function managedHostOverlapWhere(host: string, hostname: string, siteId: string, pathPrefix: string): string {
+  return `${host}.hostname = ${hostname} AND ${host}.site_id <> ${siteId} AND ${host}.enabled = 1 AND (
+    ${pathPrefix} = '' OR ${host}.path_prefix IN ('', '/') OR ${host}.path_prefix = ${pathPrefix}
+    OR substr(${pathPrefix}, 1, length(${host}.path_prefix) + 1) = ${host}.path_prefix || '/'
+    OR substr(${host}.path_prefix, 1, length(${pathPrefix}) + 1) = ${pathPrefix} || '/')`;
+}
+
+async function managedHostOverlaps(db: ManagedD1, hostname: string, siteId: string, pathPrefix: string): Promise<boolean> {
+  const row = await db.prepare(`SELECT 1 AS found FROM managed_site_hosts AS host
+    WHERE ${managedHostOverlapWhere("host", "?1", "?2", "?3")} LIMIT 1`)
+    .bind(hostname, siteId, pathPrefix).first<{ found: number }>();
+  return row !== null;
 }
 
 export async function readJson(request: Request, actor: ManagedActor, maximum: number): Promise<Record<string, unknown> | null> {
@@ -394,44 +423,62 @@ async function managedPublicDomain(request: Request, db: ManagedD1, actor: Manag
   const sharedHostname = new URL(origin).hostname.toLowerCase();
   if (request.method === "GET") {
     const row = await db.prepare(`SELECT ${PRIMARY_DOMAIN} AS domain,
-        COALESCE((SELECT host.noindex FROM managed_site_hosts AS host WHERE host.site_id = ms.site_id AND host.is_primary = 1 AND host.path_prefix = '' LIMIT 1), 1) AS noindex,
+        COALESCE(${PRIMARY_PATH_PREFIX}, '') AS path_prefix,
+        COALESCE((SELECT host.noindex FROM managed_site_hosts AS host WHERE host.site_id = ms.site_id AND host.is_primary = 1
+          AND host.path_prefix <> ('/s/' || ms.slug) LIMIT 1), 1) AS noindex,
         ms.public_domain_version AS version
       FROM managed_sites AS ms WHERE ms.site_id = ?1 AND ${ownerScope}`)
-      .bind(siteId, projectId, actor.subject).first<{ domain: string | null; noindex: number; version: string }>();
-    return row ? json({ domain: row.domain, noindex: row.noindex === 1, version: row.version }) : json({ error: "forbidden" }, 403);
+      .bind(siteId, projectId, actor.subject).first<{ domain: string | null; path_prefix: string; noindex: number; version: string }>();
+    return row ? json({ domain: row.domain, pathPrefix: row.path_prefix, noindex: row.noindex === 1, version: row.version }) : json({ error: "forbidden" }, 403);
   }
   if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
-  const owner = await db.prepare(`SELECT 1 AS allowed WHERE ${ownerScope}`)
-    .bind(siteId, projectId, actor.subject).first<{ allowed: number }>();
+  const owner = await db.prepare(`SELECT ${PRIMARY_DOMAIN} AS domain,
+      COALESCE(${PRIMARY_PATH_PREFIX}, '') AS path_prefix FROM managed_sites AS ms
+      WHERE ms.site_id = ?1 AND ${ownerScope}`)
+    .bind(siteId, projectId, actor.subject).first<{ domain: string | null; path_prefix: string }>();
   if (!owner) return json({ error: "forbidden" }, 403);
   const body = await readJson(request, actor, MAX_MUTATION_BODY);
-  if (!body || !exactKeys(body, ["domain", "expectedVersion", "noindex"]) || typeof body.expectedVersion !== "string" || typeof body.noindex !== "boolean") return json({ error: "invalid_request" }, 400);
+  if (!body || Object.keys(body).some((key) => !["domain", "expectedVersion", "noindex", "pathPrefix"].includes(key))
+    || !Object.hasOwn(body, "domain") || !Object.hasOwn(body, "expectedVersion") || !Object.hasOwn(body, "noindex")
+    || typeof body.expectedVersion !== "string" || typeof body.noindex !== "boolean") return json({ error: "invalid_request" }, 400);
   const domain = normalizeManagedPublicDomain(body.domain, new URL(request.url).hostname, new URL(origin).hostname);
   if (body.domain !== null && !domain) return json({ error: "invalid_domain" }, 422);
+  // Older editors omit this field when changing noindex. Preserve the saved scope
+  // for the same hostname; an explicit empty string still moves it to root.
+  const pathPrefix = normalizeManagedPublicPathPrefix(Object.hasOwn(body, "pathPrefix")
+    ? body.pathPrefix : domain === owner.domain ? owner.path_prefix : "");
+  if (pathPrefix === null || !domain && pathPrefix !== "") return json({ error: "invalid_path_prefix" }, 422);
+  if (domain && await managedHostOverlaps(db, domain, siteId, pathPrefix)) return json({ error: "domain_taken" }, 409);
   const version = opaqueVersion();
   let results: readonly D1Result<unknown>[];
   try {
     results = await db.batch([
-      db.prepare(`DELETE FROM managed_site_hosts WHERE site_id = ?1 AND path_prefix = '' AND EXISTS (
-        SELECT 1 FROM managed_sites AS ms WHERE ms.site_id = ?1 AND ms.public_domain_version = ?6 AND ${ownerScope})`)
-        .bind(siteId, projectId, actor.subject, domain, version, body.expectedVersion),
+      // This guarded first write is the batch admission point. A competing root/ancestor/child
+      // registration makes the whole remaining batch a no-op, including the version switch.
+      db.prepare(`UPDATE managed_sites SET public_domain_version = ?5
+        WHERE site_id = ?1 AND public_domain_version = ?6 AND ${ownerScope}
+          AND (?4 IS NULL OR NOT EXISTS (SELECT 1 FROM managed_site_hosts AS host
+            WHERE ${managedHostOverlapWhere("host", "?4", "?1", "?8")}))`)
+        .bind(siteId, projectId, actor.subject, domain, version, body.expectedVersion, body.noindex ? 1 : 0, pathPrefix),
+      db.prepare(`DELETE FROM managed_site_hosts WHERE site_id = ?1 AND is_primary = 1
+        AND path_prefix <> (SELECT '/s/' || slug FROM managed_sites WHERE site_id = ?1) AND EXISTS (
+        SELECT 1 FROM managed_sites AS ms WHERE ms.site_id = ?1 AND ms.public_domain_version = ?5 AND ${ownerScope})`)
+        .bind(siteId, projectId, actor.subject, domain, version),
       db.prepare(`UPDATE managed_site_hosts SET is_primary = CASE WHEN ?4 IS NULL THEN 1 ELSE 0 END
         WHERE site_id = ?1 AND hostname = ?7 AND path_prefix = (SELECT '/s/' || slug FROM managed_sites WHERE site_id = ?1)
-          AND EXISTS (SELECT 1 FROM managed_sites AS ms WHERE ms.site_id = ?1 AND ms.public_domain_version = ?6 AND ${ownerScope})`)
+          AND EXISTS (SELECT 1 FROM managed_sites AS ms WHERE ms.site_id = ?1 AND ms.public_domain_version = ?5 AND ${ownerScope})`)
         .bind(siteId, projectId, actor.subject, domain, version, body.expectedVersion, sharedHostname),
       ...(domain ? [db.prepare(`INSERT INTO managed_site_hosts (hostname, path_prefix, site_id, noindex, is_primary)
-        SELECT ?4, '', ?1, ?7, 1 WHERE EXISTS (
-          SELECT 1 FROM managed_sites AS ms WHERE ms.site_id = ?1 AND ms.public_domain_version = ?6 AND ${ownerScope})`)
-        .bind(siteId, projectId, actor.subject, domain, version, body.expectedVersion, body.noindex ? 1 : 0)] : []),
-      db.prepare(`UPDATE managed_sites SET public_domain_version = ?5
-        WHERE site_id = ?1 AND public_domain_version = ?6 AND ${ownerScope}`)
-        .bind(siteId, projectId, actor.subject, domain, version, body.expectedVersion)
+        SELECT ?4, ?8, ?1, ?7, 1 WHERE EXISTS (
+          SELECT 1 FROM managed_sites AS ms WHERE ms.site_id = ?1 AND ms.public_domain_version = ?5 AND ${ownerScope})`)
+        .bind(siteId, projectId, actor.subject, domain, version, body.expectedVersion, body.noindex ? 1 : 0, pathPrefix)] : []),
     ]);
   } catch (error) {
     if (error instanceof Error && /UNIQUE constraint failed: managed_site_hosts\./u.test(error.message)) return json({ error: "domain_taken" }, 409);
     throw error;
   }
-  if (results.length && changed(results[results.length - 1])) return json({ domain, noindex: domain ? body.noindex : true, version });
+  if (changed(results[0])) return json({ domain, pathPrefix: domain ? pathPrefix : "", noindex: domain ? body.noindex : true, version });
+  if (domain && await managedHostOverlaps(db, domain, siteId, pathPrefix)) return json({ error: "domain_taken" }, 409);
   return json({ error: "conflict" }, 409);
 }
 
@@ -441,7 +488,7 @@ async function registerManagedEmbed(request: Request, db: ManagedD1, actor: Mana
   const row = await pageRow(db, projectId, siteId, pageId, body.locale);
   if (!row) return json({ error: "forbidden" }, 403);
   const publicOrigin = row.public_domain ? `https://${row.public_domain}` : origin;
-  const publicPath = new URL(managedPageUrl(origin, row.slug, row.path, row.public_domain)).pathname;
+  const publicPath = new URL(managedPageUrl(origin, row.slug, row.path, row.public_domain, row.public_path_prefix ?? "")).pathname;
   const url = registeredNihoEmbed(body.src, publicOrigin, publicPath);
   if (!url) return json({ error: "invalid_embed_url" }, 422);
   const policyRow = await db.prepare("SELECT public_policy_json, public_policy_version FROM managed_sites WHERE site_id = ?1")
@@ -461,7 +508,7 @@ async function registerManagedEmbed(request: Request, db: ManagedD1, actor: Mana
 
 export async function managedProjectRegistrations(db: ManagedD1, subject: string): Promise<Map<string, ManagedProjectRegistration>> {
   const result = await db.prepare(`
-    SELECT p.id AS project_id, s.id AS site_id, ms.slug, ${PRIMARY_DOMAIN} AS public_domain,
+    SELECT p.id AS project_id, s.id AS site_id, ms.slug, ${PRIMARY_DOMAIN} AS public_domain, ${PRIMARY_PATH_PREFIX} AS public_path_prefix,
            (SELECT count(*) FROM managed_pages AS mp WHERE mp.site_id = s.id AND mp.visibility = 'public' AND mp.published_revision IS NOT NULL) AS published_page_count,
            (SELECT publication.published_path FROM managed_pages AS mp JOIN managed_page_publications AS publication ON publication.id = mp.published_publication_id
              WHERE mp.site_id = s.id AND mp.visibility = 'public' AND mp.published_revision IS NOT NULL
@@ -482,7 +529,8 @@ export async function managedProjectRegistrations(db: ManagedD1, subject: string
 
 async function pageRow(db: ManagedD1, projectId: string, siteId: string, pageId: string, locale?: string): Promise<ManagedPageRow | null> {
   return db.prepare(`
-    SELECT s.project_id AS project_id, s.id AS site_id, ms.slug, ${PRIMARY_DOMAIN} AS public_domain, mp.page_id, mp.locale, mp.title, mp.path, mp.visibility,
+    SELECT s.project_id AS project_id, s.id AS site_id, ms.slug, ${PRIMARY_DOMAIN} AS public_domain, ${PRIMARY_PATH_PREFIX} AS public_path_prefix,
+           mp.page_id, mp.locale, mp.title, mp.path, mp.visibility,
            (SELECT locale FROM managed_pages WHERE site_id = s.id AND page_id = 'home' ORDER BY locale LIMIT 1) AS cms_locale,
            mp.current_version, ms.page_catalog_version, mp.current_revision, mp.published_revision, version.revision, version.document_json,
            version.document_key, version.document_digest, version.bindings_json, version.source_revision
@@ -1156,6 +1204,7 @@ async function commitManagedPagePublicationBatch(input: {
 
 type ManagedPublicationCandidate = {
   readonly project_id: string; readonly site_id: string; readonly slug: string; readonly public_domain: string | null;
+  readonly public_path_prefix: string | null;
   readonly cms_locale: string; readonly page_id: string; readonly locale: string; readonly title: string; readonly path: string;
   readonly visibility: "public" | "private"; readonly current_version: string; readonly page_catalog_version: string;
   readonly current_revision: number; readonly published_revision: number | null;
@@ -1213,7 +1262,7 @@ async function managedPublicationSnapshot(store: CmsStore, actor: ManagedActor, 
   if (!registration) return null;
   const state = await publicationSiteState(db, siteId, projectId);
   if (!state) return null;
-  const pageResult = await db.prepare(`SELECT s.project_id, mp.site_id, ms.slug, ${PRIMARY_DOMAIN} AS public_domain,
+  const pageResult = await db.prepare(`SELECT s.project_id, mp.site_id, ms.slug, ${PRIMARY_DOMAIN} AS public_domain, ${PRIMARY_PATH_PREFIX} AS public_path_prefix,
       COALESCE((SELECT locale FROM managed_pages WHERE site_id = mp.site_id AND page_id = 'home' ORDER BY locale LIMIT 1), mp.locale) AS cms_locale,
       mp.page_id, mp.locale, mp.title, mp.path, mp.visibility, mp.current_version, ms.page_catalog_version,
       mp.current_revision, mp.published_revision, mp.published_publication_id,
@@ -1676,7 +1725,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
           readDocument: () => readPageSource(store, source, styles.styles) });
         if (!current && !unrecorded) continue;
         const row: ManagedPageRow = { ...source, project_id: page.project_id, site_id: page.site_id, slug: page.slug,
-          public_domain: page.public_domain, cms_locale: page.cms_locale, title: page.title, path: pagePath, visibility: page.visibility,
+          public_domain: page.public_domain, public_path_prefix: page.public_path_prefix, cms_locale: page.cms_locale, title: page.title, path: pagePath, visibility: page.visibility,
           current_version: page.current_version, page_catalog_version: page.page_catalog_version, current_revision: page.current_revision,
           published_revision: page.published_revision, bindings_json: bindingsJson };
         writes.push({ row, expectedVersion: current ? page.current_version : null, expectedPublicationId: page.published_publication_id,
@@ -2293,7 +2342,7 @@ export async function managedEditorOperation(
 
 export async function managedDashboardOverview(db: ManagedD1, actor: ManagedActor, projectId: string, siteId: string, origin: string): Promise<Record<string, unknown> | null> {
   const registration = await db.prepare(`
-    SELECT ms.slug, ${PRIMARY_DOMAIN} AS public_domain,
+    SELECT ms.slug, ${PRIMARY_DOMAIN} AS public_domain, ${PRIMARY_PATH_PREFIX} AS public_path_prefix,
            (SELECT publication.published_path FROM managed_pages AS mp JOIN managed_page_publications AS publication ON publication.id = mp.published_publication_id
              WHERE mp.site_id = s.id AND mp.visibility = 'public' AND mp.published_revision IS NOT NULL
              ORDER BY CASE WHEN publication.published_path = '/' THEN 0 ELSE 1 END, publication.published_path LIMIT 1) AS published_path,
@@ -2301,7 +2350,7 @@ export async function managedDashboardOverview(db: ManagedD1, actor: ManagedActo
            (SELECT max(pub.created_at) FROM managed_page_publications AS pub WHERE pub.site_id = s.id) AS last_published_at
       FROM project_members AS member JOIN sites AS s ON s.project_id = member.project_id JOIN managed_sites AS ms ON ms.site_id = s.id
      WHERE member.access_subject = ?1 AND member.project_id = ?2 AND s.id = ?3 LIMIT 1
-  `).bind(actor.subject, projectId, siteId).first<{ readonly slug: string; readonly public_domain: string | null; readonly published_path: string | null; readonly published_page_count: number; readonly last_published_at: number | null }>();
+  `).bind(actor.subject, projectId, siteId).first<{ readonly slug: string; readonly public_domain: string | null; readonly public_path_prefix: string | null; readonly published_path: string | null; readonly published_page_count: number; readonly last_published_at: number | null }>();
   if (!registration) return null;
   const audit = await db.prepare(`SELECT change.id, change.action, change.page_id, change.created_at,
       (SELECT page.title FROM managed_pages AS page WHERE page.site_id = change.site_id AND page.page_id = change.page_id
@@ -2312,7 +2361,7 @@ export async function managedDashboardOverview(db: ManagedD1, actor: ManagedActo
   const labels: Record<string, string> = { "site.created": "サイトを作成", "page.created": "ページを作成", "page.saved": "下書きを保存", "page.published": "ページを公開", "page.restored": "版を下書きに戻す", "page.updated": "ページ情報を更新", "page.visibility": "公開範囲を更新" };
   return {
     publicationStatus: registration.published_page_count > 0 ? "published" : "unpublished",
-    publishedUrl: registration.published_path ? managedPageUrl(origin, registration.slug, registration.published_path, registration.public_domain) : null,
+    publishedUrl: registration.published_path ? managedPageUrl(origin, registration.slug, registration.published_path, registration.public_domain, registration.public_path_prefix ?? "") : null,
     lastPublishedAt: registration.last_published_at === null ? null : new Date(registration.last_published_at * 1000).toISOString(),
     publishedPageCount: registration.published_page_count,
     assetBytes: null,

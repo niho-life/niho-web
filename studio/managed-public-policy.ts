@@ -195,7 +195,8 @@ export function layoutImageSizes(style: NodeStyle | undefined): string {
 }
 
 export function planManagedPublicRender(document: PageDocument, policy: ManagedPublicPolicy, parentOrigin: string, embeds: readonly PublishedEmbed[],
-  assetManifest: readonly CmsPublicAsset[] | PublicAssetLookup = [], studioImageOrigin?: string, imageDimensions: PublicImageDimensions = new Map()) {
+  assetManifest: readonly CmsPublicAsset[] | PublicAssetLookup = [], studioImageOrigin?: string, imageDimensions: PublicImageDimensions = new Map(),
+  pathPrefix = "") {
   const frames = new Set<string>(), images = new Set<string>(), media = new Set<string>();
   let presentation = false, managedEmbed = false;
   let prioritizedImage = false;
@@ -235,7 +236,7 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
       }
     }
     if (node.type !== "element") return node;
-    if (node.attrs?.["data-nw-overlay"] !== undefined) presentation = true;
+    if (node.attrs?.["data-nw-overlay"] !== undefined || node.attrs?.["data-nw-cms-search-input"] !== undefined) presentation = true;
     if (node.embed) {
       const origin = frameOrigin(node.embed);
       const needsPresentation = ["lottie", "facebook", "instagram"].includes(node.embed.provider);
@@ -371,8 +372,9 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
     if (target === "video") media.add(source);
     else if (target !== "ogImage") images.add(source);
   }
+  const runtimeUrl = (path: string) => new URL(`${pathPrefix}${path}`, parentOrigin);
   const scriptUrls = [managedEmbed ? publicScriptPaths.nihoEmbeds : null, presentation ? publicScriptPaths.presentation : null]
-    .flatMap((path) => path ? [new URL(path, parentOrigin)] : []);
+    .flatMap((path) => path ? [runtimeUrl(path)] : []);
   const lazyBackgrounds = Object.values(imageHints).some(({ lazyBackground }) => lazyBackground);
   return {
     document: rendered,
@@ -386,7 +388,7 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
     /** 背景画像を遅延読み込みにするときの CSS（公開 CSS に足す）。 */
     css: lazyBackgrounds ? LAZY_BACKGROUND_CSS : "",
     head: (measurementId: string | null, fontSources?: readonly string[], styleSources?: readonly string[], forms = false) => managedPublicHead({
-      measurementId, scriptUrls: forms && publicScriptPaths.forms ? [...scriptUrls, new URL(publicScriptPaths.forms, parentOrigin)] : scriptUrls, frameSources: frames, imageSources: images, mediaSources: media, ...(fontSources ? { fontSources } : {}),
+      measurementId, scriptUrls: forms && publicScriptPaths.forms ? [...scriptUrls, runtimeUrl(publicScriptPaths.forms)] : scriptUrls, frameSources: frames, imageSources: images, mediaSources: media, ...(fontSources ? { fontSources } : {}),
       ...(styleSources ? { styleSources } : {}),
       inlineStyles: true, resolveEmbed: managedEmbed, lazyBackgrounds, forms
     })

@@ -143,6 +143,11 @@ async function fixture(t, { cms = false, restore, restoredObjects = [] } = {}) {
         delete faults.beforePublicationBatch;
         hook(statements);
       }
+      if (faults.beforePublicDomainBatch && statements[0]?.query.includes("NOT EXISTS (SELECT 1 FROM managed_site_hosts")) {
+        const hook = faults.beforePublicDomainBatch;
+        delete faults.beforePublicDomainBatch;
+        hook(statements);
+      }
       if (faults.revokePublishGrant && statements[0]?.query.includes("INSERT INTO managed_site_audit")) {
         sqlite.prepare("DELETE FROM studio_cli_grants WHERE client_id = ? AND capability = 'pages.publish'").run(SERVICE_CLIENT);
         delete faults.revokePublishGrant;
@@ -898,7 +903,7 @@ testWithD1("Studio CLI shares public delivery settings, separate versions and ow
   grant.run(SERVICE_CLIENT, site.projectId, site.siteId, "site.settings.read", OWNER);
   const initial = await body(await send("GET", endpoint + ".read", undefined, machine), 200);
   const next = {
-    domain: { ...initial.domain, hostname: "custom.example.test", noindex: false },
+    domain: { ...initial.domain, hostname: "custom.example.test", pathPrefix: "/guides", noindex: false },
     origins: { ...initial.origins, frameOrigins: ["https://niho.life"], resourceOrigins: ["https://media.example.test"] }
   };
   assert.equal((await send("PUT", endpoint + ".save", next, machine)).status, 403);
@@ -907,7 +912,7 @@ testWithD1("Studio CLI shares public delivery settings, separate versions and ow
   assert.notEqual(saved.domain.version, initial.domain.version);
   assert.notEqual(saved.origins.version, initial.origins.version);
   const guiDomain = await body(await send("GET", api + "/public-domain", undefined, {}), 200);
-  assert.deepEqual(guiDomain, { domain: saved.domain.hostname, noindex: false, version: saved.domain.version });
+  assert.deepEqual(guiDomain, { domain: saved.domain.hostname, pathPrefix: "/guides", noindex: false, version: saved.domain.version });
   const guiOrigins = await body(await send("GET", api + "/public-settings", undefined, {}), 200);
   assert.equal(guiOrigins.version, saved.origins.version);
   assert.deepEqual(guiOrigins.settings.frameOrigins, saved.origins.frameOrigins);
@@ -1199,6 +1204,205 @@ testWithD1("an indexed custom domain keeps the shared origin copy out of search"
   assert.equal(copy.headers.get("X-Robots-Tag"), "noindex, nofollow");
   assert.match(await copy.text(), /<link rel="canonical" href="https:\/\/indexed\.example\.test\/">/u);
   assert.equal((await publicFetch(PUBLIC_ORIGIN + "/s/indexed-domain/robots.txt")).headers.get("X-Robots-Tag"), "noindex, nofollow");
+});
+
+testWithD1("a custom domain path prefix scopes publication URLs, assets, runtimes, and host ownership", async (t) => {
+  const h = await fixture(t);
+  const publicFetch = (url, init = {}) => publishedSiteRequest(new Request(url, { ...init, headers: { "Cache-Control": "no-cache", ...(init.headers ?? {}) } }), h.env);
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Guides", slug: "guides-site", locale: "ja" }), 201);
+  const api = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`, domainPath = api + "/public-domain";
+  const initial = await body(await h.send(MANAGEMENT_ORIGIN, "GET", domainPath), 200);
+  assert.equal(initial.pathPrefix, "");
+  for (const pathPrefix of ["/", "guides", "/guides/", "/guides//faq", "/guides/../faq", "/guides?draft=1", "/guides#top", "/guides%2Ffaq", "/s/guides-site", "/cdn-cgi/access"]) {
+    assert.equal((await h.send(MANAGEMENT_ORIGIN, "POST", domainPath, { expectedVersion: initial.version, domain: "docs.example.test", pathPrefix, noindex: false })).status, 422, pathPrefix);
+  }
+  const savedDomain = await body(await h.send(MANAGEMENT_ORIGIN, "POST", domainPath, {
+    expectedVersion: initial.version, domain: "docs.example.test", pathPrefix: "/guides", noindex: false
+  }), 200);
+  assert.deepEqual({ domain: savedDomain.domain, pathPrefix: savedDomain.pathPrefix, noindex: savedDomain.noindex },
+    { domain: "docs.example.test", pathPrefix: "/guides", noindex: false });
+
+  const snapshot = await body(await h.send(MANAGEMENT_ORIGIN, "GET", api + "/home"), 200);
+  snapshot.document.body[0].children.push(
+    { type: "element", id: "guide-link", tag: "a", attrs: { href: "/about?q=one#part" }, children: [{ type: "text", text: "About" }] },
+    { type: "element", id: "public-absolute", tag: "a", attrs: { href: "https://docs.example.test/guides/existing" }, children: [{ type: "text", text: "Existing" }] },
+    { type: "element", id: "logical-prefix-segment", tag: "a", attrs: { href: "/guides/chapter" }, children: [{ type: "text", text: "Chapter" }] },
+    { type: "element", id: "guide-image", tag: "img", attrs: { src: "/media/guide.webp", alt: "Guide" }, children: [] },
+    { type: "element", id: "guide-loop", tag: "div", interaction: { type: "loop-box", speed: 20, pauseOnHover: true },
+      children: [{ type: "element", id: "guide-loop-text", tag: "p", children: [{ type: "text", text: "Guide loop" }] }] }
+  );
+  await body(await h.send(MANAGEMENT_ORIGIN, "PUT", api + "/home/draft", { expectedVersion: snapshot.version, document: snapshot.document }), 200);
+  const redirects = await body(await h.send(MANAGEMENT_ORIGIN, "GET", api + "/redirects"), 200);
+  await body(await h.send(MANAGEMENT_ORIGIN, "PUT", api + "/redirects", {
+    expectedVersion: redirects.version, redirects: [{ locale: "ja", fromPath: "/old-guides", toPath: "/" }]
+  }), 200);
+  await publishSite(h.send, site.siteId);
+
+  const missingSlash = await publicFetch("https://docs.example.test/guides?q=one#part", { redirect: "manual" });
+  assert.equal(missingSlash.status, 301);
+  assert.equal(missingSlash.headers.get("Location"), "https://docs.example.test/guides/?q=one#part");
+  const response = await publicFetch("https://docs.example.test/guides/");
+  const html = await response.text();
+  assert.equal(response.status, 200);
+  assert.match(html, /<link rel="canonical" href="https:\/\/docs\.example\.test\/guides\/">/u);
+  assert.match(html, /href="\/guides\/about\?q=one#part"/u);
+  assert.match(html, /href="https:\/\/docs\.example\.test\/guides\/existing"/u, "a complete public URL remains absolute");
+  assert.match(html, /href="\/guides\/guides\/chapter"/u, "a logical page may share a segment with the site's publication prefix");
+  assert.match(html, /src="\/guides\/media\/guide\.webp"/u);
+  assert.ok(html.includes(`<script type="module" src="/guides${PUBLIC_PRESENTATION_SCRIPT}"></script>`));
+  assert.match(html, /https:\/\/docs\.example\.test\/guides\/#website/u);
+  assert.equal((await publicFetch(`https://docs.example.test/guides${PUBLIC_PRESENTATION_SCRIPT}`)).status, 200);
+  assert.equal((await publicFetch("https://docs.example.test/")).status, 404);
+  assert.equal((await publicFetch("https://docs.example.test/guides/missing")).status, 404);
+  const sitemap = await (await publicFetch("https://docs.example.test/guides/sitemap.xml")).text();
+  assert.match(sitemap, /https:\/\/docs\.example\.test\/guides\//u);
+  const shared = await publicFetch(PUBLIC_ORIGIN + "/s/guides-site/");
+  assert.equal(shared.headers.get("X-Robots-Tag"), "noindex, nofollow");
+  assert.match(await shared.text(), /<link rel="canonical" href="https:\/\/docs\.example\.test\/guides\/">/u);
+  const sharedSitemap = await publicFetch(PUBLIC_ORIGIN + "/s/guides-site/sitemap.xml");
+  assert.equal(sharedSitemap.headers.get("X-Robots-Tag"), "noindex, nofollow");
+  assert.doesNotMatch(await sharedSitemap.text(), /docs\.example\.test/u, "ordinary alias discovery stays empty");
+
+  const transfer = (path, init = {}) => publicFetch(PUBLIC_ORIGIN + `/s/guides-site${path}`, {
+    ...init, headers: { "X-Niho-Public-Base": "https://docs.example.test/guides", ...(init.headers ?? {}) }
+  });
+  const transferredHome = await transfer("/");
+  assert.equal(transferredHome.status, 200);
+  assert.equal(transferredHome.headers.get("X-Niho-Public-Base"), "https://docs.example.test/guides");
+  assert.match(transferredHome.headers.get("Vary"), /X-Niho-Public-Base/iu);
+  assert.equal(transferredHome.headers.get("X-Robots-Tag"), null, "verified transfer uses the primary host policy, not alias noindex");
+  assert.equal(transferredHome.headers.get("Content-Security-Policy"), response.headers.get("Content-Security-Policy"));
+  assert.match(await transferredHome.text(), /<link rel="canonical" href="https:\/\/docs\.example\.test\/guides\/">/u);
+  const transferredRuntime = await transfer(PUBLIC_PRESENTATION_SCRIPT);
+  assert.equal(transferredRuntime.status, 200);
+  assert.equal(transferredRuntime.headers.get("X-Niho-Public-Base"), "https://docs.example.test/guides");
+  const transferredSitemap = await transfer("/sitemap.xml");
+  assert.match(await transferredSitemap.text(), /https:\/\/docs\.example\.test\/guides\//u, "verified transfer serves the full canonical sitemap");
+  const transferredRedirect = await transfer("/old-guides?from=proxy", { redirect: "manual" });
+  assert.equal(transferredRedirect.status, 301);
+  assert.equal(transferredRedirect.headers.get("Location"), "https://docs.example.test/guides/?from=proxy");
+  const transferredMissing = await transfer("/missing");
+  assert.equal(transferredMissing.status, 404);
+  assert.equal(transferredMissing.headers.get("X-Niho-Public-Base"), "https://docs.example.test/guides");
+  assert.equal((await transfer("/", { method: "HEAD" })).status, 200);
+  assert.equal((await transfer("/", { method: "POST" })).status, 405);
+  assert.equal((await publicFetch("https://preview.sites.example/s/guides-site/", { headers: { "X-Niho-Public-Base": "https://docs.example.test/guides" } })).status, 403);
+  for (const base of ["https://docs.example.test/guides/", "https://docs.example.test/guides?x=1", "https://docs.example.test/guides%2Fchild",
+    "https://docs.example.test/guides/child", `${PUBLIC_ORIGIN}/s/guides-site`]) {
+    assert.equal((await publicFetch(PUBLIC_ORIGIN + "/s/guides-site/", { headers: { "X-Niho-Public-Base": base } })).status, 403, base);
+  }
+
+  const pageNoindex = await body(await h.send(MANAGEMENT_ORIGIN, "GET", api + "/home"), 200);
+  await body(await h.send(MANAGEMENT_ORIGIN, "PUT", api + "/home/draft", {
+    expectedVersion: pageNoindex.version, document: { ...pageNoindex.document, meta: { ...pageNoindex.document.meta, noindex: true } }
+  }), 200);
+  await publishSite(h.send, site.siteId);
+  assert.equal((await transfer("/")).headers.get("X-Robots-Tag"), "noindex, nofollow", "page noindex survives canonical transfer");
+  const pageIndex = await body(await h.send(MANAGEMENT_ORIGIN, "GET", api + "/home"), 200);
+  await body(await h.send(MANAGEMENT_ORIGIN, "PUT", api + "/home/draft", {
+    expectedVersion: pageIndex.version, document: { ...pageIndex.document, meta: { ...pageIndex.document.meta, noindex: false } }
+  }), 200);
+  const seo = await body(await h.send(MANAGEMENT_ORIGIN, "GET", api + "/seo-settings"), 200);
+  const noindexSeo = await body(await h.send(MANAGEMENT_ORIGIN, "POST", api + "/seo-settings", {
+    expectedVersion: seo.version, settings: { ...seo.settings, robotsPolicy: "noindex" }
+  }), 200);
+  await publishSite(h.send, site.siteId);
+  assert.equal((await transfer("/")).headers.get("X-Robots-Tag"), "noindex, nofollow", "site noindex survives canonical transfer");
+  assert.doesNotMatch(await (await transfer("/sitemap.xml")).text(), /docs\.example\.test/u);
+  await body(await h.send(MANAGEMENT_ORIGIN, "POST", api + "/seo-settings", {
+    expectedVersion: noindexSeo.version, settings: { ...noindexSeo.settings, robotsPolicy: "index" }
+  }), 200);
+  await publishSite(h.send, site.siteId);
+  const hostSettings = await body(await h.send(MANAGEMENT_ORIGIN, "GET", domainPath), 200);
+  const hostNoindex = await body(await h.send(MANAGEMENT_ORIGIN, "POST", domainPath, {
+    expectedVersion: hostSettings.version, domain: "docs.example.test", pathPrefix: "/guides", noindex: true
+  }), 200);
+  assert.equal((await transfer("/")).headers.get("X-Robots-Tag"), "noindex, nofollow", "launch-time primary host noindex survives canonical transfer");
+  await body(await h.send(MANAGEMENT_ORIGIN, "POST", domainPath, {
+    expectedVersion: hostNoindex.version, domain: "docs.example.test", pathPrefix: "/guides", noindex: false
+  }), 200);
+
+  const other = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Other guides", slug: "other-guides", locale: "ja" }), 201);
+  const otherPath = `/api/projects/${other.projectId}/sites/${other.siteId}/editor/public-domain`;
+  const otherInitial = await body(await h.send(MANAGEMENT_ORIGIN, "GET", otherPath), 200);
+  for (const pathPrefix of ["", "/guides", "/guides/faq"]) {
+    assert.equal((await h.send(MANAGEMENT_ORIGIN, "POST", otherPath, { expectedVersion: otherInitial.version, domain: "docs.example.test", pathPrefix, noindex: true })).status, 409, pathPrefix);
+  }
+  const sibling = await body(await h.send(MANAGEMENT_ORIGIN, "POST", otherPath, {
+    expectedVersion: otherInitial.version, domain: "docs.example.test", pathPrefix: "/help", noindex: true
+  }), 200);
+  assert.equal(sibling.pathPrefix, "/help");
+
+  const underscore = await body(await h.send(MANAGEMENT_ORIGIN, "POST", otherPath, {
+    expectedVersion: sibling.version, domain: "docs.example.test", pathPrefix: "/guide_one", noindex: true
+  }), 200);
+  const third = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Literal underscore", slug: "literal-underscore", locale: "ja" }), 201);
+  const thirdPath = `/api/projects/${third.projectId}/sites/${third.siteId}/editor/public-domain`;
+  const thirdInitial = await body(await h.send(MANAGEMENT_ORIGIN, "GET", thirdPath), 200);
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "POST", thirdPath, {
+    expectedVersion: thirdInitial.version, domain: "docs.example.test", pathPrefix: "/guide-one", noindex: true
+  })).status, 200, "underscore is compared literally, not as a LIKE wildcard");
+  assert.equal((await publicFetch(PUBLIC_ORIGIN + "/s/other-guides/", {
+    headers: { "X-Niho-Public-Base": "https://docs.example.test/guides" }
+  })).status, 403, "a foreign shared alias cannot claim the canonical base");
+
+  const beforeMismatch = await body(await h.send(MANAGEMENT_ORIGIN, "GET", domainPath), 200);
+  await body(await h.send(MANAGEMENT_ORIGIN, "POST", domainPath, {
+    expectedVersion: beforeMismatch.version, domain: "changed.example.test", pathPrefix: "/guides", noindex: false
+  }), 200);
+  assert.equal((await publicFetch(PUBLIC_ORIGIN + "/s/guides-site/", {
+    headers: { "X-Niho-Public-Base": "https://changed.example.test/guides" }
+  })).status, 503, "a registered base is unavailable until the manifest is published for that exact base");
+});
+
+testWithD1("older public domain editors preserve the same host prefix unless root is explicit", async (t) => {
+  const h = await fixture(t);
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Legacy editor", slug: "legacy-editor", locale: "ja" }), 201);
+  const path = `/api/projects/${site.projectId}/sites/${site.siteId}/editor/public-domain`;
+  let saved = await body(await h.send(MANAGEMENT_ORIGIN, "GET", path), 200);
+  const save = async (domain, extra = {}) => {
+    saved = await body(await h.send(MANAGEMENT_ORIGIN, "POST", path, { expectedVersion: saved.version, domain, noindex: false, ...extra }), 200);
+    return saved.pathPrefix;
+  };
+  assert.equal(await save("docs.example.test", { pathPrefix: "/guides" }), "/guides");
+  assert.equal(await save("docs.example.test"), "/guides", "an old GUI changing noindex retains its scope");
+  for (const capability of ["site.settings.read", "site.settings.write"]) {
+    h.sqlite.prepare("INSERT INTO studio_cli_grants (client_id, project_id, site_id, capability, delegated_by_subject) VALUES (?, ?, ?, ?, ?)")
+      .run(SERVICE_CLIENT, site.projectId, site.siteId, capability, OWNER);
+  }
+  const cliSaved = await body(await h.fetch(`${MANAGEMENT_ORIGIN}/api/edit/v2/sites/${site.siteId}/operations/site.public.save`, {
+    method: "PUT", headers: { "Content-Type": "application/json", "Cf-Access-Jwt-Assertion": h.serviceToken, "User-Agent": "niho-edit/0.1.0" },
+    body: JSON.stringify({ domain: { hostname: saved.domain, version: saved.version, noindex: true } })
+  }), 200);
+  assert.equal(cliSaved.domain.pathPrefix, "/guides", "older CLI domain snapshots also preserve the prefix");
+  saved = await body(await h.send(MANAGEMENT_ORIGIN, "GET", path), 200);
+  assert.equal(await save("docs.example.test", { pathPrefix: "" }), "", "root is an explicit edit");
+  await save("docs.example.test", { pathPrefix: "/guides" });
+  assert.equal(await save("other.example.test"), "", "a different hostname defaults to root");
+  assert.equal(await save(null), "");
+});
+
+testWithD1("public domain overlap admission is atomic when a competing prefix is registered after the precheck", async (t) => {
+  const h = await fixture(t);
+  const first = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "First", slug: "atomic-first", locale: "ja" }), 201);
+  const second = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Second", slug: "atomic-second", locale: "ja" }), 201);
+  const firstPath = `/api/projects/${first.projectId}/sites/${first.siteId}/editor/public-domain`;
+  const firstInitial = await body(await h.send(MANAGEMENT_ORIGIN, "GET", firstPath), 200);
+  const hostsBefore = h.sqlite.prepare("SELECT hostname, path_prefix, noindex, is_primary FROM managed_site_hosts WHERE site_id = ? ORDER BY hostname, path_prefix")
+    .all(first.siteId).map((row) => ({ ...row }));
+  h.faults.beforePublicDomainBatch = () => h.sqlite.prepare(
+    "INSERT INTO managed_site_hosts (hostname, path_prefix, site_id, noindex, is_primary) VALUES (?, ?, ?, 1, 0)"
+  ).run("atomic.example.test", "/guides", second.siteId);
+  const raced = await body(await h.send(MANAGEMENT_ORIGIN, "POST", firstPath, {
+    expectedVersion: firstInitial.version, domain: "atomic.example.test", pathPrefix: "", noindex: false
+  }), 409);
+  assert.deepEqual(raced, { error: "domain_taken" });
+  const after = await body(await h.send(MANAGEMENT_ORIGIN, "GET", firstPath), 200);
+  assert.deepEqual(after, firstInitial, "the losing batch does not change the domain version or primary host");
+  assert.equal(h.sqlite.prepare("SELECT count(*) AS count FROM managed_site_hosts WHERE hostname = ? AND site_id = ?")
+    .get("atomic.example.test", first.siteId).count, 0, "the guarded INSERT is also skipped");
+  assert.deepEqual(h.sqlite.prepare("SELECT hostname, path_prefix, noindex, is_primary FROM managed_site_hosts WHERE site_id = ? ORDER BY hostname, path_prefix")
+    .all(first.siteId).map((row) => ({ ...row })), hostsBefore);
 });
 
 testWithD1("custom domain serves a noindex root page with its private NIHO embed and GA4 tag", async (t) => {
@@ -5062,7 +5266,7 @@ testWithD1("Studio CMS list filtered by a multiple reference shows only matching
   const one = await create("Only A", "only-a", [tagA.itemId]), two = await create("Only B", "only-b", [tagB.itemId]), both = await create("A and B", "a-and-b", [tagB.itemId, tagA.itemId]);
   const all = [tagA, tagB, one, two, both];
   await site.read("cms.release.apply", await releasePlan(site, schemaRevision, null, all));
-  const element = (id, tag, children) => ({ type: "element", id, tag, children });
+  const element = (id, tag, children, attrs) => ({ type: "element", id, tag, ...(attrs ? { attrs } : {}), children });
   const home = await body(await browser("GET", "/home"), 200);
   const cmsBindings = { schemaVersion: 1, siteId: site.siteId, pageId: "home", locale: "ja", lists: [{ templateNodeId: "post-item", collectionId: "posts", limit: 25,
     filter: { fieldId: "topics", includes: tagA.itemId }, fields: [{ nodeId: "post-title", fieldId: "title", target: "text" }] }] };
@@ -5098,13 +5302,18 @@ async function cmsChangedFixture(t, slug) {
   const first = await saveDraft(site, await createDraft(site, schemaRevision), "First post", "first");
   const second = await saveDraft(site, await createDraft(site, schemaRevision), "Second post", "second");
   await site.read("cms.release.apply", await releasePlan(site, schemaRevision, null, [first, second]));
-  const element = (id, tag, children) => ({ type: "element", id, tag, children });
+  const element = (id, tag, children, attrs) => ({ type: "element", id, tag, ...(attrs ? { attrs } : {}), children });
   const text = (value) => [{ type: "text", text: value }];
   const home = await body(await browser("GET", "/home"), 200);
   const cmsBindings = { schemaVersion: 1, siteId: site.siteId, pageId: "home", locale: "ja", lists: [{ templateNodeId: "post-item", collectionId: "posts", limit: 6,
+    search: { inputNodeId: "post-search", statusNodeId: "post-search-status", emptyNodeId: "post-search-empty", fieldIds: ["title"] },
     fields: [{ nodeId: "post-title", fieldId: "title", target: "text" }] }] };
   await body(await browser("PUT", "/home/draft", { expectedVersion: home.version, cmsBindings,
-    document: { ...home.document, body: [element("post-item", "article", [element("post-title", "h2", text("Placeholder"))])] } }), 200);
+    document: { ...home.document, body: [
+      element("post-search", "input", [], { type: "search", name: "post-search", "aria-label": "検索" }),
+      element("post-search-status", "p", text("件数")), element("post-search-empty", "p", text("該当する項目はありません。")),
+      element("post-item", "article", [element("post-title", "h2", text("Placeholder"))])
+    ] } }), 200);
   const { page: notes } = await pageChange(browser, { action: "create", siteId: site.siteId, locale: "ja", title: "Notes", path: "/notes" });
   const heading = async (text) => {
     const page = await body(await admin("GET", `pages.read/${notes.pageId}?locale=ja`), 200);
@@ -5122,7 +5331,10 @@ async function cmsChangedFixture(t, slug) {
 testWithD1("the site publication leaves CMS drafts out, and CMS items publish one by one", async (t) => {
   const f = await cmsChangedFixture(t, "cms-changed");
   const { h, site, schemaRevision, lookup } = f;
-  assert.match(await (await lookup("/")).text(), /First post[\s\S]*Second post|Second post[\s\S]*First post/u);
+  const initialList = await (await lookup("/")).text();
+  assert.match(initialList, /First post[\s\S]*Second post|Second post[\s\S]*First post/u);
+  assert.match(initialList, /data-nw-cms-search-text="First post"/u);
+  assert.ok(initialList.includes(`/s/cms-changed${PUBLIC_PRESENTATION_SCRIPT}`), "the searchable list uses the existing hashed presentation runtime");
   assert.deepEqual((await f.changes()).changes, []);
 
   const { page: detailPage } = await pageChange(f.browser, {
@@ -5151,7 +5363,9 @@ testWithD1("the site publication leaves CMS drafts out, and CMS items publish on
   assert.equal(sitePublished.status, "released", JSON.stringify(sitePublished));
   assert.match(await (await lookup("/notes")).text(), /Notes draft/u);
   assert.equal((await site.read("cms.release.current")).snapshot.releaseId, before, "the site publication leaves CMS drafts out");
-  assert.doesNotMatch(await (await lookup("/")).text(), /Third post|First post v2/u);
+  const draftList = await (await lookup("/")).text();
+  assert.doesNotMatch(draftList, /Third post|First post v2/u);
+  assert.doesNotMatch(draftList, /data-nw-cms-search-text="(?:Third post|First post v2)"/u, "draft values stay out of the search text too");
   assert.equal((await lookup("/articles/third")).status, 404);
 
   const releasesBefore = (await f.history()).releases.length, ledgerBefore = f.releases();
@@ -5177,6 +5391,7 @@ testWithD1("the site publication leaves CMS drafts out, and CMS items publish on
   assert.equal(manifest().routes.some(({ pageId, path }) => pageId === detailPage.pageId && path === "/articles/second-moved"), true);
   const list = await (await lookup("/")).text();
   for (const title of ["First post v2", "Second post moved", "Third post"]) assert.match(list, new RegExp(title, "u"));
+  for (const title of ["First post v2", "Second post moved", "Third post"]) assert.match(list, new RegExp(`data-nw-cms-search-text="${title}"`, "u"));
   assert.match(await (await lookup("/notes")).text(), /Notes draft/u);
   const moved = await lookup("/cms/posts/second", { redirect: "manual" });
   assert.equal(moved.status, 301);

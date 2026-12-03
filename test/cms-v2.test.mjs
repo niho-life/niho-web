@@ -10,12 +10,13 @@ import {
   planCmsSchedule, removeCmsItem, parseCmsPageBindings, resolveCmsPageBindings, restoreCmsItem, revalidateCmsRelease, cmsPageBindingProblems,
 } from "@niho/web/cms-v2";
 import { assetKey } from "@niho/web/assets";
-import { parsePageDocument } from "@niho/web/core";
+import { initializeSitePresentation, parsePageDocument } from "@niho/web/core";
 import { renderPageToHtml } from "@niho/web/server";
 import { parseCollectionSchemaResult } from "@niho/web/collection-model";
 import { pageCmsBindingsSchema } from "../dist/editing-page-operations.js";
 import { circlesDefinition, postsDefinition, tagsDefinition } from "./collection-fixtures.mjs";
 import { cmsDetailArticle } from "../dist/cms-page-bindings.js";
+import { renderManagedPageBody } from "../dist/managed-page-body.js";
 
 const siteId = "demo-site", locale = "ja", now = "2026-11-26T10:00:00Z", later = "2026-11-26T12:00:00Z";
 const owner = { siteId, actorId: "owner-fake" }, editor = { siteId, actorId: "editor-fake" };
@@ -179,6 +180,79 @@ test("CMS page projection filters single selects and resolves only approved asse
   const invalid = structuredClone(bindings);
   invalid.lists[0].fields[0].fieldId = "field-missing";
   assert.throws(() => resolveCmsPageBindings(page, invalid, { schema: model, items: [article] }), /フィールド/u);
+});
+
+test("CMS list search projects release-only text and filters each SSR list with q without weakening no-JS output", () => {
+  const model = schema(), pageId = "searchable-guides";
+  const item = (id, values) => parseCmsItemRevision({ ...post, itemId: id, siteId, schemaRevision: model.schemaRevision, revision: "rev-" + id,
+    values: { "field-title": id, "field-slug": id, ...values } }, model);
+  const items = [
+    item("guide", { "field-title": "ＧＵＩＤＥ 入門", "field-summary": "最初の手引き", "field-keywords": ["alias", "start"], "field-kind": ["news"],
+      "field-body": "<p>安全な本文</p>" }),
+    item("other", { "field-title": "別の質問", "field-summary": "短い回答", "field-keywords": ["other"], "field-kind": ["report"],
+      "field-body": "<p>&lt;script&gt; \"quote\"</p>" }),
+    ...Array.from({ length: 27 }, (_, index) => item(`article-${index + 3}`, { "field-title": `記事 ${index + 3}`, "field-summary": "通常の記事" })),
+    item("article-30", { "field-title": "30件目の末尾", "field-summary": "末尾一致" })
+  ];
+  const controls = (suffix) => [
+    { type: "element", tag: "input", id: `search-${suffix}`, attrs: { type: "search", name: `search-${suffix}`, "aria-label": "検索" }, children: [] },
+    { type: "element", tag: "p", id: `status-${suffix}`, children: [{ type: "text", text: "件数" }] },
+    { type: "element", tag: "p", id: `empty-${suffix}`, children: [{ type: "text", text: "該当する項目はありません。" }] },
+    { type: "element", tag: "article", id: `card-${suffix}`, style: { base: { display: "flex" } }, children: [
+      { type: "element", tag: "h2", id: `title-${suffix}`, children: [{ type: "text", text: "Title" }] }
+    ] }
+  ];
+  const page = parsePageDocument({ schemaVersion: 1, siteId, pageId, locale, revision: 1, title: "Guides", tokens: {}, body: [...controls("a"), ...controls("b"), ...controls("zero")] });
+  const list = (suffix, extra = {}) => ({ templateNodeId: `card-${suffix}`, collectionId: "posts", limit: 100,
+    search: { inputNodeId: `search-${suffix}`, statusNodeId: `status-${suffix}`, emptyNodeId: `empty-${suffix}`,
+      fieldIds: ["field-title", "field-summary", "field-keywords", "field-kind", "field-body"] },
+    fields: [{ nodeId: `title-${suffix}`, target: "text", fieldId: "field-title" }], ...extra });
+  const bindings = { schemaVersion: 1, siteId, pageId, locale, lists: [list("a", { limit: 1 }), list("b"), list("zero", { filter: { fieldId: "field-title", equals: "missing" } })] };
+  const projected = resolveCmsPageBindings(page, bindings, { schema: model, items }, { richTextText: (value) => value.replace(/<[^>]+>/gu, "") });
+  const firstInput = projected.body.find(({ id }) => id === "search-a");
+  assert.equal(firstInput.attrs.disabled, true, "the no-JS input stays disabled");
+  assert.equal(projected.body.filter((node) => node.attrs?.["data-nw-cms-search-item"] === "card-a").length, 30, "SSR keeps all 30 released items");
+  const html = renderManagedPageBody(projected, { blocks: {} });
+  assert.match(html, /data-nw-cms-search-text="[^"]*&amp;lt;script&amp;gt;[^"]*&quot;/u, "generated search text is attribute-escaped");
+  assert.doesNotMatch(html, /data-nw-cms-search-text="[^"]*<script/u);
+  const dom = new JSDOM(`<!doctype html><html lang="ja"><body>${html}</body></html>`, { url: "https://example.com/guides?q=guide%20%E3%81%8A%E7%9F%A5%E3%82%89%E3%81%9B" });
+  const document = dom.window.document, inputs = [...document.querySelectorAll("input[type=search]")];
+  assert.equal(document.querySelectorAll("[data-nw-cms-search-item][hidden]").length, 0, "without the runtime the full SSR lists remain visible");
+  const cleanup = initializeSitePresentation(document);
+  assert.equal(inputs[0].disabled, false);
+  assert.equal(dom.window.getComputedStyle(document.querySelector('[data-nw-cms-search-item="card-a"][hidden]')).display, "none", "author display styles cannot reveal a filtered item");
+  assert.equal(document.querySelectorAll('[data-nw-cms-search-item="card-a"]:not([hidden])').length, 1, "NFKC, case and AND terms match title plus select label");
+  assert.equal(document.querySelector('[data-nw-cms-search-status="card-a"]').textContent, "1件");
+  assert.equal(document.querySelector('[data-nw-cms-search-status="card-zero"]').textContent, "0件", "an empty SSR result still initializes its live status");
+  assert.equal(document.querySelector('[data-nw-cms-search-empty="card-zero"]').hidden, false);
+  inputs[0].value = "末尾一致";
+  inputs[0].dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  assert.equal(document.querySelectorAll('[data-nw-cms-search-item="card-a"]:not([hidden])').length, 1);
+  assert.match(document.querySelector('[data-nw-cms-search-item="card-a"]:not([hidden])').textContent, /30件目/u, "the 30th item remains searchable");
+  inputs[0].value = "news";
+  inputs[0].dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  assert.equal(document.querySelectorAll('[data-nw-cms-search-item="card-a"]:not([hidden])').length, 0, "select IDs are not public search terms");
+  inputs[0].value = "見つからない";
+  inputs[0].dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  assert.equal(document.querySelector('[data-nw-cms-search-empty="card-a"]').hidden, false);
+  assert.equal(document.querySelectorAll('[data-nw-cms-search-item="card-b"]:not([hidden])').length, 1, "a second list keeps its own DOM scope");
+  assert.equal(dom.window.location.search, "?q=%E8%A6%8B%E3%81%A4%E3%81%8B%E3%82%89%E3%81%AA%E3%81%84");
+  cleanup();
+  assert.equal(inputs[0].disabled, true);
+  assert.equal(document.querySelectorAll("[data-nw-cms-search-item][hidden]").length, 0);
+  dom.window.close();
+
+  assert.throws(() => parseCmsPageBindings({ ...bindings, lists: [{ ...list("a"), more: true }] }, page), /cannot be combined/u);
+  assert.throws(() => resolveCmsPageBindings(page, { ...bindings, lists: [{ ...list("a"), search: { ...list("a").search, fieldIds: ["field-cover"] } }] },
+    { schema: model, items }), /一覧検索に使えません/u);
+  assert.throws(() => resolveCmsPageBindings(page, { ...bindings, lists: [{ ...list("a"), search: { ...list("a").search, inputNodeId: "card-a" } }] },
+    { schema: model, items }), /検索入力/u);
+  assert.throws(() => parseCmsPageBindings({ ...bindings, lists: [list("a"), { ...list("b"), search: { ...list("b").search, inputNodeId: "search-a" } }] }, page), /searchNodes|distinct/u);
+  assert.doesNotThrow(() => parseCmsPageBindings({ ...bindings, lists: [list("a", { limit: 100 })] }, page));
+  assert.throws(() => parseCmsPageBindings({ ...bindings, lists: [{ ...list("a"), limit: 101 }] }, page), /list limit/u);
+  assert.throws(() => parseCmsPageBindings({ ...bindings, lists: [{ ...list("a"), search: undefined, limit: 26 }] }, page), /list limit/u);
+  const tooMany = [...items, ...Array.from({ length: 71 }, (_, index) => item(`overflow-${index}`, { "field-title": `Overflow ${index}` }))];
+  assert.throws(() => resolveCmsPageBindings(page, { ...bindings, lists: [list("a")] }, { schema: model, items: tooMany }), /100件まで/u);
 });
 
 test("CMS image fields fill an empty alt with the item title and keep authored or decorative alt text", () => {
@@ -550,7 +624,9 @@ function schemaAccepts(schema, value) {
   if (schema.type === "string" && (typeof value !== "string" || schema.pattern && !new RegExp(schema.pattern, "u").test(value)
     || schema.minLength !== undefined && value.length < schema.minLength || schema.maxLength !== undefined && value.length > schema.maxLength)) return false;
   if (schema.type === "integer" && (!Number.isInteger(value) || schema.minimum !== undefined && value < schema.minimum || schema.maximum !== undefined && value > schema.maximum)) return false;
-  if (schema.type === "array") return Array.isArray(value) && value.every((entry) => schemaAccepts(schema.items, entry));
+  if (schema.type === "array") return Array.isArray(value) && (schema.minItems === undefined || value.length >= schema.minItems)
+    && (schema.maxItems === undefined || value.length <= schema.maxItems) && (!schema.uniqueItems || new Set(value).size === value.length)
+    && value.every((entry) => schemaAccepts(schema.items, entry));
   if (schema.type === "object") {
     if (!value || typeof value !== "object" || Array.isArray(value) || (schema.required ?? []).some((key) => !(key in value))) return false;
     return Object.entries(value).every(([key, entry]) => schema.properties?.[key] ? schemaAccepts(schema.properties[key], entry)
@@ -559,13 +635,14 @@ function schemaAccepts(schema, value) {
   return true;
 }
 
-test("The pages discovery schema declares reference repeats, date formats and current-item list bindings (#588, #589, #594)", () => {
+test("The pages discovery schema declares reference repeats, list search, date formats and current-item bindings (#588, #589, #594)", () => {
   const bindings = { schemaVersion: 1, siteId: "site", pageId: "page", locale: "ja", lists: [
     { templateNodeId: "story", collectionId: "posts", limit: 4, more: true, filter: { fieldId: "field-related", includes: { current: true } }, excludeCurrent: true,
       fields: [{ nodeId: "date", fieldId: "field-date", target: "text", format: { pattern: "YYYY/MM/DD", timeZone: "Asia/Tokyo" }, hideWhenEmpty: true },
         { nodeId: "link", fieldId: "field-url", target: "link", hideWhenEmpty: "card" }],
       references: [{ templateNodeId: "related-circle", fieldId: "field-related", fields: [{ nodeId: "related-name", fieldId: "field-title", target: "text" }] }] },
-    { templateNodeId: "tag", collectionId: "posts", limit: 4, filter: { fieldId: "field-tags", includes: "tag-1" }, fields: [] }],
+    { templateNodeId: "tag", collectionId: "posts", limit: 100, filter: { fieldId: "field-tags", includes: "tag-1" }, fields: [],
+      search: { inputNodeId: "tag-search", statusNodeId: "tag-status", emptyNodeId: "tag-empty", fieldIds: ["field-title", "field-summary"] } }],
   detail: { collectionId: "circles", slugFieldId: "field-slug", fields: [{ nodeId: "head", fieldId: "field-title", target: "text", hideWhenEmpty: true }],
     references: [{ templateNodeId: "related-post", fieldId: "field-posts", fields: [{ nodeId: "related-post-title", fieldId: "field-title", target: "text" }] }] } };
   assert.equal(schemaAccepts(pageCmsBindingsSchema, bindings), true);
@@ -580,6 +657,11 @@ test("The pages discovery schema declares reference repeats, date formats and cu
   assert.equal(changed((copy) => { copy.detail.filter = { fieldId: "field-type" }; }), false);
   assert.equal(changed((copy) => { copy.lists[0].excludeCurrent = false; }), false);
   assert.equal(changed((copy) => { copy.lists[0].more = false; }), false);
+  assert.equal(changed((copy) => { copy.lists[1].limit = 101; }), false);
+  assert.equal(changed((copy) => { copy.lists[1].limit = 1; }), true);
+  assert.equal(changed((copy) => { copy.lists[1].more = true; }), false);
+  assert.equal(changed((copy) => { delete copy.lists[1].search; copy.lists[1].limit = 26; }), false);
+  assert.equal(changed((copy) => { copy.lists[1].search.fieldIds = []; }), false);
   assert.equal(changed((copy) => { copy.lists[0].filter.includes = { current: false }; }), false);
   assert.equal(changed((copy) => { copy.lists[0].fields[1].format = { pattern: "YYYY/MM/DD" }; }), false, "format is only for text");
   assert.equal(changed((copy) => { copy.lists[0].fields[0].format.pattern = "DD/MM"; }), false);

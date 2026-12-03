@@ -764,7 +764,7 @@ async function directory(env: Env, identity: AccessIdentity): Promise<Response> 
     const publicPage = row.public_origin === null ? null : resolvedPublicPages.get(row.public_origin) ?? null;
     const thumbnailUrl = publicPage?.thumbnailUrl ?? null;
     const managedPublished = registration?.published_path && managedOrigin
-      ? managedPageUrl(managedOrigin, registration.slug, registration.published_path, registration.public_domain) : null;
+      ? managedPageUrl(managedOrigin, registration.slug, registration.published_path, registration.public_domain, registration.public_path_prefix ?? "") : null;
     return {
       project,
       summary: {
@@ -3044,7 +3044,7 @@ async function managedCliPublicSettings(
   request: Request, db: D1Database, actor: ManagedActor, projectId: string, siteId: string, origin: string
 ): Promise<Response> {
   type SettingsPart = "domain" | "origins";
-  type Domain = { domain: string | null; noindex: boolean; version: string };
+  type Domain = { domain: string | null; pathPrefix: string; noindex: boolean; version: string };
   type Origins = { settings: { frameOrigins: string[]; resourceOrigins: string[]; forms?: { notifyEmails: string[] } }; version: string };
   let domainEdit: Record<string, unknown> | undefined;
   let originsEdit: Record<string, unknown> | undefined;
@@ -3062,8 +3062,8 @@ async function managedCliPublicSettings(
       }
       if (domain !== undefined) {
         if (!isRecord(domain) || !isEditingApiVersion(domain.version) || (domain.hostname !== null && typeof domain.hostname !== "string")
-          || typeof domain.noindex !== "boolean") throw new InvalidInputError("invalid domain snapshot");
-        exactKeys(domain, ["hostname", "noindex", "version"]);
+          || typeof domain.noindex !== "boolean" || domain.pathPrefix !== undefined && typeof domain.pathPrefix !== "string") throw new InvalidInputError("invalid domain snapshot");
+        exactKeys(domain, domain.pathPrefix === undefined ? ["hostname", "noindex", "version"] : ["hostname", "pathPrefix", "noindex", "version"]);
         domainEdit = domain;
       }
       if (origins !== undefined) {
@@ -3092,9 +3092,12 @@ async function managedCliPublicSettings(
   if (originsEdit && originsEdit.version !== origins.version) return json({ error: "conflict", part: "origins" }, 409);
   if (formsEdit && formsEdit.version !== origins.version) return json({ error: "conflict", part: "forms" }, 409);
 
+  if (domainEdit && !Object.hasOwn(domainEdit, "pathPrefix")) {
+    domainEdit = { ...domainEdit, pathPrefix: domainEdit.hostname === domain.domain ? domain.pathPrefix : "" };
+  }
   let domainSaved = false;
-  if (domainEdit && (domainEdit.hostname !== domain.domain || domainEdit.noindex !== domain.noindex)) {
-    const response = await run("domain", { domain: domainEdit.hostname, noindex: domainEdit.noindex, expectedVersion: domainEdit.version });
+  if (domainEdit && (domainEdit.hostname !== domain.domain || domainEdit.pathPrefix !== domain.pathPrefix || domainEdit.noindex !== domain.noindex)) {
+    const response = await run("domain", { domain: domainEdit.hostname, pathPrefix: domainEdit.pathPrefix, noindex: domainEdit.noindex, expectedVersion: domainEdit.version });
     if (!response.ok) return response;
     domain = await response.json() as Domain;
     domainSaved = true;
@@ -3120,7 +3123,7 @@ async function managedCliPublicSettings(
     }
   }
   return json({
-    domain: { hostname: domain.domain, noindex: domain.noindex, version: domain.version },
+    domain: { hostname: domain.domain, pathPrefix: domain.pathPrefix, noindex: domain.noindex, version: domain.version },
     origins: { frameOrigins: origins.settings.frameOrigins, resourceOrigins: origins.settings.resourceOrigins, version: origins.version },
     forms: { notifyEmails: origins.settings.forms?.notifyEmails ?? [], version: origins.version }
   });

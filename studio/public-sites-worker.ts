@@ -27,7 +27,7 @@ type PublicEnv = {
   /** 接続元 IP ごとの送信の回数制限（Workers の Rate Limiting binding。任意）。 */
   readonly FORM_RATE_LIMIT?: { limit(options: { key: string }): Promise<{ success: boolean }> };
 };
-type HostRow = { readonly site_id: string; readonly path_prefix: string; readonly noindex: number; readonly slug: string };
+type HostRow = { readonly site_id: string; readonly path_prefix: string; readonly noindex: number; readonly is_primary: number; readonly slug: string };
 type PointerRow = { readonly manifest_key: string | null };
 type CacheWriteContext = { waitUntil(promise: Promise<unknown>): void };
 export type PublishedSiteHost = HostRow & { readonly path: string; readonly missingRootSlash: boolean };
@@ -36,6 +36,7 @@ const LOOKUP_TTL_MS = 5_000;
 const MAX_LOOKUPS = 256;
 const MAX_CACHED_MANIFESTS = 32;
 const EDGE_CACHE_SECONDS = 3600;
+export const PUBLIC_BASE_HEADER = "X-Niho-Public-Base";
 const NOINDEX_DISCOVERY_ETAGS: Readonly<Record<string, string>> = {
   "/sitemap.xml": '"418dbdd4fc8c089c5e66a57636e085689ab9f24e3a9393b6fa7cf854ccb07bac"',
   "/robots.txt": '"16ceb5ee3e0dc13aa9adf31a3ebbe45a1d965b8c2b9f72eaf84e5911e140ed95"',
@@ -75,7 +76,8 @@ function rememberLookup<T>(entries: Lookup<T>, key: string, value: T, startedAt:
 async function publicHosts(db: PublicDatabase, hostname: string): Promise<readonly HostRow[]> {
   // Project のアーカイブと復元を、公開 HTML の cache を読む前に毎回確認する。
   // 主 host でない host（独自ドメインを持つサイトの共有 origin の写しなど）は、検索に出さない。canonical は主 host を指す。
-  const result = await db.prepare(`SELECT host.site_id, host.path_prefix, CASE WHEN host.is_primary = 1 THEN host.noindex ELSE 1 END AS noindex, site.slug
+  const result = await db.prepare(`SELECT host.site_id, host.path_prefix, CASE WHEN host.is_primary = 1 THEN host.noindex ELSE 1 END AS noindex,
+      host.is_primary, site.slug
     FROM managed_site_hosts AS host
     JOIN managed_sites AS site ON site.site_id = host.site_id
     JOIN sites AS registry ON registry.id = host.site_id
@@ -157,6 +159,63 @@ function isConfiguredPreview(url: URL, env: PublicEnv): boolean {
   if (!env.PUBLIC_SITES_PREVIEW_ORIGIN) return false;
   try { return new URL(env.PUBLIC_SITES_PREVIEW_ORIGIN).origin === url.origin; }
   catch { return false; }
+}
+
+function strictPublicBase(value: string | null): { readonly value: string; readonly origin: string; readonly hostname: string; readonly prefix: string } | null {
+  if (!value || value.length > 512) return null;
+  try {
+    const url = new URL(value);
+    const prefix = url.pathname === "/" ? "" : url.pathname;
+    if (url.protocol !== "https:" || url.username || url.password || url.port || url.search || url.hash || prefix.endsWith("/")
+      || prefix.includes("//") || prefix.includes("%") || prefix && !SAFE_PATH.test(prefix)
+      || value !== `${url.origin}${prefix}`) return null;
+    return { value, origin: url.origin, hostname: url.hostname.toLowerCase(), prefix };
+  } catch { return null; }
+}
+
+function publicBaseRejected(status = 403): Response {
+  const headers = noindexHeader(true);
+  headers.set("Cache-Control", "no-store");
+  headers.set("Content-Type", "text/plain; charset=utf-8");
+  return new Response("Public base rejected", { status, headers });
+}
+
+function acknowledgePublicBase(response: Response, value: string): Response {
+  const headers = new Headers(response.headers), vary = headers.get("Vary")?.split(",").map((part) => part.trim()).filter(Boolean) ?? [];
+  headers.set(PUBLIC_BASE_HEADER, value);
+  if (!vary.some((part) => part.toLowerCase() === PUBLIC_BASE_HEADER.toLowerCase())) vary.push(PUBLIC_BASE_HEADER);
+  headers.set("Vary", vary.join(", "));
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
+async function verifiedPublicBaseRequest(request: Request, env: PublicEnv, context: CacheWriteContext | undefined,
+  header: string): Promise<Response> {
+  const sourceUrl = new URL(request.url), configuredOrigin = env.PUBLIC_SITES_ORIGIN ? new URL(env.PUBLIC_SITES_ORIGIN).origin : null;
+  if (request.method !== "GET" && request.method !== "HEAD") return publicBaseRejected(405);
+  if (!configuredOrigin || sourceUrl.origin !== configuredOrigin || sourceUrl.hash || isConfiguredPreview(sourceUrl, env)
+    || /%2f|%5c/iu.test(sourceUrl.pathname)) return publicBaseRejected();
+  const base = strictPublicBase(header);
+  if (!base || isConfiguredPreview(new URL(base.origin), env)) return publicBaseRejected();
+  const source = await resolvePublishedSiteHost(request, env.DB);
+  if (!source || source.path_prefix !== `/s/${source.slug}`) return publicBaseRejected();
+  const primaryHosts = await publicHosts(env.DB, base.hostname);
+  const primary = primaryHosts.find((host) => host.site_id === source.site_id && host.is_primary === 1 && host.path_prefix === base.prefix);
+  if (!primary) return publicBaseRejected();
+  const lookups = publicationLookups(env.DB);
+  const bypassCache = request.headers.get("Cache-Control")?.toLowerCase().split(",").some((value) => value.trim() === "no-cache") ?? false;
+  const pointer = await publishedPointer(env.DB, lookups.pointers, source.site_id, bypassCache);
+  const manifest = pointer ? await publishedManifest(env, lookups, source.site_id, pointer) : null;
+  if (!manifest) return unavailable(primary.noindex === 1);
+  if (manifest.publicBaseUrl !== base.value) return unavailable(primary.noindex === 1);
+  const canonicalUrl = new URL(base.origin);
+  canonicalUrl.pathname = source.missingRootSlash && base.prefix ? base.prefix : `${base.prefix}${source.path}` || "/";
+  canonicalUrl.search = sourceUrl.search;
+  const headers = new Headers(request.headers);
+  headers.delete(PUBLIC_BASE_HEADER);
+  const canonicalRequest = new Request(canonicalUrl, { method: request.method, headers, redirect: request.redirect });
+  const response = await publishedSiteRequest(canonicalRequest, env, context,
+    { ...primary, path: source.path, missingRootSlash: base.prefix ? source.missingRootSlash : false }, base.value);
+  return acknowledgePublicBase(response, base.value);
 }
 
 function resolveSitePath(pathname: string, prefix: string): { readonly path: string; readonly missingRootSlash: boolean } | null {
@@ -424,28 +483,34 @@ async function publishedFormSubmit(request: Request, env: PublicEnv, url: URL, h
   return respond(200, { ok: true, ...(form.completionPath ? { completionPath: form.completionPath } : {}) });
 }
 
+/** Hash-named public runtimes are addressed below the site's registered prefix, then read from the root asset directory. */
+async function publishedRuntime(request: Request, env: PublicEnv, url: URL, path: string): Promise<Response | null> {
+  const runtime = /^\/_niho\/(niho-embeds|presentation|forms)-[a-f0-9]{12}\.js$/u.exec(path);
+  if (!runtime) return null;
+  if (!env.ASSETS || url.search || request.method !== "GET" && request.method !== "HEAD") return notFound(true);
+  try {
+    const assetRequest = new Request(new URL(runtime[0], url.origin), { method: request.method, headers: request.headers });
+    let asset = await env.ASSETS.fetch(assetRequest);
+    const exact = asset.status !== 404;
+    if (!exact) asset = await env.ASSETS.fetch(new Request(new URL(`/_niho/${runtime[1]}.js`, url), { method: request.method, headers: request.headers }));
+    if (asset.status === 404) return notFound(true);
+    if (!asset.ok) return unavailable(true);
+    const headers = noindexHeader(true);
+    headers.set("Content-Type", asset.headers.get("Content-Type") ?? "text/javascript; charset=utf-8");
+    headers.set("Cache-Control", exact ? "public, max-age=31536000, immutable" : "no-cache");
+    return new Response(request.method === "HEAD" ? null : asset.body, { status: asset.status, headers });
+  } catch { return unavailable(true); }
+}
+
 export async function publishedSiteRequest(request: Request, env: PublicEnv, context?: CacheWriteContext,
-  resolvedHost?: PublishedSiteHost): Promise<Response> {
+  resolvedHost?: PublishedSiteHost, expectedPublicBase?: string): Promise<Response> {
   const url = new URL(request.url);
+  const requestedPublicBase = request.headers.get(PUBLIC_BASE_HEADER);
+  if (requestedPublicBase) return verifiedPublicBaseRequest(request, env, context, requestedPublicBase);
   const configuredPreview = isConfiguredPreview(url, env);
   const bypassCache = request.headers.get("Cache-Control")?.toLowerCase().split(",").some((value) => value.trim() === "no-cache") ?? false;
-  const runtime = /^\/_niho\/(niho-embeds|presentation|forms)-[a-f0-9]{12}\.js$/u.exec(url.pathname);
-  if (runtime) {
-    if (!env.ASSETS || url.search || request.method !== "GET" && request.method !== "HEAD") return notFound(true);
-    try {
-      // 配備の後、次の公開までのページは前の版の名前を参照する（#777）。この配備に無い版の名前には、同じ種類の今の版
-      // （build が置く版の無い写し）を返す。名前と中身が一致しないので immutable にしない。
-      let asset = await env.ASSETS.fetch(request);
-      const exact = asset.status !== 404;
-      if (!exact) asset = await env.ASSETS.fetch(new Request(new URL(`/_niho/${runtime[1]}.js`, url), { method: request.method, headers: request.headers }));
-      if (asset.status === 404) return notFound(true);
-      if (!asset.ok) return unavailable(true);
-      const headers = noindexHeader(true);
-      headers.set("Content-Type", asset.headers.get("Content-Type") ?? "text/javascript; charset=utf-8");
-      headers.set("Cache-Control", exact ? "public, max-age=31536000, immutable" : "no-cache");
-      return new Response(request.method === "HEAD" ? null : asset.body, { status: asset.status, headers });
-    } catch { return unavailable(true); }
-  }
+  const rootRuntime = await publishedRuntime(request, env, url, url.pathname);
+  if (rootRuntime) return rootRuntime;
   if (env.PUBLIC_SITES_ORIGIN && url.origin === env.PUBLIC_SITES_ORIGIN) {
     const asset = await servePublicStudioAsset(request, url, env);
     if (asset) return asset;
@@ -470,6 +535,8 @@ export async function publishedSiteRequest(request: Request, env: PublicEnv, con
   }
   let noindex = configuredPreview || selected?.host.noindex === 1 || hosts.length > 0 && hosts.every((host) => host.noindex === 1);
   if (!selected) return notFound(noindex);
+  const scopedRuntime = await publishedRuntime(request, env, url, selected.path);
+  if (scopedRuntime) return scopedRuntime;
   if (selected.path === PUBLIC_FORM_SUBMIT_PATH) return publishedFormSubmit(request, env, url, selected.host, lookups);
   if (request.method !== "GET" && request.method !== "HEAD") return notFound(noindex);
   const { host, path, missingRootSlash } = selected;
@@ -483,6 +550,7 @@ export async function publishedSiteRequest(request: Request, env: PublicEnv, con
     if (!pointer) return notFound(noindex);
     let manifest = await publishedManifest(env, lookups, host.site_id, pointer);
     if (!manifest) return unavailable(noindex);
+    if (expectedPublicBase && manifest.publicBaseUrl !== expectedPublicBase) return unavailable(noindex);
     const discovery = await publishedDiscovery(request, env, path, manifest, noindex);
     if (discovery) return discovery;
     if (path === MANAGED_CURRENT_FONT_STYLESHEET_PATH) return currentFontStylesheet(request, env, host.site_id, manifest.fontStylesheet);
@@ -492,6 +560,7 @@ export async function publishedSiteRequest(request: Request, env: PublicEnv, con
       if (latest && latest !== pointer) {
         pointer = latest;
         manifest = await publishedManifest(env, lookups, host.site_id, pointer) ?? manifest;
+        if (expectedPublicBase && manifest.publicBaseUrl !== expectedPublicBase) return unavailable(noindex);
         page = matchPublishedPage(manifest, path);
       }
     }

@@ -204,7 +204,7 @@ async function studioRead(deps, name, maximumBytes) {
   return { status, payload };
 }
 const publicContent = (settings) => ({
-  domain: { hostname: settings.domain.hostname, noindex: settings.domain.noindex },
+  domain: { hostname: settings.domain.hostname, pathPrefix: settings.domain.pathPrefix, noindex: settings.domain.noindex },
   origins: { frameOrigins: settings.origins.frameOrigins, resourceOrigins: settings.origins.resourceOrigins },
   ...(settings.forms ? { forms: { notifyEmails: settings.forms.notifyEmails } } : {})
 });
@@ -360,8 +360,10 @@ function messageOf(error) { return String(error instanceof Error ? error.message
 function isPlainPublicValue(value) {
   const forms = value && typeof value === "object" && Object.hasOwn(value, "forms") ? value.forms : undefined;
   if (forms !== undefined && !(hasExactKeys(forms, ["notifyEmails"]) && Array.isArray(forms.notifyEmails) && forms.notifyEmails.every((item) => typeof item === "string"))) return false;
-  return hasExactKeys(value, forms === undefined ? ["domain", "origins"] : ["domain", "origins", "forms"]) && hasExactKeys(value.domain, ["hostname", "noindex"])
-    && (value.domain.hostname === null || typeof value.domain.hostname === "string") && typeof value.domain.noindex === "boolean"
+  const domainKeys = value?.domain && Object.hasOwn(value.domain, "pathPrefix") ? ["hostname", "pathPrefix", "noindex"] : ["hostname", "noindex"];
+  return hasExactKeys(value, forms === undefined ? ["domain", "origins"] : ["domain", "origins", "forms"]) && hasExactKeys(value.domain, domainKeys)
+    && (value.domain.hostname === null || typeof value.domain.hostname === "string")
+    && (value.domain.pathPrefix === undefined || typeof value.domain.pathPrefix === "string") && typeof value.domain.noindex === "boolean"
     && hasExactKeys(value.origins, ["frameOrigins", "resourceOrigins"])
     && [value.origins.frameOrigins, value.origins.resourceOrigins].every((list) => Array.isArray(list) && list.every((item) => typeof item === "string"));
 }
@@ -673,8 +675,11 @@ async function pushPublic(deps, root, state, item, out, settle) {
       // The domain part is saved. Take over its new version so the next push sends only what is left.
       const fresh = await deps.studioOperation("GET", "site.public.read", undefined, 16 * 1024).catch(() => null);
       const settings = fresh?.ok && isRecord(fresh.payload) ? deps.parsePublicSettings(fresh.payload) : null;
-      if (settings && body.domain && hashOf(publicContent(settings).domain) === hashOf(local.value.domain)) {
-        files[path] = { ...entry, versions: { ...entry.versions, domain: settings.domain.version }, parts: { ...entry.parts, domain: hashOf(local.value.domain) } };
+      const savedDomain = settings && publicContent(settings).domain;
+      const intendedDomain = savedDomain && body.domain && { ...local.value.domain,
+        pathPrefix: local.value.domain.pathPrefix ?? (local.value.domain.hostname === savedDomain.hostname ? savedDomain.pathPrefix : "") };
+      if (settings && body.domain && hashOf(savedDomain) === hashOf(intendedDomain)) {
+        files[path] = { ...entry, versions: { ...entry.versions, domain: settings.domain.version }, parts: { ...entry.parts, domain: hashOf(savedDomain) } };
         await saveState(deps, root, state);
       }
       out.invalid.push({ path, reason: "partial_save", status, saved: payload.saved, failed: payload.failed, cause: payload.cause });

@@ -74,6 +74,49 @@ test("PageEditor inserts and saves CMS bindings and includes edits that only cha
     assert.deepEqual(saved.document.body, before.document.body);
   } finally { await app.cleanup(); }
 });
+test("the existing CMS binding editor configures a public list search without hand-authored runtime attributes", async () => {
+  let saved;
+  const page = structuredClone(fixture);
+  page.body = [
+    { type: "element", id: "guide-search", tag: "input", attrs: { type: "search", name: "guide-search", "aria-label": "検索" }, children: [] },
+    { type: "element", id: "guide-status", tag: "p", children: [{ type: "text", text: "件数" }] },
+    { type: "element", id: "guide-empty", tag: "p", children: [{ type: "text", text: "該当する項目はありません" }] },
+    { type: "element", id: "guide-card", tag: "article", children: [
+      { type: "element", id: "guide-title", tag: "h2", children: [{ type: "text", text: "Title" }] }
+    ] }
+  ];
+  const cmsBindings = { schemaVersion: 1, siteId: page.siteId, pageId: page.pageId, locale: page.locale, lists: [{ templateNodeId: "guide-card", collectionId: "posts", limit: 6,
+    fields: [{ nodeId: "guide-title", fieldId: "title", target: "text" }] }] };
+  const app = await setup({ document: page, adapter: {
+    readDocument: async () => ({ document: structuredClone(page), version: "v1", cmsBindings }),
+    cmsBindings: { read: async () => ({ schema: { siteId: page.siteId, collections: [{ id: "posts", label: "記事", titleField: "title", slugField: "slug", fields: [
+      { fieldId: "title", label: "タイトル", type: "text" }, { fieldId: "summary", label: "要約", type: "longText" },
+      { fieldId: "cover", label: "画像", type: "image" }, { fieldId: "slug", label: "アドレス", type: "slug" }
+    ] }] }, items: [] }) },
+    saveDraft: async (request) => { saved = request; return { status: "saved", version: "v2", revision: request.document.revision + 1 }; }
+  } });
+  try {
+    await click([...right().querySelectorAll("summary")].find((entry) => entry.textContent === "CMS と連携"));
+    const toggle = [...right().querySelectorAll("label")].find((label) => label.textContent.includes("公開一覧を検索できるようにする"))?.querySelector("input");
+    assert.equal(toggle?.disabled, false);
+    await click(toggle);
+    const count = [...right().querySelectorAll("label")].find((label) => label.textContent.includes("表示件数"))?.querySelector("input[type=number]");
+    assert.equal(count?.max, "100", "search lists expose the same 100 item limit as the parser and runtime");
+    assert.equal(count?.value, "100");
+    assert.equal(count?.disabled, true, "search always includes the complete released list");
+    const searchFieldset = [...right().querySelectorAll("fieldset")].find((fieldset) => fieldset.querySelector("legend")?.textContent === "一覧の検索");
+    assert.ok(searchFieldset);
+    const summary = [...searchFieldset.querySelectorAll("label")].find((label) => label.textContent.includes("要約"))?.querySelector("input");
+    await click(summary);
+    await click(button("結び付けを適用", right()));
+    await click(button("下書き保存", right()));
+    assert.deepEqual(saved.cmsBindings.lists[0].search, {
+      inputNodeId: "guide-search", statusNodeId: "guide-status", emptyNodeId: "guide-empty", fieldIds: ["title", "summary"]
+    });
+    assert.equal(saved.document.body.some((node) => Object.keys(node.attrs ?? {}).some((name) => name.startsWith("data-nw-cms-search"))), false,
+      "runtime markers are generated at publication, not stored in the PageDocument");
+  } finally { await app.cleanup(); }
+});
 test("the CMS detail settings choose which items get pages, format the search title, and keep empty lists out of search", async () => {
   let saved;
   const template = fixture.body[0].id;

@@ -36,8 +36,10 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
   const [attempt, setAttempt] = useState(0), [loadFailed, setLoadFailed] = useState(false);
   const [domainVersion, setDomainVersion] = useState("");
   const [domain, setDomain] = useState("");
+  const [domainPathPrefix, setDomainPathPrefix] = useState("");
   const [domainNoindex, setDomainNoindex] = useState(true);
   const [savedDomain, setSavedDomain] = useState("");
+  const [savedDomainPathPrefix, setSavedDomainPathPrefix] = useState("");
   const [redirectVersion, setRedirectVersion] = useState("");
   const [redirects, setRedirects] = useState<ManagedSiteRedirect[]>([]);
   const [newRedirectLocale, setNewRedirectLocale] = useState("ja");
@@ -72,8 +74,11 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
   function applyDomain(value: unknown) {
     const source = record(value);
     const saved = source.domain === null ? "" : text(source.domain, 253);
+    const pathPrefix = source.pathPrefix === undefined || source.pathPrefix === "" ? "" : text(source.pathPrefix, 160);
     setDomain(saved);
     setSavedDomain(saved);
+    setDomainPathPrefix(pathPrefix);
+    setSavedDomainPathPrefix(pathPrefix);
     setDomainNoindex(source.noindex !== false);
     setDomainVersion(text(source.version, 200));
   }
@@ -198,13 +203,14 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       // 新しいドメインは公開前の確認中（検索に出さない）から始め、「検索に出す」で出す（#708）。
       // 同じドメインかどうかは、サーバーと同じく小文字にしてから比べる（大文字で打ち直しても検索から外さない）。
       const next = domain.trim();
-      const changed = next.toLowerCase() !== savedDomain.toLowerCase();
-      applyDomain(await api(domainPath, { method: "POST", body: { expectedVersion: domainVersion, domain: next || null, noindex: changed ? true : domainNoindex } }));
+      const pathPrefix = domainPathPrefix.trim();
+      const changed = next.toLowerCase() !== savedDomain.toLowerCase() || pathPrefix !== savedDomainPathPrefix;
+      applyDomain(await api(domainPath, { method: "POST", body: { expectedVersion: domainVersion, domain: next || null, pathPrefix: next ? pathPrefix : "", noindex: changed ? true : domainNoindex } }));
       setMessage("独自ドメインを保存しました。DNS の設定が済むと、このドメインで公開されます。公開中のページは、次に公開したときに新しいドメインで作り直されます。");
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
       else if (error instanceof ApiError && error.status === 409) { if (error.code === "domain_taken") setMessage("このドメインは別のサイトで使用されています。"); else void reloadAfterConflict("domain"); }
-      else if (error instanceof ApiError && error.status === 422) setMessage("独自ドメインはホスト名だけで入力してください（例: www.example.com）。");
+      else if (error instanceof ApiError && error.status === 422) setMessage("独自ドメインと公開パスを確認してください（例: www.example.com と /guides）。");
       else setMessage("独自ドメインを保存できませんでした。");
     } finally { setBusy(false); }
   }
@@ -216,7 +222,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
     setBusy(true);
     setMessage("");
     try {
-      applyDomain(await api(domainPath, { method: "POST", body: { expectedVersion: domainVersion, domain: savedDomain, noindex: false } }));
+      applyDomain(await api(domainPath, { method: "POST", body: { expectedVersion: domainVersion, domain: savedDomain, pathPrefix: savedDomainPathPrefix, noindex: false } }));
       setMessage("このドメインを検索エンジンに出すようにしました。");
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
@@ -257,6 +263,9 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
     {domainVersion && <form className="studio-public-settings-form" onSubmit={(event) => void saveDomain(event)}>
       <label><span className="studio-label-row">独自ドメイン<Help label="独自ドメイン">例: www.example.com（https:// や / は付けません）。管理者が DNS を設定すると、このドメインで公開されます。</Help></span>
         <input disabled={busy} maxLength={253} type="text" autoComplete="off" spellCheck={false} value={domain} onChange={(event) => setDomain(event.target.value)} placeholder="www.example.com" />
+      </label>
+      <label><span className="studio-label-row">公開パス<Help label="公開パス">ドメインの一部のパスで公開するときだけ入力します。ドメイン直下は空のままにします。</Help></span>
+        <input disabled={busy} maxLength={160} type="text" autoComplete="off" spellCheck={false} value={domainPathPrefix} onChange={(event) => setDomainPathPrefix(event.target.value)} placeholder="/guides" />
       </label>
       {/* 「検索に出さない」はサイトの SEO（サイト全体）とページ設定（ページごと）にある。ここは公開前の確認の状態だけを出す（#708）。 */}
       {savedDomain && domainNoindex && <p className="studio-domain-state">{savedDomain} は公開前の確認中で、検索エンジンには出していません。
