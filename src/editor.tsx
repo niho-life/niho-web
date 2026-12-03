@@ -6,6 +6,7 @@ import { EditorPageRenderer, EditorSitePageRenderer } from "./editor-renderer.js
 import { NodeOwnerAttributesContext } from "./react.js";
 import { parsePageDocument } from "./document.js";
 import { CmsBindingsPanel } from "./editor-cms-bindings.js";
+import { contentPhotos } from "./editor-content-photos.js";
 import { LayerContextMenu } from "./editor-layer-menu.js";
 import { canvasCss, pageScopeKey } from "./css.js";
 import { DocumentValidationError } from "./validation-utils.js";
@@ -32,7 +33,7 @@ import { RichTextPartInspector, RichTextPartList, richTextEditable, richTextPart
 import { AssetLibraryPanel, BackgroundImageField, ImageSourceField, VideoSourceField, assetPlacement, socialImageProblem, useLocalAssetUsage, useResolvedAssets, type AssetAction, type AssetPicker } from "./editor-assets.js";
 import { assetEditorCss, canvasAssetCss } from "./editor-assets-style.js";
 import { uiColor } from "./ui-tokens.js";
-import { assetKey, type LibraryAsset, type ResolvedAssetMap } from "./assets.js";
+import { assetKey, resolvedAsset, type LibraryAsset, type ResolvedAssetMap } from "./assets.js";
 import { presentationAssetDocument } from "./presentation.js";
 import { initializeSitePresentation, samePresentationRuntimeDocument } from "./presentation-runtime.js";
 import { componentIssues, componentUsage, parseComponentLibrary, type ResolvedOrigin } from "./components.js";
@@ -305,6 +306,43 @@ function resetCanvasPageState(body: HTMLElement, renderedEntries: readonly { nod
     }
   }
 }
+/** display: contents の要素は箱を作らないため、中身を親の並びとして測る。 */
+function* inFlowContents(element: Element, view: Window): Generator<ChildNode> {
+  for (const child of Array.from(element.childNodes)) {
+    if (child.nodeType !== 1) {
+      yield child;
+      continue;
+    }
+    const item = child as Element;
+    const style = view.getComputedStyle(item);
+    if (style.display === "none") continue;
+    if (style.display === "contents") yield* inFlowContents(item, view);
+    else if (!["absolute", "fixed", "sticky"].includes(style.position) && (!style.transform || style.transform === "none")) yield child;
+  }
+}
+
+/** 選択中の固定高の箱で、通常の並びの内容が下端を越えたときだけ知らせる。 */
+function contentBelowBox(element: HTMLElement, bounds: DOMRect): boolean {
+  const view = element.ownerDocument.defaultView;
+  if (!view || element.clientHeight === 0) return false;
+  const box = view.getComputedStyle(element);
+  if ((box.overflowY || box.overflow || "visible") !== "visible" || (box.transform && box.transform !== "none")) return false;
+  const scale = element.offsetHeight ? bounds.height / element.offsetHeight : 1;
+  const bottom = bounds.top + (element.clientTop + element.clientHeight) * scale + 2;
+  for (const child of inFlowContents(element, view)) {
+    if (child.nodeType === 1) {
+      const rect = (child as Element).getBoundingClientRect();
+      if (rect.height > 0 && rect.bottom > bottom) return true;
+    } else if (child.nodeType === 3 && child.textContent?.trim()) {
+      const range = element.ownerDocument.createRange();
+      range.selectNodeContents(child);
+      const rect = range.getBoundingClientRect?.();
+      if (rect && rect.height > 0 && rect.bottom > bottom) return true;
+    }
+  }
+  return false;
+}
+
 function Canvas({ document, pageKey, blocks, width, height, breakpoint, selection, selectedNodeId, selectedNodeIds, revealNode, slot, select, canEditNode, dragItem, drop, pending, editText, startTextEdit, onShortcut, openContextMenu, resize, spacing, reportError, editable, structureEditable, locks, preview, previewComponent: PreviewComponent, mode, baseVersion, historyRevision, assets, motionCss, replay, rendered, presentation, presentationRuntime, externalFramePolicy, blankEmbeds, xPostFrameUrl, origins, openInstance, viewportHeight, siteOrigin, onReady }: {
   document: PageDocument; blocks: EditorBlockRegistry; width: number; height: number; selection: NodePath | null; selectedNodeId?: string; selectedNodeIds?: readonly string[]; select: (path: NodePath | null, nodeId?: string, slot?: string | null, mode?: SelectionMode) => void;
   pageKey: string;
@@ -340,7 +378,7 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
   const [body, setBody] = useState<HTMLElement | null>(null), frame = useRef<HTMLIFrameElement>(null);
   const previousPageKey = useRef(pageKey);
   const [editingId, setEditingId] = useState<string | null>(null), [nodeGenerations, setNodeGenerations] = useState<Readonly<Record<string, number>>>({}), [dropPlace, setDropPlace] = useState<DropPlace | null>(null);
-  const [handleRect, setHandleRect] = useState<{ element: HTMLElement; left: number; top: number; width: number; height: number } | null>(null);
+  const [handleRect, setHandleRect] = useState<{ element: HTMLElement; left: number; top: number; width: number; height: number; belowBox: boolean } | null>(null);
   const resizing = useRef<{ element: HTMLElement; path: NodePath; x: number; y: number; width: number; height: number; inlineWidth: string; inlineHeight: string } | null>(null);
   const [linkOpen, setLinkOpen] = useState(false), [linkHref, setLinkHref] = useState("/"), [linkError, setLinkError] = useState("");
   const originalHtml = useRef(""), stopping = useRef(false), savedRange = useRef<Range | null>(null);
@@ -392,6 +430,10 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
     !lockReason(document, resizePath, sizeField("width"), locks) &&
     !lockReason(document, resizePath, sizeField("height"), locks);
   const sizeTarget = (id: string) => { const element = body?.querySelector<HTMLElement>(`[data-nw-owner="${scope}"][data-nw-node="${id}"]`); return slot ? element?.querySelector<HTMLElement>(`[data-nw-slot="${slot}"]`) ?? undefined : element ?? undefined; };
+  const boxSize = handleId && !slot && selectedId?.type === "element" && !selectedId.embed
+    ? nodeDeclarationsAt(selectedId, width) : undefined;
+  const heightLimited = boxSize && [boxSize.height, boxSize.maxHeight].some((value) =>
+    value !== undefined && !["auto", "none", "min-content", "max-content", "fit-content"].includes(String(value)));
 
   const editing = editingId ? nodesById.get(editingId) : undefined;
   // 部品の内側に描いたノードは、文書に置いたインスタンス（ID を引き継いだ外枠）として扱う。
@@ -404,10 +446,17 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
     if (!body || !handleId) { setHandleRect(null); return; }
     const element = sizeTarget(handleId);
     if (!element) { setHandleRect(null); return; }
-    const update = () => { const rect = element.getBoundingClientRect(); setHandleRect({ element, left: rect.left + (body.ownerDocument.defaultView?.scrollX ?? 0), top: rect.top + (body.ownerDocument.defaultView?.scrollY ?? 0), width: rect.width, height: rect.height }); };
     const view = body.ownerDocument.defaultView;
+    const update = () => {
+      const rect = element.getBoundingClientRect();
+      setHandleRect({ element, left: rect.left + (view?.scrollX ?? 0), top: rect.top + (view?.scrollY ?? 0),
+        width: rect.width, height: rect.height, belowBox: !!heightLimited && contentBelowBox(element, rect) });
+    };
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
     observer?.observe(element);
+    if (heightLimited && observer && view) {
+      for (const child of inFlowContents(element, view)) if (child.nodeType === 1) observer.observe(child as Element);
+    }
     // Measure the initial selection after layout. ResizeObserver does not report ordinary
     // inline elements, so the first handle position cannot depend on its callback.
     let frame: number | undefined;
@@ -417,7 +466,7 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
     else update();
     view?.addEventListener("scroll", update);
     return () => { observer?.disconnect(); if (frame !== undefined) view?.cancelAnimationFrame(frame); if (timer !== undefined) view?.clearTimeout(timer); view?.removeEventListener("scroll", update); };
-  }, [body, handleId, width, document, rendered, slot]);
+  }, [body, handleId, width, document, rendered, slot, heightLimited]);
   function endResize(commit: boolean) {
     const current = resizing.current; if (!current) return;
     const width = Number.parseFloat(current.element.style.width) || current.width, height = Number.parseFloat(current.element.style.height) || current.height;
@@ -614,10 +663,12 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
       <style>{`body{font-family:sans-serif;position:relative;}[data-nw-node]{cursor:pointer;}[contenteditable=true]{cursor:text!important;outline:2px solid ${uiColor.accent}!important;outline-offset:3px;} ${selectionCss}${selectedId?.type === "component" && slot ? `[data-nw-owner="${scope}"][data-nw-node="${selectedId.id}"] [data-nw-slot="${slot}"]{outline:2px dashed ${uiColor.accent}!important;outline-offset:2px;}` : ""}
         .nw-drop-marker{position:absolute;pointer-events:none;z-index:2147483000;background:${uiColor.accent};box-shadow:0 0 0 2px ${uiColor.bg}}.nw-drop-marker.inside{background:${uiColor.accentTint};outline:2px dashed ${uiColor.accent};box-shadow:none}.nw-resize-handle{position:absolute;z-index:2147483001;width:15px;height:15px;border:2px solid ${uiColor.bg};border-radius:4px;background:${uiColor.accent};box-shadow:0 0 0 1px ${uiColor.accentStrong};cursor:nwse-resize;touch-action:none}
         .nw-text-toolbar{position:fixed;z-index:2147483001;right:12px;top:12px;display:flex;gap:4px;align-items:center;padding:6px;border:1px solid ${uiColor.borderStrong};background:${uiColor.bg};color:${uiColor.text};border-radius:8px;font:12px Inter,"Noto Sans JP",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}.nw-text-toolbar button,.nw-text-toolbar input{font:inherit;color:inherit;border:1px solid ${uiColor.borderStrong};border-radius:6px;background:${uiColor.bg};padding:5px 7px}.nw-text-toolbar input{width:170px}.nw-text-toolbar .nw-text-hint{padding:0 4px;color:${uiColor.textSub};font-size:11px;white-space:nowrap}.nw-text-toolbar .problem{color:${uiColor.danger}}`}</style>
-      <style>{canvasAssetCss + canvasSpacingCss}</style>
+      <style>{canvasAssetCss + canvasSpacingCss + `.nw-box-warning{position:absolute;z-index:2147483000;pointer-events:none;border-radius:4px;padding:3px 6px;background:${uiColor.warningSoft};color:${uiColor.warning};font:12px/16px sans-serif}`}</style>
       {!preview && <style>{"iframe[data-nw-node]{pointer-events:none}"}</style>}
       <NodeOwnerAttributesContext.Provider value={true}><PreviewBoundary document={rendered}>{PreviewComponent ? <PreviewComponent document={rendered} baseVersion={baseVersion} {...(historyRevision ? { historyRevision } : {})} width={width} breakpoint={breakpoint} mode={mode} readOnly={!editable || preview} blocks={blocks} assets={assets} {...(presentation ? { presentation } : {})} {...(externalFramePolicy ? { externalFramePolicy } : {})} {...(blankEmbeds ? { blankEmbeds } : {})} {...(xPostFrameUrl ? { xPostFrameUrl } : {})}>{defaultPreview}</PreviewComponent> : defaultPreview}</PreviewBoundary></NodeOwnerAttributesContext.Provider>
       <style>{motionCss}</style>
+      {!preview && handleId && handleRect?.belowBox && handleRect.element.dataset.nwNode === handleId && <div className="nw-box-warning" role="status"
+        style={{ left: Math.max(0, handleRect.left), top: Math.max(0, handleRect.top - 25) }}>中身が高さを超えています</div>}
       {dropPlace && <div aria-hidden className={`nw-drop-marker${dropPlace.marker.inside ? " inside" : ""}`} style={{ left: dropPlace.marker.left, top: dropPlace.marker.top, width: dropPlace.marker.width, height: dropPlace.marker.height }} />}
       {canResize && handleRect && resizePath && <button type="button" className="nw-resize-handle" aria-label="ドラッグして要素のサイズを変更" title={`${Math.round(handleRect.width)} × ${Math.round(handleRect.height)} px`} style={{ left: handleRect.left + handleRect.width - 7, top: handleRect.top + handleRect.height - 7 }}
         onPointerDown={(event) => { event.preventDefault(); event.stopPropagation(); const { element } = handleRect; const bounds = element.getBoundingClientRect(), computed = body.ownerDocument.defaultView?.getComputedStyle(element); resizing.current = { element, path: resizePath, x: event.clientX, y: event.clientY, width: Number.parseFloat(computed?.width ?? "") || bounds.width, height: Number.parseFloat(computed?.height ?? "") || bounds.height, inlineWidth: element.style.width, inlineHeight: element.style.height }; event.currentTarget.setPointerCapture(event.pointerId); }}
@@ -687,6 +738,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   const [addType, setAddType] = useState("p"), [addCategory, setAddCategory] = useState<InsertionCategory>("basic"), [parentId, setParentId] = useState(""), [rollbackRevision, setRollbackRevision] = useState("");
   const [panel, setPanel] = useState<"add" | "pages" | "layers" | "styles" | "assets" | "upload" | "stock" | "connect" | "components" | "history" | "content">("pages");
   const [contentSearch, setContentSearch] = useState("");
+  const [contentKind, setContentKind] = useState<"text" | "photos">("text");
   const [layerSelectionVersion, setLayerSelectionVersion] = useState(0);
   const [canvasReveal, setCanvasReveal] = useState<{ target: string; id: string } | null>(null);
   const itemListReturn = useRef<{ target: string; listId: string; rowId: string | undefined } | null>(null);
@@ -741,7 +793,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   // libraryEpoch はサイトの部品ライブラリを開くたびに増やし、端末の退避内容を確かめ直す（部品を読み直すでは増やさない）。
   const [libraryReload, setLibraryReload] = useState<LibraryReload | null>(null), [libraryEpoch, setLibraryEpoch] = useState(0);
   const [editing, setEditing] = useState<string | null>(null), [componentDialog, setComponentDialog] = useState<ComponentDialogState | null>(null), usageRequest = useRef<AbortController | null>(null);
-  useEffect(() => { setContentSearch(""); }, [session?.target.siteId, session?.target.pageId, session?.target.locale, editing]);
+  useEffect(() => { setContentSearch(""); setContentKind("text"); }, [session?.target.siteId, session?.target.pageId, session?.target.locale, editing]);
   const request = useRef<AbortController | null>(null), action = useRef<AbortController | null>(null), pageList = useRef<AbortController | null>(null), releaseRead = useRef<AbortController | null>(null);
   const initialLoadPerformance = useRef<EditorPerformanceMeasurement | null>(null), initialLoadPerformanceStarted = useRef(false);
   const pendingLoadPerformance = useRef<{ measurement: EditorPerformanceMeasurement | null; target: EditorTarget } | null>(null);
@@ -831,6 +883,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   const versions = useVersionHistory({ adapter, blocks, components: libraryPresent, target: session?.target, version: session?.version, epoch: loadEpoch, report: setNotice,
     guard: () => hasInput ? "入力を適用するか取り消してから版を選んでください。" : busy ? "処理が完了してから版を選んでください。" : undefined });
   useEffect(() => { if (panel === "history" && !versions.open) setPanel("pages"); }, [panel, versions.open]);
+  const cmsList = !masterId && !versions.viewing && !!session?.cmsBindings?.lists.length && !session.cmsBindings.detail;
   // 部品の保存中はライブラリの編集だけを止め、ページは保存中と同じく編集を続けられる。版の表示中はどちらも止める。
   const documentReadOnly = !masterId ? session?.readOnly : undefined;
   const historyMode = !!versions.viewing, libraryBlocked = (blocked && busy !== "保存中") || historyMode || targetMode || siteSettings.stylesDirty || siteSettings.busy || !localizationReady,
@@ -1913,7 +1966,8 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     const value = node.children.flatMap((child) => child.type === "text" ? [child.text] : []).join(" ").replace(/\s+/gu, " ").trim();
     return value ? [{ id: node.id, path, tag: node.tag, value }] : [];
   }), [entries]);
-  const visibleContentRows = useMemo(() => contentRows.filter(({ value }) => value.toLocaleLowerCase().includes(contentSearch.trim().toLocaleLowerCase())), [contentRows, contentSearch]);
+  const contentQuery = contentSearch.trim().toLocaleLowerCase();
+  const visibleContentRows = useMemo(() => contentRows.filter(({ value }) => value.toLocaleLowerCase().includes(contentQuery)), [contentRows, contentQuery]);
   // インスペクタの候補に出す定義の場所。ページでは rawDocument に無い名前がサイト共通、部品の編集ではサイト共通に同名の定義がある名前がサイト共通。
   const styleOrigins = useMemo(() => {
     if (!rawDocument || !document) return undefined;
@@ -1931,6 +1985,8 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     [usage, session?.target, pageDocument, pageTitle, libraryPresent, pages]);
   const masterComponent = masterId ? libraryPresent?.components.find((component) => component.id === masterId) : undefined;
   const node = document && selection ? nodeAt(document, selection) : undefined;
+  const parentPath = selection && selection.length > 1 ? selection.slice(0, -1) : null;
+  const parentNode = document && parentPath ? nodeAt(document, parentPath) : undefined;
   const selectedTargets = document ? selectedNodeIds.flatMap((id) => {
     const path = pathForNodeId(document, id); if (!path) return [];
     const target = nodeAt(document, path); return target.type === "text" ? [] : [{ node: target, path }];
@@ -2507,6 +2563,11 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   const site = sites.find((site) => site.id === siteId), page = session ? panelPages.find((page) => page.pageId === session.target.pageId) ?? pages.find((page) => page.pageId === session.target.pageId) : undefined;
   const siteComponents = panelPages.filter((page) => page.kind === "shared"), regularPages = panelPages.filter((page) => page.kind !== "shared");
   const isSiteComponent = !masterId && page?.kind === "shared";
+  const photos = useMemo(() => document && !masterId && !targetMode && !isSiteComponent ? contentPhotos(document, session?.cmsBindings) : [],
+    [document, masterId, targetMode, isSiteComponent, session?.cmsBindings]);
+  const visiblePhotos = useMemo(() => photos.filter(({ title, alt }) => title.toLocaleLowerCase().includes(contentQuery) || alt.toLocaleLowerCase().includes(contentQuery)), [photos, contentQuery]);
+  const showPhotos = contentKind === "photos" && photos.length > 0;
+  const contentSearchLabel = photos.length ? "文章・写真を検索" : "文章を検索";
   const siteComponentBack = regularPages.find((page) => page.siteId === siteComponentReturn?.siteId && page.pageId === siteComponentReturn?.pageId) ?? regularPages[0];
   const pageOperations = !!adapter.changePageNow || !!adapter.preparePageChange && !!adapter.applyPageChange, unsaved = dirty || hasInput;
   const pageOperationsDisabled = siteWorkBlocked || unsaved || blocked || !!navigation || !site || historyMode || targetMode || !!session?.readOnly;
@@ -2676,8 +2737,8 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
         {versions.supported && <button type="button" aria-label="履歴" aria-pressed={panel === "history" && leftPanelOpen && versions.open} title="履歴" disabled={!session || !!masterId || targetMode} onClick={() => { setPicker(null); setLeftPanelOpen(true); if (panel === "history" && versions.open) { versions.close(); setPanel("pages"); } else { setPanel("history"); if (!versions.open) versions.toggle(); } }}><WorkspaceIcon name="history" /><small className="e-vh">履歴</small></button>}
         <button type="button" aria-label="文章" aria-pressed={visiblePanel === "content" && leftPanelOpen} title="文章" disabled={!document || !localizationReady} onClick={() => { if (versions.open) versions.close(); setPicker(null); setPanel("content"); setLeftPanelOpen(true); }}><ToolGlyph tool="content" /><small className="e-vh">コンテンツ編集</small></button>
       </nav>
-      <div className="e-left-column"><div className="e-project-context" title={`${contextSite} / ${contextTitle}${contextDetail ? ` · ${contextDetail}` : ""}`}><div className="e-toolbar-start">{toolbarStart}{toolbarAction?.({ target: session?.target ?? null, pagePath: page?.path ?? null })}</div>
-        <strong className="e-crumb"><span className="e-crumb-site">{contextSite}</span><span className="e-crumb-sep" aria-hidden="true">/</span><span className="e-crumb-page">{contextTitle}</span></strong><span className="e-crumb-path">{contextDetail}</span></div>
+      <div className="e-left-column"><div className="e-project-context" title={`${contextSite} / ${contextTitle}${contextDetail ? ` · ${contextDetail}` : ""}`}><div className="e-toolbar-start">{toolbarStart}{toolbarAction?.({ target: session?.target ?? null, pagePath: page?.path ?? null, cmsList })}</div>
+        <strong className="e-crumb"><span className="e-crumb-site">{contextSite}</span><span className="e-crumb-sep" aria-hidden="true">/</span><span className="e-crumb-page">{contextTitle}</span></strong><span className="e-crumb-path">{contextDetail}{cmsList && " · CMS一覧のひな形"}</span></div>
       <div className="e-panel">
         <section hidden={visiblePanel !== "add"} aria-label="要素を追加"><div className="e-panel-head"><h2>追加</h2><p>クリックで追加、ドラッグで配置</p></div>
           {targetMode && <p className="e-help">共通デザインは原文側で編集してください。</p>}
@@ -2721,11 +2782,29 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
             dragOver={(event, id) => { const item = dragItem.current; if (!item) return; const place = layerPlace(event, id); if (!place) return; event.preventDefault(); event.dataTransfer.dropEffect = item.kind === "palette" || copyDrag(item, event.altKey) ? "copy" : "move"; setLayerDrop({ id, position: place.position }); }}
             drop={(event, id) => { const item = dragItem.current; if (!item) return; const place = layerPlace(event, id); if (place) { event.preventDefault(); dropAt(item.kind === "node" && copyDrag(item, event.altKey) ? { ...item, copy: true } : item, place); } dragItem.current = null; setLayerDrop(null); }} />}
         </section>
-        <section hidden={visiblePanel !== "content"} aria-label="文章"><div className="e-panel-head"><h2>文章</h2><p>文章を選んで右パネルで直します</p></div>
-          <label className="e-field"><span>文章を検索</span><input type="search" value={contentSearch} onChange={(event) => setContentSearch(event.target.value)} placeholder="文章を検索" /></label>
-          <p className="e-help">{visibleContentRows.length} / {contentRows.length} 件の文章</p>
-          <ul className="e-content-list">{visibleContentRows.map(({ id, path, tag, value }) => <li key={id}><button type="button" aria-current={selectedId === id ? "true" : undefined} disabled={masterId ? libraryBlocked || hasInput : pageOperationalBlocked || hasInput} onClick={() => select(path)}><small>{elementTypeLabel[tag] ?? tag}</small><span>{value.length > 120 ? value.slice(0, 120) + "…" : value}</span></button></li>)}</ul>
-          {!contentRows.length && <p className="e-help">編集できる文章はありません。</p>}
+        <section hidden={visiblePanel !== "content"} aria-label="コンテンツ編集"><div className="e-panel-head"><h2>コンテンツ編集</h2></div>
+          <label className="e-field"><span>{contentSearchLabel}</span><input type="search" value={contentSearch} onChange={(event) => setContentSearch(event.target.value)} /></label>
+          {!!photos.length && <div className="e-content-filters" role="group" aria-label="表示する内容">
+            <button type="button" className="e-small" aria-pressed={!showPhotos} onClick={() => setContentKind("text")}>文章 <small>{visibleContentRows.length}</small></button>
+            <button type="button" className="e-small" aria-pressed={showPhotos} onClick={() => setContentKind("photos")}>写真 <small>{visiblePhotos.length}</small></button>
+          </div>}
+          {showPhotos ? <>
+            <ul className="e-content-list e-content-photos">{visiblePhotos.map(({ node: photo, path, title, alt, number }) => {
+              const asset = photo.asset ? resolvedAsset(resolvedAssets.map, photo.asset) : undefined;
+              const src = photo.asset ? asset?.variants?.[0]?.src ?? asset?.src : String(photo.attrs?.src ?? "");
+              return <li key={photo.id}><button type="button" aria-current={selectedId === photo.id || undefined} disabled={pageOperationalBlocked || hasInput}
+                onClick={() => { const id = select(path); if (id) setCanvasReveal({ target: documentKey, id }); }}>
+                <span className="e-content-photo-thumb">{src && <img src={src} alt="" loading="lazy" />}</span>
+                <span className="e-content-photo-title"><small>写真 {number}{title && title !== alt ? ` · ${title}` : ""}</small><span>{alt || title || "画像"}</span></span>
+              </button></li>;
+            })}</ul>
+            {!visiblePhotos.length && <p className="e-help">該当する写真が見つかりません。</p>}
+          </> : <>
+            {!photos.length && <p className="e-help">{visibleContentRows.length} / {contentRows.length} 件の文章</p>}
+            <ul className="e-content-list">{visibleContentRows.map(({ id, path, tag, value }) => <li key={id}><button type="button" aria-current={selectedId === id || undefined} disabled={(masterId ? libraryBlocked : pageOperationalBlocked) || hasInput} onClick={() => select(path)}>
+              <small>{elementTypeLabel[tag] ?? tag}</small><span>{value.length > 120 ? value.slice(0, 120) + "…" : value}</span></button></li>)}</ul>
+            {!visibleContentRows.length && <p className="e-help">{contentRows.length ? "該当する文章が見つかりません。" : "編集できる文章はありません。"}</p>}
+          </>}
         </section>
         <section hidden={visiblePanel !== "styles"} aria-label="共通スタイル"><div className="e-panel-head"><h2>スタイル</h2><p>共通カラーとテキストスタイル</p></div>{targetMode ? <p className="e-help">共通デザインは原文側で編集してください。</p> : document ? <SharedStyleLibrary siteDisabled={blocked || historyMode || libraryDirty || !localizationReady} editingComponent={!!masterId} adapter={adapter} pages={pages} blocks={blocks} components={libraryPresent} state={siteSettings} pageDirty={dirty || pageInputPending || manualInputPending} sitePending={sitePending} rawDocument={rawDocument!} migrate={(next, styles) => { const current = sessionRef.current; if (!current || editBlocked) return "ページを編集できません。"; try { const parsed = editDocument(current.history.present, { type: "restore", document: next }, blocks, current.locks, libraryPresent, styles); if (JSON.stringify(styles) === JSON.stringify(parseSiteStyles(siteSettings.settings ?? {}))) { replace({ ...current, operationQueue: fallbackOperations(current.operationQueue), history: commitHistory(current.history, parsed) }); setStyleMigration(null); setNotice("保存済みのサイト共通定義へ移行しました。ページの下書きを保存してください。"); return undefined; } const error = siteSettings.editStyles(styles); if (error) return error; setStyleMigration({ target: current.target, source: fingerprint(current.history.present), document: next, styles }); return undefined; } catch (error) { return message(error); } }} document={document} selection={selection} apply={applyStyle} select={select} disabled={editBlocked} breakpoints={breakpoints} breakpoint={tier} paintStyle={(property, value) => selection ? writeStyle(selection, { [property]: value }) : "要素を選択してください。"} preview={previewOperation} pending={pending} fieldKey={`${fieldEpoch}-library`} nodeLabel={(node) => label(node, blocks, names)} /> : <p className="e-help">ページを読み込むと、共通カラーとテキストスタイルを編集できます。</p>}</section>
         {(assetPanelVisible || assetPanelMounted) && <section hidden={!assetPanelVisible} aria-label={assetPanelLabel}>{assets && session ? <AssetLibraryPanel key={session.target.siteId} adapter={assets} siteId={session.target.siteId} providerEpoch={assetProviderEpoch} active={assetPanelVisible} mode={picker || localizationAssetUnit ? "pick" : "library"} panelLabel={assetPanelLabel} pickKind={picker?.purpose === "video" || picker?.purpose === "replace" && picker.kind === "video" ? "video" : "image"} {...(picker || localizationAssetUnit || !assetPanelKind ? {} : { providerKind: assetPanelKind })} pickTitle={localizationAssetUnit === "page.meta.ogImage.src" ? "ソーシャルカバーを選ぶ" : localizationAssetUnit ? "コンポーネント・訳文の画像を選ぶ" : picker?.purpose === "video" ? "動画を選ぶ" : picker?.purpose === "background" ? "背景画像を選ぶ" : picker?.purpose === "replace" ? `置き換える${picker.kind === "video" ? "動画" : "画像"}を選ぶ` : picker?.purpose === "ogImage" || picker?.purpose === "siteOgImage" ? "ソーシャルカバーを選ぶ" : picker?.purpose === "favicon" ? "ファビコンを選ぶ" : "画像を選ぶ"} localUsage={localUsage}
@@ -2784,6 +2863,8 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
       {publishHold && !targetMode && !publishControl && <small className="e-hold">{publishHold}</small>}{targetMode && !localePublication && <small className="e-hold">このサイトでは訳文の公開を利用できません。管理者に確認してください。</small>}</div>
       <div className="e-inspector-scroll"><>
       <div className="e-inspector-context"><strong>{inspector === "element" ? multiSelection ? `${selectedNodeIds.length} 個を選択` : node ? label(node, blocks, names) : "要素を選択" : inspector === "site" ? site?.name ?? "サイト" : inspector === "localization" ? "翻訳" : masterComponent?.name ?? page?.title ?? (masterId || isSiteComponent ? "コンポーネント" : "ページ")}</strong>
+        {inspector === "element" && !multiSelection && !targetMode && !historyMode && !slotName && !richTextPart && parentPath && parentNode &&
+          <button type="button" className="e-small" title={label(parentNode, blocks, names)} onClick={() => select(parentPath)}>親を選択</button>}
         {inspector === "element" && !multiSelection && node && node.type !== "text" && <label><span className="e-vh">状態</span><select className="e-condition-select" aria-label="状態" title={`${styleState === "normal" ? "通常" : styleState === "hover" ? "ホバー中" : styleState === "focus" ? "フォーカス中" : "押している間"}の見た目を編集`} value={styleState} onChange={(event) => { setStyleState(event.target.value as StyleState); if (event.target.value !== "normal") setElementTab("transform"); }}><option value="normal">通常</option><option value="hover">ホバー</option><option value="focus">フォーカス</option><option value="active">押している間</option></select></label>}
         {siteSettingsInDashboard ? (targetMode && inspector !== "localization" &&
           <button type="button" className="e-small" onClick={() => requestInspector("localization")}>翻訳</button>)

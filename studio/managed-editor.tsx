@@ -630,6 +630,6 @@ export function ManagedEditor({ project, actorId }: { readonly project: Project;
     <StudioPageEditor adapter={adapter} blocks={blocks} assets={assets} builder={MANAGED_BUILDER} siteSettingsInDashboard enableUrlEmbeds autosave recovery={recovery} previewComponent={ManagedCanvasPreview}
       toolbarStart={<a href={`/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}`} aria-label="ダッシュボードに戻る" title="ダッシュボードに戻る">←</a>}
       publishControl={({ hold, target }) => <ManagedPublicationPanel siteId={project.site.id} catalogPath={`${base}/catalog`} writes={writes} hold={hold} currentTarget={target} />}
-      toolbarAction={({ pagePath }) => <ManagedLivePreviewToolbarLink siteId={project.site.id} path={pagePath} />} />
+      toolbarAction={({ pagePath, cmsList }) => <ManagedLivePreviewToolbarLink siteId={project.site.id} path={pagePath} cmsList={cmsList} />} />
   </CanvasStyles.Provider></main>;
 }

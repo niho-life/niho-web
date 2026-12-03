@@ -113,6 +113,42 @@ async function pointer(target, type, clientY) {
   await settle();
 }
 
+test("商品名で写真を見つけ、同じ説明の中から選んだ画像だけを置き換えられる", async () => {
+  const menu = structuredClone(fixture);
+  const title = (id, value) => ({ type: "element", id, tag: "h2", children: [{ type: "text", text: value }] });
+  const photo = (id, alt) => ({ type: "element", id, tag: "img", attrs: { src: `/${id}.png`, alt }, children: [] });
+  menu.body = [
+    { type: "element", id: "citrus-header", tag: "header", children: [title("citrus-heading", "柚子ソーダ")] },
+    { type: "element", id: "citrus-photos", tag: "div", children: [photo("front-photo", "商品写真"), photo("back-photo", "商品写真")] },
+    { type: "element", id: "tea-card", tag: "article", children: [
+      { type: "element", id: "tea-copy", tag: "div", children: [title("tea-heading", "ほうじ茶")] }, photo("tea-photo", "商品写真")
+    ] }
+  ];
+  const assets = createMemoryAssetLibrary({ siteId: "demo", seed: [{ id: "replacement", name: "新しい写真.png", mimeType: "image/png", bytes: 1000, src: "/replacement.png" }] });
+  const app = await setup({ document: menu, assets });
+  try {
+    await tool("文章");
+    await change(input("文章・写真を検索"), "柚子");
+    assert.equal(document.querySelector(".e-content-list li span")?.textContent, "柚子ソーダ");
+    await click("写真 2");
+    const choices = [...document.querySelectorAll(".e-content-photos button")];
+    assert.equal(choices.length, 2);
+    assert.deepEqual(choices.map((entry) => entry.querySelector("img")?.getAttribute("src")), ["/front-photo.png", "/back-photo.png"]);
+    await act(async () => choices[1].click());
+    await settle();
+    assert.equal(choices[1].getAttribute("aria-current"), "true");
+    assert.equal(document.querySelector(".e-asset-source img").getAttribute("src"), "/back-photo.png");
+    await click("画像を置き換え");
+    await chooseAsset("新しい写真.png");
+    await click("下書き保存");
+    const updated = app.stored().body[1].children;
+    assert.equal(updated[0].attrs.src, "/front-photo.png");
+    assert.equal(updated[1].asset.id, "replacement");
+    await change(input("文章・写真を検索"), "ほうじ茶");
+    assert.equal(document.querySelector(".e-content-photos img")?.getAttribute("src"), "/tea-photo.png");
+  } finally { await app.cleanup(); }
+});
+
 test("Parts の静的リストを表で編集・並べ替えし、下書きへ保存できる", async () => {
   const app = await setup();
   try {
