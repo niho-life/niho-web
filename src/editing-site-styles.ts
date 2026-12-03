@@ -1,6 +1,7 @@
-import { parseSiteStyles, type SiteFrameLocale, type SiteStyles, type SiteStylesSnapshot } from "./site-styles.js";
+import { parseSiteStyles, type SiteFrameLocale, type SiteStyles, type SiteStylesSnapshot, type SiteStylesVersion } from "./site-styles.js";
 import { parseSiteStylesWithFrame } from "./site-frame.js";
-import type { DesignToken, SiteFontFace, TextStyle } from "./types.js";
+import { parseComponentLibrary } from "./components.js";
+import type { ComponentLibrary, DesignToken, SiteFontFace, TextStyle } from "./types.js";
 import { identifier, keys, line, localeCode, record } from "./validation-utils.js";
 import { EDITOR_RELEASE_WARNING_CODES, type EditorReleaseWarning } from "./editor-types.js";
 
@@ -18,7 +19,8 @@ export type EditingSiteStylesEdit =
   /** その言語の共通の枠を置き換える。null は枠を外す。中身は保存時に全体で検証する。 */
   | { readonly type: "frame"; readonly locale: string; readonly value: SiteFrameLocale | null }
   /** サイトの Web フォントの定義を丸ごと置き換える。空配列はすべて外す。中身は保存時に全体で検証する。 */
-  | { readonly type: "fonts"; readonly value: readonly SiteFontFace[] };
+  | { readonly type: "fonts"; readonly value: readonly SiteFontFace[] }
+  | { readonly type: "componentLibrary"; readonly value: ComponentLibrary };
 
 export type EditingSiteStylesUsage = {
   readonly kind: "page" | "locale" | "component" | "presentation" | "shared" | "template" | "siteStyle";
@@ -29,7 +31,7 @@ export type EditingSiteStylesUsage = {
 
 export type EditingSiteStylesEditRequest = { readonly expectedVersion: string; readonly edits: readonly EditingSiteStylesEdit[] };
 export type EditingSiteStylesEditResult =
-  | { readonly status: "saved"; readonly version: string; readonly styles: SiteStyles }
+  | ({ readonly status: "saved" } & SiteStylesVersion)
   | { readonly status: "referenced"; readonly usages: readonly EditingSiteStylesUsage[] }
   | { readonly status: "conflict" };
 export type EditingSiteStylesPublishRequest = { readonly expectedDraftVersion: string; readonly expectedPublishedVersion: string };
@@ -77,14 +79,21 @@ function checkedStyles(value: unknown, path: string, strict = true): SiteStyles 
   return parseSiteStylesWithFrame(known as SiteStyles);
 }
 
+function checkedSiteStylesVersion(source: Record<string, unknown>, path: string, strict: boolean): SiteStylesVersion {
+  return { version: editingSiteStylesVersion(source.version, `${path}.version`),
+    styles: checkedStyles(source.styles, `${path}.styles`, strict),
+    ...(source.componentLibrary === undefined ? {} : { componentLibrary: parseComponentLibrary(source.componentLibrary) }) };
+}
+
 function parseSiteStylesSnapshot(value: unknown, strict: boolean): SiteStylesSnapshot {
   const source = record(value, "$result");
   const draft = record(source.draft, "$result.draft"), published = record(source.published, "$result.published");
-  if (strict) { keys(source, ["draft", "published"], "$result"); keys(draft, ["version", "styles"], "$result.draft"); keys(published, ["version", "styles"], "$result.published"); }
-  return {
-    draft: { version: editingSiteStylesVersion(draft.version, "$result.draft.version"), styles: checkedStyles(draft.styles, "$result.draft.styles", strict) },
-    published: { version: editingSiteStylesVersion(published.version, "$result.published.version"), styles: checkedStyles(published.styles, "$result.published.styles", strict) }
-  };
+  if (strict) {
+    keys(source, ["draft", "published"], "$result");
+    keys(draft, ["version", "styles", "componentLibrary"], "$result.draft");
+    keys(published, ["version", "styles", "componentLibrary"], "$result.published");
+  }
+  return { draft: checkedSiteStylesVersion(draft, "$result.draft", strict), published: checkedSiteStylesVersion(published, "$result.published", strict) };
 }
 
 /** Strict host-result validation used by the server adapter boundary. */
@@ -116,6 +125,11 @@ function parseEdit(value: unknown, index: number): EditingSiteStylesEdit {
     keys(source, ["type", "locale", "value"], path);
     return { type: "frame", locale: localeCode(source.locale, `${path}.locale`),
       value: source.value === null ? null : record(source.value, `${path}.value`) as unknown as SiteFrameLocale };
+  }
+  if (source.type === "componentLibrary") {
+    keys(source, ["type", "value"], path);
+    // The managed host validates the library with the target Site before assigning its revision.
+    return { type: "componentLibrary", value: record(source.value, `${path}.value`) as unknown as ComponentLibrary };
   }
   if (source.type === "fonts") {
     keys(source, ["type", "value"], path);
@@ -165,10 +179,10 @@ function parseSiteStylesEditResult(value: unknown, expectedVersion: string, stri
     if (!Array.isArray(source.usages) || source.usages.length < 1 || source.usages.length > 10_000) throw new TypeError("$result.usages: invalid usage list");
     return { status: "referenced", usages: source.usages.map((entry, index) => usage(entry, index, strict)) };
   }
-  if (strict) keys(source, ["status", "version", "styles"], "$result");
-  const version = editingSiteStylesVersion(source.version, "$result.version");
-  if (source.status !== "saved" || version === expectedVersion) throw new TypeError("$result: invalid saved result");
-  return { status: "saved", version, styles: checkedStyles(source.styles, "$result.styles", strict) };
+  if (strict) keys(source, ["status", "version", "styles", "componentLibrary"], "$result");
+  const saved = checkedSiteStylesVersion(source, "$result", strict);
+  if (source.status !== "saved" || saved.version === expectedVersion) throw new TypeError("$result: invalid saved result");
+  return { status: "saved", ...saved };
 }
 
 /** Strict host-result validation used by the server adapter boundary. */

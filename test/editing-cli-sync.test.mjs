@@ -109,18 +109,20 @@ function installFakeStudio(statePath, logPath, site) {
       return done(json(publicSettings()));
     }
     if (name === "site.styles.read") {
-      return done(json({ draft: { version: state.styles.version, styles: state.styles.styles }, published: { version: "published-1", styles: {} } }));
+      return done(json({ draft: state.styles, published: { version: "published-1", styles: {} } }));
     }
     if (name === "site.styles.edit") {
       if (body.expectedVersion !== state.styles.version) return done(json({ error: "version_conflict" }, 409));
       const tokens = { ...state.styles.styles.tokens };
+      let componentLibrary = state.styles.componentLibrary;
       for (const edit of body.edits) {
         if (edit.type === "delete" && state.usedTokens.includes(edit.name)) return done(json({ status: "referenced", usages: [{ kind: "page", id: "home", locale: "ja-JP" }] }));
         if (edit.type === "delete") delete tokens[edit.name];
+        else if (edit.type === "componentLibrary") componentLibrary = { ...edit.value, revision: (componentLibrary?.revision ?? 0) + 1 };
         else tokens[edit.name] = edit.value;
       }
-      state.styles = { version: next("styles-v"), styles: { tokens } };
-      return done(json({ status: "saved", version: state.styles.version, styles: state.styles.styles }));
+      state.styles = { version: next("styles-v"), styles: { tokens }, ...(componentLibrary ? { componentLibrary } : {}) };
+      return done(json({ status: "saved", ...state.styles }));
     }
     if (name === "site.breakpoints.read") return done(json({ settings: { base: { name: "PC", previewWidth: 1360 }, breakpoints: [] }, version: "breakpoints-1" }));
     throw new Error(`unexpected operation ${operation}`);
@@ -480,6 +482,33 @@ test("push turns style changes into edits and reports a version conflict or a re
   assert.equal(conflict.exitCode, 1);
   assert.deepEqual(conflict.result.conflicts.map(({ path }) => path), ["site/styles.json"]);
   assert.equal(ws.requests().some(({ operation }) => operation === "site.styles.edit"), false);
+});
+
+test("pull and push round-trip the component library with existing site styles", async (t) => {
+  const ws = await pulled(t);
+  const path = "site/styles.json", old = await ws.readJson(path);
+  const library = { schemaVersion: 1, siteId, revision: 1, tokens: {}, components: [{
+    id: "section-heading", name: "セクション見出し", version: 1, kind: "section",
+    root: { type: "element", id: "heading", tag: "h2", children: [{ type: "text", text: "見出し" }] }
+  }] };
+  await ws.writeJson(path, { ...old, componentLibrary: library });
+  const first = await ws.run(["push", ws.site]);
+  assert.equal(first.exitCode, 0, first.stdout);
+  assert.deepEqual(first.result.saved, [path]);
+  assert.deepEqual(ws.requests().find(({ operation }) => operation === "site.styles.edit").body.edits, [{ type: "componentLibrary", value: library }]);
+  assert.deepEqual((await ws.readJson(path)).componentLibrary, library);
+  assert.deepEqual(ws.server().styles.componentLibrary, library);
+
+  ws.clearRequests();
+  // A styles file without the optional field must keep the server's library.
+  await ws.writeJson(path, { ...old, tokens: { brand: { type: "color", value: "#112233" } } });
+  const second = await ws.run(["push", ws.site]);
+  assert.equal(second.exitCode, 0, second.stdout);
+  assert.deepEqual(ws.requests().find(({ operation }) => operation === "site.styles.edit").body.edits,
+    [{ type: "set", styleKind: "token", name: "brand", value: { type: "color", value: "#112233" } }]);
+  assert.deepEqual((await ws.readJson(path)).componentLibrary, library);
+  await ws.run(["pull", ws.site]);
+  assert.deepEqual((await ws.readJson(path)).componentLibrary, library);
 });
 
 test("check validates locally, warns about large pages, and renders reference HTML", async (t) => {

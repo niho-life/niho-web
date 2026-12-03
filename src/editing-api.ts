@@ -421,11 +421,16 @@ const siteStylesSchema: JsonSchema = Object.freeze({ type: "object", additionalP
   frame: Object.freeze({ type: "object", additionalProperties: Object.freeze({ type: "object", additionalProperties: true }) }),
   fonts: Object.freeze({ type: "array", items: Object.freeze({ type: "object", additionalProperties: true }) })
 }) });
+const componentLibrarySchema: JsonSchema = Object.freeze({ type: "object",
+  required: Object.freeze(["schemaVersion", "siteId", "revision", "tokens", "components"]), additionalProperties: false,
+  properties: Object.freeze({ schemaVersion: Object.freeze({ const: 1 }), siteId: Object.freeze({ type: "string" }),
+    revision: Object.freeze({ type: "integer", minimum: 1 }), tokens: Object.freeze({ type: "object", additionalProperties: true }),
+    components: Object.freeze({ type: "array", items: Object.freeze({ type: "object", additionalProperties: true }) }) }) });
+const siteStylesVersionProperties = Object.freeze({ version: versionSchema, styles: siteStylesSchema, componentLibrary: componentLibrarySchema });
+const siteStylesVersionSchema = Object.freeze({ type: "object", required: Object.freeze(["version", "styles"]),
+  additionalProperties: false, properties: siteStylesVersionProperties });
 const siteStylesSnapshotSchema: JsonSchema = Object.freeze({ type: "object", required: Object.freeze(["draft", "published"]), additionalProperties: false,
-  properties: Object.freeze({
-    draft: Object.freeze({ type: "object", required: Object.freeze(["version", "styles"]), additionalProperties: false, properties: Object.freeze({ version: versionSchema, styles: siteStylesSchema }) }),
-    published: Object.freeze({ type: "object", required: Object.freeze(["version", "styles"]), additionalProperties: false, properties: Object.freeze({ version: versionSchema, styles: siteStylesSchema }) })
-  }) });
+  properties: Object.freeze({ draft: siteStylesVersionSchema, published: siteStylesVersionSchema }) });
 const siteStylesEditSchema: JsonSchema = Object.freeze({ oneOf: Object.freeze([
   Object.freeze({ type: "object", required: Object.freeze(["type", "styleKind", "name", "value"]), additionalProperties: false,
     properties: Object.freeze({ type: Object.freeze({ const: "set" }), styleKind: Object.freeze({ type: "string", enum: Object.freeze(["token", "textStyle"]) }), name: Object.freeze({ type: "string" }), value: Object.freeze({ type: "object", additionalProperties: true }) }) }),
@@ -438,7 +443,9 @@ const siteStylesEditSchema: JsonSchema = Object.freeze({ oneOf: Object.freeze([
       value: Object.freeze({ oneOf: Object.freeze([{ type: "object", additionalProperties: true }, { type: "null" }]) }) }) }),
   Object.freeze({ type: "object", required: Object.freeze(["type", "value"]), additionalProperties: false,
     properties: Object.freeze({ type: Object.freeze({ const: "fonts" }),
-      value: Object.freeze({ type: "array", items: Object.freeze({ type: "object", additionalProperties: true }) }) }) })
+      value: Object.freeze({ type: "array", items: Object.freeze({ type: "object", additionalProperties: true }) }) }) }),
+  Object.freeze({ type: "object", required: Object.freeze(["type", "value"]), additionalProperties: false,
+    properties: Object.freeze({ type: Object.freeze({ const: "componentLibrary" }), value: componentLibrarySchema }) })
 ]) });
 const siteStylesUsageSchema: JsonSchema = Object.freeze({ type: "object", required: Object.freeze(["kind", "id"]), additionalProperties: false,
   properties: Object.freeze({ kind: Object.freeze({ type: "string", enum: Object.freeze(["page", "locale", "component", "presentation", "shared", "template", "siteStyle"]) }),
@@ -822,7 +829,7 @@ export const EDITING_OPERATIONS = Object.freeze([
       properties: Object.freeze({ expectedVersion: versionSchema, edits: Object.freeze({ type: "array", minItems: 1, maxItems: 500, items: siteStylesEditSchema }) }) }),
     resultSchema: Object.freeze({ oneOf: Object.freeze([
       Object.freeze({ type: "object", required: Object.freeze(["status", "version", "styles"]), additionalProperties: false,
-        properties: Object.freeze({ status: Object.freeze({ const: "saved" }), version: versionSchema, styles: siteStylesSchema }) }),
+        properties: Object.freeze({ status: Object.freeze({ const: "saved" }), ...siteStylesVersionProperties }) }),
       Object.freeze({ type: "object", required: Object.freeze(["status", "usages"]), additionalProperties: false,
         properties: Object.freeze({ status: Object.freeze({ const: "referenced" }), usages: Object.freeze({ type: "array", minItems: 1, maxItems: 10000, items: siteStylesUsageSchema }) }) })
     ]) }),
