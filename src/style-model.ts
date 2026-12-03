@@ -175,7 +175,7 @@ export function fieldState(document: PageDocument, node: ElementNode | Component
 }
 export function tokenUsage(document: PageDocument, name: string): {
   /** slot は業務ブロックの表示領域、richText は CMS の本文の要素の見た目での参照。 */
-  nodes: { nodeId: string; path: NodePath; property: StyleProperty; breakpoint: TierKey; state?: StateName; slot?: string; richText?: RichTextStylePart }[];
+  nodes: { nodeId: string; path: NodePath; property: StyleProperty; breakpoint: TierKey; state?: StateName; slot?: string; richText?: RichTextStylePart; itemList?: { rowId: string; fieldId: string } }[];
   textStyles: { name: string; property: TextStyleProperty; breakpoint: TierKey }[];
 } {
   const uses = (values: StyleDeclarations | undefined) => Object.entries(values ?? {}).flatMap(([property, value]) => typeof value === "object" && "token" in value && value.token === name ? [property] : []);
@@ -192,6 +192,12 @@ export function tokenUsage(document: PageDocument, name: string): {
     if (node.type === "element") for (const [part, style] of Object.entries(node.style?.richText ?? {}) as [RichTextStylePart, NodeStyle][]) {
       for (const property of uses(style.base)) nodes.push({ nodeId: node.id, path, property: property as StyleProperty, breakpoint: "base", richText: part });
       for (const entry of style.responsive ?? []) for (const property of uses(entry.declarations)) nodes.push({ nodeId: node.id, path, property: property as StyleProperty, breakpoint: entry.minWidth, richText: part });
+    }
+    if (node.type === "element" && node.itemList) for (const row of node.itemList.rows) for (const field of node.itemList.fields) {
+      const value = row.values[field.id];
+      if ((field.kind === "backgroundColor" || field.kind === "color") && value && typeof value === "object" && "token" in value && value.token === name) {
+        nodes.push({ nodeId: node.id, path, property: field.kind, breakpoint: "base", itemList: { rowId: row.id, fieldId: field.id } });
+      }
     }
   }
   for (const [style, value] of Object.entries(document.textStyles ?? {})) {

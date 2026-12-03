@@ -57,6 +57,11 @@ test("pages.apply discovers the stable operation schema and retries the exact ap
   const listConversion = discovered.inputSchema.$defs.editorOperationById.oneOf.find((schema) => schema.properties.type.const === "itemListConversion");
   assert.deepEqual(listConversion.required, ["type", "nodeId", "enabled"]);
   assert.equal(listConversion.additionalProperties, false);
+  const itemList = discovered.inputSchema.$defs.editorOperationById.oneOf.find((schema) => schema.properties.type.const === "itemList");
+  assert.deepEqual(itemList.properties.value.properties.fields.items.properties.kind.enum, ["text", "image", "link", "backgroundImage", "backgroundColor", "color"]);
+  const rowValue = itemList.properties.value.properties.rows.items.properties.values.additionalProperties.oneOf[0];
+  assert.ok(rowValue.oneOf.some((schema) => schema.required?.length === 1 && schema.required[0] === "asset"));
+  assert.ok(rowValue.oneOf.some((schema) => schema.required?.length === 1 && schema.required[0] === "token"));
 
   const input = operation();
   assert.ok(Buffer.byteLength(JSON.stringify(input)) < 1024);

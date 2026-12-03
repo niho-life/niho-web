@@ -515,7 +515,10 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
       if (node.type === "element" && node.asset && same(node.asset)) { node.asset = cloneEditorValue(to); count++; }
       if (node.type === "element" && node.itemList) for (const row of node.itemList.rows) for (const field of node.itemList.fields) {
         const value = row.values[field.id];
-        if (field.kind === "image" && value && typeof value === "object" && "asset" in value && same(value.asset)) { row.values[field.id] = { asset: cloneEditorValue(to), alt: value.alt }; count++; }
+        if ((field.kind === "image" || field.kind === "backgroundImage") && value && typeof value === "object" && "asset" in value && same(value.asset)) {
+          row.values[field.id] = { ...value, asset: cloneEditorValue(to) };
+          count++;
+        }
       }
       for (const declarations of [node.style?.base, ...(node.style?.responsive ?? []).map((entry) => entry.declarations)]) {
         if (declarations?.backgroundImage && declarations.backgroundImage !== "none" && same(declarations.backgroundImage.asset)) { declarations.backgroundImage = { asset: cloneEditorValue(to) }; count++; }
@@ -539,6 +542,10 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
       const token = draft.tokens[operation.name];
       if (!token) throw new Error("共通の値が見つかりません。");
       eachDeclarations(draft, (values) => { for (const [property, value] of Object.entries(values)) if (typeof value === "object" && "token" in value && value.token === operation.name) values[property] = token.value; });
+      for (const { node } of walkNodes(draft)) if (node.type === "element" && node.itemList) for (const row of node.itemList.rows) for (const field of node.itemList.fields) {
+        const value = row.values[field.id];
+        if ((field.kind === "backgroundColor" || field.kind === "color") && value && typeof value === "object" && "token" in value && value.token === operation.name) row.values[field.id] = String(token.value);
+      }
       delete draft.tokens[operation.name];
     }
   } else if (operation.type === "tokenReplace") {
@@ -563,6 +570,12 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
         if (count !== before) values[property] = next as never;
       }
     });
+    for (const { node } of walkNodes(draft)) if (node.type === "element" && node.itemList) for (const row of node.itemList.rows) for (const field of node.itemList.fields) {
+      const value = row.values[field.id];
+      if ((field.kind === "backgroundColor" || field.kind === "color") && value && typeof value === "object" && "token" in value && value.token === operation.from) {
+        row.values[field.id] = { token: operation.to }; count++;
+      }
+    }
     if (!count && !Object.hasOwn(document.tokens, operation.from)) throw new Error(`置き換える共通の値「${operation.from}」がこのページにありません。`);
     delete draft.tokens[operation.from];
   } else if (operation.type === "textStyle") {

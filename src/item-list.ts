@@ -1,7 +1,8 @@
-import type { ElementNode, ItemList, ItemListField, ItemListImageValue, ItemListValue, PageDocument, PageNode } from "./types.js";
+import type { DesignToken, ElementNode, ItemList, ItemListField, ItemListImageValue, ItemListValue, PageDocument, PageNode } from "./types.js";
 import { fail, identifier, isSafePublicLink, keys, line, parseAssetReference, publicImageUrl, record, string } from "./validation-utils.js";
+import { parseStyleValue } from "./style-values.js";
 
-export const ITEM_LIST_LIMITS = Object.freeze({ fields: 20, rows: 100, labelLength: 80, textLength: 100000, altLength: 1000 });
+export const ITEM_LIST_LIMITS = Object.freeze({ fields: 24, rows: 100, labelLength: 80, textLength: 100000, altLength: 1000 });
 const textTargets = new Set(["div", "section", "article", "header", "footer", "main", "nav", "aside", "h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "a", "li", "dt", "dd", "strong", "em", "b", "i", "small", "blockquote", "figcaption", "time"]);
 
 function imageValue(value: unknown, path: string): ItemListImageValue {
@@ -14,9 +15,23 @@ function imageValue(value: unknown, path: string): ItemListImageValue {
   return { src: publicImageUrl(source.src, `${path}.src`), alt: string(source.alt, `${path}.alt`, ITEM_LIST_LIMITS.altLength) };
 }
 
-function valueFor(kind: ItemListField["kind"], value: unknown, path: string): ItemListValue {
+function valueFor(kind: ItemListField["kind"], value: unknown, path: string, tokens?: Record<string, DesignToken>): ItemListValue {
   if (value === null) return null;
   if (kind === "image") return imageValue(value, path);
+  if (kind === "backgroundImage") {
+    if (value === "none") return value;
+    const source = record(value, path);
+    keys(source, ["asset"], path);
+    return { asset: parseAssetReference(source.asset, `${path}.asset`) };
+  }
+  if (kind === "backgroundColor" || kind === "color") {
+    if (value !== null && typeof value === "object" && tokens === undefined) {
+      const source = record(value, path);
+      keys(source, ["token"], path);
+      return { token: identifier(source.token, `${path}.token`) };
+    }
+    return parseStyleValue(kind, value, tokens ?? {}, path) as ItemListValue;
+  }
   const result = string(value, path, kind === "text" ? ITEM_LIST_LIMITS.textLength : 2048);
   if (kind === "link" && !isSafePublicLink(result)) fail(path, "unsafe URL");
   return result;
@@ -42,10 +57,10 @@ function templateElements(template: ElementNode, path: string): Map<string, Elem
 }
 
 /** Parse the shared wire/storage payload. When template is supplied, bindings are checked against it. */
-export function parseItemList(input: unknown, path: string, template?: ElementNode): ItemList {
+export function parseItemList(input: unknown, path: string, template?: ElementNode, tokens?: Record<string, DesignToken>): ItemList {
   const source = record(input, path);
   keys(source, ["fields", "rows"], path);
-  if (!Array.isArray(source.fields) || source.fields.length < 1 || source.fields.length > ITEM_LIST_LIMITS.fields) fail(`${path}.fields`, "static list requires 1-20 fields");
+  if (!Array.isArray(source.fields) || source.fields.length < 1 || source.fields.length > ITEM_LIST_LIMITS.fields) fail(`${path}.fields`, `static list requires 1-${ITEM_LIST_LIMITS.fields} fields`);
   if (!Array.isArray(source.rows) || source.rows.length > ITEM_LIST_LIMITS.rows) fail(`${path}.rows`, "static list supports at most 100 rows");
   const targets = template ? templateElements(template, path.replace(/\.itemList$/u, ".children[0]")) : undefined;
   const fieldIds = new Set<string>(), bindings = new Set<string>();
@@ -55,7 +70,7 @@ export function parseItemList(input: unknown, path: string, template?: ElementNo
     const id = identifier(field.id, `${at}.id`);
     if (fieldIds.has(id)) fail(`${at}.id`, "duplicate static list field ID");
     fieldIds.add(id);
-    if (field.kind !== "text" && field.kind !== "image" && field.kind !== "link") fail(`${at}.kind`, "unsupported static list field kind");
+    if (field.kind !== "text" && field.kind !== "image" && field.kind !== "link" && field.kind !== "backgroundImage" && field.kind !== "backgroundColor" && field.kind !== "color") fail(`${at}.kind`, "unsupported static list field kind");
     const binding = field.binding === undefined ? undefined : identifier(field.binding, `${at}.binding`);
     if (binding !== undefined) {
       const key = `${field.kind}:${binding}`;
@@ -63,7 +78,7 @@ export function parseItemList(input: unknown, path: string, template?: ElementNo
       bindings.add(key);
       const target = targets?.get(binding);
       if (targets && !target) fail(`${at}.binding`, "static list binding is outside its template");
-      if (target && (field.kind === "image" ? target.tag !== "img" : field.kind === "link" ? target.tag !== "a" : !textTargets.has(target.tag) || !!target.icon || !!target.embed)) fail(`${at}.binding`, "static list binding does not fit its field kind");
+      if (target && (field.kind === "image" ? target.tag !== "img" : field.kind === "link" ? target.tag !== "a" : field.kind === "text" && (!textTargets.has(target.tag) || !!target.icon || !!target.embed))) fail(`${at}.binding`, "static list binding does not fit its field kind");
     }
     return { id, label: line(field.label, `${at}.label`, ITEM_LIST_LIMITS.labelLength), kind: field.kind, ...(binding === undefined ? {} : { binding }) };
   });
@@ -77,7 +92,7 @@ export function parseItemList(input: unknown, path: string, template?: ElementNo
     const values = record(row.values, `${at}.values`);
     keys(values, fields.map((field) => field.id), `${at}.values`);
     if (Object.keys(values).length !== fields.length) fail(`${at}.values`, "static list row must contain every field");
-    return { id, values: Object.fromEntries(fields.map((field) => [field.id, valueFor(field.kind, values[field.id], `${at}.values.${field.id}`)])) };
+    return { id, values: Object.fromEntries(fields.map((field) => [field.id, valueFor(field.kind, values[field.id], `${at}.values.${field.id}`, tokens)])) };
   });
   return { fields, rows };
 }
@@ -125,14 +140,18 @@ function applyValues(root: ElementNode, list: ItemList, row: ItemList["rows"][nu
       target.attrs ??= {};
       if (typeof value === "string" && value) target.attrs.href = value; else delete target.attrs.href;
       if (!Object.keys(target.attrs).length) delete target.attrs;
-    } else {
+    } else if (field.kind === "image") {
       const picture = [...targets.values()].find((node) => node.tag === "picture" && node.children.includes(target));
       if (picture) picture.children = picture.children.filter((child) => child.type !== "element" || child.tag !== "source");
       target.attrs ??= {};
       delete target.attrs.srcSet;
-      if (value && typeof value === "object" && "asset" in value) { target.asset = { ...value.asset }; delete target.attrs.src; target.attrs.alt = value.alt; }
-      else if (value && typeof value === "object" && "src" in value) { delete target.asset; target.attrs.src = value.src; target.attrs.alt = value.alt; }
+      if (value && typeof value === "object" && "asset" in value && "alt" in value && typeof value.alt === "string") { target.asset = { ...value.asset }; delete target.attrs.src; target.attrs.alt = value.alt; }
+      else if (value && typeof value === "object" && "src" in value && "alt" in value && typeof value.alt === "string") { delete target.asset; target.attrs.src = value.src; target.attrs.alt = value.alt; }
       else missingImages.add(target.id);
+    } else if (value !== null) {
+      const base = (target.style ??= {}).base ??= {};
+      if (field.kind === "backgroundImage" && (value === "none" || typeof value === "object" && "asset" in value)) base.backgroundImage = value === "none" ? value : { asset: { ...value.asset } };
+      else if ((field.kind === "backgroundColor" || field.kind === "color") && (typeof value === "string" || typeof value === "object" && "token" in value)) base[field.kind] = typeof value === "object" ? { token: value.token } : value;
     }
   }
   if (missingImages.size) {

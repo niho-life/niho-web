@@ -415,7 +415,7 @@ export function parseNode(raw: unknown, at: string, context: NodeContext, depth 
   if (node.itemList !== undefined) {
     if (tag !== "ul" && tag !== "ol") fail(`${at}.itemList`, "static list requires ul or ol");
     if (children.length !== 1 || children[0]?.type !== "element" || children[0].tag !== "li") fail(`${at}.children`, "static list requires one li template");
-    itemList = { itemList: parseItemList(node.itemList, `${at}.itemList`, children[0]) };
+    itemList = { itemList: parseItemList(node.itemList, `${at}.itemList`, children[0], tokens) };
     context.usage.itemLists = true;
   }
   return context.copy === false ? node as unknown as PageNode : { type: "element", id, ...name, tag, ...formCompletion, ...asset, ...icon, ...embed, ...interaction, ...itemList, ...attrs, ...style, children };

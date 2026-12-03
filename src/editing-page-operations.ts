@@ -131,9 +131,9 @@ const preconditions = obj({ parentId: nullable(id), oldValue: nullable(either({ 
 const node = { $ref: "#/$defs/pageNode" };
 const documentStyle = { $ref: "#/$defs/nodeStyle" };
 const itemListImage = either(obj({ asset, alt: { type: "string", maxLength: ITEM_LIST_LIMITS.altLength } }), obj({ src: text, alt: { type: "string", maxLength: ITEM_LIST_LIMITS.altLength } }));
-const itemListValue = nullable(either(text, itemListImage));
+const itemListValue = nullable(either(text, itemListImage, obj({ asset }), obj({ token: id })));
 const itemListSchema = obj({
-  fields: list(obj({ id, label: { type: "string", minLength: 1, maxLength: ITEM_LIST_LIMITS.labelLength }, kind: valuesOf(["text", "image", "link"]) }, { binding: id }), 1, ITEM_LIST_LIMITS.fields),
+  fields: list(obj({ id, label: { type: "string", minLength: 1, maxLength: ITEM_LIST_LIMITS.labelLength }, kind: valuesOf(["text", "image", "link", "backgroundImage", "backgroundColor", "color"]) }, { binding: id }), 1, ITEM_LIST_LIMITS.fields),
   rows: list(obj({ id, values: { type: "object", additionalProperties: itemListValue } }), 0, ITEM_LIST_LIMITS.rows)
 });
 const operation = (type: string, required: Record<string, JsonSchema> = {}, optional: Record<string, JsonSchema> = {}) => obj({ type: constant(type), ...required }, optional);

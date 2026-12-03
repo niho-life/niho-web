@@ -65,9 +65,9 @@ export function assetPlacement(document: PageDocument, asset: LibraryAsset, targ
     const node = nodeAt(document, target.path);
     if (node.type !== "element" || !node.itemList) throw new Error("静的リストが見つかりません。");
     const value = structuredClone(node.itemList), field = value.fields.find((entry) => entry.id === target.fieldId), row = value.rows.find((entry) => entry.id === target.rowId);
-    if (field?.kind !== "image" || !row) throw new Error("画像の行または列が見つかりません。");
-    row.values[field.id] = { asset: reference, alt: asset.alt };
-    return { operation: { type: "itemList", path: target.path, value }, notice: "リストの画像を設定しました。" };
+    if (!field || !row || field.kind !== "image" && field.kind !== "backgroundImage") throw new Error("画像の行または列が見つかりません。");
+    row.values[field.id] = field.kind === "image" ? { asset: reference, alt: asset.alt } : { asset: reference };
+    return { operation: { type: "itemList", path: target.path, value }, notice: field.kind === "image" ? "リストの画像を設定しました。" : "リストの背景画像を設定しました。" };
   }
   if (target.purpose === "background") return { operation: { type: "background", path: target.path, breakpoint: target.breakpoint, asset: reference } };
   if (target.purpose === "video") return { operation: { type: "video", path: target.path, source: { asset: reference } }, notice: "動画を置き換えました。" };

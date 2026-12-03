@@ -179,7 +179,9 @@ export function collectAssetReferences(document: PageDocument): AssetPlacement[]
       if (node.type === "element" && node.asset) result.push({ reference: copy(node.asset), nodeId: node.id, target: node.tag === "video" ? "video" : "image", breakpoint: "base" });
       if (node.type === "element" && node.itemList) for (const row of node.itemList.rows) for (const field of node.itemList.fields) {
         const value = row.values[field.id];
-        if (field.kind === "image" && value && typeof value === "object" && "asset" in value) result.push({ reference: copy(value.asset), nodeId: node.id, target: "itemList", breakpoint: "base" });
+        if ((field.kind === "image" || field.kind === "backgroundImage") && value && typeof value === "object" && "asset" in value) {
+          result.push({ reference: copy(value.asset), nodeId: node.id, target: "itemList", breakpoint: "base" });
+        }
       }
       const base = node.style?.base?.backgroundImage;
       if (base && base !== "none") result.push({ reference: copy(base.asset), nodeId: node.id, target: "background", breakpoint: "base" });

@@ -256,6 +256,20 @@ function literal(property: StyleProperty, value: unknown, path: string): string 
   if (!spec.valid(text)) fail(path, "unsupported style value");
   return text;
 }
+/** 単一の style 値を通常の style と同じ規則で検証する。 */
+export function parseStyleValue(property: StyleProperty, value: unknown, tokens: Record<string, DesignToken>, path: string): StyleValue {
+  if (value !== null && typeof value === "object") {
+    const reference = record(value, path);
+    keys(reference, ["token"], path);
+    if (typeof reference.token !== "string" || !Object.hasOwn(tokens, reference.token)) fail(path, "unknown token");
+    const token = tokens[reference.token]!;
+    if (token.type !== specs[property].kind) fail(path, "incompatible token type");
+    literal(property, tokenCssValue(token), path);
+    return { token: reference.token };
+  }
+  literal(property, value, path);
+  return value as string | number;
+}
 /** URL・token・数値は受け付けず、素材参照だけを通す。 */
 function backgroundImage(value: unknown, path: string): BackgroundImageValue | "none" {
   if (value === "none") return value;
@@ -270,18 +284,7 @@ function declarations(value: unknown, tokens: Record<string, DesignToken>, path:
     if (name === "backgroundImage" && !allowed) { result.backgroundImage = backgroundImage(raw, `${path}.${name}`); continue; }
     if (!Object.hasOwn(specs, name) || allowed && !allowed.includes(name)) fail(path, "unknown style property");
     const property = name as StyleProperty;
-    if (raw !== null && typeof raw === "object") {
-      const reference = record(raw, `${path}.${name}`);
-      keys(reference, ["token"], `${path}.${name}`);
-      if (typeof reference.token !== "string" || !Object.hasOwn(tokens, reference.token)) fail(path, "unknown token");
-      const token = tokens[reference.token]!;
-      if (token.type !== specs[property].kind) fail(path, "incompatible token type");
-      literal(property, tokenCssValue(token), path);
-      result[property] = { token: reference.token };
-    } else {
-      literal(property, raw, `${path}.${name}`);
-      result[property] = raw as string | number;
-    }
+    result[property] = parseStyleValue(property, raw, tokens, `${path}.${name}`);
   }
   return result;
 }
