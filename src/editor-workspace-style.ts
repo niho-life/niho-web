@@ -45,6 +45,18 @@ export const workspaceCss = `${uiTokensCss}
 .nw-editor .e-tools button:disabled{opacity:.35}.nw-editor .e-tools .e-panel-toggle{margin-bottom:4px}.nw-editor .e-tool-icon{display:block;width:18px;height:18px;flex:none}
 .nw-editor .e-left-column{display:flex;min-width:0;min-height:0;flex:1;flex-direction:column}.nw-editor .e-body.is-left-closed .e-left-column{display:none}.nw-editor .e-project-context{display:grid;min-height:48px;grid-template-columns:minmax(32px,auto) minmax(0,1fr);column-gap:4px;grid-template-rows:20px 16px;align-content:center;padding:4px 8px;border-bottom:1px solid var(--e-border)}
 .nw-editor details.e-project-menu{position:relative;z-index:21;grid-row:1/3;align-self:center;margin:0;padding:0;border:0}.nw-editor .e-project-menu>summary{display:grid;width:30px;height:30px;place-items:center;margin:0;border-radius:var(--nw-radius-sm);list-style:none}.nw-editor .e-project-menu>summary::-webkit-details-marker{display:none}.nw-editor .e-project-menu>summary:hover,.nw-editor .e-project-menu[open]>summary{background:var(--e-hover)}.nw-editor .e-project-menu>.e-menu{right:auto;left:0}.nw-editor .e-project-menu .e-menu>a{display:block;padding:6px 10px;border-radius:var(--nw-radius);color:var(--e-ink);text-decoration:none}.nw-editor .e-project-menu .e-menu>a:hover{background:var(--e-hover)}
+.nw-editor details.e-page-switcher{grid-row:1/3;position:relative;z-index:22;min-width:0;margin:0;padding:0;border:0}
+.nw-editor .e-page-switcher>summary{display:grid;min-width:0;gap:1px;padding:2px 24px 2px 6px;position:relative;list-style:none;border-radius:var(--nw-radius-sm)}
+.nw-editor .e-page-switcher>summary::-webkit-details-marker{display:none}
+.nw-editor .e-page-switcher>summary::after{content:"⌄";position:absolute;right:8px;top:3px;color:var(--e-muted)}
+.nw-editor .e-page-switcher>summary:hover,.nw-editor .e-page-switcher[open]>summary{background:var(--e-hover)}
+.nw-editor .e-page-switcher strong,.nw-editor .e-page-switcher small,.nw-editor .e-page-switcher .e-menu button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nw-editor .e-page-switcher strong{font-size:12px}.nw-editor .e-page-switcher small{font-size:10px;color:var(--e-muted)}
+.nw-editor .e-page-switcher>.e-menu{left:0;right:auto;width:min(264px,calc(100vw - 74px))}
+.nw-editor .e-page-switcher .e-menu button{display:grid;line-height:1.3}
+.nw-editor .e-page-switcher .e-menu [role=group]{padding:4px 0;border-block:1px solid var(--e-border)}
+.nw-editor .e-page-switcher .e-menu [role=group]>small{display:block;padding:4px 10px 0}
+.nw-editor .e-page-switcher-floating{position:absolute;z-index:22;top:8px;left:10px;max-width:calc(100% - 20px);background:var(--nw-bg);border-radius:var(--nw-radius)}
 /* Breadcrumb: site / page on the first line, the public path (or the kind) under it. Each part truncates on its own. */
 .nw-editor .e-crumb,.nw-editor .e-crumb>span,.nw-editor .e-crumb-path{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.nw-editor .e-crumb{display:flex;align-items:baseline;gap:4px;font-size:12px}
 .nw-editor .e-crumb-site{flex:0 1 auto;color:var(--e-muted);font-weight:500}.nw-editor .e-crumb-sep{flex:none;color:var(--nw-text-faint);font-weight:400}.nw-editor .e-crumb-page{flex:1 1 auto}.nw-editor .e-crumb-path{color:var(--e-muted);font-size:10px;font-variant-numeric:tabular-nums}

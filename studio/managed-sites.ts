@@ -557,7 +557,7 @@ async function pageRow(db: ManagedD1, projectId: string, siteId: string, pageId:
 
 async function pageCatalog(db: ManagedD1, siteId: string) {
   const result = await db.prepare(`
-    SELECT ms.page_catalog_version, mp.page_id, mp.locale, mp.title, mp.path, mp.visibility, mp.published_revision, mp.current_version,
+    SELECT ms.page_catalog_version, mp.page_id, mp.source_page_id, mp.locale, mp.title, mp.path, mp.visibility, mp.published_revision, mp.current_version,
       CASE WHEN lower(substr(mp.locale, 1, 2)) = 'ja' AND mp.published_revision IS NOT NULL THEN
         CASE WHEN NOT EXISTS (SELECT 1 FROM managed_pages AS english WHERE english.site_id = mp.site_id
             AND english.source_page_id = mp.source_page_id AND lower(substr(english.locale, 1, 2)) = 'en'
@@ -577,16 +577,33 @@ async function pageCatalog(db: ManagedD1, siteId: string) {
      ORDER BY CASE mp.path WHEN '/' THEN 0 ELSE 1 END, mp.path, mp.page_id
      LIMIT 500
   `).bind(siteId).all<{
-    page_catalog_version: string; page_id: string; locale: string; title: string; path: string;
+    page_catalog_version: string; page_id: string; source_page_id: string | null; locale: string; title: string; path: string;
     visibility: "public" | "private"; published_revision: number | null; current_version: string;
     translation_status: "untranslated" | "available" | "source-newer" | null;
   }>();
   if (!result.success || !result.results?.length) throw new Error("managed pages query failed");
-  return { version: result.results[0]!.page_catalog_version, pages: result.results.map((page) => ({
-    siteId, pageId: page.page_id, locale: page.locale, title: page.title, path: page.path, version: page.current_version,
-    kind: "page" as const, visibility: page.visibility, published: page.published_revision !== null,
-    ...(page.translation_status ? { translationStatus: page.translation_status } : {})
-  })) };
+  const languageOf = (locale: string) => locale.toLowerCase().split("-")[0];
+  const groups = new Map<string, (typeof result.results)[number][]>();
+  for (const page of result.results) {
+    if (!page.source_page_id) continue;
+    const collection = groups.get(page.source_page_id) ?? [];
+    collection.push(page);
+    groups.set(page.source_page_id, collection);
+  }
+  return { version: result.results[0]!.page_catalog_version, pages: result.results.map((page) => {
+    const language = languageOf(page.locale);
+    const group = groups.get(page.source_page_id ?? "") ?? [];
+    const sameLanguage = group.filter((entry) => languageOf(entry.locale) === language);
+    const otherLanguage = group.filter((entry) => languageOf(entry.locale) === (language === "ja" ? "en" : "ja"));
+    const alternate = (language === "ja" || language === "en") && sameLanguage.length === 1 && otherLanguage.length === 1
+      ? otherLanguage[0] : undefined;
+    return {
+      siteId, pageId: page.page_id, locale: page.locale, title: page.title, path: page.path, version: page.current_version,
+      kind: "page" as const, visibility: page.visibility, published: page.published_revision !== null,
+      ...(alternate ? { alternatePage: { pageId: alternate.page_id, locale: alternate.locale } } : {}),
+      ...(page.translation_status ? { translationStatus: page.translation_status } : {})
+    };
+  }) };
 }
 
 async function releases(db: ManagedD1, row: ManagedPageRow): Promise<readonly { revision: number; label: string }[]> {

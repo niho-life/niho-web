@@ -7,7 +7,7 @@ import { parseRevisionEntry, parseRevisionPage } from "./history.js";
 import { parseSiteSettings } from "./pages.js";
 import { parseProject, type Project } from "./projects.js";
 import { parseBreakpointSettings } from "./style-model.js";
-import { identifier, isSafeHttpsOrigin, keys, line, record } from "./validation-utils.js";
+import { identifier, isSafeHttpsOrigin, keys, line, localeCode, record } from "./validation-utils.js";
 
 function targetForProject(target: EditorTarget, site: EditorSite): EditorTarget {
   const normalized: EditorTarget = { siteId: target.siteId, pageId: target.pageId, locale: target.locale };
@@ -116,6 +116,10 @@ function pageEntry(page: EditorPage): EditorPage {
     entry.published = page.published;
   }
   if (page.publication !== undefined) entry.publication = parsePagePublication(page.publication);
+  if (page.alternatePage !== undefined) entry.alternatePage = {
+    pageId: identifier(page.alternatePage.pageId, "alternatePage.pageId"),
+    locale: localeCode(page.alternatePage.locale, "alternatePage.locale")
+  };
   return entry;
 }
 

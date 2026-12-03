@@ -290,6 +290,49 @@ test("page load failures can be retried in the canvas without losing edits on th
   } finally { await app.cleanup(); }
 });
 
+test("the page switcher follows the explicit language counterpart and remembers successful loads with panels closed", async () => {
+  const ja = { siteId: "demo", pageId: "home", locale: "ja-JP", title: "ホーム", path: "/", alternatePage: { pageId: "home-en", locale: "en-US" } };
+  const en = { siteId: "demo", pageId: "home-en", locale: "en-US", title: "Home", path: "/en", alternatePage: { pageId: "home", locale: "ja-JP" } };
+  const another = { siteId: "demo", pageId: "about", locale: "ja-JP", title: "別ページ", path: "/about" };
+  const reads = [];
+  let fail = true;
+  const app = await setup({ adapter: {
+    listPages: async () => [ja, en, another],
+    readDocument: async (target) => {
+      reads.push(target);
+      if (target.pageId === en.pageId && fail) throw new Error("テスト用の一時的な失敗");
+      return { document: { ...structuredClone(fixture), ...target }, version: "v1" };
+    }
+  } });
+  const summary = () => document.querySelector(".e-canvas .e-page-switcher summary");
+  const menu = () => summary().parentElement.querySelector(".e-menu");
+  try {
+    await clickPage("別ページ"); await clickPage("ホーム");
+    await click("レイヤー"); await clickLayer("hero");
+    const context = () => document.querySelector(".e-inspector-context strong")?.textContent;
+    const selected = context();
+    assert.ok(selected);
+    await click("左パネルを閉じる");
+    await press(summary());
+    assert.match(summary().textContent, /ホーム.*日本語/u);
+    const alternate = [...menu().querySelectorAll("button")].find((entry) => entry.textContent.includes("英語") && entry.textContent.includes("/en"));
+    await press(alternate);
+    assert.match(document.querySelector(".e-load-failure").textContent, /Home/u);
+    assert.equal(context(), selected);
+    assert.match(summary().textContent, /ホーム/u);
+    assert.ok(!menu().querySelector('[aria-label="最近開いたページ"]').textContent.includes("Home"));
+    fail = false;
+    await press(buttonIn(document.querySelector(".e-load-failure"), "再試行"));
+    assert.equal(reads.at(-1).pageId, "home-en");
+    assert.equal(reads.at(-1).locale, "en-US");
+    assert.match(summary().textContent, /Home.*\/en.*英語/u);
+    await click("右パネルを閉じる");
+    await press(summary());
+    await press(menu().querySelector('[aria-label="最近開いたページ"] button'));
+    assert.match(summary().textContent, /別ページ/u);
+  } finally { await app.cleanup(); }
+});
+
 test("the conflict comparison shows the diff, overwrites with the latest version only after confirmation, or discards to the latest", async () => {
   const latest = { ...structuredClone(fixture), title: "他の人のタイトル", revision: 5 };
   function host(saveResults, readFails = 0) {
