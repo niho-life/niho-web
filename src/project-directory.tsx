@@ -70,7 +70,10 @@ function DirectorySession({ adapter, onCreateProject, onOpenDashboard, onOpenEdi
   const list = useRef<HTMLDivElement>(null), focusRestored = useRef(false);
   const visible = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase("ja-JP");
-    return (entries ?? []).filter(({ project }) => [project.name, project.site.name, ...project.site.domains].some((value) => value.toLocaleLowerCase("ja-JP").includes(needle))).slice().sort((a, b) => {
+    return (entries ?? []).filter(({ project, summary }) =>
+      [project.name, project.site.name, ...project.site.domains, summary.publishedUrl]
+        .some((value) => value?.toLocaleLowerCase("ja-JP").includes(needle))
+    ).sort((a, b) => {
       if (sort === "name") return a.project.name.localeCompare(b.project.name, "ja");
       const aDate = a.summary.updatedAt, bDate = b.summary.updatedAt;
       return (bDate === null ? -Infinity : Date.parse(bDate)) - (aDate === null ? -Infinity : Date.parse(aDate)) || a.project.name.localeCompare(b.project.name, "ja");
@@ -93,12 +96,12 @@ function DirectorySession({ adapter, onCreateProject, onOpenDashboard, onOpenEdi
       {entries?.length === 0 ? <div className="pv-notice"><p>{createAction === "disabled" ? "参加中のプロジェクトはまだありません。管理者に参加を依頼してください。" : "参加中のプロジェクトはまだありません。作成するか、管理者に参加を依頼してください。"}</p></div>
         : visible.length === 0 ? <div className="pv-notice"><p>条件に一致するプロジェクトがありません。</p><button type="button" onClick={() => setQuery("")}>検索解除</button></div>
         : <><ul className="pv-grid" aria-label="プロジェクトのプレビュー">{visible.map(({ project, summary }) => <li className="pv-card" key={project.id}>
-          <button type="button" className="pv-open" data-project-id={project.id} onClick={() => onOpenDashboard(project)} aria-label={`${project.name}（${project.site.name}）のダッシュボード`}><Thumbnail thumbnail={summary.thumbnail} siteName={project.site.name} /><span className="pv-card-title"><span className="pv-card-name"><strong>{project.name}</strong>{summary.publicationStatus === "published" && <span className="pv-live" aria-label="公開中" title="公開中" />}</span>{project.site.domains.map((domain) => <span className="pv-domain" key={domain}>{domain}</span>)}</span></button>
+          <button type="button" className="pv-open" data-project-id={project.id} onClick={() => onOpenDashboard(project)} aria-label={`${project.name}（${project.site.name}）のダッシュボード`}><Thumbnail thumbnail={summary.thumbnail} siteName={project.site.name} /><span className="pv-card-title"><span className="pv-card-name"><strong>{project.name}</strong>{summary.publicationStatus === "published" && <span className="pv-live" aria-label="公開中" title="公開中" />}</span>{summary.publishedUrl && <span className="pv-domain">{summary.publishedUrl}</span>}</span></button>
         </li>)}</ul>
         <div className="pv-directory-list" ref={list}><h2>すべてのプロジェクト</h2><table><thead><tr><th scope="col">名前</th>{memberDetails !== "hidden" && <th scope="col">メンバー</th>}<th scope="col">最終更新</th><th scope="col"><span className="pv-visually-hidden">メニュー</span></th></tr></thead><tbody>{visible.map(({ project, summary }) => {
           const members = memberDetails === "visible" ? project.members : memberDetails === "summary" && summary.members?.status === "ready" ? summary.members.data : null;
           return <tr key={project.id}>
-          <th scope="row" data-label="名前"><button type="button" className="pv-list-open" data-project-id={project.id} onClick={() => onOpenDashboard(project)} aria-label={`${project.name}（${project.site.name}）の一覧行を開く`}>{project.name}</button>{project.site.domains.map((domain) => <span className="pv-domain pv-muted" key={domain}>{domain}</span>)}</th>
+          <th scope="row" data-label="名前"><button type="button" className="pv-list-open" data-project-id={project.id} onClick={() => onOpenDashboard(project)} aria-label={`${project.name}（${project.site.name}）の一覧行を開く`}>{project.name}</button>{summary.publishedUrl && <span className="pv-domain pv-muted">{summary.publishedUrl}</span>}</th>
           {memberDetails !== "hidden" && <td data-label="メンバー">{members !== null && <MemberAvatars members={members} />}</td>}
           <td data-label="最終更新">{summary.updatedAt !== null && <Timestamp value={summary.updatedAt} />}</td>
           <td data-label="メニュー"><details className="pv-project-menu"><summary aria-label={`${project.name}のメニュー`}>•••</summary><div><button type="button" onClick={() => onOpenDashboard(project)}>ダッシュボード</button>{editorActionFor(project) !== "hidden" && <button type="button" onPointerEnter={() => { if (editorActionFor(project) === "enabled") onPreloadEditor?.(project); }} onFocus={() => { if (editorActionFor(project) === "enabled") onPreloadEditor?.(project); }} onClick={() => onOpenEditor(project)}>{editorActionFor(project) === "pending" ? "デザインエディタ接続待ち" : "デザインエディタ"}</button>}</div></details></td>

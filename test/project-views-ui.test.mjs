@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { JSDOM } from "jsdom";
-import { dashboard, directory, project } from "./project-view-fixtures.mjs";
+import { dashboard, directory, entry, project } from "./project-view-fixtures.mjs";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://host.example.test" });
 for (const key of ["window", "document", "HTMLElement", "HTMLInputElement", "Element", "Event", "MouseEvent"]) globalThis[key] = dom.window[key];
@@ -71,6 +71,33 @@ test("directory is independent from management and supports two Projects, search
     const img = cards()[0].querySelector("img"); assert.ok(img.alt); await act(async () => img.dispatchEvent(new Event("error")));
     assert.equal(cards()[0].querySelector("img"), null); assert.ok(cards()[0].querySelector(".pv-preview-initial"));
     assert.equal(document.body.textContent.includes("プレビューなし"), false);
+  } finally { await app.cleanup(); }
+});
+
+test("directory cards and rows show only the published site URL", async () => {
+  const input = directory();
+  const [custom, shared] = input.entries;
+  const sharedOrigin = "https://sites.example.test";
+  custom.project.site.domains.unshift(sharedOrigin);
+  shared.project.site.domains = [sharedOrigin];
+  shared.summary.publishedUrl = `${sharedOrigin}/s/two/`;
+  const draft = entry("draft", null);
+  draft.summary.publicationStatus = "unpublished";
+  draft.summary.publishedUrl = null;
+  input.entries.push(draft);
+
+  const app = await setup(ProjectDirectory, { adapter: directoryAdapter(async () => input) });
+  try {
+    const displayedUrls = (elements) => elements.map((element) =>
+      [...element.querySelectorAll(".pv-domain")].map((label) => label.textContent)
+    );
+    const expected = [[shared.summary.publishedUrl], [custom.summary.publishedUrl], []];
+    assert.deepEqual(displayedUrls(cards()), expected);
+    assert.deepEqual(displayedUrls(rows()), expected);
+
+    await search(shared.summary.publishedUrl);
+    assert.deepEqual(displayedUrls(cards()), [[shared.summary.publishedUrl]]);
+    assert.deepEqual(displayedUrls(rows()), [[shared.summary.publishedUrl]]);
   } finally { await app.cleanup(); }
 });
 
