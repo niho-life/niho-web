@@ -382,6 +382,7 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
     preloads: heroBackground ? backgroundPreloads(heroBackground.style, resolvedAssets) : "",
     /** ページに favicon が無いとき、head に出してよいサイトの favicon（許可された origin か、この Site の素材として引けた URL）。 */
     siteFavicon: siteFaviconSource ? policy.seo.favicon : undefined,
+    siteOgImage: defaultOgSource ? policy.seo.defaultOgImage : null,
     /** 背景画像を遅延読み込みにするときの CSS（公開 CSS に足す）。 */
     css: lazyBackgrounds ? LAZY_BACKGROUND_CSS : "",
     head: (measurementId: string | null, fontSources?: readonly string[], styleSources?: readonly string[], forms = false) => managedPublicHead({

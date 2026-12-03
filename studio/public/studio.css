@@ -326,3 +326,4 @@
 
 /* サイトのファビコン（画像で選ぶ。#708 の 3） */
 .studio-favicon-field{display:grid;gap:6px}.studio-favicon-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.studio-favicon{width:32px;height:32px;object-fit:contain;border:1px solid var(--nw-border);border-radius:6px}
+.studio-social-preview{width:96px;height:54px;object-fit:contain;border:1px solid var(--nw-border);border-radius:6px}

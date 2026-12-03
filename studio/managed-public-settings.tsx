@@ -22,9 +22,9 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
   const [siteName, setSiteName] = useState("");
   const [description, setDescription] = useState("");
   const [defaultOgImage, setDefaultOgImage] = useState("");
-  const [favicon, setFavicon] = useState(""), [pickingFavicon, setPickingFavicon] = useState(false);
-  // ファビコンは画像で選ぶ（選んだ素材の公開 URL を入れる。本文に URL で置いた素材と同じ扱い。#708 の 3）。
-  const faviconAssets = useMemo(() => createManagedAssetLibrary(project.site.id), [project.site.id]);
+  const [favicon, setFavicon] = useState("");
+  const [seoImagePicker, setSeoImagePicker] = useState<"favicon" | "social" | null>(null);
+  const seoAssets = useMemo(() => createManagedAssetLibrary(project.site.id), [project.site.id]);
   const [verificationTags, setVerificationTags] = useState("[]");
   const [organization, setOrganization] = useState("null");
   const [business, setBusiness] = useState(() => localBusinessDraft(undefined));
@@ -286,15 +286,25 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       <label>サイトの説明
         <textarea disabled={busy} rows={3} maxLength={500} value={description} onChange={(event) => setDescription(event.target.value)} />
       </label>
-      <label><span className="studio-label-row">SNS で共有したときの画像（URL）<Help label="SNS で共有したときの画像">ページに画像を設定していないときに使います。</Help></span>
-        <input disabled={busy} maxLength={2048} type="text" autoComplete="off" spellCheck={false} value={defaultOgImage} onChange={(event) => setDefaultOgImage(event.target.value)} placeholder="https://example.com/og.png または /images/og.png" />
-      </label>
+      <div className="studio-favicon-field" role="group" aria-label="SNS で共有したときの画像">
+        <label><span className="studio-label-row">SNS で共有したときの画像（URL）<Help label="SNS で共有したときの画像">ページに画像を設定していないときに使います。</Help></span>
+          <input disabled={busy} maxLength={2048} type="text" autoComplete="off" spellCheck={false} value={defaultOgImage} onChange={(event) => setDefaultOgImage(event.target.value)} placeholder="https://example.com/og.png または /images/og.png" />
+        </label>
+        <div className="studio-favicon-row">
+          {/^https:\/\//iu.test(defaultOgImage) && <img className="studio-social-preview" src={defaultOgImage} alt="" referrerPolicy="no-referrer" />}
+          <button type="button" className="studio-secondary" disabled={busy} onClick={() => setSeoImagePicker("social")}>共有画像を選ぶ</button>
+          {defaultOgImage && <button type="button" className="studio-secondary" disabled={busy} onClick={() => setDefaultOgImage("")}>共有画像を外す</button>}
+        </div>
+      </div>
       <div className="studio-favicon-field" role="group" aria-label="ファビコン"><span className="studio-label-row">ファビコン<Help label="ファビコン">ブラウザのタブと、スマートフォンのホーム画面に出るアイコンです。</Help></span>
         <div className="studio-favicon-row">{favicon ? <img className="studio-favicon" src={favicon} alt="" /> : <span className="studio-help">未設定</span>}
-          <button type="button" className="studio-secondary" disabled={busy} onClick={() => setPickingFavicon(true)}>{favicon ? "画像を変更" : "画像を選ぶ"}</button>
+          <button type="button" className="studio-secondary" disabled={busy} onClick={() => setSeoImagePicker("favicon")}>{favicon ? "画像を変更" : "画像を選ぶ"}</button>
           {favicon && <button type="button" className="studio-secondary" disabled={busy} onClick={() => setFavicon("")}>外す</button>}</div>
-        {pickingFavicon && <ManagedAssetPicker assets={faviconAssets} siteId={project.site.id} onPick={(asset) => { if (asset.thumbnailUrl) setFavicon(asset.thumbnailUrl); setPickingFavicon(false); }} onClose={() => setPickingFavicon(false)} />}
       </div>
+      {seoImagePicker && <ManagedAssetPicker assets={seoAssets} siteId={project.site.id} onPick={(asset) => {
+        if (asset.thumbnailUrl) (seoImagePicker === "favicon" ? setFavicon : setDefaultOgImage)(asset.thumbnailUrl);
+        setSeoImagePicker(null);
+      }} onClose={() => setSeoImagePicker(null)} />}
       <label>検索エンジン（サイト全体）
         <select disabled={busy} value={robotsPolicy} onChange={(event) => setRobotsPolicy(event.target.value === "noindex" ? "noindex" : "index")}>
           <option value="index">検索に出す</option><option value="noindex">検索に出さない</option>
