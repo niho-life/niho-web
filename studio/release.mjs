@@ -229,7 +229,6 @@ export function writeConfig(directory, settings) {
     ...(settings.previewOrigin ? { PUBLIC_SITES_PREVIEW_ORIGIN: settings.previewOrigin } : {}),
     LIVE_PREVIEW_ORIGIN: settings.livePreviewOrigin };
   config.send_email = [{ name: "EMAIL", allowed_sender_addresses: ["no-reply@studio-mail.niho.life"] }];
-  // 公開ページのフォームの送信の回数制限（#731）。共有の公開 origin を返す Studio Worker も、公開 Worker と同じ上限にする。
   config.keep_vars = true;
   config.secrets = { required: requiredSecrets };
   const migrationsDirectory = config.d1_databases[0].migrations_dir;

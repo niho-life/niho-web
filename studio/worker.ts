@@ -93,7 +93,6 @@ export interface Env {
   readonly PUBLIC_SITES_ORIGIN?: string;
   /** "cloudflare" のとき、Studio 画像の幅別 srcset を /cdn-cgi/image/ で作る。 */
   readonly PUBLIC_IMAGE_RESIZING?: string;
-  /** テスト用の差し替え口。実行時は Workers Cache API の default cache を使う。 */
   /** Verification host served by the read-only public worker; every response is noindex. */
   readonly PUBLIC_SITES_PREVIEW_ORIGIN?: string;
   /** Draft-only live preview host, separate from Studio and public-site origins. */
