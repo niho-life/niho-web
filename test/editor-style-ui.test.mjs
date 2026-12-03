@@ -859,14 +859,18 @@ test("before migration a site without colors opens the page palette, and a page 
 
 test("the selected box reports visible vertical overflow only at widths that constrain its height", async () => {
   const page = structuredClone(fixture);
-  page.body[0].style.base.height = 20;
-  page.body[0].style.responsive[0].declarations.height = "auto";
+  const hero = page.body[0];
+  hero.style.base.height = 20;
+  hero.style.responsive[0].declarations.height = "auto";
+  hero.children = [{ type: "element", id: "list", tag: "div", style: { base: { display: "contents" } }, children: hero.children }];
   const app = await setup({ document: page });
   try {
     await showWidth(375);
     const doc = frame().contentDocument;
     const box = doc.querySelector('[data-nw-node="hero"]');
     const heading = doc.querySelector('[data-nw-node="heading"]');
+    // jsdom はスタイルシートの CSS 変数を解決しない。
+    doc.querySelector('[data-nw-node="list"]').style.display = "contents";
     Object.defineProperty(box, "clientHeight", { value: 20 });
     heading.getBoundingClientRect = () => ({ height: 35, bottom: 55 });
     const warning = () => doc.querySelector(".nw-box-warning");

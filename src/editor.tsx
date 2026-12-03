@@ -305,6 +305,21 @@ function resetCanvasPageState(body: HTMLElement, renderedEntries: readonly { nod
     }
   }
 }
+/** display: contents の要素は箱を作らないため、中身を親の並びとして測る。 */
+function* inFlowContents(element: Element, view: Window): Generator<ChildNode> {
+  for (const child of Array.from(element.childNodes)) {
+    if (child.nodeType !== 1) {
+      yield child;
+      continue;
+    }
+    const item = child as Element;
+    const style = view.getComputedStyle(item);
+    if (style.display === "none") continue;
+    if (style.display === "contents") yield* inFlowContents(item, view);
+    else if (!["absolute", "fixed", "sticky"].includes(style.position) && (!style.transform || style.transform === "none")) yield child;
+  }
+}
+
 /** 選択中の固定高の箱で、通常の並びの内容が下端を越えたときだけ知らせる。 */
 function contentBelowBox(element: HTMLElement, bounds: DOMRect): boolean {
   const view = element.ownerDocument.defaultView;
@@ -313,12 +328,9 @@ function contentBelowBox(element: HTMLElement, bounds: DOMRect): boolean {
   if ((box.overflowY || box.overflow || "visible") !== "visible" || (box.transform && box.transform !== "none")) return false;
   const scale = element.offsetHeight ? bounds.height / element.offsetHeight : 1;
   const bottom = bounds.top + (element.clientTop + element.clientHeight) * scale + 2;
-  for (const child of Array.from(element.childNodes)) {
+  for (const child of inFlowContents(element, view)) {
     if (child.nodeType === 1) {
-      const item = child as Element;
-      const style = view.getComputedStyle(item);
-      if (["absolute", "fixed", "sticky"].includes(style.position) || style.transform && style.transform !== "none") continue;
-      const rect = item.getBoundingClientRect();
+      const rect = (child as Element).getBoundingClientRect();
       if (rect.height > 0 && rect.bottom > bottom) return true;
     } else if (child.nodeType === 3 && child.textContent?.trim()) {
       const range = element.ownerDocument.createRange();
@@ -441,7 +453,9 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
     };
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
     observer?.observe(element);
-    if (heightLimited && observer) for (const child of Array.from(element.children)) observer.observe(child);
+    if (heightLimited && observer && view) {
+      for (const child of inFlowContents(element, view)) if (child.nodeType === 1) observer.observe(child as Element);
+    }
     // Measure the initial selection after layout. ResizeObserver does not report ordinary
     // inline elements, so the first handle position cannot depend on its callback.
     let frame: number | undefined;
