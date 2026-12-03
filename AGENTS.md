@@ -2,7 +2,7 @@
 
 - このリポジトリは公開。内部の URL・ID・秘密・他 repo の非公開情報を、コード・docs・Issue・PR のどこにも書かない。
 - 報告・PR・Issue は日本語で書く。そのmergeで完了する PR は Fixes #n、途中は Refs #n。
-- 作業は固定の seat worktree だけで行う: ../niho-web-paneB-1〜paneB-4。owner に明示されない限り、新しい worktree・clone を作らない。seat 運用は scripts/seat.sh と docs/panes/panes-workflow.md に従い、git stash は使わない。
+- 作業は固定の seat worktree だけで行う: ../niho-web-paneB-1〜paneB-6。owner に明示されない限り、新しい worktree・clone を作らない。seat 運用は scripts/seat.sh と docs/panes/panes-workflow.md に従い、git stash は使わない。
 - Node は 22 以上。依存は npm ci（npm install で lock を書き換えない）→ npm run build → npm test。studio/ を触ったら npm run studio:typecheck も実行する。
 - PR は CI とテストが通り、examples のデモか Studio で動作を確かめたら、実装担当が merge してよい（owner 2026-10-25）。Studio Worker の配備は owner の依頼があるときだけ。
 - 利用側（kamakura-site・Experience）の認証・保存・非公開データ・予約や決済の処理はホストの責務で、niho-web に入れない。ただし Studio 内サイトのフォームは、送信内容を保存せずにメールで通知する処理だけを niho-web が持つ（owner 2026-12-02、#731）。

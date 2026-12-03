@@ -4,7 +4,7 @@
 
 ## 座席の状態
 
-作業は既存の `niho-web-paneB-1`〜`niho-web-paneB-4` で行い、owner の明示なしに seat / clone を増やしません。
+作業は既存の `niho-web-paneB-1`〜`niho-web-paneB-6` で行い、owner の明示なしに seat / clone を増やしません。
 
 ```sh
 scripts/seat.sh status
