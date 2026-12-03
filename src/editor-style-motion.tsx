@@ -143,7 +143,7 @@ export function MotionFields(props: MotionProps) {
       {props.showStateControl !== false && <p className="e-help e-state-note">{during[state]}に変える見た目だけを表示しています。すべての幅に適用します。</p>}
       {mirrored && <label className="e-check"><input type="checkbox" checked={mirror} disabled={locked} onChange={(event) => setMirror(event.target.checked)} />キーボードのフォーカス時も同じ見た目にする</label>}
       {color("color", "文字色")}{color("backgroundColor", "背景色")}{color("borderColor", "枠線の色")}
-      <PercentField key={key("opacity")} caption="不透明度" value={values.opacity} apply={(next) => set({ opacity: next })} preview={(next) => preview(next === null ? null : { opacity: next })} pending={pending} fieldKey={key("opacity")} disabled={locked} status={status("opacity")} placeholder="100" />
+      <PercentField key={key("opacity")} caption="不透明度" value={values.opacity} apply={(next) => set({ opacity: next })} preview={(next) => preview(next === null ? null : { opacity: next })} pending={pending} fieldKey={key("opacity")} disabled={locked} status={status("opacity")} effective={resolveValue(document, values.opacity) ?? tier.effective("opacity")} />
       <div className="e-actions"><Toggle text="下線" icon="U" pressed={underline} disabled={locked} onChange={() => report(set({ textDecorationLine: underline ? undefined : "underline" }))} /></div>
       <TransformFields prefix={key("transform")} disabled={locked} get={(property) => values[property]} resolve={(value) => resolveValue(document, value)} set={set} preview={preview} status={status} pending={pending} />
     </>;

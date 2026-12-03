@@ -57,16 +57,16 @@ function walk(directory, skip) {
   });
 }
 
-test("the tokens carry the STUDIO measurements and keep the input values of #71", () => {
+test("Studio uses the NIHO host palette and keeps the input values of #71", () => {
   for (const declaration of [
-    "--nw-bg:#fff", "--nw-surface:#f7f7f7", "--nw-surface-2:#f2f2f2", "--nw-text:#222", "--nw-text-sub:rgba(34,34,34,.7)",
-    "--nw-border:rgba(34,34,34,.1)", "--nw-accent:#0f70eb", "--nw-focus:var(--nw-accent)", "--nw-radius-sm:4px", "--nw-radius:6px", "--nw-radius-lg:8px",
+    "--nw-bg:#fff", "--nw-surface:#fafaf7", "--nw-surface-2:#f5f6f1", "--nw-text:#1c1c1a", "--nw-text-sub:#4a4a44",
+    "--nw-border:#e6e6e0", "--nw-accent:#56751e", "--nw-accent-strong:#47601d", "--nw-accent-soft:#edf6e1",
+    "--nw-focus:var(--nw-accent)", "--nw-radius-sm:4px", "--nw-radius:6px", "--nw-radius-lg:8px",
     "--nw-font-size:14px", "--nw-font-size-label:12px", "--nw-font-size-sub:11px",
     "--e-input:#f2f2f2", "--e-input-border:transparent", "--e-input-disabled:#e9e9e9", "--e-placeholder:#858585", "--e-unit:#666", "--e-radius:6px", "--e-focus:var(--e-blue)"
   ]) assert.ok(uiTokensCss.includes(declaration), declaration);
   assert.ok(uiTokensCss.startsWith(":where(:root){"), "zero specificity, so a host can override any token");
   assert.match(uiTokensCss, /--nw-font:Inter,"Noto Sans JP",/u);
-  assert.equal(uiInput.surface, uiColor.surface2);
 });
 
 test("text keeps 4.5:1, secondary text and indicators keep 3:1", () => {
@@ -76,7 +76,8 @@ test("text keeps 4.5:1, secondary text and indicators keep 3:1", () => {
     assert.ok(contrast(uiColor.textSub, ground) >= 4.5, `secondary text on ${ground}`);
   }
   for (const [foreground, background, minimum] of [
-    [uiColor.accent, uiColor.bg, 4.5], [uiColor.onAccent, uiColor.accent, 4.5], [uiColor.accentStrong, uiColor.accentSoft, 4.5], [uiColor.onAccent, uiColor.accentStrong, 4.5],
+    [uiColor.accent, uiColor.bg, 4.5], [uiColor.accent, uiColor.surface, 4.5], [uiColor.accent, uiColor.surface2, 4.5],
+    [uiColor.onAccent, uiColor.accent, 4.5], [uiColor.accentStrong, uiColor.accentSoft, 4.5], [uiColor.onAccent, uiColor.accentStrong, 4.5],
     [uiColor.onInverse, uiColor.inverse, 4.5], [uiColor.onInverse, uiColor.inverseHover, 4.5],
     [uiColor.danger, uiColor.bg, 4.5], [uiColor.danger, uiColor.dangerSoft, 4.5], [uiColor.onDanger, uiColor.danger, 4.5],
     [uiColor.warning, uiColor.bg, 4.5], [uiColor.warning, uiColor.warningSoft, 4.5], [uiColor.component, uiColor.componentSoft, 4.5],
@@ -125,7 +126,7 @@ test("every variable a screen stylesheet reads is defined by the tokens or by th
   assert.deepEqual([...new Set(missing)], []);
 });
 
-test("focus rings are 2px and blue on every screen", () => {
+test("focus rings use the shared focus color at 2px", () => {
   for (const path of styleSources) {
     const code = read(path);
     for (const outline of code.match(/:focus(?:-visible|-within)[^{]*\{[^}]*outline:[^;}]+/gu) ?? []) {
@@ -134,16 +135,17 @@ test("focus rings are 2px and blue on every screen", () => {
   }
 });
 
-test("Studio UI colors use the shared status and neutral palette", () => {
+test("Studio brand colors come from the shared tokens", () => {
   // 凍結中の Experience エディター（studio/build.mjs が bundle への混入を拒む）とビルド出力は見ない。
   const skip = new Set(["studio/dist", "studio/migrations"]);
+  const formerAccent = new Set(["0f70eb", "0b5cc5", "ebf3fe", "b9d1fa", "eaf2fd", "1a73e8"]);
   const found = [];
-  for (const path of [...walk("src", skip), ...walk("studio", skip)]) {
+  for (const path of [...walk("src", skip), ...walk("studio", skip), "studio/public/sign-in.html"]) {
     for (const line of codeLines(read(path))) {
       for (const match of line.matchAll(hexColor)) {
         const { hue, saturation } = hsl(match[1]);
         const green = hue >= 70 && hue <= 175 && saturation > 0.04, warm = hue >= 15 && hue <= 65 && saturation > 0.02 && saturation < 0.35;
-        if ((green || warm) && !(path === "src/ui-tokens.ts" && match[0] === uiColor.live)) found.push(`${path} ${match[0]}`);
+        if (formerAccent.has(match[1].toLowerCase()) || ((green || warm) && path !== "src/ui-tokens.ts")) found.push(`${path} ${match[0]}`);
       }
     }
   }

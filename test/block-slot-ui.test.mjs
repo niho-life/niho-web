@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { findLayer } from "./editor-layer-fixtures.mjs";
 import { JSDOM } from "jsdom";
+import { uiColor } from "../dist/ui-tokens.js";
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: "https://editor.example.test" });
 for (const key of ["window", "document", "HTMLElement", "HTMLInputElement", "Element", "Event", "MouseEvent"]) globalThis[key] = dom.window[key];
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -110,7 +111,7 @@ test("clicking a region on the canvas selects the block and that region, shows o
     assert.ok(right().textContent.includes("この領域で変更できる見た目だけを表示しています。"));
     assert.deepEqual(captions(), ["文字色", "文字サイズ", "文字の太さ"]);
     // 繰り返すカードの同じ領域をすべて破線で囲む。
-    assert.ok(editorCss().includes('[data-nw-node="cards"] [data-nw-slot="title"]{outline:2px dashed #0f70eb!important;outline-offset:2px;}'));
+    assert.ok(editorCss().includes(`[data-nw-node="cards"] [data-nw-slot="title"]{outline:2px dashed ${uiColor.accent}!important;outline-offset:2px;}`));
     await change(input("文字色", right()), "#ff0000");
     assert.ok(canvasCss().includes('[data-nw-node="cards"] [data-nw-slot="title"]{color:var(--nw-Node-cards-slot-title-base-color);}'));
     assert.equal(canvasNodeValue("cards", "--nw-Node-cards-slot-title-base-color"), "#ff0000");
@@ -276,7 +277,7 @@ test("shared colors used only by regions are counted and kept on delete, and reg
   try {
     await canvasClick('[data-nw-node="cards"] [data-nw-slot="title"]');
     // 領域だけが使う幅も段になる。その幅を表示すると、その段を編集する。
-    await showWidth(1100); assert.equal(right().querySelector(".e-tierbar").textContent, "1024px〜（移行時の指定） を編集中");
+    await showWidth(1100); assert.equal(right().querySelector(".e-tierbar").textContent, "移行時の指定 1024〜1279px を編集中");
     assert.equal(input("文字サイズ", right()).value, "22");
     await click(button("スタイル", left()));
     const row = [...left().querySelectorAll("button.e-lib-row")].find((node) => node.querySelector(".e-lib-name")?.textContent === "アクセント");

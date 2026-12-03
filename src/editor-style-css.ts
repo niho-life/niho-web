@@ -8,6 +8,12 @@ export const styleEditorCss: string = `
 .nw-editor .e-inspector{--tier:var(--e-muted);--tier-bg:var(--nw-surface-2)}.nw-editor .e-inspector[data-tone="1"]{--tier:var(--nw-accent-strong);--tier-bg:var(--nw-accent-soft)}.nw-editor .e-inspector[data-tone="2"]{--tier:var(--nw-warning);--tier-bg:var(--nw-warning-soft)}
 /* 表示中の段の帯（STUDIO と同じ）。編集する段は表示幅で決まり、段を選ぶ箱は無い。 */
 .nw-editor .e-tierbar{min-width:0;margin:0 0 7px;padding:4px 8px;border-radius:var(--nw-radius-sm);background:var(--tier-bg);color:var(--tier);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.nw-editor .e-tierbar strong{font-weight:650}
+.nw-editor details.e-tier-details{margin:0 0 7px;padding:0;border:0}.nw-editor .e-tier-details>summary{margin:0;font-size:11px}.nw-editor .e-tier-details>button{margin-top:5px}.nw-editor .e-tier-details .e-help{margin:4px 0}
+.nw-editor .e-inspector:has(>.e-tier-details[open]) .e-hint{position:static!important;width:auto;height:auto;clip:auto;white-space:normal;color:var(--e-muted)}
+.nw-editor .e-inspector[data-overrides-only]:has(>.e-tier-details[open]) :is(.e-row:not(.e-own),.e-sec:not(:has(.e-own)),details:is(.e-more,.e-asset-background):not(:has(.e-own))){display:none}
+.nw-editor .e-inspector[data-overrides-only]:has(>.e-tier-details[open]) details.e-more:has(.e-own)>summary::after{content:" · 上書きあり";color:var(--tier)}
+.nw-editor .e-no-width-overrides{display:none}.nw-editor .e-inspector[data-overrides-only]:not(:has(.e-own)) .e-no-width-overrides{display:block}
+.nw-editor .e-layer-filter{align-self:start;margin:0 0 7px}
 .nw-editor .e-sec{border-top:1px solid var(--e-border);padding-top:8px;margin-top:9px}.nw-editor .e-sec h3{font-size:13px;font-weight:750;margin:0 0 7px}
 .nw-editor details.e-more{border-top:0;padding:0;margin:4px 0 10px}.nw-editor details.e-more>summary{font-size:12px;font-weight:650;margin:0 0 8px;color:var(--e-ink)}.nw-editor .e-inspector>details.e-more{border-top:1px solid var(--e-border);padding-top:10px;margin-top:12px}.nw-editor .e-inspector>details.e-more>summary{font-size:13px;font-weight:750;color:inherit}
 .nw-editor .e-row{display:flex;flex-wrap:wrap;align-items:center;gap:2px 6px;margin:0 0 8px;min-width:0}.nw-editor .e-row>.e-cap{flex:1 1 0;margin:0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

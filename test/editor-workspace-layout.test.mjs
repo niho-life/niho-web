@@ -59,7 +59,11 @@ test("editor panels can be closed and reopened", async () => {
     for (const label of ["左パネルを閉じる", "右パネルを閉じる", "表示幅", "PC 1280px", "タブレット 768px", "モバイル 375px", "元に戻す", "下書き保存", "公開"]) assert.ok(document.querySelector(`[aria-label="${label}"]`), label);
     await click(document.querySelector('[aria-label="右パネルを閉じる"]'));
     assert.equal(document.querySelector('[aria-label="インスペクタ"]').hidden, true);
-    assert.ok(document.querySelector('.e-canvas-tools [aria-label="右パネルを開く"]'), "the viewport bar offers the way back");
+    await click(document.querySelector('[aria-label="左パネルを閉じる"]'));
+    const toolbar = document.querySelector(".e-canvas-tools");
+    assert.ok(toolbar.querySelector('[aria-label="右パネルを開く"]'), "the viewport bar offers the way back");
+    assert.ok(toolbar.querySelector('[aria-label="表示幅"]'));
+    assert.ok(toolbar.querySelector('[aria-label="表示倍率"]'));
   } finally { await app.cleanup(); }
 });
 
@@ -124,14 +128,14 @@ test("viewport edges change only the preview width by keyboard, including the bo
 test("editing mode remains keyboard reachable and shows legacy host values as read-only", async () => {
   const app = await setup();
   try {
-    await click([...document.querySelectorAll("button")].find((node) => node.textContent === "編集モード"));
-    const dialog = document.querySelector('[role="dialog"][aria-label="編集モード"]');
+    await click([...document.querySelectorAll("button")].find((node) => node.textContent === "ブレイクポイント設定"));
+    const dialog = document.querySelector('[role="dialog"][aria-label="ブレイクポイント設定"]');
     assert.ok(dialog);
     assert.match(dialog.textContent, /読み取り専用/);
     assert.equal(dialog.querySelector('[aria-label="タブレットの開始幅"]').value, "768");
     assert.equal([...dialog.querySelectorAll("button")].find((node) => node.textContent === "サイト設定を保存").disabled, true);
-    await act(async () => dialog.querySelector('[aria-label="編集モードを閉じる"]').dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
-    assert.equal(document.querySelector('[role="dialog"][aria-label="編集モード"]'), null);
+    await act(async () => dialog.querySelector('[aria-label="ブレイクポイント設定を閉じる"]').dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    assert.equal(document.querySelector('[role="dialog"][aria-label="ブレイクポイント設定"]'), null);
   } finally { await app.cleanup(); }
 });
 
@@ -151,7 +155,7 @@ test("site breakpoint settings save with CAS, re-read after save, and expose con
   const app = await setup({ adapter });
   try {
     assert.equal(reads, 1);
-    await click([...document.querySelectorAll("button")].find((node) => node.textContent === "編集モード"));
+    await click([...document.querySelectorAll("button")].find((node) => node.textContent === "ブレイクポイント設定"));
     await change(document.querySelector('[aria-label="タブレットの開始幅"]'), 700);
     const save = [...document.querySelectorAll('[role="dialog"] button')].find((node) => node.textContent === "サイト設定を保存");
     assert.equal(save.disabled, true, "changing a start width requires explicit impact confirmation");
@@ -185,7 +189,7 @@ test("breakpoint read failure offers retry and PC-only settings show a PC base p
   };
   const app = await setup({ adapter });
   try {
-    await click([...document.querySelectorAll("button")].find((node) => node.textContent === "編集モード"));
+    await click([...document.querySelectorAll("button")].find((node) => node.textContent === "ブレイクポイント設定"));
     assert.match(document.querySelector('[role="dialog"]').textContent, /設定の読込に失敗/);
     await click([...document.querySelectorAll('[role="dialog"] button')].find((node) => node.textContent === "設定を再試行"));
     assert.equal(reads, 2);
