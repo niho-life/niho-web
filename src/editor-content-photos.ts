@@ -24,7 +24,7 @@ export function contentPhotos(document: PageDocument, cms: CmsPageBindingsDocume
     ...(cms?.lists.flatMap((list) => [list.templateNodeId, ...(list.references ?? []).map((reference) => reference.templateNodeId)]) ?? []),
     ...(cms?.detail?.references?.map((reference) => reference.templateNodeId) ?? [])
   ]);
-  const cmsImages = new Set(cms?.detail?.fields.filter((field) => field.target === "image").map((field) => field.nodeId));
+  const cmsContent = new Set(cms?.detail?.fields.filter(({ target }) => target === "image" || target === "rich-text").map(({ nodeId }) => nodeId));
   const photos: ContentPhoto[] = [];
 
   // A heading (including a header box) names following siblings until the next heading.
@@ -32,12 +32,12 @@ export function contentPhotos(document: PageDocument, cms: CmsPageBindingsDocume
   function visit(nodes: readonly PageNode[], parent: NodePath, inheritedTitle: string) {
     let title = inheritedTitle;
     for (const [index, node] of nodes.entries()) {
-      if (node.type !== "element" || node.itemList || node.embed || repeats.has(node.id)) continue;
+      if (node.type !== "element" || node.itemList || node.embed || repeats.has(node.id) || cmsContent.has(node.id)) continue;
       const path = [...parent, index];
       if (isHeading(node)) title = text(node).trim() || title;
       else if (node.tag === "header") title = firstHeading(node.children) || title;
 
-      if (node.tag === "img" && !cmsImages.has(node.id) && (node.asset || node.attrs?.src)) {
+      if (node.tag === "img" && (node.asset || node.attrs?.src)) {
         photos.push({ node, path, title, alt: String(node.attrs?.alt ?? "").trim(), number: photos.length + 1 });
       } else if (node.children.length) {
         const childTitle = ["article", "li", "figure"].includes(node.tag) ? firstHeading(node.children) || title : title;
