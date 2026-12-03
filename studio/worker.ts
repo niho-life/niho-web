@@ -3092,12 +3092,12 @@ async function managedCliPublicSettings(
   if (originsEdit && originsEdit.version !== origins.version) return json({ error: "conflict", part: "origins" }, 409);
   if (formsEdit && formsEdit.version !== origins.version) return json({ error: "conflict", part: "forms" }, 409);
 
-  if (domainEdit && !Object.hasOwn(domainEdit, "pathPrefix")) {
-    domainEdit = { ...domainEdit, pathPrefix: domainEdit.hostname === domain.domain ? domain.pathPrefix : "" };
-  }
   let domainSaved = false;
-  if (domainEdit && (domainEdit.hostname !== domain.domain || domainEdit.pathPrefix !== domain.pathPrefix || domainEdit.noindex !== domain.noindex)) {
-    const response = await run("domain", { domain: domainEdit.hostname, pathPrefix: domainEdit.pathPrefix, noindex: domainEdit.noindex, expectedVersion: domainEdit.version });
+  if (domainEdit && (domainEdit.hostname !== domain.domain || domainEdit.pathPrefix !== undefined && domainEdit.pathPrefix !== domain.pathPrefix || domainEdit.noindex !== domain.noindex)) {
+    // Preserve omission for the domain API, which compares normalized hostnames.
+    const response = await run("domain", { domain: domainEdit.hostname,
+      ...(Object.hasOwn(domainEdit, "pathPrefix") ? { pathPrefix: domainEdit.pathPrefix } : {}),
+      noindex: domainEdit.noindex, expectedVersion: domainEdit.version });
     if (!response.ok) return response;
     domain = await response.json() as Domain;
     domainSaved = true;

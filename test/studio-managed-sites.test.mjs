@@ -1372,9 +1372,9 @@ testWithD1("older public domain editors preserve the same host prefix unless roo
   }
   const cliSaved = await body(await h.fetch(`${MANAGEMENT_ORIGIN}/api/edit/v2/sites/${site.siteId}/operations/site.public.save`, {
     method: "PUT", headers: { "Content-Type": "application/json", "Cf-Access-Jwt-Assertion": h.serviceToken, "User-Agent": "niho-edit/0.1.0" },
-    body: JSON.stringify({ domain: { hostname: saved.domain, version: saved.version, noindex: true } })
+    body: JSON.stringify({ domain: { hostname: saved.domain.toUpperCase(), version: saved.version, noindex: true } })
   }), 200);
-  assert.equal(cliSaved.domain.pathPrefix, "/guides", "older CLI domain snapshots also preserve the prefix");
+  assert.equal(cliSaved.domain.pathPrefix, "/guides", "older CLI snapshots compare normalized hostnames and preserve the prefix");
   saved = await body(await h.send(MANAGEMENT_ORIGIN, "GET", path), 200);
   assert.equal(await save("docs.example.test", { pathPrefix: "" }), "", "root is an explicit edit");
   await save("docs.example.test", { pathPrefix: "/guides" });
