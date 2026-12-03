@@ -68,6 +68,7 @@ import { parseEnglishPublication } from "./english-publication.js";
 import { BreakpointSettingsDialog, breakpointPreview, useBreakpointSettings } from "./editor-breakpoints.js";
 import { projectItemLists } from "./item-list.js";
 import { ItemListPanel } from "./editor-item-list.js";
+import { convertItemListNode } from "./item-list-conversion.js";
 import { beginEditorPerformance, finishEditorPerformance, recordEditorReadPerformance, type EditorPerformanceMeasurement, type EditorPerformanceOutcome } from "./editor-performance.js";
 
 const browserClipboardNodeType = `web ${EDITOR_NODE_CLIPBOARD_TYPE}`;
@@ -2557,6 +2558,19 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   }
   const moveUpUnavailable = structureUnavailable ?? (!canMoveUp ? "同じ親の中で上に移動できる要素を選択してください。" : undefined);
   const moveDownUnavailable = structureUnavailable ?? (!canMoveDown ? "同じ親の中で下に移動できる要素を選択してください。" : undefined);
+  const itemListConversionUnavailable = (enabled: boolean): string | undefined => {
+    const common = structureUnavailable ?? (multiSelection ? "カードまたは静的リストを1つだけ選択してください。" : undefined)
+      ?? (node?.type !== "element" ? "カードまたは静的リストを選択してください。" : undefined);
+    if (common || node?.type !== "element") return common;
+    try { convertItemListNode(node, enabled); return undefined; }
+    catch (error) { return message(error); }
+  };
+  const runItemListConversion = (enabled: boolean): boolean | string => {
+    const result = apply({ type: "itemListConversion", path: selection!, enabled });
+    if (result) return result;
+    setElementTab(enabled ? "data" : "box");
+    return true;
+  };
   const commands: Record<ShortcutAction, ShortcutCommand> = {
     undo: { unavailable: undoUnavailable, run: () => travel("undo") },
     redo: { unavailable: redoUnavailable, run: () => travel("redo") },
@@ -2566,6 +2580,8 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     moveDown: { unavailable: moveDownUnavailable, run: () => moveBy(1) },
     wrap: { unavailable: structureUnavailable, run: () => chooseGroupChange("wrap") },
     unwrap: { unavailable: structureUnavailable, run: () => chooseGroupChange("unwrap") },
+    itemListEnable: { unavailable: itemListConversionUnavailable(true), run: () => runItemListConversion(true) },
+    itemListDisable: { unavailable: itemListConversionUnavailable(false), run: () => runItemListConversion(false) },
     copy: { run: () => copySelection() },
     cut: { unavailable: structureUnavailable, run: () => cutSelection() },
     paste: { unavailable: structureUnavailable, run: () => startPaste(false) },

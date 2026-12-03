@@ -23,6 +23,8 @@ export const editorShortcuts = [
   { action: "moveDown", label: "選択要素を下へ", keys: ["arrowdown"], keyLabel: "↓（キャンバス）", palette: true, canvasArrows: true },
   { action: "wrap", label: "ボックスで囲む", keys: ["g"], keyLabel: "⌘G / Ctrl+G", command: true, palette: true },
   { action: "unwrap", label: "囲みを解除", keys: ["g"], keyLabel: "⇧⌘G / Ctrl+Shift+G", command: true, shift: true, palette: true },
+  { action: "itemListEnable", label: "リスト化", keys: [], keyLabel: "", palette: true },
+  { action: "itemListDisable", label: "リストを解除", keys: [], keyLabel: "", palette: true },
   { action: "copy", label: "コピー", keys: ["c"], keyLabel: "⌘C / Ctrl+C", command: true, palette: true },
   { action: "cut", label: "カット", keys: ["x"], keyLabel: "⌘X / Ctrl+X", command: true, palette: true },
   { action: "paste", label: "貼り付け", keys: ["v"], keyLabel: "⌘V / Ctrl+V", command: true, palette: true },

@@ -9,10 +9,12 @@ const LAYER_MENU: readonly { readonly action: ShortcutAction; readonly label: st
   { action: "moveDown", label: "下へ移動", group: 1 },
   { action: "wrap", label: "ボックスで囲む", group: 2 },
   { action: "unwrap", label: "囲みを解除", group: 2 },
-  { action: "copy", label: "コピー", group: 3 },
-  { action: "cut", label: "カット", group: 3 },
-  { action: "paste", label: "貼り付け", group: 3 },
-  { action: "pasteInside", label: "内側に貼り付け", group: 3 }
+  { action: "itemListEnable", label: "リスト化", group: 3 },
+  { action: "itemListDisable", label: "リストを解除", group: 3 },
+  { action: "copy", label: "コピー", group: 4 },
+  { action: "cut", label: "カット", group: 4 },
+  { action: "paste", label: "貼り付け", group: 4 },
+  { action: "pasteInside", label: "内側に貼り付け", group: 4 }
 ];
 const keyLabels = new Map(editorShortcuts.map(({ action, keyLabel }) => [action, keyLabel.split(" / ")[0]!.replace("（キャンバス）", "")]));
 

@@ -303,6 +303,21 @@ test("niho-edit apply accepts text, token style, add and move operations", async
   assert.deepEqual(output.touched, ["heading", "new-block", "link"]);
 });
 
+test("niho-edit --studio apply sends the narrow stable-ID static-list conversion operation", async () => {
+  const operations = [{ type: "itemListConversion", nodeId: "hero", enabled: true }];
+  const operationId = "123e4567-e89b-42d3-a456-426614174000", query = `?locale=${encodeURIComponent(locale)}`;
+  const root = origin + "/api/edit/v1/sites/" + siteId;
+  const catalog = ["pages.read", "pages.apply"].map((id) => EDITING_OPERATIONS.find((operation) => operation.id === id));
+  const result = await runSequence(["--studio", "apply", pageId, "--locale", locale, "--ops", "-", "--operation-id", operationId, "--expected-version", "v1", "--dry-run"], [
+    { method: "GET", url: root + "/capabilities", result: { apiVersion: "v1", siteId, operations: catalog } },
+    { method: "GET", url: root + "/operations/pages.read/" + pageId + query, result: { document: fixture, version: "v1" } },
+    { method: "POST", url: root + "/operations/pages.apply/" + pageId + query, body: { baseVersion: "v1", operationId, operations, dryRun: true },
+      result: { status: "valid", diff: [{ path: "section#hero の静的リスト", before: "なし", after: "あり" }], touched: ["hero"] } }
+  ], { studio: true, stdin: JSON.stringify(operations) });
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).result.touched, ["hero"]);
+});
+
 test("niho-edit Studio outline reads and apply writes a CMS sidecar without page operations", async () => {
   const root = origin + "/api/edit/v1/sites/" + siteId, query = "?locale=" + encodeURIComponent(locale);
   const catalog = ["pages.read", "pages.inspect", "pages.apply"].map((id) => withPageCmsBindingsCapability(EDITING_OPERATIONS.find((operation) => operation.id === id)));

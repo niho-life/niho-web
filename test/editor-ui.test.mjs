@@ -156,6 +156,24 @@ test("Parts の静的リストを表で編集・並べ替えし、下書きへ�
   } finally { await app.cleanup(); }
 });
 
+test("レイヤーメニューで通常カード列をリスト化し、1回の undo で元へ戻す", async () => {
+  const cards = structuredClone(fixture);
+  cards.body = [{ type: "element", id: "cards", tag: "ul", style: { base: { display: "grid", gap: 12 } }, children: [
+    { type: "element", id: "card-a", tag: "li", style: { base: { padding: 8 } }, children: [{ type: "element", id: "title-a", tag: "h2", children: [{ type: "text", text: "海辺" }] }] },
+    { type: "element", id: "card-b", tag: "li", style: { base: { padding: 8 } }, children: [{ type: "element", id: "title-b", tag: "h2", children: [{ type: "text", text: "山側" }] }] }
+  ] }];
+  const app = await setup({ document: cards });
+  try {
+    await layerAction("cards", "リスト化");
+    assert.equal(document.querySelector('.e-inspector-tabs [role="tab"][aria-selected="true"]')?.textContent, "データ");
+    assert.equal(document.querySelectorAll(".e-item-list-table tbody tr").length, 2);
+    assert.equal(document.querySelector("iframe").contentDocument.querySelectorAll('ul[data-nw-node="cards"] > li').length, 2);
+    await click("元に戻す");
+    assert.equal(document.querySelector(".e-item-list-table"), null);
+    assert.deepEqual([...document.querySelector("iframe").contentDocument.querySelectorAll('ul[data-nw-node="cards"] > li')].map((node) => node.textContent), ["海辺", "山側"]);
+  } finally { await app.cleanup(); }
+});
+
 
 test("canvas nodes use the short scope key for owner, selection and outline while the root keeps the full scope", async () => {
   const app = await setup();
