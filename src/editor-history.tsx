@@ -76,14 +76,16 @@ export function saveStatus(state: { busy: string; hasInput: boolean; problem: Sa
   return { text, tone, problem, saved };
 }
 /** 失敗・ログイン切れ・オフラインは「再試行」、ページの競合は「比較する」、部品の競合は「部品を読み直す」。 */
-export function SaveStatus({ text, tone, problem, saved = false, retry, compare, reload, retryDisabled, compareDisabled, reloadDisabled }: {
-  text: string; tone: "saved" | "dirty" | "problem"; problem: SaveProblem | null; saved?: boolean; retry: () => void; compare: () => void; reload: () => void; retryDisabled: boolean; compareDisabled: boolean; reloadDisabled: boolean;
+export function SaveStatus({ text, tone, problem, detail, saved = false, retry, compare, reload, retryDisabled, compareDisabled, reloadDisabled }: {
+  text: string; tone: "saved" | "dirty" | "problem"; problem: SaveProblem | null; detail: string | undefined; saved?: boolean; retry: () => void; compare: () => void; reload: () => void; retryDisabled: boolean; compareDisabled: boolean; reloadDisabled: boolean;
 }) {
+  const detailId = useId();
   return <>
-    <span className={`e-status${tone === "saved" ? "" : " is-dirty"}${saved ? " is-saved" : ""}${tone === "problem" ? " is-problem" : ""}`} role="status">{text}</span>
+    <span className={`e-status${tone === "saved" ? "" : " is-dirty"}${saved ? " is-saved" : ""}${tone === "problem" ? " is-problem" : ""}`} role="status" aria-describedby={problem && detail ? detailId : undefined}>{text}</span>
     {(problem === "failed" || problem === "auth" || problem === "offline") && <button type="button" className="e-small e-status-action" disabled={retryDisabled} onClick={retry}>再試行</button>}
     {problem === "conflict" && <button type="button" className="e-small e-status-action" disabled={compareDisabled} onClick={compare}>比較する</button>}
     {problem === "library-conflict" && <button type="button" className="e-small e-status-action" disabled={reloadDisabled} onClick={reload}>コンポーネントを読み直す</button>}
+    {problem && detail && <p id={detailId} className="e-status-detail">{detail}</p>}
   </>;
 }
 /** 確定した編集から delay だけ変更が無ければ run(target) を呼ぶ。条件・対象・文書が変わると待ち直す。 */
@@ -206,12 +208,13 @@ export function useRecovery({ store, session, dirty, blocks, components, siteSty
   const accepted = () => { setOffer(null); setPhase((previous) => ({ ...previous, state: "idle" })); };
   return { offer, drop, discard, accepted, flush: () => pendingWrite.current?.() };
 }
-export function RecoveryBanner({ offer, stale, disabled, compare, restore, discard }: { offer: RecoveryOffer; stale: boolean; disabled: boolean; compare: () => void; restore: () => void; discard: () => void }) {
+export function RecoveryBanner({ offer, stale, disabled, compare, restore, discard, error }: { offer: RecoveryOffer; stale: boolean; disabled: boolean; compare: () => void; restore: () => void; discard: () => void; error?: string | undefined }) {
   return <div className="e-recovery" role="status">
     <p><strong>保存されていない変更があります（{formatDateTime(offer.updatedAt)}）</strong>{stale && <span>その後、別の保存がありました。</span>}</p>
     <div className="e-recovery-actions"><button type="button" className="e-small" disabled={disabled} onClick={compare}>比較する</button>
       <button type="button" className="e-small e-primary" disabled={disabled} onClick={restore}>復元する</button>
       <button type="button" className="e-small" onClick={discard}>破棄</button></div>
+    {error && <p className="e-problem" role="alert">{error}</p>}
   </div>;
 }
 export function RecoveryCompareDialog({ base, baseLabel, recovered, stale, close, apply }: { base: PageDocument; baseLabel: string; recovered: RecoveryOffer; stale: boolean; close: () => void; apply: () => void }) {
@@ -301,16 +304,18 @@ export function useLibraryRecovery({ store, session, dirty, blocks, epoch, repor
   return { offer, drop, discard, accepted };
 }
 /** 端末に残っていた部品の変更の提案。復元できる部品が無ければ「破棄」だけを出す。 */
-export function LibraryRecoveryBanner({ offer, merge, disabled, restore, discard }: { offer: RecoveredLibrary; merge: LibraryMerge; disabled: boolean; restore: () => void; discard: () => void }) {
+export function LibraryRecoveryBanner({ offer, merge, disabled, restore, discard, error }: { offer: RecoveredLibrary; merge: LibraryMerge; disabled: boolean; restore: () => void; discard: () => void; error?: string | undefined }) {
   return <div className="e-recovery" role="status" aria-label="端末に残っていたコンポーネントの変更">
     <p><strong>保存されていないコンポーネントの変更があります（{formatDateTime(offer.updatedAt)}）</strong>
       {merge.library && merge.restored.length > 0 && <span>復元するコンポーネント: {merge.restored.map((change) => `${change.name}（${changeLabels[change.change]}）`).join("、")}</span>}
       {merge.library && merge.restoredTokens.length > 0 && <span>復元するスタイル: {merge.restoredTokens.join("、")}</span>}
       {merge.conflicts.length > 0 && <span>ほかの保存で変更されたため復元しないコンポーネント: {merge.conflicts.join("、")}</span>}
       {merge.tokenConflicts.length > 0 && <span>ほかの保存で変更されたため復元しないスタイル: {merge.tokenConflicts.join("、")}</span>}
+      {merge.library && (merge.restored.length > 0 || merge.restoredTokens.length > 0) && <span>復元して保存した変更は、使用するページの次回公開時に反映されます。</span>}
       {!merge.library && <span>最新のコンポーネントと合わないため、復元できません。</span>}</p>
     <div className="e-recovery-actions">{merge.library && (merge.restored.length > 0 || merge.restoredTokens.length > 0) && <button type="button" className="e-small e-primary" disabled={disabled} onClick={restore}>復元する</button>}
       <button type="button" className="e-small" onClick={discard}>破棄</button></div>
+    {error && <p className="e-problem" role="alert">{error}</p>}
   </div>;
 }
 

@@ -1,5 +1,5 @@
 type ShortcutResult = boolean | string;
-export type ShortcutCommand = { run: (event?: KeyboardEvent) => ShortcutResult; unavailable?: string | undefined };
+export type ShortcutCommand = { run: (event?: KeyboardEvent) => ShortcutResult; unavailable?: string | undefined; hasTarget?: boolean };
 
 type Shortcut = {
   action: string;
@@ -74,7 +74,7 @@ export function dispatchEditorShortcut(event: KeyboardEvent, inCanvas: boolean, 
     && elements.some((element) => element.matches("button, a[href], summary, [role='tab'], [role='button']") && !element.matches("[role='treeitem'][aria-selected='true']"))) return;
   const command = commands[definition.action];
   const blocked = blockedReason(definition.action);
-  if (definition.action === "copy" && blocked) return;
+  if (command.hasTarget === false || (blocked && definition.action === "copy")) return;
   const result = blocked ?? command.unavailable ?? command.run(event);
   if (typeof result === "string") {
     report(result);
