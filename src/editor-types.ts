@@ -356,8 +356,8 @@ export type PageEditorProps = {
   siteSettingsInDashboard?: boolean;
   /** ホストが用意する戻るなどの操作をツールバーの先頭へ表示する。 */
   toolbarStart?: ReactNode;
-  /** ホストが現在の編集対象の追加操作を表示する。 */
-  toolbarAction?: (context: { readonly target: EditorTarget | null; readonly pagePath: string | null }) => ReactNode;
+  /** ホストが現在の編集対象の追加操作を表示する。cmsList は一覧のひな形を編集しているときに true。 */
+  toolbarAction?: (context: { readonly target: EditorTarget | null; readonly pagePath: string | null; readonly cmsList: boolean }) => ReactNode;
   /**
    * サイト単位で公開するホストの「公開」。渡すと、右上のページ単位の公開と版の公開先への復元を出さず、これを置く。
    * `hold` は、未保存の編集など、今は公開できない理由。

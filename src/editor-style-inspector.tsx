@@ -179,8 +179,15 @@ export function StyleInspector(props: StyleInspectorProps) {
     const field = fieldOf(parent, property);
     return resolveValue(document, field.own ?? field.inherited?.value);
   };
-  const verticalFlex = ["flex", "inline-flex"].includes(String(parentValue("display"))) &&
-    ["column", "column-reverse"].includes(String(parentValue("flexDirection")));
+  const parentDisplay = String(parentValue("display"));
+  const flexParent = ["flex", "inline-flex"].includes(parentDisplay);
+  const verticalFlex = flexParent && ["column", "column-reverse"].includes(String(parentValue("flexDirection")));
+  const gridParent = ["grid", "inline-grid"].includes(parentDisplay);
+  const shareParent = targets.every((target) => target.path.length === path.length &&
+    path.slice(0, -1).every((index, depth) => target.path[depth] === index));
+  const canAlignInParent = !slot && shareParent && (flexParent || gridParent) && targets.every(({ node }) =>
+    !["absolute", "fixed"].includes(String(resolveValue(document, nodeStyleValueAt(node, "position", start)))));
+  const parentAlignmentCaption = verticalFlex ? "親の中での横揃え" : "親の中での縦揃え";
   const ui: Ui = {
     document, tier, disabled, uid, state, effective, set, report, status,
     can: (property) => can(property),
@@ -296,7 +303,8 @@ export function StyleInspector(props: StyleInspectorProps) {
     {show("settings") && motionVisible && <MotionFields document={document} node={node} saved={saved} path={path} tiers={tiers} state={styleState} setState={props.setStyleState ?? (() => undefined)} showStateControl={props.stateControl !== "external"} apply={apply} preview={preview} pending={pending}
       fieldKey={`${fieldKey}-settings`} disabled={disabled} reason={reason} notify={notify} can={can} colorTokens={colorTokens}
       tier={{ key: String(tier), get: (property) => state(property).own, set, preview: (values) => preview(values === null ? null : operation(values)), status: (property) => status([property]), lock, effective }} section="settings" />}
-    {show("box") && normal && <Layout ui={ui} flex={flex} grid={grid} flow={!!element || slot} />}
+    {show("box") && normal && <Layout ui={ui} flex={flex} grid={grid} flow={!!element || slot}
+      parentAlignment={canAlignInParent ? ui.select("alignSelf", parentAlignmentCaption, selfAligns) : null} />}
     {show("box") && normal && (!!appearanceExtra || (["backgroundColor", "borderRadius", "borderWidth", "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth", "borderStyle", "borderTopStyle", "borderRightStyle", "borderBottomStyle", "borderLeftStyle", "borderColor", "borderTopColor", "borderRightColor", "borderBottomColor", "borderLeftColor", "opacity", "boxShadow", "textShadow", "outlineOffset", "backgroundFilter", "clipShape"] as const).some(can)) && <section className="e-sec"><h3>外観</h3>
       {color("backgroundColor", "背景色", true)}
       {appearanceExtra}
@@ -337,7 +345,7 @@ export function StyleInspector(props: StyleInspectorProps) {
       <div className="e-grid2">{ui.unit("flexGrow", "伸びる比率", { units: [""], numberUnit: "" })}{ui.unit("flexShrink", "縮む比率", { units: [""], numberUnit: "" })}</div>
       {ui.unit("flexBasis", "基準サイズ", { keywords: sizes })}
       <div className="e-grid2">{ui.unit("gridColumn", "グリッドの列位置", { units: [] })}{ui.unit("gridRow", "グリッドの行位置", { units: [] })}</div>
-      {ui.select("alignSelf", "自身の揃え", selfAligns)}
+      {!canAlignInParent && (state("alignSelf").own !== undefined || slot || props.commonOnly) && ui.select("alignSelf", "親の中での揃え", selfAligns)}
       {ui.select("overflowWrap", "長い文字の折り返し", wrapChoices)}
       {ui.select("wordBreak", "単語の改行", wordBreakChoices)}
       {!props.commonOnly && (element?.tag === "ul" || element?.tag === "ol" || element?.tag === "li") && <div className="e-grid2">{ui.select("listStyleType", "リストの印", listStyleChoices)}{ui.select("listStylePosition", "印の位置", [["outside", "外側"], ["inside", "内側"]])}</div>}
@@ -349,12 +357,13 @@ export function StyleInspector(props: StyleInspectorProps) {
   </div>;
 }
 
-function Layout({ ui, flex, grid, flow }: { ui: Ui; flex: boolean; grid: boolean; flow: boolean }) {
+function Layout({ ui, flex, grid, flow, parentAlignment }: { ui: Ui; flex: boolean; grid: boolean; flow: boolean; parentAlignment: ReactNode }) {
   const limits = (["minWidth", "maxWidth", "minHeight", "maxHeight"] as const);
   const layout = (["width", "height", "aspectRatio", "margin", "padding", ...limits] as StyleProperty[]).some(ui.can) || (["marginTop", "paddingTop"] as StyleProperty[]).some(ui.can);
   const flowProperties: StyleProperty[] = ["display", "flexDirection", "flexWrap", "justifyContent", "alignItems", "alignContent", "gap", "gridTemplateColumns", "gridTemplateRows"];
-  if (!layout && !(flow && flowProperties.some(ui.can))) return null;
+  if (!layout && !parentAlignment && !(flow && flowProperties.some(ui.can))) return null;
   return <section className="e-sec"><h3>レイアウト</h3>
+    {parentAlignment}
     <div className="e-grid2">{ui.size("width", "幅")}{ui.size("height", "高さ")}</div>
     {ui.unit("aspectRatio", "縦横比", { units: [], keywords: aspectRatios })}
     <Box key={`${ui.tier}-margin`} ui={ui} kind="margin" />
@@ -478,7 +487,7 @@ function Flow({ ui, flex, grid }: { ui: Ui; flex: boolean; grid: boolean }) {
           ui.report(ui.set({ flexDirection: value === "wrap" ? "row" : value, flexWrap: value === "wrap" ? "wrap" : inherited === "wrap" || inherited === "wrap-reverse" ? "nowrap" : undefined }));
         }} />)}
       {ui.unit("gap", "ギャップ")}
-      {row(["justifyContent", "alignItems"], "配置", <><div className="e-placement"><AlignGrid label="9点配置" value={spread ? undefined : [x, y]} disabled={ui.disabled || lock("justifyContent") || lock("alignItems")} onChange={setPlacement} />
+      {row(["justifyContent", "alignItems"], "中身の配置", <><div className="e-placement"><AlignGrid label="9点配置" value={spread ? undefined : [x, y]} disabled={ui.disabled || lock("justifyContent") || lock("alignItems")} onChange={setPlacement} />
         <div className="e-axis-controls"><AxisAlignment axis="horizontal" value={spread ? undefined : x} disabled={ui.disabled || lock(horizontalProperty)} onChange={setHorizontal} />
           <AxisAlignment axis="vertical" value={y} disabled={ui.disabled || lock(verticalProperty)} onChange={setVertical} /></div></div><Toggle text="均等に配置" pressed={spread} disabled={ui.disabled || lock("justifyContent")} onChange={() => {
         const own = ui.state("justifyContent");
