@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import type { ProjectSiteView } from "../src/project-dashboard.js";
 import { parseProjectDirectoryResult, type ProjectDirectoryResult } from "../src/project-read-model.js";
 import type { Project } from "../src/projects.js";
+import { cmsId } from "../src/cms-v2-schema.js";
 import { ApiError, api, record, role, SessionExpiredError, text, timestamp } from "./api-client.js";
 import type { KamakuraEditorLoad } from "./kamakura-editor.js";
 import { isKamakuraProject, parseProjectAliasPath, parseProjectEditorPath, projectRoutePath, projectSourceLocale, type ProjectCmsRoute, type ProjectSiteViewId, type ProjectTranslationsRoute } from "./project-routes.mjs";
@@ -17,7 +18,7 @@ type Screen =
   | { readonly kind: "directory" }
   | {
     readonly kind: "dashboard"; readonly projectId: string; readonly siteId: string; readonly view?: ProjectSiteViewId | null;
-    readonly cms?: ProjectCmsRoute | null; readonly translations?: ProjectTranslationsRoute | null;
+    readonly cms?: ProjectCmsRoute | null; readonly cmsLanguage?: "target"; readonly translations?: ProjectTranslationsRoute | null;
   }
   | { readonly kind: "editor"; readonly projectId: string; readonly siteId: string }
   | { readonly kind: "invite"; readonly projectId: string; readonly siteId: string; readonly token: string };
@@ -93,7 +94,14 @@ function screenFromLocation(): Screen {
   const editor = parseProjectEditorPath(window.location.pathname);
   if (editor) return { kind: "editor", ...editor };
   const dashboard = /^\/projects\/([A-Za-z][A-Za-z0-9_-]{0,79})\/sites\/([A-Za-z][A-Za-z0-9_-]{0,79})(\/cms)?\/?$/u.exec(window.location.pathname);
-  return dashboard ? { kind: "dashboard", projectId: dashboard[1]!, siteId: dashboard[2]!, view: dashboard[3] ? "cms" : null } : { kind: "directory" };
+  if (!dashboard) return { kind: "directory" };
+  const target = { kind: "dashboard" as const, projectId: dashboard[1]!, siteId: dashboard[2]! };
+  if (!dashboard[3]) return { ...target, view: null };
+  const query = new URLSearchParams(window.location.search);
+  try {
+    const cms = { collectionId: cmsId(query.get("collection"), "collection"), itemId: cmsId(query.get("item"), "item") };
+    return { ...target, view: "cms", cms, ...(query.get("language") === "en" ? { cmsLanguage: "target" as const } : {}) };
+  } catch { return { ...target, view: "cms" }; }
 }
 
 function parseInvitationPreview(value: unknown): InvitationPreview {
@@ -470,7 +478,9 @@ function App() {
   const siteViews = (project: Project): ProjectSiteView[] => {
     if (managedProject(project, session.config)) return [
       { id: "cms", label: "CMS", content: <ManagedSiteCmsWorkspace key={`${project.id}:${project.site.id}`}
-        projectId={project.id} siteId={project.site.id} origin={session.config.publicSitesOrigin} /> }
+        projectId={project.id} siteId={project.site.id} origin={session.config.publicSitesOrigin}
+        {...(screen.kind === "dashboard" && screen.cms ? { route: screen.cms } : {})}
+        {...(screen.kind === "dashboard" && screen.cmsLanguage ? { initialLanguage: screen.cmsLanguage } : {})} /> }
     ];
     if (!admin) return [];
     const open = (view: ProjectSiteViewId) => navigate({ kind: "dashboard", projectId: project.id, siteId: project.site.id, view });

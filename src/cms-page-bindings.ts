@@ -547,10 +547,13 @@ export function cmsPageBindingProblems(page: PageDocument, bindings: CmsPageBind
 export type DetailSelection = { readonly slug: string } | { readonly itemId: string };
 /** richText の値を要素へ変える処理は、HTML の解析と許可する要素を持つ host が渡します。ID は `newId` で作ります。 */
 export type CmsRichTextProjection = (value: string, newId: () => string) => PageNode[];
+export type CmsImageOrigin = { readonly collectionId: string; readonly itemId: string; readonly fieldId: string; readonly alt: string };
+
 type ProjectionOptions = { readonly detail?: DetailSelection; readonly blocks?: BlockContracts; readonly page?: PageParseOptions;
   readonly richText?: CmsRichTextProjection;
   /** 繰り返しを表示するエディターで、描画した要素から編集対象の要素に戻す。 */
   readonly onRepeatedNode?: (renderedId: string, templateId: string) => void;
+  readonly onBoundImage?: (renderedId: string, origin: CmsImageOrigin) => void;
   /** richText の値の文字だけ。本文の冒頭の抜粋に使う。無ければ長文の field から抜粋する。 */
   readonly richTextText?: (value: string) => string; readonly listItemRevisions?: readonly Pick<CmsItemRevision, "collectionId" | "itemId" | "revision">[] };
 
@@ -856,11 +859,15 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
       }
     }
     if (item) {
+      let imageFieldId: string | undefined;
       let boundImage = false;
       for (const binding of fields) if (binding.nodeId === node.id) {
         const source = repeated ? cardItem(item, binding) : item;
         applyMapping(copy, binding, source, richText, textNodes, fieldTypes.get(`${item.collectionId}/${binding.fieldId}`) === "longText");
-        if (binding.target === "image" && !emptyValue(source.values[binding.fieldId])) boundImage = true;
+        if (binding.target === "image") {
+          imageFieldId = binding.fieldId;
+          if (!emptyValue(source.values[binding.fieldId])) boundImage = true;
+        }
       }
       // CMS の画像 field の画像は内容の画像なので、すべての結び付けの後で alt が空なら項目の題名を使う。
       // 装飾の画像は CMS に結び付けず alt="" のまま。
@@ -868,6 +875,9 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
         const title = itemTitle(item);
         if (title) copy.attrs = { ...copy.attrs, alt: title };
       }
+      if (copy.tag === "img" && imageFieldId) options.onBoundImage?.(copy.id, {
+        collectionId: item.collectionId, itemId: item.itemId, fieldId: imageFieldId, alt: String(copy.attrs?.alt ?? "")
+      });
     }
     return copy;
   }

@@ -17,6 +17,8 @@ export type StyleInspectorProps = {
   document: PageDocument;
   /** 「外観」の背景色の直後に差し込むホスト側の欄（素材の背景画像など）。 */
   appearanceExtra?: ReactNode;
+  backgroundSelected?: boolean;
+  sharedImage?: boolean;
   /** 保存済み文書の fingerprint（JSON）。保存前の項目に印を付ける。 */
   saved?: string | undefined;
   node: ElementNode | ComponentNode | InstanceNode;
@@ -274,10 +276,16 @@ export function StyleInspector(props: StyleInspectorProps) {
   const motionVisible = !slot && (["states", "appear", "hidden", "translate", "rotate", "scale", "skew", "transformOrigin", "transitionDuration", "transitionDelay", "transitionTimingFunction"] as const).some(can);
   const show = (section: InspectorTab) => !props.tab || props.tab === section;
   const appearanceExtra = slot ? undefined : props.appearanceExtra;
+  const imageControls = !props.commonOnly && element?.tag === "img" && (can("objectFit") || can("objectPosition"));
   return <div className="e-inspector" data-tone={tone}>
     {normal && tiers.length > 1 && <p className="e-tierbar" role="status" title={`この幅で変えた値は、狭い幅で別の値を指定していない欄にも使います。${next ? `${tierName(next)} から上の見た目は変わりません。` : ""}`}>
       <strong>{current.key === "base" ? `〜${next ? next.start - 1 : ""}px` : tierName(current)}</strong>{current.key !== "base" && current.label === `${current.start}px〜` && "（移行時の指定）"} を編集中</p>}
     {normal && allowed && <p className="e-help">{slot ? "この領域で変更できる見た目だけを表示しています。" : "このブロックで変更できる見た目だけを表示しています。"}</p>}
+    {show("image") && normal && imageControls && <section className="e-sec">
+      <h3>{props.sharedImage ? "画像枠の共通デザイン" : "画像の表示"}</h3>
+      {ui.select("objectFit", "画像の収まり", fits)}
+      {ui.unit("objectPosition", "画像の位置", { units: [], keywords: objectPositions })}
+    </section>}
     {show("text") && normal && textual && (can("textStyle") || textStyleProperties.some(can) || can("color") || can("textAlign")) && <section className="e-sec"><h3>テキスト</h3>
       {can("textStyle") && <Row caption="テキストスタイル" htmlFor={`${uid}-ts`} status={{ unsaved: targets.length === 1 && (saved?.style?.textStyle ?? "") !== (node.style?.textStyle ?? ""), lock: reason("style.textStyle"), mixed: mixedTextStyle }}>
         <span className="e-inline"><select id={`${uid}-ts`} aria-label="テキストスタイル" value={mixedTextStyle ? "__mixed__" : node.style?.textStyle ?? ""} disabled={disabled || !!reason("style.textStyle")}
@@ -308,11 +316,12 @@ export function StyleInspector(props: StyleInspectorProps) {
     {show("settings") && motionVisible && <MotionFields document={document} node={node} saved={saved} path={path} tiers={tiers} state={styleState} setState={props.setStyleState ?? (() => undefined)} showStateControl={props.stateControl !== "external"} apply={apply} preview={preview} pending={pending}
       fieldKey={`${fieldKey}-settings`} disabled={disabled} reason={reason} notify={notify} can={can} colorTokens={colorTokens}
       tier={{ key: String(tier), get: (property) => state(property).own, set, preview: (values) => preview(values === null ? null : operation(values)), status: (property) => status([property]), lock, effective }} section="settings" />}
+    {show("box") && normal && props.backgroundSelected && appearanceExtra}
     {show("box") && normal && <Layout ui={ui} flex={flex} grid={grid} flow={!!element || slot}
       parentAlignment={canAlignInParent ? ui.select("alignSelf", parentAlignmentCaption, selfAligns) : null} />}
     {show("box") && normal && (!!appearanceExtra || (["backgroundColor", "borderRadius", "borderWidth", "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth", "borderStyle", "borderTopStyle", "borderRightStyle", "borderBottomStyle", "borderLeftStyle", "borderColor", "borderTopColor", "borderRightColor", "borderBottomColor", "borderLeftColor", "opacity", "boxShadow", "textShadow", "outlineOffset", "backgroundFilter", "clipShape"] as const).some(can)) && <section className="e-sec"><h3>外観</h3>
       {color("backgroundColor", "背景色", true)}
-      {appearanceExtra}
+      {!props.backgroundSelected && appearanceExtra}
       {can("borderRadius") && <Corners key={key("radius")} ui={ui} />}
       {ui.select("clipShape", "形で切り抜く", clipShapeChoices)}
       {(["borderWidth", "borderStyle"] as const).some(can) && <div className="e-grid2">{ui.unit("borderWidth", "枠線の太さ", { units: ["px", "rem", "em"] })}{ui.select("borderStyle", "枠線の種類", borders)}</div>}
@@ -356,8 +365,8 @@ export function StyleInspector(props: StyleInspectorProps) {
       {!props.commonOnly && (element?.tag === "ul" || element?.tag === "ol" || element?.tag === "li") && <div className="e-grid2">{ui.select("listStyleType", "リストの印", listStyleChoices)}{ui.select("listStylePosition", "印の位置", [["outside", "外側"], ["inside", "内側"]])}</div>}
       {!props.commonOnly && (element?.tag === "img" || element?.tag === "video") && ui.unit("verticalAlign", "行内の縦位置", { units: ["px", "rem", "em", "%"], keywords: [["baseline", "基準線"], ["top", "上"], ["middle", "中央"], ["bottom", "下"], ["text-top", "文字の上端"], ["text-bottom", "文字の下端"], ["sub", "下付き"], ["super", "上付き"]] })}
       {ui.select("writingMode", "文字の向き", [["horizontal-tb", "横書き"], ["vertical-rl", "縦書き（右から）"], ["vertical-lr", "縦書き（左から）"]])}
-      {!props.commonOnly && (element?.tag === "img" || element?.tag === "video" || slot) && ui.select("objectFit", element?.tag === "video" ? "動画の収まり" : "画像の収まり", fits)}
-      {!props.commonOnly && (element?.tag === "img" || element?.tag === "video" || slot) && ui.unit("objectPosition", element?.tag === "video" ? "動画の位置" : "画像の位置", { units: [], keywords: objectPositions })}
+      {!props.commonOnly && (element?.tag === "video" || slot) && ui.select("objectFit", element?.tag === "video" ? "動画の収まり" : "画像の収まり", fits)}
+      {!props.commonOnly && (element?.tag === "video" || slot) && ui.unit("objectPosition", element?.tag === "video" ? "動画の位置" : "画像の位置", { units: [], keywords: objectPositions })}
     </Collapse>}
   </div>;
 }

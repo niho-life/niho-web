@@ -28,7 +28,7 @@ import { ConflictDialog, HistoryBar, HistoryDialogs, LibraryRecoveryBanner, Reco
 import { isDirectlyEditable, readEditableChildren } from "./editor-rich-text.js";
 import { isSafePublicLink } from "./validation-utils.js";
 import type { ComponentUsageEntry, EditorBlockRegistry, EditorCanvasPreviewProps, EditorCmsListCanvas, EditorLocaleReleasePlan, EditorLocaleReleaseState, EditorLock, EditorPage, EditorPageChange, EditorReleasePlan, EditorReleaseRequest, EditorSite, EditorTarget, EnglishPublication, PageEditorProps } from "./editor-types.js";
-import type { AssetReference, ComponentKind, ComponentLibrary, ComponentNode, ElementNode, IconName, InstanceNode, PageDocument, PageNode, RichTextStylePart, SitePresentation } from "./types.js";
+import type { AssetReference, ComponentKind, ComponentLibrary, ComponentNode, ElementNode, IconName, InstanceNode, ItemListValue, PageDocument, PageNode, RichTextStylePart, SitePresentation, StyleDeclarations } from "./types.js";
 import { RichTextPartInspector, RichTextPartList, richTextEditable, richTextPartNode, richTextTargetIds } from "./rich-text-style-panel.js";
 import { AssetLibraryPanel, BackgroundImageField, ImageSourceField, VideoSourceField, assetPlacement, socialImageProblem, useLocalAssetUsage, useResolvedAssets, type AssetAction, type AssetPicker } from "./editor-assets.js";
 import { assetEditorCss, canvasAssetCss } from "./editor-assets-style.js";
@@ -67,7 +67,7 @@ import { workspaceCss } from "./editor-workspace-style.js";
 import { iconCatalog } from "./icons.js";
 import { parseEnglishPublication } from "./english-publication.js";
 import { BreakpointSettingsDialog, breakpointPreview, useBreakpointSettings } from "./editor-breakpoints.js";
-import { projectItemLists } from "./item-list.js";
+import { projectItemLists, type ItemListOrigin } from "./item-list.js";
 import { ItemListPanel } from "./editor-item-list.js";
 import { convertItemListNode, isItemListConversionTarget } from "./item-list-conversion.js";
 import { beginEditorPerformance, finishEditorPerformance, recordEditorReadPerformance, type EditorPerformanceMeasurement, type EditorPerformanceOutcome } from "./editor-performance.js";
@@ -2180,9 +2180,26 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     if (!origin || !context) return undefined;
     return context.collection.units.find((unit) => unit.scope === "shared-component" && unit.ownerId === origin.component && unit.field.startsWith(`node.${origin.node}.`));
   }
-  function itemListCard(list: ElementNode, rowId: string | undefined) {
+  function itemListImage(origin: ItemListOrigin | undefined) {
+    if (!document || !origin) return undefined;
+    const listPath = pathForNodeId(document, origin.listId);
+    const imagePath = pathForNodeId(document, origin.templateNodeId);
+    if (!listPath || !imagePath) return undefined;
+    const list = nodeAt(document, listPath), image = nodeAt(document, imagePath);
+    if (list.type !== "element" || !list.itemList || image.type !== "element") return undefined;
+    const field = list.itemList.fields.find(({ binding, kind }) => binding === image.id && (kind === "backgroundImage" || kind === "image" && image.tag === "img"));
+    const rowIndex = list.itemList.rows.findIndex(({ id }) => id === origin.rowId);
+    if (!field || rowIndex < 0) return undefined;
+    return { list: list.itemList, listPath, imagePath, field, rowIndex, row: list.itemList.rows[rowIndex]! };
+  }
+  function itemListImageOperation(image: NonNullable<ReturnType<typeof itemListImage>>, value: ItemListValue): EditorOperation {
+    const list = structuredClone(image.list);
+    list.rows[image.rowIndex]!.values[image.field.id] = value;
+    return { type: "itemList", path: image.listPath, value: list };
+  }
+  function itemListCard(list: ElementNode, rowId: string | undefined, templateNodeId?: string) {
     if (!rowId || list.children[0]?.type !== "element") return undefined;
-    const templateId = list.children[0].id;
+    const templateId = templateNodeId ?? list.children[0].id;
     for (const [id, origin] of staticOrigins) {
       if (origin.listId === list.id && origin.rowId === rowId && origin.templateNodeId === templateId) return id;
     }
@@ -2220,10 +2237,11 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     }
     const staticOrigin = staticOrigins.get(id), listPath = staticOrigin && document ? pathForNodeId(document, staticOrigin.listId) : null;
     const editingTemplate = listPath && selection && selection.length > listPath.length && listPath.every((index, depth) => selection[depth] === index);
-    const staticPath = editingTemplate && staticOrigin && document ? pathForNodeId(document, staticOrigin.templateNodeId) : listPath;
+    const rowImage = !targetMode && mode === "replace" ? itemListImage(staticOrigin) : undefined;
+    const staticPath = rowImage?.imagePath ?? (editingTemplate && staticOrigin && document ? pathForNodeId(document, staticOrigin.templateNodeId) : listPath);
     if (staticPath) {
       const list = document && listPath ? nodeAt(document, listPath) : undefined;
-      const canvasId = !editingTemplate && list?.type === "element" ? itemListCard(list, staticOrigin?.rowId) ?? id : id;
+      const canvasId = !rowImage && !editingTemplate && list?.type === "element" ? itemListCard(list, staticOrigin?.rowId) ?? id : id;
       if (manualInputPending) setNavigation({ type: "node", path: staticPath, canvasId });
       else if (select(staticPath, null, mode) !== undefined && mode === "replace") setSelectedCanvasNode(canvasId);
       return;
@@ -2456,6 +2474,8 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     const current = currentDocument();
     if (!current || editBlocked) return "処理が完了してから配置してください。";
     if (targetMode && action !== "pick" && action !== "replace") return "共通デザインは原文側で編集してください。";
+    if (action === "replace" && cmsImage) return "CMSの画像は項目から変更してください。";
+    if (action === "replace" && rowPhoto || action === "background" && rowBackground) return "選択した行の画像欄から変更してください。";
     if (hasInput) return "入力を確定するか取り消してから配置してください。";
     const target = action === "pick" ? (picker?.purpose === "siteOgImage" ? null : picker) : action === "insert" ? { purpose: "insert" as const, selection } : selection && (action === "replace" ? { purpose: "image" as const, path: selection } : { purpose: "background" as const, path: selection, breakpoint: tier });
     if (!target) return "配置先の要素を選択してください。";
@@ -2618,6 +2638,25 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     ? [...cmsCanvas.origins].find(([, templateId]) => templateId === rawSelectedId)?.[0] : undefined;
   const canvasSelectedNodeId = selectedCanvasNode ?? cmsSelectedId ?? rawSelectedId;
   const selectedListOrigin = selectedCanvasNode ? staticOrigins.get(selectedCanvasNode) : undefined;
+  const rowImage = node?.type === "element" && node.id === selectedListOrigin?.templateNodeId ? itemListImage(selectedListOrigin) : undefined;
+  const rowImageValue = rowImage?.row.values[rowImage.field.id];
+  const rowPhoto = rowImage?.field.kind === "image" ? rowImage : undefined;
+  const individualPhoto = rowPhoto && rowImageValue && typeof rowImageValue === "object" && "alt" in rowImageValue ? rowImageValue : undefined;
+  const rowBackground = !rowPhoto ? rowImage : undefined;
+  const rowImageLock = document && rowImage ? lockReason(document, rowImage.listPath, "itemList", locks) : undefined;
+  const cmsImage = selectedCanvasNode ? cmsCanvas?.images?.get(selectedCanvasNode) : undefined;
+  const cmsImageHref = cmsImage && session ? cmsAdapter?.itemHref?.(session.target, cmsImage) : undefined;
+  const photoNode = node?.type === "element" && node.tag === "img" ? node : undefined;
+  const rowPreview = photoNode && individualPhoto ? {
+    ...photoNode,
+    asset: "asset" in individualPhoto ? individualPhoto.asset : undefined,
+    attrs: { ...(photoNode.attrs ?? {}), src: "src" in individualPhoto ? individualPhoto.src : undefined, alt: individualPhoto.alt },
+  } as ElementNode : photoNode;
+  const selectedBackground = node && node.type !== "text" ? nodeDeclarationsAt(node, shownTier.start) : undefined;
+  const rowBackgroundValue = rowBackground && (rowImageValue === "none" || rowImageValue && typeof rowImageValue === "object" && "asset" in rowImageValue)
+    ? rowImageValue : undefined;
+  const backgroundDeclarations: StyleDeclarations | undefined = rowBackgroundValue === undefined ? selectedBackground
+    : { ...selectedBackground, backgroundImage: rowBackgroundValue };
   let templateList: { node: ElementNode; path: NodePath } | undefined;
   if (document && selection && inspector === "element" && !multiSelection) {
     for (let depth = selection.length - 1; depth > 0; depth--) {
@@ -2834,15 +2873,19 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
             <ul className="e-content-list e-content-photos">{visiblePhotos.map(({ key, node: photo, path, title, alt, number, asset: reference, src: url, list }) => {
               const asset = reference ? resolvedAsset(resolvedAssets.map, reference) : undefined;
               const src = asset?.variants?.[0]?.src ?? asset?.src ?? url;
-              return <li key={key}><button type="button" aria-current={!list && selectedId === photo.id || undefined} disabled={pageOperationalBlocked || hasInput}
+              const projected = list ? itemListCard(photo, list.rowId, list.templateNodeId) : undefined;
+              return <li key={key}><button type="button" aria-current={(projected ? selectedCanvasNode === projected : selectedId === photo.id) || undefined} disabled={pageOperationalBlocked || hasInput}
                 onClick={() => {
-                  const id = select(path);
-                  if (!id) return;
-                  if (list) selectItemListRow(photo, list.rowId, true);
-                  else setCanvasReveal({ target: documentKey, id });
+                  if (projected) {
+                    selectCanvas(null, projected);
+                    setCanvasReveal({ target: documentKey, id: projected });
+                  } else {
+                    const id = select(path);
+                    if (id) setCanvasReveal({ target: documentKey, id });
+                  }
                 }}>
                 <span className="e-content-photo-thumb">{src && <img src={src} alt="" loading="lazy" />}</span>
-                <span className="e-content-photo-title"><small>写真 {number}{list ? ` · データ表の${list.field}` : title && title !== alt ? ` · ${title}` : ""}</small><span>{alt || title || "画像"}</span></span>
+                <span className="e-content-photo-title"><small>写真 {number}{list ? ` · ${list.field}` : title && title !== alt ? ` · ${title}` : ""}</small><span>{alt || title || "画像"}</span></span>
               </button></li>;
             })}</ul>
             {!visiblePhotos.length && <p className="e-help">該当する写真が見つかりません。</p>}
@@ -2855,7 +2898,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
         </section>
         <section hidden={visiblePanel !== "styles"} aria-label="共通スタイル"><div className="e-panel-head"><h2>スタイル</h2><p>共通カラーとテキストスタイル</p></div>{targetMode ? <p className="e-help">共通デザインは原文側で編集してください。</p> : document ? <SharedStyleLibrary siteDisabled={blocked || historyMode || libraryDirty || !localizationReady} editingComponent={!!masterId} adapter={adapter} pages={pages} blocks={blocks} components={libraryPresent} state={siteSettings} pageDirty={dirty || pageInputPending || manualInputPending} sitePending={sitePending} rawDocument={rawDocument!} migrate={(next, styles) => { const current = sessionRef.current; if (!current || editBlocked) return "ページを編集できません。"; try { const parsed = editDocument(current.history.present, { type: "restore", document: next }, blocks, current.locks, libraryPresent, styles); if (JSON.stringify(styles) === JSON.stringify(parseSiteStyles(siteSettings.settings ?? {}))) { replace({ ...current, operationQueue: fallbackOperations(current.operationQueue), history: commitHistory(current.history, parsed) }); setStyleMigration(null); setNotice("保存済みのサイト共通定義へ移行しました。ページの下書きを保存してください。"); return undefined; } const error = siteSettings.editStyles(styles); if (error) return error; setStyleMigration({ target: current.target, source: fingerprint(current.history.present), document: next, styles }); return undefined; } catch (error) { return message(error); } }} document={document} selection={selection} apply={applyStyle} select={select} disabled={editBlocked} breakpoints={breakpoints} breakpoint={tier} paintStyle={(property, value) => selection ? writeStyle(selection, { [property]: value }) : "要素を選択してください。"} preview={previewOperation} pending={pending} fieldKey={`${fieldEpoch}-library`} nodeLabel={(node) => label(node, blocks, names)} /> : <p className="e-help">ページを読み込むと、共通カラーとテキストスタイルを編集できます。</p>}</section>
         {(assetPanelVisible || assetPanelMounted) && <section hidden={!assetPanelVisible} aria-label={assetPanelLabel}>{assets && session ? <AssetLibraryPanel key={session.target.siteId} adapter={assets} siteId={session.target.siteId} providerEpoch={assetProviderEpoch} active={assetPanelVisible} mode={picker || localizationAssetUnit ? "pick" : "library"} panelLabel={assetPanelLabel} pickKind={picker?.purpose === "video" || picker?.purpose === "replace" && picker.kind === "video" ? "video" : "image"} {...(picker || localizationAssetUnit || !assetPanelKind ? {} : { providerKind: assetPanelKind })} pickTitle={localizationAssetUnit === "page.meta.ogImage.src" ? "ソーシャルカバーを選ぶ" : localizationAssetUnit ? "コンポーネント・訳文の画像を選ぶ" : picker?.purpose === "video" ? "動画を選ぶ" : picker?.purpose === "background" ? "背景画像を選ぶ" : picker?.purpose === "replace" ? `置き換える${picker.kind === "video" ? "動画" : "画像"}を選ぶ` : picker?.purpose === "ogImage" || picker?.purpose === "siteOgImage" ? "ソーシャルカバーを選ぶ" : picker?.purpose === "favicon" ? "ファビコンを選ぶ" : "画像を選ぶ"} localUsage={localUsage}
-          actions={{ replace: !localizationAssetUnit && node?.type === "element" && node.tag === "img", background: !slotName && !localizationAssetUnit && !targetMode && (node?.type === "component" || node?.type === "instance" || node?.type === "element" && !["img", "source", "video", "br", "hr"].includes(node.tag) && !node.icon && !node.embed), insert: !localizationAssetUnit && !targetMode && !!document }}
+          actions={{ replace: !localizationAssetUnit && !cmsImage && !rowPhoto && node?.type === "element" && node.tag === "img", background: !slotName && !localizationAssetUnit && !rowBackground && !targetMode && (node?.type === "component" || node?.type === "instance" || node?.type === "element" && !["img", "source", "video", "br", "hr"].includes(node.tag) && !node.icon && !node.embed), insert: !localizationAssetUnit && !targetMode && !!document }}
           disabledReason={editBlocked ? "処理が完了してから配置してください。" : hasInput ? "入力を確定するか取り消してから配置してください。" : undefined} onApply={(asset, action) => localizationAssetUnit ? applyLocalizationAsset(asset) : applyAsset(asset, action)} onClose={() => { setPicker(null); setLocalizationAssetUnit(null); }} onReplaceUsages={(asset) => setPicker({ purpose: "replace", from: { provider: asset.provider, id: asset.id }, kind: asset.kind === "video" ? "video" : "image" })} />
           : assetPanelVisible ? <><div className="e-panel-head"><h2>アセット</h2><p>画像の選択と差し替え</p></div><p className="e-help">現在は画像を追加し、右側の「画像 URL」で指定できます。</p><button type="button" onClick={() => add("img")} disabled={!document || editBlocked || hasInput}>画像を追加</button></> : null}</section>}
         <section hidden={visiblePanel !== "components"} aria-label="コンポーネント"><div className="e-panel-head"><h2>コンポーネント</h2><p>サイト全体と再利用</p></div>
@@ -3016,10 +3059,24 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
         </>}
         {elementTab === "settings" && ["p", "h1", "h2", "h3", "h4", "h5", "h6"].includes(node.tag) && <label className="e-field"><span>文字の種類</span><select aria-label="文字の種類" value={node.tag} disabled={targetMode || editBlocked || !!reason("tag")} onChange={(event) => { const problem = apply({ type: "tag", path: selection, value: event.target.value as "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" }); if (problem) setNotice(problem); }}><option value="p">段落</option><option value="h1">見出し 1</option><option value="h2">見出し 2</option><option value="h3">見出し 3</option><option value="h4">見出し 4</option><option value="h5">見出し 5</option><option value="h6">見出し 6</option></select></label>}
         {elementTab === "text" && node.children.length === 1 && node.children[0]?.type === "text" && field("テキスト", node.children[0].text, (value) => ({ type: "text", path: [...selection, 0], value }), "child-text", { multiline: true, reason: document ? lockReason(document, [...selection, 0], "text", locks) : undefined })}
-        {elementTab === "image" && node.tag === "img" && (assets ? <ImageSourceField node={node} assets={resolvedAssets.map} failed={resolvedAssets.failed} lock={reason("attrs.src") ?? reason("asset")} disabled={editBlocked} onPick={() => setPicker({ purpose: "image", path: selection })}>
-          {field("画像 URL", node.asset ? "" : String(node.attrs?.src ?? ""), (value) => ({ type: "image", path: selection, source: { src: value } }), "attrs.src", { reason: reason("attrs.src") })}</ImageSourceField>
-          : field("画像 URL", String(node.attrs?.src ?? ""), (value) => ({ type: "image", path: selection, source: { src: value } }), "attrs.src", { reason: reason("attrs.src") }))}
-        {elementTab === "image" && node.tag === "img" && !node.asset && field("レスポンシブ画像 URL", String(node.attrs?.srcSet ?? ""), (value) => ({ type: "image", path: selection, source: { src: String(node.attrs?.src ?? ""), ...(value ? { srcset: value } : {}) } }), "attrs.srcSet", { reason: reason("attrs.srcSet") })}
+        {elementTab === "image" && photoNode && (cmsImage ? <section className="e-sec">
+          <h3>CMSの画像</h3>
+          <label className="e-field"><span>画像の説明</span><input readOnly value={cmsImage.alt} /></label>
+          {cmsImageHref && <a className="e-small" href={cmsImageHref} target="_blank" rel="noopener noreferrer">CMSで差し替え ↗</a>}
+        </section> : rowPhoto && rowPreview ? <section className="e-sec">
+          <h3>{rowPhoto.rowIndex + 1}行目の{rowPhoto.field.label}</h3>
+          {assets ? <ImageSourceField node={rowPreview} assets={resolvedAssets.map} failed={resolvedAssets.failed} lock={rowImageLock}
+            disabled={editBlocked || targetMode} onPick={() => setPicker({ purpose: "itemList", path: rowPhoto.listPath, rowId: rowPhoto.row.id, fieldId: rowPhoto.field.id })}>
+            {field("画像 URL", individualPhoto && "src" in individualPhoto ? individualPhoto.src : "",
+              (src) => itemListImageOperation(rowPhoto, src ? { src, alt: individualPhoto?.alt ?? "" } : null), `row-image-${rowPhoto.row.id}`, { reason: rowImageLock })}
+          </ImageSourceField> : field("画像 URL", individualPhoto && "src" in individualPhoto ? individualPhoto.src : "",
+            (src) => itemListImageOperation(rowPhoto, src ? { src, alt: individualPhoto?.alt ?? "" } : null), `row-image-${rowPhoto.row.id}`, { reason: rowImageLock })}
+          {individualPhoto && field("画像の説明", individualPhoto.alt, (alt) => itemListImageOperation(rowPhoto, { ...individualPhoto, alt }),
+            `row-alt-${rowPhoto.row.id}`, { reason: rowImageLock })}
+        </section> : assets ? <ImageSourceField node={photoNode} assets={resolvedAssets.map} failed={resolvedAssets.failed} lock={reason("attrs.src") ?? reason("asset")} disabled={editBlocked} onPick={() => setPicker({ purpose: "image", path: selection })}>
+          {field("画像 URL", photoNode.asset ? "" : String(photoNode.attrs?.src ?? ""), (value) => ({ type: "image", path: selection, source: { src: value } }), "attrs.src", { reason: reason("attrs.src") })}</ImageSourceField>
+          : field("画像 URL", String(photoNode.attrs?.src ?? ""), (value) => ({ type: "image", path: selection, source: { src: value } }), "attrs.src", { reason: reason("attrs.src") }))}
+        {elementTab === "image" && node.tag === "img" && !rowPhoto && !cmsImage && !node.asset && field("レスポンシブ画像 URL", String(node.attrs?.srcSet ?? ""), (value) => ({ type: "image", path: selection, source: { src: String(node.attrs?.src ?? ""), ...(value ? { srcset: value } : {}) } }), "attrs.srcSet", { reason: reason("attrs.srcSet") })}
         {elementTab === "image" && node.tag === "video" && (assets ? <VideoSourceField node={node} assets={resolvedAssets.map} failed={resolvedAssets.failed} lock={reason("attrs.src") ?? reason("asset")} disabled={editBlocked} onPick={() => setPicker({ purpose: "video", path: selection })}>
           {field("動画 URL", node.asset ? "" : String(node.attrs?.src ?? ""), (value) => ({ type: "video", path: selection, source: { src: value } }), "attrs.src", { reason: reason("attrs.src") })}</VideoSourceField>
           : field("動画 URL", String(node.attrs?.src ?? ""), (value) => ({ type: "video", path: selection, source: { src: value } }), "attrs.src", { reason: reason("attrs.src") }))}
@@ -3041,7 +3098,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
           {field("アクセシブルなタイトル", node.embed.title, (value) => ({ type: "embedTitle", path: selection, title: value }), "embed.title", { reason: reason("embed.title") })}
           {embedHint(node.embed.provider, blankEmbedReady) && <small className="e-help">{embedHint(node.embed.provider, blankEmbedReady)}</small>}
         </>}
-        {((elementTab === "settings" && node.tag === "a") || (elementTab === "image" && node.tag === "img")) && [...(node.tag === "a" ? [["href", "リンク先 URL"]] : []), ...(node.tag === "img" ? [["alt", "画像の説明"]] : [])].map(([name, caption]) => field(caption!, String(node.attrs?.[name!] ?? ""), (value) => ({ type: "attribute", path: selection, name: name!, value }), `attrs.${name}`, { reason: reason(`attrs.${name}`) }))}</>}
+        {((elementTab === "settings" && node.tag === "a") || (elementTab === "image" && node.tag === "img" && !rowPhoto && !cmsImage)) && [...(node.tag === "a" ? [["href", "リンク先 URL"]] : []), ...(node.tag === "img" ? [["alt", "画像の説明"]] : [])].map(([name, caption]) => field(caption!, String(node.attrs?.[name!] ?? ""), (value) => ({ type: "attribute", path: selection, name: name!, value }), `attrs.${name}`, { reason: reason(`attrs.${name}`) }))}</>}
       {elementTab === "settings" && node?.type === "component" && selection && <>{!blocks[node.block]!.settings && Object.entries(blocks[node.block]!.props).map(([name, rule]) => {
         const locked = reason(`props.${name}`), value = node.props[name];
         const localizedLock = targetMode && localization.context ? localizedOperationProblem(document!, { type: "prop", path: selection, name, value }, localization.context.collection) : undefined;
@@ -3060,9 +3117,14 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
       {richTextNode && elementTab === "box" && <RichTextPartList node={richTextNode} choose={chooseRichTextPart} disabled={editBlocked} focus={richTextBack} />}
       {node && node.type !== "text" && selection && document && elementTab !== "data" && <StyleInspector key={pathKey} document={document} saved={masterId ? savedMaster : session?.saved} node={node} path={selection} blocks={blocks} tiers={tiers} tier={tier} tab={elementTab} origins={styleOrigins}
         width={width} setWidth={setWidth} apply={apply} preview={previewOperation} pending={pending} fieldKey={pathKey} disabled={editBlocked || targetMode} reason={reason} notify={setNotice} styleState={styleState} setStyleState={setStyleState} stateControl="external"
-        appearanceExtra={assets && (node.type !== "element" || !["img", "source", "video", "br", "hr"].includes(node.tag) && !node.icon && !node.embed) && <BackgroundImageField key={`${pathKey}-${tier}-background`} declarations={nodeDeclarationsAt(node, shownTier.start)} assets={resolvedAssets.map}
-          lock={(property) => reason(`style.base.${property}`) ?? (tiers.length > 1 ? reason("style.responsive") : undefined)} disabled={editBlocked} onPick={() => setPicker({ purpose: "background", path: selection, breakpoint: tier })}
-          onClear={() => { const error = writeBackground(selection, undefined); if (error) setNotice(error); }} onStyle={(property, value) => { const error = writeStyle(selection, { [property]: value }); if (error) setNotice(error); }} />} />}
+        {...(rowPhoto || cmsImage ? { sharedImage: true } : {})}
+        backgroundSelected={!!(rowBackground || backgroundDeclarations?.backgroundImage && backgroundDeclarations.backgroundImage !== "none")}
+        appearanceExtra={assets && (node.type !== "element" || !["img", "source", "video", "br", "hr"].includes(node.tag) && !node.icon && !node.embed) && <BackgroundImageField key={`${pathKey}-${tier}-background`} declarations={backgroundDeclarations} assets={resolvedAssets.map}
+          {...(rowBackground ? { label: `${rowBackground.rowIndex + 1}行目の背景画像`, detailsLabel: "背景枠の共通デザイン" } : {})}
+          lock={(property) => property === "backgroundImage" && rowBackground ? rowImageLock : reason(`style.base.${property}`) ?? (tiers.length > 1 ? reason("style.responsive") : undefined)} disabled={editBlocked}
+          onPick={() => setPicker(rowBackground ? { purpose: "itemList", path: rowBackground.listPath, rowId: rowBackground.row.id, fieldId: rowBackground.field.id }
+            : { purpose: "background", path: selection, breakpoint: tier })}
+          onClear={() => { const error = rowBackground ? apply(itemListImageOperation(rowBackground, "none")) : writeBackground(selection, undefined); if (error) setNotice(error); }} onStyle={(property, value) => { const error = writeStyle(selection, { [property]: value }); if (error) setNotice(error); }} />} />}
       </>}</section>}
     </></div></aside>} dialogs={<>
     {layerMenu && <LayerContextMenu at={layerMenu} commands={commands} close={() => setLayerMenu(null)} notify={setNotice}

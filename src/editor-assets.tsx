@@ -649,8 +649,9 @@ const backgroundChoices: readonly (readonly [BackgroundProperty, string, readonl
   ["backgroundRepeat", "背景の繰り返し", [["no-repeat", "繰り返さない"], ["repeat", "縦横に繰り返す"], ["repeat-x", "横に繰り返す"], ["repeat-y", "縦に繰り返す"]]]
 ];
 /** 現在の編集幅の背景画像。値の変更は style / background 操作で行う。 */
-export function BackgroundImageField({ declarations, assets, lock, disabled, onPick, onClear, onStyle }: {
+export function BackgroundImageField({ declarations, assets, lock, disabled, onPick, onClear, onStyle, label = "背景画像", detailsLabel }: {
   declarations: StyleDeclarations | undefined; assets: ResolvedAssetMap; lock: (property: BackgroundProperty | "backgroundImage") => string | undefined; disabled: boolean;
+  label?: string; detailsLabel?: string;
   onPick: () => void; onClear: () => void; onStyle: (property: StyleProperty, value: StyleValue | undefined) => void;
 }) {
   const background = declarations?.backgroundImage, image = background && background !== "none" ? background : undefined;
@@ -658,10 +659,11 @@ export function BackgroundImageField({ declarations, assets, lock, disabled, onP
   // 画像を外してもサイズ・位置・繰り返しは残るので、その指定があるときも開いておく。
   const detailed = backgroundChoices.some(([property]) => declarations?.[property] !== undefined), used = !!image || detailed;
   // 背景画像も詳細の指定も無いときは「背景画像 なし」の1行に畳む。画像を選ぶと開いて、サイズ・位置・繰り返しを出す。
-  return <details open={used ? true : undefined} className="e-asset-background"><summary>背景画像{!used && <small className="e-none">なし</small>}</summary>
+  return <details open={used ? true : undefined} className="e-asset-background"><summary>{label}{!used && <small className="e-none">なし</small>}</summary>
     <div className="e-asset-preview e-asset-mini">{src ? <img src={src} alt="" /> : <span className="e-asset-missing">{image ? "画像を表示できません" : "背景画像はありません"}</span>}</div>
     <div className="e-actions"><button type="button" disabled={disabled || !!imageLock} onClick={onPick}>背景画像を選ぶ</button>{image && <button type="button" disabled={disabled || !!imageLock} onClick={onClear}>背景画像を外す</button>}</div>
     {imageLock && <small className="e-help">ロック: {imageLock}</small>}
+    {used && detailsLabel && <h4>{detailsLabel}</h4>}
     {used && backgroundChoices.map(([property, caption, choices]) => {
       const locked = lock(property), value = declarations?.[property];
       return <label key={property} className="e-field"><span>{caption}</span><select aria-label={caption} value={typeof value === "string" ? value : ""} disabled={disabled || !!locked} onChange={(event) => onStyle(property, event.target.value || undefined)}>

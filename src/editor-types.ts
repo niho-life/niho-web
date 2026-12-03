@@ -13,7 +13,7 @@ import type {
 } from "./locale-release-contract.js";
 import type { EnglishPublication, EnglishPublicationRetryResult } from "./english-publication.js";
 import type { BlankEmbedRegistry } from "./embeds.js";
-import type { CmsPageBindingsDocument } from "./cms-page-bindings.js";
+import type { CmsImageOrigin, CmsPageBindingsDocument } from "./cms-page-bindings.js";
 import type { CmsSchema } from "./cms-v2-schema.js";
 import type { EditingSiteStylesRename, EditingSiteStylesUsage } from "./editing-site-styles.js";
 export type { EnglishPublication, EnglishPublicationRetryResult, EnglishPublicationState } from "./english-publication.js";
@@ -215,9 +215,11 @@ export type EditorCmsPreviewItem = { readonly collectionId: string; readonly ite
 export type EditorCmsListCanvas = (document: PageDocument, bindings: CmsPageBindingsDocument) => {
   document: PageDocument;
   origins: ReadonlyMap<string, string>;
+  images?: ReadonlyMap<string, CmsImageOrigin>;
 } | undefined;
 
 export interface EditorCmsBindingsAdapter {
+  itemHref?(target: EditorTarget, item: Pick<CmsImageOrigin, "collectionId" | "itemId" | "fieldId">): string | undefined;
   /** 読み取った CMS 項目を、表示専用の文書へ展開する。返す関数は編集や保存を行わない。 */
   readListCanvas?(target: EditorTarget, signal: AbortSignal): Promise<EditorCmsListCanvas>;
   read(target: EditorTarget, signal: AbortSignal): Promise<{ schema: CmsSchema; items: readonly EditorCmsPreviewItem[] }>;

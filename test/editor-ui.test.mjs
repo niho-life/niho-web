@@ -159,11 +159,23 @@ test("商品名で写真を見つけ、同じ説明の中から選んだ画像�
     assert.equal(listPhoto.querySelector("img").getAttribute("src"), "/mint.png");
     await act(async () => listPhoto.click());
     await settle();
+    assert.equal(document.querySelector(".e-asset-source img").getAttribute("src"), "/mint.png");
+    assert.equal(listPhoto.getAttribute("aria-current"), "true");
+    assert.ok(input("画像の収まり"));
+    const mint = [...canvasBody().querySelectorAll("h2")].find((node) => node.textContent === "ミント");
+    const projectedPhoto = mint?.parentElement.querySelector("img[data-nw-node]");
+    assert.ok(projectedPhoto);
+    await clickCanvas(projectedPhoto.dataset.nwNode);
+    await click("画像を置き換え");
+    await chooseAsset("新しい写真.png");
+    await change(input("画像の説明"), "ミントの写真");
+    await click("データ表に戻る");
     assert.equal(document.querySelector(".e-item-list-heading [role=status]").textContent, "2行目を選択中");
-    assert.equal(document.querySelector('.e-item-list-table tr[aria-current="true"] input[type="url"]').value, "/mint.png");
-    await act(async () => listPhoto.click());
-    await settle();
-    assert.equal(document.querySelector(".e-item-list-heading [role=status]").textContent, "2行目を選択中");
+    await click("下書き保存");
+    const rows = app.stored().body.at(-1).itemList.rows;
+    assert.equal(rows[0].values.photo.src, "/jasmine.png");
+    assert.deepEqual(rows[1].values.photo, { asset: { provider: "uploads", id: "replacement" }, alt: "ミントの写真" });
+    assert.equal(app.stored().body.at(-1).children[0].children[1].attrs.src, "/list-photo.png");
   } finally { await app.cleanup(); }
 });
 
