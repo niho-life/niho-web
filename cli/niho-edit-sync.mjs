@@ -3,6 +3,7 @@ import { lstat, mkdir, readFile, readdir, rename, rm, rmdir, stat, writeFile } f
 import { dirname, join, resolve, sep } from "node:path";
 import { editingApiFailure, isEditingApiVersion, parseEditingPageDocumentEnvelope } from "../dist/editing-client.js";
 import { siteStylesEdits } from "../dist/editing-site-styles.js";
+import { parseEditingComponentLibraryEnvelope } from "../dist/editing-site-styles.js";
 import { parseSiteStyles } from "../dist/site-styles.js";
 import { parseSiteStylesWithFrame } from "../dist/site-frame.js";
 import { parseManagedSiteSeoSettings } from "../dist/managed-seo-settings.js";
@@ -260,7 +261,7 @@ async function fetchRemote(deps) {
   resources.set(PUBLIC_PATH, { path: PUBLIC_PATH, value: publicValue, entry: publicEntry(publicSettings) });
 
   const styles = await deps.apiCall(() => client.readSiteStyles(timeout()));
-  add(STYLES_PATH, { kind: "styles", version: styles.draft.version }, styles.draft.styles);
+  add(STYLES_PATH, { kind: "styles", version: styles.draft.version }, siteStylesFile(styles.draft));
 
   const breakpoints = await optional(deps, () => deps.apiCall(() => client.readBreakpointSettings(timeout())));
   const publicPaths = [...new Set([...catalog.pages.map((page) => sitePath(page.path)), ...cmsPaths].filter(Boolean))].sort();
@@ -463,8 +464,12 @@ async function validateFiles(deps, root, targets, { all, html }) {
         if (!isPlainPublicValue(value)) result.errors.push(problem("invalid_public", "domain と origins の形式が正しくありません"));
         break;
       case "styles":
-        try { if (!isRecord(value)) throw new TypeError("styles must be an object"); parseSiteStylesWithFrame(value); }
-        catch (error) { result.errors.push(problem("invalid_styles", messageOf(error))); }
+        try {
+          if (!isRecord(value)) throw new TypeError("styles must be an object");
+          parseSiteStylesWithFrame(value);
+          const library = value.componentLibrary === undefined ? undefined : parseEditingComponentLibraryEnvelope(value.componentLibrary);
+          if (library && library.siteId !== deps.siteId) throw new TypeError("部品ライブラリの siteId が対象サイトと一致しません");
+        } catch (error) { result.errors.push(problem("invalid_styles", messageOf(error))); }
         break;
     }
   }
@@ -696,18 +701,29 @@ async function pushPublic(deps, root, state, item, out, settle) {
   await settle(item, publicEntry(settings), publicContent(settings));
 }
 
+function siteStylesFile({ styles, componentLibrary }) {
+  return { ...styles, ...(componentLibrary ? { componentLibrary } : {}) };
+}
+
 async function pushStyles(deps, item, out, settle) {
   const { entry, local, path } = item;
-  const current = await deps.apiCall(() => deps.client.readSiteStyles(timeout()));
-  const serverHash = hashOf(current.draft.styles);
-  if (current.draft.version !== entry.version && serverHash !== entry.hash) { out.conflicts.push({ path, reason: "version_conflict" }); return; }
-  const edits = siteStylesEdits(current.draft.styles, parseSiteStylesWithFrame(local.value));
+  const { draft } = await deps.apiCall(() => deps.client.readSiteStyles(timeout()));
+  const content = siteStylesFile(draft), serverHash = hashOf(content);
+  if (draft.version !== entry.version && serverHash !== entry.hash) { out.conflicts.push({ path, reason: "version_conflict" }); return; }
+  const edits = siteStylesEdits(draft.styles, parseSiteStylesWithFrame(local.value));
+  if (local.value.componentLibrary !== undefined) {
+    const library = parseEditingComponentLibraryEnvelope(local.value.componentLibrary);
+    if (hashOf(library) !== hashOf(draft.componentLibrary)) edits.push({ type: "componentLibrary", value: library });
+  }
   if (!edits.length) {
-    await settle(item, { kind: "styles", version: current.draft.version, hash: serverHash }, current.draft.styles, out.unchanged);
+    await settle(item, { kind: "styles", version: draft.version, hash: serverHash }, content, out.unchanged);
     return;
   }
-  const result = await deps.apiCall(() => deps.client.editSiteStyles({ expectedVersion: current.draft.version, edits }, timeout()));
+  const result = await deps.apiCall(() => deps.client.editSiteStyles({ expectedVersion: draft.version, edits }, timeout()));
   if (result.status === "conflict") out.conflicts.push({ path, reason: "version_conflict" });
   else if (result.status === "referenced") out.invalid.push({ path, reason: "referenced", usages: result.usages, hint: "使用中の共通値は削除できません。名前の変更は styles edit の rename を使います" });
-  else await settle(item, { kind: "styles", version: result.version, hash: hashOf(result.styles) }, result.styles);
+  else {
+    const saved = siteStylesFile(result);
+    await settle(item, { kind: "styles", version: result.version, hash: hashOf(saved) }, saved);
+  }
 }

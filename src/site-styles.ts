@@ -1,4 +1,4 @@
-import type { DesignToken, NodeStyle, PageDocument, PageNode, SiteFontFace, TextStyle } from "./types.js";
+import type { ComponentLibrary, DesignToken, NodeStyle, PageDocument, PageNode, SiteFontFace, TextStyle } from "./types.js";
 import { MAX_EFFECTIVE_TEXT_STYLES, parseTextStyles, parseTokens } from "./style-values.js";
 
 /**
@@ -15,9 +15,16 @@ export type SiteFrame = Record<string, SiteFrameLocale>;
 /** Identifies the draft snapshot consumed by the one-time normalizer; pages do not persist it. */
 export type SiteStylesRevision = { readonly stage: "draft"; readonly version: string };
 
+/** 共通の版はスタイルと、同じ保存・公開版に属する任意の部品ライブラリを持つ。 */
+export type SiteStylesVersion = {
+  readonly version: string;
+  readonly styles: SiteStyles;
+  readonly componentLibrary?: ComponentLibrary;
+};
+
 export type SiteStylesSnapshot = {
-  readonly draft: { readonly version: string; readonly styles: SiteStyles };
-  readonly published: { readonly version: string; readonly styles: SiteStyles };
+  readonly draft: SiteStylesVersion;
+  readonly published: SiteStylesVersion;
 };
 
 /** サイト単体で解決できる参照だけを受け付ける。ページの値による補完は禁止。frame・fonts は扱わない（保存と編集の境界は parseSiteStylesWithFrame）。 */

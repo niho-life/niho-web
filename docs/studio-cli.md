@@ -55,6 +55,10 @@ niho-edit --studio --origin https://studio.example --site demo-site publish
 
 `styles read` は `{ draft: { version, styles }, published: { version, styles } }` を返します。`styles edit` には `{ expectedVersion, edits }` を渡し、draft に保存します。編集は版照合付きです。ページが参照する共通値の rename/delete は利用箇所を返して拒否し、文字スタイル内の token 参照は rename と同時に更新します。styles の draft は `publish`（サイトの公開）でほかの変更と一緒に公開され、全ページの HTML に使われます。スタイルだけを公開する `styles publish` はありません（`styles_publish_removed`）。
 
+管理サイトの共通部品ライブラリがある場合は、`styles read` の `draft` / `published` に `componentLibrary` が加わります。`styles edit` には既存の `expectedVersion` と `{ "type": "componentLibrary", "value": ... }` を渡し、同じサイトの [ComponentLibrary](component-contract.md#部品ライブラリ) を丸ごと下書きに保存します。ライブラリの revision と個々の部品の version はサーバーが採番します。通常のスタイル編集はライブラリを保持します。
+
+`pull` した `site/styles.json` では任意の `componentLibrary` に同じ値が入ります。`check` で構造とサイトの一致を確かめ、`push` で共通スタイルと同じ版を照合します。欄を省略したファイルは既存のライブラリを保持します。公開は既存の `publish` の共通変更 `site-styles` を選びます。現在の公開中の版は、公開履歴から戻した場合も、その版が指すライブラリを返します。この保存契約の段階では、管理サイトのページに部品を配置する操作はまだ有効になっていません。
+
 ## Studio内サイトの画像ライブラリ
 
 ```sh

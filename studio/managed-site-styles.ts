@@ -1,5 +1,10 @@
-import type { SiteFrame, SiteStyles, SiteStylesSnapshot } from "../src/site-styles.js";
+import type { SiteFrame, SiteStyles, SiteStylesSnapshot, SiteStylesVersion } from "../src/site-styles.js";
 import { parseSiteStylesWithFrame } from "../src/site-frame.js";
+import { bumpChangedComponentVersions } from "../src/component-model.js";
+import { parseComponentLibrary } from "../src/components.js";
+import { managedBlockContracts } from "../src/managed-embed-block.js";
+import type { ComponentLibrary } from "../src/types.js";
+import { loadPublishedSiteManifest } from "./published-site-manifest.js";
 import { SiteStylesEditError, renameSiteStyle, type EditingSiteStyleKind, type EditingSiteStylesEditRequest,
   type EditingSiteStylesHostAdapter } from "../src/editing-site-styles.js";
 import type { CmsStore } from "./managed-cms-store.js";
@@ -31,13 +36,13 @@ function styleKey(siteId: string, version: string): string {
 }
 
 /**
- * 版の中身の形（#528 段階5）。版は、部分（tokens・文字スタイル・書体・言語ごとの共通の枠）ごとの blob への参照の一覧。
+ * 版は、部分（tokens・文字スタイル・書体・言語ごとの共通の枠・部品ライブラリ）ごとの blob への参照の一覧。
  * 部分は内容の digest をキーにした不変の blob で、保存1回で増えるのは変えた部分と小さな一覧だけ。
  */
 const STYLE_PARTS_FORMAT = "site-styles-parts/1";
 type StyleParts = { readonly format: typeof STYLE_PARTS_FORMAT; readonly parts: Readonly<Record<string, string>> };
 /** 読んだ版。`parts` は部分の名前ごとの digest（旧形式の版は null）。 */
-type StyleVersion = { readonly styles: SiteStyles; readonly parts: ReadonlyMap<string, string> | null };
+type StyleVersion = Omit<SiteStylesVersion, "version"> & { readonly parts: ReadonlyMap<string, string> | null };
 
 function stylePartKey(siteId: string, digest: string): string {
   return `sites/${encodeURIComponent(siteId)}/site-styles/parts/${digest}.json`;
@@ -51,13 +56,14 @@ function isStyleParts(value: unknown): value is StyleParts {
 }
 
 /** styles を部分に分ける。共通の枠は `frame:<言語>`、ほかは styles のキーが名前。 */
-function splitStyleParts(styles: SiteStyles): Map<string, unknown> {
+function splitStyleParts(styles: SiteStyles, componentLibrary: ComponentLibrary | undefined): Map<string, unknown> {
   const parts = new Map<string, unknown>();
   for (const [name, value] of Object.entries(styles)) {
     if (value === undefined) continue;
     if (name === "frame") for (const [locale, frame] of Object.entries(value as SiteFrame)) parts.set(`frame:${locale}`, frame);
     else parts.set(name, value);
   }
+  if (componentLibrary) parts.set("componentLibrary", componentLibrary);
   return parts;
 }
 
@@ -65,7 +71,7 @@ function joinStyleParts(parts: ReadonlyMap<string, unknown>): SiteStyles {
   const styles: Record<string, unknown> = {}, frame: Record<string, unknown> = {};
   for (const [name, value] of parts) {
     if (name.startsWith("frame:")) frame[name.slice("frame:".length)] = value;
-    else styles[name] = value;
+    else if (name !== "componentLibrary") styles[name] = value;
   }
   return (Object.keys(frame).length ? { ...styles, frame } : styles) as SiteStyles;
 }
@@ -85,7 +91,15 @@ async function readStyleObject(store: CmsStore, siteId: string, text: string): P
     if (bytes.byteLength > MAX_STYLE_BYTES || await sha256(bytes) !== digest) throw new Error("managed site styles digest mismatch");
     return [name, JSON.parse(decodeText(bytes)) as unknown] as const;
   }));
-  return { styles: parseSiteStylesWithFrame(joinStyleParts(new Map(loaded))), parts: new Map(entries) };
+  const data = new Map(loaded);
+  const componentLibrary = data.has("componentLibrary") ? componentLibraryForSite(data.get("componentLibrary"), siteId) : undefined;
+  return { styles: parseSiteStylesWithFrame(joinStyleParts(data)), ...(componentLibrary ? { componentLibrary } : {}), parts: new Map(entries) };
+}
+
+function componentLibraryForSite(input: unknown, siteId: string): ComponentLibrary {
+  const library = parseComponentLibrary(input, managedBlockContracts);
+  if (library.siteId !== siteId) throw new SiteStylesEditError("validation_failed", "このサイトの部品ライブラリを指定してください。", "$.componentLibrary.siteId");
+  return library;
 }
 
 async function sha256(bytes: Uint8Array): Promise<string> {
@@ -126,11 +140,12 @@ function accessSql(access: Access, alias: string, start: number): { readonly sql
   };
 }
 
-async function scopedState(db: ManagedD1, access: Access): Promise<StyleState | null> {
+async function scopedState(db: ManagedD1, access: Access): Promise<(StyleState & { readonly manifest_key: string | null }) | null> {
   const scope = accessSql(access, "managed_site_styles", 2);
-  return db.prepare(`SELECT draft_version, draft_key, draft_digest, published_version, published_key, published_digest, retained_bytes
+  return db.prepare(`SELECT draft_version, draft_key, draft_digest, published_version, published_key, published_digest, retained_bytes,
+      (SELECT manifest_key FROM managed_site_publication_state WHERE site_id = managed_site_styles.site_id) AS manifest_key
     FROM managed_site_styles WHERE site_id = ?1 AND ${scope.sql} LIMIT 1`)
-    .bind(access.siteId, ...scope.values).first<StyleState>();
+    .bind(access.siteId, ...scope.values).first<StyleState & { readonly manifest_key: string | null }>();
 }
 
 async function readVersion(store: CmsStore, siteId: string, version: string, key: string | null, digest: string | null): Promise<StyleVersion> {
@@ -141,12 +156,13 @@ async function readVersion(store: CmsStore, siteId: string, version: string, key
   const bytes = new Uint8Array(await object.arrayBuffer());
   if (bytes.byteLength > MAX_STYLE_BYTES || await sha256(bytes) !== pointer.digest) throw new Error("managed site styles digest mismatch");
   const read = await readStyleObject(store, siteId, decodeText(bytes));
-  if (new TextEncoder().encode(JSON.stringify(read.styles)).byteLength > MAX_STYLE_BYTES) throw new Error("managed site styles exceed size limit");
+  if (sharedDataBytes(read.styles, read.componentLibrary) > MAX_STYLE_BYTES) throw new Error("managed site styles exceed size limit");
   return read;
 }
 
-async function readPointer(store: CmsStore, siteId: string, version: string, key: string | null, digest: string | null): Promise<SiteStyles> {
-  return (await readVersion(store, siteId, version, key, digest)).styles;
+async function readPointer(store: CmsStore, siteId: string, version: string, key: string | null, digest: string | null): Promise<SiteStylesVersion> {
+  const { parts: _parts, ...shared } = await readVersion(store, siteId, version, key, digest);
+  return { version, ...shared };
 }
 
 async function snapshotFromState(store: CmsStore, siteId: string, state: StyleState): Promise<SiteStylesSnapshot> {
@@ -155,7 +171,7 @@ async function snapshotFromState(store: CmsStore, siteId: string, state: StyleSt
   const draft = await readPointer(store, siteId, draftPointer.version, draftPointer.key, draftPointer.digest);
   const published = draftPointer.version === publishedPointer.version && draftPointer.key === publishedPointer.key
     ? draft : await readPointer(store, siteId, publishedPointer.version, publishedPointer.key, publishedPointer.digest);
-  return { draft: { version: draftPointer.version, styles: draft }, published: { version: publishedPointer.version, styles: published } };
+  return { draft, published };
 }
 
 export async function readManagedSiteStyles(store: CmsStore, siteId: string): Promise<SiteStylesSnapshot> {
@@ -179,7 +195,9 @@ export async function siteStylesForPublication(store: CmsStore, siteId: string,
   if (!object) throw new Error("historical site styles unavailable");
   const bytes = await object.arrayBuffer();
   if (bytes.byteLength > MAX_STYLE_BYTES) throw new Error("managed site styles exceed size limit");
-  return { version, styles: (await readStyleObject(store, siteId, decodeText(new Uint8Array(bytes)))).styles };
+  const { parts: _parts, ...shared } = await readStyleObject(store, siteId, decodeText(new Uint8Array(bytes)));
+  if (sharedDataBytes(shared.styles, shared.componentLibrary) > MAX_STYLE_BYTES) throw new Error("managed site styles exceed size limit");
+  return { version, ...shared };
 }
 
 function containsReference(value: unknown, styleKind: "token" | "textStyle", name: string): boolean {
@@ -218,9 +236,14 @@ function definesStyle(styles: SiteStyles, kind: EditingSiteStyleKind, name: stri
   return !!definitions && Object.hasOwn(definitions, name);
 }
 
-function applyEdits(current: SiteStyles, input: EditingSiteStylesEditRequest): { readonly styles: SiteStyles; readonly changed: boolean } {
-  let styles: SiteStyles = parseSiteStylesWithFrame(current);
+function applyEdits(current: StyleVersion, input: EditingSiteStylesEditRequest, siteId: string):
+  { readonly styles: SiteStyles; readonly componentLibrary: ComponentLibrary | undefined; readonly changed: boolean } {
+  let styles = parseSiteStylesWithFrame(current.styles), componentLibrary = current.componentLibrary;
   for (const [index, edit] of input.edits.entries()) {
+    if (edit.type === "componentLibrary") {
+      componentLibrary = componentLibraryForSite(edit.value, siteId);
+      continue;
+    }
     if (edit.type === "frame") {
       const { frame: previous, ...rest } = styles, frame = { ...previous };
       if (edit.value === null) delete frame[edit.locale]; else frame[edit.locale] = edit.value;
@@ -264,20 +287,33 @@ function applyEdits(current: SiteStyles, input: EditingSiteStylesEditRequest): {
       styles = { ...styles, textStyles };
     }
   }
-  return { styles, changed: JSON.stringify(styles) !== JSON.stringify(current) };
+  const previous = current.componentLibrary;
+  if (componentLibrary && componentLibrary !== previous) {
+    const normalized = bumpChangedComponentVersions({ ...componentLibrary, revision: previous?.revision ?? 1,
+      components: componentLibrary.components.map((component) => ({ ...component, version: 1 })) }, previous);
+    componentLibrary = JSON.stringify(normalized) === JSON.stringify(previous) ? previous
+      : { ...normalized, revision: (previous?.revision ?? 0) + 1 };
+  }
+  return { styles, componentLibrary, changed: JSON.stringify(styles) !== JSON.stringify(current.styles) || componentLibrary !== previous };
+}
+
+function sharedDataBytes(styles: SiteStyles, componentLibrary: ComponentLibrary | undefined): number {
+  const encoder = new TextEncoder();
+  return encoder.encode(JSON.stringify(styles)).byteLength + (componentLibrary ? encoder.encode(JSON.stringify(componentLibrary)).byteLength : 0);
 }
 
 /**
  * styles の新しい版を保存する。部分ごとに digest の blob にし、`known`（前の版の部分）に無く、新しく書いた部分と版の一覧の大きさを `bytes` で返す。
  * `parts` は、この版の部分の digest。続けて保存する版の `known` に渡せる。
  */
-export async function putManagedSiteStyles(store: CmsStore, siteId: string, styles: SiteStyles, known: ReadonlySet<string> = new Set()): Promise<{
+export async function putManagedSiteStyles(store: CmsStore, siteId: string, styles: SiteStyles, known: ReadonlySet<string> = new Set(),
+  componentLibrary?: ComponentLibrary): Promise<{
   readonly version: string; readonly key: string; readonly digest: string; readonly bytes: number; readonly parts: ReadonlySet<string> }> {
   const parsed = parseSiteStylesWithFrame(styles), encoder = new TextEncoder();
-  if (encoder.encode(JSON.stringify(parsed)).byteLength > MAX_STYLE_BYTES)
-    throw new SiteStylesEditError("validation_failed", `共通スタイル（共通の枠・フォントを含む）が上限の ${MAX_STYLE_BYTES / 1024 / 1024} MiB を超えます。`);
+  if (sharedDataBytes(parsed, componentLibrary) > MAX_STYLE_BYTES)
+    throw new SiteStylesEditError("validation_failed", `共通スタイル・共通の枠・部品ライブラリが上限の ${MAX_STYLE_BYTES / 1024 / 1024} MiB を超えます。`);
   const parts: Record<string, string> = {}, bodies = new Map<string, Uint8Array>();
-  for (const [name, value] of splitStyleParts(parsed)) {
+  for (const [name, value] of splitStyleParts(parsed, componentLibrary)) {
     const body = encoder.encode(JSON.stringify(value)), digest = await sha256(body);
     parts[name] = digest;
     bodies.set(digest, body);
@@ -303,19 +339,25 @@ export function managedSiteStylesAdapter(store: CmsStore, projectId: string): Ed
   return {
     async read(actor, siteId) {
       const state = await scopedState(store.db, accessFor(actor, siteId, ["site.settings.read"]));
-      return state ? snapshotFromState(store, siteId, state) : null;
+      if (!state) return null;
+      const snapshot = await snapshotFromState(store, siteId, state);
+      // 部品の公開中の版は、切り戻し後も配信中の manifest の共通版から読む。
+      if (!snapshot.published.componentLibrary || !state.manifest_key) return snapshot;
+      const manifest = await loadPublishedSiteManifest(store.bucket, siteId, state.manifest_key);
+      if (!manifest) throw new Error("managed publication manifest unavailable");
+      return { draft: snapshot.draft, published: await siteStylesForPublication(store, siteId, snapshot.published, manifest.siteStylesVersion ?? INITIAL_VERSION) };
     },
     async edit(actor, siteId, input) {
       const access = accessFor(actor, siteId, ["site.settings.write"]);
       const state = await scopedState(store.db, access);
       if (!state) throw new Error("managed site styles unavailable");
       if (state.draft_version !== input.expectedVersion) return { status: "conflict" };
-      const { styles: current, parts: currentParts } = await readVersion(store, siteId, state.draft_version, state.draft_key, state.draft_digest);
+      const current = await readVersion(store, siteId, state.draft_version, state.draft_key, state.draft_digest);
       for (const edit of input.edits) if (edit.type === "delete" || edit.type === "rename") {
-        const usages = await pageUsages(store, access, edit.styleKind, edit.type === "delete" ? edit.name : edit.from, current);
+        const usages = await pageUsages(store, access, edit.styleKind, edit.type === "delete" ? edit.name : edit.from, current.styles);
         if (usages.length) return { status: "referenced", usages };
       }
-      const applied = applyEdits(current, input);
+      const applied = applyEdits(current, input, siteId);
       if (!applied.changed) return { status: "conflict" };
       for (const edit of input.edits) if (edit.type === "delete" && edit.styleKind === "token") {
         const styleUsages = Object.entries(applied.styles.textStyles ?? {}).filter(([, style]) => containsReference(style, "token", edit.name))
@@ -323,7 +365,8 @@ export function managedSiteStylesAdapter(store: CmsStore, projectId: string): Ed
         if (styleUsages.length) return { status: "referenced", usages: styleUsages };
       }
       const styles = parseSiteStylesWithFrame(applied.styles);
-      const object = await putManagedSiteStyles(store, siteId, styles, new Set(currentParts?.values() ?? []));
+      const { componentLibrary } = applied;
+      const object = await putManagedSiteStyles(store, siteId, styles, new Set(current.parts?.values() ?? []), componentLibrary);
       if (state.retained_bytes + object.bytes > MAX_RETAINED_STYLE_BYTES)
         throw new SiteStylesEditError("quota_exceeded", `共通スタイルの保存の容量が上限の ${MAX_RETAINED_STYLE_BYTES / 1024 / 1024} MiB を超えます。`);
       const scope = accessSql(access, "managed_site_styles", 8);
@@ -334,7 +377,7 @@ export function managedSiteStylesAdapter(store: CmsStore, projectId: string): Ed
         .bind(object.version, object.key, object.digest, object.bytes, actor.subject, siteId, input.expectedVersion, ...scope.values).all();
       if (!result.success) throw new Error("managed site style update failed");
       if (result.meta?.changes !== 1) return { status: "conflict" };
-      return { status: "saved", version: object.version, styles };
+      return { status: "saved", version: object.version, styles, ...(componentLibrary ? { componentLibrary } : {}) };
     }
   };
 }

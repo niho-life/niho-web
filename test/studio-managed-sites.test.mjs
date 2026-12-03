@@ -668,6 +668,100 @@ testWithD1("managed site styles persist per site, publish with the site, and blo
   assert.deepEqual(afterPublish.draft.styles.tokens.brand, token);
 });
 
+testWithD1("managed component library is versioned with site styles and follows published manifest rollback", async (t) => {
+  const h = await fixture(t);
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Shared parts", slug: "shared-parts", locale: "ja" }), 201);
+  const base = `/api/edit/v1/sites/${site.siteId}/operations/`;
+  const cli = (method, name, value, options = { cli: true }) => h.send(MANAGEMENT_ORIGIN, method, base + name, value, options);
+  const read = async () => body(await cli("GET", "site.styles.read"), 200);
+  const edit = async (expectedVersion, edits, status = 200) => body(await cli("PUT", "site.styles.edit", { expectedVersion, edits }), status);
+  const edition = () => h.sqlite.prepare("SELECT version, manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId);
+  const readManifest = () => JSON.parse(h.objects.get(edition().manifest_key));
+  const color = (value) => ({ type: "set", styleKind: "token", name: "brand", value: { type: "color", value } });
+  const definition = (label) => ({ id: "reservation", name: "予約CTA", kind: "part", version: 99,
+    root: { type: "element", id: "link", tag: "a", attrs: { href: "/booking" }, children: [{ type: "text", text: label }] },
+    props: { label: { label: "ボタン文言", node: "link", field: "text" }, link: { label: "リンク先", node: "link", field: "href" } } });
+  const formBlock = { type: "component", id: "form", block: "ManagedEmbed", props: { initialHeight: 480, background: "white" } };
+  const formComponent = { id: "contact", name: "問い合わせフォーム", kind: "part", version: 1,
+    root: { type: "element", id: "outer", tag: "section", children: [formBlock] } };
+  const libraryEdit = (label, siteId = site.siteId) => ({ type: "componentLibrary",
+    value: { schemaVersion: 1, siteId, revision: 99, tokens: {}, components: [definition(label), formComponent] } });
+
+  const readInitial = await read();
+  assert.equal(readInitial.draft.componentLibrary, undefined);
+  assert.equal(readInitial.published.componentLibrary, undefined);
+  const legacy = await edit(readInitial.draft.version, [color("#0055aa")]);
+  await publishSite(h.send, site.siteId);
+  const oldEdition = edition(), oldManifest = readManifest();
+  assert.equal(oldManifest.siteStylesVersion, legacy.version);
+  assert.equal((await edit(legacy.version, [libraryEdit("予約する", "other-site")], 422)).error, "validation_failed");
+  assert.equal((await read()).draft.version, legacy.version);
+
+  const first = await edit(legacy.version, [libraryEdit("予約する")]);
+  const firstLibrary = first.componentLibrary;
+  assert.equal(firstLibrary.revision, 1);
+  assert.equal(firstLibrary.components[0].version, 1);
+  assert.deepEqual(firstLibrary.components[1].root.children, [formBlock]);
+  assert.equal((await read()).published.componentLibrary, undefined);
+  assert.equal((await edit(legacy.version, [color("#224488")], 409)).error, "version_conflict");
+  assert.equal((await edit(first.version, [libraryEdit("予約する")], 409)).error, "version_conflict", "client version fields cannot create a new revision alone");
+  const readBrowser = await body(await cli("GET", "site.styles.read", undefined, {}), 200);
+  assert.deepEqual(readBrowser.draft.componentLibrary, firstLibrary);
+
+  const withColor = await body(await cli("PUT", "site.styles.edit", { expectedVersion: first.version, edits: [color("#336699")] }, {}), 200);
+  assert.deepEqual(withColor.componentLibrary, firstLibrary);
+  const index = (version) => JSON.parse(h.objects.get(`sites/${site.siteId}/site-styles/${version}.json`));
+  const firstDigest = index(first.version).parts.componentLibrary;
+  assert.match(firstDigest, /^[a-f0-9]{64}$/u);
+  assert.equal(index(withColor.version).parts.componentLibrary, firstDigest);
+
+  const publishOnly = async (pages, shared) => {
+    const changes = await body(await cli("GET", "site.publication-changes"), 200);
+    const result = await body(await cli("POST", "site.publish", { expectedVersion: changes.version, scope: "selection", pages, shared }), 200);
+    assert.equal(result.status, "released", JSON.stringify(result));
+  };
+  const editor = `/api/projects/${site.projectId}/sites/${site.siteId}/editor/home`;
+  const home = await body(await h.send(MANAGEMENT_ORIGIN, "GET", editor), 200);
+  const proposedInstance = structuredClone(home.document);
+  proposedInstance.body.push({ type: "instance", id: "reservation-instance", component: "reservation" });
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", editor + "/draft", {
+    expectedVersion: home.version, document: proposedInstance
+  })).status, 422, "page instances are still gated until placement and publication are connected");
+  home.document.body[0].children[0].children[0].text = "あとで公開する本文";
+  const pageSaved = await body(await h.send(MANAGEMENT_ORIGIN, "PUT", editor + "/draft", {
+    expectedVersion: home.version, document: home.document
+  }), 200);
+  await publishOnly([], ["site-styles"]);
+  const firstEdition = edition(), firstManifest = readManifest();
+  assert.equal(firstManifest.siteStylesVersion, withColor.version);
+  assert.equal(firstManifest.pages.find(({ pageId }) => pageId === "home").revision, oldManifest.pages.find(({ pageId }) => pageId === "home").revision);
+  assert.deepEqual((await read()).published.componentLibrary, firstLibrary);
+
+  const next = await edit(withColor.version, [libraryEdit("相談する")]);
+  assert.equal(next.componentLibrary.revision, 2);
+  assert.equal(next.componentLibrary.components[0].version, 2);
+  await publishOnly([{ pageId: "home", locale: "ja" }], []);
+  assert.equal(readManifest().pages.find(({ pageId }) => pageId === "home").revision, pageSaved.revision);
+  assert.equal(readManifest().siteStylesVersion, withColor.version, "page-only publication keeps the live library");
+  assert.deepEqual((await read()).published.componentLibrary, firstLibrary);
+  await publishOnly([], ["site-styles"]);
+  assert.equal(readManifest().siteStylesVersion, next.version);
+  assert.deepEqual((await read()).published.componentLibrary, next.componentLibrary);
+  assert.deepEqual(JSON.parse(h.objects.get(`sites/${site.siteId}/site-styles/parts/${firstDigest}.json`)), firstLibrary);
+
+  const rollback = async (releaseId) => {
+    const result = await body(await cli("POST", "site.publication-rollback", { expectedVersion: edition().version, releaseId }), 200);
+    assert.equal(result.status, "rolled_back");
+  };
+  await rollback(firstEdition.version);
+  const restored = await read();
+  assert.equal(restored.published.version, withColor.version);
+  assert.deepEqual(restored.published.componentLibrary, firstLibrary);
+  assert.deepEqual(restored.draft.componentLibrary, next.componentLibrary);
+  await rollback(oldEdition.version);
+  assert.equal((await read()).published.componentLibrary, undefined, "a pre-library release remains readable");
+});
+
 test("published pages prioritize the first image in main and keep the shared header images eager", () => {
   const image = (id) => ({ type: "element", id, tag: "img", attrs: { src: `https://images.example.test/${id}.jpg`, alt: id }, children: [] });
   const document = { schemaVersion: 1, siteId: "site", pageId: "home", locale: "ja", revision: 1, title: "画像", tokens: {}, body: [

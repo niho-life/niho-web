@@ -1403,7 +1403,8 @@ async function managedPublicationSnapshot(store: CmsStore, actor: ManagedActor, 
     changes.push({ kind: "shared", id: "public-domain", label: "公開ドメイン", appliesToAllPages: true });
   }
   if (publishedStyleVersion !== styles.draft.version) {
-    changes.push({ kind: "shared", id: "site-styles", label: "サイト共通スタイルと共通の枠", appliesToAllPages: true });
+    const label = styles.draft.componentLibrary ? "サイト共通スタイル・共通の枠・部品ライブラリ" : "サイト共通スタイルと共通の枠";
+    changes.push({ kind: "shared", id: "site-styles", label, appliesToAllPages: true });
   }
   if (published.redirectVersion !== state.redirect_version) {
     changes.push({ kind: "shared", id: "redirects", label: "転送", appliesToAllPages: true });
