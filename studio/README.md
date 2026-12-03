@@ -54,7 +54,7 @@ npx wrangler d1 execute DB --remote --config <非公開の Wrangler 設定> --co
 
 Worker は service token に対し、`/api/edit/` の委任済み操作と版付きのビルドファイル（`/assets/app-*.js`、`/assets/chunks/*`、版付き CSS）だけを返します。Dashboard の画面と API は人の Access ログインに限ります。期限が切れた場合は Zero Trust で token を更新し、grant を登録し直します。
 
-公開配信 Worker は `npm run studio:public:release` で別に配備します。この手順は `studio/public-sites.wrangler.json` から一時設定を作り、公開 Worker と異なる名前の `workers.dev` Worker だけを有効にします。`PUBLIC_SITES_PREVIEW_ORIGIN` の hostname は Worker 名と一致させます。検証 Worker に custom domain や route は追加しません。D1 migration は適用せず、公開 Worker が使う `0016`〜`0021` と `0023` が適用済みの場合だけ続行します。Studio 専用の `0022`・`0024`〜`0029` が保留中でも公開 Worker の配備は可能です。配備後は指定したページが HTML と `noindex, nofollow` を返すことを確認します。
+公開配信 Worker は `npm run studio:public:release` で別に配備します。この手順は `studio/public-sites.wrangler.json` から一時設定を作り、公開 Worker と異なる名前の `workers.dev` Worker だけを有効にします。`PUBLIC_SITES_PREVIEW_ORIGIN` の hostname は Worker 名と一致させます。検証 Worker に custom domain や route は追加しません。D1 migration は適用せず、公開 Worker が使う migration が適用済みの場合だけ続行します。必要な migration は `studio/public-sites-release.mjs` の `requiredPublicMigrations` で管理します。配備後は指定したページが HTML と `noindex, nofollow` を返すことを確認します。
 
 本番公開配信 Worker は `npm run studio:public:production:release` で配備します。`studio/public-sites.wrangler.json` の固定 Worker 名を使い、`PUBLIC_SITES_PREVIEW_ORIGIN` と同じ Cloudflare account suffix から本番 `workers.dev` origin を導出します。preview と production で同じ D1・R2・静的 asset binding を使い、D1 migration は適用しません。対象 migration の適用状況と既存の production traffic を読取確認し、既存 traffic が単一 version の 100% の場合だけ進みます。release は full test・Studio typecheck・Studio build を実行し、main SHA と環境設定の不可逆 fingerprint を version tag/message に記録します。同じ SHA でも D1・origin の設定が変われば別 version として配備します。Mac Studio の GUI-domain Wrangler OAuth を使い、`CLOUDFLARE_API_TOKEN` は release process から除外します。Wrangler の `versions upload` でコードと設定を登録し、`versions deploy <version-id>@100% --yes` で version traffic だけを切替えます。`triggers deploy` は実行しません。配備後は traffic 100% と SHA を readback し、version 付き埋め込み JS の checksum、noindex、immutable cache、nosniff を認証なしで smoke します。custom domain、route、DNS binding は変更しません。
 
@@ -84,12 +84,34 @@ Studio 内サイトのフォームを使うには、次をそろえます。値�
 
 SQL の正本は `studio/migrations/` です。適用済みの SQL は保持し、修正は新規 migration を追加します。配備前に、対象 D1 と復元できるバックアップがあることを確認します。
 
-- 新 Worker の配備前に実行できるのは、旧 Worker の読み書きがそのまま動く列、表、index、補助的な trigger の追加だけです。`0016_static_page_publication.sql` は旧 Worker の `managed_sites` INSERT を変えずに公開 pointer を初期化します。`0017`〜`0020` は embed・domain・redirect・公開 path を追加し、`0021_managed_page_sources.sql` は既存の版行と旧 Worker の INSERT を保ったまま R2 参照欄を追加します。`0022` は redirect 編集の版番号、`0023` は公開 host、`0024` はページ一覧の版、`0025` は検証用移行受領・素材・対応表、`0026` はサイト共通スタイルの版参照表、`0027` は公開履歴の実行者と変更 URL、`0028` は Studio の素材、`0029` は移行専用 Service Token grant、`0033` は共有プレビュー専用の表と rate limit index を追加します。D1 はファイル名で適用済みを判定するため、適用した migration のファイル名は変えません。既存行と旧 Worker の INSERT・UPDATE・SELECT への影響を確認した SQL を、`studio/release.mjs` の `beforeDeployMigrations` に追加します。未登録の migration が保留中なら配備を止めます。
+- 新 Worker の配備前に実行できるのは、旧 Worker の読み書きがそのまま動く列、表、index、補助的な trigger の追加だけです。`0016_static_page_publication.sql` は旧 Worker の `managed_sites` INSERT を変えずに公開 pointer を初期化します。`0017`〜`0020` は embed・domain・redirect・公開 path を追加し、`0021_managed_page_sources.sql` は既存の版行と旧 Worker の INSERT を保ったまま R2 参照欄を追加します。`0022` は redirect 編集の版番号、`0023` は公開 host、`0024` はページ一覧の版、`0025` は検証用移行受領・素材・対応表、`0026` はサイト共通スタイルの版参照表、`0027` は公開履歴の実行者と変更 URL、`0028` は Studio の素材、`0029` は移行専用 Service Token grant、`0033` は共有プレビュー専用の表と rate limit index、`0034` は Project の `archived_at` 列を追加します。D1 はファイル名で適用済みを判定するため、適用した migration のファイル名は変えません。既存行と旧 Worker の INSERT・UPDATE・SELECT への影響を確認した SQL を、`studio/release.mjs` の `beforeDeployMigrations` に追加します。未登録の migration が保留中なら配備を止めます。
 - 列や表の削除、既存データの意味や制約の変更は、新 Worker が安定して旧 schema に依存する version が切り戻し対象から外れた後、別の release で行います。対象 D1 のバックアップと復元手順を確認し、その作業用の非公開 Wrangler 設定で `d1 migrations list DB --remote` と `d1 migrations apply DB --remote` を使います。
 - `studio/post-deploy/0025_drop_managed_editor_plans.sql` は Studio の旧確認計画テーブルとその index を削除します。一回要求の Worker を配備・検証し、その表を参照する旧 Worker が稼働中の版と切り戻し候補の両方から外れたことを確認してください。復元可能な D1 バックアップを用意し、対象環境の非公開 Wrangler 設定で `wrangler d1 execute DB --remote --file studio/post-deploy/0025_drop_managed_editor_plans.sql` を実行します。SQLite schema から表が消え、ページの公開・復元・管理が動作することを確認します。
 - `studio/post-deploy/0026_drop_managed_site_domain_mirror.sql` は `managed_site_hosts` に移した後の重複列 `managed_sites.public_domain` / `public_domain_noindex` と旧一意 index を削除します。これらの列を読む Worker が稼働中の版と切り戻し候補の両方から外れた後、復元可能な D1 バックアップを用意して `wrangler d1 execute DB --remote --file studio/post-deploy/0026_drop_managed_site_domain_mirror.sql` を実行します。主 host・noindex の読み書きとページ公開を確認します。
 - `studio/post-deploy/0031_drop_managed_cms_delivery.sql` は、撤去した外部 CMS 配信の表 `managed_cms_delivery_acks` / `managed_cms_delivery_events` / `managed_cms_delivery_credentials` を削除します。配信 API を持たず配信 event を書かない Worker を配備・検証し、それより前の version が稼働中の版と切り戻し候補の両方から外れた後、復元可能な D1 バックアップを用意して `wrangler d1 execute DB --remote --file studio/post-deploy/0031_drop_managed_cms_delivery.sql` を実行します。SQLite schema から3表が消え、CMS の公開・予約公開・復元が動作することを確認します。同じ時期に、対象環境の非公開 Wrangler 設定で `wrangler secret delete CMS_DELIVERY_MASTER_KEY` を実行し、Studio Worker の secret を削除します。新しい Worker はこの secret を読みません。
 - `0014` までの履歴 migration は事前適用済みであることを前提にしています。空の D1 の初期化は、既存 Worker への通常配備と別に行います。
+
+## Project のアーカイブと復元
+
+Studio と公開配信の Worker を `0034` 対応版に配備し、smoke が通ってから操作します。CLI の discovery は Site ごとに 404 を返し、Studio の一覧からも Project が外れます。公開 host と共有ライブプレビューはアーカイブ済みの Project を配信対象から外します。
+
+1. 非公開の運用記録と、対象 D1 の Project・Site・公開 host を ID で照合します。残す本番と smoke の Site ID を確かめ、対象に含まれないことを確認します。以前から無効な host は `enabled = 0` です。
+2. 下の単一 SQL 文を、承認済みの Project ID だけを指定した非公開ファイルに置きます。`npx wrangler d1 execute DB --remote --config <非公開の Wrangler 設定> --file <非公開の SQL>` で実行します。Project と全 host の有効状態が同じ D1 の更新で切り替わります。host の登録と個別の `enabled` は保持されます。
+3. Studio の一覧、アーカイブ対象の編集 API と公開 URL、残した Site の公開応答を照合します。
+
+```sql
+UPDATE projects
+SET archived_at = unixepoch()
+WHERE id IN ('<archive-project-id>') AND archived_at IS NULL;
+```
+
+復元するときは、同じ D1 で選んだ Project の `archived_at` を `NULL` に戻します。一覧・編集・公開が再開し、以前から無効だった host は無効のままです。対応前の Worker へ切り戻すと、該当 Worker の一覧や公開配信にアーカイブした Project が出るため、本番の切り戻し先はアーカイブ対応版を選びます。
+
+```sql
+UPDATE projects
+SET archived_at = NULL
+WHERE id IN ('<restore-project-id>') AND archived_at IS NOT NULL;
+```
 
 ## Worker secret と設定診断
 

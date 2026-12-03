@@ -467,7 +467,7 @@ export async function managedProjectRegistrations(db: ManagedD1, subject: string
       JOIN projects AS p ON p.id = member.project_id
       JOIN sites AS s ON s.project_id = p.id
       JOIN managed_sites AS ms ON ms.site_id = s.id
-     WHERE member.access_subject = ?1
+     WHERE member.access_subject = ?1 AND p.archived_at IS NULL
      ORDER BY p.name COLLATE NOCASE, p.id
      LIMIT 100
   `).bind(subject).all<ManagedProjectRegistration>();

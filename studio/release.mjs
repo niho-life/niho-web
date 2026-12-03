@@ -41,7 +41,8 @@ const beforeDeployMigrations = new Set([
   // 列の追加だけ（既定値あり）。旧 Worker は列を名指しで読み書きするので、配備前に適用してよい。
   "0032_managed_site_asset_metadata.sql",
   // 共有プレビュー専用の表と index の追加。旧 Worker は参照せず、既存表も変更しない。
-  "0033_managed_live_preview.sql"
+  "0033_managed_live_preview.sql",
+  "0034_project_archive.sql"
 ]);
 
 class ReleaseError extends Error {}

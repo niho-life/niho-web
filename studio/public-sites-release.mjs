@@ -17,7 +17,8 @@ const requiredPublicMigrations = new Set([
   "0021_managed_page_sources.sql",
   "0023_managed_site_primary_host.sql",
   // 公開 Worker が /_niho/fonts.css の後ろに足す、和文のサブセットの面。
-  "0031_managed_font_subsets.sql"
+  "0031_managed_font_subsets.sql",
+  "0034_project_archive.sql"
 ]);
 const allowedStudioOnlyMigrations = new Set([
   "0022_managed_site_redirect_versions.sql",

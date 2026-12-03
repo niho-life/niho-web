@@ -710,7 +710,7 @@ async function directoryMembers(env: Env, subject: string): Promise<DirectoryMem
           FROM project_members AS actor
           JOIN projects AS p ON p.id = actor.project_id
           JOIN sites AS s ON s.project_id = p.id
-         WHERE actor.access_subject = ?1
+         WHERE actor.access_subject = ?1 AND p.archived_at IS NULL
          ORDER BY p.name COLLATE NOCASE, p.id
          LIMIT ${MAX_DIRECTORY_PROJECTS}
       )
@@ -748,7 +748,7 @@ async function directory(env: Env, identity: AccessIdentity): Promise<Response> 
       FROM project_members AS m
       JOIN projects AS p ON p.id = m.project_id
       JOIN sites AS s ON s.project_id = p.id
-     WHERE m.access_subject = ?1
+     WHERE m.access_subject = ?1 AND p.archived_at IS NULL
      ORDER BY p.name COLLATE NOCASE, p.id
      LIMIT ${MAX_DIRECTORY_PROJECTS}
   `).bind(identity.subject).all<ProjectRow>();
@@ -2933,6 +2933,12 @@ async function siteAnalyticsHttp(request: Request, env: Env, identity: AccessIde
   return json(result.body, result.status);
 }
 
+async function archivedProject(db: D1Database, projectId: string): Promise<boolean> {
+  const archived = await db.prepare("SELECT 1 AS archived FROM projects WHERE id = ?1 AND archived_at IS NOT NULL")
+    .bind(projectId).first<{ archived: number }>();
+  return archived?.archived === 1;
+}
+
 async function scopedApi(request: Request, env: Env, identity: AccessIdentity, url: URL, timing: StudioRequestTiming,
   afterPublish?: AfterPublish): Promise<Response | null> {
   const match = /^\/api\/projects\/([A-Za-z][A-Za-z0-9_-]{0,79})\/sites\/([A-Za-z][A-Za-z0-9_-]{0,79})(\/[^?]*)?$/u.exec(url.pathname);
@@ -2940,6 +2946,7 @@ async function scopedApi(request: Request, env: Env, identity: AccessIdentity, u
   const projectId = match[1]!;
   const siteId = match[2]!;
   const action = match[3] ?? "";
+  if (await archivedProject(env.DB, projectId)) return json({ error: "not_found" }, 404);
   if (action === "/editor" || action.startsWith("/editor/")) {
     const origin = publicSitesOrigin(env.PUBLIC_SITES_ORIGIN);
     if (origin && origin !== url.origin) {
@@ -3168,11 +3175,14 @@ async function studioEditingApi(request: Request, env: Env, url: URL, timing: St
   }
   const [, version, siteId, path, operation] = match;
   if (version === "v1" && siteId === KAMAKURA_EDITOR_SITE_ID && identity.kind === "service") {
+    if (await archivedProject(env.DB, KAMAKURA_EDITOR_PROJECT_ID)) return json({ error: "not_found" }, 404);
     return kamakuraMachineEditingApi(request, env, url, identity, timing);
   }
-  const registration = await env.DB.prepare(`SELECT s.project_id FROM sites AS s JOIN managed_sites AS ms ON ms.site_id = s.id WHERE s.id = ?1`)
-    .bind(siteId).first<{ project_id: string }>();
+  const registration = await env.DB.prepare(`SELECT s.project_id, p.archived_at
+    FROM sites AS s JOIN managed_sites AS ms ON ms.site_id = s.id JOIN projects AS p ON p.id = s.project_id
+    WHERE s.id = ?1`).bind(siteId).first<{ project_id: string; archived_at: number | null }>();
   if (!registration) return json({ error: "forbidden" }, 403);
+  if (registration.archived_at !== null) return json({ error: "not_found" }, 404);
   const actor: CmsActor = identity.kind === "service" ? { id: `${CLI_SUBJECT_PREFIX}${identity.clientId}`, clientId: identity.clientId, cli: true }
     : { id: identity.subject, cli: accessToken !== null };
   const scope = { actor, siteId: siteId!, projectId: registration.project_id };
@@ -3340,8 +3350,7 @@ async function handle(request: Request, env: Env, timing: StudioRequestTiming, a
   if (publicMethod && !accessProtected && url.protocol === "https:" && !url.port
     && url.pathname !== "/api" && !url.pathname.startsWith("/api/")
     && env.CMS_OBJECTS) {
-    const bypassHostCache = request.headers.get("Cache-Control")?.toLowerCase().split(",").some((value) => value.trim() === "no-cache") ?? false;
-    const host = await resolvePublishedSiteHost(request, env.DB, bypassHostCache);
+    const host = await resolvePublishedSiteHost(request, env.DB);
     if (host?.path_prefix === "") {
       return await publishedSiteRequest(request, {
         DB: env.DB, CMS_OBJECTS: env.CMS_OBJECTS, ASSETS: env.ASSETS,
@@ -3391,6 +3400,9 @@ async function handle(request: Request, env: Env, timing: StudioRequestTiming, a
   }
   const projectAlias = parseProjectAliasPath(url.pathname);
   const editorTarget = parseProjectEditorPath(url.pathname);
+  const scopedPage = /^\/projects\/([A-Za-z][A-Za-z0-9_-]{0,79})\/sites\/[A-Za-z][A-Za-z0-9_-]{0,79}(?:\/|$)/u.exec(url.pathname);
+  const pageProject = projectAlias?.projectId ?? scopedPage?.[1];
+  if (pageProject && await archivedProject(env.DB, pageProject)) return htmlError("このページは見つかりません。", 404);
   const kamakuraEditor = editorTarget !== null && isKamakuraProject(editorTarget.projectId, editorTarget.siteId);
   const managedEditor = editorTarget && !kamakuraEditor && configuredPublicOrigin && configuredPublicOrigin !== url.origin
     ? await managedRegistration(env.DB, editorTarget.projectId, editorTarget.siteId)

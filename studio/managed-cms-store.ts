@@ -152,6 +152,7 @@ export async function digest(value: unknown): Promise<string> {
 // Both paths resolve site and project together. Service tokens require a live grant from a current owner.
 const auth = (project: string, site: string, actor: string, client: string, capability: string) => `
   FROM sites AS s JOIN managed_sites AS ms ON ms.site_id = s.id
+  JOIN projects AS p ON p.id = s.project_id AND p.archived_at IS NULL
   JOIN project_members AS m ON m.project_id = s.project_id
   LEFT JOIN studio_cli_grants AS g ON g.project_id = s.project_id AND g.site_id = s.id
        AND g.client_id = ${client} AND g.capability = ${capability} AND g.delegated_by_subject = m.access_subject

@@ -217,9 +217,10 @@ export async function commitPublication(store: { readonly db: ManagedD1; readonl
 
 /** 公開の入口に共通の条件。 */
 export const publicationGates = {
-  /** Site がこの Project のものである。 */
+  /** Site がアーカイブされていない Project に属する。 */
   project: (siteId: string, projectId: string): PublicationSql => (bind) =>
-    `EXISTS (SELECT 1 FROM sites WHERE id = ${bind(siteId)} AND project_id = ${bind(projectId)})`,
+    `EXISTS (SELECT 1 FROM sites AS site JOIN projects AS project ON project.id = site.project_id
+      WHERE site.id = ${bind(siteId)} AND project.id = ${bind(projectId)} AND project.archived_at IS NULL)`,
   /** ページ目録・共通設定・ドメインの版。`undefined` の版は確かめない。 */
   siteVersions: (siteId: string, versions: { readonly catalog?: string; readonly policy?: string; readonly domain?: string;
     readonly redirect?: string }): PublicationSql => (bind) => `EXISTS (SELECT 1 FROM managed_sites WHERE site_id = ${bind(siteId)}${

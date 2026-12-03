@@ -38,6 +38,7 @@ test("public release allows pending known Studio-only migrations but blocks requ
   ]), { required: ["0021_managed_page_sources.sql"], unknown: [] });
   // 公開 Worker が書体 CSS の後ろに和文のサブセットの面を足すので、表が先に要る。
   assert.deepEqual(classifyPublicReleaseMigrations(["0031_managed_font_subsets.sql"]), { required: ["0031_managed_font_subsets.sql"], unknown: [] });
+  assert.deepEqual(classifyPublicReleaseMigrations(["0034_project_archive.sql"]), { required: ["0034_project_archive.sql"], unknown: [] });
   assert.deepEqual(classifyPublicReleaseMigrations(["0028_unreviewed_migration.sql"]), {
     required: [], unknown: ["0028_unreviewed_migration.sql"]
   });
