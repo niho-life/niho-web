@@ -171,6 +171,13 @@ test("レイヤーメニューで通常カード列をリスト化し、1回の 
     await click("元に戻す");
     assert.equal(document.querySelector(".e-item-list-table"), null);
     assert.deepEqual([...document.querySelector("iframe").contentDocument.querySelectorAll('ul[data-nw-node="cards"] > li')].map((node) => node.textContent), ["海辺", "山側"]);
+
+    const frame = document.querySelector("iframe"), visibleCard = frame.contentDocument.querySelector('li[data-nw-node="card-b"]');
+    await act(async () => visibleCard.dispatchEvent(new frame.contentWindow.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 30, clientY: 30 })));
+    const convert = [...document.querySelectorAll('[aria-label="レイヤーの操作"] [role="menuitem"]')].find((item) => item.querySelector("span")?.textContent === "リスト化");
+    assert.ok(convert && !convert.disabled, "キャンバス上の項目から親リストを変換できる");
+    await act(async () => convert.click()); await flush();
+    assert.equal(document.querySelectorAll(".e-item-list-table tbody tr").length, 2);
   } finally { await app.cleanup(); }
 });
 

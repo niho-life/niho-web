@@ -22,9 +22,10 @@ const keyLabels = new Map(editorShortcuts.map(({ action, keyLabel }) => [action,
  * レイヤーの行を右クリック（または Shift+F10・メニューキー）したときのメニュー。
  * 操作はショートカット・⌘K と同じ命令を使い、使えない操作は理由を title に出して押せなくする。
  */
-export function LayerContextMenu({ at, commands, close, notify }: {
+export function LayerContextMenu({ at, commands, listAction, close, notify }: {
   at: { readonly x: number; readonly y: number; readonly returnTo: HTMLElement | null };
   commands: Readonly<Record<ShortcutAction, ShortcutCommand>>;
+  listAction: "itemListEnable" | "itemListDisable" | undefined;
   close: () => void;
   notify: (message: string) => void;
 }) {
@@ -48,11 +49,12 @@ export function LayerContextMenu({ at, commands, close, notify }: {
   // 初めて開くときから画面の中に収める（メニューの寸法はおよその最大値）。
   const view = at.returnTo?.ownerDocument.defaultView ?? (typeof window === "undefined" ? undefined : window);
   const left = Math.max(4, Math.min(at.x, (view?.innerWidth ?? Infinity) - 220)), top = Math.max(4, Math.min(at.y, (view?.innerHeight ?? Infinity) - 380));
+  const menu = LAYER_MENU.filter(({ action }) => (action !== "itemListEnable" && action !== "itemListDisable") || action === listAction);
   return <div ref={list} className="e-menu e-context-menu" role="menu" aria-label="レイヤーの操作" style={{ left, top }} onKeyDown={keys}
     onContextMenu={(event) => event.preventDefault()}>
-    {LAYER_MENU.map(({ action, label, danger, group }, index) => {
+    {menu.map(({ action, label, danger, group }, index) => {
       const command = commands[action];
-      return <button key={action} type="button" role="menuitem" className={`${danger ? "e-danger" : ""}${index > 0 && LAYER_MENU[index - 1]!.group !== group ? " e-menu-group" : ""}`.trim() || undefined}
+      return <button key={action} type="button" role="menuitem" className={`${danger ? "e-danger" : ""}${index > 0 && menu[index - 1]!.group !== group ? " e-menu-group" : ""}`.trim() || undefined}
         disabled={!!command.unavailable} title={command.unavailable} onClick={() => {
           finish();
           const result = command.run();

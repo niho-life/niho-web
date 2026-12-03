@@ -6,6 +6,10 @@ const cardTags = new Set(["div", "section", "article", "aside", "figure"]);
 const forbiddenTags = new Set(["form", "input", "textarea", "select", "option", "button", "fieldset", "legend", "label"]);
 const idAttributes = new Set(["id", "htmlFor", "aria-labelledby", "aria-describedby"]);
 
+export function isItemListConversionTarget(node: ElementNode): boolean {
+  return cardTags.has(node.tag) || node.tag === "ul" || node.tag === "ol";
+}
+
 type Candidate = { kind: ItemListField["kind"]; binding: string; path: readonly number[]; label: string };
 
 function stable(value: unknown): string {
