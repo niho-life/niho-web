@@ -220,6 +220,16 @@ test("Parts の静的リストを表で編集・並べ替えし、下書きへ�
     await click("データ表に戻る");
     assert.equal(document.querySelector('.e-item-list-heading [role="status"]').textContent, "2行目を選択中");
     assert.equal(document.activeElement.getAttribute("aria-label"), "2行目を選択");
+    await click("共通デザインを編集");
+    await click("一覧の配置");
+    const layoutTab = document.querySelector('.e-inspector-tabs [role="tab"][aria-selected="true"]');
+    assert.equal(layoutTab?.textContent, "一覧の配置");
+    assert.equal(document.activeElement, layoutTab);
+    assert.equal(document.querySelector(".e-item-list-context"), null);
+    assert.equal(document.querySelector(".e-item-list-table"), null);
+    assert.ok(document.querySelector('[aria-label="配置方式"]'));
+    await click("データ");
+    assert.equal(document.querySelector('.e-item-list-table tbody tr[aria-current="true"] textarea')?.value, "更新した海辺");
   } finally { await app.cleanup(); }
 });
 
