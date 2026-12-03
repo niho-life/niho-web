@@ -209,7 +209,7 @@ function tableOfContents(nodes: readonly PageNode[], element: (tag: ElementTag, 
       if ((node.tag === "h2" || node.tag === "h3") && typeof id === "string") {
         const text = cmsRichTextPlainText(node.children);
         if (text) items.push(element("li", [element("a", [{ type: "text", text }], { href: `#${id}` })], undefined,
-          node.tag === "h3" ? { base: { paddingLeft: "1em" } } : undefined));
+          node.tag === "h3" ? { base: { paddingLeft: "64px" } } : undefined));
       } else visit(node.children);
     }
   };
