@@ -57,9 +57,11 @@ export function readReleaseSettings(env) {
   const clientSecret = requireValue(env, "STUDIO_SMOKE_ACCESS_CLIENT_SECRET", (value) => /^[\x21-\x7e]{32,512}$/u.test(value));
   // フォームの Turnstile の site key（公開値）。Studio の build が Worker に埋め込み、無いとフォームを含むページを公開しない（#731）。
   const turnstileSiteKey = requireValue(env, "STUDIO_TURNSTILE_SITE_KEY", (value) => /^[0-9A-Za-z_-]{8,100}$/u.test(value));
+  const imageResizing = env.PUBLIC_IMAGE_RESIZING === undefined
+    ? undefined
+    : requireValue(env, "PUBLIC_IMAGE_RESIZING", (value) => value === "cloudflare");
   return { accountId, databaseId, studioOrigin, publicOrigin, previewOrigin, livePreviewOrigin, smokePublicOrigin, smokeCanonicalOrigin,
-    cpuLimitMs, accessIssuer, accessAudience, project, site, publicPath, clientId, clientSecret, turnstileSiteKey,
-    ...(env.PUBLIC_IMAGE_RESIZING === "cloudflare" ? { imageResizing: "cloudflare" } : {}) };
+    cpuLimitMs, accessIssuer, accessAudience, project, site, publicPath, clientId, clientSecret, turnstileSiteKey, imageResizing };
 }
 
 export function workerReleaseVersion(revision) {

@@ -51,6 +51,11 @@ test("release preflight rejects missing settings and unsuitable Access credentia
     assert.ok(!error.message.includes(secret));
     return true;
   });
+  for (const invalid of ["", "cloudflare ", "fixture-invalid-image-resizing"]) {
+    assert.throws(() => readReleaseSettings({ ...env, PUBLIC_IMAGE_RESIZING: invalid }), {
+      message: "PUBLIC_IMAGE_RESIZING が未設定か、形式が正しくありません。",
+    });
+  }
   const settings = readReleaseSettings(env);
   assert.equal(settings.site, env.STUDIO_SMOKE_SITE_ID);
   assert.equal(settings.clientId, env.STUDIO_SMOKE_ACCESS_CLIENT_ID);
