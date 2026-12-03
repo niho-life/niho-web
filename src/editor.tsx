@@ -161,7 +161,7 @@ const loopBoxInspectorTabs: readonly WorkspaceTab<InspectorTab>[] = [
   { value: "settings", label: "流れる帯" }, { value: "box", label: "ボックス" }, { value: "transform", label: "変形" }
 ];
 const itemListInspectorTabs: readonly WorkspaceTab<InspectorTab>[] = [
-  { value: "data", label: "データ" }, { value: "box", label: "ボックス" }, { value: "transform", label: "変形" }, { value: "settings", label: "設定" }
+  { value: "data", label: "データ" }, { value: "box", label: "一覧の配置" }, { value: "transform", label: "変形" }, { value: "settings", label: "設定" }
 ];
 const componentInspectorTabs: readonly WorkspaceTab<InspectorTab>[] = [
   { value: "settings", label: "設定" }, { value: "text", label: "テキスト" }, { value: "box", label: "ボックス" }, { value: "transform", label: "変形" }
@@ -2198,13 +2198,14 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     itemListReturn.current = { target: documentKey, listId: list.id, rowId };
     setSelectedCanvasNode(itemListCard(list, rowId ?? list.itemList?.rows[0]?.id) ?? null);
   }
-  function returnToItemList(list: ElementNode, path: NodePath) {
+  function returnToItemList(list: ElementNode, path: NodePath, tab: "data" | "box") {
     if (!select(path)) return;
     const source = itemListReturn.current;
     const rowId = source?.target === documentKey && source.listId === list.id ? source.rowId
       : selectedListOrigin?.listId === list.id ? selectedListOrigin.rowId : undefined;
     itemListReturn.current = null;
-    itemListFocus.current = list.id;
+    if (tab === "data") itemListFocus.current = list.id;
+    setElementTab(tab);
     setSelectedCanvasNode(itemListCard(list, rowId) ?? null);
   }
   function selectCanvas(_path: NodePath | null, id?: string, slot: string | null = null, mode: SelectionMode = "replace") {
@@ -2616,7 +2617,8 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   const rawSelectedId = rawSelectedOwner && rawSelectedOwner.type !== "text" ? rawSelectedOwner.id : undefined;
   const cmsSelectedId = rawSelectedId && cmsCanvas
     ? [...cmsCanvas.origins].find(([, templateId]) => templateId === rawSelectedId)?.[0] : undefined;
-  const canvasSelectedNodeId = selectedCanvasNode ?? cmsSelectedId ?? rawSelectedId;
+  const selectingListLayout = node?.type === "element" && node.itemList && elementTab === "box";
+  const canvasSelectedNodeId = (selectingListLayout ? rawSelectedId : selectedCanvasNode) ?? cmsSelectedId ?? rawSelectedId;
   const selectedListOrigin = selectedCanvasNode ? staticOrigins.get(selectedCanvasNode) : undefined;
   let templateList: { node: ElementNode; path: NodePath } | undefined;
   if (document && selection && inspector === "element" && !multiSelection) {
@@ -2941,7 +2943,10 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
           show={(document) => { setCmsPreview(document); setPreview(true); }} />}
       {templateList && <div className="e-item-list-context">
         <span role="status"><strong>共通デザイン</strong><small>このリストの全カードに反映</small></span>
-        <button type="button" className="e-small" disabled={hasInput} onClick={() => returnToItemList(templateList.node, templateList.path)}>データ表に戻る</button>
+        <div className="e-item-list-context-actions">
+          <button type="button" className="e-small" disabled={hasInput} onClick={() => returnToItemList(templateList.node, templateList.path, "data")}>データ表に戻る</button>
+          <button type="button" className="e-small" disabled={hasInput} onClick={() => returnToItemList(templateList.node, templateList.path, "box")}>一覧の配置</button>
+        </div>
       </div>}
       {inspector === "element" && <InspectorTabs tabs={activeInspectorTabs} active={elementTab} disabled={!node} onChange={(value) => { setElementTab(value); if (value !== "transform") setStyleState("normal"); }} />}
       {inspector === "element" && multiSelection && node && node.type !== "text" && document && selection && <section className="e-inspector-content" id="e-inspector-panel" role="tabpanel" aria-labelledby={`e-inspector-tab-${elementTab}`} aria-label={`${activeInspectorTabs.find(({ value }) => value === elementTab)?.label ?? "共通"}設定`}>
