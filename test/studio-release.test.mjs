@@ -51,6 +51,11 @@ test("release preflight rejects missing settings and unsuitable Access credentia
     assert.ok(!error.message.includes(secret));
     return true;
   });
+  for (const invalid of ["", "cloudflare ", "fixture-invalid-image-resizing"]) {
+    assert.throws(() => readReleaseSettings({ ...env, PUBLIC_IMAGE_RESIZING: invalid }), {
+      message: "PUBLIC_IMAGE_RESIZING が未設定か、形式が正しくありません。",
+    });
+  }
   const settings = readReleaseSettings(env);
   assert.equal(settings.site, env.STUDIO_SMOKE_SITE_ID);
   assert.equal(settings.clientId, env.STUDIO_SMOKE_ACCESS_CLIENT_ID);
@@ -152,7 +157,7 @@ test("release parses the manifest pointer as well as registered page revisions",
 test("release builds a private Wrangler config from external settings", () => {
   const directory = mkdtempSync(join(tmpdir(), "niho-studio-release-test-"));
   try {
-    const settings = readReleaseSettings(env);
+    const settings = readReleaseSettings({ ...env, PUBLIC_IMAGE_RESIZING: "cloudflare" });
     const configPath = writeConfig(directory, settings);
     const config = JSON.parse(readFileSync(configPath, "utf8"));
     assert.equal(config.name, "niho-web-studio");
@@ -169,9 +174,10 @@ test("release builds a private Wrangler config from external settings", () => {
       redact_query_string: true,
       logs: { enabled: true, head_sampling_rate: 1, invocation_logs: true, persist: true }
     });
-    assert.equal(config.keep_vars, true);
+    assert.equal(config.keep_vars, undefined);
+    assert.equal(config.vars.PUBLIC_IMAGE_RESIZING, "cloudflare");
     assert.deepEqual(config.secrets.required, ["KAMAKURA_STUDIO_BRIDGE_SECRET", "LIVE_PREVIEW_SECRET"]);
-    assert.deepEqual(config.routes.map(({ pattern }) => pattern), ["studio.example.test", "public.example.test", "draft.example.test"]);
+    assert.deepEqual(config.routes.map(({ pattern }) => pattern), ["studio.example.test", "draft.example.test"]);
     assert.equal(config.vars.LIVE_PREVIEW_ORIGIN, env.LIVE_PREVIEW_ORIGIN);
     assert.equal(config.main, resolve(new URL("../studio/", import.meta.url).pathname, "dist/worker.js"));
     assert.ok(existsSync(join(directory, "migrations", "0015_cms_delivery.sql")));
@@ -239,7 +245,7 @@ test("release config always requires the distinct live-preview host and secret t
     const configPath = writeConfig(directory, settings);
     const config = JSON.parse(readFileSync(configPath, "utf8"));
     assert.equal(config.vars.LIVE_PREVIEW_ORIGIN, "https://draft.example.test");
-    assert.deepEqual(config.routes.map(({ pattern }) => pattern), ["studio.example.test", "public.example.test", "draft.example.test"]);
+    assert.deepEqual(config.routes.map(({ pattern }) => pattern), ["studio.example.test", "draft.example.test"]);
     assert.deepEqual(config.secrets.required, ["KAMAKURA_STUDIO_BRIDGE_SECRET", "LIVE_PREVIEW_SECRET"]);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
