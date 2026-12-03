@@ -2182,9 +2182,9 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
       if (origin.listId === list.id && origin.rowId === rowId && origin.templateNodeId === templateId) return id;
     }
   }
-  function selectItemListRow(list: ElementNode, rowId: string) {
+  function selectItemListRow(list: ElementNode, rowId: string, reveal = false) {
     const id = itemListCard(list, rowId);
-    if (!id || id === selectedCanvasNode) return;
+    if (!id || (!reveal && id === selectedCanvasNode)) return;
     setSelectedCanvasNode(id);
     setCanvasReveal({ target: documentKey, id });
   }
@@ -2565,7 +2565,8 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   const isSiteComponent = !masterId && page?.kind === "shared";
   const photos = useMemo(() => document && !masterId && !targetMode && !isSiteComponent ? contentPhotos(document, session?.cmsBindings) : [],
     [document, masterId, targetMode, isSiteComponent, session?.cmsBindings]);
-  const visiblePhotos = useMemo(() => photos.filter(({ title, alt }) => title.toLocaleLowerCase().includes(contentQuery) || alt.toLocaleLowerCase().includes(contentQuery)), [photos, contentQuery]);
+  const visiblePhotos = useMemo(() => photos.filter(({ title, alt, list }) =>
+    [title, alt, list?.rowText ?? ""].some((value) => value.toLocaleLowerCase().includes(contentQuery))), [photos, contentQuery]);
   const showPhotos = contentKind === "photos" && photos.length > 0;
   const contentSearchLabel = photos.length ? "文章・写真を検索" : "文章を検索";
   const siteComponentBack = regularPages.find((page) => page.siteId === siteComponentReturn?.siteId && page.pageId === siteComponentReturn?.pageId) ?? regularPages[0];
@@ -2789,13 +2790,18 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
             <button type="button" className="e-small" aria-pressed={showPhotos} onClick={() => setContentKind("photos")}>写真 <small>{visiblePhotos.length}</small></button>
           </div>}
           {showPhotos ? <>
-            <ul className="e-content-list e-content-photos">{visiblePhotos.map(({ node: photo, path, title, alt, number }) => {
-              const asset = photo.asset ? resolvedAsset(resolvedAssets.map, photo.asset) : undefined;
-              const src = photo.asset ? asset?.variants?.[0]?.src ?? asset?.src : String(photo.attrs?.src ?? "");
-              return <li key={photo.id}><button type="button" aria-current={selectedId === photo.id || undefined} disabled={pageOperationalBlocked || hasInput}
-                onClick={() => { const id = select(path); if (id) setCanvasReveal({ target: documentKey, id }); }}>
+            <ul className="e-content-list e-content-photos">{visiblePhotos.map(({ key, node: photo, path, title, alt, number, asset: reference, src: url, list }) => {
+              const asset = reference ? resolvedAsset(resolvedAssets.map, reference) : undefined;
+              const src = asset?.variants?.[0]?.src ?? asset?.src ?? url;
+              return <li key={key}><button type="button" aria-current={!list && selectedId === photo.id || undefined} disabled={pageOperationalBlocked || hasInput}
+                onClick={() => {
+                  const id = select(path);
+                  if (!id) return;
+                  if (list) selectItemListRow(photo, list.rowId, true);
+                  else setCanvasReveal({ target: documentKey, id });
+                }}>
                 <span className="e-content-photo-thumb">{src && <img src={src} alt="" loading="lazy" />}</span>
-                <span className="e-content-photo-title"><small>写真 {number}{title && title !== alt ? ` · ${title}` : ""}</small><span>{alt || title || "画像"}</span></span>
+                <span className="e-content-photo-title"><small>写真 {number}{list ? ` · データ表の${list.field}` : title && title !== alt ? ` · ${title}` : ""}</small><span>{alt || title || "画像"}</span></span>
               </button></li>;
             })}</ul>
             {!visiblePhotos.length && <p className="e-help">該当する写真が見つかりません。</p>}
