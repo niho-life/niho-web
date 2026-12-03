@@ -2,8 +2,8 @@
  * Studio と各画面（編集・CMS・翻訳・プロジェクト一覧・ダッシュボード・設定・アナリティクス）が共有する見た目のトークン（#159）。
  * 色・角丸・文字の値はこのファイルだけに置き、各画面の CSS は var(--nw-*) だけを使う。
  *
- * 値は STUDIO 社の実測（Epic #158）に合わせる: 白の背景、薄いグレーの面 2 段、黒に近い本文、補助のグレー、薄い枠、青 1 色、危険の赤。
- * 緑は「公開中」の点（--nw-live）だけ。影は使わず、重なる面は 1px の枠で分ける。角丸は 4 / 6 / 8px、札とアバターは 9999px。
+ * 配色は NIHOapp のホスト画面に合わせる。白とやわらかい中立色を地にし、主な操作・選択・フォーカスに NIHO の緑を使う。
+ * 重なる面は 1px の枠で分ける。角丸は 4 / 6 / 8px、札とアバターは 9999px。
  *
  * ページの文書のトークン（--nw-<名前>）は [data-nw-scope] の要素に閉じて定義されるので、ここで :root に置く値とぶつからない。
  * CSS 変数が届かない所（編集キャンバスの iframe の中・SVG の線・ホストの inline style）は uiColor の値を差し込む。
@@ -12,30 +12,27 @@ export const uiColor = {
   /** 画面の背景・パネル */
   bg: "#fff",
   /** 一段沈んだ面（キャンバス・サイドの列・一覧の地） */
-  surface: "#f7f7f7",
-  /** さらに一段の面（入力欄・札・選択中の行） */
-  surface2: "#f2f2f2",
-  hover: "#efefef",
-  pressed: "#e6e6e6",
-  /** 本文。STUDIO の通常の文字（typography-*-regular）と同じ #222。#1a1a1a より一段やわらかい（白の上で 15.9:1） */
-  text: "#222",
-  /** 補助の文字。白の上で 5.9:1、--nw-surface の上で 5.7:1 */
-  textSub: "rgba(34,34,34,.7)",
+  surface: "#fafaf7",
+  /** さらに一段の面（札・選択中の行） */
+  surface2: "#f5f6f1",
+  hover: "#efefeb",
+  pressed: "#e6e6e0",
+  text: "#1c1c1a",
+  textSub: "#4a4a44",
   /** 区切り記号・無効の印など、読まなくてもよい文字（白の上で 3.7:1） */
   textFaint: "#858585",
-  border: "rgba(34,34,34,.1)",
-  borderStrong: "rgba(34,34,34,.2)",
-  /** 選択・リンク・公開などの主な操作。白の上で 4.6:1 */
-  accent: "#0f70eb",
-  /** 青の操作の hover と、薄い青の上の文字（--nw-accent-soft の上で 5.6:1） */
-  accentStrong: "#0b5cc5",
-  accentSoft: "#ebf3fe",
-  accentBorder: "#b9d1fa",
-  /** キャンバスの上で中身を透かす青（挿入位置の面） */
-  accentTint: "rgba(15,112,235,.13)",
+  border: "#e6e6e0",
+  borderStrong: "#1c1c1a3d",
+  /** NIHOapp のホスト操作色。白とのコントラストは 5.3:1 */
+  accent: "#56751e",
+  accentStrong: "#47601d",
+  accentSoft: "#edf6e1",
+  accentBorder: "#bcd499",
+  /** キャンバスの上で中身を透かす挿入位置の面 */
+  accentTint: "rgba(86,117,30,.13)",
   onAccent: "#fff",
   /** 作成系の強いボタン（「作成」「＋ 新しい○○」）とトースト */
-  inverse: "#222",
+  inverse: "#1c1c1a",
   inverseHover: "#3d3d3d",
   onInverse: "#fff",
   onInverseHover: "rgba(255,255,255,.14)",
@@ -57,7 +54,7 @@ export const uiColor = {
 
 /** 入力欄のトークン（docs/editor-ui-design.md「入力欄のトークン」・#71）。値は変えない。 */
 export const uiInput = {
-  surface: uiColor.surface2,
+  surface: "#f2f2f2",
   border: "transparent",
   disabled: "#e9e9e9",
   placeholder: "#858585",
@@ -85,7 +82,7 @@ export const uiTokensCss = `:where(:root){`
   + `--nw-warning:${uiColor.warning};--nw-warning-soft:${uiColor.warningSoft};--nw-live:${uiColor.live};`
   + `--nw-component:${uiColor.component};--nw-component-soft:${uiColor.componentSoft};--nw-overlay:${uiColor.overlay};`
   + `--nw-serp-title:${uiColor.serpTitle};--nw-serp-text:${uiColor.serpText};`
-  // 編集画面の名前（--e-*）。入力欄の値は #71 のまま、ほかは上の --nw-* を指す。
+  // 編集画面の既存名（--e-*）。--e-blue は共通の操作色を参照する。
   + `--e-ink:var(--nw-text);--e-muted:var(--nw-text-sub);--e-border:var(--nw-border);--e-border-strong:var(--nw-border-strong);`
   + `--e-ground:var(--nw-surface);--e-hover:var(--nw-hover);--e-blue:var(--nw-accent);--e-blue-soft:var(--nw-accent-soft);--e-part:var(--nw-component);`
   + `--e-input:${uiInput.surface};--e-input-border:${uiInput.border};--e-input-disabled:${uiInput.disabled};--e-placeholder:${uiInput.placeholder};--e-unit:${uiInput.unit};--e-radius:${uiInput.radius};--e-focus:var(--e-blue)`

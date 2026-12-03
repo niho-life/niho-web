@@ -6,61 +6,86 @@
     <meta name="color-scheme" content="light">
     <title>ログイン | NIHO Web Studio</title>
     <style>
+      /* __STUDIO_UI_TOKENS__ */
       body {
         min-height: 100vh;
         min-height: 100dvh;
         margin: 0;
-        padding: 24px;
+        padding: 24px 16px;
         box-sizing: border-box;
         display: grid;
         place-items: center;
-        background: #f7f7f5;
-        color: #202124;
-        font: 16px/1.5 system-ui, sans-serif;
+        background: var(--nw-surface);
+        color: var(--nw-text);
+        font: 14px/1.5 var(--nw-font);
       }
       main {
         box-sizing: border-box;
-        width: min(100%, 400px);
-        padding: clamp(24px, 8vw, 36px);
-        border: 1px solid #e0e0dc;
-        border-radius: 16px;
-        background: #fff;
-        text-align: center;
+        width: min(100%, 432px);
+        padding: clamp(24px, 7vw, 32px);
+        border: 1px solid var(--nw-border);
+        border-radius: var(--nw-radius-lg);
+        background: var(--nw-bg);
       }
-      h1 { margin: 0 0 24px; font-size: 24px; line-height: 1.3; }
+      h1 {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin: 0 0 26px;
+        font-size: 20px;
+        font-weight: 600;
+        line-height: 1.35;
+      }
+      h1 img { flex: none; }
       a {
         display: flex;
         align-items: center;
         justify-content: center;
+        gap: 10px;
         min-height: 44px;
         padding-inline: 12px;
-        border-radius: 6px;
+        border: 1px solid transparent;
+        border-radius: var(--nw-radius);
         color: inherit;
-        font-size: 14px;
-        font-weight: 500;
-      }
-      a:focus-visible { outline: 2px solid #1a73e8; outline-offset: 3px; }
-      .google {
-        position: relative;
-        padding-inline: 40px;
-        border: 1px solid #747775;
-        border-radius: 4px;
-        font-family: Roboto, Arial, sans-serif;
+        font-weight: 600;
+        text-align: center;
         text-decoration: none;
       }
-      .google img { position: absolute; inset-inline-start: 12px; object-fit: contain; }
-      .google:hover { background: #f8faff; }
-      .email { margin-top: 8px; text-underline-offset: 3px; }
-      .email:hover { background: #f5f5f4; }
+      a:focus-visible { outline: 2px solid var(--nw-focus); outline-offset: 2px; }
+      .google {
+        border-color: #747775;
+        color: #1f1f1f;
+        font-family: Roboto, Arial, var(--nw-font);
+        font-weight: 500;
+      }
+      .google img { object-fit: contain; }
+      .google:hover { background: var(--nw-surface); }
+      .email { background: var(--nw-accent); color: var(--nw-on-accent); }
+      .email:hover { background: var(--nw-accent-strong); }
+      .separator {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin: 16px 0;
+        color: var(--nw-text-sub);
+        font-size: var(--nw-font-size-label);
+      }
+      .separator::before, .separator::after {
+        content: "";
+        height: 1px;
+        flex: 1;
+        background: var(--nw-border);
+      }
     </style>
   </head>
   <body>
     <main aria-label="ログイン">
-      <h1>NIHO Web Studio</h1>
+      <h1><img src="./studio-logo.svg" width="34" height="34" alt="">NIHO Web Studio にログイン</h1>
       <a class="google" href="/sign-in/google">
-        <img src="data:image/png;base64,__GOOGLE_LOGO_PNG__" width="18" height="18" alt="">
+        <img src="./google-logo.png" width="18" height="18" alt="">
         Google でログイン
       </a>
+      <div class="separator" aria-hidden="true">または</div>
       <a class="email" href="/sign-in/email">メールコードでログイン</a>
     </main>
   </body>
