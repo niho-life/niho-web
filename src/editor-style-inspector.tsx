@@ -330,7 +330,7 @@ export function StyleInspector(props: StyleInspectorProps) {
         })}</div></div>
       </Collapse>}
       {can("opacity") && <PercentField key={key("opacity")} caption="不透明度" value={state("opacity").own} apply={(value) => set({ opacity: value })} preview={draft("opacity")} pending={pending} fieldKey={key("opacity")}
-        disabled={disabled || !!lock("opacity")} status={status(["opacity"])} placeholder={typeof effective("opacity") === "number" ? String(Math.round(Number(effective("opacity")) * 100)) : "100"} />}
+        disabled={disabled || !!lock("opacity")} status={status(["opacity"])} effective={effective("opacity")} />}
       {(["boxShadow", "textShadow", "backgroundFilter", "outlineOffset"] as const).some(can) && <Collapse key={key("effects")} title="影・フィルター"
         initial={(["boxShadow", "textShadow", "backgroundFilter", "outlineOffset"] as const).some((property) => state(property).own !== undefined)}>
         {ui.unit("boxShadow", "ボックスの影", { units: [], keywords: [["none", "なし"]] })}

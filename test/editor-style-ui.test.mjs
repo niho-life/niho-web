@@ -69,6 +69,33 @@ async function setup(options = {}) {
   return { calls, stored: () => stored, cleanup: async () => { await act(async () => root.unmount()); container.remove(); } };
 }
 
+test("不透明度の保存値、継承値とスライダーを同じパーセントで表示する", async () => {
+  const source = structuredClone(fixture);
+  source.body[0].style = {
+    base: { ...source.body[0].style?.base, opacity: "1" },
+    responsive: [{ minWidth: 768, declarations: { opacity: "0.5" } }, { minWidth: 1280, declarations: { opacity: 0 } }]
+  };
+  const app = await setup({ document: source });
+  const textbox = () => input("不透明度", right());
+  const slider = () => right().querySelector('[aria-label="不透明度のスライダー"]');
+  const expectPercent = (value) => {
+    assert.equal(textbox().value || textbox().placeholder, String(value));
+    assert.equal(slider().value, String(value));
+  };
+  try {
+    await canvasClick('[data-nw-node="hero"]'); await editorTab("ボックス");
+    expectPercent(0);
+    await showWidth(768); expectPercent(50);
+    await showWidth(375); expectPercent(100);
+    await change(textbox(), "1"); expectPercent(1);
+    await click(button("下書き保存"));
+    assert.equal(app.stored().body[0].style.base.opacity, 0.01);
+    await reloadEditor();
+    await canvasClick('[data-nw-node="hero"]'); await editorTab("ボックス"); await showWidth(375);
+    expectPercent(1);
+  } finally { await app.cleanup(); }
+});
+
 test("CMS list items appear on the canvas and selecting one edits only the shared design", async () => {
   const { siteId, pageId, locale } = fixture;
   const schema = parseCmsSchema({ contractVersion: 2, siteId, schemaRevision: "schema-1", retiredFields: [],
