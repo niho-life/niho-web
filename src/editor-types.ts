@@ -352,6 +352,8 @@ export type PageEditorProps = {
   measurePerformance?: ((operation: EditorPerformanceOperation) => () => void) | undefined;
   /** 一覧から開く最初のページと言語。対象が一覧に無ければ通常の先頭ページを開く。 */
   initialTarget?: EditorTarget;
+  /** サイト共通の設定をホストのダッシュボードで開く場合に指定する。 */
+  siteSettingsInDashboard?: boolean;
   /** ホストが用意する戻るなどの操作をツールバーの先頭へ表示する。 */
   toolbarStart?: ReactNode;
   /** ホストが現在の編集対象の追加操作を表示する。 */

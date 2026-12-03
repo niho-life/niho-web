@@ -7912,7 +7912,7 @@ testWithD1("Studio image library rejects bad uploads, other scopes and missing r
   assert.doesNotMatch(await page.text(), new RegExp(`${foreign.id}|/_niho/assets/`, "u"));
 });
 
-testWithD1("a favicon chosen as an image resolves on the shared public origin and on a custom domain (#708)", async (t) => {
+testWithD1("site favicon and shared image use only assets from that Site", async (t) => {
   const h = await fixture(t, { cms: true });
   const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Favicon", slug: "favicon-site", locale: "ja" }), 201);
   const editor = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`;
@@ -7921,7 +7921,7 @@ testWithD1("a favicon chosen as an image resolves on the shared public origin an
   const iconUrl = asset.thumbnailUrl, iconLink = new RegExp(`<link rel="icon" href="${iconUrl.replaceAll(".", "\\.")}">`, "u");
   assert.equal(iconUrl, `${PUBLIC_ORIGIN}/_niho/assets/${asset.id}.png`);
   const seoEndpoint = editor + "/seo-settings", seo = await body(await h.send(MANAGEMENT_ORIGIN, "GET", seoEndpoint), 200);
-  await body(await h.send(MANAGEMENT_ORIGIN, "POST", seoEndpoint, { expectedVersion: seo.version, settings: { ...seo.settings, favicon: iconUrl } }), 200);
+  await body(await h.send(MANAGEMENT_ORIGIN, "POST", seoEndpoint, { expectedVersion: seo.version, settings: { ...seo.settings, favicon: iconUrl, defaultOgImage: iconUrl } }), 200);
   const publish = () => publishSite(h.send, site.siteId);
   const published = () => {
     const pointer = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
@@ -7930,7 +7930,10 @@ testWithD1("a favicon chosen as an image resolves on the shared public origin an
   };
   assert.equal((await publish()).status, "released");
   const shared = await publishedSiteRequest(new Request(`${PUBLIC_ORIGIN}/s/favicon-site/`, { headers: { "Cache-Control": "no-cache" } }), h.env);
-  assert.equal(shared.status, 200); assert.match(await shared.text(), iconLink, "shared public origin");
+  assert.equal(shared.status, 200);
+  const sharedHtml = await shared.text(), sharedImage = `<meta property="og:image" content="${iconUrl}">`;
+  assert.match(sharedHtml, iconLink, "shared public origin");
+  assert.ok(sharedHtml.includes(sharedImage));
   // CMS の汎用 route（項目の詳細）も、同じファビコンを出す。
   const cms = cmsAt(h, "favicon-site", site), { schemaRevision } = await cms.read("cms.schema.read");
   const item = await saveDraft(cms, await createDraft(cms, schemaRevision), "Favicon item", "favicon-item");
@@ -7942,9 +7945,11 @@ testWithD1("a favicon chosen as an image resolves on the shared public origin an
   assert.equal(manifest.publicBaseUrl, "https://favicon.example.test");
   const sharedImages = new RegExp(`img-src[^;]*${PUBLIC_ORIGIN.replaceAll(".", "\\.")}`, "u");
   assert.match(h.objects.get(route.artifactKey), iconLink, "custom domain");
+  assert.ok(h.objects.get(route.artifactKey).includes(sharedImage));
   assert.match(route.contentSecurityPolicy, sharedImages);
   assert.ok(cmsRoute, "the CMS item route is published");
   assert.match(h.objects.get(cmsRoute.artifactKey), iconLink, "CMS route on a custom domain");
+  assert.ok(h.objects.get(cmsRoute.artifactKey).includes(sharedImage));
   assert.match(cmsRoute.contentSecurityPolicy, sharedImages);
   // 許可していない origin の URL は、素材の配信パスの形でも、画面からも CLI からも保存しない（origin は共有の公開 origin と完全一致）。
   const latest = await body(await h.send(MANAGEMENT_ORIGIN, "GET", seoEndpoint), 200);
@@ -7962,7 +7967,9 @@ testWithD1("a favicon chosen as an image resolves on the shared public origin an
   // 別の Site の素材の URL は形と origin が正しくても、この Site の素材として引けないので、公開の <link rel="icon"> と CSP に出さない。
   const other = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Other", slug: "favicon-other", locale: "ja" }), 201);
   const { asset: foreign } = await body(await assetUploader(h)(other.siteId, pngBytes(32, 32), { name: "other.png" }), 200);
-  await body(await saveSeo(`${PUBLIC_ORIGIN}/_niho/assets/${foreign.id}.png`, viaCli.version), 200);
+  const foreignUrl = `${PUBLIC_ORIGIN}/_niho/assets/${foreign.id}.png`;
+  await body(await h.send(MANAGEMENT_ORIGIN, "POST", seoEndpoint, { expectedVersion: viaCli.version,
+    settings: { ...latest.settings, favicon: foreignUrl, defaultOgImage: foreignUrl } }), 200);
   assert.equal((await publish()).status, "released");
   const foreignRoutes = published();
   for (const { artifactKey } of [foreignRoutes.route, foreignRoutes.cmsRoute]) {

@@ -110,9 +110,9 @@ async function renderCmsRoute(candidate: CmsStaticRoute, reader: RouteReader, re
   const publicUrl = `${origin}${prefix}${path}`;
   const imageSources = new Set<string>();
   // release の公開素材の一覧と、本文に URL で置いたこの Site の Studio 素材は、URL の完全一致で許す。
-  // 画像で選んだサイトのファビコン（この Site の Studio 素材の URL）も許す（#708 の 3）。
+  // この Site の素材から選んだサイトのファビコンと共有画像も許す。
   const approvedAssetUrls = { has: (url: string) => reader.cmsAssetUrl(url).length > 0 || reader.cmsTextAsset(url)
-    || url === policy.seo.favicon && reader.studioAssetUrl(url) };
+    || (url === policy.seo.favicon || url === policy.seo.defaultOgImage) && reader.studioAssetUrl(url) };
   const include = (url: string) => {
     const source = publicResourceSource(url, origin, policy.resourceOrigins, approvedAssetUrls);
     if (source) imageSources.add(source);
@@ -146,12 +146,12 @@ async function renderCmsRoute(candidate: CmsStaticRoute, reader: RouteReader, re
   const seo = policy.seo, effectiveSiteName = seo.siteName ?? siteName;
   const faviconCandidate = seo.favicon && (/^https:\/\//iu.test(seo.favicon) ? seo.favicon : `${prefix}${seo.favicon}`);
   const favicon = faviconCandidate && include(faviconCandidate) ? (/^https:\/\//iu.test(faviconCandidate) ? faviconCandidate : `${origin}${faviconCandidate}`) : undefined;
-  const head = await managedPublicHead({ measurementId: policy.seo.ga4MeasurementId, imageSources, inlineStyles: true });
   description ||= seo.description ?? "";
   const noindex = seo.robotsPolicy === "noindex";
   const ogImageCandidate = seo.defaultOgImage && (/^https:\/\//iu.test(seo.defaultOgImage)
     ? seo.defaultOgImage : `${prefix}${seo.defaultOgImage}`);
   const ogImage = ogImageCandidate && (include(ogImageCandidate) ? ogImageCandidate : undefined);
+  const head = await managedPublicHead({ measurementId: policy.seo.ga4MeasurementId, imageSources, inlineStyles: true });
   const metadata = [
     `<meta name="robots" content="${noindex ? "noindex, nofollow" : "index, follow"}">`,
     ...(description ? [`<meta name="description" content="${escapeHtml(description)}">`, `<meta property="og:description" content="${escapeHtml(description)}">`] : []),

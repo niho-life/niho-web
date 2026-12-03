@@ -622,7 +622,7 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
 }
 
 /** 認証済みホストに接続する共通エディター。ネットワーク URL や秘密を所有しない。 */
-export function PageEditor({ adapter, initialTarget, toolbarStart, toolbarAction, publishControl, blocks = emptyBlocks, builder, previewComponent, insertableBlocks, assets, externalFramePolicy, blankEmbeds: blankEmbedInput, xPostFrameUrl, enableUrlEmbeds = false, breakpoints: hostBreakpoints, mobilePreviewWidth, autosave, recovery, measurePerformance }: PageEditorProps) {
+export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, toolbarStart, toolbarAction, publishControl, blocks = emptyBlocks, builder, previewComponent, insertableBlocks, assets, externalFramePolicy, blankEmbeds: blankEmbedInput, xPostFrameUrl, enableUrlEmbeds = false, breakpoints: hostBreakpoints, mobilePreviewWidth, autosave, recovery, measurePerformance }: PageEditorProps) {
   const adapterRef = useRef(adapter); adapterRef.current = adapter;
   const measuredInitialLoad = useRef(false);
   const pendingMeasurement = useRef<{ target: EditorTarget; initial: boolean; signal: AbortSignal; finish: () => void } | null>(null);
@@ -1931,7 +1931,9 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, toolbarAction
     return slotName && document && selection && operations.every((entry) => "path" in entry && entry.path.join(".") === selection.join("."))
       ? applyToSlot(document, selection, slotName, blocks, operations, apply) : apply(operations.length === 1 ? operations[0]! : operations);
   };
-  const tiers = useMemo(() => document ? editorTiers(document, breakpoints) : [], [document, breakpoints]);
+  const tiers = useMemo(() => document ? editorTiers(document, breakpoints).map((entry) =>
+    entry.key === "base" ? { ...entry, label: baseBreakpointLabel === "モバイル" ? "スマホ" : baseBreakpointLabel } : entry) : [],
+    [document, breakpoints, baseBreakpointLabel]);
   const shownTier = tierForWidth(tiers, width), canvasDocument = document && draft && draft.base === rawDocument ? master ? resolveComponentStyles(draft.document, activeSiteStyles) : resolvePageStyles(draft.document, activeSiteStyles) : document;
   // 編集する段は表示している幅の段（STUDIO と同じ）。書く場所の規則は style-cascade.ts。
   const tier = shownTier.key, nextTier = tiers[tiers.findIndex((entry) => entry.key === tier) + 1];
@@ -2688,9 +2690,12 @@ export function PageEditor({ adapter, initialTarget, toolbarStart, toolbarAction
       <div className="e-inspector-scroll"><>
       <div className="e-inspector-context"><strong>{inspector === "element" ? multiSelection ? `${selectedNodeIds.length} 個を選択` : node ? label(node, blocks, names) : "要素を選択" : inspector === "site" ? site?.name ?? "サイト" : inspector === "localization" ? "翻訳" : masterComponent?.name ?? page?.title ?? (masterId || isSiteComponent ? "コンポーネント" : "ページ")}</strong>
         {inspector === "element" && !multiSelection && node && node.type !== "text" && <label><span className="e-vh">状態</span><select className="e-condition-select" aria-label="状態" title={`${styleState === "normal" ? "通常" : styleState === "hover" ? "ホバー中" : styleState === "focus" ? "フォーカス中" : "押している間"}の見た目を編集`} value={styleState} onChange={(event) => { setStyleState(event.target.value as StyleState); if (event.target.value !== "normal") setElementTab("transform"); }}><option value="normal">通常</option><option value="hover">ホバー</option><option value="focus">フォーカス</option><option value="active">押している間</option></select></label>}
-        <label><span className="e-vh">編集する対象</span><select aria-label="編集する対象" value={inspector} onChange={(event) => requestInspector(event.target.value as Inspector)}>
-          <option value="element" disabled={!node}>要素</option><option value="page">{masterId || isSiteComponent ? "コンポーネント" : "ページ"}</option><option value="site">サイト</option>{targetMode && <option value="localization">翻訳</option>}
-        </select></label><PanelToggle side="right" open onClick={() => setRightPanelOpen(false)} />
+        {siteSettingsInDashboard ? (targetMode && inspector !== "localization" &&
+          <button type="button" className="e-small" onClick={() => requestInspector("localization")}>翻訳</button>)
+          : <label><span className="e-vh">編集する対象</span><select aria-label="編集する対象" value={inspector} onChange={(event) => requestInspector(event.target.value as Inspector)}>
+            <option value="element" disabled={!node}>要素</option><option value="page">{masterId || isSiteComponent ? "コンポーネント" : "ページ"}</option><option value="site">サイト</option>{targetMode && <option value="localization">翻訳</option>}
+          </select></label>}
+        <PanelToggle side="right" open onClick={() => setRightPanelOpen(false)} />
       </div>
       {/* CMS は、CMS を使っているページ（テンプレート・一覧）でだけ常に出す。使っていないページでは「ページ」を開いたときだけ出し、開いた後は残す。 */}
       {adapter.cmsBindings && session?.cmsBindings !== undefined && document && !masterId && !targetMode && !isSiteComponent && !historyMode
