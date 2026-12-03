@@ -1,6 +1,7 @@
 import { CmsStore, blobSize, cmsPathReserved, dateNow, digest, itemBlobKey, nowSeconds,
   type CmsReleaseCommit, type CmsReleaseRecords, type CmsReleaseStorage, type Site } from "./managed-cms-store.js";
-import { managedLivePreviewCmsSnapshots } from "./managed-live-preview-cms.js";
+import { managedCmsDraftItems, managedCmsLocalizedDraftItems, managedLivePreviewCmsSnapshots } from "./managed-live-preview-cms.js";
+import { cmsLocalizedSchema, cmsLocalizationTargetLocale } from "./managed-cms-localization.js";
 import { livePreviewOrigin as parseLivePreviewOrigin, livePreviewToken, livePreviewUrl, publicationPreviewToken } from "./managed-live-preview.js";
 import { planCmsSchemaPublication, type CmsSchemaPublicationProblem } from "./managed-cms-release.js";
 import { ManagedPagePublicationError, managedCmsDetailRoutes, managedPagePublicationFailureMessage, prepareManagedPagePublicationBatch,
@@ -672,6 +673,30 @@ async function cmsBindingOptions(store: CmsStore, site: Site) {
     return { collectionId: pin.collectionId, itemId: pin.itemId, revision: pin.revision, label: String(item.values[collection.titleField] ?? pin.itemId).slice(0, 200) };
   }));
   return json({ schema: site.state.schema, items });
+}
+
+async function cmsListCanvasData(store: CmsStore, site: Site, row: ManagedPageRow) {
+  const bindings = row.bindings_json && parseCmsPageBindings(JSON.parse(row.bindings_json), {
+    siteId: row.site_id, pageId: row.page_id, locale: row.locale
+  });
+  if (!bindings || bindings.detail || !bindings.lists.length) return json({ error: "not_found" }, 404);
+  const { schema, locale } = site.state;
+  const collections = new Set(bindings.lists.map(({ collectionId }) => collectionId));
+  for (const list of bindings.lists) {
+    const fields = schema.collections.find(({ id }) => id === list.collectionId)?.fields;
+    for (const reference of list.references ?? []) {
+      const field = fields?.find(({ fieldId }) => fieldId === reference.fieldId);
+      if (field?.type === "reference") collections.add(field.collectionId);
+    }
+  }
+  const items = await managedCmsDraftItems(store, site, collections);
+  if (row.locale === locale) return json({ schema, items });
+  let target: string;
+  try { target = cmsLocalizationTargetLocale(locale); }
+  catch { return json({ error: "not_found" }, 404); }
+  if (row.locale !== target) return json({ error: "not_found" }, 404);
+  return json({ schema: cmsLocalizedSchema(schema, row.locale),
+    items: await managedCmsLocalizedDraftItems(store, site, items, row.locale) });
 }
 
 async function cmsBindingPreviewItems(store: CmsStore, site: Site, bindings: CmsPageBindingsDocument, item: CmsItemRevision): Promise<CmsItemRevision[]> {
@@ -2482,7 +2507,7 @@ export async function managedEditorOperation(
       return json({ error: "invalid_request" }, 400);
     return pageChangeResponse(await changePageOnce(store, actor, projectId, siteId, body.expectedVersion, change));
   }
-  const match = /^\/editor\/([A-Za-z][A-Za-z0-9_-]{0,79})(\/draft|\/history|\/history-read|\/embed-connection|\/cms-bindings|\/cms-preview-plan|\/cms-preview)?$/u.exec(action);
+  const match = /^\/editor\/([A-Za-z][A-Za-z0-9_-]{0,79})(\/draft|\/history|\/history-read|\/embed-connection|\/cms-bindings|\/cms-preview-plan|\/cms-preview|\/cms-list-data)?$/u.exec(action);
   if (!match) return json({ error: "not_found" }, 404);
   const pageId = match[1]!;
   if (match[2] === "/embed-connection") return request.method === "POST" ? registerManagedEmbed(request, db, actor, projectId, siteId, pageId, origin) : json({ error: "method_not_allowed" }, 405);
@@ -2504,8 +2529,10 @@ export async function managedEditorOperation(
     const history = await pageRevision(db, row, body.id, store);
     return history ? json(history) : json({ error: "not_found" }, 404);
   }
-  const site = await cmsSite(store, actor, row);
+  const listData = match[2] === "/cms-list-data";
+  const site = await cmsSite(store, actor, row, listData);
   if (!store || !site) return json({ error: "not_found" }, 404);
+  if (listData) return request.method === "GET" ? cmsListCanvasData(store, site, row) : json({ error: "method_not_allowed" }, 405);
   if (match[2] === "/cms-bindings") return request.method === "GET" ? cmsBindingOptions(store, site) : json({ error: "method_not_allowed" }, 405);
   return request.method === "POST" ? cmsBindingPreview(request, store, site, actor, row, match[2] === "/cms-preview") : json({ error: "method_not_allowed" }, 405);
 }

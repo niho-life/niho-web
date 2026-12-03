@@ -17,13 +17,39 @@ function snapshotRedirects(routeTable: Awaited<ReturnType<CmsStore["routeTable"]
     ? [{ from: reservation.path, to: reservation.targetPath }] : []);
 }
 
+export function managedCmsDraftItems(store: CmsStore, site: Site, collections?: ReadonlySet<string>): Promise<CmsItemRevision[]> {
+  return Promise.all(Object.entries(site.state.items)
+    .filter(([, meta]) => meta.removedAt === null && (!collections || collections.has(meta.collectionId)))
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([, meta]) => store.item(site.siteId, site.state.locale, meta)));
+}
+
+export async function managedCmsLocalizedDraftItems(store: CmsStore, site: Site, sourceItems: readonly CmsItemRevision[], targetLocale: string): Promise<CmsItemRevision[]> {
+  const targetItems: CmsItemRevision[] = [];
+  for (const sourceItem of sourceItems) {
+    const collection = await collectCmsLocalizationUnits(site.state.schema, sourceItem, targetLocale, STUDIO_CMS_LOCALIZATION_OPTIONS);
+    const itemKey = cmsLocalizationItemKey(sourceItem.collectionId, sourceItem.itemId);
+    const pointer = site.state.localizations?.[itemKey];
+    let overlay = createCmsLocalizationOverlay(collection);
+    if (pointer) {
+      const object = await store.bucket.get(localizationBlobKey(site.siteId, targetLocale, itemKey, pointer.revision));
+      if (!object) throw new Error("CMS localization overlay unavailable");
+      overlay = parseCmsLocalizationOverlay(await object.json(), collection);
+      if (overlay.version !== pointer.version) throw new Error("CMS localization overlay version mismatch");
+    }
+    const revision = await snapshotId(site.siteId, targetLocale, [sourceItem.revision, overlay.version]);
+    const materialized = materializeCmsLocalizedItem(overlay, collection, {
+      revision, sourceRevision: sourceItem.revision, fallback: "source"
+    });
+    if (materialized.status === "ready") targetItems.push(materialized.item);
+  }
+  return targetItems;
+}
+
 export async function managedLivePreviewCmsSnapshots(store: CmsStore, site: Site): Promise<readonly CmsReleaseSnapshot[]> {
   const sourceLocale = site.state.locale;
   const sourceTable = await store.routeTable(site, "cms.read", sourceLocale);
-  const sourceItems: CmsItemRevision[] = await Promise.all(Object.entries(site.state.items)
-    .filter(([, meta]) => meta.removedAt === null)
-    .sort(([left], [right]) => left.localeCompare(right))
-    .map(([, meta]) => store.item(site.siteId, sourceLocale, meta)));
+  const sourceItems = await managedCmsDraftItems(store, site);
   const sourceSchema = site.state.schema;
   const sourceSnapshot: CmsReleaseSnapshot = {
     contractVersion: 2,
@@ -44,31 +70,11 @@ export async function managedLivePreviewCmsSnapshots(store: CmsStore, site: Site
   try { targetLocale = cmsLocalizationTargetLocale(sourceLocale); } catch { return snapshots; }
   const targetSchema = cmsLocalizedSchema(sourceSchema, targetLocale);
   const targetTable = await store.routeTable(site, "cms.read", targetLocale);
-  const targetItems: CmsReleaseSnapshot["items"][number][] = [];
-  for (const sourceItem of sourceItems) {
-    const collection = await collectCmsLocalizationUnits(sourceSchema, sourceItem, targetLocale, STUDIO_CMS_LOCALIZATION_OPTIONS);
-    const itemKey = cmsLocalizationItemKey(sourceItem.collectionId, sourceItem.itemId);
-    const pointer = site.state.localizations?.[itemKey];
-    let overlay = createCmsLocalizationOverlay(collection);
-    if (pointer) {
-      const object = await store.bucket.get(localizationBlobKey(site.siteId, targetLocale, itemKey, pointer.revision));
-      if (!object) throw new Error("CMS localization overlay unavailable");
-      overlay = parseCmsLocalizationOverlay(await object.json(), collection);
-      if (overlay.version !== pointer.version) throw new Error("CMS localization overlay version mismatch");
-    }
-    const revision = await snapshotId(site.siteId, targetLocale, [sourceItem.revision, overlay.version]);
-    const materialized = materializeCmsLocalizedItem(overlay, collection, {
-      revision,
-      sourceRevision: sourceItem.revision,
-      fallback: "source"
-    });
-    if (materialized.status !== "ready") continue;
-    const localizedCollection = targetSchema.collections.find(({ id }) => id === sourceItem.collectionId);
-    if (!localizedCollection) continue;
-    targetItems.push({ ...materialized.item, path: collectionPublicPath(localizedCollection, materialized.item.values,
-      localizedCollection.pathField ? "/" + targetLocale : "") });
-  }
-  const targetRevisions = targetItems as readonly CmsItemRevision[];
+  const targetItems = (await managedCmsLocalizedDraftItems(store, site, sourceItems, targetLocale)).flatMap((item) => {
+    const localizedCollection = targetSchema.collections.find(({ id }) => id === item.collectionId);
+    return localizedCollection ? [{ ...item, path: collectionPublicPath(localizedCollection, item.values,
+      localizedCollection.pathField ? "/" + targetLocale : "") }] : [];
+  });
   snapshots.push({
     contractVersion: 2,
     releaseId: await snapshotId(site.siteId, targetLocale, [site.generation, targetLocale, targetItems.map(({ revision }) => revision), targetTable.revision]),
@@ -80,7 +86,7 @@ export async function managedLivePreviewCmsSnapshots(store: CmsStore, site: Site
     schema: targetSchema,
     items: targetItems,
     redirects: snapshotRedirects(targetTable),
-    assetManifest: await store.publicAssets(targetSchema, targetRevisions)
+    assetManifest: await store.publicAssets(targetSchema, targetItems)
   });
   return snapshots;
 }

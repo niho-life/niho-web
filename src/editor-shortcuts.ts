@@ -30,6 +30,7 @@ export const editorShortcuts = [
   { action: "paste", label: "貼り付け", keys: ["v"], keyLabel: "⌘V / Ctrl+V", command: true, palette: true },
   { action: "pasteInside", label: "内側に貼り付け", keys: [], code: "KeyV", keyLabel: "⌥⌘V", command: true, alt: true, palette: true },
   { action: "parent", label: "親を選択", keys: ["escape"], keyLabel: "Esc" },
+  { action: "parent", label: "親を選択", keys: ["enter"], keyLabel: "Shift+Enter", shift: true },
   { action: "child", label: "最初の子を選択・文字を編集", keys: ["enter"], keyLabel: "Enter" },
   { action: "zoomIn", label: "表示倍率を上げる", keys: ["+", "="], keyLabel: "⌘+ / Ctrl++", command: true, shift: "either", palette: true },
   { action: "zoomOut", label: "表示倍率を下げる", keys: ["-"], keyLabel: "⌘− / Ctrl+−", command: true, palette: true },
@@ -67,7 +68,8 @@ export function dispatchEditorShortcut(event: KeyboardEvent, inCanvas: boolean, 
   if (!definition) return;
   if ("canvasArrows" in definition && !inCanvas) return;
   // ボタン等の Enter は通常の操作に使う。選択済みのレイヤー行だけは子を選択する。
-  if (definition.action === "child" && elements.some((element) => element.matches("button, a[href], summary, [role='tab'], [role='button']") && !element.matches("[role='treeitem'][aria-selected='true']"))) return;
+  if (event.key === "Enter" && (definition.action === "child" || definition.action === "parent")
+    && elements.some((element) => element.matches("button, a[href], summary, [role='tab'], [role='button']") && !element.matches("[role='treeitem'][aria-selected='true']"))) return;
   const command = commands[definition.action];
   const blocked = blockedReason(definition.action);
   const result = blocked ?? command.unavailable ?? command.run(event);

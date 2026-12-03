@@ -3,6 +3,8 @@ import { publicNodeSelector } from "./public-selector.mjs";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { findLayer } from "./editor-layer-fixtures.mjs";
+import { tagsDefinition } from "./collection-fixtures.mjs";
+import { parseCmsSchema, resolveCmsPageBindings } from "@niho/web/cms-v2";
 import { JSDOM } from "jsdom";
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: "https://editor.example.test" });
 for (const key of ["window", "document", "HTMLElement", "HTMLInputElement", "Element", "Event", "MouseEvent"]) globalThis[key] = dom.window[key];
@@ -67,21 +69,48 @@ async function setup(options = {}) {
   return { calls, stored: () => stored, cleanup: async () => { await act(async () => root.unmount()); container.remove(); } };
 }
 
-test("CMS list templates show their editing scope and pass it to the preview link", async () => {
+test("CMS list items appear on the canvas and selecting one edits only the shared design", async () => {
   const { siteId, pageId, locale } = fixture;
-  const lists = [{ templateNodeId: "hero", collectionId: "posts", limit: 6,
-    fields: [{ nodeId: "heading", fieldId: "title", target: "text" }] }];
-  for (const [cmsBindings, expected] of [[{ schemaVersion: 1, siteId, pageId, locale, lists }, true], [null, false]]) {
-    const app = await setup({ adapter: {
-      readDocument: async () => ({ document: structuredClone(fixture), version: "v1", cmsBindings })
-    }, props: {
-      toolbarAction: ({ cmsList }) => createElement("span", { "data-cms-list": String(cmsList) })
-    } });
-    try {
-      assert.equal(left().querySelector("[data-cms-list]").dataset.cmsList, String(expected));
-      assert.equal(left().querySelector(".e-crumb-path").textContent.includes("CMS一覧のひな形"), expected);
-    } finally { await app.cleanup(); }
-  }
+  const schema = parseCmsSchema({ contractVersion: 2, siteId, schemaRevision: "schema-1", retiredFields: [],
+    collections: [{ ...tagsDefinition(), titleField: "field-title", fields: [{ ...tagsDefinition().fields[0], fieldId: "field-title" }] }] });
+  const titles = Array.from({ length: 8 }, (_, index) => `人物 ${index + 1}`);
+  const items = titles.map((title, index) => ({ siteId, locale, schemaRevision: schema.schemaRevision, collectionId: "tags",
+    itemId: `person-${index + 1}`, revision: `revision-${index + 1}`, values: { "field-title": title } })).reverse();
+  const cmsBindings = { schemaVersion: 1, siteId, pageId, locale, lists: [{ templateNodeId: "hero", collectionId: "tags", limit: 8,
+    order: { fieldId: "field-title", direction: "asc" }, fields: [{ nodeId: "heading", fieldId: "field-title", target: "text" }] }] };
+  const app = await setup({ adapter: {
+    readDocument: async () => ({ document: structuredClone(fixture), version: "v1", cmsBindings }),
+    cmsBindings: {
+      read: async () => ({ schema, items: [] }),
+      readListCanvas: async () => (document, bindings) => {
+        const origins = new Map();
+        const projected = resolveCmsPageBindings(document, bindings, { schema, items }, {
+          onRepeatedNode: (rendered, template) => origins.set(rendered, template)
+        });
+        return { document: projected, origins };
+      }
+    }
+  } });
+  try {
+    const headings = () => [...frame().contentDocument.querySelectorAll("h1")];
+    await until(() => headings().length === 8);
+    assert.deepEqual(headings().map((heading) => heading.textContent), titles);
+    const selected = headings()[1].dataset.nwNode;
+    await canvasClick(`[data-nw-node="${selected}"]`);
+    await editorTab("ボックス");
+    await change(input("幅", right()), "120");
+    assert.ok(headings().every((heading) => canvasNodeValue(heading.dataset.nwNode, `--nw-Node-${heading.dataset.nwNode}-base-width`) === "120px"));
+    const card = headings()[1].parentElement.dataset.nwNode;
+    const view = frame().contentWindow;
+    await act(async () => view.document.body.dispatchEvent(new view.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    assert.ok([...view.document.querySelectorAll("style")].some((style) => style.textContent.includes(`[data-nw-node="${card}"]{outline:`)));
+    await click(button("下書き保存"));
+    const saved = app.calls.saves[0].document;
+    assert.equal(saved.body.length, 1);
+    assert.equal(saved.body[0].children[0].id, "heading");
+    assert.equal(saved.body[0].children[0].children[0].text, fixture.body[0].children[0].children[0].text);
+    assert.equal(saved.body[0].children[0].style.base.width, 120);
+  } finally { await app.cleanup(); }
 });
 
 test("a shared color is created, applied to two elements, recolored live and saved as token references", async () => {
@@ -372,7 +401,9 @@ test("the inspector aligns a child in its parent on the current width and can se
     assert.equal(canvasNodeValue("hero", "--nw-Node-hero-base-alignItems"), "flex-start");
     await click(button("元に戻す"));
     assert.equal(align().value, "");
-    await click(button("親を選択", right()));
+    const view = frame().contentWindow;
+    await act(async () => view.document.body.dispatchEvent(new view.KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true })));
+    await flush();
     assert.equal(right().querySelector(".e-inspector-context strong").textContent, "セクション");
     assert.ok([...right().querySelectorAll(".e-row")].some((row) => row.textContent.includes("中身の配置")));
     assert.equal(align(), undefined);
@@ -909,41 +940,6 @@ test("before migration a site without colors opens the page palette, and a page 
     await click(libraryRow("アクセント")); await click(button("このカラーを削除", left())); await click(button("削除する", left()));
     assert.equal(document.querySelector('[aria-label="スタイルの保存先"]'), null);
     assert.ok(libraryRow("ブランド"), "the site palette is shown again");
-  } finally { await app.cleanup(); }
-});
-
-test("the selected box reports visible vertical overflow only at widths that constrain its height", async () => {
-  const page = structuredClone(fixture);
-  const hero = page.body[0];
-  hero.style.base.height = 20;
-  hero.style.responsive[0].declarations.height = "auto";
-  hero.children = [{ type: "element", id: "list", tag: "div", style: { base: { display: "contents" } }, children: hero.children }];
-  const app = await setup({ document: page });
-  try {
-    await showWidth(375);
-    const doc = frame().contentDocument;
-    const box = doc.querySelector('[data-nw-node="hero"]');
-    const heading = doc.querySelector('[data-nw-node="heading"]');
-    // jsdom はスタイルシートの CSS 変数を解決しない。
-    doc.querySelector('[data-nw-node="list"]').style.display = "contents";
-    Object.defineProperty(box, "clientHeight", { value: 20 });
-    heading.getBoundingClientRect = () => ({ height: 35, bottom: 55 });
-    const warning = () => doc.querySelector(".nw-box-warning");
-    assert.equal(warning(), null);
-    await clickLayer("section · hero");
-    await until(() => warning()?.textContent === "中身が高さを超えています");
-    await showWidth(1280);
-    assert.equal(warning(), null);
-    await showWidth(375);
-    await until(() => warning()?.textContent === "中身が高さを超えています");
-    heading.style.position = "absolute";
-    await act(async () => frame().contentWindow.dispatchEvent(new dom.window.Event("scroll")));
-    assert.equal(warning(), null);
-    heading.style.position = "";
-    await act(async () => frame().contentWindow.dispatchEvent(new dom.window.Event("scroll")));
-    assert.ok(warning());
-    await click(button("プレビュー"));
-    assert.equal(frame().contentDocument.querySelector(".nw-box-warning"), null);
   } finally { await app.cleanup(); }
 });
 

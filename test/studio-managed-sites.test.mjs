@@ -3985,6 +3985,12 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   const listSaved = await body(await browser("PUT", "/home/draft", {
     expectedVersion: firstStaticPublication.snapshot.version, document: listDocument, cmsBindings
   }), 200);
+  const listCanvasPath = "/home/cms-list-data";
+  const listCanvas = await body(await browser("GET", listCanvasPath), 200);
+  assert.equal(listCanvas.schema.siteId, site.siteId);
+  assert.deepEqual(listCanvas.items.map(({ itemId }) => itemId).sort(), items.map(({ itemId }) => itemId).sort());
+  assert.equal((await browser("GET", listCanvasPath, undefined, { token: h.otherToken })).status, 403);
+  assert.equal((await browser("POST", listCanvasPath, {})).status, 405);
   const listPreviewDocument = { ...listDocument, body: [element("article-preview", "article", [element("article-link", "a", text("Placeholder"), { href: "/articles" }),
     element("article-preview-related-list", "ul", [element("article-preview-related", "li", [element("article-preview-related-link", "a", text("Related"), { href: "/articles" })])])])] };
   const listPreviewBindings = structuredClone(cmsBindings);
@@ -4060,6 +4066,9 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   const stalePreview = await body(await browser("POST", detailPath + "/cms-preview-plan", preview), 200);
   await site.read("cms.items.save", { ...versioned(items[6]), values: { ...items[6].values, title: "New draft title" } }, { headers: headers() });
   assert.equal((await browser("POST", detailPath + "/cms-preview", { ...preview, previewId: stalePreview.previewId })).status, 404);
+  const draftCanvas = await body(await browser("GET", listCanvasPath), 200);
+  assert.equal(draftCanvas.items.find(({ itemId }) => itemId === items[6].itemId).values.title, "New draft title");
+  assert.equal((await browser("GET", detailPath + "/cms-list-data")).status, 404);
 
   const discovery = await body(await cli("GET", "/capabilities"), 200);
   assert.ok(discovery.operations.find(({ id }) => id === "pages.apply").capabilities.includes("pages.cms-bindings"));

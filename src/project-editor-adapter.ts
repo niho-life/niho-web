@@ -353,6 +353,9 @@ export function createProjectEditorAdapter(adapter: EditorAdapter, projectInput:
       discoverPageNodeNames: (target, signal) => adapter.discoverPageNodeNames!(targetForProject(target, site), signal)
     } satisfies Pick<EditorAdapter, "discoverPageNodeNames"> : {}),
     ...(adapter.cmsBindings ? { cmsBindings: {
+      ...(adapter.cmsBindings.readListCanvas ? {
+        readListCanvas: (target, signal) => adapter.cmsBindings!.readListCanvas!(targetForProject(target, site), signal)
+      } : {}),
       async read(target, signal) {
         const result = await adapter.cmsBindings!.read(targetForProject(target, site), signal);
         if (result.schema.siteId !== site.id) throw new Error("CMS の対象サイトが一致しません。");
