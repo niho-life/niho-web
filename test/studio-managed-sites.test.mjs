@@ -6099,7 +6099,7 @@ testWithD1("the published manifest lists every public page, and an old manifest 
   await publish("changed");
   const published = manifest();
   const templatePage = published.pages.find(({ pageId }) => pageId === template.pageId);
-  assert.deepEqual(templatePage, { pageId: template.pageId, locale: "ja", revision: templatePage.revision, path: "/articles", cmsReleaseId: emptyRelease });
+  assert.deepEqual(templatePage, { pageId: template.pageId, locale: "ja", revision: templatePage.revision, path: "/articles", title: "Articles", cmsReleaseId: emptyRelease });
   assert.equal(published.routes.some(({ pageId }) => pageId === template.pageId), false, "the empty detail template has no route");
   assert.ok(published.pages.some(({ pageId }) => pageId === "home"));
   assert.deepEqual(published.cmsReleases, { ja: emptyRelease });
@@ -6134,7 +6134,8 @@ testWithD1("the published manifest lists every public page, and an old manifest 
   useLegacyManifest();
   const legacy = await readPublishedEdition(store, site.siteId);
   assert.equal(legacy.manifest.pages, undefined);
-  assert.deepEqual([...legacy.pages.entries()].sort(), [...edition.pages.entries()].sort());
+  const pageIdentities = (pages) => [...pages.entries()].map(([key, { title: _title, ...page }]) => [key, page]).sort();
+  assert.deepEqual(pageIdentities(legacy.pages), pageIdentities(edition.pages), "legacy page identities agree without the optional catalog titles");
   assert.deepEqual([...legacy.cmsReleases], [...edition.cmsReleases]);
   assert.equal(legacy.siteStylesVersion, edition.siteStylesVersion);
   assert.deepEqual((await changes()).changes, pending.changes);
@@ -6163,7 +6164,8 @@ testWithD1("the published manifest lists every public page, and an old manifest 
   h.objects.set(servingKey, JSON.stringify(oldFormat));
   h.sqlite.prepare("UPDATE managed_site_publication_state SET manifest_key = ? WHERE site_id = ?").run(servingKey, site.siteId);
   const rolledBack = await readPublishedEdition(store, site.siteId);
-  assert.deepEqual(rolledBack.pages.get(`${template.pageId}\u0000ja`), templatePage,
+  const { title: _catalogTitle, ...legacyTemplatePage } = templatePage;
+  assert.deepEqual(rolledBack.pages.get(`${template.pageId}\u0000ja`), legacyTemplatePage,
     "the template keeps the release recorded with the old manifest after a later CMS release");
 });
 

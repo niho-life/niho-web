@@ -1860,7 +1860,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
       ...(manifestRedirectVersion === null ? {} : { redirectVersion: manifestRedirectVersion }) });
   } catch (error) {
     const problem = cmsPublicationProblem(error, baseUrl);
-    if (problem && problem.code !== "value") return { status: "invalid", reason: problem.message, problems: [{ message: problem.message }] };
+    if ((selective || preview) && problem && problem.code !== "value") return { status: "invalid", reason: problem.message, problems: [{ message: problem.message }] };
     return { status: "failed", failedUrl: error instanceof ManagedPagePublicationError ? error.url : baseUrl,
       message: managedPagePublicationFailureMessage(error) };
   }
