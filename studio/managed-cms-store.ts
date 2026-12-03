@@ -11,7 +11,9 @@ import {
 } from "./managed-cms-release-storage.js";
 
 export type CmsBucket = {
-  get(key: string): Promise<{ json<T>(): Promise<T>; text(): Promise<string>; arrayBuffer(): Promise<ArrayBuffer> } | null>;
+  get(key: string, options?: { readonly range: { readonly offset: number; readonly length: number } }): Promise<{
+    json<T>(): Promise<T>; text(): Promise<string>; arrayBuffer(): Promise<ArrayBuffer>;
+  } | null>;
   head(key: string): Promise<{ size: number; checksums?: { sha256?: ArrayBuffer } } | null>;
   put(key: string, value: string | ArrayBuffer | ReadableStream<Uint8Array>, options: { onlyIf: Headers; sha256?: ArrayBuffer })
     : Promise<{ size: number; checksums?: { sha256?: ArrayBuffer } } | null>;

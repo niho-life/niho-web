@@ -3,6 +3,7 @@ import { EDITING_EDITOR_SNAPSHOT_ACCEPT } from "../src/editing-page-snapshot.js"
 import { isKamakuraProject, parseProjectAliasPath, parseProjectEditorPath, projectShortcutTarget } from "./project-routes.mjs";
 declare const __STUDIO_INDEX_PATH__: string;
 import { siteAdmin } from "./site-admin.mjs";
+import { managedDirectoryThumbnails, ogImageFromHtml, safeDirectoryImage } from "./directory-thumbnails.js";
 import { KAMAKURA_CATALOG_CONTRACT_ERROR_CODE, KAMAKURA_CATALOG_CONTRACT_ERROR_STATUS, KamakuraCatalogContractError, KAMAKURA_COMMON_PAGE_ID, KAMAKURA_EDITOR_SITE_ID, isKamakuraEditorDomain, parseKamakuraCatalog } from "./kamakura-catalog.js";
 import {
   KAMAKURA_CMS_IMAGE_TYPES, KAMAKURA_CMS_LIMITS, KAMAKURA_CMS_PROJECT_ID, KAMAKURA_CMS_SITE_ID, KAMAKURA_CMS_UPLOAD_ORIGIN, KAMAKURA_CMS_UPSTREAM_PREFIX,
@@ -621,27 +622,6 @@ function projectFromRow(row: ProjectRow, subject: string, managedOrigin?: string
   };
 }
 
-function decodeOgAttribute(value: string): string {
-  return value.replace(/&(?:amp|quot|apos|#39|#x27);/giu, (entity) => {
-    switch (entity.toLowerCase()) {
-      case "&amp;": return "&";
-      case "&quot;": return '"';
-      default: return "'";
-    }
-  });
-}
-
-function ogImageFromHtml(html: string): string | null {
-  for (const match of html.matchAll(/<meta\b[^>]*>/giu)) {
-    const attributes = new Map<string, string>();
-    for (const attribute of match[0].matchAll(/\b(property|content)\s*=\s*(["'])(.*?)\2/gisu)) {
-      attributes.set(attribute[1]!.toLowerCase(), decodeOgAttribute(attribute[3]!.trim()));
-    }
-    if (attributes.get("property")?.toLowerCase() === "og:image") return attributes.get("content") ?? null;
-  }
-  return null;
-}
-
 async function readBoundedHtml(response: Response): Promise<string> {
   if (response.status !== 200 || response.redirected) throw new Error("directory preview response rejected");
   const contentType = response.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();
@@ -685,12 +665,8 @@ async function directoryPublicPage(origin: string): Promise<DirectoryPublicPage>
       signal: controller.signal,
       headers: { Accept: "text/html" }
     });
-    const rawImage = ogImageFromHtml(await readBoundedHtml(response));
-    if (rawImage === null || rawImage.length > 2048) return { published: true, thumbnailUrl: null };
-    let image: URL;
-    try { image = new URL(rawImage); } catch { return { published: true, thumbnailUrl: null }; }
-    if (image.protocol !== "https:" || image.username || image.password || image.hash || !allowedImageOrigins.has(image.origin)) return { published: true, thumbnailUrl: null };
-    return { published: true, thumbnailUrl: image.href };
+    const image = safeDirectoryImage(ogImageFromHtml(await readBoundedHtml(response)));
+    return { published: true, thumbnailUrl: image && allowedImageOrigins.has(image.origin) ? image.href : null };
   } catch { return { published: false, thumbnailUrl: null }; }
   finally { clearTimeout(timeout); }
 }
@@ -736,7 +712,7 @@ async function directoryMembers(env: Env, subject: string): Promise<DirectoryMem
   }
 }
 
-async function directory(env: Env, identity: AccessIdentity): Promise<Response> {
+async function directory(env: Env, identity: AccessIdentity, studioOrigin: string): Promise<Response> {
   const result = await env.DB.prepare(`
     SELECT p.id AS project_id, p.name AS project_name,
            s.id AS site_id, s.name AS site_name, s.public_origin,
@@ -751,21 +727,25 @@ async function directory(env: Env, identity: AccessIdentity): Promise<Response> 
   if (!result.success) throw new Error("directory query failed");
   const rows = result.results ?? [];
   const managedOrigin = publicSitesOrigin(env.PUBLIC_SITES_ORIGIN);
-  const managed = managedOrigin ? await managedProjectRegistrations(env.DB, identity.subject) : new Map();
+  const managed = managedOrigin ? await managedProjectRegistrations(env.DB, identity.subject) : undefined;
+  const projects = rows.map((row) => ({ row, registration: managed?.get(`${row.project_id}\u0000${row.site_id}`) }));
   const publicPages = new Map<string, Promise<DirectoryPublicPage>>();
   for (const row of rows) {
     if (row.public_origin !== null && DIRECTORY_OG_SOURCES.has(row.public_origin) && !publicPages.has(row.public_origin)) {
       publicPages.set(row.public_origin, directoryPublicPage(row.public_origin));
     }
   }
-  const membersPromise = directoryMembers(env, identity.subject);
-  const resolvedPublicPages = new Map(await Promise.all([...publicPages].map(async ([origin, page]) => [origin, await page] as const)));
-  const members = await membersPromise;
-  const entries = rows.map((row) => {
-    const registration = managed.get(`${row.project_id}\u0000${row.site_id}`);
+  const [pages, managedThumbnails, members] = await Promise.all([
+    Promise.all([...publicPages].map(async ([origin, page]) => [origin, await page] as const)),
+    managedOrigin ? managedDirectoryThumbnails(env.CMS_OBJECTS, projects.flatMap(({ registration }) => registration ? [registration] : []),
+      managedOrigin, [studioOrigin, env.STUDIO_ORIGIN, env.LIVE_PREVIEW_ORIGIN].filter((origin) => origin !== undefined)) : new Map<string, string | null>(),
+    directoryMembers(env, identity.subject)
+  ]);
+  const resolvedPublicPages = new Map(pages);
+  const entries = projects.map(({ row, registration }) => {
     const project = projectFromRow(row, identity.subject, registration ? managedOrigin ?? undefined : undefined, registration?.public_domain ?? null);
     const publicPage = row.public_origin === null ? null : resolvedPublicPages.get(row.public_origin) ?? null;
-    const thumbnailUrl = publicPage?.thumbnailUrl ?? null;
+    const thumbnailUrl = (registration ? managedThumbnails.get(registration.site_id) : publicPage?.thumbnailUrl) ?? null;
     const managedPublished = registration?.published_path && managedOrigin
       ? managedPageUrl(managedOrigin, registration.slug, registration.published_path, registration.public_domain, registration.public_path_prefix ?? "") : null;
     return {
@@ -3360,7 +3340,7 @@ async function handle(request: Request, env: Env, timing: StudioRequestTiming, a
     if (request.method === "GET" && url.pathname === "/api/session") return json({ status: "authenticated", subject: identity.subject, email: identity.email });
     if (request.method === "GET" && url.pathname === "/api/config") return json({ managedProjectsEnabled: !!env.CMS_OBJECTS && configuredPublicOrigin !== null && configuredPublicOrigin !== url.origin, publicSitesOrigin: configuredPublicOrigin !== url.origin ? configuredPublicOrigin : null });
     if (url.pathname === "/api/projects") {
-      if (request.method === "GET") return directory(env, identity);
+      if (request.method === "GET") return directory(env, identity, url.origin);
       if (request.method === "POST") {
         if (!configuredPublicOrigin || !env.CMS_OBJECTS) return json({ error: "managed_sites_unavailable" }, 503);
         return createManagedProject(request, new CmsStore(env.DB, env.CMS_OBJECTS), { subject: identity.subject, email: identity.email, cli: false }, configuredPublicOrigin,
