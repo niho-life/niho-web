@@ -105,9 +105,12 @@ function BindingForm({ adapter, target, document, version, saved, selectedNode, 
       const filterField = filterFields.find(({ fieldId }) => fieldId === list.filter?.fieldId);
       const searchFields = collection?.fields.filter(({ type }) => ["text", "longText", "richText", "select", "tags", "slug"].includes(type)) ?? [];
       const root = entries.find(({ node }) => node.type === "element" && node.id === list.templateNodeId);
+      const moreButtons = new Set(working.lists.flatMap(({ moreButtonNodeId }) => moreButtonNodeId ? [moreButtonNodeId] : []));
+      const buttonPaths = entries.flatMap(({ node, path }) => node.type === "element" && moreButtons.has(node.id) ? [path] : []);
       const separateFromTemplate = root ? entries.filter(({ path: candidate }) => {
         const shared = Math.min(candidate.length, root.path.length);
-        return Array.from({ length: shared }).some((_, depth) => candidate[depth] !== root.path[depth]);
+        return Array.from({ length: shared }).some((_, depth) => candidate[depth] !== root.path[depth])
+          && !buttonPaths.some((path) => path.every((index, depth) => candidate[depth] === index));
       }) : [];
       const searchInputs = elementOptions(separateFromTemplate.filter(({ node }) => node.type === "element" && node.tag === "input" && node.attrs?.type === "search"));
       const searchMessages = elementOptions(separateFromTemplate.filter(({ node }) => node.type === "element"
@@ -127,12 +130,12 @@ function BindingForm({ adapter, target, document, version, saved, selectedNode, 
           const { more: _more, ...without } = list;
           if (!event.target.checked) replaceList(index, { ...without, limit: Math.min(without.limit, 25) });
           else {
-            const { search: _search, moreButtonNodeId: _moreButtonNodeId, ...plain } = without;
+            const { search: _search, ...plain } = without;
             replaceList(index, { ...plain, limit: Math.min(plain.limit, 25), more: true });
           }
         }} /> <span>「もっとみる」を表示</span></label>
         <label className="e-field"><input type="checkbox" checked={list.search !== undefined} disabled={!list.search && (!searchReady || list.more === true)} onChange={(event) => {
-          const { search: _search, more: _more, moreButtonNodeId: _moreButtonNodeId, ...without } = list;
+          const { search: _search, more: _more, ...without } = list;
           if (!event.target.checked) replaceList(index, { ...without, limit: Math.min(without.limit, 25) });
           else replaceList(index, { ...without, search: { inputNodeId: searchInputs[0]!.id, statusNodeId: searchMessages[0]!.id,
             emptyNodeId: searchMessages[1]!.id, fieldIds: [searchFields.find(({ fieldId }) => fieldId === collection?.titleField)?.fieldId ?? searchFields[0]!.fieldId] } });

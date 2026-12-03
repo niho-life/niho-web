@@ -81,9 +81,8 @@ export function InspectorTabs<T extends string>({ tabs, active, disabled, onChan
 }
 
 export function WorkspaceScaleSelect({ scale, fitPercent, onScale, disabled }: { scale: WorkspaceScale; fitPercent: number; onScale: (value: WorkspaceScale) => void; disabled?: boolean }) {
-  // 閉じた状態は STUDIO と同じ「50%」だけを出す。全体表示は「全体表示」のグループに入れ、一覧の中で固定の 50% と見分ける。
   return <label className="e-zoom-field"><span className="e-vh">表示倍率</span><select aria-label="表示倍率" title={scale === "fit" ? `全体表示（作業領域に収まる倍率: ${fitPercent}%）` : "表示倍率"} value={String(scale)} disabled={disabled} onChange={(event) => onScale(event.target.value === "fit" ? "fit" : Number(event.target.value) as WorkspaceScale)}>
-    <optgroup label="全体表示"><option value="fit">{fitPercent}%</option></optgroup>
+    <option value="fit">全体表示 {fitPercent}%</option>
     <optgroup label="倍率">{workspaceScales.map((value) => <option key={value} value={value}>{value * 100}%</option>)}</optgroup>
   </select></label>;
 }
@@ -138,7 +137,7 @@ export function CanvasViewportToolbar({ width, widthField, leftOpen, rightOpen, 
     onClick={() => { onWidthInput(String(value)); }}><WorkspaceIcon name={icon} /></button>;
   return <div className="e-canvas-tools" role="toolbar" aria-label="キャンバス表示">
     {!leftOpen && <PanelToggle side="left" open={false} onClick={toggleLeft} />}
-    <label className="e-width-field"><span className="e-vh">表示幅</span><input aria-label="表示幅" type="number" min={320} max={1920} step={1} value={widthField} disabled={disabled} onChange={(event) => onWidthInput(event.target.value)} onBlur={onWidthCommit} /><span>px</span></label>
+    <label className="e-width-field"><span>表示幅</span><input aria-label="表示幅" type="number" min={320} max={1920} step={1} value={widthField} disabled={disabled} onChange={(event) => onWidthInput(event.target.value)} onBlur={onWidthCommit} /><span>px</span></label>
     <div className="e-device-group" role="group" aria-label="デバイス幅">{presets.map(preset)}</div>
     {children}
     {!rightOpen && <PanelToggle side="right" open={false} onClick={toggleRight} />}
