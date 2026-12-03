@@ -23,8 +23,11 @@ Studio Worker の配備、D1 migration、secret、切り戻しの手順です。
 | `STUDIO_SMOKE_PUBLIC_PATH` | 公開中は代表ページの正規パス。未公開サイトでは `/s/<site-slug>/` を指定し、安全な404を確認。どちらも D1 に登録された対象サイトの slug と照合 |
 | `STUDIO_SMOKE_PUBLIC_ORIGIN` | 任意。公開ページ smoke の接続先。既定は `PUBLIC_SITES_ORIGIN`。検証サイトを確認するときは `PUBLIC_SITES_PREVIEW_ORIGIN` を指定 |
 | `STUDIO_SMOKE_CANONICAL_ORIGIN` | 任意。代表ページの `og:url` に期待する origin。既定は `PUBLIC_SITES_ORIGIN`。検証用 manifest が preview origin を canonical に使う場合だけ `PUBLIC_SITES_PREVIEW_ORIGIN` を指定 |
+| `PUBLIC_IMAGE_RESIZING` | 任意。`cloudflare` で Cloudflare Image Resizing を使う。ゾーン側で有効化済みの場合に設定する |
 | `STUDIO_WORKER_CPU_LIMIT_MS` | 任意。Cloudflare Workers Paid plan を確認済みの場合のCPU上限。30,000〜300,000 ms。省略時はアカウント既定値を使う |
 | `STUDIO_SMOKE_ACCESS_CLIENT_ID` / `STUDIO_SMOKE_ACCESS_CLIENT_SECRET` | smoke 専用の Access service token の Client ID と Client Secret |
+
+各 Worker の通常の環境変数は、配備スクリプトが環境設定から登録します。Worker secrets は Cloudflare の secret 管理を使います。
 
 HTTPS origin は末尾に `/` を付けずに指定します。公開ページはリダイレクト後の URL のパスを指定します。shell のトレースを無効にし、`npm run studio:release -- --target studio` を実行します。Studio が既定の配備先で、`npm run studio:release` と `studio:deploy` も同じ処理を実行します。
 

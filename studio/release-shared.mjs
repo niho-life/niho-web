@@ -6,6 +6,7 @@ import { stripVTControlCharacters } from "node:util";
 const root = fileURLToPath(new URL("../", import.meta.url));
 export class ReleaseError extends Error {}
 
+// List each migration checked against the old Worker's reads and writes before enabling it here.
 const beforeDeployMigrations = new Set([
   "0015_cms_delivery.sql",
   "0016_static_page_publication.sql",
@@ -64,7 +65,7 @@ function childEnv(source = process.env) {
   const env = { ...source, GIT_CONFIG_COUNT: "0" };
   for (const key of Object.keys(env)) {
     if (key.startsWith("STUDIO_") || key.startsWith("PUBLIC_SITES_") || key === "CLOUDFLARE_ACCOUNT_ID"
-      || key === "LIVE_PREVIEW_ORIGIN" || key === "LIVE_PREVIEW_SECRET") delete env[key];
+      || key === "LIVE_PREVIEW_ORIGIN" || key === "LIVE_PREVIEW_SECRET" || key === "PUBLIC_IMAGE_RESIZING") delete env[key];
   }
   return env;
 }

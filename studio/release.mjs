@@ -23,7 +23,6 @@ const gitSha = /^[0-9a-f]{40}$/u;
 const entryScript = /<script type="module" src="(\/assets\/app-[a-f0-9]{12}\.js)"><\/script>/u;
 const dashboardImport = /import\("\.\/(chunks\/project-dashboard-[A-Za-z0-9_-]{8}\.js)"\)/u;
 const requiredSecrets = ["KAMAKURA_STUDIO_BRIDGE_SECRET", "LIVE_PREVIEW_SECRET"];
-// List each migration checked against the old Worker's reads and writes before enabling it here.
 export function readReleaseSettings(env) {
   const accountId = requireValue(env, "CLOUDFLARE_ACCOUNT_ID", (value) => /^[a-f0-9]{32}$/iu.test(value));
   const databaseId = requireValue(env, "STUDIO_DATABASE_ID", (value) => uuid.test(value));
@@ -59,7 +58,8 @@ export function readReleaseSettings(env) {
   // フォームの Turnstile の site key（公開値）。Studio の build が Worker に埋め込み、無いとフォームを含むページを公開しない（#731）。
   const turnstileSiteKey = requireValue(env, "STUDIO_TURNSTILE_SITE_KEY", (value) => /^[0-9A-Za-z_-]{8,100}$/u.test(value));
   return { accountId, databaseId, studioOrigin, publicOrigin, previewOrigin, livePreviewOrigin, smokePublicOrigin, smokeCanonicalOrigin,
-    cpuLimitMs, accessIssuer, accessAudience, project, site, publicPath, clientId, clientSecret, turnstileSiteKey };
+    cpuLimitMs, accessIssuer, accessAudience, project, site, publicPath, clientId, clientSecret, turnstileSiteKey,
+    ...(env.PUBLIC_IMAGE_RESIZING === "cloudflare" ? { imageResizing: "cloudflare" } : {}) };
 }
 
 export function workerReleaseVersion(revision) {
@@ -161,9 +161,9 @@ export function writeConfig(directory, settings) {
   config.d1_databases[0].database_id = settings.databaseId;
   config.vars = { ACCESS_ISSUER: settings.accessIssuer, ACCESS_AUDIENCE: settings.accessAudience, STUDIO_ORIGIN: settings.studioOrigin, PUBLIC_SITES_ORIGIN: settings.publicOrigin,
     ...(settings.previewOrigin ? { PUBLIC_SITES_PREVIEW_ORIGIN: settings.previewOrigin } : {}),
-    LIVE_PREVIEW_ORIGIN: settings.livePreviewOrigin };
+    LIVE_PREVIEW_ORIGIN: settings.livePreviewOrigin,
+    ...(settings.imageResizing ? { PUBLIC_IMAGE_RESIZING: settings.imageResizing } : {}) };
   config.send_email = [{ name: "EMAIL", allowed_sender_addresses: ["no-reply@studio-mail.niho.life"] }];
-  config.keep_vars = true;
   config.secrets = { required: requiredSecrets };
   const migrationsDirectory = config.d1_databases[0].migrations_dir;
   // Use the same snapshot for list and apply even if the working tree changes mid-release.
