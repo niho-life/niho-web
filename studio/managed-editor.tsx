@@ -525,7 +525,7 @@ export function ManagedEditor({ project, actorId }: { readonly project: Project;
   const blocks = useMemo(() => managedEditorBlocks(base), [base]);
   const assets = useMemo(() => createManagedAssetLibrary(project.site.id), [project.site.id]);
   return <main className="studio-editor studio-managed-editor">
-    <StudioPageEditor adapter={adapter} blocks={blocks} assets={assets} builder={MANAGED_BUILDER} enableUrlEmbeds autosave recovery={recovery}
+    <StudioPageEditor adapter={adapter} blocks={blocks} assets={assets} builder={MANAGED_BUILDER} siteSettingsInDashboard enableUrlEmbeds autosave recovery={recovery}
       toolbarStart={<a href={`/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}`} aria-label="ダッシュボードに戻る" title="ダッシュボードに戻る">←</a>}
       publishControl={({ hold }) => <ManagedPublicationPanel siteId={project.site.id} catalogPath={`${base}/catalog`} writes={writes} hold={hold} />}
       toolbarAction={({ pagePath }) => <ManagedLivePreviewToolbarLink siteId={project.site.id} path={pagePath} />} />

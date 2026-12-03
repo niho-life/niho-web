@@ -303,7 +303,8 @@ export async function renderManagedPage(input: {
   const publicUrl = `${origin}${publicPath}`;
   // サイトの favicon は、公開を許した URL（plan.siteFavicon）だけを出す。CSP の画像と同じ判定にそろえる。
   const { favicon: _siteFavicon, ...seo } = policy.seo;
-  const metadata = managedSiteMetadata(resolved, plan.siteFavicon ? { ...seo, favicon: plan.siteFavicon } : seo, siteName, origin, prefix, publicUrl, forceNoindex);
+  const metadata = managedSiteMetadata(resolved, { ...seo, defaultOgImage: plan.siteOgImage,
+    ...(plan.siteFavicon ? { favicon: plan.siteFavicon } : {}) }, siteName, origin, prefix, publicUrl, forceNoindex);
   // 書体はサイト共通の版付き CSS にまとめ、使うページだけが <link> で読む（HTML の大きさに含めない）。
   const siteFonts = await managedFontStylesheet(input.siteStyles, policy.resourceOrigins);
   input.inputs?.fontFamilies(usedFontFamilies(rendered, input.siteStyles));
@@ -523,10 +524,10 @@ async function renderPageRoute(reader: RouteReader, target: ManagedPagePublicati
     policy, reader.embedConnections);
   const canonicalPath = /[A-Z]/u.test(path) ? path.toLowerCase() : path;
   // URL で置いたこの Site の Studio 素材（本文の画像など）も、素材の参照と同じく公開を許す。
-  // 画像で選んだファビコン（ページとサイト）も、同じ URL の Studio 素材として引く（#708 の 3）。
-  const faviconUrls = [framed.meta?.favicon, policy.seo.favicon].filter((url): url is string => typeof url === "string");
+  // 画像で選んだファビコンと共有画像も、同じ URL の Studio 素材として引く。
+  const seoImageUrls = [framed.meta?.favicon, policy.seo.favicon, policy.seo.defaultOgImage].filter((url): url is string => typeof url === "string");
   const references = [...uniqueAssetReferences(framed),
-    ...studioAssetReferencesInUrls([...documentResourceUrls(framed.body), ...faviconUrls], reader.sources.assetOrigin)];
+    ...studioAssetReferencesInUrls([...documentResourceUrls(framed.body), ...seoImageUrls], reader.sources.assetOrigin)];
   const forms = publishedForms(framed, policy, reader.pagePath, prefix);
   const rendered = await renderManagedPage({ document: framed, policy, origin, prefix, path: canonicalPath, alternatePath: path, publicPath, siteName, embeds,
     assets: reader.pageAssets(references), imageResizeOrigin, siteStyles, catalog: reader, inputs: reader,
