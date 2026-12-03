@@ -105,9 +105,12 @@ function BindingForm({ adapter, target, document, version, saved, selectedNode, 
       const filterField = filterFields.find(({ fieldId }) => fieldId === list.filter?.fieldId);
       const searchFields = collection?.fields.filter(({ type }) => ["text", "longText", "richText", "select", "tags", "slug"].includes(type)) ?? [];
       const root = entries.find(({ node }) => node.type === "element" && node.id === list.templateNodeId);
+      const moreButtons = new Set(working.lists.flatMap(({ moreButtonNodeId }) => moreButtonNodeId ? [moreButtonNodeId] : []));
+      const buttonPaths = entries.flatMap(({ node, path }) => node.type === "element" && moreButtons.has(node.id) ? [path] : []);
       const separateFromTemplate = root ? entries.filter(({ path: candidate }) => {
         const shared = Math.min(candidate.length, root.path.length);
-        return Array.from({ length: shared }).some((_, depth) => candidate[depth] !== root.path[depth]);
+        return Array.from({ length: shared }).some((_, depth) => candidate[depth] !== root.path[depth])
+          && !buttonPaths.some((path) => path.every((index, depth) => candidate[depth] === index));
       }) : [];
       const searchInputs = elementOptions(separateFromTemplate.filter(({ node }) => node.type === "element" && node.tag === "input" && node.attrs?.type === "search"));
       const searchMessages = elementOptions(separateFromTemplate.filter(({ node }) => node.type === "element"

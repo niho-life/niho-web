@@ -408,9 +408,12 @@ export function cmsPageBindingProblems(page: PageDocument, bindings: CmsPageBind
   const allReferences = [...bindings.lists.flatMap(({ references }) => references ?? []), ...(bindings.detail?.references ?? [])];
   const nodes = elementIndex(page.body, new Set([...bindings.lists.map(({ templateNodeId }) => templateNodeId), ...allReferences.map(({ templateNodeId }) => templateNodeId)]));
   const problems: CmsProblem[] = [];
+  const moreButtonRoots = bindings.lists.flatMap(({ moreButtonNodeId }) => {
+    const button = moreButtonNodeId && nodes.get(moreButtonNodeId)?.node;
+    return button ? [button] : [];
+  });
   const searchReservedNodes = new Set([
     ...bindings.lists.map(({ templateNodeId }) => templateNodeId),
-    ...bindings.lists.flatMap(({ moreButtonNodeId }) => moreButtonNodeId ? [moreButtonNodeId] : []),
     ...(bindings.detail?.fields.map(({ nodeId }) => nodeId) ?? [])
   ]);
   function check(source: CmsPageListBinding | CmsPageDetailBinding, path: string) {
@@ -462,7 +465,7 @@ export function cmsPageBindingProblems(page: PageDocument, bindings: CmsPageBind
           }
         }
         for (const id of [search.inputNodeId, search.statusNodeId, search.emptyNodeId]) {
-          if (searchReservedNodes.has(id)) problem("検索の要素は、他の結び付けや「もっとみる」と共用できません。", undefined, source.collectionId, path + ".search");
+          if (searchReservedNodes.has(id) || moreButtonRoots.some((button) => button.id === id || containsNode(button, id))) problem("検索の要素は、他の結び付けや「もっとみる」と共用できません。", undefined, source.collectionId, path + ".search");
         }
         for (const fieldId of search.fieldIds) {
           const definition = field(fieldId);

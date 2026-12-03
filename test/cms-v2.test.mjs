@@ -330,6 +330,13 @@ test("CMS list more lays the remaining cards out in the list's own container and
   assert.deepEqual(hidden.body[0].children.map((node) => node.tag), ["article"]);
   const restored = { ...disabled, lists: [{ ...disabled.lists[0], more: true }] };
   assert.deepEqual(resolveCmsPageBindings(page, restored, { schema: model, items: articles }), projected);
+  const searchable = parsePageDocument({ ...page, body: [...page.body,
+    { type: "element", tag: "input", id: "search-box", attrs: { type: "search", name: "q", "aria-label": "検索" }, children: [] },
+    { type: "element", tag: "p", id: "search-empty", children: [{ type: "text", text: "該当なし" }] }
+  ] });
+  const search = { inputNodeId: "search-box", statusNodeId: "more-label", emptyNodeId: "search-empty", fieldIds: ["field-title"] };
+  assert.throws(() => resolveCmsPageBindings(searchable, { ...disabled, lists: [{ ...disabled.lists[0], search }] },
+    { schema: model, items: articles }), /検索の要素は、他の結び付けや「もっとみる」と共用できません/u);
   const wrapped = parsePageDocument({ ...page, body: [{ type: "element", tag: "section", id: "wrapper", children: page.body }] });
   assert.throws(() => resolveCmsPageBindings(wrapped, { ...bindings, lists: [{ ...bindings.lists[0], moreButtonNodeId: "wrapper" }] }, { schema: model, items: articles }),
     /もっとみる/u, "an ancestor of the list cannot be the button");
