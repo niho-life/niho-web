@@ -267,7 +267,7 @@ export function parseStyleValue(property: StyleProperty, value: unknown, tokens:
     literal(property, tokenCssValue(token), path);
     return { token: reference.token };
   }
-  literal(property, value, path);
+  literal(property, value, valuePath);
   return value as string | number;
 }
 /** URL・token・数値は受け付けず、素材参照だけを通す。 */
