@@ -67,6 +67,23 @@ async function setup(options = {}) {
   return { calls, stored: () => stored, cleanup: async () => { await act(async () => root.unmount()); container.remove(); } };
 }
 
+test("CMS list templates show their editing scope and pass it to the preview link", async () => {
+  const { siteId, pageId, locale } = fixture;
+  const lists = [{ templateNodeId: "hero", collectionId: "posts", limit: 6,
+    fields: [{ nodeId: "heading", fieldId: "title", target: "text" }] }];
+  for (const [cmsBindings, expected] of [[{ schemaVersion: 1, siteId, pageId, locale, lists }, true], [null, false]]) {
+    const app = await setup({ adapter: {
+      readDocument: async () => ({ document: structuredClone(fixture), version: "v1", cmsBindings })
+    }, props: {
+      toolbarAction: ({ cmsList }) => createElement("span", { "data-cms-list": String(cmsList) })
+    } });
+    try {
+      assert.equal(left().querySelector("[data-cms-list]").dataset.cmsList, String(expected));
+      assert.equal(left().querySelector(".e-crumb-path").textContent.includes("CMS一覧のひな形"), expected);
+    } finally { await app.cleanup(); }
+  }
+});
+
 test("a shared color is created, applied to two elements, recolored live and saved as token references", async () => {
   const app = await setup();
   try {
@@ -339,6 +356,44 @@ test("the tier band and explicit alignment controls keep viewport, axis, undo an
       { direction: "column-reverse", horizontal: "center", vertical: "space-between", position: "absolute" });
     assert.deepEqual({ direction: pc.flexDirection, horizontal: pc.alignItems, vertical: pc.justifyContent, position: pc.position },
       { direction: "row-reverse", horizontal: "flex-end", vertical: "flex-start", position: "static" }, "PC は前の見た目のまま");
+  } finally { await app.cleanup(); }
+});
+
+test("the inspector aligns a child in its parent on the current width and can select the parent", async () => {
+  const source = structuredClone(fixture);
+  Object.assign(source.body[0].style.base, { display: "flex", flexDirection: "row", alignItems: "flex-start" });
+  const app = await setup({ document: source });
+  try {
+    await clickLayer("h1 · heading"); await editorTab("ボックス");
+    const align = () => input("親の中での縦揃え", right());
+    assert.ok(align());
+    await change(align(), "center");
+    assert.equal(canvasNodeValue("heading", "--nw-Node-heading-base-alignSelf"), "center");
+    assert.equal(canvasNodeValue("hero", "--nw-Node-hero-base-alignItems"), "flex-start");
+    await click(button("元に戻す"));
+    assert.equal(align().value, "");
+    await click(button("親を選択", right()));
+    assert.equal(right().querySelector(".e-inspector-context strong").textContent, "セクション");
+    assert.ok([...right().querySelectorAll(".e-row")].some((row) => row.textContent.includes("中身の配置")));
+    assert.equal(align(), undefined);
+  } finally { await app.cleanup(); }
+});
+
+test("child alignment follows the parent that lays out a display-contents list", async () => {
+  const source = structuredClone(fixture);
+  const hero = source.body[0];
+  hero.style.base.flexDirection = "row";
+  const style = { base: { display: "contents" } };
+  hero.children = [{ type: "element", id: "list", tag: "ul", style, children: [
+    { type: "element", id: "entry", tag: "li", style, children: hero.children }
+  ] }];
+  const app = await setup({ document: source });
+  try {
+    await canvasClick("h1");
+    await editorTab("ボックス");
+    await change(input("親の中での縦揃え", right()), "center");
+    assert.equal(canvasNodeValue("heading", "--nw-Node-heading-base-alignSelf"), "center");
+    assert.equal(canvasNodeValue("entry", "--nw-Node-entry-base-alignSelf"), "");
   } finally { await app.cleanup(); }
 });
 
