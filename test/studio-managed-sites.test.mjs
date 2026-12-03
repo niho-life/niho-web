@@ -1189,7 +1189,8 @@ testWithD1("an indexed custom domain keeps the shared origin copy out of search"
   assert.equal((await publicFetch(shared)).headers.get("X-Robots-Tag"), null, "the shared origin is the primary host before a domain is set");
   const initial = await body(await h.send(MANAGEMENT_ORIGIN, "GET", domainPath), 200);
   await body(await h.send(MANAGEMENT_ORIGIN, "POST", domainPath, { expectedVersion: initial.version, domain: "indexed.example.test", noindex: false }), 200);
-  await publishSite(h.send, site.siteId);
+  const publication = await publishSite(h.send, site.siteId);
+  assert.deepEqual(publication.publicationTarget, { siteName: "Indexed domain", publicBaseUrl: "https://indexed.example.test" });
   const primary = await publicFetch("https://indexed.example.test/");
   assert.equal(primary.status, 200);
   assert.equal(primary.headers.get("X-Robots-Tag"), null);
@@ -2687,7 +2688,9 @@ testWithD1("Static publication serves immutable HTML and applies noindex to the 
   const linkedDocument = structuredClone(draft.document);
   linkedDocument.body[0].children.push({ type: "element", id: "about-link", tag: "a", attrs: { href: "/about" }, children: [{ type: "text", text: "About" }] });
   await body(await h.send(MANAGEMENT_ORIGIN, "PUT", `${api}/home/draft`, { expectedVersion: draft.version, document: linkedDocument }), 200);
-  await publishSite(h.send, created.siteId);
+  const firstPublication = await publishSite(h.send, created.siteId);
+  const publicationTarget = { siteName: "Static fixture", publicBaseUrl: `${PUBLIC_ORIGIN}/s/static-fixture` };
+  assert.deepEqual(firstPublication.publicationTarget, publicationTarget);
 
   const state = h.sqlite.prepare("SELECT version, manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(created.siteId);
   assert.match(state.version, /^[0-9a-f]{64}$/u);
@@ -2827,7 +2830,7 @@ testWithD1("Static publication serves immutable HTML and applies noindex to the 
   const rollback = await body(await h.send(MANAGEMENT_ORIGIN, "POST", `${api}/rollback`, {
     expectedVersion: latestState.version, releaseId: aboutReleaseId
   }), 200);
-  assert.deepEqual(rollback, { status: "rolled_back", releaseId: aboutReleaseId });
+  assert.deepEqual(rollback, { status: "rolled_back", releaseId: aboutReleaseId, publicationTarget });
   const rolledBackState = h.sqlite.prepare("SELECT version, manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(created.siteId);
   const aboutManifestKey = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_history WHERE site_id = ? AND release_id = ?")
     .get(created.siteId, aboutReleaseId).manifest_key;
@@ -5266,7 +5269,9 @@ testWithD1("Kamakura import seeds a noindex verification site and preserves immu
   h.faults.managedPublicationHistoryTriggerChanges = true;
   assert.equal((await publishMigration("migration-finalize", undefined, serviceEditor)).status, "released",
     "D1 trigger rows do not turn a committed manifest pointer into a conflict");
-  assert.equal((await publishMigration("migration-finalize", undefined, serviceEditor)).status, "released");
+  const finalizedPublication = await publishMigration("migration-finalize", undefined, serviceEditor);
+  assert.equal(finalizedPublication.status, "released");
+  assert.deepEqual(finalizedPublication.publicationTarget, { siteName: "CMS Fixture", publicBaseUrl: `${target.verificationOrigin}/s/migration-fixture` });
   assert.equal(counts("managed_page_publications"), 2);
   const publishAll = async () => {
     const pending = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200);
@@ -6438,6 +6443,7 @@ testWithD1("GUI and CLI CMS publications finish in the request, replay by operat
   const cliPublished = await body(await site.cli("POST", cliPath, { expectedVersion: secondV2.revision, operationId }), 200);
   assert.equal(cliPublished.status, "published");
   assert.equal(cliPublished.item.status, "published");
+  assert.deepEqual(cliPublished.publicationTarget, { siteName: "CMS Fixture", publicBaseUrl: `${PUBLIC_ORIGIN}/s/cms-in-request` });
   assert.match(await (await lookup("/cms/posts/second-v2")).text(), /Second post v2/u);
   assert.match(await sitemap(), /\/cms\/posts\/second-v2</u);
   const pointerAfterCli = f.pointer();

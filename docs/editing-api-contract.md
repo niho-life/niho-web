@@ -118,6 +118,8 @@ release-setはページとcomponents/presentationの版だけを固定します�
 
 `site.publication-history` はサイトの公開版、日時、実行者、変更URLを返します。古い履歴では実行者や変更URLが記録されていないことがあります。`site.publication-rollback` は `expectedVersion` を比較して、選んだ不変manifestへのポインターを一度で切り替えます。追加応答項目はクライアントが使うフィールドを壊さない限り無視します。
 
+Studio の `site.publish`・`cms.publish-now`・`site.publication-rollback` の成功応答は `publicationTarget` を返します。`siteName` は Studio 上の Site 名、`publicBaseUrl` は公開操作が使った HTTPS の基点（共有 host では Site のパスを含む）です。復元では復元先の公開版の基点を使います。旧版のホストや既存の CMS 受領記録では省略されます。
+
 サイト全体の復元（`site.publication-rollback`）の後のサイトの公開は、復元した目録の CMS release を引き継ぎ、復元した目録と比較した未公開変更一覧から選んだ変更（選択を省略した場合は全件）を公開します。CMS の個別公開では、目録の CMS 版に指定した項目を反映します。
 
 Studio が管理するサイトでは、対象 Site の `pages.publish` を委任されたサービスがサイトの公開履歴を取得し、公開版を復元できます。

@@ -112,7 +112,22 @@ export type EditingSitePublicationHistory = {
     readonly current: boolean;
   }[];
 };
-export type EditingSitePublicationRollbackResult = { readonly status: "rolled_back"; readonly releaseId: string } | { readonly status: "conflict" } | { readonly status: "not_found" };
+/** 公開操作が使った Site と URL の基点。共有 host では Site の接頭辞も含める。 */
+export type EditingPublicationTarget = { readonly siteName: string; readonly publicBaseUrl: string };
+
+export function readEditingPublicationTarget(value: unknown): EditingPublicationTarget | undefined {
+  if (!value || typeof value !== "object" || !("siteName" in value) || !("publicBaseUrl" in value)) return;
+  const { siteName, publicBaseUrl } = value;
+  if (typeof siteName !== "string" || !siteName.trim() || siteName.length > 120 || /[\u0000-\u001f\u007f]/u.test(siteName)
+    || typeof publicBaseUrl !== "string" || publicBaseUrl.length > 512) return;
+  try {
+    const url = new URL(publicBaseUrl);
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || url.href.replace(/\/$/u, "") !== publicBaseUrl) return;
+    return { siteName, publicBaseUrl };
+  } catch { return; }
+}
+
+export type EditingSitePublicationRollbackResult = { readonly status: "rolled_back"; readonly releaseId: string; readonly publicationTarget?: EditingPublicationTarget } | { readonly status: "conflict" } | { readonly status: "not_found" };
 /** 取込（#492）だけが使う、検証 host への段階反映。通常の選択公開は selection を使う。 */
 export type EditingSiteMigrationScope =
   /** 初回取り込みの検証 host に限って、公開済みの原本ページを小分けに反映する。 */
@@ -140,7 +155,7 @@ export type EditingSitePublicationPreviewResult = {
 /** サイトの公開を止めた入力の問題（CMS の定義の変更で移せない値など）。言語・項目・欄があれば付ける。 */
 export type EditingSitePublishProblem = { readonly message: string; readonly locale?: string; readonly collectionId?: string; readonly itemId?: string; readonly fieldId?: string };
 export type EditingSitePublishResult =
-  | { readonly status: "released"; readonly urls: readonly string[]; readonly elapsedMs: number; readonly warnings: readonly EditorReleaseWarning[] }
+  | { readonly status: "released"; readonly urls: readonly string[]; readonly elapsedMs: number; readonly warnings: readonly EditorReleaseWarning[]; readonly publicationTarget?: EditingPublicationTarget }
   | { readonly status: "failed"; readonly failedUrl: string; readonly message: string }
   /** 直せば公開できる入力の問題。HTTP 422 `validation_failed` と `reason`・`problems` で返し、何も切り替えない。 */
   | { readonly status: "invalid"; readonly reason: string; readonly problems: readonly EditingSitePublishProblem[] }
@@ -1683,7 +1698,7 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
         if (result?.status === "conflict") return fail("version_conflict", 409);
         if (result?.status === "not_found") return fail("not_found", 404);
         if (!result || result.status !== "rolled_back" || !validVersion(result.releaseId)) return fail("host_contract_violation", 502);
-        return response({ status: "rolled_back", releaseId: result.releaseId });
+        return response({ status: "rolled_back", releaseId: result.releaseId, publicationTarget: readEditingPublicationTarget(result.publicationTarget) });
       }
 
       let body: Record<string, unknown> | null;
@@ -1761,7 +1776,7 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
           !warning || !(EDITOR_RELEASE_WARNING_CODES as readonly string[]).includes(warning.code) || typeof warning.message !== "string" || warning.message.length > 1000)) {
         return fail("host_contract_violation", 502);
       }
-      return response(result);
+      return response({ ...result, publicationTarget: readEditingPublicationTarget(result.publicationTarget) });
     }
     const livePreviewMatch = new RegExp(`^${basePath}/sites/([^/]+)/operations/site\\.live-preview\\.(read|issue|disable)$`, "u").exec(url.pathname);
     if (livePreviewMatch) {

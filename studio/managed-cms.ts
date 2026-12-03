@@ -25,8 +25,9 @@ import {
 import { collectionPath, localizationReleaseContext, planCmsDraftRelease, previewContent, releaseContext } from "./managed-cms-release.js";
 import { cmsLocalizedSchema, cmsLocalizationBlockingFieldIds, cmsLocalizationItem, cmsLocalizationOverview, cmsLocalizationReady, cmsLocalizationSummary, cmsLocalizationTargetLocale, type CmsLocalizationView } from "./managed-cms-localization.js";
 import { cmsDraftMatchesPublishedValues } from "./managed-cms-model.js";
-import { managedCmsPublicationBase, publishCmsRelease, type CmsReleasePublication } from "./managed-sites.js";
+import { managedCmsPublicationBase, managedRegistration, publishCmsRelease, type CmsReleasePublication } from "./managed-sites.js";
 import { managedPagePublicationFailureReason } from "./managed-page-publication.js";
+import { resolvePublicationBase } from "./managed-publication-commit.js";
 import type { PublishedEdition } from "./managed-edition.js";
 
 const PLAN_TTL = 10 * 60;
@@ -143,7 +144,7 @@ async function publishRelease(store: CmsStore, mutation: Mutation, releases: rea
     const reason = managedPagePublicationFailureReason(cause);
     return json({ error: "host_failure", ...(reason ? { problems: [{ message: reason }] } : {}) }, 503);
   }
-  if (published.status === "published") return json(change.result);
+  if (published.status === "published") return json({ ...change.result, publicationTarget: published.publicationTarget });
   if (published.status === "quota_exceeded") return error("quota_exceeded", 409);
   if (published.status === "invalid") {
     const { code, message, url } = published.problem;
@@ -841,7 +842,13 @@ async function publishCmsItemOnce(store: CmsStore, site: Site, draft: CmsItemRev
   const result = { status: "published", operationId: mutation.operationId, item: { ...item, status: "published", publishedAt },
     locales: releases.map(({ locale }) => locale), warnings: localized?.status === "skipped" ? [localized.warning] : [] };
   // 元の言語も訳も変わらなければ、何も切り替えない。
-  if (!releases.length) return json(result);
+  if (!releases.length) {
+    const [base, registration] = await Promise.all([
+      resolvePublicationBase(store.db, site.siteId, { mode: { kind: "live", published: context.edition }, publicOrigin: store.publicOrigin ?? null }),
+      managedRegistration(store.db, site.projectId, site.siteId)
+    ]);
+    return json({ ...result, ...(base && registration ? { publicationTarget: { siteName: registration.site_name, publicBaseUrl: base.url } } : {}) });
+  }
   const revisions = localized?.status === "ready" ? localized.revisions : [];
   await Promise.all(revisions.map((entry) => store.put(itemBlobKey(site.siteId, entry.locale, entry), entry)));
   // 計画の基にした公開版のときだけ公開する。
