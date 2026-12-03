@@ -40,7 +40,7 @@ import { managedSiteImport, managedSiteImportAsset } from "./managed-site-import
 import { SERVICE_CLIENT_ID } from "../src/studio-cli-auth.js";
 import {
   createManagedProject, managedDashboardOverview, managedEditorOperation, managedPageEditingApi, managedPageUrl,
-  managedProjectRegistrations, managedPublicationPreviewIsStale, managedRegistration, privateLivePreviewHtml, publicSitesOrigin,
+  managedProjectRegistrations, managedRegistration, privateLivePreviewHtml, publicSitesOrigin,
   readJson as readManagedEditorJson, renderManagedLivePreviewPage,
   type ManagedActor
 } from "./managed-sites.js";
@@ -3321,10 +3321,8 @@ async function handle(request: Request, env: Env, timing: StudioRequestTiming, a
   const liveOrigin = configuredLivePreviewOrigin(env.LIVE_PREVIEW_ORIGIN);
   if (liveOrigin !== null && url.origin === liveOrigin) {
     if (!env.CMS_OBJECTS) return livePreviewNotFound();
-    const previewStore = cmsStore(env, CMS_SCHEDULER_BRIDGE_ACTOR);
     const publicationPreview = await managedPublicationPreviewRequest({ request, db: env.DB, bucket: env.CMS_OBJECTS,
       origin: liveOrigin, secret: env.LIVE_PREVIEW_SECRET,
-      stale: (siteId, expectedVersion) => managedPublicationPreviewIsStale(previewStore, siteId, expectedVersion),
       render: async (record, path, prefix) => {
         const response = await publicationPreviewManifestRequest(request, { DB: env.DB, CMS_OBJECTS: env.CMS_OBJECTS! },
         { siteId: record.siteId, slug: record.slug, manifestKey: record.manifestKey, path, prefix,

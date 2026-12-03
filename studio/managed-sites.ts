@@ -1412,16 +1412,6 @@ export function privateLivePreviewHtml(html: string, fontStylesheet?: { readonly
   return result;
 }
 
-export async function managedPublicationPreviewIsStale(store: CmsStore, siteId: string, expectedVersion: string): Promise<boolean> {
-  const owner = await store.db.prepare(`SELECT site.project_id, member.access_subject, member.email FROM sites AS site
-    JOIN project_members AS member ON member.project_id = site.project_id WHERE site.id = ?1 AND member.role = 'owner'
-    ORDER BY member.access_subject LIMIT 1`).bind(siteId)
-    .first<{ readonly project_id: string; readonly access_subject: string; readonly email: string }>();
-  if (!owner) return true;
-  const snapshot = await managedPublicationSnapshot(store, { subject: owner.access_subject, email: owner.email, cli: false }, owner.project_id, siteId);
-  return !snapshot || snapshot.version !== expectedVersion;
-}
-
 function livePreviewHtmlResponse(html: string): Response {
   const headers = new Headers({
     "Cache-Control": "no-store",

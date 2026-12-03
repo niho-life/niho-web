@@ -219,7 +219,6 @@ function publicationPreviewRecord(value: unknown, siteId: string, slug: string, 
 export async function managedPublicationPreviewRequest(input: {
   readonly request: Request; readonly db: LivePreviewDatabase; readonly bucket: { get(key: string): Promise<{ json<T>(): Promise<T> } | null> };
   readonly origin: unknown; readonly secret: unknown;
-  readonly stale: (siteId: string, expectedVersion: string) => Promise<boolean>;
   readonly render: (record: PublicationPreviewRecord, path: string, prefix: string) => Promise<Response>;
 }): Promise<Response | null> {
   const origin = livePreviewOrigin(input.origin), url = new URL(input.request.url);
@@ -256,9 +255,6 @@ export async function managedPublicationPreviewRequest(input: {
     headers.set("Location", origin + url.pathname);
     headers.set("Set-Cookie", `${cookieName}=${token}; Path=/publication/${slug}/${previewId}/; HttpOnly; Secure; SameSite=Strict; Max-Age=86400`);
     return new Response(null, { status: 302, headers });
-  }
-  if (await input.stale(site.site_id, record.expectedVersion)) {
-    return new Response("変更が更新されました。公開画面からプレビューを作り直してください。", { status: 409, headers: privateHeaders("text/plain; charset=utf-8") });
   }
   const response = await input.render(record, path, `/publication/${slug}/${previewId}`);
   const headers = new Headers(response.headers);
