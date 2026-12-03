@@ -379,6 +379,24 @@ test("the inspector aligns a child in its parent on the current width and can se
   } finally { await app.cleanup(); }
 });
 
+test("child alignment follows the parent that lays out a display-contents list", async () => {
+  const source = structuredClone(fixture);
+  const hero = source.body[0];
+  hero.style.base.flexDirection = "row";
+  const style = { base: { display: "contents" } };
+  hero.children = [{ type: "element", id: "list", tag: "ul", style, children: [
+    { type: "element", id: "entry", tag: "li", style, children: hero.children }
+  ] }];
+  const app = await setup({ document: source });
+  try {
+    await canvasClick("h1");
+    await editorTab("ボックス");
+    await change(input("親の中での縦揃え", right()), "center");
+    assert.equal(canvasNodeValue("heading", "--nw-Node-heading-base-alignSelf"), "center");
+    assert.equal(canvasNodeValue("entry", "--nw-Node-entry-base-alignSelf"), "");
+  } finally { await app.cleanup(); }
+});
+
 test("flex width and dvh height round-trip through the inspector, undo, and published CSS", async () => {
   const source = structuredClone(fixture);
   source.body[0].style.base.flexDirection = "row";

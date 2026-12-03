@@ -173,20 +173,25 @@ export function StyleInspector(props: StyleInspectorProps) {
   const colorTokens = Object.entries(document.tokens).filter(([, token]) => token.type === "color").map(([name, token]) => ({ name, label: token.label ?? name, value: String(token.value), origin: props.origins?.[`token:${name}`],
     uses: colorUses(name), more: (colorParts(String(token.value))?.alpha ?? 100) < 100 || colorUses(name) === 0 }))
     .sort((a, b) => Number(b.origin === "サイト共通") - Number(a.origin === "サイト共通") || b.uses - a.uses);
-  const parent = path.length > 1 ? nodeAt(document, path.slice(0, -1)) : null;
-  const parentValue = (property: StyleProperty) => {
-    if (!parent || parent.type !== "element") return undefined;
-    const field = fieldOf(parent, property);
+  const valueAt = (target: ElementNode | ComponentNode | InstanceNode, property: StyleProperty) => {
+    const field = fieldOf(target, property);
     return resolveValue(document, field.own ?? field.inherited?.value);
   };
-  const parentDisplay = String(parentValue("display"));
+  const layoutParent = (childPath: NodePath) => {
+    for (let depth = childPath.length - 1; depth > 0; depth--) {
+      const ancestor = nodeAt(document, childPath.slice(0, depth));
+      if (ancestor?.type !== "element") return undefined;
+      if (valueAt(ancestor, "display") !== "contents") return ancestor;
+    }
+    return undefined;
+  };
+  const parent = layoutParent(path);
+  const parentDisplay = String(parent && valueAt(parent, "display"));
   const flexParent = ["flex", "inline-flex"].includes(parentDisplay);
-  const verticalFlex = flexParent && ["column", "column-reverse"].includes(String(parentValue("flexDirection")));
+  const verticalFlex = flexParent && !!parent && ["column", "column-reverse"].includes(String(valueAt(parent, "flexDirection")));
   const gridParent = ["grid", "inline-grid"].includes(parentDisplay);
-  const shareParent = targets.every((target) => target.path.length === path.length &&
-    path.slice(0, -1).every((index, depth) => target.path[depth] === index));
-  const canAlignInParent = !slot && shareParent && (flexParent || gridParent) && targets.every(({ node }) =>
-    !["absolute", "fixed"].includes(String(resolveValue(document, nodeStyleValueAt(node, "position", start)))));
+  const canAlignInParent = !slot && (flexParent || gridParent) && targets.every((target) =>
+    layoutParent(target.path) === parent && !["absolute", "fixed"].includes(String(valueAt(target.node, "position"))));
   const parentAlignmentCaption = verticalFlex ? "親の中での横揃え" : "親の中での縦揃え";
   const ui: Ui = {
     document, tier, disabled, uid, state, effective, set, report, status,
@@ -345,7 +350,7 @@ export function StyleInspector(props: StyleInspectorProps) {
       <div className="e-grid2">{ui.unit("flexGrow", "伸びる比率", { units: [""], numberUnit: "" })}{ui.unit("flexShrink", "縮む比率", { units: [""], numberUnit: "" })}</div>
       {ui.unit("flexBasis", "基準サイズ", { keywords: sizes })}
       <div className="e-grid2">{ui.unit("gridColumn", "グリッドの列位置", { units: [] })}{ui.unit("gridRow", "グリッドの行位置", { units: [] })}</div>
-      {!canAlignInParent && (state("alignSelf").own !== undefined || slot || props.commonOnly) && ui.select("alignSelf", "親の中での揃え", selfAligns)}
+      {!canAlignInParent && ui.select("alignSelf", "親の中での揃え", selfAligns)}
       {ui.select("overflowWrap", "長い文字の折り返し", wrapChoices)}
       {ui.select("wordBreak", "単語の改行", wordBreakChoices)}
       {!props.commonOnly && (element?.tag === "ul" || element?.tag === "ol" || element?.tag === "li") && <div className="e-grid2">{ui.select("listStyleType", "リストの印", listStyleChoices)}{ui.select("listStylePosition", "印の位置", [["outside", "外側"], ["inside", "内側"]])}</div>}
