@@ -50,11 +50,13 @@ function loadTurnstile(): Promise<TurnstileApi> {
   return turnstileLoad;
 }
 
-function formValues(form: HTMLFormElement): Record<string, string | string[]> {
+function formValues(form: HTMLFormElement, widget: HTMLElement): Record<string, string | string[]> {
+  // Turnstile は部品の中に応答の隠し入力（cf-turnstile-response）を作る。token は turnstileToken で別に送るので、部品の中の項目は集めない。
+  const skip = new Set([...widget.querySelectorAll<HTMLInputElement>("[name]")].map((element) => element.name));
   // name が constructor や toString でも組み込みのプロパティを拾わないよう、プロトタイプの無い辞書にする。
   const values: Record<string, string | string[]> = Object.create(null) as Record<string, string | string[]>;
   for (const [name, value] of new FormData(form)) {
-    if (typeof value !== "string") continue;
+    if (typeof value !== "string" || skip.has(name)) continue;
     const previous = Object.hasOwn(values, name) ? values[name] : undefined;
     values[name] = previous === undefined ? value : Array.isArray(previous) ? [...previous, value] : [previous, value];
   }
@@ -105,7 +107,7 @@ function setup(form: HTMLFormElement, formId: string, config: FormsConfig): void
     try {
       const response = await fetch(config.submitPath, {
         method: "POST", credentials: "omit", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: location.pathname, formId, fields: formValues(form), turnstileToken: token })
+        body: JSON.stringify({ path: location.pathname, formId, fields: formValues(form, widget), turnstileToken: token })
       });
       const body = await response.json().catch(() => ({})) as { ok?: boolean; completionPath?: string; error?: string; fields?: Record<string, string> };
       if (response.ok && body.ok) {

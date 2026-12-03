@@ -16,7 +16,16 @@ function page() {
     <label for="mail">メール</label><input id="mail" name="email" type="email">
     <button type="submit">送信する</button></form></body></html>`, { url: "https://sites.example/s/demo/contact" });
   const rendered = [];
-  dom.window.turnstile = { render(container, options) { rendered.push({ container, options }); return "widget-1"; }, reset() { rendered.push("reset"); } };
+  dom.window.turnstile = {
+    // 本物と同じく、部品の中に応答の隠し入力を作る。
+    render(container, options) {
+      const response = dom.window.document.createElement("input");
+      response.type = "hidden"; response.name = "cf-turnstile-response"; response.value = "token-in-dom";
+      container.append(response);
+      rendered.push({ container, options }); return "widget-1";
+    },
+    reset() { rendered.push("reset"); }
+  };
   dom.window.__NIHO_FORMS_TEST__ = true;
   return { dom, rendered };
 }
