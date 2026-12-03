@@ -93,4 +93,3 @@ export function runWrangler(config, settings, step, ...args) {
   if (result.status !== 0) throw new ReleaseError(`${step}で Wrangler が失敗しました。出力には内部設定を含むため Cloudflare の管理画面で確認してください。`);
   return result.stdout;
 }
-

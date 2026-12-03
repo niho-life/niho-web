@@ -63,6 +63,8 @@ Worker は service token に対し、`/api/edit/` の委任済み操作と版付
 
 共有 origin と独自ドメインは公開 Worker に割り当てます。Studio release は管理画面と共有ライブプレビューの Custom Domain を登録します。共有 origin の割当変更が要るときは、先に公開 Worker を配備して Workers の設定で割当を移し、共有 origin と独自ドメインの応答を確認してから Studio を配備します。割当変更前の状態は非公開の運用記録へ控えます。切り戻す場合は公開配信に対応する Studio の版へ戻してから共有 origin を戻します。
 
+共有 origin と独自ドメインは公開 Worker に割り当てます。Studio release は管理画面と共有ライブプレビューの Custom Domain を登録します。共有 origin の割当変更が要るときは、先に公開 Worker を配備して Workers の設定で割当を移し、共有 origin と独自ドメインの応答を確認してから Studio を配備します。割当変更前の状態は非公開の運用記録へ控えます。切り戻す場合は公開配信に対応する Studio の版へ戻してから共有 origin を戻します。
+
 公開 Worker は manifest の知らない項目を無視して読みます。Studio が manifest に項目を足す変更でも、Studio Worker と本番公開配信 Worker のどちらを先に配備しても配信は止まらず、公開 Worker を前の版へ切り戻しても配信を続けます。
 
 ## フォームの送信の設定（#731）
