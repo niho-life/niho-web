@@ -2,6 +2,7 @@ import type { SiteFrame, SiteStyles, SiteStylesSnapshot, SiteStylesVersion } fro
 import { parseSiteStylesWithFrame } from "../src/site-frame.js";
 import { bumpChangedComponentVersions } from "../src/component-model.js";
 import { parseComponentLibrary } from "../src/components.js";
+import { managedBlockContracts } from "../src/managed-embed-block.js";
 import type { ComponentLibrary } from "../src/types.js";
 import { loadPublishedSiteManifest } from "./published-site-manifest.js";
 import { SiteStylesEditError, renameSiteStyle, type EditingSiteStyleKind, type EditingSiteStylesEditRequest,
@@ -96,7 +97,7 @@ async function readStyleObject(store: CmsStore, siteId: string, text: string): P
 }
 
 function componentLibraryForSite(input: unknown, siteId: string): ComponentLibrary {
-  const library = parseComponentLibrary(input);
+  const library = parseComponentLibrary(input, managedBlockContracts);
   if (library.siteId !== siteId) throw new SiteStylesEditError("validation_failed", "このサイトの部品ライブラリを指定してください。", "$.componentLibrary.siteId");
   return library;
 }

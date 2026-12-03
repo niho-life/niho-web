@@ -3,7 +3,7 @@ import { lstat, mkdir, readFile, readdir, rename, rm, rmdir, stat, writeFile } f
 import { dirname, join, resolve, sep } from "node:path";
 import { editingApiFailure, isEditingApiVersion, parseEditingPageDocumentEnvelope } from "../dist/editing-client.js";
 import { siteStylesEdits } from "../dist/editing-site-styles.js";
-import { parseComponentLibrary } from "../dist/components.js";
+import { parseEditingComponentLibraryEnvelope } from "../dist/editing-site-styles.js";
 import { parseSiteStyles } from "../dist/site-styles.js";
 import { parseSiteStylesWithFrame } from "../dist/site-frame.js";
 import { parseManagedSiteSeoSettings } from "../dist/managed-seo-settings.js";
@@ -467,7 +467,7 @@ async function validateFiles(deps, root, targets, { all, html }) {
         try {
           if (!isRecord(value)) throw new TypeError("styles must be an object");
           parseSiteStylesWithFrame(value);
-          const library = value.componentLibrary === undefined ? undefined : parseComponentLibrary(value.componentLibrary);
+          const library = value.componentLibrary === undefined ? undefined : parseEditingComponentLibraryEnvelope(value.componentLibrary);
           if (library && library.siteId !== deps.siteId) throw new TypeError("部品ライブラリの siteId が対象サイトと一致しません");
         } catch (error) { result.errors.push(problem("invalid_styles", messageOf(error))); }
         break;
@@ -712,7 +712,7 @@ async function pushStyles(deps, item, out, settle) {
   if (draft.version !== entry.version && serverHash !== entry.hash) { out.conflicts.push({ path, reason: "version_conflict" }); return; }
   const edits = siteStylesEdits(draft.styles, parseSiteStylesWithFrame(local.value));
   if (local.value.componentLibrary !== undefined) {
-    const library = parseComponentLibrary(local.value.componentLibrary);
+    const library = parseEditingComponentLibraryEnvelope(local.value.componentLibrary);
     if (hashOf(library) !== hashOf(draft.componentLibrary)) edits.push({ type: "componentLibrary", value: library });
   }
   if (!edits.length) {

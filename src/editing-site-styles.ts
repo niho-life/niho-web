@@ -1,8 +1,9 @@
 import { parseSiteStyles, type SiteFrameLocale, type SiteStyles, type SiteStylesSnapshot, type SiteStylesVersion } from "./site-styles.js";
 import { parseSiteStylesWithFrame } from "./site-frame.js";
-import { parseComponentLibrary } from "./components.js";
+import { COMPONENT_LIMITS } from "./component-expand.js";
+import { parseTokens } from "./style-values.js";
 import type { ComponentLibrary, DesignToken, SiteFontFace, TextStyle } from "./types.js";
-import { identifier, keys, line, localeCode, record } from "./validation-utils.js";
+import { fail, identifier, keys, line, localeCode, record } from "./validation-utils.js";
 import { EDITOR_RELEASE_WARNING_CODES, type EditorReleaseWarning } from "./editor-types.js";
 
 export const SITE_STYLES_FEATURE = "site.styles" as const;
@@ -79,10 +80,22 @@ function checkedStyles(value: unknown, path: string, strict = true): SiteStyles 
   return parseSiteStylesWithFrame(known as SiteStyles);
 }
 
+/** The host validates the registered blocks inside each definition. */
+export function parseEditingComponentLibraryEnvelope(value: unknown, path = "$.componentLibrary", strict = true): ComponentLibrary {
+  const source = record(value, path);
+  if (strict) keys(source, ["schemaVersion", "siteId", "revision", "tokens", "components"], path);
+  if (source.schemaVersion !== 1) fail(`${path}.schemaVersion`, "unsupported schema version");
+  if (!Number.isSafeInteger(source.revision) || Number(source.revision) < 1) fail(`${path}.revision`, "expected positive revision");
+  if (!Array.isArray(source.components) || source.components.length > COMPONENT_LIMITS.components) fail(`${path}.components`, "expected component array within limits");
+  const components = source.components.map((entry, index) => structuredClone(record(entry, `${path}.components[${index}]`)) as unknown as ComponentLibrary["components"][number]);
+  return { schemaVersion: 1, siteId: identifier(source.siteId, `${path}.siteId`), revision: Number(source.revision),
+    tokens: parseTokens(source.tokens, `${path}.tokens`), components };
+}
+
 function checkedSiteStylesVersion(source: Record<string, unknown>, path: string, strict: boolean): SiteStylesVersion {
   return { version: editingSiteStylesVersion(source.version, `${path}.version`),
     styles: checkedStyles(source.styles, `${path}.styles`, strict),
-    ...(source.componentLibrary === undefined ? {} : { componentLibrary: parseComponentLibrary(source.componentLibrary) }) };
+    ...(source.componentLibrary === undefined ? {} : { componentLibrary: parseEditingComponentLibraryEnvelope(source.componentLibrary, `${path}.componentLibrary`, strict) }) };
 }
 
 function parseSiteStylesSnapshot(value: unknown, strict: boolean): SiteStylesSnapshot {
@@ -129,7 +142,7 @@ function parseEdit(value: unknown, index: number): EditingSiteStylesEdit {
   if (source.type === "componentLibrary") {
     keys(source, ["type", "value"], path);
     // The managed host validates the library with the target Site before assigning its revision.
-    return { type: "componentLibrary", value: record(source.value, `${path}.value`) as unknown as ComponentLibrary };
+    return { type: "componentLibrary", value: parseEditingComponentLibraryEnvelope(source.value, `${path}.value`) };
   }
   if (source.type === "fonts") {
     keys(source, ["type", "value"], path);

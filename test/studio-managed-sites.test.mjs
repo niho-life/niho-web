@@ -681,8 +681,11 @@ testWithD1("managed component library is versioned with site styles and follows 
   const definition = (label) => ({ id: "reservation", name: "予約CTA", kind: "part", version: 99,
     root: { type: "element", id: "link", tag: "a", attrs: { href: "/booking" }, children: [{ type: "text", text: label }] },
     props: { label: { label: "ボタン文言", node: "link", field: "text" }, link: { label: "リンク先", node: "link", field: "href" } } });
+  const formBlock = { type: "component", id: "form", block: "ManagedEmbed", props: { initialHeight: 480, background: "white" } };
+  const formComponent = { id: "contact", name: "問い合わせフォーム", kind: "part", version: 1,
+    root: { type: "element", id: "outer", tag: "section", children: [formBlock] } };
   const libraryEdit = (label, siteId = site.siteId) => ({ type: "componentLibrary",
-    value: { schemaVersion: 1, siteId, revision: 99, tokens: {}, components: [definition(label)] } });
+    value: { schemaVersion: 1, siteId, revision: 99, tokens: {}, components: [definition(label), formComponent] } });
 
   const readInitial = await read();
   assert.equal(readInitial.draft.componentLibrary, undefined);
@@ -698,6 +701,7 @@ testWithD1("managed component library is versioned with site styles and follows 
   const firstLibrary = first.componentLibrary;
   assert.equal(firstLibrary.revision, 1);
   assert.equal(firstLibrary.components[0].version, 1);
+  assert.deepEqual(firstLibrary.components[1].root.children, [formBlock]);
   assert.equal((await read()).published.componentLibrary, undefined);
   assert.equal((await edit(legacy.version, [color("#224488")], 409)).error, "version_conflict");
   assert.equal((await edit(first.version, [libraryEdit("予約する")], 409)).error, "version_conflict", "client version fields cannot create a new revision alone");
