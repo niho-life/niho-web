@@ -253,9 +253,10 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
     if (closes) attrs["data-nw-overlay-close"] = closes.id;
     if (node.asset) {
       const resolved = resolvedAsset(assets, node.asset);
+      if (!resolved && node.tag === "source") return null;
       if (!resolved) return missingAssets === "placeholder" ? createElement("span", { key: node.id, "data-nw-node": node.id, ...owned(node.id), "data-nw-missing-asset": "", role: node.tag === "img" ? "img" : "status", ...(canvasStyle ? { style: canvasStyle } : {}),
         "aria-label": node.tag === "img" ? typeof attrs.alt === "string" && attrs.alt ? attrs.alt : "画像を表示できません" : "動画を表示できません" }) : null;
-      attrs.src = resolved.src;
+      attrs[node.tag === "source" ? "srcSet" : "src"] = resolved.src;
       // 寸法を持たない画像にだけ付け、レイアウトのずれを防ぐ。
       if (node.tag === "img" && attrs.width === undefined && attrs.height === undefined && resolved.width !== undefined && resolved.height !== undefined) { attrs.width = resolved.width; attrs.height = resolved.height; }
     }

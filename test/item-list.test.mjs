@@ -29,6 +29,44 @@ const page = () => ({ schemaVersion: 1, siteId: "demo", pageId: "home", locale: 
   ] }]
 }] });
 
+const carouselPage = () => ({ schemaVersion: 1, siteId: "demo", pageId: "gallery", locale: "ja", revision: 1, title: "Carousels", tokens: {}, body: [
+  { type: "element", id: "ordinary-carousel", tag: "div", interaction: { type: "carousel", binding: {
+    slideIds: ["ordinary-one", "ordinary-two"], nextIds: ["ordinary-next"], loop: false, swipe: true
+  } }, children: [
+    { type: "element", id: "ordinary-one", tag: "div", children: [{ type: "text", text: "通常1" }] },
+    { type: "element", id: "ordinary-two", tag: "div", children: [{ type: "text", text: "通常2" }] },
+    { type: "element", id: "ordinary-next", tag: "a", attrs: { href: "#ordinary-carousel" }, children: [{ type: "text", text: "次" }] }
+  ] },
+  { type: "element", id: "data-carousel", tag: "div", interaction: { type: "carousel", binding: {
+    slideIds: ["gallery-data"], previousIds: ["gallery-previous"], nextIds: ["gallery-next"], playPauseIds: ["gallery-pause"],
+    autoplayMs: 4000, fadeMs: 600, initiallyPlaying: false, loop: true, swipe: true
+  } }, children: [
+    { type: "element", id: "gallery-data", tag: "div", itemList: { fields: [
+      { id: "narrow", label: "小さい画像", kind: "image", binding: "slide-narrow" },
+      { id: "wide", label: "大きい画像", kind: "image", binding: "slide-wide" },
+      { id: "photo", label: "通常画像", kind: "image", binding: "slide-image" },
+      { id: "title", label: "見出し", kind: "text", binding: "slide-title" },
+      { id: "description", label: "説明", kind: "text", binding: "slide-description" }
+    ], rows: [
+      { id: "first", values: { narrow: { src: "/first-small.webp" }, wide: { asset: { provider: "uploads", id: "first-wide" } }, photo: { src: "/first.webp", alt: "海" }, title: "海辺", description: "一件目" } },
+      { id: "second", values: { narrow: null, wide: { src: "/second-wide.webp" }, photo: { asset: { provider: "uploads", id: "second" }, alt: "山" }, title: "山の家", description: "二件目" } }
+    ] }, children: [
+      { type: "element", id: "slide-template", tag: "div", children: [
+        { type: "element", id: "slide-picture", tag: "picture", children: [
+          { type: "element", id: "slide-narrow", tag: "source", attrs: { srcSet: "/placeholder-small.webp", media: "(max-width: 767px)", type: "image/webp" }, children: [] },
+          { type: "element", id: "slide-wide", tag: "source", attrs: { srcSet: "/placeholder-wide.webp", media: "(min-width: 768px)", type: "image/webp" }, children: [] },
+          { type: "element", id: "slide-image", tag: "img", attrs: { src: "/placeholder.webp", alt: "" }, children: [] }
+        ] },
+        { type: "element", id: "slide-title", tag: "h2", children: [{ type: "text", text: "見出し" }] },
+        { type: "element", id: "slide-description", tag: "p", children: [{ type: "text", text: "説明" }] }
+      ] }
+    ] },
+    { type: "element", id: "gallery-previous", tag: "a", attrs: { href: "#data-carousel" }, children: [{ type: "text", text: "前" }] },
+    { type: "element", id: "gallery-next", tag: "a", attrs: { href: "#data-carousel" }, children: [{ type: "text", text: "次" }] },
+    { type: "element", id: "gallery-pause", tag: "a", attrs: { href: "#data-carousel" }, children: [{ type: "text", text: "停止" }] }
+  ] }
+] });
+
 const styledPage = () => {
   const input = page(), list = input.body[0], template = list.children[0];
   input.tokens = { brand: { type: "color", value: "#245544" }, space: { type: "length", value: "12px" } };
@@ -109,6 +147,94 @@ test("a row image replaces every source in a template picture", () => {
   const document = new JSDOM(html).window.document;
   assert.deepEqual([...document.querySelectorAll("picture img")].map((img) => img.getAttribute("src")), ["/resolved-first.webp", "/second.webp"]);
   assert.equal(document.querySelector("picture source"), null);
+});
+
+test("static and data-backed carousels render together with direct stable slides and existing controls", () => {
+  const canonical = parsePageDocument(carouselPage()), first = projectItemLists(canonical);
+  const ordinary = first.document.body[0], carousel = first.document.body[1];
+  assert.deepEqual(ordinary.interaction.binding.slideIds, ["ordinary-one", "ordinary-two"]);
+  assert.equal(carousel.children.some(({ id }) => id === "gallery-data"), false, "the storage marker is not rendered");
+  assert.equal(carousel.interaction.binding.slideIds.length, 2);
+  assert.deepEqual(carousel.children.slice(0, 2).map(({ id }) => id), carousel.interaction.binding.slideIds);
+  assert.deepEqual(carousel.interaction.binding, {
+    slideIds: carousel.interaction.binding.slideIds, previousIds: ["gallery-previous"], nextIds: ["gallery-next"], playPauseIds: ["gallery-pause"],
+    autoplayMs: 4000, fadeMs: 600, initiallyPlaying: false, loop: true, swipe: true
+  });
+  const firstIds = [...first.origins].filter(([, origin]) => origin.listId === "gallery-data" && origin.rowId === "first").map(([id]) => id).sort();
+  const reordered = carouselPage(); reordered.body[1].children[0].itemList.rows.reverse();
+  const secondProjection = projectItemLists(parsePageDocument(reordered));
+  const reorderedIds = [...secondProjection.origins].filter(([, origin]) => origin.listId === "gallery-data" && origin.rowId === "first").map(([id]) => id).sort();
+  assert.deepEqual(reorderedIds, firstIds, "row order does not change generated IDs");
+
+  const html = renderPageToHtml(canonical, {}, { assets: {
+    "uploads:first-wide": { src: "/resolved-wide.webp" }, "uploads:second": { src: "/resolved-second.webp" }
+  } });
+  const document = new JSDOM(html).window.document, root = document.querySelector('[data-nw-node="data-carousel"]');
+  const slides = [...root.children].filter((child) => child.hasAttribute("data-nw-carousel-slide"));
+  assert.equal(slides.length, 2);
+  assert.deepEqual(slides.map((slide) => slide.getAttribute("data-nw-carousel-slide")), ["0", "1"]);
+  assert.equal(root.getAttribute("data-nw-carousel-autoplay"), "4000");
+  assert.equal(root.getAttribute("data-nw-carousel-fade"), "600");
+  assert.equal(root.getAttribute("data-nw-carousel-paused"), "true");
+  assert.ok(root.querySelector('[data-nw-node="gallery-previous"][data-nw-carousel-previous]'));
+  assert.ok(root.querySelector('[data-nw-node="gallery-next"][data-nw-carousel-next]'));
+  assert.ok(root.querySelector('[data-nw-node="gallery-pause"][data-nw-carousel-play-pause]'));
+  assert.equal(slides[0].querySelector('source[media="(max-width: 767px)"]').getAttribute("srcset"), "/first-small.webp");
+  assert.equal(slides[0].querySelector('source[media="(min-width: 768px)"]').getAttribute("srcset"), "/resolved-wide.webp");
+  assert.equal(slides[0].querySelector("img").getAttribute("src"), "/first.webp");
+  assert.equal(slides[1].querySelector('source[media="(max-width: 767px)"]'), null, "an empty candidate is omitted alone");
+  assert.equal(slides[1].querySelector("img").getAttribute("src"), "/resolved-second.webp");
+});
+
+test("carousel source assets fall back to img when unresolved and source values keep strict image shape", () => {
+  const input = carouselPage(), canonical = parsePageDocument(input);
+  assert.deepEqual(collectAssetReferences(canonical).filter(({ target }) => target === "itemList").map(({ reference }) => reference), [
+    { provider: "uploads", id: "first-wide" }, { provider: "uploads", id: "second" }
+  ]);
+  const html = new JSDOM(renderPageToHtml(canonical, {}, { assets: { "uploads:second": { src: "/second.webp" } } })).window.document;
+  const first = html.querySelector('[data-nw-node="data-carousel"] [data-nw-carousel-slide="0"]');
+  assert.equal(first.querySelector('source[media="(min-width: 768px)"]'), null);
+  assert.equal(first.querySelector("img").getAttribute("src"), "/first.webp");
+  const picked = assetPlacement(canonical, {
+    provider: "uploads", id: "picked", siteId: "demo", kind: "image", status: "ready", name: "picked.webp", mimeType: "image/webp", bytes: 10,
+    alt: "sourceには保存しない説明", version: "v1", updatedAt: "2026-12-04T00:00:00Z"
+  }, { purpose: "itemList", path: [1, 0], rowId: "first", fieldId: "narrow" });
+  assert.deepEqual(picked.operation.value.rows[0].values.narrow, { asset: { provider: "uploads", id: "picked" } });
+
+  input.body[1].children[0].itemList.rows[0].values.narrow = { srcSet: "/unsafe.webp 2x" };
+  assert.throws(() => parsePageDocument(input), /unknown field/u);
+  input.body[1].children[0].itemList.rows[0].values.narrow = { src: "javascript:alert(1)" };
+  assert.throws(() => parsePageDocument(input), /image URL|unsafe/u);
+});
+
+test("carousel data validation enforces its sole marker, row limits, and controls outside repeated slides", () => {
+  const reject = (mutate, pattern) => {
+    const input = carouselPage(); mutate(input);
+    assert.throws(() => parsePageDocument(input), (error) => error instanceof DocumentValidationError && pattern.test(error.message));
+  };
+  reject((input) => { input.body[1].children[0].itemList.rows.length = 1; }, /requires 2-64 rows/u);
+  reject((input) => { const row = input.body[1].children[0].itemList.rows[0]; input.body[1].children[0].itemList.rows = Array.from({ length: 65 }, (_, index) => ({ ...structuredClone(row), id: `row-${index}` })); }, /requires 2-64 rows/u);
+  reject((input) => { input.body[1].interaction.binding.slideIds.push("gallery-next"); }, /bindings overlap|direct flow children|single direct slide binding/u);
+  reject((input) => { input.body[1].interaction.binding.nextIds = ["slide-title"]; }, /outside the slides/u);
+  reject((input) => { input.body[1].children[0].children[0].children[0].tag = "div"; }, /source requires a picture parent|source binding must be directly inside picture|binding does not fit/u);
+});
+
+test("pages.apply itemList edits and list detachment use the same carousel rows", () => {
+  const canonical = parsePageDocument(carouselPage()), value = structuredClone(canonical.body[1].children[0].itemList);
+  value.rows.reverse();
+  const changed = editDocumentById(canonical, parsePageOperation({ type: "itemList", nodeId: "gallery-data", value }, "$operation"));
+  assert.deepEqual(changed.body[1].children[0].itemList.rows.map(({ id }) => id), ["second", "first"]);
+  const detached = editDocumentById(changed, parsePageOperation({ type: "itemListConversion", nodeId: "gallery-data", enabled: false }, "$operation"));
+  const carousel = detached.body[1];
+  assert.equal(carousel.children.some(({ id }) => id === "gallery-data"), false);
+  assert.deepEqual(carousel.children.slice(0, 2).map(({ id }) => id), carousel.interaction.binding.slideIds);
+  assert.equal(carousel.interaction.binding.slideIds.length, 2);
+  assert.doesNotThrow(() => parsePageDocument(detached));
+
+  const queued = queuePageEdit(operationQueue(changed), changed, [{ type: "itemListConversion", path: [1, 0], enabled: false }], editDocument, editDocumentById);
+  assert.equal(queued.queue.fallback, false);
+  const restored = queued.queue.past[0].inverse.reduce((doc, operation) => editDocumentById(doc, operation), queued.document);
+  assert.deepEqual(restored, changed);
 });
 
 test("static list validation rejects unsafe or foreign repeated structures", () => {

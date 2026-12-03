@@ -31,7 +31,7 @@ function canonical(value: unknown): string {
 }
 const equivalent = (left: unknown, right: unknown) => canonical(left) === canonical(right);
 export function replayOperations(document: PageDocument, operations: readonly EditorOperationById[], apply: Apply): PageDocument {
-  return operations.reduce(apply, document);
+  return operations.reduce((current, operation) => apply(current, operation), document);
 }
 
 function stableOperation(document: PageDocument, operation: EditorOperation): EditorOperationById {
@@ -195,10 +195,20 @@ function inverseOperation(before: PageDocument, after: PageDocument, operation: 
   if (node.type !== "element") return undefined;
   switch (forward.type) {
     case "itemList": return node.itemList ? [{ ...forward, value: structuredClone(node.itemList) }] : undefined;
-    case "itemListConversion": return [
-      { type: "remove", nodeId: node.id },
-      { type: "add", parentId: parentIdAt(before, operation.path), index: operation.path.at(-1)!, node: structuredClone(node) }
-    ];
+    case "itemListConversion": {
+      const parentPath = operation.path.slice(0, -1), parent = parentPath.length ? nodeAt(before, parentPath) : undefined;
+      if (!forward.enabled && node.tag === "div" && node.itemList && parent?.type === "element" && parent.interaction?.type === "carousel" &&
+          parent.interaction.binding.slideIds.length === 1 && parent.interaction.binding.slideIds[0] === node.id) {
+        return [
+          { type: "remove", nodeId: parent.id },
+          { type: "add", parentId: parentIdAt(before, parentPath), index: parentPath.at(-1)!, node: structuredClone(parent) }
+        ];
+      }
+      return [
+        { type: "remove", nodeId: node.id },
+        { type: "add", parentId: parentIdAt(before, operation.path), index: operation.path.at(-1)!, node: structuredClone(node) }
+      ];
+    }
     case "attribute": return [{ ...forward, value: String(node.attrs?.[forward.name] ?? "") }];
     case "booleanAttribute": return [{ ...forward, value: node.attrs?.[forward.name] === true }];
     case "formCompletionPage": return [{ ...forward, pageId: node.formCompletionPageId }];

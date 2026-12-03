@@ -8,7 +8,7 @@ import { DocumentValidationError, fail, identifier, isSafePublicLink, isSafePubl
 import { isIconName } from "./icons.js";
 import { parseEmbedDescriptor } from "./embeds.js";
 import { parseCarouselBinding } from "./carousel.js";
-import { parseItemList, projectItemLists } from "./item-list.js";
+import { CAROUSEL_ITEM_LIST_ROW_LIMITS, parseItemList, projectItemLists } from "./item-list.js";
 
 const tags = new Set("div section article header footer main nav aside h1 h2 h3 h4 h5 h6 p span a img picture source video ul ol li dl dt dd strong em b i small blockquote figure figcaption br hr time details summary form label input textarea select option button fieldset legend".split(" "));
 const voidTags = new Set(["img", "source", "br", "hr", "input"]);
@@ -73,6 +73,7 @@ function attributes(value: unknown, tag: ElementTag, path: string, asset = false
   }
   if (tag === "img" && asset && (Object.hasOwn(result, "src") || Object.hasOwn(result, "srcSet"))) fail(path, "img uses either URL sources or asset");
   if (tag === "img" && (!asset && typeof result.src !== "string" || typeof result.alt !== "string")) fail(path, asset ? "img requires alt" : "img requires src and alt");
+  if (tag === "source" && asset && Object.hasOwn(result, "srcSet")) fail(path, "source uses either URL source or asset");
   if (tag === "video" && asset && Object.hasOwn(result, "src")) fail(path, "video uses either URL source or asset");
   if (tag === "video" && ![result["aria-label"], result.title].some((label) => typeof label === "string" && !!label.trim())) fail(path, "video requires an accessible label");
   if (tag === "form" && typeof result.name !== "string") fail(path, "form requires name");
@@ -322,7 +323,8 @@ export function parseNode(raw: unknown, at: string, context: NodeContext, depth 
   if (tag === "option" && parent !== "select") fail(at, "option requires select parent");
   if (tag === "legend" && parent !== "fieldset") fail(at, "legend requires fieldset parent");
   if (tag === "summary" && parent !== "details") fail(at, "summary must be the first child of details");
-  if (node.asset !== undefined && tag !== "img" && tag !== "video") fail(`${at}.asset`, "only img or video can reference an asset");
+  if (tag === "source" && parent !== "picture") fail(at, "source requires a picture parent");
+  if (node.asset !== undefined && tag !== "img" && tag !== "video" && !(tag === "source" && parent === "picture")) fail(`${at}.asset`, "only img, video, or picture source can reference an asset");
   if (node.icon !== undefined && (tag !== "span" || !isIconName(node.icon))) fail(`${at}.icon`, "unsupported built-in icon");
   if (node.embed !== undefined && tag !== "div") fail(`${at}.embed`, "only div can contain a standard embed");
   let interaction: { interaction?: ElementInteraction } = {};
@@ -371,9 +373,23 @@ export function parseNode(raw: unknown, at: string, context: NodeContext, depth 
       }
     };
     collect(children);
-    const binding = parseCarouselBinding(carouselInput, nodes, path);
+    const binding = parseCarouselBinding(carouselInput, nodes, path, true);
     const direct = new Set(children.flatMap((child) => child.type === "element" && ["div", "article", "section"].includes(child.tag) ? [child.id] : []));
     if (binding.slideIds.some((id) => !direct.has(id))) fail(path, "carousel slides must be direct flow children");
+    const dataLists: ElementNode[] = [];
+    const collectDataLists = (input: readonly PageNode[]) => {
+      for (const child of input) if (child.type === "element") {
+        if (child.tag === "div" && child.itemList) dataLists.push(child);
+        collectDataLists(child.children);
+      }
+    };
+    collectDataLists(children);
+    if (dataLists.length) {
+      const marker = dataLists[0];
+      if (dataLists.length !== 1 || binding.slideIds.length !== 1 || binding.slideIds[0] !== marker?.id || !children.includes(marker!)) {
+        fail(path, "carousel static data must be its single direct slide binding");
+      }
+    }
     nodes.clear();
     collect(children.filter((child) => child.type !== "element" || !binding.slideIds.includes(child.id)));
     for (const id of [...(binding.previousIds ?? []), ...(binding.nextIds ?? []), ...(binding.playPauseIds ?? [])]) {
@@ -413,9 +429,16 @@ export function parseNode(raw: unknown, at: string, context: NodeContext, depth 
   if (interaction.interaction?.type === "loop-box" && !children.length) fail(`${at}.children`, "loop-box requires content");
   let itemList = {};
   if (node.itemList !== undefined) {
-    if (tag !== "ul" && tag !== "ol") fail(`${at}.itemList`, "static list requires ul or ol");
-    if (children.length !== 1 || children[0]?.type !== "element" || children[0].tag !== "li") fail(`${at}.children`, "static list requires one li template");
-    itemList = { itemList: parseItemList(node.itemList, `${at}.itemList`, children[0], tokens) };
+    const carouselList = tag === "div";
+    if (!carouselList && tag !== "ul" && tag !== "ol") fail(`${at}.itemList`, "static list requires ul, ol, or a carousel data div");
+    if (carouselList && ancestorInteraction !== "carousel") fail(`${at}.itemList`, "div static list is only supported as carousel data");
+    const templateTag = carouselList ? "div" : "li";
+    if (children.length !== 1 || children[0]?.type !== "element" || children[0].tag !== templateTag) fail(`${at}.children`, `static list requires one ${templateTag} template`);
+    const parsed = parseItemList(node.itemList, `${at}.itemList`, children[0], tokens);
+    if (carouselList && (parsed.rows.length < CAROUSEL_ITEM_LIST_ROW_LIMITS.min || parsed.rows.length > CAROUSEL_ITEM_LIST_ROW_LIMITS.max)) {
+      fail(`${at}.itemList.rows`, `carousel static list requires ${CAROUSEL_ITEM_LIST_ROW_LIMITS.min}-${CAROUSEL_ITEM_LIST_ROW_LIMITS.max} rows`);
+    }
+    itemList = { itemList: parsed };
     context.usage.itemLists = true;
   }
   return context.copy === false ? node as unknown as PageNode : { type: "element", id, ...name, tag, ...formCompletion, ...asset, ...icon, ...embed, ...interaction, ...itemList, ...attrs, ...style, children };

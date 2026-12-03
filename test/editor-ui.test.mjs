@@ -222,6 +222,60 @@ test("Parts の静的リストを表で編集・並べ替えし、下書きへ�
   } finally { await app.cleanup(); }
 });
 
+test("データ付きカルーセルは選択行を表示し、source列と行数制限を同じ表で編集する", async () => {
+  const carousel = (rows) => ({ schemaVersion: 1, siteId: "demo", pageId: "home", locale: "ja-JP", revision: 1, title: "カルーセル", tokens: {}, body: [{
+    type: "element", id: "carousel", tag: "div", interaction: { type: "carousel", binding: { slideIds: ["slides"], nextIds: ["next"], swipe: true } }, children: [
+      { type: "element", id: "slides", tag: "div", itemList: { fields: [
+        { id: "source", label: "幅別", kind: "image", binding: "source" },
+        { id: "photo", label: "画像", kind: "image", binding: "photo" },
+        { id: "title", label: "見出し", kind: "text", binding: "title" }
+      ], rows }, children: [{ type: "element", id: "slide", tag: "div", children: [
+        { type: "element", id: "picture", tag: "picture", children: [
+          { type: "element", id: "source", tag: "source", attrs: { srcSet: "/placeholder-wide.webp", media: "(min-width: 768px)" }, children: [] },
+          { type: "element", id: "photo", tag: "img", attrs: { src: "/placeholder.webp", alt: "" }, children: [] }
+        ] },
+        { type: "element", id: "title", tag: "h2", children: [{ type: "text", text: "見出し" }] }
+      ] }] },
+      { type: "element", id: "next", tag: "a", attrs: { href: "#carousel" }, children: [{ type: "text", text: "次" }] }
+    ]
+  }] });
+  const rows = [
+    { id: "first", values: { source: { src: "/first-wide.webp" }, photo: { src: "/first.webp", alt: "海" }, title: "一件目" } },
+    { id: "second", values: { source: null, photo: { src: "/second.webp", alt: "山" }, title: "二件目" } }
+  ];
+  const app = await setup({ document: carousel(rows) });
+  try {
+    const headings = () => [...canvasBody().querySelectorAll('h2[data-nw-node]')];
+    const rendered = headings().find((node) => node.textContent === "一件目");
+    assert.ok(rendered);
+    await clickCanvas(rendered.dataset.nwNode);
+    await click("2行目を選択");
+    assert.equal(document.querySelector('.e-item-list-heading [role="status"]').textContent, "2行目を選択中");
+    assert.equal(document.querySelector('input[aria-label="2行目 幅別 URL"]').value, "");
+    assert.equal(document.querySelector('input[aria-label="2行目 幅別 代替テキスト"]'), null);
+    assert.equal(document.querySelector('input[aria-label="2行目 画像 代替テキスト"]').value, "山");
+    const display = (node) => node.ownerDocument.defaultView.getComputedStyle(node.parentElement).display;
+    assert.equal(display(headings()[0]), "none");
+    assert.notEqual(display(headings()[1]), "none");
+    assert.equal([...document.querySelectorAll('button[aria-label$="行目を削除"]')].every((button) => button.disabled), true);
+    await click("1行目を選択");
+    assert.equal(document.querySelector('.e-item-list-heading [role="status"]').textContent, "1行目を選択中");
+    assert.notEqual(display(headings()[0]), "none");
+    assert.equal(display(headings()[1]), "none");
+  } finally { await app.cleanup(); }
+
+  const maximum = Array.from({ length: 64 }, (_, index) => ({ id: `row-${index}`, values: {
+    source: null, photo: { src: `/photo-${index}.webp`, alt: `${index}` }, title: `${index}`
+  } }));
+  const full = await setup({ document: carousel(maximum) });
+  try {
+    const rendered = [...canvasBody().querySelectorAll('[data-nw-node]')].find((node) => node.textContent === "0");
+    assert.ok(rendered);
+    await clickCanvas(rendered.dataset.nwNode);
+    assert.equal(button("行を追加").disabled, true);
+  } finally { await full.cleanup(); }
+});
+
 test("静的リストの背景画像・背景色・文字色を表示・編集・クリアできる", async () => {
   const styledList = {
     schemaVersion: 1, siteId: "demo", pageId: "home", locale: "ja-JP", revision: 1, title: "色付きカード",

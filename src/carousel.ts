@@ -26,17 +26,21 @@ export function remapCarouselBinding(binding: CarouselBinding, rename: (id: stri
     ...(binding.playPauseIds && { playPauseIds: binding.playPauseIds.map(rename) }) };
 }
 
-export function parseCarouselBinding(input: unknown, nodes: ReadonlyMap<string, ElementNode> | undefined, path: string): CarouselBinding {
+export function parseCarouselBinding(input: unknown, nodes: ReadonlyMap<string, ElementNode> | undefined, path: string, allowStaticList = false): CarouselBinding {
   const source = record(input, path);
   keys(source, ["slideIds", "previousIds", "nextIds", "playPauseIds", "autoplayMs", "fadeMs", "initiallyPlaying", "loop", "swipe"], path);
   const readIds = (value: unknown, name: "slideIds" | "previousIds" | "nextIds" | "playPauseIds", required: boolean, limit: number) => {
     const at = `${path}.${name}`;
-    if (!Array.isArray(value) || required && value.length < 2 || value.length > limit) fail(at, "invalid carousel bindings");
+    if (!Array.isArray(value) || required && value.length < (allowStaticList ? 1 : 2) || value.length > limit) fail(at, "invalid carousel bindings");
     const ids = value.map((id, index) => identifier(id, `${at}[${index}]`));
     if (new Set(ids).size !== ids.length || nodes && ids.some((id) => !nodes.has(id))) fail(at, "unknown or duplicate carousel binding");
     return ids;
   };
   const slideIds = readIds(source.slideIds, "slideIds", true, CAROUSEL_SLIDE_LIMIT);
+  if (slideIds.length === 1 && nodes) {
+    const list = nodes.get(slideIds[0]!);
+    if (list?.tag !== "div" || !list.itemList) fail(`${path}.slideIds`, "a single carousel binding requires a static list");
+  }
   const previousIds = source.previousIds === undefined ? [] : readIds(source.previousIds, "previousIds", false, CAROUSEL_CONTROL_LIMIT);
   const nextIds = source.nextIds === undefined ? [] : readIds(source.nextIds, "nextIds", false, CAROUSEL_CONTROL_LIMIT);
   const playPauseIds = source.playPauseIds === undefined ? [] : readIds(source.playPauseIds, "playPauseIds", false, CAROUSEL_CONTROL_LIMIT);

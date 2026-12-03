@@ -131,7 +131,7 @@ const preconditions = obj({ parentId: nullable(id), oldValue: nullable(either({ 
 const node = { $ref: "#/$defs/pageNode" };
 const documentStyle = { $ref: "#/$defs/nodeStyle" };
 const itemListImage = either(obj({ asset, alt: { type: "string", maxLength: ITEM_LIST_LIMITS.altLength } }), obj({ src: text, alt: { type: "string", maxLength: ITEM_LIST_LIMITS.altLength } }));
-const itemListValue = nullable(either(text, itemListImage, obj({ asset }), obj({ token: id })));
+const itemListValue = nullable(either(text, itemListImage, obj({ asset }), obj({ src: text }), obj({ token: id })));
 const itemListSchema = obj({
   fields: list(obj({ id, label: { type: "string", minLength: 1, maxLength: ITEM_LIST_LIMITS.labelLength }, kind: valuesOf(["text", "image", "link", "backgroundImage", "backgroundColor", "color"]) }, { binding: id, omitWhenEmpty: { const: true } }), 1, ITEM_LIST_LIMITS.fields),
   rows: list(obj({ id, values: { type: "object", additionalProperties: itemListValue } }), 0, ITEM_LIST_LIMITS.rows)
@@ -195,7 +195,7 @@ const applyInputSchema = (nameField: { name?: JsonSchema }, cmsBindings = false)
         ...nameField, style: documentStyle, attrs: { type: "object", additionalProperties: primitive, propertyNames: valuesOf(elementAttributeNames) }, asset, icon: valuesOf(iconCatalog.map(({ name }) => name)),
         formCompletionPageId: id, itemList: itemListSchema, embed: obj({ provider: text, title: text }, { source: text }),
         interaction: either(obj({ type: constant("video-toggle") }), obj({ type: constant("loop-box"), speed: number, pauseOnHover: bool }),
-          obj({ type: constant("carousel"), binding: obj({ slideIds: list(id, 2, CAROUSEL_SLIDE_LIMIT) }, {
+          obj({ type: constant("carousel"), binding: obj({ slideIds: list(id, 1, CAROUSEL_SLIDE_LIMIT) }, {
             previousIds: list(id, 0, CAROUSEL_CONTROL_LIMIT), nextIds: list(id, 0, CAROUSEL_CONTROL_LIMIT), playPauseIds: list(id, 0, CAROUSEL_CONTROL_LIMIT),
             autoplayMs: { type: "integer", minimum: 1000, maximum: 60000 }, fadeMs: { type: "integer", minimum: 0, maximum: 3000 },
             initiallyPlaying: bool, loop: bool, swipe: bool
@@ -319,7 +319,7 @@ const dictionary = (check: Check, checkKey?: Check): Check => (value, path) => {
 const checkInteraction: Check = (value, path) => {
   const source = record(value, path);
   if (source.type === "video-toggle") shape(value, path, { type: oneOf(["video-toggle"]) });
-  else if (source.type === "carousel") shape(value, path, { type: oneOf(["carousel"]), binding: (value, path) => { parseCarouselBinding(value, undefined, path); } });
+  else if (source.type === "carousel") shape(value, path, { type: oneOf(["carousel"]), binding: (value, path) => { parseCarouselBinding(value, undefined, path, true); } });
   else shape(value, path, { type: oneOf(["loop-box"]), speed: finite, pauseOnHover: boolean });
 };
 const checkItemList: Check = (value, path) => { parseItemList(value, path); };

@@ -2056,6 +2056,21 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   const projectedCanvas = cmsCanvas?.document ?? canvas?.document;
   const staticCanvas = useMemo(() => projectedCanvas ? projectItemLists(projectedCanvas) : undefined, [projectedCanvas]);
   const renderedCanvas = staticCanvas?.document, staticOrigins = staticCanvas?.origins ?? new Map(), canvasOrigins = canvas?.origins ?? noOrigins;
+  const carouselEditCss = useMemo(() => {
+    if (!staticCanvas || preview || historyMode || motion) return "";
+    const { document: rendered, origins } = staticCanvas;
+    const selected = selectedCanvasNode ? origins.get(selectedCanvasNode) : undefined;
+    const hiddenSlides = walkNodes(rendered).flatMap(({ node }) => {
+      if (node.type !== "element" || node.interaction?.type !== "carousel") return [];
+      const slides = node.interaction.binding.slideIds, first = slides[0];
+      const list = first && origins.get(first);
+      if (!list) return [];
+      const active = selected?.listId === list.listId ? slides.find((id) => origins.get(id)?.rowId === selected.rowId) ?? first : first;
+      return slides.filter((id) => id !== active);
+    });
+    const selectors = hiddenSlides.map((id) => `[data-nw-node="${id}"]`);
+    return selectors.length ? `${selectors.join(",")}{display:none!important}` : "";
+  }, [staticCanvas, preview, historyMode, motion, selectedCanvasNode]);
   const finishCanvasMeasurement = useCallback(() => {
     const pending = pendingMeasurement.current;
     if (!pending || pending.signal.aborted || pending.target !== canvasTarget) return;
@@ -2692,6 +2707,12 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     const common = structureUnavailable ?? (multiSelection ? "カードまたは静的リストを1つだけ選択してください。" : undefined)
       ?? (listNode?.type !== "element" ? "カードまたは静的リストを選択してください。" : undefined);
     if (common || listNode?.type !== "element") return common;
+    if (enabled && listPath && document && listPath.length > 1) {
+      const parent = nodeAt(document, listPath.slice(0, -1));
+      if (parent.type === "element" && parent.interaction?.type === "carousel" && parent.interaction.binding.slideIds.includes(listNode.id)) {
+        return "カルーセルの一部だけは静的リストに変換できません。データ付きカルーセルは共通スライドと2〜64行のデータで設定してください。";
+      }
+    }
     try { convertItemListNode(listNode, enabled); return undefined; }
     catch (error) { return message(error); }
   };
@@ -2873,7 +2894,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
 {document && session && shown && renderedCanvas && localizationReady ? <div className="e-canvas-spacer" data-scale={canvasScale.toFixed(3)} data-viewport-height={canvasHeight} style={{ width: width * canvasScale, height: canvasHeight * canvasScale }}><div className="e-canvas-scaled" style={{ width, transform: `scale(${canvasScale})`, transformOrigin: "0 0" }}><Canvas pageKey={documentKey} document={shown} revealNode={canvasReveal?.target === documentKey ? canvasReveal : null} rendered={renderedCanvas} {...(canvasPresentation ? { presentation: canvasPresentation } : {})} origins={canvasOrigins} cmsOrigins={cmsCanvas?.origins} openInstance={openInstance} blocks={canvasBlocks} {...(externalFramePolicy ? { externalFramePolicy } : {})} {...(blankEmbeds ? { blankEmbeds } : {})} {...(xPostFrameUrl ? { xPostFrameUrl } : {})} width={width} height={canvasHeight} breakpoint={tier} selection={targetMode ? null : historyMode ? null : selection} {...(!historyMode && canvasSelectedNodeId ? { selectedNodeId: canvasSelectedNodeId } : {})} {...(!historyMode && selectedNodeIds.length > 1 ? { selectedNodeIds } : {})} slot={historyMode ? null : slotName} select={selectCanvas} canEditNode={canEditCanvasNode} dragItem={dragItem} drop={dropAt} pending={pending} editText={editCanvasText} startTextEdit={startTextEdit} onShortcut={onShortcut} resize={(path, width, height) => ![width, height].every((value) => Number.isFinite(value) && value >= 1 && value <= 10000) ? "幅と高さは1〜10000pxで指定してください。" : writeStyle(path, { width: Math.round(width), height: Math.round(height) })}
         openContextMenu={setLayerMenu} spacing={{ allowed: spacingAllowed, commit: (path, property, value) => writeStyle(path, { [property]: value }) }}
         reportError={setNotice} editable={!editBlocked && !hasInput} structureEditable={!editBlocked && !hasInput && !targetMode && !modal} locks={locks} preview={preview || historyMode} baseVersion={masterId && library ? library.version : session.version} {...(historyMode && versions.viewing ? { historyRevision: versions.viewing.entry } : {})} mode={historyMode ? "history" : preview ? "preview" : "edit"} {...(canvasPreview ? { previewComponent: canvasPreview } : {})} assets={resolvedAssets.map} replay={`${replay}-${preview}`} viewportHeight={canvasReferenceHeight} bottomInset={Math.ceil(stageSize.bottomInset / canvasScale)} siteOrigin={site?.domains[0]} onReady={measurePerformance && !blocked && !siteWorkBlocked ? finishCanvasMeasurement : undefined}
-        presentationRuntime={(preview || motion) && !historyMode} motionCss={canvasCss(renderedCanvas, { forceState: !preview && !historyMode && styleState !== "normal" && node && node.type !== "text" ? { nodeId: node.id, state: styleState } : undefined, motion: (preview || motion) && !historyMode ? "play" : "paused" })} /></div>{(["left", "right"] as const).map((side) => <ViewportEdgeHandle key={side} side={side} width={width} scale={canvasScale} disabled={historyMode} onWidthChange={(value) => { setWidth(value); setWidthField(String(value)); }} />)}</div> : <p className="e-empty">{localization.supported && !localizationReady ? "" : "サイトとページを選ぶと、ここにプレビューを表示します。"}</p>}</div></section>} right={<aside className="e-rail e-right" aria-label="インスペクタ" hidden={!rightPanelOpen || preview}>
+        presentationRuntime={(preview || motion) && !historyMode} motionCss={canvasCss(renderedCanvas, { forceState: !preview && !historyMode && styleState !== "normal" && node && node.type !== "text" ? { nodeId: node.id, state: styleState } : undefined, motion: (preview || motion) && !historyMode ? "play" : "paused" }) + carouselEditCss} /></div>{(["left", "right"] as const).map((side) => <ViewportEdgeHandle key={side} side={side} width={width} scale={canvasScale} disabled={historyMode} onWidthChange={(value) => { setWidth(value); setWidthField(String(value)); }} />)}</div> : <p className="e-empty">{localization.supported && !localizationReady ? "" : "サイトとページを選ぶと、ここにプレビューを表示します。"}</p>}</div></section>} right={<aside className="e-rail e-right" aria-label="インスペクタ" hidden={!rightPanelOpen || preview}>
       <div className="e-inspector-actions" role="toolbar" aria-label="編集操作"><WorkspaceScaleSelect scale={scaleMode} fitPercent={Math.round(fitScale * 100)} disabled={!!shortcutUnavailable} onScale={changeScale} />
       {localization.site && selectedLocale && <LanguageSelector config={localization.site.config} locale={selectedLocale} disabled={blocked} select={selectLocale} />}
       <SaveStatus {...status} retry={() => void save()} compare={() => setConflictView((value) => value + 1)} reload={() => void reloadLibrary()} retryDisabled={siteWorkBlocked || blocked || hasInput || historyMode || !localizationReady} compareDisabled={targetMode || !!busy || hasInput || historyMode || !localizationReady}
