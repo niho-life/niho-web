@@ -1077,7 +1077,15 @@ testWithD1("published page permits only approved embeds and serves NIHO connecti
   tagDom.window.dispatchEvent(new tagDom.window.Event("load"));
   await new Promise((resolve) => tagDom.window.setTimeout(resolve, 10));
   assert.equal(gtagScripts().length, 1, "a second load event does not add gtag.js again");
-  assert.deepEqual([...tagDom.window.dataLayer].filter((entry) => entry[0] === "config").map((entry) => entry[1]), [measurementId]);
+  const commands = [...tagDom.window.dataLayer].map((entry) => [...entry]);
+  assert.deepEqual(commands.map(([command]) => command), ["consent", "set", "js", "config"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(commands[0])), ["consent", "default", {
+    ad_storage: "denied", ad_user_data: "denied", ad_personalization: "denied"
+  }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(commands[1])), ["set", {
+    allow_google_signals: false, allow_ad_personalization_signals: false
+  }]);
+  assert.equal(commands[3][1], measurementId);
   tagDom.window.close();
   const resolved = await publicFetch(resolvePath);
   assert.equal(resolved.headers.get("Cache-Control"), "no-store");
@@ -1096,8 +1104,9 @@ testWithD1("published page permits only approved embeds and serves NIHO connecti
   const dom = new JSDOM(html, { url: PUBLIC_ORIGIN + publicPath + "?ignored=1", runScripts: "outside-only" });
   t.after(() => dom.window.close());
   dom.window.eval(analyticsScript);
-  assert.equal(dom.window.dataLayer.filter((event) => event[0] === "config").length, 1);
-  assert.equal(dom.window.dataLayer[1][2].page_location, PUBLIC_ORIGIN + publicPath);
+  const config = dom.window.dataLayer.filter((event) => event[0] === "config");
+  assert.equal(config.length, 1);
+  assert.equal(config[0][2].page_location, PUBLIC_ORIGIN + publicPath);
   dom.window.fetch = (input) => {
     assert.equal(input, resolvePath);
     return publicFetch(input);

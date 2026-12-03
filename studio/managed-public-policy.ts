@@ -87,7 +87,10 @@ async function ga4PublicTag(measurementId: string | null) {
   if (!measurementId) return null;
   // 計測の設定は先に積み、gtag.js（約190KB）は最初の画面の表示を優先して load の後に読む。
   // gtag.js は読み込まれた時点で dataLayer に積んだ config を1回だけ処理し、page_view を1回送る。
-  const source = `window.dataLayer=window.dataLayer||[];function gtag(){window.dataLayer.push(arguments)}gtag("js",new Date());gtag("config","${measurementId}",{allow_google_signals:false,allow_ad_personalization_signals:false,page_location:location.origin+location.pathname});`
+  const source = `window.dataLayer=window.dataLayer||[];function gtag(){window.dataLayer.push(arguments)}`
+    + `gtag("consent","default",{ad_storage:"denied",ad_user_data:"denied",ad_personalization:"denied"});`
+    + `gtag("set",{allow_google_signals:false,allow_ad_personalization_signals:false});`
+    + `gtag("js",new Date());gtag("config","${measurementId}",{page_location:location.origin+location.pathname});`
     + `(function(){function l(){var s=document.createElement("script");s.async=true;s.src="${GOOGLE_TAG}/gtag/js?id=${measurementId}";document.head.appendChild(s)}`
     + `if(document.readyState==="complete")setTimeout(l,0);else window.addEventListener("load",function(){setTimeout(l,0)},{once:true})})();`;
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source));
