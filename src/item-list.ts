@@ -126,6 +126,8 @@ function applyValues(root: ElementNode, list: ItemList, row: ItemList["rows"][nu
       if (typeof value === "string" && value) target.attrs.href = value; else delete target.attrs.href;
       if (!Object.keys(target.attrs).length) delete target.attrs;
     } else {
+      const picture = [...targets.values()].find((node) => node.tag === "picture" && node.children.includes(target));
+      if (picture) picture.children = picture.children.filter((child) => child.type !== "element" || child.tag !== "source");
       target.attrs ??= {};
       delete target.attrs.srcSet;
       if (value && typeof value === "object" && "asset" in value) { target.asset = { ...value.asset }; delete target.attrs.src; target.attrs.alt = value.alt; }

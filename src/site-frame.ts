@@ -101,9 +101,11 @@ function withPrefix(nodes: readonly PageNode[], prefix: string, pageHtmlIds: Rea
     if (node.type === "component") return { ...node, id: prefix + node.id };
     if (node.type !== "element") return node;
     const children = withPrefix(node.children, prefix, pageHtmlIds);
-    if (node.attrs?.id === undefined || !pageHtmlIds.has(String(node.attrs.id))) return { ...node, id: prefix + node.id, children };
-    const { id: _htmlId, ...attrs } = node.attrs, { attrs: _attrs, ...rest } = node;
-    return { ...rest, id: prefix + node.id, ...(Object.keys(attrs).length ? { attrs } : {}), children };
+    const itemList = node.itemList ? { ...node.itemList, fields: node.itemList.fields.map((field) => field.binding ? { ...field, binding: prefix + field.binding } : field) } : undefined;
+    const copy = { ...node, id: prefix + node.id, children, ...(itemList ? { itemList } : {}) };
+    if (copy.attrs?.id === undefined || !pageHtmlIds.has(String(copy.attrs.id))) return copy;
+    const { id: _htmlId, ...attrs } = copy.attrs, { attrs: _attrs, ...rest } = copy;
+    return Object.keys(attrs).length ? { ...rest, attrs } : rest;
   });
 }
 function uniqueNodeId(used: Set<string>, requested: string): string {

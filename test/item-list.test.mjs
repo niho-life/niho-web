@@ -54,6 +54,17 @@ test("renderer and asset collection use projected row values", () => {
   assert.doesNotMatch(html, /itemList/u);
 });
 
+test("a row image replaces every source in a template picture", () => {
+  const input = page(), template = input.body[0].children[0], image = template.children[0];
+  template.children[0] = { type: "element", tag: "picture", id: "card-picture", children: [
+    { type: "element", tag: "source", id: "card-source", attrs: { srcSet: "/wide.webp", media: "(min-width: 768px)" }, children: [] }, image
+  ] };
+  const html = renderPageToHtml(parsePageDocument(input), {}, { assets: { "uploads:first": { src: "/resolved-first.webp" } } });
+  const document = new JSDOM(html).window.document;
+  assert.deepEqual([...document.querySelectorAll("picture img")].map((img) => img.getAttribute("src")), ["/resolved-first.webp", "/second.webp"]);
+  assert.equal(document.querySelector("picture source"), null);
+});
+
 test("static list validation rejects unsafe or foreign repeated structures", () => {
   const base = page(), list = base.body[0];
   const invalid = (change, pattern) => assert.throws(() => parsePageDocument({ ...base, body: [{ ...list, ...change }] }), (error) => error instanceof DocumentValidationError && pattern.test(error.message));

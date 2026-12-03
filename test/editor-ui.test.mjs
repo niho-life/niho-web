@@ -128,7 +128,12 @@ test("Parts の静的リストを表で編集・並べ替えし、下書きへ�
     assert.equal(document.querySelector('.e-inspector-tabs [role="tab"][aria-selected="true"]')?.textContent, "データ");
     assert.equal(document.querySelectorAll(".e-item-list-table tbody tr").length, 3);
     const firstTitle = document.querySelector('textarea[aria-label="1行目 タイトル"]');
+    const firstLink = document.querySelector('input[aria-label="1行目 リンク先"]');
+    await change(firstLink, "javascript:invalid");
+    assert.match(document.querySelector('.e-item-list-panel [role="alert"]').textContent, /変更を保存できませんでした/u);
+    assert.equal(firstLink.value, "/");
     await change(firstTitle, "更新した海辺");
+    assert.equal(document.querySelector('.e-item-list-panel [role="alert"]'), null);
     assert.match(canvasBody().textContent, /更新した海辺/u);
 
     await click("1行目を下へ");

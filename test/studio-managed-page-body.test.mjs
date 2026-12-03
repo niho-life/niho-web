@@ -88,6 +88,19 @@ test("managed publication expands static list rows before link, image policy and
   assert.equal(cards[0].querySelector("a").getAttribute("href"), "/sites/demo/guide");
   dom.window.close();
 });
+
+test("lists in a shared frame bind values through the prefixed template IDs", async () => {
+  const lists = element("frame-list", "ul", [element("frame-li", "li", [element("frame-label", "p", [text("見本テキスト")])])], { itemList: {
+    fields: [{ id: "label", label: "テキスト", kind: "text", binding: "frame-label" }],
+    rows: [{ id: "first", values: { label: "共通行1" } }, { id: "second", values: { label: "共通行2" } }]
+  } });
+  const framedStyles = parseSiteStylesWithFrame({ ...siteStyles, frame: { ja: { header: [element("frame-header", "header", [lists])], footer: [] } } });
+  const framed = composeSiteFrame(page("frame-list-host", [element("intro", "p", [text("固定ページ")])]), framedStyles.frame);
+  const output = await publish(framed, { siteStyles: framedStyles });
+  assert.match(output.html, /共通行1/u);
+  assert.match(output.html, /共通行2/u);
+  assert.doesNotMatch(output.html, /見本テキスト/u);
+});
 const publish = (document, extra = {}) => renderManagedPage({ document, policy, origin: ORIGIN, prefix: "", path: "/", alternatePath: "/", publicPath: "/",
   siteName: "Body test", embeds, assets: assetManifest, siteStyles, ...extra });
 /** 以前の枠の無いページの描画: 公開用の parser で読み直し、PageRenderer で描く。 */

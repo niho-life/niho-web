@@ -29,12 +29,17 @@ export function ItemListPanel({ node, path, disabled, apply, editTemplate, rowId
 }) {
   const source = node.itemList!;
   const [draft, setDraft] = useState<ItemList>(() => structuredClone(source));
+  const [failure, setFailure] = useState<string>();
   const [wide, setWide] = useState(false);
   const [newKind, setNewKind] = useState<ItemListField["kind"]>("text");
   const draggedRow = useRef<string | null>(null);
   useEffect(() => setDraft(structuredClone(source)), [node.id, source]);
   const targets = useMemo(() => templateTargets(node.children[0] as ElementNode), [node.children]);
-  const commit = (next = draft) => apply({ type: "itemList", path, value: next });
+  const commit = (next = draft) => {
+    const error = apply({ type: "itemList", path, value: next });
+    setFailure(error);
+    if (error) setDraft(structuredClone(source));
+  };
   const update = (change: (next: ItemList) => void, immediate = false) => {
     const next = structuredClone(draft); change(next); setDraft(next); if (immediate) commit(next);
   };
@@ -56,6 +61,7 @@ export function ItemListPanel({ node, path, disabled, apply, editTemplate, rowId
   }, true);
 
   return <div className="e-item-list-panel" data-wide={wide || undefined}>
+    {failure && <p className="e-notice" role="alert">変更を保存できませんでした。{failure}</p>}
     <div className="e-item-list-heading"><div><small>{draft.rows.length} 行 · {draft.fields.length} 列</small></div><button type="button" className="e-small" aria-pressed={wide} onClick={() => setWide(!wide)}>{wide ? "表を戻す" : "表を広げる"}</button><button type="button" className="e-small" disabled={disabled} onClick={editTemplate}>共通デザインを編集</button></div>
     <details><summary>列と共通デザインの結び付け</summary>
       <div className="e-item-list-actions"><select aria-label="追加する列の種類" value={newKind} disabled={disabled} onChange={(event) => setNewKind(event.target.value as ItemListField["kind"])}>
