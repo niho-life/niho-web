@@ -4,7 +4,7 @@ import { useId, useMemo, useState, type KeyboardEvent, type ReactNode } from "re
 import { AlignGrid, Collapse, ColorField, FontField, PercentField, Row, Segmented, SelectField, Stepper, Toggle, UnitField, fontChoices, weightChoices, type Align, type Choice, type Pending, type RowStatus } from "./editor-fields.js";
 import { nodeAt, walkNodes, type EditorOperation, type NodePath } from "./editor-model.js";
 import type { EditorBlockRegistry } from "./editor-types.js";
-import { colorParts, expandBox, resolveValue, tierName, tokenUsage, type EditorTier, type FieldState, type TierKey } from "./style-model.js";
+import { colorParts, editingWidthLabel, expandBox, resolveValue, tierName, tokenUsage, type EditorTier, type FieldState, type TierKey } from "./style-model.js";
 import { differsFromWider, nodeStyleValueAt, styleWriteOperations, textStyleValueAt, widerStyleValues } from "./style-cascade.js";
 import { MotionFields, type StyleState } from "./editor-style-motion.js";
 import { styleTokenKind, textStyleProperties } from "./style-values.js";
@@ -101,6 +101,7 @@ type Ui = {
 export function StyleInspector(props: StyleInspectorProps) {
   const { document, node, path, blocks, tiers, tier, apply, preview, pending, fieldKey, disabled, reason, notify } = props;
   const uid = useId();
+  const [overridesOnly, setOverridesOnly] = useState(false);
   const targets = props.targets?.length ? props.targets : [{ node, path }];
   const allowed = node.type === "component" ? blocks[node.block]?.styleProperties : undefined, slot = props.scope === "slot";
   const can = (property: StyleProperty | "textStyle" | "states" | "appear" | "hidden") => !(slot && ["textStyle", "states", "appear", "hidden"].includes(property))
@@ -158,10 +159,14 @@ export function StyleInspector(props: StyleInspectorProps) {
     const isMixed = properties.some(mixed);
     const source = from && styleLabel(from.textStyle), sourceLong = from && `テキストスタイル『${styleLabel(from.textStyle)}』から継承`;
     const inheritedOnly = states.every((entry) => entry.own === undefined) && !!from;
+    // 1つ上の段と値が違う場合だけ、この段の上書きとして示す。
+    const own = targets.some((target) => properties.some((property) => differsFromWider(document, target.node, tiers, tier, property)));
+    const specified = states.some((entry) => entry.own !== undefined || entry.inherited !== undefined);
+    const widthStatus = next && (own ? editingWidthLabel(next) + "とは異なる指定" : specified ? editingWidthLabel(next) + "と同じ指定" : undefined);
     return {
-      // この段の上書き（STUDIO と同じ）: 1つ上の段と値が違う欄。一番広い段には無い。
-      own: targets.some((target) => properties.some((property) => differsFromWider(document, target.node, tiers, tier, property))), lock: properties.map(lock).find(Boolean), mixed: isMixed,
+      own, lock: properties.map(lock).find(Boolean), mixed: isMixed,
       reset: () => report(resetToWider(properties)),
+      overridden: !isMixed ? widthStatus : undefined,
       inherited: !isMixed && inheritedOnly ? `継承: ${source}${valueLabel ? ` · ${valueLabel}` : ""}` : undefined,
       inheritedTitle: !isMixed && inheritedOnly ? `${sourceLong}${valueLabel ? `（${valueLabel}）` : ""}` : undefined,
       unsaved: targets.length === 1 && properties.some((property, at) => JSON.stringify(saved ? nodeStyleValueAt(saved, property, start) : undefined) !== JSON.stringify(states[at]!.own))
@@ -274,9 +279,15 @@ export function StyleInspector(props: StyleInspectorProps) {
   const motionVisible = !slot && (["states", "appear", "hidden", "translate", "rotate", "scale", "skew", "transformOrigin", "transitionDuration", "transitionDelay", "transitionTimingFunction"] as const).some(can);
   const show = (section: InspectorTab) => !props.tab || props.tab === section;
   const appearanceExtra = slot ? undefined : props.appearanceExtra;
-  return <div className="e-inspector" data-tone={tone}>
-    {normal && tiers.length > 1 && <p className="e-tierbar" role="status" title={`この幅で変えた値は、狭い幅で別の値を指定していない欄にも使います。${next ? `${tierName(next)} から上の見た目は変わりません。` : ""}`}>
-      <strong>{current.key === "base" ? `〜${next ? next.start - 1 : ""}px` : tierName(current)}</strong>{current.key !== "base" && current.label === `${current.start}px〜` && "（移行時の指定）"} を編集中</p>}
+  const hasWidthDetails = !!next || targets.some((target) => !!target.node.style?.textStyle);
+  return <div className="e-inspector" data-tone={tone} data-overrides-only={normal && next && overridesOnly ? true : undefined}>
+    {normal && tiers.length > 1 && <p className="e-tierbar" role="status" title="この幅で変えた値は、狭い幅で別の値を指定していない欄にも使います。">
+      <strong>{editingWidthLabel(current)}</strong> を編集中</p>}
+    {normal && hasWidthDetails && <details className="e-tier-details">
+      <summary>幅ごとの指定と継承</summary>
+      {next && <button type="button" className="e-small" aria-pressed={overridesOnly} onClick={() => setOverridesOnly((value) => !value)}>この幅で上書きした欄のみ</button>}
+      {next && <p className="e-help e-no-width-overrides" role="status">このパネルに上書きした欄はありません。</p>}
+    </details>}
     {normal && allowed && <p className="e-help">{slot ? "この領域で変更できる見た目だけを表示しています。" : "このブロックで変更できる見た目だけを表示しています。"}</p>}
     {show("text") && normal && textual && (can("textStyle") || textStyleProperties.some(can) || can("color") || can("textAlign")) && <section className="e-sec"><h3>テキスト</h3>
       {can("textStyle") && <Row caption="テキストスタイル" htmlFor={`${uid}-ts`} status={{ unsaved: targets.length === 1 && (saved?.style?.textStyle ?? "") !== (node.style?.textStyle ?? ""), lock: reason("style.textStyle"), mixed: mixedTextStyle }}>

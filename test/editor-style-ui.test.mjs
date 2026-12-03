@@ -311,15 +311,24 @@ test("the edited tier follows the shown width; a tablet override is marked, rese
     assert.equal(band(), "PC 1280px〜 を編集中");
     // PC で変えた値は、別の値を持たない狭い段にも効く。
     await change(input("幅", right()), "80%");
-    await showWidth(375); assert.equal(band(), "〜767px を編集中"); assert.equal(input("幅", right()).value, "80");
-    await showWidth(768); assert.equal(band(), "タブレット 768px〜 を編集中");
-    assert.ok(document.querySelector(".e-tier-note").textContent.includes("表示中: 768px（タブレット の段）"));
+    await showWidth(375); assert.equal(band(), "基本 〜767px を編集中"); assert.equal(input("幅", right()).value, "80");
+    await showWidth(768); assert.equal(band(), "タブレット 768〜1279px を編集中");
+    assert.equal(document.querySelector(".e-editing-width").textContent, "編集対象 タブレット 768〜1279px");
+    const details = right().querySelector(".e-tier-details");
+    await click(details.querySelector("summary"));
+    assert.equal(details.open, true);
+    assert.equal(field("幅", right()).querySelector(".e-hint").textContent, "PC 1280px〜と同じ指定");
     const direction = () => right().querySelector('[role="group"][aria-label="方向"]');
     assert.ok(!direction().closest(".e-row").classList.contains("e-own"));
     // タブレットで変えると、タブレットと同じ値だったスマホも変わる。PC には前の値を書いて保つ。
     await click(direction().querySelector('[aria-label="横"]'));
     const row = direction().closest(".e-row");
     assert.ok(row.classList.contains("e-own"), "PC と違う値はこの段の上書き"); assert.ok(row.textContent.includes("保存前"));
+    assert.equal(row.querySelector(".e-hint").textContent, "PC 1280px〜とは異なる指定");
+    const filter = button("この幅で上書きした欄のみ", right());
+    await click(filter);
+    assert.equal(filter.getAttribute("aria-pressed"), "true");
+    assert.ok(row.closest(".e-inspector").hasAttribute("data-overrides-only"));
     assert.equal(canvasNodeValue("hero", "--nw-Node-hero-base-flexDirection"), "row");
     assert.equal(canvasNodeValue("hero", "--nw-Node-hero-responsive-1280-flexDirection"), "column");
     // ⟲ で PC と同じ値に戻すと、元の指定に戻る。
@@ -328,7 +337,7 @@ test("the edited tier follows the shown width; a tablet override is marked, rese
     assert.equal(canvasNodeValue("hero", "--nw-Node-hero-base-flexDirection"), "column");
     await click(direction().querySelector('[aria-label="横"]'));
     // 選択を変えても、表示幅の段のまま。
-    await clickLayer("h1 · heading"); assert.equal(band(), "タブレット 768px〜 を編集中");
+    await clickLayer("h1 · heading"); assert.equal(band(), "タブレット 768〜1279px を編集中");
     await click(button("下書き保存"));
     const saved = app.calls.saves[0].document.body[0].style;
     assert.equal(saved.base.width, "80%"); assert.equal(saved.base.flexDirection, "row");
@@ -360,7 +369,7 @@ test("the tier band and explicit alignment controls keep viewport, axis, undo an
     // 段を選ぶ箱は無く、表示幅の段を細い帯で示す。
     assert.equal(right().querySelector(".e-tier-details"), null); assert.equal(right().querySelector('[aria-label="編集する幅"]'), null);
     assert.equal(band(), "PC 1280px〜 を編集中");
-    await showWidth(768); assert.equal(band(), "タブレット 768px〜 を編集中");
+    await showWidth(768); assert.equal(band(), "タブレット 768〜1279px を編集中");
 
     const placement = right().querySelector('[role="group"][aria-label="9点配置"]');
     assert.ok(!placement.closest(".e-row").classList.contains("e-own"), "PC と同じ値は上書きではない");
@@ -668,7 +677,7 @@ test("editing at the phone width keeps wider widths, is undone in one step and r
   const app = await setup();
   try {
     await clickLayer("section · hero"); await editorTab("ボックス"); await showWidth(375);
-    assert.equal(band(), "〜767px を編集中");
+    assert.equal(band(), "基本 〜767px を編集中");
     const direction = () => right().querySelector('[role="group"][aria-label="方向"]');
     await click(direction().querySelector('[aria-label="横"]'));
     // スマホだけが変わる。タブレット（768px〜）に前の値を書いて広い幅を保つ。
@@ -973,5 +982,28 @@ test("the site palette lists the colors this page uses most on top and folds tra
     const more = left().querySelector(".e-lib-idle");
     assert.equal(more.querySelector("summary").textContent, "その他の色（2）"); assert.equal(more.open, false);
     assert.deepEqual([...more.querySelectorAll(".e-lib-name")].map((node) => node.textContent).sort(), ["グレー #818181", "透明（白）"]);
+  } finally { await app.cleanup(); }
+});
+
+test("an imported tier is shown separately from the device preset and can reveal hidden layers", async () => {
+  const source = structuredClone(fixture);
+  source.body[0].style.responsive.push({ minWidth: 900, declarations: { width: "75%" } });
+  const heading = source.body[0].children.find((node) => node.id === "heading");
+  heading.style = { ...heading.style, hidden: [{ minWidth: 900, maxWidth: 1000 }] };
+  const app = await setup({ document: source });
+  try {
+    await showWidth(899);
+    assert.equal(document.querySelector(".e-editing-width").textContent, "編集対象 タブレット 768〜899px");
+    await showWidth(900);
+    assert.equal(document.querySelector(".e-editing-width").textContent, "編集対象 移行時の指定 900〜1279px");
+    assert.equal(button("タブレット 768px").getAttribute("aria-pressed"), "true");
+    await click(button("レイヤー"));
+    await click(button("この幅で非表示のみ"));
+    assert.equal(left().querySelector('[data-node-id="heading"] .e-layer-hidden').textContent, "この幅で非表示");
+    assert.equal(left().querySelector('[data-node-id="lead"]'), null);
+    assert.ok(left().querySelector('[data-node-id="hero"]'), "hidden nodes retain their parent in the tree");
+    await showWidth(1001);
+    assert.equal(left().querySelector('[data-node-id="heading"]'), null);
+    assert.match(left().textContent, /非表示に設定されたレイヤーはありません/);
   } finally { await app.cleanup(); }
 });

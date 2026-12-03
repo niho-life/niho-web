@@ -82,7 +82,9 @@ export function Row({ caption, htmlFor, hintId, status, group = false, extra, ch
     {extra}
     <span className="e-control">{children}</span>
     {status?.lock && <small className="e-help">ロック: {status.lock}</small>}
-    {short && <small className="e-hint" id={hint} title={long}><em aria-hidden="true">{short}</em><em className="e-vh">{long}</em></small>}
+    {short && <small className="e-hint" id={hint} title={long}>
+      {short === long ? short : <><em aria-hidden="true">{short}</em><em className="e-vh">{long}</em></>}
+    </small>}
   </>;
   const className = `e-field e-row${status?.own ? " e-own" : ""}`;
   return group ? <div className={className} role="group" aria-labelledby={captionId} aria-describedby={short ? hint : undefined}>{body}</div>
