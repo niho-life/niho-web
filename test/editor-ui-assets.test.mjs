@@ -393,6 +393,47 @@ test("shortcut matrix shares structure and history across parent, iframe and lay
   } finally { await app.cleanup(); }
 });
 
+test("copy leaves selected text to the browser, copies elements, and stays silent with no selection", async () => {
+  const app = await setup();
+  const command = { metaKey: true };
+  try {
+    assert.equal(await shortcut(canvasBody(), "c", command), false);
+    assert.equal(document.querySelector(".e-notice"), null);
+
+    await clickCanvas("heading");
+    for (const node of [document.querySelector(".e-crumb-site"), canvasNode("lead")]) {
+      const owner = node.ownerDocument;
+      const selection = owner.getSelection();
+      const range = owner.createRange();
+      range.selectNodeContents(node);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      try {
+        if (owner !== document) {
+          await clickCanvas("lead");
+          assert.equal(canvasNode("heading").draggable, true);
+        }
+        assert.equal(selection.toString(), node.textContent);
+        assert.equal(await shortcut(owner.body, "c", command, false), false);
+        assert.equal(document.querySelector(".e-notice"), null);
+      } finally { selection.removeAllRanges(); }
+    }
+
+    const lead = canvasNode("lead");
+    const owner = lead.ownerDocument;
+    // ブラウザーが Shift+クリックの途中で伸ばした文字選択を再現する。
+    const selection = owner.getSelection();
+    selection.selectAllChildren(lead);
+    await act(async () => lead.dispatchEvent(new owner.defaultView.MouseEvent("click", { bubbles: true, cancelable: true, shiftKey: true })));
+    await settle();
+    assert.equal(selection.toString(), "");
+    assert.ok(await shortcut(canvasBody(), "c", command));
+    assert.ok(await shortcut(canvasBody(), "v", command));
+    assert.equal(canvasNode("heading_copy1")?.textContent, canvasNode("heading").textContent);
+    assert.equal(canvasNode("lead_copy1")?.textContent, lead.textContent);
+  } finally { await app.cleanup(); }
+});
+
 test("box grouping confirms layout changes and stays undoable and redoable", async () => {
   const app = await setup();
   try {

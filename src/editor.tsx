@@ -588,6 +588,12 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
       }
       if (asElement(event.target)?.closest(".nw-resize-handle,.nw-spacing-handle") || editingId && asElement(event.target)?.closest("[contenteditable=true],.nw-text-toolbar")) return;
       event.preventDefault(); event.stopPropagation();
+      const textSelection = body.ownerDocument.getSelection();
+      if (textSelection?.toString()) {
+        // 通常のドラッグ選択を保ち、Shift+クリックで伸びた文字選択は要素の複数選択に譲る。
+        if (!event.shiftKey) return;
+        textSelection.removeAllRanges();
+      }
       const target = event.target as HTMLElement;
       const host = typeof target.closest === "function" ? target.closest<HTMLElement>("[data-nw-host-view]") : null;
       const element = host?.dataset.nwOwner === scope ? host : typeof target.closest === "function" ? target.closest<HTMLElement>(`[data-nw-owner="${scope}"][data-nw-node]`) : null;
@@ -1308,11 +1314,11 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     const result = applyGroupChange({ ...change.operation, allowLayoutChange: true });
     if (typeof result === "string") setNotice(result);
   }
-  function selectedClipboardFragment(): { clipboard: EditorNodeClipboard } | string {
+  function selectedClipboardFragment(): { clipboard: EditorNodeClipboard } | string | false {
+    const selected = new Set(selectedNodeIds.length ? selectedNodeIds : selectedId ? [selectedId] : []);
+    if (!selected.size) return false;
     const source = currentDocument();
     if (!source) return "ページを読み込んでからコピーしてください。";
-    const selected = new Set(selectedNodeIds.length ? selectedNodeIds : selectedId ? [selectedId] : []);
-    if (!selected.size) return "コピーする要素を選択してください。";
     const entries = walkNodes(source).filter(({ node: item }) => item.type !== "text" && selected.has(item.id));
     if (entries.length !== selected.size) return "選択した要素を確認できません。ページを再読み込みしてください。";
     for (const { path } of entries) {
@@ -1348,14 +1354,14 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   }
   function copySelection(): boolean | string {
     const result = selectedClipboardFragment();
-    if (typeof result === "string") return result;
+    if (!result || typeof result === "string") return result;
     storeClipboard(result.clipboard, true);
     setNotice("");
     return true;
   }
   function cutSelection(): boolean | string {
     const result = selectedClipboardFragment();
-    if (typeof result === "string") return result;
+    if (!result || typeof result === "string") return result;
     const removed = bulkStructural("remove");
     if (typeof removed === "string") return removed;
     if (removed) { storeClipboard(result.clipboard, false); setNotice("選択した要素をカットしました。"); }
