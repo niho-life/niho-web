@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { JSDOM } from "jsdom";
 import { dashboard, directory, entry, project } from "./project-view-fixtures.mjs";
+import { uiColor } from "../dist/ui-tokens.js";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://host.example.test" });
 for (const key of ["window", "document", "HTMLElement", "HTMLInputElement", "Element", "Event", "MouseEvent"]) globalThis[key] = dom.window[key];
@@ -396,7 +397,7 @@ test("dashboard draws with the shared white tokens that a host can override", as
   try {
     const css = [...document.querySelectorAll("style")].map((style) => style.textContent ?? "").join("\n");
     // トークンの定義は詳細度 0（:where）なので、ホストは :root や .nw-project-view で上書きできる（#159）
-    assert.ok(css.includes(":where(:root){") && css.includes("--nw-bg:#fff") && css.includes("--nw-border:rgba(34,34,34,.1)"));
+    assert.ok(css.includes(":where(:root){") && css.includes(`--nw-bg:${uiColor.bg}`) && css.includes(`--nw-border:${uiColor.border}`));
     assert.ok(css.includes(".nw-project-dashboard{padding:0;border-radius:0;background:var(--nw-bg)}"));
     // 帯は 1 段: 左にプロジェクト、中央にタブ、右にデザインエディタとホストの操作
     assert.ok(css.includes(".pv-project-bar{position:relative;z-index:2;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:16px;min-height:64px;padding:0 20px;background:var(--nw-bg);border-bottom:1px solid var(--nw-border)"));

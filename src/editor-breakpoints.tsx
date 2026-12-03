@@ -217,8 +217,8 @@ export function BreakpointSettingsDialog({ state, document, target, presentation
     catch (error) { setOperationMessage(error instanceof Error ? error.message : "段を削除できませんでした。"); }
   };
   const disabled = !state.editable || state.busy || state.conflict;
-  return <Dialog name="編集モード" dismiss={close}>
-    <div className="e-breakpoint-head"><div><h2>編集モード</h2><p>サイト全体のブレークポイントとプレビュー幅</p></div><button type="button" aria-label="編集モードを閉じる" autoFocus onClick={close}>閉じる</button></div>
+  return <Dialog name="ブレイクポイント設定" dismiss={close}>
+    <div className="e-breakpoint-head"><div><h2>ブレイクポイント設定</h2><p>サイト全体のブレークポイントとプレビュー幅</p></div><button type="button" aria-label="ブレイクポイント設定を閉じる" autoFocus onClick={close}>閉じる</button></div>
     {state.status === "loading" && <p role="status">設定を読み込んでいます…</p>}
     {state.status === "error" && <div className="e-breakpoint-conflict" role="alert"><p>{state.message ?? "設定を読み込めませんでした。"}</p><button type="button" onClick={state.reload}>設定を再試行</button></div>}
     {!state.editable && state.status === "ready" && <p className="e-help">このホストはサイト単位の保存に接続していないため、現在の値を読み取り専用で表示します。</p>}

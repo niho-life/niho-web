@@ -60,13 +60,22 @@ await Promise.all([
   })(),
   copyFile(join(studioDirectory, "public", "index.html"), join(publicOutput, "index.html")),
   (async () => {
-    const [html, googleLogo] = await Promise.all([
+    const [html, uiTokensCss, googleLogo, studioLogo] = await Promise.all([
       readFile(join(studioDirectory, "public", "sign-in.html"), "utf8"),
-      readFile(join(studioDirectory, "public", "google-logo.png"))
+      tokensCss(),
+      readFile(join(studioDirectory, "public", "google-logo.png")),
+      readFile(join(studioDirectory, "public", "studio-logo.svg"))
     ]);
-    const logoPlaceholder = "__GOOGLE_LOGO_PNG__";
-    if (!html.includes(logoPlaceholder)) throw new Error("Studio sign-in HTML is missing the Google logo placeholder");
-    await writeFile(join(publicOutput, "sign-in.html"), html.replace(logoPlaceholder, googleLogo.toString("base64")));
+    let page = html;
+    for (const [source, value] of [
+      ["/* __STUDIO_UI_TOKENS__ */", uiTokensCss.trim()],
+      ['src="./google-logo.png"', `src="data:image/png;base64,${googleLogo.toString("base64")}"`],
+      ['src="./studio-logo.svg"', `src="data:image/svg+xml;base64,${studioLogo.toString("base64")}"`]
+    ]) {
+      if (!page.includes(source)) throw new Error(`Studio sign-in HTML is missing ${source}`);
+      page = page.replace(source, value);
+    }
+    await writeFile(join(publicOutput, "sign-in.html"), page);
   })(),
   ...["favicon.svg", "studio-logo.svg"].map((name) =>
     copyFile(join(studioDirectory, "public", name), join(publicOutput, "assets", name))),

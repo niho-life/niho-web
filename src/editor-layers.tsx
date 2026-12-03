@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { elementTypeLabel, layerSearchMatches, projectLayers, visibleLayers, type LayerEntry, type LayerLabels } from "./layers.js";
+import { hiddenAt } from "./style-model.js";
 import type { PageDocument } from "./types.js";
 
 /** レイヤー行の図形。STUDIO のレイヤーパネルに合わせ、テキストは T、画像は左上を塗った四角、ボックスは四角、コンポーネント（配置した再利用部品）は紫のひし形。リストとセクションは niho-web の要素の種類を見分けるために加える。 */
@@ -37,6 +38,8 @@ export type LayerTreePanelProps = {
   selectedIds?: readonly string[];
   selectionVersion?: number;
   active?: boolean;
+  /** この幅で非表示に設定されたレイヤーへ絞り込めるようにする。 */
+  hiddenAtWidth?: number;
   disabled?: boolean;
   draggable?: boolean;
   canRename?: (entry: LayerEntry) => boolean;
@@ -64,7 +67,7 @@ function ancestors(byId: ReadonlyMap<string, LayerEntry>, id: string | null): st
 /** ID を正本にした、折りたたみ・keyboard・DnD 共通レイヤーツリー。 */
 export function LayerTreePanel({
   document, labels, rootLabel, selectedId, selectedIds = selectedId ? [selectedId] : [], selectionVersion,
-  active = true, disabled = false, draggable = false, canRename, rename, trailing, className, select,
+  active = true, hiddenAtWidth, disabled = false, draggable = false, canRename, rename, trailing, className, select,
   dragStart, dragEnd, dragOver, drop, contextMenu
 }: LayerTreePanelProps) {
   const entries = useMemo(() => projectLayers(document, labels), [document, labels]);
@@ -73,6 +76,7 @@ export function LayerTreePanel({
   const [expanded, setExpanded] = useState(() => new Set(ancestors(byId, selectedId)));
   const [focusId, setFocusId] = useState<string | null>(selectedId);
   const [query, setQuery] = useState(""), [searchCollapsed, setSearchCollapsed] = useState<Set<string>>(() => new Set());
+  const [hiddenOnly, setHiddenOnly] = useState(false);
   const [draft, setDraft] = useState<{ id: string; value: string; error?: string } | null>(null);
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [scrollTop, setScrollTop] = useState(0), [viewportHeight, setViewportHeight] = useState(initialViewportHeight);
@@ -81,24 +85,29 @@ export function LayerTreePanel({
   const anchorId = useRef<string | null>(selectedId);
   const pendingFocus = useRef<{ id: string | null } | null>(null);
   const hadRowFocus = useRef(false);
-  const lastRevealRequest = useRef<{ active: boolean; selectedId: string | null; selectionVersion: number | undefined; search: string; viewportHeight: number; revealed: boolean } | null>(null);
+  const lastRevealRequest = useRef<{ active: boolean; selectedId: string | null; selectionVersion: number | undefined; search: string; filterWidth: number | undefined; viewportHeight: number; revealed: boolean } | null>(null);
 
-  const search = query.trim();
-  const matches = useMemo(() => layerSearchMatches(entries, search), [entries, search]);
+  const search = query.trim(), filterWidth = hiddenOnly ? hiddenAtWidth : undefined;
+  const filtering = !!search || filterWidth !== undefined;
+  const matches = useMemo(() => {
+    const byName = layerSearchMatches(entries, search);
+    if (filterWidth === undefined) return byName;
+    return new Set(entries.filter((entry) => hiddenAt(entry.node, filterWidth) && (!search || byName.has(entry.id))).map(({ id }) => id));
+  }, [entries, search, filterWidth]);
   const { shown, searchParents } = useMemo(() => {
-    if (!search) return { shown: entries, searchParents: new Set<string>() };
+    if (!filtering) return { shown: entries, searchParents: new Set<string>() };
     const included = new Set(matches);
-    if (selectedId !== null) included.add(selectedId);
+    if (selectedId !== null && filterWidth === undefined) included.add(selectedId);
     const parents = new Set<string>();
     for (const id of included) {
       const parent = byId.get(id)?.parentId;
       if (parent != null) { included.add(parent); parents.add(parent); }
     }
     return { shown: entries.filter(({ id }) => included.has(id)), searchParents: parents };
-  }, [search, matches, selectedId, entries, byId]);
-  const isBranch = (entry: LayerEntry) => search ? searchParents.has(entry.id) : entry.hasChildren;
-  const open = useMemo(() => search ? new Set([...searchParents].filter((id) => !searchCollapsed.has(id))) : expanded,
-    [search, searchParents, searchCollapsed, expanded]);
+  }, [filtering, filterWidth, matches, selectedId, entries, byId]);
+  const isBranch = (entry: LayerEntry) => filtering ? searchParents.has(entry.id) : entry.hasChildren;
+  const open = useMemo(() => filtering ? new Set([...searchParents].filter((id) => !searchCollapsed.has(id))) : expanded,
+    [filtering, searchParents, searchCollapsed, expanded]);
   const visible = useMemo(() => visibleLayers(shown, open), [shown, open]);
   const order = useMemo(() => [null, ...visible.map(({ id }) => id)], [visible]);
   const indexes = useMemo(() => new Map(order.map((id, index) => [id, index])), [order]);
@@ -173,11 +182,12 @@ export function LayerTreePanel({
   useLayoutEffect(() => {
     const previous = lastRevealRequest.current;
     const sameRequest = previous && previous.active === active && previous.selectedId === selectedId
-      && previous.selectionVersion === selectionVersion && previous.search === search && previous.viewportHeight === viewportHeight;
+      && previous.selectionVersion === selectionVersion && previous.search === search && previous.filterWidth === filterWidth
+      && previous.viewportHeight === viewportHeight;
     if (sameRequest && (previous.revealed || selectedIndex === undefined)) return;
-    lastRevealRequest.current = { active, selectedId, selectionVersion, search, viewportHeight, revealed: selectedIndex !== undefined };
+    lastRevealRequest.current = { active, selectedId, selectionVersion, search, filterWidth, viewportHeight, revealed: selectedIndex !== undefined };
     if (selectedIndex !== undefined) reveal(selectedIndex);
-  }, [active, selectedId, selectedIndex, selectionVersion, search, height, viewportHeight]);
+  }, [active, selectedId, selectedIndex, selectionVersion, search, filterWidth, height, viewportHeight]);
 
   useLayoutEffect(() => {
     if (draft && renameId === null) setDraft(null);
@@ -217,7 +227,7 @@ export function LayerTreePanel({
       else next.delete(id);
       return next;
     };
-    if (search) setSearchCollapsed((current) => update(current, !value));
+    if (filtering) setSearchCollapsed((current) => update(current, !value));
     else setExpanded((current) => update(current, value));
   }
   function startRename(entry: LayerEntry) {
@@ -256,14 +266,21 @@ export function LayerTreePanel({
     else buttons.current.delete(id);
   }
   const selected = new Set(selectedIds);
+  const resetFilterView = () => {
+    setSearchCollapsed(new Set());
+    if (viewport.current) viewport.current.scrollTop = 0;
+    setScrollTop(0);
+  };
   return <>
     <label className="e-field e-layer-search"><span>レイヤーを検索</span><input type="search" value={query} onChange={(event) => {
       setQuery(event.target.value);
-      setSearchCollapsed(new Set());
-      if (viewport.current) viewport.current.scrollTop = 0;
-      setScrollTop(0);
+      resetFilterView();
     }} /></label>
-    {search && matches.size === 0 && <p className="e-help" role="status">一致したレイヤーはありません。</p>}
+    {hiddenAtWidth !== undefined && <button type="button" className="e-small e-layer-filter" aria-pressed={hiddenOnly} onClick={() => {
+      setHiddenOnly((previous) => !previous);
+      resetFilterView();
+    }}>この幅で非表示のみ</button>}
+    {filtering && matches.size === 0 && <p className="e-help" role="status">{search ? "一致したレイヤーはありません。" : "この幅で非表示に設定されたレイヤーはありません。"}</p>}
     <div ref={viewport} className="e-layer-list" role="tree" aria-label="ページのレイヤー" aria-multiselectable="true" style={{ minHeight: Math.min(height, rowHeight * 2) }}
       onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
       onFocus={(event) => { hadRowFocus.current = (event.target as HTMLElement).getAttribute("role") === "treeitem"; }}
