@@ -4,7 +4,7 @@ import { createBlankEmbedRegistry } from "../src/embeds.js";
 import { pageScope } from "../src/css.js";
 import { managedOrganizationJsonLd, managedVerificationTags, type ManagedLocalBusinessSeo, type ManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
 import type { SiteStyles } from "../src/site-styles.js";
-import { composeSiteFrame } from "../src/site-frame.js";
+import { composeSiteFrame, siteFramePageCss } from "../src/site-frame.js";
 import { projectItemLists } from "../src/item-list.js";
 import { renderPageHead, resolvePageMetadata, validatePagePath, type PageMetadata } from "../src/pages.js";
 import type { CmsPublicAsset, CmsReleaseSnapshot } from "../src/cms-v2.js";
@@ -26,7 +26,7 @@ import { localizeSiteLinks, localizedPathIdentity } from "./managed-locale-links
 import type { ManagedCmsStaticRoutes } from "./managed-cms-static.js";
 import { CMS_ROUTE_INPUTS, PAGE_ROUTE_INPUTS, PublicationCatalog, PublicationInputs, latestCmsContentModifiedAt, publicationPageKey, publicationPath,
   type ManagedBreadcrumbPages, type ManagedPageAlternate, type RouteReader } from "./managed-publication-inputs.js";
-import { presentationDisclosureCss, presentationOverlayCss, presentationResetCss, presentationRichTextCss } from "../src/presentation.js";
+import { presentationOverlayCss, presentationRichTextCss } from "../src/presentation.js";
 import { MANAGED_CURRENT_FONT_STYLESHEET_PATH, managedFontStylesheet, managedFontsForPage, managedFontText, usedFontFamilies } from "./managed-public-fonts.js";
 import { managedPreviewDocument, managedPreviewResource, type ManagedPreviewUrlRewrite } from "./managed-preview-urls.js";
 import type { EditorReleaseWarningCode } from "../src/editor-types.js";
@@ -330,7 +330,6 @@ export async function renderManagedPage(input: {
   const pageFonts = siteFonts ? managedFontsForPage(rendered, input.siteStyles, siteFonts) : { sources: [], inlineCss: "", external: false };
   const fontSources = pageFonts.sources;
   const fontStylesheet = siteFonts?.digest && pageFonts.external ? { digest: siteFonts.digest, css: siteFonts.css } : null;
-  const hasFrame = !!input.siteStyles?.frame?.[rendered.locale] && !rendered.meta?.withoutSiteFrame;
   const [{ renderManagedPageBody }, alternates, runtime] = await Promise.all([
     // 描画器は動的に読み、ページを描かない Worker の route では react-dom/server を読み込まない。
     import("../src/managed-page-body.js"),
@@ -355,7 +354,7 @@ export async function renderManagedPage(input: {
   const frameOverlayStyle = frameOverlays.length ? `<style>${presentationOverlayCss("[data-nw-frame]")}</style>` : "";
   // 編集画面のキャンバスと同じく body の余白は 0。枠のあるページは移行元と同じ reset で描く。
   const scope = `[data-nw-scope="${pageScope(rendered)}"]`;
-  const publicCss = "body{margin:0}" + (hasFrame ? presentationResetCss(scope) : presentationDisclosureCss(scope))
+  const publicCss = "body{margin:0}" + siteFramePageCss(rendered, input.siteStyles?.frame, scope)
     + presentationRichTextCss(scope, input.richTextNodeIds ?? []) + plan.css;
   // 外部の書体 CSS は本文の後で読み、最初の描画を止めない（swap の書体は届いた後に差し替わる）。
   // font-display:block の定義（アイコン）だけは head に書き、代替書体で合字の名前などが見えないようにする。

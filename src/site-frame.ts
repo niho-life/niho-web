@@ -1,7 +1,7 @@
 import { parsePageDocument } from "./document.js";
 import { publicRenderText } from "./render-text.js";
 import { managedBlockContracts } from "./managed-embed-block.js";
-import { SITE_PRESENTATION_LIMITS } from "./presentation.js";
+import { presentationDisclosureCss, presentationResetCss, SITE_PRESENTATION_LIMITS } from "./presentation.js";
 import { parseSiteFontFaces } from "./site-fonts.js";
 import { parseSiteStyles, type SiteFrame, type SiteFrameLocale, type SiteFrameOverlay, type SiteStyles } from "./site-styles.js";
 import { MAX_TEXT_STYLES, parseStyle, parseTextStyles, parseTokens } from "./style-values.js";
@@ -184,13 +184,21 @@ function ids(nodes: readonly PageNode[], result: string[] = []): string[] {
   return result;
 }
 
+function siteFrameForPage(document: Pick<PageDocument, "locale" | "meta">, frame: SiteFrame | undefined): SiteFrameLocale | undefined {
+  return document.meta?.withoutSiteFrame ? undefined : frame?.[document.locale];
+}
+
+/** Studio の編集と公開で、本文のブラウザ既定スタイルを揃える。 */
+export function siteFramePageCss(document: Pick<PageDocument, "locale" | "meta">, frame: SiteFrame | undefined, scope: string): string {
+  return siteFrameForPage(document, frame) ? presentationResetCss(scope) : presentationDisclosureCss(scope);
+}
+
 /**
  * 公開時に本文（CMS の結び付けを解決した後）を共通の枠で包む。その言語の枠が無ければ文書をそのまま返す。
  * 枠の節点の ID には接頭辞を付け、本文と重ならないようにする。tokens・textStyles は同名ならページを優先する。
  */
 export function composeSiteFrame(document: PageDocument, frame: SiteFrame | undefined): PageDocument {
-  if (document.meta?.withoutSiteFrame) return document;
-  const entry = frame?.[document.locale];
+  const entry = siteFrameForPage(document, frame);
   if (!entry) return document;
   const overlays = entry.overlays ?? [];
   const used = ids(document.body), pageIds = htmlIds(document.body);
