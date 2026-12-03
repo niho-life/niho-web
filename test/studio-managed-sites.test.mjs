@@ -2434,7 +2434,7 @@ testWithD1("selection publication releases only selected page drafts and its req
   await change({ action: "update", target: { siteId: site.siteId, pageId: first.pageId, locale: "ja" }, title: "First renamed", path: "/first-new" });
   await change({ action: "update", target: { siteId: site.siteId, pageId: second.pageId, locale: "en" }, title: "Second secret rename", path: "/english-secret" });
   await change({ action: "visibility", target: { siteId: site.siteId, pageId: hidden.pageId, locale: "ja" }, visibility: "private" });
-  const pending = await body(await admin("GET", "site.publication-changes"), 200);
+  let pending = await body(await admin("GET", "site.publication-changes"), 200);
   const selection = { scope: "selection", pages: [{ pageId: first.pageId, locale: "ja" }], shared: [] };
   assert.equal((await admin("POST", "site.publish", { expectedVersion: pending.version, scope: "selection", pages: [], shared: [] })).status, 400);
   assert.equal((await admin("POST", "site.publish", { expectedVersion: pending.version, scope: "selection", pages: [{ pageId: "missing", locale: "ja" }], shared: [] })).status, 422);
@@ -2509,6 +2509,16 @@ testWithD1("selection publication releases only selected page drafts and its req
   assert.equal(h.objects.get(fontArtifactKey), rootRelativeFontCss, "preview CSS rewriting never changes the stored artifact");
   h.objects.set(fontArtifactKey, storedFontCss);
   assert.deepEqual(pointer(), beforePreview);
+  const otherDraft = await body(await admin("GET", `pages.read/${second.pageId}?locale=en`), 200);
+  await body(await admin("PUT", `pages.save/${second.pageId}?locale=en`, { expectedVersion: otherDraft.version,
+    document: { ...otherDraft.document, title: "Unselected secret draft revised" } }), 200);
+  const afterOtherDraft = await h.fetch(firstPreview.headers.get("Location"), { headers: { Cookie: cookie } });
+  assert.equal(afterOtherDraft.status, 200, "another page's draft does not invalidate the immutable preview");
+  assert.equal(await afterOtherDraft.text(), previewHtml, "the preview still shows the exact prepared HTML");
+  assert.equal((await admin("POST", "site.publish", { expectedVersion: pending.version, ...selection })).status, 409,
+    "publishing still rejects the edition from before the draft update");
+  assert.deepEqual(pointer(), beforePreview, "a stale publication never switches the public pointer");
+  pending = await body(await admin("GET", "site.publication-changes"), 200);
   const expiring = await body(await admin("POST", "site.publication-preview", { expectedVersion: pending.version, ...selection }), 200);
   const expiringId = /\/publication\/selection\/([a-f0-9]{32})\//u.exec(expiring.url)[1];
   const expiringKey = `managed-sites/${site.siteId}/publication-previews/${expiringId}.json`;
@@ -2541,9 +2551,12 @@ testWithD1("selection publication releases only selected page drafts and its req
   const afterSecond = manifest();
   assert.equal(afterSecond.pages.find((page) => page.pageId === first.pageId)?.title, "First renamed", "publishing another page retains the published short title");
   assert.equal(afterSecond.pages.find((page) => page.pageId === second.pageId)?.title, "Second secret rename");
-  const stale = await h.fetch(firstPreview.headers.get("Location"), { headers: { Cookie: cookie } });
-  assert.equal(stale.status, 409);
-  assert.match(await stale.text(), /プレビューを作り直してください/u);
+  const retainedPreview = await h.fetch(firstPreview.headers.get("Location"), { headers: { Cookie: cookie } });
+  assert.equal(retainedPreview.status, 200, "a later publication also leaves the prepared preview available");
+  assert.equal(await retainedPreview.text(), previewHtml);
+  const retainedEnglish = await h.fetch(`https://draft.example.test${prefix}/en`, { headers: { Cookie: cookie } });
+  assert.equal(retainedEnglish.status, 200, "navigation keeps the old published page even after it moves");
+  assert.doesNotMatch(await retainedEnglish.text(), /Unselected secret/u);
   h.sqlite.prepare("UPDATE projects SET archived_at = unixepoch() WHERE id = ?").run(site.projectId);
   assert.equal((await h.fetch(firstPreview.headers.get("Location"), { headers: { Cookie: cookie } })).status, 404,
     "an archived project cannot serve a publication preview");

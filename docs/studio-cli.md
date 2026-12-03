@@ -193,7 +193,7 @@ niho-edit --studio --origin https://studio.example --site site-id page-change --
 
 `--selection <file|->` のファイルは `{ "pages": [{ "pageId": "about", "locale": "ja" }], "shared": [] }` の形です。`shared` は `changes` が返した共通変更 ID の配列です。ページと言語・共通変更を選び、選択していない変更は下書きに残します。空選択・重複・未知の対象・migration フラグとの混在は拒否します。
 
-`publish-preview` は同じ選択で公開内容を準備し、24時間有効な `url` と `expiresAt`・`affectedUrls`・`warnings` を返します。選択を省略すると全変更をプレビューします。公開版と公開履歴は変更しません。確認後は同じ `--selection` と `--expected-version` を `publish` に指定します。版が変わっていたら変更一覧を読み直し、プレビューを作り直します。
+`publish-preview` は同じ選択で公開内容を準備し、24時間有効な `url` と `expiresAt`・`affectedUrls`・`warnings` を返します。選択を省略すると全変更をプレビューします。公開版と公開履歴は変更しません。生成後に下書きや公開版が更新されても URL は生成時の内容を保持します。確認後は同じ `--selection` と `--expected-version` を `publish` に指定します。確定公開時に版が変わっていたら変更一覧を読み直し、プレビューを作り直します。
 
 `publish --changed`・`--site`・`--all` とページ ID の指定は撤去しました。指定すると `publish_scope_removed` を返します。`publish --migration-all` は取込（#492）の専用で、移行記録と noindex 検証 host があるサイトだけで使えます。取り込み済みの公開版をページごとに反映し、最後に CMS 静的 route と redirect を追加します。反映中は検証 host に一部ページが見えるため、全件完了と noindex を確認するまで切り替えません。
 
