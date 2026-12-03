@@ -136,6 +136,8 @@ type ComponentUsageEntry = {
   reach?: number;
   /** 部品 ID ごとのインスタンス数（入れ子の部品経由を含む）。 */
   components: Readonly<Record<string, number>>;
+  /** 現在の公開版の部品 ID ごとの配置数。 */
+  publishedComponents?: Readonly<Record<string, number>>;
 };
 ```
 
@@ -143,7 +145,7 @@ type ComponentUsageEntry = {
 - `saveLibrary` はページの下書き保存と同じく（自動保存のときは `trigger: "autosave"`）、`expectedVersion` の比較・revision の採番・409 の `{ status: "conflict" }` 変換をホストが原子的に行います。ホストは保存前に `parseComponentLibrary` で検証し、削除された部品をどの文書（下書き・公開版）も参照していないこと、各部品の version が減っていないことを確認してください。
 - `saveLibrary` が競合した後、エディターはスタッフの「部品を読み直す」で `readLibrary` を呼び直し、返ったライブラリと `version` を次の保存の基準にします。`readLibrary` は常に保存先の現在の内容と `version` を返してください（キャッシュした古い内容を返さない）。
 - 部品の未保存の変更は、ホストが渡した復元ストアがあればサイト単位で端末へ退避できます。復元するときは、退避した後に保存先で変わった部品を部品の `version` で見分けて復元しません（[保存・作業復元・版履歴の契約](save-history-contract.md#共通部品の退避)）。そのため、部品の内容を変える保存では `version` を上げてください（エディターは保存時に上げ、`rewriteComponentLinks` も上げます）。
-- `listUsage` は保存済みの下書きを対象にした使用状況です。ホストは各文書へ `componentUsage(document, library)` を使って集計できます。
+- `listUsage` は保存済みの下書きの使用状況を返します。公開版を取得できるホストは同じ文書行の `publishedComponents` に公開中の部品ごとの配置数も返せます。ホストは各文書へ対応する版のライブラリと `componentUsage(document, library)` を使って集計できます。
 - 部品の中の素材（`img` の `asset`・背景画像）と内部リンクは、ページの文書ではなくライブラリにあります。素材の使用状況・削除の可否には `componentAssetReferences(library)` を含めてください。ページのパス変更では `findComponentLinks` / `findInstanceLinks` を影響に含め、`rewriteComponentLinks`（変わった部品の version を上げる）と `rewriteInstanceLinks`（インスタンスのページごとのリンク先）で書き換えます（[ページ契約](page-contract.md)）。
 - インスタンスを含む下書きの保存（`saveDraft`）では、ホストはライブラリを渡して `parsePageDocument` で検証してください。
 - 公開確認の要求（`EditorReleaseRequest`）の `componentsVersion` は、確認時に表示していたライブラリの version です。ホストは差分を展開済みの文書で計算し、確認 token をページの version とライブラリの version の両方に結び付け、`release` 時にどちらかが変わっていれば 409 を返します。plan は要求と同じ `componentsVersion` を返してください。公開版には展開済みの文書を新しい revision で保存します。
@@ -151,7 +153,9 @@ type ComponentUsageEntry = {
 
 ### Studio 内サイトの版付きライブラリ
 
-Studio 内サイトは `site.styles` の共通版に任意の部品ライブラリを保存します。部品ライブラリは色や書体とは別の不変の blob で、既存の共通版の CAS・保持容量・サイト境界を使います。部品を一度も保存していない Site と以前の共通版にはライブラリ項目がありません。接続の不足で公開済みページを描けなくならないよう、管理サイトへの部品配置の有効化は、ページの読取・検証と公開時の展開まで揃った時点で行います。読取・保存と公開版の指定は [Studio CLI](studio-cli.md#studio-native-サイト共通スタイル) を参照してください。
+Studio 内サイトは `site.styles` の共通版に任意の部品ライブラリを保存します。部品ライブラリは色や書体とは別の不変の blob で、既存の共通版の CAS・保持容量・サイト境界を使います。部品を一度も保存していない Site と以前の共通版にはライブラリ項目がありません。ページは配置を保存し、編集画面とライブプレビューでは下書きの部品、公開では公開 manifest が指す共通版の部品を展開します。共通部品を公開したときは、変更した部品を利用する公開済みページが再描画されます。読取・保存と公開版の指定は [Studio CLI](studio-cli.md#studio-native-サイト共通スタイル) を参照してください。
+
+ページ単位の履歴表示と下書きへの復元は、現在の共通部品の定義と互換性のある版が対象です。部品を削除して古い版が開けなくなった場合は、履歴を残して編集画面に理由を表示します。
 
 ## 業務ブロックとの境界
 

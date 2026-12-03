@@ -2,7 +2,7 @@ import { assetKey } from "../src/assets.js";
 import type { CmsPageBindingRead, CmsPageBindingSource } from "../src/cms-page-bindings.js";
 import type { CmsPublicAsset, CmsReleaseSnapshot } from "../src/cms-v2.js";
 import type { ManagedLocalBusinessSeo } from "../src/managed-seo-settings.js";
-import type { SiteStyles } from "../src/site-styles.js";
+import type { SiteStylesVersion } from "../src/site-styles.js";
 import type { AssetReference } from "../src/types.js";
 import { MIGRATED_PROVIDER, isStudioAssetReference, studioAssetReferencesInUrls } from "./managed-assets.js";
 import { cmsRichTextNodes, decodeCmsReleaseRichText } from "./managed-cms-rich-text.js";
@@ -84,7 +84,7 @@ export type PublicationSources = {
   readonly slashlessRoot?: boolean;
   readonly siteName: string;
   readonly policy: ManagedPublicPolicy;
-  readonly styles?: { readonly version: string; readonly styles: SiteStyles };
+  readonly styles?: SiteStylesVersion;
   /** PUBLIC_IMAGE_RESIZING=cloudflare のときの Studio 画像 origin。 */
   readonly imageResizeOrigin?: string | undefined;
   /** Studio の素材の配信 origin（PUBLIC_SITES_ORIGIN）。本文などに URL で置いた、この Site の素材を引く。 */
@@ -230,6 +230,8 @@ export class PublicationInputs {
       case "business": return hash(sources.policy.seo.localBusiness ?? null);
       // 書体の定義は、ページが参照する family ごとに `fonts:<family>` として記録する。
       case "styles": return sources.styles ? hash({ ...sources.styles.styles, fonts: undefined }) : "";
+      case "component": return hash(sources.styles?.componentLibrary?.components.find(({ id }) => id === rest) ?? null);
+      case "component-tokens": return hash(sources.styles?.componentLibrary?.tokens ?? null);
       case "fonts": {
         const styles = sources.styles?.styles;
         const sheet = await managedFontStylesheet(styles, sources.policy.resourceOrigins);

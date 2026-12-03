@@ -12,7 +12,7 @@ import { MAX_PUBLICATION_HISTORY_PATHS, commitPublication, preparePublicationSql
 import { loadPublishedSiteManifest, sha256Text, type PublishedPage, type PublishedRoute, type PublishedSiteManifest } from "./published-site-manifest.js";
 import { editionPageKey, importConfirmedPages, readPublishedEdition, type PublishedEdition } from "./managed-edition.js";
 import { prepareManagedCmsStaticRoutes } from "./managed-cms-static.js";
-import { MAX_MANAGED_PAGE_BYTES, readPageSource, readPageSourceObject, storePageSource, type PageSourceRow } from "./managed-page-source.js";
+import { MAX_MANAGED_PAGE_BYTES, managedPageValidation, readPageSource, readPageSourceObject, storePageSource, type PageSourceRow } from "./managed-page-source.js";
 import { parsePageDocument, type PageDocument, type PageNode } from "../src/core.js";
 import { composeSiteFrame } from "../src/site-frame.js";
 import { uniqueAssetReferences } from "../src/assets.js";
@@ -35,12 +35,13 @@ import { emptyManagedPublicPolicy, MANAGED_EMBED_REF, managedBlockContracts, man
   type ManagedEmbedSample, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { parseManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
 import { MAX_MANAGED_SITE_REDIRECTS, parseManagedSiteRedirects, type ManagedSiteRedirect } from "../src/managed-site-redirects.js";
-import { managedSiteStylesAdapter, readManagedSiteStyles, siteStylesForPublication } from "./managed-site-styles.js";
+import { managedComponentUsage, managedSiteStylesAdapter, readManagedSiteStyles, siteStylesForPublication } from "./managed-site-styles.js";
 import { PublicationCatalog, PublicationInputs } from "./managed-publication-inputs.js";
 import { localizedPathIdentity } from "./managed-locale-links.js";
 import { validatePagePath } from "../src/pages.js";
 import { usedFontFamilies } from "./managed-public-fonts.js";
-import type { SiteStyles } from "../src/site-styles.js";
+import type { SiteStyles, SiteStylesVersion } from "../src/site-styles.js";
+import { componentUsage, resolvePageDocument } from "../src/components.js";
 
 type D1Meta = { readonly changes?: number };
 type D1Result<T> = { readonly results?: readonly T[]; readonly success: boolean; readonly meta?: D1Meta };
@@ -650,27 +651,34 @@ async function pageRevisionHistory(db: ManagedD1, row: ManagedPageRow, cursor?: 
     id: `rev-${entry.revision}`, revision: entry.revision,
     kind: entry.kind === "restore" ? "rollback" as const : entry.published_at === null ? "draft" as const : "publish" as const,
     createdAt: new Date((entry.published_at ?? entry.created_at) * 1000).toISOString(), actor: "スタッフ",
-    label: `版 ${entry.revision}`, snapshotAvailable: true
+    label: `版 ${entry.revision}`
   }));
   const hasMore = (result.results?.length ?? 0) > 50;
   const next = hasMore && entries.length ? `rev-${entries.at(-1)!.revision}` : undefined;
   return { entries, ...(next ? { next } : {}) };
 }
 
-async function pageRevision(db: ManagedD1, row: ManagedPageRow, id: string, store?: CmsStore, siteStyles?: import("../src/site-styles.js").SiteStyles) {
+async function pageRevision(db: ManagedD1, row: ManagedPageRow, id: string, store?: CmsStore, sharedVersion?: SiteStylesVersion) {
   const match = /^rev-([1-9]\d{0,8})$/u.exec(id);
   if (!match) return null;
   const version = await db.prepare(`SELECT site_id, page_id, locale, revision, document_json, document_key, document_digest FROM managed_page_versions
     WHERE site_id = ?1 AND page_id = ?2 AND locale = ?3 AND revision = ?4 LIMIT 1`)
     .bind(row.site_id, row.page_id, row.locale, Number(match[1])).first<PageSourceRow>();
   if (!version) return null;
-  const currentStyles = siteStyles ?? (store ? (await readManagedSiteStyles(store, row.site_id)).draft.styles : undefined);
-  const document = await readPageSource(store, version, currentStyles);
-  return { document };
+  const shared = sharedVersion ?? (store ? (await readManagedSiteStyles(store, row.site_id)).draft : undefined);
+  try {
+    return { document: await readPageSource(store, version, shared?.styles, shared?.componentLibrary) };
+  } catch (error) {
+    if (error instanceof DocumentValidationError) return { status: "incompatible" } as const;
+    throw error;
+  }
 }
 
 /** 保存したページにある埋め込みの種類だけを解決する。接続 URL は編集画面へ返さない。 */
-async function managedEmbedSamples(db: ManagedD1, row: ManagedPageRow, document: PageDocument, origin: string): Promise<Record<string, ManagedEmbedSample>> {
+async function managedEmbedSamples(db: ManagedD1, row: ManagedPageRow, document: PageDocument, origin: string, shared?: SiteStylesVersion): Promise<Record<string, ManagedEmbedSample>> {
+  if (shared?.componentLibrary && Object.keys(componentUsage(document, shared.componentLibrary)).length) {
+    document = resolvePageDocument(document, shared.componentLibrary, managedBlockContracts, shared.styles).document;
+  }
   const refs = new Set<string>();
   for (const { node } of walkNodes(document)) {
     if (node.type === "component" && node.block === "ManagedEmbed" &&
@@ -698,11 +706,11 @@ async function managedEmbedSamples(db: ManagedD1, row: ManagedPageRow, document:
 }
 
 async function snapshot(db: ManagedD1, row: ManagedPageRow, origin: string, store?: CmsStore): Promise<Record<string, unknown>> {
-  const siteStyles = store ? (await readManagedSiteStyles(store, row.site_id)).draft.styles : undefined;
-  const document = await readPageSource(store, row, siteStyles);
+  const shared = store ? (await readManagedSiteStyles(store, row.site_id)).draft : undefined;
+  const document = await readPageSource(store, row, shared?.styles, shared?.componentLibrary);
   const [pageReleases, embedSamples] = await Promise.all([
     releases(db, row),
-    managedEmbedSamples(db, row, document, origin).catch(() => ({}))
+    managedEmbedSamples(db, row, document, origin, shared).catch(() => ({}))
   ]);
   return { document, ...(row.bindings_json ? { cmsBindings: parseCmsPageBindings(JSON.parse(row.bindings_json), document) }
     : store && row.locale === row.cms_locale ? { cmsBindings: null } : {}),
@@ -784,10 +792,10 @@ async function cmsBindingPreview(request: Request, store: CmsStore, site: Site, 
   if (!body || !exactKeys(body, ["expectedVersion", "collectionId", "itemId", "revision", "document", "cmsBindings", ...(read ? ["previewId"] : [])])) return json({ error: "invalid_request" }, 400);
   if (body.expectedVersion !== row.current_version) return json({ status: "conflict" }, 409);
   let document: PageDocument, bindings: CmsPageBindingsDocument | null, key: string;
-  let siteStyles: import("../src/site-styles.js").SiteStyles;
+  let shared: SiteStylesVersion;
   try {
-    siteStyles = (await readManagedSiteStyles(store, row.site_id)).draft.styles;
-    document = parsePageDocument(body.document, managedBlockContracts, { siteStyles });
+    shared = (await readManagedSiteStyles(store, row.site_id)).draft;
+    document = parsePageDocument(body.document, managedBlockContracts, managedPageValidation(shared.styles, shared.componentLibrary));
     bindings = pageBindings(body.cmsBindings, document, row.path);
     key = cmsItemKey({ collectionId: cmsId(body.collectionId, "collectionId"), itemId: cmsId(body.itemId, "itemId") });
   } catch { return json({ error: "invalid_cms_bindings" }, 422); }
@@ -803,7 +811,7 @@ async function cmsBindingPreview(request: Request, store: CmsStore, site: Site, 
     previewItems = await cmsBindingPreviewItems(store, site, bindings, item);
   } catch { return json({ error: "invalid_cms_binding_values" }, 422); }
   const scope = await digest({ pageId: row.page_id, locale: row.locale, expectedVersion: row.current_version, schemaRevision: site.state.schema.schemaRevision,
-    itemRevisions: previewItems.map(({ collectionId, itemId, revision }) => ({ collectionId, itemId, revision })), document, bindings });
+    itemRevisions: previewItems.map(({ collectionId, itemId, revision }) => ({ collectionId, itemId, revision })), document, bindings, sharedVersion: shared.version });
   if (!read) {
     const previewId = await store.makeToken(site, "cms.read", "page-preview", { scope }, nowSeconds() + 300);
     return previewId ? json({ previewId }) : json({ error: "preview_unavailable" }, 409);
@@ -814,7 +822,7 @@ async function cmsBindingPreview(request: Request, store: CmsStore, site: Site, 
   let projected: PageDocument | null;
   try { projected = resolveCmsPageBindings(document, bindings, { schema: site.state.schema, items: previewItems }, {
     detail: { itemId: item.itemId }, listItemRevisions: [{ collectionId: item.collectionId, itemId: item.itemId, revision: item.revision }],
-    blocks: managedBlockContracts, page: { siteStyles }, richText: cmsRichTextProjection({ released: false }), richTextText: cmsRichTextText({ released: false })
+    blocks: managedBlockContracts, page: managedPageValidation(shared.styles, shared.componentLibrary), richText: cmsRichTextProjection({ released: false }), richTextText: cmsRichTextText({ released: false })
   }); }
   catch { return json({ error: "invalid_cms_binding_values" }, 422); }
   if (!projected || !await store.consumePreview(site, body.previewId, "page-preview")) return json({ error: "not_found" }, 404);
@@ -839,10 +847,10 @@ async function saveDraft(request: Request, actor: ManagedActor, row: ManagedPage
   const body = await readJson(request, actor, MAX_EDITOR_BODY);
   if (!body || !exactKeys(body, ["expectedVersion", "document", ...(Object.hasOwn(body, "cmsBindings") ? ["cmsBindings"] : [])]) || typeof body.expectedVersion !== "string") return json({ error: "invalid_request" }, 400);
   if (body.expectedVersion !== row.current_version) return json({ status: "conflict" }, 409);
-  let submitted: PageDocument;
+  let submitted: PageDocument, shared: SiteStylesVersion | undefined;
   try {
-    const siteStyles = store ? (await readManagedSiteStyles(store, row.site_id)).draft.styles : undefined;
-    submitted = parsePageDocument(body.document, managedBlockContracts, siteStyles ? { siteStyles } : {});
+    shared = store ? (await readManagedSiteStyles(store, row.site_id)).draft : undefined;
+    submitted = parsePageDocument(body.document, managedBlockContracts, managedPageValidation(shared?.styles, shared?.componentLibrary));
   } catch (error) {
     // 文書の検査に落ちた位置と理由を返す（編集 API の pages.save と同じ形）。
     const problem = pageDocumentProblem(error, body.document);
@@ -857,7 +865,7 @@ async function saveDraft(request: Request, actor: ManagedActor, row: ManagedPage
   const problems = bindings && site ? cmsPageBindingProblems(submitted, bindings, site.state.schema) : [];
   if (problems.length) return json({ error: "invalid_cms_bindings", problems }, 422);
   if (!store) return json({ error: "page_storage_unavailable" }, 503);
-  const saved = await persistDraft(store, actor, row, submitted, bindings, site);
+  const saved = await persistDraft(store, actor, row, submitted, bindings, site, shared);
   if (saved === "too_large") return json({ error: "invalid_document" }, 400);
   return saved ? json({ status: "saved", version: saved.version, revision: saved.revision }) : json({ status: "conflict" }, 409);
 }
@@ -866,7 +874,7 @@ type DraftReceipt = { actorId: string; operationId: string; inputHash: string };
 /** 版の復元で書く下書き。訳の元の版は、戻す版のものを引き継ぐ。 */
 type DraftRestore = { readonly sourceRevision: number | null };
 async function persistDraft(store: CmsStore, actor: ManagedActor, row: ManagedPageRow, submitted: PageDocument,
-  bindings: CmsPageBindingsDocument | null, site: Site | null, receipt?: DraftReceipt, restore?: DraftRestore): Promise<EditingPageApplied | "too_large" | null> {
+  bindings: CmsPageBindingsDocument | null, site: Site | null, shared?: SiteStylesVersion, receipt?: DraftReceipt, restore?: DraftRestore): Promise<EditingPageApplied | "too_large" | null> {
   const { db, bucket } = store;
   const revision = row.current_revision + 1, version = opaqueVersion(), stored = { ...submitted, revision };
   const sourcePublished = !restore && row.locale.split("-", 1)[0]!.toLowerCase() === "en" ? await db.prepare(`SELECT source.published_revision
@@ -887,6 +895,7 @@ async function persistDraft(store: CmsStore, actor: ManagedActor, row: ManagedPa
                  WHERE site_id = ?3 AND page_id = ?4 AND locale = ?5 AND current_version = ?6
                    AND (?8 IS NULL OR ?8 = COALESCE((SELECT json_extract(state_json, '$.schema.schemaRevision')
                      FROM managed_cms_state WHERE site_id = ?3), 'initial'))
+                   AND (?12 IS NULL OR ?12 = (SELECT draft_version FROM managed_site_styles WHERE site_id = ?3))
                    AND (?9 IS NULL OR NOT EXISTS (SELECT 1 FROM managed_page_operations WHERE site_id = ?3 AND actor_id = ?9 AND operation_id = ?10))
                    AND EXISTS (SELECT 1 FROM sites AS s JOIN project_members AS member ON member.project_id = s.project_id
                                 WHERE s.id = ?3 AND member.access_subject = ?7 AND member.role IN ('owner', 'editor')
@@ -894,7 +903,7 @@ async function persistDraft(store: CmsStore, actor: ManagedActor, row: ManagedPa
                                     WHERE grant.site_id = ?3 AND grant.project_id = s.project_id AND grant.delegated_by_subject = ?7
                                       AND grant.client_id = ?11 AND grant.capability = 'pages.edit' AND (grant.expires_at IS NULL OR grant.expires_at > unixepoch()))))`)
       .bind(version, revision, row.site_id, row.page_id, row.locale, row.current_version, actor.subject, site?.state.schema.schemaRevision ?? null,
-        receipt?.actorId ?? null, receipt?.operationId ?? null, actor.cliClientId ?? null),
+        receipt?.actorId ?? null, receipt?.operationId ?? null, actor.cliClientId ?? null, shared?.componentLibrary ? shared.version : null),
     db.prepare(`INSERT INTO managed_page_versions (site_id, page_id, locale, revision, document_json, kind, created_by_subject, bindings_json,
                                                      document_key, document_digest, link_index_json, source_revision)
                 SELECT site_id, page_id, locale, ?2, '{}', ?12, ?3, ?7, ?8, ?9, ?10, ?11 FROM managed_pages
@@ -914,7 +923,7 @@ async function persistDraft(store: CmsStore, actor: ManagedActor, row: ManagedPa
   return { ...result, document: stored };
 }
 
-const RESTORE_STYLES_MISMATCH = "この版は今の共通スタイルか CMS の結び付けと合わないため、下書きに戻せません。";
+const RESTORE_STYLES_MISMATCH = "この版は今の共通スタイル・共通部品・CMS の設定と合わないため、下書きに戻せません。";
 const RESTORE_CMS_MISMATCH = "この版の CMS の結び付けが今の CMS の定義と合わないため、下書きに戻せません。";
 /** 選んだ版を、新しい下書きの版にする。公開はしない（公開はサイトの公開で出す）。 */
 async function restorePageDraft(store: CmsStore, actor: ManagedActor, row: ManagedPageRow,
@@ -924,15 +933,15 @@ async function restorePageDraft(store: CmsStore, actor: ManagedActor, row: Manag
       FROM managed_page_versions WHERE site_id = ?1 AND page_id = ?2 AND locale = ?3 AND revision = ?4`)
     .bind(row.site_id, row.page_id, row.locale, input.revision).first<PageSourceRow & { bindings_json: string | null; source_revision: number | null }>();
   if (!source) return { status: "not_found" };
-  const siteStyles = (await readManagedSiteStyles(store, row.site_id)).draft.styles;
+  const shared = (await readManagedSiteStyles(store, row.site_id)).draft;
   let document: PageDocument, bindings: CmsPageBindingsDocument | null;
   try {
-    document = parsePageDocument({ ...(await readPageSource(store, source, siteStyles)), revision: row.current_revision }, managedBlockContracts, { siteStyles });
+    document = { ...(await readPageSource(store, source, shared.styles, shared.componentLibrary)), revision: row.current_revision };
     bindings = source.bindings_json === null ? null : pageBindings(JSON.parse(source.bindings_json), document, row.path);
   } catch { return { status: "invalid", message: RESTORE_STYLES_MISMATCH }; }
   const site = bindings ? await cmsSite(store, actor, row, true) : null;
   if (bindings && (!site || cmsPageBindingProblems(document, bindings, site.state.schema).length)) return { status: "invalid", message: RESTORE_CMS_MISMATCH };
-  const saved = await persistDraft(store, actor, row, document, bindings, site, undefined, { sourceRevision: source.source_revision });
+  const saved = await persistDraft(store, actor, row, document, bindings, site, shared, undefined, { sourceRevision: source.source_revision });
   if (saved === "too_large") return { status: "invalid", message: "ページ本文がサイズ上限を超えています。" };
   if (!saved) return { status: "conflict" };
   return { status: "restored", snapshot: { document: saved.document, version: saved.version, editorState: { releases: await releases(store.db, row) },
@@ -1022,14 +1031,21 @@ export function managedPageEditingApi(request: Request, store: CmsStore, project
   // styles の draft はサイトの公開で出す。styles だけの公開は無い。
   const styleStorage = managedSiteStylesAdapter(store, projectId);
   const load = (target: EditingPageTarget) => actor ? pageRow(db, projectId, siteId, target.pageId, target.locale) : Promise.resolve(null);
-  const draftStyles = async () => (await readManagedSiteStyles(store, siteId)).draft.styles;
-  const doc = async (row: ManagedPageRow) => readPageSource(store, row, await draftStyles());
+  let sharedRead: Promise<SiteStylesVersion> | undefined;
+  const draftShared = () => sharedRead ??= readManagedSiteStyles(store, siteId).then(({ draft }) => draft);
+  const doc = async (row: ManagedPageRow) => {
+    const shared = await draftShared();
+    return readPageSource(store, row, shared.styles, shared.componentLibrary);
+  };
   const bindings = (row: ManagedPageRow, page: PageDocument) => row.bindings_json ? parseCmsPageBindings(JSON.parse(row.bindings_json), page) : null;
   return createPageEditingApi({
     pageCmsBindings: true,
     // ノードの名前（レイヤー名）は本文と一緒に保存・版の履歴に残り、公開の HTML には出ない（#708）。
     pageNodeNames: true,
-    validationContext: async () => ({ blocks: managedBlockContracts, siteStyles: await draftStyles() }),
+    validationContext: async () => {
+      const shared = await draftShared();
+      return { blocks: managedBlockContracts, ...managedPageValidation(shared.styles, shared.componentLibrary) };
+    },
     authenticate: async () => editingActor,
     async authorize(_editingActor, capability, scope) {
       if (scope.siteId !== siteId || !["pages.read", "pages.edit", "pages.history.read", "pages.publish", "assets.read", "site.settings.read", "site.settings.write"].includes(capability)) return false;
@@ -1043,8 +1059,9 @@ export function managedPageEditingApi(request: Request, store: CmsStore, project
     async readPage(_editingActor, target) {
       const row = await load(target);
       if (!row) return null;
-      const document = await doc(row);
+      const document = await doc(row), shared = await draftShared();
       return { document, version: row.current_version, editorState: { releases: await releases(db, row) },
+        ...(shared.componentLibrary ? { componentsVersion: shared.version } : {}),
         ...(row.bindings_json || row.locale === row.cms_locale ? { cmsBindings: bindings(row, document) } : {}) };
     },
     async savePage(_editingActor, target, expectedVersion, submitted) {
@@ -1052,7 +1069,7 @@ export function managedPageEditingApi(request: Request, store: CmsStore, project
       if (!row || !actor || row.current_version !== expectedVersion || row.current_revision !== submitted.revision) return { status: "conflict" };
       const current = bindings(row, submitted), site = current ? await cmsSite(store, actor, row, true) : null;
       if (current && (!site || cmsPageBindingProblems(submitted, current, site.state.schema).length)) return { status: "conflict" };
-      const saved = await persistDraft(store, actor, row, submitted, current, site);
+      const saved = await persistDraft(store, actor, row, submitted, current, site, await draftShared());
       if (saved === "too_large") return { status: "conflict" };
       return saved ? { status: "saved", version: saved.version, document: saved.document } : { status: "conflict" };
     },
@@ -1062,7 +1079,8 @@ export function managedPageEditingApi(request: Request, store: CmsStore, project
     },
     async readPageHistoryRevision(_editingActor, target, id) {
       const row = await load(target);
-      return row ? pageRevision(db, row, id, store, await draftStyles()) : null;
+      const history = row ? await pageRevision(db, row, id, store, await draftShared()) : null;
+      return history && "document" in history ? history : null;
     },
     async readPageCatalog() {
       const catalog = await pageCatalog(db, siteId);
@@ -1117,24 +1135,25 @@ export function managedPageEditingApi(request: Request, store: CmsStore, project
         const result = JSON.parse(existing.result_json) as EditingPageApplied | (Omit<EditingPageApplied, "document"> & { documentKey: string; documentDigest: string });
         if ("document" in result) return result;
         const { documentKey, documentDigest, ...applied } = result;
+        const shared = await draftShared();
         const document = await readPageSourceObject(store.bucket, {
           site_id: target.siteId, page_id: target.pageId, locale: target.locale, revision: applied.revision
-        }, documentKey, documentDigest, await draftStyles());
+        }, documentKey, documentDigest, shared.styles, shared.componentLibrary);
         return { ...applied, document };
       };
       const row = await load(target);
       if (!row || !actor) return { status: "not_found" };
       const repeated = await lookup();
       if (repeated) return repeated;
-      const document = await doc(row), site = await cmsSite(store, actor, row, true);
-      const proposed = transaction.prepare({ document, version: row.current_version, ...(site ? { cmsBindings: bindings(row, document) } : {}) },
-        { blocks: managedBlockContracts, siteStyles: await draftStyles(), ...(site ? { cmsSchema: site.state.schema, cmsPagePath: row.path } : {}) });
+      const document = await doc(row), site = await cmsSite(store, actor, row, true), shared = await draftShared();
+      const proposed = transaction.prepare({ document, version: row.current_version, componentsVersion: shared.version, ...(site ? { cmsBindings: bindings(row, document) } : {}) },
+        { blocks: managedBlockContracts, ...managedPageValidation(shared.styles, shared.componentLibrary), ...(site ? { cmsSchema: site.state.schema, cmsPagePath: row.path } : {}) });
       if (proposed.status !== "ready") return proposed;
       let sidecar: CmsPageBindingsDocument | null;
       try { sidecar = pageBindings(proposed.cmsBindings ?? null, proposed.document, row.path); }
       catch { return { status: "validation_failed", index: Math.max(0, proposed.journal.input.operations.length - 1), reason: "詳細ページの URL を設定してください。" }; }
       if (!store) return { status: "not_found" };
-      const result = await persistDraft(store, actor, row, proposed.document, sidecar, sidecar ? site : null, receipt);
+      const result = await persistDraft(store, actor, row, proposed.document, sidecar, sidecar ? site : null, shared, receipt);
       if (result === "too_large") return { status: "validation_failed", index: Math.max(0, proposed.journal.input.operations.length - 1), reason: "ページ本文がサイズ上限を超えています。" };
       return result ?? await lookup() ?? { status: "conflict" };
     } },
@@ -1403,7 +1422,7 @@ async function managedPublicationSnapshot(store: CmsStore, actor: ManagedActor, 
     changes.push({ kind: "shared", id: "public-domain", label: "公開ドメイン", appliesToAllPages: true });
   }
   if (publishedStyleVersion !== styles.draft.version) {
-    const label = styles.draft.componentLibrary ? "サイト共通スタイル・共通の枠・部品ライブラリ" : "サイト共通スタイルと共通の枠";
+    const label = siteStylesPublicationLabel(styles.draft);
     changes.push({ kind: "shared", id: "site-styles", label, appliesToAllPages: true });
   }
   if (published.redirectVersion !== state.redirect_version) {
@@ -1546,7 +1565,7 @@ export async function renderManagedLivePreviewPage(input: {
     ({ pageId: page_id, locale, revision: current_revision })));
   const cmsSnapshots = cmsSite ? await managedLivePreviewCmsSnapshots(store, cmsSite) : [];
   const cmsByLocale = new Map(cmsSnapshots.map((snapshot) => [snapshot.locale, snapshot]));
-  const styles = edition.styles.draft.styles;
+  const { styles, componentLibrary } = edition.styles.draft;
   const policy = readManagedPublicPolicy(JSON.parse(edition.policyJson), origin);
   const safePolicy: ManagedPublicPolicy = { ...policy, frameOrigins: [], seo: { ...policy.seo, ga4MeasurementId: null, robotsPolicy: "noindex" } };
   const targets: ManagedPagePublicationTarget[] = [];
@@ -1555,8 +1574,8 @@ export async function renderManagedLivePreviewPage(input: {
     if (!source) continue;
     const identity = { siteId, pageId: page.page_id, locale: page.locale };
     const sourceDocument = () => source.document_key === null
-      ? readPageSource(store, source, styles)
-      : source.document_digest ? readPageSourceObject(store.bucket, source, source.document_key, source.document_digest, styles)
+      ? readPageSource(store, source, styles, componentLibrary)
+      : source.document_digest ? readPageSourceObject(store.bucket, source, source.document_key, source.document_digest, styles, componentLibrary)
         : Promise.reject(new Error("managed page source unavailable"));
     const parsedBindings = source.bindings_json ? parseCmsPageBindings(JSON.parse(source.bindings_json), identity) : null;
     const cmsSnapshot = cmsByLocale.get(page.locale) ?? null;
@@ -1600,6 +1619,8 @@ export async function renderManagedLivePreviewPage(input: {
     const source = currentSources.get(publicationSourceKey(target.pageId, target.locale, target.sourceRevision));
     if (!source) return null;
     let document = await target.readDocument();
+    if (componentLibrary && Object.keys(componentUsage(document, componentLibrary)).length)
+      document = resolvePageDocument(document, componentLibrary, managedBlockContracts, styles).document;
     const reader = pageInputs.reader(target.cmsSnapshot ?? null);
     let cmsArticle: ReturnType<typeof cmsDetailArticle> | undefined;
     if (target.bindings) {
@@ -1609,7 +1630,7 @@ export async function renderManagedLivePreviewPage(input: {
       if (detail && (typeof slugValue !== "string" || !liveDetailSlug.test(slugValue))) return null;
       const cmsSource = reader.cmsSource();
       const projected = resolveCmsPageBindings(document, target.bindings, cmsSource, {
-        blocks: managedBlockContracts, page: { siteStyles: styles }, richText: cmsRichTextProjection({ released: false }),
+        blocks: managedBlockContracts, page: managedPageValidation(styles, componentLibrary), richText: cmsRichTextProjection({ released: false }),
         richTextText: cmsRichTextText({ released: false }), ...(detail ? { detail: { slug: slugValue as string } } : {})
       });
       if (!projected) return null;
@@ -1711,6 +1732,17 @@ function unpublishedSiteStyleDependencies(document: PageDocument, draft: SiteSty
   const publishedFonts = new Set((published.fonts ?? []).map(({ family }) => family.toLowerCase()));
   for (const family of usedFontFamilies(document, draft)) if (draftFonts.has(family) && !publishedFonts.has(family)) dependencies.add(`書体「${family}」`);
   return [...dependencies].slice(0, 5);
+}
+
+function siteStylesPublicationLabel(shared: SiteStylesVersion): string {
+  return shared.componentLibrary ? "サイト共通スタイル・共通の枠・部品ライブラリ" : "サイト共通スタイルと共通の枠";
+}
+
+/** 部品を置いたページは、単独公開でも公開中の部品で同じ文書を展開できることを確かめる。 */
+function compatibleWithPublishedComponents(document: PageDocument, published: SiteStylesVersion): boolean {
+  if (!walkNodes(document).some(({ node }) => node.type === "instance")) return true;
+  try { parsePageDocument(document, managedBlockContracts, managedPageValidation(published.styles, published.componentLibrary)); return true; }
+  catch { return false; }
 }
 
 function publicationAffectedPaths(input: { readonly current: PublishedSiteManifest | null; readonly next: readonly PublishedRoute[];
@@ -1909,13 +1941,17 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
         const publishedTitle = version?.title ?? page.title;
         let selectedDocument: Promise<PageDocument> | undefined;
         if (current && selective && !selectedShared.has("site-styles") && edition.styles.draft.version !== edition.publishedStyleVersion) {
-          selectedDocument = readPageSource(store, source, edition.styles.draft.styles);
-          const dependencies = unpublishedSiteStyleDependencies(await selectedDocument, edition.styles.draft.styles, styles.styles);
+          selectedDocument = readPageSource(store, source, edition.styles.draft.styles, edition.styles.draft.componentLibrary);
+          const document = await selectedDocument;
+          const dependencies = unpublishedSiteStyleDependencies(document, edition.styles.draft.styles, styles.styles);
           if (dependencies.length) return { status: "invalid", reason: `選択したページは未公開の共通スタイル（${dependencies.join("、")}）を使っています。「共通スタイル」も選んでください。`, problems: [] };
+          if (!compatibleWithPublishedComponents(document, styles)) {
+            return { status: "invalid", reason: `選択したページの共通部品または個別設定を、現在の公開版では表示できません。「${siteStylesPublicationLabel(edition.styles.draft)}」も選んでください。`, problems: [] };
+          }
         }
         targets.push({ ...target, path, title: current || !selective ? page.title : publishedTitle, public: current ? page.visibility === "public" : true, sourceRevision: revision,
           source: await publicationSourceDigest(source), ...(current ? { inspect: true } : {}), ...(bindings ? { bindings } : {}), ...(cms ? { cmsSnapshot: cms } : {}),
-          readDocument: () => selectedDocument ?? readPageSource(store, source, styles.styles) });
+          readDocument: () => selectedDocument ?? readPageSource(store, source, styles.styles, styles.componentLibrary) });
         if (!current && !unrecorded) continue;
         const row: ManagedPageRow = { ...source, project_id: page.project_id, site_id: page.site_id, slug: page.slug,
           public_domain: page.public_domain, public_path_prefix: page.public_path_prefix, cms_locale: page.cms_locale, title: page.title, path: pagePath, visibility: page.visibility,
@@ -1983,7 +2019,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
       ...(replaced ? { retain: (route: PublishedRoute) => !replaced.has(editionPageKey(route.pageId, route.locale)) } : {}),
       current: { ...publicationCurrent(edition), policyJson: JSON.stringify(policy) }, publicationId: crypto.randomUUID(), publicUrl: new URL(base.url), publicPrefix: prefix,
       policyMode, domainMode: migrationScope || selective && !selectedShared.has("public-domain") ? "published" : "current",
-      siteStyles: styles.styles, siteStylesVersion: styles.version, publishSiteStyles: publishStyles,
+      siteStyles: styles.styles, siteStylesVersion: styles.version, ...(styles.componentLibrary ? { componentLibrary: styles.componentLibrary } : {}), publishSiteStyles: publishStyles,
       // 移行のページ反映は CMS の release を読み込まないので、公開中の版の release を引き継ぐ。
       cmsReleases: migrationPages ? Object.fromEntries(live.cmsReleases) : cmsReleaseIds(cmsSnapshots),
       ...(cms ? { cms } : {}), redirects: candidateRedirects, ...(previewUrls ? { previewUrls } : {}),
@@ -2129,7 +2165,7 @@ export async function publishCmsRelease(store: CmsStore, site: Site, releases: r
 
   const prefix = base.prefix;
   const styleSnapshot = await readManagedSiteStyles(store, siteId);
-  const { styles, version: siteStylesVersion } = await siteStylesForPublication(store, siteId, styleSnapshot.published, published.siteStylesVersion);
+  const { styles, componentLibrary, version: siteStylesVersion } = await siteStylesForPublication(store, siteId, styleSnapshot.published, published.siteStylesVersion);
   const previousSnapshots = await publishedCmsSnapshots(store, siteId, published);
   const snapshots = [...previousSnapshots.filter(({ locale }) => !nextByLocale.has(locale)), ...releases];
   const snapshotsById = new Map(snapshots.map((snapshot) => [snapshot.releaseId, snapshot]));
@@ -2159,7 +2195,7 @@ export async function publishCmsRelease(store: CmsStore, site: Site, releases: r
         const target = { ...identity, path: bindings?.detail ? cmsDetailBasePath(bindings.detail, path) : path, title: catalogTitle,
           sourceRevision: publishedPage.revision, public: true, source: await publicationSourceDigest(source),
           ...(bindings && cms ? { bindings, cmsSnapshot: cms } : {}),
-          readDocument: () => readPageSource(store, source, styles) };
+          readDocument: () => readPageSource(store, source, styles, componentLibrary) };
         targets.push(target);
         // D1 の公開記録が公開中の版と同じページだけ、新しい release の公開記録を足す。
         if (cms && cms === next && page.published_publication_id !== null && target.sourceRevision === page.published_revision) {
@@ -2178,7 +2214,7 @@ export async function publishCmsRelease(store: CmsStore, site: Site, releases: r
       current: { published, siteName: state.site_name, policyJson: state.public_policy_json, policyVersion: state.public_policy_version,
         domainVersion: state.public_domain_version, styleDraftVersion: styleSnapshot.draft.version, stylePublishedVersion: styleSnapshot.published.version },
       publicationId: crypto.randomUUID(), publicUrl: new URL(base.url), publicPrefix: prefix, cmsReleases: cmsReleaseIds(snapshots),
-      cms, policyMode: "published", siteStyles: styles, siteStylesVersion,
+      cms, policyMode: "published", siteStyles: styles, siteStylesVersion, ...(componentLibrary ? { componentLibrary } : {}),
       // 転送は公開中の版のまま（転送一覧の下書きは出さない）。CMS の転送は公開時に合成する。
       redirects: publicReleaseRedirects(pageRedirects, snapshots, cms), ...(published.redirectVersion ? { redirectVersion: published.redirectVersion } : {}) });
   } catch (error) {
@@ -2557,6 +2593,11 @@ export async function managedEditorOperation(
     const domains = registration.public_domain ? [`https://${registration.public_domain}`, origin] : [origin];
     return json({ sites: [{ id: siteId, name: registration.site_name, domains }], ...catalog, pageChangeActions: ["create", "update", "visibility", "delete"], pagePathEditable: true });
   }
+  if (action === "/editor/component-usage") {
+    if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
+    if (!store) return json({ error: "page_storage_unavailable" }, 503);
+    return json({ usage: await managedComponentUsage(store, siteId) });
+  }
   if (action === "/editor/page-changes") {
     if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
     if (!store) return json({ error: "page_storage_unavailable" }, 503);
@@ -2586,6 +2627,7 @@ export async function managedEditorOperation(
     const body = await readJson(request, actor, 8 * 1024);
     if (!body || !exactKeys(body, ["id"]) || typeof body.id !== "string") return json({ error: "invalid_request" }, 400);
     const history = await pageRevision(db, row, body.id, store);
+    if (history && "status" in history) return json({ error: "revision_unavailable" }, 422);
     return history ? json(history) : json({ error: "not_found" }, 404);
   }
   const listData = match[2] === "/cms-list-data";

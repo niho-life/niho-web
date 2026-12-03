@@ -699,7 +699,7 @@ testWithD1("managed component library is versioned with site styles and follows 
 
   const first = await edit(legacy.version, [libraryEdit("予約する")]);
   const firstLibrary = first.componentLibrary;
-  assert.equal(firstLibrary.revision, 1);
+  assert.equal(firstLibrary.revision, 2);
   assert.equal(firstLibrary.components[0].version, 1);
   assert.deepEqual(firstLibrary.components[1].root.children, [formBlock]);
   assert.equal((await read()).published.componentLibrary, undefined);
@@ -722,11 +722,6 @@ testWithD1("managed component library is versioned with site styles and follows 
   };
   const editor = `/api/projects/${site.projectId}/sites/${site.siteId}/editor/home`;
   const home = await body(await h.send(MANAGEMENT_ORIGIN, "GET", editor), 200);
-  const proposedInstance = structuredClone(home.document);
-  proposedInstance.body.push({ type: "instance", id: "reservation-instance", component: "reservation" });
-  assert.equal((await h.send(MANAGEMENT_ORIGIN, "PUT", editor + "/draft", {
-    expectedVersion: home.version, document: proposedInstance
-  })).status, 422, "page instances are still gated until placement and publication are connected");
   home.document.body[0].children[0].children[0].text = "あとで公開する本文";
   const pageSaved = await body(await h.send(MANAGEMENT_ORIGIN, "PUT", editor + "/draft", {
     expectedVersion: home.version, document: home.document
@@ -738,7 +733,7 @@ testWithD1("managed component library is versioned with site styles and follows 
   assert.deepEqual((await read()).published.componentLibrary, firstLibrary);
 
   const next = await edit(withColor.version, [libraryEdit("相談する")]);
-  assert.equal(next.componentLibrary.revision, 2);
+  assert.equal(next.componentLibrary.revision, 3);
   assert.equal(next.componentLibrary.components[0].version, 2);
   await publishOnly([{ pageId: "home", locale: "ja" }], []);
   assert.equal(readManifest().pages.find(({ pageId }) => pageId === "home").revision, pageSaved.revision);
@@ -760,6 +755,133 @@ testWithD1("managed component library is versioned with site styles and follows 
   assert.deepEqual(restored.draft.componentLibrary, next.componentLibrary);
   await rollback(oldEdition.version);
   assert.equal((await read()).published.componentLibrary, undefined, "a pre-library release remains readable");
+});
+
+testWithD1("native pages render shared reservation and heading components in Japanese and English", async (t) => {
+  const h = await fixture(t), slug = "parts-pages";
+  h.env.LIVE_PREVIEW_ORIGIN = "https://draft.example.test";
+  h.env.LIVE_PREVIEW_SECRET = "live-preview-test-secret-0123456789abcdef";
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Parts pages", slug, locale: "ja" }), 201);
+  const base = `/api/edit/v1/sites/${site.siteId}/operations/`, editor = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`;
+  const cli = (method, name, values) => h.send(MANAGEMENT_ORIGIN, method, base + name, values, { cli: true });
+  const browser = (method, path, values) => h.send(MANAGEMENT_ORIGIN, method, editor + path, values);
+  const english = (await pageChange(browser, { action: "create", siteId: site.siteId, locale: "en", title: "English", path: "/en" })).page;
+  const other = (await pageChange(browser, { action: "create", siteId: site.siteId, locale: "ja", title: "Other", path: "/other" })).page;
+  await publishSite(h.send, site.siteId);
+  const edit = async (version, library) => body(await cli("PUT", "site.styles.edit", {
+    expectedVersion: version, edits: [{ type: "componentLibrary", value: library }]
+  }), 200);
+  const initial = await body(await cli("GET", "site.styles.read"), 200);
+  const library = { schemaVersion: 1, siteId: site.siteId, revision: 1, tokens: {}, components: [
+    { id: "reserve", name: "予約CTA", kind: "part", version: 1, root: {
+      type: "element", id: "root-a", tag: "a", attrs: { href: "/default" }, style: { base: { color: "#224466" } },
+      children: [{ type: "text", text: "デフォルト予約" }]
+    }, props: { label: { label: "文言", node: "root-a", field: "text" }, url: { label: "リンク先", node: "root-a", field: "href" } } },
+    { id: "heading", name: "セクション見出し", kind: "section", version: 1, root: {
+      type: "element", id: "root-h", tag: "h2", children: [{ type: "text", text: "既定見出し" }]
+    }, props: { label: { label: "見出し", node: "root-h", field: "text" } } }
+  ] };
+  const version = await edit(initial.draft.version, library);
+  const placement = (heading, label, url) => [
+    { type: "instance", id: "section-heading", component: "heading", props: { label: heading } },
+    { type: "instance", id: "reserve-cta", component: "reserve", props: { label, url } }
+  ];
+  const home = await body(await browser("GET", "/home"), 200);
+  home.document.body.push(...placement("貸切スペース", "貸切を予約する", "/reserve-ja"));
+  const ja = await body(await browser("PUT", "/home/draft", { expectedVersion: home.version, document: home.document }), 200);
+  const enName = `pages.read/${english.pageId}?locale=en`;
+  const en = await body(await cli("GET", enName), 200);
+  en.document.body.push(...placement("Private space", "Book the private space", "/reserve-en"));
+  const englishSaved = await body(await cli("PUT", `pages.save/${english.pageId}?locale=en`,
+    { expectedVersion: en.version, document: en.document }), 200);
+  assert.equal(englishSaved.document.body.at(-1).type, "instance");
+  const usage = await body(await browser("GET", "/component-usage"), 200);
+  assert.deepEqual(usage.usage.map(({ target }) => target.locale).sort(), ["en", "ja"]);
+  assert.ok(usage.usage.every(({ components }) => components.reserve === 1 && components.heading === 1));
+  const select = async (pages, shared, status = 200) => {
+    const changes = await body(await cli("GET", "site.publication-changes"), 200);
+    return body(await cli("POST", "site.publish", { expectedVersion: changes.version, scope: "selection", pages, shared }), status);
+  };
+  const targets = [{ pageId: "home", locale: "ja" }, { pageId: english.pageId, locale: "en" }];
+  const blocked = await select(targets, [], 422);
+  assert.match(blocked.reason, /共通部品.*サイト共通スタイル・共通の枠・部品ライブラリ/u);
+  await select(targets, ["site-styles"]);
+  const publicHtml = async (path) => {
+    const response = await h.send(PUBLIC_ORIGIN, "GET", `/s/${slug}${path}`, undefined, { auth: false, headers: { "Cache-Control": "no-cache" } });
+    assert.equal(response.status, 200);
+    return response.text();
+  };
+  const componentView = (html) => {
+    const document = new JSDOM(html).window.document, cta = document.querySelector('[data-nw-node="reserve-cta"]') ?? [...document.querySelectorAll("a")].find((link) => link.getAttribute("href")?.includes("reserve-"));
+    return [document.querySelector("h2")?.textContent, cta?.textContent, cta?.getAttribute("href")];
+  };
+  const [firstJa, firstEn] = await Promise.all([publicHtml("/"), publicHtml("/en")]);
+  assert.deepEqual(componentView(firstJa), ["貸切スペース", "貸切を予約する", `/s/${slug}/reserve-ja`]);
+  assert.deepEqual(componentView(firstEn), ["Private space", "Book the private space", `/s/${slug}/reserve-en`]);
+  assert.match(firstJa, /#224466/u);
+  assert.match(firstEn, /#224466/u);
+
+  const history = await body(await browser("POST", "/home/history-read", { id: `rev-${ja.revision}` }), 200);
+  assert.equal(history.document.body.at(-1).type, "instance");
+  const current = await body(await cli("GET", "pages.read/home?locale=ja"), 200);
+  const applied = await body(await cli("POST", "pages.apply/home?locale=ja", { baseVersion: current.version,
+    componentsVersion: version.version, operationId: crypto.randomUUID(), operations: [{ type: "remove", nodeId: "reserve-cta" }] }), 200);
+  const englishCurrent = await body(await cli("GET", enName), 200);
+  const englishApplied = await body(await cli("POST", `pages.apply/${english.pageId}?locale=en`, { baseVersion: englishCurrent.version,
+    componentsVersion: version.version, operationId: crypto.randomUUID(), operations: [{ type: "remove", nodeId: "reserve-cta" }] }), 200);
+  const afterRemove = await body(await browser("GET", "/component-usage"), 200);
+  assert.equal(afterRemove.usage.length, 2);
+  const jaUsage = afterRemove.usage.find(({ target }) => target.locale === "ja");
+  assert.equal(jaUsage.components.reserve, undefined);
+  assert.equal(jaUsage.publishedComponents.reserve, 1);
+  const removedDefinition = { ...library, components: library.components.filter(({ id }) => id !== "reserve") };
+  const usedDefinition = await body(await cli("PUT", "site.styles.edit", {
+    expectedVersion: version.version, edits: [{ type: "componentLibrary", value: removedDefinition }]
+  }), 422);
+  assert.match(usedDefinition.reason, /使用中の部品/u);
+  const restored = await body(await cli("POST", "pages.restore/home?locale=ja", { expectedVersion: applied.version, revision: ja.revision }), 200);
+  assert.deepEqual(restored.snapshot.document.body.at(-1).props, { label: "貸切を予約する", url: "/reserve-ja" });
+  await body(await cli("POST", `pages.restore/${english.pageId}?locale=en`, {
+    expectedVersion: englishApplied.version, revision: englishSaved.document.revision
+  }), 200);
+  assert.deepEqual(componentView(await publicHtml("/")), componentView(firstJa));
+  const otherDoc = await body(await browser("GET", `/${other.pageId}`), 200);
+  otherDoc.document.body.push({ type: "element", id: "still-draft", tag: "p", children: [{ type: "text", text: "他のページの未公開文" }] });
+  await body(await browser("PUT", `/${other.pageId}/draft`, { expectedVersion: otherDoc.version, document: otherDoc.document }), 200);
+  library.components[0].root.style.base.color = "#aa5522";
+  await edit(version.version, library);
+  assert.match(await publicHtml("/"), /#224466/u);
+  const issued = await body(await cli("POST", "site.live-preview.issue", { expectedVersion: 0 }), 200);
+  const previewUrl = new URL(issued.url);
+  const handoff = await h.send(previewUrl.origin, "GET", previewUrl.pathname + previewUrl.search, undefined,
+    { auth: false, headers: { "CF-Connecting-IP": "192.0.2.8" } });
+  assert.equal(handoff.status, 302);
+  const response = await h.send(previewUrl.origin, "GET", new URL(handoff.headers.get("Location")).pathname, undefined,
+    { auth: false, headers: { Cookie: handoff.headers.get("Set-Cookie").split(";", 1)[0], "CF-Connecting-IP": "192.0.2.8" } });
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /#aa5522/u);
+  const rendered = [];
+  managedRouteRenders.observe = ({ path }) => rendered.push(path);
+  t.after(() => { managedRouteRenders.observe = undefined; });
+  await select([], ["site-styles"]);
+  managedRouteRenders.observe = undefined;
+  assert.deepEqual(rendered.sort(), ["/", "/en"]);
+  assert.match(await publicHtml("/"), /#aa5522/u);
+  assert.match(await publicHtml("/en"), /#aa5522/u);
+  assert.doesNotMatch(await publicHtml("/other"), /他のページの未公開文/u);
+
+  for (const { pageId, locale } of targets) {
+    const current = await body(await cli("GET", `pages.read/${pageId}?locale=${locale}`), 200);
+    current.document.body = current.document.body.filter(({ id }) => id !== "reserve-cta");
+    await body(await cli("PUT", `pages.save/${pageId}?locale=${locale}`, { expectedVersion: current.version, document: current.document }), 200);
+  }
+  await select(targets, []);
+  const currentStyles = await body(await cli("GET", "site.styles.read"), 200);
+  await edit(currentStyles.draft.version, removedDefinition);
+  const oldRevision = { id: `rev-${ja.revision}` };
+  assert.deepEqual(await body(await browser("POST", "/home/history-read", oldRevision), 422), { error: "revision_unavailable" });
+  assert.deepEqual(await body(await cli("POST", "pages.history-read/home?locale=ja", oldRevision), 404), { error: "not_found" });
+  assert.match(await publicHtml("/"), /貸切スペース/u);
 });
 
 test("published pages prioritize the first image in main and keep the shared header images eager", () => {
@@ -1182,6 +1304,20 @@ testWithD1("Studio form canvas sample resolves only approved references on the c
   assert.equal(Object.hasOwn(snapshot.document, "embedSamples"), false);
   assert.doesNotMatch(JSON.stringify(snapshot), /launchToken|sample-spot|sample-public-id/u);
   assert.equal((await send("GET", "/home", undefined, { auth: false })).status, 401);
+
+  const stylesApi = `/api/edit/v1/sites/${site.siteId}/operations/site.styles.`;
+  const styles = await body(await h.send(MANAGEMENT_ORIGIN, "GET", stylesApi + "read", undefined, { cli: true }), 200);
+  const root = snapshot.document.body.find(({ id }) => id === "form-1");
+  assert.ok(root);
+  await body(await h.send(MANAGEMENT_ORIGIN, "PUT", stylesApi + "edit", { expectedVersion: styles.draft.version,
+    edits: [{ type: "componentLibrary", value: { schemaVersion: 1, siteId: site.siteId, revision: 1, tokens: {}, components: [
+      { id: "rental-form", name: "貸切フォーム", kind: "part", version: 1,
+        root: { type: "element", id: "rental-wrapper", tag: "div", children: [root] } }
+    ] } }]
+  }, { cli: true }), 200);
+  snapshot.document.body = snapshot.document.body.map((node) => node !== root ? node : { type: "instance", id: "shared-rental", component: "rental-form" });
+  await body(await send("PUT", "/home/draft", { expectedVersion: snapshot.version, document: snapshot.document }), 200);
+  assert.deepEqual((await body(await send("GET", "/home"), 200)).embedSamples, snapshot.embedSamples);
 
   // 公開先を変更した接続と、許可リストから除いた接続は見本の対象から外れる。
   h.sqlite.prepare("UPDATE managed_embed_connections SET public_path = ? WHERE site_id = ? AND ref_id = ?")
@@ -4107,7 +4243,15 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   const listDocument = structuredClone(home.document);
   const element = (id, tag, children, attrs) => ({ type: "element", id, tag, children, ...(attrs ? { attrs } : {}) });
   const text = (value) => [{ type: "text", text: value }];
-  listDocument.body = [element("article-preview", "article", [element("article-link", "a", text("Placeholder"), { href: "/articles" })])];
+  const shared = await body(await cli("GET", "/operations/site.styles.read"), 200);
+  const library = { schemaVersion: 1, siteId: site.siteId, revision: 1, tokens: {}, components: [{
+    id: "article-footer", name: "共通の末尾", version: 1, kind: "part", root: element("label", "p", text("Shared footer"))
+  }] };
+  await body(await cli("PUT", "/operations/site.styles.edit", {
+    expectedVersion: shared.draft.version, edits: [{ type: "componentLibrary", value: library }]
+  }), 200);
+  const sharedFooter = { type: "instance", id: "shared-footer", component: "article-footer" };
+  listDocument.body = [element("article-preview", "article", [element("article-link", "a", text("Placeholder"), { href: "/articles" })]), sharedFooter];
   const base = { schemaVersion: 1, siteId: site.siteId, pageId: "home", locale: "ja" };
   const cmsBindings = { ...base, lists: [{ templateNodeId: "article-preview", collectionId: "posts", limit: 6,
     order: { fieldId: "article_date", direction: "desc" }, fields: [
@@ -4125,7 +4269,7 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   assert.equal((await browser("GET", listCanvasPath, undefined, { token: h.otherToken })).status, 403);
   assert.equal((await browser("POST", listCanvasPath, {})).status, 405);
   const listPreviewDocument = { ...listDocument, body: [element("article-preview", "article", [element("article-link", "a", text("Placeholder"), { href: "/articles" }),
-    element("article-preview-related-list", "ul", [element("article-preview-related", "li", [element("article-preview-related-link", "a", text("Related"), { href: "/articles" })])])])] };
+    element("article-preview-related-list", "ul", [element("article-preview-related", "li", [element("article-preview-related-link", "a", text("Related"), { href: "/articles" })])])]), sharedFooter] };
   const listPreviewBindings = structuredClone(cmsBindings);
   listPreviewBindings.lists[0].references = [{ templateNodeId: "article-preview-related", fieldId: "related", fields: [
     { nodeId: "article-preview-related-link", fieldId: "title", target: "text" },
@@ -4135,6 +4279,7 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
     document: { ...listPreviewDocument, revision: listSaved.revision }, cmsBindings: listPreviewBindings };
   const { previewId: listPreviewId } = await body(await browser("POST", "/home/cms-preview-plan", listPreview), 200);
   const listPreviewShown = await body(await browser("POST", "/home/cms-preview", { ...listPreview, previewId: listPreviewId }), 200);
+  assert.deepEqual(listPreviewShown.document.body.at(-1), sharedFooter);
   const listPreviewReferences = listPreviewShown.document.body[0].children[1].children;
   assert.deepEqual(listPreviewReferences.map(({ children }) => children[0].children[0].text), ["Article 2", "Article 1"]);
   assert.deepEqual(listPreviewReferences.map(({ children }) => children[0].attrs.href), ["/articles/article-2", "/articles/article-1"]);
@@ -4244,6 +4389,7 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   const list = await lookup("/");
   assert.equal(list.status, 200);
   const html = await list.text();
+  assert.match(html, /Shared footer/u);
   assert.deepEqual([...html.matchAll(/href="\/articles\/article-(\d)"/gu)].map((match) => match[1]), ["7", "5", "4", "3", "2"]);
   assert.match(html, /href="\/articles\/Legacy-Case"/u);
   assert.match(html, /aria-label="Article &lt;Seven&gt;"/u);

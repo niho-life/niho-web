@@ -155,7 +155,7 @@ export function ComponentPanel({ library, librarySupported, failed, visible, sit
 
 /** 再利用コンポーネント本体の編集中にキャンバスの上へ出す表示。 */
 export function ComponentBanner({ name, back }: { name: string; back: () => void }) {
-  return <div className="e-part-banner"><p role="status"><Glyph />コンポーネント「{name}」を編集中 · 保存後、使用するページには各ページの次回公開時に反映されます</p>
+  return <div className="e-part-banner"><p role="status"><Glyph />「{name}」の共通デザインを編集中</p>
     <button type="button" onClick={back}>ページに戻る</button></div>;
 }
 
@@ -219,7 +219,7 @@ export function ComponentSettings({ component, usage, usageLoading, field, disab
     <label className="e-field"><span>種類</span><select aria-label="種類" value={component.kind} disabled={disabled} onChange={(event) => setKind(event.target.value as ComponentKind)}>
       {componentKinds.map(([kind, name]) => <option key={kind} value={kind}>{name}</option>)}</select></label>
     <h3>使用状況</h3>
-    {usage ? usage.rows.length ? <ul className="e-part-usage">{usage.rows.map((row, index) => <li key={index}><span>{row.title}</span><small>{roleLabels[row.role]}{row.current ? "（編集中・未保存を含む）" : ""}{showLocale ? ` · ${row.locale}` : ""}</small></li>)}</ul>
+    {usage ? usage.rows.length ? <ul className="e-part-usage">{usage.rows.map((row, index) => <li key={index}><span>{row.title}</span><small>{roleLabels[row.role]}{row.publishedOnly ? "（公開中）" : row.current ? "（編集中・未保存を含む）" : ""}{showLocale ? ` · ${row.locale}` : ""}</small></li>)}</ul>
       : <p className="e-help">未使用</p> : <p className="e-help">{usageLoading ? "使用状況を確認中" : "使用状況を取得できません"}</p>}
     <h3>ページごとに変えられる値</h3>
     {props.length ? <ul className="e-part-usage">{props.map(([name, prop]) => <li key={name}><span>{prop.label}<small> · {fieldCaptions[prop.field]}</small></span>

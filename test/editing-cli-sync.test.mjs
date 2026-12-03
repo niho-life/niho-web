@@ -489,12 +489,21 @@ test("pull and push round-trip the component library with existing site styles",
   const path = "site/styles.json", old = await ws.readJson(path);
   const library = { schemaVersion: 1, siteId, revision: 1, tokens: {}, components: [{
     id: "section-heading", name: "セクション見出し", version: 1, kind: "section",
-    root: { type: "element", id: "heading", tag: "h2", children: [{ type: "text", text: "見出し" }] }
+    root: { type: "element", id: "heading", tag: "h2", children: [{ type: "text", text: "見出し" }] },
+    props: { label: { label: "見出し", node: "heading", field: "text" } }
   }] };
   await ws.writeJson(path, { ...old, componentLibrary: library });
+  const home = await ws.readJson(HOME);
+  home.body.push({ type: "instance", id: "section-title", component: "section-heading", props: { label: "日本語ラベル" } });
+  await ws.writeJson(HOME, home);
+  const output = join(ws.root, "html"), check = await ws.run(["check", ws.site, "--html", output]);
+  assert.equal(check.exitCode, 0, check.stdout + check.stderr);
+  assert.match(await readFile(join(output, locale, "home.html"), "utf8"), /<h2[^>]*>日本語ラベル<\/h2>/u);
   const first = await ws.run(["push", ws.site]);
   assert.equal(first.exitCode, 0, first.stdout);
-  assert.deepEqual(first.result.saved, [path]);
+  assert.deepEqual(first.result.saved, [path, HOME]);
+  const writes = ws.requests().filter(({ method }) => method === "PUT");
+  assert.deepEqual(writes.map(({ operation }) => operation.split("/")[0]), ["site.styles.edit", "pages.save"]);
   assert.deepEqual(ws.requests().find(({ operation }) => operation === "site.styles.edit").body.edits, [{ type: "componentLibrary", value: library }]);
   assert.deepEqual((await ws.readJson(path)).componentLibrary, library);
   assert.deepEqual(ws.server().styles.componentLibrary, library);
@@ -558,7 +567,7 @@ test("check validates locally, warns about large pages, and renders reference HT
   assert.equal(all.result.checked, Object.keys((await ws.state()).files).length);
 });
 
-test("check reports a wrong identity and a page that cannot be rendered without failing", async (t) => {
+test("check rejects a wrong identity and a page that references a missing component", async (t) => {
   const ws = await pulled(t);
   const about = await ws.readJson(ABOUT);
   about.pageId = "home";
@@ -570,16 +579,15 @@ test("check reports a wrong identity and a page that cannot be rendered without 
   const check = await ws.run(["check", ws.site, "--html", output]);
   const files = Object.fromEntries(check.result.files.map((entry) => [entry.file, entry]));
   assert.deepEqual(files[ABOUT].errors.map(({ code }) => code), ["identity_mismatch"]);
-  assert.deepEqual(files[HOME].errors, []);
-  assert.ok(files[HOME].warnings.some(({ code }) => code === "html_render_unavailable"));
+  assert.deepEqual(files[HOME].errors.map(({ code }) => code), ["invalid_document"]);
   assert.equal(check.exitCode, 1);
 
   // Push does not send a file that fails the same check.
   const push = await ws.run(["push", ws.site]);
   assert.equal(push.exitCode, 1);
-  assert.deepEqual(push.result.invalid.map(({ path, reason }) => ({ path, reason })), [{ path: ABOUT, reason: "check_failed" }]);
-  assert.equal(ws.requests().some(({ operation }) => operation.startsWith("pages.save")), true, "the valid page is still saved");
-  assert.equal(ws.requests().filter(({ operation }) => operation.startsWith("pages.save")).length, 1);
+  assert.deepEqual(push.result.invalid.map(({ path, reason }) => ({ path, reason })),
+    [ABOUT, HOME].map((path) => ({ path, reason: "check_failed" })));
+  assert.equal(ws.requests().some(({ operation }) => operation.startsWith("pages.save")), false);
 });
 
 test("pull reads a newer Studio's added keys and operations, and push reports an unknown error code with its reason", async (t) => {

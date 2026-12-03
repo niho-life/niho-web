@@ -1,5 +1,6 @@
 import { parsePageDocument } from "../src/document.js";
 import type { SiteStyles } from "../src/site-styles.js";
+import type { ComponentLibrary } from "../src/types.js";
 import { walkNodes } from "../src/node-tree.js";
 import type { PageDocument } from "../src/types.js";
 import type { CmsBucket, CmsStore } from "./managed-cms-store.js";
@@ -35,7 +36,11 @@ function checkScope(document: PageDocument, row: SourceScope): PageDocument {
   return document;
 }
 
-export async function readPageSourceObject(bucket: CmsBucket, row: SourceScope, key: string, digest: string, siteStyles?: SiteStyles): Promise<PageDocument> {
+export function managedPageValidation(siteStyles?: SiteStyles, components?: ComponentLibrary) {
+  return { ...(siteStyles ? { siteStyles } : {}), ...(components ? { components } : {}) };
+}
+
+export async function readPageSourceObject(bucket: CmsBucket, row: SourceScope, key: string, digest: string, siteStyles?: SiteStyles, components?: ComponentLibrary): Promise<PageDocument> {
   const prefix = sourcePrefix(row);
   if (!key.startsWith(prefix) || !VERSION_FILENAME.test(key.slice(prefix.length))) throw new Error("invalid managed page source key");
   const object = await bucket.get(key);
@@ -43,7 +48,7 @@ export async function readPageSourceObject(bucket: CmsBucket, row: SourceScope, 
   const bytes = await object.arrayBuffer();
   if (await sha256(bytes) !== digest) throw new Error("managed page source digest mismatch");
   const input = JSON.parse(decoder.decode(bytes));
-  return checkScope(parsePageDocument(input, managedBlockContracts, siteStyles ? { siteStyles } : {}), row);
+  return checkScope(parsePageDocument(input, managedBlockContracts, managedPageValidation(siteStyles, components)), row);
 }
 
 async function putSource(bucket: CmsBucket, document: PageDocument, version: string, json: string, bytes: Uint8Array<ArrayBuffer>) {
@@ -70,13 +75,13 @@ export async function storePageSource(bucket: CmsBucket, document: PageDocument,
   return bytes.length <= MAX_MANAGED_PAGE_BYTES ? putSource(bucket, document, version, json, bytes) : null;
 }
 
-export async function readPageSource(store: Pick<CmsStore, "db" | "bucket"> | undefined, row: PageSourceRow, siteStyles?: SiteStyles): Promise<PageDocument> {
+export async function readPageSource(store: Pick<CmsStore, "db" | "bucket"> | undefined, row: PageSourceRow, siteStyles?: SiteStyles, components?: ComponentLibrary): Promise<PageDocument> {
   if (row.document_key !== null) {
     if (!store || row.document_digest === null) throw new Error("managed page source unavailable");
-    return readPageSourceObject(store.bucket, row, row.document_key, row.document_digest, siteStyles);
+    return readPageSourceObject(store.bucket, row, row.document_key, row.document_digest, siteStyles, components);
   }
 
-  const document = checkScope(parsePageDocument(JSON.parse(row.document_json), managedBlockContracts, siteStyles ? { siteStyles } : {}), row);
+  const document = checkScope(parsePageDocument(JSON.parse(row.document_json), managedBlockContracts, managedPageValidation(siteStyles, components)), row);
   if (!store) return document;
   try {
     // Old rows have no separate source version ID. All readers of the same legacy revision use the same key and exact bytes.

@@ -2,8 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import { editingApiFailure, isEditingApiVersion, parseEditingPageDocumentEnvelope } from "../dist/editing-client.js";
-import { siteStylesEdits } from "../dist/editing-site-styles.js";
-import { parseEditingComponentLibraryEnvelope } from "../dist/editing-site-styles.js";
+import { parseEditingComponentLibraryEnvelope, siteStylesEdits } from "../dist/editing-site-styles.js";
+import { parseComponentLibrary, resolvePageDocument } from "../dist/components.js";
+import { managedBlockContracts } from "../dist/managed-embed-block.js";
 import { parseSiteStyles } from "../dist/site-styles.js";
 import { parseSiteStylesWithFrame } from "../dist/site-frame.js";
 import { parseManagedSiteSeoSettings } from "../dist/managed-seo-settings.js";
@@ -369,6 +370,8 @@ function isPlainPublicValue(value) {
     && [value.origins.frameOrigins, value.origins.resourceOrigins].every((list) => Array.isArray(list) && list.every((item) => typeof item === "string"));
 }
 const placeholderComponent = () => null;
+const managedPlaceholders = Object.fromEntries(Object.entries(managedBlockContracts).map(([name, contract]) =>
+  [name, { ...contract, component: placeholderComponent }]));
 /**
  * Every block used by the page renders as its empty `data-nw-block` wrapper; the contract is read off the page itself.
  * 領域（slots）も、ページが使う名前と見た目のプロパティをそのまま許す（ホストの契約は保存の検査で確かめる）。
@@ -398,7 +401,6 @@ function placeholderBlocks(document, isStyleProperty) {
   visit(document.body);
   return blocks;
 }
-/** 部品（instance）は手元に部品のライブラリが無いので、その文書の全体の検査は保存に任せる。 */
 function hasInstances(nodes) {
   return Array.isArray(nodes) && nodes.some((node) => isRecord(node) && (node.type === "instance" || hasInstances(node.children)));
 }
@@ -417,10 +419,14 @@ async function validateFiles(deps, root, targets, { all, html }) {
   let documentChecks;
 
   const stylesLocal = await readLocal(deps, root, STYLES_PATH);
-  let siteStyles = {};
+  let siteStyles = {}, components;
   if (stylesLocal.exists && !stylesLocal.problem && isRecord(stylesLocal.value)) {
-    try { siteStyles = parseSiteStyles(stylesLocal.value); } catch { /* reported when site/styles.json itself is checked */ }
+    try {
+      siteStyles = parseSiteStyles(stylesLocal.value);
+      if (stylesLocal.value.componentLibrary !== undefined) components = parseComponentLibrary(stylesLocal.value.componentLibrary, managedBlockContracts);
+    } catch { /* reported when site/styles.json itself is checked */ }
   }
+  const pageValidation = { siteStyles, ...(components ? { components } : {}) };
 
   for (const item of targets) {
     const result = resultFor(item.path);
@@ -439,14 +445,12 @@ async function validateFiles(deps, root, targets, { all, html }) {
           result.warnings.push(problem("page_too_large", `ページが ${Math.round(item.local.bytes / 1024)}KB あります。${PAGE_WARNING_BYTES / 1024}KB 以下に分けることを検討してください`));
         }
         // 保存と同じ検査（parsePageDocument）を、pull したサイトの共通スタイル付きで通す。
-        if (!hasInstances(value.body)) {
-          documentChecks ??= await documentCheckModules();
-          try { documentChecks.parsePageDocument(value, placeholderBlocks(value, documentChecks.isStyleProperty), { siteStyles }); }
-          catch (error) {
-            const found = documentChecks.pageDocumentProblem(error, value);
-            result.errors.push(found ? documentProblem(found) : problem("invalid_document", messageOf(error)));
-            break;
-          }
+        documentChecks ??= await documentCheckModules();
+        try { documentChecks.parsePageDocument(value, { ...managedBlockContracts, ...placeholderBlocks(value, documentChecks.isStyleProperty) }, pageValidation); }
+        catch (error) {
+          const found = documentChecks.pageDocumentProblem(error, value);
+          result.errors.push(found ? documentProblem(found) : problem("invalid_document", messageOf(error)));
+          break;
         }
         documents.push({ item, document });
         break;
@@ -467,7 +471,7 @@ async function validateFiles(deps, root, targets, { all, html }) {
         try {
           if (!isRecord(value)) throw new TypeError("styles must be an object");
           parseSiteStylesWithFrame(value);
-          const library = value.componentLibrary === undefined ? undefined : parseEditingComponentLibraryEnvelope(value.componentLibrary);
+          const library = value.componentLibrary === undefined ? undefined : parseComponentLibrary(value.componentLibrary, managedBlockContracts);
           if (library && library.siteId !== deps.siteId) throw new TypeError("部品ライブラリの siteId が対象サイトと一致しません");
         } catch (error) { result.errors.push(problem("invalid_styles", messageOf(error))); }
         break;
@@ -507,7 +511,12 @@ async function validateFiles(deps, root, targets, { all, html }) {
       if (result.errors.length) continue;
       let body;
       // 公開ページと同じ描画の関数で描く。文書はここで一度だけ検証する。
-      try { const blocks = placeholderBlocks(document, isStyleProperty); body = renderManagedPageBody(parsePageDocument(document, blocks, { siteStyles }), { blocks, siteStyles }); }
+      try {
+        const blocks = { ...managedPlaceholders, ...placeholderBlocks(document, isStyleProperty) };
+        const expanded = hasInstances(document.body) && components ? resolvePageDocument(document, components, blocks, siteStyles).document
+          : parsePageDocument(document, blocks, { siteStyles });
+        body = renderManagedPageBody(expanded, { blocks, siteStyles });
+      }
       catch (error) {
         result.warnings.push(problem("html_render_unavailable", `この環境では描画できませんでした: ${messageOf(error)}`));
         continue;
@@ -576,8 +585,12 @@ export async function runPush(directory, deps) {
   const { results } = await validateFiles(deps, root, changed, { all: false, html: undefined });
   const checks = new Map(results.map((result) => [result.file, result]));
   const warnings = results.filter((result) => result.warnings.length).map(({ file, warnings: list }) => ({ file, warnings: list }));
+  const usesComponents = (item) => item.entry.kind === "page" && hasInstances(item.local.value?.body);
+  const sharedBeforePages = changed.some(usesComponents)
+    ? changed.find((item) => item.entry.kind === "styles" && item.local.value?.componentLibrary) : undefined;
+  const order = (item) => item === sharedBeforePages ? -1 : orderOf[item.entry.kind];
   const ready = [];
-  for (const item of changed.sort((a, b) => orderOf[a.entry.kind] - orderOf[b.entry.kind] || a.path.localeCompare(b.path))) {
+  for (const item of changed.sort((a, b) => order(a) - order(b) || a.path.localeCompare(b.path))) {
     const errors = checks.get(item.path)?.errors ?? [];
     if (errors.length) out.invalid.push({ path: item.path, reason: "check_failed", errors });
     else ready.push(item);
@@ -595,6 +608,10 @@ export async function runPush(directory, deps) {
     const { entry, local, path } = item;
     try {
       if (entry.kind === "page") {
+        if (sharedBeforePages && usesComponents(item) && !out.saved.includes(sharedBeforePages.path) && !out.unchanged.includes(sharedBeforePages.path)) {
+          out.skipped.push({ path, reason: "component_library_not_saved", hint: "先に共通部品ライブラリの保存結果を確認してください" });
+          continue;
+        }
         const document = parseEditingPageDocumentEnvelope(local.value);
         const result = await deps.apiCall(() => client.save({ siteId, pageId: entry.pageId, locale: entry.locale }, entry.version, document, timeout()));
         if (result.status === "conflict") conflict(item);

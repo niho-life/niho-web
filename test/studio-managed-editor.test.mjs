@@ -160,6 +160,43 @@ test("the canvas gets draft font faces and the shared frame from the existing si
   }]);
 });
 
+test("the native editor reads placements and saves shared parts through the site styles contract", async (t) => {
+  const siteId = "site-one";
+  const project = { id: "project-one", name: "Project One", site: { id: siteId, name: "Site One", domains: ["https://sites.example"] }, members: [] };
+  const target = { siteId, pageId: "home", locale: "ja" };
+  const library = { schemaVersion: 1, siteId, revision: 1, tokens: {}, components: [{
+    id: "shared-heading", name: "共通見出し", version: 1, kind: "section",
+    root: { type: "element", id: "heading", tag: "h2", children: [{ type: "text", text: "見出し" }] }
+  }] };
+  const placement = { type: "instance", id: "home-heading", component: "shared-heading" };
+  const usage = [{ target, title: "Home", role: "page", components: { "shared-heading": 1 }, publishedComponents: { "shared-heading": 1 } }];
+  const operations = EDITING_OPERATIONS.filter(({ id }) => id.startsWith("site.styles."));
+  let draft = { version: "shared-0", styles: {} };
+  t.mock.method(globalThis, "fetch", async (input, options) => {
+    const path = new URL(String(input), "https://studio.invalid").pathname;
+    if (path.endsWith("/capabilities")) return Response.json({ apiVersion: "v1", siteId, operations });
+    if (path.endsWith("/operations/site.styles.read")) return Response.json({ draft, published: { version: "shared-0", styles: {} } });
+    if (path.endsWith("/operations/site.styles.edit")) {
+      assert.deepEqual(JSON.parse(options.body), { expectedVersion: draft.version, edits: [{ type: "componentLibrary", value: library }] });
+      draft = { ...draft, version: "shared-1", componentLibrary: { ...library, revision: 2 } };
+      return Response.json({ status: "saved", ...draft });
+    }
+    if (path.endsWith("/editor/component-usage")) return Response.json({ usage });
+    assert.equal(path, "/api/projects/project-one/sites/site-one/editor/home");
+    return Response.json({ document: { schemaVersion: 1, ...target, revision: 1, title: "Home", tokens: {}, body: [placement] },
+      version: "home-v1", releases: [] });
+  });
+  const adapter = createManagedEditorAdapter({ sites: [project.site], pages: [] }, project);
+  const signal = new AbortController().signal;
+  const initial = await adapter.components.readLibrary(siteId, signal);
+  assert.equal(initial.version, "shared-0");
+  assert.deepEqual(initial.library.components, []);
+  assert.deepEqual(await adapter.components.saveLibrary({ siteId, expectedVersion: initial.version, library }, signal),
+    { status: "saved", version: "shared-1", revision: 2 });
+  assert.deepEqual((await adapter.readDocument(target, signal)).document.body, [placement]);
+  assert.deepEqual(await adapter.components.listUsage(siteId, signal), usage);
+});
+
 test("the CMS bindings panel reads a site with more than 25 CMS items (#678)", async (t) => {
   const project = { id: "project-one", name: "Project One", site: { id: "site-one", name: "Site One", domains: ["https://sites.example"] }, members: [] };
   const fieldId = (key) => key === null ? null : `field-${key}`;

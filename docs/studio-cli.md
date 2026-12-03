@@ -57,7 +57,7 @@ niho-edit --studio --origin https://studio.example --site demo-site publish
 
 管理サイトの共通部品ライブラリがある場合は、`styles read` の `draft` / `published` に `componentLibrary` が加わります。`styles edit` には既存の `expectedVersion` と `{ "type": "componentLibrary", "value": ... }` を渡し、同じサイトの [ComponentLibrary](component-contract.md#部品ライブラリ) を丸ごと下書きに保存します。ライブラリの revision と個々の部品の version はサーバーが採番します。通常のスタイル編集はライブラリを保持します。
 
-`pull` した `site/styles.json` では任意の `componentLibrary` に同じ値が入ります。`check` で構造とサイトの一致を確かめ、`push` で共通スタイルと同じ版を照合します。欄を省略したファイルは既存のライブラリを保持します。公開は既存の `publish` の共通変更 `site-styles` を選びます。現在の公開中の版は、公開履歴から戻した場合も、その版が指すライブラリを返します。この保存契約の段階では、管理サイトのページに部品を配置する操作はまだ有効になっていません。
+`pull` した `site/styles.json` では任意の `componentLibrary` に同じ値が入ります。ページ文書の `instance` に部品 ID とページごとの値を指定できます。`check` はそのライブラリで参照を検証し、`push` は同時に変更したライブラリを配置先のページより先に保存します。欄を省略したファイルは既存のライブラリを保持します。新しい部品を使うページは共通変更 `site-styles` と一緒に `publish` します。履歴から戻した版も、その公開版が指すライブラリで表示されます。
 
 ## Studio内サイトの画像ライブラリ
 
@@ -134,7 +134,7 @@ niho-edit --studio --origin https://studio.example --site site-id publish
 機械認証の grant は、`pull` に `pages.read`・`site.settings.read`・`cms.read`、`push` に `pages.edit`・`site.settings.write`・`cms.edit` が要ります。どれかが無いと `pull` は 403 で止まります。
 
 - **pull**: dir が空、または同じ origin・site の state がある場合だけ進みます（`sync_dir_not_empty` / `sync_dir_other_site`）。ローカルが未変更ならサーバーの内容で更新し、ローカルだけが変更済みなら残します（`kept`）。両方が変わったファイルは触らず `conflicts` に報告し、終了コード 1 です。ローカルの変更を捨てるときは、そのファイルを消してから `pull` し直します。サーバーから消えた項目は、ローカルが未変更なら消し、変更済みなら報告だけです。
-- **check**: サーバーに問い合わせません。既定は変わったファイル、`--all` で全ファイルです。ページの形式・識別子・lint、SEO・リダイレクト・スタイルの形式、1ページ 200KB 超の警告を出します。ページは保存と同じ `parsePageDocument` も、`site/styles.json`（pull した共通スタイル。無ければ共通スタイル無し）付きで通し、落ちたら `{ code: "invalid_document", path, reason, nodeId? }` のエラーを出します（ブロックの props・領域はページが使う形をそのまま許し、部品を置いたページの全体の検査は保存に任せます）。`--html <out>` は本文を `<out>/<locale>/<pageId>.html` に参考描画し、公開 HTML の SEO 検査をかけます。部品は空の枠で描き、head・CMS・埋め込みは公開時に描くため、HTML は本文の参考です。描けないページは `html_render_unavailable` の警告です。`unused-token` などサイト全体の lint は `--all` のときだけ出ます。errors があれば終了コード 1 です。
+- **check**: サーバーに問い合わせません。既定は変わったファイル、`--all` で全ファイルです。ページの形式・識別子・lint、SEO・リダイレクト・スタイルの形式、1ページ 200KB 超の警告を出します。ページは保存と同じ `parsePageDocument` を `site/styles.json` の共通スタイルと部品ライブラリ付きで通し、落ちたら `{ code: "invalid_document", path, reason, nodeId? }` のエラーを出します。サーバー固有の業務ブロック契約は保存時に検証します。`--html <out>` は共通部品を展開した本文を `<out>/<locale>/<pageId>.html` に参考描画し、公開 HTML の SEO 検査をかけます。業務ブロックは空の枠で描き、head・CMS・埋め込みは公開時に描きます。描けないページは `html_render_unavailable` の警告です。`unused-token` などサイト全体の lint は `--all` のときだけ出ます。errors があれば終了コード 1 です。
 - **push**: 変わったファイルだけを、ファイルごとに独立して版照合付きで下書きに保存します。1件が競合・失敗しても残りは続けます。ローカル検証（`check` と同じ）に失敗したファイルは送らず `invalid`（`reason: "check_failed"` と `errors`）です。保存が文書の検査で拒否したら（422 `validation_failed`）、`reason: "validation_failed"` と、`check` と同じ形の `errors`（`path`・`reason`・`nodeId`）を出します。結果は `saved`・`conflicts`・`invalid`・`skipped` で、競合か invalid があれば終了コード 1 です。公開はしません。
   - 新しいファイルと、ローカルで消したファイルは `skipped` です。ページは `page-change`、CMS 項目は `cms-create` で作ってから `pull` します。削除は GUI か `page-change` で行います。
   - CMS の保存は操作 ID を state に残してから送り、通信失敗後の再 `push` では同じ ID を使います。

@@ -392,7 +392,7 @@ test("master edits reach the page instance, history and banner, and bump the sav
   const app = await setup();
   try {
     await openPanel(); await click(button("コンポーネントを編集", card("サイトヘッダー"))); await loadCanvas();
-    assert.equal(document.querySelector(".e-part-banner [role=status]").textContent, "◇ コンポーネント「サイトヘッダー」を編集中 · 保存後、使用するページには各ページの次回公開時に反映されます");
+    assert.equal(document.querySelector(".e-part-banner [role=status]").textContent, "◇ 「サイトヘッダー」の共通デザインを編集中");
     assert.ok(card("サイトヘッダー").textContent.includes("編集中")); assert.equal(button("公開").disabled, true);
     assert.ok(text().includes("コンポーネント本体")); assert.ok(text().includes("サイトの共通枠サイト全体")); assert.ok(text().includes("別ページテンプレート")); assert.ok(text().includes("ホームページ（編集中・未保存を含む）"));
     await click("a · n2"); await change(input("テキスト"), "トップ");

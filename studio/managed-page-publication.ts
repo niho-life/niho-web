@@ -1,3 +1,5 @@
+import { componentUsage, resolvePageDocument } from "../src/components.js";
+import type { ComponentLibrary } from "../src/types.js";
 import { uniqueAssetReferences } from "../src/assets.js";
 import type { PageDocument, PageNode } from "../src/core.js";
 import { createBlankEmbedRegistry } from "../src/embeds.js";
@@ -524,7 +526,15 @@ export const managedRouteRenders: { observe?: ((route: { readonly pageId: string
 async function renderPageRoute(reader: RouteReader, target: ManagedPagePublicationTarget, document: PageDocument, path: string,
   previewUrls?: ManagedPreviewUrlRewrite) {
   const { origin, prefix, policy, siteName, imageResizeOrigin, slashlessRoot = false } = reader.sources;
-  const siteStyles = reader.sources.styles!.styles;
+  const { styles: siteStyles, componentLibrary } = reader.sources.styles!;
+  if (componentLibrary) {
+    const used = Object.keys(componentUsage(document, componentLibrary));
+    if (used.length) {
+      for (const id of used) reader.read(`component:${id}`);
+      reader.read("component-tokens");
+      document = resolvePageDocument(document, componentLibrary, managedBlockContracts, siteStyles).document;
+    }
+  }
   const bindings = target.bindings ?? null, snapshot = reader.snapshot;
   const selection = bindings?.detail ? { slug: path.slice(target.path.length + 1) } : undefined;
   const projected = bindings && snapshot
@@ -574,6 +584,7 @@ export async function prepareManagedPagePublicationBatch(input: {
   readonly retain?: (route: PublishedRoute) => boolean;
   readonly siteStyles: SiteStyles;
   readonly siteStylesVersion: string;
+  readonly componentLibrary?: ComponentLibrary;
   readonly publishSiteStyles?: boolean;
   readonly publicationId: string;
   readonly publicUrl: URL;
@@ -642,7 +653,7 @@ export async function prepareManagedPagePublicationBatch(input: {
 
   // 公開1回の入力。素材と埋め込みの接続は Site の分を1回ずつ読む。
   const [assets, embeds] = await Promise.all([store.publicationAssets(siteId), managedEmbedConnections(store.db, siteId, origin)]);
-  const inputs = new PublicationInputs({ origin, prefix: publicPrefix, slashlessRoot, siteName, policy, styles: { version: siteStylesVersion, styles: siteStyles },
+  const inputs = new PublicationInputs({ origin, prefix: publicPrefix, slashlessRoot, siteName, policy, styles: { version: siteStylesVersion, styles: siteStyles, ...(input.componentLibrary ? { componentLibrary: input.componentLibrary } : {}) },
     imageResizeOrigin: store.imageResizeOrigin, assetOrigin: store.publicOrigin, catalog, pages: new Map(targets.map((target) => [publicationPageKey(target.pageId, target.locale), target.source])),
     embeds, assets, snapshots: input.cms?.snapshots ?? [], ...(input.cms ? { cmsRoute: input.cms.route, cmsItemDetailPath: input.cms.itemDetailPath } : {}) });
   const previousByPath = new Map((manifest?.routes ?? []).map((route) => [route.path, route]));
