@@ -8,7 +8,7 @@ import { ManagedPagePublicationError, managedCmsDetailRoutes, managedPagePublica
   type ManagedPageAlternate, type ManagedPagePublicationTarget, type ManagedPublicationCurrent } from "./managed-page-publication.js";
 import { MAX_PUBLICATION_HISTORY_PATHS, commitPublication, preparePublicationSql, publicationCommitStatements, publicationGates, resolvePublicationBase,
   type PublicationSql, type PublicationStatement } from "./managed-publication-commit.js";
-import { loadPublishedSiteManifest, sha256Text, type PublishedPage, type PublishedRoute, type PublishedSiteManifest } from "./managed-publication.js";
+import { loadPublishedSiteManifest, sha256Text, type PublishedPage, type PublishedRoute, type PublishedSiteManifest } from "./published-site-manifest.js";
 import { editionPageKey, importConfirmedPages, readPublishedEdition, type PublishedEdition } from "./managed-edition.js";
 import { prepareManagedCmsStaticRoutes } from "./managed-cms-static.js";
 import { MAX_MANAGED_PAGE_BYTES, readPageSource, readPageSourceObject, storePageSource, type PageSourceRow } from "./managed-page-source.js";

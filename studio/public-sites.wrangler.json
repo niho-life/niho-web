@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/wrangler/config-schema.json",
   "name": "niho-web-public-sites",
-  "main": "./managed-publication.ts",
+  "main": "./public-sites-worker.ts",
   "compatibility_date": "2026-10-21",
   "workers_dev": true,
   "assets": {

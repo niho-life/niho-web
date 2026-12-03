@@ -2,7 +2,7 @@
 // 公開中の manifest の各ページの字の記録（<HTML の sha256>.font-text-v1.json）を合わせ、サブセットに無い字があれば作り直す。
 // 同時は1本（D1 の lease）。失敗しても公開は変わらず、分割版が字を補う。同じ字の組で失敗したら、字が変わるまで作り直さない。
 import type { CmsStore } from "./managed-cms-store.js";
-import { loadPublishedSiteManifest } from "./managed-publication.js";
+import { loadPublishedSiteManifest } from "./published-site-manifest.js";
 import { managedFontSubsetKey, managedFontTextKey, type ManagedFontText } from "./managed-public-fonts.js";
 import { readManagedSiteStyles, siteStylesForPublication } from "./managed-site-styles.js";
 import { siteFontFaceCss } from "../src/site-fonts.js";

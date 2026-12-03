@@ -11,7 +11,7 @@ import type { ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { localizedPathIdentity, localizedRoutes, type LocalizedRoutes } from "./managed-locale-links.js";
 import { managedFontStylesheet } from "./managed-public-fonts.js";
 import type { EmbedScope, ManagedEmbedConnection, PublicAssetLookup } from "./managed-public-policy.js";
-import { sha256Text, type PublishedRouteInputs } from "./managed-publication.js";
+import { sha256Text, type PublishedRouteInputs } from "./published-site-manifest.js";
 
 declare const __STUDIO_RENDERER_VERSION__: string;
 
