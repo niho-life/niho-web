@@ -305,6 +305,31 @@ function resetCanvasPageState(body: HTMLElement, renderedEntries: readonly { nod
     }
   }
 }
+/** 選択中の固定高の箱で、通常の並びの内容が下端を越えたときだけ知らせる。 */
+function contentBelowBox(element: HTMLElement, bounds: DOMRect): boolean {
+  const view = element.ownerDocument.defaultView;
+  if (!view || element.clientHeight === 0) return false;
+  const box = view.getComputedStyle(element);
+  if ((box.overflowY || box.overflow || "visible") !== "visible" || (box.transform && box.transform !== "none")) return false;
+  const scale = element.offsetHeight ? bounds.height / element.offsetHeight : 1;
+  const bottom = bounds.top + (element.clientTop + element.clientHeight) * scale + 2;
+  for (const child of Array.from(element.childNodes)) {
+    if (child.nodeType === 1) {
+      const item = child as Element;
+      const style = view.getComputedStyle(item);
+      if (["absolute", "fixed", "sticky"].includes(style.position) || style.transform && style.transform !== "none") continue;
+      const rect = item.getBoundingClientRect();
+      if (rect.height > 0 && rect.bottom > bottom) return true;
+    } else if (child.nodeType === 3 && child.textContent?.trim()) {
+      const range = element.ownerDocument.createRange();
+      range.selectNodeContents(child);
+      const rect = range.getBoundingClientRect?.();
+      if (rect && rect.height > 0 && rect.bottom > bottom) return true;
+    }
+  }
+  return false;
+}
+
 function Canvas({ document, pageKey, blocks, width, height, breakpoint, selection, selectedNodeId, selectedNodeIds, revealNode, slot, select, canEditNode, dragItem, drop, pending, editText, startTextEdit, onShortcut, openContextMenu, resize, spacing, reportError, editable, structureEditable, locks, preview, previewComponent: PreviewComponent, mode, baseVersion, historyRevision, assets, motionCss, replay, rendered, presentation, presentationRuntime, externalFramePolicy, blankEmbeds, xPostFrameUrl, origins, openInstance, viewportHeight, siteOrigin, onReady }: {
   document: PageDocument; blocks: EditorBlockRegistry; width: number; height: number; selection: NodePath | null; selectedNodeId?: string; selectedNodeIds?: readonly string[]; select: (path: NodePath | null, nodeId?: string, slot?: string | null, mode?: SelectionMode) => void;
   pageKey: string;
@@ -340,7 +365,7 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
   const [body, setBody] = useState<HTMLElement | null>(null), frame = useRef<HTMLIFrameElement>(null);
   const previousPageKey = useRef(pageKey);
   const [editingId, setEditingId] = useState<string | null>(null), [nodeGenerations, setNodeGenerations] = useState<Readonly<Record<string, number>>>({}), [dropPlace, setDropPlace] = useState<DropPlace | null>(null);
-  const [handleRect, setHandleRect] = useState<{ element: HTMLElement; left: number; top: number; width: number; height: number } | null>(null);
+  const [handleRect, setHandleRect] = useState<{ element: HTMLElement; left: number; top: number; width: number; height: number; belowBox: boolean } | null>(null);
   const resizing = useRef<{ element: HTMLElement; path: NodePath; x: number; y: number; width: number; height: number; inlineWidth: string; inlineHeight: string } | null>(null);
   const [linkOpen, setLinkOpen] = useState(false), [linkHref, setLinkHref] = useState("/"), [linkError, setLinkError] = useState("");
   const originalHtml = useRef(""), stopping = useRef(false), savedRange = useRef<Range | null>(null);
@@ -392,6 +417,10 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
     !lockReason(document, resizePath, sizeField("width"), locks) &&
     !lockReason(document, resizePath, sizeField("height"), locks);
   const sizeTarget = (id: string) => { const element = body?.querySelector<HTMLElement>(`[data-nw-owner="${scope}"][data-nw-node="${id}"]`); return slot ? element?.querySelector<HTMLElement>(`[data-nw-slot="${slot}"]`) ?? undefined : element ?? undefined; };
+  const boxSize = handleId && !slot && selectedId?.type === "element" && !selectedId.embed
+    ? nodeDeclarationsAt(selectedId, width) : undefined;
+  const heightLimited = boxSize && [boxSize.height, boxSize.maxHeight].some((value) =>
+    value !== undefined && !["auto", "none", "min-content", "max-content", "fit-content"].includes(String(value)));
 
   const editing = editingId ? nodesById.get(editingId) : undefined;
   // 部品の内側に描いたノードは、文書に置いたインスタンス（ID を引き継いだ外枠）として扱う。
@@ -404,10 +433,15 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
     if (!body || !handleId) { setHandleRect(null); return; }
     const element = sizeTarget(handleId);
     if (!element) { setHandleRect(null); return; }
-    const update = () => { const rect = element.getBoundingClientRect(); setHandleRect({ element, left: rect.left + (body.ownerDocument.defaultView?.scrollX ?? 0), top: rect.top + (body.ownerDocument.defaultView?.scrollY ?? 0), width: rect.width, height: rect.height }); };
     const view = body.ownerDocument.defaultView;
+    const update = () => {
+      const rect = element.getBoundingClientRect();
+      setHandleRect({ element, left: rect.left + (view?.scrollX ?? 0), top: rect.top + (view?.scrollY ?? 0),
+        width: rect.width, height: rect.height, belowBox: !!heightLimited && contentBelowBox(element, rect) });
+    };
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
     observer?.observe(element);
+    if (heightLimited && observer) for (const child of Array.from(element.children)) observer.observe(child);
     // Measure the initial selection after layout. ResizeObserver does not report ordinary
     // inline elements, so the first handle position cannot depend on its callback.
     let frame: number | undefined;
@@ -417,7 +451,7 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
     else update();
     view?.addEventListener("scroll", update);
     return () => { observer?.disconnect(); if (frame !== undefined) view?.cancelAnimationFrame(frame); if (timer !== undefined) view?.clearTimeout(timer); view?.removeEventListener("scroll", update); };
-  }, [body, handleId, width, document, rendered, slot]);
+  }, [body, handleId, width, document, rendered, slot, heightLimited]);
   function endResize(commit: boolean) {
     const current = resizing.current; if (!current) return;
     const width = Number.parseFloat(current.element.style.width) || current.width, height = Number.parseFloat(current.element.style.height) || current.height;
@@ -614,10 +648,12 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
       <style>{`body{font-family:sans-serif;position:relative;}[data-nw-node]{cursor:pointer;}[contenteditable=true]{cursor:text!important;outline:2px solid ${uiColor.accent}!important;outline-offset:3px;} ${selectionCss}${selectedId?.type === "component" && slot ? `[data-nw-owner="${scope}"][data-nw-node="${selectedId.id}"] [data-nw-slot="${slot}"]{outline:2px dashed ${uiColor.accent}!important;outline-offset:2px;}` : ""}
         .nw-drop-marker{position:absolute;pointer-events:none;z-index:2147483000;background:${uiColor.accent};box-shadow:0 0 0 2px ${uiColor.bg}}.nw-drop-marker.inside{background:${uiColor.accentTint};outline:2px dashed ${uiColor.accent};box-shadow:none}.nw-resize-handle{position:absolute;z-index:2147483001;width:15px;height:15px;border:2px solid ${uiColor.bg};border-radius:4px;background:${uiColor.accent};box-shadow:0 0 0 1px ${uiColor.accentStrong};cursor:nwse-resize;touch-action:none}
         .nw-text-toolbar{position:fixed;z-index:2147483001;right:12px;top:12px;display:flex;gap:4px;align-items:center;padding:6px;border:1px solid ${uiColor.borderStrong};background:${uiColor.bg};color:${uiColor.text};border-radius:8px;font:12px Inter,"Noto Sans JP",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}.nw-text-toolbar button,.nw-text-toolbar input{font:inherit;color:inherit;border:1px solid ${uiColor.borderStrong};border-radius:6px;background:${uiColor.bg};padding:5px 7px}.nw-text-toolbar input{width:170px}.nw-text-toolbar .nw-text-hint{padding:0 4px;color:${uiColor.textSub};font-size:11px;white-space:nowrap}.nw-text-toolbar .problem{color:${uiColor.danger}}`}</style>
-      <style>{canvasAssetCss + canvasSpacingCss}</style>
+      <style>{canvasAssetCss + canvasSpacingCss + `.nw-box-warning{position:absolute;z-index:2147483000;pointer-events:none;border-radius:4px;padding:3px 6px;background:${uiColor.warningSoft};color:${uiColor.warning};font:12px/16px sans-serif}`}</style>
       {!preview && <style>{"iframe[data-nw-node]{pointer-events:none}"}</style>}
       <NodeOwnerAttributesContext.Provider value={true}><PreviewBoundary document={rendered}>{PreviewComponent ? <PreviewComponent document={rendered} baseVersion={baseVersion} {...(historyRevision ? { historyRevision } : {})} width={width} breakpoint={breakpoint} mode={mode} readOnly={!editable || preview} blocks={blocks} assets={assets} {...(presentation ? { presentation } : {})} {...(externalFramePolicy ? { externalFramePolicy } : {})} {...(blankEmbeds ? { blankEmbeds } : {})} {...(xPostFrameUrl ? { xPostFrameUrl } : {})}>{defaultPreview}</PreviewComponent> : defaultPreview}</PreviewBoundary></NodeOwnerAttributesContext.Provider>
       <style>{motionCss}</style>
+      {!preview && handleId && handleRect?.belowBox && handleRect.element.dataset.nwNode === handleId && <div className="nw-box-warning" role="status"
+        style={{ left: Math.max(0, handleRect.left), top: Math.max(0, handleRect.top - 25) }}>中身が高さを超えています</div>}
       {dropPlace && <div aria-hidden className={`nw-drop-marker${dropPlace.marker.inside ? " inside" : ""}`} style={{ left: dropPlace.marker.left, top: dropPlace.marker.top, width: dropPlace.marker.width, height: dropPlace.marker.height }} />}
       {canResize && handleRect && resizePath && <button type="button" className="nw-resize-handle" aria-label="ドラッグして要素のサイズを変更" title={`${Math.round(handleRect.width)} × ${Math.round(handleRect.height)} px`} style={{ left: handleRect.left + handleRect.width - 7, top: handleRect.top + handleRect.height - 7 }}
         onPointerDown={(event) => { event.preventDefault(); event.stopPropagation(); const { element } = handleRect; const bounds = element.getBoundingClientRect(), computed = body.ownerDocument.defaultView?.getComputedStyle(element); resizing.current = { element, path: resizePath, x: event.clientX, y: event.clientY, width: Number.parseFloat(computed?.width ?? "") || bounds.width, height: Number.parseFloat(computed?.height ?? "") || bounds.height, inlineWidth: element.style.width, inlineHeight: element.style.height }; event.currentTarget.setPointerCapture(event.pointerId); }}

@@ -857,6 +857,37 @@ test("before migration a site without colors opens the page palette, and a page 
   } finally { await app.cleanup(); }
 });
 
+test("the selected box reports visible vertical overflow only at widths that constrain its height", async () => {
+  const page = structuredClone(fixture);
+  page.body[0].style.base.height = 20;
+  page.body[0].style.responsive[0].declarations.height = "auto";
+  const app = await setup({ document: page });
+  try {
+    await showWidth(375);
+    const doc = frame().contentDocument;
+    const box = doc.querySelector('[data-nw-node="hero"]');
+    const heading = doc.querySelector('[data-nw-node="heading"]');
+    Object.defineProperty(box, "clientHeight", { value: 20 });
+    heading.getBoundingClientRect = () => ({ height: 35, bottom: 55 });
+    const warning = () => doc.querySelector(".nw-box-warning");
+    assert.equal(warning(), null);
+    await clickLayer("section · hero");
+    await until(() => warning()?.textContent === "中身が高さを超えています");
+    await showWidth(1280);
+    assert.equal(warning(), null);
+    await showWidth(375);
+    await until(() => warning()?.textContent === "中身が高さを超えています");
+    heading.style.position = "absolute";
+    await act(async () => frame().contentWindow.dispatchEvent(new dom.window.Event("scroll")));
+    assert.equal(warning(), null);
+    heading.style.position = "";
+    await act(async () => frame().contentWindow.dispatchEvent(new dom.window.Event("scroll")));
+    assert.ok(warning());
+    await click(button("プレビュー"));
+    assert.equal(frame().contentDocument.querySelector(".nw-box-warning"), null);
+  } finally { await app.cleanup(); }
+});
+
 test("the site palette lists the colors this page uses most on top and folds transparent and unused colors", async () => {
   const tokens = { brand: { type: "color", value: "#336655", label: "ブランド" }, ink: { type: "color", value: "#222222", label: "墨" },
     clear: { type: "color", value: "#ffffff00", label: "透明（白）" }, gray: { type: "color", value: "#818181", label: "グレー #818181" } };
