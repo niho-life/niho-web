@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { EditorOperation, NodePath } from "./editor-model.js";
 import { ITEM_LIST_LIMITS } from "./item-list.js";
 import type { ElementNode, ItemList, ItemListField, ItemListImageValue, ItemListValue } from "./types.js";
@@ -21,12 +21,13 @@ const elementLabels: Partial<Record<ElementNode["tag"], string>> = { p: "段落"
 const colorText = (value: ItemListValue | undefined): string => value && typeof value === "object" && "token" in value ? `@${value.token}` : typeof value === "string" ? value : "";
 const colorValue = (value: string): ItemListValue => value === "" ? null : value.startsWith("@") ? { token: value.slice(1) } : value;
 
-export function ItemListPanel({ node, path, disabled, apply, editTemplate, rowId, selectRow, pickImage }: {
+export function ItemListPanel({ node, path, disabled, apply, editTemplate, rowId, selectRow, restoreFocus, pickImage }: {
   node: ElementNode; path: NodePath; disabled: boolean;
   apply: (operation: EditorOperation) => string | undefined;
   editTemplate: () => void;
   rowId?: string;
   selectRow: (rowId: string) => void;
+  restoreFocus: (listId: string, target: HTMLButtonElement) => void;
   pickImage?: (rowId: string, fieldId: string) => void;
 }) {
   const source = node.itemList!;
@@ -35,7 +36,25 @@ export function ItemListPanel({ node, path, disabled, apply, editTemplate, rowId
   const [wide, setWide] = useState(false);
   const [newKind, setNewKind] = useState<ItemListField["kind"]>("text");
   const draggedRow = useRef<string | null>(null);
+  const currentRow = useRef<HTMLTableRowElement>(null);
+  const designButton = useRef<HTMLButtonElement>(null);
+  const currentIndex = draft.rows.findIndex((row) => row.id === rowId);
   useEffect(() => setDraft(structuredClone(source)), [node.id, source]);
+  useLayoutEffect(() => {
+    const row = currentRow.current;
+    const viewport = row?.closest<HTMLElement>(".e-item-list-scroll");
+    if (row && viewport) {
+      const bounds = viewport.getBoundingClientRect();
+      const header = viewport.querySelector("thead")?.getBoundingClientRect().height ?? 0;
+      const top = bounds.top + header + 4;
+      const bottom = bounds.bottom - 8;
+      const position = row.getBoundingClientRect();
+      if (position.top < top || position.height > bottom - top) viewport.scrollTop += position.top - top;
+      else if (position.bottom > bottom) viewport.scrollTop += position.bottom - bottom;
+    }
+    const target = row?.querySelector<HTMLButtonElement>("th button") ?? designButton.current;
+    if (target) restoreFocus(node.id, target);
+  }, [node.id, rowId, currentIndex, restoreFocus]);
   const targets = useMemo(() => templateTargets(node.children[0] as ElementNode), [node.children]);
   const commit = (next = draft) => {
     const error = apply({ type: "itemList", path, value: next });
@@ -64,7 +83,7 @@ export function ItemListPanel({ node, path, disabled, apply, editTemplate, rowId
 
   return <div className="e-item-list-panel" data-wide={wide || undefined}>
     {failure && <p className="e-notice" role="alert">変更を保存できませんでした。{failure}</p>}
-    <div className="e-item-list-heading"><div><small>{draft.rows.length} 行 · {draft.fields.length} 列</small></div><button type="button" className="e-small" aria-pressed={wide} onClick={() => setWide(!wide)}>{wide ? "表を戻す" : "表を広げる"}</button><button type="button" className="e-small" disabled={disabled} onClick={editTemplate}>共通デザインを編集</button></div>
+    <div className="e-item-list-heading"><div><small>{draft.rows.length} 行 · {draft.fields.length} 列</small><small role="status">{currentIndex >= 0 && `${currentIndex + 1}行目を選択中`}</small></div><button type="button" className="e-small" aria-pressed={wide} onClick={() => setWide(!wide)}>{wide ? "表を戻す" : "表を広げる"}</button><button ref={designButton} type="button" className="e-small" disabled={disabled} onClick={editTemplate}>共通デザインを編集</button></div>
     <details><summary>列と共通デザインの結び付け</summary>
       <div className="e-item-list-actions"><select aria-label="追加する列の種類" value={newKind} disabled={disabled} onChange={(event) => setNewKind(event.target.value as ItemListField["kind"])}>
         {Object.entries(kindLabels).map(([kind, label]) => <option value={kind} key={kind}>{label}</option>)}
@@ -82,7 +101,7 @@ export function ItemListPanel({ node, path, disabled, apply, editTemplate, rowId
           <button type="button" aria-label={`${field.label}の列を削除`} disabled={disabled || draft.fields.length === 1} onClick={() => removeField(fieldIndex)}>削除</button></div>
       </fieldset>)}
     </details>
-    <div className="e-item-list-scroll"><table className="e-item-list-table"><thead><tr><th scope="col">行</th>{draft.fields.map((field) => <th scope="col" key={field.id}>{field.label}</th>)}<th scope="col">操作</th></tr></thead><tbody>{draft.rows.map((row, rowIndex) => <tr key={row.id} aria-current={row.id === rowId || undefined} onFocus={() => selectRow(row.id)}
+    <div className="e-item-list-scroll"><table className="e-item-list-table"><thead><tr><th scope="col">行</th>{draft.fields.map((field) => <th scope="col" key={field.id}>{field.label}</th>)}<th scope="col">操作</th></tr></thead><tbody>{draft.rows.map((row, rowIndex) => <tr key={row.id} ref={row.id === rowId ? currentRow : undefined} aria-current={row.id === rowId || undefined} onFocus={() => selectRow(row.id)}
       onDragOver={(event) => { if (!disabled && draggedRow.current) { event.preventDefault(); event.dataTransfer.dropEffect = "move"; } }} onDrop={(event) => {
         if (disabled || !draggedRow.current) return;
         event.preventDefault();
