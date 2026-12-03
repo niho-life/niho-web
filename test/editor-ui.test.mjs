@@ -9,6 +9,7 @@ import { createPageEditingApiClient } from "@niho/web/editing-client";
 import { editDocumentById } from "@niho/web/editor-model";
 import { createBlankEmbedRegistry, pageScope, pageScopeKey, parsePageDocument } from "@niho/web/core";
 import { editorShortcuts } from "../dist/editor-shortcuts.js";
+import { isContentOperation } from "../dist/editor-content-mode.js";
 import { uiColor } from "../dist/ui-tokens.js";
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: "https://editor.example.test" });
 for (const key of ["window", "document", "HTMLElement", "HTMLInputElement", "Element", "Event", "MouseEvent"]) globalThis[key] = dom.window[key];
@@ -166,6 +167,76 @@ test("商品名で写真を見つけ、同じ説明の中から選んだ画像�
     await settle();
     assert.equal(document.querySelector(".e-item-list-heading [role=status]").textContent, "2行目を選択中");
   } finally { await app.cleanup(); }
+});
+
+test("内容だけ編集で検索から見出し・写真・料金を更新して、配置を変えずに保存できる", async () => {
+  const text = (value) => ({ type: "text", text: value });
+  const item = (id, tag, children, attrs) => ({ type: "element", id, tag, children, ...(attrs ? { attrs } : {}) });
+  const list = {
+    ...item("gear", "ul", [item("gear-row", "li", [item("gear-name", "p", [text("機材")]), item("gear-price", "p", [text("1,000円")]), item("gear-photo", "img", [], { src: "/gear.png", alt: "機材写真" })])]),
+    itemList: {
+      fields: [{ id: "name", label: "機材名", kind: "text", binding: "gear-name" }, { id: "price", label: "料金", kind: "text", binding: "gear-price" }, { id: "photo", label: "写真", kind: "image", binding: "gear-photo" }],
+      rows: [{ id: "lumix", values: { name: "Lumix S5", price: "500円", photo: { src: "/lumix.png", alt: "Lumixの写真" } } }, { id: "fx30", values: { name: "FX30", price: "700円", photo: { src: "/fx30.png", alt: "FX30の写真" } } }]
+    }
+  };
+  const page = { ...fixture, body: [item("gear-heading", "h2", [text("機材の注意書き")]), item("page-photo", "img", [], { src: "/photo.png", alt: "店内写真" }), list] };
+  const assets = createMemoryAssetLibrary({ siteId: "demo", seed: [{ id: "replacement", name: "新しい写真.png", mimeType: "image/png", bytes: 1000, src: "/replacement.png" }] });
+  const app = await setup({ document: page, assets });
+  try {
+    await clickCanvas("gear-heading");
+    await editorTab("ボックス");
+    await change(input("幅"), "420");
+    await tool("文章");
+    await click("内容だけ編集");
+    assert.equal(button("元に戻す").disabled, true, "モード開始前の幅変更を巻き戻さない");
+    assert.equal(document.querySelector(".nw-resize-handle"), null);
+    assert.equal(canvasBody().querySelector(".nw-resize-handle"), null);
+    await shortcut(canvasBody(), "Delete");
+    assert.ok(canvasNode("gear-heading"));
+
+    await change(input("文章・写真を検索"), "注意書き");
+    await act(async () => document.querySelector(".e-content-list li button").click());
+    await flush();
+    await change(input("テキスト"), "新しい貸出案内");
+    assert.equal(canvasNode("gear-heading").textContent, "新しい貸出案内");
+    await click("元に戻す");
+    assert.equal(canvasNode("gear-heading").textContent, "機材の注意書き");
+    assert.equal(button("元に戻す").disabled, true);
+    await click("やり直す");
+
+    await change(input("文章・写真を検索"), "店内");
+    await click("写真 1");
+    await act(async () => document.querySelector(".e-content-photos button").click());
+    await flush();
+    await click("画像を置き換え");
+    await chooseAsset("新しい写真.png");
+
+    await change(input("文章・写真を検索"), "Lumix");
+    await act(async () => document.querySelector(".e-content-photos button").click());
+    await flush();
+    const currentRow = document.querySelector('.e-item-list-table tr[aria-current="true"]');
+    assert.ok(currentRow);
+    assert.equal(currentRow.querySelector('th button').draggable, false);
+    assert.equal(button("行を追加"), undefined);
+    assert.equal(button("共通デザインを編集"), undefined);
+    await change(currentRow.querySelector('[aria-label="1行目 料金"]'), "600円");
+    await click("下書き保存");
+    const saved = app.stored();
+    assert.equal(saved.body[0].children[0].text, "新しい貸出案内");
+    assert.equal(saved.body[0].style.base.width, 420);
+    assert.equal(saved.body[1].asset.id, "replacement");
+    assert.deepEqual(saved.body[2].itemList.rows.map(({ id, values }) => [id, values.price]), [["lumix", "600円"], ["fx30", "700円"]]);
+
+    await click("デザイン編集に戻る");
+    assert.ok(button("行を追加"));
+    assert.ok(button("共通デザインを編集"));
+  } finally { await app.cleanup(); }
+
+  const next = structuredClone(list.itemList);
+  next.rows.reverse();
+  assert.equal(isContentOperation(page, { type: "itemList", path: [2], value: next }), false);
+  assert.equal(isContentOperation(page, { type: "styles", path: [0], breakpoint: "base", values: { width: 900 } }), false);
+  assert.equal(isContentOperation(page, { type: "replaceChildren", path: [0], children: [item("link", "a", [text("別リンク")], { href: "/" })] }), false);
 });
 
 test("Parts の静的リストを表で編集・並べ替えし、下書きへ保存できる", async () => {
