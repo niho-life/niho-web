@@ -61,6 +61,11 @@ export const workspaceCss = `${uiTokensCss}
 /* Layout zoom keeps fixed iframe layers intact; transforming the iframe can drop their initial paint in Chromium. */
 /* Canvas begins at the workspace top; only the stage scrolls. */
 .nw-editor .e-canvas{position:relative;display:flex;min-width:0;min-height:0;flex-direction:column;overflow:hidden;background:var(--e-ground)}
+.nw-editor .e-canvas-feedback{align-self:flex-end;width:min(100%,300px);max-height:35%;overflow:auto;flex:none;background:var(--nw-bg);border-inline-start:1px solid var(--e-border)}
+.nw-editor .e-load-failure{display:flex;flex:none;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin:12px 20px 0;max-height:35%;overflow:auto;padding:10px 12px;background:var(--nw-bg);border:1px solid var(--e-border);border-radius:var(--nw-radius-sm);font-size:12px;overflow-wrap:anywhere}
+.nw-editor .e-load-failure.is-empty{justify-content:center;max-width:min(420px,calc(100% - 40px));margin:clamp(16px,10vh,88px) auto 0;text-align:center}
+.nw-editor .e-load-failure p{margin:3px 0 0;color:var(--e-muted)}
+.nw-editor .e-load-failure-actions{display:flex;flex-wrap:wrap;gap:6px}
 .nw-editor .e-stage{min-height:0;flex:1;overflow:auto;scrollbar-gutter:stable;padding:0 20px;background:var(--e-ground)}
 /* Keep fit measurements independent of automatic scrollbar visibility. */
 @supports not (scrollbar-gutter:stable){.nw-editor .e-stage{overflow-y:scroll}}
@@ -83,6 +88,8 @@ export const workspaceCss = `${uiTokensCss}
 /* Inspector owns document actions and its own scroll container. */
 .nw-editor .e-right{display:flex;min-width:0;min-height:0;flex-direction:column;overflow:hidden;border-left:1px solid var(--e-border);background:var(--nw-bg)}
 .nw-editor .e-inspector-actions{display:flex;min-height:49px;flex:none;flex-wrap:wrap;align-items:center;gap:2px;padding:7px;border-bottom:1px solid var(--e-border);background:var(--nw-bg)}
+.nw-editor .e-inspector-actions .e-status-detail{order:22;flex:1 1 100%;margin:0;padding:2px 4px;color:var(--e-muted);font-size:12px;overflow-wrap:anywhere}
+.nw-editor .e-right>.e-recovery-feedback{flex:none;max-height:min(30dvh,180px);overflow:auto}
 .nw-editor .e-inspector-actions .e-status{order:20;min-width:0;flex:1 1 110px;padding:3px 4px;overflow:hidden;color:var(--e-muted);font-size:10px;white-space:nowrap;text-overflow:ellipsis}.nw-editor .e-inspector-actions .e-status.is-saved{position:absolute;width:1px;height:1px;padding:0;clip-path:inset(50%)}.nw-editor .e-inspector-actions .e-status.is-dirty{color:var(--nw-warning)}.nw-editor .e-inspector-actions .e-status.is-problem{color:var(--nw-danger);font-weight:700}
 .nw-editor .e-inspector-actions .e-status-action{order:21;min-height:24px;padding:2px 6px}.nw-editor .e-inspector-actions .e-language-selector{order:19;width:100%;overflow-x:auto}.nw-editor .e-inspector-actions .e-publish-target{order:23;width:100%;min-width:0;padding:2px 4px 0;overflow:hidden;color:var(--e-muted);font-size:10px;white-space:nowrap;text-overflow:ellipsis}
 .nw-editor .e-action-button,.nw-editor .e-panel-toggle{display:grid;width:28px;height:30px;min-width:28px;min-height:30px;place-items:center;padding:0;border-color:transparent;background:transparent}

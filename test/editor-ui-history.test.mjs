@@ -171,12 +171,14 @@ test("save problems show conflict, login and failure states with retry or compar
   try {
     await change(input("ページタイトル"), "残す編集"); await click("下書き保存");
     assert.equal(status(), "ログインを確認してください"); assert.ok(toolbarButton("再試行")); assert.equal(toolbarButton("比較する"), undefined);
-    assert.ok(document.querySelector(".e-notice").textContent.includes("再度ログイン"));
+    assert.match(document.querySelector(".e-inspector-actions .e-status-detail").textContent, /再度ログイン/);
+    assert.equal(document.querySelector(".e-notice"), null);
     mode = "forbidden"; await press(toolbarButton("再試行")); assert.equal(status(), "ログインを確認してください");
     mode = "fail"; await press(toolbarButton("再試行")); assert.equal(status(), "保存できませんでした");
     // 保存が文書の検査で拒否したら、位置と理由を見せる（#775）。
     mode = "invalid"; await press(toolbarButton("再試行")); assert.equal(status(), "保存できませんでした");
-    assert.ok(document.querySelector(".e-notice").textContent.includes("$.body[0].children[1]: icon requires role img and aria-label"));
+    assert.ok(document.querySelector(".e-inspector-actions .e-status-detail").textContent.includes("$.body[0].children[1]: icon requires role img and aria-label"));
+    assert.equal(document.querySelector(".e-notice"), null);
     mode = "conflict"; await press(toolbarButton("再試行"));
     assert.equal(status(), "競合しています"); assert.ok(toolbarButton("比較する")); assert.equal(toolbarButton("再試行"), undefined);
     assert.ok(dialog(), "a manual conflict opens the comparison"); await press(buttonIn(dialog(), "閉じて編集を続ける")); assert.equal(dialog(), null);
@@ -228,7 +230,12 @@ test("an offline autosave failure retries once when the connection returns", asy
     assert.equal(app.calls.saves.length, 2); assert.equal(status(), "保存できませんでした");
     await advance(t, 300); await act(async () => dom.window.dispatchEvent(new dom.window.Event("online"))); await flush();
     assert.equal(app.calls.saves.length, 2, "only one retry per offline failure");
-    fail = false; await press(toolbarButton("再試行")); assert.equal(app.calls.saves.length, 3); assert.match(status(), /^保存済み/);
+    await click("右パネルを閉じる");
+    assert.match(document.querySelector(".e-canvas-feedback .e-status-detail").textContent, /編集内容を保持/);
+    assert.equal(document.querySelector(".e-notice"), null);
+    fail = false; await press(toolbarButton("再試行")); assert.equal(app.calls.saves.length, 3);
+    assert.equal(document.querySelector(".e-canvas-feedback"), null);
+    await click("右パネルを開く"); assert.match(status(), /^保存済み/);
   } finally { delete dom.window.navigator.onLine; await app.cleanup(); }
 });
 
@@ -244,6 +251,42 @@ test("the unsaved-changes dialog can save and then move, and stays on the page w
     assert.equal(pageRow("別ページ").getAttribute("aria-current"), "page"); assert.equal(app.calls.reads.at(-1).pageId, "other"); assert.equal(status(), "保存済み");
     await change(input("ページタイトル"), "別の編集"); await change(input("ページタイトル"), "");
     await clickPage("ホーム"); assert.ok(dialog()); assert.equal(buttonIn(dialog(), "保存して移動"), undefined, "pending input cannot be saved");
+  } finally { await app.cleanup(); }
+});
+
+test("page load failures can be retried in the canvas without losing edits on the open page", async () => {
+  const reads = [];
+  let failingPage = "home";
+  const app = await setup({ adapter: { readDocument: async (target) => {
+    reads.push(target.pageId);
+    if (target.pageId === failingPage) throw new Error("接続を確認してください。");
+    return { document: { ...structuredClone(fixture), ...target }, version: "v1" };
+  } } });
+  const failure = () => document.querySelector(".e-canvas .e-load-failure");
+  try {
+    assert.match(failure().textContent, /「ホーム」を開けませんでした。/);
+    assert.equal(document.querySelector(".e-notice"), null);
+    failingPage = null;
+    await press(buttonIn(failure(), "再試行"));
+    assert.equal(failure(), null);
+    assert.equal(pageRow("ホーム").getAttribute("aria-current"), "page");
+
+    failingPage = "other";
+    await clickPage("別ページ");
+    assert.match(failure().textContent, /「別ページ」を開けませんでした。/);
+    assert.equal(document.querySelector(".e-notice"), null);
+    assert.equal(pageRow("ホーム").getAttribute("aria-current"), "page");
+    await change(input("ページタイトル"), "開いているページの編集");
+
+    failingPage = null;
+    await press(buttonIn(failure(), "再試行"));
+    assert.deepEqual(reads, ["home", "home", "other"]);
+    assert.equal(input("ページタイトル").value, "開いているページの編集");
+    await click("保存して移動");
+    assert.deepEqual(reads, ["home", "home", "other", "other"]);
+    assert.equal(app.calls.saves[0].document.title, "開いているページの編集");
+    assert.equal(pageRow("別ページ").getAttribute("aria-current"), "page");
+    assert.equal(failure(), null);
   } finally { await app.cleanup(); }
 });
 
@@ -289,12 +332,15 @@ test("recovery offers unsaved work after a load, restores it as an undoable edit
     await flush();
     const banner = document.querySelector(".e-recovery");
     assert.equal(banner.getAttribute("role"), "status");
+    assert.ok(banner.closest(".e-right"));
     assert.ok(banner.textContent.includes(`保存されていない変更があります（${localTime(updatedAt)}）`)); assert.ok(!banner.textContent.includes("その後"));
-    await press(buttonIn(banner, "比較する")); assert.ok(dialog().textContent.includes("端末に残っていた内容")); assert.ok(dialog().textContent.includes("保存済みの内容"));
+    await click("右パネルを閉じる");
+    await press(buttonIn(document.querySelector(".e-canvas-feedback .e-recovery"), "比較する")); assert.ok(dialog().textContent.includes("端末に残っていた内容")); assert.ok(dialog().textContent.includes("保存済みの内容"));
     await press(buttonIn(dialog(), "閉じる"));
+    await click("右パネルを開く");
     await press(buttonIn(document.querySelector(".e-recovery"), "復元する"));
     assert.equal(document.querySelector(".e-recovery"), null); assert.equal(input("ページタイトル").value, "端末の編集"); assert.equal(status(), "未保存の変更あり");
-    assert.ok(document.querySelector(".e-notice").textContent.includes("端末に残っていた変更を復元しました。保存すると新しい版として記録されます。"));
+    assert.equal(document.querySelector(".e-notice"), null);
     await click("元に戻す"); assert.equal(input("ページタイトル").value, fixture.title); await click("やり直す");
     await advance(t, 800);
     const stored = JSON.parse(storage.getItem(recoveryKey));

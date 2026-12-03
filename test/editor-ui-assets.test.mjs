@@ -388,8 +388,11 @@ test("shortcut matrix shares structure and history across parent, iframe and lay
       assert.ok(canvasNode("heading"), name);
       assert.equal(button("元に戻す").disabled, true, name);
     }
-    assert.equal(await shortcut(canvasBody(), "d", { metaKey: true }), false, "no selected layer");
-    assert.match(document.querySelector(".e-notice").textContent, /要素を選択/);
+    assert.equal(await shortcut(canvasBody(), "Delete"), false, "no selected layer");
+    assert.equal(await shortcut(canvasBody(), "d", { metaKey: true }), false);
+    assert.equal(await shortcut(canvasBody(), "z", { metaKey: true }), false, "no undo history");
+    assert.equal(document.querySelector(".e-notice"), null);
+    assert.ok(canvasNode("heading"));
   } finally { await app.cleanup(); }
 });
 

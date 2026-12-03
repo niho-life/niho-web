@@ -24,7 +24,7 @@ import { breakpointSettingsFromLegacy, editorTiers, hiddenAt, normalizeBreakpoin
 import { Dialog } from "./editor-dialog.js";
 import { PageChangeDialog, PageSettings, PagePanel, ReleaseSearchSummary, SiteSettingsPanel, chooseSiteCover, coverReferences, pageChangeNotice, publicInfoMessage, useSiteSettings, type FieldOptions, type PageChangeStart, type PageTranslationStatus } from "./editor-pages.js";
 import { PageReleaseSetDialog } from "./editor-release-set.js";
-import { ConflictDialog, HistoryBar, HistoryDialogs, LibraryRecoveryBanner, RecoveryBanner, RecoveryCompareDialog, ReleaseAffected, SaveStatus, VersionPanel, autosaveDelay, classifySaveError, formatDateTime, isOffline, saveProblemNotice, saveStatus, targetKeyOf, useAutosave, useLibraryRecovery, useOnline, useRecovery, useVersionHistory, type LatestSnapshot, type SaveProblem } from "./editor-history.js";
+import { ConflictDialog, HistoryBar, HistoryDialogs, LibraryRecoveryBanner, RecoveryBanner, RecoveryCompareDialog, ReleaseAffected, SaveStatus, VersionPanel, autosaveDelay, classifySaveError, formatDateTime, isOffline, saveProblemNotice, saveStatus, targetKeyOf, useAutosave, useLibraryRecovery, useOnline, useRecovery, useVersionHistory, type LatestSnapshot, type RecoveryOffer, type SaveProblem } from "./editor-history.js";
 import { isDirectlyEditable, readEditableChildren } from "./editor-rich-text.js";
 import { isSafePublicLink } from "./validation-utils.js";
 import type { ComponentUsageEntry, EditorBlockRegistry, EditorCanvasPreviewProps, EditorCmsListCanvas, EditorLocaleReleasePlan, EditorLocaleReleaseState, EditorLock, EditorPage, EditorPageChange, EditorReleasePlan, EditorReleaseRequest, EditorSite, EditorTarget, EnglishPublication, PageEditorProps } from "./editor-types.js";
@@ -44,7 +44,7 @@ import { parseBlankEmbedRegistry } from "./embeds.js";
 import { eligibleFormCompletionPages } from "./form-completion.js";
 import {
   acceptSavedLibrary, commitLibrary, componentProblem, exposeComponentProp, fitsLibrary, libraryFingerprint, librarySessionFrom, mergeRecoveredLibrary, parseUsage, placementProblem, planLibraryReload,
-  relabelComponentProp, releaseAffected, resolveCanvas, summarizeUsage, textStylePaths, travelLibrary, trimReloadedHistory, usageText, type LibraryReloadPlan, type LibrarySession
+  relabelComponentProp, releaseAffected, resolveCanvas, summarizeUsage, textStylePaths, travelLibrary, trimReloadedHistory, usageText, type LibraryReloadPlan, type LibrarySession, type RecoveredLibrary
 } from "./component-session.js";
 import { LanguageSelector, LocalizationPanel, editorLocalizationLocaleFor, localizationEditorCss, localizedOperationProblem, useEditorLocalization, type EditorLocalizationCommandOutcome, type EditorLocalizationManualBuffer } from "./editor-localization.js";
 import { parseEditorLocaleReleaseApplyResult, parseEditorLocaleReleasePlan, parseEditorLocaleReleaseState } from "./editor-locale-release.js";
@@ -805,8 +805,12 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   // 文書と同じ読込要求で得た設定は、設定パネル側の独立読込が失敗してもそのセッションの描画・検証に使える。
   const activeSiteStyles = siteSettings.status === "ready" && siteSettings.settings ? siteSettings.styles : session?.siteStyles ?? siteSettings.styles;
   const siteSettingsRef = useRef(siteSettings); siteSettingsRef.current = siteSettings;
-  const [problem, setProblem] = useState<SaveProblem | null>(null), [savedAt, setSavedAt] = useState<Date | null>(null), [loadEpoch, setLoadEpoch] = useState(0);
+  const [saveFailure, setSaveFailure] = useState<{ kind: SaveProblem; detail: string } | null>(null);
+  const problem = saveFailure?.kind ?? null;
+  const [savedAt, setSavedAt] = useState<Date | null>(null), [loadEpoch, setLoadEpoch] = useState(0);
+  const [pageLoadFailure, setPageLoadFailure] = useState<{ target: EditorTarget; detail: string } | null>(null);
   const [conflictView, setConflictView] = useState(0), [recoveryCompare, setRecoveryCompare] = useState(false);
+  const [recoveryFailure, setRecoveryFailure] = useState<{ offer: RecoveryOffer | RecoveredLibrary; detail: string } | null>(null);
   // 訳文の原文検証・再構成には保存済みのサイト共通スタイルを使う。設定を読むホストでは読込が終わるまで待ち、読めなければ文書と同じ読込で得た設定か文書単体で進める。
   const savedSiteStylesReady = !adapter.readSiteSettings || siteSettings.status === "ready" || siteSettings.status === "error";
   const savedSiteStyles = siteSettings.status === "ready" ? siteSettings.settings : session?.siteStyles;
@@ -867,7 +871,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   // 自動保存は STUDIO と同じく常に有効（切り替えのスイッチは出さない）。手動保存だけのホストでは autosave を省く。
   const autosaveMs = autosaveDelay(autosave), autosaveActive = autosaveMs !== undefined;
   // オフラインで失敗した後、接続が戻ったら自動保存は1回だけ再試行する。
-  const online = useOnline(() => { if (problemRef.current !== "offline") return; if (!autosaveActive) setProblem("failed"); else if (!pendingChanges) setProblem(null); else void save("auto"); });
+  const online = useOnline(() => { if (problemRef.current !== "offline") return; if (!autosaveActive) setSaveFailure({ kind: "failed", detail: "編集内容は保持しています。再試行して保存してください。" }); else if (!pendingChanges) setSaveFailure(null); else void save("auto"); });
   const otherModal = !!plan || !!localeReleasePlan || !!navigation || !!pageChange || !!releaseSetPages || breakpointSettingsOpen || conflictView > 0 || recoveryCompare || versions.dialog !== null || !!componentDialog || !!libraryReload || shortcutsOpen || !!groupChange;
   const modal = otherModal || commandPaletteOpen;
   // 自動保存は手動保存と同じく部品 → ページの順に保存する。部品とページのどちらが変わっても待ち直す。
@@ -938,7 +942,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     let performanceOutcome: EditorPerformanceOutcome = "success";
     const editorTarget: EditorTarget = { siteId: target.siteId, pageId: target.pageId, locale: target.locale };
     request.current?.abort(); const controller = new AbortController(); request.current = controller;
-    setBusy("読込中"); setNotice("");
+    setBusy("読込中"); setNotice(""); setPageLoadFailure(null); setRecoveryFailure(null);
     try {
       const currentComponents = libraryRef.current?.history.present;
       const currentSiteSettings = siteSettingsRef.current;
@@ -967,7 +971,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
       replace(loaded.session);
       if (!options?.preserveView) { setSelectedId(null); setSelectedNodeIds([]); setInspector("page"); setSelectedLocalizationUnit(null); setSelectedCanvasNode(null); setLocalizationManual(null); }
       setFieldEpoch((value) => value + 1); setAssetResolveEpoch((value) => value + 1); setAssetProviderEpoch((value) => value + 1); setPendingFields({}); setPlan(null); setRollbackRevision(""); setParentId("");
-      setProblem(null); setSavedAt(null); setConflictView(0); setRecoveryCompare(false); setLoadEpoch((value) => value + 1); setEditing(null);
+      setSaveFailure(null); setSavedAt(null); setConflictView(0); setRecoveryCompare(false); setLoadEpoch((value) => value + 1); setEditing(null);
       if (loaded.warning) setNotice(loaded.warning);
       if (revalidation) {
         const displayed = loaded.session;
@@ -994,7 +998,11 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
         });
       }
       return true;
-    } catch (error) { performanceOutcome = "failed"; if (!controller.signal.aborted) setNotice(error instanceof Error && error.message ? error.message : "文書を読み込めませんでした。現在の編集内容は保持されています。"); return false; }
+    } catch (error) {
+      performanceOutcome = "failed";
+      if (!controller.signal.aborted) setPageLoadFailure({ target: editorTarget, detail: error instanceof Error ? error.message : "" });
+      return false;
+    }
     finally { if (!controller.signal.aborted) { if (performanceOutcome === "failed") finishEditorPerformance(measurement, performanceOutcome); setBusy(""); } }
   }, [adapter, blocks, replace, measurePerformance]);
   useEffect(() => {
@@ -1079,7 +1087,11 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
         ?? pages.find((entry) => entry.siteId === page.siteId && entry.pageId !== page.pageId && (entry.kind ?? "page") === "page")
       : page;
     const listed = await reloadPages(), loaded = opened ? await load({ siteId: opened.siteId, pageId: opened.pageId, locale: opened.locale }, { metric: "page-switch" }) : false;
-    setNotice(listed && loaded ? done : `${done}${loaded ? "ページ一覧" : "変更後の文書"}を読み込めませんでした。再読込してください。`);
+    if (!opened) {
+      replace(null); setBusy(""); setPageLoadFailure(null); setSaveFailure(null); setSavedAt(null);
+    }
+    if (!listed) setNotice(`${done}ページ一覧を読み込めませんでした。再読込してください。`);
+    else if (loaded || !opened) setNotice(done);
     // ページの追加・複製・公開範囲の変更で使用状況が変わるため取り直す。
     if (libraryRef.current) refreshUsage(libraryRef.current.siteId);
   }
@@ -1126,7 +1138,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     setSelection(null); setInspector("page"); setSelectedLocalizationUnit(null); setSelectedCanvasNode(null); setLocalizationManual(null); setFieldEpoch((value) => value + 1); setPendingFields({});
     setPicker(null);
     if (editing) { setEditing(null); setParentId(""); }
-    if (next.type === "site") { replace(null); replaceLibrary(null); setSiteId(next.id); setProblem(null); setSavedAt(null); }
+    if (next.type === "site") { replace(null); replaceLibrary(null); setSiteId(next.id); setSaveFailure(null); setSavedAt(null); setPageLoadFailure(null); }
     else void load(next.target, { metric: "page-switch" });
   }
   // ページの移動では部品の変更を保持するため、部品の未保存はサイトの移動だけで確認する。
@@ -1502,7 +1514,9 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     if (!components) return true;
     const conflicted = "コンポーネントの保存が競合しました（409）。ほかの保存でコンポーネントが更新されています。コンポーネントとページの変更は保持しています。「コンポーネントを読み直す」で最新の内容を読み込んでください。";
     const failure = auto ? "コンポーネントを自動保存できませんでした。コンポーネントとページの変更を保持しています。「再試行」で保存できます。" : "コンポーネントを保存できませんでした。コンポーネントとページの変更を保持しています。時間をおいて再試行してください。";
-    const failed = (next: SaveProblem, text: string) => { if (libraryRef.current?.siteId !== current.siteId) return; setProblem(next); setNotice(text); };
+    const failed = (kind: SaveProblem, detail: string) => {
+      if (libraryRef.current?.siteId === current.siteId) setSaveFailure({ kind, detail });
+    };
     setBusy("コンポーネントを保存中");
     try {
       const library = parseComponentLibrary(bumpChangedComponentVersions(current.history.present, current.savedLibrary), blocks);
@@ -1534,13 +1548,13 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     const measurement = beginEditorPerformance("save");
     let performanceOutcome: EditorPerformanceOutcome = "success";
     const finish = measurePerformance?.("save");
-    const controller = new AbortController(), auto = mode === "auto", hadProblem = !!problemRef.current; action.current = controller; if (!auto) setNotice("");
+    const controller = new AbortController(), auto = mode === "auto"; action.current = controller; if (!auto) setNotice("");
     let current = sessionRef.current, librarySaved = false, pageSaved = false, applyingOperations = false, acknowledgedPageVersion: string | undefined;
     const sameSession = () => { const latest = sessionRef.current; return !!latest && !!current && sameTarget(latest.target, current.target); };
-    const failed = (next: SaveProblem, thrown: boolean) => {
+    const failed = (kind: SaveProblem, detail = saveProblemNotice(kind, auto, false)) => {
       if (!sameSession()) return;
-      setProblem(next); setNotice(saveProblemNotice(next, auto, thrown));
-      if (next === "conflict" && (!auto || applyingOperations)) {
+      setSaveFailure({ kind, detail });
+      if (kind === "conflict" && (!auto || applyingOperations)) {
         if (applyingOperations) recoveryState.flush();
         setConflictView((value) => value + 1);
       }
@@ -1548,7 +1562,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     try {
       if (changed && libraryChanged) { if (!await saveComponents(changed, controller.signal, auto)) { performanceOutcome = "failed"; return false; } librarySaved = true; current = sessionRef.current; }
       if (librarySaved && (!current || !needsPageSave(current))) {
-        setProblem(null); setSavedAt(new Date()); if (!auto) setNotice("コンポーネントを保存しました。"); else if (hadProblem) setNotice("");
+        setSaveFailure(null); setSavedAt(new Date());
         return true;
       }
       if (!current) { performanceOutcome = "failed"; return false; }
@@ -1570,12 +1584,12 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
           count: queued.pending.length, submitted: document,
         };
         if (!pageNodeNames && inFlight.request.operations.some(pageOperationUsesNodeNames)) {
-          setProblem("failed"); setNotice("この保存先では要素の名前を保存できません。"); return false;
+          failed("failed", "この保存先では要素の名前を保存できません。"); return false;
         }
         if (!queued.inFlight) replace({ ...current, operationQueue: { ...queued, inFlight } });
         const result = await adapter.applyOperations(structuredClone(inFlight.request), controller.signal);
         if (controller.signal.aborted) return false;
-        if (result.status === "conflict") { performanceOutcome = "failed"; failed("conflict", false); return false; }
+        if (result.status === "conflict") { performanceOutcome = "failed"; failed("conflict"); return false; }
         if (result.status !== "applied" || typeof result.version !== "string" || !result.version || result.version === current.version
           || !Number.isSafeInteger(result.revision) || result.revision <= inFlight.submitted.revision) throw new Error("保存後の revision が正しくありません。");
         acknowledgedPageVersion = result.version;
@@ -1587,13 +1601,13 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
           replace({ ...latest, history: acknowledged.history, operationQueue: acknowledged.queue, saved: fingerprint(canonical), version: result.version, hasSavedDraft: true }, { measureEdit: false });
           if (acknowledged.replayFailed) {
             performanceOutcome = "failed";
-            failed("conflict", false);
+            failed("conflict");
             return false;
           }
         }
       } else {
         if (!pageNodeNames && pageNodesHaveNames(document.body)) {
-          setProblem("failed"); setNotice("この保存先では要素の名前を保存できません。"); return false;
+          failed("failed", "この保存先では要素の名前を保存できません。"); return false;
         }
         if (adapter.applyOperations && !localized && !queued.fallback) replace({ ...current, operationQueue: fallbackOperations(queued) });
         const result = await adapter.saveDraft({ target: current.target, document: structuredClone(document), expectedVersion: current.version,
@@ -1601,7 +1615,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
           ...(current.presentation ? { presentationVersion: current.presentation.version } : {}), ...(auto ? { trigger: "autosave" as const } : {}),
           ...(localized ? { localization: { expectedSourceVersion: localized.sourceVersion, expectedVersion: localized.version, expectedOverlayVersion: localized.overlay.version } } : {}) }, controller.signal);
         if (controller.signal.aborted) return false;
-        if (result.status === "conflict") { performanceOutcome = "failed"; failed("conflict", false); return false; }
+        if (result.status === "conflict") { performanceOutcome = "failed"; failed("conflict"); return false; }
         if (typeof result.version !== "string" || !result.version || result.version === current.version) throw new Error("version must advance");
         acknowledgedPageVersion = result.version;
         const latest = sessionRef.current;
@@ -1614,9 +1628,8 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
               : { ...latest.operationQueue, base: { ...document, revision: result.revision }, pending: [] } }, { measureEdit: false });
         }
       }
-      if (sameSession()) { setProblem(null); setSavedAt(new Date()); setConflictView(0); }
+      if (sameSession()) { setSaveFailure(null); setSavedAt(new Date()); setConflictView(0); }
       if (localized) localization.reloadPage();
-      if (!auto) setNotice(librarySaved ? "コンポーネントと下書きを保存しました。" : "下書きを保存しました。"); else if (hadProblem) setNotice("");
       const savedSession = sessionRef.current, currentSettings = siteSettingsRef.current;
       if (acknowledgedPageVersion && current && savedSession && sameTarget(savedSession.target, current.target)
         && savedSession.version === acknowledgedPageVersion && !needsPageSave(savedSession)) {
@@ -1629,9 +1642,11 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     } catch (error) {
       performanceOutcome = "failed";
       if (!controller.signal.aborted) {
-        failed(classifySaveError(error), true);
-        // 文書の検査に落ちたら、その位置と理由を見せる（保存の API の validation_failed も同じ）。
-        if (error instanceof DocumentValidationError && sameSession()) setNotice(`下書きを保存できませんでした。文書のルールに合いません（${error.path}: ${error.reason}）。編集内容を保持しています。`);
+        const kind = classifySaveError(error);
+        const detail = error instanceof DocumentValidationError
+          ? `文書のルールに合いません（${error.path}: ${error.reason}）。編集内容を保持しています。`
+          : saveProblemNotice(kind, auto, true);
+        failed(kind, detail);
       }
       return false;
     }
@@ -1674,7 +1689,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
       const result = await adapter.release(plan, controller.signal);
       if (controller.signal.aborted) return;
       if (result.status === "conflict") { setNotice("公開が競合しました（409）。編集内容を保持しています。最新状態を確認してからやり直してください。"); setPlan(null); return; }
-      replace(editorSessionFrom(result.snapshot, current.target, blocks, libraryRef.current?.history.present, siteSettingsRef.current.settings, !siteSettingsRef.current.settings)); setSelection(null); setFieldEpoch((value) => value + 1); setPlan(null); setProblem(null);
+      replace(editorSessionFrom(result.snapshot, current.target, blocks, libraryRef.current?.history.present, siteSettingsRef.current.settings, !siteSettingsRef.current.settings)); setSelection(null); setFieldEpoch((value) => value + 1); setPlan(null); setSaveFailure(null);
       setNotice(result.snapshot.englishPublication
         ? plan.action === "rollback" ? "日本語ページを指定した版に戻しました。英語版の状態は上の表示で確認してください。" : "日本語ページを公開しました。英語版の状態は上の表示で確認してください。"
         : plan.action === "rollback" ? "指定した版に戻しました。" : "公開しました。");
@@ -1788,21 +1803,21 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     const offer = recoveryState.offer; if (!offer) return;
     const problem = await restoreDocument(offer.document);
     setRecoveryCompare(false);
-    if (problem) { setNotice(problem); return; }
+    if (problem) { setRecoveryFailure({ offer, detail: problem }); return; }
     const latest = sessionRef.current;
     if (offer.cmsBindings !== undefined && latest?.cmsBindings !== undefined && sameTarget(latest.target, offer.target)) replace({ ...latest, cmsBindings: offer.cmsBindings });
-    recoveryState.accepted(); setNotice("端末に残っていた変更を復元しました。保存すると新しい版として記録されます。");
+    recoveryState.accepted(); setRecoveryFailure(null);
   }
   /** 端末に残っていた部品の変更を、保存済みの最新の部品に重ねて作業コピーにする。編集中のページを展開できなくなる場合は復元しない。 */
   function restoreLibrary() {
     const offer = libraryRecovery.offer, current = libraryRef.current;
     if (!offer || !current || offer.siteId !== current.siteId || libraryBlocked || libraryDirty || hasInput || masterId) return;
     const merged = mergeRecoveredLibrary(offer, current.savedLibrary, blocks);
-    if (!merged.library) { setNotice("端末に残っていたコンポーネントの変更は、最新の内容と合わないため復元できません。"); return; }
+    if (!merged.library) { setRecoveryFailure({ offer, detail: "最新の内容と合わないため復元できません。" }); return; }
     const page = sessionRef.current?.history.present;
-    if (page && !fitsLibrary(page, merged.library, blocks, activeSiteStyles)) { setNotice("端末に残っていたコンポーネントの変更は、編集中のページと合わないため復元できません。"); return; }
+    if (page && !fitsLibrary(page, merged.library, blocks, activeSiteStyles)) { setRecoveryFailure({ offer, detail: "編集中のページと合わないため復元できません。" }); return; }
     replaceLibrary({ ...current, history: commitLibrary(current.history, merged.library) });
-    libraryRecovery.accepted(); setNotice("端末に残っていたコンポーネントの変更を復元しました。保存後、使用するページには各ページの次回公開時に反映されます。");
+    libraryRecovery.accepted(); setRecoveryFailure(null);
   }
   async function restoreRevision() {
     const viewing = versions.viewing; if (!viewing) return;
@@ -1816,7 +1831,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     try {
       const next = editorSessionFrom(snapshot, current.target, blocks, libraryRef.current?.history.present, siteSettingsRef.current.settings, !siteSettingsRef.current.settings);
       recoveryState.drop(current.target); replace(next); setSelection(null); setInspector("page"); setFieldEpoch((value) => value + 1); setAssetResolveEpoch((value) => value + 1); setAssetProviderEpoch((value) => value + 1); setPendingFields({}); setRollbackRevision(""); setParentId(""); setEditing(null);
-      setProblem(null); setSavedAt(null); setConflictView(0); setNotice("最新の保存内容を読み込みました。");
+      setSaveFailure(null); setSavedAt(null); setConflictView(0); setNotice("最新の保存内容を読み込みました。");
     } catch { setNotice("最新の内容を読み込めませんでした。編集内容は保持しています。"); }
   }
   /** 最新の version と revision を基準にして、あなたの編集で保存し直す。 */
@@ -1832,7 +1847,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     const rebase = (document: PageDocument): PageDocument => ({ ...document, revision: latest.revision });
     const history = { past: current.history.past.map(rebase), present: rebase(current.history.present), future: current.history.future.map(rebase) };
     replace({ ...fresh, history, operationQueue: fallbackOperations(fresh.operationQueue), saved: fingerprint(latest) });
-    setConflictView(0); setProblem(null);
+    setConflictView(0); setSaveFailure(null);
     if (fingerprint(history.present) === fingerprint(latest)) { setNotice("最新の保存内容と同じ内容です。"); return; }
     void save("manual");
   }
@@ -1853,7 +1868,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     if (!next) { setNotice("最新の内容に編集を適用できません。手元の変更は保持しています。"); return; }
     const { fresh, reviewed } = next;
     replace({ ...fresh, history: reviewed.history, operationQueue: reviewed.queue });
-    setConflictView(0); setProblem(null);
+    setConflictView(0); setSaveFailure(null);
     if (fingerprint(reviewed.history.present) === fresh.saved) { setNotice("最新の保存内容と同じ内容です。"); return; }
     void save("manual");
   }
@@ -1892,7 +1907,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     }
     if (masterId && !state.fresh.history.present.components.some((component) => component.id === masterId)) resetMode();
     else { setSelection(null); setSlotChoice(null); setRichTextChoice(null); setInspector("page"); setDraft(null); setFieldEpoch((value) => value + 1); }
-    if (problemRef.current === "library-conflict") setProblem(null);
+    if (problemRef.current === "library-conflict") setSaveFailure(null);
     refreshUsage(current.siteId);
     setNotice(["最新のコンポーネントを読み込みました。", state.plan.discarded.length && state.plan.discardedTokens.length ? "保存していなかったコンポーネントとスタイルの変更は破棄しました。" : state.plan.discarded.length ? "保存していなかったコンポーネントの変更は破棄しました。" : state.plan.discardedTokens.length ? "保存していなかったスタイルの変更は破棄しました。" : "",
       state.plan.detached.length ? `このページの「${state.plan.detached.join("」「")}」は、コンポーネントを解除して通常の要素にしました。` : ""].join(""));
@@ -2601,6 +2616,18 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   };
   const status = saveStatus({ busy, hasInput, problem, dirty: pendingChanges, online, autosave: autosaveActive, savedAt, loaded: !!session });
   const recoveryStale = !!recoveryState.offer && !!session && recoveryState.offer.baseVersion !== session.version;
+  const pageRecovery = session && !session.readOnly ? recoveryState.offer : null;
+  const recoveredLibrary = libraryRecovery.offer;
+  const saveControls = <SaveStatus {...status} detail={saveFailure?.detail} retry={() => void save()} compare={() => setConflictView((value) => value + 1)} reload={() => void reloadLibrary()}
+    retryDisabled={siteWorkBlocked || blocked || hasInput || historyMode || !localizationReady || !online} compareDisabled={targetMode || !!busy || hasInput || historyMode || !localizationReady}
+    reloadDisabled={!library || siteWorkBlocked || blocked || hasInput || historyMode || targetMode || !localizationReady} />;
+  const recoveryControls = (pageRecovery || recoveredLibrary && libraryMerge) && <div className="e-recovery-feedback">
+    {recoveredLibrary && libraryMerge && <LibraryRecoveryBanner offer={recoveredLibrary} merge={libraryMerge} disabled={libraryBlocked || libraryDirty || hasInput || !!masterId} restore={restoreLibrary} discard={libraryRecovery.discard}
+      error={recoveryFailure?.offer === recoveredLibrary ? recoveryFailure.detail : undefined} />}
+    {pageRecovery && <RecoveryBanner offer={pageRecovery} stale={recoveryStale} disabled={!localizationReady || historyMode || (blocked && busy !== "保存中") || !!masterId} compare={() => setRecoveryCompare(true)}
+      restore={() => { if (recoveryStale) setRecoveryCompare(true); else void restoreRecovered(); }} discard={recoveryState.discard} error={recoveryFailure?.offer === pageRecovery ? recoveryFailure.detail : undefined} />}
+  </div>;
+  const failedPageTitle = pageLoadFailure && pages.find((candidate) => sameTarget(candidate, pageLoadFailure.target))?.title;
   const viewed = versions.viewing?.entry, viewedRelease = viewed && (viewed.kind === "publish" || viewed.kind === "rollback")
     && session?.releases.some((release) => release.revision === viewed.revision) ? viewed.revision : undefined;
   const activeHistory = masterId ? library?.history : session?.history;
@@ -2724,21 +2751,22 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     setElementTab(enabled ? "data" : "box");
     return true;
   };
+  const selectedStructure = { hasTarget: !!selection, unavailable: structureUnavailable };
   const commands: Record<ShortcutAction, ShortcutCommand> = {
-    undo: { unavailable: undoUnavailable, run: () => travel("undo") },
-    redo: { unavailable: redoUnavailable, run: () => travel("redo") },
-    remove: { unavailable: structureUnavailable, run: () => bulkStructural("remove") },
-    duplicate: { unavailable: structureUnavailable, run: () => bulkStructural("duplicate") },
-    moveUp: { unavailable: moveUpUnavailable, run: () => moveBy(-1) },
-    moveDown: { unavailable: moveDownUnavailable, run: () => moveBy(1) },
-    wrap: { unavailable: structureUnavailable, run: () => chooseGroupChange("wrap") },
-    unwrap: { unavailable: structureUnavailable, run: () => chooseGroupChange("unwrap") },
+    undo: { unavailable: undoUnavailable, hasTarget: !!activeHistory?.past.length, run: () => travel("undo") },
+    redo: { unavailable: redoUnavailable, hasTarget: !!activeHistory?.future.length, run: () => travel("redo") },
+    remove: { ...selectedStructure, run: () => bulkStructural("remove") },
+    duplicate: { ...selectedStructure, run: () => bulkStructural("duplicate") },
+    moveUp: { ...selectedStructure, unavailable: moveUpUnavailable, run: () => moveBy(-1) },
+    moveDown: { ...selectedStructure, unavailable: moveDownUnavailable, run: () => moveBy(1) },
+    wrap: { ...selectedStructure, run: () => chooseGroupChange("wrap") },
+    unwrap: { ...selectedStructure, run: () => chooseGroupChange("unwrap") },
     itemListEnable: { unavailable: itemListConversionUnavailable(true), run: () => runItemListConversion(true) },
     itemListDisable: { unavailable: itemListConversionUnavailable(false), run: () => runItemListConversion(false) },
     copy: { run: () => copySelection() },
-    cut: { unavailable: structureUnavailable, run: () => cutSelection() },
-    paste: { unavailable: structureUnavailable, run: () => startPaste(false) },
-    pasteInside: { unavailable: structureUnavailable, run: () => startPaste(true) },
+    cut: { ...selectedStructure, run: () => cutSelection() },
+    paste: { ...selectedStructure, run: () => startPaste(false) },
+    pasteInside: { ...selectedStructure, run: () => startPaste(true) },
     parent: { run: (event) => !!selection && chooseByShortcut(selection.length > 1 ? selection.slice(0, -1) : null, event) },
     child: { run: (event) => {
       const children = node?.type === "element" ? node.children : node ? [] : document?.body;
@@ -2886,19 +2914,27 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
         {document && <button type="button" className="e-small e-motion-toggle" aria-label="アニメーションを再生" aria-pressed={motion || preview} disabled={preview} title={preview ? "プレビュー中はアニメーションを再生します" : "登場や状態の変化をアニメーションで再生します"}
           onClick={() => { setMotion((value) => !value); if (!motion) setReplay((value) => value + 1); }}>アニメーションを再生</button>}
       </CanvasViewportToolbar>
-      {libraryRecovery.offer && libraryMerge && <LibraryRecoveryBanner offer={libraryRecovery.offer} merge={libraryMerge} disabled={libraryBlocked || libraryDirty || hasInput || !!masterId} restore={restoreLibrary} discard={libraryRecovery.discard} />}
-      {recoveryState.offer && session && !session.readOnly && <RecoveryBanner offer={recoveryState.offer} stale={recoveryStale} disabled={!localizationReady || historyMode || (blocked && busy !== "保存中") || !!masterId} compare={() => setRecoveryCompare(true)}
-        restore={() => { if (recoveryStale) setRecoveryCompare(true); else void restoreRecovered(); }} discard={recoveryState.discard} />}
+      {(!rightPanelOpen || preview) && (status.tone === "problem" || !preview && recoveryControls) && <div className="e-canvas-feedback">
+        {status.tone === "problem" && <div className="e-inspector-actions">{saveControls}</div>}
+        {!preview && recoveryControls}
+      </div>}
+      {pageLoadFailure && <section className={`e-load-failure${session ? "" : " is-empty"}`} aria-label="ページの読み込み">
+        <div role="alert"><strong>{failedPageTitle ? `「${failedPageTitle}」を開けませんでした。` : "ページを開けませんでした。"}</strong>
+          {pageLoadFailure.detail && <p>{pageLoadFailure.detail}</p>}</div>
+        <div className="e-load-failure-actions">
+          <button type="button" className="e-small" aria-label="ページの読み込みを再試行" disabled={blocked || modal} onClick={() => requestNavigation({ type: "page", target: pageLoadFailure.target })}>再試行</button>
+          {session && <button type="button" className="e-small" onClick={() => setPageLoadFailure(null)}>閉じる</button>}
+        </div>
+      </section>}
       <div className="e-stage" ref={stageRef}><HistoryBar history={versions} restore={restoreRevision} {...(session?.readOnly ? { restoreBlocked: session.readOnly.reason } : {})}  rollbackHint={session?.readOnly ? session.readOnly.reason : session?.hasSavedDraft === false ? publishHold : dirty || libraryDirty || hasInput ? "未保存の変更を保存してから公開版を戻せます。" : blocked ? "処理が完了してから操作できます。" : undefined}
         rollback={publishControl || session?.readOnly || session?.hasSavedDraft === false || viewedRelease === undefined ? undefined : () => { versions.exit(); setRollbackRevision(String(viewedRelease)); void prepare("rollback", viewedRelease); }} />
 {document && session && shown && renderedCanvas && localizationReady ? <div className="e-canvas-spacer" data-scale={canvasScale.toFixed(3)} data-viewport-height={canvasHeight} style={{ width: width * canvasScale, height: canvasHeight * canvasScale }}><div className="e-canvas-scaled" style={{ width, transform: `scale(${canvasScale})`, transformOrigin: "0 0" }}><Canvas pageKey={documentKey} document={shown} revealNode={canvasReveal?.target === documentKey ? canvasReveal : null} rendered={renderedCanvas} {...(canvasPresentation ? { presentation: canvasPresentation } : {})} origins={canvasOrigins} cmsOrigins={cmsCanvas?.origins} openInstance={openInstance} blocks={canvasBlocks} {...(externalFramePolicy ? { externalFramePolicy } : {})} {...(blankEmbeds ? { blankEmbeds } : {})} {...(xPostFrameUrl ? { xPostFrameUrl } : {})} width={width} height={canvasHeight} breakpoint={tier} selection={targetMode ? null : historyMode ? null : selection} {...(!historyMode && canvasSelectedNodeId ? { selectedNodeId: canvasSelectedNodeId } : {})} {...(!historyMode && selectedNodeIds.length > 1 ? { selectedNodeIds } : {})} slot={historyMode ? null : slotName} select={selectCanvas} canEditNode={canEditCanvasNode} dragItem={dragItem} drop={dropAt} pending={pending} editText={editCanvasText} startTextEdit={startTextEdit} onShortcut={onShortcut} resize={(path, width, height) => ![width, height].every((value) => Number.isFinite(value) && value >= 1 && value <= 10000) ? "幅と高さは1〜10000pxで指定してください。" : writeStyle(path, { width: Math.round(width), height: Math.round(height) })}
         openContextMenu={setLayerMenu} spacing={{ allowed: spacingAllowed, commit: (path, property, value) => writeStyle(path, { [property]: value }) }}
         reportError={setNotice} editable={!editBlocked && !hasInput} structureEditable={!editBlocked && !hasInput && !targetMode && !modal} locks={locks} preview={preview || historyMode} baseVersion={masterId && library ? library.version : session.version} {...(historyMode && versions.viewing ? { historyRevision: versions.viewing.entry } : {})} mode={historyMode ? "history" : preview ? "preview" : "edit"} {...(canvasPreview ? { previewComponent: canvasPreview } : {})} assets={resolvedAssets.map} replay={`${replay}-${preview}`} viewportHeight={canvasReferenceHeight} bottomInset={Math.ceil(stageSize.bottomInset / canvasScale)} siteOrigin={site?.domains[0]} onReady={measurePerformance && !blocked && !siteWorkBlocked ? finishCanvasMeasurement : undefined}
-        presentationRuntime={(preview || motion) && !historyMode} motionCss={canvasCss(renderedCanvas, { forceState: !preview && !historyMode && styleState !== "normal" && node && node.type !== "text" ? { nodeId: node.id, state: styleState } : undefined, motion: (preview || motion) && !historyMode ? "play" : "paused" }) + carouselEditCss} /></div>{(["left", "right"] as const).map((side) => <ViewportEdgeHandle key={side} side={side} width={width} scale={canvasScale} disabled={historyMode} onWidthChange={(value) => { setWidth(value); setWidthField(String(value)); }} />)}</div> : <p className="e-empty">{localization.supported && !localizationReady ? "" : "サイトとページを選ぶと、ここにプレビューを表示します。"}</p>}</div></section>} right={<aside className="e-rail e-right" aria-label="インスペクタ" hidden={!rightPanelOpen || preview}>
+        presentationRuntime={(preview || motion) && !historyMode} motionCss={canvasCss(renderedCanvas, { forceState: !preview && !historyMode && styleState !== "normal" && node && node.type !== "text" ? { nodeId: node.id, state: styleState } : undefined, motion: (preview || motion) && !historyMode ? "play" : "paused" }) + carouselEditCss} /></div>{(["left", "right"] as const).map((side) => <ViewportEdgeHandle key={side} side={side} width={width} scale={canvasScale} disabled={historyMode} onWidthChange={(value) => { setWidth(value); setWidthField(String(value)); }} />)}</div> : !pageLoadFailure && <p className="e-empty">{localization.supported && !localizationReady ? "" : "サイトとページを選ぶと、ここにプレビューを表示します。"}</p>}</div></section>} right={<aside className="e-rail e-right" aria-label="インスペクタ" hidden={!rightPanelOpen || preview}>
       <div className="e-inspector-actions" role="toolbar" aria-label="編集操作"><WorkspaceScaleSelect scale={scaleMode} fitPercent={Math.round(fitScale * 100)} disabled={!!shortcutUnavailable} onScale={changeScale} />
       {localization.site && selectedLocale && <LanguageSelector config={localization.site.config} locale={selectedLocale} disabled={blocked} select={selectLocale} />}
-      <SaveStatus {...status} retry={() => void save()} compare={() => setConflictView((value) => value + 1)} reload={() => void reloadLibrary()} retryDisabled={siteWorkBlocked || blocked || hasInput || historyMode || !localizationReady} compareDisabled={targetMode || !!busy || hasInput || historyMode || !localizationReady}
-        reloadDisabled={!library || siteWorkBlocked || blocked || hasInput || historyMode || targetMode || !localizationReady} />
+      {rightPanelOpen && !preview && saveControls}
       <button className="e-action-button" aria-label="元に戻す" title={undoUnavailable ?? "元に戻す"} onClick={() => travel("undo")} disabled={!!undoUnavailable}><WorkspaceIcon name="undo" /><span className="e-vh">元に戻す</span></button>
       <button className="e-action-button" aria-label="やり直す" title={redoUnavailable ?? "やり直す"} onClick={() => travel("redo")} disabled={!!redoUnavailable}><WorkspaceIcon name="redo" /><span className="e-vh">やり直す</span></button>
       <button className="e-action-button" aria-label="プレビュー" title="プレビュー" aria-pressed={false} onClick={() => setPreview(true)} disabled={!document || blocked || historyMode}><WorkspaceIcon name="preview" /><span className="e-vh">プレビュー</span></button>
@@ -2910,6 +2946,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
         : <button className="e-primary e-publish-button" aria-label="公開" aria-describedby={publishTarget ? "e-publish-target" : undefined} title={session?.readOnly?.reason ?? publishHold ?? "公開前に対象と差分を確認"} onClick={() => void prepare("publish")} disabled={siteSettings.dirty || siteSettings.busy || !session || !!session.readOnly || session.hasSavedDraft === false || dirty || libraryDirty || !!masterId || blocked || hasInput || historyMode || !localizationReady}>公開</button>}
       {publishTarget && !publishControl && <small className="e-publish-target" id="e-publish-target" title={publishTarget}>{publishTarget}</small>}
       {publishHold && !targetMode && !publishControl && <small className="e-hold">{publishHold}</small>}{targetMode && !localePublication && <small className="e-hold">このサイトでは訳文の公開を利用できません。管理者に確認してください。</small>}</div>
+      {rightPanelOpen && !preview && recoveryControls}
       <div className="e-inspector-scroll"><>
       <div className="e-inspector-context"><strong>{inspector === "element" ? multiSelection ? `${selectedNodeIds.length} 個を選択` : node ? label(node, blocks, names) : "要素を選択" : inspector === "site" ? site?.name ?? "サイト" : inspector === "localization" ? "翻訳" : masterComponent?.name ?? page?.title ?? (masterId || isSiteComponent ? "コンポーネント" : "ページ")}</strong>
         {inspector === "element" && !multiSelection && node && node.type !== "text" && <label><span className="e-vh">状態</span><select className="e-condition-select" aria-label="状態" title={`${styleState === "normal" ? "通常" : styleState === "hover" ? "ホバー中" : styleState === "focus" ? "フォーカス中" : "押している間"}の見た目を編集`} value={styleState} onChange={(event) => { setStyleState(event.target.value as StyleState); if (event.target.value !== "normal") setElementTab("transform"); }}><option value="normal">通常</option><option value="hover">ホバー</option><option value="focus">フォーカス</option><option value="active">押している間</option></select></label>}
