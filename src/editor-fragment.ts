@@ -143,6 +143,7 @@ export function normalizeNodeFragment(source: readonly PageNode[], destination: 
   copies.forEach(rename);
   const updateReferences = (node: PageNode): void => {
     if (node.type !== "element") return;
+    if (node.itemList) node.itemList.fields = node.itemList.fields.map((field) => field.binding && nodeIds.has(field.binding) ? { ...field, binding: nodeIds.get(field.binding)! } : field);
     if (node.interaction?.type === "carousel") node.interaction.binding = remapCarouselBinding(node.interaction.binding, (id) => nodeIds.get(id) ?? id);
     if (typeof node.attrs?.href === "string" && node.attrs.href.startsWith("#") && remap.has(node.attrs.href.slice(1))) {
       node.attrs.href = `#${remap.get(node.attrs.href.slice(1))}`;

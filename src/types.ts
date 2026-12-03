@@ -112,6 +112,13 @@ export type ElementInteraction =
   | { type: "loop-box"; /** px/秒。0 は停止。 */ speed: number; pauseOnHover: boolean }
   | { type: "carousel"; binding: CarouselBinding };
 export type TextNode = { type: "text"; text: string };
+export type ItemListFieldKind = "text" | "image" | "link";
+export type ItemListImageValue = { asset: AssetReference; alt: string } | { src: string; alt: string };
+export type ItemListValue = string | ItemListImageValue | null;
+export type ItemListField = { id: string; label: string; kind: ItemListFieldKind; /** Canonical template element ID. */ binding?: string };
+export type ItemListRow = { id: string; values: Record<string, ItemListValue> };
+/** Page-local ordered data projected through the list's single canonical li template. */
+export type ItemList = { fields: ItemListField[]; rows: ItemListRow[] };
 export type ElementNode = {
   type: "element";
   id: string;
@@ -128,6 +135,8 @@ export type ElementNode = {
   embed?: EmbedDescriptor;
   /** div だけが持てる、trusted runtime 用の閉じた標準操作 descriptor。 */
   interaction?: ElementInteraction;
+  /** ul/ol only. Its single li child remains the ordinary editable canonical template. */
+  itemList?: ItemList;
   attrs?: ElementAttributes;
   style?: NodeStyle;
   children: PageNode[];

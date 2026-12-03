@@ -63,6 +63,44 @@ const embeds = [{ refId: "managed-1", src: new URL("https://booking.example.test
 
 /** 公開ページの HTML から本文（scoped style と本文）を取り出す。 */
 const bodyOf = (html) => html.slice(html.indexOf("<body>") + "<body>".length, html.lastIndexOf("</body>"));
+test("managed publication expands static list rows before link, image policy and SEO processing", async () => {
+  const document = page("static-list", [element("equipment", "ul", [element("equipment-card", "li", [
+    element("equipment-title", "h2"), element("equipment-link", "a", [text("詳細")]), element("equipment-image", "img", [], { attrs: { src: "/placeholder.webp", alt: "" } })
+  ])], { itemList: {
+    fields: [
+      { id: "title", label: "名前", kind: "text", binding: "equipment-title" },
+      { id: "url", label: "リンク", kind: "link", binding: "equipment-link" },
+      { id: "photo", label: "写真", kind: "image", binding: "equipment-image" }
+    ],
+    rows: [
+      { id: "first", values: { title: "カメラ\n標準セット", url: "/guide", photo: { asset: { provider: "studio", id: "hero" }, alt: "製品写真" } } },
+      { id: "second", values: { title: "マイク", url: "/guide", photo: { src: "https://blocked.example.test/equipment.jpg", alt: "マイク写真" } } }
+    ]
+  } })]);
+  const output = await publish(document, { prefix: "/sites/demo", publicPath: "/sites/demo" });
+  const dom = new JSDOM(bodyOf(output.html));
+  const cards = [...dom.window.document.querySelectorAll("ul > li")];
+  assert.equal(cards.length, 2);
+  const heading = cards[0].querySelector("h2");
+  assert.deepEqual([...heading.childNodes].map((node) => node.nodeName === "BR" ? "\n" : node.textContent), ["カメラ", "\n", "標準セット"]);
+  assert.equal(cards[0].querySelector("img").getAttribute("src"), "https://media.example.test/hero.jpg");
+  assert.doesNotMatch(output.html, /blocked\.example\.test/u);
+  assert.equal(cards[0].querySelector("a").getAttribute("href"), "/sites/demo/guide");
+  dom.window.close();
+});
+
+test("lists in a shared frame bind values through the prefixed template IDs", async () => {
+  const lists = element("frame-list", "ul", [element("frame-li", "li", [element("frame-label", "p", [text("見本テキスト")])])], { itemList: {
+    fields: [{ id: "label", label: "テキスト", kind: "text", binding: "frame-label" }],
+    rows: [{ id: "first", values: { label: "共通行1" } }, { id: "second", values: { label: "共通行2" } }]
+  } });
+  const framedStyles = parseSiteStylesWithFrame({ ...siteStyles, frame: { ja: { header: [element("frame-header", "header", [lists])], footer: [] } } });
+  const framed = composeSiteFrame(page("frame-list-host", [element("intro", "p", [text("固定ページ")])]), framedStyles.frame);
+  const output = await publish(framed, { siteStyles: framedStyles });
+  assert.match(output.html, /共通行1/u);
+  assert.match(output.html, /共通行2/u);
+  assert.doesNotMatch(output.html, /見本テキスト/u);
+});
 const publish = (document, extra = {}) => renderManagedPage({ document, policy, origin: ORIGIN, prefix: "", path: "/", alternatePath: "/", publicPath: "/",
   siteName: "Body test", embeds, assets: assetManifest, siteStyles, ...extra });
 /** 以前の枠の無いページの描画: 公開用の parser で読み直し、PageRenderer で描く。 */

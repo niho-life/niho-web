@@ -1,7 +1,7 @@
 import { parseSiteStyles, type SiteStyles } from "./site-styles.js";
 import { parseResolvedAssets, resolvedAsset, type ResolvedAssetMap } from "./assets.js";
 import { metaLimits, parsePageMeta } from "./document.js";
-import type { ElementNode, PageDocument, PageImage, PageMeta, PageNode } from "./types.js";
+import type { PageDocument, PageImage, PageMeta, PageNode } from "./types.js";
 import { fail, isSafeHttpsOrigin, isSafePublicUrl, keys, line, localeCode, record, string } from "./validation-utils.js";
 
 export type { PageImage, PageMeta } from "./types.js";
@@ -135,30 +135,41 @@ export function linkTarget(href: string, domains: readonly string[]): { path: st
   try { url = new URL(href); } catch { return undefined; }
   return domains.includes(url.origin) ? { path: trimSlash(url.pathname), rest: url.search + url.hash } : undefined;
 }
-function eachLink(nodes: readonly PageNode[], visit: (node: ElementNode, target: { path: string; rest: string }) => void, domains: readonly string[]): void {
+function eachLink(nodes: readonly PageNode[], visit: (nodeId: string, target: { path: string; rest: string }, setHref: (href: string) => void, fieldPath: string) => void, domains: readonly string[]): void {
   for (const node of nodes) {
     if (node.type !== "element") continue;
     const href = node.attrs?.href;
-    if (node.tag === "a" && typeof href === "string") { const target = linkTarget(href, domains); if (target) visit(node, target); }
+    if (node.tag === "a" && typeof href === "string") {
+      const target = linkTarget(href, domains);
+      if (target) visit(node.id, target, (value) => { node.attrs!.href = value; }, `$.body.${node.id}.attrs.href`);
+    }
+    if (node.itemList) for (const field of node.itemList.fields) {
+      if (field.kind !== "link") continue;
+      for (const row of node.itemList.rows) {
+        const value = row.values[field.id];
+        const target = typeof value === "string" ? linkTarget(value, domains) : undefined;
+        if (target) visit(node.id, target, (newHref) => { row.values[field.id] = newHref; }, `$.body.${node.id}.itemList.${row.id}.${field.id}`);
+      }
+    }
     eachLink(node.children, visit, domains);
   }
 }
 /** path を指す a 要素のノード ID。#id だけのリンクと他サイトは対象外。 */
 export function findInternalLinks(document: Pick<PageDocument, "body">, path: string, domains: readonly string[]): string[] {
-  const ids: string[] = [], wanted = trimSlash(path);
-  eachLink(document.body, (node, target) => { if (target.path === wanted) ids.push(node.id); }, domains);
-  return ids;
+  const ids = new Set<string>(), wanted = trimSlash(path);
+  eachLink(document.body, (nodeId, target) => { if (target.path === wanted) ids.add(nodeId); }, domains);
+  return [...ids];
 }
 /** from を指すリンクを to へ置き換えた新しい文書。revision は変えない。 */
 export function rewriteInternalLinks<T extends Pick<PageDocument, "body">>(document: T, from: string, to: string, domains: readonly string[]): T {
   if (validatePagePath(to) !== null) fail("$.to", "invalid page path");
   const copy = structuredClone(document), wanted = trimSlash(from);
-  eachLink(copy.body, (node, target) => {
-    if (target.path !== wanted || !node.attrs) return;
+  eachLink(copy.body, (_nodeId, target, setHref, fieldPath) => {
+    if (target.path !== wanted) return;
     // query・fragment を残すと長さの上限を超えることがあるため、保存できない文書を返さない。
     const href = `${to}${target.rest}`;
-    if (!isSafePublicUrl(href)) fail(`$.body.${node.id}.attrs.href`, "rewritten link is not a safe URL");
-    node.attrs.href = href;
+    if (!isSafePublicUrl(href)) fail(fieldPath, "rewritten link is not a safe URL");
+    setHref(href);
   }, domains);
   return copy;
 }

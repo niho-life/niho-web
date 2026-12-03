@@ -142,6 +142,12 @@ pages.read と pages.catalog は version から生成する opaque な ETag を�
 
 Studio-native の `cms.publish-now` は項目の版と UUID v4 operation ID を照合し、その要求の中で公開まで終えて公開済みの項目を返します。日本語と、英語の訳がそろっていれば英語も同じ確定で公開し、切り替えた言語を `locales`、英語を出さなかった理由を `warnings`（`{ code, message, fieldIds? }`）で返します。同じ actor・ID・入力なら同じ結果を返し、同じ ID の入力が異なれば `duplicate_operation`、版が古いか公開版が動けば `version_conflict`、公開できない入力なら 422 `validation_failed` と `reason`・`failedUrl` を返します。`cms.operation-status` は受領記録の結果を返します。外部ホストの `cms.publish-plan` / `cms.publish` は確認計画を使います。
 
+## ページの静的リスト
+
+ページの `ul` / `ol` 要素は `itemList: { fields, rows }` を持てます。この場合は `children` に共通デザインの `li` を1件置きます。各列は `{ id, label, kind, binding? }` で、`kind` は `text`、`image`、`link` のいずれか、`binding` はテンプレート内の要素IDです。各行は `{ id, values }` で、`values` は列IDから文字列、画像値、または `null` への対応です。画像値は `{ asset: { provider, id }, alt }` または `{ src, alt }` で、URLと素材の確認は通常のページと同じ規則を使います。列と行の上限はそれぞれ20と100で、展開後もページの上限を適用します。
+
+すでにあるリストのデータは `pages.apply` の `{ type: "itemList", nodeId, value: { fields, rows } }` で更新します。`nodeId` は親の `ul` / `ol`、`value` はリストの全データです。列名や行の位置が変わっても、既存の列IDと行IDを使い続けます。親とテンプレートは通常と同じページ操作で編集します。共通デザインとデータは同じページの版に保存され、版の競合は既存の `pages.apply` の規則で扱います。
+
 ## ページと CMS の結び付け
 
 `CmsPageBindingsDocument` は `PageDocument` とは別の sidecar です。`pages.cms-bindings` capability は `pages.read` / `pages.inspect` の応答で sidecar を返し、`pages.apply` の `cmsBindings` 更新を明示する host が公開します。sidecar は下書きの page version と同じ CAS transaction で保存してください。省略は既存 sidecar を保持し、JSON `null` は解除を意味します。sidecar を送るときは `baseVersion` が一致する必要があり、文書操作の stale rebase と同時に適用しません。

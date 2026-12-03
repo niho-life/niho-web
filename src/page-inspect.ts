@@ -184,6 +184,7 @@ function outlineRow(entry: Entry, document: PageDocument, library?: ComponentLib
     id: node.id, type: node.type, ...(name ? { name } : {}),
     ...(node.type === "element" ? { tag: node.tag, ...(expandedComponent ? { component: expandedComponent.id } : {}) }
       : node.type === "component" ? { block: node.block } : node.type === "instance" ? { component: node.component } : {}),
+    ...(node.type === "element" && node.itemList ? { itemList: { fields: node.itemList.fields.length, rows: node.itemList.rows.length } } : {}),
     ...(text ? { text } : {}), ...(layout && Object.keys(layout).length ? { layout } : {}),
     ...(tokens.size ? { tokens: [...tokens].sort() } : {}), overrides: responsive + states
   };

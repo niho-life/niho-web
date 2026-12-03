@@ -194,6 +194,7 @@ function inverseOperation(before: PageDocument, after: PageDocument, operation: 
   if (forward.type === "instanceProp" && node.type === "instance") return [{ ...forward, value: node.props?.[forward.name] }];
   if (node.type !== "element") return undefined;
   switch (forward.type) {
+    case "itemList": return node.itemList ? [{ ...forward, value: structuredClone(node.itemList) }] : undefined;
     case "attribute": return [{ ...forward, value: String(node.attrs?.[forward.name] ?? "") }];
     case "booleanAttribute": return [{ ...forward, value: node.attrs?.[forward.name] === true }];
     case "formCompletionPage": return [{ ...forward, pageId: node.formCompletionPageId }];

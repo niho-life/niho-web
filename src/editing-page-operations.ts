@@ -9,6 +9,7 @@ import type { EditingActor, EditingPageSnapshot, EditingPageTarget, JsonSchema, 
 import type { PageDocument, PageNode } from "./types.js";
 import { cmsBindingAttributes, cmsDatePatterns, cmsDetailBaseInvalid, cmsDetailBasePath, cmsPageBindingProblems, type CmsPageBindingsDocument } from "./cms-page-bindings.js";
 import { CAROUSEL_CONTROL_LIMIT, CAROUSEL_SLIDE_LIMIT, parseCarouselBinding } from "./carousel.js";
+import { ITEM_LIST_LIMITS, parseItemList } from "./item-list.js";
 
 export const PAGE_OPERATION_LIMIT = 500;
 export const PAGE_OPERATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
@@ -129,6 +130,12 @@ const preconditions = obj({ parentId: nullable(id), oldValue: nullable(either({ 
 });
 const node = { $ref: "#/$defs/pageNode" };
 const documentStyle = { $ref: "#/$defs/nodeStyle" };
+const itemListImage = either(obj({ asset, alt: { type: "string", maxLength: ITEM_LIST_LIMITS.altLength } }), obj({ src: text, alt: { type: "string", maxLength: ITEM_LIST_LIMITS.altLength } }));
+const itemListValue = nullable(either(text, itemListImage));
+const itemListSchema = obj({
+  fields: list(obj({ id, label: { type: "string", minLength: 1, maxLength: ITEM_LIST_LIMITS.labelLength }, kind: valuesOf(["text", "image", "link"]) }, { binding: id }), 1, ITEM_LIST_LIMITS.fields),
+  rows: list(obj({ id, values: { type: "object", additionalProperties: itemListValue } }), 0, ITEM_LIST_LIMITS.rows)
+});
 const operation = (type: string, required: Record<string, JsonSchema> = {}, optional: Record<string, JsonSchema> = {}) => obj({ type: constant(type), ...required }, optional);
 const nodeOperation = (type: string, required: Record<string, JsonSchema> = {}, optional: Record<string, JsonSchema> = {}) => operation(type, { nodeId: id, ...required }, optional);
 const metaSchemas = {
@@ -164,6 +171,7 @@ const applyInputSchema = (nameField: { name?: JsonSchema }, cmsBindings = false)
       nodeOperation("state", { state: valuesOf(stateNames), values: styleMap(stateProperties, nullable(styleValue)) }, { also: list(valuesOf(stateNames), 0, 3) }),
       nodeOperation("appear", {}, { value: appear }), nodeOperation("motionPreset", {}, { style: motion, previous: motion }),
       nodeOperation("hidden", {}, { ranges: hidden }), operation("title", { value: text }),
+      nodeOperation("itemList", { value: itemListSchema }),
       ...(nameField.name ? [nodeOperation("name", {}, { value: nameField.name })] : []),
       operation("add", { parentId: nullable(id), node }), operation("add", { parentId: nullable(id), node, index: indexSchema }), operation("add", { parentId: nullable(id), node, anchor }),
       operation("addMany", { parentId: nullable(id), nodes: list(node, 1, 5000) }), operation("addMany", { parentId: nullable(id), nodes: list(node, 1, 5000), index: indexSchema }), operation("addMany", { parentId: nullable(id), nodes: list(node, 1, 5000), anchor }),
@@ -184,7 +192,7 @@ const applyInputSchema = (nameField: { name?: JsonSchema }, cmsBindings = false)
       obj({ type: constant("text"), text }),
       obj({ type: constant("element"), id, tag: text, children: list(node, 0, 5000) }, {
         ...nameField, style: documentStyle, attrs: { type: "object", additionalProperties: primitive, propertyNames: valuesOf(elementAttributeNames) }, asset, icon: valuesOf(iconCatalog.map(({ name }) => name)),
-        formCompletionPageId: id, embed: obj({ provider: text, title: text }, { source: text }),
+        formCompletionPageId: id, itemList: itemListSchema, embed: obj({ provider: text, title: text }, { source: text }),
         interaction: either(obj({ type: constant("video-toggle") }), obj({ type: constant("loop-box"), speed: number, pauseOnHover: bool }),
           obj({ type: constant("carousel"), binding: obj({ slideIds: list(id, 2, CAROUSEL_SLIDE_LIMIT) }, {
             previousIds: list(id, 0, CAROUSEL_CONTROL_LIMIT), nextIds: list(id, 0, CAROUSEL_CONTROL_LIMIT), playPauseIds: list(id, 0, CAROUSEL_CONTROL_LIMIT),
@@ -313,6 +321,7 @@ const checkInteraction: Check = (value, path) => {
   else if (source.type === "carousel") shape(value, path, { type: oneOf(["carousel"]), binding: (value, path) => { parseCarouselBinding(value, undefined, path); } });
   else shape(value, path, { type: oneOf(["loop-box"]), speed: finite, pauseOnHover: boolean });
 };
+const checkItemList: Check = (value, path) => { parseItemList(value, path); };
 function checkNode(value: unknown, path: string, depth = 0): void {
   if (depth > 48) fail(path, "document exceeds limits");
   const source = record(value, path), type = string;
@@ -324,7 +333,7 @@ function checkNode(value: unknown, path: string, depth = 0): void {
       name: parsePageNodeName, style: checkNodeStyle, attrs: dictionary(checkLiteral, oneOf(elementAttributeNames)), asset: parseAssetReference,
       formCompletionPageId: identifier, icon: oneOf(iconCatalog.map(({ name }) => name)),
       embed: (entry, at) => shape(entry, at, { provider: string, title: string }, { source: (value, path) => string(value, path, 16384) }),
-      interaction: checkInteraction
+      interaction: checkInteraction, itemList: checkItemList
     }); break;
     case "component": shape(value, path, { type, id: identifier, block: identifier, props: dictionary(checkLiteral) }, { name: parsePageNodeName, style: checkNodeStyle, slots: dictionary(checkNodeStyle) }); break;
     case "instance": shape(value, path, { type, id: identifier, component: identifier }, { name: parsePageNodeName, style: checkNodeStyle, props: dictionary(string) }); break;
@@ -368,6 +377,7 @@ export function parsePageOperation(value: unknown, path: string): EditorOperatio
     case "state": target({ state: oneOf(stateNames), values: declarations(oneOf(stateProperties), true) }, { also: array(oneOf(stateNames), 0, 3) }); break;
     case "appear": target({}, { value: checkAppear }); break;
     case "hidden": target({}, { ranges: checkHidden }); break;
+    case "itemList": target({ value: checkItemList }); break;
     case "motionPreset": target({}, { style: checkMotion, previous: checkMotion }); break;
     case "add": check({ parentId: checkParent, node: checkNode }, { index, anchor: checkAnchor }); if (source.index !== undefined && source.anchor !== undefined) fail(path, "index and anchor are mutually exclusive"); break;
     case "addMany": check({ parentId: checkParent, nodes: array(checkNode, 1, 5000) }, { index, anchor: checkAnchor }); if (source.index !== undefined && source.anchor !== undefined) fail(path, "index and anchor are mutually exclusive"); break;

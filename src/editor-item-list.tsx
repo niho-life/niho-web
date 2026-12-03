@@ -1,0 +1,110 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { EditorOperation, NodePath } from "./editor-model.js";
+import { ITEM_LIST_LIMITS } from "./item-list.js";
+import type { ElementNode, ItemList, ItemListField, ItemListImageValue } from "./types.js";
+
+const textTargets = new Set(["div", "section", "article", "header", "footer", "main", "nav", "aside", "h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "a", "li", "dt", "dd", "strong", "em", "b", "i", "small", "blockquote", "figcaption", "time"]);
+
+function templateTargets(root: ElementNode): ElementNode[] {
+  const result: ElementNode[] = [], pending = [root];
+  while (pending.length) { const node = pending.shift()!; result.push(node); for (const child of node.children) if (child.type === "element") pending.push(child); }
+  return result;
+}
+function fits(field: ItemListField, node: ElementNode): boolean {
+  return field.kind === "image" ? node.tag === "img" : field.kind === "link" ? node.tag === "a" : textTargets.has(node.tag) && !node.icon && !node.embed;
+}
+const image = (value: unknown): ItemListImageValue | null => value && typeof value === "object" && ("asset" in value || "src" in value) ? value as ItemListImageValue : null;
+const kindLabels = { text: "テキスト", image: "画像", link: "リンク" };
+const elementLabels: Partial<Record<ElementNode["tag"], string>> = { p: "段落", h1: "見出し1", h2: "見出し2", h3: "見出し3", img: "画像", a: "リンク", li: "カード" };
+
+export function ItemListPanel({ node, path, disabled, apply, editTemplate, rowId, selectRow, pickImage }: {
+  node: ElementNode; path: NodePath; disabled: boolean;
+  apply: (operation: EditorOperation) => string | undefined;
+  editTemplate: () => void;
+  rowId?: string;
+  selectRow: (rowId: string) => void;
+  pickImage?: (rowId: string, fieldId: string) => void;
+}) {
+  const source = node.itemList!;
+  const [draft, setDraft] = useState<ItemList>(() => structuredClone(source));
+  const [failure, setFailure] = useState<string>();
+  const [wide, setWide] = useState(false);
+  const [newKind, setNewKind] = useState<ItemListField["kind"]>("text");
+  const draggedRow = useRef<string | null>(null);
+  useEffect(() => setDraft(structuredClone(source)), [node.id, source]);
+  const targets = useMemo(() => templateTargets(node.children[0] as ElementNode), [node.children]);
+  const commit = (next = draft) => {
+    const error = apply({ type: "itemList", path, value: next });
+    setFailure(error);
+    if (error) setDraft(structuredClone(source));
+  };
+  const update = (change: (next: ItemList) => void, immediate = false) => {
+    const next = structuredClone(draft); change(next); setDraft(next); if (immediate) commit(next);
+  };
+  const addRow = () => update((next) => next.rows.push({ id: `row-${crypto.randomUUID()}`, values: Object.fromEntries(next.fields.map((field) => [field.id, null])) }), true);
+  const move = (from: number, to: number) => update((next) => { const [row] = next.rows.splice(from, 1); next.rows.splice(to, 0, row!); }, true);
+  const remove = (index: number) => update((next) => { next.rows.splice(index, 1); }, true);
+  const addField = () => update((next) => {
+    const id = `field-${crypto.randomUUID()}`;
+    next.fields.push({ id, kind: newKind, label: kindLabels[newKind] });
+    next.rows.forEach((row) => { row.values[id] = null; });
+  }, true);
+  const removeField = (index: number) => update((next) => {
+    const [field] = next.fields.splice(index, 1);
+    next.rows.forEach((row) => { delete row.values[field!.id]; });
+  }, true);
+  const moveField = (index: number, step: -1 | 1) => update((next) => {
+    const [field] = next.fields.splice(index, 1);
+    next.fields.splice(index + step, 0, field!);
+  }, true);
+
+  return <div className="e-item-list-panel" data-wide={wide || undefined}>
+    {failure && <p className="e-notice" role="alert">変更を保存できませんでした。{failure}</p>}
+    <div className="e-item-list-heading"><div><small>{draft.rows.length} 行 · {draft.fields.length} 列</small></div><button type="button" className="e-small" aria-pressed={wide} onClick={() => setWide(!wide)}>{wide ? "表を戻す" : "表を広げる"}</button><button type="button" className="e-small" disabled={disabled} onClick={editTemplate}>共通デザインを編集</button></div>
+    <details><summary>列と共通デザインの結び付け</summary>
+      <div className="e-item-list-actions"><select aria-label="追加する列の種類" value={newKind} disabled={disabled} onChange={(event) => setNewKind(event.target.value as ItemListField["kind"])}>
+        {Object.entries(kindLabels).map(([kind, label]) => <option value={kind} key={kind}>{label}</option>)}
+      </select><button type="button" disabled={disabled || draft.fields.length >= ITEM_LIST_LIMITS.fields} onClick={addField}>列を追加</button></div>
+      {draft.fields.map((field, fieldIndex) => <fieldset className="e-item-list-field" key={field.id}>
+        <legend>{kindLabels[field.kind]}</legend>
+        <input aria-label={`${fieldIndex + 1}列目の名前`} value={field.label} disabled={disabled} maxLength={ITEM_LIST_LIMITS.labelLength} onChange={(event) => update((next) => { next.fields[fieldIndex]!.label = event.target.value; })} onBlur={() => {
+          if (field.label.trim()) commit(); else update((next) => { next.fields[fieldIndex]!.label = source.fields[fieldIndex]!.label; });
+        }} />
+        <select aria-label={`${field.label}の結び付け先`} value={field.binding ?? ""} disabled={disabled} onChange={(event) => update((next) => {
+      const selected = next.fields[fieldIndex]!; if (event.target.value) selected.binding = event.target.value; else delete selected.binding;
+        }, true)}><option value="">結び付けない</option>{targets.filter((target) => fits(field, target)).map((target, index) => <option value={target.id} key={target.id} disabled={draft.fields.some((other) => other.id !== field.id && other.kind === field.kind && other.binding === target.id)}>{target.name ?? `${elementLabels[target.tag] ?? target.tag} ${index + 1}`}</option>)}</select>
+        <div className="e-item-list-actions"><button type="button" aria-label={`${field.label}の列を左へ`} disabled={disabled || fieldIndex === 0} onClick={() => moveField(fieldIndex, -1)}>←</button>
+          <button type="button" aria-label={`${field.label}の列を右へ`} disabled={disabled || fieldIndex === draft.fields.length - 1} onClick={() => moveField(fieldIndex, 1)}>→</button>
+          <button type="button" aria-label={`${field.label}の列を削除`} disabled={disabled || draft.fields.length === 1} onClick={() => removeField(fieldIndex)}>削除</button></div>
+      </fieldset>)}
+    </details>
+    <div className="e-item-list-scroll"><table className="e-item-list-table"><thead><tr><th scope="col">行</th>{draft.fields.map((field) => <th scope="col" key={field.id}>{field.label}</th>)}<th scope="col">操作</th></tr></thead><tbody>{draft.rows.map((row, rowIndex) => <tr key={row.id} aria-current={row.id === rowId || undefined} onFocus={() => selectRow(row.id)}
+      onDragOver={(event) => { if (!disabled && draggedRow.current) { event.preventDefault(); event.dataTransfer.dropEffect = "move"; } }} onDrop={(event) => {
+        if (disabled || !draggedRow.current) return;
+        event.preventDefault();
+        const from = draft.rows.findIndex(({ id }) => id === draggedRow.current);
+        draggedRow.current = null;
+        if (from !== -1 && from !== rowIndex) move(from, rowIndex);
+      }}><th scope="row"><button type="button" title="ドラッグして並び替え" aria-label={`${rowIndex + 1}行目を選択`} draggable={!disabled} onClick={() => selectRow(row.id)} onDragStart={(event) => {
+        if (disabled) return;
+        draggedRow.current = row.id;
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", String(rowIndex + 1));
+      }} onDragEnd={() => { draggedRow.current = null; }}>{rowIndex + 1}</button></th>{draft.fields.map((field) => {
+      const value = row.values[field.id];
+      if (field.kind !== "image") {
+        const input = { "aria-label": `${rowIndex + 1}行目 ${field.label}`, value: typeof value === "string" ? value : "", disabled,
+          onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => update((next) => { next.rows[rowIndex]!.values[field.id] = event.target.value || null; }), onBlur: () => commit() };
+        return <td key={field.id}>{field.kind === "text" ? <textarea {...input} rows={2} /> : <input {...input} type="url" />}</td>;
+      }
+      const current = image(value), src = current && "src" in current ? current.src : "", selectedAsset = current && "asset" in current;
+      return <td key={field.id} className="e-item-list-image"><input aria-label={`${rowIndex + 1}行目 ${field.label} URL`} type="url" placeholder={selectedAsset ? "素材を選択済み" : "画像URL"} value={src} disabled={disabled} onChange={(event) => update((next) => { const old = image(next.rows[rowIndex]!.values[field.id]); next.rows[rowIndex]!.values[field.id] = event.target.value ? { src: event.target.value, alt: old?.alt ?? "" } : null; })} onBlur={() => commit()} />
+        <input aria-label={`${rowIndex + 1}行目 ${field.label} 代替テキスト`} type="text" placeholder="画像の説明" value={current?.alt ?? ""} disabled={disabled || !current} onChange={(event) => update((next) => { const old = image(next.rows[rowIndex]!.values[field.id]); if (old) next.rows[rowIndex]!.values[field.id] = { ...old, alt: event.target.value }; })} onBlur={() => commit()} />
+        {pickImage && <button type="button" className="e-small" disabled={disabled} onClick={() => pickImage(row.id, field.id)}>素材を選ぶ</button>}
+        {current && <button type="button" className="e-small" disabled={disabled} onClick={() => update((next) => { next.rows[rowIndex]!.values[field.id] = null; }, true)}>画像を外す</button>}</td>;
+    })}<td><div className="e-item-list-actions"><button type="button" aria-label={`${rowIndex + 1}行目を上へ`} disabled={disabled || rowIndex === 0} onClick={() => move(rowIndex, rowIndex - 1)}>↑</button><button type="button" aria-label={`${rowIndex + 1}行目を下へ`} disabled={disabled || rowIndex === draft.rows.length - 1} onClick={() => move(rowIndex, rowIndex + 1)}>↓</button><button type="button" aria-label={`${rowIndex + 1}行目を削除`} disabled={disabled} onClick={() => remove(rowIndex)}>削除</button></div></td></tr>)}</tbody></table></div>
+    <button type="button" disabled={disabled || draft.rows.length >= ITEM_LIST_LIMITS.rows} onClick={addRow}>行を追加</button>
+  </div>;
+}

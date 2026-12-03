@@ -13,6 +13,7 @@ import type { AssetReference, ElementNode, PageDocument, StyleDeclarations, Styl
 
 /** ogImage = ページのソーシャルカバー。siteOgImage = サイト設定のソーシャルカバー（文書ではなくサイト設定の入力へ入れる）。 */
 export type AssetPicker = { purpose: "image"; path: NodePath } | { purpose: "video"; path: NodePath } | { purpose: "background"; path: NodePath; breakpoint: number | "base" } | { purpose: "replace"; from: AssetReference; kind: "image" | "video" }
+  | { purpose: "itemList"; path: NodePath; rowId: string; fieldId: string }
   | { purpose: "ogImage" } | { purpose: "siteOgImage" }
   /** ページのファビコン。選んだ素材の公開 URL を meta.favicon に入れる（本文に URL で置いた素材と同じ扱い。#708 の 3）。 */
   | { purpose: "favicon" };
@@ -58,6 +59,15 @@ export function assetPlacement(document: PageDocument, asset: LibraryAsset, targ
     const problem = socialImageProblem(asset);
     if (problem) throw new Error(problem);
     return { operation: { type: "meta", field: "ogImage", value: { asset: reference, alt: coverAlt(asset, document.meta?.ogImage?.alt ?? "") } }, notice: "ソーシャルカバーを設定しました。" };
+  }
+  if (target.purpose === "itemList") {
+    if (!isInsertableImage(asset)) throw new Error("静的リストには表示可能な画像を選んでください。");
+    const node = nodeAt(document, target.path);
+    if (node.type !== "element" || !node.itemList) throw new Error("静的リストが見つかりません。");
+    const value = structuredClone(node.itemList), field = value.fields.find((entry) => entry.id === target.fieldId), row = value.rows.find((entry) => entry.id === target.rowId);
+    if (field?.kind !== "image" || !row) throw new Error("画像の行または列が見つかりません。");
+    row.values[field.id] = { asset: reference, alt: asset.alt };
+    return { operation: { type: "itemList", path: target.path, value }, notice: "リストの画像を設定しました。" };
   }
   if (target.purpose === "background") return { operation: { type: "background", path: target.path, breakpoint: target.breakpoint, asset: reference } };
   if (target.purpose === "video") return { operation: { type: "video", path: target.path, source: { asset: reference } }, notice: "動画を置き換えました。" };

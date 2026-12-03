@@ -66,6 +66,8 @@ import { workspaceCss } from "./editor-workspace-style.js";
 import { iconCatalog } from "./icons.js";
 import { parseEnglishPublication } from "./english-publication.js";
 import { BreakpointSettingsDialog, breakpointPreview, useBreakpointSettings } from "./editor-breakpoints.js";
+import { projectItemLists } from "./item-list.js";
+import { ItemListPanel } from "./editor-item-list.js";
 import { beginEditorPerformance, finishEditorPerformance, recordEditorReadPerformance, type EditorPerformanceMeasurement, type EditorPerformanceOutcome } from "./editor-performance.js";
 
 const browserClipboardNodeType = `web ${EDITOR_NODE_CLIPBOARD_TYPE}`;
@@ -156,6 +158,9 @@ const boxInspectorTabs: readonly WorkspaceTab<InspectorTab>[] = [
 const loopBoxInspectorTabs: readonly WorkspaceTab<InspectorTab>[] = [
   { value: "settings", label: "流れる帯" }, { value: "box", label: "ボックス" }, { value: "transform", label: "変形" }
 ];
+const itemListInspectorTabs: readonly WorkspaceTab<InspectorTab>[] = [
+  { value: "data", label: "データ" }, { value: "box", label: "ボックス" }, { value: "transform", label: "変形" }, { value: "settings", label: "設定" }
+];
 const componentInspectorTabs: readonly WorkspaceTab<InspectorTab>[] = [
   { value: "settings", label: "設定" }, { value: "text", label: "テキスト" }, { value: "box", label: "ボックス" }, { value: "transform", label: "変形" }
 ];
@@ -165,6 +170,7 @@ const inspectorTabsFor = (node: PageNode | undefined): readonly WorkspaceTab<Ins
   if (node?.type === "element" && node.icon) return iconInspectorTabs;
   if (node?.type === "element" && node.embed) return embedInspectorTabs;
   if (node?.type === "element" && node.interaction?.type === "loop-box") return loopBoxInspectorTabs;
+  if (node?.type === "element" && node.itemList) return itemListInspectorTabs;
   if (node?.type === "element" && node.tag === "video") return videoInspectorTabs;
   if (node?.type === "element" && (node.tag === "img" || node.tag === "picture")) return imageInspectorTabs;
   if (node?.type === "element" && ["form", "label", "input", "textarea", "select", "option", "button", "fieldset", "legend"].includes(node.tag)) return formInspectorTabs;
@@ -1093,6 +1099,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     if (selected?.type === "element" && selected.icon) return "settings";
     if (selected?.type === "element" && selected.embed) return "settings";
     if (selected?.type === "element" && selected.interaction?.type === "loop-box") return "settings";
+    if (selected?.type === "element" && selected.itemList) return "data";
     if (selected?.type === "element" && (selected.tag === "img" || selected.tag === "picture" || selected.tag === "video")) return "image";
     if (selected?.type === "element" && ["form", "label", "input", "textarea", "select", "button", "fieldset"].includes(selected.tag)) return "settings";
     if (selected?.type === "text" || selected?.type === "element" && selected.children.length === 1 && selected.children[0]?.type === "text") return "text";
@@ -1986,7 +1993,8 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   // 訳文では正本 LibrarySession 自体を変えず、同じ canonical ID を持つ表示専用のlocalized libraryだけを展開に使う。
   const canvasLibrary = targetMode && !masterId ? localization.context?.localizedComponents : libraryPresent;
   const canvas = useMemo(() => shown && resolveCanvas(shown, canvasLibrary, blocks), [shown, canvasLibrary, blocks]);
-  const renderedCanvas = canvas?.document, canvasOrigins = canvas?.origins ?? noOrigins;
+  const staticCanvas = useMemo(() => canvas ? projectItemLists(canvas.document) : undefined, [canvas]);
+  const renderedCanvas = staticCanvas?.document, staticOrigins = staticCanvas?.origins ?? new Map(), canvasOrigins = canvas?.origins ?? noOrigins;
   const canvasTarget = session?.target;
   const finishCanvasMeasurement = useCallback(() => {
     const pending = pendingMeasurement.current;
@@ -2095,6 +2103,14 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   }
   function selectCanvas(_path: NodePath | null, id?: string, slot: string | null = null, mode: SelectionMode = "replace") {
     if (!id) { select(null); return; }
+    const staticOrigin = staticOrigins.get(id), listPath = staticOrigin && document ? pathForNodeId(document, staticOrigin.listId) : null;
+    const editingTemplate = listPath && selection && selection.length > listPath.length && listPath.every((index, depth) => selection[depth] === index);
+    const staticPath = editingTemplate && staticOrigin && document ? pathForNodeId(document, staticOrigin.templateNodeId) : listPath;
+    if (staticPath) {
+      if (manualInputPending) setNavigation({ type: "node", path: staticPath, canvasId: id });
+      else if (select(staticPath, null, mode) !== undefined && mode === "replace") setSelectedCanvasNode(id);
+      return;
+    }
     const unit = sharedUnitForCanvasNode(id);
     if (unit) {
       if (manualInputPending && localizationManual?.unitId !== unit.unitId) { setNavigation({ type: "localization-unit", unitId: unit.unitId, canvasId: id }); return; }
@@ -2116,7 +2132,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
       if (targetMode) setSelectedCanvasNode(id);
     }
   }
-  const canEditCanvasNode = (id: string) => !canvasOrigins.has(id) && validNodeIds.has(id);
+  const canEditCanvasNode = (id: string) => !canvasOrigins.has(id) && !staticOrigins.has(id) && validNodeIds.has(id);
   const editCanvasText = (_path: NodePath, id: string, children: PageNode[]) => {
     const raw = document ? pathForNodeId(document, id) : null;
     if (!raw) return "コンポーネントの訳文は翻訳パネルで編集してください。";
@@ -2742,6 +2758,16 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
           saved={masterId ? savedMaster : session?.saved} back={() => chooseRichTextPart(null)} apply={apply} preview={previewOperation} reason={reason} notify={setNotice}
           style={{ tiers, tier, width, setWidth, pending, fieldKey: `${pathKey}-rich-${richTextPart}`, disabled: editBlocked, tab: elementTab }} /> : <>
       {!node && <p className="e-help">要素を選択してください。</p>}
+      {node?.type === "element" && node.itemList && selection && elementTab === "data" && <ItemListPanel key={node.id} node={node} path={selection} disabled={editBlocked || targetMode} apply={apply}
+        {...(selectedCanvasNode && staticOrigins.get(selectedCanvasNode) ? { rowId: staticOrigins.get(selectedCanvasNode)!.rowId } : {})}
+        selectRow={(rowId) => {
+          const template = node.children[0];
+          if (template?.type !== "element") return;
+          for (const [id, origin] of staticOrigins) if (origin.listId === node.id && origin.rowId === rowId && origin.templateNodeId === template.id) {
+            setSelectedCanvasNode(id);
+            break;
+          }
+        }} editTemplate={() => select([...selection, 0])} {...(assets ? { pickImage: (rowId: string, fieldId: string) => setPicker({ purpose: "itemList", path: selection, rowId, fieldId }) } : {})} />}
       {canNameNode && elementTab === "settings" && node && node.type !== "text" && selection &&
         field("要素の名前", node.name ?? "", (value) => ({ type: "name", path: selection, value: value === "" ? undefined : value }), "name", { reason: reason("name") })}
       {elementTab === "text" && node?.type === "text" && selection && field("テキスト", node.text, (value) => ({ type: "text", path: selection, value }), "text", { multiline: true, reason: document ? lockReason(document, selection, "text", locks) : undefined })}
@@ -2827,7 +2853,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
         : !targetMode && <CreateComponentSection disabled={libraryBlocked || hasInput} reason={reason("*") ?? (document ? componentCreationLock(document, selection, session?.locks ?? [])?.reason : undefined)} open={() => setComponentDialog({ type: "create", path: selection })} />)}
       {node?.type === "text" && elementTab === "settings" && <p className="e-help">このテキスト要素に追加設定はありません。</p>}
       {richTextNode && elementTab === "box" && <RichTextPartList node={richTextNode} choose={chooseRichTextPart} disabled={editBlocked} focus={richTextBack} />}
-      {node && node.type !== "text" && selection && document && <StyleInspector key={pathKey} document={document} saved={masterId ? savedMaster : session?.saved} node={node} path={selection} blocks={blocks} tiers={tiers} tier={tier} tab={elementTab} origins={styleOrigins}
+      {node && node.type !== "text" && selection && document && elementTab !== "data" && <StyleInspector key={pathKey} document={document} saved={masterId ? savedMaster : session?.saved} node={node} path={selection} blocks={blocks} tiers={tiers} tier={tier} tab={elementTab} origins={styleOrigins}
         width={width} setWidth={setWidth} apply={apply} preview={previewOperation} pending={pending} fieldKey={pathKey} disabled={editBlocked || targetMode} reason={reason} notify={setNotice} styleState={styleState} setStyleState={setStyleState} stateControl="external"
         appearanceExtra={assets && (node.type !== "element" || !["img", "source", "video", "br", "hr"].includes(node.tag) && !node.icon && !node.embed) && <BackgroundImageField key={`${pathKey}-${tier}-background`} declarations={nodeDeclarationsAt(node, shownTier.start)} assets={resolvedAssets.map}
           lock={(property) => reason(`style.base.${property}`) ?? (tiers.length > 1 ? reason("style.responsive") : undefined)} disabled={editBlocked} onPick={() => setPicker({ purpose: "background", path: selection, breakpoint: tier })}

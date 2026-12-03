@@ -140,7 +140,7 @@ test("standard parts and sections validate, survive editing and reload, and rend
     const node = createInsertionNode(preset, { document: page });
     page = parsePageDocument({ ...page, body: [...page.body, node] });
   }
-  assert.deepEqual(partInsertionPresets.map(({ id }) => id), ["part-button", "part-card", "part-heading-set", "part-list"]);
+  assert.deepEqual(partInsertionPresets.map(({ id }) => id), ["part-button", "part-card", "part-heading-set", "part-list", "part-static-list"]);
   assert.deepEqual(sectionInsertionPresets.map(({ id }) => id), ["section-header", "section-hero", "section-feature-grid", "section-cta", "section-faq", "section-footer"]);
   assert.ok(page.body.some((node) => node.type === "element" && node.style?.responsive?.length), "section layouts carry responsive declarations");
 
