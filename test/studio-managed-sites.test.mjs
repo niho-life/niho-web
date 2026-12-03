@@ -7972,3 +7972,33 @@ testWithD1("Managed draft saves return the path, reason and node of a document t
   }
   assert.equal((await body(await gui("GET"), 200)).version, original.version, "nothing is saved");
 });
+
+testWithD1("a private page published only by the import saves and keeps its published version (#788)", async (t) => {
+  const h = await fixture(t, { cms: true });
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Imported menu", slug: "imported-menu", locale: "ja" }), 201);
+  const api = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`, send = (method, suffix, input) => h.send(MANAGEMENT_ORIGIN, method, api + suffix, input);
+  const { page } = await pageChange(send, { action: "create", siteId: site.siteId, locale: "ja", title: "共通のメニュー", path: "/shared-menu" });
+  const target = { siteId: site.siteId, pageId: page.pageId, locale: "ja" };
+  await pageChange(send, { action: "visibility", target, visibility: "private" });
+  const row = () => h.sqlite.prepare("SELECT current_revision, published_revision FROM managed_pages WHERE site_id = ? AND page_id = ? AND locale = 'ja'")
+    .get(site.siteId, page.pageId);
+  const versionExists = (revision) => !!h.sqlite.prepare("SELECT 1 FROM managed_page_versions WHERE site_id = ? AND page_id = ? AND locale = 'ja' AND revision = ?")
+    .get(site.siteId, page.pageId, revision);
+  // 取込と同じ状態: 公開記録を作らずに、今の版を公開の版にする（非公開なので、サイトの公開でも公開記録はできない）。
+  h.sqlite.prepare("UPDATE managed_pages SET published_revision = current_revision WHERE site_id = ? AND page_id = ? AND locale = 'ja'").run(site.siteId, page.pageId);
+  const imported = row().current_revision;
+  assert.equal(h.sqlite.prepare("SELECT count(*) AS count FROM managed_page_publications WHERE site_id = ? AND page_id = ?").get(site.siteId, page.pageId).count, 0);
+  const operations = `/api/edit/v1/sites/${site.siteId}/operations`;
+  const save = async (title) => {
+    const read = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${operations}/pages.read/${page.pageId}?locale=ja`), 200);
+    return body(await h.send(MANAGEMENT_ORIGIN, "PUT", `${operations}/pages.save/${page.pageId}?locale=ja`,
+      { expectedVersion: read.version, document: { ...read.document, title } }), 200);
+  };
+  // 公開の版を消そうとして保存ごと止まらず（503 にならず）、公開の版は残る。
+  assert.equal((await save("共通のメニュー（直した）")).status, "saved");
+  assert.deepEqual({ ...row() }, { current_revision: imported + 1, published_revision: imported });
+  assert.ok(versionExists(imported), "the version published by the import is kept");
+  // 公開していない下書きの版は、次の保存で今までどおり消える。
+  assert.equal((await save("共通のメニュー（もう一度）")).status, "saved");
+  assert.ok(versionExists(imported) && !versionExists(imported + 1) && versionExists(imported + 2));
+});

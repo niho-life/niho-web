@@ -676,10 +676,15 @@ async function cmsBindingPreview(request: Request, store: CmsStore, site: Site, 
   return json({ document: projected });
 }
 
+/**
+ * 保存で置き換えた下書きの版を消す。公開記録が指す版と、ページの公開の版（published_revision）は残す。
+ * 取込は公開記録を作らずに published_revision を立てるので、公開記録だけを見ると公開の版を消そうとして trigger に止められる（#788）。
+ */
 function discardSupersededDraft(db: ManagedD1, row: ManagedPageRow, version: string): D1Statement {
   return db.prepare(`DELETE FROM managed_page_versions
      WHERE site_id = ?1 AND page_id = ?2 AND locale = ?3 AND revision = ?4
-       AND EXISTS (SELECT 1 FROM managed_pages WHERE site_id = ?1 AND page_id = ?2 AND locale = ?3 AND current_version = ?5)
+       AND EXISTS (SELECT 1 FROM managed_pages WHERE site_id = ?1 AND page_id = ?2 AND locale = ?3 AND current_version = ?5
+                     AND (published_revision IS NULL OR published_revision <> ?4))
        AND NOT EXISTS (SELECT 1 FROM managed_page_publications
                         WHERE site_id = ?1 AND page_id = ?2 AND locale = ?3 AND source_revision = ?4)`)
     .bind(row.site_id, row.page_id, row.locale, row.current_revision, version);
