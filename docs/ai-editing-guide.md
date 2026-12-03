@@ -61,13 +61,28 @@ niho-edit --studio --origin https://studio.example --site site-id apply home --l
 
 公開の入口は、GUI と同じく2つです。
 
-- **サイトの公開**（`publish`）: サイトの未公開の変更（ページの本文・URL・公開範囲、共通スタイル、SEO・公開許可、転送、ドメインに合わせた HTML）をまとめて公開します。他の編集者の下書きも含めて `changes` の全件が出ます。ページ単位の公開はありません。
+- **サイトの公開**（`publish`）では、ページと言語・共通変更を選んで公開できます。選択ファイルを省略すると、サイトの未公開の変更（ページの本文・URL・公開範囲、共通スタイル、SEO・公開許可、転送、ドメインに合わせた HTML）をまとめて公開します。`changes` は他の編集者の下書きも含む全件を返します。
 - **CMS 項目の公開**（[`cms-publish`](studio-cli.md#studio-native-cms)）: 項目ごとに公開します。日本語と、英語の訳がそろっていれば英語も1回で公開します（英語が無ければ日本語だけを公開し、理由を `warnings` で返す）。英語だけの公開と予約公開はありません。サイトの公開には含まれません。公開はその要求の中で完了します。
 
 ```sh
 niho-edit --studio --origin https://studio.example --site site-id changes
+# selection.json は公開するページと言語、共通変更の ID を指定する
+niho-edit --studio --origin https://studio.example --site site-id publish-preview --selection selection.json --expected-version '<changes-version>'
+niho-edit --studio --origin https://studio.example --site site-id publish --selection selection.json --expected-version '<changes-version>'
+# 全変更を公開する
 niho-edit --studio --origin https://studio.example --site site-id publish
 ```
+
+選択ファイルは次の形です。この例は日本語の会社案内ページを選びます。ページ固有の本文・SEO・URL・公開範囲が対象になります。
+
+```json
+{
+  "pages": [{ "pageId": "about", "locale": "ja" }],
+  "shared": []
+}
+```
+
+`shared` に指定できる ID は `changes` が返す `public-policy`・`public-domain`・`site-styles`・`redirects`・`cms-schema` です。共通変更を選ぶと公開中の他ページにも反映します。選択に含めたページ・共通変更の下書きと、ほかのページ・CMS の公開版から次の公開内容を組み立てます。`publish-preview` が返した確認 URL を本番 URL と見比べてから、同じ選択と版で `publish` します。プレビュー中のリンクも今回の公開内容を参照します。確認後に版が変わればプレビューの作り直しと変更一覧の再確認が必要です。
 
 `push`・`apply`・`save`・`page-change`・`styles edit`・`site-seo-save`・`site-redirects-save` はすべて下書きへの保存で、公開ページは `publish` まで変わりません。公開中のページの URL を `page-change` で変えると、公開中の URL からの転送が転送一覧（下書き）に足され、`publish` で 301 になります。独自ドメイン（`site-public-save` の domain）はすぐ効き、canonical などの HTML は次の `publish` で変わります。`publish` は変更が無くても実行でき、全 URL を確かめます（入力が同じ URL は描きません）。
 

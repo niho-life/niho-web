@@ -92,7 +92,7 @@ function argsFromCli() {
       "node": { type: "string" }, "depth": { type: "string" }, "text": { type: "string" },
       "tag": { type: "string" }, "style": { type: "string" }, "uses-token": { type: "string" }, "block": { type: "string" },
       "url": { type: "string" }, "effective-style": { type: "boolean" }, "publish-site": { type: "boolean" },
-      changed: { type: "boolean" }, all: { type: "boolean" }, "migration-all": { type: "boolean" }, html: { type: "string" }
+      changed: { type: "boolean" }, all: { type: "boolean" }, "migration-all": { type: "boolean" }, html: { type: "string" }, selection: { type: "string" }
     };
     const args = process.argv.slice(2);
     const stringOptions = new Set(Object.entries(options).filter(([, option]) => option.type === "string").map(([name]) => name));
@@ -372,6 +372,24 @@ async function inputPageManagementJson(path, maximumBytes) {
     catch (error) { if (error instanceof CliError) throw error; throw new CliError("invalid_json_input"); }
   }
   return readJson(path === "-" ? process.stdin : createReadStream(path), maximumBytes);
+}
+
+async function inputPublicationSelection(path) {
+  if (!path) throw new CliError("missing_selection_input");
+  const value = await inputPageManagementJson(path, 64 * 1024);
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).sort().join(",") !== "pages,shared"
+    || !Array.isArray(value.pages) || value.pages.length > 500 || !Array.isArray(value.shared) || value.shared.length > 5
+    || value.pages.length + value.shared.length < 1) throw new CliError("invalid_selection");
+  const pages = value.pages.map((page) => {
+    if (!page || typeof page !== "object" || Array.isArray(page) || Object.keys(page).sort().join(",") !== "locale,pageId"
+      || typeof page.pageId !== "string" || !IDENTIFIER.test(page.pageId) || typeof page.locale !== "string" || !LOCALE.test(page.locale)) throw new CliError("invalid_selection");
+    return { pageId: page.pageId, locale: page.locale };
+  });
+  const allowed = new Set(["public-policy", "public-domain", "site-styles", "redirects", "cms-schema"]);
+  if (value.shared.some((id) => typeof id !== "string" || !allowed.has(id))
+    || new Set(pages.map(({ pageId, locale }) => `${pageId}\u0000${locale}`)).size !== pages.length
+    || new Set(value.shared).size !== value.shared.length) throw new CliError("invalid_selection");
+  return { scope: "selection", pages, shared: value.shared };
 }
 async function inputPageReleaseSet(path, siteId) {
   const source = await inputPageManagementJson(path, MAX_INPUT_BYTES);
@@ -898,7 +916,7 @@ async function main() {
     process.stdout.write(`${JSON.stringify({ id: edited.id ?? base.id ?? null, version: base.version, changes })}\n`); return;
   }
   const baseOrigin = origin(values.origin);
-  if (values.studio && !["discover", "read", "outline", "find", "get", "apply", "save", "release-plan", "release", "publish", "history", "restore", "assets-resolve", "assets-list", "assets-upload", "assets-update", "pages-catalog", "page-change", "changes", "site-history", "rollback", "normalize", "lint", "styles", "site-seo-read", "site-seo-save", "site-redirects-read", "site-redirects-save", "site-public-read", "site-public-save", "site-forms-test", "page-embed-register", "pull", "check", "push"].includes(command)
+  if (values.studio && !["discover", "read", "outline", "find", "get", "apply", "save", "release-plan", "release", "publish", "publish-preview", "history", "restore", "assets-resolve", "assets-list", "assets-upload", "assets-update", "pages-catalog", "page-change", "changes", "site-history", "rollback", "normalize", "lint", "styles", "site-seo-read", "site-seo-save", "site-redirects-read", "site-redirects-save", "site-public-read", "site-public-save", "site-forms-test", "page-embed-register", "pull", "check", "push"].includes(command)
     && !Object.hasOwn(LIVE_PREVIEW_COMMANDS, command)
     && !command?.startsWith("cms-") && !command?.startsWith("localization-")) throw new CliError("invalid_arguments");
   if (!IDENTIFIER.test(values.site ?? "")) throw new CliError("invalid_site");
@@ -985,11 +1003,31 @@ async function main() {
     emit(result, 200, 0, "site.publication-rollback"); return;
   }
 
+  if (command === "publish-preview") {
+    assertCommandOptions(values, ["selection", "expected-version"]);
+    if (!values.studio || pageId !== undefined || extra.length) throw new CliError("invalid_arguments");
+    const selection = values.selection ? await inputPublicationSelection(values.selection) : undefined;
+    const pending = values["expected-version"] === undefined
+      ? await apiCall(() => client.readPublicationChanges(AbortSignal.timeout(30_000))) : null;
+    const expectedVersion = values["expected-version"] ?? pending?.version;
+    if (!isEditingApiVersion(expectedVersion)) throw new CliError("invalid_arguments");
+    try {
+      const result = await apiCall(() => client.prepareSitePublicationPreview(expectedVersion, AbortSignal.timeout(SITE_PUBLISH_TIMEOUT_MS), selection));
+      emit(result, 200, 0, "site.publication-preview");
+    } catch (error) {
+      emit({ error: error instanceof CliError ? error.code : "unexpected_error", ...(error instanceof CliError ? failureFields(error.details) : {}) },
+        error instanceof CliError ? error.status : null, 1, "site.publication-preview");
+    }
+    return;
+  }
+
   if (command === "publish") {
     // 引数なしはサイトの公開。--migration-all は取込（#492）の検証 host への段階反映だけに使う。
     const migrationAll = values["migration-all"] === true;
-    assertCommandOptions(values, ["migration-all"]);
+    assertCommandOptions(values, ["migration-all", "selection", "expected-version"]);
     if (!values.studio) throw new CliError("invalid_arguments");
+    if (migrationAll && (values.selection !== undefined || values["expected-version"] !== undefined)) throw new CliError("invalid_arguments");
+    const selection = values.selection ? await inputPublicationSelection(values.selection) : undefined;
     if (migrationAll) {
       const startedAt = performance.now();
       let serverElapsedMs = 0, hasServerElapsedMs = false;
@@ -1044,8 +1082,11 @@ async function main() {
     const startedAt = performance.now();
     let result;
     try {
-      const pending = await apiCall(() => client.readPublicationChanges(AbortSignal.timeout(30_000)));
-      result = await apiCall(() => client.publishSiteNow(pending.version, AbortSignal.timeout(SITE_PUBLISH_TIMEOUT_MS)));
+      const pending = values["expected-version"] === undefined
+        ? await apiCall(() => client.readPublicationChanges(AbortSignal.timeout(30_000))) : null;
+      const expectedVersion = values["expected-version"] ?? pending?.version;
+      if (!isEditingApiVersion(expectedVersion)) throw new CliError("invalid_arguments");
+      result = await apiCall(() => client.publishSiteNow(expectedVersion, AbortSignal.timeout(SITE_PUBLISH_TIMEOUT_MS), selection));
     } catch (error) {
       // 直せば公開できる入力の問題（CMS の定義の変更で移せない値など）は、理由も出す。知らない code もそのまま出す。
       emit({ error: error instanceof CliError ? error.code : "unexpected_error", ...(error instanceof CliError ? failureFields(error.details) : {}),

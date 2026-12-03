@@ -134,8 +134,9 @@ function pageKey({ pageId, locale }: PublishedPageKey): string {
 function nextPublishedPages(previous: readonly PublishedPage[], published: readonly PublishedPage[]): PublishedPage[] {
   const pages = new Map<string, PublishedPage>();
   for (const page of previous) pages.set(pageKey(page), page);
-  for (const { pageId, locale, revision, path, cmsReleaseId } of published) {
-    pages.set(pageKey({ pageId, locale }), { pageId, locale, revision, path, ...(cmsReleaseId !== undefined ? { cmsReleaseId } : {}) });
+  for (const { pageId, locale, revision, path, title, cmsReleaseId } of published) {
+    pages.set(pageKey({ pageId, locale }), { pageId, locale, revision, path, ...(title !== undefined ? { title } : {}),
+      ...(cmsReleaseId !== undefined ? { cmsReleaseId } : {}) });
   }
   return checkedPublishedPages([...pages.values()].sort(comparePages));
 }

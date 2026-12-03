@@ -105,6 +105,8 @@ Studio を正本のまま、サイトをディレクトリのファイルとし�
 niho-edit --studio --origin https://studio.example --site site-id pull ./site
 niho-edit --studio --origin https://studio.example --site site-id check ./site --html ./preview
 niho-edit --studio --origin https://studio.example --site site-id push ./site
+niho-edit --studio --origin https://studio.example --site site-id publish-preview --selection selection.json --expected-version "$changes_version"
+niho-edit --studio --origin https://studio.example --site site-id publish --selection selection.json --expected-version "$changes_version"
 niho-edit --studio --origin https://studio.example --site site-id publish
 ```
 
@@ -155,7 +157,7 @@ Studio-native の CMS 詳細テンプレートで団体または人物の紹介�
 
 ## Studio-native サイトの公開と版履歴
 
-Studio 内サイトの公開の入口は2つです。GUI の右上の「公開」と `publish` は、サイトの未公開の変更（ページの本文・URL・公開範囲、共通スタイル、SEO・公開許可、転送、ドメインに合わせた HTML）をまとめて公開します。CMS の項目は `cms-publish`（GUI の CMS の画面の「公開」）で項目ごとに公開し、サイトの公開には含めません。ページ単位の公開・共通設定だけの公開・スタイルだけの公開はありません。
+Studio 内サイトの公開の入口は2つです。GUI の右上の「公開」と `publish --selection` は、ページと言語・共通変更を選んで公開します。選択を省略した `publish` は、サイトの未公開の変更（ページの本文・URL・公開範囲、共通スタイル、SEO・公開許可、転送、ドメインに合わせた HTML）をまとめて公開します。CMS の項目は `cms-publish`（GUI の CMS の画面の「公開」）で項目ごとに公開し、サイトの公開には含めません。共通変更を選ぶと公開中の他ページにも反映し、そのページ自身の下書きは選択に従って扱います。
 
 ```sh
 niho-edit --studio --origin https://studio.example --site site-id changes
@@ -185,7 +187,11 @@ niho-edit --studio --origin https://studio.example --site site-id page-change --
 | `site-public-save` の独自ドメイン・noindex | すぐ効く。HTML の canonical などは次の `publish` で新しいドメインになる |
 | `cms-save` | CMS の下書き。`cms-publish` で項目ごとに公開する（英語の訳がそろっていれば英語も一緒に） |
 
-`changes` は、`publish` が公開する未公開の変更の一覧と、その版を返します。ページ（`reason` は `new`・`draft`・`path`・`visibility`）と、サイト共通の変更（`public-policy`・`public-domain`・`site-styles`・`redirects`・`cms-schema`）です。CMS の項目は含みません。`cms-schema`（CMS の定義の変更）は、公開中の CMS の項目を、その公開中の値を新しい定義へ移して出し直します。移せない値があれば `publish` は 422 `validation_failed` と項目・欄の `reason` を出し、何も切り替えません。`publish` は引数を取らず、この一覧の版を条件に、全 URL を用意できた後に公開 manifest を1回だけ切り替えます。どれか1つでも生成できなければ、何も切り替えません。変更が無くても実行でき、全 URL を確かめます。描画が読んだ入力が前回の公開と同じ URL は描かず、前回の生成物を使います（コード変更の後は描き直します）。成功後に同じ版で再送すると `version_conflict` になります。CMS に結び付いたページは、その言語の公開中の CMS release で描きます。
+`changes` は、`publish` が公開する未公開の変更の一覧と、その版を返します。ページ（`reason` は `new`・`draft`・`path`・`visibility`）と、サイト共通の変更（`public-policy`・`public-domain`・`site-styles`・`redirects`・`cms-schema`）です。CMS の項目は含みません。`cms-schema`（CMS の定義の変更）は、公開中の CMS の項目を、その公開中の値を新しい定義へ移して出し直します。移せない値があれば `publish` は 422 `validation_failed` と項目・欄の `reason` を出し、何も切り替えません。`publish` はこの一覧の版を条件に、全 URL を用意できた後に公開 manifest を1回だけ切り替えます。どれか1つでも生成できなければ、何も切り替えません。変更が無くても実行でき、全 URL を確かめます。描画が読んだ入力が前回の公開と同じ URL は描かず、前回の生成物を使います（コード変更の後は描き直します）。成功後に同じ版で再送すると `version_conflict` になります。CMS に結び付いたページは、その言語の公開中の CMS release で描きます。
+
+`--selection <file|->` のファイルは `{ "pages": [{ "pageId": "about", "locale": "ja" }], "shared": [] }` の形です。`shared` は `changes` が返した共通変更 ID の配列です。ページと言語・共通変更を選び、選択していない変更は下書きに残します。空選択・重複・未知の対象・migration フラグとの混在は拒否します。
+
+`publish-preview` は同じ選択で公開内容を準備し、24時間有効な `url` と `expiresAt`・`affectedUrls`・`warnings` を返します。選択を省略すると全変更をプレビューします。公開版と公開履歴は変更しません。確認後は同じ `--selection` と `--expected-version` を `publish` に指定します。版が変わっていたら変更一覧を読み直し、プレビューを作り直します。
 
 `publish --changed`・`--site`・`--all` とページ ID の指定は撤去しました。指定すると `publish_scope_removed` を返します。`publish --migration-all` は取込（#492）の専用で、移行記録と noindex 検証 host があるサイトだけで使えます。取り込み済みの公開版をページごとに反映し、最後に CMS 静的 route と redirect を追加します。反映中は検証 host に一部ページが見えるため、全件完了と noindex を確認するまで切り替えません。
 

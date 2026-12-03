@@ -286,6 +286,14 @@
 .studio-publication-changes strong{overflow:hidden;font-weight:600;text-overflow:ellipsis;white-space:nowrap}
 .studio-publication-changes span{color:var(--nw-text-sub);font-size:var(--nw-font-size-sub)}
 .studio-publication-changes a{color:var(--nw-accent);overflow-wrap:anywhere}
+.studio-publication-changes>li>label{display:flex;align-items:flex-start;gap:8px;cursor:pointer}
+.studio-publication-changes>li>label>input,.studio-publication-select-all input{margin:3px 0 0;accent-color:var(--nw-accent)}
+.studio-publication-changes>li>label>span{display:grid;min-width:0}
+.studio-publication-select-all{display:flex;align-items:flex-start;gap:8px;font-weight:600;cursor:pointer}
+.studio-publication-actions{display:flex;flex-wrap:wrap;gap:8px}
+.studio-publication-preview-link{display:grid;gap:2px}
+.studio-publication-preview-link a{color:var(--nw-accent);font-weight:600}
+.studio-publication-preview-link small{color:var(--nw-text-sub)}
 .studio-publication-popover button{justify-self:start;height:28px;padding:0 10px;border:1px solid var(--nw-border-strong);border-radius:var(--nw-radius);background:var(--nw-bg);color:var(--nw-text);font:inherit;cursor:pointer}
 .studio-publication-popover button:hover:not(:disabled){background:var(--nw-hover)}
 .studio-publication-popover button:disabled{cursor:not-allowed;opacity:.5}

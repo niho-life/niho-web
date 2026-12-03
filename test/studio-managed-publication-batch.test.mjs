@@ -271,9 +271,11 @@ test("the public reader never reads the page list, while Studio checks its shape
   const studio = (value) => parsePublishedSiteManifest(value, siteId, { pages: "strict" });
   const { pages: _pages, ...withoutPages } = written;
   assert.equal(studio(withoutPages).pages, undefined, "an old manifest without the list still reads");
+  assert.equal(studio({ ...written, pages: [{ ...written.pages[0], title: "短い名前" }] }).pages[0].title, "短い名前");
   assert.deepEqual(studio({ ...written, pages: [{ ...written.pages[0], laterPageField: true }] }).pages, written.pages,
     "a field a later Studio adds to a page is dropped");
-  for (const pages of [{}, [{ ...written.pages[0], revision: 0 }], [{ ...written.pages[0], path: "keep" }], [{ ...written.pages[0], cmsReleaseId: "bad id" }],
+  for (const pages of [{}, [{ ...written.pages[0], revision: 0 }], [{ ...written.pages[0], path: "keep" }], [{ ...written.pages[0], title: "x".repeat(301) }],
+    [{ ...written.pages[0], title: "bad\nname" }], [{ ...written.pages[0], cmsReleaseId: "bad id" }],
     [written.pages[0], written.pages[0]], [{ ...written.pages[0], revision: 0, laterPageField: true }]]) {
     assert.equal(studio({ ...written, pages }), null, JSON.stringify(pages));
     // 公開 Worker は一覧を使わないので、崩れていても manifest を読んで配信を続ける。

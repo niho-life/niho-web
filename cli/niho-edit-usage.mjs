@@ -27,7 +27,8 @@ niho-edit [--studio] --origin <https-origin> --site <site-id> save <page-id> --l
 niho-edit [--studio] --origin <https-origin> --site <site-id> release-plan <page-id> --locale <locale> --action <publish|rollback> (--json <snapshot-file|-> | --expected-version <version>) [--revision <number>]
 niho-edit [--studio] --origin <https-origin> --site <site-id> release <page-id> --locale <locale> --json <plan-file|-> --operation-id <uuid-v4>
 niho-edit --studio --origin <studio-origin> --site <site-id> changes
-niho-edit --studio --origin <studio-origin> --site <site-id> publish
+niho-edit --studio --origin <studio-origin> --site <site-id> publish [--selection <json-file|->] [--expected-version <version>]
+niho-edit --studio --origin <studio-origin> --site <site-id> publish-preview [--selection <json-file|->] [--expected-version <version>]
 niho-edit --studio --origin <studio-origin> --site <site-id> pull [dir]
 niho-edit --studio --origin <studio-origin> --site <site-id> check [dir] [--all] [--html <out-dir>]
 niho-edit --studio --origin <studio-origin> --site <site-id> push [dir]

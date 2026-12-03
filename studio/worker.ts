@@ -40,12 +40,14 @@ import { managedSiteImport, managedSiteImportAsset } from "./managed-site-import
 import { SERVICE_CLIENT_ID } from "../src/studio-cli-auth.js";
 import {
   createManagedProject, managedDashboardOverview, managedEditorOperation, managedPageEditingApi, managedPageUrl,
-  managedProjectRegistrations, managedRegistration, publicSitesOrigin, readJson as readManagedEditorJson, renderManagedLivePreviewPage,
+  managedProjectRegistrations, managedPublicationPreviewIsStale, managedRegistration, privateLivePreviewHtml, publicSitesOrigin,
+  readJson as readManagedEditorJson, renderManagedLivePreviewPage,
   type ManagedActor
 } from "./managed-sites.js";
-import { livePreviewNotFound, livePreviewOrigin as configuredLivePreviewOrigin, managedLivePreviewRequest } from "./managed-live-preview.js";
+import { livePreviewNotFound, livePreviewOrigin as configuredLivePreviewOrigin, managedLivePreviewRequest, managedPublicationPreviewRequest } from "./managed-live-preview.js";
 import type { ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { managedFormTestNotification } from "./managed-forms.js";
+import { publicationPreviewManifestRequest } from "./public-sites-worker.js";
 import { managedAssetsOperation } from "./managed-assets.js";
 import { CmsStore, type CmsActor, type CmsBucket, type CmsCapability, type CmsPublicAssetResolver } from "./managed-cms-store.js";
 import type { AfterPublish } from "./managed-publication-commit.js";
@@ -3155,7 +3157,7 @@ async function managedFormsTest(request: Request, env: Env, actor: ManagedActor,
 }
 
 async function studioEditingApi(request: Request, env: Env, url: URL, timing: StudioRequestTiming, afterPublish?: AfterPublish): Promise<Response> {
-  const match = /^\/api\/edit\/(v1|v2)\/sites\/([A-Za-z][A-Za-z0-9_-]{0,79})\/(capabilities|operations\/((?:cms|pages)\.[^?]+|site\.(?:seo|redirects|public)\.(?:read|save)|site\.forms\.test|site\.styles\.(?:read|edit|publish)|site\.live-preview\.(?:read|issue|disable)|site\.publication-(?:changes|history|rollback)|site\.publish|site\.migration-import(?:\/[a-f0-9]{64})?|assets\.(?:resolve|list|upload)|assets\.update\/studio-upload\/img_[a-z0-9]{24}))$/u.exec(url.pathname);
+  const match = /^\/api\/edit\/(v1|v2)\/sites\/([A-Za-z][A-Za-z0-9_-]{0,79})\/(capabilities|operations\/((?:cms|pages)\.[^?]+|site\.(?:seo|redirects|public)\.(?:read|save)|site\.forms\.test|site\.styles\.(?:read|edit|publish)|site\.live-preview\.(?:read|issue|disable)|site\.publication-(?:changes|history|rollback|preview)|site\.publish|site\.migration-import(?:\/[a-f0-9]{64})?|assets\.(?:resolve|list|upload)|assets\.update\/studio-upload\/img_[a-z0-9]{24}))$/u.exec(url.pathname);
   if (!match) return json({ error: "not_found" }, 404);
   let identity: AccessIdentity | ServiceIdentity;
   const accessToken = request.headers.get("cf-access-token");
@@ -3316,6 +3318,20 @@ async function handle(request: Request, env: Env, timing: StudioRequestTiming, a
   const liveOrigin = configuredLivePreviewOrigin(env.LIVE_PREVIEW_ORIGIN);
   if (liveOrigin !== null && url.origin === liveOrigin) {
     if (!env.CMS_OBJECTS) return livePreviewNotFound();
+    const previewStore = cmsStore(env, CMS_SCHEDULER_BRIDGE_ACTOR);
+    const publicationPreview = await managedPublicationPreviewRequest({ request, db: env.DB, bucket: env.CMS_OBJECTS,
+      origin: liveOrigin, secret: env.LIVE_PREVIEW_SECRET,
+      stale: (siteId, expectedVersion) => managedPublicationPreviewIsStale(previewStore, siteId, expectedVersion),
+      render: async (record, path, prefix) => {
+        const response = await publicationPreviewManifestRequest(request, { DB: env.DB, CMS_OBJECTS: env.CMS_OBJECTS! },
+        { siteId: record.siteId, slug: record.slug, manifestKey: record.manifestKey, path, prefix,
+          ...(record.publicationBaseUrl ? { publicationBaseUrl: record.publicationBaseUrl } : {}) });
+        if (!response.headers.get("Content-Type")?.startsWith("text/html") || !response.body) return response;
+        const html = privateLivePreviewHtml(await response.text(), undefined, { preserveFontLink: true });
+        return new Response(html, { status: response.status, headers: response.headers });
+      }
+    });
+    if (publicationPreview) return publicationPreview;
     return managedLivePreviewRequest({ request, db: env.DB, origin: liveOrigin, secret: env.LIVE_PREVIEW_SECRET,
       render: (siteId, slug, path, prefix) => renderManagedLivePreviewPage({
         store: cmsStore(env, CMS_SCHEDULER_BRIDGE_ACTOR), siteId, slug, path, prefix, origin: liveOrigin
