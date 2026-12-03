@@ -125,7 +125,7 @@ test("content edit rail finds document text and opens the existing text inspecto
   const app = await setup();
   try {
     await click(tool("文章"));
-    const panel = document.querySelector('section[aria-label="文章"]');
+    const panel = document.querySelector('section[aria-label="コンテンツ編集"]');
     assert.equal(panel.hidden, false);
     assert.equal(tool("文章").getAttribute("aria-pressed"), "true");
     const heading = [...panel.querySelectorAll(".e-content-list button")].find((item) => item.textContent.includes("見出し"));
