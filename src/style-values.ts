@@ -257,10 +257,10 @@ function literal(property: StyleProperty, value: unknown, path: string): string 
   return text;
 }
 /** 単一の style 値を通常の style と同じ規則で検証する。 */
-export function parseStyleValue(property: StyleProperty, value: unknown, tokens: Record<string, DesignToken>, path: string): StyleValue {
+export function parseStyleValue(property: StyleProperty, value: unknown, tokens: Record<string, DesignToken>, path: string, valuePath = path): StyleValue {
   if (value !== null && typeof value === "object") {
-    const reference = record(value, path);
-    keys(reference, ["token"], path);
+    const reference = record(value, valuePath);
+    keys(reference, ["token"], valuePath);
     if (typeof reference.token !== "string" || !Object.hasOwn(tokens, reference.token)) fail(path, "unknown token");
     const token = tokens[reference.token]!;
     if (token.type !== specs[property].kind) fail(path, "incompatible token type");
@@ -284,7 +284,7 @@ function declarations(value: unknown, tokens: Record<string, DesignToken>, path:
     if (name === "backgroundImage" && !allowed) { result.backgroundImage = backgroundImage(raw, `${path}.${name}`); continue; }
     if (!Object.hasOwn(specs, name) || allowed && !allowed.includes(name)) fail(path, "unknown style property");
     const property = name as StyleProperty;
-    result[property] = parseStyleValue(property, raw, tokens, `${path}.${name}`);
+    result[property] = parseStyleValue(property, raw, tokens, path, `${path}.${name}`);
   }
   return result;
 }
