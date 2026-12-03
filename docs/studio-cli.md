@@ -137,6 +137,8 @@ niho-edit --studio --origin https://studio.example --site site-id publish
   - SEO 設定と `origins` は版を共有します。`seo` を先に保存し、返った版を `origins` に引き継いでから `public` を保存します。`public` は変えた側（`domain` / `origins`）だけを送り、`partial_save` はそのまま報告します。
   - スタイルは、サーバーの現在の draft との差分を `styles edit` の edits にして送ります。使用中の値の削除は `referenced` として使用箇所を返します。名前の変更は推測しないので、`styles edit` の rename を使います。
 
+ページJSONの静的リストは、`itemList.fields[].kind` に `text` / `image` / `link` に加えて `backgroundImage` / `backgroundColor` / `color` を指定できます。style列も `binding` には共通 `li` テンプレート内の要素IDを使います。背景画像の行値は `{ "asset": { "provider": "...", "id": "..." } }`、`"none"`、または共通指定を保つ `null` です。背景色・文字色の行値は通常のstyleで許可される色文字列、`{ "token": "共通色名" }`、または `null` です。`check` と `push` は、URLや任意CSSの背景画像、無効な色、存在しない色token、色以外のtoken参照を文書検証で拒否します。GUIと `niho-edit --studio` は同じページJSONを読み書きします。
+
 ## 鎌倉のページ編集と公開
 
 Studio Worker は Access で検証済みの service identity と、対象 Project・Site の `studio_cli_grants` を照合する。現在のオーナーが委任した有効な `pages.read`、`pages.edit`、`pages.publish` がそれぞれ読取、保存、公開に必要になる。公開は計画を作り、確認した計画と一意の operation ID を渡して適用する。共通 API は `/api/edit/v1/sites/:siteId` 配下で、利用できる操作を `discover` が返す。CMS の読み取り・編集・公開も、応答に含まれる `cms.*` 操作を対応する grant で呼び出す。

@@ -1,4 +1,4 @@
-import { projectItemLists } from "./item-list.js";
+import { ITEM_LIST_LIMITS, projectItemLists } from "./item-list.js";
 import type { ElementNode, ItemList, ItemListField, ItemListImageValue, ItemListValue, PageDocument, PageNode } from "./types.js";
 
 const textTags = new Set(["div", "section", "article", "header", "footer", "main", "nav", "aside", "h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "a", "li", "dt", "dd", "strong", "em", "b", "i", "small", "blockquote", "figcaption", "time"]);
@@ -66,7 +66,7 @@ function inspect(root: ElementNode): Candidate[] {
   };
   visit(root, []);
   if (!result.length) throw new Error("表の列にできるテキスト、画像、リンクがカード内にありません。");
-  if (result.length > 20) throw new Error("リスト化できる列は20件までです。");
+  if (result.length > ITEM_LIST_LIMITS.fields) throw new Error(`リスト化できる列は${ITEM_LIST_LIMITS.fields}件までです。`);
   return result;
 }
 

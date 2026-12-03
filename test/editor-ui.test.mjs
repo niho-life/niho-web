@@ -156,6 +156,43 @@ test("Parts の静的リストを表で編集・並べ替えし、下書きへ�
   } finally { await app.cleanup(); }
 });
 
+test("静的リストの背景画像・背景色・文字色を表示・編集・クリアできる", async () => {
+  const styledList = {
+    schemaVersion: 1, siteId: "demo", pageId: "home", locale: "ja-JP", revision: 1, title: "色付きカード",
+    tokens: { brand: { type: "color", value: "#245544" } }, body: [{
+      type: "element", id: "cards", tag: "ul", itemList: {
+        fields: [
+          { id: "background", label: "背景画像", kind: "backgroundImage", binding: "card" },
+          { id: "surface", label: "背景色", kind: "backgroundColor", binding: "card" },
+          { id: "ink", label: "文字色", kind: "color", binding: "card" }
+        ],
+        rows: [{ id: "first", values: { background: null, surface: { token: "brand" }, ink: "#ffffff" } }]
+      }, children: [{ type: "element", id: "card", tag: "li", style: { base: { backgroundImage: "none", backgroundColor: "#eeeeee", color: "#111111", padding: 12 } }, children: [{ type: "text", text: "料金" }] }]
+    }]
+  };
+  const app = await setup({ document: styledList });
+  try {
+    await clickCanvas("cards");
+    assert.equal(document.querySelector('input[aria-label="1行目 背景色"]').value, "@brand");
+    assert.equal(document.querySelector('input[aria-label="1行目 文字色"]').value, "#ffffff");
+    assert.match(document.querySelector(".e-item-list-image span").textContent, /共通指定/u);
+
+    await click("画像なし");
+    assert.match(document.querySelector(".e-item-list-image span").textContent, /画像なし/u);
+    await click("共通指定に戻す");
+    assert.match(document.querySelector(".e-item-list-image span").textContent, /共通指定/u);
+
+    await change(document.querySelector('input[aria-label="1行目 背景色"]'), "url(https://example.test/x)");
+    assert.match(document.querySelector('.e-item-list-panel [role="alert"]').textContent, /変更を保存できませんでした/u);
+    assert.equal(document.querySelector('input[aria-label="1行目 背景色"]').value, "@brand");
+    await change(document.querySelector('input[aria-label="1行目 背景色"]'), "#123456");
+    assert.equal(document.querySelector('.e-item-list-panel [role="alert"]'), null);
+    assert.equal(document.querySelector('input[aria-label="1行目 背景色"]').value, "#123456");
+    await change(document.querySelector('input[aria-label="1行目 文字色"]'), "");
+    assert.equal(document.querySelector('input[aria-label="1行目 文字色"]').value, "");
+  } finally { await app.cleanup(); }
+});
+
 test("レイヤーメニューで通常カード列をリスト化し、1回の undo で元へ戻す", async () => {
   const cards = structuredClone(fixture);
   cards.body = [{ type: "element", id: "cards", tag: "ul", style: { base: { display: "grid", gap: 12 } }, children: [

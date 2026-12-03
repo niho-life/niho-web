@@ -8,6 +8,8 @@ import { renderPageToHtml } from "@niho/web/server";
 import { parsePageOperation } from "../dist/editing-page-operations.js";
 import { inspectPageDocument } from "@niho/web/core";
 import { operationQueue, queuePageEdit } from "../dist/editor-operation-queue.js";
+import { affectedBySiteStyles, tokenUsage } from "../dist/style-model.js";
+import { assetPlacement } from "../dist/editor-assets.js";
 
 const page = () => ({ schemaVersion: 1, siteId: "demo", pageId: "home", locale: "ja", revision: 1, title: "Static list", tokens: {}, body: [{
   type: "element", id: "cards", tag: "ul", itemList: {
@@ -26,6 +28,20 @@ const page = () => ({ schemaVersion: 1, siteId: "demo", pageId: "home", locale: 
     { type: "element", id: "card-link", tag: "a", attrs: { href: "/" }, children: [{ type: "text", text: "詳しく見る" }] }
   ] }]
 }] });
+
+const styledPage = () => {
+  const input = page(), list = input.body[0], template = list.children[0];
+  input.tokens = { brand: { type: "color", value: "#245544" }, space: { type: "length", value: "12px" } };
+  template.style = { base: { padding: 20, backgroundImage: { asset: { provider: "uploads", id: "common" } }, backgroundColor: "#ffffff", color: "#222222" }, responsive: [{ minWidth: 768, declarations: { padding: 32, backgroundColor: "#f5f5f5" } }] };
+  list.itemList.fields.push(
+    { id: "background", label: "背景画像", kind: "backgroundImage", binding: "card-template" },
+    { id: "surface", label: "背景色", kind: "backgroundColor", binding: "card-template" },
+    { id: "ink", label: "文字色", kind: "color", binding: "card-template" }
+  );
+  Object.assign(list.itemList.rows[0].values, { background: { asset: { provider: "uploads", id: "row-background" } }, surface: { token: "brand" }, ink: "#ffffff" });
+  Object.assign(list.itemList.rows[1].values, { background: "none", surface: null, ink: { token: "brand" } });
+  return input;
+};
 
 test("static list preserves one canonical template and projects stable ordinary cards", () => {
   const canonical = parsePageDocument(page()), first = projectItemLists(canonical), again = projectItemLists(canonical);
@@ -52,6 +68,36 @@ test("renderer and asset collection use projected row values", () => {
   assert.equal(cards[0].querySelector("img").getAttribute("src"), "/resolved-first.webp");
   assert.equal(cards[1].querySelector("img").getAttribute("src"), "/second.webp");
   assert.doesNotMatch(html, /itemList/u);
+});
+
+test("style fields mix with existing fields and only override the projected base style", () => {
+  const canonical = parsePageDocument(styledPage()), before = structuredClone(canonical.body[0].children[0]);
+  const projected = projectItemLists(canonical), [first, second] = projected.document.body[0].children;
+  assert.deepEqual(canonical.body[0].children[0], before, "the canonical template stays unchanged");
+  assert.deepEqual(first.style.base, { padding: 20, backgroundImage: { asset: { provider: "uploads", id: "row-background" } }, backgroundColor: { token: "brand" }, color: "#ffffff" });
+  assert.deepEqual(second.style.base, { padding: 20, backgroundImage: "none", backgroundColor: "#ffffff", color: { token: "brand" } }, "null keeps the shared background color");
+  assert.deepEqual(first.style.responsive, before.style.responsive, "responsive declarations stay intact");
+  assert.deepEqual(projected.origins.get(first.id), { listId: "cards", rowId: "first", templateNodeId: "card-template" });
+  assert.deepEqual(projected.document.body[0].children.map((row) => row.children[1].children[0].text), ["一件目", "二件目"]);
+  const html = renderPageToHtml(canonical, {}, { assets: { "uploads:common": { src: "/common.webp" }, "uploads:row-background": { src: "/row-background.webp" }, "uploads:first": { src: "/first.webp" } } });
+  assert.match(html, /row-background\.webp/u, "rendering resolves the projected background source");
+  assert.doesNotMatch(html, /common\.webp/u, "row values replace or explicitly clear the shared background source");
+});
+
+test("style fields reject CSS, remote backgrounds, and invalid color token references", () => {
+  const invalid = (mutate, pattern, options) => {
+    const input = styledPage(); mutate(input.body[0].itemList.rows[0].values, input);
+    assert.throws(() => parsePageDocument(input, {}, options), (error) => error instanceof DocumentValidationError && pattern.test(error.message));
+  };
+  invalid((values) => { values.background = "url(https://example.test/a.webp)"; }, /expected a JSON object/u);
+  invalid((values) => { values.background = { asset: { provider: "uploads", id: "safe" }, css: "cover" }; }, /unknown field/u);
+  invalid((values) => { values.surface = "url(https://example.test/a.webp)"; }, /unsupported style value/u);
+  invalid((values) => { values.ink = "red;display:none"; }, /unsupported style value/u);
+  invalid((values) => { values.surface = { token: "missing" }; }, /unknown token/u);
+  invalid((values) => { values.surface = { token: "space" }; }, /incompatible token type/u);
+
+  const siteToken = styledPage(); siteToken.body[0].itemList.rows[0].values.surface = { token: "shared-brand" };
+  assert.doesNotThrow(() => parsePageDocument(siteToken, {}, { siteStyles: { tokens: { "shared-brand": { type: "color", value: "#123456" } } } }));
 });
 
 test("a row image replaces every source in a template picture", () => {
@@ -82,6 +128,50 @@ test("itemList wire operation atomically edits rows", () => {
   assert.equal(changed.body[0].itemList.rows[0].values.title, "更新後");
   assert.equal(canonical.body[0].itemList.rows[0].values.title, "一件目");
   assert.throws(() => parsePageOperation({ type: "itemList", nodeId: "cards", value: { ...value, unknown: true } }, "$.operations[0]"), /unknown field/u);
+});
+
+test("itemList wire operation checks token shape before document token resolution", () => {
+  const canonical = parsePageDocument(styledPage()), value = structuredClone(canonical.body[0].itemList);
+  value.rows[0].values.surface = { token: "not-yet-known" };
+  const operation = parsePageOperation({ type: "itemList", nodeId: "cards", value }, "$.operations[0]");
+  assert.throws(() => editDocumentById(canonical, operation), /unknown token/u);
+  value.rows[0].values.surface = { token: "bad name" };
+  assert.throws(() => parsePageOperation({ type: "itemList", nodeId: "cards", value }, "$.operations[0]"), /identifier/u);
+});
+
+test("itemList background assets are collected, picked, and replaced through shared asset paths", () => {
+  const canonical = parsePageDocument(styledPage());
+  assert.deepEqual(collectAssetReferences(canonical).filter(({ target }) => target === "itemList").map(({ reference }) => reference), [
+    { provider: "uploads", id: "first" }, { provider: "uploads", id: "row-background" }
+  ]);
+  const picked = assetPlacement(canonical, {
+    provider: "uploads", id: "picked", siteId: "demo", kind: "image", status: "ready", name: "picked.webp", mimeType: "image/webp", bytes: 10,
+    alt: "不要", version: "v1", updatedAt: "2026-12-04T00:00:00Z"
+  }, { purpose: "itemList", path: [0], rowId: "second", fieldId: "background" });
+  assert.deepEqual(picked.operation.value.rows[1].values.background, { asset: { provider: "uploads", id: "picked" } });
+  const replaced = editDocument(canonical, { type: "replaceAsset", from: { provider: "uploads", id: "row-background" }, to: { provider: "uploads", id: "replacement" } });
+  assert.deepEqual(replaced.body[0].itemList.rows[0].values.background, { asset: { provider: "uploads", id: "replacement" } });
+});
+
+test("itemList color token usage participates in usage, replacement, deletion, and site-style impact paths", () => {
+  const canonical = parsePageDocument(styledPage());
+  assert.deepEqual(tokenUsage(canonical, "brand").nodes.filter(({ itemList }) => itemList).map(({ nodeId, property, itemList }) => ({ nodeId, property, itemList })), [
+    { nodeId: "cards", property: "backgroundColor", itemList: { rowId: "first", fieldId: "surface" } },
+    { nodeId: "cards", property: "color", itemList: { rowId: "second", fieldId: "ink" } }
+  ]);
+  canonical.tokens.dark = { type: "color", value: "#245544" };
+  const replaced = editDocument(canonical, { type: "tokenReplace", from: "brand", to: "dark" });
+  assert.deepEqual(replaced.body[0].itemList.rows[0].values.surface, { token: "dark" });
+  assert.deepEqual(replaced.body[0].itemList.rows[1].values.ink, { token: "dark" });
+  const literal = editDocument(canonical, { type: "token", name: "brand" });
+  assert.equal(literal.body[0].itemList.rows[0].values.surface, "#245544");
+  assert.equal(literal.body[0].itemList.rows[1].values.ink, "#245544");
+
+  const sharedInput = styledPage();
+  delete sharedInput.tokens.brand;
+  const before = { tokens: { brand: { type: "color", value: "#245544" } } }, after = { tokens: { brand: { type: "color", value: "#884422" } } };
+  const shared = parsePageDocument(sharedInput, {}, { siteStyles: before });
+  assert.equal(affectedBySiteStyles(shared, before, after), true);
 });
 
 test("itemList edits stay as reversible shared operations instead of full-document fallback", () => {
