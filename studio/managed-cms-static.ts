@@ -3,6 +3,7 @@ import { galleryEntries, type CollectionImageValue } from "../src/collection-mod
 import type { CmsPublicAsset, CmsReleaseSnapshot } from "../src/cms-v2.js";
 import { managedOrganizationJsonLd, managedVerificationTags } from "../src/managed-seo-settings.js";
 import { openGraphLocale } from "../src/pages.js";
+import { CMS_TABLE_OF_CONTENTS_ITEM_CSS } from "../src/presentation.js";
 import { escapeHtml } from "./managed-cms-model.js";
 import { cmsRichTextNodes, cmsRichTextPlainText, decodeCmsReleaseRichText, renderCmsRichTextHtml } from "./managed-cms-rich-text.js";
 import { emptyManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
@@ -183,7 +184,9 @@ async function renderCmsRoute(candidate: CmsStaticRoute, reader: RouteReader, re
       ...(entry?.firstPublishedAt ? { datePublished: entry.firstPublishedAt } : {}), ...(entry?.contentModifiedAt ? { dateModified: entry.contentModifiedAt } : {}) },
     ...(breadcrumb ? [breadcrumb] : [])
   ] });
-  return { html: `<!doctype html><html lang="${escapeHtml(locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title>${metadata}${links}${structured}${head.scripts}</head><body><main><h1>${escapeHtml(title)}</h1>${body}</main></body></html>`,
+  // 本文から生成した目次（本文の div 直下の nav>ul>li）の項目には、ページの公開と同じ既定を付ける。h3 の字下げ（style 属性）が勝つ。
+  const tocStyle = body.includes("<nav><ul>") ? `<style>main>div>nav>ul>li{${CMS_TABLE_OF_CONTENTS_ITEM_CSS}}</style>` : "";
+  return { html: `<!doctype html><html lang="${escapeHtml(locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title>${metadata}${links}${structured}${head.scripts}${tocStyle}</head><body><main><h1>${escapeHtml(title)}</h1>${body}</main></body></html>`,
     contentSecurityPolicy: head.csp, noindex, title, description: itemDescription || seo.description || "" };
 }
 

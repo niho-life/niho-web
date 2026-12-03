@@ -88,6 +88,28 @@ test("CMS static detail renders validated inline styles with a matching CSP", as
   assert.match(detail.html, /<p style="text-align:center;">本文<\/p>/u);
   assert.match(detail.contentSecurityPolicy, /style-src 'unsafe-inline'/u);
   assert.doesNotMatch(detail.html, /position:fixed/u);
+  assert.doesNotMatch(detail.html, /<style>/u, "a body without a table of contents adds no style");
+});
+
+test("CMS static detail gives the generated table of contents the same item spacing as published pages", async () => {
+  const { CMS_TABLE_OF_CONTENTS_ITEM_CSS } = await import("../dist/presentation.js");
+  const snapshot = {
+    releaseId: "release-1", locale: "ja", sourceLocale: "ja", assetManifest: [],
+    schema: { collections: [{ id: "posts", label: "記事", titleField: "title", slugField: "slug", pathPrefix: "/cms/posts/", fields: [
+      { fieldId: "title", type: "text", label: "題名" }, { fieldId: "slug", type: "text", label: "slug" }, { fieldId: "body", type: "richText", label: "本文" }
+    ] }] },
+    items: [{ collectionId: "posts", itemId: "one", path: "/cms/posts/one", values: {
+      title: "記事", slug: "one", body: '<div></div><h2 id="index_a">最初の章</h2><h3 id="index_b">節</h3>'
+    } }]
+  };
+  const prepared = await prepareManagedCmsStaticRoutes({ snapshots: [snapshot], previousRoutes: [], origin: "https://example.test", prefix: "", siteName: "Example" });
+  const routes = [];
+  for await (const route of prepared.renderRoutes()) routes.push(route);
+  const detail = routes.find(({ path }) => path === "/cms/posts/one");
+  assert.equal(CMS_TABLE_OF_CONTENTS_ITEM_CSS, "margin:0 0 16px;padding:5px 0;line-height:2");
+  assert.ok(detail.html.includes(`<style>main>div>nav>ul>li{${CMS_TABLE_OF_CONTENTS_ITEM_CSS}}</style></head>`));
+  assert.match(detail.html, /<main><h1>記事<\/h1><div><nav><ul><li>/u, "the rule matches the generated table of contents");
+  assert.match(detail.contentSecurityPolicy, /style-src 'unsafe-inline'/u);
 });
 
 test("共有ライブプレビューは日本語と英語の CMS 内部リンクをプレビュー path に保つ", async () => {

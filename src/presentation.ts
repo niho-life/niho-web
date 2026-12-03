@@ -185,6 +185,8 @@ export function presentationLinkResetCss(root: string): string {
  * 上下に余白を空け、本文直下の箇条書きに印を付ける。詳細度は reset より高く、各要素のスタイル（本文の指定・ページの指定）より低い。
  * 文字の大きさ・書体・色は枠（結び付け先）から継ぐ。目次（nav の中の一覧）には箇条書きの印を付けない。
  */
+/** 生成した目次（nav>ul>li）の項目の既定。移行元の STUDIO の目次と同じく、行間は文字の2倍、上下 5px、項目の下に 16px。 */
+export const CMS_TABLE_OF_CONTENTS_ITEM_CSS = "margin:0 0 16px;padding:5px 0;line-height:2";
 export function presentationRichTextCss(root: string, nodeIds: readonly string[]): string {
   const ids = [...new Set(nodeIds)].filter((id) => /^[A-Za-z][A-Za-z0-9_-]*$/u.test(id));
   if (!ids.length) return "";
@@ -193,8 +195,7 @@ export function presentationRichTextCss(root: string, nodeIds: readonly string[]
     + `${box}>:where(p){margin:10px 0;min-height:1em}${box}>:where(h1){margin:20px 0}${box}>:where(h2,h3,h4,h5,h6){margin:10px 0}`
     + `${box}>:where(ul,ol){margin:0 0 0 20px}${box}>:where(ul)>:where(li){margin:10px 0;list-style:disc outside}`
     + `${box}>:where(ol)>:where(li){margin:10px 0;list-style:decimal outside}${box}>:where(ul,ol)>:where(li)>:where(p){margin:0}`
-    // 生成した目次（nav>ul>li）の項目。移行元の STUDIO の目次と同じく、行間は文字の2倍、上下 5px、項目の下に 16px。
-    + `${box}>:where(nav)>:where(ul)>:where(li){margin:0 0 16px;padding:5px 0;line-height:2}`
+    + `${box}>:where(nav)>:where(ul)>:where(li){${CMS_TABLE_OF_CONTENTS_ITEM_CSS}}`
     + `${box} :where(img){vertical-align:bottom;max-width:100%;height:auto}`
     + `${box}>:where(blockquote){margin:10px 0;padding:10px 15px;border-left:3px solid rgba(0,0,0,.15);font-style:italic}`;
 }
