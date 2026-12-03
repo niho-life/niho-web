@@ -205,13 +205,19 @@ export const partInsertionPresets: readonly InsertionPreset[] = [
       { id: "description", label: "説明", kind: "text" as const, binding: descriptionId },
       { id: "link", label: "リンク先", kind: "link" as const, binding: linkId }
     ];
-    return { type: "element", id: listId, tag: "ul", style: { base: { display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 20, padding: 0, listStyleType: "none" } },
+    return { type: "element", id: listId, tag: "ul", style: {
+      base: { display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 20, padding: 0, listStyleType: "none" },
+      responsive: [
+        { minWidth: 768, declarations: { gridTemplateColumns: "repeat(2, minmax(0, 1fr))" } },
+        { minWidth: 1280, declarations: { gridTemplateColumns: "repeat(3, minmax(0, 1fr))" } }
+      ]
+    },
       itemList: { fields, rows: [
         { id: "row-1", values: { title: "海辺の時間", description: "同じカードデザインで内容だけを管理できます。", link: "/" } },
         { id: "row-2", values: { title: "山の景色", description: "行を増やすとカードも自動で増えます。", link: "/" } },
         { id: "row-3", values: { title: "街の散歩", description: "並べ替えはデータ表から行えます。", link: "/" } }
-      ] }, children: [{ type: "element", id: templateId, tag: "li", children: [
-        { type: "element", id: cardId, tag: "article", style: { base: { display: "flex", flexDirection: "column", gap: 12, height: "100%", padding: 20, borderWidth: 1, borderStyle: "solid", borderColor: "#dedede", borderRadius: 12 } }, children: [
+      ] }, children: [{ type: "element", id: templateId, tag: "li", style: { base: { display: "grid", minWidth: 0, overflowWrap: "anywhere" } }, children: [
+        { type: "element", id: cardId, tag: "article", style: { base: { display: "flex", flexDirection: "column", gap: 12, padding: 20, borderWidth: 1, borderStyle: "solid", borderColor: "#dedede", borderRadius: 12 } }, children: [
           element(() => titleId, "h3", "カードのタイトル"), element(() => descriptionId, "p", "カードの説明"),
           { type: "element", id: linkId, tag: "a", attrs: { href: "/" }, children: [{ type: "text", text: "詳しく見る" }] }
         ] }

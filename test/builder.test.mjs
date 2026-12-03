@@ -23,6 +23,21 @@ test("layout compositions are opt-in and every catalog entry creates a valid doc
   assert.equal(resolveBuilderDefinition().motions.length, 0);
 });
 
+test("静的リストの標準パーツは狭い画面で折り返し、カードの内容で行高が決まる", () => {
+  const preset = partInsertionPresets.find(({ id }) => id === "part-static-list");
+  const page = doc();
+  const list = createInsertionNode(preset, { document: page });
+  list.itemList.rows[0].values.description = "長い説明と料金に続いて備考を表示します。".repeat(12);
+  const reloaded = parsePageDocument({ ...page, body: [list] });
+  const html = renderPageToHtml(reloaded);
+  assert.match(html, /grid-template-columns:minmax\(0, ?1fr\)/);
+  assert.match(html, /@media[^{}]*768px[\s\S]*?grid-template-columns:repeat\(2, ?minmax\(0, ?1fr\)\)/);
+  assert.match(html, /@media[^{}]*1280px[\s\S]*?grid-template-columns:repeat\(3, ?minmax\(0, ?1fr\)\)/);
+  assert.match(html, /overflow-wrap:anywhere/);
+  assert.doesNotMatch(html, /(?:^|[;{])height:100%/);
+  assert.equal((html.match(/<article\b/g) ?? []).length, 3);
+});
+
 test("Basic catalog includes safe icons, native video and closed embeds in the reference-like order", () => {
   const basic = resolveBuilderDefinition().insertions.filter((entry) => (entry.category ?? "basic") === "basic");
   const ordered = ["section", "box", "img", "text", "icon", "richtext", "video", "embed-blank", "embed-map", "embed-youtube", "embed-vimeo", "embed-lottie", "embed-facebook", "embed-x", "embed-instagram"];
