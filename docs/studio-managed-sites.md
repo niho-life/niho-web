@@ -98,7 +98,7 @@ SEO settings の `robotsPolicy: "noindex"` はページの robots meta、`X-Robo
 
 ファビコン（ページの `meta.favicon` とサイトの SEO 設定の `favicon`）は URL の文字列のまま、GUI では画像で選ぶ（ページの「詳細」とプロジェクト設定の「サイトの情報」）。選んだ Studio 素材の公開 URL（`{PUBLIC_SITES_ORIGIN}/_niho/assets/{id}.{ext}`、本文の Studio 素材と同じ形）を保存する。公開では本文に URL で置いた素材と同じく、この Site の素材だけを許し、CSP の画像に共有の公開 origin を入れる（独自ドメインでも同じ）。設定の保存（GUI と `niho-edit --studio site-seo-save`）は、許可した origin のほかに、origin が `PUBLIC_SITES_ORIGIN` と完全一致するこの形の URL だけを受ける。どの Site の素材かは公開のときに確かめ、合わなければ `<link rel="icon">` にも CSP にも出さない。
 
-GA4 の測定 ID を設定したページだけ、Google タグの公式の CSP 指定に合わせて計測用の接続先を許可する（`script-src` に `*.googletagmanager.com`、`img-src` に `*.google-analytics.com`・`*.googletagmanager.com`、`connect-src` に `*.google-analytics.com`・`*.analytics.google.com`・`analytics.google.com`・`*.googletagmanager.com`）。Google タグは測定 ID ごとに送信先の host を変えるため、一部だけを許可すると、その測定 ID の計測が CSP で止まる。標準操作の runtime と NIHO フォームの runtime は別々に必要なページでだけ読み込む。NIHO フォームは iframe 内で送信し、親ページの CSP は `form-action 'none'` を維持する。[ManagedEmbed の保存・公開契約](managed-embed-contract.md)
+GA4 の測定 ID を設定したページだけ Google タグを読み込む。最初の計測の前に広告用ストレージ、広告向けデータ送信、広告のパーソナライズを無効にし、Google シグナルもタグ全体で無効にする。CSP は GA4 の計測用の接続先を許可する（`script-src` に `*.googletagmanager.com`、`img-src` に `*.google-analytics.com`・`*.googletagmanager.com`、`connect-src` に `*.google-analytics.com`・`*.analytics.google.com`・`analytics.google.com`・`*.googletagmanager.com`）。Google タグは測定 ID ごとに送信先の host を変えるため、一部だけを許可すると、その測定 ID の計測が CSP で止まる。標準操作の runtime と NIHO フォームの runtime は別々に必要なページでだけ読み込む。NIHO フォームは iframe 内で送信し、親ページの CSP は `form-action 'none'` を維持する。[ManagedEmbed の保存・公開契約](managed-embed-contract.md)
 
 ### フォーム
 
