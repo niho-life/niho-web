@@ -145,14 +145,26 @@ test("Parts の静的リストを表で編集・並べ替えし、下書きへ�
     assert.equal(list.itemList.rows.length, 4);
     assert.equal(list.itemList.rows[1].values.title, "更新した海辺");
 
-    const projectedTitle = canvasBody().querySelector("ul > li h3[data-nw-node]");
+    const projectedTitle = canvasBody().querySelector("ul > li:nth-child(2) h3[data-nw-node]");
     assert.ok(projectedTitle);
     await clickCanvas(projectedTitle.dataset.nwNode);
     assert.equal(document.querySelector('.e-inspector-tabs [role="tab"][aria-selected="true"]')?.textContent, "データ");
-    assert.equal(document.querySelector('.e-item-list-table tbody tr[aria-current="true"] th')?.textContent, "1");
-    await clickCanvas(canvasBody().querySelector('ul[data-nw-node]').dataset.nwNode);
+    assert.equal(document.querySelector('.e-item-list-table tbody tr[aria-current="true"] th')?.textContent, "2");
+    assert.equal(document.querySelector('.e-item-list-heading [role="status"]').textContent, "2行目を選択中");
+    const rowInput = document.querySelector('textarea[aria-label="2行目 タイトル"]');
+    await act(async () => rowInput.focus());
+    assert.equal(document.activeElement, rowInput);
+    await click("2行目を上へ");
+    assert.equal(document.querySelector('.e-item-list-table tbody tr[aria-current="true"] textarea')?.value, "更新した海辺");
+    assert.equal(document.querySelector('.e-item-list-heading [role="status"]').textContent, "1行目を選択中");
+    await click("元に戻す");
+    assert.equal(document.querySelector('.e-item-list-heading [role="status"]').textContent, "2行目を選択中");
     await click("共通デザインを編集");
     assert.equal(document.querySelector('.e-inspector-tabs [role="tab"][aria-selected="true"]')?.textContent === "データ", false);
+    assert.match(document.querySelector('.e-item-list-context [role="status"]').textContent, /このリストの全カードに反映/u);
+    await click("データ表に戻る");
+    assert.equal(document.querySelector('.e-item-list-heading [role="status"]').textContent, "2行目を選択中");
+    assert.equal(document.activeElement.getAttribute("aria-label"), "2行目を選択");
   } finally { await app.cleanup(); }
 });
 

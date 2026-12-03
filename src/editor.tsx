@@ -689,6 +689,13 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   const [contentSearch, setContentSearch] = useState("");
   const [layerSelectionVersion, setLayerSelectionVersion] = useState(0);
   const [canvasReveal, setCanvasReveal] = useState<{ target: string; id: string } | null>(null);
+  const itemListReturn = useRef<{ target: string; listId: string; rowId: string | undefined } | null>(null);
+  const itemListFocus = useRef<string | null>(null);
+  const restoreItemListFocus = useCallback((listId: string, target: HTMLButtonElement) => {
+    if (itemListFocus.current !== listId) return;
+    itemListFocus.current = null;
+    target.focus({ preventScroll: true });
+  }, []);
   const [inspector, setInspector] = useState<Inspector>("page"), [elementTab, setElementTab] = useState<InspectorTab>("text"), [preview, setPreview] = useState(false);
   const [cmsPreview, setCmsPreview] = useState<PageDocument>();
   const [shortcutsOpen, setShortcutsOpen] = useState(false), shortcutClose = useRef<HTMLButtonElement>(null);
@@ -2112,14 +2119,43 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     if (!origin || !context) return undefined;
     return context.collection.units.find((unit) => unit.scope === "shared-component" && unit.ownerId === origin.component && unit.field.startsWith(`node.${origin.node}.`));
   }
+  function itemListCard(list: ElementNode, rowId: string | undefined) {
+    if (!rowId || list.children[0]?.type !== "element") return undefined;
+    const templateId = list.children[0].id;
+    for (const [id, origin] of staticOrigins) {
+      if (origin.listId === list.id && origin.rowId === rowId && origin.templateNodeId === templateId) return id;
+    }
+  }
+  function selectItemListRow(list: ElementNode, rowId: string) {
+    const id = itemListCard(list, rowId);
+    if (!id || id === selectedCanvasNode) return;
+    setSelectedCanvasNode(id);
+    setCanvasReveal({ target: documentKey, id });
+  }
+  function openItemListDesign(list: ElementNode, path: NodePath, rowId: string | undefined) {
+    if (!select([...path, 0])) return;
+    itemListReturn.current = { target: documentKey, listId: list.id, rowId };
+    setSelectedCanvasNode(itemListCard(list, rowId ?? list.itemList?.rows[0]?.id) ?? null);
+  }
+  function returnToItemList(list: ElementNode, path: NodePath) {
+    if (!select(path)) return;
+    const source = itemListReturn.current;
+    const rowId = source?.target === documentKey && source.listId === list.id ? source.rowId
+      : selectedListOrigin?.listId === list.id ? selectedListOrigin.rowId : undefined;
+    itemListReturn.current = null;
+    itemListFocus.current = list.id;
+    setSelectedCanvasNode(itemListCard(list, rowId) ?? null);
+  }
   function selectCanvas(_path: NodePath | null, id?: string, slot: string | null = null, mode: SelectionMode = "replace") {
     if (!id) { select(null); return; }
     const staticOrigin = staticOrigins.get(id), listPath = staticOrigin && document ? pathForNodeId(document, staticOrigin.listId) : null;
     const editingTemplate = listPath && selection && selection.length > listPath.length && listPath.every((index, depth) => selection[depth] === index);
     const staticPath = editingTemplate && staticOrigin && document ? pathForNodeId(document, staticOrigin.templateNodeId) : listPath;
     if (staticPath) {
-      if (manualInputPending) setNavigation({ type: "node", path: staticPath, canvasId: id });
-      else if (select(staticPath, null, mode) !== undefined && mode === "replace") setSelectedCanvasNode(id);
+      const list = document && listPath ? nodeAt(document, listPath) : undefined;
+      const canvasId = !editingTemplate && list?.type === "element" ? itemListCard(list, staticOrigin?.rowId) ?? id : id;
+      if (manualInputPending) setNavigation({ type: "node", path: staticPath, canvasId });
+      else if (select(staticPath, null, mode) !== undefined && mode === "replace") setSelectedCanvasNode(canvasId);
       return;
     }
     const unit = sharedUnitForCanvasNode(id);
@@ -2502,6 +2538,17 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   const rawSelected = document && selection ? nodeAt(document, selection) : undefined;
   const rawSelectedOwner = document && rawSelected?.type === "text" && selection && selection.length > 1 ? nodeAt(document, selection.slice(0, -1)) : rawSelected;
   const canvasSelectedNodeId = selectedCanvasNode ?? (rawSelectedOwner && rawSelectedOwner.type !== "text" ? rawSelectedOwner.id : undefined);
+  const selectedListOrigin = selectedCanvasNode ? staticOrigins.get(selectedCanvasNode) : undefined;
+  let templateList: { node: ElementNode; path: NodePath } | undefined;
+  if (document && selection && inspector === "element" && !multiSelection) {
+    for (let depth = selection.length - 1; depth > 0; depth--) {
+      const path = selection.slice(0, depth), ancestor = nodeAt(document, path);
+      if (ancestor.type === "element" && ancestor.itemList) {
+        templateList = { node: ancestor, path };
+        break;
+      }
+    }
+  }
   const textTagsForSelection = new Set(["h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "a", "li", "strong", "em", "small", "blockquote", "figcaption", "time"]);
   const textCapable = (item: PageNode) => item.type === "component" || item.type === "instance" || item.type === "element" && (textTagsForSelection.has(item.tag) || item.children.some((child) => child.type === "text" && !!child.text.trim()));
   const activeInspectorTabs = multiSelection
@@ -2764,6 +2811,10 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
             if (current && current.cmsBindings !== undefined) replace({ ...current, cmsBindings });
           }}
           show={(document) => { setCmsPreview(document); setPreview(true); }} />}
+      {templateList && <div className="e-item-list-context">
+        <span role="status"><strong>共通デザイン</strong><small>このリストの全カードに反映</small></span>
+        <button type="button" className="e-small" disabled={hasInput} onClick={() => returnToItemList(templateList.node, templateList.path)}>データ表に戻る</button>
+      </div>}
       {inspector === "element" && <InspectorTabs tabs={activeInspectorTabs} active={elementTab} disabled={!node} onChange={(value) => { setElementTab(value); if (value !== "transform") setStyleState("normal"); }} />}
       {inspector === "element" && multiSelection && node && node.type !== "text" && document && selection && <section className="e-inspector-content" id="e-inspector-panel" role="tabpanel" aria-labelledby={`e-inspector-tab-${elementTab}`} aria-label={`${activeInspectorTabs.find(({ value }) => value === elementTab)?.label ?? "共通"}設定`}>
         <StyleInspector key={`${pathKey}-multi`} document={document} node={node} path={selection} targets={selectedTargets} commonOnly saved={masterId ? savedMaster : session?.saved} blocks={blocks} tiers={tiers} tier={tier} tab={elementTab} origins={styleOrigins}
@@ -2790,15 +2841,10 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
           style={{ tiers, tier, width, setWidth, pending, fieldKey: `${pathKey}-rich-${richTextPart}`, disabled: editBlocked, tab: elementTab }} /> : <>
       {!node && <p className="e-help">要素を選択してください。</p>}
       {node?.type === "element" && node.itemList && selection && elementTab === "data" && <ItemListPanel key={node.id} node={node} path={selection} disabled={editBlocked || targetMode} apply={apply}
-        {...(selectedCanvasNode && staticOrigins.get(selectedCanvasNode) ? { rowId: staticOrigins.get(selectedCanvasNode)!.rowId } : {})}
-        selectRow={(rowId) => {
-          const template = node.children[0];
-          if (template?.type !== "element") return;
-          for (const [id, origin] of staticOrigins) if (origin.listId === node.id && origin.rowId === rowId && origin.templateNodeId === template.id) {
-            setSelectedCanvasNode(id);
-            break;
-          }
-        }} editTemplate={() => select([...selection, 0])} {...(assets ? { pickImage: (rowId: string, fieldId: string) => setPicker({ purpose: "itemList", path: selection, rowId, fieldId }) } : {})} />}
+        {...(selectedListOrigin?.listId === node.id ? { rowId: selectedListOrigin.rowId } : {})}
+        selectRow={(rowId) => selectItemListRow(node, rowId)} restoreFocus={restoreItemListFocus}
+        editTemplate={() => openItemListDesign(node, selection, selectedListOrigin?.listId === node.id ? selectedListOrigin.rowId : undefined)}
+        {...(assets ? { pickImage: (rowId: string, fieldId: string) => setPicker({ purpose: "itemList", path: selection, rowId, fieldId }) } : {})} />}
       {canNameNode && elementTab === "settings" && node && node.type !== "text" && selection &&
         field("要素の名前", node.name ?? "", (value) => ({ type: "name", path: selection, value: value === "" ? undefined : value }), "name", { reason: reason("name") })}
       {elementTab === "text" && node?.type === "text" && selection && field("テキスト", node.text, (value) => ({ type: "text", path: selection, value }), "text", { multiline: true, reason: document ? lockReason(document, selection, "text", locks) : undefined })}

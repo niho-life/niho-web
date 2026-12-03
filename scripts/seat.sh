@@ -12,7 +12,7 @@ else
   seat_number=""
 fi
 repo_root="$(cd "$repo_root" && pwd)"
-seat_count=3
+seat_count=4
 
 dirty_count() {
   git -C "$1" status --porcelain | wc -l | tr -d ' '
@@ -31,8 +31,8 @@ seat_path() {
 }
 
 require_current_seat() {
-  if [[ ! "$seat_number" =~ ^[1-3]$ ]] || [[ "$top" != "$(seat_path "$seat_number")" ]]; then
-    echo "start/release は既存の niho-web-paneB-1〜3 の中で実行してください。" >&2
+  if [[ ! "$seat_number" =~ ^[1-9][0-9]*$ ]] || (( seat_number > seat_count )) || [[ "$top" != "$(seat_path "$seat_number")" ]]; then
+    echo "start/release は既存の niho-web-paneB-1〜${seat_count} の中で実行してください。" >&2
     exit 1
   fi
 }
