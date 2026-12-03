@@ -509,6 +509,7 @@ test("native carousel pauses on hover and focus, and its play control supports S
   dom.window.setInterval = (callback) => { const id = ++sequence; callbacks.set(id, callback); return id; };
   dom.window.clearInterval = (id) => { callbacks.delete(id); clears++; };
   const root = dom.window.document, container = root.querySelector("[data-nw-host-view]"), play = root.querySelector("[data-nw-carousel-play-pause]");
+  container.querySelector("[data-nw-carousel]").getClientRects = () => [{}];
   const cleanup = initializeSitePresentation(root);
   assert.equal(callbacks.size, 1);
   container.dispatchEvent(new dom.window.MouseEvent("mouseenter")); assert.equal(callbacks.size, 0);
@@ -521,6 +522,58 @@ test("native carousel pauses on hover and focus, and its play control supports S
   play.dispatchEvent(new dom.window.KeyboardEvent("keydown", { bubbles: true, cancelable: true, code: "Space" }));
   assert.equal(play.getAttribute("aria-pressed"), "false", "cleanup restores state and removes keyboard listeners");
   dom.window.close();
+});
+
+test("only the displayed carousel advances after 15 seconds, and its stop control cancels autoplay", () => {
+  const presentation = siteWithHostView();
+  presentation.hostViews[0].carousel.autoplayMs = 15_000;
+  const document = page("synthetic", "en", "body", ["desktop", "mobile"].map((id) => ({
+    type: "component", id, block: "Gallery", props: { variant: "wide" }
+  })));
+  const dom = new JSDOM(renderSitePageToHtml(document, presentation, hostBlocks));
+  const { window } = dom;
+  const [desktop, mobile] = window.document.querySelectorAll("[data-nw-carousel]");
+  const observed = new Map(), timers = new Map();
+  let shown = desktop, nextTimer = 0;
+  desktop.getClientRects = mobile.getClientRects = function () { return this === shown ? [{}] : []; };
+  window.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; }
+    observe(root) { this.root = root; observed.set(root, this.callback); }
+    disconnect() { observed.delete(this.root); }
+  };
+  window.setInterval = (advance, delay) => { timers.set(++nextTimer, { advance, delay }); return nextTimer; };
+  window.clearInterval = (id) => timers.delete(id);
+  const active = (root) => root.querySelector('[data-nw-carousel-slide][aria-hidden="false"]').dataset.nwCarouselSlide;
+  const cleanup = initializeSitePresentation(window.document);
+  assert.equal(timers.size, 1);
+  const [desktopTimer] = timers.values();
+  assert.equal(desktopTimer.delay, 15_000);
+  desktopTimer.advance();
+  assert.deepEqual([active(desktop), active(mobile)], ["1", "0"]);
+
+  shown = mobile;
+  observed.get(desktop)();
+  observed.get(mobile)();
+  assert.equal(timers.size, 1);
+  const [mobileTimer] = timers.values();
+  mobileTimer.advance();
+  assert.deepEqual([active(desktop), active(mobile)], ["1", "1"]);
+  const toggle = mobile.querySelector("[data-nw-carousel-play-pause]");
+  toggle.click();
+  assert.equal(toggle.getAttribute("aria-pressed"), "true");
+  assert.equal(timers.size, 0);
+  observed.get(mobile)();
+  assert.equal(timers.size, 0, "layout changes leave the user pause in effect");
+  toggle.click();
+  assert.equal(toggle.getAttribute("aria-pressed"), "false");
+  assert.equal(timers.size, 1);
+  const [resumedTimer] = timers.values();
+  resumedTimer.advance();
+  assert.equal(active(mobile), "0", "autoplay wraps after the last slide");
+  cleanup();
+  assert.equal(timers.size, 0);
+  assert.equal(observed.size, 0);
+  window.close();
 });
 
 test("only trusted host code can retain a different frame origin, including shared slots", () => {
