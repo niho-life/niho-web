@@ -353,7 +353,7 @@ test("コンポーネントにする registers the selection and saves the libra
     assert.ok(dialog().textContent.includes("同じ名前のコンポーネントがあります。"));
     await change(input("コンポーネント名", dialog()), "紹介セクション"); await click(button("登録する", dialog()));
     assert.equal(dialog(), null);
-    assert.ok(layerButton("紹介セクション")); assert.ok(text().includes("ページごとに変えられる値はありません。"));
+    assert.ok(layerButton("紹介セクション")); assert.ok(text().includes("この配置で変更できる内容はありません。"));
     assert.equal(rendered("hero--n2").textContent, "海のそばで過ごす");
     assert.equal(button("公開").disabled, true);
     await click("下書き保存");
@@ -455,13 +455,13 @@ test("page values override public props, can return to the master value and stal
   const app = await setup({ document: page({ props: { oldLabel: "旧" } }) });
   try {
     await click("◇ サイトヘッダー");
-    assert.ok(text().includes("配置したコンポーネント · ナビゲーション · 3件で使用")); assert.ok(!text().includes("外枠の見た目はこのページだけに適用されます。"));
-    assert.equal(input("2つ目のリンク").value, "紹介"); assert.ok(text().includes("コンポーネント本体の値を使用中"));
+    assert.ok(button("共通デザインを編集")); assert.ok(text().includes("3件で使用")); assert.ok(text().includes("この配置の内容"));
+    assert.equal(input("2つ目のリンク").value, "紹介"); assert.ok(text().includes("共通の値を使用中"));
     await change(input("2つ目のリンク"), "会社概要");
-    assert.equal(rendered("top_nav--n3").textContent, "会社概要"); assert.ok(text().includes("このページだけの値"));
-    await click("コンポーネント本体の値に戻す"); assert.equal(rendered("top_nav--n3").textContent, "紹介"); assert.ok(text().includes("コンポーネント本体の値を使用中"));
+    assert.equal(rendered("top_nav--n3").textContent, "会社概要"); assert.ok(button("共通の値に戻す"));
+    await click("共通の値に戻す"); assert.equal(rendered("top_nav--n3").textContent, "紹介"); assert.ok(text().includes("共通の値を使用中"));
     await change(input("2つ目のリンク"), "会社概要"); await change(input("2つ目のリンク"), "紹介");
-    assert.ok(text().includes("コンポーネント本体の値を使用中"), "a value equal to the master removes the override");
+    assert.ok(text().includes("共通の値を使用中"), "a value equal to the master removes the override");
     assert.ok(text().includes("コンポーネントの更新で使われなくなった値が1件あります。"));
     await click("整理する"); assert.ok(!text().includes("使われなくなった値"));
     await change(input("2つ目のリンク"), "会社概要"); await click("下書き保存");

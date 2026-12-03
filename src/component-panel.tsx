@@ -189,16 +189,20 @@ export function InstanceInspector({ instance, definition, usage, staleProps, fie
   // 段落など長い文字だけ複数行で入力する。リンク・見出し・ラベルは1行。
   const multiline = (prop: { node: string; field: ComponentPropField }) => prop.field === "text" && longTextTags.has(elements.get(prop.node)?.tag ?? "");
   return <section className="e-sec" aria-label="配置したコンポーネントの設定">
-    <p className="e-part-kind">配置したコンポーネント · {kindLabel(definition.kind)} · {usage}</p>
-    <div className="e-actions"><button type="button" onClick={edit} disabled={disabled}>コンポーネントを編集</button><button type="button" className="e-danger" onClick={detach} disabled={disabled}>コンポーネントを解除</button></div>
-    <h3>ページごとの値</h3>
+    <div className="e-actions">
+      <button type="button" onClick={edit} disabled={disabled}>共通デザインを編集</button>
+      <small className="e-help">{usage}</small>
+    </div>
+    <h3>この配置の内容</h3>
     {props.length ? props.map(([name, prop]) => {
       const master = masterValue(definition, name), overridden = Object.hasOwn(values, name);
       return <div key={name} className="e-part-value">{field(prop.label, overridden ? values[name]! : master, (value) => setValue(name, value === master ? undefined : value), `instance-${name}`, { multiline: multiline(prop) })}
-        {overridden ? <><small className="e-help">このページだけの値</small><button type="button" className="e-small" disabled={disabled} onClick={() => setValue(name, undefined)}>コンポーネント本体の値に戻す</button></>
-          : <small className="e-help">コンポーネント本体の値を使用中</small>}</div>;
-    }) : <p className="e-help">ページごとに変えられる値はありません。</p>}
+        {overridden ? <button type="button" className="e-small" disabled={disabled}
+          title="この配置の指定を外します" onClick={() => setValue(name, undefined)}>共通の値に戻す</button>
+          : <small className="e-help">共通の値を使用中</small>}</div>;
+    }) : <p className="e-help">この配置で変更できる内容はありません。</p>}
     {staleProps.length > 0 && <div className="e-part-value"><p className="e-help">コンポーネントの更新で使われなくなった値が{staleProps.length}件あります。</p><button type="button" className="e-small" disabled={disabled} onClick={clean}>整理する</button></div>}
+    <button type="button" className="e-small e-danger" onClick={detach} disabled={disabled}>コンポーネントを解除</button>
   </section>;
 }
 
@@ -208,12 +212,14 @@ export function ComponentSettings({ component, usage, usageLoading, field, disab
   rename: (name: string) => string | undefined; setKind: (kind: ComponentKind) => void; unpublish: (name: string) => void; back: () => void;
 }) {
   const props = Object.entries(component.props ?? {});
+  const languages = new Set(usage?.rows.map(({ locale }) => locale.toLowerCase().split("-")[0]));
+  const showLocale = languages.size > 1;
   return <section className="e-inspector-content"><h2><Glyph />コンポーネント本体</h2>
     {field("コンポーネント名", component.name, rename, "component-name")}
     <label className="e-field"><span>種類</span><select aria-label="種類" value={component.kind} disabled={disabled} onChange={(event) => setKind(event.target.value as ComponentKind)}>
       {componentKinds.map(([kind, name]) => <option key={kind} value={kind}>{name}</option>)}</select></label>
     <h3>使用状況</h3>
-    {usage ? usage.rows.length ? <ul className="e-part-usage">{usage.rows.map((row, index) => <li key={index}><span>{row.title}</span><small>{roleLabels[row.role]}{row.current ? "（編集中・未保存を含む）" : ""}</small></li>)}</ul>
+    {usage ? usage.rows.length ? <ul className="e-part-usage">{usage.rows.map((row, index) => <li key={index}><span>{row.title}</span><small>{roleLabels[row.role]}{row.current ? "（編集中・未保存を含む）" : ""}{showLocale ? ` · ${row.locale}` : ""}</small></li>)}</ul>
       : <p className="e-help">未使用</p> : <p className="e-help">{usageLoading ? "使用状況を確認中" : "使用状況を取得できません"}</p>}
     <h3>ページごとに変えられる値</h3>
     {props.length ? <ul className="e-part-usage">{props.map(([name, prop]) => <li key={name}><span>{prop.label}<small> · {fieldCaptions[prop.field]}</small></span>
