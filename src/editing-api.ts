@@ -1320,7 +1320,7 @@ function managementChange(value: unknown, siteId: string): EditingPageChange | n
 function catalogPage(value: unknown, siteId: string): EditorPage | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const source = value as Record<string, unknown>;
-  if (Object.keys(source).some((key) => !["siteId", "pageId", "locale", "title", "path", "kind", "visibility", "published", "translationStatus"].includes(key))
+  if (Object.keys(source).some((key) => !["siteId", "pageId", "locale", "title", "path", "kind", "visibility", "published", "translationStatus", "alternatePage"].includes(key))
     || source.siteId !== siteId || typeof source.title !== "string" || !source.title.trim() || source.title.length > 300
     || source.path !== undefined && (typeof source.path !== "string" || source.path.length > 300)
     || source.kind !== undefined && !["page", "template", "shared"].includes(String(source.kind))
@@ -1328,7 +1328,14 @@ function catalogPage(value: unknown, siteId: string): EditorPage | null {
     || source.published !== undefined && typeof source.published !== "boolean"
     || source.translationStatus !== undefined && !["untranslated", "available", "source-newer"].includes(String(source.translationStatus))) return null;
   try {
-    return { siteId, pageId: identifier(source.pageId, "$page.pageId"), locale: localeCode(source.locale, "$page.locale"), title: source.title,
+    const alternate = source.alternatePage;
+    if (alternate !== undefined && (!alternate || typeof alternate !== "object" || Array.isArray(alternate)
+      || !exactKeys(alternate as Record<string, unknown>, ["pageId", "locale"]))) return null;
+    const alternatePage = alternate as { pageId: unknown; locale: unknown } | undefined;
+    const locale = localeCode(source.locale, "$page.locale");
+    return { siteId, pageId: identifier(source.pageId, "$page.pageId"), locale, title: source.title,
+      ...(alternatePage ? { alternatePage: { pageId: identifier(alternatePage.pageId, "$page.alternatePage.pageId"),
+        locale: localeCode(alternatePage.locale, "$page.alternatePage.locale") } } : {}),
       ...(source.path === undefined ? {} : { path: source.path as string }), ...(source.kind === undefined ? {} : { kind: source.kind as NonNullable<EditorPage["kind"]> }),
       ...(source.visibility === undefined ? {} : { visibility: source.visibility as NonNullable<EditorPage["visibility"]> }), ...(source.published === undefined ? {} : { published: source.published }),
       ...(source.translationStatus === undefined ? {} : { translationStatus: source.translationStatus as NonNullable<EditorPage["translationStatus"]> }) };

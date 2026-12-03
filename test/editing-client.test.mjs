@@ -580,7 +580,7 @@ test("the shared client reads a newer server's discovery, keys, change kinds and
     "POST /operations/site.publish": { body: { status: "released", urls: ["https://host.example/"], elapsedMs: 12, cacheHint: "warm",
       warnings: [{ code: "future-warning", message: "新しい種類の注意", severity: "info" }, { code: "missing-alt", message: "代替テキストがありません" }] } },
     "GET /operations/pages.catalog": { body: { version: "catalog.v1", total: 1, pages: [
-      { siteId: target.siteId, pageId: target.pageId, locale: target.locale, title: "Home", path: "/", kind: "page", visibility: "public", published: true, translationStatus: "available" }] } },
+      { siteId: target.siteId, pageId: target.pageId, locale: target.locale, title: "Home", path: "/", kind: "page", visibility: "public", published: true, alternatePage: { pageId: "home-en", locale: "en", futureField: true }, translationStatus: "available" }] } },
   });
   const discovery = await client.discover();
   assert.deepEqual(discovery.operations.map(({ id }) => id), ["pages.catalog", "site.publication-changes", "site.publish"], "知らない操作は無視する");
@@ -591,7 +591,8 @@ test("the shared client reads a newer server's discovery, keys, change kinds and
   assert.deepEqual(published.warnings, [{ code: "future-warning", message: "新しい種類の注意" }, { code: "missing-alt", message: "代替テキストがありません" }]);
   assert.equal(Object.hasOwn(published, "cacheHint"), false);
   const catalog = await client.readPageCatalog();
-  assert.deepEqual(catalog.pages[0], { siteId: target.siteId, pageId: target.pageId, locale: target.locale, title: "Home", path: "/", kind: "page", visibility: "public", published: true });
+  assert.deepEqual(catalog.pages[0], { siteId: target.siteId, pageId: target.pageId, locale: target.locale, title: "Home", path: "/", kind: "page", visibility: "public", published: true,
+    alternatePage: { pageId: "home-en", locale: "en" } });
 });
 
 test("the shared client accepts safe publication preview URLs and rejects credentials or non-HTTPS URLs", async () => {

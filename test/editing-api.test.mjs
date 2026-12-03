@@ -176,7 +176,11 @@ test("page catalog and two-phase page management share authorization, version ch
   const operationId = "123e4567-e89b-42d3-a456-426614174000", domain = "https://host.example";
   const change = { action: "create", siteId: target.siteId, locale: "ja", title: "新しいページ", path: "/new-page" };
   let version = "registry-v1";
-  const pages = [{ siteId: target.siteId, pageId: "home", locale: "ja", title: "Home", path: "/", kind: "page", visibility: "public", published: true }];
+  const pages = [
+    { siteId: target.siteId, pageId: "home", locale: "ja", title: "ホーム", path: "/", kind: "page", visibility: "public", published: true,
+      alternatePage: { pageId: "home-en", locale: "en" } },
+    { siteId: target.siteId, pageId: "home-en", locale: "en", title: "Home", path: "/en", kind: "page", visibility: "public", published: true }
+  ];
   const plans = new Map(), usedOperationIds = new Set();
   const site = { id: target.siteId, name: "Example", domains: [domain] };
   const api = createPageEditingApi({
@@ -218,6 +222,7 @@ test("page catalog and two-phase page management share authorization, version ch
   const catalog = await json(catalogResponse);
   assert.equal(catalog.body.version, "registry-v1");
   assert.equal(catalog.body.pages[0].pageId, "home");
+  assert.deepEqual(catalog.body.pages[0].alternatePage, { pageId: "home-en", locale: "en" });
   const catalogTag = catalogResponse.headers.get("ETag");
   assert.ok(catalogTag);
   assert.equal(catalogResponse.headers.get("Cache-Control"), "private, no-cache");
@@ -234,7 +239,7 @@ test("page catalog and two-phase page management share authorization, version ch
   const input = { expectedVersion: plan.expectedVersion, operationId, confirmationToken: plan.confirmationToken, change };
   const applied = await json(await send("POST", `${management}/pages.change-apply`, input));
   assert.equal(applied.status, 200);
-  assert.deepEqual(applied.body, { status: "applied", operationId, page: pages[1] });
+  assert.deepEqual(applied.body, { status: "applied", operationId, page: pages.at(-1) });
   assert.deepEqual(await json(await send("POST", `${management}/pages.change-apply`, input)), applied, "same operation ID and input safely retries after a lost response");
   assert.deepEqual(await json(await send("POST", `${management}/pages.change-apply`, { ...input, change: { ...change, path: "/different" } })), { status: 409, body: { error: "duplicate_operation" } });
   assert.deepEqual(await json(await send("GET", `${management}/pages.catalog`, undefined, "Bearer denied")), { status: 401, body: { error: "authentication_required" } });

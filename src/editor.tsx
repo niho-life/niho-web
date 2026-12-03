@@ -250,6 +250,50 @@ const textEditHint = "枠の外のクリック・Esc・⌘Enter（Ctrl+Enter）�
 const textEditShortHint = "Esc で確定・⌘Z で取り消し";
 const localeNames = new Map<string, string>();
 /** 公開の対象に出す言語名（ja → 日本語）。読めない locale はそのまま出す。 */
+function PageSwitcher({ site, title, path, locale, alternate, recent, disabled, navigate, openPages }: {
+  site: string; title: string; path: string; locale: string; alternate?: EditorPage; recent: readonly EditorPage[]; disabled: boolean;
+  navigate: (target: EditorTarget) => void; openPages: () => void;
+}) {
+  const languageLabel = (locale: string) => {
+    const language = locale.toLowerCase().split("-")[0];
+    return language === "ja" ? "日本語" : language === "en" ? "英語" : localeName(locale);
+  };
+  const close = (menu: HTMLDetailsElement, focus: boolean) => {
+    menu.open = false;
+    if (focus) menu.querySelector("summary")?.focus();
+  };
+  return <details className="e-page-switcher" onBlur={(event) => {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) close(event.currentTarget, false);
+  }} onKeyDown={(event) => {
+    if (event.key !== "Escape" || !event.currentTarget.open) return;
+    event.preventDefault(); event.stopPropagation(); close(event.currentTarget, true);
+  }}>
+    <summary aria-label={`${title} · ページを切り替える`} title={title}>
+      <strong className="e-crumb"><span className="e-crumb-site">{site}</span><span className="e-crumb-sep" aria-hidden="true">/</span><span className="e-crumb-page">{title}</span></strong>
+      <small><span className="e-crumb-path">{path}</span>{path && " · "}{languageLabel(locale)}</small>
+    </summary>
+    <div className="e-menu">
+      {alternate && <button type="button" disabled={disabled} onClick={(event) => {
+        const menu = event.currentTarget.closest("details");
+        if (menu) close(menu, true);
+        navigate(alternate);
+      }}>{languageLabel(alternate.locale)}のページへ <small>{alternate.path}</small></button>}
+      {!!recent.length && <div role="group" aria-label="最近開いたページ">
+        <small>最近開いたページ</small>
+        {recent.map((entry) => <button type="button" key={targetKeyOf(entry)} disabled={disabled} onClick={(event) => {
+          const menu = event.currentTarget.closest("details");
+          if (menu) close(menu, true);
+          navigate(entry);
+        }}><span>{entry.title}</span><small>{[entry.path, languageLabel(entry.locale)].filter(Boolean).join(" · ")}</small></button>)}
+      </div>}
+      <button type="button" onClick={(event) => {
+        const menu = event.currentTarget.closest("details");
+        if (menu) close(menu, true);
+        openPages();
+      }}>ページ一覧を開く</button>
+    </div>
+  </details>;
+}
 function localeName(locale: string): string {
   let name = localeNames.get(locale);
   if (name === undefined) {
@@ -706,6 +750,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   const [addType, setAddType] = useState("p"), [addCategory, setAddCategory] = useState<InsertionCategory>("basic"), [parentId, setParentId] = useState(""), [rollbackRevision, setRollbackRevision] = useState("");
   const [panel, setPanel] = useState<"add" | "pages" | "layers" | "styles" | "assets" | "upload" | "stock" | "connect" | "components" | "history" | "content">("pages");
   const [contentSearch, setContentSearch] = useState("");
+  const [recentTargets, setRecentTargets] = useState<Readonly<Record<string, readonly EditorTarget[]>>>({});
   const [contentKind, setContentKind] = useState<"text" | "photos">("text");
   const [layerSelectionVersion, setLayerSelectionVersion] = useState(0);
   const [canvasReveal, setCanvasReveal] = useState<{ target: string; id: string } | null>(null);
@@ -970,7 +1015,15 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
       pendingLoadPerformance.current = { measurement, target: editorTarget };
       pendingRenderPerformance.current = beginEditorPerformance("render");
       replace(loaded.session);
-      if (!options?.preserveView) { setSelectedId(null); setSelectedNodeIds([]); setInspector("page"); setSelectedLocalizationUnit(null); setSelectedCanvasNode(null); setLocalizationManual(null); }
+      setRecentTargets((current) => {
+        const visited = current[editorTarget.siteId] ?? [];
+        if (visited[0] && sameTarget(visited[0], editorTarget)) return current;
+        return { ...current, [editorTarget.siteId]: [editorTarget, ...visited.filter((page) => !sameTarget(page, editorTarget))].slice(0, 6) };
+      });
+      if (!options?.preserveView) {
+        setSelectedId(null); setSelectedNodeIds([]); setInspector("page"); setSelectedLocalizationUnit(null);
+        setSelectedCanvasNode(null); setLocalizationManual(null); setPicker(null); setDraft(null);
+      }
       setFieldEpoch((value) => value + 1); setAssetResolveEpoch((value) => value + 1); setAssetProviderEpoch((value) => value + 1); setPendingFields({}); setPlan(null); setRollbackRevision(""); setParentId("");
       setSaveFailure(null); setSavedAt(null); setConflictView(0); setRecoveryCompare(false); setLoadEpoch((value) => value + 1); setEditing(null);
       if (loaded.warning) setNotice(loaded.warning);
@@ -1136,11 +1189,11 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     if (next.type === "inspector") { setLocalizationManual(null); setPendingFields({}); setInspector(next.inspector); return; }
     if (next.type === "node") { setLocalizationManual(null); setSelection(next.path); setElementTab(defaultElementTab(next.path)); setSelectedLocalizationUnit(null); setSelectedCanvasNode(next.canvasId ?? null); setInspector("element"); setDraft(null); setStyleState("normal"); return; }
     if (next.type === "localization-unit") { setLocalizationManual(null); setSelection(null); setSelectedCanvasNode(next.canvasId); setSelectedLocalizationUnit(next.unitId); setInspector("localization"); setDraft(null); return; }
+    if (next.type === "page") { void load(next.target, { metric: "page-switch" }); return; }
     setSelection(null); setInspector("page"); setSelectedLocalizationUnit(null); setSelectedCanvasNode(null); setLocalizationManual(null); setFieldEpoch((value) => value + 1); setPendingFields({});
     setPicker(null);
     if (editing) { setEditing(null); setParentId(""); }
-    if (next.type === "site") { replace(null); replaceLibrary(null); setSiteId(next.id); setSaveFailure(null); setSavedAt(null); setPageLoadFailure(null); }
-    else void load(next.target, { metric: "page-switch" });
+    replace(null); replaceLibrary(null); setSiteId(next.id); setSaveFailure(null); setSavedAt(null); setPageLoadFailure(null);
   }
   // ページの移動では部品の変更を保持するため、部品の未保存はサイトの移動だけで確認する。
   function requestNavigation(next: Navigation) { if (siteSettings.stylesDirty && next.type === "page") { setNotice("サイト共通スタイルを保存するか取り消してからページを移動してください。"); return; } if (blocked || next.type === "site" && siteSettings.busy) return; if (dirty || hasInput || next.type === "site" && (siteSettings.dirty || libraryDirty)) setNavigation(next); else navigate(next); }
@@ -2612,7 +2665,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
       ...(locales[panelLocale]?.published === undefined ? {} : { published: locales[panelLocale]!.published })
     };
   }) : pages;
-  const site = sites.find((site) => site.id === siteId), page = session ? panelPages.find((page) => page.pageId === session.target.pageId) ?? pages.find((page) => page.pageId === session.target.pageId) : undefined;
+  const site = sites.find((site) => site.id === siteId), page = session ? panelPages.find((page) => sameTarget(page, session.target)) ?? pages.find((page) => sameTarget(page, session.target)) : undefined;
   const siteComponents = panelPages.filter((page) => page.kind === "shared"), regularPages = panelPages.filter((page) => page.kind !== "shared");
   const isSiteComponent = !masterId && page?.kind === "shared";
   const photos = useMemo(() => document && !masterId && !targetMode && !isSiteComponent ? contentPhotos(document, session?.cmsBindings) : [],
@@ -2728,6 +2781,19 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   // 左上の文脈: サイト / 開いているもの（ページ・コンポーネント）と、そのパスか種類。常に現在地が分かるようにする。
   const contextSite = site?.name ?? "サイト", contextTitle = masterComponent?.name ?? page?.title ?? session?.history.present.title ?? "ページ編集";
   const contextDetail = masterComponent ? "コンポーネント本体" : isSiteComponent ? "サイト全体のコンポーネント" : page?.path ?? (page?.kind === "template" ? "テンプレート" : "");
+  const related = page?.alternatePage;
+  const alternatePage = related && session && pages.find((entry) => entry.kind !== "shared" && entry.siteId === session.target.siteId
+    && entry.pageId === related.pageId && entry.locale === related.locale && entry.locale !== session.target.locale);
+  const recentPages = session ? (recentTargets[session.target.siteId] ?? []).flatMap((target) => {
+    const entry = !sameTarget(target, session.target) && !(alternatePage && sameTarget(target, alternatePage))
+      && pages.find((candidate) => sameTarget(candidate, target) && candidate.kind !== "shared");
+    return entry ? [entry] : [];
+  }).slice(0, 5) : [];
+  const pageSwitcher = session && !masterId && !isSiteComponent ? <PageSwitcher site={contextSite} title={contextTitle}
+    path={contextDetail} locale={session.target.locale}
+    {...(alternatePage ? { alternate: alternatePage } : {})} recent={recentPages} disabled={blocked}
+    navigate={(target) => requestNavigation({ type: "page", target })}
+    openPages={() => { if (versions.open) versions.close(); setPicker(null); setPanel("pages"); setLeftPanelOpen(true); }} /> : undefined;
   const localizationError = localization.supported && !localizationReady && (localization.siteState === "error" || localization.pageState === "error")
     ? "言語設定または翻訳状態を確認できません。編集内容を保持したまま停止しています。再試行してください。" : "";
   const blankAddUnavailable = addType === "embed-blank" && !blankEmbedReady;
@@ -2857,7 +2923,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
               onClick={(event) => { const menu = event.currentTarget.closest("details"); if (menu) { menu.open = false; menu.querySelector("summary")?.focus(); } commands.palette.run(); }}>{paletteShortcut.label}</button>
           </div>
         </details>
-        <strong className="e-crumb"><span className="e-crumb-site">{contextSite}</span><span className="e-crumb-sep" aria-hidden="true">/</span><span className="e-crumb-page">{contextTitle}</span></strong><span className="e-crumb-path">{contextDetail}</span></div>
+        {pageSwitcher ?? <><strong className="e-crumb"><span className="e-crumb-site">{contextSite}</span><span className="e-crumb-sep" aria-hidden="true">/</span><span className="e-crumb-page">{contextTitle}</span></strong><span className="e-crumb-path">{contextDetail}</span></>}</div>
       <div className="e-panel">
         <section hidden={visiblePanel !== "add"} aria-label="要素を追加"><div className="e-panel-head"><h2>追加</h2><p>クリックで追加、ドラッグで配置</p></div>
           {targetMode && <p className="e-help">共通デザインは原文側で編集してください。</p>}
@@ -2953,7 +3019,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
           : publishControl ? null /* 版は「この版に戻す」で下書きに戻し、サイトの公開で出す。公開の取り消しはサイトの公開履歴から。 */
             : <details className="e-history" hidden={versions.supported ? visiblePanel !== "history" : visiblePanel !== "pages"}><summary>公開済みの版に戻す</summary><label className="e-field"><span>戻す版</span><select aria-label="戻す版" value={rollbackRevision} disabled={blocked || !!session?.readOnly} onChange={(event) => setRollbackRevision(event.target.value)}><option value="">版を選択</option>{session?.releases.map((release) => <option key={release.revision} value={release.revision}>{release.label}</option>)}</select></label><button disabled={siteSettings.dirty || siteSettings.busy || !rollbackRevision || !!session?.readOnly || session?.hasSavedDraft === false || dirty || libraryDirty || !!masterId || blocked || hasInput} onClick={() => void prepare("rollback")}>戻す内容を確認</button><small className="e-help">{session?.readOnly?.reason ?? "未保存の変更がある間は実行できません。"}</small>{publishHold && <small className="e-help">{publishHold}</small>}</details>}
       </div></div>
-    </aside>} canvas={<section className="e-canvas" aria-label="ライブプレビュー">{preview && <div className="e-preview-actions">
+    </aside>} canvas={<section className="e-canvas" aria-label="ライブプレビュー">{!preview && !leftPanelOpen && pageSwitcher && <div className="e-page-switcher-floating">{pageSwitcher}</div>}{preview && <div className="e-preview-actions">
         {toolbarAction?.({ target: session?.target ?? null, pagePath: page?.path ?? null })}
         <button type="button" className="e-preview-exit" onClick={() => { setCmsPreview(undefined); setPreview(false); }}>編集に戻る</button>
       </div>}{masterComponent && <ComponentBanner name={masterComponent.name} back={leaveComponent} />}{isSiteComponent && page && <SiteComponentBanner name={page.title} {...(siteComponentBack ? { back: () => requestNavigation({ type: "page", target: siteComponentBack }) } : {})} />}
