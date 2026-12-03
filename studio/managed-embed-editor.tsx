@@ -1,3 +1,4 @@
+import { uiColor } from "../src/ui-tokens.js";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { EditorBlockRegistry, EditorBlockSettingsProps, EditorTarget } from "../src/editor-types.js";
 import type { PublicPropValue } from "../src/types.js";
@@ -83,25 +84,25 @@ function ManagedEmbedCanvas({ refId, background, initialHeight }: Record<string,
   const { [kind]: sample, note, submit } = /^en(?:-|$)/iu.test(context.locale) ? sampleCopy.en : sampleCopy.ja;
   // 枠の幅・初期高さを保つ。狭い枠では見本だけを折り返し、短い枠では見本内をスクロールできる。
   return <div data-nw-slot="frame" data-managed-embed-sample={kind}
-    style={{ minHeight: height, position: "relative", background: background === "transparent" ? "transparent" : "#fff" }}>
+    style={{ minHeight: height, position: "relative", background: background === "transparent" ? "transparent" : uiColor.bg }}>
     <div role="group" aria-label={sample.title} style={{ position: "absolute", inset: 0, overflow: "auto", borderRadius: "inherit",
-      color: "#382e28", fontSize: 14, lineHeight: 1.5, boxSizing: "border-box", padding: "clamp(12px, 4%, 24px)" }}>
+      color: uiColor.text, fontSize: 14, lineHeight: 1.5, boxSizing: "border-box", padding: "clamp(12px, 4%, 24px)" }}>
       <div style={{ maxWidth: 640, marginInline: "auto" }}>
         <div style={{ marginBlockEnd: 14 }}>
           <strong style={{ fontSize: 18 }}>{sample.title}</strong>
-          <div style={{ fontSize: 12, color: "#675b53" }}>{note}</div>
+          <div style={{ fontSize: 12, color: uiColor.textSub }}>{note}</div>
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 12 }}>
           {sample.fields.map((label, index) => {
             const message = index === sample.fields.length - 1;
             return <div key={label} style={{ flex: message ? "1 1 100%" : "1 1 180px", minWidth: 0 }}>
               <div style={{ marginBlockEnd: 4, overflowWrap: "anywhere" }}>{label}</div>
-              <div aria-hidden="true" style={{ minHeight: message ? 82 : 34, border: "1px solid #d8d0c9", borderRadius: 5, background: "#fff" }} />
+              <div aria-hidden="true" style={{ minHeight: message ? 82 : 34, border: `1px solid ${uiColor.border}`, borderRadius: 5, background: uiColor.bg }} />
             </div>;
           })}
         </div>
         <span style={{ display: "inline-block", marginBlockStart: 14, padding: "7px 18px", borderRadius: 6,
-          background: "#5b4336", color: "#fff", fontWeight: 600 }}>{submit}</span>
+          background: uiColor.accent, color: uiColor.onAccent, fontWeight: 600 }}>{submit}</span>
       </div>
     </div>
   </div>;
