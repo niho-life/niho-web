@@ -81,6 +81,7 @@ export class PublicationCatalog {
 export type PublicationSources = {
   readonly origin: string;
   readonly prefix: string;
+  readonly slashlessRoot?: boolean;
   readonly siteName: string;
   readonly policy: ManagedPublicPolicy;
   readonly styles?: { readonly version: string; readonly styles: SiteStyles };
@@ -100,6 +101,11 @@ export type PublicationSources = {
   /** CMS の項目の、その言語の詳細ページ（テンプレートか汎用の詳細）の公開 path。無ければ null（`prepareManagedCmsStaticRoutes` の `itemDetailPath`）。 */
   readonly cmsItemDetailPath?: (locale: string, collectionId: string, itemId: string) => string | null;
 };
+
+/** 公開 route の内部パスは "/" のまま、公開 URL を組むときだけルートの表記を選ぶ。 */
+export function publicationPath(prefix: string, path: string, slashlessRoot = false): string {
+  return prefix && slashlessRoot && /^\/(?=[?#]|$)/u.test(path) ? prefix + path.slice(1) : prefix + path;
+}
 
 export const publicationPageKey = (pageId: string, locale: string) => `${pageId}\u0000${locale}`;
 
@@ -217,7 +223,7 @@ export class PublicationInputs {
     const hash = (value: unknown) => sha256Text(canonical(value));
     switch (kind) {
       case "renderer": return managedRendererVersion();
-      case "base": return sources.origin + sources.prefix;
+      case "base": return sources.origin + sources.prefix + (sources.slashlessRoot ? "\u0000slashless-root" : "");
       case "site": return hash(sources.siteName);
       // 事業所の情報は、読んだ route だけが `business` として記録する。
       case "policy": return hash({ ...sources.policy, seo: { ...sources.policy.seo, localBusiness: undefined } });

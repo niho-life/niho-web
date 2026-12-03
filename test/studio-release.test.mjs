@@ -157,7 +157,8 @@ test("release parses the manifest pointer as well as registered page revisions",
 test("release builds a private Wrangler config from external settings", () => {
   const directory = mkdtempSync(join(tmpdir(), "niho-studio-release-test-"));
   try {
-    const settings = readReleaseSettings({ ...env, PUBLIC_IMAGE_RESIZING: "cloudflare" });
+    const canonicalRoot = "https://docs.example.test/guides";
+    const settings = readReleaseSettings({ ...env, PUBLIC_IMAGE_RESIZING: "cloudflare", PUBLIC_SLASHLESS_ROOT_URL: canonicalRoot });
     const configPath = writeConfig(directory, settings);
     const config = JSON.parse(readFileSync(configPath, "utf8"));
     assert.equal(config.name, "niho-web-studio");
@@ -176,6 +177,10 @@ test("release builds a private Wrangler config from external settings", () => {
     });
     assert.equal(config.keep_vars, undefined);
     assert.equal(config.vars.PUBLIC_IMAGE_RESIZING, "cloudflare");
+    assert.equal(config.vars.PUBLIC_SLASHLESS_ROOT_URL, canonicalRoot);
+    for (const url of [canonicalRoot + "/", canonicalRoot + "?q=1", env.PUBLIC_SITES_ORIGIN + "/guides"]) {
+      assert.throws(() => readReleaseSettings({ ...env, PUBLIC_SLASHLESS_ROOT_URL: url }), /PUBLIC_SLASHLESS_ROOT_URL/u);
+    }
     assert.deepEqual(config.secrets.required, ["KAMAKURA_STUDIO_BRIDGE_SECRET", "LIVE_PREVIEW_SECRET"]);
     assert.deepEqual(config.routes.map(({ pattern }) => pattern), ["studio.example.test", "draft.example.test"]);
     assert.equal(config.vars.LIVE_PREVIEW_ORIGIN, env.LIVE_PREVIEW_ORIGIN);

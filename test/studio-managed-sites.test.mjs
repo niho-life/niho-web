@@ -1245,6 +1245,7 @@ testWithD1("a custom domain path prefix scopes publication URLs, assets, runtime
   const snapshot = await body(await h.send(MANAGEMENT_ORIGIN, "GET", api + "/home"), 200);
   snapshot.document.body[0].children.push(
     { type: "element", id: "guide-link", tag: "a", attrs: { href: "/about?q=one#part" }, children: [{ type: "text", text: "About" }] },
+    { type: "element", id: "guide-home-link", tag: "a", attrs: { href: "/?q=one#part" }, children: [{ type: "text", text: "Home" }] },
     { type: "element", id: "public-absolute", tag: "a", attrs: { href: "https://docs.example.test/guides/existing" }, children: [{ type: "text", text: "Existing" }] },
     { type: "element", id: "logical-prefix-segment", tag: "a", attrs: { href: "/guides/chapter" }, children: [{ type: "text", text: "Chapter" }] },
     { type: "element", id: "guide-image", tag: "img", attrs: { src: "/media/guide.webp", alt: "Guide" }, children: [] },
@@ -1365,6 +1366,20 @@ testWithD1("a custom domain path prefix scopes publication URLs, assets, runtime
   assert.equal((await publicFetch(PUBLIC_ORIGIN + "/s/other-guides/", {
     headers: { "X-Niho-Public-Base": "https://docs.example.test/guides" }
   })).status, 403, "a foreign shared alias cannot claim the canonical base");
+
+  h.env.PUBLIC_SLASHLESS_ROOT_URL = "https://docs.example.test/guides";
+  await publishSite(h.send, site.siteId);
+  const slashlessHtml = await (await transfer("/?q=one")).text();
+  assert.match(slashlessHtml, /<link rel="canonical" href="https:\/\/docs\.example\.test\/guides">/u);
+  assert.match(slashlessHtml, /href="\/guides\?q=one#part"/u);
+  assert.match(slashlessHtml, /href="\/guides\/about\?q=one#part"/u);
+  assert.match(slashlessHtml, /src="\/guides\/media\/guide\.webp"/u);
+  assert.match(await (await transfer("/sitemap.xml")).text(), /<loc>https:\/\/docs\.example\.test\/guides<\/loc>/u);
+  assert.match(await (await transfer("/llms.txt")).text(), /\(https:\/\/docs\.example\.test\/guides\)/u);
+
+  delete h.env.PUBLIC_SLASHLESS_ROOT_URL;
+  await publishSite(h.send, site.siteId);
+  assert.match(await (await transfer("/")).text(), /<link rel="canonical" href="https:\/\/docs\.example\.test\/guides\/">/u);
 
   const beforeMismatch = await body(await h.send(MANAGEMENT_ORIGIN, "GET", domainPath), 200);
   await body(await h.send(MANAGEMENT_ORIGIN, "POST", domainPath, {
