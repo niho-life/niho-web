@@ -4,6 +4,8 @@ Node.js 22 以上で `niho-edit --studio` を使う。origin は Studio の管�
 
 ## 認証
 
+Node.js や `cloudflared` が入っていないスタッフの Mac には、両方を同梱した CLI と Codex スキルを導入できます。[スタッフ向けセットアップ](studio-codex-setup.md) を参照してください。
+
 `--studio` で資格情報を明示しない場合、CLI は `cloudflared access token --app <origin>` で有効な保存済み token を取得します。token がない、または期限切れで、標準入力が対話端末なら `cloudflared access login <origin>` を開始し、取得後のtokenをその呼出しで使います。CLI自身はtokenをファイルや環境変数へ保存しません。`cloudflared` が必要です。非対話実行で保存済みtokenもない場合は `cloudflared_login_required` を返します。
 
 Cloudflareがログイン時に表示する一時URLも認証情報として扱い、チャット・Issue・ログへ貼らないでください。
