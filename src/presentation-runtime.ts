@@ -440,10 +440,9 @@ export function initializeSitePresentation(scope: ParentNode = document, options
     let firstTiming = true, timeout = false, waitingCleanup: (() => void) | undefined;
     const firstImage = slides[0]!.querySelector<HTMLImageElement>("img");
     const eagerImages = new Map<HTMLImageElement, string | null>();
-    const preloadNext = () => {
-      const next = loop ? (index + 1) % slides.length : Math.min(index + 1, slides.length - 1);
-      if (next === index) return;
-      for (const image of Array.from(slides[next]!.querySelectorAll<HTMLImageElement>('img[loading="lazy"]'))) {
+    const preloadSlide = (at: number) => {
+      if (at === index) return;
+      for (const image of Array.from(slides[at]!.querySelectorAll<HTMLImageElement>('img[loading="lazy"]'))) {
         if (!eagerImages.has(image)) eagerImages.set(image, image.getAttribute("loading"));
         image.setAttribute("loading", "eager");
       }
@@ -463,13 +462,22 @@ export function initializeSitePresentation(scope: ParentNode = document, options
       return true;
     };
     const stopTimer = () => { if (timer !== undefined) { if (timeout) view?.clearTimeout(timer); else view?.clearInterval(timer); } timer = undefined; timeout = false; waitingCleanup?.(); waitingCleanup = undefined; };
-    const advanceWhenReady = () => {
-      const next = loop ? (index + 1) % slides.length : Math.min(index + 1, slides.length - 1);
-      const pending = Array.from(slides[next]!.querySelectorAll<HTMLImageElement>("img")).filter(image => !image.complete);
-      if (!pending.length) { move(1); return; }
+    const advanceWhenReady = (delta = 1) => {
+      const candidate = index + delta;
+      if (delta >= slides.length || !loop && candidate >= slides.length) { stopTimer(); return; }
+      const next = candidate % slides.length;
+      preloadSlide(next);
+      const images = Array.from(slides[next]!.querySelectorAll<HTMLImageElement>("img"));
+      if (images.some(image => image.complete && image.naturalWidth === 0 &&
+        (image.currentSrc || image.getAttribute("src") || image.getAttribute("srcset") || image.closest("picture")?.querySelector("source[srcset]")))) {
+        advanceWhenReady(delta + 1); return;
+      }
+      const pending = images.filter(image => !image.complete);
+      if (!pending.length) { move(delta); return; }
       stopTimer();
-      const done = () => { if (pending.some(image => !image.complete)) return; stopTimer(); if (isShown() && !hoverPaused && !focusPaused && !userPaused && !reducedMotion?.matches) move(1); };
-      const failed = () => { stopTimer(); if (slides.length > 2) move(2); };
+      const canAdvance = () => isShown() && !hoverPaused && !focusPaused && !userPaused && !reducedMotion?.matches;
+      const done = () => { if (pending.some(image => !image.complete)) return; stopTimer(); if (canAdvance()) advanceWhenReady(delta); };
+      const failed = () => { stopTimer(); if (canAdvance()) advanceWhenReady(delta + 1); };
       pending.forEach(image => { image.addEventListener("load", done); image.addEventListener("error", failed); });
       waitingCleanup = () => pending.forEach(image => { image.removeEventListener("load", done); image.removeEventListener("error", failed); });
     };
@@ -477,7 +485,7 @@ export function initializeSitePresentation(scope: ParentNode = document, options
       if (!autoplay || hoverPaused || focusPaused || userPaused || reducedMotion?.matches || !isShown()) {
         stopTimer();
       } else if (timer === undefined && !waitingCleanup) {
-        preloadNext();
+        preloadSlide(loop ? (index + 1) % slides.length : Math.min(index + 1, slides.length - 1));
         const recorded = Number(root.dataset.nwCarouselVisibleAt);
         const hasClock = ownerDocument.documentElement.hasAttribute("data-nw-carousel-clock");
         if (firstTiming && hasClock && firstImage && !firstImage.complete && !recorded) return;
