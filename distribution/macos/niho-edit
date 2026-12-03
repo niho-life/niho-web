@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+bundle=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+PATH="$bundle/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+export PATH
+exec "$bundle/bin/node" "$bundle/cli/niho-edit.mjs" "$@"

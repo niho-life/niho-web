@@ -1,5 +1,10 @@
 export const NIHO_EDIT_USAGE = `Studio認証: --studio は NIHO_EDIT_TOKEN、Access Service Auth、または cloudflared の保存済みAccess tokenを使います。保存済みtokenがない/期限切れの場合、対話端末では cloudflared のログインを開始します。自動実行には対象siteだけにgrantしたService Tokenを使ってください。
 
+niho-edit setup --origin <trusted-studio-https-origin> --site-url <public-https-site-url>
+niho-edit auth status
+niho-edit auth login
+setupで保存した単一profileを使う通常のStudioコマンドは、--studio --origin <studio-origin> --site <site-id> の代わりに --profile を指定します。--profileとorigin/site/token/Service Authは併用できません。
+
 niho-edit --origin <https-origin> --site <site-id> mcp
 niho-edit --origin <https-origin> --site <site-id> discover
 niho-edit [--studio] --origin <https-origin> --site <site-id> read <page-id> --locale <locale>
