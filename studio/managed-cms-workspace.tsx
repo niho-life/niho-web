@@ -14,10 +14,12 @@ import type { LibraryAsset } from "../src/assets.js";
 import { createManagedCmsAdapter } from "./managed-cms-adapter.js";
 import { createStudioRichText } from "./rich-text-editor.js";
 import { useManagedLivePreviewUrl } from "./managed-live-preview-ui.js";
+import type { ProjectCmsRoute } from "./project-routes.mjs";
 
 const ManagedCmsTranslation = lazy(() => import("./managed-cms-localization-workspace.js").then((module) => ({ default: module.ManagedCmsTranslation })));
 
-export type ManagedCmsWorkspaceProps = { readonly projectId: string; readonly siteId: string; readonly origin: string | null };
+export type ManagedCmsWorkspaceProps = { readonly projectId: string; readonly siteId: string; readonly origin: string | null;
+  readonly route?: ProjectCmsRoute; readonly initialLanguage?: "target" };
 type ItemSummary = { id: string; title: string; revision: string; removedAt: string | null; status: string };
 type List = { items: ItemSummary[]; nextCursor: string | null };
 type Current = { snapshot: CmsReleaseSnapshot | null; locale: string; routeTableRevision: string; collectionRoot: string };
@@ -59,7 +61,7 @@ function definitionImpact(before: CmsSchema, after: CmsSchema) {
   return { removed, converted };
 }
 
-export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWorkspaceProps) {
+export function ManagedCmsWorkspace({ projectId, siteId, origin, route, initialLanguage }: ManagedCmsWorkspaceProps) {
   const assets = useMemo(() => createManagedAssetLibrary(siteId), [siteId]);
   const livePreviewUrl = useManagedLivePreviewUrl(siteId);
   // 画像の欄の「画像を選ぶ」で開く素材の画面。選ぶか閉じるまで adapter.chooseAsset を待たせる。
@@ -82,8 +84,10 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin }: ManagedCmsWor
   const cmsPath = `/projects/${encodeURIComponent(projectId)}/sites/${encodeURIComponent(siteId)}/cms`;
   return <section className="studio-site-cms" aria-label="CMS">
     <CollectionWorkspace key={epoch} adapter={adapter} renderRichText={renderRichText} removeBehavior={{ toTrash: true, redirects: false }}
+      {...(route ? { initialCollectionId: route.collectionId } : {})} {...(route?.itemId ? { initialItemId: route.itemId } : {})}
       listActions={<button type="button" className="cw-button" aria-haspopup="dialog" onClick={() => setSettingsOpen(true)}><span aria-hidden="true">⚙</span>設定</button>}
       itemLanguages={{ source: "日本語", target: "英語", targetHref: () => cmsPath,
+        ...(initialLanguage ? { initialLanguage } : {}),
         renderTarget: ({ collectionId, itemId, onBack, registerBack }) => <Suspense fallback={<p role="status">英語の訳文を読み込んでいます…</p>}>
           <ManagedCmsTranslation projectId={projectId} siteId={siteId} itemKey={cmsLocalizationItemKey(collectionId, itemId)} onBack={onBack} registerBack={registerBack} />
         </Suspense> }} />

@@ -5,7 +5,7 @@ import { parseResolvedAssets } from "../src/assets.js";
 import { DocumentValidationError, parsePageDocument } from "../src/core.js";
 import { pageScope } from "../src/css.js";
 import { cmsId, parseCmsItemRevision, parseCmsSchema } from "../src/cms-v2-schema.js";
-import { parseCmsPageBindings, resolveCmsPageBindings } from "../src/cms-page-bindings.js";
+import { parseCmsPageBindings, resolveCmsPageBindings, type CmsImageOrigin } from "../src/cms-page-bindings.js";
 import { cmsRichTextProjection, cmsRichTextText } from "./managed-cms-rich-text.js";
 import { createProjectEditorAdapter } from "../src/project-editor-adapter.js";
 import { createEditingApiSiteSettingsFacade, createPageEditingApiClient, supportsPageNodeNames } from "../src/editing-client.js";
@@ -214,6 +214,12 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project, o
       return supportsPageNodeNames(discovery, "pages.apply") || supportsPageNodeNames(discovery, "pages.save");
     },
     cmsBindings: {
+      itemHref(target, { collectionId, itemId }) {
+        if (target.siteId !== project.site.id) return undefined;
+        const query = new URLSearchParams({ collection: collectionId, item: itemId });
+        if (target.locale.toLowerCase().startsWith("en")) query.set("language", "en");
+        return `/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/cms?${query}`;
+      },
       async readListCanvas(input, signal) {
         const [raw, siteStyles] = await Promise.all([
           api(`${base}/${encodeURIComponent(input.pageId)}/cms-list-data`, "GET", undefined, signal),
@@ -226,12 +232,14 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project, o
         return (document, bindings) => {
           if (document.siteId !== input.siteId || document.pageId !== input.pageId || document.locale !== input.locale) return undefined;
           const origins = new Map<string, string>();
+          const images = new Map<string, CmsImageOrigin>();
           const projected = resolveCmsPageBindings(document, bindings, { schema, items }, {
             blocks: managedBlockContracts, page: { siteStyles }, richText: cmsRichTextProjection({ released: false }),
             richTextText: cmsRichTextText({ released: false }),
-            onRepeatedNode: (renderedId, templateId) => origins.set(renderedId, templateId)
+            onRepeatedNode: (renderedId, templateId) => origins.set(renderedId, templateId),
+            onBoundImage: (renderedId, origin) => images.set(renderedId, origin)
           });
-          return projected ? { document: projected, origins } : undefined;
+          return projected ? { document: projected, origins, images } : undefined;
         };
       },
       async read(input, signal) {
