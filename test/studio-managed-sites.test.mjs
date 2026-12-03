@@ -1058,6 +1058,45 @@ testWithD1("Studio CLI embed registration uses the current page scope and edit g
   assert.deepEqual({ ...stored }, { site_id: site.siteId, page_id: "home", locale: "ja" });
 });
 
+testWithD1("Studio form canvas sample resolves only approved references on the current page", async (t) => {
+  const h = await fixture(t), slug = "form-sample";
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Form sample", slug, locale: "ja" }), 201);
+  const api = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`, publicPath = `/s/${slug}/`;
+  const send = (method, path, value, options) => h.send(MANAGEMENT_ORIGIN, method, api + path, value, options);
+  await setFixturePublicPolicy(h, site, { frameOrigins: ["https://niho.life"], resourceOrigins: [] });
+  const other = await pageChange(send, { action: "create", siteId: site.siteId, locale: "ja", title: "Other", path: "/other" });
+  const register = async (flow, pageId = "home", path = publicPath) => {
+    const launch = { v: 1, flow, spotId: "sample-spot", publicId: "sample-public-id", launchTokenVersion: 1,
+      parentOrigin: PUBLIC_ORIGIN, allowedPathPrefix: path };
+    const token = `${Buffer.from(JSON.stringify(launch)).toString("base64url")}.${"a".repeat(43)}`;
+    const src = `https://niho.life/embed/${flow}/sample-spot?launchToken=${token}`;
+    return body(await send("POST", `/${pageId}/embed-connection`, { src, locale: "ja" }), 201);
+  };
+  const inquiry = await register("inquiry"), rental = await register("rental"), dropin = await register("dropin");
+  const elsewhere = await register("rental", other.page.pageId, publicPath + "other");
+  assert.deepEqual(inquiry, { refId: inquiry.refId, sample: "inquiry" });
+  assert.deepEqual(rental, { refId: rental.refId, sample: "rental" });
+  assert.deepEqual(dropin, { refId: dropin.refId });
+
+  const original = await body(await send("GET", "/home"), 200);
+  assert.equal(original.embedSamples, undefined, "a registered connection is only included for references in this document");
+  original.document.body.push(...[inquiry.refId, rental.refId, dropin.refId, elsewhere.refId].map((refId, index) =>
+    ({ type: "component", id: `form-${index}`, block: "ManagedEmbed", props: { refId, background: "white", initialHeight: 720 } })));
+  await body(await send("PUT", "/home/draft", { expectedVersion: original.version, document: original.document }), 200);
+  const snapshot = await body(await send("GET", "/home"), 200);
+  assert.deepEqual(snapshot.embedSamples, { [inquiry.refId]: "inquiry", [rental.refId]: "rental" });
+  assert.equal(Object.hasOwn(snapshot.document, "embedSamples"), false);
+  assert.doesNotMatch(JSON.stringify(snapshot), /launchToken|sample-spot|sample-public-id/u);
+  assert.equal((await send("GET", "/home", undefined, { auth: false })).status, 401);
+
+  // 公開先を変更した接続と、許可リストから除いた接続は見本の対象から外れる。
+  h.sqlite.prepare("UPDATE managed_embed_connections SET public_path = ? WHERE site_id = ? AND ref_id = ?")
+    .run(publicPath + "renamed", site.siteId, inquiry.refId);
+  assert.deepEqual((await body(await send("GET", "/home"), 200)).embedSamples, { [rental.refId]: "rental" });
+  await setFixturePublicPolicy(h, site, { frameOrigins: [], resourceOrigins: [] });
+  assert.equal((await body(await send("GET", "/home"), 200)).embedSamples, undefined);
+});
+
 testWithD1("published page permits only approved embeds and serves NIHO connections only for its active page revision", async (t) => {
   const h = await fixture(t);
   const { projectId, siteId } = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Embeds", slug: "embeds", locale: "ja" }), 201);

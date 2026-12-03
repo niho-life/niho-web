@@ -269,7 +269,12 @@ test("CMS image fields fill an empty alt with the item title and keep authored o
   const bindings = { schemaVersion: 1, siteId, pageId, locale, lists: [{ templateNodeId: "story", collectionId: "posts", limit: 10, fields: [
     { nodeId: "story-cover", target: "image", fieldId: "field-cover" }, { nodeId: "story-named", target: "image", fieldId: "field-cover" }
   ] }] };
-  const projected = resolveCmsPageBindings(page, bindings, { schema: model, items: [item("with-cover", { "field-cover": cover }), item("without-cover", {})] });
+  const imageOrigins = new Map();
+  const projected = resolveCmsPageBindings(page, bindings, { schema: model, items: [item("with-cover", { "field-cover": cover }), item("without-cover", {})] },
+    { onBoundImage: (id, origin) => imageOrigins.set(id, origin) });
+  assert.deepEqual(imageOrigins.get(projected.body[1].children[0].id), { collectionId: "posts", itemId: "without-cover", fieldId: "field-cover", alt: "" });
+  assert.deepEqual(imageOrigins.get(projected.body[0].children[0].id), { collectionId: "posts", itemId: "with-cover", fieldId: "field-cover", alt: "鎌倉の 記事" });
+  assert.equal(imageOrigins.has(projected.body[0].children[1].id), false);
   const alts = projected.body.map((card) => card.children.map((image) => image.attrs.alt));
   assert.deepEqual(alts, [["鎌倉の 記事", "", "作者が書いた説明"], ["", "", "作者が書いた説明"]],
     "only a bound image with a value takes the title; decorative images and authored alt text stay as they are");

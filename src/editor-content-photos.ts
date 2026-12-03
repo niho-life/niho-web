@@ -5,7 +5,7 @@ import type { AssetReference, ElementNode, PageDocument, PageNode } from "./type
 type ContentPhoto = {
   key: string; node: ElementNode; path: NodePath; title: string; alt: string; number: number;
   asset?: AssetReference; src?: string;
-  list?: { rowId: string; field: string; rowText: string };
+  list?: { rowId: string; templateNodeId: string; field: string; rowText: string };
 };
 const isHeading = (node: ElementNode) => /^h[1-6]$/.test(node.tag);
 
@@ -42,7 +42,7 @@ export function contentPhotos(document: PageDocument, cms: CmsPageBindingsDocume
       else if (node.tag === "header") title = firstHeading(node.children) || title;
 
       if (node.itemList) {
-        const imageFields = node.itemList.fields.filter((field) => field.kind === "image" && field.binding);
+        const imageFields = node.itemList.fields.flatMap((field) => field.kind === "image" && field.binding ? [{ ...field, binding: field.binding }] : []);
         for (const row of node.itemList.rows) {
           const rowText = node.itemList.fields.filter((field) => field.kind === "text")
             .map((field) => String(row.values[field.id] ?? "")).join(" ");
@@ -50,7 +50,7 @@ export function contentPhotos(document: PageDocument, cms: CmsPageBindingsDocume
             const image = row.values[field.id];
             if (!image || typeof image !== "object" || !("alt" in image)) continue;
             photos.push({ key: JSON.stringify([node.id, row.id, field.id]), node, path, title, alt: image.alt.trim(), number: photos.length + 1,
-              ...("asset" in image ? { asset: image.asset } : { src: image.src }), list: { rowId: row.id, field: field.label, rowText } });
+              ...("asset" in image ? { asset: image.asset } : { src: image.src }), list: { rowId: row.id, templateNodeId: field.binding, field: field.label, rowText } });
           }
         }
       } else if (node.tag === "img" && (node.asset || node.attrs?.src)) {

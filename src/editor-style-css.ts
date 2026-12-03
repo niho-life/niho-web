@@ -10,7 +10,7 @@ export const styleEditorCss: string = `
 .nw-editor .e-tierbar{min-width:0;margin:0 0 7px;padding:4px 8px;border-radius:var(--nw-radius-sm);background:var(--tier-bg);color:var(--tier);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.nw-editor .e-tierbar strong{font-weight:650}
 .nw-editor details.e-tier-details{margin:0 0 7px;padding:0;border:0}.nw-editor .e-tier-details>summary{margin:0;font-size:11px}.nw-editor .e-tier-details>button{margin-top:5px}.nw-editor .e-tier-details .e-help{margin:4px 0}
 .nw-editor .e-inspector:has(>.e-tier-details[open]) .e-hint{position:static!important;width:auto;height:auto;clip:auto;white-space:normal;color:var(--e-muted)}
-.nw-editor .e-inspector[data-overrides-only]:has(>.e-tier-details[open]) :is(.e-row:not(.e-own),.e-sec:not(:has(.e-own)),details.e-more:not(:has(.e-own))){display:none}
+.nw-editor .e-inspector[data-overrides-only]:has(>.e-tier-details[open]) :is(.e-row:not(.e-own),.e-sec:not(:has(.e-own)),details:is(.e-more,.e-asset-background):not(:has(.e-own))){display:none}
 .nw-editor .e-inspector[data-overrides-only]:has(>.e-tier-details[open]) details.e-more:has(.e-own)>summary::after{content:" · 上書きあり";color:var(--tier)}
 .nw-editor .e-no-width-overrides{display:none}.nw-editor .e-inspector[data-overrides-only]:not(:has(.e-own)) .e-no-width-overrides{display:block}
 .nw-editor .e-layer-filter{align-self:start;margin:0 0 7px}
