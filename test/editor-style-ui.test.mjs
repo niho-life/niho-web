@@ -110,6 +110,20 @@ test("CMS list items appear on the canvas and selecting one edits only the share
     assert.equal(saved.body[0].children[0].id, "heading");
     assert.equal(saved.body[0].children[0].children[0].text, fixture.body[0].children[0].children[0].text);
     assert.equal(saved.body[0].children[0].style.base.width, 120);
+
+    const heading = headings()[1], lead = heading.nextElementSibling;
+    await canvasClick(`[data-nw-node="${heading.dataset.nwNode}"]`);
+    assert.equal(heading.draggable, true);
+    lead.getBoundingClientRect = () => ({ top: 0, bottom: 30, height: 30, left: 0, width: 100 });
+    const dataTransfer = { setData() {} };
+    for (const [target, type] of [[heading, "dragstart"], [lead, "drop"]]) {
+      const event = new view.MouseEvent(type, { bubbles: true, cancelable: true, clientY: 25 });
+      Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
+      await act(async () => target.dispatchEvent(event));
+    }
+    assert.ok(headings().every((node) => node.previousElementSibling?.tagName === "P"));
+    await click(button("下書き保存"));
+    assert.deepEqual(app.calls.saves[1].document.body[0].children.map(({ id }) => id), ["lead", "heading", "link"]);
   } finally { await app.cleanup(); }
 });
 
