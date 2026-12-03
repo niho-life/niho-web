@@ -68,6 +68,8 @@ export function publishedEmbeds(document: PageDocument, scope: EmbedScope, polic
  * （LAZY_BACKGROUND_CSS）。JavaScript が動かなければ、属性が付かないので従来どおりすべて読む。
  */
 const LAZY_BACKGROUND_SCRIPT = `(()=>{const d=document;d.documentElement.setAttribute("data-nw-js","");d.addEventListener("DOMContentLoaded",()=>{const l=d.querySelectorAll("[data-nw-lazy-bg]"),s=e=>e.removeAttribute("data-nw-lazy-bg");if(!("IntersectionObserver"in window)){l.forEach(s);return}const o=new IntersectionObserver(es=>{for(const e of es)if(e.isIntersecting){s(e.target);o.unobserve(e.target)}},{rootMargin:"100% 0px"});l.forEach(e=>o.observe(e))})})();`;
+// 本文の module が遅れても、最初に見えた画像から時間を数えられるよう、画像の描画直前に記録する。
+const CAROUSEL_PAINT_SCRIPT = `(()=>{document.documentElement.setAttribute("data-nw-carousel-clock","");document.addEventListener("load",e=>{const i=e.target;if(!(i instanceof HTMLImageElement))return;const s=i.closest('[data-nw-carousel-slide="0"]'),r=s&&s.closest('[data-nw-carousel]');if(!r||r.hasAttribute("data-nw-carousel-visible-seen"))return;requestAnimationFrame(()=>{const b=i.getBoundingClientRect();if(r.hasAttribute("data-nw-carousel-visible-seen")||document.visibilityState!=="visible"||!b.width||!b.height||b.bottom<=0||b.top>=innerHeight||b.right<=0||b.left>=innerWidth)return;r.setAttribute("data-nw-carousel-visible-seen","");r.setAttribute("data-nw-carousel-visible-at",String(Date.now()));if(r.hasAttribute("data-nw-carousel-autoplay")&&!r.hasAttribute("data-nw-carousel-paused")&&!matchMedia("(prefers-reduced-motion: reduce)").matches)r.querySelectorAll('[data-nw-carousel-slide="1"] img[loading="lazy"]').forEach(n=>n.setAttribute("loading","eager"));r.dispatchEvent(new Event("nw-carousel-visible"))})},true)})();`;
 export const LAZY_BACKGROUND_CSS = "html[data-nw-js] [data-nw-lazy-bg]{background-image:none!important}html[data-nw-js] [data-nw-lazy-bg]::before{background-image:none!important}";
 async function inlineScriptHash(source: string) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source));
@@ -112,7 +114,7 @@ export function publicResourceSource(value: unknown, parentOrigin: string, allow
 
 export async function managedPublicHead({
   measurementId = null, scriptUrls = [], frameSources = [], imageSources = [], mediaSources = [], fontSources = [], styleSources = [], inlineStyles = false, resolveEmbed = false,
-  lazyBackgrounds = false, forms = false
+  lazyBackgrounds = false, carouselClock = false, forms = false
 }: {
   measurementId?: string | null;
   scriptUrls?: readonly URL[];
@@ -126,21 +128,24 @@ export async function managedPublicHead({
   resolveEmbed?: boolean;
   /** 背景画像の遅延読み込みの script を head に出す。 */
   lazyBackgrounds?: boolean;
+  /** カルーセル画像の初回表示を module の読み込み前から記録する。 */
+  carouselClock?: boolean;
   /** フォームのあるページ。Turnstile の script と枠、同じ host への送信を許す。form-action は 'none' のまま。 */
   forms?: boolean;
 } = {}) {
   const analytics = await ga4PublicTag(measurementId);
   const lazyScriptHash = lazyBackgrounds ? await inlineScriptHash(LAZY_BACKGROUND_SCRIPT) : null;
+  const carouselScriptHash = carouselClock ? await inlineScriptHash(CAROUSEL_PAINT_SCRIPT) : null;
   const directive = (name: string, values: Iterable<string>) => {
     const sources = [...new Set(values)].sort();
     return `${name} ${sources.length ? sources.join(" ") : "'none'"}`;
   };
   return {
-    scripts: (lazyScriptHash ? `<script>${LAZY_BACKGROUND_SCRIPT}</script>` : "")
+    scripts: (lazyScriptHash ? `<script>${LAZY_BACKGROUND_SCRIPT}</script>` : "") + (carouselScriptHash ? `<script>${CAROUSEL_PAINT_SCRIPT}</script>` : "")
       + scriptUrls.map((url) => `<script type="module" src="${url.pathname}"></script>`).join("") + (analytics?.scripts ?? ""),
     csp: [
       "default-src 'none'",
-      directive("script-src", [...(lazyScriptHash ? [lazyScriptHash] : []), ...scriptUrls.map(({ href }) => href), ...(forms ? [TURNSTILE_ORIGIN] : []), ...(analytics?.scriptSources ?? [])]),
+      directive("script-src", [...(lazyScriptHash ? [lazyScriptHash] : []), ...(carouselScriptHash ? [carouselScriptHash] : []), ...scriptUrls.map(({ href }) => href), ...(forms ? [TURNSTILE_ORIGIN] : []), ...(analytics?.scriptSources ?? [])]),
       directive("style-src", [...styleSources, ...(inlineStyles ? ["'unsafe-inline'"] : [])]),
       directive("img-src", [...imageSources, ...(analytics?.imageSources ?? [])]),
       directive("media-src", mediaSources), directive("font-src", fontSources), directive("frame-src", [...frameSources, ...(forms ? [TURNSTILE_ORIGIN] : [])]),
@@ -198,7 +203,7 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
   assetManifest: readonly CmsPublicAsset[] | PublicAssetLookup = [], studioImageOrigin?: string, imageDimensions: PublicImageDimensions = new Map(),
   pathPrefix = "") {
   const frames = new Set<string>(), images = new Set<string>(), media = new Set<string>();
-  let presentation = false, managedEmbed = false;
+  let presentation = false, managedEmbed = false, carouselClock = false;
   let prioritizedImage = false;
   // main があれば、その前（共通のヘッダー）の画像は遅らせず、優先も付けない。優先は本文（main）の最初の画像に付ける。
   const hasMain = (nodes: readonly PageNode[]): boolean => nodes.some((node) => node.type === "element" && (node.tag === "main" || hasMain(node.children)));
@@ -268,6 +273,7 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
       }
     }
     if (node.interaction) presentation = true;
+    if (node.interaction?.type === "carousel" && node.interaction.binding.autoplayMs && node.interaction.binding.initiallyPlaying !== false) carouselClock = true;
     const fallback = children.at(-1), original = node.children.at(-1);
     if (node.tag === "picture" && fallback?.type === "element" && fallback.tag !== "img" && original?.type === "element") {
       const source = children.find((child): child is ElementNode => child.type === "element" && child.tag === "source" && typeof child.attrs?.srcSet === "string");
@@ -390,7 +396,7 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
     head: (measurementId: string | null, fontSources?: readonly string[], styleSources?: readonly string[], forms = false) => managedPublicHead({
       measurementId, scriptUrls: forms && publicScriptPaths.forms ? [...scriptUrls, runtimeUrl(publicScriptPaths.forms)] : scriptUrls, frameSources: frames, imageSources: images, mediaSources: media, ...(fontSources ? { fontSources } : {}),
       ...(styleSources ? { styleSources } : {}),
-      inlineStyles: true, resolveEmbed: managedEmbed, lazyBackgrounds, forms
+      inlineStyles: true, resolveEmbed: managedEmbed, lazyBackgrounds, carouselClock, forms
     })
   };
 }

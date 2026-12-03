@@ -581,6 +581,77 @@ test("only the displayed carousel advances after 15 seconds, and its stop contro
   window.close();
 });
 
+test("carousel counts from first image visibility, preloads and waits for the next image", () => {
+  const dom = new JSDOM(`<!doctype html><html data-nw-carousel-clock><body><div data-nw-carousel="hero" data-nw-carousel-autoplay="4000" data-nw-carousel-visible-at="1000"><div data-nw-carousel-slide="0"><img src="/one"></div><div data-nw-carousel-slide="1" hidden><img src="/two" loading="lazy"></div></div></body></html>`, { url: "https://example.test" });
+  const { window } = dom, root = window.document.querySelector("[data-nw-carousel]"), slides = root.querySelectorAll("[data-nw-carousel-slide]");
+  const second = slides[1].querySelector("img"); let loaded = false, timeoutCallback, timeoutDelay, intervalCallback;
+  Object.defineProperty(second, "complete", { get: () => loaded });
+  Object.defineProperty(second, "naturalWidth", { get: () => loaded ? 100 : 0 });
+  root.getClientRects = () => [{}];
+  window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  window.setTimeout = (callback, delay) => { timeoutCallback = callback; timeoutDelay = delay; return 1; };
+  window.clearTimeout = () => { timeoutCallback = undefined; };
+  window.setInterval = (callback) => { intervalCallback = callback; return 2; };
+  window.clearInterval = () => { intervalCallback = undefined; };
+  const realNow = Date.now; Date.now = () => 3500;
+  try {
+    const cleanup = initializeSitePresentation(window.document);
+    assert.equal(timeoutDelay, 1500, "elapsed time is deducted from the first interval");
+    assert.equal(second.getAttribute("loading"), "eager");
+    timeoutCallback();
+    assert.equal(slides[0].hidden, false, "the current image remains until the next is loaded");
+    loaded = true; second.dispatchEvent(new window.Event("load"));
+    assert.equal(slides[1].hidden, false);
+    assert.ok(intervalCallback, "subsequent transitions keep the configured interval");
+    cleanup(); assert.equal(second.getAttribute("loading"), "lazy");
+  } finally { Date.now = realNow; dom.window.close(); }
+});
+
+test("a late runtime advances immediately after the first image has already been visible for the interval", () => {
+  const dom = new JSDOM(`<!doctype html><html data-nw-carousel-clock><body><div data-nw-carousel="hero" data-nw-carousel-autoplay="4000" data-nw-carousel-visible-at="1000"><div data-nw-carousel-slide="0"></div><div data-nw-carousel-slide="1" hidden></div></div></body></html>`);
+  const { window } = dom, root = window.document.querySelector("[data-nw-carousel]");
+  root.getClientRects = () => [{}]; window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  let delay; window.setTimeout = (_callback, value) => { delay = value; return 1; }; window.clearTimeout = () => {};
+  const realNow = Date.now; Date.now = () => 7000;
+  try { const cleanup = initializeSitePresentation(window.document); assert.equal(delay, 0); cleanup(); }
+  finally { Date.now = realNow; dom.window.close(); }
+});
+
+test("a first image loaded outside the viewport starts the regular timer, and a pause cancels an image wait", () => {
+  const dom = new JSDOM(`<!doctype html><html data-nw-carousel-clock><body><div data-nw-carousel="hero" data-nw-carousel-autoplay="4000"><div data-nw-carousel-slide="0"><img src="/one"></div><div data-nw-carousel-slide="1" hidden><img src="/two" loading="lazy"></div></div></body></html>`);
+  const { window } = dom, root = window.document.querySelector("[data-nw-carousel]"), images = root.querySelectorAll("img"), slides = root.querySelectorAll("[data-nw-carousel-slide]");
+  let firstLoaded = false, nextLoaded = false, advance;
+  Object.defineProperty(images[0], "complete", { get: () => firstLoaded });
+  Object.defineProperty(images[1], "complete", { get: () => nextLoaded });
+  root.getClientRects = () => [{}]; window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  window.setInterval = callback => { advance = callback; return 1; }; window.clearInterval = () => { advance = undefined; };
+  const cleanup = initializeSitePresentation(window.document);
+  assert.equal(advance, undefined, "the first image is not loaded yet");
+  firstLoaded = true; images[0].dispatchEvent(new window.Event("load"));
+  assert.ok(advance, "an off-screen image need not emit a visible timestamp");
+  advance(); assert.equal(slides[0].hidden, false);
+  root.dispatchEvent(new window.MouseEvent("mouseenter"));
+  nextLoaded = true; images[1].dispatchEvent(new window.Event("load"));
+  assert.equal(slides[0].hidden, false, "an image arriving during a pause cannot advance");
+  root.dispatchEvent(new window.MouseEvent("mouseleave")); assert.ok(advance);
+  cleanup(); dom.window.close();
+});
+
+test("carousel skips a failed preload and waits until the following image is ready", () => {
+  const dom = new JSDOM(`<!doctype html><body><div data-nw-carousel="hero" data-nw-carousel-autoplay="4000"><div data-nw-carousel-slide="0"></div><div data-nw-carousel-slide="1" hidden><img src="/bad"></div><div data-nw-carousel-slide="2" hidden><img src="/good" loading="lazy"></div></div></body>`);
+  const { window } = dom, root = window.document.querySelector("[data-nw-carousel]"), slides = root.querySelectorAll("[data-nw-carousel-slide]");
+  const bad = slides[1].querySelector("img"), good = slides[2].querySelector("img"); let goodLoaded = false, advance;
+  Object.defineProperty(bad, "complete", { get: () => true }); Object.defineProperty(bad, "naturalWidth", { get: () => 0 });
+  Object.defineProperty(good, "complete", { get: () => goodLoaded }); Object.defineProperty(good, "naturalWidth", { get: () => goodLoaded ? 100 : 0 });
+  root.getClientRects = () => [{}]; window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  window.setInterval = callback => { advance = callback; return 1; }; window.clearInterval = () => { advance = undefined; };
+  const cleanup = initializeSitePresentation(window.document); advance();
+  assert.equal(slides[0].hidden, false); assert.equal(slides[1].hidden, true); assert.equal(good.loading ?? good.getAttribute("loading"), "eager");
+  goodLoaded = true; good.dispatchEvent(new window.Event("load"));
+  assert.equal(slides[2].hidden, false, "the broken slide never appears");
+  cleanup(); dom.window.close();
+});
+
 test("only trusted host code can retain a different frame origin, including shared slots", () => {
   const presentation = siteWithHostView(), document = page("synthetic", "en", "body", []);
   presentation.shared.header.body = [{ type: "component", id: "header-gallery", block: "Gallery", props: { variant: "wide" } }];

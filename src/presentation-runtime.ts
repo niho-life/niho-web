@@ -437,6 +437,16 @@ export function initializeSitePresentation(scope: ParentNode = document, options
     const view = ownerDocument.defaultView;
     const reducedMotion = view?.matchMedia?.("(prefers-reduced-motion: reduce)");
     let index = 0, timer: number | undefined, hoverPaused = false, focusPaused = false, userPaused = root.dataset.nwCarouselPaused === "true", pointerStart: { id: number; x: number } | null = null;
+    let firstTiming = true, timeout = false, waitingCleanup: (() => void) | undefined;
+    const firstImage = slides[0]!.querySelector<HTMLImageElement>("img");
+    const eagerImages = new Map<HTMLImageElement, string | null>();
+    const preloadSlide = (at: number) => {
+      if (at === index) return;
+      for (const image of Array.from(slides[at]!.querySelectorAll<HTMLImageElement>('img[loading="lazy"]'))) {
+        if (!eagerImages.has(image)) eagerImages.set(image, image.getAttribute("loading"));
+        image.setAttribute("loading", "eager");
+      }
+    };
     const render = () => {
       cancelFade();
       slides.forEach((slide, at) => { slide.hidden = at !== index; slide.setAttribute("aria-hidden", String(at !== index)); });
@@ -451,13 +461,42 @@ export function initializeSitePresentation(scope: ParentNode = document, options
       }
       return true;
     };
-    const stopTimer = () => { if (timer !== undefined) view?.clearInterval(timer); timer = undefined; };
+    const stopTimer = () => { if (timer !== undefined) { if (timeout) view?.clearTimeout(timer); else view?.clearInterval(timer); } timer = undefined; timeout = false; waitingCleanup?.(); waitingCleanup = undefined; };
+    const advanceWhenReady = (delta = 1) => {
+      const candidate = index + delta;
+      if (delta >= slides.length || !loop && candidate >= slides.length) { stopTimer(); return; }
+      const next = candidate % slides.length;
+      preloadSlide(next);
+      const images = Array.from(slides[next]!.querySelectorAll<HTMLImageElement>("img"));
+      if (images.some(image => image.complete && image.naturalWidth === 0 &&
+        (image.currentSrc || image.getAttribute("src") || image.getAttribute("srcset") || image.closest("picture")?.querySelector("source[srcset]")))) {
+        advanceWhenReady(delta + 1); return;
+      }
+      const pending = images.filter(image => !image.complete);
+      if (!pending.length) { move(delta); return; }
+      stopTimer();
+      const canAdvance = () => isShown() && !hoverPaused && !focusPaused && !userPaused && !reducedMotion?.matches;
+      const done = () => { if (pending.some(image => !image.complete)) return; stopTimer(); if (canAdvance()) advanceWhenReady(delta); };
+      const failed = () => { stopTimer(); if (canAdvance()) advanceWhenReady(delta + 1); };
+      pending.forEach(image => { image.addEventListener("load", done); image.addEventListener("error", failed); });
+      waitingCleanup = () => pending.forEach(image => { image.removeEventListener("load", done); image.removeEventListener("error", failed); });
+    };
     const syncTimer = () => {
       if (!autoplay || hoverPaused || focusPaused || userPaused || reducedMotion?.matches || !isShown()) {
         stopTimer();
-      } else if (timer === undefined) {
+      } else if (timer === undefined && !waitingCleanup) {
+        preloadSlide(loop ? (index + 1) % slides.length : Math.min(index + 1, slides.length - 1));
+        const recorded = Number(root.dataset.nwCarouselVisibleAt);
+        const hasClock = ownerDocument.documentElement.hasAttribute("data-nw-carousel-clock");
+        if (firstTiming && hasClock && firstImage && !firstImage.complete && !recorded) return;
+        if (firstTiming && recorded > 0 && recorded <= Date.now()) {
+          delete root.dataset.nwCarouselVisibleAt;
+          timeout = true;
+          timer = view?.setTimeout(() => { timer = undefined; timeout = false; if (isShown()) advanceWhenReady(); }, Math.max(0, interval - (Date.now() - recorded)));
+          return;
+        }
         timer = view?.setInterval(() => {
-          if (isShown()) move(1);
+          if (isShown()) advanceWhenReady();
           else stopTimer();
         }, interval);
       }
@@ -467,6 +506,7 @@ export function initializeSitePresentation(scope: ParentNode = document, options
       syncTimer();
     };
     const move = (delta: number) => {
+      firstTiming = false;
       const previous = index, candidate = index + delta;
       index = loop ? (candidate + slides.length) % slides.length : Math.max(0, Math.min(slides.length - 1, candidate));
       render();
@@ -483,15 +523,21 @@ export function initializeSitePresentation(scope: ParentNode = document, options
     previous.forEach((control) => { listen(control, "click", action(() => move(-1))); listen(control, "keydown", ((event: Event) => { if ((event as KeyboardEvent).code === "Space") action(() => move(-1))(event); }) as EventListener); });
     next.forEach((control) => { listen(control, "click", action(() => move(1))); listen(control, "keydown", ((event: Event) => { if ((event as KeyboardEvent).code === "Space") action(() => move(1))(event); }) as EventListener); });
     playPause.forEach((control) => {
-      const toggle = () => { userPaused = !userPaused; render(); startTimer(); };
+      const toggle = () => { firstTiming = false; userPaused = !userPaused; render(); startTimer(); };
       listen(control, "click", action(toggle));
       listen(control, "keydown", ((event: Event) => { if ((event as KeyboardEvent).code === "Space") action(toggle)(event); }) as EventListener);
     });
-    listen(container, "mouseenter", (() => { hoverPaused = true; stopTimer(); }) as EventListener);
+    listen(container, "mouseenter", (() => { firstTiming = false; hoverPaused = true; stopTimer(); }) as EventListener);
     listen(container, "mouseleave", (() => { hoverPaused = false; startTimer(); }) as EventListener);
-    listen(container, "focusin", (() => { focusPaused = true; stopTimer(); }) as EventListener);
+    listen(container, "focusin", (() => { firstTiming = false; focusPaused = true; stopTimer(); }) as EventListener);
     listen(container, "focusout", ((event: Event) => { if (!container.contains((event as FocusEvent).relatedTarget as Node | null)) { focusPaused = false; startTimer(); } }) as EventListener);
-    if (reducedMotion) listen(reducedMotion, "change", (() => { render(); startTimer(); }) as EventListener);
+    if (reducedMotion) listen(reducedMotion, "change", (() => { firstTiming = false; render(); startTimer(); }) as EventListener);
+    listen(root, "nw-carousel-visible", (() => { if (firstTiming) startTimer(); }) as EventListener);
+    if (firstImage) {
+      // 画面外の画像は表示時刻の通知が来ないため、読み込み後に通常のタイマーを開始する。
+      listen(firstImage, "load", (() => { if (firstTiming && timer === undefined) syncTimer(); }) as EventListener);
+      listen(firstImage, "error", (() => { if (firstTiming) { firstTiming = false; startTimer(); } }) as EventListener);
+    }
     if (autoplay && view) {
       // A breakpoint can hide an ancestor. Observe the carousel's box so each instance starts or stops with its layout.
       if (view.ResizeObserver) {
@@ -512,7 +558,7 @@ export function initializeSitePresentation(scope: ParentNode = document, options
       listen(root, "pointercancel", (() => { pointerStart = null; }) as EventListener);
     }
     render(); startTimer();
-    cleanups.push(() => { stopTimer(); cancelFade(); slides.forEach((slide, at) => { slide.hidden = originals[at]!.hidden; const value = originals[at]!.ariaHidden; if (value === null) slide.removeAttribute("aria-hidden"); else slide.setAttribute("aria-hidden", value); });
+    cleanups.push(() => { stopTimer(); cancelFade(); delete root.dataset.nwCarouselVisibleAt; eagerImages.forEach((value, image) => { if (value === null) image.removeAttribute("loading"); else image.setAttribute("loading", value); }); slides.forEach((slide, at) => { slide.hidden = originals[at]!.hidden; const value = originals[at]!.ariaHidden; if (value === null) slide.removeAttribute("aria-hidden"); else slide.setAttribute("aria-hidden", value); });
       playPause.forEach((control, at) => { const value = originalPressed[at]; if (value === null) control.removeAttribute("aria-pressed"); else control.setAttribute("aria-pressed", value!); }); });
   }
   const controls = (name: "open" | "close", id: string) => Array.from(scope.querySelectorAll<HTMLElement>(`[data-nw-overlay-${name}]`))
