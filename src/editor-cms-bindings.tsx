@@ -127,12 +127,12 @@ function BindingForm({ adapter, target, document, version, saved, selectedNode, 
           const { more: _more, ...without } = list;
           if (!event.target.checked) replaceList(index, { ...without, limit: Math.min(without.limit, 25) });
           else {
-            const { search: _search, moreButtonNodeId: _moreButtonNodeId, ...plain } = without;
+            const { search: _search, ...plain } = without;
             replaceList(index, { ...plain, limit: Math.min(plain.limit, 25), more: true });
           }
         }} /> <span>「もっとみる」を表示</span></label>
         <label className="e-field"><input type="checkbox" checked={list.search !== undefined} disabled={!list.search && (!searchReady || list.more === true)} onChange={(event) => {
-          const { search: _search, more: _more, moreButtonNodeId: _moreButtonNodeId, ...without } = list;
+          const { search: _search, more: _more, ...without } = list;
           if (!event.target.checked) replaceList(index, { ...without, limit: Math.min(without.limit, 25) });
           else replaceList(index, { ...without, search: { inputNodeId: searchInputs[0]!.id, statusNodeId: searchMessages[0]!.id,
             emptyNodeId: searchMessages[1]!.id, fieldIds: [searchFields.find(({ fieldId }) => fieldId === collection?.titleField)?.fieldId ?? searchFields[0]!.fieldId] } });

@@ -282,8 +282,7 @@ export function parseCmsPageBindings(input: unknown, target?: Target): CmsPageBi
     if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > listLimit) fail(at + ".limit", "invalid CMS list limit");
     const value = { templateNodeId: identifier(source.templateNodeId, at + ".templateNodeId"), collectionId: cmsId(source.collectionId, at + ".collectionId"), limit,
       ...(source.more === undefined ? {} : source.more === true ? { more: true as const } : fail(at + ".more", "more must be true")),
-      ...(source.moreButtonNodeId === undefined ? {} : source.more === true ? { moreButtonNodeId: identifier(source.moreButtonNodeId, at + ".moreButtonNodeId") }
-        : fail(at + ".moreButtonNodeId", "moreButtonNodeId requires more")),
+      ...(source.moreButtonNodeId === undefined ? {} : { moreButtonNodeId: identifier(source.moreButtonNodeId, at + ".moreButtonNodeId") }),
       ...(source.noindexWhenEmpty === undefined ? {} : source.noindexWhenEmpty === true ? { noindexWhenEmpty: true as const } : fail(at + ".noindexWhenEmpty", "noindexWhenEmpty must be true")),
       fields: fieldBindings(source.fields, at + ".fields"), ...(source.references === undefined ? {} : { references: referenceListBindings(source.references, at + ".references") }) };
     if (source.excludeCurrent !== undefined && source.excludeCurrent !== true) fail(at + ".excludeCurrent", "excludeCurrent must be true");
@@ -724,8 +723,8 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
   const detailItem = detail && selection ? selectedDetailItem(detail, items, selection, onRead) : undefined;
   if (detail && !detailItem) return null;
   const lists = new Map(bindings.lists.map((list) => [list.templateNodeId, list]));
-  // 「もっとみる」の見た目に使う要素。元の位置には出さない。
-  const moreButtons = new Map(bindings.lists.flatMap((list) => list.more && list.moreButtonNodeId
+  // 「もっとみる」の見た目に使う要素。開閉が無効なときも元の位置には出さない。
+  const moreButtons = new Map(bindings.lists.flatMap((list) => list.moreButtonNodeId
     ? [[list.moreButtonNodeId, findElement(page.body, list.moreButtonNodeId)] as const] : []));
   const listItemRevisions = options.listItemRevisions;
   if (listItemRevisions) uniqueCmsKeys(listItemRevisions.map(({ collectionId, itemId, revision }) => `${cmsItemKey({ collectionId, itemId })}/${revision}`), "$bindings.listItemRevisions");
