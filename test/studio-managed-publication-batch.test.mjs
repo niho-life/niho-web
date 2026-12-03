@@ -4,7 +4,10 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
 const { outputFiles: [bundle] } = await build({
-  entryPoints: [fileURLToPath(new URL("../studio/managed-publication.ts", import.meta.url))],
+  stdin: {
+    contents: 'export { preparePublishedSiteBatch } from "./managed-publication.ts"; export { parsePublishedSiteManifest } from "./published-site-manifest.ts";',
+    resolveDir: fileURLToPath(new URL("../studio/", import.meta.url)), loader: "ts"
+  },
   bundle: true, format: "esm", platform: "node", target: "node22", write: false
 });
 const { parsePublishedSiteManifest, preparePublishedSiteBatch } =

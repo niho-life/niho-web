@@ -55,7 +55,7 @@ test("public release writes a private Wrangler config on the dedicated preview w
     assert.equal(Object.hasOwn(config, "routes"), false);
     assert.equal(config.d1_databases[0].database_id, env.STUDIO_DATABASE_ID);
     assert.deepEqual(config.vars, { PUBLIC_SITES_PREVIEW_ORIGIN: env.PUBLIC_SITES_PREVIEW_ORIGIN });
-    assert.equal(config.main, resolve(new URL("../studio/", import.meta.url).pathname, "managed-publication.ts"));
+    assert.equal(config.main, resolve(new URL("../studio/", import.meta.url).pathname, "public-sites-worker.ts"));
     assert.ok(existsSync(join(directory, "migrations", "0016_static_page_publication.sql")));
     assert.ok(existsSync(join(directory, "migrations", "0021_managed_page_sources.sql")));
     assert.ok(existsSync(join(directory, "migrations", "0017_managed_public_embeds.sql")));

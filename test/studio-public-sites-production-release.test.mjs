@@ -45,7 +45,7 @@ test("production config keeps the fixed Worker, bindings and workers.dev only", 
     assert.equal(config.r2_buckets[0].bucket_name, "niho-web-studio-cms");
     assert.deepEqual(config.vars, { PUBLIC_SITES_ORIGIN: env.PUBLIC_SITES_ORIGIN,
       PUBLIC_SITES_PREVIEW_ORIGIN: env.PUBLIC_SITES_PREVIEW_ORIGIN });
-    assert.equal(config.main, resolve(new URL("../studio/", import.meta.url).pathname, "managed-publication.ts"));
+    assert.equal(config.main, resolve(new URL("../studio/", import.meta.url).pathname, "public-sites-worker.ts"));
     assert.equal(statSync(configPath).mode & 0o777, 0o600);
     assert.ok(readFileSync(join(directory, "migrations", "0023_managed_site_primary_host.sql"), "utf8"));
   } finally { rmSync(directory, { recursive: true, force: true }); }

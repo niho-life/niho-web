@@ -17,7 +17,8 @@ import { managedEmbedConnections, managedPublicBlocks, planManagedPublicRender, 
 import { extractManagedForms, type ManagedFormSchema } from "./managed-forms.js";
 import { kamakuraOgImageUrl } from "./kamakura-public-images.js";
 import type { PublishedEdition } from "./managed-edition.js";
-import { preparePublishedSiteBatch, putPublishedFontStylesheet, type PublishedRoute, type PublishedRouteInput } from "./managed-publication.js";
+import { preparePublishedSiteBatch, putPublishedFontStylesheet, type PublishedRouteInput } from "./managed-publication.js";
+import type { PublishedRoute } from "./published-site-manifest.js";
 import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { inspectManagedHtmlSeo } from "../src/managed-html-seo-checks.js";
 import { localizeSiteLinks, localizedPathIdentity } from "./managed-locale-links.js";

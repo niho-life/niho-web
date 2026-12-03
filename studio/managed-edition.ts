@@ -1,6 +1,6 @@
 import type { CmsBucket, CmsState } from "./managed-cms-store.js";
 import type { ManagedPublicPolicy } from "./managed-embed-contract.js";
-import { loadPublishedSiteManifest, type PublishedPage, type PublishedSiteManifest } from "./managed-publication.js";
+import { loadPublishedSiteManifest, type PublishedPage, type PublishedSiteManifest } from "./published-site-manifest.js";
 import type { ManagedD1 } from "./managed-sites.js";
 import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 

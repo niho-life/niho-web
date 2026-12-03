@@ -46,7 +46,7 @@ import {
 import { livePreviewNotFound, livePreviewOrigin as configuredLivePreviewOrigin, managedLivePreviewRequest } from "./managed-live-preview.js";
 import type { ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { managedFormTestNotification } from "./managed-forms.js";
-import { PUBLIC_FORM_SUBMIT_PATH, publishedSiteRequest, resolvePublishedSiteHost } from "./managed-publication.js";
+import { PUBLIC_FORM_SUBMIT_PATH, publishedSiteRequest, resolvePublishedSiteHost } from "./public-sites-worker.js";
 import { managedAssetsOperation } from "./managed-assets.js";
 import { CmsStore, type CmsActor, type CmsBucket, type CmsCapability, type CmsPublicAssetResolver } from "./managed-cms-store.js";
 import type { AfterPublish } from "./managed-publication-commit.js";

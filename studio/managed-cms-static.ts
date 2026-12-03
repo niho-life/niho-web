@@ -13,7 +13,8 @@ import { ManagedPagePublicationError, managedBreadcrumb, managedCmsCollectionKey
 import { PublicationInputs, latestCmsContentModifiedAt, type CmsRouteKind, type RouteReader } from "./managed-publication-inputs.js";
 import type { PublicationAssetSources } from "./managed-cms-store.js";
 import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
-import { sha256Text, type PublishedRoute, type PublishedRouteInput } from "./managed-publication.js";
+import type { PublishedRouteInput } from "./managed-publication.js";
+import { sha256Text, type PublishedRoute } from "./published-site-manifest.js";
 
 export function cmsCollectionPath(prefix: string | null): string | null {
   return prefix === null ? null : prefix.slice(0, -1);
