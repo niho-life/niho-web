@@ -1165,6 +1165,28 @@ testWithD1("published page permits only approved embeds and serves NIHO connecti
   assert.doesNotMatch(await revoked.text(), /iframe|data-managed-embed-ref|type="module"|googletagmanager|images\.example\.test|video\.example\.test/u);
 });
 
+testWithD1("an indexed custom domain keeps the shared origin copy out of search", async (t) => {
+  const h = await fixture(t);
+  const publicFetch = (url) => publishedSiteRequest(new Request(url, { headers: { "Cache-Control": "no-cache" } }), h.env);
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Indexed domain", slug: "indexed-domain", locale: "ja" }), 201);
+  const domainPath = `/api/projects/${site.projectId}/sites/${site.siteId}/editor/public-domain`;
+  await publishSite(h.send, site.siteId);
+  const shared = PUBLIC_ORIGIN + "/s/indexed-domain/";
+  assert.equal((await publicFetch(shared)).headers.get("X-Robots-Tag"), null, "the shared origin is the primary host before a domain is set");
+  const initial = await body(await h.send(MANAGEMENT_ORIGIN, "GET", domainPath), 200);
+  await body(await h.send(MANAGEMENT_ORIGIN, "POST", domainPath, { expectedVersion: initial.version, domain: "indexed.example.test", noindex: false }), 200);
+  await publishSite(h.send, site.siteId);
+  const primary = await publicFetch("https://indexed.example.test/");
+  assert.equal(primary.status, 200);
+  assert.equal(primary.headers.get("X-Robots-Tag"), null);
+  assert.match(await primary.text(), /<link rel="canonical" href="https:\/\/indexed\.example\.test\/">/u);
+  const copy = await publicFetch(shared);
+  assert.equal(copy.status, 200);
+  assert.equal(copy.headers.get("X-Robots-Tag"), "noindex, nofollow");
+  assert.match(await copy.text(), /<link rel="canonical" href="https:\/\/indexed\.example\.test\/">/u);
+  assert.equal((await publicFetch(PUBLIC_ORIGIN + "/s/indexed-domain/robots.txt")).headers.get("X-Robots-Tag"), "noindex, nofollow");
+});
+
 testWithD1("custom domain serves a noindex root page with its private NIHO embed and GA4 tag", async (t) => {
   const h = await fixture(t);
   const publicFetch = (url, init = {}) => {

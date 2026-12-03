@@ -757,7 +757,9 @@ async function publicHosts(db: PublicDatabase, entries: Lookup<readonly HostRow[
   const cached = refresh ? undefined : cachedLookup(entries, hostname);
   if (cached !== undefined) return cached;
   const startedAt = Date.now();
-  const result = await db.prepare(`SELECT host.site_id, host.path_prefix, host.noindex, site.slug FROM managed_site_hosts AS host
+  // 主 host でない host（独自ドメインを持つサイトの共有 origin の写しなど）は、検索に出さない。canonical は主 host を指す。
+  const result = await db.prepare(`SELECT host.site_id, host.path_prefix, CASE WHEN host.is_primary = 1 THEN host.noindex ELSE 1 END AS noindex, site.slug
+    FROM managed_site_hosts AS host
     JOIN managed_sites AS site ON site.site_id = host.site_id
     WHERE host.hostname = ?1 AND host.enabled = 1 ORDER BY length(host.path_prefix) DESC LIMIT 100`).bind(hostname).all<HostRow>();
   if (!result.success) throw new Error("managed site host query failed");
