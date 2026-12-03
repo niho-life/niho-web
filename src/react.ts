@@ -139,6 +139,10 @@ function nativeCarousels(nodes: readonly PageNode[]) {
   collect(nodes);
   return result.size ? result : undefined;
 }
+function hasCmsSearchControls(nodes: readonly PageNode[]): boolean {
+  return nodes.some((node) => node.type === "element" &&
+    (typeof node.attrs?.["data-nw-cms-search-status"] === "string" || hasCmsSearchControls(node.children)));
+}
 type PageNodeRenderer = (node: PageNode, videoInteraction?: VideoInteractionChild) => ReactNode;
 type MemoizedPageNodeProps = { node: PageNode; videoInteraction: VideoInteractionChild | undefined; context: readonly unknown[]; renderNode: PageNodeRenderer };
 const MemoizedPageNode = memo(function MemoizedPageNode({ node, videoInteraction, renderNode }: MemoizedPageNodeProps): ReactNode {
@@ -392,8 +396,10 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
   }
   if (carousels) styleText += classes ? `[data-nw-key="${scope}"] [data-nw-carousel-slide][hidden]{display:none!important}` : `[data-nw-owner="${scope}"][data-nw-carousel-slide][hidden]{display:none!important}`;
   // Author display styles must not make filtered items or the no-JS messages visible.
-  const searchHidden = `:is([data-nw-cms-search-item],[data-nw-cms-search-status],[data-nw-cms-search-empty])[hidden]{display:none!important}`;
-  styleText += classes ? `[data-nw-key="${scope}"] ${searchHidden}` : `[data-nw-owner="${scope}"]${searchHidden}`;
+  if (hasCmsSearchControls(document.body)) {
+    const searchHidden = `:is([data-nw-cms-search-item],[data-nw-cms-search-status],[data-nw-cms-search-empty])[hidden]{display:none!important}`;
+    styleText += classes ? `[data-nw-key="${scope}"] ${searchHidden}` : `[data-nw-owner="${scope}"]${searchHidden}`;
+  }
   return createElement(Fragment, null,
     // React 18 HTML-escapes text children inside <style>, which changes CSS selectors.
     // cssForDocument only emits identifiers and values accepted by the closed CSS schema.

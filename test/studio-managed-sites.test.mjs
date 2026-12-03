@@ -1063,7 +1063,7 @@ testWithD1("published page permits only approved embeds and serves NIHO connecti
   assert.ok(html.includes(PUBLIC_EMBED_SCRIPT) && html.includes(PUBLIC_PRESENTATION_SCRIPT));
   assert.match(csp, /frame-src https:\/\/calendar\.example\.test https:\/\/lottie\.host https:\/\/niho\.life https:\/\/www\.youtube-nocookie\.com/u);
   // GA4 は Google タグの公式の CSP 指定に合わせる。
-  assert.match(csp, /script-src 'sha256-[^' ]+' https:\/\/\*\.googletagmanager\.com https:\/\/sites\.example\/_niho\/[^;]+;/u);
+  assert.match(csp, /script-src 'sha256-[^' ]+' https:\/\/\*\.googletagmanager\.com https:\/\/sites\.example\/s\/embeds\/_niho\/[^;]+;/u);
   assert.match(csp, /img-src 'self' https:\/\/\*\.google-analytics\.com https:\/\/\*\.googletagmanager\.com https:\/\/images\.example\.test;/u);
   assert.match(csp, /connect-src 'self' https:\/\/\*\.analytics\.google\.com https:\/\/\*\.google-analytics\.com https:\/\/\*\.googletagmanager\.com https:\/\/analytics\.google\.com;/u);
   assert.match(csp, /media-src https:\/\/video\.example\.test;/u);
@@ -1556,13 +1556,13 @@ testWithD1("a page form is published with its fields, sends one notification wit
   assert.equal(page.status, 200);
   const config = JSON.parse(/<script type="application\/json" id="nw-forms-config">([^<]*)<\/script>/u.exec(html)[1]);
   assert.deepEqual(config, { siteKey: TEST_TURNSTILE_SITE_KEY, submitPath: "/s/forms-site/_niho/forms/submit", forms: ["contact"] });
-  assert.ok(html.includes(`<script type="module" src="${PUBLIC_FORMS_SCRIPT}"></script>`));
+  assert.ok(html.includes(`<script type="module" src="/s/forms-site${PUBLIC_FORMS_SCRIPT}"></script>`));
   const csp = page.headers.get("Content-Security-Policy");
   assert.match(csp, /script-src [^;]*https:\/\/challenges\.cloudflare\.com/u);
   assert.match(csp, /frame-src [^;]*https:\/\/challenges\.cloudflare\.com/u);
   assert.match(csp, /connect-src 'self'/u);
   assert.match(csp, /form-action 'none'/u);
-  assert.equal((await h.fetch(`${PUBLIC_ORIGIN}${PUBLIC_FORMS_SCRIPT}`)).status, 200);
+  assert.equal((await h.fetch(`${PUBLIC_ORIGIN}/s/forms-site${PUBLIC_FORMS_SCRIPT}`)).status, 200);
 
   const publicMail = [];
   let mailFails = false, turnstile = { success: true, hostname: "sites.example", action: "form" };
@@ -7841,7 +7841,7 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
   assert.equal(beta.article.headline, "Beta | 活動");
   assert.equal(alpha.article.url, alpha.canonical);
   assert.equal(beta.article.url, beta.canonical);
-  const organizationRef = { "@id": PUBLIC_ORIGIN + "/#organization" };
+  const organizationRef = { "@id": PUBLIC_ORIGIN + "/s/seo-detail/#organization" };
   // 公開日は編集者の日付の欄、無ければ初めて公開した時刻。更新日は内容が変わって公開した時刻と更新日の欄の遅いほう（#704）。
   const releasedItems = new Map((await site.read("cms.release.current")).snapshot.items.map((item) => [item.itemId, item]));
   const alphaTimes = releasedItems.get(items[0].itemId), betaTimes = releasedItems.get(items[1].itemId);
@@ -7875,7 +7875,7 @@ testWithD1("CMS detail head, canonical and Article and ProfilePage JSON-LD follo
       { "@type": "Question", name: "駐車場はありますか？", acceptedAnswer: { "@type": "Answer", text: "近隣の駐車場をご利用ください。 予約は不要です。" } }
     ] }, "FAQPage uses explicit details/summary pairs and skips a question without an answer");
   assert.equal(listed.profile, undefined);
-  assert.deepEqual(listed.organization, { "@type": "Organization", "@id": PUBLIC_ORIGIN + "/#organization", ...settings.organization });
+  assert.deepEqual(listed.organization, { "@type": "Organization", ...organizationRef, ...settings.organization });
   assert.equal(listed.ogImage, siteUrl + "/images/default.png");
   assert.equal(alpha.ogImage, asset.thumbnailUrl);
   assert.equal(beta.ogImage, listed.ogImage);
