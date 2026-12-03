@@ -59,6 +59,15 @@ await Promise.all([
     if (eagerTranslations.length) throw new Error(`Translation workspace UI code entered the initial Studio client bundle: ${eagerTranslations.slice(0, 5).join(", ")}`);
   })(),
   copyFile(join(studioDirectory, "public", "index.html"), join(publicOutput, "index.html")),
+  (async () => {
+    const [html, googleLogo] = await Promise.all([
+      readFile(join(studioDirectory, "public", "sign-in.html"), "utf8"),
+      readFile(join(studioDirectory, "public", "google-logo.png"))
+    ]);
+    const logoPlaceholder = "__GOOGLE_LOGO_PNG__";
+    if (!html.includes(logoPlaceholder)) throw new Error("Studio sign-in HTML is missing the Google logo placeholder");
+    await writeFile(join(publicOutput, "sign-in.html"), html.replace(logoPlaceholder, googleLogo.toString("base64")));
+  })(),
   ...["favicon.svg", "studio-logo.svg"].map((name) =>
     copyFile(join(studioDirectory, "public", name), join(publicOutput, "assets", name))),
   // 配色・角丸・文字のトークン（src/ui-tokens.ts）は全ページが最初に読む studio.css の先頭に置く（#159）。
