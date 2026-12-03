@@ -18,10 +18,10 @@ function googleLink(overrides = {}, authOrigin = "https://accounts.google.com") 
   return `<a href="${url.href.replaceAll("&", "&amp;")}">Google</a>`;
 }
 
-function loginFixture(html, location = loginUrl) {
+function loginFixture(html, location = loginUrl, path = "/") {
   return async (url, { redirect }) => {
     assert.equal(redirect, "manual");
-    if (url === `${studioOrigin}/`) return new Response(null, { status: 302, headers: { location } });
+    if (url === `${studioOrigin}${path}`) return new Response(null, { status: 302, headers: { location } });
     assert.equal(url, loginUrl);
     return new Response(html, { headers: { "content-type": "text/html; charset=UTF-8" } });
   };
@@ -31,6 +31,13 @@ test("Preview can offer the existing Google provider and the account chooser tog
   const fetchLogin = loginFixture(googleLink() + googleLink({ prompt: "select_account" }));
   assert.deepEqual(await checkStudioGoogleLogin({ studioOrigin, accessIssuer, fetchLogin }), {
     googleOptions: 2, accountChoices: 1
+  });
+});
+
+test("the checker can verify the protected directory when the sign-in page is public", async () => {
+  const fetchLogin = loginFixture(googleLink({ prompt: "select_account" }), loginUrl, "/projects");
+  assert.deepEqual(await checkStudioGoogleLogin({ studioOrigin, accessIssuer, loginPath: "/projects", fetchLogin }), {
+    googleOptions: 1, accountChoices: 1
   });
 });
 

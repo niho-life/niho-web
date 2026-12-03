@@ -111,13 +111,13 @@ const inputTextarea = async (node, value) => { await act(async () => { Object.ge
 const selectValue = async (node, value) => { await act(async () => { Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, "value").set.call(node, value); node.dispatchEvent(new Event("change", { bubbles: true })); }); await flush(); };
 
 test("Project一覧はStudio shellの中央検索・選択済み左nav・アカウントと、disabled導線なしで表示する", async (t) => {
-  await openStudio(t, "/");
+  await openStudio(t, "/projects");
   const header = document.querySelector(".studio-shell-header");
   assert.ok(header?.querySelector(".studio-logo"));
   assert.ok(header?.querySelector('.studio-directory-search input[type="search"]'));
   assert.ok(header?.querySelector(".studio-account"));
   const nav = document.querySelector(".studio-directory-nav a");
-  assert.equal(nav?.getAttribute("href"), "/");
+  assert.equal(nav?.getAttribute("href"), "/projects");
   assert.equal(nav?.getAttribute("aria-current"), "page");
   assert.equal(nav?.textContent.includes("プロジェクト一覧"), true);
   assert.ok(document.querySelector(".studio-directory-main>.nw-project-view"));

@@ -8,10 +8,63 @@ async function accessFixture() {
   const pair = await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
   const encode = (value) => Buffer.from(typeof value === "string" ? value : JSON.stringify(value)).toString("base64url");
   const now = Math.floor(Date.now() / 1000);
-  const input = `${encode({ alg: "RS256", kid, typ: "JWT" })}.${encode({ iss: issuer, aud: audience, sub: subject, email: "editor@example.test", type: "app", exp: now + 600, iat: now })}`;
-  const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pair.privateKey, new TextEncoder().encode(input));
-  return { issuer, audience, subject, jwt: `${input}.${Buffer.from(signature).toString("base64url")}`, jwk: { ...await crypto.subtle.exportKey("jwk", pair.publicKey), kid, alg: "RS256", use: "sig" } };
+  const token = async (aud) => {
+    const input = `${encode({ alg: "RS256", kid, typ: "JWT" })}.${encode({ iss: issuer, aud, sub: subject, email: "editor@example.test", type: "app", exp: now + 600, iat: now })}`;
+    const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pair.privateKey, new TextEncoder().encode(input));
+    return `${input}.${Buffer.from(signature).toString("base64url")}`;
+  };
+  return { issuer, audience, subject, token, jwt: await token(audience), jwk: { ...await crypto.subtle.exportKey("jwk", pair.publicKey), kid, alg: "RS256", use: "sig" } };
 }
+
+test("Studio のログイン入口は専用オリジンのルートだけを公開し、プロジェクト一覧には本体の JWT が必要", async (t) => {
+  const auth = await accessFixture();
+  const bundled = await build({ entryPoints: [new URL("../studio/worker.ts", import.meta.url).pathname], bundle: true, format: "esm", platform: "node", target: "node22", write: false });
+  const worker = (await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].contents).toString("base64")}#sign-in`)).default;
+  t.mock.method(globalThis, "fetch", async (input) => {
+    assert.equal(String(input), `${auth.issuer}/cdn-cgi/access/certs`);
+    return Response.json({ keys: [auth.jwk] });
+  });
+  const origin = "https://studio.example.test";
+  const loginHtml = '<a href="/sign-in/google">Google でログイン</a><a href="/sign-in/email">メールコードでログイン</a>';
+  const assets = [];
+  const env = {
+    STUDIO_ORIGIN: origin,
+    ACCESS_ISSUER: auth.issuer,
+    ACCESS_AUDIENCE: auth.audience,
+    ASSETS: { async fetch(request) {
+      const path = new URL(request.url).pathname;
+      assets.push(path);
+      if (path === "/sign-in.html") assert.deepEqual([...request.headers], []);
+      const content = path === "/sign-in.html" ? loginHtml : "<div id=root></div>";
+      return new Response(request.method === "HEAD" ? null : content, { headers: { "Content-Type": "text/html" } });
+    } }
+  };
+  const request = (path, init) => worker.fetch(new Request(new URL(path, origin), init), env);
+  const root = await request("/?next=https://other.example.test", { headers: { Cookie: "untrusted=1" } });
+  assert.equal(root.status, 200);
+  assert.equal(root.headers.get("Cache-Control"), "no-store");
+  assert.equal(root.headers.get("X-Robots-Tag"), "noindex");
+  assert.match(root.headers.get("Content-Security-Policy"), /default-src 'none'/u);
+  assert.equal(await root.text(), loginHtml);
+  assert.equal(await (await request("/", { method: "HEAD" })).text(), "");
+
+  for (const path of ["/sign-in/google", "/sign-in/email"]) {
+    const response = await request(`${path}?next=https://other.example.test`);
+    assert.equal(response.status, 303);
+    assert.equal(response.headers.get("Location"), "/projects");
+    assert.equal(response.headers.get("Set-Cookie"), `CF_Authorization=; Path=${path}; Max-Age=0; Secure; HttpOnly`);
+  }
+  for (const path of ["/projects", "/api/session", "/sign-in/google/other", "/sign-in.html", "/index.html", "https://other.example.test/"]) {
+    assert.equal((await request(path)).status, 401, path);
+  }
+  assert.equal((await request("/", { method: "POST" })).status, 401);
+  const loginJwt = await auth.token("sign-in-app");
+  assert.equal((await request("/projects", { headers: { "Cf-Access-Jwt-Assertion": loginJwt } })).status, 401);
+  const directory = await request("/projects", { headers: { "Cf-Access-Jwt-Assertion": auth.jwt } });
+  assert.equal(directory.status, 200);
+  assert.equal(await directory.text(), "<div id=root></div>");
+  assert.deepEqual(assets, ["/sign-in.html", "/sign-in.html", "/index.html"]);
+});
 
 const row = (id, origin) => ({ project_id: `project-${id}`, project_name: `Project ${id}`, site_id: id, site_name: `Site ${id}`, public_origin: origin, display_name: "編集者" });
 

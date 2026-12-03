@@ -146,7 +146,7 @@ function Notice({ title, children, retry }: { readonly title: string; readonly c
 }
 
 function StudioLogo({ onClick }: { readonly onClick: MouseEventHandler<HTMLAnchorElement> }) {
-  return <a className="studio-logo" href="/" onClick={onClick}>
+  return <a className="studio-logo" href="/projects" onClick={onClick}>
     <img src="/assets/studio-logo.svg" alt="" aria-hidden="true" width="28" height="28" />
     <b>Studio</b>
   </a>;
@@ -362,7 +362,7 @@ function App() {
 
   const navigate = useCallback((next: Exclude<Screen, { kind: "invite" }>) => {
     const path = next.kind === "directory"
-      ? "/"
+      ? "/projects"
       : next.kind === "editor"
         ? projectRoutePath(window.location.pathname, next.projectId, next.siteId, "editor")
         : projectRoutePath(window.location.pathname, next.projectId, next.siteId, next.view ?? "dashboard",
@@ -496,7 +496,7 @@ function App() {
   return <div className={`studio-app${kamakuraEditor || managedEditor ? " studio-editor-shell" : ""}`}>
     {!projectShell && <header className="studio-shell-header"><StudioLogo onClick={onStudioLogoClick} />{screen.kind === "directory" ? <label className="studio-directory-search"><span>プロジェクトを検索</span><input type="search" value={directoryQuery} onChange={(event) => setDirectoryQuery(event.target.value)} placeholder="プロジェクトを検索" /></label> : <span /> }{account}</header>}
     <div className={`studio-content${screen.kind === "directory" ? " studio-content-directory" : ""}${screen.kind === "editor" ? " studio-content-editor" : ""}${kamakuraEditor || managedEditor ? " studio-editor-content" : ""}${projectShell ? " studio-content-project" : ""}`}>
-      {screen.kind === "directory" && <nav className="studio-directory-nav" aria-label="メインメニュー"><a href="/" aria-current="page" onClick={(event) => event.preventDefault()}><span aria-hidden="true">▦</span><b>プロジェクト一覧</b></a></nav>}
+      {screen.kind === "directory" && <nav className="studio-directory-nav" aria-label="メインメニュー"><a href="/projects" aria-current="page" onClick={(event) => event.preventDefault()}><span aria-hidden="true">▦</span><b>プロジェクト一覧</b></a></nav>}
       {(screen.kind === "dashboard" || screen.kind === "editor") && !selected
         ? <Notice title="プロジェクトを表示できません">プロジェクトが存在しないか、現在のアカウントには参加資格がありません。</Notice>
         : selected && screen.kind === "editor"

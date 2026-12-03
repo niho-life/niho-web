@@ -3297,6 +3297,17 @@ async function studioEditingApi(request: Request, env: Env, url: URL, timing: St
   return managedCmsApi(request, store, scope, operation ?? "discover", version === "v2" ? 2 : 1);
 }
 
+async function studioSignInPage(request: Request, env: Env): Promise<Response> {
+  const asset = await env.ASSETS.fetch(new Request(new URL("/sign-in.html", request.url), { method: request.method }));
+  if (asset.status !== 200 || !asset.headers.get("Content-Type")?.startsWith("text/html")) {
+    return htmlError("ログイン画面を表示できません。時間をおいて再度お試しください。", 503);
+  }
+  const headers = securityHeaders("text/html; charset=utf-8");
+  headers.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+  headers.set("X-Robots-Tag", "noindex");
+  return new Response(request.method === "HEAD" ? null : asset.body, { headers });
+}
+
 async function handle(request: Request, env: Env, timing: StudioRequestTiming, afterPublish?: AfterPublish): Promise<Response> {
   const url = new URL(request.url);
   const configuredPublicOrigin = publicSitesOrigin(env.PUBLIC_SITES_ORIGIN);
@@ -3322,6 +3333,14 @@ async function handle(request: Request, env: Env, timing: StudioRequestTiming, a
   }
   if (configuredPublicOrigin !== null && url.origin === configuredPublicOrigin) return json({ error: "not_found" }, 404);
   if (url.pathname.startsWith("/api/edit/")) return studioEditingApi(request, env, url, timing, afterPublish);
+  const studioLoginNavigation = url.origin === env.STUDIO_ORIGIN && (request.method === "GET" || request.method === "HEAD");
+  if (studioLoginNavigation && (url.pathname === "/sign-in/google" || url.pathname === "/sign-in/email")) {
+    // このパスの Access アプリの Cookie はログイン直後だけ使う。/projects は Studio 本体の Access セッションを使う。
+    const headers = securityHeaders("text/plain; charset=utf-8");
+    headers.set("Set-Cookie", `CF_Authorization=; Path=${url.pathname}; Max-Age=0; Secure; HttpOnly`);
+    headers.set("Location", "/projects");
+    return new Response(null, { status: 303, headers });
+  }
   const isApi = url.pathname === "/api" || url.pathname.startsWith("/api/");
   let identity: AccessIdentity;
   try {
@@ -3333,6 +3352,7 @@ async function handle(request: Request, env: Env, timing: StudioRequestTiming, a
     identity = authenticated;
   } catch (error) {
     if (!(error instanceof AuthenticationError)) throw error;
+    if (studioLoginNavigation && url.pathname === "/") return studioSignInPage(request, env);
     return isApi ? json({ error: "session_expired" }, 401) : htmlError("セッションを確認できません。Cloudflare Access から再度ログインしてください。", 401);
   }
 
@@ -3380,7 +3400,7 @@ async function handle(request: Request, env: Env, timing: StudioRequestTiming, a
   const isEditor = kamakuraEditor || managedEditor !== null;
   const previewUploadOrigin = studioPreviewUploadOrigin(env);
   const dashboardPage = /^\/projects\/([A-Za-z][A-Za-z0-9_-]{0,79})\/sites\/([A-Za-z][A-Za-z0-9_-]{0,79})(\/cms)?\/?$/u.exec(url.pathname);
-  if (url.pathname === "/" || dashboardPage || /^\/projects\/[A-Za-z][A-Za-z0-9_-]{0,79}\/sites\/[A-Za-z][A-Za-z0-9_-]{0,79}\/invite\/?$/u.test(url.pathname) || isEditor || projectAlias !== null) {
+  if (url.pathname === "/" || url.pathname === "/projects" || dashboardPage || /^\/projects\/[A-Za-z][A-Za-z0-9_-]{0,79}\/sites\/[A-Za-z][A-Za-z0-9_-]{0,79}\/invite\/?$/u.test(url.pathname) || isEditor || projectAlias !== null) {
     const indexUrl = new URL(typeof __STUDIO_INDEX_PATH__ === "string" ? __STUDIO_INDEX_PATH__ : "/index.html", url);
     // Dashboard は Studio の CMS・翻訳とプレビューを表示する。editor の CSP は別に扱う。
     const dashboardTarget = isEditor ? null : projectAlias ?? (dashboardPage ? { projectId: dashboardPage[1]!, siteId: dashboardPage[2]! } : null);

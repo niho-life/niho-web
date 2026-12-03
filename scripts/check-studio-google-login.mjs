@@ -25,14 +25,18 @@ function* links(node) {
 export async function checkStudioGoogleLogin({
   studioOrigin,
   accessIssuer,
+  loginPath = "/",
   fetchLogin = fetch
 }) {
   const studio = httpsOrigin(studioOrigin, "STUDIO_ORIGIN");
   const issuer = httpsOrigin(accessIssuer, "STUDIO_ACCESS_ISSUER");
   if (studio.origin === issuer.origin) throw new LoginCheckError("Studio と Access に別の origin を指定してください。");
+  if (loginPath !== "/" && loginPath !== "/projects") {
+    throw new LoginCheckError("STUDIO_LOGIN_PATH に / または /projects を指定してください。");
+  }
 
   const options = { redirect: "manual", signal: AbortSignal.timeout(10_000) };
-  const edge = await fetchLogin(studio.href, options);
+  const edge = await fetchLogin(new URL(loginPath, studio).href, options);
   const location = edge.headers.get("location");
   await edge.body?.cancel();
   const entry = location ? URL.parse(location, studio) : null;
@@ -71,7 +75,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const result = await checkStudioGoogleLogin({
       studioOrigin: process.env.STUDIO_ORIGIN,
-      accessIssuer: process.env.STUDIO_ACCESS_ISSUER
+      accessIssuer: process.env.STUDIO_ACCESS_ISSUER,
+      loginPath: process.env.STUDIO_LOGIN_PATH
     });
     console.log(`Google ボタン ${result.googleOptions} 件中 ${result.accountChoices} 件でアカウント選択を確認しました。`);
   } catch (error) {

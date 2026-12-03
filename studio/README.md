@@ -54,6 +54,17 @@ Preview の受入が済んだら、対象の本番 Access アプリだけで Goo
 
 Cloudflare が固定クエリを保持しない、アカウント選択が効かない、または既存の権限や招待へ戻れない場合は、Access アプリの ID プロバイダーの割り当てを直前の記録へ戻します。切戻し後は、従来の Google とメールコードでログインし、既存のプロジェクトを開けることを確認します。
 
+### Studio のログイン画面
+
+Studio の入口では [Google の公式ロゴ](https://developers.google.com/identity/branding-guidelines) とメールコードのリンクを表示します。ログインとメールコードの送信は Access が担当します。プロジェクト一覧の URL は `/projects` です。
+
+1. Worker を配備し、既存の Access からサインインして `/projects` を開けることを確認します。
+2. Studio のホストで `/sign-in/google` と `/sign-in/email` を別々の Access アプリにします。Google 側はアカウント選択を設定済みの Google OIDC だけを許可し、Instant Auth を使います。メール側は One-time PIN だけを許可します。両方のアプリで Cookie Path Attribute を有効にし、既存の Studio の利用条件に対応するポリシーを割り当てます。 [Cloudflare の Cookie 設定](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/#cookie-path-attribute)
+3. Studio 本体の Access アプリの public destination に `{ "behavior": "public", "path_pattern": "/" }` を追加します。`/` にだけ適用し、`/projects`、`/api/session`、招待、アセットへの未認証リクエストが遮断されることを確認します。 [Cloudflare Access アプリの設定](https://developers.cloudflare.com/api/resources/zero_trust/subresources/access/subresources/applications/methods/get/)
+4. Preview の Chrome で、Google のボタンから個人 Gmail を選び `/projects` を開きます。ログアウト直後に別アカウントを選べること、メールコードから `/projects` を開けること、どちらも従来のプロジェクトと役割に対応することを確かめます。Studio 本体の未認証ログイン画面の確認には `STUDIO_LOGIN_PATH=/projects node scripts/check-studio-google-login.mjs` を使います。
+
+切り戻す場合は、まず `/` の public override を削除すると従来の Access ログイン画面に戻ります。
+
 ## 招待メール
 
 Studio Worker は Cloudflare Email Service の `EMAIL` binding で `no-reply@studio-mail.niho.life` から招待メールを送ります。release が送信元をこのアドレスに制限した binding を設定します。利用前に Email Sending で `studio-mail.niho.life` を送信元 subdomain として有効化してください（[domain 設定](https://developers.cloudflare.com/email-service/configuration/domains/)）。Cloudflare Workers Free ではアカウント内で確認済みの宛先だけへ送信でき、任意の招待先へ送るには Workers Paid plan が必要です（[送信条件](https://developers.cloudflare.com/email-service/)）。
