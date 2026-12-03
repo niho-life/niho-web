@@ -694,7 +694,11 @@ test("CMS rich text containers get one low-specificity set of body defaults", as
   assert.ok(css.includes(`${box}>:where(h2,h3,h4,h5,h6){margin:10px 0}`));
   // Lists directly in the body get markers back; the table of contents (nav > ul) does not.
   assert.ok(css.includes(`${box}>:where(ul)>:where(li){margin:10px 0;list-style:disc outside}`));
-  assert.doesNotMatch(css, /nav[^{]*li|:where\(ul\)>:where\(li\)[^{]*nav/u);
+  assert.doesNotMatch(css, /:where\(ul\)>:where\(li\)[^{]*nav/u);
+  // The generated table of contents keeps the source site's item spacing (line height twice the text, 5px above and below, 16px after),
+  // without list markers.
+  const toc = css.split("}").filter((rule) => rule.includes(":where(nav)>:where(ul)>:where(li)"));
+  assert.deepEqual(toc, [`${box}>:where(nav)>:where(ul)>:where(li){margin:0 0 16px;padding:5px 0;line-height:2`]);
   assert.ok(css.includes(`${box} :where(img){vertical-align:bottom;max-width:100%;height:auto}`));
   // Two attribute selectors beat the reset (one) and lose to node rules (scope + owner + node).
   for (const rule of css.split("}").filter(Boolean)) assert.ok(rule.startsWith(`${box}`), rule);
