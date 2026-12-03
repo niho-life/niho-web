@@ -22,13 +22,10 @@ export function useManagedLivePreviewUrl(siteId: string): string | null | undefi
   return url;
 }
 
-export function ManagedLivePreviewToolbarLink({ siteId, path, cmsList = false }: { readonly siteId: string; readonly path?: string | null; readonly cmsList?: boolean }) {
+export function ManagedLivePreviewToolbarLink({ siteId, path }: { readonly siteId: string; readonly path?: string | null }) {
   const url = useManagedLivePreviewUrl(siteId);
   const target = url ? managedLivePreviewPageUrl(url, path ?? "/") : null;
-  if (target) {
-    const title = cmsList ? "CMS一覧をライブプレビューで開く" : "開いているページをライブプレビューで開く";
-    return <a href={target} target="_blank" rel="noreferrer" className={cmsList ? "e-cms-preview-link" : undefined} aria-label={title} title={title}>{cmsList ? "一覧プレビュー ↗" : "↗"}</a>;
-  }
+  if (target) return <a href={target} target="_blank" rel="noreferrer" aria-label="開いているページをライブプレビューで開く" title="開いているページをライブプレビューで開く">↗</a>;
   const label = url === undefined ? "確認中…" : url === null ? "プレビューリンク未発行" : "ページURLを確認できません";
   const title = url === undefined ? "共有プレビューの状態を確認しています。"
     : url === null ? "プロジェクト設定で共有プレビューを発行してください。" : "このページの共有プレビュー URL を作成できません。";

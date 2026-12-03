@@ -549,6 +549,8 @@ export type DetailSelection = { readonly slug: string } | { readonly itemId: str
 export type CmsRichTextProjection = (value: string, newId: () => string) => PageNode[];
 type ProjectionOptions = { readonly detail?: DetailSelection; readonly blocks?: BlockContracts; readonly page?: PageParseOptions;
   readonly richText?: CmsRichTextProjection;
+  /** 繰り返しを表示するエディターで、描画した要素から編集対象の要素に戻す。 */
+  readonly onRepeatedNode?: (renderedId: string, templateId: string) => void;
   /** richText の値の文字だけ。本文の冒頭の抜粋に使う。無ければ長文の field から抜粋する。 */
   readonly richTextText?: (value: string) => string; readonly listItemRevisions?: readonly Pick<CmsItemRevision, "collectionId" | "itemId" | "revision">[] };
 
@@ -848,6 +850,7 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
     copy.children = project(node.children, item, fields, repeated, references, copy);
     if (repeated) {
       repeated.set(node.id, copy.id);
+      options.onRepeatedNode?.(copy.id, node.id);
       if (copy.interaction?.type === "carousel") {
         copy.interaction = { type: "carousel", binding: remapCarouselBinding(copy.interaction.binding, (id) => repeated.get(id) ?? id) };
       }

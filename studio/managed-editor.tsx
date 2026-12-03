@@ -4,8 +4,9 @@ import { StudioPageEditor } from "./editor-performance.js";
 import { parseResolvedAssets } from "../src/assets.js";
 import { DocumentValidationError, parsePageDocument } from "../src/core.js";
 import { pageScope } from "../src/css.js";
-import { cmsId, parseCmsSchema } from "../src/cms-v2-schema.js";
-import { parseCmsPageBindings } from "../src/cms-page-bindings.js";
+import { cmsId, parseCmsItemRevision, parseCmsSchema } from "../src/cms-v2-schema.js";
+import { parseCmsPageBindings, resolveCmsPageBindings } from "../src/cms-page-bindings.js";
+import { cmsRichTextProjection, cmsRichTextText } from "./managed-cms-rich-text.js";
 import { createProjectEditorAdapter } from "../src/project-editor-adapter.js";
 import { createEditingApiSiteSettingsFacade, createPageEditingApiClient, supportsPageNodeNames } from "../src/editing-client.js";
 import { createBrowserRecoveryStore, parseRevisionPage } from "../src/history.js";
@@ -213,6 +214,26 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project, o
       return supportsPageNodeNames(discovery, "pages.apply") || supportsPageNodeNames(discovery, "pages.save");
     },
     cmsBindings: {
+      async readListCanvas(input, signal) {
+        const [raw, siteStyles] = await Promise.all([
+          api(`${base}/${encodeURIComponent(input.pageId)}/cms-list-data`, "GET", undefined, signal),
+          readDraftStyles(input.siteId, signal)
+        ]);
+        const value = record(raw), schema = parseCmsSchema(value.schema);
+        if (schema.siteId !== input.siteId || !Array.isArray(value.items) || value.items.length > CMS_BINDING_ITEMS_MAX) throw new Error("CMS の項目が正しくありません。");
+        const items = value.items.map((item) => parseCmsItemRevision(item, schema));
+        if (items.some(({ locale }) => locale !== input.locale)) throw new Error("CMS の言語が一致しません。");
+        return (document, bindings) => {
+          if (document.siteId !== input.siteId || document.pageId !== input.pageId || document.locale !== input.locale) return undefined;
+          const origins = new Map<string, string>();
+          const projected = resolveCmsPageBindings(document, bindings, { schema, items }, {
+            blocks: managedBlockContracts, page: { siteStyles }, richText: cmsRichTextProjection({ released: false }),
+            richTextText: cmsRichTextText({ released: false }),
+            onRepeatedNode: (renderedId, templateId) => origins.set(renderedId, templateId)
+          });
+          return projected ? { document: projected, origins } : undefined;
+        };
+      },
       async read(input, signal) {
         const value = record(await api(`${base}/${encodeURIComponent(input.pageId)}/cms-bindings`, "GET", undefined, signal));
         const schema = parseCmsSchema(value.schema);
@@ -630,6 +651,6 @@ export function ManagedEditor({ project, actorId }: { readonly project: Project;
     <StudioPageEditor adapter={adapter} blocks={blocks} assets={assets} builder={MANAGED_BUILDER} siteSettingsInDashboard enableUrlEmbeds autosave recovery={recovery} previewComponent={ManagedCanvasPreview}
       toolbarStart={<a href={`/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}`} aria-label="ダッシュボードに戻る" title="ダッシュボードに戻る">←</a>}
       publishControl={({ hold, target }) => <ManagedPublicationPanel siteId={project.site.id} catalogPath={`${base}/catalog`} writes={writes} hold={hold} currentTarget={target} />}
-      toolbarAction={({ pagePath, cmsList }) => <ManagedLivePreviewToolbarLink siteId={project.site.id} path={pagePath} cmsList={cmsList} />} />
+      toolbarAction={({ pagePath }) => <ManagedLivePreviewToolbarLink siteId={project.site.id} path={pagePath} />} />
   </CanvasStyles.Provider></main>;
 }
