@@ -297,9 +297,9 @@ async function migrationContext(store: CmsStore, site: Site, capability: CmsCapa
   ]);
   if (!pages.success || !pages.results?.length) throw new Error("managed CMS binding lookup failed");
   const bindingsGeneration = pages.results[0]!.bindings_generation;
-  const siteStyles = (await readManagedSiteStyles(store, site.siteId)).draft.styles;
+  const { styles: siteStyles, componentLibrary } = (await readManagedSiteStyles(store, site.siteId)).draft;
   const bindings = await Promise.all(pages.results.flatMap((row) => row.bindings_json === null ? [] : [
-    readPageSource(store, row, siteStyles).then((page) => ({ page, bindings: parseCmsPageBindings(JSON.parse(row.bindings_json), page) }))
+    readPageSource(store, row, siteStyles, componentLibrary).then((page) => ({ page, bindings: parseCmsPageBindings(JSON.parse(row.bindings_json), page) }))
   ]));
   const fixed = new Set(routeTable.reservations.flatMap((entry) =>
     entry.kind === "fixed-page" || (entry.kind === "reserved" && !entry.reservationId.startsWith("cms_route_")) ? [entry.path] : []));

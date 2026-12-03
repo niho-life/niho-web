@@ -239,7 +239,7 @@ export function placementProblem(library: ComponentLibrary, componentId: string,
   return undefined;
 }
 
-export type UsageRow = { title: string; role: PageKind; current: boolean; locale: string };
+export type UsageRow = { title: string; role: PageKind; current: boolean; locale: string; publishedOnly?: true };
 /** rows は部品を使う文書。savedHere は編集中の文書の保存済み下書きが使っているか。 */
 export type ComponentUsageSummary = { rows: UsageRow[]; savedHere: boolean };
 export type CurrentUsage = { target: EditorTarget; title: string; counts: Readonly<Record<string, number>> };
@@ -247,13 +247,14 @@ const roles: readonly unknown[] = ["page", "template", "shared", undefined];
 /** ホストの使用状況を確かめた複製。形が合わなければ null（不明）。 */
 export function parseUsage(entries: unknown, siteId: string): ComponentUsageEntry[] | null {
   const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+  const counts = (value: unknown): boolean => object(value) && Object.values(value).every((count) => typeof count === "number" && Number.isFinite(count) && count >= 0);
   const valid = Array.isArray(entries) && entries.every((entry) => object(entry) && object(entry.target) && entry.target.siteId === siteId &&
     typeof entry.target.pageId === "string" && typeof entry.target.locale === "string" && typeof entry.title === "string" && roles.includes(entry.role) &&
-    object(entry.components) && Object.values(entry.components).every((count) => typeof count === "number" && Number.isFinite(count) && count >= 0));
+    counts(entry.components) && (entry.publishedComponents === undefined || counts(entry.publishedComponents)));
   return valid ? structuredClone(entries) as ComponentUsageEntry[] : null;
 }
 /**
- * 保存済みの下書きの使用状況のうち、編集中の文書だけを手元の集計に置き換える。entries が無ければ不明。
+ * 保存済みの下書きの使用状況のうち、編集中の文書だけを手元の集計に置き換える。公開版はそのまま保つ。
  * role の無い項目は、ページ一覧の同じ文書の kind（無ければ page）として扱う。
  */
 export function summarizeUsage(entries: readonly ComponentUsageEntry[] | null | undefined, current: CurrentUsage | undefined, library: ComponentLibrary, pages: readonly EditorPage[] = []): ReadonlyMap<string, ComponentUsageSummary> | undefined {
@@ -261,9 +262,15 @@ export function summarizeUsage(entries: readonly ComponentUsageEntry[] | null | 
   const role = (entry: ComponentUsageEntry): PageKind => entry.role ?? pages.find((page) => sameTarget(page, entry.target))?.kind ?? "page";
   const here = (entry: ComponentUsageEntry) => !!current && sameTarget(entry.target, current.target), saved = entries.filter(here);
   const rows = [...entries.filter((entry) => !here(entry)).map((entry) => ({ entry, current: false })),
-    ...(current ? [{ entry: { target: current.target, title: saved[0]?.title ?? current.title, ...(saved[0]?.role ? { role: saved[0].role } : {}), components: current.counts }, current: true }] : [])];
+    ...(current ? [{ entry: { target: current.target, title: saved[0]?.title ?? current.title, ...(saved[0]?.role ? { role: saved[0].role } : {}),
+      components: current.counts, publishedComponents: saved[0]?.publishedComponents ?? {} }, current: true }] : [])];
   return new Map(library.components.map((component) => [component.id, {
-    rows: rows.filter(({ entry }) => (entry.components[component.id] ?? 0) > 0).map(({ entry, current }) => ({ title: entry.title, role: role(entry), current, locale: entry.target.locale })),
+    rows: rows.flatMap(({ entry, current }): UsageRow[] => {
+      const usedInDraft = (entry.components[component.id] ?? 0) > 0;
+      const usedInPublic = (entry.publishedComponents?.[component.id] ?? 0) > 0;
+      if (!usedInDraft && !usedInPublic) return [];
+      return [{ title: entry.title, role: role(entry), current, locale: entry.target.locale, ...(usedInDraft ? {} : { publishedOnly: true }) }];
+    }),
     savedHere: saved.some((entry) => (entry.components[component.id] ?? 0) > 0)
   }] as const));
 }

@@ -13,7 +13,9 @@ import { createEditingApiSiteSettingsFacade, createPageEditingApiClient, support
 import { createBrowserRecoveryStore, parseRevisionPage } from "../src/history.js";
 import { siteFontFaceCss } from "../src/site-fonts.js";
 import { siteFramePageCss } from "../src/site-frame.js";
-import type { SiteStyles } from "../src/site-styles.js";
+import type { SiteStyles, SiteStylesVersion } from "../src/site-styles.js";
+import { parseUsage } from "../src/component-session.js";
+import { managedPageValidation } from "./managed-page-source.js";
 import type {
   EditorAdapter, EditorCanvasPreviewProps, EditorPage, EditorPageChange, EditorReleaseWarning,
   EditorSaveResult, EditorSite, EditorSnapshot, EditorTarget
@@ -101,8 +103,8 @@ function catalog(value: unknown): Catalog {
   });
   return { sites: [site], version: source.version, pages, versions };
 }
-function snapshot(source: Record<string, unknown>, checkedTarget: EditorTarget, siteStyles?: SiteStyles): EditorSnapshot {
-  const document = parsePageDocument(source.document, managedBlockContracts, siteStyles ? { siteStyles } : {});
+function snapshot(source: Record<string, unknown>, checkedTarget: EditorTarget, shared: SiteStylesVersion): EditorSnapshot {
+  const document = parsePageDocument(source.document, managedBlockContracts, managedPageValidation(shared.styles, shared.componentLibrary));
   if (document.siteId !== checkedTarget.siteId || document.pageId !== checkedTarget.pageId || document.locale !== checkedTarget.locale || typeof source.version !== "string" || !VERSION.test(source.version)) throw new Error("ページ文書が正しくありません。");
   if (!Array.isArray(source.releases) || source.releases.length > 50 || source.releases.some((entry) => {
     const item = record(entry); return !Number.isSafeInteger(item.revision) || Number(item.revision) < 1 || typeof item.label !== "string";
@@ -145,9 +147,9 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project, o
       });
     });
   };
-  const readSiteStyles = (signal?: AbortSignal): Promise<SiteStylesSnapshot> => {
+  const readSiteStyles = (signal?: AbortSignal, refresh = false): Promise<SiteStylesSnapshot> => {
     if (signal?.aborted) return Promise.reject(new DOMException("Aborted", "AbortError"));
-    if (siteStylesCache && siteStylesCache.expiresAt > Date.now()) return waitForSignal(Promise.resolve(siteStylesCache.snapshot), signal);
+    if (!refresh && siteStylesCache && siteStylesCache.expiresAt > Date.now()) return waitForSignal(Promise.resolve(siteStylesCache.snapshot), signal);
     let pending = siteStylesRead;
     if (!pending) {
       pending = editingApi.readSiteStyles();
@@ -177,15 +179,37 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project, o
   };
   // 共通スタイルは下書きに保存し、右上の「公開」でサイトと一緒に公開する。スタイルだけの公開は置かない。
   const { publishSiteStyles: _publishSiteStyles, ...siteSettings } = createEditingApiSiteSettingsFacade(sharedEditingApi, project.site.id, { title: project.site.name, locale: "ja" });
-  const readDraftStyles = async (siteId: string, signal: AbortSignal): Promise<SiteStyles> => {
+  const readSharedDraft = async (siteId: string, signal: AbortSignal, refresh = false): Promise<SiteStylesVersion> => {
     if (siteId !== project.site.id) throw new Error("プロジェクト外のサイトは参照できません。");
-    return (await readSiteStyles(signal)).draft.styles;
+    return (await readSiteStyles(signal, refresh)).draft;
   };
   const refresh = async (signal: AbortSignal) => { current = catalog(await api(`${base}/catalog`, "GET", undefined, signal)); return current; };
   const conflict = async <T,>(run: () => Promise<T>): Promise<T | { status: "conflict" }> => {
     try { return await run(); } catch (error) { if (error instanceof ManagedApiError && error.status === 409) return { status: "conflict" }; throw error; }
   };
   return {
+    components: {
+      nodeNames: true,
+      async readLibrary(siteId, signal) {
+        const { version, componentLibrary } = await readSharedDraft(siteId, signal, true);
+        return { version, library: componentLibrary ?? { schemaVersion: 1, siteId, revision: 1, tokens: {}, components: [] } };
+      },
+      async saveLibrary(request, signal) {
+        if (request.siteId !== project.site.id || request.library.siteId !== project.site.id) throw new Error("別サイトには保存できません。");
+        const result = await sharedEditingApi.editSiteStyles({ expectedVersion: request.expectedVersion,
+          edits: [{ type: "componentLibrary", value: request.library }] }, signal);
+        if (result.status === "conflict") return result;
+        if (result.status !== "saved" || !result.componentLibrary) throw new Error("コンポーネントを保存できませんでした。");
+        return { status: "saved", version: result.version, revision: result.componentLibrary.revision };
+      },
+      async listUsage(siteId, signal) {
+        if (siteId !== project.site.id) throw new Error("別サイトは参照できません。");
+        const value = record(await api(base + "/component-usage", "GET", undefined, signal));
+        const usage = parseUsage(value.usage, siteId);
+        if (!usage) throw new Error("部品の使用状況を読み込めませんでした。");
+        return usage;
+      }
+    },
     listSites: async () => current.sites.map((site) => ({ ...site, structuredData: STRUCTURED_DATA_PRESETS })),
     listPages: async (siteId, signal) => {
       if (siteId !== project.site.id) throw new Error("別サイトは参照できません。");
@@ -199,10 +223,10 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project, o
         .map((page) => ({ ...page, visibility: "public" as const, published: true }));
     },
     readDocument: async (input, signal) => {
-      const [value, siteStyles] = await Promise.all([
-        api(`${base}/${encodeURIComponent(input.pageId)}`, "GET", undefined, signal), readDraftStyles(input.siteId, signal)
+      const [value, shared] = await Promise.all([
+        api(`${base}/${encodeURIComponent(input.pageId)}`, "GET", undefined, signal), readSharedDraft(input.siteId, signal)
       ]);
-      const source = record(value), page = snapshot(source, input, siteStyles);
+      const source = record(value), page = snapshot(source, input, shared);
       if (onEmbedSamples && !signal.aborted) onEmbedSamples({ target: input, samples: pageEmbedSamples(source.embedSamples) });
       return page;
     },
@@ -214,9 +238,10 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project, o
     async readRevision(request, signal) {
       if (request.target.siteId !== project.site.id) throw new Error("プロジェクト外の履歴は参照できません。");
       const value = record(await api(`${base}/${encodeURIComponent(request.target.pageId)}/history-read`, "POST", { id: request.id }, signal));
-      const document = parsePageDocument(value.document, managedBlockContracts, { siteStyles: await readDraftStyles(request.target.siteId, signal) });
+      const shared = await readSharedDraft(request.target.siteId, signal);
+      const document = parsePageDocument(value.document, managedBlockContracts, managedPageValidation(shared.styles, shared.componentLibrary));
       if (document.siteId !== request.target.siteId || document.pageId !== request.target.pageId || document.locale !== request.target.locale) throw new Error("履歴の対象が一致しません。");
-      return { document };
+      return { document, siteStyles: shared.styles };
     },
     assetResolver: {
       async resolveAssets({ siteId, references }, signal) {
@@ -239,9 +264,9 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project, o
         return `/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/cms?${query}`;
       },
       async readListCanvas(input, signal) {
-        const [raw, siteStyles] = await Promise.all([
+        const [raw, shared] = await Promise.all([
           api(`${base}/${encodeURIComponent(input.pageId)}/cms-list-data`, "GET", undefined, signal),
-          readDraftStyles(input.siteId, signal)
+          readSharedDraft(input.siteId, signal)
         ]);
         const value = record(raw), schema = parseCmsSchema(value.schema);
         if (schema.siteId !== input.siteId || !Array.isArray(value.items) || value.items.length > CMS_BINDING_ITEMS_MAX) throw new Error("CMS の項目が正しくありません。");
@@ -252,7 +277,7 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project, o
           const origins = new Map<string, string>();
           const images = new Map<string, CmsImageOrigin>();
           const projected = resolveCmsPageBindings(document, bindings, { schema, items }, {
-            blocks: managedBlockContracts, page: { siteStyles }, richText: cmsRichTextProjection({ released: false }),
+            blocks: managedBlockContracts, page: managedPageValidation(shared.styles, shared.componentLibrary), richText: cmsRichTextProjection({ released: false }),
             richTextText: cmsRichTextText({ released: false }),
             onRepeatedNode: (renderedId, templateId) => origins.set(renderedId, templateId),
             onBoundImage: (renderedId, origin) => images.set(renderedId, origin)
@@ -279,7 +304,8 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project, o
         const plan = record(await api(path + "/cms-preview-plan", "POST", body, signal));
         if (typeof plan.previewId !== "string" || !/^token_[a-f0-9]{32}$/u.test(plan.previewId)) throw new Error("プレビューを開始できません。");
         const value = record(await api(path + "/cms-preview", "POST", { ...body, previewId: plan.previewId }, signal));
-        const document = parsePageDocument(value.document, managedBlockContracts, { siteStyles: await readDraftStyles(input.target.siteId, signal) });
+        const shared = await readSharedDraft(input.target.siteId, signal);
+        const document = parsePageDocument(value.document, managedBlockContracts, managedPageValidation(shared.styles, shared.componentLibrary));
         if (document.siteId !== input.target.siteId || document.pageId !== input.target.pageId || document.locale !== input.target.locale) throw new Error("プレビューの対象が一致しません。");
         return document;
       }

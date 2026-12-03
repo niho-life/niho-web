@@ -1,8 +1,12 @@
 import type { SiteFrame, SiteStyles, SiteStylesSnapshot, SiteStylesVersion } from "../src/site-styles.js";
 import { parseSiteStylesWithFrame } from "../src/site-frame.js";
 import { bumpChangedComponentVersions } from "../src/component-model.js";
-import { parseComponentLibrary } from "../src/components.js";
+import { componentUsage, parseComponentLibrary } from "../src/components.js";
 import { managedBlockContracts } from "../src/managed-embed-block.js";
+import { parsePageDocument } from "../src/document.js";
+import { managedPageValidation } from "./managed-page-source.js";
+import { editionPageKey, readPublishedEdition } from "./managed-edition.js";
+import type { ComponentUsageEntry } from "../src/editor-types.js";
 import type { ComponentLibrary } from "../src/types.js";
 import { loadPublishedSiteManifest } from "./published-site-manifest.js";
 import { SiteStylesEditError, renameSiteStyle, type EditingSiteStyleKind, type EditingSiteStylesEditRequest,
@@ -209,7 +213,7 @@ function containsReference(value: unknown, styleKind: "token" | "textStyle", nam
   return Object.values(source).some((entry) => containsReference(entry, styleKind, name));
 }
 
-async function pageUsages(store: CmsStore, access: Access, styleKind: "token" | "textStyle", name: string, styles: SiteStyles) {
+async function pageUsages(store: CmsStore, access: Access, styleKind: "token" | "textStyle", name: string, styles: SiteStyles, components?: ComponentLibrary) {
   const scope = accessSql(access, "page", 2);
   const rows = await store.db.prepare(`SELECT DISTINCT page.site_id, page.page_id, page.locale, page.path,
       version.revision, version.document_json, version.document_key, version.document_digest
@@ -221,13 +225,83 @@ async function pageUsages(store: CmsStore, access: Access, styleKind: "token" | 
   if (!rows.success || !rows.results || rows.results.length > 10000) throw new Error("managed site style usage lookup failed");
   const usages = new Map<string, { readonly kind: "page"; readonly id: string; readonly locale: string; readonly path: string }>();
   for (const row of rows.results) {
-    const document = await readPageSource(store, row, styles);
+    const document = await readPageSource(store, row, styles, components);
     if (containsReference(document, styleKind, name)) {
       const key = `${row.page_id}\u0000${row.locale}`;
       usages.set(key, { kind: "page", id: row.page_id, locale: row.locale, path: row.path });
     }
   }
   return [...usages.values()];
+}
+
+type ComponentPageSource = PageSourceRow & { readonly title: string; readonly current_version: string; readonly bindings_json: string | null;
+  readonly draft: 0 | 1; readonly published: 0 | 1 };
+
+async function componentPageSources(store: CmsStore, siteId: string, edition: Awaited<ReturnType<typeof readPublishedEdition>>) {
+  const publishedPages = [...edition.pages.values()].map(({ pageId, locale, revision }) => [pageId, locale, revision]);
+  const pages = await store.db.prepare(`WITH published AS (
+      SELECT json_extract(value, '$[0]') AS page_id, json_extract(value, '$[1]') AS locale,
+        json_extract(value, '$[2]') AS revision FROM json_each(?2)
+    )
+    SELECT page.site_id, page.page_id, page.locale, page.title, page.current_version,
+      source.revision, source.document_json, source.document_key, source.document_digest, source.bindings_json,
+      source.revision = page.current_revision AS draft, COALESCE(source.revision = published.revision, 0) AS published
+    FROM managed_pages AS page LEFT JOIN published ON published.page_id = page.page_id AND published.locale = page.locale
+    JOIN managed_page_versions AS source
+      ON source.site_id = page.site_id AND source.page_id = page.page_id AND source.locale = page.locale
+      AND (source.revision = page.current_revision OR source.revision = published.revision)
+    WHERE page.site_id = ?1 ORDER BY page.page_id, page.locale, source.revision LIMIT 1001`)
+    .bind(siteId, JSON.stringify(publishedPages)).all<ComponentPageSource>();
+  if (!pages.success || !pages.results || pages.results.length > 1000) throw new Error("managed component usage lookup failed");
+  return pages.results;
+}
+
+/** 保存済みの下書きと公開中の頁を同じ行にまとめる。サイト全体を切り戻した場合も配信中の版を使う。 */
+export async function managedComponentUsage(store: CmsStore, siteId: string): Promise<ComponentUsageEntry[]> {
+  const snapshot = await readManagedSiteStyles(store, siteId);
+  if (!snapshot.draft.componentLibrary && !snapshot.published.componentLibrary) return [];
+  const edition = await readPublishedEdition(store, siteId);
+  const published = await siteStylesForPublication(store, siteId, snapshot.published, edition.siteStylesVersion);
+  const rows = await componentPageSources(store, siteId, edition), usage = new Map<string, ComponentUsageEntry>();
+  for (let start = 0; start < rows.length; start += 12) {
+    for (const entry of await Promise.all(rows.slice(start, start + 12).map(async (row): Promise<ComponentUsageEntry | undefined> => {
+      const counts = async ({ styles, componentLibrary }: SiteStylesVersion) => componentLibrary?.components.length
+        ? componentUsage(await readPageSource(store, row, styles, componentLibrary), componentLibrary) : {};
+      const components = row.draft ? await counts(snapshot.draft) : {};
+      const publishedComponents = row.published ? snapshot.draft.version === published.version && row.draft ? components : await counts(published) : {};
+      if (!Object.keys(components).length && !Object.keys(publishedComponents).length) return undefined;
+      const bindings = row.bindings_json ? JSON.parse(row.bindings_json) as { detail?: unknown } : undefined;
+      return { target: { siteId, pageId: row.page_id, locale: row.locale }, title: row.title,
+        role: bindings?.detail ? "template" : "page", components, publishedComponents };
+    }))) {
+      if (!entry) continue;
+      const key = editionPageKey(entry.target.pageId, entry.target.locale), previous = usage.get(key);
+      usage.set(key, previous ? { ...entry, components: { ...previous.components, ...entry.components },
+        publishedComponents: { ...previous.publishedComponents, ...entry.publishedComponents } } : entry);
+    }
+  }
+  return [...usage.values()];
+}
+
+async function validateComponentPages(store: CmsStore, siteId: string, state: StyleState, current: StyleVersion, styles: SiteStyles, componentLibrary: ComponentLibrary) {
+  if (!current.componentLibrary?.components.length && state.published_key === null) return null;
+  const edition = await readPublishedEdition(store, siteId);
+  const release = await readPointer(store, siteId, state.published_version, state.published_key, state.published_digest);
+  const published = await siteStylesForPublication(store, siteId, release, edition.siteStylesVersion);
+  const rows = await componentPageSources(store, siteId, edition);
+  for (let start = 0; start < rows.length; start += 12) {
+    await Promise.all(rows.slice(start, start + 12).map(async (row) => {
+      const previous = row.draft ? current : published;
+      if (!previous.componentLibrary?.components.length) return;
+      const document = await readPageSource(store, row, previous.styles, previous.componentLibrary);
+      if (!Object.keys(componentUsage(document, previous.componentLibrary)).length) return;
+      try { parsePageDocument(document, managedBlockContracts, managedPageValidation(styles, componentLibrary)); }
+      catch { throw new SiteStylesEditError("validation_failed", `「${row.title}」（${row.locale}）でこの部品を表示できなくなります。使用中の部品と個別設定を確認してください。`, "$.componentLibrary"); }
+    }));
+  }
+  // 共通版が保存されるまでに、検査した頁へ新しい配置が保存された場合は確定しない。
+  return { publicationVersion: edition.version, pages: JSON.stringify(rows.filter(({ draft }) => draft)
+    .map(({ page_id, locale, current_version }) => [page_id, locale, current_version])) };
 }
 
 const styleLabel = (kind: EditingSiteStyleKind) => kind === "token" ? "トークン" : "文字スタイル";
@@ -292,7 +366,7 @@ function applyEdits(current: StyleVersion, input: EditingSiteStylesEditRequest, 
     const normalized = bumpChangedComponentVersions({ ...componentLibrary, revision: previous?.revision ?? 1,
       components: componentLibrary.components.map((component) => ({ ...component, version: 1 })) }, previous);
     componentLibrary = JSON.stringify(normalized) === JSON.stringify(previous) ? previous
-      : { ...normalized, revision: (previous?.revision ?? 0) + 1 };
+      : { ...normalized, revision: (previous?.revision ?? 1) + 1 };
   }
   return { styles, componentLibrary, changed: JSON.stringify(styles) !== JSON.stringify(current.styles) || componentLibrary !== previous };
 }
@@ -354,7 +428,7 @@ export function managedSiteStylesAdapter(store: CmsStore, projectId: string): Ed
       if (state.draft_version !== input.expectedVersion) return { status: "conflict" };
       const current = await readVersion(store, siteId, state.draft_version, state.draft_key, state.draft_digest);
       for (const edit of input.edits) if (edit.type === "delete" || edit.type === "rename") {
-        const usages = await pageUsages(store, access, edit.styleKind, edit.type === "delete" ? edit.name : edit.from, current.styles);
+        const usages = await pageUsages(store, access, edit.styleKind, edit.type === "delete" ? edit.name : edit.from, current.styles, current.componentLibrary);
         if (usages.length) return { status: "referenced", usages };
       }
       const applied = applyEdits(current, input, siteId);
@@ -366,15 +440,23 @@ export function managedSiteStylesAdapter(store: CmsStore, projectId: string): Ed
       }
       const styles = parseSiteStylesWithFrame(applied.styles);
       const { componentLibrary } = applied;
+      const expected = componentLibrary && componentLibrary !== current.componentLibrary
+        ? await validateComponentPages(store, siteId, state, current, styles, componentLibrary) : null;
       const object = await putManagedSiteStyles(store, siteId, styles, new Set(current.parts?.values() ?? []), componentLibrary);
       if (state.retained_bytes + object.bytes > MAX_RETAINED_STYLE_BYTES)
         throw new SiteStylesEditError("quota_exceeded", `共通スタイルの保存の容量が上限の ${MAX_RETAINED_STYLE_BYTES / 1024 / 1024} MiB を超えます。`);
-      const scope = accessSql(access, "managed_site_styles", 8);
+      const scope = accessSql(access, "managed_site_styles", 10);
       const result = await store.db.prepare(`UPDATE managed_site_styles
         SET draft_version = ?1, draft_key = ?2, draft_digest = ?3, retained_bytes = retained_bytes + ?4,
             updated_at = unixepoch(), updated_by_subject = ?5
-        WHERE site_id = ?6 AND draft_version = ?7 AND retained_bytes + ?4 <= ${MAX_RETAINED_STYLE_BYTES} AND ${scope.sql}`)
-        .bind(object.version, object.key, object.digest, object.bytes, actor.subject, siteId, input.expectedVersion, ...scope.values).all();
+        WHERE site_id = ?6 AND draft_version = ?7 AND retained_bytes + ?4 <= ${MAX_RETAINED_STYLE_BYTES} AND ${scope.sql}
+          AND (?9 IS NULL OR (SELECT version FROM managed_site_publication_state WHERE site_id = ?6) = ?9)
+          AND (?8 IS NULL OR (SELECT count(*) FROM managed_pages WHERE site_id = ?6) =
+            (SELECT count(*) FROM json_each(?8) AS expected JOIN managed_pages AS page ON page.site_id = ?6
+              AND page.page_id = json_extract(expected.value, '$[0]') AND page.locale = json_extract(expected.value, '$[1]')
+              AND page.current_version = json_extract(expected.value, '$[2]')))`)
+        .bind(object.version, object.key, object.digest, object.bytes, actor.subject, siteId, input.expectedVersion, expected?.pages ?? null,
+          expected?.publicationVersion ?? null, ...scope.values).all();
       if (!result.success) throw new Error("managed site style update failed");
       if (result.meta?.changes !== 1) return { status: "conflict" };
       return { status: "saved", version: object.version, styles, ...(componentLibrary ? { componentLibrary } : {}) };

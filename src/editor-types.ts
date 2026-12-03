@@ -164,6 +164,8 @@ export type ComponentUsageEntry = {
   reach?: number;
   /** 部品 ID ごとのインスタンス数（入れ子の部品経由を含む）。 */
   components: Readonly<Record<string, number>>;
+  /** 保存済み下書きとは独立した、現在の公開版での配置数。 */
+  publishedComponents?: Readonly<Record<string, number>>;
 };
 /** 保存はページの下書きと同じく、expectedVersion の比較・revision の採番・競合の変換をホストが原子的に行う。 */
 export interface EditorComponentAdapter {
@@ -172,7 +174,7 @@ export interface EditorComponentAdapter {
   readLibrary(siteId: string, signal: AbortSignal): Promise<ComponentLibrarySnapshot>;
   /** trigger は自動保存のときだけ "autosave"（saveDraft と同じ）。 */
   saveLibrary(request: { siteId: string; library: ComponentLibrary; expectedVersion: string; trigger?: "autosave" }, signal: AbortSignal): Promise<EditorSaveResult>;
-  /** 保存済みの下書きを対象にした使用状況。 */
+  /** 保存済みの下書きと、分かる場合は現在の公開版の使用状況。 */
   listUsage(siteId: string, signal: AbortSignal): Promise<readonly ComponentUsageEntry[]>;
 }
 export type EditorPageChange =
