@@ -142,8 +142,9 @@ export async function managedLivePreviewRequest(input: {
   let allowed = false;
   try {
     state = await db.prepare("SELECT managed.slug, managed.site_id, preview.version, preview.enabled " +
-      "FROM managed_sites AS managed LEFT JOIN managed_live_previews AS preview ON preview.site_id = managed.site_id " +
-      "WHERE managed.slug = ?1 LIMIT 1").bind(slug).first<LivePreviewState>();
+      "FROM managed_sites AS managed JOIN sites AS site ON site.id = managed.site_id JOIN projects AS project ON project.id = site.project_id " +
+      "LEFT JOIN managed_live_previews AS preview ON preview.site_id = managed.site_id " +
+      "WHERE managed.slug = ?1 AND project.archived_at IS NULL LIMIT 1").bind(slug).first<LivePreviewState>();
     if (state) allowed = await rateLimit(db, state.site_id, request);
   } catch {
     return livePreviewNotFound();

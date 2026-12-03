@@ -1650,6 +1650,60 @@ testWithD1("managed project creation accepts D1 change counts that include trigg
   assert.equal(h.sqlite.prepare("SELECT count(*) AS count FROM managed_sites").get().count, 1);
 });
 
+testWithD1("Project archive hides the directory entry, blocks editing and public hosts, and restores prior access", async (t) => {
+  const h = await fixture(t, { cms: true });
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", {
+    title: "Archive fixture", slug: "archive-fixture", locale: "ja"
+  }), 201);
+  const operations = `/api/edit/v1/sites/${site.siteId}/operations/`;
+  const catalog = `/api/projects/${site.projectId}/sites/${site.siteId}/editor/catalog`;
+  const discovery = `/api/edit/v1/sites/${site.siteId}/capabilities`;
+  const pending = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200);
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "POST", operations + "site.publish", { expectedVersion: pending.version })).status, 200);
+
+  h.sqlite.prepare(`INSERT INTO studio_cli_grants (client_id, project_id, site_id, capability, delegated_by_subject)
+    VALUES (?, ?, ?, 'pages.read', ?)`).run(SERVICE_CLIENT, site.projectId, site.siteId, OWNER);
+  h.sqlite.prepare(`INSERT INTO managed_site_hosts (hostname, path_prefix, site_id, enabled)
+    VALUES ('disabled.example.test', '', ?, 0), ('custom.example.test', '', ?, 1)`).run(site.siteId, site.siteId);
+
+  const cli = () => h.send(MANAGEMENT_ORIGIN, "GET", discovery, undefined, { cli: true, service: true, token: h.serviceToken });
+  const publicPage = (url) => publishedSiteRequest(new Request(url), h.env);
+  const listed = async () => {
+    const directory = await body(await h.send(MANAGEMENT_ORIGIN, "GET", "/api/projects"), 200);
+    return directory.entries.some(({ project }) => project.id === site.projectId);
+  };
+  const shared = `${PUBLIC_ORIGIN}/s/archive-fixture/`;
+  const custom = "https://custom.example.test/";
+  const disabled = "https://disabled.example.test/";
+  const initial = await publicPage(shared);
+  assert.equal(initial.status, 200);
+  const etag = initial.headers.get("ETag");
+  assert.equal((await publicPage(custom)).status, 200);
+  assert.equal((await cli()).status, 200);
+  assert.equal(await listed(), true);
+
+  h.sqlite.prepare("UPDATE projects SET archived_at = unixepoch() WHERE id = ?").run(site.projectId);
+
+  assert.equal(await listed(), false);
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "GET", catalog)).status, 404);
+  assert.equal((await cli()).status, 404);
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "POST", operations + "site.publish", { expectedVersion: pending.version })).status, 404);
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "GET", site.editorPath)).status, 404);
+  assert.equal((await publicPage(shared)).status, 404);
+  assert.equal((await publicPage(custom)).status, 404);
+
+  h.sqlite.prepare("UPDATE projects SET archived_at = NULL WHERE id = ?").run(site.projectId);
+
+  assert.equal(await listed(), true);
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "GET", catalog)).status, 200);
+  assert.equal((await cli()).status, 200);
+  const restored = await publicPage(shared);
+  assert.equal(restored.status, 200);
+  assert.equal(restored.headers.get("ETag"), etag);
+  assert.equal((await publicPage(custom)).status, 200);
+  assert.equal((await publicPage(disabled)).status, 404);
+});
+
 testWithD1("Studio-native site stores page sources in R2 for GUI, CAS, history and public rendering", async (t) => {
   const h = await fixture(t);
   const created = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Fixture site", slug: "fixture-site", locale: "ja" }), 201);
@@ -2370,7 +2424,8 @@ testWithD1("Static publication serves immutable HTML and applies noindex to the 
   queries.length = 0;
   const secondCachedDelivery = await publishedSiteRequest(new Request(previewUrl), h.env);
   assert.equal(secondCachedDelivery.status, 200);
-  assert.equal(queries.length, 0);
+  assert.equal(queries.length, 1);
+  assert.match(queries[0], /project\.archived_at IS NULL/u);
   assert.equal(objectReads.filter((key) => key === state.manifest_key).length, 1);
   h.env.DB = originalDb;
   h.env.CMS_OBJECTS.get = originalGet;

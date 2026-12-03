@@ -30,7 +30,7 @@ test("Studio Worker routes publication history and rollback operations to the v1
     DB: { prepare(query) {
       return { bind(...values) { this.values = values; return this; },
         async first() {
-          if (query.includes("SELECT s.project_id FROM sites AS s JOIN managed_sites AS ms")) return { project_id: "project-fixture" };
+          if (query.includes("SELECT s.project_id, p.archived_at")) return { project_id: "project-fixture", archived_at: null };
           if (query.includes("FROM project_members AS member")) return { slug: "publication-fixture", public_domain: null, site_name: "Publication fixture" };
           return null;
         },

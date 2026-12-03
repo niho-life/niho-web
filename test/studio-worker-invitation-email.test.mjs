@@ -39,7 +39,11 @@ function fixture(t, send) {
       prepare(sql) {
         return {
           sql,
-          bind(...values) { this.values = values; return this; }
+          bind(...values) { this.values = values; return this; },
+          async first() {
+            assert.match(sql, /SELECT 1 AS archived FROM projects/u);
+            return null;
+          }
         };
       },
       async batch(batchStatements) {

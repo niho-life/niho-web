@@ -723,7 +723,6 @@ const NOINDEX_DISCOVERY_ETAGS: Readonly<Record<string, string>> = {
 };
 type Lookup<T> = Map<string, { readonly value: T; readonly expiresAt: number }>;
 type PublicationLookups = {
-  readonly hosts: Lookup<readonly HostRow[]>;
   readonly pointers: Lookup<string | null>;
   readonly manifests: Map<string, PublishedSiteManifest>;
 };
@@ -732,7 +731,7 @@ const lookupsByDatabase = new WeakMap<PublicDatabase, PublicationLookups>();
 function publicationLookups(db: PublicDatabase): PublicationLookups {
   let lookups = lookupsByDatabase.get(db);
   if (!lookups) {
-    lookups = { hosts: new Map(), pointers: new Map(), manifests: new Map() };
+    lookups = { pointers: new Map(), manifests: new Map() };
     lookupsByDatabase.set(db, lookups);
   }
   return lookups;
@@ -753,26 +752,25 @@ function rememberLookup<T>(entries: Lookup<T>, key: string, value: T, startedAt:
   entries.set(key, { value, expiresAt: startedAt + LOOKUP_TTL_MS });
 }
 
-async function publicHosts(db: PublicDatabase, entries: Lookup<readonly HostRow[]>, hostname: string, refresh = false): Promise<readonly HostRow[]> {
-  const cached = refresh ? undefined : cachedLookup(entries, hostname);
-  if (cached !== undefined) return cached;
-  const startedAt = Date.now();
+async function publicHosts(db: PublicDatabase, hostname: string): Promise<readonly HostRow[]> {
+  // Project のアーカイブと復元を、公開 HTML の cache を読む前に毎回確認する。
   // 主 host でない host（独自ドメインを持つサイトの共有 origin の写しなど）は、検索に出さない。canonical は主 host を指す。
   const result = await db.prepare(`SELECT host.site_id, host.path_prefix, CASE WHEN host.is_primary = 1 THEN host.noindex ELSE 1 END AS noindex, site.slug
     FROM managed_site_hosts AS host
     JOIN managed_sites AS site ON site.site_id = host.site_id
-    WHERE host.hostname = ?1 AND host.enabled = 1 ORDER BY length(host.path_prefix) DESC LIMIT 100`).bind(hostname).all<HostRow>();
+    JOIN sites AS registry ON registry.id = host.site_id
+    JOIN projects AS project ON project.id = registry.project_id
+    WHERE host.hostname = ?1 AND host.enabled = 1 AND project.archived_at IS NULL
+    ORDER BY length(host.path_prefix) DESC LIMIT 100`).bind(hostname).all<HostRow>();
   if (!result.success) throw new Error("managed site host query failed");
-  const hosts = result.results ?? [];
-  rememberLookup(entries, hostname, hosts, startedAt);
-  return hosts;
+  return result.results ?? [];
 }
 
-/** Resolve a registered host through the same short-lived lookup cache as public delivery. */
-export async function resolvePublishedSiteHost(request: Request, db: PublicDatabase, refresh = false): Promise<PublishedSiteHost | null> {
+/** Resolve an active host using the same registration query as public delivery. */
+export async function resolvePublishedSiteHost(request: Request, db: PublicDatabase): Promise<PublishedSiteHost | null> {
   const url = new URL(request.url), hostname = url.hostname.toLowerCase();
   if (!hostname || hostname.length > 253 || /[^a-z0-9.-]/u.test(hostname)) return null;
-  const hosts = await publicHosts(db, publicationLookups(db).hosts, hostname, refresh);
+  const hosts = await publicHosts(db, hostname);
   for (const host of hosts) {
     const resolved = resolveSitePath(url.pathname, host.path_prefix);
     if (resolved) return { ...host, ...resolved };
@@ -1140,7 +1138,7 @@ export async function publishedSiteRequest(request: Request, env: PublicEnv, con
     const hostname = url.hostname.toLowerCase();
     if (!hostname || hostname.length > 253 || /[^a-z0-9.-]/u.test(hostname)) return notFound(configuredPreview);
     try {
-      hosts = await publicHosts(env.DB, lookups.hosts, hostname, bypassCache);
+      hosts = await publicHosts(env.DB, hostname);
     } catch (error) {
       if (configuredPreview) return unavailable(true);
       throw error;
