@@ -1687,7 +1687,7 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
       }
 
       let body: Record<string, unknown> | null;
-      try { body = await readBody(request, 64 * 1024); } catch { return fail("invalid_request", 400); }
+      try { body = await readBody(request, 128 * 1024); } catch { return fail("invalid_request", 400); }
       if (!body || !validVersion(body.expectedVersion)) return fail("invalid_request", 400);
       let input: EditingSitePublishInput;
       if (body.scope === "selection") {
