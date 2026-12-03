@@ -869,6 +869,19 @@ testWithD1("native pages render shared reservation and heading components in Jap
   assert.match(await publicHtml("/"), /#aa5522/u);
   assert.match(await publicHtml("/en"), /#aa5522/u);
   assert.doesNotMatch(await publicHtml("/other"), /他のページの未公開文/u);
+
+  for (const { pageId, locale } of targets) {
+    const current = await body(await cli("GET", `pages.read/${pageId}?locale=${locale}`), 200);
+    current.document.body = current.document.body.filter(({ id }) => id !== "reserve-cta");
+    await body(await cli("PUT", `pages.save/${pageId}?locale=${locale}`, { expectedVersion: current.version, document: current.document }), 200);
+  }
+  await select(targets, []);
+  const currentStyles = await body(await cli("GET", "site.styles.read"), 200);
+  await edit(currentStyles.draft.version, removedDefinition);
+  const oldRevision = { id: `rev-${ja.revision}` };
+  assert.deepEqual(await body(await browser("POST", "/home/history-read", oldRevision), 422), { error: "revision_unavailable" });
+  assert.deepEqual(await body(await cli("POST", "pages.history-read/home?locale=ja", oldRevision), 404), { error: "not_found" });
+  assert.match(await publicHtml("/"), /貸切スペース/u);
 });
 
 test("published pages prioritize the first image in main and keep the shared header images eager", () => {

@@ -10,7 +10,7 @@ import { cmsRichTextProjection, cmsRichTextText } from "./managed-cms-rich-text.
 import { sameTarget } from "../src/editor-model.js";
 import { createProjectEditorAdapter } from "../src/project-editor-adapter.js";
 import { createEditingApiSiteSettingsFacade, createPageEditingApiClient, supportsPageNodeNames } from "../src/editing-client.js";
-import { createBrowserRecoveryStore, parseRevisionPage } from "../src/history.js";
+import { createBrowserRecoveryStore, parseRevisionPage, UnavailableRevisionError } from "../src/history.js";
 import { siteFontFaceCss } from "../src/site-fonts.js";
 import { siteFramePageCss } from "../src/site-frame.js";
 import type { SiteStyles, SiteStylesVersion } from "../src/site-styles.js";
@@ -237,7 +237,10 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project, o
     },
     async readRevision(request, signal) {
       if (request.target.siteId !== project.site.id) throw new Error("プロジェクト外の履歴は参照できません。");
-      const value = record(await api(`${base}/${encodeURIComponent(request.target.pageId)}/history-read`, "POST", { id: request.id }, signal));
+      const value = record(await api(`${base}/${encodeURIComponent(request.target.pageId)}/history-read`, "POST", { id: request.id }, signal).catch((error) => {
+        if (error instanceof ManagedApiError && error.code === "revision_unavailable") throw new UnavailableRevisionError();
+        throw error;
+      }));
       const shared = await readSharedDraft(request.target.siteId, signal);
       const document = parsePageDocument(value.document, managedBlockContracts, managedPageValidation(shared.styles, shared.componentLibrary));
       if (document.siteId !== request.target.siteId || document.pageId !== request.target.pageId || document.locale !== request.target.locale) throw new Error("履歴の対象が一致しません。");

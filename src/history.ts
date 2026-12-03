@@ -2,6 +2,11 @@ import type { EditorTarget } from "./editor-types.js";
 import type { CmsPageBindingsDocument } from "./cms-page-bindings.js";
 import type { ComponentLibrary, ComponentNode, DesignToken, ElementNode, InstanceNode, NodeStyle, RichTextStylePart, PageDocument, PageImage, PageNode } from "./types.js";
 
+/** 履歴は残っているが、現在の設定では表示できない。 */
+export class UnavailableRevisionError extends Error {
+  constructor() { super("今の共通スタイルや共通部品の設定と合わないため、この版を開けません。"); }
+}
+
 /** 人が読む差分。path は日本語の箇所名、before / after は表示用の文字列。 */
 export type DocumentChange = { path: string; before: string; after: string };
 const none = "（なし）", maxValue = 200;

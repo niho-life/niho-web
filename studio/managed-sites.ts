@@ -651,7 +651,7 @@ async function pageRevisionHistory(db: ManagedD1, row: ManagedPageRow, cursor?: 
     id: `rev-${entry.revision}`, revision: entry.revision,
     kind: entry.kind === "restore" ? "rollback" as const : entry.published_at === null ? "draft" as const : "publish" as const,
     createdAt: new Date((entry.published_at ?? entry.created_at) * 1000).toISOString(), actor: "スタッフ",
-    label: `版 ${entry.revision}`, snapshotAvailable: true
+    label: `版 ${entry.revision}`
   }));
   const hasMore = (result.results?.length ?? 0) > 50;
   const next = hasMore && entries.length ? `rev-${entries.at(-1)!.revision}` : undefined;
@@ -666,8 +666,12 @@ async function pageRevision(db: ManagedD1, row: ManagedPageRow, id: string, stor
     .bind(row.site_id, row.page_id, row.locale, Number(match[1])).first<PageSourceRow>();
   if (!version) return null;
   const shared = sharedVersion ?? (store ? (await readManagedSiteStyles(store, row.site_id)).draft : undefined);
-  const document = await readPageSource(store, version, shared?.styles, shared?.componentLibrary);
-  return { document };
+  try {
+    return { document: await readPageSource(store, version, shared?.styles, shared?.componentLibrary) };
+  } catch (error) {
+    if (error instanceof DocumentValidationError) return { status: "incompatible" } as const;
+    throw error;
+  }
 }
 
 /** 保存したページにある埋め込みの種類だけを解決する。接続 URL は編集画面へ返さない。 */
@@ -1075,7 +1079,8 @@ export function managedPageEditingApi(request: Request, store: CmsStore, project
     },
     async readPageHistoryRevision(_editingActor, target, id) {
       const row = await load(target);
-      return row ? pageRevision(db, row, id, store, await draftShared()) : null;
+      const history = row ? await pageRevision(db, row, id, store, await draftShared()) : null;
+      return history && "document" in history ? history : null;
     },
     async readPageCatalog() {
       const catalog = await pageCatalog(db, siteId);
@@ -2622,6 +2627,7 @@ export async function managedEditorOperation(
     const body = await readJson(request, actor, 8 * 1024);
     if (!body || !exactKeys(body, ["id"]) || typeof body.id !== "string") return json({ error: "invalid_request" }, 400);
     const history = await pageRevision(db, row, body.id, store);
+    if (history && "status" in history) return json({ error: "revision_unavailable" }, 422);
     return history ? json(history) : json({ error: "not_found" }, 404);
   }
   const listData = match[2] === "/cms-list-data";

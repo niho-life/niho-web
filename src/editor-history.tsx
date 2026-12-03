@@ -9,7 +9,7 @@ import { parseCmsPageBindings, type CmsPageBindingsDocument } from "./cms-page-b
 import { Dialog } from "./editor-dialog.js";
 import { fingerprint, sameTarget } from "./editor-model.js";
 import { Icon } from "./editor-pages.js";
-import { diffDocuments, parseRevisionEntry, parseRevisionPage, RecoveryTooLargeError, type DocumentChange, type EditorRecoveryStore, type EditorRevisionEntry, type EditorRevisionKind, type EditorRevisionOperationSummary, type EditorRevisionOperationType } from "./history.js";
+import { diffDocuments, parseRevisionEntry, parseRevisionPage, RecoveryTooLargeError, UnavailableRevisionError, type DocumentChange, type EditorRecoveryStore, type EditorRevisionEntry, type EditorRevisionKind, type EditorRevisionOperationSummary, type EditorRevisionOperationType } from "./history.js";
 import type { EditorAdapter, EditorBlockRegistry, EditorReleaseAffected, EditorSnapshot, EditorTarget } from "./editor-types.js";
 import type { ComponentLibrary, PageDocument } from "./types.js";
 import { parseSitePresentation } from "./presentation.js";
@@ -411,7 +411,9 @@ export function useVersionHistory({ adapter, blocks, components, target, version
       if (!sameTarget(document, requested)) throw new Error("target mismatch");
       const presentation = result.presentation === undefined ? undefined : parseSitePresentation(result.presentation, document, blocks);
       setViewing({ entry, document, ...(presentation ? { presentation } : {}) });
-    }).catch(() => { if (!controller.signal.aborted) latest.current.report("この版を読み込めませんでした。"); })
+    }).catch((error) => {
+      if (!controller.signal.aborted) latest.current.report(error instanceof UnavailableRevisionError ? error.message : "この版を読み込めませんでした。");
+    })
       .finally(() => { untrack(controller); if (readController.current === controller) { readController.current = null; setReading(null); } });
   }
   function createSnapshot() {
