@@ -31,6 +31,29 @@ Studio Worker の配備、D1 migration、secret、切り戻しの手順です。
 
 HTTPS origin は末尾に `/` を付けずに指定します。公開ページはリダイレクト後の URL のパスを指定します。shell のトレースを無効にし、`npm run studio:release -- --target studio` を実行します。Studio が既定の配備先で、`npm run studio:release` と `studio:deploy` も同じ処理を実行します。
 
+## Google アカウント切替
+
+Studio のログアウト後に Google のアカウント選択画面を出すには、Cloudflare Access から Google への認証リクエストに `prompt=select_account` が必要です。Studio のログアウトは Access のセッションを終了します。Google に残っているブラウザーのセッションは、Google がアカウント選択画面で使います。 [Cloudflare のセッション管理](https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/session-management/#log-out-as-a-user) [Google の認証パラメータ](https://developers.google.com/identity/openid-connect/reference)
+
+### Preview での設定と受入
+
+1. Access の対象アプリで許可しているログイン方法と、それを参照するポリシーを非公開の運用記録に控えます。新しい ID プロバイダーは、全 ID プロバイダーを許可するアプリにも表示されます。対象アプリを事前に確認し、意図せず他アプリに追加される構成なら、隔離した環境で先に検証します。
+2. 個人の Google アカウントも対象にする場合は、Google OAuth の Web クライアントと Cloudflare Access の汎用 OIDC を Preview で試します。Google に登録するコールバックは Access チームの `/cdn-cgi/access/callback` です。汎用 OIDC に Google の discovery document の認証・token・JWKS URL、`openid email profile`、PKCE を設定します。Auth URL の固定クエリに `prompt=select_account` を設定し、実際の認証リクエストに残ることを確認します。OAuth クライアントの秘密値は承認済みの秘密管理から設定します。 [Cloudflare の汎用 OIDC](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/generic-oidc/)
+3. Preview のログイン方法に追加し、従来の Google とメールコードも使える状態にします。Preview の `STUDIO_ORIGIN` と `STUDIO_ACCESS_ISSUER` を環境に設定した状態で、次のコマンドを実行します。ログインリンクに `prompt=select_account` が1つだけあり、`login_hint` が無いことを確認します。URL や OAuth state は出力しません。
+
+   ```sh
+   node scripts/check-studio-google-login.mjs
+   ```
+
+4. 同じメールで従来の Google と新しいログイン方法を試し、Access の利用者 ID と Studio のプロジェクト・役割が一致することを確認します。別アカウントに前のアカウントの権限が引き継がれないことも確認します。招待の承諾は従来どおり確認済みのメールと照合します。
+5. 同じ Chrome プロファイルで A からログアウトし、Google から B を選びます。招待途中での切替も試し、保持期限内なら元の招待へ戻れることを確認します。Google に到達する前に前の ID に戻る場合は Access セッションを調べます。Google 側の選択設定で解決できるのは、Google の認証に到達した場合です。
+
+### 切替と切戻し
+
+Preview の受入が済んだら、対象の本番 Access アプリだけで Google の割り当てを切り替えます。画面上の Google は1つにし、メールコードも使える状態にします。従来の Google プロバイダーは切戻し用に保管します。本番の環境値で同じコマンドを実行し、Google ボタン1件に対して選択指定1件であることを確かめます。
+
+Cloudflare が固定クエリを保持しない、アカウント選択が効かない、または既存の権限や招待へ戻れない場合は、Access アプリの ID プロバイダーの割り当てを直前の記録へ戻します。切戻し後は、従来の Google とメールコードでログインし、既存のプロジェクトを開けることを確認します。
+
 ## 招待メール
 
 Studio Worker は Cloudflare Email Service の `EMAIL` binding で `no-reply@studio-mail.niho.life` から招待メールを送ります。release が送信元をこのアドレスに制限した binding を設定します。利用前に Email Sending で `studio-mail.niho.life` を送信元 subdomain として有効化してください（[domain 設定](https://developers.cloudflare.com/email-service/configuration/domains/)）。Cloudflare Workers Free ではアカウント内で確認済みの宛先だけへ送信でき、任意の招待先へ送るには Workers Paid plan が必要です（[送信条件](https://developers.cloudflare.com/email-service/)）。
