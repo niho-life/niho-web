@@ -159,6 +159,8 @@ Studio-native の CMS 詳細テンプレートで団体または人物の紹介�
 
 Studio 内サイトの公開の入口は2つです。GUI の右上の「公開」と `publish --selection` は、ページと言語・共通変更を選んで公開します。選択を省略した `publish` は、サイトの未公開の変更（ページの本文・URL・公開範囲、共通スタイル、SEO・公開許可、転送、ドメインに合わせた HTML）をまとめて公開します。CMS の項目は `cms-publish`（GUI の CMS の画面の「公開」）で項目ごとに公開し、サイトの公開には含めません。共通変更を選ぶと公開中の他ページにも反映し、そのページ自身の下書きは選択に従って扱います。
 
+`publish`・`cms-publish`・`rollback` の成功結果は `result.publicationTarget` に Site 名（`siteName`）と公開 URL の基点（`publicBaseUrl`）を返します。共有 host では `/s/<slug>` まで含むので、同じ名前の Site を区別できます。旧版の Worker や既存の CMS 受領記録では省略される場合があります。
+
 ```sh
 niho-edit --studio --origin https://studio.example --site site-id changes
 niho-edit --studio --origin https://studio.example --site site-id publish

@@ -24,7 +24,7 @@ import { cmsId, cmsItemKey } from "../src/cms-v2-schema.js";
 import type { CmsItemRevision, CmsReleaseSnapshot } from "../src/cms-v2.js";
 import { isEditingApiVersion } from "../src/editing-client.js";
 import { createPageEditingApi, type EditingActor, type EditingCapability, type EditingLivePreviewHostAdapter, type EditingPageTarget,
-  type EditingPageRestoreResult, type EditingPublicationChanges, type EditingSitePublicationHistory, type EditingSitePublicationRollbackResult,
+  type EditingPageRestoreResult, type EditingPublicationChanges, type EditingPublicationTarget, type EditingSitePublicationHistory, type EditingSitePublicationRollbackResult,
   type EditingSitePublicationPreviewResult, type EditingSitePublishInput, type EditingSitePublishResult } from "../src/editing-api.js";
 import type { EditingPageApplied } from "../src/editing-page-operations.js";
 import { normalizePageChange, pageChangeProblems } from "../src/editor-model.js";
@@ -1664,6 +1664,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
     : await resolvePublicationBase(db, siteId, { publicOrigin,
       mode: migrationScope ? { kind: "migration", projectId } : domainChanged ? { kind: "hosts" } : { kind: "live", published: live } });
   if (!publicationBase) return { status: "conflict" };
+  const publicationTarget = { siteName: edition.siteName, publicBaseUrl: publicationBase.url };
   const base = preview ? { origin: preview.origin, url: preview.origin + previewPrefix!, prefix: previewPrefix! } : publicationBase;
   if (migrationScope) {
     try {
@@ -1699,7 +1700,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
     const page = edition.pages.find((candidate) => candidate.page_id + "\u0000" + candidate.locale === key);
     const route = edition.manifest!.routes.find((candidate) => candidate.pageId + "\u0000" + candidate.locale === key);
     return page?.published_revision !== null && page?.published_revision !== undefined && route?.sourceRevision === page.published_revision;
-  })) return { status: "released", urls: [], elapsedMs: Date.now() - startedAt, warnings: [] };
+  })) return { status: "released", urls: [], elapsedMs: Date.now() - startedAt, warnings: [], publicationTarget };
   // 失敗を返す URL は、公開版・検証 host の基点か、host 設定から作ったホームの URL。
   const baseUrl = migrationScope || !domainChanged && live.publicBaseUrl ? base.url : base.url + "/";
   const prefix = base.prefix;
@@ -1909,7 +1910,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
 
   const urls = prepared.changedPaths.map((path) => base.origin + prefix + path);
   const warnings = boundedManagedSeoWarnings([...prepared.warnings, ...publishedMetadataWarnings(prepared.routes, prepared.changedPaths, prepared.redirectedPaths)]);
-  return { status: "released", urls, elapsedMs: Date.now() - startedAt, warnings };
+  return { status: "released", urls, elapsedMs: Date.now() - startedAt, warnings, publicationTarget };
 }
 
 /**
@@ -1924,7 +1925,7 @@ function cmsReleaseStorage(store: CmsStore, site: Site, releases: readonly CmsRe
 
 /** CMS の公開の結果。保存先の障害は例外で返す。 */
 export type CmsReleasePublication =
-  | { readonly status: "published"; readonly urls: readonly string[] }
+  | { readonly status: "published"; readonly urls: readonly string[]; readonly publicationTarget?: EditingPublicationTarget }
   /** 公開版・CMS の state・確認トークン・権限のどれかが、読んだときから変わった。何も変えていない。 */
   | { readonly status: "conflict" }
   | { readonly status: "quota_exceeded" }
@@ -1980,9 +1981,16 @@ export async function publishCmsRelease(store: CmsStore, site: Site, releases: r
   if (!state || options.expectedEdition !== undefined && state.version !== options.expectedEdition) return { status: "conflict" };
   const published = options.edition && options.edition.version === state.version && options.edition.manifestKey === state.manifest_key
     ? options.edition : await readPublishedEdition(store, siteId, { version: state.version, manifestKey: state.manifest_key });
+  // CMS の公開は、今の公開版の基点に出す。
+  const base = await resolvePublicationBase(db, siteId, { mode: { kind: "live", published }, publicOrigin: store.publicOrigin ?? null });
+  if (!base) throw new Error("managed public origin unavailable");
+  const publicationTarget = records.operation === "cms.publish-now"
+    ? { siteName: state.site_name, publicBaseUrl: base.url } : undefined;
+  const { receipt } = records;
   const storage = await cmsReleaseStorage(store, site, releases, published.cmsReleases);
   // 上限を超えるときは、公開物も release も保存しない。
-  const cmsCommit = store.releaseCommit(site, releases, { ...records, storedBytes: records.storedBytes + storage.bytes });
+  const cmsCommit = store.releaseCommit(site, releases, { ...records, storedBytes: records.storedBytes + storage.bytes,
+    ...(publicationTarget && receipt ? { receipt: { ...receipt, result: { ...receipt.result, publicationTarget } } } : {}) });
   if (!cmsCommit) return { status: "quota_exceeded" };
   const manifest = published.manifest;
   const pageResult = await db.prepare(`SELECT mp.page_id, mp.locale, mp.title, mp.published_revision, mp.published_publication_id
@@ -1990,9 +1998,6 @@ export async function publishCmsRelease(store: CmsStore, site: Site, releases: r
     WHERE mp.site_id = ?1 AND s.project_id = ?2 ORDER BY mp.path, mp.locale LIMIT 500`).bind(siteId, site.projectId).all<ManagedCmsBoundPage>();
   if (!pageResult.success || !pageResult.results) throw new Error("managed published page lookup failed");
 
-  // CMS の公開は、今の公開版の基点に出す。
-  const base = await resolvePublicationBase(db, siteId, { mode: { kind: "live", published }, publicOrigin: store.publicOrigin ?? null });
-  if (!base) throw new Error("managed public origin unavailable");
   const prefix = base.prefix;
   const styleSnapshot = await readManagedSiteStyles(store, siteId);
   const { styles, version: siteStylesVersion } = await siteStylesForPublication(store, siteId, styleSnapshot.published, published.siteStylesVersion);
@@ -2105,7 +2110,7 @@ export async function publishCmsRelease(store: CmsStore, site: Site, releases: r
   const { committed, results } = await commitPublication(store, commit);
   // pointer と CMS の state は、同じ条件でそろって切り替わる。pointer が動かなければ、何も変えていない。
   if (!committed || !changed(results[commit.after])) return { status: "conflict" };
-  return { status: "published", urls: prepared.changedPaths.map((path) => base.origin + prefix + path) };
+  return { status: "published", urls: prepared.changedPaths.map((path) => base.origin + prefix + path), ...(publicationTarget ? { publicationTarget } : {}) };
 }
 
 type ManagedPageChange = Exclude<EditorPageChange, { action: "duplicate" }>;
@@ -2353,12 +2358,12 @@ async function rollbackManagedSitePublicationNow(store: CmsStore, actor: Managed
   projectId: string, siteId: string, input: { readonly expectedVersion: string; readonly releaseId: string }): Promise<EditingSitePublicationRollbackResult> {
   if (!MANIFEST_VERSION.test(input.releaseId)) return { status: "not_found" };
   const { db, bucket } = store;
-  const state = await db.prepare(`SELECT state.version, state.manifest_key
+  const state = await db.prepare(`SELECT state.version, state.manifest_key, site.name AS site_name
     FROM managed_site_publication_state AS state JOIN sites AS site ON site.id = state.site_id
     JOIN project_members AS member ON member.project_id = site.project_id
     WHERE state.site_id = ?1 AND site.project_id = ?2 AND member.access_subject = ?3
       AND member.role IN ('owner', 'editor') LIMIT 1`).bind(siteId, projectId, actor.subject)
-    .first<{ readonly version: string; readonly manifest_key: string | null }>();
+    .first<{ readonly version: string; readonly manifest_key: string | null; readonly site_name: string }>();
   if (!state) return { status: "not_found" };
   if (state.version !== input.expectedVersion || state.version === input.releaseId || !state.manifest_key) return { status: "conflict" };
   const target = await db.prepare(`SELECT manifest_key FROM managed_site_publication_history
@@ -2368,6 +2373,9 @@ async function rollbackManagedSitePublicationNow(store: CmsStore, actor: Managed
     loadPublishedSiteManifest(bucket, siteId, state.manifest_key), loadPublishedSiteManifest(bucket, siteId, target.manifest_key)
   ]);
   if (!targetManifest) return { status: "not_found" };
+  const base = await resolvePublicationBase(db, siteId, {
+    mode: { kind: "live", published: { publicBaseUrl: targetManifest.publicBaseUrl ?? null } }, publicOrigin: store.publicOrigin ?? null
+  });
   const paths = changedPublicationPaths(currentManifest, targetManifest);
   const rollbackReleaseId = await digest({ siteId, from: state.version, to: input.releaseId, nonce: crypto.randomUUID() });
   // 過去の公開版の manifest を、新しい公開として指し直す。
@@ -2381,7 +2389,8 @@ async function rollbackManagedSitePublicationNow(store: CmsStore, actor: Managed
       (bind) => pagePublishAccess(bind(siteId), bind(projectId), bind(actor.subject), bind(actor.cliClientId ?? null))
     ] });
   if (!(await commitPublication(store, commit)).committed) return { status: "conflict" };
-  return { status: "rolled_back", releaseId: input.releaseId };
+  return { status: "rolled_back", releaseId: input.releaseId,
+    ...(base ? { publicationTarget: { siteName: state.site_name, publicBaseUrl: base.url } } : {}) };
 }
 
 async function rollbackManagedSitePublication(request: Request, store: CmsStore, actor: ManagedActor,
