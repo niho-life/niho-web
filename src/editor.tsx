@@ -588,8 +588,12 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
       }
       if (asElement(event.target)?.closest(".nw-resize-handle,.nw-spacing-handle") || editingId && asElement(event.target)?.closest("[contenteditable=true],.nw-text-toolbar")) return;
       event.preventDefault(); event.stopPropagation();
-      // 文字をドラッグ選択した直後の click で要素を選び直すと、ブラウザーの文字選択が消える。
-      if (body.ownerDocument.getSelection()?.toString()) return;
+      const textSelection = body.ownerDocument.getSelection();
+      if (textSelection?.toString()) {
+        // 通常のドラッグ選択を保ち、Shift+クリックで伸びた文字選択は要素の複数選択に譲る。
+        if (!event.shiftKey) return;
+        textSelection.removeAllRanges();
+      }
       const target = event.target as HTMLElement;
       const host = typeof target.closest === "function" ? target.closest<HTMLElement>("[data-nw-host-view]") : null;
       const element = host?.dataset.nwOwner === scope ? host : typeof target.closest === "function" ? target.closest<HTMLElement>(`[data-nw-owner="${scope}"][data-nw-node]`) : null;

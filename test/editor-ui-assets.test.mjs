@@ -419,9 +419,18 @@ test("copy leaves selected text to the browser, copies elements, and stays silen
       } finally { selection.removeAllRanges(); }
     }
 
+    const lead = canvasNode("lead");
+    const owner = lead.ownerDocument;
+    // ブラウザーが Shift+クリックの途中で伸ばした文字選択を再現する。
+    const selection = owner.getSelection();
+    selection.selectAllChildren(lead);
+    await act(async () => lead.dispatchEvent(new owner.defaultView.MouseEvent("click", { bubbles: true, cancelable: true, shiftKey: true })));
+    await settle();
+    assert.equal(selection.toString(), "");
     assert.ok(await shortcut(canvasBody(), "c", command));
     assert.ok(await shortcut(canvasBody(), "v", command));
     assert.equal(canvasNode("heading_copy1")?.textContent, canvasNode("heading").textContent);
+    assert.equal(canvasNode("lead_copy1")?.textContent, lead.textContent);
   } finally { await app.cleanup(); }
 });
 
