@@ -34,7 +34,7 @@
 
 - 人が直した・確認した訳を自動で上書きしないこと、候補（candidate）が常に候補であることは、変えない。
 - 価格・条件・法務のページは、サブが旧版のまま残ると事故になる。原文が変わったら、Studio で「原文が更新」を目立たせる。サブは外さない。
-- ライブラリのサブの初回公開の条件（`docs/localization-release.md`）と、各ホストの公開の条件は、この方針に追従する。追従が済むまでは、そちらの文書が現行の実装の条件。
+- 各ホストの公開の条件はこの方針に追従する。追従が済むまでは、ホストの現行の実装が公開の条件を定める。
 
 ## 2026-11-12 の方針変更（確認の工程の廃止）
 
@@ -50,7 +50,7 @@
 
 - 状態の値（`reviewed`・`draft`・`review-needed`・`source-changed` など）と型・adapter のコマンド型は変えない。Studio の配備とホストの配備の順序がずれても壊れないよう、意味と表示だけを改める。`reviewed` は「今の原文に対応する訳がある」、`reviewedUnits` は翻訳済みの単位数を表す。
 - `review-current`・`review-image`・`reviewGlossaryVersion`・`targetReviewBeforePublish` は画面から出さない旧い操作・設定として残し、ホストは互換のため受けてよい。公開の条件には使わない。
-- 画面の契約は [翻訳の画面](localization-workspace-contract.md)、エディターは [多言語エディター](localization-editor.md)、公開の条件は [言語の公開](localization-release.md)、自動翻訳の上書き規則は [多言語の契約](localization-contract.md)。
+- 画面の契約は [翻訳の画面](localization-workspace-contract.md)、エディターは [多言語エディター](localization-editor.md)、Studio 内サイトの公開は [公開契約](site-publication-contract.md)、自動翻訳の上書き規則は [多言語の契約](localization-contract.md)。
 
 ## 目的と初期範囲
 

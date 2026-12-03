@@ -2684,7 +2684,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
       {targetMode ? localePublication ? <button className="e-primary" title={session?.readOnly?.reason ?? "この言語の全ページと共通内容をまとめて確認します"} onClick={() => void prepareLocaleRelease("publish")}
         disabled={siteSettings.dirty || siteSettings.busy || !localeRelease || localeReleaseLoading || !session || !!session.readOnly || dirty || libraryDirty || !!masterId || blocked || hasInput || historyMode || !localizationReady}>言語全体の公開確認</button>
         : <button className="e-primary" title="このサイトでは訳文の公開を利用できません。管理者に確認してください。" disabled>公開</button>
-        : publishControl ? publishControl({ ...(sitePublishHold ? { hold: sitePublishHold } : {}) })
+        : publishControl ? publishControl({ ...(sitePublishHold ? { hold: sitePublishHold } : {}), target: session?.target ?? null })
         : <button className="e-primary e-publish-button" aria-label="公開" aria-describedby={publishTarget ? "e-publish-target" : undefined} title={session?.readOnly?.reason ?? publishHold ?? "公開前に対象と差分を確認"} onClick={() => void prepare("publish")} disabled={siteSettings.dirty || siteSettings.busy || !session || !!session.readOnly || session.hasSavedDraft === false || dirty || libraryDirty || !!masterId || blocked || hasInput || historyMode || !localizationReady}>公開</button>}
       {publishTarget && !publishControl && <small className="e-publish-target" id="e-publish-target" title={publishTarget}>{publishTarget}</small>}
       {publishHold && !targetMode && !publishControl && <small className="e-hold">{publishHold}</small>}{targetMode && !localePublication && <small className="e-hold">このサイトでは訳文の公開を利用できません。管理者に確認してください。</small>}</div>

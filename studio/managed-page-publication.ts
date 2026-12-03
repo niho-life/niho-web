@@ -27,6 +27,7 @@ import { CMS_ROUTE_INPUTS, PAGE_ROUTE_INPUTS, PublicationCatalog, PublicationInp
   type ManagedBreadcrumbPages, type ManagedPageAlternate, type RouteReader } from "./managed-publication-inputs.js";
 import { presentationDisclosureCss, presentationOverlayCss, presentationResetCss, presentationRichTextCss } from "../src/presentation.js";
 import { MANAGED_CURRENT_FONT_STYLESHEET_PATH, managedFontStylesheet, managedFontsForPage, managedFontText, usedFontFamilies } from "./managed-public-fonts.js";
+import { managedPreviewDocument, managedPreviewResource, type ManagedPreviewUrlRewrite } from "./managed-preview-urls.js";
 import type { EditorReleaseWarningCode } from "../src/editor-types.js";
 import { DocumentValidationError } from "../src/validation-utils.js";
 
@@ -294,11 +295,18 @@ export async function renderManagedPage(input: {
   readonly inputs?: Pick<RouteReader, "localBusiness" | "fontFamilies">;
   /** このページで送れるフォーム（#731）。あれば runtime と Turnstile を読み、送信先と site key を head に置く。 */
   readonly forms?: readonly ManagedFormSchema[];
+  /** 選択内容プレビューだけ。検証済み文書のサイト内移動と素材 URL を候補配信先へ写す。 */
+  readonly previewUrls?: ManagedPreviewUrlRewrite;
 }) {
-  const { document, policy, origin, prefix, path, alternatePath, publicPath, siteName, embeds, forceNoindex, catalog } = input;
+  const { document, origin, prefix, path, alternatePath, publicPath, siteName, embeds, forceNoindex, catalog } = input;
+  const policy = input.previewUrls ? { ...input.policy, seo: { ...input.policy.seo,
+    ...(input.policy.seo.favicon ? { favicon: managedPreviewResource(input.policy.seo.favicon, input.previewUrls) } : {}),
+    ...(input.policy.seo.defaultOgImage ? { defaultOgImage: managedPreviewResource(input.policy.seo.defaultOgImage, input.previewUrls) } : {})
+  } } : input.policy;
   // 同じ Site のリンクと言語切替を、このページの言語の公開ページへ合わせてから接頭辞を付ける。
   const localized = catalog ? localizeSiteLinks(document, { path: alternatePath, origin, routes: catalog.localizedRoutes }) : document;
-  const plan = planManagedPublicRender(prefixedDocument(localized, prefix), policy, origin, embeds, input.assets, input.imageResizeOrigin, input.imageDimensions, prefix);
+  const preparedDocument = input.previewUrls ? managedPreviewDocument(localized, input.previewUrls) : prefixedDocument(localized, prefix);
+  const plan = planManagedPublicRender(preparedDocument, policy, origin, embeds, input.assets, input.imageResizeOrigin, input.imageDimensions, prefix);
   const rendered = plan.document;
   // Validate the document path before projecting canonical and OpenGraph URLs onto the shared prefix.
   const resolved = resolvePageMetadata({ document: rendered, domain: origin, path, visibility: "public", assets: plan.assets });
@@ -505,7 +513,8 @@ export const managedRouteRenders: { observe?: ((route: { readonly pageId: string
  * 固定ページ・CMS 詳細の route を1つ描く。入力は `reader` から引き、D1・R2 を読まない。
  * 結び付けの解決が読んだ release の項目・一覧、目録・素材・埋め込みは、引いた関数が route の入力として記録する。
  */
-async function renderPageRoute(reader: RouteReader, target: ManagedPagePublicationTarget, document: PageDocument, path: string) {
+async function renderPageRoute(reader: RouteReader, target: ManagedPagePublicationTarget, document: PageDocument, path: string,
+  previewUrls?: ManagedPreviewUrlRewrite) {
   const { origin, prefix, policy, siteName, imageResizeOrigin } = reader.sources;
   const siteStyles = reader.sources.styles!.styles;
   const bindings = target.bindings ?? null, snapshot = reader.snapshot;
@@ -538,7 +547,7 @@ async function renderPageRoute(reader: RouteReader, target: ManagedPagePublicati
   const rendered = await renderManagedPage({ document: framed, policy, origin, prefix, path: canonicalPath, alternatePath: path, publicPath, siteName, embeds,
     assets: reader.pageAssets(references), imageResizeOrigin, siteStyles, catalog: reader, inputs: reader,
     ...(bindings?.detail ? { cmsDetailItem: true, richTextNodeIds: cmsRichTextContainerIds(bindings) } : {}),
-    ...(cmsArticle ? { cmsArticle } : {}), ...(forms.length ? { forms } : {}) });
+    ...(cmsArticle ? { cmsArticle } : {}), ...(forms.length ? { forms } : {}), ...(previewUrls ? { previewUrls } : {}) });
   return { rendered, embeds, forms };
 }
 
@@ -552,6 +561,7 @@ export async function prepareManagedPagePublicationBatch(input: {
   readonly siteId?: string;
   readonly current: ManagedPublicationCurrent;
   readonly policyMode?: "current" | "published";
+  readonly domainMode?: "current" | "published";
   /** 取込のページ反映だけ: 前回の公開の route のうち、この公開でも残すもの。ほかの公開は、route をすべて作る。 */
   readonly retain?: (route: PublishedRoute) => boolean;
   readonly siteStyles: SiteStyles;
@@ -567,6 +577,7 @@ export async function prepareManagedPagePublicationBatch(input: {
   readonly redirectVersion?: string;
   /** この公開で使った言語ごとの CMS release。省略すると前回の公開の値を引き継ぐ。 */
   readonly cmsReleases?: Readonly<Record<string, string>>;
+  readonly previewUrls?: ManagedPreviewUrlRewrite;
 }) {
   const { store, targets, publicUrl, publicPrefix, current, siteStyles, siteStylesVersion, retain } = input;
   const siteId = input.siteId ?? targets[0]?.siteId;
@@ -575,10 +586,15 @@ export async function prepareManagedPagePublicationBatch(input: {
   const siteName = current.siteName;
   const edition = current.published;
   const manifest = edition.manifest;
-  const policy = readManagedPublicPolicy(input.policyMode === "published" && edition.publicPolicy ? edition.publicPolicy
+  const publishedPolicy = readManagedPublicPolicy(input.policyMode === "published" && edition.publicPolicy ? edition.publicPolicy
     : JSON.parse(current.policyJson), origin);
-  const policyVersion = input.policyMode === "published" ? edition.publicPolicyVersion ?? current.policyVersion : current.policyVersion;
-  const domainVersion = input.policyMode === "published" ? edition.publicDomainVersion ?? current.domainVersion : current.domainVersion;
+  const previewResourceOrigin = input.previewUrls ? new URL(input.previewUrls.resourceBase).origin : undefined;
+  const policy = previewResourceOrigin ? { ...publishedPolicy,
+    resourceOrigins: [...new Set([...publishedPolicy.resourceOrigins, previewResourceOrigin])] } : publishedPolicy;
+  const policyVersion = input.policyMode === "published"
+    ? edition.publicPolicyVersion ?? (edition.manifest ? current.policyVersion : "initial") : current.policyVersion;
+  const domainVersion = (input.domainMode ?? input.policyMode) === "published"
+    ? edition.publicDomainVersion ?? (edition.manifest ? current.domainVersion : "initial") : current.domainVersion;
 
   // ページの文書は、描く route と noindex を知るのに要るときだけ、1回だけ読む。
   const documents = new Map<ManagedPagePublicationTarget, Promise<PageDocument>>();
@@ -693,7 +709,7 @@ export async function prepareManagedPagePublicationBatch(input: {
           const document = await documentOf(target);
           const reader = inputs.reader(snapshot);
           rendering(reader, [...PAGE_ROUTE_INPUTS, `page:${target.pageId}:${target.locale}`], metadata);
-          const result = await renderPageRoute(reader, target, document, path);
+          const result = await renderPageRoute(reader, target, document, path, input.previewUrls);
           if (!result) continue;
           const { rendered, embeds, forms } = result;
           // CMS の一覧を持つページは、ページが同じ版のあいだ、並べた項目の内容が変わった時刻の最大を更新日時にする（前回より戻さない）。
@@ -731,12 +747,13 @@ export async function prepareManagedPagePublicationBatch(input: {
   }
   // 公開中のページの一覧は、この公開の対象のページ。
   const pages = targets.filter((target) => target.public).map((target) => ({ pageId: target.pageId, locale: target.locale,
-    revision: target.sourceRevision, path: target.path, ...(target.cmsSnapshot ? { cmsReleaseId: target.cmsSnapshot.releaseId } : {}) }));
+    revision: target.sourceRevision, path: target.path, title: target.title,
+    ...(target.cmsSnapshot ? { cmsReleaseId: target.cmsSnapshot.releaseId } : {}) }));
   let prepared: Awaited<ReturnType<typeof preparePublishedSiteBatch>>;
   try {
     prepared = await preparePublishedSiteBatch({ bucket: store.bucket, siteId, publicationId: input.publicationId,
       expectedVersion: edition.version, currentManifestKey: edition.manifestKey, ...(edition.manifest ? { currentManifest: edition.manifest } : {}), ...(retain ? { retain } : {}),
-      publicPolicyVersion: policyVersion, publicDomainVersion: domainVersion, publicPolicy: policy,
+      publicPolicyVersion: policyVersion, publicDomainVersion: domainVersion, publicPolicy: publishedPolicy,
       ...(input.redirectVersion === undefined ? {} : { redirectVersion: input.redirectVersion }),
       siteStylesVersion, cmsReleases: input.cmsReleases ?? Object.fromEntries(edition.cmsReleases),
       pages, previousPages: [...edition.pages.values()], routes: routes(), redirects,

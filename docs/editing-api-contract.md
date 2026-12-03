@@ -40,7 +40,8 @@ Kamakura の Studio GUI は editor snapshot profile から共通APIでページs
 | `site.styles.edit` | PUT | `/sites/{siteId}/operations/site.styles.edit` | `site.settings.write` | `{ expectedVersion, edits }` | `saved` または `{ status: "referenced", usages }`。直せる誤りは 422 `validation_failed` と `reason`（分かれば `path`）、保持容量の超過は 409 `quota_exceeded` |
 | `site.styles.publish` | POST | `/sites/{siteId}/operations/site.styles.publish` | `site.settings.write` + site-wide `pages.publish` | `{ expectedDraftVersion, expectedPublishedVersion }` | `{ status: "published", version, styles }` |
 | `site.publication-changes` | GET | `/sites/{siteId}/operations/site.publication-changes` | `pages.read` | site ID | `{ version, changes }` |
-| `site.publish` | POST | `/sites/{siteId}/operations/site.publish` | `pages.publish` | `{ expectedVersion }`（取込だけ `scope: "migration-pages"` / `"migration-finalize"`） | `{ status: "released", urls, elapsedMs, warnings }` |
+| `site.publish` | POST | `/sites/{siteId}/operations/site.publish` | `pages.publish` | `{ expectedVersion }` または `{ expectedVersion, scope: "selection", pages, shared }`。取込は専用 scope | `{ status: "released", urls, elapsedMs, warnings }` |
+| `site.publication-preview` | POST | `/sites/{siteId}/operations/site.publication-preview` | `pages.publish` | `site.publish` と同じ全変更または選択の入力 | `{ url, expiresAt, affectedUrls, warnings }` |
 | `site.publication-history` | GET | `/sites/{siteId}/operations/site.publication-history` | `pages.history.read` | site ID | `{ currentReleaseId, releases: [{ releaseId, createdAt, actorName, changedPaths, changedPathCount, current }] }` |
 | `site.publication-rollback` | POST | `/sites/{siteId}/operations/site.publication-rollback` | `pages.publish` | `{ expectedVersion, releaseId }` | `{ status: "rolled_back", releaseId }` |
 | `cms.schema` | GET | `/sites/{siteId}/operations/cms.schema` | `cms.read` | site ID | `{ collections }` |
@@ -60,7 +61,9 @@ Kamakura の Studio GUI は editor snapshot profile から共通APIでページs
 | `assets.delete` | POST | `/sites/{siteId}/operations/assets.delete/{provider}/{assetId}` | `assets.delete` | `{ expectedVersion }` | deleted, in-use, conflict, or rejection |
 | `assets.restore` | POST | `/sites/{siteId}/operations/assets.restore/{provider}/{assetId}` | `assets.delete` | `{ expectedVersion }` | restored, conflict, or rejection |
 
-公開の入口は、サイトの公開（`site.publish`）と CMS 項目の公開（`cms.publish-plan` / `cms.publish`、Studio-native は `cms.publish-now`）の2つです。`site.publication-changes` は、サイトの公開が出す未公開の変更の一覧とその版を返します。各項目は `kind` で区別します。`page` は `{ target, title, path, reason }`（`reason` は `new`・`draft`・`path`・`visibility`）、`shared` は `{ id, label, appliesToAllPages: true }` です。Studio-native の `shared` の `id` は `public-policy`（SEO・公開許可）・`public-domain`（ドメインに合わせた HTML）・`site-styles`（styles の draft）・`redirects`（転送一覧）・`cms-schema`（CMS の定義の変更）です。CMS の項目は項目ごとに公開するので一覧に含めません。`site.publish` は scope を持たず、`expectedVersion`（一覧の版）を条件に一覧の全件を公開し、公開版を1回だけ切り替えます。`cms-schema` があるときは、公開中の CMS の項目の値（下書きではない）を今の定義へ移した言語ごとの release を、同じ切替で出します（`cms.publish` の権限が要る）。移せない値があれば 422 `validation_failed` と `reason`・`problems`（`{ message, locale?, collectionId?, itemId?, fieldId? }`）を返し、何も切り替えません。変更が無くても実行でき、全 route を確かめます（入力が同じ route は描かない）。ページ単位・共通設定だけの公開はありません。
+公開の入口は、サイトの公開（`site.publish`）と CMS 項目の公開（`cms.publish-plan` / `cms.publish`、Studio-native は `cms.publish-now`）の2つです。`site.publication-changes` は、サイトの公開が出す未公開の変更の一覧とその版を返します。各項目は `kind` で区別します。`page` は `{ target, title, path, reason }`（`reason` は `new`・`draft`・`path`・`visibility`）、`shared` は `{ id, label, appliesToAllPages: true }` です。Studio-native の `shared` の `id` は `public-policy`（SEO・公開許可）・`public-domain`（ドメインに合わせた HTML）・`site-styles`（styles の draft）・`redirects`（転送一覧）・`cms-schema`（CMS の定義の変更）です。CMS の項目は項目ごとに公開するので一覧に含めません。`site.publish` は、選択を省略すると `expectedVersion`（一覧の版）を条件に一覧の全件を公開します。`scope: "selection"` では `pages`（`{ pageId, locale }` の配列）と `shared`（共通変更 ID の配列）を指定し、選んだ変更を含む公開版へ1回だけ切り替えます。`cms-schema` があるときは、公開中の CMS の項目の値（下書きではない）を今の定義へ移した言語ごとの release を、同じ切替で出します（`cms.publish` の権限が要る）。移せない値があれば 422 `validation_failed` と `reason`・`problems`（`{ message, locale?, collectionId?, itemId?, fieldId? }`）を返し、何も切り替えません。変更が無くても実行でき、全 route を確かめます（入力が同じ route は描かない）。選択公開では、未選択のページと共通設定は公開中の版を使います。ページは言語別に選べ、新規・本文・SEO・URL・公開範囲・CMS binding をそのページの変更として扱います。`pages` は最大500件で、重複・未知の対象・未知の共通変更 ID・空選択は拒否します。共通変更を選ぶと公開中の他ページにも反映するため、GUI は全ページへの影響を表示します。
+
+`site.publication-preview` は全変更または `selection` と `expectedVersion` を受け、同じ公開準備を行って `{ url, expiresAt, affectedUrls, warnings }` を返します。migration 用 scope は受け付けません。URL は24時間有効で、専用 origin から選択した下書きと未選択の公開版を表示します。内部リンクも今回の組み合わせで確認できます。公開 pointer・ページ公開記録・公開履歴・共通スタイルや CMS の公開版は変更しません。期限切れや改ざんを拒否し、対象の版が変わったら作り直しを案内します。全下書きの共有プレビューの発行状態から独立しています。[選択公開とプレビュー](site-publication-contract.md#ページと言語共通変更の選択公開)
 
 `site.publish` は取込（#492）の専用の scope `migration-pages`（1〜20件の `{ pageId, locale }`）と `migration-finalize` も受け付けます。どちらも完了済みのサイト移行記録と、同じ取り込みで指定された noindex 検証 host を必要とします。独自ドメインが設定されているサイトでは拒否し、manifest の公開 base URL は取り込み時の検証 host に固定します。`migration-pages` は取り込んだ公開版だけを反映し、既存 manifest の他ページを保ちます。`migration-finalize` は全公開ページの route がそろい、各 route が現在の公開 revision と一致する場合に CMS 静的 route と redirect を追加します。この二つは検証 host 上の段階反映に限り、通常のサイト公開には使えません。
 
@@ -115,7 +118,9 @@ release-setはページとcomponents/presentationの版だけを固定します�
 
 `site.publication-history` はサイトの公開版、日時、実行者、変更URLを返します。古い履歴では実行者や変更URLが記録されていないことがあります。`site.publication-rollback` は `expectedVersion` を比較して、選んだ不変manifestへのポインターを一度で切り替えます。追加応答項目はクライアントが使うフィールドを壊さない限り無視します。
 
-サイト全体の復元（`site.publication-rollback`）の後のサイトの公開は、復元した目録の CMS release を引き継ぎ、復元した目録と比較した未公開変更一覧の全件（ページ・共通設定・styles・転送）を公開します。CMS の個別公開では、目録の CMS 版に指定した項目を反映します。
+Studio の `site.publish`・`cms.publish-now`・`site.publication-rollback` の成功応答は `publicationTarget` を返します。`siteName` は Studio 上の Site 名、`publicBaseUrl` は公開操作が使った HTTPS の基点（共有 host では Site のパスを含む）です。復元では復元先の公開版の基点を使います。旧版のホストや既存の CMS 受領記録では省略されます。
+
+サイト全体の復元（`site.publication-rollback`）の後のサイトの公開は、復元した目録の CMS release を引き継ぎ、復元した目録と比較した未公開変更一覧から選んだ変更（選択を省略した場合は全件）を公開します。CMS の個別公開では、目録の CMS 版に指定した項目を反映します。
 
 Studio が管理するサイトでは、対象 Site の `pages.publish` を委任されたサービスがサイトの公開履歴を取得し、公開版を復元できます。
 

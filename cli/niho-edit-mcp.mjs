@@ -16,7 +16,7 @@ const TOOL_INPUT_SCHEMA = z.object({
 
 function runCli(command, args, stdin, { origin, siteId }) {
   if (args.some((arg) => arg === "--origin" || arg === "--site"
-    || arg.startsWith("--origin=") || arg.startsWith("--site=") || arg.includes("\u0000"))) {
+    || arg === "--profile" || arg.startsWith("--origin=") || arg.startsWith("--site=") || arg.startsWith("--profile=") || arg.includes("\u0000"))) {
     return Promise.resolve({ exitCode: 1, stdout: "{\"error\":\"invalid_arguments\"}\n" });
   }
   if (stdin !== undefined && Buffer.byteLength(stdin, "utf8") > MAX_INPUT_BYTES) {

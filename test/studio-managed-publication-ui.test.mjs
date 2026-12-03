@@ -52,18 +52,24 @@ function fakeApi(t, server) {
       server.published = true;
       return json({ status: "released", urls: ["https://sites.example.test/s/demo/company"], elapsedMs: 12, warnings: [] });
     }
+    if (method === "POST" && target === `${OPERATIONS}/site.publication-preview`) {
+      posts.push({ preview: JSON.parse(init.body) });
+      if (server.previewWait) await server.previewWait;
+      return json({ url: "https://draft.example.test/publication/demo/id/company?token=fixture", expiresAt: "2030-01-01T00:00:00.000Z",
+        affectedUrls: ["https://sites.example.test/s/demo/company"], warnings: [{ code: "missing-description", message: "説明文がありません。" }] });
+    }
     return json({ error: "not_found" }, 404);
   });
   return posts;
 }
 
-async function render(t, hold) {
-  const server = { changes, published: false };
+async function render(t, hold, initialChanges = changes) {
+  const server = { changes: initialChanges, published: false };
   const posts = fakeApi(t, server);
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  const props = { siteId: "site-demo", catalogPath: CATALOG, writes: new EventTarget(), ...(hold ? { hold } : {}) };
+  const props = { siteId: "site-demo", catalogPath: CATALOG, writes: new EventTarget(), currentTarget: { pageId: "about", locale: "ja" }, ...(hold ? { hold } : {}) };
   await act(async () => root.render(createElement(ManagedPublicationPanel, props)));
   for (let attempt = 0; attempt < 10 && !container.querySelector(".studio-publication-mark"); attempt++) await flush();
   const open = async () => {
@@ -72,10 +78,12 @@ async function render(t, hold) {
     await act(async () => details.dispatchEvent(new window.Event("toggle")));
     await flush();
   };
-  return { container, posts, open, server, cleanup: async () => { await act(async () => root.unmount()); container.remove(); } };
+  return { container, posts, open, server,
+    changeTarget: async (currentTarget) => { await act(async () => root.render(createElement(ManagedPublicationPanel, { ...props, currentTarget }))); await flush(); },
+    cleanup: async () => { await act(async () => root.unmount()); container.remove(); } };
 }
 
-test("the top-right 公開 shows the unpublished changes and publishes the whole site once when confirmed (#528)", async (t) => {
+test("the top-right 公開 selects the current page by default and can publish all listed changes", async (t) => {
   const app = await render(t);
   try {
     const summary = app.container.querySelector("summary");
@@ -83,16 +91,19 @@ test("the top-right 公開 shows the unpublished changes and publishes the whole
     assert.equal(summary.getAttribute("aria-label"), "公開（未公開の変更 2件）");
     await app.open();
     const list = app.container.querySelector('[aria-label="未公開の変更"]');
-    assert.deepEqual([...list.querySelectorAll("li")].map((item) => item.textContent), ["会社案内日本語・URL を変更", "転送全ページに反映"]);
+    assert.deepEqual([...list.querySelectorAll("li")].map((item) => item.textContent), ["会社案内/company・日本語・URL を変更", "転送全ページに反映"]);
     assert.doesNotMatch(app.container.textContent, /CMS の項目は/u, "no standing note about CMS items");
-    const confirm = [...app.container.querySelectorAll("button")].find((button) => button.textContent === "公開する（2件）");
+    let confirm = [...app.container.querySelectorAll("button")].find((button) => button.textContent === "選択した1件を公開");
     assert.ok(confirm);
     assert.equal(confirm.disabled, false);
+    const all = [...app.container.querySelectorAll('input[type="checkbox"]')].find((input) => input.parentElement.textContent.includes("すべて選択"));
+    await act(async () => { all.click(); });
+    confirm = [...app.container.querySelectorAll("button")].find((button) => button.textContent === "選択した2件を公開");
     assert.deepEqual(app.posts, [], "opening the list does not publish");
     await act(async () => confirm.click());
     for (let attempt = 0; attempt < 10 && !app.posts.length; attempt++) await flush();
     await flush();
-    assert.deepEqual(app.posts, [{ expectedVersion: "changes-v1" }], "the confirmation publishes the site with the listed version and no scope");
+    assert.deepEqual(app.posts, [{ expectedVersion: "changes-v1", scope: "selection", pages: [{ pageId: "about", locale: "ja" }], shared: ["redirects"] }]);
     assert.match(app.container.querySelector('[role="status"]').textContent, /2件の変更を公開しました。/u);
     assert.equal(app.container.querySelector(".studio-publication-mark"), null, "the mark goes away when nothing is left unpublished");
   } finally { await app.cleanup(); }
@@ -102,7 +113,7 @@ test("the top-right 公開 waits until the editor has saved its changes (#528)",
   const app = await render(t, "保存が終わってから公開してください。");
   try {
     await app.open();
-    const confirm = [...app.container.querySelectorAll("button")].find((button) => button.textContent.startsWith("公開する"));
+    const confirm = [...app.container.querySelectorAll("button")].find((button) => button.textContent.includes("件を公開"));
     assert.equal(confirm.disabled, true);
     assert.match(app.container.textContent, /保存が終わってから公開してください。/u);
     await act(async () => confirm.click());
@@ -116,9 +127,34 @@ test("the top-right 公開 shows the read-only reason the editor holds it with (
   const app = await render(t, reason);
   try {
     await app.open();
-    const confirm = [...app.container.querySelectorAll("button")].find((button) => button.textContent.startsWith("公開する"));
+    const confirm = [...app.container.querySelectorAll("button")].find((button) => button.textContent.includes("件を公開"));
     assert.equal(confirm.disabled, true);
     assert.equal(app.container.querySelector(".studio-publication-hold").textContent, reason);
+  } finally { await app.cleanup(); }
+});
+
+test("selection preview uses the same selection, zero selection disables actions, and changing it removes the old link", async (t) => {
+  const app = await render(t);
+  try {
+    await app.open();
+    const preview = [...app.container.querySelectorAll("button")].find((button) => button.textContent === "選択内容をプレビュー");
+    await act(async () => preview.click());
+    for (let attempt = 0; attempt < 10 && !app.posts.length; attempt++) await flush();
+    await flush();
+    assert.deepEqual(app.posts, [{ preview: { expectedVersion: "changes-v1", scope: "selection", pages: [{ pageId: "about", locale: "ja" }], shared: [] } }]);
+    const link = app.container.querySelector(".studio-publication-preview-link a");
+    assert.equal(link.target, "_blank");
+    assert.match(link.href, /^https:\/\/draft\.example\.test\//u);
+    const impact = app.container.querySelector(".studio-publication-preview-link details");
+    assert.match(impact.querySelector("summary").textContent, /反映するURL（1件）/u);
+    assert.match(impact.textContent, /会社案内/u);
+    assert.match(impact.textContent, /説明文がありません/u);
+    const about = app.container.querySelector('.studio-publication-changes input[type="checkbox"]');
+    await act(async () => about.click());
+    assert.equal(app.container.querySelector(".studio-publication-preview-link"), null);
+    assert.doesNotMatch(app.container.textContent, /プレビューを作成しました/u);
+    assert.equal(preview.disabled, true);
+    assert.equal([...app.container.querySelectorAll("button")].find((button) => button.textContent === "選択した0件を公開").disabled, true);
   } finally { await app.cleanup(); }
 });
 
@@ -143,12 +179,48 @@ test("the top-right 公開 publishes only the list it showed, and re-reads the l
     // 一覧を見せた後に、ほかの編集者が保存して一覧が変わった。
     app.server.changes = { version: "changes-v2", changes: [...changes.changes,
       { kind: "page", target: { siteId: "site-demo", pageId: "home", locale: "ja" }, title: "ホーム", path: "/", reason: "draft" }] };
-    const confirm = [...app.container.querySelectorAll("button")].find((button) => button.textContent === "公開する（2件）");
+    const confirm = [...app.container.querySelectorAll("button")].find((button) => button.textContent === "選択した1件を公開");
     await act(async () => confirm.click());
     for (let attempt = 0; attempt < 10 && !app.container.querySelector('[role="status"]'); attempt++) await flush();
     await flush();
-    assert.deepEqual(app.posts, [{ expectedVersion: "changes-v1" }]);
+    assert.deepEqual(app.posts, [{ expectedVersion: "changes-v1", scope: "selection", pages: [{ pageId: "about", locale: "ja" }], shared: [] }]);
     assert.match(app.container.querySelector('[role="status"]').textContent, /一覧が更新されました/u);
-    assert.ok([...app.container.querySelectorAll("button")].some((button) => button.textContent === "公開する（3件）"), "the new list is shown before publishing again");
+    assert.ok([...app.container.querySelectorAll("button")].some((button) => button.textContent === "選択した1件を公開"), "existing selections remain and newly arrived changes are not selected");
   } finally { await app.cleanup(); }
+});
+
+
+test("保存済みの変更が初めて届いたら開いているページを選び、ページ移動では選択を切り替える", async (t) => {
+  const app = await render(t, undefined, { version: "empty", changes: [] });
+  try {
+    app.server.changes = { version: "changes-v2", changes: [...changes.changes,
+      { kind: "page", target: { siteId: "site-demo", pageId: "home", locale: "ja" }, title: "ホーム", path: "/", reason: "draft" }] };
+    await app.open();
+    const pageChoices = () => [...app.container.querySelectorAll('[aria-label="未公開の変更"] input')];
+    assert.deepEqual(pageChoices().map((input) => input.checked), [true, false, false]);
+    await app.changeTarget({ pageId: "home", locale: "ja" });
+    assert.deepEqual(pageChoices().map((input) => input.checked), [false, false, true]);
+  } finally { await app.cleanup(); }
+});
+
+test("プレビューの準備中は選択を固定し、公開中と表示しない", async (t) => {
+  const app = await render(t);
+  let complete;
+  app.server.previewWait = new Promise((resolve) => { complete = resolve; });
+  try {
+    await app.open();
+    const preview = [...app.container.querySelectorAll("button")].find((button) => button.textContent === "選択内容をプレビュー");
+    await act(async () => preview.click());
+    assert.match(app.container.textContent, /準備中…/u);
+    assert.doesNotMatch(app.container.textContent, /公開中…/u);
+    assert.ok([...app.container.querySelectorAll('input[type="checkbox"]')].every((input) => input.disabled));
+    await act(async () => { complete(); await Promise.resolve(); });
+    await flush();
+    assert.ok(app.container.querySelector('.studio-publication-preview-link a'));
+    const impact = app.container.querySelector('.studio-publication-preview-link details');
+    impact.open = true;
+    await act(async () => impact.dispatchEvent(new window.Event("toggle", { bubbles: true })));
+    await flush();
+    assert.ok(app.container.querySelector('.studio-publication-preview-link a'), "opening the impact list keeps the preview visible");
+  } finally { complete(); await app.cleanup(); }
 });

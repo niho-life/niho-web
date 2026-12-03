@@ -82,10 +82,6 @@
     "./localization": {
       "types": "./dist/localization.d.ts",
       "import": "./dist/localization.js"
-    },
-    "./localization-release": {
-      "types": "./dist/localization-release.d.ts",
-      "import": "./dist/localization-release.js"
     }
   },
   "types": "./dist/index.d.ts",
@@ -101,8 +97,8 @@
     "studio:typecheck": "tsc -p studio/tsconfig.json --noEmit",
     "studio:dev": "npm run studio:build && wrangler dev --local --config studio/wrangler.json",
     "studio:public:dev": "wrangler dev --local --config studio/public-sites.wrangler.json",
-    "studio:public:release": "node studio/public-sites-release.mjs",
-    "studio:public:production:release": "node studio/public-sites-production-release.mjs",
+    "studio:public:release": "node studio/release.mjs --target public-preview",
+    "studio:public:production:release": "node studio/release.mjs --target public-production",
     "studio:deploy": "npm run studio:release",
     "studio:release": "node studio/release.mjs",
     "test:built": "node --test --test-concurrency=4 test/*.test.mjs",

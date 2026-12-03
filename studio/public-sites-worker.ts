@@ -245,7 +245,7 @@ async function htmlCache(env: PublicEnv): Promise<ManagedPublicHtmlCache | undef
 }
 
 async function publishedHtml(request: Request, url: URL, env: PublicEnv, siteId: string, publicationId: string, route: PublishedRoute,
-  noindex: boolean, context?: CacheWriteContext): Promise<Response> {
+  noindex: boolean, context?: CacheWriteContext, useCache = true): Promise<Response> {
   const etag = `"${route.digest}"`;
   const headers = noindexHeader(noindex);
   headers.set("Content-Type", route.contentType);
@@ -255,7 +255,7 @@ async function publishedHtml(request: Request, url: URL, env: PublicEnv, siteId:
   const notModified = etagMatches(request.headers.get("If-None-Match"), etag);
   const status = notModified ? 304 : 200;
   const sendBody = !notModified && request.method !== "HEAD";
-  const cache = await htmlCache(env);
+  const cache = useCache ? await htmlCache(env) : undefined;
   const key = new Request(`${url.origin}/_niho-cache/publication/${siteId}/${publicationId}/${route.digest}`);
   if (cache) {
     try {
@@ -358,6 +358,23 @@ async function currentFontStylesheet(request: Request, env: PublicEnv, siteId: s
     const css = [artifact ? await artifact.text() : "", ...faces.map((face) => face.css)].filter(Boolean).join("\n");
     return new Response(request.method === "HEAD" ? null : css, { status: 200, headers });
   } catch { return unavailable(true); }
+}
+
+/**
+ * 候補 manifest の CSS は保存時の bytes のまま保ち、プレビュー応答だけで root 相対の書体 URL を本番配信先へ解決する。
+ * CSS は `siteFontFaceCss` が JSON 文字列として生成した `url("...")` だけを対象にする。サブセットの相対
+ * `fonts/<digest>.woff2` はプレビュー prefix 配下で配信するため、そのまま残す。
+ */
+async function publicationPreviewFontStylesheet(response: Response, publicBaseUrl: string): Promise<Response> {
+  if (!response.body || response.status !== 200 || !response.headers.get("Content-Type")?.startsWith("text/css")) return response;
+  const css = await response.text();
+  const rewritten = css.replace(/url\(("(?:[^"\\]|\\.)*")\)/gu, (rule, encoded: string) => {
+    let value: unknown;
+    try { value = JSON.parse(encoded); } catch { return rule; }
+    if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//")) return rule;
+    try { return `url(${JSON.stringify(new URL(value, publicBaseUrl).href)})`; } catch { return rule; }
+  });
+  return new Response(rewritten, { status: response.status, headers: response.headers });
 }
 
 /** 作ったサブセットの WOFF2。中身の hash を名前に持つので長く cache させる。 */
@@ -593,6 +610,39 @@ export async function publishedSiteRequest(request: Request, env: PublicEnv, con
     if (noindex) return unavailable(true);
     throw error;
   }
+}
+
+/** Serve one prepared manifest without consulting or changing the site's published pointer. */
+export async function publicationPreviewManifestRequest(request: Request, env: Pick<PublicEnv, "DB" | "CMS_OBJECTS" | "PUBLIC_HTML_CACHE">,
+  input: { readonly siteId: string; readonly slug: string; readonly manifestKey: string; readonly path: string; readonly prefix: string;
+    readonly publicationBaseUrl?: string }): Promise<Response> {
+  const url = new URL(request.url), noindex = true;
+  if (request.method !== "GET" && request.method !== "HEAD") return notFound(noindex);
+  const fontStylesheet = MANAGED_FONT_STYLESHEET_PATH.exec(input.path);
+  const fontSubset = MANAGED_FONT_SUBSET_PATH.exec(input.path);
+  if (fontSubset) return publishedFontSubset(request, env as PublicEnv, input.siteId, fontSubset[1]!);
+  const object = await env.CMS_OBJECTS.get(input.manifestKey);
+  if (!object) return unavailable(noindex);
+  const manifest = parsePublishedSiteManifest(await object.json<unknown>(), input.siteId);
+  if (!manifest) return unavailable(noindex);
+  const fontBase = input.publicationBaseUrl ?? manifest.publicBaseUrl;
+  if (fontStylesheet) {
+    const response = await publishedFontStylesheet(request, env as PublicEnv, input.siteId, fontStylesheet[1]!);
+    return fontBase ? publicationPreviewFontStylesheet(response, fontBase) : response;
+  }
+  if (input.path === MANAGED_CURRENT_FONT_STYLESHEET_PATH) {
+    const response = await currentFontStylesheet(request, env as PublicEnv, input.siteId, manifest.fontStylesheet);
+    return fontBase ? publicationPreviewFontStylesheet(response, fontBase) : response;
+  }
+  const host: HostRow = { site_id: input.siteId, path_prefix: input.prefix, noindex: 1, is_primary: 0, slug: input.slug };
+  const page = matchPublishedPage(manifest, input.path);
+  const redirect = publishedRedirect(url, host, manifest, input.path, true);
+  if (redirect) return redirect;
+  if (!page) return notFound(noindex);
+  if (page.trailingSlash) return redirectSlash(url, url.pathname.slice(0, -1), noindex);
+  // 候補 HTML は private 応答で後処理する。公開 HTML cache には候補版も後処理後の bytes も書かない。
+  return publishedHtml(request, url, { DB: env.DB, CMS_OBJECTS: env.CMS_OBJECTS } as PublicEnv,
+    input.siteId, page.publicationId, page.route, true, undefined, false);
 }
 
 export default {

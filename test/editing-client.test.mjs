@@ -594,6 +594,29 @@ test("the shared client reads a newer server's discovery, keys, change kinds and
   assert.deepEqual(catalog.pages[0], { siteId: target.siteId, pageId: target.pageId, locale: target.locale, title: "Home", path: "/", kind: "page", visibility: "public", published: true });
 });
 
+test("the shared client accepts safe publication preview URLs and rejects credentials or non-HTTPS URLs", async () => {
+  const response = { url: "https://draft.example/publication/site/id/about?token=fixture", expiresAt: "2030-01-01T00:00:00.000Z",
+    affectedUrls: ["https://site.example/about"], warnings: [{ code: "future-warning", message: "確認してください。", severity: "info" }], future: true };
+  const clientFor = (body) => driftClient({
+    "GET /capabilities": { body: driftedDiscovery(["site.publication-preview"]) },
+    "POST /operations/site.publication-preview": { body }
+  }).client;
+  assert.deepEqual(await clientFor(response).prepareSitePublicationPreview("changes.v1"), {
+    url: response.url, expiresAt: response.expiresAt, affectedUrls: response.affectedUrls,
+    warnings: [{ code: "future-warning", message: "確認してください。" }]
+  });
+  for (const [label, invalid] of [
+    ["preview HTTP", { ...response, url: "http://draft.example/about" }],
+    ["preview credentials", { ...response, url: "https://user:pass@draft.example/about" }],
+    ["affected HTTP", { ...response, affectedUrls: ["http://site.example/about"] }],
+    ["affected credentials", { ...response, affectedUrls: ["https://user@site.example/about"] }],
+    ["warning shape", { ...response, warnings: [{ code: 1, message: "bad" }] }]
+  ]) {
+    await assert.rejects(clientFor(invalid).prepareSitePublicationPreview("changes.v1"),
+      (error) => error instanceof EditingApiClientError && error.code === "invalid_response", label);
+  }
+});
+
 test("the shared client keeps an unknown error code and its readable reasons instead of request_failed", async () => {
   const { client } = driftClient({
     "GET /capabilities": { body: driftedDiscovery(["site.publication-changes", "site.publish"]) },

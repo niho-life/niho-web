@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { basename } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { createPageEditingApiClient, EditingApiClientError, editingApiFailure, isEditingApiVersion, parseEditingPageDocumentEnvelope, supportsPageCmsBindings, supportsPageNodeNames } from "../dist/editing-client.js";
 import { CMS_PAGE_BINDINGS_MAX_BYTES, parseCmsPageBindings } from "../dist/cms-page-bindings.js";
@@ -23,6 +24,8 @@ import { OPERATION_KEY_HEADER, SERVICE_CLIENT_ID } from "../dist/studio-cli-auth
 import { MANAGED_CMS_EXTRA_OPERATIONS } from "../dist/managed-cms-operations.js";
 import { isSafePublicUrl } from "../dist/validation-utils.js";
 import { capturePagePreview } from "./page-preview.mjs";
+import { accessTokenSubject, editingAbilities, parseSession, profilePath, publicSiteOrigin, readProfile, requireEditingAbilities,
+  selectProfileSite, selectSiteByPublicOrigin, studioGet, writeProfile } from "./niho-edit-profile.mjs";
 import { NIHO_EDIT_USAGE as USAGE } from "./niho-edit-usage.mjs";
 
 const MAX_INPUT_BYTES = 4 * 1024 * 1024;
@@ -77,7 +80,7 @@ function failureFields(details) {
 function argsFromCli() {
   try {
     const options = {
-      studio: { type: "boolean" }, origin: { type: "string" }, site: { type: "string" }, locale: { type: "string" }, json: { type: "string" }, action: { type: "string" },
+      studio: { type: "boolean" }, profile: { type: "boolean" }, origin: { type: "string" }, site: { type: "string" }, "site-url": { type: "string" }, locale: { type: "string" }, json: { type: "string" }, action: { type: "string" },
       "expected-version": { type: "string" }, "components-version": { type: "string" }, "presentation-version": { type: "string" }, "cms-bindings": { type: "string" },
       revision: { type: "string" }, "operation-id": { type: "string" }, redirect: { type: "string" }, base: { type: "string" }, help: { type: "boolean", short: "h" },
       name: { type: "string" }, file: { type: "string" }, "mime-type": { type: "string" }, provider: { type: "string" }, search: { type: "string" }, kind: { type: "string" }, "upload-origin": { type: "string" },
@@ -89,7 +92,7 @@ function argsFromCli() {
       "node": { type: "string" }, "depth": { type: "string" }, "text": { type: "string" },
       "tag": { type: "string" }, "style": { type: "string" }, "uses-token": { type: "string" }, "block": { type: "string" },
       "url": { type: "string" }, "effective-style": { type: "boolean" }, "publish-site": { type: "boolean" },
-      changed: { type: "boolean" }, all: { type: "boolean" }, "migration-all": { type: "boolean" }, html: { type: "string" }
+      changed: { type: "boolean" }, all: { type: "boolean" }, "migration-all": { type: "boolean" }, html: { type: "string" }, selection: { type: "string" }
     };
     const args = process.argv.slice(2);
     const stringOptions = new Set(Object.entries(options).filter(([, option]) => option.type === "string").map(([name]) => name));
@@ -370,6 +373,24 @@ async function inputPageManagementJson(path, maximumBytes) {
   }
   return readJson(path === "-" ? process.stdin : createReadStream(path), maximumBytes);
 }
+
+async function inputPublicationSelection(path) {
+  if (!path) throw new CliError("missing_selection_input");
+  const value = await inputPageManagementJson(path, 64 * 1024);
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).sort().join(",") !== "pages,shared"
+    || !Array.isArray(value.pages) || value.pages.length > 500 || !Array.isArray(value.shared) || value.shared.length > 5
+    || value.pages.length + value.shared.length < 1) throw new CliError("invalid_selection");
+  const pages = value.pages.map((page) => {
+    if (!page || typeof page !== "object" || Array.isArray(page) || Object.keys(page).sort().join(",") !== "locale,pageId"
+      || typeof page.pageId !== "string" || !IDENTIFIER.test(page.pageId) || typeof page.locale !== "string" || !LOCALE.test(page.locale)) throw new CliError("invalid_selection");
+    return { pageId: page.pageId, locale: page.locale };
+  });
+  const allowed = new Set(["public-policy", "public-domain", "site-styles", "redirects", "cms-schema"]);
+  if (value.shared.some((id) => typeof id !== "string" || !allowed.has(id))
+    || new Set(pages.map(({ pageId, locale }) => `${pageId}\u0000${locale}`)).size !== pages.length
+    || new Set(value.shared).size !== value.shared.length) throw new CliError("invalid_selection");
+  return { scope: "selection", pages, shared: value.shared };
+}
 async function inputPageReleaseSet(path, siteId) {
   const source = await inputPageManagementJson(path, MAX_INPUT_BYTES);
   if (Object.keys(source).sort().join(",") !== "items" || !Array.isArray(source.items) || source.items.length < 1 || source.items.length > 50) throw new CliError("invalid_page_release_set");
@@ -447,7 +468,7 @@ async function inputAssetReferences(path) {
   return value.references;
 }
 function assertCommandOptions(values, allowed) {
-  const shared = ["origin", "site", "help", "studio"];
+  const shared = ["origin", "site", "help", "studio", "profile"];
   if (Object.keys(values).some((key) => !shared.includes(key) && !allowed.includes(key))) throw new CliError("invalid_arguments");
 }
 function stableJson(value) {
@@ -690,12 +711,138 @@ async function runPagePreview(client, pageId, extra, values, baseOrigin, authori
   process.stdout.write(`${JSON.stringify({ ...intent, publishedUrl, screenshots })}\n`);
 }
 
+function profileError(error, fallback = "profile_unavailable") {
+  if (error instanceof CliError) return error;
+  return new CliError(typeof error?.code === "string" ? error.code : fallback,
+    Number.isSafeInteger(error?.status) ? error.status : null, error?.details);
+}
+
+function explicitServiceAuth() {
+  return process.env.CF_ACCESS_CLIENT_ID !== undefined || process.env.CF_ACCESS_CLIENT_SECRET !== undefined;
+}
+
+function assertNoExplicitProfileAuth() {
+  if (process.env.NIHO_EDIT_TOKEN !== undefined || explicitServiceAuth()) {
+    throw new CliError("profile_auth_override", null, { reason: "--profile は保存済みのCloudflare Accessログインだけを使います。tokenやService Authとの併用はできません。" });
+  }
+}
+
+function cachedProfileToken(profile) {
+  const token = getCachedCloudflareAccessToken(profile.origin);
+  if (!token) throw new CliError("profile_login_required", null, { reason: "niho-edit auth login を対話端末で実行してください。" });
+  const subject = accessTokenSubject(token);
+  if (subject !== profile.subject) {
+    throw new CliError("profile_account_mismatch", 403, { reason: "保存済みログインのアカウントがprofileと一致しません。niho-edit setupを再実行してください。" });
+  }
+  return token;
+}
+
+async function verifiedProfileTarget(profile, token, { publicOrigin } = {}) {
+  let session, directory, site;
+  try {
+    session = parseSession(await studioGet(profile.origin, "/api/session", token));
+    if (accessTokenSubject(token) !== session.subject || profile.subject !== session.subject) {
+      throw new CliError("profile_account_mismatch", 403, { reason: "Studioが確認したアカウントがprofileと一致しません。niho-edit setupを再実行してください。" });
+    }
+    directory = await studioGet(profile.origin, "/api/projects", token);
+    site = publicOrigin === undefined ? selectProfileSite(directory, profile.siteId) : selectSiteByPublicOrigin(directory, publicOrigin);
+  } catch (error) { throw profileError(error, "profile_verification_failed"); }
+  const headers = { "User-Agent": CLI_USER_AGENT, "X-Studio-CMS-Version": "2", "cf-access-token": token };
+  const client = createPageEditingApiClient({ origin: profile.origin, siteId: site.siteId, credentials: "omit", headers, preferLegacyDiscovery: true });
+  const discovery = await apiCall(() => client.discover(AbortSignal.timeout(30_000)));
+  return { session, site, abilities: editingAbilities(discovery) };
+}
+
+function printProfileVerification({ origin: baseOrigin, session, site, abilities }) {
+  process.stdout.write([
+    `Studio: ${baseOrigin}`,
+    `Site: ${site.siteName} (${site.siteId})`,
+    `Account: ${session.email}`,
+    `Abilities: pages.read=${abilities["pages.read"]} pages.edit=${abilities["pages.edit"]} site.publish=${abilities["site.publish"]}`
+  ].join("\n") + "\n");
+}
+
+async function confirmProfileWrite() {
+  const terminal = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+  try { return /^(?:y|yes)$/iu.test((await terminal.question("このアカウントとサイトをprofileに保存しますか? [y/N] ")).trim()); }
+  finally { terminal.close(); }
+}
+
+async function runSetup(values, positionals) {
+  if (positionals.length !== 1 || values.profile || values.studio || values.site !== undefined || values.help
+    || Object.keys(values).some((key) => !["origin", "site-url"].includes(key)) || values.origin === undefined || values["site-url"] === undefined) {
+    throw new CliError("invalid_arguments");
+  }
+  if (!process.stdin.isTTY || !process.stdout.isTTY) throw new CliError("interactive_terminal_required");
+  assertNoExplicitProfileAuth();
+  const baseOrigin = origin(values.origin);
+  let siteOrigin;
+  try { siteOrigin = publicSiteOrigin(values["site-url"]); } catch (error) { throw profileError(error, "invalid_site_url"); }
+  const token = studioAccessToken(baseOrigin, undefined);
+  const tokenSubject = accessTokenSubject(token);
+  if (!tokenSubject) throw new CliError("invalid_access_identity", 401);
+  const pendingProfile = { version: 1, origin: baseOrigin, siteId: "pending", subject: tokenSubject };
+  let verified;
+  try {
+    verified = await verifiedProfileTarget(pendingProfile, token, { publicOrigin: siteOrigin });
+    requireEditingAbilities(verified.abilities);
+  } catch (error) { throw profileError(error, "setup_verification_failed"); }
+  printProfileVerification({ origin: baseOrigin, ...verified });
+  if (!await confirmProfileWrite()) throw new CliError("setup_cancelled");
+  try { await writeProfile({ version: 1, origin: baseOrigin, siteId: verified.site.siteId, subject: verified.session.subject }); }
+  catch (error) { throw profileError(error); }
+  process.stdout.write(`Profile: ${profilePath()}\n`);
+}
+
+async function runAuth(values, positionals) {
+  const [, action, ...extra] = positionals;
+  if (values.origin !== undefined || values.site !== undefined || values.studio || values.help
+    || Object.keys(values).some((key) => key !== "profile") || extra.length || !["status", "login"].includes(action)) {
+    throw new CliError("invalid_arguments");
+  }
+  assertNoExplicitProfileAuth();
+  if (action === "login" && (!process.stdin.isTTY || !process.stdout.isTTY)) throw new CliError("interactive_terminal_required");
+  let profile;
+  try { profile = await readProfile(); } catch (error) { throw profileError(error); }
+  let token;
+  if (action === "login") {
+    token = studioAccessToken(profile.origin, undefined);
+    if (accessTokenSubject(token) !== profile.subject) {
+      throw new CliError("profile_account_mismatch", 403, { reason: "ログインしたアカウントがprofileと一致しません。niho-edit setupを再実行してください。" });
+    }
+  } else token = cachedProfileToken(profile);
+  const verified = await verifiedProfileTarget(profile, token);
+  if (action === "login") {
+    try { requireEditingAbilities(verified.abilities); } catch (error) { throw profileError(error); }
+  }
+  process.stdout.write(`${JSON.stringify({ status: "authenticated", origin: profile.origin,
+    account: { subject: verified.session.subject, email: verified.session.email },
+    site: { id: verified.site.siteId, name: verified.site.siteName, domains: verified.site.domains }, abilities: verified.abilities })}\n`);
+}
+
 let mcpMode = false;
 
 async function main() {
   const { values, positionals } = argsFromCli();
   if (values.help) { process.stdout.write(`${USAGE}\n`); return; }
   const [command, pageId, ...extra] = positionals;
+  if (command === "setup") { await runSetup(values, positionals); return; }
+  if (command === "auth") { await runAuth(values, positionals); return; }
+
+  let activeProfile = null, profileToken = null;
+  if (values.profile) {
+    if (values.origin !== undefined || values.site !== undefined) throw new CliError("profile_target_override");
+    if (command === "mcp") throw new CliError("invalid_arguments");
+    if (command === "publish" && !values.selection) {
+      throw new CliError("profile_publication_selection_required", null, { reason: "公開するページと言語を選択してください。選択公開に対応したCLIとStudioが必要です。" });
+    }
+    assertNoExplicitProfileAuth();
+    try { activeProfile = await readProfile(); } catch (error) { throw profileError(error); }
+    profileToken = cachedProfileToken(activeProfile);
+    values.origin = activeProfile.origin;
+    values.site = activeProfile.siteId;
+    values.studio = true;
+  } else if (values["site-url"] !== undefined) throw new CliError("invalid_arguments");
   if (command === "mcp") {
     mcpMode = true;
     assertCommandOptions(values, []);
@@ -770,7 +917,7 @@ async function main() {
     process.stdout.write(`${JSON.stringify({ id: edited.id ?? base.id ?? null, version: base.version, changes })}\n`); return;
   }
   const baseOrigin = origin(values.origin);
-  if (values.studio && !["discover", "read", "outline", "find", "get", "apply", "save", "release-plan", "release", "publish", "history", "restore", "assets-resolve", "assets-list", "assets-upload", "assets-update", "pages-catalog", "page-change", "changes", "site-history", "rollback", "normalize", "lint", "styles", "site-seo-read", "site-seo-save", "site-redirects-read", "site-redirects-save", "site-public-read", "site-public-save", "site-forms-test", "page-embed-register", "pull", "check", "push"].includes(command)
+  if (values.studio && !["discover", "read", "outline", "find", "get", "apply", "save", "release-plan", "release", "publish", "publish-preview", "history", "restore", "assets-resolve", "assets-list", "assets-upload", "assets-update", "pages-catalog", "page-change", "changes", "site-history", "rollback", "normalize", "lint", "styles", "site-seo-read", "site-seo-save", "site-redirects-read", "site-redirects-save", "site-public-read", "site-public-save", "site-forms-test", "page-embed-register", "pull", "check", "push"].includes(command)
     && !Object.hasOwn(LIVE_PREVIEW_COMMANDS, command)
     && !command?.startsWith("cms-") && !command?.startsWith("localization-")) throw new CliError("invalid_arguments");
   if (!IDENTIFIER.test(values.site ?? "")) throw new CliError("invalid_site");
@@ -781,7 +928,7 @@ async function main() {
     await runCheck(pageId, { all: values.all === true, html: values.html }, syncDeps);
     return;
   }
-  let token = process.env.NIHO_EDIT_TOKEN;
+  let token = profileToken ?? process.env.NIHO_EDIT_TOKEN;
 
   const accessClientId = process.env.CF_ACCESS_CLIENT_ID;
   const accessClientSecret = process.env.CF_ACCESS_CLIENT_SECRET;
@@ -793,7 +940,7 @@ async function main() {
     "CF-Access-Client-Id": accessClientId,
     "CF-Access-Client-Secret": accessClientSecret
   } : {};
-  if (values.studio && !hasAccessCredentials) token = studioAccessToken(baseOrigin, token);
+  if (values.studio && !hasAccessCredentials && !activeProfile) token = studioAccessToken(baseOrigin, token);
   if (!(values.studio && hasAccessCredentials) && (typeof token !== "string" || !token || token.length > 4096 || /[\u0000-\u001f\u007f]/u.test(token))) {
     throw new CliError("missing_token");
   }
@@ -857,11 +1004,31 @@ async function main() {
     emit(result, 200, 0, "site.publication-rollback"); return;
   }
 
+  if (command === "publish-preview") {
+    assertCommandOptions(values, ["selection", "expected-version"]);
+    if (!values.studio || pageId !== undefined || extra.length) throw new CliError("invalid_arguments");
+    const selection = values.selection ? await inputPublicationSelection(values.selection) : undefined;
+    const pending = values["expected-version"] === undefined
+      ? await apiCall(() => client.readPublicationChanges(AbortSignal.timeout(30_000))) : null;
+    const expectedVersion = values["expected-version"] ?? pending?.version;
+    if (!isEditingApiVersion(expectedVersion)) throw new CliError("invalid_arguments");
+    try {
+      const result = await apiCall(() => client.prepareSitePublicationPreview(expectedVersion, AbortSignal.timeout(SITE_PUBLISH_TIMEOUT_MS), selection));
+      emit(result, 200, 0, "site.publication-preview");
+    } catch (error) {
+      emit({ error: error instanceof CliError ? error.code : "unexpected_error", ...(error instanceof CliError ? failureFields(error.details) : {}) },
+        error instanceof CliError ? error.status : null, 1, "site.publication-preview");
+    }
+    return;
+  }
+
   if (command === "publish") {
     // 引数なしはサイトの公開。--migration-all は取込（#492）の検証 host への段階反映だけに使う。
     const migrationAll = values["migration-all"] === true;
-    assertCommandOptions(values, ["migration-all"]);
+    assertCommandOptions(values, ["migration-all", "selection", "expected-version"]);
     if (!values.studio) throw new CliError("invalid_arguments");
+    if (migrationAll && (values.selection !== undefined || values["expected-version"] !== undefined)) throw new CliError("invalid_arguments");
+    const selection = values.selection ? await inputPublicationSelection(values.selection) : undefined;
     if (migrationAll) {
       const startedAt = performance.now();
       let serverElapsedMs = 0, hasServerElapsedMs = false;
@@ -916,8 +1083,11 @@ async function main() {
     const startedAt = performance.now();
     let result;
     try {
-      const pending = await apiCall(() => client.readPublicationChanges(AbortSignal.timeout(30_000)));
-      result = await apiCall(() => client.publishSiteNow(pending.version, AbortSignal.timeout(SITE_PUBLISH_TIMEOUT_MS)));
+      const pending = values["expected-version"] === undefined
+        ? await apiCall(() => client.readPublicationChanges(AbortSignal.timeout(30_000))) : null;
+      const expectedVersion = values["expected-version"] ?? pending?.version;
+      if (!isEditingApiVersion(expectedVersion)) throw new CliError("invalid_arguments");
+      result = await apiCall(() => client.publishSiteNow(expectedVersion, AbortSignal.timeout(SITE_PUBLISH_TIMEOUT_MS), selection));
     } catch (error) {
       // 直せば公開できる入力の問題（CMS の定義の変更で移せない値など）は、理由も出す。知らない code もそのまま出す。
       emit({ error: error instanceof CliError ? error.code : "unexpected_error", ...(error instanceof CliError ? failureFields(error.details) : {}),
