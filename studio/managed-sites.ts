@@ -271,7 +271,13 @@ async function managedMemberRegistration(db: ManagedD1, actor: ManagedActor, pro
   `).bind(actor.subject, projectId, siteId).first<{ readonly slug: string; readonly public_domain: string | null; readonly site_name: string }>();
 }
 
-async function managedPublicSettings(request: Request, db: ManagedD1, actor: ManagedActor, projectId: string, siteId: string, origin: string): Promise<Response> {
+async function validateStudioPublicPolicy(input: unknown, origin: string, siteId: string, store?: CmsStore) {
+  const migrated = await store?.readMigratedAssetManifest(siteId);
+  return parseManagedPublicPolicy(input, origin, { studioAssetOrigin: store?.publicOrigin,
+    migratedSeoImages: new Set(Array.from(migrated?.values() ?? [], ({ url }) => url)) });
+}
+
+async function managedPublicSettings(request: Request, db: ManagedD1, actor: ManagedActor, projectId: string, siteId: string, origin: string, store?: CmsStore): Promise<Response> {
   const ownerScope = `EXISTS (SELECT 1 FROM sites AS s JOIN project_members AS member ON member.project_id = s.project_id
     WHERE s.id = ?1 AND s.project_id = ?2 AND member.access_subject = ?3 AND member.role = 'owner')`;
   if (request.method === "GET") {
@@ -299,7 +305,7 @@ async function managedPublicSettings(request: Request, db: ManagedD1, actor: Man
       if (currentPolicy?.forms && !Object.hasOwn(settingsInput as object, "forms")) settingsInput = { ...(settingsInput as object), forms: currentPolicy.forms };
     } catch { return json({ error: "invalid_settings" }, 500); }
   }
-  const settings = parseManagedPublicPolicy(settingsInput, origin);
+  const settings = await validateStudioPublicPolicy(settingsInput, origin, siteId, store);
   if (!settings) return json({ error: "invalid_settings" }, 422);
   const version = opaqueVersion();
   const [result] = await db.batch([db.prepare(`UPDATE managed_sites SET public_policy_json = ?4, public_policy_version = ?5
@@ -308,9 +314,8 @@ async function managedPublicSettings(request: Request, db: ManagedD1, actor: Man
   return changed(result) ? json({ settings, version }) : json({ error: "conflict" }, 409);
 }
 
-/** studioAssetOrigin = Studio 素材の配信 origin（共有の公開 origin）。画像で選んだファビコンの URL をこの origin と完全一致で確かめる。 */
 async function managedPublicSeoSettings(request: Request, db: ManagedD1, actor: ManagedActor, projectId: string, siteId: string, origin: string,
-  studioAssetOrigin: string | undefined): Promise<Response> {
+  store?: CmsStore): Promise<Response> {
   const ownerScope = `EXISTS (SELECT 1 FROM sites AS s JOIN project_members AS member ON member.project_id = s.project_id
     WHERE s.id = ?1 AND s.project_id = ?2 AND member.access_subject = ?3 AND member.role = 'owner')`;
   if (request.method === "GET") {
@@ -335,7 +340,7 @@ async function managedPublicSeoSettings(request: Request, db: ManagedD1, actor: 
     const parsed = parseManagedPublicPolicy(JSON.parse(current.public_policy_json), origin, { ignoreUnknownKeys: true });
     if (!parsed) return json({ error: "invalid_settings" }, 500);
     policy = { ...parsed, seo };
-    if (!parseManagedPublicPolicy(policy, origin, { studioAssetOrigin })) return json({ error: "invalid_settings" }, 422);
+    if (!await validateStudioPublicPolicy(policy, origin, siteId, store)) return json({ error: "invalid_settings" }, 422);
   } catch { return json({ error: "invalid_settings" }, 500); }
   const version = opaqueVersion();
   const [result] = await db.batch([db.prepare(`UPDATE managed_sites SET public_policy_json = ?4, public_policy_version = ?5
@@ -2234,8 +2239,8 @@ export async function managedEditorOperation(
 ): Promise<Response> {
   const registration = await managedMemberRegistration(db, actor, projectId, siteId);
   if (!registration) return json({ error: "forbidden" }, 403);
-  if (action === "/editor/public-settings") return managedPublicSettings(request, db, actor, projectId, siteId, origin);
-  if (action === "/editor/seo-settings") return managedPublicSeoSettings(request, db, actor, projectId, siteId, origin, store?.publicOrigin);
+  if (action === "/editor/public-settings") return managedPublicSettings(request, db, actor, projectId, siteId, origin, store);
+  if (action === "/editor/seo-settings") return managedPublicSeoSettings(request, db, actor, projectId, siteId, origin, store);
   if (action === "/editor/redirects") return managedSiteRedirects(request, db, actor, projectId, siteId);
   if (action === "/editor/public-domain") return managedPublicDomain(request, db, actor, projectId, siteId, origin);
   if (action === "/editor/publication-history") return request.method === "GET"

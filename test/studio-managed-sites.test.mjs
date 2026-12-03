@@ -7977,6 +7977,23 @@ testWithD1("site favicon and shared image use only assets from that Site", async
     assert.doesNotMatch(html, /<link rel="(?:icon|apple-touch-icon)"/u);
     assert.doesNotMatch(html, new RegExp(foreign.id, "u"));
   }
+
+  const migratedUrl = "https://media.example.test/imported-share.jpg";
+  h.objects.set(`sites/${site.siteId}/migration/legacy-assets.json`, JSON.stringify({
+    formatVersion: 1, siteId: site.siteId, assets: [{ reference: { provider: "kamakura-source", id: `src_${"a".repeat(64)}` },
+      url: migratedUrl, width: 1200, height: 630, altText: "共有画像" }]
+  }));
+  const migratedSeo = await body(await h.send(MANAGEMENT_ORIGIN, "GET", seoEndpoint), 200);
+  const saveMigrated = (defaultOgImage) => h.send(MANAGEMENT_ORIGIN, "PUT", cliSave, { expectedVersion: migratedSeo.version,
+    settings: { ...seo.settings, defaultOgImage } }, { cli: true });
+  assert.equal((await saveMigrated("https://media.example.test/other.jpg")).status, 422);
+  await body(await saveMigrated(migratedUrl), 200);
+  assert.equal((await publish()).status, "released");
+  const migrated = published();
+  for (const { artifactKey, contentSecurityPolicy } of [migrated.route, migrated.cmsRoute]) {
+    assert.ok(h.objects.get(artifactKey).includes(`<meta property="og:image" content="${migratedUrl}">`));
+    assert.match(contentSecurityPolicy, /img-src[^;]*https:\/\/media\.example\.test/u);
+  }
 });
 
 testWithD1("deleting a page removes only a never-published private page and its rows, and frees the path (#708)", async (t) => {
