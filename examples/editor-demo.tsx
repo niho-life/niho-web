@@ -52,6 +52,7 @@ lead!.style = { textStyle: "body" };
 const cta = (home.body[0] as ElementNode).children[2] as ElementNode;
 cta.style = { base: { display: "inline-block", padding: "10px 18px", borderRadius: 999, backgroundColor: { token: "brand" }, color: "#ffffff", transitionDuration: 200, transitionTimingFunction: "ease-out" },
   states: { hover: { backgroundColor: "#0f3d2c", translate: "0 -2px" }, focus: { backgroundColor: "#0f3d2c", translate: "0 -2px" }, active: { scale: 0.98 } } };
+(home.body[0] as ElementNode).children[2] = { type: "instance", id: cta.id, component: "booking_cta", props: { label: "見学を予約" } };
 (home.body[0] as ElementNode).style!.appear = { effect: "fade-up", trigger: "load", duration: 700, delay: 0, easing: "ease-out" };
 // 共通部品。サイトヘッダーは2つ目のリンクの文字、セクション見出しは文字をページごとに変えられる。
 const header: PageNode = { type: "instance", id: "site_header", component: "site_header" };
@@ -63,7 +64,13 @@ const seeds: [EditorPage, PageDocument][] = [
   [{ siteId: "demo", pageId: "home", locale: "ja-JP", title: "ホーム", path: "/" }, home],
   [{ siteId: "demo", pageId: "about", locale: "ja-JP", title: "私たちについて", path: "/about" }, pageDocument("about", "私たちについて", [
     { type: "element", id: "heading", tag: "h1", style: { textStyle: "heading", base: { color: { token: "brand" } } }, children: [text("私たちについて")] }, { type: "element", id: "lead", tag: "p", style: { textStyle: "body" }, children: [text("海のそばで暮らす人の集まりです。")] },
-    { type: "instance", id: "about_heading", component: "section_heading", props: { title: "活動について" } }, link("to_badminton", "/circles/badminton", "バドミントンの会")])],
+    { type: "instance", id: "about_heading", component: "section_heading", props: { title: "活動について" } },
+    { type: "instance", id: "booking_about", component: "booking_cta", props: { label: "利用を相談する", destination: "/circles/badminton" } }, link("to_badminton", "/circles/badminton", "バドミントンの会")])],
+  [{ siteId: "demo", pageId: "about_en", locale: "en-US", title: "About us", path: "/en/about" },
+    { ...pageDocument("about_en", "About us", [
+      { type: "instance", id: "activities_heading", component: "section_heading", props: { title: "Activities" } },
+      { type: "instance", id: "booking_about", component: "booking_cta", props: { label: "Book a visit", destination: "/en/about" } }
+    ]), locale: "en-US" }],
   [{ siteId: "demo", pageId: "badminton", locale: "ja-JP", title: "バドミントン", path: "/circles/badminton" }, pageDocument("badminton", "バドミントンの会", [
     { type: "element", id: "heading", tag: "h1", children: [text("バドミントンの会")] }, link("to_about", "/about", "運営について"), link("to_home", "/", "ホームへ")])],
   [{ siteId: "demo", pageId: "kamakura_go", locale: "ja-JP", title: "鎌倉囲碁", path: "/circles/kamakura-go", visibility: "private" }, pageDocument("kamakura_go", "鎌倉囲碁の会", [
@@ -200,6 +207,9 @@ library = parseComponentLibrary({ schemaVersion: 1, siteId: "demo", revision: 1,
       { type: "element", id: "n3", tag: "a", attrs: { href: "/about" }, children: [{ type: "text", text: "私たちについて" }] }
     ] },
     props: { secondLabel: { label: "2つ目のリンクの文字", node: "n3", field: "text" } } },
+  { id: "booking_cta", name: "予約ボタン", kind: "part", version: 1,
+    root: { type: "element", id: "booking_link", tag: "a", attrs: { href: "/about" }, style: { ...cta.style, base: { ...cta.style?.base, backgroundColor: "#315546" } }, children: [text("予約する")] },
+    props: { label: { label: "ボタンの文言", node: "booking_link", field: "text" }, destination: { label: "リンク先", node: "booking_link", field: "href" } } },
   { id: "section_heading", name: "セクション見出し", kind: "section", version: 1,
     root: { type: "element", id: "n1", tag: "h2", style: { base: { fontSize: 28, margin: "32px 0 8px" } }, children: [{ type: "text", text: "お知らせ" }] },
     props: { title: { label: "見出しの文字", node: "n1", field: "text" } } }

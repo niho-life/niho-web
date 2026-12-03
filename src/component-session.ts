@@ -239,7 +239,7 @@ export function placementProblem(library: ComponentLibrary, componentId: string,
   return undefined;
 }
 
-export type UsageRow = { title: string; role: PageKind; current: boolean };
+export type UsageRow = { title: string; role: PageKind; current: boolean; locale: string };
 /** rows は部品を使う文書。savedHere は編集中の文書の保存済み下書きが使っているか。 */
 export type ComponentUsageSummary = { rows: UsageRow[]; savedHere: boolean };
 export type CurrentUsage = { target: EditorTarget; title: string; counts: Readonly<Record<string, number>> };
@@ -263,7 +263,7 @@ export function summarizeUsage(entries: readonly ComponentUsageEntry[] | null | 
   const rows = [...entries.filter((entry) => !here(entry)).map((entry) => ({ entry, current: false })),
     ...(current ? [{ entry: { target: current.target, title: saved[0]?.title ?? current.title, ...(saved[0]?.role ? { role: saved[0].role } : {}), components: current.counts }, current: true }] : [])];
   return new Map(library.components.map((component) => [component.id, {
-    rows: rows.filter(({ entry }) => (entry.components[component.id] ?? 0) > 0).map(({ entry, current }) => ({ title: entry.title, role: role(entry), current })),
+    rows: rows.filter(({ entry }) => (entry.components[component.id] ?? 0) > 0).map(({ entry, current }) => ({ title: entry.title, role: role(entry), current, locale: entry.target.locale })),
     savedHere: saved.some((entry) => (entry.components[component.id] ?? 0) > 0)
   }] as const));
 }
