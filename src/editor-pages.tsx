@@ -38,8 +38,7 @@ const targetOf = (page: EditorTarget): EditorTarget => ({ siteId: page.siteId, p
 const pageKey = (page: EditorTarget) => `${page.pageId}/${page.locale}`;
 const kindLabels: Record<string, string> = { page: "ページ", template: "テンプレート", shared: "コンポーネント" };
 /**
- * ページ一覧の行の状態。札（文字のバッジ）ではなく右端の点で示す: 緑＝公開中、灰＝まだ公開していない（プレビューのみ・未公開）、輪郭だけ＝非公開。
- * 文言はホストが渡した publication（label と description）を優先し、ツールチップと読み上げに使う。
+ * ページ一覧のツールチップで公開状態と、ホストが渡した補足を示す。
  */
 export function pageStatus(page: EditorPage): { state: "live" | "unpublished" | "private"; text: string } {
   const host = page.publication ? `${page.publication.label}：${page.publication.description}` : undefined;
@@ -163,10 +162,9 @@ export function PagePanel({ pages, current, disabled, operations, actions, pathE
       <button type="button" className="e-page" aria-current={current && sameTarget(page, current) ? "page" : undefined} style={{ paddingLeft: 8 + node.depth * 14 }}
         disabled={disabled} title={[page.title, secondary, translationText, status.text].filter(Boolean).join(" · ")} onClick={() => select(page)}>
         <Icon name={kind === "template" ? "template" : page.path === "/" ? "home" : "page"} />
-        {/* STUDIO と同じく、ページ名とパスを 1 行に並べる。状態は札ではなく右端の点で示し（緑＝公開中・灰＝未公開・輪郭＝非公開）、文言はツールチップと読み上げに回す。 */}
         <span className="e-page-label"><span className="e-page-name">{page.title}</span>{secondary && <span className="e-page-path">{secondary}</span>}
           {translationText && translationState && <span className={`e-page-translation-state is-${translationState}`}>{translationText}</span>}</span>
-        <span className={`e-page-state is-${status.state}`} role="img" aria-label={status.text} title={status.text} />
+        {status.state !== "live" && <span className={`e-page-state is-${status.state}`} title={status.text}>{status.state === "private" ? "非公開" : page.publication?.label ?? "未公開"}</span>}
       </button>
       {operations && (!actions || actions.some((action) => action !== "create")) && (kind === "page" ? <PageMenu page={page} open={menu === key} setOpen={(open) => setMenu(open ? key : "")} disabled={disabled || operationsDisabled} start={start} pathEditable={pathEditable} {...(actions ? { actions } : {})} /> : <span className="e-page-more-spacer" aria-hidden="true" />)}
     </div></li>;

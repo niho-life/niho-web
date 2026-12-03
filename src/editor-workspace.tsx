@@ -28,7 +28,7 @@ export function EditorWorkspace({ preview, leftOpen, rightOpen, chrome, left, ca
   </div>;
 }
 
-type IconName = "back" | "close" | "desktop" | "laptop" | "tablet" | "mobile" | "undo" | "redo" | "history" | "preview" | "save" | "publish" | "leftPanel" | "rightPanel";
+type IconName = "back" | "close" | "more" | "desktop" | "laptop" | "tablet" | "mobile" | "undo" | "redo" | "history" | "preview" | "save" | "publish" | "leftPanel" | "rightPanel";
 
 /** 左レールと上部の操作で同じ線の太さ（24 のマス目で 1.5）。大きさは CSS の .e-tool-icon / .e-action-icon が 18px にそろえる。 */
 export function WorkspaceIcon({ name }: { name: IconName }) {
@@ -36,6 +36,7 @@ export function WorkspaceIcon({ name }: { name: IconName }) {
   const paths: Record<IconName, ReactNode> = {
     back: <><path d="m14.5 5-7 7 7 7" /><path d="M8 12h11" /></>,
     close: <><path d="m6 6 12 12M18 6 6 18" /></>,
+    more: <path d="M5 12h.01M12 12h.01M19 12h.01" strokeWidth="3" />,
     desktop: <><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8M12 17v4" /></>,
     laptop: <><rect x="4" y="4" width="16" height="12" rx="1" /><path d="M2 19h20l-2-3H4z" /></>,
     tablet: <><rect x="5" y="3" width="14" height="18" rx="2" /><path d="M11 18h2" /></>,

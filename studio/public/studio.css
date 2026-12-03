@@ -324,6 +324,8 @@
 .studio-domain-state{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:0;color:var(--nw-text-sub);font-size:var(--nw-font-size-label)}
 .studio-domain-state button{margin:0}
 .studio-publication-panel.is-publish{position:relative}
+.nw-editor .e-inspector-actions>.studio-publication-panel{margin:0;padding:0;border:0}
+.nw-editor .e-inspector-actions>.studio-publication-panel>summary{margin:0}
 .studio-publication-panel.is-publish>summary{min-height:30px;height:auto;padding:4px 10px;border:1px solid var(--nw-accent);border-radius:var(--nw-radius);background:var(--nw-accent);color:var(--nw-on-accent,var(--nw-bg));font-size:var(--nw-font-size-sub)}
 .studio-publication-panel.is-publish>summary::after{display:none}
 .studio-publication-panel.is-publish>summary:hover{background:var(--nw-accent-strong)}

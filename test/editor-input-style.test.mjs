@@ -18,7 +18,7 @@ function block(css, selector) {
 
 test("every input kind draws the same neutral surface, border, radius and focus ring from shared tokens", () => {
   const [css] = stylesheets();
-  for (const token of ["--e-input:#f2f2f2", "--e-input-border:#e3e3e3", "--e-input-disabled:#e9e9e9", "--e-placeholder:#858585", "--e-unit:#666", "--e-radius:6px", "--e-focus:var(--e-blue)"]) assert.ok(css.includes(token), token);
+  for (const token of ["--e-input:#f2f2f2", "--e-input-border:transparent", "--e-input-disabled:#e9e9e9", "--e-placeholder:#858585", "--e-unit:#666", "--e-radius:6px", "--e-focus:var(--e-blue)"]) assert.ok(css.includes(token), token);
   const plain = block(css, ".nw-editor input:not([type=checkbox]):not([type=radio]),.nw-editor select,.nw-editor textarea");
   const unit = block(css, ".nw-editor .e-frame"), url = block(css, ".nw-editor .e-field>.e-url-input");
   for (const [name, rule] of Object.entries({ plain, unit, url })) {

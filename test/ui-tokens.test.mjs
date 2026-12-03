@@ -62,7 +62,7 @@ test("the tokens carry the STUDIO measurements and keep the input values of #71"
     "--nw-bg:#fff", "--nw-surface:#f7f7f7", "--nw-surface-2:#f2f2f2", "--nw-text:#222", "--nw-text-sub:rgba(34,34,34,.7)",
     "--nw-border:rgba(34,34,34,.1)", "--nw-accent:#0f70eb", "--nw-focus:var(--nw-accent)", "--nw-radius-sm:4px", "--nw-radius:6px", "--nw-radius-lg:8px",
     "--nw-font-size:14px", "--nw-font-size-label:12px", "--nw-font-size-sub:11px",
-    "--e-input:#f2f2f2", "--e-input-border:#e3e3e3", "--e-input-disabled:#e9e9e9", "--e-placeholder:#858585", "--e-unit:#666", "--e-radius:6px", "--e-focus:var(--e-blue)"
+    "--e-input:#f2f2f2", "--e-input-border:transparent", "--e-input-disabled:#e9e9e9", "--e-placeholder:#858585", "--e-unit:#666", "--e-radius:6px", "--e-focus:var(--e-blue)"
   ]) assert.ok(uiTokensCss.includes(declaration), declaration);
   assert.ok(uiTokensCss.startsWith(":where(:root){"), "zero specificity, so a host can override any token");
   assert.match(uiTokensCss, /--nw-font:Inter,"Noto Sans JP",/u);
@@ -134,7 +134,7 @@ test("focus rings are 2px and blue on every screen", () => {
   }
 });
 
-test("no green or warm grey is left in the Studio UI except the published dot", () => {
+test("Studio UI colors use the shared status and neutral palette", () => {
   // 凍結中の Experience エディター（studio/build.mjs が bundle への混入を拒む）とビルド出力は見ない。
   const skip = new Set(["studio/dist", "studio/migrations"]);
   const found = [];
