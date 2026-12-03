@@ -802,7 +802,11 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
     } else if (operation.type === "remove") {
       const removedIds = new Set(walkNodes({ ...draft, body: [node] }).flatMap(({ node }) => node.type === "text" ? [] : [node.id]));
       for (const { node: owner } of walkNodes(draft)) if (owner.type === "element" && owner.itemList) {
-        owner.itemList.fields = owner.itemList.fields.map((field) => field.binding && removedIds.has(field.binding) ? (() => { const { binding: _binding, ...rest } = field; return rest; })() : field);
+        owner.itemList.fields = owner.itemList.fields.map((field) => {
+          if (!field.binding || !removedIds.has(field.binding)) return field;
+          const { binding: _binding, omitWhenEmpty: _omitWhenEmpty, ...rest } = field;
+          return rest;
+        });
       }
       const siblings = parentChildren(operation.path), index = operation.path.at(-1)!;
       const pair = formFieldPairIndex(siblings, node, index);

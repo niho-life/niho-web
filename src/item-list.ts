@@ -4,6 +4,12 @@ import { parseStyleValue } from "./style-values.js";
 
 export const ITEM_LIST_LIMITS = Object.freeze({ fields: 24, rows: 100, labelLength: 80, textLength: 100000, altLength: 1000 });
 const textTargets = new Set(["div", "section", "article", "header", "footer", "main", "nav", "aside", "h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "a", "li", "dt", "dd", "strong", "em", "b", "i", "small", "blockquote", "figcaption", "time"]);
+const labelReferences = ["aria-labelledby", "aria-describedby"] as const;
+
+export function canOmitEmptyListText(node: ElementNode): boolean {
+  return (node.tag === "p" || node.tag === "a") && !node.attrs?.id && node.children.every((child) =>
+    child.type === "text" || child.type === "element" && child.tag === "br" && !child.attrs?.id);
+}
 
 function imageValue(value: unknown, path: string): ItemListImageValue {
   const source = record(value, path);
@@ -39,6 +45,7 @@ function valueFor(kind: ItemListField["kind"], value: unknown, path: string, tok
 
 function templateElements(template: ElementNode, path: string): Map<string, ElementNode> {
   const result = new Map<string, ElementNode>(), pending: { node: PageNode; path: string }[] = [{ node: template, path }];
+  const htmlIds = new Set<string>(), references: { ids: string; path: string }[] = [];
   while (pending.length) {
     const current = pending.pop()!;
     if (current.node.type !== "element") fail(current.path, "static list template supports ordinary elements only");
@@ -46,12 +53,20 @@ function templateElements(template: ElementNode, path: string): Map<string, Elem
     if (node.tag === "form" || ["input", "textarea", "select", "option", "button", "fieldset", "legend", "label"].includes(node.tag)) fail(current.path, "forms are not supported in a static list template");
     if (node !== template && (node.tag === "ul" || node.tag === "ol") || node.itemList) fail(current.path, "nested lists are not supported in a static list template");
     if (node.interaction || node.embed || node.icon) fail(current.path, "interactive repeated content is not supported");
-    if (node.attrs?.id !== undefined || node.attrs?.htmlFor !== undefined || node.attrs?.["aria-labelledby"] !== undefined || node.attrs?.["aria-describedby"] !== undefined) fail(current.path, "HTML ID references are not supported in a static list template");
+    if (node.attrs?.htmlFor !== undefined) fail(current.path, "form label references are not supported in a static list template");
+    if (typeof node.attrs?.id === "string") htmlIds.add(node.attrs.id);
+    for (const key of labelReferences) {
+      const ids = node.attrs?.[key];
+      if (typeof ids === "string") references.push({ ids, path: `${current.path}.attrs.${key}` });
+    }
     result.set(node.id, node);
     node.children.forEach((child, index) => {
       if (child.type === "component" || child.type === "instance") fail(`${current.path}.children[${index}]`, "components are not supported in a static list template");
       if (child.type === "element") pending.push({ node: child, path: `${current.path}.children[${index}]` });
     });
+  }
+  for (const reference of references) {
+    if (reference.ids.split(" ").some((id) => !htmlIds.has(id))) fail(reference.path, "static list label references must be inside the same template");
   }
   return result;
 }
@@ -66,21 +81,25 @@ export function parseItemList(input: unknown, path: string, template?: ElementNo
   const fieldIds = new Set<string>(), bindings = new Set<string>();
   const fields = source.fields.map((raw, index): ItemListField => {
     const at = `${path}.fields[${index}]`, field = record(raw, at);
-    keys(field, ["id", "label", "kind", "binding"], at);
+    keys(field, ["id", "label", "kind", "binding", "omitWhenEmpty"], at);
     const id = identifier(field.id, `${at}.id`);
     if (fieldIds.has(id)) fail(`${at}.id`, "duplicate static list field ID");
     fieldIds.add(id);
     if (field.kind !== "text" && field.kind !== "image" && field.kind !== "link" && field.kind !== "backgroundImage" && field.kind !== "backgroundColor" && field.kind !== "color") fail(`${at}.kind`, "unsupported static list field kind");
     const binding = field.binding === undefined ? undefined : identifier(field.binding, `${at}.binding`);
+    const target = binding === undefined ? undefined : targets?.get(binding);
+    if (field.omitWhenEmpty !== undefined && (field.omitWhenEmpty !== true || field.kind !== "text" || !binding || target && !canOmitEmptyListText(target))) {
+      fail(`${at}.omitWhenEmpty`, "only text bound to an optional paragraph or link can be omitted");
+    }
     if (binding !== undefined) {
       const key = `${field.kind}:${binding}`;
       if (bindings.has(key)) fail(`${at}.binding`, "duplicate static list binding");
       bindings.add(key);
-      const target = targets?.get(binding);
       if (targets && !target) fail(`${at}.binding`, "static list binding is outside its template");
       if (target && (field.kind === "image" ? target.tag !== "img" : field.kind === "link" ? target.tag !== "a" : field.kind === "text" && (!textTargets.has(target.tag) || !!target.icon || !!target.embed))) fail(`${at}.binding`, "static list binding does not fit its field kind");
     }
-    return { id, label: line(field.label, `${at}.label`, ITEM_LIST_LIMITS.labelLength), kind: field.kind, ...(binding === undefined ? {} : { binding }) };
+    return { id, label: line(field.label, `${at}.label`, ITEM_LIST_LIMITS.labelLength), kind: field.kind,
+      ...(binding === undefined ? {} : { binding }), ...(field.omitWhenEmpty === true ? { omitWhenEmpty: true } : {}) };
   });
   const rowIds = new Set<string>();
   const rows = source.rows.map((raw, index) => {
@@ -123,17 +142,19 @@ function elements(root: ElementNode): Map<string, ElementNode> {
 
 function applyValues(root: ElementNode, list: ItemList, row: ItemList["rows"][number]): void {
   const targets = elements(root);
-  const missingImages = new Set<string>();
+  const omitted = new Set<string>();
   for (const field of list.fields) {
     if (!field.binding) continue;
     const target = targets.get(field.binding);
     if (!target) continue;
     const value = row.values[field.id] ?? null;
     if (field.kind === "text") {
+      if (field.omitWhenEmpty && (value === null || value === "")) { omitted.add(target.id); continue; }
       const lines = typeof value === "string" ? value.split(/\r\n?|\n/u) : [""];
       if (lines.length > 2500) fail("$.body", "too many expanded nodes");
+      const lineBreak = target.children.find((child): child is ElementNode => child.type === "element" && child.tag === "br");
       target.children = lines.flatMap((text, index): PageNode[] => index === 0 ? [{ type: "text", text }] : [
-        { type: "element", id: `${target.id}\u0000line${index}`, tag: "br", children: [] }, { type: "text", text }
+        { type: "element", id: `${target.id}\u0000line${index}`, tag: "br", children: [], ...(lineBreak?.style ? { style: lineBreak.style } : {}) }, { type: "text", text }
       ]);
     }
     else if (field.kind === "link") {
@@ -147,17 +168,17 @@ function applyValues(root: ElementNode, list: ItemList, row: ItemList["rows"][nu
       delete target.attrs.srcSet;
       if (value && typeof value === "object" && "asset" in value && "alt" in value && typeof value.alt === "string") { target.asset = { ...value.asset }; delete target.attrs.src; target.attrs.alt = value.alt; }
       else if (value && typeof value === "object" && "src" in value && "alt" in value && typeof value.alt === "string") { delete target.asset; target.attrs.src = value.src; target.attrs.alt = value.alt; }
-      else missingImages.add(target.id);
+      else omitted.add(target.id);
     } else if (value !== null) {
       const base = (target.style ??= {}).base ??= {};
       if (field.kind === "backgroundImage" && (value === "none" || typeof value === "object" && "asset" in value)) base.backgroundImage = value === "none" ? value : { asset: { ...value.asset } };
       else if ((field.kind === "backgroundColor" || field.kind === "color") && (typeof value === "string" || typeof value === "object" && "token" in value)) base[field.kind] = typeof value === "object" ? { token: value.token } : value;
     }
   }
-  if (missingImages.size) {
+  if (omitted.size) {
     const keep = (node: PageNode): boolean => {
       if (node.type !== "element") return true;
-      if (missingImages.has(node.id)) return false;
+      if (omitted.has(node.id)) return false;
       node.children = node.children.filter(keep);
       return node.tag !== "picture" || node.children.at(-1)?.type === "element" && (node.children.at(-1) as ElementNode).tag === "img";
     };
@@ -171,6 +192,7 @@ export function projectItemLists(document: PageDocument): ItemListProjection {
   // Most pages do not contain a static list. Preserve their document identity and
   // avoid cloning the entire tree on every editor/render pass.
   if (!hasItemList(document.body)) return { document, origins };
+  const usedHtmlIds = new Set<string>();
   let nodeCount = 0, textLength = 0;
   const spend = (node: PageNode): void => {
     if (++nodeCount > 5000) fail("$.body", "too many expanded nodes");
@@ -181,7 +203,10 @@ export function projectItemLists(document: PageDocument): ItemListProjection {
       spend(node);
       if (node.type === "text") continue;
       used.add(node.id);
-      if (node.type === "element" && !node.itemList) collectOutside(node.children);
+      if (node.type === "element") {
+        if (typeof node.attrs?.id === "string") usedHtmlIds.add(node.attrs.id);
+        if (!node.itemList) collectOutside(node.children);
+      }
     }
   };
   collectOutside(document.body);
@@ -193,6 +218,31 @@ export function projectItemLists(document: PageDocument): ItemListProjection {
     const children = itemList.rows.map((row) => {
       const clone = structuredClone(template);
       applyValues(clone, itemList, row);
+      const htmlIds = new Map<string, string>();
+      const targets = elements(clone);
+      for (const node of targets.values()) {
+        if (typeof node.attrs?.id !== "string") continue;
+        const id = projectedId(source.id, row.id, node.id);
+        if (usedHtmlIds.has(id)) fail("$.body", "static list generated duplicate HTML ID");
+        usedHtmlIds.add(id); htmlIds.set(node.attrs.id, id); node.attrs.id = id;
+      }
+      for (const node of targets.values()) {
+        const attrs = node.attrs;
+        if (!attrs) continue;
+        for (const key of labelReferences) {
+          const ids = attrs[key];
+          if (typeof ids !== "string") continue;
+          attrs[key] = ids.split(" ").map((id) => {
+            const label = htmlIds.get(id);
+            if (!label) fail("$.body", "static list row is missing its label target");
+            return label;
+          }).join(" ");
+        }
+        if (typeof attrs.href === "string" && attrs.href.startsWith("#")) {
+          const target = htmlIds.get(attrs.href.slice(1));
+          if (target) attrs.href = `#${target}`;
+        }
+      }
       const rename = (node: PageNode): void => {
         spend(node);
         if (node.type !== "element") return;

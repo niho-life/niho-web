@@ -116,8 +116,47 @@ test("static list validation rejects unsafe or foreign repeated structures", () 
   const invalid = (change, pattern) => assert.throws(() => parsePageDocument({ ...base, body: [{ ...list, ...change }] }), (error) => error instanceof DocumentValidationError && pattern.test(error.message));
   invalid({ itemList: { ...list.itemList, fields: [{ ...list.itemList.fields[0], binding: "foreign" }], rows: [{ id: "row", values: { title: "x" } }] } }, /outside its template/u);
   invalid({ children: [{ ...list.children[0], children: [...list.children[0].children, { type: "element", id: "nested", tag: "ul", children: [{ type: "element", id: "nested-li", tag: "li", children: [] }] }] }] }, /nested lists/u);
-  invalid({ children: [{ ...list.children[0], attrs: { id: "repeated" } }] }, /HTML ID/u);
+  invalid({ children: [{ ...list.children[0], attrs: { "aria-labelledby": "other-row" } }] }, /inside the same template/u);
   invalid({ itemList: { ...list.itemList, rows: [{ id: "bad", values: { title: "x", url: "javascript:alert(1)", photo: null } }] } }, /unsafe URL/u);
+});
+
+test("FAQ rows keep native disclosures, local labels and optional answer content when reordered", () => {
+  const input = page();
+  input.body[0].children[0].children = [{ type: "element", tag: "details", id: "question-box", children: [
+    { type: "element", tag: "summary", id: "summary", attrs: { id: "question-label" }, children: [
+      { type: "element", tag: "span", id: "question-text", children: [] }
+    ] },
+    { type: "element", tag: "div", id: "answer-box", attrs: { "aria-labelledby": "question-label" }, children: [
+      { type: "element", tag: "p", id: "answer-text", children: [] },
+      { type: "element", tag: "p", id: "extra-text", children: [] },
+      { type: "element", tag: "a", id: "answer-link", children: [] }
+    ] }
+  ] }];
+  const fields = [
+    { id: "question", label: "質問", kind: "text", binding: "question-text" },
+    { id: "answer", label: "回答", kind: "text", binding: "answer-text" },
+    { id: "extra", label: "補足", kind: "text", binding: "extra-text", omitWhenEmpty: true },
+    { id: "link", label: "リンク名", kind: "text", binding: "answer-link", omitWhenEmpty: true },
+    { id: "url", label: "リンク先", kind: "link", binding: "answer-link" }
+  ];
+  const rows = [
+    { id: "first", values: { question: "質問1", answer: "回答\n続き", extra: "補足", link: "詳細", url: "#question-label" } },
+    { id: "second", values: { question: "質問2", answer: "回答2", extra: null, link: "", url: null } }
+  ];
+  input.body[0].itemList = { fields, rows };
+  const render = () => [...new JSDOM(renderPageToHtml(parsePageDocument(input))).window.document.querySelectorAll("details")];
+  const [first, second] = render();
+  const label = first.querySelector("summary").id;
+  assert.notEqual(label, second.querySelector("summary").id);
+  assert.equal(first.querySelector("div").getAttribute("aria-labelledby"), label);
+  assert.equal(first.querySelector("a").getAttribute("href"), `#${label}`);
+  assert.equal(first.querySelectorAll("p").length, 2);
+  assert.equal(first.querySelectorAll("br").length, 1);
+  assert.equal(second.querySelectorAll("p").length, 1);
+  assert.equal(second.querySelector("a"), null);
+  assert.equal(first.open, false);
+  input.body[0].itemList.rows.reverse();
+  assert.equal(render()[1].querySelector("summary").id, label);
 });
 
 test("itemList wire operation atomically edits rows", () => {
