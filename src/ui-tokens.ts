@@ -58,7 +58,7 @@ export const uiColor = {
 /** 入力欄のトークン（docs/editor-ui-design.md「入力欄のトークン」・#71）。値は変えない。 */
 export const uiInput = {
   surface: uiColor.surface2,
-  border: "#e3e3e3",
+  border: "transparent",
   disabled: "#e9e9e9",
   placeholder: "#858585",
   unit: "#666",

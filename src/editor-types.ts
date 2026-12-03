@@ -361,9 +361,9 @@ export type PageEditorProps = {
   initialTarget?: EditorTarget;
   /** サイト共通の設定をホストのダッシュボードで開く場合に指定する。 */
   siteSettingsInDashboard?: boolean;
-  /** ホストが用意する戻るなどの操作をツールバーの先頭へ表示する。 */
+  /** ホストが用意するサイト管理などの操作をサイトメニューに表示する。 */
   toolbarStart?: ReactNode;
-  /** ホストが現在の編集対象の追加操作を表示する。 */
+  /** ホストが現在のページの補助操作をプレビュー画面に表示する。 */
   toolbarAction?: (context: { readonly target: EditorTarget | null; readonly pagePath: string | null }) => ReactNode;
   /**
    * サイト単位で公開するホストの「公開」。渡すと、右上のページ単位の公開と版の公開先への復元を出さず、これを置く。

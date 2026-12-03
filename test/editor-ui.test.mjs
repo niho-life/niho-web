@@ -1253,12 +1253,11 @@ test("page panel shows the path tree, kinds, states and counts, and selecting a 
     // 非公開のページは一覧の下の「非公開のページ（件数）」に畳む。
     assert.equal(document.querySelector(".e-page-private summary").textContent, "非公開のページ（1）"); assert.ok(document.querySelector(".e-page-private").contains(pageRow("囲碁")));
     assert.equal(pageRow("ホーム").getAttribute("aria-current"), "page"); assert.ok(pageRow("ホーム").textContent.includes("/"));
-    // 状態は札ではなく右端の点（緑＝公開中・輪郭＝非公開）とそのツールチップ・読み上げで示す。
-    assert.ok(pageRow("囲碁").textContent.includes("/circles/kamakura-go")); assert.equal(pageRow("囲碁").textContent.includes("非公開"), false, "no text badge");
-    assert.equal(document.querySelector(".e-page .e-badge"), null, "page rows carry no badge");
-    assert.equal(pageRow("囲碁").querySelector(".e-page-state").className, "e-page-state is-private"); assert.equal(pageRow("囲碁").querySelector(".e-page-state").getAttribute("aria-label"), "非公開");
+    assert.ok(pageRow("囲碁").textContent.includes("/circles/kamakura-go"));
+    assert.equal(pageRow("囲碁").querySelector(".e-page-state").textContent, "非公開");
     assert.equal(pageRow("囲碁").querySelector(".e-page-state").title, "非公開");
-    assert.equal(pageRow("ホーム").querySelector(".e-page-state").className, "e-page-state is-live"); assert.equal(pageRow("ホーム").querySelector(".e-page-state").getAttribute("aria-label"), "公開中");
+    assert.equal(pageRow("ホーム").querySelector(".e-page-state"), null);
+    assert.match(pageRow("ホーム").title, /公開中/);
     // テンプレートは「テンプレート」の見出しの下（パスの階層には入れない）。
     const templates = document.querySelector(".e-page-section"); assert.equal(templates.querySelector("h3").textContent, "テンプレート");
     assert.deepEqual(treeShape(templates.querySelector(".e-page-templates")), ["体験詳細"]); assert.ok(templates.contains(pageRow("体験詳細"))); assert.ok(pageRow("体験詳細").textContent.includes("/experiences/[slug]"));
@@ -1293,17 +1292,15 @@ test("host publication notes replace the generic unpublished badge in the page l
     { siteId: "demo", pageId: "header", locale: "ja-JP", title: "ヘッダー", kind: "shared", publication: partial }
   ] } });
   try {
-    // ホストの label と description は点のツールチップ・読み上げに回り、行には文字の札を出さない。
-    const dot = (title) => pageRow(title).querySelector(".e-page-state");
-    assert.equal(dot("私たちについて").className, "e-page-state is-unpublished"); assert.equal(dot("私たちについて").getAttribute("aria-label"), `${preview.label}：${preview.description}`);
-    assert.equal(dot("私たちについて").title, `${preview.label}：${preview.description}`);
-    assert.equal(pageRow("私たちについて").querySelector(".e-badge, .e-badge-publication"), null); assert.ok(!pageRow("私たちについて").textContent.includes("プレビューのみ"));
-    assert.ok(!pageRow("私たちについて").textContent.includes("未公開"));
+    const indicator = (title) => pageRow(title).querySelector(".e-page-state");
+    assert.equal(indicator("私たちについて").textContent, preview.label);
+    assert.equal(indicator("私たちについて").title, `${preview.label}：${preview.description}`);
+    assert.ok(!pageRow("私たちについて").textContent.includes(preview.description));
     assert.ok(pageRow("私たちについて").title.includes(preview.description));
     assert.equal(pageRow("私たちについて").querySelector(".e-page-label > .e-page-name").textContent, "私たちについて");
     assert.deepEqual([...pageRow("私たちについて").querySelectorAll(".e-page-label > .e-page-path")].map((node) => node.textContent), ["/about"]);
-    assert.equal(dot("準備中").className, "e-page-state is-unpublished"); assert.equal(dot("準備中").getAttribute("aria-label"), "未公開"); assert.ok(!pageRow("準備中").textContent.includes("未公開"));
-    assert.equal(dot("ホーム").className, "e-page-state is-live"); assert.equal(pageRow("ホーム").querySelector(".e-badge-publication"), null);
+    assert.equal(indicator("準備中").textContent, "未公開");
+    assert.equal(indicator("ホーム"), null);
     assert.ok(document.body.textContent.includes("公開中 1 / 3 ページ"));
     await clickPage("私たちについて");
     const settings = await panel("ページ");

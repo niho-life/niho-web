@@ -63,6 +63,31 @@ test("editor panels can be closed and reopened", async () => {
   } finally { await app.cleanup(); }
 });
 
+test("サイトメニューとプレビューに操作をまとめ、編集中のページを保つ", async () => {
+  const app = await setup({
+    toolbarStart: createElement("a", { href: "/dashboard" }, "ダッシュボード"),
+    toolbarAction: ({ pagePath }) => createElement("a", { href: `/preview${pagePath}` }, "別タブで開く")
+  });
+  try {
+    const menu = document.querySelector(".e-project-menu");
+    await click(menu.querySelector("summary"));
+    assert.equal(menu.open, true);
+    assert.equal(menu.querySelector("a").textContent, "ダッシュボード");
+    await click(menu.querySelector('[aria-label="コマンドパレット"]'));
+    assert.equal(menu.open, false);
+    const dialog = document.querySelector('[role="dialog"][aria-label="コマンドパレット"]');
+    assert.ok(dialog);
+    await act(async () => dialog.querySelector("input").dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    await click(pageRow("私たちについて"));
+    assert.equal(document.querySelector(".e-preview-actions"), null);
+    await click(document.querySelector('button[aria-label="プレビュー"]'));
+    assert.equal(document.querySelector(".e-preview-actions a").getAttribute("href"), "/preview/about");
+    await click(document.querySelector(".e-preview-exit"));
+    assert.equal(document.querySelector(".e-preview-actions"), null);
+    assert.equal(pageRow("私たちについて").getAttribute("aria-current"), "page");
+  } finally { await app.cleanup(); }
+});
+
 test("site-defined viewport presets select the four responsive ranges", async () => {
   const app = await setup({ breakpoints: [
     { minWidth: 691, label: "タブレット", previewWidth: 840 },
