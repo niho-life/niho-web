@@ -222,15 +222,13 @@ export function writeConfig(directory, settings) {
   };
   config.main = resolve(studio, config.main);
   config.assets.directory = resolve(studio, config.assets.directory);
-  config.routes = [settings.studioOrigin, settings.publicOrigin, settings.livePreviewOrigin]
+  config.routes = [settings.studioOrigin, settings.livePreviewOrigin]
     .map((origin) => ({ pattern: new URL(origin).hostname, custom_domain: true }));
   config.d1_databases[0].database_id = settings.databaseId;
   config.vars = { ACCESS_ISSUER: settings.accessIssuer, ACCESS_AUDIENCE: settings.accessAudience, STUDIO_ORIGIN: settings.studioOrigin, PUBLIC_SITES_ORIGIN: settings.publicOrigin,
     ...(settings.previewOrigin ? { PUBLIC_SITES_PREVIEW_ORIGIN: settings.previewOrigin } : {}),
     LIVE_PREVIEW_ORIGIN: settings.livePreviewOrigin };
   config.send_email = [{ name: "EMAIL", allowed_sender_addresses: ["no-reply@studio-mail.niho.life"] }];
-  // 公開ページのフォームの送信の回数制限（#731）。共有の公開 origin を返す Studio Worker も、公開 Worker と同じ上限にする。
-  config.ratelimits = [{ name: "FORM_RATE_LIMIT", namespace_id: "731", simple: { limit: 5, period: 60 } }];
   config.keep_vars = true;
   config.secrets = { required: requiredSecrets };
   const migrationsDirectory = config.d1_databases[0].migrations_dir;

@@ -58,6 +58,8 @@ Worker は service token に対し、`/api/edit/` の委任済み操作と版付
 
 本番公開配信 Worker は `npm run studio:public:production:release` で配備します。`studio/public-sites.wrangler.json` の固定 Worker 名を使い、`PUBLIC_SITES_PREVIEW_ORIGIN` と同じ Cloudflare account suffix から本番 `workers.dev` origin を導出します。preview と production で同じ D1・R2・静的 asset binding を使い、D1 migration は適用しません。対象 migration の適用状況と既存の production traffic を読取確認し、既存 traffic が単一 version の 100% の場合だけ進みます。release は full test・Studio typecheck・Studio build を実行し、main SHA と環境設定の不可逆 fingerprint を version tag/message に記録します。同じ SHA でも D1・origin の設定が変われば別 version として配備します。Mac Studio の GUI-domain Wrangler OAuth を使い、`CLOUDFLARE_API_TOKEN` は release process から除外します。Wrangler の `versions upload` でコードと設定を登録し、`versions deploy <version-id>@100% --yes` で version traffic だけを切替えます。`triggers deploy` は実行しません。配備後は traffic 100% と SHA を readback し、version 付き埋め込み JS の checksum、noindex、immutable cache、nosniff を認証なしで smoke します。custom domain、route、DNS binding は変更しません。
 
+共有 origin と独自ドメインは公開 Worker に割り当てます。Studio release は管理画面と共有ライブプレビューの Custom Domain を登録します。共有 origin の割当変更が要るときは、先に公開 Worker を配備して Workers の設定で割当を移し、共有 origin と独自ドメインの応答を確認してから Studio を配備します。割当変更前の状態は非公開の運用記録へ控えます。切り戻す場合は公開配信に対応する Studio の版へ戻してから共有 origin を戻します。
+
 公開 Worker は manifest の知らない項目を無視して読みます。Studio が manifest に項目を足す変更でも、Studio Worker と本番公開配信 Worker のどちらを先に配備しても配信は止まらず、公開 Worker を前の版へ切り戻しても配信を続けます。
 
 ## フォームの送信の設定（#731）
@@ -66,8 +68,8 @@ Studio 内サイトのフォームを使うには、次をそろえます。値�
 
 - Turnstile のウィジェットを Cloudflare で1つ作り、フォームを置くサイトの host（共有の公開 origin と各独自ドメイン）をホスト名に足します。
 - site key（公開値）は、`npm run studio:release` を実行する環境の `STUDIO_TURNSTILE_SITE_KEY` に入れます（必須。無いと release は配備の前に止まります）。release は本番の設定（`STUDIO_*`）を test と build に渡しませんが、この鍵だけは Studio の build に渡し、Worker に入ったことを確かめてから配備します。Studio が公開 HTML に書き、無ければフォームを含むページの公開は止まります。
-- secret は Studio Worker と本番公開配信 Worker の両方に `wrangler secret put TURNSTILE_SECRET_KEY` で入れます。無ければ送信は 503 です。
-- メールは Studio の招待と同じ送信元（Cloudflare Email Service）を使います。Studio Worker は `EMAIL`、公開 Worker は `FORM_EMAIL` の binding です。回数制限は両方の `FORM_RATE_LIMIT`（1分5回）です。
+- secret は本番公開配信 Worker に `wrangler secret put TURNSTILE_SECRET_KEY` で入れます。無ければ送信は 503 です。
+- メールは Studio の招待と同じ送信元（Cloudflare Email Service）を使います。Studio Worker の招待・テスト通知は `EMAIL`、公開フォームは公開 Worker の `FORM_EMAIL` binding と `FORM_RATE_LIMIT`（1分5回）を使います。
 - 配備の後、公開設定の「テスト送信」で通知先に届くこと（迷惑メールに入らないこと）を確かめます。
 
 ## 配備と smoke

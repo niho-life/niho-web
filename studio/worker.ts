@@ -41,12 +41,11 @@ import { SERVICE_CLIENT_ID } from "../src/studio-cli-auth.js";
 import {
   createManagedProject, managedDashboardOverview, managedEditorOperation, managedPageEditingApi, managedPageUrl,
   managedProjectRegistrations, managedRegistration, publicSitesOrigin, readJson as readManagedEditorJson, renderManagedLivePreviewPage,
-  type ManagedActor, type ManagedPublicHtmlCache
+  type ManagedActor
 } from "./managed-sites.js";
 import { livePreviewNotFound, livePreviewOrigin as configuredLivePreviewOrigin, managedLivePreviewRequest } from "./managed-live-preview.js";
 import type { ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { managedFormTestNotification } from "./managed-forms.js";
-import { PUBLIC_FORM_SUBMIT_PATH, publishedSiteRequest, resolvePublishedSiteHost } from "./public-sites-worker.js";
 import { managedAssetsOperation } from "./managed-assets.js";
 import { CmsStore, type CmsActor, type CmsBucket, type CmsCapability, type CmsPublicAssetResolver } from "./managed-cms-store.js";
 import type { AfterPublish } from "./managed-publication-commit.js";
@@ -75,10 +74,6 @@ export interface Env {
   readonly EMAIL?: {
     send(message: { readonly to: string; readonly from: string; readonly subject: string; readonly html: string; readonly text: string; readonly replyTo?: string }): Promise<unknown>;
   };
-  /** 公開ページのフォームの Turnstile の secret（#731）。wrangler secret。 */
-  readonly TURNSTILE_SECRET_KEY?: string;
-  /** フォームの送信の回数制限（Workers の Rate Limiting binding。任意）。 */
-  readonly FORM_RATE_LIMIT?: { limit(options: { key: string }): Promise<{ success: boolean }> };
   readonly ASSETS: AssetBinding;
   /** 同一 Cloudflare account の kamakura-site Worker。 */
   readonly KAMAKURA_SITE: AssetBinding;
@@ -98,8 +93,6 @@ export interface Env {
   readonly PUBLIC_SITES_ORIGIN?: string;
   /** "cloudflare" のとき、Studio 画像の幅別 srcset を /cdn-cgi/image/ で作る。 */
   readonly PUBLIC_IMAGE_RESIZING?: string;
-  /** テスト用の差し替え口。実行時は Workers Cache API の default cache を使う。 */
-  readonly PUBLIC_HTML_CACHE?: ManagedPublicHtmlCache;
   /** Verification host served by the read-only public worker; every response is noindex. */
   readonly PUBLIC_SITES_PREVIEW_ORIGIN?: string;
   /** Draft-only live preview host, separate from Studio and public-site origins. */
@@ -3317,12 +3310,6 @@ async function studioEditingApi(request: Request, env: Env, url: URL, timing: St
   return managedCmsApi(request, store, scope, operation ?? "discover", version === "v2" ? 2 : 1);
 }
 
-/** 公開ページのフォームの送信に要る binding（#731）。Studio Worker が共有の公開 origin・独自ドメインを返すときも同じ処理にする。 */
-function publicFormsEnv(env: Env) {
-  return { ...(env.EMAIL ? { FORM_EMAIL: env.EMAIL } : {}), ...(env.TURNSTILE_SECRET_KEY ? { TURNSTILE_SECRET_KEY: env.TURNSTILE_SECRET_KEY } : {}),
-    ...(env.FORM_RATE_LIMIT ? { FORM_RATE_LIMIT: env.FORM_RATE_LIMIT } : {}) };
-}
-
 async function handle(request: Request, env: Env, timing: StudioRequestTiming, afterPublish?: AfterPublish): Promise<Response> {
   const url = new URL(request.url);
   const configuredPublicOrigin = publicSitesOrigin(env.PUBLIC_SITES_ORIGIN);
@@ -3334,31 +3321,7 @@ async function handle(request: Request, env: Env, timing: StudioRequestTiming, a
         store: cmsStore(env, CMS_SCHEDULER_BRIDGE_ACTOR), siteId, slug, path, prefix, origin: liveOrigin
       }) });
   }
-  if (configuredPublicOrigin !== null && url.origin === configuredPublicOrigin) {
-    if (!env.CMS_OBJECTS) return json({ error: "managed_sites_unavailable" }, 503);
-    const published = await publishedSiteRequest(request, {
-      DB: env.DB, CMS_OBJECTS: env.CMS_OBJECTS, ASSETS: env.ASSETS, PUBLIC_SITES_ORIGIN: configuredPublicOrigin,
-      ...(env.PUBLIC_SITES_PREVIEW_ORIGIN ? { PUBLIC_SITES_PREVIEW_ORIGIN: env.PUBLIC_SITES_PREVIEW_ORIGIN } : {}),
-      ...(env.PUBLIC_HTML_CACHE ? { PUBLIC_HTML_CACHE: env.PUBLIC_HTML_CACHE } : {}), ...publicFormsEnv(env)
-    });
-    return published;
-  }
-  // 独自ドメインで公開ページを返すのは GET・HEAD と、フォームの送信（#731）だけ。
-  const publicMethod = request.method === "GET" || request.method === "HEAD"
-    || request.method === "POST" && url.pathname === PUBLIC_FORM_SUBMIT_PATH;
-  const accessProtected = request.headers.has("Cf-Access-Jwt-Assertion") || request.headers.has("cf-access-token");
-  if (publicMethod && !accessProtected && url.protocol === "https:" && !url.port
-    && url.pathname !== "/api" && !url.pathname.startsWith("/api/")
-    && env.CMS_OBJECTS) {
-    const host = await resolvePublishedSiteHost(request, env.DB);
-    if (host?.path_prefix === "") {
-      return await publishedSiteRequest(request, {
-        DB: env.DB, CMS_OBJECTS: env.CMS_OBJECTS, ASSETS: env.ASSETS,
-        ...(env.PUBLIC_SITES_PREVIEW_ORIGIN ? { PUBLIC_SITES_PREVIEW_ORIGIN: env.PUBLIC_SITES_PREVIEW_ORIGIN } : {}),
-        ...(env.PUBLIC_HTML_CACHE ? { PUBLIC_HTML_CACHE: env.PUBLIC_HTML_CACHE } : {}), ...publicFormsEnv(env)
-      }, undefined, host);
-    }
-  }
+  if (configuredPublicOrigin !== null && url.origin === configuredPublicOrigin) return json({ error: "not_found" }, 404);
   if (url.pathname.startsWith("/api/edit/")) return studioEditingApi(request, env, url, timing, afterPublish);
   const isApi = url.pathname === "/api" || url.pathname.startsWith("/api/");
   let identity: AccessIdentity;

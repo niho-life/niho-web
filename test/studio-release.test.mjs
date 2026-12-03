@@ -171,7 +171,7 @@ test("release builds a private Wrangler config from external settings", () => {
     });
     assert.equal(config.keep_vars, true);
     assert.deepEqual(config.secrets.required, ["KAMAKURA_STUDIO_BRIDGE_SECRET", "LIVE_PREVIEW_SECRET"]);
-    assert.deepEqual(config.routes.map(({ pattern }) => pattern), ["studio.example.test", "public.example.test", "draft.example.test"]);
+    assert.deepEqual(config.routes.map(({ pattern }) => pattern), ["studio.example.test", "draft.example.test"]);
     assert.equal(config.vars.LIVE_PREVIEW_ORIGIN, env.LIVE_PREVIEW_ORIGIN);
     assert.equal(config.main, resolve(new URL("../studio/", import.meta.url).pathname, "dist/worker.js"));
     assert.ok(existsSync(join(directory, "migrations", "0015_cms_delivery.sql")));
@@ -239,7 +239,7 @@ test("release config always requires the distinct live-preview host and secret t
     const configPath = writeConfig(directory, settings);
     const config = JSON.parse(readFileSync(configPath, "utf8"));
     assert.equal(config.vars.LIVE_PREVIEW_ORIGIN, "https://draft.example.test");
-    assert.deepEqual(config.routes.map(({ pattern }) => pattern), ["studio.example.test", "public.example.test", "draft.example.test"]);
+    assert.deepEqual(config.routes.map(({ pattern }) => pattern), ["studio.example.test", "draft.example.test"]);
     assert.deepEqual(config.secrets.required, ["KAMAKURA_STUDIO_BRIDGE_SECRET", "LIVE_PREVIEW_SECRET"]);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });

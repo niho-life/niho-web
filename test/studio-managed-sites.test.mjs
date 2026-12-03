@@ -37,7 +37,7 @@ const migrationDirectory = new URL("../studio/migrations/", import.meta.url);
 const migrations = await Promise.all((await readdir(migrationDirectory)).filter((name) => name.endsWith(".sql")).sort().map((name) => readFile(new URL(name, migrationDirectory), "utf8")));
 const bundle = await build({
   stdin: {
-    contents: 'export { default } from "./studio/worker.ts"; export { publishedSiteRequest } from "./studio/public-sites-worker.ts"; export { managedCmsApi } from "./studio/managed-cms.ts"; export { CmsStore } from "./studio/managed-cms-store.ts"; export { releaseImpacts } from "./studio/managed-cms-release.ts"; export { initializePublicNihoEmbeds } from "./studio/public-niho-embeds.ts"; export { managedPublicBlocks, planManagedPublicRender } from "./studio/managed-public-policy.ts"; export { renderManagedPage } from "./studio/managed-page-publication.ts"; export { emptyManagedPublicPolicy } from "./studio/managed-embed-contract.ts"; export { inspectManagedHtmlSeo } from "./src/managed-html-seo-checks.ts"; export { readImageDimensions } from "./studio/managed-assets.ts"; export { managedFontText } from "./studio/managed-public-fonts.ts"; export { registerFontSubsetter, rebuildManagedFontSubsets, unicodeRangeOf } from "./studio/managed-font-subset-build.ts"; export { readPublishedEdition } from "./studio/managed-edition.ts"; export { commitPublication } from "./studio/managed-publication-commit.ts"; export { managedRouteRenders } from "./studio/managed-page-publication.ts";',
+    contents: 'export { default } from "./studio/worker.ts"; export { default as publicWorker, publishedSiteRequest } from "./studio/public-sites-worker.ts"; export { managedCmsApi } from "./studio/managed-cms.ts"; export { CmsStore } from "./studio/managed-cms-store.ts"; export { releaseImpacts } from "./studio/managed-cms-release.ts"; export { initializePublicNihoEmbeds } from "./studio/public-niho-embeds.ts"; export { managedPublicBlocks, planManagedPublicRender } from "./studio/managed-public-policy.ts"; export { renderManagedPage } from "./studio/managed-page-publication.ts"; export { emptyManagedPublicPolicy } from "./studio/managed-embed-contract.ts"; export { inspectManagedHtmlSeo } from "./src/managed-html-seo-checks.ts"; export { readImageDimensions } from "./studio/managed-assets.ts"; export { managedFontText } from "./studio/managed-public-fonts.ts"; export { registerFontSubsetter, rebuildManagedFontSubsets, unicodeRangeOf } from "./studio/managed-font-subset-build.ts"; export { readPublishedEdition } from "./studio/managed-edition.ts"; export { commitPublication } from "./studio/managed-publication-commit.ts"; export { managedRouteRenders } from "./studio/managed-page-publication.ts";',
     resolveDir: fileURLToPath(new URL("..", import.meta.url))
   },
   bundle: true, format: "esm", platform: "node", target: "node22", write: false,
@@ -47,7 +47,7 @@ const bundle = await build({
     __STUDIO_RENDERER_VERSION__: "globalThis.__NIHO_TEST_RENDERER_VERSION__" },
   banner: { js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(`${process.cwd()}/studio-worker-test.mjs`);' }
 });
-const { default: worker, publishedSiteRequest, managedCmsApi, CmsStore, initializePublicNihoEmbeds, managedPublicBlocks, planManagedPublicRender, emptyManagedPublicPolicy,
+const { default: worker, publicWorker, publishedSiteRequest, managedCmsApi, CmsStore, initializePublicNihoEmbeds, managedPublicBlocks, planManagedPublicRender, emptyManagedPublicPolicy,
   renderManagedPage, inspectManagedHtmlSeo, releaseImpacts, readImageDimensions, readPublishedEdition, managedFontText, commitPublication, registerFontSubsetter, rebuildManagedFontSubsets, unicodeRangeOf,
   managedRouteRenders } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -188,6 +188,11 @@ async function fixture(t, { cms = false, restore, restoredObjects = [] } = {}) {
     } },
     KAMAKURA_SITE: { async fetch() { throw new Error("existing host must not be called"); } }
   };
+  const serve = (request, ctx) => {
+    const { origin } = new URL(request.url);
+    if (origin === MANAGEMENT_ORIGIN || origin === env.LIVE_PREVIEW_ORIGIN) return worker.fetch(request, env, ctx);
+    return publicWorker.fetch(request, { ...env, FORM_EMAIL: env.EMAIL }, ctx);
+  };
   const send = (origin, method, path, body, options = {}) => {
     const headers = new Headers(options.headers);
     if (options.auth !== false) headers.set(options.cli && !options.service ? "cf-access-token" : "Cf-Access-Jwt-Assertion", options.token ?? ownerToken);
@@ -195,7 +200,7 @@ async function fixture(t, { cms = false, restore, restoredObjects = [] } = {}) {
       headers.set("Content-Type", "application/json");
       if (!options.cli) { headers.set("Origin", MANAGEMENT_ORIGIN); headers.set("Sec-Fetch-Site", "same-origin"); }
     }
-    return worker.fetch(new Request(`${origin}${path}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), env, options.ctx);
+    return serve(new Request(`${origin}${path}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), options.ctx);
   };
   const fetch = (url, init = {}) => {
     const headers = new Headers(init.headers);
@@ -205,7 +210,7 @@ async function fixture(t, { cms = false, restore, restoredObjects = [] } = {}) {
       headers.delete("CF-Access-Client-Id"); headers.delete("CF-Access-Client-Secret");
       headers.set("Cf-Access-Jwt-Assertion", serviceToken);
     }
-    return worker.fetch(new Request(url, { ...init, headers }), env);
+    return serve(new Request(url, { ...init, headers }));
   };
   return { sqlite, env, ownerToken, otherToken, serviceToken, send, fetch, objects, faults, queryLog };
 }
@@ -1686,6 +1691,7 @@ testWithD1("Project archive hides the directory entry, blocks editing and public
   const disabled = "https://disabled.example.test/";
   const initial = await publicPage(shared);
   assert.equal(initial.status, 200);
+  assert.equal((await worker.fetch(new Request(shared), h.env)).status, 404, "Studio does not serve the public origin");
   const etag = initial.headers.get("ETag");
   assert.equal((await publicPage(custom)).status, 200);
   assert.equal((await cli()).status, 200);
