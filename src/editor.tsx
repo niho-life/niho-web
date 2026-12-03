@@ -15,12 +15,12 @@ import { editorCss, historyCss, pagesCss } from "./editor-style.js";
 import { styleEditorCss } from "./editor-style-css.js";
 import { Field } from "./editor-fields.js";
 import { StyleInspector, type InspectorTab } from "./editor-style-inspector.js";
-import { nodeDeclarationsAt, styleWriteOperations, type StylePlanValues } from "./style-cascade.js";
+import { differsFromWider, nodeDeclarationsAt, styleWriteOperations, type StylePlanValues } from "./style-cascade.js";
 import { SharedStyleLibrary, sharedTokenReason } from "./editor-shared-styles.js";
 import { detachRemovedSiteStyles, parseSiteStyles, resolveComponentStyles, resolvePageStyles, resolvePageStylesForEditor, type SiteStyles } from "./site-styles.js";
 import type { StyleState } from "./editor-style-motion.js";
 import { createInsertionNode, resolveBuilderDefinition, type InsertionCategory } from "./builder.js";
-import { breakpointSettingsFromLegacy, editorTiers, hiddenAt, normalizeBreakpoints, tierForWidth, tierName } from "./style-model.js";
+import { breakpointSettingsFromLegacy, editingWidthLabel, editorTiers, hiddenAt, normalizeBreakpoints, tierForWidth, tierName } from "./style-model.js";
 import { Dialog } from "./editor-dialog.js";
 import { PageChangeDialog, PageSettings, PagePanel, ReleaseSearchSummary, SiteSettingsPanel, chooseSiteCover, coverReferences, pageChangeNotice, publicInfoMessage, useSiteSettings, type FieldOptions, type PageChangeStart, type PageTranslationStatus } from "./editor-pages.js";
 import { PageReleaseSetDialog } from "./editor-release-set.js";
@@ -2844,7 +2844,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
         </section>
         <section className="e-layer-panel" hidden={visiblePanel !== "layers"} aria-label="レイヤー一覧"><div className="e-panel-head"><h2>レイヤー</h2><p>ドラッグで並べ替え。右クリックで複製・削除など</p></div>
           {document && <LayerTreePanel key={documentKey} document={document} labels={layerLabels} rootLabel={masterId ? "コンポーネント本体" : isSiteComponent ? "コンポーネント" : "ページ全体"} selectedId={selectedId} selectedIds={selectedNodeIds}
-            selectionVersion={layerSelectionVersion} active={visiblePanel === "layers" && leftPanelOpen && !preview}
+            selectionVersion={layerSelectionVersion} active={visiblePanel === "layers" && leftPanelOpen && !preview} hiddenAtWidth={width}
             canRename={(entry) => !!canNameNode && !editBlocked && !hasInput && !lockReason(document, entry.path, "name", locks)}
             rename={(id, value) => {
               const source = currentDocument(), path = source ? pathForNodeId(source, id) : null;
@@ -2916,11 +2916,12 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
       </div>}{masterComponent && <ComponentBanner name={masterComponent.name} back={leaveComponent} />}{isSiteComponent && page && <SiteComponentBanner name={page.title} {...(siteComponentBack ? { back: () => requestNavigation({ type: "page", target: siteComponentBack }) } : {})} />}
       <CanvasViewportToolbar width={width} widthField={widthField} leftOpen={leftPanelOpen} rightOpen={rightPanelOpen} disabled={historyMode} presets={viewportPresets(breakpoints, basePreviewWidth, baseBreakpointLabel)}
         onWidthInput={(value) => { setWidthField(value); const parsed = Number(value); if (value !== "" && Number.isInteger(parsed) && parsed >= 320 && parsed <= 1920) setWidth(parsed); }}
-        onWidthCommit={() => { const parsed = Number(widthField); const normalized = Number.isFinite(parsed) ? Math.max(320, Math.min(1920, Math.round(parsed))) : width; setWidth(normalized); setWidthField(String(normalized)); }}
+        onWidthCommit={() => { const parsed = Number(widthField); const normalized = widthField.trim() && Number.isFinite(parsed) ? Math.max(320, Math.min(1920, Math.round(parsed))) : width; setWidth(normalized); setWidthField(String(normalized)); }}
         toggleLeft={() => setLeftPanelOpen((value) => !value)} toggleRight={() => setRightPanelOpen((value) => !value)}>
-        <button type="button" className="e-small e-breakpoint-open" aria-haspopup="dialog" onClick={() => setBreakpointSettingsOpen(true)}>編集モード</button>
+        <WorkspaceScaleSelect scale={scaleMode} fitPercent={Math.round(fitScale * 100)} disabled={!!shortcutUnavailable} onScale={changeScale} />
+        {document && !preview && !historyMode && <span className="e-editing-width">編集対象 <strong>{editingWidthLabel(shownTier)}</strong></span>}
+        <button type="button" className="e-small e-breakpoint-open" aria-haspopup="dialog" onClick={() => setBreakpointSettingsOpen(true)}>ブレイクポイント設定</button>
         {resolvedAssets.failed && <button type="button" className="e-small" onClick={resolvedAssets.retry}>アセットを再読み込み</button>}
-        {document && <span className="e-tier-note" title={`${tierName(shownTier)} の指定が効く幅です`}>表示中: {width}px（{shownTier.label} の段）</span>}
         {document && <button type="button" className="e-small e-motion-toggle" aria-label="アニメーションを再生" aria-pressed={motion || preview} disabled={preview} title={preview ? "プレビュー中はアニメーションを再生します" : "登場や状態の変化をアニメーションで再生します"}
           onClick={() => { setMotion((value) => !value); if (!motion) setReplay((value) => value + 1); }}>アニメーションを再生</button>}
       </CanvasViewportToolbar>
@@ -2942,7 +2943,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
         openContextMenu={setLayerMenu} spacing={{ allowed: spacingAllowed, commit: (path, property, value) => writeStyle(path, { [property]: value }) }}
         reportError={setNotice} editable={!editBlocked && !hasInput} structureEditable={!editBlocked && !hasInput && !targetMode && !modal} locks={locks} preview={preview || historyMode} baseVersion={masterId && library ? library.version : session.version} {...(historyMode && versions.viewing ? { historyRevision: versions.viewing.entry } : {})} mode={historyMode ? "history" : preview ? "preview" : "edit"} {...(canvasPreview ? { previewComponent: canvasPreview } : {})} assets={resolvedAssets.map} replay={`${replay}-${preview}`} viewportHeight={canvasReferenceHeight} bottomInset={Math.ceil(stageSize.bottomInset / canvasScale)} siteOrigin={site?.domains[0]} onReady={measurePerformance && !blocked && !siteWorkBlocked ? finishCanvasMeasurement : undefined}
         presentationRuntime={(preview || motion) && !historyMode} motionCss={canvasCss(renderedCanvas, { forceState: !preview && !historyMode && styleState !== "normal" && node && node.type !== "text" ? { nodeId: node.id, state: styleState } : undefined, motion: (preview || motion) && !historyMode ? "play" : "paused" }) + carouselEditCss} /></div>{(["left", "right"] as const).map((side) => <ViewportEdgeHandle key={side} side={side} width={width} scale={canvasScale} disabled={historyMode} onWidthChange={(value) => { setWidth(value); setWidthField(String(value)); }} />)}</div> : !pageLoadFailure && <p className="e-empty">{localization.supported && !localizationReady ? "" : "サイトとページを選ぶと、ここにプレビューを表示します。"}</p>}</div></section>} right={<aside className="e-rail e-right" aria-label="インスペクタ" hidden={!rightPanelOpen || preview}>
-      <div className="e-inspector-actions" role="toolbar" aria-label="編集操作"><WorkspaceScaleSelect scale={scaleMode} fitPercent={Math.round(fitScale * 100)} disabled={!!shortcutUnavailable} onScale={changeScale} />
+      <div className="e-inspector-actions" role="toolbar" aria-label="編集操作">
       {localization.site && selectedLocale && <LanguageSelector config={localization.site.config} locale={selectedLocale} disabled={blocked} select={selectLocale} />}
       {rightPanelOpen && !preview && saveControls}
       <button className="e-action-button" aria-label="元に戻す" title={undoUnavailable ?? "元に戻す"} onClick={() => travel("undo")} disabled={!!undoUnavailable}><WorkspaceIcon name="undo" /><span className="e-vh">元に戻す</span></button>
@@ -3111,6 +3112,10 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
       {node && node.type !== "text" && selection && document && elementTab !== "data" && <StyleInspector key={pathKey} document={document} saved={masterId ? savedMaster : session?.saved} node={node} path={selection} blocks={blocks} tiers={tiers} tier={tier} tab={elementTab} origins={styleOrigins}
         width={width} setWidth={setWidth} apply={apply} preview={previewOperation} pending={pending} fieldKey={pathKey} disabled={editBlocked || targetMode} reason={reason} notify={setNotice} styleState={styleState} setStyleState={setStyleState} stateControl="external"
         appearanceExtra={assets && (node.type !== "element" || !["img", "source", "video", "br", "hr"].includes(node.tag) && !node.icon && !node.embed) && <BackgroundImageField key={`${pathKey}-${tier}-background`} declarations={nodeDeclarationsAt(node, shownTier.start)} assets={resolvedAssets.map}
+          overrides={nextTier ? [
+            ...(JSON.stringify(nodeDeclarationsAt(node, shownTier.start)?.backgroundImage) !== JSON.stringify(nodeDeclarationsAt(node, nextTier.start)?.backgroundImage) ? ["backgroundImage" as const] : []),
+            ...(["backgroundSize", "backgroundPosition", "backgroundRepeat"] as const).filter((property) => differsFromWider(document, node, tiers, tier, property))
+          ] : []}
           lock={(property) => reason(`style.base.${property}`) ?? (tiers.length > 1 ? reason("style.responsive") : undefined)} disabled={editBlocked} onPick={() => setPicker({ purpose: "background", path: selection, breakpoint: tier })}
           onClear={() => { const error = writeBackground(selection, undefined); if (error) setNotice(error); }} onStyle={(property, value) => { const error = writeStyle(selection, { [property]: value }); if (error) setNotice(error); }} />} />}
       </>}</section>}
