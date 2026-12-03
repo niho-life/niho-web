@@ -6,10 +6,22 @@ import { createProjectEditorAdapter } from "../dist/project-editor-adapter.js";
 import { postsDefinition, tagsDefinition } from "./collection-fixtures.mjs";
 
 const bundle = await build({
-  entryPoints: [new URL("../studio/managed-editor.tsx", import.meta.url).pathname],
+  stdin: { resolveDir: new URL("../", import.meta.url).pathname, contents: `
+    export * from "./studio/managed-editor.tsx";
+    import { createElement } from "react";
+    import { renderToStaticMarkup } from "react-dom/server.edge";
+    import { ManagedEmbedSamplesContext, managedEditorBlocks } from "./studio/managed-embed-editor.tsx";
+
+    export function renderEmbedCanvas(props, sample, locale = "ja") {
+      const registry = managedEditorBlocks("/editor", () => {});
+      return renderToStaticMarkup(createElement(ManagedEmbedSamplesContext.Provider, {
+        value: { samples: new Map([[props.refId, sample]]), locale }
+      }, createElement(registry.ManagedEmbed.component, props)));
+    }
+  ` },
   bundle: true, format: "esm", platform: "node", target: "node22", write: false, logLevel: "silent"
 });
-const { createManagedEditorAdapter, notifyPublicationWrites, publicationChangeDetail, publicationHistorySummary, publicationLocaleLabel, publicationPageTitle } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
+const { createManagedEditorAdapter, renderEmbedCanvas, notifyPublicationWrites, publicationChangeDetail, publicationHistorySummary, publicationLocaleLabel, publicationPageTitle } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
 
 test("managed editor accepts the project's custom domain alongside its shared origin", async (t) => {
   const project = {
@@ -38,6 +50,42 @@ test("managed editor accepts the project's custom domain alongside its shared or
   catalogDomains = ["https://sites.example"];
   await adapter.listPages(project.site.id, signal);
   await assert.rejects(adapter.listSites(signal), /プロジェクトのサイト情報を確認できません/u);
+});
+
+test("NIHO embed canvas samples have visible labels and a submit illustration within the existing frame", () => {
+  const props = { refId: "emb_" + "a".repeat(32), background: "transparent", initialHeight: 240 };
+  const rental = renderEmbedCanvas(props, "rental");
+  assert.match(rental, /data-nw-slot="frame" data-managed-embed-sample="rental" style="min-height:240px;position:relative;background:transparent"/u);
+  assert.match(rental, /貸切予約フォーム[\s\S]*表示見本[\s\S]*ご希望の日付[\s\S]*送信する/u);
+  assert.match(rental, /position:absolute;inset:0;overflow:auto/u);
+  const inquiry = renderEmbedCanvas({ ...props, background: "white" }, "inquiry", "en");
+  assert.match(inquiry, /Contact form[\s\S]*Email address[\s\S]*Message[\s\S]*Send/u);
+  assert.doesNotMatch(rental + inquiry, /<(?:form|input|select|textarea|button|iframe|script)\b|launchToken/iu);
+  assert.match(renderEmbedCanvas(props), /NIHO フォーム（公開先で表示）/u);
+  assert.match(renderEmbedCanvas({ ...props, refId: undefined }), /NIHO の埋め込み URL を設定/u);
+});
+
+test("managed editor uses only recognized sample kinds from a page response and keeps them out of the document", async (t) => {
+  const siteId = "site-one", pageId = "home", locale = "ja";
+  const project = { id: "project-one", name: "Project One", site: { id: siteId, name: "Site One", domains: ["https://sites.example"] }, members: [] };
+  const target = { siteId, pageId, locale };
+  const document = { schemaVersion: 1, ...target, revision: 1, title: "Home", tokens: {}, body: [] };
+  const refId = "emb_" + "1".repeat(32);
+  t.mock.method(globalThis, "fetch", async (input) => {
+    const path = new URL(String(input), "https://studio.invalid").pathname;
+    if (path.endsWith("/capabilities")) return Response.json({ apiVersion: "v1", siteId, operations: EDITING_OPERATIONS.filter(({ id }) => id === "site.styles.read") });
+    if (path.endsWith("/operations/site.styles.read")) return Response.json({ draft: { version: "initial", styles: {} }, published: { version: "initial", styles: {} } });
+    assert.equal(path, "/api/projects/project-one/sites/site-one/editor/home");
+    return Response.json({ document, version: "home-v1", releases: [], embedSamples: {
+      [refId]: "inquiry", token: "rental", ["emb_" + "2".repeat(32)]: { sample: "rental", src: "ignored" }
+    } });
+  });
+  const seen = [];
+  const adapter = createManagedEditorAdapter({ sites: [project.site], pages: [] }, project, undefined, (page) => seen.push(page));
+  const snapshot = await adapter.readDocument(target, new AbortController().signal);
+  assert.deepEqual(snapshot.document, document);
+  assert.equal(Object.hasOwn(snapshot, "embedSamples"), false);
+  assert.deepEqual(seen, [{ target, samples: new Map([[refId, "inquiry"]]) }]);
 });
 
 test("the editor re-reads the unpublished changes after a save, a style save or a page change, even when it fails (#678)", async () => {

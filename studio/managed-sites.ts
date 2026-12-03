@@ -28,10 +28,11 @@ import { createPageEditingApi, type EditingActor, type EditingCapability, type E
   type EditingPageRestoreResult, type EditingPublicationChanges, type EditingPublicationTarget, type EditingSitePublicationHistory, type EditingSitePublicationRollbackResult,
   type EditingSitePublicationPreviewResult, type EditingSitePublishInput, type EditingSitePublishResult } from "../src/editing-api.js";
 import type { EditingPageApplied } from "../src/editing-page-operations.js";
+import { walkNodes } from "../src/node-tree.js";
 import { normalizePageChange, pageChangeProblems } from "../src/editor-model.js";
 import type { EditorPage, EditorPageChange } from "../src/editor-types.js";
-import { emptyManagedPublicPolicy, managedBlockContracts, parseManagedPublicPolicy, readManagedPublicPolicy, registeredNihoEmbed } from "./managed-embed-contract.js";
-import type { ManagedPublicPolicy } from "./managed-embed-contract.js";
+import { emptyManagedPublicPolicy, MANAGED_EMBED_REF, managedBlockContracts, managedEmbedSample, parseManagedPublicPolicy, readManagedPublicPolicy, registeredNihoEmbed,
+  type ManagedEmbedSample, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { parseManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
 import { MAX_MANAGED_SITE_REDIRECTS, parseManagedSiteRedirects, type ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { managedSiteStylesAdapter, readManagedSiteStyles, siteStylesForPublication } from "./managed-site-styles.js";
@@ -490,13 +491,19 @@ async function managedPublicDomain(request: Request, db: ManagedD1, actor: Manag
   return json({ error: "conflict" }, 409);
 }
 
+function managedEmbedPageScope(row: ManagedPageRow, origin: string) {
+  return {
+    publicOrigin: row.public_domain ? `https://${row.public_domain}` : origin,
+    publicPath: new URL(managedPageUrl(origin, row.slug, row.path, row.public_domain, row.public_path_prefix ?? "")).pathname
+  };
+}
+
 async function registerManagedEmbed(request: Request, db: ManagedD1, actor: ManagedActor, projectId: string, siteId: string, pageId: string, origin: string): Promise<Response> {
   const body = await readJson(request, actor, MAX_MUTATION_BODY);
   if (!body || !exactKeys(body, ["src", "locale"]) || typeof body.locale !== "string" || !LOCALE.test(body.locale)) return json({ error: "invalid_request" }, 400);
   const row = await pageRow(db, projectId, siteId, pageId, body.locale);
   if (!row) return json({ error: "forbidden" }, 403);
-  const publicOrigin = row.public_domain ? `https://${row.public_domain}` : origin;
-  const publicPath = new URL(managedPageUrl(origin, row.slug, row.path, row.public_domain, row.public_path_prefix ?? "")).pathname;
+  const { publicOrigin, publicPath } = managedEmbedPageScope(row, origin);
   const url = registeredNihoEmbed(body.src, publicOrigin, publicPath);
   if (!url) return json({ error: "invalid_embed_url" }, 422);
   const policyRow = await db.prepare("SELECT public_policy_json, public_policy_version FROM managed_sites WHERE site_id = ?1")
@@ -511,7 +518,8 @@ async function registerManagedEmbed(request: Request, db: ManagedD1, actor: Mana
     WHERE p.site_id = ?5 AND p.page_id = ?6 AND p.locale = ?7 AND p.path = ?8 AND ms.public_policy_version = ?9
       AND s.project_id = ?10 AND member.access_subject = ?11 AND member.role IN ('owner', 'editor')`)
     .bind(refId, publicOrigin, publicPath, url.href, row.site_id, row.page_id, row.locale, row.path, policyRow!.public_policy_version, row.project_id, actor.subject)]);
-  return changed(result) ? json({ refId }, 201) : json({ error: "conflict" }, 409);
+  const sample = managedEmbedSample(url);
+  return changed(result) ? json({ refId, ...(sample ? { sample } : {}) }, 201) : json({ error: "conflict" }, 409);
 }
 
 export async function managedProjectRegistrations(db: ManagedD1, subject: string): Promise<Map<string, ManagedProjectRegistration>> {
@@ -644,12 +652,45 @@ async function pageRevision(db: ManagedD1, row: ManagedPageRow, id: string, stor
   return { document };
 }
 
-async function snapshot(db: ManagedD1, row: ManagedPageRow, store?: CmsStore): Promise<Record<string, unknown>> {
+/** 保存したページにある埋め込みの種類だけを解決する。接続 URL は編集画面へ返さない。 */
+async function managedEmbedSamples(db: ManagedD1, row: ManagedPageRow, document: PageDocument, origin: string): Promise<Record<string, ManagedEmbedSample>> {
+  const refs = new Set<string>();
+  for (const { node } of walkNodes(document)) {
+    if (node.type === "component" && node.block === "ManagedEmbed" &&
+      typeof node.props.refId === "string" && MANAGED_EMBED_REF.test(node.props.refId)) refs.add(node.props.refId);
+  }
+  if (!refs.size) return {};
+  const { publicOrigin, publicPath } = managedEmbedPageScope(row, origin);
+  const result = await db.prepare(`SELECT connection.ref_id, connection.src, site.public_policy_json
+    FROM managed_embed_connections AS connection JOIN managed_sites AS site ON site.site_id = connection.site_id
+    WHERE connection.site_id = ?1 AND connection.page_id = ?2 AND connection.locale = ?3
+      AND connection.parent_origin = ?4 AND connection.public_path = ?5
+      AND connection.ref_id IN (SELECT value FROM json_each(?6))`)
+    .bind(row.site_id, row.page_id, row.locale, publicOrigin, publicPath, JSON.stringify([...refs]))
+    .all<{ ref_id: string; src: string; public_policy_json: string }>();
+  const connections = result.success ? result.results ?? [] : [];
+  const first = connections[0];
+  if (!first) return {};
+  const policy = parseManagedPublicPolicy(JSON.parse(first.public_policy_json), origin, { ignoreUnknownKeys: true });
+  if (!policy?.frameOrigins.length) return {};
+  return Object.fromEntries(connections.flatMap(({ ref_id, src }) => {
+    const url = registeredNihoEmbed(src, publicOrigin, publicPath);
+    const sample = url && policy.frameOrigins.includes(url.origin) ? managedEmbedSample(url) : undefined;
+    return sample ? [[ref_id, sample]] : [];
+  }));
+}
+
+async function snapshot(db: ManagedD1, row: ManagedPageRow, origin: string, store?: CmsStore): Promise<Record<string, unknown>> {
   const siteStyles = store ? (await readManagedSiteStyles(store, row.site_id)).draft.styles : undefined;
   const document = await readPageSource(store, row, siteStyles);
+  const [pageReleases, embedSamples] = await Promise.all([
+    releases(db, row),
+    managedEmbedSamples(db, row, document, origin).catch(() => ({}))
+  ]);
   return { document, ...(row.bindings_json ? { cmsBindings: parseCmsPageBindings(JSON.parse(row.bindings_json), document) }
     : store && row.locale === row.cms_locale ? { cmsBindings: null } : {}),
-    version: row.current_version, hasSavedDraft: true, releases: await releases(db, row) };
+    ...(Object.keys(embedSamples).length ? { embedSamples } : {}),
+    version: row.current_version, hasSavedDraft: true, releases: pageReleases };
 }
 
 async function cmsSite(store: CmsStore | undefined, actor: ManagedActor, row: ManagedPageRow,
@@ -2513,7 +2554,7 @@ export async function managedEditorOperation(
   if (match[2] === "/embed-connection") return request.method === "POST" ? registerManagedEmbed(request, db, actor, projectId, siteId, pageId, origin) : json({ error: "method_not_allowed" }, 405);
   const row = await pageRow(db, projectId, siteId, pageId);
   if (!row) return json({ error: "forbidden" }, 403);
-  if (!match[2]) return request.method === "GET" ? json(await snapshot(db, row, store)) : json({ error: "method_not_allowed" }, 405);
+  if (!match[2]) return request.method === "GET" ? json(await snapshot(db, row, origin, store)) : json({ error: "method_not_allowed" }, 405);
   if (match[2] === "/draft") return request.method === "PUT" ? saveDraft(request, actor, row, store) : json({ error: "method_not_allowed" }, 405);
   if (match[2] === "/history") {
     if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);

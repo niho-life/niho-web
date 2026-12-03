@@ -73,6 +73,18 @@ const NIHO_ORIGIN = "https://niho.life";
 const NIHO_ROUTE = /^\/embed\/(dropin|rental|inquiry)\/([A-Za-z0-9_-]{1,160})$/u;
 const EMBED_QUERY_KEYS = new Set(["launchToken", "embed", "bg", "accent"]);
 
+export type ManagedEmbedSample = "inquiry" | "rental";
+
+export function isManagedEmbedSample(value: unknown): value is ManagedEmbedSample {
+  return value === "inquiry" || value === "rental";
+}
+
+/** 確認済みの接続 URL から、編集用の見本に使う種類だけを取り出す。 */
+export function managedEmbedSample(url: URL): ManagedEmbedSample | undefined {
+  const flow = NIHO_ROUTE.exec(url.pathname)?.[1];
+  return isManagedEmbedSample(flow) ? flow : undefined;
+}
+
 export function nihoEmbedTarget(source: string): { url: URL; flow: string; spotId: string } | null {
   let url: URL;
   try { url = new URL(source); } catch { return null; }

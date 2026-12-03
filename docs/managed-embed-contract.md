@@ -15,6 +15,8 @@ Kamakura 接続では「追加」に出す業務ブロックを `ManagedEmbed` �
 
 オーナーが公開配信の設定で NIHO の本番 origin を許可した後、ページエディターで「NIHO フォーム」を追加し、NIHO がその公開先向けに発行した iframe URL を入力します。接続設定は `POST /api/projects/{projectId}/sites/{siteId}/editor/{pageId}/embed-connection` に `{ locale, src }` を送って作成し、応答から `refId` だけを文書に保存します。接続先を変えると新しい参照を発行するため、公開中の版と復元対象の版は以前の接続を指し続けます。
 
+編集キャンバスでは、同じサイト・ページ・言語・公開先に登録され、現在の許可リストに合う問い合わせ・貸切フォームについて、入力欄や送信ボタンの位置が分かる固定の見本を描きます。ページ読取応答の `embedSamples` は文書にある参照 ID ごとの `inquiry` / `rental` のみです。Studio の接続登録応答にも、見本があるときは `sample` を返します。見本は文書に保存されず、外部フォームを読み込まず、入力や送信は行いません。
+
 URL は D1 の非公開テーブルに、サイト、ページ、locale、公開 origin、公開 path と合わせて保存します。ページの現在の公開版が同じ参照を持ち、接続先がサイト設定で許可されている間に限り、同じ公開 URL の `?_niho_embed={refId}` が `{ src }` を `Cache-Control: no-store` で返します。下書き、非公開ページ、他サイトや他ページの参照には返しません。新しい公開先や path では、その URL 用に発行したフォームを再接続します。
 
 公開の JavaScript は許可済み参照があるページでだけ読み込まれます。親 URL の query と fragment は渡しません。iframe からの高さ調整・送信完了・決済画面への遷移は、送信元の origin と iframe window が一致する場合に処理します。決済画面への遷移先は NIHO の `/billing/`・`/living/`、Stripe Checkout、Square の checkout host に限り、親ページが同じタブで遷移します。Payment Request API をクロスオリジン iframe 内で呼ぶには `allow="payment"` が必要ですが、現行フローは親ページを checkout に遷移させるため、iframe 内の決済機能は委任しません（[W3C Payment Request API](https://www.w3.org/TR/2024/CRD-payment-request-20240813/#using-with-cross-origin-iframes)）。iframe はフォーム送信に必要な `allow-scripts allow-same-origin allow-forms` だけを持ち、popup や Payment Request API などの追加権限は持ちません。入力と送信は NIHO の iframe 内で行います。

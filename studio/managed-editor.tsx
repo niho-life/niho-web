@@ -7,6 +7,7 @@ import { pageScope } from "../src/css.js";
 import { cmsId, parseCmsItemRevision, parseCmsSchema } from "../src/cms-v2-schema.js";
 import { parseCmsPageBindings, resolveCmsPageBindings, type CmsImageOrigin } from "../src/cms-page-bindings.js";
 import { cmsRichTextProjection, cmsRichTextText } from "./managed-cms-rich-text.js";
+import { sameTarget } from "../src/editor-model.js";
 import { createProjectEditorAdapter } from "../src/project-editor-adapter.js";
 import { createEditingApiSiteSettingsFacade, createPageEditingApiClient, supportsPageNodeNames } from "../src/editing-client.js";
 import { createBrowserRecoveryStore, parseRevisionPage } from "../src/history.js";
@@ -18,8 +19,8 @@ import type {
   EditorSaveResult, EditorSite, EditorSnapshot, EditorTarget
 } from "../src/editor-types.js";
 import { parseProjectSite, type Project } from "../src/projects.js";
-import { managedBlockContracts } from "./managed-embed-contract.js";
-import { managedEditorBlocks } from "./managed-embed-editor.js";
+import { isManagedEmbedSample, MANAGED_EMBED_REF, managedBlockContracts, type ManagedEmbedSample } from "./managed-embed-contract.js";
+import { ManagedEmbedSamplesContext, managedEditorBlocks } from "./managed-embed-editor.js";
 import { createManagedAssetLibrary } from "./managed-asset-library.js";
 import { ManagedLivePreviewToolbarLink } from "./managed-live-preview-ui.js";
 
@@ -97,8 +98,8 @@ function catalog(value: unknown): Catalog {
   });
   return { sites: [site], version: source.version, pages, versions };
 }
-function snapshot(value: unknown, checkedTarget: EditorTarget, siteStyles?: SiteStyles): EditorSnapshot {
-  const source = record(value), document = parsePageDocument(source.document, managedBlockContracts, siteStyles ? { siteStyles } : {});
+function snapshot(source: Record<string, unknown>, checkedTarget: EditorTarget, siteStyles?: SiteStyles): EditorSnapshot {
+  const document = parsePageDocument(source.document, managedBlockContracts, siteStyles ? { siteStyles } : {});
   if (document.siteId !== checkedTarget.siteId || document.pageId !== checkedTarget.pageId || document.locale !== checkedTarget.locale || typeof source.version !== "string" || !VERSION.test(source.version)) throw new Error("ページ文書が正しくありません。");
   if (!Array.isArray(source.releases) || source.releases.length > 50 || source.releases.some((entry) => {
     const item = record(entry); return !Number.isSafeInteger(item.revision) || Number(item.revision) < 1 || typeof item.label !== "string";
@@ -108,8 +109,20 @@ function snapshot(value: unknown, checkedTarget: EditorTarget, siteStyles?: Site
 }
 
 type ManagedCanvasStyles = { readonly fontCss: string; readonly frame: SiteStyles["frame"] };
+type ManagedPageEmbedSamples = { readonly target: EditorTarget; readonly samples: ReadonlyMap<string, ManagedEmbedSample> };
 
-export function createManagedEditorAdapter(initial: Catalog, project: Project, onCanvasStyles?: (styles: ManagedCanvasStyles) => void): EditorAdapter {
+function pageEmbedSamples(value: unknown): ReadonlyMap<string, ManagedEmbedSample> {
+  const samples = new Map<string, ManagedEmbedSample>();
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    for (const [refId, sample] of Object.entries(value)) {
+      if (MANAGED_EMBED_REF.test(refId) && isManagedEmbedSample(sample)) samples.set(refId, sample);
+    }
+  }
+  return samples;
+}
+
+export function createManagedEditorAdapter(initial: Catalog, project: Project, onCanvasStyles?: (styles: ManagedCanvasStyles) => void,
+  onEmbedSamples?: (page: ManagedPageEmbedSamples) => void): EditorAdapter {
   let current = initial;
   const base = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/editor`;
   const editingApi = createPageEditingApiClient({ origin: typeof window === "undefined" ? "https://studio.invalid" : window.location.origin,
@@ -186,7 +199,9 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project, o
       const [value, siteStyles] = await Promise.all([
         api(`${base}/${encodeURIComponent(input.pageId)}`, "GET", undefined, signal), readDraftStyles(input.siteId, signal)
       ]);
-      return snapshot(value, input, siteStyles);
+      const source = record(value), page = snapshot(source, input, siteStyles);
+      if (onEmbedSamples && !signal.aborted) onEmbedSamples({ target: input, samples: pageEmbedSamples(source.embedSamples) });
+      return page;
     },
     async listRevisions(request, signal) {
       if (request.target.siteId !== project.site.id) throw new Error("プロジェクト外の履歴は参照できません。");
@@ -637,28 +652,42 @@ export function ManagedPublicationPanel({ siteId, catalogPath, writes, hold, cur
 const MANAGED_BUILDER = defineBuilder({ omitInsertions: ["form-3", "form-file", "form-password", "form-search", "form-confirm"] });
 
 const CanvasStyles = createContext<ManagedCanvasStyles | undefined>(undefined);
-function ManagedCanvasPreview({ children, document }: EditorCanvasPreviewProps) {
-  const styles = useContext(CanvasStyles);
+const CanvasFormSamples = createContext<ManagedPageEmbedSamples | undefined>(undefined);
+function ManagedCanvasPreview({ children, document, mode }: EditorCanvasPreviewProps) {
+  const styles = useContext(CanvasStyles), forms = useContext(CanvasFormSamples);
   const scope = `[data-nw-scope="${pageScope(document)}"]`;
-  return <><style>{(styles?.fontCss ?? "") + siteFramePageCss(document, styles?.frame, scope)}</style>{children}</>;
+  const formContext = forms && mode !== "history" && sameTarget(forms.target, document) ? { samples: forms.samples, locale: document.locale } : undefined;
+  return <ManagedEmbedSamplesContext.Provider value={formContext}>
+    <style>{(styles?.fontCss ?? "") + siteFramePageCss(document, styles?.frame, scope)}</style>{children}
+  </ManagedEmbedSamplesContext.Provider>;
 }
 
 export function ManagedEditor({ project, actorId }: { readonly project: Project; readonly actorId: string }) {
   const writes = useMemo(() => new EventTarget(), []);
   const [canvasStyles, setCanvasStyles] = useState<{ siteId: string; styles: ManagedCanvasStyles }>();
+  const [formSamples, setFormSamples] = useState<ManagedPageEmbedSamples>();
   const adapter = useMemo(() => {
     const initial = { sites: [{ id: project.site.id, name: project.site.name, domains: project.site.domains }], pages: [] };
-    const managed = createManagedEditorAdapter(initial, project, (styles) => setCanvasStyles({ siteId: project.site.id, styles }));
+    const managed = createManagedEditorAdapter(initial, project, (styles) => setCanvasStyles({ siteId: project.site.id, styles }), setFormSamples);
     return notifyPublicationWrites(createProjectEditorAdapter(managed, project), () => writes.dispatchEvent(new Event("change")));
   }, [project, writes]);
   const recovery = useMemo(() => createBrowserRecoveryStore({ scope: actorId }), [actorId]);
   const base = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/editor`;
-  const blocks = useMemo(() => managedEditorBlocks(base), [base]);
+  const blocks = useMemo(() => managedEditorBlocks(base, (target, refId, sample) => {
+    setFormSamples((page) => {
+      if (!page || !sameTarget(page.target, target)) return page;
+      const samples = new Map(page.samples);
+      samples.set(refId, sample);
+      return { target, samples };
+    });
+  }), [base]);
   const assets = useMemo(() => createManagedAssetLibrary(project.site.id), [project.site.id]);
   return <main className="studio-editor studio-managed-editor"><CanvasStyles.Provider value={canvasStyles?.siteId === project.site.id ? canvasStyles.styles : undefined}>
-    <StudioPageEditor adapter={adapter} blocks={blocks} assets={assets} builder={MANAGED_BUILDER} siteSettingsInDashboard enableUrlEmbeds autosave recovery={recovery} previewComponent={ManagedCanvasPreview}
-      toolbarStart={<a href={`/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}`}>ダッシュボード</a>}
-      publishControl={({ hold, target }) => <ManagedPublicationPanel siteId={project.site.id} catalogPath={`${base}/catalog`} writes={writes} hold={hold} currentTarget={target} />}
-      toolbarAction={({ pagePath }) => <ManagedLivePreviewToolbarLink siteId={project.site.id} path={pagePath} />} />
+    <CanvasFormSamples.Provider value={formSamples}>
+      <StudioPageEditor adapter={adapter} blocks={blocks} assets={assets} builder={MANAGED_BUILDER} siteSettingsInDashboard enableUrlEmbeds autosave recovery={recovery} previewComponent={ManagedCanvasPreview}
+        toolbarStart={<a href={`/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}`}>ダッシュボード</a>}
+        publishControl={({ hold, target }) => <ManagedPublicationPanel siteId={project.site.id} catalogPath={`${base}/catalog`} writes={writes} hold={hold} currentTarget={target} />}
+        toolbarAction={({ pagePath }) => <ManagedLivePreviewToolbarLink siteId={project.site.id} path={pagePath} />} />
+    </CanvasFormSamples.Provider>
   </CanvasStyles.Provider></main>;
 }
