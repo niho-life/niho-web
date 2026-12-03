@@ -382,18 +382,37 @@ export function initializeSitePresentation(scope: ParentNode = document, options
     let animations: Animation[] = [];
     const cancelFade = () => { const previous = animations; animations = []; previous.forEach(animation => animation.cancel()); };
     const loop = root.dataset.nwCarouselLoop !== "false", swipe = root.dataset.nwCarouselSwipe === "true";
-    const reducedMotion = ownerDocument.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)");
+    const view = ownerDocument.defaultView;
+    const reducedMotion = view?.matchMedia?.("(prefers-reduced-motion: reduce)");
     let index = 0, timer: number | undefined, hoverPaused = false, focusPaused = false, userPaused = root.dataset.nwCarouselPaused === "true", pointerStart: { id: number; x: number } | null = null;
     const render = () => {
       cancelFade();
       slides.forEach((slide, at) => { slide.hidden = at !== index; slide.setAttribute("aria-hidden", String(at !== index)); });
       playPause.forEach((control) => control.setAttribute("aria-pressed", String(userPaused)));
     };
-    const stopTimer = () => { if (timer !== undefined) ownerDocument.defaultView?.clearInterval(timer); timer = undefined; };
+    const isShown = () => {
+      if (root.getClientRects().length > 0) return true;
+      // A display: contents root has no box of its own, even when its slides are displayed.
+      if (!root.isConnected || view?.getComputedStyle(root).display !== "contents") return false;
+      for (let parent = root.parentElement; parent; parent = parent.parentElement) {
+        if (view.getComputedStyle(parent).display === "none") return false;
+      }
+      return true;
+    };
+    const stopTimer = () => { if (timer !== undefined) view?.clearInterval(timer); timer = undefined; };
+    const syncTimer = () => {
+      if (!autoplay || hoverPaused || focusPaused || userPaused || reducedMotion?.matches || !isShown()) {
+        stopTimer();
+      } else if (timer === undefined) {
+        timer = view?.setInterval(() => {
+          if (isShown()) move(1);
+          else stopTimer();
+        }, interval);
+      }
+    };
     const startTimer = () => {
       stopTimer();
-      if (!autoplay || hoverPaused || focusPaused || userPaused || reducedMotion?.matches) return;
-      timer = ownerDocument.defaultView?.setInterval(() => move(1), interval);
+      syncTimer();
     };
     const move = (delta: number) => {
       const previous = index, candidate = index + delta;
@@ -421,7 +440,21 @@ export function initializeSitePresentation(scope: ParentNode = document, options
     listen(container, "focusin", (() => { focusPaused = true; stopTimer(); }) as EventListener);
     listen(container, "focusout", ((event: Event) => { if (!container.contains((event as FocusEvent).relatedTarget as Node | null)) { focusPaused = false; startTimer(); } }) as EventListener);
     if (reducedMotion) listen(reducedMotion, "change", (() => { render(); startTimer(); }) as EventListener);
+    if (autoplay && view) {
+      // A breakpoint can hide an ancestor. Observe the carousel's box so each instance starts or stops with its layout.
+      if (view.ResizeObserver) {
+        const observer = new view.ResizeObserver(syncTimer);
+        observer.observe(root);
+        cleanups.push(() => observer.disconnect());
+      }
+      // A display: contents carousel has no box for ResizeObserver to report.
+      listen(view, "resize", syncTimer);
+    }
     if (swipe) {
+      // Let the browser scroll vertically and pinch-zoom while keeping horizontal swipes as pointer events.
+      const touchAction = root.style.touchAction;
+      root.style.touchAction = "pan-y pinch-zoom";
+      cleanups.push(() => { root.style.touchAction = touchAction; });
       listen(root, "pointerdown", ((event: Event) => { const pointer = event as PointerEvent; if (pointer.isPrimary) pointerStart = { id: pointer.pointerId, x: pointer.clientX }; }) as EventListener);
       listen(root, "pointerup", ((event: Event) => { const pointer = event as PointerEvent, start = pointerStart; pointerStart = null; if (!start || start.id !== pointer.pointerId) return; const distance = pointer.clientX - start.x; if (Math.abs(distance) >= 40) move(distance > 0 ? -1 : 1); }) as EventListener);
       listen(root, "pointercancel", (() => { pointerStart = null; }) as EventListener);
