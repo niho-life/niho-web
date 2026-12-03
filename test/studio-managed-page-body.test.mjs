@@ -8,8 +8,9 @@ import { parseCmsItemRevision, parseCmsSchema, resolveCmsPageBindings } from "@n
 import { parsePageDocument } from "@niho/web/core";
 import { renderPageToHtml } from "@niho/web/server";
 import { createBlankEmbedRegistry } from "../dist/embeds.js";
+import { pageScope } from "../dist/css.js";
 import { renderManagedPageBody } from "../dist/managed-page-body.js";
-import { composeSiteFrame, parseSiteStylesWithFrame } from "../dist/site-frame.js";
+import { composeSiteFrame, parseSiteStylesWithFrame, siteFramePageCss } from "../dist/site-frame.js";
 import { postsDefinition, tagsDefinition } from "./collection-fixtures.mjs";
 
 // 公開ページの本文は、枠の有無によらず編集画面のキャンバスと同じ描画器（renderManagedPageBody）で描く。
@@ -204,6 +205,22 @@ test("the language switch keeps the same body on an unframed page", async () => 
   assert.equal(bodyOf(published.html), previousUnframedBody(localized));
   assert.match(bodyOf(published.html), /<a href="\/en" hrefLang="en" lang="en"/u);
   assert.doesNotMatch(bodyOf(published.html), /Français/u, "a switch to a language without a page is left out");
+});
+
+test("canvas and publication apply the same paragraph reset only to pages using the site's frame", async () => {
+  const framedStyles = parseSiteStylesWithFrame({ frame: { ja: { header: [], footer: [] } } });
+  for (const [document, resetsMargins] of [
+    [normal, true],
+    [validated({ ...normal, meta: { withoutSiteFrame: true } }), false],
+    [validated({ ...normal, locale: "en" }), false]
+  ]) {
+    const scope = `[data-nw-scope="${pageScope(document)}"]`;
+    const css = siteFramePageCss(document, framedStyles.frame, scope);
+    assert.equal(css.includes("p,ul,ol"), resetsMargins);
+    const framed = composeSiteFrame(document, framedStyles.frame);
+    const output = await publish(framed, { siteStyles: framedStyles });
+    assert.ok(output.html.includes(`body{margin:0}${css}`));
+  }
 });
 
 test("framed and unframed pages share one renderer; only the strict parser rejected the frame's overlay attributes", async () => {

@@ -3,12 +3,14 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState } from 
 import { StudioPageEditor } from "./editor-performance.js";
 import { parseResolvedAssets } from "../src/assets.js";
 import { DocumentValidationError, parsePageDocument } from "../src/core.js";
+import { pageScope } from "../src/css.js";
 import { cmsId, parseCmsSchema } from "../src/cms-v2-schema.js";
 import { parseCmsPageBindings } from "../src/cms-page-bindings.js";
 import { createProjectEditorAdapter } from "../src/project-editor-adapter.js";
 import { createEditingApiSiteSettingsFacade, createPageEditingApiClient, supportsPageNodeNames } from "../src/editing-client.js";
 import { createBrowserRecoveryStore, parseRevisionPage } from "../src/history.js";
 import { siteFontFaceCss } from "../src/site-fonts.js";
+import { siteFramePageCss } from "../src/site-frame.js";
 import type { SiteStyles } from "../src/site-styles.js";
 import type {
   EditorAdapter, EditorCanvasPreviewProps, EditorPage, EditorPageChange, EditorReleaseWarning,
@@ -104,7 +106,9 @@ function snapshot(value: unknown, checkedTarget: EditorTarget, siteStyles?: Site
     ...(source.cmsBindings === undefined ? {} : { cmsBindings: source.cmsBindings === null ? null : parseCmsPageBindings(source.cmsBindings, checkedTarget) }) };
 }
 
-export function createManagedEditorAdapter(initial: Catalog, project: Project, onCanvasFontCss?: (css: string) => void): EditorAdapter {
+type ManagedCanvasStyles = { readonly fontCss: string; readonly frame: SiteStyles["frame"] };
+
+export function createManagedEditorAdapter(initial: Catalog, project: Project, onCanvasStyles?: (styles: ManagedCanvasStyles) => void): EditorAdapter {
   let current = initial;
   const base = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/editor`;
   const editingApi = createPageEditingApiClient({ origin: typeof window === "undefined" ? "https://studio.invalid" : window.location.origin,
@@ -135,11 +139,13 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project, o
         if (siteStylesRead !== pending) return;
         siteStylesRead = undefined;
         siteStylesCache = { snapshot, expiresAt: Date.now() + 2000 };
-        onCanvasFontCss?.((snapshot.draft.styles.fonts ?? []).flatMap((face) => {
+        const { fonts, frame } = snapshot.draft.styles;
+        const fontCss = (fonts ?? []).flatMap((face) => {
           // 公開と同じく HTTPS の配信元だけを使う。許可する配信元はエディターの CSP が制限する。
           const sources = face.sources.filter(({ url }) => /^https:\/\//iu.test(url));
           return sources.length ? [siteFontFaceCss({ ...face, sources })] : [];
-        }).join("\n"));
+        }).join("\n");
+        onCanvasStyles?.({ fontCss, frame });
       }, () => { if (siteStylesRead === pending) invalidateSiteStyles(); });
     }
     return waitForSignal(pending, signal);
@@ -601,29 +607,29 @@ export function ManagedPublicationPanel({ siteId, catalogPath, writes, hold, cur
 /** Studio 内サイトのフォームは、メールで通知できる欄だけを出す（#731）。ファイル・パスワード・検索・確認入力と、それを含む Form3 は外す。 */
 const MANAGED_BUILDER = defineBuilder({ omitInsertions: ["form-3", "form-file", "form-password", "form-search", "form-confirm"] });
 
-const CanvasFontCss = createContext("");
-function ManagedCanvasPreview({ children }: EditorCanvasPreviewProps) {
-  const css = useContext(CanvasFontCss);
-  return <>{css && <style>{css}</style>}{children}</>;
+const CanvasStyles = createContext<ManagedCanvasStyles | undefined>(undefined);
+function ManagedCanvasPreview({ children, document }: EditorCanvasPreviewProps) {
+  const styles = useContext(CanvasStyles);
+  const scope = `[data-nw-scope="${pageScope(document)}"]`;
+  return <><style>{(styles?.fontCss ?? "") + siteFramePageCss(document, styles?.frame, scope)}</style>{children}</>;
 }
 
 export function ManagedEditor({ project, actorId }: { readonly project: Project; readonly actorId: string }) {
   const writes = useMemo(() => new EventTarget(), []);
-  const [fonts, setFonts] = useState<{ siteId: string; css: string }>();
+  const [canvasStyles, setCanvasStyles] = useState<{ siteId: string; styles: ManagedCanvasStyles }>();
   const adapter = useMemo(() => {
     const initial = { sites: [{ id: project.site.id, name: project.site.name, domains: project.site.domains }], pages: [] };
-    const managed = createManagedEditorAdapter(initial, project, (css) => setFonts((current) =>
-      current?.siteId === project.site.id && current.css === css ? current : { siteId: project.site.id, css }));
+    const managed = createManagedEditorAdapter(initial, project, (styles) => setCanvasStyles({ siteId: project.site.id, styles }));
     return notifyPublicationWrites(createProjectEditorAdapter(managed, project), () => writes.dispatchEvent(new Event("change")));
   }, [project, writes]);
   const recovery = useMemo(() => createBrowserRecoveryStore({ scope: actorId }), [actorId]);
   const base = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/editor`;
   const blocks = useMemo(() => managedEditorBlocks(base), [base]);
   const assets = useMemo(() => createManagedAssetLibrary(project.site.id), [project.site.id]);
-  return <main className="studio-editor studio-managed-editor"><CanvasFontCss.Provider value={fonts?.siteId === project.site.id ? fonts.css : ""}>
+  return <main className="studio-editor studio-managed-editor"><CanvasStyles.Provider value={canvasStyles?.siteId === project.site.id ? canvasStyles.styles : undefined}>
     <StudioPageEditor adapter={adapter} blocks={blocks} assets={assets} builder={MANAGED_BUILDER} siteSettingsInDashboard enableUrlEmbeds autosave recovery={recovery} previewComponent={ManagedCanvasPreview}
       toolbarStart={<a href={`/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}`} aria-label="ダッシュボードに戻る" title="ダッシュボードに戻る">←</a>}
       publishControl={({ hold, target }) => <ManagedPublicationPanel siteId={project.site.id} catalogPath={`${base}/catalog`} writes={writes} hold={hold} currentTarget={target} />}
       toolbarAction={({ pagePath, cmsList }) => <ManagedLivePreviewToolbarLink siteId={project.site.id} path={pagePath} cmsList={cmsList} />} />
-  </CanvasFontCss.Provider></main>;
+  </CanvasStyles.Provider></main>;
 }
