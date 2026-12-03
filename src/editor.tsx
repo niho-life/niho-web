@@ -1932,8 +1932,9 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
       ? applyToSlot(document, selection, slotName, blocks, operations, apply) : apply(operations.length === 1 ? operations[0]! : operations);
   };
   const tiers = useMemo(() => document ? editorTiers(document, breakpoints).map((entry) =>
-    entry.key === "base" ? { ...entry, label: baseBreakpointLabel === "モバイル" ? "スマホ" : baseBreakpointLabel } : entry) : [],
-    [document, breakpoints, baseBreakpointLabel]);
+    siteSettingsInDashboard && entry.key === "base"
+      ? { ...entry, label: baseBreakpointLabel === "モバイル" ? "スマホ" : baseBreakpointLabel } : entry) : [],
+    [document, breakpoints, baseBreakpointLabel, siteSettingsInDashboard]);
   const shownTier = tierForWidth(tiers, width), canvasDocument = document && draft && draft.base === rawDocument ? master ? resolveComponentStyles(draft.document, activeSiteStyles) : resolvePageStyles(draft.document, activeSiteStyles) : document;
   // 編集する段は表示している幅の段（STUDIO と同じ）。書く場所の規則は style-cascade.ts。
   const tier = shownTier.key, nextTier = tiers[tiers.findIndex((entry) => entry.key === tier) + 1];

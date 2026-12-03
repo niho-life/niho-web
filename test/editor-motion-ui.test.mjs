@@ -137,6 +137,19 @@ test("a section hidden only on tablets is marked in layers, cannot hide everywhe
   } finally { await app.cleanup(); }
 });
 
+test("Studio uses the mobile width label and selects page settings from the canvas", async () => {
+  const app = await setup({ props: { siteSettingsInDashboard: true } });
+  try {
+    await clickLayer("section · hero"); await editorTab("設定");
+    assert.equal(right().querySelector('select[aria-label="編集する対象"]'), null);
+    assert.equal(check("スマホ").checked, true);
+    assert.equal(check("タブレット 768px〜").checked, true);
+    assert.equal(check("PC 1280px〜").checked, true);
+    await click(frame().contentDocument.body.firstElementChild);
+    assert.equal(right().querySelector(".e-inspector-context strong").textContent, "ホーム");
+  } finally { await app.cleanup(); }
+});
+
 test("appear settings stay free of explanations and are saved", async () => {
   const app = await setup();
   try {
