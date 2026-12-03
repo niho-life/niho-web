@@ -19,7 +19,7 @@ export function isCspHttpsOrigin(value: unknown): value is string {
  * `ignoreUnknownKeys` で読み、後の版が足した項目を無視する。切り戻した版も、新しい版が書いた設定を読める。
  */
 export function parseManagedPublicPolicy(input: unknown, parentOrigin: string,
-  options: { readonly ignoreUnknownKeys?: boolean; readonly studioAssetOrigin?: string | undefined } = {}): ManagedPublicPolicy | null {
+  options: { readonly ignoreUnknownKeys?: boolean; readonly studioAssetOrigin?: string | undefined; readonly migratedSeoImages?: ReadonlySet<string> } = {}): ManagedPublicPolicy | null {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
   const value = options.ignoreUnknownKeys ? Object.fromEntries(["frameOrigins", "resourceOrigins", "ga4MeasurementId", "seo", "forms"]
     .filter((key) => Object.hasOwn(input, key)).map((key) => [key, (input as Record<string, unknown>)[key]])) : input;
@@ -38,15 +38,11 @@ export function parseManagedPublicPolicy(input: unknown, parentOrigin: string,
   if (rawSeo === undefined) seo = { ...emptyManagedSiteSeoSettings(), ga4MeasurementId: typeof ga4MeasurementId === "string" ? ga4MeasurementId : null };
   if (!seo) return null;
   if (ga4MeasurementId !== undefined && ga4MeasurementId !== seo.ga4MeasurementId) return null;
-  for (const image of [seo.defaultOgImage, seo.favicon]) {
-    if (image && /^https:\/\//iu.test(image) && new URL(image).origin !== parentOrigin && !resourceOrigins.includes(new URL(image).origin)) {
-      // 画像で選んだファビコンは Studio 素材の配信 URL（#708 の 3）。書込みでは共有の公開 origin（studioAssetOrigin）と完全一致だけを受ける。
-      // 保存済みの設定と manifest の写しは書込みで確かめた値なので、配信のパスの形だけを見る。どちらでも、公開ではこの Site の素材として
-      // 引けた URL だけを <link rel="icon"> と CSP に出す（planManagedPublicRender の siteFavicon）。
-      const assetOrigin = options.ignoreUnknownKeys ? new URL(image).origin : options.studioAssetOrigin;
-      if (image === seo.favicon && assetOrigin && isStudioAssetDeliveryUrl(image, assetOrigin)) continue;
-      return null;
-    }
+  // 保存済みの設定は形式を読み、描画ではその Site の素材・配信元と照合する。書込みは指定した URL の所属も確かめる。
+  if (!options.ignoreUnknownKeys) for (const image of [seo.defaultOgImage, seo.favicon]) {
+    if (image && /^https:\/\//iu.test(image) && new URL(image).origin !== parentOrigin && !resourceOrigins.includes(new URL(image).origin)
+      && !(options.studioAssetOrigin && isStudioAssetDeliveryUrl(image, options.studioAssetOrigin))
+      && !options.migratedSeoImages?.has(new URL(image).href)) return null;
   }
   const forms = parseManagedFormSettings((value as Record<string, unknown>).forms);
   if (forms === null) return null;
