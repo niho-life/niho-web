@@ -291,6 +291,16 @@ test("Parts の静的リストを表で編集・並べ替えし、下書きへ�
     await click("データ表に戻る");
     assert.equal(document.querySelector('.e-item-list-heading [role="status"]').textContent, "2行目を選択中");
     assert.equal(document.activeElement.getAttribute("aria-label"), "2行目を選択");
+    await click("共通デザインを編集");
+    await click("一覧の配置");
+    const layoutTab = document.querySelector('.e-inspector-tabs [role="tab"][aria-selected="true"]');
+    assert.equal(layoutTab?.textContent, "一覧の配置");
+    assert.equal(document.activeElement, layoutTab);
+    assert.equal(document.querySelector(".e-item-list-context"), null);
+    assert.equal(document.querySelector(".e-item-list-table"), null);
+    assert.ok(document.querySelector('[aria-label="配置方式"]'));
+    await click("データ");
+    assert.equal(document.querySelector('.e-item-list-table tbody tr[aria-current="true"] textarea')?.value, "更新した海辺");
   } finally { await app.cleanup(); }
 });
 
@@ -537,7 +547,7 @@ test("breakpoint settings dialog analyzes every page and reports unused and near
     breakpointSettings: { read: async () => ({ settings, version: "bp-v1" }), save: async () => ({ status: "saved", version: "bp-v2" }) }
   } });
   try {
-    await click("編集モード");
+    await click("ブレイクポイント設定");
     for (let attempt = 0; attempt < 5 && !document.querySelector(".e-breakpoint-analysis")?.textContent.includes("保存済み設定で全 2 文書"); attempt++) await flush();
     const analysis = document.querySelector(".e-breakpoint-analysis");
     assert.ok(analysis);
@@ -557,7 +567,7 @@ test("breakpoint analysis fails closed when any page cannot be read", async () =
     breakpointSettings: { read: async () => ({ settings, version: "bp-v1" }), save: async () => ({ status: "saved", version: "bp-v2" }) }
   } });
   try {
-    await click("編集モード");
+    await click("ブレイクポイント設定");
     for (let attempt = 0; attempt < 5 && !document.querySelector(".e-breakpoint-analysis")?.textContent.includes("別ページの読込に失敗しました"); attempt++) await flush();
     const analysis = document.querySelector(".e-breakpoint-analysis");
     assert.match(analysis.textContent, /別ページの読込に失敗しました/u);
@@ -584,7 +594,7 @@ test("breakpoint analysis keeps the error state when another read resolves after
     breakpointSettings: { read: async () => ({ settings, version: "bp-v1" }), save: async () => ({ status: "saved", version: "bp-v2" }) }
   } });
   try {
-    await click("編集モード");
+    await click("ブレイクポイント設定");
     for (let attempt = 0; attempt < 30 && !document.querySelector(".e-breakpoint-analysis")?.textContent.includes("問い合わせページの読込に失敗しました"); attempt++) await flush();
     const analysis = document.querySelector(".e-breakpoint-analysis");
     assert.equal(contactStarted, true);
@@ -811,11 +821,12 @@ test("editor opens the page tree in a full-width quiet workspace", async () => {
     assert.ok(css.includes("scrollbar-gutter:stable"), "fit canvas keeps the scrollbar gutter even when its content fits");
     assert.ok(css.includes("@supports not (scrollbar-gutter:stable){.nw-editor .e-stage{overflow-y:scroll}}"), "older engines reserve the same width with a persistent scrollbar");
     assert.equal(document.querySelector(".e-toolbar"), null); assert.ok(document.querySelector(".e-project-context")); assert.ok(document.querySelector(".e-inspector-actions"));
-    const zoom = document.querySelector('.e-inspector-actions select[aria-label="表示倍率"]');
-    assert.deepEqual([...zoom.options].map((option) => option.textContent), [zoom.options[0].textContent, "25%", "50%", "75%", "100%", "150%", "200%"]);
-    assert.match(zoom.options[0].textContent, /^\d+%$/, "the closed select shows only the number, like STUDIO"); assert.equal(zoom.selectedOptions[0], zoom.options[0], "the fit scale is the first option");
-    assert.deepEqual([...zoom.querySelectorAll("optgroup")].map((group) => group.label), ["全体表示", "倍率"], "fit is told apart from the fixed 50% by its group");
+    const zoom = document.querySelector('.e-canvas-tools select[aria-label="表示倍率"]');
+    assert.deepEqual([...zoom.options].slice(1).map((option) => option.textContent), ["25%", "50%", "75%", "100%", "150%", "200%"]);
+    assert.match(zoom.selectedOptions[0].textContent, /^全体表示 \d+%$/);
+    const viewport = document.querySelector("iframe"), width = viewport.style.width;
     await change(zoom, "0.5"); assert.equal(document.querySelector(".e-canvas-spacer").dataset.scale, "0.500");
+    assert.equal(viewport.style.width, width, "zoom leaves the canvas width alone");
     // CSS zoom は iframe の devicePixelRatio を倍率にし、箱の寸法が device px に丸められて折返しが変わる。拡縮は transform だけで行う。
     assert.equal(document.querySelector(".e-canvas-scaled").style.transform, "scale(0.5)", "workspace scaling must not change the layout inside the canvas");
     assert.equal(document.querySelector(".e-canvas-scaled").style.zoom, "");

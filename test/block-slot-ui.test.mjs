@@ -277,7 +277,7 @@ test("shared colors used only by regions are counted and kept on delete, and reg
   try {
     await canvasClick('[data-nw-node="cards"] [data-nw-slot="title"]');
     // 領域だけが使う幅も段になる。その幅を表示すると、その段を編集する。
-    await showWidth(1100); assert.equal(right().querySelector(".e-tierbar").textContent, "1024px〜（移行時の指定） を編集中");
+    await showWidth(1100); assert.equal(right().querySelector(".e-tierbar").textContent, "移行時の指定 1024〜1279px を編集中");
     assert.equal(input("文字サイズ", right()).value, "22");
     await click(button("スタイル", left()));
     const row = [...left().querySelectorAll("button.e-lib-row")].find((node) => node.querySelector(".e-lib-name")?.textContent === "アクセント");

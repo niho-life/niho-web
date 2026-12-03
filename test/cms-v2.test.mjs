@@ -323,7 +323,20 @@ test("CMS list more lays the remaining cards out in the list's own container and
   const fallback = resolveCmsPageBindings(page, { ...bindings, lists: [{ ...bindings.lists[0], moreButtonNodeId: undefined }] }, { schema: model, items: articles });
   assert.equal(fallback.body.length, 2, "without a button binding the page node stays where it is");
   assert.equal(fallback.body[0].children[1].children[0].children[0].text, "もっとみる");
-  assert.throws(() => parseCmsPageBindings({ ...bindings, lists: [{ ...bindings.lists[0], more: undefined }] }, page), /moreButtonNodeId requires more/u);
+  const disabled = parseCmsPageBindings({ ...bindings, lists: [{ ...bindings.lists[0], more: undefined }] }, page);
+  assert.equal(disabled.lists[0].moreButtonNodeId, "more-button");
+  const hidden = resolveCmsPageBindings(page, disabled, { schema: model, items: articles });
+  assert.deepEqual(hidden.body.map((node) => node.id), ["grid"]);
+  assert.deepEqual(hidden.body[0].children.map((node) => node.tag), ["article"]);
+  const restored = { ...disabled, lists: [{ ...disabled.lists[0], more: true }] };
+  assert.deepEqual(resolveCmsPageBindings(page, restored, { schema: model, items: articles }), projected);
+  const searchable = parsePageDocument({ ...page, body: [...page.body,
+    { type: "element", tag: "input", id: "search-box", attrs: { type: "search", name: "q", "aria-label": "検索" }, children: [] },
+    { type: "element", tag: "p", id: "search-empty", children: [{ type: "text", text: "該当なし" }] }
+  ] });
+  const search = { inputNodeId: "search-box", statusNodeId: "more-label", emptyNodeId: "search-empty", fieldIds: ["field-title"] };
+  assert.throws(() => resolveCmsPageBindings(searchable, { ...disabled, lists: [{ ...disabled.lists[0], search }] },
+    { schema: model, items: articles }), /検索の要素は、他の結び付けや「もっとみる」と共用できません/u);
   const wrapped = parsePageDocument({ ...page, body: [{ type: "element", tag: "section", id: "wrapper", children: page.body }] });
   assert.throws(() => resolveCmsPageBindings(wrapped, { ...bindings, lists: [{ ...bindings.lists[0], moreButtonNodeId: "wrapper" }] }, { schema: model, items: articles }),
     /もっとみる/u, "an ancestor of the list cannot be the button");

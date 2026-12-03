@@ -163,6 +163,12 @@ export function tierForWidth(tiers: readonly EditorTier[], width: number): Edito
   return [...tiers].reverse().find((tier) => tier.start <= width) ?? tiers[0] ?? { key: "base", start: 0, end: null, label: "基本" };
 }
 export const tierName = (tier: EditorTier) => tier.key === "base" || tier.label === `${tier.start}px〜` ? tier.label : `${tier.label} ${tier.start}px〜`;
+export function editingWidthLabel(tier: EditorTier): string {
+  const name = tier.key !== "base" && tier.label === tier.start + "px〜" ? "移行時の指定" : tier.label;
+  const range = tier.key === "base" ? tier.end === null ? "" : "〜" + tier.end + "px"
+    : tier.end === null ? tier.start + "px〜" : tier.start + "〜" + tier.end + "px";
+  return range ? name + " " + range : name;
+}
 export function declarationsAt(style: NodeStyle | undefined, tier: TierKey): StyleDeclarations | undefined {
   return tier === "base" ? style?.base : style?.responsive?.find((entry) => entry.minWidth === tier)?.declarations;
 }
