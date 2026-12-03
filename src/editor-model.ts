@@ -602,11 +602,17 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
       if (node.type !== "element") throw new Error("文字を編集できる要素を選択してください。");
       node.children = cloneEditorValue(operation.children);
     } else if (operation.type === "itemList") {
-      if (node.type !== "element" || (node.tag !== "ul" && node.tag !== "ol") || !node.itemList) throw new Error("静的リストを選択してください。");
+      if (node.type !== "element" || (node.tag !== "ul" && node.tag !== "ol" && node.tag !== "div") || !node.itemList) throw new Error("静的リストを選択してください。");
       node.itemList = cloneEditorValue(operation.value);
     } else if (operation.type === "itemListConversion") {
       if (node.type !== "element") throw new Error("カードまたは静的リストを選択してください。");
-      parentChildren(operation.path)[operation.path.at(-1)!] = convertItemListNode(cloneEditorValue(node), operation.enabled);
+      const parentPath = operation.path.slice(0, -1), parent = parentPath.length ? nodeAt(draft, parentPath) : undefined;
+      if (!operation.enabled && node.tag === "div" && node.itemList && parent?.type === "element" && parent.interaction?.type === "carousel" &&
+          parent.interaction.binding.slideIds.length === 1 && parent.interaction.binding.slideIds[0] === node.id) {
+        const detached = convertItemListNode(cloneEditorValue(node), false);
+        parent.children.splice(operation.path.at(-1)!, 1, ...detached.children);
+        parent.interaction.binding.slideIds = detached.children.flatMap((child) => child.type === "element" ? [child.id] : []);
+      } else parentChildren(operation.path)[operation.path.at(-1)!] = convertItemListNode(cloneEditorValue(node), operation.enabled);
     } else if (operation.type === "tag") {
       if (node.type !== "element" || !["p", "h1", "h2", "h3", "h4", "h5", "h6"].includes(node.tag)) throw new Error("見出し・段落を選択してください。");
       node.tag = operation.value;

@@ -114,9 +114,11 @@ export type ElementInteraction =
 export type TextNode = { type: "text"; text: string };
 export type ItemListFieldKind = "text" | "image" | "link" | "backgroundImage" | "backgroundColor" | "color";
 export type ItemListImageValue = { asset: AssetReference; alt: string } | { src: string; alt: string };
+/** picture/source の候補画像。代替テキストは末尾の img が所有する。 */
+export type ItemListSourceValue = { asset: AssetReference } | { src: string };
 export type ItemListBackgroundImageValue = BackgroundImageValue | "none";
 export type ItemListColorValue = string | TokenReference;
-export type ItemListValue = string | ItemListImageValue | ItemListBackgroundImageValue | ItemListColorValue | null;
+export type ItemListValue = string | ItemListImageValue | ItemListSourceValue | ItemListBackgroundImageValue | ItemListColorValue | null;
 export type ItemListField = {
   id: string; label: string; kind: ItemListFieldKind;
   /** Canonical template element ID. */ binding?: string;
@@ -133,7 +135,7 @@ export type ElementNode = {
   tag: ElementTag;
   /** form だけが持てる、送信成功後の候補ページ ID。URL や送信処理はホストが所有する。 */
   formCompletionPageId?: string;
-  /** img / video だけが持てる。持つ場合 attrs.src は持たない。 */
+  /** img / video と picture 直下の source が持てる。source の場合 attrs.srcSet は持たない。 */
   asset?: AssetReference;
   /** span だけが持てる組み込みアイコン名。glyph や markup は trusted code から描画する。 */
   icon?: IconName;

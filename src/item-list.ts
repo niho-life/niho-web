@@ -1,8 +1,9 @@
-import type { DesignToken, ElementNode, ItemList, ItemListField, ItemListImageValue, ItemListValue, PageDocument, PageNode } from "./types.js";
+import type { DesignToken, ElementNode, ItemList, ItemListField, ItemListImageValue, ItemListSourceValue, ItemListValue, PageDocument, PageNode } from "./types.js";
 import { fail, identifier, isSafePublicLink, keys, line, parseAssetReference, publicImageUrl, record, string } from "./validation-utils.js";
 import { parseStyleValue } from "./style-values.js";
 
 export const ITEM_LIST_LIMITS = Object.freeze({ fields: 24, rows: 100, labelLength: 80, textLength: 100000, altLength: 1000 });
+export const CAROUSEL_ITEM_LIST_ROW_LIMITS = Object.freeze({ min: 2, max: 64 });
 const textTargets = new Set(["div", "section", "article", "header", "footer", "main", "nav", "aside", "h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "a", "li", "dt", "dd", "strong", "em", "b", "i", "small", "blockquote", "figcaption", "time"]);
 const labelReferences = ["aria-labelledby", "aria-describedby"] as const;
 
@@ -11,19 +12,25 @@ export function canOmitEmptyListText(node: ElementNode): boolean {
     child.type === "text" || child.type === "element" && child.tag === "br" && !child.attrs?.id);
 }
 
-function imageValue(value: unknown, path: string): ItemListImageValue {
+function imageValue(value: unknown, path: string, sourceTarget: boolean | undefined): ItemListImageValue | ItemListSourceValue {
   const source = record(value, path);
   if (Object.hasOwn(source, "asset")) {
-    keys(source, ["asset", "alt"], path);
-    return { asset: parseAssetReference(source.asset, `${path}.asset`), alt: string(source.alt, `${path}.alt`, ITEM_LIST_LIMITS.altLength) };
+    keys(source, sourceTarget === true ? ["asset"] : ["asset", "alt"], path);
+    const asset = parseAssetReference(source.asset, `${path}.asset`);
+    if (sourceTarget === true) return { asset };
+    if (sourceTarget === undefined && source.alt === undefined) return { asset };
+    return { asset, alt: string(source.alt, `${path}.alt`, ITEM_LIST_LIMITS.altLength) };
   }
-  keys(source, ["src", "alt"], path);
-  return { src: publicImageUrl(source.src, `${path}.src`), alt: string(source.alt, `${path}.alt`, ITEM_LIST_LIMITS.altLength) };
+  keys(source, sourceTarget === true ? ["src"] : ["src", "alt"], path);
+  const src = publicImageUrl(source.src, `${path}.src`);
+  if (sourceTarget === true) return { src };
+  if (sourceTarget === undefined && source.alt === undefined) return { src };
+  return { src, alt: string(source.alt, `${path}.alt`, ITEM_LIST_LIMITS.altLength) };
 }
 
-function valueFor(kind: ItemListField["kind"], value: unknown, path: string, tokens?: Record<string, DesignToken>): ItemListValue {
+function valueFor(kind: ItemListField["kind"], value: unknown, path: string, tokens?: Record<string, DesignToken>, imageTarget?: "img" | "source"): ItemListValue {
   if (value === null) return null;
-  if (kind === "image") return imageValue(value, path);
+  if (kind === "image") return imageValue(value, path, imageTarget === "source" ? true : imageTarget === "img" ? false : undefined);
   if (kind === "backgroundImage") {
     if (value === "none") return value;
     const source = record(value, path);
@@ -96,7 +103,10 @@ export function parseItemList(input: unknown, path: string, template?: ElementNo
       if (bindings.has(key)) fail(`${at}.binding`, "duplicate static list binding");
       bindings.add(key);
       if (targets && !target) fail(`${at}.binding`, "static list binding is outside its template");
-      if (target && (field.kind === "image" ? target.tag !== "img" : field.kind === "link" ? target.tag !== "a" : field.kind === "text" && (!textTargets.has(target.tag) || !!target.icon || !!target.embed))) fail(`${at}.binding`, "static list binding does not fit its field kind");
+      if (target && field.kind === "image" && target.tag === "source" && ![...targets!.values()].some((candidate) => candidate.tag === "picture" && candidate.children.includes(target))) {
+        fail(`${at}.binding`, "static list source binding must be directly inside picture");
+      }
+      if (target && (field.kind === "image" ? target.tag !== "img" && target.tag !== "source" : field.kind === "link" ? target.tag !== "a" : field.kind === "text" && (!textTargets.has(target.tag) || !!target.icon || !!target.embed))) fail(`${at}.binding`, "static list binding does not fit its field kind");
     }
     return { id, label: line(field.label, `${at}.label`, ITEM_LIST_LIMITS.labelLength), kind: field.kind,
       ...(binding === undefined ? {} : { binding }), ...(field.omitWhenEmpty === true ? { omitWhenEmpty: true } : {}) };
@@ -111,7 +121,11 @@ export function parseItemList(input: unknown, path: string, template?: ElementNo
     const values = record(row.values, `${at}.values`);
     keys(values, fields.map((field) => field.id), `${at}.values`);
     if (Object.keys(values).length !== fields.length) fail(`${at}.values`, "static list row must contain every field");
-    return { id, values: Object.fromEntries(fields.map((field) => [field.id, valueFor(field.kind, values[field.id], `${at}.values.${field.id}`, tokens)])) };
+    return { id, values: Object.fromEntries(fields.map((field) => {
+      const target = field.binding === undefined ? undefined : targets?.get(field.binding);
+      const imageTarget = target?.tag === "source" ? "source" : targets ? "img" : undefined;
+      return [field.id, valueFor(field.kind, values[field.id], `${at}.values.${field.id}`, tokens, imageTarget)];
+    })) };
   });
   return { fields, rows };
 }
@@ -143,6 +157,7 @@ function elements(root: ElementNode): Map<string, ElementNode> {
 function applyValues(root: ElementNode, list: ItemList, row: ItemList["rows"][number]): void {
   const targets = elements(root);
   const omitted = new Set<string>();
+  const imageBindings = new Set(list.fields.filter((field) => field.kind === "image").map((field) => field.binding));
   for (const field of list.fields) {
     if (!field.binding) continue;
     const target = targets.get(field.binding);
@@ -162,13 +177,22 @@ function applyValues(root: ElementNode, list: ItemList, row: ItemList["rows"][nu
       if (typeof value === "string" && value) target.attrs.href = value; else delete target.attrs.href;
       if (!Object.keys(target.attrs).length) delete target.attrs;
     } else if (field.kind === "image") {
-      const picture = [...targets.values()].find((node) => node.tag === "picture" && node.children.includes(target));
-      if (picture) picture.children = picture.children.filter((child) => child.type !== "element" || child.tag !== "source");
       target.attrs ??= {};
-      delete target.attrs.srcSet;
-      if (value && typeof value === "object" && "asset" in value && "alt" in value && typeof value.alt === "string") { target.asset = { ...value.asset }; delete target.attrs.src; target.attrs.alt = value.alt; }
-      else if (value && typeof value === "object" && "src" in value && "alt" in value && typeof value.alt === "string") { delete target.asset; target.attrs.src = value.src; target.attrs.alt = value.alt; }
-      else omitted.add(target.id);
+      if (target.tag === "source") {
+        delete target.attrs.src;
+        if (value && typeof value === "object" && "asset" in value) { target.asset = { ...value.asset }; delete target.attrs.srcSet; }
+        else if (value && typeof value === "object" && "src" in value) { delete target.asset; target.attrs.srcSet = value.src; }
+        else omitted.add(target.id);
+      } else {
+        const picture = [...targets.values()].find((node) => node.tag === "picture" && node.children.includes(target));
+        if (picture && !picture.children.some((child) => child.type === "element" && child.tag === "source" && imageBindings.has(child.id))) {
+          picture.children = picture.children.filter((child) => child.type !== "element" || child.tag !== "source");
+        }
+        delete target.attrs.srcSet;
+        if (value && typeof value === "object" && "asset" in value && "alt" in value && typeof value.alt === "string") { target.asset = { ...value.asset }; delete target.attrs.src; target.attrs.alt = value.alt; }
+        else if (value && typeof value === "object" && "src" in value && "alt" in value && typeof value.alt === "string") { delete target.asset; target.attrs.src = value.src; target.attrs.alt = value.alt; }
+        else omitted.add(target.id);
+      }
     } else if (value !== null) {
       const base = (target.style ??= {}).base ??= {};
       if (field.kind === "backgroundImage" && (value === "none" || typeof value === "object" && "asset" in value)) base.backgroundImage = value === "none" ? value : { asset: { ...value.asset } };
@@ -210,12 +234,9 @@ export function projectItemLists(document: PageDocument): ItemListProjection {
     }
   };
   collectOutside(document.body);
-  const visit = (nodes: readonly PageNode[]): PageNode[] => nodes.map((source): PageNode => {
-    if (source.type !== "element") return source;
-    const { itemList, children: templateChildren, ...ordinary } = source;
-    if (!itemList) return { ...ordinary, children: visit(templateChildren) };
+  const expand = (source: ElementNode, itemList: ItemList, templateChildren: PageNode[]): ElementNode[] => {
     const template = templateChildren[0] as ElementNode;
-    const children = itemList.rows.map((row) => {
+    return itemList.rows.map((row) => {
       const clone = structuredClone(template);
       applyValues(clone, itemList, row);
       const htmlIds = new Map<string, string>();
@@ -254,7 +275,21 @@ export function projectItemLists(document: PageDocument): ItemListProjection {
       };
       rename(clone); return clone;
     });
-    return { ...ordinary, children };
+  };
+  const visit = (nodes: readonly PageNode[]): PageNode[] => nodes.map((source): PageNode => {
+    if (source.type !== "element") return source;
+    const { itemList, children: templateChildren, ...ordinary } = source;
+    if (itemList) return { ...ordinary, children: expand(source, itemList, templateChildren) };
+    if (source.interaction?.type === "carousel" && source.interaction.binding.slideIds.length === 1) {
+      const markerId = source.interaction.binding.slideIds[0];
+      const marker = templateChildren.find((child): child is ElementNode => child.type === "element" && child.id === markerId && child.tag === "div" && !!child.itemList);
+      if (marker?.itemList) {
+        const slides = expand(marker, marker.itemList, marker.children);
+        const children = templateChildren.flatMap((child) => child === marker ? slides : visit([child]));
+        return { ...ordinary, interaction: { ...source.interaction, binding: { ...source.interaction.binding, slideIds: slides.map((slide) => slide.id) } }, children };
+      }
+    }
+    return { ...ordinary, children: visit(templateChildren) };
   });
   return { document: { ...document, body: visit(document.body) }, origins };
 }

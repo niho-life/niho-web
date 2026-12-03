@@ -144,15 +144,17 @@ Studio-native の `cms.publish-now` は項目の版と UUID v4 operation ID を�
 
 ## ページの静的リスト
 
-ページの `ul` / `ol` 要素は `itemList: { fields, rows }` を持てます。この場合は `children` に共通デザインの `li` を1件置きます。各列は `{ id, label, kind, binding? }` で、`kind` は `text`、`image`、`link`、`backgroundImage`、`backgroundColor`、`color` のいずれか、`binding` はテンプレート内の要素IDです。同じ種類を同じ要素へ重複して結び付けられません。各行は `{ id, values }` で、`values` は列IDから値または `null` への対応です。通常画像は `{ asset: { provider, id }, alt }` または `{ src, alt }` で、URLと素材の確認は通常のページと同じ規則を使います。背景画像は通常の style と同じ `{ asset: { provider, id } }` または明示的な `"none"` だけで、URLやCSS文字列は受け付けません。背景色と文字色は通常の style と同じ色文字列または `{ token: "共通色名" }` です。共通色はページとサイト共通の実効 token に存在する `color` 型だけを参照できます。
+ページの `ul` / `ol` 要素は `itemList: { fields, rows }` を持てます。この場合は `children` に共通デザインの `li` を1件置きます。各列は `{ id, label, kind, binding? }` で、`kind` は `text`、`image`、`link`、`backgroundImage`、`backgroundColor`、`color` のいずれか、`binding` はテンプレート内の要素IDです。同じ種類を同じ要素へ重複して結び付けられません。各行は `{ id, values }` で、`values` は列IDから値または `null` への対応です。通常画像は `{ asset: { provider, id }, alt }` または `{ src, alt }` で、URLと素材の確認は通常のページと同じ規則を使います。`picture` 直下の `source` に結び付けた画像列は、代替テキストを持たない `{ asset: { provider, id } }` または `{ src }` です。行の `src` は単一の安全な画像URLで、描画時に `srcSet` へ入り、素材も通常画像と同じ検証・解決・収集を通ります。`media` と `type` は共通テンプレートに固定し、空値や未解決素材はその `source` だけを除いて末尾の `img` を使います。`source` 列が1つでもある場合は、末尾の通常画像列を更新しても幅別候補を保持します。`source` 列がない従来の画像列は、テンプレートの幅別候補を置き換える従来の意味のままです。背景画像は通常の style と同じ `{ asset: { provider, id } }` または明示的な `"none"` だけで、URLやCSS文字列は受け付けません。背景色と文字色は通常の style と同じ色文字列または `{ token: "共通色名" }` です。共通色はページとサイト共通の実効 token に存在する `color` 型だけを参照できます。
 
 `backgroundImage`、`backgroundColor`、`color` の `null` は、その行で上書きせず共通テンプレートの `style.base` を使う意味です。値があるときも結び付け先の `style.base` の該当プロパティだけを置き換え、幅別指定、状態、配置、その他のプロパティは保ちます。通常画像・テキスト・リンクの従来の `null` の意味は変わりません。列と行の上限はそれぞれ24と100で、展開後もページの上限を適用します。
 
 テキスト列が段落またはリンクに結び付いている場合、`omitWhenEmpty: true` でその列が空の行から対象の要素を除けます。対象はHTML IDのない、テキストと改行だけの要素です。テンプレート内のHTML IDは行ごとに割り当てます。同じ行にある `aria-labelledby`、`aria-describedby`、フラグメントリンクも対応するIDに付け替えます。
 
-すでにあるリストのデータは `pages.apply` の `{ type: "itemList", nodeId, value: { fields, rows } }` で更新します。`nodeId` は親の `ul` / `ol`、`value` はリストの全データです。列名や行の位置が変わっても、既存の列IDと行IDを使い続けます。親とテンプレートは通常と同じページ操作で編集します。共通デザインとデータは同じページの版に保存され、版の競合は既存の `pages.apply` の規則で扱います。`pages.apply` のJSON Schemaは3種のstyle列、背景素材参照、色token参照の形を公開し、実際の列ごとの値とtokenの存在・種類は文書の保存検証で確定します。
+カルーセルを表で編集する場合だけ、カルーセルの直接flow子である1件の `div` を `binding.slideIds` の唯一のIDにし、その `div` に `itemList` と1件の `div` スライドテンプレートを置きます。行数は2〜64です。保存形ではマーカーの `div` と共通テンプレートを保持しますが、編集キャンバスと公開描画ではマーカーを出さず、行をカルーセル直下のスライドへ展開して `slideIds` を生成済みIDへ差し替えます。生成IDは行IDに結び付くため、行を並べ替えても変わりません。通常カルーセルの2〜64件の直接flow子、操作ボタン、オプションは従来どおりです。カルーセル内の別位置に `div` リストを置くこと、複数IDと併用すること、操作ボタンから繰り返しテンプレート内を参照することはできません。
 
-`{ type: "itemListConversion", nodeId, enabled: true }` は通常のカードや既存の一覧を静的リストに変換します。`nodeId` は変換対象のカードまたは一覧です。現在のテキスト・画像・リンクを行に移し、元のデザインをテンプレートに使います。複数件で共通の構造と見た目を保てない場合は、対象の行または要素を示して保存前に止めます。`enabled: false` は選択した静的リストの現在の値と順序を通常の要素へ展開します。変換と解除はいずれも単一のページ操作として適用します。
+すでにあるリストのデータは `pages.apply` の `{ type: "itemList", nodeId, value: { fields, rows } }` で更新します。`nodeId` は親の `ul` / `ol` またはカルーセルデータの `div`、`value` はリストの全データです。列名や行の位置が変わっても、既存の列IDと行IDを使い続けます。親とテンプレートは通常と同じページ操作で編集します。共通デザインとデータは同じページの版に保存され、版の競合は既存の `pages.apply` の規則で扱います。`pages.apply` のJSON Schemaは3種のstyle列、背景素材参照、色token参照、画像URL・素材参照の形を公開し、実際の列ごとの値とtokenの存在・種類は文書の保存検証で確定します。
+
+`{ type: "itemListConversion", nodeId, enabled: true }` は通常のカードや既存の一覧を静的リストに変換します。`nodeId` は変換対象のカードまたは一覧です。現在のテキスト・画像・リンクを行に移し、元のデザインをテンプレートに使います。複数件で共通の構造と見た目を保てない場合は、対象の行または要素を示して保存前に止めます。カルーセルの一部だけをこの操作でリスト化することはできません。`enabled: false` は選択した静的リストの現在の値と順序を通常の要素へ展開します。カルーセルデータの `div` を解除する場合は親カルーセル直下に全スライドを展開し、`slideIds` もそのIDへ戻します。変換と解除はいずれも単一のページ操作として適用します。
 
 ## ページと CMS の結び付け
 

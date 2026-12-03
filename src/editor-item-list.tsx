@@ -2,8 +2,8 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { EditorOperation, NodePath } from "./editor-model.js";
-import { canOmitEmptyListText, ITEM_LIST_LIMITS } from "./item-list.js";
-import type { ElementNode, ItemList, ItemListField, ItemListImageValue, ItemListValue } from "./types.js";
+import { canOmitEmptyListText, CAROUSEL_ITEM_LIST_ROW_LIMITS, ITEM_LIST_LIMITS } from "./item-list.js";
+import type { ElementNode, ItemList, ItemListField, ItemListImageValue, ItemListSourceValue, ItemListValue } from "./types.js";
 
 const textTargets = new Set(["div", "section", "article", "header", "footer", "main", "nav", "aside", "h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "a", "li", "dt", "dd", "strong", "em", "b", "i", "small", "blockquote", "figcaption", "time"]);
 
@@ -13,11 +13,11 @@ function templateTargets(root: ElementNode): ElementNode[] {
   return result;
 }
 function fits(field: ItemListField, node: ElementNode): boolean {
-  return field.kind === "image" ? node.tag === "img" : field.kind === "link" ? node.tag === "a" : field.kind === "text" ? textTargets.has(node.tag) && !node.icon && !node.embed : true;
+  return field.kind === "image" ? node.tag === "img" || node.tag === "source" : field.kind === "link" ? node.tag === "a" : field.kind === "text" ? textTargets.has(node.tag) && !node.icon && !node.embed : true;
 }
-const image = (value: unknown): ItemListImageValue | null => value && typeof value === "object" && ("asset" in value || "src" in value) ? value as ItemListImageValue : null;
+const image = (value: unknown): ItemListImageValue | ItemListSourceValue | null => value && typeof value === "object" && ("asset" in value || "src" in value) ? value as ItemListImageValue | ItemListSourceValue : null;
 const kindLabels: Record<ItemListField["kind"], string> = { text: "テキスト", image: "画像", link: "リンク", backgroundImage: "背景画像", backgroundColor: "背景色", color: "文字色" };
-const elementLabels: Partial<Record<ElementNode["tag"], string>> = { p: "段落", h1: "見出し1", h2: "見出し2", h3: "見出し3", img: "画像", a: "リンク", li: "カード" };
+const elementLabels: Partial<Record<ElementNode["tag"], string>> = { p: "段落", h1: "見出し1", h2: "見出し2", h3: "見出し3", img: "画像", source: "幅別画像", a: "リンク", li: "カード" };
 const colorText = (value: ItemListValue | undefined): string => value && typeof value === "object" && "token" in value ? `@${value.token}` : typeof value === "string" ? value : "";
 const colorValue = (value: string): ItemListValue => value === "" ? null : value.startsWith("@") ? { token: value.slice(1) } : value;
 
@@ -56,6 +56,7 @@ export function ItemListPanel({ node, path, disabled, apply, editTemplate, rowId
     if (target) restoreFocus(node.id, target);
   }, [node.id, rowId, currentIndex, restoreFocus]);
   const targets = useMemo(() => templateTargets(node.children[0] as ElementNode), [node.children]);
+  const rowLimits = node.tag === "div" ? CAROUSEL_ITEM_LIST_ROW_LIMITS : { min: 0, max: ITEM_LIST_LIMITS.rows };
   const commit = (next = draft) => {
     const error = apply({ type: "itemList", path, value: next });
     setFailure(error);
@@ -97,6 +98,12 @@ export function ItemListPanel({ node, path, disabled, apply, editTemplate, rowId
           const selected = next.fields[fieldIndex]!, target = targets.find(({ id }) => id === event.target.value);
           if (target) selected.binding = target.id; else delete selected.binding;
           if (!target || !canOmitEmptyListText(target)) delete selected.omitWhenEmpty;
+          if (selected.kind === "image") for (const row of next.rows) {
+            const value = image(row.values[selected.id]);
+            if (!value) continue;
+            if (target?.tag === "source") row.values[selected.id] = "asset" in value ? { asset: value.asset } : { src: value.src };
+            else if (target?.tag === "img" && !("alt" in value)) row.values[selected.id] = { ...value, alt: "" };
+          }
         }, true)}><option value="">結び付けない</option>{targets.filter((target) => fits(field, target)).map((target, index) => <option value={target.id} key={target.id} disabled={draft.fields.some((other) => other.id !== field.id && other.kind === field.kind && other.binding === target.id)}>{target.name ?? `${elementLabels[target.tag] ?? target.tag} ${index + 1}`}</option>)}</select>
         {field.kind === "text" && targets.some((target) => field.binding === target.id && canOmitEmptyListText(target)) && <label>
           <input type="checkbox" checked={field.omitWhenEmpty === true} disabled={disabled} onChange={(event) => update((next) => {
@@ -130,8 +137,9 @@ export function ItemListPanel({ node, path, disabled, apply, editTemplate, rowId
       }
       if (field.kind === "image") {
         const current = image(value), src = current && "src" in current ? current.src : "", selectedAsset = current && "asset" in current;
-        return <td key={field.id} className="e-item-list-image"><input aria-label={`${rowIndex + 1}行目 ${field.label} URL`} type="url" placeholder={selectedAsset ? "素材を選択済み" : "画像URL"} value={src} disabled={disabled} onChange={(event) => update((next) => { const old = image(next.rows[rowIndex]!.values[field.id]); next.rows[rowIndex]!.values[field.id] = event.target.value ? { src: event.target.value, alt: old?.alt ?? "" } : null; })} onBlur={() => commit()} />
-          <input aria-label={`${rowIndex + 1}行目 ${field.label} 代替テキスト`} type="text" placeholder="画像の説明" value={current?.alt ?? ""} disabled={disabled || !current} onChange={(event) => update((next) => { const old = image(next.rows[rowIndex]!.values[field.id]); if (old) next.rows[rowIndex]!.values[field.id] = { ...old, alt: event.target.value }; })} onBlur={() => commit()} />
+        const target = field.binding ? targets.find(({ id }) => id === field.binding) : undefined, sourceField = target?.tag === "source";
+        return <td key={field.id} className="e-item-list-image"><input aria-label={`${rowIndex + 1}行目 ${field.label} URL`} type="url" placeholder={selectedAsset ? "素材を選択済み" : "画像URL"} value={src} disabled={disabled} onChange={(event) => update((next) => { const old = image(next.rows[rowIndex]!.values[field.id]); next.rows[rowIndex]!.values[field.id] = event.target.value ? sourceField ? { src: event.target.value } : { src: event.target.value, alt: old && "alt" in old ? old.alt : "" } : null; })} onBlur={() => commit()} />
+          {!sourceField && <input aria-label={`${rowIndex + 1}行目 ${field.label} 代替テキスト`} type="text" placeholder="画像の説明" value={current && "alt" in current ? current.alt : ""} disabled={disabled || !current} onChange={(event) => update((next) => { const old = image(next.rows[rowIndex]!.values[field.id]); if (old) next.rows[rowIndex]!.values[field.id] = { ...old, alt: event.target.value }; })} onBlur={() => commit()} />}
           {pickImage && <button type="button" className="e-small" disabled={disabled} onClick={() => pickImage(row.id, field.id)}>素材を選ぶ</button>}
           {current && <button type="button" className="e-small" disabled={disabled} onClick={() => update((next) => { next.rows[rowIndex]!.values[field.id] = null; }, true)}>画像を外す</button>}</td>;
       }
@@ -144,7 +152,7 @@ export function ItemListPanel({ node, path, disabled, apply, editTemplate, rowId
       }
       return <td key={field.id}><input aria-label={`${rowIndex + 1}行目 ${field.label}`} type="text" placeholder="#色コード / @共通色名" value={colorText(value)} disabled={disabled}
         onChange={(event) => update((next) => { next.rows[rowIndex]!.values[field.id] = colorValue(event.target.value); })} onBlur={() => commit()} /></td>;
-    })}<td><div className="e-item-list-actions"><button type="button" aria-label={`${rowIndex + 1}行目を上へ`} disabled={disabled || rowIndex === 0} onClick={() => move(rowIndex, rowIndex - 1)}>↑</button><button type="button" aria-label={`${rowIndex + 1}行目を下へ`} disabled={disabled || rowIndex === draft.rows.length - 1} onClick={() => move(rowIndex, rowIndex + 1)}>↓</button><button type="button" aria-label={`${rowIndex + 1}行目を削除`} disabled={disabled} onClick={() => remove(rowIndex)}>削除</button></div></td></tr>)}</tbody></table></div>
-    <button type="button" disabled={disabled || draft.rows.length >= ITEM_LIST_LIMITS.rows} onClick={addRow}>行を追加</button>
+    })}<td><div className="e-item-list-actions"><button type="button" aria-label={`${rowIndex + 1}行目を上へ`} disabled={disabled || rowIndex === 0} onClick={() => move(rowIndex, rowIndex - 1)}>↑</button><button type="button" aria-label={`${rowIndex + 1}行目を下へ`} disabled={disabled || rowIndex === draft.rows.length - 1} onClick={() => move(rowIndex, rowIndex + 1)}>↓</button><button type="button" aria-label={`${rowIndex + 1}行目を削除`} disabled={disabled || draft.rows.length <= rowLimits.min} onClick={() => remove(rowIndex)}>削除</button></div></td></tr>)}</tbody></table></div>
+    <button type="button" disabled={disabled || draft.rows.length >= rowLimits.max} onClick={addRow}>行を追加</button>
   </div>;
 }
