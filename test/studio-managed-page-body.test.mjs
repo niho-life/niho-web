@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createHash } from "node:crypto";
+import { JSDOM } from "jsdom";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { parseCmsItemRevision, parseCmsSchema, resolveCmsPageBindings } from "@niho/web/cms-v2";
@@ -15,18 +17,38 @@ import { postsDefinition, tagsDefinition } from "./collection-fixtures.mjs";
 const ORIGIN = "https://sites.example";
 const { outputFiles: [bundle] } = await build({
   stdin: {
-    contents: 'export { renderManagedPage } from "./studio/managed-page-publication.ts"; export { managedPublicBlocks, planManagedPublicRender } from "./studio/managed-public-policy.ts"; export { emptyManagedPublicPolicy } from "./studio/managed-embed-contract.ts"; export { localizeSiteLinks, localizedRoutes } from "./studio/managed-locale-links.ts";',
+    contents: 'export { renderManagedPage } from "./studio/managed-page-publication.ts"; export { managedPublicBlocks, planManagedPublicRender, managedPublicHead } from "./studio/managed-public-policy.ts"; export { emptyManagedPublicPolicy } from "./studio/managed-embed-contract.ts"; export { localizeSiteLinks, localizedRoutes } from "./studio/managed-locale-links.ts";',
     resolveDir: fileURLToPath(new URL("..", import.meta.url))
   },
   bundle: true, format: "esm", platform: "node", target: "node22", write: false,
   define: { __PUBLIC_NIHO_EMBEDS_PATH__: JSON.stringify("/_niho/niho-embeds-012345abcdef.js"), __PUBLIC_PRESENTATION_PATH__: JSON.stringify("/_niho/presentation-012345abcdef.js") },
   banner: { js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(`${process.cwd()}/studio-page-body-test.mjs`);' }
 });
-const { renderManagedPage, managedPublicBlocks, planManagedPublicRender, emptyManagedPublicPolicy, localizeSiteLinks, localizedRoutes } =
+const { renderManagedPage, managedPublicBlocks, planManagedPublicRender, managedPublicHead, emptyManagedPublicPolicy, localizeSiteLinks, localizedRoutes } =
   await import(`data:text/javascript;base64,${Buffer.from(bundle.contents).toString("base64")}`);
 
 const element = (id, tag, children = [], extra = {}) => ({ type: "element", id, tag, children, ...extra });
 const text = (value) => ({ type: "text", text: value });
+
+test("public carousel clock records the first visible image before the runtime and preloads the next", async () => {
+  const head = await managedPublicHead({ carouselClock: true });
+  const source = head.scripts.match(/<script>([\s\S]*?)<\/script>/u)?.[1];
+  assert.ok(source);
+  assert.ok(head.csp.includes(`'sha256-${createHash("sha256").update(source).digest("base64")}'`));
+  const dom = new JSDOM(`<!doctype html><html><head>${head.scripts}</head><body><div data-nw-carousel="hero" data-nw-carousel-autoplay="4000"><div data-nw-carousel-slide="0"><img src="/one"></div><div data-nw-carousel-slide="1" hidden><img src="/two" loading="lazy"></div></div></body></html>`, {
+    url: "https://sites.example", runScripts: "dangerously", pretendToBeVisual: true,
+    beforeParse(window) { window.requestAnimationFrame = callback => { callback(); return 1; }; window.matchMedia = () => ({ matches: false }); }
+  });
+  const { window } = dom, root = window.document.querySelector("[data-nw-carousel]"), image = root.querySelector("img");
+  image.getBoundingClientRect = () => ({ top: 0, left: 0, bottom: 100, right: 100, width: 100, height: 100 });
+  let signaled = 0; root.addEventListener("nw-carousel-visible", () => signaled++);
+  image.dispatchEvent(new window.Event("load"));
+  assert.ok(Number(root.dataset.nwCarouselVisibleAt) > 0);
+  assert.equal(signaled, 1);
+  assert.equal(root.querySelector('[data-nw-carousel-slide="1"] img').getAttribute("loading"), "eager");
+  image.dispatchEvent(new window.Event("load")); assert.equal(signaled, 1, "responsive image reloads do not restart the clock");
+  dom.window.close();
+});
 const siteStyles = {
   tokens: { brand: { type: "color", value: "#0055aa" }, gap: { type: "length", value: "24px" } },
   textStyles: { lead: { base: { fontSize: "18px", fontWeight: "700" }, responsive: [{ minWidth: 960, declarations: { fontSize: "22px" } }] } }
