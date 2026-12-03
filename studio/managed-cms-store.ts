@@ -221,7 +221,7 @@ export class CmsStore {
     };
   }
 
-  private async readMigratedAssetManifest(siteId: string): Promise<ReadonlyMap<string, CmsPublicAsset> | null> {
+  async readMigratedAssetManifest(siteId: string): Promise<ReadonlyMap<string, CmsPublicAsset> | null> {
     // Migration manifests live in the same private bucket as immutable CMS revisions.
     // Only stable references in the explicitly migrated provider can select these URLs.
     const object = await this.bucket.get(migratedAssetManifestKey(siteId));

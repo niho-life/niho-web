@@ -527,7 +527,11 @@ async function renderPageRoute(reader: RouteReader, target: ManagedPagePublicati
   // 画像で選んだファビコンと共有画像も、同じ URL の Studio 素材として引く。
   const seoImageUrls = [framed.meta?.favicon, policy.seo.favicon, policy.seo.defaultOgImage].filter((url): url is string => typeof url === "string");
   const references = [...uniqueAssetReferences(framed),
-    ...studioAssetReferencesInUrls([...documentResourceUrls(framed.body), ...seoImageUrls], reader.sources.assetOrigin)];
+    ...studioAssetReferencesInUrls(documentResourceUrls(framed.body), reader.sources.assetOrigin),
+    ...seoImageUrls.flatMap((url) => {
+      const asset = reader.seoImageAsset(url);
+      return asset ? [asset.reference] : [];
+    })];
   const forms = publishedForms(framed, policy, reader.pagePath, prefix);
   const rendered = await renderManagedPage({ document: framed, policy, origin, prefix, path: canonicalPath, alternatePath: path, publicPath, siteName, embeds,
     assets: reader.pageAssets(references), imageResizeOrigin, siteStyles, catalog: reader, inputs: reader,
