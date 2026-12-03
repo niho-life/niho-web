@@ -285,7 +285,11 @@ function parseEditingCatalogPage(value: unknown, siteId: string): EditorPage {
     || value.visibility !== undefined && !["public", "private"].includes(String(value.visibility))
     || value.published !== undefined && typeof value.published !== "boolean") throw new EditingApiClientError("invalid_response");
   try {
+    const alternate = value.alternatePage;
+    if (alternate !== undefined && !plainRecord(alternate)) throw new EditingApiClientError("invalid_response");
     return { siteId, pageId: identifier(value.pageId, "$page.pageId"), locale: localeCode(value.locale, "$page.locale"), title: value.title,
+      ...(alternate ? { alternatePage: { pageId: identifier(alternate.pageId, "$page.alternatePage.pageId"),
+        locale: localeCode(alternate.locale, "$page.alternatePage.locale") } } : {}),
       ...(value.path === undefined ? {} : { path: value.path }), ...(value.kind === undefined ? {} : { kind: value.kind as NonNullable<EditorPage["kind"]> }),
       ...(value.visibility === undefined ? {} : { visibility: value.visibility as NonNullable<EditorPage["visibility"]> }), ...(value.published === undefined ? {} : { published: value.published }) };
   } catch { throw new EditingApiClientError("invalid_response"); }
