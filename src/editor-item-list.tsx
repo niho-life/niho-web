@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { EditorOperation, NodePath } from "./editor-model.js";
-import { ITEM_LIST_LIMITS } from "./item-list.js";
+import { canOmitEmptyListText, ITEM_LIST_LIMITS } from "./item-list.js";
 import type { ElementNode, ItemList, ItemListField, ItemListImageValue, ItemListValue } from "./types.js";
 
 const textTargets = new Set(["div", "section", "article", "header", "footer", "main", "nav", "aside", "h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "a", "li", "dt", "dd", "strong", "em", "b", "i", "small", "blockquote", "figcaption", "time"]);
@@ -94,8 +94,16 @@ export function ItemListPanel({ node, path, disabled, apply, editTemplate, rowId
           if (field.label.trim()) commit(); else update((next) => { next.fields[fieldIndex]!.label = source.fields[fieldIndex]!.label; });
         }} />
         <select aria-label={`${field.label}の結び付け先`} value={field.binding ?? ""} disabled={disabled} onChange={(event) => update((next) => {
-      const selected = next.fields[fieldIndex]!; if (event.target.value) selected.binding = event.target.value; else delete selected.binding;
+          const selected = next.fields[fieldIndex]!, target = targets.find(({ id }) => id === event.target.value);
+          if (target) selected.binding = target.id; else delete selected.binding;
+          if (!target || !canOmitEmptyListText(target)) delete selected.omitWhenEmpty;
         }, true)}><option value="">結び付けない</option>{targets.filter((target) => fits(field, target)).map((target, index) => <option value={target.id} key={target.id} disabled={draft.fields.some((other) => other.id !== field.id && other.kind === field.kind && other.binding === target.id)}>{target.name ?? `${elementLabels[target.tag] ?? target.tag} ${index + 1}`}</option>)}</select>
+        {field.kind === "text" && targets.some((target) => field.binding === target.id && canOmitEmptyListText(target)) && <label>
+          <input type="checkbox" checked={field.omitWhenEmpty === true} disabled={disabled} onChange={(event) => update((next) => {
+            const selected = next.fields[fieldIndex]!;
+            if (event.target.checked) selected.omitWhenEmpty = true; else delete selected.omitWhenEmpty;
+          }, true)} />空欄の行では表示しない
+        </label>}
         <div className="e-item-list-actions"><button type="button" aria-label={`${field.label}の列を左へ`} disabled={disabled || fieldIndex === 0} onClick={() => moveField(fieldIndex, -1)}>←</button>
           <button type="button" aria-label={`${field.label}の列を右へ`} disabled={disabled || fieldIndex === draft.fields.length - 1} onClick={() => moveField(fieldIndex, 1)}>→</button>
           <button type="button" aria-label={`${field.label}の列を削除`} disabled={disabled || draft.fields.length === 1} onClick={() => removeField(fieldIndex)}>削除</button></div>

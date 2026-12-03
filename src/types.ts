@@ -117,7 +117,11 @@ export type ItemListImageValue = { asset: AssetReference; alt: string } | { src:
 export type ItemListBackgroundImageValue = BackgroundImageValue | "none";
 export type ItemListColorValue = string | TokenReference;
 export type ItemListValue = string | ItemListImageValue | ItemListBackgroundImageValue | ItemListColorValue | null;
-export type ItemListField = { id: string; label: string; kind: ItemListFieldKind; /** Canonical template element ID. */ binding?: string };
+export type ItemListField = {
+  id: string; label: string; kind: ItemListFieldKind;
+  /** Canonical template element ID. */ binding?: string;
+  /** Remove an optional paragraph or link when its text cell is empty. */ omitWhenEmpty?: true;
+};
 export type ItemListRow = { id: string; values: Record<string, ItemListValue> };
 /** Page-local ordered data projected through the list's single canonical li template. */
 export type ItemList = { fields: ItemListField[]; rows: ItemListRow[] };

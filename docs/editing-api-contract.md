@@ -148,6 +148,8 @@ Studio-native の `cms.publish-now` は項目の版と UUID v4 operation ID を�
 
 `backgroundImage`、`backgroundColor`、`color` の `null` は、その行で上書きせず共通テンプレートの `style.base` を使う意味です。値があるときも結び付け先の `style.base` の該当プロパティだけを置き換え、幅別指定、状態、配置、その他のプロパティは保ちます。通常画像・テキスト・リンクの従来の `null` の意味は変わりません。列と行の上限はそれぞれ24と100で、展開後もページの上限を適用します。
 
+テキスト列が段落またはリンクに結び付いている場合、`omitWhenEmpty: true` でその列が空の行から対象の要素を除けます。対象はHTML IDのない、テキストと改行だけの要素です。テンプレート内のHTML IDは行ごとに割り当てます。同じ行にある `aria-labelledby`、`aria-describedby`、フラグメントリンクも対応するIDに付け替えます。
+
 すでにあるリストのデータは `pages.apply` の `{ type: "itemList", nodeId, value: { fields, rows } }` で更新します。`nodeId` は親の `ul` / `ol`、`value` はリストの全データです。列名や行の位置が変わっても、既存の列IDと行IDを使い続けます。親とテンプレートは通常と同じページ操作で編集します。共通デザインとデータは同じページの版に保存され、版の競合は既存の `pages.apply` の規則で扱います。`pages.apply` のJSON Schemaは3種のstyle列、背景素材参照、色token参照の形を公開し、実際の列ごとの値とtokenの存在・種類は文書の保存検証で確定します。
 
 `{ type: "itemListConversion", nodeId, enabled: true }` は通常のカードや既存の一覧を静的リストに変換します。`nodeId` は変換対象のカードまたは一覧です。現在のテキスト・画像・リンクを行に移し、元のデザインをテンプレートに使います。複数件で共通の構造と見た目を保てない場合は、対象の行または要素を示して保存前に止めます。`enabled: false` は選択した静的リストの現在の値と順序を通常の要素へ展開します。変換と解除はいずれも単一のページ操作として適用します。
