@@ -31,7 +31,8 @@ function generatedId(owner: string, suffix: string): string {
 
 function plainText(node: ElementNode): string | undefined {
   if (!textTags.has(node.tag) || !node.children.every((child) => child.type === "text" || child.type === "element" && child.tag === "br" && Object.keys(child).every((key) => ["type", "id", "tag", "children"].includes(key)) && child.children.length === 0)) return undefined;
-  return node.children.map((child) => child.type === "text" ? child.text : "\n").join("");
+  // HTML で折り畳まれるテキストノード内の改行は空白にし、br を表の改行として引き継ぐ。
+  return node.children.map((child) => child.type === "text" ? child.text.replace(/\r\n?|\n/gu, " ") : "\n").join("");
 }
 
 function at(root: ElementNode, path: readonly number[]): ElementNode {

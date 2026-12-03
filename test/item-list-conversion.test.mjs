@@ -97,6 +97,16 @@ test("converting a div of list-item cards keeps every row and removes browser de
   assert.equal(result.itemList.rows.length, 2);
 });
 
+test("converting a text node with source line breaks preserves HTML whitespace and explicit br", () => {
+  const before = ordinary(), title = before.body[0].children[0].children[0];
+  title.children[0].text = "海辺\r\nの家";
+  const converted = editDocumentById(before, { type: "itemListConversion", nodeId: "cards", enabled: true });
+  const data = converted.body[0].itemList, boundTitle = data.fields.find(({ binding }) => binding === title.id);
+  assert.equal(data.rows[0].values[boundTitle.id], "海辺 の家\n二行目");
+  const detached = editDocumentById(converted, { type: "itemListConversion", nodeId: "cards", enabled: false });
+  assert.deepEqual(detached.body[0].children[0].children[0].children.map((node) => node.type === "text" ? node.text : node.tag), ["海辺 の家", "br", "二行目"]);
+});
+
 test("conversion is one narrow stable-ID change with exact API undo and normal locks", () => {
   const before = ordinary(), apply = (document, operation) => editDocumentById(document, operation), local = { type: "itemListConversion", path: [0], enabled: true };
   const queued = queuePageEdit(operationQueue(before), before, [local], editDocument, apply);
