@@ -68,6 +68,7 @@ export type ManagedProjectRegistration = {
   readonly slug: string;
   readonly public_domain: string | null;
   readonly public_path_prefix: string | null;
+  readonly published_manifest_key: string | null;
   readonly published_page_count: number;
   readonly published_path: string | null;
   readonly updated_at: number | null;
@@ -515,6 +516,7 @@ async function registerManagedEmbed(request: Request, db: ManagedD1, actor: Mana
 export async function managedProjectRegistrations(db: ManagedD1, subject: string): Promise<Map<string, ManagedProjectRegistration>> {
   const result = await db.prepare(`
     SELECT p.id AS project_id, s.id AS site_id, ms.slug, ${PRIMARY_DOMAIN} AS public_domain, ${PRIMARY_PATH_PREFIX} AS public_path_prefix,
+           publication_state.manifest_key AS published_manifest_key,
            (SELECT count(*) FROM managed_pages AS mp WHERE mp.site_id = s.id AND mp.visibility = 'public' AND mp.published_revision IS NOT NULL) AS published_page_count,
            (SELECT publication.published_path FROM managed_pages AS mp JOIN managed_page_publications AS publication ON publication.id = mp.published_publication_id
              WHERE mp.site_id = s.id AND mp.visibility = 'public' AND mp.published_revision IS NOT NULL
@@ -525,6 +527,7 @@ export async function managedProjectRegistrations(db: ManagedD1, subject: string
       JOIN projects AS p ON p.id = member.project_id
       JOIN sites AS s ON s.project_id = p.id
       JOIN managed_sites AS ms ON ms.site_id = s.id
+      LEFT JOIN managed_site_publication_state AS publication_state ON publication_state.site_id = s.id
      WHERE member.access_subject = ?1 AND p.archived_at IS NULL
      ORDER BY p.name COLLATE NOCASE, p.id
      LIMIT 100

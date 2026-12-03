@@ -68,6 +68,8 @@ host shellに検索欄を置く場合は、`searchValue` / `onSearchValueChange`
 
 Studio hostは認可済みの最大100 Projectについて参加者をD1から1 queryで読み、表示名・役割だけをsummaryへ返します。Access subject・メールアドレスは選択もブラウザ返却もせず、失敗は`members: { status: "unavailable" }`としてUIを空欄にします。D1の`public_origin`はそのまま汎用fetch先にせず、接続済み公開originの固定表に一致する場合だけ、redirect拒否・2秒timeout・HTML 256 KiB上限で公開ページの`og:image`を読みます。同じoriginはProject間で1回だけ取得するため、100 Projectでも外部fetchは最大3件です。公開ページのHTML取得に成功した場合だけ公開中と判定します。画像URLもHTTPSかつ公開origin、または鎌倉の固定画像origin `kamakura-media.niho.life` に限定し、画像がない場合はそのentryの`thumbnail: null`へ縮退します。認証・membership確認とProject正本の分離は従来どおりです。
 
+Studio 内サイトのカードは、一覧に含まれる Site の現在の公開 manifest からトップの公開ルートを解決し、R2 の HTML の先頭 256 KiB にある `<head>` から `og:image` を読みます。公開トップのソーシャルカバーとサイトの既定の共有画像の優先順位は、公開 HTML の生成時に決まります。画像は公開時のサイト URL、公開時に許可した素材配信元、Studio の公開素材配信 URL の範囲で表示します。Studio の管理画面と共有下書きプレビューの origin は許可しません。画像を解決できない Site は頭文字で表示します。取得結果は公開 manifest の参照で再利用し、公開や公開版の復元で参照が替わると一覧も追従します。
+
 ## ProjectDashboard
 
 ```tsx

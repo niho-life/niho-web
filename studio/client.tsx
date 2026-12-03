@@ -128,16 +128,11 @@ function editorEnabled(project: Project, config: StudioConfig): boolean {
   return isKamakuraProject(project.id, project.site.id) || managedProject(project, config);
 }
 
-const STUDIO_THUMBNAIL_ORIGINS = new Set([
-  "https://next-kamakura.niho.life",
-  "https://kamakura.niho.life",
-  "https://kamakura-media.niho.life",
-  "https://experience.niho.life"
-]);
+// Studio の一覧 API が、公開版を読んで Site ごとの画像配信元を検査する。ここでは URL の形式を確かめる。
 function isStudioThumbnailUrlAllowed(value: string): boolean {
   let url: URL;
   try { url = new URL(value); } catch { return false; }
-  return url.protocol === "https:" && !url.username && !url.password && !url.hash && STUDIO_THUMBNAIL_ORIGINS.has(url.origin);
+  return url.protocol === "https:" && !url.username && !url.password && !url.hash;
 }
 
 function loadScreenStylesheet(name: "collection" | "localization"): void {
