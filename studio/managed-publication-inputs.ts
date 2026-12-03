@@ -162,6 +162,7 @@ export class PublicationInputs {
   private readonly cmsIndexes = new Map<CmsReleaseSnapshot, CmsIndex>();
   private readonly embedIndex = new Map<string, ManagedEmbedConnection[]>();
   private readonly sizes = new Map<string, ImageSize>();
+  private readonly migratedAssetsByUrl = new Map<string, CmsPublicAsset>();
   private textAssetUrls: ReadonlySet<string> | undefined;
 
   constructor(readonly sources: PublicationSources) {
@@ -171,6 +172,7 @@ export class PublicationInputs {
     }
     // URL で置いた画像の寸法。サイト内の path と完全な URL は、公開 origin で同じ URL にそろえる。
     for (const [url, size] of sources.assets?.dimensions ?? []) this.sizes.set(absoluteUrl(url, sources.origin), size);
+    for (const asset of sources.assets?.migrated.values() ?? []) this.migratedAssetsByUrl.set(absoluteUrl(asset.url, sources.origin), asset);
   }
 
   get catalog(): PublicationCatalog { return this.sources.catalog ?? (this.emptyCatalog ??= new PublicationCatalog([])); }
@@ -243,6 +245,7 @@ export class PublicationInputs {
         return hash(separator < 0 ? null : this.asset({ provider: rest.slice(0, separator), id: rest.slice(separator + 1) }) ?? null);
       }
       case "asset-size": return hash(this.sizes.get(rest) ?? null);
+      case "migrated-asset-url": return hash(this.migratedAsset(rest) ?? null);
       case "catalog-identity": return hash(this.catalog.group(rest).map(({ locale, path, noindex }) => [locale, path, noindex === true]));
       case "catalog-link": {
         const [locale, path] = args(2);
@@ -330,6 +333,8 @@ export class PublicationInputs {
     if (isStudioAssetReference(reference)) return assets?.studio.get(reference.id);
     return reference.provider === MIGRATED_PROVIDER ? assets?.migrated.get(assetKey(reference)) : undefined;
   }
+
+  migratedAsset(url: string): CmsPublicAsset | undefined { return this.migratedAssetsByUrl.get(url); }
 
   size(url: string): ImageSize | undefined { return this.sizes.get(url); }
 
@@ -491,13 +496,16 @@ export class RouteReader {
     return this.inputs.cmsTextAssetUrls().has(url);
   }
 
-  /** URL がこの Site の Studio 素材の配信 URL か（共有の公開 origin で、素材の記録を引けたもの）。サイトのファビコンに使う（#708 の 3）。 */
-  studioAssetUrl(url: string): boolean {
+  /** 共有画像・ファビコンの URL を、この Site のアップロード素材と移行された素材から引く。 */
+  seoImageAsset(url: string): CmsPublicAsset | undefined {
     this.read("env");
     const [reference] = studioAssetReferencesInUrls([url], this.sources.assetOrigin);
-    if (!reference) return false;
-    this.read(`asset:${assetKey(reference)}`);
-    return this.inputs.asset(reference) !== undefined;
+    if (reference) {
+      this.read(`asset:${assetKey(reference)}`);
+      return this.inputs.asset(reference);
+    }
+    this.read(`migrated-asset-url:${url}`);
+    return this.inputs.migratedAsset(url);
   }
 
   /** release の素材のうち、URL（公開 origin で絶対にしたもの）が同じもの。release の順。 */
