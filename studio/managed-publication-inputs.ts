@@ -504,8 +504,9 @@ export class RouteReader {
       this.read(`asset:${assetKey(reference)}`);
       return this.inputs.asset(reference);
     }
-    this.read(`migrated-asset-url:${url}`);
-    return this.inputs.migratedAsset(url);
+    const normalized = absoluteUrl(url, this.sources.origin);
+    this.read(`migrated-asset-url:${normalized}`);
+    return this.inputs.migratedAsset(normalized);
   }
 
   /** release の素材のうち、URL（公開 origin で絶対にしたもの）が同じもの。release の順。 */

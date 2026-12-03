@@ -274,7 +274,7 @@ async function managedMemberRegistration(db: ManagedD1, actor: ManagedActor, pro
 async function validateStudioPublicPolicy(input: unknown, origin: string, siteId: string, store?: CmsStore) {
   const migrated = await store?.readMigratedAssetManifest(siteId);
   return parseManagedPublicPolicy(input, origin, { studioAssetOrigin: store?.publicOrigin,
-    migratedSeoImages: new Set(Array.from(migrated?.values() ?? [], ({ url }) => url)) });
+    migratedSeoImages: new Set(Array.from(migrated?.values() ?? [], ({ url }) => new URL(url, origin).href)) });
 }
 
 async function managedPublicSettings(request: Request, db: ManagedD1, actor: ManagedActor, projectId: string, siteId: string, origin: string, store?: CmsStore): Promise<Response> {

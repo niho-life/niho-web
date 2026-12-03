@@ -7987,7 +7987,7 @@ testWithD1("site favicon and shared image use only assets from that Site", async
     assert.doesNotMatch(html, new RegExp(foreign.id, "u"));
   }
 
-  const migratedUrl = "https://media.example.test/imported-share.jpg";
+  const migratedUrl = "https://MEDIA.example.test:443/imported-share.jpg";
   h.objects.set(`sites/${site.siteId}/migration/legacy-assets.json`, JSON.stringify({
     formatVersion: 1, siteId: site.siteId, assets: [{ reference: { provider: "kamakura-source", id: `src_${"a".repeat(64)}` },
       url: migratedUrl, width: 1200, height: 630, altText: "共有画像" }]

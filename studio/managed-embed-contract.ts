@@ -42,7 +42,7 @@ export function parseManagedPublicPolicy(input: unknown, parentOrigin: string,
   if (!options.ignoreUnknownKeys) for (const image of [seo.defaultOgImage, seo.favicon]) {
     if (image && /^https:\/\//iu.test(image) && new URL(image).origin !== parentOrigin && !resourceOrigins.includes(new URL(image).origin)
       && !(options.studioAssetOrigin && isStudioAssetDeliveryUrl(image, options.studioAssetOrigin))
-      && !options.migratedSeoImages?.has(image)) return null;
+      && !options.migratedSeoImages?.has(new URL(image).href)) return null;
   }
   const forms = parseManagedFormSettings((value as Record<string, unknown>).forms);
   if (forms === null) return null;

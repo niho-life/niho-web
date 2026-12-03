@@ -111,8 +111,9 @@ async function renderCmsRoute(candidate: CmsStaticRoute, reader: RouteReader, re
   const imageSources = new Set<string>();
   // release の公開素材の一覧と、本文に URL で置いたこの Site の Studio 素材は、URL の完全一致で許す。
   // この Site の素材から選んだサイトのファビコンと共有画像も許す。
+  const seoImages = new Set([policy.seo.favicon, policy.seo.defaultOgImage].flatMap((url) => url ? [new URL(url, origin).href] : []));
   const approvedAssetUrls = { has: (url: string) => reader.cmsAssetUrl(url).length > 0 || reader.cmsTextAsset(url)
-    || (url === policy.seo.favicon || url === policy.seo.defaultOgImage) && reader.seoImageAsset(url) !== undefined };
+    || seoImages.has(url) && reader.seoImageAsset(url) !== undefined };
   const include = (url: string) => {
     const source = publicResourceSource(url, origin, policy.resourceOrigins, approvedAssetUrls);
     if (source) imageSources.add(source);
