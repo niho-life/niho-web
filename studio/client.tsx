@@ -1,4 +1,4 @@
-import { lazy, Suspense, type FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { lazy, Suspense, type FormEvent, type MouseEventHandler, useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { ProjectSiteView } from "../src/project-dashboard.js";
 import { parseProjectDirectoryResult, type ProjectDirectoryResult } from "../src/project-read-model.js";
@@ -143,6 +143,13 @@ function loadScreenStylesheet(name: "collection" | "localization"): void {
 
 function Notice({ title, children, retry }: { readonly title: string; readonly children: string; readonly retry?: () => void }) {
   return <main className="studio-state"><h1>{title}</h1><p>{children}</p>{retry && <button type="button" onClick={retry}>再試行</button>}</main>;
+}
+
+function StudioLogo({ onClick }: { readonly onClick: MouseEventHandler<HTMLAnchorElement> }) {
+  return <a className="studio-logo" href="/" onClick={onClick}>
+    <img src="/assets/studio-logo.svg" alt="" aria-hidden="true" width="28" height="28" />
+    <b>Studio</b>
+  </a>;
 }
 
 function StudioLoading() {
@@ -443,9 +450,14 @@ function App() {
   if (session.status === "expired") return <Notice title="セッションの確認が必要です" retry={() => window.location.reload()}>Cloudflare Access から再度ログインしてください。</Notice>;
   if (session.status === "error") return <Notice title="Studio を読み込めませんでした" retry={loadSession}>時間をおいて再度お試しください。</Notice>;
 
+  const onStudioLogoClick: MouseEventHandler<HTMLAnchorElement> = (event) => {
+    if (screen.kind === "editor") return;
+    event.preventDefault();
+    navigate({ kind: "directory" });
+  };
   const account = <AccountMenu identity={session.identity} onLogout={() => logout()} />;
   if (screen.kind === "invite") return <div className="studio-app">
-    <header className="studio-shell-header"><a className="studio-logo" href="/" onClick={(event) => { event.preventDefault(); navigate({ kind: "directory" }); }}><span>NIHO</span><b>Studio</b></a><span />{account}</header>
+    <header className="studio-shell-header"><StudioLogo onClick={onStudioLogoClick} /><span />{account}</header>
     <InvitationAcceptance screen={screen} expire={expire} logoutError={logoutError} onSwitchAccount={() => logout(screen)} accepted={() => {
       navigate({ kind: "dashboard", projectId: screen.projectId, siteId: screen.siteId });
       loadSession();
@@ -482,7 +494,7 @@ function App() {
   const projectShell = screen.kind === "dashboard" && selected !== undefined;
   const editorPerformanceEnabled = screen.kind === "editor" && new URLSearchParams(window.location.search).get("editorPerf") === "1";
   return <div className={`studio-app${kamakuraEditor || managedEditor ? " studio-editor-shell" : ""}`}>
-    {!projectShell && <header className="studio-shell-header"><a className="studio-logo" href="/" onClick={screen.kind === "editor" ? undefined : (event) => { event.preventDefault(); navigate({ kind: "directory" }); }}><span>NIHO</span><b>Studio</b></a>{screen.kind === "directory" ? <label className="studio-directory-search"><span>プロジェクトを検索</span><input type="search" value={directoryQuery} onChange={(event) => setDirectoryQuery(event.target.value)} placeholder="プロジェクトを検索" /></label> : <span /> }{account}</header>}
+    {!projectShell && <header className="studio-shell-header"><StudioLogo onClick={onStudioLogoClick} />{screen.kind === "directory" ? <label className="studio-directory-search"><span>プロジェクトを検索</span><input type="search" value={directoryQuery} onChange={(event) => setDirectoryQuery(event.target.value)} placeholder="プロジェクトを検索" /></label> : <span /> }{account}</header>}
     <div className={`studio-content${screen.kind === "directory" ? " studio-content-directory" : ""}${screen.kind === "editor" ? " studio-content-editor" : ""}${kamakuraEditor || managedEditor ? " studio-editor-content" : ""}${projectShell ? " studio-content-project" : ""}`}>
       {screen.kind === "directory" && <nav className="studio-directory-nav" aria-label="メインメニュー"><a href="/" aria-current="page" onClick={(event) => event.preventDefault()}><span aria-hidden="true">▦</span><b>プロジェクト一覧</b></a></nav>}
       {(screen.kind === "dashboard" || screen.kind === "editor") && !selected

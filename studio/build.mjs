@@ -59,6 +59,8 @@ await Promise.all([
     if (eagerTranslations.length) throw new Error(`Translation workspace UI code entered the initial Studio client bundle: ${eagerTranslations.slice(0, 5).join(", ")}`);
   })(),
   copyFile(join(studioDirectory, "public", "index.html"), join(publicOutput, "index.html")),
+  ...["favicon.svg", "studio-logo.svg"].map((name) =>
+    copyFile(join(studioDirectory, "public", name), join(publicOutput, "assets", name))),
   // 配色・角丸・文字のトークン（src/ui-tokens.ts）は全ページが最初に読む studio.css の先頭に置く（#159）。
   // 本文の編集部品の CSS（CSP で inline の <style> を使えない）は studio.css の後ろに足す
   (async () => {
