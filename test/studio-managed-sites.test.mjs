@@ -437,6 +437,81 @@ async function setFixturePublicDomain(h, site, domain, noindex = true) {
   return body(await h.send(MANAGEMENT_ORIGIN, "POST", path, { expectedVersion: version, domain, noindex }), 200);
 }
 
+testWithD1("managed directory cards follow the published home cover through edits, publication and rollback", async (t) => {
+  const h = await fixture(t);
+  const slug = "cover-directory", media = "https://media.example.test";
+  const homeCover = `${media}/home.jpg?width=1200&format=webp`, siteCover = `${media}/site.jpg`;
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Cover directory", slug, locale: "ja" }), 201);
+  const api = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`;
+  const list = async (options) => body(await h.send(MANAGEMENT_ORIGIN, "GET", "/api/projects", undefined, options), 200);
+  const summary = async () => (await list()).entries.find(({ project }) => project.id === site.projectId).summary;
+  const browser = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, api + path, input);
+  const setHomeCover = async (src) => {
+    const { document, version } = await body(await browser("GET", "/home"), 200);
+    if (src) document.meta = { ...document.meta, ogImage: { src, alt: "Home cover" } };
+    else delete document.meta.ogImage;
+    await body(await browser("PUT", "/home/draft", { expectedVersion: version, document }), 200);
+  };
+  const publicCover = async (url) => {
+    const response = await h.fetch(url, { headers: { "Cache-Control": "no-cache" } });
+    assert.equal(response.status, 200);
+    return new JSDOM(await response.text()).window.document.querySelector('meta[property="og:image"]')?.content;
+  };
+
+  await setFixturePublicPolicy(h, site, { frameOrigins: [], resourceOrigins: [media],
+    seo: { ...emptyManagedPublicPolicy().seo, defaultOgImage: siteCover } });
+  await setHomeCover(homeCover);
+  assert.equal((await summary()).thumbnail, null);
+  assert.equal((await publishSite(h.send, site.siteId)).status, "released");
+  const firstRelease = (await body(await browser("GET", "/publication-history"), 200)).currentReleaseId;
+
+  const get = h.env.CMS_OBJECTS.get.bind(h.env.CMS_OBJECTS);
+  const reads = [];
+  let failNext = true;
+  t.mock.method(h.env.CMS_OBJECTS, "get", async (key, options) => {
+    if (!options?.range) return get(key);
+    reads.push({ key, ...options.range });
+    if (failNext) { failNext = false; throw new Error("fixture R2 read failed"); }
+    const object = await get(key);
+    return object && { arrayBuffer: async () => (await object.arrayBuffer()).slice(0, options.range.length) };
+  });
+  assert.deepEqual((await list({ token: h.otherToken })).entries, []);
+  assert.equal(reads.length, 0, "unauthorized projects do not read public artifacts for the list");
+  assert.equal((await summary()).thumbnail, null, "an unavailable artifact only suppresses its thumbnail");
+  assert.equal((await summary()).thumbnail.url, homeCover);
+  assert.equal(await publicCover(`${PUBLIC_ORIGIN}/s/${slug}/`), homeCover);
+  assert.equal(reads.length, 2, "a transient failure can be retried");
+  assert.match(reads[1].key, /\/artifacts\/.*\.html$/u);
+  assert.deepEqual({ offset: reads[1].offset, length: reads[1].length }, { offset: 0, length: 256 * 1024 });
+
+  await setHomeCover(null);
+  assert.equal((await summary()).thumbnail.url, homeCover, "a draft does not change the public directory card");
+  assert.equal(reads.length, 2, "an unchanged public manifest uses the cached result");
+  const domain = await body(await browser("GET", "/public-domain"), 200);
+  await body(await browser("POST", "/public-domain", { expectedVersion: domain.version, domain: "covers.example.test", pathPrefix: "/guide", noindex: true }), 200);
+  assert.equal((await publishSite(h.send, site.siteId)).status, "released");
+  assert.equal((await summary()).thumbnail.url, siteCover);
+  assert.equal(await publicCover("https://covers.example.test/guide/"), siteCover);
+  assert.equal(reads.length, 3);
+
+  const current = (await body(await browser("GET", "/publication-history"), 200)).currentReleaseId;
+  assert.equal((await body(await browser("POST", "/rollback", { expectedVersion: current, releaseId: firstRelease }), 200)).status, "rolled_back");
+  assert.equal((await summary()).thumbnail.url, homeCover);
+
+  await pageChange(browser, { action: "create", siteId: site.siteId, locale: "ja", title: "Landing", path: "/landing" });
+  await pageChange(browser, { action: "visibility", target: { siteId: site.siteId, pageId: "home", locale: "ja" }, visibility: "private" });
+  assert.equal((await publishSite(h.send, site.siteId)).status, "released");
+  assert.equal((await summary()).thumbnail, null, "another published page does not supply a missing top's image");
+
+  const redirects = await body(await browser("GET", "/redirects"), 200);
+  await body(await browser("PUT", "/redirects", { expectedVersion: redirects.version, redirects: [{ locale: "ja", fromPath: "/", toPath: "/landing" }] }), 200);
+  assert.equal((await publishSite(h.send, site.siteId)).status, "released");
+  const redirected = await h.fetch("https://covers.example.test/guide/", { headers: { "Cache-Control": "no-cache" } });
+  assert.equal(redirected.status, 301);
+  assert.equal(redirected.headers.get("Location"), "https://covers.example.test/guide/landing");
+  assert.equal((await summary()).thumbnail.url, await publicCover(redirected.headers.get("Location")));
+});
+
 testWithD1("the managed editor's font policy follows only its site's approved resource origins", async (t) => {
   const h = await fixture(t);
   const createSite = async (slug) => body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: slug, slug, locale: "ja" }), 201);

@@ -397,6 +397,20 @@ function servedRedirect(manifest: PublishedSiteManifest, path: string): ManagedS
   return redirect && !manifest.routes.some((route) => redirectYieldsToRoute(route, redirect)) ? redirect : null;
 }
 
+/** 公開トップから、同じ Site の公開ルートへ解決する。 */
+export function publishedHomeRoute(manifest: PublishedSiteManifest): PublishedRoute | null {
+  let path = "/";
+  for (let redirects = 0; redirects <= 8; redirects++) {
+    const redirect = servedRedirect(manifest, path);
+    const page = redirect ? null : matchPublishedPage(manifest, path);
+    if (page) return page.route;
+    const next = redirect?.toPath ?? caseVariantRoute(manifest, path)?.path;
+    if (!next) return null;
+    path = next;
+  }
+  return null;
+}
+
 /** 大文字小文字だけが違う、CMS 以外の公開 route。 */
 function caseVariantRoute(manifest: PublishedSiteManifest, path: string): PublishedRoute | undefined {
   return manifest.routes.find((candidate) => !candidate.pageId.startsWith("cms_") && !candidate.caseSensitive
