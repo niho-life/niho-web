@@ -437,6 +437,25 @@ async function setFixturePublicDomain(h, site, domain, noindex = true) {
   return body(await h.send(MANAGEMENT_ORIGIN, "POST", path, { expectedVersion: version, domain, noindex }), 200);
 }
 
+testWithD1("the managed editor's font policy follows only its site's approved resource origins", async (t) => {
+  const h = await fixture(t);
+  const createSite = async (slug) => body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: slug, slug, locale: "ja" }), 201);
+  const site = await createSite("editor-fonts"), other = await createSite("other-editor-fonts");
+  const editorPath = (site) => `/projects/${site.projectId}/sites/${site.siteId}/editor`;
+  const fontPolicy = async (path) => {
+    const response = await h.send(MANAGEMENT_ORIGIN, "GET", path);
+    assert.equal(response.status, 200);
+    return response.headers.get("Content-Security-Policy").split("; ").find((directive) => directive.startsWith("font-src "));
+  };
+  await setFixturePublicPolicy(h, site, { frameOrigins: ["https://frame.example.test"], resourceOrigins: ["https://fonts.example.test"] });
+  assert.equal(await fontPolicy(editorPath(site)), "font-src 'self' https://fonts.example.test");
+  assert.equal(await fontPolicy(editorPath(other)), "font-src 'self'");
+  assert.equal(await fontPolicy(editorPath(site).replace(/\/editor$/u, "")), "font-src 'self'");
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "GET", editorPath(site), undefined, { token: h.otherToken })).status, 403);
+  await setFixturePublicPolicy(h, site, { frameOrigins: [], resourceOrigins: [] });
+  assert.equal(await fontPolicy(editorPath(site)), "font-src 'self'");
+});
+
 testWithD1("a site styles save stores only the changed part, and a part saved before is not stored again (#528)", async (t) => {
   const h = await fixture(t);
   const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Style parts", slug: "style-parts", locale: "ja" }), 201);

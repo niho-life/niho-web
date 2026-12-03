@@ -45,7 +45,7 @@ import {
   type ManagedActor
 } from "./managed-sites.js";
 import { livePreviewNotFound, livePreviewOrigin as configuredLivePreviewOrigin, managedLivePreviewRequest, managedPublicationPreviewRequest } from "./managed-live-preview.js";
-import type { ManagedPublicPolicy } from "./managed-embed-contract.js";
+import { parseManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { managedFormTestNotification } from "./managed-forms.js";
 import { publicationPreviewManifestRequest } from "./public-sites-worker.js";
 import { managedAssetsOperation } from "./managed-assets.js";
@@ -3387,7 +3387,14 @@ async function handle(request: Request, env: Env, timing: StudioRequestTiming, a
   const managedEditor = editorTarget && !kamakuraEditor && configuredPublicOrigin && configuredPublicOrigin !== url.origin
     ? await managedRegistration(env.DB, editorTarget.projectId, editorTarget.siteId)
     : null;
-  if (editorTarget && managedEditor && !await editorMember(env, identity, editorTarget.projectId, editorTarget.siteId)) return htmlError("このページを表示できません。", 403);
+  let managedFontOrigins: readonly string[] = [];
+  if (editorTarget && managedEditor && configuredPublicOrigin) {
+    if (!await editorMember(env, identity, editorTarget.projectId, editorTarget.siteId)) return htmlError("このページを表示できません。", 403);
+    try {
+      managedFontOrigins = parseManagedPublicPolicy(JSON.parse(managedEditor.public_policy_json), configuredPublicOrigin,
+        { ignoreUnknownKeys: true })?.resourceOrigins ?? [];
+    } catch { /* 保存済みの設定を読めない場合も編集画面を返し、外部の書体の取得は許可しない。 */ }
+  }
   const isEditor = kamakuraEditor || managedEditor !== null;
   const previewUploadOrigin = studioPreviewUploadOrigin(env);
   const dashboardPage = /^\/projects\/([A-Za-z][A-Za-z0-9_-]{0,79})\/sites\/([A-Za-z][A-Za-z0-9_-]{0,79})(\/cms)?\/?$/u.exec(url.pathname);
@@ -3410,7 +3417,7 @@ async function handle(request: Request, env: Env, timing: StudioRequestTiming, a
       : page;
     return withStaticSecurity(pageWithUploadOrigin, isEditor,
       kamakuraEditor ? [KAMAKURA_EDITOR_UPSTREAM_ORIGIN, ...(previewUploadOrigin ? [previewUploadOrigin] : [])] : dashboardConnect,
-      kamakuraEditor ? [`${KAMAKURA_MEDIA_ORIGIN}/niho-web/fonts/v1/`] : [],
+      kamakuraEditor ? [`${KAMAKURA_MEDIA_ORIGIN}/niho-web/fonts/v1/`] : managedFontOrigins,
       kamakuraEditor ? ["https://www.instagram.com/embed.js"] : [], kamakuraEditor ? ["https:"] : dashboardFrames);
   }
   return staticAsset(request, env, url);
