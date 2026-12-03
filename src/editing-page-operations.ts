@@ -172,6 +172,7 @@ const applyInputSchema = (nameField: { name?: JsonSchema }, cmsBindings = false)
       nodeOperation("appear", {}, { value: appear }), nodeOperation("motionPreset", {}, { style: motion, previous: motion }),
       nodeOperation("hidden", {}, { ranges: hidden }), operation("title", { value: text }),
       nodeOperation("itemList", { value: itemListSchema }),
+      nodeOperation("itemListConversion", { enabled: bool }),
       ...(nameField.name ? [nodeOperation("name", {}, { value: nameField.name })] : []),
       operation("add", { parentId: nullable(id), node }), operation("add", { parentId: nullable(id), node, index: indexSchema }), operation("add", { parentId: nullable(id), node, anchor }),
       operation("addMany", { parentId: nullable(id), nodes: list(node, 1, 5000) }), operation("addMany", { parentId: nullable(id), nodes: list(node, 1, 5000), index: indexSchema }), operation("addMany", { parentId: nullable(id), nodes: list(node, 1, 5000), anchor }),
@@ -378,6 +379,7 @@ export function parsePageOperation(value: unknown, path: string): EditorOperatio
     case "appear": target({}, { value: checkAppear }); break;
     case "hidden": target({}, { ranges: checkHidden }); break;
     case "itemList": target({ value: checkItemList }); break;
+    case "itemListConversion": target({ enabled: boolean }); break;
     case "motionPreset": target({}, { style: checkMotion, previous: checkMotion }); break;
     case "add": check({ parentId: checkParent, node: checkNode }, { index, anchor: checkAnchor }); if (source.index !== undefined && source.anchor !== undefined) fail(path, "index and anchor are mutually exclusive"); break;
     case "addMany": check({ parentId: checkParent, nodes: array(checkNode, 1, 5000) }, { index, anchor: checkAnchor }); if (source.index !== undefined && source.anchor !== undefined) fail(path, "index and anchor are mutually exclusive"); break;

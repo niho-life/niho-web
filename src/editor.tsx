@@ -68,6 +68,7 @@ import { parseEnglishPublication } from "./english-publication.js";
 import { BreakpointSettingsDialog, breakpointPreview, useBreakpointSettings } from "./editor-breakpoints.js";
 import { projectItemLists } from "./item-list.js";
 import { ItemListPanel } from "./editor-item-list.js";
+import { convertItemListNode, isItemListConversionTarget } from "./item-list-conversion.js";
 import { beginEditorPerformance, finishEditorPerformance, recordEditorReadPerformance, type EditorPerformanceMeasurement, type EditorPerformanceOutcome } from "./editor-performance.js";
 
 const browserClipboardNodeType = `web ${EDITOR_NODE_CLIPBOARD_TYPE}`;
@@ -304,7 +305,7 @@ function resetCanvasPageState(body: HTMLElement, renderedEntries: readonly { nod
     }
   }
 }
-function Canvas({ document, pageKey, blocks, width, height, breakpoint, selection, selectedNodeId, selectedNodeIds, revealNode, slot, select, canEditNode, dragItem, drop, pending, editText, startTextEdit, onShortcut, resize, spacing, reportError, editable, structureEditable, locks, preview, previewComponent: PreviewComponent, mode, baseVersion, historyRevision, assets, motionCss, replay, rendered, presentation, presentationRuntime, externalFramePolicy, blankEmbeds, xPostFrameUrl, origins, openInstance, viewportHeight, siteOrigin, onReady }: {
+function Canvas({ document, pageKey, blocks, width, height, breakpoint, selection, selectedNodeId, selectedNodeIds, revealNode, slot, select, canEditNode, dragItem, drop, pending, editText, startTextEdit, onShortcut, openContextMenu, resize, spacing, reportError, editable, structureEditable, locks, preview, previewComponent: PreviewComponent, mode, baseVersion, historyRevision, assets, motionCss, replay, rendered, presentation, presentationRuntime, externalFramePolicy, blankEmbeds, xPostFrameUrl, origins, openInstance, viewportHeight, siteOrigin, onReady }: {
   document: PageDocument; blocks: EditorBlockRegistry; width: number; height: number; selection: NodePath | null; selectedNodeId?: string; selectedNodeIds?: readonly string[]; select: (path: NodePath | null, nodeId?: string, slot?: string | null, mode?: SelectionMode) => void;
   pageKey: string;
   revealNode: { id: string } | null;
@@ -316,6 +317,7 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
   pending: (key: string, value: boolean) => void;
   startTextEdit: { current: ((id: string) => boolean | string) | null };
   onShortcut: (event: KeyboardEvent, inCanvas: boolean) => void;
+  openContextMenu: (at: { x: number; y: number; returnTo: HTMLElement }) => void;
   editText: (path: NodePath, nodeId: string, children: PageNode[]) => string | undefined; resize: (path: NodePath, width: number, height: number) => string | undefined;
   spacing: { allowed: (path: NodePath, property: CanvasSpacingProperty) => boolean; commit: (path: NodePath, property: CanvasSpacingProperty, value: number) => string | undefined };
   reportError: (message: string) => void; editable: boolean; structureEditable: boolean; locks: readonly EditorLock[]; preview: boolean; assets: ResolvedAssetMap;
@@ -551,7 +553,16 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
   return <><iframe key={canvasHasTrustedFrames ? "trusted-frames" : "static"} ref={frame} title="ページのライブキャンバス" sandbox={canvasHasTrustedFrames ? "allow-same-origin allow-scripts" : "allow-same-origin"} style={{ width, height, border: 0 }}
     srcDoc={'<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="margin:0"></body></html>'}
     onLoad={() => setBody(frame.current?.contentDocument?.body ?? null)} />
-    {body && createPortal(<div onClickCapture={(event) => {
+    {body && createPortal(<div onContextMenuCapture={(event) => {
+      if (!structureEditable || preview || editingId || !frame.current) return;
+      const element = ownerElement(asElement(event.target)?.closest<HTMLElement>(`[data-nw-owner="${scope}"][data-nw-node]`) ?? null);
+      const id = element?.dataset.nwNode;
+      if (!id) return;
+      event.preventDefault();
+      const rect = frame.current.getBoundingClientRect(), scale = rect.width / frame.current.clientWidth || 1;
+      select(null, id);
+      openContextMenu({ x: rect.left + event.clientX * scale, y: rect.top + event.clientY * scale, returnTo: frame.current });
+    }} onClickCapture={(event) => {
       if (preview) {
         const target = asElement(event.target);
         if (target?.closest("summary")) return;
@@ -2557,6 +2568,25 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   }
   const moveUpUnavailable = structureUnavailable ?? (!canMoveUp ? "同じ親の中で上に移動できる要素を選択してください。" : undefined);
   const moveDownUnavailable = structureUnavailable ?? (!canMoveDown ? "同じ親の中で下に移動できる要素を選択してください。" : undefined);
+  const cardListPath = node?.type === "element" && node.tag === "li" && selection && selection.length > 1 ? selection.slice(0, -1) : undefined;
+  const cardListNode = cardListPath && document ? nodeAt(document, cardListPath) : undefined;
+  const listNode = cardListNode?.type === "element" && isItemListConversionTarget(cardListNode) ? cardListNode : node;
+  const listPath = listNode === cardListNode && cardListPath ? cardListPath : selection;
+  const itemListConversionUnavailable = (enabled: boolean): string | undefined => {
+    const common = structureUnavailable ?? (multiSelection ? "カードまたは静的リストを1つだけ選択してください。" : undefined)
+      ?? (listNode?.type !== "element" ? "カードまたは静的リストを選択してください。" : undefined);
+    if (common || listNode?.type !== "element") return common;
+    try { convertItemListNode(listNode, enabled); return undefined; }
+    catch (error) { return message(error); }
+  };
+  const runItemListConversion = (enabled: boolean): boolean | string => {
+    if (!listPath) return "カードまたは静的リストを選択してください。";
+    const result = apply({ type: "itemListConversion", path: listPath, enabled });
+    if (result) return result;
+    if (listPath !== selection) select(listPath);
+    setElementTab(enabled ? "data" : "box");
+    return true;
+  };
   const commands: Record<ShortcutAction, ShortcutCommand> = {
     undo: { unavailable: undoUnavailable, run: () => travel("undo") },
     redo: { unavailable: redoUnavailable, run: () => travel("redo") },
@@ -2566,6 +2596,8 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     moveDown: { unavailable: moveDownUnavailable, run: () => moveBy(1) },
     wrap: { unavailable: structureUnavailable, run: () => chooseGroupChange("wrap") },
     unwrap: { unavailable: structureUnavailable, run: () => chooseGroupChange("unwrap") },
+    itemListEnable: { unavailable: itemListConversionUnavailable(true), run: () => runItemListConversion(true) },
+    itemListDisable: { unavailable: itemListConversionUnavailable(false), run: () => runItemListConversion(false) },
     copy: { run: () => copySelection() },
     cut: { unavailable: structureUnavailable, run: () => cutSelection() },
     paste: { unavailable: structureUnavailable, run: () => startPaste(false) },
@@ -2641,7 +2673,6 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
             dragStart={(event, id) => startDrag(event, { kind: "node", id, ids: selectedNodeIds.includes(id) ? selectedNodeIds : [id] })} dragEnd={() => { dragItem.current = null; setLayerDrop(null); }}
             dragOver={(event, id) => { const item = dragItem.current; if (!item) return; const place = layerPlace(event, id); if (!place) return; event.preventDefault(); event.dataTransfer.dropEffect = item.kind === "palette" || copyDrag(item, event.altKey) ? "copy" : "move"; setLayerDrop({ id, position: place.position }); }}
             drop={(event, id) => { const item = dragItem.current; if (!item) return; const place = layerPlace(event, id); if (place) { event.preventDefault(); dropAt(item.kind === "node" && copyDrag(item, event.altKey) ? { ...item, copy: true } : item, place); } dragItem.current = null; setLayerDrop(null); }} />}
-          {layerMenu && <LayerContextMenu at={layerMenu} commands={commands} close={() => setLayerMenu(null)} notify={setNotice} />}
         </section>
         <section hidden={visiblePanel !== "content"} aria-label="文章"><div className="e-panel-head"><h2>文章</h2><p>文章を選んで右パネルで直します</p></div>
           <label className="e-field"><span>文章を検索</span><input type="search" value={contentSearch} onChange={(event) => setContentSearch(event.target.value)} placeholder="文章を検索" /></label>
@@ -2685,7 +2716,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
       <div className="e-stage" ref={stageRef}><HistoryBar history={versions} restore={restoreRevision} {...(session?.readOnly ? { restoreBlocked: session.readOnly.reason } : {})}  rollbackHint={session?.readOnly ? session.readOnly.reason : session?.hasSavedDraft === false ? publishHold : dirty || libraryDirty || hasInput ? "未保存の変更を保存してから公開版を戻せます。" : blocked ? "処理が完了してから操作できます。" : undefined}
         rollback={publishControl || session?.readOnly || session?.hasSavedDraft === false || viewedRelease === undefined ? undefined : () => { versions.exit(); setRollbackRevision(String(viewedRelease)); void prepare("rollback", viewedRelease); }} />
 {document && session && shown && renderedCanvas && localizationReady ? <div className="e-canvas-spacer" data-scale={canvasScale.toFixed(3)} data-viewport-height={canvasHeight} style={{ width: width * canvasScale, height: canvasHeight * canvasScale }}><div className="e-canvas-scaled" style={{ width, transform: `scale(${canvasScale})`, transformOrigin: "0 0" }}><Canvas pageKey={documentKey} document={shown} revealNode={canvasReveal?.target === documentKey ? canvasReveal : null} rendered={renderedCanvas} {...(canvasPresentation ? { presentation: canvasPresentation } : {})} origins={canvasOrigins} openInstance={openInstance} blocks={canvasBlocks} {...(externalFramePolicy ? { externalFramePolicy } : {})} {...(blankEmbeds ? { blankEmbeds } : {})} {...(xPostFrameUrl ? { xPostFrameUrl } : {})} width={width} height={canvasHeight} breakpoint={tier} selection={targetMode ? null : historyMode ? null : selection} {...(!historyMode && canvasSelectedNodeId ? { selectedNodeId: canvasSelectedNodeId } : {})} {...(!historyMode && selectedNodeIds.length > 1 ? { selectedNodeIds } : {})} slot={historyMode ? null : slotName} select={selectCanvas} canEditNode={canEditCanvasNode} dragItem={dragItem} drop={dropAt} pending={pending} editText={editCanvasText} startTextEdit={startTextEdit} onShortcut={onShortcut} resize={(path, width, height) => ![width, height].every((value) => Number.isFinite(value) && value >= 1 && value <= 10000) ? "幅と高さは1〜10000pxで指定してください。" : writeStyle(path, { width: Math.round(width), height: Math.round(height) })}
-        spacing={{ allowed: spacingAllowed, commit: (path, property, value) => writeStyle(path, { [property]: value }) }}
+        openContextMenu={setLayerMenu} spacing={{ allowed: spacingAllowed, commit: (path, property, value) => writeStyle(path, { [property]: value }) }}
         reportError={setNotice} editable={!editBlocked && !hasInput} structureEditable={!editBlocked && !hasInput && !targetMode && !modal} locks={locks} preview={preview || historyMode} baseVersion={masterId && library ? library.version : session.version} {...(historyMode && versions.viewing ? { historyRevision: versions.viewing.entry } : {})} mode={historyMode ? "history" : preview ? "preview" : "edit"} {...(canvasPreview ? { previewComponent: canvasPreview } : {})} assets={resolvedAssets.map} replay={`${replay}-${preview}`} viewportHeight={canvasReferenceHeight} siteOrigin={site?.domains[0]} onReady={measurePerformance && !blocked && !siteWorkBlocked ? finishCanvasMeasurement : undefined}
         presentationRuntime={(preview || motion) && !historyMode} motionCss={canvasCss(renderedCanvas, { forceState: !preview && !historyMode && styleState !== "normal" && node && node.type !== "text" ? { nodeId: node.id, state: styleState } : undefined, motion: (preview || motion) && !historyMode ? "play" : "paused" })} /></div>{(["left", "right"] as const).map((side) => <ViewportEdgeHandle key={side} side={side} width={width} scale={canvasScale} disabled={historyMode} onWidthChange={(value) => { setWidth(value); setWidthField(String(value)); }} />)}</div> : <p className="e-empty">{localization.supported && !localizationReady ? "" : "サイトとページを選ぶと、ここにプレビューを表示します。"}</p>}</div></section>} right={<aside className="e-rail e-right" aria-label="インスペクタ" hidden={!rightPanelOpen || preview}>
       <div className="e-inspector-actions" role="toolbar" aria-label="編集操作"><WorkspaceScaleSelect scale={scaleMode} fitPercent={Math.round(fitScale * 100)} disabled={!!shortcutUnavailable} onScale={changeScale} />
@@ -2860,6 +2891,8 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
           onClear={() => { const error = writeBackground(selection, undefined); if (error) setNotice(error); }} onStyle={(property, value) => { const error = writeStyle(selection, { [property]: value }); if (error) setNotice(error); }} />} />}
       </>}</section>}
     </></div></aside>} dialogs={<>
+    {layerMenu && <LayerContextMenu at={layerMenu} commands={commands} close={() => setLayerMenu(null)} notify={setNotice}
+      listAction={listNode?.type === "element" && isItemListConversionTarget(listNode) ? listNode.itemList ? "itemListDisable" : "itemListEnable" : undefined} />}
     {commandPaletteOpen && <CommandPalette commands={commands} close={() => setCommandPaletteOpen(false)} report={setNotice}
       pages={regularPages.filter((candidate) => masterId || !session || !sameTarget(session.target, candidate)).map(({ siteId, pageId, locale, title, path }) => ({
         id: JSON.stringify([siteId, pageId, locale]), label: title, detail: path,

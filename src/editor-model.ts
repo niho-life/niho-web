@@ -11,6 +11,7 @@ import { parseStyle, parseTextStyles, parseTokens, richTextStyleParts, richTextS
 import { assertMotionStylePatch, sameMotionValue, type MotionStylePatch } from "./builder.js";
 import { fail, identifier, isSafeHttpsOrigin, isSafePublicUrl, keys, line, record } from "./validation-utils.js";
 import { normalizeEmbedSource } from "./embeds.js";
+import { convertItemListNode } from "./item-list-conversion.js";
 
 export { nodeAt, walkNodes, type NodePath };
 export { normalizeNodeFragment } from "./editor-fragment.js";
@@ -87,6 +88,8 @@ export type EditorOperation =
   | { type: "replaceChildren"; path: NodePath; children: PageNode[] }
   /** Replace one canonical static list payload atomically. */
   | { type: "itemList"; path: NodePath; value: ItemList }
+  /** Convert one stable element between ordinary cards and the canonical static-list state. */
+  | { type: "itemListConversion"; path: NodePath; enabled: boolean }
   | { type: "image"; path: NodePath; source: { asset: AssetReference } | { src: string; srcset?: string }; alt?: string }
   | { type: "video"; path: NodePath; source: { asset: AssetReference } | { src: string } }
   /** provider は挿入時に固定。標準 provider は canonical URL、blank はホスト承認済み key へ更新する。 */
@@ -459,6 +462,10 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
     const target = nodeAt(document, operation.path);
     if (target.type === "element" && JSON.stringify(target.itemList) === JSON.stringify(operation.value)) return document;
   }
+  if (operation.type === "itemListConversion") {
+    const target = nodeAt(document, operation.path);
+    if (target.type === "element" && !!target.itemList === operation.enabled) return document;
+  }
   const base = validateDocument ? resolvePageStylesForEditor(document, siteStyles) : document;
   const draft = createCopyOnWrite(base), allLocks = effectiveLocks(document, locks, blocks);
   const parentChildren = (path: NodePath): PageNode[] => siblingsAt(draft, path);
@@ -584,6 +591,9 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
     } else if (operation.type === "itemList") {
       if (node.type !== "element" || (node.tag !== "ul" && node.tag !== "ol") || !node.itemList) throw new Error("静的リストを選択してください。");
       node.itemList = cloneEditorValue(operation.value);
+    } else if (operation.type === "itemListConversion") {
+      if (node.type !== "element") throw new Error("カードまたは静的リストを選択してください。");
+      parentChildren(operation.path)[operation.path.at(-1)!] = convertItemListNode(cloneEditorValue(node), operation.enabled);
     } else if (operation.type === "tag") {
       if (node.type !== "element" || !["p", "h1", "h2", "h3", "h4", "h5", "h6"].includes(node.tag)) throw new Error("見出し・段落を選択してください。");
       node.tag = operation.value;

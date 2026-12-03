@@ -54,6 +54,9 @@ test("pages.apply discovers the stable operation schema and retries the exact ap
   const frameSetting = discovered.inputSchema.$defs.editorOperationById.oneOf.find((schema) =>
     schema.properties.type.const === "meta" && schema.properties.field.const === "withoutSiteFrame");
   assert.deepEqual(frameSetting.properties.value, { type: "boolean" }, "the discovered wire contract includes the page frame switch");
+  const listConversion = discovered.inputSchema.$defs.editorOperationById.oneOf.find((schema) => schema.properties.type.const === "itemListConversion");
+  assert.deepEqual(listConversion.required, ["type", "nodeId", "enabled"]);
+  assert.equal(listConversion.additionalProperties, false);
 
   const input = operation();
   assert.ok(Buffer.byteLength(JSON.stringify(input)) < 1024);
@@ -80,6 +83,19 @@ test("pages.apply discovers the stable operation schema and retries the exact ap
   assert.deepEqual(journal[0].input.operations, [oneLetter]);
   assert.equal(journal[1].input.baseVersion, applied.version);
   assert.equal((await client.read(target)).stylesVersion, undefined);
+});
+
+test("pages.apply converts and detaches a static list through one narrow stable-ID operation", async () => {
+  const { client, storage } = host();
+  const attached = await client.applyOperations(target, operation([{ type: "itemListConversion", nodeId: "hero", enabled: true }]));
+  assert.equal(attached.status, "applied");
+  assert.equal(attached.document.body[0].id, "hero");
+  assert.equal(attached.document.body[0].itemList.rows.length, 1);
+  assert.deepEqual(storage.readJournal()[0].input.operations, [{ type: "itemListConversion", nodeId: "hero", enabled: true }]);
+  const detached = await client.applyOperations(target, operation([{ type: "itemListConversion", nodeId: "hero", enabled: false }], { baseVersion: attached.version }));
+  assert.equal(detached.status, "applied");
+  assert.equal(detached.document.body[0].itemList, undefined);
+  assert.equal(detached.document.body[0].children.length, 1);
 });
 
 test("pages.apply rejects stale dependency CAS, bad batches and unauthorized actor fields without partial writes", async () => {
@@ -185,6 +201,12 @@ test("pages.apply returns unmet preconditions for conflicting or unsupported sta
   assert.deepEqual(rejected, { status: "conflict", unmetPreconditions: [{ index: 0, condition: "rebase_supported" }] });
   assert.equal(unsupported.storage.readJournal().length, 1);
   assert.equal((await unsupported.client.read(target)).document.title, "Concurrent");
+
+  const conversion = host();
+  await conversion.client.applyOperations(target, operation([{ type: "title", value: "Concurrent conversion" }]));
+  const staleConversion = await conversion.client.applyOperations(target, operation([{ type: "itemListConversion", nodeId: "hero", enabled: true }]));
+  assert.deepEqual(staleConversion, { status: "conflict", unmetPreconditions: [{ index: 0, condition: "rebase_supported" }] });
+  assert.equal((await conversion.client.read(target)).document.body[0].itemList, undefined);
 
   const structuralText = host(), concurrent = structuredClone(document), heading = concurrent.body[0].children[0];
   heading.children.unshift(structuredClone(heading.children[0]));

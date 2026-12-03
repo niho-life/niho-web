@@ -148,6 +148,8 @@ Studio-native の `cms.publish-now` は項目の版と UUID v4 operation ID を�
 
 すでにあるリストのデータは `pages.apply` の `{ type: "itemList", nodeId, value: { fields, rows } }` で更新します。`nodeId` は親の `ul` / `ol`、`value` はリストの全データです。列名や行の位置が変わっても、既存の列IDと行IDを使い続けます。親とテンプレートは通常と同じページ操作で編集します。共通デザインとデータは同じページの版に保存され、版の競合は既存の `pages.apply` の規則で扱います。
 
+`{ type: "itemListConversion", nodeId, enabled: true }` は通常のカードや既存の一覧を静的リストに変換します。`nodeId` は変換対象のカードまたは一覧です。現在のテキスト・画像・リンクを行に移し、元のデザインをテンプレートに使います。複数件で共通の構造と見た目を保てない場合は、対象の行または要素を示して保存前に止めます。`enabled: false` は選択した静的リストの現在の値と順序を通常の要素へ展開します。変換と解除はいずれも単一のページ操作として適用します。
+
 ## ページと CMS の結び付け
 
 `CmsPageBindingsDocument` は `PageDocument` とは別の sidecar です。`pages.cms-bindings` capability は `pages.read` / `pages.inspect` の応答で sidecar を返し、`pages.apply` の `cmsBindings` 更新を明示する host が公開します。sidecar は下書きの page version と同じ CAS transaction で保存してください。省略は既存 sidecar を保持し、JSON `null` は解除を意味します。sidecar を送るときは `baseVersion` が一致する必要があり、文書操作の stale rebase と同時に適用しません。
