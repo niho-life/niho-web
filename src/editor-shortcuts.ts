@@ -66,12 +66,15 @@ export function dispatchEditorShortcut(event: KeyboardEvent, inCanvas: boolean, 
   if (event.metaKey && event.ctrlKey) return;
   const definition = editorShortcuts.find((shortcut) => matchesShortcut(shortcut, event));
   if (!definition) return;
+  // キャンバスの iframe を含め、選択した文字のコピーはブラウザーに任せる。
+  if (definition.action === "copy" && (elements[0]?.ownerDocument ?? event.view?.document)?.getSelection()?.toString()) return;
   if ("canvasArrows" in definition && !inCanvas) return;
   // ボタン等の Enter は通常の操作に使う。選択済みのレイヤー行だけは子を選択する。
   if (event.key === "Enter" && (definition.action === "child" || definition.action === "parent")
     && elements.some((element) => element.matches("button, a[href], summary, [role='tab'], [role='button']") && !element.matches("[role='treeitem'][aria-selected='true']"))) return;
   const command = commands[definition.action];
   const blocked = blockedReason(definition.action);
+  if (definition.action === "copy" && blocked) return;
   const result = blocked ?? command.unavailable ?? command.run(event);
   if (typeof result === "string") {
     report(result);
