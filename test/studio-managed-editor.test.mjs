@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { build } from "esbuild";
+import { EDITING_OPERATIONS } from "../dist/editing-api.js";
 import { createProjectEditorAdapter } from "../dist/project-editor-adapter.js";
 import { postsDefinition, tagsDefinition } from "./collection-fixtures.mjs";
 
@@ -74,6 +75,37 @@ test("the Studio editor has no page-level or style-only publication: both go thr
   assert.equal(managed.publishSiteStyles, undefined);
   assert.equal(managed.prepareRelease, undefined);
   assert.equal(typeof managed.saveSiteSettings, "function", "styles are still saved as a draft");
+});
+
+test("the canvas gets the draft font faces from the existing site styles read", async (t) => {
+  const siteId = "site-one";
+  const project = { id: "project-one", name: "Project One", site: { id: siteId, name: "Site One", domains: ["https://sites.example"] }, members: [] };
+  const target = { siteId, pageId: "home", locale: "ja" };
+  const document = { schemaVersion: 1, ...target, revision: 1, title: "Home", tokens: {}, body: [] };
+  const operations = EDITING_OPERATIONS.filter(({ id }) => id === "site.styles.read");
+  const draftFace = { family: "Material Icons", weight: 400, display: "block", sources: [
+    { url: "https://media.example.test/arrow.woff2", format: "woff2" }, { url: "/local.woff2", format: "woff2" }
+  ] };
+  const subsetFace = { family: "Body", sources: [], subsetFrom: { url: "https://media.example.test/body.ttf", sha256: "a".repeat(64) } };
+  const publishedFace = { family: "Published Icons", sources: [{ url: "https://media.example.test/old.woff2", format: "woff2" }] };
+  const snapshot = { draft: { version: "draft-1", styles: { fonts: [draftFace, subsetFace] } },
+    published: { version: "published-1", styles: { fonts: [publishedFace] } } };
+  let styleReads = 0;
+  t.mock.method(globalThis, "fetch", async (input) => {
+    const path = new URL(String(input), "https://studio.invalid").pathname;
+    if (path.endsWith("/capabilities")) return Response.json({ apiVersion: "v1", siteId, operations });
+    if (path.endsWith("/operations/site.styles.read")) { styleReads++; return Response.json(snapshot); }
+    assert.equal(path, "/api/projects/project-one/sites/site-one/editor/home");
+    return Response.json({ document, version: "home-v1", releases: [] });
+  });
+
+  const styles = [];
+  const adapter = createManagedEditorAdapter({ sites: [project.site], pages: [] }, project, (css) => styles.push(css));
+  const signal = new AbortController().signal;
+  const [, settings] = await Promise.all([adapter.readDocument(target, signal), adapter.readSiteSettings(siteId, signal)]);
+  assert.equal(styleReads, 1);
+  assert.equal(settings.settings.fonts, undefined);
+  assert.deepEqual(styles, ['@font-face{font-family:"Material Icons";font-weight:400;font-display:block;src:url("https://media.example.test/arrow.woff2") format("woff2");}']);
 });
 
 test("the CMS bindings panel reads a site with more than 25 CMS items (#678)", async (t) => {
