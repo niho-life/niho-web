@@ -54,6 +54,9 @@ export const workspaceCss = `${uiTokensCss}
 .nw-editor .e-content-list button{display:grid;width:100%;gap:3px;padding:8px;text-align:left;overflow-wrap:anywhere}
 .nw-editor .e-content-list button small{color:var(--e-muted);font-size:10px}
 .nw-editor .e-content-list button[aria-current=true]{border-color:var(--nw-accent-border);background:var(--e-blue-soft)}
+.nw-editor .e-content-filters{display:flex;gap:6px;margin-top:8px}.nw-editor .e-content-filters button{flex:1}.nw-editor .e-content-filters button[aria-pressed=true]{border-color:var(--nw-accent-border);background:var(--e-blue-soft)}.nw-editor .e-content-filters small{color:var(--e-muted)}
+.nw-editor .e-content-photos button{grid-template-columns:48px minmax(0,1fr);align-items:center;gap:8px}.nw-editor .e-content-photo-thumb{width:48px;height:40px;overflow:hidden;border:1px solid var(--e-border);border-radius:4px;background:var(--nw-bg)}.nw-editor .e-content-photo-thumb img{width:100%;height:100%;object-fit:cover}
+.nw-editor .e-content-photo-title{display:grid;min-width:0;gap:2px}.nw-editor .e-content-photo-title small,.nw-editor .e-content-photo-title>span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 
 /* Layout zoom keeps fixed iframe layers intact; transforming the iframe can drop their initial paint in Chromium. */
 /* Canvas begins at the workspace top; only the stage scrolls. */

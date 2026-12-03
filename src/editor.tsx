@@ -6,6 +6,7 @@ import { EditorPageRenderer, EditorSitePageRenderer } from "./editor-renderer.js
 import { NodeOwnerAttributesContext } from "./react.js";
 import { parsePageDocument } from "./document.js";
 import { CmsBindingsPanel } from "./editor-cms-bindings.js";
+import { contentPhotos } from "./editor-content-photos.js";
 import { LayerContextMenu } from "./editor-layer-menu.js";
 import { canvasCss, pageScopeKey } from "./css.js";
 import { DocumentValidationError } from "./validation-utils.js";
@@ -32,7 +33,7 @@ import { RichTextPartInspector, RichTextPartList, richTextEditable, richTextPart
 import { AssetLibraryPanel, BackgroundImageField, ImageSourceField, VideoSourceField, assetPlacement, socialImageProblem, useLocalAssetUsage, useResolvedAssets, type AssetAction, type AssetPicker } from "./editor-assets.js";
 import { assetEditorCss, canvasAssetCss } from "./editor-assets-style.js";
 import { uiColor } from "./ui-tokens.js";
-import { assetKey, type LibraryAsset, type ResolvedAssetMap } from "./assets.js";
+import { assetKey, resolvedAsset, type LibraryAsset, type ResolvedAssetMap } from "./assets.js";
 import { presentationAssetDocument } from "./presentation.js";
 import { initializeSitePresentation, samePresentationRuntimeDocument } from "./presentation-runtime.js";
 import { componentIssues, componentUsage, parseComponentLibrary, type ResolvedOrigin } from "./components.js";
@@ -687,6 +688,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   const [addType, setAddType] = useState("p"), [addCategory, setAddCategory] = useState<InsertionCategory>("basic"), [parentId, setParentId] = useState(""), [rollbackRevision, setRollbackRevision] = useState("");
   const [panel, setPanel] = useState<"add" | "pages" | "layers" | "styles" | "assets" | "upload" | "stock" | "connect" | "components" | "history" | "content">("pages");
   const [contentSearch, setContentSearch] = useState("");
+  const [contentKind, setContentKind] = useState<"text" | "photos">("text");
   const [layerSelectionVersion, setLayerSelectionVersion] = useState(0);
   const [canvasReveal, setCanvasReveal] = useState<{ target: string; id: string } | null>(null);
   const [inspector, setInspector] = useState<Inspector>("page"), [elementTab, setElementTab] = useState<InspectorTab>("text"), [preview, setPreview] = useState(false);
@@ -734,7 +736,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   // libraryEpoch はサイトの部品ライブラリを開くたびに増やし、端末の退避内容を確かめ直す（部品を読み直すでは増やさない）。
   const [libraryReload, setLibraryReload] = useState<LibraryReload | null>(null), [libraryEpoch, setLibraryEpoch] = useState(0);
   const [editing, setEditing] = useState<string | null>(null), [componentDialog, setComponentDialog] = useState<ComponentDialogState | null>(null), usageRequest = useRef<AbortController | null>(null);
-  useEffect(() => { setContentSearch(""); }, [session?.target.siteId, session?.target.pageId, session?.target.locale, editing]);
+  useEffect(() => { setContentSearch(""); setContentKind("text"); }, [session?.target.siteId, session?.target.pageId, session?.target.locale, editing]);
   const request = useRef<AbortController | null>(null), action = useRef<AbortController | null>(null), pageList = useRef<AbortController | null>(null), releaseRead = useRef<AbortController | null>(null);
   const initialLoadPerformance = useRef<EditorPerformanceMeasurement | null>(null), initialLoadPerformanceStarted = useRef(false);
   const pendingLoadPerformance = useRef<{ measurement: EditorPerformanceMeasurement | null; target: EditorTarget } | null>(null);
@@ -1906,7 +1908,8 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     const value = node.children.flatMap((child) => child.type === "text" ? [child.text] : []).join(" ").replace(/\s+/gu, " ").trim();
     return value ? [{ id: node.id, path, tag: node.tag, value }] : [];
   }), [entries]);
-  const visibleContentRows = useMemo(() => contentRows.filter(({ value }) => value.toLocaleLowerCase().includes(contentSearch.trim().toLocaleLowerCase())), [contentRows, contentSearch]);
+  const contentQuery = contentSearch.trim().toLocaleLowerCase();
+  const visibleContentRows = useMemo(() => contentRows.filter(({ value }) => value.toLocaleLowerCase().includes(contentQuery)), [contentRows, contentQuery]);
   // インスペクタの候補に出す定義の場所。ページでは rawDocument に無い名前がサイト共通、部品の編集ではサイト共通に同名の定義がある名前がサイト共通。
   const styleOrigins = useMemo(() => {
     if (!rawDocument || !document) return undefined;
@@ -2471,6 +2474,11 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   const site = sites.find((site) => site.id === siteId), page = session ? panelPages.find((page) => page.pageId === session.target.pageId) ?? pages.find((page) => page.pageId === session.target.pageId) : undefined;
   const siteComponents = panelPages.filter((page) => page.kind === "shared"), regularPages = panelPages.filter((page) => page.kind !== "shared");
   const isSiteComponent = !masterId && page?.kind === "shared";
+  const photos = useMemo(() => document && !masterId && !targetMode && !isSiteComponent ? contentPhotos(document, session?.cmsBindings) : [],
+    [document, masterId, targetMode, isSiteComponent, session?.cmsBindings]);
+  const visiblePhotos = useMemo(() => photos.filter(({ title, alt }) => title.toLocaleLowerCase().includes(contentQuery) || alt.toLocaleLowerCase().includes(contentQuery)), [photos, contentQuery]);
+  const showPhotos = contentKind === "photos" && photos.length > 0;
+  const contentSearchLabel = photos.length ? "文章・写真を検索" : "文章を検索";
   const siteComponentBack = regularPages.find((page) => page.siteId === siteComponentReturn?.siteId && page.pageId === siteComponentReturn?.pageId) ?? regularPages[0];
   const pageOperations = !!adapter.changePageNow || !!adapter.preparePageChange && !!adapter.applyPageChange, unsaved = dirty || hasInput;
   const pageOperationsDisabled = siteWorkBlocked || unsaved || blocked || !!navigation || !site || historyMode || targetMode || !!session?.readOnly;
@@ -2674,11 +2682,29 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
             dragOver={(event, id) => { const item = dragItem.current; if (!item) return; const place = layerPlace(event, id); if (!place) return; event.preventDefault(); event.dataTransfer.dropEffect = item.kind === "palette" || copyDrag(item, event.altKey) ? "copy" : "move"; setLayerDrop({ id, position: place.position }); }}
             drop={(event, id) => { const item = dragItem.current; if (!item) return; const place = layerPlace(event, id); if (place) { event.preventDefault(); dropAt(item.kind === "node" && copyDrag(item, event.altKey) ? { ...item, copy: true } : item, place); } dragItem.current = null; setLayerDrop(null); }} />}
         </section>
-        <section hidden={visiblePanel !== "content"} aria-label="文章"><div className="e-panel-head"><h2>文章</h2><p>文章を選んで右パネルで直します</p></div>
-          <label className="e-field"><span>文章を検索</span><input type="search" value={contentSearch} onChange={(event) => setContentSearch(event.target.value)} placeholder="文章を検索" /></label>
-          <p className="e-help">{visibleContentRows.length} / {contentRows.length} 件の文章</p>
-          <ul className="e-content-list">{visibleContentRows.map(({ id, path, tag, value }) => <li key={id}><button type="button" aria-current={selectedId === id ? "true" : undefined} disabled={masterId ? libraryBlocked || hasInput : pageOperationalBlocked || hasInput} onClick={() => select(path)}><small>{elementTypeLabel[tag] ?? tag}</small><span>{value.length > 120 ? value.slice(0, 120) + "…" : value}</span></button></li>)}</ul>
-          {!contentRows.length && <p className="e-help">編集できる文章はありません。</p>}
+        <section hidden={visiblePanel !== "content"} aria-label="コンテンツ編集"><div className="e-panel-head"><h2>コンテンツ編集</h2></div>
+          <label className="e-field"><span>{contentSearchLabel}</span><input type="search" value={contentSearch} onChange={(event) => setContentSearch(event.target.value)} /></label>
+          {!!photos.length && <div className="e-content-filters" role="group" aria-label="表示する内容">
+            <button type="button" className="e-small" aria-pressed={!showPhotos} onClick={() => setContentKind("text")}>文章 <small>{visibleContentRows.length}</small></button>
+            <button type="button" className="e-small" aria-pressed={showPhotos} onClick={() => setContentKind("photos")}>写真 <small>{visiblePhotos.length}</small></button>
+          </div>}
+          {showPhotos ? <>
+            <ul className="e-content-list e-content-photos">{visiblePhotos.map(({ node: photo, path, title, alt, number }) => {
+              const asset = photo.asset ? resolvedAsset(resolvedAssets.map, photo.asset) : undefined;
+              const src = photo.asset ? asset?.variants?.[0]?.src ?? asset?.src : String(photo.attrs?.src ?? "");
+              return <li key={photo.id}><button type="button" aria-current={selectedId === photo.id || undefined} disabled={pageOperationalBlocked || hasInput}
+                onClick={() => { const id = select(path); if (id) setCanvasReveal({ target: documentKey, id }); }}>
+                <span className="e-content-photo-thumb">{src && <img src={src} alt="" loading="lazy" />}</span>
+                <span className="e-content-photo-title"><small>写真 {number}{title && title !== alt ? ` · ${title}` : ""}</small><span>{alt || title || "画像"}</span></span>
+              </button></li>;
+            })}</ul>
+            {!visiblePhotos.length && <p className="e-help">該当する写真が見つかりません。</p>}
+          </> : <>
+            {!photos.length && <p className="e-help">{visibleContentRows.length} / {contentRows.length} 件の文章</p>}
+            <ul className="e-content-list">{visibleContentRows.map(({ id, path, tag, value }) => <li key={id}><button type="button" aria-current={selectedId === id || undefined} disabled={(masterId ? libraryBlocked : pageOperationalBlocked) || hasInput} onClick={() => select(path)}>
+              <small>{elementTypeLabel[tag] ?? tag}</small><span>{value.length > 120 ? value.slice(0, 120) + "…" : value}</span></button></li>)}</ul>
+            {!visibleContentRows.length && <p className="e-help">{contentRows.length ? "該当する文章が見つかりません。" : "編集できる文章はありません。"}</p>}
+          </>}
         </section>
         <section hidden={visiblePanel !== "styles"} aria-label="共通スタイル"><div className="e-panel-head"><h2>スタイル</h2><p>共通カラーとテキストスタイル</p></div>{targetMode ? <p className="e-help">共通デザインは原文側で編集してください。</p> : document ? <SharedStyleLibrary siteDisabled={blocked || historyMode || libraryDirty || !localizationReady} editingComponent={!!masterId} adapter={adapter} pages={pages} blocks={blocks} components={libraryPresent} state={siteSettings} pageDirty={dirty || pageInputPending || manualInputPending} sitePending={sitePending} rawDocument={rawDocument!} migrate={(next, styles) => { const current = sessionRef.current; if (!current || editBlocked) return "ページを編集できません。"; try { const parsed = editDocument(current.history.present, { type: "restore", document: next }, blocks, current.locks, libraryPresent, styles); if (JSON.stringify(styles) === JSON.stringify(parseSiteStyles(siteSettings.settings ?? {}))) { replace({ ...current, operationQueue: fallbackOperations(current.operationQueue), history: commitHistory(current.history, parsed) }); setStyleMigration(null); setNotice("保存済みのサイト共通定義へ移行しました。ページの下書きを保存してください。"); return undefined; } const error = siteSettings.editStyles(styles); if (error) return error; setStyleMigration({ target: current.target, source: fingerprint(current.history.present), document: next, styles }); return undefined; } catch (error) { return message(error); } }} document={document} selection={selection} apply={applyStyle} select={select} disabled={editBlocked} breakpoints={breakpoints} breakpoint={tier} paintStyle={(property, value) => selection ? writeStyle(selection, { [property]: value }) : "要素を選択してください。"} preview={previewOperation} pending={pending} fieldKey={`${fieldEpoch}-library`} nodeLabel={(node) => label(node, blocks, names)} /> : <p className="e-help">ページを読み込むと、共通カラーとテキストスタイルを編集できます。</p>}</section>
         {(assetPanelVisible || assetPanelMounted) && <section hidden={!assetPanelVisible} aria-label={assetPanelLabel}>{assets && session ? <AssetLibraryPanel key={session.target.siteId} adapter={assets} siteId={session.target.siteId} providerEpoch={assetProviderEpoch} active={assetPanelVisible} mode={picker || localizationAssetUnit ? "pick" : "library"} panelLabel={assetPanelLabel} pickKind={picker?.purpose === "video" || picker?.purpose === "replace" && picker.kind === "video" ? "video" : "image"} {...(picker || localizationAssetUnit || !assetPanelKind ? {} : { providerKind: assetPanelKind })} pickTitle={localizationAssetUnit === "page.meta.ogImage.src" ? "ソーシャルカバーを選ぶ" : localizationAssetUnit ? "コンポーネント・訳文の画像を選ぶ" : picker?.purpose === "video" ? "動画を選ぶ" : picker?.purpose === "background" ? "背景画像を選ぶ" : picker?.purpose === "replace" ? `置き換える${picker.kind === "video" ? "動画" : "画像"}を選ぶ` : picker?.purpose === "ogImage" || picker?.purpose === "siteOgImage" ? "ソーシャルカバーを選ぶ" : picker?.purpose === "favicon" ? "ファビコンを選ぶ" : "画像を選ぶ"} localUsage={localUsage}
