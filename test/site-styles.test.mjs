@@ -6,7 +6,6 @@ import { DocumentValidationError, detachRemovedSiteStyles, generatePageCss, merg
 import { parseSiteSettings } from "../dist/pages.js";
 import { renderPageToHtml } from "@niho/web/server";
 import { collectLocalizationUnits, createLocalizationOverlay, materializeLocalizedPage, validateLocalizedDocumentSave } from "@niho/web/localization";
-import { createPublishedSiteLocaleSnapshot, parsePublishedSiteLocaleSnapshot, verifyPublishedSiteLocaleSnapshot } from "@niho/web/localization-release";
 import { resolvePageStylesForEditor, retainPageStyles } from "../dist/site-styles.js";
 import { EditorSessionLoadError, readEditorSession } from "../dist/editor-session.js";
 import { runSiteStylesDemo } from "../examples/site-styles-demo.mjs";
@@ -197,29 +196,6 @@ test("localization validates and materializes pages that reference site styles w
   assert.equal(saved.document.locale, "en");
   await rejects(validateLocalizedDocumentSave(localizationConfig, about, materialized.document, {}));
   assert.equal(generatePageCss(materialized.document, {}, undefined, site).includes("--nw-brand:#195640;"), true);
-});
-
-const sha = (letter) => `sha256-${letter.repeat(64)}`;
-const releaseInput = (page) => ({ config: localizationConfig, locale: "ja", releaseId: "release-1", version: "v1", pages: [{ path: "/about", document: page }], publicPageIds: ["about"],
-  components: { schemaVersion: 1, siteId: "demo", revision: 1, tokens: {}, components: [] }, navigation: [],
-  manifest: { source: { version: "source-1", digest: sha("a") }, config: { version: "config-1", digest: sha("b") }, resources: [] },
-  completeness: { reviewedPageIds: [], sharedReviewed: false, unresolvedIssues: [] } });
-
-test("a locale release validates site styles but preserves references for the global published pointer", async () => {
-  const site = settings();
-  await rejects(createPublishedSiteLocaleSnapshot(releaseInput(about)));
-  const snapshot = await createPublishedSiteLocaleSnapshot(releaseInput(about), { siteStyles: site });
-  const published = snapshot.pages[0].document;
-  assert.deepEqual(published.tokens, about.tokens);
-  assert.equal(published.textStyles, undefined);
-  assert.equal(generatePageCss(published, {}, undefined, site), generatePageCss(about, {}, undefined, site));
-  parsePublishedSiteLocaleSnapshot(snapshot, { siteStyles: site }); await verifyPublishedSiteLocaleSnapshot(snapshot, { siteStyles: site });
-  const nextStyles = { ...site, tokens: { ...site.tokens, brand: color("#0055aa", "メイン") } };
-  const unchanged = await createPublishedSiteLocaleSnapshot(releaseInput(about), { siteStyles: nextStyles });
-  assert.equal(unchanged.contentDigest, snapshot.contentDigest, "style publish does not rewrite locale snapshots");
-  assert.notEqual(generatePageCss(published, {}, undefined, site), generatePageCss(published, {}, undefined, nextStyles), "the site-wide pointer changes rendering");
-  const legacyRelease = await createPublishedSiteLocaleSnapshot(releaseInput({ ...legacy, pageId: "about" }));
-  assert.deepEqual(legacyRelease.pages[0].document.tokens, legacy.tokens, "self-contained pages release without settings as before");
 });
 
 test("the example demo confirms every documented behaviour", () => {

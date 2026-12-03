@@ -32,7 +32,6 @@ Node.js 22 以上を使います。
 | @niho/web/analytics | 分析モデル |
 | @niho/web/analytics-data | 分析データ |
 | @niho/web/localization | サイトdraft stylesで検証する翻訳モデル |
-| @niho/web/localization-release | サイトpublished stylesを参照する言語別公開モデル |
 
 ## Studio runtime entry points
 
