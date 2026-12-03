@@ -34,7 +34,7 @@
 2. 同じ export、SHA-256、素材、対応表を使って本番 Site へ apply し、全項目を取り込んでから finalize します。検証用 host は `noindex=true` のままにします。
 3. 非公開の移行対応表に記録した対象ページの `meta.structuredData` を確認します。`FAQPage` は質問と回答が本文の `<details><summary>` で対応していることを確認します。取込後に必要なページの修正は、この切替で公開するページと版を非公開の記録に控えます。
 4. 本番 hostname が主 host、検証用 host が noindex のままになっていることを確認します。公開用 Site SEO の `robotsPolicy` を `index` に設定し、組織情報や OGP 画像を最終値にします。
-5. フォームは本番の親 origin と公開 path の接続参照を用意し、対象ページに設定します。手順3の修正と合わせ、`niho-edit --studio ... changes` で未公開の変更の一覧を確かめます。サイトの公開は一覧の全件（編集者の作業中の下書きを含む）を出すので、切替で出さない下書きが残っていないことを確認します。
+5. フォームは本番の親 origin と公開 path の接続参照を用意し、対象ページに設定します。手順3の修正と合わせ、`niho-edit --studio ... changes` で未公開の変更の一覧を確かめます。選択を省略した `publish` は一覧の全件を出します。切替で出すページ・共通設定を選択するか、一覧の全件を確認してから公開します。独自ドメインの接続は保存時に効き、HTML の基点は `public-domain` を選んだ公開で更新します。
 6. 本番 Site で `niho-edit --studio ... publish` を実行し、保存した本番ドメインと SEO 設定、手順5のページをまとめて公開します。ドメインの設定（主 host）はすぐ効き、canonical などの HTML はこの公開で本番ドメインになります。完了結果の `elapsedMs` と変更 URL 件数を記録します。
 7. 現在の公開目録と保存済み生成物を照合し、本番向け canonical・日英の hreflang・sitemap の URL と `index` 方針を確認します。検証用 host は別途 HTTP で確かめ、応答に `X-Robots-Tag: noindex, nofollow` が付き、`robots.txt` がクロールを許可し、sitemap と llms.txt が空であることを確認します。
 

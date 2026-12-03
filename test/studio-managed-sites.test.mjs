@@ -2176,6 +2176,254 @@ testWithD1("site publication publishes every saved draft and shared setting and 
   assert.equal(pointer(), beforeFailure);
 });
 
+testWithD1("selection publication releases only selected page drafts and its required redirect, while preview leaves pointers unchanged", async (t) => {
+  const h = await fixture(t);
+  h.env.LIVE_PREVIEW_ORIGIN = "https://draft.example.test";
+  h.env.LIVE_PREVIEW_SECRET = "selection-preview-secret-0123456789abcdef";
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Selection", slug: "selection", locale: "ja" }), 201);
+  const editor = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`;
+  const operations = `/api/edit/v1/sites/${site.siteId}/operations/`;
+  const admin = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, operations + path, input);
+  const change = (input) => pageChange((method, path, value) => h.send(MANAGEMENT_ORIGIN, method, editor + path, value), input);
+  const first = (await change({ action: "create", siteId: site.siteId, locale: "ja", title: "First", path: "/first" })).page;
+  const second = (await change({ action: "create", siteId: site.siteId, locale: "en", title: "Second", path: "/en" })).page;
+  const hidden = (await change({ action: "create", siteId: site.siteId, locale: "ja", title: "Hidden", path: "/hidden" })).page;
+  await setFixturePublicPolicy(h, site, { frameOrigins: [], resourceOrigins: ["https://media.example.test"] });
+  await setFixturePublicDomain(h, site, "site.example", false);
+  const initialStyles = await body(await admin("GET", "site.styles.read"), 200);
+  await body(await admin("PUT", "site.styles.edit", { expectedVersion: initialStyles.draft.version, edits: [{ type: "fonts", value: [
+    { family: "Preview Sans", sources: [{ url: "https://media.example.test/fonts/preview.woff2", format: "woff2" }], display: "swap" }
+  ] }] }), 200);
+  await publishSite(h.send, site.siteId);
+  const subsetDigest = "c".repeat(64);
+  const subsetCss = `@font-face{font-family:"Preview Sans";font-display:swap;unicode-range:U+9078;src:url("fonts/${subsetDigest}.woff2") format("woff2");}`;
+  h.sqlite.prepare("INSERT INTO managed_font_subsets (site_id, family, source_sha256, digest, chars, css) VALUES (?, ?, ?, ?, ?, ?)")
+    .run(site.siteId, "Preview Sans", "e".repeat(64), subsetDigest, "選", subsetCss);
+  h.objects.set(`managed-sites/${site.siteId}/artifacts/${subsetDigest}.woff2`, new Uint8Array([0x77, 0x4f, 0x46, 0x32]));
+  const pointer = () => h.sqlite.prepare("SELECT version, manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId);
+  const manifest = () => JSON.parse(h.objects.get(pointer().manifest_key));
+  const original = new Map(manifest().routes.map((route) => [route.pageId, route]));
+  for (const [page, title] of [[first, "Selected draft"], [second, "Unselected secret draft"]]) {
+    const draft = await body(await admin("GET", `pages.read/${page.pageId}?locale=${page.locale}`), 200);
+    const bodyNodes = page.pageId === first.pageId ? [
+      { type: "element", id: "prod-link", tag: "a", attrs: { href: "https://site.example/en" }, children: [{ type: "text", text: "production" }] },
+      { type: "element", id: "shared-link", tag: "a", attrs: { href: `${PUBLIC_ORIGIN}/s/selection/en` }, children: [{ type: "text", text: "shared" }] },
+      { type: "element", id: "external-link", tag: "a", attrs: { href: "https://outside.example/path" }, children: [{ type: "text", text: "external" }] },
+      { type: "element", id: "mail-link", tag: "a", attrs: { href: "mailto:hello@example.test" }, children: [{ type: "text", text: "mail" }] },
+      { type: "element", id: "tel-link", tag: "a", attrs: { href: "tel:+81123456789" }, children: [{ type: "text", text: "tel" }] },
+      { type: "element", id: "hash-link", tag: "a", attrs: { href: "#section" }, children: [{ type: "text", text: "hash" }] },
+      { type: "element", id: "preview-image", tag: "img", attrs: { src: "/images/photo.webp", srcSet: "/images/photo@2x.webp", alt: "preview" },
+        style: { base: { fontFamily: "Preview Sans" } }, children: [] }
+    ] : draft.document.body;
+    await body(await admin("PUT", `pages.save/${page.pageId}?locale=${page.locale}`, {
+      expectedVersion: draft.version, document: { ...draft.document, title, body: bodyNodes }
+    }), 200);
+  }
+  await change({ action: "update", target: { siteId: site.siteId, pageId: first.pageId, locale: "ja" }, title: "First renamed", path: "/first-new" });
+  await change({ action: "update", target: { siteId: site.siteId, pageId: second.pageId, locale: "en" }, title: "Second secret rename", path: "/english-secret" });
+  await change({ action: "visibility", target: { siteId: site.siteId, pageId: hidden.pageId, locale: "ja" }, visibility: "private" });
+  const pending = await body(await admin("GET", "site.publication-changes"), 200);
+  const selection = { scope: "selection", pages: [{ pageId: first.pageId, locale: "ja" }], shared: [] };
+  assert.equal((await admin("POST", "site.publish", { expectedVersion: pending.version, scope: "selection", pages: [], shared: [] })).status, 400);
+  assert.equal((await admin("POST", "site.publish", { expectedVersion: pending.version, scope: "selection", pages: [{ pageId: "missing", locale: "ja" }], shared: [] })).status, 422);
+
+  const beforePreview = pointer();
+  const preview = await body(await admin("POST", "site.publication-preview", { expectedVersion: pending.version, ...selection }), 200);
+  assert.match(preview.url, /^https:\/\/draft\.example\.test\/publication\/selection\/[a-f0-9]{32}\/first-new\?token=/u);
+  assert.ok(preview.affectedUrls.some((url) => url === "https://site.example/first-new"));
+  assert.ok(!preview.affectedUrls.some((url) => url.endsWith("/en")), "the preview prefix does not mark an unchanged page as affected");
+  assert.ok(!preview.affectedUrls.some((url) => url.endsWith("/hidden")), "an unselected visibility draft is not affected");
+  assert.ok(preview.affectedUrls.every((url) => url.startsWith("https://site.example/")), "affected URLs use the publication destination");
+  assert.deepEqual(pointer(), beforePreview, "preview does not switch the public pointer");
+  const tampered = preview.url.slice(0, -1) + (preview.url.endsWith("A") ? "B" : "A");
+  assert.equal((await h.fetch(tampered, { redirect: "manual" })).status, 404);
+  assert.equal((await h.fetch(preview.url.replace("/publication/selection/", "/publication/missing-site/"), { redirect: "manual" })).status, 404);
+  const firstPreview = await h.fetch(preview.url, { redirect: "manual" });
+  assert.equal(firstPreview.status, 302);
+  assert.doesNotMatch(firstPreview.headers.get("Location"), /token=/u);
+  const cookie = firstPreview.headers.get("Set-Cookie").split(";", 1)[0];
+  const previousCaches = Object.getOwnPropertyDescriptor(globalThis, "caches");
+  let previewCacheCalls = 0;
+  Object.defineProperty(globalThis, "caches", { configurable: true, value: { default: {
+    async match() { previewCacheCalls++; return undefined; },
+    async put() { previewCacheCalls++; }
+  } } });
+  const restoreCaches = () => { if (previousCaches) Object.defineProperty(globalThis, "caches", previousCaches); else delete globalThis.caches; };
+  t.after(restoreCaches);
+  const previewPage = await h.fetch(firstPreview.headers.get("Location"), { headers: { Cookie: cookie } });
+  assert.equal(previewPage.status, 200);
+  const queryPage = await h.fetch(firstPreview.headers.get("Location") + "?from=navigation", { headers: { Cookie: cookie } });
+  assert.equal(queryPage.status, 200, "authenticated navigation preserves harmless query parameters");
+  assert.equal((await h.fetch(firstPreview.headers.get("Location") + "?from=navigation")).status, 404);
+  assert.equal(previewCacheCalls, 0, "private preview HTML bypasses the global Cache API too");
+  restoreCaches();
+  const previewHtml = await previewPage.text();
+  assert.match(previewHtml, /<title>Selected draft<\/title>/u);
+  const previewDocument = new JSDOM(previewHtml).window.document;
+  const prefix = new URL(firstPreview.headers.get("Location")).pathname.replace(/\/first-new$/u, "");
+  assert.equal(previewDocument.querySelector('[data-nw-node="prod-link"]')?.getAttribute("href"), `${prefix}/en`);
+  assert.equal(previewDocument.querySelector('[data-nw-node="shared-link"]')?.getAttribute("href"), `${prefix}/en`);
+  const linkedPage = await h.fetch(`https://draft.example.test${prefix}/en`, { headers: { Cookie: cookie } });
+  assert.equal(linkedPage.status, 200);
+  assert.doesNotMatch(await linkedPage.text(), /Unselected secret draft/u, "navigation keeps the unselected published page snapshot");
+  assert.equal(previewDocument.querySelector('[data-nw-node="external-link"]')?.getAttribute("href"), "https://outside.example/path");
+  assert.equal(previewDocument.querySelector('[data-nw-node="mail-link"]')?.getAttribute("href"), "mailto:hello@example.test");
+  assert.equal(previewDocument.querySelector('[data-nw-node="tel-link"]')?.getAttribute("href"), "tel:+81123456789");
+  assert.equal(previewDocument.querySelector('[data-nw-node="hash-link"]')?.getAttribute("href"), "#section");
+  assert.equal(previewDocument.querySelector('[data-nw-node="preview-image"]')?.getAttribute("src"), "https://site.example/images/photo.webp");
+  assert.equal(previewDocument.querySelector('[data-nw-node="preview-image"]')?.getAttribute("srcset"), "https://site.example/images/photo@2x.webp");
+  const fontHref = previewDocument.querySelector('link[href*="/_niho/fonts.css"]')?.getAttribute("href");
+  assert.equal(fontHref, `${prefix}/_niho/fonts.css`, "the candidate manifest font stylesheet remains linked");
+  const fontCssResponse = await h.fetch(new URL(fontHref, "https://draft.example.test"), { headers: { Cookie: cookie } });
+  assert.equal(fontCssResponse.status, 200);
+  const fontCss = await fontCssResponse.text();
+  assert.match(fontCss, /Preview Sans/u);
+  assert.match(fontCss, new RegExp(`fonts/${subsetDigest}\\.woff2`, "u"));
+  const subsetResponse = await h.fetch(new URL(`fonts/${subsetDigest}.woff2`, new URL(fontHref, "https://draft.example.test")), { headers: { Cookie: cookie } });
+  assert.equal(subsetResponse.status, 200);
+  assert.deepEqual([...new Uint8Array(await subsetResponse.arrayBuffer())], [0x77, 0x4f, 0x46, 0x32]);
+  const previewId = /\/publication\/selection\/([a-f0-9]{32})\//u.exec(preview.url)[1];
+  const previewRecord = JSON.parse(h.objects.get(`managed-sites/${site.siteId}/publication-previews/${previewId}.json`));
+  const previewManifest = JSON.parse(h.objects.get(previewRecord.manifestKey));
+  const fontArtifactKey = `managed-sites/${site.siteId}/artifacts/${previewManifest.fontStylesheet}.css`;
+  const storedFontCss = h.objects.get(fontArtifactKey);
+  const rootRelativeFontCss = '@font-face{font-family:"Preview Sans";font-display:swap;src:url("/fonts/root-relative.woff2") format("woff2");}';
+  h.objects.set(fontArtifactKey, rootRelativeFontCss);
+  const rewrittenFontCss = await (await h.fetch(new URL(fontHref, "https://draft.example.test"), { headers: { Cookie: cookie } })).text();
+  assert.match(rewrittenFontCss, /url\("https:\/\/site\.example\/fonts\/root-relative\.woff2"\)/u,
+    "root-relative font sources resolve against the publication destination");
+  assert.equal(h.objects.get(fontArtifactKey), rootRelativeFontCss, "preview CSS rewriting never changes the stored artifact");
+  h.objects.set(fontArtifactKey, storedFontCss);
+  assert.deepEqual(pointer(), beforePreview);
+  const expiring = await body(await admin("POST", "site.publication-preview", { expectedVersion: pending.version, ...selection }), 200);
+  const expiringId = /\/publication\/selection\/([a-f0-9]{32})\//u.exec(expiring.url)[1];
+  const expiringKey = `managed-sites/${site.siteId}/publication-previews/${expiringId}.json`;
+  h.objects.set(expiringKey, JSON.stringify({ ...JSON.parse(h.objects.get(expiringKey)), expiresAt: Math.floor(Date.now() / 1000) - 1 }));
+  assert.equal((await h.fetch(expiring.url, { redirect: "manual" })).status, 404, "expired preview records are rejected");
+
+  const released = await body(await admin("POST", "site.publish", { expectedVersion: pending.version, ...selection }), 200);
+  assert.equal(released.status, "released");
+  const next = manifest();
+  const firstRoute = next.routes.find((route) => route.pageId === first.pageId);
+  const secondRoute = next.routes.find((route) => route.pageId === second.pageId);
+  assert.equal(firstRoute.path, "/first-new");
+  assert.match(h.objects.get(firstRoute.artifactKey), /<title>Selected draft<\/title>/u);
+  assert.equal(secondRoute.path, "/en");
+  assert.equal(secondRoute.artifactKey, original.get(second.pageId).artifactKey);
+  assert.doesNotMatch(h.objects.get(secondRoute.artifactKey), /Unselected secret|Second secret/u);
+  assert.ok(next.routes.some((route) => route.pageId === hidden.pageId && route.path === "/hidden"), "an unselected private draft stays published");
+  assert.equal(next.pages.find((page) => page.pageId === first.pageId)?.title, "First renamed", "catalog title stays separate from the SEO document title");
+  assert.equal(next.pages.find((page) => page.pageId === second.pageId)?.title, "Second", "an unselected catalog rename does not leak");
+  assert.ok(next.redirects.some(({ fromPath, toPath }) => fromPath === "/first" && toPath === "/first-new"));
+  assert.ok(!next.redirects.some(({ fromPath, toPath }) => fromPath === "/en" && toPath === "/english-secret"));
+  const remaining = await body(await admin("GET", "site.publication-changes"), 200);
+  assert.ok(remaining.changes.some((entry) => entry.kind === "page" && entry.target.pageId === second.pageId));
+  assert.ok(remaining.changes.some((entry) => entry.kind === "shared" && entry.id === "redirects"));
+  const englishPreview = await body(await admin("POST", "site.publication-preview", { expectedVersion: remaining.version,
+    scope: "selection", pages: [{ pageId: second.pageId, locale: "en" }], shared: [] }), 200);
+  assert.ok(englishPreview.affectedUrls.includes("https://site.example/"), "the Japanese hreflang is affected by moving its English counterpart");
+  await body(await admin("POST", "site.publish", { expectedVersion: remaining.version, scope: "selection",
+    pages: [{ pageId: second.pageId, locale: "en" }], shared: [] }), 200);
+  const afterSecond = manifest();
+  assert.equal(afterSecond.pages.find((page) => page.pageId === first.pageId)?.title, "First renamed", "publishing another page retains the published short title");
+  assert.equal(afterSecond.pages.find((page) => page.pageId === second.pageId)?.title, "Second secret rename");
+  const stale = await h.fetch(firstPreview.headers.get("Location"), { headers: { Cookie: cookie } });
+  assert.equal(stale.status, 409);
+  assert.match(await stale.text(), /プレビューを作り直してください/u);
+  h.sqlite.prepare("UPDATE projects SET archived_at = unixepoch() WHERE id = ?").run(site.projectId);
+  assert.equal((await h.fetch(firstPreview.headers.get("Location"), { headers: { Cookie: cookie } })).status, 404,
+    "an archived project cannot serve a publication preview");
+});
+
+testWithD1("a first selection publication uses initial shared defaults and keeps unselected shared drafts pending", async (t) => {
+  const h = await fixture(t);
+  h.env.LIVE_PREVIEW_ORIGIN = "https://draft.example.test";
+  h.env.LIVE_PREVIEW_SECRET = "shared-only-preview-secret-0123456789";
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "First selection", slug: "first-selection", locale: "ja" }), 201);
+  await setFixturePublicPolicy(h, site, { frameOrigins: [], resourceOrigins: ["https://media.example.test"] });
+  await setFixturePublicDomain(h, site, "first-selection.example.test", false);
+  const operations = `/api/edit/v1/sites/${site.siteId}/operations/`;
+  const admin = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, operations + path, input);
+  const pending = await body(await admin("GET", "site.publication-changes"), 200);
+  await body(await admin("POST", "site.publish", { expectedVersion: pending.version, scope: "selection",
+    pages: [{ pageId: "home", locale: "ja" }], shared: [] }), 200);
+  const pointer = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId);
+  const manifest = JSON.parse(h.objects.get(pointer.manifest_key));
+  assert.deepEqual(manifest.pages.map(({ pageId, locale }) => [pageId, locale]), [["home", "ja"]]);
+  assert.deepEqual(manifest.publicPolicy.frameOrigins, []);
+  assert.equal(manifest.siteStylesVersion, "initial");
+  const remaining = await body(await admin("GET", "site.publication-changes"), 200);
+  assert.ok(remaining.changes.some((change) => change.kind === "shared" && change.id === "public-policy"));
+  assert.ok(remaining.changes.some((change) => change.kind === "shared" && change.id === "public-domain"));
+  await body(await admin("POST", "site.publish", { expectedVersion: remaining.version, scope: "selection", pages: [], shared: ["public-policy"] }), 200);
+  const policyManifestKey = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
+  const policyManifest = JSON.parse(h.objects.get(policyManifestKey));
+  assert.deepEqual(policyManifest.publicPolicy.resourceOrigins, ["https://media.example.test"]);
+  assert.equal(policyManifest.publicBaseUrl, `${PUBLIC_ORIGIN}/s/first-selection`, "the unselected domain remains on the published snapshot");
+  const domainPending = await body(await admin("GET", "site.publication-changes"), 200);
+  assert.ok(domainPending.changes.some((change) => change.kind === "shared" && change.id === "public-domain"));
+  assert.ok(!domainPending.changes.some((change) => change.kind === "shared" && change.id === "public-policy"));
+  const sharedPreview = await body(await admin("POST", "site.publication-preview", { expectedVersion: domainPending.version,
+    scope: "selection", pages: [], shared: ["public-domain"] }), 200);
+  assert.match(sharedPreview.url, /^https:\/\/draft\.example\.test\/publication\/first-selection\/[a-f0-9]{32}\/\?token=/u,
+    "a shared-only preview opens the existing home route");
+});
+
+testWithD1("a selected page that needs unpublished tokens or fonts asks for the shared styles selection", async (t) => {
+  const h = await fixture(t);
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Style dependency", slug: "style-dependency", locale: "ja" }), 201);
+  await setFixturePublicPolicy(h, site, { frameOrigins: [], resourceOrigins: ["https://media.example.test"] });
+  const operations = `/api/edit/v1/sites/${site.siteId}/operations/`;
+  const admin = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, operations + path, input);
+  await publishSite(h.send, site.siteId);
+  const styles = await body(await admin("GET", "site.styles.read"), 200);
+  await body(await admin("PUT", "site.styles.edit", { expectedVersion: styles.draft.version, edits: [
+    { type: "set", styleKind: "token", name: "draft-brand", value: { type: "color", value: "#0055aa" } },
+    { type: "fonts", value: [
+      { family: "Draft Font", sources: [{ url: "https://media.example.test/fonts/draft.woff2", format: "woff2" }] }
+    ] }
+  ] }), 200);
+  const home = await body(await admin("GET", "pages.read/home?locale=ja"), 200);
+  await body(await admin("PUT", "pages.save/home?locale=ja", { expectedVersion: home.version, document: { ...home.document, body: [
+    { type: "element", id: "styled", tag: "p", style: { base: { color: { token: "draft-brand" }, fontFamily: "Draft Font" } },
+      children: [{ type: "text", text: "下書きの共通スタイル" }] }
+  ] } }), 200);
+  const pending = await body(await admin("GET", "site.publication-changes"), 200);
+  const pageOnly = await body(await admin("POST", "site.publish", { expectedVersion: pending.version, scope: "selection",
+    pages: [{ pageId: "home", locale: "ja" }], shared: [] }), 422);
+  assert.equal(pageOnly.error, "validation_failed");
+  assert.match(pageOnly.reason, /共通スタイル.*token「draft-brand」.*書体「draft font」.*選んでください/u);
+  const selected = await body(await admin("POST", "site.publish", { expectedVersion: pending.version, scope: "selection",
+    pages: [{ pageId: "home", locale: "ja" }], shared: ["site-styles"] }), 200);
+  assert.equal(selected.status, "released");
+});
+
+testWithD1("publishing only shared styles never includes an unselected page body draft", async (t) => {
+  const h = await fixture(t);
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Styles only", slug: "styles-only", locale: "ja" }), 201);
+  const editor = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`;
+  const operations = `/api/edit/v1/sites/${site.siteId}/operations/`;
+  const admin = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, operations + path, input);
+  const about = (await pageChange((method, path, value) => h.send(MANAGEMENT_ORIGIN, method, editor + path, value),
+    { action: "create", siteId: site.siteId, locale: "ja", title: "About", path: "/about" })).page;
+  await publishSite(h.send, site.siteId);
+  const draft = await body(await admin("GET", `pages.read/${about.pageId}?locale=ja`), 200);
+  await body(await admin("PUT", `pages.save/${about.pageId}?locale=ja`, { expectedVersion: draft.version,
+    document: { ...draft.document, title: "Unselected secret body" } }), 200);
+  const styles = await body(await admin("GET", "site.styles.read"), 200);
+  await body(await admin("PUT", "site.styles.edit", { expectedVersion: styles.draft.version, edits: [
+    { type: "set", styleKind: "token", name: "brand", value: { type: "color", value: "#0055aa" } }
+  ] }), 200);
+  const pending = await body(await admin("GET", "site.publication-changes"), 200);
+  const released = await body(await admin("POST", "site.publish", { expectedVersion: pending.version, scope: "selection", pages: [], shared: ["site-styles"] }), 200);
+  assert.equal(released.status, "released");
+  const manifestKey = h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
+  const manifest = JSON.parse(h.objects.get(manifestKey));
+  const route = manifest.routes.find((candidate) => candidate.pageId === about.pageId);
+  assert.doesNotMatch(h.objects.get(route.artifactKey), /Unselected secret body/u);
+  assert.equal(manifest.pages.find((page) => page.pageId === about.pageId).title, "About");
+});
+
 testWithD1("restores and page route changes are drafts until the site publication, which adds the moved page's redirect", async (t) => {
   const h = await fixture(t);
   const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Edition changes", slug: "edition-changes", locale: "ja" }), 201);
@@ -5113,6 +5361,22 @@ async function cmsChangedFixture(t, slug) {
   return { h, site, schemaRevision, first, second, notes, admin, browser, lookup, changes, publishChanged, history, heading, releases, pointer };
 }
 
+testWithD1("CMS 項目の公開は未公開のページ名とドメインを公開済みにしない", async (t) => {
+  const f = await cmsChangedFixture(t, "cms-catalog-selection");
+  const { h, site } = f;
+  const manifest = () => JSON.parse(h.objects.get(h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?")
+    .get(site.siteId).manifest_key));
+  const publishedDomainVersion = manifest().publicDomainVersion;
+  await pageChange(f.browser, { action: "update", target: { siteId: site.siteId, pageId: f.notes.pageId, locale: "ja" },
+    title: "Secret draft name", path: "/notes" });
+  await setFixturePublicDomain(h, site, "pending-cms-domain.example.test", false);
+  const item = (await site.read("cms.items.save", { ...versioned(f.first), values: values("Updated post", "first") }, { headers: headers() })).item;
+  assert.equal((await publishCmsItem(site, item)).status, "published");
+  assert.equal(manifest().pages.find(({ pageId }) => pageId === f.notes.pageId).title, "Notes");
+  assert.equal(manifest().publicDomainVersion, publishedDomainVersion);
+  assert.ok((await f.changes()).changes.some((change) => change.kind === "shared" && change.id === "public-domain"));
+});
+
 testWithD1("the site publication leaves CMS drafts out, and CMS items publish one by one", async (t) => {
   const f = await cmsChangedFixture(t, "cms-changed");
   const { h, site, schemaRevision, lookup } = f;
@@ -6012,7 +6276,7 @@ testWithD1("a CMS definition change is published by the site publication with th
   const pending = await f.changes();
   assert.deepEqual(pending.changes, [{ kind: "shared", id: "cms-schema", label: "CMS の定義", appliesToAllPages: true }]);
   const pointer = f.pointer();
-  const released = await body(await f.publishChanged(pending.version), 200);
+  const released = await body(await f.admin("POST", "site.publish", { expectedVersion: pending.version, scope: "selection", pages: [], shared: ["cms-schema"] }), 200);
   assert.equal(released.status, "released", JSON.stringify(released));
   assert.notEqual(f.pointer(), pointer);
   const after = (await site.read("cms.release.current")).snapshot;

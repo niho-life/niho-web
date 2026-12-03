@@ -48,6 +48,8 @@ export type PublishedPage = {
   readonly locale: string;
   readonly revision: number;
   readonly path: string;
+  /** 編集一覧・パンくずに使う短いページ名。旧 manifest では無い。 */
+  readonly title?: string;
   readonly cmsReleaseId?: string;
 };
 
@@ -125,7 +127,7 @@ export async function sha256Text(value: string): Promise<string> {
 
 const MANIFEST_KEYS = ["formatVersion", "siteId", "publicationId", "createdAt", "routes", "redirects", "siteName", "siteDescription", "robotsPolicy",
   "publicPolicyVersion", "publicDomainVersion", "siteStylesVersion", "redirectVersion", "publicBaseUrl", "publicPolicy", "discoveryFiles", "cmsReleases", "fontStylesheet", "pages"] as const;
-const PAGE_KEYS = ["pageId", "locale", "revision", "path", "cmsReleaseId"] as const;
+const PAGE_KEYS = ["pageId", "locale", "revision", "path", "title", "cmsReleaseId"] as const;
 const ROUTE_KEYS = ["pageId", "locale", "path", "sourceRevision", "artifactKey", "digest", "contentType", "contentSecurityPolicy", "embeds", "forms", "title",
   "description", "text", "textArtifactKey", "textDigest", "lastModified", "noindex", "caseSensitive", "sourcePath", "cmsReleaseId", "collection"] as const;
 const DISCOVERY_FILE_KEYS = ["path", "artifactKey", "digest", "contentType"] as const;
@@ -236,6 +238,7 @@ export function parsePublishedPages(value: unknown): PublishedPage[] | null {
       || typeof candidate.locale !== "string" || !SAFE_LOCALE.test(candidate.locale)
       || !Number.isSafeInteger(candidate.revision) || Number(candidate.revision) < 1
       || typeof candidate.path !== "string" || !SAFE_PATH.test(candidate.path) || candidate.path !== "/" && candidate.path.endsWith("/")
+      || Object.hasOwn(candidate, "title") && (typeof candidate.title !== "string" || candidate.title.length > 300 || /[\u0000-\u001f\u007f]/u.test(candidate.title))
       || Object.hasOwn(candidate, "cmsReleaseId") && (typeof candidate.cmsReleaseId !== "string" || !SAFE_ID.test(candidate.cmsReleaseId))) return null;
     const key = candidate.pageId + "\u0000" + candidate.locale;
     if (seen.has(key)) return null;

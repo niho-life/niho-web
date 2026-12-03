@@ -11,6 +11,7 @@ import { managedPublicHead, publicResourceSource } from "./managed-public-policy
 import { ManagedPagePublicationError, managedBreadcrumb, managedCmsCollectionKey, managedCmsItemRouteKey,
   type ManagedCmsDetailRoutes } from "./managed-page-publication.js";
 import { PublicationInputs, latestCmsContentModifiedAt, type CmsRouteKind, type RouteReader } from "./managed-publication-inputs.js";
+import { managedPreviewHref, managedPreviewResource, type ManagedPreviewUrlRewrite } from "./managed-preview-urls.js";
 import type { PublicationAssetSources } from "./managed-cms-store.js";
 import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import type { PublishedRouteInput } from "./managed-publication.js";
@@ -100,7 +101,8 @@ async function routeCandidates(snapshot: CmsReleaseSnapshot): Promise<CmsStaticR
 }
 
 /** CMS の汎用 route を1つ描く。release・目録・設定は `reader` から引き、引いたものを route の入力として記録する。 */
-async function renderCmsRoute(candidate: CmsStaticRoute, reader: RouteReader, rewriteInternalLinks = false) {
+async function renderCmsRoute(candidate: CmsStaticRoute, reader: RouteReader, rewriteInternalLinks = false,
+  previewUrls?: ManagedPreviewUrlRewrite) {
   const { origin, prefix, siteName, policy } = reader.sources;
   const { path, kind } = candidate;
   const locale = reader.snapshot!.locale;
@@ -133,7 +135,8 @@ async function renderCmsRoute(candidate: CmsStaticRoute, reader: RouteReader, re
           return rendered ? `<figure>${rendered}${caption ? `<figcaption>${escapeHtml(caption)}</figcaption>` : ""}</figure>` : "";
         }).join("");
         if (typeof value !== "string" || !["text", "longText", "richText", "datetime"].includes(type)) return "";
-        if (type === "richText") return `<div>${renderCmsRichTextHtml(releaseRichText(value), include, rewriteInternalLinks ? prefix : undefined)}</div>`;
+        if (type === "richText") return `<div>${renderCmsRichTextHtml(releaseRichText(value), include, rewriteInternalLinks ? prefix : undefined,
+          previewUrls ? { href: (url) => managedPreviewHref(url, previewUrls), resource: (url) => managedPreviewResource(url, previewUrls) } : undefined)}</div>`;
         return `<p>${escapeHtml(value).replaceAll("\n", "<br>")}</p>`;
       }).join("");
   } else {
@@ -146,12 +149,14 @@ async function renderCmsRoute(candidate: CmsStaticRoute, reader: RouteReader, re
     body = `<ul>${links.map((link) => `<li><a href="${escapeHtml(prefix + link.path)}">${escapeHtml(link.title)}</a></li>`).join("")}</ul>`;
   }
   const seo = policy.seo, effectiveSiteName = seo.siteName ?? siteName;
-  const faviconCandidate = seo.favicon && (/^https:\/\//iu.test(seo.favicon) ? seo.favicon : `${prefix}${seo.favicon}`);
+  const faviconSource = seo.favicon && previewUrls ? managedPreviewResource(seo.favicon, previewUrls) : seo.favicon;
+  const faviconCandidate = faviconSource && (/^https:\/\//iu.test(faviconSource) ? faviconSource : `${prefix}${faviconSource}`);
   const favicon = faviconCandidate && include(faviconCandidate) ? (/^https:\/\//iu.test(faviconCandidate) ? faviconCandidate : `${origin}${faviconCandidate}`) : undefined;
   description ||= seo.description ?? "";
   const noindex = seo.robotsPolicy === "noindex";
-  const ogImageCandidate = seo.defaultOgImage && (/^https:\/\//iu.test(seo.defaultOgImage)
-    ? seo.defaultOgImage : `${prefix}${seo.defaultOgImage}`);
+  const ogImageSource = seo.defaultOgImage && previewUrls ? managedPreviewResource(seo.defaultOgImage, previewUrls) : seo.defaultOgImage;
+  const ogImageCandidate = ogImageSource && (/^https:\/\//iu.test(ogImageSource)
+    ? ogImageSource : `${prefix}${ogImageSource}`);
   const ogImage = ogImageCandidate && (include(ogImageCandidate) ? ogImageCandidate : undefined);
   const head = await managedPublicHead({ measurementId: policy.seo.ga4MeasurementId, imageSources, inlineStyles: true });
   const metadata = [
@@ -213,6 +218,7 @@ export async function prepareManagedCmsStaticRoutes(input: {
   readonly includeRoute?: (route: Readonly<CmsStaticRoute>) => boolean;
   /** 共有ライブプレビューでは、サイト内リンクを専用 path 配下へ留める。 */
   readonly rewriteInternalLinks?: boolean;
+  readonly previewUrls?: ManagedPreviewUrlRewrite;
   /** ページ本文と CMS 本文が参照する、この Site の Studio 素材。 */
   readonly assets?: PublicationAssetSources;
   readonly assetOrigin?: string | undefined;
@@ -279,7 +285,7 @@ export async function prepareManagedCmsStaticRoutes(input: {
       return { ...candidate, snapshot, ...(lastModified ? { lastModified } : {}) };
     });
   const render = async (candidate: CmsStaticRouteCandidate, reader: RouteReader) => {
-    try { return await renderCmsRoute(candidate, reader, input.rewriteInternalLinks); }
+    try { return await renderCmsRoute(candidate, reader, input.rewriteInternalLinks, input.previewUrls); }
     catch (error) { throw new ManagedPagePublicationError(input.origin + input.prefix + candidate.path, { cause: error }); }
   };
   /** すべての route を描く（公開の外で、ページの目録を持たずに描くとき）。 */

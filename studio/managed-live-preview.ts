@@ -15,6 +15,7 @@ type LivePreviewState = {
 };
 
 const LIVE_ROUTE = /^\/live\/([a-z0-9][a-z0-9-]{0,62})(?:\/(.*))?$/u;
+const PUBLICATION_ROUTE = /^\/publication\/([a-z0-9][a-z0-9-]{0,62})\/([a-f0-9]{32})(?:\/(.*))?$/u;
 const PREVIEW_MAX_REQUESTS_PER_MINUTE = 300;
 
 export function livePreviewOrigin(value: unknown): string | null {
@@ -46,6 +47,20 @@ export async function livePreviewToken(secret: string, siteId: string, version: 
 async function tokenMatches(secret: string, siteId: string, version: number, provided: string): Promise<boolean> {
   let expected: string;
   try { expected = await livePreviewToken(secret, siteId, version); } catch { return false; }
+  if (expected.length !== provided.length) return false;
+  let difference = 0;
+  for (let index = 0; index < expected.length; index += 1) difference |= expected.charCodeAt(index) ^ provided.charCodeAt(index);
+  return difference === 0;
+}
+
+export function publicationPreviewToken(secret: string, siteId: string, previewId: string, expiresAt: number): Promise<string> {
+  if (!/^[a-f0-9]{32}$/u.test(previewId) || !Number.isSafeInteger(expiresAt) || expiresAt < 1) throw new TypeError("invalid publication preview signing input");
+  return livePreviewToken(secret, `${siteId}:publication:${previewId}`, expiresAt);
+}
+
+export async function publicationPreviewTokenMatches(secret: string, siteId: string, previewId: string, expiresAt: number, provided: string): Promise<boolean> {
+  let expected: string;
+  try { expected = await publicationPreviewToken(secret, siteId, previewId, expiresAt); } catch { return false; }
   if (expected.length !== provided.length) return false;
   let difference = 0;
   for (let index = 0; index < expected.length; index += 1) difference |= expected.charCodeAt(index) ^ provided.charCodeAt(index);
@@ -176,4 +191,81 @@ export async function managedLivePreviewRequest(input: {
   } catch {
     return new Response("Live preview unavailable", { status: 503, headers: privateHeaders("text/plain; charset=utf-8") });
   }
+}
+
+export type PublicationPreviewRecord = { readonly format: "publication-preview/1"; readonly siteId: string; readonly slug: string;
+  readonly previewId: string; readonly expectedVersion: string; readonly manifestKey: string; readonly publicationBaseUrl?: string;
+  readonly createdAt: string; readonly expiresAt: number };
+
+function publicationPreviewRecord(value: unknown, siteId: string, slug: string, previewId: string): PublicationPreviewRecord | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record).sort().join(",");
+  if (keys !== "createdAt,expectedVersion,expiresAt,format,manifestKey,previewId,publicationBaseUrl,siteId,slug"
+      && keys !== "createdAt,expectedVersion,expiresAt,format,manifestKey,previewId,siteId,slug"
+    || record.format !== "publication-preview/1" || record.siteId !== siteId || record.slug !== slug || record.previewId !== previewId
+    || typeof record.expectedVersion !== "string" || record.expectedVersion.length > 200
+    || typeof record.manifestKey !== "string" || !record.manifestKey.startsWith(`managed-sites/${siteId}/manifests/`)
+    || typeof record.createdAt !== "string" || !Number.isFinite(Date.parse(record.createdAt))
+    || !Number.isSafeInteger(record.expiresAt) || Number(record.expiresAt) < 1) return null;
+  if (record.publicationBaseUrl !== undefined) try {
+    const base = new URL(String(record.publicationBaseUrl));
+    if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) return null;
+  } catch { return null; }
+  return record as unknown as PublicationPreviewRecord;
+}
+
+/** A one-publication preview: token moves to a private cookie, and the prepared manifest stays immutable. */
+export async function managedPublicationPreviewRequest(input: {
+  readonly request: Request; readonly db: LivePreviewDatabase; readonly bucket: { get(key: string): Promise<{ json<T>(): Promise<T> } | null> };
+  readonly origin: unknown; readonly secret: unknown;
+  readonly stale: (siteId: string, expectedVersion: string) => Promise<boolean>;
+  readonly render: (record: PublicationPreviewRecord, path: string, prefix: string) => Promise<Response>;
+}): Promise<Response | null> {
+  const origin = livePreviewOrigin(input.origin), url = new URL(input.request.url);
+  if (!origin || url.origin !== origin) return null;
+  const match = PUBLICATION_ROUTE.exec(url.pathname);
+  if (!match) return null;
+  if (url.hash || input.request.method !== "GET" && input.request.method !== "HEAD") return livePreviewNotFound();
+  const [, slug, previewId, suffix = ""] = match;
+  const path = requestPath(suffix ? "/" + suffix : "/");
+  if (!slug || !previewId || path === null) return livePreviewNotFound();
+  const cookieName = `__Secure-niho-publication-${previewId}`;
+  let token: string | null;
+  if (url.searchParams.has("token")) {
+    const values = url.searchParams.getAll("token");
+    if (values.length !== 1 || url.search !== "?token=" + values[0] || !/^[A-Za-z0-9_-]{22}$/u.test(values[0]!)) return livePreviewNotFound();
+    token = values[0]!;
+  } else token = previewCookie(input.request, cookieName);
+  if (!token) return livePreviewNotFound();
+  let site: { readonly site_id: string } | null, record: PublicationPreviewRecord | null;
+  try {
+    site = await input.db.prepare(`SELECT managed.site_id FROM managed_sites AS managed JOIN sites AS site ON site.id = managed.site_id
+      JOIN projects AS project ON project.id = site.project_id WHERE managed.slug = ?1 AND project.archived_at IS NULL LIMIT 1`)
+      .bind(slug).first<{ readonly site_id: string }>();
+    if (!site || !await rateLimit(input.db, site.site_id, input.request)) return livePreviewNotFound();
+    const object = await input.bucket.get(`managed-sites/${site.site_id}/publication-previews/${previewId}.json`);
+    record = object ? publicationPreviewRecord(await object.json<unknown>(), site.site_id, slug, previewId) : null;
+  } catch { return livePreviewNotFound(); }
+  const secret = input.secret;
+  if (!record || typeof secret !== "string" || record.expiresAt <= Math.floor(Date.now() / 1000)
+    || !await publicationPreviewTokenMatches(secret, site.site_id, previewId, record.expiresAt, token)) return livePreviewNotFound();
+  if (url.searchParams.has("token")) {
+    if (input.request.method !== "GET") return livePreviewNotFound();
+    const headers = privateHeaders("text/plain; charset=utf-8");
+    headers.set("Location", origin + url.pathname);
+    headers.set("Set-Cookie", `${cookieName}=${token}; Path=/publication/${slug}/${previewId}/; HttpOnly; Secure; SameSite=Strict; Max-Age=86400`);
+    return new Response(null, { status: 302, headers });
+  }
+  if (await input.stale(site.site_id, record.expectedVersion)) {
+    return new Response("変更が更新されました。公開画面からプレビューを作り直してください。", { status: 409, headers: privateHeaders("text/plain; charset=utf-8") });
+  }
+  const response = await input.render(record, path, `/publication/${slug}/${previewId}`);
+  const headers = new Headers(response.headers);
+  headers.set("Cache-Control", "private, no-store"); headers.set("Referrer-Policy", "no-referrer");
+  headers.set("X-Robots-Tag", "noindex, nofollow"); headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Cross-Origin-Resource-Policy", "same-origin");
+  if (headers.get("Content-Type")?.startsWith("text/html")) headers.set("Content-Security-Policy",
+    "default-src 'none'; script-src 'none'; style-src 'unsafe-inline' https:; img-src https: data:; media-src https:; font-src https: data:; frame-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+  return new Response(input.request.method === "HEAD" ? null : response.body, { status: response.status, headers });
 }

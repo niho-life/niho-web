@@ -362,7 +362,7 @@ export type PageEditorProps = {
    * サイト単位で公開するホストの「公開」。渡すと、右上のページ単位の公開と版の公開先への復元を出さず、これを置く。
    * `hold` は、未保存の編集など、今は公開できない理由。
    */
-  publishControl?: (state: { readonly hold?: string }) => ReactNode;
+  publishControl?: (state: { readonly hold?: string; readonly target: EditorTarget | null }) => ReactNode;
   blocks?: EditorBlockRegistry;
   /** 信頼する外部サービスにだけorigin保持を許す、ホスト所有の実行時policy。 */
   externalFramePolicy?: ExternalFramePolicy;

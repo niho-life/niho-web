@@ -236,7 +236,8 @@ export function cmsRichTextPlainText(nodes: readonly PageNode[]): string {
 }
 
 /** ページの要素を使わない CMS の標準ページ向けに、変換した本文を HTML にします。 */
-export function renderCmsRichTextHtml(nodes: readonly PageNode[], includeImage: (src: string) => boolean, internalLinkPrefix?: string): string {
+export function renderCmsRichTextHtml(nodes: readonly PageNode[], includeImage: (src: string) => boolean, internalLinkPrefix?: string,
+  rewrite?: { readonly href: (value: string) => string; readonly resource: (value: string) => string }): string {
   const rewriteInternalHref = (value: string): string | null => {
     if (!internalLinkPrefix || !value.startsWith("/") || value.startsWith("//")) return null;
     try {
@@ -251,9 +252,12 @@ export function renderCmsRichTextHtml(nodes: readonly PageNode[], includeImage: 
     if (node.type !== "element") return "";
     if (node.tag === "img" && !includeImage(String(node.attrs?.src))) return "";
     const attrs = Object.entries(node.attrs ?? {}).map(([name, value]) => {
-      const href = name === "href" && typeof value === "string" ? rewriteInternalHref(value) : null;
+      const href = name === "href" && typeof value === "string" ? rewrite?.href(value) ?? rewriteInternalHref(value) : null;
       if (href !== null) {
         return ` ${name}="${escapeHtml(href)}"`;
+      }
+      if ((name === "src" || name === "srcSet" || name === "poster") && typeof value === "string" && rewrite) {
+        return ` ${name}="${escapeHtml(rewrite.resource(value))}"`;
       }
       return ` ${name}="${escapeHtml(value)}"`;
     }).join("");
@@ -263,6 +267,6 @@ export function renderCmsRichTextHtml(nodes: readonly PageNode[], includeImage: 
     }).join("");
     const styleAttribute = css ? ` style="${escapeHtml(css)}"` : "";
     if (node.tag === "img" || node.tag === "br" || node.tag === "hr") return `<${node.tag}${attrs}${styleAttribute}>`;
-    return `<${node.tag}${attrs}${styleAttribute}>${renderCmsRichTextHtml(node.children, includeImage, internalLinkPrefix)}</${node.tag}>`;
+    return `<${node.tag}${attrs}${styleAttribute}>${renderCmsRichTextHtml(node.children, includeImage, internalLinkPrefix, rewrite)}</${node.tag}>`;
   }).join("");
 }

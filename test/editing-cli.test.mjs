@@ -147,7 +147,7 @@ test("niho-edit reads a page over the host API without Studio or a browser", asy
   });
   assert.equal(result.exitCode, 0, `${result.stderr}\n${result.stdout}`);
   assert.deepEqual(JSON.parse(result.stdout), { document: fixture, version: "v1" });
-  assert.deepEqual(EDITING_OPERATIONS.filter(({ id }) => !id.startsWith("localization.")).map(({ id }) => id), ["pages.inspect", "pages.read", "pages.history", "pages.history-read", "pages.save", "pages.apply", "pages.preview-intent", "pages.release-plan", "pages.release", "pages.restore", "pages.release-set-plan", "pages.release-set", "pages.release-set-status", "pages.catalog", "site.publication-changes", "site.publication-history", "site.publication-rollback", "site.publish", "pages.change", "pages.change-prepare", "pages.change-apply",
+  assert.deepEqual(EDITING_OPERATIONS.filter(({ id }) => !id.startsWith("localization.")).map(({ id }) => id), ["pages.inspect", "pages.read", "pages.history", "pages.history-read", "pages.save", "pages.apply", "pages.preview-intent", "pages.release-plan", "pages.release", "pages.restore", "pages.release-set-plan", "pages.release-set", "pages.release-set-status", "pages.catalog", "site.publication-changes", "site.publication-history", "site.publication-rollback", "site.publish", "site.publication-preview", "pages.change", "pages.change-prepare", "pages.change-apply",
     "cms.schema", "cms.list", "cms.read", "cms.create", "cms.save", "cms.publish-plan", "cms.publish", "cms.publish-now", "cms.operation-status", "site.breakpoints.read", "site.breakpoints.save",
     "site.live-preview.read", "site.live-preview.issue", "site.live-preview.disable",
     "site.styles.read", "site.styles.edit", "site.styles.publish",
@@ -699,6 +699,28 @@ test("niho-edit publish reports client elapsed time when the host request fails"
   assert.equal(output.result.error, "unavailable", "知らない code も丸めずに出す");
   assert.equal(typeof output.result.elapsedMs, "number");
   assert.equal(output.result.serverElapsedMs, undefined);
+});
+
+test("niho-edit publish and publish-preview send the validated selection with an explicit version", async () => {
+  const base = `${origin}/api/edit/v1/sites/${siteId}`;
+  const selection = { pages: [{ pageId, locale }], shared: ["site-styles"] };
+  const scope = { scope: "selection", ...selection };
+  const publishOperations = EDITING_OPERATIONS.filter(({ id }) => id === "site.publish");
+  const published = await runSequence(["--studio", "publish", "--selection", "-", "--expected-version", "changes-v1"], [
+    { method: "GET", url: base + "/capabilities", result: { apiVersion: "v1", siteId, operations: publishOperations } },
+    { method: "POST", url: base + "/operations/site.publish", body: { expectedVersion: "changes-v1", ...scope },
+      result: { status: "released", urls: [], elapsedMs: 1, warnings: [] } }
+  ], { studio: true, stdin: JSON.stringify(selection) });
+  assert.equal(published.exitCode, 0, published.stderr);
+
+  const previewOperations = EDITING_OPERATIONS.filter(({ id }) => id === "site.publication-preview");
+  const preview = await runSequence(["--studio", "publish-preview", "--selection", "-", "--expected-version", "changes-v1"], [
+    { method: "GET", url: base + "/capabilities", result: { apiVersion: "v1", siteId, operations: previewOperations } },
+    { method: "POST", url: base + "/operations/site.publication-preview", body: { expectedVersion: "changes-v1", ...scope },
+      result: { url: "https://draft.example.test/publication/demo/id/?token=fixture", expiresAt: "2030-01-01T00:00:00.000Z", affectedUrls: [], warnings: [] } }
+  ], { studio: true, stdin: JSON.stringify(selection) });
+  assert.equal(preview.exitCode, 0, preview.stderr);
+  assert.equal(JSON.parse(preview.stdout).operation, "site.publication-preview");
 });
 
 test("niho-edit Studio live preview commands read, issue, and disable a site link", async () => {

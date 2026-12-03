@@ -113,15 +113,29 @@ export type EditingSitePublicationHistory = {
   }[];
 };
 export type EditingSitePublicationRollbackResult = { readonly status: "rolled_back"; readonly releaseId: string } | { readonly status: "conflict" } | { readonly status: "not_found" };
-/** 取込（#492）だけが使う、検証 host への段階反映。通常のサイトの公開は scope を持たない。 */
+/** 取込（#492）だけが使う、検証 host への段階反映。通常の選択公開は selection を使う。 */
 export type EditingSiteMigrationScope =
   /** 初回取り込みの検証 host に限って、公開済みの原本ページを小分けに反映する。 */
   | { readonly scope: "migration-pages"; readonly pages: readonly Pick<EditingPageTarget, "pageId" | "locale">[] }
   /** 全ページの反映後、CMS の静的 route と redirect を追加して検証 manifest を完成させる。 */
   | { readonly scope: "migration-finalize" };
+export const EDITING_PUBLICATION_SHARED_IDS = Object.freeze(["public-policy", "public-domain", "site-styles", "redirects", "cms-schema"] as const);
+export type EditingPublicationSharedId = typeof EDITING_PUBLICATION_SHARED_IDS[number];
+export type EditingSitePublicationSelection = {
+  readonly scope: "selection";
+  readonly pages: readonly Pick<EditingPageTarget, "pageId" | "locale">[];
+  readonly shared: readonly EditingPublicationSharedId[];
+};
 /** サイトの公開。scope の無い入力は、未公開の変更（ページ・スタイル・設定・転送）をまとめて公開する。CMS の項目は含めない。 */
 export type EditingSitePublishInput = { readonly expectedVersion: string; readonly scope?: never }
+  | ({ readonly expectedVersion: string } & EditingSitePublicationSelection)
   | ({ readonly expectedVersion: string } & EditingSiteMigrationScope);
+export type EditingSitePublicationPreviewResult = {
+  readonly url: string;
+  readonly expiresAt: string;
+  readonly affectedUrls: readonly string[];
+  readonly warnings: readonly EditorReleaseWarning[];
+};
 
 /** サイトの公開を止めた入力の問題（CMS の定義の変更で移せない値など）。言語・項目・欄があれば付ける。 */
 export type EditingSitePublishProblem = { readonly message: string; readonly locale?: string; readonly collectionId?: string; readonly itemId?: string; readonly fieldId?: string };
@@ -501,6 +515,18 @@ const sitePublishResultSchema: JsonSchema = Object.freeze({ oneOf: Object.freeze
   Object.freeze({ type: "object", required: Object.freeze(["status", "failedUrl", "message"]), additionalProperties: false,
     properties: Object.freeze({ status: Object.freeze({ const: "failed" }), failedUrl: Object.freeze({ type: "string", maxLength: 512 }), message: Object.freeze({ type: "string", maxLength: 1000 }) }) })
 ]) });
+const publicationSelectionProperties = Object.freeze({
+  siteId: Object.freeze({ type: "string" }), expectedVersion: versionSchema, scope: Object.freeze({ const: "selection" }),
+  pages: Object.freeze({ type: "array", maxItems: 500, items: Object.freeze({ type: "object", required: Object.freeze(["pageId", "locale"]), additionalProperties: false,
+    properties: Object.freeze({ pageId: Object.freeze({ type: "string" }), locale: Object.freeze({ type: "string" }) }) }) }),
+  shared: Object.freeze({ type: "array", maxItems: EDITING_PUBLICATION_SHARED_IDS.length,
+    items: Object.freeze({ type: "string", enum: EDITING_PUBLICATION_SHARED_IDS }) })
+});
+const publicationPreviewResultSchema: JsonSchema = Object.freeze({ type: "object", required: Object.freeze(["url", "expiresAt", "affectedUrls", "warnings"]), additionalProperties: false,
+  properties: Object.freeze({ url: Object.freeze({ type: "string", format: "uri", maxLength: 2048 }), expiresAt: Object.freeze({ type: "string", maxLength: 40 }),
+    affectedUrls: Object.freeze({ type: "array", maxItems: 1000, items: Object.freeze({ type: "string", format: "uri", maxLength: 2048 }) }),
+    warnings: Object.freeze({ type: "array", maxItems: 100, items: Object.freeze({ type: "object", required: Object.freeze(["code", "message"]), additionalProperties: false,
+      properties: Object.freeze({ code: Object.freeze({ type: "string", enum: EDITOR_RELEASE_WARNING_CODES }), message: Object.freeze({ type: "string", maxLength: 1000 }) }) }) }) }) });
 
 /** Canonical resource operations for hosts to expose to GUI and machine clients. */
 export const EDITING_OPERATIONS = Object.freeze([
@@ -633,6 +659,8 @@ export const EDITING_OPERATIONS = Object.freeze([
       // サイトの公開。未公開の変更（ページ・スタイル・設定・転送）をまとめて公開する。
       Object.freeze({ type: "object", required: Object.freeze(["siteId", "expectedVersion"]), additionalProperties: false,
         properties: Object.freeze({ siteId: Object.freeze({ type: "string" }), expectedVersion: versionSchema }) }),
+      Object.freeze({ type: "object", required: Object.freeze(["siteId", "expectedVersion", "scope", "pages", "shared"]), additionalProperties: false,
+        properties: publicationSelectionProperties }),
       // 以下の2つは取込（#492）の検証 host への段階反映だけに使う。
       Object.freeze({ type: "object", required: Object.freeze(["siteId", "expectedVersion", "scope", "pages"]), additionalProperties: false,
         properties: Object.freeze({ siteId: Object.freeze({ type: "string" }), expectedVersion: versionSchema, scope: Object.freeze({ const: "migration-pages" }),
@@ -643,6 +671,16 @@ export const EDITING_OPERATIONS = Object.freeze([
         properties: Object.freeze({ siteId: Object.freeze({ type: "string" }), expectedVersion: versionSchema, scope: Object.freeze({ const: "migration-finalize" }) }) })
     ]) }),
     resultSchema: sitePublishResultSchema,
+    errors: Object.freeze(["authentication_required", "forbidden", "host_contract_violation", "host_failure", "invalid_request", "method_not_allowed", "not_found", "validation_failed", "version_conflict"] as const)
+  }),
+  Object.freeze({
+    id: "site.publication-preview", capability: "pages.publish", method: "POST", path: "/sites/{siteId}/operations/site.publication-preview",
+    inputSchema: Object.freeze({ oneOf: Object.freeze([
+      Object.freeze({ type: "object", required: Object.freeze(["siteId", "expectedVersion"]), additionalProperties: false,
+        properties: Object.freeze({ siteId: Object.freeze({ type: "string" }), expectedVersion: versionSchema }) }),
+      Object.freeze({ type: "object", required: Object.freeze(["siteId", "expectedVersion", "scope", "pages", "shared"]), additionalProperties: false,
+        properties: publicationSelectionProperties })
+    ]) }), resultSchema: publicationPreviewResultSchema,
     errors: Object.freeze(["authentication_required", "forbidden", "host_contract_violation", "host_failure", "invalid_request", "method_not_allowed", "not_found", "validation_failed", "version_conflict"] as const)
   }),
   Object.freeze({
@@ -960,6 +998,7 @@ export type PageEditingHostAdapter = {
   rollbackSitePublication?(actor: EditingActor, siteId: string, input: { readonly expectedVersion: string; readonly releaseId: string }): Promise<EditingSitePublicationRollbackResult>;
   /** Publish every pending page/site change (CMS items excluded) and switch the site manifest once. */
   publishSiteNow?(actor: EditingActor, siteId: string, input: EditingSitePublishInput): Promise<EditingSitePublishResult>;
+  prepareSitePublicationPreview?(actor: EditingActor, siteId: string, input: EditingSitePublishInput): Promise<EditingSitePublicationPreviewResult | EditingSitePublishResult>;
   /**
    * Optional multi-page publish set. Bind every target and version into the one-use token, report each target's
    * released/conflict/pending state, and make retries idempotent per actor + operationId + input so completed targets are not published twice.
@@ -1080,6 +1119,7 @@ function supportsOperation(adapter: PageEditingHostAdapter, operation: EditingOp
   if (operation.id === "site.publication-history") return typeof adapter.readSitePublicationHistory === "function";
   if (operation.id === "site.publication-rollback") return typeof adapter.rollbackSitePublication === "function";
   if (operation.id === "site.publish") return typeof adapter.publishSiteNow === "function";
+  if (operation.id === "site.publication-preview") return typeof adapter.prepareSitePublicationPreview === "function";
   if (operation.id === "pages.apply") return typeof adapter.pageOperations?.transact === "function";
   if (operation.id === "pages.preview-intent") return typeof adapter.createPagePreviewIntent === "function";
   if (operation.id === "pages.release-plan" || operation.id === "pages.release") return typeof adapter.releaseSite === "function" && typeof adapter.preparePageRelease === "function" && typeof adapter.publishPage === "function";
@@ -1115,6 +1155,25 @@ function supportsOperation(adapter: PageEditingHostAdapter, operation: EditingOp
   if (operation.id === "assets.delete") return typeof adapter.deleteAsset === "function";
   if (operation.id === "assets.restore") return typeof adapter.restoreAsset === "function";
   return true;
+}
+
+function publicationSelectionInput(body: Record<string, unknown>): EditingSitePublicationSelection | null {
+  if (!exactKeys(body, ["expectedVersion", "scope", "pages", "shared"]) || body.scope !== "selection"
+    || !Array.isArray(body.pages) || body.pages.length > 500 || !Array.isArray(body.shared)
+    || body.shared.length > EDITING_PUBLICATION_SHARED_IDS.length || body.pages.length + body.shared.length < 1) return null;
+  try {
+    const pages = body.pages.map((page) => {
+      if (!page || typeof page !== "object" || Array.isArray(page) || !exactKeys(page, ["pageId", "locale"])) throw new Error("invalid page target");
+      return { pageId: identifier(page.pageId, "$pageId"), locale: localeCode(page.locale, "$locale") };
+    });
+    const shared = body.shared.map((id) => {
+      if (typeof id !== "string" || !(EDITING_PUBLICATION_SHARED_IDS as readonly string[]).includes(id)) throw new Error("invalid shared target");
+      return id as EditingPublicationSharedId;
+    });
+    if (new Set(pages.map(({ pageId, locale }) => pageId + "\u0000" + locale)).size !== pages.length
+      || new Set(shared).size !== shared.length) return null;
+    return { scope: "selection", pages, shared };
+  } catch { return null; }
 }
 const CMS_COLLECTION_ID = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,79}$/u;
 const CMS_ITEM_ID = /^[A-Za-z0-9_][A-Za-z0-9._~-]{0,127}$/u;
@@ -1546,7 +1605,7 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
       if (operations.length === 0) return fail("forbidden", 403);
       return response({ apiVersion: "v1", siteId, operations });
     }
-    const sitePublicationMatch = new RegExp(`^${basePath}/sites/([^/]+)/operations/(site\\.publication-changes|site\\.publication-history|site\\.publication-rollback|site\\.publish)$`, "u").exec(url.pathname);
+    const sitePublicationMatch = new RegExp(`^${basePath}/sites/([^/]+)/operations/(site\\.publication-changes|site\\.publication-history|site\\.publication-rollback|site\\.publication-preview|site\\.publish)$`, "u").exec(url.pathname);
     if (sitePublicationMatch) {
       let siteId: string;
       try { siteId = identifier(decodeURIComponent(sitePublicationMatch[1]!), "$siteId"); }
@@ -1631,7 +1690,11 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
       try { body = await readBody(request, 64 * 1024); } catch { return fail("invalid_request", 400); }
       if (!body || !validVersion(body.expectedVersion)) return fail("invalid_request", 400);
       let input: EditingSitePublishInput;
-      if (body.scope === "migration-pages") {
+      if (body.scope === "selection") {
+        const selection = publicationSelectionInput(body);
+        if (!selection) return fail("invalid_request", 400);
+        input = { expectedVersion: body.expectedVersion, ...selection };
+      } else if (body.scope === "migration-pages") {
         if (!exactKeys(body, ["expectedVersion", "scope", "pages"]) || !Array.isArray(body.pages)
           || body.pages.length < 1 || body.pages.length > 20) return fail("invalid_request", 400);
         try {
@@ -1646,9 +1709,33 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
         if (!exactKeys(body, ["expectedVersion", "scope"])) return fail("invalid_request", 400);
         input = { expectedVersion: body.expectedVersion, scope: "migration-finalize" };
       } else {
-        // サイトの公開は scope を持たない（ページ単位・共通設定だけの公開は無い）。
+        // scope を省略した呼出しは、全変更を公開する。
         if (!exactKeys(body, ["expectedVersion"])) return fail("invalid_request", 400);
         input = { expectedVersion: body.expectedVersion };
+      }
+      if (operation.id === "site.publication-preview") {
+        if (input.scope === "migration-pages" || input.scope === "migration-finalize") return fail("invalid_request", 400);
+        let preview: EditingSitePublicationPreviewResult | EditingSitePublishResult;
+        try { preview = await adapter.prepareSitePublicationPreview!(actor, siteId, input); }
+        catch { return fail("host_failure", 503); }
+        if (preview && typeof preview === "object" && "url" in preview) {
+          const safeUrl = (value: unknown) => {
+            if (typeof value !== "string" || value.length > 2048) return false;
+            try { const parsed = new URL(value); return parsed.protocol === "https:" && !parsed.username && !parsed.password; } catch { return false; }
+          };
+          if (!exactKeys(preview as unknown as Record<string, unknown>, ["url", "expiresAt", "affectedUrls", "warnings"])
+            || !safeUrl(preview.url) || typeof preview.expiresAt !== "string" || !Number.isFinite(Date.parse(preview.expiresAt))
+            || !Array.isArray(preview.affectedUrls) || preview.affectedUrls.length > 1000 || preview.affectedUrls.some((url) => !safeUrl(url))
+            || !Array.isArray(preview.warnings) || preview.warnings.length > 100 || preview.warnings.some((warning) =>
+              !warning || !(EDITOR_RELEASE_WARNING_CODES as readonly string[]).includes(warning.code)
+              || typeof warning.message !== "string" || warning.message.length > 1000)) return fail("host_contract_violation", 502);
+          return response(preview);
+        }
+        const failed = preview as EditingSitePublishResult;
+        if (failed?.status === "conflict") return fail("version_conflict", 409);
+        if (failed?.status === "invalid") return response({ error: "validation_failed", reason: failed.reason, problems: failed.problems }, 422);
+        if (failed?.status === "failed") return response(failed, 503);
+        return fail("host_contract_violation", 502);
       }
       let result: EditingSitePublishResult;
       try { result = await adapter.publishSiteNow!(actor, siteId, input); }

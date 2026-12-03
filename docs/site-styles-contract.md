@@ -40,7 +40,7 @@ type SiteStylesEdit =
 
 tokenまたは文字スタイルをdeleteするとき、ホストは全参照を列挙します。参照が1件でもあれば何も書かず、`{ status: "referenced", usages }` を返します。usageはkind、安定ID、任意のlocale/pathを持ち、GUIとCLIは利用箇所を表示します。未参照の定義だけ削除できます。値更新と追加も、変更後のdraft全体を信頼境界で再検証してから保存します。
 
-publishはdraft版とpublished版をCASし、サイト単位のpublished pointerを一度に切り替えます。request時に描画するhostは次の描画から新しいsnapshotを使います。Studio-native managed site は `site.styles.publish` を提供せず、styles の draft をサイトの公開（`site.publish`）でページ・設定の変更と一緒に出し、全ページの HTML を同じ公開で作り直します（#528）。ページ公開・rollback・release-setのrequestやplanにstyle版やepochを含めません。
+publishはdraft版とpublished版をCASし、サイト単位のpublished pointerを一度に切り替えます。request時に描画するhostは次の描画から新しいsnapshotを使います。Studio-native managed site は `site.styles.publish` を提供せず、styles の draft をサイトの公開（`site.publish`）の共通変更 `site-styles` として出し、公開中の全ページの HTML を同じ公開で作り直します。ページだけを選んだ公開は公開中の styles を使います。ページ公開・rollback・release-setのrequestやplanにstyle版やepochを含めません。
 
 ## CLI
 

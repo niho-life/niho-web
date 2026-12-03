@@ -12,7 +12,7 @@ EditorAdapter は GUI 内の境界であり、CLI と GUI の共通 wire 契約�
 
 PageEditor に渡す必須メソッドと任意 capability の型は src/editor-types.ts の EditorAdapter が正本です。接続していない任意機能は UI に有効な入口として表示しません。site name による機能分岐を増やさず、登録済み capability と trusted registry で動作を決めます。
 
-ホストは EditorAdapter の全メソッドを実装する必要はありません。必須の listSites、listPages、readDocument、saveDraft に、素材、翻訳、共通部品、CMS preview、site styles、page management、history 等の必要な capability を追加します。個別 capability のデータ形式と保存規則は、[素材契約](asset-contract.md)、[翻訳契約](localization-contract.md)、[共通部品契約](component-contract.md)、[ページ契約](page-contract.md)、[保存と履歴](save-history-contract.md)を参照してください。Studio-native はページ単位の公開を持たず、PageEditor の `publishControl` に右上の「公開」（サイトの公開）を渡します。`changePageNow` は一覧またはページの版を使い、下書きに保存します。外部ホストの確認画面は `prepareRelease` / `release` と `preparePageChange` / `applyPageChange` の各ペアで接続します。
+ホストは EditorAdapter の全メソッドを実装する必要はありません。必須の listSites、listPages、readDocument、saveDraft に、素材、翻訳、共通部品、CMS preview、site styles、page management、history 等の必要な capability を追加します。個別 capability のデータ形式と保存規則は、[素材契約](asset-contract.md)、[翻訳契約](localization-contract.md)、[共通部品契約](component-contract.md)、[ページ契約](page-contract.md)、[保存と履歴](save-history-contract.md)を参照してください。Studio-native は PageEditor の `publishControl` に右上の「公開」を渡します。公開画面では開いているページと言語を最初に選び、ほかのページ・共通変更も選べます。`publishControl` に渡す `target` は、開いている編集対象です。`changePageNow` は一覧またはページの版を使い、下書きに保存します。外部ホストの確認画面は `prepareRelease` / `release` と `preparePageChange` / `applyPageChange` の各ペアで接続します。
 
 ホストがサイト設定をダッシュボードに用意する場合は `PageEditorProps.siteSettingsInDashboard` を指定できます。Studio 内サイトはこれを使います。キャンバスの要素を選ぶと要素の設定、背景を選ぶとページの設定が開きます。サイト全体の設定にはホストのダッシュボードを使います。省略したホストでは既存の編集対象の選択欄を使います。
 
