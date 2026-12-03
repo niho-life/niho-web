@@ -1,8 +1,12 @@
 import type { CmsPageBindingsDocument } from "./cms-page-bindings.js";
 import type { NodePath } from "./node-tree.js";
-import type { ElementNode, PageDocument, PageNode } from "./types.js";
+import type { AssetReference, ElementNode, PageDocument, PageNode } from "./types.js";
 
-type ContentPhoto = { node: ElementNode; path: NodePath; title: string; alt: string; number: number };
+type ContentPhoto = {
+  key: string; node: ElementNode; path: NodePath; title: string; alt: string; number: number;
+  asset?: AssetReference; src?: string;
+  list?: { rowId: string; field: string; rowText: string };
+};
 const isHeading = (node: ElementNode) => /^h[1-6]$/.test(node.tag);
 
 function text(node: PageNode): string {
@@ -32,13 +36,26 @@ export function contentPhotos(document: PageDocument, cms: CmsPageBindingsDocume
   function visit(nodes: readonly PageNode[], parent: NodePath, inheritedTitle: string) {
     let title = inheritedTitle;
     for (const [index, node] of nodes.entries()) {
-      if (node.type !== "element" || node.itemList || node.embed || repeats.has(node.id) || cmsContent.has(node.id)) continue;
+      if (node.type !== "element" || node.embed || repeats.has(node.id) || cmsContent.has(node.id)) continue;
       const path = [...parent, index];
       if (isHeading(node)) title = text(node).trim() || title;
       else if (node.tag === "header") title = firstHeading(node.children) || title;
 
-      if (node.tag === "img" && (node.asset || node.attrs?.src)) {
-        photos.push({ node, path, title, alt: String(node.attrs?.alt ?? "").trim(), number: photos.length + 1 });
+      if (node.itemList) {
+        const imageFields = node.itemList.fields.filter((field) => field.kind === "image" && field.binding);
+        for (const row of node.itemList.rows) {
+          const rowText = node.itemList.fields.filter((field) => field.kind === "text")
+            .map((field) => String(row.values[field.id] ?? "")).join(" ");
+          for (const field of imageFields) {
+            const image = row.values[field.id];
+            if (!image || typeof image !== "object" || !("alt" in image)) continue;
+            photos.push({ key: JSON.stringify([node.id, row.id, field.id]), node, path, title, alt: image.alt.trim(), number: photos.length + 1,
+              ...("asset" in image ? { asset: image.asset } : { src: image.src }), list: { rowId: row.id, field: field.label, rowText } });
+          }
+        }
+      } else if (node.tag === "img" && (node.asset || node.attrs?.src)) {
+        photos.push({ key: node.id, node, path, title, alt: String(node.attrs?.alt ?? "").trim(), number: photos.length + 1,
+          ...(node.asset ? { asset: node.asset } : { src: String(node.attrs?.src ?? "") }) });
       } else if (node.children.length) {
         const childTitle = ["article", "li", "figure"].includes(node.tag) ? firstHeading(node.children) || title : title;
         visit(node.children, path, childTitle);

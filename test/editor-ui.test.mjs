@@ -122,7 +122,15 @@ test("商品名で写真を見つけ、同じ説明の中から選んだ画像�
     { type: "element", id: "citrus-photos", tag: "div", children: [photo("front-photo", "商品写真"), photo("back-photo", "商品写真")] },
     { type: "element", id: "tea-card", tag: "article", children: [
       { type: "element", id: "tea-copy", tag: "div", children: [title("tea-heading", "ほうじ茶")] }, photo("tea-photo", "商品写真")
-    ] }
+    ] },
+    title("list-heading", "ハーブティー"),
+    { type: "element", id: "herb-list", tag: "ul", itemList: {
+      fields: [{ id: "product", label: "商品名", kind: "text", binding: "list-product" }, { id: "photo", label: "画像", kind: "image", binding: "list-photo" }],
+      rows: [
+        { id: "jasmine", values: { product: "ジャスミン", photo: { src: "/jasmine.png", alt: "商品写真" } } },
+        { id: "mint", values: { product: "ミント", photo: { src: "/mint.png", alt: "商品写真" } } }
+      ]
+    }, children: [{ type: "element", id: "list-card", tag: "li", children: [title("list-product", "商品"), photo("list-photo", "写真")] }] }
   ];
   const assets = createMemoryAssetLibrary({ siteId: "demo", seed: [{ id: "replacement", name: "新しい写真.png", mimeType: "image/png", bytes: 1000, src: "/replacement.png" }] });
   const app = await setup({ document: menu, assets });
@@ -146,6 +154,16 @@ test("商品名で写真を見つけ、同じ説明の中から選んだ画像�
     assert.equal(updated[1].asset.id, "replacement");
     await change(input("文章・写真を検索"), "ほうじ茶");
     assert.equal(document.querySelector(".e-content-photos img")?.getAttribute("src"), "/tea-photo.png");
+    await change(input("文章・写真を検索"), "ミント");
+    const listPhoto = document.querySelector(".e-content-photos button");
+    assert.equal(listPhoto.querySelector("img").getAttribute("src"), "/mint.png");
+    await act(async () => listPhoto.click());
+    await settle();
+    assert.equal(document.querySelector(".e-item-list-heading [role=status]").textContent, "2行目を選択中");
+    assert.equal(document.querySelector('.e-item-list-table tr[aria-current="true"] input[type="url"]').value, "/mint.png");
+    await act(async () => listPhoto.click());
+    await settle();
+    assert.equal(document.querySelector(".e-item-list-heading [role=status]").textContent, "2行目を選択中");
   } finally { await app.cleanup(); }
 });
 
