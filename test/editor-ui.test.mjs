@@ -223,6 +223,7 @@ test("Parts の静的リストを表で編集・並べ替えし、下書きへ�
     await click("一覧の配置");
     const layoutTab = document.querySelector('.e-inspector-tabs [role="tab"][aria-selected="true"]');
     assert.equal(layoutTab?.textContent, "一覧の配置");
+    assert.equal(document.activeElement, layoutTab);
     assert.equal(document.querySelector(".e-item-list-context"), null);
     assert.equal(document.querySelector(".e-item-list-table"), null);
     assert.ok(document.querySelector('[aria-label="配置方式"]'));

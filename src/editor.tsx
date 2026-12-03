@@ -711,6 +711,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   const [canvasReveal, setCanvasReveal] = useState<{ target: string; id: string } | null>(null);
   const itemListReturn = useRef<{ target: string; listId: string; rowId: string | undefined } | null>(null);
   const itemListFocus = useRef<string | null>(null);
+  const itemListLayoutFocus = useRef<string | null>(null);
   const restoreItemListFocus = useCallback((listId: string, target: HTMLButtonElement) => {
     if (itemListFocus.current !== listId) return;
     itemListFocus.current = null;
@@ -2205,6 +2206,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
       : selectedListOrigin?.listId === list.id ? selectedListOrigin.rowId : undefined;
     itemListReturn.current = null;
     if (tab === "data") itemListFocus.current = list.id;
+    else itemListLayoutFocus.current = list.id;
     setElementTab(tab);
     setSelectedCanvasNode(itemListCard(list, rowId) ?? null);
   }
@@ -2635,6 +2637,12 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   const activeInspectorTabs = multiSelection
     ? [...(selectedTargets.every(({ node: item }) => textCapable(item)) ? [{ value: "text" as const, label: "テキスト" }] : []), { value: "box" as const, label: "ボックス" }]
     : richTextNode && richTextPart ? inspectorTabsFor(richTextPartNode(richTextNode, richTextPart)) : inspectorTabsFor(node);
+  const listLayoutId = node?.type === "element" && node.itemList && elementTab === "box" ? node.id : undefined;
+  useLayoutEffect(() => {
+    if (!listLayoutId || itemListLayoutFocus.current !== listLayoutId) return;
+    itemListLayoutFocus.current = null;
+    workspace.current?.querySelector<HTMLButtonElement>("#e-inspector-tab-box")?.focus({ preventScroll: true });
+  }, [listLayoutId]);
   const selectedHtmlId = node?.type === "element" && typeof node.attrs?.id === "string" ? node.attrs.id : undefined;
   const associatedLabel = selectedHtmlId ? labelsByHtmlFor.get(selectedHtmlId) : undefined;
   const formItems = useMemo(() => document && node?.type === "element" && node.tag === "form" ? walkNodes({ ...document, body: [node] }).flatMap(({ node: item }) =>
