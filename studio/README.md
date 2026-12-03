@@ -56,14 +56,17 @@ Cloudflare が固定クエリを保持しない、アカウント選択が効か
 
 ### Studio のログイン画面
 
-Studio の入口では [Google の公式ロゴ](https://developers.google.com/identity/branding-guidelines) とメールコードのリンクを表示します。ログインとメールコードの送信は Access が担当します。プロジェクト一覧の URL は `/projects` です。
+Studio の入口では [Google の公式ロゴ](https://developers.google.com/identity/branding-guidelines) とメールコードのリンクを表示します。ログインとメールコードの送信は Access が担当します。ログイン済みのプロジェクト一覧は `/projects` をブックマークできます。
+
+以下を Preview で実施し、受入が済んだら本番に同じ手順で適用します。
 
 1. Worker を配備し、既存の Access からサインインして `/projects` を開けることを確認します。
 2. Studio のホストで `/sign-in/google` と `/sign-in/email` を別々の Access アプリにします。Google 側はアカウント選択を設定済みの Google OIDC だけを許可し、Instant Auth を使います。メール側は One-time PIN だけを許可します。両方のアプリで Cookie Path Attribute を有効にし、既存の Studio の利用条件に対応するポリシーを割り当てます。 [Cloudflare の Cookie 設定](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/#cookie-path-attribute)
 3. Studio 本体の Access アプリの public destination に `{ "behavior": "public", "path_pattern": "/" }` を追加します。`/` にだけ適用し、`/projects`、`/api/session`、招待、アセットへの未認証リクエストが遮断されることを確認します。 [Cloudflare Access アプリの設定](https://developers.cloudflare.com/api/resources/zero_trust/subresources/access/subresources/applications/methods/get/)
-4. Preview の Chrome で、Google のボタンから個人 Gmail を選び `/projects` を開きます。ログアウト直後に別アカウントを選べること、メールコードから `/projects` を開けること、どちらも従来のプロジェクトと役割に対応することを確かめます。Studio 本体の未認証ログイン画面の確認には `STUDIO_LOGIN_PATH=/projects node scripts/check-studio-google-login.mjs` を使います。
+4. `STUDIO_LOGIN_PATH=/sign-in/google node scripts/check-studio-google-login.mjs` で Google の認証リクエストを確認します。Studio 本体の Access 画面の確認には `STUDIO_LOGIN_PATH=/projects` を使います。
+5. Chrome で Google のボタンから個人 Gmail を選び `/projects` を開きます。ログアウト直後とセッション切れからのアカウント選択、メールコードでのログイン、どちらも従来のプロジェクトと役割に対応することを確かめます。既存の Studio セッションとメールログインのセッションがある状態からも、入口を開いてリダイレクトのループが起きないことを確認します。
 
-切り戻す場合は、まず `/` の public override を削除すると従来の Access ログイン画面に戻ります。
+切り戻す場合は、`/` の public override を削除すると従来の Access ログイン画面に戻ります。Worker も `/projects` の導入前に戻す場合は、一覧を `/` で開きます。
 
 ## 招待メール
 

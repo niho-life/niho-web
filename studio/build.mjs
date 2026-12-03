@@ -64,7 +64,9 @@ await Promise.all([
       readFile(join(studioDirectory, "public", "sign-in.html"), "utf8"),
       readFile(join(studioDirectory, "public", "google-logo.png"))
     ]);
-    await writeFile(join(publicOutput, "sign-in.html"), html.replace("__GOOGLE_LOGO_PNG__", googleLogo.toString("base64")));
+    const logoPlaceholder = "__GOOGLE_LOGO_PNG__";
+    if (!html.includes(logoPlaceholder)) throw new Error("Studio sign-in HTML is missing the Google logo placeholder");
+    await writeFile(join(publicOutput, "sign-in.html"), html.replace(logoPlaceholder, googleLogo.toString("base64")));
   })(),
   ...["favicon.svg", "studio-logo.svg"].map((name) =>
     copyFile(join(studioDirectory, "public", name), join(publicOutput, "assets", name))),

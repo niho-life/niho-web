@@ -22,6 +22,13 @@ function* links(node) {
   for (const child of node.childNodes ?? []) yield* links(child);
 }
 
+function googleAuthorization(url, callback) {
+  if (url?.origin !== GOOGLE_ORIGIN || url.username || url.password || url.hash || !GOOGLE_AUTH_PATHS.has(url.pathname)) return null;
+  const params = url.searchParams;
+  return params.get("redirect_uri") === callback && params.get("response_type") === "code"
+    && params.get("client_id") && params.get("state") ? params : null;
+}
+
 export async function checkStudioGoogleLogin({
   studioOrigin,
   accessIssuer,
@@ -31,34 +38,40 @@ export async function checkStudioGoogleLogin({
   const studio = httpsOrigin(studioOrigin, "STUDIO_ORIGIN");
   const issuer = httpsOrigin(accessIssuer, "STUDIO_ACCESS_ISSUER");
   if (studio.origin === issuer.origin) throw new LoginCheckError("Studio と Access に別の origin を指定してください。");
-  if (loginPath !== "/" && loginPath !== "/projects") {
-    throw new LoginCheckError("STUDIO_LOGIN_PATH に / または /projects を指定してください。");
+  if (!["/", "/projects", "/sign-in/google"].includes(loginPath)) {
+    throw new LoginCheckError("STUDIO_LOGIN_PATH に /、/projects、/sign-in/google のいずれかを指定してください。");
   }
 
   const options = { redirect: "manual", signal: AbortSignal.timeout(10_000) };
+  const callback = new URL("/cdn-cgi/access/callback", issuer).href;
   const edge = await fetchLogin(new URL(loginPath, studio).href, options);
   const location = edge.headers.get("location");
   await edge.body?.cancel();
   const entry = location ? URL.parse(location, studio) : null;
-  if (edge.status !== 302 || entry?.origin !== issuer.origin || entry.username || entry.password || entry.hash
-    || entry.pathname !== `/cdn-cgi/access/login/${studio.hostname}`) {
-    throw new LoginCheckError("Studio から指定の Access ログイン画面への遷移を確認できませんでした。");
+  let googleOptions;
+  if (loginPath === "/sign-in/google" && edge.status === 302 && entry?.origin === GOOGLE_ORIGIN) {
+    googleOptions = [googleAuthorization(entry, callback)];
+  } else {
+    if (edge.status !== 302 || entry?.origin !== issuer.origin || entry.username || entry.password || entry.hash
+      || entry.pathname !== `/cdn-cgi/access/login/${studio.hostname}`) {
+      throw new LoginCheckError("Studio から指定の Access ログイン画面への遷移を確認できませんでした。");
+    }
+    const login = await fetchLogin(entry.href, options);
+    if (loginPath === "/sign-in/google" && login.status === 302) {
+      const next = login.headers.get("location");
+      await login.body?.cancel();
+      googleOptions = [next ? googleAuthorization(URL.parse(next, entry), callback) : null];
+    } else {
+      if (login.status !== 200 || !/^text\/html\b/i.test(login.headers.get("content-type") ?? "")) {
+        await login.body?.cancel();
+        throw new LoginCheckError("Access のログイン画面を取得できませんでした。");
+      }
+      googleOptions = [...links(parse(await login.text()))].map((href) => googleAuthorization(URL.parse(href, entry), callback));
+    }
   }
+  googleOptions = googleOptions.filter(Boolean);
 
-  const login = await fetchLogin(entry.href, options);
-  if (login.status !== 200 || !/^text\/html\b/i.test(login.headers.get("content-type") ?? "")) {
-    await login.body?.cancel();
-    throw new LoginCheckError("Access のログイン画面を取得できませんでした。");
-  }
-
-  const callback = new URL("/cdn-cgi/access/callback", issuer).href;
-  const googleOptions = [...links(parse(await login.text()))]
-    .map((href) => URL.parse(href, entry))
-    .filter((url) => url?.origin === GOOGLE_ORIGIN && !url.username && !url.password && !url.hash && GOOGLE_AUTH_PATHS.has(url.pathname))
-    .map((url) => url.searchParams)
-    .filter((params) => params.get("redirect_uri") === callback && params.get("response_type") === "code"
-      && params.get("client_id") && params.get("state"));
-  if (googleOptions.length === 0) throw new LoginCheckError("Access の画面に Google のログインボタンがありません。");
+  if (googleOptions.length === 0) throw new LoginCheckError("Access の Google ログインを確認できませんでした。");
 
   const accountChoices = googleOptions.filter((params) => {
     const prompts = params.getAll("prompt");
