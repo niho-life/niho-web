@@ -73,6 +73,7 @@ function compareNodes(changes: DocumentChange[], before: Owned, after: Owned): v
     if (!same(before.icon, after.icon)) changes.push({ path: `${label} のアイコン`, before: show(before.icon), after: show(after.icon) });
     if (!same(before.formCompletionPageId, after.formCompletionPageId)) changes.push({ path: `${label} の送信完了ページ`, before: show(before.formCompletionPageId), after: show(after.formCompletionPageId) });
     if (!same(before.interaction, after.interaction)) changes.push({ path: `${label} の動作設定`, before: show(before.interaction), after: show(after.interaction) });
+    if (!same(before.itemList, after.itemList)) changes.push({ path: `${label} の静的リストデータ`, before: show(before.itemList), after: show(after.itemList) });
     if (!same(before.embed?.source, after.embed?.source)) changes.push({ path: `${label} の埋め込み${before.embed?.provider === "blank" || after.embed?.provider === "blank" ? " key" : " URL"}`, before: show(before.embed?.source), after: show(after.embed?.source) });
     if (!same(before.embed?.title, after.embed?.title)) changes.push({ path: `${label} の埋め込みタイトル`, before: show(before.embed?.title), after: show(after.embed?.title) });
   } else if (before.type === "component" && after.type === "component") {
@@ -158,7 +159,7 @@ export function diffDocuments(before: PageDocument, after: PageDocument, options
 export type EditorRevisionKind = "draft" | "autosave" | "snapshot" | "publish" | "rollback";
 export type EditorRevisionOperationType = "text" | "attribute" | "booleanAttribute" | "formChoices" | "formCompletionPage" | "icon" | "tag" | "prop"
   | "style" | "resize" | "styles" | "styleRange" | "token" | "tokenReplace" | "textStyle" | "nodeTextStyle" | "state" | "appear" | "motionPreset"
-  | "hidden" | "title" | "add" | "addMany" | "replaceChildren" | "image" | "video" | "embedSource" | "embedTitle" | "loopBox"
+  | "hidden" | "title" | "add" | "addMany" | "replaceChildren" | "itemList" | "image" | "video" | "embedSource" | "embedTitle" | "loopBox"
   | "background" | "replaceAsset" | "duplicate" | "remove" | "move" | "instanceProp" | "detach" | "slotStyle" | "richTextStyle" | "restore" | "meta";
 /** 値を含めず、操作種別と対象だけを表示する版履歴の要約。 */
 export type EditorRevisionOperationSummary = {
@@ -175,7 +176,7 @@ export type EditorRevisionEntry = {
 };
 export type EditorRevisionPage = { entries: readonly EditorRevisionEntry[]; next?: string };
 const revisionKinds: readonly string[] = ["draft", "autosave", "snapshot", "publish", "rollback"];
-const revisionOperationTypes: readonly string[] = ["text", "attribute", "booleanAttribute", "formChoices", "formCompletionPage", "icon", "tag", "prop", "style", "resize", "styles", "styleRange", "token", "tokenReplace", "textStyle", "nodeTextStyle", "state", "appear", "motionPreset", "hidden", "title", "add", "addMany", "replaceChildren", "image", "video", "embedSource", "embedTitle", "loopBox", "background", "replaceAsset", "duplicate", "remove", "move", "instanceProp", "detach", "slotStyle", "richTextStyle", "restore", "meta"];
+const revisionOperationTypes: readonly string[] = ["text", "attribute", "booleanAttribute", "formChoices", "formCompletionPage", "icon", "tag", "prop", "style", "resize", "styles", "styleRange", "token", "tokenReplace", "textStyle", "nodeTextStyle", "state", "appear", "motionPreset", "hidden", "title", "add", "addMany", "replaceChildren", "itemList", "image", "video", "embedSource", "embedTitle", "loopBox", "background", "replaceAsset", "duplicate", "remove", "move", "instanceProp", "detach", "slotStyle", "richTextStyle", "restore", "meta"];
 const control = /[\u0000-\u001f\u007f]/u;
 const plain = (value: unknown, max: number, min = 0): value is string => typeof value === "string" && value.length >= min && value.length <= max && !control.test(value);
 const displayName = (value: unknown): value is string => plain(value, 120) && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(value);

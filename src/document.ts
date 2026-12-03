@@ -8,6 +8,7 @@ import { DocumentValidationError, fail, identifier, isSafePublicLink, isSafePubl
 import { isIconName } from "./icons.js";
 import { parseEmbedDescriptor } from "./embeds.js";
 import { parseCarouselBinding } from "./carousel.js";
+import { parseItemList, projectItemLists } from "./item-list.js";
 
 const tags = new Set("div section article header footer main nav aside h1 h2 h3 h4 h5 h6 p span a img picture source video ul ol li dl dt dd strong em b i small blockquote figure figcaption br hr time details summary form label input textarea select option button fieldset legend".split(" "));
 const voidTags = new Set(["img", "source", "br", "hr", "input"]);
@@ -175,7 +176,7 @@ export type NodeContext = {
   readonly htmlIds: Set<string>;
   readonly formLabels: Map<string, string>;
   readonly formControls: { id?: string; accessibleName?: string; path: string }[];
-  readonly usage: { nodes: number; text: number };
+  readonly usage: { nodes: number; text: number; itemLists?: true };
 };
 /** @internal form control と label の文書全体参照を検査する。 */
 export function validateFormReferences(context: NodeContext): void {
@@ -273,7 +274,7 @@ export function parseNode(raw: unknown, at: string, context: NodeContext, depth 
   }
   if (node.type === "instance" && !context.components) fail(at, "component instance requires a component library");
   if (node.type !== "element" && node.type !== "component" && node.type !== "instance") fail(`${at}.type`, "unknown node type");
-  keys(node, node.type === "element" ? ["type", "id", "name", "tag", "formCompletionPageId", "asset", "icon", "embed", "interaction", "attrs", "style", "children"] : node.type === "component" ? ["type", "id", "name", "block", "props", "style", "slots"] : ["type", "id", "name", "component", "props", "style"], at);
+  keys(node, node.type === "element" ? ["type", "id", "name", "tag", "formCompletionPageId", "asset", "icon", "embed", "interaction", "itemList", "attrs", "style", "children"] : node.type === "component" ? ["type", "id", "name", "block", "props", "style", "slots"] : ["type", "id", "name", "component", "props", "style"], at);
   const name = node.name === undefined ? {} : { name: parsePageNodeName(node.name, `${at}.name`) };
   const id = identifier(node.id, `${at}.id`);
   if (ids.has(id)) fail(`${at}.id`, "duplicate node ID");
@@ -410,7 +411,14 @@ export function parseNode(raw: unknown, at: string, context: NodeContext, depth 
         video.attrs?.controls === false || button.attrs?.type !== "button" || button.children.length !== 1 || button.children[0]?.type !== "text") fail(`${at}.children`, "video-toggle requires one controlled video followed by one text button");
   }
   if (interaction.interaction?.type === "loop-box" && !children.length) fail(`${at}.children`, "loop-box requires content");
-  return context.copy === false ? node as unknown as PageNode : { type: "element", id, ...name, tag, ...formCompletion, ...asset, ...icon, ...embed, ...interaction, ...attrs, ...style, children };
+  let itemList = {};
+  if (node.itemList !== undefined) {
+    if (tag !== "ul" && tag !== "ol") fail(`${at}.itemList`, "static list requires ul or ol");
+    if (children.length !== 1 || children[0]?.type !== "element" || children[0].tag !== "li") fail(`${at}.children`, "static list requires one li template");
+    itemList = { itemList: parseItemList(node.itemList, `${at}.itemList`, children[0]) };
+    context.usage.itemLists = true;
+  }
+  return context.copy === false ? node as unknown as PageNode : { type: "element", id, ...name, tag, ...formCompletion, ...asset, ...icon, ...embed, ...interaction, ...itemList, ...attrs, ...style, children };
 }
 
 export type PageParseOptions = {
@@ -450,6 +458,7 @@ function parsePageDocumentInternal(input: unknown, blocks: BlockContracts, optio
     ? { schemaVersion: 1, siteId, pageId, locale, revision: source.revision, title, ...(Object.keys(meta).length ? { meta } : {}), tokens, ...(textStyles ? { textStyles } : {}), body: parsedBody }
     : { ...source, meta, tokens, ...(textStyles ? { textStyles } : {}), body: parsedBody } as PageDocument;
   validateFormReferences(context);
+  if (context.usage.itemLists) projectItemLists(document);
   if (library && instancesOf(document.body).length) {
     try {
       const expanded = expandDocument(resolvePageStyles(document, options.siteStyles), library).document;

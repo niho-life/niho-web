@@ -6,7 +6,7 @@ import { type EditorBlockRegistry, type EditorLock, type EditorPage, type Editor
 import { findPathConflict, validatePagePath } from "./pages.js";
 import { indexedNodes, indexedNodesById, nodeAt, siblingsAt, walkNodes, type NodePath } from "./node-tree.js";
 import { normalizeNodeFragment } from "./editor-fragment.js";
-import type { Appear, AssetReference, BlockContract, ComponentLibrary, ComponentNode, DesignToken, ElementNode, HiddenRange, IconName, InstanceNode, NodeStyle, PageDocument, RichTextStylePart, PageMeta, PageNode, PublicPropValue, StateName, StateProperty, StyleDeclarations, StyleProperty, StyleValue, TextStyle } from "./types.js";
+import type { Appear, AssetReference, BlockContract, ComponentLibrary, ComponentNode, DesignToken, ElementNode, HiddenRange, IconName, InstanceNode, ItemList, NodeStyle, PageDocument, RichTextStylePart, PageMeta, PageNode, PublicPropValue, StateName, StateProperty, StyleDeclarations, StyleProperty, StyleValue, TextStyle } from "./types.js";
 import { parseStyle, parseTextStyles, parseTokens, richTextStyleParts, richTextStyleTags, stateNames, textStyleProperties } from "./style-values.js";
 import { assertMotionStylePatch, sameMotionValue, type MotionStylePatch } from "./builder.js";
 import { fail, identifier, isSafeHttpsOrigin, isSafePublicUrl, keys, line, record } from "./validation-utils.js";
@@ -85,6 +85,8 @@ export type EditorOperation =
   | { type: "add"; parentId: string | null; node: PageNode; index?: number; anchor?: NodePositionAnchor }
   | { type: "addMany"; parentId: string | null; nodes: readonly PageNode[]; index?: number; anchor?: NodePositionAnchor }
   | { type: "replaceChildren"; path: NodePath; children: PageNode[] }
+  /** Replace one canonical static list payload atomically. */
+  | { type: "itemList"; path: NodePath; value: ItemList }
   | { type: "image"; path: NodePath; source: { asset: AssetReference } | { src: string; srcset?: string }; alt?: string }
   | { type: "video"; path: NodePath; source: { asset: AssetReference } | { src: string } }
   /** provider は挿入時に固定。標準 provider は canonical URL、blank はホスト承認済み key へ更新する。 */
@@ -161,7 +163,7 @@ export function effectiveLocks(document: PageDocument, locks: readonly EditorLoc
 }
 const canonicalNodeKeys: Readonly<Record<PageNode["type"], readonly string[]>> = {
   text: ["type", "text"],
-  element: ["type", "id", "name", "tag", "formCompletionPageId", "asset", "icon", "embed", "interaction", "attrs", "style", "children"],
+  element: ["type", "id", "name", "tag", "formCompletionPageId", "asset", "icon", "embed", "interaction", "itemList", "attrs", "style", "children"],
   component: ["type", "id", "name", "block", "props", "style", "slots"],
   instance: ["type", "id", "name", "component", "props", "style"],
 };
@@ -453,6 +455,10 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
     const target = nodeAt(document, operation.path);
     if (target.type === "element" && JSON.stringify(target.children) === JSON.stringify(operation.children)) return document;
   }
+  if (operation.type === "itemList") {
+    const target = nodeAt(document, operation.path);
+    if (target.type === "element" && JSON.stringify(target.itemList) === JSON.stringify(operation.value)) return document;
+  }
   const base = validateDocument ? resolvePageStylesForEditor(document, siteStyles) : document;
   const draft = createCopyOnWrite(base), allLocks = effectiveLocks(document, locks, blocks);
   const parentChildren = (path: NodePath): PageNode[] => siblingsAt(draft, path);
@@ -500,6 +506,10 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
     for (const { node } of walkNodes(draft)) {
       if (node.type === "text") continue;
       if (node.type === "element" && node.asset && same(node.asset)) { node.asset = cloneEditorValue(to); count++; }
+      if (node.type === "element" && node.itemList) for (const row of node.itemList.rows) for (const field of node.itemList.fields) {
+        const value = row.values[field.id];
+        if (field.kind === "image" && value && typeof value === "object" && "asset" in value && same(value.asset)) { row.values[field.id] = { asset: cloneEditorValue(to), alt: value.alt }; count++; }
+      }
       for (const declarations of [node.style?.base, ...(node.style?.responsive ?? []).map((entry) => entry.declarations)]) {
         if (declarations?.backgroundImage && declarations.backgroundImage !== "none" && same(declarations.backgroundImage.asset)) { declarations.backgroundImage = { asset: cloneEditorValue(to) }; count++; }
       }
@@ -571,6 +581,9 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
     } else if (operation.type === "replaceChildren") {
       if (node.type !== "element") throw new Error("文字を編集できる要素を選択してください。");
       node.children = cloneEditorValue(operation.children);
+    } else if (operation.type === "itemList") {
+      if (node.type !== "element" || (node.tag !== "ul" && node.tag !== "ol") || !node.itemList) throw new Error("静的リストを選択してください。");
+      node.itemList = cloneEditorValue(operation.value);
     } else if (operation.type === "tag") {
       if (node.type !== "element" || !["p", "h1", "h2", "h3", "h4", "h5", "h6"].includes(node.tag)) throw new Error("見出し・段落を選択してください。");
       node.tag = operation.value;
@@ -764,6 +777,10 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
       if (operation.asset === undefined) delete declarations.backgroundImage; else declarations.backgroundImage = { asset: cloneEditorValue(operation.asset) };
       pruneResponsive(node);
     } else if (operation.type === "remove") {
+      const removedIds = new Set(walkNodes({ ...draft, body: [node] }).flatMap(({ node }) => node.type === "text" ? [] : [node.id]));
+      for (const { node: owner } of walkNodes(draft)) if (owner.type === "element" && owner.itemList) {
+        owner.itemList.fields = owner.itemList.fields.map((field) => field.binding && removedIds.has(field.binding) ? (() => { const { binding: _binding, ...rest } = field; return rest; })() : field);
+      }
       const siblings = parentChildren(operation.path), index = operation.path.at(-1)!;
       const pair = formFieldPairIndex(siblings, node, index);
       for (const at of [index, pair].filter((at) => at >= 0).sort((left, right) => right - left)) siblings.splice(at, 1);

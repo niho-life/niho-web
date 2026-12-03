@@ -1,0 +1,189 @@
+import type { ElementNode, ItemList, ItemListField, ItemListImageValue, ItemListValue, PageDocument, PageNode } from "./types.js";
+import { fail, identifier, isSafePublicLink, keys, line, parseAssetReference, publicImageUrl, record, string } from "./validation-utils.js";
+
+export const ITEM_LIST_LIMITS = Object.freeze({ fields: 20, rows: 100, labelLength: 80, textLength: 100000, altLength: 1000 });
+const textTargets = new Set(["div", "section", "article", "header", "footer", "main", "nav", "aside", "h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "a", "li", "dt", "dd", "strong", "em", "b", "i", "small", "blockquote", "figcaption", "time"]);
+
+function imageValue(value: unknown, path: string): ItemListImageValue {
+  const source = record(value, path);
+  if (Object.hasOwn(source, "asset")) {
+    keys(source, ["asset", "alt"], path);
+    return { asset: parseAssetReference(source.asset, `${path}.asset`), alt: string(source.alt, `${path}.alt`, ITEM_LIST_LIMITS.altLength) };
+  }
+  keys(source, ["src", "alt"], path);
+  return { src: publicImageUrl(source.src, `${path}.src`), alt: string(source.alt, `${path}.alt`, ITEM_LIST_LIMITS.altLength) };
+}
+
+function valueFor(kind: ItemListField["kind"], value: unknown, path: string): ItemListValue {
+  if (value === null) return null;
+  if (kind === "image") return imageValue(value, path);
+  const result = string(value, path, kind === "text" ? ITEM_LIST_LIMITS.textLength : 2048);
+  if (kind === "link" && !isSafePublicLink(result)) fail(path, "unsafe URL");
+  return result;
+}
+
+function templateElements(template: ElementNode, path: string): Map<string, ElementNode> {
+  const result = new Map<string, ElementNode>(), pending: { node: PageNode; path: string }[] = [{ node: template, path }];
+  while (pending.length) {
+    const current = pending.pop()!;
+    if (current.node.type !== "element") fail(current.path, "static list template supports ordinary elements only");
+    const node = current.node;
+    if (node.tag === "form" || ["input", "textarea", "select", "option", "button", "fieldset", "legend", "label"].includes(node.tag)) fail(current.path, "forms are not supported in a static list template");
+    if (node !== template && (node.tag === "ul" || node.tag === "ol") || node.itemList) fail(current.path, "nested lists are not supported in a static list template");
+    if (node.interaction || node.embed || node.icon) fail(current.path, "interactive repeated content is not supported");
+    if (node.attrs?.id !== undefined || node.attrs?.htmlFor !== undefined || node.attrs?.["aria-labelledby"] !== undefined || node.attrs?.["aria-describedby"] !== undefined) fail(current.path, "HTML ID references are not supported in a static list template");
+    result.set(node.id, node);
+    node.children.forEach((child, index) => {
+      if (child.type === "component" || child.type === "instance") fail(`${current.path}.children[${index}]`, "components are not supported in a static list template");
+      if (child.type === "element") pending.push({ node: child, path: `${current.path}.children[${index}]` });
+    });
+  }
+  return result;
+}
+
+/** Parse the shared wire/storage payload. When template is supplied, bindings are checked against it. */
+export function parseItemList(input: unknown, path: string, template?: ElementNode): ItemList {
+  const source = record(input, path);
+  keys(source, ["fields", "rows"], path);
+  if (!Array.isArray(source.fields) || source.fields.length < 1 || source.fields.length > ITEM_LIST_LIMITS.fields) fail(`${path}.fields`, "static list requires 1-20 fields");
+  if (!Array.isArray(source.rows) || source.rows.length > ITEM_LIST_LIMITS.rows) fail(`${path}.rows`, "static list supports at most 100 rows");
+  const targets = template ? templateElements(template, path.replace(/\.itemList$/u, ".children[0]")) : undefined;
+  const fieldIds = new Set<string>(), bindings = new Set<string>();
+  const fields = source.fields.map((raw, index): ItemListField => {
+    const at = `${path}.fields[${index}]`, field = record(raw, at);
+    keys(field, ["id", "label", "kind", "binding"], at);
+    const id = identifier(field.id, `${at}.id`);
+    if (fieldIds.has(id)) fail(`${at}.id`, "duplicate static list field ID");
+    fieldIds.add(id);
+    if (field.kind !== "text" && field.kind !== "image" && field.kind !== "link") fail(`${at}.kind`, "unsupported static list field kind");
+    const binding = field.binding === undefined ? undefined : identifier(field.binding, `${at}.binding`);
+    if (binding !== undefined) {
+      const key = `${field.kind}:${binding}`;
+      if (bindings.has(key)) fail(`${at}.binding`, "duplicate static list binding");
+      bindings.add(key);
+      const target = targets?.get(binding);
+      if (targets && !target) fail(`${at}.binding`, "static list binding is outside its template");
+      if (target && (field.kind === "image" ? target.tag !== "img" : field.kind === "link" ? target.tag !== "a" : !textTargets.has(target.tag) || !!target.icon || !!target.embed)) fail(`${at}.binding`, "static list binding does not fit its field kind");
+    }
+    return { id, label: line(field.label, `${at}.label`, ITEM_LIST_LIMITS.labelLength), kind: field.kind, ...(binding === undefined ? {} : { binding }) };
+  });
+  const rowIds = new Set<string>();
+  const rows = source.rows.map((raw, index) => {
+    const at = `${path}.rows[${index}]`, row = record(raw, at);
+    keys(row, ["id", "values"], at);
+    const id = identifier(row.id, `${at}.id`);
+    if (rowIds.has(id)) fail(`${at}.id`, "duplicate static list row ID");
+    rowIds.add(id);
+    const values = record(row.values, `${at}.values`);
+    keys(values, fields.map((field) => field.id), `${at}.values`);
+    if (Object.keys(values).length !== fields.length) fail(`${at}.values`, "static list row must contain every field");
+    return { id, values: Object.fromEntries(fields.map((field) => [field.id, valueFor(field.kind, values[field.id], `${at}.values.${field.id}`)])) };
+  });
+  return { fields, rows };
+}
+
+export type ItemListOrigin = { listId: string; rowId: string; templateNodeId: string };
+export type ItemListProjection = { document: PageDocument; origins: ReadonlyMap<string, ItemListOrigin> };
+
+function hasItemList(nodes: readonly PageNode[]): boolean {
+  for (const node of nodes) if (node.type === "element" && (node.itemList || hasItemList(node.children))) return true;
+  return false;
+}
+
+function projectedId(listId: string, rowId: string, templateId: string): string {
+  let hash = 14695981039346656037n;
+  const identity = `${listId}\u0000${rowId}\u0000${templateId}`;
+  for (let index = 0; index < identity.length; index++) {
+    hash ^= BigInt(identity.charCodeAt(index));
+    hash = BigInt.asUintN(64, hash * 1099511628211n);
+  }
+  return `il_${hash.toString(36)}`;
+}
+
+function elements(root: ElementNode): Map<string, ElementNode> {
+  const result = new Map<string, ElementNode>(), pending = [root];
+  while (pending.length) { const node = pending.pop()!; result.set(node.id, node); for (const child of node.children) if (child.type === "element") pending.push(child); }
+  return result;
+}
+
+function applyValues(root: ElementNode, list: ItemList, row: ItemList["rows"][number]): void {
+  const targets = elements(root);
+  const missingImages = new Set<string>();
+  for (const field of list.fields) {
+    if (!field.binding) continue;
+    const target = targets.get(field.binding);
+    if (!target) continue;
+    const value = row.values[field.id] ?? null;
+    if (field.kind === "text") {
+      const lines = typeof value === "string" ? value.split(/\r\n?|\n/u) : [""];
+      if (lines.length > 2500) fail("$.body", "too many expanded nodes");
+      target.children = lines.flatMap((text, index): PageNode[] => index === 0 ? [{ type: "text", text }] : [
+        { type: "element", id: `${target.id}\u0000line${index}`, tag: "br", children: [] }, { type: "text", text }
+      ]);
+    }
+    else if (field.kind === "link") {
+      target.attrs ??= {};
+      if (typeof value === "string" && value) target.attrs.href = value; else delete target.attrs.href;
+      if (!Object.keys(target.attrs).length) delete target.attrs;
+    } else {
+      target.attrs ??= {};
+      delete target.attrs.srcSet;
+      if (value && typeof value === "object" && "asset" in value) { target.asset = { ...value.asset }; delete target.attrs.src; target.attrs.alt = value.alt; }
+      else if (value && typeof value === "object" && "src" in value) { delete target.asset; target.attrs.src = value.src; target.attrs.alt = value.alt; }
+      else missingImages.add(target.id);
+    }
+  }
+  if (missingImages.size) {
+    const keep = (node: PageNode): boolean => {
+      if (node.type !== "element") return true;
+      if (missingImages.has(node.id)) return false;
+      node.children = node.children.filter(keep);
+      return node.tag !== "picture" || node.children.at(-1)?.type === "element" && (node.children.at(-1) as ElementNode).tag === "img";
+    };
+    root.children = root.children.filter(keep);
+  }
+}
+
+/** Expand canonical list templates into ordinary render nodes and remove all itemList metadata. */
+export function projectItemLists(document: PageDocument): ItemListProjection {
+  const origins = new Map<string, ItemListOrigin>(), used = new Set<string>();
+  // Most pages do not contain a static list. Preserve their document identity and
+  // avoid cloning the entire tree on every editor/render pass.
+  if (!hasItemList(document.body)) return { document, origins };
+  let nodeCount = 0, textLength = 0;
+  const spend = (node: PageNode): void => {
+    if (++nodeCount > 5000) fail("$.body", "too many expanded nodes");
+    if (node.type === "text" && (textLength += node.text.length) > 1000000) fail("$.body", "too much expanded text");
+  };
+  const collectOutside = (nodes: readonly PageNode[]): void => {
+    for (const node of nodes) {
+      spend(node);
+      if (node.type === "text") continue;
+      used.add(node.id);
+      if (node.type === "element" && !node.itemList) collectOutside(node.children);
+    }
+  };
+  collectOutside(document.body);
+  const visit = (nodes: readonly PageNode[]): PageNode[] => nodes.map((source): PageNode => {
+    if (source.type !== "element") return source;
+    const { itemList, children: templateChildren, ...ordinary } = source;
+    if (!itemList) return { ...ordinary, children: visit(templateChildren) };
+    const template = templateChildren[0] as ElementNode;
+    const children = itemList.rows.map((row) => {
+      const clone = structuredClone(template);
+      applyValues(clone, itemList, row);
+      const rename = (node: PageNode): void => {
+        spend(node);
+        if (node.type !== "element") return;
+        const templateNodeId = node.id, id = projectedId(source.id, row.id, templateNodeId);
+        if (used.has(id)) fail("$.body", "static list generated duplicate node ID");
+        used.add(id); node.id = id;
+        if (!templateNodeId.includes("\u0000")) origins.set(id, { listId: source.id, rowId: row.id, templateNodeId });
+        node.children.forEach(rename);
+      };
+      rename(clone); return clone;
+    });
+    return { ...ordinary, children };
+  });
+  return { document: { ...document, body: visit(document.body) }, origins };
+}

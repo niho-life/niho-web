@@ -81,6 +81,7 @@ function expandInstance(instance: InstanceNode, id: string, chain: readonly stri
     node.id = resolved;
     if (node.type === "element") {
       if (node.interaction?.type === "carousel") node.interaction.binding = remapCarouselBinding(node.interaction.binding, (childId) => `${id}--${childId}`);
+      if (node.itemList) node.itemList.fields = node.itemList.fields.map((field) => field.binding ? { ...field, binding: `${id}--${field.binding}` } : field);
       node.children = node.children.map((child, index) => visit(child, `${at}.children[${index}]`));
     }
     return node;

@@ -197,7 +197,26 @@ export const partInsertionPresets: readonly InsertionPreset[] = [
     styled(id, "h2", [{ type: "text", text: "伝えたいことを見出しに" }], { base: { fontSize: 32, lineHeight: 1.25 } }),
     styled(id, "p", [{ type: "text", text: "見出しを補足する説明文を入力します。" }], { base: { lineHeight: 1.7, color: "#555555" } })
   ], column(8)) },
-  { id: "part-list", label: "リスト", description: "編集可能な3項目のリスト", group: "コンテンツ", category: "parts", glyph: "☷", create: ({ id }) => styled(id, "ul", ["リスト項目 1", "リスト項目 2", "リスト項目 3"].map((value) => styled(id, "li", [{ type: "text", text: value }], { base: { padding: "6px 0" } })), { base: { display: "flex", flexDirection: "column", gap: 4, paddingLeft: 24 } }) }
+  { id: "part-list", label: "リスト", description: "編集可能な3項目のリスト", group: "コンテンツ", category: "parts", glyph: "☷", create: ({ id }) => styled(id, "ul", ["リスト項目 1", "リスト項目 2", "リスト項目 3"].map((value) => styled(id, "li", [{ type: "text", text: value }], { base: { padding: "6px 0" } })), { base: { display: "flex", flexDirection: "column", gap: 4, paddingLeft: 24 } }) },
+  { id: "part-static-list", label: "静的リスト", description: "表のデータから同じデザインのカードを繰り返す", group: "コンテンツ", category: "parts", glyph: "▦", create: ({ id }) => {
+    const listId = id(), templateId = id(), cardId = id(), titleId = id(), descriptionId = id(), linkId = id();
+    const fields = [
+      { id: "title", label: "タイトル", kind: "text" as const, binding: titleId },
+      { id: "description", label: "説明", kind: "text" as const, binding: descriptionId },
+      { id: "link", label: "リンク先", kind: "link" as const, binding: linkId }
+    ];
+    return { type: "element", id: listId, tag: "ul", style: { base: { display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 20, padding: 0, listStyleType: "none" } },
+      itemList: { fields, rows: [
+        { id: "row-1", values: { title: "海辺の時間", description: "同じカードデザインで内容だけを管理できます。", link: "/" } },
+        { id: "row-2", values: { title: "山の景色", description: "行を増やすとカードも自動で増えます。", link: "/" } },
+        { id: "row-3", values: { title: "街の散歩", description: "並べ替えはデータ表から行えます。", link: "/" } }
+      ] }, children: [{ type: "element", id: templateId, tag: "li", children: [
+        { type: "element", id: cardId, tag: "article", style: { base: { display: "flex", flexDirection: "column", gap: 12, height: "100%", padding: 20, borderWidth: 1, borderStyle: "solid", borderColor: "#dedede", borderRadius: 12 } }, children: [
+          element(() => titleId, "h3", "カードのタイトル"), element(() => descriptionId, "p", "カードの説明"),
+          { type: "element", id: linkId, tag: "a", attrs: { href: "/" }, children: [{ type: "text", text: "詳しく見る" }] }
+        ] }
+      ] }] };
+  } }
 ];
 
 const featureCard = (id: BuilderIdFactory, title: string, body: string): ElementNode => styled(id, "article", [element(id, "h3", title), element(id, "p", body)], {

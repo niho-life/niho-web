@@ -39,7 +39,7 @@ export type ResolvedAsset = { src: string; width?: number; height?: number; vari
 export type ResolvedAssetMap = Readonly<Record<string, ResolvedAsset>>;
 /** ogImage = 文書の meta.ogImage（ソーシャルカバー）。ノードを持たない。 */
 export type AssetPlacement =
-  | { reference: AssetReference; nodeId: string; target: "image" | "video" | "background"; breakpoint: number | "base" }
+  | { reference: AssetReference; nodeId: string; target: "image" | "video" | "background" | "itemList"; breakpoint: number | "base" }
   | { reference: AssetReference; target: "ogImage" };
 
 export type AssetKind = "image" | "video" | "pdf" | "other";
@@ -177,6 +177,10 @@ export function collectAssetReferences(document: PageDocument): AssetPlacement[]
     for (const node of nodes) {
       if (node.type === "text") continue;
       if (node.type === "element" && node.asset) result.push({ reference: copy(node.asset), nodeId: node.id, target: node.tag === "video" ? "video" : "image", breakpoint: "base" });
+      if (node.type === "element" && node.itemList) for (const row of node.itemList.rows) for (const field of node.itemList.fields) {
+        const value = row.values[field.id];
+        if (field.kind === "image" && value && typeof value === "object" && "asset" in value) result.push({ reference: copy(value.asset), nodeId: node.id, target: "itemList", breakpoint: "base" });
+      }
       const base = node.style?.base?.backgroundImage;
       if (base && base !== "none") result.push({ reference: copy(base.asset), nodeId: node.id, target: "background", breakpoint: "base" });
       for (const entry of node.style?.responsive ?? []) {

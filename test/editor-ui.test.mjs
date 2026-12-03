@@ -113,6 +113,44 @@ async function pointer(target, type, clientY) {
   await settle();
 }
 
+test("Parts の静的リストを表で編集・並べ替えし、下書きへ保存できる", async () => {
+  const app = await setup();
+  try {
+    await click("追加");
+    await click("Parts");
+    const preset = document.querySelector('.e-preset-preview[data-preset="part-static-list"]')?.closest("button");
+    assert.ok(preset, "static-list preset");
+    await act(async () => preset.click()); await settle();
+    const listNode = canvasBody().querySelector('ul[data-nw-node]');
+    assert.ok(listNode, document.querySelector('[role="alert"]')?.textContent ?? canvasBody().innerHTML);
+    await clickCanvas(listNode.dataset.nwNode);
+
+    assert.equal(document.querySelector('.e-inspector-tabs [role="tab"][aria-selected="true"]')?.textContent, "データ");
+    assert.equal(document.querySelectorAll(".e-item-list-table tbody tr").length, 3);
+    const firstTitle = document.querySelector('textarea[aria-label="1行目 タイトル"]');
+    await change(firstTitle, "更新した海辺");
+    assert.match(canvasBody().textContent, /更新した海辺/u);
+
+    await click("1行目を下へ");
+    assert.equal(document.querySelector('textarea[aria-label="1行目 タイトル"]').value, "山の景色");
+    await click("行を追加");
+    assert.equal(document.querySelectorAll(".e-item-list-table tbody tr").length, 4);
+    await click("下書き保存");
+    const list = app.stored().body.at(-1);
+    assert.equal(list.itemList.rows.length, 4);
+    assert.equal(list.itemList.rows[1].values.title, "更新した海辺");
+
+    const projectedTitle = canvasBody().querySelector("ul > li h3[data-nw-node]");
+    assert.ok(projectedTitle);
+    await clickCanvas(projectedTitle.dataset.nwNode);
+    assert.equal(document.querySelector('.e-inspector-tabs [role="tab"][aria-selected="true"]')?.textContent, "データ");
+    assert.equal(document.querySelector('.e-item-list-table tbody tr[aria-current="true"] th')?.textContent, "1");
+    await clickCanvas(canvasBody().querySelector('ul[data-nw-node]').dataset.nwNode);
+    await click("共通デザインを編集");
+    assert.equal(document.querySelector('.e-inspector-tabs [role="tab"][aria-selected="true"]')?.textContent === "データ", false);
+  } finally { await app.cleanup(); }
+});
+
 
 test("canvas nodes use the short scope key for owner, selection and outline while the root keeps the full scope", async () => {
   const app = await setup();

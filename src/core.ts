@@ -14,6 +14,7 @@ export {
 } from "./components.js";
 export { DocumentValidationError, isSafeHttpsOrigin, isSafePublicLink, isSafePublicUrl } from "./validation-utils.js";
 export { eligibleFormCompletionPages, resolveFormCompletionPath, type FormCompletionPageCandidate } from "./form-completion.js";
+export { ITEM_LIST_LIMITS, parseItemList, projectItemLists, type ItemListOrigin, type ItemListProjection } from "./item-list.js";
 export {
   MOTION_BASE_PROPERTIES, assertMotionStylePatch, createInsertionNode, defineBuilder, layoutInsertionPresets, matchesMotionPreset, motionStylePatch, resolveBuilderDefinition, sameMotionValue, standardBuilderDefinition,
   type BuilderDefinition, type BuilderIdFactory, type InsertionBuildOptions, type InsertionContext, type InsertionPreset, type MotionBaseProperty,

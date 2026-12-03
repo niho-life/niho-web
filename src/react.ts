@@ -14,6 +14,7 @@ import { cssForValidatedSitePresentation, parseSitePresentation, presentationLay
 import { editorRendererToken, editorRendererTokenProp } from "./editor-renderer-token.js";
 import { iconGlyph } from "./icons.js";
 import { publicRenderText } from "./render-text.js";
+import { projectItemLists } from "./item-list.js";
 import { isTrustedNihoTravelEmbedSource, nihoTravelPreviewSource, normalizeEmbedSource, parseBlankEmbedRegistry, resolveBlankEmbed, type BlankEmbedRegistry } from "./embeds.js";
 
 export type BlockDefinition = BlockContract & {
@@ -161,7 +162,8 @@ export function PageRenderer(props: PageRendererProps): ReactElement {
 
 /** useEffect を使わず、Next.js の初期 HTML と静的 SSR の両方で本文を返す。 */
 function PageRendererCore({ document: input, blocks = emptyBlocks, assets: assetInput, missingAssets = "omit", siteStyles, overlayBindings = emptyOverlayBindings, hostViews = emptyHostViews, hostViewBinding, hostViewMode = "prefer", externalFramePolicy, blankEmbeds: blankEmbedInput, canvas, links, imageHints }: PageRendererProps, trusted: boolean): ReactElement {
-  const document = trusted ? input as PageDocument : resolvePageStyles(parsePageDocument(input, blocks, siteStyles ? { siteStyles } : {}), siteStyles);
+  const canonical = trusted ? input as PageDocument : resolvePageStyles(parsePageDocument(input, blocks, siteStyles ? { siteStyles } : {}), siteStyles);
+  const document = useMemo(() => projectItemLists(canonical).document, [canonical]);
   const blankEmbeds = useMemo(() => blankEmbedInput === undefined ? undefined : parseBlankEmbedRegistry(blankEmbedInput), [blankEmbedInput]);
   const assets = useMemo(() => assetInput === undefined ? emptyAssets : parseResolvedAssets(assetInput), [assetInput]);
   const carousels = useMemo(() => nativeCarousels(document.body), [document.body]);

@@ -12,7 +12,7 @@ import type { ComponentNode, ElementNode, InstanceNode, PageDocument, PageNode, 
 
 type Values = Partial<Record<StyleProperty, StyleValue | undefined>>;
 /** wide: 選んだ段から上の幅すべて（mobile first の通常の指定）。only: 次の段の手前まで。 */
-export type InspectorTab = "text" | "image" | "box" | "transform" | "settings";
+export type InspectorTab = "text" | "image" | "box" | "transform" | "settings" | "data";
 export type StyleInspectorProps = {
   document: PageDocument;
   /** 「外観」の背景色の直後に差し込むホスト側の欄（素材の背景画像など）。 */

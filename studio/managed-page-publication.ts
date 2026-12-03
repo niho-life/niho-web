@@ -5,6 +5,7 @@ import { pageScope } from "../src/css.js";
 import { managedOrganizationJsonLd, managedVerificationTags, type ManagedLocalBusinessSeo, type ManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
 import type { SiteStyles } from "../src/site-styles.js";
 import { composeSiteFrame } from "../src/site-frame.js";
+import { projectItemLists } from "../src/item-list.js";
 import { renderPageHead, resolvePageMetadata, validatePagePath, type PageMetadata } from "../src/pages.js";
 import type { CmsPublicAsset, CmsReleaseSnapshot } from "../src/cms-v2.js";
 import { cmsDetailArticle, cmsRichTextContainerIds, matchesCmsPageDetailItem, resolveCmsPageBindings, type CmsDetailArticle, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
@@ -305,7 +306,8 @@ export async function renderManagedPage(input: {
   /** 選択内容プレビューだけ。検証済み文書のサイト内移動と素材 URL を候補配信先へ写す。 */
   readonly previewUrls?: ManagedPreviewUrlRewrite;
 }) {
-  const { document, origin, prefix, path, alternatePath, publicPath, siteName, embeds, forceNoindex, catalog, slashlessRoot = false } = input;
+  const { origin, prefix, path, alternatePath, publicPath, siteName, embeds, forceNoindex, catalog, slashlessRoot = false } = input;
+  const { document } = projectItemLists(input.document);
   const policy = input.previewUrls ? { ...input.policy, seo: { ...input.policy.seo,
     ...(input.policy.seo.favicon ? { favicon: managedPreviewResource(input.policy.seo.favicon, input.previewUrls) } : {}),
     ...(input.policy.seo.defaultOgImage ? { defaultOgImage: managedPreviewResource(input.policy.seo.defaultOgImage, input.previewUrls) } : {})
@@ -536,7 +538,7 @@ async function renderPageRoute(reader: RouteReader, target: ManagedPagePublicati
   if (!projected) return null;
   const cmsArticle = bindings?.detail && snapshot && selection ? cmsDetailArticle(bindings, reader.cmsSource(), selection) : undefined;
   // 共通の枠は CMS の結び付けを解決した後の本文を包む。以降の素材・CSP・SEO 検査は枠も含めて走る。
-  const framed = composeSiteFrame(projected, siteStyles.frame);
+  const framed = projectItemLists(composeSiteFrame(projected, siteStyles.frame)).document;
   const publicPath = publicationPath(prefix, path, slashlessRoot);
   const embeds = publishedEmbeds(framed, { siteId: projected.siteId, pageId: projected.pageId, locale: projected.locale, parentOrigin: origin, publicPath: prefix + path },
     policy, reader.embedConnections);
