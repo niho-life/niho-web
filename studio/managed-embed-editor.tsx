@@ -1,9 +1,14 @@
-import { useEffect, useRef, useState } from "react";
-import type { EditorBlockRegistry, EditorBlockSettingsProps } from "../src/editor-types.js";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
+import type { EditorBlockRegistry, EditorBlockSettingsProps, EditorTarget } from "../src/editor-types.js";
+import type { PublicPropValue } from "../src/types.js";
 import { api, ApiError, record } from "./api-client.js";
-import { MANAGED_EMBED_REF, managedEmbedContract } from "./managed-embed-contract.js";
+import { isManagedEmbedSample, MANAGED_EMBED_REF, managedEmbedContract, type ManagedEmbedSample } from "./managed-embed-contract.js";
 
-function EmbedConnection({ node, target, disabled, setProp, notify, base }: EditorBlockSettingsProps & { base: string }) {
+type EmbedSamples = ReadonlyMap<string, ManagedEmbedSample>;
+export const ManagedEmbedSamplesContext = createContext<{ readonly samples: EmbedSamples; readonly locale: string } | undefined>(undefined);
+type OnEmbedConnection = (target: EditorTarget, refId: string, sample: ManagedEmbedSample) => void;
+
+function EmbedConnection({ node, target, disabled, setProp, notify, base, onConnection }: EditorBlockSettingsProps & { base: string; onConnection: OnEmbedConnection }) {
   const [src, setSrc] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -22,6 +27,7 @@ function EmbedConnection({ node, target, disabled, setProp, notify, base }: Edit
       }));
       if (controller.signal.aborted) return;
       if (typeof response.refId !== "string" || !MANAGED_EMBED_REF.test(response.refId)) throw new Error();
+      if (isManagedEmbedSample(response.sample)) onConnection(target, response.refId, response.sample);
       setProp("refId", response.refId);
       setSrc("");
       notify("接続設定を保存しました。ページを公開すると反映されます。");
@@ -53,14 +59,60 @@ function EmbedConnection({ node, target, disabled, setProp, notify, base }: Edit
   </div>;
 }
 
-export function managedEditorBlocks(base: string): EditorBlockRegistry {
+const sampleCopy = {
+  ja: {
+    note: "表示見本（入力・送信はできません）", submit: "送信する",
+    inquiry: { title: "お問い合わせフォーム", fields: ["お名前", "メールアドレス", "お問い合わせ内容"] },
+    rental: { title: "貸切予約フォーム", fields: ["お名前", "メールアドレス", "ご希望の日付", "ご希望の時間帯", "ご利用人数", "ご利用目的・ご相談内容"] }
+  },
+  en: {
+    note: "Layout sample. Input and submission are disabled.", submit: "Send",
+    inquiry: { title: "Contact form", fields: ["Name", "Email address", "Message"] },
+    rental: { title: "Private rental form", fields: ["Name", "Email address", "Preferred date", "Preferred time", "Number of guests", "Purpose or questions"] }
+  }
+};
+
+function ManagedEmbedCanvas({ refId, background, initialHeight }: Record<string, PublicPropValue>) {
+  const context = useContext(ManagedEmbedSamplesContext);
+  const kind = typeof refId === "string" ? context?.samples.get(refId) : undefined;
+  const height = Number(initialHeight);
+  if (!kind || !context) return <div data-nw-slot="frame" style={{ minHeight: height }} role="status">
+    {refId ? "NIHO フォーム（公開先で表示）" : "NIHO の埋め込み URL を設定してください。"}
+  </div>;
+
+  const { [kind]: sample, note, submit } = /^en(?:-|$)/iu.test(context.locale) ? sampleCopy.en : sampleCopy.ja;
+  // 枠の幅・初期高さを保つ。狭い枠では見本だけを折り返し、短い枠では見本内をスクロールできる。
+  return <div data-nw-slot="frame" data-managed-embed-sample={kind}
+    style={{ minHeight: height, position: "relative", background: background === "transparent" ? "transparent" : "#fff" }}>
+    <div role="group" aria-label={sample.title} style={{ position: "absolute", inset: 0, overflow: "auto", borderRadius: "inherit",
+      color: "#382e28", fontSize: 14, lineHeight: 1.5, boxSizing: "border-box", padding: "clamp(12px, 4%, 24px)" }}>
+      <div style={{ maxWidth: 640, marginInline: "auto" }}>
+        <div style={{ marginBlockEnd: 14 }}>
+          <strong style={{ fontSize: 18 }}>{sample.title}</strong>
+          <div style={{ fontSize: 12, color: "#675b53" }}>{note}</div>
+        </div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 12 }}>
+          {sample.fields.map((label, index) => {
+            const message = index === sample.fields.length - 1;
+            return <div key={label} style={{ flex: message ? "1 1 100%" : "1 1 180px", minWidth: 0 }}>
+              <div style={{ marginBlockEnd: 4, overflowWrap: "anywhere" }}>{label}</div>
+              <div aria-hidden="true" style={{ minHeight: message ? 82 : 34, border: "1px solid #d8d0c9", borderRadius: 5, background: "#fff" }} />
+            </div>;
+          })}
+        </div>
+        <span style={{ display: "inline-block", marginBlockStart: 14, padding: "7px 18px", borderRadius: 6,
+          background: "#5b4336", color: "#fff", fontWeight: 600 }}>{submit}</span>
+      </div>
+    </div>
+  </div>;
+}
+
+export function managedEditorBlocks(base: string, onConnection: OnEmbedConnection): EditorBlockRegistry {
   return { ManagedEmbed: {
     ...managedEmbedContract,
     label: "NIHO フォーム",
-    component: ({ refId, initialHeight }) => <div data-nw-slot="frame" style={{ minHeight: Number(initialHeight) }} role="status">
-      {refId ? "NIHO フォーム（公開先で表示）" : "NIHO の埋め込み URL を設定してください。"}
-    </div>,
+    component: ManagedEmbedCanvas,
     defaultProps: { background: "white", initialHeight: 720 },
-    settings: (props) => <EmbedConnection key={`${props.target.pageId}:${props.target.locale}:${props.node.id}`} {...props} base={base} />
+    settings: (props) => <EmbedConnection key={`${props.target.pageId}:${props.target.locale}:${props.node.id}`} {...props} base={base} onConnection={onConnection} />
   } };
 }
