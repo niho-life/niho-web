@@ -1,13 +1,11 @@
-import { spawnSync } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { pendingMigrations } from "./release.mjs";
+import { isHttpsOrigin, pendingMigrations, ReleaseError, requireValue, runReleaseBuild, runWrangler } from "./release-shared.mjs";
 
 const studio = fileURLToPath(new URL(".", import.meta.url));
-const root = resolve(studio, "..");
 const requiredPublicMigrations = new Set([
   "0016_static_page_publication.sql",
   "0017_managed_public_embeds.sql",
@@ -39,21 +37,6 @@ export function classifyPublicReleaseMigrations(pending) {
     required: pending.filter((name) => requiredPublicMigrations.has(name)),
     unknown: pending.filter((name) => !requiredPublicMigrations.has(name) && !allowedStudioOnlyMigrations.has(name))
   };
-}
-
-class ReleaseError extends Error {}
-
-function requireValue(env, key, accepts) {
-  const value = env[key];
-  if (!value || !accepts(value)) throw new ReleaseError(`${key} が未設定か、形式が正しくありません。`);
-  return value;
-}
-
-function isHttpsOrigin(value) {
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" && url.origin === value && !url.port;
-  } catch { return false; }
 }
 
 function configuredWorkerNames() {
@@ -123,38 +106,9 @@ export async function smokePublicSitesPreview(settings, request = fetch) {
   return { bytes: Buffer.byteLength(html) };
 }
 
-function childEnv() {
-  const env = { ...process.env, GIT_CONFIG_COUNT: "0" };
-  for (const key of Object.keys(env)) {
-    if (key.startsWith("STUDIO_") || key.startsWith("PUBLIC_SITES_") || key === "CLOUDFLARE_ACCOUNT_ID") delete env[key];
-  }
-  return env;
-}
-
-export function runWrangler(config, settings, step, ...args) {
-  const env = { ...childEnv(), CLOUDFLARE_ACCOUNT_ID: settings.accountId, CI: "true", WRANGLER_LOG: "log",
-    WRANGLER_WRITE_LOGS: "false", WRANGLER_SEND_METRICS: "false" };
-  console.log(step);
-  const result = spawnSync(process.execPath, [join(root, "node_modules/wrangler/bin/wrangler.js"), ...args, "--config", config],
-    { cwd: root, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 4 * 1024 * 1024 });
-  if (result.status !== 0) throw new ReleaseError(`${step}で Wrangler が失敗しました。出力には内部設定を含むため Cloudflare の管理画面で確認してください。`);
-  return result.stdout;
-}
-
-export function buildAndTest() {
-  const env = childEnv();
-  delete env.CLOUDFLARE_API_TOKEN;
-  for (const task of ["test", "studio:typecheck", "studio:build"]) {
-    console.log(`npm run ${task}`);
-    const result = spawnSync("npm", ["run", task], { cwd: root, env, stdio: "inherit" });
-    if (result.status !== 0) throw new ReleaseError(`npm run ${task} が失敗しました。`);
-  }
-}
-
-async function release() {
-  if (process.argv.length !== 2) throw new ReleaseError("studio:public:release には引数を渡さず、studio/README.md の非公開設定を使ってください。");
+export async function releasePublicPreview() {
   const settings = readPublicSitesReleaseSettings(process.env);
-  buildAndTest();
+  runReleaseBuild();
   const directory = mkdtempSync(join(tmpdir(), "niho-public-sites-release-"));
   let deployStarted = false;
   try {
@@ -181,12 +135,4 @@ async function release() {
     if (deployStarted) console.error("影響範囲は preview host です。Cloudflare の配備履歴で preview Worker の状態を確認してください。");
     process.exitCode = 1;
   } finally { rmSync(directory, { recursive: true, force: true }); }
-}
-
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try { await release(); }
-  catch (error) {
-    console.error(error instanceof ReleaseError ? error.message : "公開 Worker の配備準備でエラーが発生しました。");
-    process.exitCode = 1;
-  }
 }
