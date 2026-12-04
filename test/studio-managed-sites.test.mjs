@@ -1270,6 +1270,16 @@ testWithD1("Studio CLI embed registration uses the current page scope and edit g
   assert.match(machineResult.refId, /^emb_[0-9a-f]{32}$/u);
   assert.match(editorResult.refId, /^emb_[0-9a-f]{32}$/u);
   assert.notEqual(machineResult.refId, editorResult.refId);
+  const common = (launchTokenVersion, overrides = {}) => {
+    const payload = { v: 1, flow: "inquiry", spotId: "example", publicId: "managed-default:example",
+      launchTokenVersion, parentOrigin: "https://managed-default.niho.embed", allowedPathPrefix: null, ...overrides };
+    return { locale: "ja", src: `https://niho.life/embed/inquiry/example?embed=1&iframeOnly=1&bgColor=faf7f2&textColor=334455&fontSize=large&fontFamily=mincho&launchToken=${Buffer.from(JSON.stringify(payload)).toString("base64url")}.${"b".repeat(43)}` };
+  };
+  const commonResult = await body(await send("home", common(2), machine), 201);
+  assert.deepEqual(commonResult.sample, { kind: "inquiry", look: { bgColor: "faf7f2", textColor: "334455", fontSize: "large", fontFamily: "mincho" } });
+  assert.equal((await send("home", common(1), machine)).status, 422, "共通v1は受け入れない");
+  assert.equal((await send("home", common(2, { publicId: "managed-default:other" }), machine)).status, 422);
+  assert.equal((await send("home", common(2, { allowedPathPrefix: "/s/cli-embed/" }), machine)).status, 422);
   const stored = h.sqlite.prepare("SELECT site_id, page_id, locale FROM managed_embed_connections WHERE ref_id = ?").get(machineResult.refId);
   assert.deepEqual({ ...stored }, { site_id: site.siteId, page_id: "home", locale: "ja" });
 });
@@ -1294,12 +1304,22 @@ testWithD1("Studio form canvas sample resolves only approved references on the c
   assert.deepEqual(rental, { refId: rental.refId, sample: { kind: "rental" } });
   assert.deepEqual(dropin, { refId: dropin.refId, sample: { kind: "dropin" } });
   const storedSrc = h.sqlite.prepare("SELECT src FROM managed_embed_connections WHERE ref_id = ?").get(dropin.refId).src;
-  assert.equal(new URL(storedSrc).searchParams.has("iframeOnly"), false);
+  assert.equal(new URL(storedSrc).searchParams.has("iframeOnly"), false, "登録時にStudioの既存ランタイム向けに正規化する");
   const accented = await body(await send("POST", "/home/embed-connection", { locale: "ja", refId: rental.refId, accent: "12ABef" }), 201);
   assert.deepEqual(accented, { refId: accented.refId, sample: { kind: "rental", accent: "12abef" } });
   assert.notEqual(accented.refId, rental.refId);
   assert.equal(h.sqlite.prepare("SELECT src FROM managed_embed_connections WHERE ref_id = ?").get(rental.refId).src.includes("accent="), false, "old ref stays immutable");
   assert.match(h.sqlite.prepare("SELECT src FROM managed_embed_connections WHERE ref_id = ?").get(accented.refId).src, /[?&]accent=12abef(?:&|$)/u);
+  const looked = await body(await send("POST", "/home/embed-connection", { locale: "ja", refId: rental.refId,
+    look: { bgColor: "faf7f2", textColor: "334455", fontSize: "large", fontFamily: "mincho" } }), 201);
+  assert.deepEqual(looked.sample, { kind: "rental", look: { bgColor: "faf7f2", textColor: "334455", fontSize: "large", fontFamily: "mincho" } });
+  assert.notEqual(looked.refId, rental.refId);
+  assert.equal(new URL(h.sqlite.prepare("SELECT src FROM managed_embed_connections WHERE ref_id = ?").get(rental.refId).src).searchParams.has("bgColor"), false,
+    "old ref stays immutable for look edits");
+  const resetLook = await body(await send("POST", "/home/embed-connection", { locale: "ja", refId: looked.refId, look: {} }), 201);
+  assert.deepEqual(resetLook.sample, { kind: "rental" });
+  const resetUrl = new URL(h.sqlite.prepare("SELECT src FROM managed_embed_connections WHERE ref_id = ?").get(resetLook.refId).src);
+  for (const key of ["bgColor", "textColor", "fontSize", "fontFamily"]) assert.equal(resetUrl.searchParams.has(key), false);
   assert.equal((await send("POST", `/${other.page.pageId}/embed-connection`, { locale: "ja", refId: rental.refId, accent: null })).status, 403, "another page cannot reuse the ref");
 
   const original = await body(await send("GET", "/home"), 200);
@@ -1323,6 +1343,11 @@ testWithD1("Studio form canvas sample resolves only approved references on the c
   }
   const override = await previewRequest(accented.refId, "locale=ja&background=white&accent=9025EA");
   assert.match(override.headers.get("Location"), /lang=ja&accent=9025ea$/u);
+  const lookPreview = await previewRequest(looked.refId,
+    "locale=ja&background=white&look=bgColor%3D112233%26textColor%3Dabcdef%26fontSize%3Dstandard%26fontFamily%3Dgothic");
+  const lookLocation = new URL(lookPreview.headers.get("Location"));
+  assert.deepEqual(Object.fromEntries(["bgColor", "textColor", "fontSize", "fontFamily"].map((key) => [key, lookLocation.searchParams.get(key)])),
+    { bgColor: "112233", textColor: "abcdef", fontSize: "standard", fontFamily: "gothic" });
   const reset = await previewRequest(accented.refId, "locale=ja&background=white&accent=");
   assert.match(reset.headers.get("Location"), /lang=ja$/u);
   assert.equal((await previewRequest(elsewhere.refId)).status, 403);
@@ -1374,14 +1399,15 @@ testWithD1("published page permits only approved embeds and serves NIHO connecti
   const savedPolicy = await body(await savePolicy(settings), 200);
   assert.equal((await savePolicy(settings)).status, 409);
   const embedRoute = api + "/home/embed-connection";
-  const token = (parentOrigin, allowedPathPrefix) => {
-    const payload = { v: 1, flow: "rental", spotId: "example", publicId: "example", launchTokenVersion: 1, parentOrigin, allowedPathPrefix };
+  const token = (parentOrigin, allowedPathPrefix, launchTokenVersion = 1) => {
+    const publicId = launchTokenVersion === 2 ? "managed-default:example" : "example";
+    const payload = { v: 1, flow: "rental", spotId: "example", publicId, launchTokenVersion, parentOrigin, allowedPathPrefix };
     return `${Buffer.from(JSON.stringify(payload)).toString("base64url")}.${"a".repeat(43)}`;
   };
-  const source = (parentOrigin, allowedPathPrefix) => `https://niho.life/embed/rental/example?launchToken=${token(parentOrigin, allowedPathPrefix)}`;
+  const source = (parentOrigin, allowedPathPrefix, version) => `https://niho.life/embed/rental/example?launchToken=${token(parentOrigin, allowedPathPrefix, version)}`;
   assert.equal((await send("POST", embedRoute, { src: source(MANAGEMENT_ORIGIN, publicPath), locale: "ja" })).status, 422);
   assert.equal((await send("POST", embedRoute, { src: source(PUBLIC_ORIGIN, "/s/elsewhere/"), locale: "ja" })).status, 422);
-  const src = source(PUBLIC_ORIGIN, publicPath);
+  const src = source("https://managed-default.niho.embed", null, 2) + "&iframeOnly=1&bgColor=faf7f2&textColor=334455&fontSize=large&fontFamily=mincho";
   assert.equal((await send("POST", embedRoute, { src, locale: "en" })).status, 403);
   const { refId } = await body(await send("POST", embedRoute, { src, locale: "ja" }), 201);
   const resolvePath = `${PUBLIC_ORIGIN}${publicPath}?_niho_embed=${refId}`;
@@ -1488,7 +1514,9 @@ testWithD1("published page permits only approved embeds and serves NIHO connecti
   tagDom.window.close();
   const resolved = await publicFetch(resolvePath);
   assert.equal(resolved.headers.get("Cache-Control"), "no-store");
-  assert.deepEqual(await body(resolved, 200), { src });
+  const publishedSrc = new URL(src);
+  publishedSrc.searchParams.delete("iframeOnly");
+  assert.deepEqual(await body(resolved, 200), { src: publishedSrc.href });
   for (const path of [
     resolvePath + "&unexpected=1",
     resolvePath + "&_niho_embed=" + refId,
@@ -1513,7 +1541,11 @@ testWithD1("published page permits only approved embeds and serves NIHO connecti
   const checkoutNavigations = [];
   await initializePublicNihoEmbeds(dom.window.document, dom.window, (destination) => checkoutNavigations.push(destination));
   const frame = dom.window.document.querySelector("[data-managed-embed-ref] iframe");
-  assert.equal(new URL(frame.src).searchParams.get("parentHref"), PUBLIC_ORIGIN + publicPath);
+  const frameUrl = new URL(frame.src);
+  assert.equal(frameUrl.searchParams.get("parentHref"), PUBLIC_ORIGIN + publicPath);
+  assert.equal(frameUrl.searchParams.has("iframeOnly"), false, "従来の親ランタイム内だけiframeOnlyを外す");
+  assert.deepEqual(Object.fromEntries(["bgColor", "textColor", "fontSize", "fontFamily"].map((key) => [key, frameUrl.searchParams.get(key)])),
+    { bgColor: "faf7f2", textColor: "334455", fontSize: "large", fontFamily: "mincho" });
   assert.equal(frame.getAttribute("sandbox"), "allow-scripts allow-same-origin allow-forms");
   assert.equal(frame.hasAttribute("allow"), false, "NIHO forms do not receive Payment Request or other feature permissions");
   const resize = (origin, source) => dom.window.dispatchEvent(new dom.window.MessageEvent("message", {

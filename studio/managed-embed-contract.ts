@@ -1,3 +1,4 @@
+import { MANAGED_EMBED_LOOK_KEYS, parseManagedEmbedLook, type ManagedEmbedLook } from "../src/managed-embed-block.js";
 import { isSafeHttpsOrigin } from "../src/validation-utils.js";
 import { isStudioAssetDeliveryUrl } from "./managed-assets.js";
 import { emptyManagedSiteSeoSettings, parseManagedSiteSeoSettings, type ManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
@@ -70,11 +71,47 @@ export function readManagedPublicPolicy(value: unknown, parentOrigin: string): M
 }
 
 export const NIHO_ORIGIN = "https://niho.life";
+// NIHO App の managed-embed-host-policy にある任意 HTTPS 版の発行形式。
+const MANAGED_DEFAULT_PARENT_ORIGIN = "https://managed-default.niho.embed";
+const MANAGED_PUBLIC_LAUNCH_VERSION = 2;
 const NIHO_ROUTE = /^\/embed\/(dropin|rental|inquiry)\/([A-Za-z0-9_-]{1,160})$/u;
-const EMBED_QUERY_KEYS = new Set(["launchToken", "embed", "bg", "accent", "iframeOnly"]);
+const EMBED_QUERY_KEYS = new Set(["launchToken", "embed", "bg", "accent", "iframeOnly", ...MANAGED_EMBED_LOOK_KEYS]);
+
+export function managedEmbedLookFromUrl(url: URL): ManagedEmbedLook | null {
+  const result: Record<string, string> = {};
+  for (const key of MANAGED_EMBED_LOOK_KEYS) {
+    const values = url.searchParams.getAll(key);
+    if (values.length > 1) return null;
+    if (values[0] !== undefined) result[key] = values[0];
+  }
+  return parseManagedEmbedLook(result);
+}
+
+export function applyManagedEmbedLook(url: URL, look: ManagedEmbedLook): void {
+  for (const key of MANAGED_EMBED_LOOK_KEYS) url.searchParams.delete(key);
+  for (const [key, value] of Object.entries(look)) url.searchParams.set(key, value);
+}
+
+export function serializeManagedEmbedLook(look: ManagedEmbedLook): string {
+  const query = new URLSearchParams();
+  for (const key of MANAGED_EMBED_LOOK_KEYS) {
+    const value = look[key];
+    if (value !== undefined) query.set(key, value);
+  }
+  return query.toString();
+}
+
+export function parseManagedEmbedLookQuery(value: string): ManagedEmbedLook | null {
+  const query = new URLSearchParams(value), result: Record<string, string> = {};
+  for (const key of query.keys()) {
+    if (!MANAGED_EMBED_LOOK_KEYS.includes(key as typeof MANAGED_EMBED_LOOK_KEYS[number]) || query.getAll(key).length !== 1) return null;
+    result[key] = query.get(key)!;
+  }
+  return parseManagedEmbedLook(result);
+}
 
 export type ManagedEmbedSampleKind = "dropin" | "inquiry" | "rental";
-export type ManagedEmbedSample = { readonly kind: ManagedEmbedSampleKind; readonly accent?: string };
+export type ManagedEmbedSample = { readonly kind: ManagedEmbedSampleKind; readonly accent?: string; readonly look?: ManagedEmbedLook };
 
 export function isManagedEmbedSampleKind(value: unknown): value is ManagedEmbedSampleKind {
   return value === "dropin" || value === "inquiry" || value === "rental";
@@ -87,7 +124,12 @@ export function parseManagedEmbedSample(value: unknown): ManagedEmbedSample | un
   const source = value as Record<string, unknown>;
   if (!isManagedEmbedSampleKind(source.kind)) return undefined;
   if (source.accent !== undefined && (typeof source.accent !== "string" || !/^[a-f0-9]{6}$/u.test(source.accent))) return undefined;
-  return { kind: source.kind, ...(typeof source.accent === "string" ? { accent: source.accent } : {}) };
+  const rawLook = source.look;
+  const recognized = rawLook && typeof rawLook === "object" && !Array.isArray(rawLook)
+    ? Object.fromEntries(Object.entries(rawLook).filter(([key]) => MANAGED_EMBED_LOOK_KEYS.some((known) => known === key)))
+    : rawLook;
+  const look = rawLook === undefined ? undefined : parseManagedEmbedLook(recognized);
+  return { kind: source.kind, ...(typeof source.accent === "string" ? { accent: source.accent } : {}), ...(look ? { look } : {}) };
 }
 
 /** 確認済みの接続 URL から、編集用の見本に使う種類だけを取り出す。 */
@@ -95,7 +137,8 @@ export function managedEmbedSample(url: URL): ManagedEmbedSample | undefined {
   const flow = NIHO_ROUTE.exec(url.pathname)?.[1];
   if (!isManagedEmbedSampleKind(flow)) return undefined;
   const accent = url.searchParams.get("accent")?.toLowerCase();
-  return { kind: flow, ...(accent ? { accent } : {}) };
+  const look = managedEmbedLookFromUrl(url);
+  return { kind: flow, ...(accent ? { accent } : {}), ...(look && Object.keys(look).length ? { look } : {}) };
 }
 
 export function nihoEmbedTarget(source: string): { url: URL; flow: string; spotId: string } | null {
@@ -107,7 +150,8 @@ export function nihoEmbedTarget(source: string): { url: URL; flow: string; spotI
 }
 
 /** コード編集用。公開用の token・親ページ・決済に関わる query は引き継がない。 */
-export function managedEmbedPreviewUrl(source: URL, locale: string, background: "white" | "transparent", accent: string | null | undefined): URL {
+export function managedEmbedPreviewUrl(source: URL, locale: string, background: "white" | "transparent", accent: string | null | undefined,
+  look?: ManagedEmbedLook): URL {
   const url = new URL(source.pathname, NIHO_ORIGIN);
   url.searchParams.set("preview", "1");
   url.searchParams.set("studioPreview", "1");
@@ -116,6 +160,7 @@ export function managedEmbedPreviewUrl(source: URL, locale: string, background: 
   if (background === "transparent") url.searchParams.set("bg", "transparent");
   const color = accent === undefined ? source.searchParams.get("accent") : accent;
   if (color && /^[a-f0-9]{6}$/iu.test(color)) url.searchParams.set("accent", color.toLowerCase());
+  applyManagedEmbedLook(url, look ?? managedEmbedLookFromUrl(source) ?? {});
   return url;
 }
 
@@ -130,19 +175,26 @@ export function registeredNihoEmbed(value: unknown, parentOrigin: string, public
     query.has("iframeOnly") && query.get("iframeOnly") !== "1" ||
     query.has("bg") && query.get("bg") !== "transparent" ||
     query.has("accent") && !/^[a-f0-9]{6}$/iu.test(query.get("accent")!)) return null;
+  const look = managedEmbedLookFromUrl(url);
+  if (!look) return null;
   const token = /^([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]{43}$/u.exec(query.get("launchToken") ?? "");
   if (!token) return null;
   try {
     const payload = JSON.parse(atob(token[1]!.replaceAll("-", "+").replaceAll("_", "/"))) as Record<string, unknown> | null;
     if (!payload || payload.v !== 1 || payload.flow !== flow || payload.spotId !== spotId ||
-      payload.parentOrigin !== parentOrigin || typeof payload.publicId !== "string" || !payload.publicId ||
+      typeof payload.publicId !== "string" || !payload.publicId ||
       !Number.isSafeInteger(payload.launchTokenVersion) || Number(payload.launchTokenVersion) < 1) return null;
     const prefix = payload.allowedPathPrefix;
-    if (prefix !== null && (typeof prefix !== "string" ||
-      !/^\/(?:[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\/?)?$/u.test(prefix) ||
-      prefix !== "/" && publicPath !== prefix.replace(/\/$/u, "") && !publicPath.startsWith(prefix.replace(/\/$/u, "") + "/"))) return null;
-    // Studio のランタイムが高さ調整と画面遷移を行う。
+    const commonV2 = isCspHttpsOrigin(parentOrigin) && payload.parentOrigin === MANAGED_DEFAULT_PARENT_ORIGIN &&
+      payload.launchTokenVersion === MANAGED_PUBLIC_LAUNCH_VERSION &&
+      payload.publicId === `managed-default:${spotId}` && prefix === null;
+    const scoped = payload.parentOrigin === parentOrigin && (prefix === null || typeof prefix === "string" &&
+      /^\/(?:[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\/?)?$/u.test(prefix) &&
+      (prefix === "/" || publicPath === prefix.replace(/\/$/u, "") || publicPath.startsWith(prefix.replace(/\/$/u, "") + "/")));
+    if (!commonV2 && !scoped) return null;
+    // Studio の既存ランタイムが実際の公開ページを parentHref に渡し、高さ調整と画面遷移を行う。
     query.delete("iframeOnly");
+    applyManagedEmbedLook(url, look);
     return url;
   } catch { return null; }
 }

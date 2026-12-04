@@ -18,7 +18,7 @@ import { diffDocuments } from "../dist/history.js";
 import { parseBreakpointSettings } from "../dist/style-model.js";
 import { parseManagedSiteSeoSettings } from "../dist/managed-seo-settings.js";
 import { parseManagedSiteRedirects } from "../dist/managed-site-redirects.js";
-import { MANAGED_EMBED_REF } from "../dist/managed-embed-block.js";
+import { MANAGED_EMBED_REF, parseManagedEmbedLook } from "../dist/managed-embed-block.js";
 import { inspectPageDocument, PageInspectError, parsePageInspectQuery } from "../dist/page-inspect.js";
 import { OPERATION_KEY_HEADER, SERVICE_CLIENT_ID } from "../dist/studio-cli-auth.js";
 import { MANAGED_CMS_EXTRA_OPERATIONS } from "../dist/managed-cms-operations.js";
@@ -1124,11 +1124,14 @@ async function main() {
       : pageId !== undefined)) throw new CliError("invalid_arguments");
     const input = reading ? undefined : await inputPageManagementJson(values.json, MAX_PAGE_CHANGE_BYTES);
     if (embedding) {
-      const keys = Object.keys(input).sort().join(",");
-      const hasSource = (keys === "src" || keys === "accent,src") && typeof input.src === "string" && !!input.src && input.src.length <= 8192;
-      const hasReference = keys === "accent,refId" && typeof input.refId === "string" && MANAGED_EMBED_REF.test(input.refId);
+      const keys = Object.keys(input);
+      const known = keys.every((key) => ["src", "refId", "accent", "look"].includes(key));
+      const hasSource = known && !Object.hasOwn(input, "refId") && typeof input.src === "string" && !!input.src && input.src.length <= 8192;
+      const hasReference = known && !Object.hasOwn(input, "src") && typeof input.refId === "string" && MANAGED_EMBED_REF.test(input.refId);
+      const look = input.look;
+      const validLook = look === undefined || parseManagedEmbedLook(look) !== null;
       if (!(hasSource || hasReference) || Object.hasOwn(input, "accent") && input.accent !== null &&
-        (typeof input.accent !== "string" || !/^[a-f0-9]{6}$/iu.test(input.accent))) throw new CliError("invalid_embed_input");
+        (typeof input.accent !== "string" || !/^[a-f0-9]{6}$/iu.test(input.accent)) || !validLook) throw new CliError("invalid_embed_input");
     }
     const operation = embedding ? "pages.embed-register" : reading ? "site.public.read" : "site.public.save";
     const path = embedding ? `${operation}/${encodeURIComponent(pageId)}` : operation;

@@ -88,9 +88,11 @@ test("managed embed code parses only understood iframe values without executing 
   const code = `<iframe loading="lazy" data-niho-embed-src="${refId}" data-niho-accent="#12ABef" style="border:0;overflow:hidden;width:100%;height:640px;border-radius:12px;background:transparent"></iframe><script src="https://niho.life/embed.js"></script>`;
   assert.deepEqual(parseManagedEmbedCode(code), { source: { kind: "ref", refId }, width: "100%", height: 640, borderRadius: "12px", background: "transparent", accent: "12abef" });
   assert.deepEqual(parseManagedEmbedCode("https://niho.life/embed/dropin/example?launchToken=public.token"), { source: { kind: "url", src: "https://niho.life/embed/dropin/example?launchToken=public.token" } });
-  const currentEmbed = serializeManagedEmbedCode({ refId, width: 340, height: 720, borderRadius: 16, background: "white", accent: "12abef" });
+  const currentEmbed = serializeManagedEmbedCode({ refId, width: 340, height: 720, borderRadius: 16, background: "white", accent: "12abef",
+    look: { bgColor: "faf7f2", textColor: "334455", fontSize: "large", fontFamily: "mincho" } });
   assert.deepEqual(parseManagedEmbedCode(currentEmbed), {
-    source: { kind: "ref", refId }, width: "340px", height: 720, borderRadius: "16px", background: "white", accent: "12abef"
+    source: { kind: "ref", refId }, width: "340px", height: 720, borderRadius: "16px", background: "white", accent: "12abef",
+    look: { bgColor: "faf7f2", textColor: "334455", fontSize: "large", fontFamily: "mincho" }
   });
   const exported = `<iframe data-niho-embed-src="https://niho.life/embed/dropin/example?embed=1&amp;launchToken=public.token"
     style="width:100%;height:720px;border:0;border-radius:16px;overflow:hidden;background:transparent"></iframe>
@@ -101,7 +103,19 @@ test("managed embed code parses only understood iframe values without executing 
   });
   const simpleIframe = `<iframe src="https://niho.life/embed/dropin/example?embed=1&amp;iframeOnly=1"
     style="width:100%;height:4000px;border:0;border-radius:16px;overflow:auto;background:transparent"></iframe>`;
-  assert.equal(parseManagedEmbedCode(simpleIframe).height, 4000);
+  assert.deepEqual(parseManagedEmbedCode(simpleIframe), {
+    source: { kind: "url", src: "https://niho.life/embed/dropin/example?embed=1&iframeOnly=1" },
+    width: "100%", height: 4000, borderRadius: "16px", background: "transparent"
+  });
+  const sameSource = `<iframe src="https://niho.life/embed/inquiry/x?bgColor=FAF7F2&amp;textColor=334455"
+    data-niho-embed-src="https://niho.life/embed/inquiry/x?bgColor=FAF7F2&#38;textColor=334455"
+    data-niho-look="bgColor=faf7f2&amp;fontFamily=gothic" style="height:800px;overflow:auto"></iframe><script>throw new Error("ignored")</script>`;
+  assert.deepEqual(parseManagedEmbedCode(sameSource), {
+    source: { kind: "url", src: "https://niho.life/embed/inquiry/x?bgColor=FAF7F2&textColor=334455" },
+    height: 800, look: { bgColor: "faf7f2", fontFamily: "gothic" }
+  });
+  assert.throws(() => parseManagedEmbedCode(sameSource.replace("fontFamily=gothic", "fontFamily=serif")), /フォームの見た目/u);
+  assert.throws(() => parseManagedEmbedCode("https://niho.life/embed/inquiry/x?bgColor=red"), /URLのフォームの見た目/u);
   assert.throws(() => parseManagedEmbedCode(simpleIframe.replace("4000px", "4001px")), /高さは240〜4000px/u);
   assert.throws(() => parseManagedEmbedCode(`<iframe src="https://niho.life/embed/inquiry/x" style="transform:rotate(1deg)"></iframe>`), /未対応の描画スタイル/u);
   assert.throws(() => parseManagedEmbedCode(`<iframe src="https://niho.life/embed/inquiry/x"></iframe><img src="https://tracker.invalid/pixel">`), /読込script以外/u);

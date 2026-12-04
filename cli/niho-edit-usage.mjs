@@ -109,7 +109,7 @@ site-seo-read returns { settings, version } with the version shared by the site'
 site-public-read は独自ドメインと許可 origin を個別の版付きで返します。編集した snapshot を site-public-save に渡します。
 site-public-read の forms.notifyEmails はフォームの通知先（5件まで。版は origins と同じ）です。site-forms-test は保存済みの通知先へ確認のメールを送ります。
 site-live-preview-read が返す version を site-live-preview-issue または site-live-preview-disable に指定します。発行し直すと前のリンクが無効になります。
-page-embed-register は { "src": "NIHOで発行した埋め込みURL" }、または既存フォームのボタン色を指定する { "refId": "現在の参照ID", "accent": "476c41" } を受け付けます。accent に null を指定すると既定色に戻ります。結果の refId は ManagedEmbed ブロックに設定して下書きに保存します。
+page-embed-register は { "src": "NIHOで発行した埋め込みURL" }、または{ "refId": "現在の参照ID", "accent": "476c41", "look": { "fontFamily": "mincho" } } を受け付けます。accent と look は任意です。accent に null、look に空のオブジェクトを指定すると、拠点の設定へ戻ります。結果の refId は ManagedEmbed ブロックに設定して下書きに保存します。
 site-redirects-read returns { redirects, version }. Edit the redirects array and pass the snapshot to site-redirects-save; the write uses version checking. Each entry is { locale, fromPath, toPath }; paths are site-local and each fromPath can appear once. Invalid paths, duplicates, and redirect loops are rejected.
 For a page release set, items-file contains 1 to 50 items: { "items": [{ "target": { "siteId", "pageId", "locale" }, "expectedVersion", "componentsVersion?", "presentationVersion?" }, ...] }.
 The plan is bound to the changed targets and versions. Results report each page as released, conflict, or pending.
