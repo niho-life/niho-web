@@ -10,8 +10,7 @@ import { publicSitesOrigin } from "./managed-sites.js";
 
 /**
  * Studio をプロジェクトごとの GA4 / Search Console 分析のホストにする API（/api/projects/:projectId/sites/:siteId/analytics/...）。
- * 他社のデータを混ぜないため、対象 origin は必ず D1 の sites.public_origin から組み立て、リクエスト由来の origin を信用しない。
- * 共有 origin + path で配信する Studio-native site と、公開 origin の無いサイトは未対応。
+ * 対象 origin は D1 の公開先から決める。管理サイトは有効な主ホストのルート配信だけを対象にする。
  */
 
 type D1Meta = { readonly changes?: number };
@@ -89,9 +88,9 @@ type SiteContext = {
   readonly projectId: string;
   readonly siteId: string;
   readonly role: Role;
-  /** 分析に使える公開 origin（D1 sites.public_origin と完全一致）。未対応サイトは null。 */
+  /** 分析に使える D1 の公開 origin。未対応サイトは null。 */
   readonly origin: string | null;
-  /** 接続画面の対象として返す origin。managed site は共有 origin、公開 origin の無いサイトは null。 */
+  /** 共有配信だけの管理サイトは、未接続の表示用に共有 origin を返す。 */
   readonly targetOrigin: string | null;
   readonly connection: ConnectionRow | null;
 };
@@ -99,6 +98,10 @@ type SiteContext = {
 const CONNECTION_COLUMNS = `c.version, c.ga4_property_id, c.ga4_stream_id, c.ga4_stream_origin, c.ga4_measurement_id, c.ga4_time_zone,
        c.ga4_reporting_state, c.ga4_tracking_tag_state, c.ga4_last_synced_at,
        c.gsc_property_kind, c.gsc_property_value, c.gsc_reporting_state, c.gsc_ownership_state, c.gsc_last_synced_at`;
+const PUBLIC_HOST_JOINS = `LEFT JOIN managed_sites AS ms ON ms.site_id = s.id
+      LEFT JOIN managed_site_hosts AS host ON host.site_id = ms.site_id
+       AND host.is_primary = 1 AND host.enabled = 1 AND host.path_prefix = ''`;
+const PUBLIC_ORIGIN = `CASE WHEN ms.site_id IS NULL THEN s.public_origin ELSE 'https://' || host.hostname END`;
 
 function connectionFrom(row: Record<string, unknown> | null): ConnectionRow | null {
   if (!row || row.version === null || row.version === undefined) return null;
@@ -119,20 +122,13 @@ function connectionFrom(row: Record<string, unknown> | null): ConnectionRow | nu
 }
 function invalidStored(): never { throw new Error("invalid stored site analytics connection"); }
 
-/** 分析に使える origin。D1 の値だけを使い、共有 origin・managed site・path 付き・https 以外は未対応。 */
-function analyticsOrigin(publicOrigin: unknown, managed: boolean, sharedOrigin: string | null): string | null {
-  if (managed || typeof publicOrigin !== "string" || !isSafeHttpsOrigin(publicOrigin)) return null;
-  if (sharedOrigin !== null && publicOrigin === sharedOrigin) return null;
-  return publicOrigin;
-}
-
 async function siteContext(env: SiteAnalyticsEnv, actor: SiteAnalyticsActor, projectId: string, siteId: string): Promise<SiteContext | null> {
   const row = await env.DB.prepare(`
-    SELECT m.role AS role, s.public_origin AS public_origin,
-           EXISTS (SELECT 1 FROM managed_sites AS ms WHERE ms.site_id = s.id) AS managed,
+    SELECT m.role AS role, ${PUBLIC_ORIGIN} AS public_origin, ms.site_id IS NOT NULL AS managed,
            ${CONNECTION_COLUMNS}
       FROM project_members AS m
       JOIN sites AS s ON s.project_id = m.project_id
+      ${PUBLIC_HOST_JOINS}
       LEFT JOIN site_analytics_connections AS c ON c.site_id = s.id
      WHERE m.access_subject = ?1 AND m.project_id = ?2 AND s.id = ?3
        AND m.role IN ('owner', 'editor')
@@ -142,7 +138,7 @@ async function siteContext(env: SiteAnalyticsEnv, actor: SiteAnalyticsActor, pro
   if (!row || (role !== "owner" && role !== "editor")) return null;
   const managed = row.managed === 1 || row.managed === true;
   const sharedOrigin = publicSitesOrigin(env.PUBLIC_SITES_ORIGIN);
-  const origin = analyticsOrigin(row.public_origin, managed, sharedOrigin);
+  const origin = isSafeHttpsOrigin(row.public_origin) && row.public_origin !== sharedOrigin ? row.public_origin : null;
   const targetOrigin = origin ?? (managed ? sharedOrigin : null);
   return { projectId, siteId, role, origin, targetOrigin, connection: connectionFrom(row) };
 }
@@ -398,15 +394,12 @@ export type DashboardAnalyticsSummary =
  * membership は dashboard() が確かめている。
  */
 export async function dashboardAnalyticsSummary(
-  env: SiteAnalyticsEnv, target: { readonly projectId: string; readonly siteId: string; readonly publicOrigin: string | null; readonly managed: boolean }, now = Date.now()
+  env: SiteAnalyticsEnv, actor: SiteAnalyticsActor, projectId: string, siteId: string, now = Date.now()
 ): Promise<DashboardAnalyticsSummary> {
   try {
-    const origin = analyticsOrigin(target.publicOrigin, target.managed, publicSitesOrigin(env.PUBLIC_SITES_ORIGIN));
-    if (!origin) return { status: "disconnected" };
-    const row = connectionFrom(await env.DB.prepare(`SELECT ${CONNECTION_COLUMNS} FROM site_analytics_connections AS c WHERE c.site_id = ?1 LIMIT 1`)
-      .bind(target.siteId).first<Record<string, unknown>>());
-    if (!row || row.ga4_property_id === null) return { status: "disconnected" };
-    const result = await ga4Source(env, { projectId: target.projectId, siteId: target.siteId, origin, connection: row }, "28d", now);
+    const context = await siteContext(env, actor, projectId, siteId);
+    if (!context) return { status: "disconnected" };
+    const result = await ga4Source(env, context, "28d", now);
     if (result.state === "not-connected") return { status: "disconnected" };
     // 取得できた（available / delayed）か、取得できて行が無い（empty）ときだけ要約を返す
     const summary = result.state === "empty"
@@ -539,7 +532,9 @@ const PLAN_GUARD = `EXISTS (SELECT 1 FROM site_analytics_plans AS p
                      WHERE p.token_hash = ?4 AND p.site_id = ?1 AND p.action = ?5 AND p.actor_subject = ?3
                        AND p.connection_version = ?6 AND p.expires_at > unixepoch())
        AND EXISTS (SELECT 1 FROM sites AS s JOIN project_members AS m ON m.project_id = s.project_id
-                    WHERE s.id = ?1 AND s.project_id = ?2 AND m.access_subject = ?3 AND m.role = 'owner')`;
+                    ${PUBLIC_HOST_JOINS}
+                    WHERE s.id = ?1 AND s.project_id = ?2 AND m.access_subject = ?3 AND m.role = 'owner'
+                      AND ${PUBLIC_ORIGIN} = ?7)`;
 
 function payloadString(payload: Record<string, unknown>, key: string, pattern: RegExp): string | null {
   const value = payload[key];
@@ -569,7 +564,7 @@ async function apply(env: SiteAnalyticsEnv, actor: SiteAnalyticsActor, context: 
   const version = plan.connection_version;
   if (version !== (context.connection?.version ?? 0)) return failure("version_conflict", 409);
   const origin = context.origin!;
-  const common = [context.siteId, context.projectId, actor.subject, hash, action, version] as const;
+  const common = [context.siteId, context.projectId, actor.subject, hash, action, version, origin] as const;
   let writes: readonly { readonly query: string; readonly values: readonly unknown[] }[];
   if (action === "connect-ga4") {
     const propertyId = payloadString(payload, "propertyId", /^\d{4,20}$/u), streamId = payloadString(payload, "streamId", /^\d{1,20}$/u);
@@ -578,13 +573,13 @@ async function apply(env: SiteAnalyticsEnv, actor: SiteAnalyticsActor, context: 
     // 準備の後に公開 origin が変わっていたら接続しない
     if (payload.streamOrigin !== origin) return failure("property_mismatch", 409);
     const tagState = await detectTrackingTag(origin, measurementId);
-    const values = [...common, propertyId, streamId, origin, measurementId, timeZone, tagState];
+    const values = [...common, propertyId, streamId, measurementId, timeZone, tagState];
     writes = [
       { query: `INSERT INTO site_analytics_connections (site_id, version, ga4_property_id, ga4_stream_id, ga4_stream_origin, ga4_measurement_id, ga4_time_zone, ga4_reporting_state, ga4_tracking_tag_state, updated_by_subject)
-                SELECT ?1, 1, ?7, ?8, ?9, ?10, ?11, 'connected', ?12, ?3
+                SELECT ?1, 1, ?8, ?9, ?7, ?10, ?11, 'connected', ?12, ?3
                  WHERE ?6 = 0 AND NOT EXISTS (SELECT 1 FROM site_analytics_connections WHERE site_id = ?1) AND ${PLAN_GUARD}`, values },
       { query: `UPDATE site_analytics_connections
-                   SET version = version + 1, ga4_property_id = ?7, ga4_stream_id = ?8, ga4_stream_origin = ?9, ga4_measurement_id = ?10, ga4_time_zone = ?11,
+                   SET version = version + 1, ga4_property_id = ?8, ga4_stream_id = ?9, ga4_stream_origin = ?7, ga4_measurement_id = ?10, ga4_time_zone = ?11,
                        ga4_reporting_state = 'connected', ga4_tracking_tag_state = ?12, ga4_last_synced_at = NULL, updated_by_subject = ?3, updated_at = unixepoch()
                  WHERE site_id = ?1 AND version = ?6 AND ${PLAN_GUARD}`, values }
     ];
@@ -593,10 +588,10 @@ async function apply(env: SiteAnalyticsEnv, actor: SiteAnalyticsActor, context: 
     const values = [...common, `${origin}/`];
     writes = [
       { query: `INSERT INTO site_analytics_connections (site_id, version, gsc_property_kind, gsc_property_value, gsc_reporting_state, updated_by_subject)
-                SELECT ?1, 1, 'url-prefix', ?7, 'connected', ?3
+                SELECT ?1, 1, 'url-prefix', ?8, 'connected', ?3
                  WHERE ?6 = 0 AND NOT EXISTS (SELECT 1 FROM site_analytics_connections WHERE site_id = ?1) AND ${PLAN_GUARD}`, values },
       { query: `UPDATE site_analytics_connections
-                   SET version = version + 1, gsc_property_kind = 'url-prefix', gsc_property_value = ?7, gsc_reporting_state = 'connected', gsc_last_synced_at = NULL,
+                   SET version = version + 1, gsc_property_kind = 'url-prefix', gsc_property_value = ?8, gsc_reporting_state = 'connected', gsc_last_synced_at = NULL,
                        updated_by_subject = ?3, updated_at = unixepoch()
                  WHERE site_id = ?1 AND version = ?6 AND ${PLAN_GUARD}`, values }
     ];
@@ -607,14 +602,14 @@ async function apply(env: SiteAnalyticsEnv, actor: SiteAnalyticsActor, context: 
                            SET version = version + 1, ga4_property_id = NULL, ga4_stream_id = NULL, ga4_stream_origin = NULL, ga4_measurement_id = NULL, ga4_time_zone = NULL,
                                ga4_reporting_state = 'not-connected', ga4_tracking_tag_state = 'not-configured', ga4_last_synced_at = NULL,
                                updated_by_subject = ?3, updated_at = unixepoch()
-                         WHERE site_id = ?1 AND version = ?6 AND ga4_property_id = ?7 AND ${PLAN_GUARD}`, values: [...common, propertyId] }];
+                         WHERE site_id = ?1 AND version = ?6 AND ga4_property_id = ?8 AND ${PLAN_GUARD}`, values: [...common, propertyId] }];
   } else {
     const value = payloadString(payload, "value", /^https:\/\/\S{1,2040}$/u);
     if (!value) return failure("plan_invalid", 409);
     writes = [{ query: `UPDATE site_analytics_connections
                            SET version = version + 1, gsc_property_kind = NULL, gsc_property_value = NULL, gsc_reporting_state = 'not-connected', gsc_last_synced_at = NULL,
                                updated_by_subject = ?3, updated_at = unixepoch()
-                         WHERE site_id = ?1 AND version = ?6 AND gsc_property_value = ?7 AND ${PLAN_GUARD}`, values: [...common, value] }];
+                         WHERE site_id = ?1 AND version = ?6 AND gsc_property_value = ?8 AND ${PLAN_GUARD}`, values: [...common, value] }];
   }
   const results = await env.DB.batch([
     ...writes.map((write) => env.DB.prepare(write.query).bind(...write.values)),

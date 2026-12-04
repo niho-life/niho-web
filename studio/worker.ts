@@ -790,7 +790,7 @@ async function dashboard(env: Env, identity: AccessIdentity, projectId: string, 
       ? kamakuraOverview(env, identity, project.site.domains)
       : Promise.resolve<DashboardOverview>({ status: "unavailable" }),
     dashboardMembers(env, projectId),
-    dashboardAnalyticsSummary(env, { projectId, siteId, publicOrigin: row.public_origin, managed: registration !== null })
+    dashboardAnalyticsSummary(env, identity, projectId, siteId)
   ]);
   return json({
     status: "ready",

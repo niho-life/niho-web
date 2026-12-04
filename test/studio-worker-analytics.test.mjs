@@ -452,6 +452,37 @@ testWithD1("streams, properties and origins that do not exactly match D1 are nev
   assertQuietLogs(h.logs);
 });
 
+testWithD1("managed site analytics use only the enabled primary root host", async (t) => {
+  const h = await fixture(t);
+  const project = "project-managed", site = "site-managed", base = api(project, site);
+  const host = new URL(ALPHA).hostname;
+  h.sqlite.prepare("INSERT INTO managed_site_hosts (hostname, path_prefix, site_id, is_primary) VALUES (?, '', ?, 1)").run(host, site);
+
+  const readConnection = async () => body(await h.send("GET", `${base}/connection`), 200);
+  assert.deepEqual((await readConnection()).target, target(project, site, ALPHA));
+  const plan = await body(await h.send("POST", `${base}/ga4/reporting/prepare`, { propertyId: PROPERTY }), 200);
+  h.sqlite.prepare("UPDATE managed_site_hosts SET hostname = ? WHERE site_id = ?").run(new URL(BETA).hostname, site);
+  assert.deepEqual(await body(await h.send("POST", `${base}/ga4/reporting/apply`, { confirmationToken: plan.confirmationToken }), 409), { error: "property_mismatch" });
+  h.sqlite.prepare("UPDATE managed_site_hosts SET hostname = ? WHERE site_id = ?").run(host, site);
+
+  await connectGa4(h, project, site);
+  await connectSearchConsole(h, project, site, ALPHA);
+  const value = await report(h, "28d", {}, project, site);
+  assert.equal(value.ga4.report.sessions.current, 120);
+  assert.equal(value.searchConsole.report.clicks.current, 40);
+  const dashboard = await body(await h.send("GET", `/api/projects/${project}/sites/${site}/dashboard`), 200);
+  assert.equal(dashboard.analytics.data.pageViews, 300);
+
+  for (const [pathPrefix, primary, enabled] of [["/campaign", 1, 1], ["", 0, 1], ["", 1, 0]]) {
+    h.sqlite.prepare("UPDATE managed_site_hosts SET path_prefix = ?, is_primary = ?, enabled = ? WHERE site_id = ?")
+      .run(pathPrefix, primary, enabled, site);
+    const unavailable = await report(h, "28d", {}, project, site);
+    assert.deepEqual([unavailable.ga4.state, unavailable.searchConsole.state], ["not-connected", "not-connected"]);
+    assert.equal((await readConnection()).target.siteOrigin, SHARED);
+    assert.deepEqual(await body(await h.send("POST", `${base}/ga4/reporting/prepare`, { propertyId: PROPERTY }), 409), { error: "unsupported_site" });
+  }
+});
+
 testWithD1("editors only read, outsiders get nothing, and plans are one-time, short-lived, actor- and version-bound", async (t) => {
   const h = await fixture(t);
   await connectGa4(h);

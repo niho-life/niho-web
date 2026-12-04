@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { SiteAnalytics, type SiteAnalyticsAdapter } from "../src/analytics.js";
-import type { SiteAnalyticsConnectionAdapter } from "../src/site-analytics.js";
+import { parseSiteAnalyticsConnection, type SiteAnalyticsConnectionAdapter } from "../src/site-analytics.js";
 import { SiteApps } from "../src/site-apps.js";
 import type { Project } from "../src/projects.js";
 import { api, SessionExpiredError } from "./api-client.js";
@@ -9,21 +9,30 @@ import { api, SessionExpiredError } from "./api-client.js";
  * アナリティクスのタブ: 上に GA4 / Search Console の集計、owner には下に接続欄（計測タグと所有権確認は Studio では扱わない）。
  * owner かどうかは owner だけが読める membership API で確かめる。editor には接続欄を出さない。
  */
-export function StudioSiteAnalytics({ project, connectable, expire }: { readonly project: Project; readonly connectable: boolean; readonly expire: () => void }) {
+export function StudioSiteAnalytics({ project, publicSitesOrigin, expire }: { readonly project: Project; readonly publicSitesOrigin: string | null; readonly expire: () => void }) {
   const site = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}`, base = `${site}/analytics`;
-  const siteOrigin = project.site.domains[0] ?? null;
-  const [owner, setOwner] = useState(false);
+  const siteOrigin = project.site.domains.find((domain) => domain !== publicSitesOrigin) ?? null;
+  const managed = publicSitesOrigin !== null && project.site.domains.includes(publicSitesOrigin);
+  const [ownerOrigin, setOwnerOrigin] = useState<string | null>(null);
   const call = useCallback(async (path: string, options: { readonly method?: "GET" | "POST"; readonly body?: Record<string, unknown>; readonly signal?: AbortSignal } = {}) => {
     try { return await api(path, options); }
     catch (error) { if (error instanceof SessionExpiredError) expire(); throw error; }
   }, [expire]);
   useEffect(() => {
-    setOwner(false);
-    if (!connectable || siteOrigin === null) return;
+    setOwnerOrigin(null);
+    if (siteOrigin === null) return;
     const controller = new AbortController();
-    void call(`${site}/membership`, { signal: controller.signal }).then(() => { if (!controller.signal.aborted) setOwner(true); }).catch(() => undefined);
+    const { signal } = controller;
+    void call(`${site}/membership`, { signal }).then(async () => {
+      if (managed && !signal.aborted) {
+        // 独自ドメインにパスを割り当てたサイトでは、接続 API は共有 origin を返す。
+        const connection = await call(`${base}/connection`, { signal });
+        parseSiteAnalyticsConnection(connection, { projectId: project.id, siteId: project.site.id, siteOrigin });
+      }
+      if (!signal.aborted) setOwnerOrigin(siteOrigin);
+    }).catch(() => undefined);
     return () => controller.abort();
-  }, [call, connectable, site, siteOrigin]);
+  }, [base, call, managed, project.id, project.site.id, site, siteOrigin]);
   const reportAdapter = useMemo<SiteAnalyticsAdapter>(() => ({
     loadAnalytics: (scope, signal) => call(`${base}/report?period=${encodeURIComponent(scope.period)}`, { signal })
   }), [base, call]);
@@ -55,7 +64,7 @@ export function StudioSiteAnalytics({ project, connectable, expire }: { readonly
   }, [base, call]);
   return <div className="studio-analytics">
     <SiteAnalytics projectId={project.id} siteId={project.site.id} adapter={reportAdapter} />
-    {owner && connectable && siteOrigin !== null && <SiteApps target={{ projectId: project.id, siteId: project.site.id, siteOrigin }} adapter={connectionAdapter}
+    {siteOrigin !== null && ownerOrigin === siteOrigin && <SiteApps target={{ projectId: project.id, siteId: project.site.id, siteOrigin }} adapter={connectionAdapter}
       projectName={project.name} siteName={project.site.name} capabilities={{ trackingTag: false, ownershipVerification: false }} />}
   </div>;
 }
