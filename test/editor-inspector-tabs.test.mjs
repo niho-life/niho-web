@@ -447,7 +447,7 @@ test("CMS filters and sorting belong only to the selected list, including on pag
     ]);
     await canvasEvent('[data-nw-node="post-cards"]', "click");
     assert.equal(input("並び順", right()).value, "desc", "the first list keeps its own unapplied changes");
-    await editorTab("一覧の配置");
+    await editorTab("ボックス");
     assert.equal(input("絞り込むフィールド", right()), undefined);
   } finally { await app.cleanup(); }
 });

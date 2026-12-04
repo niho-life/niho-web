@@ -164,7 +164,7 @@ const loopBoxInspectorTabs: readonly WorkspaceTab<InspectorTab>[] = [
   { value: "settings", label: "流れる帯" }, { value: "box", label: "ボックス" }, { value: "transform", label: "変形" }
 ];
 const itemListInspectorTabs: readonly WorkspaceTab<InspectorTab>[] = [
-  { value: "data", label: "データ" }, { value: "box", label: "一覧の配置" }, { value: "transform", label: "変形" }, { value: "settings", label: "設定" }
+  { value: "data", label: "データ" }, { value: "box", label: "ボックス" }, { value: "transform", label: "変形" }, { value: "settings", label: "設定" }
 ];
 const componentInspectorTabs: readonly WorkspaceTab<InspectorTab>[] = [
   { value: "settings", label: "設定" }, { value: "text", label: "テキスト" }, { value: "box", label: "ボックス" }, { value: "transform", label: "変形" }
@@ -353,11 +353,12 @@ function resetCanvasPageState(body: HTMLElement, renderedEntries: readonly { nod
     }
   }
 }
-function Canvas({ document, pageKey, blocks, width, height, breakpoint, selection, selectedNodeId, selectedNodeIds, revealNode, slot, select, canEditNode, dragItem, drop, pending, editText, startTextEdit, onShortcut, openContextMenu, resize, spacing, reportError, editable, structureEditable, locks, preview, previewComponent: PreviewComponent, mode, baseVersion, historyRevision, assets, motionCss, replay, rendered, presentation, presentationRuntime, externalFramePolicy, blankEmbeds, xPostFrameUrl, origins, cmsOrigins, openInstance, viewportHeight, bottomInset, siteOrigin, onReady }: {
+function Canvas({ document, pageKey, blocks, width, height, breakpoint, selection, selectedNodeId, selectedNodeIds, revealNode, slot, select, openListItem, canEditNode, dragItem, drop, pending, editText, startTextEdit, onShortcut, openContextMenu, resize, spacing, reportError, editable, structureEditable, locks, preview, previewComponent: PreviewComponent, mode, baseVersion, historyRevision, assets, motionCss, replay, rendered, presentation, presentationRuntime, externalFramePolicy, blankEmbeds, xPostFrameUrl, origins, cmsOrigins, openInstance, viewportHeight, bottomInset, siteOrigin, onReady }: {
   document: PageDocument; blocks: EditorBlockRegistry; width: number; height: number; selection: NodePath | null; selectedNodeId?: string; selectedNodeIds?: readonly string[]; select: (path: NodePath | null, nodeId?: string, slot?: string | null, mode?: SelectionMode) => void;
   pageKey: string;
   revealNode: { id: string } | null;
   canEditNode?: (nodeId: string) => boolean;
+  openListItem: (nodeId: string) => boolean;
   slot: string | null;
 
   breakpoint: number | "base";
@@ -651,8 +652,14 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
 
     }} onDoubleClickCapture={(event) => {
       if (!editable || preview || editingId) return;
+      const id = asElement(event.target)?.closest<HTMLElement>(`[data-nw-owner="${scope}"][data-nw-node]`)?.dataset.nwNode;
+      if (structureEditable && id && openListItem(id)) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       // インスタンスの中は部品の編集を開き、最上位の部品の中で対応するノード（入れ子の部品ならそのインスタンス）を選ぶ。
-      const origin = origins.get(asElement(event.target)?.closest<HTMLElement>(`[data-nw-owner="${scope}"][data-nw-node]`)?.dataset.nwNode ?? "");
+      const origin = id ? origins.get(id) : undefined;
       if (origin) {
         if (!structureEditable) { select(null, asElement(event.target)?.closest<HTMLElement>(`[data-nw-owner="${scope}"][data-nw-node]`)?.dataset.nwNode); return; }
         openInstance(origin.instance, origin.chain.length === 1 ? origin.node : origin.chain[1]!); return;
@@ -761,7 +768,6 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   const [canvasReveal, setCanvasReveal] = useState<{ target: string; id: string } | null>(null);
   const itemListReturn = useRef<{ target: string; listId: string; rowId: string | undefined } | null>(null);
   const itemListFocus = useRef<string | null>(null);
-  const itemListLayoutFocus = useRef<string | null>(null);
   const restoreItemListFocus = useCallback((listId: string, target: HTMLButtonElement) => {
     if (itemListFocus.current !== listId) return;
     itemListFocus.current = null;
@@ -2376,20 +2382,27 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     setCanvasReveal({ target: documentKey, id });
   }
   function openItemListDesign(list: ElementNode, path: NodePath, rowId: string | undefined) {
-    if (!select([...path, 0])) return;
-    itemListReturn.current = { target: documentKey, listId: list.id, rowId };
-    setSelectedCanvasNode(itemListCard(list, rowId ?? list.itemList?.rows[0]?.id) ?? null);
+    if (!select([...path, 0])) return false;
+    const row = rowId ?? list.itemList?.rows[0]?.id;
+    itemListReturn.current = { target: documentKey, listId: list.id, rowId: row };
+    setSelectedCanvasNode(itemListCard(list, row) ?? null);
+    return true;
   }
-  function returnToItemList(list: ElementNode, path: NodePath, tab: "data" | "box", selectedRowId?: string) {
-    if (!select(path)) return;
+  function openCanvasListItem(id: string) {
+    const row = staticOrigins.get(id);
+    return !!selection && !multiSelection && node?.type === "element" && !!node.itemList
+      && (id === node.id || row?.listId === node.id)
+      && openItemListDesign(node, selection, row?.rowId);
+  }
+  function returnToItemList(list: ElementNode, path: NodePath) {
+    if (!select(path)) return false;
     const source = itemListReturn.current;
-    const rowId = selectedRowId ?? (source?.target === documentKey && source.listId === list.id ? source.rowId
-      : selectedListOrigin?.listId === list.id ? selectedListOrigin.rowId : undefined);
+    const rowId = selectedListOrigin?.listId === list.id ? selectedListOrigin.rowId
+      : source?.target === documentKey && source.listId === list.id ? source.rowId : undefined;
     itemListReturn.current = null;
-    if (tab === "data") itemListFocus.current = list.id;
-    else itemListLayoutFocus.current = list.id;
-    setElementTab(tab);
+    itemListFocus.current = list.id;
     setSelectedCanvasNode(itemListCard(list, rowId) ?? null);
+    return true;
   }
   function selectCanvas(_path: NodePath | null, id?: string, slot: string | null = null, mode: SelectionMode = "replace") {
     if (!id) { select(null); return; }
@@ -2896,12 +2909,6 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     ? [...(selectedTargets.every(({ node: item }) => textCapable(item)) ? [{ value: "text" as const, label: "テキスト" }] : []), { value: "box" as const, label: "ボックス" }]
     : cmsSelectedList ? itemListInspectorTabs
     : richTextNode && richTextPart ? inspectorTabsFor(richTextPartNode(richTextNode, richTextPart)) : tabsForSelectedNode;
-  const listLayoutId = node?.type === "element" && node.itemList && elementTab === "box" ? node.id : undefined;
-  useLayoutEffect(() => {
-    if (!listLayoutId || itemListLayoutFocus.current !== listLayoutId) return;
-    itemListLayoutFocus.current = null;
-    workspace.current?.querySelector<HTMLButtonElement>("#e-inspector-tab-box")?.focus({ preventScroll: true });
-  }, [listLayoutId]);
   const selectedHtmlId = node?.type === "element" && typeof node.attrs?.id === "string" ? node.attrs.id : undefined;
   const associatedLabel = selectedHtmlId ? labelsByHtmlFor.get(selectedHtmlId) : undefined;
   const formItems = useMemo(() => document && node?.type === "element" && node.tag === "form" ? walkNodes({ ...document, body: [node] }).flatMap(({ node: item }) =>
@@ -3022,9 +3029,16 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     cut: { ...selectedStructure, run: () => cutSelection() },
     paste: { ...selectedStructure, run: () => startPaste(false) },
     pasteInside: { ...selectedStructure, run: () => startPaste(true) },
-    parent: { run: (event) => !!selection && chooseByShortcut(selection.length > 1 ? selection.slice(0, -1) : null, event) },
+    parent: { run: (event) => {
+      if (!selection) return false;
+      if (templateList && (rowPhoto || contentOnly || selection.length === templateList.path.length + 1)) return returnToItemList(templateList.node, templateList.path);
+      return chooseByShortcut(selection.length > 1 ? selection.slice(0, -1) : null, event);
+    } },
     child: { run: (event) => {
       const children = node?.type === "element" ? node.children : node ? [] : document?.body;
+      if (selection && !multiSelection && !contentOnly && !targetMode && node?.type === "element" && node.itemList) {
+        return openItemListDesign(node, selection, selectedListOrigin?.listId === node.id ? selectedListOrigin.rowId : undefined);
+      }
       if (node && isDirectlyEditable(node)) return styleWorkReason ?? startTextEdit.current?.(node.id) ?? false;
       const index = children?.findIndex((child) => child.type !== "text") ?? -1;
       return index >= 0 && chooseByShortcut([...(selection ?? []), index], event);
@@ -3205,7 +3219,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
       </section>}
       <div className="e-stage" ref={stageRef}><HistoryBar history={versions} restore={restoreRevision} {...(session?.readOnly ? { restoreBlocked: session.readOnly.reason } : {})}  rollbackHint={session?.readOnly ? session.readOnly.reason : session?.hasSavedDraft === false ? publishHold : dirty || libraryDirty || hasInput ? "未保存の変更を保存してから公開版を戻せます。" : blocked ? "処理が完了してから操作できます。" : undefined}
         rollback={publishControl || session?.readOnly || session?.hasSavedDraft === false || viewedRelease === undefined ? undefined : () => { versions.exit(); setRollbackRevision(String(viewedRelease)); void prepare("rollback", viewedRelease); }} />
-{document && session && shown && renderedCanvas && localizationReady ? <div className="e-canvas-spacer" data-scale={canvasScale.toFixed(3)} data-viewport-height={canvasHeight} style={{ width: width * canvasScale, height: canvasHeight * canvasScale }}><div className="e-canvas-scaled" style={{ width, transform: `scale(${canvasScale})`, transformOrigin: "0 0" }}><Canvas pageKey={documentKey} document={shown} revealNode={canvasReveal?.target === documentKey ? canvasReveal : null} rendered={renderedCanvas} {...(canvasPresentation ? { presentation: canvasPresentation } : {})} origins={canvasOrigins} cmsOrigins={cmsCanvas?.origins} openInstance={openInstance} blocks={canvasBlocks} {...(externalFramePolicy ? { externalFramePolicy } : {})} {...(blankEmbeds ? { blankEmbeds } : {})} {...(xPostFrameUrl ? { xPostFrameUrl } : {})} width={width} height={canvasHeight} breakpoint={tier} selection={targetMode ? null : historyMode ? null : selection} {...(!historyMode && canvasSelectedNodeId ? { selectedNodeId: canvasSelectedNodeId } : {})} {...(!historyMode && selectedNodeIds.length > 1 ? { selectedNodeIds } : {})} slot={historyMode ? null : slotName} select={selectCanvas} canEditNode={canEditCanvasNode} dragItem={dragItem} drop={dropAt} pending={pending} editText={editCanvasText} startTextEdit={startTextEdit} onShortcut={onShortcut} resize={(path, width, height) => ![width, height].every((value) => Number.isFinite(value) && value >= 1 && value <= 10000) ? "幅と高さは1〜10000pxで指定してください。" : writeStyle(path, { width: Math.round(width), height: Math.round(height) })}
+{document && session && shown && renderedCanvas && localizationReady ? <div className="e-canvas-spacer" data-scale={canvasScale.toFixed(3)} data-viewport-height={canvasHeight} style={{ width: width * canvasScale, height: canvasHeight * canvasScale }}><div className="e-canvas-scaled" style={{ width, transform: `scale(${canvasScale})`, transformOrigin: "0 0" }}><Canvas pageKey={documentKey} document={shown} revealNode={canvasReveal?.target === documentKey ? canvasReveal : null} rendered={renderedCanvas} {...(canvasPresentation ? { presentation: canvasPresentation } : {})} origins={canvasOrigins} cmsOrigins={cmsCanvas?.origins} openInstance={openInstance} blocks={canvasBlocks} {...(externalFramePolicy ? { externalFramePolicy } : {})} {...(blankEmbeds ? { blankEmbeds } : {})} {...(xPostFrameUrl ? { xPostFrameUrl } : {})} width={width} height={canvasHeight} breakpoint={tier} selection={targetMode ? null : historyMode ? null : selection} {...(!historyMode && canvasSelectedNodeId ? { selectedNodeId: canvasSelectedNodeId } : {})} {...(!historyMode && selectedNodeIds.length > 1 ? { selectedNodeIds } : {})} slot={historyMode ? null : slotName} select={selectCanvas} openListItem={openCanvasListItem} canEditNode={canEditCanvasNode} dragItem={dragItem} drop={dropAt} pending={pending} editText={editCanvasText} startTextEdit={startTextEdit} onShortcut={onShortcut} resize={(path, width, height) => ![width, height].every((value) => Number.isFinite(value) && value >= 1 && value <= 10000) ? "幅と高さは1〜10000pxで指定してください。" : writeStyle(path, { width: Math.round(width), height: Math.round(height) })}
         openContextMenu={setLayerMenu} spacing={{ allowed: spacingAllowed, commit: (path, property, value) => writeStyle(path, { [property]: value }) }}
         reportError={setNotice} editable={!editBlocked && !hasInput} structureEditable={!contentOnly && !editBlocked && !hasInput && !targetMode && !modal} locks={locks} preview={preview || historyMode} baseVersion={masterId && library ? library.version : session.version} {...(historyMode && versions.viewing ? { historyRevision: versions.viewing.entry } : {})} mode={historyMode ? "history" : preview ? "preview" : "edit"} {...(canvasPreview ? { previewComponent: canvasPreview } : {})} assets={resolvedAssets.map} replay={`${replay}-${preview}`} viewportHeight={canvasReferenceHeight} bottomInset={Math.ceil(stageSize.bottomInset / canvasScale)} siteOrigin={site?.domains[0]} onReady={measurePerformance && !blocked && !siteWorkBlocked ? finishCanvasMeasurement : undefined}
         presentationRuntime={(preview || motion) && !historyMode} motionCss={canvasCss(renderedCanvas, { forceState: !preview && !historyMode && styleState !== "normal" && node && node.type !== "text" ? { nodeId: node.id, state: styleState } : undefined, motion: (preview || motion) && !historyMode ? "play" : "paused" }) + carouselEditCss} /></div>{(["left", "right"] as const).map((side) => <ViewportEdgeHandle key={side} side={side} width={width} scale={canvasScale} disabled={historyMode} onWidthChange={(value) => { setWidth(value); setWidthField(String(value)); }} />)}</div> : !pageLoadFailure && <p className="e-empty">{localization.supported && !localizationReady ? "" : "サイトとページを選ぶと、ここにプレビューを表示します。"}</p>}</div></section>} right={<aside className="e-rail e-right" aria-label="インスペクタ" hidden={!rightPanelOpen || preview}>
@@ -3234,13 +3248,6 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
           </select></label>)}
         <PanelToggle side="right" open onClick={() => setRightPanelOpen(false)} />
       </div>
-      {!contentOnly && templateList && <div className="e-item-list-context">
-        <span role="status"><strong>共通デザイン</strong><small>このリストの全カードに反映</small></span>
-        <div className="e-item-list-context-actions">
-          <button type="button" className="e-small" disabled={hasInput} onClick={() => returnToItemList(templateList.node, templateList.path, "data")}>データ表に戻る</button>
-          <button type="button" className="e-small" disabled={hasInput} onClick={() => returnToItemList(templateList.node, templateList.path, "box")}>一覧の配置</button>
-        </div>
-      </div>}
       {inspector === "element" && activeInspectorTabs.length > 0 && <InspectorTabs tabs={activeInspectorTabs} active={elementTab} disabled={!node} onChange={(value) => { setElementTab(value); if (value !== "transform") setStyleState("normal"); }} />}
       {inspector === "element" && multiSelection && node && node.type !== "text" && document && selection && <section className="e-inspector-content" id="e-inspector-panel" role="tabpanel" aria-labelledby={`e-inspector-tab-${elementTab}`} aria-label={`${activeInspectorTabs.find(({ value }) => value === elementTab)?.label ?? "共通"}設定`}>
         <StyleInspector key={`${pathKey}-multi`} document={document} node={node} path={selection} targets={selectedTargets} commonOnly saved={masterId ? savedMaster : session?.saved} blocks={blocks} tiers={tiers} tier={tier} tab={elementTab} origins={styleOrigins}
@@ -3283,7 +3290,6 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
       {node?.type === "element" && node.itemList && selection && elementTab === "data" && <ItemListPanel key={node.id} node={node} path={selection} disabled={editBlocked || targetMode} contentOnly={contentOnly} apply={apply}
         {...(selectedListOrigin?.listId === node.id ? { rowId: selectedListOrigin.rowId } : {})}
         selectRow={(rowId) => selectItemListRow(node, rowId)} restoreFocus={restoreItemListFocus}
-        editTemplate={() => openItemListDesign(node, selection, selectedListOrigin?.listId === node.id ? selectedListOrigin.rowId : undefined)}
         {...(assets ? { pickImage: (rowId: string, fieldId: string) => setPicker({ purpose: "itemList", path: selection, rowId, fieldId }) } : {})} />}
       {canNameNode && elementTab === "settings" && node && node.type !== "text" && selection &&
         field("要素の名前", node.name ?? "", (value) => ({ type: "name", path: selection, value: value === "" ? undefined : value }), "name", { reason: reason("name") })}
@@ -3342,7 +3348,6 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
             (src) => itemListImageOperation(rowPhoto, src ? { src, alt: individualPhoto?.alt ?? "" } : null), `row-image-${rowPhoto.row.id}`, { reason: rowImageLock })}
           {individualPhoto && field("画像の説明", individualPhoto.alt, (alt) => itemListImageOperation(rowPhoto, { ...individualPhoto, alt }),
             `row-alt-${rowPhoto.row.id}`, { reason: rowImageLock })}
-          {contentOnly && templateList && <button type="button" className="e-small" disabled={hasInput} onClick={() => returnToItemList(templateList.node, templateList.path, "data", rowPhoto.row.id)}>データ表に戻る</button>}
         </section> : assets ? <ImageSourceField node={photoNode} assets={resolvedAssets.map} failed={resolvedAssets.failed} lock={reason("attrs.src") ?? reason("asset")} disabled={editBlocked} onPick={() => setPicker({ purpose: "image", path: selection })}>
           {field("画像 URL", photoNode.asset ? "" : String(photoNode.attrs?.src ?? ""), (value) => ({ type: "image", path: selection, source: { src: value } }), "attrs.src", { reason: reason("attrs.src") })}</ImageSourceField>
           : field("画像 URL", String(photoNode.attrs?.src ?? ""), (value) => ({ type: "image", path: selection, source: { src: value } }), "attrs.src", { reason: reason("attrs.src") }))}
