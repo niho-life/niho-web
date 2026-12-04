@@ -85,7 +85,7 @@ const norm = (value: unknown): Align | undefined => value === "flex-start" || va
 const flip = (value: Align | undefined): Align | undefined => value === "start" ? "end" : value === "end" ? "start" : value;
 const flexValue = (value: Align) => value === "center" ? "center" : `flex-${value}`;
 
-type UnitOptions = { units?: readonly string[]; numberUnit?: string; numberLabel?: string; keywords?: readonly Choice[]; extra?: ReactNode; value?: StyleValue | undefined; apply?: (value: StyleValue | undefined) => string | undefined; status?: RowStatus; key?: string };
+type UnitOptions = { units?: readonly string[]; numberUnit?: string; numberLabel?: string; keywords?: readonly Choice[]; extra?: ReactNode; value?: StyleValue | undefined; fallback?: string | number; apply?: (value: StyleValue | undefined) => string | undefined; status?: RowStatus; key?: string };
 type Ui = {
   document: PageDocument; tier: TierKey; disabled: boolean; uid: string;
   can: (property: StyleProperty) => boolean;
@@ -236,7 +236,7 @@ export function StyleInspector(props: StyleInspectorProps) {
     unit: (property, caption, options = {}) => can(property) && <UnitField key={options.key ?? key(property)} caption={caption} value={"value" in options ? options.value : state(property).own}
       units={options.units ?? lengths} numberUnit={options.numberUnit ?? "px"} numberLabel={options.numberLabel ?? "数値"} keywords={options.keywords ?? []} tokens={tokenChoices(property)}
       apply={options.apply ?? ((value) => set({ [property]: value }))} preview={options.apply ? undefined : draft(property)} pending={pending} fieldKey={options.key ?? key(property)}
-      disabled={disabled || !!lock(property)} status={options.status ?? status([property])} placeholder={text(state(property).inherited?.value)} extra={options.extra} />,
+      disabled={disabled || !!lock(property)} status={options.status ?? status([property])} placeholder={text(state(property).inherited?.value ?? options.fallback)} extra={options.extra} />,
     select: (property, caption, choices, number = false) => {
       const inherited = state(property).inherited?.value, own = state(property).own;
       const tokens = tokenChoices(property).map(([name, title]): Choice => [`@${name}`, `共通: ${title}`]), all = [...choices, ...tokens];
@@ -283,7 +283,7 @@ export function StyleInspector(props: StyleInspectorProps) {
   const appearanceExtra = slot ? undefined : props.appearanceExtra;
   const imageControls = !props.commonOnly && element?.tag === "img" && (can("objectFit") || can("objectPosition"));
   const hasWidthDetails = !!next || targets.some((target) => !!target.node.style?.textStyle);
-  return <div className="e-inspector" data-tone={tone} data-overrides-only={normal && next && overridesOnly ? true : undefined}>
+  return <div className="e-inspector" data-tab={props.tab} data-tone={tone} data-overrides-only={normal && next && overridesOnly ? true : undefined}>
     {normal && tiers.length > 1 && <p className="e-tierbar" role="status" title="この幅で変えた値は、狭い幅で別の値を指定していない欄にも使います。">
       <strong>{editingWidthLabel(current)}</strong> を編集中</p>}
     {normal && hasWidthDetails && <details className="e-tier-details">
@@ -385,16 +385,16 @@ export function StyleInspector(props: StyleInspectorProps) {
 function Layout({ ui, flex, grid, flow, parentAlignment }: { ui: Ui; flex: boolean; grid: boolean; flow: boolean; parentAlignment: ReactNode }) {
   const limits = (["minWidth", "maxWidth", "minHeight", "maxHeight"] as const);
   const layout = (["width", "height", "aspectRatio", "margin", "padding", ...limits] as StyleProperty[]).some(ui.can) || (["marginTop", "paddingTop"] as StyleProperty[]).some(ui.can);
-  const flowProperties: StyleProperty[] = ["display", "flexDirection", "flexWrap", "justifyContent", "alignItems", "alignContent", "gap", "gridTemplateColumns", "gridTemplateRows"];
+  const flowProperties: StyleProperty[] = ["display", "flexDirection", "flexWrap", "justifyContent", "alignItems", "alignContent", "gap", "rowGap", "columnGap", "gridTemplateColumns", "gridTemplateRows"];
   if (!layout && !parentAlignment && !(flow && flowProperties.some(ui.can))) return null;
   return <section className="e-sec"><h3>レイアウト</h3>
-    {parentAlignment}
     <div className="e-grid2">{ui.size("width", "幅")}{ui.size("height", "高さ")}</div>
-    {ui.unit("aspectRatio", "縦横比", { units: [], keywords: aspectRatios })}
     <Box key={`${ui.tier}-margin`} ui={ui} kind="margin" />
     <Box key={`${ui.tier}-padding`} ui={ui} kind="padding" />
     {flow && <Flow ui={ui} flex={flex} grid={grid} />}
-    {limits.some(ui.can) && <Collapse title="最小・最大サイズ" initial={limits.some((property) => ui.state(property).own !== undefined)}>
+    {(parentAlignment || ui.can("aspectRatio") || limits.some(ui.can)) && <Collapse title="サイズと親ボックスの詳細">
+      {parentAlignment}
+      {ui.unit("aspectRatio", "縦横比", { units: [], keywords: aspectRatios })}
       <div className="e-grid2">{ui.unit("minWidth", "最小幅", { keywords: auto })}{ui.unit("maxWidth", "最大幅", { keywords: [["none", "制限なし"]] })}
         {ui.unit("minHeight", "最小高さ", { keywords: auto })}{ui.unit("maxHeight", "最大高さ", { keywords: [["none", "制限なし"]] })}</div>
     </Collapse>}
@@ -483,7 +483,7 @@ function AxisAlignment({ axis, value, disabled, onChange }: { axis: "horizontal"
 }
 
 function Flow({ ui, flex, grid }: { ui: Ui; flex: boolean; grid: boolean }) {
-  const properties: StyleProperty[] = ["display", "flexDirection", "flexWrap", "justifyContent", "alignItems", "alignContent", "gap", "gridTemplateColumns", "gridTemplateRows"];
+  const properties: StyleProperty[] = ["display", "flexDirection", "flexWrap", "justifyContent", "alignItems", "alignContent", "gap", "rowGap", "columnGap", "gridTemplateColumns", "gridTemplateRows"];
   if (!properties.some(ui.can)) return null;
   const direction = String(ui.effective("flexDirection") ?? "row"), column = direction.startsWith("column"), reverse = direction.endsWith("reverse");
   const wrap = ui.effective("flexWrap");
@@ -503,15 +503,19 @@ function Flow({ ui, flex, grid }: { ui: Ui; flex: boolean; grid: boolean }) {
     ? { justifyContent: flexValue((reverse ? flip(value) : value)!) }
     : { alignItems: flexValue(value) }));
   const horizontalProperty: StyleProperty = column ? "alignItems" : "justifyContent", verticalProperty: StyleProperty = column ? "justifyContent" : "alignItems";
+  const gap = ui.effective("gap") ?? 0;
+  const gaps = (ui.can("columnGap") || ui.can("rowGap")) ? <div className="e-grid2">
+    {ui.unit("columnGap", "横のギャップ", { fallback: gap })}{ui.unit("rowGap", "縦のギャップ", { fallback: gap })}
+  </div> : ui.unit("gap", "ギャップ");
   return <div className="e-flow">
-    {ui.select("display", "配置方式", displays)}
+    {!flex && !grid && ui.select("display", "配置方式", displays)}
     {flex && <>
       {row(["flexDirection", "flexWrap"], "方向", <Segmented label="方向" options={directions} value={direction === "row" && wrap === "wrap" ? "wrap" : direction as typeof directions[number]["value"]}
         disabled={ui.disabled || lock("flexDirection") || lock("flexWrap")} onChange={(value) => {
           const inherited = resolveValue(ui.document, ui.state("flexWrap").inherited?.value);
           ui.report(ui.set({ flexDirection: value === "wrap" ? "row" : value, flexWrap: value === "wrap" ? "wrap" : inherited === "wrap" || inherited === "wrap-reverse" ? "nowrap" : undefined }));
         }} />)}
-      {ui.unit("gap", "ギャップ")}
+      {gaps}
       {row(["justifyContent", "alignItems"], "中身の配置", <><div className="e-placement"><AlignGrid label="9点配置" value={spread ? undefined : [x, y]} disabled={ui.disabled || lock("justifyContent") || lock("alignItems")} onChange={setPlacement} />
         <div className="e-axis-controls"><AxisAlignment axis="horizontal" value={spread ? undefined : x} disabled={ui.disabled || lock(horizontalProperty)} onChange={setHorizontal} />
           <AxisAlignment axis="vertical" value={y} disabled={ui.disabled || lock(verticalProperty)} onChange={setVertical} /></div></div><Toggle text="均等に配置" pressed={spread} disabled={ui.disabled || lock("justifyContent")} onChange={() => {
@@ -525,7 +529,11 @@ function Flow({ ui, flex, grid }: { ui: Ui; flex: boolean; grid: boolean }) {
       {row(["gridTemplateColumns"], "列の数", <Segmented label="列の数" options={columns} value={String(ui.effective("gridTemplateColumns") ?? "")} disabled={ui.disabled || lock("gridTemplateColumns")} onChange={(value) => ui.report(ui.set({ gridTemplateColumns: value }))} />)}
       {ui.unit("gridTemplateColumns", "列の構成", { units: [], key: `${ui.uid}-${ui.tier}-columns` })}
       {ui.unit("gridTemplateRows", "行の構成", { units: [] })}
-      {ui.unit("gap", "ギャップ")}
+      {gaps}
     </>}
+    {(flex || grid) && (["display", "gap"] as const).some(ui.can) && <Collapse title="配置方式と共通ギャップ">
+      {ui.select("display", "配置方式", displays)}
+      {(ui.can("columnGap") || ui.can("rowGap")) && ui.unit("gap", "ギャップ")}
+    </Collapse>}
   </div>;
 }
