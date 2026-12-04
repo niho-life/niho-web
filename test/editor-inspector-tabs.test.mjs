@@ -16,7 +16,7 @@ const right = () => document.querySelector('[aria-label="インスペクタ"]');
 const button = (text, root = document) => [...root.querySelectorAll("button")].find((node) => node.textContent === text || node.getAttribute("aria-label") === text);
 const field = (text, root = document) => [...root.querySelectorAll("label")].find((node) => node.querySelector("span")?.textContent === text);
 const input = (text, root = document) => field(text, root)?.querySelector("input,textarea,select");
-const tabs = () => [...document.querySelectorAll('.e-inspector-tabs [role="tab"]')].map((node) => node.textContent);
+const tabs = () => [...right().querySelectorAll('.e-inspector-tabs [role="tab"]')].map((node) => node.textContent);
 async function click(target) { assert.ok(target); await act(async () => target.click()); await flush(); }
 async function editorTab(name) { const target = [...document.querySelectorAll('.e-inspector-tabs [role="tab"]')].find((node) => node.textContent === name); assert.ok(target, name); if (target.getAttribute("aria-selected") !== "true") await click(target); }
 async function canvasEvent(selector, type, init = {}) {
@@ -57,13 +57,15 @@ test("PageEditor inserts and saves CMS bindings and includes edits that only cha
     const connection = document.querySelector('#e-connect-panel');
     assert.equal(document.querySelector('#e-connect-tab-collections').getAttribute("aria-selected"), "true");
     await click(button("記事", connection));
-    assert.equal(right().querySelector('#e-inspector-tab-data').getAttribute("aria-selected"), "true");
+    assert.deepEqual(tabs(), ["ボックス", "変形", "設定", "データ"]);
+    assert.equal(right().querySelector('#e-inspector-tab-box').getAttribute("aria-selected"), "true");
     await click(button("元に戻す", right()));
     assert.equal(frame().contentDocument.querySelector('article[data-nw-node^="cms-template-"]'), null);
     await click(button("やり直す", right()));
     const list = frame().contentDocument.querySelector('article[data-nw-node^="cms-template-"]');
     assert.ok(list);
     await canvasEvent(`[data-nw-node="${list.dataset.nwNode}"]`, "click");
+    await editorTab("データ");
     await click(button("下書き保存", right()));
     assert.equal(saved.cmsBindings.lists[0].limit, 6);
     assert.ok(saved.document.body.some(({ id }) => id === saved.cmsBindings.lists[0].templateNodeId));
@@ -104,6 +106,7 @@ test("the existing CMS binding editor configures a public list search without ha
   } });
   try {
     await canvasEvent('[data-nw-node="guide-card"]', "click");
+    await editorTab("データ");
     const toggle = [...right().querySelectorAll("label")].find((label) => label.textContent.includes("公開一覧を検索できるようにする"))?.querySelector("input");
     assert.equal(toggle?.disabled, false);
     await click(toggle);
@@ -166,6 +169,7 @@ test("the CMS detail settings choose which items get pages, format the search ti
     assert.equal(input("0件ならページを検索に出さない", right()), undefined);
     await click(button("結び付けを適用", right()));
     await canvasEvent(`[data-nw-node="${template}"]`, "click");
+    await editorTab("データ");
     await click(input("0件ならページを検索に出さない", right()));
     await click(button("結び付けを適用", right()));
     await click(button("下書き保存", right()));
@@ -310,6 +314,28 @@ test("the four tabs reach the existing settings and the transform tab orders tra
   } finally { await app.cleanup(); }
 });
 
+test("canvas clicks select a group, and direct clicks and layer rows select the nested element", async () => {
+  const page = structuredClone(fixture);
+  const children = page.body[0].children;
+  page.body[0].children = [{ type: "element", tag: "div", id: "group", children }];
+  const app = await setup({ document: page });
+  const selected = (id) => document.querySelector(`[data-node-id="${id}"] [role=treeitem][aria-selected=true]`);
+  try {
+    await click(button("レイヤー"));
+    await canvasEvent("h1", "click");
+    assert.ok(selected("group"));
+    await canvasEvent("h1", "keydown", { key: "Enter" });
+    assert.ok(selected("heading"));
+    await canvasEvent("h1", "keydown", { key: "Escape" });
+    assert.ok(selected("group"));
+    await click(document.querySelector('[data-node-id="heading"] [role=treeitem]'));
+    assert.ok(selected("heading"));
+    await canvasEvent("h1", "keydown", { key: "Escape" });
+    await canvasEvent("h1", "click", { metaKey: true });
+    assert.ok(selected("heading"));
+  } finally { await app.cleanup(); }
+});
+
 test("a name is editable and saved only after discovery enables the setting", async () => {
   const legacy = await setup({ adapter: { discoverPageNodeNames: async () => false } });
   try {
@@ -427,6 +453,7 @@ test("CMS filters and sorting belong only to the selected list, including on pag
   try {
     assert.equal(input("絞り込むフィールド", right()), undefined);
     await canvasEvent('[data-nw-node="post-cards"]', "click");
+    await editorTab("データ");
     assert.equal(input("コレクション", right()).value, "posts");
     assert.equal(input("並び順", right()).value, "asc");
     await choose("並び順", "desc");
@@ -436,6 +463,7 @@ test("CMS filters and sorting belong only to the selected list, including on pag
     assert.doesNotMatch(right().textContent, /CMS と連携|絞り込むフィールド|並べ替えるフィールド/u);
 
     await canvasEvent('[data-nw-node="event-cards"]', "click");
+    await editorTab("データ");
     assert.equal(input("コレクション", right()).value, "events");
     assert.equal(input("絞り込むフィールド", right()).value, "");
     assert.equal(input("並べ替えるフィールド", right()).value, "");
@@ -446,6 +474,7 @@ test("CMS filters and sorting belong only to the selected list, including on pag
       { fieldId: "title", direction: "asc" }, { fieldId: "title", direction: "desc" }
     ]);
     await canvasEvent('[data-nw-node="post-cards"]', "click");
+    assert.equal(right().querySelector('#e-inspector-tab-data').getAttribute("aria-selected"), "true", "the data tab stays active across lists");
     assert.equal(input("並び順", right()).value, "desc", "the first list keeps its own unapplied changes");
     await editorTab("ボックス");
     assert.equal(input("絞り込むフィールド", right()), undefined);

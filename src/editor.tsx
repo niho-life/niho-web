@@ -18,7 +18,7 @@ import { editorCss, historyCss, pagesCss } from "./editor-style.js";
 import { styleEditorCss } from "./editor-style-css.js";
 import { Field } from "./editor-fields.js";
 import { StyleInspector, type InspectorTab } from "./editor-style-inspector.js";
-import { differsFromWider, nodeDeclarationsAt, styleWriteOperations, type StylePlanValues } from "./style-cascade.js";
+import { differsFromWider, nodeDeclarationsAt, nodeStyleValueAt, styleWriteOperations, type StylePlanValues } from "./style-cascade.js";
 import { SharedStyleLibrary, sharedTokenReason } from "./editor-shared-styles.js";
 import { detachRemovedSiteStyles, parseSiteStyles, resolveComponentStyles, resolvePageStyles, resolvePageStylesForEditor, type SiteStyles } from "./site-styles.js";
 import type { StyleState } from "./editor-style-motion.js";
@@ -164,7 +164,7 @@ const loopBoxInspectorTabs: readonly WorkspaceTab<InspectorTab>[] = [
   { value: "settings", label: "流れる帯" }, { value: "box", label: "ボックス" }, { value: "transform", label: "変形" }
 ];
 const itemListInspectorTabs: readonly WorkspaceTab<InspectorTab>[] = [
-  { value: "data", label: "データ" }, { value: "box", label: "ボックス" }, { value: "transform", label: "変形" }, { value: "settings", label: "設定" }
+  ...boxInspectorTabs, { value: "data", label: "データ" }
 ];
 const componentInspectorTabs: readonly WorkspaceTab<InspectorTab>[] = [
   { value: "settings", label: "設定" }, { value: "text", label: "テキスト" }, { value: "box", label: "ボックス" }, { value: "transform", label: "変形" }
@@ -306,7 +306,7 @@ function localeName(locale: string): string {
   return name;
 }
 type SelectionMode = "replace" | "toggle" | "range";
-type DragItem = { kind: "palette"; type: string } | { kind: "node"; id: string; ids?: readonly string[]; copy?: boolean };
+type DragItem = { kind: "palette"; type: string } | { kind: "cms"; collection: CmsCollection } | { kind: "node"; id: string; ids?: readonly string[]; copy?: boolean };
 const copyDrag = (item: DragItem, altKey: boolean) => item.kind === "node" && (item.copy || altKey);
 type DropPlace = { parentId: string | null; index: number; marker: { left: number; top: number; width: number; height: number; inside: boolean } };
 const asElement = (target: EventTarget | null): HTMLElement | null => target && typeof target === "object" && "nodeType" in target && (target as Node).nodeType === 1 ? target as HTMLElement : null;
@@ -354,7 +354,7 @@ function resetCanvasPageState(body: HTMLElement, renderedEntries: readonly { nod
   }
 }
 function Canvas({ document, pageKey, blocks, width, height, breakpoint, selection, selectedNodeId, selectedNodeIds, revealNode, slot, select, openListItem, canEditNode, dragItem, drop, pending, editText, startTextEdit, onShortcut, openContextMenu, resize, spacing, reportError, editable, structureEditable, locks, preview, previewComponent: PreviewComponent, mode, baseVersion, historyRevision, assets, motionCss, replay, rendered, presentation, presentationRuntime, externalFramePolicy, blankEmbeds, xPostFrameUrl, origins, cmsOrigins, openInstance, viewportHeight, bottomInset, siteOrigin, onReady }: {
-  document: PageDocument; blocks: EditorBlockRegistry; width: number; height: number; selection: NodePath | null; selectedNodeId?: string; selectedNodeIds?: readonly string[]; select: (path: NodePath | null, nodeId?: string, slot?: string | null, mode?: SelectionMode) => void;
+  document: PageDocument; blocks: EditorBlockRegistry; width: number; height: number; selection: NodePath | null; selectedNodeId?: string; selectedNodeIds?: readonly string[]; select: (path: NodePath | null, nodeId?: string, slot?: string | null, mode?: SelectionMode, grouped?: boolean) => void;
   pageKey: string;
   revealNode: { id: string } | null;
   canEditNode?: (nodeId: string) => boolean;
@@ -648,7 +648,8 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
       const element = host?.dataset.nwOwner === scope ? host : typeof target.closest === "function" ? target.closest<HTMLElement>(`[data-nw-owner="${scope}"][data-nw-node]`) : null;
       const id = element?.dataset.nwNode, entry = id ? nodesById.get(id) : undefined;
       const mode: SelectionMode = event.shiftKey ? "toggle" : "replace";
-      select(entry?.path ?? null, id, structureEditable && element && entry?.node.type === "component" ? slotFromTarget(target, element, blocks[entry.node.block]?.slots) : null, mode);
+      select(entry?.path ?? null, id, structureEditable && element && entry?.node.type === "component" ? slotFromTarget(target, element, blocks[entry.node.block]?.slots) : null, mode,
+        structureEditable && !event.metaKey && !event.ctrlKey);
 
     }} onDoubleClickCapture={(event) => {
       if (!editable || preview || editingId) return;
@@ -679,7 +680,7 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
         event.dataTransfer.setData("text/plain", id);
       }}
       onDragEndCapture={() => { dragItem.current = null; setDropPlace(null); }}
-      onDragOverCapture={(event) => { if (!structureEditable || preview || !dragItem.current) return; event.preventDefault(); event.dataTransfer.dropEffect = dragItem.current.kind === "palette" || copyDrag(dragItem.current, event.altKey) ? "copy" : "move"; setDropPlace(placeAt(event)); }}
+      onDragOverCapture={(event) => { if (!structureEditable || preview || !dragItem.current) return; event.preventDefault(); event.dataTransfer.dropEffect = dragItem.current.kind !== "node" || copyDrag(dragItem.current, event.altKey) ? "copy" : "move"; setDropPlace(placeAt(event)); }}
       onDragLeaveCapture={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDropPlace(null); }}
       onDropCapture={(event) => { event.preventDefault(); event.stopPropagation(); if (!structureEditable || preview || !dragItem.current) return; const item = dragItem.current, place = placeAt(event); drop(item.kind === "node" && copyDrag(item, event.altKey) ? { ...item, copy: true } : item, place); dragItem.current = null; setDropPlace(null); }}
       onSubmitCapture={(event) => { event.preventDefault(); event.stopPropagation(); }}>
@@ -766,7 +767,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   const [contentKind, setContentKind] = useState<"text" | "photos">("text");
   const [layerSelectionVersion, setLayerSelectionVersion] = useState(0);
   const [canvasReveal, setCanvasReveal] = useState<{ target: string; id: string } | null>(null);
-  const itemListReturn = useRef<{ target: string; listId: string; rowId: string | undefined } | null>(null);
+  const itemListReturn = useRef<{ target: string; listId: string; rowId: string | undefined; tab: InspectorTab } | null>(null);
   const itemListFocus = useRef<string | null>(null);
   const restoreItemListFocus = useCallback((listId: string, target: HTMLButtonElement) => {
     if (itemListFocus.current !== listId) return;
@@ -1217,13 +1218,17 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   function requestInspector(next: Inspector) { if (next === inspector) return; if (manualInputPending) { setNavigation({ type: "inspector", inspector: next }); return; } setInspector(next); }
   function defaultElementTab(path: NodePath, source: PageDocument | undefined = currentDocument()): InspectorTab {
     const selected = source ? nodeAt(source, path) : undefined;
-    if (cmsAdapter && !contentOnly && !masterId && !targetMode && !historyMode
-      && selected?.type === "element" && sessionRef.current?.cmsBindings?.lists.some(({ templateNodeId }) => templateNodeId === selected.id)) return "data";
+    const cmsList = cmsAdapter && !contentOnly && !masterId && !targetMode && !historyMode && selected?.type === "element"
+      && sessionRef.current?.cmsBindings?.lists.some(({ templateNodeId }) => templateNodeId === selected.id);
+    if (cmsList || selected?.type === "element" && selected.itemList) {
+      if (contentOnly) return "data";
+      const activeTab = inspector === "element" && styleState === "normal" ? activeInspectorTabs.find(({ value }) => value === elementTab) : undefined;
+      return itemListInspectorTabs.some(({ value, label }) => value === activeTab?.value && label === activeTab.label) ? elementTab : "box";
+    }
     if (selected?.type === "component" || selected?.type === "instance") return "settings";
     if (selected?.type === "element" && selected.icon) return "settings";
     if (selected?.type === "element" && selected.embed) return "settings";
     if (selected?.type === "element" && selected.interaction?.type === "loop-box") return "settings";
-    if (selected?.type === "element" && selected.itemList) return "data";
     if (selected?.type === "element" && (selected.tag === "img" || selected.tag === "picture" || selected.tag === "video")) return "image";
     if (selected?.type === "element" && ["form", "label", "input", "textarea", "select", "button", "fieldset"].includes(selected.tag)) return "settings";
     if (selected?.type === "text" || selected?.type === "element" && selected.children.length === 1 && selected.children[0]?.type === "text") return "text";
@@ -2391,15 +2396,24 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   function openItemListDesign(list: ElementNode, path: NodePath, rowId: string | undefined) {
     if (!select([...path, 0])) return false;
     const row = rowId ?? list.itemList?.rows[0]?.id;
-    itemListReturn.current = { target: documentKey, listId: list.id, rowId: row };
+    itemListReturn.current = { target: documentKey, listId: list.id, rowId: row, tab: elementTab };
     setSelectedCanvasNode(itemListCard(list, row) ?? null);
     return true;
   }
   function openCanvasListItem(id: string) {
+    if (!selection || multiSelection || node?.type !== "element") return false;
     const row = staticOrigins.get(id);
-    return !!selection && !multiSelection && node?.type === "element" && !!node.itemList
-      && (id === node.id || row?.listId === node.id)
-      && openItemListDesign(node, selection, row?.rowId);
+    if (node.itemList) return (id === node.id || row?.listId === node.id) && openItemListDesign(node, selection, row?.rowId);
+    if (!cmsSelectedList || !document) return false;
+    const path = pathForNodeId(document, cmsCanvas?.origins.get(id) ?? id);
+    if (!path || !selection.every((part, index) => path[index] === part)) return false;
+    const index = path[selection.length] ?? node.children.findIndex((child) => child.type !== "text");
+    return openCmsListItem(selection, node.id, index);
+  }
+  function openCmsListItem(path: NodePath, listId: string, index: number, event?: KeyboardEvent) {
+    if (index < 0 || chooseByShortcut([...path, index], event) !== true) return false;
+    itemListReturn.current = { target: documentKey, listId, rowId: undefined, tab: elementTab };
+    return true;
   }
   function returnToItemList(list: ElementNode, path: NodePath, event?: KeyboardEvent) {
     if (!select(path)) return false;
@@ -2407,30 +2421,59 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     const rowId = selectedListOrigin?.listId === list.id ? selectedListOrigin.rowId
       : source?.target === documentKey && source.listId === list.id ? source.rowId : undefined;
     itemListReturn.current = null;
-    if (!asElement(event?.target ?? null)?.closest(".e-layer-list")) itemListFocus.current = list.id;
+    const tab = source?.target === documentKey && source.listId === list.id ? source.tab : rowImage ? "data" : undefined;
+    if (tab && !contentOnly) setElementTab(tab);
+    if ((contentOnly || tab === "data") && !asElement(event?.target ?? null)?.closest(".e-layer-list")) itemListFocus.current = list.id;
     setSelectedCanvasNode(itemListCard(list, rowId) ?? null);
     return true;
   }
-  function selectCanvas(_path: NodePath | null, id?: string, slot: string | null = null, mode: SelectionMode = "replace") {
+  function canvasGroupPath(source: PageDocument, path: NodePath): NodePath {
+    if (path.length < 2) return path;
+    const target = nodeAt(source, path);
+    if (target.type !== "element" || target.itemList || target.tag === "form"
+      || bindings?.lists.some(({ templateNodeId }) => templateNodeId === target.id)) return path;
+    const parentPath = path.slice(0, -1);
+    const parent = nodeAt(source, parentPath);
+    if (parent.type !== "element" || !["div", "article", "figure", "li"].includes(parent.tag)
+      || nodeStyleValueAt(parent, "display", shownTier.start) === "contents") return path;
+    // Once a layer inside a box is selected, its siblings are directly selectable.
+    return selection && selection.length > parentPath.length && parentPath.every((part, index) => selection[index] === part) ? path : parentPath;
+  }
+  function selectCanvas(_path: NodePath | null, id?: string, slot: string | null = null, mode: SelectionMode = "replace", grouped = false) {
     if (!id) { select(null); return; }
     const templateId = cmsCanvas?.origins.get(id), templatePath = templateId && document ? pathForNodeId(document, templateId) : null;
-    if (templatePath) {
-      if (manualInputPending) setNavigation({ type: "node", path: templatePath, canvasId: id });
-      else if (select(templatePath, null, mode) !== undefined) {
+    if (templatePath && document) {
+      let path = templatePath;
+      for (let depth = templatePath.length; grouped && depth > 0; depth--) {
+        const ancestor = templatePath.slice(0, depth), candidate = nodeAt(document, ancestor);
+        if (candidate.type !== "element" || !bindings?.lists.some(({ templateNodeId }) => templateNodeId === candidate.id)) continue;
+        const editingCard = selection && selection.length > depth && ancestor.every((part, index) => selection[index] === part);
+        if (!editingCard && depth !== templatePath.length) path = ancestor;
+        break;
+      }
+      const renderedPath = path !== templatePath && renderedCanvas ? pathForNodeId(renderedCanvas, id) : null;
+      const card = renderedPath && renderedCanvas ? nodeAt(renderedCanvas, renderedPath.slice(0, renderedPath.length - templatePath.length + path.length)) : null;
+      const canvasId = card && card.type !== "text" ? card.id : id;
+      if (manualInputPending) setNavigation({ type: "node", path, canvasId });
+      else if (select(path, null, mode) !== undefined) {
         setLayerSelectionVersion((value) => value + 1);
-        if (mode === "replace") setSelectedCanvasNode(id);
+        if (mode === "replace") setSelectedCanvasNode(canvasId);
       }
       return;
     }
     const staticOrigin = staticOrigins.get(id), listPath = staticOrigin && document ? pathForNodeId(document, staticOrigin.listId) : null;
     const editingTemplate = listPath && selection && selection.length > listPath.length && listPath.every((index, depth) => selection[depth] === index);
     const rowImage = !targetMode && mode === "replace" ? itemListImage(staticOrigin) : undefined;
-    const staticPath = rowImage?.imagePath ?? (editingTemplate && staticOrigin && document ? pathForNodeId(document, staticOrigin.templateNodeId) : listPath);
+    const directCardSelection = editingTemplate || !grouped && !contentOnly && !targetMode;
+    const staticPath = rowImage?.imagePath ?? (directCardSelection && staticOrigin && document ? pathForNodeId(document, staticOrigin.templateNodeId) : listPath);
     if (staticPath) {
       const list = document && listPath ? nodeAt(document, listPath) : undefined;
-      const canvasId = !rowImage && !editingTemplate && list?.type === "element" ? itemListCard(list, staticOrigin?.rowId) ?? id : id;
+      const canvasId = staticPath === listPath && list?.type === "element" ? itemListCard(list, staticOrigin?.rowId) ?? id : id;
       if (manualInputPending) setNavigation({ type: "node", path: staticPath, canvasId });
-      else if (select(staticPath, null, mode) !== undefined && mode === "replace") setSelectedCanvasNode(canvasId);
+      else if (select(staticPath, null, mode) !== undefined) {
+        setLayerSelectionVersion((value) => value + 1);
+        if (mode === "replace") setSelectedCanvasNode(canvasId);
+      }
       return;
     }
     const unit = sharedUnitForCanvasNode(id);
@@ -2441,10 +2484,11 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     }
     const raw = document ? pathForNodeId(document, id) : null;
     if (raw) {
-      if (manualInputPending) setNavigation({ type: "node", path: raw, canvasId: id });
-      else if (select(raw, slot, mode) !== undefined) {
+      const path = grouped && document && !slot ? canvasGroupPath(document, raw) : raw;
+      if (manualInputPending) setNavigation({ type: "node", path, ...(path === raw ? { canvasId: id } : {}) });
+      else if (select(path, slot, mode) !== undefined) {
         setLayerSelectionVersion((value) => value + 1);
-        if (mode === "replace") setSelectedCanvasNode(id);
+        if (mode === "replace" && path === raw) setSelectedCanvasNode(id);
       }
       return;
     }
@@ -2521,7 +2565,11 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
       if (error) setNotice(error);
       else {
         const target = selected?.type === "element" ? selected : newNode.type !== "text" ? newNode : undefined;
-        if (target) { selectId(target.id); setCanvasReveal({ target: documentKey, id: target.id }); }
+        if (target) {
+          selectId(target.id);
+          if (target.type === "element" && target.itemList) setElementTab("box");
+          setCanvasReveal({ target: documentKey, id: target.id });
+        }
       }
     } catch (error) { setNotice(message(error)); }
   }
@@ -2609,6 +2657,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     // 部品の編集中、外枠の外への配置は外枠の末尾へ置く。
     const root = master?.body[0], place = root?.type === "element" && drop.parentId === null ? { parentId: root.id, index: root.children.length } : drop;
     if (item.kind === "palette") { add(item.type, place); return; }
+    if (item.kind === "cms") { insertCmsList(item.collection, place); return; }
     const ids = [...new Set(item.ids ?? [item.id])].filter((id) => pathForNodeId(document, id));
     if (!ids.length) return;
     const destinationPath = place.parentId && pathForNodeId(document, place.parentId);
@@ -2715,7 +2764,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   const startDrag = (event: React.DragEvent<HTMLElement>, item: DragItem) => {
     if (contentOnly || !document || hasInput || editBlocked || targetMode) { event.preventDefault(); return; }
     dragItem.current = item.kind === "node" ? { ...item, copy: event.altKey } : item; event.dataTransfer.effectAllowed = item.kind === "node" ? "copyMove" : "copy";
-    event.dataTransfer.setData("text/plain", item.kind === "palette" ? item.type : item.id);
+    event.dataTransfer.setData("text/plain", item.kind === "palette" ? item.type : item.kind === "cms" ? item.collection.id : item.id);
   };
   async function runLocalizationCommand(command: import("./editor-types.js").EditorLocalizationCommand): Promise<EditorLocalizationCommandOutcome> {
     const current = sessionRef.current, context = localization.context;
@@ -2893,18 +2942,19 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   const cmsCollectionsVisible = visiblePanel === "connect" && !!cmsAdapter && !connectedAssetsVisible;
   const cmsCatalog = useCmsCatalog(cmsAdapter, canvasTarget, cmsAvailable && !preview
     && (cmsCollectionsVisible && leftPanelOpen || rightPanelOpen && (!!cmsDataList || cmsDetailOpen)));
-  function insertCmsList(collection: CmsCollection) {
+  function insertCmsList(collection: CmsCollection, place: Pick<DropPlace, "parentId" | "index"> = { parentId: null, index: document?.body.length ?? 0 }) {
     const current = sessionRef.current;
     if (!cmsAvailable || !current || current.cmsBindings === undefined || editBlocked || hasInput) return;
     const saved = current.cmsBindings ?? { schemaVersion: 1 as const, ...current.target, lists: [] };
     if (saved.lists.length >= 12) return;
     const root = "cms-template-" + globalThis.crypto.randomUUID(), title = root + "-title";
-    const issue = apply({ type: "add", parentId: null, node: { type: "element", id: root, tag: "article", children: [
+    const issue = apply({ type: "add", ...place, node: { type: "element", id: root, tag: "article", children: [
       { type: "element", id: title, tag: "h2", children: [{ type: "text", text: "項目タイトル" }] }
     ] } }, { ...saved, lists: [...saved.lists, { templateNodeId: root, collectionId: collection.id, limit: 6,
       fields: [{ nodeId: title, fieldId: collection.titleField, target: "text" }] }] });
     if (issue) { setNotice(issue); return; }
     selectId(root);
+    setElementTab("box");
     setRightPanelOpen(true);
     setCanvasReveal({ target: documentKey, id: root });
   }
@@ -2984,14 +3034,27 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   function chooseByShortcut(path: NodePath | null, event?: KeyboardEvent): boolean | string {
     if (masterId && libraryBlocked) return styleWorkReason ?? "処理が完了してから選択を変えてください。";
     const id = select(path);
-    if (id && selectedCanvasNode && cmsCanvas?.origins.has(selectedCanvasNode) && renderedCanvas) {
-      const renderedPath = pathForNodeId(renderedCanvas, selectedCanvasNode);
+    let revealId = id;
+    const projected = selectedCanvasNode ?? cmsSelectedId;
+    if (id && projected && cmsCanvas?.origins.has(projected) && renderedCanvas) {
+      const renderedPath = pathForNodeId(renderedCanvas, projected);
       const parent = renderedPath && renderedPath.length > 1 ? nodeAt(renderedCanvas, renderedPath.slice(0, -1)) : undefined;
-      if (parent && parent.type !== "text" && cmsCanvas.origins.get(parent.id) === id) setSelectedCanvasNode(parent.id);
+      const current = renderedPath ? nodeAt(renderedCanvas, renderedPath) : undefined;
+      const related = [parent, ...(current?.type === "element" ? current.children : [])].find((candidate) =>
+        candidate && candidate.type !== "text" && cmsCanvas.origins.get(candidate.id) === id);
+      if (related && related.type !== "text") { setSelectedCanvasNode(related.id); revealId = related.id; }
+    } else if (id && templateList && selectedListOrigin) {
+      const card = itemListCard(templateList.node, selectedListOrigin.rowId, id);
+      if (card) { setSelectedCanvasNode(card); revealId = card; }
     }
-    if (id && asElement(event?.target ?? null)?.closest(".e-layer-list")) setCanvasReveal({ target: documentKey, id });
-    setNotice("");
-    return true;
+    const list = itemListReturn.current;
+    if (id && list?.target === documentKey && list.listId === id) {
+      setElementTab(list.tab);
+      itemListReturn.current = null;
+    }
+    if (revealId && asElement(event?.target ?? null)?.closest(".e-layer-list")) setCanvasReveal({ target: documentKey, id: revealId });
+    if (id !== undefined) setNotice("");
+    return id !== undefined;
   }
   const moveUpUnavailable = structureUnavailable ?? (!canMoveUp ? "同じ親の中で上に移動できる要素を選択してください。" : undefined);
   const moveDownUnavailable = structureUnavailable ?? (!canMoveDown ? "同じ親の中で下に移動できる要素を選択してください。" : undefined);
@@ -3038,7 +3101,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     pasteInside: { ...selectedStructure, run: () => startPaste(true) },
     parent: { run: (event) => {
       if (!selection) return false;
-      if (templateList && (rowPhoto || contentOnly || selection.length === templateList.path.length + 1)) return returnToItemList(templateList.node, templateList.path, event);
+      if (templateList && (rowImage || contentOnly || selection.length === templateList.path.length + 1)) return returnToItemList(templateList.node, templateList.path, event);
       return chooseByShortcut(selection.length > 1 ? selection.slice(0, -1) : null, event);
     } },
     child: { run: (event) => {
@@ -3046,8 +3109,9 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
       if (selection && !multiSelection && !contentOnly && !targetMode && node?.type === "element" && node.itemList) {
         return openItemListDesign(node, selection, selectedListOrigin?.listId === node.id ? selectedListOrigin.rowId : undefined);
       }
-      if (node && isDirectlyEditable(node)) return styleWorkReason ?? startTextEdit.current?.(node.id) ?? false;
       const index = children?.findIndex((child) => child.type !== "text") ?? -1;
+      if (selection && cmsSelectedList) return openCmsListItem(selection, cmsSelectedList.templateNodeId, index, event);
+      if (node && isDirectlyEditable(node)) return styleWorkReason ?? startTextEdit.current?.(node.id) ?? false;
       return index >= 0 && chooseByShortcut([...(selection ?? []), index], event);
     } },
     zoomIn: { unavailable: shortcutUnavailable, run: () => stepScale("in") },
@@ -3126,7 +3190,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
             }}
             contextMenu={(event: ReactMouseEvent<HTMLElement>) => setLayerMenu({ x: event.clientX, y: event.clientY, returnTo: event.currentTarget })}
             dragStart={(event, id) => startDrag(event, { kind: "node", id, ids: selectedNodeIds.includes(id) ? selectedNodeIds : [id] })} dragEnd={() => { dragItem.current = null; setLayerDrop(null); }}
-            dragOver={(event, id) => { const item = dragItem.current; if (!item) return; const place = layerPlace(event, id); if (!place) return; event.preventDefault(); event.dataTransfer.dropEffect = item.kind === "palette" || copyDrag(item, event.altKey) ? "copy" : "move"; setLayerDrop({ id, position: place.position }); }}
+            dragOver={(event, id) => { const item = dragItem.current; if (!item) return; const place = layerPlace(event, id); if (!place) return; event.preventDefault(); event.dataTransfer.dropEffect = item.kind !== "node" || copyDrag(item, event.altKey) ? "copy" : "move"; setLayerDrop({ id, position: place.position }); }}
             drop={(event, id) => { const item = dragItem.current; if (!item) return; const place = layerPlace(event, id); if (place) { event.preventDefault(); dropAt(item.kind === "node" && copyDrag(item, event.altKey) ? { ...item, copy: true } : item, place); } dragItem.current = null; setLayerDrop(null); }} />}
         </section>
         <section hidden={visiblePanel !== "content"} aria-label="コンテンツ編集"><div className="e-panel-head"><h2>コンテンツ編集</h2></div>
@@ -3171,9 +3235,10 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
           {cmsCollectionsVisible && <div className="e-inspector-content" role="tabpanel" id="e-connect-panel" aria-labelledby="e-connect-tab-collections">
             {cmsAvailable ? <CmsCatalogContent state={cmsCatalog}>{({ schema }) => schema.collections.length === 0
               ? <p className="e-help">追加できるCMSコレクションはありません。</p>
-              : <><p className="e-help">{(bindings?.lists.length ?? 0) >= 12 ? "このページにはCMSリストを12件まで追加できます。" : "コレクションを選んでCMSリストを追加"}</p>
+              : <><p className="e-help">{(bindings?.lists.length ?? 0) >= 12 ? "このページにはCMSリストを12件まで追加できます。" : "クリックで追加・ドラッグで配置"}</p>
                 <div className="e-cms-collections">{schema.collections.map((collection) => <button key={collection.id} type="button"
-                  disabled={editBlocked || hasInput || (bindings?.lists.length ?? 0) >= 12} onClick={() => insertCmsList(collection)}>{collection.label}</button>)}</div></>}
+                  disabled={editBlocked || hasInput || (bindings?.lists.length ?? 0) >= 12} onClick={() => insertCmsList(collection)}
+                  draggable onDragStart={(event) => startDrag(event, { kind: "cms", collection })} onDragEnd={() => { dragItem.current = null; setLayerDrop(null); }}>{collection.label}</button>)}</div></>}
             </CmsCatalogContent> : <p className="e-help">原文のページを開くとCMSリストを追加できます。</p>}
           </div>}
         </section>}

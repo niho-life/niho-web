@@ -33,7 +33,7 @@ async function key(target, value) { assert.ok(target); await act(async () => tar
 async function showWidth(value) { await change(document.querySelector('[aria-label="表示幅"]'), String(value)); }
 const band = () => right().querySelector(".e-tierbar")?.textContent;
 async function editorTab(name) { const target = [...document.querySelectorAll('.e-inspector-tabs [role="tab"]')].find((node) => node.textContent === name); assert.ok(target, name); if (target.getAttribute("aria-selected") !== "true") await click(target); }
-async function canvasClick(selector) { const view = frame().contentWindow, target = view.document.querySelector(selector); assert.ok(target, selector); await act(async () => target.dispatchEvent(new view.MouseEvent("click", { bubbles: true, cancelable: true }))); await flush(); }
+async function canvasClick(selector, modifiers = {}) { const view = frame().contentWindow, target = view.document.querySelector(selector); assert.ok(target, selector); await act(async () => target.dispatchEvent(new view.MouseEvent("click", { bubbles: true, cancelable: true, ...modifiers }))); await flush(); }
 async function type(target, value) {
   assert.ok(target);
   await act(async () => {
@@ -125,6 +125,10 @@ test("CMS list items appear on the canvas and selecting one edits only the share
     assert.deepEqual(headings().map((heading) => heading.textContent), titles);
     const selected = headings()[1].dataset.nwNode;
     await canvasClick(`[data-nw-node="${selected}"]`);
+    await editorTab("データ");
+    assert.equal(input("コレクション", right()).value, "tags");
+    await key(frame().contentDocument.body, "Enter");
+    assert.equal(input("コレクション", right()), undefined);
     await editorTab("ボックス");
     await change(input("幅", right()), "120");
     assert.ok(headings().every((heading) => canvasNodeValue(heading.dataset.nwNode, `--nw-Node-${heading.dataset.nwNode}-base-width`) === "120px"));
@@ -132,6 +136,7 @@ test("CMS list items appear on the canvas and selecting one edits only the share
     const view = frame().contentWindow;
     await act(async () => view.document.body.dispatchEvent(new view.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     assert.ok([...view.document.querySelectorAll("style")].some((style) => style.textContent.includes(`[data-nw-node="${card}"]{outline:`)));
+    assert.equal(input("コレクション", right()).value, "tags");
     await click(button("下書き保存"));
     const saved = app.calls.saves[0].document;
     assert.equal(saved.body.length, 1);
@@ -140,7 +145,7 @@ test("CMS list items appear on the canvas and selecting one edits only the share
     assert.equal(saved.body[0].children[0].style.base.width, 120);
 
     const heading = headings()[1], lead = heading.nextElementSibling;
-    await canvasClick(`[data-nw-node="${heading.dataset.nwNode}"]`);
+    await canvasClick(`[data-nw-node="${heading.dataset.nwNode}"]`, { metaKey: true });
     assert.equal(heading.draggable, true);
     lead.getBoundingClientRect = () => ({ top: 0, bottom: 30, height: 30, left: 0, width: 100 });
     const dataTransfer = { setData() {} };
@@ -154,6 +159,7 @@ test("CMS list items appear on the canvas and selecting one edits only the share
     assert.deepEqual(app.calls.saves[1].document.body[0].children.map(({ id }) => id), ["lead", "heading", "link"]);
     await click(button("接続", left()));
     await click(button("イベント", left()));
+    await editorTab("データ");
     assert.equal(input("コレクション", right()).value, "events");
     assert.ok(frame().contentDocument.querySelector('article[data-nw-node^="cms-template-"]'), "the new list stays editable before its data is available");
     assert.equal(headings().length, 8, "the existing list still shows its CMS items");
@@ -180,6 +186,7 @@ test("CMS list loading, retry and an empty list are distinct from a single-item 
   try {
     await click(button("レイヤー", left()));
     await clickLayer("セクション · hero", left());
+    await editorTab("データ");
     assert.match(right().textContent, /CMS一覧を読み込んでいます/u);
     await act(async () => fail(new Error("fixture unavailable")));
     assert.match(right().querySelector('[role="alert"]').textContent, /CMS一覧を読み込めませんでした/u);

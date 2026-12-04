@@ -87,9 +87,9 @@ async function uploadFiles(files) {
   Object.defineProperty(target, "files", { configurable: true, value: files });
   await act(async () => target.dispatchEvent(new dom.window.Event("change", { bubbles: true }))); await settle();
 }
-async function clickCanvas(nodeId) {
+async function clickCanvas(nodeId, modifiers = {}) {
   const frame = document.querySelector("iframe");
-  await act(async () => frame.contentDocument.querySelector(`[data-nw-node="${nodeId}"]`).dispatchEvent(new frame.contentWindow.MouseEvent("click", { bubbles: true, cancelable: true }))); await settle();
+  await act(async () => frame.contentDocument.querySelector(`[data-nw-node="${nodeId}"]`).dispatchEvent(new frame.contentWindow.MouseEvent("click", { bubbles: true, cancelable: true, ...modifiers }))); await settle();
 }
 const canvasNode = (nodeId) => document.querySelector("iframe").contentDocument.querySelector(`[data-nw-node="${nodeId}"]`);
 const canvasBody = () => document.querySelector("iframe").contentDocument.body;
@@ -269,7 +269,8 @@ test("Parts の静的リストを表で編集・並べ替えし、下書きへ�
     assert.ok(listNode, document.querySelector('[role="alert"]')?.textContent ?? canvasBody().innerHTML);
     await clickCanvas(listNode.dataset.nwNode);
 
-    assert.equal(document.querySelector('.e-inspector-tabs [role="tab"][aria-selected="true"]')?.textContent, "データ");
+    assert.equal(document.querySelector('.e-inspector-tabs [role="tab"][aria-selected="true"]')?.textContent, "ボックス");
+    await click("データ");
     assert.equal(document.querySelectorAll(".e-item-list-table tbody tr").length, 3);
     const firstTitle = document.querySelector('textarea[aria-label="1行目 タイトル"]');
     const firstLink = document.querySelector('input[aria-label="1行目 リンク先"]');
@@ -330,6 +331,8 @@ test("Parts の静的リストを表で編集・並べ替えし、下書きへ�
     assert.equal(listLayer.getAttribute("aria-selected"), "false");
     await shortcut(listLayer, "Enter");
     assert.equal(listLayer.getAttribute("aria-selected"), "true");
+    await click("データ");
+    await act(async () => listLayer.focus());
     await shortcut(document.activeElement, "Enter");
     assert.equal(document.activeElement.getAttribute("aria-selected"), "true");
     assert.notEqual(document.activeElement, listLayer);
@@ -367,6 +370,7 @@ test("データ付きカルーセルは選択行を表示し、source列と行�
     const rendered = headings().find((node) => node.textContent === "一件目");
     assert.ok(rendered);
     await clickCanvas(rendered.dataset.nwNode);
+    await click("データ");
     await click("2行目を選択");
     assert.equal(document.querySelector('.e-item-list-heading [role="status"]').textContent, "2行目を選択中");
     assert.equal(document.querySelector('input[aria-label="2行目 幅別 URL"]').value, "");
@@ -390,6 +394,7 @@ test("データ付きカルーセルは選択行を表示し、source列と行�
     const rendered = [...canvasBody().querySelectorAll('[data-nw-node]')].find((node) => node.textContent === "0");
     assert.ok(rendered);
     await clickCanvas(rendered.dataset.nwNode);
+    await click("データ");
     assert.equal(button("行を追加").disabled, true);
   } finally { await full.cleanup(); }
 });
@@ -411,6 +416,7 @@ test("静的リストの背景画像・背景色・文字色を表示・編集�
   const app = await setup({ document: styledList });
   try {
     await clickCanvas("cards");
+    await click("データ");
     assert.equal(document.querySelector('input[aria-label="1行目 背景色"]').value, "@brand");
     assert.equal(document.querySelector('input[aria-label="1行目 文字色"]').value, "#ffffff");
     assert.match(document.querySelector(".e-item-list-image span").textContent, /共通指定/u);
@@ -951,7 +957,7 @@ test("VideoWithButton saves and reloads its closed tree, stays inert while editi
     const rootId = rootElement.dataset.nwNode;
     const storedRoot = () => app.stored().body.find((node) => node.id === rootId);
     const videoId = rootElement.querySelector("[data-nw-missing-asset]").dataset.nwNode;
-    await clickCanvas(videoId); await change(input("動画 URL"), "/intro.mp4"); await settle();
+    await clickCanvas(videoId, { metaKey: true }); await change(input("動画 URL"), "/intro.mp4"); await settle();
     frame = document.querySelector("iframe"); video = frame.contentDocument.querySelector("[data-nw-video]"); control = frame.contentDocument.querySelector("[data-nw-video-toggle]");
     let plays = 0; video.play = () => { plays++; return Promise.resolve(); };
     await act(async () => control.click()); await settle(); assert.equal(plays, 0, "edit canvas does not bind playback");

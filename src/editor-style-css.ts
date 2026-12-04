@@ -6,7 +6,7 @@ export const styleEditorCss: string = `
 .nw-editor .e-tabs button{flex:1 1 0;min-width:0;border:0;border-radius:var(--nw-radius-sm);background:none;font-size:12px;padding:4px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .nw-editor .e-tabs button[aria-pressed=true]{background:var(--nw-bg);color:var(--e-ink);font-weight:650}
 .nw-editor .e-inspector{--tier:var(--e-muted);--tier-bg:var(--nw-surface-2)}.nw-editor .e-inspector[data-tone="1"]{--tier:var(--nw-accent-strong);--tier-bg:var(--nw-accent-soft)}.nw-editor .e-inspector[data-tone="2"]{--tier:var(--nw-warning);--tier-bg:var(--nw-warning-soft)}
-/* 表示中の段の帯（STUDIO と同じ）。編集する段は表示幅で決まり、段を選ぶ箱は無い。 */
+/* 編集する段はキャンバスの表示幅で決まる。 */
 .nw-editor .e-tierbar{min-width:0;margin:0 0 7px;padding:4px 8px;border-radius:var(--nw-radius-sm);background:var(--tier-bg);color:var(--tier);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.nw-editor .e-tierbar strong{font-weight:650}
 .nw-editor details.e-tier-details{margin:0 0 7px;padding:0;border:0}.nw-editor .e-tier-details>summary{margin:0;font-size:11px}.nw-editor .e-tier-details>button{margin-top:5px}.nw-editor .e-tier-details .e-help{margin:4px 0}
 .nw-editor .e-inspector:has(>.e-tier-details[open]) .e-hint{position:static!important;width:auto;height:auto;clip:auto;white-space:normal;color:var(--e-muted)}
@@ -18,6 +18,10 @@ export const styleEditorCss: string = `
 .nw-editor details.e-more{border-top:0;padding:0;margin:4px 0 10px}.nw-editor details.e-more>summary{font-size:12px;font-weight:650;margin:0 0 8px;color:var(--e-ink)}.nw-editor .e-inspector>details.e-more{border-top:1px solid var(--e-border);padding-top:10px;margin-top:12px}.nw-editor .e-inspector>details.e-more>summary{font-size:13px;font-weight:750;color:inherit}
 .nw-editor .e-row{display:flex;flex-wrap:wrap;align-items:center;gap:2px 6px;margin:0 0 8px;min-width:0}.nw-editor .e-row>.e-cap{flex:1 1 0;margin:0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .nw-editor .e-row>.e-control{flex:1 1 100%;display:flex;flex-wrap:wrap;gap:4px;align-items:center;font-size:inherit;font-weight:inherit;margin:0;min-width:0}.nw-editor .e-row>.e-help,.nw-editor .e-row>.e-small{margin:0}.nw-editor .e-row>small{flex:1 1 100%;min-width:0}
+.nw-editor .e-inspector[data-tab="box"] .e-tierbar{background:none;padding:0;margin-bottom:2px}
+.nw-editor .e-inspector[data-tab="box"] .e-sec{padding-top:6px;margin-top:6px}
+.nw-editor .e-inspector[data-tab="box"] .e-sec h3,.nw-editor .e-inspector[data-tab="box"] .e-row{margin-bottom:5px}
+.nw-editor .e-inspector[data-tab="box"] .e-sec details.e-more,.nw-editor .e-inspector[data-tab="box"] .e-sec details.e-more>summary{margin-bottom:4px}
 .nw-editor .e-hint{position:absolute!important;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}.nw-editor .e-hint em{font-style:normal}
 .nw-editor .e-reset{border:0;background:none;color:var(--tier);padding:0 4px;font-size:14px;line-height:1}.nw-editor .e-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--e-ink);flex:none}
 /* この幅の上書き（広い段と違う値）の欄。色のほかに caption の色と「広い幅と同じ値に戻す」ボタンで示す。 */
@@ -39,6 +43,7 @@ export const styleEditorCss: string = `
 .nw-editor .e-percent{display:flex;gap:8px;align-items:center;flex:1 1 100%;min-width:0}.nw-editor .e-percent>.e-narrow{flex:0 0 76px}.nw-editor input[type=range]{min-height:0;flex:1 1 60px;min-width:0;padding:0;border:0;background:none;accent-color:var(--e-blue)}
 .nw-editor .e-inline{display:flex;gap:6px;align-items:center;flex:1 1 100%;min-width:0}.nw-editor .e-inline>select{flex:1 1 auto;width:auto;min-width:0}
 .nw-editor .e-placement{display:flex;width:100%;align-items:flex-start;gap:8px}.nw-editor .e-align{display:grid;grid-template-columns:repeat(3,30px);gap:2px;flex:none}.nw-editor .e-align button{width:30px;height:30px;min-height:30px;padding:0;display:grid;place-items:center}.nw-editor .e-align i{display:block;width:5px;height:5px;border-radius:50%;background:var(--nw-text-faint)}.nw-editor .e-align button[aria-pressed=true] i{width:10px;height:10px;background:var(--e-blue)}
+.nw-editor .e-inspector[data-tab="box"] .e-align{grid-template-columns:repeat(3,26px)}.nw-editor .e-inspector[data-tab="box"] .e-align button{width:26px;height:26px;min-height:26px}
 .nw-editor .e-axis-controls{display:grid;flex:1;gap:4px;min-width:0}.nw-editor .e-axis-wrap{display:grid;grid-template-columns:32px minmax(0,1fr);align-items:center;gap:4px;color:var(--e-muted);font-size:10px}.nw-editor .e-axis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px}.nw-editor .e-axis button{min-width:0;min-height:30px;padding:2px;font-size:10px;overflow:hidden}.nw-editor .e-flow{margin-top:2px}
 .nw-editor .e-toggle{font-size:12px;padding:4px 10px;display:inline-flex;gap:6px;align-items:center}.nw-editor .e-toggle b{font-family:Georgia,serif}.nw-editor .e-mode{margin-left:auto;flex:none}
 .nw-editor .e-box{margin:0 0 4px}.nw-editor .e-box-head{display:flex;align-items:center;gap:6px;margin:0 0 6px}.nw-editor .e-cap-text{font-size:12px;font-weight:600}
