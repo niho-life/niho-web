@@ -4,46 +4,12 @@ import { sameTarget } from "../src/editor-model.js";
 import type { EditorBlockEdit, EditorBlockRegistry, EditorBlockSettingsProps, EditorTarget } from "../src/editor-types.js";
 import type { PublicPropValue, StyleValue } from "../src/types.js";
 import { api, ApiError, record } from "./api-client.js";
-import { MANAGED_EMBED_REF, NIHO_ORIGIN, managedEmbedContract, managedEmbedPreviewUrl, nihoEmbedTarget, parseManagedEmbedSample, type ManagedEmbedSample, type ManagedEmbedSampleKind } from "./managed-embed-contract.js";
+import { MANAGED_EMBED_REF, NIHO_ORIGIN, managedEmbedContract, managedEmbedPreviewUrl, nihoEmbedTarget, parseManagedEmbedSample, type ManagedEmbedSample } from "./managed-embed-contract.js";
 import { embedSizeCss, ManagedEmbedCodeError, parseManagedEmbedCode, serializeManagedEmbedCode, type ManagedEmbedCode } from "./managed-embed-code.js";
 
 type EmbedSamples = ReadonlyMap<string, ManagedEmbedSample>;
-export const ManagedEmbedSamplesContext = createContext<{ readonly samples: EmbedSamples; readonly locale: string; readonly target?: EditorTarget } | undefined>(undefined);
+export const ManagedEmbedSamplesContext = createContext<{ readonly samples: EmbedSamples; readonly target?: EditorTarget } | undefined>(undefined);
 type OnEmbedConnection = (target: EditorTarget, refId: string, sample: ManagedEmbedSample) => void;
-
-const sampleCopy = {
-  ja: {
-    note: "表示見本（入力・送信はできません）", submit: "送信する",
-    inquiry: { title: "お問い合わせフォーム", fields: ["お名前", "メールアドレス", "お問い合わせ内容"] },
-    rental: { title: "貸切予約フォーム", fields: ["お名前", "メールアドレス", "ご希望の日付", "ご希望の時間帯", "ご利用人数", "ご利用目的・ご相談内容"] },
-    dropin: { title: "お試し利用フォーム", fields: ["お名前", "メールアドレス", "ご希望の日付", "ご希望の時間", "ご利用人数", "ご相談内容"] }
-  },
-  en: {
-    note: "Layout sample. Input and submission are disabled.", submit: "Send",
-    inquiry: { title: "Contact form", fields: ["Name", "Email address", "Message"] },
-    rental: { title: "Private rental form", fields: ["Name", "Email address", "Preferred date", "Preferred time", "Number of guests", "Purpose or questions"] },
-    dropin: { title: "Trial visit form", fields: ["Name", "Email address", "Preferred date", "Preferred time", "Number of guests", "Questions"] }
-  }
-};
-
-function Sample({ kind, locale, background, height, accent }: { kind: ManagedEmbedSampleKind; locale: string; background: "white" | "transparent"; height: number; accent?: string }) {
-  const { [kind]: sample, note, submit } = /^en(?:-|$)/iu.test(locale) ? sampleCopy.en : sampleCopy.ja;
-  return <div data-managed-embed-sample={kind} style={{ minHeight: height, position: "relative", background: background === "transparent" ? "transparent" : uiColor.bg }}>
-    <div role="group" aria-label={sample.title} style={{ position: "absolute", inset: 0, overflow: "auto", borderRadius: "inherit",
-      color: uiColor.text, fontSize: 14, lineHeight: 1.5, boxSizing: "border-box", padding: "clamp(12px, 4%, 24px)" }}>
-      <div style={{ maxWidth: 640, marginInline: "auto" }}>
-        <div style={{ marginBlockEnd: 14 }}><strong style={{ fontSize: 18 }}>{sample.title}</strong><div style={{ fontSize: 12, color: uiColor.textSub }}>{note}</div></div>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 12 }}>{sample.fields.map((label, index) => {
-          const message = index === sample.fields.length - 1;
-          return <div key={label} style={{ flex: message ? "1 1 100%" : "1 1 180px", minWidth: 0 }}><div style={{ marginBlockEnd: 4, overflowWrap: "anywhere" }}>{label}</div>
-            <div aria-hidden="true" style={{ minHeight: message ? 82 : 34, border: `1px solid ${uiColor.border}`, borderRadius: 5, background: uiColor.bg }} /></div>;
-        })}</div>
-        <span style={{ display: "inline-block", marginBlockStart: 14, padding: "7px 18px", borderRadius: 6,
-          background: accent ? `#${accent}` : uiColor.accent, color: uiColor.onAccent, fontWeight: 600 }}>{submit}</span>
-      </div>
-    </div>
-  </div>;
-}
 
 function codeProblem(error: unknown): string {
   return error instanceof ManagedEmbedCodeError ? error.message : "コードを読み取れません。NIHO が発行したコードを確認してください。";
@@ -54,7 +20,7 @@ function checkCode(code: string): { value?: ManagedEmbedCode; error?: string } {
   catch (error) { return { error: codeProblem(error) }; }
 }
 
-function EmbedFormPreview({ src, height }: { src: string; height: number }) {
+export function EmbedFormPreview({ src, height }: { src: string; height: number }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "unavailable">("loading");
   useEffect(() => {
@@ -71,7 +37,7 @@ function EmbedFormPreview({ src, height }: { src: string; height: number }) {
   return <>
     <iframe ref={frame} src={src} title="NIHO フォームのプレビュー" sandbox="allow-scripts allow-same-origin"
       aria-hidden={status !== "ready"} tabIndex={status === "ready" ? 0 : -1}
-      style={{ display: "block", visibility: status === "ready" ? "visible" : "hidden", width: "100%", height, border: 0 }} />
+      style={{ display: "block", visibility: status === "ready" ? "visible" : "hidden", width: "100%", height, border: 0, background: "transparent" }} />
     {status !== "ready" && <div className="studio-embed-preview-status" role="status">
       {status === "loading" ? "プレビューを読み込んでいます…" : "フォームを表示できません。接続設定とNIHOのログイン状態を確認してください。"}
     </div>}
@@ -208,22 +174,16 @@ function EmbedConnection(props: EditorBlockSettingsProps & { base: string; onCon
   </div>;
 }
 
-function ManagedEmbedCanvas({ refId, background, initialHeight }: Record<string, PublicPropValue>) {
-  const context = useContext(ManagedEmbedSamplesContext);
-  const sample = typeof refId === "string" ? context?.samples.get(refId) : undefined;
-  const height = Number(initialHeight);
+function ManagedEmbedCanvas({ refId, initialHeight }: Record<string, PublicPropValue>) {
   return <div data-nw-slot="frame" style={{
-    minHeight: height, overflow: "hidden", background: uiColor.surface2,
+    minHeight: Number(initialHeight), overflow: "hidden", background: uiColor.surface2,
     outline: `1px solid ${uiColor.borderStrong}`, outlineOffset: -1
   }}>
-    {/* 見本の中身は絶対配置。iframe の既定幅を通常フローに置き、幅が未指定でも横並びの中で枠を確保する。 */}
+    {/* 幅の指定がない場合も、横並びの中で選択できる枠を確保する。 */}
     <div aria-hidden="true" style={{ width: 300, maxWidth: "100%" }} />
-    {sample && context
-      ? <Sample kind={sample.kind} locale={context.locale} background={background === "transparent" ? "transparent" : "white"}
-        height={height} {...(sample.accent ? { accent: sample.accent } : {})} />
-      : <div role="status" style={{ padding: 12, color: uiColor.text }}>
-        {refId ? "NIHO フォーム（公開先で表示）" : "NIHO の埋め込み URL を設定してください。"}
-      </div>}
+    <div style={{ padding: 12, color: uiColor.text }}>
+      {refId ? "NIHO フォーム" : "NIHO の埋め込み URL を設定してください。"}
+    </div>
   </div>;
 }
 

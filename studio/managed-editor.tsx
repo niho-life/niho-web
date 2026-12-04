@@ -686,13 +686,10 @@ export function ManagedPublicationPanel({ siteId, catalogPath, writes, hold, cur
 const MANAGED_BUILDER = defineBuilder({ omitInsertions: ["form-3", "form-file", "form-password", "form-search", "form-confirm"] });
 
 const CanvasStyles = createContext<ManagedCanvasStyles | undefined>(undefined);
-function ManagedCanvasPreview({ children, document, mode }: EditorCanvasPreviewProps) {
-  const styles = useContext(CanvasStyles), forms = useContext(ManagedEmbedSamplesContext);
+function ManagedCanvasPreview({ children, document }: EditorCanvasPreviewProps) {
+  const styles = useContext(CanvasStyles);
   const scope = `[data-nw-scope="${pageScope(document)}"]`;
-  const formContext = forms?.target && mode !== "history" && sameTarget(forms.target, document) ? forms : undefined;
-  return <ManagedEmbedSamplesContext.Provider value={formContext}>
-    <style>{(styles?.fontCss ?? "") + siteFramePageCss(document, styles?.frame, scope)}</style>{children}
-  </ManagedEmbedSamplesContext.Provider>;
+  return <><style>{(styles?.fontCss ?? "") + siteFramePageCss(document, styles?.frame, scope)}</style>{children}</>;
 }
 
 export function ManagedEditor({ project, actorId }: { readonly project: Project; readonly actorId: string }) {
@@ -716,7 +713,7 @@ export function ManagedEditor({ project, actorId }: { readonly project: Project;
   }), [base]);
   const assets = useMemo(() => createManagedAssetLibrary(project.site.id), [project.site.id]);
   return <main className="studio-editor studio-managed-editor"><CanvasStyles.Provider value={canvasStyles?.siteId === project.site.id ? canvasStyles.styles : undefined}>
-    <ManagedEmbedSamplesContext.Provider value={formSamples ? { ...formSamples, locale: formSamples.target.locale } : undefined}>
+    <ManagedEmbedSamplesContext.Provider value={formSamples}>
       <StudioPageEditor adapter={adapter} blocks={blocks} assets={assets} builder={MANAGED_BUILDER} siteSettingsInDashboard enableUrlEmbeds autosave recovery={recovery} previewComponent={ManagedCanvasPreview}
         toolbarStart={<a href={`/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}`}>ダッシュボード</a>}
         publishControl={({ hold, target }) => <ManagedPublicationPanel siteId={project.site.id} catalogPath={`${base}/catalog`} writes={writes} hold={hold} currentTarget={target} />}

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { build } from "esbuild";
+import { JSDOM } from "jsdom";
 import { EDITING_OPERATIONS } from "../dist/editing-api.js";
 import { createProjectEditorAdapter } from "../dist/project-editor-adapter.js";
 import { postsDefinition, tagsDefinition } from "./collection-fixtures.mjs";
@@ -10,19 +11,23 @@ const bundle = await build({
     export * from "./studio/managed-editor.tsx";
     import { createElement } from "react";
     import { renderToStaticMarkup } from "react-dom/server.edge";
-    import { ManagedEmbedSamplesContext, managedEditorBlocks } from "./studio/managed-embed-editor.tsx";
+    import { EmbedFormPreview, ManagedEmbedSamplesContext, managedEditorBlocks } from "./studio/managed-embed-editor.tsx";
     export { parseManagedEmbedCode, serializeManagedEmbedCode } from "./studio/managed-embed-code.ts";
 
-    export function renderEmbedCanvas(props, sample, locale = "ja") {
+    export function renderEmbedCanvas(props, sample) {
       const registry = managedEditorBlocks("/editor", () => {});
       return renderToStaticMarkup(createElement(ManagedEmbedSamplesContext.Provider, {
-        value: { samples: new Map([[props.refId, sample]]), locale }
+        value: { samples: new Map([[props.refId, sample]]) }
       }, createElement(registry.ManagedEmbed.component, props)));
+    }
+
+    export function renderEmbedFormPreview() {
+      return renderToStaticMarkup(createElement(EmbedFormPreview, { src: "/editor/home/embed-preview", height: 720 }));
     }
   ` },
   bundle: true, format: "esm", platform: "node", target: "node22", write: false, logLevel: "silent"
 });
-const { createManagedEditorAdapter, parseManagedEmbedCode, serializeManagedEmbedCode, renderEmbedCanvas, notifyPublicationWrites, publicationChangeDetail, publicationHistorySummary,
+const { createManagedEditorAdapter, parseManagedEmbedCode, serializeManagedEmbedCode, renderEmbedCanvas, renderEmbedFormPreview, notifyPublicationWrites, publicationChangeDetail, publicationHistorySummary,
   publicationLocaleLabel, publicationPageTitle } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
 
 test("managed editor accepts the project's custom domain alongside its shared origin", async (t) => {
@@ -54,24 +59,28 @@ test("managed editor accepts the project's custom domain alongside its shared or
   await assert.rejects(adapter.listSites(signal), /プロジェクトのサイト情報を確認できません/u);
 });
 
-test("NIHO embed canvas samples have visible labels and a submit illustration within the existing frame", () => {
+test("NIHO embed canvas retains the selectable frame without drawing any form fields", () => {
   const props = { refId: "emb_" + "a".repeat(32), background: "transparent", initialHeight: 240 };
-  const rental = renderEmbedCanvas(props, { kind: "rental" });
   const canvasFrame = /data-nw-slot="frame" style="min-height:240px;overflow:hidden;background:[^;]+;outline:[^;]+;outline-offset:-1px"><div aria-hidden="true" style="width:300px;max-width:100%"><\/div>/u;
-  assert.match(rental, canvasFrame);
-  assert.match(rental, /data-managed-embed-sample="rental" style="min-height:240px;position:relative;background:transparent"/u);
-  const trial = renderEmbedCanvas(props, { kind: "dropin" });
-  assert.match(trial, canvasFrame);
-  assert.match(trial, /aria-label="お試し利用フォーム"/u);
-  assert.match(rental, /貸切予約フォーム[\s\S]*表示見本[\s\S]*ご希望の日付[\s\S]*送信する/u);
-  assert.match(rental, /position:absolute;inset:0;overflow:auto/u);
-  const inquiry = renderEmbedCanvas({ ...props, background: "white" }, { kind: "inquiry", accent: "123abc" }, "en");
-  assert.match(inquiry, /Contact form[\s\S]*Email address[\s\S]*Message[\s\S]*Send/u);
-  assert.doesNotMatch(rental + inquiry, /<(?:form|input|select|textarea|button|iframe|script)\b|launchToken/iu);
-  const unresolved = renderEmbedCanvas(props);
-  assert.match(unresolved, canvasFrame);
-  assert.match(unresolved, /NIHO フォーム（公開先で表示）/u);
+  const expected = renderEmbedCanvas(props);
+  assert.match(expected, canvasFrame);
+  assert.match(expected, />NIHO フォーム<\/div>/u);
+  assert.doesNotMatch(expected, /<(?:form|input|select|textarea|button|iframe|script)\b|表示見本|送信|ご希望|launchToken/iu);
+
+  for (const kind of ["dropin", "rental", "inquiry"]) {
+    assert.equal(renderEmbedCanvas(props, { kind, accent: "123abc" }), expected);
+  }
   assert.match(renderEmbedCanvas({ ...props, refId: undefined }), /NIHO の埋め込み URL を設定/u);
+});
+
+test("the real NIHO form preview overrides the editor iframe's opaque background", () => {
+  const { window } = new JSDOM(`<style>.nw-editor iframe{background:white}</style><main class="nw-editor">${renderEmbedFormPreview()}</main>`);
+  try {
+    const frame = window.document.querySelector("iframe");
+    assert.equal(window.getComputedStyle(frame).backgroundColor, "rgba(0, 0, 0, 0)");
+  } finally {
+    window.close();
+  }
 });
 
 test("managed embed code parses only understood iframe values without executing HTML", () => {
