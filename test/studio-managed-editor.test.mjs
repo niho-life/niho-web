@@ -57,13 +57,20 @@ test("managed editor accepts the project's custom domain alongside its shared or
 test("NIHO embed canvas samples have visible labels and a submit illustration within the existing frame", () => {
   const props = { refId: "emb_" + "a".repeat(32), background: "transparent", initialHeight: 240 };
   const rental = renderEmbedCanvas(props, { kind: "rental" });
-  assert.match(rental, /data-nw-slot="frame" style="overflow:hidden"><div data-managed-embed-sample="rental" style="min-height:240px;position:relative;background:transparent"/u);
+  const canvasFrame = /data-nw-slot="frame" style="min-height:240px;overflow:hidden;background:[^;]+;outline:[^;]+;outline-offset:-1px"><div aria-hidden="true" style="width:300px;max-width:100%"><\/div>/u;
+  assert.match(rental, canvasFrame);
+  assert.match(rental, /data-managed-embed-sample="rental" style="min-height:240px;position:relative;background:transparent"/u);
+  const trial = renderEmbedCanvas(props, { kind: "dropin" });
+  assert.match(trial, canvasFrame);
+  assert.match(trial, /aria-label="お試し利用フォーム"/u);
   assert.match(rental, /貸切予約フォーム[\s\S]*表示見本[\s\S]*ご希望の日付[\s\S]*送信する/u);
   assert.match(rental, /position:absolute;inset:0;overflow:auto/u);
   const inquiry = renderEmbedCanvas({ ...props, background: "white" }, { kind: "inquiry", accent: "123abc" }, "en");
   assert.match(inquiry, /Contact form[\s\S]*Email address[\s\S]*Message[\s\S]*Send/u);
   assert.doesNotMatch(rental + inquiry, /<(?:form|input|select|textarea|button|iframe|script)\b|launchToken/iu);
-  assert.match(renderEmbedCanvas(props), /NIHO フォーム（公開先で表示）/u);
+  const unresolved = renderEmbedCanvas(props);
+  assert.match(unresolved, canvasFrame);
+  assert.match(unresolved, /NIHO フォーム（公開先で表示）/u);
   assert.match(renderEmbedCanvas({ ...props, refId: undefined }), /NIHO の埋め込み URL を設定/u);
 });
 
