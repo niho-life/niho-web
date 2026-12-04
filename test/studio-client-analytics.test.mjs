@@ -10,6 +10,7 @@ import { at, dashboard } from "./project-view-fixtures.mjs";
 // Studio の client（studio/client.tsx）のアナリティクスのタブ: 集計は owner / editor、接続欄は owner だけ。値はすべて架空。
 const ORIGIN = "https://studio.example.test";
 const SITE = "https://site.example.test";
+const SHARED = "https://sites.example.test";
 const BASE = "/api/projects/project-alpha/sites/site-alpha";
 const project = { id: "project-alpha", name: "架空のプロジェクト", site: { id: "site-alpha", name: "架空のサイト", domains: [SITE] }, members: [{ userId: "member_one", displayName: "参加者（架空）" }] };
 const directory = { status: "ready", entries: [{ project, summary: { projectId: project.id, siteId: project.site.id, publicationStatus: "published", publishedUrl: SITE, thumbnail: null, updatedAt: at, lastAccessedAt: null } }] };
@@ -43,28 +44,31 @@ const { act } = await import("react");
 const flush = async () => { for (let index = 0; index < 8; index += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); }); };
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
 
-function fakeApi(t, role) {
+function fakeApi(t, role, { managed, connectionOrigin = SITE } = {}) {
   const calls = [];
   t.mock.method(globalThis, "fetch", async (url, init = {}) => {
     const target = String(url), method = init.method ?? "GET";
     calls.push(`${method} ${target}`);
     if (target === "/api/session") return json({ status: "authenticated", subject: "subject-one", email: "member@example.test" });
-    if (target === "/api/projects") return json(directory);
+    if (target === "/api/config") return json({ managedProjectsEnabled: !!managed, publicSitesOrigin: SHARED });
+    if (target === "/api/projects") return json(managed ? { ...directory, entries: directory.entries.map((entry) => ({
+      ...entry, project: { ...project, site: { ...project.site, domains: [SHARED, SITE] } }
+    })) } : directory);
     if (target === `${BASE}/dashboard`) return json(dashboard(project));
     if (target === `${BASE}/membership`) return role === "owner"
       ? json({ status: "ready", projectName: project.name, siteName: project.site.name, members: [], invitations: [] })
       : json({ error: "forbidden" }, 403);
     const report = /^\/api\/projects\/project-alpha\/sites\/site-alpha\/analytics\/report\?period=(7d|28d|3m|12m)$/u.exec(target);
     if (report && method === "GET") return json({ projectId: project.id, siteId: project.site.id, period: report[1], ga4: { state: "not-connected" }, searchConsole: { state: "not-connected" } });
-    if (target === `${BASE}/analytics/connection` && method === "GET") return json({ target: { projectId: project.id, siteId: project.site.id, siteOrigin: SITE }, ...notConnected });
+    if (target === `${BASE}/analytics/connection` && method === "GET") return json({ target: { projectId: project.id, siteId: project.site.id, siteOrigin: connectionOrigin }, ...notConnected });
     return json({ error: "not_found" }, 404);
   });
   return calls;
 }
 let instance = 0;
-async function openStudio(t, role) {
+async function openStudio(t, role, options) {
   installDom(`/projects/${project.id}/sites/${project.site.id}`);
-  const calls = fakeApi(t, role);
+  const calls = fakeApi(t, role, options);
   await act(async () => { await import(`${pathToFileURL(bundle).href}?instance=${++instance}`); });
   await flush();
   return calls;
@@ -99,4 +103,21 @@ test("editors see the site analytics without the connection controls", async (t)
   assert.ok(calls.includes(`GET ${BASE}/analytics/report?period=28d`));
   assert.equal(document.querySelector(".nw-site-apps"), null);
   assert.equal(calls.includes(`GET ${BASE}/analytics/connection`), false);
+});
+
+test("managed site owners can connect only the custom origin approved by the server", async (t) => {
+  for (const connectionOrigin of [SITE, SHARED]) {
+    await t.test(connectionOrigin, async (t) => {
+      await openStudio(t, "owner", { managed: true, connectionOrigin });
+      await click(button("アナリティクス"));
+      const apps = document.querySelector(".nw-site-apps");
+      if (connectionOrigin === SITE) {
+        assert.ok(apps);
+        assert.ok(apps.textContent.includes(SITE));
+        assert.equal(apps.textContent.includes(SHARED), false);
+      } else {
+        assert.equal(apps, null);
+      }
+    });
+  }
 });

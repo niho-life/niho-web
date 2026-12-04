@@ -529,9 +529,8 @@ function App() {
               onOpenSettings={() => undefined}
               editorAction={editorEnabled(selected, session.config) ? "enabled" : "pending"}
               // プロジェクト設定は settingsContent、解析の表示と接続はアナリティクスのタブ（analyticsContent）で開く
-              analyticsContent={<Suspense fallback={<StudioLoading />}><StudioSiteAnalytics key={`${selected.id}:${selected.site.id}`} project={selected} expire={expire}
-                // 共有 origin + path で配信する Studio-native site は分析の接続に未対応（集計は未接続のまま表示する）
-                connectable={!managedProject(selected, session.config)} /></Suspense>}
+              analyticsContent={<Suspense fallback={<StudioLoading />}><StudioSiteAnalytics key={`${selected.id}:${selected.site.id}`} project={selected}
+                publicSitesOrigin={session.config.publicSitesOrigin} expire={expire} /></Suspense>}
               settingsContent={<Suspense fallback={<StudioLoading />}><StudioProjectSettings project={selected} managed={managedProject(selected, session.config)} {...(selectedSourceLocale ? { sourceLocale: selectedSourceLocale } : {})} expire={expire} /></Suspense>}
               // メンバーの招待・権限の変更は「メンバー」の画面で行う（STUDIO と同じ。プロジェクト設定には置かない）
               membersContent={(list) => <Suspense fallback={<StudioLoading />}><StudioMemberAdministration key={`${selected.id}:${selected.site.id}`} project={selected} expire={expire} fallback={list} /></Suspense>}
