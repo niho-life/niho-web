@@ -11,14 +11,17 @@ const bundle = await build({
     export * from "./studio/managed-editor.tsx";
     import { createElement } from "react";
     import { renderToStaticMarkup } from "react-dom/server.edge";
-    import { EmbedFormPreview, ManagedEmbedSamplesContext, managedEditorBlocks } from "./studio/managed-embed-editor.tsx";
+    import { EmbedFormPreview, ManagedEmbedCanvasContext, ManagedEmbedSamplesContext, managedEditorBlocks } from "./studio/managed-embed-editor.tsx";
     export { parseManagedEmbedCode, serializeManagedEmbedCode } from "./studio/managed-embed-code.ts";
 
-    export function renderEmbedCanvas(props, sample) {
+    export function renderEmbedCanvas(props, sample, target) {
       const registry = managedEditorBlocks("/editor", () => {});
+      const samples = new Map(sample ? [[props.refId, sample]] : []);
       return renderToStaticMarkup(createElement(ManagedEmbedSamplesContext.Provider, {
-        value: { samples: new Map([[props.refId, sample]]) }
-      }, createElement(registry.ManagedEmbed.component, props)));
+        value: { samples }
+      }, createElement(ManagedEmbedCanvasContext.Provider, {
+        value: target ? { samples, target } : undefined
+      }, createElement(registry.ManagedEmbed.component, props))));
     }
 
     export function renderEmbedFormPreview() {
@@ -61,7 +64,7 @@ test("managed editor accepts the project's custom domain alongside its shared or
 
 test("NIHO embed canvas retains the selectable frame without drawing any form fields", () => {
   const props = { refId: "emb_" + "a".repeat(32), background: "transparent", initialHeight: 240 };
-  const canvasFrame = /data-nw-slot="frame" style="min-height:240px;overflow:hidden;background:[^;]+;outline:[^;]+;outline-offset:-1px"><div aria-hidden="true" style="width:300px;max-width:100%"><\/div>/u;
+  const canvasFrame = /data-nw-slot="frame" style="min-height:240px;position:relative;overflow:hidden;background:[^;]+;outline:[^;]+;outline-offset:-1px"><div aria-hidden="true" style="width:300px;max-width:100%"><\/div>/u;
   const expected = renderEmbedCanvas(props);
   assert.match(expected, canvasFrame);
   assert.match(expected, />NIHO フォーム<\/div>/u);
@@ -71,6 +74,25 @@ test("NIHO embed canvas retains the selectable frame without drawing any form fi
     assert.equal(renderEmbedCanvas(props, { kind, accent: "123abc" }), expected);
   }
   assert.match(renderEmbedCanvas({ ...props, refId: undefined }), /NIHO の埋め込み URL を設定/u);
+});
+
+test("the active canvas shows only registered forms in a noninteractive preview iframe", () => {
+  const refId = "emb_" + "1".repeat(32);
+  const props = { refId, initialHeight: 720, background: "transparent" };
+  const target = { siteId: "site", pageId: "contact", locale: "en" };
+  const { window } = new JSDOM(renderEmbedCanvas(props, { kind: "inquiry" }, target));
+  try {
+    const iframe = window.document.querySelector("iframe");
+    assert.equal(iframe.getAttribute("src"), `/editor/contact/embed-preview?refId=${refId}&locale=en&background=transparent`);
+    assert.equal(iframe.getAttribute("sandbox"), "allow-scripts allow-same-origin");
+    assert.equal(iframe.tabIndex, -1);
+    assert.equal(iframe.style.pointerEvents, "none");
+    assert.equal(iframe.style.height, "720px");
+    assert.equal(window.document.querySelector("input,button,textarea"), null);
+    assert.doesNotMatch(renderEmbedCanvas(props, undefined, target), /<iframe\b/u);
+  } finally {
+    window.close();
+  }
 });
 
 test("the real NIHO form preview overrides the editor iframe's opaque background", () => {
