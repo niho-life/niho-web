@@ -527,13 +527,15 @@ function Flow({ ui, flex, grid }: { ui: Ui; flex: boolean; grid: boolean }) {
     </>}
     {grid && <>
       {row(["gridTemplateColumns"], "列の数", <Segmented label="列の数" options={columns} value={String(ui.effective("gridTemplateColumns") ?? "")} disabled={ui.disabled || lock("gridTemplateColumns")} onChange={(value) => ui.report(ui.set({ gridTemplateColumns: value }))} />)}
-      {ui.unit("gridTemplateColumns", "列の構成", { units: [], key: `${ui.uid}-${ui.tier}-columns` })}
-      {ui.unit("gridTemplateRows", "行の構成", { units: [] })}
       {gaps}
     </>}
-    {(flex || grid) && (["display", "gap"] as const).some(ui.can) && <Collapse title="配置方式と共通ギャップ">
+    {(flex || grid) && (["display", "gap", "gridTemplateColumns", "gridTemplateRows"] as const).some(ui.can) && <Collapse title="配置の詳細">
       {ui.select("display", "配置方式", displays)}
       {(ui.can("columnGap") || ui.can("rowGap")) && ui.unit("gap", "ギャップ")}
+      {grid && <div className="e-grid2">
+        {ui.unit("gridTemplateColumns", "列の構成", { units: [], key: `${ui.uid}-${ui.tier}-columns` })}
+        {ui.unit("gridTemplateRows", "行の構成", { units: [] })}
+      </div>}
     </Collapse>}
   </div>;
 }
