@@ -279,13 +279,14 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project, o
           if (document.siteId !== input.siteId || document.pageId !== input.pageId || document.locale !== input.locale) return undefined;
           const origins = new Map<string, string>();
           const images = new Map<string, CmsImageOrigin>();
-          const projected = resolveCmsPageBindings(document, bindings, { schema, items }, {
+          let itemCount = 0;
+          const projected = resolveCmsPageBindings(document, bindings, { schema, items, onList: (items) => { itemCount += items.length; } }, {
             blocks: managedBlockContracts, page: managedPageValidation(shared.styles, shared.componentLibrary), richText: cmsRichTextProjection({ released: false }),
             richTextText: cmsRichTextText({ released: false }),
             onRepeatedNode: (renderedId, templateId) => origins.set(renderedId, templateId),
             onBoundImage: (renderedId, origin) => images.set(renderedId, origin)
           });
-          return projected ? { document: projected, origins, images } : undefined;
+          return projected ? { document: projected, origins, images, itemCount } : undefined;
         };
       },
       async read(input, signal) {

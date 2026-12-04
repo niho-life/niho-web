@@ -6,6 +6,7 @@ import { EditorPageRenderer, EditorSitePageRenderer } from "./editor-renderer.js
 import { NodeOwnerAttributesContext } from "./react.js";
 import { parsePageDocument } from "./document.js";
 import { CmsBindingsPanel } from "./editor-cms-bindings.js";
+import type { CmsPageBindingsDocument } from "./cms-page-bindings.js";
 import { contentPhotos } from "./editor-content-photos.js";
 import { contentModeDesignMessage, isContentOperation } from "./editor-content-mode.js";
 import { LayerContextMenu } from "./editor-layer-menu.js";
@@ -767,7 +768,8 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   }, []);
   const [inspector, setInspector] = useState<Inspector>("page"), [elementTab, setElementTab] = useState<InspectorTab>("text"), [preview, setPreview] = useState(false);
   const [cmsPreview, setCmsPreview] = useState<PageDocument>();
-  const [cmsListSource, setCmsListSource] = useState<{ target: EditorTarget; project: EditorCmsListCanvas }>();
+  const [cmsListSource, setCmsListSource] = useState<{ target: EditorTarget; project: EditorCmsListCanvas | null }>();
+  const [cmsListRetry, setCmsListRetry] = useState(0);
   const [shortcutsOpen, setShortcutsOpen] = useState(false), shortcutClose = useRef<HTMLButtonElement>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [groupChange, setGroupChange] = useState<{ operation: BoxGroupOperation; base: string; componentId: string | null } | null>(null);
@@ -2122,22 +2124,30 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   const hasCmsLists = !!bindings?.lists.length && !bindings.detail;
   const cmsAdapter = adapter.cmsBindings;
   const savedCmsBindings = session?.savedCmsBindings;
+  const savedCmsLists = useMemo(() => {
+    const saved: CmsPageBindingsDocument | null = savedCmsBindings ? JSON.parse(savedCmsBindings) : null;
+    return !!saved?.lists.length && !saved.detail;
+  }, [savedCmsBindings]);
   useEffect(() => {
-    if (!canvasTarget || !hasCmsLists || !cmsAdapter?.readListCanvas) return;
+    setCmsListSource(undefined);
+    if (!canvasTarget || !hasCmsLists || !savedCmsLists || !cmsAdapter?.readListCanvas) return;
     const controller = new AbortController();
     void cmsAdapter.readListCanvas(canvasTarget, controller.signal).then((project) => {
       if (!controller.signal.aborted) setCmsListSource({ target: canvasTarget, project });
     }, () => {
-      if (!controller.signal.aborted) setCmsListSource(undefined);
+      if (!controller.signal.aborted) setCmsListSource({ target: canvasTarget, project: null });
     });
     return () => controller.abort();
-  }, [canvasTarget, cmsAdapter, hasCmsLists, savedCmsBindings, loadEpoch]);
+  }, [canvasTarget, cmsAdapter, hasCmsLists, savedCmsLists, savedCmsBindings, loadEpoch, cmsListRetry]);
   const projectCmsList = canvasTarget === cmsListSource?.target ? cmsListSource?.project : undefined;
   const cmsCanvas = useMemo(() => {
     if (!canvas || !bindings || !hasCmsLists || !projectCmsList || masterId || targetMode || historyMode || (preview && cmsPreview)) return undefined;
     try { return projectCmsList(canvas.document, bindings); }
     catch { return undefined; }
   }, [canvas, bindings, hasCmsLists, projectCmsList, masterId, targetMode, historyMode, preview, cmsPreview]);
+  const cmsListStatus = hasCmsLists && savedCmsLists && cmsAdapter?.readListCanvas
+    ? projectCmsList === undefined ? "loading" : projectCmsList === null || !cmsCanvas ? "error" : cmsCanvas.itemCount === 0 ? "empty" : undefined
+    : undefined;
   const projectedCanvas = cmsCanvas?.document ?? canvas?.document;
   const staticCanvas = useMemo(() => projectedCanvas ? projectItemLists(projectedCanvas) : undefined, [projectedCanvas]);
   const renderedCanvas = staticCanvas?.document, staticOrigins = staticCanvas?.origins ?? new Map(), canvasOrigins = canvas?.origins ?? noOrigins;
@@ -3115,6 +3125,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
         && (session.cmsBindings !== null || inspector === "page" || cmsPanelKey === documentKey) &&
         <CmsBindingsPanel key={documentKey} onOpen={() => setCmsPanelKey(documentKey)} adapter={adapter.cmsBindings} target={session.target} document={document} version={session.version}
           saved={session.cmsBindings} {...(page?.path === undefined ? {} : { path: page.path })}
+          {...(cmsListStatus ? { listStatus: cmsListStatus, retryList: () => setCmsListRetry((value) => value + 1) } : {})}
           {...(node?.type === "element" ? { selectedNode: node.id } : {})} disabled={editBlocked || hasInput}
           insertTemplate={() => {
             const id = "cms-template-" + globalThis.crypto.randomUUID(), title = id + "-title";

@@ -154,6 +154,36 @@ test("CMS list items appear on the canvas and selecting one edits only the share
   } finally { await app.cleanup(); }
 });
 
+test("CMS list loading, retry and an empty list are distinct from a single-item preview", async () => {
+  const { siteId, pageId, locale } = fixture;
+  const schema = parseCmsSchema({ contractVersion: 2, siteId, schemaRevision: "schema-1", retiredFields: [],
+    collections: [{ ...tagsDefinition(), titleField: "field-title", fields: [{ ...tagsDefinition().fields[0], fieldId: "field-title" }] }] });
+  const cmsBindings = { schemaVersion: 1, siteId, pageId, locale, lists: [{ templateNodeId: "hero", collectionId: "tags", limit: 6, fields: [] }] };
+  let fail, requests = 0;
+  const first = new Promise((_resolve, reject) => { fail = reject; });
+  const app = await setup({ adapter: {
+    readDocument: async () => ({ document: structuredClone(fixture), version: "v1", cmsBindings }),
+    cmsBindings: {
+      read: async () => ({ schema, items: [{ collectionId: "tags", itemId: "one", revision: "rev-one", label: "見本" }] }),
+      readListCanvas: async () => ++requests === 1 ? first : (document, bindings) => ({
+        document: resolveCmsPageBindings(document, bindings, { schema, items: [] }), origins: new Map(), itemCount: 0
+      })
+    }
+  } });
+  try {
+    await click([...right().querySelectorAll("summary")].find((node) => node.textContent === "CMS と連携"));
+    assert.match(right().textContent, /CMS一覧を読み込んでいます/u);
+    await act(async () => fail(new Error("fixture unavailable")));
+    assert.match(right().querySelector('[role="alert"]').textContent, /CMS一覧を読み込めませんでした/u);
+    await click(button("再試行", right()));
+    assert.equal(requests, 2);
+    assert.match(right().textContent, /表示するCMS項目はありません/u);
+    assert.equal(right().querySelector('[role="alert"]'), null);
+    assert.equal(frame().contentDocument.querySelector('[data-nw-node="hero"]'), null);
+    assert.equal(input("プレビューする CMS 項目", right()), undefined);
+  } finally { await app.cleanup(); }
+});
+
 test("a shared color is created, applied to two elements, recolored live and saved as token references", async () => {
   const app = await setup();
   try {
