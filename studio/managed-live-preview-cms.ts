@@ -1,6 +1,6 @@
 import { collectionPublicPath } from "../src/collection-model.js";
 import {
-  cmsLocalizationItemKey, collectCmsLocalizationUnits, createCmsLocalizationOverlay, materializeCmsLocalizedItem,
+  cmsItemKey, cmsLocalizationItemKey, collectCmsLocalizationUnits, createCmsLocalizationOverlay, materializeCmsLocalizedItem,
   parseCmsLocalizationOverlay, STUDIO_CMS_LOCALIZATION_OPTIONS, type CmsItemRevision, type CmsReleaseSnapshot
 } from "../src/cms-v2.js";
 import { cmsLocalizedSchema, cmsLocalizationTargetLocale } from "./managed-cms-localization.js";
@@ -22,6 +22,16 @@ export function managedCmsDraftItems(store: CmsStore, site: Site, collections?: 
     .filter(([, meta]) => meta.removedAt === null && (!collections || collections.has(meta.collectionId)))
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([, meta]) => store.item(site.siteId, site.state.locale, meta)));
+}
+
+/** 公開版の順序に下書きの値を当てはめ、未公開の項目を後ろに足す。 */
+export async function orderManagedCmsDraftItems(store: CmsStore, siteId: string, locale: string,
+  items: CmsItemRevision[], publishedReleaseId: string | undefined): Promise<CmsItemRevision[]> {
+  if (!publishedReleaseId || items.length < 2) return items;
+  const published = await store.releaseItemOrder(siteId, publishedReleaseId, locale);
+  const positions = new Map(published.map((key, index) => [key, index]));
+  const position = (item: CmsItemRevision) => positions.get(cmsItemKey(item)) ?? published.length;
+  return [...items].sort((left, right) => position(left) - position(right));
 }
 
 export async function managedCmsLocalizedDraftItems(store: CmsStore, site: Site, sourceItems: readonly CmsItemRevision[], targetLocale: string): Promise<CmsItemRevision[]> {
@@ -46,10 +56,11 @@ export async function managedCmsLocalizedDraftItems(store: CmsStore, site: Site,
   return targetItems;
 }
 
-export async function managedLivePreviewCmsSnapshots(store: CmsStore, site: Site): Promise<readonly CmsReleaseSnapshot[]> {
+export async function managedLivePreviewCmsSnapshots(store: CmsStore, site: Site, publishedReleases: ReadonlyMap<string, string>): Promise<readonly CmsReleaseSnapshot[]> {
   const sourceLocale = site.state.locale;
   const sourceTable = await store.routeTable(site, "cms.read", sourceLocale);
-  const sourceItems = await managedCmsDraftItems(store, site);
+  const draftItems = await managedCmsDraftItems(store, site);
+  const sourceItems = await orderManagedCmsDraftItems(store, site.siteId, sourceLocale, draftItems, publishedReleases.get(sourceLocale));
   const sourceSchema = site.state.schema;
   const sourceSnapshot: CmsReleaseSnapshot = {
     contractVersion: 2,
@@ -70,7 +81,9 @@ export async function managedLivePreviewCmsSnapshots(store: CmsStore, site: Site
   try { targetLocale = cmsLocalizationTargetLocale(sourceLocale); } catch { return snapshots; }
   const targetSchema = cmsLocalizedSchema(sourceSchema, targetLocale);
   const targetTable = await store.routeTable(site, "cms.read", targetLocale);
-  const targetItems = (await managedCmsLocalizedDraftItems(store, site, sourceItems, targetLocale)).flatMap((item) => {
+  const localized = await managedCmsLocalizedDraftItems(store, site, draftItems, targetLocale);
+  const ordered = await orderManagedCmsDraftItems(store, site.siteId, targetLocale, localized, publishedReleases.get(targetLocale));
+  const targetItems = ordered.flatMap((item) => {
     const localizedCollection = targetSchema.collections.find(({ id }) => id === item.collectionId);
     return localizedCollection ? [{ ...item, path: collectionPublicPath(localizedCollection, item.values,
       localizedCollection.pathField ? "/" + targetLocale : "") }] : [];

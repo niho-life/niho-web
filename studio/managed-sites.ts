@@ -1,6 +1,6 @@
 import { CmsStore, blobSize, cmsPathReserved, dateNow, digest, itemBlobKey, nowSeconds,
   type CmsReleaseCommit, type CmsReleaseRecords, type CmsReleaseStorage, type Site } from "./managed-cms-store.js";
-import { managedCmsDraftItems, managedCmsLocalizedDraftItems, managedLivePreviewCmsSnapshots } from "./managed-live-preview-cms.js";
+import { managedCmsDraftItems, managedCmsLocalizedDraftItems, managedLivePreviewCmsSnapshots, orderManagedCmsDraftItems } from "./managed-live-preview-cms.js";
 import { cmsLocalizedSchema, cmsLocalizationTargetLocale } from "./managed-cms-localization.js";
 import { livePreviewOrigin as parseLivePreviewOrigin, livePreviewToken, livePreviewUrl, publicationPreviewToken } from "./managed-live-preview.js";
 import { planCmsSchemaPublication, type CmsSchemaPublicationProblem } from "./managed-cms-release.js";
@@ -755,14 +755,17 @@ async function cmsListCanvasData(store: CmsStore, site: Site, row: ManagedPageRo
       if (field?.type === "reference") collections.add(field.collectionId);
     }
   }
-  const items = await managedCmsDraftItems(store, site, collections);
-  if (row.locale === locale) return json({ schema, items });
-  let target: string;
-  try { target = cmsLocalizationTargetLocale(locale); }
-  catch { return json({ error: "not_found" }, 404); }
-  if (row.locale !== target) return json({ error: "not_found" }, 404);
-  return json({ schema: cmsLocalizedSchema(schema, row.locale),
-    items: await managedCmsLocalizedDraftItems(store, site, items, row.locale) });
+  const translated = row.locale !== locale;
+  if (translated) {
+    let target: string;
+    try { target = cmsLocalizationTargetLocale(locale); }
+    catch { return json({ error: "not_found" }, 404); }
+    if (row.locale !== target) return json({ error: "not_found" }, 404);
+  }
+  const [drafts, edition] = await Promise.all([managedCmsDraftItems(store, site, collections), readPublishedEdition(store, site.siteId)]);
+  const items = translated ? await managedCmsLocalizedDraftItems(store, site, drafts, row.locale) : drafts;
+  return json({ schema: translated ? cmsLocalizedSchema(schema, row.locale) : schema,
+    items: await orderManagedCmsDraftItems(store, site.siteId, row.locale, items, edition.cmsReleases.get(row.locale)) });
 }
 
 async function cmsBindingPreviewItems(store: CmsStore, site: Site, bindings: CmsPageBindingsDocument, item: CmsItemRevision): Promise<CmsItemRevision[]> {
@@ -1563,7 +1566,7 @@ export async function renderManagedLivePreviewPage(input: {
   const cmsSite = await store.site({ projectId: owner.project_id, siteId, actor: { id: actor.subject, cli: false } }, "cms.read");
   const currentSources = await managedPublicationSources(store.db, siteId, edition.pages.map(({ page_id, locale, current_revision }) =>
     ({ pageId: page_id, locale, revision: current_revision })));
-  const cmsSnapshots = cmsSite ? await managedLivePreviewCmsSnapshots(store, cmsSite) : [];
+  const cmsSnapshots = cmsSite ? await managedLivePreviewCmsSnapshots(store, cmsSite, edition.published.cmsReleases) : [];
   const cmsByLocale = new Map(cmsSnapshots.map((snapshot) => [snapshot.locale, snapshot]));
   const { styles, componentLibrary } = edition.styles.draft;
   const policy = readManagedPublicPolicy(JSON.parse(edition.policyJson), origin);

@@ -218,6 +218,8 @@ export type EditorCmsListCanvas = (document: PageDocument, bindings: CmsPageBind
   document: PageDocument;
   origins: ReadonlyMap<string, string>;
   images?: ReadonlyMap<string, CmsImageOrigin>;
+  /** 一覧の絞り込み後の項目数。0件表示の判定に使う。 */
+  itemCount?: number;
 } | undefined;
 
 export interface EditorCmsBindingsAdapter {

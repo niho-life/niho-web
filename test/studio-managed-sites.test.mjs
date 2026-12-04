@@ -4200,6 +4200,62 @@ testWithD1("Studio CMS localization exposes the shared workspace contract and pr
   assert.equal(h.sqlite.prepare("SELECT count(*) AS count FROM managed_cms_audit WHERE operation = 'cms.localization.items.command'").get().count, 10);
 });
 
+testWithD1("CMS lists honor published order in the draft and keep draft values out of selected page publication", async (t) => {
+  const h = await fixture(t, { cms: true }), slug = "cms-list-editions", site = await cmsSite(h, slug);
+  h.env.LIVE_PREVIEW_ORIGIN = "https://draft.example.test";
+  h.env.LIVE_PREVIEW_SECRET = "live-preview-test-secret-0123456789abcdef";
+  const { schemaRevision } = await site.read("cms.schema.read");
+  const makeItem = async (title, itemSlug) => saveDraft(site, await createDraft(site, schemaRevision), title, itemSlug);
+  const items = [await makeItem("公開 A", "first"), await makeItem("公開 B", "second")];
+  items.sort((a, b) => b.itemId.localeCompare(a.itemId));
+  await site.read("cms.release.apply", await releasePlan(site, schemaRevision, null, items));
+  const changed = await saveDraft(site, items[0], "編集中のタイトル", items[0].values.slug);
+  const unpublished = await makeItem("未公開の記事", "draft-only");
+  const editor = `/api/projects/${site.projectId}/sites/${site.siteId}/editor/home`;
+  const home = await body(await h.send(MANAGEMENT_ORIGIN, "GET", editor), 200);
+  const { siteId, pageId, locale } = home.document;
+  const list = { templateNodeId: "entry", collectionId: "posts", limit: 6, fields: [
+    { nodeId: "entry-link", fieldId: "title", target: "text" },
+    { nodeId: "entry-link", fieldId: "slug", target: "detail-link", path: "/cms/posts" }
+  ] };
+  const document = { ...home.document, body: [{ type: "element", id: "entry", tag: "article", children: [
+    { type: "element", id: "entry-link", tag: "a", attrs: { href: "/cms/posts" }, children: [{ type: "text", text: "ひな形" }] }
+  ] }] };
+  await body(await h.send(MANAGEMENT_ORIGIN, "PUT", editor + "/draft", { expectedVersion: home.version, document,
+    cmsBindings: { schemaVersion: 1, siteId, pageId, locale, lists: [list] } }), 200);
+  const read = h.env.CMS_OBJECTS.get.bind(h.env.CMS_OBJECTS), releaseContentReads = [];
+  h.env.CMS_OBJECTS.get = async (key) => {
+    if (key.includes("/cms/content/")) releaseContentReads.push(key);
+    return read(key);
+  };
+  const canvas = await body(await h.send(MANAGEMENT_ORIGIN, "GET", editor + "/cms-list-data"), 200);
+  h.env.CMS_OBJECTS.get = read;
+  assert.deepEqual(releaseContentReads, [], "the editor reads the published order without loading published item bodies");
+  const expectedDraft = [changed, items[1], unpublished];
+  assert.deepEqual(canvas.items.map(({ revision }) => revision), expectedDraft.map(({ revision }) => revision));
+
+  const preview = async (url) => {
+    const handoff = await h.fetch(url, { redirect: "manual" });
+    assert.equal(handoff.status, 302);
+    const cookie = handoff.headers.get("Set-Cookie").split(";", 1)[0];
+    return h.fetch(handoff.headers.get("Location"), { headers: { Cookie: cookie } });
+  };
+  const cards = async (response) => {
+    assert.equal(response.status, 200);
+    return [...new JSDOM(await response.text()).window.document.querySelectorAll("article a")]
+      .map((a) => [a.textContent, a.getAttribute("href").split("/").at(-1)]);
+  };
+  const fromItems = (entries) => entries.map(({ values }) => [values.title, values.slug]);
+  const live = await body(await site.cli("POST", "site.live-preview.issue", { expectedVersion: 0 }), 200);
+  assert.deepEqual(await cards(await preview(live.url)), fromItems(expectedDraft));
+  const changes = await body(await site.cli("GET", "site.publication-changes"), 200);
+  const selection = { expectedVersion: changes.version, scope: "selection", pages: [{ pageId, locale }], shared: [] };
+  const staged = await body(await site.cli("POST", "site.publication-preview", selection), 200);
+  assert.deepEqual(await cards(await preview(staged.url)), fromItems(items));
+  assert.equal((await body(await site.cli("POST", "site.publish", selection), 200)).status, "released");
+  assert.deepEqual(await cards(await h.fetch(`${PUBLIC_ORIGIN}/s/${slug}/`)), fromItems(items));
+});
+
 testWithD1("Studio page bindings publish a six-item list and static detail from an immutable CMS release", async (t) => {
   const h = await fixture(t, { cms: true });
   const site = await cmsSite(h, "bound-articles");
@@ -4265,7 +4321,7 @@ testWithD1("Studio page bindings publish a six-item list and static detail from 
   const listCanvasPath = "/home/cms-list-data";
   const listCanvas = await body(await browser("GET", listCanvasPath), 200);
   assert.equal(listCanvas.schema.siteId, site.siteId);
-  assert.deepEqual(listCanvas.items.map(({ itemId }) => itemId).sort(), items.map(({ itemId }) => itemId).sort());
+  assert.deepEqual(listCanvas.items.map(({ itemId }) => itemId), items.map(({ itemId }) => itemId));
   assert.equal((await browser("GET", listCanvasPath, undefined, { token: h.otherToken })).status, 403);
   assert.equal((await browser("POST", listCanvasPath, {})).status, 405);
   const listPreviewDocument = { ...listDocument, body: [element("article-preview", "article", [element("article-link", "a", text("Placeholder"), { href: "/articles" }),
@@ -5200,6 +5256,9 @@ testWithD1("an English list leaves out items whose English detail template is pr
   // 英語のテンプレートを公開すると、一覧のページも描き直して英語の記事を出す。
   const api = "/api/projects/" + site.projectId + "/sites/" + site.siteId + "/editor";
   const browser = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, api + path, input);
+  const englishHomeId = prepared.mapping.pages.find(({ path }) => path === "/en").pageId;
+  const draftList = await body(await browser("GET", `/${englishHomeId}/cms-list-data`), 200);
+  assert.deepEqual(draftList.items.map(({ locale, values }) => [locale, values[field("title")]]), [["en", "Story in English"]]);
   const englishTemplate = prepared.mapping.pages.find(({ path }) => path === "/en/stories").pageId;
   await pageChange(browser, { action: "visibility", target: { siteId: site.siteId, pageId: englishTemplate, locale: "en" }, visibility: "public" });
   const shown = await publishSite(h.send, site.siteId);

@@ -1,6 +1,6 @@
 import { starterCollection } from "./managed-cms-model.js";
 import { assetKey, type ResolvedAssetMap } from "../src/assets.js";
-import { collectCmsReleaseAssetReferences, parseCmsReleaseAssetManifest, parseCmsRouteTable, type CmsItemRevision, type CmsPublicAsset, type CmsReleasePin, type CmsReleaseSnapshot, type CmsRouteTable, type CmsSchema } from "../src/cms-v2.js";
+import { cmsItemKey, collectCmsReleaseAssetReferences, parseCmsReleaseAssetManifest, parseCmsRouteTable, type CmsItemRevision, type CmsPublicAsset, type CmsReleasePin, type CmsReleaseSnapshot, type CmsRouteTable, type CmsSchema } from "../src/cms-v2.js";
 import { parseCmsPublicAssets } from "../src/cms-v2-assets.js";
 import type { AssetReference } from "../src/types.js";
 import type { ManagedD1 } from "./managed-sites.js";
@@ -279,6 +279,14 @@ export class CmsStore {
       loaded.catch(() => this.releases.delete(key));
     }
     return loaded;
+  }
+
+  /** 一覧の順序だけを読むときは、公開項目の本文や素材の blob を展開しない。 */
+  async releaseItemOrder(siteId: string, releaseId: string, locale: string): Promise<string[]> {
+    const release = await this.storedRelease(siteId, releaseId) as Pick<CmsReleaseSnapshot, "contractVersion" | "siteId" | "releaseId" | "locale" | "items">;
+    if (release?.contractVersion !== 2 || release.siteId !== siteId || release.releaseId !== releaseId || release.locale !== locale || !Array.isArray(release.items))
+      throw new Error("CMS release order scope mismatch");
+    return release.items.map(cmsItemKey);
   }
 
   private async readSnapshot(siteId: string, releaseId: string): Promise<CmsReleaseSnapshot> {

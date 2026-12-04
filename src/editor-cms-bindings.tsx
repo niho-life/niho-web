@@ -12,6 +12,8 @@ type Catalog = Awaited<ReturnType<EditorCmsBindingsAdapter["read"]>>;
 type Props = {
   adapter: EditorCmsBindingsAdapter; target: EditorTarget; document: PageDocument; version: string;
   saved: CmsPageBindingsDocument | null; selectedNode?: string; disabled: boolean; path?: string;
+  listStatus?: "loading" | "error" | "empty";
+  retryList?(): void;
   insertTemplate(): { root: string; title: string } | undefined;
   apply(bindings: CmsPageBindingsDocument | null): void;
   show(document: PageDocument): void;
@@ -21,10 +23,15 @@ type Props = {
 
 export function CmsBindingsPanel(props: Props) {
   const [opened, setOpened] = useState(false);
-  return <details className="e-inspector-content" onToggle={(event) => { if (event.currentTarget.open) { setOpened(true); props.onOpen?.(); } }}>
-    <summary>CMS と連携</summary>
-    {opened && <BindingForm {...props} />}
-  </details>;
+  return <>
+    {props.listStatus === "error" && <div className="e-inspector-content"><p role="alert">CMS一覧を読み込めませんでした。</p><button type="button" className="e-small" onClick={props.retryList}>再試行</button></div>}
+    <details className="e-inspector-content" onToggle={(event) => { if (event.currentTarget.open) { setOpened(true); props.onOpen?.(); } }}>
+      <summary>CMS と連携</summary>
+      {opened && props.listStatus === "loading" && <p className="e-help" role="status">CMS一覧を読み込んでいます。</p>}
+      {opened && props.listStatus === "empty" && <p className="e-help" role="status">表示するCMS項目はありません。</p>}
+      {opened && <BindingForm {...props} />}
+    </details>
+  </>;
 }
 
 function BindingForm({ adapter, target, document, version, saved, selectedNode, disabled, path, insertTemplate, apply, show }: Props) {
@@ -45,7 +52,8 @@ function BindingForm({ adapter, target, document, version, saved, selectedNode, 
   if (!catalog) return error ? <><p role="alert">{error}</p><button type="button" onClick={() => setRetry(retry + 1)}>再読込</button></> : <p role="status">CMS を読み込んでいます。</p>;
   const { schema } = catalog, collections = schema.collections, listCollection = collections[0];
   const entries = walkNodes(document);
-  const items = catalog.items.filter((item) => working.detail ? item.collectionId === working.detail.collectionId : working.lists.some(({ collectionId }) => collectionId === item.collectionId));
+  const items = catalog.items.filter((item) => working.detail ? item.collectionId === working.detail.collectionId
+    : !adapter.readListCanvas && working.lists.some(({ collectionId }) => collectionId === item.collectionId));
   const selectedItem = items.find((item) => item.collectionId + "/" + item.itemId === itemKey);
   const capableDetailCollections = collections.filter((collection) => collection.slugField !== null);
   const detailCollection = capableDetailCollections.find(({ id }) => id === working.detail?.collectionId);
