@@ -98,7 +98,7 @@ export function parseManagedEmbedCode(input: string): ManagedEmbedCode {
     } else if (name === "border") {
       if (!/^(?:0(?:px)?|none)$/iu.test(value)) invalid("枠線の描画は対応していません。border:0 を使ってください。");
     } else if (name === "overflow") {
-      if (value.toLowerCase() !== "hidden") invalid("overflow は hidden だけを使用できます。");
+      if (!/^(?:hidden|auto)$/iu.test(value)) invalid("overflow は hidden または auto を指定してください。");
     } else invalid(`未対応の描画スタイル「${name}」があります。幅・高さ・角丸・背景だけを指定してください。`);
   }
   const width = attrs.get("width");

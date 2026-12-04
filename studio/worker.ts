@@ -46,7 +46,7 @@ import {
   type ManagedActor
 } from "./managed-sites.js";
 import { livePreviewNotFound, livePreviewOrigin as configuredLivePreviewOrigin, managedLivePreviewRequest, managedPublicationPreviewRequest } from "./managed-live-preview.js";
-import { parseManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
+import { NIHO_ORIGIN, parseManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { managedFormTestNotification } from "./managed-forms.js";
 import { publicationPreviewManifestRequest } from "./public-sites-worker.js";
 import { managedAssetsOperation } from "./managed-assets.js";
@@ -3420,7 +3420,8 @@ async function handle(request: Request, env: Env, timing: StudioRequestTiming, a
     return withStaticSecurity(pageWithUploadOrigin, isEditor,
       kamakuraEditor ? [KAMAKURA_EDITOR_UPSTREAM_ORIGIN, ...(previewUploadOrigin ? [previewUploadOrigin] : [])] : dashboardConnect,
       kamakuraEditor ? [`${KAMAKURA_MEDIA_ORIGIN}/niho-web/fonts/v1/`] : managedFontOrigins,
-      kamakuraEditor ? ["https://www.instagram.com/embed.js"] : [], kamakuraEditor ? ["https:"] : dashboardFrames);
+      kamakuraEditor ? ["https://www.instagram.com/embed.js"] : [],
+      kamakuraEditor ? ["https:"] : managedEditor ? [`${NIHO_ORIGIN}/embed/`] : dashboardFrames);
   }
   return staticAsset(request, env, url);
 }

@@ -4,7 +4,7 @@ import { sameTarget } from "../src/editor-model.js";
 import type { EditorBlockEdit, EditorBlockRegistry, EditorBlockSettingsProps, EditorTarget } from "../src/editor-types.js";
 import type { PublicPropValue, StyleValue } from "../src/types.js";
 import { api, ApiError, record } from "./api-client.js";
-import { MANAGED_EMBED_REF, managedEmbedContract, managedEmbedSample, nihoEmbedTarget, parseManagedEmbedSample, type ManagedEmbedSample, type ManagedEmbedSampleKind } from "./managed-embed-contract.js";
+import { MANAGED_EMBED_REF, NIHO_ORIGIN, managedEmbedContract, managedEmbedPreviewUrl, nihoEmbedTarget, parseManagedEmbedSample, type ManagedEmbedSample, type ManagedEmbedSampleKind } from "./managed-embed-contract.js";
 import { embedSizeCss, ManagedEmbedCodeError, parseManagedEmbedCode, serializeManagedEmbedCode, type ManagedEmbedCode } from "./managed-embed-code.js";
 
 type EmbedSamples = ReadonlyMap<string, ManagedEmbedSample>;
@@ -52,6 +52,30 @@ function codeProblem(error: unknown): string {
 function checkCode(code: string): { value?: ManagedEmbedCode; error?: string } {
   try { return { value: parseManagedEmbedCode(code) }; }
   catch (error) { return { error: codeProblem(error) }; }
+}
+
+function EmbedFormPreview({ src, height }: { src: string; height: number }) {
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [status, setStatus] = useState<"loading" | "ready" | "unavailable">("loading");
+  useEffect(() => {
+    const timer = window.setTimeout(() => setStatus("unavailable"), 10000);
+    const ready = (event: MessageEvent) => {
+      if (event.origin !== NIHO_ORIGIN || event.source !== frame.current?.contentWindow ||
+        event.data?.type !== "niho-studio-embed-preview-ready" || event.data.version !== 1) return;
+      window.clearTimeout(timer);
+      setStatus("ready");
+    };
+    window.addEventListener("message", ready);
+    return () => { window.removeEventListener("message", ready); window.clearTimeout(timer); };
+  }, []);
+  return <>
+    <iframe ref={frame} src={src} title="NIHO フォームのプレビュー" sandbox="allow-scripts allow-same-origin"
+      aria-hidden={status !== "ready"} tabIndex={status === "ready" ? 0 : -1}
+      style={{ display: "block", visibility: status === "ready" ? "visible" : "hidden", width: "100%", height, border: 0 }} />
+    {status !== "ready" && <div className="studio-embed-preview-status" role="status">
+      {status === "loading" ? "プレビューを読み込んでいます…" : "フォームを表示できません。接続設定とNIHOのログイン状態を確認してください。"}
+    </div>}
+  </>;
 }
 
 function EmbedCodeDialog({ node, target, disabled, apply, slotStyle, notify, base, onConnection, sample, close }: EditorBlockSettingsProps & {
@@ -120,10 +144,16 @@ function EmbedCodeDialog({ node, target, disabled, apply, slotStyle, notify, bas
     } finally { pending.current = null; if (!controller.signal.aborted) setBusy(false); }
   }
 
-  const pastedUrl = preview?.source.kind === "url" ? nihoEmbedTarget(preview.source.src)?.url : undefined;
-  const previewSample = pastedUrl ? managedEmbedSample(pastedUrl) : sample;
-  const previewAccent = preview?.accent === undefined && pastedUrl ? previewSample?.accent : preview?.accent ?? undefined;
   const previewBackground = preview?.background ?? initialBackground;
+  let previewSrc: string | undefined;
+  if (preview?.source.kind === "url") {
+    const source = nihoEmbedTarget(preview.source.src);
+    if (source) previewSrc = managedEmbedPreviewUrl(source.url, target.locale, previewBackground, preview.accent).href;
+  } else if (preview?.source.kind === "ref") {
+    const query = new URLSearchParams({ refId: preview.source.refId, locale: target.locale, background: previewBackground });
+    if (preview.accent !== undefined) query.set("accent", preview.accent ?? "");
+    previewSrc = `${base}/${encodeURIComponent(target.pageId)}/embed-preview?${query}`;
+  }
   const message = error || (refId || code !== initialCode ? checked.error : "");
   return <dialog ref={dialog} className="studio-embed-code-dialog" aria-labelledby="studio-embed-code-title" onCancel={(event) => { event.preventDefault(); event.stopPropagation(); cancel(); }}
     onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); cancel(); } }}>
@@ -149,11 +179,11 @@ function EmbedCodeDialog({ node, target, disabled, apply, slotStyle, notify, bas
             <button type="button" disabled={autoUpdate || !checked.value || code === manualCode} onClick={() => setManualCode(code)}>更新</button>
           </div>
           <div className="studio-embed-preview-stage">
-            {preview ? <div className="studio-embed-preview-frame" style={{ width: embedSizeCss("width", preview.width ?? frame.width),
-              borderRadius: embedSizeCss("borderRadius", preview.borderRadius ?? frame.borderRadius) }}>
-              <Sample kind={previewSample?.kind ?? "dropin"} locale={target.locale} background={previewBackground}
-                height={preview.height ?? initialHeight} {...(previewAccent ? { accent: previewAccent } : {})} />
-            </div> : <p className="studio-embed-preview-empty">{refId ? "コードが有効になると見本を表示します。" : "埋め込みコードの入力後に見本を表示します。"}</p>}
+            {preview && previewSrc ? <div className="studio-embed-preview-frame" style={{ width: embedSizeCss("width", preview.width ?? frame.width),
+              borderRadius: embedSizeCss("borderRadius", preview.borderRadius ?? frame.borderRadius),
+              background: previewBackground === "transparent" ? "transparent" : uiColor.bg }}>
+              <EmbedFormPreview key={previewSrc} src={previewSrc} height={preview.height ?? initialHeight} />
+            </div> : <p className="studio-embed-preview-empty">{refId ? "コードを修正するとプレビューが表示されます。" : "埋め込みコードを入力するとプレビューが表示されます。"}</p>}
           </div>
           <small>フォームの入力や送信は公開ページで確認できます。</small>
         </section>

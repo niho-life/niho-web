@@ -31,7 +31,7 @@ import type { EditingPageApplied } from "../src/editing-page-operations.js";
 import { walkNodes } from "../src/node-tree.js";
 import { normalizePageChange, pageChangeProblems } from "../src/editor-model.js";
 import type { EditorPage, EditorPageChange } from "../src/editor-types.js";
-import { emptyManagedPublicPolicy, MANAGED_EMBED_REF, managedBlockContracts, managedEmbedSample, parseManagedPublicPolicy, readManagedPublicPolicy, registeredNihoEmbed,
+import { emptyManagedPublicPolicy, MANAGED_EMBED_REF, managedBlockContracts, managedEmbedPreviewUrl, managedEmbedSample, parseManagedPublicPolicy, readManagedPublicPolicy, registeredNihoEmbed,
   type ManagedEmbedSample, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { parseManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
 import { MAX_MANAGED_SITE_REDIRECTS, parseManagedSiteRedirects, type ManagedSiteRedirect } from "../src/managed-site-redirects.js";
@@ -499,6 +499,39 @@ function managedEmbedPageScope(row: ManagedPageRow, origin: string) {
   };
 }
 
+async function scopedEmbedUrl(db: ManagedD1, actor: ManagedActor, row: ManagedPageRow, refId: string, origin: string) {
+  const { publicOrigin, publicPath } = managedEmbedPageScope(row, origin);
+  const connection = await db.prepare(`SELECT connection.src
+    FROM managed_embed_connections AS connection JOIN sites AS site ON site.id = connection.site_id
+    JOIN project_members AS member ON member.project_id = site.project_id
+    WHERE connection.site_id = ?1 AND connection.page_id = ?2 AND connection.locale = ?3 AND connection.ref_id = ?4
+      AND connection.parent_origin = ?5 AND connection.public_path = ?6 AND site.project_id = ?7
+      AND member.access_subject = ?8 AND member.role IN ('owner', 'editor')`)
+    .bind(row.site_id, row.page_id, row.locale, refId, publicOrigin, publicPath, row.project_id, actor.subject).first<{ src: string }>();
+  return connection ? registeredNihoEmbed(connection.src, publicOrigin, publicPath) : null;
+}
+
+async function managedEmbedPreview(request: Request, db: ManagedD1, actor: ManagedActor, projectId: string, siteId: string, pageId: string, origin: string): Promise<Response> {
+  const query = new URL(request.url).searchParams;
+  if ([...query.keys()].some((key) => !["refId", "locale", "background", "accent"].includes(key) || query.getAll(key).length !== 1)) {
+    return json({ error: "invalid_request" }, 400);
+  }
+  const refId = query.get("refId"), locale = query.get("locale"), background = query.get("background"), accent = query.get("accent");
+  if (!refId || !MANAGED_EMBED_REF.test(refId) || !locale || !LOCALE.test(locale) ||
+    (background !== "white" && background !== "transparent") || (accent && !/^[a-f0-9]{6}$/iu.test(accent))) {
+    return json({ error: "invalid_request" }, 400);
+  }
+  const row = await pageRow(db, projectId, siteId, pageId, locale);
+  const url = row && await scopedEmbedUrl(db, actor, row, refId, origin);
+  if (!url) return json({ error: "forbidden" }, 403);
+  const policyRow = await db.prepare("SELECT public_policy_json FROM managed_sites WHERE site_id = ?1")
+    .bind(siteId).first<{ public_policy_json: string }>();
+  const policy = policyRow && parseManagedPublicPolicy(JSON.parse(policyRow.public_policy_json), origin, { ignoreUnknownKeys: true });
+  if (!policy?.frameOrigins.includes(url.origin)) return json({ error: "embed_origin_not_allowed" }, 422);
+  const previewUrl = managedEmbedPreviewUrl(url, locale, background, accent === "" ? null : accent ?? undefined);
+  return new Response(null, { status: 302, headers: { Location: previewUrl.href, "Cache-Control": "no-store" } });
+}
+
 async function registerManagedEmbed(request: Request, db: ManagedD1, actor: ManagedActor, projectId: string, siteId: string, pageId: string, origin: string): Promise<Response> {
   const body = await readJson(request, actor, MAX_MUTATION_BODY);
   if (!body || typeof body.locale !== "string" || !LOCALE.test(body.locale)) return json({ error: "invalid_request" }, 400);
@@ -511,19 +544,11 @@ async function registerManagedEmbed(request: Request, db: ManagedD1, actor: Mana
   const row = await pageRow(db, projectId, siteId, pageId, body.locale);
   if (!row) return json({ error: "forbidden" }, 403);
   const { publicOrigin, publicPath } = managedEmbedPageScope(row, origin);
-  let source = body.src;
+  let url: URL | null;
   if (referenceInput) {
-    const connection = await db.prepare(`SELECT connection.src
-      FROM managed_embed_connections AS connection JOIN sites AS site ON site.id = connection.site_id
-      JOIN project_members AS member ON member.project_id = site.project_id
-      WHERE connection.site_id = ?1 AND connection.page_id = ?2 AND connection.locale = ?3 AND connection.ref_id = ?4
-        AND connection.parent_origin = ?5 AND connection.public_path = ?6 AND site.project_id = ?7
-        AND member.access_subject = ?8 AND member.role IN ('owner', 'editor')`)
-      .bind(row.site_id, row.page_id, row.locale, body.refId, publicOrigin, publicPath, row.project_id, actor.subject).first<{ src: string }>();
-    if (!connection) return json({ error: "forbidden" }, 403);
-    source = connection.src;
-  }
-  const url = registeredNihoEmbed(source, publicOrigin, publicPath);
+    url = await scopedEmbedUrl(db, actor, row, body.refId as string, origin);
+    if (!url) return json({ error: "forbidden" }, 403);
+  } else url = registeredNihoEmbed(body.src, publicOrigin, publicPath);
   if (!url) return json({ error: "invalid_embed_url" }, 422);
   if (accent === null) url.searchParams.delete("accent");
   else if (accent !== undefined) url.searchParams.set("accent", accent.toLowerCase());
@@ -2630,10 +2655,11 @@ export async function managedEditorOperation(
       return json({ error: "invalid_request" }, 400);
     return pageChangeResponse(await changePageOnce(store, actor, projectId, siteId, body.expectedVersion, change));
   }
-  const match = /^\/editor\/([A-Za-z][A-Za-z0-9_-]{0,79})(\/draft|\/history|\/history-read|\/embed-connection|\/cms-bindings|\/cms-preview-plan|\/cms-preview|\/cms-list-data)?$/u.exec(action);
+  const match = /^\/editor\/([A-Za-z][A-Za-z0-9_-]{0,79})(\/draft|\/history|\/history-read|\/embed-connection|\/embed-preview|\/cms-bindings|\/cms-preview-plan|\/cms-preview|\/cms-list-data)?$/u.exec(action);
   if (!match) return json({ error: "not_found" }, 404);
   const pageId = match[1]!;
   if (match[2] === "/embed-connection") return request.method === "POST" ? registerManagedEmbed(request, db, actor, projectId, siteId, pageId, origin) : json({ error: "method_not_allowed" }, 405);
+  if (match[2] === "/embed-preview") return request.method === "GET" ? managedEmbedPreview(request, db, actor, projectId, siteId, pageId, origin) : json({ error: "method_not_allowed" }, 405);
   const row = await pageRow(db, projectId, siteId, pageId);
   if (!row) return json({ error: "forbidden" }, 403);
   if (!match[2]) return request.method === "GET" ? json(await snapshot(db, row, origin, store)) : json({ error: "method_not_allowed" }, 405);

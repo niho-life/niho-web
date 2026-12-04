@@ -69,9 +69,9 @@ export function readManagedPublicPolicy(value: unknown, parentOrigin: string): M
   return policy;
 }
 
-const NIHO_ORIGIN = "https://niho.life";
+export const NIHO_ORIGIN = "https://niho.life";
 const NIHO_ROUTE = /^\/embed\/(dropin|rental|inquiry)\/([A-Za-z0-9_-]{1,160})$/u;
-const EMBED_QUERY_KEYS = new Set(["launchToken", "embed", "bg", "accent"]);
+const EMBED_QUERY_KEYS = new Set(["launchToken", "embed", "bg", "accent", "iframeOnly"]);
 
 export type ManagedEmbedSampleKind = "dropin" | "inquiry" | "rental";
 export type ManagedEmbedSample = { readonly kind: ManagedEmbedSampleKind; readonly accent?: string };
@@ -106,6 +106,19 @@ export function nihoEmbedTarget(source: string): { url: URL; flow: string; spotI
   return { url, flow: route[1]!, spotId: route[2]! };
 }
 
+/** コード編集用。公開用の token・親ページ・決済に関わる query は引き継がない。 */
+export function managedEmbedPreviewUrl(source: URL, locale: string, background: "white" | "transparent", accent: string | null | undefined): URL {
+  const url = new URL(source.pathname, NIHO_ORIGIN);
+  url.searchParams.set("preview", "1");
+  url.searchParams.set("studioPreview", "1");
+  url.searchParams.set("embed", "1");
+  url.searchParams.set("lang", locale);
+  if (background === "transparent") url.searchParams.set("bg", "transparent");
+  const color = accent === undefined ? source.searchParams.get("accent") : accent;
+  if (color && /^[a-f0-9]{6}$/iu.test(color)) url.searchParams.set("accent", color.toLowerCase());
+  return url;
+}
+
 /** NIHO が署名を検証する。Studio は設定の形式と公開先の一致だけを検証する。 */
 export function registeredNihoEmbed(value: unknown, parentOrigin: string, publicPath: string): URL | null {
   if (typeof value !== "string" || value.length > 8192 || /[\s\u0000-\u001f\u007f\\<>]/u.test(value)) return null;
@@ -114,6 +127,7 @@ export function registeredNihoEmbed(value: unknown, parentOrigin: string, public
   const { url, flow, spotId } = target, query = url.searchParams;
   for (const key of query.keys()) if (!EMBED_QUERY_KEYS.has(key) || query.getAll(key).length !== 1) return null;
   if (query.has("embed") && query.get("embed") !== "1" ||
+    query.has("iframeOnly") && query.get("iframeOnly") !== "1" ||
     query.has("bg") && query.get("bg") !== "transparent" ||
     query.has("accent") && !/^[a-f0-9]{6}$/iu.test(query.get("accent")!)) return null;
   const token = /^([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]{43}$/u.exec(query.get("launchToken") ?? "");
@@ -127,6 +141,8 @@ export function registeredNihoEmbed(value: unknown, parentOrigin: string, public
     if (prefix !== null && (typeof prefix !== "string" ||
       !/^\/(?:[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\/?)?$/u.test(prefix) ||
       prefix !== "/" && publicPath !== prefix.replace(/\/$/u, "") && !publicPath.startsWith(prefix.replace(/\/$/u, "") + "/"))) return null;
+    // Studio のランタイムが高さ調整と画面遷移を行う。
+    query.delete("iframeOnly");
     return url;
   } catch { return null; }
 }
