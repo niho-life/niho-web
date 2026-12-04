@@ -4,7 +4,8 @@ import { sameTarget } from "../src/editor-model.js";
 import type { EditorBlockEdit, EditorBlockRegistry, EditorBlockSettingsProps, EditorTarget } from "../src/editor-types.js";
 import type { PublicPropValue, StyleValue } from "../src/types.js";
 import { api, ApiError, record } from "./api-client.js";
-import { MANAGED_EMBED_REF, NIHO_ORIGIN, managedEmbedContract, managedEmbedPreviewUrl, nihoEmbedTarget, parseManagedEmbedSample, type ManagedEmbedSample } from "./managed-embed-contract.js";
+import { MANAGED_EMBED_REF, NIHO_ORIGIN, managedEmbedContract, managedEmbedPreviewUrl, nihoEmbedTarget, parseManagedEmbedSample,
+  serializeManagedEmbedLook, type ManagedEmbedSample } from "./managed-embed-contract.js";
 import { embedSizeCss, ManagedEmbedCodeError, parseManagedEmbedCode, serializeManagedEmbedCode, type ManagedEmbedCode } from "./managed-embed-code.js";
 
 type EmbedSamples = ReadonlyMap<string, ManagedEmbedSample>;
@@ -21,9 +22,11 @@ function checkCode(code: string): { value?: ManagedEmbedCode; error?: string } {
   catch (error) { return { error: codeProblem(error) }; }
 }
 
-function registeredPreviewSrc(base: string, target: EditorTarget, refId: string, background: "white" | "transparent", accent?: string | null) {
+function registeredPreviewSrc(base: string, target: EditorTarget, refId: string, background: "white" | "transparent",
+  accent?: string | null, look?: ManagedEmbedCode["look"]) {
   const query = new URLSearchParams({ refId, locale: target.locale, background });
   if (accent !== undefined) query.set("accent", accent ?? "");
+  if (look !== undefined) query.set("look", serializeManagedEmbedLook(look));
   return `${base}/${encodeURIComponent(target.pageId)}/embed-preview?${query}`;
 }
 
@@ -62,8 +65,9 @@ function EmbedCodeDialog({ node, target, disabled, apply, slotStyle, notify, bas
   const frame = slotStyle("frame"), refId = typeof node.props.refId === "string" && MANAGED_EMBED_REF.test(node.props.refId) ? node.props.refId : undefined;
   const initialHeight = Number(node.props.initialHeight), initialBackground = node.props.background === "transparent" ? "transparent" : "white";
   const initialCode = useMemo(() => serializeManagedEmbedCode({ ...(refId ? { refId } : {}), ...(frame.width !== undefined ? { width: frame.width } : {}), height: initialHeight,
-    ...(frame.borderRadius !== undefined ? { borderRadius: frame.borderRadius } : {}), background: initialBackground, ...(sample?.accent ? { accent: sample.accent } : {}) }),
-    [refId, frame.width, frame.borderRadius, initialHeight, initialBackground, sample?.accent]);
+    ...(frame.borderRadius !== undefined ? { borderRadius: frame.borderRadius } : {}), background: initialBackground,
+    ...(sample?.accent ? { accent: sample.accent } : {}), ...(sample?.look ? { look: sample.look } : {}) }),
+    [refId, frame.width, frame.borderRadius, initialHeight, initialBackground, sample?.accent, sample?.look]);
   const [code, setCode] = useState(initialCode);
   const [wrap, setWrap] = useState(false), [autoUpdate, setAutoUpdate] = useState(true);
   const [manualCode, setManualCode] = useState(initialCode);
@@ -86,12 +90,14 @@ function EmbedCodeDialog({ node, target, disabled, apply, slotStyle, notify, bas
     try {
       let nextRef = refId, nextSample = sample;
       const requestedAccent = parsed.accent;
+      const requestedLook = parsed.look;
       const sourceChanged = parsed.source.kind === "url" || parsed.source.refId !== refId;
-      const accentChanged = (requestedAccent ?? undefined) !== sample?.accent;
-      if (sourceChanged || accentChanged) {
+      const accentChanged = requestedAccent !== undefined && (requestedAccent ?? undefined) !== sample?.accent;
+      const lookChanged = requestedLook !== undefined && JSON.stringify(requestedLook) !== JSON.stringify(sample?.look ?? {});
+      if (sourceChanged || accentChanged || lookChanged) {
         const body = parsed.source.kind === "url"
-          ? { locale: target.locale, src: parsed.source.src, ...(requestedAccent === undefined ? {} : { accent: requestedAccent }) }
-          : { locale: target.locale, refId: parsed.source.refId, accent: requestedAccent ?? null };
+          ? { locale: target.locale, src: parsed.source.src, ...(requestedAccent === undefined ? {} : { accent: requestedAccent }), ...(requestedLook === undefined ? {} : { look: requestedLook }) }
+          : { locale: target.locale, refId: parsed.source.refId, ...(requestedAccent === undefined ? {} : { accent: requestedAccent }), ...(requestedLook === undefined ? {} : { look: requestedLook }) };
         const response = record(await api(`${base}/${encodeURIComponent(target.pageId)}/embed-connection`, { method: "POST", body, signal: controller.signal }));
         if (controller.signal.aborted) return;
         if (typeof response.refId !== "string" || !MANAGED_EMBED_REF.test(response.refId)) throw new Error("invalid_response");
@@ -125,9 +131,9 @@ function EmbedCodeDialog({ node, target, disabled, apply, slotStyle, notify, bas
   let previewSrc: string | undefined;
   if (preview?.source.kind === "url") {
     const source = nihoEmbedTarget(preview.source.src);
-    if (source) previewSrc = managedEmbedPreviewUrl(source.url, target.locale, previewBackground, preview.accent).href;
+    if (source) previewSrc = managedEmbedPreviewUrl(source.url, target.locale, previewBackground, preview.accent, preview.look).href;
   } else if (preview?.source.kind === "ref") {
-    previewSrc = registeredPreviewSrc(base, target, preview.source.refId, previewBackground, preview.accent);
+    previewSrc = registeredPreviewSrc(base, target, preview.source.refId, previewBackground, preview.accent, preview.look);
   }
   const message = error || (refId || code !== initialCode ? checked.error : "");
   return <dialog ref={dialog} className="studio-embed-code-dialog" aria-labelledby="studio-embed-code-title" onCancel={(event) => { event.preventDefault(); event.stopPropagation(); cancel(); }}

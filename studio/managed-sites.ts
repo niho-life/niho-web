@@ -1,3 +1,4 @@
+import { parseManagedEmbedLook, type ManagedEmbedLook } from "../src/managed-embed-block.js";
 import { CmsStore, blobSize, cmsPathReserved, dateNow, digest, itemBlobKey, nowSeconds,
   type CmsReleaseCommit, type CmsReleaseRecords, type CmsReleaseStorage, type Site } from "./managed-cms-store.js";
 import { managedCmsDraftItems, managedCmsLocalizedDraftItems, managedLivePreviewCmsSnapshots, orderManagedCmsDraftItems } from "./managed-live-preview-cms.js";
@@ -31,7 +32,8 @@ import type { EditingPageApplied } from "../src/editing-page-operations.js";
 import { walkNodes } from "../src/node-tree.js";
 import { normalizePageChange, pageChangeProblems } from "../src/editor-model.js";
 import type { EditorPage, EditorPageChange } from "../src/editor-types.js";
-import { emptyManagedPublicPolicy, MANAGED_EMBED_REF, managedBlockContracts, managedEmbedPreviewUrl, managedEmbedSample, parseManagedPublicPolicy, readManagedPublicPolicy, registeredNihoEmbed,
+import { applyManagedEmbedLook, emptyManagedPublicPolicy, MANAGED_EMBED_REF, managedBlockContracts, managedEmbedPreviewUrl, managedEmbedSample,
+  parseManagedEmbedLookQuery, parseManagedPublicPolicy, readManagedPublicPolicy, registeredNihoEmbed,
   type ManagedEmbedSample, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { parseManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
 import { MAX_MANAGED_SITE_REDIRECTS, parseManagedSiteRedirects, type ManagedSiteRedirect } from "../src/managed-site-redirects.js";
@@ -513,12 +515,13 @@ async function scopedEmbedUrl(db: ManagedD1, actor: ManagedActor, row: ManagedPa
 
 async function managedEmbedPreview(request: Request, db: ManagedD1, actor: ManagedActor, projectId: string, siteId: string, pageId: string, origin: string): Promise<Response> {
   const query = new URL(request.url).searchParams;
-  if ([...query.keys()].some((key) => !["refId", "locale", "background", "accent"].includes(key) || query.getAll(key).length !== 1)) {
+  if ([...query.keys()].some((key) => !["refId", "locale", "background", "accent", "look"].includes(key) || query.getAll(key).length !== 1)) {
     return json({ error: "invalid_request" }, 400);
   }
   const refId = query.get("refId"), locale = query.get("locale"), background = query.get("background"), accent = query.get("accent");
+  const look: ManagedEmbedLook | undefined = query.has("look") ? parseManagedEmbedLookQuery(query.get("look")!) ?? undefined : undefined;
   if (!refId || !MANAGED_EMBED_REF.test(refId) || !locale || !LOCALE.test(locale) ||
-    (background !== "white" && background !== "transparent") || (accent && !/^[a-f0-9]{6}$/iu.test(accent))) {
+    (background !== "white" && background !== "transparent") || (accent && !/^[a-f0-9]{6}$/iu.test(accent)) || query.has("look") && look === undefined) {
     return json({ error: "invalid_request" }, 400);
   }
   const row = await pageRow(db, projectId, siteId, pageId, locale);
@@ -528,19 +531,21 @@ async function managedEmbedPreview(request: Request, db: ManagedD1, actor: Manag
     .bind(siteId).first<{ public_policy_json: string }>();
   const policy = policyRow && parseManagedPublicPolicy(JSON.parse(policyRow.public_policy_json), origin, { ignoreUnknownKeys: true });
   if (!policy?.frameOrigins.includes(url.origin)) return json({ error: "embed_origin_not_allowed" }, 422);
-  const previewUrl = managedEmbedPreviewUrl(url, locale, background, accent === "" ? null : accent ?? undefined);
+  const previewUrl = managedEmbedPreviewUrl(url, locale, background, accent === "" ? null : accent ?? undefined, look);
   return new Response(null, { status: 302, headers: { Location: previewUrl.href, "Cache-Control": "no-store" } });
 }
 
 async function registerManagedEmbed(request: Request, db: ManagedD1, actor: ManagedActor, projectId: string, siteId: string, pageId: string, origin: string): Promise<Response> {
   const body = await readJson(request, actor, MAX_MUTATION_BODY);
   if (!body || typeof body.locale !== "string" || !LOCALE.test(body.locale)) return json({ error: "invalid_request" }, 400);
-  const sourceInput = exactKeys(body, ["src", "locale"]) || exactKeys(body, ["src", "locale", "accent"]);
-  const referenceInput = exactKeys(body, ["refId", "locale", "accent"]) &&
-    typeof body.refId === "string" && MANAGED_EMBED_REF.test(body.refId);
+  const keys = Object.keys(body);
+  const knownKeys = keys.every((key) => ["src", "refId", "locale", "accent", "look"].includes(key));
+  const sourceInput = knownKeys && typeof body.src === "string" && !Object.hasOwn(body, "refId");
+  const referenceInput = knownKeys && !Object.hasOwn(body, "src") && typeof body.refId === "string" && MANAGED_EMBED_REF.test(body.refId);
   const accent = body.accent;
+  const look: ManagedEmbedLook | undefined = body.look === undefined ? undefined : parseManagedEmbedLook(body.look) ?? undefined;
   if (!(sourceInput || referenceInput) || accent !== undefined && accent !== null &&
-    (typeof accent !== "string" || !/^[a-f0-9]{6}$/iu.test(accent))) return json({ error: "invalid_request" }, 400);
+    (typeof accent !== "string" || !/^[a-f0-9]{6}$/iu.test(accent)) || body.look !== undefined && !look) return json({ error: "invalid_request" }, 400);
   const row = await pageRow(db, projectId, siteId, pageId, body.locale);
   if (!row) return json({ error: "forbidden" }, 403);
   const { publicOrigin, publicPath } = managedEmbedPageScope(row, origin);
@@ -552,6 +557,7 @@ async function registerManagedEmbed(request: Request, db: ManagedD1, actor: Mana
   if (!url) return json({ error: "invalid_embed_url" }, 422);
   if (accent === null) url.searchParams.delete("accent");
   else if (accent !== undefined) url.searchParams.set("accent", accent.toLowerCase());
+  if (look !== undefined) applyManagedEmbedLook(url, look);
   const policyRow = await db.prepare("SELECT public_policy_json, public_policy_version FROM managed_sites WHERE site_id = ?1")
     .bind(row.site_id).first<{ public_policy_json: string; public_policy_version: string }>();
   const policy = policyRow && parseManagedPublicPolicy(JSON.parse(policyRow.public_policy_json), origin, { ignoreUnknownKeys: true });

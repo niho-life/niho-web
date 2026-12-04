@@ -1008,6 +1008,23 @@ test("niho-edit changes the accent of a registered Studio page embed", async () 
   assert.match(invalid.stdout, /invalid_embed_input/u);
 });
 
+test("niho-edit changes only the safe look fields of a registered Studio page embed", async () => {
+  const refId = `emb_${"a".repeat(32)}`, nextRefId = `emb_${"b".repeat(32)}`;
+  const args = ["--studio", "page-embed-register", pageId, "--locale", locale, "--json", "-"];
+  const expectedUrl = `${origin}/api/edit/v2/sites/${siteId}/operations/pages.embed-register/${pageId}`;
+  for (const look of [{ bgColor: "faf7f2", textColor: "334455", fontSize: "large", fontFamily: "mincho" }, {}]) {
+    const input = { refId, look };
+    const response = await run(args, { studio: true, expectedMethod: "POST", expectedUrl,
+      expectedBody: { ...input, locale }, stdin: JSON.stringify(input), status: 201, result: { refId: nextRefId } });
+    assert.equal(response.exitCode, 0, response.stderr);
+  }
+  for (const look of [{ bgColor: "#faf7f2" }, { fontFamily: "serif" }, { customCss: "display:none" }]) {
+    const response = await run(args, { studio: true, stdin: JSON.stringify({ refId, look }) });
+    assert.equal(response.exitCode, 1);
+    assert.match(response.stdout, /invalid_embed_input/u);
+  }
+});
+
 test("niho-edit reads and edits site styles through the shared operations", async (t) => {
   const operations = EDITING_OPERATIONS.filter(({ id }) => id.startsWith("site.styles."));
   const discovery = { apiVersion: "v1", siteId, operations };

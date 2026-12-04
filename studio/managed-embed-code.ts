@@ -1,7 +1,7 @@
 import { declarationCss, parseStyleValue } from "../src/style-values.js";
-import { MANAGED_EMBED_MAX_HEIGHT, MANAGED_EMBED_MIN_HEIGHT } from "../src/managed-embed-block.js";
+import { MANAGED_EMBED_MAX_HEIGHT, MANAGED_EMBED_MIN_HEIGHT, type ManagedEmbedLook } from "../src/managed-embed-block.js";
 import type { StyleValue } from "../src/types.js";
-import { MANAGED_EMBED_REF, nihoEmbedTarget } from "./managed-embed-contract.js";
+import { MANAGED_EMBED_REF, managedEmbedLookFromUrl, nihoEmbedTarget, parseManagedEmbedLookQuery, serializeManagedEmbedLook } from "./managed-embed-contract.js";
 
 export type ManagedEmbedCode = {
   readonly source: { readonly kind: "ref"; readonly refId: string } | { readonly kind: "url"; readonly src: string };
@@ -11,6 +11,8 @@ export type ManagedEmbedCode = {
   readonly background?: "white" | "transparent";
   /** undefinedはコードに指定なし、nullは明示的な解除。 */
   readonly accent?: string | null;
+  /** undefinedはコードに指定なし、空objectは4項目を拠点で保存した見た目へ戻す。 */
+  readonly look?: ManagedEmbedLook;
 };
 
 export class ManagedEmbedCodeError extends Error {}
@@ -69,10 +71,23 @@ function embedHeight(value: string | undefined): number {
   return height;
 }
 
+function htmlAmpersands(value: string): string {
+  return value.replace(/&amp;|&#38;|&#x26;/giu, "&");
+}
+
+function parseSource(value: string): { source: ManagedEmbedCode["source"]; background?: "transparent" } {
+  const source = sourceValue(value);
+  const target = source.kind === "url" ? nihoEmbedTarget(source.src) : null;
+  if (!target) return { source };
+  if (!managedEmbedLookFromUrl(target.url)) invalid("URLのフォームの見た目を確認してください。色は # なしの6桁で、各項目を1回ずつ指定します。");
+  // style に背景の指定がなければ URL から補う。公開時はブロック側の背景を使う。
+  return target.url.searchParams.get("bg") === "transparent" ? { source, background: "transparent" } : { source };
+}
+
 /** HTMLを実行・DOM化せず、理解できるiframeの値だけを取り出す。 */
 export function parseManagedEmbedCode(input: string): ManagedEmbedCode {
   const text = input.trim();
-  if (/^https:\/\/[^\s<>]+$/u.test(text)) return { source: sourceValue(text) };
+  if (/^https:\/\/[^\s<>]+$/u.test(text)) return parseSource(text);
   const open = /^<iframe\b([^>]*)>/iu.exec(text);
   if (!open) invalid("NIHO の埋め込みURL、または iframe コードを貼り付けてください。");
   const close = /<\/iframe\s*>/iu.exec(text.slice(open[0].length));
@@ -84,10 +99,10 @@ export function parseManagedEmbedCode(input: string): ManagedEmbedCode {
   }
   const attrs = attributes(open[1] ?? "");
   const dataSource = attrs.get("data-niho-embed-src"), src = attrs.get("src");
-  if (dataSource && src && dataSource !== src) invalid("data-niho-embed-src と src の接続先が異なります。1つにしてください。");
+  if (dataSource && src && htmlAmpersands(dataSource) !== htmlAmpersands(src)) invalid("data-niho-embed-src と src の接続先が異なります。1つにしてください。");
   const rawSource = dataSource || src;
   if (!rawSource) invalid("iframe に NIHO の接続先がありません。");
-  const result: { source: ManagedEmbedCode["source"]; width?: StyleValue; height?: number; borderRadius?: StyleValue; background?: "white" | "transparent"; accent?: string | null } = { source: sourceValue(rawSource.replace(/&amp;|&#38;|&#x26;/giu, "&")) };
+  const result: { source: ManagedEmbedCode["source"]; width?: StyleValue; height?: number; borderRadius?: StyleValue; background?: "white" | "transparent"; accent?: string | null; look?: ManagedEmbedLook } = parseSource(htmlAmpersands(rawSource));
   const rawStyle = attrs.get("style");
   if (rawStyle !== undefined) for (const part of rawStyle.split(";")) {
     if (!part.trim()) continue;
@@ -119,6 +134,11 @@ export function parseManagedEmbedCode(input: string): ManagedEmbedCode {
     else if (!/^#[A-Fa-f0-9]{6}$/u.test(accent)) invalid("アクセント色は #RRGGBB、または空で指定してください。");
     else result.accent = accent.slice(1).toLowerCase();
   }
+  if (attrs.has("data-niho-look")) {
+    const look = parseManagedEmbedLookQuery(htmlAmpersands(attrs.get("data-niho-look")!));
+    if (!look) invalid("フォームの見た目は bgColor・textColor・fontSize・fontFamily だけを指定してください。");
+    result.look = look;
+  }
   return result;
 }
 
@@ -131,11 +151,13 @@ export function embedSizeCss(property: "width" | "borderRadius", value: StyleVal
 export function serializeManagedEmbedCode(input: {
   readonly refId?: string; readonly width?: StyleValue; readonly height: number; readonly borderRadius?: StyleValue;
   readonly background: "white" | "transparent"; readonly accent?: string;
+  readonly look?: ManagedEmbedLook;
 }): string {
   return [
     "<iframe",
     `  data-niho-embed-src="${input.refId ?? ""}"`,
     `  data-niho-accent="${input.accent ? "#" + input.accent : ""}"`,
+    `  data-niho-look="${serializeManagedEmbedLook(input.look ?? {}).replaceAll("&", "&amp;")}"`,
     '  style="',
     `    width: ${embedSizeCss("width", input.width)};`,
     `    height: ${input.height}px;`,
