@@ -273,15 +273,15 @@
 /* エディタ左上の「未公開の変更」。開いた中身はページ一覧の上に浮かせ、ヘッダーの高さを変えない（#678）。 */
 .studio-managed-editor .e-project-context{position:relative}
 /* NIHOフォームのコード編集。native dialog の top layer で背面操作を止め、コード自体は見本へ挿入しない。 */
-.studio-embed-code-dialog{width:min(1120px,calc(100vw - 32px));max-width:none;height:min(760px,calc(100dvh - 32px));max-height:none;margin:auto;padding:0;border:1px solid var(--nw-border);border-radius:var(--nw-radius-lg);background:var(--nw-bg);color:var(--nw-text);font:inherit;box-shadow:0 18px 60px rgba(0,0,0,.2)}
+.studio-embed-code-dialog{width:min(1120px,calc(100vw - 32px));max-width:none;height:min(760px,calc(100dvh - 32px));max-height:none;margin:auto;padding:0;border:1px solid var(--nw-border);border-radius:var(--nw-radius-lg);background:var(--nw-bg);color:var(--nw-text);font:inherit}
 .studio-embed-code-dialog::backdrop{background:var(--nw-overlay)}
 .studio-embed-code-layout{display:grid;grid-template-rows:auto minmax(0,1fr) auto;height:100%}
 .studio-embed-code-dialog header,.studio-embed-code-dialog footer{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;border-bottom:1px solid var(--nw-border)}
 .studio-embed-code-dialog footer{justify-content:flex-end;border-top:1px solid var(--nw-border);border-bottom:0}
-.studio-embed-code-dialog h2,.studio-embed-code-dialog p{margin:0}.studio-embed-code-dialog header p{color:var(--nw-text-sub);font-size:var(--nw-font-size-label)}
-.studio-embed-code-dialog button,.studio-embed-code-dialog select{min-height:32px;border:1px solid var(--nw-border-strong);border-radius:var(--nw-radius);background:var(--nw-bg);color:var(--nw-text);font:inherit}
+.studio-embed-code-dialog h2,.studio-embed-code-dialog p{margin:0}
+.studio-embed-code-dialog button{min-height:32px;border:1px solid var(--nw-border-strong);border-radius:var(--nw-radius);background:var(--nw-bg);color:var(--nw-text);font:inherit}
 .studio-embed-code-dialog button{padding:5px 12px;cursor:pointer}.studio-embed-code-dialog button.e-primary{border-color:var(--nw-accent);background:var(--nw-accent);color:var(--nw-on-accent)}
-.studio-embed-code-dialog button:disabled{cursor:not-allowed;opacity:.5}.studio-embed-code-dialog button:focus-visible,.studio-embed-code-dialog select:focus-visible,.studio-embed-code-dialog textarea:focus-visible{outline:2px solid var(--nw-focus);outline-offset:2px}
+.studio-embed-code-dialog button:disabled{cursor:not-allowed;opacity:.5}.studio-embed-code-dialog button:focus-visible,.studio-embed-code-dialog input:focus-visible,.studio-embed-code-dialog textarea:focus-visible{outline:2px solid var(--nw-focus);outline-offset:2px}
 .studio-embed-code-dialog .studio-embed-close{min-width:32px;padding:0;font-size:22px;line-height:1}
 .studio-embed-code-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(320px,1fr);min-height:0}
 .studio-embed-code-source,.studio-embed-code-preview{display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:8px;min-width:0;min-height:0;padding:16px}
