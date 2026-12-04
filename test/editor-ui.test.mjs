@@ -323,6 +323,20 @@ test("Parts の静的リストを表で編集・並べ替えし、下書きへ�
     assert.ok(document.querySelector('[aria-label="配置方式"]'));
     await click("データ");
     assert.equal(document.querySelector('.e-item-list-table tbody tr[aria-current="true"] textarea')?.value, "更新した海辺");
+
+    await clickCanvas("heading");
+    await tool("レイヤー");
+    const listLayer = await layerById(listNode.dataset.nwNode);
+    assert.equal(listLayer.getAttribute("aria-selected"), "false");
+    await shortcut(listLayer, "Enter");
+    assert.equal(listLayer.getAttribute("aria-selected"), "true");
+    await shortcut(document.activeElement, "Enter");
+    assert.equal(document.activeElement.getAttribute("aria-selected"), "true");
+    assert.notEqual(document.activeElement, listLayer);
+    assert.equal(document.querySelector(".e-item-list-table"), null);
+    await shortcut(document.activeElement, "Escape");
+    assert.equal(document.activeElement, listLayer);
+    assert.ok(document.querySelector(".e-item-list-table"));
   } finally { await app.cleanup(); }
 });
 

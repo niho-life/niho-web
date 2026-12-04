@@ -2394,13 +2394,13 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
       && (id === node.id || row?.listId === node.id)
       && openItemListDesign(node, selection, row?.rowId);
   }
-  function returnToItemList(list: ElementNode, path: NodePath) {
+  function returnToItemList(list: ElementNode, path: NodePath, event?: KeyboardEvent) {
     if (!select(path)) return false;
     const source = itemListReturn.current;
     const rowId = selectedListOrigin?.listId === list.id ? selectedListOrigin.rowId
       : source?.target === documentKey && source.listId === list.id ? source.rowId : undefined;
     itemListReturn.current = null;
-    itemListFocus.current = list.id;
+    if (!asElement(event?.target ?? null)?.closest(".e-layer-list")) itemListFocus.current = list.id;
     setSelectedCanvasNode(itemListCard(list, rowId) ?? null);
     return true;
   }
@@ -3031,7 +3031,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     pasteInside: { ...selectedStructure, run: () => startPaste(true) },
     parent: { run: (event) => {
       if (!selection) return false;
-      if (templateList && (rowPhoto || contentOnly || selection.length === templateList.path.length + 1)) return returnToItemList(templateList.node, templateList.path);
+      if (templateList && (rowPhoto || contentOnly || selection.length === templateList.path.length + 1)) return returnToItemList(templateList.node, templateList.path, event);
       return chooseByShortcut(selection.length > 1 ? selection.slice(0, -1) : null, event);
     } },
     child: { run: (event) => {
