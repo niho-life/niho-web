@@ -17,7 +17,7 @@ Kamakura 接続では「追加」に出す業務ブロックを `ManagedEmbed` �
 
 接続設定は `POST /api/projects/{projectId}/sites/{siteId}/editor/{pageId}/embed-connection` に `{ locale, src, accent? }` または `{ locale, refId, accent }` を送って登録します。後者は現在のページ・言語・公開先に登録済みの接続から、新しいボタン色の接続を作ります。`accent` は `#` を除いた6桁の16進数か、NIHO 側の既定色に戻す `null` です。URL 入力で省略したときは、URL に含まれる指定が使われます。接続を変更すると新しい参照を発行し、公開中の版と復元対象の版は以前の接続を指し続けます。ページ文書には参照 ID を保存します。
 
-編集キャンバスでは、フォーム枠の位置と大きさが分かる見本を描きます。ページ読取応答の `embedSamples` は、文書にある有効な接続参照 ID ごとの `{ kind, accent? }` です。`kind` は `dropin`（お試し利用）・`inquiry`（問い合わせ）・`rental`（貸切）を表します。接続登録応答も同じ形式の `sample` を返します。
+編集キャンバスには選択できる埋め込み枠を表示します。実フォームの確認には「埋め込み」のコードエディターを使います。コードの初期値に使うページ読取応答の `embedSamples` は、文書にある有効な接続参照 ID ごとの `{ kind, accent? }` です。`kind` は `dropin`（お試し利用）・`inquiry`（問い合わせ）・`rental`（貸切）を表します。接続登録応答も同じ形式の `sample` を返します。
 
 コード編集画面のプレビューは、NIHO のフォームを編集用モードで表示します。登録済みの接続は `GET /api/projects/{projectId}/sites/{siteId}/editor/{pageId}/embed-preview` に `refId`、`locale`、`background`、任意の `accent` を渡します。編集権限と接続のページ・言語・公開先・許可 origin を照合してから、配布 token を含まない NIHO のプレビュー URL にリダイレクトします。プレビュー枠にフォーム送信権限はありません。NIHO アプリで発行した iframe 単体版も貼り付けられます。取り込み時に `iframeOnly=1` を外し、公開ページでは Studio の既存ランタイムで表示します。
 
