@@ -4,7 +4,7 @@ import type { ComponentType, ReactNode } from "react";
 import type { AssetLibraryAdapter, ResolvedAssetMap } from "./assets.js";
 import type { BlockDefinition, ExternalFramePolicy } from "./react.js";
 import type { PageKind, PageVisibility, SiteSettings } from "./pages.js";
-import type { ComponentLibrary, ComponentNode, PageDocument, PublicPropValue, SitePresentation, StyleProperty } from "./types.js";
+import type { ComponentLibrary, ComponentNode, PageDocument, PublicPropValue, SitePresentation, StyleProperty, StyleValue } from "./types.js";
 import type { EditorRecoveryStore, EditorRevisionEntry, EditorRevisionPage } from "./history.js";
 import type { BlockLocalizationSchema, LocalizationLocale, LocalizationValue } from "./localization.js";
 import type { EditingPageApplied, EditingPageApplyConflict, EditingPageApplyInput, PageOperationVersions, EditingPageReleaseSetApplyResult, EditingPageReleaseSetItem, EditingPageReleaseSetPlan, EditingPageReleaseSetStatus } from "./editing-api.js";
@@ -300,11 +300,19 @@ export interface EditorAdapter {
   createSnapshot?(request: { target: EditorTarget; expectedVersion: string; label: string }, signal: AbortSignal): Promise<EditorSnapshotResult>;
 }
 export type EditorSnapshotResult = { status: "saved"; entry: EditorRevisionEntry } | { status: "conflict" };
+export type EditorBlockEdit =
+  | { readonly type: "prop"; readonly name: string; readonly value: PublicPropValue | undefined }
+  /** 現在表示している幅の段へ書く。エディターが通常のstyle計画を使い、広い段と無関係な指定を保持する。 */
+  | { readonly type: "slotStyle"; readonly slot: string; readonly values: Partial<Record<StyleProperty, StyleValue | undefined>> };
 export type EditorBlockSettingsProps = {
   node: ComponentNode;
   target: EditorTarget;
   pagePath?: string;
   disabled: boolean;
+  /** 選択中のブロックだけへ、複数のprop/slot styleを1回のUndoとして適用する。pathはホストUIへ渡さない。 */
+  apply(edits: readonly EditorBlockEdit[]): string | undefined;
+  /** 現在の画面幅で効くslot style。token参照は検証済みの実値へ解決する。 */
+  slotStyle(slot: string): Readonly<Partial<Record<StyleProperty, StyleValue>>>;
   setProp(name: string, value: PublicPropValue | undefined): void;
   notify(message: string): void;
 };
@@ -322,6 +330,10 @@ export type EditorBlockRegistry = Readonly<Record<string, BlockDefinition & {
   preview?: ComponentType<Record<string, PublicPropValue>>;
   /** trusted host 固有の設定 UI。文書へは setProp で block contract の公開 props だけを書き込む。 */
   settings?: ComponentType<EditorBlockSettingsProps>;
+  /** componentの既定「設定」タブをホスト固有の名前にする。 */
+  settingsLabel?: string;
+  /** このslotをキャンバスで選んだ場合も、通常のslot見た目ではなくsettingsを直接開く。 */
+  settingsSlot?: string;
 }>>;
 /** 従来のホスト指定用。サイト単位の保存には EditorBreakpointSettings を使う。 */
 export type EditorBreakpoint = { minWidth: number; label: string; previewWidth?: number };

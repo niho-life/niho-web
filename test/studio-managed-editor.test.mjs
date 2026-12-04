@@ -11,6 +11,7 @@ const bundle = await build({
     import { createElement } from "react";
     import { renderToStaticMarkup } from "react-dom/server.edge";
     import { ManagedEmbedSamplesContext, managedEditorBlocks } from "./studio/managed-embed-editor.tsx";
+    export { parseManagedEmbedCode, serializeManagedEmbedCode } from "./studio/managed-embed-code.ts";
 
     export function renderEmbedCanvas(props, sample, locale = "ja") {
       const registry = managedEditorBlocks("/editor", () => {});
@@ -21,7 +22,8 @@ const bundle = await build({
   ` },
   bundle: true, format: "esm", platform: "node", target: "node22", write: false, logLevel: "silent"
 });
-const { createManagedEditorAdapter, renderEmbedCanvas, notifyPublicationWrites, publicationChangeDetail, publicationHistorySummary, publicationLocaleLabel, publicationPageTitle } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
+const { createManagedEditorAdapter, parseManagedEmbedCode, serializeManagedEmbedCode, renderEmbedCanvas, notifyPublicationWrites, publicationChangeDetail, publicationHistorySummary,
+  publicationLocaleLabel, publicationPageTitle } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
 
 test("managed editor accepts the project's custom domain alongside its shared origin", async (t) => {
   const project = {
@@ -54,15 +56,36 @@ test("managed editor accepts the project's custom domain alongside its shared or
 
 test("NIHO embed canvas samples have visible labels and a submit illustration within the existing frame", () => {
   const props = { refId: "emb_" + "a".repeat(32), background: "transparent", initialHeight: 240 };
-  const rental = renderEmbedCanvas(props, "rental");
-  assert.match(rental, /data-nw-slot="frame" data-managed-embed-sample="rental" style="min-height:240px;position:relative;background:transparent"/u);
+  const rental = renderEmbedCanvas(props, { kind: "rental" });
+  assert.match(rental, /data-nw-slot="frame" style="overflow:hidden"><div data-managed-embed-sample="rental" style="min-height:240px;position:relative;background:transparent"/u);
   assert.match(rental, /貸切予約フォーム[\s\S]*表示見本[\s\S]*ご希望の日付[\s\S]*送信する/u);
   assert.match(rental, /position:absolute;inset:0;overflow:auto/u);
-  const inquiry = renderEmbedCanvas({ ...props, background: "white" }, "inquiry", "en");
+  const inquiry = renderEmbedCanvas({ ...props, background: "white" }, { kind: "inquiry", accent: "123abc" }, "en");
   assert.match(inquiry, /Contact form[\s\S]*Email address[\s\S]*Message[\s\S]*Send/u);
   assert.doesNotMatch(rental + inquiry, /<(?:form|input|select|textarea|button|iframe|script)\b|launchToken/iu);
   assert.match(renderEmbedCanvas(props), /NIHO フォーム（公開先で表示）/u);
   assert.match(renderEmbedCanvas({ ...props, refId: undefined }), /NIHO の埋め込み URL を設定/u);
+});
+
+test("managed embed code parses only understood iframe values without executing HTML", () => {
+  const refId = "emb_" + "a".repeat(32);
+  const code = `<iframe loading="lazy" data-niho-embed-src="${refId}" data-niho-accent="#12ABef" style="border:0;overflow:hidden;width:100%;height:640px;border-radius:12px;background:transparent"></iframe><script src="https://niho.life/embed.js"></script>`;
+  assert.deepEqual(parseManagedEmbedCode(code), { source: { kind: "ref", refId }, width: "100%", height: 640, borderRadius: "12px", background: "transparent", accent: "12abef" });
+  assert.deepEqual(parseManagedEmbedCode("https://niho.life/embed/dropin/example?launchToken=public.token"), { source: { kind: "url", src: "https://niho.life/embed/dropin/example?launchToken=public.token" } });
+  const currentEmbed = serializeManagedEmbedCode({ refId, width: 340, height: 720, borderRadius: 16, background: "white", accent: "12abef" });
+  assert.deepEqual(parseManagedEmbedCode(currentEmbed), {
+    source: { kind: "ref", refId }, width: "340px", height: 720, borderRadius: "16px", background: "white", accent: "12abef"
+  });
+  const exported = `<iframe data-niho-embed-src="https://niho.life/embed/dropin/example?embed=1&amp;launchToken=public.token"
+    style="width:100%;height:720px;border:0;border-radius:16px;overflow:hidden;background:transparent"></iframe>
+    <script>(() => { if (document.body) { window.sample = "ignored"; } })();</script>`;
+  assert.deepEqual(parseManagedEmbedCode(exported), {
+    source: { kind: "url", src: "https://niho.life/embed/dropin/example?embed=1&launchToken=public.token" },
+    width: "100%", height: 720, borderRadius: "16px", background: "transparent"
+  });
+  assert.throws(() => parseManagedEmbedCode(`<iframe src="https://niho.life/embed/inquiry/x" style="transform:rotate(1deg)"></iframe>`), /未対応の描画スタイル/u);
+  assert.throws(() => parseManagedEmbedCode(`<iframe src="https://niho.life/embed/inquiry/x"></iframe><img src="https://tracker.invalid/pixel">`), /読込script以外/u);
+  assert.throws(() => parseManagedEmbedCode(`<iframe src="https://niho.life/embed/inquiry/x"><script>alert(1)</script></iframe>`), /中には内容/u);
 });
 
 test("managed editor uses only recognized sample kinds from a page response and keeps them out of the document", async (t) => {
@@ -85,7 +108,7 @@ test("managed editor uses only recognized sample kinds from a page response and 
   const snapshot = await adapter.readDocument(target, new AbortController().signal);
   assert.deepEqual(snapshot.document, document);
   assert.equal(Object.hasOwn(snapshot, "embedSamples"), false);
-  assert.deepEqual(seen, [{ target, samples: new Map([[refId, "inquiry"]]) }]);
+  assert.deepEqual(seen, [{ target, samples: new Map([[refId, { kind: "inquiry" }]]) }]);
 });
 
 test("the editor re-reads the unpublished changes after a save, a style save or a page change, even when it fails (#678)", async () => {

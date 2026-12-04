@@ -37,3 +37,5 @@ save は expectedVersion を使って原子的に比較します。古い版の�
 ## 表示と信頼済みコード
 
 PageDocument は検証済みデータであり、実行コードを含みません。描画する block、component とその設定 UI は trusted host が登録します。設定 UI が文書へ書けるのは、block contract に宣言された公開値だけです。表示領域の詳細は[block slots 契約](block-slot-contract.md)を参照してください。
+
+`EditorBlockRegistry` の `settingsLabel` で設定タブの表示名を指定でき、`settingsSlot` の表示領域を選んだときはそのタブを開けます。カスタム設定 UI では `slotStyle(slot)` から表示中の幅で有効な見た目を取得し、`apply(edits)` で公開値（`prop`）と宣言済みの表示領域の見た目（`slotStyle`）を一度の履歴操作として適用できます。

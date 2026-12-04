@@ -73,16 +73,29 @@ const NIHO_ORIGIN = "https://niho.life";
 const NIHO_ROUTE = /^\/embed\/(dropin|rental|inquiry)\/([A-Za-z0-9_-]{1,160})$/u;
 const EMBED_QUERY_KEYS = new Set(["launchToken", "embed", "bg", "accent"]);
 
-export type ManagedEmbedSample = "inquiry" | "rental";
+export type ManagedEmbedSampleKind = "dropin" | "inquiry" | "rental";
+export type ManagedEmbedSample = { readonly kind: ManagedEmbedSampleKind; readonly accent?: string };
 
-export function isManagedEmbedSample(value: unknown): value is ManagedEmbedSample {
-  return value === "inquiry" || value === "rental";
+export function isManagedEmbedSampleKind(value: unknown): value is ManagedEmbedSampleKind {
+  return value === "dropin" || value === "inquiry" || value === "rental";
+}
+
+/** 新形式は未知キーを無視する。旧版の文字列も、切り戻し中の画面で引き続き読める。 */
+export function parseManagedEmbedSample(value: unknown): ManagedEmbedSample | undefined {
+  if (isManagedEmbedSampleKind(value)) return { kind: value };
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const source = value as Record<string, unknown>;
+  if (!isManagedEmbedSampleKind(source.kind)) return undefined;
+  if (source.accent !== undefined && (typeof source.accent !== "string" || !/^[a-f0-9]{6}$/u.test(source.accent))) return undefined;
+  return { kind: source.kind, ...(typeof source.accent === "string" ? { accent: source.accent } : {}) };
 }
 
 /** 確認済みの接続 URL から、編集用の見本に使う種類だけを取り出す。 */
 export function managedEmbedSample(url: URL): ManagedEmbedSample | undefined {
   const flow = NIHO_ROUTE.exec(url.pathname)?.[1];
-  return isManagedEmbedSample(flow) ? flow : undefined;
+  if (!isManagedEmbedSampleKind(flow)) return undefined;
+  const accent = url.searchParams.get("accent")?.toLowerCase();
+  return { kind: flow, ...(accent ? { accent } : {}) };
 }
 
 export function nihoEmbedTarget(source: string): { url: URL; flow: string; spotId: string } | null {

@@ -501,12 +501,32 @@ function managedEmbedPageScope(row: ManagedPageRow, origin: string) {
 
 async function registerManagedEmbed(request: Request, db: ManagedD1, actor: ManagedActor, projectId: string, siteId: string, pageId: string, origin: string): Promise<Response> {
   const body = await readJson(request, actor, MAX_MUTATION_BODY);
-  if (!body || !exactKeys(body, ["src", "locale"]) || typeof body.locale !== "string" || !LOCALE.test(body.locale)) return json({ error: "invalid_request" }, 400);
+  if (!body || typeof body.locale !== "string" || !LOCALE.test(body.locale)) return json({ error: "invalid_request" }, 400);
+  const sourceInput = exactKeys(body, ["src", "locale"]) || exactKeys(body, ["src", "locale", "accent"]);
+  const referenceInput = exactKeys(body, ["refId", "locale", "accent"]) &&
+    typeof body.refId === "string" && MANAGED_EMBED_REF.test(body.refId);
+  const accent = body.accent;
+  if (!(sourceInput || referenceInput) || accent !== undefined && accent !== null &&
+    (typeof accent !== "string" || !/^[a-f0-9]{6}$/iu.test(accent))) return json({ error: "invalid_request" }, 400);
   const row = await pageRow(db, projectId, siteId, pageId, body.locale);
   if (!row) return json({ error: "forbidden" }, 403);
   const { publicOrigin, publicPath } = managedEmbedPageScope(row, origin);
-  const url = registeredNihoEmbed(body.src, publicOrigin, publicPath);
+  let source = body.src;
+  if (referenceInput) {
+    const connection = await db.prepare(`SELECT connection.src
+      FROM managed_embed_connections AS connection JOIN sites AS site ON site.id = connection.site_id
+      JOIN project_members AS member ON member.project_id = site.project_id
+      WHERE connection.site_id = ?1 AND connection.page_id = ?2 AND connection.locale = ?3 AND connection.ref_id = ?4
+        AND connection.parent_origin = ?5 AND connection.public_path = ?6 AND site.project_id = ?7
+        AND member.access_subject = ?8 AND member.role IN ('owner', 'editor')`)
+      .bind(row.site_id, row.page_id, row.locale, body.refId, publicOrigin, publicPath, row.project_id, actor.subject).first<{ src: string }>();
+    if (!connection) return json({ error: "forbidden" }, 403);
+    source = connection.src;
+  }
+  const url = registeredNihoEmbed(source, publicOrigin, publicPath);
   if (!url) return json({ error: "invalid_embed_url" }, 422);
+  if (accent === null) url.searchParams.delete("accent");
+  else if (accent !== undefined) url.searchParams.set("accent", accent.toLowerCase());
   const policyRow = await db.prepare("SELECT public_policy_json, public_policy_version FROM managed_sites WHERE site_id = ?1")
     .bind(row.site_id).first<{ public_policy_json: string; public_policy_version: string }>();
   const policy = policyRow && parseManagedPublicPolicy(JSON.parse(policyRow.public_policy_json), origin, { ignoreUnknownKeys: true });

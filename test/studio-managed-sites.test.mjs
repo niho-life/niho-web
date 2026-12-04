@@ -1290,17 +1290,23 @@ testWithD1("Studio form canvas sample resolves only approved references on the c
   };
   const inquiry = await register("inquiry"), rental = await register("rental"), dropin = await register("dropin");
   const elsewhere = await register("rental", other.page.pageId, publicPath + "other");
-  assert.deepEqual(inquiry, { refId: inquiry.refId, sample: "inquiry" });
-  assert.deepEqual(rental, { refId: rental.refId, sample: "rental" });
-  assert.deepEqual(dropin, { refId: dropin.refId });
+  assert.deepEqual(inquiry, { refId: inquiry.refId, sample: { kind: "inquiry" } });
+  assert.deepEqual(rental, { refId: rental.refId, sample: { kind: "rental" } });
+  assert.deepEqual(dropin, { refId: dropin.refId, sample: { kind: "dropin" } });
+  const accented = await body(await send("POST", "/home/embed-connection", { locale: "ja", refId: rental.refId, accent: "12ABef" }), 201);
+  assert.deepEqual(accented, { refId: accented.refId, sample: { kind: "rental", accent: "12abef" } });
+  assert.notEqual(accented.refId, rental.refId);
+  assert.equal(h.sqlite.prepare("SELECT src FROM managed_embed_connections WHERE ref_id = ?").get(rental.refId).src.includes("accent="), false, "old ref stays immutable");
+  assert.match(h.sqlite.prepare("SELECT src FROM managed_embed_connections WHERE ref_id = ?").get(accented.refId).src, /[?&]accent=12abef(?:&|$)/u);
+  assert.equal((await send("POST", `/${other.page.pageId}/embed-connection`, { locale: "ja", refId: rental.refId, accent: null })).status, 403, "another page cannot reuse the ref");
 
   const original = await body(await send("GET", "/home"), 200);
   assert.equal(original.embedSamples, undefined, "a registered connection is only included for references in this document");
-  original.document.body.push(...[inquiry.refId, rental.refId, dropin.refId, elsewhere.refId].map((refId, index) =>
+  original.document.body.push(...[inquiry.refId, rental.refId, dropin.refId, accented.refId, elsewhere.refId].map((refId, index) =>
     ({ type: "component", id: `form-${index}`, block: "ManagedEmbed", props: { refId, background: "white", initialHeight: 720 } })));
   await body(await send("PUT", "/home/draft", { expectedVersion: original.version, document: original.document }), 200);
   const snapshot = await body(await send("GET", "/home"), 200);
-  assert.deepEqual(snapshot.embedSamples, { [inquiry.refId]: "inquiry", [rental.refId]: "rental" });
+  assert.deepEqual(snapshot.embedSamples, { [inquiry.refId]: { kind: "inquiry" }, [rental.refId]: { kind: "rental" }, [dropin.refId]: { kind: "dropin" }, [accented.refId]: { kind: "rental", accent: "12abef" } });
   assert.equal(Object.hasOwn(snapshot.document, "embedSamples"), false);
   assert.doesNotMatch(JSON.stringify(snapshot), /launchToken|sample-spot|sample-public-id/u);
   assert.equal((await send("GET", "/home", undefined, { auth: false })).status, 401);
@@ -1322,7 +1328,7 @@ testWithD1("Studio form canvas sample resolves only approved references on the c
   // 公開先を変更した接続と、許可リストから除いた接続は見本の対象から外れる。
   h.sqlite.prepare("UPDATE managed_embed_connections SET public_path = ? WHERE site_id = ? AND ref_id = ?")
     .run(publicPath + "renamed", site.siteId, inquiry.refId);
-  assert.deepEqual((await body(await send("GET", "/home"), 200)).embedSamples, { [rental.refId]: "rental" });
+  assert.deepEqual((await body(await send("GET", "/home"), 200)).embedSamples, { [rental.refId]: { kind: "rental" }, [dropin.refId]: { kind: "dropin" }, [accented.refId]: { kind: "rental", accent: "12abef" } });
   await setFixturePublicPolicy(h, site, { frameOrigins: [], resourceOrigins: [] });
   assert.equal((await body(await send("GET", "/home"), 200)).embedSamples, undefined);
 });
