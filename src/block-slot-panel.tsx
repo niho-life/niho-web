@@ -84,8 +84,11 @@ function SlotRow({ slot, choose, disabled, focus }: { slot: BlockSlot; choose: (
   </button></li>;
 }
 /** ブロックの表示領域の一覧。行を選ぶと、キャンバスで領域を押したときと同じくその領域を選ぶ。focus は「ブロック全体に戻る」で戻った領域。 */
-export function BlockSlotList({ slots, choose, disabled, focus }: { slots: Readonly<Record<string, BlockSlot>> | undefined; choose: (slot: string) => void; disabled: boolean; focus?: string | undefined }) {
-  const entries = Object.entries(slots ?? {});
+export function BlockSlotList({ slots, choose, disabled, focus, integratedSlot }: {
+  slots: Readonly<Record<string, BlockSlot>> | undefined; choose: (slot: string) => void; disabled: boolean;
+  focus?: string | undefined; integratedSlot?: string | undefined;
+}) {
+  const entries = Object.entries(slots ?? {}).filter(([name]) => name !== integratedSlot);
   if (!entries.length) return null;
   return <section className="e-sec" aria-label="表示領域"><h3>表示領域</h3>
     <ul className="e-slot-list">{entries.map(([name, slot]) => <SlotRow key={name} slot={slot} choose={() => choose(name)} disabled={disabled} focus={focus === name} />)}</ul>

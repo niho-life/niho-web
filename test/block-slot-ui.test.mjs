@@ -126,6 +126,26 @@ test("clicking a region on the canvas selects the block and that region, shows o
   } finally { await app.cleanup(); }
 });
 
+test("a slot integrated with embed settings uses the existing tabs without listing the slot", async () => {
+  const embed = { type: "component", id: "embed-fixture", block: "EmbedFixture", props: {} };
+  const embedBlocks = {
+    EmbedFixture: { label: "埋め込みフォーム", props: {}, settingsLabel: "埋め込み", settingsSlot: "frame",
+      slots: { frame: { label: "埋め込み枠", style: ["width", "borderRadius"] } },
+      component: () => createElement("div", { "data-nw-slot": "frame" }, "表示見本"),
+      settings: () => createElement("button", { type: "button" }, "エディタを開く") }
+  };
+  const app = await setup({ document: page(embed), blocks: embedBlocks });
+  try {
+    await clickLayer("埋め込みフォーム · embed-fixture");
+    assert.equal(tab("埋め込み").getAttribute("aria-selected"), "true");
+    assert.ok(button("エディタを開く", right()));
+    assert.equal(right().querySelector('[aria-label="表示領域"]'), null);
+    await selectTab("ボックス");
+    assert.ok(captions().includes("幅"), "the box tab edits the selected embed frame");
+    assert.ok(captions().includes("角丸"));
+  } finally { await app.cleanup(); }
+});
+
 test("data regions name their source and reason, and regions without appearance show no style fields", async () => {
   const app = await setup();
   try {

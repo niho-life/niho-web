@@ -1238,6 +1238,13 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     if (hasInput) { setNotice("入力を適用するか取り消してから選択を変えてください。"); return; }
     if (masterId ? libraryBlocked : pageOperationalBlocked) return;
     const source = currentDocument(), primary = setSelection(path, source, mode, rangeIds);
+    if (path && mode === "replace" && !slot && !contentOnly && !targetMode && source) {
+      const selected = nodeAt(source, path);
+      if (selected?.type === "component") {
+        const integrated = blocks[selected.block]?.settingsSlot;
+        if (integrated && declaredSlot(blocks[selected.block], integrated)) slot = integrated;
+      }
+    }
     if (path && mode === "replace") setElementTab(slot && !targetMode ? defaultSlotTab(path, slot) : defaultElementTab(path));
     else if (mode !== "replace") setElementTab("box");
     setSlotChoice(mode === "replace" && primary && slot && !targetMode ? { of: primary, name: slot } : null);
@@ -3377,7 +3384,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
         return field(name, String(value ?? ""), (input) => ({ type: "prop", path: selection, name, value: input === "" && !rule.required ? undefined : rule.type === "number" ? Number(input) : input }), `prop.${name}`, { reason: locked });
       })}{blocks[node.block]!.settings && session && (() => { const CustomSettings = blocks[node.block]!.settings!; return <CustomSettings node={node} target={session.target} {...(page?.path ? { pagePath: page.path } : {})} disabled={editBlocked} notify={setNotice}
         apply={(edits) => applyBlockEdits(node.id, edits)} slotStyle={(slot) => blockSlotStyle(node, slot)}
-        setProp={(name, value) => { const error = applyBlockEdits(node.id, [{ type: "prop", name, value }]); if (error) setNotice(error); }} />; })()}<BlockSlotList slots={blocks[node.block]!.slots} choose={chooseSlot} disabled={editBlocked} focus={slotBack} /></>}
+        setProp={(name, value) => { const error = applyBlockEdits(node.id, [{ type: "prop", name, value }]); if (error) setNotice(error); }} />; })()}<BlockSlotList slots={blocks[node.block]!.slots} integratedSlot={blocks[node.block]?.settingsSlot} choose={chooseSlot} disabled={editBlocked} focus={slotBack} /></>}
       {elementTab === "settings" && node?.type === "instance" && selection && libraryPresent && <InstanceInspector instance={node} definition={libraryPresent.components.find((component) => component.id === node.component)} usage={usageText(usageSummary?.get(node.component), usage === undefined)}
         staleProps={staleProps} field={input} disabled={editBlocked || hasInput || targetMode}
         edit={() => openComponent(node.component)} detach={() => setComponentDialog({ type: "detach", path: selection })} setValue={(name, value) => apply({ type: "instanceProp", path: selection, name, value })}
