@@ -102,6 +102,21 @@ async function setup(options = {}) {
   return { calls, cleanup: async () => { await act(async () => root.unmount()); container.remove(); } };
 }
 
+test("only a registered block can enable scripts for its canvas iframe preview", async () => {
+  let app = await setup();
+  try {
+    assert.equal(frame().getAttribute("sandbox"), "allow-same-origin");
+  } finally {
+    await app.cleanup();
+  }
+  app = await setup({ blocks: { ...blocks, ExperienceCards: { ...blocks.ExperienceCards, previewUsesFrameScripts: true } } });
+  try {
+    assert.equal(frame().getAttribute("sandbox"), "allow-same-origin allow-scripts");
+  } finally {
+    await app.cleanup();
+  }
+});
+
 test("clicking a region on the canvas selects the block and that region, shows only its fields and saves the region design", async () => {
   const app = await setup();
   try {
