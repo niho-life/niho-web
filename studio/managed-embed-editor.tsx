@@ -181,7 +181,7 @@ function EmbedCodeDialog({ node, target, disabled, apply, slotStyle, notify, bas
           <div className="studio-embed-preview-stage">
             {preview && previewSrc ? <div className="studio-embed-preview-frame" style={{ width: embedSizeCss("width", preview.width ?? frame.width),
               borderRadius: embedSizeCss("borderRadius", preview.borderRadius ?? frame.borderRadius),
-              background: previewBackground === "transparent" ? "transparent" : uiColor.bg }}>
+              background: previewBackground === "transparent" ? uiColor.textSub : uiColor.bg }}>
               <EmbedFormPreview key={previewSrc} src={previewSrc} height={preview.height ?? initialHeight} />
             </div> : <p className="studio-embed-preview-empty">{refId ? "コードを修正するとプレビューが表示されます。" : "埋め込みコードを入力するとプレビューが表示されます。"}</p>}
           </div>
