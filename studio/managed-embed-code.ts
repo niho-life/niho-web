@@ -1,4 +1,5 @@
 import { declarationCss, parseStyleValue } from "../src/style-values.js";
+import { MANAGED_EMBED_MAX_HEIGHT, MANAGED_EMBED_MIN_HEIGHT } from "../src/managed-embed-block.js";
 import type { StyleValue } from "../src/types.js";
 import { MANAGED_EMBED_REF, nihoEmbedTarget } from "./managed-embed-contract.js";
 
@@ -60,6 +61,14 @@ function sourceValue(value: string): ManagedEmbedCode["source"] {
   return { kind: "url", src: value };
 }
 
+function embedHeight(value: string | undefined): number {
+  const height = Number(value);
+  if (!value || !/^\d+$/u.test(value) || height < MANAGED_EMBED_MIN_HEIGHT || height > MANAGED_EMBED_MAX_HEIGHT) {
+    invalid(`高さは${MANAGED_EMBED_MIN_HEIGHT}〜${MANAGED_EMBED_MAX_HEIGHT}pxで指定してください。`);
+  }
+  return height;
+}
+
 /** HTMLを実行・DOM化せず、理解できるiframeの値だけを取り出す。 */
 export function parseManagedEmbedCode(input: string): ManagedEmbedCode {
   const text = input.trim();
@@ -88,8 +97,7 @@ export function parseManagedEmbedCode(input: string): ManagedEmbedCode {
     if (name === "width") result.width = styleValue("width", value);
     else if (name === "height") {
       const match = /^(\d+)px$/u.exec(value);
-      if (!match || Number(match[1]) < 240 || Number(match[1]) > 1600) invalid("高さは240〜1600pxで指定してください。");
-      result.height = Number(match![1]);
+      result.height = embedHeight(match?.[1]);
     } else if (name === "border-radius") result.borderRadius = styleValue("borderRadius", value);
     else if (name === "background" || name === "background-color") {
       const normalized = value.toLowerCase();
@@ -104,10 +112,7 @@ export function parseManagedEmbedCode(input: string): ManagedEmbedCode {
   const width = attrs.get("width");
   if (result.width === undefined && width) result.width = styleValue("width", /^\d+$/u.test(width) ? `${width}px` : width);
   const height = attrs.get("height");
-  if (result.height === undefined && height) {
-    if (!/^\d+$/u.test(height) || Number(height) < 240 || Number(height) > 1600) invalid("高さは240〜1600で指定してください。");
-    result.height = Number(height);
-  }
+  if (result.height === undefined && height) result.height = embedHeight(height);
   if (attrs.has("data-niho-accent")) {
     const accent = attrs.get("data-niho-accent")!;
     if (accent === "") result.accent = null;
