@@ -171,7 +171,7 @@ test("商品名で写真を見つけ、同じ説明の中から選んだ画像�
     await click("画像を置き換え");
     await chooseAsset("新しい写真.png");
     await change(input("画像の説明"), "ミントの写真");
-    await click("データ表に戻る");
+    await shortcut(canvasBody(), "Escape");
     assert.equal(document.querySelector(".e-item-list-heading [role=status]").textContent, "2行目を選択中");
     await click("下書き保存");
     const rows = app.stored().body.at(-1).itemList.rows;
@@ -229,12 +229,12 @@ test("内容だけ編集で検索から見出し・写真・料金を更新し�
     assert.equal(document.querySelector(".e-asset-source img").getAttribute("src"), "/lumix.png");
     await click("画像を置き換え");
     await chooseAsset("新しい写真.png");
-    await click("データ表に戻る");
+    await shortcut(canvasBody(), "Escape");
     const currentRow = document.querySelector('.e-item-list-table tr[aria-current="true"]');
     assert.ok(currentRow);
     assert.equal(currentRow.querySelector('th button').draggable, false);
     assert.equal(button("行を追加"), undefined);
-    assert.equal(button("共通デザインを編集"), undefined);
+    assert.equal(document.querySelector(".e-item-list-field"), null);
     await change(currentRow.querySelector('[aria-label="1行目 料金"]'), "600円");
     await click("下書き保存");
     const saved = app.stored();
@@ -247,7 +247,7 @@ test("内容だけ編集で検索から見出し・写真・料金を更新し�
 
     await click("デザイン編集に戻る");
     assert.ok(button("行を追加"));
-    assert.ok(button("共通デザインを編集"));
+    assert.ok(document.querySelector(".e-item-list-field"));
   } finally { await app.cleanup(); }
 
   const next = structuredClone(list.itemList);
@@ -303,22 +303,40 @@ test("Parts の静的リストを表で編集・並べ替えし、下書きへ�
     assert.equal(document.querySelector('.e-item-list-heading [role="status"]').textContent, "1行目を選択中");
     await click("元に戻す");
     assert.equal(document.querySelector('.e-item-list-heading [role="status"]').textContent, "2行目を選択中");
-    await click("共通デザインを編集");
-    assert.equal(document.querySelector('.e-inspector-tabs [role="tab"][aria-selected="true"]')?.textContent === "データ", false);
-    assert.match(document.querySelector('.e-item-list-context [role="status"]').textContent, /このリストの全カードに反映/u);
-    await click("データ表に戻る");
+    assert.equal(await shortcut(canvasBody(), "Enter"), true);
+    assert.equal(document.querySelector('.e-inspector-tabs [role="tab"][aria-selected="true"]')?.textContent, "ボックス");
+    assert.doesNotMatch(document.querySelector(".e-right").textContent, /このリストの全カードに反映|データ表に戻る/u);
+    await shortcut(canvasBody(), "Escape");
     assert.equal(document.querySelector('.e-item-list-heading [role="status"]').textContent, "2行目を選択中");
     assert.equal(document.activeElement.getAttribute("aria-label"), "2行目を選択");
-    await click("共通デザインを編集");
-    await click("一覧の配置");
+    const cardTitle = canvasBody().querySelector("ul > li:nth-child(2) h3[data-nw-node]");
+    await clickCanvas(cardTitle.dataset.nwNode);
+    const view = cardTitle.ownerDocument.defaultView;
+    await act(async () => cardTitle.dispatchEvent(new view.MouseEvent("dblclick", { bubbles: true, cancelable: true })));
+    await settle();
+    assert.equal(document.querySelector(".e-item-list-table"), null);
+    await shortcut(canvasBody(), "Escape");
+    await click("ボックス");
     const layoutTab = document.querySelector('.e-inspector-tabs [role="tab"][aria-selected="true"]');
-    assert.equal(layoutTab?.textContent, "一覧の配置");
-    assert.equal(document.activeElement, layoutTab);
-    assert.equal(document.querySelector(".e-item-list-context"), null);
+    assert.equal(layoutTab?.textContent, "ボックス");
     assert.equal(document.querySelector(".e-item-list-table"), null);
     assert.ok(document.querySelector('[aria-label="配置方式"]'));
     await click("データ");
     assert.equal(document.querySelector('.e-item-list-table tbody tr[aria-current="true"] textarea')?.value, "更新した海辺");
+
+    await clickCanvas("heading");
+    await tool("レイヤー");
+    const listLayer = await layerById(listNode.dataset.nwNode);
+    assert.equal(listLayer.getAttribute("aria-selected"), "false");
+    await shortcut(listLayer, "Enter");
+    assert.equal(listLayer.getAttribute("aria-selected"), "true");
+    await shortcut(document.activeElement, "Enter");
+    assert.equal(document.activeElement.getAttribute("aria-selected"), "true");
+    assert.notEqual(document.activeElement, listLayer);
+    assert.equal(document.querySelector(".e-item-list-table"), null);
+    await shortcut(document.activeElement, "Escape");
+    assert.equal(document.activeElement, listLayer);
+    assert.ok(document.querySelector(".e-item-list-table"));
   } finally { await app.cleanup(); }
 });
 
