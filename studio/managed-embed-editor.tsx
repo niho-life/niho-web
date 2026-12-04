@@ -64,13 +64,12 @@ function EmbedCodeDialog({ node, target, disabled, apply, slotStyle, notify, bas
   const dialog = useRef<HTMLDialogElement>(null), pending = useRef<AbortController | null>(null);
   const frame = slotStyle("frame"), refId = typeof node.props.refId === "string" && MANAGED_EMBED_REF.test(node.props.refId) ? node.props.refId : undefined;
   const initialHeight = Number(node.props.initialHeight), initialBackground = node.props.background === "transparent" ? "transparent" : "white";
-  const initialCode = useMemo(() => serializeManagedEmbedCode({ ...(refId ? { refId } : {}), ...(frame.width !== undefined ? { width: frame.width } : {}), height: initialHeight,
-    ...(frame.borderRadius !== undefined ? { borderRadius: frame.borderRadius } : {}), background: initialBackground,
-    ...(sample?.accent ? { accent: sample.accent } : {}), ...(sample?.look ? { look: sample.look } : {}) }),
-    [refId, frame.width, frame.borderRadius, initialHeight, initialBackground, sample?.accent, sample?.look]);
-  const [code, setCode] = useState(initialCode);
+  const initialAutoHeight = node.props.autoHeight !== false;
+  const [originalSrc, setOriginalSrc] = useState<string>();
+  const [loadingSource, setLoadingSource] = useState(!!refId);
+  const [code, setCode] = useState("");
   const [wrap, setWrap] = useState(false), [autoUpdate, setAutoUpdate] = useState(true);
-  const [manualCode, setManualCode] = useState(initialCode);
+  const [manualCode, setManualCode] = useState("");
   const [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const checked = useMemo(() => checkCode(code), [code]);
   const previewCode = autoUpdate ? code : manualCode;
@@ -81,6 +80,30 @@ function EmbedCodeDialog({ node, target, disabled, apply, slotStyle, notify, bas
     element?.querySelector("textarea")?.focus();
     return () => { pending.current?.abort(); if (element?.open) element.close(); };
   }, []);
+  useEffect(() => {
+    if (!refId) return;
+    const controller = new AbortController();
+    const query = new URLSearchParams({ refId, locale: target.locale });
+    void api(`${base}/${encodeURIComponent(target.pageId)}/embed-connection?${query}`, { signal: controller.signal })
+      .then((value) => {
+        if (controller.signal.aborted) return;
+        const { src } = record(value);
+        if (typeof src !== "string" || !nihoEmbedTarget(src)) throw new Error("invalid_response");
+        const initialCode = serializeManagedEmbedCode({ src, elementId: node.id, height: initialHeight, autoHeight: initialAutoHeight, background: initialBackground,
+          locale: target.locale, ...(frame.width === undefined ? {} : { width: frame.width }),
+          ...(frame.borderRadius === undefined ? {} : { borderRadius: frame.borderRadius }) });
+        setOriginalSrc(src);
+        setCode(initialCode);
+        setManualCode(initialCode);
+      })
+      .catch(() => { if (!controller.signal.aborted) setError("埋め込みコードを読み込めませんでした。NIHOで発行したコードを貼り付けて接続し直せます。"); })
+      .finally(() => {
+        if (controller.signal.aborted) return;
+        setLoadingSource(false);
+        window.requestAnimationFrame(() => dialog.current?.querySelector("textarea")?.focus());
+      });
+    return () => controller.abort();
+  }, [base, refId, target.pageId, target.locale, node.id, frame.width, frame.borderRadius, initialHeight, initialBackground, initialAutoHeight]);
   const cancel = () => { if (!busy) close(); };
 
   async function save() {
@@ -91,13 +114,16 @@ function EmbedCodeDialog({ node, target, disabled, apply, slotStyle, notify, bas
       let nextRef = refId, nextSample = sample;
       const requestedAccent = parsed.accent;
       const requestedLook = parsed.look;
-      const sourceChanged = parsed.source.kind === "url" || parsed.source.refId !== refId;
+      const sourceChanged = parsed.source.kind === "url" ? parsed.source.src !== originalSrc : parsed.source.refId !== refId;
       const accentChanged = requestedAccent !== undefined && (requestedAccent ?? undefined) !== sample?.accent;
       const lookChanged = requestedLook !== undefined && JSON.stringify(requestedLook) !== JSON.stringify(sample?.look ?? {});
       if (sourceChanged || accentChanged || lookChanged) {
-        const body = parsed.source.kind === "url"
-          ? { locale: target.locale, src: parsed.source.src, ...(requestedAccent === undefined ? {} : { accent: requestedAccent }), ...(requestedLook === undefined ? {} : { look: requestedLook }) }
-          : { locale: target.locale, refId: parsed.source.refId, ...(requestedAccent === undefined ? {} : { accent: requestedAccent }), ...(requestedLook === undefined ? {} : { look: requestedLook }) };
+        const body = {
+          locale: target.locale,
+          ...(parsed.source.kind === "url" ? { src: parsed.source.src } : { refId: parsed.source.refId }),
+          ...(requestedAccent === undefined ? {} : { accent: requestedAccent }),
+          ...(requestedLook === undefined ? {} : { look: requestedLook })
+        };
         const response = record(await api(`${base}/${encodeURIComponent(target.pageId)}/embed-connection`, { method: "POST", body, signal: controller.signal }));
         if (controller.signal.aborted) return;
         if (typeof response.refId !== "string" || !MANAGED_EMBED_REF.test(response.refId)) throw new Error("invalid_response");
@@ -107,6 +133,8 @@ function EmbedCodeDialog({ node, target, disabled, apply, slotStyle, notify, bas
       const edits: EditorBlockEdit[] = [];
       if (nextRef !== refId) edits.push({ type: "prop", name: "refId", value: nextRef });
       if (parsed.height !== undefined && parsed.height !== initialHeight) edits.push({ type: "prop", name: "initialHeight", value: parsed.height });
+      const autoHeight = parsed.autoHeight ?? (parsed.height === undefined ? initialAutoHeight : parsed.height === initialHeight);
+      if (autoHeight !== initialAutoHeight) edits.push({ type: "prop", name: "autoHeight", value: autoHeight });
       if (parsed.background !== undefined && parsed.background !== initialBackground) edits.push({ type: "prop", name: "background", value: parsed.background });
       const styles: { width?: StyleValue; borderRadius?: StyleValue } = {};
       if (parsed.width !== undefined && embedSizeCss("width", parsed.width) !== embedSizeCss("width", frame.width)) styles.width = parsed.width;
@@ -129,13 +157,14 @@ function EmbedCodeDialog({ node, target, disabled, apply, slotStyle, notify, bas
 
   const previewBackground = preview?.background ?? initialBackground;
   let previewSrc: string | undefined;
-  if (preview?.source.kind === "url") {
+  if (preview?.source.kind === "url" && preview.source.src !== originalSrc) {
     const source = nihoEmbedTarget(preview.source.src);
     if (source) previewSrc = managedEmbedPreviewUrl(source.url, target.locale, previewBackground, preview.accent, preview.look).href;
-  } else if (preview?.source.kind === "ref") {
-    previewSrc = registeredPreviewSrc(base, target, preview.source.refId, previewBackground, preview.accent, preview.look);
+  } else if (preview) {
+    const previewRef = preview.source.kind === "ref" ? preview.source.refId : refId;
+    if (previewRef) previewSrc = registeredPreviewSrc(base, target, previewRef, previewBackground, preview.accent, preview.look);
   }
-  const message = error || (refId || code !== initialCode ? checked.error : "");
+  const message = error || (code.trim() ? checked.error : "");
   return <dialog ref={dialog} className="studio-embed-code-dialog" aria-labelledby="studio-embed-code-title" onCancel={(event) => { event.preventDefault(); event.stopPropagation(); cancel(); }}
     onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); cancel(); } }}>
     <div className="studio-embed-code-layout">
@@ -146,10 +175,12 @@ function EmbedCodeDialog({ node, target, disabled, apply, slotStyle, notify, bas
             <label htmlFor="studio-embed-code">コード</label>
             <label className="studio-embed-toggle">折り返し<input type="checkbox" role="switch" checked={wrap} onChange={(event) => setWrap(event.target.checked)} /></label>
           </div>
-          <textarea id="studio-embed-code" value={code} wrap={wrap ? "soft" : "off"} spellCheck={false} autoComplete="off" disabled={busy || disabled}
+          <textarea id="studio-embed-code" value={code} wrap={wrap ? "soft" : "off"} spellCheck={false} autoComplete="off" disabled={busy || disabled || loadingSource}
             maxLength={30000} onChange={(event) => { setCode(event.target.value); setError(""); }} />
           {message ? <p className="e-error" role="alert">{message}</p> :
-            <small>{refId ? "高さは読み込み後にフォームの内容に合わせて変わります。" : "NIHOで発行した埋め込みコードかURLを貼り付けてください。"}</small>}
+            <small>{loadingSource ? "埋め込みコードを読み込んでいます…" : originalSrc
+              ? "width と height で枠のサイズを変更できます。height を変更すると高さが固定されます。読み込み用スクリプトは保存時に再生成されます。"
+              : "NIHOで発行した埋め込みコードかURLを貼り付けてください。"}</small>}
         </section>
         <section className="studio-embed-code-preview" aria-label="プレビュー">
           <div className="studio-embed-code-toolbar"><strong>プレビュー</strong>
@@ -164,7 +195,7 @@ function EmbedCodeDialog({ node, target, disabled, apply, slotStyle, notify, bas
               borderRadius: embedSizeCss("borderRadius", preview.borderRadius ?? frame.borderRadius),
               background: previewBackground === "transparent" ? uiColor.textSub : uiColor.bg }}>
               <EmbedFormPreview key={previewSrc} src={previewSrc} height={preview.height ?? initialHeight} />
-            </div> : <p className="studio-embed-preview-empty">{refId ? "コードを修正するとプレビューが表示されます。" : "埋め込みコードを入力するとプレビューが表示されます。"}</p>}
+            </div> : <p className="studio-embed-preview-empty">{loadingSource ? "プレビューを読み込んでいます…" : "有効な埋め込みコードを入力するとプレビューが表示されます。"}</p>}
           </div>
           <small>フォームの入力や送信は公開ページで確認できます。</small>
         </section>

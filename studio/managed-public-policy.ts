@@ -425,8 +425,9 @@ function backgroundPreloads(style: NodeStyle | undefined, assets: Readonly<Recor
 export const managedPublicBlocks = {
   ManagedEmbed: {
     ...managedEmbedContract,
-    component: ({ refId, background, initialHeight }: Record<string, PublicPropValue>) => createElement("div", {
+    component: ({ refId, background, initialHeight, autoHeight }: Record<string, PublicPropValue>) => createElement("div", {
       "data-managed-embed-ref": refId, "data-managed-embed-background": background, "data-managed-embed-height": initialHeight,
+      "data-managed-embed-fixed-height": autoHeight === false ? "" : undefined,
       "data-nw-slot": "frame", style: { minHeight: Number(initialHeight), overflow: "hidden" }
     }, createElement("p", { "data-managed-embed-status": "", role: "status" }))
   }

@@ -7,7 +7,8 @@ export const managedEmbedContract = {
   props: {
     refId: { type: "string", maxLength: 36 },
     background: { type: "enum", values: ["white", "transparent"], required: true },
-    initialHeight: { type: "number", min: MANAGED_EMBED_MIN_HEIGHT, max: MANAGED_EMBED_MAX_HEIGHT, required: true }
+    initialHeight: { type: "number", min: MANAGED_EMBED_MIN_HEIGHT, max: MANAGED_EMBED_MAX_HEIGHT, required: true },
+    autoHeight: { type: "boolean" }
   },
   slots: { frame: { label: "埋め込み枠", style: ["width", "borderRadius"] } }
 } satisfies BlockContract;

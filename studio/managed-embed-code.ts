@@ -1,12 +1,13 @@
 import { declarationCss, parseStyleValue } from "../src/style-values.js";
 import { MANAGED_EMBED_MAX_HEIGHT, MANAGED_EMBED_MIN_HEIGHT, type ManagedEmbedLook } from "../src/managed-embed-block.js";
 import type { StyleValue } from "../src/types.js";
-import { MANAGED_EMBED_REF, managedEmbedLookFromUrl, nihoEmbedTarget, parseManagedEmbedLookQuery, serializeManagedEmbedLook } from "./managed-embed-contract.js";
+import { MANAGED_EMBED_REF, NIHO_ORIGIN, managedEmbedLookFromUrl, nihoEmbedTarget, parseManagedEmbedLookQuery } from "./managed-embed-contract.js";
 
 export type ManagedEmbedCode = {
   readonly source: { readonly kind: "ref"; readonly refId: string } | { readonly kind: "url"; readonly src: string };
   readonly width?: StyleValue;
   readonly height?: number;
+  readonly autoHeight?: boolean;
   readonly borderRadius?: StyleValue;
   readonly background?: "white" | "transparent";
   /** undefinedはコードに指定なし、nullは明示的な解除。 */
@@ -102,7 +103,7 @@ export function parseManagedEmbedCode(input: string): ManagedEmbedCode {
   if (dataSource && src && htmlAmpersands(dataSource) !== htmlAmpersands(src)) invalid("data-niho-embed-src と src の接続先が異なります。1つにしてください。");
   const rawSource = dataSource || src;
   if (!rawSource) invalid("iframe に NIHO の接続先がありません。");
-  const result: { source: ManagedEmbedCode["source"]; width?: StyleValue; height?: number; borderRadius?: StyleValue; background?: "white" | "transparent"; accent?: string | null; look?: ManagedEmbedLook } = parseSource(htmlAmpersands(rawSource));
+  const result: { -readonly [Key in keyof ManagedEmbedCode]: ManagedEmbedCode[Key] } = parseSource(htmlAmpersands(rawSource));
   const rawStyle = attrs.get("style");
   if (rawStyle !== undefined) for (const part of rawStyle.split(";")) {
     if (!part.trim()) continue;
@@ -128,6 +129,13 @@ export function parseManagedEmbedCode(input: string): ManagedEmbedCode {
   if (result.width === undefined && width) result.width = styleValue("width", /^\d+$/u.test(width) ? `${width}px` : width);
   const height = attrs.get("height");
   if (result.height === undefined && height) result.height = embedHeight(height);
+  if (attrs.has("data-niho-auto-height")) {
+    const auto = attrs.get("data-niho-auto-height");
+    if (auto !== "true" && auto !== "false") invalid("data-niho-auto-height は true または false を指定してください。");
+    result.autoHeight = auto === "true";
+  } else if (result.source.kind === "url" && new URL(result.source.src).searchParams.get("iframeOnly") === "1") {
+    result.autoHeight = false;
+  }
   if (attrs.has("data-niho-accent")) {
     const accent = attrs.get("data-niho-accent")!;
     if (accent === "") result.accent = null;
@@ -149,21 +157,64 @@ export function embedSizeCss(property: "width" | "borderRadius", value: StyleVal
 }
 
 export function serializeManagedEmbedCode(input: {
-  readonly refId?: string; readonly width?: StyleValue; readonly height: number; readonly borderRadius?: StyleValue;
-  readonly background: "white" | "transparent"; readonly accent?: string;
-  readonly look?: ManagedEmbedLook;
+  readonly src: string; readonly elementId: string; readonly width?: StyleValue; readonly height: number; readonly borderRadius?: StyleValue;
+  readonly background: "white" | "transparent"; readonly autoHeight: boolean; readonly locale: string;
 }): string {
+  const english = input.locale.split("-")[0] === "en";
+  const frameId = "niho-embed-" + input.elementId.replace(/[^A-Za-z0-9_-]/gu, "-");
   return [
     "<iframe",
-    `  data-niho-embed-src="${input.refId ?? ""}"`,
-    `  data-niho-accent="${input.accent ? "#" + input.accent : ""}"`,
-    `  data-niho-look="${serializeManagedEmbedLook(input.look ?? {}).replaceAll("&", "&amp;")}"`,
+    `  id="${frameId}"`,
+    `  data-niho-embed-src="${input.src.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}"`,
+    `  title="${english ? "NIHO form" : "NIHO フォーム"}"`,
+    '  loading="lazy"',
+    '  referrerpolicy="no-referrer"',
+    ...(input.autoHeight ? [] : ['  data-niho-auto-height="false"']),
     '  style="',
     `    width: ${embedSizeCss("width", input.width)};`,
     `    height: ${input.height}px;`,
+    "    border: 0;",
     `    border-radius: ${embedSizeCss("borderRadius", input.borderRadius)};`,
     `    background: ${input.background};`,
     '  "',
-    "></iframe>"
+    "></iframe>",
+    `<script>
+(() => {
+  const iframe = document.getElementById(${JSON.stringify(frameId)});
+  if (!(iframe instanceof HTMLIFrameElement)) return;
+  const nihoOrigin = ${JSON.stringify(NIHO_ORIGIN)};
+  let url;
+  try { url = new URL(iframe.dataset.nihoEmbedSrc); } catch { return; }
+  if (url.origin !== nihoOrigin) return;
+  const studioSandbox = window.self !== window.top && window.location.hostname.endsWith(".studioiframesandbox.com");
+  if (studioSandbox) {
+    const ancestors = window.location.ancestorOrigins;
+    const origin = ancestors?.[ancestors.length - 1] || (document.referrer && new URL(document.referrer).origin);
+    if (!origin || origin === "null") return;
+    url.searchParams.set("parentHref", origin + "/");
+    url.searchParams.set("hostOrigin", window.location.origin);
+  } else {
+    url.searchParams.set("parentHref", window.location.origin + window.location.pathname);
+  }
+  if (iframe.style.backgroundColor === "transparent") url.searchParams.set("bg", "transparent");
+  else url.searchParams.delete("bg");
+  ${english ? 'url.searchParams.set("lang", "en");\n  ' : ""}window.addEventListener("message", (event) => {
+    if (event.origin !== nihoOrigin || event.source !== iframe.contentWindow) return;
+    const { type, height, url: destination } = event.data || {};
+    if (type === "niho-embed-resize" && iframe.dataset.nihoAutoHeight !== "false" && Number.isFinite(height) && height > 0) {
+      iframe.style.height = Math.max(240, Math.min(6000, Math.ceil(height))) + "px";
+    }
+    if (type !== "niho-checkout" || typeof destination !== "string") return;
+    let checkout;
+    try { checkout = new URL(destination); } catch { return; }
+    if (checkout.protocol !== "https:" || checkout.username || checkout.password || checkout.port) return;
+    const nihoReturn = checkout.origin === nihoOrigin && ["/billing/", "/living/"].some((path) => checkout.pathname.startsWith(path));
+    const payment = checkout.hostname === "checkout.stripe.com" || ["square.link", "squareup.com", "square.site"].some((host) =>
+      checkout.hostname === host || checkout.hostname.endsWith("." + host));
+    if (nihoReturn || payment) { try { window.top.location.href = checkout.href; } catch {} }
+  });
+  iframe.src = url.href;
+})();
+</script>`
   ].join("\n");
 }

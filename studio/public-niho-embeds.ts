@@ -18,13 +18,13 @@ export async function initializePublicNihoEmbeds(
   viewer: Window,
   navigate: (destination: string) => void = (destination) => viewer.location.assign(destination)
 ): Promise<void> {
-  const frames: { element: HTMLIFrameElement; origin: string; flow: string; submitted: boolean }[] = [];
+  const frames: { element: HTMLIFrameElement; origin: string; flow: string; autoHeight: boolean; submitted: boolean }[] = [];
   const english = root.documentElement.lang.toLowerCase().split("-")[0] === "en";
   viewer.addEventListener("message", (event: MessageEvent<unknown>) => {
     const frame = frames.find(({ origin, element }) => event.origin === origin && event.source === element.contentWindow);
     if (!frame || !event.data || typeof event.data !== "object") return;
     const { type, height, url } = event.data as Record<string, unknown>;
-    if (type === "niho-embed-resize" && typeof height === "number" && Number.isFinite(height) && height > 0) {
+    if (frame.autoHeight && type === "niho-embed-resize" && typeof height === "number" && Number.isFinite(height) && height > 0) {
       const heightPx = Math.max(240, Math.min(6000, Math.ceil(height)));
       frame.element.style.height = `${heightPx}px`;
       if (frame.element.parentElement) frame.element.parentElement.style.minHeight = `${heightPx}px`;
@@ -69,7 +69,7 @@ export async function initializePublicNihoEmbeds(
       const height = Number(container.dataset.managedEmbedHeight);
       frame.style.height = `${Number.isFinite(height) ? Math.min(MANAGED_EMBED_MAX_HEIGHT, Math.max(MANAGED_EMBED_MIN_HEIGHT, height)) : 720}px`;
       frame.src = url.href;
-      frames.push({ element: frame, origin: url.origin, flow, submitted: false });
+      frames.push({ element: frame, origin: url.origin, flow, autoHeight: !container.hasAttribute("data-managed-embed-fixed-height"), submitted: false });
       container.prepend(frame);
       status?.remove();
     } catch {

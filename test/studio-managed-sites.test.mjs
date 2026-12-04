@@ -1334,6 +1334,14 @@ testWithD1("Studio form canvas sample resolves only approved references on the c
   assert.equal((await send("GET", "/home", undefined, { auth: false })).status, 401);
   const previewRequest = (refId, query = "locale=ja&background=transparent", options) =>
     send("GET", `/home/embed-preview?refId=${refId}&${query}`, undefined, options);
+  const readSource = (refId, locale = "ja", options) =>
+    send("GET", `/home/embed-connection?refId=${refId}&locale=${locale}`, undefined, options);
+  const connection = await readSource(inquiry.refId);
+  assert.equal(connection.headers.get("Cache-Control"), "no-store");
+  assert.deepEqual(await body(connection, 200), { src: h.sqlite.prepare("SELECT src FROM managed_embed_connections WHERE ref_id = ?").get(inquiry.refId).src });
+  assert.equal((await readSource(elsewhere.refId)).status, 403);
+  assert.equal((await readSource(inquiry.refId, "en")).status, 403);
+  assert.equal((await readSource(inquiry.refId, "ja", { auth: false })).status, 401);
   for (const [flow, ref] of Object.entries({ inquiry, rental, dropin })) {
     const response = await previewRequest(ref.refId);
     assert.equal(response.status, 302);
@@ -1376,6 +1384,7 @@ testWithD1("Studio form canvas sample resolves only approved references on the c
   await setFixturePublicPolicy(h, site, { frameOrigins: [], resourceOrigins: [] });
   assert.equal((await body(await send("GET", "/home"), 200)).embedSamples, undefined);
   assert.equal((await previewRequest(dropin.refId)).status, 422);
+  assert.equal((await readSource(dropin.refId)).status, 422);
 });
 
 testWithD1("published page permits only approved embeds and serves NIHO connections only for its active page revision", async (t) => {
@@ -1443,7 +1452,9 @@ testWithD1("published page permits only approved embeds and serves NIHO connecti
       element("toggled-video-denied", "video", { src: "https://denied.example.test/clip.mp4", poster: "https://images.example.test/for-unavailable-video.webp", title: "Unavailable interactive video" }),
       element("toggle-button", "button", { type: "button" }, [{ type: "text", text: "Play unavailable video" }])
     ]), interaction: { type: "video-toggle" } },
-    { type: "component", id: "form", block: "ManagedEmbed", props: { refId, background: "white", initialHeight: 720 } }
+    { type: "component", id: "form", block: "ManagedEmbed", props: { refId, background: "white", initialHeight: 720 } },
+    { type: "component", id: "form-fixed", block: "ManagedEmbed", props: { refId, background: "white", initialHeight: 960, autoHeight: false },
+      slots: { frame: { base: { width: "480px" } } } }
   );
   for (const fontOrigin of ["https://fonts.example.test", "https://denied.example.test"]) {
     const document = structuredClone(snapshot.document);
@@ -1556,6 +1567,11 @@ testWithD1("published page permits only approved embeds and serves NIHO connecti
   assert.equal(frame.style.height, "720px");
   resize("https://niho.life", frame.contentWindow);
   assert.equal(frame.style.height, "950px");
+  const fixedFrame = dom.window.document.querySelector("[data-managed-embed-fixed-height] iframe");
+  resize("https://niho.life", fixedFrame.contentWindow);
+  assert.equal(fixedFrame.style.height, "960px");
+  assert.equal(fixedFrame.parentElement.style.minHeight, "960px");
+  assert.equal(dom.window.getComputedStyle(fixedFrame.parentElement).width, "480px");
   for (const flow of ["inquiry", "dropin"]) dom.window.dispatchEvent(new dom.window.MessageEvent("message", {
     origin: "https://niho.life", source: frame.contentWindow, data: { type: "niho-embed-submitted", flow }
   }));
