@@ -39,3 +39,5 @@ save は expectedVersion を使って原子的に比較します。古い版の�
 PageDocument は検証済みデータであり、実行コードを含みません。描画する block、component とその設定 UI は trusted host が登録します。設定 UI が文書へ書けるのは、block contract に宣言された公開値だけです。表示領域の詳細は[block slots 契約](block-slot-contract.md)を参照してください。
 
 `EditorBlockRegistry` の `settingsLabel` で設定タブの表示名を指定できます。`settingsSlot` に指定した表示領域は、ブロック本体を選ぶと自動で選択され、キャンバスで直接選んだ場合もその設定タブが開きます。汎用の「表示領域」一覧にはほかの表示領域が並び、指定領域の見た目はボックスなどのタブで編集できます。カスタム設定 UI では `slotStyle(slot)` から表示中の幅で有効な見た目を取得し、`apply(edits)` で公開値（`prop`）と宣言済みの表示領域の見た目（`slotStyle`）を一度の履歴操作として適用できます。
+
+ホストが子 iframe で表示するブロックには、`EditorBlockRegistry` で `previewUsesFrameScripts: true` を指定できます。このブロックを含む編集・プレビューのキャンバスで、子 iframe が必要とするスクリプトの実行を sandbox で許可します。接続先と子 iframe 自体の sandbox はホスト側で指定します。

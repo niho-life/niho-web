@@ -22,7 +22,7 @@ import type {
 } from "../src/editor-types.js";
 import { parseProjectSite, type Project } from "../src/projects.js";
 import { MANAGED_EMBED_REF, managedBlockContracts, parseManagedEmbedSample, type ManagedEmbedSample } from "./managed-embed-contract.js";
-import { ManagedEmbedSamplesContext, managedEditorBlocks } from "./managed-embed-editor.js";
+import { ManagedEmbedCanvasContext, ManagedEmbedSamplesContext, managedEditorBlocks } from "./managed-embed-editor.js";
 import { createManagedAssetLibrary } from "./managed-asset-library.js";
 import { ManagedLivePreviewToolbarLink } from "./managed-live-preview-ui.js";
 
@@ -686,10 +686,14 @@ export function ManagedPublicationPanel({ siteId, catalogPath, writes, hold, cur
 const MANAGED_BUILDER = defineBuilder({ omitInsertions: ["form-3", "form-file", "form-password", "form-search", "form-confirm"] });
 
 const CanvasStyles = createContext<ManagedCanvasStyles | undefined>(undefined);
-function ManagedCanvasPreview({ children, document }: EditorCanvasPreviewProps) {
-  const styles = useContext(CanvasStyles);
+function ManagedCanvasPreview({ children, document, mode }: EditorCanvasPreviewProps) {
+  const styles = useContext(CanvasStyles), forms = useContext(ManagedEmbedSamplesContext);
   const scope = `[data-nw-scope="${pageScope(document)}"]`;
-  return <><style>{(styles?.fontCss ?? "") + siteFramePageCss(document, styles?.frame, scope)}</style>{children}</>;
+  const liveForms = mode !== "history" && forms?.target && sameTarget(forms.target, document)
+    ? { samples: forms.samples, target: forms.target } : undefined;
+  return <ManagedEmbedCanvasContext.Provider value={liveForms}>
+    <style>{(styles?.fontCss ?? "") + siteFramePageCss(document, styles?.frame, scope)}</style>{children}
+  </ManagedEmbedCanvasContext.Provider>;
 }
 
 export function ManagedEditor({ project, actorId }: { readonly project: Project; readonly actorId: string }) {

@@ -10,6 +10,7 @@ import { embedSizeCss, ManagedEmbedCodeError, parseManagedEmbedCode, serializeMa
 
 type EmbedSamples = ReadonlyMap<string, ManagedEmbedSample>;
 export const ManagedEmbedSamplesContext = createContext<{ readonly samples: EmbedSamples; readonly target?: EditorTarget } | undefined>(undefined);
+export const ManagedEmbedCanvasContext = createContext<{ readonly samples: EmbedSamples; readonly target: EditorTarget } | undefined>(undefined);
 type OnEmbedConnection = (target: EditorTarget, refId: string, sample: ManagedEmbedSample) => void;
 
 function codeProblem(error: unknown): string {
@@ -21,25 +22,37 @@ function checkCode(code: string): { value?: ManagedEmbedCode; error?: string } {
   catch (error) { return { error: codeProblem(error) }; }
 }
 
-export function EmbedFormPreview({ src, height }: { src: string; height: number }) {
+function registeredPreviewSrc(base: string, target: EditorTarget, refId: string, background: "white" | "transparent",
+  accent?: string | null, look?: ManagedEmbedCode["look"]) {
+  const query = new URLSearchParams({ refId, locale: target.locale, background });
+  if (accent !== undefined) query.set("accent", accent ?? "");
+  if (look !== undefined) query.set("look", serializeManagedEmbedLook(look));
+  return `${base}/${encodeURIComponent(target.pageId)}/embed-preview?${query}`;
+}
+
+export function EmbedFormPreview({ src, height, canvas = false }: { src: string; height: number; canvas?: boolean }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "unavailable">("loading");
   useEffect(() => {
-    const timer = window.setTimeout(() => setStatus("unavailable"), 10000);
+    const previewWindow = frame.current?.ownerDocument.defaultView;
+    if (!previewWindow) return;
+    const timer = previewWindow.setTimeout(() => setStatus("unavailable"), 10000);
     const ready = (event: MessageEvent) => {
       if (event.origin !== NIHO_ORIGIN || event.source !== frame.current?.contentWindow ||
         event.data?.type !== "niho-studio-embed-preview-ready" || event.data.version !== 1) return;
-      window.clearTimeout(timer);
+      previewWindow.clearTimeout(timer);
       setStatus("ready");
     };
-    window.addEventListener("message", ready);
-    return () => { window.removeEventListener("message", ready); window.clearTimeout(timer); };
+    previewWindow.addEventListener("message", ready);
+    return () => { previewWindow.removeEventListener("message", ready); previewWindow.clearTimeout(timer); };
   }, []);
   return <>
     <iframe ref={frame} src={src} title="NIHO フォームのプレビュー" sandbox="allow-scripts allow-same-origin"
-      aria-hidden={status !== "ready"} tabIndex={status === "ready" ? 0 : -1}
-      style={{ display: "block", visibility: status === "ready" ? "visible" : "hidden", width: "100%", height, border: 0, background: "transparent" }} />
-    {status !== "ready" && <div className="studio-embed-preview-status" role="status">
+      aria-hidden={canvas || status !== "ready"} tabIndex={!canvas && status === "ready" ? 0 : -1} inert={canvas}
+      style={{ display: "block", visibility: status === "ready" ? "visible" : "hidden", width: "100%", height, border: 0, background: "transparent",
+        ...(canvas ? { position: "absolute", inset: 0, pointerEvents: "none" } : {}) }} />
+    {status !== "ready" && <div className="studio-embed-preview-status" role="status"
+      style={canvas ? { padding: 12, color: uiColor.text } : undefined}>
       {status === "loading" ? "プレビューを読み込んでいます…" : "フォームを表示できません。接続設定とNIHOのログイン状態を確認してください。"}
     </div>}
   </>;
@@ -120,10 +133,7 @@ function EmbedCodeDialog({ node, target, disabled, apply, slotStyle, notify, bas
     const source = nihoEmbedTarget(preview.source.src);
     if (source) previewSrc = managedEmbedPreviewUrl(source.url, target.locale, previewBackground, preview.accent, preview.look).href;
   } else if (preview?.source.kind === "ref") {
-    const query = new URLSearchParams({ refId: preview.source.refId, locale: target.locale, background: previewBackground });
-    if (preview.accent !== undefined) query.set("accent", preview.accent ?? "");
-    if (preview.look !== undefined) query.set("look", serializeManagedEmbedLook(preview.look));
-    previewSrc = `${base}/${encodeURIComponent(target.pageId)}/embed-preview?${query}`;
+    previewSrc = registeredPreviewSrc(base, target, preview.source.refId, previewBackground, preview.accent, preview.look);
   }
   const message = error || (refId || code !== initialCode ? checked.error : "");
   return <dialog ref={dialog} className="studio-embed-code-dialog" aria-labelledby="studio-embed-code-title" onCancel={(event) => { event.preventDefault(); event.stopPropagation(); cancel(); }}
@@ -179,22 +189,29 @@ function EmbedConnection(props: EditorBlockSettingsProps & { base: string; onCon
   </div>;
 }
 
-function ManagedEmbedCanvas({ refId, initialHeight }: Record<string, PublicPropValue>) {
+function ManagedEmbedCanvas({ refId, initialHeight, background, base }: Record<string, PublicPropValue> & { base: string }) {
+  const canvas = useContext(ManagedEmbedCanvasContext);
+  const previewBackground = background === "transparent" ? "transparent" : "white";
+  const height = Number(initialHeight);
+  const src = typeof refId === "string" && canvas?.samples.has(refId)
+    ? registeredPreviewSrc(base, canvas.target, refId, previewBackground) : undefined;
   return <div data-nw-slot="frame" style={{
-    minHeight: Number(initialHeight), overflow: "hidden", background: uiColor.surface2,
+    minHeight: height, position: "relative", overflow: "hidden",
+    background: src ? previewBackground : uiColor.surface2,
     outline: `1px solid ${uiColor.borderStrong}`, outlineOffset: -1
   }}>
     {/* 幅の指定がない場合も、横並びの中で選択できる枠を確保する。 */}
     <div aria-hidden="true" style={{ width: 300, maxWidth: "100%" }} />
-    <div style={{ padding: 12, color: uiColor.text }}>
+    {src ? <EmbedFormPreview key={src} src={src} height={height} canvas /> : <div style={{ padding: 12, color: uiColor.text }}>
       {refId ? "NIHO フォーム" : "NIHO の埋め込み URL を設定してください。"}
-    </div>
+    </div>}
   </div>;
 }
 
 export function managedEditorBlocks(base: string, onConnection: OnEmbedConnection): EditorBlockRegistry {
   return { ManagedEmbed: {
-    ...managedEmbedContract, label: "NIHO フォーム", component: ManagedEmbedCanvas, defaultProps: { background: "white", initialHeight: 720 },
+    ...managedEmbedContract, label: "NIHO フォーム", component: (props) => <ManagedEmbedCanvas {...props} base={base} />,
+    defaultProps: { background: "white", initialHeight: 720 }, previewUsesFrameScripts: true,
     settingsLabel: "埋め込み", settingsSlot: "frame",
     settings: (props) => <EmbedConnection key={`${props.target.pageId}:${props.target.locale}:${props.node.id}`} {...props} base={base} onConnection={onConnection} />
   } };

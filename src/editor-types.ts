@@ -328,6 +328,8 @@ export type EditorBlockRegistry = Readonly<Record<string, BlockDefinition & {
    * データの取得・課金・予約・保存などの副作用を起こさず、表示領域（data-nw-slot）の付け方は component と同じにし、現実的な見本を複数件（一覧なら 3 件ほど）表示する。
    */
   preview?: ComponentType<Record<string, PublicPropValue>>;
+  /** trusted host の表示部品が子 iframe を使う場合、編集キャンバスの sandbox でスクリプト実行を許可する。 */
+  previewUsesFrameScripts?: true;
   /** trusted host 固有の設定 UI。文書へは setProp で block contract の公開 props だけを書き込む。 */
   settings?: ComponentType<EditorBlockSettingsProps>;
   /** componentの既定「設定」タブをホスト固有の名前にする。 */
