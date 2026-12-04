@@ -53,10 +53,17 @@ test("PageEditor inserts and saves CMS bindings and includes edits that only cha
     }
   } });
   try {
-    const cms = [...right().querySelectorAll("summary")].find((entry) => entry.textContent === "CMS と連携");
-    assert.ok(cms);
-    await click(cms);
-    await click(button("CMS リストを挿入", right()));
+    await click(button("接続"));
+    const connection = document.querySelector('#e-connect-panel');
+    assert.equal(document.querySelector('#e-connect-tab-collections').getAttribute("aria-selected"), "true");
+    await click(button("記事", connection));
+    assert.equal(right().querySelector('#e-inspector-tab-data').getAttribute("aria-selected"), "true");
+    await click(button("元に戻す", right()));
+    assert.equal(frame().contentDocument.querySelector('article[data-nw-node^="cms-template-"]'), null);
+    await click(button("やり直す", right()));
+    const list = frame().contentDocument.querySelector('article[data-nw-node^="cms-template-"]');
+    assert.ok(list);
+    await canvasEvent(`[data-nw-node="${list.dataset.nwNode}"]`, "click");
     await click(button("下書き保存", right()));
     assert.equal(saved.cmsBindings.lists[0].limit, 6);
     assert.ok(saved.document.body.some(({ id }) => id === saved.cmsBindings.lists[0].templateNodeId));
@@ -96,7 +103,7 @@ test("the existing CMS binding editor configures a public list search without ha
     saveDraft: async (request) => { saved = request; return { status: "saved", version: "v2", revision: request.document.revision + 1 }; }
   } });
   try {
-    await click([...right().querySelectorAll("summary")].find((entry) => entry.textContent === "CMS と連携"));
+    await canvasEvent('[data-nw-node="guide-card"]', "click");
     const toggle = [...right().querySelectorAll("label")].find((label) => label.textContent.includes("公開一覧を検索できるようにする"))?.querySelector("input");
     assert.equal(toggle?.disabled, false);
     await click(toggle);
@@ -145,7 +152,7 @@ test("the CMS detail settings choose which items get pages, format the search ti
     await flush();
   };
   try {
-    await click([...right().querySelectorAll("summary")].find((entry) => entry.textContent === "CMS と連携"));
+    await click([...right().querySelectorAll("summary")].find((entry) => entry.textContent === "CMS 詳細ページ"));
     const detailFilter = [...right().querySelectorAll("label")].find((node) => node.textContent.includes("ページを出す項目の絞り込み")).querySelector("select");
     assert.ok([...detailFilter.options].some(({ value }) => value === "usage"), "a supported multi-select field is available");
     assert.equal([...detailFilter.options].some(({ value }) => value === "featuredPost" || value === "relatedPosts"), false,
@@ -156,7 +163,10 @@ test("the CMS detail settings choose which items get pages, format the search ti
     await choose("題の書式（{value} に欄の値）", "{value}の記事｜デモサイト");
     await choose("検索結果の説明に使う欄", "title");
     await choose("説明の書式（{value} に欄の値）", "{value}に関する記事の一覧です。");
-    await click([...right().querySelectorAll("label")].find((node) => node.textContent.includes("0件ならページを検索に出さない")).querySelector("input"));
+    assert.equal(input("0件ならページを検索に出さない", right()), undefined);
+    await click(button("結び付けを適用", right()));
+    await canvasEvent(`[data-nw-node="${template}"]`, "click");
+    await click(input("0件ならページを検索に出さない", right()));
     await click(button("結び付けを適用", right()));
     await click(button("下書き保存", right()));
     assert.deepEqual(saved.cmsBindings.detail, { ...detail, filter: { fieldId: "usage", includes: "post-category" },
@@ -384,15 +394,60 @@ test("an element's existing aria-label is editable from the settings tab (#678)"
   } finally { await app.cleanup(); }
 });
 
-test("CMS と連携 stays on CMS pages, and on other pages shows from the page settings until it is opened (#708)", async () => {
-  const cms = () => [...right().querySelectorAll("summary")].find((entry) => entry.textContent === "CMS と連携");
-  const schema = { siteId: fixture.siteId, collections: [{ id: "posts", label: "記事", titleField: "title", slugField: null, fields: [{ fieldId: "title", label: "タイトル", type: "text" }] }] };
-  const app = await setup({ adapter: { readDocument: async () => ({ document: structuredClone(fixture), version: "v1", cmsBindings: null }),
-    cmsBindings: { read: async () => ({ schema, items: [] }) } } });
+test("CMS filters and sorting belong only to the selected list, including on pages with a form", async () => {
+  let saved;
+  const page = structuredClone(fixture);
+  page.body.push({ type: "element", id: "booking", tag: "form", attrs: { name: "booking", "aria-label": "予約フォーム" }, children: [
+    { type: "element", id: "booking-email", tag: "input", attrs: { type: "email", name: "email", "aria-label": "メールアドレス" }, children: [] }
+  ] }, { type: "element", id: "post-cards", tag: "article", children: [] },
+    { type: "element", id: "event-cards", tag: "article", children: [] });
+  const fields = [{ fieldId: "title", label: "タイトル", type: "text" }];
+  const schema = { siteId: page.siteId, collections: [
+    { id: "posts", label: "記事", titleField: "title", slugField: null, fields },
+    { id: "events", label: "イベント", titleField: "title", slugField: null, fields }
+  ] };
+  const cmsBindings = { schemaVersion: 1, siteId: page.siteId, pageId: page.pageId, locale: page.locale, lists: [
+    { templateNodeId: "post-cards", collectionId: "posts", limit: 5, order: { fieldId: "title", direction: "asc" }, fields: [] },
+    { templateNodeId: "event-cards", collectionId: "events", limit: 8, fields: [] }
+  ] };
+  const app = await setup({ document: page, adapter: {
+    readDocument: async () => ({ document: structuredClone(page), version: "v1", cmsBindings }),
+    cmsBindings: { read: async () => ({ schema, items: [] }) },
+    saveDraft: async (request) => { saved = request; return { status: "saved", version: "v2", revision: request.document.revision + 1 }; }
+  } });
+  const choose = async (caption, value) => {
+    const select = input(caption, right());
+    assert.ok(select, caption);
+    await act(async () => {
+      select.value = value;
+      select.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    });
+    await flush();
+  };
   try {
-    assert.ok(cms(), "CMS を使っていないページでも、ページの設定からは連携を始められる");
-    await canvasEvent('[data-nw-node="heading"]', "click");
-    assert.ok(tabs().length > 0, "要素を選んだ");
-    assert.equal(cms(), undefined, "CMS を使っていないページの要素の設定には出さない");
+    assert.equal(input("絞り込むフィールド", right()), undefined);
+    await canvasEvent('[data-nw-node="post-cards"]', "click");
+    assert.equal(input("コレクション", right()).value, "posts");
+    assert.equal(input("並び順", right()).value, "asc");
+    await choose("並び順", "desc");
+    await canvasEvent('[data-nw-node="booking"]', "click");
+    assert.ok(tabs().includes("フォーム"));
+    assert.ok(!tabs().includes("データ"));
+    assert.doesNotMatch(right().textContent, /CMS と連携|絞り込むフィールド|並べ替えるフィールド/u);
+
+    await canvasEvent('[data-nw-node="event-cards"]', "click");
+    assert.equal(input("コレクション", right()).value, "events");
+    assert.equal(input("絞り込むフィールド", right()).value, "");
+    assert.equal(input("並べ替えるフィールド", right()).value, "");
+    await choose("並べ替えるフィールド", "title");
+    await click(button("結び付けを適用", right()));
+    await click(button("下書き保存", right()));
+    assert.deepEqual(saved.cmsBindings.lists.map(({ order }) => order), [
+      { fieldId: "title", direction: "asc" }, { fieldId: "title", direction: "desc" }
+    ]);
+    await canvasEvent('[data-nw-node="post-cards"]', "click");
+    assert.equal(input("並び順", right()).value, "desc", "the first list keeps its own unapplied changes");
+    await editorTab("一覧の配置");
+    assert.equal(input("絞り込むフィールド", right()), undefined);
   } finally { await app.cleanup(); }
 });

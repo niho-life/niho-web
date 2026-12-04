@@ -98,8 +98,9 @@ test("不透明度の保存値、継承値とスライダーを同じパーセ�
 
 test("CMS list items appear on the canvas and selecting one edits only the shared design", async () => {
   const { siteId, pageId, locale } = fixture;
+  const categories = { ...tagsDefinition(), titleField: "field-title", fields: [{ ...tagsDefinition().fields[0], fieldId: "field-title" }] };
   const schema = parseCmsSchema({ contractVersion: 2, siteId, schemaRevision: "schema-1", retiredFields: [],
-    collections: [{ ...tagsDefinition(), titleField: "field-title", fields: [{ ...tagsDefinition().fields[0], fieldId: "field-title" }] }] });
+    collections: [categories, { ...categories, id: "events", label: "イベント" }] });
   const titles = Array.from({ length: 8 }, (_, index) => `人物 ${index + 1}`);
   const items = titles.map((title, index) => ({ siteId, locale, schemaRevision: schema.schemaRevision, collectionId: "tags",
     itemId: `person-${index + 1}`, revision: `revision-${index + 1}`, values: { "field-title": title } })).reverse();
@@ -151,6 +152,12 @@ test("CMS list items appear on the canvas and selecting one edits only the share
     assert.ok(headings().every((node) => node.previousElementSibling?.tagName === "P"));
     await click(button("下書き保存"));
     assert.deepEqual(app.calls.saves[1].document.body[0].children.map(({ id }) => id), ["lead", "heading", "link"]);
+    await click(button("接続", left()));
+    await click(button("イベント", left()));
+    assert.equal(input("コレクション", right()).value, "events");
+    assert.ok(frame().contentDocument.querySelector('article[data-nw-node^="cms-template-"]'), "the new list stays editable before its data is available");
+    assert.equal(headings().length, 8, "the existing list still shows its CMS items");
+    assert.doesNotMatch(right().textContent, /表示するCMS項目はありません/u);
   } finally { await app.cleanup(); }
 });
 
@@ -171,7 +178,8 @@ test("CMS list loading, retry and an empty list are distinct from a single-item 
     }
   } });
   try {
-    await click([...right().querySelectorAll("summary")].find((node) => node.textContent === "CMS と連携"));
+    await click(button("レイヤー", left()));
+    await clickLayer("セクション · hero", left());
     assert.match(right().textContent, /CMS一覧を読み込んでいます/u);
     await act(async () => fail(new Error("fixture unavailable")));
     assert.match(right().querySelector('[role="alert"]').textContent, /CMS一覧を読み込めませんでした/u);

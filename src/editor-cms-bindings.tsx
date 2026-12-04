@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { cmsBindingAttributes, cmsDatePatterns, cmsPageBindingProblems, cmsPageFieldMatches, parseCmsPageBindings, type CmsPageBindingsDocument, type CmsDatePattern, type CmsPageFieldBinding, type CmsPageListBinding } from "./cms-page-bindings.js";
 import type { CmsCollection } from "./cms-v2-schema.js";
 import { walkNodes } from "./node-tree.js";
@@ -9,51 +9,87 @@ const mappingLabels: Record<CmsPageFieldBinding["target"], string> = {
   text: "テキスト", "rich-text": "本文（書式付き）", image: "画像", link: "リンク", "detail-link": "詳細ページへのリンク", attribute: "属性"
 };
 type Catalog = Awaited<ReturnType<EditorCmsBindingsAdapter["read"]>>;
+type Scope = { type: "list"; id: string } | { type: "detail" };
+type Draft = { base: string; list?: CmsPageListBinding | undefined; detail?: CmsPageBindingsDocument["detail"] };
 type Props = {
   adapter: EditorCmsBindingsAdapter; target: EditorTarget; document: PageDocument; version: string;
-  saved: CmsPageBindingsDocument | null; selectedNode?: string; disabled: boolean; path?: string;
-  listStatus?: "loading" | "error" | "empty";
-  retryList?(): void;
-  insertTemplate(): { root: string; title: string } | undefined;
+  saved: CmsPageBindingsDocument | null; disabled: boolean; path?: string;
   apply(bindings: CmsPageBindingsDocument | null): void;
   show(document: PageDocument): void;
-  /** 開いたときに呼ぶ。CMS を使っていないページでも、開いた後は要素を選んでも閉じずに残すため。 */
-  onOpen?(): void;
 };
 
-export function CmsBindingsPanel(props: Props) {
-  const [opened, setOpened] = useState(false);
-  return <>
-    {props.listStatus === "error" && <div className="e-inspector-content"><p role="alert">CMS一覧を読み込めませんでした。</p><button type="button" className="e-small" onClick={props.retryList}>再試行</button></div>}
-    <details className="e-inspector-content" onToggle={(event) => { if (event.currentTarget.open) { setOpened(true); props.onOpen?.(); } }}>
-      <summary>CMS と連携</summary>
-      {opened && props.listStatus === "loading" && <p className="e-help" role="status">CMS一覧を読み込んでいます。</p>}
-      {opened && props.listStatus === "empty" && <p className="e-help" role="status">表示するCMS項目はありません。</p>}
-      {opened && <BindingForm {...props} />}
-    </details>
-  </>;
+export function useCmsCatalog(adapter: EditorCmsBindingsAdapter | undefined, target: EditorTarget | undefined, enabled: boolean) {
+  const [result, setResult] = useState<{ adapter: EditorCmsBindingsAdapter; target: EditorTarget; catalog?: Catalog }>();
+  const current = result?.adapter === adapter && result?.target === target ? result : undefined;
+  useEffect(() => {
+    if (!enabled || !adapter || !target || current) return;
+    const controller = new AbortController();
+    void adapter.read(target, controller.signal).then((catalog) => {
+      if (!controller.signal.aborted) setResult({ adapter, target, catalog });
+    }, () => { if (!controller.signal.aborted) setResult({ adapter, target }); });
+    return () => controller.abort();
+  }, [enabled, adapter, target, current]);
+  return { catalog: current?.catalog, failed: !!current && !current.catalog, reload: () => setResult(undefined) };
 }
 
-function BindingForm({ adapter, target, document, version, saved, selectedNode, disabled, path, insertTemplate, apply, show }: Props) {
-  const [catalog, setCatalog] = useState<Catalog>(), [working, setWorking] = useState<CmsPageBindingsDocument>(() => saved ?? { schemaVersion: 1, ...target, lists: [] });
+type CatalogState = ReturnType<typeof useCmsCatalog>;
+
+export function CmsCatalogContent({ state, children }: { state: CatalogState; children(catalog: Catalog): ReactNode }) {
+  if (state.catalog) return children(state.catalog);
+  if (state.failed) return <><p role="alert">CMS を読み込めませんでした。</p><button type="button" className="e-small" onClick={state.reload}>再読込</button></>;
+  return <p className="e-help" role="status">CMS を読み込んでいます。</p>;
+}
+
+export function CmsBindingsPanel({ scope, state, listStatus, retryList, detailOpen, toggleDetail, ...props }: Props & {
+  scope: Scope | undefined; state: CatalogState; listStatus: "loading" | "error" | "empty" | undefined; retryList(): void;
+  detailOpen: boolean; toggleDetail(open: boolean): void;
+}) {
+  const [drafts, setDrafts] = useState<ReadonlyMap<string, Draft>>(() => new Map());
+  if (!scope) return null;
+  const listId = scope.type === "list" ? scope.id : undefined;
+  const saved = props.saved ?? { schemaVersion: 1 as const, ...props.target, lists: [] };
+  const index = saved.lists.findIndex(({ templateNodeId }) => templateNodeId === listId);
+  const key = listId ? "list:" + listId : "detail";
+  const base = JSON.stringify((scope.type === "list" ? saved.lists[index] : saved.detail) ?? null);
+  const pending = drafts.get(key);
+  const draft = pending?.base === base ? pending : undefined;
+  const { detail: _detail, ...withoutDetail } = saved;
+  // 適用するのは表示中のリストか詳細ページの変更だけ。ほかの設定の下書きは保つ。
+  const working = !draft ? saved : scope.type === "list"
+    ? { ...saved, lists: saved.lists.flatMap((list, offset) => offset === index ? draft.list ? [draft.list] : [] : [list]) }
+    : draft.detail ? { ...saved, detail: draft.detail } : withoutDetail;
+  const content = <CmsCatalogContent state={state}>{(catalog) =>
+    <BindingForm key={key} {...props} catalog={catalog} scope={scope} working={working}
+      listIndex={draft && !draft.list ? -1 : index}
+      setWorking={(bindings) => setDrafts((current) => new Map(current).set(key, scope.type === "detail"
+        ? { base, detail: bindings.detail }
+        : { base, list: bindings.lists.length === saved.lists.length ? bindings.lists[index] : undefined }))}
+      apply={(bindings) => {
+        props.apply(bindings);
+        setDrafts((current) => { const next = new Map(current); next.delete(key); return next; });
+      }} />}</CmsCatalogContent>;
+  if (scope.type === "detail") return <details className="e-inspector-content" open={detailOpen} onToggle={(event) => toggleDetail(event.currentTarget.open)}>
+    <summary>CMS 詳細ページ</summary>
+    {detailOpen && content}
+  </details>;
+  return <section className="e-inspector-content" id="e-inspector-panel" role="tabpanel" aria-labelledby="e-inspector-tab-data">
+    {listStatus === "loading" && <p className="e-help" role="status">CMS一覧を読み込んでいます。</p>}
+    {listStatus === "error" && <><p role="alert">CMS一覧を読み込めませんでした。</p><button type="button" className="e-small" onClick={retryList}>再試行</button></>}
+    {listStatus === "empty" && <p className="e-help" role="status">表示するCMS項目はありません。</p>}
+    {content}
+  </section>;
+}
+
+function BindingForm({ adapter, target, document, version, saved, disabled, path, apply, show, catalog, scope, working, listIndex, setWorking }: Props & {
+  catalog: Catalog; scope: Scope; working: CmsPageBindingsDocument; listIndex: number; setWorking(bindings: CmsPageBindingsDocument): void;
+}) {
   const [error, setError] = useState(""), [busy, setBusy] = useState(false), [itemKey, setItemKey] = useState("");
-  const [retry, setRetry] = useState(0);
   const [previewRequest, setPreviewRequest] = useState<AbortController>();
   useEffect(() => () => previewRequest?.abort(), [previewRequest]);
-  useEffect(() => { setWorking(saved ?? { schemaVersion: 1, ...target, lists: [] }); }, [saved, target]);
-  useEffect(() => {
-    const controller = new AbortController();
-    setError("");
-    void adapter.read(target, controller.signal).then((result) => {
-      if (!controller.signal.aborted) setCatalog(result);
-    }, () => { if (!controller.signal.aborted) setError("CMS を読み込めませんでした。"); });
-    return () => controller.abort();
-  }, [adapter, target, retry]);
-  if (!catalog) return error ? <><p role="alert">{error}</p><button type="button" onClick={() => setRetry(retry + 1)}>再読込</button></> : <p role="status">CMS を読み込んでいます。</p>;
-  const { schema } = catalog, collections = schema.collections, listCollection = collections[0];
+  const { schema } = catalog, collections = schema.collections;
   const entries = walkNodes(document);
-  const items = catalog.items.filter((item) => working.detail ? item.collectionId === working.detail.collectionId
-    : !adapter.readListCanvas && working.lists.some(({ collectionId }) => collectionId === item.collectionId));
+  const previewCollection = scope.type === "detail" ? working.detail?.collectionId : !adapter.readListCanvas ? working.lists[listIndex]?.collectionId : undefined;
+  const items = catalog.items.filter((item) => item.collectionId === previewCollection);
   const selectedItem = items.find((item) => item.collectionId + "/" + item.itemId === itemKey);
   const capableDetailCollections = collections.filter((collection) => collection.slugField !== null);
   const detailCollection = capableDetailCollections.find(({ id }) => id === working.detail?.collectionId);
@@ -69,15 +105,6 @@ function BindingForm({ adapter, target, document, version, saved, selectedNode, 
   const repeated = new Set(working.lists.flatMap(({ templateNodeId }) => listTargets(templateNodeId)));
   function replaceList(index: number, updated: CmsPageListBinding) {
     setWorking({ ...working, lists: working.lists.map((entry, offset) => index === offset ? updated : entry) });
-  }
-  function insertList() {
-    if (!listCollection) return;
-    const template = insertTemplate();
-    if (!template) return;
-    const candidate: CmsPageBindingsDocument = { ...working, lists: [...working.lists, { templateNodeId: template.root, collectionId: listCollection.id, limit: 6,
-      fields: [{ nodeId: template.title, fieldId: listCollection.titleField, target: "text" }] }] };
-    setWorking(candidate);
-    if (saved ? JSON.stringify(saved) === JSON.stringify(working) : !working.lists.length && !working.detail) apply(candidate);
   }
   function checkedBindings() {
     const bindings = parseCmsPageBindings(working, target), problems = cmsPageBindingProblems(document, bindings, schema);
@@ -105,8 +132,8 @@ function BindingForm({ adapter, target, document, version, saved, selectedNode, 
     finally { if (!controller.signal.aborted) setBusy(false); }
   }
   return <fieldset disabled={disabled || busy} style={{ margin: 0, padding: 0, border: 0 }}>
-    <button type="button" onClick={insertList} disabled={!listCollection || working.lists.length >= 12}>CMS リストを挿入</button>
     {working.lists.map((list, index) => {
+      if (scope.type !== "list" || index !== listIndex) return null;
       const collection = collections.find(({ id }) => id === list.collectionId);
       const sortFields = collection?.fields.filter(({ type }) => ["text", "longText", "datetime", "slug"].includes(type)) ?? [];
       const filterFields = collection?.fields.filter((field) => sortFields.includes(field) || field.type === "select" || field.type === "reference") ?? [];
@@ -124,8 +151,7 @@ function BindingForm({ adapter, target, document, version, saved, selectedNode, 
       const searchMessages = elementOptions(separateFromTemplate.filter(({ node }) => node.type === "element"
         && ["div", "section", "article", "p", "span", "small", "aside"].includes(node.tag) && node.children.every(({ type }) => type === "text")));
       const searchReady = searchFields.length > 0 && searchInputs.length > 0 && searchMessages.length > 1;
-      return <details key={list.templateNodeId} open>
-        <summary>CMS リスト {index + 1}</summary>
+      return <div key={scope.id}>
         <label className="e-field"><span>コレクション</span><select value={list.collectionId} onChange={(event) => replaceList(index, { templateNodeId: list.templateNodeId, collectionId: event.target.value, limit: list.limit, fields: [] })}>
           {!collection && <option value={list.collectionId}>{list.collectionId}</option>}{collections.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
         </select></label>
@@ -189,14 +215,13 @@ function BindingForm({ adapter, target, document, version, saved, selectedNode, 
           replaceList(index, event.target.value ? { ...without, order: { fieldId: event.target.value, direction: "desc" } } : without);
         }}><option value="">CMS 公開版の順序</option>{sortFields.map(({ fieldId, label }) => <option key={fieldId} value={fieldId}>{label}</option>)}</select></label>
         {list.order && <label className="e-field"><span>並び順</span><select value={list.order.direction} onChange={(event) => replaceList(index, { ...list, order: { fieldId: list.order!.fieldId, direction: event.target.value === "asc" ? "asc" : "desc" } })}><option value="desc">降順</option><option value="asc">昇順</option></select></label>}
-        {collection && <FieldMappings collection={collection} nodes={elementOptions(listTargets(list.templateNodeId))} selectedNode={selectedNode}
+        {collection && <FieldMappings collection={collection} nodes={elementOptions(listTargets(list.templateNodeId))} selectedNode={scope.id}
           value={list.fields} change={(fields) => replaceList(index, { ...list, fields })} />}
         <button type="button" onClick={() => setWorking({ ...working, lists: working.lists.filter((_, offset) => offset !== index) })}>リストの結び付けを解除</button>
-      </details>;
+      </div>;
     })}
-    {!working.detail && capableDetailCollections[0] && path && path !== "/" && <button type="button" onClick={() => withDetail(capableDetailCollections[0]!)}>CMS 詳細ページにする</button>}
-    {working.detail && <details open>
-      <summary>CMS 詳細ページ</summary>
+    {scope.type === "detail" && !working.detail && capableDetailCollections[0] && path && path !== "/" && <button type="button" onClick={() => withDetail(capableDetailCollections[0]!)}>CMS 詳細ページにする</button>}
+    {scope.type === "detail" && working.detail && <>
       {path && <p className="e-help">公開 URL は {working.detail.basePath ?? path}/スラッグ です。</p>}
       <label className="e-field"><span>コレクション</span><select value={working.detail.collectionId} onChange={(event) => {
         const next = capableDetailCollections.find(({ id }) => id === event.target.value);
@@ -204,14 +229,14 @@ function BindingForm({ adapter, target, document, version, saved, selectedNode, 
       }}>{!detailCollection && <option value={working.detail.collectionId}>{working.detail.collectionId}</option>}{capableDetailCollections.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}</select></label>
       {detailCollection && <DetailFilter collection={detailCollection} detail={working.detail} change={(detail) => setWorking({ ...working, detail })} />}
       {detailCollection && <DetailSeo collection={detailCollection} detail={working.detail} change={(detail) => setWorking({ ...working, detail })} />}
-      {detailCollection && <FieldMappings collection={detailCollection} nodes={elementOptions(entries.filter((entry) => !repeated.has(entry)))} selectedNode={selectedNode}
+      {detailCollection && <FieldMappings collection={detailCollection} nodes={elementOptions(entries.filter((entry) => !repeated.has(entry)))} selectedNode={undefined}
         value={working.detail.fields} change={(fields) => setWorking({ ...working, detail: { ...working.detail!, fields } })} />}
       <button type="button" onClick={() => { const { detail: _detail, ...without } = working; setWorking(without); }}>詳細ページの結び付けを解除</button>
-    </details>}
+    </>}
     {items.length > 0 && <><label className="e-field"><span>プレビューする CMS 項目</span><select value={itemKey} onChange={(event) => setItemKey(event.target.value)}><option value="">項目を選択</option>
       {items.map((item) => <option key={item.collectionId + "/" + item.itemId} value={item.collectionId + "/" + item.itemId}>{item.label}</option>)}</select></label>
       <button type="button" disabled={!selectedItem} onClick={() => void preview()}>実データでプレビュー</button></>}
-    {(saved !== null || working.lists.length > 0 || working.detail) && <button type="button" onClick={applyBindings}>結び付けを適用</button>}
+    {(scope.type === "list" || working.detail || saved?.detail) && <button type="button" onClick={applyBindings}>結び付けを適用</button>}
     {error && <p role="alert">{error}</p>}
   </fieldset>;
 }
