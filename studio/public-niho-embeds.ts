@@ -1,4 +1,5 @@
 import { MANAGED_EMBED_REF, nihoEmbedTarget } from "./managed-embed-contract.js";
+import { MANAGED_EMBED_MAX_HEIGHT, MANAGED_EMBED_MIN_HEIGHT } from "../src/managed-embed-block.js";
 
 function checkoutUrl(value: unknown, nihoOrigin: string): string | undefined {
   if (typeof value !== "string") return undefined;
@@ -66,7 +67,7 @@ export async function initializePublicNihoEmbeds(
       frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
       frame.style.cssText = `width:100%;display:block;border:0;background:${transparent ? "transparent" : "white"}`;
       const height = Number(container.dataset.managedEmbedHeight);
-      frame.style.height = `${Number.isFinite(height) ? Math.min(1600, Math.max(240, height)) : 720}px`;
+      frame.style.height = `${Number.isFinite(height) ? Math.min(MANAGED_EMBED_MAX_HEIGHT, Math.max(MANAGED_EMBED_MIN_HEIGHT, height)) : 720}px`;
       frame.src = url.href;
       frames.push({ element: frame, origin: url.origin, flow, submitted: false });
       container.prepend(frame);

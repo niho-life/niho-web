@@ -1285,7 +1285,7 @@ testWithD1("Studio form canvas sample resolves only approved references on the c
     const launch = { v: 1, flow, spotId: "sample-spot", publicId: "sample-public-id", launchTokenVersion: 1,
       parentOrigin: PUBLIC_ORIGIN, allowedPathPrefix: path };
     const token = `${Buffer.from(JSON.stringify(launch)).toString("base64url")}.${"a".repeat(43)}`;
-    const src = `https://niho.life/embed/${flow}/sample-spot?launchToken=${token}`;
+    const src = `https://niho.life/embed/${flow}/sample-spot?launchToken=${token}&iframeOnly=1`;
     return body(await send("POST", `/${pageId}/embed-connection`, { src, locale: "ja" }), 201);
   };
   const inquiry = await register("inquiry"), rental = await register("rental"), dropin = await register("dropin");
@@ -1293,6 +1293,8 @@ testWithD1("Studio form canvas sample resolves only approved references on the c
   assert.deepEqual(inquiry, { refId: inquiry.refId, sample: { kind: "inquiry" } });
   assert.deepEqual(rental, { refId: rental.refId, sample: { kind: "rental" } });
   assert.deepEqual(dropin, { refId: dropin.refId, sample: { kind: "dropin" } });
+  const storedSrc = h.sqlite.prepare("SELECT src FROM managed_embed_connections WHERE ref_id = ?").get(dropin.refId).src;
+  assert.equal(new URL(storedSrc).searchParams.has("iframeOnly"), false);
   const accented = await body(await send("POST", "/home/embed-connection", { locale: "ja", refId: rental.refId, accent: "12ABef" }), 201);
   assert.deepEqual(accented, { refId: accented.refId, sample: { kind: "rental", accent: "12abef" } });
   assert.notEqual(accented.refId, rental.refId);
@@ -1310,6 +1312,23 @@ testWithD1("Studio form canvas sample resolves only approved references on the c
   assert.equal(Object.hasOwn(snapshot.document, "embedSamples"), false);
   assert.doesNotMatch(JSON.stringify(snapshot), /launchToken|sample-spot|sample-public-id/u);
   assert.equal((await send("GET", "/home", undefined, { auth: false })).status, 401);
+  const previewRequest = (refId, query = "locale=ja&background=transparent", options) =>
+    send("GET", `/home/embed-preview?refId=${refId}&${query}`, undefined, options);
+  for (const [flow, ref] of Object.entries({ inquiry, rental, dropin })) {
+    const response = await previewRequest(ref.refId);
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+    assert.equal(response.headers.get("Location"),
+      `https://niho.life/embed/${flow}/sample-spot?preview=1&studioPreview=1&embed=1&lang=ja&bg=transparent`);
+  }
+  const override = await previewRequest(accented.refId, "locale=ja&background=white&accent=9025EA");
+  assert.match(override.headers.get("Location"), /lang=ja&accent=9025ea$/u);
+  const reset = await previewRequest(accented.refId, "locale=ja&background=white&accent=");
+  assert.match(reset.headers.get("Location"), /lang=ja$/u);
+  assert.equal((await previewRequest(elsewhere.refId)).status, 403);
+  assert.equal((await previewRequest(inquiry.refId, "locale=en&background=white")).status, 403);
+  assert.equal((await previewRequest(inquiry.refId, "locale=ja&background=white&launchToken=invalid")).status, 400);
+  assert.equal((await previewRequest(inquiry.refId, undefined, { auth: false })).status, 401);
 
   const stylesApi = `/api/edit/v1/sites/${site.siteId}/operations/site.styles.`;
   const styles = await body(await h.send(MANAGEMENT_ORIGIN, "GET", stylesApi + "read", undefined, { cli: true }), 200);
@@ -1331,6 +1350,7 @@ testWithD1("Studio form canvas sample resolves only approved references on the c
   assert.deepEqual((await body(await send("GET", "/home"), 200)).embedSamples, { [rental.refId]: { kind: "rental" }, [dropin.refId]: { kind: "dropin" }, [accented.refId]: { kind: "rental", accent: "12abef" } });
   await setFixturePublicPolicy(h, site, { frameOrigins: [], resourceOrigins: [] });
   assert.equal((await body(await send("GET", "/home"), 200)).embedSamples, undefined);
+  assert.equal((await previewRequest(dropin.refId)).status, 422);
 });
 
 testWithD1("published page permits only approved embeds and serves NIHO connections only for its active page revision", async (t) => {

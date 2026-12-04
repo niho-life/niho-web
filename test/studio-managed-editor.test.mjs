@@ -90,6 +90,10 @@ test("managed embed code parses only understood iframe values without executing 
     source: { kind: "url", src: "https://niho.life/embed/dropin/example?embed=1&launchToken=public.token" },
     width: "100%", height: 720, borderRadius: "16px", background: "transparent"
   });
+  const simpleIframe = `<iframe src="https://niho.life/embed/dropin/example?embed=1&amp;iframeOnly=1"
+    style="width:100%;height:4000px;border:0;border-radius:16px;overflow:auto;background:transparent"></iframe>`;
+  assert.equal(parseManagedEmbedCode(simpleIframe).height, 4000);
+  assert.throws(() => parseManagedEmbedCode(simpleIframe.replace("4000px", "4001px")), /高さは240〜4000px/u);
   assert.throws(() => parseManagedEmbedCode(`<iframe src="https://niho.life/embed/inquiry/x" style="transform:rotate(1deg)"></iframe>`), /未対応の描画スタイル/u);
   assert.throws(() => parseManagedEmbedCode(`<iframe src="https://niho.life/embed/inquiry/x"></iframe><img src="https://tracker.invalid/pixel">`), /読込script以外/u);
   assert.throws(() => parseManagedEmbedCode(`<iframe src="https://niho.life/embed/inquiry/x"><script>alert(1)</script></iframe>`), /中には内容/u);
