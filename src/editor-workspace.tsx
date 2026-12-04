@@ -62,11 +62,13 @@ export function PanelToggle({ side, open, onClick }: { side: "left" | "right"; o
 
 export type WorkspaceTab<T extends string> = { value: T; label: string };
 
-export function InspectorTabs<T extends string>({ tabs, active, disabled, onChange }: {
+export function InspectorTabs<T extends string>({ tabs, active, disabled, onChange, idPrefix = "e-inspector", label = "要素の編集パネル" }: {
   tabs: readonly WorkspaceTab<T>[];
   active: T;
   disabled?: boolean;
   onChange: (value: T) => void;
+  idPrefix?: string;
+  label?: string;
 }) {
   const chooseByKey = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
@@ -76,7 +78,7 @@ export function InspectorTabs<T extends string>({ tabs, active, disabled, onChan
     event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[nextIndex]?.focus();
     const next = tabs[nextIndex]; if (next) onChange(next.value);
   };
-  return <div className="e-inspector-tabs" role="tablist" aria-label="要素の編集パネル">{tabs.map(({ value, label }, index) => <button key={value} type="button" role="tab" id={`e-inspector-tab-${value}`} aria-controls="e-inspector-panel" aria-selected={active === value} tabIndex={active === value ? 0 : -1} disabled={disabled}
+  return <div className="e-inspector-tabs" role="tablist" aria-label={label}>{tabs.map(({ value, label }, index) => <button key={value} type="button" role="tab" id={`${idPrefix}-tab-${value}`} aria-controls={`${idPrefix}-panel`} aria-selected={active === value} tabIndex={active === value ? 0 : -1} disabled={disabled}
     onClick={() => onChange(value)} onKeyDown={(event) => chooseByKey(event, index)}>{label}</button>)}</div>;
 }
 

@@ -5,8 +5,9 @@ import { createPortal } from "react-dom";
 import { EditorPageRenderer, EditorSitePageRenderer } from "./editor-renderer.js";
 import { NodeOwnerAttributesContext } from "./react.js";
 import { parsePageDocument } from "./document.js";
-import { CmsBindingsPanel } from "./editor-cms-bindings.js";
-import type { CmsPageBindingsDocument } from "./cms-page-bindings.js";
+import { CmsBindingsPanel, CmsCatalogContent, useCmsCatalog } from "./editor-cms-bindings.js";
+import type { CmsCollection } from "./cms-v2-schema.js";
+import type { CmsPageBindingsDocument, CmsPageListBinding } from "./cms-page-bindings.js";
 import { contentPhotos } from "./editor-content-photos.js";
 import { contentModeDesignMessage, isContentOperation } from "./editor-content-mode.js";
 import { LayerContextMenu } from "./editor-layer-menu.js";
@@ -768,7 +769,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   }, []);
   const [inspector, setInspector] = useState<Inspector>("page"), [elementTab, setElementTab] = useState<InspectorTab>("text"), [preview, setPreview] = useState(false);
   const [cmsPreview, setCmsPreview] = useState<PageDocument>();
-  const [cmsListSource, setCmsListSource] = useState<{ target: EditorTarget; project: EditorCmsListCanvas | null }>();
+  const [cmsListSource, setCmsListSource] = useState<{ target: EditorTarget; savedBindings: string | undefined; project: EditorCmsListCanvas | null }>();
   const [cmsListRetry, setCmsListRetry] = useState(0);
   const [shortcutsOpen, setShortcutsOpen] = useState(false), shortcutClose = useRef<HTMLButtonElement>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
@@ -796,13 +797,18 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   const [layerDrop, setLayerDrop] = useState<{ id: string; position: "before" | "inside" | "after" } | null>(null);
   const dragItem = useRef<DragItem | null>(null);
   const [picker, setPicker] = useState<AssetPicker | null>(null), [localizationAssetUnit, setLocalizationAssetUnit] = useState<string | null>(null), visiblePanel = picker || localizationAssetUnit ? "assets" : panel;
+  const cmsAdapter = adapter.cmsBindings, hasAssetConnections = !!assets?.listProviders && !assets.combinedPanel;
+  const detachedCmsLists = useRef(new WeakMap<EditorTarget, Map<string, { list: CmsPageListBinding; index: number }>>());
+  const [connectionTab, setConnectionTab] = useState<"collections" | "assets">("collections");
   const assetPanelKind = visiblePanel === "upload" ? "upload" : visiblePanel === "stock" ? "stock" : visiblePanel === "connect" ? "cms" : undefined;
-  const assetPanelLabel = visiblePanel === "upload" ? "アップロード" : visiblePanel === "stock" ? "ストック" : visiblePanel === "connect" ? "接続" : "アセット";
-  const assetPanelVisible = visiblePanel === "assets" || visiblePanel === "upload" || visiblePanel === "stock" || visiblePanel === "connect";
+  const assetPanelLabel = visiblePanel === "upload" ? "アップロード" : visiblePanel === "stock" ? "ストック" : visiblePanel === "connect" ? cmsAdapter ? "CMS 素材" : "接続" : "アセット";
+  const connectedAssetsVisible = visiblePanel === "connect" && hasAssetConnections && (!cmsAdapter || connectionTab === "assets");
+  const assetPanelVisible = visiblePanel === "assets" || visiblePanel === "upload" || visiblePanel === "stock" || connectedAssetsVisible;
   useEffect(() => { if (assetPanelVisible) setAssetPanelMounted(true); }, [assetPanelVisible]);
   const tools: readonly (readonly [ToolName, string])[] = [
     ["add", "追加"], ["pages", "ページ"], ["layers", "レイヤー"], ["styles", "スタイル"],
-    ...(assets ? assets.listProviders && !assets.combinedPanel ? [["upload", "アップロード"], ["stock", "ストック"], ["connect", "接続"]] as const : [["assets", "アセット"]] as const : []),
+    ...(assets ? hasAssetConnections ? [["upload", "アップロード"], ["stock", "ストック"]] as const : [["assets", "アセット"]] as const : []),
+    ...(cmsAdapter || hasAssetConnections ? [["connect", "接続"]] as const : []),
     ["components", "コンポーネント"]
   ];
   useEffect(() => { setPicker(null); }, [selectedId]);
@@ -1205,6 +1211,8 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   function requestInspector(next: Inspector) { if (next === inspector) return; if (manualInputPending) { setNavigation({ type: "inspector", inspector: next }); return; } setInspector(next); }
   function defaultElementTab(path: NodePath, source: PageDocument | undefined = currentDocument()): InspectorTab {
     const selected = source ? nodeAt(source, path) : undefined;
+    if (cmsAdapter && !contentOnly && !masterId && !targetMode && !historyMode
+      && selected?.type === "element" && sessionRef.current?.cmsBindings?.lists.some(({ templateNodeId }) => templateNodeId === selected.id)) return "data";
     if (selected?.type === "component" || selected?.type === "instance") return "settings";
     if (selected?.type === "element" && selected.icon) return "settings";
     if (selected?.type === "element" && selected.embed) return "settings";
@@ -1261,8 +1269,31 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     parsePageDocument(resolveComponentStyles(edited, activeSiteStyles), blocks, library ? { components: library } : {});
     return edited;
   }
+  // テンプレートを消す操作と一緒に結び付けも外し、履歴から復元したときは両方を戻す。
+  function cmsBindingsAfterEdit(current: Session, next: PageDocument, restore: boolean) {
+    const bindings = current.cmsBindings;
+    if (bindings === undefined || next === current.history.present) return bindings;
+    const detached = detachedCmsLists.current.get(current.target) ?? new Map();
+    if (!bindings?.lists.length && !(restore && detached.size)) return bindings;
+    const lists = (bindings?.lists ?? []).filter((list, index) => {
+      const id = list.templateNodeId;
+      if (pathForNodeId(next, id) || !pathForNodeId(current.history.present, id)) return true;
+      detached.set(id, { list, index });
+      return false;
+    });
+    if (restore) {
+      for (const [id, { list, index }] of detached) {
+        if (lists.length >= 12 || pathForNodeId(current.history.present, id) || !pathForNodeId(next, id)) continue;
+        lists.splice(index, 0, list);
+        detached.delete(id);
+      }
+    }
+    detachedCmsLists.current.set(current.target, detached);
+    if (lists.length === (bindings?.lists.length ?? 0) && lists.every((list, index) => list === bindings?.lists[index])) return bindings;
+    return lists.length || bindings?.detail ? { ...(bindings ?? { schemaVersion: 1 as const, ...current.target }), lists } : null;
+  }
   /** 複数の操作は1回の履歴にまとめる。部品の編集中は部品の root を1つだけ持つ文書を編集し、ライブラリへ書き戻す。 */
-  function apply(operation: EditorOperation | readonly EditorOperation[]): string | undefined {
+  function apply(operation: EditorOperation | readonly EditorOperation[], cmsBindings?: CmsPageBindingsDocument): string | undefined {
     const operations: readonly EditorOperation[] = "type" in operation ? [operation] : operation;
     const current = sessionRef.current;
     const preservesLocalizedNames = !masterId && targetMode && pageNodeNames && !!current;
@@ -1289,7 +1320,9 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
         ? queuePageEdit(current.operationQueue, current.history.present, operations, edit, operationApplier(blocks, current.locks, lib, activeSiteStyles))
         : { document: operations.reduce(edit, current.history.present), queue: current.operationQueue };
       const history = commitHistory(current.history, next.document);
-      replace({ ...current, history, operationQueue: history === current.history ? current.operationQueue : next.queue }); setDraft(null); setNotice(""); return undefined;
+      const bindings = cmsBindings ?? cmsBindingsAfterEdit(current, history.present, false);
+      replace({ ...current, history, operationQueue: history === current.history ? current.operationQueue : next.queue,
+        ...(bindings === undefined ? {} : { cmsBindings: bindings }) }); setDraft(null); setNotice(""); return undefined;
     } catch (error) { setDraft(null); return message(error); }
   }
   function previewOperation(operation: EditorOperation | readonly EditorOperation[] | null) {
@@ -1573,7 +1606,11 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
       const lib = libraryRef.current?.history.present, history = travelHistory(current.history, direction, blocks, current.locks, lib, activeSiteStyles);
       if (lib && !fitsLibrary(history.present, lib, blocks, activeSiteStyles)) { setNotice(mismatch); return false; }
       const operationQueue = adapter.applyOperations && !targetMode ? queuePageTravel(current.operationQueue, current.history.present, history.present, direction, operationApplier(blocks, current.locks, lib, activeSiteStyles)) : current.operationQueue;
-      replace({ ...current, history, operationQueue }); setNotice(""); return true;
+      const cmsBindings = cmsBindingsAfterEdit(current, history.present, true);
+      replace({ ...current, history, operationQueue, ...(cmsBindings === undefined ? {} : { cmsBindings }) });
+      if (elementTab === "data" && current.cmsBindings?.lists.some(({ templateNodeId }) => templateNodeId === selectedId)
+        && !cmsBindings?.lists.some(({ templateNodeId }) => templateNodeId === selectedId)) setElementTab("box");
+      setNotice(""); return true;
     } catch (error) { setNotice(message(error)); return false; }
   }
   /**
@@ -2001,7 +2038,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     : resolvePageStylesForEditor(detachRemovedSiteStyles(rawDocument, session?.siteStyles ?? {}, activeSiteStyles), activeSiteStyles)) : undefined,
   [rawDocument, master, activeSiteStyles, siteStylesReady, session?.siteStyles]);
   const documentKey = document ? JSON.stringify([document.siteId, document.pageId, document.locale, masterId]) : "";
-  const [cmsPanelKey, setCmsPanelKey] = useState("");
+  const [cmsDetailKey, setCmsDetailKey] = useState("");
   const [layerMenu, setLayerMenu] = useState<{ x: number; y: number; returnTo: HTMLElement | null } | null>(null);
   const selection = document ? pathForNodeId(document, selectedId) : null;
   const entries = useMemo(() => document ? walkNodes(document) : [], [document]);
@@ -2121,33 +2158,35 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   const canvasLibrary = targetMode && !masterId ? localization.context?.localizedComponents : libraryPresent;
   const canvas = useMemo(() => shown && resolveCanvas(shown, canvasLibrary, blocks), [shown, canvasLibrary, blocks]);
   const canvasTarget = session?.target, bindings = session?.cmsBindings;
-  const hasCmsLists = !!bindings?.lists.length && !bindings.detail;
-  const cmsAdapter = adapter.cmsBindings;
   const savedCmsBindings = session?.savedCmsBindings;
-  const savedCmsLists = useMemo(() => {
+  const savedCmsCollections = useMemo(() => {
     const saved: CmsPageBindingsDocument | null = savedCmsBindings ? JSON.parse(savedCmsBindings) : null;
-    return !!saved?.lists.length && !saved.detail;
+    return new Set(saved?.detail ? [] : saved?.lists.map(({ collectionId }) => collectionId));
   }, [savedCmsBindings]);
+  const canvasCmsBindings = useMemo(() => {
+    if (!bindings || bindings.detail) return undefined;
+    // 一覧用データは保存済みのコレクションに限られる。追加した一覧はデータが届くまでテンプレートを表示する。
+    const lists = bindings.lists.filter(({ collectionId }) => savedCmsCollections.has(collectionId));
+    return lists.length ? { ...bindings, lists } : undefined;
+  }, [bindings, savedCmsCollections]);
+  const hasCmsLists = canvasCmsBindings !== undefined;
   useEffect(() => {
     setCmsListSource(undefined);
-    if (!canvasTarget || !hasCmsLists || !savedCmsLists || !cmsAdapter?.readListCanvas) return;
+    if (!canvasTarget || !hasCmsLists || !cmsAdapter?.readListCanvas) return;
     const controller = new AbortController();
     void cmsAdapter.readListCanvas(canvasTarget, controller.signal).then((project) => {
-      if (!controller.signal.aborted) setCmsListSource({ target: canvasTarget, project });
+      if (!controller.signal.aborted) setCmsListSource({ target: canvasTarget, savedBindings: savedCmsBindings, project });
     }, () => {
-      if (!controller.signal.aborted) setCmsListSource({ target: canvasTarget, project: null });
+      if (!controller.signal.aborted) setCmsListSource({ target: canvasTarget, savedBindings: savedCmsBindings, project: null });
     });
     return () => controller.abort();
-  }, [canvasTarget, cmsAdapter, hasCmsLists, savedCmsLists, savedCmsBindings, loadEpoch, cmsListRetry]);
-  const projectCmsList = canvasTarget === cmsListSource?.target ? cmsListSource?.project : undefined;
+  }, [canvasTarget, cmsAdapter, hasCmsLists, savedCmsBindings, loadEpoch, cmsListRetry]);
+  const projectCmsList = cmsListSource?.target === canvasTarget && cmsListSource?.savedBindings === savedCmsBindings ? cmsListSource?.project : undefined;
   const cmsCanvas = useMemo(() => {
-    if (!canvas || !bindings || !hasCmsLists || !projectCmsList || masterId || targetMode || historyMode || (preview && cmsPreview)) return undefined;
-    try { return projectCmsList(canvas.document, bindings); }
+    if (!canvas || !canvasCmsBindings || !projectCmsList || masterId || targetMode || historyMode || (preview && cmsPreview)) return undefined;
+    try { return projectCmsList(canvas.document, canvasCmsBindings); }
     catch { return undefined; }
-  }, [canvas, bindings, hasCmsLists, projectCmsList, masterId, targetMode, historyMode, preview, cmsPreview]);
-  const cmsListStatus = hasCmsLists && savedCmsLists && cmsAdapter?.readListCanvas
-    ? projectCmsList === undefined ? "loading" : projectCmsList === null || !cmsCanvas ? "error" : cmsCanvas.itemCount === 0 ? "empty" : undefined
-    : undefined;
+  }, [canvas, canvasCmsBindings, projectCmsList, masterId, targetMode, historyMode, preview, cmsPreview]);
   const projectedCanvas = cmsCanvas?.document ?? canvas?.document;
   const staticCanvas = useMemo(() => projectedCanvas ? projectItemLists(projectedCanvas) : undefined, [projectedCanvas]);
   const renderedCanvas = staticCanvas?.document, staticOrigins = staticCanvas?.origins ?? new Map(), canvasOrigins = canvas?.origins ?? noOrigins;
@@ -2792,10 +2831,38 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   }
   const textTagsForSelection = new Set(["h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "a", "li", "strong", "em", "small", "blockquote", "figcaption", "time"]);
   const textCapable = (item: PageNode) => item.type === "component" || item.type === "instance" || item.type === "element" && (textTagsForSelection.has(item.tag) || item.children.some((child) => child.type === "text" && !!child.text.trim()));
+  const cmsAvailable = !!cmsAdapter && bindings !== undefined && !!document && !contentOnly && !masterId && !targetMode && !isSiteComponent && !historyMode;
+  const cmsSelectedList = cmsAvailable && inspector === "element" && !multiSelection && !slotName && !richTextPart && node?.type === "element"
+    ? bindings?.lists.find(({ templateNodeId }) => templateNodeId === node.id) : undefined;
+  const cmsDataList = elementTab === "data" ? cmsSelectedList : undefined;
+  const cmsListStatus = cmsDataList && savedCmsCollections.has(cmsDataList.collectionId) && cmsAdapter?.readListCanvas
+    ? projectCmsList === undefined ? "loading" : !cmsCanvas ? "error" : cmsSelectedId ? undefined : "empty"
+    : undefined;
+  const cmsDetailVisible = cmsAvailable && inspector === "page" && (!!bindings?.detail || !!page?.path && page.path !== "/");
+  const cmsDetailOpen = cmsDetailVisible && cmsDetailKey === documentKey;
+  const cmsCollectionsVisible = visiblePanel === "connect" && !!cmsAdapter && !connectedAssetsVisible;
+  const cmsCatalog = useCmsCatalog(cmsAdapter, canvasTarget, cmsAvailable && !preview
+    && (cmsCollectionsVisible && leftPanelOpen || rightPanelOpen && (!!cmsDataList || cmsDetailOpen)));
+  function insertCmsList(collection: CmsCollection) {
+    const current = sessionRef.current;
+    if (!cmsAvailable || !current || current.cmsBindings === undefined || editBlocked || hasInput) return;
+    const saved = current.cmsBindings ?? { schemaVersion: 1 as const, ...current.target, lists: [] };
+    if (saved.lists.length >= 12) return;
+    const root = "cms-template-" + globalThis.crypto.randomUUID(), title = root + "-title";
+    const issue = apply({ type: "add", parentId: null, node: { type: "element", id: root, tag: "article", children: [
+      { type: "element", id: title, tag: "h2", children: [{ type: "text", text: "項目タイトル" }] }
+    ] } }, { ...saved, lists: [...saved.lists, { templateNodeId: root, collectionId: collection.id, limit: 6,
+      fields: [{ nodeId: title, fieldId: collection.titleField, target: "text" }] }] });
+    if (issue) { setNotice(issue); return; }
+    selectId(root);
+    setRightPanelOpen(true);
+    setCanvasReveal({ target: documentKey, id: root });
+  }
   const activeInspectorTabs = contentOnly
     ? inspectorTabsFor(node).filter(({ value }) => value === "text" || value === "data" || value === "image" && node?.type === "element" && node.tag !== "video")
     : multiSelection
     ? [...(selectedTargets.every(({ node: item }) => textCapable(item)) ? [{ value: "text" as const, label: "テキスト" }] : []), { value: "box" as const, label: "ボックス" }]
+    : cmsSelectedList ? itemListInspectorTabs
     : richTextNode && richTextPart ? inspectorTabsFor(richTextPartNode(richTextNode, richTextPart)) : inspectorTabsFor(node);
   const listLayoutId = node?.type === "element" && node.itemList && elementTab === "box" ? node.id : undefined;
   useLayoutEffect(() => {
@@ -2998,7 +3065,8 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
             }}
             disabled={masterId ? libraryBlocked : pageOperationalBlocked} draggable={!editBlocked && !hasInput && !targetMode}
             className={(entry) => `${layerDrop?.id === entry.id ? ` drop-${layerDrop.position}` : ""}${hiddenAt(entry.node, width) ? " is-hidden-here" : ""}`}
-            trailing={(entry) => hiddenAt(entry.node, width) ? <small className="e-layer-hidden">この幅で非表示</small> : null}
+            trailing={(entry) => hiddenAt(entry.node, width) ? <small className="e-layer-hidden">この幅で非表示</small>
+              : cmsAvailable && bindings?.lists.some(({ templateNodeId }) => templateNodeId === entry.id) ? <small className="e-layer-hidden">CMS リスト</small> : null}
             select={(id, mode = "replace", rangeIds) => {
               const primary = select(id ? pathForNodeId(document, id) : null, null, mode, rangeIds);
               if (primary) setCanvasReveal({ target: documentKey, id: primary });
@@ -3043,7 +3111,21 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
           </>}
         </section>
         <section hidden={visiblePanel !== "styles"} aria-label="共通スタイル"><div className="e-panel-head"><h2>スタイル</h2><p>共通カラーとテキストスタイル</p></div>{targetMode ? <p className="e-help">共通デザインは原文側で編集してください。</p> : document ? <SharedStyleLibrary siteDisabled={blocked || historyMode || libraryDirty || !localizationReady} editingComponent={!!masterId} adapter={adapter} pages={pages} blocks={blocks} components={libraryPresent} state={siteSettings} pageDirty={dirty || pageInputPending || manualInputPending} sitePending={sitePending} rawDocument={rawDocument!} migrate={(next, styles) => { const current = sessionRef.current; if (!current || editBlocked) return "ページを編集できません。"; try { const parsed = editDocument(current.history.present, { type: "restore", document: next }, blocks, current.locks, libraryPresent, styles); if (JSON.stringify(styles) === JSON.stringify(parseSiteStyles(siteSettings.settings ?? {}))) { replace({ ...current, operationQueue: fallbackOperations(current.operationQueue), history: commitHistory(current.history, parsed) }); setStyleMigration(null); setNotice("保存済みのサイト共通定義へ移行しました。ページの下書きを保存してください。"); return undefined; } const error = siteSettings.editStyles(styles); if (error) return error; setStyleMigration({ target: current.target, source: fingerprint(current.history.present), document: next, styles }); return undefined; } catch (error) { return message(error); } }} document={document} selection={selection} apply={applyStyle} select={select} disabled={editBlocked} breakpoints={breakpoints} breakpoint={tier} paintStyle={(property, value) => selection ? writeStyle(selection, { [property]: value }) : "要素を選択してください。"} preview={previewOperation} pending={pending} fieldKey={`${fieldEpoch}-library`} nodeLabel={(node) => label(node, blocks, names)} /> : <p className="e-help">ページを読み込むと、共通カラーとテキストスタイルを編集できます。</p>}</section>
-        {(assetPanelVisible || assetPanelMounted) && <section hidden={!assetPanelVisible} aria-label={assetPanelLabel}>{assets && session ? <AssetLibraryPanel key={session.target.siteId} adapter={assets} siteId={session.target.siteId} providerEpoch={assetProviderEpoch} active={assetPanelVisible} mode={picker || localizationAssetUnit ? "pick" : "library"} panelLabel={assetPanelLabel} pickKind={picker?.purpose === "video" || picker?.purpose === "replace" && picker.kind === "video" ? "video" : "image"} {...(picker || localizationAssetUnit || !assetPanelKind ? {} : { providerKind: assetPanelKind })} pickTitle={localizationAssetUnit === "page.meta.ogImage.src" ? "ソーシャルカバーを選ぶ" : localizationAssetUnit ? "コンポーネント・訳文の画像を選ぶ" : picker?.purpose === "video" ? "動画を選ぶ" : picker?.purpose === "background" ? "背景画像を選ぶ" : picker?.purpose === "replace" ? `置き換える${picker.kind === "video" ? "動画" : "画像"}を選ぶ` : picker?.purpose === "ogImage" || picker?.purpose === "siteOgImage" ? "ソーシャルカバーを選ぶ" : picker?.purpose === "favicon" ? "ファビコンを選ぶ" : "画像を選ぶ"} localUsage={localUsage}
+        {visiblePanel === "connect" && cmsAdapter && <section aria-label="接続">
+          <div className="e-panel-head"><h2>接続</h2></div>
+          <InspectorTabs tabs={[{ value: "collections", label: "CMS" }, ...(hasAssetConnections ? [{ value: "assets" as const, label: "CMS 素材" }] : [])]}
+            active={connectionTab} onChange={setConnectionTab} idPrefix="e-connect" label="接続の種類" />
+          {cmsCollectionsVisible && <div className="e-inspector-content" role="tabpanel" id="e-connect-panel" aria-labelledby="e-connect-tab-collections">
+            {cmsAvailable ? <CmsCatalogContent state={cmsCatalog}>{({ schema }) => schema.collections.length === 0
+              ? <p className="e-help">追加できるCMSコレクションはありません。</p>
+              : <><p className="e-help">{(bindings?.lists.length ?? 0) >= 12 ? "このページにはCMSリストを12件まで追加できます。" : "コレクションを選んでCMSリストを追加"}</p>
+                <div className="e-cms-collections">{schema.collections.map((collection) => <button key={collection.id} type="button"
+                  disabled={editBlocked || hasInput || (bindings?.lists.length ?? 0) >= 12} onClick={() => insertCmsList(collection)}>{collection.label}</button>)}</div></>}
+            </CmsCatalogContent> : <p className="e-help">原文のページを開くとCMSリストを追加できます。</p>}
+          </div>}
+        </section>}
+        {(assetPanelVisible || assetPanelMounted) && <section hidden={!assetPanelVisible} aria-label={assetPanelLabel}
+          {...(connectedAssetsVisible && cmsAdapter ? { id: "e-connect-panel", role: "tabpanel", "aria-labelledby": "e-connect-tab-assets" } : {})}>{assets && session ? <AssetLibraryPanel key={session.target.siteId} adapter={assets} siteId={session.target.siteId} providerEpoch={assetProviderEpoch} active={assetPanelVisible} mode={picker || localizationAssetUnit ? "pick" : "library"} panelLabel={assetPanelLabel} pickKind={picker?.purpose === "video" || picker?.purpose === "replace" && picker.kind === "video" ? "video" : "image"} {...(picker || localizationAssetUnit || !assetPanelKind ? {} : { providerKind: assetPanelKind })} pickTitle={localizationAssetUnit === "page.meta.ogImage.src" ? "ソーシャルカバーを選ぶ" : localizationAssetUnit ? "コンポーネント・訳文の画像を選ぶ" : picker?.purpose === "video" ? "動画を選ぶ" : picker?.purpose === "background" ? "背景画像を選ぶ" : picker?.purpose === "replace" ? `置き換える${picker.kind === "video" ? "動画" : "画像"}を選ぶ` : picker?.purpose === "ogImage" || picker?.purpose === "siteOgImage" ? "ソーシャルカバーを選ぶ" : picker?.purpose === "favicon" ? "ファビコンを選ぶ" : "画像を選ぶ"} localUsage={localUsage}
           actions={{ replace: !localizationAssetUnit && !cmsImage && !rowPhoto && node?.type === "element" && node.tag === "img", background: !contentOnly && !slotName && !localizationAssetUnit && !rowBackground && !targetMode && (node?.type === "component" || node?.type === "instance" || node?.type === "element" && !["img", "source", "video", "br", "hr"].includes(node.tag) && !node.icon && !node.embed), insert: !contentOnly && !localizationAssetUnit && !targetMode && !!document }}
           disabledReason={editBlocked ? "処理が完了してから配置してください。" : hasInput ? "入力を確定するか取り消してから配置してください。" : undefined} onApply={(asset, action) => localizationAssetUnit ? applyLocalizationAsset(asset) : applyAsset(asset, action)} onClose={() => { setPicker(null); setLocalizationAssetUnit(null); }} onReplaceUsages={(asset) => setPicker({ purpose: "replace", from: { provider: asset.provider, id: asset.id }, kind: asset.kind === "video" ? "video" : "image" })} />
           : assetPanelVisible ? <><div className="e-panel-head"><h2>アセット</h2><p>画像の選択と差し替え</p></div><p className="e-help">現在は画像を追加し、右側の「画像 URL」で指定できます。</p><button type="button" onClick={() => add("img")} disabled={!document || editBlocked || hasInput}>画像を追加</button></> : null}</section>}
@@ -3120,26 +3202,6 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
           </select></label>)}
         <PanelToggle side="right" open onClick={() => setRightPanelOpen(false)} />
       </div>
-      {/* CMS は、CMS を使っているページ（テンプレート・一覧）でだけ常に出す。使っていないページでは「ページ」を開いたときだけ出し、開いた後は残す。 */}
-      {!contentOnly && adapter.cmsBindings && session?.cmsBindings !== undefined && document && !masterId && !targetMode && !isSiteComponent && !historyMode
-        && (session.cmsBindings !== null || inspector === "page" || cmsPanelKey === documentKey) &&
-        <CmsBindingsPanel key={documentKey} onOpen={() => setCmsPanelKey(documentKey)} adapter={adapter.cmsBindings} target={session.target} document={document} version={session.version}
-          saved={session.cmsBindings} {...(page?.path === undefined ? {} : { path: page.path })}
-          {...(cmsListStatus ? { listStatus: cmsListStatus, retryList: () => setCmsListRetry((value) => value + 1) } : {})}
-          {...(node?.type === "element" ? { selectedNode: node.id } : {})} disabled={editBlocked || hasInput}
-          insertTemplate={() => {
-            const id = "cms-template-" + globalThis.crypto.randomUUID(), title = id + "-title";
-            const issue = apply({ type: "add", parentId: null, node: { type: "element", id, tag: "article", children: [
-              { type: "element", id: title, tag: "h2", children: [{ type: "text", text: "項目タイトル" }] }
-            ] } });
-            if (issue) { setNotice(issue); return undefined; }
-            return { root: id, title };
-          }}
-          apply={(cmsBindings) => {
-            const current = sessionRef.current;
-            if (current && current.cmsBindings !== undefined) replace({ ...current, cmsBindings });
-          }}
-          show={(document) => { setCmsPreview(document); setPreview(true); }} />}
       {!contentOnly && templateList && <div className="e-item-list-context">
         <span role="status"><strong>共通デザイン</strong><small>このリストの全カードに反映</small></span>
         <div className="e-item-list-context-actions">
@@ -3166,7 +3228,20 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
       {inspector === "page" && masterComponent && <ComponentSettings component={masterComponent} usage={usageSummary?.get(masterComponent.id)} usageLoading={usage === undefined} field={input} disabled={libraryBlocked || hasInput}
         rename={(name) => updateLibrary((library) => renameComponent(library, masterComponent.id, name, blocks))} setKind={(kind) => reportProblem(updateLibrary((library) => setComponentKind(library, masterComponent.id, kind, blocks)))}
         unpublish={(name) => reportProblem(updateLibrary((library) => setComponentProp(library, masterComponent.id, name, undefined, blocks)))} back={leaveComponent} />}
-      {inspector === "element" && !multiSelection && (!contentOnly || activeInspectorTabs.some(({ value }) => value === elementTab)) && <section className="e-inspector-content" id="e-inspector-panel" role="tabpanel" aria-labelledby={`e-inspector-tab-${elementTab}`} aria-label={`${activeInspectorTabs.find(({ value }) => value === elementTab)?.label ?? "要素"}設定`}>{slotName && node?.type === "component" && selection && document ? <BlockSlotInspector key={`${pathKey}-slot-${slotName}`} document={document} node={node} path={selection} slot={slotName} blocks={blocks}
+      {cmsAvailable && cmsAdapter && session && document && bindings !== undefined && <CmsBindingsPanel key={documentKey}
+        adapter={cmsAdapter} target={session.target} document={document} version={session.version} saved={bindings} state={cmsCatalog}
+        scope={cmsDataList ? { type: "list", id: cmsDataList.templateNodeId } : cmsDetailVisible ? { type: "detail" } : undefined}
+        {...(page?.path === undefined ? {} : { path: page.path })} disabled={editBlocked || hasInput}
+        listStatus={cmsListStatus}
+        retryList={() => setCmsListRetry((value) => value + 1)}
+        detailOpen={cmsDetailOpen} toggleDetail={(open) => setCmsDetailKey(open ? documentKey : "")}
+        apply={(cmsBindings) => {
+          const current = sessionRef.current;
+          if (current && current.cmsBindings !== undefined) replace({ ...current, cmsBindings });
+          if (cmsDataList && !cmsBindings?.lists.some(({ templateNodeId }) => templateNodeId === cmsDataList.templateNodeId)) setElementTab("box");
+        }}
+        show={(projected) => { setCmsPreview(projected); setPreview(true); }} />}
+      {inspector === "element" && !multiSelection && !cmsDataList && (!contentOnly || activeInspectorTabs.some(({ value }) => value === elementTab)) && <section className="e-inspector-content" id="e-inspector-panel" role="tabpanel" aria-labelledby={`e-inspector-tab-${elementTab}`} aria-label={`${activeInspectorTabs.find(({ value }) => value === elementTab)?.label ?? "要素"}設定`}>{slotName && node?.type === "component" && selection && document ? <BlockSlotInspector key={`${pathKey}-slot-${slotName}`} document={document} node={node} path={selection} slot={slotName} blocks={blocks}
         saved={masterId ? savedMaster : session?.saved} back={() => chooseSlot(null)} apply={apply} preview={previewOperation} reason={reason} notify={setNotice} input={input}
         style={{ tiers, tier, width, setWidth, pending, fieldKey: `${pathKey}-slot-${slotName}`, disabled: editBlocked, tab: elementTab }} />
         : richTextNode && richTextPart && selection && document ? <RichTextPartInspector key={`${pathKey}-rich-${richTextPart}`} document={document} node={richTextNode} path={selection} part={richTextPart} blocks={blocks}
