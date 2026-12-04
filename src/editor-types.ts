@@ -332,7 +332,7 @@ export type EditorBlockRegistry = Readonly<Record<string, BlockDefinition & {
   settings?: ComponentType<EditorBlockSettingsProps>;
   /** componentの既定「設定」タブをホスト固有の名前にする。 */
   settingsLabel?: string;
-  /** このslotをキャンバスで選んだ場合も、通常のslot見た目ではなくsettingsを直接開く。 */
+  /** ブロック本体を選んだときの既定の領域。この領域を直接選んだ場合も settings が開く。汎用の表示領域リストからは除外する。 */
   settingsSlot?: string;
 }>>;
 /** 従来のホスト指定用。サイト単位の保存には EditorBreakpointSettings を使う。 */
