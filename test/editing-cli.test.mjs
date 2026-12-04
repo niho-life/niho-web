@@ -992,6 +992,22 @@ test("niho-edit registers a Studio page embed with a JSON input file", async () 
   assert.match(nonStudio.stdout, /invalid_arguments/u);
 });
 
+test("niho-edit changes the accent of a registered Studio page embed", async () => {
+  const refId = `emb_${"a".repeat(32)}`, nextRefId = `emb_${"b".repeat(32)}`;
+  const args = ["--studio", "page-embed-register", pageId, "--locale", locale, "--json", "-"];
+  const expectedUrl = `${origin}/api/edit/v2/sites/${siteId}/operations/pages.embed-register/${pageId}`;
+  for (const accent of ["476c41", null]) {
+    const input = { refId, accent };
+    const response = await run(args, { studio: true, expectedMethod: "POST", expectedUrl,
+      expectedBody: { ...input, locale }, stdin: JSON.stringify(input), status: 201, result: { refId: nextRefId } });
+    assert.equal(response.exitCode, 0, response.stderr);
+    assert.deepEqual(JSON.parse(response.stdout).result, { refId: nextRefId });
+  }
+  const invalid = await run(args, { studio: true, stdin: JSON.stringify({ refId, accent: "#476c41" }) });
+  assert.equal(invalid.exitCode, 1);
+  assert.match(invalid.stdout, /invalid_embed_input/u);
+});
+
 test("niho-edit reads and edits site styles through the shared operations", async (t) => {
   const operations = EDITING_OPERATIONS.filter(({ id }) => id.startsWith("site.styles."));
   const discovery = { apiVersion: "v1", siteId, operations };

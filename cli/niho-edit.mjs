@@ -1123,13 +1123,17 @@ async function main() {
       ? !IDENTIFIER.test(pageId ?? "") || !LOCALE.test(values.locale ?? "")
       : pageId !== undefined)) throw new CliError("invalid_arguments");
     const input = reading ? undefined : await inputPageManagementJson(values.json, MAX_PAGE_CHANGE_BYTES);
-    if (embedding && (Object.keys(input).length !== 1 || typeof input.src !== "string" || !input.src || input.src.length > 8192)) {
-      throw new CliError("invalid_embed_input");
+    if (embedding) {
+      const keys = Object.keys(input).sort().join(",");
+      const hasSource = (keys === "src" || keys === "accent,src") && typeof input.src === "string" && !!input.src && input.src.length <= 8192;
+      const hasReference = keys === "accent,refId" && typeof input.refId === "string" && MANAGED_EMBED_REF.test(input.refId);
+      if (!(hasSource || hasReference) || Object.hasOwn(input, "accent") && input.accent !== null &&
+        (typeof input.accent !== "string" || !/^[a-f0-9]{6}$/iu.test(input.accent))) throw new CliError("invalid_embed_input");
     }
     const operation = embedding ? "pages.embed-register" : reading ? "site.public.read" : "site.public.save";
     const path = embedding ? `${operation}/${encodeURIComponent(pageId)}` : operation;
     const { status, ok, payload } = await studioOperation(reading ? "GET" : embedding ? "POST" : "PUT", path,
-      input && (embedding ? { src: input.src, locale: values.locale } : input), MAX_PAGE_CHANGE_BYTES);
+      input && (embedding ? { ...input, locale: values.locale } : input), MAX_PAGE_CHANGE_BYTES);
     if (!ok) { emit(payload, status, 1, operation); return; }
     if (embedding) {
       if (status !== 201 || typeof payload.refId !== "string" || !MANAGED_EMBED_REF.test(payload.refId)) throw new CliError("invalid_response", status);

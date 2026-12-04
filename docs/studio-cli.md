@@ -87,7 +87,11 @@ niho-edit --studio --origin https://studio.example --site demo-site page-embed-r
 
 配信設定は GUI と同じ owner 権限を使います。機械認証には `site.settings.read` / `site.settings.write` の grant が必要です。対応する HTTP 操作は GET `/api/edit/v2/sites/{siteId}/operations/site.public.read` と PUT `/api/edit/v2/sites/{siteId}/operations/site.public.save` です。
 
-`embed.json` の `src` に対象ページ用に NIHO で発行した埋め込み URL を指定します。出力の `result.refId` をページの `ManagedEmbed` ブロックに設定して、`apply` または `save` で保存します。埋め込み先の origin はサイト設定で許可してください。HTTP 操作は POST `/api/edit/v2/sites/{siteId}/operations/pages.embed-register/{pageId}` で、入力は `{ locale, src }` です。GUI と同じ編集権限を使い、機械認証には `pages.edit` の grant が必要です。
+`embed.json` に `{ "src": "NIHOで発行した埋め込みURL" }` を渡して接続します。既存フォームのボタン色を変える場合は `{ "refId": "現在の参照ID", "accent": "476C41" }` を渡します。`accent` は6桁の16進数か、NIHO 側の既定色に戻す `null` です。接続と色を同時に指定するときは `src` と `accent` を渡します。出力の `result.refId` をページの `ManagedEmbed` ブロックに設定して、`apply` または `save` で下書きに保存します。
+
+背景と初期高さは `prop` 操作の `background`（`white` / `transparent`）と `initialHeight`（240〜1600 px）で編集します。幅と角丸は `slotStyle` 操作で、`frame` の `width` と `borderRadius` を対象のブレークポイントに設定します。
+
+接続先の origin はサイト設定で許可してください。HTTP 操作は POST `/api/edit/v2/sites/{siteId}/operations/pages.embed-register/{pageId}` で、入力に `locale` を付けます。GUI と同じ編集権限を使い、機械認証には `pages.edit` の grant が必要です。
 
 ## ライブプレビューの共有リンク
 

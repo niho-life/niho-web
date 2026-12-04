@@ -29,8 +29,8 @@ import { PageReleaseSetDialog } from "./editor-release-set.js";
 import { ConflictDialog, HistoryBar, HistoryDialogs, LibraryRecoveryBanner, RecoveryBanner, RecoveryCompareDialog, ReleaseAffected, SaveStatus, VersionPanel, autosaveDelay, classifySaveError, formatDateTime, isOffline, saveProblemNotice, saveStatus, targetKeyOf, useAutosave, useLibraryRecovery, useOnline, useRecovery, useVersionHistory, type LatestSnapshot, type RecoveryOffer, type SaveProblem } from "./editor-history.js";
 import { isDirectlyEditable, readEditableChildren } from "./editor-rich-text.js";
 import { isSafePublicLink } from "./validation-utils.js";
-import type { ComponentUsageEntry, EditorBlockRegistry, EditorCanvasPreviewProps, EditorCmsListCanvas, EditorLocaleReleasePlan, EditorLocaleReleaseState, EditorLock, EditorPage, EditorPageChange, EditorReleasePlan, EditorReleaseRequest, EditorSite, EditorTarget, EnglishPublication, PageEditorProps } from "./editor-types.js";
-import type { AssetReference, ComponentKind, ComponentLibrary, ComponentNode, ElementNode, IconName, InstanceNode, ItemListValue, PageDocument, PageNode, RichTextStylePart, SitePresentation, StyleDeclarations } from "./types.js";
+import type { ComponentUsageEntry, EditorBlockEdit, EditorBlockRegistry, EditorCanvasPreviewProps, EditorCmsListCanvas, EditorLocaleReleasePlan, EditorLocaleReleaseState, EditorLock, EditorPage, EditorPageChange, EditorReleasePlan, EditorReleaseRequest, EditorSite, EditorTarget, EnglishPublication, PageEditorProps } from "./editor-types.js";
+import type { AssetReference, ComponentKind, ComponentLibrary, ComponentNode, ElementNode, IconName, InstanceNode, ItemListValue, PageDocument, PageNode, RichTextStylePart, SitePresentation, StyleDeclarations, StyleProperty, StyleValue } from "./types.js";
 import { RichTextPartInspector, RichTextPartList, richTextEditable, richTextPartNode, richTextTargetIds } from "./rich-text-style-panel.js";
 import { AssetLibraryPanel, BackgroundImageField, ImageSourceField, VideoSourceField, assetPlacement, socialImageProblem, useLocalAssetUsage, useResolvedAssets, type AssetAction, type AssetPicker } from "./editor-assets.js";
 import { assetEditorCss, canvasAssetCss } from "./editor-assets-style.js";
@@ -41,7 +41,7 @@ import { initializeSitePresentation, samePresentationRuntimeDocument } from "./p
 import { componentIssues, componentUsage, parseComponentLibrary, type ResolvedOrigin } from "./components.js";
 import { bumpChangedComponentVersions, componentCreationLock, componentDocument, createComponentFromNode, duplicateComponent, removeComponent, renameComponent, setComponentKind, setComponentProp, withComponentDocument } from "./component-model.js";
 import { ComponentBanner, ComponentDialogBody, ComponentPanel, ComponentSettings, CreateComponentSection, InstanceInspector, LibraryReloadDialogBody, MasterPropFields, SiteComponentBanner, SiteComponentSettings, componentDialogTitle, type ComponentDialogState, type InputRenderer } from "./component-panel.js";
-import { BlockSlotInspector, BlockSlotList, applyToSlot, declaredSlot, previewRegistry, slotFromTarget } from "./block-slot-panel.js";
+import { BlockSlotInspector, BlockSlotList, applyToSlot, declaredSlot, previewRegistry, slotFromTarget, slotOperations } from "./block-slot-panel.js";
 import { parseBlankEmbedRegistry } from "./embeds.js";
 import { eligibleFormCompletionPages } from "./form-completion.js";
 import {
@@ -1220,6 +1220,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     if (selected?.type !== "component") return defaultElementTab(path, source);
     const declared = declaredSlot(blocks[selected.block], slot);
     if (!declared) return defaultElementTab(path, source);
+    if (blocks[selected.block]?.settingsSlot === slot) return "settings";
     const textProperties = ["color", "fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing", "textAlign", "fontStyle", "textDecorationLine"];
     return declared.text || declared.style?.some((property) => textProperties.includes(property)) ? "text" : declared.style?.length ? "box" : "settings";
   }
@@ -2087,6 +2088,35 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     if (!error) reportSpread(spread);
     return error;
   };
+  /** trusted block UIからのpath無し編集を、選択中の同じnodeだけへ1履歴で適用する。 */
+  const applyBlockEdits = (nodeId: string, edits: readonly EditorBlockEdit[]): string | undefined => {
+    const source = currentDocument();
+    if (!source || !selection || !document || !sameTarget(source, document) || editBlocked) return "処理が完了してから編集してください。";
+    const selected = nodeAt(source, selection);
+    if (selected.type !== "component" || selected.id !== nodeId) return "編集対象が変わりました。埋め込み枠を選び直してください。";
+    const operations: EditorOperation[] = [];
+    for (const edit of edits) {
+      if (edit.type === "prop") { operations.push({ type: "prop", path: selection, name: edit.name, value: edit.value }); continue; }
+      const declared = declaredSlot(blocks[selected.block], edit.slot);
+      if (!declared) return "表示領域が見つかりません。";
+      const pseudo: ComponentNode = { ...selected, style: selected.slots?.[edit.slot] ?? {} };
+      const planned = styleWriteOperations(document, pseudo, selection, tiers, tier, edit.values).operations;
+      for (const operation of planned) {
+        const converted = slotOperations(document, selection, edit.slot, blocks, operation);
+        if (typeof converted === "string") return converted;
+        operations.push(...converted);
+      }
+    }
+    return operations.length ? apply(operations) : undefined;
+  };
+  const blockSlotStyle = (block: ComponentNode, slot: string): Readonly<Partial<Record<StyleProperty, StyleValue>>> => {
+    const declarations = nodeDeclarationsAt({ ...block, style: block.slots?.[slot] ?? {} }, shownTier.start), result: Partial<Record<StyleProperty, StyleValue>> = {};
+    for (const [property, value] of Object.entries(declarations) as [StyleProperty, StyleValue][]) {
+      const resolved = typeof value === "object" && "token" in value ? document?.tokens[value.token]?.value : value;
+      if (resolved !== undefined) result[property] = resolved;
+    }
+    return result;
+  };
   // 背景画像も同じ規則で書く。素材以外の値を残す必要がある段は background 操作で表せないので、広い段にも効かせて知らせる。
   const writeBackground = (path: NodePath, asset: AssetReference | undefined): string | undefined => {
     const target = styledTarget(path);
@@ -2792,11 +2822,13 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   }
   const textTagsForSelection = new Set(["h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "a", "li", "strong", "em", "small", "blockquote", "figcaption", "time"]);
   const textCapable = (item: PageNode) => item.type === "component" || item.type === "instance" || item.type === "element" && (textTagsForSelection.has(item.tag) || item.children.some((child) => child.type === "text" && !!child.text.trim()));
+  const tabsForSelectedNode = inspectorTabsFor(node).map((tab) => tab.value === "settings" && node?.type === "component" && blocks[node.block]?.settingsLabel
+    ? { ...tab, label: blocks[node.block]!.settingsLabel! } : tab);
   const activeInspectorTabs = contentOnly
-    ? inspectorTabsFor(node).filter(({ value }) => value === "text" || value === "data" || value === "image" && node?.type === "element" && node.tag !== "video")
+    ? tabsForSelectedNode.filter(({ value }) => value === "text" || value === "data" || value === "image" && node?.type === "element" && node.tag !== "video")
     : multiSelection
     ? [...(selectedTargets.every(({ node: item }) => textCapable(item)) ? [{ value: "text" as const, label: "テキスト" }] : []), { value: "box" as const, label: "ボックス" }]
-    : richTextNode && richTextPart ? inspectorTabsFor(richTextPartNode(richTextNode, richTextPart)) : inspectorTabsFor(node);
+    : richTextNode && richTextPart ? inspectorTabsFor(richTextPartNode(richTextNode, richTextPart)) : tabsForSelectedNode;
   const listLayoutId = node?.type === "element" && node.itemList && elementTab === "box" ? node.id : undefined;
   useLayoutEffect(() => {
     if (!listLayoutId || itemListLayoutFocus.current !== listLayoutId) return;
@@ -3166,7 +3198,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
       {inspector === "page" && masterComponent && <ComponentSettings component={masterComponent} usage={usageSummary?.get(masterComponent.id)} usageLoading={usage === undefined} field={input} disabled={libraryBlocked || hasInput}
         rename={(name) => updateLibrary((library) => renameComponent(library, masterComponent.id, name, blocks))} setKind={(kind) => reportProblem(updateLibrary((library) => setComponentKind(library, masterComponent.id, kind, blocks)))}
         unpublish={(name) => reportProblem(updateLibrary((library) => setComponentProp(library, masterComponent.id, name, undefined, blocks)))} back={leaveComponent} />}
-      {inspector === "element" && !multiSelection && (!contentOnly || activeInspectorTabs.some(({ value }) => value === elementTab)) && <section className="e-inspector-content" id="e-inspector-panel" role="tabpanel" aria-labelledby={`e-inspector-tab-${elementTab}`} aria-label={`${activeInspectorTabs.find(({ value }) => value === elementTab)?.label ?? "要素"}設定`}>{slotName && node?.type === "component" && selection && document ? <BlockSlotInspector key={`${pathKey}-slot-${slotName}`} document={document} node={node} path={selection} slot={slotName} blocks={blocks}
+      {inspector === "element" && !multiSelection && (!contentOnly || activeInspectorTabs.some(({ value }) => value === elementTab)) && <section className="e-inspector-content" id="e-inspector-panel" role="tabpanel" aria-labelledby={`e-inspector-tab-${elementTab}`} aria-label={`${activeInspectorTabs.find(({ value }) => value === elementTab)?.label ?? "要素"}設定`}>{slotName && node?.type === "component" && selection && document && !(elementTab === "settings" && blocks[node.block]?.settingsSlot === slotName) ? <BlockSlotInspector key={`${pathKey}-slot-${slotName}`} document={document} node={node} path={selection} slot={slotName} blocks={blocks}
         saved={masterId ? savedMaster : session?.saved} back={() => chooseSlot(null)} apply={apply} preview={previewOperation} reason={reason} notify={setNotice} input={input}
         style={{ tiers, tier, width, setWidth, pending, fieldKey: `${pathKey}-slot-${slotName}`, disabled: editBlocked, tab: elementTab }} />
         : richTextNode && richTextPart && selection && document ? <RichTextPartInspector key={`${pathKey}-rich-${richTextPart}`} document={document} node={richTextNode} path={selection} part={richTextPart} blocks={blocks}
@@ -3268,7 +3300,9 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
         if (rule.type === "boolean") return <label className="e-check" key={`${pathKey}-prop-${name}`}><input type="checkbox" checked={value === true} disabled={editBlocked || !!locked || !!localizedLock} onChange={(event) => { const error = apply({ type: "prop", path: selection, name, value: event.target.checked }); if (error) setNotice(error); }} />{name}{(locked || localizedLock) && <small className="e-help">{locked ? `ロック: ${locked}` : localizedLock}</small>}</label>;
         if (rule.type === "enum") return <label className="e-field" key={`${pathKey}-prop-${name}`}><span>{name}</span><select aria-label={name} value={String(value ?? "")} disabled={editBlocked || !!locked || !!localizedLock} onChange={(event) => { const error = apply({ type: "prop", path: selection, name, value: event.target.value || undefined }); if (error) setNotice(error); }}><option value="">{rule.required ? "選択してください" : "未指定"}</option>{rule.values.map((option) => <option key={option}>{option}</option>)}</select>{(locked || localizedLock) && <small className="e-help">{locked ? `ロック: ${locked}` : localizedLock}</small>}</label>;
         return field(name, String(value ?? ""), (input) => ({ type: "prop", path: selection, name, value: input === "" && !rule.required ? undefined : rule.type === "number" ? Number(input) : input }), `prop.${name}`, { reason: locked });
-      })}{blocks[node.block]!.settings && session && (() => { const CustomSettings = blocks[node.block]!.settings!; return <CustomSettings node={node} target={session.target} {...(page?.path ? { pagePath: page.path } : {})} disabled={editBlocked} notify={setNotice} setProp={(name, value) => { const error = apply({ type: "prop", path: selection, name, value }); if (error) setNotice(error); }} />; })()}<BlockSlotList slots={blocks[node.block]!.slots} choose={chooseSlot} disabled={editBlocked} focus={slotBack} /></>}
+      })}{blocks[node.block]!.settings && session && (() => { const CustomSettings = blocks[node.block]!.settings!; return <CustomSettings node={node} target={session.target} {...(page?.path ? { pagePath: page.path } : {})} disabled={editBlocked} notify={setNotice}
+        apply={(edits) => applyBlockEdits(node.id, edits)} slotStyle={(slot) => blockSlotStyle(node, slot)}
+        setProp={(name, value) => { const error = applyBlockEdits(node.id, [{ type: "prop", name, value }]); if (error) setNotice(error); }} />; })()}<BlockSlotList slots={blocks[node.block]!.slots} choose={chooseSlot} disabled={editBlocked} focus={slotBack} /></>}
       {elementTab === "settings" && node?.type === "instance" && selection && libraryPresent && <InstanceInspector instance={node} definition={libraryPresent.components.find((component) => component.id === node.component)} usage={usageText(usageSummary?.get(node.component), usage === undefined)}
         staleProps={staleProps} field={input} disabled={editBlocked || hasInput || targetMode}
         edit={() => openComponent(node.component)} detach={() => setComponentDialog({ type: "detach", path: selection })} setValue={(name, value) => apply({ type: "instanceProp", path: selection, name, value })}
