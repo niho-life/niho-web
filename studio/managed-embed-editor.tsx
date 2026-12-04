@@ -179,9 +179,22 @@ function EmbedConnection(props: EditorBlockSettingsProps & { base: string; onCon
 }
 
 function ManagedEmbedCanvas({ refId, background, initialHeight }: Record<string, PublicPropValue>) {
-  const context = useContext(ManagedEmbedSamplesContext), sample = typeof refId === "string" ? context?.samples.get(refId) : undefined, height = Number(initialHeight);
-  if (!sample || !context) return <div data-nw-slot="frame" style={{ minHeight: height }} role="status">{refId ? "NIHO フォーム（公開先で表示）" : "NIHO の埋め込み URL を設定してください。"}</div>;
-  return <div data-nw-slot="frame" style={{ overflow: "hidden" }}><Sample kind={sample.kind} locale={context.locale} background={background === "transparent" ? "transparent" : "white"} height={height} {...(sample.accent ? { accent: sample.accent } : {})} /></div>;
+  const context = useContext(ManagedEmbedSamplesContext);
+  const sample = typeof refId === "string" ? context?.samples.get(refId) : undefined;
+  const height = Number(initialHeight);
+  return <div data-nw-slot="frame" style={{
+    minHeight: height, overflow: "hidden", background: uiColor.surface2,
+    outline: `1px solid ${uiColor.borderStrong}`, outlineOffset: -1
+  }}>
+    {/* 見本の中身は絶対配置。iframe の既定幅を通常フローに置き、幅が未指定でも横並びの中で枠を確保する。 */}
+    <div aria-hidden="true" style={{ width: 300, maxWidth: "100%" }} />
+    {sample && context
+      ? <Sample kind={sample.kind} locale={context.locale} background={background === "transparent" ? "transparent" : "white"}
+        height={height} {...(sample.accent ? { accent: sample.accent } : {})} />
+      : <div role="status" style={{ padding: 12, color: uiColor.text }}>
+        {refId ? "NIHO フォーム（公開先で表示）" : "NIHO の埋め込み URL を設定してください。"}
+      </div>}
+  </div>;
 }
 
 export function managedEditorBlocks(base: string, onConnection: OnEmbedConnection): EditorBlockRegistry {
