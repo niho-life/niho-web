@@ -14,7 +14,8 @@ import { cmsCollection, cmsId, cmsItemKey, parseCmsValues } from "../src/cms-v2-
 import { cmsPageBindingProblems, parseCmsPageBindings } from "../src/cms-page-bindings.js";
 import { readPageSource, type PageSourceRow } from "./managed-page-source.js";
 import { readManagedSiteStyles } from "./managed-site-styles.js";
-import { collectionPublicPath, parseCollectionValues, type CollectionItem, type CollectionValues } from "../src/collection-model.js";
+import { assetKey, type AssetReference } from "../src/assets.js";
+import { collectionPublicPath, isDisplayableImageUrl, parseCollectionValues, type CollectionItem, type CollectionValues } from "../src/collection-model.js";
 import { DocumentValidationError, keys, record } from "../src/validation-utils.js";
 import { OPERATION_KEY_HEADER, UUID_V4 } from "../src/studio-cli-auth.js";
 import { MANAGED_CMS_EXTRA_OPERATIONS } from "../src/managed-cms-operations.js";
@@ -225,7 +226,7 @@ async function editorContext(store: CmsStore, site: Site) {
 }
 
 type EditorContext = Awaited<ReturnType<typeof editorContext>>;
-function workspaceItem(site: Site, item: CmsItemRevision, meta: ItemMeta, context: EditorContext): CollectionItem {
+function workspaceItem(site: Site, item: CmsItemRevision, meta: ItemMeta, context: EditorContext, imageUrl: string | null = null): CollectionItem {
   const collection = cmsCollection(site.state.schema, item.collectionId);
   const current = context.current;
   const selected = current?.items.find((pin) => cmsItemKey(pin) === cmsItemKey(item));
@@ -235,7 +236,7 @@ function workspaceItem(site: Site, item: CmsItemRevision, meta: ItemMeta, contex
   const entry = cmsWorkspaceItem(site.state.schema, item, {
     draftRevision: item.revision, publishedRevision: selected?.revision ?? null, publishedAt: selected ? selected.contentModifiedAt ?? context.publishedAt : null,
     deliveryState: { state: "idle" }, schedule: null, tombstone: null
-  }, { subtitle: typeof subtitle === "string" && subtitle ? subtitle : null, imageUrl: null,
+  }, { subtitle: typeof subtitle === "string" && subtitle ? subtitle : null, imageUrl,
     path: collectionPublicPath(collection, item.values),
     updatedAt: meta.updatedAt, updatedBy: null, order: null })!;
   if (entry.status === "changed" && selected && current?.schema.schemaRevision === site.state.schema.schemaRevision
@@ -243,6 +244,34 @@ function workspaceItem(site: Site, item: CmsItemRevision, meta: ItemMeta, contex
     return { ...entry, status: "published" };
   }
   return entry;
+}
+
+/** Resolve the configured draft covers in one batch, using the same site assets as the item editor. */
+async function workspaceCoverUrls(store: CmsStore, siteId: string, imageField: string | null, items: readonly CmsItemRevision[]) {
+  const urls = new Map<string, string>();
+  if (imageField === null) return urls;
+  const references = new Map<string, AssetReference>();
+  const itemAssets = new Map<string, string>();
+  for (const { itemId, values } of items) {
+    const image = values[imageField];
+    if (isDisplayableImageUrl(image)) urls.set(itemId, image);
+    else if (image && typeof image === "object" && "provider" in image) {
+      const key = assetKey(image);
+      references.set(key, image);
+      itemAssets.set(itemId, key);
+    }
+  }
+  if (!references.size) return urls;
+  try {
+    const resolved = await store.resolveMigratedAssets(siteId, [...references.values()]);
+    for (const [itemId, key] of itemAssets) {
+      const url = resolved[key]?.src;
+      if (isDisplayableImageUrl(url)) urls.set(itemId, url);
+    }
+  } catch {
+    console.error("NIHO Studio CMS cover lookup failed");
+  }
+  return urls;
 }
 
 async function saveDraft(store: CmsStore, mutation: Mutation, input: {
@@ -257,9 +286,12 @@ async function saveDraft(store: CmsStore, mutation: Mutation, input: {
   const meta: ItemMeta = { collectionId: item.collectionId, itemId: item.itemId, revision: item.revision, updatedAt: dateNow(), removedAt: null };
   const state = { ...site.state, items: { ...site.state.items, [cmsItemKey(meta)]: meta }, retainedBytes: site.state.retainedBytes + blobSize(item) };
   if (Object.keys(state.items).length > MAX_ITEMS || state.retainedBytes > MAX_RETAINED_BYTES) return error("quota_exceeded", 409);
-  const result = input.legacy ? {
-    ...(input.create ? {} : { status: "saved" }), item: workspaceItem(site, item, meta, await editorContext(store, site))
-  } : { status: input.create ? "created" : "saved", item };
+  let result;
+  if (input.legacy) {
+    const { imageField } = cmsCollection(site.state.schema, item.collectionId);
+    const [context, covers] = await Promise.all([editorContext(store, site), workspaceCoverUrls(store, site.siteId, imageField, [item])]);
+    result = { ...(input.create ? {} : { status: "saved" }), item: workspaceItem(site, item, meta, context, covers.get(itemId)) };
+  } else result = { status: input.create ? "created" : "saved", item };
   await store.put(itemBlobKey(site.siteId, item.locale, item), item);
   return mutate(store, mutation, { state, revisions: [item], result });
 }
@@ -899,16 +931,20 @@ async function executeLegacy(request: Request, store: CmsStore, scope: CmsScope,
   }
   const context = await editorContext(store, site);
   if (operation === "cms.list") {
-    const items = await Promise.all(Object.values(site.state.items).filter((item) => item.collectionId === collectionId && item.removedAt === null)
-      .map(async (meta) => {
-        const { version: _version, values: _values, ...summary } = workspaceItem(site, await store.item(site.siteId, site.state.locale, meta), meta, context);
-        return summary;
-      }));
+    const rows = await Promise.all(Object.values(site.state.items).filter((item) => item.collectionId === collectionId && item.removedAt === null)
+      .map(async (meta) => ({ meta, item: await store.item(site.siteId, site.state.locale, meta) })));
+    const covers = await workspaceCoverUrls(store, site.siteId, collection.imageField, rows.map(({ item }) => item));
+    const items = rows.map(({ item, meta }) => {
+      const { version: _version, values: _values, ...summary } = workspaceItem(site, item, meta, context, covers.get(item.itemId));
+      return summary;
+    });
     return json({ collectionId, items });
   }
   const itemId = cmsId(args[1], "itemId"), meta = storedItem(site, collectionId, itemId);
   if (!meta || meta.removedAt !== null) return notFound();
-  const draft = await store.item(site.siteId, site.state.locale, meta), item = workspaceItem(site, draft, meta, context);
+  const draft = await store.item(site.siteId, site.state.locale, meta);
+  const covers = await workspaceCoverUrls(store, site.siteId, collection.imageField, [draft]);
+  const item = workspaceItem(site, draft, meta, context, covers.get(itemId));
   if (operation === "cms.read") return json({ item });
   if (operation === "cms.save") {
     exact(body!, ["expectedVersion", "operationId", "values"]);

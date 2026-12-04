@@ -3936,6 +3936,69 @@ testWithD1("Studio CMS resolves migration URL assets only from the site's privat
   assert.deepEqual(await store.publicAssets(otherSite, [otherItem]), []);
 });
 
+testWithD1("Studio CMS lists the draft cover from its configured field and resolves assets in the current site", async (t) => {
+  const h = await fixture(t, { cms: true });
+  const site = await cmsSite(h, "cms-list-covers"), other = await cmsSite(h, "cms-list-covers-other");
+  const upload = assetUploader(h);
+  const own = (await body(await upload(site.siteId, pngBytes(320, 240)), 200)).asset;
+  const foreign = (await body(await upload(other.siteId, pngBytes(640, 480)), 200)).asset;
+  const migrated = { provider: "kamakura-source", id: `src_${"a".repeat(64)}` };
+  const migratedUrl = "https://images.example.test/imported-cover.webp";
+  const manifestKey = `sites/${site.siteId}/migration/legacy-assets.json`;
+  h.objects.set(manifestKey, JSON.stringify({ formatVersion: 1, siteId: site.siteId, assets: [
+    { reference: migrated, url: migratedUrl, width: null, height: null, altText: "" }
+  ] }));
+
+  const nextSchema = await site.read("cms.schema.read"), collection = nextSchema.collections[0];
+  collection.imageField = "image.cover";
+  collection.fields.push(
+    { fieldId: "image.share", key: "share", label: "共有画像", type: "image", placement: "side" },
+    { fieldId: "image.cover", key: "cover", label: "カバー画像", type: "image", placement: "main" }
+  );
+  const { routeTableRevision } = await site.read("cms.release.current");
+  const { plan } = await site.read("cms.schema.plan", { expectedSchemaRevision: nextSchema.schemaRevision,
+    routeTableVersions: [{ locale: "ja", revision: routeTableRevision }], replacements: [], nextSchema });
+  const { result: { schemaRevision } } = await site.read("cms.schema.apply", { operationId: plan.operationId, confirmationToken: plan.confirmationToken });
+
+  const endpoint = `/api/edit/v1/sites/${site.siteId}/operations`;
+  const browserGet = (operation) => h.send(MANAGEMENT_ORIGIN, "GET", `${endpoint}/${operation}`).then((response) => body(response, 200));
+  const save = async (name, cover) => {
+    const draft = await createDraft(site, schemaRevision);
+    const { item } = await site.read("cms.items.save", { ...versioned(draft), values: {
+      ...values(name, name), "image.share": migratedUrl, "image.cover": cover
+    } }, { headers: headers() });
+    return item;
+  };
+  const importedDraft = await save("imported", migrated);
+  const sameCoverDraft = await save("same-cover", migrated);
+  const uploadedDraft = await save("uploaded", { provider: own.provider, id: own.id });
+  const directDraft = await save("direct", "https://images.example.test/direct-cover.webp");
+  const foreignDraft = await save("foreign", { provider: foreign.provider, id: foreign.id });
+  const emptyDraft = await save("empty", null);
+
+  const get = h.env.CMS_OBJECTS.get.bind(h.env.CMS_OBJECTS);
+  let manifestReads = 0;
+  t.mock.method(h.env.CMS_OBJECTS, "get", (...args) => {
+    if (args[0] === manifestKey) manifestReads++;
+    return get(...args);
+  });
+  const list = async () => new Map((await browserGet("cms.list/posts")).items.map(({ id, imageUrl }) => [id, imageUrl]));
+  assert.deepEqual(await list(), new Map([
+    [importedDraft.itemId, migratedUrl], [sameCoverDraft.itemId, migratedUrl], [uploadedDraft.itemId, own.thumbnailUrl],
+    [directDraft.itemId, "https://images.example.test/direct-cover.webp"], [foreignDraft.itemId, null], [emptyDraft.itemId, null]
+  ]));
+  assert.equal(manifestReads, 1);
+
+  const route = `cms.read/posts/${importedDraft.itemId}`;
+  assert.equal((await browserGet(route)).item.imageUrl, migratedUrl);
+  const { item: saved } = await body(await h.send(MANAGEMENT_ORIGIN, "PUT", `${endpoint}/cms.save/posts/${importedDraft.itemId}`, {
+    expectedVersion: importedDraft.revision, operationId: crypto.randomUUID(),
+    values: { ...values("imported", "imported"), share: migratedUrl, cover: null }
+  }, { headers: { "X-Studio-CMS-Version": "2" } }), 200);
+  assert.equal(saved.imageUrl, null);
+  assert.equal((await list()).get(importedDraft.itemId), null);
+});
+
 testWithD1("CMS localization uses the schema pinned to the published source while a newer schema is unpublished", async (t) => {
   const h = await fixture(t, { cms: true }), site = await cmsSite(h, "cms-localization-published-schema");
   const schema = await site.read("cms.schema.read");
