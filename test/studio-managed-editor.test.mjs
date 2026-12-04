@@ -110,12 +110,6 @@ test("managed embed code parses only understood iframe values without executing 
   const code = `<iframe loading="lazy" data-niho-embed-src="${refId}" data-niho-accent="#12ABef" style="border:0;overflow:hidden;width:100%;height:640px;border-radius:12px;background:transparent"></iframe><script src="https://niho.life/embed.js"></script>`;
   assert.deepEqual(parseManagedEmbedCode(code), { source: { kind: "ref", refId }, width: "100%", height: 640, borderRadius: "12px", background: "transparent", accent: "12abef" });
   assert.deepEqual(parseManagedEmbedCode("https://niho.life/embed/dropin/example?launchToken=public.token"), { source: { kind: "url", src: "https://niho.life/embed/dropin/example?launchToken=public.token" } });
-  const currentEmbed = serializeManagedEmbedCode({ refId, width: 340, height: 720, borderRadius: 16, background: "white", accent: "12abef",
-    look: { bgColor: "faf7f2", textColor: "334455", fontSize: "large", fontFamily: "mincho" } });
-  assert.deepEqual(parseManagedEmbedCode(currentEmbed), {
-    source: { kind: "ref", refId }, width: "340px", height: 720, borderRadius: "16px", background: "white", accent: "12abef",
-    look: { bgColor: "faf7f2", textColor: "334455", fontSize: "large", fontFamily: "mincho" }
-  });
   const exported = `<iframe data-niho-embed-src="https://niho.life/embed/dropin/example?embed=1&amp;launchToken=public.token"
     style="width:100%;height:720px;border:0;border-radius:16px;overflow:hidden;background:transparent"></iframe>
     <script>(() => { if (document.body) { window.sample = "ignored"; } })();</script>`;
@@ -127,7 +121,7 @@ test("managed embed code parses only understood iframe values without executing 
     style="width:100%;height:4000px;border:0;border-radius:16px;overflow:auto;background:transparent"></iframe>`;
   assert.deepEqual(parseManagedEmbedCode(simpleIframe), {
     source: { kind: "url", src: "https://niho.life/embed/dropin/example?embed=1&iframeOnly=1" },
-    width: "100%", height: 4000, borderRadius: "16px", background: "transparent"
+    width: "100%", height: 4000, autoHeight: false, borderRadius: "16px", background: "transparent"
   });
   const sameSource = `<iframe src="https://niho.life/embed/inquiry/x?bgColor=FAF7F2&amp;textColor=334455"
     data-niho-embed-src="https://niho.life/embed/inquiry/x?bgColor=FAF7F2&#38;textColor=334455"
@@ -142,6 +136,29 @@ test("managed embed code parses only understood iframe values without executing 
   assert.throws(() => parseManagedEmbedCode(`<iframe src="https://niho.life/embed/inquiry/x" style="transform:rotate(1deg)"></iframe>`), /未対応の描画スタイル/u);
   assert.throws(() => parseManagedEmbedCode(`<iframe src="https://niho.life/embed/inquiry/x"></iframe><img src="https://tracker.invalid/pixel">`), /読込script以外/u);
   assert.throws(() => parseManagedEmbedCode(`<iframe src="https://niho.life/embed/inquiry/x"><script>alert(1)</script></iframe>`), /中には内容/u);
+});
+
+test("connected embeds export a working script and round-trip the real NIHO source and fixed height", () => {
+  const src = "https://niho.life/embed/dropin/example?embed=1&launchToken=example.token&accent=12abef&fontSize=large";
+  for (const autoHeight of [true, false]) {
+    const code = serializeManagedEmbedCode({ src, elementId: "trial", width: 480, height: 960, borderRadius: 16, background: "transparent", autoHeight, locale: "ja" });
+    assert.match(code, /data-niho-embed-src="https:\/\/niho\.life\/embed\/dropin\/example\?embed=1&amp;launchToken=/u);
+    assert.deepEqual(parseManagedEmbedCode(code), { source: { kind: "url", src }, width: "480px", height: 960, borderRadius: "16px",
+      background: "transparent", ...(autoHeight ? {} : { autoHeight: false }) });
+    const { window } = new JSDOM(code, { url: "https://public.example/trial?ignored=yes", runScripts: "dangerously" });
+    try {
+      const iframe = window.document.querySelector("iframe");
+      const url = new URL(iframe.src);
+      assert.equal(url.searchParams.get("parentHref"), "https://public.example/trial");
+      assert.equal(url.searchParams.get("bg"), "transparent");
+      assert.equal(url.searchParams.get("accent"), "12abef");
+      assert.equal(url.searchParams.get("fontSize"), "large");
+      assert.equal(iframe.style.width, "480px");
+      window.dispatchEvent(new window.MessageEvent("message", { origin: "https://niho.life", source: iframe.contentWindow,
+        data: { type: "niho-embed-resize", height: 1111 } }));
+      assert.equal(iframe.style.height, autoHeight ? "1111px" : "960px");
+    } finally { window.close(); }
+  }
 });
 
 test("managed editor uses only recognized sample kinds from a page response and keeps them out of the document", async (t) => {

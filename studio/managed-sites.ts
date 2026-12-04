@@ -513,15 +513,17 @@ async function scopedEmbedUrl(db: ManagedD1, actor: ManagedActor, row: ManagedPa
   return connection ? registeredNihoEmbed(connection.src, publicOrigin, publicPath) : null;
 }
 
-async function managedEmbedPreview(request: Request, db: ManagedD1, actor: ManagedActor, projectId: string, siteId: string, pageId: string, origin: string): Promise<Response> {
+async function readManagedEmbed(request: Request, db: ManagedD1, actor: ManagedActor, projectId: string, siteId: string, pageId: string, origin: string, preview: boolean): Promise<Response> {
   const query = new URL(request.url).searchParams;
-  if ([...query.keys()].some((key) => !["refId", "locale", "background", "accent", "look"].includes(key) || query.getAll(key).length !== 1)) {
+  const allowed = preview ? ["refId", "locale", "background", "accent", "look"] : ["refId", "locale"];
+  if ([...query.keys()].some((key) => !allowed.includes(key) || query.getAll(key).length !== 1)) {
     return json({ error: "invalid_request" }, 400);
   }
   const refId = query.get("refId"), locale = query.get("locale"), background = query.get("background"), accent = query.get("accent");
   const look: ManagedEmbedLook | undefined = query.has("look") ? parseManagedEmbedLookQuery(query.get("look")!) ?? undefined : undefined;
   if (!refId || !MANAGED_EMBED_REF.test(refId) || !locale || !LOCALE.test(locale) ||
-    (background !== "white" && background !== "transparent") || (accent && !/^[a-f0-9]{6}$/iu.test(accent)) || query.has("look") && look === undefined) {
+    (preview && background !== "white" && background !== "transparent") ||
+    (accent && !/^[a-f0-9]{6}$/iu.test(accent)) || (query.has("look") && look === undefined)) {
     return json({ error: "invalid_request" }, 400);
   }
   const row = await pageRow(db, projectId, siteId, pageId, locale);
@@ -531,7 +533,8 @@ async function managedEmbedPreview(request: Request, db: ManagedD1, actor: Manag
     .bind(siteId).first<{ public_policy_json: string }>();
   const policy = policyRow && parseManagedPublicPolicy(JSON.parse(policyRow.public_policy_json), origin, { ignoreUnknownKeys: true });
   if (!policy?.frameOrigins.includes(url.origin)) return json({ error: "embed_origin_not_allowed" }, 422);
-  const previewUrl = managedEmbedPreviewUrl(url, locale, background, accent === "" ? null : accent ?? undefined, look);
+  if (!preview) return json({ src: url.href });
+  const previewUrl = managedEmbedPreviewUrl(url, locale, background === "transparent" ? background : "white", accent === "" ? null : accent ?? undefined, look);
   return new Response(null, { status: 302, headers: { Location: previewUrl.href, "Cache-Control": "no-store" } });
 }
 
@@ -2664,8 +2667,11 @@ export async function managedEditorOperation(
   const match = /^\/editor\/([A-Za-z][A-Za-z0-9_-]{0,79})(\/draft|\/history|\/history-read|\/embed-connection|\/embed-preview|\/cms-bindings|\/cms-preview-plan|\/cms-preview|\/cms-list-data)?$/u.exec(action);
   if (!match) return json({ error: "not_found" }, 404);
   const pageId = match[1]!;
-  if (match[2] === "/embed-connection") return request.method === "POST" ? registerManagedEmbed(request, db, actor, projectId, siteId, pageId, origin) : json({ error: "method_not_allowed" }, 405);
-  if (match[2] === "/embed-preview") return request.method === "GET" ? managedEmbedPreview(request, db, actor, projectId, siteId, pageId, origin) : json({ error: "method_not_allowed" }, 405);
+  if (match[2] === "/embed-connection" && request.method === "POST") return registerManagedEmbed(request, db, actor, projectId, siteId, pageId, origin);
+  if (match[2] === "/embed-connection" || match[2] === "/embed-preview") {
+    return request.method === "GET" ? readManagedEmbed(request, db, actor, projectId, siteId, pageId, origin, match[2] === "/embed-preview")
+      : json({ error: "method_not_allowed" }, 405);
+  }
   const row = await pageRow(db, projectId, siteId, pageId);
   if (!row) return json({ error: "forbidden" }, 403);
   if (!match[2]) return request.method === "GET" ? json(await snapshot(db, row, origin, store)) : json({ error: "method_not_allowed" }, 405);

@@ -91,7 +91,7 @@ niho-edit --studio --origin https://studio.example --site demo-site page-embed-r
 
 フォーム内の見た目は、同じ接続操作に任意の `look` を渡して指定できます。項目は `bgColor`・`textColor`（`#` なしの6桁の16進数）、`fontSize`（`standard`・`large`）、`fontFamily`（`standard`・`gothic`・`mincho`）です。既存フォームの表示を拠点の設定へ戻すには、現在の `refId` と空の `look` を渡します。
 
-外枠の背景と初期高さは `prop` 操作の `background`（`white` / `transparent`）と `initialHeight`（240〜4000 px）で編集します。幅と角丸は `slotStyle` 操作で、`frame` の `width` と `borderRadius` を対象のブレークポイントに設定します。
+背景と高さは `prop` 操作の `background`（`white` / `transparent`）と `initialHeight`（240〜4000 px）で編集します。公開ページで高さを固定する場合は、同じブロックの `autoHeight` に `false` を設定します。未設定または `true` の場合はフォーム内容に合わせて自動調整します。幅と角丸は `slotStyle` 操作で、`frame` の `width` と `borderRadius` を対象のブレークポイントに設定します。
 
 接続先の origin はサイト設定で許可してください。HTTP 操作は POST `/api/edit/v2/sites/{siteId}/operations/pages.embed-register/{pageId}` で、入力に `locale` を付けます。GUI と同じ編集権限を使い、機械認証には `pages.edit` の grant が必要です。
 
