@@ -7790,6 +7790,73 @@ testWithD1("Studio list page and bound detail share a path through detail.basePa
   assert.deepEqual(await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${api}/redirects`), 200), redirectsBefore);
 });
 
+testWithD1("live preview serves items at their detail template URL, including unpublished drafts", async (t) => {
+  const h = await fixture(t, { cms: true });
+  const site = await cmsSite(h, "live-detail");
+  const origin = "https://draft.example.test";
+  h.env.LIVE_PREVIEW_ORIGIN = origin;
+  h.env.LIVE_PREVIEW_SECRET = "live-preview-test-secret-0123456789abcdef";
+  const api = "/api/projects/" + site.projectId + "/sites/" + site.siteId + "/editor";
+  const browser = (method, path, input, options) => h.send(MANAGEMENT_ORIGIN, method, api + path, input, options);
+  // 記事と別のコレクションの詳細テンプレートも置く（鎌倉は記事・サークル・会社などのテンプレートを持つ）。
+  const initial = await site.read("cms.schema.read");
+  const { routeTableRevision } = await site.read("cms.release.current");
+  const definition = structuredClone(initial);
+  definition.collections.push({ ...structuredClone(definition.collections[0]), id: "circles", label: "Circles", pathPrefix: "/cms/circles/" });
+  const schemaPlan = (await site.read("cms.schema.plan", { expectedSchemaRevision: initial.schemaRevision,
+    routeTableVersions: [{ locale: "ja", revision: routeTableRevision }], nextSchema: definition, replacements: [] })).plan;
+  const { result: { schemaRevision } } = await site.read("cms.schema.apply", { operationId: schemaPlan.operationId, confirmationToken: schemaPlan.confirmationToken });
+  const save = async (collectionId, title, slug) => {
+    const draft = (await site.read("cms.items.create", { collectionId, contractVersion: 2, expectedSchemaRevision: schemaRevision }, { headers: headers() })).item;
+    return (await site.read("cms.items.save", { ...versioned(draft), values: { title, slug } }, { headers: headers() })).item;
+  };
+  const published = [await save("posts", "Published article", "published-one"), await save("circles", "A circle", "circle-one")];
+  await site.read("cms.release.apply", await releasePlan(site, schemaRevision, null, published));
+  const element = (id, tag, children) => ({ type: "element", id, tag, children });
+  const template = async (collectionId, path, basePath) => {
+    const { page } = await pageChange(browser, { action: "create", siteId: site.siteId, locale: "ja", title: collectionId, path });
+    const current = await body(await browser("GET", "/" + page.pageId), 200);
+    await body(await browser("PUT", "/" + page.pageId + "/draft", { expectedVersion: current.version,
+      document: { ...current.document, body: [element("item-title", "h1", [{ type: "text", text: "Title" }])] },
+      cmsBindings: { schemaVersion: 1, siteId: site.siteId, pageId: page.pageId, locale: "ja", lists: [],
+        detail: { collectionId, slugFieldId: "slug", basePath, fields: [{ nodeId: "item-title", fieldId: "title", target: "text" }] } } }), 200);
+    return page.pageId;
+  };
+  const postTemplate = await template("posts", "/post-detail", "/posts");
+  // 別のコレクションのテンプレートが、ページ ID の順で記事のテンプレートより先に来るようにする。
+  let circleTemplate = await template("circles", "/circle-detail-0", "/circles-0");
+  for (let index = 1; circleTemplate > postTemplate && index < 30; index++) circleTemplate = await template("circles", `/circle-detail-${index}`, `/circles-${index}`);
+  assert.ok(circleTemplate < postTemplate);
+  assert.equal((await publishSite(h.send, site.siteId)).status, "released");
+  const draft = await save("posts", "Draft article", "draft_one");
+  // 編集画面のアドレスは、汎用の /cms/ ではなく詳細ページのもの（前置きと項目のアドレス）。
+  const legacy = await body(await site.cli("GET", "cms.schema"), 200);
+  assert.equal(legacy.collections.find(({ id }) => id === "posts").pathPrefix, "/posts/");
+  assert.equal((await body(await site.cli("GET", `cms.read/posts/${draft.itemId}`), 200)).item.path, "/posts/draft_one");
+
+  const endpoint = `/api/edit/v1/sites/${site.siteId}`;
+  const issued = await body(await h.send(MANAGEMENT_ORIGIN, "POST", endpoint + "/operations/site.live-preview.issue", { expectedVersion: 0 }), 200);
+  const start = new URL(issued.url);
+  const handoff = await h.send(origin, "GET", start.pathname + start.search, undefined, { auth: false });
+  const cookie = handoff.headers.get("Set-Cookie").split(";", 1)[0];
+  const live = (path) => h.send(origin, "GET", start.pathname + path, undefined, { auth: false, headers: { Cookie: cookie } });
+  for (const [path, title] of [["posts/published-one", "Published article"], ["posts/draft_one", "Draft article"], ["circles-0/circle-one", "A circle"]]) {
+    const response = await live(path);
+    assert.equal(response.status, 200, path);
+    assert.match(await response.text(), new RegExp(title, "u"));
+  }
+  // 汎用の詳細のアドレスは、公開と同じく詳細ページへ転送する。
+  const moved = await live("cms/posts/draft_one");
+  assert.equal(moved.status, 302);
+  assert.equal(moved.headers.get("Location"), start.pathname + "posts/draft_one");
+
+  // 項目の公開は、これまでどおり汎用の詳細のパスを URL 表に予約する（詳細ページへは転送で届く）。
+  const publishedDraft = await publishCmsItem(site, draft);
+  assert.equal(publishedDraft.item.path, "/posts/draft_one");
+  const { snapshot } = await site.read("cms.release.current");
+  assert.equal(snapshot.items.find(({ itemId }) => itemId === draft.itemId).path, "/cms/posts/draft_one");
+});
+
 testWithD1("Studio detail pages list items that reference the current item and exclude it from a same-collection list", async (t) => {
   const h = await fixture(t, { cms: true });
   const site = await cmsSite(h, "current-lists");
