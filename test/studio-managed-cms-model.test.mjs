@@ -13,7 +13,7 @@ await build({
   entryPoints: [fileURLToPath(new URL("../studio/managed-cms-model.ts", import.meta.url))],
   bundle: true, format: "esm", platform: "node", target: "node22", outfile: bundle, logLevel: "silent"
 });
-const { cmsDraftMatchesPublishedValues, redirectsForCmsRelease } = await import(pathToFileURL(bundle).href);
+const { cmsDraftMatchesPublishedValues, cmsSameValueShape, redirectsForCmsRelease } = await import(pathToFileURL(bundle).href);
 
 test("schema revision change compares raw rich text with its escaped published value", () => {
   const schema = { collections: [{ id: "posts", fields: [
@@ -25,6 +25,26 @@ test("schema revision change compares raw rich text with its escaped published v
   assert.equal(cmsDraftMatchesPublishedValues(schema, "posts", draft, published), true);
   assert.equal(cmsDraftMatchesPublishedValues(schema, "posts", { ...draft, title: "変更" }, published), false);
   assert.equal(cmsDraftMatchesPublishedValues(schema, "missing", draft, published), false);
+});
+
+test("a schema change that only renames, hides or reorders fields keeps the published comparison", () => {
+  const field = (fieldId, extra = {}) => ({ fieldId, key: fieldId, label: fieldId, type: "text", placement: "side", ...extra });
+  const published = { schemaRevision: "schema-1", collections: [{ id: "posts", fields: [field("title", { placement: "main", required: true }), field("legacy"), field("seo")] }] };
+  const hidden = { schemaRevision: "schema-2", collections: [{ id: "posts", fields: [
+    field("seo", { placement: "hidden", label: "検索結果のタイトル", hint: "空ならタイトル" }), field("title", { placement: "main", required: true, key: "headline" }), field("legacy", { placement: "hidden" })
+  ] }] };
+  assert.equal(cmsSameValueShape(published, published, "posts"), true);
+  assert.equal(cmsSameValueShape(published, hidden, "posts"), true, "placement, label, hint, key and order do not change values");
+  const typed = structuredClone(hidden);
+  typed.collections[0].fields[0] = { ...typed.collections[0].fields[0], type: "longText", rows: 3 };
+  assert.equal(cmsSameValueShape(published, typed, "posts"), false, "a type change needs the values compared under one schema");
+  const required = structuredClone(hidden);
+  required.collections[0].fields[2] = { ...required.collections[0].fields[2], required: true };
+  assert.equal(cmsSameValueShape(published, required, "posts"), false);
+  const added = structuredClone(hidden);
+  added.collections[0].fields.push(field("added"));
+  assert.equal(cmsSameValueShape(published, added, "posts"), false);
+  assert.equal(cmsSameValueShape(published, hidden, "missing"), false);
 });
 
 test("schema field order changes do not alter published value comparison", () => {

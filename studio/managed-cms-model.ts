@@ -42,6 +42,26 @@ function cmsJsonValuesEqual(left: unknown, right: unknown): boolean {
 }
 
 /** Compare an editable revision with its published snapshot representation. */
+const canonicalJson = (value: unknown) => JSON.stringify(value, (_key, entry: unknown) => entry && typeof entry === "object" && !Array.isArray(entry)
+  ? Object.fromEntries(Object.entries(entry).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : entry);
+
+/**
+ * 公開中の版の定義と今の定義で、そのコレクションの値の形が同じか。
+ * 欄の名前・補足・置き場所（「項目の画面に出さない」を含む）・並びは値に関わらないので、
+ * それだけの変更なら公開中の値と下書きの値をそのまま比べられる（定義を直しただけで全項目を「変更あり」にしない。#910）。
+ */
+export function cmsSameValueShape(published: CmsSchema, current: CmsSchema, collectionId: string): boolean {
+  if (published.schemaRevision === current.schemaRevision) return true;
+  const shape = (schema: CmsSchema) => {
+    const collection = schema.collections.find(({ id }) => id === collectionId);
+    return collection ? canonicalJson(collection.fields
+      .map(({ key: _key, label: _label, hint: _hint, placement: _placement, ...field }) => field)
+      .sort((left, right) => left.fieldId < right.fieldId ? -1 : left.fieldId > right.fieldId ? 1 : 0)) : null;
+  };
+  const before = shape(published);
+  return before !== null && before === shape(current);
+}
+
 export function cmsDraftMatchesPublishedValues(schema: CmsSchema, collectionId: string,
   draftValues: CollectionValues, publishedValues: CollectionValues): boolean {
   const collection = schema.collections.find(({ id }) => id === collectionId);
