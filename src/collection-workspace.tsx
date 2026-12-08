@@ -720,6 +720,8 @@ function useEnglishPublications(adapter: CollectionAdapter, target: CollectionTa
 function EnglishMark({ publications, prefix }: { readonly publications: readonly CollectionEnglishPublication[] | null; readonly prefix?: string }) {
   if (!publications?.length) return null;
   const state = englishStatePriority.find((candidate) => publications.some(({ publication }) => publication.state === candidate)) ?? publications[0]!.publication.state;
+  // 手当てが要るとき（失敗）だけ出す。日本語を書いている途中に「未翻訳」などで急かさない
+  if (state !== "retryable-failure") return null;
   const detail = publications.length > 1 ? `（${publications.map(({ label, publication }) => `${label}: ${englishPublicationStateLabel[publication.state]}`).join("、")}）` : "";
   return <span className="cw-english-mark" data-state={state} title={`${englishPublicationMeaning[state]}${detail}`}>
     <span className="cw-sr">英語版の状態: </span>{prefix && <span aria-hidden="true">{prefix} </span>}{englishPublicationStateLabel[state]}
@@ -738,6 +740,10 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
   const [phase, setPhase] = useState<"loading" | "error" | "forbidden" | "not_found" | "ready">(created ? "ready" : "loading");
   const [language, setLanguage] = useState<"source" | "target">(itemLanguages?.initialLanguage === "target" && itemLanguages.renderTarget && targetHref ? "target" : "source");
   const showLanguage = (next: "source" | "target") => { setLanguage(next); itemLanguages?.onLanguageChange?.(next); };
+  /** 右の列（プロパティ）を開いているか。閉じると本文を広く使える。 */
+  const [sideOpen, setSideOpen] = useState(true);
+  /** 英語の画面の「一覧へ」を押した時刻（英語の保存の後に一覧へ進む）。 */
+  const toListAfterTarget = useRef(0);
   const [item, setItemState] = useState<CollectionItem | null>(created);
   const [values, setValuesState] = useState<CollectionValues>(created?.values ?? {});
   const [dirty, setDirty] = useState(false);
@@ -1085,32 +1091,51 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
   const fieldNode = (field: CollectionDefinition["fields"][number]) => <FieldView key={field.key} field={field} value={values[field.key]} error={errors[field.key]?.message}
     context={field.key === definition.titleField ? { ...context, isTitle: true } : context} onChange={(value) => change(field.key, value)} />;
   const mainFields = definition.fields.filter((field) => field.placement === "main"), sideFields = definition.fields.filter((field) => field.placement === "side");
-  return <div className="cw-editor" ref={root}>
+  const sideId = `${baseId}-side`;
+  const inTarget = language === "target" && !!itemLanguages?.renderTarget && !!targetHref;
+  /** 言語を切り替える。英語の画面から戻るときは、英語の保存を済ませてから戻る。 */
+  const switchLanguage = (next: "source" | "target") => {
+    toListAfterTarget.current = 0;
+    if (next === "target") { showLanguage("target"); return; }
+    if (language === "target") { if (targetBack.current) targetBack.current(); else showLanguage("source"); }
+  };
+  /** 英語の画面から一覧へ戻る。英語の保存を済ませて日本語へ戻った後、日本語の保存も済ませて一覧へ。 */
+  const backFromTarget = () => {
+    if (!targetBack.current) { showLanguage("source"); void back(); return; }
+    toListAfterTarget.current = Date.now();
+    targetBack.current();
+  };
+  const languageSwitch = itemLanguages && targetHref ? <nav className="cw-language-tabs" aria-label="項目の言語">
+    {itemLanguages.renderTarget
+      ? <><button type="button" aria-current={language === "source" ? "page" : undefined} onClick={() => switchLanguage("source")}>{itemLanguages.source}</button>
+        <button type="button" aria-current={language === "target" ? "page" : undefined} onClick={() => switchLanguage("target")}>{itemLanguages.target}</button><EnglishMark publications={english.publications} /></>
+      : <><span aria-current="page">{itemLanguages.source}<span className="cw-sr">（編集中）</span></span>
+        <a href={targetHref} target="_blank" rel="noopener noreferrer">{itemLanguages.target}<span className="cw-sr">（翻訳を新しいタブで開く）</span></a><EnglishMark publications={english.publications} /></>}
+  </nav> : null;
+  return <div className="cw-editor" ref={root} data-side={sideOpen ? "open" : "closed"}>
     <h2 className="cw-sr" tabIndex={-1} ref={heading}>{`${definition.label}「${titleText()}」の編集`}</h2>
-    {itemLanguages && targetHref && <nav className="cw-language-tabs" aria-label="項目の言語">
-      {itemLanguages.renderTarget
-        ? <><button type="button" aria-current={language === "source" ? "page" : undefined} onClick={() => language === "target" ? (targetBack.current ? targetBack.current() : showLanguage("source")) : undefined}>{itemLanguages.source}</button>
-          <button type="button" aria-current={language === "target" ? "page" : undefined} onClick={() => showLanguage("target")}>{itemLanguages.target}</button><EnglishMark publications={english.publications} /></>
-        : <><span aria-current="page">{itemLanguages.source}<span className="cw-sr">（編集中）</span></span>
-          <a href={targetHref} target="_blank" rel="noopener noreferrer">{itemLanguages.target}<span className="cw-sr">（翻訳を新しいタブで開く）</span></a><EnglishMark publications={english.publications} /></>}
-    </nav>}
-    <div style={language === "target" ? { display: "none" } : undefined}>
     <header className="cw-editor-bar">
-      <button type="button" className="cw-back" onClick={() => void back()} disabled={busy === "back"}><Icon name="back" /><span className="cw-back-label">一覧へ</span></button>
-      <div className="cw-editor-status">
-        <StatusBadges status={status} scheduledAt={item.scheduledAt} publishFailed={item.publishFailed} timeZone={timeZone} />
-        {!(itemLanguages && targetHref) && <EnglishMark publications={english.publications} prefix="英語版" />}
-        <span className="cw-save-state" role="status">{saveText}</span>
-        {(saveState === "error" || saveState === "invalid") && !conflict && <button type="button" className="cw-link-button" onClick={() => void save()}>再試行</button>}
-      </div>
-      <div className="cw-editor-actions">
-        {preview ? <a className="cw-button" href={preview} target="_blank" rel="noopener noreferrer">プレビュー<span className="cw-sr">（新しいタブで開く）</span></a>
-          : previewUnavailable && <button type="button" className="cw-button" disabled title={previewUnavailable.message}>プレビュー</button>}
-        <MenuButton label="その他の操作" items={menu} />
-        <button type="button" className="cw-button cw-primary" disabled={primary.disabled} onClick={() => void publish()}>{primary.label}</button>
-      </div>
+      <button type="button" className="cw-back" onClick={() => inTarget ? backFromTarget() : void back()} disabled={busy === "back"}><Icon name="back" /><span className="cw-back-label">一覧へ</span></button>
+      {languageSwitch}
+      {!inTarget && <>
+        <div className="cw-editor-status">
+          <StatusBadges status={status} scheduledAt={item.scheduledAt} publishFailed={item.publishFailed} timeZone={timeZone} />
+          {!languageSwitch && <EnglishMark publications={english.publications} prefix="英語版" />}
+          <span className="cw-save-state" role="status">{saveText}</span>
+          {(saveState === "error" || saveState === "invalid") && !conflict && <button type="button" className="cw-link-button" onClick={() => void save()}>再試行</button>}
+        </div>
+        <div className="cw-editor-actions">
+          {preview ? <a className="cw-button" href={preview} target="_blank" rel="noopener noreferrer">プレビュー<span className="cw-sr">（新しいタブで開く）</span></a>
+            : previewUnavailable && <button type="button" className="cw-button" disabled title={previewUnavailable.message}>プレビュー</button>}
+          <MenuButton label="その他の操作" items={menu} />
+          <button type="button" className="cw-button cw-primary" disabled={primary.disabled} onClick={() => void publish()}>{primary.label}</button>
+          <button type="button" className="cw-icon-button cw-side-toggle" aria-label="プロパティ" title={sideOpen ? "プロパティを閉じる" : "プロパティを開く"} aria-expanded={sideOpen} aria-controls={sideId} onClick={() => setSideOpen(!sideOpen)}><Icon name="panel" /></button>
+        </div>
+      </>}
     </header>
-    {previewUnavailable && <p className="cw-hint" role="note">{previewUnavailable.message}{previewSettingsHref && <> <a href={previewSettingsHref}>プロジェクト設定</a>でライブプレビューを設定できます。</>}</p>}
+    <div hidden={inTarget}>
+    {/* アドレスが無いことはプレビューのボタンの説明で足りる。設定で直せるときだけ、行を出して設定へ案内する */}
+    {previewUnavailable && previewSettingsHref && <p className="cw-hint cw-editor-note" role="note">{previewUnavailable.message} <a href={previewSettingsHref}>プロジェクト設定</a>でライブプレビューを設定できます。</p>}
     {conflict && <div className="cw-banner" data-tone="error" role="alert">
       <p><strong>ほかの人が先に保存しました。</strong>この画面の変更は保存していません。「最新を読み込む」と、ほかの人が保存した内容を開きます（この画面でいま直したところは消えます）。</p>
       <button type="button" className="cw-button" disabled={busy === "reload"} onClick={() => void reloadLatest()}>最新を読み込む</button>
@@ -1120,29 +1145,34 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
     </div>}
     {general.length > 0 && <div className="cw-banner" data-tone="error" role="alert"><ul>{general.map((message) => <li key={message}>{message}</li>)}</ul></div>}
     <div className="cw-editor-body">
-      <div className="cw-editor-main"><div className="cw-card">{mainFields.map(fieldNode)}</div></div>
-      <aside className="cw-editor-side" aria-label={`${definition.label}の公開と設定`}>
+      <div className="cw-editor-main"><div className="cw-canvas">{mainFields.map(fieldNode)}</div></div>
+      <aside id={sideId} className="cw-editor-side" aria-label={`${definition.label}のプロパティ`} hidden={!sideOpen}>
+        {sideFields.length > 0 && <section className="cw-side-section cw-side-fields" aria-label="項目">{sideFields.map(fieldNode)}</section>}
         <section className="cw-side-section" aria-labelledby={`${baseId}-publish`}>
           <h3 id={`${baseId}-publish`}>公開</h3>
           <dl className="cw-facts">
-            <div><dt>状態</dt><dd><StatusBadges status={status} scheduledAt={item.scheduledAt} publishFailed={item.publishFailed} timeZone={timeZone} /></dd></div>
             <div><dt>公開日時</dt><dd><DateTime value={item.publishedAt} timeZone={timeZone} empty="まだ公開していません" /></dd></div>
             <div><dt>最終更新</dt><dd><DateTime value={item.updatedAt} timeZone={timeZone} />{item.updatedBy && <span className="cw-by"> · {item.updatedBy}</span>}</dd></div>
-            {(definition.pathField || definition.slugField !== null || item.path !== null) && <div><dt>アドレス</dt><dd className="cw-address">{address ?? "まだ決まっていません"}</dd></div>}
+            {/* アドレスの欄があれば欄で見えるので、欄が無いときだけ出す */}
+            {definition.slugField === null && (definition.pathField || item.path !== null) && <div><dt>アドレス</dt><dd className="cw-address">{address ?? "まだ決まっていません"}</dd></div>}
           </dl>
           {/* 予約を作る入口は無くした（#678）。ホストの予約を外すまでは、残っている予約だけを見せて取り消せるようにする。 */}
           {item.scheduledAt !== null && <div className="cw-scheduled">
             <p><strong>公開予定</strong> <time dateTime={item.scheduledAt}>{formatDateTime(item.scheduledAt, timeZone)}</time>（{zoneLabel(timeZone)}）</p>
             {adapter.cancelSchedule && <button type="button" className="cw-button" disabled={!!busy || conflict} onClick={() => void mutate("cancelSchedule", (version, signal) => adapter.cancelSchedule!({ collectionId: definition.id, itemId, version }, signal), "予約を取り消しました。", true)}>予約を取り消す</button>}
           </div>}
-
         </section>
-        {sideFields.length > 0 && <section className="cw-side-section cw-side-fields" aria-label="項目">{sideFields.map(fieldNode)}</section>}
       </aside>
     </div>
     </div>
-    {language === "target" && itemLanguages?.renderTarget && targetHref && <div>
-      {itemLanguages.renderTarget({ collectionId: definition.id, itemId, onBack: () => showLanguage("source"), registerBack: registerTargetBack })}
+    {inTarget && <div>
+      {itemLanguages!.renderTarget!({ collectionId: definition.id, itemId, onBack: () => {
+        showLanguage("source");
+        // 「一覧へ」から英語の保存を済ませて戻ってきたときは、そのまま一覧へ（確認で戻るのをやめた後の別の操作には使わない）
+        const asked = toListAfterTarget.current;
+        toListAfterTarget.current = 0;
+        if (asked && Date.now() - asked < 20_000) void back();
+      }, registerBack: registerTargetBack })}
     </div>}
   </div>;
 }

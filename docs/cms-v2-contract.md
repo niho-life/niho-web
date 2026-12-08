@@ -90,7 +90,7 @@ Studio-native の1サイトに保存できる CMS 項目は、全コレクショ
 
 | Studio の追加操作 | 入力と結果 |
 | --- | --- |
-| `cms.items.create` | `collectionId`、`contractVersion: 2`、`expectedSchemaRevision`。空の下書きと不透明な項目ID・revisionを発行 |
+| `cms.items.create` | `collectionId`、`contractVersion: 2`、`expectedSchemaRevision`。空の下書き（slug の欄があれば 8 文字の英小文字と数字のアドレスだけ入れる）と不透明な項目ID・revisionを発行 |
 | `cms.items.list` | `collectionId`、`deleted`、任意の `cursor`。項目概要と次の cursor を返す。cursor は site・actor・コレクション・ごみ箱の選択・現在世代に固定 |
 | `cms.items.read` | `collectionId`、`itemId`。現行の下書き版と項目概要 |
 | `cms.release.current` / `cms.release.snapshot` | 現在の公開 snapshot、または `releaseId` で公開済みの snapshot を取得 |

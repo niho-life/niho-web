@@ -20,6 +20,18 @@ import { createPageEditingApiClient, EditingApiClientError, type EditingApiClien
 import { cmsDraftMatchesPublishedValues, redirectsForCmsRelease } from "./managed-cms-model.js";
 import { managedLivePreviewPageUrl } from "./managed-live-preview-links.js";
 
+/**
+ * 項目の画面の置き場所を欄の型で決める（STUDIO と同じ、#910）。中央はタイトルと本文（リッチテキスト・ギャラリー）だけにし、
+ * ほかの欄は右の列に置く。隠す欄（移行用の欄など）は隠したまま。設定の画面で置き場所を選ばなくてよい。
+ */
+export function arrangeCmsEditorFields(definition: CollectionDefinition): CollectionDefinition {
+  return { ...definition, fields: definition.fields.map((field) => {
+    if (field.placement === "hidden") return field;
+    const placement = field.key === definition.titleField || field.type === "richText" || field.type === "gallery" ? "main" : "side";
+    return field.placement === placement ? field : { ...field, placement };
+  }) };
+}
+
 /** 422 の詳細を画面の問題の一覧にする。欄の問題（配列）はそのまま、公開できない理由（reason）は欄に属さない問題として出す。 */
 function validationErrors(details: unknown): CollectionFieldError[] {
   if (Array.isArray(details)) return details as CollectionFieldError[];
@@ -138,7 +150,7 @@ export function createManagedCmsAdapter(options: ManagedCmsAdapterOptions): Coll
 
   const loadSchema = async (signal: AbortSignal) => {
     try {
-      const collections = await common.readCmsSchema(signal);
+      const collections = (await common.readCmsSchema(signal)).map(arrangeCmsEditorFields);
       definitions.clear();
       for (const definition of collections) definitions.set(definition.id, definition);
       return { status: "ready" as const, collections };

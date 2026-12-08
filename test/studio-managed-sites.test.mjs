@@ -5109,6 +5109,13 @@ testWithD1("Studio-native CMS runs in the shared collection screen: save, publis
 
   const created = await adapter.createItem({ collectionId: "posts" }, signal);
   assert.equal(created.status, "created");
+  // 作った項目には 8 文字のアドレスが付き、書き始めからプレビューを開ける（STUDIO と同じ、#910）
+  assert.match(created.item.values.slug, /^[a-km-np-z2-9]{8}$/u);
+  assert.equal(adapter.previewUnavailable("posts", created.item), null);
+  assert.equal(adapter.previewUrl("posts", created.item), `https://draft.example.test/live/shared-screen-cms/cms/posts/${created.item.values.slug}?token=AAAAAAAAAAAAAAAAAAAAAA`);
+  // 中央はタイトルと本文だけ、ほかの欄は右の列（定義の placement によらず型で決める）
+  assert.deepEqual(schema.collections[0].fields.map(({ key, placement }) => [key, placement]),
+    schema.collections[0].fields.map(({ key, type }) => [key, key === schema.collections[0].titleField || type === "richText" || type === "gallery" ? "main" : "side"]));
   const itemId = created.item.id;
   const saved = await adapter.saveDraft({ collectionId: "posts", itemId, version: created.item.version,
     values: { ...created.item.values, title: "共通の画面の記事", slug: "shared-screen", body: "本文です。" } }, signal);

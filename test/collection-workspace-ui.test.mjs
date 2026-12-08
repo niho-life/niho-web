@@ -131,7 +131,9 @@ test("editor: opens an item, splits main and side, and autosaves once about a se
     assert.deepEqual(mainKeys, ["title", "cover", "body"]);
     assert.deepEqual(sideKeys, ["slug", "category", "related", "keywords", "kind", "days", "eventAt", "source", "summary"]);
     assert.ok(document.querySelector(".cw-editor-side .cw-side-section h3").textContent === "公開");
-    assert.ok(document.querySelector(".cw-facts").textContent.includes("/posts/morning-walk"));
+    assert.equal(field("slug").querySelector("input").value, "morning-walk", "アドレスは右の列の欄で見える");
+    assert.equal(document.querySelector(".cw-facts").textContent.includes("アドレス"), false, "アドレスの欄があれば公開の欄に重ねて出さない");
+    assert.equal(document.querySelector(".cw-editor-bar .cw-language-tabs") !== null, true, "言語の切り替えは上の帯の中");
     assert.equal(field("cover").querySelector(".cw-hint").textContent, "一覧と記事の上に出ます。");
     assert.equal(document.querySelector(".cw-editor-actions a").getAttribute("href"), "https://preview.example.test/posts/p1");
     assert.equal(button("公開中").disabled, true);
@@ -194,7 +196,7 @@ test("editor: conflict never overwrites and reloads on request; invalid shows er
   } });
   try {
     assert.equal(app.navigations.length, 0, "the initial view does not navigate");
-    const title = () => document.querySelector('[data-field="title"] input');
+    const title = () => document.querySelector('[data-field="title"] textarea');
     await type(title(), "わたしの題名");
     await advance(t, 20);
     const alert = document.querySelector('.cw-banner[role="alert"]');
@@ -230,9 +232,9 @@ test("editor: publish stops on required and slug errors with focus, then flushes
     assert.equal(fixture.named("publish").length, 0);
     assert.equal(field("title").querySelector(".cw-error").textContent, "入力してください。");
     assert.ok(field("slug").querySelector(".cw-error").textContent.includes("半角の英数字"));
-    assert.equal(document.activeElement, field("title").querySelector("input"), "focus moves to the first invalid field");
+    assert.equal(document.activeElement, field("title").querySelector("textarea"), "focus moves to the first invalid field");
     assert.ok(document.querySelector('.cw-banner[role="alert"]').textContent.includes("公開できません"));
-    await type(field("title").querySelector("input"), "秋の読書会");
+    await type(field("title").querySelector("textarea"), "秋の読書会");
     assert.equal(field("title").querySelector(".cw-error"), null, "editing clears the field error");
     await press("公開する");
     assert.equal(document.activeElement, field("slug").querySelector("input"));
@@ -261,9 +263,13 @@ test("editor: image, reference, tags, select, datetime, url and rich text change
     assert.equal(fixture.named("uploadImage")[0].input.file, photo);
     await settle();
     assert.match(lastSave(fixture).values.cover, /^https:\/\/media\.example\.test\/upload-\d+\.jpg$/u);
-    await press("カバー画像を外す");
+    // 画像を押すと「置き換える・外す」のメニュー（ボタンを常に並べない、#910）
+    assert.equal(button("カバー画像を外す"), undefined);
+    await press("カバー画像を変える");
+    await press("画像を外す");
     await settle();
     assert.equal(lastSave(fixture).values.cover, null);
+    assert.ok(field("cover").querySelector(".cw-image-add"), "画像が無いときは点線の枠から選ぶ");
     reject = true;
     await chooseFile(field("cover").querySelector('input[type="file"]'), photo);
     assert.ok(field("cover").querySelector('[role="alert"]').textContent.includes("画像が大きすぎます"));
@@ -298,11 +304,15 @@ test("editor: image, reference, tags, select, datetime, url and rich text change
     await type(tag, "変換中"); await key(tag, "Enter", { isComposing: true });
     assert.equal(field("keywords").querySelectorAll(".cw-chip").length, 2, "Enter while composing does not add");
 
-    const radio = (label) => [...field("kind").querySelectorAll("label")].find((node) => node.textContent.trim() === label).querySelector("input");
-    await click(radio("お知らせ"));
+    // 1 つだけ選ぶ選択肢はプルダウン（ラベルが欄に結ばれ、選択肢は名前で読める）
+    const kind = field("kind").querySelector("select");
+    assert.equal(document.querySelector(`label[for="${kind.id}"]`).textContent, "種類");
+    assert.deepEqual([...kind.options].map((option) => option.textContent), ["なし", "お知らせ", "レポート"]);
+    const choose = async (select, value) => { await act(async () => { select.value = value; select.dispatchEvent(new dom.window.Event("change", { bubbles: true })); }); };
+    await choose(kind, "news");
     await settle();
     assert.deepEqual(lastSave(fixture).values.kind, ["news"]);
-    await click(radio("なし"));
+    await choose(kind, "");
     await settle();
     assert.deepEqual(lastSave(fixture).values.kind, []);
     const day = (label) => [...field("days").querySelectorAll("label")].find((node) => node.textContent.trim() === label).querySelector("input");
@@ -355,7 +365,9 @@ test("editor: image controls keep stable asset references through load, upload, 
   const settle = async () => { await advance(t, 10); };
   try {
     assert.equal(field("cover").querySelector("img").getAttribute("src"), `/assets/${reference.id}/preview?w=480`);
-    assert.ok(button("カバー画像を外す"), "loaded references remain removable");
+    await press("カバー画像を変える");
+    assert.ok(button("画像を外す"), "loaded references remain removable");
+    await key(document.activeElement, "Escape");
 
     const photo = new File(["x"], "new-cover.jpg", { type: "image/jpeg" });
     await chooseFile(field("cover").querySelector('input[type="file"]'), photo);
@@ -366,7 +378,8 @@ test("editor: image controls keep stable asset references through load, upload, 
     assert.deepEqual(lastSave(fixture).values.cover, reference);
     assert.equal(field("cover").querySelector("img").getAttribute("src"), `/assets/${reference.id}/preview?w=480`);
 
-    await press("カバー画像を外す");
+    await press("カバー画像を変える");
+    await press("画像を外す");
     await settle();
     assert.equal(lastSave(fixture).values.cover, null);
   } finally { await app.cleanup(); }
@@ -463,7 +476,7 @@ test("forbidden clears content; adapter swap and close abort old reads and disca
   const app = await setup({ adapter: fixture.adapter, autosaveDelay: 10, initialCollectionId: "posts", initialItemId: "p1" });
   try {
     deny = true;
-    await type(document.querySelector('[data-field="title"] input'), "消える入力");
+    await type(document.querySelector('[data-field="title"] textarea'), "消える入力");
     await advance(t, 10);
     assert.ok(document.body.textContent.includes("記事を見る権限がありません"));
     assert.equal(document.querySelector('[data-field="title"]'), null);
@@ -525,7 +538,7 @@ test("English publication state is a small mark that refreshes itself, and retry
     assert.match(mark().textContent, /失敗（再試行可能）/u, "English タブでも状態が見える");
     await press("日本語", document.querySelector(".cw-language-tabs"));
 
-    const title = document.querySelector('[data-field="title"] input');
+    const title = document.querySelector('[data-field="title"] textarea');
     const versionBefore = fixture.store.posts.get("p1").version;
     const readsBeforeSave = reads();
     await type(title, "英語の再試行中も残る日本語の変更");
@@ -536,21 +549,24 @@ test("English publication state is a small mark that refreshes itself, and retry
     await press("英語公開を再試行");
     readState = { state: "queued", retryable: false }; // サーバーも再試行を受け付けた後の状態を返す
     assert.equal(title.value, "英語の再試行中も残る日本語の変更");
-    assert.match(mark().textContent, /処理待ち/u);
+    assert.equal(mark(), null, "受け付けた後（処理待ち）は手当てが要らないので印を出さない（#910）");
     assert.match(document.body.textContent, /再試行を受け付けました/u);
     assert.equal(fixture.named("loadItem").length, 1, "英語操作は項目を読み直さない");
     assert.equal(fixture.named("saveDraft").length, 1, "英語操作は日本語を保存し直さない");
 
+    readState = { state: "retryable-failure", retryable: true };
+    await returnToWindow();
+    assert.match(mark().textContent, /失敗（再試行可能）/u, "画面に戻ったときに読み直す");
     failRead = true;
     await returnToWindow();
-    assert.match(mark().textContent, /処理待ち/u, "読めなかったときは前の状態のまま");
+    assert.match(mark().textContent, /失敗（再試行可能）/u, "読めなかったときは前の状態のまま");
     assert.equal(title.value, "英語の再試行中も残る日本語の変更");
     assert.equal(document.body.textContent.includes("private upstream detail"), false);
 
     failRead = false;
     readState = { state: "published", retryable: false };
     await returnToWindow();
-    assert.match(mark().textContent, /公開済み/u, "画面に戻ったときに読み直す");
+    assert.equal(mark(), null, "公開済みになったら印を消す");
 
     // 項目を閉じた後の遅い応答は abort し、一覧へ反映しない。
     lateResolve = null;
@@ -569,7 +585,7 @@ test("leaving the editor saves first, restores row focus, and beforeunload guard
   const app = await setup({ adapter: fixture.adapter, autosaveDelay: 10_000 });
   try {
     await openRow("秋の読書会のお知らせ");
-    await type(document.querySelector('[data-field="title"] input'), "秋の読書会（改）");
+    await type(document.querySelector('[data-field="title"] textarea'), "秋の読書会（改）");
     const leave = new dom.window.Event("beforeunload", { cancelable: true });
     dom.window.dispatchEvent(leave);
     assert.equal(leave.defaultPrevented, true);
@@ -585,7 +601,7 @@ test("leaving the editor saves first, restores row focus, and beforeunload guard
     await press("新しく書く");
     const created = fixture.named("createItem");
     assert.equal(created.length, 1);
-    assert.equal(document.activeElement, document.querySelector('[data-field="title"] input'), "a new draft focuses its title");
+    assert.equal(document.activeElement, document.querySelector('[data-field="title"] textarea'), "a new draft focuses its title");
     assert.equal(app.navigations.at(-1).itemId.startsWith("new"), true);
   } finally { await app.cleanup(); }
 });

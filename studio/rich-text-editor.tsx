@@ -7,9 +7,13 @@
  * - 無害化は共有の sanitize（props.sanitize）ではなく、STUDIO の書式を残す Studio の許可リスト（./rich-text-sanitize.ts）。
  *   画像の "/" から始まる path を残すかは、props.sanitize（＝ adapter.isRichTextImageAllowed）に合わせる。
  * - inline の <style> を使わない（Studio の CSP）。見た目は studioRichTextCss（build で assets/studio.css に足す）。
+ * - 書式の道具を常には出さない（STUDIO と同じ、#910）。文字を選ぶと書式の帯（見出し・太字・リンクなど）が浮かび、
+ *   空の段の左の「＋」か「/」で段の種類（見出し・箇条書き・引用・区切り線・目次・画像・埋め込み）を選ぶ。
+ *   段の選択は本文の入力から離れずに矢印・Enter・Esc で選べる。書式の帯へは Alt+F10 で移れる。
  */
 import { Editor } from "@tiptap/core";
-import { useEffect, useReducer, useRef, useState, type ReactNode } from "react";
+import { TextSelection, type EditorState } from "@tiptap/pm/state";
+import { useEffect, useReducer, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import type { CollectionRichTextEditorProps } from "../src/collection-fields.js";
 import { createBaseline, createRichTextExtensions, randomId, serializeRichText, type RichTextBaseline } from "./rich-text-schema.js";
 import { isStudioRichTextSafe, sanitizeStudioRichTextHtml, studioRichTextHref, studioRichTextImageSrc, type StudioRichTextSanitizeOptions } from "./rich-text-sanitize.js";
@@ -26,7 +30,20 @@ export function createStudioRichText(options: StudioRichTextOptions = {}): (prop
 
 type Status = { readonly text: string; readonly error: boolean };
 type Session = { readonly editor: Editor; readonly baseline: RichTextBaseline; readonly sanitize: (html: string) => string };
-const PLACEHOLDER = "本文を入力します。画像はここへドラッグしても入れられます。";
+/** 段の選択（「＋」から開いたか、「/」を打って開いたか）。 */
+type BlockMenu = { readonly mode: "plus" | "slash"; readonly index: number };
+type BlockKind = "h2" | "h3" | "ul" | "ol" | "quote" | "hr" | "toc" | "image" | "embed";
+const BLOCKS: readonly { readonly kind: BlockKind; readonly label: string }[] = [
+  { kind: "h2", label: "見出し" }, { kind: "h3", label: "小見出し" }, { kind: "ul", label: "箇条書き" }, { kind: "ol", label: "番号付き" },
+  { kind: "quote", label: "引用" }, { kind: "hr", label: "区切り線" }, { kind: "toc", label: "目次" }, { kind: "image", label: "画像" }, { kind: "embed", label: "埋め込み" },
+];
+/** 段の選択を出せる所（本文の一番上の階層の、空の段落）。slash なら「/」だけの段落。 */
+const blockSpot = (state: EditorState, mode: BlockMenu["mode"] | null) => {
+  const { selection } = state, { $from } = selection;
+  return selection.empty && $from.depth === 1 && $from.parent.type.name === "paragraph" && $from.parent.textContent === (mode === "slash" ? "/" : "")
+    && $from.parent.childCount === (mode === "slash" ? 1 : 0);
+};
+const PLACEHOLDER = "本文を入力します。「/」か左の「＋」で見出し・画像などを入れられます。";
 const NOT_IMAGE = "画像ではないファイルは入れられません。画像（JPEG・PNG・WebP など）を選んでください。";
 
 export function StudioRichTextEditor(props: CollectionRichTextEditorProps & { readonly options?: StudioRichTextOptions }) {
@@ -34,10 +51,19 @@ export function StudioRichTextEditor(props: CollectionRichTextEditorProps & { re
   const latest = useRef(props);
   latest.current = props;
   const mount = useRef<HTMLDivElement>(null), file = useRef<HTMLInputElement>(null), linkInput = useRef<HTMLInputElement>(null);
+  const wrap = useRef<HTMLDivElement>(null), bubble = useRef<HTMLDivElement>(null), embedInput = useRef<HTMLTextAreaElement>(null);
   const session = useRef<Session | null>(null), emitted = useRef<string | null>(null);
   const [, refresh] = useReducer((count: number) => count + 1, 0);
-  const [panel, setPanel] = useState<null | { kind: "link"; url: string; error: string } | { kind: "embed"; code: string; error: string }>(null);
+  const [panel, setPanel] = useState<null | { kind: "link"; url: string; error: string } | { kind: "embed"; code: string; error: string; top: number }>(null);
   const [status, setStatus] = useState<Status | null>(null);
+  const [blockMenu, setBlockMenuState] = useState<BlockMenu | null>(null);
+  const menuState = useRef<BlockMenu | null>(null);
+  const setBlockMenu = (next: BlockMenu | null) => { menuState.current = next; setBlockMenuState(next); };
+  /** 書式の帯の中に focus があるか（Alt+F10 で移ったとき、本文が focus を失っても帯を出し続ける）。 */
+  const [bubbleFocused, setBubbleFocused] = useState(false);
+  /** エディタを作る effect の中から、最新の描画の操作を呼ぶ。 */
+  const actions = useRef<{ choose: (index: number) => void; focusBubble: () => boolean }>({ choose: () => {}, focusBubble: () => false });
+  const menuId = `${id}-blocks`;
 
   const sanitizeOptions: StudioRichTextSanitizeOptions = {
     // "/" から始まる画像は、ワークスペースの sanitize（adapter.isRichTextImageAllowed）が残すものだけ
@@ -116,11 +142,29 @@ export function StudioRichTextEditor(props: CollectionRichTextEditorProps & { re
       editorProps: {
         attributes: () => {
           const current = latest.current;
+          const menu = menuState.current;
           return {
-            id: current.id, class: "studio-rich-body", "aria-multiline": "true", "aria-labelledby": current.labelId,
+            id: current.id, class: "studio-rich-body", role: "textbox", "aria-multiline": "true", "aria-labelledby": current.labelId,
             ...(current.describedBy ? { "aria-describedby": current.describedBy } : {}),
             ...(current.invalid ? { "aria-invalid": "true" } : {}),
+            ...(menu ? { "aria-controls": `${current.id}-blocks`, "aria-activedescendant": `${current.id}-blocks-${menu.index}` } : {}),
           };
+        },
+        handleKeyDown: (view, event) => {
+          const menu = menuState.current;
+          if (menu && !event.isComposing) {
+            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              event.preventDefault();
+              setBlockMenu({ ...menu, index: (menu.index + (event.key === "ArrowDown" ? 1 : BLOCKS.length - 1)) % BLOCKS.length });
+              return true;
+            }
+            if (event.key === "Enter" || event.key === "Tab") { event.preventDefault(); actions.current.choose(menu.index); return true; }
+            if (event.key === "Escape") { event.preventDefault(); setBlockMenu(null); return true; }
+          }
+          if (event.key === "F10" && event.altKey) return actions.current.focusBubble();
+          // 空の段で「/」を打つと段の選択を出す（「/」は入れたままにし、選んだら消す）
+          if (event.key === "/" && !event.isComposing && !event.metaKey && !event.ctrlKey && blockSpot(view.state, "plus")) setBlockMenu({ mode: "slash", index: 0 });
+          return false;
         },
         transformPastedHTML: (html) => hostSanitize(html),
         handleDrop: (view, event, _slice, moved) => {
@@ -138,7 +182,13 @@ export function StudioRichTextEditor(props: CollectionRichTextEditorProps & { re
         },
       },
       onUpdate: ({ transaction }) => { if (transaction.docChanged) emit(); },
-      onTransaction: () => refresh(),
+      onTransaction: ({ editor: current, transaction }) => {
+        // 段の選択は、その空の段から離れた・ほかの文字を打ったら閉じる
+        const menu = menuState.current;
+        if (menu && (transaction.docChanged || transaction.selectionSet) && !blockSpot(current.state, menu.mode)) setBlockMenu(null);
+        refresh();
+      },
+      onBlur: () => { if (menuState.current) setBlockMenu(null); },
     });
     const baseline = createBaseline(value, editor.state.doc, editor.schema, hostSanitize, (html) => isStudioRichTextSafe(html, sanitizeOptions));
     session.current = { editor, baseline, sanitize: hostSanitize };
@@ -151,29 +201,39 @@ export function StudioRichTextEditor(props: CollectionRichTextEditorProps & { re
     const editor = session.current?.editor;
     if (editor && !editor.isDestroyed) editor.view.updateState(editor.view.state);
   }, [id, props.labelId, props.describedBy, invalid]);
-  useEffect(() => { if (panel?.kind === "link") linkInput.current?.focus(); }, [panel?.kind]);
+  useEffect(() => { if (panel?.kind === "link") linkInput.current?.focus(); else if (panel?.kind === "embed") embedInput.current?.focus(); }, [panel?.kind]);
+  // 選んだ文字が無くなったら、リンクの入力も閉じる
+  const selectedText = !!session.current && !session.current.editor.isDestroyed && !session.current.editor.state.selection.empty;
+  useEffect(() => { if (!selectedText) setPanel((current) => current?.kind === "link" ? null : current); }, [selectedText]);
+  // 段の選択の開閉を、本文の aria-activedescendant に映す
+  useEffect(() => {
+    const editor = session.current?.editor;
+    if (editor && !editor.isDestroyed) editor.view.updateState(editor.view.state);
+  }, [blockMenu]);
 
   const editor = session.current?.editor ?? null;
+  const live = !!editor && !editor.isDestroyed;
   const chain = () => editor!.chain().focus();
-  const active = (name: string, attributes?: Record<string, unknown>) => !!editor && !editor.isDestroyed && editor.isActive(name, attributes);
-  const toText = () => {
-    let next = chain();
-    if (editor!.isActive("bulletList") || editor!.isActive("orderedList")) next = next.liftListItem("listItem");
-    if (editor!.isActive("blockquote")) next = next.lift("blockquote");
-    next.setParagraph().run();
-  };
+  const active = (name: string, attributes?: Record<string, unknown>) => live && editor!.isActive(name, attributes);
   const hasToc = () => { let found = false; editor?.state.doc.descendants((node) => { if (node.type.name === "toc") found = true; return !found; }); return found; };
-  const tools: readonly { id: string; label: string; short: string; pressed?: boolean; run: () => void }[] = [
-    { id: "paragraph", label: "本文", short: "本文", run: toText },
+
+  /** 本文の中の位置を、この部品の左上からの座標にする（測れないときは左上）。 */
+  const place = (pos: number) => {
+    const box = wrap.current?.getBoundingClientRect();
+    if (!live || !box) return { top: 0, bottom: 0, left: 0, width: 0 };
+    try { const at = editor!.view.coordsAtPos(pos); return { top: at.top - box.top, bottom: at.bottom - box.top, left: at.left - box.left, width: box.width }; } catch { return { top: 0, bottom: 0, left: 0, width: box.width }; }
+  };
+  const textSelected = live && !editor!.state.selection.empty && editor!.state.selection instanceof TextSelection;
+  const showBubble = textSelected && (editor!.isFocused || bubbleFocused || panel?.kind === "link");
+  const spot = live && editor!.isFocused && !panel && blockSpot(editor!.state, blockMenu?.mode ?? "plus") ? place(editor!.state.selection.from) : null;
+  const bubbleAt = showBubble ? place(editor!.state.selection.from) : null;
+
+  const formats: readonly { id: string; label: string; short: string; pressed: boolean; run: () => void }[] = [
     { id: "h2", label: "見出し", short: "見出し", pressed: active("heading", { level: 2 }), run: () => chain().toggleHeading({ level: 2 }).run() },
     { id: "h3", label: "小見出し", short: "小見出し", pressed: active("heading", { level: 3 }), run: () => chain().toggleHeading({ level: 3 }).run() },
     { id: "bold", label: "太字", short: "B", pressed: active("bold"), run: () => chain().toggleBold().run() },
     { id: "italic", label: "斜体", short: "I", pressed: active("italic"), run: () => chain().toggleItalic().run() },
-    { id: "ul", label: "箇条書き", short: "・", pressed: active("bulletList"), run: () => chain().toggleBulletList().run() },
-    { id: "ol", label: "番号付き", short: "1.", pressed: active("orderedList"), run: () => chain().toggleOrderedList().run() },
     { id: "quote", label: "引用", short: "引用", pressed: active("blockquote"), run: () => chain().toggleBlockquote().run() },
-    { id: "hr", label: "区切り線", short: "線", run: () => chain().setHorizontalRule().run() },
-    { id: "toc", label: "目次", short: "目次", run: () => { if (hasToc()) setStatus({ text: "目次は 1 つだけです。すでに入っています。", error: false }); else chain().insertContent({ type: "toc" }).run(); } },
   ];
 
   const openLink = () => {
@@ -192,6 +252,7 @@ export function StudioRichTextEditor(props: CollectionRichTextEditorProps & { re
     setPanel(null);
   };
   const removeLink = () => { if (editor) chain().extendMarkRange("link").unsetLink().run(); setPanel(null); };
+  const closePanel = () => { setPanel(null); editor?.commands.focus(); };
   const applyEmbed = () => {
     if (!editor || panel?.kind !== "embed") return;
     const code = panel.code.trim();
@@ -200,43 +261,87 @@ export function StudioRichTextEditor(props: CollectionRichTextEditorProps & { re
     box.innerHTML = html;
     const embed = box.content.firstElementChild;
     if (!code || !embed || (!embed.childElementCount && !embed.textContent?.trim())) { setPanel({ ...panel, error: "入れられるものがありませんでした。iframe や blockquote から始まる埋め込みのコードを貼ってください。" }); return; }
-    chain().insertContent({ type: "rawBlock", attrs: { html } }).run();
+    // 空の段から開いたときは、その段と入れ替える（空の段を残さない）
+    const node = { type: "rawBlock", attrs: { html } }, { $from } = editor.state.selection;
+    (blockSpot(editor.state, "plus") ? chain().insertContentAt({ from: $from.before(), to: $from.after() }, node) : chain().insertContent(node)).run();
     setPanel(null);
     setStatus(/<script\b/iu.test(code) ? { text: "埋め込みを入れました。コードの中の <script> は入れていません。", error: false } : null);
   };
+  /** 段の選択から選んだ種類にする。「/」で開いたときは、打った「/」を消してから。目次は空の段と入れ替える。 */
+  const choose = (index: number) => {
+    const block = BLOCKS[index], menu = menuState.current;
+    if (!editor || !block) return;
+    const { $from } = editor.state.selection, top = place($from.pos).top;
+    const slash = menu?.mode === "slash" && blockSpot(editor.state, "slash");
+    const whole = { from: $from.before(), to: $from.after() };
+    const cleared = () => slash ? chain().deleteRange({ from: $from.pos - 1, to: $from.pos }) : chain();
+    setBlockMenu(null);
+    if (block.kind === "h2" || block.kind === "h3") cleared().setHeading({ level: block.kind === "h2" ? 2 : 3 }).run();
+    else if (block.kind === "ul") cleared().toggleBulletList().run();
+    else if (block.kind === "ol") cleared().toggleOrderedList().run();
+    else if (block.kind === "quote") cleared().toggleBlockquote().run();
+    else if (block.kind === "hr") cleared().setHorizontalRule().run();
+    else if (block.kind === "toc") {
+      if (hasToc()) { cleared().run(); setStatus({ text: "目次は 1 つだけです。すでに入っています。", error: false }); }
+      else chain().insertContentAt(whole, { type: "toc" }).run();
+    } else if (block.kind === "image") { cleared().run(); file.current?.click(); }
+    else { cleared().run(); setPanel({ kind: "embed", code: "", error: "", top }); }
+  };
+  actions.current = {
+    choose,
+    focusBubble: () => {
+      const first = bubble.current?.querySelector<HTMLButtonElement>("button:not(:disabled)");
+      if (!first) return false;
+      first.focus();
+      return true;
+    },
+  };
+  /** 書式の帯の中の矢印・Esc（帯は 1 つの道具の並びとして動かす）。 */
+  const onBubbleKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (panel?.kind === "link") return;
+    const buttons = Array.from(bubble.current?.querySelectorAll<HTMLButtonElement>("button") ?? []);
+    const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === "Escape") { event.preventDefault(); editor?.commands.focus(); }
+    else if (event.key === "ArrowRight" || event.key === "ArrowLeft") { event.preventDefault(); buttons[(index + (event.key === "ArrowRight" ? 1 : buttons.length - 1)) % buttons.length]?.focus(); }
+  };
 
-  return <div className={`cw-rich studio-rich${invalid ? " cw-invalid" : ""}`}>
-    <div className="cw-rich-tools" role="toolbar" aria-label="本文の書式" aria-controls={id}>
-      {tools.map((tool) => <button key={tool.id} type="button" className="cw-tool" aria-label={tool.label} title={tool.label} disabled={!editor}
-        {...(tool.pressed === undefined ? {} : { "aria-pressed": tool.pressed })} onMouseDown={(event) => event.preventDefault()} onClick={tool.run}>
-        <span aria-hidden="true" data-tool={tool.id}>{tool.short}</span></button>)}
-      <button type="button" className="cw-tool" aria-label="リンク" title="リンク" disabled={!editor} aria-pressed={active("link")} aria-expanded={panel?.kind === "link"} onMouseDown={(event) => event.preventDefault()} onClick={openLink}><span aria-hidden="true">リンク</span></button>
-      <button type="button" className="cw-tool" aria-label="画像を入れる" title="画像を入れる" disabled={!editor} onMouseDown={(event) => event.preventDefault()} onClick={() => file.current?.click()}><span aria-hidden="true">画像</span></button>
-      <button type="button" className="cw-tool" aria-label="埋め込みを入れる" title="埋め込みを入れる" disabled={!editor} aria-expanded={panel?.kind === "embed"} onMouseDown={(event) => event.preventDefault()}
-        onClick={() => setPanel(panel?.kind === "embed" ? null : { kind: "embed", code: "", error: "" })}><span aria-hidden="true">埋め込み</span></button>
-      <input ref={file} type="file" accept="image/*" multiple hidden tabIndex={-1} aria-label="本文に入れる画像" onChange={(event) => { const chosen = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ""; insertFiles(chosen, null); }} />
-    </div>
-    {panel?.kind === "link" && <div className="cw-rich-link">
-      <label className="cw-sr" htmlFor={`${id}-link`}>リンク先</label>
-      <input ref={linkInput} id={`${id}-link`} type="text" inputMode="url" className="cw-input" value={panel.url} placeholder="https://" autoComplete="off" aria-invalid={panel.error ? true : undefined} aria-describedby={panel.error ? `${id}-link-error` : undefined}
-        onChange={(event) => setPanel({ ...panel, url: event.target.value, error: "" })}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); applyLink(); }
-          if (event.key === "Escape") { event.preventDefault(); setPanel(null); editor?.commands.focus(); }
-        }} />
-      <button type="button" className="cw-button cw-primary" onClick={applyLink}>リンクにする</button>
-      <button type="button" className="cw-button" onClick={removeLink}>リンクを外す</button>
-      {panel.error && <p className="cw-error" id={`${id}-link-error`}>{panel.error}</p>}
+  return <div ref={wrap} className={`cw-rich studio-rich${invalid ? " cw-invalid" : ""}`}>
+    {showBubble && <div ref={bubble} className="studio-rich-bubble" role="toolbar" aria-label="本文の書式" aria-controls={id}
+      style={bubbleAt ? { top: bubbleAt.top, left: Math.max(0, Math.min(bubbleAt.left, bubbleAt.width - 320)) } : undefined}
+      onFocus={() => setBubbleFocused(true)} onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setBubbleFocused(false); }} onKeyDown={onBubbleKey}>
+      {panel?.kind === "link" ? <div className="studio-rich-link">
+        <label className="cw-sr" htmlFor={`${id}-link`}>リンク先</label>
+        <input ref={linkInput} id={`${id}-link`} type="text" inputMode="url" className="cw-input" value={panel.url} placeholder="https://" autoComplete="off" aria-invalid={panel.error ? true : undefined} aria-describedby={panel.error ? `${id}-link-error` : undefined}
+          onChange={(event) => setPanel({ ...panel, url: event.target.value, error: "" })}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); applyLink(); }
+            if (event.key === "Escape") { event.preventDefault(); closePanel(); }
+          }} />
+        <button type="button" className="cw-button cw-primary" onClick={applyLink}>リンクにする</button>
+        {active("link") && <button type="button" className="cw-button" onClick={removeLink}>リンクを外す</button>}
+        {panel.error && <p className="cw-error" id={`${id}-link-error`}>{panel.error}</p>}
+      </div> : <>
+        {formats.map((tool) => <button key={tool.id} type="button" className="cw-tool" aria-label={tool.label} title={tool.label} aria-pressed={tool.pressed}
+          onMouseDown={(event) => event.preventDefault()} onClick={tool.run}><span aria-hidden="true" data-tool={tool.id}>{tool.short}</span></button>)}
+        <button type="button" className="cw-tool" aria-label="リンク" title="リンク" aria-pressed={active("link")} aria-expanded={false} onMouseDown={(event) => event.preventDefault()} onClick={openLink}><span aria-hidden="true">リンク</span></button>
+      </>}
     </div>}
-    {panel?.kind === "embed" && <div className="cw-rich-link studio-rich-embed-form">
+    {spot && !blockMenu && <button type="button" className="studio-rich-inserter" aria-label="段を足す" title="段を足す（「/」でも開けます）" tabIndex={-1}
+      style={{ top: spot.top }} onMouseDown={(event) => event.preventDefault()} onClick={() => setBlockMenu({ mode: "plus", index: 0 })}>＋</button>}
+    {spot && blockMenu && <div id={menuId} className="studio-rich-blocks" role="listbox" aria-label="段の種類" style={{ top: spot.bottom + 4 }}>
+      {BLOCKS.map((block, index) => <button key={block.kind} id={`${menuId}-${index}`} type="button" role="option" aria-selected={index === blockMenu.index} tabIndex={-1}
+        onMouseDown={(event) => event.preventDefault()} onMouseEnter={() => setBlockMenu({ ...blockMenu, index })} onClick={() => choose(index)}>{block.label}</button>)}
+    </div>}
+    {panel?.kind === "embed" && <div className="cw-rich-link studio-rich-embed-form" style={{ top: panel.top }}>
       <label htmlFor={`${id}-embed`}>埋め込みのコード（Instagram・YouTube・Google マップなどの「埋め込み」で出るもの）</label>
-      <textarea id={`${id}-embed`} className="cw-input" rows={4} value={panel.code} spellCheck={false} aria-invalid={panel.error ? true : undefined} aria-describedby={panel.error ? `${id}-embed-error` : undefined}
+      <textarea ref={embedInput} id={`${id}-embed`} className="cw-input" rows={4} value={panel.code} spellCheck={false} aria-invalid={panel.error ? true : undefined} aria-describedby={panel.error ? `${id}-embed-error` : undefined}
         onChange={(event) => setPanel({ ...panel, code: event.target.value, error: "" })}
-        onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); setPanel(null); editor?.commands.focus(); } }} />
+        onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); closePanel(); } }} />
       <button type="button" className="cw-button cw-primary" onClick={applyEmbed}>入れる</button>
-      <button type="button" className="cw-button" onClick={() => setPanel(null)}>やめる</button>
+      <button type="button" className="cw-button" onClick={closePanel}>やめる</button>
       {panel.error && <p className="cw-error" id={`${id}-embed-error`}>{panel.error}</p>}
     </div>}
+    <input ref={file} type="file" accept="image/*" multiple hidden tabIndex={-1} aria-label="本文に入れる画像" onChange={(event) => { const chosen = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ""; insertFiles(chosen, null); }} />
     <div ref={mount} className="studio-rich-mount" />
     {status && <p className={status.error ? "cw-error" : "cw-hint"} role={status.error ? "alert" : "status"}>{status.text}</p>}
   </div>;

@@ -6,7 +6,7 @@ import {
   cmsLocalizationItemKey, cmsLocalizationStatus, collectCmsLocalizationUnits, materializeCmsLocalizedItem, STUDIO_CMS_LOCALIZATION_OPTIONS,
   createCmsLocalizationOverlay, editCmsLocalizedValue, parseCmsLocalizationItemKey, parseCmsLocalizationOverlay,
   reviewCmsLocalizedValue, type CmsItemRevision, type CmsLocalizationOverlay, type CmsSchema,
-  type CmsMigrationDraft, type CmsProblem, type CmsReleaseInput, type CmsReleaseProposal, type CmsRouteBoundMigration,
+  type CmsCollection, type CmsMigrationDraft, type CmsProblem, type CmsReleaseInput, type CmsReleaseProposal, type CmsRouteBoundMigration,
   type CmsPublicAsset, type CmsReleaseContext, type CmsReleaseSnapshot, type CmsV2Operation
 } from "../src/cms-v2.js";
 import { parseEditingLocalizationInput } from "../src/editing-localization.js";
@@ -479,6 +479,20 @@ async function readItems(store: CmsStore, site: Site, body: Record<string, unkno
   return json({ collectionId, items: result, nextCursor });
 }
 
+/** 新しい項目のアドレスに使う文字（読み違えやすい l・o・0・1 を除いた 32 文字）。 */
+const SLUG_LETTERS = "abcdefghijkmnpqrstuvwxyz23456789";
+/**
+ * 作った項目の最初の値。アドレス（slug）の欄があれば 8 文字を付け、書き始めからプレビューを開けるようにする（STUDIO と同じ、#910）。
+ * 公開するまでは自由に変えられる。GUI の「新しく書く」と niho-edit の作成は同じこの処理を通る。
+ * 文字は操作から決めるので、同じ操作 ID の再送は同じアドレスの同じ項目になる。
+ */
+async function newItemValues(collection: CmsCollection, mutation: Mutation) {
+  if (!collection.slugField || collection.pathField) return parseCmsValues({}, collection);
+  const stable = await mutationObjectId("slug", mutation);
+  const slug = Array.from({ length: 8 }, (_, index) => SLUG_LETTERS[Number.parseInt(stable.slice(5 + index * 2, 7 + index * 2), 16) & 31]).join("");
+  return parseCmsValues({ [collection.slugField]: slug }, collection);
+}
+
 async function itemOperation(store: CmsStore, site: Site, operation: Operation, body: Record<string, unknown>, mutation: Mutation | null) {
   if (operation === "cms.items.list") return readItems(store, site, body);
   const id = cmsId(body.collectionId, "collectionId"), collection = site.state.schema.collections.find(({ id: entry }) => entry === id);
@@ -488,7 +502,7 @@ async function itemOperation(store: CmsStore, site: Site, operation: Operation, 
     if (body.contractVersion !== 2) return error("unsupported_version", 409);
     if (body.expectedSchemaRevision !== site.state.schema.schemaRevision) return conflict();
     if (!collection.capabilities.create) return forbidden();
-    return saveDraft(store, mutation!, { collectionId: collection.id, itemId: opaque("item"), values: parseCmsValues({}, collection), create: true, legacy: false });
+    return saveDraft(store, mutation!, { collectionId: collection.id, itemId: opaque("item"), values: await newItemValues(collection, mutation!), create: true, legacy: false });
   }
   const itemId = cmsId(body.itemId, "itemId");
   const item = storedItem(site, collection.id, itemId);
@@ -927,7 +941,7 @@ async function executeLegacy(request: Request, store: CmsStore, scope: CmsScope,
   if (operation === "cms.create") {
     exact(body!, ["operationId"]);
     if (!collection.capabilities.create) return forbidden();
-    return saveDraft(store, mutation!, { collectionId, itemId: opaque("item"), values: parseCmsValues({}, collection), create: true, legacy: true });
+    return saveDraft(store, mutation!, { collectionId, itemId: opaque("item"), values: await newItemValues(collection, mutation!), create: true, legacy: true });
   }
   const context = await editorContext(store, site);
   if (operation === "cms.list") {

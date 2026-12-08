@@ -46,16 +46,32 @@ export const studioRichTextCss = `
 .studio-rich .studio-rich-toc ul{margin:0;padding-left:18px}
 .studio-rich .studio-rich-toc .lv3,.studio-rich .studio-rich-toc .lv4{margin-left:14px}
 .studio-rich .studio-rich-inline-image{display:inline-block;max-width:100%;height:auto;vertical-align:bottom}
-.nw-collection .cw-rich.studio-rich{overflow:visible}
-.studio-rich>.cw-rich-tools{border-radius:var(--nw-radius-lg) var(--nw-radius-lg) 0 0}
-@media (min-width:720px){.studio-rich>.cw-rich-tools{position:sticky;top:calc(var(--niho-sticky-top,0px) + 57px);z-index:3}}
+.nw-collection .cw-rich.studio-rich{position:relative;overflow:visible}
+/* 項目の画面の中央（白い紙面）では本文に枠を付けない（STUDIO と同じ）。翻訳の画面のカードの中では枠のまま */
+.nw-collection .cw-canvas .cw-rich.studio-rich{border:0;border-radius:0;background:transparent}
+.nw-collection .cw-canvas .cw-rich.studio-rich.cw-invalid{box-shadow:0 0 0 1px var(--nw-danger);border-radius:var(--nw-radius-lg)}
+.cw-canvas .studio-rich .ProseMirror{padding:0 0 28px;font-size:16px}
+.cw-canvas .studio-rich .ProseMirror:focus-visible{outline:none}
+/* 文字を選んだときに浮かぶ書式の帯 */
+.studio-rich .studio-rich-bubble{position:absolute;z-index:20;display:flex;align-items:center;flex-wrap:wrap;gap:2px;max-width:min(420px,100%);padding:4px;border:1px solid var(--nw-border-strong);border-radius:var(--nw-radius-lg);background:var(--nw-bg);transform:translateY(calc(-100% - 8px))}
+.studio-rich .studio-rich-bubble .cw-tool{min-width:36px;min-height:36px}
+.studio-rich .studio-rich-link{display:flex;flex-wrap:wrap;align-items:center;gap:6px;width:min(400px,calc(100vw - 48px))}
+.studio-rich .studio-rich-link .cw-input{flex:1 1 180px;width:auto}
+.studio-rich .studio-rich-link .cw-error{flex-basis:100%}
 .studio-rich .cw-tool[aria-pressed=true]{background:var(--nw-accent-soft);color:var(--nw-accent)}
+/* 空の段の左の「＋」と、段の種類の選択 */
+.studio-rich .studio-rich-inserter{position:absolute;right:4px;z-index:4;display:grid;place-items:center;width:28px;height:28px;padding:0;border:1px solid var(--nw-border-strong);border-radius:var(--nw-radius-pill);background:var(--nw-bg);color:var(--nw-text-sub);font-size:16px;line-height:1}
+.studio-rich .studio-rich-inserter:hover{border-color:var(--nw-text-faint);background:var(--nw-hover);color:var(--nw-text)}
+@media (min-width:720px){.cw-canvas .studio-rich .studio-rich-inserter{right:auto;left:-40px}}
+.studio-rich .studio-rich-blocks{position:absolute;left:0;z-index:20;display:grid;width:220px;max-height:320px;padding:6px;overflow:auto;border:1px solid var(--nw-border-strong);border-radius:var(--nw-radius-lg);background:var(--nw-bg)}
+.studio-rich .studio-rich-blocks button{display:flex;align-items:center;min-height:36px;padding:0 10px;border:0;border-radius:var(--nw-radius);background:transparent;color:var(--nw-text);font-size:14px;text-align:left}
+.studio-rich .studio-rich-blocks button[aria-selected=true]{background:var(--nw-hover)}
 .studio-rich .cw-tool [data-tool=bold]{font-weight:800}
 .studio-rich .cw-tool [data-tool=italic]{font-family:Georgia,serif;font-style:italic}
-.studio-rich .studio-rich-embed-form{align-items:flex-start}
+.nw-collection .studio-rich .studio-rich-embed-form{position:absolute;left:0;right:0;z-index:20;align-items:flex-start;border:1px solid var(--nw-border-strong);border-radius:var(--nw-radius-lg)}
 .studio-rich .studio-rich-embed-form label{flex-basis:100%;font-size:12px;color:var(--nw-text-sub)}
 .studio-rich .studio-rich-embed-form textarea{flex:1 1 100%;min-height:96px;font:12px/1.5 var(--nw-font-mono)}
 .studio-rich>.cw-hint,.studio-rich>.cw-error{margin:0;padding:6px 12px 8px}
-@media (max-width:600px){.studio-rich .ProseMirror{padding:12px 14px 22px;min-height:240px}}
+@media (max-width:600px){.studio-rich .ProseMirror{padding:12px 14px 22px;min-height:240px}.cw-canvas .studio-rich .ProseMirror{padding:0 0 22px}}
 @media (prefers-reduced-motion:reduce){.studio-rich .ProseMirror-gapcursor:after{animation:none}}
 `;
