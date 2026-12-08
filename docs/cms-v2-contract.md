@@ -93,7 +93,7 @@ Studio-native の1サイトに保存できる CMS 項目は、全コレクショ
 | `cms.items.create` | `collectionId`、`contractVersion: 2`、`expectedSchemaRevision`。空の下書き（slug の欄があれば 8 文字の英小文字と数字のアドレスだけ入れる）と不透明な項目ID・revisionを発行 |
 | `cms.items.list` | `collectionId`、`deleted`、任意の `cursor`。項目概要と次の cursor を返す。cursor は site・actor・コレクション・ごみ箱の選択・現在世代に固定 |
 | `cms.items.read` | `collectionId`、`itemId`。現行の下書き版と項目概要 |
-| `cms.release.current` / `cms.release.snapshot` | 現在の公開 snapshot、または `releaseId` で公開済みの snapshot を取得 |
+| `cms.release.current` / `cms.release.snapshot` | 現在の公開 snapshot、または `releaseId` で公開済みの snapshot を取得。`cms.release.current` は、元の言語の公開ページにある詳細テンプレートの基準パス（項目のページは `基準パス/slug`）を collection ごとに `templatePaths` で添える |
 | `cms.localization.overview` / `cms.localization.items.list` / `cms.localization.items.read` | 翻訳対象、項目の安定 unit ID、原文版に対する訳文状態を取得 |
 | `cms.localization.items.command` | `set-value` / `review-current` で訳文を保存・確認。項目 overlay 版と原文 revision の両方を CAS で照合 |
 | `cms.localization.items.translate` / `cms.localization.jobs.read` | `itemKey` と `operationId` で、その項目を今すぐ訳す（`cms.edit`）。自動翻訳の予約の状態を `jobId`（item key）で読む（`cms.read`） |
