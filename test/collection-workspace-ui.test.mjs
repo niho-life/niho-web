@@ -236,7 +236,12 @@ test("editor: publish stops on required and slug errors with focus, then flushes
     assert.ok(document.querySelector('.cw-banner[role="alert"]').textContent.includes("公開できません"));
     await type(field("title").querySelector("textarea"), "秋の読書会");
     assert.equal(field("title").querySelector(".cw-error"), null, "editing clears the field error");
+    const sideToggle = document.querySelector(".cw-side-toggle"), side = document.querySelector(".cw-editor-side");
+    await click(sideToggle);
+    assert.equal(side.hidden, true);
     await press("公開する");
+    assert.equal(side.hidden, false, "an error in a side field opens the closed properties");
+    assert.equal(sideToggle.getAttribute("aria-expanded"), "true");
     assert.equal(document.activeElement, field("slug").querySelector("input"));
     await type(field("slug").querySelector("input"), "book-club");
     await press("公開する");

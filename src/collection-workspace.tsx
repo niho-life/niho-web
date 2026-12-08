@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import {
   COLLECTION_BULK_LIMIT, collectionItemFilter, collectionPublicPath, collectionReorderSequence, isDisplayableImageUrl, moveCollectionIds,
   parseCollectionBulkResult, parseCollectionChooseResult, parseCollectionCreateResult, parseCollectionEnglishPublicationsReadResult, parseCollectionEnglishPublicationsRetryResult, parseCollectionItemResult, parseCollectionListResult, parseCollectionPublishResult,
@@ -783,6 +784,8 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
     }
     setErrors(next);
     setGeneral(rest);
+    // 右の欄の誤りを、閉じたプロパティの中に隠さない。先に開いてから、印の欄へ移る。
+    if (definition.fields.some((field) => field.placement === "side" && next[field.key])) flushSync(() => setSideOpen(true));
     const first = definition.fields.find((field) => next[field.key]);
     if (focus && first) focusField(first.key);
   };
