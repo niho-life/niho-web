@@ -46,17 +46,18 @@ const canonicalJson = (value: unknown) => JSON.stringify(value, (_key, entry: un
   ? Object.fromEntries(Object.entries(entry).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : entry);
 
 /**
- * 公開中の版の定義と今の定義で、そのコレクションの値の形が同じか。
- * 欄の名前・補足・置き場所（「項目の画面に出さない」を含む）・並びは値に関わらないので、
+ * 公開中の版の定義と今の定義で、そのコレクションの公開の形が同じか。
+ * 欄の名前・補足・置き場所（「項目の画面に出さない」を含む）・key・並びは公開に関わらないので、
  * それだけの変更なら公開中の値と下書きの値をそのまま比べられる（定義を直しただけで全項目を「変更あり」にしない。#910）。
+ * 一覧の URL・アドレスの欄など、コレクションのほかの設定は全部そろっているときだけ比べる。
  */
 export function cmsSameValueShape(published: CmsSchema, current: CmsSchema, collectionId: string): boolean {
   if (published.schemaRevision === current.schemaRevision) return true;
   const shape = (schema: CmsSchema) => {
     const collection = schema.collections.find(({ id }) => id === collectionId);
-    return collection ? canonicalJson(collection.fields
+    return collection ? canonicalJson({ ...collection, fields: collection.fields
       .map(({ key: _key, label: _label, hint: _hint, placement: _placement, ...field }) => field)
-      .sort((left, right) => left.fieldId < right.fieldId ? -1 : left.fieldId > right.fieldId ? 1 : 0)) : null;
+      .sort((left, right) => left.fieldId < right.fieldId ? -1 : left.fieldId > right.fieldId ? 1 : 0) }) : null;
   };
   const before = shape(published);
   return before !== null && before === shape(current);

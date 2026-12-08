@@ -44,6 +44,9 @@ test("a schema change that only renames, hides or reorders fields keeps the publ
   const added = structuredClone(hidden);
   added.collections[0].fields.push(field("added"));
   assert.equal(cmsSameValueShape(published, added, "posts"), false);
+  const withPath = (schema, pathPrefix) => ({ ...schema, collections: [{ ...schema.collections[0], pathPrefix, slugField: "legacy" }] });
+  assert.equal(cmsSameValueShape(withPath(published, "/cms/posts/"), withPath(hidden, "/cms/posts/"), "posts"), true);
+  assert.equal(cmsSameValueShape(withPath(published, "/cms/posts/"), withPath(hidden, "/cms/news/"), "posts"), false, "a new list URL is an unpublished change");
   assert.equal(cmsSameValueShape(published, hidden, "missing"), false);
 });
 
