@@ -22,7 +22,9 @@ export type ManagedCmsWorkspaceProps = { readonly projectId: string; readonly si
   readonly route?: ProjectCmsRoute; readonly initialLanguage?: "target" };
 type ItemSummary = { id: string; title: string; revision: string; removedAt: string | null; status: string };
 type List = { items: ItemSummary[]; nextCursor: string | null };
-type Current = { snapshot: CmsReleaseSnapshot | null; locale: string; routeTableRevision: string; collectionRoot: string };
+type Current = { snapshot: CmsReleaseSnapshot | null; locale: string; routeTableRevision: string; collectionRoot: string;
+  /** collection ごとの詳細テンプレートの基準パス（項目のページは `基準パス/slug`）。 */
+  templatePaths?: Readonly<Record<string, readonly string[]>> };
 type Confirmation = { operationId: string; confirmationToken: string };
 type SchemaPlan = Confirmation & { candidate: { schema: CmsSchema; changes: { collectionId: string; fieldId: string; kind: "add" | "rename" | "convert" | "remove" }[]; items: unknown[]; removedItems: unknown[] } };
 type Settings = { schema: CmsSchema; current: Current; owner: boolean };
@@ -119,6 +121,8 @@ function ManagedCmsSettings({ projectId, siteId, onClose, onChanged }: { readonl
   const pendingPlans = useRef(new Map<string, Confirmation>());
   const editableSchema = schemaDraft ?? settings?.schema ?? null;
   const editableCollection = editableSchema?.collections.find(({ id }) => id === schemaCollectionId) ?? editableSchema?.collections[0];
+  // 詳細テンプレートのある collection の項目の URL は、テンプレートのページで決まる（汎用の「一覧の URL」は公開されない）。
+  const templatePaths = (editableCollection && settings?.current.templatePaths?.[editableCollection.id]) || [];
   const schemaChanged = !!schemaBase && !!schemaDraft && !sameDefinition(schemaDraft, schemaBase);
   const impact = schemaBase && schemaDraft ? definitionImpact(schemaBase, schemaDraft) : { removed: [], converted: [] };
   /** 「保存できない理由」で項目の名前を出す（読めたものだけ。ごみ箱の一覧を使う）。 */
@@ -363,11 +367,16 @@ function ManagedCmsSettings({ projectId, siteId, onClose, onChanged }: { readonl
               <label>名前 <input value={editableCollection.label} maxLength={80} onChange={(event) => updateSchemaDraft((schema) => ({
                 ...schema, collections: schema.collections.map((entry) => entry.id === editableCollection.id ? { ...entry, label: event.target.value } : entry)
               }))} /></label>
-              <label>一覧の URL <input value={editableCollection.pathPrefix ?? ""} placeholder="/cms/posts/" onChange={(event) => updateSchemaDraft((schema) => ({
-                ...schema, collections: schema.collections.map((entry) => entry.id === editableCollection.id ? { ...entry, pathPrefix: event.target.value || null } : entry)
-              }))} /></label>
+              {templatePaths.length > 0 && <div className="studio-native-cms-page-url">
+                <span>項目のページの URL</span>
+                <p>{templatePaths.map((path) => <code key={path}>{path === "/" ? "" : path}/〜</code>)}</p>
+                <small>URL はデザインエディタのテンプレートのページで変えます。</small>
+              </div>}
               <details className="studio-native-cms-more">
               <summary>そのほかの設定</summary>
+              {templatePaths.length === 0 && <label>一覧の URL <input value={editableCollection.pathPrefix ?? ""} placeholder="/cms/posts/" onChange={(event) => updateSchemaDraft((schema) => ({
+                ...schema, collections: schema.collections.map((entry) => entry.id === editableCollection.id ? { ...entry, pathPrefix: event.target.value || null } : entry)
+              }))} /></label>}
               <label>一覧の並び順 <select value={editableCollection.ordering} onChange={(event) => updateSchemaDraft((schema) => ({
                 ...schema, collections: schema.collections.map((entry) => entry.id === editableCollection.id ? { ...entry, ordering: event.target.value as "publishedAt" | "manual" } : entry)
               }))}><option value="publishedAt">公開日時</option><option value="manual">手動</option></select></label>

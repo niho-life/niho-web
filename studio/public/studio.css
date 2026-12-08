@@ -251,6 +251,10 @@
 .studio-native-cms-hidden-mark { color: var(--nw-text-sub); font-size: .8125rem; white-space: nowrap; }
 .studio-native-cms-schema { display: grid; gap: .9rem; }
 .studio-native-cms-schema label { display: grid; gap: .25rem; align-content: start; }
+.studio-native-cms-page-url { display: grid; gap: .25rem; align-content: start; }
+.studio-native-cms-page-url p { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem; min-height: 2.5rem; margin: 0; }
+.studio-native-cms-page-url code { font: inherit; }
+.studio-native-cms-page-url small { color: var(--nw-text-sub); font-size: .75rem; }
 .studio-native-cms-schema input:not([type="checkbox"]), .studio-native-cms-schema select, .studio-native-cms-schema textarea { width: 100%; min-height: 2.5rem; border: 1px solid var(--nw-border); border-radius: var(--nw-radius); background: var(--nw-surface-2); padding: .45rem .6rem; color: var(--nw-text); font: inherit; }
 .studio-native-cms-schema input[type="checkbox"] { width: auto; min-height: auto; }
 .studio-native-cms-schema label:has(input[type="checkbox"]) { display: flex; align-items: center; gap: .5rem; }

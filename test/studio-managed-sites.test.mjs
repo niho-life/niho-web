@@ -7832,6 +7832,10 @@ testWithD1("live preview serves items at their detail template URL, including un
   // 編集画面のアドレスは、汎用の /cms/ ではなく詳細ページのもの（前置きと項目のアドレス）。
   const legacy = await body(await site.cli("GET", "cms.schema"), 200);
   assert.equal(legacy.collections.find(({ id }) => id === "posts").pathPrefix, "/posts/");
+  // 設定の画面は、詳細テンプレートの基準パスを項目のページの URL として見せる。
+  const { templatePaths } = await site.read("cms.release.current");
+  assert.deepEqual(templatePaths.posts, ["/posts"]);
+  assert.ok(templatePaths.circles.every((path) => /^\/circles-\d+$/u.test(path)));
   assert.equal((await body(await site.cli("GET", `cms.read/posts/${draft.itemId}`), 200)).item.path, "/posts/draft_one");
 
   const endpoint = `/api/edit/v1/sites/${site.siteId}`;

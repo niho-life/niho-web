@@ -238,34 +238,38 @@ async function cmsLocalizationViews(store: CmsStore, site: Site): Promise<CmsLoc
  * 公開は要求の中で終わるので、配信待ちと予約は無い（#528）。`edition` は項目の公開が同じ要求で使い回す。
  */
 async function editorContext(store: CmsStore, site: Site) {
-  const [published, detailPrefixes] = await Promise.all([managedCmsPublicationBase(store, site.siteId, site.state.locale), cmsDetailPrefixes(store, site)]);
-  return { current: published.snapshot, publishedAt: published.publishedAt, edition: published.edition, detailPrefixes };
+  const [published, templates] = await Promise.all([managedCmsPublicationBase(store, site.siteId, site.state.locale), cmsDetailTemplates(store, site)]);
+  return { current: published.snapshot, publishedAt: published.publishedAt, edition: published.edition, detailPrefixes: templates.prefixes };
 }
 
 /**
- * 編集画面に見せる、項目のアドレスの前置き（collection ごと）。汎用の詳細（`/cms/…`）は詳細テンプレートのページへ転送されるので、
- * 元の言語の公開ページに、その collection の項目をすべて表す詳細テンプレート（絞り込みが無く、同じ slug の欄を使う）が1つの基準パスだけあれば、
- * `基準パス + "/"` を見せる。テンプレートが無い・絞り込みで分かれる collection は汎用の前置きのまま。公開の経路（URL 表の予約）はこれを使わない。
+ * 元の言語の公開ページにある詳細テンプレートの、collection ごとの基準パス（項目のページは `基準パス/slug`）。`paths` は設定の画面に見せる。
+ * `prefixes` は編集画面に見せる項目のアドレスの前置き。汎用の詳細（`/cms/…`）は詳細テンプレートのページへ転送されるので、
+ * collection の項目をすべて表す詳細テンプレート（絞り込みが無く、同じ slug の欄を使う）が1つの基準パスだけあれば `基準パス + "/"`。
+ * テンプレートが無い・絞り込みで分かれる collection は汎用の前置きのまま。公開の経路（URL 表の予約）はどちらも使わない。
  */
-async function cmsDetailPrefixes(store: CmsStore, site: Site): Promise<ReadonlyMap<string, string>> {
+async function cmsDetailTemplates(store: CmsStore, site: Site) {
   const rows = await store.db.prepare(`SELECT page.page_id, page.path, version.bindings_json FROM managed_pages AS page
       JOIN managed_page_versions AS version ON version.site_id = page.site_id AND version.page_id = page.page_id
        AND version.locale = page.locale AND version.revision = page.current_revision
      WHERE page.site_id = ?1 AND page.locale = ?2 AND page.visibility = 'public' AND version.bindings_json IS NOT NULL`)
     .bind(site.siteId, site.state.locale).all<{ page_id: string; path: string; bindings_json: string }>();
-  const bases = new Map<string, Set<string> | null>();
+  const bases = new Map<string, Set<string>>(), mixed = new Set<string>();
   for (const row of rows.results ?? []) {
     let detail;
     try { detail = parseCmsPageBindings(JSON.parse(row.bindings_json), { siteId: site.siteId, pageId: row.page_id, locale: site.state.locale }).detail; }
     catch { continue; }
     if (!detail) continue;
     const collection = site.state.schema.collections.find(({ id }) => id === detail.collectionId);
-    const base = cmsDetailBasePath(detail, row.path), seen = bases.get(detail.collectionId);
-    const usable = collection && !collection.pathField && collection.pathPrefix !== null && collection.slugField === detail.slugFieldId
-      && !detail.filter && base !== "/" && seen !== null;
-    bases.set(detail.collectionId, usable ? (seen ?? new Set<string>()).add(base) : null);
+    const base = cmsDetailBasePath(detail, row.path);
+    bases.set(detail.collectionId, (bases.get(detail.collectionId) ?? new Set<string>()).add(base));
+    if (!collection || collection.pathField || collection.pathPrefix === null || collection.slugField !== detail.slugFieldId
+      || detail.filter || base === "/") mixed.add(detail.collectionId);
   }
-  return new Map([...bases].flatMap(([collectionId, paths]) => paths?.size === 1 ? [[collectionId, [...paths][0]! + "/"] as const] : []));
+  const paths: ReadonlyMap<string, readonly string[]> = new Map([...bases].map(([collectionId, set]) => [collectionId, [...set].sort()] as const));
+  const prefixes: ReadonlyMap<string, string> = new Map([...paths].flatMap(([collectionId, list]) =>
+    !mixed.has(collectionId) && list.length === 1 ? [[collectionId, list[0]! + "/"] as const] : []));
+  return { paths, prefixes };
 }
 
 /** 編集画面に見せる項目のアドレス。詳細テンプレートの前置きがあれば、汎用の前置き（`/cms/…/`）と差し替える。 */
@@ -900,10 +904,13 @@ async function executeV2(request: Request, store: CmsStore, scope: CmsScope, rou
       return json({ ...result, delivery: { state: "delivered", failure: null,
         deliveredAt: record(result.result, "receipt.result").publishedAt ?? null } });
     }
-    case "cms.release.current":
+    case "cms.release.current": {
       exact(body, ["siteId"]);
-      return json({ snapshot: await currentSnapshot(store, site), locale: site.state.locale,
-        routeTableRevision: (await store.routeTable(site, cap)).revision, collectionRoot: `/s/${site.slug}/cms` });
+      const [snapshot, routeTable, templates] = await Promise.all([currentSnapshot(store, site), store.routeTable(site, cap), cmsDetailTemplates(store, site)]);
+      // `templatePaths` は collection ごとの詳細テンプレートの基準パス。設定の画面は、これがある collection の URL をテンプレートのものとして見せる。
+      return json({ snapshot, locale: site.state.locale, routeTableRevision: routeTable.revision, collectionRoot: `/s/${site.slug}/cms`,
+        templatePaths: Object.fromEntries(templates.paths) });
+    }
     case "cms.release.snapshot": {
       exact(body, ["siteId", "releaseId"]);
       const snapshot = await store.historicalSnapshot(site, cmsId(body.releaseId, "releaseId"));
@@ -1031,7 +1038,7 @@ async function executeLegacy(request: Request, store: CmsStore, scope: CmsScope,
   if (method === "GET" && request.body !== null) return invalid();
   if (operation === "cms.schema") {
     // 項目のアドレスの前置きは、編集画面に見せる詳細ページのもの（項目の `path` と同じ）。
-    const prefixes = await cmsDetailPrefixes(store, site);
+    const { prefixes } = await cmsDetailTemplates(store, site);
     return json({ collections: cmsLegacyCollections(site.state.schema).map((definition) =>
       prefixes.has(definition.id) ? { ...definition, pathPrefix: prefixes.get(definition.id)! } : definition) });
   }

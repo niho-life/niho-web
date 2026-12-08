@@ -246,6 +246,8 @@ test("Studio-native の CMS は共通のコレクション画面で開き、定�
   let replacementProblemStage = 0;
   let failSchemaApplyOnce = false;
   let restored = false;
+  // 詳細テンプレートのページの基準パス（cms.release.current）。保存の後で読み直すときは、テンプレートの無い collection にする。
+  let templatePaths = { posts: ["/posts", "/notices"] };
   const observed = [];
   installDom(root);
   t.mock.method(globalThis, "fetch", async (url, init = {}) => {
@@ -265,7 +267,7 @@ test("Studio-native の CMS は共通のコレクション画面で開き、定�
     assert.equal(input.siteId, project.site.id);
     observed.push({ path, key: new Headers(init.headers).get("X-Studio-Operation-Key"), input });
     if (path === "cms.schema.read") return json(liveSchema);
-    if (path === "cms.release.current") return json({ snapshot: null, locale: "ja", routeTableRevision: "routes_initial", collectionRoot: "/s/native/cms" });
+    if (path === "cms.release.current") return json({ snapshot: null, locale: "ja", routeTableRevision: "routes_initial", collectionRoot: "/s/native/cms", templatePaths });
     if (path === "cms.schema.plan") {
       schemaPlanCount += 1;
       if (replacementProblemStage === 1 || replacementProblemStage === 2) {
@@ -326,8 +328,17 @@ test("Studio-native の CMS は共通のコレクション画面で開き、定�
     assert.doesNotMatch(schemaPanel().textContent, new RegExp(hidden.replace(/[()（）]/gu, "."), "u"), `${hidden} は出さない`);
   }
   assert.equal(byText("button", "保存").disabled, true, "変更が無い間は保存できない");
+  // テンプレートのある collection は、項目のページの URL をテンプレートのものとして見せ、汎用の「一覧の URL」は出さない。
+  const urlLabel = () => [...schemaPanel().querySelectorAll("label")].find((label) => label.textContent.startsWith("一覧の URL"));
+  assert.equal(document.querySelector(".studio-native-cms-page-url")?.textContent,
+    "項目のページの URL/posts/〜/notices/〜URL はデザインエディタのテンプレートのページで変えます。");
+  assert.equal(urlLabel(), undefined);
+  templatePaths = {};
   await click(byText("button", "フィールドを追加"));
   await click(byText("button", "保存"));
+  // テンプレートの無い collection は、その URL が公開の URL なので「そのほかの設定」で変えられる。
+  assert.equal(document.querySelector(".studio-native-cms-page-url"), null);
+  assert.ok(urlLabel()?.closest("details.studio-native-cms-more"), "一覧の URL は「そのほかの設定」の中");
   assert.equal(schemaPlanCount, 1);
   assert.equal(schemaApplyCount, 1, "確認の段階を挟まずに1回で保存する");
   assert.equal(plannedSchema.collections[0].fields.length, 3);
