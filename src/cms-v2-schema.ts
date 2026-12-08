@@ -251,7 +251,10 @@ export function planCmsMigration(beforeInput: unknown, nextInput: unknown, itemI
         problems.push({ ...target, fieldId, code: "conversion", message: error.reason });
       }
     }
-    problems.push(...cmsValueProblems(next, values).filter(({ fieldId }) => fieldId === undefined || !failingFields.has(fieldId)).map((problem) => ({ ...problem, ...target })));
+    // 下書きは必須の欄が空でも保存できる。前の定義でも通らなかった欄は、この変更が起こした問題ではないので、定義の保存を止めない（公開のときに確かめる）。
+    const existing = new Set(cmsValueProblems(previous, item.values).flatMap(({ fieldId }) => fieldId === undefined ? [] : [fieldId]));
+    problems.push(...cmsValueProblems(next, values)
+      .filter(({ fieldId }) => fieldId === undefined || !failingFields.has(fieldId) && !existing.has(fieldId)).map((problem) => ({ ...problem, ...target })));
     items.push({ ...target, tombstoned: item.tombstoned, previousRevision: item.revision, values });
   }
   if (replacementByItem.size > 0) fail("replacements", "replacement item is outside the migration");
