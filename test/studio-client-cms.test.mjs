@@ -143,7 +143,7 @@ test("Studio の CMS は、コレクション画面で項目を開き、本文�
   // URL の項目を最初に開き、本文は TipTap の部品（ProseMirror）で出す
   assert.ok(calls.includes(`GET ${COMMON_CMS}/cms.read/posts/morning-walk`), JSON.stringify(calls));
   assert.ok(calls.includes(`GET ${CMS}/collections/posts/items/morning-walk/english-publication`));
-  assert.equal(document.querySelector('[data-field="title"] input')?.value, "海辺の朝さんぽ");
+  assert.equal(document.querySelector('[data-field="title"] textarea')?.value, "海辺の朝さんぽ");
   // 英語版の状態は English のタブの横の小さな印。ページごとの内訳はツールチップ（#678）
   const englishMark = document.querySelector(".cw-language-tabs .cw-english-mark");
   assert.match(englishMark?.textContent ?? "", /失敗（再試行可能）/u);
@@ -172,7 +172,7 @@ test("Studio の CMS は、コレクション画面で項目を開き、本文�
   await act(async () => { window.history.forward(); await new Promise((resolve) => setTimeout(resolve, 20)); });
   await flush();
   assert.equal(window.location.pathname, "/projects/kamakura-site/admin/cms/posts/morning-walk");
-  assert.equal(document.querySelector('[data-field="title"] input')?.value, "海辺の朝さんぽ");
+  assert.equal(document.querySelector('[data-field="title"] textarea')?.value, "海辺の朝さんぽ");
 
   // 上のタブで開いている CMS をもう一度押しても移らない。ホームへ移ると Dashboard の URL
   assert.equal(document.querySelector(".pv-dashboard-nav"), null, "CMSを開いている間はホームの左のメニューを出さない");
@@ -464,7 +464,8 @@ test("Studio-native の CMS 公開は、公開済みの応答で完了をすぐ�
   for (let attempt = 0; attempt < 20 && !byText("button", "公開する"); attempt++) await flush();
   const banner = () => document.querySelector(".cw-editor .cw-banner")?.textContent ?? document.querySelector(".cw-banner")?.textContent ?? "";
   const publish = async () => { await click(byText("button", "公開する")); for (let attempt = 0; attempt < 10; attempt++) await flush(); };
-  const statusText = () => document.querySelector(".cw-side-section dl")?.textContent ?? "";
+  // 状態は上の帯に 1 回だけ出す（右の列には重ねない、#910）
+  const statusText = () => document.querySelector(".cw-editor-status")?.textContent ?? "";
 
   // 入力の問題（422）：公開できず、項目は下書きのまま。公開できない理由（reason）を画面に出す。
   await publish();

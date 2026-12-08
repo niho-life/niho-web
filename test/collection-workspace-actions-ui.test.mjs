@@ -308,13 +308,19 @@ test("image and gallery fields open the host asset screen when the adapter can c
   } };
   const app = await setup({ adapter, autosaveDelay: 10, initialCollectionId: "circles", initialItemId: "c1" });
   try {
-    const imageButton = () => field("photo").querySelector(".cw-image-actions button");
-    await click(imageButton());
+    // 画像が無ければ点線の枠を、あれば画像を押して「画像を置き換える」（#910）
+    const chooseImage = async () => {
+      const add = field("photo").querySelector(".cw-image-add");
+      if (add) { await click(add); return; }
+      await click(field("photo").querySelector(".cw-image-trigger"));
+      await press("画像を置き換える");
+    };
+    await chooseImage();
     assert.deepEqual(asked[0], { collectionId: "circles", fieldKey: "photo" }, "the host screen opens instead of a file dialog");
     await advance(t, 10);
     assert.deepEqual(lastSave(fixture).values.photo, { provider: "studio-upload", id: "a1" });
     const saves = fixture.named("saveDraft").length;
-    await click(imageButton());
+    await chooseImage();
     await advance(t, 10);
     assert.equal(fixture.named("saveDraft").length, saves, "closing the host screen changes nothing");
     await press("作品／活動を追加");

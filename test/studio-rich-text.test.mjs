@@ -237,11 +237,24 @@ test("危ない HTML は、読み込んでも貼り付けても、onChange の�
   } finally { await app.cleanup(); }
 });
 
-test("道具: 太字・見出し・リンク（使えないアドレスは断る）・目次は 1 つまで", async () => {
+/** 本文に focus があるときだけ道具が出る（jsdom は contenteditable に focus を移さないので、focus の知らせを送る）。 */
+const focusBody = (app) => act(async () => { app.editable().dispatchEvent(new dom.window.FocusEvent("focus")); });
+/** 空の段落の中へ入る（n 番目の空の段落）。 */
+const intoEmpty = (app, n = 0) => act(async () => {
+  const editor = app.editor(), found = [];
+  editor.state.doc.descendants((node, pos) => { if (node.type.name === "paragraph" && node.content.size === 0) found.push(pos + 1); return true; });
+  editor.commands.setTextSelection(found[n]);
+});
+const keyDown = (app, key) => act(async () => { app.editable().dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
+
+test("書式: 道具の帯は常には出さず、文字を選ぶと浮かぶ（太字・見出し・リンク。使えないアドレスは断る）", async () => {
   const app = await setup({ value: "<p>あいうえお</p><p>かきくけこ</p>" });
   try {
+    assert.equal(app.container.querySelector('[role="toolbar"]'), null, "選ぶまでは道具の帯を出さない");
+    await focusBody(app);
     const select = (text, length) => act(async () => { const editor = app.editor(), from = textPos(editor, text); editor.commands.setTextSelection({ from, to: from + length }); });
     await select("いう", 2);
+    assert.equal(app.container.querySelector('[role="toolbar"]').getAttribute("aria-label"), "本文の書式");
     await click(button(app.container, "太字"));
     assert.equal(app.changes.at(-1), "<p>あ<strong>いう</strong>えお</p><p>かきくけこ</p>");
     assert.equal(button(app.container, "太字").getAttribute("aria-pressed"), "true");
@@ -259,8 +272,44 @@ test("道具: 太字・見出し・リンク（使えないアドレスは断る
     await click(button(app.container, "リンクにする"));
     const link = parse(app.changes.at(-1)).querySelector("a");
     assert.deepEqual([link.getAttribute("href"), link.getAttribute("target"), link.getAttribute("rel"), link.textContent], ["https://example.test/page", "_blank", "noopener", "えお"]);
+    await act(async () => { app.editor().commands.setTextSelection(2); });
+    assert.equal(app.container.querySelector('[role="toolbar"]'), null, "選んだ文字が無くなると帯を閉じる");
+  } finally { await app.cleanup(); }
+});
+
+test("段: 空の段の「＋」か「/」で段の種類を選ぶ（目次は 1 つまで、「/」は消える）", async () => {
+  const app = await setup({ value: "<p>あいうえお</p><p></p><p></p>" });
+  try {
+    await focusBody(app);
+    await act(async () => { app.editor().commands.setTextSelection(3); });
+    assert.equal(button(app.container, "段を足す"), undefined, "文字のある段には出さない");
+    await intoEmpty(app, 0);
+    await click(button(app.container, "段を足す"));
+    assert.deepEqual([...app.container.querySelectorAll('[role="listbox"] [role="option"]')].map((node) => node.textContent),
+      ["見出し", "小見出し", "箇条書き", "番号付き", "引用", "区切り線", "目次", "画像", "埋め込み"]);
+    assert.equal(app.editable().getAttribute("aria-activedescendant"), "body-control-blocks-0", "選んでいる種類を本文の入力から読める");
     await click(button(app.container, "目次"));
-    assert.ok(app.changes.at(-1).includes("<div></div>"));
+    assert.equal((app.changes.at(-1).match(/<div><\/div>/gu) ?? []).length, 1);
+    assert.equal(app.container.querySelector('[role="listbox"]'), null);
+    // 「/」で開き、矢印と Enter で選ぶ。打った「/」は残さない
+    await intoEmpty(app, 0);
+    await keyDown(app, "/");
+    await act(async () => { const editor = app.editor(); editor.view.dispatch(editor.state.tr.insertText("/")); });
+    assert.ok(app.container.querySelector('[role="listbox"]'));
+    await keyDown(app, "ArrowDown");
+    assert.equal(app.editable().getAttribute("aria-activedescendant"), "body-control-blocks-1");
+    await keyDown(app, "Enter");
+    assert.match(app.changes.at(-1), /<h3 id="index_[A-Za-z0-9]{8}"><\/h3>/u);
+    assert.ok(!parse(app.changes.at(-1)).textContent.includes("/"), "打った「/」は消える");
+    // ほかの文字を打つと閉じる
+    await act(async () => { const editor = app.editor(); editor.chain().setTextSelection(editor.state.doc.content.size).insertContent("<p></p>").run(); });
+    await intoEmpty(app, 0);
+    await keyDown(app, "/");
+    await act(async () => { const editor = app.editor(); editor.view.dispatch(editor.state.tr.insertText("/a")); });
+    assert.equal(app.container.querySelector('[role="listbox"]'), null);
+    await act(async () => { const editor = app.editor(); editor.chain().setTextSelection(editor.state.doc.content.size).insertContent("<p></p>").run(); });
+    await intoEmpty(app, 0);
+    await click(button(app.container, "段を足す"));
     await click(button(app.container, "目次"));
     assert.equal(app.container.querySelector('[role="status"]').textContent, "目次は 1 つだけです。すでに入っています。");
     assert.equal(app.changes.at(-1).match(/<div><\/div>/gu).length, 1);
@@ -268,10 +317,12 @@ test("道具: 太字・見出し・リンク（使えないアドレスは断る
 });
 
 test("埋め込みのコードは無害化して入れ、script は入れない", async () => {
-  const app = await setup({ value: "<p>本文</p>" });
+  const app = await setup({ value: "<p>本文</p><p></p>" });
   try {
-    await act(async () => { app.editor().commands.setTextSelection(3); });
-    await click(button(app.container, "埋め込みを入れる"));
+    await focusBody(app);
+    await intoEmpty(app, 0);
+    await click(button(app.container, "段を足す"));
+    await click(button(app.container, "埋め込み"));
     const area = app.container.querySelector("#body-control-embed");
     const setCode = async (value) => act(async () => { Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value").set.call(area, value); area.dispatchEvent(new dom.window.Event("input", { bubbles: true })); });
     await setCode('<script src="https://evil.example.test/x.js"></script>');
@@ -279,7 +330,8 @@ test("埋め込みのコードは無害化して入れ、script は入れない"
     assert.match(app.container.querySelector("#body-control-embed-error").textContent, /入れられるものがありませんでした/u);
     await setCode('<blockquote class="instagram-media" data-instgrm-permalink="https://www.instagram.com/p/demo/">投稿</blockquote><script async src="https://www.instagram.com/embed.js"></script>');
     await click(button(app.container, "入れる"));
-    assert.equal(app.changes.at(-1), '<p>本文</p><div data-type="embed_code"><blockquote class="instagram-media" data-instgrm-permalink="https://www.instagram.com/p/demo/">投稿</blockquote></div>');
+    // 空の段と入れ替わる（末尾の空の段は、読み込んだときにあった 1 つだけ残る）
+    assert.equal(app.changes.at(-1), '<p>本文</p><div data-type="embed_code"><blockquote class="instagram-media" data-instgrm-permalink="https://www.instagram.com/p/demo/">投稿</blockquote></div><p></p>');
     assert.match(app.container.querySelector('[role="status"]').textContent, /<script> は入れていません/u);
     assert.match(app.editable().querySelector(".studio-rich-embed").textContent, /Instagram/u);
   } finally { await app.cleanup(); }

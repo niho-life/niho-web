@@ -69,6 +69,7 @@ const paths: Record<string, ReactNode> = {
   close: <path d="m6 6 12 12M18 6 6 18" />,
   back: <path d="m14.5 5.5-6.5 6.5 6.5 6.5" />,
   chevron: <path d="m7 10 5 5 5-5" />,
+  panel: <><rect x="3.5" y="4.5" width="17" height="15" rx="2" /><path d="M14.5 4.5v15" /></>,
   grip: <><circle cx="9" cy="6.5" r="1.2" /><circle cx="15" cy="6.5" r="1.2" /><circle cx="9" cy="12" r="1.2" /><circle cx="15" cy="12" r="1.2" /><circle cx="9" cy="17.5" r="1.2" /><circle cx="15" cy="17.5" r="1.2" /></>,
 };
 export function Icon({ name }: { name: CollectionIcon | keyof typeof paths }) {
@@ -91,7 +92,11 @@ export function StatusBadges({ status, scheduledAt, publishFailed, timeZone }: {
 /* ---------- 「…」のメニュー ---------- */
 
 export type MenuItem = { readonly label: string; readonly onSelect: () => void; readonly danger?: boolean };
-export function MenuButton({ label, items, className }: { label: string; items: readonly MenuItem[]; className?: string }) {
+/** trigger を渡すと「…」の代わりにその中身を押す場所にする（カバー画像の絵を押してメニューを出すなど）。 */
+export function MenuButton({ label, items, className, trigger, id: controlId, describedBy, disabled }: {
+  label: string; items: readonly MenuItem[]; className?: string; trigger?: { readonly className: string; readonly content: ReactNode };
+  id?: string; describedBy?: string | undefined; disabled?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null), menu = useRef<HTMLDivElement>(null), id = useId();
   useEffect(() => {
@@ -117,7 +122,7 @@ export function MenuButton({ label, items, className }: { label: string; items: 
   };
   if (!items.length) return null;
   return <span className={`cw-menu-wrap${className ? ` ${className}` : ""}`}>
-    <button ref={button} type="button" className="cw-icon-button" aria-label={label} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(!open)}><Icon name="more" /></button>
+    <button ref={button} id={controlId} type="button" className={trigger?.className ?? "cw-icon-button"} aria-label={label} aria-describedby={describedBy} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} disabled={disabled} onClick={() => setOpen(!open)}>{trigger ? trigger.content : <Icon name="more" />}</button>
     {open && <div ref={menu} id={id} className="cw-menu" role="menu" aria-label={label} onKeyDown={onKeyDown}>
       {items.map((item) => <button key={item.label} type="button" role="menuitem" className={item.danger ? "cw-danger-text" : undefined} onClick={() => { setOpen(false); button.current?.focus(); item.onSelect(); }}>{item.label}</button>)}
     </div>}

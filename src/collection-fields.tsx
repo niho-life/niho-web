@@ -5,7 +5,7 @@ import {
   collectionDateFromInput, collectionDateInputValue, galleryEntries, isDisplayableImageUrl, isRichTextLinkAllowed,
   type CollectionField, type CollectionGalleryEntry, type CollectionImageValue, type CollectionItemSummary, type CollectionUploadRejectReason, type CollectionValue,
 } from "./collection-model.js";
-import { Icon, zoneLabel } from "./collection-ui.js";
+import { Icon, MenuButton, zoneLabel } from "./collection-ui.js";
 
 /** ホストがリッチテキストの編集部品を差し替えるときに受け取るもの。 */
 export type CollectionRichTextEditorProps = {
@@ -73,11 +73,13 @@ export function FieldView({ field, value, error, context, onChange }: {
 }) {
   const controlId = fieldControlId(context.baseId, field.key), labelId = idFor(context, field, "label");
   const hintId = idFor(context, field, "hint"), errorId = idFor(context, field, "error"), extraId = idFor(context, field, "extra");
-  const extra = field.type === "slug" ? "半角の英数字・ハイフン・アンダースコア。" : field.type === "datetime" ? `${zoneLabel(context.timeZone)}で入力します。` : null;
-  const describedBy = [field.hint ? hintId : null, extra ? extraId : null, error ? errorId : null].filter(Boolean).join(" ") || undefined;
+  // 日時は欄の横に「日本時間」と短く添える（説明の段を欄ごとに繰り返さない）
+  const extra = field.type === "slug" ? "半角の英数字・ハイフン・アンダースコア。" : null;
+  const describedBy = [field.hint ? hintId : null, extra || field.type === "datetime" ? extraId : null, error ? errorId : null].filter(Boolean).join(" ") || undefined;
   const common = { id: controlId, "aria-describedby": describedBy, "aria-invalid": error ? true : undefined, "aria-required": field.required ? true : undefined } as const;
   const labelText = <>{field.label}{field.required && <span className="cw-required">（必須）</span>}</>;
-  const grouped = field.type === "image" || field.type === "select" || field.type === "gallery";
+  // 1 つだけ選ぶ選択肢はプルダウン（ラベルを欄に結ぶ）。複数選ぶもの・画像はまとまりに名前を付ける
+  const grouped = field.type === "image" || field.type === "select" && field.multiple || field.type === "gallery";
   const label = grouped ? <span className="cw-label" id={labelId}>{labelText}</span>
     : <label className={`cw-label${context.isTitle ? " cw-sr" : ""}`} id={labelId} htmlFor={controlId}>{labelText}</label>;
   let control: ReactNode;
@@ -85,7 +87,9 @@ export function FieldView({ field, value, error, context, onChange }: {
     case "text": {
       const text = asString(value), length = [...text].length;
       control = <>
-        <input {...common} type="text" className={context.isTitle ? "cw-input cw-title-input" : "cw-input"} value={text} placeholder={context.isTitle ? field.placeholder ?? field.label : field.placeholder} autoComplete="off" onChange={(event) => onChange(event.target.value)} />
+        {context.isTitle
+          ? <TitleInput common={common} value={text} placeholder={field.placeholder ?? field.label} onChange={onChange} />
+          : <input {...common} type="text" className="cw-input" value={text} placeholder={field.placeholder} autoComplete="off" onChange={(event) => onChange(event.target.value)} />}
         {field.maxLength !== undefined && <span className={`cw-counter${length > field.maxLength ? " cw-over" : ""}`} aria-hidden="true">{length} / {field.maxLength}</span>}
       </>;
       break;
@@ -121,6 +125,7 @@ export function FieldView({ field, value, error, context, onChange }: {
       const iso = typeof value === "string" ? value : null;
       control = <div className="cw-inline">
         <input {...common} type="datetime-local" className="cw-input" value={collectionDateInputValue(iso, context.timeZone)} onChange={(event) => onChange(event.target.value ? collectionDateFromInput(event.target.value, context.timeZone) : null)} />
+        <span className="cw-zone" id={extraId}>{zoneLabel(context.timeZone)}</span>
         {iso !== null && <button type="button" className="cw-icon-button" onClick={() => onChange(null)} aria-label={`${field.label}を消す`} title="日時を消す"><Icon name="close" /></button>}
       </div>;
       break;
@@ -134,7 +139,7 @@ export function FieldView({ field, value, error, context, onChange }: {
       control = <ImageControl field={field} value={asImage(value)} context={context} controlId={controlId} labelId={labelId} describedBy={describedBy} onChange={onChange} />;
       break;
     case "select":
-      control = <SelectControl field={field} value={asList(value)} controlId={controlId} describedBy={describedBy} onChange={onChange} />;
+      control = <SelectControl field={field} value={asList(value)} controlId={controlId} describedBy={describedBy} invalid={!!error} onChange={onChange} />;
       break;
     case "reference":
       control = <ReferenceControl field={field} value={asList(value)} context={context} controlId={controlId} describedBy={describedBy} invalid={!!error} onChange={onChange} />;
@@ -156,6 +161,32 @@ export function FieldView({ field, value, error, context, onChange }: {
   return grouped
     ? <div className={`cw-field cw-field-${field.type}`} data-field={field.key} role="group" aria-labelledby={labelId}>{body}</div>
     : <div className={`cw-field cw-field-${field.type}${context.isTitle ? " cw-field-title" : ""}`} data-field={field.key}>{body}</div>;
+}
+
+/* ---------- 題名（折り返して伸びる 1 行の欄） ---------- */
+
+function TitleInput({ common, value, placeholder, onChange }: {
+  common: { readonly id: string; readonly "aria-describedby": string | undefined; readonly "aria-invalid": true | undefined; readonly "aria-required": true | undefined };
+  value: string; placeholder: string; onChange: (value: CollectionValue) => void;
+}) {
+  const area = useRef<HTMLTextAreaElement>(null);
+  // CSS の field-sizing: content が効くブラウザは CSS だけで伸びる。効かないブラウザは中身の高さに合わせる
+  const sizesItself = () => typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("field-sizing", "content");
+  const fit = () => { const node = area.current; if (!node || sizesItself()) return; node.style.height = "auto"; node.style.height = `${node.scrollHeight}px`; };
+  useEffect(fit, [value]);
+  useEffect(() => {
+    // 幅や文字の大きさが変わる（右の列を閉じる・画面の幅を変える）と折り返しが変わるので、高さを合わせ直す
+    const node = area.current;
+    if (!node || sizesItself()) return;
+    let width = node.clientWidth;
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => { if (node.clientWidth !== width) { width = node.clientWidth; fit(); } });
+    observer?.observe(node);
+    window.addEventListener("resize", fit);
+    return () => { observer?.disconnect(); window.removeEventListener("resize", fit); };
+  }, []);
+  return <textarea {...common} ref={area} rows={1} className="cw-input cw-title-input" value={value} placeholder={placeholder} autoComplete="off"
+    onChange={(event) => onChange(event.target.value.replace(/[\r\n]+/gu, " "))}
+    onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) event.preventDefault(); }} />;
 }
 
 /* ---------- 画像 ---------- */
@@ -186,13 +217,17 @@ function ImageControl({ field, value, context, controlId, labelId, describedBy, 
     if ("error" in result) setState({ busy: false, error: result.error });
     else if ("reference" in result) onChange(result.reference);
   };
+  // STUDIO と同じく、ボタンを並べず、画像を押すと「置き換える・外す」を出す
   return <div className="cw-image" data-shape={field.shape ?? "rect"} aria-busy={state.busy}>
-    <span className="cw-image-preview">{src && src !== failed ? <img src={src} alt={`${field.label}の画像`} referrerPolicy="no-referrer" onError={() => setFailed(src)} /> : <span className="cw-image-empty"><Icon name="image" /><span>{value ? "表示できません" : "画像なし"}</span></span>}</span>
-    <span className="cw-image-actions">
-      <button id={controlId} type="button" className="cw-button" aria-describedby={describedBy} disabled={state.busy} onClick={() => void open()}>{state.busy ? "上げています…" : value ? "画像を変える" : "画像を選ぶ"}</button>
-      {value !== null && <button type="button" className="cw-button" disabled={state.busy} onClick={() => onChange(null)} aria-label={`${field.label}を外す`}>外す</button>}
-      <input ref={file} type="file" accept="image/*" hidden tabIndex={-1} aria-labelledby={labelId} onChange={(event) => void pick(event.currentTarget)} />
-    </span>
+    {value !== null
+      ? <MenuButton label={`${field.label}を変える`} id={controlId} describedBy={describedBy} disabled={state.busy}
+        trigger={{ className: "cw-image-trigger", content: <span className="cw-image-preview">{src && src !== failed
+          ? <img src={src} alt="" referrerPolicy="no-referrer" onError={() => setFailed(src)} />
+          : <span className="cw-image-empty"><Icon name="image" /><span>表示できません</span></span>}</span> }}
+        items={[{ label: "画像を置き換える", onSelect: () => void open() }, { label: "画像を外す", onSelect: () => onChange(null) }]} />
+      : <button id={controlId} type="button" className="cw-image-add" aria-describedby={describedBy} disabled={state.busy} onClick={() => void open()}>
+        <Icon name="plus" /><span>{state.busy ? "上げています…" : "画像を選ぶ"}</span></button>}
+    <input ref={file} type="file" accept="image/*" hidden tabIndex={-1} aria-labelledby={labelId} onChange={(event) => void pick(event.currentTarget)} />
     {state.busy && <p className="cw-hint" role="status">画像を上げています…</p>}
     {state.error && <p className="cw-error" role="alert"><Icon name="alert" />{state.error}</p>}
   </div>;
@@ -313,20 +348,25 @@ function GalleryControl({ field, value, context, controlId, describedBy, onChang
 
 /* ---------- 選択（1 つ・複数） ---------- */
 
-function SelectControl({ field, value, controlId, describedBy, onChange }: {
-  field: Extract<CollectionField, { type: "select" }>; value: readonly string[]; controlId: string; describedBy: string | undefined; onChange: (value: CollectionValue) => void;
+function SelectControl({ field, value, controlId, describedBy, invalid, onChange }: {
+  field: Extract<CollectionField, { type: "select" }>; value: readonly string[]; controlId: string; describedBy: string | undefined; invalid: boolean; onChange: (value: CollectionValue) => void;
 }) {
   const unknown = value.filter((id) => !field.options.some((option) => option.id === id)).map((id) => ({ id, label: "（見つからない選択肢）" }));
-  const options = [...(field.multiple || field.required ? [] : [{ id: "", label: "なし" }]), ...field.options, ...unknown];
-  const name = `${controlId}-name`;
+  if (!field.multiple) {
+    const current = value[0] ?? "";
+    return <select id={controlId} className="cw-input cw-select-input" value={current} aria-describedby={describedBy} aria-invalid={invalid || undefined} aria-required={field.required || undefined}
+      onChange={(event) => onChange(event.target.value ? [event.target.value] : [])}>
+      {(!field.required || current === "") && <option value="">{field.required ? "選んでください" : "なし"}</option>}
+      {[...field.options, ...unknown].map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
+    </select>;
+  }
+  const options = [...field.options, ...unknown];
   return <div className="cw-options">
     {options.map((option, index) => {
-      const checked = option.id === "" ? value.length === 0 : value.includes(option.id);
-      return <label key={option.id || "none"} className="cw-option">
-        <input id={index === 0 ? controlId : undefined} type={field.multiple ? "checkbox" : "radio"} name={field.multiple ? undefined : name} value={option.id} checked={checked} aria-describedby={index === 0 ? describedBy : undefined} onChange={(event) => {
-          if (!field.multiple) onChange(option.id === "" ? [] : [option.id]);
-          else onChange(event.target.checked ? [...value, option.id] : value.filter((id) => id !== option.id));
-        }} />
+      const checked = value.includes(option.id);
+      return <label key={option.id} className="cw-option">
+        <input id={index === 0 ? controlId : undefined} type="checkbox" value={option.id} checked={checked} aria-describedby={index === 0 ? describedBy : undefined}
+          onChange={(event) => onChange(event.target.checked ? [...value, option.id] : value.filter((id) => id !== option.id))} />
         <span>{option.label}</span>
       </label>;
     })}

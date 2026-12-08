@@ -1,4 +1,4 @@
-import { uiTokensCss } from "./ui-tokens.js";
+import { uiSelectChevron, uiTokensCss } from "./ui-tokens.js";
 
 /**
  * CollectionWorkspace の CSS。部品は <style> でも入れるが、inline の <style> を CSP で拒むホスト（Studio）は
@@ -147,19 +147,27 @@ export const collectionCss = `${uiTokensCss}.nw-collection{position:relative;min
 .nw-collection .cw-editor-status{display:flex;align-items:center;flex:1 1 auto;flex-wrap:wrap;gap:4px 10px;min-width:0}
 .nw-collection .cw-save-state{color:var(--nw-text-sub);font-size:12.5px}
 .nw-collection .cw-editor-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-left:auto}
-.nw-collection .cw-language-tabs{display:flex;align-items:center;gap:2px;min-height:44px;padding:0 20px;border-bottom:1px solid var(--nw-border);background:var(--nw-bg)}
+/* 言語の切り替えは上の帯の中の小さな切り替え（STUDIO の言語の選択と同じ位置） */
+.nw-collection .cw-language-tabs{display:inline-flex;align-items:center;gap:2px;padding:2px;border:1px solid var(--nw-border);border-radius:var(--nw-radius-lg);background:var(--nw-surface)}
 .nw-collection .cw-language-tabs>span,.nw-collection .cw-language-tabs>a,.nw-collection .cw-language-tabs>button{display:inline-flex;align-items:center;min-height:30px;padding:0 10px;border:0;border-radius:var(--nw-radius);background:transparent;color:var(--nw-text-sub);font:inherit;font-size:13px;font-weight:400;text-decoration:none}
-.nw-collection .cw-language-tabs>[aria-current=page]{background:var(--nw-surface-2);color:var(--nw-text);font-weight:600}
-.nw-collection .cw-language-tabs>:is(a,button):not([aria-current=page]):hover{background:var(--nw-surface);color:var(--nw-text)}
+.nw-collection .cw-language-tabs>[aria-current=page]{background:var(--nw-bg);color:var(--nw-text);font-weight:600;box-shadow:0 0 0 1px var(--nw-border)}
+.nw-collection .cw-language-tabs>:is(a,button):not([aria-current=page]):hover{background:var(--nw-hover);color:var(--nw-text)}
+.nw-collection .cw-language-tabs>.cw-english-mark{margin:0 6px 0 0}
 .nw-collection .cw-language-tabs>a:focus-visible,.nw-collection .cw-language-tabs>button:focus-visible{outline:2px solid var(--nw-focus);outline-offset:-2px}
 .nw-collection .cw-banner{display:flex;align-items:flex-start;flex-wrap:wrap;gap:8px 12px;padding:10px 16px;border-bottom:1px solid var(--nw-border);background:var(--nw-accent-soft);color:var(--nw-text);font-size:13.5px}
 .nw-collection .cw-banner[data-tone=error]{background:var(--nw-danger-soft)}
 .nw-collection .cw-banner p{flex:1 1 260px;margin:0;align-self:center}
 .nw-collection .cw-banner ul{margin:0;padding-left:18px}
-.nw-collection .cw-editor-body{display:grid;grid-template-columns:minmax(0,1fr) 340px;flex:1}
-.nw-collection .cw-editor-main{min-width:0;padding:28px 32px 80px;background:var(--nw-surface)}
-.nw-collection .cw-card{display:grid;gap:22px;max-width:780px;min-width:0;margin:0 auto;padding:28px 32px 40px;border-radius:var(--nw-radius-lg);background:var(--nw-bg);box-shadow:0 0 0 1px var(--nw-border)}
-.nw-collection .cw-editor-side{min-width:0;padding:4px 20px 40px;border-left:1px solid var(--nw-border);background:var(--nw-bg)}
+.nw-collection .cw-editor-note{padding:8px 16px;border-bottom:1px solid var(--nw-border)}
+/* 中央は白い紙面にタイトルと本文だけ。右の列（プロパティ）は画面に留まり、本文と別にスクロールする */
+.nw-collection .cw-editor-body{display:grid;grid-template-columns:minmax(0,1fr) 360px;align-items:start;flex:1}
+.nw-collection .cw-editor[data-side=closed] .cw-editor-body{grid-template-columns:minmax(0,1fr)}
+.nw-collection .cw-editor-main{min-width:0;padding:40px 48px 120px;background:var(--nw-bg)}
+.nw-collection .cw-canvas{display:grid;gap:24px;max-width:760px;min-width:0;margin:0 auto}
+.nw-collection .cw-editor-side{position:sticky;top:calc(var(--niho-sticky-top,0px) + 57px);min-width:0;height:calc(100dvh - var(--niho-sticky-top,0px) - 57px);padding:4px 20px 40px;overflow-y:auto;overscroll-behavior:contain;border-left:1px solid var(--nw-border);background:var(--nw-bg)}
+.nw-collection .cw-editor-side[hidden]{display:none}
+.nw-collection .cw-editor-side .cw-label{color:var(--nw-text-sub);font-size:12.5px}
+.nw-collection .cw-side-toggle[aria-expanded=true]{background:var(--nw-hover);color:var(--nw-text)}
 .nw-collection .cw-side-section{display:grid;gap:16px;padding:16px 0;border-bottom:1px solid var(--nw-border)}
 .nw-collection .cw-side-section:last-child{border-bottom:0}
 .nw-collection .cw-side-section h3{margin:0;color:var(--nw-text-sub);font-size:var(--nw-font-size-label);font-weight:600}
@@ -183,27 +191,44 @@ export const collectionCss = `${uiTokensCss}.nw-collection{position:relative;min
 .nw-collection .cw-warn{padding:8px 10px;border-radius:var(--nw-radius-lg);background:var(--nw-warning-soft);color:var(--nw-warning)}
 .nw-collection .cw-error{display:flex;align-items:flex-start;gap:6px;margin:0;color:var(--nw-danger);font-size:12.5px;font-weight:600;line-height:1.5}
 .nw-collection .cw-error .cw-icon{width:15px;height:15px;margin-top:2px}
-.nw-collection .cw-input{width:100%;min-width:0;min-height:40px;padding:8px 10px;border:1px solid var(--nw-border);border-radius:var(--nw-radius);background:var(--nw-surface-2);font-size:var(--nw-font-size)}
+/* 入力欄は白地に枠。灰色の地は押せない欄（disabled・読むだけ）だけに使い、見分けられるようにする */
+.nw-collection .cw-input{width:100%;min-width:0;min-height:40px;padding:8px 10px;border:1px solid var(--nw-border-strong);border-radius:var(--nw-radius);background:var(--nw-bg);font-size:var(--nw-font-size)}
+.nw-collection .cw-input:hover:not(:disabled):not(:focus){border-color:var(--nw-text-faint)}
+.nw-collection .cw-input:focus-visible{border-color:var(--nw-focus);outline:2px solid var(--nw-focus);outline-offset:-1px}
+.nw-collection .cw-input:is(:disabled,[readonly]){border-color:var(--nw-border);background:var(--nw-surface-2);color:var(--nw-text-sub)}
 .nw-collection .cw-input::placeholder{color:var(--nw-text-faint);opacity:1}
+.nw-collection .cw-select-input{appearance:none;padding-right:30px;background-image:${uiSelectChevron};background-repeat:no-repeat;background-position:right 10px center;background-size:12px 12px;cursor:pointer}
+.nw-collection .cw-zone{flex:none;color:var(--nw-text-sub);font-size:12px}
 .nw-collection .cw-input[aria-invalid=true],.nw-collection .cw-search:has(input[aria-invalid=true]),.nw-collection .cw-slug:has(input[aria-invalid=true]){border-color:var(--nw-danger);box-shadow:0 0 0 1px var(--nw-danger)}
 .nw-collection .cw-textarea{resize:vertical;line-height:1.6}
-.nw-collection .cw-title-input{min-height:48px;padding:4px 0 10px;border:0;border-bottom:1px solid var(--nw-border-strong);border-radius:0;background:transparent;font-size:24px;font-weight:600;line-height:1.35}
+.nw-collection .cw-title-input{display:block;min-height:0;padding:0;overflow:hidden;resize:none;field-sizing:content;border:0;border-radius:0;background:transparent;font-size:28px;font-weight:600;line-height:1.4}
+.nw-collection .cw-title-input:focus-visible{outline:none}
+.nw-collection .cw-title-input:hover:not(:focus){border-color:transparent}
 .nw-collection .cw-counter{justify-self:end;color:var(--nw-text-sub);font-size:11.5px;font-variant-numeric:tabular-nums}
 .nw-collection .cw-counter.cw-over{color:var(--nw-danger);font-weight:600}
-.nw-collection .cw-slug{display:flex;align-items:stretch;min-width:0;overflow:hidden;border:1px solid var(--nw-border);border-radius:var(--nw-radius);background:var(--nw-surface-2)}
-.nw-collection .cw-slug:focus-within{outline:2px solid var(--nw-focus);outline-offset:2px}
+.nw-collection .cw-slug{display:flex;align-items:stretch;min-width:0;overflow:hidden;border:1px solid var(--nw-border-strong);border-radius:var(--nw-radius);background:var(--nw-bg)}
+.nw-collection .cw-slug:focus-within{border-color:var(--nw-focus);outline:2px solid var(--nw-focus);outline-offset:-1px}
 .nw-collection .cw-slug span{display:flex;align-items:center;max-width:55%;padding-left:10px;overflow:hidden;color:var(--nw-text-sub);font-size:12.5px;text-overflow:ellipsis;white-space:nowrap}
 .nw-collection .cw-slug .cw-input{border:0;box-shadow:none;padding-left:2px}
 .nw-collection .cw-slug .cw-input:focus-visible{outline:none}
+.nw-collection .cw-search{background:var(--nw-bg);border-color:var(--nw-border-strong)}
 .nw-collection .cw-inline{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 .nw-collection .cw-inline .cw-input{flex:1 1 160px;width:auto}
-.nw-collection .cw-image{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:12px}
-.nw-collection .cw-image-preview{display:grid;place-items:center;width:112px;height:76px;overflow:hidden;border-radius:var(--nw-radius-lg);background:var(--nw-hover);color:var(--nw-text-sub)}
-.nw-collection .cw-image[data-shape=round] .cw-image-preview{width:76px;border-radius:50%}
+/* 画像は絵を押すと「置き換える・外す」のメニュー。無いときは点線の枠を押して選ぶ */
+.nw-collection .cw-image{display:grid;gap:8px;min-width:0}
+.nw-collection .cw-image .cw-menu-wrap{display:flex;min-width:0}
+.nw-collection .cw-image .cw-menu{left:0;right:auto}
+.nw-collection .cw-image-trigger{display:block;width:100%;padding:0;border:0;border-radius:var(--nw-radius-lg);background:transparent}
+.nw-collection .cw-image-trigger:hover .cw-image-preview{filter:brightness(.94)}
+.nw-collection .cw-image-preview{display:grid;place-items:center;width:100%;aspect-ratio:16/9;overflow:hidden;border-radius:var(--nw-radius-lg);background:var(--nw-hover);color:var(--nw-text-sub)}
+.nw-collection .cw-image[data-shape=round] :is(.cw-image-trigger,.cw-image-add){width:96px}
+.nw-collection .cw-image[data-shape=round] .cw-image-preview{aspect-ratio:1;border-radius:50%}
 .nw-collection .cw-image-preview img{display:block;width:100%;height:100%;object-fit:cover}
 .nw-collection .cw-image-empty{display:grid;justify-items:center;gap:2px;font-size:11px}
-.nw-collection .cw-image-actions{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
-.nw-collection .cw-image>p{grid-column:1/-1}
+.nw-collection .cw-image-add{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;min-height:96px;padding:12px;border:1px dashed var(--nw-border-strong);border-radius:var(--nw-radius-lg);background:var(--nw-bg);color:var(--nw-text-sub);font-size:13px}
+.nw-collection .cw-image-add:hover:not(:disabled){border-color:var(--nw-text-faint);background:var(--nw-surface);color:var(--nw-text)}
+.nw-collection .cw-image[data-shape=round] .cw-image-add{aspect-ratio:1;min-height:0;border-radius:50%}
+.nw-collection .cw-canvas .cw-image{max-width:420px}
 .nw-collection .cw-redirect{display:grid;gap:6px}
 .nw-collection .cw-redirect .cw-check{align-items:flex-start;font-size:13px;line-height:1.55}
 .nw-collection .cw-redirect .cw-check input{margin-top:2px}
@@ -259,7 +284,7 @@ export const collectionCss = `${uiTokensCss}.nw-collection{position:relative;min
 .nw-collection .cw-rich-area a{color:var(--nw-accent-strong)}
 .nw-collection .cw-rich>p{margin:0;padding:8px 12px;border-top:1px solid var(--nw-border)}
 
-@media (max-width:1099px){.nw-collection .cw-editor-body{grid-template-columns:minmax(0,1fr) 300px}.nw-collection .cw-editor-main{padding:24px 24px 64px}}
+@media (max-width:1099px){.nw-collection .cw-editor-body{grid-template-columns:minmax(0,1fr) 320px}.nw-collection .cw-editor-main{padding:28px 28px 80px}}
 @media (max-width:899px){
 .nw-collection .cw-layout{grid-template-columns:minmax(0,1fr)}
 .nw-collection .cw-nav{padding:8px 12px;border-right:0;border-bottom:1px solid var(--nw-border);overflow-x:visible}
@@ -269,11 +294,10 @@ export const collectionCss = `${uiTokensCss}.nw-collection{position:relative;min
 .nw-collection .cw-nav button{width:auto;white-space:nowrap}
 .nw-collection .cw-list{padding:18px 16px 48px}
 .nw-collection .cw-editor-body{grid-template-columns:minmax(0,1fr)}
-.nw-collection .cw-editor-main{padding:16px 16px 32px}
-.nw-collection .cw-editor-side{padding:4px 16px 40px;border-top:1px solid var(--nw-border);border-left:0}
-.nw-collection .cw-card{padding:20px 18px 28px}
+.nw-collection .cw-editor-main{padding:20px 16px 32px}
+.nw-collection .cw-editor-side{position:static;height:auto;padding:4px 16px 40px;overflow:visible;border-top:1px solid var(--nw-border);border-left:0}
 .nw-collection :is(.cw-input,.cw-search input){font-size:16px}
-.nw-collection .cw-title-input{font-size:21px}
+.nw-collection .cw-input.cw-title-input{font-size:22px}
 }
 @media (max-width:640px){
 .nw-collection .cw-list-title h2{font-size:20px}
@@ -282,8 +306,6 @@ export const collectionCss = `${uiTokensCss}.nw-collection{position:relative;min
 .nw-collection .cw-back-label{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .nw-collection .cw-back{padding:0 8px}
 .nw-collection .cw-editor-status{order:3;flex-basis:100%}
-.nw-collection .cw-image-preview{width:96px;height:64px}
-.nw-collection .cw-image[data-shape=round] .cw-image-preview{width:64px}
 .nw-collection .cw-toast-region{bottom:16px}
 .nw-collection .cw-gallery-row{grid-template-columns:minmax(0,1fr)}
 .nw-collection .cw-gallery-media{grid-template-columns:auto minmax(0,1fr);align-items:center}
