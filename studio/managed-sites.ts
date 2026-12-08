@@ -1668,9 +1668,15 @@ export async function renderManagedLivePreviewPage(input: {
   const pageInputs = new PublicationInputs({ origin, prefix, siteName: edition.siteName, policy: safePolicy,
     styles: { version: edition.styles.draft.version, styles }, assets: assetSources, assetOrigin: store.publicOrigin,
     imageResizeOrigin: store.imageResizeOrigin, snapshots: cmsSnapshots, catalog, ...(cmsStatic ? { cmsRoute: cmsStatic.route, cmsItemDetailPath: cmsStatic.itemDetailPath } : {}) });
-  const detailRoute = targets.flatMap((candidate) => candidate.bindings?.detail && candidate.cmsSnapshot
-    ? candidate.cmsSnapshot.items.flatMap((item) => detailRoutes.items.get(managedCmsItemRouteKey(candidate.locale, item.collectionId, item.itemId)) === path
-      ? [{ target: candidate, item }] : []) : []).sort((left, right) => left.target.pageId.localeCompare(right.target.pageId))[0];
+  // 項目の URL を持つテンプレートのうち、その項目を表すもの（同じコレクションで絞り込みに合う）だけを選ぶ。
+  // 同じ言語の CMS は全コレクションの項目を持つので、別のコレクションのテンプレートを選ぶと項目が見つからず 404 になる。
+  const detailRoute = targets.flatMap((candidate) => {
+    const detail = candidate.bindings?.detail;
+    if (!detail || !candidate.cmsSnapshot) return [];
+    return candidate.cmsSnapshot.items.flatMap((item) => matchesCmsPageDetailItem(detail, item)
+      && candidate.path + "/" + String(item.values[detail.slugFieldId]) === path
+      && detailRoutes.items.get(managedCmsItemRouteKey(candidate.locale, item.collectionId, item.itemId)) === path ? [{ target: candidate, item }] : []);
+  }).sort((left, right) => left.target.pageId.localeCompare(right.target.pageId))[0];
   const target = targets.find((candidate) => !candidate.bindings?.detail && candidate.path === path) ?? detailRoute?.target;
   if (target) {
     const source = currentSources.get(publicationSourceKey(target.pageId, target.locale, target.sourceRevision));
@@ -1704,6 +1710,9 @@ export async function renderManagedLivePreviewPage(input: {
     return livePreviewHtmlResponse(privateLivePreviewHtml(rendered.html, rendered.fontStylesheet));
   }
   if (cmsStatic) {
+    // 汎用の詳細（`/cms/…`）は、公開と同じく詳細テンプレートのページへ転送する（下書きの項目も）。
+    const moved = cmsStatic.redirects.find(({ fromPath }) => fromPath === path);
+    if (moved) return new Response(null, { status: 302, headers: { "Cache-Control": "no-store", "Location": prefix + moved.toPath } });
     const directCms = await prepareManagedCmsStaticRoutes({ snapshots: cmsSnapshots, previousRoutes: [], includeRoute: (route) => route.path === path,
       origin, prefix, siteName: edition.siteName, policy: safePolicy, detailRoutes,
       rewriteInternalLinks: true, assets: assetSources, assetOrigin: store.publicOrigin, imageResizeOrigin: store.imageResizeOrigin });

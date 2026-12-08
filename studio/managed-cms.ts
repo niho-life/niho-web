@@ -11,7 +11,7 @@ import {
 } from "../src/cms-v2.js";
 import { parseEditingLocalizationInput } from "../src/editing-localization.js";
 import { cmsCollection, cmsId, cmsItemKey, parseCmsValues } from "../src/cms-v2-schema.js";
-import { cmsPageBindingProblems, parseCmsPageBindings } from "../src/cms-page-bindings.js";
+import { cmsDetailBasePath, cmsPageBindingProblems, parseCmsPageBindings } from "../src/cms-page-bindings.js";
 import { readPageSource, type PageSourceRow } from "./managed-page-source.js";
 import { readManagedSiteStyles } from "./managed-site-styles.js";
 import { assetKey, type AssetReference } from "../src/assets.js";
@@ -238,8 +238,41 @@ async function cmsLocalizationViews(store: CmsStore, site: Site): Promise<CmsLoc
  * 公開は要求の中で終わるので、配信待ちと予約は無い（#528）。`edition` は項目の公開が同じ要求で使い回す。
  */
 async function editorContext(store: CmsStore, site: Site) {
-  const published = await managedCmsPublicationBase(store, site.siteId, site.state.locale);
-  return { current: published.snapshot, publishedAt: published.publishedAt, edition: published.edition };
+  const [published, detailPrefixes] = await Promise.all([managedCmsPublicationBase(store, site.siteId, site.state.locale), cmsDetailPrefixes(store, site)]);
+  return { current: published.snapshot, publishedAt: published.publishedAt, edition: published.edition, detailPrefixes };
+}
+
+/**
+ * 編集画面に見せる、項目のアドレスの前置き（collection ごと）。汎用の詳細（`/cms/…`）は詳細テンプレートのページへ転送されるので、
+ * 元の言語の公開ページに、その collection の項目をすべて表す詳細テンプレート（絞り込みが無く、同じ slug の欄を使う）が1つの基準パスだけあれば、
+ * `基準パス + "/"` を見せる。テンプレートが無い・絞り込みで分かれる collection は汎用の前置きのまま。公開の経路（URL 表の予約）はこれを使わない。
+ */
+async function cmsDetailPrefixes(store: CmsStore, site: Site): Promise<ReadonlyMap<string, string>> {
+  const rows = await store.db.prepare(`SELECT page.page_id, page.path, version.bindings_json FROM managed_pages AS page
+      JOIN managed_page_versions AS version ON version.site_id = page.site_id AND version.page_id = page.page_id
+       AND version.locale = page.locale AND version.revision = page.current_revision
+     WHERE page.site_id = ?1 AND page.locale = ?2 AND page.visibility = 'public' AND version.bindings_json IS NOT NULL`)
+    .bind(site.siteId, site.state.locale).all<{ page_id: string; path: string; bindings_json: string }>();
+  const bases = new Map<string, Set<string> | null>();
+  for (const row of rows.results ?? []) {
+    let detail;
+    try { detail = parseCmsPageBindings(JSON.parse(row.bindings_json), { siteId: site.siteId, pageId: row.page_id, locale: site.state.locale }).detail; }
+    catch { continue; }
+    if (!detail) continue;
+    const collection = site.state.schema.collections.find(({ id }) => id === detail.collectionId);
+    const base = cmsDetailBasePath(detail, row.path), seen = bases.get(detail.collectionId);
+    const usable = collection && !collection.pathField && collection.pathPrefix !== null && collection.slugField === detail.slugFieldId
+      && !detail.filter && base !== "/" && seen !== null;
+    bases.set(detail.collectionId, usable ? (seen ?? new Set<string>()).add(base) : null);
+  }
+  return new Map([...bases].flatMap(([collectionId, paths]) => paths?.size === 1 ? [[collectionId, [...paths][0]! + "/"] as const] : []));
+}
+
+/** 編集画面に見せる項目のアドレス。詳細テンプレートの前置きがあれば、汎用の前置き（`/cms/…/`）と差し替える。 */
+function cmsDisplayPath(collection: CmsCollection, values: CmsItemRevision["values"], prefixes: ReadonlyMap<string, string>): string | null {
+  const path = collectionPublicPath(collection, values), prefix = prefixes.get(collection.id);
+  return path !== null && prefix !== undefined && collection.pathPrefix !== null && path.startsWith(collection.pathPrefix)
+    ? prefix + path.slice(collection.pathPrefix.length) : path;
 }
 
 type EditorContext = Awaited<ReturnType<typeof editorContext>>;
@@ -254,7 +287,7 @@ function workspaceItem(site: Site, item: CmsItemRevision, meta: ItemMeta, contex
     draftRevision: item.revision, publishedRevision: selected?.revision ?? null, publishedAt: selected ? selected.contentModifiedAt ?? context.publishedAt : null,
     deliveryState: { state: "idle" }, schedule: null, tombstone: null
   }, { subtitle: typeof subtitle === "string" && subtitle ? subtitle : null, imageUrl,
-    path: collectionPublicPath(collection, item.values),
+    path: cmsDisplayPath(collection, item.values, context.detailPrefixes),
     updatedAt: meta.updatedAt, updatedBy: null, order: null })!;
   if (entry.status === "changed" && selected && current && cmsSameValueShape(current.schema, site.state.schema, item.collectionId)
     && cmsDraftMatchesPublishedValues(current.schema, item.collectionId, item.values, selected.values)) {
@@ -915,7 +948,9 @@ async function publishCmsItemOnce(store: CmsStore, site: Site, draft: CmsItemRev
   const unchanged = base?.items.some((pin) => cmsItemKey(pin) === cmsItemKey(draft) && pin.revision === draft.revision) === true;
   let source: CmsReleaseSnapshot | null = null;
   if (!unchanged) {
-    const ready = await planCmsDraftRelease(store, site, base, [{ item: draft, path: item.path }], body.redirect === true);
+    // URL 表に予約するのは汎用の詳細のパス（`item.path` は編集画面に見せる詳細ページのアドレス）。
+    const ready = await planCmsDraftRelease(store, site, base,
+      [{ item: draft, path: collectionPublicPath(cmsCollection(site.state.schema, draft.collectionId), draft.values) }], body.redirect === true);
     if (ready.status === "conflict") return error("version_conflict", 409);
     if (ready.status === "invalid") return json({ error: "validation_failed", fields: legacyFields(site, ready.problems) }, 422);
     source = ready.proposal.snapshot;
@@ -994,7 +1029,12 @@ async function executeLegacy(request: Request, store: CmsStore, scope: CmsScope,
   const site = await store.site(scope, capability);
   if (!site) return forbidden();
   if (method === "GET" && request.body !== null) return invalid();
-  if (operation === "cms.schema") return json({ collections: cmsLegacyCollections(site.state.schema) });
+  if (operation === "cms.schema") {
+    // 項目のアドレスの前置きは、編集画面に見せる詳細ページのもの（項目の `path` と同じ）。
+    const prefixes = await cmsDetailPrefixes(store, site);
+    return json({ collections: cmsLegacyCollections(site.state.schema).map((definition) =>
+      prefixes.has(definition.id) ? { ...definition, pathPrefix: prefixes.get(definition.id)! } : definition) });
+  }
   if (operation === "cms.operation-status") {
     const id = args[0]!;
     if (!UUID_V4.test(id.toLowerCase())) return invalid();

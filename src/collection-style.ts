@@ -208,8 +208,8 @@ export const collectionCss = `${uiTokensCss}.nw-collection{position:relative;min
 .nw-collection .cw-counter.cw-over{color:var(--nw-danger);font-weight:600}
 .nw-collection .cw-slug{display:flex;align-items:stretch;min-width:0;overflow:hidden;border:1px solid var(--nw-border-strong);border-radius:var(--nw-radius);background:var(--nw-bg)}
 .nw-collection .cw-slug:focus-within{border-color:var(--nw-focus);outline:2px solid var(--nw-focus);outline-offset:-1px}
-.nw-collection .cw-slug span{display:flex;align-items:center;max-width:55%;padding-left:10px;overflow:hidden;color:var(--nw-text-sub);font-size:12.5px;text-overflow:ellipsis;white-space:nowrap}
-.nw-collection .cw-slug .cw-input{border:0;box-shadow:none;padding-left:2px}
+.nw-collection .cw-slug span{flex:none;align-self:center;max-width:60%;padding-left:10px;overflow:hidden;color:var(--nw-text-sub);font-size:12.5px;text-overflow:ellipsis;white-space:nowrap}
+.nw-collection .cw-slug .cw-input{flex:1 1 auto;width:auto;min-width:0;border:0;box-shadow:none;padding-left:2px}
 .nw-collection .cw-slug .cw-input:focus-visible{outline:none}
 .nw-collection .cw-search{background:var(--nw-bg);border-color:var(--nw-border-strong)}
 .nw-collection .cw-inline{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
