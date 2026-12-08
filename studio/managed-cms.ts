@@ -608,17 +608,18 @@ async function localizationOperation(store: CmsStore, site: Site, operation: Ope
   // 欄ごとの版で比べる（同じ項目のほかの欄の保存では競合にしない）。原文の版は項目ごと。
   if (input.expectedSourceVersion !== view.source.revision || input.expectedVersion !== unit.version) return conflictResult(view);
   let overlay: CmsLocalizationOverlay;
+  const address = { fieldId: field.identity.fieldId, captionKey: field.captionKey };
   switch (input.action) {
     case "set-value":
-      overlay = editCmsLocalizedValue(view.overlay, view.collection, { fieldId: field.identity.fieldId, value: input.value, expectedVersion: view.overlay.version });
+      overlay = editCmsLocalizedValue(view.overlay, view.collection, { ...address, value: input.value, expectedVersion: view.overlay.version });
       break;
     case "review-current":
-      overlay = reviewCmsLocalizedValue(view.overlay, view.collection, { fieldId: field.identity.fieldId, expectedVersion: view.overlay.version });
+      overlay = reviewCmsLocalizedValue(view.overlay, view.collection, { ...address, expectedVersion: view.overlay.version });
       break;
     case "adopt-candidate": {
       const candidate = "candidate" in unit && unit.candidate?.candidateId === input.candidateId ? unit.candidate : null;
       if (!candidate) return conflictResult(view);
-      overlay = editCmsLocalizedValue(view.overlay, view.collection, { fieldId: field.identity.fieldId, value: candidate.value, expectedVersion: view.overlay.version });
+      overlay = editCmsLocalizedValue(view.overlay, view.collection, { ...address, value: candidate.value, expectedVersion: view.overlay.version });
       break;
     }
     case "clear-value":

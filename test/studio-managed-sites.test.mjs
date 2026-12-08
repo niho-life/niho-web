@@ -4243,6 +4243,57 @@ testWithD1("Studio CMS translates English after publication with Workers AI and 
   assert.equal(await englishOf(off.itemId), undefined);
 });
 
+testWithD1("Studio CMS translates gallery captions onto their own images and shows them on the English page (#909)", async (t) => {
+  const h = await fixture(t, { cms: true }), site = await cmsSite(h, "cms-gallery-captions");
+  const before = await site.read("cms.schema.read"), route = await site.read("cms.release.current"), collection = before.collections[0];
+  const gallery = { fieldId: "gallery", key: "gallery", label: "ギャラリー", type: "gallery", captionLabel: "説明", placement: "main" };
+  const migration = await site.read("cms.schema.plan", { expectedSchemaRevision: before.schemaRevision,
+    routeTableVersions: [{ locale: "ja", revision: route.routeTableRevision }], replacements: [],
+    nextSchema: { ...before, collections: [{ ...collection, fields: [...collection.fields, gallery] }] } });
+  await site.read("cms.schema.apply", { operationId: migration.plan.operationId, confirmationToken: migration.plan.confirmationToken });
+  const schema = await site.read("cms.schema.read");
+  const field = (key) => schema.collections[0].fields.find((entry) => entry.key === key).fieldId;
+  const upload = async (width) => ({ provider: "studio-upload", id: (await body(await assetUploader(h)(site.siteId, pngBytes(width, 48)), 200)).asset.id });
+  const morning = await upload(64), evening = await upload(96);
+  const row = (image, caption) => ({ id: "", image, caption });
+  const write = async (draft, rows) => (await site.read("cms.items.save", { ...versioned(draft), values: { ...draft.values,
+    [field("title")]: "港の昼", [field("slug")]: "harbor", [field("body")]: "海辺を歩く。", gallery: rows } }, { headers: headers() })).item;
+  const publish = async (item) => body(await site.cli("POST", `cms.publish-now/${item.collectionId}/${item.itemId}`,
+    { expectedVersion: item.revision, operationId: crypto.randomUUID() }), 200);
+  const pending = [];
+  const cron = () => worker.scheduled({ cron: "* * * * *", scheduledTime: Date.now() }, h.env, { waitUntil(promise) { pending.push(promise); } })
+    .then(() => Promise.all(pending.splice(0)));
+  const figures = async () => {
+    const page = await h.send(PUBLIC_ORIGIN, "GET", "/s/cms-gallery-captions/en/cms/posts/harbor", undefined,
+      { auth: false, headers: { "Cache-Control": "no-cache" } });
+    assert.equal(page.status, 200);
+    return [...new JSDOM(await page.text()).window.document.querySelectorAll("figure figcaption")].map((caption) => caption.textContent);
+  };
+  h.env.AI = fakeWorkersAi();
+
+  const draft = await write(await createDraft(site, schema.schemaRevision), [row(morning, "朝の散歩"), row(evening, "夕方の散歩")]);
+  assert.deepEqual((await publish(draft)).warnings.map(({ code }) => code), ["translation-queued"]);
+  await cron();
+  assert.deepEqual(await figures(), ["Morning walk", "Evening walk"]);
+
+  const itemKey = cmsLocalizationItemKey("posts", draft.itemId);
+  // GUI と CLI が読むときの検査も通ること。
+  const { units } = parseLocalizationItemResult(await site.read("cms.localization.items.read", { itemKey }), itemKey).item;
+  const caption = units.find(({ label }) => label === "ギャラリー（2 件目の説明）");
+  assert.equal(caption.source, "夕方の散歩");
+  assert.equal(caption.value, "Evening walk");
+  assert.equal(caption.singleLine, false);
+  const operationId = crypto.randomUUID();
+  await site.read("cms.localization.items.command", { itemKey, operationId, action: "set-value", unitId: caption.unitId,
+    expectedVersion: caption.version, expectedSourceVersion: draft.revision, value: "A walk at dusk" }, { headers: headers(operationId) });
+
+  // 並べ替えて公開しても、手で直した訳は同じ画像に付いたまま。
+  const current = (await site.read("cms.items.read", { collectionId: "posts", itemId: draft.itemId })).item;
+  await publish(await write(current, [row(evening, "夕方の散歩"), row(morning, "朝の散歩")]));
+  await cron();
+  assert.deepEqual(await figures(), ["A walk at dusk", "Morning walk"]);
+});
+
 testWithD1("Studio CMS localization exposes the shared workspace contract and preserves reviewed manual values after source changes", async (t) => {
   const h = await fixture(t, { cms: true }), site = await cmsSite(h, "cms-localization");
   const original = await site.read("cms.schema.read"), route = await site.read("cms.release.current");

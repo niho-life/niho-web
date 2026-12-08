@@ -5,6 +5,7 @@ import {
   createCmsLocalizationOverlay, cmsLocalizationStatus, editCmsLocalizedValue, materializeCmsLocalizedItem,
   parseCmsLocalizationItemKey, parseCmsLocalizationOverlay, parseCmsItemRevision, parseCmsSchema
 } from "@niho/web/cms-v2";
+import { buildSiteImportCmsLocalization } from "../dist/managed-site-import.js";
 import { postsDefinition, tagsDefinition } from "./collection-fixtures.mjs";
 
 const siteId = "fixture.site";
@@ -136,4 +137,70 @@ test("CMS rich text は安全な host adapter が無ければ未対応として�
   const previousRich = collection.fields.find(({ identity }) => identity.fieldId === "field-body");
   const currentRich = changedHref.fields.find(({ identity }) => identity.fieldId === "field-body");
   assert.notEqual(previousRich.sourceFingerprint, currentRich.sourceFingerprint);
+});
+
+test("CMS 翻訳は gallery の説明を画像ごとの単位にし、並べ替え・追加・削除で訳が別の画像に付かない (#909)", async () => {
+  const base = schema();
+  const model = parseCmsSchema({ ...base, collections: base.collections.map((collection) => collection.id === "posts" ? { ...collection,
+    fields: [...collection.fields, { fieldId: "field-photos", key: "photos", label: "写真", type: "gallery", captionLabel: "説明", captionMaxLength: 40, placement: "main" }] } : collection) });
+  const source = item("", "海辺の案内", "rev-ja-1", model);
+  const [sea, hill, pier] = ["sea", "hill", "pier"].map((id) => ({ provider: "fixture", id }));
+  const row = (image, caption) => ({ id: "", image, caption });
+  const photos = (rows, revision = "rev-ja-2") => parseCmsItemRevision({ ...source, revision, values: { ...source.values, "field-photos": rows } }, model);
+  const units = (rows, revision) => collectCmsLocalizationUnits(model, photos(rows, revision), "en-US");
+  const captions = (collection) => collection.fields.filter(({ captionKey }) => captionKey !== undefined);
+  const english = (collection, overlay) => materializeCmsLocalizedItem(overlay, collection, { revision: "rev-en", fallback: "source" })
+    .item.values["field-photos"].map(({ caption }) => caption);
+
+  // 説明の無いギャラリー（と画像の無い行）は、訳す単位を増やさない。
+  const silent = await units([row(sea, ""), row(null, "画像の無い行")]);
+  assert.deepEqual(silent.fields.map(({ unitId }) => unitId), (await collectCmsLocalizationUnits(model, source, "en-US")).fields.map(({ unitId }) => unitId));
+
+  const first = await units([row(sea, "朝の海"), row(hill, "丘の道"), row(null, "画像の無い行"), row(pier, "")]);
+  assert.deepEqual(captions(first).map(({ label, sourceValue, maxLength }) => [label, sourceValue, maxLength]),
+    [["写真（1 件目の説明）", "朝の海", 40], ["写真（2 件目の説明）", "丘の道", 40]]);
+  const translation = new Map([["朝の海", "Morning sea"], ["丘の道", "Hill road"]]);
+  const overlay = applyAutomaticCmsTranslationResult(createCmsLocalizationOverlay(first), first, { schemaVersion: 1, resultId: "job-1",
+    identity: first.identity, baseVersion: 1, values: first.fields.map((field) => ({ fieldId: field.identity.fieldId, captionKey: field.captionKey,
+      sourceFingerprint: field.sourceFingerprint, value: translation.get(field.sourceValue) ?? field.sourceValue })) });
+  assert.deepEqual(english(first, overlay), ["Morning sea", "Hill road", "画像の無い行", ""]);
+  assert.equal(materializeCmsLocalizedItem(overlay, first, { revision: "rev-en", fallback: "omit" }).status, "ready");
+  assert.throws(() => editCmsLocalizedValue(overlay, first, { fieldId: "field-photos", expectedVersion: overlay.version, value: "Which one" }),
+    /unknown or non-localizable/u, "a gallery caption needs its captionKey");
+
+  const moved = await units([row(pier, ""), row(hill, "丘の道"), row(sea, "朝の海")], "rev-ja-3");
+  assert.equal(cmsLocalizationStatus(overlay, moved).missing, 0);
+  assert.deepEqual(english(moved, overlay), ["", "Hill road", "Morning sea"]);
+
+  const removed = await units([row(hill, "丘の道")], "rev-ja-4");
+  assert.equal(cmsLocalizationStatus(overlay, removed).missing, 0);
+  assert.deepEqual(english(removed, overlay), ["Hill road"]);
+
+  // 足した画像の説明だけが未訳になる。
+  const added = await units([row(pier, "桟橋"), row(sea, "朝の海"), row(hill, "丘の道")], "rev-ja-5");
+  assert.equal(cmsLocalizationStatus(overlay, added).missing, 1);
+  assert.deepEqual(materializeCmsLocalizedItem(overlay, added, { revision: "rev-en", fallback: "omit" }).missingFieldIds, ["field-photos"]);
+  assert.deepEqual(english(added, overlay), ["桟橋", "Morning sea", "Hill road"]);
+
+  // 説明を直すと、手の訳は残して確かめ直す。
+  const hillUnit = captions(first)[1];
+  const manual = editCmsLocalizedValue(overlay, first, { fieldId: "field-photos", captionKey: hillUnit.captionKey,
+    expectedVersion: overlay.version, value: "The road over the hill" });
+  const rewritten = await units([row(sea, "朝の海"), row(hill, "丘の上の道")], "rev-ja-6");
+  assert.equal(cmsLocalizationStatus(manual, rewritten).reviewNeeded, 1);
+  assert.equal(manual.entries.find(({ unitId }) => unitId === hillUnit.unitId).draftValue, "The road over the hill");
+
+  // 同じ画像を2回置いた行は、別の単位。
+  const twice = await units([row(sea, "朝の海"), row(sea, "夕方の海")], "rev-ja-7");
+  assert.equal(new Set(captions(twice).map(({ unitId }) => unitId)).size, 2);
+  assert.equal(captions(twice)[0].unitId, captions(first)[0].unitId);
+
+  // 取り込みは説明の訳を持たないので、ほかの訳の無い欄と同じく原文を確認済みの訳にする。
+  const draft = photos([row(sea, "朝の海")]);
+  const { draft: imported } = await buildSiteImportCmsLocalization(model, null, draft,
+    { targetLocale: "en", published: null, draft: { "field-title": { value: "Coastal guide", reviewed: true } } });
+  const importedUnits = await collectCmsLocalizationUnits(model, draft, "en");
+  assert.equal(cmsLocalizationStatus(imported, importedUnits).reviewed, importedUnits.fields.length);
+  await assert.rejects(buildSiteImportCmsLocalization(model, null, draft,
+    { targetLocale: "en", published: null, draft: { "field-photos": { value: "Sea", reviewed: true } } }));
 });

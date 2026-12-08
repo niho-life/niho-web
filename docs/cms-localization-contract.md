@@ -6,7 +6,9 @@
 
 項目の identity は `siteId`、`collectionId`、`itemId`、`sourceLocale`、`targetLocale` です。各翻訳単位はこの identity に不変の `fieldId` を加えます。表示名や変更可能な `key` は identity に使いません。`cmsLocalizationItemKey(collectionId, itemId)` は workspace と `niho-edit` で共有する item key を作り、field IDをbase64urlで符号化した `cms.field.<encodedFieldId>` を操作単位IDに使います。CMSが許可するfield ID全体を共通coreの単位ID制約内で衝突なく扱えます。locale は identity に明示し、`ja-JP` / `en-US` などの表記を保持します。現在の共通 translation core が扱う言語 family は日本語と英語です。generic localization core 内の page/site scope は派生IDで分離し、CMS の正本 identity は overlay に保持します。
 
-`collectCmsLocalizationUnits(schema, sourceItem, targetLocale)` は現在の schema と source revision を検証し、`text`、`longText`、`url`、`slug` の値を翻訳単位にします。空値と非テキスト値はそのまま残ります。`richText` は安全な parser をホストから受け取ったとき、または host が `richText: "html-source"` を指定したときに単位にします。`html-source` は 100,000 文字までの本文 HTML をそのまま `text` の単位にし、訳も HTML の文字列です。公開の安全性は host の公開時の変換が確保します（NIHO Web Studio はこの指定を使います）。parser を使う場合、parser は翻訳用の構造と無害化済み原文 HTML を返します。fingerprint は構造化した文章、原文 HTML、無害化済みHTMLを含みます。serializer は無害化済み原文 HTML を受け取るため、リンク先など翻訳対象外の属性を保ちながら再度 sanitizer を通せます。parser/serializer は許可タグと属性をホストで担保します。画像、参照、選択肢、日時、gallery等は自動翻訳へ渡しません。
+`collectCmsLocalizationUnits(schema, sourceItem, targetLocale)` は現在の schema と source revision を検証し、`text`、`longText`、`url`、`slug` の値を翻訳単位にします。空値と非テキスト値はそのまま残ります。`richText` は安全な parser をホストから受け取ったとき、または host が `richText: "html-source"` を指定したときに単位にします。`html-source` は 100,000 文字までの本文 HTML をそのまま `text` の単位にし、訳も HTML の文字列です。公開の安全性は host の公開時の変換が確保します（NIHO Web Studio はこの指定を使います）。parser を使う場合、parser は翻訳用の構造と無害化済み原文 HTML を返します。fingerprint は構造化した文章、原文 HTML、無害化済みHTMLを含みます。serializer は無害化済み原文 HTML を受け取るため、リンク先など翻訳対象外の属性を保ちながら再度 sanitizer を通せます。parser/serializer は許可タグと属性をホストで担保します。画像、参照、選択肢、日時は自動翻訳へ渡しません。
+
+`gallery` は画像ではなく**説明（caption）を1行ごとの単位**にします。説明が空の行と画像の無い行は単位にしません。Studio で足した行は `id` が空なので、単位は行の位置や `id` ではなく画像に結び付けます。単位IDは `cms.field.<encodedFieldId>.<captionKey>` で、`captionKey` は画像の参照（または URL）から作り、同じギャラリーに同じ画像が2回以上あれば何回目かを足します。行を並べ替え・追加・削除しても訳は同じ画像に付いたままで、説明を直した単位だけが `review-needed` になります。画像を差し替えた行は新しい単位です。ラベルは「欄の名前（N 件目の説明欄の名前）」で、文字数の上限は `captionMaxLength` です。`editCmsLocalizedValue`・`reviewCmsLocalizedValue`・自動翻訳結果の値で gallery の単位を指すときは、`fieldId` に `captionKey` を添えます。取り込み（site import）は説明の訳を受け取らず、ほかの訳の無い欄と同じく原文を確認済みの訳にします。
 
 各単位の `sourceFingerprint` は identity、schema revision、原文を結び付けます。原文・定義が変わった古い結果は適用されません。ホストは CMS の翻訳項目画面と `niho-edit localization-*` の双方で、同じ `itemKey`、fieldId由来の `unitId`、locale pair、revision付きoverlay APIを使います。
 
@@ -32,7 +34,7 @@ Studio 内サイトの CMS 項目は、日本語を公開した後に英語を�
 - 全単位がそろい、予約した日本語の版がまだ公開中なら、英語を公開します。その間に日本語が再公開されていれば何も公開しません。**手で直した欄の日本語が変わった項目は、英語の画面で「翻訳案を使う」か「このままにする」を選んで公開するまで、英語は前の版のまま**です（失敗にはしません）。
 - 失敗は60秒後・300秒後に再試行し、3回で失敗にします。公開中の英語は変えません。理由は英語の画面に出ます。
 - 英語の画面の「今すぐ自動で訳す」（`cms.localization.items.translate`、`cms.edit`）は、要求の中で下書きの訳を作ります。公開はしません。ただし公開後の翻訳が失敗していた項目は再試行とみなし、公開の権限があれば英語も公開します。状態は `cms.localization.jobs.read`（`jobId` は item key）で読みます。
-- 予約は項目ごとに1つで、公開を依頼した actor の権限を実行のときにもう一度確かめます。gallery の説明は翻訳の対象外です。
+- 予約は項目ごとに1つで、公開を依頼した actor の権限を実行のときにもう一度確かめます。gallery の説明は複数行の文字として訳します。
 
 ## ホスト接続チェック
 

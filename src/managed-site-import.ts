@@ -156,7 +156,8 @@ export async function buildSiteImportCmsLocalization(schema: CmsSchema, publishe
     if (!item) fail(path, "translation requires the corresponding source revision");
     const values = record(raw, path);
     const collection = await collectCmsLocalizationUnits(schema, item, targetLocale, STUDIO_CMS_LOCALIZATION_OPTIONS);
-    keys(values, collection.fields.map(({ identity }) => identity.fieldId), path);
+    // 取り込みの訳は欄ごと。gallery の説明（画像ごとの単位）は受け取らず、下で原文を入れる。
+    keys(values, collection.fields.filter((unit) => unit.captionKey === undefined).map(({ identity }) => identity.fieldId), path);
     let result = createCmsLocalizationOverlay(collection);
     for (const [fieldId, rawField] of Object.entries(values)) {
       const at = `${path}.${fieldId}`, field = record(rawField, at);
@@ -169,10 +170,10 @@ export async function buildSiteImportCmsLocalization(schema: CmsSchema, publishe
     // 訳の公開（全部の欄が確認済みの項目だけを含める）から項目が外れないようにする。訳が1つも無い版（{}）は訳していないので埋めない。
     if (!Object.keys(values).length) return result;
     for (const unit of collection.fields) {
-      const { fieldId } = unit.identity;
+      const { fieldId } = unit.identity, { captionKey } = unit;
       if (Object.hasOwn(values, fieldId) || unit.kind !== "text" || typeof unit.sourceValue !== "string") continue;
-      result = editCmsLocalizedValue(result, collection, { fieldId, expectedVersion: result.version, value: unit.sourceValue });
-      result = reviewCmsLocalizedValue(result, collection, { fieldId, expectedVersion: result.version });
+      result = editCmsLocalizedValue(result, collection, { fieldId, captionKey, expectedVersion: result.version, value: unit.sourceValue });
+      result = reviewCmsLocalizedValue(result, collection, { fieldId, captionKey, expectedVersion: result.version });
     }
     return result;
   }
