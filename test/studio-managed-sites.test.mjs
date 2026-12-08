@@ -4277,7 +4277,8 @@ testWithD1("Studio CMS translates gallery captions onto their own images and sho
   assert.deepEqual(await figures(), ["Morning walk", "Evening walk"]);
 
   const itemKey = cmsLocalizationItemKey("posts", draft.itemId);
-  const units = (await site.read("cms.localization.items.read", { itemKey })).item.units;
+  // GUI と CLI が読むときの検査も通ること。
+  const { units } = parseLocalizationItemResult(await site.read("cms.localization.items.read", { itemKey }), itemKey).item;
   const caption = units.find(({ label }) => label === "ギャラリー（2 件目の説明）");
   assert.equal(caption.source, "夕方の散歩");
   assert.equal(caption.value, "Evening walk");
