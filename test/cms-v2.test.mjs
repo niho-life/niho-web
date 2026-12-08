@@ -981,6 +981,19 @@ test("schema plan reports field hint and placement changes and preserves reorder
   assert.deepEqual(migration.schema.collections[0].fields.map(({ fieldId }) => fieldId), fields.map(({ fieldId }) => fieldId));
 });
 
+test("schema plan keeps incomplete drafts and reports only the problems the change introduces", () => {
+  const host = new MemoryHost(), untitled = { collectionId: "posts", itemId: "post-untitled", locale };
+  host.add(untitled, {});
+  const hidden = structuredClone(host.schema);
+  hidden.schemaRevision = "schema-hidden";
+  hidden.collections[0].fields.find(({ fieldId }) => fieldId === "field-summary").placement = "hidden";
+  assert.deepEqual(host.planSchema(hidden).migration.problems, [], "an empty required title in a draft must not block a placement change");
+  const required = structuredClone(host.schema);
+  required.schemaRevision = "schema-required";
+  required.collections[0].fields.find(({ fieldId }) => fieldId === "field-summary").required = true;
+  assert.deepEqual(host.planSchema(required).migration.problems.map(({ itemId, fieldId }) => `${itemId}/${fieldId}`), ["post-untitled/field-summary"]);
+});
+
 test("removing a collection keeps its source revisions in the apply conflict check", () => {
   const host = new MemoryHost(), next = structuredClone(host.schema);
   next.schemaRevision = "schema-2";
