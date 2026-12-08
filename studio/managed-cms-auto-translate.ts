@@ -130,17 +130,21 @@ function fieldWork(view: CmsLocalizationView, field: CmsLocalizationField, note?
   // アドレスと URL は訳さず、原文をそのまま訳の値にする。
   if (type === "url" || type === "slug" || typeof field.sourceValue !== "string") return { segments: [], finish: () => ({ status: "done", value: source }) };
   if (type === "richText") return htmlTranslationWork(source, sourceLocale, note);
-  if (type === "longText") return longTextTranslationWork(source, sourceLocale, field.maxLength, note);
+  // gallery の単位は画像の説明で、複数行の欄。
+  if (type === "longText" || type === "gallery") return longTextTranslationWork(source, sourceLocale, field.maxLength, note);
   return textTranslationWork(source, sourceLocale, field.maxLength, note);
 }
 
 type FieldValue = { readonly field: CmsLocalizationField; readonly value: string };
 
+const resultValue = ({ field, value }: FieldValue) =>
+  ({ fieldId: field.identity.fieldId, captionKey: field.captionKey, sourceFingerprint: field.sourceFingerprint, value });
+
 /** 1つの欄の訳を、今の訳の上に入れてみる。入れられなければ理由。 */
 function checkValue(view: CmsLocalizationView, entry: FieldValue): string | null {
   try {
     applyAutomaticCmsTranslationResult(view.overlay, view.collection, { schemaVersion: 1, resultId: "check", identity: view.collection.identity,
-      baseVersion: view.overlay.version, values: [{ fieldId: entry.field.identity.fieldId, sourceFingerprint: entry.field.sourceFingerprint, value: entry.value }] });
+      baseVersion: view.overlay.version, values: [resultValue(entry)] });
     return null;
   } catch (error) {
     const message = error instanceof Error ? error.message : "";
@@ -189,12 +193,12 @@ async function saveTranslations(store: CmsStore, scope: CmsScope, capability: Cm
     }
     if (expectedRevision !== undefined && view.source.revision !== expectedRevision) return { status: "skipped", reason: "stale" };
     // 訳した後に原文が変わった欄は入れない（次の公開でまた訳す）。
-    const fingerprints = new Map(view.collection.fields.map((field) => [field.identity.fieldId, field.sourceFingerprint]));
-    const current = values.filter(({ field }) => fingerprints.get(field.identity.fieldId) === field.sourceFingerprint);
+    const fingerprints = new Map(view.collection.fields.map((field) => [field.unitId, field.sourceFingerprint]));
+    const current = values.filter(({ field }) => fingerprints.get(field.unitId) === field.sourceFingerprint);
     if (!current.length) return "saved";
     const overlay: CmsLocalizationOverlay = applyAutomaticCmsTranslationResult(view.overlay, view.collection, { schemaVersion: 1, resultId: opaque("auto"),
       identity: view.collection.identity, baseVersion: view.overlay.version,
-      values: current.map(({ field, value }) => ({ fieldId: field.identity.fieldId, sourceFingerprint: field.sourceFingerprint, value })) });
+      values: current.map(resultValue) });
     const itemKey = cmsLocalizationItemKey(view.source.collectionId, view.source.itemId), revision = opaque("loc");
     const retainedBytes = site.state.retainedBytes + blobSize(overlay);
     if (retainedBytes > MAX_RETAINED_BYTES) return { status: "failed", message: "保存できる量の上限に達したため、英語の訳を保存できませんでした。" };

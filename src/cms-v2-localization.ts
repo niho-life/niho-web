@@ -6,6 +6,7 @@ import type { CmsField, CmsItemRevision, CmsSchema } from "./cms-v2-schema.js";
 import { cmsCollection, cmsId, cmsValueProblems, parseCmsItemRevision, parseCmsSchema, parseCmsValues, type CmsProblem } from "./cms-v2-schema.js";
 import type { LocalizationLocale, LocalizedRichText } from "./localization-types.js";
 import { fail, identifier, keys, localeCode, record, string } from "./validation-utils.js";
+import { galleryEntries, type CollectionValue } from "./collection-model.js";
 
 /** Canonical CMS item identity used by Studio localization and niho-edit. */
 export type CmsLocalizationItemIdentity = {
@@ -15,11 +16,15 @@ export type CmsLocalizationItemIdentity = {
   readonly sourceLocale: string;
   readonly targetLocale: string;
 };
-/** Stable identity of one translated CMS field. */
+/** Stable identity of one translated CMS field. A gallery field has one unit per caption, told apart by `captionKey`. */
 export type CmsLocalizationIdentity = CmsLocalizationItemIdentity & { readonly fieldId: string };
 export type CmsLocalizationFieldKind = "text" | "rich-text";
 export type CmsLocalizationField = {
   readonly identity: CmsLocalizationIdentity;
+  /** Only on gallery captions: names the image the caption belongs to, so it follows that image when rows move. */
+  readonly captionKey?: string;
+  /** Row of that caption in the source gallery value. */
+  readonly captionRow?: number;
   /** `fieldId`-based unit IDs keep the generic workspace and CLI on the same operation key. */
   readonly unitId: string;
   readonly label: string;
@@ -58,7 +63,8 @@ export type CmsLocalizationResult = {
   readonly resultId: string;
   readonly identity: CmsLocalizationItemIdentity;
   readonly baseVersion: number;
-  readonly values: readonly { readonly fieldId: string; readonly sourceFingerprint: string; readonly value: string | LocalizedRichText }[];
+  readonly values: readonly { readonly fieldId: string; readonly captionKey?: string | undefined; readonly sourceFingerprint: string;
+    readonly value: string | LocalizedRichText }[];
 };
 export type CmsLocalizedItemPlan =
   | { readonly status: "ready"; readonly item: CmsItemRevision; readonly missingFieldIds: readonly string[] }
@@ -167,6 +173,25 @@ function unitId(fieldId: string): string {
   return id;
 }
 
+/**
+ * 説明のある gallery の行。行の id は Studio で足した行では空なので、どの画像の説明かで見分ける（同じ画像が2回あれば何回目かで分ける）。
+ * 画像の無い行は公開ページに出ないので訳さない。
+ */
+async function galleryCaptions(value: CollectionValue | undefined) {
+  const seen = new Map<string, number>(), captions: { index: number; captionKey: string; caption: string }[] = [];
+  for (const [index, { image, caption }] of galleryEntries(value).entries()) {
+    if (image === null) continue;
+    const digest = (await hash(image)).slice("sha256:".length, "sha256:".length + 16), count = (seen.get(digest) ?? 0) + 1;
+    seen.set(digest, count);
+    if (caption !== "") captions.push({ index, captionKey: count === 1 ? `image_${digest}` : `image_${digest}-${count}`, caption });
+  }
+  return captions;
+}
+
+function findField(collection: CmsLocalizationCollection, fieldId: string, captionKey: unknown): CmsLocalizationField | undefined {
+  return collection.fields.find((entry) => entry.identity.fieldId === fieldId && entry.captionKey === captionKey);
+}
+
 async function scopeId(identity: CmsLocalizationItemIdentity): Promise<string> {
   const digest = await hash({ schemaVersion: 1, ...identity });
   return `cms_${digest.slice("sha256:".length, 48)}`;
@@ -199,6 +224,17 @@ export async function collectCmsLocalizationUnits(schemaInput: unknown, itemInpu
   for (const field of collection.fields) {
     if (field.fieldId === collection.pathField) continue;
     const raw = item.values[field.fieldId];
+    if (field.type === "gallery") {
+      const identityWithField = { ...identity, fieldId: field.fieldId };
+      for (const { index, captionKey, caption } of await galleryCaptions(raw)) {
+        const sourceValue = string(caption, `item.values.${field.fieldId}[${index}].caption`, MAX_SOURCE_TEXT);
+        fields.push({ identity: identityWithField, captionKey, captionRow: index, unitId: `${unitId(field.fieldId)}.${captionKey}`,
+          label: `${field.label}（${index + 1} 件目の${field.captionLabel}）`, kind: "text", sourceValue,
+          sourceFingerprint: await hash({ identity: identityWithField, schemaRevision: schema.schemaRevision, sourceValue }),
+          ...(field.captionMaxLength === undefined ? {} : { maxLength: Math.min(field.captionMaxLength, MAX_SOURCE_TEXT) }) });
+      }
+      continue;
+    }
     if (TRANSLATABLE_TEXT_TYPES.has(field.type)) {
       if (typeof raw !== "string" || raw === "") continue;
       const sourceValue = string(raw, `item.values.${field.fieldId}`, MAX_SOURCE_TEXT);
@@ -266,9 +302,9 @@ export function parseCmsLocalizationOverlay(input: unknown, collection: CmsLocal
 }
 
 export function editCmsLocalizedValue(input: unknown, collection: CmsLocalizationCollection,
-  edit: { readonly fieldId: string; readonly expectedVersion: number; readonly value: LocalizationValue }): CmsLocalizationOverlay {
+  edit: { readonly fieldId: string; readonly captionKey?: string | undefined; readonly expectedVersion: number; readonly value: LocalizationValue }): CmsLocalizationOverlay {
   const localization = validateCollection(collection), overlay = genericOverlay(input, collection), fieldId = cmsId(edit.fieldId, "$edit.fieldId");
-  const unit = collection.fields.find((entry) => entry.identity.fieldId === fieldId);
+  const unit = findField(collection, fieldId, edit.captionKey);
   if (!unit) fail("$edit.fieldId", "unknown or non-localizable CMS field");
   const next = editLocalizedValue(overlay, localization, { unitId: unit.unitId, expectedVersion: edit.expectedVersion, value: edit.value });
   return cmsOverlay(next, collection.identity);
@@ -276,9 +312,9 @@ export function editCmsLocalizedValue(input: unknown, collection: CmsLocalizatio
 
 /** Mark a current CMS field translation reviewed against the current source fingerprint. */
 export function reviewCmsLocalizedValue(input: unknown, collection: CmsLocalizationCollection,
-  review: { readonly fieldId: string; readonly expectedVersion: number }): CmsLocalizationOverlay {
+  review: { readonly fieldId: string; readonly captionKey?: string | undefined; readonly expectedVersion: number }): CmsLocalizationOverlay {
   const localization = validateCollection(collection), overlay = genericOverlay(input, collection), fieldId = cmsId(review.fieldId, "$review.fieldId");
-  const field = collection.fields.find((entry) => entry.identity.fieldId === fieldId);
+  const field = findField(collection, fieldId, review.captionKey);
   if (!field) fail("$review.fieldId", "unknown or non-localizable CMS field");
   return cmsOverlay(reviewLocalizedValue(overlay, localization, { unitId: field.unitId, expectedVersion: review.expectedVersion }), collection.identity);
 }
@@ -292,8 +328,8 @@ export function applyAutomaticCmsTranslationResult(input: unknown, collection: C
   if (!Array.isArray(source.values) || source.values.length < 1 || source.values.length > collection.fields.length) fail("$cmsResult.values", "invalid CMS translation values");
   const values = source.values.map((raw, index) => {
     const path = `$cmsResult.values[${index}]`, value = record(raw, path);
-    keys(value, ["fieldId", "sourceFingerprint", "value"], path);
-    const fieldId = cmsId(value.fieldId, `${path}.fieldId`), field = collection.fields.find((entry) => entry.identity.fieldId === fieldId);
+    keys(value, ["fieldId", "captionKey", "sourceFingerprint", "value"], path);
+    const fieldId = cmsId(value.fieldId, `${path}.fieldId`), field = findField(collection, fieldId, value.captionKey);
     if (!field) fail(`${path}.fieldId`, "unknown or non-localizable CMS field");
     if (field.kind === "text" && typeof value.value !== "string") fail(`${path}.value`, "expected translated text");
     return { unitId: field.unitId, sourceFingerprint: string(value.sourceFingerprint, `${path}.sourceFingerprint`, 80), value: value.value as string | LocalizedRichText };
@@ -335,17 +371,21 @@ export function materializeCmsLocalizedItem(input: unknown, collection: CmsLocal
   validateCollection(collection);
   const overlay = genericOverlay(input, collection);
   const entries = new Map(overlay.entries.map((entry) => [entry.unitId, entry]));
-  const missing = collection.fields.filter((field) => {
+  const missing = [...new Set(collection.fields.filter((field) => {
     const entry = entries.get(field.unitId);
     return !entry?.draftValue || entry.draftSourceFingerprint !== field.sourceFingerprint;
-  }).map(({ identity }) => identity.fieldId);
+  }).map(({ identity }) => identity.fieldId))];
   for (const issue of collection.issues) if (!missing.includes(issue.fieldId)) missing.push(issue.fieldId);
   if (settings.fallback === "omit" && (collection.fields.length === 0 || missing.length > 0)) return { status: "omitted", missingFieldIds: missing };
   const values: Record<string, unknown> = { ...collection.sourceItem.values };
   for (const field of collection.fields) {
     const entry = entries.get(field.unitId);
     if (!entry?.draftValue || entry.draftSourceFingerprint !== field.sourceFingerprint) continue;
-    if (field.kind === "text") values[field.identity.fieldId] = string(entry.draftValue, `$values.${field.identity.fieldId}`, MAX_SOURCE_TEXT);
+    if (field.captionRow !== undefined) {
+      const rows = [...galleryEntries(values[field.identity.fieldId] as CollectionValue)];
+      rows[field.captionRow] = { ...rows[field.captionRow]!, caption: string(entry.draftValue, `$values.${field.identity.fieldId}`, MAX_SOURCE_TEXT) };
+      values[field.identity.fieldId] = rows;
+    } else if (field.kind === "text") values[field.identity.fieldId] = string(entry.draftValue, `$values.${field.identity.fieldId}`, MAX_SOURCE_TEXT);
     else {
       if (!richText) fail("$richText", "CMS rich text serializer is required");
       if (field.sourceHtml === undefined) fail("$richText", "CMS rich text source is required");
