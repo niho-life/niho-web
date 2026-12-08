@@ -25,7 +25,7 @@ import {
 } from "./managed-cms-store.js";
 import { collectionPath, localizationReleaseContext, planCmsDraftRelease, previewContent, releaseContext } from "./managed-cms-release.js";
 import { cmsLocalizedSchema, cmsLocalizationBlockingFieldIds, cmsLocalizationItem, cmsLocalizationOverview, cmsLocalizationReady, cmsLocalizationSummary, cmsLocalizationTargetLocale, type CmsLocalizationView } from "./managed-cms-localization.js";
-import { cmsDraftMatchesPublishedValues } from "./managed-cms-model.js";
+import { cmsDraftMatchesPublishedValues, cmsSameValueShape } from "./managed-cms-model.js";
 import { managedCmsPublicationBase, managedRegistration, publishCmsRelease, type CmsReleasePublication } from "./managed-sites.js";
 import { managedPagePublicationFailureReason } from "./managed-page-publication.js";
 import { resolvePublicationBase } from "./managed-publication-commit.js";
@@ -239,7 +239,7 @@ function workspaceItem(site: Site, item: CmsItemRevision, meta: ItemMeta, contex
   }, { subtitle: typeof subtitle === "string" && subtitle ? subtitle : null, imageUrl,
     path: collectionPublicPath(collection, item.values),
     updatedAt: meta.updatedAt, updatedBy: null, order: null })!;
-  if (entry.status === "changed" && selected && current?.schema.schemaRevision === site.state.schema.schemaRevision
+  if (entry.status === "changed" && selected && current && cmsSameValueShape(current.schema, site.state.schema, item.collectionId)
     && cmsDraftMatchesPublishedValues(current.schema, item.collectionId, item.values, selected.values)) {
     return { ...entry, status: "published" };
   }
