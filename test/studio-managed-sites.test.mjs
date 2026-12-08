@@ -4098,6 +4098,151 @@ testWithD1("CMS localization uses the schema pinned to the published source whil
   assert.equal(item.item.sourceDraftPending, true, "the newer schema's migrated draft is not the published source");
 });
 
+/** 試験用の Workers AI。日本語の字の並びを辞書の英語（無ければ "EN"）に置き換える。fail のときは投げる。 */
+function fakeWorkersAi() {
+  const words = new Map([["朝の散歩", "Morning walk"], ["夕方の散歩", "Evening walk"], ["海辺を歩く。", "Walk along the shore."], ["港の昼", "Harbor at noon"]]);
+  const ai = { mode: "ok", calls: 0, async run(_model, input) {
+    ai.calls++;
+    if (ai.mode === "fail") throw new Error("fixture AI unavailable");
+    const { segments } = JSON.parse(input.messages[1].content);
+    const translations = segments.map((segment) => (typeof segment === "string" ? segment : segment.text)
+      .replace(/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}ー。、]+/gu, (run) => words.get(run) ?? "EN"));
+    return { choices: [{ message: { content: JSON.stringify({ translations }) } }] };
+  } };
+  return ai;
+}
+
+testWithD1("Studio CMS translates English after publication with Workers AI and publishes it from the cron (#909)", async (t) => {
+  const h = await fixture(t, { cms: true }), site = await cmsSite(h, "cms-auto-translate");
+  const schema = await site.read("cms.schema.read"), posts = schema.collections[0];
+  const field = (key) => posts.fields.find((entry) => entry.key === key).fieldId;
+  const pending = [];
+  const cron = () => worker.scheduled({ cron: "* * * * *", scheduledTime: Date.now() }, h.env, { waitUntil(promise) { pending.push(promise); } })
+    .then(() => Promise.all(pending.splice(0)));
+  const job = (itemId) => h.sqlite.prepare("SELECT state, attempts, auto_publish, source_revision, failure_reason FROM managed_cms_translation_jobs WHERE site_id = ? AND item_key = ?")
+    .get(site.siteId, cmsLocalizationItemKey("posts", itemId));
+  const due = () => h.sqlite.prepare("UPDATE managed_cms_translation_jobs SET run_after = 0 WHERE site_id = ?").run(site.siteId);
+  const write = async (draft, title, slug, text) => (await site.read("cms.items.save", { ...versioned(draft), values: {
+    ...draft.values, [field("title")]: title, [field("slug")]: slug, [field("body")]: text } }, { headers: headers() })).item;
+  const publish = async (item, extra = {}) => body(await site.cli("POST", `cms.publish-now/${item.collectionId}/${item.itemId}`,
+    { expectedVersion: item.revision, operationId: crypto.randomUUID(), ...extra }), 200);
+  const english = async () => (await site.read("cms.localization.release.current")).snapshot?.items ?? [];
+  const englishOf = async (itemId) => (await english()).find((entry) => entry.itemId === itemId);
+  const legacyItem = async (itemId) => (await body(await site.cli("GET", `cms.read/posts/${itemId}`), 200)).item;
+
+  // 翻訳器が無い Studio は今までどおり。予約も設定も作らず、項目に autoTranslate を付けない。
+  const plain = await write(await createDraft(site, schema.schemaRevision), "港の昼", "harbor-noon", "海辺を歩く。");
+  assert.equal((await legacyItem(plain.itemId)).autoTranslate, undefined);
+  const plainPublished = await publish(plain);
+  assert.equal(plainPublished.warnings[0].code, "translation-missing");
+  assert.equal(job(plain.itemId), undefined);
+  assert.equal((await site.read("cms.localization.items.translate", { itemKey: cmsLocalizationItemKey("posts", plain.itemId), operationId: "op-1" })).status, "invalid");
+  await cron();
+
+  const ai = fakeWorkersAi();
+  h.env.AI = ai;
+  assert.ok(parseLocalizationOverviewResult(await site.read("cms.localization.overview")).overview.permissions.includes("translate"));
+  // 翻訳器が落ちていても日本語は公開し、予約だけを残す。
+  ai.mode = "fail";
+  const draft = await write(await createDraft(site, schema.schemaRevision), "朝の散歩", "morning-walk", "海辺を歩く。");
+  assert.equal((await legacyItem(draft.itemId)).autoTranslate, true, "the item carries the default auto-translate setting");
+  const first = await publish(draft);
+  assert.deepEqual(first.locales, ["ja"]);
+  assert.deepEqual(first.warnings.map(({ code }) => code), ["translation-queued"]);
+  assert.equal(first.item.autoTranslate, true);
+  assert.equal((await site.pub("/posts/morning-walk")).status, 200, "Japanese is public before the translation runs");
+  assert.equal(job(draft.itemId).state, "queued");
+  const itemKey = cmsLocalizationItemKey("posts", draft.itemId);
+  assert.equal((await site.read("cms.localization.items.read", { itemKey })).item.job.state, "queued");
+  // 失敗は 60 秒後・300 秒後に再試行し、3回で failed。前の英語（ここでは無し）は変えない。
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await cron();
+    const row = job(draft.itemId);
+    assert.equal(row.attempts, attempt);
+    assert.equal(row.state, attempt < 3 ? "queued" : "failed");
+    due();
+  }
+  assert.match(job(draft.itemId).failure_reason, /翻訳サービス/u);
+  assert.equal(await englishOf(draft.itemId), undefined);
+  const failedRead = (await site.read("cms.localization.items.read", { itemKey })).item;
+  assert.equal(failedRead.job.state, "failed");
+  assert.match(failedRead.job.message, /翻訳サービス/u);
+  // 「今すぐ自動で訳す」は、失敗した公開後の翻訳のやり直しとして、訳して公開する。
+  ai.mode = "ok";
+  const retried = await site.read("cms.localization.items.translate", { itemKey, operationId: "retry-1" });
+  assert.equal(retried.status, "queued");
+  assert.equal(retried.job.state, "done");
+  assert.equal(job(draft.itemId).state, "idle");
+  const retriedEnglish = await englishOf(draft.itemId);
+  assert.equal(retriedEnglish.values[field("title")], "Morning walk");
+  assert.equal(retriedEnglish.values[field("body")], "Walk along the shore.");
+  assert.equal(retriedEnglish.path, "/en/cms/posts/morning-walk");
+
+  // 日本語を直して公開すると、英語は前のまま残り、毎分の処理が訳して公開する。手で入れた訳は上書きしない。
+  let item = (await site.read("cms.localization.items.read", { itemKey })).item;
+  const bodyUnit = item.units.find(({ label }) => label === "本文"), manualId = crypto.randomUUID();
+  await site.read("cms.localization.items.command", { itemKey, operationId: manualId, action: "set-value", unitId: bodyUnit.unitId,
+    expectedVersion: bodyUnit.version, expectedSourceVersion: draft.revision, value: "A hand-written walk by the sea." }, { headers: headers(manualId) });
+  const current = (await site.read("cms.items.read", { collectionId: "posts", itemId: draft.itemId })).item;
+  const changed = await write(current, "夕方の散歩", "morning-walk", "海辺を歩く。");
+  const second = await publish(changed);
+  assert.deepEqual(second.warnings.map(({ code }) => code), ["translation-queued"]);
+  assert.equal((await englishOf(draft.itemId)).values[field("title")], "Morning walk", "the previous English stays public until the translation runs");
+  // 予約の後に日本語をもう一度公開しても、古い日本語の訳は公開しない（予約は最新の公開に付け替わる）。
+  const queuedRevision = job(draft.itemId).source_revision;
+  assert.equal(queuedRevision, changed.revision);
+  await cron();
+  assert.equal(job(draft.itemId).state, "idle");
+  const translated = await englishOf(draft.itemId);
+  assert.equal(translated.values[field("title")], "Evening walk");
+  assert.equal(translated.values[field("body")], "A hand-written walk by the sea.", "a manual translation of the current source is kept");
+
+  // 予約の日本語より新しい公開があれば、その予約では公開しない。
+  const third = await write((await site.read("cms.items.read", { collectionId: "posts", itemId: draft.itemId })).item, "朝の散歩", "morning-walk", "海辺を歩く。");
+  await publish(third);
+  h.sqlite.prepare("UPDATE managed_cms_translation_jobs SET source_revision = 'stale-revision' WHERE site_id = ?").run(site.siteId);
+  await cron();
+  assert.equal(job(draft.itemId).state, "idle");
+  assert.equal((await englishOf(draft.itemId)).values[field("title")], "Evening walk", "a stale job does not publish");
+
+  // 手で直した欄の日本語が変わったら、手の訳は残して翻訳案を作る。選ぶまで英語は前の版のまま（失敗にはしない）。
+  const fourth = await write((await site.read("cms.items.read", { collectionId: "posts", itemId: draft.itemId })).item, "朝の散歩", "morning-walk", "港の昼");
+  await publish(fourth);
+  await cron();
+  assert.equal(job(draft.itemId).state, "idle");
+  assert.equal((await englishOf(draft.itemId)).values[field("body")], "A hand-written walk by the sea.");
+  assert.equal((await englishOf(draft.itemId)).values[field("title")], "Evening walk");
+  const reviewing = (await site.read("cms.localization.items.read", { itemKey })).item.units;
+  const staleBody = reviewing.find(({ label }) => label === "本文");
+  assert.equal(staleBody.value, "A hand-written walk by the sea.");
+  assert.equal(staleBody.candidate.value, "Harbor at noon");
+  assert.equal(reviewing.find(({ label }) => label === bodyUnit.label && label !== "本文"), undefined);
+
+  // 英語が同じ公開で出たら、前の失敗は残さない。
+  h.sqlite.prepare("UPDATE managed_cms_translation_jobs SET state = 'failed', failure_reason = 'fixture' WHERE site_id = ? AND item_key = ?")
+    .run(site.siteId, itemKey);
+  const adoptId = crypto.randomUUID();
+  await site.read("cms.localization.items.command", { itemKey, operationId: adoptId, action: "adopt-candidate", unitId: staleBody.unitId,
+    expectedVersion: staleBody.version, expectedSourceVersion: fourth.revision, candidateId: staleBody.candidate.candidateId }, { headers: headers(adoptId) });
+  const together = await publish(fourth);
+  assert.deepEqual(together.locales, ["en"]);
+  assert.equal(job(draft.itemId).state, "idle");
+  assert.equal((await englishOf(draft.itemId)).values[field("body")], "Harbor at noon");
+
+  // 項目の設定をオフにすると予約しない。設定は項目に残る。
+  const off = await write(await createDraft(site, schema.schemaRevision), "港の昼", "harbor-noon-2", "海辺を歩く。");
+  const offPublished = await publish(off, { translate: false });
+  assert.equal(offPublished.warnings[0].code, "translation-missing");
+  assert.equal(offPublished.item.autoTranslate, false);
+  assert.equal(job(off.itemId).auto_publish, 0);
+  assert.equal(job(off.itemId).state, "idle");
+  assert.equal((await legacyItem(off.itemId)).autoTranslate, false);
+  const calls = ai.calls;
+  await cron();
+  assert.equal(ai.calls, calls);
+  assert.equal(await englishOf(off.itemId), undefined);
+});
+
 testWithD1("Studio CMS localization exposes the shared workspace contract and preserves reviewed manual values after source changes", async (t) => {
   const h = await fixture(t, { cms: true }), site = await cmsSite(h, "cms-localization");
   const original = await site.read("cms.schema.read"), route = await site.read("cms.release.current");

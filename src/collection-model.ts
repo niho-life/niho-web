@@ -107,7 +107,14 @@ export function collectionPublicPath(definition: Pick<CollectionDefinition, "pat
   if (prefix === null || typeof value !== "string" || !value || pathField && (!value.startsWith("/") || value === "/")) return null;
   return validCmsItemPath(prefix + value);
 }
-export type CollectionItem = CollectionItemSummary & { readonly version: string; readonly values: CollectionValues };
+export type CollectionItem = CollectionItemSummary & {
+  readonly version: string; readonly values: CollectionValues;
+  /**
+   * 「英語も自動で訳して公開する」（項目ごとの設定）。自動翻訳のあるホストだけが付け、付いていれば公開ボタンの「▾」に出す。
+   * 公開の入力 `translate` で変える。
+   */
+  readonly autoTranslate?: boolean;
+};
 export type CollectionFieldError = { readonly field: string; readonly message: string };
 
 export type CollectionForbidden = { readonly status: "forbidden" };
@@ -147,7 +154,11 @@ export type CollectionEnglishPublicationsRetryResult =
 export type CollectionTarget = { readonly collectionId: string; readonly itemId: string };
 export type CollectionVersionedTarget = CollectionTarget & { readonly version: string };
 /** 公開・予約の入力。redirect は公開中のアドレスを変えたとき前のアドレスから移すか（capabilities.redirects のときだけ付ける）。 */
-export type CollectionPublishInput = CollectionVersionedTarget & { readonly redirect?: boolean };
+export type CollectionPublishInput = CollectionVersionedTarget & {
+  readonly redirect?: boolean;
+  /** 項目に autoTranslate があるときだけ付く。「英語も自動で訳して公開する」の選択（ホストは項目の設定として覚える）。 */
+  readonly translate?: boolean;
+};
 
 /**
  * ホストが実装する adapter。すべての戻り値は unknown として受け取り、parser で検証する。
@@ -522,8 +533,10 @@ export function parseGalleryEntries(input: unknown, path: string): CollectionGal
 
 export function parseCollectionItem(input: unknown, definition: CollectionDefinition, path = "item", options?: CollectionParseOptions): CollectionItem {
   const source = record(input, path);
-  knownKeys(source, [...summaryKeys, "version", "values"], path, options);
-  return { ...parseSummaryFields(source, path), version: label(source.version, `${path}.version`, 200), values: parseCollectionValues(source.values, definition, `${path}.values`) };
+  knownKeys(source, [...summaryKeys, "version", "values", "autoTranslate"], path, options);
+  if (source.autoTranslate !== undefined && typeof source.autoTranslate !== "boolean") fail(`${path}.autoTranslate`, "expected a boolean");
+  return { ...parseSummaryFields(source, path), version: label(source.version, `${path}.version`, 200), values: parseCollectionValues(source.values, definition, `${path}.values`),
+    ...(typeof source.autoTranslate === "boolean" ? { autoTranslate: source.autoTranslate } : {}) };
 }
 
 function expectId(item: CollectionItem, expected: string | undefined, path: string): CollectionItem {
@@ -668,7 +681,7 @@ function parseCollectionEnglishPublications(input: unknown, expectedStatus: "rea
     catch { fail(`${at}.publication`, "invalid English publication"); }
     return { key: routeKey, label: label(source.label, `${at}.label`), publication };
   });
-  if (englishPublications.length === 0) fail(`${path}.englishPublications`, "expected at least one page");
+  // 空は「出す状態が無い」（自動翻訳の予約も失敗も無い項目、#909）。
   return { status: expectedStatus, englishPublications };
 }
 

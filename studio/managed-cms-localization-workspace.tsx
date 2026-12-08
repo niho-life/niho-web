@@ -32,6 +32,8 @@ export function studioHtmlForDisplay(html: string): string {
 }
 
 const adapters = new Map<string, LocalizationWorkspaceAdapter>();
+/** Studio の CMS の英語の画面の、自動翻訳の文言（#909）。 */
+const AUTO_TRANSLATION_TEXT = { action: "今すぐ自動で訳す", running: "英語に自動で訳しています…", done: "英語の訳を入れました。" } as const;
 
 /** Studio の CMS v2 の操作を呼ぶ。403・404 と競合は値で返し、ほかの失敗は投げる。 */
 async function adapterCall(projectId: string, siteId: string, operation: string, input: Record<string, unknown>, signal?: AbortSignal) {
@@ -63,8 +65,10 @@ function adapterFor(projectId: string, siteId: string, livePreviewUrl: string | 
       if (current?.status !== "ready" || !current.item) throw new Error("CMS localization item refresh failed");
       return { ...result, item: current.item };
     },
-    async requestTranslation() { return { status: "invalid", message: "Studio CMS の自動翻訳サービスは未接続です。訳文を入力してください。" }; },
-    async readJob({ jobId }) { return { status: "ready", job: { jobId, state: "failed", message: "この項目に翻訳ジョブはありません。" } }; },
+    // 「今すぐ自動で訳す」（#909）。要求の中で訳し、結果（done・failed）を返す。翻訳器の無い Studio では画面にボタンを出さない。
+    requestTranslation: ({ itemKey, operationId }, signal) => call("cms.localization.items.translate", { itemKey, operationId }, signal),
+    // 公開後の自動翻訳の予約の状態（jobId は項目の key）。
+    readJob: ({ jobId }, signal) => call("cms.localization.jobs.read", { jobId }, signal),
     async advanceCatalog() { return { status: "current" }; },
     async loadPreview() { return { status: "not_found" }; },
     async readRelease() { return { status: "ready", current: null, history: [], pending: null }; },
@@ -94,5 +98,5 @@ export function ManagedCmsTranslation({ projectId, siteId, itemKey, onBack, regi
   // 英語の本文も、日本語の本文と同じリッチテキストの編集欄で直す（#708）。
   const renderRichText = useMemo(() => createStudioRichText(), []);
   return <LocalizationItemWorkspace adapter={workspaceAdapter} itemKey={itemKey} onBack={onBack} registerBack={registerBack} keepCurrent publish={publish}
-    renderRichText={renderRichText} htmlForDisplay={studioHtmlForDisplay} />;
+    renderRichText={renderRichText} htmlForDisplay={studioHtmlForDisplay} translationText={AUTO_TRANSLATION_TEXT} pollInterval={5000} />;
 }

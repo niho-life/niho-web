@@ -398,7 +398,9 @@ const cmsItemSummarySchema: JsonSchema = Object.freeze({ type: "object", require
     updatedBy: Object.freeze({ oneOf: Object.freeze([{ type: "string" }, { const: null }]) }), scheduledAt: Object.freeze({ oneOf: Object.freeze([{ type: "string" }, { const: null }]) }),
     publishFailed: Object.freeze({ type: "boolean" }), order: Object.freeze({ oneOf: Object.freeze([{ type: "number" }, { const: null }]) }) }) });
 const cmsItemSchema: JsonSchema = Object.freeze({ type: "object", required: Object.freeze(["id", "title", "subtitle", "imageUrl", "path", "status", "publishedAt", "updatedAt", "updatedBy", "scheduledAt", "publishFailed", "order", "version", "values"]), additionalProperties: false,
-  properties: Object.freeze({ ...cmsItemSummarySchema.properties, version: versionSchema, values: Object.freeze({ type: "object", additionalProperties: true }) }) });
+  properties: Object.freeze({ ...cmsItemSummarySchema.properties, version: versionSchema, values: Object.freeze({ type: "object", additionalProperties: true }),
+    // 自動翻訳のあるホストだけが付ける、項目の「英語も自動で訳して公開する」（#909）。
+    autoTranslate: Object.freeze({ type: "boolean" }) }) });
 const cmsItemIdSchema: JsonSchema = Object.freeze({ type: "string", minLength: 1, maxLength: 128 });
 const cmsCollectionIdSchema: JsonSchema = Object.freeze({ type: "string", minLength: 1, maxLength: 80 });
 const operationIdSchema: JsonSchema = Object.freeze({ type: "string", minLength: 36, maxLength: 36 });
@@ -760,8 +762,10 @@ export const EDITING_OPERATIONS = Object.freeze([
     errors: Object.freeze(["authentication_required", "duplicate_operation", "forbidden", "host_contract_violation", "host_failure", "invalid_request", "method_not_allowed", "not_found", "version_conflict"] as const) }),
   Object.freeze({ id: "cms.publish-now", capability: "cms.publish", method: "POST", path: "/sites/{siteId}/operations/cms.publish-now/{collectionId}/{itemId}",
     inputSchema: Object.freeze({ type: "object", required: Object.freeze(["expectedVersion", "operationId"]), additionalProperties: false,
-      properties: Object.freeze({ expectedVersion: versionSchema, operationId: operationIdSchema, redirect: Object.freeze({ type: "boolean" }) }) }),
-    // 日本語と、訳（英語）がそろっていればその訳を1つの確定で公開する。locales は切り替えた言語、warnings は訳を出さなかった理由。
+      properties: Object.freeze({ expectedVersion: versionSchema, operationId: operationIdSchema, redirect: Object.freeze({ type: "boolean" }),
+        // 項目の「英語も自動で訳して公開する」。指定すると項目の設定として覚える（無ければ覚えた値、既定はオン）。自動翻訳の無いホストは無視する。
+        translate: Object.freeze({ type: "boolean" }) }) }),
+    // 日本語と、訳（英語）がそろっていればその訳を1つの確定で公開する。warnings の translation-queued は、英語を公開の後で自動で訳して公開すること。locales は切り替えた言語、warnings は訳を出さなかった理由。
     resultSchema: Object.freeze({ type: "object", required: Object.freeze(["status", "operationId", "item"]), additionalProperties: false,
       properties: Object.freeze({ status: Object.freeze({ const: "published" }), operationId: operationIdSchema, item: cmsItemSchema,
         locales: Object.freeze({ type: "array", maxItems: 10, items: Object.freeze({ type: "string" }) }),

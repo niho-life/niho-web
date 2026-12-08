@@ -419,3 +419,33 @@ test("hosts can hide migration fields, add a list action, and delete to a trash 
     assert.doesNotMatch(dialog.textContent, /元に戻せません|移動先/u, "戻せる削除で、転送を扱わないホストには移動先の選択を出さない");
   } finally { await app.cleanup(); }
 });
+
+test("publish ▾ offers the per-item auto-translate switch only when the host returns autoTranslate, and publish sends it (#909)", async () => {
+  const fixture = createAdapter();
+  fixture.store.posts.get("p1").autoTranslate = true;
+  const app = await setup({ adapter: fixture.adapter, autosaveDelay: 10, initialCollectionId: "posts", initialItemId: "p1" });
+  try {
+    await press("公開の設定");
+    const option = document.querySelector('[role="menu"] [role="menuitemcheckbox"]');
+    assert.equal(nameOf(option), "✓ 英語も自動で訳して公開する");
+    assert.equal(option.getAttribute("aria-checked"), "true");
+    await click(option);
+    await press("公開の設定");
+    assert.equal(document.querySelector('[role="menuitemcheckbox"]').getAttribute("aria-checked"), "false");
+    await act(async () => document.querySelector('[role="menu"]').dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    await type(field("title").querySelector("input, textarea, [contenteditable]"), "朝の散歩（改）");
+    await press("変更を公開する");
+    await flush();
+    assert.equal(fixture.named("publish")[0].input.translate, false);
+  } finally { await app.cleanup(); }
+
+  const plain = createAdapter();
+  const old = await setup({ adapter: plain.adapter, autosaveDelay: 10, initialCollectionId: "posts", initialItemId: "p1" });
+  try {
+    assert.equal(button("公開の設定"), undefined, "hosts without auto-translation show no ▾");
+    await type(field("slug").querySelector('input[type="text"]'), "walk-2026");
+    await press("変更を公開する");
+    await flush();
+    assert.equal(Object.hasOwn(plain.named("publish")[0].input, "translate"), false);
+  } finally { await old.cleanup(); }
+});

@@ -91,7 +91,8 @@ export function StatusBadges({ status, scheduledAt, publishFailed, timeZone }: {
 
 /* ---------- 「…」のメニュー ---------- */
 
-export type MenuItem = { readonly label: string; readonly onSelect: () => void; readonly danger?: boolean };
+/** checked を持つ項目は入り切りの選択（menuitemcheckbox）として出す。 */
+export type MenuItem = { readonly label: string; readonly onSelect: () => void; readonly danger?: boolean; readonly checked?: boolean };
 /** trigger を渡すと「…」の代わりにその中身を押す場所にする（カバー画像の絵を押してメニューを出すなど）。 */
 export function MenuButton({ label, items, className, trigger, id: controlId, describedBy, disabled }: {
   label: string; items: readonly MenuItem[]; className?: string; trigger?: { readonly className: string; readonly content: ReactNode };
@@ -124,7 +125,7 @@ export function MenuButton({ label, items, className, trigger, id: controlId, de
   return <span className={`cw-menu-wrap${className ? ` ${className}` : ""}`}>
     <button ref={button} id={controlId} type="button" className={trigger?.className ?? "cw-icon-button"} aria-label={label} aria-describedby={describedBy} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} disabled={disabled} onClick={() => setOpen(!open)}>{trigger ? trigger.content : <Icon name="more" />}</button>
     {open && <div ref={menu} id={id} className="cw-menu" role="menu" aria-label={label} onKeyDown={onKeyDown}>
-      {items.map((item) => <button key={item.label} type="button" role="menuitem" className={item.danger ? "cw-danger-text" : undefined} onClick={() => { setOpen(false); button.current?.focus(); item.onSelect(); }}>{item.label}</button>)}
+      {items.map((item) => <button key={item.label} type="button" role={item.checked === undefined ? "menuitem" : "menuitemcheckbox"} aria-checked={item.checked} className={item.danger ? "cw-danger-text" : undefined} onClick={() => { setOpen(false); button.current?.focus(); item.onSelect(); }}>{item.checked === undefined ? item.label : <><span aria-hidden="true">{item.checked ? "✓ " : "\u3000"}</span>{item.label}</>}</button>)}
     </div>}
   </span>;
 }

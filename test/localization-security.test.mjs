@@ -122,6 +122,27 @@ test("generated numbers preserve Japanese full-width values and numeric IDs", as
   assert.throws(() => acceptTranslationResult(overlay, collection, result(overlay, collection, [["page.title", "Price 12,000 JPY, order 123-46"]])), /protected URL, email, or numeric reference/);
 });
 
+test("generated English may write Japanese months, large units, hours and small counts naturally, but not change them", async () => {
+  const cases = [
+    ["12月3日（水）の持ち寄り会", "Potluck on Wednesday, Dec 3", "Potluck on Wednesday, Dec 4"],
+    ["2026年1月から月額5万円", "From January 2026, ¥50,000 per month", "From January 2026, ¥60,000 per month"],
+    ["毎週土曜の19時〜21時、2階で開催", "Saturdays 7–9 p.m. on the second floor", "Saturdays 7–10 p.m. on the second floor"],
+    ["3ヶ月以上で、1人1,500円", "Three months or more: ¥1,500 per person", "Six months or more: ¥1,500 per person"],
+    ["雨の場合は5月に延期", "Postponed to May if it rains", "Postponed to June if it rains"],
+    ["賃料68,000円、敷金0円", "Rent 68,000 yen, no deposit", "Rent 68,000 yen, 1 month deposit"]
+  ];
+  for (const [japanese, accepted, changed] of cases) {
+    const source = page();
+    source.title = japanese;
+    const collection = await collectLocalizationUnits(config(), source, "en"), overlay = createLocalizationOverlay(collection);
+    const next = acceptTranslationResult(overlay, collection, result(overlay, collection, [["page.title", accepted]]));
+    // 保存した訳は、読み直しても受け付ける。
+    assert.doesNotThrow(() => parseLocalizationOverlay(next, collection), japanese);
+    assert.throws(() => acceptTranslationResult(overlay, collection, result(overlay, collection, [["page.title", changed]])),
+      /protected URL, email, or numeric reference/, changed);
+  }
+});
+
 test("manual rich text cannot replace visible copy with only protected empty marks", async () => {
   const collection = await collectLocalizationUnits(config(), page(), "en"), overlay = createLocalizationOverlay(collection);
   const value = { kind: "rich-text", children: [{ type: "element", id: "link", tag: "a", children: [{ type: "text", text: "  " }] }] };

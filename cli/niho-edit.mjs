@@ -82,7 +82,7 @@ function argsFromCli() {
     const options = {
       studio: { type: "boolean" }, profile: { type: "boolean" }, origin: { type: "string" }, site: { type: "string" }, "site-url": { type: "string" }, locale: { type: "string" }, json: { type: "string" }, action: { type: "string" },
       "expected-version": { type: "string" }, "components-version": { type: "string" }, "presentation-version": { type: "string" }, "cms-bindings": { type: "string" },
-      revision: { type: "string" }, "operation-id": { type: "string" }, redirect: { type: "string" }, base: { type: "string" }, help: { type: "boolean", short: "h" },
+      revision: { type: "string" }, "operation-id": { type: "string" }, redirect: { type: "string" }, translate: { type: "string" }, base: { type: "string" }, help: { type: "boolean", short: "h" },
       name: { type: "string" }, file: { type: "string" }, "mime-type": { type: "string" }, provider: { type: "string" }, search: { type: "string" }, kind: { type: "string" }, "upload-origin": { type: "string" },
       "folder-id": { type: "string" }, cursor: { type: "string" }, limit: { type: "string" }, recent: { type: "boolean" },
       ops: { type: "string" }, "dry-run": { type: "boolean" },
@@ -556,7 +556,10 @@ async function runLocalization(client, operation, values, positionals, studioAcc
       "localization.items.list": "cms.localization.items.list",
       "localization.items.read": "cms.localization.items.read",
       "localization.items.command": "cms.localization.items.command",
-      "localization.release.read": "cms.localization.release.current"
+      "localization.release.read": "cms.localization.release.current",
+      // 英語の自動翻訳（#909）。訳して英語の下書きに入れる。公開後の翻訳が失敗していた項目は、訳して英語も公開する。
+      "localization.items.translate": "cms.localization.items.translate",
+      "localization.jobs.read": "cms.localization.jobs.read"
     }[id];
     if (!studioOperation || itemTarget && !isCmsLocalizationItemKey(input.itemKey)) throw new CliError("invalid_arguments");
     let studioInput = input;
@@ -565,12 +568,17 @@ async function runLocalization(client, operation, values, positionals, studioAcc
       studioInput = {};
     }
     if (id === "localization.release.read") studioInput = {};
+    if (id === "localization.items.translate") {
+      if (input.operationId !== undefined && typeof input.operationId !== "string") throw new CliError("invalid_json_input");
+      studioInput = { itemKey: input.itemKey, operationId: input.operationId ?? randomUUID() };
+    }
+    if (id === "localization.jobs.read") studioInput = { jobId: input.jobId };
     const base = `${origin(values.origin)}/api/edit/v2/sites/${encodeURIComponent(values.site)}/operations`;
     const studioHeaders = { "User-Agent": CLI_USER_AGENT, "Content-Type": "application/json", "X-Studio-CMS-Version": "2", ...studioAccessHeaders };
     const studioPost = async (name, body) => {
       let response;
       try {
-        response = await fetch(`${base}/${name}`, { method: "POST", credentials: "omit", cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(30_000),
+        response = await fetch(`${base}/${name}`, { method: "POST", credentials: "omit", cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(name === "cms.localization.items.translate" ? 300_000 : 30_000),
           headers: { ...studioHeaders, ...(typeof body.operationId === "string" ? { "X-Studio-Operation-Key": body.operationId } : {}) },
           body: JSON.stringify({ siteId: values.site, ...body }) });
       } catch { throw new CliError("transport_error"); }
@@ -1482,13 +1490,14 @@ async function main() {
   }
 
   if (command === "cms-publish" && pageId !== undefined) {
-    assertCommandOptions(values, ["expected-version", "operation-id", "redirect"]);
+    assertCommandOptions(values, ["expected-version", "operation-id", "redirect", "translate"]);
+    const flag = (value) => value === undefined || value === "true" || value === "false";
     if (!values.studio || !validCmsCollectionId(pageId) || extra.length !== 1 || !validCmsItemId(extra[0])
       || !isEditingApiVersion(values["expected-version"]) || !OPERATION_ID.test(values["operation-id"] ?? "")
-      || values.redirect !== undefined && values.redirect !== "true" && values.redirect !== "false") throw new CliError("invalid_arguments");
+      || !flag(values.redirect) || !flag(values.translate)) throw new CliError("invalid_arguments");
     const target = { siteId: values.site, collectionId: pageId, itemId: extra[0] };
     const result = await apiCall(() => client.publishCmsItemNow(target, values["expected-version"], values["operation-id"], AbortSignal.timeout(30_000),
-      values.redirect === undefined ? undefined : values.redirect === "true"));
+      values.redirect === undefined ? undefined : values.redirect === "true", values.translate === undefined ? undefined : values.translate === "true"));
     if (result.status === "conflict") { emit({ error: "version_conflict" }, 409, 1, "cms.publish-now"); return; }
     emit(result, 200, 0, "cms.publish-now"); return;
   }

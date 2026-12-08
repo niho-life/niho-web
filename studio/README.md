@@ -114,6 +114,15 @@ Studio 内サイトのフォームを使うには、次をそろえます。値�
 - メールは Studio の招待と同じ送信元（Cloudflare Email Service）を使います。Studio Worker の招待・テスト通知は `EMAIL`、公開フォームは公開 Worker の `FORM_EMAIL` binding と `FORM_RATE_LIMIT`（1分5回）を使います。
 - 配備の後、公開設定の「テスト送信」で通知先に届くこと（迷惑メールに入らないこと）を確かめます。
 
+## CMS の自動翻訳の設定（#909）
+
+CMS 項目の公開後の自動翻訳（[CMS 翻訳の契約](../docs/cms-localization-contract.md)）は、Studio Worker の次の 2 つを使います。どちらも `studio/wrangler.json` にあり、release がそのまま引き継ぎます。秘密や別のサービスの契約は要りません。
+
+- `AI` binding（Cloudflare Workers AI）。翻訳する本文は、公開する CMS 項目の文章です。モデルは変数 `CMS_TRANSLATION_MODEL` で差し替えられます（既定 `@cf/openai/gpt-oss-120b`）。利用量は Cloudflare の Workers AI の料金に含まれ、無料の枠を超えた分が課金されます。
+- 1 分ごとの Cron Trigger。公開の応答は翻訳を待たず、予約した翻訳をこの定期実行が処理します。
+
+binding が無い Worker は自動翻訳を予約せず、画面にも出しません。切り戻した版に定期実行の処理が無い場合、Cron の呼び出しが失敗の記録になるだけで、公開と配信は変わりません。`wrangler dev --local` では Workers AI を呼べないため、翻訳は失敗として扱われ、日本語の公開は通ります。
+
 ## 配備と smoke
 
 1. `npm test`（パッケージの build と全テスト）、`npm run studio:typecheck`、`npm run studio:build` を実行します。
@@ -128,7 +137,7 @@ Studio 内サイトのフォームを使うには、次をそろえます。値�
 
 SQL の正本は `studio/migrations/` です。適用済みの SQL は保持し、修正は新規 migration を追加します。配備前に、対象 D1 と復元できるバックアップがあることを確認します。
 
-- 新 Worker の配備前に実行できるのは、旧 Worker の読み書きがそのまま動く列、表、index、補助的な trigger の追加だけです。`0016_static_page_publication.sql` は旧 Worker の `managed_sites` INSERT を変えずに公開 pointer を初期化します。`0017`〜`0020` は embed・domain・redirect・公開 path を追加し、`0021_managed_page_sources.sql` は既存の版行と旧 Worker の INSERT を保ったまま R2 参照欄を追加します。`0022` は redirect 編集の版番号、`0023` は公開 host、`0024` はページ一覧の版、`0025` は検証用移行受領・素材・対応表、`0026` はサイト共通スタイルの版参照表、`0027` は公開履歴の実行者と変更 URL、`0028` は Studio の素材、`0029` は移行専用 Service Token grant、`0033` は共有プレビュー専用の表と rate limit index、`0034` は Project の `archived_at` 列を追加します。D1 はファイル名で適用済みを判定するため、適用した migration のファイル名は変えません。既存行と旧 Worker の INSERT・UPDATE・SELECT への影響を確認した SQL を、`studio/release-shared.mjs` の `beforeDeployMigrations` に追加します。未登録の migration が保留中なら配備を止めます。
+- 新 Worker の配備前に実行できるのは、旧 Worker の読み書きがそのまま動く列、表、index、補助的な trigger の追加だけです。`0016_static_page_publication.sql` は旧 Worker の `managed_sites` INSERT を変えずに公開 pointer を初期化します。`0017`〜`0020` は embed・domain・redirect・公開 path を追加し、`0021_managed_page_sources.sql` は既存の版行と旧 Worker の INSERT を保ったまま R2 参照欄を追加します。`0022` は redirect 編集の版番号、`0023` は公開 host、`0024` はページ一覧の版、`0025` は検証用移行受領・素材・対応表、`0026` はサイト共通スタイルの版参照表、`0027` は公開履歴の実行者と変更 URL、`0028` は Studio の素材、`0029` は移行専用 Service Token grant、`0033` は共有プレビュー専用の表と rate limit index、`0034` は Project の `archived_at` 列、`0035` は CMS 項目の自動翻訳の状態の表を追加します。D1 はファイル名で適用済みを判定するため、適用した migration のファイル名は変えません。既存行と旧 Worker の INSERT・UPDATE・SELECT への影響を確認した SQL を、`studio/release-shared.mjs` の `beforeDeployMigrations` に追加します。未登録の migration が保留中なら配備を止めます。
 - 列や表の削除、既存データの意味や制約の変更は、新 Worker が安定して旧 schema に依存する version が切り戻し対象から外れた後、別の release で行います。対象 D1 のバックアップと復元手順を確認し、その作業用の非公開 Wrangler 設定で `d1 migrations list DB --remote` と `d1 migrations apply DB --remote` を使います。
 - `studio/post-deploy/0025_drop_managed_editor_plans.sql` は Studio の旧確認計画テーブルとその index を削除します。一回要求の Worker を配備・検証し、その表を参照する旧 Worker が稼働中の版と切り戻し候補の両方から外れたことを確認してください。復元可能な D1 バックアップを用意し、対象環境の非公開 Wrangler 設定で `wrangler d1 execute DB --remote --file studio/post-deploy/0025_drop_managed_editor_plans.sql` を実行します。SQLite schema から表が消え、ページの公開・復元・管理が動作することを確認します。
 - `studio/post-deploy/0026_drop_managed_site_domain_mirror.sql` は `managed_site_hosts` に移した後の重複列 `managed_sites.public_domain` / `public_domain_noindex` と旧一意 index を削除します。これらの列を読む Worker が稼働中の版と切り戻し候補の両方から外れた後、復元可能な D1 バックアップを用意して `wrangler d1 execute DB --remote --file studio/post-deploy/0026_drop_managed_site_domain_mirror.sql` を実行します。主 host・noindex の読み書きとページ公開を確認します。
