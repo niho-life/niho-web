@@ -129,7 +129,13 @@ test("generated English may write Japanese months, large units, hours and small 
     ["毎週土曜の19時〜21時、2階で開催", "Saturdays 7–9 p.m. on the second floor", "Saturdays 7–10 p.m. on the second floor"],
     ["3ヶ月以上で、1人1,500円", "Three months or more: ¥1,500 per person", "Six months or more: ¥1,500 per person"],
     ["雨の場合は5月に延期", "Postponed to May if it rains", "Postponed to June if it rains"],
-    ["賃料68,000円、敷金0円", "Rent 68,000 yen, no deposit", "Rent 68,000 yen, 1 month deposit"]
+    ["賃料68,000円、敷金0円", "Rent 68,000 yen, no deposit", "Rent 68,000 yen, 1 month deposit"],
+    ["料金は1万2千円", "The price is 12,000 yen", "The price is 100,002,000 yen"],
+    ["予算は1億5000万円", "The budget is 150 million yen", "The budget is 100,000,000 yen"],
+    ["5千万円の改修", "A 50,000,000 yen renovation", "A 5,000,000 yen renovation"],
+    ["開場は19時です", "Doors open at 7 p.m.", "Doors open at 7 a.m."],
+    ["23時から翌1時まで", "From 11 p.m. to 1 a.m.", "From 11 a.m. to 1 a.m."],
+    ["19時まで、朝は7時から", "Open from 7 a.m. until 7 p.m.", "Open from 7 a.m. until 7 a.m."]
   ];
   for (const [japanese, accepted, changed] of cases) {
     const source = page();

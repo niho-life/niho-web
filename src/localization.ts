@@ -408,9 +408,37 @@ const ENGLISH_MONTHS = ["Jan(?:uary)?", "Feb(?:ruary)?", "Mar(?:ch)?", "Apr(?:il
 const ENGLISH_SMALL_NUMBERS = ["[Oo]ne|[Ff]irst|[Oo]nce|[Ss]ingle|[Aa]n?|[Pp]er|[Ee]ach", "[Tt]wo|[Ss]econd|[Tt]wice", "[Tt]hree|[Tt]hird", "[Ff]our|[Ff]ourth",
   "[Ff]ive|[Ff]ifth", "[Ss]ix|[Ss]ixth", "[Ss]even|[Ss]eventh", "[Ee]ight|[Ee]ighth", "[Nn]ine|[Nn]inth", "[Tt]en|[Tt]enth", "[Ee]leven|[Ee]leventh", "[Tt]welve|[Tt]welfth"];
 
-function expandScales(value: string, scales: Readonly<Record<string, number>>): string {
-  return value.replace(new RegExp(`(\\d+(?:,\\d{3})*(?:\\.\\d+)?)\\s*(${Object.keys(scales).join("|")})`, "gu"),
-    (_, digits: string, unit: string) => String(Math.round(Number(digits.replaceAll(",", "")) * scales[unit]!)));
+const WRITTEN_NUMBER = String.raw`\d+(?:,\d{3})*(?:\.\d+)?`;
+const JAPANESE_UNIT = "(?:[十百千]?[万億]|[百千])";
+const JAPANESE_SCALES: Readonly<Record<string, number>> = { 十: 10, 百: 100, 千: 1e3, 万: 1e4, 億: 1e8 };
+const ENGLISH_SCALES: Readonly<Record<string, number>> = { thousand: 1e3, million: 1e6, billion: 1e9 };
+const writtenNumber = (digits: string) => Number(digits.replaceAll(",", ""));
+
+/** 「1万2千」「1億5000万」「5千万」は、部分ごとではなく全体で1つの数にする。 */
+function expandJapaneseNumbers(value: string): string {
+  return value.replace(new RegExp(`(?:${WRITTEN_NUMBER}${JAPANESE_UNIT})+(?:${WRITTEN_NUMBER})?`, "gu"), (compound) => {
+    let total = 0;
+    for (const [, digits, unit = ""] of compound.matchAll(new RegExp(`(${WRITTEN_NUMBER})(${JAPANESE_UNIT})?`, "gu"))) {
+      total += writtenNumber(digits!) * [...unit].reduce((scale, character) => scale * JAPANESE_SCALES[character]!, 1);
+    }
+    return String(Math.round(total));
+  });
+}
+
+function expandEnglishNumbers(value: string): string {
+  return value.replace(new RegExp(`(${WRITTEN_NUMBER})\\s*(thousand|million|billion)`, "gu"),
+    (_, digits: string, unit: string) => String(Math.round(writtenNumber(digits) * ENGLISH_SCALES[unit]!)));
+}
+
+/** 英語で午後（p.m.）と書かれた時。「7–9 p.m.」は両方、「11–1 p.m.」は終わりだけ。 */
+function afternoonHours(english: string): number[] {
+  const hours: number[] = [];
+  for (const [, start, end, meridiem] of english.matchAll(/(?<![\d:])(\d{1,2})(?::\d{2})?(?:\s*(?:–|—|-|~|to)\s*(\d{1,2})(?::\d{2})?)?\s*([ap])\.?m\b/giu)) {
+    if (meridiem!.toLowerCase() !== "p") continue;
+    if (end === undefined) hours.push(Number(start));
+    else hours.push(Number(end), ...(Number(start) <= Number(end) ? [Number(start)] : []));
+  }
+  return hours;
 }
 
 /**
@@ -418,16 +446,18 @@ function expandScales(value: string, scales: Readonly<Record<string, number>>): 
  * 同じ値と分かるものだけを受け付ける。URL・メール・番号は一致させ、原文に無い数は拒否する。
  */
 function sameJapaneseReferences(source: string, translated: string): boolean {
-  const original = expandScales(source.normalize("NFKC"), { 千: 1e3, 万: 1e4, 億: 1e8 });
-  let english = expandScales(translated, { thousand: 1e3, million: 1e6, billion: 1e9 });
+  const original = expandJapaneseNumbers(source.normalize("NFKC"));
+  let english = expandEnglishNumbers(translated);
   if (!original.includes(":00")) english = english.replace(/(?<=\d):00(?!\d)/gu, "");
   const from = protectedTextReferences(original), to = protectedTextReferences(english);
   if (canonical([from.urls, from.emails, from.numericIds]) !== canonical([to.urls, to.emails, to.numericIds])) return false;
-  const remaining = [...from.numbers];
+  const remaining = [...from.numbers], afternoon = afternoonHours(english);
   for (const number of to.numbers) {
     let index = remaining.indexOf(number);
-    if (index < 0 && /\d\s*[ap]\.?m\b/iu.test(english)) {
+    const written = afternoon.indexOf(Number(number));
+    if (index < 0 && written >= 0) {
       index = remaining.findIndex((hour) => Number(hour) === Number(number) + 12 && new RegExp(`(?<!\\d)${Number(hour)}(?:時|:)`, "u").test(original));
+      if (index >= 0) afternoon.splice(written, 1);
     }
     if (index < 0) return false;
     remaining.splice(index, 1);
