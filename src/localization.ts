@@ -402,10 +402,80 @@ function protectedTextReferences(value: string): ProtectedTextReferences {
   return { urls, emails, numericIds, numbers };
 }
 
-function assertGeneratedReferences(source: string, translated: string, path: string): void {
-  if (canonical(protectedTextReferences(source)) !== canonical(protectedTextReferences(translated))) {
-    fail(path, "generated translation changed protected URL, email, or numeric reference");
+const JAPANESE_TEXT = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u;
+const ENGLISH_MONTHS = ["Jan(?:uary)?", "Feb(?:ruary)?", "Mar(?:ch)?", "Apr(?:il)?", "May", "June?", "July?", "Aug(?:ust)?", "Sep(?:t(?:ember)?)?",
+  "Oct(?:ober)?", "Nov(?:ember)?", "Dec(?:ember)?"];
+const ENGLISH_SMALL_NUMBERS = ["[Oo]ne|[Ff]irst|[Oo]nce|[Ss]ingle|[Aa]n?|[Pp]er|[Ee]ach", "[Tt]wo|[Ss]econd|[Tt]wice", "[Tt]hree|[Tt]hird", "[Ff]our|[Ff]ourth",
+  "[Ff]ive|[Ff]ifth", "[Ss]ix|[Ss]ixth", "[Ss]even|[Ss]eventh", "[Ee]ight|[Ee]ighth", "[Nn]ine|[Nn]inth", "[Tt]en|[Tt]enth", "[Ee]leven|[Ee]leventh", "[Tt]welve|[Tt]welfth"];
+
+const WRITTEN_NUMBER = String.raw`\d+(?:,\d{3})*(?:\.\d+)?`;
+const JAPANESE_UNIT = "(?:[十百千]?[万億]|[百千])";
+const JAPANESE_SCALES: Readonly<Record<string, number>> = { 十: 10, 百: 100, 千: 1e3, 万: 1e4, 億: 1e8 };
+const ENGLISH_SCALES: Readonly<Record<string, number>> = { thousand: 1e3, million: 1e6, billion: 1e9 };
+const writtenNumber = (digits: string) => Number(digits.replaceAll(",", ""));
+
+/** 「1万2千」「1億5000万」「5千万」は、部分ごとではなく全体で1つの数にする。 */
+function expandJapaneseNumbers(value: string): string {
+  return value.replace(new RegExp(`(?:${WRITTEN_NUMBER}${JAPANESE_UNIT})+(?:${WRITTEN_NUMBER})?`, "gu"), (compound) => {
+    let total = 0;
+    for (const [, digits, unit = ""] of compound.matchAll(new RegExp(`(${WRITTEN_NUMBER})(${JAPANESE_UNIT})?`, "gu"))) {
+      total += writtenNumber(digits!) * [...unit].reduce((scale, character) => scale * JAPANESE_SCALES[character]!, 1);
+    }
+    return String(Math.round(total));
+  });
+}
+
+function expandEnglishNumbers(value: string): string {
+  return value.replace(new RegExp(`(${WRITTEN_NUMBER})\\s*(thousand|million|billion)`, "gu"),
+    (_, digits: string, unit: string) => String(Math.round(writtenNumber(digits) * ENGLISH_SCALES[unit]!)));
+}
+
+/** 英語で午後（p.m.）と書かれた時。「7–9 p.m.」は両方、「11–1 p.m.」は終わりだけ。 */
+function afternoonHours(english: string): number[] {
+  const hours: number[] = [];
+  for (const [, start, end, meridiem] of english.matchAll(/(?<![\d:])(\d{1,2})(?::\d{2})?(?:\s*(?:–|—|-|~|to)\s*(\d{1,2})(?::\d{2})?)?\s*([ap])\.?m\b/giu)) {
+    if (meridiem!.toLowerCase() !== "p") continue;
+    if (end === undefined) hours.push(Number(start));
+    else hours.push(Number(end), ...(Number(start) <= Number(end) ? [Number(start)] : []));
   }
+  return hours;
+}
+
+/**
+ * 日本語の原文の数は、自然な英語では「12月→December」「5万→50,000」「19時→7 p.m.」「2階→second floor」のように形が変わる。
+ * 同じ値と分かるものだけを受け付ける。URL・メール・番号は一致させ、原文に無い数は拒否する。
+ */
+function sameJapaneseReferences(source: string, translated: string): boolean {
+  const original = expandJapaneseNumbers(source.normalize("NFKC"));
+  let english = expandEnglishNumbers(translated);
+  if (!original.includes(":00")) english = english.replace(/(?<=\d):00(?!\d)/gu, "");
+  const from = protectedTextReferences(original), to = protectedTextReferences(english);
+  if (canonical([from.urls, from.emails, from.numericIds]) !== canonical([to.urls, to.emails, to.numericIds])) return false;
+  const remaining = [...from.numbers], afternoon = afternoonHours(english);
+  for (const number of to.numbers) {
+    let index = remaining.indexOf(number);
+    const written = afternoon.indexOf(Number(number));
+    if (index < 0 && written >= 0) {
+      index = remaining.findIndex((hour) => Number(hour) === Number(number) + 12 && new RegExp(`(?<!\\d)${Number(hour)}(?:時|:)`, "u").test(original));
+      if (index >= 0) afternoon.splice(written, 1);
+    }
+    if (index < 0) return false;
+    remaining.splice(index, 1);
+  }
+  // 数字で残らなかった数は、0 の言い換え、月の名前、1〜12 の語のどれかになっていること。
+  return remaining.every((number) => {
+    const value = Number(number);
+    if (value === 0) return /\b(?:[Nn]o|[Zz]ero|[Ff]ree)\b/u.test(english);
+    if (!Number.isInteger(value) || value < 1 || value > 12) return false;
+    if (new RegExp(`(?<!\\d)${value}月`, "u").test(original) && new RegExp(`\\b(?:${ENGLISH_MONTHS[value - 1]})\\b`, "u").test(english)) return true;
+    return new RegExp(`\\b(?:${ENGLISH_SMALL_NUMBERS[value - 1]})\\b`, "u").test(english);
+  });
+}
+
+function assertGeneratedReferences(source: string, translated: string, path: string): void {
+  if (canonical(protectedTextReferences(source)) === canonical(protectedTextReferences(translated))) return;
+  if (JAPANESE_TEXT.test(source) && sameJapaneseReferences(source, translated)) return;
+  fail(path, "generated translation changed protected URL, email, or numeric reference");
 }
 
 function valueForUnit(input: unknown, unit: LocalizationUnit, path: string, generated = false): LocalizationValue {

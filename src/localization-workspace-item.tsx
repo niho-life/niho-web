@@ -96,17 +96,27 @@ export type ItemEditorProps = {
   /** 本文の HTML の欄の原文を見せる前の無害化（ホストの本文の許可リスト）。無ければ共通の sanitizer。 */
   htmlForDisplay?: (html: string) => string;
   registerBack?: (back: (() => void) | null) => void;
+  /**
+   * 訳を作る操作の文言。あれば、訳を作ると下書きの訳がそのまま入るホスト（Studio の CMS の自動翻訳）として扱い、
+   * 開いた時点で公開後の自動翻訳が失敗していれば理由を出す。無ければ「翻訳案を作る」。
+   */
+  translationText?: ItemTranslationText;
 };
 export type ItemPublishResult = { readonly text: string; readonly error: boolean };
+export type ItemTranslationText = { readonly action: string; readonly running: string; readonly done: string };
 
 /** 1 件の編集。項目ごとに原文と訳文を並べ、約 1 秒後に項目ごとに自動で保存する。競合は上書きしない。 */
-export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay, pollInterval, confirm, onSummary, onBack, onOpenRelated, relatedPageLink, onForbidden, backLabel = "一覧へ", hideSourceLink = false, keepCurrent = false, embedded = false, publish, renderRichText, htmlForDisplay = defaultHtmlForDisplay, registerBack }: ItemEditorProps) {
+export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay, pollInterval, confirm, onSummary, onBack, onOpenRelated, relatedPageLink, onForbidden, backLabel = "一覧へ", hideSourceLink = false, keepCurrent = false, embedded = false, publish, renderRichText, htmlForDisplay = defaultHtmlForDisplay, registerBack, translationText }: ItemEditorProps) {
   const requests = useRequests();
   const baseId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   const [phase, setPhase] = useState<"loading" | "error" | "forbidden" | "not_found" | "ready">("loading");
   const [, render] = useReducer((count: number) => count + 1, 0);
   const [job, setJob] = useState<LocalizationJob | null>(null);
+  /** 翻訳を頼んでいる間（応答の前）。二重に頼まない。 */
+  const [requesting, setRequesting] = useState(false);
+  /** 依頼中（同じ描画の中の2回目の押下も止める）。 */
+  const requestingNow = useRef(false);
   const [jobNote, setJobNote] = useState<{ readonly text: string; readonly error: boolean } | null>(null);
   const [backBusy, setBackBusy] = useState(false);
   const [publishing, setPublishing] = useState(false);
@@ -177,20 +187,25 @@ export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay
     }
     if (current.state === "done") {
       setJob(null);
-      setJobNote({ text: "翻訳案ができました。項目ごとに「翻訳案を使う」で入れられます。", error: false });
+      setJobNote({ text: translationText ? current.message ?? translationText.done : "翻訳案ができました。項目ごとに「翻訳案を使う」で入れられます。", error: false });
       await load(true);
     } else if (current.state === "failed") {
       setJob(null);
-      setJobNote({ text: `翻訳案を作れませんでした。${current.message ?? "時間をおいて、もう一度試してください。"}`, error: true });
+      setJobNote({ text: translationText ? current.message ?? "英語に訳せませんでした。" : `翻訳案を作れませんでした。${current.message ?? "時間をおいて、もう一度試してください。"}`, error: true });
+      // 訳せた欄は入っているので読み直す。
+      if (translationText) await load(true);
     }
   };
   const requestTranslation = async () => {
-    if (job) return;
+    if (job || requestingNow.current) return;
+    requestingNow.current = true;
     setJobNote(null);
+    setRequesting(true);
     const operationId = createOperationId();
-    const outcome = await requests.current.run(async (signal) => parseLocalizationTranslationResult(await adapter.requestTranslation({ itemKey, operationId, unitIds: null }, signal)));
+    const outcome = await requests.current.run(async (signal) => parseLocalizationTranslationResult(await adapter.requestTranslation({ itemKey, operationId, unitIds: null }, signal)))
+      .finally(() => { requestingNow.current = false; setRequesting(false); });
     if (outcome.kind === "aborted") return;
-    if (outcome.kind === "error") { setJobNote({ text: "翻訳案を頼めませんでした。もう一度試してください。", error: true }); return; }
+    if (outcome.kind === "error") { setJobNote({ text: translationText ? "英語に訳せませんでした。もう一度試してください。" : "翻訳案を頼めませんでした。もう一度試してください。", error: true }); return; }
     const result = outcome.value;
     if (result.status === "queued") void watchJob(result.job);
     else if (result.status === "invalid") setJobNote({ text: result.message, error: true });
@@ -204,6 +219,8 @@ export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay
       if (await load(false)) {
         const pending = live.current.item?.job;
         if (pending && (pending.state === "queued" || pending.state === "running")) void watchJob(pending);
+        // 公開後の自動翻訳が失敗していれば、理由だけを控えめに出す（もう一度訳すと再試行になる）。
+        else if (pending?.state === "failed" && translationText) setJobNote({ text: pending.message ?? "英語に訳せませんでした。", error: true });
       }
     })();
     return () => { s.closed = true; s.units.forEach((unit) => clearTimeout(unit.timer)); };
@@ -516,7 +533,8 @@ export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay
         {link && <a className="cw-button" href={link} target="_blank" rel="noopener noreferrer">CMS で開く<span className="cw-sr">（新しいタブで開く）</span></a>}
         {previewUrl ? <a className="cw-button" href={previewUrl} target="_blank" rel="noopener noreferrer">プレビュー<span className="cw-sr">（新しいタブで開く）</span></a>
           : previewUnavailable && <button type="button" className="cw-button" disabled title={previewUnavailable.message}>プレビュー</button>}
-        {canTranslate && <button type="button" className="cw-button" disabled={!!job} onClick={() => void requestTranslation()}>{job ? "翻訳案を作っています…" : "翻訳案を作る"}</button>}
+        {canTranslate && <button type="button" className="cw-button" disabled={!!job || requesting} onClick={() => void requestTranslation()}>
+          {translationText ? job || requesting ? translationText.running : translationText.action : job ? "翻訳案を作っています…" : "翻訳案を作る"}</button>}
         {publish && canEdit && <button type="button" className="cw-button cw-primary" disabled={publishing || backBusy} onClick={() => void runPublish()}>{publishing ? "公開しています…" : "公開する"}</button>}
       </div>
     </header>
@@ -525,7 +543,8 @@ export function ItemEditor({ adapter, overview, itemKey, timeZone, autosaveDelay
       <button type="button" className="cw-icon-button" aria-label="知らせを閉じる" onClick={() => setPublishNote(null)}><Icon name="close" /></button></div>}
     {!canEdit && <div className="cw-banner" role="note"><p>訳文を直す権限がありません。見ることだけできます。</p></div>}
     {item.state === "excluded" && item.excludedReason && <div className="cw-banner" role="note"><p>この 1 件は訳しません：{item.excludedReason}</p></div>}
-    {job && <div className="cw-banner" role="status"><p>翻訳案を作っています（{job.state === "queued" ? "順番を待っています" : "作っています"}）。できたら項目ごとに出ます。</p></div>}
+    {/* 自動翻訳（translationText）では、実行中はボタンの文言で伝える */}
+    {job && !translationText && <div className="cw-banner" role="status"><p>翻訳案を作っています（{job.state === "queued" ? "順番を待っています" : "作っています"}）。できたら項目ごとに出ます。</p></div>}
     {jobNote && <div className="cw-banner" data-tone={jobNote.error ? "error" : "info"} role={jobNote.error ? "alert" : "status"}><p>{jobNote.text}</p>
       <button type="button" className="cw-icon-button" aria-label="知らせを閉じる" onClick={() => setJobNote(null)}><Icon name="close" /></button></div>}
     <div className={`lw-item-body${showPreview ? " lw-with-preview" : ""}`}>

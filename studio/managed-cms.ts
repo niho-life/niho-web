@@ -30,6 +30,10 @@ import { managedCmsPublicationBase, managedRegistration, publishCmsRelease, type
 import { managedPagePublicationFailureReason } from "./managed-page-publication.js";
 import { resolvePublicationBase } from "./managed-publication-commit.js";
 import type { PublishedEdition } from "./managed-edition.js";
+import {
+  CMS_TRANSLATION_QUEUED_MESSAGE, cmsTranslationJobView, endCmsTranslationJob, queueCmsTranslation, readCmsTranslationJob, saveCmsAutoTranslate,
+  translateCmsItemNow
+} from "./managed-cms-auto-translate.js";
 
 const PLAN_TTL = 10 * 60;
 const PREVIEW_TTL = 5 * 60;
@@ -190,6 +194,19 @@ async function cmsLocalizationView(store: CmsStore, site: Site, collectionId: st
     targetSourceRevision: targetItem?.sourceRevision ?? null, updatedAt: meta.updatedAt };
 }
 
+/** 英語の画面と同じ原文（公開中の日本語があればそれ、無ければ下書き）の、項目の訳の view。項目が無ければ null。 */
+export function cmsLocalizationViewFor(store: CmsStore, site: Site, collectionId: string, itemId: string) {
+  return cmsLocalizationView(store, site, collectionId, itemId, cmsLocalizationTargetLocale(site.state.locale));
+}
+
+/** 公開中（公開 manifest が使う CMS release）の元の言語の項目と、その公開版。公開していなければ null。 */
+export async function cmsPublishedSource(store: CmsStore, site: Site, collectionId: string, itemId: string) {
+  const context = await editorContext(store, site);
+  const pin = context.current?.locale === site.state.locale
+    ? context.current.items.find((entry) => entry.collectionId === collectionId && entry.itemId === itemId) : undefined;
+  return pin ? { source: await store.item(site.siteId, site.state.locale, pin), edition: context.edition } : null;
+}
+
 async function cmsLocalizationOverlay(store: CmsStore, site: Site, collection: Awaited<ReturnType<typeof collectCmsLocalizationUnits>>): Promise<CmsLocalizationOverlay> {
   const itemKey = cmsLocalizationItemKey(collection.identity.collectionId, collection.identity.itemId);
   const pointer = site.state.localizations?.[itemKey];
@@ -290,7 +307,7 @@ async function saveDraft(store: CmsStore, mutation: Mutation, input: {
   if (input.legacy) {
     const { imageField } = cmsCollection(site.state.schema, item.collectionId);
     const [context, covers] = await Promise.all([editorContext(store, site), workspaceCoverUrls(store, site.siteId, imageField, [item])]);
-    result = { ...(input.create ? {} : { status: "saved" }), item: workspaceItem(site, item, meta, context, covers.get(itemId)) };
+    result = { ...(input.create ? {} : { status: "saved" }), item: await withAutoTranslate(store, site, workspaceItem(site, item, meta, context, covers.get(itemId)), item) };
   } else result = { status: input.create ? "created" : "saved", item };
   await store.put(itemBlobKey(site.siteId, item.locale, item), item);
   return mutate(store, mutation, { state, revisions: [item], result });
@@ -538,7 +555,7 @@ async function localizationOperation(store: CmsStore, site: Site, operation: Ope
     exact(body, ["siteId"]);
     const views = await cmsLocalizationViews(store, site);
     if (operation === "cms.localization.overview") return json({ status: "ready", overview: cmsLocalizationOverview({
-      schema: site.state.schema, sourceLocale: site.state.locale, views, canEdit: site.role === "owner" || site.role === "editor"
+      schema: site.state.schema, sourceLocale: site.state.locale, views, canEdit: site.role === "owner" || site.role === "editor", translator: !!store.translator
     }) });
     const items = views.map(cmsLocalizationSummary).sort((a, b) => a.groupId.localeCompare(b.groupId) || a.key.localeCompare(b.key));
     return json({ status: "ready", items, nextCursor: null });
@@ -547,7 +564,32 @@ async function localizationOperation(store: CmsStore, site: Site, operation: Ope
     exact(body, ["siteId", "itemKey"]);
     const identity = parseCmsLocalizationItemKey(body.itemKey), targetLocale = cmsLocalizationTargetLocale(site.state.locale);
     const view = await cmsLocalizationView(store, site, identity.collectionId, identity.itemId, targetLocale);
-    return view ? json({ status: "ready", item: cmsLocalizationItem(view) }) : json({ status: "not_found" }, 404);
+    if (!view) return json({ status: "not_found" }, 404);
+    // 公開後の自動翻訳の状態（予約・実行中・今の公開中の日本語に対する失敗）を英語の画面に出す（#909）。
+    const itemKey = body.itemKey as string;
+    const job = store.translator ? cmsTranslationJobView(await readCmsTranslationJob(store.db, site.siteId, itemKey), itemKey, view.source.revision) : null;
+    return json({ status: "ready", item: { ...cmsLocalizationItem(view), job } });
+  }
+  if (operation === "cms.localization.jobs.read") {
+    exact(body, ["siteId", "jobId"]);
+    // 予約は項目ごとに1つなので、jobId は項目の key。
+    const itemKey = typeof body.jobId === "string" && body.jobId.length <= 128 ? body.jobId : null;
+    const identity = parseCmsLocalizationItemKey(itemKey), targetLocale = cmsLocalizationTargetLocale(site.state.locale);
+    const view = await cmsLocalizationView(store, site, identity.collectionId, identity.itemId, targetLocale);
+    if (!view) return json({ status: "not_found" }, 404);
+    const job = store.translator ? cmsTranslationJobView(await readCmsTranslationJob(store.db, site.siteId, itemKey!), itemKey!, view.source.revision) : null;
+    return json({ status: "ready", job: job ?? { jobId: itemKey, state: "done", message: null } });
+  }
+  if (operation === "cms.localization.items.translate") {
+    exact(body, ["siteId", "itemKey", "operationId"]);
+    if (typeof body.operationId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/u.test(body.operationId)) return invalid();
+    const itemKey = body.itemKey as string;
+    parseCmsLocalizationItemKey(itemKey);
+    if (!store.translator) return json({ status: "invalid", message: "Studio CMS の自動翻訳サービスは未接続です。訳文を入力してください。" });
+    const job = await translateCmsItemNow(store, site, itemKey, store.translator);
+    if (job === "forbidden") return forbidden();
+    if (job === "not_found") return json({ status: "not_found" }, 404);
+    return json({ status: "queued", job });
   }
   if (operation !== "cms.localization.items.command") return notFound();
   const input = parseEditingLocalizationInput("localization.items.command", Object.fromEntries(Object.entries(body).filter(([key]) => key !== "siteId")));
@@ -692,7 +734,7 @@ export async function planCmsLocalizationRelease(input: {
 }
 
 /** 項目の公開の警告。英語（訳）を出さなかった理由。日本語の公開は止めない（owner の決定。英語は公開の必須にしない）。 */
-type CmsPublishWarning = { readonly code: "translation-missing" | "translation-incomplete" | "translation-unavailable";
+type CmsPublishWarning = { readonly code: "translation-missing" | "translation-incomplete" | "translation-unavailable" | "translation-queued";
   readonly message: string; readonly fieldIds?: readonly string[] };
 type CmsLocalizedPublication =
   | { readonly status: "ready"; readonly snapshot: CmsReleaseSnapshot; readonly revisions: readonly CmsItemRevision[] }
@@ -705,7 +747,7 @@ const languageName = (locale: string) => LANGUAGE_NAMES[locale.split("-", 1)[0]!
  * `site` の `current` は、同じ公開で出す元の言語の release（訳の URL 表は、その公開パスを予約済みにする）。
  * 訳の公開中の項目は、ここで1回だけ読む。新しい版は、この項目と、参照を外して値が変わった項目だけ。
  */
-async function planLocalizedItemRelease(store: CmsStore, site: Site, source: CmsItemRevision, targetLocale: string): Promise<CmsLocalizedPublication> {
+export async function planLocalizedItemRelease(store: CmsStore, site: Site, source: CmsItemRevision, targetLocale: string): Promise<CmsLocalizedPublication> {
   const target = languageName(targetLocale), original = languageName(site.state.locale), key = cmsItemKey(source);
   const skipped = (code: CmsPublishWarning["code"], reason: string, fieldIds: readonly string[] = []): CmsLocalizedPublication => ({ status: "skipped",
     warning: { code, message: `${reason}${target}は公開せず、${original}だけを公開しました。`, ...(fieldIds.length ? { fieldIds } : {}) } });
@@ -840,6 +882,8 @@ async function executeV2(request: Request, store: CmsStore, scope: CmsScope, rou
     case "cms.localization.items.list":
     case "cms.localization.items.read":
     case "cms.localization.items.command":
+    case "cms.localization.items.translate":
+    case "cms.localization.jobs.read":
       return localizationOperation(store, site, operation, body, mutation);
     case "cms.localization.release.current":
       return localizationReleaseOperation(store, site, operation, body);
@@ -860,8 +904,9 @@ function legacyFields(site: Site, problems: readonly CmsProblem[]) {
  */
 async function publishCmsItemOnce(store: CmsStore, site: Site, draft: CmsItemRevision, item: CollectionItem,
   body: Record<string, unknown>, mutation: Mutation, context: EditorContext) {
-  exact(body, ["expectedVersion", "operationId", ...(Object.hasOwn(body, "redirect") ? ["redirect"] : [])]);
-  if (typeof body.expectedVersion !== "string" || body.redirect !== undefined && typeof body.redirect !== "boolean") return invalid();
+  exact(body, ["expectedVersion", "operationId", ...(Object.hasOwn(body, "redirect") ? ["redirect"] : []), ...(Object.hasOwn(body, "translate") ? ["translate"] : [])]);
+  if (typeof body.expectedVersion !== "string" || body.redirect !== undefined && typeof body.redirect !== "boolean"
+    || body.translate !== undefined && typeof body.translate !== "boolean") return invalid();
   if (body.expectedVersion !== draft.revision) return error("version_conflict", 409);
   const base = context.current;
   if (base) store.remember(base);
@@ -883,23 +928,57 @@ async function publishCmsItemOnce(store: CmsStore, site: Site, draft: CmsItemRev
     source ? { ...site, state: { ...site.state, current: { id: source.releaseId, at }, routeTableRevision: source.routeTable.revision } } : site,
     draft, targetLocale);
   const releases = [...(source ? [source] : []), ...(localized?.status === "ready" ? [localized.snapshot] : [])];
+  // 英語の自動翻訳（#909）。翻訳器があれば、項目の設定（`translate` で変える。既定はオン）がオンで、英語に直すところがあるときに、
+  // 公開の後で訳して公開する予約をする。そろった訳は今までどおり同じ公開で出す（設定がオフでも変えない）。
+  const itemKey = store.translator && targetLocale !== null ? cmsLocalizationItemKey(draft.collectionId, draft.itemId) : null;
+  const autoTranslate = itemKey === null ? undefined : typeof body.translate === "boolean" ? body.translate
+    : (await readCmsTranslationJob(store.db, site.siteId, itemKey).catch(() => null))?.auto_publish !== 0;
+  const queue = autoTranslate === true && localized?.status === "skipped"
+    && (localized.warning.code === "translation-missing" || localized.warning.code === "translation-incomplete");
   // 応答の公開日時は、その項目を最後に（内容が変わって）公開した時刻。
   const publishedAt = source ? source.items.find((entry) => cmsItemKey(entry) === cmsItemKey(draft))?.contentModifiedAt ?? at : item.publishedAt ?? at;
-  const result = { status: "published", operationId: mutation.operationId, item: { ...item, status: "published", publishedAt },
-    locales: releases.map(({ locale }) => locale), warnings: localized?.status === "skipped" ? [localized.warning] : [] };
+  const warnings: readonly CmsPublishWarning[] = queue ? [{ code: "translation-queued", message: CMS_TRANSLATION_QUEUED_MESSAGE }]
+    : localized?.status === "skipped" ? [localized.warning] : [];
+  const result = { status: "published", operationId: mutation.operationId,
+    item: { ...item, status: "published", publishedAt, ...(autoTranslate === undefined ? {} : { autoTranslate }) },
+    locales: releases.map(({ locale }) => locale), warnings };
+  let response: Response;
   // 元の言語も訳も変わらなければ、何も切り替えない。
   if (!releases.length) {
     const [base, registration] = await Promise.all([
       resolvePublicationBase(store.db, site.siteId, { mode: { kind: "live", published: context.edition }, publicOrigin: store.publicOrigin ?? null }),
       managedRegistration(store.db, site.projectId, site.siteId)
     ]);
-    return json({ ...result, ...(base && registration ? { publicationTarget: { siteName: registration.site_name, publicBaseUrl: base.url } } : {}) });
+    response = json({ ...result, ...(base && registration ? { publicationTarget: { siteName: registration.site_name, publicBaseUrl: base.url } } : {}) });
+  } else {
+    const revisions = localized?.status === "ready" ? localized.revisions : [];
+    await Promise.all(revisions.map((entry) => store.put(itemBlobKey(site.siteId, entry.locale, entry), entry)));
+    // 計画の基にした公開版のときだけ公開する。
+    response = await publishRelease(store, mutation, releases, { at, expectedEdition: context.edition.version, edition: context.edition, legacy: true,
+      revisions, result });
   }
-  const revisions = localized?.status === "ready" ? localized.revisions : [];
-  await Promise.all(revisions.map((entry) => store.put(itemBlobKey(site.siteId, entry.locale, entry), entry)));
-  // 計画の基にした公開版のときだけ公開する。
-  return publishRelease(store, mutation, releases, { at, expectedEdition: context.edition.version, edition: context.edition, legacy: true,
-    revisions, result });
+  // 予約と設定の保存は公開が成功した後。保存に失敗しても公開の応答は成功のまま（ログだけ）。
+  if (itemKey !== null && response.ok) {
+    try {
+      if (queue) await queueCmsTranslation(store.db, { siteId: site.siteId, itemKey, revision: draft.revision, projectId: site.projectId, actor: site.actor });
+      else {
+        if (typeof body.translate === "boolean") await saveCmsAutoTranslate(store.db, site.siteId, itemKey, body.translate);
+        // 英語が同じ公開で出た、または自動で出さないことにした項目は、前の予約・失敗を残さない。
+        if (autoTranslate === false || localized?.status === "ready") await endCmsTranslationJob(store.db, site.siteId, itemKey);
+      }
+    } catch (cause) {
+      console.error("NIHO Studio CMS translation queue failed", cause instanceof Error ? cause.name : "UnknownError");
+    }
+  }
+  return response;
+}
+
+/** 自動翻訳の翻訳器があるとき、項目の「英語も自動で訳して公開する」を項目に添える（GUI の「公開 ▾」）。 */
+async function withAutoTranslate(store: CmsStore, site: Site, item: CollectionItem, target: { collectionId: string; itemId: string }): Promise<CollectionItem> {
+  if (!store.translator) return item;
+  try { cmsLocalizationTargetLocale(site.state.locale); } catch { return item; }
+  const row = await readCmsTranslationJob(store.db, site.siteId, cmsLocalizationItemKey(target.collectionId, target.itemId));
+  return { ...item, autoTranslate: row?.auto_publish !== 0 };
 }
 
 export function managedCmsLegacySpec(operation: string) {
@@ -959,7 +1038,7 @@ async function executeLegacy(request: Request, store: CmsStore, scope: CmsScope,
   const draft = await store.item(site.siteId, site.state.locale, meta);
   const covers = await workspaceCoverUrls(store, site.siteId, collection.imageField, [draft]);
   const item = workspaceItem(site, draft, meta, context, covers.get(itemId));
-  if (operation === "cms.read") return json({ item });
+  if (operation === "cms.read") return json({ item: await withAutoTranslate(store, site, item, { collectionId, itemId }) });
   if (operation === "cms.save") {
     exact(body!, ["expectedVersion", "operationId", "values"]);
     if (body!.expectedVersion !== draft.revision) return json({ error: "version_conflict", current: item }, 409);

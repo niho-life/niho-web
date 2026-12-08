@@ -70,7 +70,7 @@ const adapter: CollectionAdapter = {
 | `loadItem` | `{ collectionId, itemId }` | `{ status: "ready", item }` / `not_found` |
 | `saveDraft` | `{ collectionId, itemId, version, values }` | `{ status: "saved", item }` / `{ status: "conflict", item }` / `{ status: "invalid", errors: { field, message }[] }` |
 | `unpublishNote`（任意） | `{ collectionId, itemId }` | 「非公開にする」の確認に足す一言（例: 「英語のページも非公開になります。」）か null。読めなければ足さない |
-| `publish` | `{ collectionId, itemId, version, redirect? }` | `{ status: "published" \| "publishing", item, notice? }` / conflict / invalid。`notice` は公開に添える知らせ（例: 英語を出さなかった理由）で、画面は「公開しました。」の後ろに出す |
+| `publish` | `{ collectionId, itemId, version, redirect?, translate? }` | `{ status: "published" \| "publishing", item, notice? }` / conflict / invalid。`notice` は公開に添える知らせ（例: 英語を出さなかった理由）で、画面は「公開しました。」の後ろに出す |
 | `uploadImage` | `{ collectionId, file }` | リッチテキスト画像用の `{ status: "uploaded", url, width?, height? }` / rejected（`reason` は `type`・`size`・`permission`・`invalid`、本文に画像を入れられないホストは `unsupported`） |
 | `uploadAsset?` | `{ collectionId, file }` | `image` / `gallery` 項目用。`{ status: "uploaded", reference, url?, width?, height? }` / rejected。無いホストは `uploadImage` を使い、URL を値にします。 |
 | `chooseAsset?` | `{ collectionId, fieldKey }` | `image` / `gallery` 項目用。あれば「画像を選ぶ」はファイルの選択ではなくホストの素材の画面（ライブラリから選ぶ・新しく上げる）を開きます。`{ status: "chosen", reference, url?, width?, height? }` / `{ status: "cancelled" }`（閉じた）。`url` は表示用で、引けなければ省きます。 |
@@ -82,7 +82,7 @@ const adapter: CollectionAdapter = {
 | `schedule`（任意） | `{ collectionId, itemId, version, at, redirect? }` | saved（`status: "scheduled"`・`scheduledAt`）/ conflict / invalid |
 | `cancelSchedule`（任意） | `{ collectionId, itemId, version }` | saved / conflict |
 | `retrySchedule`（任意） | `{ collectionId, itemId, version }` | saved（失敗した公開予約をやり直した項目）/ conflict / invalid |
-| `loadEnglishPublications`（任意） | `{ collectionId, itemId }` | `{ status: "ready", englishPublications: { key, label, publication }[] }` |
+| `loadEnglishPublications`（任意） | `{ collectionId, itemId }` | `{ status: "ready", englishPublications: { key, label, publication }[] }`（出す状態が無ければ空） |
 | `retryEnglishPublications`（任意） | `{ collectionId, itemId }` | `{ status: "accepted", englishPublications: { key, label, publication }[] }` / `{ status: "conflict" }` |
 | `reorder`（任意） | `{ collectionId, ids, from, to }` | `{ status: "saved" \| "publishing", items }` / `{ status: "conflict", items }` / invalid |
 | `bulk`（任意） | `{ collectionId, action: "publish" \| "unpublish" \| "remove", items: { id, version }[] }` | `{ status: "saved" \| "publishing", items }` / `{ status: "conflict", items }` / invalid |
@@ -157,8 +157,10 @@ type CollectionItemSummary = {
   publishedAt: string | null; updatedAt: string | null; updatedBy: string | null; scheduledAt: string | null;
   publishFailed: boolean; order: number | null;
 };
-type CollectionItem = CollectionItemSummary & { version: string; values: Record<string, unknown> };
+type CollectionItem = CollectionItemSummary & { version: string; values: Record<string, unknown>; autoTranslate?: boolean };
 ```
+
+- `autoTranslate` は、公開の後で英語を自動で訳すホストだけが付けます。付いている項目は「公開」の横に「▾」を出し、「英語も自動で訳して公開する」の入り切りを次の `publish` の `translate` で渡します。無ければ「▾」を出さず、`translate` も付けません。
 
 | status | 意味 | 一覧の印 | タブ |
 | --- | --- | --- | --- |

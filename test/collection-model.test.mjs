@@ -126,8 +126,9 @@ test("English publication DTO keeps only labelled safe states and supports an ex
   assert.deepEqual(ready.englishPublications.map(({ key, label }) => [key, label]), [["company", "会社ページ"], ["creator", "クリエイターページ"]]);
   assert.equal(ready.englishPublications[0].publication.updatedAt, "2026-10-27T00:00:00.000Z");
   assert.deepEqual(parseCollectionEnglishPublicationsRetryResult({ status: "conflict" }), { status: "conflict" });
+  // 空は「出す状態が無い」（自動翻訳の予約も失敗も無い項目、#909）。
+  assert.deepEqual(parseCollectionEnglishPublicationsReadResult({ status: "ready", englishPublications: [] }), { status: "ready", englishPublications: [] });
   for (const invalid of [
-    { status: "ready", englishPublications: [] },
     { status: "ready", englishPublications: [{ key: "company", label: "会社ページ", publication: { state: "unknown", retryable: false } }] },
     { status: "ready", englishPublications: [{ key: "company", label: "会社ページ", publication: { state: "published", retryable: false }, rawId: "internal" }] },
     { status: "ready", englishPublications: [

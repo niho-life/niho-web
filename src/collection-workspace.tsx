@@ -759,6 +759,10 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
   const [redirect, setRedirectState] = useState(true);
   const redirectChoice = useRef(true);
   const setRedirect = (checked: boolean) => { redirectChoice.current = checked; setRedirectState(checked); };
+  /** 公開のとき英語も自動で訳して公開するか（ホストが autoTranslate を返す項目だけ）。null は保存済みの設定に従う。 */
+  const [translateChoice, setTranslateChoiceState] = useState<boolean | null>(null);
+  const translateRef = useRef<boolean | null>(null);
+  const setTranslateChoice = (checked: boolean) => { translateRef.current = checked; setTranslateChoiceState(checked); };
   const live = useRef<Live>({ item: created, values: created?.values ?? {}, dirty: false, seq: 0, saving: null, timer: undefined, blocked: false, closed: false, uploads: new Set() });
 
   const setItem = (next: CollectionItem) => { live.current.item = next; setItemState(next); onSaved(next); };
@@ -912,7 +916,8 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
     try {
       if (!(await flush())) { if (!s.blocked && s.item) setBanner({ text: "保存できないため、公開しませんでした。", error: true }); return; }
       const version = s.item!.version, moveOld = redirectFor(s.item!, s.values);
-      const outcome = await requests.current.run(async (signal) => parseCollectionPublishResult(await adapter.publish({ collectionId: definition.id, itemId, version, ...moveOld }, signal), definition, itemId));
+      const translate = translateRef.current ?? s.item!.autoTranslate;
+      const outcome = await requests.current.run(async (signal) => parseCollectionPublishResult(await adapter.publish({ collectionId: definition.id, itemId, version, ...moveOld, ...(translate === undefined ? {} : { translate }) }, signal), definition, itemId));
       if (outcome.kind === "aborted") return;
       if (outcome.kind === "error") { setBanner({ text: "公開できませんでした。もう一度試してください。", error: true }); return; }
       const result = outcome.value;
@@ -1034,6 +1039,7 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
   if (capabilities.duplicate && adapter.duplicate) menu.push({ label: "複製する", onSelect: () => void duplicate() });
   if (english.retryable && adapter.retryEnglishPublications) menu.push({ label: "英語公開を再試行", onSelect: () => void english.retry().then((result) => { if (result) setBanner(result); }) });
   if (capabilities.remove && adapter.remove) menu.push({ label: "削除する", danger: true, onSelect: () => confirm(removeConfirm(definition, titleText(), { path: item.path, status: item.status }, candidatesFor(), removeItem, removeBehavior)) });
+  const autoTranslate = translateChoice ?? item.autoTranslate;
   const primary = busy === "publish" ? { label: "公開しています…", disabled: true }
     : status === "published" ? { label: "公開中", disabled: true }
     : status === "publishing" && !dirty ? { label: "反映中", disabled: true }
@@ -1132,6 +1138,9 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
             : previewUnavailable && <button type="button" className="cw-button" disabled title={previewUnavailable.message}>プレビュー</button>}
           <MenuButton label="その他の操作" items={menu} />
           <button type="button" className="cw-button cw-primary" disabled={primary.disabled} onClick={() => void publish()}>{primary.label}</button>
+          {autoTranslate !== undefined && <MenuButton label="公開の設定" disabled={!!busy}
+            trigger={{ className: "cw-icon-button", content: <Icon name="chevron" /> }}
+            items={[{ label: "英語も自動で訳して公開する", checked: autoTranslate, onSelect: () => setTranslateChoice(!autoTranslate) }]} />}
           <button type="button" className="cw-icon-button cw-side-toggle" aria-label="プロパティ" title={sideOpen ? "プロパティを閉じる" : "プロパティを開く"} aria-expanded={sideOpen} aria-controls={sideId} onClick={() => setSideOpen(!sideOpen)}><Icon name="panel" /></button>
         </div>
       </>}

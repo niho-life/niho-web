@@ -11,7 +11,7 @@
  * - 本文への画像の追加は、公開の素材の許可と合わせるまで受け付けない。
  */
 import { assetKey, type AssetLibraryAdapter, type AssetReference, type LibraryAsset } from "../src/assets.js";
-import type { CmsCollection, CmsItemRevision, CmsReleaseSnapshot, CmsSchema } from "../src/cms-v2.js";
+import { cmsLocalizationItemKey, type CmsCollection, type CmsItemRevision, type CmsReleaseSnapshot, type CmsSchema } from "../src/cms-v2.js";
 import {
   collectionPublicPath, parseCollectionItem, type CollectionAdapter, type CollectionDefinition, type CollectionFieldError, type CollectionImageValue, type CollectionItem,
   type CollectionValues
@@ -94,6 +94,9 @@ export async function publishCmsItemWithTranslation(options: Pick<ManagedCmsAdap
     const result = await common.publishCmsItemNow({ siteId, collectionId, itemId }, draft.item.revision, crypto.randomUUID(), signal);
     if (result.status === "conflict") return { error: true, text: "ほかの編集と重なりました。もう一度「公開する」を押してください。" };
     if (result.locales.some((locale) => locale.split("-", 1)[0] === "en")) return { error: false, text: "日本語と英語を公開しました。" };
+    // 英語は公開の後で自動で訳して公開する（#909）。
+    const queued = result.warnings.find(({ code }) => code === "translation-queued");
+    if (queued) return { error: false, text: `日本語を公開しました。${queued.message}` };
     return { error: true, text: result.warnings.map(({ message }) => message).join("") || "英語は公開しませんでした。" };
   } catch (error) {
     if (error instanceof EditingApiClientError && error.status === 403) return { error: true, text: "公開する権限がありません。" };
@@ -101,6 +104,12 @@ export async function publishCmsItemWithTranslation(options: Pick<ManagedCmsAdap
     const reason = error instanceof EditingApiClientError ? publishFailureReason(error.details) : null;
     return { error: true, text: reason ? `公開できませんでした。${reason}` : "公開できませんでした。もう一度試してください。" };
   }
+}
+
+/** 自動翻訳の状態を、項目の画面の英語の公開状態にする。 */
+function englishPublications(state: unknown, status: "ready" | "accepted") {
+  const mapped = state === "queued" ? "queued" : state === "running" ? "translating" : state === "failed" ? "retryable-failure" : null;
+  return { status, englishPublications: mapped ? [{ key: "en", label: "英語", publication: { state: mapped, retryable: mapped === "retryable-failure" } }] : [] };
 }
 
 export function createManagedCmsAdapter(options: ManagedCmsAdapterOptions): CollectionAdapter {
@@ -257,18 +266,20 @@ export function createManagedCmsAdapter(options: ManagedCmsAdapterOptions): Coll
       }
     },
 
-    async publish({ collectionId, itemId, version, redirect }, signal) {
-      const signature = JSON.stringify(["publish", collectionId, itemId, version, redirect]);
+    async publish({ collectionId, itemId, version, redirect, translate }, signal) {
+      const signature = JSON.stringify(["publish", collectionId, itemId, version, redirect, translate]);
       try {
         const definition = await definitionFor(collectionId, signal);
-        const published = await common.publishCmsItemNow({ siteId, collectionId, itemId }, version, operationId(signature), signal, redirect);
+        const published = await common.publishCmsItemNow({ siteId, collectionId, itemId }, version, operationId(signature), signal, redirect, translate);
         settled(signature);
         if (published.status === "conflict") return conflictWithLatest(collectionId, itemId, signal);
         // 公開はこの要求の中で完了する（#528）。応答の項目をそのまま使い、読み直さない。
         // 英語は公開の必須ではないので、英語を更新しなかったことは控えめな一文だけにする（訳がまだ無い項目では何も出さない）。
         const item = parseCollectionItem(published.item, definition);
         await resolveImages(collectionId, item, signal);
-        const notice = published.warnings.some(({ code }) => code !== "translation-missing") ? "英語は更新していません。" : "";
+        // 英語を公開の後で自動で訳すときは、その一文（#909）。
+        const queued = published.warnings.find(({ code }) => code === "translation-queued");
+        const notice = queued ? queued.message : published.warnings.some(({ code }) => code !== "translation-missing") ? "英語は更新していません。" : "";
         return { status: published.status, item, ...(notice ? { notice } : {}) };
       } catch (error) {
         if (error instanceof EditingApiClientError && error.status === 422) {
@@ -288,6 +299,22 @@ export function createManagedCmsAdapter(options: ManagedCmsAdapterOptions): Coll
         settled(signature);
         return { status: "created" as const, item };
       } catch (error) { return mapped(error); }
+    },
+
+    /**
+     * 英語の自動翻訳（#909）の状態。予約→処理待ち、実行中→翻訳中、失敗→再試行できる失敗。ほかは出さない（空）。
+     * 予約の無い項目に「未翻訳」を出さない（画面は失敗のときだけ印を出す）。
+     */
+    async loadEnglishPublications({ collectionId, itemId }, signal) {
+      const jobId = cmsLocalizationItemKey(collectionId, itemId);
+      return englishPublications((await v2<{ job?: { state?: unknown } }>("cms.localization.jobs.read", { jobId }, signal)).job?.state, "ready");
+    },
+
+    /** 失敗した公開後の翻訳をやり直す（要求の中で訳して公開する）。 */
+    async retryEnglishPublications({ collectionId, itemId }, signal) {
+      const itemKey = cmsLocalizationItemKey(collectionId, itemId), key = crypto.randomUUID();
+      const result = await v2<{ job?: { state?: unknown } }>("cms.localization.items.translate", { itemKey, operationId: key }, signal, key);
+      return englishPublications(result.job?.state, "accepted");
     },
 
     async unpublishNote({ collectionId, itemId }, signal) {

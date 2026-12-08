@@ -117,6 +117,9 @@ test("release parses Wrangler list and blocks pending migrations outside the add
   assert.deepEqual(pendingMigrations(list(subsets)), subsets);
   const archive = ["0034_project_archive.sql"];
   assert.deepEqual(pendingMigrations(list(archive)), archive);
+  // CMS の自動翻訳の予約の表（#909）は表の追加だけなので、配備前に適用できる。
+  const translationJobs = ["0035_cms_translation_jobs.sql"];
+  assert.deepEqual(pendingMigrations(list(translationJobs)), translationJobs);
   assert.throws(() => pendingMigrations(list(["0015_cms_delivery.sql", "0016_drop_old_table.sql"])), /一致しません/u);
   assert.throws(() => pendingMigrations("unknown Wrangler output"), /読み取れません/u);
 });
@@ -324,15 +327,18 @@ test("release smoke treats page revisions without a manifest as unpublished", as
   await smokeStudio(settings, assets, request, readRegisteredSite);
 });
 
-test("Studio reports missing bindings and invalid settings on its first request, and has no Cron handler", async (t) => {
+test("Studio reports missing bindings and invalid settings on its first request, and runs CMS translation every minute", async (t) => {
   const bundle = await build({ entryPoints: [new URL("../studio/worker.ts", import.meta.url).pathname],
     bundle: true, format: "esm", platform: "node", target: "node22", write: false });
   const url = `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`;
   const { default: worker } = await import(url);
-  // CMS の公開は要求の中で終わり、予約公開は無い（#528）。定期処理の入口と Cron の trigger を持たない。
-  assert.equal(worker.scheduled, undefined);
-  assert.deepEqual(JSON.parse(readFileSync(new URL("../studio/wrangler.json", import.meta.url), "utf8")).triggers, { crons: [] },
-    "the empty list removes the deployed Cron trigger");
+  // CMS の公開は要求の中で終わる（#528）。公開後の英語の自動翻訳（#909）だけを、1分ごとの Cron で進める。
+  assert.equal(typeof worker.scheduled, "function");
+  const config = JSON.parse(readFileSync(new URL("../studio/wrangler.json", import.meta.url), "utf8"));
+  assert.deepEqual(config.triggers, { crons: ["* * * * *"] });
+  assert.deepEqual(config.ai, { binding: "AI" });
+  // 翻訳器（AI binding）が無ければ、定期処理は何もしない。
+  await worker.scheduled({ cron: "* * * * *", scheduledTime: Date.now() }, { DB: { prepare() { throw new Error("must not read"); } } }, { waitUntil() {} });
   const runtimeEnv = { ACCESS_ISSUER: "invalid-private-issuer", PUBLIC_SITES_ORIGIN: "invalid-private-origin" };
   const warnings = t.mock.method(console, "error", () => {});
   await worker.fetch(new Request("https://studio.example.test/api/session"), runtimeEnv).catch(() => undefined);

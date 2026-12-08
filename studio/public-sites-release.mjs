@@ -29,7 +29,9 @@ const allowedStudioOnlyMigrations = new Set([
   "0029_site_migration_import_grant.sql",
   "0030_translation_provenance.sql",
   // 素材の名前・既定の代替テキストは Studio 本体だけが読み書きする（公開 Worker は配信の列だけを読む）。
-  "0032_managed_site_asset_metadata.sql"
+  "0032_managed_site_asset_metadata.sql",
+  // CMS の自動翻訳の予約（#909）は Studio 本体だけが読み書きする。
+  "0035_cms_translation_jobs.sql"
 ]);
 
 export function classifyPublicReleaseMigrations(pending) {

@@ -62,12 +62,13 @@ async function setup(props) {
   await render();
   return { navigations, render, container, cleanup: async () => { await act(async () => root.unmount()); container.remove(); } };
 }
-async function setupEmbeddedItem({ adapter, itemKey = "YWJvdXQ", keepCurrent = false, publish, renderRichText, autosaveDelay = 1000 }) {
+async function setupEmbeddedItem({ adapter, itemKey = "YWJvdXQ", keepCurrent = false, publish, renderRichText, autosaveDelay = 1000, translationText }) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   await act(async () => root.render(createElement(LocalizationItemWorkspace, {
     adapter, itemKey, keepCurrent, autosaveDelay, onBack: () => {}, ...(publish ? { publish } : {}), ...(renderRichText ? { renderRichText } : {}),
+    ...(translationText ? { translationText } : {}), pollInterval: 10,
   })));
   await flush();
   return { container, cleanup: async () => { await act(async () => root.unmount()); container.remove(); } };
@@ -855,5 +856,20 @@ test("band: a version named after its publish time does not repeat the time", as
     assert.equal(line, "公開中：2026/10/1 10:00 の公開");
     assert.equal(document.querySelector(".cw-search input").getAttribute("placeholder"), "検索", "the placeholder fits the search box");
     assert.ok(document.querySelector(".cw-search .cw-sr").textContent.includes("題名・アドレス"), "the label still says what is searched");
+  } finally { await app.cleanup(); }
+});
+
+test("embedded Studio CMS item: the automatic translation button uses the host wording and cannot be pressed twice (#909)", async () => {
+  const memory = createLocalizationMemory();
+  const text = { action: "今すぐ自動で訳す", running: "英語に自動で訳しています…", done: "英語の訳を入れました。" };
+  const app = await setupEmbeddedItem({ adapter: memory.adapter, translationText: text });
+  try {
+    assert.equal(button("翻訳案を作る"), undefined);
+    const start = button(text.action);
+    assert.ok(start);
+    await act(async () => { start.click(); start.click(); });
+    await waitFor(() => document.body.textContent.includes(text.done), "automatic translation completion");
+    assert.equal(memory.named("requestTranslation").length, 1, "a second press while requesting is ignored");
+    assert.equal(document.body.textContent.includes("翻訳案を作っています"), false);
   } finally { await app.cleanup(); }
 });

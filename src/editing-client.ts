@@ -147,7 +147,8 @@ export type EditingApiClient = {
   saveCmsItem(target: EditingCmsTarget, expectedVersion: string, operationId: string, values: unknown, signal?: AbortSignal): Promise<EditingCmsSaveResult>;
   prepareCmsPublish(target: EditingCmsTarget, expectedVersion: string, operationId: string, signal?: AbortSignal, redirect?: boolean): Promise<EditingCmsPublishPlan>;
   /** 公開は要求の中で完了し、`published` を返す。`publishing` は、それより前のホストの受領応答。 */
-  publishCmsItemNow(target: EditingCmsTarget, expectedVersion: string, operationId: string, signal?: AbortSignal, redirect?: boolean):
+  /** `translate` は「英語も自動で訳して公開する」（自動翻訳のある Studio だけが使う。項目の設定として覚える）。 */
+  publishCmsItemNow(target: EditingCmsTarget, expectedVersion: string, operationId: string, signal?: AbortSignal, redirect?: boolean, translate?: boolean):
     Promise<EditingCmsPublishNowResult>;
   publishCmsItem(plan: EditingCmsPublishPlan, signal?: AbortSignal): Promise<EditingCmsPublishResult>;
   cmsOperationStatus(operationId: string, signal?: AbortSignal): Promise<EditingCmsOperationStatus>;
@@ -1224,12 +1225,13 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       }
       catch { throw new EditingApiClientError("invalid_response", response.status); }
     },
-    async publishCmsItemNow(targetValue, expectedVersion, operationId, signal, redirect) {
+    async publishCmsItemNow(targetValue, expectedVersion, operationId, signal, redirect, translate) {
       const target = cmsTarget(targetValue, siteId);
-      if (!isEditingApiVersion(expectedVersion) || !OPERATION_ID.test(operationId) || redirect !== undefined && typeof redirect !== "boolean")
-        throw new TypeError("invalid CMS publish request");
+      if (!isEditingApiVersion(expectedVersion) || !OPERATION_ID.test(operationId) || redirect !== undefined && typeof redirect !== "boolean"
+        || translate !== undefined && typeof translate !== "boolean") throw new TypeError("invalid CMS publish request");
       const path = `/sites/${encodeURIComponent(siteId)}/operations/cms.publish-now/${encodeURIComponent(target.collectionId)}/${encodeURIComponent(target.itemId)}`;
-      const { response, body } = await send(path, "POST", { expectedVersion, operationId, ...(redirect === undefined ? {} : { redirect }) }, signal);
+      const { response, body } = await send(path, "POST", { expectedVersion, operationId, ...(redirect === undefined ? {} : { redirect }),
+        ...(translate === undefined ? {} : { translate }) }, signal);
       if (response.status === 409 && (body.error === "version_conflict" || body.status === "conflict")) return { status: "conflict" };
       if (!response.ok) throw apiFailure(body, response.status);
       if (!plainRecord(body) || body.status !== "published" && body.status !== "publishing" || body.operationId !== operationId

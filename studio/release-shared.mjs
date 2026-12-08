@@ -30,7 +30,9 @@ const beforeDeployMigrations = new Set([
   "0032_managed_site_asset_metadata.sql",
   // 共有プレビュー専用の表と index の追加。旧 Worker は参照せず、既存表も変更しない。
   "0033_managed_live_preview.sql",
-  "0034_project_archive.sql"
+  "0034_project_archive.sql",
+  // 新しい表と index の追加だけ（CMS の自動翻訳、#909）。旧 Worker はこの表を読み書きしない。
+  "0035_cms_translation_jobs.sql"
 ]);
 
 export function requireValue(env, key, accepts) {

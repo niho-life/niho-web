@@ -131,7 +131,7 @@ const result = {
 const withCandidates = acceptTranslationResult(overlay, jaToEn, result);
 ```
 
-受理時にsite/page/direction、現在のsource fingerprint、overlayの `baseVersion`、重複・未知unit、値の型・長さ、rich-text保護要素を検証します。生成結果内のURL、メールアドレス、数値（桁区切りの表記差を除く）も原文と一致しなければ拒否します。固有名詞は推測で保護せずhost glossaryで管理します。同じ結果の再受理はversion不一致で拒否されます。
+受理時にsite/page/direction、現在のsource fingerprint、overlayの `baseVersion`、重複・未知unit、値の型・長さ、rich-text保護要素を検証します。生成結果内のURL、メールアドレス、数値（桁区切りの表記差を除く）も原文と一致しなければ拒否します。日本語の原文に限り、自然な英語で形が変わる数は同じ値として受け付けます（「12月」と December、「5万」と 50,000、「19時」と 7 p.m. や 19:00、「0円」と no / free、1〜12 の語や序数）。原文に無い数と、13以上の数の食い違いは引き続き拒否します。固有名詞は推測で保護せずhost glossaryで管理します。同じ結果の再受理はversion不一致で拒否されます。
 
 自動翻訳ジョブの結果は `applyAutomaticTranslationResult` で受け取ります。訳がない単位（翻訳案だけの単位を含む）と `AUTO` の単位は、確認の記録（`reviewedSourceFingerprint`）の有無にかかわらず、検証済みの新しい訳でdraftを置き換えます（置き換えた単位に確認の記録とcandidateは残りません）。`MANUAL` の単位は、確認の記録の有無にかかわらずdraftを残してcandidateを付けます。2026-11-12 に人が確認する工程を廃止したため、以前の「`AUTO` でも人が確認済みにした単位はdraftを残す」規則はやめました。明示的に翻訳案だけを作る操作には従来の `acceptTranslationResult` を使います。どちらも同じ検証と版比較を通ります。
 

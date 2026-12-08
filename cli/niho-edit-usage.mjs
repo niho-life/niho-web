@@ -70,7 +70,7 @@ niho-edit --origin <https-origin> --site <site-id> cms-save <collection-id> <ite
 niho-edit cms-diff --base <item-snapshot> --json <edited-item-snapshot>
 niho-edit --origin <https-origin> --site <site-id> cms-publish-plan <collection-id> <item-id> --expected-version <version> --operation-id <uuid-v4> [--redirect <true|false>]
 niho-edit --origin <https-origin> --site <site-id> cms-publish --json <publish-plan|->
-niho-edit --studio --origin <studio-origin> --site <site-id> cms-publish <collection-id> <item-id> --expected-version <version> --operation-id <uuid-v4> [--redirect <true|false>]
+niho-edit --studio --origin <studio-origin> --site <site-id> cms-publish <collection-id> <item-id> --expected-version <version> --operation-id <uuid-v4> [--redirect <true|false>] [--translate <true|false>]
 niho-edit --origin <https-origin> --site <site-id> cms-status --operation-id <uuid-v4>
 niho-edit --studio --origin <studio-origin> --site <site-id> cms-discover
 niho-edit --studio --origin <studio-origin> --site <site-id> cms-v2 <cms.operation> --json <input-file|-> [--operation-id <uuid-v4>]
@@ -103,7 +103,7 @@ Edit document while keeping version, then pass the snapshot to save for version-
 Review the release plan before applying it. Keep and reuse the same operation ID when retrying a release.
 styles read returns { draft: { version, styles }, published: { version, styles } }. styles edit accepts { expectedVersion, edits }; rename rewrites references atomically and a referenced delete reports usages. styles edit は下書きに保存します。公開は publish です。
 Studio 内サイトの公開の入口は2つです。publish は未公開の変更（ページの本文・URL・公開範囲、共通スタイル、SEO・公開許可、転送、ドメインに合わせた HTML）をまとめて公開します。変更が無くても実行でき、全 URL を確かめます。CMS の項目は cms-publish で項目ごとに公開します。
-cms-publish（--studio）は日本語の下書きと、英語の訳がそろっていれば英語も1回で公開します。英語を出さなかったときは日本語だけを公開し、理由を warnings に返します。英語だけを公開する入口と予約公開はありません（--studio の cms-publish-plan・localization-release-prepare / apply は理由付きの誤りです）。
+cms-publish（--studio）は日本語の下書きと、英語の訳がそろっていれば英語も1回で公開します。英語を出さなかったときは日本語だけを公開し、理由を warnings に返します。Workers AI がつながった Studio では、英語の訳が足りなければ自動で訳して数分後に英語も公開します（warnings の translation-queued。--translate false でその項目は自動で訳さない、設定は項目ごとに残る）。localization-items-translate（--studio）は今すぐ訳して英語の下書きに入れます（自動公開が失敗していた項目は、訳して英語も公開し直します）。英語だけを公開する入口と予約公開はありません（--studio の cms-publish-plan・localization-release-prepare / apply は理由付きの誤りです）。
 restore は選んだ版を下書きに戻すだけで、公開しません。page-change・site-seo-save・site-public-save の許可 origin・site-redirects-save・styles edit も下書きに保存し、publish で公開されます。独自ドメイン（site-public-save の domain）はすぐ効きます。
 site-seo-read returns { settings, version } with the version shared by the site's public settings. Edit its settings object and pass the snapshot to site-seo-save; the write uses version checking. The SEO fields include site name, description, default OGP image, verification tags, organization data, robots policy, and GA4 measurement ID.
 site-public-read は独自ドメインと許可 origin を個別の版付きで返します。編集した snapshot を site-public-save に渡します。

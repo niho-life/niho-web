@@ -129,13 +129,15 @@ export function cmsLocalizationOverview(input: {
   readonly sourceLocale: string;
   readonly views: readonly CmsLocalizationView[];
   readonly canEdit: boolean;
+  /** 自動翻訳（#909）の翻訳器があるか。編集できる人にだけ「今すぐ自動で訳す」を出す。 */
+  readonly translator?: boolean;
 }): LocalizationOverview {
   const sourceLocale = input.sourceLocale.split("-", 1)[0] as "ja" | "en", targetLocale = cmsLocalizationTargetLocale(input.sourceLocale);
   const summaries = input.views.map(cmsLocalizationSummary);
   return {
     version: input.schema.schemaRevision, sourceLocale, targetLocale,
     languages: sourceLocale === "ja" ? { source: "日本語", target: "英語" } : { source: "英語", target: "日本語" },
-    permissions: input.canEdit ? ["edit", "review"] : [],
+    permissions: input.canEdit ? ["edit", "review", ...(input.translator ? ["translate" as const] : [])] : [],
     groups: input.schema.collections.map((collection) => {
       const rows = summaries.filter((summary) => summary.groupId === collection.id);
       return { id: collection.id, label: collection.label, items: rows.length,
@@ -144,6 +146,6 @@ export function cmsLocalizationOverview(input: {
         excluded: rows.filter((summary) => summary.excludedReason !== null).length };
     }),
     release: { current: null, pending: null }, blockers: [], catalog: { state: "current" }, preview: null,
-    settings: { version: input.schema.schemaRevision, autoDraft: false, translator: { connected: false }, queue: { waiting: 0, failed: 0, nextRetryAt: null } }
+    settings: { version: input.schema.schemaRevision, autoDraft: false, translator: { connected: input.canEdit && input.translator === true }, queue: { waiting: 0, failed: 0, nextRetryAt: null } }
   };
 }

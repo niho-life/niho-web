@@ -56,7 +56,7 @@ v1 の意味は既存の通りです。v2 を使う Site の v1 の書込み入�
 
 `planCmsSchedule`・`dueCmsSchedule`・`cancelCmsSchedule` は、予約を持つホストが項目の状態（`schedule`）を作るための型として残します。Studio-native は予約を持ちません。
 
-Studio-native の CMS 項目の公開（GUI の「公開する」と CLI の `cms-publish`）は `cms.publish-now` に `expectedVersion`（日本語の下書きの版）と `operationId` を渡し、`cms.release.apply` と同じ1つの batch で公開まで終えます。英語の訳がそろっていれば、英語の release も同じ batch で切り替えます（言語ごとの release を1つの確定で切り替える）。英語が無い・そろっていない・公開できないときは日本語だけを公開し、理由を返します。日本語が公開中の版と同じなら、英語だけを切り替えます。応答は `{ status: "published", operationId, item, locales, warnings }` で、`item` は公開後の項目、`locales` はこの公開で切り替えた言語、`warnings` は `{ code, message, fieldIds? }`（`translation-missing` / `translation-incomplete` / `translation-unavailable`）です。同じ actor・操作 ID・入力の再送は受領記録から同じ結果を返します。
+Studio-native の CMS 項目の公開（GUI の「公開する」と CLI の `cms-publish`）は `cms.publish-now` に `expectedVersion`（日本語の下書きの版）と `operationId` を渡し、`cms.release.apply` と同じ1つの batch で公開まで終えます。英語の訳がそろっていれば、英語の release も同じ batch で切り替えます（言語ごとの release を1つの確定で切り替える）。英語が無い・そろっていない・公開できないときは日本語だけを公開し、理由を返します。日本語が公開中の版と同じなら、英語だけを切り替えます。応答は `{ status: "published", operationId, item, locales, warnings }` で、`item` は公開後の項目、`locales` はこの公開で切り替えた言語、`warnings` は `{ code, message, fieldIds? }`（`translation-missing` / `translation-incomplete` / `translation-unavailable` / `translation-queued`）です。自動翻訳のある Studio では、任意の入力 `translate`（項目の「英語も自動で訳して公開する」、既定はオン）を受け、項目は `autoTranslate` を持ちます。英語に直すところがあって予約したときの警告は `translation-queued` です（[Studio-native の自動翻訳](cms-localization-contract.md#studio-native-の自動翻訳)）。同じ actor・操作 ID・入力の再送は受領記録から同じ結果を返します。
 
 Studio-native site はごみ箱を含めて Site ごとに最大500 CMS item IDを保持します。公開snapshotは2 MiB、保持するCMS revisionは合計100 MiBまでです。snapshot の項目は、任意の `firstPublishedAt`（初めて公開した時刻）と `contentModifiedAt`（値が変わって公開した時刻）を持ちます。`planCmsRelease` は context の `now` と `previous`（同じ locale の前回の release）から、値で比べて決めます。前回の release にあって時刻の無い項目は、ホストの `initialTimes` で初期の時刻を決めます（`now` にはしません）。確定（`checkCmsReleaseApply`）は時刻を除いて計画と比べ、確定の時刻で付け直します。Studio-native は release を項目の内容への参照の一覧として保存し、同じ内容は1回だけ保存します。公開計画は最大500 itemと25,000転送を受け付け、別途route tableとの衝突を検査します。`cms.release.plan` は大きな転送表を受け取るためrequest bodyを4 MiBまで許容しますが、生成snapshotには2 MiB上限が適用されます。上限を超える保存・公開は現在の下書きと公開pointerを変更せず拒否します。公開適用は要求の中で反映まで終え、outbox に job を残しません。PageEditor の通常の CMS list は25件、`search` 付き list は100件が上限で、この CMS 保存上限とは別の制約です。
 
@@ -64,7 +64,7 @@ Studio-native site はごみ箱を含めて Site ごとに最大500 CMS item ID�
 
 ## CMS 項目の翻訳と locale snapshot
 
-Studio-native CMS は同じ `CmsSchema` と項目の `fieldId` を使い、テキスト・長文・URL・slug の field ID ごとに翻訳 overlay を作ります。Studio は翻訳サービスを接続していないため、訳文は人が入力します。手編集は後の自動候補で上書きせず、原文 fingerprint が変わった訳文は再確認が必要です。Studio の rich-text field は、本文の HTML をそのまま1つの訳す項目（`format: "html"`）にします。GUI は日本語の本文と同じリッチテキストの編集欄で訳文を直し、公開の安全性は公開時の HTML の変換で確保します（#708）。
+Studio-native CMS は同じ `CmsSchema` と項目の `fieldId` を使い、テキスト・長文・URL・slug の field ID ごとに翻訳 overlay を作ります。訳は[自動翻訳](cms-localization-contract.md#studio-native-の自動翻訳)か手入力で用意します。手編集は後の自動候補で上書きせず、原文 fingerprint が変わった訳文は再確認が必要です。Studio の rich-text field は、本文の HTML をそのまま1つの訳す項目（`format: "html"`）にします。GUI は日本語の本文と同じリッチテキストの編集欄で訳文を直し、公開の安全性は公開時の HTML の変換で確保します（#708）。
 
 翻訳 workspace は原文 locale の公開版を原文として表示し、訳文を保存します。訳を「確認済み」にする工程はありません（#678）。訳は項目の公開（`cms.publish-now`）で、公開する原文の版に対して全フィールドに今の原文への訳（`draft` または `reviewed`）があるときだけ、新しい locale revision として固定します。訳の無いフィールド・原文更新後の訳（`review-needed`）・訳せないフィールドがある項目の訳は出さず（公開中の訳はそのまま）、原文 locale の値へフォールバックしません。原文更新後の訳は、直して保存するか `review-current`（GUI の「このままにする」）で今の原文の訳にします。参照（`reference`）は同じ locale の release の中で解決するので、その locale に無い項目への参照は locale revision から外し、必須の参照が空になる項目の訳は出しません。ほかの英語公開項目は現在の版を引き継ぎます（英語の公開中の項目は1回だけ読み、新しい訳の版だけを書く）。英語の URL 表は、同じ公開で出す原文 locale の release の公開パスを予約済みにします。公開 route は `/{locale}/cms/...` で、固定ページや別 route との衝突を検査します。
 
@@ -96,6 +96,7 @@ Studio-native の1サイトに保存できる CMS 項目は、全コレクショ
 | `cms.release.current` / `cms.release.snapshot` | 現在の公開 snapshot、または `releaseId` で公開済みの snapshot を取得 |
 | `cms.localization.overview` / `cms.localization.items.list` / `cms.localization.items.read` | 翻訳対象、項目の安定 unit ID、原文版に対する訳文状態を取得 |
 | `cms.localization.items.command` | `set-value` / `review-current` で訳文を保存・確認。項目 overlay 版と原文 revision の両方を CAS で照合 |
+| `cms.localization.items.translate` / `cms.localization.jobs.read` | `itemKey` と `operationId` で、その項目を今すぐ訳す（`cms.edit`）。自動翻訳の予約の状態を `jobId`（item key）で読む（`cms.read`） |
 | `cms.localization.release.current` | 現在の locale snapshot を読む |
 | `cms.preview.prepare` / `cms.preview.read` | `collectionId`、`itemId`、現行の `revision` から5分間に1度だけ使える `previewId` を発行し、POST の `previewId` でプレビューを読む。認証中の actor、site、版、定義を照合 |
 

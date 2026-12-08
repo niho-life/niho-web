@@ -5,6 +5,7 @@ import { parseCmsPublicAssets } from "../src/cms-v2-assets.js";
 import type { AssetReference } from "../src/types.js";
 import type { ManagedD1 } from "./managed-sites.js";
 import type { AfterPublish, PublicationBind, PublicationSql, PublicationStatement } from "./managed-publication-commit.js";
+import type { CmsTranslator } from "./managed-cms-translator.js";
 import { MIGRATED_PROVIDER, STUDIO_UPLOAD_PROVIDER, resolveStudioAssets, studioPublicAssets } from "./managed-assets.js";
 import {
   byteLength, cmsContentKey, decodeCmsRelease, encodeCmsRelease, isStoredCmsRelease, sha256Hex, storedCmsReleaseDigests, type CmsContentBlob
@@ -173,6 +174,8 @@ export class CmsStore {
   private readonly storedReleases = new Map<string, Promise<unknown>>();
   private readonly releases = new Map<string, Promise<CmsReleaseSnapshot>>();
   private readonly pendingContent = new Map<string, Promise<CmsContentBlob>>();
+  /** CMS 項目の自動翻訳の翻訳器（#909）。無ければ自動翻訳は未接続で、予約も画面の操作も出さない。 */
+  translator: CmsTranslator | undefined;
 
   /** `afterPublish` は、公開版の切替が成立した後に1回だけ呼ぶ（`commitPublication`）。 */
   constructor(readonly db: ManagedD1, readonly bucket: CmsBucket, readonly resolvePublicAssets?: CmsPublicAssetResolver,
