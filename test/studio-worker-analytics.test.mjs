@@ -228,6 +228,12 @@ function runReport(state, body) {
 
 function searchConsole(state, siteUrl, body, gscEnd) {
   const data = state.gscData[siteUrl], current = body.endDate === gscEnd, rows = [];
+  if (body.scope === "generativeAi" && data) {
+    if (!body.dimensions.length) rows.push(current ? { clicks: 6, impressions: 60, ctr: 0.1 } : { clicks: 2, impressions: 20, ctr: 0.1 });
+    else if (body.dimensions[0] === "date") rows.push({ keys: [body.startDate], clicks: 2, impressions: 20, ctr: 0.1 }, { keys: [body.endDate], clicks: 4, impressions: 40, ctr: 0.1 });
+    else for (const [path, clicks, impressions] of current ? [["", 4, 40], ["rooms", 2, 20]] : [["", 1, 10]]) rows.push({ keys: [siteUrl + path], clicks, impressions, ctr: clicks / impressions });
+    return gjson({ ...(rows.length ? { rows } : {}), responseAggregationType: "byPage" });
+  }
   if (data) {
     if (!body.dimensions.length) { const total = current ? data.current : data.previous; if (total) rows.push({ ...total }); }
     else if (body.dimensions[0] === "date") rows.push({ keys: [body.startDate], clicks: 2, impressions: 50, ctr: 0.04, position: 8 }, { keys: [body.endDate], clicks: 4, impressions: 70, ctr: 0.0571, position: 6.5 });
@@ -273,6 +279,9 @@ testWithD1("owner connects GA4 and Search Console, and the report is site-scoped
   // 接続前: どちらも未接続（Google は呼ばない）
   const empty = await report(h);
   assert.deepEqual([empty.ga4, empty.searchConsole], [{ state: "not-connected" }, { state: "not-connected" }]);
+  assert.deepEqual(empty.searchConsoleGenerativeAi, { state: "not-connected" });
+  assert.equal(empty.searchConsoleAiReportUrl, undefined);
+  assert.equal(empty.searchConsoleInsightsUrl, undefined);
   assert.equal(h.calls.runReport.length + h.calls.gsc.length, 0);
 
   const plan = await body(await h.send("POST", `${api()}/ga4/reporting/prepare`, { propertyId: PROPERTY }), 200);
@@ -304,6 +313,9 @@ testWithD1("owner connects GA4 and Search Console, and the report is site-scoped
 
   const value = await report(h);
   assert.equal(value.ga4.state, "available");
+  const propertyReportId = encodeURIComponent(ALPHA + "/");
+  assert.equal(value.searchConsoleAiReportUrl, "https://search.google.com/search-console/performance/search-analytics/ai?resource_id=" + propertyReportId);
+  assert.equal(value.searchConsoleInsightsUrl, "https://search.google.com/search-console/performance/insights?resource_id=" + propertyReportId);
   const ga4 = value.ga4.report;
   assert.deepEqual(ga4.range, { start: addDays(h.ga4End, -27), end: h.ga4End, timezone: "Asia/Tokyo" });
   assert.deepEqual(ga4.previousRange, { start: addDays(h.ga4End, -55), end: addDays(h.ga4End, -28), timezone: "Asia/Tokyo" });
@@ -316,6 +328,19 @@ testWithD1("owner connects GA4 and Search Console, and the report is site-scoped
   assert.equal(value.ga4.dataThrough, h.ga4End);
 
   assert.equal(value.searchConsole.state, "available");
+  assert.equal(value.searchConsoleGenerativeAi.state, "available");
+  const genAi = value.searchConsoleGenerativeAi.report;
+  assert.deepEqual([genAi.clicks, genAi.impressions, genAi.ctr], [{ current: 6, previous: 2 }, { current: 60, previous: 20 }, { current: 0.1, previous: 0.1 }]);
+  assert.equal(genAi.dataAvailableFrom, "2026-05-18");
+  assert.equal(genAi.daily.length, 28);
+  assert.deepEqual([genAi.daily[0], genAi.daily.at(-1)], [
+    { date: genAi.range.start, clicks: 2, impressions: 20 },
+    { date: genAi.range.end, clicks: 4, impressions: 40 }
+  ]);
+  assert.deepEqual(genAi.topPages, [
+    { page: { path: "/" }, clicks: { current: 4, previous: 1 }, impressions: { current: 40, previous: 10 } },
+    { page: { path: "/rooms" }, clicks: { current: 2, previous: 0 }, impressions: { current: 20, previous: 0 } }
+  ]);
   const gsc = value.searchConsole.report;
   assert.deepEqual(gsc.range, { start: addDays(h.gscEnd, -27), end: h.gscEnd, timezone: "America/Los_Angeles" });
   // 直前期は行が無い: 件数は 0、比率と順位は未取得の null
@@ -339,9 +364,13 @@ testWithD1("owner connects GA4 and Search Console, and the report is site-scoped
   for (const { siteUrl, body: request } of h.calls.gsc) {
     assert.equal(siteUrl, `${ALPHA}/`);
     assert.equal(request.dataState, "final"); assert.equal(request.type, "web");
+    assert.ok(request.scope === undefined || request.scope === "generativeAi");
     assert.ok(request.dimensions.every((dimension) => dimension === "date" || dimension === "page"), JSON.stringify(request.dimensions));
     assert.equal(JSON.stringify(request).includes("query"), false, "検索語の query dimension を送らない");
   }
+  assert.ok(h.calls.gsc.some(({ body: request }) => request.scope === "generativeAi" && request.dimensions.length === 0));
+  assert.ok(h.calls.gsc.some(({ body: request }) => request.scope === "generativeAi" && request.dimensions[0] === "date"));
+  assert.ok(h.calls.gsc.some(({ body: request }) => request.scope === "generativeAi" && request.dimensions[0] === "page"));
 
   // 2回目は cache（Google を呼ばない）。cache は正規化済みの集計だけで、生の応答・token を持たない
   const google = h.calls.runReport.length + h.calls.gsc.length;
@@ -356,9 +385,15 @@ testWithD1("owner connects GA4 and Search Console, and the report is site-scoped
   // 期間ルール: 7日はちょうど、3か月は 89〜92日、12か月は 365〜366日。直前期は同じ長さで連続
   for (const [period, minimum, maximum] of [["7d", 7, 7], ["3m", 89, 92], ["12m", 365, 366]]) {
     const result = await report(h, period);
-    for (const source of [result.ga4.report, result.searchConsole.report]) {
+    for (const source of [result.ga4.report, result.searchConsole.report, result.searchConsoleGenerativeAi.report]) {
       assert.ok(days(source.range) >= minimum && days(source.range) <= maximum, `${period} ${days(source.range)}`);
       assert.equal(days(source.previousRange), days(source.range)); assert.equal(addDays(source.previousRange.end, 1), source.range.start);
+    }
+    if (period === "12m" && result.searchConsoleGenerativeAi.report.range.start < "2026-05-18") {
+      const ai = result.searchConsoleGenerativeAi.report;
+      assert.equal(ai.clicks.previous, null, "提供開始日前を含む比較期間は未取得にする");
+      assert.deepEqual(ai.daily.find((day) => day.date === "2026-05-17"), { date: "2026-05-17", clicks: null, impressions: null });
+      assert.deepEqual(ai.daily.find((day) => day.date === "2026-05-18"), { date: "2026-05-18", clicks: 2, impressions: 20 });
     }
   }
 

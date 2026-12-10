@@ -1,5 +1,5 @@
 import { parseAnalyticsPagePath } from "../src/analytics-parse.js";
-import type { AnalyticsPeriod, Ga4Report, LocalRange, Metric, ReportWindow, SearchConsoleReport, SourceResult } from "../src/analytics-types.js";
+import type { AnalyticsPeriod, Ga4Report, LocalRange, Metric, ReportWindow, SearchConsoleGenerativeAiReport, SearchConsoleReport, SourceResult } from "../src/analytics-types.js";
 
 /**
  * Studio のサイト分析が使う Google API クライアント（GA4 Admin / Data と Search Console）。
@@ -296,6 +296,7 @@ export class GoogleAnalyticsClient {
       endDate: request.endDate,
       dimensions: [...request.dimensions],
       type: "web",
+      ...(request.scope === undefined ? {} : { scope: request.scope }),
       dataState: "final",
       rowLimit: request.rowLimit,
       startRow: 0
@@ -491,6 +492,7 @@ export type SearchConsoleQuery = {
   /** 検索語（query）は取得しない。 */
   readonly dimensions: readonly ("date" | "page")[];
   readonly rowLimit: number;
+  readonly scope?: "generativeAi";
 };
 type SearchConsoleRow = { readonly keys: readonly string[]; readonly clicks: number; readonly impressions: number; readonly ctr: number | null; readonly position: number | null };
 
@@ -572,6 +574,85 @@ export async function loadSearchConsoleReport(client: GoogleAnalyticsClient, tar
       clicks: pair(counted("clicks")), impressions: pair(counted("impressions")), ctr: pair(rated("ctr")), averagePosition: pair(rated("position")),
       daily: datesOf(window.range).map((date) => ({ date, clicks: byDate.get(date)?.clicks ?? 0, impressions: byDate.get(date)?.impressions ?? 0 })),
       topPages: top.map((page) => ({ page: { path: page.path }, clicks: { current: page.clicks, previous: previousPage(page.path, "clicks") }, impressions: { current: page.impressions, previous: previousPage(page.path, "impressions") } }))
+    },
+    ...update
+  };
+}
+
+const SEARCH_CONSOLE_GENERATIVE_AI_DATA_FROM = "2026-05-18";
+
+/** Search Console API の generativeAi scope。query-level dimension と平均掲載順位は提供されない。 */
+export async function loadSearchConsoleGenerativeAiReport(client: GoogleAnalyticsClient, target: SearchConsoleTarget, window: ReportWindow, fetchedAt: string): Promise<SourceResult<SearchConsoleGenerativeAiReport>> {
+  const update = { lastUpdatedAt: fetchedAt, dataThrough: window.range.end };
+  if (window.range.end < SEARCH_CONSOLE_GENERATIVE_AI_DATA_FROM) {
+    return { state: "not-yet-available", metadata: { ...window, ...update } };
+  }
+  const availableRange: LocalRange = {
+    ...window.range,
+    start: window.range.start < SEARCH_CONSOLE_GENERATIVE_AI_DATA_FROM ? SEARCH_CONSOLE_GENERATIVE_AI_DATA_FROM : window.range.start
+  };
+  const previousAvailable = window.previousRange.start >= SEARCH_CONSOLE_GENERATIVE_AI_DATA_FROM;
+  const query = (range: LocalRange, dimensions: SearchConsoleQuery["dimensions"], rowLimit: number) =>
+    client.searchConsoleQuery(target.siteUrl, { startDate: range.start, endDate: range.end, dimensions, rowLimit, scope: "generativeAi" });
+  const none = Promise.resolve({ rows: [] as readonly SearchConsoleRow[] });
+  const [currentTotal, previousTotal, daily, currentPages, previousPages] = await Promise.all([
+    query(availableRange, [], 1),
+    previousAvailable ? query(window.previousRange, [], 1) : none,
+    query(availableRange, ["date"], 400),
+    query(availableRange, ["page"], 100),
+    previousAvailable ? query(window.previousRange, ["page"], SEARCH_CONSOLE_PREVIOUS_PAGE_ROWS) : none
+  ]);
+  const current = currentTotal.rows[0] ?? null, previous = previousTotal.rows[0] ?? null;
+  const counted = (key: "clicks" | "impressions") => (row: SearchConsoleRow | null) => row ? row[key] : 0;
+  const rate = (row: SearchConsoleRow | null) => row && row.impressions > 0 ? row.ctr : null;
+  const byDate = new Map<string, SearchConsoleRow>();
+  for (const row of daily.rows) {
+    const date = row.keys[0];
+    if (date && /^\d{4}-\d{2}-\d{2}$/u.test(date) && date >= availableRange.start && date <= window.range.end) byDate.set(date, row);
+  }
+  const pathOf = (url: string | undefined): string | null => {
+    if (!url) return null;
+    try {
+      const parsed = new URL(url);
+      if (parsed.origin !== target.siteOrigin || parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+      return safePath(parsed.pathname);
+    } catch { return null; }
+  };
+  const top: { path: string; clicks: number; impressions: number }[] = [];
+  for (const row of currentPages.rows) {
+    if (top.length >= TOP_PAGES) break;
+    const path = pathOf(row.keys[0]);
+    if (path === null || top.some((page) => page.path === path)) continue;
+    top.push({ path, clicks: row.clicks, impressions: row.impressions });
+  }
+  const previousByPath = new Map<string, SearchConsoleRow>();
+  for (const row of previousPages.rows) {
+    const path = pathOf(row.keys[0]);
+    if (path !== null && !previousByPath.has(path)) previousByPath.set(path, row);
+  }
+  const previousComplete = previousPages.rows.length < SEARCH_CONSOLE_PREVIOUS_PAGE_ROWS;
+  const previousPage = (path: string, key: "clicks" | "impressions") => !previousAvailable ? null : previousByPath.get(path)?.[key] ?? (previousComplete ? 0 : null);
+  if (!currentTotal.rows.length && !previousTotal.rows.length && !daily.rows.length && !currentPages.rows.length && !previousPages.rows.length) {
+    return { state: "empty", metadata: { ...window, ...update } };
+  }
+  return {
+    state: "available",
+    report: {
+      ...window,
+      clicks: { current: counted("clicks")(current), previous: previousAvailable ? counted("clicks")(previous) : null },
+      impressions: { current: counted("impressions")(current), previous: previousAvailable ? counted("impressions")(previous) : null },
+      ctr: { current: rate(current), previous: previousAvailable ? rate(previous) : null },
+      daily: datesOf(window.range).map((date) => ({
+        date,
+        clicks: date < SEARCH_CONSOLE_GENERATIVE_AI_DATA_FROM ? null : byDate.get(date)?.clicks ?? 0,
+        impressions: date < SEARCH_CONSOLE_GENERATIVE_AI_DATA_FROM ? null : byDate.get(date)?.impressions ?? 0
+      })),
+      topPages: top.map((page) => ({
+        page: { path: page.path },
+        clicks: { current: page.clicks, previous: previousPage(page.path, "clicks") },
+        impressions: { current: page.impressions, previous: previousPage(page.path, "impressions") }
+      })),
+      dataAvailableFrom: SEARCH_CONSOLE_GENERATIVE_AI_DATA_FROM
     },
     ...update
   };

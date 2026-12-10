@@ -27,6 +27,8 @@
 
 ## Search Console接続（#28）
 
+生成AI実績はSearch Analytics APIの scope=generativeAi と type=web で取得します。クリック・表示回数・CTRを日別・ページ別に集計し、検索語や平均掲載順位は取得しません。GoogleのAPI履歴は2026-05-18からです。期間が履歴開始日をまたぐ場合は未提供日をnullとし、前期間が履歴外なら比較値をnullにします。InsightsのAIクエリグループと表示シェアはAPIに含まれないため、接続済みURL-prefixプロパティに対応するGoogle画面へのリンクを含めます。リンクは現在のサイトoriginと登録プロパティが一致する場合だけ作り、検索語やAIクエリグループの内容をNIHO Webの応答・cacheへ追加しません。Google側でInsightsが提供されない対象では、遷移先にも表示されないことがあります。
+
 所有権確認とAPI読取権限は別状態です。所有確認が済んでAPI未接続の状態、API接続済みで所有確認待ちの状態を表現できます。
 
 `SearchConsoleProperty` はGoogleから返された値を変更せず保持します。

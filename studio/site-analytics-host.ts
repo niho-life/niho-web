@@ -1,9 +1,9 @@
 import { parseSiteAnalyticsSnapshot } from "../src/analytics-parse.js";
-import type { AnalyticsPeriod, Ga4Report, ReportWindow, SearchConsoleReport, SiteAnalyticsSnapshot, SourceResult } from "../src/analytics-types.js";
+import type { AnalyticsPeriod, Ga4Report, ReportWindow, SearchConsoleGenerativeAiReport, SearchConsoleReport, SiteAnalyticsSnapshot, SourceResult } from "../src/analytics-types.js";
 import { parseSiteAnalyticsChangePlan, parseSiteAnalyticsConnection, type SiteAnalyticsChangeAction, type SiteAnalyticsConnection, type SiteAnalyticsTarget } from "../src/site-analytics.js";
 import { isSafeHttpsOrigin } from "../src/validation-utils.js";
 import {
-  GoogleAnalyticsClient, GoogleApiError, type Ga4WebStream, detectTrackingTag, ga4Window, loadGa4Report, loadSearchConsoleReport, loadServiceAccount,
+  GoogleAnalyticsClient, GoogleApiError, type Ga4WebStream, detectTrackingTag, ga4Window, loadGa4Report, loadSearchConsoleGenerativeAiReport, loadSearchConsoleReport, loadServiceAccount,
   logAnalyticsFailure, searchConsoleWindow, zoneOffset
 } from "./google-analytics.js";
 import { publicSitesOrigin } from "./managed-sites.js";
@@ -240,6 +240,10 @@ function connection(context: SiteContext): SiteAnalyticsResult {
 // ---- 集計 ----
 
 type AnySource = SourceResult<Ga4Report> | SourceResult<SearchConsoleReport>;
+type SearchConsoleSources = {
+  readonly searchConsole: SourceResult<SearchConsoleReport>;
+  readonly searchConsoleGenerativeAi: SourceResult<SearchConsoleGenerativeAiReport>;
+};
 
 /** 返す前に閲覧契約の parser を通す。通らない source は failed にする。 */
 function checkedSource<T extends AnySource>(context: Pick<SiteContext, "projectId" | "siteId">, period: AnalyticsPeriod, source: Source, result: T): T | null {
@@ -265,6 +269,34 @@ async function readCache<T extends AnySource>(env: SiteAnalyticsEnv, context: Pi
   return checkedSource(context, period, source, value as T);
 }
 
+function checkedSearchConsoleSources(context: Pick<SiteContext, "projectId" | "siteId">, period: AnalyticsPeriod, result: SearchConsoleSources): SearchConsoleSources | null {
+  const scope = { projectId: context.projectId, siteId: context.siteId, period };
+  try {
+    const parsed = parseSiteAnalyticsSnapshot({ ...scope, ga4: { state: "not-connected" }, ...result }, scope);
+    if (!parsed.searchConsoleGenerativeAi) return null;
+    return { searchConsole: parsed.searchConsole, searchConsoleGenerativeAi: parsed.searchConsoleGenerativeAi };
+  } catch {
+    logAnalyticsFailure("gsc_query", "invalid-response");
+    return null;
+  }
+}
+
+async function readSearchConsoleCache(env: SiteAnalyticsEnv, context: Pick<SiteContext, "projectId" | "siteId">, period: AnalyticsPeriod, version: number, rangeEnd: string): Promise<SearchConsoleSources | null> {
+  const row = await env.DB.prepare("SELECT result_json FROM site_analytics_cache\n     WHERE site_id = ?1 AND source = 'search-console' AND period = ?2 AND connection_version = ?3 AND range_end = ?4 AND expires_at > unixepoch()\n     LIMIT 1")
+    .bind(context.siteId, period, version, rangeEnd).first<{ readonly result_json: unknown }>();
+  if (!row || typeof row.result_json !== "string") return null;
+  try {
+    const value: unknown = JSON.parse(row.result_json);
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    const cached = value as Record<string, unknown>;
+    if (Object.keys(cached).length !== 2 || !Object.hasOwn(cached, "searchConsole") || !Object.hasOwn(cached, "searchConsoleGenerativeAi")) return null;
+    return checkedSearchConsoleSources(context, period, {
+      searchConsole: cached.searchConsole as SourceResult<SearchConsoleReport>,
+      searchConsoleGenerativeAi: cached.searchConsoleGenerativeAi as SourceResult<SearchConsoleGenerativeAiReport>
+    });
+  } catch { return null; }
+}
+
 const STATE_COLUMN: Readonly<Record<Source, { readonly state: string; readonly synced: string; readonly property: string }>> = {
   ga4: { state: "ga4_reporting_state", synced: "ga4_last_synced_at", property: "ga4_property_id" },
   "search-console": { state: "gsc_reporting_state", synced: "gsc_last_synced_at", property: "gsc_property_value" }
@@ -275,7 +307,7 @@ const STATE_COLUMN: Readonly<Record<Source, { readonly state: string; readonly s
  * 通常の取得（recover=false）では、取得中にほかの要求が権限失効・不一致を記録していたら、cache も状態も書かない
  * （失効の検知より前に始まった取得の遅い成功で、失効を connected に戻さない）。明示の再試行（recover=true）だけが失効から戻せる。
  */
-async function recordSuccess(env: SiteAnalyticsEnv, siteId: string, source: Source, period: AnalyticsPeriod, version: number, rangeEnd: string, result: AnySource, recover: boolean): Promise<void> {
+async function recordSuccess(env: SiteAnalyticsEnv, siteId: string, source: Source, period: AnalyticsPeriod, version: number, rangeEnd: string, result: AnySource | SearchConsoleSources, recover: boolean): Promise<void> {
   const column = STATE_COLUMN[source];
   const healthy = recover ? "" : `AND ${column.state} NOT IN ('permission-revoked', 'permission-required', 'property-mismatch')`;
   await env.DB.batch([
@@ -346,42 +378,67 @@ async function ga4Source(env: SiteAnalyticsEnv, context: LoaderContext, period: 
   }
 }
 
-async function searchConsoleSource(env: SiteAnalyticsEnv, context: LoaderContext, period: AnalyticsPeriod, now: number, force = false): Promise<SourceResult<SearchConsoleReport>> {
+function searchConsoleSourceState(state: "not-connected" | "permission-expired" | "failed"): SearchConsoleSources {
+  return { searchConsole: { state }, searchConsoleGenerativeAi: { state } };
+}
+
+async function searchConsoleSource(env: SiteAnalyticsEnv, context: LoaderContext, period: AnalyticsPeriod, now: number, force = false): Promise<SearchConsoleSources> {
   const row = context.connection, origin = context.origin;
-  if (!origin || !row || row.gsc_property_value === null) return { state: "not-connected" };
+  if (!origin || !row || row.gsc_property_value === null) return searchConsoleSourceState("not-connected");
   const siteUrl = `${origin}/`;
-  if (row.gsc_property_kind !== "url-prefix" || row.gsc_property_value !== siteUrl) return { state: "failed" };
+  if (row.gsc_property_kind !== "url-prefix" || row.gsc_property_value !== siteUrl) return searchConsoleSourceState("failed");
   if (!force) {
-    if (row.gsc_reporting_state === "permission-revoked" || row.gsc_reporting_state === "permission-required") return { state: "permission-expired" };
-    if (row.gsc_reporting_state === "property-mismatch") return { state: "failed" };
+    if (row.gsc_reporting_state === "permission-revoked" || row.gsc_reporting_state === "permission-required") return searchConsoleSourceState("permission-expired");
+    if (row.gsc_reporting_state === "property-mismatch") return searchConsoleSourceState("failed");
   }
   try {
     const window: ReportWindow = searchConsoleWindow(period, now);
     if (!force) {
-      const cached = await readCache<SourceResult<SearchConsoleReport>>(env, context, "search-console", period, row.version, window.range.end);
+      const cached = await readSearchConsoleCache(env, context, period, row.version, window.range.end);
       if (cached) return cached;
     }
     const account = await loadServiceAccount(env.STUDIO_ANALYTICS_GOOGLE_SA_JSON);
-    if (!account) return { state: "failed" };
-    try {
-      const result = checkedSource(context, period, "search-console", await loadSearchConsoleReport(new GoogleAnalyticsClient(account), { siteUrl, siteOrigin: origin }, window, new Date(now).toISOString()));
-      if (!result) return { state: "failed" };
-      await recordSuccess(env, context.siteId, "search-console", period, row.version, window.range.end, result, force);
-      return result;
-    } catch (error) {
-      return await failedSource(env, context.siteId, "search-console", row.version, error);
+    if (!account) return searchConsoleSourceState("failed");
+    const client = new GoogleAnalyticsClient(account), fetchedAt = new Date(now).toISOString(), target = { siteUrl, siteOrigin: origin };
+    const [regularOutcome, aiOutcome] = await Promise.allSettled([
+      loadSearchConsoleReport(client, target, window, fetchedAt),
+      loadSearchConsoleGenerativeAiReport(client, target, window, fetchedAt)
+    ]);
+    const regular = regularOutcome.status === "fulfilled"
+      ? checkedSource(context, period, "search-console", regularOutcome.value) ?? { state: "failed" as const }
+      : await failedSource(env, context.siteId, "search-console", row.version, regularOutcome.reason);
+    const generativeAi = aiOutcome.status === "fulfilled"
+      ? aiOutcome.value
+      : await failedSource(env, context.siteId, "search-console", row.version, aiOutcome.reason);
+    const checked = checkedSearchConsoleSources(context, period, { searchConsole: regular, searchConsoleGenerativeAi: generativeAi });
+    if (!checked) return searchConsoleSourceState("failed");
+    const hasPermissionFailure = checked.searchConsole.state === "permission-expired" || checked.searchConsoleGenerativeAi.state === "permission-expired";
+    if (!hasPermissionFailure && checked.searchConsole.state !== "failed") {
+      await recordSuccess(env, context.siteId, "search-console", period, row.version, window.range.end, checked, force);
     }
+    return checked;
   } catch {
     logAnalyticsFailure("gsc_query", "upstream");
-    return { state: "failed" };
+    return searchConsoleSourceState("failed");
   }
+}
+
+function searchConsoleReportLinks(context: SiteContext): Pick<SiteAnalyticsSnapshot, "searchConsoleAiReportUrl" | "searchConsoleInsightsUrl"> {
+  const origin = context.origin, connection = context.connection;
+  const property = origin ? origin + "/" : null;
+  if (!property || connection?.gsc_property_kind !== "url-prefix" || connection.gsc_property_value !== property) return {};
+  const aiReport = new URL("https://search.google.com/search-console/performance/search-analytics/ai");
+  const insights = new URL("https://search.google.com/search-console/performance/insights");
+  aiReport.searchParams.set("resource_id", property);
+  insights.searchParams.set("resource_id", property);
+  return { searchConsoleAiReportUrl: aiReport.toString(), searchConsoleInsightsUrl: insights.toString() };
 }
 
 /** 2つの source は独立に取り、片方の失敗をもう片方に影響させない。返す前に閲覧契約の parser を通す。 */
 async function report(env: SiteAnalyticsEnv, context: SiteContext, period: AnalyticsPeriod, now: number): Promise<SiteAnalyticsSnapshot> {
   const scope = { projectId: context.projectId, siteId: context.siteId, period };
-  const [ga4, searchConsole] = await Promise.all([ga4Source(env, context, period, now), searchConsoleSource(env, context, period, now)]);
-  return parseSiteAnalyticsSnapshot({ ...scope, ga4, searchConsole }, scope);
+  const [ga4, searchConsoleSources] = await Promise.all([ga4Source(env, context, period, now), searchConsoleSource(env, context, period, now)]);
+  return parseSiteAnalyticsSnapshot({ ...scope, ga4, ...searchConsoleSources, ...searchConsoleReportLinks(context) }, scope);
 }
 
 export type DashboardAnalyticsSummary =

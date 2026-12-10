@@ -4,7 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { parseSiteAnalyticsSnapshot } from "./analytics-parse.js";
 import { siteAnalyticsCss } from "./analytics-style.js";
 import { uiColor } from "./ui-tokens.js";
-import type { AnalyticsPeriod, Ga4Report, Metric, ReportWindow, SearchConsoleReport, SiteAnalyticsAdapter, SiteAnalyticsSnapshot, SourceMetadata, SourceResult } from "./analytics-types.js";
+import type { AnalyticsPeriod, Ga4Report, Metric, ReportWindow, SearchConsoleGenerativeAiReport, SearchConsoleReport, SiteAnalyticsAdapter, SiteAnalyticsSnapshot, SourceMetadata, SourceResult } from "./analytics-types.js";
 
 export type * from "./analytics-types.js";
 export { AnalyticsValidationError, parseAnalyticsPagePath, parseSiteAnalyticsSnapshot } from "./analytics-parse.js";
@@ -45,11 +45,30 @@ function GscContent({ report }: { report: SearchConsoleReport }) {
     <div className="an-grid"><Daily rows={report.daily.map((row) => ({ date: row.date, value: row.clicks }))} label="クリック" color="blue" /><Daily rows={report.daily.map((row) => ({ date: row.date, value: row.impressions }))} label="表示回数" color="blue" /></div>
     <Pages title="Search Console 上位ページ · クリック / 表示回数" rows={report.topPages.map((row) => ({ page: row.page, values: `${format(row.clicks.current)} / ${format(row.impressions.current)}（直前 ${format(row.clicks.previous)} / ${format(row.impressions.previous)}）` }))} /></>;
 }
-const stateLabel = { available: "利用可能", delayed: "更新に遅れがあります", empty: "データなし", "not-connected": "未接続", "permission-expired": "権限の再接続が必要", failed: "取得失敗" } as const;
-function SourcePanel<T extends ReportWindow>({ name, result, children }: { name: string; result: SourceResult<T>; children: (report: T) => ReactNode }) {
+function SearchConsoleGenerativeAiContent({ report }: { report: SearchConsoleGenerativeAiReport }) {
+  return <>
+    <dl className="an-metrics"><MetricCard label="クリック" value={report.clicks} /><MetricCard label="表示回数" value={report.impressions} /><MetricCard label="CTR" value={report.ctr} kind="rate" /></dl>
+    <div className="an-grid"><Daily rows={report.daily.map((row) => ({ date: row.date, value: row.clicks }))} label="クリック" color="blue" /><Daily rows={report.daily.map((row) => ({ date: row.date, value: row.impressions }))} label="表示回数" color="blue" /></div>
+    <Pages title="生成AI検索 上位ページ · クリック / 表示回数" rows={report.topPages.map((row) => ({ page: row.page, values: format(row.clicks.current) + " / " + format(row.impressions.current) + "（直前 " + format(row.clicks.previous) + " / " + format(row.impressions.previous) + "）" }))} />
+  </>;
+}
+function SearchConsoleAiLinks({ aiReportUrl, insightsUrl }: { aiReportUrl: string | undefined; insightsUrl: string | undefined }) {
+  if (!aiReportUrl && !insightsUrl) return null;
+  return <section className="an-ai-report" aria-label="生成AI検索実績">
+    <h3>生成AI検索実績</h3>
+    <p>Search Consoleの専用レポートでは、国・端末などの詳細な内訳も確認できます。</p>
+    <div className="an-ai-report-links">
+      {aiReportUrl && <a href={aiReportUrl} target="_blank" rel="noopener noreferrer">生成AI検索レポートを開く<span aria-hidden="true"> ↗</span><span className="an-sr-only">（新しいタブで開く）</span></a>}
+      {insightsUrl && <a href={insightsUrl} target="_blank" rel="noopener noreferrer">Insights のAIクエリグループ・表示シェアを確認<span aria-hidden="true"> ↗</span><span className="an-sr-only">（新しいタブで開く）</span></a>}
+    </div>
+    <p className="an-ai-report-note">InsightsのAIクエリグループと表示シェアは、対象プロパティへの段階提供です。Google側で表示されない場合があります。検索語はNIHO Webへ返しません。</p>
+  </section>;
+}
+const stateLabel = { available: "利用可能", delayed: "更新に遅れがあります", empty: "データなし", "not-yet-available": "API提供開始日前", "not-connected": "未接続", "permission-expired": "権限の再接続が必要", failed: "取得失敗" } as const;
+function SourcePanel<T extends ReportWindow>({ name, result, children, emptyText, footer }: { name: string; result: SourceResult<T>; children: (report: T) => ReactNode; emptyText?: string; footer?: ReactNode }) {
   return <section className="an-source" aria-label={name}><div className="an-source-head"><h2>{name}</h2><span className={`an-badge${result.state !== "available" ? " an-warning" : ""}`}>{stateLabel[result.state]}</span></div>
     {"metadata" in result ? <Meta value={result.metadata} /> : "report" in result && <Meta value={{ range: result.report.range, previousRange: result.report.previousRange, lastUpdatedAt: result.lastUpdatedAt, dataThrough: result.dataThrough }} />}
-    {"report" in result ? children(result.report) : <p className="an-empty" role={result.state === "failed" ? "alert" : "status"}>{result.state === "empty" ? "この期間の集計はありません。" : result.state === "not-connected" ? "このデータソースは接続されていません。" : result.state === "permission-expired" ? "接続の権限が期限切れです。ホスト側で再接続してください。" : "このデータソースを取得できませんでした。再試行してください。"}</p>}
+    {"report" in result ? children(result.report) : <p className="an-empty" role={result.state === "failed" ? "alert" : "status"}>{result.state === "empty" ? emptyText ?? "この期間の集計はありません。" : result.state === "not-yet-available" ? "この期間はSearch Console APIの生成AI実績の提供開始日より前です。" : result.state === "not-connected" ? "このデータソースは接続されていません。" : result.state === "permission-expired" ? "接続の権限が期限切れです。ホスト側で再接続してください。" : "このデータソースを取得できませんでした。再試行してください。"}</p>}{footer}
   </section>;
 }
 type LoadState = { key: string; adapter: SiteAnalyticsAdapter; status: "loading" | "error" | "ready"; snapshot?: SiteAnalyticsSnapshot };
@@ -84,6 +103,6 @@ export function SiteAnalytics({ projectId, siteId, adapter, initialPeriod = "28d
   return <div className="nw-analytics"><style dangerouslySetInnerHTML={{ __html: siteAnalyticsCss }} />
     <header className="an-header"><div><h1>サイト分析</h1><p className="an-muted">GA4 と Search Console の集計</p></div></header>
     <fieldset className="an-periods"><legend>表示期間</legend><div>{periods.map((option) => <button type="button" key={option} aria-pressed={period === option} onClick={() => setPeriod(option)}>{periodLabel[option]}</button>)}</div></fieldset>
-    {current.status === "loading" ? <p role="status">分析データを読み込んでいます。</p> : current.status === "error" ? <div role="alert" className="an-error"><p>分析データを読み込めませんでした。</p><button type="button" onClick={() => setRetry((value) => value + 1)}>再試行</button></div> : current.snapshot && <><SourcePanel name="GA4" result={current.snapshot.ga4}>{(report) => <Ga4Content report={report} />}</SourcePanel><SourcePanel name="Search Console" result={current.snapshot.searchConsole}>{(report) => <GscContent report={report} />}</SourcePanel></>}
+    {current.status === "loading" ? <p role="status">分析データを読み込んでいます。</p> : current.status === "error" ? <div role="alert" className="an-error"><p>分析データを読み込めませんでした。</p><button type="button" onClick={() => setRetry((value) => value + 1)}>再試行</button></div> : current.snapshot && <><SourcePanel name="GA4" result={current.snapshot.ga4}>{(report) => <Ga4Content report={report} />}</SourcePanel><SourcePanel name="Search Console" result={current.snapshot.searchConsole}>{(report) => <GscContent report={report} />}</SourcePanel>{current.snapshot.searchConsoleGenerativeAi && <SourcePanel name="Search Console 生成AI" result={current.snapshot.searchConsoleGenerativeAi} emptyText="APIからこの期間の行が返りませんでした。実績がない場合と、このプロパティで専用レポートが未提供の場合があります。下のSearch Consoleレポートも確認してください。" footer={<p className="an-ai-report-note">Search Console APIの生成AIデータは2026-05-18以降が対象です。それ以前の日と、提供開始日前の比較期間は「—」で表示します。</p>}>{(report) => <SearchConsoleGenerativeAiContent report={report} />}</SourcePanel>}<SearchConsoleAiLinks aiReportUrl={current.snapshot.searchConsoleAiReportUrl} insightsUrl={current.snapshot.searchConsoleInsightsUrl} /></>}
   </div>;
 }

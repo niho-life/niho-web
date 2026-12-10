@@ -1,4 +1,4 @@
-import type { AnalyticsPeriod, AnalyticsScope, Ga4Report, LocalRange, Metric, PublicPage, ReportWindow, SearchConsoleReport, SiteAnalyticsSnapshot, SourceMetadata, SourceResult, SourceUpdate } from "./analytics-types.js";
+import type { AnalyticsPeriod, AnalyticsScope, Ga4Report, LocalRange, Metric, PublicPage, ReportWindow, SearchConsoleGenerativeAiReport, SearchConsoleReport, SiteAnalyticsSnapshot, SourceMetadata, SourceResult, SourceUpdate } from "./analytics-types.js";
 
 export class AnalyticsValidationError extends Error {
   constructor(readonly path: string, reason: string) { super(`${path}: ${reason}`); this.name = "AnalyticsValidationError"; }
@@ -72,6 +72,18 @@ export function parseAnalyticsPagePath(input: unknown, path = "path"): string {
   if (!value.startsWith("/") || value.startsWith("//") || /[%?#\\\u0000-\u001f\u007f-\u009f]/u.test(value) || value.split("/").some((part) => part === "." || part === "..")) return fail(path, "unsafe public path");
   return value;
 }
+function searchConsoleReportUrl(input: unknown, path: string, reportPath: string): string {
+  const value = string(input, path, 4096);
+  let url: URL;
+  try { url = new URL(value); } catch { return fail(path, "invalid Search Console report URL"); }
+  const propertyValues = url.searchParams.getAll("resource_id");
+  if (url.origin !== "https://search.google.com" || url.pathname !== reportPath || url.hash || url.username || url.password || url.searchParams.size !== 1 || propertyValues.length !== 1) return fail(path, "invalid Search Console report URL");
+  const propertyValue = propertyValues[0]!;
+  let property: URL;
+  try { property = new URL(propertyValue); } catch { return fail(path, "invalid Search Console property URL"); }
+  if (property.protocol !== "https:" || !property.hostname || property.username || property.password || property.pathname !== "/" || property.search || property.hash || propertyValue !== property.origin + "/") return fail(path, "invalid Search Console property URL");
+  return url.toString();
+}
 function page(input: unknown, path: string): PublicPage {
   const value = object(input, path, ["path"], ["title"]);
   const parsed: PublicPage = { path: parseAnalyticsPagePath(value.path, `${path}.path`), ...(value.title === undefined ? {} : { title: string(value.title, `${path}.title`, 200) }) };
@@ -104,6 +116,19 @@ function gsc(input: unknown, path: string): SearchConsoleReport {
     topPages: list(value.topPages, `${path}.topPages`, 30, (item, itemPath) => { const row = object(item, itemPath, ["page", "clicks", "impressions"]); return { page: page(row.page, `${itemPath}.page`), clicks: metric(row.clicks, `${itemPath}.clicks`), impressions: metric(row.impressions, `${itemPath}.impressions`) }; })
   };
 }
+function generativeAiReport(input: unknown, path: string): SearchConsoleGenerativeAiReport {
+  const value = object(input, path, ["range", "previousRange", "clicks", "impressions", "ctr", "daily", "topPages", "dataAvailableFrom"]);
+  const window = reportWindow(value, path, "searchConsole");
+  const dataAvailableFrom = date(value.dataAvailableFrom, path + ".dataAvailableFrom");
+  if (dataAvailableFrom > window.range.end) fail(path + ".dataAvailableFrom", "after report range");
+  return {
+    ...window,
+    clicks: metric(value.clicks, path + ".clicks"), impressions: metric(value.impressions, path + ".impressions"), ctr: metric(value.ctr, path + ".ctr", "rate"),
+    daily: daily(value.daily, path + ".daily", window.range, (item, itemPath) => { const row = object(item, itemPath, ["date", "clicks", "impressions"]); return { date: date(row.date, itemPath + ".date"), clicks: number(row.clicks, itemPath + ".clicks", "count"), impressions: number(row.impressions, itemPath + ".impressions", "count") }; }),
+    topPages: list(value.topPages, path + ".topPages", 30, (item, itemPath) => { const row = object(item, itemPath, ["page", "clicks", "impressions"]); return { page: page(row.page, itemPath + ".page"), clicks: metric(row.clicks, itemPath + ".clicks"), impressions: metric(row.impressions, itemPath + ".impressions") }; }),
+    dataAvailableFrom
+  };
+}
 function source<T extends ReportWindow>(input: unknown, path: string, name: "ga4" | "searchConsole", parse: (input: unknown, path: string) => T): SourceResult<T> {
   if (!input || typeof input !== "object" || Array.isArray(input) || Object.getPrototypeOf(input) !== Object.prototype) return fail(path, "expected object");
   const base = input as Record<string, unknown>;
@@ -115,6 +140,7 @@ function source<T extends ReportWindow>(input: unknown, path: string, name: "ga4
       return { state: base.state, report, ...sourceUpdate(value, path, report.range.end) };
     }
     case "empty": { const value = object(input, path, ["state", "metadata"]); return { state: "empty", metadata: metadata(value.metadata, `${path}.metadata`, name) }; }
+    case "not-yet-available": { const value = object(input, path, ["state", "metadata"]); return { state: "not-yet-available", metadata: metadata(value.metadata, path + ".metadata", name) }; }
     case "not-connected": case "permission-expired": case "failed": object(input, path, ["state"]); return { state: base.state };
     default: return fail(`${path}.state`, "unknown state");
   }
@@ -127,14 +153,23 @@ function validatePeriod(result: SourceResult<ReportWindow>, period: AnalyticsPer
   if (days < minimum || days > maximum) fail(`${path}.range`, "range does not match period");
 }
 export function parseSiteAnalyticsSnapshot(input: unknown, scope: AnalyticsScope): SiteAnalyticsSnapshot {
-  const value = object(input, "snapshot", ["projectId", "siteId", "period", "ga4", "searchConsole"]);
+  const value = object(input, "snapshot", ["projectId", "siteId", "period", "ga4", "searchConsole"], ["searchConsoleGenerativeAi", "searchConsoleAiReportUrl", "searchConsoleInsightsUrl"]);
   const projectId = id(value.projectId, "snapshot.projectId"), siteId = id(value.siteId, "snapshot.siteId");
   const period = value.period;
   if (!["7d", "28d", "3m", "12m"].includes(period as string)) fail("snapshot.period", "invalid period");
   if (projectId !== scope.projectId || siteId !== scope.siteId || period !== scope.period) fail("snapshot", "scope mismatch");
   const ga4Result = source(value.ga4, "snapshot.ga4", "ga4", ga4);
   const searchConsoleResult = source(value.searchConsole, "snapshot.searchConsole", "searchConsole", gsc);
+  const searchConsoleGenerativeAi = value.searchConsoleGenerativeAi === undefined ? undefined : source(value.searchConsoleGenerativeAi, "snapshot.searchConsoleGenerativeAi", "searchConsole", generativeAiReport);
   validatePeriod(ga4Result, period as AnalyticsPeriod, "snapshot.ga4");
   validatePeriod(searchConsoleResult, period as AnalyticsPeriod, "snapshot.searchConsole");
-  return { projectId, siteId, period: period as AnalyticsPeriod, ga4: ga4Result, searchConsole: searchConsoleResult };
+  if (searchConsoleGenerativeAi) validatePeriod(searchConsoleGenerativeAi, period as AnalyticsPeriod, "snapshot.searchConsoleGenerativeAi");
+  const searchConsoleAiReportUrl = value.searchConsoleAiReportUrl === undefined ? undefined : searchConsoleReportUrl(value.searchConsoleAiReportUrl, "snapshot.searchConsoleAiReportUrl", "/search-console/performance/search-analytics/ai");
+  const searchConsoleInsightsUrl = value.searchConsoleInsightsUrl === undefined ? undefined : searchConsoleReportUrl(value.searchConsoleInsightsUrl, "snapshot.searchConsoleInsightsUrl", "/search-console/performance/insights");
+  return {
+    projectId, siteId, period: period as AnalyticsPeriod, ga4: ga4Result, searchConsole: searchConsoleResult,
+    ...(searchConsoleGenerativeAi === undefined ? {} : { searchConsoleGenerativeAi }),
+    ...(searchConsoleAiReportUrl === undefined ? {} : { searchConsoleAiReportUrl }),
+    ...(searchConsoleInsightsUrl === undefined ? {} : { searchConsoleInsightsUrl })
+  };
 }
