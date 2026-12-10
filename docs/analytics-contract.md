@@ -27,6 +27,8 @@ interface SiteAnalyticsAdapter {
 
 ## ソースと数値
 
+snapshot はホストの対応状況に応じて、Search Consoleの生成AI実績と、専用レポート・InsightsへのURLを含みます。生成AI実績はクリック、表示回数、CTR、日別推移、上位ページを持ち、平均掲載順位・検索語を含みません。APIの履歴は2026-05-18以降です。それより前だけを含む期間は not-yet-available とその期間metadataを返し、履歴開始日をまたぐ期間は日別の未提供日を null で示します。クエリグループや表示シェアはInsightsのURLからGoogle Search Consoleで確認します。
+
 `ga4` と `searchConsole` は独立した結果です。それぞれ `available`、`delayed`、`empty`、`not-connected`、`permission-expired`、`failed` を返します。`available` / `delayed` は `report`、`lastUpdatedAt`、`dataThrough`、`empty` は `metadata` を持ちます。遅延時にも取得済みの report を表示し、`dataThrough` と最終更新を別々に示します。片方が失敗しても、もう片方の結果は表示します。
 
 GA4 の report は `sessions`、`activeUsers`、`pageViews` の当期・直前期、日別セッション、流入元別セッション、上位ページの表示回数を持ちます。Search Console は `clicks`、`impressions`、`ctr`（0〜1の比率）、`averagePosition`、日別クリック・表示回数、上位ページのクリック・表示回数を持ちます。各比較値は `{ current, previous }` です。**0 は実測値**、`null` はその指標の未取得値で、画面では「—」と表示します。日別系列の欠測 `null` は折れ線を途切れさせます。GA4 と Search Console の日付境界が違うため、日別行の結合や指標の合算はしません。

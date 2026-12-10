@@ -17,13 +17,22 @@ export type SearchConsoleReport = ReportWindow & Readonly<{
   daily: readonly Readonly<{ date: string; clicks: number | null; impressions: number | null }>[];
   topPages: readonly Readonly<{ page: PublicPage; clicks: Metric; impressions: Metric }>[];
 }>;
+export type SearchConsoleGenerativeAiReport = ReportWindow & Readonly<{
+  clicks: Metric; impressions: Metric; ctr: Metric;
+  daily: readonly Readonly<{ date: string; clicks: number | null; impressions: number | null }>[];
+  topPages: readonly Readonly<{ page: PublicPage; clicks: Metric; impressions: Metric }>[];
+  dataAvailableFrom: string;
+}>;
 export type SourceResult<T extends ReportWindow> =
   | Readonly<{ state: "available" | "delayed"; report: T; lastUpdatedAt: string; dataThrough: string }>
-  | Readonly<{ state: "empty"; metadata: SourceMetadata }>
+  | Readonly<{ state: "empty" | "not-yet-available"; metadata: SourceMetadata }>
   | Readonly<{ state: "not-connected" | "permission-expired" | "failed" }>;
 export type SiteAnalyticsSnapshot = AnalyticsScope & Readonly<{
   ga4: SourceResult<Ga4Report>;
   searchConsole: SourceResult<SearchConsoleReport>;
+  searchConsoleGenerativeAi?: SourceResult<SearchConsoleGenerativeAiReport>;
+  searchConsoleAiReportUrl?: string;
+  searchConsoleInsightsUrl?: string;
 }>;
 
 /** 認証済みホストが実装する読取専用の契約。projectId と siteId の組を現在の利用者に対して認可すること。 */

@@ -39,6 +39,35 @@ test("UI keeps sources separate, shows zero, missing values and local metadata",
     assert.equal(calls.at(-1).scope.period, "7d"); assert.equal(option.getAttribute("aria-pressed"), "true");
   } finally { await app.cleanup(); }
 });
+test("UI links to property-specific Search Console AI reports and keeps query data in Google", async () => {
+  const property = "https://www.example.test/";
+  const aiUrl = "https://search.google.com/search-console/performance/search-analytics/ai?resource_id=" + encodeURIComponent(property);
+  const insightsUrl = "https://search.google.com/search-console/performance/insights?resource_id=" + encodeURIComponent(property);
+  const adapter = { loadAnalytics: async (scope) => {
+    const window = meta("America/Los_Angeles", scope.period);
+    return { ...snapshot(scope), searchConsoleGenerativeAi: { state: "available", lastUpdatedAt: window.lastUpdatedAt, dataThrough: window.range.end, report: { range: window.range, previousRange: window.previousRange, clicks: metric(6, 2), impressions: metric(60, 20), ctr: metric(0.1, 0.1), daily: [{ date: window.range.start, clicks: 6, impressions: 60 }], topPages: [{ page: { path: "/guide" }, clicks: metric(6, 2), impressions: metric(60, 20) }], dataAvailableFrom: "2026-05-18" } }, searchConsoleAiReportUrl: aiUrl, searchConsoleInsightsUrl: insightsUrl };
+  } };
+  const app = await setup(adapter);
+  try {
+    const links = [...app.container.querySelectorAll(".an-ai-report a")];
+    assert.equal(links.length, 2);
+    assert.deepEqual(links.map((link) => link.href), [aiUrl, insightsUrl]);
+    assert.ok(links.every((link) => link.target === "_blank" && link.rel === "noopener noreferrer"));
+    assert.match(app.container.querySelector(".an-ai-report").textContent, /AIクエリグループ・表示シェア/);
+    assert.match(app.container.querySelector(".an-ai-report").textContent, /検索語はNIHO Webへ返しません/);
+    const ai = app.container.querySelector('[aria-label="Search Console 生成AI"]');
+    assert.ok(ai); assert.match(ai.textContent, /表示回数60/); assert.match(ai.textContent, /CTR10%/); assert.match(ai.textContent, /2026-05-18以降/); assert.match(ai.textContent, /\/guide/);
+  } finally { await app.cleanup(); }
+});
+test("UI explains that an empty AI response can mean no impressions or an unavailable report", async () => {
+  const adapter = { loadAnalytics: async (scope) => ({ ...snapshot(scope), searchConsoleGenerativeAi: { state: "empty", metadata: meta("America/Los_Angeles", scope.period) } }) };
+  const app = await setup(adapter);
+  try {
+    const ai = app.container.querySelector('[aria-label="Search Console 生成AI"]');
+    assert.match(ai.textContent, /実績がない場合と、このプロパティで専用レポートが未提供の場合があります/);
+    assert.match(ai.textContent, /2026-05-18以降が対象/);
+  } finally { await app.cleanup(); }
+});
 test("bad scope response is hidden and retry loads a valid response", async () => {
   let calls = 0; const adapter = { loadAnalytics: async (scope) => ++calls === 1 ? { ...snapshot(scope), siteId: "wrong_site" } : snapshot(scope) };
   const app = await setup(adapter);

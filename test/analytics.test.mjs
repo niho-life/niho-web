@@ -18,6 +18,48 @@ test("parser accepts independent source reports and keeps zero distinct from nul
   assert.equal(parsed.ga4.report.range.timezone, "Asia/Tokyo");
   assert.equal(parsed.searchConsole.report.range.timezone, "America/Los_Angeles");
 });
+test("parser validates Search Console generative AI metrics and API history boundaries", () => {
+  const input = fixture(), window = meta("America/Los_Angeles");
+  input.searchConsoleGenerativeAi = {
+    state: "available", lastUpdatedAt: window.lastUpdatedAt, dataThrough: window.range.end,
+    report: { range: window.range, previousRange: window.previousRange, clicks: comparison(4, null), impressions: comparison(40, null), ctr: comparison(0.1, null), daily: [{ date: window.range.start, clicks: 4, impressions: 40 }], topPages: [{ page: { path: "/guide" }, clicks: comparison(4, null), impressions: comparison(40, null) }], dataAvailableFrom: "2026-05-18" }
+  };
+  const parsed = parseSiteAnalyticsSnapshot(input, scope);
+  assert.deepEqual(parsed.searchConsoleGenerativeAi.report.clicks, { current: 4, previous: null });
+  assert.equal(parsed.searchConsoleGenerativeAi.report.dataAvailableFrom, "2026-05-18");
+  input.searchConsoleGenerativeAi.report.dataAvailableFrom = "2026-10-21";
+  assert.throws(() => parseSiteAnalyticsSnapshot(input, scope), AnalyticsValidationError);
+
+  const beforeHistory = {
+    ...scope,
+    ga4: { state: "not-connected" }, searchConsole: { state: "not-connected" },
+    searchConsoleGenerativeAi: { state: "not-yet-available", metadata: {
+      range: { start: "2026-05-11", end: "2026-05-17", timezone: "America/Los_Angeles" },
+      previousRange: { start: "2026-05-04", end: "2026-05-10", timezone: "America/Los_Angeles" },
+      lastUpdatedAt: "2026-12-10T08:00:00+09:00", dataThrough: "2026-05-17"
+    } }
+  };
+  assert.equal(parseSiteAnalyticsSnapshot(beforeHistory, scope).searchConsoleGenerativeAi.state, "not-yet-available");
+});
+test("snapshot accepts only property-scoped Search Console AI report links", () => {
+  const property = "https://www.example.test/";
+  const aiUrl = "https://search.google.com/search-console/performance/search-analytics/ai?resource_id=" + encodeURIComponent(property);
+  const insightsUrl = "https://search.google.com/search-console/performance/insights?resource_id=" + encodeURIComponent(property);
+  const input = fixture();
+  input.searchConsoleAiReportUrl = aiUrl;
+  input.searchConsoleInsightsUrl = insightsUrl;
+  const parsed = parseSiteAnalyticsSnapshot(input, scope);
+  assert.equal(parsed.searchConsoleAiReportUrl, aiUrl);
+  assert.equal(parsed.searchConsoleInsightsUrl, insightsUrl);
+  const invalidUrls = [
+    "https://evil.example/search-console/performance/search-analytics/ai?resource_id=" + encodeURIComponent(property),
+    aiUrl.replace("/search-analytics/ai", "/search-analytics"),
+    "https://search.google.com/search-console/performance/search-analytics/ai?resource_id=" + encodeURIComponent("https://www.example.test/blog/"),
+    aiUrl + "&resource_id=" + encodeURIComponent(property)
+  ];
+  for (const url of invalidUrls) assert.throws(() => parseSiteAnalyticsSnapshot({ ...fixture(), searchConsoleAiReportUrl: url }, scope), AnalyticsValidationError);
+});
+
 test("GA4 accepts UTC while Search Console keeps its Pacific date boundary", () => {
   const input = fixture();
   input.ga4.report.range.timezone = "UTC";
