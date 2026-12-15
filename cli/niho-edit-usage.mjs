@@ -32,6 +32,7 @@ niho-edit --studio --origin <studio-origin> --site <site-id> publish-preview [--
 niho-edit --studio --origin <studio-origin> --site <site-id> pull [dir]
 niho-edit --studio --origin <studio-origin> --site <site-id> check [dir] [--all] [--html <out-dir>]
 niho-edit --studio --origin <studio-origin> --site <site-id> push [dir]
+niho-edit --studio --origin <studio-origin> --site <site-id> import-html <input-dir> --out <pulled-dir> [--locale <locale>]
 niho-edit --studio --origin <studio-origin> --site <site-id> site-history
 niho-edit --studio --origin <studio-origin> --site <site-id> rollback <release-id>
 niho-edit --studio --origin <studio-origin> --site <site-id> publish --migration-all
@@ -163,6 +164,7 @@ export const NIHO_EDIT_COMMAND_NOTES = Object.freeze({
   changes: "publish が公開する未公開の変更の一覧と、その版。",
   restore: "選んだ版を下書きに戻すだけで、公開しない。公開は publish。",
   "page-change": "ページの作成・URL・公開範囲の変更を下書きに保存する。公開は publish。",
+  "import-html": "HTML・CSS・JavaScript の案を pull 済みディレクトリの新規ページと共通スタイルへ変換する。既存ページは上書きせず、確認後に push で下書きへ登録する。",
   "site-redirects-save": "転送の一覧を下書きに保存する。公開は publish。",
   styles: "共通スタイルの下書きを読み書きする。公開は publish。"
 });
