@@ -2,10 +2,10 @@ import { COMPONENT_LIMITS, instancesOf, instantiate, ownElements } from "./compo
 import { fitsPropField, parseComponentLibrary } from "./components.js";
 import { parsePageDocument } from "./document.js";
 import type { EditorLock } from "./editor-types.js";
-import { copyId, nodeAt, siblingsAt, walkNodes, type NodePath } from "./node-tree.js";
+import { copyId, nodeAt, remapWhenTargets, siblingsAt, walkNodes, type NodePath } from "./node-tree.js";
 import { resolvePageStyles, type SiteStyles } from "./site-styles.js";
 import type {
-  BlockContracts, ComponentDefinition, ComponentKind, ComponentLibrary, ComponentNode, ComponentPropDefinition, ElementNode, NodeStyle, PageDocument, PageNode, StyleDeclarations, StyleProperty
+  BlockContracts, ComponentDefinition, ComponentKind, ComponentLibrary, ComponentPropDefinition, NodeStyle, PageDocument, PageNode, StyleDeclarations, StyleProperty
 } from "./types.js";
 
 // 部品の編集操作。すべて検証済みの新しいライブラリ・文書を返す。ページでの使用状況の確認は呼び出し側が行う。
@@ -161,22 +161,29 @@ export function detachInstance(document: PageDocument, path: NodePath, library: 
   if (node.type !== "instance") throw new Error("配置したコンポーネントを選択してください。");
   const definition = library.components.find((component) => component.id === node.component);
   if (!definition) throw new Error("コンポーネントが見つかりません。");
-  const root = instantiate(node, definition), used = new Set(walkNodes(draft).flatMap(({ node }) => node.type === "text" ? [] : [node.id]));
-  const inline = (current: ElementNode | ComponentNode): void => {
+  const used = new Set(walkNodes(draft).flatMap(({ node }) => node.type === "text" ? [] : [node.id])), ids = new Map<string, string>();
+  const rename = (current: PageNode): void => {
+    if (current.type === "text") return;
+    const previous = current.id;
+    if (used.has(current.id)) current.id = copyId(current.id, used); else used.add(current.id);
+    ids.set(previous, current.id);
+    if (current.type === "element") current.children.forEach(rename);
+  };
+  // 部品の定義の when は部品の中を指すので、切り離した後の ID へ付け替える。インスタンスの上書きはページのノードを指すので重ねた後も触らない。
+  const root = instantiate(node, definition, (local) => {
+    ids.set(local.id, node.id);
+    local.children.forEach(rename);
+    local.id = node.id;
+    remapWhenTargets([local], (id) => ids.get(id) ?? id);
+  });
+  const inline = (current: PageNode): void => {
+    if (current.type === "text" || current.type === "instance") return;
     for (const declarations of nodeDeclarations(current)) for (const [property, value] of Object.entries(declarations)) {
       if (typeof value === "object" && "token" in value && !Object.hasOwn(draft.tokens, value.token) && Object.hasOwn(library.tokens, value.token)) declarations[property as StyleProperty] = library.tokens[value.token]!.value;
     }
-  };
-  const rename = (current: PageNode): void => {
-    if (current.type === "text") return;
-    if (used.has(current.id)) current.id = copyId(current.id, used); else used.add(current.id);
-    if (current.type === "instance") return;
-    inline(current);
-    if (current.type === "element") current.children.forEach(rename);
+    if (current.type === "element") current.children.forEach(inline);
   };
   inline(root);
-  root.children.forEach(rename);
-  root.id = node.id;
   siblingsAt(draft, path)[path.at(-1)!] = root;
   return parsePageDocument(draft, blocks, { components: library });
 }

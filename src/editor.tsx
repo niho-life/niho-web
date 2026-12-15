@@ -1455,6 +1455,10 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     const result = applyGroupChange({ ...change.operation, allowLayoutChange: true });
     if (typeof result === "string") setNotice(result);
   }
+  /** コピー元の文書の鍵。同じ文書への貼り付けだけ、断片の外を指す when を残す。 */
+  function clipboardSource(source: PageDocument): string {
+    return masterId ? `component:${masterId}` : `page:${source.pageId}:${source.locale}`;
+  }
   function selectedClipboardFragment(): { clipboard: EditorNodeClipboard } | string | false {
     const selected = new Set(selectedNodeIds.length ? selectedNodeIds : selectedId ? [selectedId] : []);
     if (!selected.size) return false;
@@ -1474,7 +1478,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
       return "データ連動値を含む要素はコピーできません。";
     }
     const nodes = roots.map(({ node: root }) => root);
-    return { clipboard: createEditorNodeClipboard(source.siteId, nodes) };
+    return { clipboard: createEditorNodeClipboard(source.siteId, nodes, clipboardSource(source)) };
   }
   async function writeSystemClipboard(clipboard: EditorNodeClipboard): Promise<boolean> {
     const systemClipboard = workspace.current?.ownerDocument.defaultView?.navigator.clipboard;
@@ -1599,7 +1603,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
         parentId = parent?.id ?? null;
         index = Math.max(...selectedEntries.map(({ path }) => path.at(-1)!)) + 1;
       }
-      const nodes = normalizeNodeFragment(clipboard.nodes, source);
+      const nodes = normalizeNodeFragment(clipboard.nodes, source, { sameDocument: clipboard.source === clipboardSource(source) });
       const problem = apply({ type: "addMany", parentId, nodes, index });
       if (problem) { setNotice(`貼り付けできませんでした。${problem}`); return; }
       const ids = nodes.flatMap((item) => item.type === "text" ? [] : [item.id]);

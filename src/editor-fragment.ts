@@ -1,15 +1,17 @@
-import { copyId, walkNodes } from "./node-tree.js";
+import { copyId, remapWhenTargets, walkNodes } from "./node-tree.js";
 import { remapCarouselBinding } from "./carousel.js";
 import type { AssetReference, PageDocument, PageNode } from "./types.js";
 
 export const EDITOR_NODE_CLIPBOARD_TYPE = "application/x-niho-web-nodes+json";
 const EDITOR_NODE_CLIPBOARD_VERSION = 1;
 export const EDITOR_NODE_CLIPBOARD_MAX_LENGTH = 5_000_000;
-const clipboardKeys = ["version", "siteId", "nodes", "tokenNames", "textStyleNames", "assets"];
+const clipboardKeys = ["version", "siteId", "source", "nodes", "tokenNames", "textStyleNames", "assets"];
 
 export type EditorNodeClipboard = {
   version: 1;
   siteId: string;
+  /** コピー元の文書を表す鍵（ページと言語、または部品）。同じ文書への貼り付けかどうかの判定だけに使う。 */
+  source?: string;
   nodes: readonly PageNode[];
   tokenNames: readonly string[];
   textStyleNames: readonly string[];
@@ -65,12 +67,13 @@ function assetReferences(nodes: readonly PageNode[]): AssetReference[] {
   });
 }
 
-export function createEditorNodeClipboard(siteId: string, nodes: readonly PageNode[]): EditorNodeClipboard {
+export function createEditorNodeClipboard(siteId: string, nodes: readonly PageNode[], source?: string): EditorNodeClipboard {
   if (!siteId || !nodes.length || nodes.some((node) => node.type === "text")) throw new Error("コピーする要素がありません。");
   const subtrees = structuredClone(nodes);
   return {
     version: EDITOR_NODE_CLIPBOARD_VERSION,
     siteId,
+    ...(source ? { source } : {}),
     nodes: subtrees,
     tokenNames: tokenNames(subtrees),
     textStyleNames: textStyleNames(subtrees),
@@ -82,7 +85,7 @@ export function createEditorNodeClipboard(siteId: string, nodes: readonly PageNo
 export function parseEditorNodeClipboard(value: unknown): EditorNodeClipboard {
   const validIdentifier = (entry: unknown): entry is string => typeof entry === "string" && /^[A-Za-z][A-Za-z0-9_-]{0,79}$/u.test(entry);
   if (!object(value) || value.version !== EDITOR_NODE_CLIPBOARD_VERSION || !validIdentifier(value.siteId) ||
-      Object.keys(value).some((key) => !clipboardKeys.includes(key)) ||
+      Object.keys(value).some((key) => !clipboardKeys.includes(key)) || value.source !== undefined && (typeof value.source !== "string" || !value.source || value.source.length > 400) ||
       !Array.isArray(value.nodes) || !value.nodes.length || !Array.isArray(value.tokenNames) || !value.tokenNames.every((entry) => typeof entry === "string") ||
       !Array.isArray(value.textStyleNames) || !value.textStyleNames.every((entry) => typeof entry === "string") || !Array.isArray(value.assets) ||
       !value.assets.every((entry) => object(entry) && Object.keys(entry).length === 2 && validIdentifier(entry.provider) &&
@@ -103,7 +106,7 @@ export function parseEditorNodeClipboard(value: unknown): EditorNodeClipboard {
   value.nodes.forEach((node) => assertNode(node, 0));
   const validStyleName = (entry: unknown): entry is string => typeof entry === "string" && /^([a-z][A-Za-z0-9-]{0,79})$/u.test(entry);
   if (!value.tokenNames.every(validStyleName) || !value.textStyleNames.every(validStyleName)) throw new Error("コピー内容の参照名が正しくありません。");
-  const parsed = createEditorNodeClipboard(value.siteId, value.nodes as PageNode[]);
+  const parsed = createEditorNodeClipboard(value.siteId, value.nodes as PageNode[], value.source as string | undefined);
   const sameStrings = (left: readonly string[], right: readonly string[]) => {
     const a = [...left].sort(), b = [...right].sort();
     return a.length === b.length && a.every((entry, index) => entry === b[index]);
@@ -119,10 +122,12 @@ export function parseEditorNodeClipboard(value: unknown): EditorNodeClipboard {
 
 /**
  * 複製・貼り付け・外部クライアントが共有する、ID と内部 HTML 参照の純粋な付け替え。
- * 外部 fragment への参照（fragment 外の href 等）は元のまま残す。
+ * 外部 fragment への参照（fragment 外の href 等）は元のまま残す。ただし fragment 外を指す when は、
+ * 同じ文書（sameDocument）で参照先が残っているときだけ残し、それ以外は外す（別の文書の同じ ID の要素に結び付けない）。
  */
-export function normalizeNodeFragment(source: readonly PageNode[], destination: PageDocument): PageNode[] {
-  const copies = structuredClone(source) as PageNode[], usedNodeIds = new Set(walkNodes(destination).flatMap(({ node }) => node.type === "text" ? [] : [node.id]));
+export function normalizeNodeFragment(source: readonly PageNode[], destination: PageDocument, options: { sameDocument?: boolean } = {}): PageNode[] {
+  const destinationIds = new Set(walkNodes(destination).flatMap(({ node }) => node.type === "text" ? [] : [node.id]));
+  const copies = structuredClone(source) as PageNode[], usedNodeIds = new Set(destinationIds);
   const usedHtmlIds = new Set(walkNodes(destination).flatMap(({ node }) => node.type === "element" && typeof node.attrs?.id === "string" ? [node.attrs.id] : []));
   const remap = new Map<string, string>(), nodeIds = new Map<string, string>();
   const rename = (node: PageNode): void => {
@@ -143,7 +148,6 @@ export function normalizeNodeFragment(source: readonly PageNode[], destination: 
   copies.forEach(rename);
   const updateReferences = (node: PageNode): void => {
     if (node.type === "text") return;
-    if (node.style?.when) node.style.when = node.style.when.map((entry) => nodeIds.has(entry.node) ? { ...entry, node: nodeIds.get(entry.node)! } : entry);
     if (node.type !== "element") return;
     if (node.itemList) node.itemList.fields = node.itemList.fields.map((field) => field.binding && nodeIds.has(field.binding) ? { ...field, binding: nodeIds.get(field.binding)! } : field);
     if (node.interaction?.type === "carousel") node.interaction.binding = remapCarouselBinding(node.interaction.binding, (id) => nodeIds.get(id) ?? id);
@@ -158,5 +162,6 @@ export function normalizeNodeFragment(source: readonly PageNode[], destination: 
     node.children.forEach(updateReferences);
   };
   copies.forEach(updateReferences);
+  remapWhenTargets(copies, (id) => nodeIds.get(id) ?? (options.sameDocument && destinationIds.has(id) ? id : undefined));
   return copies;
 }
