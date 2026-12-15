@@ -181,14 +181,16 @@ export function canvasTokenStyleValues(tokens: Record<string, DesignToken>, view
   if (viewportHeight) for (const [name, value] of Object.entries(result)) result[name] = resolveViewportHeightUnits(value, viewportHeight);
   return result;
 }
+const contains = (shorthand: string, longhand: string, seen = new Set<string>()): boolean => {
+  if (seen.has(shorthand)) return false;
+  seen.add(shorthand);
+  return (cssShorthandLonghands[shorthand as keyof typeof cssShorthandLonghands] ?? []).some((child) => child === longhand || contains(child, longhand, seen));
+};
+/** background-image を替える宣言（backgroundImage と、それを含むショートハンド）。 */
+const backgroundImageSetters = new Set<string>(["backgroundImage", ...Object.keys(cssShorthandLonghands).filter((shorthand) => contains(shorthand, "backgroundImage"))]);
 /** @internal Keep normalization verification in the same shorthand order as the renderer. */
 export function styleDeclarationOrder(values: StyleDeclarations): (StyleProperty | "backgroundImage")[] {
   const properties = (Object.keys(values) as (StyleProperty | "backgroundImage")[]).sort();
-  const contains = (shorthand: string, longhand: string, seen = new Set<string>()): boolean => {
-    if (seen.has(shorthand)) return false;
-    seen.add(shorthand);
-    return (cssShorthandLonghands[shorthand as keyof typeof cssShorthandLonghands] ?? []).some((child) => child === longhand || contains(child, longhand, seen));
-  };
   const remaining = new Set(properties), ordered: (StyleProperty | "backgroundImage")[] = [];
   while (remaining.size) {
     const next = [...remaining].sort().find((candidate) => ![...remaining].some((other) => other !== candidate && contains(other, candidate)))!;
@@ -231,7 +233,7 @@ function backgroundImageCss(reference: StyleDeclarations["backgroundImage"], ass
 }
 /**
  * その段の規則の背景画像に版があれば、より広い画面の段で版を選び直す宣言（[段の最小の幅, 宣言]）。
- * 次に背景画像を替える段（until）からは出さないので、規則の並び順によらず作者の指定が勝つ。
+ * 次に背景画像を替える段（until。background のショートハンドを含む）からは出さないので、規則の並び順によらず作者の指定が勝つ。
  */
 function backgroundBands(values: StyleDeclarations | undefined, assets: ResolvedAssetMap, minWidth: number, until: number): [number, string][] {
   const reference = values?.backgroundImage;
@@ -522,7 +524,8 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
         const target = isolatedBackground ? `${selector}::before` : selector;
         const tiers = [{ minWidth: 0, values: node.style?.base }, ...(node.style?.responsive ?? []).map(({ minWidth, declarations }) => ({ minWidth, values: declarations }))];
         tiers.forEach(({ minWidth, values }, index) => {
-          const until = tiers.slice(index + 1).find((next) => next.values?.backgroundImage !== undefined)?.minWidth ?? Infinity;
+          // background:none のようなショートハンドも背景画像を替えるので、その段から版を出さない。
+          const until = tiers.slice(index + 1).find((next) => Object.keys(next.values ?? {}).some((property) => backgroundImageSetters.has(property)))?.minWidth ?? Infinity;
           for (const [bandMin, body] of backgroundBands(values, assets, minWidth, until)) pushWidth(bandMin, target, body);
         });
       }

@@ -9,6 +9,7 @@ import { editDocument } from "../dist/editor-model.js";
 import { isStyleProperty } from "../dist/style-values.js";
 import { canvasNodeStyleValues, canvasTokenStyleValues, cssForDocument } from "../dist/css.js";
 import { renderPageToHtml } from "@niho/web/server";
+import { parseComponentLibrary, parseSiteStyles } from "@niho/web/core";
 
 const fixture = JSON.parse(readFileSync(new URL("../examples/page.json", import.meta.url), "utf8"));
 const documentWith = (declarations) => {
@@ -81,7 +82,7 @@ test("token expansion is bounded for repeated references and cycles", () => {
 test("lexical safety rejects separators, URL-producing functions, bad variables and numeric limits", () => {
   const unsafe = ["red;color:blue", "red{color:blue", "red}", "10px!important", "x\\79", "<style", "line\nbreak",
     "url(/x)", "src(x)", "image(foo)", "image-set(url(x) 1x)", "element(#x)", "paint(foo)", "attr(data-x)",
-    "var(--missing)", "var(--fluid, 1rem)", "10001px", "3601s"];
+    "var(--missing)", "var(--fluid, 1rem)", "10001px", "3601s", "1e5px", "1E5px", "-1e5px", ".5e5px", "1e+5px", "1e4s"];
   for (const value of unsafe) assert.throws(() => parsePageDocument(documentWith({ width: value })), DocumentValidationError, value);
   const long = "x".repeat(1025);
   assert.throws(() => parsePageDocument(documentWith({ width: long })), DocumentValidationError);
@@ -137,4 +138,54 @@ test("every centralized Studio and CLI persistence boundary invokes strict style
   assert.match(routes, /createManagedProject[\s\S]*storePageSource/u, "Project creation");
   assert.match(routes, /change\.action === "create"[\s\S]*storePageSource/u, "page creation");
   assert.match(source("studio/managed-site-import.ts"), /storePageSource/u, "migration import");
+});
+
+test("exponent numbers keep their unit limits while ordinary units still pass", () => {
+  for (const value of ["1e3px", "1e-2px", "2em", "1e2rem"]) assert.doesNotThrow(() => persistable(documentWith({ width: value })), value);
+});
+
+test("comment markers outside quotes are rejected so they cannot hide the following CSS", () => {
+  // token の値 red /* は、公開 CSS の以降の規則（幅別の非表示など）をコメントにしてしまう。
+  const token = structuredClone(fixture);
+  token.tokens.broken = { type: "color", value: "red /*" };
+  token.body[0].style.base.color = { token: "broken" };
+  token.body[0].style.hidden = [{ minWidth: 0, maxWidth: 767 }];
+  assert.throws(() => parsePageDocument(token), /CSS comments are not allowed/u);
+  assert.throws(() => parseSiteStyles({ tokens: { broken: { type: "color", value: "red /*" } } }), /CSS comments are not allowed/u);
+  for (const value of ["red /*", "red */", "1px/**/", "linear-gradient(red, blue) /* x */"]) {
+    assert.throws(() => parsePageDocument(documentWith({ color: value })), /CSS comments are not allowed/u, value);
+  }
+  assert.doesNotThrow(() => persistable(documentWith({ fontFamily: '"A /* B */", serif', gridColumn: "1 / 3", aspectRatio: "16 / 9" })));
+});
+
+test("instance styles accept component library tokens at every persistence boundary", () => {
+  const components = parseComponentLibrary({ schemaVersion: 1, siteId: fixture.siteId, revision: 1, tokens: { accent: { type: "color", value: "#123456" } },
+    components: [{ id: "part", name: "Part", kind: "part", version: 1, root: { type: "element", id: "root", tag: "div", children: [] } }] });
+  const page = structuredClone(fixture);
+  page.body.push({ type: "instance", id: "accented", component: "part", style: { base: { color: { token: "accent" }, borderColor: "var(--accent)" } } });
+  const document = parsePageDocument(page, {}, { components });
+  assert.doesNotThrow(() => assertPersistableStyles({ document, componentLibrary: components }));
+  assert.doesNotThrow(() => assertPersistableStyles({ document, siteStyles: {}, componentLibrary: components }));
+  // 部品ライブラリの token は、インスタンス以外のノードからは参照できないまま。
+  const element = structuredClone(page);
+  element.body[0].style.base.color = { token: "accent" };
+  assert.throws(() => parsePageDocument(element, {}, { components }), /unknown token/u);
+});
+
+test("a background shorthand in a wider tier stops the earlier image's wider versions", () => {
+  const variants = [480, 960, 1280, 1920, 2560, 3840].map((width) => ({ width, src: `/hero-${width}.webp` }));
+  const assets = { "uploads:hero": { src: "/hero.webp", variants } };
+  const page = structuredClone(fixture);
+  page.body[0].style = { base: { backgroundImage: { asset: { provider: "uploads", id: "hero" } } },
+    responsive: [{ minWidth: 768, declarations: { background: "none" } }] };
+  const css = generatePageCss(persistable(page), {}, assets);
+  assert.ok(css.includes("@media (min-width:481px)"), css);
+  for (const minWidth of [841, 1281]) {
+    const rule = css.match(new RegExp(`@media \\(min-width:${minWidth}px\\)\\{[^@]*`, "u"))?.[0] ?? "";
+    assert.ok(!rule.includes("image-set"), `${minWidth}: ${rule}`);
+  }
+  // backgroundImage で替える段も従来どおり止まる。
+  page.body[0].style.responsive[0].declarations = { backgroundImage: "none" };
+  const longhand = generatePageCss(persistable(page), {}, assets);
+  assert.ok(!/@media \(min-width:(?:841|1281)px\)\{[^@]*image-set/u.test(longhand), longhand);
 });

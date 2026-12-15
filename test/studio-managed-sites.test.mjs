@@ -803,6 +803,45 @@ testWithD1("managed site styles persist per site, publish with the site, and blo
   assert.deepEqual(afterPublish.draft.styles.tokens.brand, token);
 });
 
+testWithD1("managed site token delete and rename count var(--name) references in pages and site text styles", async (t) => {
+  const h = await fixture(t);
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Token variables", slug: "token-variables", locale: "ja" }), 201);
+  const stylesPath = `/api/edit/v1/sites/${site.siteId}/operations/site.styles`;
+  const editorPath = `/api/projects/${site.projectId}/sites/${site.siteId}/editor/home`;
+  const readStyles = async () => body(await h.send(MANAGEMENT_ORIGIN, "GET", `${stylesPath}.read`), 200);
+  const edit = async (expectedVersion, edits) => body(await h.send(MANAGEMENT_ORIGIN, "PUT", `${stylesPath}.edit`, { expectedVersion, edits }), 200);
+  const saved = await edit((await readStyles()).draft.version, [
+    { type: "set", styleKind: "token", name: "brand", value: { type: "color", value: "#0055aa" } },
+    { type: "set", styleKind: "token", name: "gap", value: { type: "length", value: "0.1em" } },
+    { type: "set", styleKind: "token", name: "unused", value: { type: "color", value: "#112233" } },
+    { type: "set", styleKind: "textStyle", name: "lead", value: { base: { fontSize: 20, letterSpacing: "var(--gap)" } } }
+  ]);
+  assert.equal(saved.status, "saved");
+  const page = await body(await h.send(MANAGEMENT_ORIGIN, "GET", editorPath), 200);
+  page.document.body[0].style = { ...(page.document.body[0].style ?? {}), base: { ...(page.document.body[0].style?.base ?? {}), color: "var(--brand)" } };
+  page.document.body.push({ type: "element", id: "literal-example", tag: "p", children: [{ type: "text", text: "var(--unused)" }] });
+  await body(await h.send(MANAGEMENT_ORIGIN, "PUT", `${editorPath}/draft`, { expectedVersion: page.version, document: page.document }), 200);
+
+  // ページの値の中の var(--brand) も参照なので、削除も改名もしない（しないとページが unknown token で開けなくなる）。
+  for (const change of [{ type: "delete", styleKind: "token", name: "brand" }, { type: "rename", styleKind: "token", from: "brand", to: "primary" }]) {
+    const refused = await edit(saved.version, [change]);
+    assert.equal(refused.status, "referenced", change.type);
+    assert.deepEqual(refused.usages.map(({ kind, path }) => ({ kind, path })), [{ kind: "page", path: "/" }], change.type);
+  }
+  const usedByStyle = await edit(saved.version, [{ type: "delete", styleKind: "token", name: "gap" }]);
+  assert.equal(usedByStyle.status, "referenced");
+  assert.deepEqual(usedByStyle.usages.map(({ kind, path }) => ({ kind, path })), [{ kind: "siteStyle", path: "textStyles.lead" }]);
+  assert.equal((await readStyles()).draft.version, saved.version, "refused edits do not write a snapshot");
+  assert.equal((await body(await h.send(MANAGEMENT_ORIGIN, "GET", editorPath), 200)).document.body[0].style.base.color, "var(--brand)");
+
+  const renamed = await edit(saved.version, [{ type: "rename", styleKind: "token", from: "gap", to: "spacing" }]);
+  assert.equal(renamed.status, "saved");
+  assert.deepEqual(renamed.styles.textStyles.lead.base, { fontSize: 20, letterSpacing: "var(--spacing)" });
+  const deleted = await edit(renamed.version, [{ type: "delete", styleKind: "token", name: "unused" }]);
+  assert.equal(deleted.status, "saved", "literal page text is not a CSS token reference");
+  assert.equal((await body(await h.send(MANAGEMENT_ORIGIN, "GET", editorPath), 200)).document.body.at(-1).children[0].text, "var(--unused)");
+});
+
 testWithD1("managed keyframe rename rewrites draft references, keeps page overrides, and reports every deletion usage", async (t) => {
   const h = await fixture(t);
   const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Shared motion", slug: "shared-motion", locale: "ja" }), 201);
