@@ -1,7 +1,7 @@
 import { parsePageDocument } from "./document.js";
 import { walkNodes, type NodePath } from "./node-tree.js";
 import { carouselPreset, loopBoxPreset, togglePreset, videoWithButtonPreset } from "./interaction-presets.js";
-import { stateNames, stateProperties } from "./style-values.js";
+import { motionStateProperties, stateNames } from "./style-values.js";
 import { uiColor } from "./ui-tokens.js";
 import type { SiteStyles } from "./site-styles.js";
 import type {
@@ -79,7 +79,7 @@ export function assertMotionStylePatch(value: unknown): asserts value is MotionS
   if (source.base !== undefined) closed(source.base, motionBaseProperties, "モーションプリセットのbaseに未対応の見た目があります。");
   if (source.states !== undefined) {
     const entries = closed(source.states, stateNames, "モーションプリセットの状態が正しくありません。");
-    for (const declarations of Object.values(entries)) closed(declarations, stateProperties, "モーションプリセットの状態に未対応の見た目があります。");
+    for (const declarations of Object.values(entries)) closed(declarations, motionStateProperties, "モーションプリセットの状態に未対応の見た目があります。");
   }
   if (source.appear !== undefined) closed(source.appear, appearFields, "モーションプリセットの登場設定が正しくありません。");
   const hasBase = source.base !== undefined && Object.keys(source.base as Record<string, unknown>).length > 0;

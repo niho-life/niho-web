@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { publicNodeSelector } from "./public-selector.mjs";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { DocumentValidationError, generatePageCss, pageScopeKey, parsePageDocument } from "@niho/web/core";
+import { assertPersistableStyles, DocumentValidationError, generatePageCss, pageScopeKey, parsePageDocument } from "@niho/web/core";
 import { renderPageToHtml } from "@niho/web/server";
 
 const fixture = JSON.parse(readFileSync(new URL("../examples/page.json", import.meta.url), "utf8"));
 const doc = () => structuredClone(fixture);
-const reject = (input) => assert.throws(() => parsePageDocument(input), DocumentValidationError);
+const reject = (input) => assert.throws(() => assertPersistableStyles(parsePageDocument(input)), DocumentValidationError);
 const withStyles = () => {
   const input = doc();
   input.tokens.brand = { type: "color", value: "#195640", label: "メイン" };
@@ -76,12 +76,12 @@ test("text styles validate names, properties, tokens and responsive rules", () =
   assert.equal(parsePageDocument(component, { Notice: { props: {} } }).body.at(-1).style.textStyle, "body");
 });
 
-test("new text appearance properties accept only their closed values", () => {
+test("text appearance properties accept CSS grammar and reject incompatible tokens", () => {
   const input = doc();
   input.body[0].style.base = { ...input.body[0].style.base, fontStyle: "italic", textDecorationLine: "line-through" };
   const css = generatePageCss(input);
   for (const part of ["font-style:italic;", "text-decoration-line:line-through;"]) assert.ok(css.includes(part), part);
-  for (const [property, value] of [["fontStyle", "oblique"], ["textDecorationLine", "underline overline"], ["fontStyle", { token: "space" }], ["textDecorationLine", "none;color:red"]]) {
+  for (const [property, value] of [["fontStyle", "invalid"], ["textDecorationLine", "none underline"], ["fontStyle", { token: "space" }], ["textDecorationLine", "none;color:red"]]) {
     const copy = doc(); copy.body[0].style.base[property] = value; reject(copy);
   }
 });
@@ -92,7 +92,7 @@ test("native layout additions serialize as a closed style vocabulary", () => {
     borderTopColor: "#112233", borderRightColor: "transparent", borderBottomColor: "#010203", borderLeftColor: "#abcdef", overflowWrap: "anywhere", wordBreak: "break-word" };
   const css = generatePageCss(input);
   for (const part of ["align-content:space-between;", "border-top-style:solid;", "border-right-style:dashed;", "border-bottom-style:dotted;", "border-left-style:double;", "border-top-color:#112233;", "overflow-wrap:anywhere;", "word-break:break-word;"]) assert.ok(css.includes(part), part);
-  for (const [property, value] of [["alignContent", "baseline"], ["borderTopStyle", "ridge"], ["borderLeftColor", "red;display:none"], ["overflowWrap", "normal anywhere"], ["wordBreak", "auto-phrase"]]) {
+  for (const [property, value] of [["alignContent", "invalid"], ["borderTopStyle", "invalid"], ["borderLeftColor", "red;display:none"], ["overflowWrap", "normal anywhere"], ["wordBreak", "invalid"]]) {
     const copy = doc(); copy.body[0].style.base[property] = value; reject(copy);
   }
 });
@@ -106,7 +106,7 @@ test("list markers and inline image alignment survive document validation and sc
   const parsed = parsePageDocument(input), css = generatePageCss(parsed);
   for (const fragment of ["list-style-type:decimal;", "list-style-position:outside;", "list-style-position:inside;", "vertical-align:bottom;", "vertical-align:-2px;"]) assert.ok(css.includes(fragment), fragment);
   assert.ok(renderPageToHtml(parsed).includes("<ol"));
-  for (const [property, value] of [["listStyleType", "url(https://example.test/a.svg)"], ["listStyleType", "decimal;color:red"], ["listStylePosition", "inside outside"], ["verticalAlign", "calc(1px + 2px)"], ["verticalAlign", "10001px"]]) {
+  for (const [property, value] of [["listStyleType", "url(https://example.test/a.svg)"], ["listStyleType", "decimal;color:red"], ["listStylePosition", "inside outside"], ["verticalAlign", "10001px"]]) {
     const copy = doc(); copy.body[0].style.base[property] = value; reject(copy);
   }
 });
@@ -131,8 +131,8 @@ test("home-native visual properties remain declarative and reject CSS injection"
     ["writingMode", "vertical-rl;display:none"],
     ["boxShadow", "0 0 1px red;position:fixed"],
     ["boxShadow", "0 0 1px url(x)"],
-    ["textShadow", "1px 2px"],
-    ["outlineOffset", "calc(1px + 2px)"],
+    ["textShadow", "1px"],
+    ["outlineOffset", "invalid"],
     ["backgroundFilter", "blur(20px)"],
     ["backgroundFilter", "saturate(3)"],
     ["backgroundFilter", "grayscale(0.2);color:red"]

@@ -1,5 +1,6 @@
 import { parseFragment, type DefaultTreeAdapterTypes } from "parse5";
 import { declarationCss, isStyleProperty, parseStyle } from "../src/style-values.js";
+import { assertPersistableStyleValue } from "../src/persistable-styles.js";
 import type { ElementAttributes, ElementNode, ElementTag, NodeStyle, PageNode, StyleProperty, StyleValue } from "../src/types.js";
 import { isSafePublicLink, isSafePublicUrl } from "../src/validation-utils.js";
 import { escapeHtml } from "./managed-cms-model.js";
@@ -85,6 +86,7 @@ export function cmsRichTextNodes(html: string, newId: () => string, headingIds =
       try {
         const parsed = parseStyle({ base: { [propertyName]: value } }, {}, "richText.style", {}, false).base?.[propertyName];
         if (typeof parsed !== "string") continue;
+        assertPersistableStyleValue(propertyName, parsed, {});
         const sides = RICH_TEXT_SHORTHAND_SIDES[propertyName];
         if (!sides) { base[propertyName] = parsed; continue; }
         const parts = parsed.split(/\s+/u);

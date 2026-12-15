@@ -14,7 +14,7 @@ import { loadPublishedSiteManifest, sha256Text, type PublishedPage, type Publish
 import { editionPageKey, importConfirmedPages, readPublishedEdition, type PublishedEdition } from "./managed-edition.js";
 import { prepareManagedCmsStaticRoutes } from "./managed-cms-static.js";
 import { MAX_MANAGED_PAGE_BYTES, managedPageValidation, readPageSource, readPageSourceObject, storePageSource, type PageSourceRow } from "./managed-page-source.js";
-import { parsePageDocument, type PageDocument, type PageNode } from "../src/core.js";
+import { assertPersistableStyles, parsePageDocument, type PageDocument, type PageNode } from "../src/core.js";
 import { composeSiteFrame } from "../src/site-frame.js";
 import { uniqueAssetReferences } from "../src/assets.js";
 import { documentResourceUrls, studioAssetReferencesInUrls } from "./managed-assets.js";
@@ -908,6 +908,7 @@ async function saveDraft(request: Request, actor: ManagedActor, row: ManagedPage
   try {
     shared = store ? (await readManagedSiteStyles(store, row.site_id)).draft : undefined;
     submitted = parsePageDocument(body.document, managedBlockContracts, managedPageValidation(shared?.styles, shared?.componentLibrary));
+    assertPersistableStyles({ document: submitted, ...(shared?.styles ? { siteStyles: shared.styles } : {}), ...(shared?.componentLibrary ? { componentLibrary: shared.componentLibrary } : {}) });
   } catch (error) {
     // 文書の検査に落ちた位置と理由を返す（編集 API の pages.save と同じ形）。
     const problem = pageDocumentProblem(error, body.document);
@@ -942,7 +943,7 @@ async function persistDraft(store: CmsStore, actor: ManagedActor, row: ManagedPa
     .bind(row.site_id, row.page_id, row.locale).first<{ published_revision: number | null }>() : null;
   const sourceRevision = restore ? restore.sourceRevision : sourcePublished?.published_revision ?? null;
   const bindingsJson = bindings ? JSON.stringify(bindings) : null;
-  const source = await storePageSource(bucket, stored, version);
+  const source = await storePageSource(bucket, stored, version, shared?.styles, shared?.componentLibrary);
   if (!source) return "too_large";
   if (new TextEncoder().encode((bindingsJson ?? "")).length > MAX_EDITOR_BODY) return "too_large";
   const result = { status: "applied", version, revision } as const;
@@ -1210,7 +1211,14 @@ export function managedPageEditingApi(request: Request, store: CmsStore, project
       try { sidecar = pageBindings(proposed.cmsBindings ?? null, proposed.document, row.path); }
       catch { return { status: "validation_failed", index: Math.max(0, proposed.journal.input.operations.length - 1), reason: "詳細ページの URL を設定してください。" }; }
       if (!store) return { status: "not_found" };
-      const result = await persistDraft(store, actor, row, proposed.document, sidecar, sidecar ? site : null, shared, receipt);
+      let result: Awaited<ReturnType<typeof persistDraft>>;
+      try {
+        assertPersistableStyles({ document: proposed.document, siteStyles: shared.styles, ...(shared.componentLibrary ? { componentLibrary: shared.componentLibrary } : {}) });
+        result = await persistDraft(store, actor, row, proposed.document, sidecar, sidecar ? site : null, shared, receipt);
+      } catch (error) {
+        if (error instanceof DocumentValidationError) return { status: "validation_failed", index: Math.max(0, proposed.journal.input.operations.length - 1), reason: error.message };
+        throw error;
+      }
       if (result === "too_large") return { status: "validation_failed", index: Math.max(0, proposed.journal.input.operations.length - 1), reason: "ページ本文がサイズ上限を超えています。" };
       return result ?? await lookup() ?? { status: "conflict" };
     } },
