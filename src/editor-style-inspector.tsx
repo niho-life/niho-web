@@ -7,7 +7,7 @@ import type { EditorBlockRegistry } from "./editor-types.js";
 import { colorParts, editingWidthLabel, expandBox, resolveValue, tierName, tokenUsage, type EditorTier, type FieldState, type TierKey } from "./style-model.js";
 import { differsFromWider, nodeStyleValueAt, styleWriteOperations, textStyleValueAt, widerStyleValues } from "./style-cascade.js";
 import { MotionFields, type StyleState } from "./editor-style-motion.js";
-import { styleTokenKind, textStyleProperties } from "./style-values.js";
+import { isStyleProperty, stylePanelProperties, styleTokenKind, textStyleProperties } from "./style-values.js";
 import type { ComponentNode, ElementNode, InstanceNode, PageDocument, PageNode, StyleProperty, StyleValue } from "./types.js";
 
 type Values = Partial<Record<StyleProperty, StyleValue | undefined>>;
@@ -84,6 +84,11 @@ const hasText = (node: PageNode): boolean => node.type === "text" ? !!node.text.
 const norm = (value: unknown): Align | undefined => value === "flex-start" || value === "start" ? "start" : value === "flex-end" || value === "end" ? "end" : value === "center" ? "center" : undefined;
 const flip = (value: Align | undefined): Align | undefined => value === "start" ? "end" : value === "end" ? "start" : value;
 const flexValue = (value: Align) => value === "center" ? "center" : `flex-${value}`;
+type PersistableStylesModule = typeof import("./persistable-styles.js");
+let persistableStylesModule: PersistableStylesModule | undefined, persistableStylesLoading: Promise<PersistableStylesModule> | undefined;
+function loadPersistableStyles(): Promise<PersistableStylesModule> {
+  return persistableStylesLoading ??= import("./persistable-styles.js").then((module) => persistableStylesModule = module);
+}
 
 type UnitOptions = { units?: readonly string[]; numberUnit?: string; numberLabel?: string; keywords?: readonly Choice[]; extra?: ReactNode; value?: StyleValue | undefined; fallback?: string | number; apply?: (value: StyleValue | undefined) => string | undefined; status?: RowStatus; key?: string };
 type Ui = {
@@ -143,6 +148,15 @@ export function StyleInspector(props: StyleInspectorProps) {
     return value === undefined || !textStyle ? { overriddenAt: [] } : { inherited: { value, from: "base", via: "textStyle", textStyle }, overriddenAt: [] };
   };
   const report = (error: string | undefined) => { if (error) notify(error); };
+  const validateLoaded = (module: PersistableStylesModule, property: StyleProperty, value: StyleValue): string | undefined => {
+    try { module.assertPersistableStyleValue(property, value, document.tokens); return undefined; }
+    catch (error) { return error instanceof Error ? error.message : "CSS の値が正しくありません。"; }
+  };
+  const validate = (property: StyleProperty, value: StyleValue | undefined): string | undefined | Promise<string | undefined> => {
+    if (value === undefined) return undefined;
+    return persistableStylesModule ? validateLoaded(persistableStylesModule, property, value)
+      : loadPersistableStyles().then((module) => validateLoaded(module, property, value));
+  };
   const draft = (property: StyleProperty) => (value: StyleValue | undefined | null) => preview(value === null ? null : operation({ [property]: value }));
   const statesFor = (property: StyleProperty) => targets.map((target) => fieldOf(target.node, property));
   const mixed = (property: StyleProperty) => {
@@ -231,12 +245,14 @@ export function StyleInspector(props: StyleInspectorProps) {
       };
       return <UnitField key={key(property)} caption={caption} value={flexSize ? `${grow}flex` : state(property).own}
         units={[...units, "flex"]} keywords={sizes} tokens={tokenChoices(property)} apply={applySize} pending={pending} fieldKey={key(property)}
-        disabled={disabled || !!lock(property)} status={status(properties)} placeholder={text(state(property).inherited?.value)} />;
+        disabled={disabled || !!lock(property)} status={status(properties)} placeholder={text(state(property).inherited?.value)}
+        validate={(value) => typeof value === "string" && value.endsWith("flex") ? undefined : validate(property, value)} />;
     },
     unit: (property, caption, options = {}) => can(property) && <UnitField key={options.key ?? key(property)} caption={caption} value={"value" in options ? options.value : state(property).own}
       units={options.units ?? lengths} numberUnit={options.numberUnit ?? "px"} numberLabel={options.numberLabel ?? "数値"} keywords={options.keywords ?? []} tokens={tokenChoices(property)}
       apply={options.apply ?? ((value) => set({ [property]: value }))} preview={options.apply ? undefined : draft(property)} pending={pending} fieldKey={options.key ?? key(property)}
-      disabled={disabled || !!lock(property)} status={options.status ?? status([property])} placeholder={text(state(property).inherited?.value ?? options.fallback)} extra={options.extra} />,
+      disabled={disabled || !!lock(property)} status={options.status ?? status([property])} placeholder={text(state(property).inherited?.value ?? options.fallback)} extra={options.extra}
+      validate={(value) => validate(property, value)} />,
     select: (property, caption, choices, number = false) => {
       const inherited = state(property).inherited?.value, own = state(property).own;
       const tokens = tokenChoices(property).map(([name, title]): Choice => [`@${name}`, `共通: ${title}`]), all = [...choices, ...tokens];
@@ -246,12 +262,17 @@ export function StyleInspector(props: StyleInspectorProps) {
         apply={(value) => set({ [property]: value })} disabled={disabled || !!lock(property)} status={status([property], inheritedKey && (all.find(([name]) => name === inheritedKey)?.[1] ?? inheritedKey))} />;
     }
   };
+  const ownDeclarations = normal ? tier === "base" ? node.style?.base : node.style?.responsive?.find(({ minWidth }) => minWidth === tier)?.declarations
+    : node.style?.states?.[styleState];
+  const panelProperties = new Set<string>(stylePanelProperties);
+  const otherStyles = Object.entries(ownDeclarations ?? {}).filter((entry): entry is [StyleProperty, StyleValue] =>
+    entry[0] !== "backgroundImage" && isStyleProperty(entry[0]) && !panelProperties.has(entry[0]) && can(entry[0]));
   const color = (property: StyleProperty, caption: string, none = false) => {
     if (!can(property)) return null;
     const value = state(property), inherited = resolveValue(document, value.inherited?.value);
     return <ColorField key={key(property)} caption={caption} value={value.own} tokens={colorTokens} inherited={typeof inherited === "string" ? inherited : undefined}
       apply={(next) => set({ [property]: next })} preview={draft(property)} pending={pending} fieldKey={key(property)} disabled={disabled || !!lock(property)} status={status([property])}
-      placeholder={text(value.inherited?.value)} none={none ? { value: value.inherited ? "transparent" : undefined } : undefined} />;
+      placeholder={text(value.inherited?.value)} none={none ? { value: value.inherited ? "transparent" : undefined } : undefined} validate={(next) => validate(property, next)} />;
   };
   const toggle = (property: StyleProperty, caption: string, on: string, off: string, icon: string) => {
     if (!can(property)) return null;
@@ -307,7 +328,7 @@ export function StyleInspector(props: StyleInspectorProps) {
       </Row>}
       {color("color", "文字色")}
       {can("fontFamily") && <FontField key={key("fontFamily")} caption="フォント" value={state("fontFamily").own} fonts={fontChoices} tokens={tokenChoices("fontFamily")} apply={(value) => set({ fontFamily: value })}
-        preview={draft("fontFamily")} pending={pending} fieldKey={key("fontFamily")} disabled={disabled || !!lock("fontFamily")} status={status(["fontFamily"], fontHint)} />}
+        preview={draft("fontFamily")} pending={pending} fieldKey={key("fontFamily")} disabled={disabled || !!lock("fontFamily")} status={status(["fontFamily"], fontHint)} validate={(value) => validate("fontFamily", value)} />}
       <div className="e-grid2">{ui.unit("fontSize", "文字サイズ", { units: ["px", "rem", "em", "%", "vw"] })}{ui.select("fontWeight", "文字の太さ", weightChoices, true)}</div>
       <div className="e-grid2">{ui.unit("lineHeight", "行間", { units: ["", "px", "%", "rem", "em"], numberUnit: "", numberLabel: "倍", keywords: [["normal", "標準"]] })}{ui.unit("letterSpacing", "字間", { units: ["px", "em", "rem"] })}</div>
       {/* 普段は使わない文字の設定は、指定が無ければ畳む（STUDIO の「なし」の小さな欄と同じ考え方）。 */}
@@ -379,7 +400,32 @@ export function StyleInspector(props: StyleInspectorProps) {
       {!props.commonOnly && (element?.tag === "video" || slot) && ui.select("objectFit", element?.tag === "video" ? "動画の収まり" : "画像の収まり", fits)}
       {!props.commonOnly && (element?.tag === "video" || slot) && ui.unit("objectPosition", element?.tag === "video" ? "動画の位置" : "画像の位置", { units: [], keywords: objectPositions })}
     </Collapse>}
+    {show("box") && normal && otherStyles.length > 0 && <section className="e-sec"><h3>その他の指定</h3>
+      {otherStyles.map(([property, value]) => <OtherStyleField key={key(property)} property={property} value={value} tokens={document.tokens}
+        disabled={disabled || !!lock(property)} apply={(next) => set({ [property]: next })} />)}
+    </section>}
   </div>;
+}
+
+function OtherStyleField({ property, value, tokens, disabled, apply }: {
+  property: StyleProperty; value: StyleValue; tokens: PageDocument["tokens"]; disabled: boolean;
+  apply: (value: StyleValue | undefined) => string | undefined;
+}) {
+  const [problem, setProblem] = useState("");
+  const shown = typeof value === "object" ? `var(--${value.token})` : String(value);
+  const save = async (input: string) => {
+    const next = input.trim();
+    if (!next) { setProblem(apply(undefined) ?? ""); return; }
+    try {
+      const { assertPersistableStyleValue } = await import("./persistable-styles.js");
+      assertPersistableStyleValue(property, next, tokens);
+      setProblem(apply(next) ?? "");
+    } catch (error) { setProblem(error instanceof Error ? error.message : "CSS の値が正しくありません。"); }
+  };
+  return <div className="e-row"><label><span>{property}</span><input aria-label={property} defaultValue={shown} disabled={disabled}
+    onBlur={(event) => { if (event.currentTarget.value !== shown) void save(event.currentTarget.value); }} /></label>
+    <button type="button" className="e-small" disabled={disabled} onClick={() => setProblem(apply(undefined) ?? "")}>削除</button>
+    {problem && <small className="e-help e-problem" role="alert">{problem}</small>}</div>;
 }
 
 function Layout({ ui, flex, grid, flow, parentAlignment }: { ui: Ui; flex: boolean; grid: boolean; flow: boolean; parentAlignment: ReactNode }) {

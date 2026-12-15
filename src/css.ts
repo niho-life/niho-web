@@ -4,6 +4,9 @@ import { parsePageDocument } from "./document.js";
 import { declarationCss, fontFamilyCss, motionProperties, richTextPartSelector, richTextStyleParts, tokenCssValue } from "./style-values.js";
 import { parseResolvedAssets, resolvedAsset, type ResolvedAssetMap } from "./assets.js";
 import { identifier, localeCode } from "./validation-utils.js";
+import { cssPropertyNames, cssShorthandLonghands } from "./css-property-data.js";
+import { rewriteTokenVariables } from "./style-values.js";
+import { assertPersistableStyles } from "./persistable-styles.js";
 
 /** 長さを付けて区切るため、異なる ID の組み合わせが同じ scope にならない。 */
 export function pageScope(document: Pick<PageDocument, "siteId" | "pageId" | "locale" | "revision">): string {
@@ -90,11 +93,6 @@ export function parsePageScope(value: unknown): PageScopeIdentity | undefined {
 }
 // 遷移は状態スタイルを持つノードの動きの規則だけに出す。
 const motion = new Set<string>(motionProperties);
-const sideBorderProperties = new Set<string>([
-  "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth",
-  "borderTopStyle", "borderRightStyle", "borderBottomStyle", "borderLeftStyle",
-  "borderTopColor", "borderRightColor", "borderBottomColor", "borderLeftColor"
-]);
 const isolatedBackgroundProperties = new Set<string>(["backgroundImage", "backgroundSize", "backgroundPosition", "backgroundRepeat", "backgroundFilter"]);
 const canvasMotionProperties = new Set<string>(motionProperties);
 type CanvasValueTier = "base" | `responsive-${number}` | `state-${StateName}` | `text-base` | `text-responsive-${number}` | `slot-${string}-base` | `slot-${string}-responsive-${number}` | `rich-${string}-base` | `rich-${string}-responsive-${number}`;
@@ -102,14 +100,14 @@ type CanvasValueTier = "base" | `responsive-${number}` | `state-${StateName}` | 
 const canvasValueName = (nodeId: string, tier: CanvasValueTier, property: string) => `--nw-Node-${nodeId}-${tier}-${property}`;
 function canvasCssValue(property: string, value: StyleDeclarations[keyof StyleDeclarations], assets: ResolvedAssetMap): string | undefined {
   if (property === "backgroundImage") {
-    if (value === "none") return "none";
-    if (!value || typeof value !== "object" || !("asset" in value)) return undefined;
-    const resolved = resolvedAsset(assets, value.asset);
-    return resolved ? `url("${resolved.src}")` : undefined;
+    return backgroundImageCss(value as StyleDeclarations["backgroundImage"], assets);
   }
   if (value === undefined || typeof value === "object" && !("token" in value)) return undefined;
   const declaration = declarationCss(property as StyleProperty, value);
-  return declaration.slice(declaration.indexOf(":") + 1, -1);
+  const cssName = property === "backgroundFilter" ? "background-filter" : property === "skew" ? "transform" : property === "clipShape" ? "clip-path"
+    : cssPropertyNames[property as keyof typeof cssPropertyNames] ?? property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+  const marker = `${cssName}:`, start = declaration.lastIndexOf(marker);
+  return start < 0 ? undefined : declaration.slice(start + marker.length, declaration.indexOf(";", start));
 }
 function canvasVariableDeclarations(values: StyleDeclarations, assets: ResolvedAssetMap, nodeId: string, tier: CanvasValueTier, mode: "all" | "withoutIsolatedBackground" | "isolatedBackground" = "all"): string {
   return styleDeclarationOrder(values).filter((property) => !canvasMotionProperties.has(property)
@@ -177,15 +175,18 @@ export function canvasTokenStyleValues(tokens: Record<string, DesignToken>, view
 /** @internal Keep normalization verification in the same shorthand order as the renderer. */
 export function styleDeclarationOrder(values: StyleDeclarations): (StyleProperty | "backgroundImage")[] {
   const properties = (Object.keys(values) as (StyleProperty | "backgroundImage")[]).sort();
-  // CSS shorthand は後にあると side-specific longhand を上書きするため、同じ rule 内で先に出す。
-  for (const common of ["borderWidth", "borderStyle", "borderColor"] as const) {
-    const index = properties.indexOf(common), firstSide = properties.findIndex((property) => sideBorderProperties.has(property));
-    if (index > firstSide && firstSide >= 0) properties.splice(firstSide, 0, properties.splice(index, 1)[0]!);
+  const contains = (shorthand: string, longhand: string, seen = new Set<string>()): boolean => {
+    if (seen.has(shorthand)) return false;
+    seen.add(shorthand);
+    return (cssShorthandLonghands[shorthand as keyof typeof cssShorthandLonghands] ?? []).some((child) => child === longhand || contains(child, longhand, seen));
+  };
+  const remaining = new Set(properties), ordered: (StyleProperty | "backgroundImage")[] = [];
+  while (remaining.size) {
+    const next = [...remaining].sort().find((candidate) => ![...remaining].some((other) => other !== candidate && contains(other, candidate)))!;
+    ordered.push(next);
+    remaining.delete(next);
   }
-  // gap shorthand は後にあると、同じ rule の columnGap / rowGap を上書きする。
-  const gapIndex = properties.indexOf("gap"), firstAxisGap = properties.findIndex((property) => property === "columnGap" || property === "rowGap");
-  if (gapIndex > firstAxisGap && firstAxisGap >= 0) properties.splice(firstAxisGap, 0, properties.splice(gapIndex, 1)[0]!);
-  return properties;
+  return ordered;
 }
 /**
  * 背景画像の版を選ぶ画面の幅の段（min〜max の CSS px）。最後の段は max を超えても同じ。
@@ -207,6 +208,18 @@ export function backgroundImageCandidates(variants: readonly { width: number; sr
 const imageSet = (variants: readonly { width: number; src: string }[], cssWidth: number) =>
   `image-set(${backgroundImageCandidates(variants, cssWidth).map(({ src, density }) => `url("${src}") ${density}x`).join(",")})`;
 const bandFor = (minWidth: number) => [...BACKGROUND_IMAGE_BANDS].reverse().find(({ min }) => min <= minWidth)!;
+function backgroundImageCss(reference: StyleDeclarations["backgroundImage"], assets: ResolvedAssetMap, cssWidth?: number): string | undefined {
+  if (reference === undefined) return undefined;
+  if (reference === "none") return "none";
+  const array = Array.isArray(reference), layers = array ? reference : [reference];
+  const resolved = layers.map((layer) => {
+    if (typeof layer === "string") return rewriteTokenVariables(layer);
+    const asset = resolvedAsset(assets, layer.asset);
+    if (!asset) return array ? "none" : undefined;
+    return cssWidth !== undefined && asset.variants?.length ? imageSet(asset.variants, cssWidth) : `url("${asset.src}")`;
+  });
+  return resolved.some((layer) => layer === undefined) ? undefined : resolved.join(",");
+}
 /**
  * その段の規則の背景画像に版があれば、より広い画面の段で版を選び直す宣言（[段の最小の幅, 宣言]）。
  * 次に背景画像を替える段（until）からは出さないので、規則の並び順によらず作者の指定が勝つ。
@@ -214,11 +227,12 @@ const bandFor = (minWidth: number) => [...BACKGROUND_IMAGE_BANDS].reverse().find
 function backgroundBands(values: StyleDeclarations | undefined, assets: ResolvedAssetMap, minWidth: number, until: number): [number, string][] {
   const reference = values?.backgroundImage;
   if (!reference || reference === "none") return [];
-  const variants = resolvedAsset(assets, reference.asset)?.variants;
-  if (!variants?.length) return [];
-  let previous = imageSet(variants, bandFor(minWidth).max);
+  const first = backgroundImageCss(reference, assets, bandFor(minWidth).max), fallback = backgroundImageCss(reference, assets);
+  if (!first || first === fallback) return [];
+  let previous = first;
   return BACKGROUND_IMAGE_BANDS.filter(({ min }) => min > minWidth && min < until).flatMap(({ min, max }): [number, string][] => {
-    const current = imageSet(variants, max);
+    const current = backgroundImageCss(reference, assets, max);
+    if (!current) return [];
     if (current === previous) return []; // 小さい画像は広い段でも同じ版
     previous = current;
     return [[min, `background-image:${current};`]];
@@ -231,13 +245,11 @@ function declarations(values: StyleDeclarations, assets: ResolvedAssetMap, mode:
       if (property === "backgroundFilter") return `filter:${declarationCss(property, values[property]!).slice("background-filter:".length)}`;
       if (property !== "backgroundImage") return declarationCss(property, values[property]!);
       // src は parseResolvedAssets で引用符・空白・<> を拒否済み。解決できない宣言だけ省く。
-      if (values.backgroundImage === "none") return "background-image:none;";
-      const resolved = resolvedAsset(assets, values.backgroundImage!.asset);
-      if (!resolved) return "";
+      const fallback = backgroundImageCss(values.backgroundImage, assets);
+      if (!fallback) return "";
       // 版があれば、この段の画面の幅に合う版を image-set で選ぶ（url は image-set を読めないブラウザ向け）。
-      return resolved.variants?.length && minWidth !== undefined
-        ? `background-image:url("${resolved.src}");background-image:${imageSet(resolved.variants, bandFor(minWidth).max)};`
-        : `background-image:url("${resolved.src}");`;
+      const responsive = minWidth === undefined ? fallback : backgroundImageCss(values.backgroundImage, assets, bandFor(minWidth).max) ?? fallback;
+      return responsive === fallback ? `background-image:${fallback};` : `background-image:${fallback};background-image:${responsive};`;
     }).join("");
 }
 const reduced = "@media (prefers-reduced-motion:no-preference)";
@@ -519,5 +531,7 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
   return rules.join("\n");
 }
 export function generatePageCss(input: unknown, blocks: BlockContracts = {}, assets?: unknown, siteStyles?: SiteStyles): string {
-  return cssForDocument(resolvePageStyles(parsePageDocument(input, blocks, siteStyles ? { siteStyles } : {}), siteStyles), assets === undefined ? {} : parseResolvedAssets(assets));
+  const document = parsePageDocument(input, blocks, siteStyles ? { siteStyles } : {});
+  assertPersistableStyles({ document, ...(siteStyles ? { siteStyles } : {}) });
+  return cssForDocument(resolvePageStyles(document, siteStyles), assets === undefined ? {} : parseResolvedAssets(assets));
 }

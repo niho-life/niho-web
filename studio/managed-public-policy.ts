@@ -408,7 +408,9 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
 function backgroundPreloads(style: NodeStyle | undefined, assets: Readonly<Record<string, ResolvedAsset>>): string {
   const reference = style?.base?.backgroundImage;
   if (!reference || reference === "none") return "";
-  const resolved = assets[assetKey(reference.asset)];
+  const asset = Array.isArray(reference) ? reference.find((layer) => typeof layer !== "string") : reference;
+  if (!asset) return "";
+  const resolved = assets[assetKey(asset.asset)];
   if (!resolved) return "";
   const attr = (value: string) => value.replaceAll("&", "&amp;").replaceAll('"', "&quot;");
   if (!resolved.variants?.length) return `<link rel="preload" as="image" href="${attr(resolved.src)}" fetchpriority="high">`;

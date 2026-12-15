@@ -1,33 +1,16 @@
-/** JSON の契約。実行可能コード、HTML、任意 CSS は保存しない。 */
-export type TokenKind = "color" | "length" | "fontFamily" | "number";
+import type { CssStyleProperty } from "./css-property-data.js";
+
+/** JSON の契約。実行可能コード、HTML、URL を含む CSS は保存しない。 */
+export type TokenKind = "color" | "length" | "fontFamily" | "number" | "value";
 export type DesignToken = { type: TokenKind; value: string | number; /** 編集画面の表示名（任意）。 */ label?: string };
 export type TokenReference = { token: string };
 export type StyleValue = string | number | TokenReference;
-export type StyleProperty =
-  | "color" | "backgroundColor" | "borderColor"
-  | "fontFamily" | "fontSize" | "fontWeight" | "lineHeight" | "letterSpacing" | "wordSpacing" | "fontVariantEastAsian" | "textAlign"
-  | "width" | "height" | "minWidth" | "maxWidth" | "minHeight" | "maxHeight"
-  | "margin" | "marginTop" | "marginRight" | "marginBottom" | "marginLeft"
-  | "padding" | "paddingTop" | "paddingRight" | "paddingBottom" | "paddingLeft"
-  | "display" | "flexDirection" | "flexWrap" | "justifyContent" | "alignItems" | "alignSelf"
-  | "alignContent"
-  | "flexGrow" | "flexShrink" | "flexBasis" | "gap" | "rowGap" | "columnGap"
-  | "gridTemplateColumns" | "gridTemplateRows" | "gridColumn" | "gridRow"
-  | "position" | "top" | "right" | "bottom" | "left" | "zIndex"
-  | "borderWidth" | "borderTopWidth" | "borderRightWidth" | "borderBottomWidth" | "borderLeftWidth"
-  | "borderStyle" | "borderTopStyle" | "borderRightStyle" | "borderBottomStyle" | "borderLeftStyle"
-  | "borderTopColor" | "borderRightColor" | "borderBottomColor" | "borderLeftColor"
-  | "borderRadius" | "overflow" | "objectFit" | "objectPosition" | "aspectRatio" | "clipShape" | "opacity" | "overflowWrap" | "wordBreak"
-  | "listStyleType" | "listStylePosition" | "verticalAlign"
-  | "backgroundSize" | "backgroundPosition" | "backgroundRepeat" | "backgroundFilter"
-  | "fontStyle" | "textDecorationLine" | "writingMode" | "boxShadow" | "textShadow" | "outlineOffset"
-  | "translate" | "rotate" | "scale" | "skew" | "transformOrigin"
-  | "transitionDuration" | "transitionDelay" | "transitionTimingFunction"
-  | "overflowX" | "scrollSnapType" | "scrollSnapAlign";
+export type StyleProperty = Exclude<CssStyleProperty, "backgroundImage"> | "backgroundFilter" | "clipShape" | "skew";
 /** 素材ライブラリの参照。URL はホストが描画時に解決し、文書には保存しない。 */
 export type AssetReference = { provider: string; id: string };
 export type BackgroundImageValue = { asset: AssetReference };
-export type StyleDeclarations = Partial<Record<StyleProperty, StyleValue>> & { backgroundImage?: BackgroundImageValue | "none" };
+export type BackgroundImageLayer = BackgroundImageValue | string;
+export type StyleDeclarations = Partial<Record<StyleProperty, StyleValue>> & { backgroundImage?: BackgroundImageValue | "none" | BackgroundImageLayer[] };
 /** 文字スタイルで共通化できる見た目。色はカラーの token で共通化する。 */
 export type TextStyleProperty = "fontFamily" | "fontSize" | "fontWeight" | "lineHeight" | "letterSpacing" | "wordSpacing" | "fontVariantEastAsian" | "fontStyle" | "textDecorationLine";
 export type TextStyleDeclarations = Partial<Record<TextStyleProperty, StyleValue>>;
@@ -37,7 +20,7 @@ export type TextStyle = {
   responsive?: { minWidth: number; declarations: TextStyleDeclarations }[];
 };
 /** 状態スタイルで変えられる見た目。レイアウトを動かさないものだけ。 */
-export type StateProperty = "color" | "backgroundColor" | "borderColor" | "opacity" | "textDecorationLine" | "translate" | "rotate" | "scale" | "skew";
+export type StateProperty = StyleProperty;
 export type StateName = "hover" | "focus" | "active";
 export type StateDeclarations = Partial<Record<StateProperty, StyleValue>>;
 export type MotionEasing = "ease" | "ease-in" | "ease-out" | "ease-in-out" | "linear";

@@ -3,7 +3,7 @@ import { BOX_GROUP_ID_PREFIX, BOX_GROUP_NODE_LIMIT, boxGroupId, editDocumentById
 import { diffDocuments, type DocumentChange } from "./history.js";
 import { iconCatalog, isIconName } from "./icons.js";
 import { MOTION_BASE_PROPERTIES } from "./builder.js";
-import { appearEffects, easings, isStyleProperty, parseTokens, richTextStyleParts, stateNames, stateProperties, stylePropertyNames, textStyleProperties } from "./style-values.js";
+import { appearEffects, easings, isStyleProperty, motionStateProperties, parseTokens, richTextStyleParts, stateNames, stateProperties, stylePropertyNames, textStyleProperties } from "./style-values.js";
 import { DocumentValidationError, fail, identifier, keys, parseAssetReference, record, string } from "./validation-utils.js";
 import type { EditingActor, EditingPageSnapshot, EditingPageTarget, JsonSchema, PageEditingValidationContext } from "./editing-api.js";
 import type { PageDocument, PageNode } from "./types.js";
@@ -114,7 +114,7 @@ const styleChanges: JsonSchema = { type: "object", additionalProperties: nullabl
 const textStyles = styleMap(textStyleProperties);
 const appear = obj({ effect: valuesOf(appearEffects), trigger: valuesOf(["load", "view"]), duration: { type: "integer", minimum: 100, maximum: 3000 }, delay: { type: "integer", minimum: 0, maximum: 3000 } }, { easing: valuesOf(easings) });
 const hidden = list(obj({ minWidth: either({ const: 0 }, widthSchema) }, { maxWidth: hiddenMaxWidthSchema }), 0, 12);
-const motion = obj({}, { base: styleMap(MOTION_BASE_PROPERTIES), states: styleMap(stateNames, styleMap(stateProperties)), appear });
+const motion = obj({}, { base: styleMap(MOTION_BASE_PROPERTIES), states: styleMap(stateNames, styleMap(motionStateProperties)), appear });
 const booleanAttributes = ["controls", "loop", "muted", "playsInline", "required", "checked", "disabled"] as const;
 const headingTags = ["p", "h1", "h2", "h3", "h4", "h5", "h6"] as const;
 const tokenKinds = ["color", "length", "fontFamily", "number"] as const;

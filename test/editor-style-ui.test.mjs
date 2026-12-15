@@ -655,6 +655,10 @@ test("invalid width and color values are rejected and the previous values are sa
     assert.ok(!canvasCss().includes("display:none"));
     await click(button("入力を取り消す", field("幅", right()))); await click(button("入力を取り消す", field("背景色", right())));
     assert.equal(input("幅", right()).value, "50");
+    await change(input("幅", right()), "1px 2px");
+    assert.ok(field("幅", right()).querySelector('[role="alert"]'), "遅延読込みした CSS 文法検査の理由を出す");
+    assert.equal(button("下書き保存").disabled, true);
+    await click(button("入力を取り消す", field("幅", right())));
     await click(button("下書き保存"));
     const base = app.calls.saves[0].document.body[0].style.base;
     assert.equal(base.width, "50%"); assert.equal(base.backgroundColor, undefined);

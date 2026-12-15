@@ -97,7 +97,7 @@ export type EditorOperation =
   | { type: "embedTitle"; path: NodePath; title: string }
   /** Loop Box の閉じた runtime 設定。方向は通常の flexDirection style で編集する。 */
   | { type: "loopBox"; path: NodePath; speed: number; pauseOnHover: boolean }
-  | { type: "background"; path: NodePath; breakpoint: number | "base"; asset: AssetReference | undefined }
+  | { type: "background"; path: NodePath; breakpoint: number | "base"; asset: AssetReference | undefined; /** 履歴復元用。 */ value?: StyleDeclarations["backgroundImage"] }
   | { type: "replaceAsset"; from: AssetReference; to: AssetReference }
   | { type: "duplicate" | "remove"; path: NodePath }
   | { type: "wrap"; nodeIds: readonly string[]; wrapperId: string; allowLayoutChange?: boolean }
@@ -523,7 +523,11 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
         }
       }
       for (const declarations of [node.style?.base, ...(node.style?.responsive ?? []).map((entry) => entry.declarations)]) {
-        if (declarations?.backgroundImage && declarations.backgroundImage !== "none" && same(declarations.backgroundImage.asset)) { declarations.backgroundImage = { asset: cloneEditorValue(to) }; count++; }
+        const background = declarations?.backgroundImage;
+        if (!background || background === "none") continue;
+        if (Array.isArray(background)) declarations.backgroundImage = background.map((layer) =>
+          typeof layer !== "string" && same(layer.asset) ? (count++, { asset: cloneEditorValue(to) }) : layer);
+        else if (same(background.asset)) { declarations.backgroundImage = { asset: cloneEditorValue(to) }; count++; }
       }
     }
     const cover = draft.meta?.ogImage;
@@ -805,7 +809,9 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
     } else if (operation.type === "background") {
       if (node.type === "text") throw new Error("親要素の見た目を編集してください。");
       const declarations = declarationsAt(node, operation.breakpoint);
-      if (operation.asset === undefined) delete declarations.backgroundImage; else declarations.backgroundImage = { asset: cloneEditorValue(operation.asset) };
+      if ("value" in operation) {
+        if (operation.value === undefined) delete declarations.backgroundImage; else declarations.backgroundImage = cloneEditorValue(operation.value);
+      } else if (operation.asset === undefined) delete declarations.backgroundImage; else declarations.backgroundImage = { asset: cloneEditorValue(operation.asset) };
       pruneResponsive(node);
     } else if (operation.type === "remove") {
       const removedIds = new Set(walkNodes({ ...draft, body: [node] }).flatMap(({ node }) => node.type === "text" ? [] : [node.id]));

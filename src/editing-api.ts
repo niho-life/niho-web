@@ -1,5 +1,6 @@
 import type { ComponentLibrary, PageDocument, SitePresentation } from "./types.js";
 import { parsePageDocument } from "./document.js";
+import { assertPersistableStyles } from "./persistable-styles.js";
 import { parseCmsPageBindings, type CmsPageBindingsDocument } from "./cms-page-bindings.js";
 import type { CmsSchema } from "./cms-v2-schema.js";
 import { normalizePageChange, validatePageChangePlan, validateReleasePlan } from "./editor-model.js";
@@ -1390,10 +1391,12 @@ async function documentContext(adapter: PageEditingHostAdapter, actor: EditingAc
   return adapter.validationContext ? adapter.validationContext(actor, target) : {};
 }
 function validatedDocument(value: unknown, context: PageEditingValidationContext): PageDocument {
-  return parsePageDocument(value, context.blocks ?? {}, {
+  const document = parsePageDocument(value, context.blocks ?? {}, {
     ...(context.components ? { components: context.components } : {}),
     ...(context.siteStyles ? { siteStyles: context.siteStyles } : {})
   });
+  assertPersistableStyles({ document, ...(context.siteStyles ? { siteStyles: context.siteStyles } : {}), ...(context.components ? { componentLibrary: context.components } : {}) });
+  return document;
 }
 function trustedPageDocument(value: unknown, target: EditingPageTarget): PageDocument | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;

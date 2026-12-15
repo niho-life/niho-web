@@ -1,0 +1,160 @@
+// Browser/Worker 向け bundle は JSON を createRequire する Node entry ではなく、自己完結の ESM build を使う。
+import { lexer } from "css-tree/dist/csstree.esm";
+import { cssPropertyNames } from "./css-property-data.js";
+import type { SiteFrameLocale, SiteStyles } from "./site-styles.js";
+import { declarationCss, fontFamilyCss } from "./style-values.js";
+import type { ComponentLibrary, DesignToken, NodeStyle, PageDocument, PageNode, StyleDeclarations, StyleProperty, StyleValue, TextStyle } from "./types.js";
+import { fail } from "./validation-utils.js";
+
+export type PersistableStylesInput = PageDocument | SiteStyles | ComponentLibrary | {
+  readonly document?: PageDocument;
+  readonly siteStyles?: SiteStyles;
+  readonly componentLibrary?: ComponentLibrary;
+};
+
+function resolvedTokenValue(name: string, tokens: Readonly<Record<string, DesignToken>>, stack: readonly string[], path: string): string | number {
+  const token = tokens[name];
+  if (!token) fail(path, "unknown token");
+  if (stack.includes(name)) fail(path, "circular token reference");
+  if (typeof token.value === "number") return token.value;
+  return token.value.replace(/var\(\s*--([a-z][A-Za-z0-9-]*)\s*\)/giu,
+    (_match, child: string) => resolvedTokenCssValue(child, tokens, [...stack, name], path));
+}
+
+function resolvedTokenCssValue(name: string, tokens: Readonly<Record<string, DesignToken>>, stack: readonly string[], path: string): string {
+  const value = resolvedTokenValue(name, tokens, stack, path), token = tokens[name]!;
+  return typeof value === "number" && token.type === "length" ? `${value}px` : String(value);
+}
+
+function valueForGrammar(property: StyleProperty, value: StyleValue, tokens: Readonly<Record<string, DesignToken>>, path: string): string {
+  const raw = typeof value === "object" ? resolvedTokenCssValue(value.token, tokens, [], path) : value;
+  const expanded = typeof raw === "string" ? raw.replace(/var\(\s*--([a-z][A-Za-z0-9-]*)\s*\)/giu,
+    (_match, name: string) => resolvedTokenCssValue(name, tokens, [], path)) : raw;
+  const declaration = declarationCss(property, expanded);
+  const cssName = property === "backgroundFilter" ? "filter" : cssPropertyNames[property as keyof typeof cssPropertyNames];
+  if (!cssName) return String(expanded);
+  const marker = `${cssName}:`, start = declaration.lastIndexOf(marker);
+  const cssValue = start < 0 ? String(expanded) : declaration.slice(start + marker.length, declaration.indexOf(";", start));
+  // css-tree 3.2.1 does not resolve env(); the browser substitutes it as a typed value at computed-value time.
+  return cssValue.replace(/env\(\s*[-A-Za-z0-9_]+(?:\s*,[^()]*)?\)/giu, "0px");
+}
+
+function assertValue(property: StyleProperty, value: StyleValue, tokens: Readonly<Record<string, DesignToken>>, path: string): void {
+  if (property === "clipShape" || property === "skew") return;
+  const cssName = property === "backgroundFilter" ? "filter" : cssPropertyNames[property as keyof typeof cssPropertyNames];
+  if (!cssName) fail(path, "unknown CSS property");
+  const cssValue = valueForGrammar(property, value, tokens, path);
+  // css-tree の文法だけでは判定できない範囲制約。
+  if ((property === "transitionDuration" || property === "animationDuration") && /(?:^|,)\s*-\d+(?:\.\d+)?(?:ms|s)\b/iu.test(cssValue)
+    || /\bsteps\(\s*0\s*[,)]/iu.test(cssValue)) fail(path, `invalid value for ${cssName}`);
+  const matched = lexer.matchProperty(cssName, cssValue);
+  if (matched.error) fail(path, `invalid value for ${cssName}`);
+}
+
+/** エディターの CSS 値欄が遅延読込みして使う、保存境界と同じ単一値の文法検査。 */
+export function assertPersistableStyleValue(property: StyleProperty, value: StyleValue,
+  tokens: Readonly<Record<string, DesignToken>>, path = `$.style.${property}`): void {
+  assertValue(property, value, tokens, path);
+}
+
+function assertDeclarations(values: StyleDeclarations | undefined, tokens: Readonly<Record<string, DesignToken>>, path: string): void {
+  if (!values) return;
+  for (const [name, value] of Object.entries(values)) {
+    const at = `${path}.${name}`;
+    if (name === "backgroundImage") {
+      const layers = Array.isArray(value) ? value : [value];
+      for (const [index, layer] of layers.entries()) if (typeof layer === "string" && layer !== "none") {
+        const expanded = layer.replace(/var\(\s*--([a-z][A-Za-z0-9-]*)\s*\)/giu,
+          (_match, token: string) => resolvedTokenCssValue(token, tokens, [], `${at}[${index}]`));
+        if (lexer.matchProperty("background-image", expanded).error) fail(`${at}[${index}]`, "invalid background image");
+      }
+      continue;
+    }
+    assertValue(name as StyleProperty, value as StyleValue, tokens, at);
+  }
+}
+
+function assertStyle(style: NodeStyle | undefined, tokens: Readonly<Record<string, DesignToken>>, path: string): void {
+  if (!style) return;
+  assertDeclarations(style.base, tokens, `${path}.base`);
+  for (const [index, entry] of (style.responsive ?? []).entries()) assertDeclarations(entry.declarations, tokens, `${path}.responsive[${index}].declarations`);
+  for (const [state, values] of Object.entries(style.states ?? {})) assertDeclarations(values, tokens, `${path}.states.${state}`);
+  for (const [part, nested] of Object.entries(style.richText ?? {})) assertStyle(nested, tokens, `${path}.richText.${part}`);
+}
+
+function assertTextStyles(styles: Readonly<Record<string, TextStyle>> | undefined, tokens: Readonly<Record<string, DesignToken>>, path: string): void {
+  for (const [name, style] of Object.entries(styles ?? {})) {
+    assertDeclarations(style.base, tokens, `${path}.${name}.base`);
+    for (const [index, entry] of (style.responsive ?? []).entries()) assertDeclarations(entry.declarations, tokens, `${path}.${name}.responsive[${index}].declarations`);
+  }
+}
+
+function assertNodes(nodes: readonly PageNode[], tokens: Readonly<Record<string, DesignToken>>, path: string): void {
+  for (const [index, node] of nodes.entries()) {
+    if (node.type === "text") continue;
+    const at = `${path}[${index}]`;
+    assertStyle(node.style, tokens, `${at}.style`);
+    if (node.type === "component") for (const [slot, style] of Object.entries(node.slots ?? {})) assertStyle(style, tokens, `${at}.slots.${slot}`);
+    if (node.type === "element") assertNodes(node.children, tokens, `${at}.children`);
+  }
+}
+
+function assertTokens(tokens: Readonly<Record<string, DesignToken>>, path: string): void {
+  for (const [name, token] of Object.entries(tokens)) {
+    const value = resolvedTokenValue(name, tokens, [], `${path}.${name}.value`);
+    const text = (typeof value === "number" && token.type === "length" ? `${value}px` : String(value))
+      .replace(/env\(\s*[-A-Za-z0-9_]+(?:\s*,[^()]*)?\)/giu, "0px");
+    const error = token.type === "color" ? lexer.matchProperty("color", text).error
+      : token.type === "length" ? lexer.matchProperty("width", text).error
+      : token.type === "fontFamily" ? lexer.matchProperty("font-family", fontFamilyCss(text)).error
+      : token.type === "number" ? lexer.matchType("number", text).error : null;
+    if (error) fail(`${path}.${name}.value`, `invalid ${token.type} token`);
+  }
+}
+
+function assertDocument(document: PageDocument, inherited: Readonly<Record<string, DesignToken>> = {}): void {
+  const tokens = { ...inherited, ...document.tokens };
+  assertTokens(tokens, "$.tokens");
+  assertTextStyles(document.textStyles, tokens, "$.textStyles");
+  assertNodes(document.body, tokens, "$.body");
+}
+
+function assertFrame(frame: Readonly<Record<string, SiteFrameLocale>> | undefined, tokens: Readonly<Record<string, DesignToken>>): void {
+  for (const [locale, value] of Object.entries(frame ?? {})) {
+    const effective = { ...tokens, ...value.tokens };
+    assertTokens(effective, `$.site.frame.${locale}.tokens`);
+    assertTextStyles(value.textStyles, effective, `$.site.frame.${locale}.textStyles`);
+    assertStyle(value.layout, effective, `$.site.frame.${locale}.layout`);
+    assertNodes(value.header, effective, `$.site.frame.${locale}.header`);
+    assertNodes(value.footer, effective, `$.site.frame.${locale}.footer`);
+    for (const [index, overlay] of (value.overlays ?? []).entries()) assertNodes(overlay.body, effective, `$.site.frame.${locale}.overlays[${index}].body`);
+  }
+}
+
+function assertSiteStyles(styles: SiteStyles): void {
+  const tokens = styles.tokens ?? {};
+  assertTokens(tokens, "$.site.tokens");
+  assertTextStyles(styles.textStyles, tokens, "$.site.textStyles");
+  assertFrame(styles.frame, tokens);
+}
+
+function assertLibrary(library: ComponentLibrary, inherited: Readonly<Record<string, DesignToken>> = {}): void {
+  const tokens = { ...inherited, ...library.tokens };
+  assertTokens(tokens, "$.componentLibrary.tokens");
+  for (const [index, component] of library.components.entries()) assertNodes([component.root], tokens, `$.componentLibrary.components[${index}].root`);
+}
+
+/** Studio の全保存経路・公開準備・CLI check/push が共有する CSS 文法の最終検査。 */
+export function assertPersistableStyles(input: PersistableStylesInput): void {
+  if ("schemaVersion" in input && "body" in input) { assertDocument(input as PageDocument); return; }
+  if ("schemaVersion" in input && "components" in input) { assertLibrary(input as ComponentLibrary); return; }
+  if ("document" in input || "siteStyles" in input || "componentLibrary" in input) {
+    const bundle = input as Exclude<PersistableStylesInput, PageDocument | SiteStyles | ComponentLibrary>;
+    const shared = bundle.siteStyles?.tokens ?? {};
+    if (bundle.siteStyles) assertSiteStyles(bundle.siteStyles);
+    if (bundle.componentLibrary) assertLibrary(bundle.componentLibrary, shared);
+    if (bundle.document) assertDocument(bundle.document, shared);
+    return;
+  }
+  assertSiteStyles(input as SiteStyles);
+}

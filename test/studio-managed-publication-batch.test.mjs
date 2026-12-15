@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { renderPageToHtml } from "@niho/web/server";
 import { build } from "esbuild";
 
 const { outputFiles: [bundle] } = await build({
@@ -43,6 +46,17 @@ const inactive = { pageId: "inactive", locale: "ja" };
 function route(page, path, text = path) {
   return { ...page, path, sourceRevision: 1, html: "<h1>" + text + "</h1>", title: text };
 }
+
+test("legacy page publication manifest matches the pre-change output", async () => {
+  const { bucket, objects } = fixture();
+  const document = JSON.parse(readFileSync(new URL("../examples/page.json", import.meta.url), "utf8"));
+  const result = await preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "first", routes: [{
+    pageId: "home", locale: "ja", path: "/", sourceRevision: 1, html: renderPageToHtml(document), title: "Home", lastModified: "2026-01-01T00:00:00.000Z"
+  }] });
+  const manifest = JSON.parse(objects.get(result.manifestKey));
+  manifest.createdAt = "2026-01-01T00:00:00.000Z";
+  assert.equal(createHash("sha256").update(JSON.stringify(manifest)).digest("hex"), "2dcd6a566f1359d1327b3e5d05221d1cbd5744fe054905e4e30990bb48235598");
+});
 
 test("batch publication stores each URL before reading the next and writes one final manifest", async () => {
   const { bucket, objects, reads, writes } = fixture();

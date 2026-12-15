@@ -14,6 +14,7 @@ import { SiteStylesEditError, renameSiteStyle, type EditingSiteStyleKind, type E
 import type { CmsStore } from "./managed-cms-store.js";
 import type { ManagedActor, ManagedD1 } from "./managed-sites.js";
 import { readPageSource, type PageSourceRow } from "./managed-page-source.js";
+import { assertPersistableStyles } from "../src/persistable-styles.js";
 
 const INITIAL_VERSION = "initial";
 // 共通の枠（frame）の日英の header・footer も同じ版に入るので、スタイルだけの時より大きく取る。
@@ -384,6 +385,8 @@ export async function putManagedSiteStyles(store: CmsStore, siteId: string, styl
   componentLibrary?: ComponentLibrary): Promise<{
   readonly version: string; readonly key: string; readonly digest: string; readonly bytes: number; readonly parts: ReadonlySet<string> }> {
   const parsed = parseSiteStylesWithFrame(styles), encoder = new TextEncoder();
+  try { assertPersistableStyles({ siteStyles: parsed, ...(componentLibrary ? { componentLibrary } : {}) }); }
+  catch (error) { throw new SiteStylesEditError("validation_failed", error instanceof Error ? error.message : "CSS の値が正しくありません。"); }
   if (sharedDataBytes(parsed, componentLibrary) > MAX_STYLE_BYTES)
     throw new SiteStylesEditError("validation_failed", `共通スタイル・共通の枠・部品ライブラリが上限の ${MAX_STYLE_BYTES / 1024 / 1024} MiB を超えます。`);
   const parts: Record<string, string> = {}, bodies = new Map<string, Uint8Array>();

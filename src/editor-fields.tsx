@@ -8,6 +8,7 @@ import type { StyleValue } from "./types.js";
 export type Pending = (key: string, value: boolean) => void;
 export type Choice = readonly [value: string, label: string];
 type Apply = (value: StyleValue | undefined) => string | undefined;
+type Validate = ((value: StyleValue | undefined) => string | undefined | Promise<string | undefined>) | undefined;
 type Draft = ((value: StyleValue | undefined | null) => void) | undefined;
 const noop: Pending = () => undefined;
 const keep = (event: React.MouseEvent) => event.preventDefault();
@@ -16,20 +17,28 @@ const numeric = /^-?(?:\d+(?:\.\d+)?|\.\d+)$/;
 export const fontChoices: readonly Choice[] = [["sans-serif", "ゴシック体"], ["serif", "明朝体"], ["monospace", "等幅"]];
 export const weightChoices: readonly Choice[] = [["300", "細い"], ["400", "標準"], ["500", "やや太い"], ["700", "太い"], ["900", "最も太い"]];
 
-export function useBuffer(value: string, apply: (value: string) => string | undefined, pending: Pending, fieldKey: string, disabled: boolean, draft?: (value: string | null) => void, settle = false) {
+export function useBuffer(value: string, apply: (value: string) => string | undefined | Promise<string | undefined>, pending: Pending, fieldKey: string, disabled: boolean, draft?: (value: string | null) => void, settle = false) {
   const [buffer, setBuffer] = useState(value), [error, setError] = useState(""), [settled, setSettled] = useState(0);
+  const attempt = useRef(0);
   // settle: 確定後は保存された値の表示（例: 16px → 16）へそろえる。
-  useEffect(() => { setBuffer(value); setError(""); pending(fieldKey, false); }, [value, fieldKey, pending, settled]);
-  useEffect(() => () => pending(fieldKey, false), [fieldKey, pending]);
+  useEffect(() => { attempt.current++; setBuffer(value); setError(""); pending(fieldKey, false); }, [value, fieldKey, pending, settled]);
+  useEffect(() => () => { attempt.current++; pending(fieldKey, false); }, [fieldKey, pending]);
   return {
     buffer, error, setError, dirty: buffer !== value,
-    change(next: string) { setBuffer(next); setError(""); pending(fieldKey, next !== value); draft?.(next === value ? null : next); },
+    change(next: string) { attempt.current++; setBuffer(next); setError(""); pending(fieldKey, next !== value); draft?.(next === value ? null : next); },
     commit() {
       if (buffer === value || disabled) return;
-      const problem = apply(buffer); setError(problem ?? ""); pending(fieldKey, !!problem);
-      if (!problem && settle) setSettled((count) => count + 1);
+      const current = ++attempt.current;
+      const finish = (problem: string | undefined) => {
+        if (attempt.current !== current) return;
+        setError(problem ?? ""); pending(fieldKey, !!problem);
+        if (!problem && settle) setSettled((count) => count + 1);
+      };
+      const result = apply(buffer);
+      if (result instanceof Promise) { pending(fieldKey, true); void result.then(finish, () => finish("CSS の値を検査できませんでした。")); }
+      else finish(result);
     },
-    cancel() { setBuffer(value); setError(""); pending(fieldKey, false); draft?.(null); }
+    cancel() { attempt.current++; setBuffer(value); setError(""); pending(fieldKey, false); draft?.(null); }
   };
 }
 type Buffer = ReturnType<typeof useBuffer>;
@@ -91,16 +100,21 @@ export function Row({ caption, htmlFor, hintId, status, group = false, extra, ch
     : <label className={className} htmlFor={htmlFor}>{body}</label>;
 }
 
-type Common = { caption: string; apply: Apply; preview?: Draft; pending?: Pending; fieldKey: string; disabled?: boolean; status?: RowStatus | undefined; placeholder?: string | undefined; extra?: ReactNode };
+type Common = { caption: string; apply: Apply; preview?: Draft; pending?: Pending; fieldKey: string; disabled?: boolean; status?: RowStatus | undefined; placeholder?: string | undefined; extra?: ReactNode; validate?: Validate };
 const parseText = (input: string): StyleValue | undefined => {
   const value = input.trim();
   return !value ? undefined : value.startsWith("@") ? { token: value.slice(1) } : value;
 };
+function validatedApply(validate: Validate, value: StyleValue | undefined, apply: Apply): string | undefined | Promise<string | undefined> {
+  if (!validate) return apply(value);
+  const problem = validate(value);
+  return problem instanceof Promise ? problem.then((message) => message ?? apply(value)) : problem ?? apply(value);
+}
 
 /** origin: どこで定義した色か（「サイト共通」「このページ」など）。候補をその見出しで分けて出す。 */
 export type ColorChoice = { name: string; label: string; value: string; origin?: string | undefined; /** 「その他の色」に畳む候補（透明・あまり使わない色）。 */ more?: boolean };
 /** 見本・HEX・不透明度を 1 つの枠に。見本から共通カラーと色の選択を開く。token 参照中は名前と「切り離す」。 */
-export function ColorField({ caption, value, tokens, apply, preview, pending = noop, fieldKey, disabled = false, status, placeholder, extra, none, inherited }: Common & {
+export function ColorField({ caption, value, tokens, apply, preview, pending = noop, fieldKey, disabled = false, status, placeholder, extra, none, inherited, validate }: Common & {
   value: StyleValue | undefined; tokens: readonly ColorChoice[]; none?: { value: StyleValue | undefined } | undefined;
   /** 継承している色（CSS の色）。指定が無いときに見本を薄く表示する。 */
   inherited?: string | undefined;
@@ -109,7 +123,10 @@ export function ColorField({ caption, value, tokens, apply, preview, pending = n
   const token = typeof value === "object" ? tokens.find((choice) => choice.name === value.token) : undefined;
   const text = value === undefined ? "" : typeof value === "object" ? token?.value ?? `@${value.token}` : String(value);
   const parts = colorParts(text), base = parts ?? (value === undefined && inherited ? colorParts(inherited) : undefined);
-  const hex = useBuffer(text, (input) => apply(parseText(input)), pending, `${fieldKey}-hex`, disabled, preview && ((input) => preview(input === null ? null : parseText(input))), true);
+  const hex = useBuffer(text, (input) => {
+    const next = parseText(input);
+    return validatedApply(validate, next, apply);
+  }, pending, `${fieldKey}-hex`, disabled, preview && ((input) => preview(input === null ? null : parseText(input))), true);
   const percent = (input: string) => Number(input.trim());
   const alpha = useBuffer(parts ? String(parts.alpha) : "", (input) => {
     const amount = percent(input);
@@ -167,7 +184,7 @@ export function ColorField({ caption, value, tokens, apply, preview, pending = n
 }
 
 /** 数値＋単位、キーワード（日本語名）、共通の値を 1 つの枠で扱う。px のプロパティの数値は数値のまま保存する。 */
-export function UnitField({ caption, value, units, numberUnit = "px", numberLabel = "数値", keywords = [], tokens = [], apply, preview, pending = noop, fieldKey, disabled = false, status, placeholder, extra }: Common & {
+export function UnitField({ caption, value, units, numberUnit = "px", numberLabel = "数値", keywords = [], tokens = [], apply, preview, pending = noop, fieldKey, disabled = false, status, placeholder, extra, validate }: Common & {
   value: StyleValue | undefined; units: readonly string[]; numberUnit?: string; numberLabel?: string; keywords?: readonly Choice[]; tokens?: readonly Choice[];
 }) {
   const id = useId(), hintId = useId(), [chosen, setChosen] = useState<string>(), [problem, setProblem] = useState("");
@@ -184,7 +201,10 @@ export function UnitField({ caption, value, units, numberUnit = "px", numberLabe
     const px = numberUnit === "px" && units.length ? /^(-?(?:\d+(?:\.\d+)?|\.\d+))px$/.exec(trimmed) : null;
     return px ? Number(px[1]) : parseText(trimmed);
   }
-  const state = useBuffer(text, (input) => apply(parse(input)), pending, fieldKey, disabled, preview && ((input) => preview(input === null ? null : parse(input))), true);
+  const state = useBuffer(text, (input) => {
+    const next = parse(input);
+    return validatedApply(validate, next, apply);
+  }, pending, fieldKey, disabled, preview && ((input) => preview(input === null ? null : parse(input))), true);
   function choose(next: string) {
     setProblem("");
     if (next.startsWith("k:")) setProblem(apply(next.slice(2)) ?? "");
@@ -230,14 +250,17 @@ export function SelectField({ caption, value, options, apply, disabled = false, 
 }
 
 /** フォント: 指定なし・よく使う書体・共通のフォント・その他（文字で入力）を 1 つの select で選ぶ。 */
-export function FontField({ caption, value, fonts, tokens, apply, preview, pending = noop, fieldKey, disabled = false, status, placeholder }: Common & {
+export function FontField({ caption, value, fonts, tokens, apply, preview, pending = noop, fieldKey, disabled = false, status, placeholder, validate }: Common & {
   value: StyleValue | undefined; fonts: readonly Choice[]; tokens: readonly Choice[];
 }) {
   const id = useId(), hintId = useId(), [other, setOther] = useState(false), [problem, setProblem] = useState("");
   const known = typeof value === "object" ? `t:${value.token}` : value !== undefined && fonts.some(([name]) => name === String(value)) ? `k:${value}` : undefined;
   const custom = value !== undefined && !known, selected = known ?? (custom || other ? "other" : "");
   useEffect(() => setOther(false), [JSON.stringify(value ?? null)]);
-  const state = useBuffer(custom ? String(value) : "", (input) => apply(parseText(input)), pending, fieldKey, disabled, preview && ((input) => preview(input === null ? null : parseText(input))), true);
+  const state = useBuffer(custom ? String(value) : "", (input) => {
+    const next = parseText(input);
+    return validatedApply(validate, next, apply);
+  }, pending, fieldKey, disabled, preview && ((input) => preview(input === null ? null : parseText(input))), true);
   function choose(next: string) {
     setProblem(""); setOther(next === "other");
     if (next === "") setProblem(apply(undefined) ?? "");

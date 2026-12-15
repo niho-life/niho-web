@@ -33,7 +33,8 @@ function mapPage(document, bySource, byUrl, publicAssetUrls, paths, sourceOrigin
   function style(value) {
     for (const declarations of [value?.base, ...(value?.responsive ?? []).map(({ declarations }) => declarations)]) {
       if (declarations?.backgroundImage && declarations.backgroundImage !== "none") {
-        declarations.backgroundImage.asset = update(declarations.backgroundImage.asset);
+        const layers = Array.isArray(declarations.backgroundImage) ? declarations.backgroundImage : [declarations.backgroundImage];
+        for (const layer of layers) if (typeof layer !== "string") layer.asset = update(layer.asset);
       }
     }
   }

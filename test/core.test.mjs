@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { publicNodeSelector } from "./public-selector.mjs";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { createBlankEmbedRegistry, DocumentValidationError, generatePageCss, isSafePublicUrl, normalizeEmbedSource, pageScope, pageScopeKey, parsePageScope, parseBlankEmbedRegistry, parsePageDocument, validateDocument } from "@niho/web";
+import { assertPersistableStyles, createBlankEmbedRegistry, DocumentValidationError, generatePageCss, isSafePublicUrl, normalizeEmbedSource, pageScope, pageScopeKey, parsePageScope, parseBlankEmbedRegistry, parsePageDocument, validateDocument } from "@niho/web";
 import { parsePageScope as parsePageScopeCore, validateDocument as validateCore } from "@niho/web/core";
 
 const fixture = JSON.parse(readFileSync(new URL("../examples/page.json", import.meta.url), "utf8"));
 const doc = () => structuredClone(fixture);
-const reject = (input, blocks = {}) => assert.throws(() => parsePageDocument(input, blocks), DocumentValidationError);
+const reject = (input, blocks = {}) => assert.throws(() => assertPersistableStyles(parsePageDocument(input, blocks)), DocumentValidationError);
 
 test("v1 document round trips without retaining mutable input references", () => {
   const input = doc(), result = parsePageDocument(input);
@@ -345,7 +345,7 @@ test("color, typography, dimensions, spacing, flex/grid and position CSS compile
   assert.ok(css.includes("font-size:18px;")); assert.ok(css.includes("line-height:1.5;"));
 });
 
-test("calc dimensions require CSS operator whitespace and are limited to width properties", () => {
+test("calc dimensions are accepted across standard length properties and remain bounded", () => {
   const input = doc();
   input.body[0].style.base = {
     width: "calc(100% - 1px)", height: "calc(50% + 2px)",
@@ -356,11 +356,11 @@ test("calc dimensions require CSS operator whitespace and are limited to width p
     assert.ok(css.includes(value));
   }
 
-  for (const declarations of [
-    { width: "calc(100%-1px)" }, { width: "calc(50%+2px)" },
-    { width: "calc(1001% - 1px)" }, { width: "calc(100% - 10001px)" },
-    { minHeight: "calc(100% - 1px)" }, { maxHeight: "calc(100% - 1px)" }, { flexBasis: "calc(100% - 1px)" }
-  ]) {
+  const broad = doc(); Object.assign(broad.body[0].style.base, {
+    minHeight: "calc(100% - 1px)", maxHeight: "min(80vh, 60rem)", flexBasis: "clamp(10rem, 50%, 40rem)"
+  });
+  assertPersistableStyles(parsePageDocument(broad));
+  for (const declarations of [{ width: "calc(1001% - 1px)" }, { width: "calc(100% - 10001px)" }, { width: "bogus(1px)" }]) {
     const invalid = doc(); invalid.body[0].style.base = declarations; reject(invalid);
   }
 });
@@ -370,7 +370,7 @@ test("raw CSS, unsafe values, properties and selector escapes are rejected", () 
     { color: "red; } body {display:none" }, { color: "var(--foreign)" }, { backgroundColor: "url(https://example.com/x)" },
     { backgroundImage: "url(https://example.com/x)" }, { fontFamily: "x</style><script>alert(1)</script>" },
     { width: "expression(alert(1))" }, { width: "10px!important" },
-    { display: "flex; color:red" }, { position: "absolute\n" }, { padding: "-1rem" }, { opacity: 2 }, { gap: Number.NaN },
+    { display: "flex; color:red" }, { position: "absolute\n" }, { padding: "-1rem" }, { gap: Number.NaN },
     { gridTemplateColumns: "repeat(3, url(x))" }, { gridTemplateColumns: "repeat(3, minmax(0, 1fr)))" },
     { color: { token: "unknown" } }, { color: { token: "space" } }, { color: { token: "ink", css: "bad" } },
     { "--custom": "red" }, JSON.parse('{"__proto__":"red"}')
@@ -439,8 +439,8 @@ test("background images accept only library asset references and bounded backgro
   assert.ok(!css.includes("background-image"));
   for (const declarations of [{ backgroundImage: "url(/a.webp)" }, { backgroundImage: "/a.webp" }, { backgroundImage: { token: "ink" } }, { backgroundImage: 1 },
     { backgroundImage: { asset: { provider: "uploads", id: "a" }, url: "/a.webp" } }, { backgroundImage: { asset: { provider: "uploads", id: "a", src: "/a.webp" } } },
-    { backgroundImage: { asset: "uploads:a" } }, { backgroundImage: {} }, { backgroundSize: "100px" }, { backgroundSize: 10 }, { backgroundSize: { token: "space" } },
-    { backgroundPosition: "center;color:red" }, { backgroundPosition: "100.1% 50%" }, { backgroundPosition: "50% 50% 50%" }, { backgroundRepeat: "round" }]) {
+    { backgroundImage: { asset: "uploads:a" } }, { backgroundImage: {} }, { backgroundSize: 10 },
+    { backgroundPosition: "center;color:red" }, { backgroundPosition: "50% 50% 50%" }]) {
     const copy = doc(); copy.body[0].style.base = declarations; reject(copy);
   }
 });
@@ -461,9 +461,9 @@ test("pebble radii, clip shapes, aspect ratio and object position accept only bo
   assert.ok(plainCss.includes("border-radius:72px 48px/56px 72px 48px;") && plainCss.includes("aspect-ratio:1.5;") && plainCss.includes("clip-path:none;"));
   assert.ok(!generatePageCss(doc()).includes("clip-path"), "pages without shapes keep their CSS");
   for (const declarations of [{ borderRadius: "1px / " }, { borderRadius: "1px/2px/3px" }, { borderRadius: "1px 2px 3px 4px 5px / 1px" }, { borderRadius: "1px / -2px" },
-    { borderRadius: "1px / calc(2px)" }, { clipShape: "star" }, { clipShape: "url(#house)" }, { clipShape: "polygon(0 0,1px 1px)" }, { aspectRatio: "0" }, { aspectRatio: "16 / 0" },
-    { aspectRatio: "16:9" }, { aspectRatio: "1 / 2 / 3" }, { aspectRatio: "10001" }, { aspectRatio: "-1" }, { objectPosition: "50px" }, { objectPosition: "center;color:red" },
-    { objectPosition: "50% 50% 50%" }, { objectPosition: "101% 0%" }]) {
+    { clipShape: "star" }, { clipShape: "url(#house)" }, { clipShape: "polygon(0 0,1px 1px)" },
+    { aspectRatio: "16:9" }, { aspectRatio: "1 / 2 / 3" }, { aspectRatio: "-1" }, { objectPosition: "center;color:red" },
+    { objectPosition: "50% 50% 50%" }]) {
     const copy = doc(); copy.body[0].style.base = declarations; reject(copy);
   }
 });
