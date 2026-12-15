@@ -45,6 +45,7 @@ function fakeApi(t, domain) {
       return json(domain);
     }
     if (method !== "GET") return json({ error: "method_not_allowed" }, 405);
+    if (target === "/api/edit/v1/sites/site-demo/operations/site.styles.read") return json({ draft: { styles: {} } });
     if (target === `${BASE}/public-settings`) return json({ version: "policy-v1", settings: { frameOrigins: [], resourceOrigins: [] } });
     if (target === `${BASE}/seo-settings`) return json({ version: "seo-v1", settings: { siteName: null, description: null, defaultOgImage: null, favicon: null,
       verificationTags: [], organization: null, robotsPolicy: "index", ga4MeasurementId: null } });
