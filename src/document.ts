@@ -247,14 +247,14 @@ export type NodeContext = {
   readonly ids: Set<string>;
   readonly htmlIds: Set<string>;
   readonly formLabels: Map<string, { path: string; insideForm: boolean }>;
-  readonly formControls: { id?: string; accessibleName?: string; path: string; insideForm: boolean; externalLabel?: boolean }[];
+  readonly formControls: { id?: string; accessibleName?: string; path: string; insideForm: boolean; externalLabel?: boolean; wrappedLabel?: boolean }[];
   readonly usage: { nodes: number; text: number; itemLists?: true };
 };
 /** @internal form control と label の文書全体参照を検査する。 */
 export function validateFormReferences(context: NodeContext): void {
   for (const control of context.formControls) {
     const label = control.id ? context.formLabels.get(control.id) : undefined;
-    if (!control.accessibleName && (!label || label.insideForm !== control.insideForm || !control.insideForm && !control.externalLabel)) fail(control.path, "form control requires an accessible label");
+    if (!control.accessibleName && !control.wrappedLabel && (!label || label.insideForm !== control.insideForm || !control.insideForm && !control.externalLabel)) fail(control.path, "form control requires an accessible label");
   }
   for (const [id, label] of context.formLabels) if (!context.formControls.some((control) => control.id === id && control.insideForm === label.insideForm && (label.insideForm || control.externalLabel))) fail(label.path, "label target is not a form control");
 }
@@ -350,14 +350,14 @@ function slotStyles(value: unknown, contract: BlockContract, tokens: Record<stri
 }
 
 /** @internal 文書の body と部品の root を同じ規則で検証し、新しいノードを返す。 */
-export function parseNodes(input: unknown, path: string, context: NodeContext, depth = 0, parent?: string, insideLink = false, inline = false, insideForm = false, ancestorInteraction?: ElementInteraction["type"]): PageNode[] {
+export function parseNodes(input: unknown, path: string, context: NodeContext, depth = 0, parent?: string, insideLink = false, inline = false, insideForm = false, ancestorInteraction?: ElementInteraction["type"], insideLabel = false): PageNode[] {
   if (!Array.isArray(input)) fail(path, "expected node array");
   if (depth > 48 || input.length > 5000) fail(path, "document exceeds limits");
   if (context.copy === false) {
-    input.forEach((raw, index) => { parseNode(raw, `${path}[${index}]`, context, depth, parent, insideLink, inline, insideForm, ancestorInteraction); });
+    input.forEach((raw, index) => { parseNode(raw, `${path}[${index}]`, context, depth, parent, insideLink, inline, insideForm, ancestorInteraction, insideLabel); });
     return input as PageNode[];
   }
-  return input.map((raw, index) => parseNode(raw, `${path}[${index}]`, context, depth, parent, insideLink, inline, insideForm, ancestorInteraction));
+  return input.map((raw, index) => parseNode(raw, `${path}[${index}]`, context, depth, parent, insideLink, inline, insideForm, ancestorInteraction, insideLabel));
 }
 export const PAGE_NODE_NAME_MAX_LENGTH = 80;
 export const PAGE_NODE_NAME_CONTROL_PATTERN = "[\\u0000-\\u001F\\u007F-\\u009F]";
@@ -368,7 +368,7 @@ export function parsePageNodeName(value: unknown, at: string): string {
 }
 
 /** @internal depth はノードを含む配列の深さ。 */
-export function parseNode(raw: unknown, at: string, context: NodeContext, depth = 0, parent?: string, insideLink = false, inline = false, insideForm = false, ancestorInteraction?: ElementInteraction["type"]): PageNode {
+export function parseNode(raw: unknown, at: string, context: NodeContext, depth = 0, parent?: string, insideLink = false, inline = false, insideForm = false, ancestorInteraction?: ElementInteraction["type"], insideLabel = false): PageNode {
   const node = record(raw, at), { blocks, tokens, ids, htmlIds, usage } = context;
   if (++usage.nodes > 5000) fail(at, "too many nodes");
   if (node.type === "text") {
@@ -419,6 +419,7 @@ export function parseNode(raw: unknown, at: string, context: NodeContext, depth 
   }
   if (!isElementTag(node.tag)) fail(`${at}.tag`, "unsupported element");
   const tag = node.tag;
+  if (insideLabel && interactive.has(tag) && !["input", "textarea", "select"].includes(tag)) fail(at, "interactive element inside label");
   if (node.formCompletionPageId !== undefined && tag !== "form") fail(`${at}.formCompletionPageId`, "only form can have a completion page");
   const formCompletion = node.formCompletionPageId === undefined ? {} : { formCompletionPageId: identifier(node.formCompletionPageId, `${at}.formCompletionPageId`) };
   if (inline && !phrasing.has(tag) || constrainedParent && !constrainedParent.includes(tag) || insideLink && interactive.has(tag)) fail(at, "invalid HTML content nesting");
@@ -470,12 +471,13 @@ export function parseNode(raw: unknown, at: string, context: NodeContext, depth 
   if (["input", "textarea", "select"].includes(tag) && !(tag === "input" && attrs.attrs?.type === "submit")) context.formControls.push({
     ...(typeof htmlId === "string" ? { id: htmlId } : {}),
     ...([attrs.attrs?.["aria-label"], attrs.attrs?.title].find((value) => typeof value === "string" && value.trim()) ? { accessibleName: String([attrs.attrs?.["aria-label"], attrs.attrs?.title].find((value) => typeof value === "string" && value.trim())) } : {}),
-    ...(!insideForm && tag === "input" && ["checkbox", "radio"].includes(String(attrs.attrs?.type)) && !Object.hasOwn(attrs.attrs ?? {}, "name") ? { externalLabel: true } : {}), path: at, insideForm
+    ...(!insideForm && tag === "input" && ["checkbox", "radio"].includes(String(attrs.attrs?.type)) && !Object.hasOwn(attrs.attrs ?? {}, "name") ? { externalLabel: true } : {}),
+    ...(insideLabel ? { wrappedLabel: true } : {}), path: at, insideForm
   });
   if (tag === "img" && !attrs.attrs) fail(at, "img requires attributes");
   if (tag === "video" && !attrs.attrs) fail(at, "video requires attributes");
   if (node.icon !== undefined && (attrs.attrs?.role !== "img" || typeof attrs.attrs["aria-label"] !== "string" || !attrs.attrs["aria-label"].trim() || attrs.attrs["aria-hidden"] === "true")) fail(at, "icon requires role img and aria-label");
-  const children = parseNodes(node.children, `${at}.children`, context, depth + 1, tag, insideLink || interactive.has(tag) && tag !== "details", tag !== "svg" && (inline || phrasingParents.has(tag)), insideForm || tag === "form", carouselInput ? "carousel" : interaction.interaction?.type ?? ancestorInteraction);
+  const children = parseNodes(node.children, `${at}.children`, context, depth + 1, tag, insideLink || interactive.has(tag) && tag !== "details" && tag !== "label", tag !== "svg" && (inline || phrasingParents.has(tag)), insideForm || tag === "form", carouselInput ? "carousel" : interaction.interaction?.type ?? ancestorInteraction, insideLabel || tag === "label");
   if (carouselInput) {
     const path = `${at}.interaction.binding`, nodes = new Map<string, ElementNode>();
     const collect = (input: readonly PageNode[]) => {
@@ -515,6 +517,20 @@ export function parseNode(raw: unknown, at: string, context: NodeContext, depth 
   if (svgShapeTags.has(tag) && children.length) fail(at, "SVG shape cannot have children");
   if ((tag === "video" || node.icon !== undefined || node.embed !== undefined) && children.length) fail(at, "media element cannot have children");
   if (tag === "label" && !children.some((child) => child.type === "text" ? !!child.text.trim() : true)) fail(at, "label requires text");
+  if (tag === "label") {
+    let controls = 0, caption = false;
+    const inspectLabel = (nodes: readonly PageNode[]): void => {
+      for (const child of nodes) {
+        if (child.type === "text") { if (child.text.trim()) caption = true; }
+        else if (child.type === "element") {
+          if (["input", "textarea", "select"].includes(child.tag)) controls++;
+          else inspectLabel(child.children);
+        }
+      }
+    };
+    inspectLabel(children);
+    if (controls > 1 || controls && !caption && typeof attrs.attrs?.["aria-label"] !== "string") fail(at, "wrapped label requires one control and a caption");
+  }
   if (tag === "button" && !children.some((child) => child.type === "text" ? !!child.text.trim() : true) && typeof attrs.attrs?.["aria-label"] !== "string") fail(at, "button requires an accessible caption");
   if (tag === "option" && (!children.length || children.some((child) => child.type !== "text") || !children.some((child) => child.type === "text" && child.text.trim()))) fail(at, "option requires text");
   if (tag === "select" && !children.some((child) => child.type === "element" && child.tag === "option")) fail(at, "select requires options");

@@ -177,6 +177,7 @@ function validPendingPageCreate(deps, path, value) {
     || typeof value.hash !== "string" || !HEX_HASH.test(value.hash) || !isEditingApiVersion(value.expectedVersion)
     || !isRecord(value.change) || value.change.action !== "create" || value.change.siteId !== deps.siteId
     || typeof value.change.title !== "string" || typeof value.change.path !== "string" || typeof value.change.locale !== "string") return false;
+  if (value.direct !== undefined && value.direct !== true) return false;
   return value.plan === undefined || isRecord(value.plan) && value.plan.operationId === value.operationId && value.plan.expectedVersion === value.expectedVersion;
 }
 function validEntry(deps, path, entry) {
@@ -874,11 +875,19 @@ async function ensureNewPage(deps, root, state, item, out) {
       await saveState(deps, root, state);
     }
     try {
-      if (!pending.plan) {
-        pending.plan = await deps.apiCall(() => client.preparePageChange(change, pending.expectedVersion, timeout(), pending.operationId));
+      if (!pending.plan && !pending.direct) {
+        try {
+          pending.plan = await deps.apiCall(() => client.preparePageChange(change, pending.expectedVersion, timeout(), pending.operationId));
+        } catch (error) {
+          // Studio 内サイトは計画 API を持たない場合がある。版照合付きの作成 API を使う。
+          if (!(error instanceof deps.CliError && error.status === 404 && error.code === "not_found")) throw error;
+          pending.direct = true;
+        }
         await saveState(deps, root, state);
       }
-      const applied = await deps.apiCall(() => client.applyPageChange(pending.plan, timeout()));
+      const applied = pending.direct
+        ? await deps.apiCall(() => client.changePageNow(change, pending.expectedVersion, timeout()))
+        : await deps.apiCall(() => client.applyPageChange(pending.plan, timeout()));
       if (applied.status === "conflict") {
         delete pendingCreates[originalPath];
         if (!Object.keys(pendingCreates).length) delete state.pendingPageCreates;

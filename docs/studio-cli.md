@@ -164,7 +164,9 @@ niho-edit --studio --origin https://studio.example --site demo-site push ./site
 
 `<style>` とローカルの `<link rel="stylesheet">` を読み、カスケード・詳細度・`!important`・ショートハンドを解いて NodeStyle にします。`:root` の custom property は型を推定した token、`@keyframes` は共通 keyframes、`<script>` はページ限定の登録 JavaScript になります。ローカル画像と data URI は Studio の asset としてアップロードします。`html` / `body` の見た目は本文を包む根へ移し、元の `min-width` / `max-width` はノードの幅条件に反映します。新規サイトでは共通の表示幅段も `push` 時に版を照合して保存します。既存サイトの段は変更せず、必要なら `breakpoints-save` で調整します。
 
-ページ全体を取り込むため、共通ヘッダー・フッターはそのページでは表示しません。登録 script は module として動くため、元の実行順と変数の範囲を確認してください。
+ページ全体を取り込むため、共通ヘッダー・フッターはそのページでは表示しません。登録 script は module として動くため、元の実行順と変数の範囲を確認してください。class に依存する操作は、報告を見て `data-*` と条件付きスタイルに置き換えます。SVG の data URI を背景に使う場合は、画像へ変換して素材に登録します。
+
+`push` はページ作成の計画 API が使える場合は計画を保存して再送します。Studio 内サイトのように計画 API が無い場合は、ページ一覧の版を照合する作成 API を使い、再実行時は一覧を確認します。
 
 結果は `pages/<locale>/<pageId>.json`、`site/styles.json`、必要な `site/scripts/*.js`、`.niho/context.json`、`import-report.json` です。`import-report.json` には読み替えたタグ、捨てた selector・media・URL、疑似要素、font、favicon、class に依存する script などを隠さず記録します。HTML/CSS を読めない、ローカル参照が無い、内容モデルに変換できない、文書契約や上限に違反する場合は、同期済みファイルを書き換えずに停止します。
 

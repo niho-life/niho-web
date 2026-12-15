@@ -138,6 +138,21 @@ test("standalone choices and type=button require the existing accessible-name co
   reject(searchLabel, /label target|accessible label/u);
 });
 
+test("wrapped labels accept one named choice and reject nested or empty labels", () => {
+  const choice = () => element("choice", "input", { type: "checkbox" });
+  const valid = document([element("label", "label", undefined, [
+    choice(), element("caption", "span", undefined, [text("確認")])
+  ])]);
+  assert.doesNotThrow(() => parsePageDocument(valid));
+  reject(document([element("label", "label", undefined, [choice()])]), /caption/u);
+  reject(document([element("label", "label", undefined, [
+    choice(), element("second", "input", { type: "checkbox" }), text("確認")
+  ])]), /one control/u);
+  reject(document([element("label", "label", undefined, [
+    element("nested", "label", undefined, [text("確認")])
+  ])]), /inside label/u);
+});
+
 test("duplicate, localization, component extraction and SVG GUI projection preserve opaque values", async () => {
   const source = document([element("box", "div", { "data-record": "keep" }, [table(), svg()])]);
   const duplicated = editDocument(source, { type: "duplicate", path: [0] });

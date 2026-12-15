@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, createHmac, generateKeyPairSync, sign } from "node:crypto";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
@@ -18,6 +18,8 @@ import { createPageEditingApiClient, EditingApiClientError } from "../dist/editi
 import { siteImportDigest } from "../dist/managed-site-import.js";
 import { parseCollectionChooseResult, parseCollectionUploadResult, sortCollectionItems } from "../dist/collection-model.js";
 import { runPull, runPush } from "../cli/niho-edit-sync.mjs";
+import { runImportHtml } from "../cli/niho-edit-import-html.mjs";
+import { editDocument } from "../dist/editor-model.js";
 
 const { DatabaseSync } = await import("node:sqlite").catch(() => ({}));
 const testWithD1 = DatabaseSync ? test : test.skip;
@@ -9778,4 +9780,69 @@ testWithD1("a private page published only by the import saves and keeps its publ
   // 公開していない下書きの版は、次の保存で今までどおり消える。
   assert.equal((await save("共通のメニュー（もう一度）")).status, "saved");
   assert.ok(versionExists(imported) && !versionExists(imported + 1) && versionExists(imported + 2));
+});
+
+testWithD1("imported HTML can be edited in Studio, published and pulled again", async (t) => {
+  const h = await fixture(t, { cms: true });
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Import test", slug: "import-test", locale: "ja" }), 201);
+  const api = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`;
+  const grant = h.sqlite.prepare("INSERT INTO studio_cli_grants (client_id, project_id, site_id, capability, delegated_by_subject) VALUES (?, ?, ?, ?, ?)");
+  for (const capability of ["pages.read", "pages.edit", "pages.publish", "site.settings.read", "site.settings.write", "cms.read", "cms.edit", "cms.publish"])
+    grant.run(SERVICE_CLIENT, site.projectId, site.siteId, capability, OWNER);
+  const headers = { "Cf-Access-Jwt-Assertion": h.serviceToken, "X-Studio-CMS-Version": "2", "User-Agent": "niho-edit/0.1.0" };
+  const client = createPageEditingApiClient({ origin: MANAGEMENT_ORIGIN, siteId: site.siteId, credentials: "omit", headers,
+    fetch: (url, init) => h.fetch(url, init), preferLegacyDiscovery: true });
+  class CliError extends Error {
+    constructor(code, status = null, details = undefined) { super(code); this.code = code; this.status = status; this.details = details; }
+  }
+  const outputs = [], deps = {
+    origin: MANAGEMENT_ORIGIN, siteId: site.siteId, client, CliError,
+    emit: (result, _status, code) => outputs.push({ result, code }),
+    apiCall: async (run) => {
+      try { return await run(); }
+      catch (error) { if (error instanceof EditingApiClientError) throw new CliError(error.code, error.status, error.details); throw error; }
+    },
+    studioOperation: async (method, name, input) => {
+      const response = await h.fetch(`${MANAGEMENT_ORIGIN}/api/edit/v2/sites/${site.siteId}/operations/${name}`, { method,
+        headers: { ...headers, ...(input === undefined ? {} : { "Content-Type": "application/json" }) },
+        ...(input === undefined ? {} : { body: JSON.stringify(input) }) });
+      return { status: response.status, ok: response.ok, payload: await response.json() };
+    },
+    parsePublicSettings(payload) {
+      const { domain, origins } = payload;
+      return domain && origins ? { domain: { hostname: domain.hostname, noindex: domain.noindex, version: domain.version },
+        origins: { frameOrigins: origins.frameOrigins, resourceOrigins: origins.resourceOrigins, version: origins.version } } : null;
+    },
+    validators: { IDENTIFIER: /^[A-Za-z][A-Za-z0-9_-]{0,79}$/u, LOCALE: /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/u }
+  };
+  const root = await mkdtemp(join(tmpdir(), "niho-import-roundtrip-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dir = join(root, "site"), input = join(root, "input");
+  await mkdir(input);
+  await writeFile(join(input, "about.html"), '<!doctype html><html><head><title>案内</title><style>h1{color:red}</style></head><body><h1 id="heading">案内</h1></body></html>');
+  await runPull(dir, deps);
+  assert.equal(outputs.at(-1).code, 0, JSON.stringify(outputs.at(-1).result));
+  await runImportHtml(input, dir, { locale: "ja" }, { ...deps, uploadAsset() { throw new Error("unexpected upload"); } });
+  await runPush(dir, deps);
+  assert.equal(outputs.at(-1).code, 0, JSON.stringify(outputs.at(-1).result));
+  const catalog = JSON.parse(await readFile(join(dir, ".niho/context.json"), "utf8"));
+  const page = catalog.pages.find(({ path }) => path === "/about");
+  assert.ok(page);
+  const draft = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${api}/${page.pageId}?locale=ja`), 200);
+  let edited = editDocument(draft.document, { type: "text", path: [0, 0, 0], value: "GUI で編集" });
+  edited = editDocument(edited, { type: "style", path: [0, 0], breakpoint: "base", property: "color", value: "#123456" });
+  edited = editDocument(edited, { type: "style", path: [0, 0], breakpoint: "base", property: "marginTop", value: "24px" });
+  await body(await h.send(MANAGEMENT_ORIGIN, "PUT", `${api}/${page.pageId}/draft`, { expectedVersion: draft.version, document: edited }), 200);
+  const pending = await client.readPublicationChanges();
+  assert.equal((await client.publishSiteNow(pending.version)).status, "released");
+  const published = await (await h.fetch(`${PUBLIC_ORIGIN}/s/import-test/about`)).text();
+  assert.match(published, /GUI で編集/u);
+  assert.match(published, /#123456/u);
+  assert.match(published, /margin-top:24px/u);
+  await runPull(dir, deps);
+  assert.equal(outputs.at(-1).code, 0, JSON.stringify(outputs.at(-1).result));
+  const pulled = JSON.parse(await readFile(join(dir, "pages", "ja", `${page.pageId}.json`), "utf8"));
+  assert.equal(pulled.body[0].children[0].children[0].text, "GUI で編集");
+  assert.equal(pulled.body[0].children[0].style.base.color, "#123456");
+  assert.equal(pulled.body[0].children[0].style.base.marginTop, "24px");
 });
