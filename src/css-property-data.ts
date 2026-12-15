@@ -455,11 +455,9 @@ export const cssPropertyNames = {
   "transformBox": "transform-box",
   "transformOrigin": "transform-origin",
   "transformStyle": "transform-style",
-  "transition": "transition",
   "transitionBehavior": "transition-behavior",
   "transitionDelay": "transition-delay",
   "transitionDuration": "transition-duration",
-  "transitionProperty": "transition-property",
   "transitionTimingFunction": "transition-timing-function",
   "translate": "translate",
   "triggerScope": "trigger-scope",
@@ -850,12 +848,5 @@ export const cssShorthandLonghands: Readonly<Partial<Record<CssStyleProperty, re
   "timelineTriggerRange": [
     "timelineTriggerRangeStart",
     "timelineTriggerRangeEnd"
-  ],
-  "transition": [
-    "transitionDelay",
-    "transitionDuration",
-    "transitionProperty",
-    "transitionTimingFunction",
-    "transitionBehavior"
   ]
 };

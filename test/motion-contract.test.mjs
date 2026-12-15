@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { publicNodeSelector } from "./public-selector.mjs";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { assertPersistableStyles, detachRemovedSiteStyles, DocumentValidationError, generatePageCss, pageScopeKey, parseComponentLibrary, parsePageDocument, resolvePageDocument } from "@niho/web/core";
+import { assertPersistableStyles, detachRemovedSiteStyles, DocumentValidationError, generatePageCss, pageScopeKey, parseComponentLibrary, parsePageDocument, parseSiteStyles, resolvePageDocument } from "@niho/web/core";
 import { renderPageToHtml } from "@niho/web/server";
 import { canvasCss, cssForDocument } from "../dist/css.js";
 import { carouselPreset, togglePreset } from "../dist/interaction-presets.js";
@@ -34,12 +34,13 @@ test("state styles accept standard properties and reject invalid states and valu
   const input = doc(); input.tokens.accent = { type: "color", value: "#c0392b" };
   input.body[0].children[2].style = { states: { hover: { color: { token: "accent" }, translate: "0 -2px", textDecorationLine: "underline" }, focus: { backgroundColor: "#fff8e6", borderColor: "#195640" }, active: { opacity: 0.8, scale: 0.98, rotate: 2, skew: "2deg 3deg" } } };
   assert.deepEqual(parsePageDocument(input).body[0].children[2].style, input.body[0].children[2].style);
-  for (const states of [{ hover: { width: 10 } }, { hover: { display: "none" } }, { hover: { fontSize: 20 } }, { hover: { transitionDuration: 200 } },
-    { hover: { backgroundImage: { asset: { provider: "uploads", id: "x" } } } }]) {
+  for (const states of [{ hover: { width: 10 } }, { hover: { display: "none" } }, { hover: { fontSize: 20 } }, { hover: { transitionDuration: 200 } }]) {
     assert.doesNotThrow(() => assertPersistableStyles(parsePageDocument(withStyle({ states }))));
   }
+  // 背景画像と背景画像フィルターは、状態の規則では要素全体に掛かるので持たない。
   for (const states of [{ visited: { color: "red" } }, { hover: { color: { token: "space" } } },
-    { hover: { color: "red;}" } }, { hover: [] }, []]) reject(withStyle({ states }));
+    { hover: { color: "red;}" } }, { hover: [] }, [], { hover: { backgroundImage: { asset: { provider: "uploads", id: "x" } } } },
+    { focus: { backgroundFilter: "grayscale(1)" } }]) reject(withStyle({ states }));
 });
 
 test("appear and hidden ranges validate effects, timing and ordered non-overlapping widths", () => {
@@ -211,4 +212,50 @@ test("keyframes also apply to pseudo layers and conditional styles", () => {
   reject(invalid);
   const invalidPseudo = structuredClone(input); invalidPseudo.body[0].style.pseudo.before.base.animationName = "missing";
   reject(invalidPseudo);
+});
+
+test("keyframes reject background images because their assets are not collected for publication", () => {
+  const input = doc();
+  input.keyframes = { glow: { frames: [{ at: [0], declarations: { backgroundImage: { asset: { provider: "uploads", id: "hero" } } } }, { at: [100], declarations: { opacity: 1 } }] } };
+  input.body[0].style = { base: { animationName: "glow", animationDuration: "1s" } };
+  assert.throws(() => parsePageDocument(input), /keyframes cannot use background images/u);
+  input.keyframes.glow.frames[0].declarations = { backgroundImage: ["linear-gradient(red, blue)"] };
+  assert.throws(() => parsePageDocument(input), /keyframes cannot use background images/u);
+  assert.throws(() => parseSiteStyles({ keyframes: input.keyframes }), /keyframes cannot use background images/u);
+});
+
+test("appear cannot be combined with an authored animation on the same node", () => {
+  const input = doc(), appear = { effect: "fade", trigger: "load", duration: 500, delay: 0 };
+  input.keyframes = { pulse: { frames: [{ at: [0], declarations: { opacity: 0 } }] } };
+  for (const style of [
+    { base: { animationName: "pulse", animationDuration: "1s" }, appear },
+    { responsive: [{ minWidth: 768, declarations: { animationName: "pulse" } }], appear },
+    { states: { hover: { animationName: "pulse" } }, appear },
+    { when: [{ node: "hero", attr: { name: "data-open" }, declarations: { animationName: "pulse" } }], appear }
+  ]) {
+    const page = structuredClone(input); page.body[0].style = style;
+    assert.throws(() => parsePageDocument(page), /appear cannot be combined with animationName/u, JSON.stringify(style));
+  }
+  // 擬似要素の animation は要素の appear と別の箱なので併用できる。
+  const pseudo = structuredClone(input);
+  pseudo.body[0].style = { pseudo: { after: { content: "", base: { animationName: "pulse", animationDuration: "1s" } } }, appear };
+  assert.doesNotThrow(() => parsePageDocument(pseudo));
+  // 部品の root の animation にインスタンスの appear を重ねる場合も、展開後の文書で拒否する。
+  const components = parseComponentLibrary({ schemaVersion: 1, siteId: input.siteId, revision: 1, tokens: {}, components: [{
+    id: "animated", name: "Animated", kind: "part", version: 1,
+    root: { type: "element", id: "root", tag: "div", style: { base: { animationName: "pulse", animationDuration: "1s" } }, children: [] }
+  }] });
+  const instance = structuredClone(input); instance.body.push({ type: "instance", id: "animated-instance", component: "animated", style: { appear } });
+  assert.throws(() => parsePageDocument(instance, {}, { components }), /appear cannot be combined with animationName/u);
+});
+
+test("transition shorthand and transitionProperty are rejected so every transition stays inside reduced-motion rules", () => {
+  for (const declarations of [{ transition: "opacity 1s" }, { transitionProperty: "opacity" }]) {
+    reject(withBase(declarations));
+    reject(withStyle({ states: { hover: declarations } }));
+  }
+  const input = withStyle({ base: { transitionDuration: "200ms" }, states: { hover: { opacity: 0.5 } } });
+  const css = generatePageCss(input);
+  assert.ok(css.includes(`@media (prefers-reduced-motion:no-preference){${publicNodeSelector(input, "link")}{transition-property:opacity;transition-duration:200ms;}}`), css);
+  assert.ok(!css.replace(/@media \(prefers-reduced-motion:no-preference\)\{[^}]*\}\}/gu, "").includes("transition"), css);
 });
