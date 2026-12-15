@@ -128,8 +128,9 @@ export function parseEditingSiteStylesSnapshotResponse(value: unknown): SiteStyl
 function parsedSet(source: Record<string, unknown>, path: string): EditingSiteStylesEdit {
   const name = styleName(source.name, `${path}.name`);
   if (source.styleKind === "token") {
-    const styles = parseSiteStyles({ tokens: { [name]: source.value as DesignToken } });
-    return { type: "set", styleKind: "token", name, value: styles.tokens![name]! };
+    // 他の token への参照は、すべての編集を適用した後に保存先で検証する。
+    const tokens = parseTokens({ [name]: source.value }, "$.site.tokens", false);
+    return { type: "set", styleKind: "token", name, value: tokens[name]! };
   }
   if (source.styleKind === "textStyle") {
     // References are validated after the complete edit list is applied to the current draft.

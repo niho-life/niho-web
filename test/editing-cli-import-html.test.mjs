@@ -155,6 +155,7 @@ test("cascade respects selector specificity, stylesheet order, pseudo states and
     .card { color: blue; padding-left: 3px; background: url(../images/photo.png) center / cover no-repeat #123456; }
     :is(#card, .other) { color: red; }
     :where(#card) { color: green; }
+    .card::before, .card::after { content: ""; }
     .card:hover::before { color: blue; }
     .toggle:checked + .card::after { opacity: .5; }
     @media (min-width: 640px) { .card { padding: 10px; } }
@@ -252,4 +253,58 @@ test("conditional cascade restores shorthands at boundaries and honors normal im
   assert.equal(card.style.states.hover.backgroundColor, "green");
   assert.equal(card.style.pseudo.before.states.hover.color, undefined);
   assert.equal(card.style.pseudo.before.states.hover.opacity, ".5");
+});
+
+test("imports grouped definitions, wrapped choices, empty SVG paths and font shorthands without phantom pseudos", async (t) => {
+  const ws = await workspace(t);
+  await writeFile(join(ws.input, "index.html"), `<!doctype html><html><head><style>
+    :root { --ease: cubic-bezier(.2,.7,.2,1); --family: serif; }
+    *, *::before, *::after { box-sizing: border-box; }
+    body { font: 400 15.5px/2.05 var(--family); }
+    h1 { font: italic 600 clamp(20px, 4vw, 40px)/1.2 var(--family); animation: appear 2s .2s var(--ease) both; }
+    @keyframes appear { from { opacity: 0; } to { opacity: 1; } }
+  </style></head><body><h1>見出し</h1><svg><path d=""></path></svg>
+    <dl><div><dt>項目</dt><dd>内容</dd></div></dl><iframe title="地図" src="https://example.org"></iframe>
+    <label><input type="checkbox">確認</label></body></html>`);
+  await runImportHtml(ws.input, ws.out, { locale: "ja" }, ws.deps);
+  const page = await ws.read("pages/ja/index.json"), report = await ws.read("import-report.json");
+  const root = page.body[0], heading = root.children.find((node) => node.tag === "h1");
+  assert.equal(root.style.base.fontSize, "15.5px");
+  assert.equal(root.style.base.lineHeight, "2.05");
+  assert.equal(heading.style.base.fontSize, "clamp(20px,4vw,40px)");
+  assert.equal(heading.style.base.animationTimingFunction, "var(--ease)");
+  assert.equal(root.style.pseudo, undefined);
+  assert.equal(root.children.find((node) => node.tag === "svg").children[0].attrs?.d, undefined);
+  assert.ok(report.rewrites.some(({ code }) => code === "grouped_definition_list"));
+  assert.ok(report.dropped.some(({ code }) => code === "rewritten_attribute"));
+});
+
+test("preserves pseudo elements generated only within a width range", async (t) => {
+  const ws = await workspace(t);
+  await writeFile(join(ws.input, "index.html"), `<!doctype html><html><head><style>
+    .badge::after { display: block; width: 20px; }
+    @media (min-width: 900px) { .badge::after { content: ""; } }
+    @media (min-width: 1200px) { .badge::after { content: none; } }
+  </style></head><body><div id="badge" class="badge">本文</div></body></html>`);
+  await runImportHtml(ws.input, ws.out, { locale: "ja" }, ws.deps);
+  const layer = find((await ws.read("pages/ja/index.json")).body, "badge").style.pseudo.after;
+  assert.equal(layer.content, "");
+  assert.equal(layer.base.display, "none");
+  assert.equal(layer.responsive.find(({ minWidth }) => minWidth === 900).declarations.display, "block");
+  assert.equal(layer.responsive.find(({ minWidth }) => minWidth === 1200).declarations.display, "none");
+});
+
+test("reads escaped raster data URLs and reports SVG backgrounds for rasterization", async (t) => {
+  const ws = await workspace(t);
+  await writeFile(join(ws.input, "index.html"), `<!doctype html><html><head><style>
+    :root { color: red; }
+    .raster { background-image: url("data:image/png,%89PNG"); }
+    .vector { background-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'/%3E"); }
+  </style></head><body><div id="raster" class="raster"></div><div class="vector"></div></body></html>`);
+  await runImportHtml(ws.input, ws.out, { locale: "ja" }, ws.deps);
+  const page = await ws.read("pages/ja/index.json"), report = await ws.read("import-report.json");
+  assert.equal(page.body[0].style.base.color, "red");
+  assert.equal(find(page.body, "raster").style.base.backgroundImage.asset.provider, "studio-upload");
+  assert.deepEqual([...ws.uploads[0].bytes], [0x89, 0x50, 0x4e, 0x47]);
+  assert.ok(report.warnings.some(({ code }) => code === "svg_data_uri_requires_rasterization"));
 });

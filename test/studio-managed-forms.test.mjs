@@ -43,6 +43,22 @@ test("a published form is listed with labels, options and required fields", () =
   assert.deepEqual(list[0].fields[4].options, [{ value: "service", label: "サービスの導入" }, { value: "press", label: "取材" }]);
 });
 
+test("wrapped labels are used for fields and choice notifications", () => {
+  const document = contactForm([
+    el("name-label", "label", {}, [t("お名前"), el("name", "input", { name: "name" })]),
+    el("group", "fieldset", {}, [
+      el("legend", "legend", {}, [t("種類")]),
+      el("choice-label", "label", {}, [el("choice", "input", { name: "category", type: "checkbox", value: "1" }), t("ご相談")])
+    ]),
+    el("send", "button", { type: "submit" }, [t("送信")])
+  ]);
+  const [form] = forms.extractManagedForms(document).forms;
+  assert.equal(form.fields[0].label, "お名前");
+  assert.equal(form.fields[1].label, "種類");
+  assert.deepEqual(form.fields[1].options, [{ value: "1", label: "ご相談" }]);
+  assert.equal(forms.parseManagedFormSubmission({ name: "例", category: "1" }, form).entries[1].value, "ご相談");
+});
+
 test("form publication inspection ignores standalone presentation controls", () => {
   const document = contactForm([
     label("l-name", "name", "お名前"), el("name", "input", { id: "name", name: "name", type: "text" }),

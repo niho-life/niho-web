@@ -106,9 +106,19 @@ function findElement(node, name) { return elements(node).find((entry) => entry.t
 function textContent(node) { return (node.childNodes ?? []).map((child) => child.nodeName === "#text" ? child.value : textContent(child)).join(""); }
 
 function parseDataUri(value) {
-  const match = /^data:(image\/(?:jpeg|png|webp|avif|gif));base64,([A-Za-z0-9+/=\s]+)$/iu.exec(value);
+  const match = /^data:(image\/(?:jpeg|png|webp|avif|gif))(;base64)?,([\s\S]+)$/iu.exec(value);
   if (!match) throw new ImportFailure("import_invalid_data_uri", "画像の data URI は対応形式の base64 にしてください");
-  const bytes = Buffer.from(match[2].replace(/\s+/gu, ""), "base64");
+  let bytes;
+  try {
+    if (match[2]) {
+      if (!/^[A-Za-z0-9+/=\s]+$/u.test(match[3])) throw new Error();
+      bytes = Buffer.from(match[3].replace(/\s+/gu, ""), "base64");
+    } else {
+      const encoded = match[3].match(/%[0-9a-f]{2}|[^%]+|%/giu) ?? [];
+      bytes = Buffer.concat(encoded.map((part) => /^%[0-9a-f]{2}$/iu.test(part)
+        ? Buffer.from([Number.parseInt(part.slice(1), 16)]) : Buffer.from(part)));
+    }
+  } catch { throw new ImportFailure("import_invalid_data_uri", "画像の data URI を読めません"); }
   if (!bytes.length || bytes.byteLength > MAX_ASSET_BYTES) throw new ImportFailure("import_invalid_data_uri", "画像の data URI が空か上限を超えています");
   return { mimeType: match[1].toLowerCase(), bytes };
 }
@@ -276,7 +286,8 @@ function animationLonghands(value, keyframeNames, cssTree) {
       const name = parts.find((part) => keyframeNames.has(part)) ?? (parts.includes("none") ? "none" : null);
       if (!name) return null;
       const times = parts.filter((part) => /^-?(?:\d+(?:\.\d+)?|\.\d+)m?s$/u.test(part));
-      const easing = parts.find((part) => /^(?:linear|ease|ease-in|ease-out|ease-in-out|step-start|step-end|steps\(.+\)|cubic-bezier\(.+\))$/u.test(part));
+      const easing = parts.find((part) => /^(?:linear|ease|ease-in|ease-out|ease-in-out|step-start|step-end|steps\(.+\)|cubic-bezier\(.+\))$/u.test(part))
+        ?? (times.length ? parts.find((part) => /^var\(--[A-Za-z0-9_-]+\)$/u.test(part)) : undefined);
       const iteration = parts.find((part) => part === "infinite" || /^(?:\d+(?:\.\d+)?|\.\d+)$/u.test(part));
       const direction = parts.find((part) => /^(?:normal|reverse|alternate|alternate-reverse)$/u.test(part));
       const fill = parts.find((part) => /^(?:forwards|backwards|both)$/u.test(part));
@@ -290,12 +301,51 @@ function animationLonghands(value, keyframeNames, cssTree) {
     return Object.fromEntries(Object.keys(rows[0]).map((property) => [property, rows.map((row) => row[property]).join(", ")]));
   } catch { return null; }
 }
+function fontLonghands(value, cssTree) {
+  const defaults = { "font-style": "normal", "font-variant": "normal", "font-weight": "normal",
+    "font-size": "medium", "line-height": "normal", "font-family": "serif" };
+  if (["inherit", "initial", "unset", "revert", "revert-layer"].includes(value))
+    return Object.fromEntries(Object.keys(defaults).map((key) => [key, key === "font-size" && value === "inherit" ? "1em" : value]));
+  try {
+    const nodes = cssTree.parse(value, { context: "value" }).children.toArray();
+    const parts = nodes.map((node) => cssTree.generate(node));
+    const size = nodes.findIndex((node, index) => ["Dimension", "Percentage"].includes(node.type)
+      || node.type === "Function" && ["calc", "clamp", "min", "max"].includes(node.name.toLowerCase())
+      || /^(?:xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large|larger|smaller|0)$/u.test(parts[index]));
+    if (size < 0) return null;
+    const result = { ...defaults, "font-size": parts[size] };
+    for (const part of parts.slice(0, size)) {
+      if (part === "normal") continue;
+      if (["italic", "oblique"].includes(part)) result["font-style"] = part;
+      else if (part === "small-caps") result["font-variant"] = part;
+      else if (/^(?:bold|bolder|lighter|[1-9]00)$/u.test(part)) result["font-weight"] = part;
+      else return null;
+    }
+    let family = size + 1;
+    if (parts[family] === "/") {
+      if (!parts[family + 1]) return null;
+      result["line-height"] = parts[family + 1]; family += 2;
+    }
+    if (family >= nodes.length) return null;
+    result["font-family"] = cssTree.generate({ type: "Value", children: new cssTree.List().fromArray(nodes.slice(family)) });
+    return result;
+  } catch { return null; }
+}
 function convertDeclarations(input, propertyMap, tokens, report, source, options = {}) {
   const output = {}, keyframeNames = new Set(options.keyframes ?? []);
   for (const declaration of input) {
     const cssName = declaration.property, value = replaceVariables(declaration.value, options.variableNames ?? new Map());
     if (cssName.startsWith("--")) continue;
     if (cssName === "content" && options.pseudo) { output.__content = value; continue; }
+    if (cssName === "font") {
+      const expanded = options.cssTree && fontLonghands(value, options.cssTree);
+      if (expanded) {
+        output.__fontReset = true;
+        Object.assign(output, convertDeclarations(Object.entries(expanded).map(([property, value]) => ({ property, value })),
+          propertyMap, tokens, report, source, options));
+      } else report.dropped.push(reportItem("unsupported_font_shorthand", "font shorthand を分解できないため落としました", { source, value }));
+      continue;
+    }
     if (cssName === "animation") {
       const expanded = options.cssTree && animationLonghands(value, keyframeNames, options.cssTree);
       if (expanded) { output.__animationReset = true; Object.assign(output, expanded); }
@@ -344,7 +394,7 @@ function parseSelector(selector, report, source, cssTree) {
     report.dropped.push(reportItem("unsupported_pseudo_element", `::${pseudoElement} の規則を落としました`, { source, selector })); return null;
   }
   const pseudos = [...selector.matchAll(/(?<!:):([A-Za-z-]+)(?:\(|\b)/gu)].map((match) => match[1].toLowerCase());
-  const unsupported = pseudos.find((name) => !STRUCTURAL_PSEUDOS.has(name) && !Object.hasOwn(DYNAMIC_STATES, name));
+  const unsupported = pseudos.find((name) => name !== "root" && !STRUCTURAL_PSEUDOS.has(name) && !Object.hasOwn(DYNAMIC_STATES, name));
   if (unsupported) { report.dropped.push(reportItem("unsupported_selector", `:${unsupported} の規則を落としました`, { source, selector })); return null; }
   if (/\.(?:js(?:\b|-)|is-|has-)[A-Za-z0-9_-]*/u.test(selector)) {
     report.warnings.push(reportItem("script_class_selector", "JavaScript が付ける class と見られるセレクタは data-* の when か appear に置き換えてください", { source, selector }));
@@ -354,7 +404,7 @@ function parseSelector(selector, report, source, cssTree) {
     report.dropped.push(reportItem("complex_dynamic_selector", "関数内の動的状態を持つ規則を落としました", { source, selector })); return null;
   }
   const states = pseudos.filter((name) => Object.hasOwn(DYNAMIC_STATES, name));
-  let query = selector.replace(/::(?:before|after)\b/gu, "");
+  let query = selector.replace(/::(?:before|after)\b/gu, "").replace(/:root\b/gu, "html");
   let open = false;
   query = query.replace(/\[open\]/gu, () => { open = true; return ":niho-open"; });
   if (open) states.push("open");
@@ -410,6 +460,10 @@ function winningDeclarations(candidates, width, shorthandMap, tag) {
     for (const [property, value] of Object.entries(entry.declarations)) {
       if (property === "__animationReset") {
         for (const existing of Object.keys(result)) if (existing.startsWith("animation")) delete result[existing];
+        continue;
+      }
+      if (property === "__fontReset") {
+        for (const existing of Object.keys(result)) if (existing.startsWith("font") || existing === "lineHeight") delete result[existing];
         continue;
       }
       if (property === "__backgroundReset") {
@@ -520,6 +574,8 @@ function applyCascade(document, rules, domToPage, rootDomNodes, modules, tokens,
     const rootCandidates = rootDomNodes.includes(dom) ? (buckets.get(`__html\u0000base`) ?? []).map((entry) => ({ ...entry, specificity: -1_000_000_000_000 })) : [];
     const base = [...(buckets.get(`${page.id}\u0000base`) ?? []), ...rootCandidates];
     const style = responsiveStyle(base, breakpoints, shorthandMap, page.tag);
+    if (dom.tagName === "div" && page.tag === "dl")
+      style.base = { margin: "0", ...(style.base ?? {}) };
     if (page.id === "importRoot") style.base = { minHeight: "100dvh", ...(style.base ?? {}) };
     for (const state of Object.values(DYNAMIC_STATES).concat("open")) {
       const candidates = buckets.get(`${page.id}\u0000state:${state}`) ?? [];
@@ -528,17 +584,40 @@ function applyCascade(document, rules, domToPage, rootDomNodes, modules, tokens,
       const declarations = conditionalDeclarations(base, candidates, shorthandMap, page.tag);
       if (Object.keys(declarations).length) (style.states ??= {})[state] = declarations;
     }
-    for (const pseudo of ["before", "after"]) {
+    const supportsPseudo = !VOID_TAGS.has(page.tag);
+    for (const pseudo of supportsPseudo ? ["before", "after"] : []) {
       const candidates = buckets.get(`${page.id}\u0000pseudo:${pseudo}`) ?? [];
       if (!candidates.length) continue;
-      const responsive = responsiveStyle(candidates, breakpoints, shorthandMap, page.tag), content = cssStringContent(responsive.base?.__content ?? "");
+      const responsive = responsiveStyle(candidates, breakpoints, shorthandMap, page.tag);
+      const widths = breakpoints.map((width) => winningDeclarations(candidates, width, shorthandMap, page.tag));
+      const hasContent = (value) => value !== undefined && value !== "none" && value !== "normal";
+      const rawContent = widths.map((values) => values.__content).find(hasContent);
+      if (rawContent === undefined) continue;
+      if (widths.some((values) => hasContent(values.__content) && values.__content !== rawContent))
+        report.warnings.push(reportItem("responsive_pseudo_content", "幅によって異なる擬似要素の内容は最初の値にまとめました", { nodeId: page.id, pseudo }));
+      const content = cssStringContent(rawContent);
       if (responsive.base) delete responsive.base.__content;
       for (const entry of responsive.responsive ?? []) delete entry.declarations.__content;
+      if (!hasContent(widths[0].__content)) (responsive.base ??= {}).display = "none";
+      for (let index = 1; index < widths.length; index++) {
+        const displayAt = (values) => hasContent(values.__content) ? values.display ?? "inline" : "none";
+        const minWidth = breakpoints[index], entries = responsive.responsive ?? [];
+        let entry = entries.find((item) => item.minWidth === minWidth);
+        if (displayAt(widths[index - 1]) === displayAt(widths[index]) && !entry?.declarations.display) continue;
+        responsive.responsive ??= entries;
+        if (!entry) { entry = { minWidth, declarations: {} }; entries.push(entry); }
+        entry.declarations.display = displayAt(widths[index]);
+      }
+      if (responsive.responsive) {
+        responsive.responsive = responsive.responsive.filter((entry) => Object.keys(entry.declarations).length).sort((a, b) => a.minWidth - b.minWidth);
+        if (!responsive.responsive.length) delete responsive.responsive;
+      }
       (style.pseudo ??= {})[pseudo] = { content, ...responsive };
     }
-    for (const pseudo of ["before", "after"]) for (const state of new Set(Object.values(DYNAMIC_STATES).concat("open"))) {
+    for (const pseudo of supportsPseudo ? ["before", "after"] : []) for (const state of new Set(Object.values(DYNAMIC_STATES).concat("open"))) {
       const candidates = buckets.get(`${page.id}\u0000pseudoState:${pseudo}:${state}`) ?? [];
       if (!candidates.length) continue;
+      if (!style.pseudo?.[pseudo]) continue;
       const pseudoBase = buckets.get(`${page.id}\u0000pseudo:${pseudo}`) ?? [];
       const declarations = conditionalDeclarations(pseudoBase, candidates, shorthandMap, page.tag);
       delete declarations.__content;
@@ -550,7 +629,9 @@ function applyCascade(document, rules, domToPage, rootDomNodes, modules, tokens,
     for (const [key, candidates] of buckets) {
       const pseudoPrefix = `${page.id}\u0000whenPseudo:`;
       if (key.startsWith(pseudoPrefix)) {
+        if (!supportsPseudo) continue;
         const [node, state, pseudo] = key.slice(pseudoPrefix.length).split(":");
+        if (!style.pseudo?.[pseudo]) continue;
         const pseudoBase = buckets.get(`${page.id}\u0000pseudo:${pseudo}`) ?? [];
         const declarations = conditionalDeclarations(pseudoBase, candidates, shorthandMap, page.tag);
         const content = declarations.__content;
@@ -580,6 +661,16 @@ function convertAttrs(dom, tag, report) {
   for (const { name: raw, value } of dom.attrs ?? []) {
     if (raw === "class" || raw === "style") continue;
     const name = ATTR_MAP[raw] ?? raw;
+    if (dom.tagName !== tag && !["id", "title", "lang", "dir", "role", "hidden", "tabIndex"].includes(name)
+      && !/^(?:data-|aria-)/u.test(name)) {
+      report.dropped.push(reportItem("rewritten_attribute", "読み替えた要素に使えない属性を落としました", { tag: dom.tagName, attribute: raw }));
+      continue;
+    }
+    // 空の path はスクリプトが後から描画する場合がある。保存契約では空の d を省く。
+    if (tag === "path" && name === "d" && !value.trim()) {
+      report.rewrites.push(reportItem("empty_svg_path", "空の SVG path の d 属性を省きました", { tag }));
+      continue;
+    }
     if (name.startsWith("data-")) {
       if (/^data-(?!nw(?:-|$))[a-z][a-z0-9-]{0,40}$/u.test(name)) output[name] = value;
       else report.dropped.push(reportItem("invalid_data_attribute", "保存できない data 属性を落としました", { attribute: name }));
@@ -619,10 +710,16 @@ function buildNodes(body, report) {
     while (used.has(id)) id = `${base.slice(0, 72)}-${index++}`;
     used.add(id); return id;
   };
-  const visit = (dom, parentTag) => {
+  const visit = (dom, parentTag, groupedDefinition = false) => {
     if (dom.nodeName === "#text") return { type: "text", text: dom.value };
     if (!dom.tagName || ["style", "script", "link", "meta", "title", "base", "noscript", "template"].includes(dom.tagName)) return null;
     let tag = dom.tagName;
+    const groupedList = tag === "dl" && (dom.childNodes ?? []).some((child) => child.tagName === "div")
+      && (dom.childNodes ?? []).every((child) => !child.tagName || child.tagName === "div");
+    if (groupedList || groupedDefinition) {
+      tag = groupedList ? "div" : "dl";
+      report.rewrites.push(reportItem("grouped_definition_list", "定義リストのグループを保存可能な構造に読み替えました", { tag: dom.tagName, replacement: tag }));
+    }
     if (!FLOW_TAGS.has(tag)) {
       const replacement = PHRASING_PARENTS.has(parentTag) ? "span" : "div";
       report.rewrites.push(reportItem("tag_rewritten", `<${tag}> を <${replacement}> に読み替えました`, { tag, replacement }));
@@ -650,7 +747,7 @@ function buildNodes(body, report) {
       }
     }
     domToPage.set(dom, page);
-    if (!VOID_TAGS.has(tag)) page.children = (dom.childNodes ?? []).map((child) => visit(child, tag)).filter(Boolean);
+    if (!VOID_TAGS.has(tag)) page.children = (dom.childNodes ?? []).map((child) => visit(child, tag, groupedList && child.tagName === "div")).filter(Boolean);
     return page;
   };
   const root = { type: "element", id: "importRoot", tag: "div", children: (body?.childNodes ?? []).map((child) => visit(child)).filter(Boolean) };
@@ -841,8 +938,16 @@ async function runImportSingle(inputDirectory, outDirectory, options, deps) {
   const backgroundUses = [];
   for (const rule of sources.rules) for (const declaration of rule.declarations) {
     if (!["background", "background-image"].includes(declaration.property) || !/url\s*\(/iu.test(declaration.value)) continue;
-    const match = /url\(\s*(?:"([^"]+)"|'([^']+)'|([^\s)]+))\s*\)/iu.exec(declaration.value), value = match?.[1] ?? match?.[2] ?? match?.[3];
+    const urls = [];
+    try {
+      cssTree.walk(cssTree.parse(declaration.value, { context: "value" }), { visit: "Url", enter(node) { urls.push(node.value); } });
+    } catch { /* 下の報告にまとめる */ }
+    const value = urls[0];
     if (!value) { report.dropped.push(reportItem("invalid_background_url", "背景画像の url() を読めないため落としました", { source: rule.source })); declaration.value = "none"; continue; }
+    if (/^data:image\/svg\+xml[;,]/iu.test(value)) {
+      report.warnings.push(reportItem("svg_data_uri_requires_rasterization", "SVG の data URI は画像に変換して素材として登録してください", { source: rule.source }));
+      declaration.value = "none"; continue;
+    }
     const source = await assetSource(inputRoot, value, `${pageId}-background`, ["<style>", "inline style"].includes(rule.source) ? "" : rule.source);
     if (!source) { report.dropped.push(reportItem("remote_background_url", "ローカル素材でない背景 url() を落としました", { source: rule.source })); declaration.value = "none"; continue; }
     if (!assets.has(source.key)) assets.set(source.key, source);
@@ -903,7 +1008,7 @@ async function runImportSingle(inputDirectory, outDirectory, options, deps) {
     checkedStyles = parseSiteStylesWithFrame(styles);
     checkedPage = parsePageDocument(page, {}, { siteStyles: checkedStyles });
     assertPersistableStyles({ document: checkedPage, siteStyles: checkedStyles });
-  } catch (error) { throw new ImportFailure("import_output_invalid", String(error instanceof Error ? error.message : error).slice(0, 500)); }
+  } catch (error) { if (process.env.NIHO_IMPORT_DEBUG_PATH) await writeFile(process.env.NIHO_IMPORT_DEBUG_PATH, JSON.stringify(page, null, 2)); throw new ImportFailure("import_output_invalid", String(error instanceof Error ? error.message : error).slice(0, 500)); }
   const context = structuredClone(workspace.context);
   if ((freshHome || !(context.pages ?? []).length) && !context.pendingBreakpointSettings && context.breakpointSettings?.version) {
     const settings = importedBreakpointSettings(breakpoints, report);
