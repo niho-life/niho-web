@@ -192,7 +192,7 @@ test("the public reader ignores policy fields a later version adds and still che
   const { bucket, objects } = fixture();
   const seo = { siteName: "Example", description: null, defaultOgImage: null, verificationTags: [{ name: "google-site-verification", content: "abc" }],
     organization: { name: "Example", url: "https://organization.example", logo: null, sameAs: [] }, robotsPolicy: "index", ga4MeasurementId: "G-ABCDEF1" };
-  const publicPolicy = { frameOrigins: ["https://frame.example"], resourceOrigins: ["https://media.example"], seo };
+  const publicPolicy = { frameOrigins: ["https://frame.example"], resourceOrigins: ["https://media.example"], scriptOrigins: [], connectOrigins: [], seo };
   const published = await preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "first", publicBaseUrl: "https://sites.example/s/site_example",
     publicPolicy, routes: [route(retained, "/keep")] });
   const manifest = parsePublishedSiteManifest(JSON.parse(objects.get(published.manifestKey)), siteId);

@@ -162,7 +162,7 @@ export type EditingSitePublishResult =
   | { readonly status: "conflict" };
 export type EditingAuthorizationScope = { readonly siteId: string; readonly pageId?: string; readonly locale?: string; readonly collectionId?: string; readonly itemId?: string; readonly assetProvider?: string; readonly assetId?: string;
   readonly localizationItemKey?: string; readonly localizationUnitId?: string; readonly localizationJobId?: string; readonly localizationPreviewId?: string;
-  readonly sitePublicationHistory?: true; readonly livePreviewWrite?: true };
+  readonly sitePublicationHistory?: true; readonly livePreviewWrite?: true; readonly siteScriptsWrite?: true };
 export type EditingPageSnapshot = PageOperationVersions & {
   readonly document: PageDocument;
   readonly cmsBindings?: CmsPageBindingsDocument | null;
@@ -1843,6 +1843,11 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
       if (operation.id === "site.styles.edit") {
         let input;
         try { input = parseEditingSiteStylesEditRequest(body); } catch { return fail("invalid_request", 400); }
+        if (input.edits.some((edit) => edit.type === "scripts")) {
+          try {
+            if (await adapter.authorize(actor, "site.settings.write", { siteId, siteScriptsWrite: true }) !== true) return fail("forbidden", 403);
+          } catch { return fail("host_failure", 503); }
+        }
         let result;
         try { result = await adapter.siteStyles!.edit(actor, siteId, input); }
         catch (error) { return siteStylesEditFailure(error); }

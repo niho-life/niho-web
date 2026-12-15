@@ -38,11 +38,13 @@ import { applyManagedEmbedLook, emptyManagedPublicPolicy, MANAGED_EMBED_REF, man
 import { parseManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
 import { MAX_MANAGED_SITE_REDIRECTS, parseManagedSiteRedirects, type ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { managedComponentUsage, managedSiteStylesAdapter, readManagedSiteStyles, siteStylesForPublication } from "./managed-site-styles.js";
+import { managedSiteScriptOperation } from "./managed-site-scripts.js";
 import { PublicationCatalog, PublicationInputs } from "./managed-publication-inputs.js";
 import { localizedPathIdentity } from "./managed-locale-links.js";
 import { validatePagePath } from "../src/pages.js";
 import { usedFontFamilies } from "./managed-public-fonts.js";
 import type { SiteStyles, SiteStylesVersion } from "../src/site-styles.js";
+import { siteScriptObjectKey, siteScriptsForPage } from "../src/site-scripts.js";
 import { componentUsage, resolvePageDocument } from "../src/components.js";
 
 type D1Meta = { readonly changes?: number };
@@ -335,15 +337,20 @@ async function managedPublicSettings(request: Request, db: ManagedD1, actor: Man
   const body = await readJson(request, actor, MAX_MUTATION_BODY);
   if (!body || !exactKeys(body, ["settings", "expectedVersion"]) || typeof body.expectedVersion !== "string") return json({ error: "invalid_request" }, 400);
   let settingsInput = body.settings;
-  // 送らなかった SEO とフォームの通知先は、今の値を引き継ぐ（origin だけの保存で消さない）。
-  if (settingsInput && typeof settingsInput === "object" && !Array.isArray(settingsInput) && (!Object.hasOwn(settingsInput, "seo") || !Object.hasOwn(settingsInput, "forms"))) {
+  // 送らなかった設定は今の値を引き継ぐ（古い GUI/CLI や別欄の保存で新しい項目を消さない）。
+  if (settingsInput && typeof settingsInput === "object" && !Array.isArray(settingsInput)) {
+    let candidate = settingsInput as Record<string, unknown>;
     const current = await db.prepare(`SELECT public_policy_json FROM managed_sites WHERE site_id = ?1 AND ${ownerScope}`)
       .bind(siteId, projectId, actor.subject).first<{ public_policy_json: string }>();
     try {
       const currentPolicy = current && parseManagedPublicPolicy(JSON.parse(current.public_policy_json), origin, { ignoreUnknownKeys: true });
-      if (currentPolicy && !Object.hasOwn(settingsInput, "seo")) settingsInput = { ...settingsInput,
-        seo: { ...currentPolicy.seo, ...(Object.hasOwn(settingsInput, "ga4MeasurementId") ? { ga4MeasurementId: (settingsInput as Record<string, unknown>).ga4MeasurementId as string | null } : {}) } };
-      if (currentPolicy?.forms && !Object.hasOwn(settingsInput as object, "forms")) settingsInput = { ...(settingsInput as object), forms: currentPolicy.forms };
+      if (currentPolicy) for (const key of ["frameOrigins", "resourceOrigins", "scriptOrigins", "connectOrigins"] as const) {
+        if (!Object.hasOwn(candidate, key)) candidate = { ...candidate, [key]: currentPolicy[key] };
+      }
+      if (currentPolicy && !Object.hasOwn(candidate, "seo")) candidate = { ...candidate,
+        seo: { ...currentPolicy.seo, ...(Object.hasOwn(candidate, "ga4MeasurementId") ? { ga4MeasurementId: candidate.ga4MeasurementId as string | null } : {}) } };
+      if (currentPolicy?.forms && !Object.hasOwn(candidate, "forms")) candidate = { ...candidate, forms: currentPolicy.forms };
+      settingsInput = candidate;
     } catch { return json({ error: "invalid_settings" }, 500); }
   }
   const settings = await validateStudioPublicPolicy(settingsInput, origin, siteId, store);
@@ -1108,7 +1115,7 @@ export function managedPageEditingApi(request: Request, store: CmsStore, project
       if (scope.siteId !== siteId || !["pages.read", "pages.edit", "pages.history.read", "pages.publish", "assets.read", "site.settings.read", "site.settings.write"].includes(capability)) return false;
       actor = await actorFor(capability === "pages.history.read" && scope.sitePublicationHistory ? "pages.publish" : capability);
       if (!actor || !await memberAllowed(actor)) return false;
-      return !scope.livePreviewWrite || capability === "site.settings.write" && await ownerExists(actor.subject);
+      return !(scope.livePreviewWrite || scope.siteScriptsWrite) || capability === "site.settings.write" && await ownerExists(actor.subject);
     },
     async resolveAssets(_editingActor, _siteId, references) {
       return store.resolveMigratedAssets(siteId, references);
@@ -1562,9 +1569,13 @@ function livePreviewDocument(document: PageDocument): PageDocument {
 }
 
 export function privateLivePreviewHtml(html: string, fontStylesheet?: { readonly css: string } | null,
-  options: { readonly preserveFontLink?: boolean } = {}): string {
+  options: { readonly preserveFontLink?: boolean; readonly scriptPrefix?: string } = {}): string {
+  const allowedScript = options.scriptPrefix ? new RegExp(`^${options.scriptPrefix.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}/_niho/scripts/[a-f0-9]{64}\\.js$`, "u") : null;
   let result = html
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/giu, "")
+    .replace(/<script\b([^>]*)>[\s\S]*?<\/script\s*>/giu, (tag, attributes: string) => {
+      const source = /\bsrc\s*=\s*["']([^"']+)["']/iu.exec(attributes)?.[1];
+      return source && allowedScript?.test(source) && /\btype\s*=\s*["']module["']/iu.test(attributes) ? tag : "";
+    })
     .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe\s*>/giu, '<div role="status">公開内容のプレビューでは埋め込みを表示しません。</div>')
     .replace(/<form\b[^>]*>/giu, '<div aria-disabled="true">')
     .replace(/<\/form\s*>/giu, "</div>")
@@ -1578,10 +1589,15 @@ export function privateLivePreviewHtml(html: string, fontStylesheet?: { readonly
   return result;
 }
 
-function livePreviewHtmlResponse(html: string): Response {
+export function privateLivePreviewContentSecurityPolicy(origin: string, prefix: string, allowSiteScripts = false): string {
+  return `default-src 'none'; script-src ${allowSiteScripts ? `${origin}${prefix}/_niho/scripts/` : "'none'"}; style-src 'unsafe-inline' https:; img-src https: data:; media-src https:; font-src https: data:; frame-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+}
+
+function livePreviewHtmlResponse(html: string, origin: string, prefix: string): Response {
   const headers = new Headers({
     "Cache-Control": "no-store",
-    "Content-Security-Policy": "default-src 'none'; script-src 'none'; style-src 'unsafe-inline' https:; img-src https: data:; media-src https:; font-src https: data:; frame-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "Content-Security-Policy": privateLivePreviewContentSecurityPolicy(origin, prefix,
+      /<script\b[^>]*\btype=["']module["'][^>]*\bsrc=["'][^"']*\/_niho\/scripts\/[a-f0-9]{64}\.js["']/iu.test(html)),
     "Content-Type": "text/html; charset=utf-8",
     "Cross-Origin-Resource-Policy": "same-origin",
     "Referrer-Policy": "no-referrer",
@@ -1623,8 +1639,20 @@ export async function renderManagedLivePreviewPage(input: {
   const cmsSnapshots = cmsSite ? await managedLivePreviewCmsSnapshots(store, cmsSite, edition.published.cmsReleases) : [];
   const cmsByLocale = new Map(cmsSnapshots.map((snapshot) => [snapshot.locale, snapshot]));
   const { styles, componentLibrary } = edition.styles.draft;
+  const scriptRequest = /^\/_niho\/scripts\/([a-f0-9]{64})\.js$/u.exec(path);
+  if (scriptRequest) {
+    const script = styles.scripts?.find(({ sha256, pages }) => sha256 === scriptRequest[1]
+      && (pages === undefined || edition.pages.some(({ page_id }) => pages.includes(page_id))));
+    if (!script) return null;
+    const object = await store.bucket.get(siteScriptObjectKey(siteId, script.sha256));
+    if (!object) return null;
+    const headers = new Headers({ "Cache-Control": "private, max-age=31536000, immutable", "Content-Type": "text/javascript; charset=utf-8",
+      "ETag": `"${script.sha256}"`, "X-Content-Type-Options": "nosniff" });
+    return new Response(await object.arrayBuffer(), { headers });
+  }
   const policy = readManagedPublicPolicy(JSON.parse(edition.policyJson), origin);
-  const safePolicy: ManagedPublicPolicy = { ...policy, frameOrigins: [], seo: { ...policy.seo, ga4MeasurementId: null, robotsPolicy: "noindex" } };
+  const safePolicy: ManagedPublicPolicy = { ...policy, frameOrigins: [], scriptOrigins: [], connectOrigins: [],
+    seo: { ...policy.seo, ga4MeasurementId: null, robotsPolicy: "noindex" } };
   const targets: ManagedPagePublicationTarget[] = [];
   for (const page of edition.pages) {
     const source = currentSources.get(publicationSourceKey(page.page_id, page.locale, page.current_revision));
@@ -1706,8 +1734,8 @@ export async function renderManagedLivePreviewPage(input: {
       siteName: edition.siteName, embeds: [], assets: reader.pageAssets(references), imageResizeOrigin: store.imageResizeOrigin,
       siteStyles: styles, forceNoindex: true, catalog: reader, inputs: reader,
       ...(target.bindings?.detail ? { cmsDetailItem: true, richTextNodeIds: cmsRichTextContainerIds(target.bindings) } : {}),
-      ...(cmsArticle ? { cmsArticle } : {}), forms: [] });
-    return livePreviewHtmlResponse(privateLivePreviewHtml(rendered.html, rendered.fontStylesheet));
+      ...(cmsArticle ? { cmsArticle } : {}), forms: [], siteScripts: siteScriptsForPage(styles.scripts, target.pageId) });
+    return livePreviewHtmlResponse(privateLivePreviewHtml(rendered.html, rendered.fontStylesheet, { scriptPrefix: prefix }), origin, prefix);
   }
   if (cmsStatic) {
     // 汎用の詳細（`/cms/…`）は、公開と同じく詳細テンプレートのページへ転送する（下書きの項目も）。
@@ -1717,7 +1745,12 @@ export async function renderManagedLivePreviewPage(input: {
       origin, prefix, siteName: edition.siteName, policy: safePolicy, detailRoutes,
       rewriteInternalLinks: true, assets: assetSources, assetOrigin: store.publicOrigin, imageResizeOrigin: store.imageResizeOrigin });
     for await (const route of directCms.renderRoutes()) {
-      if (route.path === path && typeof route.html === "string") return livePreviewHtmlResponse(privateLivePreviewHtml(route.html));
+      if (route.path === path && typeof route.html === "string") {
+        const scripts = siteScriptsForPage(styles.scripts, route.pageId);
+        const tags = scripts.map(({ sha256 }) => `<script type="module" src="${prefix}/_niho/scripts/${sha256}.js"></script>`).join("");
+        const html = tags && route.html.includes("</body>") ? route.html.replace("</body>", `${tags}</body>`) : route.html;
+        return livePreviewHtmlResponse(privateLivePreviewHtml(html, undefined, { scriptPrefix: prefix }), origin, prefix);
+      }
     }
   }
   return null;
@@ -2645,6 +2678,8 @@ export async function managedEditorOperation(
   const registration = await managedMemberRegistration(db, actor, projectId, siteId);
   if (!registration) return json({ error: "forbidden" }, 403);
   if (action === "/editor/public-settings") return managedPublicSettings(request, db, actor, projectId, siteId, origin, store);
+  const siteScript = /^\/editor\/site-scripts(?:\/([a-f0-9]{64}))?$/u.exec(action);
+  if (siteScript) return store ? managedSiteScriptOperation(request, store, actor, projectId, siteId, siteScript[1]) : json({ error: "not_found" }, 404);
   if (action === "/editor/seo-settings") return managedPublicSeoSettings(request, db, actor, projectId, siteId, origin, store);
   if (action === "/editor/redirects") return managedSiteRedirects(request, db, actor, projectId, siteId);
   if (action === "/editor/public-domain") return managedPublicDomain(request, db, actor, projectId, siteId, origin);

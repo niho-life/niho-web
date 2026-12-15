@@ -261,7 +261,7 @@ export async function managedPublicationPreviewRequest(input: {
   headers.set("Cache-Control", "private, no-store"); headers.set("Referrer-Policy", "no-referrer");
   headers.set("X-Robots-Tag", "noindex, nofollow"); headers.set("X-Content-Type-Options", "nosniff");
   headers.set("Cross-Origin-Resource-Policy", "same-origin");
-  if (headers.get("Content-Type")?.startsWith("text/html")) headers.set("Content-Security-Policy",
+  if (headers.get("Content-Type")?.startsWith("text/html") && !headers.has("Content-Security-Policy")) headers.set("Content-Security-Policy",
     "default-src 'none'; script-src 'none'; style-src 'unsafe-inline' https:; img-src https: data:; media-src https:; font-src https: data:; frame-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
   return new Response(input.request.method === "HEAD" ? null : response.body, { status: response.status, headers });
 }

@@ -3,6 +3,7 @@ import { MANAGED_FONT_TEXT_VERSION, managedFontStylesheetKey, managedFontTextKey
 import type { ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { parseManagedSiteRedirects, type ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import type { ManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
+import { publishedSiteScriptObjectKey } from "../src/site-scripts.js";
 import { DISCOVERY_PATHS, HASH, MAX_PUBLISHED_SITE_REDIRECTS, SAFE_ID, SAFE_LOCALE, SAFE_PATH, parsePublishedEmbeds,
   parsePublishedPages, parseRouteInputs, readPublishedManifest, redirectedRoutePaths, sha256Text, validCmsReleases,
   type PublishedDiscoveryFile, type PublishedPage, type PublishedRoute, type PublishedRouteEmbed, type PublishedRouteInputs,
@@ -75,6 +76,7 @@ export type PublishedRouteInput = PublishedRouteMetadata & ({
   readonly contentSecurityPolicy?: string;
   readonly embeds?: readonly PublishedRouteEmbed[];
   readonly forms?: readonly ManagedFormSchema[];
+  readonly scripts?: readonly { readonly sha256: string }[];
   readonly title?: string;
   readonly description?: string;
   readonly noindex?: boolean;
@@ -154,11 +156,12 @@ async function writePublishedRoute(bucket: PublishedSiteObjectStore, siteId: str
   const { pageId, locale, path, sourceRevision } = input;
   const reused = input.reused;
   const rendered = reused ? { contentSecurityPolicy: reused.contentSecurityPolicy, embeds: reused.embeds, forms: reused.forms, title: reused.title,
-    description: reused.description, noindex: reused.noindex, inputs: reused.inputs } : input;
+    description: reused.description, noindex: reused.noindex, inputs: reused.inputs, scripts: reused.scripts } : input;
   const { title, description } = rendered;
   const contentSecurityPolicy = rendered.contentSecurityPolicy ?? DEFAULT_PUBLISHED_CSP;
   const embeds = rendered.embeds === undefined ? undefined : parsePublishedEmbeds(rendered.embeds);
   const forms = rendered.forms === undefined ? undefined : parseManagedFormSchemas(rendered.forms);
+  const scripts = rendered.scripts;
   pageKey(input);
   if (!SAFE_PATH.test(path) || path !== "/" && path.endsWith("/")
     || !Number.isSafeInteger(sourceRevision) || sourceRevision < 1 || !reused && (!input.html || input.html.length > 2_000_000)
@@ -170,6 +173,8 @@ async function writePublishedRoute(bucket: PublishedSiteObjectStore, siteId: str
   }
   if (rendered.embeds !== undefined && !embeds) throw new Error("invalid managed publication embeds");
   if (rendered.forms !== undefined && !forms) throw new Error("invalid managed publication forms");
+  if (scripts !== undefined && (!Array.isArray(scripts) || scripts.length > 16 || scripts.some(({ sha256 }) => !HASH.test(sha256))
+    || new Set(scripts.map(({ sha256 }) => sha256)).size !== scripts.length)) throw new Error("invalid managed publication scripts");
   if (rendered.inputs !== undefined && !parseRouteInputs(rendered.inputs)) throw new Error("invalid managed publication route inputs");
 
   let artifactDigest: string, artifactKey: string;
@@ -203,12 +208,18 @@ async function writePublishedRoute(bucket: PublishedSiteObjectStore, siteId: str
     && (previous.cmsReleaseId === input.cmsReleaseId || previous.digest === artifactDigest) ? previous.lastModified : undefined;
   const route: PublishedRoute = { pageId, locale, path, sourceRevision, artifactKey, digest: artifactDigest,
     contentType: "text/html; charset=utf-8", contentSecurityPolicy, ...(embeds ? { embeds } : {}), ...(forms?.length ? { forms } : {}),
+    ...(scripts?.length ? { scripts: scripts.map(({ sha256 }) => ({ sha256 })) } : {}),
     ...(title !== undefined ? { title } : {}), ...(description !== undefined ? { description } : {}),
     lastModified: input.lastModified ?? previousContentDate ?? lastModified,
     ...(rendered.noindex ? { noindex: true } : {}), ...(input.caseSensitive ? { caseSensitive: true } : {}),
     ...(input.sourcePath ? { sourcePath: input.sourcePath } : {}), ...(input.cmsReleaseId ? { cmsReleaseId: input.cmsReleaseId } : {}),
     ...(input.collection ? { collection: input.collection } : {}), ...(rendered.inputs ? { inputs: rendered.inputs } : {}) };
   return { artifact, route };
+}
+
+export async function putPublishedSiteScript(bucket: PublishedSiteObjectStore, siteId: string, sha256: string, source: string): Promise<void> {
+  if (!HASH.test(sha256) || await sha256Text(source) !== sha256) throw new Error("managed site script digest mismatch");
+  await putImmutable(bucket, publishedSiteScriptObjectKey(siteId, sha256), source);
 }
 
 /**

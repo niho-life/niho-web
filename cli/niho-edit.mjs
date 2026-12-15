@@ -504,6 +504,35 @@ function createStudioOperation({ origin: baseOrigin, siteId, headers }) {
   };
 }
 
+/** Reads and registers immutable site JavaScript through the existing delegated Studio grant. */
+function createStudioSiteScript({ origin: baseOrigin, siteId, headers }) {
+  return async function siteScript(method, value) {
+    const read = method === "GET";
+    const operation = read ? `site.scripts.read/${encodeURIComponent(value)}` : "site.scripts.upload";
+    let response;
+    try {
+      response = await fetch(`${baseOrigin}/api/edit/v2/sites/${encodeURIComponent(siteId)}/operations/${operation}`, {
+        method, credentials: "omit", cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(30_000),
+        headers: { ...headers, ...(read ? {} : { "Content-Type": "text/javascript; charset=utf-8" }) },
+        ...(read ? {} : { body: value })
+      });
+    } catch { throw new CliError("transport_error"); }
+    if (response.status >= 300 && response.status < 400) throw new CliError("redirect_response", response.status);
+    if (!response.ok) {
+      const payload = await readJson(response.body, 16 * 1024);
+      const error = editingApiFailure(payload, response.status);
+      throw new CliError(error.code, response.status, error.details);
+    }
+    if (!read) return readJson(response.body, 16 * 1024);
+    const declared = Number(response.headers.get("Content-Length") ?? "0");
+    if (Number.isFinite(declared) && declared > 256 * 1024) throw new CliError("invalid_response", response.status);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.byteLength > 256 * 1024) throw new CliError("invalid_response", response.status);
+    try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
+    catch { throw new CliError("invalid_response", response.status); }
+  };
+}
+
 /** The `site.public.read` wire shape with both versions, or null when the response is malformed. */
 function parsePublicSettings(payload) {
   const { domain, origins, forms } = payload;
@@ -511,13 +540,17 @@ function parsePublicSettings(payload) {
     || domain.pathPrefix !== undefined && typeof domain.pathPrefix !== "string"
     || !isEditingApiVersion(domain.version) || !origins || !isEditingApiVersion(origins.version)
     || !Array.isArray(origins.frameOrigins) || !origins.frameOrigins.every((value) => typeof value === "string")
-    || !Array.isArray(origins.resourceOrigins) || !origins.resourceOrigins.every((value) => typeof value === "string")) return null;
+    || !Array.isArray(origins.resourceOrigins) || !origins.resourceOrigins.every((value) => typeof value === "string")
+    || origins.scriptOrigins !== undefined && (!Array.isArray(origins.scriptOrigins) || !origins.scriptOrigins.every((value) => typeof value === "string"))
+    || origins.connectOrigins !== undefined && (!Array.isArray(origins.connectOrigins) || !origins.connectOrigins.every((value) => typeof value === "string"))) return null;
   // フォームの通知先（#731）は、対応する Studio だけが返す。版は origins と同じ。
   if (forms !== undefined && (!forms || !isEditingApiVersion(forms.version) || !Array.isArray(forms.notifyEmails)
     || !forms.notifyEmails.every((value) => typeof value === "string"))) return null;
   return {
     domain: { hostname: domain.hostname, pathPrefix: domain.pathPrefix ?? "", noindex: domain.noindex, version: domain.version },
-    origins: { frameOrigins: origins.frameOrigins, resourceOrigins: origins.resourceOrigins, version: origins.version },
+    origins: { frameOrigins: origins.frameOrigins, resourceOrigins: origins.resourceOrigins,
+      ...(origins.scriptOrigins === undefined ? {} : { scriptOrigins: origins.scriptOrigins }),
+      ...(origins.connectOrigins === undefined ? {} : { connectOrigins: origins.connectOrigins }), version: origins.version },
     ...(forms ? { forms: { notifyEmails: forms.notifyEmails, version: forms.version } } : {})
   };
 }
@@ -959,10 +992,11 @@ async function main() {
   const studioAccessHeaders = hasAccessCredentials ? accessHeaders : { "cf-access-token": token };
   const client = createPageEditingApiClient({ origin: baseOrigin, siteId: values.site, credentials: "omit", headers, preferLegacyDiscovery: true });
   const studioOperation = createStudioOperation({ origin: baseOrigin, siteId: values.site, headers });
+  const siteScript = createStudioSiteScript({ origin: baseOrigin, siteId: values.site, headers });
 
   if (command === "pull" || command === "push") {
     const sync = await import("./niho-edit-sync.mjs");
-    await (command === "pull" ? sync.runPull : sync.runPush)(pageId, { ...syncDeps, client, studioOperation });
+    await (command === "pull" ? sync.runPull : sync.runPush)(pageId, { ...syncDeps, client, studioOperation, siteScript });
     return;
   }
 

@@ -3,6 +3,7 @@ import { publicRenderText } from "./render-text.js";
 import { managedBlockContracts } from "./managed-embed-block.js";
 import { presentationDisclosureCss, presentationResetCss, SITE_PRESENTATION_LIMITS } from "./presentation.js";
 import { parseSiteFontFaces } from "./site-fonts.js";
+import { parseSiteScripts } from "./site-scripts.js";
 import { parseSiteStyles, type SiteFrame, type SiteFrameLocale, type SiteFrameOverlay, type SiteStyles } from "./site-styles.js";
 import { MAX_TEXT_STYLES, parseStyle, parseTextStyles, parseTokens } from "./style-values.js";
 import type { ElementNode, PageDocument, PageNode } from "./types.js";
@@ -82,7 +83,8 @@ function parseFrameLocale(input: unknown, locale: string, site: SiteStyles, path
 /** 保存・編集の境界で使う。tokens・textStyles に加えて、言語ごとの共通の枠と Web フォントの定義を検証して返す。 */
 export function parseSiteStylesWithFrame(input: SiteStyles): SiteStyles {
   const fonts = input.fonts === undefined ? [] : parseSiteFontFaces(input.fonts, "$.site.fonts");
-  const base = { ...parseSiteStyles(input), ...(fonts.length ? { fonts } : {}) };
+  const scripts = input.scripts === undefined ? [] : parseSiteScripts(input.scripts, "$.site.scripts");
+  const base = { ...parseSiteStyles(input), ...(fonts.length ? { fonts } : {}), ...(scripts.length ? { scripts } : {}) };
   if (input.frame === undefined) return base;
   const source = record(input.frame, "$.site.frame"), locales = Object.keys(source);
   if (locales.length > SITE_FRAME_LIMITS.locales) fail("$.site.frame", "too many frame locales");

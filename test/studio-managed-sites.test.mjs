@@ -615,6 +615,107 @@ testWithD1("site styles edits return the reason of a fixable mistake and quota_e
     edits: [{ type: "set", styleKind: "token", name: "brand", value: color("#aa5500") }] }, { cli: true })).status, 503);
 });
 
+testWithD1("owner site scripts are immutable, page-scoped, published and unavailable when unreferenced", async (t) => {
+  const h = await fixture(t);
+  h.env.LIVE_PREVIEW_ORIGIN = "https://draft.example.test";
+  h.env.LIVE_PREVIEW_SECRET = "site-script-preview-secret-0123456789";
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Site scripts", slug: "site-scripts", locale: "ja" }), 201);
+  const other = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Other scripts", slug: "other-scripts", locale: "ja" }), 201);
+  const editor = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`;
+  await pageChange((method, path, value) => h.send(MANAGEMENT_ORIGIN, method, editor + path, value),
+    { action: "create", siteId: site.siteId, locale: "ja", title: "About", path: "/about" });
+  h.sqlite.prepare("INSERT INTO project_members (project_id, access_subject, role, display_name) VALUES (?, ?, 'editor', 'Editor')")
+    .run(site.projectId, OTHER);
+  const source = "\uFEFFdocument.querySelector('[data-nw-scope]')?.setAttribute('data-enhanced', 'true');\n";
+  const sha256 = createHash("sha256").update(source).digest("hex");
+  const upload = (target, text, token = h.ownerToken) => h.fetch(`${MANAGEMENT_ORIGIN}/api/projects/${target.projectId}/sites/${target.siteId}/editor/site-scripts`, {
+    method: "POST", headers: { "Cf-Access-Jwt-Assertion": token, "Content-Type": "text/javascript; charset=utf-8",
+      "Origin": MANAGEMENT_ORIGIN, "Sec-Fetch-Site": "same-origin" }, body: text
+  });
+  assert.equal((await upload(site, source, h.otherToken)).status, 403, "editors cannot upload executable source");
+  assert.deepEqual(await body(await upload(site, source), 200), { sha256, bytes: Buffer.byteLength(source) });
+  assert.deepEqual(await body(await upload(site, source), 200), { sha256, bytes: Buffer.byteLength(source) }, "same bytes reuse the immutable object");
+
+  const otherSource = "export const other = true;\n";
+  const otherUploaded = await body(await upload(other, otherSource), 200);
+  const stylesPath = `/api/edit/v1/sites/${site.siteId}/operations/site.styles`;
+  const read = async () => body(await h.send(MANAGEMENT_ORIGIN, "GET", `${stylesPath}.read`), 200);
+  const edit = (scripts, token = h.ownerToken) => h.send(MANAGEMENT_ORIGIN, "PUT", `${stylesPath}.edit`, {
+    expectedVersion: "initial", edits: [{ type: "scripts", value: scripts }]
+  }, { token });
+  assert.equal((await edit([{ name: "enhance", sha256, bytes: Buffer.byteLength(source) }], h.otherToken)).status, 403,
+    "editors cannot attach scripts through the shared styles API");
+  assert.equal((await edit([{ name: "enhance", sha256, bytes: Buffer.byteLength(source), pages: ["missing"] }])).status, 422);
+  assert.equal((await edit([{ name: "enhance", sha256: otherUploaded.sha256, bytes: otherUploaded.bytes }])).status, 422,
+    "a digest registered for another Site is not reusable");
+  const saved = await body(await edit([{ name: "enhance", sha256, bytes: Buffer.byteLength(source), pages: ["home"] }]), 200);
+  assert.equal(saved.status, "saved");
+  assert.deepEqual((await read()).draft.styles.scripts, [{ name: "enhance", sha256, bytes: Buffer.byteLength(source), pages: ["home"] }]);
+
+  const operations = `/api/edit/v1/sites/${site.siteId}/operations/`;
+  const pending = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200);
+  const preview = await body(await h.send(MANAGEMENT_ORIGIN, "POST", operations + "site.publication-preview", { expectedVersion: pending.version }), 200);
+  const previewHandoff = await h.fetch(preview.url, { redirect: "manual" });
+  assert.equal(previewHandoff.status, 302);
+  const previewCookie = previewHandoff.headers.get("Set-Cookie").split(";", 1)[0];
+  const previewPage = await h.fetch(previewHandoff.headers.get("Location"), { headers: { Cookie: previewCookie } });
+  const previewHtml = await previewPage.text();
+  const previewScript = /<script type="module" src="([^"]+\/scripts\/[a-f0-9]{64}\.js)"><\/script>/u.exec(previewHtml)?.[1];
+  assert.ok(previewScript, "publication candidate keeps only the registered module");
+  assert.ok(/<script\b[^>]*\btype=["']module["'][^>]*\bsrc=["'][^"']*\/_niho\/scripts\/[a-f0-9]{64}\.js["']/iu.test(previewHtml), previewHtml);
+  assert.match(previewPage.headers.get("Content-Security-Policy"), /script-src https:\/\/draft\.example\.test\/publication\/site-scripts\/[a-f0-9]{32}\/_niho\/scripts\//u);
+  const previewSource = await h.fetch(new URL(previewScript, h.env.LIVE_PREVIEW_ORIGIN), { headers: { Cookie: previewCookie } });
+  assert.equal(previewSource.status, 200); assert.deepEqual(Buffer.from(await previewSource.arrayBuffer()), Buffer.from(source));
+
+  assert.equal((await publishSite(h.send, site.siteId)).status, "released");
+  const firstRelease = (await body(await h.send(MANAGEMENT_ORIGIN, "GET", editor + "/publication-history"), 200)).currentReleaseId;
+  const manifestPointer = () => h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
+  const firstManifest = JSON.parse(h.objects.get(manifestPointer()));
+  const page = await h.fetch(`${PUBLIC_ORIGIN}/s/site-scripts/`);
+  const html = await page.text();
+  const scriptPath = `/s/site-scripts/_niho/scripts/${sha256}.js`;
+  assert.ok(html.includes(`<script type="module" src="${scriptPath}"></script></body>`));
+  assert.match(page.headers.get("Content-Security-Policy"), /script-src [^;]*https:\/\/sites\.example\/s\/site-scripts\/_niho\/scripts\//u);
+  const script = await h.fetch(`${PUBLIC_ORIGIN}${scriptPath}`);
+  assert.equal(script.status, 200); assert.deepEqual(Buffer.from(await script.arrayBuffer()), Buffer.from(source));
+  assert.equal(script.headers.get("Cache-Control"), "public, max-age=31536000, immutable");
+  const about = await h.fetch(`${PUBLIC_ORIGIN}/s/site-scripts/about`, { headers: { "Cache-Control": "no-cache" } });
+  assert.ok(!(await about.text()).includes(sha256), "page-scoped JavaScript is absent from other pages");
+  assert.doesNotMatch(about.headers.get("Content-Security-Policy"), /\/s\/site-scripts\/_niho\/scripts\//u);
+  assert.equal((await h.fetch(`${PUBLIC_ORIGIN}/s/site-scripts/_niho/scripts/${"f".repeat(64)}.js`)).status, 404);
+
+  const nextSource = "document.body.dataset.enhanced = 'v2';\n";
+  const nextUploaded = await body(await upload(site, nextSource), 200);
+  const nextSaved = await body(await h.send(MANAGEMENT_ORIGIN, "PUT", `${stylesPath}.edit`, {
+    expectedVersion: saved.version, edits: [{ type: "scripts", value: [{ name: "enhance", ...nextUploaded, pages: ["home"] }] }]
+  }), 200);
+  assert.equal(nextSaved.status, "saved");
+  assert.equal((await publishSite(h.send, site.siteId)).status, "released");
+  const secondPage = await h.fetch(`${PUBLIC_ORIGIN}/s/site-scripts/`, { headers: { "Cache-Control": "no-cache" } }), secondHtml = await secondPage.text();
+  assert.ok(secondHtml.includes(nextUploaded.sha256)); assert.ok(!secondHtml.includes(sha256));
+  assert.notEqual(JSON.parse(h.objects.get(manifestPointer())).siteStylesVersion, firstManifest.siteStylesVersion);
+  const currentRelease = (await body(await h.send(MANAGEMENT_ORIGIN, "GET", editor + "/publication-history"), 200)).currentReleaseId;
+  assert.equal((await body(await h.send(MANAGEMENT_ORIGIN, "POST", editor + "/rollback", {
+    expectedVersion: currentRelease, releaseId: firstRelease
+  }), 200)).status, "rolled_back");
+  const restoredPage = await h.fetch(`${PUBLIC_ORIGIN}/s/site-scripts/`, { headers: { "Cache-Control": "no-cache" } }), restoredHtml = await restoredPage.text();
+  assert.ok(restoredHtml.includes(sha256)); assert.ok(!restoredHtml.includes(nextUploaded.sha256), "HTML and script metadata roll back together");
+  assert.equal(JSON.parse(h.objects.get(manifestPointer())).siteStylesVersion, firstManifest.siteStylesVersion);
+  assert.equal((await h.fetch(`${PUBLIC_ORIGIN}/s/site-scripts/_niho/scripts/${nextUploaded.sha256}.js`, { headers: { "Cache-Control": "no-cache" } })).status, 404,
+    "the Worker stops serving a script no route in the restored manifest references");
+
+  const settingsPath = editor + "/public-settings";
+  const settings = await body(await h.send(MANAGEMENT_ORIGIN, "GET", settingsPath), 200);
+  const longOrigins = Array.from({ length: 24 }, (_, index) => `https://s${index}.${"a".repeat(80)}.example`);
+  await body(await h.send(MANAGEMENT_ORIGIN, "POST", settingsPath, { expectedVersion: settings.version,
+    settings: { scriptOrigins: longOrigins, connectOrigins: longOrigins } }), 200);
+  const beforeRefusal = (await body(await h.send(MANAGEMENT_ORIGIN, "GET", editor + "/publication-history"), 200)).currentReleaseId;
+  const refused = await publishSite(h.send, site.siteId);
+  assert.equal(refused.status, "failed"); assert.match(refused.message, /2048/u);
+  assert.equal((await body(await h.send(MANAGEMENT_ORIGIN, "GET", editor + "/publication-history"), 200)).currentReleaseId, beforeRefusal,
+    "an oversized CSP never switches the manifest pointer");
+});
+
 testWithD1("managed site styles persist per site, publish with the site, and block deletion while referenced", async (t) => {
   const h = await fixture(t);
   const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Shared styles", slug: "shared-styles", locale: "ja" }), 201);
@@ -3760,6 +3861,17 @@ testWithD1("共有ライブプレビューはオーナーだけが発行・停�
   const draft = await saveDraft(site, created, "ライブプレビュー限定の記事", "live-only");
   assert.equal((await site.pub("/cms/posts/live-only")).status, 404, "この項目はまだ未公開");
 
+  const scriptSource = "document.body.dataset.preview = 'ready';\n";
+  const scriptSha = createHash("sha256").update(scriptSource).digest("hex");
+  const uploaded = await body(await h.fetch(`${MANAGEMENT_ORIGIN}/api/projects/${site.projectId}/sites/${site.siteId}/editor/site-scripts`, {
+    method: "POST", headers: { "Cf-Access-Jwt-Assertion": h.ownerToken, "Content-Type": "text/javascript; charset=utf-8",
+      "Origin": MANAGEMENT_ORIGIN, "Sec-Fetch-Site": "same-origin" }, body: scriptSource
+  }), 200);
+  const stylesPath = endpoint + "/operations/site.styles";
+  const styles = await body(await h.send(MANAGEMENT_ORIGIN, "GET", stylesPath + ".read"), 200);
+  await body(await h.send(MANAGEMENT_ORIGIN, "PUT", stylesPath + ".edit", { expectedVersion: styles.draft.version,
+    edits: [{ type: "scripts", value: [{ name: "preview", ...uploaded }] }] }), 200);
+
   const issuePath = endpoint + "/operations/site.live-preview.issue";
   const issued = await body(await h.send(MANAGEMENT_ORIGIN, "POST", issuePath, { expectedVersion: 0 }), 200);
   assert.equal(issued.status, "issued");
@@ -3784,11 +3896,15 @@ testWithD1("共有ライブプレビューはオーナーだけが発行・停�
   assert.equal(live.headers.get("Cache-Control"), "private, no-store");
   assert.equal(live.headers.get("Referrer-Policy"), "no-referrer");
   assert.equal(live.headers.get("X-Robots-Tag"), "noindex, nofollow");
-  assert.match(live.headers.get("Content-Security-Policy"), /script-src 'none'/u);
+  assert.match(live.headers.get("Content-Security-Policy"), /script-src https:\/\/draft\.example\.test\/live\/live-preview-site\/_niho\/scripts\//u);
   const html = await live.text();
   assert.match(html, /ライブプレビュー限定の記事/u);
+  assert.ok(html.includes(`<script type="module" src="/live/live-preview-site/_niho/scripts/${scriptSha}.js"></script>`));
   assert.match(html, /<meta name="robots" content="noindex, nofollow">/u);
   assert.doesNotMatch(html, /rel="canonical"|hreflang=|application\/ld\+json|googletagmanager/u);
+  const liveScript = await h.send(origin, "GET", `/live/live-preview-site/_niho/scripts/${scriptSha}.js`, undefined,
+    { auth: false, headers: { Cookie: cookie, "CF-Connecting-IP": "192.0.2.8" } });
+  assert.equal(liveScript.status, 200); assert.equal(await liveScript.text(), scriptSource);
   const head = await h.send(origin, "HEAD", cleanArticle, undefined, { auth: false, headers: { Cookie: cookie } });
   assert.equal(head.status, 200);
   assert.equal((await head.arrayBuffer()).byteLength, 0);

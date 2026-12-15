@@ -14,6 +14,7 @@ import { SiteStylesEditError, renameSiteStyle, type EditingSiteStyleKind, type E
 import type { CmsStore } from "./managed-cms-store.js";
 import type { ManagedActor, ManagedD1 } from "./managed-sites.js";
 import { readPageSource, type PageSourceRow } from "./managed-page-source.js";
+import { parseSiteScripts, siteScriptObjectKey } from "../src/site-scripts.js";
 
 const INITIAL_VERSION = "initial";
 // 共通の枠（frame）の日英の header・footer も同じ版に入るので、スタイルだけの時より大きく取る。
@@ -33,7 +34,7 @@ type StyleState = {
   readonly retained_bytes: number;
 };
 
-type Access = { readonly projectId: string; readonly siteId: string; readonly actor: ManagedActor; readonly capabilities: readonly string[] };
+type Access = { readonly projectId: string; readonly siteId: string; readonly actor: ManagedActor; readonly capabilities: readonly string[]; readonly ownerOnly?: boolean };
 
 function styleKey(siteId: string, version: string): string {
   return `sites/${encodeURIComponent(siteId)}/site-styles/${version}.json`;
@@ -137,7 +138,7 @@ function accessSql(access: Access, alias: string, start: number): { readonly sql
       JOIN sites AS style_site ON style_site.id = style_managed.site_id
       JOIN project_members AS style_member ON style_member.project_id = style_site.project_id
        WHERE style_managed.site_id = ${alias}.site_id AND style_site.project_id = ${project}
-         AND style_member.access_subject = ${subject} AND style_member.role IN ('owner', 'editor')
+         AND style_member.access_subject = ${subject} AND style_member.role ${access.ownerOnly ? "= 'owner'" : "IN ('owner', 'editor')"}
          AND (${client} IS NULL OR (style_member.role = 'owner' AND ${grants}))
     )`,
     values: [access.projectId, access.actor.subject, access.actor.cliClientId ?? null]
@@ -329,6 +330,11 @@ function applyEdits(current: StyleVersion, input: EditingSiteStylesEditRequest, 
       styles = edit.value.length ? { ...rest, fonts: [...edit.value] } : rest;
       continue;
     }
+    if (edit.type === "scripts") {
+      const { scripts: _previous, ...rest } = styles;
+      styles = edit.value.length ? { ...rest, scripts: [...edit.value] } : rest;
+      continue;
+    }
     if (edit.type === "set") {
       if (edit.styleKind === "token") {
         const before = styles.tokens?.[edit.name];
@@ -369,6 +375,27 @@ function applyEdits(current: StyleVersion, input: EditingSiteStylesEditRequest, 
       : { ...normalized, revision: (previous?.revision ?? 1) + 1 };
   }
   return { styles, componentLibrary, changed: JSON.stringify(styles) !== JSON.stringify(current.styles) || componentLibrary !== previous };
+}
+
+async function validateSiteScripts(store: CmsStore, siteId: string, styles: SiteStyles): Promise<void> {
+  const scripts = parseSiteScripts(styles.scripts ?? []);
+  if (!scripts.length) return;
+  const pages = new Set(scripts.flatMap((script) => script.pages ?? []));
+  if (pages.size) {
+    const result = await store.db.prepare(`SELECT DISTINCT page_id FROM managed_pages WHERE site_id = ?1 ORDER BY page_id LIMIT 501`)
+      .bind(siteId).all<{ readonly page_id: string }>();
+    if (!result.success || !result.results || result.results.length > 500) throw new Error("managed site script page lookup failed");
+    const actual = new Set(result.results.map(({ page_id }) => page_id));
+    for (const page of pages) if (!actual.has(page))
+      throw new SiteStylesEditError("validation_failed", "対象ページがこのサイトにありません。", "$.scripts.pages");
+  }
+  await Promise.all(scripts.map(async (script) => {
+    const object = await store.bucket.get(siteScriptObjectKey(siteId, script.sha256));
+    if (!object) throw new SiteStylesEditError("validation_failed", "登録した JavaScript が見つかりません。先にファイルを登録してください。", "$.scripts.sha256");
+    const bytes = new Uint8Array(await object.arrayBuffer());
+    if (bytes.byteLength !== script.bytes || bytes.byteLength > 256 * 1024 || await sha256(bytes) !== script.sha256)
+      throw new SiteStylesEditError("validation_failed", "登録した JavaScript のサイズまたは SHA-256 が一致しません。", "$.scripts.sha256");
+  }));
 }
 
 function sharedDataBytes(styles: SiteStyles, componentLibrary: ComponentLibrary | undefined): number {
@@ -422,7 +449,8 @@ export function managedSiteStylesAdapter(store: CmsStore, projectId: string): Ed
       return { draft: snapshot.draft, published: await siteStylesForPublication(store, siteId, snapshot.published, manifest.siteStylesVersion ?? INITIAL_VERSION) };
     },
     async edit(actor, siteId, input) {
-      const access = accessFor(actor, siteId, ["site.settings.write"]);
+      const scriptsEdit = input.edits.some((edit) => edit.type === "scripts");
+      const access = { ...accessFor(actor, siteId, ["site.settings.write"]), ...(scriptsEdit ? { ownerOnly: true } : {}) };
       const state = await scopedState(store.db, access);
       if (!state) throw new Error("managed site styles unavailable");
       if (state.draft_version !== input.expectedVersion) return { status: "conflict" };
@@ -439,6 +467,7 @@ export function managedSiteStylesAdapter(store: CmsStore, projectId: string): Ed
         if (styleUsages.length) return { status: "referenced", usages: styleUsages };
       }
       const styles = parseSiteStylesWithFrame(applied.styles);
+      if (scriptsEdit) await validateSiteScripts(store, siteId, styles);
       const { componentLibrary } = applied;
       const expected = componentLibrary && componentLibrary !== current.componentLibrary
         ? await validateComponentPages(store, siteId, state, current, styles, componentLibrary) : null;

@@ -1,11 +1,12 @@
 import type { ComponentLibrary, DesignToken, NodeStyle, PageDocument, PageNode, SiteFontFace, TextStyle } from "./types.js";
 import { MAX_EFFECTIVE_TEXT_STYLES, parseTextStyles, parseTokens } from "./style-values.js";
+import type { SiteScript } from "./site-scripts.js";
 
 /**
  * サイト設定のスタイル部分。ページ JSON へ継承値を書き戻さない。
  * fonts はサイトが配信する Web フォントの @font-face 定義。公開 HTML は、ページが使う family だけを出す。
  */
-export type SiteStyles = { tokens?: Record<string, DesignToken>; textStyles?: Record<string, TextStyle>; frame?: SiteFrame; fonts?: SiteFontFace[] };
+export type SiteStyles = { tokens?: Record<string, DesignToken>; textStyles?: Record<string, TextStyle>; frame?: SiteFrame; fonts?: SiteFontFace[]; scripts?: SiteScript[] };
 
 /** 言語ごとの共通の枠。header・footer は公開時に全ページの本文の前後へ並べる。検証は parseSiteStylesWithFrame（site-frame.ts）。 */
 export type SiteFrameOverlay = { id: string; label: string; body: PageNode[]; triggerIds: string[]; closeIds: string[] };
