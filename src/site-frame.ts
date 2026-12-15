@@ -6,7 +6,7 @@ import { parseSiteFontFaces } from "./site-fonts.js";
 import { parseSiteScripts } from "./site-scripts.js";
 import { parseSiteStyles, type SiteFrame, type SiteFrameLocale, type SiteFrameOverlay, type SiteStyles } from "./site-styles.js";
 import { MAX_TEXT_STYLES, parseStyle, parseTextStyles, parseTokens } from "./style-values.js";
-import type { ElementNode, PageDocument, PageNode } from "./types.js";
+import type { ComponentNode, ElementNode, PageDocument, PageNode } from "./types.js";
 import { fail, identifier, keys, line, localeCode, record } from "./validation-utils.js";
 
 export const SITE_FRAME_LIMITS = Object.freeze({ locales: 8, nodeIdLength: 60, overlays: SITE_PRESENTATION_LIMITS.overlays,
@@ -97,14 +97,18 @@ export function parseSiteStylesWithFrame(input: SiteStyles): SiteStyles {
   return { ...base, ...(locales.length ? { frame } : {}) };
 }
 
-/** 枠の節点に接頭辞を付ける。ページの本文と同じ HTML の id（例: footer）は枠の側から外し、ページの側を残す。 */
+/**
+ * 枠の節点に接頭辞を付ける。when の参照先は同じ部分（header・footer・各 overlay）の中にしか無いので、同じ接頭辞を付ける。
+ * ページの本文と同じ HTML の id（例: footer）は枠の側から外し、ページの側を残す。
+ */
 function withPrefix(nodes: readonly PageNode[], prefix: string, pageHtmlIds: ReadonlySet<string>): PageNode[] {
+  const style = (node: ElementNode | ComponentNode) => node.style?.when ? { style: { ...node.style, when: node.style.when.map((entry) => ({ ...entry, node: prefix + entry.node })) } } : {};
   return nodes.map((node): PageNode => {
-    if (node.type === "component") return { ...node, id: prefix + node.id };
+    if (node.type === "component") return { ...node, id: prefix + node.id, ...style(node) };
     if (node.type !== "element") return node;
     const children = withPrefix(node.children, prefix, pageHtmlIds);
     const itemList = node.itemList ? { ...node.itemList, fields: node.itemList.fields.map((field) => field.binding ? { ...field, binding: prefix + field.binding } : field) } : undefined;
-    const copy = { ...node, id: prefix + node.id, children, ...(itemList ? { itemList } : {}) };
+    const copy = { ...node, id: prefix + node.id, children, ...(itemList ? { itemList } : {}), ...style(node) };
     if (copy.attrs?.id === undefined || !pageHtmlIds.has(String(copy.attrs.id))) return copy;
     const { id: _htmlId, ...attrs } = copy.attrs, { attrs: _attrs, ...rest } = copy;
     return Object.keys(attrs).length ? { ...rest, attrs } : rest;

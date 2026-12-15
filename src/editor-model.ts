@@ -4,7 +4,7 @@ import { parsePageDocument, parsePageMeta, parsePageNodeName, validatePageDocume
 import { cloneEditorValue, createCopyOnWrite, finishCopyOnWrite } from "./immutable-draft.js";
 import { type EditorBlockRegistry, type EditorLock, type EditorPage, type EditorPageChange, type EditorPageChangePlan, type EditorPageImpact, type EditorReadOnly, type EditorReleasePlan, type EditorReleaseRequest, type EditorSite, type EditorTarget } from "./editor-types.js";
 import { findPathConflict, validatePagePath } from "./pages.js";
-import { indexedNodes, indexedNodesById, nodeAt, siblingsAt, walkNodes, type NodePath } from "./node-tree.js";
+import { indexedNodes, indexedNodesById, nodeAt, remapWhenTargets, siblingsAt, walkNodes, type NodePath } from "./node-tree.js";
 import { normalizeNodeFragment } from "./editor-fragment.js";
 import type { Appear, AssetReference, BlockContract, ComponentLibrary, ComponentNode, DesignToken, ElementNode, HiddenRange, IconName, InstanceNode, ItemList, Keyframes, NodeStyle, PageDocument, PseudoName, RichTextStylePart, PageMeta, PageNode, PublicPropValue, StateName, StateProperty, StyleDeclarations, StyleProperty, StyleValue, TextStyle } from "./types.js";
 import { KEYFRAME_LIMITS, parseKeyframes, parseStyle, parseTextStyles, parseTokens, pseudoNames, richTextStyleParts, richTextStyleTags, stateNames, textStyleProperties } from "./style-values.js";
@@ -536,14 +536,16 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
           count++;
         }
       }
-      for (const declarations of [node.style?.base, ...(node.style?.responsive ?? []).map((entry) => entry.declarations)]) {
-        const background = declarations?.backgroundImage;
-        if (!background || background === "none") continue;
-        if (Array.isArray(background)) declarations.backgroundImage = background.map((layer) =>
-          typeof layer !== "string" && same(layer.asset) ? (count++, { asset: cloneEditorValue(to) }) : layer);
-        else if (same(background.asset)) { declarations.backgroundImage = { asset: cloneEditorValue(to) }; count++; }
-      }
     }
+    // 背景は使用箇所の収集（collectAssetReferences）と同じく、状態・飾り・when・本文の要素・表示領域まで置き換える。
+    eachDeclarations(draft, (values) => {
+      const declarations = values as StyleDeclarations, background = declarations.backgroundImage;
+      if (!background || background === "none") return;
+      if (Array.isArray(background)) {
+        if (background.some((layer) => typeof layer !== "string" && same(layer.asset))) declarations.backgroundImage = background.map((layer) =>
+          typeof layer !== "string" && same(layer.asset) ? (count++, { asset: cloneEditorValue(to) }) : layer);
+      } else if (same(background.asset)) { declarations.backgroundImage = { asset: cloneEditorValue(to) }; count++; }
+    });
     const cover = draft.meta?.ogImage;
     if (cover && "asset" in cover && same(cover.asset)) { cover.asset = cloneEditorValue(to); count++; }
     if (!count) throw new Error("置き換えるアセットがこのページにありません。");
@@ -868,7 +870,9 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
       } else if (operation.asset === undefined) delete declarations.backgroundImage; else declarations.backgroundImage = { asset: cloneEditorValue(operation.asset) };
       pruneResponsive(node);
     } else if (operation.type === "remove") {
-      const removedIds = new Set(walkNodes({ ...draft, body: [node] }).flatMap(({ node }) => node.type === "text" ? [] : [node.id]));
+      const siblings = parentChildren(operation.path), index = operation.path.at(-1)!;
+      const pair = formFieldPairIndex(siblings, node, index), removed = [index, pair].filter((at) => at >= 0).sort((left, right) => right - left);
+      const removedIds = new Set(removed.flatMap((at) => walkNodes({ ...draft, body: [siblings[at]!] }).flatMap(({ node }) => node.type === "text" ? [] : [node.id])));
       for (const { node: owner } of walkNodes(draft)) if (owner.type === "element" && owner.itemList) {
         owner.itemList.fields = owner.itemList.fields.map((field) => {
           if (!field.binding || !removedIds.has(field.binding)) return field;
@@ -876,9 +880,9 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
           return rest;
         });
       }
-      const siblings = parentChildren(operation.path), index = operation.path.at(-1)!;
-      const pair = formFieldPairIndex(siblings, node, index);
-      for (const at of [index, pair].filter((at) => at >= 0).sort((left, right) => right - left)) siblings.splice(at, 1);
+      for (const at of removed) siblings.splice(at, 1);
+      // 削除したノードを条件にした見た目（when）も同じ操作で外す。取り消せば一緒に戻る。
+      remapWhenTargets(draft.body, (id) => removedIds.has(id) ? undefined : id);
     }
     else if (operation.type === "duplicate") {
       const siblings = parentChildren(operation.path), index = operation.path.at(-1)!;
@@ -886,7 +890,7 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
       const originals = pair < 0 ? [node] : [siblings[Math.min(index, pair)]!, siblings[Math.max(index, pair)]!];
       const subtree = originals.flatMap((entry) => entry.type === "text" ? [] : walkNodes({ ...draft, body: [entry] }));
       if (subtree.some(({ node }) => node.type !== "text" && allLocks.some((lock) => lock.nodeId === node.id))) throw new Error("データ連動値を含む要素は複製できません。");
-      const copies = normalizeNodeFragment(cloneEditorValue(originals), finishCopyOnWrite(draft));
+      const copies = normalizeNodeFragment(cloneEditorValue(originals), finishCopyOnWrite(draft), { sameDocument: true });
       siblings.splice(Math.max(index, pair) + 1, 0, ...copies);
     } else if (operation.type === "move") {
       if (operation.parentId && walkNodes({ ...draft, body: [node] }).some(({ node }) => node.type !== "text" && node.id === operation.parentId)) throw new Error("要素を自分の内側へ移動できません。");

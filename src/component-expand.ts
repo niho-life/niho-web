@@ -1,6 +1,7 @@
 import type { ComponentDefinition, ComponentLibrary, ElementNode, InstanceNode, NodeStyle, PageDocument, PageNode, PseudoLayer, StyleDeclarations } from "./types.js";
 import { fail } from "./validation-utils.js";
 import { remapCarouselBinding } from "./carousel.js";
+import { remapWhenTargets } from "./node-tree.js";
 import { stateNames } from "./style-values.js";
 
 export const COMPONENT_LIMITS = Object.freeze({
@@ -61,8 +62,12 @@ export function mergeStyle(base: NodeStyle | undefined, overlay: NodeStyle): Nod
     ...(appear ? { appear } : {}), ...(hidden?.length ? { hidden } : {}) };
   return Object.keys(result).length ? structuredClone(result) : undefined;
 }
-/** @internal 公開 props と外枠の style を適用した部品 root の複製。ID は部品の中のまま。 */
-export function instantiate(instance: InstanceNode, definition: ComponentDefinition): ElementNode {
+/**
+ * @internal 公開 props と外枠の style を適用した部品 root の複製。ID は部品の中のまま。
+ * prepare は外枠の style を重ねる前の複製に対して呼ぶ。部品の定義の when だけを付け替えるのに使う
+ * （外枠の when はインスタンスを置いた文書のノードを指す）。
+ */
+export function instantiate(instance: InstanceNode, definition: ComponentDefinition, prepare?: (root: ElementNode) => void): ElementNode {
   const root = structuredClone(definition.root), elements = ownElements(root);
   for (const [name, value] of Object.entries(instance.props ?? {})) {
     // 部品が公開をやめた値は適用せずに文書へ残す。
@@ -72,6 +77,7 @@ export function instantiate(instance: InstanceNode, definition: ComponentDefinit
     if (prop.field === "text") target.children = value === "" ? [] : [{ type: "text", text: value }];
     else target.attrs = { ...target.attrs, [prop.field]: value };
   }
+  prepare?.(root);
   if (instance.name !== undefined) root.name = instance.name;
   if (instance.style) {
     const style = mergeStyle(root.style, instance.style);
@@ -89,16 +95,16 @@ function spend(state: Expansion, node: PageNode, at: string): void {
 function expandInstance(instance: InstanceNode, id: string, chain: readonly string[], at: string, state: Expansion): ElementNode {
   const definition = state.components.get(instance.component);
   if (!definition) fail(`${at}.component`, "unknown component");
-  const links = Object.freeze([...chain, instance.id]), root = instantiate(instance, definition), localIds = new Map<string, string>();
+  const links = Object.freeze([...chain, instance.id]), localIds = new Map<string, string>();
   const indexIds = (node: PageNode, outer = false): void => {
     if (node.type === "text") return;
     localIds.set(node.id, outer ? id : `${id}--${node.id}`);
     if (node.type === "element") node.children.forEach((child) => indexIds(child));
   };
-  indexIds(root, true);
+  // 部品の中の when（入れ子のインスタンスの上書きを含む）は部品の中を指す。外枠の上書きを重ねる前に付け替える。
+  const root = instantiate(instance, definition, (local) => { indexIds(local, true); remapWhenTargets([local], (node) => localIds.get(node) ?? node); });
   const visit = (node: PageNode, at: string): PageNode => {
     if (node.type === "text") { spend(state, node, at); return node; }
-    if (node.style?.when) node.style.when = node.style.when.map((entry) => localIds.has(entry.node) ? { ...entry, node: localIds.get(entry.node)! } : entry);
     // root はインスタンスの ID、内側は <インスタンスの ID>--<部品内の ID>。HTML の attrs.id は付け替えない。
     const resolved = node === root ? id : `${id}--${node.id}`;
     if (node.type === "instance") return expandInstance(node, resolved, links, at, state);

@@ -1,6 +1,7 @@
 import type { DesignToken, ElementNode, ItemList, ItemListField, ItemListImageValue, ItemListSourceValue, ItemListValue, PageDocument, PageNode } from "./types.js";
 import { fail, identifier, isSafePublicLink, keys, line, parseAssetReference, publicImageUrl, record, string } from "./validation-utils.js";
 import { parseStyleValue } from "./style-values.js";
+import { remapWhenTargets } from "./node-tree.js";
 
 export const ITEM_LIST_LIMITS = Object.freeze({ fields: 24, rows: 100, labelLength: 80, textLength: 100000, altLength: 1000 });
 export const CAROUSEL_ITEM_LIST_ROW_LIMITS = Object.freeze({ min: 2, max: 64 });
@@ -235,7 +236,7 @@ export function projectItemLists(document: PageDocument): ItemListProjection {
   };
   collectOutside(document.body);
   const expand = (source: ElementNode, itemList: ItemList, templateChildren: PageNode[]): ElementNode[] => {
-    const template = templateChildren[0] as ElementNode;
+    const template = templateChildren[0] as ElementNode, templateIds = new Set(elements(template).keys());
     return itemList.rows.map((row) => {
       const clone = structuredClone(template);
       applyValues(clone, itemList, row);
@@ -264,16 +265,20 @@ export function projectItemLists(document: PageDocument): ItemListProjection {
           if (target) attrs.href = `#${target}`;
         }
       }
+      const rowIds = new Map<string, string>();
       const rename = (node: PageNode): void => {
         spend(node);
         if (node.type !== "element") return;
         const templateNodeId = node.id, id = projectedId(source.id, row.id, templateNodeId);
         if (used.has(id)) fail("$.body", "static list generated duplicate node ID");
-        used.add(id); node.id = id;
+        used.add(id); node.id = id; rowIds.set(templateNodeId, id);
         if (!templateNodeId.includes("\u0000")) origins.set(id, { listId: source.id, rowId: row.id, templateNodeId });
         node.children.forEach(rename);
       };
-      rename(clone); return clone;
+      rename(clone);
+      // テンプレートの中を指す when は同じ行の複製へ。空欄で省いた要素を指すものは外し、一覧の外を指すものはそのまま。
+      remapWhenTargets([clone], (id) => rowIds.get(id) ?? (templateIds.has(id) ? undefined : id));
+      return clone;
     });
   };
   const visit = (nodes: readonly PageNode[]): PageNode[] => nodes.map((source): PageNode => {
