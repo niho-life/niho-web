@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { publicNodeSelector } from "./public-selector.mjs";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { assertPersistableStyles, DocumentValidationError, generatePageCss, pageScopeKey, parseComponentLibrary, parsePageDocument, resolvePageDocument } from "@niho/web/core";
+import { assertPersistableStyles, detachRemovedSiteStyles, DocumentValidationError, generatePageCss, pageScopeKey, parseComponentLibrary, parsePageDocument, resolvePageDocument } from "@niho/web/core";
 import { renderPageToHtml } from "@niho/web/server";
 import { canvasCss, cssForDocument } from "../dist/css.js";
 import { carouselPreset, togglePreset } from "../dist/interaction-presets.js";
@@ -158,6 +158,26 @@ test("page keyframes override site definitions and component animations use the 
   const parsed = parsePageDocument(page, {}, { components: componentLibrary, siteStyles: { keyframes: { pulse: definition(0) } } });
   const expanded = resolvePageDocument(parsed, componentLibrary, {}, { keyframes: { pulse: definition(0) } }).document;
   assert.match(generatePageCss(expanded), /animation-name:nw-[A-Za-z0-9-]+-pulse/u);
+});
+
+test("removed site keyframes remain available to nested page references", () => {
+  const input = doc(), definition = { frames: [{ at: [0], declarations: { opacity: 0 } }] };
+  input.body[0].children[0].style = { base: { animationName: "pulse" } };
+  const detached = detachRemovedSiteStyles(input, { keyframes: { pulse: definition } }, {});
+  assert.deepEqual(detached.keyframes, { pulse: definition });
+  assert.doesNotThrow(() => parsePageDocument(detached));
+});
+
+test("expanded components allow the combined site and page keyframe limits", () => {
+  const input = doc(), definition = { frames: [{ at: [0], declarations: { opacity: 0 } }] };
+  const siteStyles = { keyframes: Object.fromEntries(Array.from({ length: 64 }, (_, i) => [`motion${i}`, definition])) };
+  input.keyframes = { local: definition };
+  input.body.push({ type: "instance", id: "part-instance", component: "part" });
+  const components = parseComponentLibrary({ schemaVersion: 1, siteId: input.siteId, revision: 1, tokens: {},
+    components: [{ id: "part", name: "Part", kind: "part", version: 1, root: { type: "element", id: "root", tag: "div", children: [] } }] });
+  assert.doesNotThrow(() => parsePageDocument(input, {}, { components, siteStyles }));
+  input.keyframes = { ...input.keyframes, ...siteStyles.keyframes };
+  assert.throws(() => parsePageDocument(input, {}, { components, siteStyles }), /too many keyframes/u);
 });
 
 test("block slots reject state, appear, hidden and text style keys while instances accept them", () => {

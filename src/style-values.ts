@@ -419,7 +419,8 @@ function declarations(value: unknown, tokens: Record<string, DesignToken>, path:
 }
 /** ページまたはサイトの一つの scope が持てる構造化 animation 定義の上限。 */
 export const KEYFRAME_LIMITS = Object.freeze({ definitions: 64, frames: 64, offsets: 16, declarationsPerFrame: 64, declarations: 512 });
-export function parseKeyframes(value: unknown, tokens: Record<string, DesignToken>, path: string, maxDefinitions: number = KEYFRAME_LIMITS.definitions): Keyframes {
+export function parseKeyframes(value: unknown, tokens: Record<string, DesignToken>, path: string, maxDefinitions: number = KEYFRAME_LIMITS.definitions,
+  maxDeclarations: number = KEYFRAME_LIMITS.declarations): Keyframes {
   const source = record(value, path), result: Keyframes = {};
   if (Object.keys(source).length > maxDefinitions) fail(path, "too many keyframes");
   let declarationCount = 0;
@@ -439,7 +440,7 @@ export function parseKeyframes(value: unknown, tokens: Record<string, DesignToke
       if (new Set(offsets).size !== offsets.length) fail(`${frameAt}.at`, "duplicate keyframe offset");
       const parsed = declarations(frame.declarations, tokens, `${frameAt}.declarations`);
       const count = Object.keys(parsed).length;
-      if (count > KEYFRAME_LIMITS.declarationsPerFrame || (declarationCount += count) > KEYFRAME_LIMITS.declarations) fail(`${frameAt}.declarations`, "too many keyframe declarations");
+      if (count > KEYFRAME_LIMITS.declarationsPerFrame || (declarationCount += count) > maxDeclarations) fail(`${frameAt}.declarations`, "too many keyframe declarations");
       if (Object.keys(parsed).some((property) => animationPropertySet.has(property))) fail(`${frameAt}.declarations`, "animation declarations cannot be nested in keyframes");
       return { at: offsets, declarations: parsed };
     });

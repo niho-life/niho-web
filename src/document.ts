@@ -617,7 +617,7 @@ function validateAnimationReferences(nodes: readonly PageNode[], definitions: Re
  * 外部 JSON を検証し、未知フィールドを捨てずに拒否して新しい文書を返す。
  * インスタンスは展開せずに返すが、展開後の文書も検証し、その失敗は $.resolved 以下の位置で返す。
  */
-function parsePageDocumentInternal(input: unknown, blocks: BlockContracts, options: PageParseOptions, copy: boolean): PageDocument {
+function parsePageDocumentInternal(input: unknown, blocks: BlockContracts, options: PageParseOptions, copy: boolean, resolved = false): PageDocument {
   const source = record(input, "$"), library = options.components;
   keys(source, ["schemaVersion", "siteId", "pageId", "locale", "revision", "title", "meta", "tokens", "textStyles", "keyframes", "body"], "$");
   if (source.schemaVersion !== 1) fail("$.schemaVersion", "unsupported schema version");
@@ -631,7 +631,9 @@ function parsePageDocumentInternal(input: unknown, blocks: BlockContracts, optio
   const tokens = parseTokens(source.tokens, "$.tokens");
   const effectiveTokens = { ...parseSiteStyles(options.siteStyles ?? {}).tokens, ...tokens };
   const textStyles = source.textStyles === undefined ? undefined : parseTextStyles(source.textStyles, effectiveTokens, "$.textStyles");
-  const keyframes = source.keyframes === undefined ? undefined : parseKeyframes(source.keyframes, effectiveTokens, "$.keyframes");
+  const keyframes = source.keyframes === undefined ? undefined : resolved
+    ? parseKeyframes(source.keyframes, effectiveTokens, "$.keyframes", 128, 1024)
+    : parseKeyframes(source.keyframes, effectiveTokens, "$.keyframes");
   const effective = mergeSiteStyles({ tokens, ...(textStyles ? { textStyles } : {}), ...(keyframes ? { keyframes } : {}) }, options.siteStyles);
   const context: NodeContext = {
     blocks, copy, ...(options.allowStandaloneButtons ? { allowStandaloneButtons: true } : {}), ...effective,
@@ -650,8 +652,7 @@ function parsePageDocumentInternal(input: unknown, blocks: BlockContracts, optio
     try {
       const expanded = expandDocument(resolvePageStyles(document, options.siteStyles), library).document;
       const expandedOptions = { ...(options.siteStyles ? { siteStyles: options.siteStyles } : {}), ...(options.allowUndefinedAnimationNames ? { allowUndefinedAnimationNames: true } : {}) };
-      if (copy) parsePageDocument(expanded, blocks, expandedOptions);
-      else validatePageDocument(expanded, blocks, expandedOptions);
+      parsePageDocumentInternal(expanded, blocks, expandedOptions, copy, true);
     } catch (error) {
       if (error instanceof DocumentValidationError) throw new DocumentValidationError(`$.resolved${error.path.slice(1)}`, error.reason);
       throw error;

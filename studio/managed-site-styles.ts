@@ -337,7 +337,8 @@ export async function managedComponentUsage(store: CmsStore, siteId: string): Pr
   return [...usage.values()];
 }
 
-async function validateComponentPages(store: CmsStore, siteId: string, state: StyleState, current: StyleVersion, styles: SiteStyles, componentLibrary: ComponentLibrary) {
+async function validateComponentPages(store: CmsStore, siteId: string, state: StyleState, current: StyleVersion, styles: SiteStyles, componentLibrary: ComponentLibrary,
+  rewrites: readonly KeyframePageRewrite[], renames: readonly { readonly from: string; readonly to: string }[]) {
   if (!current.componentLibrary?.components.length && state.published_key === null) return null;
   const edition = await readPublishedEdition(store, siteId);
   const release = await readPointer(store, siteId, state.published_version, state.published_key, state.published_digest);
@@ -347,7 +348,15 @@ async function validateComponentPages(store: CmsStore, siteId: string, state: St
     await Promise.all(rows.slice(start, start + 12).map(async (row) => {
       const previous = row.draft ? current : published;
       if (!previous.componentLibrary?.components.length) return;
-      const document = await readPageSource(store, row, previous.styles, previous.componentLibrary);
+      let document = row.draft
+        ? rewrites.find((rewrite) => rewrite.page_id === row.page_id && rewrite.locale === row.locale)?.document
+        : undefined;
+      if (!document) {
+        document = await readPageSource(store, row, previous.styles, previous.componentLibrary);
+        // 公開中の旧版も、新しい部品定義と組み合わせる検査ではサイト参照を改名する。
+        for (const { from, to } of renames) if (!Object.hasOwn(document.keyframes ?? {}, from))
+          document = { ...document, body: rewriteAnimationReferences(document.body, from, to) as typeof document.body };
+      }
       if (!Object.keys(componentUsage(document, previous.componentLibrary)).length) return;
       try { parsePageDocument(document, managedBlockContracts, managedPageValidation(styles, componentLibrary)); }
       catch { throw new SiteStylesEditError("validation_failed", `「${row.title}」（${row.locale}）でこの部品を表示できなくなります。使用中の部品と個別設定を確認してください。`, "$.componentLibrary"); }
@@ -566,7 +575,7 @@ export function managedSiteStylesAdapter(store: CmsStore, projectId: string): Ed
       const pageRewrites = await prepareKeyframePageRewrites(store, access, current, styles, componentLibrary, keyframeRenames);
       if (pageRewrites.usages.length) return { status: "referenced", usages: pageRewrites.usages };
       const expected = componentLibrary && componentLibrary !== current.componentLibrary
-        ? await validateComponentPages(store, siteId, state, current, styles, componentLibrary) : null;
+        ? await validateComponentPages(store, siteId, state, current, styles, componentLibrary, pageRewrites.rewrites, keyframeRenames) : null;
       const object = await putManagedSiteStyles(store, siteId, styles, new Set(current.parts?.values() ?? []), componentLibrary);
       if (state.retained_bytes + object.bytes > MAX_RETAINED_STYLE_BYTES)
         throw new SiteStylesEditError("quota_exceeded", `共通スタイルの保存の容量が上限の ${MAX_RETAINED_STYLE_BYTES / 1024 / 1024} MiB を超えます。`);

@@ -121,8 +121,9 @@ export function detachRemovedSiteStyles(document: PageDocument, before: SiteStyl
     if (Array.isArray(value)) { value.forEach(collectAnimations); return; }
     if (!value || typeof value !== "object") return;
     for (const [key, entry] of Object.entries(value)) {
-      if (key === "animationName" && typeof entry === "string") for (const name of parseAnimationNames(entry, "$.animationName")) if (name !== "none") usedKeyframes.add(name);
-      else collectAnimations(entry);
+      if (key === "animationName" && typeof entry === "string") {
+        for (const name of parseAnimationNames(entry, "$.animationName")) if (name !== "none") usedKeyframes.add(name);
+      } else collectAnimations(entry);
     }
   };
   collectAnimations(document.body);

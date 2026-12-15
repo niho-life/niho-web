@@ -790,6 +790,7 @@ testWithD1("managed keyframe rename rewrites draft references, keeps page overri
   page.document.body[0].style = { ...(page.document.body[0].style ?? {}), base: {
     ...(page.document.body[0].style?.base ?? {}), animationName: "pulse", animationDuration: "1s"
   } };
+  page.document.body.push({ type: "instance", id: "animated-instance", component: "animated-part" });
   const pageSaved = await body(await h.send(MANAGEMENT_ORIGIN, "PUT", `${editorPath}/draft`, { expectedVersion: page.version, document: page.document }), 200);
 
   const renamedDefinition = definition(0.2);
