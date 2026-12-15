@@ -479,6 +479,8 @@ export function parseStyle(value: unknown, tokens: Record<string, DesignToken>, 
   if (source.responsive !== undefined) result.responsive = responsive(source.responsive, tokens, path, allowed);
   if (source.states !== undefined) result.states = parseStates(source.states, tokens, `${path}.states`);
   if (source.pseudo !== undefined) result.pseudo = parsePseudo(source.pseudo, tokens, `${path}.pseudo`);
+  if (result.pseudo?.before && [result.base, ...(result.responsive ?? []).map((entry) => entry.declarations)].some((values) => values?.backgroundFilter !== undefined))
+    fail(`${path}.pseudo.before`, "before is reserved for the background filter");
   if (source.when !== undefined) result.when = parseWhen(source.when, tokens, `${path}.when`);
   if (source.appear !== undefined) result.appear = parseAppear(source.appear, `${path}.appear`);
   if (source.hidden !== undefined) result.hidden = parseHidden(source.hidden, `${path}.hidden`);

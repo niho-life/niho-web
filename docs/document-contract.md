@@ -166,6 +166,8 @@ CSS はノード規則の後に、状態 → 条件付きの見た目 → 遷移
 
 ## 擬似要素の飾りと条件付きの見た目
 
+基本・幅別の `backgroundFilter` は背景専用の `::before` を使うため、同じノードの `pseudo.before` との併用を拒否します。`pseudo.after` は併用できます。
+
 `NodeStyle.pseudo` は `before` / `after` のレイヤーを持ち、各レイヤーは必須の `content`（0〜200文字の通常文字）と任意の `base` / `responsive` / `states` を持ちます。renderer は子要素を作らず、本来の `::before` / `::after` として出力します。そのため `ul` の直下、`details` の先頭 summary、`picture` の source/img、flex/grid の子数と `:first-child` は変わりません。void要素には指定できません。`content` は装飾であり翻訳単位に含めず、`url()`・`attr()`・counter・HTMLは保存しません。意味のある文言は通常のノードに置きます。
 
 `NodeStyle.when` は最大16件で、同じ文書内の一意なノードID `node` と、`state` または `attr: { name: "data-*", equals? }` のどちらか一方、任意の `pseudo`、安全な `declarations` を持ちます。`state` は通常の状態と同じ閉じた値です。`attr.name` は小文字英数字と `-` の data 属性名だけで、script は属性を付け外しするだけにします。参照先が消えた文書は拒否し、削除操作も保存しません。`pseudo` を指定する場合は自分の同名レイヤーが必要です。

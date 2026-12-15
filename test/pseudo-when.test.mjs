@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { collectAssetReferences } from "../dist/assets.js";
 import { generatePageCss, nodeClassNames, pageScopeKey, parsePageDocument } from "@niho/web/core";
 import { renderPageToHtml } from "@niho/web/server";
 import { editDocumentById } from "@niho/web/editor-model";
@@ -51,6 +52,27 @@ test("pseudo は ul・details・picture・flex の内容モデルと子の数を
   assert.equal((html.match(/data-nw-node="(?:one|two)"/g) ?? []).length, 2);
   const invalid = structuredClone(input); invalid.body[2].children[1].style = decoration;
   assert.throws(() => parsePageDocument(invalid), /void elements cannot have pseudo layers/u);
+});
+
+test("pseudo・状態・when の背景素材を公開用の参照に含める", () => {
+  const asset = (id) => ({ asset: { provider: "uploads", id } });
+  const input = document([element("target", "div", [], {
+    states: { hover: { backgroundImage: asset("hover") } },
+    pseudo: { after: { content: "", base: { backgroundImage: [asset("base"), "linear-gradient(red, blue)"] },
+      responsive: [{ minWidth: 768, declarations: { backgroundImage: asset("wide") } }],
+      states: { focus: { backgroundImage: asset("focus") } } } },
+    when: [{ node: "target", attr: { name: "data-active" }, pseudo: "after", declarations: { backgroundImage: asset("when") } }]
+  })]);
+  const references = collectAssetReferences(parsePageDocument(input));
+  assert.deepEqual(references.map(({ reference }) => reference.id).sort(), ["base", "focus", "hover", "when", "wide"]);
+  assert.ok(references.some(({ reference, breakpoint }) => reference.id === "wide" && breakpoint === 768));
+});
+
+test("背景フィルターと before の競合を拒否し after は許可する", () => {
+  const style = { base: { backgroundFilter: "sepia(0.2)" }, pseudo: { before: { content: "" } } };
+  assert.throws(() => parsePageDocument(document([element("target", "div", [], style)])), /reserved for the background filter/u);
+  style.pseudo = { after: { content: "" } };
+  assert.doesNotThrow(() => parsePageDocument(document([element("target", "div", [], style)])));
 });
 
 test("when は最小共通祖先と一意 class を使い、隣の組を巻き込まない", () => {
