@@ -15,6 +15,28 @@ const { PageEditor } = await import("@niho/web/editor");
 const { renderPageToHtml } = await import("@niho/web/server");
 const { parsePageDocument } = await import("@niho/web/core");
 const fixture = JSON.parse(readFileSync(new URL("../examples/page.json", import.meta.url), "utf8"));
+const { UnitField } = await import("../dist/editor-fields.js");
+
+test("cancelled or unmounted CSS inputs never apply a pending validation", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container), applied = [];
+  let resolve;
+  const render = () => root.render(createElement(UnitField, {
+    caption: "幅", fieldKey: "width", value: 10, units: ["px"],
+    apply: (value) => { applied.push(value); }, validate: () => new Promise((done) => { resolve = done; })
+  }));
+  await act(async () => render());
+  await change(container.querySelector("input"), "20");
+  await click(button("入力を取り消す", container));
+  await act(async () => resolve(undefined));
+  assert.deepEqual(applied, []);
+  await change(container.querySelector("input"), "30");
+  await act(async () => root.unmount());
+  await act(async () => resolve(undefined));
+  assert.deepEqual(applied, []);
+  container.remove();
+});
 
 const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 const left = () => document.querySelector('[aria-label="サイト・ページ・レイヤー"]');

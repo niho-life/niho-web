@@ -12,24 +12,46 @@ export type PersistableStylesInput = PageDocument | SiteStyles | ComponentLibrar
   readonly componentLibrary?: ComponentLibrary;
 };
 
-function resolvedTokenValue(name: string, tokens: Readonly<Record<string, DesignToken>>, stack: readonly string[], path: string): string | number {
+type TokenResolution = { cache: Map<string, string | number>; work: number };
+const tokenResolution = (): TokenResolution => ({ cache: new Map(), work: 0 });
+const maxExpandedValue = 16_384;
+
+function expandCssVariables(value: string, tokens: Readonly<Record<string, DesignToken>>, stack: readonly string[], path: string, resolution: TokenResolution): string {
+  let result = "", position = 0;
+  const append = (part: string) => {
+    resolution.work += part.length + 1;
+    if (result.length + part.length > maxExpandedValue || resolution.work > 1_000_000) fail(path, "CSS token expansion exceeds its limit");
+    result += part;
+  };
+  for (const match of value.matchAll(/var\(\s*--([a-z][A-Za-z0-9-]*)\s*\)/giu)) {
+    append(value.slice(position, match.index));
+    append(resolvedTokenCssValue(match[1]!, tokens, stack, path, resolution));
+    position = match.index + match[0].length;
+  }
+  append(value.slice(position));
+  return result;
+}
+
+function resolvedTokenValue(name: string, tokens: Readonly<Record<string, DesignToken>>, stack: readonly string[], path: string, resolution = tokenResolution()): string | number {
+  const cached = resolution.cache.get(name);
+  if (cached !== undefined) return cached;
   const token = tokens[name];
   if (!token) fail(path, "unknown token");
   if (stack.includes(name)) fail(path, "circular token reference");
-  if (typeof token.value === "number") return token.value;
-  return token.value.replace(/var\(\s*--([a-z][A-Za-z0-9-]*)\s*\)/giu,
-    (_match, child: string) => resolvedTokenCssValue(child, tokens, [...stack, name], path));
+  const value = typeof token.value === "number" ? token.value : expandCssVariables(token.value, tokens, [...stack, name], path, resolution);
+  resolution.cache.set(name, value);
+  return value;
 }
 
-function resolvedTokenCssValue(name: string, tokens: Readonly<Record<string, DesignToken>>, stack: readonly string[], path: string): string {
-  const value = resolvedTokenValue(name, tokens, stack, path), token = tokens[name]!;
+function resolvedTokenCssValue(name: string, tokens: Readonly<Record<string, DesignToken>>, stack: readonly string[], path: string, resolution: TokenResolution): string {
+  const value = resolvedTokenValue(name, tokens, stack, path, resolution), token = tokens[name]!;
   return typeof value === "number" && token.type === "length" ? `${value}px` : String(value);
 }
 
 function valueForGrammar(property: StyleProperty, value: StyleValue, tokens: Readonly<Record<string, DesignToken>>, path: string): string {
-  const raw = typeof value === "object" ? resolvedTokenCssValue(value.token, tokens, [], path) : value;
-  const expanded = typeof raw === "string" ? raw.replace(/var\(\s*--([a-z][A-Za-z0-9-]*)\s*\)/giu,
-    (_match, name: string) => resolvedTokenCssValue(name, tokens, [], path)) : raw;
+  const resolution = tokenResolution();
+  const raw = typeof value === "object" ? resolvedTokenCssValue(value.token, tokens, [], path, resolution) : value;
+  const expanded = typeof raw === "string" ? expandCssVariables(raw, tokens, [], path, resolution) : raw;
   const declaration = declarationCss(property, expanded);
   const cssName = property === "backgroundFilter" ? "filter" : cssPropertyNames[property as keyof typeof cssPropertyNames];
   if (!cssName) return String(expanded);
@@ -64,8 +86,7 @@ function assertDeclarations(values: StyleDeclarations | undefined, tokens: Reado
     if (name === "backgroundImage") {
       const layers = Array.isArray(value) ? value : [value];
       for (const [index, layer] of layers.entries()) if (typeof layer === "string" && layer !== "none") {
-        const expanded = layer.replace(/var\(\s*--([a-z][A-Za-z0-9-]*)\s*\)/giu,
-          (_match, token: string) => resolvedTokenCssValue(token, tokens, [], `${at}[${index}]`));
+        const expanded = expandCssVariables(layer, tokens, [], `${at}[${index}]`, tokenResolution());
         if (lexer.matchProperty("background-image", expanded).error) fail(`${at}[${index}]`, "invalid background image");
       }
       continue;
@@ -100,8 +121,9 @@ function assertNodes(nodes: readonly PageNode[], tokens: Readonly<Record<string,
 }
 
 function assertTokens(tokens: Readonly<Record<string, DesignToken>>, path: string): void {
+  const resolution = tokenResolution();
   for (const [name, token] of Object.entries(tokens)) {
-    const value = resolvedTokenValue(name, tokens, [], `${path}.${name}.value`);
+    const value = resolvedTokenValue(name, tokens, [], `${path}.${name}.value`, resolution);
     const text = (typeof value === "number" && token.type === "length" ? `${value}px` : String(value))
       .replace(/env\(\s*[-A-Za-z0-9_]+(?:\s*,[^()]*)?\)/giu, "0px");
     const error = token.type === "color" ? lexer.matchProperty("color", text).error

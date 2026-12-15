@@ -67,6 +67,17 @@ test("token variables resolve through numeric lengths and quoted font-family com
   assert.match(css, /width:var\(--nw-nested\)/u);
 });
 
+test("token expansion is bounded for repeated references and cycles", () => {
+  const document = documentWith({});
+  document.tokens.a0 = { type: "value", value: "x" };
+  for (let index = 1; index <= 30; index++) document.tokens[`a${index}`] = {
+    type: "value", value: `var(--a${index - 1}) var(--a${index - 1})`
+  };
+  assert.throws(() => assertPersistableStyles(parsePageDocument(document)), /expansion exceeds its limit/u);
+  document.tokens.a0.value = "var(--a1)";
+  assert.throws(() => assertPersistableStyles(parsePageDocument(document)), /circular token reference/u);
+});
+
 test("lexical safety rejects separators, URL-producing functions, bad variables and numeric limits", () => {
   const unsafe = ["red;color:blue", "red{color:blue", "red}", "10px!important", "x\\79", "<style", "line\nbreak",
     "url(/x)", "src(x)", "image(foo)", "image-set(url(x) 1x)", "element(#x)", "paint(foo)", "attr(data-x)",

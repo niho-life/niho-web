@@ -17,7 +17,7 @@ const numeric = /^-?(?:\d+(?:\.\d+)?|\.\d+)$/;
 export const fontChoices: readonly Choice[] = [["sans-serif", "ゴシック体"], ["serif", "明朝体"], ["monospace", "等幅"]];
 export const weightChoices: readonly Choice[] = [["300", "細い"], ["400", "標準"], ["500", "やや太い"], ["700", "太い"], ["900", "最も太い"]];
 
-export function useBuffer(value: string, apply: (value: string) => string | undefined | Promise<string | undefined>, pending: Pending, fieldKey: string, disabled: boolean, draft?: (value: string | null) => void, settle = false) {
+export function useBuffer(value: string, apply: (value: string, isCurrent: () => boolean) => string | undefined | Promise<string | undefined>, pending: Pending, fieldKey: string, disabled: boolean, draft?: (value: string | null) => void, settle = false) {
   const [buffer, setBuffer] = useState(value), [error, setError] = useState(""), [settled, setSettled] = useState(0);
   const attempt = useRef(0);
   // settle: 確定後は保存された値の表示（例: 16px → 16）へそろえる。
@@ -34,7 +34,7 @@ export function useBuffer(value: string, apply: (value: string) => string | unde
         setError(problem ?? ""); pending(fieldKey, !!problem);
         if (!problem && settle) setSettled((count) => count + 1);
       };
-      const result = apply(buffer);
+      const result = apply(buffer, () => attempt.current === current);
       if (result instanceof Promise) { pending(fieldKey, true); void result.then(finish, () => finish("CSS の値を検査できませんでした。")); }
       else finish(result);
     },
@@ -105,10 +105,10 @@ const parseText = (input: string): StyleValue | undefined => {
   const value = input.trim();
   return !value ? undefined : value.startsWith("@") ? { token: value.slice(1) } : value;
 };
-function validatedApply(validate: Validate, value: StyleValue | undefined, apply: Apply): string | undefined | Promise<string | undefined> {
+function validatedApply(validate: Validate, value: StyleValue | undefined, apply: Apply, isCurrent: () => boolean): string | undefined | Promise<string | undefined> {
   if (!validate) return apply(value);
   const problem = validate(value);
-  return problem instanceof Promise ? problem.then((message) => message ?? apply(value)) : problem ?? apply(value);
+  return problem instanceof Promise ? problem.then((message) => isCurrent() ? message ?? apply(value) : undefined) : problem ?? apply(value);
 }
 
 /** origin: どこで定義した色か（「サイト共通」「このページ」など）。候補をその見出しで分けて出す。 */
@@ -123,9 +123,9 @@ export function ColorField({ caption, value, tokens, apply, preview, pending = n
   const token = typeof value === "object" ? tokens.find((choice) => choice.name === value.token) : undefined;
   const text = value === undefined ? "" : typeof value === "object" ? token?.value ?? `@${value.token}` : String(value);
   const parts = colorParts(text), base = parts ?? (value === undefined && inherited ? colorParts(inherited) : undefined);
-  const hex = useBuffer(text, (input) => {
+  const hex = useBuffer(text, (input, isCurrent) => {
     const next = parseText(input);
-    return validatedApply(validate, next, apply);
+    return validatedApply(validate, next, apply, isCurrent);
   }, pending, `${fieldKey}-hex`, disabled, preview && ((input) => preview(input === null ? null : parseText(input))), true);
   const percent = (input: string) => Number(input.trim());
   const alpha = useBuffer(parts ? String(parts.alpha) : "", (input) => {
@@ -201,9 +201,9 @@ export function UnitField({ caption, value, units, numberUnit = "px", numberLabe
     const px = numberUnit === "px" && units.length ? /^(-?(?:\d+(?:\.\d+)?|\.\d+))px$/.exec(trimmed) : null;
     return px ? Number(px[1]) : parseText(trimmed);
   }
-  const state = useBuffer(text, (input) => {
+  const state = useBuffer(text, (input, isCurrent) => {
     const next = parse(input);
-    return validatedApply(validate, next, apply);
+    return validatedApply(validate, next, apply, isCurrent);
   }, pending, fieldKey, disabled, preview && ((input) => preview(input === null ? null : parse(input))), true);
   function choose(next: string) {
     setProblem("");
@@ -257,9 +257,9 @@ export function FontField({ caption, value, fonts, tokens, apply, preview, pendi
   const known = typeof value === "object" ? `t:${value.token}` : value !== undefined && fonts.some(([name]) => name === String(value)) ? `k:${value}` : undefined;
   const custom = value !== undefined && !known, selected = known ?? (custom || other ? "other" : "");
   useEffect(() => setOther(false), [JSON.stringify(value ?? null)]);
-  const state = useBuffer(custom ? String(value) : "", (input) => {
+  const state = useBuffer(custom ? String(value) : "", (input, isCurrent) => {
     const next = parseText(input);
-    return validatedApply(validate, next, apply);
+    return validatedApply(validate, next, apply, isCurrent);
   }, pending, fieldKey, disabled, preview && ((input) => preview(input === null ? null : parseText(input))), true);
   function choose(next: string) {
     setProblem(""); setOther(next === "other");
