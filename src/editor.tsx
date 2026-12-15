@@ -178,7 +178,9 @@ const inspectorTabsFor = (node: PageNode | undefined): readonly WorkspaceTab<Ins
   if (node?.type === "element" && node.interaction?.type === "loop-box") return loopBoxInspectorTabs;
   if (node?.type === "element" && node.itemList) return itemListInspectorTabs;
   if (node?.type === "element" && node.tag === "video") return videoInspectorTabs;
-  if (node?.type === "element" && (node.tag === "img" || node.tag === "picture" || node.tag === "svg")) return imageInspectorTabs;
+  if (node?.type === "element" && (node.tag === "img" || node.tag === "picture")) return imageInspectorTabs;
+  // SVG は画像の設定（差し替え・代替テキスト）を持たないので、空の「画像」タブを開かずボックスとして扱う。
+  if (node?.type === "element" && node.tag === "svg") return boxInspectorTabs;
   if (node?.type === "element" && ["form", "label", "input", "textarea", "select", "option", "button", "fieldset", "legend"].includes(node.tag)) return formInspectorTabs;
   if (node?.type === "element" && (["p", "h1", "h2", "h3", "h4", "h5", "h6", "span", "a", "li", "strong", "em", "small", "blockquote", "figcaption", "time"].includes(node.tag) || node.children.length === 1 && node.children[0]?.type === "text")) return textInspectorTabs;
   return boxInspectorTabs;

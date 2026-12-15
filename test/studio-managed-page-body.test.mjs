@@ -252,3 +252,15 @@ test("framed and unframed pages share one renderer; only the strict parser rejec
     assert.equal(bodyOf((await publish(composeSiteFrame(unframed, framedStyles.frame), { siteStyles: framedStyles })).html), previousUnframedBody(unframed));
   }
 });
+
+test("the live preview render skips the publication CSP limit that publishing still enforces", async () => {
+  // live プレビューは応答の CSP を固定値に置き換える。公開用の CSP が上限を超えても、プレビューは 503 にしない。
+  const longOrigins = Array.from({ length: 24 }, (_, index) => `https://s${index}.${"a".repeat(80)}.example`);
+  const sha256 = "a".repeat(64);
+  const input = { policy: { ...policy, scriptOrigins: longOrigins, connectOrigins: longOrigins }, siteScripts: [{ name: "enhance", sha256, bytes: 10 }] };
+  const document = page("csp-limit", [element("intro", "p", [text("本文")])]);
+  await assert.rejects(publish(document, input), /CSP exceeds 2048/u, "公開では今どおり止める");
+  const preview = await publish(document, { ...input, replacesContentSecurityPolicy: true });
+  assert.ok(preview.html.includes(`<script type="module" src="/_niho/scripts/${sha256}.js"></script>`));
+  assert.ok(preview.contentSecurityPolicy.length > 2048, "置き換える前の CSP は上限を超えている");
+});

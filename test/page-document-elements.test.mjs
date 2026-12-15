@@ -113,10 +113,11 @@ test("limited SVG rejects executable/resource elements and unsafe geometry or pa
 });
 
 test("data attributes are bounded, reserved names and class remain closed", () => {
-  const valid = document([element("box", "div", { "data-state": "ready", "data-version-2": "v2" })]);
+  const valid = document([element("box", "div", { "data-state": "ready", "data-version-2": "v2", "data-managed": "yes" })]);
   assert.deepEqual(parsePageDocument(valid).body[0].attrs, valid.body[0].attrs);
   for (const attrs of [
-    { "data-NAME": "x" }, { "data-nw-owner": "other" }, { "data-a": "x".repeat(257) }, { class: "global" },
+    { "data-NAME": "x" }, { "data-nw-owner": "other" }, { "data-managed-embed-ref": "emb_00000000000000000000000000000000" },
+    { "data-managed-embed-status": "" }, { "data-a": "x".repeat(257) }, { class: "global" },
     Object.fromEntries(Array.from({ length: 9 }, (_, index) => [`data-k${index}`, String(index)]))
   ]) reject(document([element("box", "div", attrs)]), /unknown (?:key|field)|string is too long|invalid string|too many data/u);
 });

@@ -527,7 +527,7 @@ test("the tier band and explicit alignment controls keep viewport, axis, undo an
     await click(button("均等に配置", right()));
     assert.equal(canvasNodeValue("hero", "--nw-Node-hero-base-justifyContent"), "space-between");
 
-    assert.deepEqual([...right().querySelectorAll(".e-sec>h3")].map((node) => node.textContent), ["レイアウト", "外観", "位置", "その他の指定"]);
+    assert.deepEqual([...right().querySelectorAll(".e-sec>h3")].map((node) => node.textContent), ["レイアウト", "外観", "位置"], "値の無いアニメーションの欄で「その他の指定」を出さない");
     for (const caption of ["マージン", "パディング", "ギャップ", "配置の基準", "重ね順", "はみ出し"]) assert.ok(field(caption, right()), caption);
     assert.ok(right().querySelector('[role="group"][aria-label="方向"]'));
     assert.equal(input("上から", right()), undefined, "offsets stay conditional while position is static");
@@ -847,10 +847,16 @@ test("structured keyframes are listed read-only and animation longhands round-tr
     assert.ok([...right().querySelectorAll("h3")].some((heading) => heading.textContent === "その他の指定"));
     assert.equal(input("animationName", right()).value, "pulse");
     assert.equal(input("animationDuration", right()).value, "1s");
+    assert.equal(input("animationDelay", right()), undefined, "値の無いアニメーションの欄は出さない");
     const duration = input("animationDuration", right()); assert.equal(duration.disabled, false); duration.focus(); await type(duration, "2s");
     assert.equal(duration.value, "2s"); await key(duration, "Enter"); await flush();
     assert.equal(right().querySelector('[role="alert"]')?.textContent, undefined);
     await flush();
+    assert.equal(input("animationDuration", right()).value, "2s");
+    await click(button("元に戻す"));
+    assert.equal(input("animationDuration", right()).value, "1s", "取り消すと、その他の指定の表示も前の値に戻る");
+    await click(button("やり直す"));
+    assert.equal(input("animationDuration", right()).value, "2s", "やり直しも表示に出る");
     await click(button("下書き保存"));
     assert.equal(app.stored().body[0].style.base.animationDuration, "2s");
     await reloadEditor(); await canvasClick('[data-nw-node="hero"]'); await editorTab("ボックス");
@@ -858,7 +864,23 @@ test("structured keyframes are listed read-only and animation longhands round-tr
     await click(button("スタイル", left()));
     const list = left().querySelector('[aria-label="キーフレーム一覧"]');
     assert.ok(list); assert.match(list.textContent, /pulse/u); assert.match(list.textContent, /0% \/ 50%、100%/u);
-    assert.match(list.textContent, /定義は読み取り表示/u);
+    assert.doesNotMatch(list.textContent, /longhand|読み取り表示|まだありません/u, "専門用語の説明は出さない");
+  } finally { await app.cleanup(); }
+});
+
+test("without animation values or keyframes the inspector and style library show no animation fields", async () => {
+  const source = structuredClone(fixture);
+  delete source.keyframes;
+  const app = await setup({ document: source });
+  try {
+    for (const selector of ['[data-nw-node="hero"]', '[data-nw-node="lead"]']) {
+      await canvasClick(selector); await editorTab("ボックス");
+      assert.equal(right().querySelector('input[aria-label^="animation"]'), null, `${selector}: 空のアニメーションの欄は出さない`);
+      assert.ok(![...right().querySelectorAll("h3")].some((heading) => heading.textContent === "その他の指定"), `${selector}: 値が無ければ節も出さない`);
+    }
+    await click(button("スタイル", left()));
+    assert.equal(left().querySelector('[aria-label="キーフレーム一覧"]'), null, "キーフレームが無ければ節を出さない");
+    assert.doesNotMatch(left().textContent, /キーフレーム/u);
   } finally { await app.cleanup(); }
 });
 
