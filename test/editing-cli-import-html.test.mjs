@@ -1,0 +1,255 @@
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { runImportHtml } from "../cli/niho-edit-import-html.mjs";
+import { parsePageDocument } from "../dist/document.js";
+import { parseSiteStylesWithFrame } from "../dist/site-frame.js";
+import { assertPersistableStyles } from "../dist/persistable-styles.js";
+
+const origin = "https://studio.example", siteId = "sample-site";
+async function workspace(t) {
+  const root = await mkdtemp(join(tmpdir(), "niho-import-html-")), input = join(root, "input"), out = join(root, "site");
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(out, ".niho"), { recursive: true });
+  await mkdir(join(out, "site", "scripts"), { recursive: true });
+  await mkdir(input);
+  await writeFile(join(out, ".niho", "state.json"), JSON.stringify({ formatVersion: 1, origin, siteId, files: {} }));
+  await writeFile(join(out, ".niho", "context.json"), JSON.stringify({ formatVersion: 1, siteId, pages: [], publicPaths: [], breakpointSettings: null }));
+  await writeFile(join(out, "site", "styles.json"), JSON.stringify({ tokens: { existing: { type: "color", value: "#000000" } } }));
+  const uploads = [], emitted = [];
+  const deps = { origin, siteId, async uploadAsset(source) { uploads.push(source); return { provider: "studio-upload", id: `img_${String(uploads.length).padStart(24, "0")}` }; },
+    emit(value) { emitted.push(value); } };
+  return { root, input, out, uploads, emitted, deps, read: async (path) => JSON.parse(await readFile(join(out, path), "utf8")) };
+}
+function find(nodes, id) {
+  for (const node of nodes) {
+    if (node.type !== "text" && node.id === id) return node;
+    if (node.type === "element") { const found = find(node.children, id); if (found) return found; }
+  }
+  return null;
+}
+
+test("import-html converts cascade, shorthand, state/when, media, keyframes, assets, JS and meta into existing contracts", async (t) => {
+  const ws = await workspace(t);
+  await writeFile(join(ws.input, "photo.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  await writeFile(join(ws.input, "page.css"), `
+    :root { --brand: #123456; --space: 12px; }
+    * { box-sizing: border-box; }
+    html { background-color: var(--brand); }
+    body { margin: 0; }
+    .card { padding-left: 3px; padding: var(--space); color: blue; }
+    #card { color: red !important; }
+    .card:hover { opacity: .8; }
+    .card:focus, .card:focus-visible { outline-width: 2px; }
+    .card:focus-within { outline-color: var(--brand); }
+    .card:active { transform: scale(.98); }
+    button:disabled { opacity: .4; }
+    details[open] { border-width: 1px; }
+    .toggle:checked + .panel { display: block; }
+    .toggle:checked ~ .panel > .card:is(article):not(.missing) { visibility: visible; }
+    main :where(.panel[data-kind="target"]) p:last-child { line-height: 1.5; }
+    .card::before { content: "★"; color: var(--brand); }
+    .card::after { content: ""; display: block; }
+    .card { background-image: url(photo.png); min-width: clamp(240px, 50%, 640px); }
+    @media (max-width: 639px) { .panel { display: none; } }
+    @media (min-width: 900px) { .card { width: 50%; } }
+    @media (hover: hover) { .card:hover { opacity: .7; } }
+    @media (prefers-reduced-motion: reduce) { .card { animation: none; } }
+    @media print { .card { display: none; } }
+    @supports (display: grid) { .panel { gap: 4px; } }
+    .card:has(> img) { color: green; }
+    .card::selection { color: red; }
+    .card { mask-image: url(photo.png); }
+    @import "remote.css";
+    @layer components { .card { display: grid; } }
+    @container card (min-width: 300px) { .card { gap: 8px; } }
+    @font-face { font-family: Example; src: url(photo.png); }
+    @keyframes pulse { from { opacity: 0; } 50%, to { opacity: 1; } }
+    .card { animation: pulse 1s ease-in-out infinite; }
+  `);
+  await writeFile(join(ws.input, "index.html"), `<!doctype html><html><head>
+    <title>取込ページ</title><meta name="description" content="説明"><meta name="robots" content="noindex">
+    <link rel="stylesheet" href="page.css"><link rel="icon" href="favicon.ico">
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP">
+  </head><body><main><custom-box><h1>見出し</h1></custom-box>
+    <input id="toggle" class="toggle" type="checkbox" aria-label="切替">
+    <section id="panel" class="panel" data-kind="target"><article id="card" class="card" tabindex="0"><img src="photo.png" alt="写真"><img src="data:image/png;base64,iVBORw0KGgo=" alt="埋込"><p>本文</p></article></section>
+    <details id="disclosure" open><summary>詳細</summary><p>内容</p></details><button id="action" disabled>操作</button>
+    <script>document.querySelector('.panel'); document.body.classList.add('js');</script>
+  </main></body></html>`);
+
+  await runImportHtml(ws.input, ws.out, { locale: "ja" }, ws.deps);
+  const page = await ws.read("pages/ja/index.json"), styles = await ws.read("site/styles.json"), report = await ws.read("import-report.json");
+  assert.equal(page.title, "取込ページ");
+  assert.deepEqual(page.meta, { description: "説明", noindex: true, withoutSiteFrame: true });
+  assert.equal(page.body[0].style.base.minHeight, "100dvh");
+  assert.deepEqual(styles.tokens.brand, { type: "color", value: "#123456" });
+  assert.deepEqual(styles.tokens.space, { type: "length", value: "12px" });
+  assert.deepEqual(styles.keyframes.pulse.frames.map(({ at }) => at), [[0], [50, 100]]);
+  assert.equal(styles.scripts[0].pages[0], "index");
+  assert.match(await readFile(join(ws.out, "site", "scripts", "index-import.js"), "utf8"), /querySelector/u);
+
+  const card = find(page.body, "card"), panel = find(page.body, "panel"), disclosure = find(page.body, "disclosure"), action = find(page.body, "action");
+  assert.deepEqual(card.style.base.padding, { token: "space" });
+  assert.equal(card.style.base.paddingLeft, undefined, "the later winning shorthand removes an older longhand");
+  assert.equal(card.style.base.color, "red");
+  assert.equal(card.style.states.hover.opacity, ".7");
+  assert.equal(card.style.states.focus.outlineWidth, "2px");
+  assert.deepEqual(card.style.states.focusWithin.outlineColor, { token: "brand" });
+  assert.equal(card.style.states.active.transform, "scale(.98)");
+  assert.equal(action.style.states.disabled.opacity, ".4");
+  assert.equal(disclosure.style.states.open.borderWidth, "1px");
+  assert.equal(card.style.pseudo.before.content, "★");
+  assert.equal(card.style.pseudo.after.content, "");
+  assert.equal(card.style.base.animationName, "pulse");
+  assert.equal(card.style.base.minWidth, "clamp(240px,50%,640px)");
+  assert.equal(card.style.base.backgroundImage.asset.provider, "studio-upload");
+  assert.equal(card.children[0].asset.provider, "studio-upload");
+  assert.equal(card.children[1].asset.provider, "studio-upload");
+  assert.equal(card.children[0].attrs.src, undefined);
+  assert.deepEqual(panel.style.when[0], { node: "toggle", state: "checked", declarations: { display: "block" } });
+  assert.ok(panel.style.responsive.some((entry) => entry.minWidth === 640 && entry.declarations.display === "revert"));
+  assert.ok(card.style.responsive.some((entry) => entry.minWidth === 900 && entry.declarations.width === "50%"));
+
+  assert.ok(report.rewrites.some(({ code }) => code === "tag_rewritten"));
+  assert.ok(report.warnings.some(({ code }) => code === "supports_assumed_true"));
+  assert.ok(report.warnings.some(({ code }) => code === "reduced_motion_handled"));
+  assert.ok(report.warnings.some(({ code }) => code === "font_face_requires_registration"));
+  assert.ok(report.warnings.some(({ code }) => code === "google_font_requires_registration"));
+  assert.ok(report.warnings.some(({ code }) => code === "script_class_dependency"));
+  assert.ok(report.dropped.some(({ code }) => code === "unsupported_media"));
+  assert.ok(report.dropped.some(({ code }) => code === "unsupported_pseudo_element"));
+  assert.ok(report.dropped.some(({ code }) => code === "unsupported_url_value"));
+  assert.ok(report.dropped.some(({ code }) => code === "unsupported_selector"));
+  assert.ok(report.dropped.filter(({ code }) => code === "unsupported_at_rule").length >= 3);
+  assert.equal(ws.uploads.length, 2, "local references are deduplicated and the data URI is uploaded once");
+  assert.equal(ws.emitted[0].status, "imported");
+  assert.ok((await ws.read(".niho/context.json")).pages.some(({ pageId }) => pageId === "index"));
+
+  const parsedStyles = parseSiteStylesWithFrame(styles), parsedPage = parsePageDocument(page, {}, { siteStyles: parsedStyles });
+  assert.doesNotThrow(() => assertPersistableStyles({ document: parsedPage, siteStyles: parsedStyles }));
+});
+
+test("import-html stops safely before uploads and leaves pulled files unchanged on source and output failures", async (t) => {
+  const ws = await workspace(t), beforeStyles = await readFile(join(ws.out, "site", "styles.json"), "utf8"), beforeState = await readFile(join(ws.out, ".niho", "state.json"), "utf8");
+  await writeFile(join(ws.input, "index.html"), "<!doctype html><html><head><link rel=stylesheet href=missing.css></head><body><p>本文</p></body></html>");
+  await assert.rejects(runImportHtml(ws.input, ws.out, { locale: "ja" }, ws.deps), (error) => error.code === "import_missing_file");
+  assert.equal(ws.uploads.length, 0);
+  assert.equal(await readFile(join(ws.out, "site", "styles.json"), "utf8"), beforeStyles);
+  assert.equal(await readFile(join(ws.out, ".niho", "state.json"), "utf8"), beforeState);
+  await assert.rejects(readFile(join(ws.out, "pages", "ja", "index.json")));
+
+  await writeFile(join(ws.input, "index.html"), "<!doctype html><html><head><title>Invalid nesting</title></head><body><input name=x></body></html>");
+  await assert.rejects(runImportHtml(ws.input, ws.out, { locale: "ja" }, ws.deps), (error) => error.code === "import_output_invalid");
+  assert.equal(await readFile(join(ws.out, "site", "styles.json"), "utf8"), beforeStyles);
+});
+
+test("cascade respects selector specificity, stylesheet order, pseudo states and responsive shorthand", async (t) => {
+  const ws = await workspace(t);
+  await mkdir(join(ws.input, "css")); await mkdir(join(ws.input, "images"));
+  await writeFile(join(ws.input, "images", "photo.png"), Buffer.from([1, 2, 3]));
+  await writeFile(join(ws.input, "css", "page.css"), `
+    :root { --Brand: #123456; --Brand: #abcdef; }
+    .card { color: blue; padding-left: 3px; background: url(../images/photo.png) center / cover no-repeat #123456; }
+    :is(#card, .other) { color: red; }
+    :where(#card) { color: green; }
+    .card:hover::before { color: blue; }
+    .toggle:checked + .card::after { opacity: .5; }
+    @media (min-width: 640px) { .card { padding: 10px; } }
+    @media (max-width: 899px) { .card { display: none; } }
+    .card { width: clamp(200px, 50%, 700px); }
+  `);
+  await writeFile(join(ws.input, "index.html"), `<!doctype html><html><head>
+    <style>.card { color: yellow; }</style><link rel="stylesheet" href="css/page.css">
+    <style>.card { color: orange; } body { margin: 0; }</style>
+    </head><body><input id="toggle" class="toggle" type="checkbox" aria-label="切替"><div id="card" class="card">本文</div></body></html>`);
+  await runImportHtml(ws.input, ws.out, { locale: "ja" }, ws.deps);
+  const page = await ws.read("pages/ja/index.json"), styles = await ws.read("site/styles.json");
+  const card = find(page.body, "card");
+  assert.equal(card.style.base.color, "red");
+  assert.equal(card.style.base.backgroundPosition, "center");
+  assert.equal(card.style.base.backgroundSize, "cover");
+  assert.equal(card.style.base.backgroundRepeat, "no-repeat");
+  assert.equal(card.style.base.backgroundColor, "#123456");
+  assert.equal(card.style.pseudo.before.states.hover.color, "blue");
+  assert.deepEqual(card.style.when[0], { node: "toggle", state: "checked", pseudo: "after", declarations: { opacity: ".5" } });
+  const wide = card.style.responsive.find(({ minWidth }) => minWidth === 640);
+  assert.equal(wide.declarations.padding, "10px");
+  assert.equal(wide.declarations.paddingLeft, undefined);
+  assert.equal(card.style.responsive.find(({ minWidth }) => minWidth === 900).declarations.display, "revert");
+  assert.equal(styles.tokens.brand.value, "#abcdef");
+  assert.equal(ws.uploads[0].name, "photo.png");
+});
+
+test("import proposes site breakpoints only for an empty site", async (t) => {
+  const ws = await workspace(t);
+  await writeFile(join(ws.out, ".niho", "context.json"), JSON.stringify({
+    formatVersion: 1, siteId, pages: [], publicPaths: [],
+    breakpointSettings: { version: "v1", settings: { base: { name: "PC", previewWidth: 1280 }, breakpoints: [] } }
+  }));
+  await writeFile(join(ws.input, "index.html"), `<!doctype html><html><head><style>
+    @media (max-width: 639px) { p { color: red; } }
+    @media (min-width: 900px) { p { color: blue; } }
+    </style></head><body><p>本文</p></body></html>`);
+  await runImportHtml(ws.input, ws.out, { locale: "ja" }, ws.deps);
+  const context = await ws.read(".niho/context.json");
+  assert.deepEqual(context.pendingBreakpointSettings.breakpoints.map(({ minWidth }) => minWidth), [640, 900]);
+  assert.equal(context.breakpointSettings.version, "v1");
+});
+
+test("nested symlinks and missing local assets stop before writing or uploading", async (t) => {
+  const ws = await workspace(t);
+  await mkdir(join(ws.root, "outside"));
+  await writeFile(join(ws.root, "outside", "photo.png"), Buffer.from([1, 2, 3]));
+  await symlink(join(ws.root, "outside"), join(ws.input, "linked"));
+  await writeFile(join(ws.input, "index.html"), '<!doctype html><html><body><img src="linked/photo.png" alt="写真"></body></html>');
+  await assert.rejects(runImportHtml(ws.input, ws.out, { locale: "ja" }, ws.deps), (error) => error.code === "import_unsafe_input");
+  await rm(join(ws.input, "linked"));
+  await assert.rejects(runImportHtml(ws.input, ws.out, { locale: "ja" }, ws.deps), (error) => error.code === "import_missing_file");
+  assert.equal(ws.uploads.length, 0);
+  await assert.rejects(readFile(join(ws.out, "pages", "ja", "index.json")));
+});
+
+test("multiple HTML pages share assets and scripts and commit only after all pages convert", async (t) => {
+  const ws = await workspace(t);
+  await writeFile(join(ws.input, "photo.png"), Buffer.from([1, 2, 3]));
+  const document = (title) => `<!doctype html><html><head><title>${title}</title><style>:root{--accent:#123456} p{color:var(--accent)}</style></head>
+    <body><p>${title}</p><a id="next" href="./second.html?from=first#section">次へ</a><img src="photo.png" alt="写真"><script type="module">document.body.dataset.ready = 'yes';</script></body></html>`;
+  await writeFile(join(ws.input, "first.html"), document("一"));
+  await writeFile(join(ws.input, "second.html"), '<!doctype html><html><body><img src="missing.png" alt="写真"></body></html>');
+  const oldStyles = await readFile(join(ws.out, "site", "styles.json"), "utf8");
+  await assert.rejects(runImportHtml(ws.input, ws.out, { locale: "ja" }, ws.deps), (error) => error.code === "import_missing_file");
+  assert.equal(await readFile(join(ws.out, "site", "styles.json"), "utf8"), oldStyles);
+  await assert.rejects(readFile(join(ws.out, "pages", "ja", "first.json")));
+  ws.uploads.length = 0;
+  await writeFile(join(ws.input, "second.html"), document("二"));
+  await runImportHtml(ws.input, ws.out, { locale: "ja" }, ws.deps);
+  const report = await ws.read("import-report.json"), styles = await ws.read("site/styles.json");
+  assert.deepEqual(report.pages.map(({ page }) => page.pageId), ["first", "second"]);
+  assert.deepEqual(styles.scripts[0].pages, ["first", "second"]);
+  assert.equal(styles.scripts.length, 1);
+  assert.equal(ws.uploads.length, 1);
+  assert.equal((await ws.read("pages/ja/second.json")).title, "二");
+  assert.equal(find((await ws.read("pages/ja/first.json")).body, "next").attrs.href, "/second?from=first#section");
+});
+
+test("conditional cascade restores shorthands at boundaries and honors normal importance", async (t) => {
+  const ws = await workspace(t);
+  await writeFile(join(ws.input, "index.html"), `<!doctype html><html><head><style>
+    .card { padding: 10px; color: red !important; }
+    @media (max-width: 639px) { .card { padding-left: 20px; } }
+    .card:hover { color: blue; background-color: green; }
+    .card::before { content: "x"; color: red !important; }
+    .card:hover::before { color: blue; opacity: .5; }
+  </style></head><body><div id="card" class="card">本文</div></body></html>`);
+  await runImportHtml(ws.input, ws.out, { locale: "ja" }, ws.deps);
+  const card = find((await ws.read("pages/ja/index.json")).body, "card");
+  assert.equal(card.style.base.paddingLeft, "20px");
+  assert.equal(card.style.responsive.find(({ minWidth }) => minWidth === 640).declarations.padding, "10px");
+  assert.equal(card.style.states.hover.color, undefined);
+  assert.equal(card.style.states.hover.backgroundColor, "green");
+  assert.equal(card.style.pseudo.before.states.hover.color, undefined);
+  assert.equal(card.style.pseudo.before.states.hover.opacity, ".5");
+});

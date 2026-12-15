@@ -34,7 +34,8 @@ function installFakeStudio(statePath, logPath, site) {
     if (!match) throw new Error(`unexpected URL ${u.pathname}`);
     const operation = match[2] ?? "capabilities", method = init.method;
     const rawScript = operation.startsWith("site.scripts.") ? String(init.body ?? "") : undefined;
-    const body = init.body && rawScript === undefined ? JSON.parse(init.body) : rawScript;
+    const rawAsset = operation === "assets.upload" ? new Uint8Array(init.body) : undefined;
+    const body = rawAsset ? { bytes: rawAsset.byteLength } : init.body && rawScript === undefined ? JSON.parse(init.body) : rawScript;
     appendFileSync(logPath, `${JSON.stringify({ method, operation, query: u.search, body })}\n`);
     const done = (response) => { writeFileSync(statePath, JSON.stringify(state)); return response; };
     const next = (prefix) => `${prefix}${++state.counter}`;
@@ -45,9 +46,37 @@ function installFakeStudio(statePath, logPath, site) {
         : state.operations;
       return done(json({ apiVersion: "v1", siteId: site, operations }));
     }
+    if (name === "assets.upload") return done(json({ status: "uploaded", asset: { provider: "studio-upload", id: "asset-1", siteId: site,
+      kind: "image", status: "ready", name: decodeURIComponent(init.headers["X-Asset-Name"]), mimeType: init.headers["Content-Type"],
+      bytes: rawAsset.byteLength, alt: "", version: "v1", updatedAt: "2026-11-20T00:00:00Z" } }));
     if (name === "pages.catalog") {
-      return done(json({ version: "catalog-1", pages: Object.values(state.pages).map((page) => ({ siteId: site, pageId: page.document.pageId, locale: page.document.locale,
-        title: page.document.title, path: page.path, kind: "page", visibility: "public", published: true })) }));
+      return done(json({ version: state.catalogVersion, pages: Object.values(state.pages).map((page) => ({ siteId: site, pageId: page.document.pageId, locale: page.document.locale,
+        title: page.document.title, path: page.path, kind: "page", visibility: "public", published: page.published ?? true })) }));
+    }
+    if (name === "pages.change-prepare") {
+      if (body.expectedVersion !== state.catalogVersion) return done(json({ error: "version_conflict" }, 409));
+      const plan = { expectedVersion: body.expectedVersion, operationId: body.operationId, change: body.change,
+        confirmationToken: `page-plan-${body.operationId}`, domain: u.origin,
+        impact: { after: `${u.origin}${body.change.path}`, linkedFrom: [], navigation: [], notes: [] } };
+      state.page_plans[body.operationId] = plan;
+      return done(json({ status: "prepared", plan }));
+    }
+    if (name === "pages.change-apply") {
+      const previous = state.page_operations[body.operationId];
+      if (previous) return done(json({ status: "applied", operationId: body.operationId, page: previous }));
+      if (body.expectedVersion !== state.catalogVersion) return done(json({ error: "version_conflict" }, 409));
+      const change = body.change, pageId = state.faults.opaquePageIds ? "page-opaque" : change.path === "/" ? "home" : change.path.replace(/^\//u, "").replace(/[^A-Za-z0-9_-]/gu, "-");
+      const document = { ...structuredClone(Object.values(state.pages)[0].document), siteId: site, pageId, locale: change.locale, title: change.title, revision: 1 };
+      state.pages[`${change.locale}/${pageId}`] = { version: next("page-v"), path: change.path, document };
+      const page = { siteId: site, pageId, locale: change.locale, title: change.title, path: change.path, kind: "page", visibility: "public", published: false };
+      state.page_operations[body.operationId] = page;
+      state.catalogVersion = next("catalog-v");
+      if (state.faults.dropNextPageCreate) {
+        state.faults.dropNextPageCreate = false;
+        done(null);
+        throw new TypeError("fetch failed");
+      }
+      return done(json({ status: "applied", operationId: body.operationId, page }));
     }
     if (name === "pages.read" || name === "pages.save") {
       const key = `${u.searchParams.get("locale")}/${first}`, page = state.pages[key];
@@ -132,10 +161,13 @@ function installFakeStudio(statePath, logPath, site) {
         } else if (edit.type === "scripts") scripts = edit.value;
         else styles.tokens[edit.name] = edit.value;
       }
+      if (state.faults.opaquePageIds && (scripts ?? []).some((script) => (script.pages ?? []).some((id) => !Object.keys(state.pages).some((key) => key.endsWith(`/${id}`)))))
+        return done(json({ error: "validation_failed" }, 422));
       state.styles = { version: next("styles-v"), styles: { ...styles, ...(scripts?.length ? { scripts } : {}) }, ...(componentLibrary ? { componentLibrary } : {}) };
       return done(json({ status: "saved", ...state.styles }));
     }
     if (name === "site.scripts.read") {
+      if (state.faults.forbidScriptRead) return done(json({ error: "forbidden" }, 403));
       const source = state.scripts?.[first];
       return done(source === undefined ? json({ error: "not_found" }, 404)
         : new Response(source, { headers: { "Content-Type": "text/javascript; charset=utf-8" } }));
@@ -146,7 +178,12 @@ function installFakeStudio(statePath, logPath, site) {
       (state.scripts ??= {})[digest] = body;
       return done(json({ sha256: digest, bytes: bytes.byteLength }));
     }
-    if (name === "site.breakpoints.read") return done(json({ settings: { base: { name: "PC", previewWidth: 1360 }, breakpoints: [] }, version: "breakpoints-1" }));
+    if (name === "site.breakpoints.read") return done(json(state.breakpoints ?? { settings: { base: { name: "PC", previewWidth: 1360 }, breakpoints: [] }, version: "breakpoints-1" }));
+    if (name === "site.breakpoints.save") {
+      if (body.expectedVersion !== (state.breakpoints?.version ?? "breakpoints-1")) return done(json({ error: "version_conflict" }, 409));
+      state.breakpoints = { settings: body.settings, version: next("breakpoints-v") };
+      return done(json({ status: "saved", version: state.breakpoints.version }));
+    }
     throw new Error(`unexpected operation ${operation}`);
   };
 }
@@ -156,8 +193,8 @@ function initialServer() {
     document: { ...structuredClone(fixture), pageId, locale: pageLocale, title } });
   const content = seed();
   return {
-    counter: 0, faults: {}, operations_seen: {}, usedTokens: ["brand"],
-    operations: EDITING_OPERATIONS.filter(({ id }) => id.startsWith("site.styles.")),
+    counter: 0, faults: {}, operations_seen: {}, page_operations: {}, page_plans: {}, catalogVersion: "catalog-1", usedTokens: ["brand"],
+    operations: EDITING_OPERATIONS.filter(({ id }) => id.startsWith("site.styles.") || ["pages.change-prepare", "pages.change-apply"].includes(id)),
     pages: { [`${locale}/home`]: page("home", locale, fixture.title, "/"), [`${locale}/about`]: page("about", locale, "About", "/about"), "en/home": page("home", "en", "Home", "/en") },
     collections: schema().collections,
     items: Object.fromEntries(Object.entries(content).map(([id, items]) => [id, Object.fromEntries(items)])),
@@ -362,22 +399,20 @@ test("pull keeps local edits, reports a conflict when both sides changed, and ta
   assert.equal((await ws.readJson(ABOUT)).title, "サーバーの About");
 });
 
-test("push skips new and deleted files instead of creating or deleting them", async (t) => {
+test("push creates a new page and still skips new CMS items and local deletions", async (t) => {
   const ws = await pulled(t);
   await ws.writeJson(`pages/${locale}/fresh.json`, { ...fixture, pageId: "fresh" });
   await ws.writeJson("cms/posts/brand-new.json", { title: "新しい" });
   await rm(ws.path(ABOUT));
   const push = await ws.run(["push", ws.site]);
   assert.equal(push.exitCode, 0, push.stdout);
-  assert.deepEqual(push.result.saved, []);
+  assert.deepEqual(push.result.saved, [`pages/${locale}/fresh.json`]);
   assert.deepEqual(push.result.skipped.map(({ path, reason }) => ({ path, reason })), [
     { path: "cms/posts/brand-new.json", reason: "new-file" },
-    { path: ABOUT, reason: "deleted-locally" },
-    { path: `pages/${locale}/fresh.json`, reason: "new-file" }
+    { path: ABOUT, reason: "deleted-locally" }
   ]);
-  assert.match(push.result.skipped.find(({ path }) => path.endsWith("fresh.json")).hint, /page-change/u);
   assert.match(push.result.skipped.find(({ path }) => path.endsWith("brand-new.json")).hint, /cms-create/u);
-  assert.deepEqual(ws.requests(), []);
+  assert.ok(ws.requests().some(({ operation }) => operation === "pages.change-apply"));
 });
 
 test("a CMS push retried after a lost response reuses the operation ID", async (t) => {
@@ -521,6 +556,137 @@ test("push turns style changes into edits and reports a version conflict or a re
   assert.equal(ws.requests().some(({ operation }) => operation === "site.styles.edit"), false);
 });
 
+test("push creates a new page with catalog CAS, records the operation before applying, then saves its document", async (t) => {
+  const ws = await pulled(t), path = "pages/ja-JP/contact.json";
+  const document = { ...structuredClone(fixture), pageId: "contact", title: "Contact" };
+  await mkdir(join(ws.site, "pages", "ja-JP"), { recursive: true });
+  await ws.writeJson(path, document);
+  const context = await ws.readJson(".niho/context.json");
+  context.pages.push({ pageId: "contact", locale: "ja-JP", path: "/contact" });
+  context.publicPaths.push("/contact");
+  await ws.writeJson(".niho/context.json", context);
+
+  const pushed = await ws.run(["push", ws.site]);
+  assert.equal(pushed.exitCode, 0, pushed.stdout + pushed.stderr);
+  assert.deepEqual(pushed.result.saved, [path]);
+  assert.deepEqual(ws.requests().map(({ operation }) => operation.split("/")[0]),
+    ["pages.catalog", "pages.change-prepare", "pages.change-apply", "pages.read", "pages.save"]);
+  const prepare = ws.requests().find(({ operation }) => operation === "pages.change-prepare"), apply = ws.requests().find(({ operation }) => operation === "pages.change-apply");
+  assert.equal(prepare.body.expectedVersion, "catalog-1");
+  assert.match(prepare.body.operationId, /^[0-9a-f-]{36}$/u);
+  assert.equal(apply.body.operationId, prepare.body.operationId);
+  assert.equal(ws.server().pages["ja-JP/contact"].document.body[0].id, fixture.body[0].id);
+  const state = await ws.state();
+  assert.equal(state.pendingPageCreates, undefined);
+  assert.equal(state.files[path].version, ws.server().pages["ja-JP/contact"].version);
+});
+
+test("import-html replaces only the untouched unpublished home and pushes its styles first", async (t) => {
+  const ws = await workspace(t);
+  ws.changeServer((server) => {
+    const home = server.pages[`${locale}/home`];
+    home.document = { schemaVersion: 1, siteId, pageId: "home", locale, revision: 1, title: "Home", tokens: {},
+      body: [{ type: "element", id: "main", tag: "main", children: [{ type: "element", id: "heading", tag: "h1", children: [{ type: "text", text: "Home" }] }] }] };
+    home.published = false;
+    delete server.pages[`${locale}/about`]; delete server.pages["en/home"];
+  });
+  const pull = await ws.run(["pull", ws.site]); assert.equal(pull.exitCode, 0, pull.stdout + pull.stderr);
+  const input = join(ws.root, "html"); await mkdir(input);
+  await writeFile(join(input, "index.html"), '<!doctype html><html><head><title>Welcome</title><style>:root{--brand:#123456}h1{color:var(--brand)}</style></head><body><h1>Welcome</h1><img src="photo.png" alt="Photo"><script type="module">document.body.dataset.ready="yes"</script></body></html>');
+  await writeFile(join(input, "photo.png"), Buffer.from([1, 2, 3]));
+  const imported = await ws.run(["import-html", input, "--out", ws.site, "--locale", locale]);
+  assert.equal(imported.exitCode, 0, imported.stdout + imported.stderr);
+  assert.equal((await ws.readJson(HOME)).title, "Welcome");
+  assert.equal(ws.requests().filter(({ operation }) => operation === "assets.upload").length, 1);
+  ws.clearRequests();
+  const push = await ws.run(["push", ws.site]);
+  assert.equal(push.exitCode, 0, push.stdout + push.stderr);
+  const requests = ws.requests();
+  assert.ok(requests.findIndex(({ operation }) => operation === "site.styles.edit") < requests.findIndex(({ operation }) => operation.startsWith("pages.save")));
+  assert.equal((await ws.readJson(".niho/context.json")).pendingImportedPages, undefined);
+  const repeated = await ws.run(["import-html", input, "--out", ws.site, "--locale", locale]);
+  assert.equal(repeated.exitCode, 1, repeated.stdout + repeated.stderr);
+});
+
+test("new pages are created before page-scoped scripts and use the server's page ID", async (t) => {
+  const ws = await pulled(t), path = "pages/ja-JP/contact.json", scriptPath = "site/scripts/contact-import.js";
+  ws.changeServer((server) => { server.faults.opaquePageIds = true; });
+  await ws.writeJson(path, { ...structuredClone(fixture), pageId: "contact", title: "Contact" });
+  const context = await ws.readJson(".niho/context.json");
+  context.pages.push({ pageId: "contact", locale: "ja-JP", path: "/contact" });
+  await ws.writeJson(".niho/context.json", context);
+  const source = "document.body.dataset.ready = 'yes';\n", sha256 = createHash("sha256").update(source).digest("hex");
+  await mkdir(join(ws.site, "site", "scripts"), { recursive: true });
+  await writeFile(ws.path(scriptPath), source);
+  const styles = await ws.readJson("site/styles.json");
+  await ws.writeJson("site/styles.json", { ...styles, scripts: [{ name: "contact-import", sha256, bytes: Buffer.byteLength(source), pages: ["contact"] }] });
+  ws.clearRequests();
+  const push = await ws.run(["push", ws.site]);
+  assert.equal(push.exitCode, 0, push.stdout + push.stderr);
+  const requests = ws.requests(), create = requests.findIndex(({ operation }) => operation === "pages.change-apply");
+  const saveStyles = requests.findIndex(({ operation }) => operation === "site.styles.edit");
+  const savePage = requests.findIndex(({ operation }) => operation.startsWith("pages.save"));
+  assert.ok(create >= 0 && create < saveStyles && saveStyles < savePage);
+  assert.deepEqual(ws.server().styles.styles.scripts[0].pages, ["page-opaque"]);
+  assert.equal((await ws.readJson("pages/ja-JP/page-opaque.json")).pageId, "page-opaque");
+  assert.ok((await ws.readJson(".niho/context.json")).pages.some(({ pageId }) => pageId === "page-opaque"));
+  await assert.rejects(readFile(ws.path(path)));
+});
+
+test("pending imported breakpoints are saved with a version check before page changes", async (t) => {
+  const ws = await pulled(t), context = await ws.readJson(".niho/context.json");
+  context.pendingBreakpointSettings = { base: { name: "Mobile", previewWidth: 375 }, breakpoints: [{ name: "PC", minWidth: 900, previewWidth: 1280 }] };
+  await ws.writeJson(".niho/context.json", context);
+  const home = await ws.readJson(HOME); home.title = "Changed"; await ws.writeJson(HOME, home);
+  ws.clearRequests();
+  const push = await ws.run(["push", ws.site]);
+  assert.equal(push.exitCode, 0, push.stdout + push.stderr);
+  const requests = ws.requests();
+  assert.ok(requests.findIndex(({ operation }) => operation === "site.breakpoints.save") < requests.findIndex(({ operation }) => operation.startsWith("pages.save")));
+  assert.deepEqual(ws.server().breakpoints.settings, context.pendingBreakpointSettings);
+  assert.equal((await ws.readJson(".niho/context.json")).pendingBreakpointSettings, undefined);
+
+  const next = await ws.readJson(".niho/context.json");
+  next.pendingBreakpointSettings = context.pendingBreakpointSettings;
+  next.breakpointSettings.version = "stale";
+  await ws.writeJson(".niho/context.json", next);
+  home.title = "Changed again"; await ws.writeJson(HOME, home);
+  // A different requested setting makes the stale version observable.
+  next.pendingBreakpointSettings = { base: { name: "PC", previewWidth: 1280 }, breakpoints: [] };
+  await ws.writeJson(".niho/context.json", next);
+  ws.clearRequests();
+  const conflict = await ws.run(["push", ws.site]);
+  assert.equal(conflict.exitCode, 1);
+  assert.equal(conflict.result.conflicts[0].reason, "breakpoint_version_conflict");
+  assert.equal(ws.requests().some(({ operation }) => operation.startsWith("pages.save")), false);
+});
+
+test("push retries a page create with the recorded operation ID after losing the apply response", async (t) => {
+  const ws = await pulled(t), path = "pages/ja-JP/retry.json";
+  await mkdir(join(ws.site, "pages", "ja-JP"), { recursive: true });
+  await ws.writeJson(path, { ...structuredClone(fixture), pageId: "retry", title: "Retry" });
+  const context = await ws.readJson(".niho/context.json");
+  context.pages.push({ pageId: "retry", locale: "ja-JP", path: "/retry" });
+  await ws.writeJson(".niho/context.json", context);
+  ws.changeServer((server) => { server.faults.dropNextPageCreate = true; });
+
+  const lost = await ws.run(["push", ws.site]);
+  assert.equal(lost.exitCode, 1, lost.stdout + lost.stderr);
+  assert.equal(lost.result.invalid[0].reason, "transport_error");
+  const pending = (await ws.state()).pendingPageCreates[path];
+  assert.match(pending.operationId, /^[0-9a-f-]{36}$/u);
+  assert.equal(pending.plan.operationId, pending.operationId);
+  assert.ok(ws.server().pages["ja-JP/retry"], "the server applied the request before the response was lost");
+
+  ws.clearRequests();
+  const retried = await ws.run(["push", ws.site]);
+  assert.equal(retried.exitCode, 0, retried.stdout + retried.stderr);
+  const apply = ws.requests().find(({ operation }) => operation === "pages.change-apply");
+  assert.equal(apply.body.operationId, pending.operationId);
+  assert.equal((await ws.state()).pendingPageCreates, undefined);
+  assert.deepEqual(retried.result.saved, [path]);
+});
+
 test("pull and push retain structured keyframes and infer a keyframe rename", async (t) => {
   const ws = await pulled(t);
   const path = "site/styles.json", styles = await ws.readJson(path);
@@ -627,6 +793,36 @@ test("pull and push synchronize JavaScript before the versioned styles save and 
   const refused = await ws.run(["push", ws.site]);
   assert.equal(refused.exitCode, 1);
   assert.equal(refused.result.error, "sync_path_symlink");
+});
+
+test("pull skips JavaScript the account cannot read, warns, and keeps the rest of the pull", async (t) => {
+  const ws = await workspace(t);
+  const source = "document.body.dataset.ready = 'yes';\n";
+  const sha256 = createHash("sha256").update(source).digest("hex");
+  ws.changeServer((server) => {
+    server.scripts = { [sha256]: source };
+    server.styles.styles.scripts = [{ name: "enhance", sha256, bytes: Buffer.byteLength(source) }];
+    server.faults.forbidScriptRead = true;
+  });
+  const scriptPath = "site/scripts/enhance.js";
+  const forbidden = await ws.run(["pull", ws.site]);
+  assert.equal(forbidden.exitCode, 0, forbidden.stdout + forbidden.stderr);
+  assert.deepEqual(forbidden.result.warnings.map(({ path, code }) => ({ path, code })), [{ path: scriptPath, code: "script_forbidden" }]);
+  assert.ok(forbidden.result.written.includes("site/seo.json"), "ほかのファイルは取得する");
+  await assert.rejects(readFile(ws.path(scriptPath), "utf8"));
+  assert.equal((await ws.state()).files[scriptPath], undefined);
+
+  // owner として取得した .js は、読めない pull で消さない。
+  ws.changeServer((server) => { server.faults.forbidScriptRead = false; });
+  assert.equal((await ws.run(["pull", ws.site])).exitCode, 0);
+  assert.equal(await readFile(ws.path(scriptPath), "utf8"), source);
+  ws.changeServer((server) => { server.faults.forbidScriptRead = true; server.seo.description = "サーバーで変えた説明"; server.policyVersion = "policy-changed"; });
+  const again = await ws.run(["pull", ws.site]);
+  assert.equal(again.exitCode, 0, again.stdout + again.stderr);
+  assert.deepEqual(again.result.removed, []);
+  assert.ok(again.result.written.includes("site/seo.json"));
+  assert.equal(await readFile(ws.path(scriptPath), "utf8"), source);
+  assert.equal((await ws.state()).files[scriptPath].sha256, sha256);
 });
 
 test("check validates locally, warns about large pages, and renders reference HTML", async (t) => {

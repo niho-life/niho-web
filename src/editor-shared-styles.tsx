@@ -26,13 +26,13 @@ type Props = StyleLibraryProps & {
 const pageHold = "ページの変更を保存してからサイト共通スタイルを編集してください。";
 type Impact = { key: string; affected: string[]; failed: boolean };
 const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+/** キーフレームは CLI・AI で作る。あるときだけ、名前と区切りを読み取りで出す。 */
 function KeyframesList({ document, owned, scopeLabel }: { document: PageDocument; owned?: ReadonlySet<string>; scopeLabel?: string }) {
   const entries = Object.entries(document.keyframes ?? {});
+  if (!entries.length) return null;
   return <section className="e-section" aria-label="キーフレーム一覧"><h3>キーフレーム</h3>
-    {entries.length ? <ul className="e-lib-list">{entries.map(([name, definition]) => <li key={name} className="e-lib-row"><span className="e-lib-text"><span className="e-lib-name">{name}</span>
-      <small>{scopeLabel ?? (owned?.has(name) ? "このページ" : "サイト共通")} · {definition.frames.map((frame) => frame.at.map((at) => `${at}%`).join(" / ")).join("、")}</small></span></li>)}</ul>
-      : <p className="e-help">キーフレームはまだありません。</p>}
-    <p className="e-help">定義は読み取り表示です。要素の animation longhand は「その他の指定」で編集できます。</p></section>;
+    <ul className="e-lib-list">{entries.map(([name, definition]) => <li key={name} className="e-lib-row"><span className="e-lib-text"><span className="e-lib-name">{name}</span>
+      <small>{scopeLabel ?? (owned?.has(name) ? "このページ" : "サイト共通")} · {definition.frames.map((frame) => frame.at.map((at) => `${at}%`).join(" / ")).join("、")}</small></span></li>)}</ul></section>;
 }
 /** 部品の編集で、サイト共通に同名の定義がある値を変更できない理由。ページでの描画と同じくサイトの定義が優先され、ライブラリの写しを変えても見た目が変わらない。 */
 export const sharedTokenReason = (siteEditable: boolean): string =>

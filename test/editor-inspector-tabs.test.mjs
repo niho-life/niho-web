@@ -314,6 +314,20 @@ test("the four tabs reach the existing settings and the transform tab orders tra
   } finally { await app.cleanup(); }
 });
 
+test("an SVG opens the box tabs instead of an empty image tab", async () => {
+  const source = structuredClone(fixture);
+  source.body[0].children.push({ type: "element", id: "mark", tag: "svg", attrs: { viewBox: "0 0 10 10", width: "40", height: "40" }, children: [
+    { type: "element", id: "mark-path", tag: "path", attrs: { d: "M1 5 L4 8 L9 1", stroke: "currentColor", fill: "none" }, children: [] }
+  ] });
+  const app = await setup({ document: source });
+  try {
+    await canvasEvent('[data-nw-node="mark"]', "click");
+    assert.deepEqual(tabs(), ["ボックス", "変形", "設定"]);
+    assert.equal(right().querySelector('#e-inspector-tab-box').getAttribute("aria-selected"), "true");
+    assert.ok(input("幅", right()), "the box tab has the size fields");
+  } finally { await app.cleanup(); }
+});
+
 test("canvas clicks select a group, and direct clicks and layer rows select the nested element", async () => {
   const page = structuredClone(fixture);
   const children = page.body[0].children;

@@ -172,6 +172,13 @@ async function walkScripts(deps, root, found) {
 /* ---------- state ---------- */
 
 function freshState(deps) { return { formatVersion: 1, origin: deps.origin, siteId: deps.siteId, files: {} }; }
+function validPendingPageCreate(deps, path, value) {
+  if (!isRecord(value) || classifyPath(deps, path)?.kind !== "page" || typeof value.operationId !== "string"
+    || typeof value.hash !== "string" || !HEX_HASH.test(value.hash) || !isEditingApiVersion(value.expectedVersion)
+    || !isRecord(value.change) || value.change.action !== "create" || value.change.siteId !== deps.siteId
+    || typeof value.change.title !== "string" || typeof value.change.path !== "string" || typeof value.change.locale !== "string") return false;
+  return value.plan === undefined || isRecord(value.plan) && value.plan.operationId === value.operationId && value.plan.expectedVersion === value.expectedVersion;
+}
 function validEntry(deps, path, entry) {
   if (entryPath(deps, entry) !== path || typeof entry.hash !== "string" || !HEX_HASH.test(entry.hash)) return false;
   if (entry.pendingOperationId !== undefined && (typeof entry.pendingOperationId !== "string" || typeof entry.pendingHash !== "string")) return false;
@@ -197,6 +204,8 @@ async function loadState(deps, root) {
     try { valid = validEntry(deps, path, entry); } catch { valid = false; }
     if (!valid) throw fail(deps, "sync_state_invalid");
   }
+  if (state.pendingPageCreates !== undefined && (!isRecord(state.pendingPageCreates)
+    || Object.entries(state.pendingPageCreates).some(([path, value]) => !validPendingPageCreate(deps, path, value)))) throw fail(deps, "sync_state_invalid");
   return state;
 }
 const saveState = (deps, root, state) => writeText(deps, root, STATE_PATH, canonicalJson(state));
@@ -304,12 +313,19 @@ async function fetchRemote(deps) {
   const stylesValue = siteStylesFile(styles.draft);
   add(STYLES_PATH, { kind: "styles", version: styles.draft.version }, stylesValue);
   const scripts = parseSiteScripts(stylesValue.scripts ?? []);
-  const sources = await mapLimit(scripts, READ_CONCURRENCY, (script) => deps.siteScript("GET", script.sha256));
+  // JavaScript の本文は Site の owner だけが読める。読めない人の pull は、その .js を飛ばして警告し、ほかは続ける。
+  const forbidden = Symbol("forbidden");
+  const sources = await mapLimit(scripts, READ_CONCURRENCY, async (script) => {
+    try { return await deps.siteScript("GET", script.sha256); }
+    catch (error) { if (error instanceof deps.CliError && error.status === 403) return forbidden; throw error; }
+  });
+  const skipped = [];
   scripts.forEach((script, index) => {
     const source = sources[index];
+    const path = `${SCRIPTS_DIRECTORY}/${script.name}.js`;
+    if (source === forbidden) { skipped.push(path); return; }
     if (typeof source !== "string" || Buffer.byteLength(source) !== script.bytes
       || createHash("sha256").update(source).digest("hex") !== script.sha256) throw fail(deps, "invalid_response");
-    const path = `${SCRIPTS_DIRECTORY}/${script.name}.js`;
     resources.set(path, { path, value: source,
       entry: { kind: "script", name: script.name, sha256: script.sha256, bytes: script.bytes, hash: script.sha256 } });
   });
@@ -317,8 +333,9 @@ async function fetchRemote(deps) {
   const breakpoints = await optional(deps, () => deps.apiCall(() => client.readBreakpointSettings(timeout())));
   const publicPaths = [...new Set([...catalog.pages.map((page) => sitePath(page.path)), ...cmsPaths].filter(Boolean))].sort();
   const context = { formatVersion: 1, siteId, breakpointSettings: breakpoints ?? null, publicPaths,
-    pages: catalog.pages.map((page) => ({ pageId: page.pageId, locale: page.locale, path: sitePath(page.path) })) };
-  return { resources, context };
+    pages: catalog.pages.map((page) => ({ pageId: page.pageId, locale: page.locale, path: sitePath(page.path),
+      ...(typeof page.published === "boolean" ? { published: page.published } : {}) })) };
+  return { resources, context, skipped };
 }
 
 /* ---------- pull ---------- */
@@ -354,7 +371,8 @@ export async function runPull(directory, deps) {
       } else result.conflicts.push({ path, reason: "server_changed" });
     }
     for (const [path, known] of Object.entries(files)) {
-      if (remote.resources.has(path)) continue;
+      // 読めずに飛ばした .js は、サーバーから消えたのではないので手元に残す。
+      if (remote.resources.has(path) || remote.skipped.includes(path)) continue;
       const local = await readPath(deps, root, path, known);
       if (local.exists && local.hash !== known.hash) { result.conflicts.push({ path, reason: "deleted_on_server" }); continue; }
       if (local.exists) {
@@ -369,6 +387,8 @@ export async function runPull(directory, deps) {
   deps.emit({
     counts: { written: result.written.length, kept: result.kept.length, conflicts: result.conflicts.length, removed: result.removed.length, unchanged: result.unchanged.length },
     written: result.written, kept: result.kept, conflicts: result.conflicts, removed: result.removed,
+    ...(remote.skipped.length ? { warnings: remote.skipped.map((path) => ({ path, code: "script_forbidden",
+      message: "JavaScript の本文は Site の owner だけが読めるため、このファイルは取得しませんでした。" })) } : {}),
     ...(result.conflicts.length ? { hint: CONFLICT_HINT } : {})
   }, null, result.conflicts.length ? 1 : 0, "sync.pull");
 }
@@ -645,10 +665,10 @@ export async function runPush(directory, deps) {
   const changed = [];
   for (const item of items) {
     if (item.status === "missing") out.skipped.push({ path: item.path, reason: "deleted-locally", hint: "削除は Studio の GUI か page-change で行います" });
-    else if (item.status === "new" && item.identity.kind === "script") changed.push(item);
+    else if (item.status === "new" && (item.identity.kind === "script" || item.identity.kind === "page")) changed.push(item);
     else if (item.status === "new") {
       out.skipped.push({ path: item.path, reason: "new-file",
-        hint: item.identity.kind === "page" ? "新しいページは page-change で作成してから pull します" : item.identity.kind === "cms" ? "新しい CMS 項目は cms-create で作成してから pull します" : "このファイルは同期の対象ではありません" });
+        hint: item.identity.kind === "cms" ? "新しい CMS 項目は cms-create で作成してから pull します" : "このファイルは同期の対象ではありません" });
     } else if (item.status === "changed") changed.push(item);
   }
   const changedScripts = changed.filter((item) => item.identity.kind === "script");
@@ -659,9 +679,12 @@ export async function runPush(directory, deps) {
   const { results } = await validateFiles(deps, root, changed, { all: false, html: undefined });
   const checks = new Map(results.map((result) => [result.file, result]));
   const warnings = results.filter((result) => result.warnings.length).map(({ file, warnings: list }) => ({ file, warnings: list }));
+  const contextFile = await readLocal(deps, root, CONTEXT_PATH);
+  const imported = (item) => item.identity.kind === "page" && (contextFile.value?.pendingImportedPages ?? [])
+    .some((page) => page.pageId === item.identity.pageId && page.locale === item.identity.locale);
   const usesComponents = (item) => item.identity.kind === "page" && hasInstances(item.local.value?.body);
-  const sharedBeforePages = changed.some(usesComponents)
-    ? changed.find((item) => item.identity.kind === "styles" && item.local.value?.componentLibrary) : undefined;
+  const sharedBeforePages = changed.some((item) => usesComponents(item) || imported(item) || item.status === "new" && item.identity.kind === "page")
+    ? changed.find((item) => item.identity.kind === "styles") : undefined;
   const order = (item) => item === sharedBeforePages ? -1 : orderOf[item.identity.kind];
   const ready = [];
   for (const item of changed.sort((a, b) => order(a) - order(b) || a.path.localeCompare(b.path))) {
@@ -683,24 +706,72 @@ export async function runPush(directory, deps) {
     out.saved.push(item.path);
   };
   const { client, siteId } = deps;
+  // 新規サイトの import が提案した段だけを、pull 時の版と照合して保存する。
+  const pendingBreakpoints = contextFile.value?.pendingBreakpointSettings;
+  if (pendingBreakpoints && ready.length) {
+    const context = contextFile.value, current = await deps.apiCall(() => client.readBreakpointSettings(timeout()));
+    if (hashOf(current.settings) !== hashOf(pendingBreakpoints)) {
+      if (current.version !== context.breakpointSettings?.version) {
+        out.conflicts.push({ path: CONTEXT_PATH, reason: "breakpoint_version_conflict", hint: "表示幅設定を確認して pull し直してください" });
+      } else {
+        const result = await deps.apiCall(() => client.saveBreakpointSettings(current.version, pendingBreakpoints, timeout()));
+        if (result.status === "conflict") out.conflicts.push({ path: CONTEXT_PATH, reason: "breakpoint_version_conflict" });
+        else current.version = result.version;
+      }
+    }
+    if (out.conflicts.some(({ reason }) => reason === "breakpoint_version_conflict")) {
+      deps.emit({ counts: { saved: 0, conflicts: out.conflicts.length, invalid: out.invalid.length, skipped: ready.length },
+        ...out, skipped: [...out.skipped, ...ready.map(({ path }) => ({ path, reason: "breakpoints_not_saved" }))] }, null, 1, "sync.push");
+      return;
+    }
+    context.breakpointSettings = { settings: pendingBreakpoints, version: current.version };
+    delete context.pendingBreakpointSettings;
+    await writeText(deps, root, CONTEXT_PATH, canonicalJson(context));
+  }
   const stylesReady = ready.some((item) => item.identity.kind === "styles");
   const readyScripts = stylesReady ? ready.filter((item) => item.identity.kind === "script") : [];
   if (!stylesReady) for (const item of ready.filter((candidate) => candidate.identity.kind === "script"))
     out.skipped.push({ path: item.path, reason: "styles_not_saved", hint: "site/styles.json のエラーを直してから再実行してください" });
 
+  // ページ限定 script の対象 ID は作成後に確定する。共通 styles の保存より先にページを確保する。
+  const createdPages = new Map();
+  for (const item of ready.filter((entry) => entry.identity.kind === "page" && entry.status === "new")) {
+    try {
+      const created = await ensureNewPage(deps, root, state, item, out);
+      if (created) createdPages.set(item.path, created);
+    } catch (error) { out.invalid.push({ path: item.path, ...failureOf(deps, error) }); }
+  }
+  if (sharedBeforePages?.local.value?.scripts) {
+    const ids = new Map([...createdPages].map(([path, page]) => [classifyPath(deps, path).pageId, page.pageId]));
+    sharedBeforePages.local.value = { ...sharedBeforePages.local.value,
+      scripts: sharedBeforePages.local.value.scripts.map((script) => script.pages
+        ? { ...script, pages: script.pages.map((id) => ids.get(id) ?? id) } : script) };
+  }
   for (const item of ready) {
     const { entry, local, path } = item;
     try {
       if (item.identity.kind === "script") continue;
-      if (entry.kind === "page") {
-        if (sharedBeforePages && usesComponents(item) && !out.saved.includes(sharedBeforePages.path) && !out.unchanged.includes(sharedBeforePages.path)) {
+      if (item === sharedBeforePages && ready.some((entry) => entry.identity.kind === "page" && entry.status === "new" && !createdPages.has(entry.path))) {
+        out.skipped.push({ path, reason: "page_not_created", hint: "先に新しいページの作成結果を確認してください" });
+        continue;
+      }
+      if (item.identity.kind === "page") {
+        if (sharedBeforePages && (usesComponents(item) || imported(item) || item.status === "new") && !out.saved.includes(sharedBeforePages.path) && !out.unchanged.includes(sharedBeforePages.path)) {
           out.skipped.push({ path, reason: "component_library_not_saved", hint: "先に共通部品ライブラリの保存結果を確認してください" });
           continue;
         }
-        const document = parseEditingPageDocumentEnvelope(local.value);
-        const result = await deps.apiCall(() => client.save({ siteId, pageId: entry.pageId, locale: entry.locale }, entry.version, document, timeout()));
-        if (result.status === "conflict") conflict(item);
-        else await settle(item, { kind: "page", pageId: entry.pageId, locale: entry.locale, version: result.version, hash: hashOf(result.document) }, result.document);
+        if (item.status === "new") {
+          const created = createdPages.get(path);
+          if (created) await pushNewPage(deps, root, state, item, out, created);
+        } else {
+          const document = parseEditingPageDocumentEnvelope(local.value);
+          const result = await deps.apiCall(() => client.save({ siteId, pageId: entry.pageId, locale: entry.locale }, entry.version, document, timeout()));
+          if (result.status === "conflict") conflict(item);
+          else {
+            await settle(item, { kind: "page", pageId: entry.pageId, locale: entry.locale, version: result.version, hash: hashOf(result.document) }, result.document);
+            if (imported(item)) await clearImportedPage(deps, root, entry.pageId, entry.locale);
+          }
+        }
       } else if (entry.kind === "cms") {
         // A retry after a lost response must reuse the operation ID, or a save the server already applied is applied twice.
         const operationId = entry.pendingOperationId && entry.pendingHash === local.hash ? entry.pendingOperationId : randomUUID();
@@ -765,6 +836,118 @@ function reportStudioFailure(out, item, status, payload) {
   const reason = errorCode(payload);
   if (status === 409 && reason === "conflict") out.conflicts.push({ path: item.path, reason: "version_conflict", ...(typeof payload.part === "string" ? { part: payload.part } : {}) });
   else out.invalid.push({ path: item.path, reason, status, ...failureDetail(editingApiFailure(payload, status).details) });
+}
+
+async function clearImportedPage(deps, root, pageId, locale) {
+  const local = await readLocal(deps, root, CONTEXT_PATH);
+  if (!Array.isArray(local.value?.pendingImportedPages)) return;
+  local.value.pendingImportedPages = local.value.pendingImportedPages.filter((page) => page.pageId !== pageId || page.locale !== locale);
+  if (!local.value.pendingImportedPages.length) delete local.value.pendingImportedPages;
+  await writeText(deps, root, CONTEXT_PATH, canonicalJson(local.value));
+}
+
+async function ensureNewPage(deps, root, state, item, out) {
+  const { client, siteId } = deps, originalPath = item.path;
+  const document = parseEditingPageDocumentEnvelope(item.local.value);
+  const context = await readContext(deps, root);
+  const described = context.pages.find((page) => page.pageId === document.pageId && page.locale === document.locale);
+  const publicPath = typeof described?.path === "string" && described.path.startsWith("/") ? described.path
+    : ["home", "index"].includes(document.pageId.toLowerCase()) ? "/" : `/${document.pageId}`;
+  const change = { action: "create", siteId, locale: document.locale, title: document.title, path: publicPath };
+  const pendingCreates = state.pendingPageCreates ??= {};
+  let pending = pendingCreates[originalPath];
+  if (pending && pending.hash !== item.local.hash) {
+    out.conflicts.push({ path: originalPath, reason: "page_create_changed", hint: "作成要求の結果を確かめるため、ファイルを元の内容へ戻して push し直してください" });
+    return;
+  }
+  const catalog = await deps.apiCall(() => client.readPageCatalog(timeout()));
+  let created = catalog.pages.find((page) => page.locale === document.locale && page.pageId === document.pageId);
+  if (!created && pending) created = catalog.pages.find((page) => page.locale === document.locale && page.title === change.title && page.path === change.path);
+  if (created && !pending) {
+    out.conflicts.push({ path: originalPath, reason: "page_exists", pageId: created.pageId, locale: created.locale });
+    return;
+  }
+  if (!created) {
+    if (!pending || pending.expectedVersion !== catalog.version) {
+      pending = { operationId: randomUUID(), hash: item.local.hash, expectedVersion: catalog.version, change };
+      pendingCreates[originalPath] = pending;
+      await saveState(deps, root, state);
+    }
+    try {
+      if (!pending.plan) {
+        pending.plan = await deps.apiCall(() => client.preparePageChange(change, pending.expectedVersion, timeout(), pending.operationId));
+        await saveState(deps, root, state);
+      }
+      const applied = await deps.apiCall(() => client.applyPageChange(pending.plan, timeout()));
+      if (applied.status === "conflict") {
+        delete pendingCreates[originalPath];
+        if (!Object.keys(pendingCreates).length) delete state.pendingPageCreates;
+        await saveState(deps, root, state);
+        out.conflicts.push({ path: originalPath, reason: "version_conflict" });
+        return;
+      }
+      created = applied.page;
+    } catch (error) {
+      if (error instanceof deps.CliError && error.code === "version_conflict") {
+        delete pendingCreates[originalPath];
+        if (!Object.keys(pendingCreates).length) delete state.pendingPageCreates;
+        await saveState(deps, root, state);
+        out.conflicts.push({ path: originalPath, reason: "version_conflict" });
+        return;
+      }
+      throw error;
+    }
+  } else if (pending?.plan) {
+    // apply の成功応答だけを失った場合も、同じ operation ID の計画を再送して結果を確定する。
+    const applied = await deps.apiCall(() => client.applyPageChange(pending.plan, timeout()));
+    if (applied.status === "conflict") { out.conflicts.push({ path: originalPath, reason: "version_conflict" }); return; }
+    created = applied.page;
+  }
+  if (!created) throw fail(deps, "invalid_response");
+  return created;
+}
+
+async function pushNewPage(deps, root, state, item, out, created) {
+  const { client, siteId } = deps, originalPath = item.path;
+  const document = parseEditingPageDocumentEnvelope(item.local.value);
+  const pendingCreates = state.pendingPageCreates;
+  const pending = pendingCreates[originalPath];
+  const targetPath = pageFile(deps, created.locale, created.pageId);
+  if (targetPath !== originalPath && (state.files[targetPath] || (await readLocal(deps, root, targetPath)).exists)) {
+    out.invalid.push({ path: originalPath, reason: "created_page_path_exists", targetPath });
+    return;
+  }
+  const intended = created.pageId === document.pageId ? document : { ...document, pageId: created.pageId };
+  const snapshot = await deps.apiCall(() => client.read({ siteId, pageId: created.pageId, locale: created.locale }, timeout()));
+  let saved;
+  if (pending.initialVersion && hashOf({ ...snapshot.document, revision: 0 }) === hashOf({ ...intended, revision: 0 })) saved = { document: snapshot.document, version: snapshot.version };
+  else {
+    if (pending.initialVersion && pending.initialVersion !== snapshot.version) {
+      out.conflicts.push({ path: originalPath, reason: "version_conflict" }); return;
+    }
+    if (!pending.initialVersion) {
+      pending.initialVersion = snapshot.version;
+      await saveState(deps, root, state);
+    }
+    saved = await deps.apiCall(() => client.save({ siteId, pageId: created.pageId, locale: created.locale }, pending.initialVersion, intended, timeout()));
+    if (saved.status === "conflict") { out.conflicts.push({ path: originalPath, reason: "version_conflict" }); return; }
+  }
+  await writeText(deps, root, targetPath, canonicalJson(saved.document));
+  state.files[targetPath] = { kind: "page", pageId: created.pageId, locale: created.locale, version: saved.version, hash: hashOf(saved.document) };
+  if (targetPath !== originalPath) {
+    const contextFile = await readLocal(deps, root, CONTEXT_PATH);
+    if (isRecord(contextFile.value) && Array.isArray(contextFile.value.pages)) {
+      contextFile.value.pages = contextFile.value.pages.map((page) => page.pageId === document.pageId && page.locale === document.locale
+        ? { ...page, pageId: created.pageId } : page);
+      await writeText(deps, root, CONTEXT_PATH, canonicalJson(contextFile.value));
+    }
+    await rm(insidePath(root, originalPath), { force: true }); delete state.files[originalPath];
+  }
+  delete pendingCreates[originalPath];
+  if (!Object.keys(pendingCreates).length) delete state.pendingPageCreates;
+  await saveState(deps, root, state);
+  await clearImportedPage(deps, root, document.pageId, document.locale);
+  out.saved.push(targetPath);
 }
 
 async function pushPublic(deps, root, state, item, out, settle) {

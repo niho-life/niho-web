@@ -131,25 +131,44 @@ niho-edit --studio --origin https://studio.example --site site-id publish
 | `site/public.json` | `{ domain: { hostname, pathPrefix, noindex }, origins: { frameOrigins, resourceOrigins, scriptOrigins, connectOrigins }, forms?: { notifyEmails } }`（`pathPrefix` の省略は同一 host の保存済みパスを維持、`forms` は対応する Studio だけが返す） |
 | `site/styles.json` | `styles read` の `draft.styles`（共通の枠 `frame` と登録 JavaScript の metadata `scripts` を含む。[site-styles-contract.md](site-styles-contract.md)） |
 | `site/scripts/<name>.js` | `site/styles.json` の `scripts` が参照する UTF-8 JavaScript（owner のみ。1ファイル256 KiB） |
-| `.niho/state.json` | CLI だけが書く。各ファイルの種別・識別子・版・内容の hash・CMS 保存の操作 ID |
+| `.niho/state.json` | CLI だけが書く。各ファイルの種別・識別子・版・内容の hash・CMS 保存とページ作成の操作 ID |
 | `.niho/context.json` | `check` が使う読取専用の文脈（ブレークポイント設定、公開パス一覧） |
 
 ページ文書の `meta.withoutSiteFrame: true` を `pages/<locale>/<pageId>.json` に保存すると、そのページだけ公開時にサイト共通のヘッダー・フッターで包みません。`push` 後は通常のページ下書きとして公開できます。
 
 版と操作 ID は `.niho/state.json` にだけあり、編集するファイルには含めません。ページに紐づく CMS binding（`cmsBindings`）はファイルに含めません。変更は `apply --cms-bindings` で行います。一覧の `filter` は `{ fieldId, equals }` か、参照・複数選択の select 用の `{ fieldId, includes }` です。素材（画像）は `pull` せず、参照の ID だけを置きます。アップロードは `assets-upload` です。
 
-機械認証の grant は、`pull` に `pages.read`・`site.settings.read`・`cms.read`、`push` に `pages.edit`・`site.settings.write`・`cms.edit` が要ります。どれかが無いと `pull` は 403 で止まります。JavaScript の取得・登録も既存の owner が委任した `site.settings` grant と Site scope の内側で行い、Project の editor には403を返します。
+機械認証の grant は、`pull` に `pages.read`・`site.settings.read`・`cms.read`、`push` に `pages.edit`・`site.settings.write`・`cms.edit` が要ります。新しいページを作る `push` には `pages.publish` も要ります。どれかが無いと `pull` は 403 で止まります。JavaScript の取得・登録も既存の owner が委任した `site.settings` grant と Site scope の内側で行い、Project の editor には403を返します。
 
-- **pull**: dir が空、または同じ origin・site の state がある場合だけ進みます（`sync_dir_not_empty` / `sync_dir_other_site`）。ローカルが未変更ならサーバーの内容で更新し、ローカルだけが変更済みなら残します（`kept`）。両方が変わったファイルは触らず `conflicts` に報告し、終了コード 1 です。ローカルの変更を捨てるときは、そのファイルを消してから `pull` し直します。サーバーから消えた項目は、ローカルが未変更なら消し、変更済みなら報告だけです。
+- **pull**: dir が空、または同じ origin・site の state がある場合だけ進みます（`sync_dir_not_empty` / `sync_dir_other_site`）。ローカルが未変更ならサーバーの内容で更新し、ローカルだけが変更済みなら残します（`kept`）。両方が変わったファイルは触らず `conflicts` に報告し、終了コード 1 です。ローカルの変更を捨てるときは、そのファイルを消してから `pull` し直します。サーバーから消えた項目は、ローカルが未変更なら消し、変更済みなら報告だけです。JavaScript の本文は Site の owner だけが読めるため、読めない（403）`site/scripts/<name>.js` は取得せず `warnings`（`code: "script_forbidden"`）に出し、ほかのファイルは続けて取得します。手元にある同じ `.js` は消しません。
 - **check**: サーバーに問い合わせません。既定は変わったファイル、`--all` で全ファイルです。ページの形式・識別子・lint、SEO・リダイレクト・スタイルの形式、1ページ 200KB 超の警告を出します。ページは保存と同じ `parsePageDocument` を `site/styles.json` の共通スタイルと部品ライブラリ付きで通し、落ちたら `{ code: "invalid_document", path, reason, nodeId? }` のエラーを出します。サーバー固有の業務ブロック契約は保存時に検証します。`--html <out>` は共通部品を展開した本文を `<out>/<locale>/<pageId>.html` に参考描画し、公開 HTML の SEO 検査をかけます。業務ブロックは空の枠で描き、head・CMS・埋め込みは公開時に描きます。描けないページは `html_render_unavailable` の警告です。`unused-token` などサイト全体の lint は `--all` のときだけ出ます。errors があれば終了コード 1 です。
 - **push**: 変わったファイルだけを、ファイルごとに独立して版照合付きで下書きに保存します。1件が競合・失敗しても残りは続けます。ローカル検証（`check` と同じ）に失敗したファイルは送らず `invalid`（`reason: "check_failed"` と `errors`）です。保存が文書の検査で拒否したら（422 `validation_failed`）、`reason: "validation_failed"` と、`check` と同じ形の `errors`（`path`・`reason`・`nodeId`）を出します。結果は `saved`・`conflicts`・`invalid`・`skipped` で、競合か invalid があれば終了コード 1 です。公開はしません。
-  - 新しいページ/CMS ファイルと、ローカルで消したファイルは `skipped` です。ページは `page-change`、CMS 項目は `cms-create` で作ってから `pull` します。削除は GUI か `page-change` で行います。`site/scripts/<name>.js` は例外で、`site/styles.json` の `scripts` に同じ名前を登録した新規ファイルを送れます。
+  - 新しい `pages/<locale>/<pageId>.json` は、catalog の版照合付き `page-change` で作成してから本文を保存します。既存の pageId・言語・公開パスには上書きしません。作成の操作 ID と計画を state に先に記録し、通信失敗後の再 `push` でも同じ操作を再開します。新しい CMS ファイルと、ローカルで消したファイルは `skipped` です。CMS 項目は `cms-create` で作ってから `pull` します。削除は GUI か `page-change` で行います。`site/scripts/<name>.js` は例外で、`site/styles.json` の `scripts` に同じ名前を登録した新規ファイルを送れます。
   - CMS の保存は操作 ID を state に残してから送り、通信失敗後の再 `push` では同じ ID を使います。
   - SEO 設定と `origins` は版を共有します。`seo` を先に保存し、返った版を `origins` に引き継いでから `public` を保存します。`public` は変えた側（`domain` / `origins`）だけを送り、`partial_save` はそのまま報告します。
   - スタイルは、サーバーの現在の draft との差分を `styles edit` の edits にして送ります。使用中の値の削除は `referenced` として使用箇所を返します。名前の変更は推測しないので、`styles edit` の rename を使います。
   - JavaScript は JSON walker と分けて読み、path traversal・symlink・不正 UTF-8・上限超過を拒否します。変更した本文を先に不変 object として登録して返った SHA-256 と byte 数を `site/styles.json` に反映し、その後で styles の版を照合して保存します。競合時は公開も styles の切替も行いません。
 
-登録 JavaScript は `PageDocument` に置かず、編集キャンバスでは実行しません。JavaScript が無くても内容が見えて操作できるようにし、文書を書き換えず、安定した `data-*` / `id` を使い、`prefers-reduced-motion` を尊重してください。共有 origin は owner が自分で確認している間だけ使い、ほかの利用者を招く前に独自ドメインへ移します。この判断は将来の運用条件であり、現行公開を CLI が一律に禁止するものではありません。
+登録 JavaScript は `PageDocument` に置かず、編集キャンバスでは実行しません。JavaScript が無くても内容が見えて操作できるようにし、文書を書き換えず、安定した `data-*` / `id` を使い、`prefers-reduced-motion` を尊重してください。共有 origin（`/s/{slug}/`）と2種類のプレビューの専用 origin では、JavaScript が他の Site と同じ origin で動き、storage を共有し、フォーム送信の `Origin` 照合も Site の境界になりません。これは Studio の利用者が owner だけの間に限って許容します。owner 以外が使い始める前に、JavaScript を含む Site は独自ドメインを必須にし、共有 origin での公開を止めます。JavaScript の読込先・通信先（`scriptOrigins`・`connectOrigins`）は GUI では編集できず、`site/public.json` で編集します。
+
+## HTML 案の初回取り込み
+
+`import-html` は HTML・CSS・JavaScript で作った案を、`pull` 済みディレクトリの新しいページへ一度だけ変換します。入力ディレクトリ直下に HTML を置き、ローカルの stylesheet・画像・script はそのディレクトリ内へ置きます。複数の HTML はファイル名順に取り込みます。既存ページは上書きしません。新規サイトの未公開で未編集の初期ホームだけは `index.html` で置き換えられます。
+
+```sh
+niho-edit --studio --origin https://studio.example --site demo-site pull ./site
+niho-edit --studio --origin https://studio.example --site demo-site import-html ./html-plan --out ./site --locale ja
+niho-edit --studio --origin https://studio.example --site demo-site check ./site --all --html ./preview
+niho-edit --studio --origin https://studio.example --site demo-site push ./site
+```
+
+`<style>` とローカルの `<link rel="stylesheet">` を読み、カスケード・詳細度・`!important`・ショートハンドを解いて NodeStyle にします。`:root` の custom property は型を推定した token、`@keyframes` は共通 keyframes、`<script>` はページ限定の登録 JavaScript になります。ローカル画像と data URI は Studio の asset としてアップロードします。`html` / `body` の見た目は本文を包む根へ移し、元の `min-width` / `max-width` はノードの幅条件に反映します。新規サイトでは共通の表示幅段も `push` 時に版を照合して保存します。既存サイトの段は変更せず、必要なら `breakpoints-save` で調整します。
+
+ページ全体を取り込むため、共通ヘッダー・フッターはそのページでは表示しません。登録 script は module として動くため、元の実行順と変数の範囲を確認してください。
+
+結果は `pages/<locale>/<pageId>.json`、`site/styles.json`、必要な `site/scripts/*.js`、`.niho/context.json`、`import-report.json` です。`import-report.json` には読み替えたタグ、捨てた selector・media・URL、疑似要素、font、favicon、class に依存する script などを隠さず記録します。HTML/CSS を読めない、ローカル参照が無い、内容モデルに変換できない、文書契約や上限に違反する場合は、同期済みファイルを書き換えずに停止します。
+
+取り込み後は `check` と参考描画を確認し、375 / 768 / 1280px と各表示幅の境界前後、hover・checked・open・script の操作を元の案と比較します。差は `import-report.json` と照合してから `push` してください。以後は生成元の HTML ではなく Studio のページを正本として GUI と CLI で編集します。共通化する色 token・文字スタイルは既存の `normalize` で提案・適用します。
 
 ページJSONの静的リストは、`itemList.fields[].kind` に `text` / `image` / `link` に加えて `backgroundImage` / `backgroundColor` / `color` を指定できます。style列も `binding` には共通 `li` テンプレート内の要素IDを使います。背景画像の行値は `{ "asset": { "provider": "...", "id": "..." } }`、`"none"`、または共通指定を保つ `null` です。背景色・文字色の行値は通常のstyleで許可される色文字列、`{ "token": "共通色名" }`、または `null` です。`check` と `push` は、URLや任意CSSの背景画像、無効な色、存在しない色token、色以外のtoken参照を文書検証で拒否します。GUIと `niho-edit --studio` は同じページJSONを読み書きします。
 

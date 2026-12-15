@@ -76,3 +76,24 @@ export function copyId(original: string, used: Set<string>): string {
   do { id = `${original.slice(0, 65)}_copy${index++}`; } while (used.has(id));
   used.add(id); return id;
 }
+/**
+ * 木の when.node を付け替える（ノードを直接書き換える）。target が undefined を返した条件は外し、空になった style も外す。
+ * 擬似要素への when も同じ配列にあるので、これで全部になる。変わらないノードには書き込まない（編集の下書きを複製させない）。
+ */
+export function remapWhenTargets(nodes: readonly PageNode[], target: (id: string) => string | undefined): void {
+  for (const node of nodes) {
+    if (node.type === "text") continue;
+    const style = node.style, when = style?.when;
+    if (style && when) {
+      const next = when.flatMap((entry) => {
+        const id = target(entry.node);
+        return id === undefined ? [] : [id === entry.node ? entry : { ...entry, node: id }];
+      });
+      if (next.length !== when.length || next.some((entry, index) => entry !== when[index])) {
+        if (next.length) style.when = next; else delete style.when;
+        if (!Object.keys(style).length) delete node.style;
+      }
+    }
+    if (node.type === "element") remapWhenTargets(node.children, target);
+  }
+}

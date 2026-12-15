@@ -3,7 +3,7 @@ import { parseSiteStylesWithFrame } from "./site-frame.js";
 import { COMPONENT_LIMITS } from "./component-expand.js";
 import { parseTokens } from "./style-values.js";
 import type { ComponentLibrary, DesignToken, Keyframes, SiteFontFace, TextStyle } from "./types.js";
-import { parseAnimationNames, renameTokenVariables } from "./style-values.js";
+import { isStyleProperty, parseAnimationNames, renameTokenVariables } from "./style-values.js";
 import { parseSiteScripts, type SiteScript } from "./site-scripts.js";
 import { fail, identifier, keys, line, localeCode, record } from "./validation-utils.js";
 import { EDITOR_RELEASE_WARNING_CODES, type EditorReleaseWarning } from "./editor-types.js";
@@ -286,12 +286,12 @@ function renameStyleDefinitions(styles: SiteStyles, styleKind: EditingSiteStyleK
   renamed[to] = definitions[from]!;
   if (styleKind === "token") {
     // { token } と、値の中の var(--name) の両方を書き換える。
-    const rewrite = (value: unknown): unknown => {
-      if (typeof value === "string") return renameTokenVariables(value, from, to);
-      if (Array.isArray(value)) return value.map(rewrite);
+    const rewrite = (value: unknown, cssValue = false): unknown => {
+      if (typeof value === "string") return cssValue ? renameTokenVariables(value, from, to) : value;
+      if (Array.isArray(value)) return value.map((entry) => rewrite(entry, cssValue));
       if (!value || typeof value !== "object") return value;
       if (Object.keys(value).length === 1 && (value as { token?: unknown }).token === from) return { token: to };
-      return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, rewrite(entry)]));
+      return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, rewrite(entry, isStyleProperty(key) || key === "backgroundImage")]));
     };
     const tokens = Object.fromEntries(Object.entries(renamed as Record<string, DesignToken>).map(([name, token]) =>
       [name, typeof token.value === "string" ? { ...token, value: renameTokenVariables(token.value, from, to) } : token]));

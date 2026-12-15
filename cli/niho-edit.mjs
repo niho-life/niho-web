@@ -923,11 +923,16 @@ async function main() {
       ? "予約公開は無くなりました。項目は cms-publish <collectionId> <itemId> で公開します。"
       : "英語は、日本語の項目と一緒に cms-publish <collectionId> <itemId> で公開します。" });
   }
-  if (command !== "preview" && [values.widths, values.compare, values.out].some((value) => value !== undefined)) throw new CliError("invalid_arguments");
+  if ((command !== "preview" && values.widths !== undefined) || (command !== "preview" && values.compare !== undefined)
+    || (!["preview", "import-html"].includes(command) && values.out !== undefined)) throw new CliError("invalid_arguments");
   if (command !== "check" && values.html !== undefined) throw new CliError("invalid_arguments");
   if (["pull", "check", "push"].includes(command)) {
     assertCommandOptions(values, command === "check" ? ["all", "html"] : []);
     if (!values.studio || extra.length) throw new CliError("invalid_arguments");
+  }
+  if (command === "import-html") {
+    assertCommandOptions(values, ["out", "locale"]);
+    if (!values.studio || !pageId || extra.length || !values.out || !LOCALE.test(values.locale ?? "ja")) throw new CliError("invalid_arguments");
   }
   if (command !== "apply" && (values.ops !== undefined || values["cms-bindings"] !== undefined || values["dry-run"] !== undefined)) throw new CliError("invalid_arguments");
   if (command !== "normalize" && (values.checkpoint !== undefined || values.approve !== undefined)) throw new CliError("invalid_arguments");
@@ -958,7 +963,7 @@ async function main() {
     process.stdout.write(`${JSON.stringify({ id: edited.id ?? base.id ?? null, version: base.version, changes })}\n`); return;
   }
   const baseOrigin = origin(values.origin);
-  if (values.studio && !["discover", "read", "outline", "find", "get", "apply", "save", "release-plan", "release", "publish", "publish-preview", "history", "restore", "assets-resolve", "assets-list", "assets-upload", "assets-update", "pages-catalog", "page-change", "changes", "site-history", "rollback", "normalize", "lint", "styles", "site-seo-read", "site-seo-save", "site-redirects-read", "site-redirects-save", "site-public-read", "site-public-save", "site-forms-test", "page-embed-register", "pull", "check", "push"].includes(command)
+  if (values.studio && !["discover", "read", "outline", "find", "get", "apply", "save", "release-plan", "release", "publish", "publish-preview", "history", "restore", "assets-resolve", "assets-list", "assets-upload", "assets-update", "pages-catalog", "page-change", "changes", "site-history", "rollback", "normalize", "lint", "styles", "site-seo-read", "site-seo-save", "site-redirects-read", "site-redirects-save", "site-public-read", "site-public-save", "site-forms-test", "page-embed-register", "pull", "check", "push", "import-html"].includes(command)
     && !Object.hasOwn(LIVE_PREVIEW_COMMANDS, command)
     && !command?.startsWith("cms-") && !command?.startsWith("localization-")) throw new CliError("invalid_arguments");
   if (!IDENTIFIER.test(values.site ?? "")) throw new CliError("invalid_site");
@@ -993,6 +998,30 @@ async function main() {
   const client = createPageEditingApiClient({ origin: baseOrigin, siteId: values.site, credentials: "omit", headers, preferLegacyDiscovery: true });
   const studioOperation = createStudioOperation({ origin: baseOrigin, siteId: values.site, headers });
   const siteScript = createStudioSiteScript({ origin: baseOrigin, siteId: values.site, headers });
+
+  if (command === "import-html") {
+    const uploadAsset = async ({ bytes, mimeType, name }) => {
+      let response;
+      try {
+        response = await fetch(`${baseOrigin}/api/edit/v2/sites/${encodeURIComponent(values.site)}/operations/assets.upload`, {
+          method: "PUT", credentials: "omit", cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(120_000),
+          headers: { ...headers, "Content-Type": mimeType, "X-Asset-Name": encodeURIComponent(name) }, body: new Uint8Array(bytes)
+        });
+      } catch { throw new CliError("transport_error"); }
+      if (response.status >= 300 && response.status < 400) throw new CliError("redirect_response", response.status);
+      const payload = await readJson(response.body, 1024 * 1024);
+      if (!response.ok) throw studioFailure(payload, response.status, "upload_rejected");
+      let parsed;
+      try { parsed = parseAssetUploadResult(payload, values.site); }
+      catch { throw new CliError("invalid_upload_response", response.status); }
+      if (parsed.status !== "uploaded" || parsed.asset.bytes !== bytes.byteLength || parsed.asset.mimeType !== mimeType) throw new CliError("invalid_upload_response", response.status);
+      return parsed.asset;
+    };
+    const { runImportHtml, ImportFailure } = await import("./niho-edit-import-html.mjs");
+    try { await runImportHtml(pageId, values.out, { locale: values.locale ?? "ja" }, { ...syncDeps, uploadAsset }); }
+    catch (error) { if (error instanceof ImportFailure) throw new CliError(error.code, null, error.detail ? { reason: error.detail } : undefined); throw error; }
+    return;
+  }
 
   if (command === "pull" || command === "push") {
     const sync = await import("./niho-edit-sync.mjs");
