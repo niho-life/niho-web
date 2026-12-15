@@ -1,6 +1,6 @@
 # サイト共通スタイル契約
 
-サイト全体で共有する token と文字スタイルを、保存・描画・編集で同じ規則にする契約です。ページ JSON の schema と、既存ページの見た目は変更しません。
+サイト全体で共有する token・文字スタイル・構造化 keyframes を、保存・描画・編集で同じ規則にする契約です。ページ JSON の schema と、既存ページの見た目は変更しません。
 
 ## 状態と描画
 
@@ -15,7 +15,7 @@ type SiteStylesSnapshot = {
 
 ページは style version を保持しません。編集・検証はサイトの現在の `draft.styles`、HTMLを新しく生成するときは現在の `published.styles` を使います。Studio-native managed siteでは、既存HTMLを再生成する接続は#527で追加します。ページごとの `stylesVersion`、site publication epoch、migration/publication fenceは使いません。
 
-実効値は token と文字スタイルごとに `site → page` の順で重ね、同名はページ定義が丸ごと優先します。サイトの文字スタイルはサイトのtokenだけで検証します。`PageRenderer`、`renderPageToHtml`、`generatePageCss`、`resolvePageDocument` は同じ解決規則を使います。生成されるHTMLは、その生成時点のpublished style snapshotを反映します。
+実効値は token・文字スタイル・keyframes ごとに `site → page` の順で重ね、同名はページ定義が丸ごと優先します。サイトの文字スタイルとkeyframesはサイトのtokenだけで検証します。`PageRenderer`、`renderPageToHtml`、`generatePageCss`、`resolvePageDocument` は同じ解決規則を使います。生成されるHTMLは、その生成時点のpublished style snapshotを反映します。
 
 ## 共通操作
 
@@ -32,13 +32,16 @@ GUIのスタイルパネルと `niho-edit styles` は、どちらも次の `site
 ```ts
 type SiteStylesEdit =
   | { type: "set"; styleKind: "token" | "textStyle"; name: string; value: DesignToken | TextStyle }
-  | { type: "delete"; styleKind: "token" | "textStyle"; name: string }
-  | { type: "rename"; styleKind: "token" | "textStyle"; from: string; to: string };
+  | { type: "keyframes"; value: Record<string, KeyframeDefinition> }
+  | { type: "delete"; styleKind: "token" | "textStyle" | "keyframes"; name: string }
+  | { type: "rename"; styleKind: "token" | "textStyle" | "keyframes"; from: string; to: string };
 ```
 
-ホストはedit全体を一つのstorage transactionで処理します。Studio-native managed siteでは、draftまたは公開中のページが参照するtoken・文字スタイルのrename/deleteを拒否し、参照するページのusageを返します。token renameでは、サイト文字スタイル内のtoken参照を同じedit内で更新します。rename先の衝突、型不一致、未解決参照は書込み前に拒否します。
+ホストはedit全体を一つのstorage transactionで処理します。Studio-native managed siteでは、draftまたは公開中のページが参照するtoken・文字スタイルのrename/deleteを拒否し、参照するページのusageを返します。token renameでは、サイト文字スタイル・keyframes内のtoken参照を同じedit内で更新します。keyframes renameでは、現在のページ下書き、共通の枠、部品ライブラリの `animationName` と定義を同じtransactionで更新します。ページに改名前と同名のkeyframes定義があれば、その参照はページoverrideなので更新しません。改名先にページoverrideがあり意味が変わる場合はusageを返して拒否します。rename先の衝突、型不一致、未解決参照は書込み前に拒否します。
 
-tokenまたは文字スタイルをdeleteするとき、ホストは全参照を列挙します。参照が1件でもあれば何も書かず、`{ status: "referenced", usages }` を返します。usageはkind、安定ID、任意のlocale/pathを持ち、GUIとCLIは利用箇所を表示します。未参照の定義だけ削除できます。値更新と追加も、変更後のdraft全体を信頼境界で再検証してから保存します。
+token・文字スタイル・keyframesをdeleteするとき、ホストはページ、共通の枠、部品、関連する共通定義の全参照を列挙します。参照が1件でもあれば何も書かず、`{ status: "referenced", usages }` を返します。usageはkind、安定ID、任意のlocale/pathを持ち、GUIとCLIは利用箇所を表示します。未参照の定義だけ削除できます。値更新と追加も、変更後のdraft全体を信頼境界で再検証してから保存します。
+
+`keyframes` の形・上限・animation longhand・scope付きCSS名・reduced-motion / timelineの出力規則は [文書契約](document-contract.md#構造化-keyframes-と-animation-longhand) と同じです。サイトとページは各64定義まで、合成後は最大128定義です。
 
 CSS 値はページ文書と同じ二段検査を使います。`parseSiteStylesWithFrame` が URL・区切り文字・禁止関数・未定義 token・括弧・長さを軽量検査し、Studio Worker の `assertPersistableStyles` が tokens、textStyles、frame、componentLibrary を css-tree のプロパティ文法で再検査します。`site.styles.edit` の確定前とサイト公開の準備で必ず実行し、CLI の `check` / `push` も同じ関数を使います。値の型、`var(--token)` の書換え、背景レイヤー、shorthand 順は [文書契約](document-contract.md#トークンと-style) と同じです。
 
@@ -64,7 +67,11 @@ niho-edit --studio --origin https://studio.example --site sample publish
 
 CLI の `styles publish` は撤去しました（`styles_publish_removed`）。styles の draft は `publish`（サイトの公開）で出します。
 
+`pull` / `push` は `site/styles.json` の `keyframes` をほかの共通値と同じく保持します。JSON差分に操作履歴が無くても、削除1件と追加1件の定義内容が一意に一致するときはkeyframes renameとして復元し、参照更新を原子的に実行します。曖昧な一致や定義変更を伴う場合は一括置換として扱います。
+
 GUI用の `createEditingApiSiteSettingsFacade` はスタイル差分を同じ `site.styles.edit` へ変換します。別のGUI専用保存経路は作りません。409では入力を保持し、`referenced` では返された利用箇所を表示します。
+
+GUIのスタイル一覧はサイト共通・ページ所有それぞれのkeyframes名、offset、所有元を読み取り表示します。定義の直接編集は置かず、ノードの9個のanimation longhandをインスペクタの「その他の指定」で編集します。GUI保存はページ操作 `{ type: "keyframes", value }`、サイト保存は上記の一括置換editを使います。
 
 GUIでは表示ラベルと識別名を別に編集できます。識別名の変更は `rename` edit として送信します。ページ参照が残っている場合はusageを表示し、参照を解消してから変更します。下書きを保存した後、公開済み版との差があれば、`site.styles.publish` を提供するホストではスタイルパネルから公開できます。公開は `site.settings.write` と `pages.publish` の両方を要求し、draft・publishedの版を指定して一度でpointerを切り替えます。Studio-native ではスタイルパネルに公開ボタンを置かず、編集画面の右上の「公開」で出します。
 
@@ -95,7 +102,7 @@ lintは継続利用しますが、役割を保存データを変更しない軽�
 - `publish` はdraft/published versionを照合し、site-wide published pointerを原子的に切り替える。
 - 新たに描画・生成するページは現在のpublished stylesを共有し、過去の履歴snapshotを変更しない。既存Studio-native HTMLの再生成は#527で接続する。
 - site/project scopeを各層で検証し、別サイトの参照を書き換えない。
-- Studio-native managed siteのstyle snapshotはR2のimmutable object、版pointerとdigestはD1で保持する。版は、部分（`tokens`・`textStyles`・`fonts`・言語ごとの `frame:<locale>`）ごとの内容の SHA-256 への参照の一覧で、部分は `sites/{siteId}/site-styles/parts/{sha256}.json` に1回だけ保存する。保存1回で履歴に足すのは、新しく書いた部分と一覧の大きさだけ。styles 全体を1つの object にした旧形式の版も読める。snapshotは256 KiBまで、参照中の履歴はmanaged CMSと同じ100 MiB上限に従う。
+- Studio-native managed siteのstyle snapshotはR2のimmutable object、版pointerとdigestはD1で保持する。版は、部分（`tokens`・`textStyles`・`keyframes`・`fonts`・言語ごとの `frame:<locale>`）ごとの内容の SHA-256 への参照の一覧で、部分は `sites/{siteId}/site-styles/parts/{sha256}.json` に1回だけ保存する。保存1回で履歴に足すのは、新しく書いた部分と一覧の大きさだけ。styles 全体を1つの object にした旧形式の版も読める。snapshotは1 MiBまで、参照中の履歴はmanaged CMSと同じ100 MiB上限に従う。
 
 ## 共通の枠（`frame`）
 
@@ -108,7 +115,7 @@ type SiteFrame = { [locale: string]: { header: PageNode[]; footer: PageNode[]; o
 - header・footer・overlay の `body` は、ページの節点と同じ検証を通ります（コンポーネント・インスタンスは使えません）。枠の tokens・textStyles は、サイトの tokens の上に重ねて検証します。節点の ID は60文字までです。
 - `overlays` は最大8件です。`id` は枠内で重複できず、label は160文字までです。各 `triggerIds`・`closeIds` は1〜16個で、header・footer・overlay本文のどこかにある一意な HTML `id` を参照します。開く/閉じる属性は、そのIDを持つ要素に描画時に付けます。
 - 公開時、CMS の結び付けを解決した後の本文を、`withoutSiteFrame` がないページでは `layout` を持つ `div` の中の `main` に入れ、前に header、後に footer を並べます。overlay は枠の最後に `role="dialog"` で置きます。枠の節点の ID には接頭辞（`nwframe-h-`・`nwframe-f-`・`nwframe-o-`）が付きます。overlay があるページだけ、公開 `initializeSitePresentation` runtime と overlay CSS を読み込みます。開閉、Esc、focus trap、閉じた後のフォーカス復帰は既存 runtime が扱います。tokens・textStyles は枠の分を足し、同名ならページを優先します。枠のあるページの公開 HTML には、移行元の SitePresentation と同じ reset（`neutral-v1`。見出し・段落・一覧・図の余白、一覧の記号、リンクの色と下線、画像の最大幅、閉じた `details` の中身）をページの scope に出します。その言語の枠が無ければ、HTML は変わりません。
-- 編集は `site.styles.edit` の `{ type: "frame", locale, value }` で、その言語の枠を丸ごと置き換えます（`value: null` で外す）。枠全体の検証に失敗したときは422 `validation_failed` を返し、保存しません。`siteStylesEdits` は `frame` の差分も作ります。名前の変更・削除の使用中判定は、枠を対象にしません。
+- 編集は `site.styles.edit` の `{ type: "frame", locale, value }` で、その言語の枠を丸ごと置き換えます（`value: null` で外す）。枠全体の検証に失敗したときは422 `validation_failed` を返し、保存しません。`siteStylesEdits` は `frame` の差分も作ります。keyframesの改名は枠内の参照も更新し、使用中削除はlocale usageを返します。
 - 言語切替は、枠（またはページ）に `attrs.hrefLang` を持つ `a` を置きます（例: 日本語の枠に `{ href: "/en", hrefLang: "en", lang: "en" }` で「English」、英語の枠に `hrefLang: "ja"` で「日本語」）。公開時、`href` は表示中のページに対応する、その言語の公開ページの path になります。対応するページが無いページでは、その `a` と、中身がその `a` だけの包み（`nav` 等）を出しません。見た目は通常の節点と同じ style で決めます。そのほかのサイト内リンクの言語の合わせ方は [studio-managed-sites.md](studio-managed-sites.md) の「公開配信」にあります。
 - GUI のスタイル・サイト設定は `frame` を表示も変更もせず、保存しても消しません。枠は `niho-edit styles` か `site/styles.json` で直します。
 - 保存できる大きさは、`frame` を含めて 1 MiB までです。

@@ -24,7 +24,7 @@ function parseFrameLocale(input: unknown, locale: string, site: SiteStyles, path
     // ページの節点と同じ検証を通す。サイトの値は継承として解決し、枠へは書き戻さない。
     const document = parsePageDocument({ schemaVersion: 1, siteId: "frame", pageId: `frame-${name}`, locale, revision: 1, title: "Frame",
       tokens, ...(textStyles ? { textStyles } : {}), body: value }, managedBlockContracts, { allowStandaloneButtons: true,
-      siteStyles: { ...(site.tokens ? { tokens: site.tokens } : {}), ...(site.textStyles ? { textStyles: site.textStyles } : {}) } });
+      siteStyles: { ...(site.tokens ? { tokens: site.tokens } : {}), ...(site.textStyles ? { textStyles: site.textStyles } : {}), ...(site.keyframes ? { keyframes: site.keyframes } : {}) } });
     const visit = (nodes: readonly PageNode[]) => nodes.forEach((node) => {
       if (node.type === "text") return;
       if (node.id.length > SITE_FRAME_LIMITS.nodeIdLength) fail(at, "frame node ID is too long");

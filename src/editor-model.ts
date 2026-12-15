@@ -6,8 +6,8 @@ import { type EditorBlockRegistry, type EditorLock, type EditorPage, type Editor
 import { findPathConflict, validatePagePath } from "./pages.js";
 import { indexedNodes, indexedNodesById, nodeAt, siblingsAt, walkNodes, type NodePath } from "./node-tree.js";
 import { normalizeNodeFragment } from "./editor-fragment.js";
-import type { Appear, AssetReference, BlockContract, ComponentLibrary, ComponentNode, DesignToken, ElementNode, HiddenRange, IconName, InstanceNode, ItemList, NodeStyle, PageDocument, RichTextStylePart, PageMeta, PageNode, PublicPropValue, StateName, StateProperty, StyleDeclarations, StyleProperty, StyleValue, TextStyle } from "./types.js";
-import { parseStyle, parseTextStyles, parseTokens, richTextStyleParts, richTextStyleTags, stateNames, textStyleProperties } from "./style-values.js";
+import type { Appear, AssetReference, BlockContract, ComponentLibrary, ComponentNode, DesignToken, ElementNode, HiddenRange, IconName, InstanceNode, ItemList, Keyframes, NodeStyle, PageDocument, RichTextStylePart, PageMeta, PageNode, PublicPropValue, StateName, StateProperty, StyleDeclarations, StyleProperty, StyleValue, TextStyle } from "./types.js";
+import { KEYFRAME_LIMITS, parseKeyframes, parseStyle, parseTextStyles, parseTokens, richTextStyleParts, richTextStyleTags, stateNames, textStyleProperties } from "./style-values.js";
 import { assertMotionStylePatch, sameMotionValue, type MotionStylePatch } from "./builder.js";
 import { fail, identifier, isSafeHttpsOrigin, isSafePublicUrl, keys, line, record } from "./validation-utils.js";
 import { normalizeEmbedSource } from "./embeds.js";
@@ -72,6 +72,8 @@ export type EditorOperation =
   | { type: "tokenReplace"; from: string; to: string }
   /** 作成・更新。undefined は削除で、利用ノードへ宣言をコピーしてから参照を外す。 */
   | { type: "textStyle"; name: string; style: TextStyle | undefined }
+  /** ページ所有の構造化 keyframes を一括置換する。空なら外す。 */
+  | { type: "keyframes"; value: Keyframes }
   | { type: "nodeTextStyle"; path: NodePath; name: string | undefined; detach?: boolean }
   /** 状態スタイル。undefined は削除。also の状態にも同じ値を書く（ホバーとフォーカスをそろえる）。 */
   | { type: "state"; path: NodePath; state: StateName; values: Partial<Record<StateProperty, StyleValue | undefined>>; also?: readonly StateName[] }
@@ -227,12 +229,14 @@ function canonicalizeEditedDocument(document: PageDocument, original: PageDocume
   const body = normalizeNodes(document.body, "$.body");
   const normalizedTokens = document.tokens === original.tokens ? document.tokens : parseTokens(document.tokens, "$.tokens");
   const normalizedStyles = document.textStyles === original.textStyles ? document.textStyles : document.textStyles === undefined ? undefined : parseTextStyles(document.textStyles, normalizedTokens, "$.textStyles");
+  const normalizedKeyframes = document.keyframes === original.keyframes ? document.keyframes
+    : document.keyframes === undefined ? undefined : parseKeyframes(document.keyframes, normalizedTokens, "$.keyframes", KEYFRAME_LIMITS.definitions * 2);
   const meta = document.meta === original.meta ? document.meta : document.meta === undefined ? undefined : parsePageMeta(document.meta);
   return {
     schemaVersion: document.schemaVersion, siteId: document.siteId, pageId: document.pageId, locale: document.locale,
     revision: document.revision, title: document.title,
     ...(meta && Object.keys(meta).length ? { meta } : {}), tokens: normalizedTokens,
-    ...(normalizedStyles ? { textStyles: normalizedStyles } : {}), body,
+    ...(normalizedStyles ? { textStyles: normalizedStyles } : {}), ...(normalizedKeyframes ? { keyframes: normalizedKeyframes } : {}), body,
   };
 }
 function fieldValue(node: PageNode, field: string): unknown {
@@ -595,6 +599,8 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
       delete styles[operation.name];
       if (!Object.keys(styles).length) delete draft.textStyles;
     }
+  } else if (operation.type === "keyframes") {
+    if (Object.keys(operation.value).length) draft.keyframes = cloneEditorValue(operation.value); else delete draft.keyframes;
   } else {
     const node = nodeAt(draft, operation.path);
     if (operation.type === "text") {
@@ -850,7 +856,8 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
   assertLocks(validateDocument ? resolvePageStylesForEditor(document, siteStyles) : document, candidate, allLocks);
   if (groupMayChangeLayout && (operation.type === "wrap" || operation.type === "unwrap") && operation.allowLayoutChange !== true) throw new BoxGroupLayoutChange();
   const ownership = operation.type === "restore" ? operation.document : operation.type === "token" && operation.token ? { ...document, tokens: { ...document.tokens, [operation.name]: operation.token } }
-    : operation.type === "textStyle" && operation.style ? { ...document, textStyles: { ...document.textStyles, [operation.name]: operation.style } } : { ...document };
+    : operation.type === "textStyle" && operation.style ? { ...document, textStyles: { ...document.textStyles, [operation.name]: operation.style } }
+      : operation.type === "keyframes" ? { ...document, keyframes: operation.value } : { ...document };
   if (operation.type === "token" && !operation.token) { ownership.tokens = { ...ownership.tokens }; delete ownership.tokens[operation.name]; }
   if (operation.type === "tokenReplace") { ownership.tokens = { ...ownership.tokens }; delete ownership.tokens[operation.from]; }
   if (operation.type === "textStyle" && !operation.style && ownership.textStyles) { ownership.textStyles = { ...ownership.textStyles }; delete ownership.textStyles[operation.name]; }

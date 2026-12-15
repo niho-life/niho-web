@@ -3,7 +3,7 @@ import { BOX_GROUP_ID_PREFIX, BOX_GROUP_NODE_LIMIT, boxGroupId, editDocumentById
 import { diffDocuments, type DocumentChange } from "./history.js";
 import { iconCatalog, isIconName } from "./icons.js";
 import { MOTION_BASE_PROPERTIES } from "./builder.js";
-import { appearEffects, easings, isStyleProperty, motionStateProperties, parseTokens, richTextStyleParts, stateNames, stateProperties, stylePropertyNames, textStyleProperties } from "./style-values.js";
+import { appearEffects, easings, isStyleProperty, KEYFRAME_LIMITS, motionStateProperties, parseTokens, richTextStyleParts, stateNames, stateProperties, stylePropertyNames, textStyleProperties } from "./style-values.js";
 import { DocumentValidationError, fail, identifier, keys, parseAssetReference, record, string } from "./validation-utils.js";
 import type { EditingActor, EditingPageSnapshot, EditingPageTarget, JsonSchema, PageEditingValidationContext } from "./editing-api.js";
 import type { PageDocument, PageNode } from "./types.js";
@@ -167,6 +167,7 @@ const applyInputSchema = (nameField: { name?: JsonSchema }, cmsBindings = false)
       operation("token", { name: id, token: obj({ type: valuesOf(tokenKinds), value: either(text, number) }, { label: text }) }),
       operation("tokenReplace", { from: id, to: id }),
       operation("textStyle", { name: id, style: obj({ base: textStyles }, { label: text, responsive: responsive(textStyles) }) }),
+      operation("keyframes", { value: { type: "object", additionalProperties: { type: "object", additionalProperties: true } } }),
       nodeOperation("nodeTextStyle", {}, { name: id, detach: bool }),
       nodeOperation("state", { state: valuesOf(stateNames), values: styleMap(stateProperties, nullable(styleValue)) }, { also: list(valuesOf(stateNames), 0, 3) }),
       nodeOperation("appear", {}, { value: appear }), nodeOperation("motionPreset", {}, { style: motion, previous: motion }),
@@ -286,6 +287,25 @@ const checkTextStyle: Check = (value, path) => {
     label: string, responsive: array((entry, at) => shape(entry, at, { minWidth: width, declarations: checkDeclarations }), 0, 12)
   });
 };
+const checkKeyframes: Check = (value, path) => {
+  const source = record(value, path);
+  if (Object.keys(source).length > KEYFRAME_LIMITS.definitions) fail(path, "too many keyframes");
+  for (const [name, raw] of Object.entries(source)) {
+    identifier(name, path);
+    const at = `${path}.${name}`;
+    shape(raw, at, { frames: array((frame, frameAt) => shape(frame, frameAt, {
+      at: array((offset, offsetAt) => { if (typeof offset !== "number" || !Number.isFinite(offset) || offset < 0 || offset > 100) fail(offsetAt, "keyframe offset out of range"); }, 1, KEYFRAME_LIMITS.offsets),
+      declarations: (input, declarationsAt) => {
+        const values = record(input, declarationsAt);
+        if (Object.keys(values).length > KEYFRAME_LIMITS.declarationsPerFrame) fail(declarationsAt, "too many keyframe declarations");
+        for (const [property, entry] of Object.entries(values)) {
+          if (property === "backgroundImage") continue;
+          checkStyleProperty(property, declarationsAt); checkStyleValue(entry, `${declarationsAt}.${property}`);
+        }
+      }
+    }), 1, KEYFRAME_LIMITS.frames) });
+  }
+};
 const checkImage: Check = (value, path) => shape(value, path, Object.hasOwn(record(value, path), "asset") ? { asset: parseAssetReference, alt: string } : { src: string, alt: string });
 const checkSource = (image: boolean): Check => (value, path) => {
   if (Object.hasOwn(record(value, path), "asset")) shape(value, path, { asset: parseAssetReference });
@@ -374,6 +394,7 @@ export function parsePageOperation(value: unknown, path: string): EditorOperatio
     case "token": check({ name: identifier, token: (token, at) => parseTokens({ [String(source.name)]: token }, at) }); break;
     case "tokenReplace": check({ from: identifier, to: identifier }); break;
     case "textStyle": check({ name: identifier, style: checkTextStyle }); break;
+    case "keyframes": check({ value: checkKeyframes }); break;
     case "nodeTextStyle": target({}, { name: identifier, detach: boolean }); break;
     case "state": target({ state: oneOf(stateNames), values: declarations(oneOf(stateProperties), true) }, { also: array(oneOf(stateNames), 0, 3) }); break;
     case "appear": target({}, { value: checkAppear }); break;

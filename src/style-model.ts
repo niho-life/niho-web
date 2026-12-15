@@ -3,6 +3,7 @@ import { inheritedStyle, walkNodes, type InheritedStyle, type NodePath } from ".
 import type { EditorBreakpoint, EditorBreakpointName, EditorBreakpointSettings } from "./editor-types.js";
 import { detachRemovedSiteStyles, resolvePageStyles, type SiteStyles } from "./site-styles.js";
 import type { ComponentLibrary, ComponentNode, ElementNode, HiddenRange, InstanceNode, NodeStyle, PageDocument, RichTextStylePart, StateName, StyleDeclarations, StyleProperty, StyleValue, TextStyleProperty } from "./types.js";
+import { parseAnimationNames } from "./style-values.js";
 import { fail } from "./validation-utils.js";
 
 /** 編集 UI の段の計算・使用状況・表示用の整形。React を使わない純粋関数。 */
@@ -242,7 +243,7 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 export function affectedBySiteStyles(document: PageDocument, before: SiteStyles, after: SiteStyles, library?: ComponentLibrary): boolean {
   if (!library && instancesOf(document.body).length) fail("$.body", "component instance requires a component library");
   const detached = detachRemovedSiteStyles(document, before, after);
-  if (!same(detached.body, document.body) || !same(detached.textStyles, document.textStyles)) return true;
+  if (!same(detached.body, document.body) || !same(detached.textStyles, document.textStyles) || !same(detached.keyframes, document.keyframes)) return true;
   const resolve = (page: PageDocument, styles: SiteStyles) => { const resolved = resolvePageStyles(page, styles); return library ? expandDocument(resolved, library).document : resolved; };
   const previous = resolve(document, before), next = resolve(detached, after);
   for (const name of new Set([...Object.keys(previous.tokens), ...Object.keys(next.tokens)])) {
@@ -253,6 +254,15 @@ export function affectedBySiteStyles(document: PageDocument, before: SiteStyles,
   }
   for (const name of new Set([...Object.keys(previous.textStyles ?? {}), ...Object.keys(next.textStyles ?? {})])) {
     if (!same(previous.textStyles?.[name], next.textStyles?.[name]) && textStyleUsage(previous, name).length) return true;
+  }
+  const usesAnimation = (value: unknown, name: string): boolean => {
+    if (Array.isArray(value)) return value.some((entry) => usesAnimation(entry, name));
+    if (!value || typeof value !== "object") return false;
+    return Object.entries(value).some(([key, entry]) => key === "animationName" && typeof entry === "string"
+      ? parseAnimationNames(entry, "$.animationName").includes(name) : usesAnimation(entry, name));
+  };
+  for (const name of new Set([...Object.keys(previous.keyframes ?? {}), ...Object.keys(next.keyframes ?? {})])) {
+    if (!same(previous.keyframes?.[name], next.keyframes?.[name]) && usesAnimation(previous.body, name)) return true;
   }
   return false;
 }

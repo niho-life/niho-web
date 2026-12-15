@@ -103,6 +103,21 @@ test("pages.apply converts and detaches a static list through one narrow stable-
   assert.equal(detached.document.body[0].children.length, 1);
 });
 
+test("pages.apply saves structured keyframes before animation longhand references in the same batch", async () => {
+  const { client, call } = host();
+  const pulse = { frames: [{ at: [0, 50], declarations: { opacity: 0 } }, { at: [100], declarations: { opacity: 1 } }] };
+  const applied = await client.applyOperations(target, operation([
+    { type: "keyframes", value: { pulse } },
+    { type: "style", nodeId: "hero", breakpoint: "base", property: "animationName", value: "pulse" },
+    { type: "style", nodeId: "hero", breakpoint: "base", property: "animationDuration", value: "1s" }
+  ]));
+  assert.deepEqual(applied.document.keyframes, { pulse });
+  assert.equal(applied.document.body[0].style.base.animationName, "pulse");
+  assert.equal(applied.document.body[0].style.base.animationDuration, "1s");
+  const invalid = await call(operation([{ type: "style", nodeId: "hero", breakpoint: "base", property: "animationName", value: "missing" }], { baseVersion: applied.version }));
+  assert.equal(invalid.status, 422); assert.match((await invalid.json()).reason, /unknown animation name/u);
+});
+
 test("pages.apply rejects stale dependency CAS, bad batches and unauthorized actor fields without partial writes", async () => {
   const { storage, call, client } = host({ locks: [{ nodeId: "heading", fields: ["children"], reason: "Locked text" }] });
   for (const version of Object.keys(dependencies)) {

@@ -46,7 +46,7 @@ const MAX_RESPONSE_BYTES = EDITING_LOCALIZATION_RESULT_BYTES;
 const WIRE_ERROR_CODE = /^[a-z][a-z0-9_]{0,63}$/u;
 /** 公開できない理由（problems）の1件で読むキー。 */
 const PROBLEM_KEYS = ["message", "locale", "collectionId", "itemId", "fieldId", "path"] as const;
-const DOCUMENT_KEYS = ["schemaVersion", "siteId", "pageId", "locale", "revision", "title", "meta", "tokens", "textStyles", "body"] as const;
+const DOCUMENT_KEYS = ["schemaVersion", "siteId", "pageId", "locale", "revision", "title", "meta", "tokens", "textStyles", "keyframes", "body"] as const;
 
 export type EditingApiClientOptions = {
   /** HTTPS API origin. HTTP is allowed only for loopback development hosts. */
@@ -176,11 +176,11 @@ export function createEditingApiHistoryAdapter(client: Pick<EditingApiClient, "l
 export function createEditingApiSiteSettingsFacade(
   client: Pick<EditingApiClient, "readSiteStyles" | "editSiteStyles" | "publishSiteStyles">,
   siteId: string,
-  metadata: Omit<SiteSettings, "tokens" | "textStyles">,
+  metadata: Omit<SiteSettings, "tokens" | "textStyles" | "keyframes">,
 ): Pick<EditorAdapter, "readSiteSettings" | "saveSiteSettings" | "publishSiteStyles" | "siteSettingsMetadataEditable"> {
   const stableMetadata = parseSiteSettings(metadata);
   const withoutStyles = (settings: SiteSettings): SiteSettings => {
-    const copy = { ...settings }; delete copy.tokens; delete copy.textStyles; return copy;
+    const copy = { ...settings }; delete copy.tokens; delete copy.textStyles; delete copy.keyframes; return copy;
   };
   return {
     siteSettingsMetadataEditable: false,
@@ -270,7 +270,8 @@ export function parseEditingPageDocumentEnvelope(value: unknown): PageDocument {
   try {
     if (value.schemaVersion !== 1 || value.revision === undefined || !Number.isSafeInteger(value.revision) || Number(value.revision) < 1 || typeof value.title !== "string"
       || !plainRecord(value.tokens) || !Array.isArray(value.body)
-      || value.meta !== undefined && !plainRecord(value.meta) || value.textStyles !== undefined && !plainRecord(value.textStyles)) throw new Error("envelope");
+      || value.meta !== undefined && !plainRecord(value.meta) || value.textStyles !== undefined && !plainRecord(value.textStyles)
+      || value.keyframes !== undefined && !plainRecord(value.keyframes)) throw new Error("envelope");
     return {
       ...value,
       siteId: identifier(value.siteId, "$.siteId"),

@@ -3,7 +3,7 @@ import type {
   BlockContract, BlockContracts, BlockSlot, ComponentLibrary, ComponentPropField, DesignToken, ElementAttributes, ElementInteraction, ElementNode, ElementTag, NodeStyle, PageDocument, PageImage, PageMeta, PageNode, PropRule, PublicPropValue, TextStyle
 } from "./types.js";
 import { COMPONENT_LIMITS, expandDocument, instancesOf } from "./component-expand.js";
-import { isStyleProperty, parseStyle, parseTextStyles, parseTokens, richTextStyleTags } from "./style-values.js";
+import { isStyleProperty, parseAnimationNames, parseKeyframes, parseStyle, parseTextStyles, parseTokens, richTextStyleTags } from "./style-values.js";
 import { DocumentValidationError, fail, identifier, isSafePublicLink, isSafePublicUrl, keys, line, localeCode, parseAssetReference, publicImageSrcSet, publicImageUrl, record, string } from "./validation-utils.js";
 import { isIconName } from "./icons.js";
 import { parseEmbedDescriptor } from "./embeds.js";
@@ -451,14 +451,36 @@ export type PageParseOptions = {
   siteStyles?: SiteStyles;
   /** 共通枠の開閉操作だけで使う。送信ボタンや通常ページの form 契約は緩めない。 */
   allowStandaloneButtons?: boolean;
+  /** @internal 部品ライブラリ単体の構造検査。サイト keyframes と組み合わせた保存境界で改めて参照を検査する。 */
+  allowUndefinedAnimationNames?: boolean;
 };
+function validateAnimationReferences(nodes: readonly PageNode[], definitions: Readonly<Record<string, unknown>>, path: string): void {
+  const declarations = (values: NodeStyle["base"], at: string) => {
+    if (values?.animationName === undefined) return;
+    for (const name of parseAnimationNames(values.animationName, `${at}.animationName`)) if (name !== "none" && !Object.hasOwn(definitions, name)) fail(`${at}.animationName`, "unknown animation name");
+  };
+  const style = (value: NodeStyle | undefined, at: string): void => {
+    if (!value) return;
+    declarations(value.base, `${at}.base`);
+    value.responsive?.forEach((entry, index) => declarations(entry.declarations, `${at}.responsive[${index}].declarations`));
+    for (const [state, values] of Object.entries(value.states ?? {})) declarations(values, `${at}.states.${state}`);
+    for (const [part, nested] of Object.entries(value.richText ?? {})) style(nested, `${at}.richText.${part}`);
+  };
+  nodes.forEach((node, index) => {
+    if (node.type === "text") return;
+    const at = `${path}[${index}]`;
+    style(node.style, `${at}.style`);
+    if (node.type === "component") for (const [slot, nested] of Object.entries(node.slots ?? {})) style(nested, `${at}.slots.${slot}`);
+    if (node.type === "element") validateAnimationReferences(node.children, definitions, `${at}.children`);
+  });
+}
 /**
  * 外部 JSON を検証し、未知フィールドを捨てずに拒否して新しい文書を返す。
  * インスタンスは展開せずに返すが、展開後の文書も検証し、その失敗は $.resolved 以下の位置で返す。
  */
 function parsePageDocumentInternal(input: unknown, blocks: BlockContracts, options: PageParseOptions, copy: boolean): PageDocument {
   const source = record(input, "$"), library = options.components;
-  keys(source, ["schemaVersion", "siteId", "pageId", "locale", "revision", "title", "meta", "tokens", "textStyles", "body"], "$");
+  keys(source, ["schemaVersion", "siteId", "pageId", "locale", "revision", "title", "meta", "tokens", "textStyles", "keyframes", "body"], "$");
   if (source.schemaVersion !== 1) fail("$.schemaVersion", "unsupported schema version");
   const siteId = identifier(source.siteId, "$.siteId"), pageId = identifier(source.pageId, "$.pageId");
   if (library && library.siteId !== siteId) fail("$.siteId", "component library belongs to another site");
@@ -470,7 +492,8 @@ function parsePageDocumentInternal(input: unknown, blocks: BlockContracts, optio
   const tokens = parseTokens(source.tokens, "$.tokens");
   const effectiveTokens = { ...parseSiteStyles(options.siteStyles ?? {}).tokens, ...tokens };
   const textStyles = source.textStyles === undefined ? undefined : parseTextStyles(source.textStyles, effectiveTokens, "$.textStyles");
-  const effective = mergeSiteStyles({ tokens, ...(textStyles ? { textStyles } : {}) }, options.siteStyles);
+  const keyframes = source.keyframes === undefined ? undefined : parseKeyframes(source.keyframes, effectiveTokens, "$.keyframes");
+  const effective = mergeSiteStyles({ tokens, ...(textStyles ? { textStyles } : {}), ...(keyframes ? { keyframes } : {}) }, options.siteStyles);
   const context: NodeContext = {
     blocks, copy, ...(options.allowStandaloneButtons ? { allowStandaloneButtons: true } : {}), ...effective,
     instanceTokens: library ? { ...library.tokens, ...effective.tokens } : effective.tokens, components: library && componentShapes(library),
@@ -478,15 +501,17 @@ function parsePageDocumentInternal(input: unknown, blocks: BlockContracts, optio
   };
   const parsedBody = parseNodes(source.body, "$.body", context);
   const document: PageDocument = copy
-    ? { schemaVersion: 1, siteId, pageId, locale, revision: source.revision, title, ...(Object.keys(meta).length ? { meta } : {}), tokens, ...(textStyles ? { textStyles } : {}), body: parsedBody }
-    : { ...source, meta, tokens, ...(textStyles ? { textStyles } : {}), body: parsedBody } as PageDocument;
+    ? { schemaVersion: 1, siteId, pageId, locale, revision: source.revision, title, ...(Object.keys(meta).length ? { meta } : {}), tokens, ...(textStyles ? { textStyles } : {}), ...(keyframes ? { keyframes } : {}), body: parsedBody }
+    : { ...source, meta, tokens, ...(textStyles ? { textStyles } : {}), ...(keyframes ? { keyframes } : {}), body: parsedBody } as PageDocument;
+  if (!options.allowUndefinedAnimationNames) validateAnimationReferences(document.body, effective.keyframes ?? {}, "$.body");
   validateFormReferences(context);
   if (context.usage.itemLists) projectItemLists(document);
   if (library && instancesOf(document.body).length) {
     try {
       const expanded = expandDocument(resolvePageStyles(document, options.siteStyles), library).document;
-      if (copy) parsePageDocument(expanded, blocks, options.siteStyles ? { siteStyles: options.siteStyles } : {});
-      else validatePageDocument(expanded, blocks, options.siteStyles ? { siteStyles: options.siteStyles } : {});
+      const expandedOptions = { ...(options.siteStyles ? { siteStyles: options.siteStyles } : {}), ...(options.allowUndefinedAnimationNames ? { allowUndefinedAnimationNames: true } : {}) };
+      if (copy) parsePageDocument(expanded, blocks, expandedOptions);
+      else validatePageDocument(expanded, blocks, expandedOptions);
     } catch (error) {
       if (error instanceof DocumentValidationError) throw new DocumentValidationError(`$.resolved${error.path.slice(1)}`, error.reason);
       throw error;

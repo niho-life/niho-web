@@ -473,7 +473,8 @@ export function useSiteSettings(adapter: EditorAdapter, siteId: string, blocks: 
   function renameStyle(kind: EditingSiteStyleKind, from: string, to: string): string | undefined {
     if (!loaded || !editable || status !== "ready" || busy) return "サイト設定を読み込んでから編集してください。";
     try {
-      const original = parseSiteStyles(loaded.settings), definitions = kind === "token" ? original.tokens ?? {} : original.textStyles ?? {};
+      const original = parseSiteStyles(loaded.settings), definitions = kind === "token" ? original.tokens ?? {}
+        : kind === "textStyle" ? original.textStyles ?? {} : original.keyframes ?? {};
       if (Object.hasOwn(definitions, to)) throw new TypeError("rename target existed in the saved styles");
       const next = renameSiteStyle(styles, kind, from, to);
       const pending = [...styleRenames], priorIndex = pending.findIndex((item) => item.styleKind === kind && item.to === from);

@@ -70,7 +70,7 @@ function checkedInput(input) {
   const components = input.components === undefined ? undefined : parseComponentLibrary(input.components, blocks);
   let siteStyles;
   if (input.siteStyles !== undefined) {
-    shape(input.siteStyles, [], ["tokens", "textStyles"]);
+    shape(input.siteStyles, [], ["tokens", "textStyles", "keyframes"]);
     siteStyles = parseSiteStyles(input.siteStyles);
   }
   let breakpointSettings;
@@ -151,7 +151,7 @@ export async function runNormalizationCli(action, options, { client, scope, inpu
     if (!same(plan, value.plan)) fail("normalization_plan_mismatch", 409);
     if (plan.targets.some((target) => target.siteId !== scope.siteId || !isEditingApiVersion(target.version))) fail("normalization_target_version_required", 400);
     const revision = input.siteStylesRevision;
-    const hasStyles = Object.keys(input.siteStyles?.tokens ?? {}).length || Object.keys(input.siteStyles?.textStyles ?? {}).length;
+    const hasStyles = Object.keys(input.siteStyles?.tokens ?? {}).length || Object.keys(input.siteStyles?.textStyles ?? {}).length || Object.keys(input.siteStyles?.keyframes ?? {}).length;
     if (revision?.stage === "published" || !revision && hasStyles) fail("normalization_draft_styles_required", 400);
     return { input, plan };
   }

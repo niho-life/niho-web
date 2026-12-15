@@ -11,6 +11,9 @@ export type AssetReference = { provider: string; id: string };
 export type BackgroundImageValue = { asset: AssetReference };
 export type BackgroundImageLayer = BackgroundImageValue | string;
 export type StyleDeclarations = Partial<Record<StyleProperty, StyleValue>> & { backgroundImage?: BackgroundImageValue | "none" | BackgroundImageLayer[] };
+/** 実行コードや任意 CSS ではなく、検証済み宣言と進行位置だけを持つ animation 定義。 */
+export type KeyframeDefinition = { frames: { at: number[]; declarations: StyleDeclarations }[] };
+export type Keyframes = Record<string, KeyframeDefinition>;
 /** 文字スタイルで共通化できる見た目。色はカラーの token で共通化する。 */
 export type TextStyleProperty = "fontFamily" | "fontSize" | "fontWeight" | "lineHeight" | "letterSpacing" | "wordSpacing" | "fontVariantEastAsian" | "fontStyle" | "textDecorationLine";
 export type TextStyleDeclarations = Partial<Record<TextStyleProperty, StyleValue>>;
@@ -182,6 +185,7 @@ export type PageDocument = {
   meta?: PageMeta;
   tokens: Record<string, DesignToken>;
   textStyles?: Record<string, TextStyle>;
+  keyframes?: Keyframes;
   body: PageNode[];
 };
 

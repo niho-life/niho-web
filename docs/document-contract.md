@@ -8,7 +8,7 @@
 
 ## 文書の識別と互換性
 
-必須項目は `schemaVersion: 1`、`siteId`、`pageId`、`locale`、`revision`、`title`、`tokens`、`body` です。サイト・ページ・ノード・ブロックの ID は英字で始まる英数字・`_`・`-` で最大 80 文字、locale は `ja` / `ja-JP` 等、revision は 1 以上の safe integer とします。title は空白以外を含む 300 文字以内です。任意項目 `meta` にページの公開メタ情報（説明文・OG画像・favicon・noindex・構造化データの ID）を持てます。値の規則と描画側の使い方は [ページ管理・公開情報の契約](page-contract.md) を正とします。`meta` は本文と同じ revision に属し、内容を変えたら revision を増やします。任意項目 `textStyles`（文字スタイル）は下の「文字スタイル」の節を正とします。
+必須項目は `schemaVersion: 1`、`siteId`、`pageId`、`locale`、`revision`、`title`、`tokens`、`body` です。サイト・ページ・ノード・ブロックの ID は英字で始まる英数字・`_`・`-` で最大 80 文字、locale は `ja` / `ja-JP` 等、revision は 1 以上の safe integer とします。title は空白以外を含む 300 文字以内です。任意項目 `meta` にページの公開メタ情報（説明文・OG画像・favicon・noindex・構造化データの ID）を持てます。値の規則と描画側の使い方は [ページ管理・公開情報の契約](page-contract.md) を正とします。`meta` は本文と同じ revision に属し、内容を変えたら revision を増やします。任意項目 `textStyles`（文字スタイル）と `keyframes`（構造化 animation 定義）は下の各節を正とします。
 
 文書契約の非互換変更は `schemaVersion` を上げ、移行処理を明示してから導入します。未知版の暗黙変換は行いません。既存の鎌倉サイトの文書を直接受け入れる形式ではありません。移行時には現行の HTML / CSS を新しい許可リストに対応付ける adapter と視覚確認が必要です。
 
@@ -135,6 +135,14 @@ node の `style` は `base` と `responsive` の宣言を持ちます。base を
 
 element と component の `style.textStyle` には存在する textStyles のキーだけを指定できます。CSS は token 変数 → box-sizing → 文字スタイル → ノード個別の順に出力します。文字スタイルは使われているものだけ、利用ノードの selector をカンマで束ねて base → `@media` 昇順で出力し、未使用のスタイルは出力しません。selector はノード規則と同じ形（公開出力は `[data-nw-key] .<class>.<class>`、キャンバスは `[data-nw-key] [data-nw-owner][data-nw-node]`）で詳細度が等しいため、後に出るノード個別の指定が全幅で文字スタイルより優先します。HTML の出力（data 属性）は変わりません。
 
+## 構造化 keyframes と animation longhand
+
+ページは任意の `keyframes` を `Record<名前, { frames: { at: number[], declarations: StyleDeclarations }[] }>` として持てます。名前は token と同じ規則で、ページ内は最大64定義、1定義は最大64 frame、1 frame は最大16 offset・64宣言、全定義の宣言は合計512までです。`at` は有限な0〜100で、同じ frame 内の重複を拒否します。宣言は通常の style と同じ閉じたプロパティ・値・token検査を使い、animation の入れ子は拒否します。サイト共通とページを合成するときは同名のページ定義が丸ごと優先します。
+
+ノードの `base` / `responsive` / `states` では `animationName`、`animationDuration`、`animationTimingFunction`、`animationDelay`、`animationIterationCount`、`animationDirection`、`animationFillMode`、`animationTimeline`、`animationRange` だけを animation longhand として保存できます。animation shorthand、任意のCSS、未定義の `animationName` は拒否します。値は最大8件のカンマ区切りで、時間は絶対値60秒以内、反復回数は1000以内（または `infinite`）、timeline は `auto` / `none` / `view()`、range は標準の閉じた scroll range 名と0〜100%だけです。
+
+公開名は論理名をそのまま出さず `nw-<文書scope>-<名前>` に書き換えます。ノードの animation 宣言と使用中の keyframes だけを `@media (prefers-reduced-motion:no-preference)` 内へ出し、`animationTimeline` が `auto` / `none` 以外のノードはさらに `@supports (animation-timeline: view())` 内へ入れます。編集キャンバスの motion が paused のときは宣言・keyframesを出さず、scope全体へ `animation:none!important; transition:none!important` を適用します。既存の `appear` は固定効果・固定名のまま同じ reduced-motion 規則に従います。
+
 ## 演出（状態・変形・遷移・登場・幅別の表示）
 
 公開 HTML は JS なしで内容と操作がすべて見える・使える状態で返し、初期表示で内容を隠しません。動きはすべて `@media (prefers-reduced-motion:no-preference)` の中だけ、hover は `@media (hover:hover)` の中だけに出力します。
@@ -165,7 +173,7 @@ CMS の本文（`target: "rich-text"` の結び付け）を入れる要素は、
 } }, "children": [] }
 ```
 
-- 種類は `p` `h2` `h3` `h4` `ul` `ol` `li` `a` `strong` `blockquote` `figure` `figcaption` `img` `nav`（目次）です。各種類は通常の style と同じ `base` / `responsive` の形で、値の文法と token 検査を共通にします。プロパティの許可リストは標準 CSS 全体へ広げる前の一覧を保ちます。`states` / `appear` / `hidden` / `textStyle` は受け付けません。背景画像（`backgroundImage`、素材の参照になる）と背景画像フィルター（`backgroundFilter`、本文の要素では文字や画像にも掛かってしまう）も受け付けません。
+- 種類は `p` `h2` `h3` `h4` `ul` `ol` `li` `a` `strong` `blockquote` `figure` `figcaption` `img` `nav`（目次）です。各種類は通常の style と同じ `base` / `responsive` の形で、値の文法と token 検査を共通にします。プロパティの許可リストは標準 CSS 全体へ広げる前の一覧を保ちます。`states` / `appear` / `hidden` / `textStyle` と animation longhand は受け付けません。背景画像（`backgroundImage`、素材の参照になる）と背景画像フィルター（`backgroundFilter`、本文の要素では文字や画像にも掛かってしまう）も受け付けません。
 - `responsive` の幅は、エディタの段・段の使用数・未使用の段の検出に含めます。本文の要素だけが使う幅は、正規化で隣の段へ自動でまとめません。
 - CSS は要素の規則の直後に、`<要素の selector>>:where(p){…}` の形で出します。`p` `h2`〜`h4` `ul` `ol` `blockquote` `figure` `nav` は直下、`li` は直下のリストの項目（`>:where(ul,ol)>:where(li)`、目次の一覧は含めない）、`a` `strong` `img` `figcaption` は中のすべてです。
 - `:where` で詳細度を足さないため、本文の要素自身の指定（CMS の本文の style 属性から作る要素の style）が同じ詳細度で後に出て勝ちます。公開ページの reset と本文の既定の組み方には勝ちます。
@@ -197,7 +205,7 @@ renderer は同期の React ツリーを返します。データ取得は呼び�
 
 保存契約・エディター・多言語と公開 snapshot・ホストの実装手順を含む全体の正は [サイト共通スタイルの契約](site-styles-contract.md) です。この節は文書と描画側の規則です。
 
-ページ JSON の `schemaVersion` と必須フィールドは変更しません。描画用の `SiteSettings` に任意の `tokens` / `textStyles` を含められますが、ホストは版付き `site.styles.*` のdraft/published状態として管理し、ページにはページ所有の定義だけを保持します。ページにstyle版は保存しません。設定を渡さない既存ホストの検証・描画は従来どおりです。
+ページ JSON の `schemaVersion` と必須フィールドは変更しません。描画用の `SiteSettings` に任意の `tokens` / `textStyles` / `keyframes` を含められますが、ホストは版付き `site.styles.*` のdraft/published状態として管理し、ページにはページ所有の定義だけを保持します。ページにstyle版は保存しません。設定を渡さない既存ホストの検証・描画は従来どおりです。
 
 ```ts
 const settings = parseSiteSettings(siteSettingsJson);

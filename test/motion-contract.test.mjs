@@ -112,6 +112,53 @@ test("old documents keep their exact output and editor canvas options stay inter
   assert.equal(canvasCss(document, { forceState: { nodeId: "heading", state: "hover" } }), "");
 });
 
+test("structured keyframes validate bounded definitions and emit scoped longhands only when motion is allowed", () => {
+  const input = doc(), scope = pageScopeKey(input);
+  input.keyframes = { pulse: { frames: [
+    { at: [0, 50], declarations: { opacity: 0, translate: "0 8px" } },
+    { at: [100], declarations: { opacity: 1, translate: "0 0" } }
+  ] } };
+  input.body[0].style = { base: { animationName: "pulse", animationDuration: "1s", animationTimingFunction: "ease-in-out",
+    animationDelay: "100ms", animationIterationCount: "2", animationDirection: "alternate", animationFillMode: "both",
+    animationTimeline: "view()", animationRange: "entry 0% entry 60%" } };
+  const parsed = parsePageDocument(input);
+  assert.doesNotThrow(() => assertPersistableStyles(parsed));
+  const css = generatePageCss(input), selector = publicNodeSelector(input, "hero"), scoped = `nw-${scope}-pulse`;
+  assert.ok(css.includes(`@media (prefers-reduced-motion:no-preference){@supports (animation-timeline: view()){${selector}{animation-delay:100ms;animation-direction:alternate;animation-duration:1s;animation-fill-mode:both;animation-iteration-count:2;animation-name:${scoped};animation-range:entry 0% entry 60%;animation-timeline:view();animation-timing-function:ease-in-out;}}}`), css);
+  assert.ok(css.includes(`@media (prefers-reduced-motion:no-preference){@keyframes ${scoped}{0%,50%{opacity:0;translate:0 8px;}100%{opacity:1;translate:0 0;}}}`), css);
+  assert.equal(css.split(`@keyframes ${scoped}`).length - 1, 1);
+  assert.equal(canvasCss(parsed, { motion: "paused" }), `[data-nw-key="${scope}"],[data-nw-key="${scope}"] *{animation:none!important;transition:none!important}`);
+
+  const missing = structuredClone(input); missing.body[0].style.base.animationName = "unknown"; reject(missing);
+  const injected = structuredClone(input); injected.body[0].style.base.animationDuration = "1s;color:red"; reject(injected);
+  const tooMany = structuredClone(input); tooMany.keyframes = Object.fromEntries(Array.from({ length: 65 }, (_, index) => [`motion${index}`, input.keyframes.pulse])); reject(tooMany);
+  const tooManyFrames = structuredClone(input); tooManyFrames.keyframes.pulse.frames = Array.from({ length: 65 }, (_, at) => ({ at: [at], declarations: { opacity: 0 } })); reject(tooManyFrames);
+  const tooManyDeclarations = structuredClone(input); tooManyDeclarations.keyframes = Object.fromEntries(Array.from({ length: 9 }, (_, definition) => [`motion${definition}`, {
+    frames: Array.from({ length: 57 }, (_, at) => ({ at: [at], declarations: { opacity: 0 } }))
+  }]));
+  tooManyDeclarations.body[0].style.base.animationName = "motion0"; reject(tooManyDeclarations);
+});
+
+test("page keyframes override site definitions and component animations use the same validated definitions", () => {
+  const definition = (opacity) => ({ frames: [{ at: [0], declarations: { opacity } }, { at: [100], declarations: { opacity: 1 } }] });
+  const input = doc(); input.keyframes = { pulse: definition(0.25) }; input.body[0].style = { base: { animationName: "pulse", animationDuration: "500ms" } };
+  const css = generatePageCss(input, {}, undefined, { keyframes: { pulse: definition(0) } });
+  assert.ok(css.includes("0%{opacity:0.25;}"), css); assert.ok(!css.includes("0%{opacity:0;}"), css);
+  const sharedOnly = structuredClone(input); delete sharedOnly.keyframes;
+  assert.doesNotThrow(() => parsePageDocument(sharedOnly, {}, { siteStyles: { keyframes: { pulse: definition(0) } } }));
+
+  const componentLibrary = parseComponentLibrary({ schemaVersion: 1, siteId: input.siteId, revision: 1, tokens: {}, components: [{
+    id: "animated", name: "Animated", kind: "part", version: 1,
+    root: { type: "element", id: "root", tag: "div", style: { base: { animationName: "pulse", animationDuration: "1s" } }, children: [] }
+  }] });
+  assert.doesNotThrow(() => assertPersistableStyles({ siteStyles: { keyframes: { pulse: definition(0) } }, componentLibrary }));
+  assert.throws(() => assertPersistableStyles({ siteStyles: {}, componentLibrary }), /unknown animation name/u);
+  const page = doc(); page.body.push({ type: "instance", id: "animated-instance", component: "animated" });
+  const parsed = parsePageDocument(page, {}, { components: componentLibrary, siteStyles: { keyframes: { pulse: definition(0) } } });
+  const expanded = resolvePageDocument(parsed, componentLibrary, {}, { keyframes: { pulse: definition(0) } }).document;
+  assert.match(generatePageCss(expanded), /animation-name:nw-[A-Za-z0-9-]+-pulse/u);
+});
+
 test("block slots reject state, appear, hidden and text style keys while instances accept them", () => {
   const blocks = { Cards: { props: {}, slots: { cta: { label: "ボタン", style: ["color", "backgroundColor"] } } } };
   const block = (slots) => { const input = doc(); input.body.push({ type: "component", id: "cards", block: "Cards", props: {}, slots }); return input; };
