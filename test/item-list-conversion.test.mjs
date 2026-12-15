@@ -122,3 +122,46 @@ test("conversion is one narrow stable-ID change with exact API undo and normal l
   assert.deepEqual(projectItemLists(redone).document.body[0].children.length, 2);
   assert.throws(() => editDocumentById(before, { type: "itemListConversion", nodeId: "cards", enabled: true }, {}, [{ nodeId: "title-b", fields: ["children"], reason: "CMS" }]), /データ連動値.*CMS/u);
 });
+
+const hover = (node) => ({ node, state: "hover", declarations: { color: "#cc3300" } });
+const linkedRow = (suffix, target = `link-${suffix}`) => ({
+  type: "element", id: `row-${suffix}`, tag: "li", style: { base: { padding: 12 } }, children: [
+    { type: "element", id: `title-${suffix}`, tag: "h2", style: { when: [hover(`row-${suffix}`), hover(target)] }, children: [{ type: "text", text: `見出し${suffix}` }] },
+    { type: "element", id: `link-${suffix}`, tag: "a", attrs: { href: `/card/${suffix}` }, style: { when: [hover("intro")] }, children: [{ type: "text", text: "詳しく見る" }] }
+  ]
+});
+const linkedList = (second = linkedRow("b")) => shell([
+  { type: "element", id: "intro", tag: "p", children: [{ type: "text", text: "一覧" }] },
+  { type: "element", id: "cards", tag: "ul", children: [linkedRow("a"), second] }
+]);
+
+test("行ごとに同じ行の中を指す when は、テンプレートの同じ位置の要素へそろえて変換する", () => {
+  const converted = editDocumentById(linkedList(), { type: "itemListConversion", nodeId: "cards", enabled: true });
+  const [title, link] = converted.body[1].children[0].children;
+  assert.deepEqual(title.style.when.map(({ node }) => node), ["row-a", "link-a"]);
+  assert.deepEqual(link.style.when.map(({ node }) => node), ["intro"]);
+  const rows = projectItemLists(parsePageDocument(converted)).document.body[1].children;
+  assert.equal(rows.length, 2);
+  for (const row of rows) {
+    assert.deepEqual(row.children[0].style.when.map(({ node }) => node), [row.id, row.children[1].id]);
+    assert.deepEqual(row.children[1].style.when.map(({ node }) => node), ["intro"]);
+  }
+});
+
+test("別の行の要素を指す when はそろえられないので、理由を示して変換を止める", () => {
+  const conversion = { type: "itemListConversion", nodeId: "cards", enabled: true };
+  assert.throws(() => editDocumentById(linkedList(linkedRow("b", "link-a")), conversion), /2行目の見た目の条件.*1行目の要素/u);
+  const first = linkedList(); first.body[1].children[0].children[0].style.when[1].node = "link-b";
+  assert.throws(() => editDocumentById(first, conversion), /1行目の見た目の条件.*2行目の要素/u);
+});
+
+test("単独のカードを変換すると、カード自身を指す when を新しいカードの ID へ付け替える", () => {
+  const source = { type: "element", id: "rental-card", tag: "article", style: { when: [{ node: "rental-card", attr: { name: "data-active" }, declarations: { color: "#cc3300" } }] }, children: [
+    { type: "element", id: "rental-title", tag: "h3", style: { when: [hover("rental-card")] }, children: [{ type: "text", text: "一軒家" }] }
+  ] };
+  const result = convertItemListNode(source, true), card = result.children[0].children[0];
+  assert.notEqual(card.id, "rental-card");
+  assert.deepEqual([card.style.when[0].node, card.children[0].style.when[0].node], [card.id, card.id]);
+  const projected = projectItemLists(shell([result])).document.body[0].children[0].children[0];
+  assert.deepEqual([projected.style.when[0].node, projected.children[0].style.when[0].node], [projected.id, projected.id]);
+});
