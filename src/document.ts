@@ -354,7 +354,7 @@ export function parseNode(raw: unknown, at: string, context: NodeContext, depth 
   // 本文の要素の見た目は、CMS の本文を入れられる要素（rich-text の結び付け先と同じ要素）だけが持てる。
   if (style.style?.richText && !(node.type === "element" && typeof node.tag === "string" && richTextStyleTags.includes(node.tag))) fail(`${at}.style.richText`, "rich text styles require a div, section or article element");
   const constrainedParent = parent === "ul" || parent === "ol" ? ["li"] : parent === "dl" ? ["dt", "dd"] : parent === "picture" ? ["source", "img"] : parent === "select" ? ["option"]
-    : parent === "table" ? ["caption", "colgroup", "thead", "tbody", "tfoot", "tr"] : parent === "colgroup" ? ["col"]
+    : parent === "table" ? ["caption", "colgroup", "thead", "tbody", "tfoot"] : parent === "colgroup" ? ["col"]
     : ["thead", "tbody", "tfoot"].includes(parent ?? "") ? ["tr"] : parent === "tr" ? ["th", "td"]
     : parent === "svg" || parent === "g" ? [...svgGraphicTags] : undefined;
   if (node.type === "instance") {
@@ -386,7 +386,7 @@ export function parseNode(raw: unknown, at: string, context: NodeContext, depth 
   if (node.formCompletionPageId !== undefined && tag !== "form") fail(`${at}.formCompletionPageId`, "only form can have a completion page");
   const formCompletion = node.formCompletionPageId === undefined ? {} : { formCompletionPageId: identifier(node.formCompletionPageId, `${at}.formCompletionPageId`) };
   if (inline && !phrasing.has(tag) || constrainedParent && !constrainedParent.includes(tag) || insideLink && interactive.has(tag)) fail(at, "invalid HTML content nesting");
-  if (["caption", "colgroup", "thead", "tbody", "tfoot"].includes(tag) && parent !== "table" || tag === "col" && parent !== "colgroup" || tag === "tr" && !["table", "thead", "tbody", "tfoot"].includes(parent ?? "") || ["th", "td"].includes(tag) && parent !== "tr") fail(at, "invalid table content nesting");
+  if (["caption", "colgroup", "thead", "tbody", "tfoot"].includes(tag) && parent !== "table" || tag === "col" && parent !== "colgroup" || tag === "tr" && !["thead", "tbody", "tfoot"].includes(parent ?? "") || ["th", "td"].includes(tag) && parent !== "tr") fail(at, "invalid table content nesting");
   if (tag !== "svg" && svgTags.has(tag) && parent !== "svg" && parent !== "g") fail(at, "SVG graphics require an svg parent");
   if (tag === "form" && insideForm) fail(at, "forms cannot be nested");
   const buttonAttrs = node.attrs && typeof node.attrs === "object" && !Array.isArray(node.attrs) ? node.attrs as Record<string, unknown> : undefined;
@@ -439,7 +439,7 @@ export function parseNode(raw: unknown, at: string, context: NodeContext, depth 
   if (tag === "img" && !attrs.attrs) fail(at, "img requires attributes");
   if (tag === "video" && !attrs.attrs) fail(at, "video requires attributes");
   if (node.icon !== undefined && (attrs.attrs?.role !== "img" || typeof attrs.attrs["aria-label"] !== "string" || !attrs.attrs["aria-label"].trim() || attrs.attrs["aria-hidden"] === "true")) fail(at, "icon requires role img and aria-label");
-  const children = parseNodes(node.children, `${at}.children`, context, depth + 1, tag, insideLink || interactive.has(tag) && tag !== "details", inline || phrasingParents.has(tag), insideForm || tag === "form", carouselInput ? "carousel" : interaction.interaction?.type ?? ancestorInteraction);
+  const children = parseNodes(node.children, `${at}.children`, context, depth + 1, tag, insideLink || interactive.has(tag) && tag !== "details", tag !== "svg" && (inline || phrasingParents.has(tag)), insideForm || tag === "form", carouselInput ? "carousel" : interaction.interaction?.type ?? ancestorInteraction);
   if (carouselInput) {
     const path = `${at}.interaction.binding`, nodes = new Map<string, ElementNode>();
     const collect = (input: readonly PageNode[]) => {
@@ -502,8 +502,7 @@ export function parseNode(raw: unknown, at: string, context: NodeContext, depth 
   if (tag === "table") {
     const childTags = children.flatMap((child) => child.type === "element" ? [child.tag] : child.type === "instance" ? [context.components!.get(child.component)!.tag] : []);
     if (childTags.filter((childTag) => childTag === "caption").length > 1 || childTags.filter((childTag) => childTag === "thead").length > 1 || childTags.filter((childTag) => childTag === "tfoot").length > 1) fail(`${at}.children`, "table sections must be unique");
-    if (childTags.includes("tr") && childTags.includes("tbody")) fail(`${at}.children`, "table cannot mix direct rows and tbody sections");
-    const rank = (childTag: ElementTag): number => childTag === "caption" ? 0 : childTag === "colgroup" ? 1 : childTag === "thead" ? 2 : childTag === "tbody" || childTag === "tr" ? 3 : 4;
+    const rank = (childTag: ElementTag): number => childTag === "caption" ? 0 : childTag === "colgroup" ? 1 : childTag === "thead" ? 2 : childTag === "tbody" ? 3 : 4;
     if (childTags.some((childTag, index) => index > 0 && rank(childTag) < rank(childTags[index - 1]!))) fail(`${at}.children`, "table children are out of order");
     const headerIds = new Set<string>(), headerReferences: { value: string; path: string }[] = [];
     const collectTableCells = (nodes: readonly PageNode[], path: string): void => nodes.forEach((child, index) => {

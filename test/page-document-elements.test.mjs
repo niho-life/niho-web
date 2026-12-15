@@ -78,6 +78,22 @@ test("table content models and attributes reject malformed structures", () => {
   reject(invalidSpan, /span|integer/u);
 });
 
+test("inline SVG uses its own content model and tables require explicit sections", () => {
+  for (const tag of ["p", "span", "a", "button"]) {
+    const attrs = tag === "a" ? { href: "/" } : tag === "button" ? { type: "button" } : undefined;
+    const input = document([element("outer", tag, attrs, [
+      element("icon", "svg", { viewBox: "0 0 10 10" }, [
+        element("group", "g", undefined, [element("square", "rect", { width: 10, height: 10 })])
+      ])
+    ])]);
+    assert.deepEqual(parsePageDocument(input).body, input.body);
+    assert.match(renderToString(createElement(PageRenderer, { document: input })), /<svg[^>]*><g[^>]*><rect/u);
+  }
+  reject(document([element("table", "table", undefined, [
+    element("row", "tr", undefined, [element("cell", "td", undefined, [text("x")])])
+  ])]), /nesting/u);
+});
+
 test("limited SVG rejects executable/resource elements and unsafe geometry or paint", () => {
   const invalid = [
     () => { const value = svg(); value.children[0].children.push(element("use", "use", { href: "#shape" })); return value; },

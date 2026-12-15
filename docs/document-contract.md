@@ -37,7 +37,7 @@ element / component / instance の `id` は文書全体で一意です。element
 
 ### 表
 
-`table` / `caption` / `colgroup` / `col` / `thead` / `tbody` / `tfoot` / `tr` / `th` / `td` を許可します。`caption`（最大1件）→ `colgroup` → `thead`（最大1件）→ `tbody` または直下の `tr` → `tfoot`（最大1件）の順を守り、直下の `tr` と `tbody` は混在できません。`colgroup` は `col`、各 section は `tr`、`tr` は `th` / `td` を1件以上持ちます。構造タグを別の親へ置く、構造だけの親へ本文や別タグを置く、順序を入れ替える形は拒否します。
+`table` / `caption` / `colgroup` / `col` / `thead` / `tbody` / `tfoot` / `tr` / `th` / `td` を許可します。`caption`（最大1件）→ `colgroup` → `thead`（最大1件）→ `tbody` → `tfoot`（最大1件）の順を守ります。ブラウザーの HTML 解析と描画を一致させるため、`table` 直下の `tr` は拒否し、明示的な section を使います。`colgroup` は `col`、各 section は `tr`、`tr` は `th` / `td` を1件以上持ちます。構造タグを別の親へ置く、構造だけの親へ本文や別タグを置く、順序を入れ替える形は拒否します。
 
 `th.scope` は `row` / `col` / `rowgroup` / `colgroup`、`th` / `td` の `colSpan` は1〜1000、`rowSpan` は0〜65534、`headers` は同じ表の `th[id]` を指す空白区切りのHTML ID参照だけです。`caption` の子孫に別の `table` は置けません。公開・キャンバス・部品展開で同じ検証済み属性を出力し、複製時は `th[id]` と `headers` を一緒に付け替えます。
 
