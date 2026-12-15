@@ -115,7 +115,7 @@ export const publicationPageKey = (pageId: string, locale: string) => `${pageId}
  */
 export const PAGE_ROUTE_INPUTS = ["renderer", "base", "site", "policy", "styles", "env"] as const;
 /** すべての CMS の汎用 route が読む、公開全体の入力。 */
-export const CMS_ROUTE_INPUTS = ["renderer", "base", "site", "policy"] as const;
+export const CMS_ROUTE_INPUTS = ["renderer", "base", "site", "policy", "site-scripts"] as const;
 
 /** route の CMS の release から読む入力。digest は、その route が今使う release で計算する。 */
 const RELEASE_INPUTS = new Set(["cms-schema", "cms-item", "cms-list", "cms-slug", "cms-asset", "cms-asset-url", "cms-detail"]);
@@ -230,6 +230,7 @@ export class PublicationInputs {
       case "business": return hash(sources.policy.seo.localBusiness ?? null);
       // 書体の定義は、ページが参照する family ごとに `fonts:<family>` として記録する。
       case "styles": return sources.styles ? hash({ ...sources.styles.styles, fonts: undefined }) : "";
+      case "site-scripts": return hash(sources.styles?.styles.scripts ?? []);
       case "component": return hash(sources.styles?.componentLibrary?.components.find(({ id }) => id === rest) ?? null);
       case "component-tokens": return hash(sources.styles?.componentLibrary?.tokens ?? null);
       case "fonts": {

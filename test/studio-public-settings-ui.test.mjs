@@ -45,6 +45,7 @@ function fakeApi(t, domain) {
       return json(domain);
     }
     if (method !== "GET") return json({ error: "method_not_allowed" }, 405);
+    if (target === "/api/edit/v1/sites/site-demo/operations/site.styles.read") return json({ draft: { styles: {} } });
     if (target === `${BASE}/public-settings`) return json({ version: "policy-v1", settings: { frameOrigins: [], resourceOrigins: [] } });
     if (target === `${BASE}/seo-settings`) return json({ version: "seo-v1", settings: { siteName: null, description: null, defaultOgImage: null, favicon: null,
       verificationTags: [], organization: null, robotsPolicy: "index", ga4MeasurementId: null } });
@@ -61,7 +62,11 @@ async function render(t, domain) {
   document.body.append(container);
   const root = createRoot(container);
   await act(async () => root.render(createElement(ManagedPublicSettings, { project: { id: "project-demo", name: "架空", site: { id: "site-demo", name: "架空のサイト", domains: [] } }, expire: () => {} })));
-  for (let attempt = 0; attempt < 10 && !document.querySelector(".studio-public-settings-form"); attempt++) await flush();
+  const deadline = Date.now() + 5000;
+  while (!container.querySelector('select') && Date.now() < deadline) {
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+  }
+  assert.ok(container.querySelector('select'), `公開設定の読み込みに失敗しました: ${container.textContent}`);
   return { posts, cleanup: async () => { await act(async () => root.unmount()); container.remove(); } };
 }
 

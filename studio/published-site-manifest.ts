@@ -19,6 +19,8 @@ export type PublishedRoute = {
   readonly embeds?: readonly PublishedRouteEmbed[];
   /** このページで送れるフォーム（#731）。送信の検査は、この一覧だけで行う。 */
   readonly forms?: readonly ManagedFormSchema[];
+  /** この route の HTML が順番どおりに読む owner 登録 module。 */
+  readonly scripts?: readonly PublishedRouteScript[];
   readonly title?: string;
   readonly description?: string;
   /** Legacy manifests may contain page text until the next publication. */
@@ -54,6 +56,7 @@ export type PublishedPage = {
 };
 
 export type PublishedRouteEmbed = { readonly refId: string; readonly src: string };
+export type PublishedRouteScript = { readonly sha256: string };
 export type PublishedDiscoveryFile = {
   readonly path: "/sitemap.xml" | "/robots.txt" | "/llms.txt" | "/llms-full.txt";
   readonly artifactKey: string;
@@ -129,7 +132,7 @@ const MANIFEST_KEYS = ["formatVersion", "siteId", "publicationId", "createdAt", 
   "publicPolicyVersion", "publicDomainVersion", "siteStylesVersion", "redirectVersion", "publicBaseUrl", "publicPolicy", "discoveryFiles", "cmsReleases", "fontStylesheet", "pages"] as const;
 const PAGE_KEYS = ["pageId", "locale", "revision", "path", "title", "cmsReleaseId"] as const;
 const ROUTE_KEYS = ["pageId", "locale", "path", "sourceRevision", "artifactKey", "digest", "contentType", "contentSecurityPolicy", "embeds", "forms", "title",
-  "description", "text", "textArtifactKey", "textDigest", "lastModified", "noindex", "caseSensitive", "sourcePath", "cmsReleaseId", "collection"] as const;
+  "description", "text", "textArtifactKey", "textDigest", "lastModified", "noindex", "caseSensitive", "sourcePath", "cmsReleaseId", "collection", "scripts"] as const;
 const DISCOVERY_FILE_KEYS = ["path", "artifactKey", "digest", "contentType"] as const;
 const MAX_ROUTE_INPUT_NAMES = 2000;
 /** 後の版が足した項目は読み飛ばし、この版が知っている項目だけを残す。切り戻した公開 Worker も新しい形式の manifest を配信できる。 */
@@ -211,10 +214,21 @@ export function parsePublishedSiteManifest(value: unknown, siteId: string,
     if (embeds === null) return null;
     const forms = Object.hasOwn(candidate, "forms") ? parseManagedFormSchemas(candidate.forms, { ignoreUnknownKeys: true }) : undefined;
     if (forms === null) return null;
+    let scripts: PublishedRouteScript[] | undefined;
+    if (Object.hasOwn(candidate, "scripts")) {
+      if (!Array.isArray(candidate.scripts) || candidate.scripts.length > 16) return null;
+      scripts = [];
+      const seen = new Set<string>();
+      for (const value of candidate.scripts) {
+        if (!isRecord(value) || typeof value.sha256 !== "string" || !HASH.test(value.sha256) || seen.has(value.sha256)) return null;
+        seen.add(value.sha256); scripts.push({ sha256: value.sha256 });
+      }
+    }
     if (seenPaths.has(candidate.path)) return null;
     seenPaths.add(candidate.path);
     const inputs = options.inputs ? parseRouteInputs(candidate.inputs) : undefined;
-    routes.push({ ...knownKeys(candidate, ROUTE_KEYS), ...(embeds ? { embeds } : {}), ...(forms ? { forms } : {}), ...(inputs ? { inputs } : {}) });
+    routes.push({ ...knownKeys(candidate, ROUTE_KEYS), ...(embeds ? { embeds } : {}), ...(forms ? { forms } : {}),
+      ...(scripts?.length ? { scripts } : {}), ...(inputs ? { inputs } : {}) });
   }
   const { pages: _unreadPages, ...known } = knownKeys(value, MANIFEST_KEYS);
   return { ...known, routes, ...(redirects ? { redirects } : {}), ...(publicPolicy ? { publicPolicy } : {}), ...(pages ? { pages } : {}),

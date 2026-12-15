@@ -44,6 +44,10 @@ GUI のページ操作は次のとおり。
 
 GUI の共通部品と CLI の `site/styles.json` の `componentLibrary` は、同じ共通版の下書きに保存する。各ページには配置と「ページごとの値」が残る。新しい部品を配置したページを初めて出すときは、右上の「公開」でページと「サイト共通スタイル・共通の枠・部品ライブラリ」を選ぶ。CLI では `publish --selection` のファイルで `shared` に `site-styles` を指定する。部品のデザインだけを公開すると、公開中の配置を使うページが描き直される。ライブプレビューは下書きの部品を表示する。[Studio CLI の編集手順](studio-cli.md#studio-native-サイト共通スタイル)
 
+owner は Site の JavaScript を `POST /api/projects/{projectId}/sites/{siteId}/editor/site-scripts`（本文は JavaScript の UTF-8 bytes）で登録し、`SiteStyles.scripts` に名前・返った SHA-256・byte 数・任意の対象 page ID を保存する。本文は `sites/{siteId}/scripts/{sha256}.js` の `If-None-Match: *` を使う不変 object で、PageDocument には入れない。名前は `^[a-z][a-z0-9-]{0,40}$`、SHA-256 は小文字64桁、1ファイル256 KiB、16ファイル、合計1 MiBまで。`pages` の省略は全ページ。保存時に同じ Site のページと object の実在・size・hash を照合する。editor は GUI と CLI のどちらからも登録・変更できない。プロジェクト設定では登録内容を読み取り専用で確認し、共有プレビューを開ける。編集キャンバスの `srcdoc` ではこの JavaScript を絶対に挿入・実行しない。
+
+登録する JavaScript は、JavaScript が無くても本文と操作が理解できる progressive enhancement にする。文書を書き換えず、対象は安定した `data-*` または `id` で選び、動きは `prefers-reduced-motion` を尊重する。共有 origin での実行は owner が自分で確認している間だけ許容し、ほかの利用者を招く前に独自ドメインへ移す。これは運用上の移行条件であり、現行の共有 origin での公開を一律に禁止する条件ではない。
+
 公開の入口は2つで、STUDIO と同じ形にする（#528）。サイトの公開（編集画面の右上の「公開」と `niho-edit --studio publish`）は、「未公開の変更」一覧から選んだページと言語・共通変更を一括して生成し、全URLを用意できた後に公開ポインターを1回だけ切り替える。生成に失敗した場合はポインターを切り替えない。変更が無くても実行でき、全 route を確かめる（入力が同じ route は描かない）。CMS の項目は CMS の画面と `cms-publish` で項目ごとに公開し、サイトの公開と一覧には含めない。CMS の定義の変更（一覧の「CMS の定義」）はサイトの公開に含め、公開中の項目の公開中の値（下書きではない）を新しい定義へ移した言語ごとの release を同じ切替で出す。移せない値は 422 で項目と欄を返し、何も切り替えない。ページと言語だけの公開や共通変更だけの公開も、同じ入口で選択する。選択を省略した CLI・API 呼出しは一覧の全件を公開する。`publish --migration-all` は取込（#492）の検証 host だけで使う。
 
 下書きと、すぐ効く設定の区別は次のとおり。
@@ -67,7 +71,7 @@ GUI の共通部品と CLI の `site/styles.json` の `componentLibrary` は、�
 
 サイト設定の共有プレビュー行は、閲覧メンバーに状態を見せ、owner だけにリンクの発行・作り直し・無効化を許可します。発行 token は `HMAC-SHA256(secret, siteId:version)` の先頭 128 bit で、D1 には保存しません。作り直しと無効化は version CAS で行い、前のリンクを直ちに失効させます。共有リンクを知っている人は、無効化されるまでログインせず最新の保存済み下書きを見られます。
 
-Studio Worker は専用 origin でのみ `/live/{slug}/...` を処理します。初回 query token は HttpOnly・Secure・SameSite=Strict cookie に移し、clean URL に redirect します。Worker log の query string は redaction されます。描画対象は固定ページ・共通スタイル・CMS 原文/訳文の現行下書きです。HTML は実際のページと同じ公開 renderer を使い、フォーム送信を無効化し、外部埋め込みと script を除き、GA4 を外します。`X-Robots-Tag: noindex, nofollow`、`Cache-Control: private, no-store`、`Referrer-Policy: no-referrer` を返し、同じ site/IP の要求を分あたり300件に制限します。
+Studio Worker は専用 origin でのみ `/live/{slug}/...` を処理します。初回 query token は HttpOnly・Secure・SameSite=Strict cookie に移し、clean URL に redirect します。Worker log の query string は redaction されます。描画対象は固定ページ・共通スタイル・CMS 原文/訳文の現行下書きです。HTML は実際のページと同じ公開 renderer を使い、フォーム送信を無効化し、外部埋め込み・GA4・計測用 script を除きます。登録済み JavaScript だけは、その下書きと page が参照する SHA を `/live/{slug}/_niho/scripts/{sha}.js` から配信し、そのディレクトリだけを CSP で許可します。`X-Robots-Tag: noindex, nofollow`、`Cache-Control: private, no-store`、`Referrer-Policy: no-referrer` を返し、同じ site/IP の要求を分あたり300件に制限します。
 
 CMS 項目の「プレビュー」とデザインエディタの共有プレビュー入口は、項目または現在開いているページの path を付けます。英語項目は locale の path で開きます。リンクが無効、または path が決まっていない場合はプレビューを開けない理由を表示します。
 
@@ -75,7 +79,7 @@ CMS 項目の「プレビュー」とデザインエディタの共有プレビ�
 
 右上の「公開」で未公開のページと言語・共通変更を選び、「選択内容をプレビュー」から確認 URL を開きます。この URL は選んだ下書きと、未選択のページ・共通設定・CMS の公開版を組み合わせます。サイト内のリンクも今回の組み合わせで確認できます。全下書きの共有リンクの発行状態に関わらず、対象 Site の公開権限で作れます。
 
-有効期間は24時間です。初回の URL の token は専用 origin で cookie に移し、clean URL で閲覧します。応答は `noindex`・`private, no-store`・`no-referrer` で、フォーム送信・外部埋め込み・計測を停止します。URL は生成時の内容を保持し、ほかの下書き保存や公開によって閲覧できなくなりません。確定公開時に版が変わっていれば、現在の内容でプレビューを作り直します。公開 pointer と公開履歴は、選択した変更を確定公開したときに更新します。[選択公開の規則](site-publication-contract.md#ページと言語共通変更の選択公開)
+有効期間は24時間です。初回の URL の token は専用 origin で cookie に移し、clean URL で閲覧します。応答は `noindex`・`private, no-store`・`no-referrer` で、フォーム送信・外部埋め込み・計測を停止します。生成時の manifest の route が参照する登録済み JavaScript だけを `/publication/{slug}/{id}/_niho/scripts/{sha}.js` から配信し、CSP もそのディレクトリだけを許可します。URL は生成時の内容を保持し、ほかの下書き保存や公開によって閲覧できなくなりません。確定公開時に版が変わっていれば、現在の内容でプレビューを作り直します。公開 pointer と公開履歴は、選択した変更を確定公開したときに更新します。[選択公開の規則](site-publication-contract.md#ページと言語共通変更の選択公開)
 
 ## 公開配信
 

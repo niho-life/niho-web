@@ -7,6 +7,7 @@ import { createBlankEmbedRegistry } from "../src/embeds.js";
 import { pageScope } from "../src/css.js";
 import { managedOrganizationJsonLd, managedVerificationTags, type ManagedLocalBusinessSeo, type ManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
 import type { SiteStyles } from "../src/site-styles.js";
+import { siteScriptObjectKey, siteScriptsForPage, type SiteScript } from "../src/site-scripts.js";
 import { composeSiteFrame, siteFramePageCss } from "../src/site-frame.js";
 import { projectItemLists } from "../src/item-list.js";
 import { renderPageHead, resolvePageMetadata, validatePagePath, type PageMetadata } from "../src/pages.js";
@@ -21,7 +22,7 @@ import { managedEmbedConnections, managedPublicBlocks, planManagedPublicRender, 
 import { extractManagedForms, type ManagedFormSchema } from "./managed-forms.js";
 import { kamakuraOgImageUrl } from "./kamakura-public-images.js";
 import type { PublishedEdition } from "./managed-edition.js";
-import { preparePublishedSiteBatch, putPublishedFontStylesheet, type PublishedRouteInput } from "./managed-publication.js";
+import { preparePublishedSiteBatch, putPublishedFontStylesheet, putPublishedSiteScript, type PublishedRouteInput } from "./managed-publication.js";
 import type { PublishedRoute } from "./published-site-manifest.js";
 import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { inspectManagedHtmlSeo } from "../src/managed-html-seo-checks.js";
@@ -308,6 +309,8 @@ export async function renderManagedPage(input: {
   readonly forms?: readonly ManagedFormSchema[];
   /** 選択内容プレビューだけ。検証済み文書のサイト内移動と素材 URL を候補配信先へ写す。 */
   readonly previewUrls?: ManagedPreviewUrlRewrite;
+  /** owner 登録 module。この描画面で実行する順序。 */
+  readonly siteScripts?: readonly SiteScript[];
 }) {
   const { origin, prefix, path, alternatePath, publicPath, siteName, embeds, forceNoindex, catalog, slashlessRoot = false } = input;
   const { document } = projectItemLists(input.document);
@@ -339,7 +342,8 @@ export async function renderManagedPage(input: {
     managedPageHreflang(document.locale, alternatePath, origin, prefix,
       metadata.robots === "noindex, nofollow", input.includeCandidate ? document : undefined,
       catalog ? () => catalog.alternates(document.locale, alternatePath) : undefined, slashlessRoot),
-    plan.head(policy.seo.ga4MeasurementId, fontSources, pageFonts.external ? ["'self'"] : undefined, !!input.forms?.length)
+    plan.head(policy.seo.ga4MeasurementId, fontSources, pageFonts.external ? ["'self'"] : undefined, !!input.forms?.length,
+      input.siteScripts?.length ? [`${origin}${prefix}/_niho/scripts/`, ...policy.scriptOrigins] : [], policy.connectOrigins)
   ]);
   const breadcrumb = catalog ? managedBreadcrumb({ locale: rendered.locale, path: alternatePath, origin, prefix,
     siteName: policy.seo.siteName ?? siteName, pages: catalog.breadcrumbs, keepNoindex: policy.seo.robotsPolicy === "noindex", slashlessRoot,
@@ -367,7 +371,9 @@ export async function renderManagedPage(input: {
   // フォームの runtime の設定。実行しない JSON なので CSP の script-src の対象外。`<` は escape して script を閉じさせない。
   const formsConfig = input.forms?.length && publicFormsSiteKey ? `<script type="application/json" id="nw-forms-config">${JSON.stringify({
     siteKey: publicFormsSiteKey, submitPath: `${prefix}/_niho/forms/submit`, forms: input.forms.map(({ id }) => id) }).replace(/</gu, "\\u003c")}</script>` : "";
-  const html = `<!doctype html><html lang="${escapeAttribute(rendered.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${PUBLIC_SYSTEM_FONT_STYLE}${publicStyle}${head}${frameOverlayStyle}${formsConfig}${runtime.scripts}</head><body>${body}${fontLink}</body></html>`;
+  if (runtime.csp.length > 2048) throw new Error("managed publication CSP exceeds 2048 bytes");
+  const siteScriptTags = (input.siteScripts ?? []).map(({ sha256 }) => `<script type="module" src="${escapeAttribute(`${prefix}/_niho/scripts/${sha256}.js`)}"></script>`).join("");
+  const html = `<!doctype html><html lang="${escapeAttribute(rendered.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${PUBLIC_SYSTEM_FONT_STYLE}${publicStyle}${head}${frameOverlayStyle}${formsConfig}${runtime.scripts}</head><body>${body}${fontLink}${siteScriptTags}</body></html>`;
   // 和文のサブセットを作る材料として、family ごとに描く字を公開物の横に残す。
   const fontText = managedFontText(rendered, input.siteStyles);
   return { html, contentSecurityPolicy: runtime.csp, metadata, document: rendered, fontStylesheet, fontText };
@@ -482,7 +488,8 @@ const publicationFailureMessages: Readonly<Record<string, string>> = {
   "managed public policy unreadable": "サイトの公開設定（SEO・計測・埋め込み先・素材の配信元）を読めませんでした。サイト設定を開いて保存し直してから、再公開してください。",
   "missing CMS release": "CMS に結び付いたページの言語の CMS がまだ公開されていません。先に CMS の項目を公開してから、サイトを公開してください。",
   "duplicate published route path": "公開する URL が、ほかのページか CMS 項目の URL と重なっています。ページのパスか CMS 項目のスラッグを変えてから公開してください。",
-  "published route is already owned by another page": "公開する URL が、ほかのページか CMS 項目の URL と重なっています。ページのパスか CMS 項目のスラッグを変えてから公開してください。"
+  "published route is already owned by another page": "公開する URL が、ほかのページか CMS 項目の URL と重なっています。ページのパスか CMS 項目のスラッグを変えてから公開してください。",
+  "managed publication CSP exceeds 2048 bytes": "JavaScript の読込先・通信先を含むセキュリティ設定が 2048 文字を超えています。公開設定の origin を減らしてから再公開してください。"
 };
 
 /** 利用者が直せる、既知の失敗の理由。知らない失敗（一時的な障害など）は undefined。任意の描画・保存のエラーは渡さない。 */
@@ -566,7 +573,8 @@ async function renderPageRoute(reader: RouteReader, target: ManagedPagePublicati
   const rendered = await renderManagedPage({ document: framed, policy, origin, prefix, path: canonicalPath, alternatePath: path, publicPath, siteName, embeds, slashlessRoot,
     assets: reader.pageAssets(references), imageResizeOrigin, siteStyles, catalog: reader, inputs: reader,
     ...(bindings?.detail ? { cmsDetailItem: true, richTextNodeIds: cmsRichTextContainerIds(bindings) } : {}),
-    ...(cmsArticle ? { cmsArticle } : {}), ...(forms.length ? { forms } : {}), ...(previewUrls ? { previewUrls } : {}) });
+    ...(cmsArticle ? { cmsArticle } : {}), ...(forms.length ? { forms } : {}), ...(previewUrls ? { previewUrls } : {}),
+    siteScripts: siteScriptsForPage(siteStyles.scripts, target.pageId) });
   return { rendered, embeds, forms };
 }
 
@@ -662,9 +670,10 @@ export async function prepareManagedPagePublicationBatch(input: {
     embeds, assets, snapshots: input.cms?.snapshots ?? [], ...(input.cms ? { cmsRoute: input.cms.route, cmsItemDetailPath: input.cms.itemDetailPath } : {}) });
   const previousByPath = new Map((manifest?.routes ?? []).map((route) => [route.path, route]));
   /** 前回の同じ path の route が読んだ入力が、今も同じなら、その route。 */
-  async function unchanged(route: { readonly pageId: string; readonly locale: string; readonly path: string }, snapshot: CmsReleaseSnapshot | null) {
+  async function unchanged(route: { readonly pageId: string; readonly locale: string; readonly path: string }, snapshot: CmsReleaseSnapshot | null, requiredInputs: readonly string[] = []) {
     const previous = previousByPath.get(route.path);
-    if (!previous?.inputs || previous.pageId !== route.pageId || previous.locale !== route.locale) return null;
+    if (!previous?.inputs || previous.pageId !== route.pageId || previous.locale !== route.locale
+      || requiredInputs.some((name) => !previous.inputs!.names.includes(name))) return null;
     return await inputs.unchanged(previous.inputs, snapshot) ? previous : null;
   }
   let renderedRoutes = 0, reusedRoutes = 0;
@@ -678,6 +687,15 @@ export async function prepareManagedPagePublicationBatch(input: {
   // 公開中の書体 CSS は、ページの HTML と manifest より先に1回だけ保存し、manifest に sha256 を残す（/_niho/fonts.css が返す）。
   const siteFontStylesheet = await managedFontStylesheet(siteStyles, policy.resourceOrigins);
   if (siteFontStylesheet?.digest) await putPublishedFontStylesheet(store.bucket, siteId, { digest: siteFontStylesheet.digest, css: siteFontStylesheet.css });
+  // script 本文は style metadata と照合してから、公開物の content-addressed key へ一度だけ写す。
+  await Promise.all((siteStyles.scripts ?? []).map(async (script) => {
+    const object = await store.bucket.get(siteScriptObjectKey(siteId, script.sha256));
+    if (!object) throw new Error("managed site script missing");
+    const bytes = new Uint8Array(await object.arrayBuffer());
+    if (bytes.byteLength !== script.bytes) throw new Error("managed site script size mismatch");
+    const source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    await putPublishedSiteScript(store.bucket, siteId, script.sha256, source);
+  }));
   // CMS 詳細の更新日時は、表す項目の版が変わったときだけ変える。前回の公開の release は1回だけ読む。
   const previousReleases = new Map<string, Promise<CmsReleaseSnapshot | null>>();
   const previousRelease = (releaseId: string) => {
@@ -693,6 +711,20 @@ export async function prepareManagedPagePublicationBatch(input: {
       .find((item) => item.collectionId === current.collectionId && item.itemId === current.itemId);
     return previous?.revision === current.revision;
   }
+  const withSiteScripts = <T extends { readonly html: string; readonly contentSecurityPolicy?: string }>(rendered: T, scripts: readonly SiteScript[]) => {
+    if (!scripts.length && !policy.connectOrigins.length) return rendered;
+    const add = (csp: string, directive: "script-src" | "connect-src", sources: readonly string[]) => csp.replace(
+      new RegExp(`${directive} ([^;]+)`, "u"), (_match, current: string) => `${directive} ${[...new Set([
+        ...current.split(/\s+/u).filter((value) => value && value !== "'none'"), ...sources
+      ])].sort().join(" ") || "'none'"}`);
+    let contentSecurityPolicy = rendered.contentSecurityPolicy ?? "";
+    if (scripts.length) contentSecurityPolicy = add(contentSecurityPolicy, "script-src", [`${origin}${publicPrefix}/_niho/scripts/`, ...policy.scriptOrigins]);
+    contentSecurityPolicy = add(contentSecurityPolicy, "connect-src", policy.connectOrigins);
+    if (contentSecurityPolicy.length > 2048) throw new Error("managed publication CSP exceeds 2048 bytes");
+    const tags = scripts.map(({ sha256 }) => `<script type="module" src="${escapeAttribute(`${publicPrefix}/_niho/scripts/${sha256}.js`)}"></script>`).join("");
+    if (scripts.length && !rendered.html.includes("</body>")) throw new Error("managed publication HTML body missing");
+    return { ...rendered, contentSecurityPolicy, html: scripts.length ? rendered.html.replace("</body>", `${tags}</body>`) : rendered.html };
+  };
   /** 描画に関係なく、この公開の版と前回の公開から決まる route の項目。 */
   async function pageRouteMetadata(target: ManagedPagePublicationTarget, path: string) {
     const bindings = target.bindings ?? null, snapshot = target.cmsSnapshot;
@@ -737,6 +769,7 @@ export async function prepareManagedPagePublicationBatch(input: {
           const result = await renderPageRoute(reader, target, document, path, input.previewUrls);
           if (!result) continue;
           const { rendered, embeds, forms } = result;
+          const scripts = siteScriptsForPage(siteStyles.scripts, target.pageId).map(({ sha256 }) => ({ sha256 }));
           // CMS の一覧を持つページは、ページが同じ版のあいだ、並べた項目の内容が変わった時刻の最大を更新日時にする（前回より戻さない）。
           const listedAt = !bindings?.detail && previousRoute ? latestCmsContentModifiedAt(reader.listed) : undefined;
           const listModified = listedAt && (!previousRoute?.lastModified || Date.parse(listedAt) > Date.parse(previousRoute.lastModified))
@@ -745,7 +778,7 @@ export async function prepareManagedPagePublicationBatch(input: {
             embeds: embeds.map(({ refId, src }) => ({ refId, src: src.href })), title: rendered.document.title,
             description: rendered.metadata.description ?? "",
             noindex: rendered.metadata.robots === "noindex, nofollow",
-            ...(rendered.fontText ? { fontText: rendered.fontText } : {}), ...(forms.length ? { forms } : {}), inputs: await inputs.record(reader.names, snapshot) };
+            ...(rendered.fontText ? { fontText: rendered.fontText } : {}), ...(forms.length ? { forms } : {}), ...(scripts.length ? { scripts } : {}), inputs: await inputs.record(reader.names, snapshot) };
           inspect(route);
           yield route;
         } catch (error) { throw new ManagedPagePublicationError(activeUrl, { cause: error }); }
@@ -756,7 +789,7 @@ export async function prepareManagedPagePublicationBatch(input: {
       activeUrl = origin + publicPrefix + candidate.path;
       const metadata = { pageId: candidate.pageId, locale: candidate.locale, path: candidate.path, sourceRevision: 1,
         cmsReleaseId: candidate.snapshot.releaseId, ...(candidate.lastModified ? { lastModified: candidate.lastModified } : {}) };
-      const reused = await unchanged(metadata, candidate.snapshot);
+      const reused = await unchanged(metadata, candidate.snapshot, ["site-scripts"]);
       if (reused) {
         reusedRoutes++;
         yield { ...metadata, reused };
@@ -764,8 +797,9 @@ export async function prepareManagedPagePublicationBatch(input: {
       }
       const reader = inputs.reader(candidate.snapshot);
       rendering(reader, CMS_ROUTE_INPUTS, metadata);
-      const rendered = await cms!.render(candidate, reader);
-      const route = { ...metadata, ...rendered, inputs: await inputs.record(reader.names, candidate.snapshot) };
+      const scripts = siteScriptsForPage(siteStyles.scripts, candidate.pageId);
+      const rendered = withSiteScripts(await cms!.render(candidate, reader), scripts);
+      const route = { ...metadata, ...rendered, ...(scripts.length ? { scripts: scripts.map(({ sha256 }) => ({ sha256 })) } : {}), inputs: await inputs.record(reader.names, candidate.snapshot) };
       inspect(route);
       yield route;
     }

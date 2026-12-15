@@ -5,6 +5,9 @@ import { api, ApiError, record, SessionExpiredError, text } from "./api-client.j
 import { LocalBusinessFields, localBusinessDraft, localBusinessFromDraft } from "./managed-local-business-fields.js";
 import { createManagedAssetLibrary } from "./managed-asset-library.js";
 import { ManagedAssetPicker } from "./managed-asset-picker.js";
+import { ManagedLivePreviewToolbarLink } from "./managed-live-preview-ui.js";
+
+type ScriptSummary = { readonly name: string; readonly sha256: string; readonly bytes: number; readonly pages?: readonly string[] };
 
 export function ManagedPublicSettings({ project, expire }: { project: Project; expire: () => void }) {
   const path = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/editor/public-settings`;
@@ -12,13 +15,17 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
   const domainPath = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/editor/public-domain`;
   const redirectsPath = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/editor/redirects`;
   const formsTestPath = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/editor/forms-test`;
+  const stylesPath = `/api/edit/v1/sites/${encodeURIComponent(project.site.id)}/operations/site.styles.read`;
   const [version, setVersion] = useState("");
   const [seoVersion, setSeoVersion] = useState("");
   const [frames, setFrames] = useState("");
   const [resources, setResources] = useState("");
+  const [scripts, setScripts] = useState("");
+  const [connects, setConnects] = useState("");
   // フォームの通知先（#731）。保存済みの origin は、通知先だけの保存で送り直すために持つ。
   const [notifyEmails, setNotifyEmails] = useState("");
-  const [savedOrigins, setSavedOrigins] = useState<{ frameOrigins: string[]; resourceOrigins: string[] }>({ frameOrigins: [], resourceOrigins: [] });
+  const [savedOrigins, setSavedOrigins] = useState<{ frameOrigins: string[]; resourceOrigins: string[]; scriptOrigins: string[]; connectOrigins: string[] }>(
+    { frameOrigins: [], resourceOrigins: [], scriptOrigins: [], connectOrigins: [] });
   const [siteName, setSiteName] = useState("");
   const [description, setDescription] = useState("");
   const [defaultOgImage, setDefaultOgImage] = useState("");
@@ -45,13 +52,33 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
   const [newRedirectLocale, setNewRedirectLocale] = useState("ja");
   const [newRedirectFrom, setNewRedirectFrom] = useState("");
   const [newRedirectTo, setNewRedirectTo] = useState("");
+  const [siteScripts, setSiteScripts] = useState<ScriptSummary[]>([]);
+
+  function applyScripts(value: unknown) {
+    const source = record(value), draft = record(source.draft), styles = record(draft.styles);
+    if (styles.scripts === undefined) { setSiteScripts([]); return; }
+    if (!Array.isArray(styles.scripts)) throw new Error("JavaScript の設定形式を確認できません。");
+    setSiteScripts(styles.scripts.map((entry) => {
+      const script = record(entry), name = text(script.name, 41), sha256 = text(script.sha256, 64);
+      const pages = script.pages;
+      if (!Number.isSafeInteger(script.bytes) || Number(script.bytes) < 0 || pages !== undefined && !Array.isArray(pages)) throw new Error("JavaScript の設定形式を確認できません。");
+      return { name, sha256, bytes: Number(script.bytes), ...(pages === undefined ? {} : { pages: pages.map((page) => text(page, 80)) }) };
+    }));
+  }
 
   function apply(value: unknown) {
     const source = record(value), settings = record(source.settings);
-    if (!Array.isArray(settings.frameOrigins) || !Array.isArray(settings.resourceOrigins)) throw new Error("配信設定の形式を確認できません。");
+    if (!Array.isArray(settings.frameOrigins) || !Array.isArray(settings.resourceOrigins)
+      || settings.scriptOrigins !== undefined && !Array.isArray(settings.scriptOrigins)
+      || settings.connectOrigins !== undefined && !Array.isArray(settings.connectOrigins)) throw new Error("配信設定の形式を確認できません。");
+    const loadedScripts = Array.isArray(settings.scriptOrigins) ? settings.scriptOrigins : [];
+    const loadedConnects = Array.isArray(settings.connectOrigins) ? settings.connectOrigins : [];
     setFrames(settings.frameOrigins.map((entry) => text(entry, 253)).join("\n"));
     setResources(settings.resourceOrigins.map((entry) => text(entry, 253)).join("\n"));
-    setSavedOrigins({ frameOrigins: settings.frameOrigins.map((entry) => text(entry, 253)), resourceOrigins: settings.resourceOrigins.map((entry) => text(entry, 253)) });
+    setScripts(loadedScripts.map((entry) => text(entry, 253)).join("\n"));
+    setConnects(loadedConnects.map((entry) => text(entry, 253)).join("\n"));
+    setSavedOrigins({ frameOrigins: settings.frameOrigins.map((entry) => text(entry, 253)), resourceOrigins: settings.resourceOrigins.map((entry) => text(entry, 253)),
+      scriptOrigins: loadedScripts.map((entry) => text(entry, 253)), connectOrigins: loadedConnects.map((entry) => text(entry, 253)) });
     const forms = settings.forms === undefined ? null : record(settings.forms);
     setNotifyEmails(forms && Array.isArray(forms.notifyEmails) ? forms.notifyEmails.map((entry) => text(entry, 254)).join("\n") : "");
     setVersion(text(source.version, 200));
@@ -104,8 +131,8 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
 
   useEffect(() => {
     const controller = new AbortController();
-    void Promise.all([api(path, { signal: controller.signal }), api(seoPath, { signal: controller.signal }), api(domainPath, { signal: controller.signal }), api(redirectsPath, { signal: controller.signal })]).then(([value, seoValue, domainValue, redirectsValue]) => {
-      if (!controller.signal.aborted) { apply(value); applySeo(seoValue); applyDomain(domainValue); applyRedirects(redirectsValue); }
+    void Promise.all([api(path, { signal: controller.signal }), api(seoPath, { signal: controller.signal }), api(domainPath, { signal: controller.signal }), api(redirectsPath, { signal: controller.signal }), api(stylesPath, { signal: controller.signal })]).then(([value, seoValue, domainValue, redirectsValue, stylesValue]) => {
+      if (!controller.signal.aborted) { apply(value); applySeo(seoValue); applyDomain(domainValue); applyRedirects(redirectsValue); applyScripts(stylesValue); }
     }).catch((error: unknown) => {
       if (controller.signal.aborted) return;
       if (error instanceof SessionExpiredError) expire();
@@ -113,7 +140,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       else { setLoadFailed(true); setMessage("公開配信の設定を読み込めませんでした。"); }
     });
     return () => controller.abort();
-  }, [path, seoPath, domainPath, redirectsPath, expire, attempt]);
+  }, [path, seoPath, domainPath, redirectsPath, stylesPath, expire, attempt]);
 
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -123,7 +150,9 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
     try {
       const frameOrigins = [...new Set(frames.split(/\s+/u).filter(Boolean))];
       const resourceOrigins = [...new Set(resources.split(/\s+/u).filter(Boolean))];
-      const result = await api(path, { method: "POST", body: { expectedVersion: version, settings: { frameOrigins, resourceOrigins } } });
+      const scriptOrigins = [...new Set(scripts.split(/\s+/u).filter(Boolean))];
+      const connectOrigins = [...new Set(connects.split(/\s+/u).filter(Boolean))];
+      const result = await api(path, { method: "POST", body: { expectedVersion: version, settings: { frameOrigins, resourceOrigins, scriptOrigins, connectOrigins } } });
       apply(result);
       const updatedVersion = text(record(result).version, 200);
       setSeoVersion(updatedVersion);
@@ -279,6 +308,12 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       <label><span className="studio-label-row">画像・動画を読み込むサイト<Help label="画像・動画を読み込むサイト">ページの画像・動画・フォントを置いているサイトの URL（https:// とドメイン）を1行に1件入れます。</Help></span>
         <textarea disabled={busy} rows={4} maxLength={6100} spellCheck={false} value={resources} onChange={(event) => setResources(event.target.value)} placeholder="https://media.example.com" />
       </label>
+      <label><span className="studio-label-row">JavaScript を読み込むサイト<Help label="JavaScript を読み込むサイト">登録した JavaScript が読み込む外部 module の origin を1行に1件入れます。</Help></span>
+        <textarea disabled={busy} rows={3} maxLength={6100} spellCheck={false} value={scripts} onChange={(event) => setScripts(event.target.value)} placeholder="https://scripts.example.com" />
+      </label>
+      <label><span className="studio-label-row">JavaScript の通信先<Help label="JavaScript の通信先">登録した JavaScript が fetch などで接続する HTTPS origin を1行に1件入れます。</Help></span>
+        <textarea disabled={busy} rows={3} maxLength={6100} spellCheck={false} value={connects} onChange={(event) => setConnects(event.target.value)} placeholder="https://api.example.com" />
+      </label>
       <div><button type="submit" disabled={busy} aria-label="埋め込みと画像のサイトを保存">保存</button></div>
     </form>}
     {version && <form className="studio-public-settings-form" onSubmit={(event) => void saveForms(event)}>
@@ -287,6 +322,12 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       </label>
       <div><button type="submit" disabled={busy} aria-label="フォームの通知先を保存">保存</button> <button type="button" disabled={busy} onClick={() => void sendFormsTest()}>テスト送信</button></div>
     </form>}
+    {version && <section className="studio-public-settings-form" aria-label="登録済みの JavaScript">
+      <h3>登録済みの JavaScript</h3>
+      <p className="studio-help">公開ページと共有プレビューで実行します。編集キャンバスでは実行しません。 <ManagedLivePreviewToolbarLink siteId={project.site.id} /></p>
+      {siteScripts.length ? <ul>{siteScripts.map((script) => <li key={script.sha256}><strong>{script.name}</strong> — {script.bytes.toLocaleString("ja-JP")} bytes — {script.pages === undefined ? "全ページ" : script.pages.length ? script.pages.join("、") : "対象ページなし"}</li>)}</ul>
+        : <p className="studio-help">登録されていません。</p>}
+    </section>}
     {seoVersion && <form className="studio-public-settings-form" onSubmit={(event) => void saveSeo(event)}>
       <h3>サイトの SEO</h3>
       <label>サイト名

@@ -229,14 +229,17 @@ test("GUI site settings delegates its style diff to site.styles.edit", async () 
 
 test("GUI site settings neither shows nor removes the shared frame", async () => {
   const frame = { ja: { header: [{ type: "element", id: "head", tag: "header", children: [{ type: "text", text: "共通" }] }], footer: [] } };
+  const scripts = [{ name: "enhance", sha256: "a".repeat(64), bytes: 12 }];
   const edits = [];
   const facade = createEditingApiSiteSettingsFacade({
-    async readSiteStyles() { return { draft: { version: "draft-1", styles: { tokens: { brand: oldBrand }, frame } }, published: { version: "published-1", styles: { frame } } }; },
-    async editSiteStyles(input) { edits.push(structuredClone(input)); return { status: "saved", version: "draft-2", styles: { tokens: { brand: newBrand }, frame } }; }
+    async readSiteStyles() { return { draft: { version: "draft-1", styles: { tokens: { brand: oldBrand }, frame, scripts } }, published: { version: "published-1", styles: { frame, scripts } } }; },
+    async editSiteStyles(input) { edits.push(structuredClone(input)); return { status: "saved", version: "draft-2", styles: { tokens: { brand: newBrand }, frame, scripts } }; }
   }, siteId, { title: "Demo", locale: "ja" });
   const current = await facade.readSiteSettings(siteId);
   assert.equal("frame" in current.settings, false);
   assert.equal("frame" in current.publishedStyles, false);
+  assert.equal("scripts" in current.settings, false);
+  assert.equal("scripts" in current.publishedStyles, false);
   await facade.saveSiteSettings({ siteId, expectedVersion: current.version, previousStyles: { tokens: { brand: oldBrand } },
     settings: { title: "Demo", locale: "ja", tokens: { brand: newBrand } } });
   assert.deepEqual(edits, [{ expectedVersion: "draft-1", edits: [{ type: "set", styleKind: "token", name: "brand", value: newBrand }] }]);

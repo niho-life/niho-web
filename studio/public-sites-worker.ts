@@ -7,6 +7,7 @@ import { MANAGED_EMBED_REF } from "./managed-embed-contract.js";
 import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { DISCOVERY_PATHS, RETIRED_DISCOVERY_PATH, SAFE_PATH, exactKeys, isRecord, parsePublishedSiteManifest, redirectYieldsToRoute, sha256Text,
   type PublishedRoute, type PublishedSiteManifest, type PublishedSiteReadObjectStore } from "./published-site-manifest.js";
+import { publishedSiteScriptObjectKey } from "../src/site-scripts.js";
 
 type PublicDatabase = Pick<ManagedD1, "prepare"> & {
   prepare(query: string): {
@@ -276,6 +277,23 @@ async function publishedHtml(request: Request, url: URL, env: PublicEnv, siteId:
     else await write;
   }
   return new Response(sendBody ? html : null, { status, headers });
+}
+
+async function publishedSiteScript(request: Request, env: Pick<PublicEnv, "CMS_OBJECTS">, siteId: string,
+  manifest: PublishedSiteManifest, path: string, noindex: boolean): Promise<Response | null> {
+  const match = /^\/_niho\/scripts\/([a-f0-9]{64})\.js$/u.exec(path);
+  if (!match) return null;
+  const sha256 = match[1]!;
+  if (request.method !== "GET" && request.method !== "HEAD" || new URL(request.url).search
+    || !manifest.routes.some((route) => route.scripts?.some((script) => script.sha256 === sha256))) return notFound(noindex);
+  const object = await env.CMS_OBJECTS.get(publishedSiteScriptObjectKey(siteId, sha256));
+  if (!object) return notFound(noindex);
+  const headers = noindexHeader(noindex);
+  headers.set("Content-Type", "text/javascript; charset=utf-8");
+  headers.set("Cache-Control", "public, max-age=31536000, immutable");
+  headers.set("ETag", `"${sha256}"`);
+  if (etagMatches(request.headers.get("If-None-Match"), `"${sha256}"`)) return new Response(null, { status: 304, headers });
+  return new Response(request.method === "HEAD" ? null : await object.arrayBuffer(), { headers });
 }
 
 function redirectSlash(url: URL, pathname: string, noindex: boolean): Response {
@@ -582,6 +600,8 @@ export async function publishedSiteRequest(request: Request, env: PublicEnv, con
     let manifest = await publishedManifest(env, lookups, host.site_id, pointer);
     if (!manifest) return unavailable(noindex);
     if (expectedPublicBase && manifest.publicBaseUrl !== expectedPublicBase) return unavailable(noindex);
+    const siteScript = await publishedSiteScript(request, env, host.site_id, manifest, path, noindex);
+    if (siteScript) return siteScript;
     const discovery = await publishedDiscovery(request, env, path, manifest, noindex);
     if (discovery) return discovery;
     if (path === MANAGED_CURRENT_FONT_STYLESHEET_PATH) return currentFontStylesheet(request, env, host.site_id, manifest.fontStylesheet);
@@ -639,6 +659,8 @@ export async function publicationPreviewManifestRequest(request: Request, env: P
   if (!object) return unavailable(noindex);
   const manifest = parsePublishedSiteManifest(await object.json<unknown>(), input.siteId);
   if (!manifest) return unavailable(noindex);
+  const siteScript = await publishedSiteScript(request, env, input.siteId, manifest, input.path, true);
+  if (siteScript) return siteScript;
   const fontBase = input.publicationBaseUrl ?? manifest.publicBaseUrl;
   if (fontStylesheet) {
     const response = await publishedFontStylesheet(request, env as PublicEnv, input.siteId, fontStylesheet[1]!);
