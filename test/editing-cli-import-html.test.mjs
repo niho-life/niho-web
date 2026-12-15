@@ -216,7 +216,7 @@ test("multiple HTML pages share assets and scripts and commit only after all pag
   const ws = await workspace(t);
   await writeFile(join(ws.input, "photo.png"), Buffer.from([1, 2, 3]));
   const document = (title) => `<!doctype html><html><head><title>${title}</title><style>:root{--accent:#123456} p{color:var(--accent)}</style></head>
-    <body><p>${title}</p><img src="photo.png" alt="写真"><script type="module">document.body.dataset.ready = 'yes';</script></body></html>`;
+    <body><p>${title}</p><a id="next" href="./second.html?from=first#section">次へ</a><img src="photo.png" alt="写真"><script type="module">document.body.dataset.ready = 'yes';</script></body></html>`;
   await writeFile(join(ws.input, "first.html"), document("一"));
   await writeFile(join(ws.input, "second.html"), '<!doctype html><html><body><img src="missing.png" alt="写真"></body></html>');
   const oldStyles = await readFile(join(ws.out, "site", "styles.json"), "utf8");
@@ -232,4 +232,24 @@ test("multiple HTML pages share assets and scripts and commit only after all pag
   assert.equal(styles.scripts.length, 1);
   assert.equal(ws.uploads.length, 1);
   assert.equal((await ws.read("pages/ja/second.json")).title, "二");
+  assert.equal(find((await ws.read("pages/ja/first.json")).body, "next").attrs.href, "/second?from=first#section");
+});
+
+test("conditional cascade restores shorthands at boundaries and honors normal importance", async (t) => {
+  const ws = await workspace(t);
+  await writeFile(join(ws.input, "index.html"), `<!doctype html><html><head><style>
+    .card { padding: 10px; color: red !important; }
+    @media (max-width: 639px) { .card { padding-left: 20px; } }
+    .card:hover { color: blue; background-color: green; }
+    .card::before { content: "x"; color: red !important; }
+    .card:hover::before { color: blue; opacity: .5; }
+  </style></head><body><div id="card" class="card">本文</div></body></html>`);
+  await runImportHtml(ws.input, ws.out, { locale: "ja" }, ws.deps);
+  const card = find((await ws.read("pages/ja/index.json")).body, "card");
+  assert.equal(card.style.base.paddingLeft, "20px");
+  assert.equal(card.style.responsive.find(({ minWidth }) => minWidth === 640).declarations.padding, "10px");
+  assert.equal(card.style.states.hover.color, undefined);
+  assert.equal(card.style.states.hover.backgroundColor, "green");
+  assert.equal(card.style.pseudo.before.states.hover.color, undefined);
+  assert.equal(card.style.pseudo.before.states.hover.opacity, ".5");
 });

@@ -426,16 +426,27 @@ function winningDeclarations(candidates, width, shorthandMap, tag) {
   return result;
 }
 function same(left, right) { return JSON.stringify(left) === JSON.stringify(right); }
+function declarationDiff(previous, next, shorthandMap) {
+  const declarations = {};
+  for (const key of new Set([...Object.keys(previous), ...Object.keys(next)])) {
+    if (same(previous[key], next[key])) continue;
+    if (next[key] === undefined) {
+      const shorthand = Object.keys(next).find((property) => shorthandContains(property, key, shorthandMap));
+      if (shorthand) { declarations[shorthand] = next[shorthand]; continue; }
+      declarations[key] = key === "display" ? "revert" : "unset";
+    } else declarations[key] = next[key];
+  }
+  // 一括指定を再出力するときは、その後も有効な個別指定も残す。
+  for (const shorthand of Object.keys(declarations)) for (const [property, value] of Object.entries(next))
+    if (shorthandContains(shorthand, property, shorthandMap)) declarations[property] = value;
+  return declarations;
+}
 function responsiveStyle(candidates, breakpoints, shorthandMap, tag) {
   const style = {}, values = breakpoints.map((width) => winningDeclarations(candidates, width, shorthandMap, tag));
   if (Object.keys(values[0]).length) style.base = values[0];
   const responsive = [];
   for (let index = 1; index < breakpoints.length; index++) {
-    const declarations = {};
-    for (const key of new Set([...Object.keys(values[index - 1]), ...Object.keys(values[index])])) if (!same(values[index - 1][key], values[index][key])) {
-      if (values[index][key] === undefined && Object.keys(values[index]).some((property) => shorthandContains(property, key, shorthandMap))) continue;
-      declarations[key] = values[index][key] === undefined ? (key === "display" ? "revert" : "unset") : values[index][key];
-    }
+    const declarations = declarationDiff(values[index - 1], values[index], shorthandMap);
     if (Object.keys(declarations).length) responsive.push({ minWidth: breakpoints[index], declarations });
   }
   if (responsive.length) style.responsive = responsive;
@@ -452,6 +463,11 @@ function importedBreakpointSettings(widths, report) {
     : selected.length === 3 ? ["Tablet", "Small", "PC"] : selected.length === 2 ? ["Tablet", "PC"] : ["PC"];
   return { base: { name: selected.length === 4 ? "Mini" : "Mobile", previewWidth: Math.min(375, selected[0] - 1) },
     breakpoints: selected.map((minWidth, index) => ({ name: names[index], minWidth, previewWidth: minWidth })) };
+}
+function conditionalDeclarations(base, candidates, shorthandMap, tag) {
+  const normal = winningDeclarations(base, 1280, shorthandMap, tag);
+  const active = winningDeclarations([...base, ...candidates], 1280, shorthandMap, tag);
+  return declarationDiff(normal, active, shorthandMap);
 }
 function cssStringContent(value) {
   const match = /^(?:"((?:\\.|[^"])*)"|'((?:\\.|[^'])*)')$/u.exec(value.trim());
@@ -509,7 +525,7 @@ function applyCascade(document, rules, domToPage, rootDomNodes, modules, tokens,
       const candidates = buckets.get(`${page.id}\u0000state:${state}`) ?? [];
       if (!candidates.length) continue;
       if (candidates.some((entry) => entry.media.min || Number.isFinite(entry.media.max))) report.warnings.push(reportItem("responsive_state_flattened", "幅条件付きの状態スタイルは base の状態へまとめました", { nodeId: page.id, state }));
-      const declarations = winningDeclarations(candidates, 1280, shorthandMap, page.tag);
+      const declarations = conditionalDeclarations(base, candidates, shorthandMap, page.tag);
       if (Object.keys(declarations).length) (style.states ??= {})[state] = declarations;
     }
     for (const pseudo of ["before", "after"]) {
@@ -523,7 +539,8 @@ function applyCascade(document, rules, domToPage, rootDomNodes, modules, tokens,
     for (const pseudo of ["before", "after"]) for (const state of new Set(Object.values(DYNAMIC_STATES).concat("open"))) {
       const candidates = buckets.get(`${page.id}\u0000pseudoState:${pseudo}:${state}`) ?? [];
       if (!candidates.length) continue;
-      const declarations = winningDeclarations(candidates, 1280, shorthandMap, page.tag);
+      const pseudoBase = buckets.get(`${page.id}\u0000pseudo:${pseudo}`) ?? [];
+      const declarations = conditionalDeclarations(pseudoBase, candidates, shorthandMap, page.tag);
       delete declarations.__content;
       if (Object.keys(declarations).length) {
         const layer = (style.pseudo ??= {})[pseudo] ??= { content: "" };
@@ -534,7 +551,8 @@ function applyCascade(document, rules, domToPage, rootDomNodes, modules, tokens,
       const pseudoPrefix = `${page.id}\u0000whenPseudo:`;
       if (key.startsWith(pseudoPrefix)) {
         const [node, state, pseudo] = key.slice(pseudoPrefix.length).split(":");
-        const declarations = winningDeclarations(candidates, 1280, shorthandMap, page.tag);
+        const pseudoBase = buckets.get(`${page.id}\u0000pseudo:${pseudo}`) ?? [];
+        const declarations = conditionalDeclarations(pseudoBase, candidates, shorthandMap, page.tag);
         const content = declarations.__content;
         delete declarations.__content;
         if (Object.keys(declarations).length && (style.when?.length ?? 0) < 16) {
@@ -548,7 +566,7 @@ function applyCascade(document, rules, domToPage, rootDomNodes, modules, tokens,
       if (!key.startsWith(prefix)) continue;
       const [node, state] = key.slice(prefix.length).split(":");
       if (candidates.some((entry) => entry.media.min || Number.isFinite(entry.media.max))) report.warnings.push(reportItem("responsive_when_flattened", "幅条件付きの when は base へまとめました", { nodeId: page.id }));
-      const declarations = winningDeclarations(candidates, 1280, shorthandMap, page.tag);
+      const declarations = conditionalDeclarations(base, candidates, shorthandMap, page.tag);
       if (Object.keys(declarations).length && (style.when?.length ?? 0) < 16) (style.when ??= []).push({ node, state, declarations });
       else if (Object.keys(declarations).length) report.dropped.push(reportItem("when_limit", "when の上限を超えた規則を落としました", { nodeId: page.id }));
     }
@@ -574,6 +592,23 @@ function convertAttrs(dom, tag, report) {
   }
   if (tag === "button" && output.type === undefined) output.type = "button";
   return output;
+}
+function rewritePageLinks(domToPage, htmlFiles) {
+  const paths = new Map(htmlFiles.map(({ name }) => {
+    const stem = basename(name, extname(name));
+    return [name, stem.toLowerCase() === "index" ? "/" : `/${safeName(stem, "imported-page")}`];
+  }));
+  for (const [dom, page] of domToPage) {
+    const href = page.attrs?.href;
+    if (typeof href !== "string" || /^(?:#|[a-z][a-z0-9+.-]*:|\/\/)/iu.test(href)) continue;
+    let url, path;
+    try { url = new URL(href, "https://import.invalid/"); path = decodeURIComponent(url.pathname.slice(1)); }
+    catch { throw new ImportFailure("import_invalid_link", href); }
+    const target = paths.get(path) ?? (path === "" && paths.has("index.html") ? "/" : null);
+    if (target) page.attrs.href = `${target}${url.search}${url.hash}`;
+    else if (/\.html?$/iu.test(path)) throw new ImportFailure("import_missing_file", path);
+    else if (!href.startsWith("/")) throw new ImportFailure("import_invalid_link", href);
+  }
 }
 function buildNodes(body, report) {
   const domToPage = new Map(), used = new Set(), inlineRules = [], assetUses = [];
@@ -783,7 +818,9 @@ async function runImportSingle(inputDirectory, outDirectory, options, deps) {
   if (errors.some((error) => !["missing-doctype", "non-void-html-element-start-tag-with-trailing-solidus"].includes(error.code))) throw new ImportFailure("import_invalid_html", errors[0].code);
   const body = findElement(document, "body");
   if (!body) throw new ImportFailure("import_invalid_html", "body がありません");
-  const built = buildNodes(body, report), sources = await collectSources(inputRoot, document, cssTree, propertyMap, report, workspace.styles.tokens ?? {});
+  const built = buildNodes(body, report);
+  rewritePageLinks(built.domToPage, htmlFiles);
+  const sources = await collectSources(inputRoot, document, cssTree, propertyMap, report, workspace.styles.tokens ?? {});
   for (const inline of built.inlineRules) {
     let block;
     try { block = cssTree.parse(inline.css, { context: "declarationList" }); }
