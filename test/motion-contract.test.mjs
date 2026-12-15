@@ -34,11 +34,12 @@ test("state styles accept standard properties and reject invalid states and valu
   const input = doc(); input.tokens.accent = { type: "color", value: "#c0392b" };
   input.body[0].children[2].style = { states: { hover: { color: { token: "accent" }, translate: "0 -2px", textDecorationLine: "underline" }, focus: { backgroundColor: "#fff8e6", borderColor: "#195640" }, active: { opacity: 0.8, scale: 0.98, rotate: 2, skew: "2deg 3deg" } } };
   assert.deepEqual(parsePageDocument(input).body[0].children[2].style, input.body[0].children[2].style);
-  for (const states of [{ hover: { width: 10 } }, { hover: { display: "none" } }, { hover: { fontSize: 20 } }, { hover: { transitionDuration: 200 } }]) {
+  for (const states of [{ hover: { width: 10 } }, { hover: { display: "none" } }, { hover: { fontSize: 20 } }, { hover: { transitionDuration: 200 } },
+    { hover: { backgroundImage: { asset: { provider: "uploads", id: "x" } } } }]) {
     assert.doesNotThrow(() => assertPersistableStyles(parsePageDocument(withStyle({ states }))));
   }
   for (const states of [{ visited: { color: "red" } }, { hover: { color: { token: "space" } } },
-    { hover: { backgroundImage: { asset: { provider: "uploads", id: "x" } } } }, { hover: { color: "red;}" } }, { hover: [] }, []]) reject(withStyle({ states }));
+    { hover: { color: "red;}" } }, { hover: [] }, []]) reject(withStyle({ states }));
 });
 
 test("appear and hidden ranges validate effects, timing and ordered non-overlapping widths", () => {

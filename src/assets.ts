@@ -1,4 +1,4 @@
-import type { AssetReference, PageDocument, PageNode } from "./types.js";
+import type { AssetReference, NodeStyle, PageDocument, PageNode, StyleDeclarations } from "./types.js";
 import { DocumentValidationError, assetId, fail, identifier, isSafePublicUrl, keys, record, string } from "./validation-utils.js";
 
 export type { AssetReference } from "./types.js";
@@ -173,6 +173,24 @@ export function collectAssetReferences(document: PageDocument): AssetPlacement[]
   const copy = (reference: AssetReference): AssetReference => ({ provider: reference.provider, id: reference.id });
   const cover = document.meta?.ogImage;
   if (cover && "asset" in cover) result.push({ reference: copy(cover.asset), target: "ogImage" });
+  function background(values: StyleDeclarations | undefined, nodeId: string, breakpoint: number | "base"): void {
+    const image = values?.backgroundImage;
+    if (!image || image === "none") return;
+    for (const layer of Array.isArray(image) ? image : [image]) if (typeof layer !== "string")
+      result.push({ reference: copy(layer.asset), nodeId, target: "background", breakpoint });
+  }
+  function styleBackground(style: NodeStyle | undefined, nodeId: string): void {
+    background(style?.base, nodeId, "base");
+    for (const entry of style?.responsive ?? []) background(entry.declarations, nodeId, entry.minWidth);
+    for (const values of Object.values(style?.states ?? {})) background(values, nodeId, "base");
+    for (const layer of Object.values(style?.pseudo ?? {})) {
+      background(layer.base, nodeId, "base");
+      for (const entry of layer.responsive ?? []) background(entry.declarations, nodeId, entry.minWidth);
+      for (const values of Object.values(layer.states ?? {})) background(values, nodeId, "base");
+    }
+    for (const entry of style?.when ?? []) background(entry.declarations, nodeId, "base");
+    for (const part of Object.values(style?.richText ?? {})) styleBackground(part, nodeId);
+  }
   function visit(nodes: readonly PageNode[]): void {
     for (const node of nodes) {
       if (node.type === "text") continue;
@@ -183,14 +201,8 @@ export function collectAssetReferences(document: PageDocument): AssetPlacement[]
           result.push({ reference: copy(value.asset), nodeId: node.id, target: "itemList", breakpoint: "base" });
         }
       }
-      const base = node.style?.base?.backgroundImage;
-      if (base && base !== "none") for (const layer of Array.isArray(base) ? base : [base]) if (typeof layer !== "string")
-        result.push({ reference: copy(layer.asset), nodeId: node.id, target: "background", breakpoint: "base" });
-      for (const entry of node.style?.responsive ?? []) {
-        const background = entry.declarations.backgroundImage;
-        if (background && background !== "none") for (const layer of Array.isArray(background) ? background : [background]) if (typeof layer !== "string")
-          result.push({ reference: copy(layer.asset), nodeId: node.id, target: "background", breakpoint: entry.minWidth });
-      }
+      styleBackground(node.style, node.id);
+      if (node.type === "component") for (const slot of Object.values(node.slots ?? {})) styleBackground(slot, node.id);
       if (node.type === "element") visit(node.children);
     }
   }

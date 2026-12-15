@@ -1,5 +1,5 @@
 import { resolvePageStyles, type SiteStyles } from "./site-styles.js";
-import type { AppearEffect, BlockContracts, DesignToken, NodeStyle, PageDocument, PageNode, StateName, StateProperty, StyleDeclarations, StyleProperty } from "./types.js";
+import type { AppearEffect, BlockContracts, DesignToken, NodeStyle, PageDocument, PageNode, PseudoName, StateName, StateProperty, StyleDeclarations, StyleProperty, When } from "./types.js";
 import { parsePageDocument } from "./document.js";
 import { declarationCss, fontFamilyCss, motionProperties, richTextPartSelector, richTextStyleParts, tokenCssValue } from "./style-values.js";
 import { parseResolvedAssets, resolvedAsset, type ResolvedAssetMap } from "./assets.js";
@@ -95,7 +95,7 @@ export function parsePageScope(value: unknown): PageScopeIdentity | undefined {
 const motion = new Set<string>(motionProperties);
 const isolatedBackgroundProperties = new Set<string>(["backgroundImage", "backgroundSize", "backgroundPosition", "backgroundRepeat", "backgroundFilter"]);
 const canvasMotionProperties = new Set<string>(motionProperties);
-type CanvasValueTier = "base" | `responsive-${number}` | `state-${StateName}` | `text-base` | `text-responsive-${number}` | `slot-${string}-base` | `slot-${string}-responsive-${number}` | `rich-${string}-base` | `rich-${string}-responsive-${number}`;
+type CanvasValueTier = "base" | `responsive-${number}` | `state-${StateName}` | `pseudo-${PseudoName}-base` | `pseudo-${PseudoName}-responsive-${number}` | `pseudo-${PseudoName}-state-${StateName}` | `when-${number}` | `text-base` | `text-responsive-${number}` | `slot-${string}-base` | `slot-${string}-responsive-${number}` | `rich-${string}-base` | `rich-${string}-responsive-${number}`;
 // Document token names start with a lowercase letter; the uppercase namespace cannot collide with them.
 const canvasValueName = (nodeId: string, tier: CanvasValueTier, property: string) => `--nw-Node-${nodeId}-${tier}-${property}`;
 function canvasCssValue(property: string, value: StyleDeclarations[keyof StyleDeclarations], assets: ResolvedAssetMap): string | undefined {
@@ -144,7 +144,15 @@ export function canvasNodeStyleValues(node: Exclude<PageNode, { type: "text" | "
       const declarations = isolatedBackground && responsive.declarations.position === "static" ? { ...responsive.declarations, position: "relative" } : responsive.declarations;
       putCanvasValues(result, declarations, assets, node.id, `responsive-${responsive.minWidth}`);
     }
-    for (const state of ["hover", "focus", "active"] as const) putCanvasValues(result, node.style.states?.[state], assets, node.id, `state-${state}`);
+    for (const state of ["hover", "focus", "focusWithin", "active", "checked", "open", "disabled"] as const) putCanvasValues(result, node.style.states?.[state], assets, node.id, `state-${state}`);
+    for (const pseudo of ["before", "after"] as const) {
+      const layer = node.style.pseudo?.[pseudo];
+      if (!layer) continue;
+      putCanvasValues(result, layer.base, assets, node.id, `pseudo-${pseudo}-base`);
+      for (const entry of layer.responsive ?? []) putCanvasValues(result, entry.declarations, assets, node.id, `pseudo-${pseudo}-responsive-${entry.minWidth}`);
+      for (const state of ["hover", "focus", "focusWithin", "active", "checked", "open", "disabled"] as const) putCanvasValues(result, layer.states?.[state], assets, node.id, `pseudo-${pseudo}-state-${state}`);
+    }
+    node.style.when?.forEach((entry, index) => putCanvasValues(result, entry.declarations, assets, node.id, `when-${index}`));
     if (node.style.appear) {
       result[canvasValueName(node.id, "base", "appearDuration")] = `${node.style.appear.duration}ms`;
       result[canvasValueName(node.id, "base", "appearDelay")] = `${node.style.appear.delay}ms`;
@@ -263,7 +271,14 @@ export function stateTransitionProperties(style: NodeStyle | undefined): string[
 // 動き始めの姿だけを持つ。終わりは要素の通常の見た目なので、動かない環境では内容がそのまま見える。
 const keyframes: Record<AppearEffect, string> = { fade: "opacity:0", "fade-up": "opacity:0;translate:0 24px", "fade-down": "opacity:0;translate:0 -24px",
   "fade-left": "opacity:0;translate:24px 0", "fade-right": "opacity:0;translate:-24px 0", zoom: "opacity:0;scale:.92" };
-const stateRule = (selector: string, state: StateName, body: string) => state === "hover" ? `@media (hover:hover){${selector}:hover{${body}}}` : `${selector}:${state === "focus" ? "focus-visible" : "active"}{${body}}`;
+const stateSuffix = (state: StateName) => state === "focus" ? ":focus-visible" : state === "focusWithin" ? ":focus-within"
+  : state === "open" ? "[open]" : `:${state}`;
+const stateRule = (selector: string, state: StateName, body: string, pseudo = "") => {
+  const rule = `${selector}${stateSuffix(state)}${pseudo}{${body}}`;
+  return state === "hover" ? `@media (hover:hover){${rule}}` : rule;
+};
+const cssString = (value: string) => JSON.stringify(value).replaceAll("<", "\\3c ").replaceAll(">", "\\3e ")
+  .replaceAll(" ", "\\2028 ").replaceAll(" ", "\\2029 ");
 /** @internal エディターのキャンバス用。forceState は選択中の要素へ状態の見た目を擬似クラスなしで重ね、paused は動きを止める。 */
 export type CanvasCssOptions = { forceState?: { nodeId: string; state: StateName } | undefined; motion?: "paused" | "play" | undefined; /** @internal Keep dynamic declarations out of the editor's style sheet. */ inlineStyleValues?: boolean | undefined;
   /** @internal ノードの選び方。キャンバス（inlineStyleValues）は属性、公開出力は class が既定。 */
@@ -289,9 +304,25 @@ export function sameCanvasCssShape(previous: PageDocument, next: PageDocument): 
       const candidate = rightResponsive[index];
       return !candidate || entry.minWidth !== candidate.minWidth || !sameDeclarations(entry.declarations, candidate.declarations);
     })) return false;
-    for (const state of ["hover", "focus", "active"] as const) {
+    for (const state of ["hover", "focus", "focusWithin", "active", "checked", "open", "disabled"] as const) {
       if (!sameDeclarations(left.states?.[state], right.states?.[state])) return false;
     }
+    const leftPseudo = left.pseudo ?? {}, rightPseudo = right.pseudo ?? {};
+    if (!sameKeys(leftPseudo, rightPseudo)) return false;
+    for (const pseudo of ["before", "after"] as const) {
+      const a = leftPseudo[pseudo], b = rightPseudo[pseudo];
+      if (!a && !b) continue;
+      if (!a || !b || a.content !== b.content || !sameDeclarations(a.base, b.base)) return false;
+      const ar = a.responsive ?? [], br = b.responsive ?? [];
+      if (ar.length !== br.length || ar.some((entry, index) => entry.minWidth !== br[index]?.minWidth || !sameDeclarations(entry.declarations, br[index]?.declarations))) return false;
+      for (const state of ["hover", "focus", "focusWithin", "active", "checked", "open", "disabled"] as const) if (!sameDeclarations(a.states?.[state], b.states?.[state])) return false;
+    }
+    const leftWhen = left.when ?? [], rightWhen = right.when ?? [];
+    if (leftWhen.length !== rightWhen.length || leftWhen.some((entry, index) => {
+      const candidate = rightWhen[index];
+      return !candidate || entry.node !== candidate.node || entry.state !== candidate.state || entry.pseudo !== candidate.pseudo
+        || entry.attr?.name !== candidate.attr?.name || entry.attr?.equals !== candidate.attr?.equals || !sameDeclarations(entry.declarations, candidate.declarations);
+    })) return false;
     const leftRich = left.richText ?? {}, rightRich = right.richText ?? {};
     if (!sameKeys(leftRich, rightRich) || richTextStyleParts.some((part) => !sameStyle(leftRich[part], rightRich[part]))) return false;
     return true;
@@ -328,8 +359,12 @@ export function canvasCss(document: PageDocument, options: CanvasCssOptions, ass
   const rules: string[] = [], scope = pageScopeKey(document), forced = options.forceState;
   if (forced) {
     const visit = (nodes: PageNode[]): NodeStyle | undefined => { for (const node of nodes) { if (node.type === "text") continue; if (node.id === forced.nodeId) return node.style; if (node.type === "element") { const found = visit(node.children); if (found) return found; } } return undefined; };
-    const values = visit(document.body)?.states?.[forced.state];
+    const style = visit(document.body), values = style?.states?.[forced.state];
     if (values && Object.keys(values).length) rules.push(`[data-nw-key="${scope}"] [data-nw-owner="${scope}"][data-nw-node="${forced.nodeId}"][data-nw-node="${forced.nodeId}"]{${options.inlineStyleValues ? canvasVariableDeclarations(values, assets, forced.nodeId, `state-${forced.state}`) : declarations(values, assets)}}`);
+    for (const pseudo of ["before", "after"] as const) {
+      const pseudoValues = style?.pseudo?.[pseudo]?.states?.[forced.state];
+      if (pseudoValues && Object.keys(pseudoValues).length) rules.push(`[data-nw-key="${scope}"] [data-nw-owner="${scope}"][data-nw-node="${forced.nodeId}"][data-nw-node="${forced.nodeId}"]::${pseudo}{${options.inlineStyleValues ? canvasVariableDeclarations(pseudoValues, assets, forced.nodeId, `pseudo-${pseudo}-state-${forced.state}`) : declarations(pseudoValues, assets)}}`);
+    }
   }
   if (options.motion === "paused") rules.push(`[data-nw-key="${scope}"],[data-nw-key="${scope}"] *{animation:none!important;transition:none!important}`);
   return rules.join("\n");
@@ -443,6 +478,30 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
           if (body) pushWidth(responsive.minWidth, `${selector}::before`, body);
         }
       }
+      for (const pseudo of ["before", "after"] as const) {
+        const layer = node.style?.pseudo?.[pseudo];
+        if (!layer) continue;
+        const base = options.inlineStyleValues ? canvasVariableDeclarations(layer.base ?? {}, assets, node.id, `pseudo-${pseudo}-base`) : declarations(layer.base ?? {}, assets);
+        pushBase(`${selector}::${pseudo}`, `content:${cssString(layer.content)};${base}`);
+        for (const entry of layer.responsive ?? []) {
+          const body = options.inlineStyleValues ? canvasVariableDeclarations(entry.declarations, assets, node.id, `pseudo-${pseudo}-responsive-${entry.minWidth}`) : declarations(entry.declarations, assets, "all", entry.minWidth);
+          if (body) pushWidth(entry.minWidth, `${selector}::${pseudo}`, body);
+        }
+        for (const state of ["hover", "focus", "focusWithin", "active", "checked", "open", "disabled"] as const) {
+          const values = layer.states?.[state];
+          if (values && Object.keys(values).length) rules.push(stateRule(selector, state, options.inlineStyleValues
+            ? canvasVariableDeclarations(values, assets, node.id, `pseudo-${pseudo}-state-${state}`) : declarations(values, assets), `::${pseudo}`));
+        }
+        const used = new Set(Object.values(layer.states ?? {}).flatMap((values) => Object.keys(values))), properties = transitionNames.filter(([property]) => used.has(property)).map(([, name]) => name).join(",");
+        const timing = (values: StyleDeclarations | undefined, tier: CanvasValueTier) => motionProperties.filter((property) => values?.[property] !== undefined).map((property) => options.inlineStyleValues
+          ? `${property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}:var(${canvasValueName(node.id, tier, property)});`
+          : declarationCss(property, values![property]!)).join("");
+        const baseTiming = timing(layer.base, `pseudo-${pseudo}-base`), widthTiming = (layer.responsive ?? []).map((entry) => [entry.minWidth, timing(entry.declarations, `pseudo-${pseudo}-responsive-${entry.minWidth}`)] as const).filter(([, body]) => body);
+        if (properties && (baseTiming || widthTiming.length)) {
+          rules.push(`${reduced}{${selector}::${pseudo}{transition-property:${properties};${baseTiming}}}`);
+          for (const [minWidth, body] of widthTiming) rules.push(`${reduced} and (min-width:${minWidth}px){${selector}::${pseudo}{${body}}}`);
+        }
+      }
       // 背景画像の版: その段の背景画像が効く範囲（次に背景画像を替える段の手前まで）で、広い画面の段の版を選び直す。
       if (!options.inlineStyleValues) {
         const target = isolatedBackground ? `${selector}::before` : selector;
@@ -495,9 +554,38 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
       if (node.type === "element") each(node.children);
     }
   })(document.body);
-  for (const { selector, nodeId, style } of styled) for (const state of ["hover", "focus", "active"] as const) {
+  for (const { selector, nodeId, style } of styled) for (const state of ["hover", "focus", "focusWithin", "active", "checked", "open", "disabled"] as const) {
     const values = style.states?.[state];
     if (values && Object.keys(values).length) rules.push(stateRule(selector, state, options.inlineStyleValues ? canvasVariableDeclarations(values, assets, nodeId, `state-${state}`) : declarations(values, assets)));
+  }
+  const parents = new Map<string, string | null>();
+  (function mapParents(nodes: readonly PageNode[], parent: string | null): void {
+    for (const node of nodes) if (node.type !== "text") {
+      parents.set(node.id, parent);
+      if (node.type === "element") mapParents(node.children, node.id);
+    }
+  })(document.body, null);
+  const nodeOnly = (nodeId: string) => {
+    const className = classes?.get(nodeId);
+    return className ? `.${className}` : `${owner}[data-nw-node="${nodeId}"]`;
+  };
+  const ancestors = (nodeId: string): (string | null)[] => {
+    const result: (string | null)[] = [nodeId];
+    let current = parents.get(nodeId) ?? null;
+    while (current !== null) { result.push(current); current = parents.get(current) ?? null; }
+    result.push(null);
+    return result;
+  };
+  const conditionSuffix = (entry: When): string => entry.state ? stateSuffix(entry.state)
+    : `[${entry.attr!.name}${entry.attr!.equals === undefined ? "" : `=${cssString(entry.attr!.equals)}`}]`;
+  for (const { nodeId, style } of styled) for (const [index, entry] of (style.when ?? []).entries()) {
+    const condition = conditionSuffix(entry), common = ancestors(nodeId).find((candidate) => ancestors(entry.node).includes(candidate)) ?? null;
+    const commonSelector = common === null ? scope : select(common);
+    const guarded = common === entry.node ? `${commonSelector}${condition}` : `${commonSelector}:has(${nodeOnly(entry.node)}${condition})`;
+    const target = common === nodeId ? guarded : `${guarded} ${nodeOnly(nodeId)}`;
+    const selector = `${target}${entry.pseudo ? `::${entry.pseudo}` : ""}`;
+    const body = options.inlineStyleValues ? canvasVariableDeclarations(entry.declarations, assets, nodeId, `when-${index}`) : declarations(entry.declarations, assets);
+    if (body) rules.push(entry.state === "hover" ? `@media (hover:hover){${selector}{${body}}}` : `${selector}{${body}}`);
   }
   const paused = options.motion === "paused", effects = new Set<AppearEffect>(), name = (effect: AppearEffect) => `${pageScopeKey(document)}-${effect}`;
   for (const { selector, nodeId, style } of paused ? [] : styled) {

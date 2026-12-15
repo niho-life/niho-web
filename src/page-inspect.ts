@@ -41,7 +41,7 @@ const TAGS = new Set([
   "table", "caption", "colgroup", "col", "thead", "tbody", "tfoot", "tr", "th", "td",
   "svg", "g", "path", "circle", "ellipse", "line", "polyline", "polygon", "rect"
 ]);
-const STATES: readonly StateName[] = ["hover", "focus", "active"];
+const STATES: readonly StateName[] = ["hover", "focus", "focusWithin", "active", "checked", "open", "disabled"];
 const LAYOUT_PROPERTIES: readonly StyleProperty[] = ["display", "flexDirection", "flexWrap", "justifyContent", "alignItems", "alignContent", "width", "height", "minWidth", "maxWidth", "minHeight", "maxHeight", "gap", "rowGap", "columnGap", "gridTemplateColumns", "gridTemplateRows", "position"];
 const INHERITED_PROPERTIES = new Set<StyleProperty>([
   "color", "fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing", "wordSpacing", "fontVariantEastAsian",

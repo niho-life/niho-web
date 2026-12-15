@@ -142,6 +142,8 @@ export function normalizeNodeFragment(source: readonly PageNode[], destination: 
   };
   copies.forEach(rename);
   const updateReferences = (node: PageNode): void => {
+    if (node.type === "text") return;
+    if (node.style?.when) node.style.when = node.style.when.map((entry) => nodeIds.has(entry.node) ? { ...entry, node: nodeIds.get(entry.node)! } : entry);
     if (node.type !== "element") return;
     if (node.itemList) node.itemList.fields = node.itemList.fields.map((field) => field.binding && nodeIds.has(field.binding) ? { ...field, binding: nodeIds.get(field.binding)! } : field);
     if (node.interaction?.type === "carousel") node.interaction.binding = remapCarouselBinding(node.interaction.binding, (id) => nodeIds.get(id) ?? id);

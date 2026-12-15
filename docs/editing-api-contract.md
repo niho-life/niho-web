@@ -302,6 +302,17 @@ CMS の本文を入れる要素の、本文の要素の種類ごとの見た目�
  {"type":"richTextStyle","nodeId":"article-body","part":"h2","breakpoint":"base","property":"borderLeftColor","value":{"token":"accent"}}]
 ```
 
+### 飾りと条件付きの見た目
+
+`pseudoStyle` は既存の `before` / `after` レイヤーの base・幅別宣言を1件ずつ変更し、`pseudoState` はそのレイヤーの既存状態宣言を変更します。`whenStyle` は既存の `when[index]` の宣言値だけを変更し、`removeWhen` は条件全体を削除します。宣言値を省くとその宣言を外します。これらは条件やレイヤーを暗黙に新設せず、条件の新設・`content` の決定は pull/push するページJSONで行います。Studio GUI の「飾り（前）」「飾り（後）」と条件一覧も同じ操作を送ります。
+
+```json
+[{"type":"pseudoStyle","nodeId":"bookmark","pseudo":"before","breakpoint":"base","property":"left","value":12},
+ {"type":"pseudoState","nodeId":"bookmark","pseudo":"after","state":"hover","values":{"color":"#ff0000"}},
+ {"type":"whenStyle","nodeId":"check-mark","index":0,"property":"opacity","value":1},
+ {"type":"removeWhen","nodeId":"old-label","index":0}]
+```
+
 ### ボックスで囲む・囲みを解除
 
 `niho-edit apply` に渡す操作列で `wrap` を指定します。`nodeIds` は同じ親にある隣り合う要素のIDを文書順に1〜500件指定し、`wrapperId` は `group_` で始まる未使用の要素IDを指定します。

@@ -7959,8 +7959,7 @@ testWithD1("live preview serves items at their detail template URL, including un
   const published = [await save("posts", "Published article", "published-one"), await save("circles", "A circle", "circle-one")];
   await site.read("cms.release.apply", await releasePlan(site, schemaRevision, null, published));
   const element = (id, tag, children) => ({ type: "element", id, tag, children });
-  const template = async (collectionId, path, basePath) => {
-    const { page } = await pageChange(browser, { action: "create", siteId: site.siteId, locale: "ja", title: collectionId, path });
+  const template = async (page, collectionId, basePath) => {
     const current = await body(await browser("GET", "/" + page.pageId), 200);
     await body(await browser("PUT", "/" + page.pageId + "/draft", { expectedVersion: current.version,
       document: { ...current.document, body: [element("item-title", "h1", [{ type: "text", text: "Title" }])] },
@@ -7968,11 +7967,15 @@ testWithD1("live preview serves items at their detail template URL, including un
         detail: { collectionId, slugFieldId: "slug", basePath, fields: [{ nodeId: "item-title", fieldId: "title", target: "text" }] } } }), 200);
     return page.pageId;
   };
-  const postTemplate = await template("posts", "/post-detail", "/posts");
-  // 別のコレクションのテンプレートが、ページ ID の順で記事のテンプレートより先に来るようにする。
-  let circleTemplate = await template("circles", "/circle-detail-0", "/circles-0");
-  for (let index = 1; circleTemplate > postTemplate && index < 30; index++) circleTemplate = await template("circles", `/circle-detail-${index}`, `/circles-${index}`);
-  assert.ok(circleTemplate < postTemplate);
+  // ページ ID の順で別コレクションが先になるよう、作成後に割り当てる。
+  const pages = [];
+  for (const path of ["/detail-a", "/detail-b"]) {
+    const { page } = await pageChange(browser, { action: "create", siteId: site.siteId, locale: "ja", title: path, path });
+    pages.push(page);
+  }
+  pages.sort((left, right) => left.pageId < right.pageId ? -1 : 1);
+  await template(pages[0], "circles", "/circles-0");
+  await template(pages[1], "posts", "/posts");
   assert.equal((await publishSite(h.send, site.siteId)).status, "released");
   const draft = await save("posts", "Draft article", "draft_one");
   // 編集画面のアドレスは、汎用の /cms/ ではなく詳細ページのもの（前置きと項目のアドレス）。

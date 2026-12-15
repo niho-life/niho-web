@@ -43,6 +43,7 @@ import { componentIssues, componentUsage, parseComponentLibrary, type ResolvedOr
 import { bumpChangedComponentVersions, componentCreationLock, componentDocument, createComponentFromNode, duplicateComponent, removeComponent, renameComponent, setComponentKind, setComponentProp, withComponentDocument } from "./component-model.js";
 import { ComponentBanner, ComponentDialogBody, ComponentPanel, ComponentSettings, CreateComponentSection, InstanceInspector, LibraryReloadDialogBody, MasterPropFields, SiteComponentBanner, SiteComponentSettings, componentDialogTitle, type ComponentDialogState, type InputRenderer } from "./component-panel.js";
 import { BlockSlotInspector, BlockSlotList, applyToSlot, declaredSlot, previewRegistry, slotFromTarget, slotOperations } from "./block-slot-panel.js";
+import { PseudoLayerInspector, PseudoWhenList, WhenInspector, type DecorationChoice } from "./pseudo-when-panel.js";
 import { parseBlankEmbedRegistry } from "./embeds.js";
 import { eligibleFormCompletionPages } from "./form-completion.js";
 import {
@@ -742,6 +743,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   const [slotChoice, setSlotChoice] = useState<{ of: string; name: string | null; back?: string } | null>(null);
   // CMS の本文を入れる要素で選んだ本文の要素の種類。part が null なら要素全体（back は戻る前の種類）。
   const [richTextChoice, setRichTextChoice] = useState<{ of: string; part: RichTextStylePart | null; back?: RichTextStylePart } | null>(null);
+  const [decorationChoice, setDecorationChoice] = useState<DecorationChoice | null>(null);
 
   const [fieldEpoch, setFieldEpoch] = useState(0), [assetResolveEpoch, setAssetResolveEpoch] = useState(0), [assetProviderEpoch, setAssetProviderEpoch] = useState(0);
   const [assetPanelMounted, setAssetPanelMounted] = useState(false);
@@ -1264,6 +1266,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     if (path && mode === "replace") setElementTab(slot && !targetMode ? defaultSlotTab(path, slot) : defaultElementTab(path));
     else if (mode !== "replace") setElementTab("box");
     setSlotChoice(mode === "replace" && primary && slot && !targetMode ? { of: primary, name: slot } : null);
+    setDecorationChoice(null);
     setSelectedLocalizationUnit(null);
     setSelectedCanvasNode(null);
     setCanvasReveal(null);
@@ -1282,6 +1285,10 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   }
   /** 選択中の業務ブロックの表示領域を選ぶ。null は「ブロック全体に戻る」。 */
   function chooseSlot(name: string | null) { if (hasInput) { setNotice("入力を適用するか取り消してから選択を変えてください。"); return; } if (!targetMode && !editBlocked && selection && selectedId) { setElementTab(name ? defaultSlotTab(selection, name) : defaultElementTab(selection)); setSlotChoice({ of: selectedId, name, ...(!name && slotName ? { back: slotName } : {}) }); setDraft(null); setStyleState("normal"); } }
+  function chooseDecoration(choice: DecorationChoice | null) {
+    if (hasInput) { setNotice("入力を適用するか取り消してから選択を変えてください。"); return; }
+    if (!targetMode && !editBlocked) { setDecorationChoice(choice); setSlotChoice(null); setRichTextChoice(null); setElementTab("box"); setDraft(null); setStyleState("normal"); }
+  }
 
   /**
    * 部品の文書へ操作を適用する。表示と同じく、サイト共通に同名の定義がある token はサイトの定義で検証する（ページでの描画と同じ優先順）。
@@ -2120,6 +2127,8 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   const richTextTargets = richTextTargetIds(session?.cmsBindings), richTextNode = !targetMode && richTextEditable(node, richTextTargets) ? node : undefined;
   const richTextPart = richTextNode && richTextChoice?.of === selectedId ? richTextChoice.part : null;
   const richTextBack = richTextNode && richTextChoice?.of === selectedId && !richTextChoice.part ? richTextChoice.back : undefined;
+  const decoration = decorationChoice?.of === selectedId && node && node.type !== "text"
+    && (decorationChoice.kind === "pseudo" ? !!node.style?.pseudo?.[decorationChoice.pseudo] : !!node.style?.when?.[decorationChoice.index]) ? decorationChoice : null;
   // 表示領域を選んでいる間は、選択中のブロックへの見た目の操作（キャンバスのサイズ変更・スタイルパネルの適用）をその領域へ写す。
   const applyStyle = (operation: EditorOperation | readonly EditorOperation[]) => {
     const operations: readonly EditorOperation[] = Array.isArray(operation) ? operation : [operation as EditorOperation];
@@ -3362,7 +3371,14 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
         style={{ tiers, tier, width, setWidth, pending, fieldKey: `${pathKey}-slot-${slotName}`, disabled: editBlocked, tab: elementTab }} />
         : richTextNode && richTextPart && selection && document ? <RichTextPartInspector key={`${pathKey}-rich-${richTextPart}`} document={document} node={richTextNode} path={selection} part={richTextPart} blocks={blocks}
           saved={masterId ? savedMaster : session?.saved} back={() => chooseRichTextPart(null)} apply={apply} preview={previewOperation} reason={reason} notify={setNotice}
-          style={{ tiers, tier, width, setWidth, pending, fieldKey: `${pathKey}-rich-${richTextPart}`, disabled: editBlocked, tab: elementTab }} /> : <>
+          style={{ tiers, tier, width, setWidth, pending, fieldKey: `${pathKey}-rich-${richTextPart}`, disabled: editBlocked, tab: elementTab }} />
+        : decoration?.kind === "pseudo" && node && node.type !== "text" && selection && document ? <PseudoLayerInspector key={`${pathKey}-pseudo-${decoration.pseudo}`} document={document} owner={node} path={selection} pseudo={decoration.pseudo} blocks={blocks}
+          {...((masterId ? savedMaster : session?.saved) === undefined ? {} : { saved: masterId ? savedMaster : session?.saved })} back={() => chooseDecoration(null)} apply={(operations) => apply(operations)} preview={previewOperation} reason={reason} notify={setNotice}
+          style={{ tiers, tier, width, setWidth, pending, fieldKey: `${pathKey}-pseudo-${decoration.pseudo}`, disabled: editBlocked, tab: elementTab, styleState, setStyleState }} />
+        : decoration?.kind === "when" && node && node.type !== "text" && selection && document ? <WhenInspector key={`${pathKey}-when-${decoration.index}`} document={document} owner={node} path={selection} index={decoration.index} blocks={blocks}
+          {...((masterId ? savedMaster : session?.saved) === undefined ? {} : { saved: masterId ? savedMaster : session?.saved })} back={() => chooseDecoration(null)} remove={() => { const error = apply({ type: "removeWhen", path: selection, index: decoration.index }); if (error) setNotice(error); else chooseDecoration(null); }}
+          apply={(operations) => apply(operations)} preview={previewOperation} reason={reason} notify={setNotice}
+          style={{ tiers, tier, width, setWidth, pending, fieldKey: `${pathKey}-when-${decoration.index}`, disabled: editBlocked, tab: elementTab }} /> : <>
       {!node && <p className="e-help">要素を選択してください。</p>}
       {node?.type === "element" && node.itemList && selection && elementTab === "data" && <ItemListPanel key={node.id} node={node} path={selection} disabled={editBlocked || targetMode} contentOnly={contentOnly} apply={apply}
         {...(selectedListOrigin?.listId === node.id ? { rowId: selectedListOrigin.rowId } : {})}
@@ -3469,6 +3485,8 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
         : !targetMode && <CreateComponentSection disabled={libraryBlocked || hasInput} reason={reason("*") ?? (document ? componentCreationLock(document, selection, session?.locks ?? [])?.reason : undefined)} open={() => setComponentDialog({ type: "create", path: selection })} />)}
       {node?.type === "text" && elementTab === "settings" && <p className="e-help">このテキスト要素に追加設定はありません。</p>}
       {richTextNode && elementTab === "box" && <RichTextPartList node={richTextNode} choose={chooseRichTextPart} disabled={editBlocked} focus={richTextBack} />}
+      {node && node.type !== "text" && document && selection && elementTab === "box" && <PseudoWhenList document={document} node={node} choose={chooseDecoration}
+        remove={(index) => { const error = apply({ type: "removeWhen", path: selection, index }); if (error) setNotice(error); }} disabled={editBlocked || targetMode} />}
       {!contentOnly && node && node.type !== "text" && selection && document && elementTab !== "data" && <StyleInspector key={pathKey} document={document} saved={masterId ? savedMaster : session?.saved} node={node} path={selection} blocks={blocks} tiers={tiers} tier={tier} tab={elementTab} origins={styleOrigins}
         width={width} setWidth={setWidth} apply={apply} preview={previewOperation} pending={pending} fieldKey={pathKey} disabled={editBlocked || targetMode} reason={reason} notify={setNotice} styleState={styleState} setStyleState={setStyleState} stateControl="external"
         {...(rowPhoto || cmsImage ? { sharedImage: true } : {})}

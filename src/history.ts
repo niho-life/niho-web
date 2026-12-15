@@ -95,7 +95,7 @@ function compareNodes(changes: DocumentChange[], before: Owned, after: Owned): v
 }
 function compareStyle(changes: DocumentChange[], label: string, before: NodeStyle | undefined, after: NodeStyle | undefined): void {
   if (!same(before?.textStyle, after?.textStyle)) changes.push({ path: `${label} のテキストスタイル`, before: show(before?.textStyle), after: show(after?.textStyle) });
-  for (const [field, name] of [["states", "状態別の見た目"], ["appear", "登場の演出"], ["hidden", "幅別の非表示"]] as const) {
+  for (const [field, name] of [["states", "状態別の見た目"], ["pseudo", "飾り"], ["when", "条件付きの見た目"], ["appear", "登場の演出"], ["hidden", "幅別の非表示"]] as const) {
     if (!same(before?.[field], after?.[field])) changes.push({ path: `${label} の${name}`, before: show(before?.[field] === undefined ? undefined : JSON.stringify(before[field])), after: show(after?.[field] === undefined ? undefined : JSON.stringify(after[field])) });
   }
   const oldStyle = flatStyle(before), newStyle = flatStyle(after);

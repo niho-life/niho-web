@@ -6,8 +6,8 @@ import { type EditorBlockRegistry, type EditorLock, type EditorPage, type Editor
 import { findPathConflict, validatePagePath } from "./pages.js";
 import { indexedNodes, indexedNodesById, nodeAt, siblingsAt, walkNodes, type NodePath } from "./node-tree.js";
 import { normalizeNodeFragment } from "./editor-fragment.js";
-import type { Appear, AssetReference, BlockContract, ComponentLibrary, ComponentNode, DesignToken, ElementNode, HiddenRange, IconName, InstanceNode, ItemList, NodeStyle, PageDocument, RichTextStylePart, PageMeta, PageNode, PublicPropValue, StateName, StateProperty, StyleDeclarations, StyleProperty, StyleValue, TextStyle } from "./types.js";
-import { parseStyle, parseTextStyles, parseTokens, richTextStyleParts, richTextStyleTags, stateNames, textStyleProperties } from "./style-values.js";
+import type { Appear, AssetReference, BlockContract, ComponentLibrary, ComponentNode, DesignToken, ElementNode, HiddenRange, IconName, InstanceNode, ItemList, NodeStyle, PageDocument, PseudoName, RichTextStylePart, PageMeta, PageNode, PublicPropValue, StateName, StateProperty, StyleDeclarations, StyleProperty, StyleValue, TextStyle } from "./types.js";
+import { parseStyle, parseTextStyles, parseTokens, pseudoNames, richTextStyleParts, richTextStyleTags, stateNames, textStyleProperties } from "./style-values.js";
 import { assertMotionStylePatch, sameMotionValue, type MotionStylePatch } from "./builder.js";
 import { fail, identifier, isSafeHttpsOrigin, isSafePublicUrl, keys, line, record } from "./validation-utils.js";
 import { normalizeEmbedSource } from "./embeds.js";
@@ -111,6 +111,12 @@ export type EditorOperation =
   | { type: "slotStyle"; path: NodePath; slot: string; breakpoint: number | "base"; property: StyleProperty; value: StyleValue | undefined }
   /** CMS の本文を入れる要素の、本文の要素の種類ごとの見た目。値の検証は通常の style と同じ。undefined で解除する。 */
   | { type: "richTextStyle"; path: NodePath; part: RichTextStylePart; breakpoint: number | "base"; property: StyleProperty; value: StyleValue | undefined }
+  /** ::before / ::after の通常・幅別の宣言。レイヤーの content と状態、when は保持する。 */
+  | { type: "pseudoStyle"; path: NodePath; pseudo: PseudoName; breakpoint: number | "base"; property: StyleProperty; value: StyleValue | undefined }
+  | { type: "pseudoState"; path: NodePath; pseudo: PseudoName; state: StateName; values: Partial<Record<StateProperty, StyleValue | undefined>> }
+  /** 既存 when の宣言値の変更・宣言の削除と、条件全体の削除。条件の新設は文書 JSON で行う。 */
+  | { type: "whenStyle"; path: NodePath; index: number; property: StyleProperty; value: StyleValue | undefined }
+  | { type: "removeWhen"; path: NodePath; index: number }
   /** 版履歴・端末内の退避から内容だけを戻す。対象・schemaVersion・revision は現在の文書のまま。 */
   | { type: "restore"; document: PageDocument }
   | MetaOperation;
@@ -346,7 +352,11 @@ function preserveRange(original: PageDocument, before: ElementNode | ComponentNo
 }
 const styleName = (name: string) => { if (!/^[a-z][A-Za-z0-9-]*$/.test(name)) throw new Error("名前は英小文字で始まる英数字と - で指定してください。"); };
 function eachDeclarations(document: PageDocument, visit: (declarations: Declarations) => void): void {
-  for (const { node } of walkNodes(document)) if (node.type !== "text" && node.style) [node.style.base, ...(node.style.responsive ?? []).map((entry) => entry.declarations), ...Object.values(node.style.states ?? {})].forEach((values) => values && visit(values as Declarations));
+  for (const { node } of walkNodes(document)) if (node.type !== "text" && node.style) {
+    [node.style.base, ...(node.style.responsive ?? []).map((entry) => entry.declarations), ...Object.values(node.style.states ?? {}),
+      ...Object.values(node.style.pseudo ?? {}).flatMap((layer) => [layer.base, ...(layer.responsive ?? []).map((entry) => entry.declarations), ...Object.values(layer.states ?? {})]),
+      ...(node.style.when ?? []).map((entry) => entry.declarations)].forEach((values) => values && visit(values as Declarations));
+  }
   // CMS の本文の要素の見た目も同じ参照を持てる。
   for (const { node } of walkNodes(document)) if (node.type === "element") for (const style of Object.values(node.style?.richText ?? {})) [style.base, ...(style.responsive ?? []).map((entry) => entry.declarations)].forEach((values) => values && visit(values as Declarations));
   // 業務ブロックの表示領域も同じ参照を持てる（共通の値の削除では今の値へ置き換える）。
@@ -399,7 +409,7 @@ const plainBoxKeys = new Set(["type", "id", "tag", "children"]);
 function hasPlainBlockFlow(node: PageNode): boolean {
   if (node.type !== "element" || !blockFlowTags.has(node.tag) || node.interaction || node.embed) return false;
   const { style } = node;
-  if (style?.appear || style?.hidden?.length || Object.keys(style?.states ?? {}).length) return false;
+  if (style?.appear || style?.hidden?.length || Object.keys(style?.states ?? {}).length || Object.keys(style?.pseudo ?? {}).length || style?.when?.length) return false;
   const declarations = [style?.base ?? {}, ...(style?.responsive ?? []).map((rule) => rule.declarations)];
   return declarations.every((rule) => Object.entries(rule).every(([name, value]) =>
     (name === "display" && value === "block") || (textStyleProperties as readonly string[]).includes(name)));
@@ -713,6 +723,41 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
       if (Object.keys(next).length) parts[operation.part] = next; else delete parts[operation.part];
       if (Object.keys(parts).length) style.richText = parts; else delete style.richText;
       if (!Object.keys(style).length) delete node.style;
+    } else if (operation.type === "pseudoStyle") {
+      if (node.type === "text" || !pseudoNames.includes(operation.pseudo)) throw new Error("飾りレイヤーが見つかりません。");
+      const style = node.style, layer = style?.pseudo?.[operation.pseudo];
+      if (!style || !layer) throw new Error("飾りレイヤーが見つかりません。");
+      const base = { ...layer.base }, widths = (layer.responsive ?? []).map((entry) => ({ minWidth: entry.minWidth, declarations: { ...entry.declarations } }));
+      let declarations = base;
+      if (operation.breakpoint !== "base") {
+        let entry = widths.find((entry) => entry.minWidth === operation.breakpoint);
+        if (!entry) { entry = { minWidth: operation.breakpoint, declarations: {} }; widths.push(entry); widths.sort((a, b) => a.minWidth - b.minWidth); }
+        declarations = entry.declarations;
+      }
+      if (operation.value === undefined) delete declarations[operation.property]; else declarations[operation.property] = cloneEditorValue(operation.value);
+      const responsive = widths.filter((entry) => Object.keys(entry.declarations).length);
+      style.pseudo = { ...style.pseudo, [operation.pseudo]: { content: layer.content, ...(Object.keys(base).length ? { base } : {}), ...(responsive.length ? { responsive } : {}), ...(layer.states && Object.keys(layer.states).length ? { states: cloneEditorValue(layer.states) } : {}) } };
+    } else if (operation.type === "pseudoState") {
+      if (node.type === "text" || !pseudoNames.includes(operation.pseudo) || !stateNames.includes(operation.state)) throw new Error("飾りレイヤーの状態が見つかりません。");
+      const style = node.style, layer = style?.pseudo?.[operation.pseudo];
+      if (!style || !layer) throw new Error("飾りレイヤーが見つかりません。");
+      const states = cloneEditorValue(layer.states ?? {}), values: StyleDeclarations = { ...states[operation.state] };
+      for (const [property, value] of Object.entries(operation.values)) if (value === undefined) delete values[property as StyleProperty]; else values[property as StyleProperty] = cloneEditorValue(value);
+      if (Object.keys(values).length) states[operation.state] = values; else delete states[operation.state];
+      const nextLayer = { ...layer };
+      if (Object.keys(states).length) nextLayer.states = states; else delete nextLayer.states;
+      style.pseudo = { ...style.pseudo, [operation.pseudo]: nextLayer };
+    } else if (operation.type === "whenStyle" || operation.type === "removeWhen") {
+      if (node.type === "text" || !Number.isSafeInteger(operation.index) || operation.index < 0 || operation.index >= (node.style?.when?.length ?? 0)) throw new Error("条件付きの見た目が見つかりません。");
+      const when = cloneEditorValue(node.style!.when!);
+      if (operation.type === "removeWhen") when.splice(operation.index, 1);
+      else {
+        const entry = when[operation.index]!, declarations = { ...entry.declarations };
+        if (operation.value === undefined) delete declarations[operation.property]; else declarations[operation.property] = cloneEditorValue(operation.value);
+        when[operation.index] = { ...entry, declarations };
+      }
+      if (when.length) node.style!.when = when; else delete node.style!.when;
+      if (!Object.keys(node.style!).length) delete node.style;
     } else if (operation.type === "motionPreset") {
       if (node.type === "text") throw new Error("親要素の見た目を編集してください。");
       if (operation.style) assertMotionStylePatch(operation.style);
@@ -742,8 +787,11 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
         ...(Object.keys(base).length ? { base } : {}),
         ...(before?.responsive?.length ? { responsive: cloneEditorValue(before.responsive) } : {}),
         ...(Object.keys(states).length ? { states } : {}),
+        ...(before?.pseudo && Object.keys(before.pseudo).length ? { pseudo: cloneEditorValue(before.pseudo) } : {}),
+        ...(before?.when?.length ? { when: cloneEditorValue(before.when) } : {}),
         ...(appear ? { appear } : {}),
-        ...(before?.hidden?.length ? { hidden: cloneEditorValue(before.hidden) } : {})
+        ...(before?.hidden?.length ? { hidden: cloneEditorValue(before.hidden) } : {}),
+        ...(before?.richText && Object.keys(before.richText).length ? { richText: cloneEditorValue(before.richText) } : {})
       };
       if (Object.keys(style).length) node.style = style; else delete node.style;
       // trusted host の定義でも値はその場で検証し、関数末尾の所有権復元後にも同じ validator を通す。
@@ -754,8 +802,8 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
       const states = (node.style ??= {}).states ??= {};
       for (const name of new Set([operation.state, ...(operation.also ?? [])])) {
         if (!stateNames.includes(name)) throw new Error("状態が不正です。");
-        const values: Declarations = { ...states[name] };
-        for (const [property, value] of Object.entries(operation.values)) if (value === undefined) delete values[property]; else values[property] = cloneEditorValue(value);
+        const values: StyleDeclarations = { ...states[name] };
+        for (const [property, value] of Object.entries(operation.values)) if (value === undefined) delete values[property as StyleProperty]; else values[property as StyleProperty] = cloneEditorValue(value);
         if (Object.keys(values).length) states[name] = values; else delete states[name];
       }
       if (!Object.keys(states).length) delete node.style.states;

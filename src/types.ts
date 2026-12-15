@@ -19,10 +19,10 @@ export type TextStyle = {
   base: TextStyleDeclarations;
   responsive?: { minWidth: number; declarations: TextStyleDeclarations }[];
 };
-/** 状態スタイルで変えられる見た目。レイアウトを動かさないものだけ。 */
+/** 状態スタイルで変えられる見た目。通常の宣言と同じプロパティを持てる。 */
 export type StateProperty = StyleProperty;
-export type StateName = "hover" | "focus" | "active";
-export type StateDeclarations = Partial<Record<StateProperty, StyleValue>>;
+export type StateName = "hover" | "focus" | "focusWithin" | "active" | "checked" | "open" | "disabled";
+export type StateDeclarations = StyleDeclarations;
 export type MotionEasing = "ease" | "ease-in" | "ease-out" | "ease-in-out" | "linear";
 export type AppearEffect = "fade" | "fade-up" | "fade-down" | "fade-left" | "fade-right" | "zoom";
 /** 登場の演出。動きを減らす設定の利用者と未対応ブラウザでは動かさず、内容はそのまま見える。 */
@@ -43,14 +43,35 @@ export type HiddenRange = { minWidth: number; maxWidth?: number };
  * p・h2〜h4・ul・ol・blockquote・figure・nav（目次）は直下、li は直下のリストの項目、a・strong・img・figcaption は中のすべて。
  */
 export type RichTextStylePart = "p" | "h2" | "h3" | "h4" | "ul" | "ol" | "li" | "a" | "strong" | "blockquote" | "figure" | "figcaption" | "img" | "nav";
+export type PseudoName = "before" | "after";
+export type PseudoLayer = {
+  /** 装飾として描く文字。翻訳単位にはしない。 */
+  content: string;
+  base?: StyleDeclarations;
+  responsive?: { minWidth: number; declarations: StyleDeclarations }[];
+  states?: Partial<Record<StateName, StateDeclarations>>;
+};
+export type When = {
+  /** 同じ文書内の ID 付きノード。 */
+  node: string;
+  state?: StateName;
+  attr?: { name: `data-${string}`; equals?: string };
+  /** 省略時は要素自身、指定時は自分の装飾レイヤーへ適用する。 */
+  pseudo?: PseudoName;
+  declarations: StyleDeclarations;
+};
 export type NodeStyle = {
   /** 文書の textStyles のキー。ノード個別の指定が優先する。 */
   textStyle?: string;
   base?: StyleDeclarations;
   /** mobile first。minWidth は昇順・重複不可。 */
   responsive?: { minWidth: number; declarations: StyleDeclarations }[];
-  /** hover は (hover:hover) の中、focus は :focus-visible、active は :active。 */
+  /** hover は (hover:hover) の中、focus は :focus-visible。 */
   states?: Partial<Record<StateName, StateDeclarations>>;
+  /** 子を増やさず、本来の ::before / ::after として描く装飾。 */
+  pseudo?: Partial<Record<PseudoName, PseudoLayer>>;
+  /** 同じ文書の別ノードの状態・data属性を条件にした見た目。最大16件。 */
+  when?: When[];
   appear?: Appear;
   /** 昇順・重なりなし・最大 12。 */
   hidden?: HiddenRange[];
