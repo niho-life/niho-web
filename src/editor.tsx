@@ -178,7 +178,9 @@ const inspectorTabsFor = (node: PageNode | undefined): readonly WorkspaceTab<Ins
   if (node?.type === "element" && node.interaction?.type === "loop-box") return loopBoxInspectorTabs;
   if (node?.type === "element" && node.itemList) return itemListInspectorTabs;
   if (node?.type === "element" && node.tag === "video") return videoInspectorTabs;
-  if (node?.type === "element" && (node.tag === "img" || node.tag === "picture" || node.tag === "svg")) return imageInspectorTabs;
+  if (node?.type === "element" && (node.tag === "img" || node.tag === "picture")) return imageInspectorTabs;
+  // SVG は画像の設定（差し替え・代替テキスト）を持たないので、空の「画像」タブを開かずボックスとして扱う。
+  if (node?.type === "element" && node.tag === "svg") return boxInspectorTabs;
   if (node?.type === "element" && ["form", "label", "input", "textarea", "select", "option", "button", "fieldset", "legend"].includes(node.tag)) return formInspectorTabs;
   if (node?.type === "element" && (["p", "h1", "h2", "h3", "h4", "h5", "h6", "span", "a", "li", "strong", "em", "small", "blockquote", "figcaption", "time"].includes(node.tag) || node.children.length === 1 && node.children[0]?.type === "text")) return textInspectorTabs;
   return boxInspectorTabs;
@@ -1455,6 +1457,10 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     const result = applyGroupChange({ ...change.operation, allowLayoutChange: true });
     if (typeof result === "string") setNotice(result);
   }
+  /** コピー元の文書の鍵。同じ文書への貼り付けだけ、断片の外を指す when を残す。 */
+  function clipboardSource(source: PageDocument): string {
+    return masterId ? `component:${masterId}` : `page:${source.pageId}:${source.locale}`;
+  }
   function selectedClipboardFragment(): { clipboard: EditorNodeClipboard } | string | false {
     const selected = new Set(selectedNodeIds.length ? selectedNodeIds : selectedId ? [selectedId] : []);
     if (!selected.size) return false;
@@ -1474,7 +1480,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
       return "データ連動値を含む要素はコピーできません。";
     }
     const nodes = roots.map(({ node: root }) => root);
-    return { clipboard: createEditorNodeClipboard(source.siteId, nodes) };
+    return { clipboard: createEditorNodeClipboard(source.siteId, nodes, clipboardSource(source)) };
   }
   async function writeSystemClipboard(clipboard: EditorNodeClipboard): Promise<boolean> {
     const systemClipboard = workspace.current?.ownerDocument.defaultView?.navigator.clipboard;
@@ -1599,7 +1605,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
         parentId = parent?.id ?? null;
         index = Math.max(...selectedEntries.map(({ path }) => path.at(-1)!)) + 1;
       }
-      const nodes = normalizeNodeFragment(clipboard.nodes, source);
+      const nodes = normalizeNodeFragment(clipboard.nodes, source, { sameDocument: clipboard.source === clipboardSource(source) });
       const problem = apply({ type: "addMany", parentId, nodes, index });
       if (problem) { setNotice(`貼り付けできませんでした。${problem}`); return; }
       const ids = nodes.flatMap((item) => item.type === "text" ? [] : [item.id]);

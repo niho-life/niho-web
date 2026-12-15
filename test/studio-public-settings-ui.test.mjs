@@ -34,8 +34,8 @@ const json = (value, status = 200) => new Response(JSON.stringify(value), { stat
 const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 const byText = (selector, text) => [...document.querySelectorAll(selector)].find((node) => node.textContent.replace(/\s+/gu, " ").trim() === text);
 
-function fakeApi(t, domain) {
-  const posts = [];
+function fakeApi(t, domain, { origins = { frameOrigins: [], resourceOrigins: [] }, styles = () => json({ draft: { styles: {} } }) } = {}) {
+  const posts = [], policyPosts = [];
   t.mock.method(globalThis, "fetch", async (url, init = {}) => {
     const target = String(url).replace(ORIGIN, ""), method = init.method ?? "GET";
     if (method === "POST" && target === `${BASE}/public-domain`) {
@@ -44,20 +44,26 @@ function fakeApi(t, domain) {
       domain = { domain: body.domain, pathPrefix: body.pathPrefix, noindex: body.noindex, version: `domain-v${posts.length + 1}` };
       return json(domain);
     }
+    if (method === "POST" && target === `${BASE}/public-settings`) {
+      const body = JSON.parse(init.body);
+      policyPosts.push(body);
+      origins = body.settings;
+      return json({ version: `policy-v${policyPosts.length + 1}`, settings: origins });
+    }
     if (method !== "GET") return json({ error: "method_not_allowed" }, 405);
-    if (target === "/api/edit/v1/sites/site-demo/operations/site.styles.read") return json({ draft: { styles: {} } });
-    if (target === `${BASE}/public-settings`) return json({ version: "policy-v1", settings: { frameOrigins: [], resourceOrigins: [] } });
+    if (target === "/api/edit/v1/sites/site-demo/operations/site.styles.read") return styles();
+    if (target === `${BASE}/public-settings`) return json({ version: "policy-v1", settings: origins });
     if (target === `${BASE}/seo-settings`) return json({ version: "seo-v1", settings: { siteName: null, description: null, defaultOgImage: null, favicon: null,
       verificationTags: [], organization: null, robotsPolicy: "index", ga4MeasurementId: null } });
     if (target === `${BASE}/public-domain`) return json(domain);
     if (target === `${BASE}/redirects`) return json({ version: "redirects-v1", redirects: [] });
     return json({ error: "not_found" }, 404);
   });
-  return posts;
+  return Object.assign(posts, { policyPosts });
 }
 
-async function render(t, domain) {
-  const posts = fakeApi(t, domain);
+async function render(t, domain, options) {
+  const posts = fakeApi(t, domain, options);
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -67,7 +73,8 @@ async function render(t, domain) {
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
   }
   assert.ok(container.querySelector('select'), `公開設定の読み込みに失敗しました: ${container.textContent}`);
-  return { posts, cleanup: async () => { await act(async () => root.unmount()); container.remove(); } };
+  await flush();
+  return { posts, container, cleanup: async () => { await act(async () => root.unmount()); container.remove(); } };
 }
 
 test("「検索に出さない」はサイトの SEO にだけ置き、独自ドメインは公開前の確認中の1行と「検索に出す」にする（#708）", async (t) => {
@@ -113,5 +120,56 @@ test("新しい独自ドメインは公開前の確認中（検索に出さな�
     await submit("new.example.test");
     assert.deepEqual(app.posts.at(-1), { expectedVersion: "domain-v2", domain: "new.example.test", pathPrefix: "/guides", noindex: true });
     assert.match(document.querySelector(".studio-domain-state").textContent, /new\.example\.test は公開前の確認中/u);
+  } finally { await app.cleanup(); }
+});
+
+const DOMAIN = { domain: null, pathPrefix: "", noindex: true, version: "domain-v1" };
+const SCRIPT = { name: "enhance", sha256: "a".repeat(64), bytes: 1234, pages: ["home"] };
+
+test("JavaScript の読込先・通信先は GUI に出さず、埋め込みの保存では保存済みの値を送り返す", async (t) => {
+  const app = await render(t, DOMAIN, { origins: { frameOrigins: [], resourceOrigins: ["https://media.example.test"],
+    scriptOrigins: ["https://scripts.example.test"], connectOrigins: ["https://api.example.test"] } });
+  try {
+    const labels = [...app.container.querySelectorAll("label")].map((label) => label.textContent);
+    assert.equal(labels.some((label) => label.includes("JavaScript")), false, "JavaScript の欄は CLI だけで編集する");
+    assert.equal(app.container.querySelector('[aria-label="登録済みの JavaScript"]'), null, "スクリプトが無いサイトには節を出さない");
+    assert.doesNotMatch(app.container.textContent, /JavaScript/u, "「登録されていません。」の節も出さない");
+    const frames = app.container.querySelector('textarea[placeholder="https://www.youtube-nocookie.com"]');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set.call(frames, "https://www.youtube-nocookie.com");
+      frames.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+    await act(async () => app.container.querySelector('[aria-label="埋め込みと画像のサイトを保存"]').click());
+    await flush();
+    assert.deepEqual(app.posts.policyPosts.map(({ settings }) => settings), [{ frameOrigins: ["https://www.youtube-nocookie.com"],
+      resourceOrigins: ["https://media.example.test"], scriptOrigins: ["https://scripts.example.test"], connectOrigins: ["https://api.example.test"] }]);
+    await act(async () => app.container.querySelector('[aria-label="フォームの通知先を保存"]').click());
+    await flush();
+    assert.deepEqual(app.posts.policyPosts.at(-1).settings.scriptOrigins, ["https://scripts.example.test"], "通知先の保存でも消さない");
+    assert.deepEqual(app.posts.policyPosts.at(-1).settings.connectOrigins, ["https://api.example.test"]);
+  } finally { await app.cleanup(); }
+});
+
+test("登録済みの JavaScript は、あるときだけ一覧と許可している外部 origin を読み取りで出す", async (t) => {
+  const app = await render(t, DOMAIN, { origins: { frameOrigins: [], resourceOrigins: [], scriptOrigins: ["https://scripts.example.test"], connectOrigins: [] },
+    styles: () => json({ draft: { styles: { scripts: [SCRIPT] } } }) });
+  try {
+    const section = app.container.querySelector('[aria-label="登録済みの JavaScript"]');
+    assert.ok(section);
+    assert.match(section.textContent, /enhance — 1,234 bytes — home/u);
+    assert.match(section.textContent, /読み込みを許可しているサイト: https:\/\/scripts\.example\.test/u);
+    assert.doesNotMatch(section.textContent, /通信を許可しているサイト/u, "許可が無い欄は出さない");
+    assert.equal(section.querySelector("input, textarea, button"), null, "読み取りだけ");
+  } finally { await app.cleanup(); }
+});
+
+test("スタイルを読めなくても、ドメイン・SEO・フォームなどの設定は読み込める", async (t) => {
+  const app = await render(t, DOMAIN, { styles: () => json({ error: "unavailable" }, 503) });
+  try {
+    assert.doesNotMatch(app.container.textContent, /読み込めませんでした/u);
+    assert.ok(app.container.querySelector('[aria-label="独自ドメインを保存"]'));
+    assert.ok(app.container.querySelector('[aria-label="フォームの通知先を保存"]'));
+    assert.ok(app.container.querySelector('[aria-label="SEO の設定を保存"]'));
+    assert.equal(app.container.querySelector('[aria-label="登録済みの JavaScript"]'), null);
   } finally { await app.cleanup(); }
 });

@@ -39,7 +39,8 @@ const tagAttributes: Partial<Record<ElementTag, string[]>> = {
   rect: ["x", "y", "width", "height", "rx", "ry", ...svgPaintAttributes]
 };
 export const elementAttributeNames = Object.freeze([...new Set([...globalAttributes, ...Object.values(tagAttributes).flat()])]);
-export const DATA_ATTRIBUTE_PATTERN_SOURCE = "^data-(?!nw(?:-|$))[a-z][a-z0-9-]{0,40}$";
+// data-nw と data-nw-* は renderer/runtime、data-managed-embed-* は Studio の埋め込みの runtime が使う。編集者が付けると公開時に同じ埋め込みが重なる。
+export const DATA_ATTRIBUTE_PATTERN_SOURCE = "^data-(?!nw(?:-|$)|managed-embed-)[a-z][a-z0-9-]{0,40}$";
 const dataAttribute = new RegExp(DATA_ATTRIBUTE_PATTERN_SOURCE, "u");
 export const isElementAttributeName = (value: unknown): value is string => typeof value === "string" && (elementAttributeNames.includes(value) || dataAttribute.test(value));
 const svgNumberPattern = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/u;
@@ -257,7 +258,8 @@ export function validateFormReferences(context: NodeContext): void {
   }
   for (const [id, label] of context.formLabels) if (!context.formControls.some((control) => control.id === id && control.insideForm === label.insideForm && (label.insideForm || control.externalLabel))) fail(label.path, "label target is not a form control");
 }
-type ConditionalNode = { readonly id: string; readonly path: string; readonly tag?: ElementTag; readonly style?: NodeStyle };
+/** list は一覧（itemList）のテンプレートの中にあるとき、その一覧の ID。 */
+type ConditionalNode = { readonly id: string; readonly path: string; readonly tag?: ElementTag; readonly style?: NodeStyle; readonly list?: string };
 function validateStateTarget(state: StateName, target: ConditionalNode, path: string): void {
   if (state === "checked" && target.tag !== "input") fail(path, "checked state requires an input");
   if (state === "open" && target.tag !== "details") fail(path, "open state requires details");
@@ -266,13 +268,13 @@ function validateStateTarget(state: StateName, target: ConditionalNode, path: st
 /** 擬似要素と when は全ノードを読んだ後で、void 制約と文書内参照をまとめて検査する。 */
 export function validateConditionalStyles(nodes: readonly PageNode[], components: ReadonlyMap<string, ComponentShape> | undefined, rootPath = "$.body"): void {
   const entries: ConditionalNode[] = [];
-  const visit = (children: readonly PageNode[], path: string) => children.forEach((node, index) => {
+  const visit = (children: readonly PageNode[], path: string, list: string | undefined) => children.forEach((node, index) => {
     if (node.type === "text") return;
     const at = `${path}[${index}]`, tag = node.type === "element" ? node.tag : node.type === "instance" ? components?.get(node.component)?.tag : undefined;
-    entries.push({ id: node.id, path: at, ...(tag ? { tag } : {}), ...(node.style ? { style: node.style } : {}) });
-    if (node.type === "element") visit(node.children, `${at}.children`);
+    entries.push({ id: node.id, path: at, ...(tag ? { tag } : {}), ...(node.style ? { style: node.style } : {}), ...(list === undefined ? {} : { list }) });
+    if (node.type === "element") visit(node.children, `${at}.children`, node.itemList ? node.id : list);
   });
-  visit(nodes, rootPath);
+  visit(nodes, rootPath, undefined);
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
   for (const entry of entries) {
     if (entry.style?.pseudo && entry.tag && voidTags.has(entry.tag)) fail(`${entry.path}.style.pseudo`, "void elements cannot have pseudo layers");
@@ -283,6 +285,8 @@ export function validateConditionalStyles(nodes: readonly PageNode[], components
     for (const [index, when] of (entry.style?.when ?? []).entries()) {
       const at = `${entry.path}.style.when[${index}]`, target = byId.get(when.node);
       if (!target) fail(`${at}.node`, "conditional style target does not exist");
+      // 一覧の行は公開時に複製され ID が変わるので、テンプレートの中は同じテンプレートの中からだけ指せる。
+      if (target.list !== undefined && target.list !== entry.list) fail(`${at}.node`, "conditional style cannot target a static list template from outside");
       if (when.state) validateStateTarget(when.state, target, `${at}.state`);
       if (when.pseudo && !entry.style?.pseudo?.[when.pseudo]) fail(`${at}.pseudo`, "conditional style requires its pseudo layer");
     }

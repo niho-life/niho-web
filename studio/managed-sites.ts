@@ -1641,12 +1641,8 @@ export async function renderManagedLivePreviewPage(input: {
   const actor: ManagedActor = { subject: owner.access_subject, email: owner.email, cli: false };
   const edition = await managedPublicationSnapshot(store, actor, owner.project_id, siteId);
   if (!edition) return null;
-  const cmsSite = await store.site({ projectId: owner.project_id, siteId, actor: { id: actor.subject, cli: false } }, "cms.read");
-  const currentSources = await managedPublicationSources(store.db, siteId, edition.pages.map(({ page_id, locale, current_revision }) =>
-    ({ pageId: page_id, locale, revision: current_revision })));
-  const cmsSnapshots = cmsSite ? await managedLivePreviewCmsSnapshots(store, cmsSite, edition.published.cmsReleases) : [];
-  const cmsByLocale = new Map(cmsSnapshots.map((snapshot) => [snapshot.locale, snapshot]));
   const { styles, componentLibrary } = edition.styles.draft;
+  // スクリプトは下書きのスタイルだけで決まる。CMS の snapshot やページの source を読む前に返す。
   const scriptRequest = /^\/_niho\/scripts\/([a-f0-9]{64})\.js$/u.exec(path);
   if (scriptRequest) {
     const script = styles.scripts?.find(({ sha256, pages }) => sha256 === scriptRequest[1]
@@ -1658,6 +1654,11 @@ export async function renderManagedLivePreviewPage(input: {
       "ETag": `"${script.sha256}"`, "X-Content-Type-Options": "nosniff" });
     return new Response(await object.arrayBuffer(), { headers });
   }
+  const cmsSite = await store.site({ projectId: owner.project_id, siteId, actor: { id: actor.subject, cli: false } }, "cms.read");
+  const currentSources = await managedPublicationSources(store.db, siteId, edition.pages.map(({ page_id, locale, current_revision }) =>
+    ({ pageId: page_id, locale, revision: current_revision })));
+  const cmsSnapshots = cmsSite ? await managedLivePreviewCmsSnapshots(store, cmsSite, edition.published.cmsReleases) : [];
+  const cmsByLocale = new Map(cmsSnapshots.map((snapshot) => [snapshot.locale, snapshot]));
   const policy = readManagedPublicPolicy(JSON.parse(edition.policyJson), origin);
   const safePolicy: ManagedPublicPolicy = { ...policy, frameOrigins: [], scriptOrigins: [], connectOrigins: [],
     seo: { ...policy.seo, ga4MeasurementId: null, robotsPolicy: "noindex" } };
@@ -1742,7 +1743,7 @@ export async function renderManagedLivePreviewPage(input: {
       siteName: edition.siteName, embeds: [], assets: reader.pageAssets(references), imageResizeOrigin: store.imageResizeOrigin,
       siteStyles: styles, forceNoindex: true, catalog: reader, inputs: reader,
       ...(target.bindings?.detail ? { cmsDetailItem: true, richTextNodeIds: cmsRichTextContainerIds(target.bindings) } : {}),
-      ...(cmsArticle ? { cmsArticle } : {}), forms: [], siteScripts: siteScriptsForPage(styles.scripts, target.pageId) });
+      ...(cmsArticle ? { cmsArticle } : {}), forms: [], siteScripts: siteScriptsForPage(styles.scripts, target.pageId), replacesContentSecurityPolicy: true });
     return livePreviewHtmlResponse(privateLivePreviewHtml(rendered.html, rendered.fontStylesheet, { scriptPrefix: prefix }), origin, prefix);
   }
   if (cmsStatic) {

@@ -33,7 +33,7 @@ element / component / instance の `id` は文書全体で一意です。element
 
 タグは `src/types.ts` の `ElementTag`、属性は `src/document.ts` の許可リストを正とします。`a.href` は HTTPS・HTTP・サイト内パス・同一文書内アンカーに加えて、安全な `mailto:` と `tel:` を許可します。HTTP はリンク先だけで、画像・動画・埋め込みの読み込み先は HTTPS に限ります。メール宛先は単一の ASCII メールアドレス、query は重複のない `subject` / `body` のみです。電話番号は数字と `+ ( ) . -` のみを使い、空白・制御文字・改行・バックスラッシュ・危険な scheme は拒否します。mailto の subject / body では通常の空白をパーセントエンコードできます。`img` は安全な `src` か素材参照 `asset: { provider, id }` のどちらか一方と、`alt` が必須です。空の alt は装飾画像として許可します。素材参照の URL は描画時にホストの解決済み map から決め、解決できない画像は描画しません（[素材ライブラリ契約](asset-contract.md)）。`a[target=_blank]` には `noopener noreferrer` を描画時に補います。`source.srcSet` は単一 URL のみを許可します。開閉の `details` / `summary` は JS なしで動く部品として許可し、`summary` は `details` の最初の子だけに置けます（1 つまで。中にリンクや入れ子の開閉は置けません）。`details` の `open` は真偽値です。
 
-各 element は通常の属性に加えて、`^data-[a-z][a-z0-9-]{0,40}$` に一致する `data-*` を最大8個持てます。値は文字列256文字以内です。renderer/runtime が所有する `data-nw` 名前空間（`data-nw` と `data-nw-*`）、任意 `class` / `className` / `style`、イベント属性は拒否します。値は翻訳単位にせず、複製、言語コピー、部品化、GUI/CLI の保存・公開でそのまま保持します。
+各 element は通常の属性に加えて、`^data-[a-z][a-z0-9-]{0,40}$` に一致する `data-*` を最大8個持てます。値は文字列256文字以内です。renderer/runtime が所有する `data-nw` 名前空間（`data-nw` と `data-nw-*`）と Studio の埋め込みの runtime が使う `data-managed-embed-*`、任意 `class` / `className` / `style`、イベント属性は拒否します。値は翻訳単位にせず、複製、言語コピー、部品化、GUI/CLI の保存・公開でそのまま保持します。
 
 ### 表
 
@@ -178,7 +178,9 @@ CSS はノード規則の後に、状態 → 条件付きの見た目 → 遷移
 
 `NodeStyle.pseudo` は `before` / `after` のレイヤーを持ち、各レイヤーは必須の `content`（0〜200文字の通常文字）と任意の `base` / `responsive` / `states` を持ちます。renderer は子要素を作らず、本来の `::before` / `::after` として出力します。そのため `ul` の直下、`details` の先頭 summary、`picture` の source/img、flex/grid の子数と `:first-child` は変わりません。void要素には指定できません。`content` は装飾であり翻訳単位に含めず、`url()`・`attr()`・counter・HTMLは保存しません。意味のある文言は通常のノードに置きます。
 
-`NodeStyle.when` は最大16件で、同じ文書内の一意なノードID `node` と、`state` または `attr: { name: "data-*", equals? }` のどちらか一方、任意の `pseudo`、安全な `declarations` を持ちます。`state` は通常の状態と同じ閉じた値です。`attr.name` は小文字英数字と `-` の data 属性名だけで、script は属性を付け外しするだけにします。参照先が消えた文書は拒否し、削除操作も保存しません。`pseudo` を指定する場合は自分の同名レイヤーが必要です。
+`NodeStyle.when` は最大16件で、同じ文書内の一意なノードID `node` と、`state` または `attr: { name: "data-*", equals? }` のどちらか一方、任意の `pseudo`、安全な `declarations` を持ちます。`state` は通常の状態と同じ閉じた値です。`attr.name` は小文字英数字と `-` の data 属性名だけで、script は属性を付け外しするだけにします。参照先が消えた文書は拒否します。ノードの削除は、そのノードを指す when を同じ操作で外します（取り消せば一緒に戻ります）。`pseudo` を指定する場合は自分の同名レイヤーが必要です。
+
+ID を付け替える処理では `node` も同じ対応で付け替えます。共通の枠は枠の ID と同じ接頭辞を付け、部品の展開・切り離しは部品の定義の when だけを部品の中の新しい ID へ付け替えます（インスタンスの `style.when` はインスタンスを置いた文書のノードを指したままです）。一覧（`itemList`）のテンプレートの中のノードは同じテンプレートの中の when からだけ指せ、公開時は行ごとの複製の ID へ付け替えます（空欄で省いた要素を指す条件は外します）。一覧の外からテンプレートの中を指す文書は拒否します。通常のリストを一覧へ変換するときは、各行の中を指す when を1行目の同じ位置の要素へそろえ、別の行を指す when があれば変換を止めます。単独のカードの変換ではカード自身を指す when を新しいカードの ID へ付け替えます。複製と貼り付けは断片の中を指す when を新しい ID へ付け替え、断片の外を指す when は同じ文書で参照先が残っているときだけ残し、それ以外は外します。
 
 公開 CSS は条件ノードと対象ノードの最も近い共通祖先を一意なノードclassで選び、`<祖先>:has(<条件ノード>:checked) <対象ノード>` の形にします。条件または対象が共通祖先自身なら不要な子孫 selector を足しません。自分自身の data 条件は `<自分>[data-x="v"]` として出します。具体的なノードclassを使うため、同じ祖先に似た組が並んでも別の対象へ波及しません。キャンバスは同じ構造を `data-nw-owner` / `data-nw-node` で出します。
 

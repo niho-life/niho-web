@@ -716,6 +716,40 @@ testWithD1("owner site scripts are immutable, page-scoped, published and unavail
     "an oversized CSP never switches the manifest pointer");
 });
 
+testWithD1("editor の Access token と service token は、v1 site.styles.edit の scripts と v2 site.scripts.upload を 403 で拒む", async (t) => {
+  const h = await fixture(t);
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Script grants", slug: "script-grants", locale: "ja" }), 201);
+  h.sqlite.prepare("INSERT INTO project_members (project_id, access_subject, role, display_name) VALUES (?, ?, 'editor', 'Editor')")
+    .run(site.projectId, OTHER);
+  const source = "document.body.dataset.ready = 'yes';\n";
+  const sha256 = createHash("sha256").update(source).digest("hex"), bytes = Buffer.byteLength(source);
+  const upload = (headers) => h.fetch(`${MANAGEMENT_ORIGIN}/api/edit/v2/sites/${site.siteId}/operations/site.scripts.upload`, {
+    method: "POST", headers: { "Content-Type": "text/javascript; charset=utf-8", ...headers }, body: source });
+  const stylesPath = `/api/edit/v1/sites/${site.siteId}/operations/site.styles`;
+  const attach = (options) => h.send(MANAGEMENT_ORIGIN, "PUT", `${stylesPath}.edit`, {
+    expectedVersion: "initial", edits: [{ type: "scripts", value: [{ name: "enhance", sha256, bytes }] }] }, options);
+  const editor = { cli: true, token: h.otherToken }, machine = { cli: true, service: true, token: h.serviceToken };
+
+  assert.equal((await upload({ "cf-access-token": h.otherToken })).status, 403, "editor の Access token は登録できない");
+  assert.equal((await attach(editor)).status, 403, "editor の Access token は scripts を付けられない");
+  assert.equal((await upload({ "Cf-Access-Jwt-Assertion": h.serviceToken })).status, 403, "grant の無い service token は登録できない");
+  assert.equal((await attach(machine)).status, 403, "grant の無い service token は scripts を付けられない");
+  const grant = h.sqlite.prepare(`INSERT INTO studio_cli_grants (client_id, project_id, site_id, capability, delegated_by_subject)
+    VALUES (?, ?, ?, ?, ?)`);
+  // editor は grant を委任できない（DB が owner の委任だけを受ける）。owner が読み取りだけを委任した service token も書けない。
+  assert.throws(() => grant.run(SERVICE_CLIENT, site.projectId, site.siteId, "site.settings.write", OTHER), /project owner/u);
+  grant.run(SERVICE_CLIENT, site.projectId, site.siteId, "site.settings.read", OWNER);
+  assert.equal((await upload({ "Cf-Access-Jwt-Assertion": h.serviceToken })).status, 403, "読み取りの grant では登録できない");
+  assert.equal((await attach(machine)).status, 403, "読み取りの grant では scripts を付けられない");
+  assert.equal((await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${stylesPath}.read`), 200)).draft.styles.scripts, undefined);
+
+  // 拒否が要求の形ではなく権限によることを、owner の Access token と owner が委任した grant で確かめる。
+  assert.deepEqual(await body(await upload({ "cf-access-token": h.ownerToken }), 200), { sha256, bytes });
+  grant.run(SERVICE_CLIENT, site.projectId, site.siteId, "site.settings.write", OWNER);
+  assert.deepEqual(await body(await upload({ "Cf-Access-Jwt-Assertion": h.serviceToken }), 200), { sha256, bytes });
+  assert.equal((await body(await attach({ cli: true }), 200)).status, "saved");
+});
+
 testWithD1("managed site styles persist per site, publish with the site, and block deletion while referenced", async (t) => {
   const h = await fixture(t);
   const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Shared styles", slug: "shared-styles", locale: "ja" }), 201);
@@ -3961,9 +3995,12 @@ testWithD1("共有ライブプレビューはオーナーだけが発行・停�
   assert.ok(html.includes(`<script type="module" src="/live/live-preview-site/_niho/scripts/${scriptSha}.js"></script>`));
   assert.match(html, /<meta name="robots" content="noindex, nofollow">/u);
   assert.doesNotMatch(html, /rel="canonical"|hreflang=|application\/ld\+json|googletagmanager/u);
+  h.queryLog.length = 0;
   const liveScript = await h.send(origin, "GET", `/live/live-preview-site/_niho/scripts/${scriptSha}.js`, undefined,
     { auth: false, headers: { Cookie: cookie, "CF-Connecting-IP": "192.0.2.8" } });
   assert.equal(liveScript.status, 200); assert.equal(await liveScript.text(), scriptSource);
+  assert.ok(!h.queryLog.some(({ query }) => query.includes("version.document_json") || query.includes("WITH host_paths")),
+    "スクリプトの要求では、ページの source も CMS の route table も読まない");
   const head = await h.send(origin, "HEAD", cleanArticle, undefined, { auth: false, headers: { Cookie: cookie } });
   assert.equal(head.status, 200);
   assert.equal((await head.arrayBuffer()).byteLength, 0);

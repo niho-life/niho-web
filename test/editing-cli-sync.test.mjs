@@ -167,6 +167,7 @@ function installFakeStudio(statePath, logPath, site) {
       return done(json({ status: "saved", ...state.styles }));
     }
     if (name === "site.scripts.read") {
+      if (state.faults.forbidScriptRead) return done(json({ error: "forbidden" }, 403));
       const source = state.scripts?.[first];
       return done(source === undefined ? json({ error: "not_found" }, 404)
         : new Response(source, { headers: { "Content-Type": "text/javascript; charset=utf-8" } }));
@@ -792,6 +793,36 @@ test("pull and push synchronize JavaScript before the versioned styles save and 
   const refused = await ws.run(["push", ws.site]);
   assert.equal(refused.exitCode, 1);
   assert.equal(refused.result.error, "sync_path_symlink");
+});
+
+test("pull skips JavaScript the account cannot read, warns, and keeps the rest of the pull", async (t) => {
+  const ws = await workspace(t);
+  const source = "document.body.dataset.ready = 'yes';\n";
+  const sha256 = createHash("sha256").update(source).digest("hex");
+  ws.changeServer((server) => {
+    server.scripts = { [sha256]: source };
+    server.styles.styles.scripts = [{ name: "enhance", sha256, bytes: Buffer.byteLength(source) }];
+    server.faults.forbidScriptRead = true;
+  });
+  const scriptPath = "site/scripts/enhance.js";
+  const forbidden = await ws.run(["pull", ws.site]);
+  assert.equal(forbidden.exitCode, 0, forbidden.stdout + forbidden.stderr);
+  assert.deepEqual(forbidden.result.warnings.map(({ path, code }) => ({ path, code })), [{ path: scriptPath, code: "script_forbidden" }]);
+  assert.ok(forbidden.result.written.includes("site/seo.json"), "ほかのファイルは取得する");
+  await assert.rejects(readFile(ws.path(scriptPath), "utf8"));
+  assert.equal((await ws.state()).files[scriptPath], undefined);
+
+  // owner として取得した .js は、読めない pull で消さない。
+  ws.changeServer((server) => { server.faults.forbidScriptRead = false; });
+  assert.equal((await ws.run(["pull", ws.site])).exitCode, 0);
+  assert.equal(await readFile(ws.path(scriptPath), "utf8"), source);
+  ws.changeServer((server) => { server.faults.forbidScriptRead = true; server.seo.description = "サーバーで変えた説明"; server.policyVersion = "policy-changed"; });
+  const again = await ws.run(["pull", ws.site]);
+  assert.equal(again.exitCode, 0, again.stdout + again.stderr);
+  assert.deepEqual(again.result.removed, []);
+  assert.ok(again.result.written.includes("site/seo.json"));
+  assert.equal(await readFile(ws.path(scriptPath), "utf8"), source);
+  assert.equal((await ws.state()).files[scriptPath].sha256, sha256);
 });
 
 test("check validates locally, warns about large pages, and renders reference HTML", async (t) => {

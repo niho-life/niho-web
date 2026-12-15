@@ -140,7 +140,7 @@ niho-edit --studio --origin https://studio.example --site site-id publish
 
 機械認証の grant は、`pull` に `pages.read`・`site.settings.read`・`cms.read`、`push` に `pages.edit`・`site.settings.write`・`cms.edit` が要ります。新しいページを作る `push` には `pages.publish` も要ります。どれかが無いと `pull` は 403 で止まります。JavaScript の取得・登録も既存の owner が委任した `site.settings` grant と Site scope の内側で行い、Project の editor には403を返します。
 
-- **pull**: dir が空、または同じ origin・site の state がある場合だけ進みます（`sync_dir_not_empty` / `sync_dir_other_site`）。ローカルが未変更ならサーバーの内容で更新し、ローカルだけが変更済みなら残します（`kept`）。両方が変わったファイルは触らず `conflicts` に報告し、終了コード 1 です。ローカルの変更を捨てるときは、そのファイルを消してから `pull` し直します。サーバーから消えた項目は、ローカルが未変更なら消し、変更済みなら報告だけです。
+- **pull**: dir が空、または同じ origin・site の state がある場合だけ進みます（`sync_dir_not_empty` / `sync_dir_other_site`）。ローカルが未変更ならサーバーの内容で更新し、ローカルだけが変更済みなら残します（`kept`）。両方が変わったファイルは触らず `conflicts` に報告し、終了コード 1 です。ローカルの変更を捨てるときは、そのファイルを消してから `pull` し直します。サーバーから消えた項目は、ローカルが未変更なら消し、変更済みなら報告だけです。JavaScript の本文は Site の owner だけが読めるため、読めない（403）`site/scripts/<name>.js` は取得せず `warnings`（`code: "script_forbidden"`）に出し、ほかのファイルは続けて取得します。手元にある同じ `.js` は消しません。
 - **check**: サーバーに問い合わせません。既定は変わったファイル、`--all` で全ファイルです。ページの形式・識別子・lint、SEO・リダイレクト・スタイルの形式、1ページ 200KB 超の警告を出します。ページは保存と同じ `parsePageDocument` を `site/styles.json` の共通スタイルと部品ライブラリ付きで通し、落ちたら `{ code: "invalid_document", path, reason, nodeId? }` のエラーを出します。サーバー固有の業務ブロック契約は保存時に検証します。`--html <out>` は共通部品を展開した本文を `<out>/<locale>/<pageId>.html` に参考描画し、公開 HTML の SEO 検査をかけます。業務ブロックは空の枠で描き、head・CMS・埋め込みは公開時に描きます。描けないページは `html_render_unavailable` の警告です。`unused-token` などサイト全体の lint は `--all` のときだけ出ます。errors があれば終了コード 1 です。
 - **push**: 変わったファイルだけを、ファイルごとに独立して版照合付きで下書きに保存します。1件が競合・失敗しても残りは続けます。ローカル検証（`check` と同じ）に失敗したファイルは送らず `invalid`（`reason: "check_failed"` と `errors`）です。保存が文書の検査で拒否したら（422 `validation_failed`）、`reason: "validation_failed"` と、`check` と同じ形の `errors`（`path`・`reason`・`nodeId`）を出します。結果は `saved`・`conflicts`・`invalid`・`skipped` で、競合か invalid があれば終了コード 1 です。公開はしません。
   - 新しい `pages/<locale>/<pageId>.json` は、catalog の版照合付き `page-change` で作成してから本文を保存します。既存の pageId・言語・公開パスには上書きしません。作成の操作 ID と計画を state に先に記録し、通信失敗後の再 `push` でも同じ操作を再開します。新しい CMS ファイルと、ローカルで消したファイルは `skipped` です。CMS 項目は `cms-create` で作ってから `pull` します。削除は GUI か `page-change` で行います。`site/scripts/<name>.js` は例外で、`site/styles.json` の `scripts` に同じ名前を登録した新規ファイルを送れます。
@@ -149,7 +149,7 @@ niho-edit --studio --origin https://studio.example --site site-id publish
   - スタイルは、サーバーの現在の draft との差分を `styles edit` の edits にして送ります。使用中の値の削除は `referenced` として使用箇所を返します。名前の変更は推測しないので、`styles edit` の rename を使います。
   - JavaScript は JSON walker と分けて読み、path traversal・symlink・不正 UTF-8・上限超過を拒否します。変更した本文を先に不変 object として登録して返った SHA-256 と byte 数を `site/styles.json` に反映し、その後で styles の版を照合して保存します。競合時は公開も styles の切替も行いません。
 
-登録 JavaScript は `PageDocument` に置かず、編集キャンバスでは実行しません。JavaScript が無くても内容が見えて操作できるようにし、文書を書き換えず、安定した `data-*` / `id` を使い、`prefers-reduced-motion` を尊重してください。共有 origin は owner が自分で確認している間だけ使い、ほかの利用者を招く前に独自ドメインへ移します。この判断は将来の運用条件であり、現行公開を CLI が一律に禁止するものではありません。
+登録 JavaScript は `PageDocument` に置かず、編集キャンバスでは実行しません。JavaScript が無くても内容が見えて操作できるようにし、文書を書き換えず、安定した `data-*` / `id` を使い、`prefers-reduced-motion` を尊重してください。共有 origin（`/s/{slug}/`）と2種類のプレビューの専用 origin では、JavaScript が他の Site と同じ origin で動き、storage を共有し、フォーム送信の `Origin` 照合も Site の境界になりません。これは Studio の利用者が owner だけの間に限って許容します。owner 以外が使い始める前に、JavaScript を含む Site は独自ドメインを必須にし、共有 origin での公開を止めます。JavaScript の読込先・通信先（`scriptOrigins`・`connectOrigins`）は GUI では編集できず、`site/public.json` で編集します。
 
 ## HTML 案の初回取り込み
 
