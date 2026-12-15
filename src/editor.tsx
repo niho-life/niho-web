@@ -446,9 +446,9 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
 
   const editing = editingId ? nodesById.get(editingId) : undefined;
   // 部品の内側に描いたノードは、文書に置いたインスタンス（ID を引き継いだ外枠）として扱う。
+  const svgElement = (element: HTMLElement | null): HTMLElement | null =>
+    element?.closest<HTMLElement>(`svg[data-nw-owner="${scope}"][data-nw-node]`) ?? element;
   const ownerElement = (element: HTMLElement | null): HTMLElement | null => {
-    const svg = element?.closest<HTMLElement>(`svg[data-nw-owner="${scope}"][data-nw-node]`);
-    if (svg) element = svg;
     const origin = element?.dataset.nwNode ? origins.get(element.dataset.nwNode) : undefined;
     return element && origin && origin.instance !== element.dataset.nwNode ? element.closest<HTMLElement>(`[data-nw-owner="${scope}"][data-nw-node="${origin.instance}"]`) : element;
   };
@@ -649,7 +649,7 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
       }
       const target = event.target as HTMLElement;
       const host = typeof target.closest === "function" ? target.closest<HTMLElement>("[data-nw-host-view]") : null;
-      const element = host?.dataset.nwOwner === scope ? host : ownerElement(typeof target.closest === "function" ? target.closest<HTMLElement>(`[data-nw-owner="${scope}"][data-nw-node]`) : null);
+      const element = host?.dataset.nwOwner === scope ? host : svgElement(typeof target.closest === "function" ? target.closest<HTMLElement>(`[data-nw-owner="${scope}"][data-nw-node]`) : null);
       const id = element?.dataset.nwNode, entry = id ? nodesById.get(id) : undefined;
       const mode: SelectionMode = event.shiftKey ? "toggle" : "replace";
       select(entry?.path ?? null, id, structureEditable && element && entry?.node.type === "component" ? slotFromTarget(target, element, blocks[entry.node.block]?.slots) : null, mode,
@@ -657,7 +657,7 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
 
     }} onDoubleClickCapture={(event) => {
       if (!editable || preview || editingId) return;
-      const selectedElement = ownerElement(asElement(event.target)?.closest<HTMLElement>(`[data-nw-owner="${scope}"][data-nw-node]`) ?? null);
+      const selectedElement = svgElement(asElement(event.target)?.closest<HTMLElement>(`[data-nw-owner="${scope}"][data-nw-node]`) ?? null);
       const id = selectedElement?.dataset.nwNode;
       if (structureEditable && id && openListItem(id)) {
         event.preventDefault();
