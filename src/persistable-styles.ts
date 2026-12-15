@@ -138,13 +138,15 @@ function assertTextStyles(styles: Readonly<Record<string, TextStyle>> | undefine
   }
 }
 
-function assertNodes(nodes: readonly PageNode[], tokens: Readonly<Record<string, DesignToken>>, keyframes: Readonly<Keyframes>, path: string): void {
+/** instanceTokens: インスタンスの style は、文書の解析と同じく部品ライブラリの tokens に文書側の tokens を重ねて検査する。 */
+function assertNodes(nodes: readonly PageNode[], tokens: Readonly<Record<string, DesignToken>>, keyframes: Readonly<Keyframes>, path: string,
+  instanceTokens: Readonly<Record<string, DesignToken>> = tokens): void {
   for (const [index, node] of nodes.entries()) {
     if (node.type === "text") continue;
     const at = `${path}[${index}]`;
-    assertStyle(node.style, tokens, keyframes, `${at}.style`);
+    assertStyle(node.style, node.type === "instance" ? instanceTokens : tokens, keyframes, `${at}.style`);
     if (node.type === "component") for (const [slot, style] of Object.entries(node.slots ?? {})) assertStyle(style, tokens, keyframes, `${at}.slots.${slot}`);
-    if (node.type === "element") assertNodes(node.children, tokens, keyframes, `${at}.children`);
+    if (node.type === "element") assertNodes(node.children, tokens, keyframes, `${at}.children`, instanceTokens);
   }
 }
 
@@ -167,13 +169,14 @@ function assertTokens(tokens: Readonly<Record<string, DesignToken>>, path: strin
   }
 }
 
-function assertDocument(document: PageDocument, inherited: Readonly<Record<string, DesignToken>> = {}, inheritedKeyframes: Readonly<Keyframes> = {}): void {
+function assertDocument(document: PageDocument, inherited: Readonly<Record<string, DesignToken>> = {}, inheritedKeyframes: Readonly<Keyframes> = {},
+  library?: ComponentLibrary): void {
   const tokens = { ...inherited, ...document.tokens };
   const keyframes = { ...inheritedKeyframes, ...document.keyframes };
   assertTokens(tokens, "$.tokens");
   assertTextStyles(document.textStyles, tokens, "$.textStyles");
   assertKeyframes(document.keyframes, tokens, "$.keyframes");
-  assertNodes(document.body, tokens, keyframes, "$.body");
+  assertNodes(document.body, tokens, keyframes, "$.body", library ? { ...library.tokens, ...tokens } : tokens);
 }
 
 function assertFrame(frame: Readonly<Record<string, SiteFrameLocale>> | undefined, tokens: Readonly<Record<string, DesignToken>>, keyframes: Readonly<Keyframes>): void {
@@ -212,7 +215,7 @@ export function assertPersistableStyles(input: PersistableStylesInput): void {
     if (bundle.siteStyles) assertSiteStyles(bundle.siteStyles);
     const keyframes = bundle.siteStyles?.keyframes ?? {};
     if (bundle.componentLibrary) assertLibrary(bundle.componentLibrary, shared, keyframes);
-    if (bundle.document) assertDocument(bundle.document, shared, keyframes);
+    if (bundle.document) assertDocument(bundle.document, shared, keyframes, bundle.componentLibrary);
     return;
   }
   assertSiteStyles(input as SiteStyles);

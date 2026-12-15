@@ -444,3 +444,19 @@ test("site frame overlays validate unique IDs and real frame controls", () => {
   assert.throws(() => parseSiteStylesWithFrame({ frame: { ja: { ...frame.ja, overlays: [{ ...overlay, label: "あ".repeat(161) }] } } }));
   assert.throws(() => parseSiteStylesWithFrame({ frame: { ja: { ...frame.ja, overlays: [{ ...overlay, triggerIds: Array.from({ length: 17 }, (_, index) => `open-${index}`) }] } } }));
 });
+
+test("token rename rewrites var(--name) in site tokens, text styles and keyframes as well as { token }", () => {
+  const before = {
+    tokens: { space: { type: "length", value: "0.1em" }, wide: { type: "length", value: "calc(var(--space) * 2)" },
+      spacey: { type: "length", value: "2px" }, other: { type: "length", value: "var(--spacey)" } },
+    textStyles: { lead: { base: { fontSize: 20, letterSpacing: "var(--space)", wordSpacing: { token: "space" } } } },
+    keyframes: { glow: { frames: [{ at: [0], declarations: { boxShadow: "0 0 VAR( --space ) red", padding: { token: "space" } } }] } }
+  };
+  const after = renameSiteStyle(before, "token", "space", "gap");
+  assert.deepEqual(Object.keys(after.tokens).sort(), ["gap", "other", "spacey", "wide"]);
+  assert.equal(after.tokens.wide.value, "calc(var(--gap) * 2)");
+  assert.equal(after.tokens.other.value, "var(--spacey)", "a longer name that starts with the old name stays");
+  assert.deepEqual(after.textStyles.lead.base, { fontSize: 20, letterSpacing: "var(--gap)", wordSpacing: { token: "gap" } });
+  assert.deepEqual(after.keyframes.glow.frames[0].declarations, { boxShadow: "0 0 var(--gap) red", padding: { token: "gap" } });
+  assert.doesNotThrow(() => parseSiteStylesWithFrame(after));
+});

@@ -11,7 +11,7 @@ import type { ComponentLibrary } from "../src/types.js";
 import { loadPublishedSiteManifest } from "./published-site-manifest.js";
 import { SiteStylesEditError, renameSiteStyle, rewriteAnimationReferences, type EditingSiteStyleKind, type EditingSiteStylesEdit, type EditingSiteStylesEditRequest,
   type EditingSiteStylesHostAdapter, type EditingSiteStylesUsage } from "../src/editing-site-styles.js";
-import { parseAnimationNames } from "../src/style-values.js";
+import { parseAnimationNames, referencesTokenVariable } from "../src/style-values.js";
 import type { CmsStore } from "./managed-cms-store.js";
 import type { ManagedActor, ManagedD1 } from "./managed-sites.js";
 import { readPageSource, storePageSource, type PageSourceRow } from "./managed-page-source.js";
@@ -208,6 +208,8 @@ export async function siteStylesForPublication(store: CmsStore, siteId: string,
 }
 
 function containsReference(value: unknown, styleKind: EditingSiteStyleKind, name: string): boolean {
+  // token は { token } に加えて、値の中の var(--name) も参照として数える。
+  if (typeof value === "string") return styleKind === "token" && referencesTokenVariable(value, name);
   if (Array.isArray(value)) return value.some((entry) => containsReference(entry, styleKind, name));
   if (!value || typeof value !== "object") return false;
   const source = value as Record<string, unknown>;
@@ -550,6 +552,8 @@ export function managedSiteStylesAdapter(store: CmsStore, projectId: string): Ed
       if (!applied.changed) return { status: "conflict" };
       for (const edit of input.edits) if (edit.type === "delete" && edit.styleKind === "token") {
         const styleUsages = [
+          ...Object.entries(applied.styles.tokens ?? {}).filter(([, token]) => containsReference(token.value, "token", edit.name))
+            .map(([tokenName]) => ({ kind: "siteStyle" as const, id: siteId, path: `tokens.${tokenName}` })),
           ...Object.entries(applied.styles.textStyles ?? {}).filter(([, style]) => containsReference(style, "token", edit.name))
             .map(([styleName]) => ({ kind: "siteStyle" as const, id: siteId, path: `textStyles.${styleName}` })),
           ...Object.entries(applied.styles.keyframes ?? {}).filter(([, definition]) => containsReference(definition, "token", edit.name))

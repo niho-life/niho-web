@@ -54,18 +54,34 @@ test("pseudo は ul・details・picture・flex の内容モデルと子の数を
   assert.throws(() => parsePageDocument(invalid), /void elements cannot have pseudo layers/u);
 });
 
-test("pseudo・状態・when の背景素材を公開用の参照に含める", () => {
+test("pseudo・擬似要素の状態・when の背景素材を公開用の参照に含める", () => {
   const asset = (id) => ({ asset: { provider: "uploads", id } });
   const input = document([element("target", "div", [], {
-    states: { hover: { backgroundImage: asset("hover") } },
     pseudo: { after: { content: "", base: { backgroundImage: [asset("base"), "linear-gradient(red, blue)"] },
       responsive: [{ minWidth: 768, declarations: { backgroundImage: asset("wide") } }],
       states: { focus: { backgroundImage: asset("focus") } } } },
     when: [{ node: "target", attr: { name: "data-active" }, pseudo: "after", declarations: { backgroundImage: asset("when") } }]
   })]);
   const references = collectAssetReferences(parsePageDocument(input));
-  assert.deepEqual(references.map(({ reference }) => reference.id).sort(), ["base", "focus", "hover", "when", "wide"]);
+  assert.deepEqual(references.map(({ reference }) => reference.id).sort(), ["base", "focus", "when", "wide"]);
   assert.ok(references.some(({ reference, breakpoint }) => reference.id === "wide" && breakpoint === 768));
+});
+
+test("ノードの状態と擬似要素の無い when では、背景画像と背景画像フィルターを拒否する", () => {
+  // 状態・when の規則では、背景画像フィルターが要素全体（文字・画像を含む）の filter: になってしまう。
+  const asset = { asset: { provider: "uploads", id: "hover" } };
+  for (const declarations of [{ backgroundFilter: "grayscale(1)" }, { backgroundImage: asset }, { backgroundImage: ["linear-gradient(red, blue)"] }]) {
+    const states = document([element("target", "div", [], { base: { backgroundImage: asset }, states: { hover: declarations } })]);
+    assert.throws(() => parsePageDocument(states), /cannot use background images or background filters/u, JSON.stringify(declarations));
+    const when = document([element("target", "div", [], { when: [{ node: "target", attr: { name: "data-active" }, declarations }] })]);
+    assert.throws(() => parsePageDocument(when), /cannot use background images or background filters/u, JSON.stringify(declarations));
+  }
+  // 擬似要素の層は、base と同じくその擬似要素に掛かるので従来どおり受け付ける。
+  const pseudo = document([element("target", "div", [], {
+    pseudo: { after: { content: "", base: { backgroundImage: asset }, states: { hover: { backgroundFilter: "grayscale(1)", backgroundImage: asset } } } },
+    when: [{ node: "target", attr: { name: "data-active" }, pseudo: "after", declarations: { backgroundFilter: "sepia(0.5)" } }]
+  })]);
+  assert.doesNotThrow(() => parsePageDocument(pseudo));
 });
 
 test("背景フィルターと before の競合を拒否し after は許可する", () => {

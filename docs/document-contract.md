@@ -120,11 +120,11 @@ Studio 内サイトでは Studio がこのホストで、送信内容を保存�
 
 ## トークンと style
 
-style のプロパティ名は mdn-data 2.27.1 と css-tree 3.2.1 から生成した標準プロパティの camelCase 名です。`all`、`content`、animation shorthand、`--*`、ベンダー接頭辞は受け付けません。`backdropFilter` は出力時に `-webkit-backdrop-filter` も自動で付けます。NIHO 固有の `skew` / `clipShape` / `backgroundFilter` / `appear` は従来どおりです。CSS の `transform` / `clipPath` / `filter` は別の標準プロパティとして使えますが、同じ段の `transform` と `skew`、`clipPath` と `clipShape` は併用できません。
+style のプロパティ名は mdn-data 2.27.1 と css-tree 3.2.1 から生成した標準プロパティの camelCase 名です。`all`、`content`、animation shorthand、`transition` shorthand と `transitionProperty`、`--*`、ベンダー接頭辞は受け付けません。`backdropFilter` は出力時に `-webkit-backdrop-filter` も自動で付けます。NIHO 固有の `skew` / `clipShape` / `backgroundFilter` / `appear` は従来どおりです。CSS の `transform` / `clipPath` / `filter` は別の標準プロパティとして使えますが、同じ段の `transform` と `skew`、`clipPath` と `clipShape` は併用できません。
 
 tokens は最大 128 件です。名前は小文字英字から始まる英数字・`-` とし、`color` / `length` / `fontFamily` / `number` / `value` の型を持ちます。`length` は `clamp()` / `min()` / `max()` / `calc()`、`color` は `rgb()` / `hsl()` / `oklch()` / `color-mix()` 等の標準色、`fontFamily` は引用符付き family、`value` は URL を含まない任意の CSS 値を持てます。`{ token: "ink" }` と値中の `var(--ink)` は定義済み token だけを参照でき、出力では `var(--nw-ink)` になります。`var()` の fallback は受け付けません。
 
-値は二段で検査します。`parsePageDocument` は 1,024 文字、括弧、数値上限を確認し、`;` `{` `}` `!` `\\` `<`、制御文字、URL token、`url` / `src` / `image` / `image-set` / `-webkit-image-set` / `element` / `paint` / `attr` を拒否します。Studio の全保存境界、公開準備、CLI の `check` / `push` はさらに css-tree lexer でプロパティ固有の文法を検査します。px は絶対値 10,000、相対長・割合は 1,000、時間は 3,600s までです。
+値は二段で検査します。`parsePageDocument` は 1,024 文字、括弧、数値上限を確認し、`;` `{` `}` `!` `\\` `<`、引用符の外の `/*` と `*/`、制御文字、URL token、`url` / `src` / `image` / `image-set` / `-webkit-image-set` / `element` / `paint` / `attr` を拒否します。Studio の全保存境界、公開準備、CLI の `check` / `push` はさらに css-tree lexer でプロパティ固有の文法を検査します。px は絶対値 10,000、相対長・割合は 1,000、時間は 3,600s までです。`1e5px` のような指数表記にも同じ上限を当てます。
 
 背景画像は従来の `{ asset: { provider, id } }` と `"none"` に加え、素材参照または gradient 文字列の配列を持てます。文字列は linear / radial / conic gradient（repeating を含む）だけです。`backgroundSize` / `backgroundPosition` / `backgroundRepeat` はカンマ区切りの複数レイヤー値を使えます。素材だけを URL / image-set に解決し、gradient とレイヤー順を公開・キャンバスで共通に保ちます。
 
@@ -151,7 +151,7 @@ element と component の `style.textStyle` には存在する textStyles のキ
 
 ## 構造化 keyframes と animation longhand
 
-ページは任意の `keyframes` を `Record<名前, { frames: { at: number[], declarations: StyleDeclarations }[] }>` として持てます。名前は token と同じ規則で、ページ内は最大64定義、1定義は最大64 frame、1 frame は最大16 offset・64宣言、全定義の宣言は合計512までです。`at` は有限な0〜100で、同じ frame 内の重複を拒否します。宣言は通常の style と同じ閉じたプロパティ・値・token検査を使い、animation の入れ子は拒否します。サイト共通とページを合成するときは同名のページ定義が丸ごと優先します。
+ページは任意の `keyframes` を `Record<名前, { frames: { at: number[], declarations: StyleDeclarations }[] }>` として持てます。名前は token と同じ規則で、ページ内は最大64定義、1定義は最大64 frame、1 frame は最大16 offset・64宣言、全定義の宣言は合計512までです。`at` は有限な0〜100で、同じ frame 内の重複を拒否します。宣言は通常の style と同じ閉じたプロパティ・値・token検査を使い、animation の入れ子と背景画像（`backgroundImage`。keyframes の素材は公開の素材一覧に集めないため）は拒否します。サイト共通とページを合成するときは同名のページ定義が丸ごと優先します。
 
 ノードの `base` / `responsive` / `states` では `animationName`、`animationDuration`、`animationTimingFunction`、`animationDelay`、`animationIterationCount`、`animationDirection`、`animationFillMode`、`animationTimeline`、`animationRange` だけを animation longhand として保存できます。animation shorthand、任意のCSS、未定義の `animationName` は拒否します。値は最大8件のカンマ区切りで、時間は絶対値60秒以内、反復回数は1000以内（または `infinite`）、timeline は `auto` / `none` / `view()`、range は標準の閉じた scroll range 名と0〜100%だけです。
 
@@ -165,12 +165,12 @@ element と component の `style.textStyle` には存在する textStyles のキ
 | --- | --- | --- |
 | 変形 | `translate` / `rotate` / `scale` / `skew` / `transformOrigin`（base・responsive） | 移動は長さ 1〜2 個（px は ±1000、rem/em は ±64、% と vw/vh は ±100。数値は px）、回転は ±360deg（数値は deg）、拡大・縮小は 0〜5 の数 1〜2 個、傾きは ±180deg（数値は deg、2 軸は空白区切り）、原点は `left top` … `right bottom` と `center` の 9 値 |
 | 遷移 | `transitionDuration` / `transitionDelay` / `transitionTimingFunction` | 0〜5s（`ms` 可、数値は ms）と `ease` `ease-in` `ease-out` `ease-in-out` `linear` |
-| 状態 | `style.states.hover` / `focus` / `focusWithin` / `active` / `checked` / `open` / `disabled` | 通常の style と同じ標準 CSS プロパティと NIHO 固有プロパティ。`checked` は input、`open` は details、`disabled` は対応するフォーム部品だけ |
-| 登場 | `style.appear` | `effect`（`fade` `fade-up` `fade-down` `fade-left` `fade-right` `zoom`）、`trigger`（`load` / `view`）、`duration` 100〜3000ms、`delay` 0〜3000ms、任意の `easing` |
+| 状態 | `style.states.hover` / `focus` / `focusWithin` / `active` / `checked` / `open` / `disabled` | 通常の style と同じ標準 CSS プロパティと NIHO 固有プロパティ。ただし背景画像と背景画像フィルターは要素全体に掛かってしまうため受け付けません（擬似要素の層の `states` では使えます）。`checked` は input、`open` は details、`disabled` は対応するフォーム部品だけ |
+| 登場 | `style.appear` | `effect`（`fade` `fade-up` `fade-down` `fade-left` `fade-right` `zoom`）、`trigger`（`load` / `view`）、`duration` 100〜3000ms、`delay` 0〜3000ms、任意の `easing`。同じノードの base / responsive / states / 擬似要素の無い when に `animationName` があると、登場の `animation` が上書きするため併用できません |
 | 幅別の非表示 | `style.hidden` | `{ minWidth, maxWidth? }` の配列。minWidth は 0 か 320〜3840、maxWidth はその範囲の最後の幅（含む）で minWidth より大きい整数。昇順・重なりなし・最大 12 |
 | 横スクロール | `overflowX` / `scrollSnapType` / `scrollSnapAlign` | `visible` `hidden` `auto` `scroll` / `none` `x mandatory` `x proximity` / `none` `start` `center` `end` |
 
-CSS はノード規則の後に、状態 → 条件付きの見た目 → 遷移 → 登場 → 幅別の非表示の順で出力します。hover は `@media (hover:hover){<sel>:hover{…}}`、focus はキーボード操作で必ず見える `<sel>:focus-visible{…}`、focusWithin は `<sel>:focus-within{…}`、checked / disabled は同名の疑似クラス、open は `[open]` です。NIHO 固有の `skew` は制限済み角度から `transform:skew(...)` を生成し、標準の `transform` は css-tree が認める URL を含まない値をそのまま出力します。`transition-property` は文書に持たせず、そのノードの状態で使う対応済みプロパティから生成します。状態スタイルの無いノードの遷移の指定は出力しません。
+CSS はノード規則の後に、状態 → 条件付きの見た目 → 遷移 → 登場 → 幅別の非表示の順で出力します。hover は `@media (hover:hover){<sel>:hover{…}}`、focus はキーボード操作で必ず見える `<sel>:focus-visible{…}`、focusWithin は `<sel>:focus-within{…}`、checked / disabled は同名の疑似クラス、open は `[open]` です。NIHO 固有の `skew` は制限済み角度から `transform:skew(...)` を生成し、標準の `transform` は css-tree が認める URL を含まない値をそのまま出力します。`transition-property` は文書に持たせず（`transition` shorthand と `transitionProperty` は受け付けません）、そのノードの状態で使う対応済みプロパティから生成します。状態スタイルの無いノードの遷移の指定は出力しません。
 
 ## 擬似要素の飾りと条件付きの見た目
 
@@ -178,7 +178,7 @@ CSS はノード規則の後に、状態 → 条件付きの見た目 → 遷移
 
 `NodeStyle.pseudo` は `before` / `after` のレイヤーを持ち、各レイヤーは必須の `content`（0〜200文字の通常文字）と任意の `base` / `responsive` / `states` を持ちます。renderer は子要素を作らず、本来の `::before` / `::after` として出力します。そのため `ul` の直下、`details` の先頭 summary、`picture` の source/img、flex/grid の子数と `:first-child` は変わりません。void要素には指定できません。`content` は装飾であり翻訳単位に含めず、`url()`・`attr()`・counter・HTMLは保存しません。意味のある文言は通常のノードに置きます。
 
-`NodeStyle.when` は最大16件で、同じ文書内の一意なノードID `node` と、`state` または `attr: { name: "data-*", equals? }` のどちらか一方、任意の `pseudo`、安全な `declarations` を持ちます。`state` は通常の状態と同じ閉じた値です。`attr.name` は小文字英数字と `-` の data 属性名だけで、script は属性を付け外しするだけにします。参照先が消えた文書は拒否し、削除操作も保存しません。`pseudo` を指定する場合は自分の同名レイヤーが必要です。
+`NodeStyle.when` は最大16件で、同じ文書内の一意なノードID `node` と、`state` または `attr: { name: "data-*", equals? }` のどちらか一方、任意の `pseudo`、安全な `declarations` を持ちます。`state` は通常の状態と同じ閉じた値です。`attr.name` は小文字英数字と `-` の data 属性名だけで、script は属性を付け外しするだけにします。参照先が消えた文書は拒否し、削除操作も保存しません。`pseudo` を指定する場合は自分の同名レイヤーが必要です。`pseudo` の無い when の `declarations` では、状態と同じく背景画像と背景画像フィルターを受け付けません。
 
 公開 CSS は条件ノードと対象ノードの最も近い共通祖先を一意なノードclassで選び、`<祖先>:has(<条件ノード>:checked) <対象ノード>` の形にします。条件または対象が共通祖先自身なら不要な子孫 selector を足しません。自分自身の data 条件は `<自分>[data-x="v"]` として出します。具体的なノードclassを使うため、同じ祖先に似た組が並んでも別の対象へ波及しません。キャンバスは同じ構造を `data-nw-owner` / `data-nw-node` で出します。
 

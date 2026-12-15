@@ -288,6 +288,8 @@ export function assertSafeCssValue(value: string, tokens: Readonly<Record<string
     if (quote) { if (character === quote) quote = ""; continue; }
     if (character === '"' || character === "'") { quote = character; continue; }
     if (character === ":") fail(path, "unsupported style value");
+    // 引用符の外の /* は、出力した CSS のそれ以降を閉じるまでコメントにしてしまう。
+    if (character === "/" && value[index + 1] === "*" || character === "*" && value[index + 1] === "/") fail(path, "CSS comments are not allowed");
     if (character === "(") { if (++depth > 32) fail(path, "CSS value is too deeply nested"); }
     else if (character === ")" && --depth < 0) fail(path, "unbalanced CSS value");
   }
@@ -298,11 +300,25 @@ export function assertSafeCssValue(value: string, tokens: Readonly<Record<string
   const variables = [...value.matchAll(/var\(\s*(--[a-z][A-Za-z0-9-]*)\s*\)/giu)];
   if ((value.match(/var\s*\(/giu) ?? []).length !== variables.length) fail(path, "CSS variable fallback is not allowed");
   for (const match of variables) if (tokens && !Object.hasOwn(tokens, match[1]!.slice(2))) fail(path, "unknown token");
-  for (const match of value.matchAll(/(?<![\w.])(-?(?:\d+(?:\.\d+)?|\.\d+))(px|rem|em|ex|cap|ch|ic|lh|rlh|%|vw|vh|vi|vb|vmin|vmax|svw|svh|svi|svb|lvw|lvh|lvi|lvb|dvw|dvh|dvi|dvb|cqw|cqh|cqi|cqb|cqmin|cqmax|ms|s)(?![A-Za-z0-9_-])/giu)) {
+  // 指数表記（1e5px）も数として上限を当てる。
+  for (const match of value.matchAll(/(?<![\w.])(-?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(px|rem|em|ex|cap|ch|ic|lh|rlh|%|vw|vh|vi|vb|vmin|vmax|svw|svh|svi|svb|lvw|lvh|lvi|lvb|dvw|dvh|dvi|dvb|cqw|cqh|cqi|cqb|cqmin|cqmax|ms|s)(?![A-Za-z0-9_-])/giu)) {
     const amount = Math.abs(Number(match[1])), unit = match[2]!.toLowerCase();
     const limit = unit === "s" ? 3600 : unit === "ms" ? 3_600_000 : cssLengthLimits[unit];
     if (limit !== undefined && amount > limit) fail(path, "CSS numeric value exceeds its limit");
   }
+}
+
+const tokenVariable = (name: string, flags: string) => {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  return new RegExp(String.raw`[vV][aA][rR]\(\s*--` + escaped + String.raw`\s*\)`, flags);
+};
+/** 値の中に token の var(--name) があるか。token の削除・改名の参照検査で、{ token } と同じく参照として数える。 */
+export function referencesTokenVariable(value: string, name: string): boolean {
+  return tokenVariable(name, "u").test(value);
+}
+/** 値の中の var(--from) を var(--to) にする。token の改名で使う。 */
+export function renameTokenVariables(value: string, from: string, to: string): string {
+  return value.replace(tokenVariable(from, "gu"), `var(--${to})`);
 }
 
 export function rewriteTokenVariables(value: string): string {
@@ -439,6 +455,8 @@ export function parseKeyframes(value: unknown, tokens: Record<string, DesignToke
       });
       if (new Set(offsets).size !== offsets.length) fail(`${frameAt}.at`, "duplicate keyframe offset");
       const parsed = declarations(frame.declarations, tokens, `${frameAt}.declarations`);
+      // keyframes の素材は公開の素材一覧に集めないので、値が無言で落ちる。
+      if (parsed.backgroundImage !== undefined) fail(`${frameAt}.declarations.backgroundImage`, "keyframes cannot use background images");
       const count = Object.keys(parsed).length;
       if (count > KEYFRAME_LIMITS.declarationsPerFrame || (declarationCount += count) > maxDeclarations) fail(`${frameAt}.declarations`, "too many keyframe declarations");
       if (Object.keys(parsed).some((property) => animationPropertySet.has(property))) fail(`${frameAt}.declarations`, "animation declarations cannot be nested in keyframes");
@@ -458,6 +476,15 @@ function responsive(value: unknown, tokens: Record<string, DesignToken>, path: s
     previous = entry.minWidth;
     return { minWidth: entry.minWidth, declarations: declarations(entry.declarations, tokens, `${at}.declarations`, allowed) };
   });
+}
+/**
+ * ノードの状態と、擬似要素を指定しない when では持てない見た目。背景画像フィルターは通常 ::before に分けて掛けるが、
+ * 状態・when の規則では要素全体（文字・画像を含む）の filter になり、背景画像はその ::before と食い違い、段ごとの版も選び直せないため。
+ */
+const conditionalUnsupportedProperties: readonly string[] = Object.freeze(["backgroundImage", "backgroundFilter"]);
+function rejectConditionalBackground(values: StyleDeclarations, path: string): void {
+  const unsupported = conditionalUnsupportedProperties.find((property) => Object.hasOwn(values, property));
+  if (unsupported) fail(`${path}.${unsupported}`, "states and when rules cannot use background images or background filters");
 }
 function parseStates(value: unknown, tokens: Record<string, DesignToken>, path: string): NonNullable<NodeStyle["states"]> {
   const source = record(value, path), result: NonNullable<NodeStyle["states"]> = {};
@@ -504,7 +531,10 @@ function parseWhen(value: unknown, tokens: Record<string, DesignToken>, path: st
         return { attr: { name: attr.name as `data-${string}`, ...equals } };
       })();
     if (source.pseudo !== undefined && !(pseudoNames as readonly unknown[]).includes(source.pseudo)) fail(`${at}.pseudo`, "unsupported pseudo layer");
-    return { node, ...condition, ...(source.pseudo === undefined ? {} : { pseudo: source.pseudo as typeof pseudoNames[number] }), declarations: declarations(source.declarations, tokens, `${at}.declarations`) };
+    const parsed = declarations(source.declarations, tokens, `${at}.declarations`);
+    // 擬似要素の when は、擬似要素の base と同じくその擬似要素に掛かるので受け付ける。
+    if (source.pseudo === undefined) rejectConditionalBackground(parsed, `${at}.declarations`);
+    return { node, ...condition, ...(source.pseudo === undefined ? {} : { pseudo: source.pseudo as typeof pseudoNames[number] }), declarations: parsed };
   });
 }
 function milliseconds(value: unknown, min: number, max: number, path: string): number {
@@ -549,13 +579,20 @@ export function parseStyle(value: unknown, tokens: Record<string, DesignToken>, 
   }
   if (source.base !== undefined) result.base = declarations(source.base, tokens, `${path}.base`, allowed);
   if (source.responsive !== undefined) result.responsive = responsive(source.responsive, tokens, path, allowed);
-  if (source.states !== undefined) result.states = parseStates(source.states, tokens, `${path}.states`);
+  if (source.states !== undefined) {
+    result.states = parseStates(source.states, tokens, `${path}.states`);
+    for (const [state, values] of Object.entries(result.states)) rejectConditionalBackground(values, `${path}.states.${state}`);
+  }
   if (source.pseudo !== undefined) result.pseudo = parsePseudo(source.pseudo, tokens, `${path}.pseudo`);
   if (result.pseudo?.before && [result.base, ...(result.responsive ?? []).map((entry) => entry.declarations)].some((values) => values?.backgroundFilter !== undefined))
     fail(`${path}.pseudo.before`, "before is reserved for the background filter");
   if (source.when !== undefined) result.when = parseWhen(source.when, tokens, `${path}.when`);
   if (source.appear !== undefined) result.appear = parseAppear(source.appear, `${path}.appear`);
   if (source.hidden !== undefined) result.hidden = parseHidden(source.hidden, `${path}.hidden`);
+  // 登場の animation ショートハンドは、同じ要素の作者の animation を上書きする。
+  if (result.appear && [result.base, ...(result.responsive ?? []).map((entry) => entry.declarations), ...Object.values(result.states ?? {}),
+    ...(result.when ?? []).filter((entry) => entry.pseudo === undefined).map((entry) => entry.declarations)].some((values) => values?.animationName !== undefined))
+    fail(`${path}.appear`, "appear cannot be combined with animationName on the same node");
   const nodeDeclarations = [result.base, ...(result.responsive ?? []).map((entry) => entry.declarations), ...Object.values(result.states ?? {})];
   if (nodeDeclarations.some((values) => values?.transform !== undefined) && nodeDeclarations.some((values) => values?.skew !== undefined))
     fail(path, "transform and skew cannot be combined on one node");

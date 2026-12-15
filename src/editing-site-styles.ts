@@ -3,7 +3,7 @@ import { parseSiteStylesWithFrame } from "./site-frame.js";
 import { COMPONENT_LIMITS } from "./component-expand.js";
 import { parseTokens } from "./style-values.js";
 import type { ComponentLibrary, DesignToken, Keyframes, SiteFontFace, TextStyle } from "./types.js";
-import { parseAnimationNames } from "./style-values.js";
+import { parseAnimationNames, renameTokenVariables } from "./style-values.js";
 import { parseSiteScripts, type SiteScript } from "./site-scripts.js";
 import { fail, identifier, keys, line, localeCode, record } from "./validation-utils.js";
 import { EDITOR_RELEASE_WARNING_CODES, type EditorReleaseWarning } from "./editor-types.js";
@@ -285,13 +285,17 @@ function renameStyleDefinitions(styles: SiteStyles, styleKind: EditingSiteStyleK
   const renamed = Object.fromEntries(Object.entries(definitions).filter(([name]) => name !== from));
   renamed[to] = definitions[from]!;
   if (styleKind === "token") {
+    // { token } と、値の中の var(--name) の両方を書き換える。
     const rewrite = (value: unknown): unknown => {
+      if (typeof value === "string") return renameTokenVariables(value, from, to);
       if (Array.isArray(value)) return value.map(rewrite);
       if (!value || typeof value !== "object") return value;
       if (Object.keys(value).length === 1 && (value as { token?: unknown }).token === from) return { token: to };
       return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, rewrite(entry)]));
     };
-    return parseSiteStyles({ ...current, tokens: renamed as NonNullable<SiteStyles["tokens"]>, ...(current.textStyles ? { textStyles: rewrite(current.textStyles) as NonNullable<SiteStyles["textStyles"]> } : {}),
+    const tokens = Object.fromEntries(Object.entries(renamed as Record<string, DesignToken>).map(([name, token]) =>
+      [name, typeof token.value === "string" ? { ...token, value: renameTokenVariables(token.value, from, to) } : token]));
+    return parseSiteStyles({ ...current, tokens: tokens as NonNullable<SiteStyles["tokens"]>, ...(current.textStyles ? { textStyles: rewrite(current.textStyles) as NonNullable<SiteStyles["textStyles"]> } : {}),
       ...(current.keyframes ? { keyframes: rewrite(current.keyframes) as NonNullable<SiteStyles["keyframes"]> } : {}) });
   }
   if (styleKind === "textStyle") return parseSiteStyles({ ...current, textStyles: renamed as NonNullable<SiteStyles["textStyles"]> });

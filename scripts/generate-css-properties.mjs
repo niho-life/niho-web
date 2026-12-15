@@ -2,7 +2,9 @@ import fs from "node:fs";
 import properties from "mdn-data/css/properties.json" with { type: "json" };
 import { lexer } from "css-tree";
 
-const excluded = new Set(["all", "animation", "content"]);
+// transition と transition-property は、状態スタイルから決める動きの規則（prefers-reduced-motion の中）の外に出てしまうので持たない。
+// 遷移は transition-duration・transition-delay・transition-timing-function で指定する。
+const excluded = new Set(["all", "animation", "content", "transition", "transition-property"]);
 // mdn-data still marks the scroll-driven animation longhands experimental, but they are part of
 // the structured motion contract. css-tree supplies their grammar and the runtime guards them with
 // @supports before emitting authored declarations.
