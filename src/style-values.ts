@@ -346,7 +346,7 @@ export function fontFamilyCss(value: string): string {
     return name.split(/\s+/).some((word) => /^-?\d/.test(word)) ? JSON.stringify(name) : name;
   }).join(", ");
 }
-export function parseTokens(value: unknown, path: string): Record<string, DesignToken> {
+export function parseTokens(value: unknown, path: string, checkReferences = true): Record<string, DesignToken> {
   const source = record(value, path), result: Record<string, DesignToken> = {};
   if (Object.keys(source).length > 128) fail(path, "too many tokens");
   const tokenNames = Object.fromEntries(Object.keys(source).map((name) => [name, { type: "value", value: "initial" } satisfies DesignToken]));
@@ -361,7 +361,7 @@ export function parseTokens(value: unknown, path: string): Record<string, Design
     if (type === "number") { if (!finite(token.value)) fail(`${path}.${name}`, "invalid token value"); }
     else {
       const text = String(token.value);
-      assertSafeCssValue(text, tokenNames, `${path}.${name}.value`);
+      assertSafeCssValue(text, checkReferences ? tokenNames : undefined, `${path}.${name}.value`);
       if (type === "color" && text.startsWith("#") && !/^#[\da-f]{3}(?:[\da-f]|[\da-f]{3}|[\da-f]{5})?$/iu.test(text)) fail(`${path}.${name}.value`, "unsupported style value");
     }
     if (token.label !== undefined) parsed.label = label(token.label, `${path}.${name}.label`);

@@ -11,6 +11,17 @@ const siteId = sourceDocument.siteId;
 const oldBrand = { type: "color", value: "#195640" };
 const newBrand = { type: "color", value: "#0055aa" };
 
+test("token edits can reference another token in the same transaction", () => {
+  const tokens = { brand: oldBrand, border: { type: "value", value: "1px solid var(--brand)" } };
+  const edits = Object.entries(tokens).map(([name, value]) => ({ type: "set", styleKind: "token", name, value }));
+  const parsed = parseEditingSiteStylesEditRequest({ expectedVersion: "draft-1", edits });
+  assert.deepEqual(parsed.edits, edits);
+  assert.deepEqual(parseSiteStyles({ tokens }).tokens, tokens);
+  assert.throws(() => parseSiteStyles({ tokens: { border: tokens.border } }), /unknown token/u);
+  assert.throws(() => parseEditingSiteStylesEditRequest({ expectedVersion: "draft-1",
+    edits: [{ type: "set", styleKind: "token", name: "unsafe", value: { type: "value", value: "url(https://example.test)" } }] }), /unsupported style value/u);
+});
+
 function sharedPage(pageId, locale) {
   const page = structuredClone(sourceDocument);
   page.pageId = pageId;

@@ -9858,7 +9858,7 @@ testWithD1("imported HTML can be edited in Studio, published and pulled again", 
   t.after(() => rm(root, { recursive: true, force: true }));
   const dir = join(root, "site"), input = join(root, "input");
   await mkdir(input);
-  await writeFile(join(input, "about.html"), '<!doctype html><html><head><title>案内</title><style>h1{color:red}</style></head><body><h1 id="heading">案内</h1></body></html>');
+  await writeFile(join(input, "about.html"), '<!doctype html><html><head><title>案内</title><style>:root{--brand:#123456;--border:1px solid var(--brand)}h1{color:var(--brand)}</style></head><body><h1 id="heading">案内</h1></body></html>');
   await runPull(dir, deps);
   assert.equal(outputs.at(-1).code, 0, JSON.stringify(outputs.at(-1).result));
   await runImportHtml(input, dir, { locale: "ja" }, { ...deps, uploadAsset() { throw new Error("unexpected upload"); } });
@@ -9868,9 +9868,11 @@ testWithD1("imported HTML can be edited in Studio, published and pulled again", 
   const page = catalog.pages.find(({ path }) => path === "/about");
   assert.ok(page);
   const draft = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${api}/${page.pageId}?locale=ja`), 200);
-  let edited = editDocument(draft.document, { type: "text", path: [0, 0, 0], value: "GUI で編集" });
-  edited = editDocument(edited, { type: "style", path: [0, 0], breakpoint: "base", property: "color", value: "#123456" });
-  edited = editDocument(edited, { type: "style", path: [0, 0], breakpoint: "base", property: "marginTop", value: "24px" });
+  const { draft: shared } = await client.readSiteStyles();
+  const edit = (document, operation) => editDocument(document, operation, {}, [], undefined, shared.styles);
+  let edited = edit(draft.document, { type: "text", path: [0, 0, 0], value: "GUI で編集" });
+  edited = edit(edited, { type: "style", path: [0, 0], breakpoint: "base", property: "color", value: "#123456" });
+  edited = edit(edited, { type: "style", path: [0, 0], breakpoint: "base", property: "marginTop", value: "24px" });
   await body(await h.send(MANAGEMENT_ORIGIN, "PUT", `${api}/${page.pageId}/draft`, { expectedVersion: draft.version, document: edited }), 200);
   const pending = await client.readPublicationChanges();
   assert.equal((await client.publishSiteNow(pending.version)).status, "released");
