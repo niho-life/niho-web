@@ -311,6 +311,8 @@ export async function renderManagedPage(input: {
   readonly previewUrls?: ManagedPreviewUrlRewrite;
   /** owner 登録 module。この描画面で実行する順序。 */
   readonly siteScripts?: readonly SiteScript[];
+  /** 応答の CSP を固定値に置き換える描画（live プレビュー）。公開用の CSP の上限（2048 字）は確かめない。 */
+  readonly replacesContentSecurityPolicy?: boolean;
 }) {
   const { origin, prefix, path, alternatePath, publicPath, siteName, embeds, forceNoindex, catalog, slashlessRoot = false } = input;
   const { document } = projectItemLists(input.document);
@@ -371,7 +373,7 @@ export async function renderManagedPage(input: {
   // フォームの runtime の設定。実行しない JSON なので CSP の script-src の対象外。`<` は escape して script を閉じさせない。
   const formsConfig = input.forms?.length && publicFormsSiteKey ? `<script type="application/json" id="nw-forms-config">${JSON.stringify({
     siteKey: publicFormsSiteKey, submitPath: `${prefix}/_niho/forms/submit`, forms: input.forms.map(({ id }) => id) }).replace(/</gu, "\\u003c")}</script>` : "";
-  if (runtime.csp.length > 2048) throw new Error("managed publication CSP exceeds 2048 bytes");
+  if (!input.replacesContentSecurityPolicy && runtime.csp.length > 2048) throw new Error("managed publication CSP exceeds 2048 bytes");
   const siteScriptTags = (input.siteScripts ?? []).map(({ sha256 }) => `<script type="module" src="${escapeAttribute(`${prefix}/_niho/scripts/${sha256}.js`)}"></script>`).join("");
   const html = `<!doctype html><html lang="${escapeAttribute(rendered.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${PUBLIC_SYSTEM_FONT_STYLE}${publicStyle}${head}${frameOverlayStyle}${formsConfig}${runtime.scripts}</head><body>${body}${fontLink}${siteScriptTags}</body></html>`;
   // 和文のサブセットを作る材料として、family ごとに描く字を公開物の横に残す。

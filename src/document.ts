@@ -39,7 +39,8 @@ const tagAttributes: Partial<Record<ElementTag, string[]>> = {
   rect: ["x", "y", "width", "height", "rx", "ry", ...svgPaintAttributes]
 };
 export const elementAttributeNames = Object.freeze([...new Set([...globalAttributes, ...Object.values(tagAttributes).flat()])]);
-export const DATA_ATTRIBUTE_PATTERN_SOURCE = "^data-(?!nw(?:-|$))[a-z][a-z0-9-]{0,40}$";
+// data-nw と data-nw-* は renderer/runtime、data-managed-embed-* は Studio の埋め込みの runtime が使う。編集者が付けると公開時に同じ埋め込みが重なる。
+export const DATA_ATTRIBUTE_PATTERN_SOURCE = "^data-(?!nw(?:-|$)|managed-embed-)[a-z][a-z0-9-]{0,40}$";
 const dataAttribute = new RegExp(DATA_ATTRIBUTE_PATTERN_SOURCE, "u");
 export const isElementAttributeName = (value: unknown): value is string => typeof value === "string" && (elementAttributeNames.includes(value) || dataAttribute.test(value));
 const svgNumberPattern = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/u;

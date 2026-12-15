@@ -304,12 +304,19 @@ async function fetchRemote(deps) {
   const stylesValue = siteStylesFile(styles.draft);
   add(STYLES_PATH, { kind: "styles", version: styles.draft.version }, stylesValue);
   const scripts = parseSiteScripts(stylesValue.scripts ?? []);
-  const sources = await mapLimit(scripts, READ_CONCURRENCY, (script) => deps.siteScript("GET", script.sha256));
+  // JavaScript の本文は Site の owner だけが読める。読めない人の pull は、その .js を飛ばして警告し、ほかは続ける。
+  const forbidden = Symbol("forbidden");
+  const sources = await mapLimit(scripts, READ_CONCURRENCY, async (script) => {
+    try { return await deps.siteScript("GET", script.sha256); }
+    catch (error) { if (error instanceof deps.CliError && error.status === 403) return forbidden; throw error; }
+  });
+  const skipped = [];
   scripts.forEach((script, index) => {
     const source = sources[index];
+    const path = `${SCRIPTS_DIRECTORY}/${script.name}.js`;
+    if (source === forbidden) { skipped.push(path); return; }
     if (typeof source !== "string" || Buffer.byteLength(source) !== script.bytes
       || createHash("sha256").update(source).digest("hex") !== script.sha256) throw fail(deps, "invalid_response");
-    const path = `${SCRIPTS_DIRECTORY}/${script.name}.js`;
     resources.set(path, { path, value: source,
       entry: { kind: "script", name: script.name, sha256: script.sha256, bytes: script.bytes, hash: script.sha256 } });
   });
@@ -318,7 +325,7 @@ async function fetchRemote(deps) {
   const publicPaths = [...new Set([...catalog.pages.map((page) => sitePath(page.path)), ...cmsPaths].filter(Boolean))].sort();
   const context = { formatVersion: 1, siteId, breakpointSettings: breakpoints ?? null, publicPaths,
     pages: catalog.pages.map((page) => ({ pageId: page.pageId, locale: page.locale, path: sitePath(page.path) })) };
-  return { resources, context };
+  return { resources, context, skipped };
 }
 
 /* ---------- pull ---------- */
@@ -354,7 +361,8 @@ export async function runPull(directory, deps) {
       } else result.conflicts.push({ path, reason: "server_changed" });
     }
     for (const [path, known] of Object.entries(files)) {
-      if (remote.resources.has(path)) continue;
+      // 読めずに飛ばした .js は、サーバーから消えたのではないので手元に残す。
+      if (remote.resources.has(path) || remote.skipped.includes(path)) continue;
       const local = await readPath(deps, root, path, known);
       if (local.exists && local.hash !== known.hash) { result.conflicts.push({ path, reason: "deleted_on_server" }); continue; }
       if (local.exists) {
@@ -369,6 +377,8 @@ export async function runPull(directory, deps) {
   deps.emit({
     counts: { written: result.written.length, kept: result.kept.length, conflicts: result.conflicts.length, removed: result.removed.length, unchanged: result.unchanged.length },
     written: result.written, kept: result.kept, conflicts: result.conflicts, removed: result.removed,
+    ...(remote.skipped.length ? { warnings: remote.skipped.map((path) => ({ path, code: "script_forbidden",
+      message: "JavaScript の本文は Site の owner だけが読めるため、このファイルは取得しませんでした。" })) } : {}),
     ...(result.conflicts.length ? { hint: CONFLICT_HINT } : {})
   }, null, result.conflicts.length ? 1 : 0, "sync.pull");
 }

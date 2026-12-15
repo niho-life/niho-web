@@ -266,11 +266,16 @@ export function StyleInspector(props: StyleInspectorProps) {
   const ownDeclarations = normal ? tier === "base" ? node.style?.base : node.style?.responsive?.find(({ minWidth }) => minWidth === tier)?.declarations
     : node.style?.states?.[styleState];
   const panelProperties = new Set<string>(stylePanelProperties);
+  // パネルに欄の無い指定（アニメーションの longhand を含む）は、値のあるものだけを「その他の指定」に出す。値は CLI・AI で足す。
+  // アニメーションは広い段の値もこの段に効くので、ほかの欄と同じく表示している段で効く値を読む。
   const animationPropertySet = new Set<string>(animationProperties);
-  const otherValues = new Map<StyleProperty, StyleValue | undefined>();
+  const otherValues = new Map<StyleProperty, StyleValue>();
   for (const [property, value] of Object.entries(ownDeclarations ?? {})) if (property !== "backgroundImage" && isStyleProperty(property)
     && (!panelProperties.has(property) || animationPropertySet.has(property)) && can(property)) otherValues.set(property, value as StyleValue);
-  if (normal && !slot) for (const property of animationProperties) if (can(property) && !otherValues.has(property)) otherValues.set(property, state(property).own);
+  if (normal && !slot) for (const property of animationProperties) {
+    const value = state(property).own;
+    if (value !== undefined && can(property) && !otherValues.has(property)) otherValues.set(property, value);
+  }
   const otherStyles = [...otherValues];
   const color = (property: StyleProperty, caption: string, none = false) => {
     if (!can(property)) return null;
@@ -406,18 +411,19 @@ export function StyleInspector(props: StyleInspectorProps) {
       {!props.commonOnly && (element?.tag === "video" || slot) && ui.unit("objectPosition", element?.tag === "video" ? "動画の位置" : "画像の位置", { units: [], keywords: objectPositions })}
     </Collapse>}
     {show("box") && normal && otherStyles.length > 0 && <section className="e-sec"><h3>その他の指定</h3>
-      {otherStyles.map(([property, value]) => <OtherStyleField key={key(property)} property={property} value={value} tokens={document.tokens}
+      {/* 入力は uncontrolled なので、値が変わったら（取り消し・やり直し・AI の変更）作り直して表示を合わせる。 */}
+      {otherStyles.map(([property, value]) => <OtherStyleField key={`${key(property)}:${JSON.stringify(value)}`} property={property} value={value} tokens={document.tokens}
         disabled={disabled || !!lock(property)} apply={(next) => set({ [property]: next })} />)}
     </section>}
   </div>;
 }
 
 function OtherStyleField({ property, value, tokens, disabled, apply }: {
-  property: StyleProperty; value: StyleValue | undefined; tokens: PageDocument["tokens"]; disabled: boolean;
+  property: StyleProperty; value: StyleValue; tokens: PageDocument["tokens"]; disabled: boolean;
   apply: (value: StyleValue | undefined) => string | undefined;
 }) {
   const [problem, setProblem] = useState("");
-  const shown = value === undefined ? "" : typeof value === "object" ? `var(--${value.token})` : String(value);
+  const shown = typeof value === "object" ? `var(--${value.token})` : String(value);
   const save = async (input: string) => {
     const next = input.trim();
     if (!next) { setProblem(apply(undefined) ?? ""); return; }
@@ -430,7 +436,7 @@ function OtherStyleField({ property, value, tokens, disabled, apply }: {
   return <div className="e-row"><label><span>{property}</span><input aria-label={property} defaultValue={shown} disabled={disabled}
     onBlur={(event) => { if (event.currentTarget.value !== shown) void save(event.currentTarget.value); }}
     onKeyDown={(event) => { if (event.key === "Enter" && event.currentTarget.value !== shown) { event.preventDefault(); void save(event.currentTarget.value); } }} /></label>
-    <button type="button" className="e-small" disabled={disabled || value === undefined} onClick={() => setProblem(apply(undefined) ?? "")}>削除</button>
+    <button type="button" className="e-small" disabled={disabled} onClick={() => setProblem(apply(undefined) ?? "")}>削除</button>
     {problem && <small className="e-help e-problem" role="alert">{problem}</small>}</div>;
 }
 

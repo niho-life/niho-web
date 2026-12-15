@@ -20,9 +20,8 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
   const [seoVersion, setSeoVersion] = useState("");
   const [frames, setFrames] = useState("");
   const [resources, setResources] = useState("");
-  const [scripts, setScripts] = useState("");
-  const [connects, setConnects] = useState("");
   // フォームの通知先（#731）。保存済みの origin は、通知先だけの保存で送り直すために持つ。
+  // JavaScript の読込先・通信先（scriptOrigins・connectOrigins）は GUI では編集せず（niho-edit の site/public.json で編集する）、保存のたびに保存済みの値を送り返す。
   const [notifyEmails, setNotifyEmails] = useState("");
   const [savedOrigins, setSavedOrigins] = useState<{ frameOrigins: string[]; resourceOrigins: string[]; scriptOrigins: string[]; connectOrigins: string[] }>(
     { frameOrigins: [], resourceOrigins: [], scriptOrigins: [], connectOrigins: [] });
@@ -75,8 +74,6 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
     const loadedConnects = Array.isArray(settings.connectOrigins) ? settings.connectOrigins : [];
     setFrames(settings.frameOrigins.map((entry) => text(entry, 253)).join("\n"));
     setResources(settings.resourceOrigins.map((entry) => text(entry, 253)).join("\n"));
-    setScripts(loadedScripts.map((entry) => text(entry, 253)).join("\n"));
-    setConnects(loadedConnects.map((entry) => text(entry, 253)).join("\n"));
     setSavedOrigins({ frameOrigins: settings.frameOrigins.map((entry) => text(entry, 253)), resourceOrigins: settings.resourceOrigins.map((entry) => text(entry, 253)),
       scriptOrigins: loadedScripts.map((entry) => text(entry, 253)), connectOrigins: loadedConnects.map((entry) => text(entry, 253)) });
     const forms = settings.forms === undefined ? null : record(settings.forms);
@@ -131,8 +128,8 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
 
   useEffect(() => {
     const controller = new AbortController();
-    void Promise.all([api(path, { signal: controller.signal }), api(seoPath, { signal: controller.signal }), api(domainPath, { signal: controller.signal }), api(redirectsPath, { signal: controller.signal }), api(stylesPath, { signal: controller.signal })]).then(([value, seoValue, domainValue, redirectsValue, stylesValue]) => {
-      if (!controller.signal.aborted) { apply(value); applySeo(seoValue); applyDomain(domainValue); applyRedirects(redirectsValue); applyScripts(stylesValue); }
+    void Promise.all([api(path, { signal: controller.signal }), api(seoPath, { signal: controller.signal }), api(domainPath, { signal: controller.signal }), api(redirectsPath, { signal: controller.signal })]).then(([value, seoValue, domainValue, redirectsValue]) => {
+      if (!controller.signal.aborted) { apply(value); applySeo(seoValue); applyDomain(domainValue); applyRedirects(redirectsValue); }
     }).catch((error: unknown) => {
       if (controller.signal.aborted) return;
       if (error instanceof SessionExpiredError) expire();
@@ -140,7 +137,19 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       else { setLoadFailed(true); setMessage("公開配信の設定を読み込めませんでした。"); }
     });
     return () => controller.abort();
-  }, [path, seoPath, domainPath, redirectsPath, stylesPath, expire, attempt]);
+  }, [path, seoPath, domainPath, redirectsPath, expire, attempt]);
+  // 登録済みの JavaScript は読み取りの表示だけ。読めなくても、ほかの設定は使えるようにする（節を出さないだけ）。
+  useEffect(() => {
+    const controller = new AbortController();
+    void api(stylesPath, { signal: controller.signal }).then((value) => {
+      if (!controller.signal.aborted) applyScripts(value);
+    }).catch((error: unknown) => {
+      if (controller.signal.aborted) return;
+      if (error instanceof SessionExpiredError) expire();
+      else setSiteScripts([]);
+    });
+    return () => controller.abort();
+  }, [stylesPath, expire, attempt]);
 
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -150,8 +159,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
     try {
       const frameOrigins = [...new Set(frames.split(/\s+/u).filter(Boolean))];
       const resourceOrigins = [...new Set(resources.split(/\s+/u).filter(Boolean))];
-      const scriptOrigins = [...new Set(scripts.split(/\s+/u).filter(Boolean))];
-      const connectOrigins = [...new Set(connects.split(/\s+/u).filter(Boolean))];
+      const { scriptOrigins, connectOrigins } = savedOrigins;
       const result = await api(path, { method: "POST", body: { expectedVersion: version, settings: { frameOrigins, resourceOrigins, scriptOrigins, connectOrigins } } });
       apply(result);
       const updatedVersion = text(record(result).version, 200);
@@ -308,12 +316,6 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       <label><span className="studio-label-row">画像・動画を読み込むサイト<Help label="画像・動画を読み込むサイト">ページの画像・動画・フォントを置いているサイトの URL（https:// とドメイン）を1行に1件入れます。</Help></span>
         <textarea disabled={busy} rows={4} maxLength={6100} spellCheck={false} value={resources} onChange={(event) => setResources(event.target.value)} placeholder="https://media.example.com" />
       </label>
-      <label><span className="studio-label-row">JavaScript を読み込むサイト<Help label="JavaScript を読み込むサイト">登録した JavaScript が読み込む外部 module の origin を1行に1件入れます。</Help></span>
-        <textarea disabled={busy} rows={3} maxLength={6100} spellCheck={false} value={scripts} onChange={(event) => setScripts(event.target.value)} placeholder="https://scripts.example.com" />
-      </label>
-      <label><span className="studio-label-row">JavaScript の通信先<Help label="JavaScript の通信先">登録した JavaScript が fetch などで接続する HTTPS origin を1行に1件入れます。</Help></span>
-        <textarea disabled={busy} rows={3} maxLength={6100} spellCheck={false} value={connects} onChange={(event) => setConnects(event.target.value)} placeholder="https://api.example.com" />
-      </label>
       <div><button type="submit" disabled={busy} aria-label="埋め込みと画像のサイトを保存">保存</button></div>
     </form>}
     {version && <form className="studio-public-settings-form" onSubmit={(event) => void saveForms(event)}>
@@ -322,11 +324,13 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       </label>
       <div><button type="submit" disabled={busy} aria-label="フォームの通知先を保存">保存</button> <button type="button" disabled={busy} onClick={() => void sendFormsTest()}>テスト送信</button></div>
     </form>}
-    {version && <section className="studio-public-settings-form" aria-label="登録済みの JavaScript">
+    {/* JavaScript は niho-edit で登録・編集する。GUI では、登録があるときだけ一覧と許可している外部 origin を読み取りで出す。 */}
+    {version && siteScripts.length > 0 && <section className="studio-public-settings-form" aria-label="登録済みの JavaScript">
       <h3>登録済みの JavaScript</h3>
       <p className="studio-help">公開ページと共有プレビューで実行します。編集キャンバスでは実行しません。 <ManagedLivePreviewToolbarLink siteId={project.site.id} /></p>
-      {siteScripts.length ? <ul>{siteScripts.map((script) => <li key={script.sha256}><strong>{script.name}</strong> — {script.bytes.toLocaleString("ja-JP")} bytes — {script.pages === undefined ? "全ページ" : script.pages.length ? script.pages.join("、") : "対象ページなし"}</li>)}</ul>
-        : <p className="studio-help">登録されていません。</p>}
+      <ul>{siteScripts.map((script) => <li key={script.sha256}><strong>{script.name}</strong> — {script.bytes.toLocaleString("ja-JP")} bytes — {script.pages === undefined ? "全ページ" : script.pages.length ? script.pages.join("、") : "対象ページなし"}</li>)}</ul>
+      {savedOrigins.scriptOrigins.length > 0 && <p className="studio-help">読み込みを許可しているサイト: {savedOrigins.scriptOrigins.join("、")}</p>}
+      {savedOrigins.connectOrigins.length > 0 && <p className="studio-help">通信を許可しているサイト: {savedOrigins.connectOrigins.join("、")}</p>}
     </section>}
     {seoVersion && <form className="studio-public-settings-form" onSubmit={(event) => void saveSeo(event)}>
       <h3>サイトの SEO</h3>

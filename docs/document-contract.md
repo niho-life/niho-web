@@ -33,7 +33,7 @@ element / component / instance の `id` は文書全体で一意です。element
 
 タグは `src/types.ts` の `ElementTag`、属性は `src/document.ts` の許可リストを正とします。`a.href` は HTTPS・HTTP・サイト内パス・同一文書内アンカーに加えて、安全な `mailto:` と `tel:` を許可します。HTTP はリンク先だけで、画像・動画・埋め込みの読み込み先は HTTPS に限ります。メール宛先は単一の ASCII メールアドレス、query は重複のない `subject` / `body` のみです。電話番号は数字と `+ ( ) . -` のみを使い、空白・制御文字・改行・バックスラッシュ・危険な scheme は拒否します。mailto の subject / body では通常の空白をパーセントエンコードできます。`img` は安全な `src` か素材参照 `asset: { provider, id }` のどちらか一方と、`alt` が必須です。空の alt は装飾画像として許可します。素材参照の URL は描画時にホストの解決済み map から決め、解決できない画像は描画しません（[素材ライブラリ契約](asset-contract.md)）。`a[target=_blank]` には `noopener noreferrer` を描画時に補います。`source.srcSet` は単一 URL のみを許可します。開閉の `details` / `summary` は JS なしで動く部品として許可し、`summary` は `details` の最初の子だけに置けます（1 つまで。中にリンクや入れ子の開閉は置けません）。`details` の `open` は真偽値です。
 
-各 element は通常の属性に加えて、`^data-[a-z][a-z0-9-]{0,40}$` に一致する `data-*` を最大8個持てます。値は文字列256文字以内です。renderer/runtime が所有する `data-nw` 名前空間（`data-nw` と `data-nw-*`）、任意 `class` / `className` / `style`、イベント属性は拒否します。値は翻訳単位にせず、複製、言語コピー、部品化、GUI/CLI の保存・公開でそのまま保持します。
+各 element は通常の属性に加えて、`^data-[a-z][a-z0-9-]{0,40}$` に一致する `data-*` を最大8個持てます。値は文字列256文字以内です。renderer/runtime が所有する `data-nw` 名前空間（`data-nw` と `data-nw-*`）と Studio の埋め込みの runtime が使う `data-managed-embed-*`、任意 `class` / `className` / `style`、イベント属性は拒否します。値は翻訳単位にせず、複製、言語コピー、部品化、GUI/CLI の保存・公開でそのまま保持します。
 
 ### 表
 
