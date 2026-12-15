@@ -112,16 +112,16 @@ test("pages.apply advertises and preserves bounded custom data attributes, table
   assert.equal(applied.document.body[0].attrs["data-section"], "introduction");
   const expanded = await client.applyOperations(target, operation([
     { type: "add", parentId: null, anchor: { edge: "end" }, node: { type: "element", id: "price-table", tag: "table", children: [
-      { type: "element", id: "price-row", tag: "tr", children: [
+      { type: "element", id: "price-body", tag: "tbody", children: [{ type: "element", id: "price-row", tag: "tr", children: [
         { type: "element", id: "price-heading", tag: "th", attrs: { id: "price", scope: "col" }, children: [{ type: "text", text: "料金" }] },
         { type: "element", id: "price-value", tag: "td", attrs: { headers: "price", colSpan: 1 }, children: [{ type: "text", text: "無料" }] }
-      ] }
+      ] }] }
     ] } },
     { type: "add", parentId: null, anchor: { edge: "end" }, node: { type: "element", id: "safe-svg", tag: "svg", attrs: { viewBox: "0 0 10 10", "data-icon": "check" }, children: [
       { type: "element", id: "safe-path", tag: "path", attrs: { d: "M1 5 L4 8 L9 1", stroke: "currentColor", fill: "none" }, children: [] }
     ] } }
   ], { baseVersion: applied.version }));
-  assert.equal(expanded.document.body.at(-2).children[0].children[1].attrs.headers, "price");
+  assert.equal(expanded.document.body.at(-2).children[0].children[0].children[1].attrs.headers, "price");
   assert.equal(expanded.document.body.at(-1).children[0].attrs.d, "M1 5 L4 8 L9 1");
   await assert.rejects(() => client.applyOperations(target, operation([{ type: "attribute", nodeId: "hero", name: "data-nw-owner", value: "other" }], { baseVersion: expanded.version })), /validation/u);
 });
