@@ -589,11 +589,29 @@ function applyCascade(document, rules, domToPage, rootDomNodes, modules, tokens,
       const candidates = buckets.get(`${page.id}\u0000pseudo:${pseudo}`) ?? [];
       if (!candidates.length) continue;
       const responsive = responsiveStyle(candidates, breakpoints, shorthandMap, page.tag);
-      const rawContent = responsive.base?.__content;
-      if (rawContent === undefined || rawContent === "none" || rawContent === "normal") continue;
+      const widths = breakpoints.map((width) => winningDeclarations(candidates, width, shorthandMap, page.tag));
+      const hasContent = (value) => value !== undefined && value !== "none" && value !== "normal";
+      const rawContent = widths.map((values) => values.__content).find(hasContent);
+      if (rawContent === undefined) continue;
+      if (widths.some((values) => hasContent(values.__content) && values.__content !== rawContent))
+        report.warnings.push(reportItem("responsive_pseudo_content", "幅によって異なる擬似要素の内容は最初の値にまとめました", { nodeId: page.id, pseudo }));
       const content = cssStringContent(rawContent);
       if (responsive.base) delete responsive.base.__content;
       for (const entry of responsive.responsive ?? []) delete entry.declarations.__content;
+      if (!hasContent(widths[0].__content)) (responsive.base ??= {}).display = "none";
+      for (let index = 1; index < widths.length; index++) {
+        const displayAt = (values) => hasContent(values.__content) ? values.display ?? "inline" : "none";
+        const minWidth = breakpoints[index], entries = responsive.responsive ?? [];
+        let entry = entries.find((item) => item.minWidth === minWidth);
+        if (displayAt(widths[index - 1]) === displayAt(widths[index]) && !entry?.declarations.display) continue;
+        responsive.responsive ??= entries;
+        if (!entry) { entry = { minWidth, declarations: {} }; entries.push(entry); }
+        entry.declarations.display = displayAt(widths[index]);
+      }
+      if (responsive.responsive) {
+        responsive.responsive = responsive.responsive.filter((entry) => Object.keys(entry.declarations).length).sort((a, b) => a.minWidth - b.minWidth);
+        if (!responsive.responsive.length) delete responsive.responsive;
+      }
       (style.pseudo ??= {})[pseudo] = { content, ...responsive };
     }
     for (const pseudo of supportsPseudo ? ["before", "after"] : []) for (const state of new Set(Object.values(DYNAMIC_STATES).concat("open"))) {

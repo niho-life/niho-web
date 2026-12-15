@@ -279,6 +279,21 @@ test("imports grouped definitions, wrapped choices, empty SVG paths and font sho
   assert.ok(report.dropped.some(({ code }) => code === "rewritten_attribute"));
 });
 
+test("preserves pseudo elements generated only within a width range", async (t) => {
+  const ws = await workspace(t);
+  await writeFile(join(ws.input, "index.html"), `<!doctype html><html><head><style>
+    .badge::after { display: block; width: 20px; }
+    @media (min-width: 900px) { .badge::after { content: ""; } }
+    @media (min-width: 1200px) { .badge::after { content: none; } }
+  </style></head><body><div id="badge" class="badge">本文</div></body></html>`);
+  await runImportHtml(ws.input, ws.out, { locale: "ja" }, ws.deps);
+  const layer = find((await ws.read("pages/ja/index.json")).body, "badge").style.pseudo.after;
+  assert.equal(layer.content, "");
+  assert.equal(layer.base.display, "none");
+  assert.equal(layer.responsive.find(({ minWidth }) => minWidth === 900).declarations.display, "block");
+  assert.equal(layer.responsive.find(({ minWidth }) => minWidth === 1200).declarations.display, "none");
+});
+
 test("reads escaped raster data URLs and reports SVG backgrounds for rasterization", async (t) => {
   const ws = await workspace(t);
   await writeFile(join(ws.input, "index.html"), `<!doctype html><html><head><style>

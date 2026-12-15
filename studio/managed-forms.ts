@@ -60,10 +60,13 @@ export function extractManagedForms(document: PageDocument, completionPath: (for
   const forms: ManagedFormSchema[] = [], problems: ManagedFormProblem[] = [];
   elements(document.body, (form) => {
     if (form.tag !== "form") return;
-    const labels = new Map<string, string>(), controls: Control[] = [];
+    const labels = new Map<string, string>(), wrappedLabels = new Map<ElementNode, string>(), controls: Control[] = [];
     let submit = false;
     elements(form.children, (node, parents) => {
       if (node.tag === "label" && typeof node.attrs?.htmlFor === "string") labels.set(node.attrs.htmlFor, clean(node.children.map(textOf).join("")));
+      const label = [...parents].reverse().find((parent) => parent.tag === "label");
+      if (label && (label.attrs?.htmlFor === undefined || label.attrs.htmlFor === node.attrs?.id))
+        wrappedLabels.set(node, clean(label.children.map(textOf).join("")));
       if (node.tag === "button" && node.attrs?.type === "submit") submit = true;
       const name = typeof node.attrs?.name === "string" ? node.attrs.name : "";
       if (node.tag === "textarea") controls.push({ node, kind: "textarea", name });
@@ -76,7 +79,7 @@ export function extractManagedForms(document: PageDocument, completionPath: (for
       }
     });
     const id = form.id, title = clean(form.name ?? String(form.attrs?.name ?? "フォーム")) || "フォーム";
-    const labelOf = (node: ElementNode) => typeof node.attrs?.id === "string" ? labels.get(node.attrs.id) ?? "" : "";
+    const labelOf = (node: ElementNode) => (typeof node.attrs?.id === "string" ? labels.get(node.attrs.id) : undefined) || wrappedLabels.get(node) || "";
     const fields: ManagedFormField[] = [], seen = new Set<string>();
     let failed = false;
     if (!submit) { problems.push({ formId: id, code: "missing_submit" }); failed = true; }
