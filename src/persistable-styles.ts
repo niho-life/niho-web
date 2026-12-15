@@ -100,6 +100,12 @@ function assertStyle(style: NodeStyle | undefined, tokens: Readonly<Record<strin
   assertDeclarations(style.base, tokens, `${path}.base`);
   for (const [index, entry] of (style.responsive ?? []).entries()) assertDeclarations(entry.declarations, tokens, `${path}.responsive[${index}].declarations`);
   for (const [state, values] of Object.entries(style.states ?? {})) assertDeclarations(values, tokens, `${path}.states.${state}`);
+  for (const [pseudo, layer] of Object.entries(style.pseudo ?? {})) {
+    assertDeclarations(layer.base, tokens, `${path}.pseudo.${pseudo}.base`);
+    for (const [index, entry] of (layer.responsive ?? []).entries()) assertDeclarations(entry.declarations, tokens, `${path}.pseudo.${pseudo}.responsive[${index}].declarations`);
+    for (const [state, values] of Object.entries(layer.states ?? {})) assertDeclarations(values, tokens, `${path}.pseudo.${pseudo}.states.${state}`);
+  }
+  for (const [index, entry] of (style.when ?? []).entries()) assertDeclarations(entry.declarations, tokens, `${path}.when[${index}].declarations`);
   for (const [part, nested] of Object.entries(style.richText ?? {})) assertStyle(nested, tokens, `${path}.richText.${part}`);
 }
 

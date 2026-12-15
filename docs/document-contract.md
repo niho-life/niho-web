@@ -143,12 +143,22 @@ element と component の `style.textStyle` には存在する textStyles のキ
 | --- | --- | --- |
 | 変形 | `translate` / `rotate` / `scale` / `skew` / `transformOrigin`（base・responsive） | 移動は長さ 1〜2 個（px は ±1000、rem/em は ±64、% と vw/vh は ±100。数値は px）、回転は ±360deg（数値は deg）、拡大・縮小は 0〜5 の数 1〜2 個、傾きは ±180deg（数値は deg、2 軸は空白区切り）、原点は `left top` … `right bottom` と `center` の 9 値 |
 | 遷移 | `transitionDuration` / `transitionDelay` / `transitionTimingFunction` | 0〜5s（`ms` 可、数値は ms）と `ease` `ease-in` `ease-out` `ease-in-out` `linear` |
-| 状態 | `style.states.hover` / `focus` / `active` | 通常の style と同じ標準 CSS プロパティと NIHO 固有プロパティ |
+| 状態 | `style.states.hover` / `focus` / `focusWithin` / `active` / `checked` / `open` / `disabled` | 通常の style と同じ標準 CSS プロパティと NIHO 固有プロパティ。`checked` は input、`open` は details、`disabled` は対応するフォーム部品だけ |
 | 登場 | `style.appear` | `effect`（`fade` `fade-up` `fade-down` `fade-left` `fade-right` `zoom`）、`trigger`（`load` / `view`）、`duration` 100〜3000ms、`delay` 0〜3000ms、任意の `easing` |
 | 幅別の非表示 | `style.hidden` | `{ minWidth, maxWidth? }` の配列。minWidth は 0 か 320〜3840、maxWidth はその範囲の最後の幅（含む）で minWidth より大きい整数。昇順・重なりなし・最大 12 |
 | 横スクロール | `overflowX` / `scrollSnapType` / `scrollSnapAlign` | `visible` `hidden` `auto` `scroll` / `none` `x mandatory` `x proximity` / `none` `start` `center` `end` |
 
-CSS はノード規則の後に、状態 → 遷移 → 登場 → 幅別の非表示の順で出力します。hover は `@media (hover:hover){<sel>:hover{…}}`、focus はキーボード操作で必ず見える `<sel>:focus-visible{…}`、active は `<sel>:active{…}` です。NIHO 固有の `skew` は制限済み角度から `transform:skew(...)` を生成し、標準の `transform` は css-tree が認める URL を含まない値をそのまま出力します。`transition-property` は文書に持たせず、そのノードの状態で使う対応済みプロパティから生成します。状態スタイルの無いノードの遷移の指定は出力しません。
+CSS はノード規則の後に、状態 → 条件付きの見た目 → 遷移 → 登場 → 幅別の非表示の順で出力します。hover は `@media (hover:hover){<sel>:hover{…}}`、focus はキーボード操作で必ず見える `<sel>:focus-visible{…}`、focusWithin は `<sel>:focus-within{…}`、checked / disabled は同名の疑似クラス、open は `[open]` です。NIHO 固有の `skew` は制限済み角度から `transform:skew(...)` を生成し、標準の `transform` は css-tree が認める URL を含まない値をそのまま出力します。`transition-property` は文書に持たせず、そのノードの状態で使う対応済みプロパティから生成します。状態スタイルの無いノードの遷移の指定は出力しません。
+
+## 擬似要素の飾りと条件付きの見た目
+
+`NodeStyle.pseudo` は `before` / `after` のレイヤーを持ち、各レイヤーは必須の `content`（0〜200文字の通常文字）と任意の `base` / `responsive` / `states` を持ちます。renderer は子要素を作らず、本来の `::before` / `::after` として出力します。そのため `ul` の直下、`details` の先頭 summary、`picture` の source/img、flex/grid の子数と `:first-child` は変わりません。void要素には指定できません。`content` は装飾であり翻訳単位に含めず、`url()`・`attr()`・counter・HTMLは保存しません。意味のある文言は通常のノードに置きます。
+
+`NodeStyle.when` は最大16件で、同じ文書内の一意なノードID `node` と、`state` または `attr: { name: "data-*", equals? }` のどちらか一方、任意の `pseudo`、安全な `declarations` を持ちます。`state` は通常の状態と同じ閉じた値です。`attr.name` は小文字英数字と `-` の data 属性名だけで、script は属性を付け外しするだけにします。参照先が消えた文書は拒否し、削除操作も保存しません。`pseudo` を指定する場合は自分の同名レイヤーが必要です。
+
+公開 CSS は条件ノードと対象ノードの最も近い共通祖先を一意なノードclassで選び、`<祖先>:has(<条件ノード>:checked) <対象ノード>` の形にします。条件または対象が共通祖先自身なら不要な子孫 selector を足しません。自分自身の data 条件は `<自分>[data-x="v"]` として出します。具体的なノードclassを使うため、同じ祖先に似た組が並んでも別の対象へ波及しません。キャンバスは同じ構造を `data-nw-owner` / `data-nw-node` で出します。
+
+Studio のインスペクターは既存レイヤーを「飾り（前）」「飾り（後）」として一覧し、通常の色・大きさ・位置・状態パネルで宣言を編集します。when は条件ノード名と状態を読み取り専用で表示し、宣言の編集と条件全体の削除だけを提供します。条件の新設と装飾文字の決定は文書JSONを編集するAIが行います。
 
 登場の keyframes は文書 scope 付きの固定名（`<scope>-fade-up` 等）で、使われた効果だけを出力します。内容は動き始めの opacity と translate / scale だけで、レイアウトはずれません。`load` は `animation:<name> <duration>ms <easing> <delay>ms both`、`view` はさらに `@supports (animation-timeline: view())` の中で `animation-timeline:view(); animation-range:entry 0% entry 60%`（時間は auto、遅れは使わない）です。動きを減らす設定の利用者と未対応のブラウザでは animation 自体を適用しないため、内容はそのまま見えます。
 

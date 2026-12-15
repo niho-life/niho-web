@@ -3,7 +3,7 @@ import { BOX_GROUP_ID_PREFIX, BOX_GROUP_NODE_LIMIT, boxGroupId, editDocumentById
 import { diffDocuments, type DocumentChange } from "./history.js";
 import { iconCatalog, isIconName } from "./icons.js";
 import { MOTION_BASE_PROPERTIES } from "./builder.js";
-import { appearEffects, easings, isStyleProperty, motionStateProperties, parseTokens, richTextStyleParts, stateNames, stateProperties, stylePropertyNames, textStyleProperties } from "./style-values.js";
+import { appearEffects, easings, isStyleProperty, MAX_WHEN_RULES, motionStateProperties, parseTokens, pseudoNames, richTextStyleParts, stateNames, stateProperties, stylePropertyNames, textStyleProperties } from "./style-values.js";
 import { DocumentValidationError, fail, identifier, keys, parseAssetReference, record, string } from "./validation-utils.js";
 import type { EditingActor, EditingPageSnapshot, EditingPageTarget, JsonSchema, PageEditingValidationContext } from "./editing-api.js";
 import type { PageDocument, PageNode } from "./types.js";
@@ -144,6 +144,13 @@ const metaSchemas = {
 };
 const nodeBaseStyle: JsonSchema = { type: "object", additionalProperties: either(styleValue, obj({ asset })), propertyNames: valuesOf([...stylePropertyNames, "backgroundImage"]) };
 const responsive = (declarations: JsonSchema) => list(obj({ minWidth: widthSchema, declarations }), 0, 12);
+const pseudoLayer = obj({ content: { type: "string", maxLength: 200 } }, { base: nodeBaseStyle, responsive: responsive(nodeBaseStyle), states: styleMap(stateNames, nodeBaseStyle) });
+const whenBase = { node: id, declarations: nodeBaseStyle };
+const whenOptional = { pseudo: valuesOf(pseudoNames) };
+const whenSchema = list(either(
+  obj({ ...whenBase, state: valuesOf(stateNames) }, whenOptional),
+  obj({ ...whenBase, attr: obj({ name: { type: "string", pattern: "^data-[a-z][a-z0-9-]{0,79}$" } }, { equals: { type: "string", maxLength: 200 } }) }, whenOptional)
+), 0, MAX_WHEN_RULES);
 const pageNodeNameSchema: JsonSchema = {
   type: "string", minLength: 1, maxLength: PAGE_NODE_NAME_MAX_LENGTH,
   pattern: `^(?![\\s\\S]*${PAGE_NODE_NAME_CONTROL_PATTERN})`
@@ -168,7 +175,7 @@ const applyInputSchema = (nameField: { name?: JsonSchema }, cmsBindings = false)
       operation("tokenReplace", { from: id, to: id }),
       operation("textStyle", { name: id, style: obj({ base: textStyles }, { label: text, responsive: responsive(textStyles) }) }),
       nodeOperation("nodeTextStyle", {}, { name: id, detach: bool }),
-      nodeOperation("state", { state: valuesOf(stateNames), values: styleMap(stateProperties, nullable(styleValue)) }, { also: list(valuesOf(stateNames), 0, 3) }),
+      nodeOperation("state", { state: valuesOf(stateNames), values: styleMap(stateProperties, nullable(styleValue)) }, { also: list(valuesOf(stateNames), 0, stateNames.length) }),
       nodeOperation("appear", {}, { value: appear }), nodeOperation("motionPreset", {}, { style: motion, previous: motion }),
       nodeOperation("hidden", {}, { ranges: hidden }), operation("title", { value: text }),
       nodeOperation("itemList", { value: itemListSchema }),
@@ -185,9 +192,13 @@ const applyInputSchema = (nameField: { name?: JsonSchema }, cmsBindings = false)
       nodeOperation("move", { parentId: nullable(id), index: indexSchema }), nodeOperation("move", { parentId: nullable(id), anchor }), nodeOperation("detach"),
       nodeOperation("slotStyle", { slot: id, breakpoint, property: valuesOf(stylePropertyNames) }, { value: styleValue }),
       nodeOperation("richTextStyle", { part: valuesOf(richTextStyleParts), breakpoint, property: valuesOf(stylePropertyNames) }, { value: styleValue }),
+      nodeOperation("pseudoStyle", { pseudo: valuesOf(pseudoNames), breakpoint, property: valuesOf(stylePropertyNames) }, { value: styleValue }),
+      nodeOperation("pseudoState", { pseudo: valuesOf(pseudoNames), state: valuesOf(stateNames), values: styleMap(stateProperties, nullable(styleValue)) }),
+      nodeOperation("whenStyle", { index: { type: "integer", minimum: 0, maximum: MAX_WHEN_RULES - 1 }, property: valuesOf(stylePropertyNames) }, { value: styleValue }),
+      nodeOperation("removeWhen", { index: { type: "integer", minimum: 0, maximum: MAX_WHEN_RULES - 1 } }),
       ...Object.entries(metaSchemas).map(([field, schema]) => operation("meta", { field: constant(field) }, { value: schema }))
     ),
-    nodeStyle: obj({}, { base: nodeBaseStyle, responsive: responsive(nodeBaseStyle), textStyle: id, states: styleMap(stateNames, styleMap(stateProperties)), appear, hidden,
+    nodeStyle: obj({}, { base: nodeBaseStyle, responsive: responsive(nodeBaseStyle), textStyle: id, states: styleMap(stateNames, nodeBaseStyle), pseudo: styleMap(pseudoNames, pseudoLayer), when: whenSchema, appear, hidden,
       richText: styleMap(richTextStyleParts, obj({}, { base: nodeBaseStyle, responsive: responsive(nodeBaseStyle) })) }),
     pageNode: either(
       obj({ type: constant("text"), text }),
@@ -304,9 +315,19 @@ const checkNodeStyle: Check = (value, path) => {
   };
   const checkResponsive = array((entry, at) => shape(entry, at, { minWidth: width, declarations: checkBase }), 0, 12);
   const checkPart: Check = (entry, at) => shape(entry, at, {}, { base: checkBase, responsive: checkResponsive });
+  const checkDocumentStates: Check = (entry, at) => shape(entry, at, {}, Object.fromEntries(stateNames.map((name) => [name, checkBase])));
+  const checkPseudo: Check = (entry, at) => shape(entry, at, { content: (value, path) => string(value, path, 200) }, { base: checkBase, responsive: checkResponsive, states: checkDocumentStates });
+  const checkWhen: Check = (entry, at) => {
+    const source = record(entry, at), common = { node: identifier, declarations: checkBase };
+    if (source.state !== undefined) shape(entry, at, { ...common, state: oneOf(stateNames) }, { pseudo: oneOf(pseudoNames) });
+    else shape(entry, at, { ...common, attr: (value, path) => shape(value, path, { name: (name, path) => {
+      if (typeof name !== "string" || !/^data-[a-z][a-z0-9-]{0,79}$/u.test(name)) fail(path, "invalid data attribute");
+    } }, { equals: (value, path) => string(value, path, 200) }) }, { pseudo: oneOf(pseudoNames) });
+  };
   shape(value, path, {}, {
     base: checkBase, responsive: checkResponsive,
-    textStyle: identifier, states: checkStates, appear: checkAppear, hidden: checkHidden,
+    textStyle: identifier, states: checkDocumentStates, pseudo: (entry, at) => shape(entry, at, {}, Object.fromEntries(pseudoNames.map((name) => [name, checkPseudo]))),
+    when: array(checkWhen, 0, MAX_WHEN_RULES), appear: checkAppear, hidden: checkHidden,
     richText: (entry, at) => shape(entry, at, {}, Object.fromEntries(richTextStyleParts.map((part) => [part, checkPart])))
   });
 };
@@ -375,7 +396,7 @@ export function parsePageOperation(value: unknown, path: string): EditorOperatio
     case "tokenReplace": check({ from: identifier, to: identifier }); break;
     case "textStyle": check({ name: identifier, style: checkTextStyle }); break;
     case "nodeTextStyle": target({}, { name: identifier, detach: boolean }); break;
-    case "state": target({ state: oneOf(stateNames), values: declarations(oneOf(stateProperties), true) }, { also: array(oneOf(stateNames), 0, 3) }); break;
+    case "state": target({ state: oneOf(stateNames), values: declarations(oneOf(stateProperties), true) }, { also: array(oneOf(stateNames), 0, stateNames.length) }); break;
     case "appear": target({}, { value: checkAppear }); break;
     case "hidden": target({}, { ranges: checkHidden }); break;
     case "itemList": target({ value: checkItemList }); break;
@@ -392,6 +413,10 @@ export function parsePageOperation(value: unknown, path: string): EditorOperatio
     case "move": target({ parentId: checkParent }, { index, anchor: checkAnchor }); if ((source.index === undefined) === (source.anchor === undefined)) fail(path, "move requires exactly one of index or anchor"); break;
     case "slotStyle": target({ slot: identifier, breakpoint: checkBreakpoint, property: checkStyleProperty }, { value: checkStyleValue }); break;
     case "richTextStyle": target({ part: oneOf(richTextStyleParts), breakpoint: checkBreakpoint, property: checkStyleProperty }, { value: checkStyleValue }); break;
+    case "pseudoStyle": target({ pseudo: oneOf(pseudoNames), breakpoint: checkBreakpoint, property: checkStyleProperty }, { value: checkStyleValue }); break;
+    case "pseudoState": target({ pseudo: oneOf(pseudoNames), state: oneOf(stateNames), values: declarations(oneOf(stateProperties), true) }); break;
+    case "whenStyle": target({ index: integer(0, MAX_WHEN_RULES - 1), property: checkStyleProperty }, { value: checkStyleValue }); break;
+    case "removeWhen": target({ index: integer(0, MAX_WHEN_RULES - 1) }); break;
     case "wrap": check({ nodeIds: array(identifier, 1, BOX_GROUP_NODE_LIMIT), wrapperId: boxGroupId }, { allowLayoutChange: boolean }); break;
     case "unwrap": check({ nodeId: boxGroupId }, { allowLayoutChange: boolean }); break;
     case "duplicate": case "remove": case "detach": target(); break;
@@ -400,7 +425,7 @@ export function parsePageOperation(value: unknown, path: string): EditorOperatio
   if (source.type !== "text" && source.preconditions !== undefined && Object.hasOwn(record(source.preconditions, `${path}.preconditions`), "textPathContext")) {
     fail(`${path}.preconditions.textPathContext`, "text path context is only valid for text operations");
   }
-  if (source.type === "styles" || source.type === "styleRange" || source.type === "state") {
+  if (source.type === "styles" || source.type === "styleRange" || source.type === "state" || source.type === "pseudoState") {
     const values = Object.fromEntries(Object.entries(record(source.values, path)).map(([key, entry]) => [key, entry === null ? undefined : entry]));
     return { ...source, values } as EditorOperationById;
   }
@@ -466,11 +491,11 @@ export function pageOperationChangesNodeNames(document: PageDocument, operation:
   return pageOperationUsesNodeNames(operation);
 }
 
-type MapOperation = Extract<EditorOperationById, { type: "styles" | "styleRange" | "state" }>;
+type MapOperation = Extract<EditorOperationById, { type: "styles" | "styleRange" | "state" | "pseudoState" }>;
 type WireMapOperation<T extends MapOperation> = T extends MapOperation ? Omit<T, "values"> & { readonly values: Readonly<Partial<Record<keyof T["values"], Exclude<T["values"][keyof T["values"]], undefined> | null>>> } : never;
 export type PageOperationWire = Exclude<EditorOperationById, MapOperation> | WireMapOperation<MapOperation>;
 export function pageOperationWire(operation: EditorOperationById): PageOperationWire {
-  if (operation.type === "styles" || operation.type === "styleRange" || operation.type === "state") {
+  if (operation.type === "styles" || operation.type === "styleRange" || operation.type === "state" || operation.type === "pseudoState") {
     const values = Object.fromEntries(Object.entries(operation.values).map(([key, entry]) => [key, entry ?? null]));
     return { ...operation, values };
   }

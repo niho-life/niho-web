@@ -39,7 +39,7 @@ const TAGS = new Set([
   "a", "img", "picture", "source", "video", "ul", "ol", "li", "dl", "dt", "dd", "strong", "em", "b", "i", "small",
   "blockquote", "figure", "figcaption", "br", "hr", "time", "details", "summary", "form", "label", "input", "textarea", "select", "option", "button", "fieldset", "legend"
 ]);
-const STATES: readonly StateName[] = ["hover", "focus", "active"];
+const STATES: readonly StateName[] = ["hover", "focus", "focusWithin", "active", "checked", "open", "disabled"];
 const LAYOUT_PROPERTIES: readonly StyleProperty[] = ["display", "flexDirection", "flexWrap", "justifyContent", "alignItems", "alignContent", "width", "height", "minWidth", "maxWidth", "minHeight", "maxHeight", "gap", "rowGap", "columnGap", "gridTemplateColumns", "gridTemplateRows", "position"];
 const INHERITED_PROPERTIES = new Set<StyleProperty>([
   "color", "fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing", "wordSpacing", "fontVariantEastAsian",

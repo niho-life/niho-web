@@ -22,8 +22,14 @@ export type MotionProps = {
   tier: { key: string; get: (property: StyleProperty) => StyleValue | undefined; set: (values: Values) => string | undefined; preview: (values: Values | null) => void;
     status: (property: StyleProperty) => RowStatus; lock: (property: StyleProperty) => string | undefined; effective: (property: StyleProperty) => string | number | undefined };
 };
-export const stateLabels: Record<StyleState, string> = { normal: "通常", hover: "ホバー", focus: "フォーカス", active: "押している間" };
-const during: Record<StateName, string> = { hover: "ホバー中", focus: "フォーカス中", active: "押している間" };
+export const stateLabels: Record<StyleState, string> = {
+  normal: "通常", hover: "ホバー", focus: "フォーカス", focusWithin: "内側のフォーカス", active: "押している間",
+  checked: "選択中", open: "開いている間", disabled: "無効中"
+};
+const during: Record<StateName, string> = {
+  hover: "ホバー中", focus: "フォーカス中", focusWithin: "内側をフォーカス中", active: "押している間",
+  checked: "選択中", open: "開いている間", disabled: "無効中"
+};
 const easings: Choice[] = [["ease", "なめらか"], ["ease-in", "ゆっくり始まる"], ["ease-out", "ゆっくり終わる"], ["ease-in-out", "ゆっくり始まりゆっくり終わる"], ["linear", "一定"]];
 // fade-left は左へ動く（右から入る）。fade-up が上へ動く（下から入る）のと同じ向きの決め方。
 const effects: Choice[] = [["fade", "ふわっと表示"], ["fade-up", "下から"], ["fade-down", "上から"], ["fade-right", "左から"], ["fade-left", "右から"], ["zoom", "拡大"]];

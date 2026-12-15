@@ -1,6 +1,6 @@
 import { mergeSiteStyles, parseSiteStyles, resolvePageStyles, type SiteStyles } from "./site-styles.js";
 import type {
-  BlockContract, BlockContracts, BlockSlot, ComponentLibrary, ComponentPropField, DesignToken, ElementAttributes, ElementInteraction, ElementNode, ElementTag, NodeStyle, PageDocument, PageImage, PageMeta, PageNode, PropRule, PublicPropValue, TextStyle
+  BlockContract, BlockContracts, BlockSlot, ComponentLibrary, ComponentPropField, DesignToken, ElementAttributes, ElementInteraction, ElementNode, ElementTag, NodeStyle, PageDocument, PageImage, PageMeta, PageNode, PropRule, PublicPropValue, StateName, TextStyle
 } from "./types.js";
 import { COMPONENT_LIMITS, expandDocument, instancesOf } from "./component-expand.js";
 import { isStyleProperty, parseStyle, parseTextStyles, parseTokens, richTextStyleTags } from "./style-values.js";
@@ -12,6 +12,7 @@ import { CAROUSEL_ITEM_LIST_ROW_LIMITS, parseItemList, projectItemLists } from "
 
 const tags = new Set("div section article header footer main nav aside h1 h2 h3 h4 h5 h6 p span a img picture source video ul ol li dl dt dd strong em b i small blockquote figure figcaption br hr time details summary form label input textarea select option button fieldset legend".split(" "));
 const voidTags = new Set(["img", "source", "br", "hr", "input"]);
+const disabledTags = new Set(["input", "textarea", "select", "option", "button", "fieldset"]);
 const phrasing = new Set("span a img strong em b i small br time label input textarea select button".split(" "));
 const phrasingParents = new Set("p span h1 h2 h3 h4 h5 h6 a strong em b i small time summary label button option legend".split(" "));
 // 開閉（details / summary）は JS なしで動く。summary の中にリンクや入れ子の開閉は置けない。
@@ -185,6 +186,37 @@ export function validateFormReferences(context: NodeContext): void {
     if (!control.accessibleName && (!control.id || !context.formLabels.has(control.id))) fail(control.path, "form control requires an accessible label");
   }
   for (const [id, path] of context.formLabels) if (!context.formControls.some((control) => control.id === id)) fail(path, "label target is not a form control");
+}
+type ConditionalNode = { readonly id: string; readonly path: string; readonly tag?: ElementTag; readonly style?: NodeStyle };
+function validateStateTarget(state: StateName, target: ConditionalNode, path: string): void {
+  if (state === "checked" && target.tag !== "input") fail(path, "checked state requires an input");
+  if (state === "open" && target.tag !== "details") fail(path, "open state requires details");
+  if (state === "disabled" && (!target.tag || !disabledTags.has(target.tag))) fail(path, "disabled state requires a form control");
+}
+/** 擬似要素と when は全ノードを読んだ後で、void 制約と文書内参照をまとめて検査する。 */
+export function validateConditionalStyles(nodes: readonly PageNode[], components: ReadonlyMap<string, ComponentShape> | undefined, rootPath = "$.body"): void {
+  const entries: ConditionalNode[] = [];
+  const visit = (children: readonly PageNode[], path: string) => children.forEach((node, index) => {
+    if (node.type === "text") return;
+    const at = `${path}[${index}]`, tag = node.type === "element" ? node.tag : node.type === "instance" ? components?.get(node.component)?.tag : undefined;
+    entries.push({ id: node.id, path: at, ...(tag ? { tag } : {}), ...(node.style ? { style: node.style } : {}) });
+    if (node.type === "element") visit(node.children, `${at}.children`);
+  });
+  visit(nodes, rootPath);
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  for (const entry of entries) {
+    if (entry.style?.pseudo && entry.tag && voidTags.has(entry.tag)) fail(`${entry.path}.style.pseudo`, "void elements cannot have pseudo layers");
+    for (const state of Object.keys(entry.style?.states ?? {}) as StateName[]) validateStateTarget(state, entry, `${entry.path}.style.states.${state}`);
+    for (const [pseudo, layer] of Object.entries(entry.style?.pseudo ?? {})) {
+      for (const state of Object.keys(layer?.states ?? {}) as StateName[]) validateStateTarget(state, entry, `${entry.path}.style.pseudo.${pseudo}.states.${state}`);
+    }
+    for (const [index, when] of (entry.style?.when ?? []).entries()) {
+      const at = `${entry.path}.style.when[${index}]`, target = byId.get(when.node);
+      if (!target) fail(`${at}.node`, "conditional style target does not exist");
+      if (when.state) validateStateTarget(when.state, target, `${at}.state`);
+      if (when.pseudo && !entry.style?.pseudo?.[when.pseudo]) fail(`${at}.pseudo`, "conditional style requires its pseudo layer");
+    }
+  }
 }
 /** @internal */
 export const reservedPropNames: readonly string[] = ["__proto__", "prototype", "constructor"];
@@ -481,6 +513,7 @@ function parsePageDocumentInternal(input: unknown, blocks: BlockContracts, optio
     ? { schemaVersion: 1, siteId, pageId, locale, revision: source.revision, title, ...(Object.keys(meta).length ? { meta } : {}), tokens, ...(textStyles ? { textStyles } : {}), body: parsedBody }
     : { ...source, meta, tokens, ...(textStyles ? { textStyles } : {}), body: parsedBody } as PageDocument;
   validateFormReferences(context);
+  validateConditionalStyles(parsedBody, context.components);
   if (context.usage.itemLists) projectItemLists(document);
   if (library && instancesOf(document.body).length) {
     try {

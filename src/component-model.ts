@@ -10,6 +10,8 @@ import type {
 
 // 部品の編集操作。すべて検証済みの新しいライブラリ・文書を返す。ページでの使用状況の確認は呼び出し側が行う。
 const declarationSets = (style: NodeStyle | undefined): StyleDeclarations[] => style ? [style.base ?? {}, ...(style.responsive ?? []).map((entry) => entry.declarations), ...Object.values(style.states ?? {}),
+  ...Object.values(style.pseudo ?? {}).flatMap((layer) => [layer.base ?? {}, ...(layer.responsive ?? []).map((entry) => entry.declarations), ...Object.values(layer.states ?? {})]),
+  ...(style.when ?? []).map((entry) => entry.declarations),
   ...Object.values(style.richText ?? {}).flatMap(declarationSets)] : [];
 /** ノードの style と、業務ブロックなら表示領域（slots）の style のすべての宣言。 */
 const nodeDeclarations = (node: Exclude<PageNode, { type: "text" }>): StyleDeclarations[] =>
@@ -68,12 +70,21 @@ export function createComponentFromNode(document: PageDocument, path: NodePath, 
   }
   const root = structuredClone(node);
   let counter = 0;
+  const ids = new Map<string, string>();
   const renumber = (current: PageNode): void => {
     if (current.type === "text") return;
+    const previous = current.id;
     current.id = `n${++counter}`;
+    ids.set(previous, current.id);
     if (current.type === "element") current.children.forEach(renumber);
   };
   renumber(root);
+  const rewriteWhen = (current: PageNode): void => {
+    if (current.type === "text") return;
+    if (current.style?.when) current.style.when = current.style.when.map((entry) => ({ ...entry, node: ids.get(entry.node) ?? entry.node }));
+    if (current.type === "element") current.children.forEach(rewriteWhen);
+  };
+  rewriteWhen(root);
   siblingsAt(draft, path)[path.at(-1)!] = { type: "instance", id: node.id, component: componentId, ...(node.name === undefined ? {} : { name: node.name }) };
   const next = parseComponentLibrary({ ...library, tokens, components: [...library.components, { id: componentId, name, kind: input.kind, version: 1, root }] }, blocks);
   return { document: parsePageDocument(draft, blocks, { components: next, ...(siteStyles ? { siteStyles } : {}) }), library: next, componentId };
