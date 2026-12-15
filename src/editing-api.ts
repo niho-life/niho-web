@@ -267,13 +267,13 @@ const documentSchema: JsonSchema = Object.freeze({
   properties: Object.freeze({
     schemaVersion: Object.freeze({ const: 1 }), siteId: Object.freeze({ type: "string" }), pageId: Object.freeze({ type: "string" }),
     locale: Object.freeze({ type: "string" }), revision: Object.freeze({ type: "number", minimum: 1 }), title: Object.freeze({ type: "string" }),
-    meta: Object.freeze({ type: "object" }), tokens: Object.freeze({ type: "object" }), textStyles: Object.freeze({ type: "object" }),
+    meta: Object.freeze({ type: "object" }), tokens: Object.freeze({ type: "object" }), textStyles: Object.freeze({ type: "object" }), keyframes: Object.freeze({ type: "object" }),
     body: Object.freeze({ type: "array", items: Object.freeze({ type: "object" }) })
   })
 });
 const versionSchema: JsonSchema = Object.freeze({ type: "string", minLength: 1 });
 const revisionOperationSchema: JsonSchema = Object.freeze({ type: "object", required: Object.freeze(["type"]), additionalProperties: false, properties: Object.freeze({
-  type: Object.freeze({ type: "string", enum: Object.freeze(["text", "attribute", "booleanAttribute", "formChoices", "formCompletionPage", "icon", "tag", "prop", "style", "resize", "styles", "styleRange", "token", "tokenReplace", "textStyle", "nodeTextStyle", "state", "appear", "motionPreset", "hidden", "title", "add", "addMany", "replaceChildren", "image", "video", "embedSource", "embedTitle", "loopBox", "background", "replaceAsset", "duplicate", "remove", "move", "instanceProp", "detach", "slotStyle", "richTextStyle", "restore", "meta"]) }),
+  type: Object.freeze({ type: "string", enum: Object.freeze(["text", "attribute", "booleanAttribute", "formChoices", "formCompletionPage", "icon", "tag", "prop", "style", "resize", "styles", "styleRange", "token", "tokenReplace", "textStyle", "keyframes", "nodeTextStyle", "state", "appear", "motionPreset", "hidden", "title", "add", "addMany", "replaceChildren", "image", "video", "embedSource", "embedTitle", "loopBox", "background", "replaceAsset", "duplicate", "remove", "move", "instanceProp", "detach", "slotStyle", "richTextStyle", "restore", "meta"]) }),
   targetId: Object.freeze({ type: "string", minLength: 1, maxLength: 80 }), targetType: Object.freeze({ type: "string", enum: Object.freeze(["element", "component", "instance", "page"]) }),
   targetTag: Object.freeze({ type: "string", pattern: "^[a-z][a-z0-9-]{0,31}$" }), field: Object.freeze({ type: "string", pattern: "^[A-Za-z][A-Za-z0-9_.-]{0,79}$" })
 }) });
@@ -421,6 +421,7 @@ const livePreviewWriteErrors = Object.freeze([...livePreviewErrors, "version_con
 const siteStylesSchema: JsonSchema = Object.freeze({ type: "object", additionalProperties: false, properties: Object.freeze({
   tokens: Object.freeze({ type: "object", additionalProperties: Object.freeze({ type: "object", additionalProperties: true }) }),
   textStyles: Object.freeze({ type: "object", additionalProperties: Object.freeze({ type: "object", additionalProperties: true }) }),
+  keyframes: Object.freeze({ type: "object", additionalProperties: Object.freeze({ type: "object", additionalProperties: true }) }),
   frame: Object.freeze({ type: "object", additionalProperties: Object.freeze({ type: "object", additionalProperties: true }) }),
   fonts: Object.freeze({ type: "array", items: Object.freeze({ type: "object", additionalProperties: true }) })
 }) });

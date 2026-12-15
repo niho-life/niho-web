@@ -769,6 +769,65 @@ testWithD1("managed site styles persist per site, publish with the site, and blo
   assert.deepEqual(afterPublish.draft.styles.tokens.brand, token);
 });
 
+testWithD1("managed keyframe rename rewrites draft references, keeps page overrides, and reports every deletion usage", async (t) => {
+  const h = await fixture(t);
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Shared motion", slug: "shared-motion", locale: "ja" }), 201);
+  const stylesPath = `/api/edit/v1/sites/${site.siteId}/operations/site.styles`;
+  const editorPath = `/api/projects/${site.projectId}/sites/${site.siteId}/editor/home`;
+  const readStyles = async () => body(await h.send(MANAGEMENT_ORIGIN, "GET", `${stylesPath}.read`, undefined, { cli: true }), 200);
+  const edit = async (expectedVersion, edits) => body(await h.send(MANAGEMENT_ORIGIN, "PUT", `${stylesPath}.edit`, { expectedVersion, edits }, { cli: true }), 200);
+  const definition = (opacity = 0) => ({ frames: [{ at: [0], declarations: { opacity } }, { at: [100], declarations: { opacity: 1 } }] });
+
+  let styles = await readStyles();
+  const animatedComponent = { schemaVersion: 1, siteId: site.siteId, revision: 1, tokens: {}, components: [{
+    id: "animated-part", name: "動く部品", kind: "part", version: 1,
+    root: { type: "element", id: "animated-root", tag: "div", style: { base: { animationName: "pulse", animationDuration: "1s" } }, children: [] }
+  }] };
+  const added = await edit(styles.draft.version, [
+    { type: "keyframes", value: { pulse: definition() } }, { type: "componentLibrary", value: animatedComponent }
+  ]);
+  let page = await body(await h.send(MANAGEMENT_ORIGIN, "GET", editorPath), 200);
+  page.document.body[0].style = { ...(page.document.body[0].style ?? {}), base: {
+    ...(page.document.body[0].style?.base ?? {}), animationName: "pulse", animationDuration: "1s"
+  } };
+  page.document.body.push({ type: "instance", id: "animated-instance", component: "animated-part" });
+  const pageSaved = await body(await h.send(MANAGEMENT_ORIGIN, "PUT", `${editorPath}/draft`, { expectedVersion: page.version, document: page.document }), 200);
+
+  const renamedDefinition = definition(0.2);
+  const renamed = await edit(added.version, [
+    { type: "rename", styleKind: "keyframes", from: "pulse", to: "bounce" },
+    { type: "keyframes", value: { bounce: renamedDefinition } }
+  ]);
+  assert.equal(renamed.styles.keyframes.pulse, undefined); assert.deepEqual(renamed.styles.keyframes.bounce, renamedDefinition);
+  assert.equal(renamed.componentLibrary.components[0].root.style.base.animationName, "bounce");
+  page = await body(await h.send(MANAGEMENT_ORIGIN, "GET", editorPath), 200);
+  assert.notEqual(page.version, pageSaved.version, "the page reference advances in the same site style transaction");
+  assert.equal(page.document.body[0].style.base.animationName, "bounce");
+
+  const frame = { header: [{ type: "element", id: "animated-header", tag: "header",
+    style: { base: { animationName: "bounce", animationDuration: "1s" } }, children: [] }], footer: [] };
+  const withFrame = await edit(renamed.version, [{ type: "frame", locale: "ja", value: frame }]);
+  const refused = await edit(withFrame.version, [{ type: "delete", styleKind: "keyframes", name: "bounce" }]);
+  assert.equal(refused.status, "referenced");
+  assert.deepEqual(refused.usages.map(({ kind, path }) => ({ kind, path })), [
+    { kind: "page", path: "/" }, { kind: "locale", path: "frame.ja" }, { kind: "component", path: "root" }
+  ]);
+  assert.equal((await readStyles()).draft.version, withFrame.version);
+
+  const shared = definition(0.4);
+  const withSecond = await edit(withFrame.version, [{ type: "keyframes", value: { bounce: definition(), shared } }]);
+  page = await body(await h.send(MANAGEMENT_ORIGIN, "GET", editorPath), 200);
+  page.document.keyframes = { shared: definition(0.8) };
+  page.document.body[0].style.base.animationName = "shared";
+  const overrideSaved = await body(await h.send(MANAGEMENT_ORIGIN, "PUT", `${editorPath}/draft`, { expectedVersion: page.version, document: page.document }), 200);
+  const overrideRenamed = await edit(withSecond.version, [{ type: "rename", styleKind: "keyframes", from: "shared", to: "site-shared" }]);
+  assert.ok(overrideRenamed.styles.keyframes["site-shared"]);
+  page = await body(await h.send(MANAGEMENT_ORIGIN, "GET", editorPath), 200);
+  assert.equal(page.version, overrideSaved.version, "a page-owned same-name definition is not rewritten");
+  assert.equal(page.document.body[0].style.base.animationName, "shared");
+  assert.deepEqual(page.document.keyframes.shared, definition(0.8));
+});
+
 testWithD1("managed component library is versioned with site styles and follows published manifest rollback", async (t) => {
   const h = await fixture(t);
   const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Shared parts", slug: "shared-parts", locale: "ja" }), 201);

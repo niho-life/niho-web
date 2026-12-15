@@ -112,7 +112,7 @@ export function parseComponentLibrary(input: unknown, blocks: BlockContracts = {
   for (const { component, index } of leavesFirst) {
     const preview = { schemaVersion: 1, siteId, pageId: "component", locale: "ja", revision, title: component.name, tokens, body: [{ type: "instance", id: "preview", component: component.id }] };
     try {
-      parsePageDocument(preview, blocks, { components: library });
+      parsePageDocument(preview, blocks, { components: library, allowUndefinedAnimationNames: true });
     } catch (error) {
       if (error instanceof DocumentValidationError) throw new DocumentValidationError(`$.components[${index}]${error.path.slice(1)}`, error.reason);
       throw error;

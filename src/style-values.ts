@@ -1,5 +1,5 @@
 import { cssPropertyNames } from "./css-property-data.js";
-import type { Appear, AppearEffect, BackgroundImageLayer, BackgroundImageValue, DesignToken, HiddenRange, MotionEasing, NodeStyle, PseudoLayer, RichTextStylePart, StateDeclarations, StateName, StateProperty, StyleDeclarations, StyleProperty, StyleValue, TextStyle, TextStyleDeclarations, TextStyleProperty, TokenKind } from "./types.js";
+import type { Appear, AppearEffect, BackgroundImageLayer, BackgroundImageValue, DesignToken, HiddenRange, Keyframes, MotionEasing, NodeStyle, PseudoLayer, RichTextStylePart, StateDeclarations, StateName, StateProperty, StyleDeclarations, StyleProperty, StyleValue, TextStyle, TextStyleDeclarations, TextStyleProperty, TokenKind } from "./types.js";
 import { fail, identifier, keys, parseAssetReference, record } from "./validation-utils.js";
 
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= 100000;
@@ -207,7 +207,8 @@ export const richTextStyleTags: readonly string[] = Object.freeze(["div", "secti
  * 本文の要素の規則ではその要素全体（文字・画像を含む）に掛かってしまうため。
  */
 export const richTextUnsupportedProperties: readonly string[] = Object.freeze(["backgroundImage", "backgroundFilter"]);
-const richTextProperties: readonly string[] = Object.freeze(stylePanelProperties.filter((property) => !richTextUnsupportedProperties.includes(property)));
+const richTextProperties: readonly string[] = Object.freeze(stylePanelProperties.filter((property) =>
+  !richTextUnsupportedProperties.includes(property) && !property.startsWith("animation")));
 /** 本文を入れる要素の selector から、その種類の本文の要素を指す selector。:where で詳細度を足さず、本文の要素自身の指定（後に出る）が勝つ。 */
 export function richTextPartSelector(container: string, part: RichTextStylePart): string {
   if (part === "li") return `${container}>:where(ul,ol)>:where(li)`;
@@ -217,6 +218,11 @@ export function richTextPartSelector(container: string, part: RichTextStylePart)
 export const appearEffects: readonly AppearEffect[] = ["fade", "fade-up", "fade-down", "fade-left", "fade-right", "zoom"];
 /** 遷移の指定。通常の規則には出さず、状態スタイルを持つノードの動きの規則だけに出す。 */
 export const motionProperties: readonly StyleProperty[] = ["transitionDuration", "transitionDelay", "transitionTimingFunction"];
+/** 構造化 keyframes を参照するノードで保存できる animation longhand。shorthand は受け付けない。 */
+export const animationProperties: readonly StyleProperty[] = Object.freeze([
+  "animationName", "animationDuration", "animationTimingFunction", "animationDelay", "animationIterationCount",
+  "animationDirection", "animationFillMode", "animationTimeline", "animationRange"
+]);
 export const stylePropertyNames = Object.freeze([...stateProperties]);
 const stylePropertySet = new Set<string>(stylePropertyNames);
 export const isStyleProperty = (value: unknown): value is StyleProperty => typeof value === "string" && stylePropertySet.has(value);
@@ -232,6 +238,38 @@ function label(value: unknown, path: string): string {
 function tokenName(name: string, path: string): void {
   identifier(name, path);
   if (!/^[a-z][A-Za-z0-9-]*$/.test(name)) fail(path, "invalid name");
+}
+const animationPropertySet = new Set<string>(animationProperties);
+const animationList = (value: string): string[] => {
+  const values = splitOutside(value, "comma");
+  return values.length > 0 && values.length <= 8 ? values : [];
+};
+/** animation-name の安全な論理名。公開 CSS の scope 名への書換えでも共有する。 */
+export function parseAnimationNames(value: unknown, path: string): string[] {
+  if (typeof value !== "string") fail(path, "animation name must be a string");
+  const names = animationList(value);
+  if (!names.length) fail(path, "invalid animation name list");
+  for (const name of names) if (name !== "none") tokenName(name, path);
+  return names;
+}
+function animationValue(property: StyleProperty, value: string, path: string): void {
+  const list = animationList(value);
+  if (!list.length) fail(path, "invalid animation value list");
+  if (property === "animationName") { parseAnimationNames(value, path); return; }
+  if (property === "animationDuration" || property === "animationDelay") {
+    const allowNegative = property === "animationDelay";
+    if (list.some((entry) => {
+      const match = /^(-?(?:\d+(?:\.\d+)?|\.\d+))(ms|s)$/u.exec(entry);
+      return !match || !allowNegative && match[1]!.startsWith("-") || Math.abs(Number(match[1]) * (match[2] === "s" ? 1000 : 1)) > 60_000;
+    })) fail(path, "animation time is outside its limit");
+  }
+  if (property === "animationIterationCount" && list.some((entry) => entry !== "infinite" && !/^(?:\d+(?:\.\d+)?|\.\d+)$/u.test(entry) || entry !== "infinite" && Number(entry) > 1000))
+    fail(path, "animation iteration count is outside its limit");
+  if (property === "animationDirection" && list.some((entry) => !["normal", "reverse", "alternate", "alternate-reverse"].includes(entry))) fail(path, "invalid animation direction");
+  if (property === "animationFillMode" && list.some((entry) => !["none", "forwards", "backwards", "both"].includes(entry))) fail(path, "invalid animation fill mode");
+  if (property === "animationTimeline" && list.some((entry) => !["auto", "none", "view()"].includes(entry))) fail(path, "unsupported animation timeline");
+  if (property === "animationRange" && list.some((entry) => entry !== "normal" && !/^(?:(?:cover|contain|entry|exit|entry-crossing|exit-crossing)(?:\s+(?:100|\d?\d)(?:\.\d+)?%)?)(?:\s+(?:(?:cover|contain|entry|exit|entry-crossing|exit-crossing)(?:\s+(?:100|\d?\d)(?:\.\d+)?%)?))?$/u.test(entry)))
+    fail(path, "unsupported animation range");
 }
 const forbiddenFunctions = new Set(["url", "src", "image", "image-set", "-webkit-image-set", "element", "paint", "attr"]);
 const cssLengthLimits: Readonly<Record<string, number>> = Object.freeze({
@@ -321,6 +359,7 @@ function literal(property: StyleProperty, value: unknown, path: string): string 
   const text = typeof value === "number" && spec?.px ? `${value}px` : typeof value === "number" && spec?.unit ? `${value}${spec.unit}` : String(value);
   if (property === "zIndex" && /^-?\d+$/u.test(text) && Math.abs(Number(text)) > 9999) fail(path, "CSS numeric value exceeds its limit");
   assertSafeCssValue(text, undefined, path);
+  if (animationPropertySet.has(property)) animationValue(property, text, path);
   // css-tree を遅延読込みする前にも、専用欄で判定できる明白な誤入力は即時に止める。
   if (spec?.kind === "color" && text.startsWith("#") && !/^#[\da-f]{3}(?:[\da-f]|[\da-f]{3}|[\da-f]{5})?$/iu.test(text)) fail(path, "unsupported style value");
   if (spec?.kind === "length" && /^[a-z][\w-]*$/iu.test(text) && !spec.valid(text)) fail(path, "unsupported style value");
@@ -330,6 +369,7 @@ function literal(property: StyleProperty, value: unknown, path: string): string 
 /** 単一の style 値を通常の style と同じ規則で検証する。 */
 export function parseStyleValue(property: StyleProperty, value: unknown, tokens: Record<string, DesignToken>, path: string, valuePath = path): StyleValue {
   if (value !== null && typeof value === "object") {
+    if (animationPropertySet.has(property)) fail(valuePath, "animation values cannot use tokens");
     const reference = record(value, valuePath);
     keys(reference, ["token"], valuePath);
     if (typeof reference.token !== "string" || !Object.hasOwn(tokens, reference.token)) fail(path, "unknown token");
@@ -369,11 +409,43 @@ function declarations(value: unknown, tokens: Record<string, DesignToken>, path:
     // 背景画像は素材参照だけ。文字スタイル（allowed あり）では受け付けない。
     if (name === "backgroundImage" && !allowed) { result.backgroundImage = backgroundImage(raw, tokens, `${path}.${name}`); continue; }
     if (!isStyleProperty(name) || allowed && !allowed.includes(name)) fail(`${path}.${name}`, "unknown style property");
+    if (name.startsWith("animation") && !animationPropertySet.has(name)) fail(`${path}.${name}`, "unsupported animation property");
     const property = name as StyleProperty;
     result[property] = parseStyleValue(property, raw, tokens, path, `${path}.${name}`);
   }
   if (result.transform !== undefined && result.skew !== undefined) fail(path, "transform and skew cannot be combined");
   if (result.clipPath !== undefined && result.clipShape !== undefined) fail(path, "clipPath and clipShape cannot be combined");
+  return result;
+}
+/** ページまたはサイトの一つの scope が持てる構造化 animation 定義の上限。 */
+export const KEYFRAME_LIMITS = Object.freeze({ definitions: 64, frames: 64, offsets: 16, declarationsPerFrame: 64, declarations: 512 });
+export function parseKeyframes(value: unknown, tokens: Record<string, DesignToken>, path: string, maxDefinitions: number = KEYFRAME_LIMITS.definitions,
+  maxDeclarations: number = KEYFRAME_LIMITS.declarations): Keyframes {
+  const source = record(value, path), result: Keyframes = {};
+  if (Object.keys(source).length > maxDefinitions) fail(path, "too many keyframes");
+  let declarationCount = 0;
+  for (const [name, raw] of Object.entries(source)) {
+    tokenName(name, path);
+    const at = `${path}.${name}`, definition = record(raw, at);
+    keys(definition, ["frames"], at);
+    if (!Array.isArray(definition.frames) || !definition.frames.length || definition.frames.length > KEYFRAME_LIMITS.frames) fail(`${at}.frames`, "invalid keyframe frame count");
+    const frames = definition.frames.map((rawFrame, index) => {
+      const frameAt = `${at}.frames[${index}]`, frame = record(rawFrame, frameAt);
+      keys(frame, ["at", "declarations"], frameAt);
+      if (!Array.isArray(frame.at) || !frame.at.length || frame.at.length > KEYFRAME_LIMITS.offsets) fail(`${frameAt}.at`, "invalid keyframe offsets");
+      const offsets = frame.at.map((offset, offsetIndex) => {
+        if (typeof offset !== "number" || !Number.isFinite(offset) || offset < 0 || offset > 100) fail(`${frameAt}.at[${offsetIndex}]`, "keyframe offset must be between 0 and 100");
+        return offset;
+      });
+      if (new Set(offsets).size !== offsets.length) fail(`${frameAt}.at`, "duplicate keyframe offset");
+      const parsed = declarations(frame.declarations, tokens, `${frameAt}.declarations`);
+      const count = Object.keys(parsed).length;
+      if (count > KEYFRAME_LIMITS.declarationsPerFrame || (declarationCount += count) > maxDeclarations) fail(`${frameAt}.declarations`, "too many keyframe declarations");
+      if (Object.keys(parsed).some((property) => animationPropertySet.has(property))) fail(`${frameAt}.declarations`, "animation declarations cannot be nested in keyframes");
+      return { at: offsets, declarations: parsed };
+    });
+    result[name] = { frames };
+  }
   return result;
 }
 function responsive(value: unknown, tokens: Record<string, DesignToken>, path: string, allowed?: readonly string[]): { minWidth: number; declarations: StyleDeclarations }[] {

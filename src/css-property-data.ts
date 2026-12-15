@@ -13,6 +13,8 @@ export const cssPropertyNames = {
   "animationIterationCount": "animation-iteration-count",
   "animationName": "animation-name",
   "animationPlayState": "animation-play-state",
+  "animationRange": "animation-range",
+  "animationTimeline": "animation-timeline",
   "animationTimingFunction": "animation-timing-function",
   "animationTrigger": "animation-trigger",
   "appearance": "appearance",

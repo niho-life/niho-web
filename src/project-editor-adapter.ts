@@ -488,7 +488,7 @@ export function createProjectEditorAdapter(adapter: EditorAdapter, projectInput:
     ...(adapter.saveSiteSettings ? {
       async saveSiteSettings(request, signal) {
         if (request.siteId !== site.id) throw new Error("プロジェクト外のサイトは変更できません。");
-        if (request.previousStyles !== undefined) keys(record(request.previousStyles, "$.previousStyles"), ["tokens", "textStyles"], "$.previousStyles");
+        if (request.previousStyles !== undefined) keys(record(request.previousStyles, "$.previousStyles"), ["tokens", "textStyles", "keyframes"], "$.previousStyles");
         return adapter.saveSiteSettings!({ siteId: site.id, settings: parseSiteSettings(request.settings), expectedVersion: request.expectedVersion,
           ...(request.previousStyles === undefined ? {} : { previousStyles: parseSiteStyles(request.previousStyles) }),
           ...(request.styleRenames === undefined ? {} : { styleRenames: structuredClone(request.styleRenames) }) }, signal);

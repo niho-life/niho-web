@@ -3,9 +3,13 @@ import properties from "mdn-data/css/properties.json" with { type: "json" };
 import { lexer } from "css-tree";
 
 const excluded = new Set(["all", "animation", "content"]);
+// mdn-data still marks the scroll-driven animation longhands experimental, but they are part of
+// the structured motion contract. css-tree supplies their grammar and the runtime guards them with
+// @supports before emitting authored declarations.
+const included = new Set(["animation-range", "animation-timeline"]);
 const camel = (name) => name.replace(/-([a-z])/gu, (_match, letter) => letter.toUpperCase());
 const entries = Object.entries(properties)
-  .filter(([name, data]) => !name.startsWith("-") && !excluded.has(name) && data.status === "standard" && lexer.properties[name])
+  .filter(([name, data]) => !name.startsWith("-") && !excluded.has(name) && (data.status === "standard" || included.has(name)) && lexer.properties[name])
   .sort(([left], [right]) => left.localeCompare(right));
 const cssNames = Object.fromEntries(entries.map(([name]) => [camel(name), name]));
 const propertySet = new Set(Object.keys(cssNames));

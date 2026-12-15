@@ -7,7 +7,7 @@ import type { EditorBlockRegistry } from "./editor-types.js";
 import { colorParts, editingWidthLabel, expandBox, resolveValue, tierName, tokenUsage, type EditorTier, type FieldState, type TierKey } from "./style-model.js";
 import { differsFromWider, nodeStyleValueAt, styleWriteOperations, textStyleValueAt, widerStyleValues } from "./style-cascade.js";
 import { MotionFields, type StyleState } from "./editor-style-motion.js";
-import { isStyleProperty, stylePanelProperties, styleTokenKind, textStyleProperties } from "./style-values.js";
+import { animationProperties, isStyleProperty, stylePanelProperties, styleTokenKind, textStyleProperties } from "./style-values.js";
 import type { ComponentNode, ElementNode, InstanceNode, PageDocument, PageNode, StyleProperty, StyleValue } from "./types.js";
 
 type Values = Partial<Record<StyleProperty, StyleValue | undefined>>;
@@ -266,8 +266,12 @@ export function StyleInspector(props: StyleInspectorProps) {
   const ownDeclarations = normal ? tier === "base" ? node.style?.base : node.style?.responsive?.find(({ minWidth }) => minWidth === tier)?.declarations
     : node.style?.states?.[styleState];
   const panelProperties = new Set<string>(stylePanelProperties);
-  const otherStyles = Object.entries(ownDeclarations ?? {}).filter((entry): entry is [StyleProperty, StyleValue] =>
-    entry[0] !== "backgroundImage" && isStyleProperty(entry[0]) && !panelProperties.has(entry[0]) && can(entry[0]));
+  const animationPropertySet = new Set<string>(animationProperties);
+  const otherValues = new Map<StyleProperty, StyleValue | undefined>();
+  for (const [property, value] of Object.entries(ownDeclarations ?? {})) if (property !== "backgroundImage" && isStyleProperty(property)
+    && (!panelProperties.has(property) || animationPropertySet.has(property)) && can(property)) otherValues.set(property, value as StyleValue);
+  if (normal && !slot) for (const property of animationProperties) if (can(property) && !otherValues.has(property)) otherValues.set(property, state(property).own);
+  const otherStyles = [...otherValues];
   const color = (property: StyleProperty, caption: string, none = false) => {
     if (!can(property)) return null;
     const value = state(property), inherited = resolveValue(document, value.inherited?.value);
@@ -409,11 +413,11 @@ export function StyleInspector(props: StyleInspectorProps) {
 }
 
 function OtherStyleField({ property, value, tokens, disabled, apply }: {
-  property: StyleProperty; value: StyleValue; tokens: PageDocument["tokens"]; disabled: boolean;
+  property: StyleProperty; value: StyleValue | undefined; tokens: PageDocument["tokens"]; disabled: boolean;
   apply: (value: StyleValue | undefined) => string | undefined;
 }) {
   const [problem, setProblem] = useState("");
-  const shown = typeof value === "object" ? `var(--${value.token})` : String(value);
+  const shown = value === undefined ? "" : typeof value === "object" ? `var(--${value.token})` : String(value);
   const save = async (input: string) => {
     const next = input.trim();
     if (!next) { setProblem(apply(undefined) ?? ""); return; }
@@ -424,8 +428,9 @@ function OtherStyleField({ property, value, tokens, disabled, apply }: {
     } catch (error) { setProblem(error instanceof Error ? error.message : "CSS の値が正しくありません。"); }
   };
   return <div className="e-row"><label><span>{property}</span><input aria-label={property} defaultValue={shown} disabled={disabled}
-    onBlur={(event) => { if (event.currentTarget.value !== shown) void save(event.currentTarget.value); }} /></label>
-    <button type="button" className="e-small" disabled={disabled} onClick={() => setProblem(apply(undefined) ?? "")}>削除</button>
+    onBlur={(event) => { if (event.currentTarget.value !== shown) void save(event.currentTarget.value); }}
+    onKeyDown={(event) => { if (event.key === "Enter" && event.currentTarget.value !== shown) { event.preventDefault(); void save(event.currentTarget.value); } }} /></label>
+    <button type="button" className="e-small" disabled={disabled || value === undefined} onClick={() => setProblem(apply(undefined) ?? "")}>削除</button>
     {problem && <small className="e-help e-problem" role="alert">{problem}</small>}</div>;
 }
 

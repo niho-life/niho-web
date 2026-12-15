@@ -342,7 +342,8 @@ export function analyzeNormalization(input: NormalizationInput): NormalizationAn
 }
 
 function lintSiteStyles(context: NormalizationLintContext): SiteStyles {
-  return parseSiteStyles({ ...(context.tokens ? { tokens: context.tokens } : {}), ...(context.textStyles ? { textStyles: context.textStyles } : {}) });
+  return parseSiteStyles({ ...(context.tokens ? { tokens: context.tokens } : {}), ...(context.textStyles ? { textStyles: context.textStyles } : {}),
+    ...(context.keyframes ? { keyframes: context.keyframes } : {}) });
 }
 
 function collectTokenReferences(value: unknown, into: Set<string>): void {

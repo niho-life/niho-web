@@ -2,7 +2,8 @@ import { parseSiteStyles, type SiteFrameLocale, type SiteStyles, type SiteStyles
 import { parseSiteStylesWithFrame } from "./site-frame.js";
 import { COMPONENT_LIMITS } from "./component-expand.js";
 import { parseTokens } from "./style-values.js";
-import type { ComponentLibrary, DesignToken, SiteFontFace, TextStyle } from "./types.js";
+import type { ComponentLibrary, DesignToken, Keyframes, SiteFontFace, TextStyle } from "./types.js";
+import { parseAnimationNames } from "./style-values.js";
 import { parseSiteScripts, type SiteScript } from "./site-scripts.js";
 import { fail, identifier, keys, line, localeCode, record } from "./validation-utils.js";
 import { EDITOR_RELEASE_WARNING_CODES, type EditorReleaseWarning } from "./editor-types.js";
@@ -11,11 +12,13 @@ export const SITE_STYLES_FEATURE = "site.styles" as const;
 export const SITE_STYLES_OPERATION_IDS = Object.freeze(["site.styles.read", "site.styles.edit", "site.styles.publish"] as const);
 export type EditingSiteStylesOperationId = typeof SITE_STYLES_OPERATION_IDS[number];
 
-export type EditingSiteStyleKind = "token" | "textStyle";
+export type EditingSiteStyleKind = "token" | "textStyle" | "keyframes";
 export type EditingSiteStylesRename = { readonly type: "rename"; readonly styleKind: EditingSiteStyleKind; readonly from: string; readonly to: string };
 export type EditingSiteStylesEdit =
   | { readonly type: "set"; readonly styleKind: "token"; readonly name: string; readonly value: DesignToken }
   | { readonly type: "set"; readonly styleKind: "textStyle"; readonly name: string; readonly value: TextStyle }
+  /** 構造化 keyframes を一括置換する。参照中の定義を外す場合は保存側が拒否する。 */
+  | { readonly type: "keyframes"; readonly value: Keyframes }
   | { readonly type: "delete"; readonly styleKind: EditingSiteStyleKind; readonly name: string }
   | { readonly type: "rename"; readonly styleKind: EditingSiteStyleKind; readonly from: string; readonly to: string }
   /** その言語の共通の枠を置き換える。null は枠を外す。中身は保存時に全体で検証する。 */
@@ -74,7 +77,7 @@ const VERSION_LIMIT = 200;
 const styleName = (value: unknown, path: string) => identifier(value, path);
 export const editingSiteStylesVersion = (value: unknown, path: string): string => line(value, path, VERSION_LIMIT);
 
-const STYLE_KEYS = ["tokens", "textStyles", "frame", "fonts", "scripts"] as const;
+const STYLE_KEYS = ["tokens", "textStyles", "keyframes", "frame", "fonts", "scripts"] as const;
 /** `strict` でないとき（クライアントが応答を読むとき）は、知らない最上位のキーを捨てる。中身の検査は同じ。 */
 function checkedStyles(value: unknown, path: string, strict = true): SiteStyles {
   const source = record(value, path);
@@ -152,12 +155,17 @@ function parseEdit(value: unknown, index: number): EditingSiteStylesEdit {
     if (!Array.isArray(source.value)) throw new TypeError(`${path}.value: expected font faces`);
     return { type: "fonts", value: source.value as SiteFontFace[] };
   }
+  if (source.type === "keyframes") {
+    keys(source, ["type", "value"], path);
+    // token 参照は edit list 全体を current draft へ適用した後に検証する。
+    return { type: "keyframes", value: record(source.value, `${path}.value`) as Keyframes };
+  }
   if (source.type === "scripts") {
     keys(source, ["type", "value"], path);
     return { type: "scripts", value: parseSiteScripts(source.value, `${path}.value`) };
   }
   if (source.type === "set") { keys(source, ["type", "styleKind", "name", "value"], path); return parsedSet(source, path); }
-  if (source.styleKind !== "token" && source.styleKind !== "textStyle") throw new TypeError(`${path}.styleKind: invalid style kind`);
+  if (source.styleKind !== "token" && source.styleKind !== "textStyle" && source.styleKind !== "keyframes") throw new TypeError(`${path}.styleKind: invalid style kind`);
   if (source.type === "delete") {
     keys(source, ["type", "styleKind", "name"], path);
     return { type: "delete", styleKind: source.styleKind, name: styleName(source.name, `${path}.name`) };
@@ -255,12 +263,23 @@ export function parseEditingSiteStylesPublishResponse(value: unknown, expectedVe
 /** Rename one local definition and its references inside the draft style library. */
 export function renameSiteStyle(styles: SiteStyles, styleKind: EditingSiteStyleKind, fromValue: string, toValue: string): SiteStyles {
   const renamed = renameStyleDefinitions(styles, styleKind, fromValue, toValue);
-  return { ...renamed, ...(styles.frame ? { frame: styles.frame } : {}), ...(styles.fonts ? { fonts: styles.fonts } : {}), ...(styles.scripts ? { scripts: styles.scripts } : {}) };
+  const from = styleName(fromValue, "$rename.from"), to = styleName(toValue, "$rename.to");
+  const frame = styleKind === "keyframes" && styles.frame ? rewriteAnimationReferences(styles.frame, from, to) as SiteStyles["frame"] : styles.frame;
+  return { ...renamed, ...(frame ? { frame } : {}), ...(styles.fonts ? { fonts: styles.fonts } : {}), ...(styles.scripts ? { scripts: styles.scripts } : {}) };
+}
+export function rewriteAnimationReferences(value: unknown, from: string, to: string): unknown {
+  if (Array.isArray(value)) return value.map((entry) => rewriteAnimationReferences(entry, from, to));
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).map(([key, entry]) => {
+    if (key !== "animationName" || typeof entry !== "string") return [key, rewriteAnimationReferences(entry, from, to)];
+    const names = parseAnimationNames(entry, "$rename.animationName").map((name) => name === from ? to : name);
+    return [key, names.join(",")];
+  }));
 }
 function renameStyleDefinitions(styles: SiteStyles, styleKind: EditingSiteStyleKind, fromValue: string, toValue: string): SiteStyles {
   const current = parseSiteStyles(styles), from = styleName(fromValue, "$rename.from"), to = styleName(toValue, "$rename.to");
   if (from === to) throw new TypeError("rename must change the name");
-  const definitions = styleKind === "token" ? current.tokens ?? {} : current.textStyles ?? {};
+  const definitions = styleKind === "token" ? current.tokens ?? {} : styleKind === "textStyle" ? current.textStyles ?? {} : current.keyframes ?? {};
   if (!Object.hasOwn(definitions, from)) throw new TypeError("rename source does not exist");
   if (Object.hasOwn(definitions, to)) throw new TypeError("rename target already exists");
   const renamed = Object.fromEntries(Object.entries(definitions).filter(([name]) => name !== from));
@@ -272,24 +291,41 @@ function renameStyleDefinitions(styles: SiteStyles, styleKind: EditingSiteStyleK
       if (Object.keys(value).length === 1 && (value as { token?: unknown }).token === from) return { token: to };
       return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, rewrite(entry)]));
     };
-    return parseSiteStyles({ ...current, tokens: renamed as NonNullable<SiteStyles["tokens"]>, ...(current.textStyles ? { textStyles: rewrite(current.textStyles) as NonNullable<SiteStyles["textStyles"]> } : {}) });
+    return parseSiteStyles({ ...current, tokens: renamed as NonNullable<SiteStyles["tokens"]>, ...(current.textStyles ? { textStyles: rewrite(current.textStyles) as NonNullable<SiteStyles["textStyles"]> } : {}),
+      ...(current.keyframes ? { keyframes: rewrite(current.keyframes) as NonNullable<SiteStyles["keyframes"]> } : {}) });
   }
-  return parseSiteStyles({ ...current, textStyles: renamed as NonNullable<SiteStyles["textStyles"]> });
+  if (styleKind === "textStyle") return parseSiteStyles({ ...current, textStyles: renamed as NonNullable<SiteStyles["textStyles"]> });
+  return parseSiteStyles({ ...current, keyframes: renamed as NonNullable<SiteStyles["keyframes"]> });
 }
 
 /** Build the shared edit request used by the GUI facade and CLI. */
 export function siteStylesEdits(before: SiteStyles, after: SiteStyles, renames: readonly EditingSiteStylesRename[] = []): EditingSiteStylesEdit[] {
   const old = parseSiteStylesWithFrame(before), next = parseSiteStylesWithFrame(after), edits: EditingSiteStylesEdit[] = [];
-  for (const rename of renames) {
-    const source = rename.styleKind === "token" ? old.tokens : old.textStyles;
-    const target = rename.styleKind === "token" ? next.tokens : next.textStyles;
+  // CLI の site/styles.json は rename の操作履歴を持たない。同じ定義が一意に別名へ移った場合だけ
+  // rename として復元し、ページ・共通枠・部品の参照も host の同一 transaction で更新できるようにする。
+  const explicitKeyframeSources = new Set(renames.filter((entry) => entry.styleKind === "keyframes").map((entry) => entry.from));
+  const explicitKeyframeTargets = new Set(renames.filter((entry) => entry.styleKind === "keyframes").map((entry) => entry.to));
+  const removedKeyframes = Object.keys(old.keyframes ?? {}).filter((name) => !Object.hasOwn(next.keyframes ?? {}, name) && !explicitKeyframeSources.has(name));
+  const addedKeyframes = Object.keys(next.keyframes ?? {}).filter((name) => !Object.hasOwn(old.keyframes ?? {}, name) && !explicitKeyframeTargets.has(name));
+  const inferredKeyframeRenames: EditingSiteStylesRename[] = removedKeyframes.flatMap((from) => {
+    const matches = addedKeyframes.filter((to) => JSON.stringify(old.keyframes![from]) === JSON.stringify(next.keyframes![to]));
+    return matches.length === 1 && removedKeyframes.filter((candidate) => JSON.stringify(old.keyframes![candidate]) === JSON.stringify(next.keyframes![matches[0]!])).length === 1
+      ? [{ type: "rename" as const, styleKind: "keyframes" as const, from, to: matches[0]! }] : [];
+  });
+  const allRenames = [...renames, ...inferredKeyframeRenames];
+  for (const rename of allRenames) {
+    const source = rename.styleKind === "token" ? old.tokens : rename.styleKind === "textStyle" ? old.textStyles : old.keyframes;
+    const target = rename.styleKind === "token" ? next.tokens : rename.styleKind === "textStyle" ? next.textStyles : next.keyframes;
     if (!source || !Object.hasOwn(source, rename.from) || !target || !Object.hasOwn(target, rename.to)) throw new TypeError("rename does not match the saved and edited styles");
     edits.push(rename);
   }
+  let renamedOld = old;
+  for (const rename of allRenames.filter((entry) => entry.styleKind === "keyframes")) renamedOld = renameSiteStyle(renamedOld, "keyframes", rename.from, rename.to);
+  if (JSON.stringify(renamedOld.keyframes ?? {}) !== JSON.stringify(next.keyframes ?? {})) edits.push({ type: "keyframes", value: next.keyframes ?? {} });
   for (const styleKind of ["token", "textStyle"] as const) {
     const previous = styleKind === "token" ? old.tokens ?? {} : old.textStyles ?? {};
     const current = styleKind === "token" ? next.tokens ?? {} : next.textStyles ?? {};
-    const kindRenames = renames.filter((rename) => rename.styleKind === styleKind);
+    const kindRenames = allRenames.filter((rename) => rename.styleKind === styleKind);
     const renamedSources = new Set(kindRenames.map(({ from }) => from));
     const renamedTargets = new Set(kindRenames.map(({ to }) => to));
     for (const { from, to } of kindRenames) {
@@ -315,7 +351,7 @@ export function siteStylesEdits(before: SiteStyles, after: SiteStyles, renames: 
       }
     }
   }
-  const oldFrame = old.frame ?? {}, nextFrame = next.frame ?? {};
+  const oldFrame = renamedOld.frame ?? {}, nextFrame = next.frame ?? {};
   for (const locale of new Set([...Object.keys(oldFrame), ...Object.keys(nextFrame)])) {
     if (JSON.stringify(oldFrame[locale]) !== JSON.stringify(nextFrame[locale])) edits.push({ type: "frame", locale, value: nextFrame[locale] ?? null });
   }

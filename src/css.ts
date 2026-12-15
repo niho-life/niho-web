@@ -1,7 +1,7 @@
 import { resolvePageStyles, type SiteStyles } from "./site-styles.js";
 import type { AppearEffect, BlockContracts, DesignToken, NodeStyle, PageDocument, PageNode, PseudoName, StateName, StateProperty, StyleDeclarations, StyleProperty, When } from "./types.js";
 import { parsePageDocument } from "./document.js";
-import { declarationCss, fontFamilyCss, motionProperties, richTextPartSelector, richTextStyleParts, tokenCssValue } from "./style-values.js";
+import { animationProperties, declarationCss, fontFamilyCss, motionProperties, parseAnimationNames, richTextPartSelector, richTextStyleParts, tokenCssValue } from "./style-values.js";
 import { parseResolvedAssets, resolvedAsset, type ResolvedAssetMap } from "./assets.js";
 import { identifier, localeCode } from "./validation-utils.js";
 import { cssPropertyNames, cssShorthandLonghands } from "./css-property-data.js";
@@ -93,6 +93,7 @@ export function parsePageScope(value: unknown): PageScopeIdentity | undefined {
 }
 // 遷移は状態スタイルを持つノードの動きの規則だけに出す。
 const motion = new Set<string>(motionProperties);
+const animations = new Set<string>(animationProperties);
 const isolatedBackgroundProperties = new Set<string>(["backgroundImage", "backgroundSize", "backgroundPosition", "backgroundRepeat", "backgroundFilter"]);
 const canvasMotionProperties = new Set<string>(motionProperties);
 type CanvasValueTier = "base" | `responsive-${number}` | `state-${StateName}` | `pseudo-${PseudoName}-base` | `pseudo-${PseudoName}-responsive-${number}` | `pseudo-${PseudoName}-state-${StateName}` | `when-${number}` | `text-base` | `text-responsive-${number}` | `slot-${string}-base` | `slot-${string}-responsive-${number}` | `rich-${string}-base` | `rich-${string}-responsive-${number}`;
@@ -110,7 +111,7 @@ function canvasCssValue(property: string, value: StyleDeclarations[keyof StyleDe
   return start < 0 ? undefined : declaration.slice(start + marker.length, declaration.indexOf(";", start));
 }
 function canvasVariableDeclarations(values: StyleDeclarations, assets: ResolvedAssetMap, nodeId: string, tier: CanvasValueTier, mode: "all" | "withoutIsolatedBackground" | "isolatedBackground" = "all"): string {
-  return styleDeclarationOrder(values).filter((property) => !canvasMotionProperties.has(property)
+  return styleDeclarationOrder(values).filter((property) => !canvasMotionProperties.has(property) && !animations.has(property)
     && (mode === "all" || (mode === "isolatedBackground" ? isolatedBackgroundProperties.has(property) : !isolatedBackgroundProperties.has(property))))
     .map((property) => {
       const value = canvasCssValue(property, values[property], assets);
@@ -247,7 +248,7 @@ function backgroundBands(values: StyleDeclarations | undefined, assets: Resolved
   });
 }
 function declarations(values: StyleDeclarations, assets: ResolvedAssetMap, mode: "all" | "withoutIsolatedBackground" | "isolatedBackground" = "all", minWidth?: number): string {
-  return styleDeclarationOrder(values).filter((property) => !motion.has(property)
+  return styleDeclarationOrder(values).filter((property) => !motion.has(property) && !animations.has(property)
     && (mode === "all" || (mode === "isolatedBackground" ? isolatedBackgroundProperties.has(property) : !isolatedBackgroundProperties.has(property))))
     .map((property) => {
       if (property === "backgroundFilter") return `filter:${declarationCss(property, values[property]!).slice("background-filter:".length)}`;
@@ -261,6 +262,17 @@ function declarations(values: StyleDeclarations, assets: ResolvedAssetMap, mode:
     }).join("");
 }
 const reduced = "@media (prefers-reduced-motion:no-preference)";
+const scopedAnimationName = (scope: string, name: string) => `nw-${scope}-${name}`;
+function animationDeclarations(values: StyleDeclarations | undefined, scope: string): string {
+  if (!values) return "";
+  return styleDeclarationOrder(values).filter((property): property is StyleProperty => property !== "backgroundImage" && animations.has(property)).map((property) => {
+    const value = values[property];
+    if (value === undefined) return "";
+    if (property !== "animationName") return declarationCss(property, value);
+    const names = parseAnimationNames(value, "$.animationName").map((name) => name === "none" ? name : scopedAnimationName(scope, name));
+    return `animation-name:${names.join(",")};`;
+  }).join("");
+}
 const transitionNames: readonly [StateProperty, string][] = [["color", "color"], ["backgroundColor", "background-color"], ["borderColor", "border-color"], ["opacity", "opacity"],
   ["translate", "translate"], ["rotate", "rotate"], ["scale", "scale"], ["skew", "transform"], ["textDecorationLine", "text-decoration-color"]];
 /** @internal The emitted transition-property list is derived from properties used by state rules. */
@@ -293,8 +305,10 @@ export function sameCanvasCssShape(previous: PageDocument, next: PageDocument): 
     const leftKeys = Object.keys(left).sort(), rightKeys = Object.keys(right).sort();
     return leftKeys.length === rightKeys.length && leftKeys.every((key, index) => key === rightKeys[index]);
   };
+  // 背景画像と animation longhand はキャンバスの inline CSS 変数にせず stylesheet 本文へ出すため、値の変更でも再生成する。
   const sameDeclarations = (left: StyleDeclarations | undefined, right: StyleDeclarations | undefined): boolean =>
-    sameKeys(left, right) && left?.backgroundImage === right?.backgroundImage;
+    sameKeys(left, right) && left?.backgroundImage === right?.backgroundImage
+      && animationProperties.every((property) => left?.[property] === right?.[property]);
   const sameStyle = (left: NodeStyle | undefined, right: NodeStyle | undefined): boolean => {
     if (left === right) return true;
     if (!left || !right || left.textStyle !== right.textStyle || left.appear !== right.appear || left.hidden !== right.hidden ||
@@ -350,6 +364,7 @@ export function sameCanvasCssShape(previous: PageDocument, next: PageDocument): 
     }
     return true;
   };
+  if (JSON.stringify(previous.keyframes ?? {}) !== JSON.stringify(next.keyframes ?? {})) return false;
   const leftTextStyles = previous.textStyles ?? {}, rightTextStyles = next.textStyles ?? {};
   return sameNodes(previous.body, next.body) && sameKeys(leftTextStyles, rightTextStyles) &&
     Object.keys(leftTextStyles).every((name) => sameStyle(leftTextStyles[name], rightTextStyles[name]));
@@ -464,7 +479,7 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
           : declarations(adjusted, assets, isolatedBackground ? "withoutIsolatedBackground" : "all", tier === "base" ? 0 : Number(String(tier).slice("responsive-".length)));
       };
       // 遷移だけの指定は動きの規則に出すので、空の規則を残さない（旧文書の空の規則はそのまま）。
-      const motionOnly = (values: StyleDeclarations) => Object.keys(values).some((property) => motion.has(property)) && !declarations(values, assets);
+      const motionOnly = (values: StyleDeclarations) => Object.keys(values).some((property) => motion.has(property) || animations.has(property)) && !declarations(values, assets);
       if (node.style?.base && !motionOnly(node.style.base)) pushBase(selector, `${isolatedBackground ? `isolation:isolate;${node.style?.base?.position ? "" : "position:relative;"}` : ""}${boxDeclarations(node.style.base, "base")}`);
       else if (isolatedBackground) pushBase(selector, "isolation:isolate;position:relative;");
       for (const responsive of node.style?.responsive ?? []) {
@@ -556,7 +571,10 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
   })(document.body);
   for (const { selector, nodeId, style } of styled) for (const state of ["hover", "focus", "focusWithin", "active", "checked", "open", "disabled"] as const) {
     const values = style.states?.[state];
-    if (values && Object.keys(values).length) rules.push(stateRule(selector, state, options.inlineStyleValues ? canvasVariableDeclarations(values, assets, nodeId, `state-${state}`) : declarations(values, assets)));
+    if (values && Object.keys(values).length) {
+      const body = options.inlineStyleValues ? canvasVariableDeclarations(values, assets, nodeId, `state-${state}`) : declarations(values, assets);
+      if (body) rules.push(stateRule(selector, state, body));
+    }
   }
   const parents = new Map<string, string | null>();
   (function mapParents(nodes: readonly PageNode[], parent: string | null): void {
@@ -576,6 +594,22 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
     result.push(null);
     return result;
   };
+  const paused = options.motion === "paused", effects = new Set<AppearEffect>(), usedAnimations = new Set<string>(), name = (effect: AppearEffect) => `${pageScopeKey(document)}-${effect}`;
+  const animationRule = (target: string, values: StyleDeclarations | undefined, media = "(prefers-reduced-motion:no-preference)", timeline = false) => {
+    if (paused || !values) return;
+    if (values.animationName !== undefined) for (const animationName of parseAnimationNames(values.animationName, "$.animationName")) if (animationName !== "none") usedAnimations.add(animationName);
+    const body = animationDeclarations(values, key);
+    if (body) rules.push(`@media ${media}{${timeline ? `@supports (animation-timeline: view()){${target}{${body}}}` : `${target}{${body}}`}}`);
+  };
+  const hasTimeline = (values: StyleDeclarations | undefined) => typeof values?.animationTimeline === "string"
+    && values.animationTimeline.split(",").some((value) => !["auto", "none"].includes(value.trim()));
+  const animationStyle = (selector: string, style: NodeStyle, pseudo = "") => {
+    const timeline = [style.base, ...(style.responsive ?? []).map((entry) => entry.declarations), ...Object.values(style.states ?? {})].some(hasTimeline);
+    animationRule(`${selector}${pseudo}`, style.base, undefined, timeline);
+    for (const entry of style.responsive ?? []) animationRule(`${selector}${pseudo}`, entry.declarations, `(prefers-reduced-motion:no-preference) and (min-width:${entry.minWidth}px)`, timeline);
+    for (const [state, values] of Object.entries(style.states ?? {})) animationRule(`${selector}${stateSuffix(state as StateName)}${pseudo}`, values,
+      state === "hover" ? "(prefers-reduced-motion:no-preference) and (hover:hover)" : undefined, timeline);
+  };
   const conditionSuffix = (entry: When): string => entry.state ? stateSuffix(entry.state)
     : `[${entry.attr!.name}${entry.attr!.equals === undefined ? "" : `=${cssString(entry.attr!.equals)}`}]`;
   for (const { nodeId, style } of styled) for (const [index, entry] of (style.when ?? []).entries()) {
@@ -586,8 +620,9 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
     const selector = `${target}${entry.pseudo ? `::${entry.pseudo}` : ""}`;
     const body = options.inlineStyleValues ? canvasVariableDeclarations(entry.declarations, assets, nodeId, `when-${index}`) : declarations(entry.declarations, assets);
     if (body) rules.push(entry.state === "hover" ? `@media (hover:hover){${selector}{${body}}}` : `${selector}{${body}}`);
+    animationRule(selector, entry.declarations, entry.state === "hover" ? "(prefers-reduced-motion:no-preference) and (hover:hover)" : undefined,
+      hasTimeline(entry.declarations) || hasTimeline(style.base));
   }
-  const paused = options.motion === "paused", effects = new Set<AppearEffect>(), name = (effect: AppearEffect) => `${pageScopeKey(document)}-${effect}`;
   for (const { selector, nodeId, style } of paused ? [] : styled) {
     const properties = stateTransitionProperties(style).join(",");
     const timing = (values: StyleDeclarations | undefined, nodeId: string, tier: CanvasValueTier) => motionProperties.filter((property) => values?.[property] !== undefined).map((property) => options.inlineStyleValues
@@ -598,6 +633,8 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
       rules.push(`${reduced}{${selector}{transition-property:${properties};${base}}}`);
       for (const [minWidth, body] of widths) rules.push(`${reduced} and (min-width:${minWidth}px){${selector}{${body}}}`);
     }
+    animationStyle(selector, style);
+    for (const [pseudo, layer] of Object.entries(style.pseudo ?? {})) animationStyle(selector, layer, `::${pseudo}`);
     const appear = style.appear;
     if (!appear) continue;
     effects.add(appear.effect);
@@ -608,8 +645,21 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
     rules.push(appear.trigger === "load" ? `${reduced}{${selector}{animation:${name(appear.effect)} ${duration} ${easingValue} ${delay} both}}`
       : `${reduced}{@supports (animation-timeline: view()){${selector}{animation:${name(appear.effect)} auto ${easingValue} both;animation-timeline:view();animation-range:entry 0% entry 60%}}}`);
   }
+  if (!paused) (function slotAnimations(nodes: readonly PageNode[]): void {
+    for (const node of nodes) {
+      if (node.type === "component") for (const [slot, style] of Object.entries(node.slots ?? {}))
+        animationStyle(`${select(node.id)} [data-nw-slot="${slot}"]`, style);
+      if (node.type === "element") slotAnimations(node.children);
+    }
+  })(document.body);
   // keyframes は文書 scope 付きの名前で、使われた効果だけ。
   for (const effect of [...effects].sort()) rules.push(`@keyframes ${name(effect)}{from{${keyframes[effect]}}}`);
+  for (const animationName of [...usedAnimations].sort()) {
+    const definition = document.keyframes?.[animationName];
+    if (!definition) continue;
+    const frames = definition.frames.map((frame) => `${frame.at.map((at) => `${at}%`).join(",")}{${declarations(frame.declarations, assets)}}`).join("");
+    rules.push(`${reduced}{@keyframes ${scopedAnimationName(key, animationName)}{${frames}}}`);
+  }
   for (const { selector, style } of styled) for (const range of style.hidden ?? []) {
     const media = [range.minWidth ? `(min-width:${range.minWidth}px)` : "", range.maxWidth === undefined ? "" : `(max-width:${range.maxWidth}.98px)`].filter(Boolean).join(" and ");
     rules.push(media ? `@media ${media}{${selector}{display:none}}` : `${selector}{display:none}`);

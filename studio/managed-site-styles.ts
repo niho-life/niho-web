@@ -9,11 +9,12 @@ import { editionPageKey, readPublishedEdition } from "./managed-edition.js";
 import type { ComponentUsageEntry } from "../src/editor-types.js";
 import type { ComponentLibrary } from "../src/types.js";
 import { loadPublishedSiteManifest } from "./published-site-manifest.js";
-import { SiteStylesEditError, renameSiteStyle, type EditingSiteStyleKind, type EditingSiteStylesEditRequest,
-  type EditingSiteStylesHostAdapter } from "../src/editing-site-styles.js";
+import { SiteStylesEditError, renameSiteStyle, rewriteAnimationReferences, type EditingSiteStyleKind, type EditingSiteStylesEdit, type EditingSiteStylesEditRequest,
+  type EditingSiteStylesHostAdapter, type EditingSiteStylesUsage } from "../src/editing-site-styles.js";
+import { parseAnimationNames } from "../src/style-values.js";
 import type { CmsStore } from "./managed-cms-store.js";
 import type { ManagedActor, ManagedD1 } from "./managed-sites.js";
-import { readPageSource, type PageSourceRow } from "./managed-page-source.js";
+import { readPageSource, storePageSource, type PageSourceRow } from "./managed-page-source.js";
 import { parseSiteScripts, siteScriptObjectKey } from "../src/site-scripts.js";
 import { assertPersistableStyles } from "../src/persistable-styles.js";
 
@@ -206,16 +207,17 @@ export async function siteStylesForPublication(store: CmsStore, siteId: string,
   return { version, ...shared };
 }
 
-function containsReference(value: unknown, styleKind: "token" | "textStyle", name: string): boolean {
+function containsReference(value: unknown, styleKind: EditingSiteStyleKind, name: string): boolean {
   if (Array.isArray(value)) return value.some((entry) => containsReference(entry, styleKind, name));
   if (!value || typeof value !== "object") return false;
   const source = value as Record<string, unknown>;
   if (styleKind === "token" && Object.keys(source).length === 1 && source.token === name) return true;
   if (styleKind === "textStyle" && source.textStyle === name) return true;
+  if (styleKind === "keyframes" && typeof source.animationName === "string" && parseAnimationNames(source.animationName, "$.animationName").includes(name)) return true;
   return Object.values(source).some((entry) => containsReference(entry, styleKind, name));
 }
 
-async function pageUsages(store: CmsStore, access: Access, styleKind: "token" | "textStyle", name: string, styles: SiteStyles, components?: ComponentLibrary) {
+async function pageUsages(store: CmsStore, access: Access, styleKind: EditingSiteStyleKind, name: string, styles: SiteStyles, components?: ComponentLibrary) {
   const scope = accessSql(access, "page", 2);
   const rows = await store.db.prepare(`SELECT DISTINCT page.site_id, page.page_id, page.locale, page.path,
       version.revision, version.document_json, version.document_key, version.document_digest
@@ -228,12 +230,62 @@ async function pageUsages(store: CmsStore, access: Access, styleKind: "token" | 
   const usages = new Map<string, { readonly kind: "page"; readonly id: string; readonly locale: string; readonly path: string }>();
   for (const row of rows.results) {
     const document = await readPageSource(store, row, styles, components);
-    if (containsReference(document, styleKind, name)) {
+    if (styleKind === "keyframes" && Object.hasOwn(document.keyframes ?? {}, name)) continue;
+    if (containsReference(styleKind === "keyframes" ? document.body : document, styleKind, name)) {
       const key = `${row.page_id}\u0000${row.locale}`;
       usages.set(key, { kind: "page", id: row.page_id, locale: row.locale, path: row.path });
     }
   }
   return [...usages.values()];
+}
+
+type CurrentPageSource = PageSourceRow & { readonly title: string; readonly path: string; readonly current_version: string;
+  readonly bindings_json: string | null; readonly source_revision: number | null };
+type KeyframePageRewrite = CurrentPageSource & { readonly nextVersion: string; readonly nextRevision: number;
+  readonly document: Awaited<ReturnType<typeof readPageSource>>; readonly source: NonNullable<Awaited<ReturnType<typeof storePageSource>>> };
+
+/** keyframes rename が参照する現在のページ下書きだけを、共通版と同じ D1 transaction で進める準備をする。 */
+async function prepareKeyframePageRewrites(store: CmsStore, access: Access, current: StyleVersion,
+  styles: SiteStyles, componentLibrary: ComponentLibrary | undefined, renames: readonly { readonly from: string; readonly to: string }[]) {
+  if (!renames.length) return { rows: [] as CurrentPageSource[], rewrites: [] as KeyframePageRewrite[],
+    usages: [] as { kind: "page"; id: string; locale: string; path: string }[] };
+  const scope = accessSql(access, "page", 2);
+  const result = await store.db.prepare(`SELECT page.site_id, page.page_id, page.locale, page.title, page.path, page.current_version,
+      version.revision, version.document_json, version.document_key, version.document_digest, version.bindings_json, version.source_revision
+    FROM managed_pages AS page
+    JOIN managed_page_versions AS version ON version.site_id = page.site_id AND version.page_id = page.page_id AND version.locale = page.locale
+      AND version.revision = page.current_revision
+    WHERE page.site_id = ?1 AND ${scope.sql} ORDER BY page.page_id, page.locale LIMIT 1001`)
+    .bind(access.siteId, ...scope.values).all<CurrentPageSource>();
+  if (!result.success || !result.results || result.results.length > 1000) throw new Error("managed keyframe rename page lookup failed");
+  const rewrites: KeyframePageRewrite[] = [], usages: { kind: "page"; id: string; locale: string; path: string }[] = [];
+  for (const row of result.results) {
+    let document = await readPageSource(store, row, current.styles, current.componentLibrary), changed = false;
+    for (const { from, to } of renames) {
+      // ページ定義が同名なら参照先はサイト定義ではない。改名してはいけない。
+      if (Object.hasOwn(document.keyframes ?? {}, from)) continue;
+      if (!containsReference(document.body, "keyframes", from)) continue;
+      // 改名先にページ override があると参照先の意味が変わるため、利用箇所として返す。
+      if (Object.hasOwn(document.keyframes ?? {}, to)) {
+        usages.push({ kind: "page", id: row.page_id, locale: row.locale, path: row.path });
+        continue;
+      }
+      document = { ...document, body: rewriteAnimationReferences(document.body, from, to) as typeof document.body };
+      changed = true;
+    }
+    if (!changed) continue;
+    const nextRevision = row.revision + 1, nextVersion = `p.${crypto.randomUUID()}`;
+    let parsed;
+    try {
+      parsed = parsePageDocument({ ...document, revision: nextRevision }, managedBlockContracts, managedPageValidation(styles, componentLibrary));
+    } catch (error) {
+      throw new SiteStylesEditError("validation_failed", error instanceof Error ? error.message : "ページの animation 参照を更新できません。", "$.edits");
+    }
+    const source = await storePageSource(store.bucket, parsed, nextVersion, styles, componentLibrary);
+    if (!source) throw new SiteStylesEditError("validation_failed", `「${row.title}」（${row.locale}）の保存サイズが上限を超えます。`, "$.edits");
+    rewrites.push({ ...row, nextVersion, nextRevision, document: parsed, source });
+  }
+  return { rows: [...result.results], rewrites, usages };
 }
 
 type ComponentPageSource = PageSourceRow & { readonly title: string; readonly current_version: string; readonly bindings_json: string | null;
@@ -285,7 +337,8 @@ export async function managedComponentUsage(store: CmsStore, siteId: string): Pr
   return [...usage.values()];
 }
 
-async function validateComponentPages(store: CmsStore, siteId: string, state: StyleState, current: StyleVersion, styles: SiteStyles, componentLibrary: ComponentLibrary) {
+async function validateComponentPages(store: CmsStore, siteId: string, state: StyleState, current: StyleVersion, styles: SiteStyles, componentLibrary: ComponentLibrary,
+  rewrites: readonly KeyframePageRewrite[], renames: readonly { readonly from: string; readonly to: string }[]) {
   if (!current.componentLibrary?.components.length && state.published_key === null) return null;
   const edition = await readPublishedEdition(store, siteId);
   const release = await readPointer(store, siteId, state.published_version, state.published_key, state.published_digest);
@@ -295,7 +348,15 @@ async function validateComponentPages(store: CmsStore, siteId: string, state: St
     await Promise.all(rows.slice(start, start + 12).map(async (row) => {
       const previous = row.draft ? current : published;
       if (!previous.componentLibrary?.components.length) return;
-      const document = await readPageSource(store, row, previous.styles, previous.componentLibrary);
+      let document = row.draft
+        ? rewrites.find((rewrite) => rewrite.page_id === row.page_id && rewrite.locale === row.locale)?.document
+        : undefined;
+      if (!document) {
+        document = await readPageSource(store, row, previous.styles, previous.componentLibrary);
+        // 公開中の旧版も、新しい部品定義と組み合わせる検査ではサイト参照を改名する。
+        for (const { from, to } of renames) if (!Object.hasOwn(document.keyframes ?? {}, from))
+          document = { ...document, body: rewriteAnimationReferences(document.body, from, to) as typeof document.body };
+      }
       if (!Object.keys(componentUsage(document, previous.componentLibrary)).length) return;
       try { parsePageDocument(document, managedBlockContracts, managedPageValidation(styles, componentLibrary)); }
       catch { throw new SiteStylesEditError("validation_failed", `「${row.title}」（${row.locale}）でこの部品を表示できなくなります。使用中の部品と個別設定を確認してください。`, "$.componentLibrary"); }
@@ -306,9 +367,9 @@ async function validateComponentPages(store: CmsStore, siteId: string, state: St
     .map(({ page_id, locale, current_version }) => [page_id, locale, current_version])) };
 }
 
-const styleLabel = (kind: EditingSiteStyleKind) => kind === "token" ? "トークン" : "文字スタイル";
+const styleLabel = (kind: EditingSiteStyleKind) => kind === "token" ? "トークン" : kind === "textStyle" ? "文字スタイル" : "キーフレーム";
 function definesStyle(styles: SiteStyles, kind: EditingSiteStyleKind, name: string): boolean {
-  const definitions = kind === "token" ? styles.tokens : styles.textStyles;
+  const definitions = kind === "token" ? styles.tokens : kind === "textStyle" ? styles.textStyles : styles.keyframes;
   return !!definitions && Object.hasOwn(definitions, name);
 }
 
@@ -329,6 +390,11 @@ function applyEdits(current: StyleVersion, input: EditingSiteStylesEditRequest, 
     if (edit.type === "fonts") {
       const { fonts: _previous, ...rest } = styles;
       styles = edit.value.length ? { ...rest, fonts: [...edit.value] } : rest;
+      continue;
+    }
+    if (edit.type === "keyframes") {
+      const { keyframes: _previous, ...rest } = styles;
+      styles = Object.keys(edit.value).length ? { ...rest, keyframes: edit.value } : rest;
       continue;
     }
     if (edit.type === "scripts") {
@@ -354,6 +420,7 @@ function applyEdits(current: StyleVersion, input: EditingSiteStylesEditRequest, 
       if (definesStyle(styles, edit.styleKind, edit.to))
         throw new SiteStylesEditError("validation_failed", `同じ名前の${styleLabel(edit.styleKind)}がすでにあります。`, `$.edits[${index}].to`);
       styles = renameSiteStyle(styles, edit.styleKind, edit.from, edit.to);
+      if (edit.styleKind === "keyframes" && componentLibrary) componentLibrary = rewriteAnimationReferences(componentLibrary, edit.from, edit.to) as ComponentLibrary;
       continue;
     }
     if (!definesStyle(styles, edit.styleKind, edit.name))
@@ -362,10 +429,14 @@ function applyEdits(current: StyleVersion, input: EditingSiteStylesEditRequest, 
       const tokens = { ...styles.tokens };
       delete tokens[edit.name];
       styles = { ...styles, tokens };
-    } else {
+    } else if (edit.styleKind === "textStyle") {
       const textStyles = { ...styles.textStyles };
       delete textStyles[edit.name];
       styles = { ...styles, textStyles };
+    } else {
+      const keyframes = { ...styles.keyframes };
+      delete keyframes[edit.name];
+      styles = { ...styles, keyframes };
     }
   }
   const previous = current.componentLibrary;
@@ -458,27 +529,62 @@ export function managedSiteStylesAdapter(store: CmsStore, projectId: string): Ed
       if (!state) throw new Error("managed site styles unavailable");
       if (state.draft_version !== input.expectedVersion) return { status: "conflict" };
       const current = await readVersion(store, siteId, state.draft_version, state.draft_key, state.draft_digest);
+      let replacedKeyframes: Extract<EditingSiteStylesEdit, { readonly type: "keyframes" }> | undefined;
+      for (const edit of input.edits) if (edit.type === "keyframes") replacedKeyframes = edit;
+      const renamedKeyframeSources = new Set(input.edits.flatMap((edit) => edit.type === "rename" && edit.styleKind === "keyframes" ? [edit.from] : []));
+      const removedKeyframes = new Set<string>(replacedKeyframes
+        ? Object.keys(current.styles.keyframes ?? {}).filter((name) => !Object.hasOwn(replacedKeyframes.value, name) && !renamedKeyframeSources.has(name))
+        : []);
+      for (const edit of input.edits) if (edit.type === "delete" && edit.styleKind === "keyframes") removedKeyframes.add(edit.name);
+      const removedKeyframePageUsages = new Map<string, EditingSiteStylesUsage[]>();
+      for (const name of removedKeyframes) {
+        const usages = await pageUsages(store, access, "keyframes", name, current.styles, current.componentLibrary);
+        removedKeyframePageUsages.set(name, usages);
+      }
       for (const edit of input.edits) if (edit.type === "delete" || edit.type === "rename") {
+        if (edit.styleKind === "keyframes") continue;
         const usages = await pageUsages(store, access, edit.styleKind, edit.type === "delete" ? edit.name : edit.from, current.styles, current.componentLibrary);
         if (usages.length) return { status: "referenced", usages };
       }
       const applied = applyEdits(current, input, siteId);
       if (!applied.changed) return { status: "conflict" };
       for (const edit of input.edits) if (edit.type === "delete" && edit.styleKind === "token") {
-        const styleUsages = Object.entries(applied.styles.textStyles ?? {}).filter(([, style]) => containsReference(style, "token", edit.name))
-          .map(([styleName]) => ({ kind: "siteStyle" as const, id: siteId, path: `textStyles.${styleName}` }));
+        const styleUsages = [
+          ...Object.entries(applied.styles.textStyles ?? {}).filter(([, style]) => containsReference(style, "token", edit.name))
+            .map(([styleName]) => ({ kind: "siteStyle" as const, id: siteId, path: `textStyles.${styleName}` })),
+          ...Object.entries(applied.styles.keyframes ?? {}).filter(([, definition]) => containsReference(definition, "token", edit.name))
+            .map(([keyframeName]) => ({ kind: "siteStyle" as const, id: siteId, path: `keyframes.${keyframeName}` }))
+        ];
         if (styleUsages.length) return { status: "referenced", usages: styleUsages };
+      }
+      for (const name of removedKeyframes) {
+        const usages = [
+          ...(removedKeyframePageUsages.get(name) ?? []),
+          ...Object.entries(applied.styles.frame ?? {}).filter(([, frame]) => containsReference(frame, "keyframes", name))
+            .map(([locale]) => ({ kind: "locale" as const, id: siteId, locale, path: `frame.${locale}` })),
+          ...(applied.componentLibrary?.components ?? []).filter((component) => containsReference(component.root, "keyframes", name))
+            .map((component) => ({ kind: "component" as const, id: component.id, path: "root" }))
+        ];
+        if (usages.length) return { status: "referenced", usages };
       }
       const styles = parseSiteStylesWithFrame(applied.styles);
       if (scriptsEdit) await validateSiteScripts(store, siteId, styles);
       const { componentLibrary } = applied;
+      const keyframeRenames = input.edits.flatMap((edit) => edit.type === "rename" && edit.styleKind === "keyframes"
+        ? [{ from: edit.from, to: edit.to }] : []);
+      const pageRewrites = await prepareKeyframePageRewrites(store, access, current, styles, componentLibrary, keyframeRenames);
+      if (pageRewrites.usages.length) return { status: "referenced", usages: pageRewrites.usages };
       const expected = componentLibrary && componentLibrary !== current.componentLibrary
-        ? await validateComponentPages(store, siteId, state, current, styles, componentLibrary) : null;
+        ? await validateComponentPages(store, siteId, state, current, styles, componentLibrary, pageRewrites.rewrites, keyframeRenames) : null;
       const object = await putManagedSiteStyles(store, siteId, styles, new Set(current.parts?.values() ?? []), componentLibrary);
       if (state.retained_bytes + object.bytes > MAX_RETAINED_STYLE_BYTES)
         throw new SiteStylesEditError("quota_exceeded", `共通スタイルの保存の容量が上限の ${MAX_RETAINED_STYLE_BYTES / 1024 / 1024} MiB を超えます。`);
+      const expectedPages = new Map<string, [string, string, string]>();
+      if (expected?.pages) for (const entry of JSON.parse(expected.pages) as [string, string, string][]) expectedPages.set(`${entry[0]}\u0000${entry[1]}`, entry);
+      for (const row of pageRewrites.rows) expectedPages.set(`${row.page_id}\u0000${row.locale}`, [row.page_id, row.locale, row.current_version]);
+      const expectedPagesJson = expectedPages.size ? JSON.stringify([...expectedPages.values()]) : null;
       const scope = accessSql(access, "managed_site_styles", 10);
-      const result = await store.db.prepare(`UPDATE managed_site_styles
+      const statements = [store.db.prepare(`UPDATE managed_site_styles
         SET draft_version = ?1, draft_key = ?2, draft_digest = ?3, retained_bytes = retained_bytes + ?4,
             updated_at = unixepoch(), updated_by_subject = ?5
         WHERE site_id = ?6 AND draft_version = ?7 AND retained_bytes + ?4 <= ${MAX_RETAINED_STYLE_BYTES} AND ${scope.sql}
@@ -487,10 +593,24 @@ export function managedSiteStylesAdapter(store: CmsStore, projectId: string): Ed
             (SELECT count(*) FROM json_each(?8) AS expected JOIN managed_pages AS page ON page.site_id = ?6
               AND page.page_id = json_extract(expected.value, '$[0]') AND page.locale = json_extract(expected.value, '$[1]')
               AND page.current_version = json_extract(expected.value, '$[2]')))`)
-        .bind(object.version, object.key, object.digest, object.bytes, actor.subject, siteId, input.expectedVersion, expected?.pages ?? null,
-          expected?.publicationVersion ?? null, ...scope.values).all();
-      if (!result.success) throw new Error("managed site style update failed");
-      if (result.meta?.changes !== 1) return { status: "conflict" };
+        .bind(object.version, object.key, object.digest, object.bytes, actor.subject, siteId, input.expectedVersion, expectedPagesJson,
+          expected?.publicationVersion ?? null, ...scope.values)];
+      for (const rewrite of pageRewrites.rewrites) statements.push(
+        store.db.prepare(`UPDATE managed_pages SET current_version = ?1, current_revision = ?2, updated_at = unixepoch()
+          WHERE site_id = ?3 AND page_id = ?4 AND locale = ?5 AND current_version = ?6
+            AND EXISTS (SELECT 1 FROM managed_site_styles WHERE site_id = ?3 AND draft_version = ?7)`)
+          .bind(rewrite.nextVersion, rewrite.nextRevision, siteId, rewrite.page_id, rewrite.locale, rewrite.current_version, object.version),
+        store.db.prepare(`INSERT INTO managed_page_versions (site_id, page_id, locale, revision, document_json, kind, created_by_subject,
+            bindings_json, document_key, document_digest, link_index_json, source_revision)
+          SELECT site_id, page_id, locale, ?1, '{}', 'save', ?2, ?3, ?4, ?5, ?6, ?7 FROM managed_pages
+          WHERE site_id = ?8 AND page_id = ?9 AND locale = ?10 AND current_version = ?11
+            AND EXISTS (SELECT 1 FROM managed_site_styles WHERE site_id = ?8 AND draft_version = ?12)`)
+          .bind(rewrite.nextRevision, actor.subject, rewrite.bindings_json, rewrite.source.key, rewrite.source.digest, rewrite.source.linkIndex,
+            rewrite.source_revision, siteId, rewrite.page_id, rewrite.locale, rewrite.nextVersion, object.version)
+      );
+      const results = await store.db.batch(statements);
+      if (results.some((result) => !result.success)) throw new Error("managed site style update failed");
+      if (results.some((result) => result.meta?.changes !== 1)) return { status: "conflict" };
       return { status: "saved", version: object.version, styles, ...(componentLibrary ? { componentLibrary } : {}) };
     }
   };

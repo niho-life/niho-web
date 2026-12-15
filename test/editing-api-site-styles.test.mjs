@@ -192,6 +192,21 @@ test("rename updates its definition and all references in one edit operation", a
   }
 });
 
+test("keyframe edits preserve the structured value and infer a unique CLI rename", () => {
+  const pulse = { frames: [{ at: [0, 50], declarations: { opacity: 0 } }, { at: [100], declarations: { opacity: 1 } }] };
+  const before = { keyframes: { pulse }, frame: { ja: { header: [{ type: "element", id: "header", tag: "header",
+    style: { base: { animationName: "pulse", animationDuration: "1s" } }, children: [] }], footer: [] } } };
+  const after = { keyframes: { heartbeat: pulse }, frame: { ja: { header: [{ type: "element", id: "header", tag: "header",
+    style: { base: { animationName: "heartbeat", animationDuration: "1s" } }, children: [] }], footer: [] } } };
+  assert.deepEqual(siteStylesEdits(before, after), [{ type: "rename", styleKind: "keyframes", from: "pulse", to: "heartbeat" }]);
+  assert.deepEqual(renameSiteStyle(before, "keyframes", "pulse", "heartbeat"), after);
+  assert.deepEqual(parseEditingSiteStylesEditRequest({ expectedVersion: "v1", edits: [{ type: "keyframes", value: { pulse } }] }).edits,
+    [{ type: "keyframes", value: { pulse } }]);
+  assert.throws(() => parseEditingSiteStylesEditRequest({ expectedVersion: "v1", edits: [{ type: "keyframes", value: [] }] }));
+  const changed = { keyframes: { heartbeat: { frames: [{ at: [0], declarations: { opacity: 0.5 } }] } } };
+  assert.deepEqual(siteStylesEdits(before, changed), [{ type: "keyframes", value: changed.keyframes }, { type: "frame", locale: "ja", value: null }]);
+});
+
 test("draft changes stay private and one publish applies to every published page", async () => {
   const state = fixture();
   assert.deepEqual(state.publishedValues(), [oldBrand.value, oldBrand.value]);

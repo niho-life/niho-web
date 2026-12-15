@@ -2,8 +2,8 @@
 import { lexer } from "css-tree/dist/csstree.esm";
 import { cssPropertyNames } from "./css-property-data.js";
 import type { SiteFrameLocale, SiteStyles } from "./site-styles.js";
-import { declarationCss, fontFamilyCss } from "./style-values.js";
-import type { ComponentLibrary, DesignToken, NodeStyle, PageDocument, PageNode, StyleDeclarations, StyleProperty, StyleValue, TextStyle } from "./types.js";
+import { declarationCss, fontFamilyCss, parseAnimationNames } from "./style-values.js";
+import type { ComponentLibrary, DesignToken, Keyframes, NodeStyle, PageDocument, PageNode, StyleDeclarations, StyleProperty, StyleValue, TextStyle } from "./types.js";
 import { fail } from "./validation-utils.js";
 
 export type PersistableStylesInput = PageDocument | SiteStyles | ComponentLibrary | {
@@ -95,18 +95,40 @@ function assertDeclarations(values: StyleDeclarations | undefined, tokens: Reado
   }
 }
 
-function assertStyle(style: NodeStyle | undefined, tokens: Readonly<Record<string, DesignToken>>, path: string): void {
+function assertAnimationReference(values: StyleDeclarations | undefined, keyframes: Readonly<Keyframes>, path: string): void {
+  if (values?.animationName === undefined) return;
+  for (const name of parseAnimationNames(values.animationName, `${path}.animationName`)) if (name !== "none" && !Object.hasOwn(keyframes, name)) fail(`${path}.animationName`, "unknown animation name");
+}
+
+function assertStyle(style: NodeStyle | undefined, tokens: Readonly<Record<string, DesignToken>>, keyframes: Readonly<Keyframes>, path: string): void {
   if (!style) return;
   assertDeclarations(style.base, tokens, `${path}.base`);
-  for (const [index, entry] of (style.responsive ?? []).entries()) assertDeclarations(entry.declarations, tokens, `${path}.responsive[${index}].declarations`);
-  for (const [state, values] of Object.entries(style.states ?? {})) assertDeclarations(values, tokens, `${path}.states.${state}`);
+  assertAnimationReference(style.base, keyframes, `${path}.base`);
+  for (const [index, entry] of (style.responsive ?? []).entries()) {
+    assertDeclarations(entry.declarations, tokens, `${path}.responsive[${index}].declarations`);
+    assertAnimationReference(entry.declarations, keyframes, `${path}.responsive[${index}].declarations`);
+  }
+  for (const [state, values] of Object.entries(style.states ?? {})) {
+    assertDeclarations(values, tokens, `${path}.states.${state}`);
+    assertAnimationReference(values, keyframes, `${path}.states.${state}`);
+  }
   for (const [pseudo, layer] of Object.entries(style.pseudo ?? {})) {
     assertDeclarations(layer.base, tokens, `${path}.pseudo.${pseudo}.base`);
-    for (const [index, entry] of (layer.responsive ?? []).entries()) assertDeclarations(entry.declarations, tokens, `${path}.pseudo.${pseudo}.responsive[${index}].declarations`);
-    for (const [state, values] of Object.entries(layer.states ?? {})) assertDeclarations(values, tokens, `${path}.pseudo.${pseudo}.states.${state}`);
+    assertAnimationReference(layer.base, keyframes, `${path}.pseudo.${pseudo}.base`);
+    for (const [index, entry] of (layer.responsive ?? []).entries()) {
+      const at = `${path}.pseudo.${pseudo}.responsive[${index}].declarations`;
+      assertDeclarations(entry.declarations, tokens, at); assertAnimationReference(entry.declarations, keyframes, at);
+    }
+    for (const [state, values] of Object.entries(layer.states ?? {})) {
+      const at = `${path}.pseudo.${pseudo}.states.${state}`;
+      assertDeclarations(values, tokens, at); assertAnimationReference(values, keyframes, at);
+    }
   }
-  for (const [index, entry] of (style.when ?? []).entries()) assertDeclarations(entry.declarations, tokens, `${path}.when[${index}].declarations`);
-  for (const [part, nested] of Object.entries(style.richText ?? {})) assertStyle(nested, tokens, `${path}.richText.${part}`);
+  for (const [index, entry] of (style.when ?? []).entries()) {
+    const at = `${path}.when[${index}].declarations`;
+    assertDeclarations(entry.declarations, tokens, at); assertAnimationReference(entry.declarations, keyframes, at);
+  }
+  for (const [part, nested] of Object.entries(style.richText ?? {})) assertStyle(nested, tokens, keyframes, `${path}.richText.${part}`);
 }
 
 function assertTextStyles(styles: Readonly<Record<string, TextStyle>> | undefined, tokens: Readonly<Record<string, DesignToken>>, path: string): void {
@@ -116,14 +138,19 @@ function assertTextStyles(styles: Readonly<Record<string, TextStyle>> | undefine
   }
 }
 
-function assertNodes(nodes: readonly PageNode[], tokens: Readonly<Record<string, DesignToken>>, path: string): void {
+function assertNodes(nodes: readonly PageNode[], tokens: Readonly<Record<string, DesignToken>>, keyframes: Readonly<Keyframes>, path: string): void {
   for (const [index, node] of nodes.entries()) {
     if (node.type === "text") continue;
     const at = `${path}[${index}]`;
-    assertStyle(node.style, tokens, `${at}.style`);
-    if (node.type === "component") for (const [slot, style] of Object.entries(node.slots ?? {})) assertStyle(style, tokens, `${at}.slots.${slot}`);
-    if (node.type === "element") assertNodes(node.children, tokens, `${at}.children`);
+    assertStyle(node.style, tokens, keyframes, `${at}.style`);
+    if (node.type === "component") for (const [slot, style] of Object.entries(node.slots ?? {})) assertStyle(style, tokens, keyframes, `${at}.slots.${slot}`);
+    if (node.type === "element") assertNodes(node.children, tokens, keyframes, `${at}.children`);
   }
+}
+
+function assertKeyframes(keyframes: Readonly<Keyframes> | undefined, tokens: Readonly<Record<string, DesignToken>>, path: string): void {
+  for (const [name, definition] of Object.entries(keyframes ?? {})) for (const [index, frame] of definition.frames.entries())
+    assertDeclarations(frame.declarations, tokens, `${path}.${name}.frames[${index}].declarations`);
 }
 
 function assertTokens(tokens: Readonly<Record<string, DesignToken>>, path: string): void {
@@ -140,22 +167,24 @@ function assertTokens(tokens: Readonly<Record<string, DesignToken>>, path: strin
   }
 }
 
-function assertDocument(document: PageDocument, inherited: Readonly<Record<string, DesignToken>> = {}): void {
+function assertDocument(document: PageDocument, inherited: Readonly<Record<string, DesignToken>> = {}, inheritedKeyframes: Readonly<Keyframes> = {}): void {
   const tokens = { ...inherited, ...document.tokens };
+  const keyframes = { ...inheritedKeyframes, ...document.keyframes };
   assertTokens(tokens, "$.tokens");
   assertTextStyles(document.textStyles, tokens, "$.textStyles");
-  assertNodes(document.body, tokens, "$.body");
+  assertKeyframes(document.keyframes, tokens, "$.keyframes");
+  assertNodes(document.body, tokens, keyframes, "$.body");
 }
 
-function assertFrame(frame: Readonly<Record<string, SiteFrameLocale>> | undefined, tokens: Readonly<Record<string, DesignToken>>): void {
+function assertFrame(frame: Readonly<Record<string, SiteFrameLocale>> | undefined, tokens: Readonly<Record<string, DesignToken>>, keyframes: Readonly<Keyframes>): void {
   for (const [locale, value] of Object.entries(frame ?? {})) {
     const effective = { ...tokens, ...value.tokens };
     assertTokens(effective, `$.site.frame.${locale}.tokens`);
     assertTextStyles(value.textStyles, effective, `$.site.frame.${locale}.textStyles`);
-    assertStyle(value.layout, effective, `$.site.frame.${locale}.layout`);
-    assertNodes(value.header, effective, `$.site.frame.${locale}.header`);
-    assertNodes(value.footer, effective, `$.site.frame.${locale}.footer`);
-    for (const [index, overlay] of (value.overlays ?? []).entries()) assertNodes(overlay.body, effective, `$.site.frame.${locale}.overlays[${index}].body`);
+    assertStyle(value.layout, effective, keyframes, `$.site.frame.${locale}.layout`);
+    assertNodes(value.header, effective, keyframes, `$.site.frame.${locale}.header`);
+    assertNodes(value.footer, effective, keyframes, `$.site.frame.${locale}.footer`);
+    for (const [index, overlay] of (value.overlays ?? []).entries()) assertNodes(overlay.body, effective, keyframes, `$.site.frame.${locale}.overlays[${index}].body`);
   }
 }
 
@@ -163,13 +192,14 @@ function assertSiteStyles(styles: SiteStyles): void {
   const tokens = styles.tokens ?? {};
   assertTokens(tokens, "$.site.tokens");
   assertTextStyles(styles.textStyles, tokens, "$.site.textStyles");
-  assertFrame(styles.frame, tokens);
+  assertKeyframes(styles.keyframes, tokens, "$.site.keyframes");
+  assertFrame(styles.frame, tokens, styles.keyframes ?? {});
 }
 
-function assertLibrary(library: ComponentLibrary, inherited: Readonly<Record<string, DesignToken>> = {}): void {
+function assertLibrary(library: ComponentLibrary, inherited: Readonly<Record<string, DesignToken>> = {}, keyframes: Readonly<Keyframes> = {}): void {
   const tokens = { ...inherited, ...library.tokens };
   assertTokens(tokens, "$.componentLibrary.tokens");
-  for (const [index, component] of library.components.entries()) assertNodes([component.root], tokens, `$.componentLibrary.components[${index}].root`);
+  for (const [index, component] of library.components.entries()) assertNodes([component.root], tokens, keyframes, `$.componentLibrary.components[${index}].root`);
 }
 
 /** Studio の全保存経路・公開準備・CLI check/push が共有する CSS 文法の最終検査。 */
@@ -180,8 +210,9 @@ export function assertPersistableStyles(input: PersistableStylesInput): void {
     const bundle = input as Exclude<PersistableStylesInput, PageDocument | SiteStyles | ComponentLibrary>;
     const shared = bundle.siteStyles?.tokens ?? {};
     if (bundle.siteStyles) assertSiteStyles(bundle.siteStyles);
-    if (bundle.componentLibrary) assertLibrary(bundle.componentLibrary, shared);
-    if (bundle.document) assertDocument(bundle.document, shared);
+    const keyframes = bundle.siteStyles?.keyframes ?? {};
+    if (bundle.componentLibrary) assertLibrary(bundle.componentLibrary, shared, keyframes);
+    if (bundle.document) assertDocument(bundle.document, shared, keyframes);
     return;
   }
   assertSiteStyles(input as SiteStyles);

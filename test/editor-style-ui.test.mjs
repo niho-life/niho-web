@@ -527,7 +527,7 @@ test("the tier band and explicit alignment controls keep viewport, axis, undo an
     await click(button("均等に配置", right()));
     assert.equal(canvasNodeValue("hero", "--nw-Node-hero-base-justifyContent"), "space-between");
 
-    assert.deepEqual([...right().querySelectorAll(".e-sec>h3")].map((node) => node.textContent), ["レイアウト", "外観", "位置"]);
+    assert.deepEqual([...right().querySelectorAll(".e-sec>h3")].map((node) => node.textContent), ["レイアウト", "外観", "位置", "その他の指定"]);
     for (const caption of ["マージン", "パディング", "ギャップ", "配置の基準", "重ね順", "はみ出し"]) assert.ok(field(caption, right()), caption);
     assert.ok(right().querySelector('[role="group"][aria-label="方向"]'));
     assert.equal(input("上から", right()), undefined, "offsets stay conditional while position is static");
@@ -832,6 +832,33 @@ test("editing at the phone width keeps wider widths, is undone in one step and r
     assert.deepEqual(saved.responsive, [{ minWidth: 768, declarations: { maxWidth: "64rem", margin: "0 auto", flexDirection: "column" } }]);
     const html = renderPageToHtml(app.stored()), published = html.match(/<style data-nw-style="[^"]+">([^]*?)<\/style>/)[1];
     assert.ok(published.includes(`@media (min-width:768px){${publicNodeSelector(app.stored(), "hero")}{flex-direction:column;margin:0 auto;max-width:64rem;}}`));
+  } finally { await app.cleanup(); }
+});
+
+test("structured keyframes are listed read-only and animation longhands round-trip through other styles", async () => {
+  const source = structuredClone(fixture);
+  source.keyframes = { pulse: { frames: [{ at: [0, 50], declarations: { opacity: 0 } }, { at: [100], declarations: { opacity: 1 } }] } };
+  source.body[0].style = { ...(source.body[0].style ?? {}), base: {
+    ...(source.body[0].style?.base ?? {}), animationName: "pulse", animationDuration: "1s", animationFillMode: "both"
+  } };
+  const app = await setup({ document: source });
+  try {
+    await canvasClick('[data-nw-node="hero"]'); await editorTab("ボックス");
+    assert.ok([...right().querySelectorAll("h3")].some((heading) => heading.textContent === "その他の指定"));
+    assert.equal(input("animationName", right()).value, "pulse");
+    assert.equal(input("animationDuration", right()).value, "1s");
+    const duration = input("animationDuration", right()); assert.equal(duration.disabled, false); duration.focus(); await type(duration, "2s");
+    assert.equal(duration.value, "2s"); await key(duration, "Enter"); await flush();
+    assert.equal(right().querySelector('[role="alert"]')?.textContent, undefined);
+    await flush();
+    await click(button("下書き保存"));
+    assert.equal(app.stored().body[0].style.base.animationDuration, "2s");
+    await reloadEditor(); await canvasClick('[data-nw-node="hero"]'); await editorTab("ボックス");
+    assert.equal(input("animationDuration", right()).value, "2s");
+    await click(button("スタイル", left()));
+    const list = left().querySelector('[aria-label="キーフレーム一覧"]');
+    assert.ok(list); assert.match(list.textContent, /pulse/u); assert.match(list.textContent, /0% \/ 50%、100%/u);
+    assert.match(list.textContent, /定義は読み取り表示/u);
   } finally { await app.cleanup(); }
 });
 

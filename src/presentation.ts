@@ -11,7 +11,7 @@ import { fail, identifier, keys, line, localeCode, record } from "./validation-u
 export const SITE_PRESENTATION_LIMITS = Object.freeze({ fonts: SITE_FONT_LIMITS.faces, sourcesPerFont: SITE_FONT_LIMITS.sourcesPerFont, versionLength: 256, unicodeRangeLength: SITE_FONT_LIMITS.unicodeRangeLength, overlays: 8, bindingsPerOverlay: 16, overlayLabelLength: 160,
   hostViews: 64, hostViewBytes: 5_000_000, hostViewNodes: 20_000, framesPerView: 8, carouselSlides: CAROUSEL_SLIDE_LIMIT, carouselControls: CAROUSEL_CONTROL_LIMIT });
 const emptyCompactSharedSnapshot = (document: PageDocument): boolean => document.body.length === 0
-  && Object.keys(document.tokens).length === 0 && document.meta === undefined && document.textStyles === undefined;
+  && Object.keys(document.tokens).length === 0 && document.meta === undefined && document.textStyles === undefined && document.keyframes === undefined;
 
 function elements(document: PageDocument): Map<string, ElementNode> {
   const result = new Map<string, ElementNode>();

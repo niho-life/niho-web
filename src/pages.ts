@@ -177,7 +177,7 @@ export function rewriteInternalLinks<T extends Pick<PageDocument, "body">>(docum
 /** サイト共通の設定を検証し、未知の項目を拒否して新しいオブジェクトを返す。 */
 export function parseSiteSettings(input: unknown): SiteSettings {
   const source = record(input, "$.site");
-  keys(source, ["title", "description", "ogImage", "favicon", "locale", "noindex", "tokens", "textStyles"], "$.site");
+  keys(source, ["title", "description", "ogImage", "favicon", "locale", "noindex", "tokens", "textStyles", "keyframes"], "$.site");
   const title = line(source.title, "$.site.title", PAGE_LIMITS.siteTitleLength), locale = localeCode(source.locale, "$.site.locale");
   const shared = Object.fromEntries(["description", "ogImage", "favicon", "noindex"].flatMap((key) => source[key] === undefined ? [] : [[key, source[key]]]));
   const meta = parsePageMeta(shared, "$.site");

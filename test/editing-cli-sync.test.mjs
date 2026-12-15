@@ -116,17 +116,23 @@ function installFakeStudio(statePath, logPath, site) {
     }
     if (name === "site.styles.edit") {
       if (body.expectedVersion !== state.styles.version) return done(json({ error: "version_conflict" }, 409));
-      const tokens = { ...state.styles.styles.tokens };
+      const styles = structuredClone(state.styles.styles);
+      styles.tokens = { ...(styles.tokens ?? {}) };
       let scripts = state.styles.styles.scripts;
       let componentLibrary = state.styles.componentLibrary;
       for (const edit of body.edits) {
         if (edit.type === "delete" && state.usedTokens.includes(edit.name)) return done(json({ status: "referenced", usages: [{ kind: "page", id: "home", locale: "ja-JP" }] }));
-        if (edit.type === "delete") delete tokens[edit.name];
+        if (edit.type === "delete") delete styles.tokens[edit.name];
         else if (edit.type === "componentLibrary") componentLibrary = { ...edit.value, revision: (componentLibrary?.revision ?? 0) + 1 };
-        else if (edit.type === "scripts") scripts = edit.value;
-        else tokens[edit.name] = edit.value;
+        else if (edit.type === "keyframes") styles.keyframes = edit.value;
+        else if (edit.type === "rename" && edit.styleKind === "keyframes") {
+          styles.keyframes ??= {};
+          styles.keyframes[edit.to] = styles.keyframes[edit.from];
+          delete styles.keyframes[edit.from];
+        } else if (edit.type === "scripts") scripts = edit.value;
+        else styles.tokens[edit.name] = edit.value;
       }
-      state.styles = { version: next("styles-v"), styles: { tokens, ...(scripts?.length ? { scripts } : {}) }, ...(componentLibrary ? { componentLibrary } : {}) };
+      state.styles = { version: next("styles-v"), styles: { ...styles, ...(scripts?.length ? { scripts } : {}) }, ...(componentLibrary ? { componentLibrary } : {}) };
       return done(json({ status: "saved", ...state.styles }));
     }
     if (name === "site.scripts.read") {
@@ -513,6 +519,40 @@ test("push turns style changes into edits and reports a version conflict or a re
   assert.equal(conflict.exitCode, 1);
   assert.deepEqual(conflict.result.conflicts.map(({ path }) => path), ["site/styles.json"]);
   assert.equal(ws.requests().some(({ operation }) => operation === "site.styles.edit"), false);
+});
+
+test("pull and push retain structured keyframes and infer a keyframe rename", async (t) => {
+  const ws = await pulled(t);
+  const path = "site/styles.json", styles = await ws.readJson(path);
+  const pulse = { frames: [
+    { at: [0], declarations: { opacity: "0" } },
+    { at: [100], declarations: { opacity: "1" } }
+  ] };
+  styles.keyframes = { pulse };
+  await ws.writeJson(path, styles);
+
+  const created = await ws.run(["push", ws.site]);
+  assert.equal(created.exitCode, 0, created.stdout + created.stderr);
+  assert.deepEqual(created.result.saved, [path]);
+  assert.deepEqual(ws.requests().find(({ operation }) => operation === "site.styles.edit").body.edits,
+    [{ type: "keyframes", value: { pulse } }]);
+  assert.deepEqual(ws.server().styles.styles.keyframes, { pulse });
+  assert.deepEqual((await ws.readJson(path)).keyframes, { pulse });
+
+  ws.clearRequests();
+  const renamed = await ws.readJson(path);
+  renamed.keyframes = { heartbeat: renamed.keyframes.pulse };
+  await ws.writeJson(path, renamed);
+  const pushedRename = await ws.run(["push", ws.site]);
+  assert.equal(pushedRename.exitCode, 0, pushedRename.stdout + pushedRename.stderr);
+  assert.deepEqual(ws.requests().find(({ operation }) => operation === "site.styles.edit").body.edits,
+    [{ type: "rename", styleKind: "keyframes", from: "pulse", to: "heartbeat" }]);
+  assert.deepEqual(ws.server().styles.styles.keyframes, { heartbeat: pulse });
+
+  ws.clearRequests();
+  const pulledAgain = await ws.run(["pull", ws.site]);
+  assert.equal(pulledAgain.exitCode, 0, pulledAgain.stdout + pulledAgain.stderr);
+  assert.deepEqual((await ws.readJson(path)).keyframes, { heartbeat: pulse });
 });
 
 test("pull and push round-trip the component library with existing site styles", async (t) => {

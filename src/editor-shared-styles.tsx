@@ -26,6 +26,14 @@ type Props = StyleLibraryProps & {
 const pageHold = "ページの変更を保存してからサイト共通スタイルを編集してください。";
 type Impact = { key: string; affected: string[]; failed: boolean };
 const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+function KeyframesList({ document, owned, scopeLabel }: { document: PageDocument; owned?: ReadonlySet<string>; scopeLabel?: string }) {
+  const entries = Object.entries(document.keyframes ?? {});
+  return <section className="e-section" aria-label="キーフレーム一覧"><h3>キーフレーム</h3>
+    {entries.length ? <ul className="e-lib-list">{entries.map(([name, definition]) => <li key={name} className="e-lib-row"><span className="e-lib-text"><span className="e-lib-name">{name}</span>
+      <small>{scopeLabel ?? (owned?.has(name) ? "このページ" : "サイト共通")} · {definition.frames.map((frame) => frame.at.map((at) => `${at}%`).join(" / ")).join("、")}</small></span></li>)}</ul>
+      : <p className="e-help">キーフレームはまだありません。</p>}
+    <p className="e-help">定義は読み取り表示です。要素の animation longhand は「その他の指定」で編集できます。</p></section>;
+}
 /** 部品の編集で、サイト共通に同名の定義がある値を変更できない理由。ページでの描画と同じくサイトの定義が優先され、ライブラリの写しを変えても見た目が変わらない。 */
 export const sharedTokenReason = (siteEditable: boolean): string =>
   `サイト共通の値のため、コンポーネントの編集では変更できません。${siteEditable ? "ページに戻り、スタイルの「サイト共通」で変更してください。" : ""}`;
@@ -44,8 +52,8 @@ export function SharedStyleLibrary({ adapter, pages, blocks, components, siteDis
   }, [sitePending]);
   const supported = !editingComponent && state.supported && state.editable && state.status === "ready";
   // STUDIO と同じく、色・テキストスタイルはサイト共通が既定。サイトにまだ何も無く、ページだけの値があるあいだ（移行前）は「このページ」を開く。
-  const pageOwnsStyles = Object.keys(rawDocument.tokens).length > 0 || Object.keys(rawDocument.textStyles ?? {}).length > 0;
-  const siteHasStyles = Object.values(state.styles?.tokens ?? {}).some((token) => token.type === "color") || Object.keys(state.styles?.textStyles ?? {}).length > 0;
+  const pageOwnsStyles = Object.keys(rawDocument.tokens).length > 0 || Object.keys(rawDocument.textStyles ?? {}).length > 0 || Object.keys(rawDocument.keyframes ?? {}).length > 0;
+  const siteHasStyles = Object.values(state.styles?.tokens ?? {}).some((token) => token.type === "color") || Object.keys(state.styles?.textStyles ?? {}).length > 0 || Object.keys(state.styles?.keyframes ?? {}).length > 0;
   // ページだけの値が無くなったら（別のページへ移った・最後の値をサイト共通へ移した）サイト共通へ戻す。
   const scope = !pageOwnsStyles ? "site" : chosen ?? (siteHasStyles ? "site" : "page");
   const before: SiteStyles = state.settings ?? {}, after = state.styles;
@@ -74,16 +82,18 @@ export function SharedStyleLibrary({ adapter, pages, blocks, components, siteDis
       
       <StyleLibrary {...props} origins={state.supported ? Object.fromEntries(names.map((name) => [`token:${name}`, Object.hasOwn(shared, name) ? "サイト共通" : "コンポーネント本体"])) : undefined}
         readOnlyToken={(name) => Object.hasOwn(shared, name) ? sharedTokenReason(state.editable) : undefined} reservedNames={Object.keys(shared)} />
+      <KeyframesList document={props.document} scopeLabel="サイト共通" />
     </>;
   }
-  const siteDocument: PageDocument = { ...rawDocument, body: [], tokens: after.tokens ?? {}, ...(after.textStyles ? { textStyles: after.textStyles } : {}) };
+  const siteDocument: PageDocument = { ...rawDocument, body: [], tokens: after.tokens ?? {}, ...(after.textStyles ? { textStyles: after.textStyles } : {}), ...(after.keyframes ? { keyframes: after.keyframes } : {}) };
   if (!after.textStyles) delete siteDocument.textStyles;
+  if (!after.keyframes) delete siteDocument.keyframes;
   function applySite(operation: EditorOperation): string | undefined {
     if (siteDisabled) return "処理が完了してからサイト共通スタイルを編集してください。";
     if (pageDirty) return pageHold;
     try {
       const next = editDocument(siteDocument, operation);
-      const candidate: SiteStyles = { tokens: next.tokens, ...(next.textStyles ? { textStyles: next.textStyles } : {}) };
+      const candidate: SiteStyles = { tokens: next.tokens, ...(next.textStyles ? { textStyles: next.textStyles } : {}), ...(next.keyframes ? { keyframes: next.keyframes } : {}) };
       parsePageDocument(detachRemovedSiteStyles(rawDocument, before, candidate), blocks, { ...(components ? { components } : {}), siteStyles: candidate });
       return state.editStyles(candidate);
     } catch { return "共通スタイルの種類・値・参照を確認してください。"; }
@@ -120,10 +130,12 @@ export function SharedStyleLibrary({ adapter, pages, blocks, components, siteDis
     {supported && scope === "site" ? <StyleLibrary {...props} document={siteDocument} selection={null} apply={applySite} preview={undefined} pending={trackedPending}
       onRename={(kind, from, to) => pageDirty ? pageHold : state.renameStyle(kind, from, to)} disabled={siteDisabled || state.busy || pageDirty} scopeLabel="サイト共通" usageScope="site" usageDocument={props.document} fieldKey={`${props.fieldKey}-site`} />
       : <StyleLibrary {...props} origins={supported ? origins : undefined} onPromote={supported && !state.stylesDirty ? promote : undefined} canPromote={(kind, name) => Object.hasOwn(kind === "token" ? rawDocument.tokens : rawDocument.textStyles ?? {}, name)} />}
+    <KeyframesList document={scope === "site" ? siteDocument : props.document}
+      {...(scope === "site" ? { scopeLabel: "サイト共通" } : { owned: new Set(Object.keys(rawDocument.keyframes ?? {})) })} />
     {problem && <p className="e-help e-problem" role="alert">{problem}</p>}
     {supported && state.stylesDirty && <section className="e-section" aria-label="サイト共通スタイルの変更確認"><h3>サイト共通スタイルの変更</h3>
       {!readyImpact ? <p role="status">全ページの参照と影響を確認中…</p> : readyImpact.failed ? <><p role="alert" className="e-problem">影響を検証できません。参照の種類・ページの取得権限を確認してください。編集内容は保持しています。</p><button type="button" onClick={() => setImpactEpoch((value) => value + 1)}>影響を再確認</button></> : <><p>{readyImpact.affected.length} ページの参照または見た目に反映されます。</p>{!!readyImpact.affected.length && <ul>{readyImpact.affected.map((name, index) => <li key={`${index}-${name}`}>{name}</li>)}</ul>}</>}
-      <details><summary>保存済み設定からの差分</summary><table><thead><tr><th>名前</th><th>保存済み</th><th>編集中</th></tr></thead><tbody>{(["tokens", "textStyles"] as const).flatMap((kind) => [...new Set([...Object.keys(before[kind] ?? {}), ...Object.keys(after[kind] ?? {})])].filter((name) => !equal(before[kind]?.[name], after[kind]?.[name])).map((name) => <tr key={`${kind}-${name}`}><td>{kind} / {name}</td><td>{JSON.stringify(before[kind]?.[name]) ?? "なし"}</td><td>{JSON.stringify(after[kind]?.[name]) ?? "削除（使用中なら保存時に拒否）"}</td></tr>))}</tbody></table></details>
+      <details><summary>保存済み設定からの差分</summary><table><thead><tr><th>名前</th><th>保存済み</th><th>編集中</th></tr></thead><tbody>{(["tokens", "textStyles", "keyframes"] as const).flatMap((kind) => [...new Set([...Object.keys(before[kind] ?? {}), ...Object.keys(after[kind] ?? {})])].filter((name) => !equal(before[kind]?.[name], after[kind]?.[name])).map((name) => <tr key={`${kind}-${name}`}><td>{kind} / {name}</td><td>{JSON.stringify(before[kind]?.[name]) ?? "なし"}</td><td>{JSON.stringify(after[kind]?.[name]) ?? "削除（使用中なら保存時に拒否）"}</td></tr>))}</tbody></table></details>
       {state.message && <p role={state.message.alert ? "alert" : "status"}>{state.message.text}</p>}
       {state.latest && <details><summary>競合した最新設定と比較</summary><pre>{JSON.stringify(state.latest, null, 2)}</pre><p>編集中</p><pre>{JSON.stringify(after, null, 2)}</pre></details>}
       <div className="e-actions"><button type="button" className="e-primary" disabled={siteDisabled || !state.canSave || !readyImpact || readyImpact.failed} onClick={() => void state.save()}>サイト共通スタイルを保存</button><button type="button" disabled={state.busy} onClick={state.reset}>サイトの変更を取り消す</button></div>
