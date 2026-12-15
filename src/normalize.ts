@@ -166,6 +166,7 @@ function collectUsage(document: Pick<PageDocument, "body" | "textStyles">, usage
       if (node.type === "text") continue;
       for (const [, style] of nodeStyles(node)) {
         for (const { minWidth } of style.responsive ?? []) use(minWidth);
+        for (const layer of Object.values(style.pseudo ?? {})) for (const { minWidth } of layer.responsive ?? []) use(minWidth);
         for (const part of Object.values(style.richText ?? {})) for (const { minWidth } of part.responsive ?? []) use(minWidth);
         for (const { minWidth, maxWidth } of style.hidden ?? []) {
           if (minWidth > 0) use(minWidth);

@@ -26,6 +26,12 @@ test("outline depth, find filters and public node IDs return focused results", (
   assert.ok(byText.items.length > 0);
 });
 
+test("find accepts every new table and limited SVG tag", () => {
+  for (const tag of ["table", "caption", "colgroup", "col", "thead", "tbody", "tfoot", "tr", "th", "td", "svg", "g", "path", "circle", "ellipse", "line", "polyline", "polygon", "rect"]) {
+    assert.deepEqual(parsePageInspectQuery({ view: "find", tag }), { view: "find", limit: 1000, tag });
+  }
+});
+
 test("expanded component instances retain their component name and ID for outline and find", () => {
   const document = structuredClone(fixture);
   document.body.push({ type: "instance", id: "card-instance", component: "card" });

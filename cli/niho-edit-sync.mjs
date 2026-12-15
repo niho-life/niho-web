@@ -7,6 +7,7 @@ import { parseComponentLibrary, resolvePageDocument } from "../dist/components.j
 import { managedBlockContracts } from "../dist/managed-embed-block.js";
 import { parseSiteStyles } from "../dist/site-styles.js";
 import { parseSiteStylesWithFrame } from "../dist/site-frame.js";
+import { SITE_SCRIPT_LIMITS, SITE_SCRIPT_NAME, parseSiteScripts } from "../dist/site-scripts.js";
 import { parseManagedSiteSeoSettings } from "../dist/managed-seo-settings.js";
 import { parseManagedSiteRedirects } from "../dist/managed-site-redirects.js";
 
@@ -22,6 +23,7 @@ const SEO_PATH = "site/seo.json";
 const REDIRECTS_PATH = "site/redirects.json";
 const PUBLIC_PATH = "site/public.json";
 const STYLES_PATH = "site/styles.json";
+const SCRIPTS_DIRECTORY = "site/scripts";
 /** 1 page, normalized JSON. Larger pages are hard for an AI to read as a whole. */
 export const PAGE_WARNING_BYTES = 200 * 1024;
 const MAX_LOCAL_FILE_BYTES = 8 * 1024 * 1024;
@@ -69,6 +71,8 @@ function classifyPath(deps, path) {
   if (page) return deps.validators.LOCALE.test(page[1]) && deps.validators.IDENTIFIER.test(page[2]) ? { kind: "page", locale: page[1], pageId: page[2] } : null;
   const cms = /^cms\/([^/]+)\/([^/]+)\.json$/u.exec(path);
   if (cms) return deps.validators.cmsCollection(cms[1]) && deps.validators.cmsItem(cms[2]) ? { kind: "cms", collectionId: cms[1], itemId: cms[2] } : null;
+  const script = /^site\/scripts\/([^/]+)\.js$/u.exec(path);
+  if (script) return SITE_SCRIPT_NAME.test(script[1]) ? { kind: "script", name: script[1] } : null;
   const fixed = { [SEO_PATH]: "seo", [REDIRECTS_PATH]: "redirects", [PUBLIC_PATH]: "public", [STYLES_PATH]: "styles" }[path];
   return fixed ? { kind: fixed } : null;
 }
@@ -81,6 +85,9 @@ function entryPath(deps, entry) {
     case "redirects": return REDIRECTS_PATH;
     case "public": return PUBLIC_PATH;
     case "styles": return STYLES_PATH;
+    case "script":
+      if (typeof entry.name !== "string" || !SITE_SCRIPT_NAME.test(entry.name)) throw fail(deps, "sync_state_invalid");
+      return `${SCRIPTS_DIRECTORY}/${entry.name}.js`;
     default: throw fail(deps, "sync_state_invalid");
   }
 }
@@ -124,6 +131,22 @@ async function readLocal(deps, root, path) {
   const text = canonicalJson(value);
   return { exists: true, value, hash: createHash("sha256").update(text).digest("hex"), bytes: Buffer.byteLength(text) };
 }
+async function readLocalScript(deps, root, path) {
+  let full;
+  try { full = await assertPlainPath(deps, root, path); }
+  catch (error) { if (error instanceof deps.CliError) return { exists: true, problem: error.code }; throw error; }
+  let info;
+  try { info = await lstat(full); }
+  catch (error) { if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return { exists: false }; throw error; }
+  if (!info.isFile()) return { exists: true, problem: "not_a_file" };
+  if (info.size > SITE_SCRIPT_LIMITS.fileBytes) return { exists: true, problem: "file_too_large" };
+  const bytes = await readFile(full);
+  let value;
+  try { value = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
+  catch { return { exists: true, problem: "invalid_utf8" }; }
+  return { exists: true, value, hash: createHash("sha256").update(bytes).digest("hex"), bytes: bytes.byteLength };
+}
+const readPath = (deps, root, path, identity) => identity?.kind === "script" ? readLocalScript(deps, root, path) : readLocal(deps, root, path);
 async function walkJson(root, path, depth, found) {
   let entries;
   try { entries = await readdir(resolve(root, ...path.split("/")), { withFileTypes: true }); }
@@ -131,6 +154,18 @@ async function walkJson(root, path, depth, found) {
   for (const entry of entries) {
     if (entry.isFile() && entry.name.endsWith(".json")) found.push(`${path}/${entry.name}`);
     else if (entry.isDirectory() && depth < 2) await walkJson(root, `${path}/${entry.name}`, depth + 1, found);
+  }
+}
+async function walkScripts(deps, root, found) {
+  let entries;
+  try {
+    const directory = await assertPlainPath(deps, root, SCRIPTS_DIRECTORY);
+    entries = await readdir(directory, { withFileTypes: true });
+  }
+  catch (error) { if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return; throw error; }
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) throw fail(deps, "sync_path_symlink");
+    if (entry.isFile() && entry.name.endsWith(".js")) found.push(`${SCRIPTS_DIRECTORY}/${entry.name}`);
   }
 }
 
@@ -146,6 +181,8 @@ function validEntry(deps, path, entry) {
     return hasExactKeys(entry.versions, keys) && hasExactKeys(entry.parts, keys)
       && [...Object.values(entry.versions), ...Object.values(entry.parts)].every((value) => typeof value === "string" && value);
   }
+  if (entry.kind === "script") return typeof entry.bytes === "number" && Number.isSafeInteger(entry.bytes)
+    && entry.bytes >= 0 && entry.bytes <= SITE_SCRIPT_LIMITS.fileBytes && typeof entry.sha256 === "string" && HEX_HASH.test(entry.sha256);
   return typeof entry.version === "string" && entry.version.length > 0;
 }
 async function loadState(deps, root) {
@@ -207,7 +244,9 @@ async function studioRead(deps, name, maximumBytes) {
 }
 const publicContent = (settings) => ({
   domain: { hostname: settings.domain.hostname, pathPrefix: settings.domain.pathPrefix, noindex: settings.domain.noindex },
-  origins: { frameOrigins: settings.origins.frameOrigins, resourceOrigins: settings.origins.resourceOrigins },
+  origins: { frameOrigins: settings.origins.frameOrigins, resourceOrigins: settings.origins.resourceOrigins,
+    ...(settings.origins.scriptOrigins === undefined ? {} : { scriptOrigins: settings.origins.scriptOrigins }),
+    ...(settings.origins.connectOrigins === undefined ? {} : { connectOrigins: settings.origins.connectOrigins }) },
   ...(settings.forms ? { forms: { notifyEmails: settings.forms.notifyEmails } } : {})
 });
 function publicEntry(settings) {
@@ -262,7 +301,18 @@ async function fetchRemote(deps) {
   resources.set(PUBLIC_PATH, { path: PUBLIC_PATH, value: publicValue, entry: publicEntry(publicSettings) });
 
   const styles = await deps.apiCall(() => client.readSiteStyles(timeout()));
-  add(STYLES_PATH, { kind: "styles", version: styles.draft.version }, siteStylesFile(styles.draft));
+  const stylesValue = siteStylesFile(styles.draft);
+  add(STYLES_PATH, { kind: "styles", version: styles.draft.version }, stylesValue);
+  const scripts = parseSiteScripts(stylesValue.scripts ?? []);
+  const sources = await mapLimit(scripts, READ_CONCURRENCY, (script) => deps.siteScript("GET", script.sha256));
+  scripts.forEach((script, index) => {
+    const source = sources[index];
+    if (typeof source !== "string" || Buffer.byteLength(source) !== script.bytes
+      || createHash("sha256").update(source).digest("hex") !== script.sha256) throw fail(deps, "invalid_response");
+    const path = `${SCRIPTS_DIRECTORY}/${script.name}.js`;
+    resources.set(path, { path, value: source,
+      entry: { kind: "script", name: script.name, sha256: script.sha256, bytes: script.bytes, hash: script.sha256 } });
+  });
 
   const breakpoints = await optional(deps, () => deps.apiCall(() => client.readBreakpointSettings(timeout())));
   const publicPaths = [...new Set([...catalog.pages.map((page) => sitePath(page.path)), ...cmsPaths].filter(Boolean))].sort();
@@ -273,10 +323,11 @@ async function fetchRemote(deps) {
 
 /* ---------- pull ---------- */
 
-const sameVersion = (entry, other) => entry.kind === "public"
+const sameVersion = (entry, other) => entry.kind === "script" ? entry.sha256 === other.sha256 : entry.kind === "public"
   ? entry.versions.domain === other.versions.domain && entry.versions.origins === other.versions.origins
   : entry.version === other.version;
-const withServerVersion = (entry, server) => entry.kind === "public" ? { ...entry, versions: server.versions } : { ...entry, version: server.version };
+const withServerVersion = (entry, server) => entry.kind === "script" ? { ...entry, sha256: server.sha256, bytes: server.bytes }
+  : entry.kind === "public" ? { ...entry, versions: server.versions } : { ...entry, version: server.version };
 
 export async function runPull(directory, deps) {
   const { root, state, fresh } = await openDirectory(deps, directory, { create: true });
@@ -288,8 +339,8 @@ export async function runPull(directory, deps) {
     for (const path of [...remote.resources.keys()].sort()) {
       const server = remote.resources.get(path);
       const known = files[path];
-      const local = await readLocal(deps, root, path);
-      const write = async () => { await writeText(deps, root, path, canonicalJson(server.value)); files[path] = server.entry; result.written.push(path); };
+      const local = await readPath(deps, root, path, server.entry);
+      const write = async () => { await writeText(deps, root, path, server.entry.kind === "script" ? server.value : canonicalJson(server.value)); files[path] = server.entry; result.written.push(path); };
       if (!local.exists) { await write(); continue; }
       if (local.hash === server.entry.hash) { files[path] = server.entry; result.unchanged.push(path); continue; }
       if (!known) { result.conflicts.push({ path, reason: "untracked_local_file" }); continue; }
@@ -304,7 +355,7 @@ export async function runPull(directory, deps) {
     }
     for (const [path, known] of Object.entries(files)) {
       if (remote.resources.has(path)) continue;
-      const local = await readLocal(deps, root, path);
+      const local = await readPath(deps, root, path, known);
       if (local.exists && local.hash !== known.hash) { result.conflicts.push({ path, reason: "deleted_on_server" }); continue; }
       if (local.exists) {
         await rm(insidePath(root, path), { force: true });
@@ -337,12 +388,13 @@ async function readContext(deps, root) {
 async function scanLocal(deps, root, state) {
   const found = [];
   for (const name of SYNC_DIRECTORIES) await walkJson(root, name, 0, found);
+  await walkScripts(deps, root, found);
   const items = [];
   for (const path of [...new Set([...Object.keys(state.files), ...found])].sort()) {
     const entry = state.files[path];
     const identity = entry ?? classifyPath(deps, path);
     if (!identity) continue;
-    const local = await readLocal(deps, root, path);
+    const local = await readPath(deps, root, path, identity);
     const status = !local.exists ? "missing" : !entry ? "new" : local.hash === entry.hash ? "unchanged" : "changed";
     if (!entry && !local.exists) continue;
     items.push({ path, entry, identity, local, status });
@@ -366,8 +418,10 @@ function isPlainPublicValue(value) {
   return hasExactKeys(value, forms === undefined ? ["domain", "origins"] : ["domain", "origins", "forms"]) && hasExactKeys(value.domain, domainKeys)
     && (value.domain.hostname === null || typeof value.domain.hostname === "string")
     && (value.domain.pathPrefix === undefined || typeof value.domain.pathPrefix === "string") && typeof value.domain.noindex === "boolean"
-    && hasExactKeys(value.origins, ["frameOrigins", "resourceOrigins"])
-    && [value.origins.frameOrigins, value.origins.resourceOrigins].every((list) => Array.isArray(list) && list.every((item) => typeof item === "string"));
+    && (hasExactKeys(value.origins, ["frameOrigins", "resourceOrigins"])
+      || hasExactKeys(value.origins, ["frameOrigins", "resourceOrigins", "scriptOrigins", "connectOrigins"]))
+    && [value.origins.frameOrigins, value.origins.resourceOrigins, ...(value.origins.scriptOrigins === undefined ? [] : [value.origins.scriptOrigins, value.origins.connectOrigins])]
+      .every((list) => Array.isArray(list) && list.every((item) => typeof item === "string"));
 }
 const placeholderComponent = () => null;
 const managedPlaceholders = Object.fromEntries(Object.entries(managedBlockContracts).map(([name, contract]) =>
@@ -470,10 +524,19 @@ async function validateFiles(deps, root, targets, { all, html }) {
       case "public":
         if (!isPlainPublicValue(value)) result.errors.push(problem("invalid_public", "domain と origins の形式が正しくありません"));
         break;
+      case "script":
+        if (item.local.bytes > SITE_SCRIPT_LIMITS.fileBytes || item.local.hash !== createHash("sha256").update(value).digest("hex"))
+          result.errors.push(problem("invalid_script", "JavaScript を UTF-8 の 256 KiB 以下のファイルにしてください"));
+        break;
       case "styles":
         try {
           if (!isRecord(value)) throw new TypeError("styles must be an object");
           const parsedStyles = parseSiteStylesWithFrame(value);
+          const scripts = parseSiteScripts(value.scripts ?? []);
+          for (const script of scripts) {
+            const source = await readLocalScript(deps, root, `${SCRIPTS_DIRECTORY}/${script.name}.js`);
+            if (!source.exists || source.problem) throw new TypeError(`site/scripts/${script.name}.js を安全な UTF-8 ファイルとして読めません`);
+          }
           const library = value.componentLibrary === undefined ? undefined : parseComponentLibrary(value.componentLibrary, managedBlockContracts);
           if (library && library.siteId !== deps.siteId) throw new TypeError("部品ライブラリの siteId が対象サイトと一致しません");
           documentChecks ??= await documentCheckModules();
@@ -572,7 +635,7 @@ function failureOf(deps, error) {
   if (error instanceof TypeError) return { reason: "invalid_request", detail: messageOf(error) };
   throw error;
 }
-const orderOf = { page: 0, cms: 1, seo: 2, redirects: 3, public: 4, styles: 5 };
+const orderOf = { page: 0, cms: 1, seo: 2, redirects: 3, public: 4, script: 5, styles: 6 };
 
 export async function runPush(directory, deps) {
   const { root, state } = await openDirectory(deps, directory, { create: false });
@@ -582,18 +645,24 @@ export async function runPush(directory, deps) {
   const changed = [];
   for (const item of items) {
     if (item.status === "missing") out.skipped.push({ path: item.path, reason: "deleted-locally", hint: "削除は Studio の GUI か page-change で行います" });
+    else if (item.status === "new" && item.identity.kind === "script") changed.push(item);
     else if (item.status === "new") {
       out.skipped.push({ path: item.path, reason: "new-file",
         hint: item.identity.kind === "page" ? "新しいページは page-change で作成してから pull します" : item.identity.kind === "cms" ? "新しい CMS 項目は cms-create で作成してから pull します" : "このファイルは同期の対象ではありません" });
     } else if (item.status === "changed") changed.push(item);
   }
+  const changedScripts = changed.filter((item) => item.identity.kind === "script");
+  if (changedScripts.length && !changed.some((item) => item.identity.kind === "styles")) {
+    const styles = items.find((item) => item.identity.kind === "styles" && item.status !== "missing");
+    if (styles) changed.push({ ...styles, status: "changed" });
+  }
   const { results } = await validateFiles(deps, root, changed, { all: false, html: undefined });
   const checks = new Map(results.map((result) => [result.file, result]));
   const warnings = results.filter((result) => result.warnings.length).map(({ file, warnings: list }) => ({ file, warnings: list }));
-  const usesComponents = (item) => item.entry.kind === "page" && hasInstances(item.local.value?.body);
+  const usesComponents = (item) => item.identity.kind === "page" && hasInstances(item.local.value?.body);
   const sharedBeforePages = changed.some(usesComponents)
-    ? changed.find((item) => item.entry.kind === "styles" && item.local.value?.componentLibrary) : undefined;
-  const order = (item) => item === sharedBeforePages ? -1 : orderOf[item.entry.kind];
+    ? changed.find((item) => item.identity.kind === "styles" && item.local.value?.componentLibrary) : undefined;
+  const order = (item) => item === sharedBeforePages ? -1 : orderOf[item.identity.kind];
   const ready = [];
   for (const item of changed.sort((a, b) => order(a) - order(b) || a.path.localeCompare(b.path))) {
     const errors = checks.get(item.path)?.errors ?? [];
@@ -607,11 +676,22 @@ export async function runPush(directory, deps) {
     await saveState(deps, root, state);
     list.push(item.path);
   };
+  const settleScript = async (item, uploaded) => {
+    files[item.path] = { kind: "script", name: item.identity.name, sha256: uploaded.sha256,
+      bytes: uploaded.bytes, hash: uploaded.sha256 };
+    await saveState(deps, root, state);
+    out.saved.push(item.path);
+  };
   const { client, siteId } = deps;
+  const stylesReady = ready.some((item) => item.identity.kind === "styles");
+  const readyScripts = stylesReady ? ready.filter((item) => item.identity.kind === "script") : [];
+  if (!stylesReady) for (const item of ready.filter((candidate) => candidate.identity.kind === "script"))
+    out.skipped.push({ path: item.path, reason: "styles_not_saved", hint: "site/styles.json のエラーを直してから再実行してください" });
 
   for (const item of ready) {
     const { entry, local, path } = item;
     try {
+      if (item.identity.kind === "script") continue;
       if (entry.kind === "page") {
         if (sharedBeforePages && usesComponents(item) && !out.saved.includes(sharedBeforePages.path) && !out.unchanged.includes(sharedBeforePages.path)) {
           out.skipped.push({ path, reason: "component_library_not_saved", hint: "先に共通部品ライブラリの保存結果を確認してください" });
@@ -651,7 +731,7 @@ export async function runPush(directory, deps) {
         if (!redirects || !isEditingApiVersion(payload.version)) throw fail(deps, "invalid_response", status);
         await settle(item, { kind: "redirects", version: payload.version, hash: hashOf(redirects) }, redirects);
       } else if (entry.kind === "public") await pushPublic(deps, root, state, item, out, settle);
-      else if (entry.kind === "styles") await pushStyles(deps, item, out, settle);
+      else if (entry.kind === "styles") await pushStyles(deps, root, item, readyScripts, out, settle, settleScript);
     } catch (error) {
       const failure = failureOf(deps, error);
       out.invalid.push({ path, ...failure });
@@ -727,18 +807,36 @@ function siteStylesFile({ styles, componentLibrary }) {
   return { ...styles, ...(componentLibrary ? { componentLibrary } : {}) };
 }
 
-async function pushStyles(deps, item, out, settle) {
+async function pushStyles(deps, root, item, scriptItems, out, settle, settleScript) {
   const { entry, local, path } = item;
   const { draft } = await deps.apiCall(() => deps.client.readSiteStyles(timeout()));
   const content = siteStylesFile(draft), serverHash = hashOf(content);
   if (draft.version !== entry.version && serverHash !== entry.hash) { out.conflicts.push({ path, reason: "version_conflict" }); return; }
-  const edits = siteStylesEdits(draft.styles, parseSiteStylesWithFrame(local.value));
-  if (local.value.componentLibrary !== undefined) {
-    const library = parseEditingComponentLibraryEnvelope(local.value.componentLibrary);
+  let localValue = local.value;
+  const parsedScripts = parseSiteScripts(localValue.scripts ?? []);
+  const byName = new Map(parsedScripts.map((script) => [script.name, script]));
+  const uploaded = [];
+  for (const scriptItem of scriptItems) {
+    const registered = byName.get(scriptItem.identity.name);
+    if (!registered) throw fail(deps, "script_not_registered");
+    const result = await deps.siteScript("POST", scriptItem.local.value);
+    if (!isRecord(result) || typeof result.sha256 !== "string" || !HEX_HASH.test(result.sha256) || result.sha256 !== scriptItem.local.hash
+      || !Number.isSafeInteger(result.bytes) || result.bytes !== scriptItem.local.bytes) throw fail(deps, "invalid_response");
+    byName.set(scriptItem.identity.name, { ...registered, sha256: result.sha256, bytes: result.bytes });
+    uploaded.push({ item: scriptItem, result });
+  }
+  if (uploaded.length) {
+    localValue = { ...localValue, scripts: parsedScripts.map((script) => byName.get(script.name)) };
+    await writeText(deps, root, path, canonicalJson(localValue));
+  }
+  const edits = siteStylesEdits(draft.styles, parseSiteStylesWithFrame(localValue));
+  if (localValue.componentLibrary !== undefined) {
+    const library = parseEditingComponentLibraryEnvelope(localValue.componentLibrary);
     if (hashOf(library) !== hashOf(draft.componentLibrary)) edits.push({ type: "componentLibrary", value: library });
   }
   if (!edits.length) {
     await settle(item, { kind: "styles", version: draft.version, hash: serverHash }, content, out.unchanged);
+    for (const script of uploaded) await settleScript(script.item, script.result);
     return;
   }
   const result = await deps.apiCall(() => deps.client.editSiteStyles({ expectedVersion: draft.version, edits }, timeout()));
@@ -747,5 +845,6 @@ async function pushStyles(deps, item, out, settle) {
   else {
     const saved = siteStylesFile(result);
     await settle(item, { kind: "styles", version: result.version, hash: hashOf(saved) }, saved);
+    for (const script of uploaded) await settleScript(script.item, script.result);
   }
 }

@@ -4,6 +4,7 @@ import { COMPONENT_LIMITS } from "./component-expand.js";
 import { parseTokens } from "./style-values.js";
 import type { ComponentLibrary, DesignToken, Keyframes, SiteFontFace, TextStyle } from "./types.js";
 import { parseAnimationNames } from "./style-values.js";
+import { parseSiteScripts, type SiteScript } from "./site-scripts.js";
 import { fail, identifier, keys, line, localeCode, record } from "./validation-utils.js";
 import { EDITOR_RELEASE_WARNING_CODES, type EditorReleaseWarning } from "./editor-types.js";
 
@@ -24,6 +25,8 @@ export type EditingSiteStylesEdit =
   | { readonly type: "frame"; readonly locale: string; readonly value: SiteFrameLocale | null }
   /** サイトの Web フォントの定義を丸ごと置き換える。空配列はすべて外す。中身は保存時に全体で検証する。 */
   | { readonly type: "fonts"; readonly value: readonly SiteFontFace[] }
+  /** owner が登録済み script metadata を順序付きで置き換える。本文は専用 endpoint で先に保存する。 */
+  | { readonly type: "scripts"; readonly value: readonly SiteScript[] }
   | { readonly type: "componentLibrary"; readonly value: ComponentLibrary };
 
 export type EditingSiteStylesUsage = {
@@ -74,7 +77,7 @@ const VERSION_LIMIT = 200;
 const styleName = (value: unknown, path: string) => identifier(value, path);
 export const editingSiteStylesVersion = (value: unknown, path: string): string => line(value, path, VERSION_LIMIT);
 
-const STYLE_KEYS = ["tokens", "textStyles", "keyframes", "frame", "fonts"] as const;
+const STYLE_KEYS = ["tokens", "textStyles", "keyframes", "frame", "fonts", "scripts"] as const;
 /** `strict` でないとき（クライアントが応答を読むとき）は、知らない最上位のキーを捨てる。中身の検査は同じ。 */
 function checkedStyles(value: unknown, path: string, strict = true): SiteStyles {
   const source = record(value, path);
@@ -156,6 +159,10 @@ function parseEdit(value: unknown, index: number): EditingSiteStylesEdit {
     keys(source, ["type", "value"], path);
     // token 参照は edit list 全体を current draft へ適用した後に検証する。
     return { type: "keyframes", value: record(source.value, `${path}.value`) as Keyframes };
+  }
+  if (source.type === "scripts") {
+    keys(source, ["type", "value"], path);
+    return { type: "scripts", value: parseSiteScripts(source.value, `${path}.value`) };
   }
   if (source.type === "set") { keys(source, ["type", "styleKind", "name", "value"], path); return parsedSet(source, path); }
   if (source.styleKind !== "token" && source.styleKind !== "textStyle" && source.styleKind !== "keyframes") throw new TypeError(`${path}.styleKind: invalid style kind`);
@@ -258,7 +265,7 @@ export function renameSiteStyle(styles: SiteStyles, styleKind: EditingSiteStyleK
   const renamed = renameStyleDefinitions(styles, styleKind, fromValue, toValue);
   const from = styleName(fromValue, "$rename.from"), to = styleName(toValue, "$rename.to");
   const frame = styleKind === "keyframes" && styles.frame ? rewriteAnimationReferences(styles.frame, from, to) as SiteStyles["frame"] : styles.frame;
-  return { ...renamed, ...(frame ? { frame } : {}), ...(styles.fonts ? { fonts: styles.fonts } : {}) };
+  return { ...renamed, ...(frame ? { frame } : {}), ...(styles.fonts ? { fonts: styles.fonts } : {}), ...(styles.scripts ? { scripts: styles.scripts } : {}) };
 }
 export function rewriteAnimationReferences(value: unknown, from: string, to: string): unknown {
   if (Array.isArray(value)) return value.map((entry) => rewriteAnimationReferences(entry, from, to));
@@ -349,5 +356,6 @@ export function siteStylesEdits(before: SiteStyles, after: SiteStyles, renames: 
     if (JSON.stringify(oldFrame[locale]) !== JSON.stringify(nextFrame[locale])) edits.push({ type: "frame", locale, value: nextFrame[locale] ?? null });
   }
   if (JSON.stringify(old.fonts ?? []) !== JSON.stringify(next.fonts ?? [])) edits.push({ type: "fonts", value: next.fonts ?? [] });
+  if (JSON.stringify(old.scripts ?? []) !== JSON.stringify(next.scripts ?? [])) edits.push({ type: "scripts", value: next.scripts ?? [] });
   return edits;
 }

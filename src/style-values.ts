@@ -1,5 +1,5 @@
 import { cssPropertyNames } from "./css-property-data.js";
-import type { Appear, AppearEffect, BackgroundImageLayer, BackgroundImageValue, DesignToken, HiddenRange, Keyframes, MotionEasing, NodeStyle, RichTextStylePart, StateDeclarations, StateName, StateProperty, StyleDeclarations, StyleProperty, StyleValue, TextStyle, TextStyleDeclarations, TextStyleProperty, TokenKind } from "./types.js";
+import type { Appear, AppearEffect, BackgroundImageLayer, BackgroundImageValue, DesignToken, HiddenRange, Keyframes, MotionEasing, NodeStyle, PseudoLayer, RichTextStylePart, StateDeclarations, StateName, StateProperty, StyleDeclarations, StyleProperty, StyleValue, TextStyle, TextStyleDeclarations, TextStyleProperty, TokenKind } from "./types.js";
 import { fail, identifier, keys, parseAssetReference, record } from "./validation-utils.js";
 
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= 100000;
@@ -195,7 +195,9 @@ export const stateProperties: readonly StateProperty[] = Object.freeze([
 export const motionStateProperties: readonly StateProperty[] = Object.freeze([
   "color", "backgroundColor", "borderColor", "opacity", "textDecorationLine", "translate", "rotate", "scale", "skew"
 ] as StateProperty[]);
-export const stateNames: readonly StateName[] = ["hover", "focus", "active"];
+export const stateNames: readonly StateName[] = ["hover", "focus", "focusWithin", "active", "checked", "open", "disabled"];
+export const pseudoNames = ["before", "after"] as const;
+export const MAX_WHEN_RULES = 16;
 /** 本文の要素の種類。順は GUI の一覧と生成する CSS の順。 */
 export const richTextStyleParts: readonly RichTextStylePart[] = Object.freeze(["p", "h2", "h3", "h4", "ul", "ol", "li", "a", "strong", "blockquote", "figure", "figcaption", "img", "nav"]);
 /** 本文の要素の見た目を持てる要素（CMS の rich-text の結び付け先と同じ）。 */
@@ -459,8 +461,50 @@ function responsive(value: unknown, tokens: Record<string, DesignToken>, path: s
 function parseStates(value: unknown, tokens: Record<string, DesignToken>, path: string): NonNullable<NodeStyle["states"]> {
   const source = record(value, path), result: NonNullable<NodeStyle["states"]> = {};
   keys(source, stateNames, path);
-  for (const name of stateNames) if (source[name] !== undefined) result[name] = declarations(source[name], tokens, `${path}.${name}`, stateProperties) as StateDeclarations;
+  for (const name of stateNames) if (source[name] !== undefined) result[name] = declarations(source[name], tokens, `${path}.${name}`) as StateDeclarations;
   return result;
+}
+function decorativeText(value: unknown, path: string): string {
+  if (typeof value !== "string" || [...value].length > 200 || /[\u0000-\u001f\u007f]/u.test(value)) fail(path, "invalid decorative content");
+  return value;
+}
+function parsePseudo(value: unknown, tokens: Record<string, DesignToken>, path: string): NonNullable<NodeStyle["pseudo"]> {
+  const source = record(value, path), result: NonNullable<NodeStyle["pseudo"]> = {};
+  keys(source, pseudoNames, path);
+  for (const name of pseudoNames) {
+    if (source[name] === undefined) continue;
+    const at = `${path}.${name}`, layer = record(source[name], at);
+    keys(layer, ["content", "base", "responsive", "states"], at);
+    const parsed: PseudoLayer = { content: decorativeText(layer.content, `${at}.content`) };
+    if (layer.base !== undefined) parsed.base = declarations(layer.base, tokens, `${at}.base`);
+    if (layer.responsive !== undefined) parsed.responsive = responsive(layer.responsive, tokens, at);
+    if (layer.states !== undefined) parsed.states = parseStates(layer.states, tokens, `${at}.states`);
+    const sets = [parsed.base, ...(parsed.responsive ?? []).map((entry) => entry.declarations), ...Object.values(parsed.states ?? {})];
+    if (sets.some((values) => values?.transform !== undefined) && sets.some((values) => values?.skew !== undefined)) fail(at, "transform and skew cannot be combined on one pseudo layer");
+    if (sets.some((values) => values?.clipPath !== undefined) && sets.some((values) => values?.clipShape !== undefined)) fail(at, "clipPath and clipShape cannot be combined on one pseudo layer");
+    result[name] = parsed;
+  }
+  return result;
+}
+function parseWhen(value: unknown, tokens: Record<string, DesignToken>, path: string): NonNullable<NodeStyle["when"]> {
+  if (!Array.isArray(value) || value.length > MAX_WHEN_RULES) fail(path, "invalid conditional styles");
+  return value.map((raw, index) => {
+    const at = `${path}[${index}]`, source = record(raw, at);
+    keys(source, ["node", "state", "attr", "pseudo", "declarations"], at);
+    const node = identifier(source.node, `${at}.node`);
+    if ((source.state === undefined) === (source.attr === undefined)) fail(at, "state and attr are mutually exclusive");
+    const condition = source.state !== undefined
+      ? (!(stateNames as readonly unknown[]).includes(source.state) ? fail(`${at}.state`, "unsupported state") : { state: source.state as StateName })
+      : (() => {
+        const attr = record(source.attr, `${at}.attr`);
+        keys(attr, ["name", "equals"], `${at}.attr`);
+        if (typeof attr.name !== "string" || !/^data-[a-z][a-z0-9-]{0,79}$/u.test(attr.name)) fail(`${at}.attr.name`, "invalid data attribute");
+        const equals = attr.equals === undefined ? {} : { equals: decorativeText(attr.equals, `${at}.attr.equals`) };
+        return { attr: { name: attr.name as `data-${string}`, ...equals } };
+      })();
+    if (source.pseudo !== undefined && !(pseudoNames as readonly unknown[]).includes(source.pseudo)) fail(`${at}.pseudo`, "unsupported pseudo layer");
+    return { node, ...condition, ...(source.pseudo === undefined ? {} : { pseudo: source.pseudo as typeof pseudoNames[number] }), declarations: declarations(source.declarations, tokens, `${at}.declarations`) };
+  });
 }
 function milliseconds(value: unknown, min: number, max: number, path: string): number {
   if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) fail(path, `expected an integer from ${min} to ${max}`);
@@ -497,7 +541,7 @@ function parseHidden(value: unknown, path: string): HiddenRange[] {
 export function parseStyle(value: unknown, tokens: Record<string, DesignToken>, path: string, textStyles: Readonly<Record<string, TextStyle>> = {}, extras = true,
   allowed?: readonly string[]): NodeStyle {
   const source = record(value, path), result: NodeStyle = {};
-  keys(source, extras ? ["textStyle", "base", "responsive", "states", "appear", "hidden", "richText"] : ["base", "responsive"], path);
+  keys(source, extras ? ["textStyle", "base", "responsive", "states", "pseudo", "when", "appear", "hidden", "richText"] : ["base", "responsive"], path);
   if (source.textStyle !== undefined) {
     if (typeof source.textStyle !== "string" || !Object.hasOwn(textStyles, source.textStyle)) fail(`${path}.textStyle`, "unknown text style");
     result.textStyle = source.textStyle;
@@ -505,6 +549,10 @@ export function parseStyle(value: unknown, tokens: Record<string, DesignToken>, 
   if (source.base !== undefined) result.base = declarations(source.base, tokens, `${path}.base`, allowed);
   if (source.responsive !== undefined) result.responsive = responsive(source.responsive, tokens, path, allowed);
   if (source.states !== undefined) result.states = parseStates(source.states, tokens, `${path}.states`);
+  if (source.pseudo !== undefined) result.pseudo = parsePseudo(source.pseudo, tokens, `${path}.pseudo`);
+  if (result.pseudo?.before && [result.base, ...(result.responsive ?? []).map((entry) => entry.declarations)].some((values) => values?.backgroundFilter !== undefined))
+    fail(`${path}.pseudo.before`, "before is reserved for the background filter");
+  if (source.when !== undefined) result.when = parseWhen(source.when, tokens, `${path}.when`);
   if (source.appear !== undefined) result.appear = parseAppear(source.appear, `${path}.appear`);
   if (source.hidden !== undefined) result.hidden = parseHidden(source.hidden, `${path}.hidden`);
   const nodeDeclarations = [result.base, ...(result.responsive ?? []).map((entry) => entry.declarations), ...Object.values(result.states ?? {})];

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { assertPersistableStyles, DocumentValidationError, generatePageCss, pageScopeKey, parseComponentLibrary, parsePageDocument, resolvePageDocument } from "@niho/web/core";
 import { renderPageToHtml } from "@niho/web/server";
-import { canvasCss } from "../dist/css.js";
+import { canvasCss, cssForDocument } from "../dist/css.js";
 import { carouselPreset, togglePreset } from "../dist/interaction-presets.js";
 
 const fixture = JSON.parse(readFileSync(new URL("../examples/page.json", import.meta.url), "utf8"));
@@ -34,11 +34,12 @@ test("state styles accept standard properties and reject invalid states and valu
   const input = doc(); input.tokens.accent = { type: "color", value: "#c0392b" };
   input.body[0].children[2].style = { states: { hover: { color: { token: "accent" }, translate: "0 -2px", textDecorationLine: "underline" }, focus: { backgroundColor: "#fff8e6", borderColor: "#195640" }, active: { opacity: 0.8, scale: 0.98, rotate: 2, skew: "2deg 3deg" } } };
   assert.deepEqual(parsePageDocument(input).body[0].children[2].style, input.body[0].children[2].style);
-  for (const states of [{ hover: { width: 10 } }, { hover: { display: "none" } }, { hover: { fontSize: 20 } }, { hover: { transitionDuration: 200 } }]) {
+  for (const states of [{ hover: { width: 10 } }, { hover: { display: "none" } }, { hover: { fontSize: 20 } }, { hover: { transitionDuration: 200 } },
+    { hover: { backgroundImage: { asset: { provider: "uploads", id: "x" } } } }]) {
     assert.doesNotThrow(() => assertPersistableStyles(parsePageDocument(withStyle({ states }))));
   }
   for (const states of [{ visited: { color: "red" } }, { hover: { color: { token: "space" } } },
-    { hover: { backgroundImage: { asset: { provider: "uploads", id: "x" } } } }, { hover: { color: "red;}" } }, { hover: [] }, []]) reject(withStyle({ states }));
+    { hover: { color: "red;}" } }, { hover: [] }, []]) reject(withStyle({ states }));
 });
 
 test("appear and hidden ranges validate effects, timing and ordered non-overlapping widths", () => {
@@ -173,4 +174,21 @@ test("block slots reject state, appear, hidden and text style keys while instanc
   const resolved = resolvePageDocument(parsePageDocument(page, {}, { components }), components).document.body.at(-1);
   assert.deepEqual(resolved.style, { states: { hover: { color: "#195640", backgroundColor: "#eef3ef" }, focus: { color: "#000" } }, appear: { effect: "fade", trigger: "view", duration: 500, delay: 0 }, hidden: [{ minWidth: 1280 }] });
   const wider = structuredClone(page); wider.body.at(-1).style.states.hover.width = 10; assert.doesNotThrow(() => parsePageDocument(wider, {}, { components }));
+});
+
+test("keyframes also apply to pseudo layers and conditional styles", () => {
+  const input = doc(), hero = input.body[0];
+  input.keyframes = { pulse: { frames: [{ at: [0], declarations: { opacity: 0 } }, { at: [100], declarations: { opacity: 1 } }] } };
+  hero.style = { pseudo: { before: { content: "", base: { animationName: "pulse", animationTimeline: "view()" } } },
+    when: [{ node: hero.id, attr: { name: "data-active" }, pseudo: "before", declarations: { animationDuration: "1s" } }] };
+  const parsed = parsePageDocument(input), css = generatePageCss(input);
+  assert.match(css, /@supports \(animation-timeline: view\(\)\)/u);
+  assert.match(css, /::before\{animation-name:nw-/u);
+  assert.match(css, /\[data-active\]::before\{animation-duration:1s;/u);
+  assert.match(css, /@keyframes nw-/u);
+  assert.doesNotMatch(cssForDocument(parsed, {}, { motion: "paused" }), /animation-name:|@keyframes nw-/u);
+  const invalid = structuredClone(input); invalid.body[0].style.when[0].declarations.animationName = "missing";
+  reject(invalid);
+  const invalidPseudo = structuredClone(input); invalidPseudo.body[0].style.pseudo.before.base.animationName = "missing";
+  reject(invalidPseudo);
 });

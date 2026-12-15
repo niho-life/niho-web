@@ -41,7 +41,7 @@ import { managedSiteImport, managedSiteImportAsset } from "./managed-site-import
 import { SERVICE_CLIENT_ID } from "../src/studio-cli-auth.js";
 import {
   createManagedProject, managedDashboardOverview, managedEditorOperation, managedPageEditingApi, managedPageUrl,
-  managedProjectRegistrations, managedRegistration, privateLivePreviewHtml, publicSitesOrigin,
+  managedProjectRegistrations, managedRegistration, privateLivePreviewContentSecurityPolicy, privateLivePreviewHtml, publicSitesOrigin,
   readJson as readManagedEditorJson, renderManagedLivePreviewPage,
   type ManagedActor
 } from "./managed-sites.js";
@@ -50,6 +50,7 @@ import { NIHO_ORIGIN, parseManagedPublicPolicy, type ManagedPublicPolicy } from 
 import { managedFormTestNotification } from "./managed-forms.js";
 import { publicationPreviewManifestRequest } from "./public-sites-worker.js";
 import { managedAssetsOperation } from "./managed-assets.js";
+import { managedSiteScriptOperation } from "./managed-site-scripts.js";
 import { CmsStore, type CmsActor, type CmsBucket, type CmsCapability, type CmsPublicAssetResolver } from "./managed-cms-store.js";
 import type { AfterPublish } from "./managed-publication-commit.js";
 import { rebuildManagedFontSubsets } from "./managed-font-subset-build.js";
@@ -3042,7 +3043,7 @@ async function managedCliPublicSettings(
 ): Promise<Response> {
   type SettingsPart = "domain" | "origins";
   type Domain = { domain: string | null; pathPrefix: string; noindex: boolean; version: string };
-  type Origins = { settings: { frameOrigins: string[]; resourceOrigins: string[]; forms?: { notifyEmails: string[] } }; version: string };
+  type Origins = { settings: { frameOrigins: string[]; resourceOrigins: string[]; scriptOrigins: string[]; connectOrigins: string[]; forms?: { notifyEmails: string[] } }; version: string };
   let domainEdit: Record<string, unknown> | undefined;
   let originsEdit: Record<string, unknown> | undefined;
   // フォームの通知先（#731）。版は origins と同じ公開設定の版。
@@ -3065,8 +3066,12 @@ async function managedCliPublicSettings(
       }
       if (origins !== undefined) {
         if (!isRecord(origins) || !isEditingApiVersion(origins.version)
-          || !Array.isArray(origins.frameOrigins) || !Array.isArray(origins.resourceOrigins)) throw new InvalidInputError("invalid origins snapshot");
-        exactKeys(origins, ["frameOrigins", "resourceOrigins", "version"]);
+          || !Array.isArray(origins.frameOrigins) || !Array.isArray(origins.resourceOrigins)
+          || origins.scriptOrigins !== undefined && !Array.isArray(origins.scriptOrigins)
+          || origins.connectOrigins !== undefined && !Array.isArray(origins.connectOrigins)) throw new InvalidInputError("invalid origins snapshot");
+        exactKeys(origins, origins.scriptOrigins === undefined && origins.connectOrigins === undefined
+          ? ["frameOrigins", "resourceOrigins", "version"]
+          : ["frameOrigins", "resourceOrigins", "scriptOrigins", "connectOrigins", "version"]);
         originsEdit = origins;
       }
     } catch (error) {
@@ -3100,12 +3105,16 @@ async function managedCliPublicSettings(
     domainSaved = true;
   }
   const originsChanged = !!originsEdit && (JSON.stringify(originsEdit.frameOrigins) !== JSON.stringify(origins.settings.frameOrigins)
-    || JSON.stringify(originsEdit.resourceOrigins) !== JSON.stringify(origins.settings.resourceOrigins));
+    || JSON.stringify(originsEdit.resourceOrigins) !== JSON.stringify(origins.settings.resourceOrigins)
+    || originsEdit.scriptOrigins !== undefined && JSON.stringify(originsEdit.scriptOrigins) !== JSON.stringify(origins.settings.scriptOrigins)
+    || originsEdit.connectOrigins !== undefined && JSON.stringify(originsEdit.connectOrigins) !== JSON.stringify(origins.settings.connectOrigins));
   const formsChanged = !!formsEdit && JSON.stringify(formsEdit.notifyEmails) !== JSON.stringify(origins.settings.forms?.notifyEmails ?? []);
   if (originsChanged || formsChanged) {
     try {
       const response = await run("origins", { settings: {
         frameOrigins: originsEdit?.frameOrigins ?? origins.settings.frameOrigins, resourceOrigins: originsEdit?.resourceOrigins ?? origins.settings.resourceOrigins,
+        scriptOrigins: originsEdit?.scriptOrigins ?? origins.settings.scriptOrigins,
+        connectOrigins: originsEdit?.connectOrigins ?? origins.settings.connectOrigins,
         ...(formsEdit ? { forms: { notifyEmails: formsEdit.notifyEmails } } : {})
       }, expectedVersion: originsEdit?.version ?? formsEdit!.version });
       if (!response.ok) {
@@ -3121,7 +3130,8 @@ async function managedCliPublicSettings(
   }
   return json({
     domain: { hostname: domain.domain, pathPrefix: domain.pathPrefix, noindex: domain.noindex, version: domain.version },
-    origins: { frameOrigins: origins.settings.frameOrigins, resourceOrigins: origins.settings.resourceOrigins, version: origins.version },
+    origins: { frameOrigins: origins.settings.frameOrigins, resourceOrigins: origins.settings.resourceOrigins,
+      scriptOrigins: origins.settings.scriptOrigins, connectOrigins: origins.settings.connectOrigins, version: origins.version },
     forms: { notifyEmails: origins.settings.forms?.notifyEmails ?? [], version: origins.version }
   });
 }
@@ -3155,7 +3165,7 @@ async function managedFormsTest(request: Request, env: Env, actor: ManagedActor,
 }
 
 async function studioEditingApi(request: Request, env: Env, url: URL, timing: StudioRequestTiming, afterPublish?: AfterPublish): Promise<Response> {
-  const match = /^\/api\/edit\/(v1|v2)\/sites\/([A-Za-z][A-Za-z0-9_-]{0,79})\/(capabilities|operations\/((?:cms|pages)\.[^?]+|site\.(?:seo|redirects|public)\.(?:read|save)|site\.forms\.test|site\.styles\.(?:read|edit|publish)|site\.live-preview\.(?:read|issue|disable)|site\.publication-(?:changes|history|rollback|preview)|site\.publish|site\.migration-import(?:\/[a-f0-9]{64})?|assets\.(?:resolve|list|upload)|assets\.update\/studio-upload\/img_[a-z0-9]{24}))$/u.exec(url.pathname);
+  const match = /^\/api\/edit\/(v1|v2)\/sites\/([A-Za-z][A-Za-z0-9_-]{0,79})\/(capabilities|operations\/((?:cms|pages)\.[^?]+|site\.(?:seo|redirects|public)\.(?:read|save)|site\.forms\.test|site\.scripts\.(?:upload|read\/[a-f0-9]{64})|site\.styles\.(?:read|edit|publish)|site\.live-preview\.(?:read|issue|disable)|site\.publication-(?:changes|history|rollback|preview)|site\.publish|site\.migration-import(?:\/[a-f0-9]{64})?|assets\.(?:resolve|list|upload)|assets\.update\/studio-upload\/img_[a-z0-9]{24}))$/u.exec(url.pathname);
   if (!match) return json({ error: "not_found" }, 404);
   let identity: AccessIdentity | ServiceIdentity;
   const accessToken = request.headers.get("cf-access-token");
@@ -3215,8 +3225,24 @@ async function studioEditingApi(request: Request, env: Env, url: URL, timing: St
     }
   }
   const settings = /^site\.(seo|redirects|public)\.(read|save)$/u.exec(operation ?? "");
+  const siteScript = /^site\.scripts\.(upload|read\/([a-f0-9]{64}))$/u.exec(operation ?? "");
   const embed = /^pages\.embed-register\/([A-Za-z][A-Za-z0-9_-]{0,79})$/u.exec(operation ?? "");
   const formsTest = operation === "site.forms.test";
+  if (version === "v2" && siteScript) {
+    if (!env.CMS_OBJECTS || request.method !== (siteScript[1] === "upload" ? "POST" : "GET")) return json({ error: "invalid_request" }, 400);
+    const capability = siteScript[1] === "upload" ? "site.settings.write" : "site.settings.read";
+    let subject = actor.id;
+    if (identity.kind === "service") {
+      const grant = await env.DB.prepare(`SELECT g.delegated_by_subject ${ACTIVE_CLI_GRANTS} AND g.capability = ?4 LIMIT 1`)
+        .bind(identity.clientId, registration.project_id, siteId, capability).first<{ delegated_by_subject: string }>();
+      if (!grant) return json({ error: "forbidden" }, 403);
+      subject = grant.delegated_by_subject;
+    }
+    const managedActor: ManagedActor = { subject, email: bridgeIdentity.email,
+      ...(identity.kind === "service" ? { cliClientId: identity.clientId } : {}), cli: actor.cli };
+    return managedSiteScriptOperation(request, cmsStore(env, bridgeIdentity, afterPublish), managedActor,
+      registration.project_id, siteId!, siteScript[2]);
+  }
   if (version === "v2" && (settings || embed || formsTest)) {
     const method = embed || formsTest ? "POST" : settings?.[2] === "save" ? "PUT" : "GET";
     if (request.method !== method || url.search) return json({ error: "invalid_request" }, 400);
@@ -3334,8 +3360,11 @@ async function handle(request: Request, env: Env, timing: StudioRequestTiming, a
         { siteId: record.siteId, slug: record.slug, manifestKey: record.manifestKey, path, prefix,
           ...(record.publicationBaseUrl ? { publicationBaseUrl: record.publicationBaseUrl } : {}) });
         if (!response.headers.get("Content-Type")?.startsWith("text/html") || !response.body) return response;
-        const html = privateLivePreviewHtml(await response.text(), undefined, { preserveFontLink: true });
-        return new Response(html, { status: response.status, headers: response.headers });
+        const html = privateLivePreviewHtml(await response.text(), undefined, { preserveFontLink: true, scriptPrefix: prefix });
+        const headers = new Headers(response.headers);
+        headers.set("Content-Security-Policy", privateLivePreviewContentSecurityPolicy(liveOrigin, prefix,
+          /<script\b[^>]*\btype=["']module["'][^>]*\bsrc=["'][^"']*\/_niho\/scripts\/[a-f0-9]{64}\.js["']/iu.test(html)));
+        return new Response(html, { status: response.status, headers });
       }
     });
     if (publicationPreview) return publicationPreview;

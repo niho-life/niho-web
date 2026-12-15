@@ -112,6 +112,22 @@ function assertStyle(style: NodeStyle | undefined, tokens: Readonly<Record<strin
     assertDeclarations(values, tokens, `${path}.states.${state}`);
     assertAnimationReference(values, keyframes, `${path}.states.${state}`);
   }
+  for (const [pseudo, layer] of Object.entries(style.pseudo ?? {})) {
+    assertDeclarations(layer.base, tokens, `${path}.pseudo.${pseudo}.base`);
+    assertAnimationReference(layer.base, keyframes, `${path}.pseudo.${pseudo}.base`);
+    for (const [index, entry] of (layer.responsive ?? []).entries()) {
+      const at = `${path}.pseudo.${pseudo}.responsive[${index}].declarations`;
+      assertDeclarations(entry.declarations, tokens, at); assertAnimationReference(entry.declarations, keyframes, at);
+    }
+    for (const [state, values] of Object.entries(layer.states ?? {})) {
+      const at = `${path}.pseudo.${pseudo}.states.${state}`;
+      assertDeclarations(values, tokens, at); assertAnimationReference(values, keyframes, at);
+    }
+  }
+  for (const [index, entry] of (style.when ?? []).entries()) {
+    const at = `${path}.when[${index}].declarations`;
+    assertDeclarations(entry.declarations, tokens, at); assertAnimationReference(entry.declarations, keyframes, at);
+  }
   for (const [part, nested] of Object.entries(style.richText ?? {})) assertStyle(nested, tokens, keyframes, `${path}.richText.${part}`);
 }
 

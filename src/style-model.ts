@@ -124,6 +124,7 @@ export function breakpointUsageCount(document: PageDocument, minWidth: number): 
   for (const { node } of walkNodes(document)) {
     if (node.type === "text") continue;
     count += (node.style?.responsive ?? []).filter((entry) => entry.minWidth === minWidth).length;
+    for (const layer of Object.values(node.style?.pseudo ?? {})) count += (layer.responsive ?? []).filter((entry) => entry.minWidth === minWidth).length;
     count += (node.style?.hidden ?? []).filter((entry) => entry.minWidth === minWidth || entry.maxWidth === minWidth - 1).length;
     if (node.type === "component") for (const style of Object.values(node.slots ?? {})) count += (style.responsive ?? []).filter((entry) => entry.minWidth === minWidth).length;
     for (const style of Object.values(node.style?.richText ?? {})) count += (style.responsive ?? []).filter((entry) => entry.minWidth === minWidth).length;
@@ -148,6 +149,7 @@ export function normalizeBreakpoints(input: readonly EditorBreakpoint[] | undefi
 export function editorTiers(document: PageDocument, breakpoints: readonly EditorBreakpoint[] = defaultBreakpoints): EditorTier[] {
   const widths = new Set(breakpoints.map((entry) => entry.minWidth));
   for (const { node } of walkNodes(document)) if (node.type !== "text") for (const entry of node.style?.responsive ?? []) widths.add(entry.minWidth);
+  for (const { node } of walkNodes(document)) if (node.type !== "text") for (const layer of Object.values(node.style?.pseudo ?? {})) for (const entry of layer.responsive ?? []) widths.add(entry.minWidth);
   // 業務ブロックの表示領域で使う幅も段として選べるようにする。
   for (const { node } of walkNodes(document)) if (node.type === "component") for (const style of Object.values(node.slots ?? {})) for (const entry of style.responsive ?? []) widths.add(entry.minWidth);
   // 本文の要素の見た目（style.richText）だけが使う幅も、確かめて直せるように段にする。
@@ -192,6 +194,12 @@ export function tokenUsage(document: PageDocument, name: string): {
     for (const property of uses(node.style?.base)) nodes.push({ nodeId: node.id, path, property: property as StyleProperty, breakpoint: "base" });
     for (const entry of node.style?.responsive ?? []) for (const property of uses(entry.declarations)) nodes.push({ nodeId: node.id, path, property: property as StyleProperty, breakpoint: entry.minWidth });
     for (const [state, values] of Object.entries(node.style?.states ?? {})) for (const property of uses(values)) nodes.push({ nodeId: node.id, path, property: property as StyleProperty, breakpoint: "base", state: state as StateName });
+    for (const layer of Object.values(node.style?.pseudo ?? {})) {
+      for (const property of uses(layer.base)) nodes.push({ nodeId: node.id, path, property: property as StyleProperty, breakpoint: "base" });
+      for (const entry of layer.responsive ?? []) for (const property of uses(entry.declarations)) nodes.push({ nodeId: node.id, path, property: property as StyleProperty, breakpoint: entry.minWidth });
+      for (const [state, values] of Object.entries(layer.states ?? {})) for (const property of uses(values)) nodes.push({ nodeId: node.id, path, property: property as StyleProperty, breakpoint: "base", state: state as StateName });
+    }
+    for (const conditional of node.style?.when ?? []) for (const property of uses(conditional.declarations)) nodes.push({ nodeId: node.id, path, property: property as StyleProperty, breakpoint: "base" });
     if (node.type === "component") for (const [slot, style] of Object.entries(node.slots ?? {})) {
       for (const property of uses(style.base)) nodes.push({ nodeId: node.id, path, property: property as StyleProperty, breakpoint: "base", slot });
       for (const entry of style.responsive ?? []) for (const property of uses(entry.declarations)) nodes.push({ nodeId: node.id, path, property: property as StyleProperty, breakpoint: entry.minWidth, slot });

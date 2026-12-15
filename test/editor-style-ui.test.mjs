@@ -91,6 +91,25 @@ async function setup(options = {}) {
   return { calls, stored: () => stored, cleanup: async () => { await act(async () => root.unmount()); container.remove(); } };
 }
 
+test("飾りレイヤーを同じ外観・位置パネルで編集しても when を保って保存する", async () => {
+  const source = structuredClone(fixture), link = source.body[0].children[2];
+  link.style = { ...link.style, pseudo: { before: { content: "", base: { position: "absolute", left: 0, backgroundColor: "#112233" } } },
+    when: [{ node: "heading", state: "hover", pseudo: "before", declarations: { left: 8, backgroundColor: "#334455" } }] };
+  const app = await setup({ document: source });
+  try {
+    await canvasClick('[data-nw-node="link"]'); await editorTab("ボックス");
+    const pseudo = [...right().querySelectorAll("button")].find((entry) => entry.textContent.includes("飾り（前）"));
+    await click(pseudo);
+    assert.ok(input("背景色", right())); assert.ok(input("左から", right()));
+    await change(input("背景色", right()), "#abcdef"); await change(input("左から", right()), "12");
+    await click(button("下書き保存"));
+    const saved = app.calls.saves[0].document.body[0].children[2].style;
+    assert.equal(saved.pseudo.before.base.backgroundColor, "#abcdef");
+    assert.equal(saved.pseudo.before.base.left, 12);
+    assert.deepEqual(saved.when, source.body[0].children[2].style.when);
+  } finally { await app.cleanup(); }
+});
+
 test("不透明度の保存値、継承値とスライダーを同じパーセントで表示する", async () => {
   const source = structuredClone(fixture);
   source.body[0].style = {

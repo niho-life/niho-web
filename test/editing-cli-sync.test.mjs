@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -32,7 +33,8 @@ function installFakeStudio(statePath, logPath, site) {
     const match = new RegExp(`^/api/edit/(?:v1|v2)/sites/${site}/(capabilities|operations/(.+))$`, "u").exec(u.pathname);
     if (!match) throw new Error(`unexpected URL ${u.pathname}`);
     const operation = match[2] ?? "capabilities", method = init.method;
-    const body = init.body ? JSON.parse(init.body) : undefined;
+    const rawScript = operation.startsWith("site.scripts.") ? String(init.body ?? "") : undefined;
+    const body = init.body && rawScript === undefined ? JSON.parse(init.body) : rawScript;
     appendFileSync(logPath, `${JSON.stringify({ method, operation, query: u.search, body })}\n`);
     const done = (response) => { writeFileSync(statePath, JSON.stringify(state)); return response; };
     const next = (prefix) => `${prefix}${++state.counter}`;
@@ -103,7 +105,8 @@ function installFakeStudio(statePath, logPath, site) {
         pathPrefix: body.domain.pathPrefix ?? (body.domain.hostname === state.domain.hostname ? state.domain.pathPrefix ?? "" : ""),
         noindex: body.domain.noindex }; state.domainVersion = next("domain-v"); }
       if (body.origins) {
-        state.origins = { frameOrigins: body.origins.frameOrigins, resourceOrigins: body.origins.resourceOrigins };
+        state.origins = { ...state.origins, ...body.origins };
+        delete state.origins.version;
         state.policyVersion = next("policy-v");
       }
       return done(json(publicSettings()));
@@ -115,6 +118,7 @@ function installFakeStudio(statePath, logPath, site) {
       if (body.expectedVersion !== state.styles.version) return done(json({ error: "version_conflict" }, 409));
       const styles = structuredClone(state.styles.styles);
       styles.tokens = { ...(styles.tokens ?? {}) };
+      let scripts = state.styles.styles.scripts;
       let componentLibrary = state.styles.componentLibrary;
       for (const edit of body.edits) {
         if (edit.type === "delete" && state.usedTokens.includes(edit.name)) return done(json({ status: "referenced", usages: [{ kind: "page", id: "home", locale: "ja-JP" }] }));
@@ -125,10 +129,22 @@ function installFakeStudio(statePath, logPath, site) {
           styles.keyframes ??= {};
           styles.keyframes[edit.to] = styles.keyframes[edit.from];
           delete styles.keyframes[edit.from];
-        } else styles.tokens[edit.name] = edit.value;
+        } else if (edit.type === "scripts") scripts = edit.value;
+        else styles.tokens[edit.name] = edit.value;
       }
-      state.styles = { version: next("styles-v"), styles, ...(componentLibrary ? { componentLibrary } : {}) };
+      state.styles = { version: next("styles-v"), styles: { ...styles, ...(scripts?.length ? { scripts } : {}) }, ...(componentLibrary ? { componentLibrary } : {}) };
       return done(json({ status: "saved", ...state.styles }));
+    }
+    if (name === "site.scripts.read") {
+      const source = state.scripts?.[first];
+      return done(source === undefined ? json({ error: "not_found" }, 404)
+        : new Response(source, { headers: { "Content-Type": "text/javascript; charset=utf-8" } }));
+    }
+    if (name === "site.scripts.upload") {
+      const bytes = new TextEncoder().encode(body);
+      const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (value) => value.toString(16).padStart(2, "0")).join("");
+      (state.scripts ??= {})[digest] = body;
+      return done(json({ sha256: digest, bytes: bytes.byteLength }));
     }
     if (name === "site.breakpoints.read") return done(json({ settings: { base: { name: "PC", previewWidth: 1360 }, breakpoints: [] }, version: "breakpoints-1" }));
     throw new Error(`unexpected operation ${operation}`);
@@ -434,6 +450,21 @@ test("push saves seo first and gives the shared version to the origins that foll
   assert.deepEqual(conflict.result.conflicts.map(({ path }) => path), ["site/seo.json"]);
 });
 
+test("script and connect origins round-trip through public settings", async (t) => {
+  const ws = await workspace(t);
+  ws.changeServer((server) => { server.origins.scriptOrigins = []; server.origins.connectOrigins = []; });
+  const pull = await ws.run(["pull", ws.site]);
+  assert.equal(pull.exitCode, 0, pull.stdout);
+  const settings = await ws.readJson("site/public.json");
+  settings.origins.scriptOrigins = ["https://scripts.example.test"];
+  settings.origins.connectOrigins = ["https://api.example.test"];
+  await ws.writeJson("site/public.json", settings);
+  const push = await ws.run(["push", ws.site]);
+  assert.equal(push.exitCode, 0, push.stdout);
+  assert.deepEqual(ws.server().origins, settings.origins);
+  assert.equal((await ws.run(["check", ws.site])).result?.error, undefined);
+});
+
 test("form notify emails from a Studio that returns them pull, check and push like the other public parts", async (t) => {
   const ws = await workspace(t);
   ws.changeServer((server) => { server.forms = { notifyEmails: [] }; });
@@ -558,6 +589,44 @@ test("pull and push round-trip the component library with existing site styles",
   assert.deepEqual((await ws.readJson(path)).componentLibrary, library);
   await ws.run(["pull", ws.site]);
   assert.deepEqual((await ws.readJson(path)).componentLibrary, library);
+});
+
+test("pull and push synchronize JavaScript before the versioned styles save and reject symlinks", async (t) => {
+  const ws = await workspace(t);
+  const original = "\uFEFFdocument.body.dataset.ready = 'yes';\n";
+  const originalSha = createHash("sha256").update(original).digest("hex");
+  ws.changeServer((server) => {
+    server.scripts = { [originalSha]: original };
+    server.styles.styles.scripts = [{ name: "enhance", sha256: originalSha, bytes: Buffer.byteLength(original), pages: ["home"] }];
+  });
+  const pull = await ws.run(["pull", ws.site]);
+  assert.equal(pull.exitCode, 0, pull.stdout + pull.stderr);
+  const scriptPath = "site/scripts/enhance.js";
+  assert.equal(await readFile(ws.path(scriptPath), "utf8"), original);
+  assert.equal((await ws.state()).files[scriptPath].sha256, originalSha);
+
+  const changed = "document.body.dataset.ready = 'changed';\n";
+  const changedSha = createHash("sha256").update(changed).digest("hex");
+  await writeFile(ws.path(scriptPath), changed);
+  ws.clearRequests();
+  const push = await ws.run(["push", ws.site]);
+  assert.equal(push.exitCode, 0, push.stdout + push.stderr);
+  assert.deepEqual(push.result.saved, ["site/styles.json", scriptPath]);
+  const requests = ws.requests(), upload = requests.findIndex(({ operation }) => operation === "site.scripts.upload");
+  const styles = requests.findIndex(({ operation }) => operation === "site.styles.edit");
+  assert.ok(upload >= 0 && upload < styles, "the immutable source is registered before styles points at it");
+  assert.equal(requests[upload].body, changed);
+  assert.equal(ws.server().styles.styles.scripts[0].sha256, changedSha);
+  assert.equal((await ws.readJson("site/styles.json")).scripts[0].sha256, changedSha);
+  assert.equal((await ws.state()).files[scriptPath].sha256, changedSha);
+
+  const outside = join(ws.root, "outside.js");
+  await writeFile(outside, "throw new Error('outside');\n");
+  await rm(ws.path(scriptPath));
+  await symlink(outside, ws.path(scriptPath));
+  const refused = await ws.run(["push", ws.site]);
+  assert.equal(refused.exitCode, 1);
+  assert.equal(refused.result.error, "sync_path_symlink");
 });
 
 test("check validates locally, warns about large pages, and renders reference HTML", async (t) => {

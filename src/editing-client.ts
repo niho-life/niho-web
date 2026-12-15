@@ -187,9 +187,9 @@ export function createEditingApiSiteSettingsFacade(
     async readSiteSettings(requestSiteId, signal) {
       if (requestSiteId !== siteId) throw new TypeError("site mismatch");
       const snapshot = await client.readSiteStyles(signal);
-      // 共通の枠（frame）と Web フォント（fonts）は GUI のサイト設定の対象外。ここで外し、編集の差分にも出さない。
-      const { frame: _draftFrame, fonts: _draftFonts, ...draftStyles } = snapshot.draft.styles;
-      const { frame: _publishedFrame, fonts: _publishedFonts, ...publishedStyles } = snapshot.published.styles;
+      // 共通の枠・Web フォント・実行 script metadata はデザイン設定の対象外。ここで外し、編集の差分にも出さない。
+      const { frame: _draftFrame, fonts: _draftFonts, scripts: _draftScripts, ...draftStyles } = snapshot.draft.styles;
+      const { frame: _publishedFrame, fonts: _publishedFonts, scripts: _publishedScripts, ...publishedStyles } = snapshot.published.styles;
       return { version: snapshot.draft.version, settings: parseSiteSettings({ ...stableMetadata, ...draftStyles }),
         publishedVersion: snapshot.published.version, publishedStyles: structuredClone(publishedStyles) };
     },

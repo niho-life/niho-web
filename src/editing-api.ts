@@ -163,7 +163,7 @@ export type EditingSitePublishResult =
   | { readonly status: "conflict" };
 export type EditingAuthorizationScope = { readonly siteId: string; readonly pageId?: string; readonly locale?: string; readonly collectionId?: string; readonly itemId?: string; readonly assetProvider?: string; readonly assetId?: string;
   readonly localizationItemKey?: string; readonly localizationUnitId?: string; readonly localizationJobId?: string; readonly localizationPreviewId?: string;
-  readonly sitePublicationHistory?: true; readonly livePreviewWrite?: true };
+  readonly sitePublicationHistory?: true; readonly livePreviewWrite?: true; readonly siteScriptsWrite?: true };
 export type EditingPageSnapshot = PageOperationVersions & {
   readonly document: PageDocument;
   readonly cmsBindings?: CmsPageBindingsDocument | null;
@@ -321,7 +321,7 @@ const inspectInputSchema: JsonSchema = Object.freeze({ oneOf: Object.freeze([
   Object.freeze({ type: "object", required: Object.freeze(["siteId", "pageId", "locale", "view"]), additionalProperties: false, properties: Object.freeze({
     siteId: Object.freeze({ type: "string" }), pageId: Object.freeze({ type: "string" }), locale: Object.freeze({ type: "string" }),
     view: Object.freeze({ const: "find" }), text: Object.freeze({ type: "string", minLength: 1, maxLength: 200 }), name: Object.freeze({ type: "string", minLength: 1, maxLength: 120 }),
-    tag: Object.freeze({ type: "string", enum: Object.freeze(["div", "section", "article", "header", "footer", "main", "nav", "aside", "h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "a", "img", "picture", "source", "video", "ul", "ol", "li", "dl", "dt", "dd", "strong", "em", "b", "i", "small", "blockquote", "figure", "figcaption", "br", "hr", "time", "details", "summary", "form", "label", "input", "textarea", "select", "option", "button", "fieldset", "legend"]) }),
+    tag: Object.freeze({ type: "string", enum: Object.freeze(["div", "section", "article", "header", "footer", "main", "nav", "aside", "h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "a", "img", "picture", "source", "video", "ul", "ol", "li", "dl", "dt", "dd", "strong", "em", "b", "i", "small", "blockquote", "figure", "figcaption", "br", "hr", "time", "details", "summary", "form", "label", "input", "textarea", "select", "option", "button", "fieldset", "legend", "table", "caption", "colgroup", "col", "thead", "tbody", "tfoot", "tr", "th", "td", "svg", "g", "path", "circle", "ellipse", "line", "polyline", "polygon", "rect"]) }),
     style: Object.freeze({ type: "string", pattern: "^[A-Za-z][A-Za-z0-9]*=.{1,200}$", maxLength: 240 }), usesToken: Object.freeze({ type: "string", maxLength: 80 }),
     block: Object.freeze({ type: "string", maxLength: 80 }), node: Object.freeze({ type: "string", maxLength: 80 }),
     limit: Object.freeze({ type: "integer", minimum: 1, maximum: PAGE_INSPECT_LIMITS.maxItems }), cursor: Object.freeze({ type: "string", maxLength: PAGE_INSPECT_LIMITS.maxCursorLength })
@@ -1847,6 +1847,11 @@ export function createPageEditingApi(adapter: PageEditingHostAdapter, options: P
       if (operation.id === "site.styles.edit") {
         let input;
         try { input = parseEditingSiteStylesEditRequest(body); } catch { return fail("invalid_request", 400); }
+        if (input.edits.some((edit) => edit.type === "scripts")) {
+          try {
+            if (await adapter.authorize(actor, "site.settings.write", { siteId, siteScriptsWrite: true }) !== true) return fail("forbidden", 403);
+          } catch { return fail("host_failure", 503); }
+        }
         let result;
         try { result = await adapter.siteStyles!.edit(actor, siteId, input); }
         catch (error) { return siteStylesEditFailure(error); }

@@ -44,8 +44,8 @@ export type StyleInspectorProps = {
   setStyleState?: (state: StyleState) => void;
   /** workspaceが状態選択を外側に置く場合は、変形欄の重複した状態選択を隠す。 */
   stateControl?: "local" | "external";
-  /** slot: 業務ブロックの表示領域。base / responsive だけを持つため、テキストスタイル・状態・演出・幅別の非表示・背景画像を出さない。 */
-  scope?: "node" | "slot";
+  /** slot は base / responsive だけ、pseudo は通常の宣言と状態だけを編集する。 */
+  scope?: "node" | "slot" | "pseudo";
   /** このほかに出さない見た目（本文の要素の背景画像フィルターなど）。 */
   omit?: readonly StyleProperty[];
   /** InspectorのStudio準拠タブ。省略すると既存の一括表示として扱う。 */
@@ -110,8 +110,9 @@ export function StyleInspector(props: StyleInspectorProps) {
   const uid = useId();
   const [overridesOnly, setOverridesOnly] = useState(false);
   const targets = props.targets?.length ? props.targets : [{ node, path }];
-  const allowed = node.type === "component" ? blocks[node.block]?.styleProperties : undefined, slot = props.scope === "slot";
+  const allowed = node.type === "component" ? blocks[node.block]?.styleProperties : undefined, slot = props.scope === "slot", pseudo = props.scope === "pseudo";
   const can = (property: StyleProperty | "textStyle" | "states" | "appear" | "hidden") => !(slot && ["textStyle", "states", "appear", "hidden"].includes(property))
+    && !(pseudo && ["textStyle", "appear", "hidden"].includes(property))
     && !(props.omit as readonly string[] | undefined)?.includes(property)
     && !(props.commonOnly && ["states", "appear", "hidden"].includes(property))
     && targets.every((target) => { const properties = target.node.type === "component" ? blocks[target.node.block]?.styleProperties : undefined; return !properties || properties.includes(property); });

@@ -142,6 +142,8 @@ export function normalizeNodeFragment(source: readonly PageNode[], destination: 
   };
   copies.forEach(rename);
   const updateReferences = (node: PageNode): void => {
+    if (node.type === "text") return;
+    if (node.style?.when) node.style.when = node.style.when.map((entry) => nodeIds.has(entry.node) ? { ...entry, node: nodeIds.get(entry.node)! } : entry);
     if (node.type !== "element") return;
     if (node.itemList) node.itemList.fields = node.itemList.fields.map((field) => field.binding && nodeIds.has(field.binding) ? { ...field, binding: nodeIds.get(field.binding)! } : field);
     if (node.interaction?.type === "carousel") node.interaction.binding = remapCarouselBinding(node.interaction.binding, (id) => nodeIds.get(id) ?? id);
@@ -149,7 +151,7 @@ export function normalizeNodeFragment(source: readonly PageNode[], destination: 
       node.attrs.href = `#${remap.get(node.attrs.href.slice(1))}`;
     }
     if (typeof node.attrs?.htmlFor === "string" && remap.has(node.attrs.htmlFor)) node.attrs.htmlFor = remap.get(node.attrs.htmlFor)!;
-    for (const key of ["aria-labelledby", "aria-describedby"]) {
+    for (const key of ["aria-labelledby", "aria-describedby", "headers"]) {
       const value = node.attrs?.[key];
       if (node.attrs && typeof value === "string") node.attrs[key] = value.split(/\s+/u).map((id) => remap.get(id) ?? id).join(" ");
     }
