@@ -1,4 +1,5 @@
 import { ITEM_LIST_LIMITS, projectItemLists } from "./item-list.js";
+import { remapWhenTargets } from "./node-tree.js";
 import type { ElementNode, ItemList, ItemListField, ItemListImageValue, ItemListValue, PageDocument, PageNode } from "./types.js";
 
 const textTags = new Set(["div", "section", "article", "header", "footer", "main", "nav", "aside", "h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "a", "li", "dt", "dd", "strong", "em", "b", "i", "small", "blockquote", "figcaption", "time"]);
@@ -128,6 +129,35 @@ function ensureEquivalent(rows: readonly ElementNode[]): void {
   rows.slice(1).forEach((row, index) => compare(template, row, [], index + 1));
 }
 
+/** 行の when が同じ行の中を指すなら、1行目（テンプレート）の同じ位置の要素へそろえる。別の行を指す when はそろえられない。 */
+function alignWhen(rows: readonly ElementNode[]): ElementNode[] {
+  const owners = new Map<string, number>();
+  const own = (node: PageNode, row: number): void => {
+    if (node.type === "text") return;
+    owners.set(node.id, row);
+    if (node.type === "element") node.children.forEach((child) => own(child, row));
+  };
+  rows.forEach(own);
+  return rows.map((source, index) => {
+    const row = structuredClone(source), ids = new Map<string, string>();
+    const pair = (node: ElementNode, template: ElementNode): void => {
+      ids.set(node.id, template.id);
+      node.children.forEach((child, childIndex) => {
+        const other = template.children[childIndex];
+        if (child.type === "element" && other?.type === "element") pair(child, other);
+      });
+    };
+    pair(row, rows[0]!);
+    remapWhenTargets([row], (id) => {
+      const owner = owners.get(id);
+      if (owner === undefined) return id;
+      if (owner !== index) throw new Error(`${index + 1}行目の見た目の条件（when）が${owner + 1}行目の要素を指しているため、共通テンプレートにそろえられません。条件は同じ行の中か一覧の外の要素を指すようにしてください。`);
+      return ids.get(id) ?? id;
+    });
+    return row;
+  });
+}
+
 function detach(node: ElementNode): ElementNode {
   const document: PageDocument = { schemaVersion: 1, siteId: "conversion", pageId: "conversion", locale: "ja", revision: 1, title: "conversion", tokens: {}, body: [structuredClone(node)] };
   return projectItemLists(document).document.body[0] as ElementNode;
@@ -142,10 +172,10 @@ export function convertItemListNode(source: ElementNode, enabled: boolean): Elem
   if (source.itemList) throw new Error("選択した要素はすでに静的リストです。");
   const divList = source.tag === "div" && source.children.every((child) => child.type === "element" && child.tag === "li");
   if ((source.tag === "ul" || source.tag === "ol" || divList) && source.children.length) {
-    const rows = source.children.map((child) => {
+    const rows = alignWhen(source.children.map((child) => {
       if (child.type !== "element" || child.tag !== "li") throw new Error("リスト化できるのは、すべての直下要素が li の ul/ol です。");
       return child;
-    });
+    }));
     ensureEquivalent(rows);
     const converted = structuredClone(source);
     if (divList) {
@@ -165,6 +195,8 @@ export function convertItemListNode(source: ElementNode, enabled: boolean): Elem
   collect(source);
   if (ids.has(templateId) || ids.has(cardId)) throw new Error("リスト化に必要な内部IDが既存要素と重複します。要素IDを変更してから再試行してください。");
   const { id, name, ...ordinary } = structuredClone(source), card: ElementNode = { ...ordinary, id: cardId };
+  // カードの ID が変わるので、カード自身を指す when を付け替える（そのままだと外側の ul を指す）。
+  remapWhenTargets([card], (target) => target === id ? cardId : target);
   const template: ElementNode = { type: "element", id: templateId, tag: "li", style: { base: { display: "contents" } }, children: [card] };
   return { type: "element", id, ...(name ? { name } : {}), tag: "ul", style: { base: { display: "contents" } }, itemList: buildList([template]), children: [template] };
 }
