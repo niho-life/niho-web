@@ -13,7 +13,7 @@ export { COMPONENT_LIMITS, type ResolvedOrigin } from "./component-expand.js";
 
 const kinds: readonly string[] = ["header", "footer", "navigation", "section", "part"];
 const fields: readonly string[] = ["text", "href", "src", "alt"];
-const textless = new Set(["img", "source", "video", "br", "hr", "ul", "ol", "dl", "picture"]);
+const textless = new Set(["img", "source", "video", "br", "hr", "ul", "ol", "dl", "picture", "table", "colgroup", "col", "thead", "tbody", "tfoot", "tr", "svg", "g", "path", "circle", "ellipse", "line", "polyline", "polygon", "rect"]);
 
 /** @internal 公開 props の field を置ける element か。text は子が空か文字1つだけの element。 */
 export function fitsPropField(node: ElementNode, field: ComponentPropField): boolean {

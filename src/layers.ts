@@ -44,7 +44,9 @@ export const elementTypeLabel: Record<ElementTag, string> = {
   a: "リンク", img: "画像", picture: "画像領域", source: "画像候補", video: "動画", ul: "箇条書き", ol: "番号付きリスト", li: "リスト項目",
   dl: "説明リスト", dt: "説明見出し", dd: "説明内容", strong: "強調", em: "強勢", b: "太字", i: "斜体", small: "補足テキスト",
   blockquote: "引用", figure: "図版", figcaption: "図版説明", br: "改行", hr: "区切り", time: "日時", details: "開閉領域", summary: "開閉見出し",
-  form: "フォーム", label: "項目ラベル", input: "入力欄", textarea: "複数行入力", select: "選択メニュー", option: "選択肢", button: "ボタン", fieldset: "選択肢グループ", legend: "グループ見出し"
+  form: "フォーム", label: "項目ラベル", input: "入力欄", textarea: "複数行入力", select: "選択メニュー", option: "選択肢", button: "ボタン", fieldset: "選択肢グループ", legend: "グループ見出し",
+  table: "表", caption: "表題", colgroup: "列グループ", col: "列", thead: "表の見出し", tbody: "表の本文", tfoot: "表のフッター", tr: "表の行", th: "見出しセル", td: "セル",
+  svg: "SVG", g: "SVGグループ", path: "SVGパス", circle: "円", ellipse: "楕円", line: "線", polyline: "折れ線", polygon: "多角形", rect: "四角形"
 };
 /** レイヤー一覧以外でも使う、要素の意味・明示名に基づく表示名。 */
 export function layerTypeLabel(node: Exclude<PageNode, { type: "text" }>, labels: LayerLabels = {}): string {
@@ -76,7 +78,7 @@ export function layerLabel(node: Exclude<PageNode, { type: "text" }>, labels: La
 export function layerKind(node: Exclude<PageNode, { type: "text" }>): LayerKind {
   if (node.type === "component") return "component";
   if (node.type === "instance") return "instance";
-  if (node.icon || node.embed || node.tag === "video" || node.tag === "img" || node.tag === "picture") return "image";
+  if (node.icon || node.embed || node.tag === "video" || node.tag === "img" || node.tag === "picture" || node.tag === "svg") return "image";
   return textTags.has(node.tag) ? "text" : "box";
 }
 
@@ -87,9 +89,10 @@ export function projectLayers(document: PageDocument, labels: LayerLabels = {}):
     nodes.forEach((node, index) => {
       if (node.type === "text") return;
       const path = [...parentPath, index];
-      const children = node.type === "element" ? node.children : [];
+      // SVG はキャンバスとレイヤーの両方で一つの箱として扱い、内部の図形を GUI の編集対象にしない。
+      const children = node.type === "element" && node.tag !== "svg" ? node.children : [];
       result.push({ id: node.id, parentId, path, depth: path.length - 1, kind: layerKind(node), label: layerLabel(node, labels), node, hasChildren: children.some((child) => child.type !== "text") });
-      if (node.type === "element") visit(node.children, path, node.id);
+      if (node.type === "element" && node.tag !== "svg") visit(node.children, path, node.id);
     });
   }
   visit(document.body, [], null);

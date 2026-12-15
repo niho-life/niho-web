@@ -10,14 +10,18 @@ import { parseEmbedDescriptor } from "./embeds.js";
 import { parseCarouselBinding } from "./carousel.js";
 import { CAROUSEL_ITEM_LIST_ROW_LIMITS, parseItemList, projectItemLists } from "./item-list.js";
 
-const tags = new Set("div section article header footer main nav aside h1 h2 h3 h4 h5 h6 p span a img picture source video ul ol li dl dt dd strong em b i small blockquote figure figcaption br hr time details summary form label input textarea select option button fieldset legend".split(" "));
-const voidTags = new Set(["img", "source", "br", "hr", "input"]);
+const tags = new Set("div section article header footer main nav aside h1 h2 h3 h4 h5 h6 p span a img picture source video ul ol li dl dt dd strong em b i small blockquote figure figcaption br hr time details summary form label input textarea select option button fieldset legend table caption colgroup col thead tbody tfoot tr th td svg g path circle ellipse line polyline polygon rect".split(" "));
+const voidTags = new Set(["img", "source", "br", "hr", "input", "col"]);
+const svgTags = new Set(["svg", "g", "path", "circle", "ellipse", "line", "polyline", "polygon", "rect"]);
+const svgGraphicTags = new Set(["g", "path", "circle", "ellipse", "line", "polyline", "polygon", "rect"]);
+const svgShapeTags = new Set(["path", "circle", "ellipse", "line", "polyline", "polygon", "rect"]);
+const phrasing = new Set("span a img strong em b i small br time label input textarea select button svg".split(" "));
 const disabledTags = new Set(["input", "textarea", "select", "option", "button", "fieldset"]);
-const phrasing = new Set("span a img strong em b i small br time label input textarea select button".split(" "));
 const phrasingParents = new Set("p span h1 h2 h3 h4 h5 h6 a strong em b i small time summary label button option legend".split(" "));
 // 開閉（details / summary）は JS なしで動く。summary の中にリンクや入れ子の開閉は置けない。
 const interactive = new Set(["a", "video", "details", "summary", "label", "input", "textarea", "select", "button"]);
 const globalAttributes = ["id", "title", "lang", "dir", "role", "hidden", "tabIndex", "aria-label", "aria-labelledby", "aria-describedby", "aria-hidden", "aria-current", "aria-pressed"];
+const svgPaintAttributes = ["fill", "stroke", "strokeWidth", "strokeLinecap", "strokeLinejoin", "strokeMiterlimit", "strokeDasharray", "strokeDashoffset", "strokeOpacity", "fillRule", "fillOpacity", "opacity"];
 const tagAttributes: Partial<Record<ElementTag, string[]>> = {
   a: ["href", "target", "rel", "hrefLang"], img: ["src", "srcSet", "alt", "width", "height", "loading", "decoding"],
   source: ["srcSet", "type", "media"], video: ["src", "poster", "width", "height", "controls", "loop", "muted", "preload", "playsInline"],
@@ -26,19 +30,80 @@ const tagAttributes: Partial<Record<ElementTag, string[]>> = {
   input: ["type", "name", "placeholder", "required", "value", "checked", "disabled", "autocomplete", "accept"],
   textarea: ["name", "placeholder", "required", "disabled", "autocomplete", "rows"],
   select: ["name", "required", "disabled", "autocomplete"], option: ["value", "disabled"],
-  button: ["type", "name", "value", "disabled"], fieldset: ["name", "disabled"]
+  button: ["type", "name", "value", "disabled"], fieldset: ["name", "disabled"],
+  th: ["scope", "colSpan", "rowSpan", "headers"], td: ["colSpan", "rowSpan", "headers"],
+  svg: ["width", "height", "viewBox", "preserveAspectRatio", "focusable", ...svgPaintAttributes],
+  g: [...svgPaintAttributes], path: ["d", ...svgPaintAttributes],
+  circle: ["cx", "cy", "r", ...svgPaintAttributes], ellipse: ["cx", "cy", "rx", "ry", ...svgPaintAttributes],
+  line: ["x1", "y1", "x2", "y2", ...svgPaintAttributes], polyline: ["points", ...svgPaintAttributes], polygon: ["points", ...svgPaintAttributes],
+  rect: ["x", "y", "width", "height", "rx", "ry", ...svgPaintAttributes]
 };
 export const elementAttributeNames = Object.freeze([...new Set([...globalAttributes, ...Object.values(tagAttributes).flat()])]);
-function attributes(value: unknown, tag: ElementTag, path: string, asset = false): ElementAttributes {
+export const DATA_ATTRIBUTE_PATTERN_SOURCE = "^data-(?!nw(?:-|$))[a-z][a-z0-9-]{0,40}$";
+const dataAttribute = new RegExp(DATA_ATTRIBUTE_PATTERN_SOURCE, "u");
+export const isElementAttributeName = (value: unknown): value is string => typeof value === "string" && (elementAttributeNames.includes(value) || dataAttribute.test(value));
+const svgNumberPattern = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/u;
+function svgNumber(value: unknown, path: string, minimum?: number): void {
+  const number = typeof value === "number" ? value : typeof value === "string" && svgNumberPattern.test(value) ? Number(value) : Number.NaN;
+  if (!Number.isFinite(number) || minimum !== undefined && number < minimum) fail(path, "invalid SVG number");
+}
+function svgNumberList(value: unknown, path: string, minimumItems: number, even = false, minimum?: number): void {
+  const text = string(value, path, 16000).trim();
+  const values = text ? text.split(/[\s,]+/u) : [];
+  if (values.length < minimumItems || even && values.length % 2 !== 0 || values.some((entry) => !svgNumberPattern.test(entry) || !Number.isFinite(Number(entry)) || minimum !== undefined && Number(entry) < minimum)) fail(path, "invalid SVG number list");
+}
+function svgPaint(value: unknown, path: string): void {
+  const text = string(value, path, 256);
+  if (!/^(?:none|currentColor|transparent|[a-zA-Z]+|#[0-9a-fA-F]{3,8}|(?:rgba?|hsla?)\([0-9.%+\-\s,/]+\))$/u.test(text) || /url\s*\(/iu.test(text)) fail(path, "unsafe SVG paint");
+}
+function svgAttribute(value: unknown, name: string, tag: ElementTag, path: string): boolean {
+  if (!svgTags.has(tag) || !tagAttributes[tag]?.includes(name)) return false;
+  if (["cx", "cy", "x", "y", "x1", "y1", "x2", "y2", "strokeDashoffset"].includes(name)) svgNumber(value, path);
+  else if (name === "strokeWidth") svgNumber(value, path, 0);
+  else if (name === "strokeMiterlimit") svgNumber(value, path, 1);
+  else if (["width", "height", "r", "rx", "ry"].includes(name)) svgNumber(value, path, 0);
+  else if (["opacity", "fillOpacity", "strokeOpacity"].includes(name)) {
+    svgNumber(value, path, 0); const number = Number(value); if (number > 1) fail(path, "SVG opacity must be between 0 and 1");
+  } else if (name === "viewBox") {
+    svgNumberList(value, path, 4); const values = String(value).trim().split(/[\s,]+/u).map(Number);
+    if (values.length !== 4 || values[2]! <= 0 || values[3]! <= 0) fail(path, "invalid SVG viewBox");
+  } else if (name === "d") {
+    const text = string(value, path, 16000);
+    if (!text.length || !/^[MmZzLlHhVvCcSsQqTtAa0-9eE+.,\-\s]+$/u.test(text)) fail(path, "invalid SVG path data");
+  } else if (name === "points") svgNumberList(value, path, tag === "polygon" ? 6 : 4, true);
+  else if (name === "fill" || name === "stroke") svgPaint(value, path);
+  else if (name === "strokeDasharray") {
+    if (value !== "none") svgNumberList(value, path, 1, false, 0);
+  } else if (name === "strokeLinecap" && !["butt", "round", "square"].includes(String(value))) fail(path, "invalid SVG line cap");
+  else if (name === "strokeLinejoin" && !["miter", "round", "bevel"].includes(String(value))) fail(path, "invalid SVG line join");
+  else if (name === "fillRule" && !["nonzero", "evenodd"].includes(String(value))) fail(path, "invalid SVG fill rule");
+  else if (name === "preserveAspectRatio" && !/^(?:none|x(?:Min|Mid|Max)Y(?:Min|Mid|Max)(?: (?:meet|slice))?)$/u.test(String(value))) fail(path, "invalid SVG preserveAspectRatio");
+  else if (name === "focusable" && typeof value !== "boolean" && !["true", "false"].includes(String(value))) fail(path, "invalid SVG focusable");
+  return true;
+}
+function attributes(value: unknown, tag: ElementTag, path: string, asset = false, insideForm = false): ElementAttributes {
   const source = record(value, path), result: ElementAttributes = {};
-  keys(source, [...globalAttributes, ...(tagAttributes[tag] ?? [])], path);
+  const allowed = [...globalAttributes, ...(tagAttributes[tag] ?? [])];
+  keys(source, [...allowed, ...Object.keys(source).filter((name) => dataAttribute.test(name))], path);
+  const dataNames = Object.keys(source).filter((name) => name.startsWith("data-"));
+  if (dataNames.length > 8) fail(path, "too many data attributes");
   for (const [name, value] of Object.entries(source)) {
     const at = `${path}.${name}`;
-    if (["hidden", "reversed", "open", "controls", "loop", "muted", "playsInline", "required", "checked", "disabled"].includes(name)) {
+    if (dataAttribute.test(name)) {
+      string(value, at, 256);
+    } else if (svgAttribute(value, name, tag, at)) {
+      // SVG attributes are parsed above and preserved byte-for-byte.
+    } else if (["hidden", "reversed", "open", "controls", "loop", "muted", "playsInline", "required", "checked", "disabled"].includes(name)) {
       if (typeof value !== "boolean") fail(at, "expected boolean");
-    } else if (["width", "height", "start", "tabIndex", "rows"].includes(name) || name === "value" && tag === "li") {
+    } else if (["width", "height", "start", "tabIndex", "rows", "colSpan", "rowSpan"].includes(name) || name === "value" && tag === "li") {
+      if ((name === "colSpan" || name === "rowSpan") && typeof value === "string" && /^\d+$/u.test(value)) {
+        const number = Number(value), maximum = name === "colSpan" ? 1000 : 65534;
+        if (number < (name === "rowSpan" ? 0 : 1) || number > maximum) fail(at, "invalid table span");
+        result[name] = value; continue;
+      }
       if (typeof value !== "number" || !Number.isSafeInteger(value) || Math.abs(value) > 100000 ||
-          (["width", "height", "rows"].includes(name) && value <= 0) || (name === "rows" && value > 100) || (name === "tabIndex" && ![-1, 0].includes(value))) fail(at, "invalid integer attribute");
+          (["width", "height", "rows", "colSpan"].includes(name) && value <= 0) || (name === "rows" && value > 100) ||
+          (name === "colSpan" && value > 1000) || (name === "rowSpan" && (value < 0 || value > 65534)) || (name === "tabIndex" && ![-1, 0].includes(value))) fail(at, "invalid integer attribute");
     } else {
       const text = string(value, at, 2048);
       if (name === "href" && !isSafePublicLink(text)) fail(at, "unsafe URL");
@@ -61,6 +126,8 @@ function attributes(value: unknown, tag: ElementTag, path: string, asset = false
       if (name === "aria-pressed" && tag !== "button") fail(at, "aria-pressed requires a button");
       if (name === "aria-pressed" && !["true", "false"].includes(text)) fail(at, "invalid aria-pressed");
       if (name === "aria-current" && !["page", "step", "location", "date", "time", "true", "false"].includes(text)) fail(at, "invalid aria-current");
+      if (name === "scope" && !["row", "col", "rowgroup", "colgroup"].includes(text)) fail(at, "invalid table header scope");
+      if (name === "headers" && !/^[A-Za-z][A-Za-z0-9_-]*(?: [A-Za-z][A-Za-z0-9_-]*)*$/u.test(text)) fail(at, "invalid table header references");
       if (name === "target" && !["_blank", "_self"].includes(text)) fail(at, "unsupported target");
       if (name === "rel" && !/^(?:noopener|noreferrer|nofollow|sponsored|ugc)(?: (?:noopener|noreferrer|nofollow|sponsored|ugc))*$/.test(text)) fail(at, "unsupported rel");
       if (name === "dir" && !["ltr", "rtl", "auto"].includes(text)) fail(at, "invalid direction");
@@ -81,7 +148,9 @@ function attributes(value: unknown, tag: ElementTag, path: string, asset = false
   if (tag === "label" && typeof result.htmlFor !== "string") fail(path, "label requires htmlFor");
   if (tag === "fieldset" && typeof result.name !== "string") fail(path, "radio fieldset requires name");
   if (tag === "textarea" || tag === "select" || tag === "input" && result.type !== "submit") {
-    if (typeof result.name !== "string") fail(path, "form control requires name");
+    const standaloneChoice = tag === "input" && !insideForm && ["radio", "checkbox"].includes(String(result.type));
+    if (standaloneChoice && Object.hasOwn(result, "name")) fail(path, "standalone choice must not have a name");
+    if (!standaloneChoice && typeof result.name !== "string") fail(path, "form control requires name");
   }
   if (tag === "input") {
     const type = String(result.type ?? "text");
@@ -176,16 +245,17 @@ export type NodeContext = {
   readonly components: ReadonlyMap<string, ComponentShape> | undefined;
   readonly ids: Set<string>;
   readonly htmlIds: Set<string>;
-  readonly formLabels: Map<string, string>;
-  readonly formControls: { id?: string; accessibleName?: string; path: string }[];
+  readonly formLabels: Map<string, { path: string; insideForm: boolean }>;
+  readonly formControls: { id?: string; accessibleName?: string; path: string; insideForm: boolean; externalLabel?: boolean }[];
   readonly usage: { nodes: number; text: number; itemLists?: true };
 };
 /** @internal form control と label の文書全体参照を検査する。 */
 export function validateFormReferences(context: NodeContext): void {
   for (const control of context.formControls) {
-    if (!control.accessibleName && (!control.id || !context.formLabels.has(control.id))) fail(control.path, "form control requires an accessible label");
+    const label = control.id ? context.formLabels.get(control.id) : undefined;
+    if (!control.accessibleName && (!label || label.insideForm !== control.insideForm || !control.insideForm && !control.externalLabel)) fail(control.path, "form control requires an accessible label");
   }
-  for (const [id, path] of context.formLabels) if (!context.formControls.some((control) => control.id === id)) fail(path, "label target is not a form control");
+  for (const [id, label] of context.formLabels) if (!context.formControls.some((control) => control.id === id && control.insideForm === label.insideForm && (label.insideForm || control.externalLabel))) fail(label.path, "label target is not a form control");
 }
 type ConditionalNode = { readonly id: string; readonly path: string; readonly tag?: ElementTag; readonly style?: NodeStyle };
 function validateStateTarget(state: StateName, target: ConditionalNode, path: string): void {
@@ -302,7 +372,7 @@ export function parseNode(raw: unknown, at: string, context: NodeContext, depth 
     const text = string(node.text, `${at}.text`, 100000);
     usage.text += text.length;
     if (usage.text > 1000000) fail(at, "too much text");
-    if (["ul", "ol", "dl", "picture", "select"].includes(parent ?? "") && text.trim()) fail(at, "text not allowed in this parent");
+    if (["ul", "ol", "dl", "picture", "select", "table", "colgroup", "thead", "tbody", "tfoot", "tr", "svg", "g", ...svgShapeTags].includes(parent ?? "") && text.trim()) fail(at, "text not allowed in this parent");
     return context.copy === false ? node as unknown as PageNode : { type: "text", text };
   }
   if (node.type === "instance" && !context.components) fail(at, "component instance requires a component library");
@@ -315,12 +385,15 @@ export function parseNode(raw: unknown, at: string, context: NodeContext, depth 
   const style = node.style === undefined ? {} : { style: parseStyle(node.style, node.type === "instance" ? context.instanceTokens : tokens, `${at}.style`, context.textStyles) };
   // 本文の要素の見た目は、CMS の本文を入れられる要素（rich-text の結び付け先と同じ要素）だけが持てる。
   if (style.style?.richText && !(node.type === "element" && typeof node.tag === "string" && richTextStyleTags.includes(node.tag))) fail(`${at}.style.richText`, "rich text styles require a div, section or article element");
-  const constrainedParent = parent === "ul" || parent === "ol" ? ["li"] : parent === "dl" ? ["dt", "dd"] : parent === "picture" ? ["source", "img"] : parent === "select" ? ["option"] : undefined;
+  const constrainedParent = parent === "ul" || parent === "ol" ? ["li"] : parent === "dl" ? ["dt", "dd"] : parent === "picture" ? ["source", "img"] : parent === "select" ? ["option"]
+    : parent === "table" ? ["caption", "colgroup", "thead", "tbody", "tfoot"] : parent === "colgroup" ? ["col"]
+    : ["thead", "tbody", "tfoot"].includes(parent ?? "") ? ["tr"] : parent === "tr" ? ["th", "td"]
+    : parent === "svg" || parent === "g" ? [...svgGraphicTags] : undefined;
   if (node.type === "instance") {
     const component = identifier(node.component, `${at}.component`), shape = context.components?.get(component);
     if (!shape) fail(`${at}.component`, "unknown component");
     // 展開後の root と同じ入れ子規則。内側の規則は展開後の文書で検証する。
-    if (inline && !phrasing.has(shape.tag) || constrainedParent && !constrainedParent.includes(shape.tag) || insideLink && interactive.has(shape.tag) || shape.tag === "summary" && parent !== "details") fail(at, "invalid HTML content nesting");
+    if (inline && !phrasing.has(shape.tag) || constrainedParent && !constrainedParent.includes(shape.tag) || svgTags.has(parent ?? "") || insideLink && interactive.has(shape.tag) || shape.tag === "summary" && parent !== "details") fail(at, "invalid HTML content nesting");
     const props = instanceProps(node.props, shape, `${at}.props`);
     return context.copy === false ? node as unknown as PageNode : { type: "instance", id, ...name, component, ...props, ...style };
   }
@@ -345,12 +418,15 @@ export function parseNode(raw: unknown, at: string, context: NodeContext, depth 
   if (node.formCompletionPageId !== undefined && tag !== "form") fail(`${at}.formCompletionPageId`, "only form can have a completion page");
   const formCompletion = node.formCompletionPageId === undefined ? {} : { formCompletionPageId: identifier(node.formCompletionPageId, `${at}.formCompletionPageId`) };
   if (inline && !phrasing.has(tag) || constrainedParent && !constrainedParent.includes(tag) || insideLink && interactive.has(tag)) fail(at, "invalid HTML content nesting");
+  if (["caption", "colgroup", "thead", "tbody", "tfoot"].includes(tag) && parent !== "table" || tag === "col" && parent !== "colgroup" || tag === "tr" && !["thead", "tbody", "tfoot"].includes(parent ?? "") || ["th", "td"].includes(tag) && parent !== "tr") fail(at, "invalid table content nesting");
+  if (tag !== "svg" && svgTags.has(tag) && parent !== "svg" && parent !== "g") fail(at, "SVG graphics require an svg parent");
   if (tag === "form" && insideForm) fail(at, "forms cannot be nested");
   const buttonAttrs = node.attrs && typeof node.attrs === "object" && !Array.isArray(node.attrs) ? node.attrs as Record<string, unknown> : undefined;
-  const standaloneButton = tag === "button" && context.allowStandaloneButtons && buttonAttrs?.type !== "submit";
+  const standaloneButton = tag === "button" && (buttonAttrs?.type === "button" || context.allowStandaloneButtons && buttonAttrs?.type !== "submit");
+  const standaloneChoice = tag === "input" && ["checkbox", "radio"].includes(String(buttonAttrs?.type)) && !Object.hasOwn(buttonAttrs ?? {}, "name");
   // 公開済み CMS 一覧のローカル検索は送信しないため、検索欄だけは form の外に置ける。accessible name は通常どおり必須。
   const standaloneSearch = tag === "input" && buttonAttrs?.type === "search";
-  if (["label", "input", "textarea", "select", "button", "fieldset"].includes(tag) && !insideForm && !standaloneButton && !standaloneSearch
+  if (["label", "input", "textarea", "select", "button", "fieldset"].includes(tag) && !insideForm && tag !== "label" && !standaloneButton && !standaloneChoice && !standaloneSearch
     && !(tag === "button" && ancestorInteraction === "video-toggle")) fail(at, "form control requires a form parent");
   if (tag === "option" && parent !== "select") fail(at, "option requires select parent");
   if (tag === "legend" && parent !== "fieldset") fail(at, "legend requires fieldset parent");
@@ -380,21 +456,22 @@ export function parseNode(raw: unknown, at: string, context: NodeContext, depth 
   const asset = node.asset === undefined ? {} : { asset: parseAssetReference(node.asset, `${at}.asset`) };
   const icon = node.icon === undefined ? {} : { icon: node.icon };
   const embed = node.embed === undefined ? {} : { embed: parseEmbedDescriptor(node.embed, `${at}.embed`) };
-  const attrs = node.attrs === undefined ? {} : { attrs: attributes(node.attrs, tag, `${at}.attrs`, !!asset.asset) };
+  const attrs = node.attrs === undefined ? {} : { attrs: attributes(node.attrs, tag, `${at}.attrs`, !!asset.asset, insideForm) };
   const htmlId = attrs.attrs?.id;
   if (typeof htmlId === "string") {
     if (htmlIds.has(htmlId)) fail(`${at}.attrs.id`, "duplicate HTML ID");
     htmlIds.add(htmlId);
   }
-  if (tag === "label" && typeof attrs.attrs?.htmlFor === "string") context.formLabels.set(attrs.attrs.htmlFor, `${at}.attrs.htmlFor`);
+  if (tag === "label" && typeof attrs.attrs?.htmlFor === "string") context.formLabels.set(attrs.attrs.htmlFor, { path: `${at}.attrs.htmlFor`, insideForm });
   if (["input", "textarea", "select"].includes(tag) && !(tag === "input" && attrs.attrs?.type === "submit")) context.formControls.push({
     ...(typeof htmlId === "string" ? { id: htmlId } : {}),
-    ...([attrs.attrs?.["aria-label"], attrs.attrs?.title].find((value) => typeof value === "string" && value.trim()) ? { accessibleName: String([attrs.attrs?.["aria-label"], attrs.attrs?.title].find((value) => typeof value === "string" && value.trim())) } : {}), path: at
+    ...([attrs.attrs?.["aria-label"], attrs.attrs?.title].find((value) => typeof value === "string" && value.trim()) ? { accessibleName: String([attrs.attrs?.["aria-label"], attrs.attrs?.title].find((value) => typeof value === "string" && value.trim())) } : {}),
+    ...(!insideForm && tag === "input" && ["checkbox", "radio"].includes(String(attrs.attrs?.type)) && !Object.hasOwn(attrs.attrs ?? {}, "name") ? { externalLabel: true } : {}), path: at, insideForm
   });
   if (tag === "img" && !attrs.attrs) fail(at, "img requires attributes");
   if (tag === "video" && !attrs.attrs) fail(at, "video requires attributes");
   if (node.icon !== undefined && (attrs.attrs?.role !== "img" || typeof attrs.attrs["aria-label"] !== "string" || !attrs.attrs["aria-label"].trim() || attrs.attrs["aria-hidden"] === "true")) fail(at, "icon requires role img and aria-label");
-  const children = parseNodes(node.children, `${at}.children`, context, depth + 1, tag, insideLink || interactive.has(tag) && tag !== "details", inline || phrasingParents.has(tag), insideForm || tag === "form", carouselInput ? "carousel" : interaction.interaction?.type ?? ancestorInteraction);
+  const children = parseNodes(node.children, `${at}.children`, context, depth + 1, tag, insideLink || interactive.has(tag) && tag !== "details", tag !== "svg" && (inline || phrasingParents.has(tag)), insideForm || tag === "form", carouselInput ? "carousel" : interaction.interaction?.type ?? ancestorInteraction);
   if (carouselInput) {
     const path = `${at}.interaction.binding`, nodes = new Map<string, ElementNode>();
     const collect = (input: readonly PageNode[]) => {
@@ -431,6 +508,7 @@ export function parseNode(raw: unknown, at: string, context: NodeContext, depth 
     interaction = { interaction: { type: "carousel", binding } };
   }
   if (voidTags.has(tag) && children.length) fail(at, "void element cannot have children");
+  if (svgShapeTags.has(tag) && children.length) fail(at, "SVG shape cannot have children");
   if ((tag === "video" || node.icon !== undefined || node.embed !== undefined) && children.length) fail(at, "media element cannot have children");
   if (tag === "label" && !children.some((child) => child.type === "text" ? !!child.text.trim() : true)) fail(at, "label requires text");
   if (tag === "button" && !children.some((child) => child.type === "text" ? !!child.text.trim() : true) && typeof attrs.attrs?.["aria-label"] !== "string") fail(at, "button requires an accessible caption");
@@ -453,6 +531,29 @@ export function parseNode(raw: unknown, at: string, context: NodeContext, depth 
       fail(`${at}.children`, "picture requires source elements followed by one img");
     }
   }
+  if (tag === "table") {
+    const childTags = children.flatMap((child) => child.type === "element" ? [child.tag] : child.type === "instance" ? [context.components!.get(child.component)!.tag] : []);
+    if (childTags.filter((childTag) => childTag === "caption").length > 1 || childTags.filter((childTag) => childTag === "thead").length > 1 || childTags.filter((childTag) => childTag === "tfoot").length > 1) fail(`${at}.children`, "table sections must be unique");
+    const rank = (childTag: ElementTag): number => childTag === "caption" ? 0 : childTag === "colgroup" ? 1 : childTag === "thead" ? 2 : childTag === "tbody" ? 3 : 4;
+    if (childTags.some((childTag, index) => index > 0 && rank(childTag) < rank(childTags[index - 1]!))) fail(`${at}.children`, "table children are out of order");
+    const headerIds = new Set<string>(), headerReferences: { value: string; path: string }[] = [];
+    const collectTableCells = (nodes: readonly PageNode[], path: string): void => nodes.forEach((child, index) => {
+      if (child.type !== "element") return;
+      const childPath = `${path}[${index}]`;
+      if (child.tag === "table") return;
+      if (child.tag === "th" && typeof child.attrs?.id === "string") headerIds.add(child.attrs.id);
+      if ((child.tag === "th" || child.tag === "td") && typeof child.attrs?.headers === "string") headerReferences.push({ value: child.attrs.headers, path: `${childPath}.attrs.headers` });
+      collectTableCells(child.children, `${childPath}.children`);
+    });
+    collectTableCells(children, `${at}.children`);
+    for (const reference of headerReferences) if (reference.value.split(" ").some((id) => !headerIds.has(id))) fail(reference.path, "table headers must reference th elements in the same table");
+    const caption = children.find((child): child is ElementNode => child.type === "element" && child.tag === "caption");
+    const containsTable = (nodes: readonly PageNode[]): boolean => nodes.some((child) => child.type === "element" && (child.tag === "table" || containsTable(child.children)));
+    if (caption && containsTable(caption.children)) fail(`${at}.children`, "caption cannot contain a table");
+  }
+  if (tag === "colgroup" && !children.some((child) => child.type === "element" && child.tag === "col" || child.type === "instance" && context.components!.get(child.component)!.tag === "col")) fail(`${at}.children`, "colgroup requires col children");
+  if (["thead", "tbody", "tfoot"].includes(tag) && !children.some((child) => child.type === "element" && child.tag === "tr" || child.type === "instance" && context.components!.get(child.component)!.tag === "tr")) fail(`${at}.children`, `${tag} requires rows`);
+  if (tag === "tr" && !children.some((child) => child.type === "element" && ["th", "td"].includes(child.tag) || child.type === "instance" && ["th", "td"].includes(context.components!.get(child.component)!.tag))) fail(`${at}.children`, "tr requires cells");
   if (interaction.interaction?.type === "video-toggle") {
     const [video, button] = children;
     if (children.length !== 2 || video?.type !== "element" || video.tag !== "video" || button?.type !== "element" || button.tag !== "button" ||

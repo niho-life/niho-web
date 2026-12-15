@@ -5,7 +5,7 @@ import { parseStyleValue } from "./style-values.js";
 export const ITEM_LIST_LIMITS = Object.freeze({ fields: 24, rows: 100, labelLength: 80, textLength: 100000, altLength: 1000 });
 export const CAROUSEL_ITEM_LIST_ROW_LIMITS = Object.freeze({ min: 2, max: 64 });
 const textTargets = new Set(["div", "section", "article", "header", "footer", "main", "nav", "aside", "h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "a", "li", "dt", "dd", "strong", "em", "b", "i", "small", "blockquote", "figcaption", "time"]);
-const labelReferences = ["aria-labelledby", "aria-describedby"] as const;
+const labelReferences = ["aria-labelledby", "aria-describedby", "headers"] as const;
 
 export function canOmitEmptyListText(node: ElementNode): boolean {
   return (node.tag === "p" || node.tag === "a") && !node.attrs?.id && node.children.every((child) =>

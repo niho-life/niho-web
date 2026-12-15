@@ -178,7 +178,7 @@ const inspectorTabsFor = (node: PageNode | undefined): readonly WorkspaceTab<Ins
   if (node?.type === "element" && node.interaction?.type === "loop-box") return loopBoxInspectorTabs;
   if (node?.type === "element" && node.itemList) return itemListInspectorTabs;
   if (node?.type === "element" && node.tag === "video") return videoInspectorTabs;
-  if (node?.type === "element" && (node.tag === "img" || node.tag === "picture")) return imageInspectorTabs;
+  if (node?.type === "element" && (node.tag === "img" || node.tag === "picture" || node.tag === "svg")) return imageInspectorTabs;
   if (node?.type === "element" && ["form", "label", "input", "textarea", "select", "option", "button", "fieldset", "legend"].includes(node.tag)) return formInspectorTabs;
   if (node?.type === "element" && (["p", "h1", "h2", "h3", "h4", "h5", "h6", "span", "a", "li", "strong", "em", "small", "blockquote", "figcaption", "time"].includes(node.tag) || node.children.length === 1 && node.children[0]?.type === "text")) return textInspectorTabs;
   return boxInspectorTabs;
@@ -447,6 +447,8 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
 
   const editing = editingId ? nodesById.get(editingId) : undefined;
   // 部品の内側に描いたノードは、文書に置いたインスタンス（ID を引き継いだ外枠）として扱う。
+  const svgElement = (element: HTMLElement | null): HTMLElement | null =>
+    element?.closest<HTMLElement>(`svg[data-nw-owner="${scope}"][data-nw-node]`) ?? element;
   const ownerElement = (element: HTMLElement | null): HTMLElement | null => {
     const origin = element?.dataset.nwNode ? origins.get(element.dataset.nwNode) : undefined;
     return element && origin && origin.instance !== element.dataset.nwNode ? element.closest<HTMLElement>(`[data-nw-owner="${scope}"][data-nw-node="${origin.instance}"]`) : element;
@@ -648,7 +650,7 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
       }
       const target = event.target as HTMLElement;
       const host = typeof target.closest === "function" ? target.closest<HTMLElement>("[data-nw-host-view]") : null;
-      const element = host?.dataset.nwOwner === scope ? host : typeof target.closest === "function" ? target.closest<HTMLElement>(`[data-nw-owner="${scope}"][data-nw-node]`) : null;
+      const element = host?.dataset.nwOwner === scope ? host : svgElement(typeof target.closest === "function" ? target.closest<HTMLElement>(`[data-nw-owner="${scope}"][data-nw-node]`) : null);
       const id = element?.dataset.nwNode, entry = id ? nodesById.get(id) : undefined;
       const mode: SelectionMode = event.shiftKey ? "toggle" : "replace";
       select(entry?.path ?? null, id, structureEditable && element && entry?.node.type === "component" ? slotFromTarget(target, element, blocks[entry.node.block]?.slots) : null, mode,
@@ -656,7 +658,8 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
 
     }} onDoubleClickCapture={(event) => {
       if (!editable || preview || editingId) return;
-      const id = asElement(event.target)?.closest<HTMLElement>(`[data-nw-owner="${scope}"][data-nw-node]`)?.dataset.nwNode;
+      const selectedElement = svgElement(asElement(event.target)?.closest<HTMLElement>(`[data-nw-owner="${scope}"][data-nw-node]`) ?? null);
+      const id = selectedElement?.dataset.nwNode;
       if (structureEditable && id && openListItem(id)) {
         event.preventDefault();
         event.stopPropagation();
@@ -665,7 +668,7 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
       // インスタンスの中は部品の編集を開き、最上位の部品の中で対応するノード（入れ子の部品ならそのインスタンス）を選ぶ。
       const origin = id ? origins.get(id) : undefined;
       if (origin) {
-        if (!structureEditable) { select(null, asElement(event.target)?.closest<HTMLElement>(`[data-nw-owner="${scope}"][data-nw-node]`)?.dataset.nwNode); return; }
+        if (!structureEditable) { select(null, selectedElement?.dataset.nwNode); return; }
         openInstance(origin.instance, origin.chain.length === 1 ? origin.node : origin.chain[1]!); return;
       }
       const element = editableElement(event.target);

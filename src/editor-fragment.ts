@@ -151,7 +151,7 @@ export function normalizeNodeFragment(source: readonly PageNode[], destination: 
       node.attrs.href = `#${remap.get(node.attrs.href.slice(1))}`;
     }
     if (typeof node.attrs?.htmlFor === "string" && remap.has(node.attrs.htmlFor)) node.attrs.htmlFor = remap.get(node.attrs.htmlFor)!;
-    for (const key of ["aria-labelledby", "aria-describedby"]) {
+    for (const key of ["aria-labelledby", "aria-describedby", "headers"]) {
       const value = node.attrs?.[key];
       if (node.attrs && typeof value === "string") node.attrs[key] = value.split(/\s+/u).map((id) => remap.get(id) ?? id).join(" ");
     }

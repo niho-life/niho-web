@@ -37,7 +37,9 @@ const ID = /^[A-Za-z][A-Za-z0-9_-]{0,79}$/u;
 const TAGS = new Set([
   "div", "section", "article", "header", "footer", "main", "nav", "aside", "h1", "h2", "h3", "h4", "h5", "h6", "p", "span",
   "a", "img", "picture", "source", "video", "ul", "ol", "li", "dl", "dt", "dd", "strong", "em", "b", "i", "small",
-  "blockquote", "figure", "figcaption", "br", "hr", "time", "details", "summary", "form", "label", "input", "textarea", "select", "option", "button", "fieldset", "legend"
+  "blockquote", "figure", "figcaption", "br", "hr", "time", "details", "summary", "form", "label", "input", "textarea", "select", "option", "button", "fieldset", "legend",
+  "table", "caption", "colgroup", "col", "thead", "tbody", "tfoot", "tr", "th", "td",
+  "svg", "g", "path", "circle", "ellipse", "line", "polyline", "polygon", "rect"
 ]);
 const STATES: readonly StateName[] = ["hover", "focus", "focusWithin", "active", "checked", "open", "disabled"];
 const LAYOUT_PROPERTIES: readonly StyleProperty[] = ["display", "flexDirection", "flexWrap", "justifyContent", "alignItems", "alignContent", "width", "height", "minWidth", "maxWidth", "minHeight", "maxHeight", "gap", "rowGap", "columnGap", "gridTemplateColumns", "gridTemplateRows", "position"];

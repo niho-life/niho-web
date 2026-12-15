@@ -43,6 +43,22 @@ test("a published form is listed with labels, options and required fields", () =
   assert.deepEqual(list[0].fields[4].options, [{ value: "service", label: "サービスの導入" }, { value: "press", label: "取材" }]);
 });
 
+test("form publication inspection ignores standalone presentation controls", () => {
+  const document = contactForm([
+    label("l-name", "name", "お名前"), el("name", "input", { id: "name", name: "name", type: "text" }),
+    el("send", "button", { type: "submit" }, [t("送信")])
+  ]);
+  document.body.unshift(
+    label("l-toggle", "toggle", "表示を切り替える"),
+    el("toggle", "input", { id: "toggle", type: "checkbox" }),
+    el("open", "button", { type: "button" }, [t("開く")])
+  );
+  const result = forms.extractManagedForms(document);
+  assert.equal(result.forms.length, 1);
+  assert.deepEqual(result.forms[0].fields.map(({ name }) => name), ["name"]);
+  assert.deepEqual(result.problems, []);
+});
+
 test("forms that cannot be sent stop the publish with a reason", () => {
   const file = contactForm([el("f", "input", { name: "attachment", type: "file" }), el("s", "button", { type: "submit" }, [t("送信")])]);
   assert.deepEqual(forms.extractManagedForms(file).problems, [{ formId: "contact", code: "unsupported_control", name: "attachment" }]);
