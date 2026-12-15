@@ -406,9 +406,9 @@ const problem = (code, message) => ({ code, message });
 /** 保存と同じ形の文書の検査の失敗（path・reason・nodeId）を、ファイルのエラーにする。 */
 const documentProblem = ({ path, reason, nodeId }) => ({ code: "invalid_document", message: `${path}: ${reason}`, path, reason, ...(nodeId ? { nodeId } : {}) });
 async function documentCheckModules() {
-  const [{ parsePageDocument }, { pageDocumentProblem }, { isStyleProperty }] = await Promise.all([
-    import("../dist/document.js"), import("../dist/validation-utils.js"), import("../dist/style-values.js")]);
-  return { parsePageDocument, pageDocumentProblem, isStyleProperty };
+  const [{ parsePageDocument }, { pageDocumentProblem }, { isStyleProperty }, { assertPersistableStyles }] = await Promise.all([
+    import("../dist/document.js"), import("../dist/validation-utils.js"), import("../dist/style-values.js"), import("../dist/persistable-styles.js")]);
+  return { parsePageDocument, pageDocumentProblem, isStyleProperty, assertPersistableStyles };
 }
 function messageOf(error) { return String(error instanceof Error ? error.message : error).slice(0, 400); }
 function isPlainPublicValue(value) {
@@ -500,7 +500,10 @@ async function validateFiles(deps, root, targets, { all, html }) {
         }
         // 保存と同じ検査（parsePageDocument）を、pull したサイトの共通スタイル付きで通す。
         documentChecks ??= await documentCheckModules();
-        try { documentChecks.parsePageDocument(value, { ...managedBlockContracts, ...placeholderBlocks(value, documentChecks.isStyleProperty) }, pageValidation); }
+        try {
+          document = documentChecks.parsePageDocument(value, { ...managedBlockContracts, ...placeholderBlocks(value, documentChecks.isStyleProperty) }, pageValidation);
+          documentChecks.assertPersistableStyles({ document, siteStyles, ...(components ? { componentLibrary: components } : {}) });
+        }
         catch (error) {
           const found = documentChecks.pageDocumentProblem(error, value);
           result.errors.push(found ? documentProblem(found) : problem("invalid_document", messageOf(error)));
@@ -528,7 +531,7 @@ async function validateFiles(deps, root, targets, { all, html }) {
       case "styles":
         try {
           if (!isRecord(value)) throw new TypeError("styles must be an object");
-          parseSiteStylesWithFrame(value);
+          const parsedStyles = parseSiteStylesWithFrame(value);
           const scripts = parseSiteScripts(value.scripts ?? []);
           for (const script of scripts) {
             const source = await readLocalScript(deps, root, `${SCRIPTS_DIRECTORY}/${script.name}.js`);
@@ -536,6 +539,8 @@ async function validateFiles(deps, root, targets, { all, html }) {
           }
           const library = value.componentLibrary === undefined ? undefined : parseComponentLibrary(value.componentLibrary, managedBlockContracts);
           if (library && library.siteId !== deps.siteId) throw new TypeError("部品ライブラリの siteId が対象サイトと一致しません");
+          documentChecks ??= await documentCheckModules();
+          documentChecks.assertPersistableStyles({ siteStyles: parsedStyles, ...(library ? { componentLibrary: library } : {}) });
         } catch (error) { result.errors.push(problem("invalid_styles", messageOf(error))); }
         break;
     }

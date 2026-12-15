@@ -164,7 +164,7 @@ function inverseOperation(before: PageDocument, after: PageDocument, operation: 
     if (forward.type === "style" || forward.type === "slotStyle" || forward.type === "richTextStyle") return [{ ...forward, value: previous?.[forward.property] }];
     if (forward.type === "background") {
       const background = previous?.backgroundImage;
-      return background === "none" ? undefined : [{ ...forward, asset: background?.asset }];
+      return [{ ...forward, asset: undefined, value: background }];
     }
     const properties: readonly StyleProperty[] = forward.type === "resize" ? ["width", "height"] : Object.keys(forward.values) as StyleProperty[];
     const values = Object.fromEntries(properties.map((name) => [name, previous?.[name]]));

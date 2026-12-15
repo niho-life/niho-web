@@ -5,6 +5,7 @@ import { walkNodes } from "../src/node-tree.js";
 import type { PageDocument } from "../src/types.js";
 import type { CmsBucket, CmsStore } from "./managed-cms-store.js";
 import { managedBlockContracts } from "./managed-embed-contract.js";
+import { assertPersistableStyles } from "../src/persistable-styles.js";
 
 export const MAX_MANAGED_PAGE_BYTES = 2 * 1024 * 1024;
 
@@ -70,7 +71,8 @@ async function putSource(bucket: CmsBucket, document: PageDocument, version: str
   return { key, digest, linkIndex: JSON.stringify(links) };
 }
 
-export async function storePageSource(bucket: CmsBucket, document: PageDocument, version: string) {
+export async function storePageSource(bucket: CmsBucket, document: PageDocument, version: string, siteStyles?: SiteStyles, componentLibrary?: ComponentLibrary) {
+  assertPersistableStyles({ document, ...(siteStyles ? { siteStyles } : {}), ...(componentLibrary ? { componentLibrary } : {}) });
   const json = JSON.stringify(document), bytes = encoder.encode(json);
   return bytes.length <= MAX_MANAGED_PAGE_BYTES ? putSource(bucket, document, version, json, bytes) : null;
 }

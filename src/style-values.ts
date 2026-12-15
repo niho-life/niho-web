@@ -1,4 +1,5 @@
-import type { Appear, AppearEffect, BackgroundImageValue, DesignToken, HiddenRange, MotionEasing, NodeStyle, RichTextStylePart, StateDeclarations, StateName, StateProperty, StyleDeclarations, StyleProperty, StyleValue, TextStyle, TextStyleDeclarations, TextStyleProperty, TokenKind } from "./types.js";
+import { cssPropertyNames } from "./css-property-data.js";
+import type { Appear, AppearEffect, BackgroundImageLayer, BackgroundImageValue, DesignToken, HiddenRange, MotionEasing, NodeStyle, RichTextStylePart, StateDeclarations, StateName, StateProperty, StyleDeclarations, StyleProperty, StyleValue, TextStyle, TextStyleDeclarations, TextStyleProperty, TokenKind } from "./types.js";
 import { fail, identifier, keys, parseAssetReference, record } from "./validation-utils.js";
 
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= 100000;
@@ -130,7 +131,7 @@ export const clipShapePolygons: Readonly<Record<string, string>> = Object.freeze
   house: "polygon(5% 100%,95% 100%,97.2% 99.7%,98.8% 98.8%,99.7% 97.2%,100% 95%,100% 43%,99.7% 40.4%,99% 38.1%,97.6% 36%,95.8% 34.3%,55% 3.6%,52.5% 2.2%,50% 1.8%,47.5% 2.2%,45% 3.6%,4.2% 34.3%,2.4% 36%,1.1% 38.1%,0.3% 40.4%,0% 43%,0% 95%,0.3% 97.2%,1.3% 98.8%,2.8% 99.7%)"
 });
 export const clipShapes: readonly string[] = Object.freeze(["none", ...Object.keys(clipShapePolygons)]);
-const specs: Record<StyleProperty, PropertySpec> = {
+const specs: Partial<Record<StyleProperty, PropertySpec>> = {
   color: { kind: "color", valid: color }, backgroundColor: { kind: "color", valid: color }, borderColor: { kind: "color", valid: color },
   fontFamily: { kind: "fontFamily", valid: fontFamily }, fontSize: nonnegative,
   fontWeight: { kind: "number", valid: (v) => ["normal", "bold"].includes(v) || /^\d+$/.test(v) && +v >= 1 && +v <= 1000 },
@@ -184,8 +185,16 @@ const specs: Record<StyleProperty, PropertySpec> = {
   overflowX: { valid: oneOf("visible", "hidden", "auto", "scroll") },
   scrollSnapType: { valid: oneOf("none", "x mandatory", "x proximity") }, scrollSnapAlign: { valid: oneOf("none", "start", "center", "end") }
 };
+/** Studio の専用パネルが扱う既存プロパティ。これ以外は「その他の指定」で値だけを編集する。 */
+export const stylePanelProperties: readonly StyleProperty[] = Object.freeze(Object.keys(specs) as StyleProperty[]);
 /** 状態スタイルで使えるプロパティ。 */
-export const stateProperties: readonly StateProperty[] = ["color", "backgroundColor", "borderColor", "opacity", "textDecorationLine", "translate", "rotate", "scale", "skew"];
+export const stateProperties: readonly StateProperty[] = Object.freeze([
+  ...Object.keys(cssPropertyNames).filter((name) => name !== "backgroundImage"), "backgroundFilter", "clipShape", "skew"
+] as StateProperty[]);
+/** モーションプリセットが変更できる状態プロパティ。通常の状態スタイルは標準 CSS 全体を受ける。 */
+export const motionStateProperties: readonly StateProperty[] = Object.freeze([
+  "color", "backgroundColor", "borderColor", "opacity", "textDecorationLine", "translate", "rotate", "scale", "skew"
+] as StateProperty[]);
 export const stateNames: readonly StateName[] = ["hover", "focus", "active"];
 /** 本文の要素の種類。順は GUI の一覧と生成する CSS の順。 */
 export const richTextStyleParts: readonly RichTextStylePart[] = Object.freeze(["p", "h2", "h3", "h4", "ul", "ol", "li", "a", "strong", "blockquote", "figure", "figcaption", "img", "nav"]);
@@ -196,6 +205,7 @@ export const richTextStyleTags: readonly string[] = Object.freeze(["div", "secti
  * 本文の要素の規則ではその要素全体（文字・画像を含む）に掛かってしまうため。
  */
 export const richTextUnsupportedProperties: readonly string[] = Object.freeze(["backgroundImage", "backgroundFilter"]);
+const richTextProperties: readonly string[] = Object.freeze(stylePanelProperties.filter((property) => !richTextUnsupportedProperties.includes(property)));
 /** 本文を入れる要素の selector から、その種類の本文の要素を指す selector。:where で詳細度を足さず、本文の要素自身の指定（後に出る）が勝つ。 */
 export function richTextPartSelector(container: string, part: RichTextStylePart): string {
   if (part === "li") return `${container}>:where(ul,ol)>:where(li)`;
@@ -205,13 +215,14 @@ export function richTextPartSelector(container: string, part: RichTextStylePart)
 export const appearEffects: readonly AppearEffect[] = ["fade", "fade-up", "fade-down", "fade-left", "fade-right", "zoom"];
 /** 遷移の指定。通常の規則には出さず、状態スタイルを持つノードの動きの規則だけに出す。 */
 export const motionProperties: readonly StyleProperty[] = ["transitionDuration", "transitionDelay", "transitionTimingFunction"];
-export const stylePropertyNames = Object.freeze(Object.keys(specs));
-export const isStyleProperty = (value: unknown): value is StyleProperty => typeof value === "string" && Object.hasOwn(specs, value);
+export const stylePropertyNames = Object.freeze([...stateProperties]);
+const stylePropertySet = new Set<string>(stylePropertyNames);
+export const isStyleProperty = (value: unknown): value is StyleProperty => typeof value === "string" && stylePropertySet.has(value);
 export const textStyleProperties: readonly TextStyleProperty[] = ["fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing", "wordSpacing", "fontVariantEastAsian", "fontStyle", "textDecorationLine"];
 /** token を参照できるプロパティの型。参照できなければ undefined。 */
-export const styleTokenKind = (property: StyleProperty): TokenKind | undefined => specs[property].kind;
+export const styleTokenKind = (property: StyleProperty): TokenKind | undefined => specs[property]?.kind ?? "value";
 /** 数値だけの指定を px として扱うプロパティ。 */
-export const stylePxNumber = (property: StyleProperty): boolean => !!specs[property].px;
+export const stylePxNumber = (property: StyleProperty): boolean => !!specs[property]?.px;
 function label(value: unknown, path: string): string {
   if (typeof value !== "string" || value.length > 60 || !value.trim() || /[\u0000-\u001f\u007f]/u.test(value)) fail(path, "invalid label");
   return value;
@@ -220,30 +231,83 @@ function tokenName(name: string, path: string): void {
   identifier(name, path);
   if (!/^[a-z][A-Za-z0-9-]*$/.test(name)) fail(path, "invalid name");
 }
+const forbiddenFunctions = new Set(["url", "src", "image", "image-set", "-webkit-image-set", "element", "paint", "attr"]);
+const cssLengthLimits: Readonly<Record<string, number>> = Object.freeze({
+  px: 10000, rem: 1000, em: 1000, ex: 1000, cap: 1000, ch: 1000, ic: 1000, lh: 1000, rlh: 1000,
+  "%": 1000, vw: 1000, vh: 1000, vi: 1000, vb: 1000, vmin: 1000, vmax: 1000,
+  svw: 1000, svh: 1000, svi: 1000, svb: 1000, lvw: 1000, lvh: 1000, lvi: 1000, lvb: 1000,
+  dvw: 1000, dvh: 1000, dvi: 1000, dvb: 1000, cqw: 1000, cqh: 1000, cqi: 1000, cqb: 1000, cqmin: 1000, cqmax: 1000
+});
+
+/** Browser・Worker・CLI で共有する、保存可能な CSS 値の字句境界。文法は保存境界の assertPersistableStyles で検査する。 */
+export function assertSafeCssValue(value: string, tokens: Readonly<Record<string, DesignToken>> | undefined, path: string): void {
+  if (!value || value.length > 1024 || value !== value.trim() || /[;{}!\\<\u0000-\u001f\u007f]/u.test(value)) fail(path, "unsupported style value");
+  let quote = "", depth = 0;
+  for (let index = 0; index < value.length; index++) {
+    const character = value[index]!;
+    if (quote) { if (character === quote) quote = ""; continue; }
+    if (character === '"' || character === "'") { quote = character; continue; }
+    if (character === ":") fail(path, "unsupported style value");
+    if (character === "(") { if (++depth > 32) fail(path, "CSS value is too deeply nested"); }
+    else if (character === ")" && --depth < 0) fail(path, "unbalanced CSS value");
+  }
+  if (quote || depth) fail(path, "unbalanced CSS value");
+  for (const match of value.matchAll(/(?<![-\w])(-?[_a-zA-Z][_a-zA-Z0-9-]*)\s*\(/gu)) {
+    if (forbiddenFunctions.has(match[1]!.toLowerCase()) || match[1]!.toLowerCase() === "expression") fail(path, "unsupported style value");
+  }
+  const variables = [...value.matchAll(/var\(\s*(--[a-z][A-Za-z0-9-]*)\s*\)/giu)];
+  if ((value.match(/var\s*\(/giu) ?? []).length !== variables.length) fail(path, "CSS variable fallback is not allowed");
+  for (const match of variables) if (tokens && !Object.hasOwn(tokens, match[1]!.slice(2))) fail(path, "unknown token");
+  for (const match of value.matchAll(/(?<![\w.])(-?(?:\d+(?:\.\d+)?|\.\d+))(px|rem|em|ex|cap|ch|ic|lh|rlh|%|vw|vh|vi|vb|vmin|vmax|svw|svh|svi|svb|lvw|lvh|lvi|lvb|dvw|dvh|dvi|dvb|cqw|cqh|cqi|cqb|cqmin|cqmax|ms|s)(?![A-Za-z0-9_-])/giu)) {
+    const amount = Math.abs(Number(match[1])), unit = match[2]!.toLowerCase();
+    const limit = unit === "s" ? 3600 : unit === "ms" ? 3_600_000 : cssLengthLimits[unit];
+    if (limit !== undefined && amount > limit) fail(path, "CSS numeric value exceeds its limit");
+  }
+}
+
+export function rewriteTokenVariables(value: string): string {
+  return value.replace(/var\(\s*--([a-z][A-Za-z0-9-]*)\s*\)/giu, "var(--nw-$1)");
+}
+
 export function tokenCssValue(token: DesignToken): string {
-  return typeof token.value === "number" && token.type === "length" ? `${token.value}px` : String(token.value);
+  const value = typeof token.value === "number" && token.type === "length" ? `${token.value}px` : String(token.value);
+  return rewriteTokenVariables(value);
 }
 /** CSS family names containing numeric words require a quoted string (e.g. Font Awesome 6 Brands). */
 export function fontFamilyCss(value: string): string {
-  return value.split(",").map((family) => {
+  const families: string[] = [];
+  let quote = "", start = 0;
+  for (let index = 0; index < value.length; index++) {
+    const character = value[index]!;
+    if (quote) { if (character === quote) quote = ""; continue; }
+    if (character === '"' || character === "'") quote = character;
+    else if (character === ",") { families.push(value.slice(start, index)); start = index + 1; }
+  }
+  families.push(value.slice(start));
+  return families.map((family) => {
     const name = family.trim();
+    if (/^(?:"[^"]*"|'[^']*')$/u.test(name)) return name;
     return name.split(/\s+/).some((word) => /^-?\d/.test(word)) ? JSON.stringify(name) : name;
   }).join(", ");
 }
 export function parseTokens(value: unknown, path: string): Record<string, DesignToken> {
   const source = record(value, path), result: Record<string, DesignToken> = {};
   if (Object.keys(source).length > 128) fail(path, "too many tokens");
+  const tokenNames = Object.fromEntries(Object.keys(source).map((name) => [name, { type: "value", value: "initial" } satisfies DesignToken]));
   for (const [name, raw] of Object.entries(source)) {
     tokenName(name, path);
     const token = record(raw, `${path}.${name}`);
     keys(token, ["type", "value", "label"], `${path}.${name}`);
     const type = token.type;
-    if (typeof type !== "string" || !["color", "length", "fontFamily", "number"].includes(type)) fail(path, "unknown token type");
-    if (!(typeof token.value === "string" && token.value.length <= 256 || finite(token.value))) fail(path, "invalid token value");
+    if (typeof type !== "string" || !["color", "length", "fontFamily", "number", "value"].includes(type)) fail(path, "unknown token type");
+    if (!(typeof token.value === "string" || finite(token.value)) || type === "value" && typeof token.value !== "string") fail(path, "invalid token value");
     const parsed = { type, value: token.value } as DesignToken;
-    const text = tokenCssValue(parsed);
-    const valid = type === "color" ? color(text) : type === "length" ? length(text) : type === "fontFamily" ? fontFamily(text) : finite(token.value);
-    if (!valid) fail(`${path}.${name}`, "invalid token value");
+    if (type === "number") { if (!finite(token.value)) fail(`${path}.${name}`, "invalid token value"); }
+    else {
+      const text = String(token.value);
+      assertSafeCssValue(text, tokenNames, `${path}.${name}.value`);
+      if (type === "color" && text.startsWith("#") && !/^#[\da-f]{3}(?:[\da-f]|[\da-f]{3}|[\da-f]{5})?$/iu.test(text)) fail(`${path}.${name}.value`, "unsupported style value");
+    }
     if (token.label !== undefined) parsed.label = label(token.label, `${path}.${name}.label`);
     result[name] = parsed;
   }
@@ -251,9 +315,14 @@ export function parseTokens(value: unknown, path: string): Record<string, Design
 }
 function literal(property: StyleProperty, value: unknown, path: string): string {
   const spec = specs[property];
-  if (!(typeof value === "string" && value.length > 0 && value.length <= 256 || finite(value))) fail(path, "invalid style value");
-  const text = typeof value === "number" && spec.px ? `${value}px` : typeof value === "number" && spec.unit ? `${value}${spec.unit}` : String(value);
-  if (!spec.valid(text)) fail(path, "unsupported style value");
+  if (!(typeof value === "string" || finite(value))) fail(path, "invalid style value");
+  const text = typeof value === "number" && spec?.px ? `${value}px` : typeof value === "number" && spec?.unit ? `${value}${spec.unit}` : String(value);
+  if (property === "zIndex" && /^-?\d+$/u.test(text) && Math.abs(Number(text)) > 9999) fail(path, "CSS numeric value exceeds its limit");
+  assertSafeCssValue(text, undefined, path);
+  // css-tree を遅延読込みする前にも、専用欄で判定できる明白な誤入力は即時に止める。
+  if (spec?.kind === "color" && text.startsWith("#") && !/^#[\da-f]{3}(?:[\da-f]|[\da-f]{3}|[\da-f]{5})?$/iu.test(text)) fail(path, "unsupported style value");
+  if (spec?.kind === "length" && /^[a-z][\w-]*$/iu.test(text) && !spec.valid(text)) fail(path, "unsupported style value");
+  if ((property === "backgroundFilter" || property === "clipShape" || property === "skew") && !spec?.valid(text)) fail(path, "unsupported style value");
   return text;
 }
 /** 単一の style 値を通常の style と同じ規則で検証する。 */
@@ -263,29 +332,46 @@ export function parseStyleValue(property: StyleProperty, value: unknown, tokens:
     keys(reference, ["token"], valuePath);
     if (typeof reference.token !== "string" || !Object.hasOwn(tokens, reference.token)) fail(path, "unknown token");
     const token = tokens[reference.token]!;
-    if (token.type !== specs[property].kind) fail(path, "incompatible token type");
-    literal(property, tokenCssValue(token), path);
+    const expected = specs[property]?.kind;
+    if (expected && token.type !== expected && token.type !== "value") fail(path, "incompatible token type");
     return { token: reference.token };
   }
-  literal(property, value, valuePath);
+  const text = literal(property, value, valuePath);
+  assertSafeCssValue(text, tokens, valuePath);
   return value as string | number;
 }
 /** URL・token・数値は受け付けず、素材参照だけを通す。 */
-function backgroundImage(value: unknown, path: string): BackgroundImageValue | "none" {
-  if (value === "none") return value;
+function backgroundImageLayer(value: unknown, tokens: Record<string, DesignToken>, path: string): BackgroundImageLayer {
+  if (typeof value === "string") {
+    assertSafeCssValue(value, tokens, path);
+    if (!/^(?:repeating-)?(?:linear|radial|conic)-gradient\(/iu.test(value)) fail(path, "background image strings must be gradients");
+    return value;
+  }
   const source = record(value, path);
   keys(source, ["asset"], path);
   return { asset: parseAssetReference(source.asset, `${path}.asset`) };
+}
+function backgroundImage(value: unknown, tokens: Record<string, DesignToken>, path: string): BackgroundImageValue | "none" | BackgroundImageLayer[] {
+  if (value === "none") return value;
+  if (Array.isArray(value)) {
+    if (!value.length || value.length > 16) fail(path, "invalid background image layers");
+    return value.map((layer, index) => backgroundImageLayer(layer, tokens, `${path}[${index}]`));
+  }
+  const layer = backgroundImageLayer(value, tokens, path);
+  if (typeof layer === "string") fail(path, "a gradient background must be a layer array");
+  return layer;
 }
 function declarations(value: unknown, tokens: Record<string, DesignToken>, path: string, allowed?: readonly string[]): StyleDeclarations {
   const source = record(value, path), result: StyleDeclarations = {};
   for (const [name, raw] of Object.entries(source)) {
     // 背景画像は素材参照だけ。文字スタイル（allowed あり）では受け付けない。
-    if (name === "backgroundImage" && !allowed) { result.backgroundImage = backgroundImage(raw, `${path}.${name}`); continue; }
-    if (!Object.hasOwn(specs, name) || allowed && !allowed.includes(name)) fail(path, "unknown style property");
+    if (name === "backgroundImage" && !allowed) { result.backgroundImage = backgroundImage(raw, tokens, `${path}.${name}`); continue; }
+    if (!isStyleProperty(name) || allowed && !allowed.includes(name)) fail(`${path}.${name}`, "unknown style property");
     const property = name as StyleProperty;
     result[property] = parseStyleValue(property, raw, tokens, path, `${path}.${name}`);
   }
+  if (result.transform !== undefined && result.skew !== undefined) fail(path, "transform and skew cannot be combined");
+  if (result.clipPath !== undefined && result.clipShape !== undefined) fail(path, "clipPath and clipShape cannot be combined");
   return result;
 }
 function responsive(value: unknown, tokens: Record<string, DesignToken>, path: string, allowed?: readonly string[]): { minWidth: number; declarations: StyleDeclarations }[] {
@@ -337,24 +423,30 @@ function parseHidden(value: unknown, path: string): HiddenRange[] {
   });
 }
 /** extras: 状態・登場・幅別の非表示・文字スタイル。業務ブロックの表示領域では受け付けない。 */
-export function parseStyle(value: unknown, tokens: Record<string, DesignToken>, path: string, textStyles: Readonly<Record<string, TextStyle>> = {}, extras = true): NodeStyle {
+export function parseStyle(value: unknown, tokens: Record<string, DesignToken>, path: string, textStyles: Readonly<Record<string, TextStyle>> = {}, extras = true,
+  allowed?: readonly string[]): NodeStyle {
   const source = record(value, path), result: NodeStyle = {};
   keys(source, extras ? ["textStyle", "base", "responsive", "states", "appear", "hidden", "richText"] : ["base", "responsive"], path);
   if (source.textStyle !== undefined) {
     if (typeof source.textStyle !== "string" || !Object.hasOwn(textStyles, source.textStyle)) fail(`${path}.textStyle`, "unknown text style");
     result.textStyle = source.textStyle;
   }
-  if (source.base !== undefined) result.base = declarations(source.base, tokens, `${path}.base`);
-  if (source.responsive !== undefined) result.responsive = responsive(source.responsive, tokens, path);
+  if (source.base !== undefined) result.base = declarations(source.base, tokens, `${path}.base`, allowed);
+  if (source.responsive !== undefined) result.responsive = responsive(source.responsive, tokens, path, allowed);
   if (source.states !== undefined) result.states = parseStates(source.states, tokens, `${path}.states`);
   if (source.appear !== undefined) result.appear = parseAppear(source.appear, `${path}.appear`);
   if (source.hidden !== undefined) result.hidden = parseHidden(source.hidden, `${path}.hidden`);
+  const nodeDeclarations = [result.base, ...(result.responsive ?? []).map((entry) => entry.declarations), ...Object.values(result.states ?? {})];
+  if (nodeDeclarations.some((values) => values?.transform !== undefined) && nodeDeclarations.some((values) => values?.skew !== undefined))
+    fail(path, "transform and skew cannot be combined on one node");
+  if (nodeDeclarations.some((values) => values?.clipPath !== undefined) && nodeDeclarations.some((values) => values?.clipShape !== undefined))
+    fail(path, "clipPath and clipShape cannot be combined on one node");
   if (source.richText !== undefined) {
     const parts = record(source.richText, `${path}.richText`), richText: Partial<Record<RichTextStylePart, NodeStyle>> = {};
     keys(parts, richTextStyleParts, `${path}.richText`);
     for (const part of richTextStyleParts) {
       if (parts[part] === undefined) continue;
-      const at = `${path}.richText.${part}`, style = parseStyle(parts[part], tokens, at, {}, false);
+      const at = `${path}.richText.${part}`, style = parseStyle(parts[part], tokens, at, {}, false, richTextProperties);
       for (const [where, values] of [["base", style.base], ...(style.responsive ?? []).map((entry, index) => [`responsive[${index}].declarations`, entry.declarations] as const)] as const) {
         const unsupported = richTextUnsupportedProperties.find((property) => values && Object.hasOwn(values, property));
         if (unsupported) fail(`${at}.${where}.${unsupported}`, "rich text parts cannot use background images or background filters");
@@ -385,12 +477,13 @@ export function parseTextStyles(value: unknown, tokens: Record<string, DesignTok
 }
 export function declarationCss(property: StyleProperty, value: StyleValue): string {
   if (property === "skew") {
-    const cssValue = typeof value === "object" ? `var(--nw-${value.token})` : literal(property, value, property);
+    const cssValue = typeof value === "object" ? `var(--nw-${value.token})` : rewriteTokenVariables(literal(property, value, property));
     return `transform:skew(${cssValue.split(" ").join(",")});`;
   }
   if (property === "clipShape") return `clip-path:${clipShapePolygons[String(value)] ?? "none"};`;
-  const cssName = property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
-  let cssValue = typeof value === "object" ? `var(--nw-${value.token})` : literal(property, value, property);
+  const cssName = property === "backgroundFilter" ? "background-filter" : cssPropertyNames[property as keyof typeof cssPropertyNames]
+    ?? property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+  let cssValue = typeof value === "object" ? `var(--nw-${value.token})` : rewriteTokenVariables(literal(property, value, property));
   if (property === "fontFamily" && typeof value !== "object") cssValue = fontFamilyCss(cssValue);
-  return `${cssName}:${cssValue};`;
+  return property === "backdropFilter" ? `-webkit-backdrop-filter:${cssValue};${cssName}:${cssValue};` : `${cssName}:${cssValue};`;
 }

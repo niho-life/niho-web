@@ -9604,7 +9604,7 @@ testWithD1("Managed draft saves return the path, reason and node of a document t
   const original = await body(await gui("GET"), 200);
   const rejected = [
     [{ type: "element", id: "arrow", tag: "span", icon: "arrow-right", attrs: { "aria-hidden": "true" }, children: [] }, "", "icon requires role img and aria-label", "arrow"],
-    [{ type: "element", id: "box", tag: "div", style: { base: { position: "absolute", left: "calc(7% + 54px)" } }, children: [] }, ".style.base.left", "unsupported style value", "box"],
+    [{ type: "element", id: "box", tag: "div", style: { base: { position: "absolute", left: "1px 2px" } }, children: [] }, ".style.base.left", "invalid value for left", "box"],
     [{ type: "element", id: "form", tag: "form", children: [{ type: "element", id: "choice", tag: "fieldset", attrs: { name: "plan" }, children: [
       { type: "element", id: "legend", tag: "legend", children: [{ type: "text", text: "プラン" }] },
       { type: "element", id: "row", tag: "div", children: [

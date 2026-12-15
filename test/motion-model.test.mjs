@@ -19,7 +19,8 @@ test("state edits write hover and focus together in one history entry and prune 
   assert.deepEqual(nodeAt(cleared, [0, 2]).style.states, { focus: { color: { token: "ink" }, translate: "0 -2px" }, active: { scale: 0.98 } });
   const empty = editDocument(editDocument(cleared, { type: "state", path: [0, 2], state: "focus", values: { color: undefined, translate: undefined } }), { type: "state", path: [0, 2], state: "active", values: { scale: undefined } });
   assert.deepEqual(nodeAt(empty, [0, 2]).style, {});
-  for (const values of [{ width: 10 }, { color: "red;}" }, { scale: 10 }]) assert.throws(() => editDocument(original, { type: "state", path: [0, 2], state: "hover", values }), DocumentValidationError);
+  assert.doesNotThrow(() => editDocument(original, { type: "state", path: [0, 2], state: "hover", values: { width: 10, scale: 10 } }));
+  for (const values of [{ color: "red;}" }, { skew: 181 }]) assert.throws(() => editDocument(original, { type: "state", path: [0, 2], state: "hover", values }), DocumentValidationError);
   assert.throws(() => editDocument(original, { type: "state", path: [0, 2], state: "visited", values: { color: "#000" } }), /状態が不正/);
   assert.throws(() => editDocument(original, { type: "state", path: [0, 2, 0], state: "hover", values: { color: "#000" } }), /親要素/);
 });

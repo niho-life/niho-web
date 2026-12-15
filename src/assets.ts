@@ -184,9 +184,12 @@ export function collectAssetReferences(document: PageDocument): AssetPlacement[]
         }
       }
       const base = node.style?.base?.backgroundImage;
-      if (base && base !== "none") result.push({ reference: copy(base.asset), nodeId: node.id, target: "background", breakpoint: "base" });
+      if (base && base !== "none") for (const layer of Array.isArray(base) ? base : [base]) if (typeof layer !== "string")
+        result.push({ reference: copy(layer.asset), nodeId: node.id, target: "background", breakpoint: "base" });
       for (const entry of node.style?.responsive ?? []) {
-        if (entry.declarations.backgroundImage && entry.declarations.backgroundImage !== "none") result.push({ reference: copy(entry.declarations.backgroundImage.asset), nodeId: node.id, target: "background", breakpoint: entry.minWidth });
+        const background = entry.declarations.backgroundImage;
+        if (background && background !== "none") for (const layer of Array.isArray(background) ? background : [background]) if (typeof layer !== "string")
+          result.push({ reference: copy(layer.asset), nodeId: node.id, target: "background", breakpoint: entry.minWidth });
       }
       if (node.type === "element") visit(node.children);
     }

@@ -15,6 +15,28 @@ const { PageEditor } = await import("@niho/web/editor");
 const { renderPageToHtml } = await import("@niho/web/server");
 const { parsePageDocument } = await import("@niho/web/core");
 const fixture = JSON.parse(readFileSync(new URL("../examples/page.json", import.meta.url), "utf8"));
+const { UnitField } = await import("../dist/editor-fields.js");
+
+test("cancelled or unmounted CSS inputs never apply a pending validation", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container), applied = [];
+  let resolve;
+  const render = () => root.render(createElement(UnitField, {
+    caption: "幅", fieldKey: "width", value: 10, units: ["px"],
+    apply: (value) => { applied.push(value); }, validate: () => new Promise((done) => { resolve = done; })
+  }));
+  await act(async () => render());
+  await change(container.querySelector("input"), "20");
+  await click(button("入力を取り消す", container));
+  await act(async () => resolve(undefined));
+  assert.deepEqual(applied, []);
+  await change(container.querySelector("input"), "30");
+  await act(async () => root.unmount());
+  await act(async () => resolve(undefined));
+  assert.deepEqual(applied, []);
+  container.remove();
+});
 
 const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 const left = () => document.querySelector('[aria-label="サイト・ページ・レイヤー"]');
@@ -655,6 +677,10 @@ test("invalid width and color values are rejected and the previous values are sa
     assert.ok(!canvasCss().includes("display:none"));
     await click(button("入力を取り消す", field("幅", right()))); await click(button("入力を取り消す", field("背景色", right())));
     assert.equal(input("幅", right()).value, "50");
+    await change(input("幅", right()), "1px 2px");
+    assert.ok(field("幅", right()).querySelector('[role="alert"]'), "遅延読込みした CSS 文法検査の理由を出す");
+    assert.equal(button("下書き保存").disabled, true);
+    await click(button("入力を取り消す", field("幅", right())));
     await click(button("下書き保存"));
     const base = app.calls.saves[0].document.body[0].style.base;
     assert.equal(base.width, "50%"); assert.equal(base.backgroundColor, undefined);

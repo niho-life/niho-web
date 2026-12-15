@@ -678,7 +678,7 @@ test("pull reads a newer Studio's added keys and operations, and push reports an
 // #775: 保存の検査（parsePageDocument）で拒否される文書を、check が先に path と reason 付きで報告する。
 const saveRejectedNodes = {
   icon: { type: "element", id: "arrow", tag: "span", icon: "arrow-right", attrs: { "aria-hidden": "true" }, children: [] },
-  calc: { type: "element", id: "box", tag: "div", style: { base: { position: "absolute", left: "calc(7% + 54px)" } }, children: [] },
+  grammar: { type: "element", id: "box", tag: "div", style: { base: { position: "absolute", left: "1px 2px" } }, children: [] },
   fieldset: { type: "element", id: "form", tag: "form", children: [{ type: "element", id: "choice", tag: "fieldset", attrs: { name: "plan" }, children: [
     { type: "element", id: "legend", tag: "legend", children: [{ type: "text", text: "プラン" }] },
     { type: "element", id: "row", tag: "div", children: [
@@ -689,14 +689,14 @@ test("check and push report the save check's path and reason for a page the save
   const ws = await pulled(t);
   const home = await ws.readJson(HOME), about = await ws.readJson(ABOUT), english = await ws.readJson(EN_HOME);
   home.body[0].children.push(saveRejectedNodes.icon);
-  about.body.push(saveRejectedNodes.calc);
+  about.body.push(saveRejectedNodes.grammar);
   english.body.push(saveRejectedNodes.fieldset);
   await ws.writeJson(HOME, home);
   await ws.writeJson(ABOUT, about);
   await ws.writeJson(EN_HOME, english);
   const expected = {
     [HOME]: { path: `$.body[0].children[${home.body[0].children.length - 1}]`, reason: "icon requires role img and aria-label", nodeId: "arrow" },
-    [ABOUT]: { path: `$.body[${about.body.length - 1}].style.base.left`, reason: "unsupported style value", nodeId: "box" },
+    [ABOUT]: { path: `$.body[${about.body.length - 1}].style.base.left`, reason: "invalid value for left", nodeId: "box" },
     [EN_HOME]: { path: `$.body[${english.body.length - 1}].children[0].children`, reason: "fieldset requires one named radio group", nodeId: "choice" }
   };
   const errorOf = ({ path, reason, nodeId }) => ({ code: "invalid_document", message: `${path}: ${reason}`, path, reason, nodeId });

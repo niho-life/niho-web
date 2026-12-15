@@ -655,14 +655,14 @@ export function BackgroundImageField({ declarations, assets, lock, disabled, onP
   label?: string; detailsLabel?: string;
   onPick: () => void; onClear: () => void; onStyle: (property: StyleProperty, value: StyleValue | undefined) => void;
 }) {
-  const background = declarations?.backgroundImage, image = background && background !== "none" ? background : undefined;
+  const background = declarations?.backgroundImage, image = background && background !== "none" && !Array.isArray(background) ? background : undefined;
   const src = image ? resolvedAsset(assets, image.asset)?.src : undefined, imageLock = lock("backgroundImage");
   // 画像を外してもサイズ・位置・繰り返しは残るので、その指定があるときも開いておく。
   const detailed = backgroundChoices.some(([property]) => declarations?.[property] !== undefined), used = !!image || detailed || overrides.length > 0;
   // 背景画像も詳細の指定も無いときは「背景画像 なし」の1行に畳む。画像を選ぶと開いて、サイズ・位置・繰り返しを出す。
   return <details open={used ? true : undefined} className="e-asset-background"><summary>{label}{!used && <small className="e-none">なし</small>}</summary>
-    <div className={`e-asset-preview e-asset-mini e-row${overrides.includes("backgroundImage") ? " e-own" : ""}`}>{src ? <img src={src} alt="" /> : <span className="e-asset-missing">{image ? "画像を表示できません" : "背景画像はありません"}</span>}</div>
-    <div className={`e-actions e-row${overrides.includes("backgroundImage") ? " e-own" : ""}`}><button type="button" disabled={disabled || !!imageLock} onClick={onPick}>背景画像を選ぶ</button>{image && <button type="button" disabled={disabled || !!imageLock} onClick={onClear}>背景画像を外す</button>}</div>
+    <div className={`e-asset-preview e-asset-mini e-row${overrides.includes("backgroundImage") ? " e-own" : ""}`}>{src ? <img src={src} alt="" /> : <span className="e-asset-missing">{Array.isArray(background) ? `${background.length} レイヤー` : image ? "画像を表示できません" : "背景画像はありません"}</span>}</div>
+    <div className={`e-actions e-row${overrides.includes("backgroundImage") ? " e-own" : ""}`}><button type="button" disabled={disabled || !!imageLock} onClick={onPick}>背景画像を選ぶ</button>{background && background !== "none" && <button type="button" disabled={disabled || !!imageLock} onClick={onClear}>背景画像を外す</button>}</div>
     {imageLock && <small className="e-help">ロック: {imageLock}</small>}
     {used && detailsLabel && <h4>{detailsLabel}</h4>}
     {used && backgroundChoices.map(([property, caption, choices]) => {

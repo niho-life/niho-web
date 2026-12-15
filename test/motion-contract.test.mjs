@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { publicNodeSelector } from "./public-selector.mjs";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { DocumentValidationError, generatePageCss, pageScopeKey, parseComponentLibrary, parsePageDocument, resolvePageDocument } from "@niho/web/core";
+import { assertPersistableStyles, DocumentValidationError, generatePageCss, pageScopeKey, parseComponentLibrary, parsePageDocument, resolvePageDocument } from "@niho/web/core";
 import { renderPageToHtml } from "@niho/web/server";
 import { canvasCss } from "../dist/css.js";
 import { carouselPreset, togglePreset } from "../dist/interaction-presets.js";
@@ -14,30 +14,31 @@ const withBase = (declarations) => { const input = doc(); input.body[0].style.ba
 const withStyle = (style) => { const input = doc(); input.body[0].children[2].style = style; return input; };
 const link = (scope) => `[data-nw-key="${scope}"] [data-nw-owner="${scope}"][data-nw-node="link"]`;
 
-test("transform, transition and carousel properties accept only closed values at their limits", () => {
-  for (const declarations of [{ translate: "12px" }, { translate: "12px -4px" }, { translate: 1000 }, { translate: "-1000px 64rem" }, { translate: "100% -100%" }, { translate: 0 },
-    { rotate: "-360deg" }, { rotate: 360 }, { rotate: "45.5deg" }, { scale: 1.05 }, { scale: "1 1.2" }, { scale: 0 }, { scale: 5 }, { skew: 30 }, { skew: "12deg -5deg" }, ...["left top", "center", "right bottom", "center top"].map((transformOrigin) => ({ transformOrigin })),
-    { transitionDuration: "0s" }, { transitionDuration: "5s" }, { transitionDuration: "5000ms" }, { transitionDuration: 300 }, { transitionDelay: ".2s" }, ...["ease", "ease-in", "ease-out", "ease-in-out", "linear"].map((transitionTimingFunction) => ({ transitionTimingFunction })),
-    { overflowX: "auto" }, { overflowX: "scroll" }, { scrollSnapType: "x mandatory" }, { scrollSnapType: "x proximity" }, { scrollSnapAlign: "center" }]) {
-    assert.doesNotThrow(() => parsePageDocument(withBase(declarations)), JSON.stringify(declarations));
+test("transform, transition and carousel properties support standard CSS values", () => {
+  for (const declarations of [{ translate: "calc(10px + 2px)" }, { translate: "1001px" }, { rotate: "1turn" }, { scale: "105%" },
+    { transitionDuration: "6s" }, { transitionTimingFunction: "cubic-bezier(0, 0, 1, 1)" }, { transform: "rotate(10deg)" },
+    { overflowX: "clip" }, { scrollSnapType: "y mandatory" }]) {
+    assert.doesNotThrow(() => assertPersistableStyles(parsePageDocument(withBase(declarations))), JSON.stringify(declarations));
   }
-  for (const declarations of [{ translate: "calc(10px + 2px)" }, { translate: "1001px" }, { translate: "65rem" }, { translate: "101%" }, { translate: "1px 2px 3px" }, { translate: "1px  2px" }, { translate: "1px;color:red" },
-    { rotate: "720deg" }, { rotate: "361deg" }, { rotate: -361 }, { rotate: "1turn" }, { rotate: "45" }, { scale: 10 }, { scale: "5.1" }, { scale: -1 }, { scale: "1 1 1" }, { scale: "105%" }, { skew: 181 }, { skew: "1deg 2deg 3deg" }, { skew: "calc(1deg)" },
-    { transformOrigin: "top left" }, { transformOrigin: "50% 50%" }, { transitionDuration: "6s" }, { transitionDuration: "5001ms" }, { transitionDuration: "1min" }, { transitionDuration: "-1s" }, { transitionDuration: 5001 },
-    { transitionTimingFunction: "cubic-bezier(0, 0, 1, 1)" }, { transitionTimingFunction: "steps(2)" }, { transitionProperty: "all" }, { transform: "rotate(10deg)" }, { animation: "spin 1s" },
-    { overflowX: "clip" }, { scrollSnapType: "y mandatory" }, { scrollSnapType: "both" }, { scrollSnapAlign: "left" }, { rotate: { token: "space" } }]) {
-    reject(withBase(declarations));
+  for (const declarations of [{ translate: "1px;color:red" }, { skew: 181 }, { skew: "1deg 2deg 3deg" },
+    { animation: "spin 1s" }]) reject(withBase(declarations));
+  for (const declarations of [{ translate: "1px 2px 3px 4px" }, { rotate: "45" }, { transitionDuration: "-1s" },
+    { transitionTimingFunction: "steps(0)" }, { scrollSnapAlign: "left" }, { rotate: { token: "space" } }]) {
+    assert.throws(() => assertPersistableStyles(parsePageDocument(withBase(declarations))), DocumentValidationError);
   }
   const css = generatePageCss(withBase({ translate: "12px -4px", rotate: -15, scale: "1 1.2", skew: "12deg -5deg", transformOrigin: "left top", overflowX: "auto", scrollSnapType: "x mandatory" }));
   for (const part of ["translate:12px -4px;", "rotate:-15deg;", "scale:1 1.2;", "transform:skew(12deg,-5deg);", "transform-origin:left top;", "overflow-x:auto;", "scroll-snap-type:x mandatory;"]) assert.ok(css.includes(part), part);
 });
 
-test("state styles allow only color, opacity, decoration and transform properties", () => {
+test("state styles accept standard properties and reject invalid states and values", () => {
   const input = doc(); input.tokens.accent = { type: "color", value: "#c0392b" };
   input.body[0].children[2].style = { states: { hover: { color: { token: "accent" }, translate: "0 -2px", textDecorationLine: "underline" }, focus: { backgroundColor: "#fff8e6", borderColor: "#195640" }, active: { opacity: 0.8, scale: 0.98, rotate: 2, skew: "2deg 3deg" } } };
   assert.deepEqual(parsePageDocument(input).body[0].children[2].style, input.body[0].children[2].style);
-  for (const states of [{ hover: { width: 10 } }, { hover: { display: "none" } }, { hover: { fontSize: 20 } }, { visited: { color: "red" } }, { hover: { color: { token: "space" } } },
-    { hover: { backgroundImage: { asset: { provider: "uploads", id: "x" } } } }, { hover: { color: "red;}" } }, { hover: { transitionDuration: 200 } }, { hover: [] }, []]) reject(withStyle({ states }));
+  for (const states of [{ hover: { width: 10 } }, { hover: { display: "none" } }, { hover: { fontSize: 20 } }, { hover: { transitionDuration: 200 } }]) {
+    assert.doesNotThrow(() => assertPersistableStyles(parsePageDocument(withStyle({ states }))));
+  }
+  for (const states of [{ visited: { color: "red" } }, { hover: { color: { token: "space" } } },
+    { hover: { backgroundImage: { asset: { provider: "uploads", id: "x" } } } }, { hover: { color: "red;}" } }, { hover: [] }, []]) reject(withStyle({ states }));
 });
 
 test("appear and hidden ranges validate effects, timing and ordered non-overlapping widths", () => {
@@ -124,5 +125,5 @@ test("block slots reject state, appear, hidden and text style keys while instanc
   const page = doc(); page.body.push({ type: "instance", id: "reserve", component: "button", style: { states: { hover: { backgroundColor: "#eef3ef" }, focus: { color: "#000" } }, appear: { effect: "fade", trigger: "view", duration: 500, delay: 0 } } });
   const resolved = resolvePageDocument(parsePageDocument(page, {}, { components }), components).document.body.at(-1);
   assert.deepEqual(resolved.style, { states: { hover: { color: "#195640", backgroundColor: "#eef3ef" }, focus: { color: "#000" } }, appear: { effect: "fade", trigger: "view", duration: 500, delay: 0 }, hidden: [{ minWidth: 1280 }] });
-  const bad = structuredClone(page); bad.body.at(-1).style.states.hover.width = 10; reject(bad, {}, { components });
+  const wider = structuredClone(page); wider.body.at(-1).style.states.hover.width = 10; assert.doesNotThrow(() => parsePageDocument(wider, {}, { components }));
 });

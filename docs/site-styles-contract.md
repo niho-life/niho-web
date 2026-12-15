@@ -40,6 +40,18 @@ type SiteStylesEdit =
 
 tokenまたは文字スタイルをdeleteするとき、ホストは全参照を列挙します。参照が1件でもあれば何も書かず、`{ status: "referenced", usages }` を返します。usageはkind、安定ID、任意のlocale/pathを持ち、GUIとCLIは利用箇所を表示します。未参照の定義だけ削除できます。値更新と追加も、変更後のdraft全体を信頼境界で再検証してから保存します。
 
+CSS 値はページ文書と同じ二段検査を使います。`parseSiteStylesWithFrame` が URL・区切り文字・禁止関数・未定義 token・括弧・長さを軽量検査し、Studio Worker の `assertPersistableStyles` が tokens、textStyles、frame、componentLibrary を css-tree のプロパティ文法で再検査します。`site.styles.edit` の確定前とサイト公開の準備で必ず実行し、CLI の `check` / `push` も同じ関数を使います。値の型、`var(--token)` の書換え、背景レイヤー、shorthand 順は [文書契約](document-contract.md#トークンと-style) と同じです。
+
+| 保存・公開経路 | 共通の検査境界 |
+| --- | --- |
+| ページの save / apply / restore | `persistDraft` → `storePageSource` |
+| ページ・Project の作成、移行取込 | `storePageSource` |
+| `site.styles.edit`（tokens / textStyles / keyframes / frame / componentLibrary） | `putManagedSiteStyles` |
+| ページ・サイト・CMS の公開準備 | `prepareManagedPagePublicationBatch` |
+| CLI `check` / `push` | `validateFiles` |
+
+各共通境界が `assertPersistableStyles` を呼ぶことと、各入口がその境界へ集約されることを回帰テストで固定します。
+
 publishはdraft版とpublished版をCASし、サイト単位のpublished pointerを一度に切り替えます。request時に描画するhostは次の描画から新しいsnapshotを使います。Studio-native managed site は `site.styles.publish` を提供せず、styles の draft をサイトの公開（`site.publish`）の共通変更 `site-styles` として出し、公開中の全ページの HTML を同じ公開で作り直します。ページだけを選んだ公開は公開中の styles を使います。ページ公開・rollback・release-setのrequestやplanにstyle版やepochを含めません。
 
 ## CLI

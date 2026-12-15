@@ -106,26 +106,17 @@ Studio 内サイトでは Studio がこのホストで、送信内容を保存�
 
 ## トークンと style
 
-リストの `listStyleType` は `none`・丸・四角・十進番号・アルファベット・ローマ数字の定義済み値、`listStylePosition` は `inside` / `outside` に限定します。画像など行内要素の `verticalAlign` は定義済みの揃え方、または上限付きの長さだけを受け付けます。いずれも base と responsive に指定でき、公開 CSS と編集キャンバスで同じ値を使います。任意の画像 URL を印にする `list-style-image` や CSS 関数は受け付けません。
+style のプロパティ名は mdn-data 2.27.1 と css-tree 3.2.1 から生成した標準プロパティの camelCase 名です。`all`、`content`、animation shorthand、`--*`、ベンダー接頭辞は受け付けません。`backdropFilter` は出力時に `-webkit-backdrop-filter` も自動で付けます。NIHO 固有の `skew` / `clipShape` / `backgroundFilter` / `appear` は従来どおりです。CSS の `transform` / `clipPath` / `filter` は別の標準プロパティとして使えますが、同じ段の `transform` と `skew`、`clipPath` と `clipShape` は併用できません。
 
-tokens は最大 128 件です。名前は小文字英字から始まる英数字・`-` とし、`color` / `length` / `fontFamily` / `number` の型を持ちます。任意の `label` は編集画面の表示名で、前後の空白を除いて 1 文字以上・60 文字以内、制御文字を含みません。CSS には出力しません。`{ token: 'ink' }` は定義済みかつプロパティと型が一致し、解決した値自体もそのプロパティに適合するときだけ使えます。token value から別 token への参照はできません。
+tokens は最大 128 件です。名前は小文字英字から始まる英数字・`-` とし、`color` / `length` / `fontFamily` / `number` / `value` の型を持ちます。`length` は `clamp()` / `min()` / `max()` / `calc()`、`color` は `rgb()` / `hsl()` / `oklch()` / `color-mix()` 等の標準色、`fontFamily` は引用符付き family、`value` は URL を含まない任意の CSS 値を持てます。`{ token: "ink" }` と値中の `var(--ink)` は定義済み token だけを参照でき、出力では `var(--nw-ink)` になります。`var()` の fallback は受け付けません。
 
-`color` は HEX（3/4/6/8桁）と限定した基本色名、`length` は 0 または px / rem / em / % / vh / dvh / vw / vmin / vmax / ch、`fontFamily` は引用符を要しない名前のカンマ区切り、`number` は有限数です。幅・高さ・最小幅・最大幅に限り、`calc(<数値>% ± <数値>px)` の形も使えます（割合は 1,000 以下、px は 10,000 以下）。細かい値の正は `src/style-values.ts` の検証です。`rgb()`、`hsl()`、任意の `calc()`、カスタム CSS 変数、任意の selector・擬似クラス・擬似要素、任意のアニメーション・`transform` 文字列は v1 に含めません。状態（hover・focus・active）、変形、遷移、登場、幅別の非表示は下の「演出」の範囲だけを許可します。画像 URL は style に直接書けません。背景画像は `backgroundImage: { asset: { provider, id } }` の素材参照だけを受け付け、解決済みの安全な URL から `background-image:url("…")` を生成します。未解決の背景画像は宣言を出しません。`backgroundSize` / `backgroundPosition` / `backgroundRepeat` は列挙値です。
+値は二段で検査します。`parsePageDocument` は 1,024 文字、括弧、数値上限を確認し、`;` `{` `}` `!` `\\` `<`、制御文字、URL token、`url` / `src` / `image` / `image-set` / `-webkit-image-set` / `element` / `paint` / `attr` を拒否します。Studio の全保存境界、公開準備、CLI の `check` / `push` はさらに css-tree lexer でプロパティ固有の文法を検査します。px は絶対値 10,000、相対長・割合は 1,000、時間は 3,600s までです。
 
-枠線幅は `borderWidth` で四辺共通の幅を指定し、`borderTopWidth` / `borderRightWidth` / `borderBottomWidth` / `borderLeftWidth` で各辺を上書きできます。辺ごとの指定は、同じ段の共通指定より優先します。各プロパティは非負の長さまたは `length` token を受け付け、幅の上限は他の長さと同じです。生の CSS 値は保存しません。
+背景画像は従来の `{ asset: { provider, id } }` と `"none"` に加え、素材参照または gradient 文字列の配列を持てます。文字列は linear / radial / conic gradient（repeating を含む）だけです。`backgroundSize` / `backgroundPosition` / `backgroundRepeat` はカンマ区切りの複数レイヤー値を使えます。素材だけを URL / image-set に解決し、gradient とレイヤー順を公開・キャンバスで共通に保ちます。
 
-角丸の `borderRadius` は 1〜4 個の非負の長さに加えて、`<1〜4 個> / <1〜4 個>` の楕円の指定（小石のような形。`58% 42% 53% 47% / 46% 54% 46% 54%`）を受け付けます。`aspectRatio` は `auto`、正の数（`1.5`）、`<数> / <数>`（各数は 10,000 以下）です。`objectPosition` は `backgroundPosition` と同じ値（キーワードか 0〜100% を 1〜2 個）です。`clipShape` は形の名前だけを保存し、trusted code が持つ閉じた一覧（`none`、角の丸い家の形の `house`）から `clip-path` を生成します。任意の SVG・path・URL は受け付けません。形は要素の大きさに合わせて伸び、使わないページの CSS は変わりません。
+同じ段に shorthand と longhand がある場合、仕様データの対応から shorthand を先、longhand を後に出します。この順は公開 CSS とキャンバスの CSS 変数方式で共通です。
 
-表示を壊す過大値は拒否します。長さの上限は px が 10,000、rem / em / ch が 1,000、% / vh / dvh / vw / vmin / vmax が 1,000 です（負値は絶対値で判定）。数値だけの指定（px として扱うプロパティ）と length token も同じ上限です。`zIndex` は `auto` か絶対値 9,999 以下の整数です。
-
-文字の見た目には次の閉じた値を使えます。
-
-| プロパティ | 値 |
-| --- | --- |
-| `fontVariantEastAsian` | `normal` / `proportional-width` |
-| `fontStyle` | `normal` / `italic` |
-| `textDecorationLine` | `none` / `underline` / `line-through` |
-
+`borderRadius`、`aspectRatio`、`objectPosition` を含む標準プロパティは css-tree の標準文法に従います。`clipShape` だけは形の名前を保存し、trusted code の閉じた一覧（`none`、`house`）から `clip-path` を生成します。任意の SVG・path・URL は受け付けません。
 
 node の `style` は `base` と `responsive` の宣言を持ちます。base を先に、続いて minWidth 昇順の `@media` を生成します。Grid はトラック列と限定した `repeat()` / `minmax()` に対応します。生の selector や CSS ファイルを JSON から読み込みません。CSS と token 変数は文書の根（`data-nw-scope` と、その短い別名の `data-nw-key` を持つ要素）の下だけに出力します。公開出力は、ノードに文書の別名と出現順から作る class（`<別名>-<番号>`）を付け、`[data-nw-key="…"] .<class>.<class>` で選びます。class が文書ごとに異なるため、入れ子の別文書へ同じノード ID のルールが漏れません。ブラウザは規則を class で振り分けるので、各ノードは自分の規則だけを照合します。編集画面のキャンバスは、ノードの `data-nw-owner`（同じ短い別名）と `data-nw-node` の属性で選びます。どちらも詳細度は属性3つと同じ（0,3,0）です。公開出力は、ノードの規則を段（基本 → 幅の昇順）ごとにまとめ、`@media` は幅ごとに1つにし、同じ段の中で宣言が同じ規則の selector を束ねます（疑似クラス・疑似要素を含む selector は束ねません。ブラウザが知らない疑似要素が並びにあると、規則全体が捨てられるためです）。同じ要素に当たる規則の前後（基本 → 幅別）と、文字スタイルより後に出ることは変わりません。キャンバスはノードごとの順のままです。ノードへ任意 class / style / data 属性を付ける入口は設けません。
 
@@ -152,12 +143,12 @@ element と component の `style.textStyle` には存在する textStyles のキ
 | --- | --- | --- |
 | 変形 | `translate` / `rotate` / `scale` / `skew` / `transformOrigin`（base・responsive） | 移動は長さ 1〜2 個（px は ±1000、rem/em は ±64、% と vw/vh は ±100。数値は px）、回転は ±360deg（数値は deg）、拡大・縮小は 0〜5 の数 1〜2 個、傾きは ±180deg（数値は deg、2 軸は空白区切り）、原点は `left top` … `right bottom` と `center` の 9 値 |
 | 遷移 | `transitionDuration` / `transitionDelay` / `transitionTimingFunction` | 0〜5s（`ms` 可、数値は ms）と `ease` `ease-in` `ease-out` `ease-in-out` `linear` |
-| 状態 | `style.states.hover` / `focus` / `active` | `color` `backgroundColor` `borderColor` `opacity` `textDecorationLine` `translate` `rotate` `scale` `skew` だけ（color token 参照可） |
+| 状態 | `style.states.hover` / `focus` / `active` | 通常の style と同じ標準 CSS プロパティと NIHO 固有プロパティ |
 | 登場 | `style.appear` | `effect`（`fade` `fade-up` `fade-down` `fade-left` `fade-right` `zoom`）、`trigger`（`load` / `view`）、`duration` 100〜3000ms、`delay` 0〜3000ms、任意の `easing` |
 | 幅別の非表示 | `style.hidden` | `{ minWidth, maxWidth? }` の配列。minWidth は 0 か 320〜3840、maxWidth はその範囲の最後の幅（含む）で minWidth より大きい整数。昇順・重なりなし・最大 12 |
 | 横スクロール | `overflowX` / `scrollSnapType` / `scrollSnapAlign` | `visible` `hidden` `auto` `scroll` / `none` `x mandatory` `x proximity` / `none` `start` `center` `end` |
 
-CSS はノード規則の後に、状態 → 遷移 → 登場 → 幅別の非表示の順で出力します。hover は `@media (hover:hover){<sel>:hover{…}}`、focus はキーボード操作で必ず見える `<sel>:focus-visible{…}`、active は `<sel>:active{…}` です。`skew` は制限済み角度から `transform:skew(...)` を生成し、任意の transform 文字列は受け付けません。`transition-property` は文書に持たせず、そのノードの状態で使うプロパティ（`color` `background-color` `border-color` `opacity` `translate` `rotate` `scale` `transform` `text-decoration-color`）から生成します。状態スタイルの無いノードの遷移の指定は出力しません。
+CSS はノード規則の後に、状態 → 遷移 → 登場 → 幅別の非表示の順で出力します。hover は `@media (hover:hover){<sel>:hover{…}}`、focus はキーボード操作で必ず見える `<sel>:focus-visible{…}`、active は `<sel>:active{…}` です。NIHO 固有の `skew` は制限済み角度から `transform:skew(...)` を生成し、標準の `transform` は css-tree が認める URL を含まない値をそのまま出力します。`transition-property` は文書に持たせず、そのノードの状態で使う対応済みプロパティから生成します。状態スタイルの無いノードの遷移の指定は出力しません。
 
 登場の keyframes は文書 scope 付きの固定名（`<scope>-fade-up` 等）で、使われた効果だけを出力します。内容は動き始めの opacity と translate / scale だけで、レイアウトはずれません。`load` は `animation:<name> <duration>ms <easing> <delay>ms both`、`view` はさらに `@supports (animation-timeline: view())` の中で `animation-timeline:view(); animation-range:entry 0% entry 60%`（時間は auto、遅れは使わない）です。動きを減らす設定の利用者と未対応のブラウザでは animation 自体を適用しないため、内容はそのまま見えます。
 
@@ -174,7 +165,7 @@ CMS の本文（`target: "rich-text"` の結び付け）を入れる要素は、
 } }, "children": [] }
 ```
 
-- 種類は `p` `h2` `h3` `h4` `ul` `ol` `li` `a` `strong` `blockquote` `figure` `figcaption` `img` `nav`（目次）です。各種類は通常の style と同じ `base` / `responsive` の形で、値の検証（プロパティの許可リスト・値の形式・token）も同じです。`states` / `appear` / `hidden` / `textStyle` は受け付けません。背景画像（`backgroundImage`、素材の参照になる）と背景画像フィルター（`backgroundFilter`、本文の要素では文字や画像にも掛かってしまう）も受け付けません。
+- 種類は `p` `h2` `h3` `h4` `ul` `ol` `li` `a` `strong` `blockquote` `figure` `figcaption` `img` `nav`（目次）です。各種類は通常の style と同じ `base` / `responsive` の形で、値の文法と token 検査を共通にします。プロパティの許可リストは標準 CSS 全体へ広げる前の一覧を保ちます。`states` / `appear` / `hidden` / `textStyle` は受け付けません。背景画像（`backgroundImage`、素材の参照になる）と背景画像フィルター（`backgroundFilter`、本文の要素では文字や画像にも掛かってしまう）も受け付けません。
 - `responsive` の幅は、エディタの段・段の使用数・未使用の段の検出に含めます。本文の要素だけが使う幅は、正規化で隣の段へ自動でまとめません。
 - CSS は要素の規則の直後に、`<要素の selector>>:where(p){…}` の形で出します。`p` `h2`〜`h4` `ul` `ol` `blockquote` `figure` `nav` は直下、`li` は直下のリストの項目（`>:where(ul,ol)>:where(li)`、目次の一覧は含めない）、`a` `strong` `img` `figcaption` は中のすべてです。
 - `:where` で詳細度を足さないため、本文の要素自身の指定（CMS の本文の style 属性から作る要素の style）が同じ詳細度で後に出て勝ちます。公開ページの reset と本文の既定の組み方には勝ちます。
@@ -194,7 +185,7 @@ renderer は同期の React ツリーを返します。データ取得は呼び�
 
 無効入力は `DocumentValidationError` で止め、`path` に原因の位置を返します。実際の入力値はエラー文へ埋め込みません。描画 API と CSS API は毎回検証し、無効文書の途中までを公開しません。登録コンポーネント自身が投げる例外は呼び出し側へ伝わります。ページ配信時のエラーページ・直前の公開 revision の利用はアプリ側で決めます。
 
-上限は 5,000 ノード、深さ 48 段、単一 text 100,000 文字、本文 text 合計 1,000,000 文字、属性 2,048 文字、通常URL 2,048 文字、Map embed URL 16,384文字（`pb`は16,000文字）、CSS 値 256 文字、レスポンシブ指定 12 個、幅別の非表示 12 個、token 128 件、文字スタイル 64 件です。これらはパース済みオブジェクトの上限です。HTTP リクエスト・ファイルのバイト上限と JSON parse は受け取り側で管理します。
+上限は 5,000 ノード、深さ 48 段、単一 text 100,000 文字、本文 text 合計 1,000,000 文字、属性 2,048 文字、通常URL 2,048 文字、Map embed URL 16,384文字（`pb`は16,000文字）、CSS 値 1,024 文字、レスポンシブ指定 12 個、幅別の非表示 12 個、token 128 件、文字スタイル 64 件です。これらはパース済みオブジェクトの上限です。HTTP リクエスト・ファイルのバイト上限と JSON parse は受け取り側で管理します。
 
 ## 検証範囲
 

@@ -1,5 +1,6 @@
 import { componentUsage, resolvePageDocument } from "../src/components.js";
 import type { ComponentLibrary } from "../src/types.js";
+import { assertPersistableStyles } from "../src/persistable-styles.js";
 import { uniqueAssetReferences } from "../src/assets.js";
 import type { PageDocument, PageNode } from "../src/core.js";
 import { createBlankEmbedRegistry } from "../src/embeds.js";
@@ -630,7 +631,10 @@ export async function prepareManagedPagePublicationBatch(input: {
   const documentOf = (target: ManagedPagePublicationTarget) => {
     let document = documents.get(target);
     if (!document) {
-      document = target.readDocument().catch((error) => { throw new ManagedPagePublicationError(`${origin}${publicPrefix}${target.path}`, { cause: error }); });
+      document = target.readDocument().then((value) => {
+        assertPersistableStyles({ document: value, ...(input.siteStyles ? { siteStyles: input.siteStyles } : {}), ...(input.componentLibrary ? { componentLibrary: input.componentLibrary } : {}) });
+        return value;
+      }).catch((error) => { throw new ManagedPagePublicationError(`${origin}${publicPrefix}${target.path}`, { cause: error }); });
       documents.set(target, document);
     }
     return document;
