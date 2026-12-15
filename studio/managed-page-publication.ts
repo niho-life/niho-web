@@ -670,9 +670,10 @@ export async function prepareManagedPagePublicationBatch(input: {
     embeds, assets, snapshots: input.cms?.snapshots ?? [], ...(input.cms ? { cmsRoute: input.cms.route, cmsItemDetailPath: input.cms.itemDetailPath } : {}) });
   const previousByPath = new Map((manifest?.routes ?? []).map((route) => [route.path, route]));
   /** 前回の同じ path の route が読んだ入力が、今も同じなら、その route。 */
-  async function unchanged(route: { readonly pageId: string; readonly locale: string; readonly path: string }, snapshot: CmsReleaseSnapshot | null) {
+  async function unchanged(route: { readonly pageId: string; readonly locale: string; readonly path: string }, snapshot: CmsReleaseSnapshot | null, requiredInputs: readonly string[] = []) {
     const previous = previousByPath.get(route.path);
-    if (!previous?.inputs || previous.pageId !== route.pageId || previous.locale !== route.locale) return null;
+    if (!previous?.inputs || previous.pageId !== route.pageId || previous.locale !== route.locale
+      || requiredInputs.some((name) => !previous.inputs!.names.includes(name))) return null;
     return await inputs.unchanged(previous.inputs, snapshot) ? previous : null;
   }
   let renderedRoutes = 0, reusedRoutes = 0;
@@ -788,7 +789,7 @@ export async function prepareManagedPagePublicationBatch(input: {
       activeUrl = origin + publicPrefix + candidate.path;
       const metadata = { pageId: candidate.pageId, locale: candidate.locale, path: candidate.path, sourceRevision: 1,
         cmsReleaseId: candidate.snapshot.releaseId, ...(candidate.lastModified ? { lastModified: candidate.lastModified } : {}) };
-      const reused = await unchanged(metadata, candidate.snapshot);
+      const reused = await unchanged(metadata, candidate.snapshot, ["site-scripts"]);
       if (reused) {
         reusedRoutes++;
         yield { ...metadata, reused };

@@ -6544,6 +6544,36 @@ async function cmsChangedFixture(t, slug) {
   return { h, site, schemaRevision, first, second, notes, admin, browser, lookup, changes, publishChanged, history, heading, releases, pointer };
 }
 
+testWithD1("CMS detail routes rebuild when site scripts are added, changed and removed", async (t) => {
+  const f = await cmsChangedFixture(t, "cms-script-input");
+  const { h, site } = f;
+  const { page } = await pageChange(f.browser, { action: "create", siteId: site.siteId, locale: "ja", title: "Article", path: "/articles" });
+  const draft = await body(await f.browser("GET", "/" + page.pageId), 200);
+  await body(await f.browser("PUT", "/" + page.pageId + "/draft", { expectedVersion: draft.version,
+    document: { ...draft.document, body: [{ type: "element", id: "post-title", tag: "h1", children: [{ type: "text", text: "Title" }] }] },
+    cmsBindings: { schemaVersion: 1, siteId: site.siteId, pageId: page.pageId, locale: "ja", lists: [],
+      detail: { collectionId: "posts", slugFieldId: "slug", fields: [{ nodeId: "post-title", fieldId: "title", target: "text" }] } } }), 200);
+  assert.equal((await body(await f.publishChanged(), 200)).status, "released");
+  const upload = async (source) => body(await h.fetch(`${MANAGEMENT_ORIGIN}/api/projects/${site.projectId}/sites/${site.siteId}/editor/site-scripts`, {
+    method: "POST", headers: { "Cf-Access-Jwt-Assertion": h.ownerToken, "Content-Type": "text/javascript",
+      Origin: MANAGEMENT_ORIGIN, "Sec-Fetch-Site": "same-origin" }, body: source
+  }), 200);
+  const edit = async (scripts) => {
+    const styles = await body(await f.admin("GET", "site.styles.read"), 200);
+    assert.equal((await body(await f.admin("PUT", "site.styles.edit", {
+      expectedVersion: styles.draft.version, edits: [{ type: "scripts", value: scripts }]
+    }), 200)).status, "saved");
+    assert.equal((await body(await f.publishChanged(), 200)).status, "released");
+    return (await f.lookup("/articles/first")).text();
+  };
+  const first = await upload("export const version = 1;"), second = await upload("export const version = 2;");
+  assert.ok((await edit([{ name: "enhance", ...first }])).includes(first.sha256));
+  const updated = await edit([{ name: "enhance", ...second }]);
+  assert.ok(updated.includes(second.sha256)); assert.ok(!updated.includes(first.sha256));
+  const removed = await edit([]);
+  assert.ok(!removed.includes(first.sha256) && !removed.includes(second.sha256));
+});
+
 testWithD1("CMS 項目の公開は未公開のページ名とドメインを公開済みにしない", async (t) => {
   const f = await cmsChangedFixture(t, "cms-catalog-selection");
   const { h, site } = f;
