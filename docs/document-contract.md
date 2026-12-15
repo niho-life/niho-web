@@ -12,7 +12,7 @@
 
 文書契約の非互換変更は `schemaVersion` を上げ、移行処理を明示してから導入します。未知版の暗黙変換は行いません。既存の鎌倉サイトの文書を直接受け入れる形式ではありません。移行時には現行の HTML / CSS を新しい許可リストに対応付ける adapter と視覚確認が必要です。
 
-ノードの `name`、token の `label`、`textStyles`、node style の `textStyle`、文字の見た目プロパティ（`fontStyle` / `textDecorationLine`）、辺ごとの枠線幅（`borderTopWidth` / `borderRightWidth` / `borderBottomWidth` / `borderLeftWidth`）、element の組み込み `icon`・`video`・`embed`・フォーム要素・`formCompletionPageId` は v1 への後方互換な追加で、`schemaVersion` は 1 のままです。入力に無いキーは出力にも付けないため、既存文書の検証結果・直列化・fingerprint・CSS は変わりません。これらのキーを含む文書は、追加前のパッケージでは未知フィールドとして拒否されます。ホストは保存・公開側の検証も新しい commit SHA へ更新してから、新しい編集機能を使ってください。
+ノードの `name`、token の `label`、`textStyles`、node style の `textStyle`、文字の見た目プロパティ（`fontStyle` / `textDecorationLine`）、辺ごとの枠線幅（`borderTopWidth` / `borderRightWidth` / `borderBottomWidth` / `borderLeftWidth`）、element の組み込み `icon`・`video`・`embed`・フォーム要素・表・限定 SVG・限定 `data-*`・`formCompletionPageId` は v1 への後方互換な追加で、`schemaVersion` は 1 のままです。入力に無いキーは出力にも付けないため、既存文書の検証結果・直列化・fingerprint・CSS は変わりません。これらのキーを含む文書は、追加前のパッケージでは未知フィールドとして拒否されます。ホストは保存・公開側の検証も新しい commit SHA へ更新してから、新しい編集機能を使ってください。
 
 `@niho/web/core` の挿入・モーション定義は編集時だけの設定で、文書wireには保存しません。挿入結果は既存の `PageNode`、モーション結果は既存の `NodeStyle.base/states/appear` です。定義名、関数、任意JS/CSS、新しい識別fieldは `PageDocument` に加わらないため、この拡張を使わない既存ホストと既存文書の直列化は変わりません。
 
@@ -33,7 +33,21 @@ element / component / instance の `id` は文書全体で一意です。element
 
 タグは `src/types.ts` の `ElementTag`、属性は `src/document.ts` の許可リストを正とします。`a.href` は HTTPS・HTTP・サイト内パス・同一文書内アンカーに加えて、安全な `mailto:` と `tel:` を許可します。HTTP はリンク先だけで、画像・動画・埋め込みの読み込み先は HTTPS に限ります。メール宛先は単一の ASCII メールアドレス、query は重複のない `subject` / `body` のみです。電話番号は数字と `+ ( ) . -` のみを使い、空白・制御文字・改行・バックスラッシュ・危険な scheme は拒否します。mailto の subject / body では通常の空白をパーセントエンコードできます。`img` は安全な `src` か素材参照 `asset: { provider, id }` のどちらか一方と、`alt` が必須です。空の alt は装飾画像として許可します。素材参照の URL は描画時にホストの解決済み map から決め、解決できない画像は描画しません（[素材ライブラリ契約](asset-contract.md)）。`a[target=_blank]` には `noopener noreferrer` を描画時に補います。`source.srcSet` は単一 URL のみを許可します。開閉の `details` / `summary` は JS なしで動く部品として許可し、`summary` は `details` の最初の子だけに置けます（1 つまで。中にリンクや入れ子の開閉は置けません）。`details` の `open` は真偽値です。
 
-組み込みアイコンは `tag: "span"` に閉じた `icon` 名（`arrow-right` / `arrow-left` / `check` / `close` / `plus` / `minus` / `star` / `heart` / `location` / `info`）を持たせます。`role: "img"` と空でない `aria-label` が必須で、children は空です。保存するのは名前だけで、glyph は trusted code のカタログから描画します。任意の SVG path、SVG/HTML、画像URL、class、data属性を文書から渡す入口にはしません。色・大きさ・配置は通常の安全な `NodeStyle`（`color` / `fontSize` 等）で指定します。
+各 element は通常の属性に加えて、`^data-[a-z][a-z0-9-]{0,40}$` に一致する `data-*` を最大8個持てます。値は文字列256文字以内です。renderer/runtime が所有する `data-nw` 名前空間（`data-nw` と `data-nw-*`）、任意 `class` / `className` / `style`、イベント属性は拒否します。値は翻訳単位にせず、複製、言語コピー、部品化、GUI/CLI の保存・公開でそのまま保持します。
+
+### 表
+
+`table` / `caption` / `colgroup` / `col` / `thead` / `tbody` / `tfoot` / `tr` / `th` / `td` を許可します。`caption`（最大1件）→ `colgroup` → `thead`（最大1件）→ `tbody` または直下の `tr` → `tfoot`（最大1件）の順を守り、直下の `tr` と `tbody` は混在できません。`colgroup` は `col`、各 section は `tr`、`tr` は `th` / `td` を1件以上持ちます。構造タグを別の親へ置く、構造だけの親へ本文や別タグを置く、順序を入れ替える形は拒否します。
+
+`th.scope` は `row` / `col` / `rowgroup` / `colgroup`、`th` / `td` の `colSpan` は1〜1000、`rowSpan` は0〜65534、`headers` は同じ表の `th[id]` を指す空白区切りのHTML ID参照だけです。`caption` の子孫に別の `table` は置けません。公開・キャンバス・部品展開で同じ検証済み属性を出力し、複製時は `th[id]` と `headers` を一緒に付け替えます。
+
+### 限定 SVG
+
+`svg` の直下（または `g` の内側）に `g` / `path` / `circle` / `ellipse` / `line` / `polyline` / `polygon` / `rect` だけを置けます。図形は子を持たず、SVG内の文字ノードとHTML要素は拒否します。許可属性は座標・寸法、`viewBox`、`d`、`points`、`fill`、`stroke` と安全な `stroke*`、`fillRule`、opacity群、`preserveAspectRatio`、`focusable`、global ARIAです。数値と数値列を有限値として検査し、`d` はSVG path command・数字・区切り文字だけの最大16,000文字です。`fill` / `stroke` は色・`none`・`currentColor` に閉じます。
+
+`use` / `image` / `foreignObject` / `filter` と `transform`、イベント、任意CSS、`url(#...)` を含む参照paintは受け付けません。外部resourceや文書内定義を参照する入口はありません。公開rendererは検証済みの属性名をReactのSVG属性として保ちます。Studio GUIは `svg` 全体だけを1つの画像の箱として選択し、内部図形をレイヤー・直接編集の対象にしません。内部値は文書データとして保持され、CLIの通常のnode操作、複製、言語コピー、部品化、公開で失われません。
+
+組み込みアイコンは `tag: "span"` に閉じた `icon` 名（`arrow-right` / `arrow-left` / `check` / `close` / `plus` / `minus` / `star` / `heart` / `location` / `info`）を持たせます。`role: "img"` と空でない `aria-label` が必須で、children は空です。保存するのは名前だけで、glyph は trusted code のカタログから描画します。`icon` field から任意の SVG path、SVG/HTML、画像URL、classを渡す入口にはしません。独自図形は上記の限定 SVG element、色・大きさ・配置は通常の安全な `NodeStyle`（`color` / `fontSize` 等）で指定します。
 
 `video` は安全な HTTPS / root-relative `attrs.src` か `asset: { provider, id }` のいずれか一方、または編集中のソース未設定状態を持ち、children は空です。asset の配信URLは文書に保存せず、画像と同じ解決済み map から描画時に得ます。`aria-label` または `title` の空でないアクセシブル名が必須です。許可属性は `src` / `poster` / `width` / `height` / `controls` / `loop` / `muted` / `preload`（`none` / `metadata` / `auto`）/ `playsInline` と global allowlist だけです。renderer は未指定の `controls` を true、`preload` を `metadata` として出力し、`autoplay` は受け付けません。未解決 asset とソース未設定の動画は公開出力では省略し、editor の placeholder mode ではそれぞれ「動画を表示できません」「動画を選んでください」と示します。editor の素材選択は ready な `video/mp4` を最低限の対応形式としますが、MIME検査・配信URL発行・保存・認可はホスト責務です。iframe・外部embed・remote code はこの native video 契約に含みません。
 
@@ -90,9 +104,9 @@ Instagramは従来どおり固定`instagram-media` blockquoteと`https://www.ins
 
 ### フォーム
 
-`form` / `label` / `input` / `textarea` / `select` / `option` / `button` / `fieldset` / `legend` を通常の `element` として扱います。フォームの `name`、ラベルの `htmlFor`、入力項目の `type` / `name` / `placeholder` / `required` / `value` / `checked` / `disabled` / `autocomplete` / `accept`、textarea の `rows` 等、タグごとの閉じた属性だけを許可します。input type は `text` / `email` / `tel` / `radio` / `checkbox` / `file` / `submit` / `search` / `password`、button type は `button` / `submit` に限定します。`accept` は MIME type または拡張子の最大16件です。`action` / `method` / イベント属性 / 任意 data 属性は JSON から受け付けません。
+`form` / `label` / `input` / `textarea` / `select` / `option` / `button` / `fieldset` / `legend` を通常の `element` として扱います。フォームの `name`、ラベルの `htmlFor`、入力項目の `type` / `name` / `placeholder` / `required` / `value` / `checked` / `disabled` / `autocomplete` / `accept`、textarea の `rows` 等、タグごとの閉じた属性だけを許可します。input type は `text` / `email` / `tel` / `radio` / `checkbox` / `file` / `submit` / `search` / `password`、button type は `button` / `submit` に限定します。`accept` は MIME type または拡張子の最大16件です。`action` / `method` / イベント属性は JSON から受け付けません。限定 `data-*` は全element共通の規則に従います。
 
-フォームの入れ子、form 外の label・入力項目、子を持つ input、select 外の option、fieldset の先頭以外の legend、空の option を拒否します。submit 以外の input・textarea・select は `aria-label`、または同じ文書内で `label.htmlFor` が参照する一意な HTML IDを必要とします。参照先のない label も拒否します。password と file の `value` は保存できません。radio / checkbox の初期値と checked は公開設定であり、利用者が入力した現在値ではありません。
+フォームの入れ子、通常の入力項目をform外へ置く形、子を持つ input、select 外の option、fieldset の先頭以外の legend、空の option を拒否します。例外として、送信しない表示操作の `button[type=button]` と、`name` を持たない `input[type=checkbox|radio]` をform外へ置けます。後者に対応する `label[htmlFor]` も同じform内外のscopeに置きます。submit 以外の input・textarea・select は `aria-label` / `title`、または同じscopeで `label.htmlFor` が参照する一意な HTML IDを必要とします。参照先のない label も拒否します。password と file の `value` は保存できません。radio / checkbox の初期値と checked は公開設定であり、利用者が入力した現在値ではありません。Studioの公開フォーム抽出・送信可否検査は `form` の子孫だけを対象にし、form外の表示操作を項目数・name・送信schemaへ含めません。
 
 form は任意の `formCompletionPageId` を持てます。値は他の ID と同じく英字で始まる英数字・`_`・`-` の最大80文字だけで、form 以外では拒否します。これは URL、HTML属性、action、method、イベントhandlerではなく、trusted host が送信成功後に候補ページへ照合する不透明なページ ID です。renderer は DOM 属性へ出力しません。通常の文書データなので parse/save/undo/redo/複製で保持します。
 
@@ -100,9 +114,9 @@ form は任意の `formCompletionPageId` を持てます。値は他の ID と�
 
 Studio 内サイトでは Studio がこのホストで、送信内容を保存せずに通知先へメールで送ります（[studio-managed-sites.md](studio-managed-sites.md) の「フォーム」）。trusted public host は送信成功後に `resolveFormCompletionPath(document, formNodeId, currentCandidates)` を呼べます。検証済み文書と、その時点でホストが取得した候補を渡すと、同じ site/locale、通常ページ、public、published、安全な root-relative 非template path、現在ページ以外という条件を毎回再検証し、現在の path または `null` を返します。削除、別サイト・別言語化、非公開化、未公開化、template化、不正path、重複ID、保存IDの不一致では `null` です。この関数は送信、通信、遷移を行いません。ホストが成功判定、利用者入力の保持、失敗表示、永続化、CSRF、実際の navigation を所有します。
 
-複数候補の srcset、任意 SVG、任意 iframe tag/HTML、script、style、イベント属性は v1 の対象外です。
+複数候補の srcset、許可リスト外の SVG、任意 iframe tag/HTML、script、style、イベント属性は v1 の対象外です。
 
-`p` や見出しなどの phrasing content の中への block element、入れ子のリンク、void element の子、不正な list / picture / form の子を拒否し、初期 HTML をブラウザが組み替えて hydration と食い違うことを防ぎます。ブロックは `<div data-nw-node="…" data-nw-block="…">` に包むため、flow content の中だけで利用できます。ブロック自身が返す HTML の妥当性は利用側で保証します。
+`p` や見出しなどの phrasing content の中への block element、入れ子のリンク、void element の子、不正な list / picture / form / table / SVG の子を拒否し、初期 HTML をブラウザが組み替えて hydration と食い違うことを防ぎます。ブロックは `<div data-nw-node="…" data-nw-block="…">` に包むため、flow content の中だけで利用できます。ブロック自身が返す HTML の妥当性は利用側で保証します。
 
 ## トークンと style
 
@@ -127,7 +141,7 @@ tokens は最大 128 件です。名前は小文字英字から始まる英数�
 | `textDecorationLine` | `none` / `underline` / `line-through` |
 
 
-node の `style` は `base` と `responsive` の宣言を持ちます。base を先に、続いて minWidth 昇順の `@media` を生成します。Grid はトラック列と限定した `repeat()` / `minmax()` に対応します。生の selector や CSS ファイルを JSON から読み込みません。CSS と token 変数は文書の根（`data-nw-scope` と、その短い別名の `data-nw-key` を持つ要素）の下だけに出力します。公開出力は、ノードに文書の別名と出現順から作る class（`<別名>-<番号>`）を付け、`[data-nw-key="…"] .<class>.<class>` で選びます。class が文書ごとに異なるため、入れ子の別文書へ同じノード ID のルールが漏れません。ブラウザは規則を class で振り分けるので、各ノードは自分の規則だけを照合します。編集画面のキャンバスは、ノードの `data-nw-owner`（同じ短い別名）と `data-nw-node` の属性で選びます。どちらも詳細度は属性3つと同じ（0,3,0）です。公開出力は、ノードの規則を段（基本 → 幅の昇順）ごとにまとめ、`@media` は幅ごとに1つにし、同じ段の中で宣言が同じ規則の selector を束ねます（疑似クラス・疑似要素を含む selector は束ねません。ブラウザが知らない疑似要素が並びにあると、規則全体が捨てられるためです）。同じ要素に当たる規則の前後（基本 → 幅別）と、文字スタイルより後に出ることは変わりません。キャンバスはノードごとの順のままです。ノードへ任意 class / style / data 属性を付ける入口は設けません。
+node の `style` は `base` と `responsive` の宣言を持ちます。base を先に、続いて minWidth 昇順の `@media` を生成します。Grid はトラック列と限定した `repeat()` / `minmax()` に対応します。生の selector や CSS ファイルを JSON から読み込みません。CSS と token 変数は文書の根（`data-nw-scope` と、その短い別名の `data-nw-key` を持つ要素）の下だけに出力します。公開出力は、ノードに文書の別名と出現順から作る class（`<別名>-<番号>`）を付け、`[data-nw-key="…"] .<class>.<class>` で選びます。class が文書ごとに異なるため、入れ子の別文書へ同じノード ID のルールが漏れません。ブラウザは規則を class で振り分けるので、各ノードは自分の規則だけを照合します。編集画面のキャンバスは、ノードの `data-nw-owner`（同じ短い別名）と `data-nw-node` の属性で選びます。どちらも詳細度は属性3つと同じ（0,3,0）です。公開出力は、ノードの規則を段（基本 → 幅の昇順）ごとにまとめ、`@media` は幅ごとに1つにし、同じ段の中で宣言が同じ規則の selector を束ねます（疑似クラス・疑似要素を含む selector は束ねません。ブラウザが知らない疑似要素が並びにあると、規則全体が捨てられるためです）。同じ要素に当たる規則の前後（基本 → 幅別）と、文字スタイルより後に出ることは変わりません。キャンバスはノードごとの順のままです。ノードへ任意 class / style を付ける入口は設けず、data属性は上記の限定契約だけを許します。
 
 ## 文字スタイル
 

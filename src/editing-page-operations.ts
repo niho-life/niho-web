@@ -1,4 +1,4 @@
-import { elementAttributeNames, isElementTag, metaLimits, PAGE_NODE_NAME_CONTROL_PATTERN, PAGE_NODE_NAME_MAX_LENGTH, parsePageDocument, parsePageNodeName } from "./document.js";
+import { DATA_ATTRIBUTE_PATTERN_SOURCE, elementAttributeNames, isElementAttributeName, isElementTag, metaLimits, PAGE_NODE_NAME_CONTROL_PATTERN, PAGE_NODE_NAME_MAX_LENGTH, parsePageDocument, parsePageNodeName } from "./document.js";
 import { BOX_GROUP_ID_PREFIX, BOX_GROUP_NODE_LIMIT, boxGroupId, editDocumentById, nodeAt, pageOperationTextPathContext, PAGE_OPERATION_TEXT_PATH_CONTEXT_MAX_CHILDREN, PAGE_OPERATION_TEXT_PATH_CONTEXT_MAX_SIBLING_TEXT_LENGTH, walkNodes, type EditorOperation, type EditorOperationById, type PageOperationPreconditions } from "./editor-model.js";
 import { diffDocuments, type DocumentChange } from "./history.js";
 import { iconCatalog, isIconName } from "./icons.js";
@@ -116,6 +116,7 @@ const appear = obj({ effect: valuesOf(appearEffects), trigger: valuesOf(["load",
 const hidden = list(obj({ minWidth: either({ const: 0 }, widthSchema) }, { maxWidth: hiddenMaxWidthSchema }), 0, 12);
 const motion = obj({}, { base: styleMap(MOTION_BASE_PROPERTIES), states: styleMap(stateNames, styleMap(stateProperties)), appear });
 const booleanAttributes = ["controls", "loop", "muted", "playsInline", "required", "checked", "disabled"] as const;
+const elementAttributeNameSchema: JsonSchema = either(valuesOf(elementAttributeNames), { type: "string", pattern: DATA_ATTRIBUTE_PATTERN_SOURCE });
 const headingTags = ["p", "h1", "h2", "h3", "h4", "h5", "h6"] as const;
 const tokenKinds = ["color", "length", "fontFamily", "number"] as const;
 const primitive = either(text, number, bool);
@@ -157,7 +158,7 @@ const applyInputSchema = (nameField: { name?: JsonSchema }, cmsBindings = false)
   $defs: {
     editorOperationById: either(
       operation("text", { parentId: nullable(id), childPath: list(indexSchema, 1, 49), value: text }, { preconditions }),
-      nodeOperation("attribute", { name: valuesOf(elementAttributeNames), value: text }, { preconditions }), nodeOperation("booleanAttribute", { name: valuesOf(booleanAttributes), value: bool }),
+      nodeOperation("attribute", { name: elementAttributeNameSchema, value: text }, { preconditions }), nodeOperation("booleanAttribute", { name: valuesOf(booleanAttributes), value: bool }),
       nodeOperation("formChoices", { values: list(text, 1, 20) }), nodeOperation("formCompletionPage", {}, { pageId: id }),
       nodeOperation("icon", { name: valuesOf(iconCatalog.map(({ name }) => name)) }), nodeOperation("tag", { value: valuesOf(headingTags) }),
       nodeOperation("prop", { name: text }, { value: primitive, preconditions }), nodeOperation("instanceProp", { name: text }, { value: text }),
@@ -192,7 +193,7 @@ const applyInputSchema = (nameField: { name?: JsonSchema }, cmsBindings = false)
     pageNode: either(
       obj({ type: constant("text"), text }),
       obj({ type: constant("element"), id, tag: text, children: list(node, 0, 5000) }, {
-        ...nameField, style: documentStyle, attrs: { type: "object", additionalProperties: primitive, propertyNames: valuesOf(elementAttributeNames) }, asset, icon: valuesOf(iconCatalog.map(({ name }) => name)),
+        ...nameField, style: documentStyle, attrs: { type: "object", additionalProperties: primitive, propertyNames: elementAttributeNameSchema }, asset, icon: valuesOf(iconCatalog.map(({ name }) => name)),
         formCompletionPageId: id, itemList: itemListSchema, embed: obj({ provider: text, title: text }, { source: text }),
         interaction: either(obj({ type: constant("video-toggle") }), obj({ type: constant("loop-box"), speed: number, pauseOnHover: bool }),
           obj({ type: constant("carousel"), binding: obj({ slideIds: list(id, 1, CAROUSEL_SLIDE_LIMIT) }, {
@@ -331,7 +332,7 @@ function checkNode(value: unknown, path: string, depth = 0): void {
     case "element": shape(value, path, {
       type, id: identifier, tag: (tag, at) => { if (!isElementTag(tag)) fail(at, "unsupported element"); }, children: array((child, at) => checkNode(child, at, depth + 1), 0, 5000)
     }, {
-      name: parsePageNodeName, style: checkNodeStyle, attrs: dictionary(checkLiteral, oneOf(elementAttributeNames)), asset: parseAssetReference,
+      name: parsePageNodeName, style: checkNodeStyle, attrs: dictionary(checkLiteral, (value, at) => { if (!isElementAttributeName(value)) fail(at, "unknown element attribute"); }), asset: parseAssetReference,
       formCompletionPageId: identifier, icon: oneOf(iconCatalog.map(({ name }) => name)),
       embed: (entry, at) => shape(entry, at, { provider: string, title: string }, { source: (value, path) => string(value, path, 16384) }),
       interaction: checkInteraction, itemList: checkItemList
@@ -359,7 +360,7 @@ export function parsePageOperation(value: unknown, path: string): EditorOperatio
       if (typeof source.field !== "string" || !Object.hasOwn(checkMeta, source.field)) fail(path, "unknown metadata field");
       check({ field: string }, { value: checkMeta[source.field]! }); break;
     }
-    case "attribute": target({ name: oneOf(elementAttributeNames), value: string }, { preconditions: checkPreconditions }); break;
+    case "attribute": target({ name: (value, at) => { if (!isElementAttributeName(value)) fail(at, "unknown element attribute"); }, value: string }, { preconditions: checkPreconditions }); break;
     case "booleanAttribute": target({ name: oneOf(booleanAttributes), value: boolean }); break;
     case "formChoices": target({ values: array(string, 1, 20) }); break;
     case "formCompletionPage": target({}, { pageId: identifier }); break;
