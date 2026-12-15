@@ -64,7 +64,9 @@ export type ElementTag =
   | "dl" | "dt" | "dd" | "strong" | "em" | "b" | "i" | "small"
   | "blockquote" | "figure" | "figcaption" | "br" | "hr" | "time"
   | "details" | "summary"
-  | "form" | "label" | "input" | "textarea" | "select" | "option" | "button" | "fieldset" | "legend";
+  | "form" | "label" | "input" | "textarea" | "select" | "option" | "button" | "fieldset" | "legend"
+  | "table" | "caption" | "colgroup" | "col" | "thead" | "tbody" | "tfoot" | "tr" | "th" | "td"
+  | "svg" | "g" | "path" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "rect";
 export type ElementAttributes = Record<string, string | number | boolean>;
 /** @internal Server-generated image hints for immutable public HTML, keyed by node ID. */
 export type PublicImageRenderHints = {
