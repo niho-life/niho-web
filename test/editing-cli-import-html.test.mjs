@@ -44,6 +44,14 @@ test("imports only supported Google Maps iframes as editable map embeds", async 
   assert.ok(report.rewrites.some(({ code }) => code === "google_maps_iframe"));
   assert.ok(!report.rewrites.some(({ code, tag }) => code === "tag_rewritten" && tag === "iframe"));
 
+  const inline = await workspace(t);
+  await writeFile(join(inline.input, "index.html"), '<!doctype html><html><body><p id="caption">本文 <iframe id="map" title="地図" src="https://maps.google.com/maps?q=Harbor+Park&z=14&output=embed"></iframe> 続き</p></body></html>');
+  await runImportHtml(inline.input, inline.out, { locale: "ja" }, inline.deps);
+  const inlinePage = parsePageDocument(await inline.read("pages/ja/index.json")), caption = find(inlinePage.body, "caption"), inlineMap = find(inlinePage.body, "map");
+  assert.equal(caption.tag, "p");
+  assert.equal(inlineMap.tag, "span");
+  assert.equal(inlineMap.embed, undefined);
+
   const unsupported = await workspace(t);
   await writeFile(join(unsupported.input, "index.html"), '<!doctype html><html><body><iframe id="frame" title="外部" src="https://example.test/embed"></iframe></body></html>');
   await runImportHtml(unsupported.input, unsupported.out, { locale: "ja" }, unsupported.deps);

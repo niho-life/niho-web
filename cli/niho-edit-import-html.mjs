@@ -722,7 +722,7 @@ function buildNodes(body, report, normalizeEmbedSource) {
   const visit = (dom, parentTag, groupedDefinition = false) => {
     if (dom.nodeName === "#text") return { type: "text", text: dom.value };
     if (!dom.tagName || ["style", "script", "link", "meta", "title", "base", "noscript", "template"].includes(dom.tagName)) return null;
-    const mapEmbed = mapIframeDescriptor(dom, normalizeEmbedSource);
+    const mapEmbed = PHRASING_PARENTS.has(parentTag) ? null : mapIframeDescriptor(dom, normalizeEmbedSource);
     let tag = mapEmbed ? "div" : dom.tagName;
     const groupedList = tag === "dl" && (dom.childNodes ?? []).some((child) => child.tagName === "div")
       && (dom.childNodes ?? []).every((child) => !child.tagName || child.tagName === "div");
