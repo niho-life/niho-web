@@ -266,6 +266,25 @@ test("Google Fonts import only requests exact CSS2 URLs and rejects redirects", 
   assert.ok(report.warnings.some(({ code }) => code === "remote_stylesheet"));
 });
 
+test("Google Fonts import combines responsive weight and style declarations", async (t) => {
+  const ws = await workspace(t);
+  await writeFile(join(ws.input, "index.html"), `<!doctype html><html><head>
+    <style>
+      p { font-family: Roboto; font-weight: 400; font-style: normal; }
+      @media (min-width: 768px) { p { font-weight: 700; } }
+      @media (min-width: 1024px) { p { font-style: italic; } }
+    </style>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto:ital,wght@0,1;400,700&display=swap">
+    </head><body><p>Text</p></body></html>`);
+  const faces = [
+    [400, "normal"], [700, "normal"], [400, "italic"], [700, "italic"]
+  ].map(([weight, style]) => `@font-face{font-family:Roboto;font-style:${style};font-weight:${weight};src:url(https://fonts.gstatic.com/s/roboto/v1/${weight}-${style}.woff2) format("woff2")}`).join("\n");
+  ws.deps.fetch = async () => new Response(faces, { status: 200, headers: { "content-type": "text/css" } });
+  await runImportHtml(ws.input, ws.out, { locale: "ja" }, ws.deps);
+  const styles = await ws.read("site/styles.json");
+  assert.deepEqual(styles.fonts.map(({ weight, style }) => `${weight}-${style}`).sort(), ["400-normal", "700-italic", "700-normal"]);
+});
+
 test("import proposes site breakpoints only for an empty site", async (t) => {
   const ws = await workspace(t);
   await writeFile(join(ws.out, ".niho", "context.json"), JSON.stringify({

@@ -965,20 +965,34 @@ function collectPageFontUses(root, tokens) {
     add(next);
     return next;
   };
-  const branches = (style, inherited) => {
-    const base = declarations(style?.base, inherited);
-    for (const entry of style?.responsive ?? []) declarations(entry?.declarations, base);
-    for (const entry of Object.values(style?.states ?? {})) declarations(entry, base);
-    for (const entry of style?.when ?? []) declarations(entry?.declarations, base);
-    for (const pseudo of Object.values(style?.pseudo ?? {})) branches(pseudo, base);
-    return base;
-  };
-  const visit = (node, inherited) => {
+  const widths = new Set([0]);
+  const collectWidths = (node) => {
     if (!isRecord(node) || node.type === "text") return;
-    const base = branches(node.style ?? {}, inherited);
-    for (const child of node.children ?? []) visit(child, base);
+    for (const entry of node.style?.responsive ?? []) if (Number.isFinite(entry?.minWidth)) widths.add(entry.minWidth);
+    for (const pseudo of Object.values(node.style?.pseudo ?? {})) for (const entry of pseudo?.responsive ?? [])
+      if (Number.isFinite(entry?.minWidth)) widths.add(entry.minWidth);
+    for (const child of node.children ?? []) collectWidths(child);
   };
-  visit(root, { families: [], weight: 400, style: "normal" });
+  const atWidth = (style, inherited, width) => {
+    let current = declarations(style?.base, inherited);
+    for (const entry of [...(style?.responsive ?? [])].sort((left, right) => left.minWidth - right.minWidth))
+      if (entry.minWidth <= width) current = declarations(entry.declarations, current);
+    return current;
+  };
+  const visit = (node, inherited, width) => {
+    if (!isRecord(node) || node.type === "text") return;
+    const style = node.style ?? {}, base = atWidth(style, inherited, width);
+    for (const entry of Object.values(style.states ?? {})) declarations(entry, base);
+    for (const entry of style.when ?? []) if (!entry.pseudo) declarations(entry.declarations, base);
+    for (const [name, pseudo] of Object.entries(style.pseudo ?? {})) {
+      const pseudoBase = atWidth(pseudo, base, width);
+      for (const entry of Object.values(pseudo.states ?? {})) declarations(entry, pseudoBase);
+      for (const entry of style.when ?? []) if (entry.pseudo === name) declarations(entry.declarations, pseudoBase);
+    }
+    for (const child of node.children ?? []) visit(child, base, width);
+  };
+  collectWidths(root);
+  for (const width of [...widths].sort((left, right) => left - right)) visit(root, { families: [], weight: 400, style: "normal" }, width);
   return uses;
 }
 function normalizeFontFaceWeight(value) {
