@@ -370,7 +370,6 @@ async function inputSiteIdentitySnapshot(path) {
 function inputSiteIdentityResult(value, status) {
   const validName = (name) => typeof name === "string" && name.trim().length > 0 && name.length <= 120 && !/[\u0000-\u001f\u007f]/u.test(name);
   if (typeof value !== "object" || value === null || Array.isArray(value)
-    || Object.keys(value).sort().join(",") !== "projectName,siteName,version"
     || !validName(value.projectName) || !validName(value.siteName)
     || typeof value.version !== "string" || value.version.length === 0 || value.version.length > 200) {
     throw new CliError("invalid_response", status);
