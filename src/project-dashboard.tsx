@@ -121,6 +121,12 @@ function DashboardSession({ project: inputProject, adapter, onBackToProjects, on
   const { state, reload } = useProjectRead(reader);
   const [view, setView] = useState<DashboardView>("overview");
   const result = state.status === "complete" && state.value.status === "ready" ? state.value : null;
+  const publishedUrl = result?.overview.status === "ready" ? result.overview.data.publishedUrl : null;
+  const publicAddressLabel = result?.overview.status === "ready"
+    ? result.overview.data.publicationStatus === "unpublished" ? "未公開"
+      : result.overview.data.publicationStatus === "unknown" ? "公開状況を確認できません"
+        : "公開URLを取得できません"
+    : "公開情報を取得できません";
   const siteView = siteViews.find((item) => item.id === activeSiteView) ?? null;
   /** Dashboard 側の画面へ移る（開いているサイト機能は閉じる） */
   const show = (next: DashboardView) => { if (siteView) onSiteViewChange?.(null); setView(next); };
@@ -136,7 +142,9 @@ function DashboardSession({ project: inputProject, adapter, onBackToProjects, on
         <button type="button" className="pv-project-back" onClick={onBackToProjects} aria-label="プロジェクト一覧へ戻る">‹</button>
         <div className="pv-project-identity" data-publication={result?.overview.status === "ready" ? result.overview.data.publicationStatus : "unknown"}>
           <h1>{result && project ? project.name : "プロジェクトダッシュボード"}</h1>
-          {result && project && <span><i aria-hidden="true" />{project.site.domains[0] ?? project.site.name}</span>}
+          {result && project && <span><i aria-hidden="true" />{publishedUrl
+            ? <a href={publishedUrl} title={publishedUrl} target="_blank" rel="noopener noreferrer">{publishedUrl}</a>
+            : publicAddressLabel}</span>}
         </div>
       </div>
       {result && project && <nav className="pv-project-tabs" aria-label="プロジェクトのメニュー">
