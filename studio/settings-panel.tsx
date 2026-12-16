@@ -69,6 +69,99 @@ function dateLabel(value: string): string {
 
 function roleLabel(value: Role): string { return value === "owner" ? "オーナー" : "編集者"; }
 
+type ProjectIdentitySnapshot = { readonly projectName: string; readonly siteName: string; readonly version: string };
+function parseProjectIdentity(value: unknown): ProjectIdentitySnapshot {
+  const source = record(value);
+  return { projectName: text(source.projectName, 120), siteName: text(source.siteName, 120), version: text(source.version, 200) };
+}
+
+/** プロジェクト名と Studio 上のサイト名を同じ Site scope で管理する。 */
+export function StudioProjectIdentitySettings({ project, expire, onSaved }: {
+  readonly project: Project; readonly expire: () => void;
+  readonly onSaved: (projectName: string, siteName: string) => void;
+}) {
+  const path = `/api/edit/v2/sites/${encodeURIComponent(project.site.id)}/operations/site.identity`;
+  const [status, setStatus] = useState<"loading" | "error" | "hidden" | "ready">("loading");
+  const [projectName, setProjectName] = useState("");
+  const [siteName, setSiteName] = useState("");
+  const [version, setVersion] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [stale, setStale] = useState(false);
+  const [message, setMessage] = useState("");
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setStatus("loading");
+    setMessage("");
+    void api(`${path}.read`, { signal: controller.signal }).then((value) => {
+      if (controller.signal.aborted) return;
+      const snapshot = parseProjectIdentity(value);
+      setProjectName(snapshot.projectName);
+      setSiteName(snapshot.siteName);
+      setVersion(snapshot.version);
+      setStale(false);
+      setStatus("ready");
+    }).catch((error: unknown) => {
+      if (controller.signal.aborted) return;
+      if (error instanceof SessionExpiredError) expire();
+      else if (error instanceof ApiError && error.status === 403) setStatus("hidden");
+      else setStatus("error");
+    });
+    return () => controller.abort();
+  }, [path, expire, attempt]);
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (!version || busy) return;
+    const nextProjectName = projectName.trim(), nextSiteName = siteName.trim();
+    if (!nextProjectName || !nextSiteName || nextProjectName.length > 120 || nextSiteName.length > 120
+      || /[\u0000-\u001f\u007f]/u.test(nextProjectName) || /[\u0000-\u001f\u007f]/u.test(nextSiteName)) {
+      setMessage("名前は制御文字を除く1〜120文字で入力してください。");
+      return;
+    }
+    setBusy(true);
+    setMessage("");
+    try {
+      const snapshot = parseProjectIdentity(await api(`${path}.save`, { method: "PUT", body: {
+        expectedVersion: version, projectName: nextProjectName, siteName: nextSiteName
+      } }));
+      setProjectName(snapshot.projectName);
+      setSiteName(snapshot.siteName);
+      setVersion(snapshot.version);
+      setStale(false);
+      setMessage("保存しました。");
+      onSaved(snapshot.projectName, snapshot.siteName);
+    } catch (error) {
+      if (error instanceof SessionExpiredError) expire();
+      else if (error instanceof ApiError && error.status === 403) setStatus("hidden");
+      else if (error instanceof ApiError && error.status === 409) {
+        setStale(true);
+        setMessage("別の変更と競合しました。最新の名前を読み込み直してから、もう一度変更してください。");
+      } else setMessage("名前を保存できませんでした。入力を確認して再度お試しください。");
+    } finally { setBusy(false); }
+  }
+
+  return <section className="studio-public-settings-form" aria-label="プロジェクトとサイトの名前">
+    <h3>プロジェクトとサイトの名前</h3>
+    {status === "hidden" ? <p className="studio-help">名前を変更できるのはプロジェクトのオーナーです。</p>
+      : status === "loading" ? <p className="studio-help" aria-live="polite">名前の設定を読み込んでいます。</p>
+      : status === "error" ? <><p role="alert">名前の設定を読み込めませんでした。</p><button type="button" className="studio-secondary" onClick={() => setAttempt((value) => value + 1)}>再試行</button></>
+      : <form className="studio-public-settings-form" onSubmit={(event) => void save(event)}>
+        <p className="studio-help">プロジェクト名は一覧や招待に、サイト名はStudioのサイト名として表示されます。公開ページのSEO用サイト名は「サイトのSEO」で個別設定できます。未設定の場合は、次回の公開からサイト名が既定値になります。</p>
+        <label>プロジェクト名
+          <input disabled={busy} required maxLength={120} type="text" value={projectName} onChange={(event) => setProjectName(event.target.value)} />
+        </label>
+        <label>サイト名
+          <input disabled={busy} required maxLength={120} type="text" value={siteName} onChange={(event) => setSiteName(event.target.value)} />
+        </label>
+        {message && <p className="studio-message" role="status">{message}</p>}
+        <div><button type="submit" disabled={busy || stale}>{busy ? "保存中…" : "名前を保存"}</button>
+          {stale && <button type="button" className="studio-secondary" disabled={busy} onClick={() => setAttempt((value) => value + 1)}>最新の名前を読み込む</button>}</div>
+      </form>}
+  </section>;
+}
+
 /** Dashboard の「メンバー」に出すメンバー管理（STUDIO と同じく、メンバーの画面の右上で招待する）。管理できない人には fallback（読み取り専用の一覧）を出す。 */
 export function StudioMemberAdministration({ project, expire, fallback }: { readonly project: Project; readonly expire: () => void; readonly fallback?: ReactNode }) {
   const [state, setState] = useState<AdministrationState>({ status: "loading" });
@@ -170,9 +263,13 @@ export function StudioMemberAdministration({ project, expire, fallback }: { read
   </section>;
 }
 
-export function StudioProjectSettings({ project, sourceLocale, managed, expire }: { readonly project: Project; readonly sourceLocale?: SiteLanguage; readonly managed: boolean; readonly expire: () => void }) {
+export function StudioProjectSettings({ project, sourceLocale, managed, expire, onIdentitySaved }: {
+  readonly project: Project; readonly sourceLocale?: SiteLanguage; readonly managed: boolean; readonly expire: () => void;
+  readonly onIdentitySaved: (projectName: string, siteName: string) => void;
+}) {
   return <div className="studio-project-settings">
     {sourceLocale && <SiteLanguageSettings value={{ sourceLocale, targetLocale: sourceLocale === "ja" ? "en" : "ja" }} locked={false} />}
+    <StudioProjectIdentitySettings key={`identity:${project.site.id}`} project={project} expire={expire} onSaved={onIdentitySaved} />
     {managed && <ManagedPublicSettings key={project.site.id} project={project} expire={expire} />}
     {managed && <ManagedLivePreviewSettings key={`live:${project.site.id}`} project={project} expire={expire} />}
   </div>;

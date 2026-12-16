@@ -12,6 +12,14 @@ Cloudflareがログイン時に表示する一時URLも認証情報として扱�
 
 人の認証は Cloudflare Access の本人確認・ポリシーに従います。application tokenの有効期間はAccessの設定に従い最大1か月です。開発者の手作業を減らすため、普段は `NIHO_EDIT_TOKEN` を都度発行せず、cloudflaredのcacheを使ってください。CIや無人処理では人のcacheを使わず、個別のService Tokenと対象siteだけのD1 grantをSecret Managerから渡します。Service Tokenは既定で1年、APIでは期限なしも指定できますが、長期固定のsecretではなく期限付き発行と定期ローテーションを推奨します。
 
+プロジェクト設定では、オーナーがプロジェクト名と Studio 上のサイト名を変更できます。`site-identity-read` は `{ projectName, siteName, version }` を返し、編集した snapshot を `site-identity-save --json` に渡します。名前の保存は版を照合します。公開ページのSEO用サイト名は別の設定で、未設定の場合はStudio上のサイト名が公開時の既定値になります。
+
+```sh
+niho-edit --studio --origin https://studio.example --site demo-site site-identity-read > identity.json
+# identity.json の projectName と siteName を編集
+niho-edit --studio --origin https://studio.example --site demo-site site-identity-save --json identity.json
+```
+
 Studio-native site の共通SEO設定は owner 権限で読み書きできます。`site-seo-read` は `{ settings, version }` を返します。`site-seo-save` には編集したsnapshot全体を渡してください。設定は公開許可設定と同じ版を使うため、競合したら再読込して編集を確認します。SEO・公開許可・転送の保存は下書きで、公開ページには[サイトの公開](#studio-native-サイトの公開と版履歴)（`publish`）で出ます。
 
 ```sh

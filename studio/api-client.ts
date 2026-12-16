@@ -14,7 +14,7 @@ export async function api(path: string, options: { readonly method?: "GET" | "PO
     method,
     cache: "no-store",
     credentials: "same-origin",
-    headers: method === "POST" ? { Accept: "application/json", "Content-Type": "application/json" } : { Accept: "application/json" },
+    headers: method === "GET" ? { Accept: "application/json" } : { Accept: "application/json", "Content-Type": "application/json" },
     ...(options.body ? { body: JSON.stringify(options.body) } : {}),
     ...(options.signal ? { signal: options.signal } : {})
   });

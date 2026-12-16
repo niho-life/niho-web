@@ -353,6 +353,29 @@ async function inputSiteSeoSnapshot(path) {
   if (!settings) throw new CliError("invalid_seo_settings_snapshot");
   return { settings, version: source.version };
 }
+async function inputSiteIdentitySnapshot(path) {
+  if (!path) throw new CliError("missing_json_input");
+  if (path !== "-") {
+    try { if ((await stat(path)).size > 16 * 1024) throw new CliError("input_too_large"); }
+    catch (error) { if (error instanceof CliError) throw error; throw new CliError("invalid_json_input"); }
+  }
+  const source = await readJson(path === "-" ? process.stdin : createReadStream(path), 16 * 1024);
+  const validName = (value) => typeof value === "string" && value.trim().length > 0 && value.length <= 120 && !/[\u0000-\u001f\u007f]/u.test(value);
+  if (Object.keys(source).sort().join(",") !== "projectName,siteName,version" || !validName(source.projectName)
+    || !validName(source.siteName) || typeof source.version !== "string" || source.version.length === 0 || source.version.length > 200) {
+    throw new CliError("invalid_site_identity_snapshot");
+  }
+  return { projectName: source.projectName, siteName: source.siteName, version: source.version };
+}
+function inputSiteIdentityResult(value, status) {
+  const validName = (name) => typeof name === "string" && name.trim().length > 0 && name.length <= 120 && !/[\u0000-\u001f\u007f]/u.test(name);
+  if (typeof value !== "object" || value === null || Array.isArray(value)
+    || !validName(value.projectName) || !validName(value.siteName)
+    || typeof value.version !== "string" || value.version.length === 0 || value.version.length > 200) {
+    throw new CliError("invalid_response", status);
+  }
+  return { projectName: value.projectName, siteName: value.siteName, version: value.version };
+}
 async function inputSiteRedirectSnapshot(path) {
   if (!path) throw new CliError("missing_json_input");
   if (path !== "-") {
@@ -963,7 +986,7 @@ async function main() {
     process.stdout.write(`${JSON.stringify({ id: edited.id ?? base.id ?? null, version: base.version, changes })}\n`); return;
   }
   const baseOrigin = origin(values.origin);
-  if (values.studio && !["discover", "read", "outline", "find", "get", "apply", "save", "release-plan", "release", "publish", "publish-preview", "history", "restore", "assets-resolve", "assets-list", "assets-upload", "assets-update", "pages-catalog", "page-change", "changes", "site-history", "rollback", "normalize", "lint", "styles", "site-seo-read", "site-seo-save", "site-redirects-read", "site-redirects-save", "site-public-read", "site-public-save", "site-forms-test", "page-embed-register", "pull", "check", "push", "import-html"].includes(command)
+  if (values.studio && !["discover", "read", "outline", "find", "get", "apply", "save", "release-plan", "release", "publish", "publish-preview", "history", "restore", "assets-resolve", "assets-list", "assets-upload", "assets-update", "pages-catalog", "page-change", "changes", "site-history", "rollback", "normalize", "lint", "styles", "site-identity-read", "site-identity-save", "site-seo-read", "site-seo-save", "site-redirects-read", "site-redirects-save", "site-public-read", "site-public-save", "site-forms-test", "page-embed-register", "pull", "check", "push", "import-html"].includes(command)
     && !Object.hasOwn(LIVE_PREVIEW_COMMANDS, command)
     && !command?.startsWith("cms-") && !command?.startsWith("localization-")) throw new CliError("invalid_arguments");
   if (!IDENTIFIER.test(values.site ?? "")) throw new CliError("invalid_site");
@@ -1218,6 +1241,23 @@ async function main() {
     if (!result) throw new CliError("invalid_response", status);
     if (reading) { process.stdout.write(`${JSON.stringify(result)}\n`); return; }
     emit(result, status, 0, operation);
+    return;
+  }
+
+  if (command === "site-identity-read" || command === "site-identity-save") {
+    const saving = command === "site-identity-save";
+    assertCommandOptions(values, saving ? ["json"] : []);
+    if (!values.studio || pageId !== undefined || extra.length || saving && !values.json) throw new CliError("invalid_arguments");
+    const snapshot = saving ? await inputSiteIdentitySnapshot(values.json) : undefined;
+    const operation = `site.identity.${saving ? "save" : "read"}`;
+    const { status, ok, payload } = await studioOperation(saving ? "PUT" : "GET", operation,
+      snapshot && { expectedVersion: snapshot.version, projectName: snapshot.projectName, siteName: snapshot.siteName }, 16 * 1024);
+    if (!saving && ok) {
+      const result = inputSiteIdentityResult(payload, status);
+      process.stdout.write(`${JSON.stringify(result)}\n`); return;
+    }
+    if (saving && ok) emit(inputSiteIdentityResult(payload, status), status, 0, operation);
+    else emit(payload, status, ok ? 0 : 1, operation);
     return;
   }
 
