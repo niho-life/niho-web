@@ -230,21 +230,48 @@ test("cascade respects selector specificity, stylesheet order, pseudo states and
   assert.equal(ws.uploads[0].name, "photo.png");
 });
 
-test("import-html keeps mixed transition shorthand using its longest timing on checked when rules", async (t) => {
+test("import-html preserves per-property transition timing on base and checked when rules", async (t) => {
   const ws = await workspace(t);
   await writeFile(join(ws.input, "index.html"), `<!doctype html><html><head><style>
     .menu { -webkit-font-smoothing: antialiased; opacity: 0; visibility: hidden; transform: translateY(-8px); transition: opacity .2s, transform .3s cubic-bezier(.2,.8,.4,1), visibility 0s .5s; }
     .toggle:checked + .menu { opacity: 1; visibility: visible; transform: translateY(0); transition: opacity .3s, transform .3s cubic-bezier(.2,.8,.4,1); }
   </style></head><body><input id="toggle" class="toggle" type="checkbox" aria-label="Menu"><div id="menu" class="menu">Menu</div></body></html>`);
   await runImportHtml(ws.input, ws.out, { locale: "ja" }, ws.deps);
-  const page = await ws.read("pages/ja/index.json"), menu = find(page.body, "menu"), report = await ws.read("import-report.json");
+  const page = parsePageDocument(await ws.read("pages/ja/index.json")), menu = find(page.body, "menu"), report = await ws.read("import-report.json");
+  const css = generatePageCss(page);
   assert.equal(menu.style.base.fontSmoothing, "antialiased");
-  assert.equal(menu.style.base.transitionDuration, ".3s");
-  assert.equal(menu.style.base.transitionDelay, ".5s");
-  assert.equal(menu.style.base.transitionTimingFunction, "cubic-bezier(.2,.8,.4,1)");
-  assert.deepEqual(menu.style.when[0], { node: "toggle", state: "checked", declarations: { opacity: "1", transform: "translateY(0)", transitionDelay: "0s", transitionTimingFunction: "ease", visibility: "visible" } });
-  assert.ok(report.warnings.some(({ code }) => code === "transition_timing_compacted"));
+  assert.equal(menu.style.base.transitionProperty, "opacity,transform,visibility");
+  assert.equal(menu.style.base.transitionDuration, ".2s,.3s,0s");
+  assert.equal(menu.style.base.transitionDelay, "0s,0s,.5s");
+  assert.equal(menu.style.base.transitionTimingFunction, "ease,cubic-bezier(.2,.8,.4,1),ease");
+  assert.deepEqual(menu.style.when[0], { node: "toggle", state: "checked", declarations: {
+    opacity: "1", transform: "translateY(0)", transitionProperty: "opacity,transform", transitionDuration: ".3s,.3s",
+    transitionDelay: "0s,0s", transitionTimingFunction: "ease,cubic-bezier(.2,.8,.4,1)", visibility: "visible"
+  } });
+  assert.ok(!report.warnings.some(({ code }) => code === "transition_timing_compacted"));
+  assert.ok(css.includes("transition-property:opacity,transform,visibility;transition-duration:.2s,.3s,0s;transition-delay:0s,0s,.5s;transition-timing-function:ease,cubic-bezier(.2,.8,.4,1),ease;"), css);
+  assert.ok(css.includes("transition-property:opacity,transform;transition-duration:.3s,.3s;transition-delay:0s,0s;transition-timing-function:ease,cubic-bezier(.2,.8,.4,1);"), css);
   assert.ok(!report.dropped.some(({ code }) => code === "unsupported_transition_shorthand" || code === "unsupported_transition_targets"));
+});
+
+test("import-html preserves transition targets separately from unrelated state changes", async (t) => {
+  const ws = await workspace(t);
+  await writeFile(join(ws.input, "index.html"), `<!doctype html><html><head><style>
+    .menu { color: #123456; transition: color .2s ease; -webkit-mask-image: linear-gradient(90deg, #000 82%, transparent); mask-image: linear-gradient(90deg, #000 82%, transparent); }
+    .menu:hover { color: #456789; outline: 2px solid #abcdef; }
+    .menu::after { content: ""; opacity: 0; transition: opacity .3s ease; }
+    .menu:hover::after { opacity: 1; outline: 1px solid #fedcba; }
+  </style></head><body><a id="menu" class="menu" href="#menu">Menu</a></body></html>`);
+  await runImportHtml(ws.input, ws.out, { locale: "ja" }, ws.deps);
+  const page = parsePageDocument(await ws.read("pages/ja/index.json")), menu = find(page.body, "menu");
+  const report = await ws.read("import-report.json"), css = generatePageCss(page);
+  assert.equal(menu.style.base.transitionProperty, "color");
+  assert.equal(menu.style.base.maskImage, "linear-gradient(90deg,#000 82%,transparent)");
+  assert.equal(menu.style.pseudo.after.base.transitionProperty, "opacity");
+  assert.match(css, /transition-property:color;/);
+  assert.match(css, /transition-property:opacity;/);
+  assert.doesNotMatch(css, /transition-property:[^;]*outline/);
+  assert.ok(!report.dropped.some(({ code }) => code === "unsupported_transition_targets"));
 });
 
 test("Google Fonts import only requests exact CSS2 URLs and rejects redirects", async (t) => {

@@ -273,13 +273,15 @@ test("appear cannot be combined with an authored animation on the same node", ()
   assert.throws(() => parsePageDocument(instance, {}, { components }), /appear cannot be combined with animationName/u);
 });
 
-test("transition shorthand and transitionProperty are rejected so every transition stays inside reduced-motion rules", () => {
-  for (const declarations of [{ transition: "opacity 1s" }, { transitionProperty: "opacity" }]) {
+test("transition targets stay explicit and every transition stays inside reduced-motion rules", () => {
+  for (const declarations of [{ transition: "opacity 1s" }]) {
     reject(withBase(declarations));
     reject(withStyle({ states: { hover: declarations } }));
   }
-  const input = withStyle({ base: { transitionDuration: "200ms" }, states: { hover: { opacity: 0.5 } } });
+  const input = withStyle({ base: { transitionDuration: "200ms", transitionProperty: "color" }, states: { hover: { color: "#123456", opacity: 0.5 } } });
   const css = generatePageCss(input);
-  assert.ok(css.includes(`@media (prefers-reduced-motion:no-preference){${publicNodeSelector(input, "link")}{transition-property:opacity;transition-duration:200ms;}}`), css);
+  assert.ok(css.includes(`@media (prefers-reduced-motion:no-preference){${publicNodeSelector(input, "link")}{transition-property:color;transition-duration:200ms;}}`), css);
+  assert.ok(!css.includes("transition-property:color,opacity"), css);
   assert.ok(!css.replace(/@media \(prefers-reduced-motion:no-preference\)\{[^}]*\}\}/gu, "").includes("transition"), css);
+  reject(withBase({ transitionProperty: "color;display:none" }));
 });

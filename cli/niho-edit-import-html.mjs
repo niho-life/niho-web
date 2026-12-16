@@ -16,7 +16,7 @@ const PHRASING_PARENTS = new Set("p span h1 h2 h3 h4 h5 h6 a strong em b i small
 const DYNAMIC_STATES = Object.freeze({ hover: "hover", focus: "focus", "focus-visible": "focus", "focus-within": "focusWithin", active: "active", checked: "checked", disabled: "disabled" });
 const STRUCTURAL_PSEUDOS = new Set(["not", "is", "where", "first-child", "last-child", "nth-child", "only-child", "empty"]);
 const UNSUPPORTED_PSEUDO_ELEMENTS = new Set(["marker", "placeholder", "backdrop", "first-letter", "first-line"]);
-const CSS_PROPERTY_ALIASES = Object.freeze({ "-webkit-appearance": "appearance", "-webkit-backdrop-filter": "backdrop-filter", "-webkit-text-size-adjust": "text-size-adjust" });
+const CSS_PROPERTY_ALIASES = Object.freeze({ "-webkit-appearance": "appearance", "-webkit-backdrop-filter": "backdrop-filter", "-webkit-mask-image": "mask-image", "-webkit-text-size-adjust": "text-size-adjust" });
 const ATTR_NAMES = new Set("id title lang dir role hidden tabIndex aria-label aria-labelledby aria-describedby aria-hidden aria-current aria-pressed href target rel hrefLang src srcSet alt width height loading decoding type media poster controls loop muted preload playsInline start reversed value dateTime open name autocomplete htmlFor placeholder required checked disabled accept rows scope colSpan rowSpan headers viewBox preserveAspectRatio focusable d cx cy r rx ry x x1 y1 x2 y2 points fill stroke strokeWidth strokeLinecap strokeLinejoin strokeMiterlimit strokeDasharray strokeDashoffset strokeOpacity fillRule fillOpacity opacity".split(" "));
 const BOOLEAN_ATTRS = new Set("hidden controls loop muted playsInline reversed open required checked disabled".split(" "));
 const NUMBER_ATTRS = new Set("width height start tabIndex rows colSpan rowSpan".split(" "));
@@ -315,7 +315,6 @@ function transitionLonghands(value, cssTree) {
     const steps = /^steps\(\s*(\d+)\s*(?:,\s*(jump-start|jump-end|jump-none|jump-both|start|end)\s*)?\)$/u.exec(part);
     return !!steps && Number(steps[1]) > 0 && Number(steps[1]) <= 1000 && !(steps[2] === "jump-none" && Number(steps[1]) < 2);
   };
-  const timeMs = (part) => Number.parseFloat(part) * (part.endsWith("ms") ? 1 : 1000);
   try {
     const ast = cssTree.parse(value, { context: "value" }), groups = [[]];
     ast.children.forEach((node) => {
@@ -324,22 +323,19 @@ function transitionLonghands(value, cssTree) {
       else groups.at(-1).push(part);
     });
     if (groups.length === 1 && groups[0].length === 1 && groups[0][0] === "none")
-      return { "transition-duration": "0s", "transition-delay": "0s", "transition-timing-function": "ease" };
+      return { "transition-property": "none", "transition-duration": "0s", "transition-delay": "0s", "transition-timing-function": "ease", properties: ["none"] };
     const rows = groups.map((parts) => {
       const times = parts.filter((part) => timePattern.test(part));
       const easing = parts.find(validEasing) ?? "ease";
       const properties = parts.filter((part) => !timePattern.test(part) && !validEasing(part));
       if (times.length > 2 || properties.length > 1 || properties.some((part) => !supportedProperties.has(part))) return null;
       if (!properties.length) return null;
-      return { duration: times[0] ?? "0s", delay: times[1] ?? "0s", easing,
-        property: properties[0] === "background" ? "background-color" : properties[0] };
+      return { duration: times[0] ?? "0s", delay: times[1] ?? "0s", easing, property: properties[0] };
     });
     if (rows.some((row) => !row)) return null;
-    const longestDuration = [...rows].sort((left, right) => timeMs(right.duration) - timeMs(left.duration))[0];
-    const longestDelay = [...rows].sort((left, right) => timeMs(right.delay) - timeMs(left.delay))[0];
-    const variedTiming = rows.some((row) => timeMs(row.duration) !== timeMs(rows[0].duration) || timeMs(row.delay) !== timeMs(rows[0].delay) || row.easing !== rows[0].easing);
-    return { "transition-duration": longestDuration.duration, "transition-delay": longestDelay.delay, "transition-timing-function": longestDuration.easing,
-      properties: [...new Set(rows.map((row) => row.property))], variedTiming };
+    const properties = rows.map((row) => row.property);
+    return { "transition-property": properties.join(","), "transition-duration": rows.map((row) => row.duration).join(","),
+      "transition-delay": rows.map((row) => row.delay).join(","), "transition-timing-function": rows.map((row) => row.easing).join(","), properties };
   } catch { return null; }
 }
 function fontLonghands(value, cssTree) {
@@ -398,12 +394,10 @@ function convertDeclarations(input, propertyMap, tokens, report, source, options
     if (cssName === "transition") {
       const expanded = options.cssTree && transitionLonghands(value, options.cssTree);
       if (expanded) {
-        const { properties, variedTiming, ...longhands } = expanded;
-        if (variedTiming) report.warnings.push(reportItem("transition_timing_compacted", "プロパティごとに違う transition の時間・イージングを、最も長い指定にまとめました", { source, value }));
+        const { properties, ...longhands } = expanded;
         Object.assign(output, convertDeclarations(Object.entries(longhands).map(([property, value]) => ({ property, value })),
           propertyMap, tokens, report, source, options));
-        if (properties && options.transitionBase !== false) output.__transitionImport = { properties, source, pseudo: options.pseudo || null,
-          values: Object.fromEntries(Object.keys(longhands).map((property) => [propertyMap.get(property), output[propertyMap.get(property)]])) };
+        if (properties && options.transitionBase !== false) output.__transitionImport = { properties, source, pseudo: options.pseudo || null };
         else report.rewrites.push(reportItem(properties ? "conditional_transition" : "transition_none", properties
           ? "条件内の transition を、その条件で使う時間・遅延・イージングに読み替えました"
           : "transition:none を状態の時間 0 に読み替えました", { source }));
@@ -595,42 +589,30 @@ function conditionalDeclarations(base, candidates, shorthandMap, tag) {
   const active = winningDeclarations([...base, ...candidates], 1280, shorthandMap, tag);
   return declarationDiff(normal, active, shorthandMap);
 }
-const transitionTargetsByStyleProperty = Object.freeze({ color: "color", backgroundColor: "background-color", borderColor: "border-color", opacity: "opacity",
-  translate: "translate", rotate: "rotate", scale: "scale", transform: "transform", skew: "transform", visibility: "visibility", textDecorationLine: "text-decoration-color" });
-function transitionTarget(property) {
-  if (property === "backgroundImage" || property.startsWith("animation") || property.startsWith("transition")) return null;
-  if (property === "backgroundFilter") return "filter";
-  if (property === "clipShape") return "clip-path";
-  if (property === "fontSmoothing") return "-webkit-font-smoothing";
-  return transitionTargetsByStyleProperty[property] ?? property.replace(/[A-Z]/gu, (letter) => `-${letter.toLowerCase()}`);
-}
 function finalizeTransitionImports(style, nodeId, report) {
   const emitted = new Set();
-  const finalize = (values, states, when = []) => {
+  const finalize = (values) => {
     if (!values) return;
     const imported = values.__transitionImport;
     delete values.__transitionImport;
     if (!imported || typeof imported !== "object") return;
-    const requested = new Set(imported.properties), changed = new Set([...Object.values(states ?? {}).flatMap((declarations) => Object.keys(declarations)),
-      ...when.flatMap((declarations) => Object.keys(declarations))].map(transitionTarget).filter(Boolean));
-    if (requested.has("all") || [...changed].every((property) => requested.has(property))) {
-      const key = `${nodeId}\u0000${imported.pseudo ?? ""}\u0000${imported.source}`;
-      if (!emitted.has(key)) {
-        emitted.add(key);
-        report.rewrites.push(reportItem("transition_shorthand", "対応する状態の遷移を Studio の時間設定に読み替えました", { source: imported.source, nodeId }));
-      }
+    const properties = [...new Set(imported.properties ?? [])];
+    if (!properties.length) {
+      report.dropped.push(reportItem("unsupported_transition_targets", "transition-property を安全に表現できないため落としました", { source: imported.source, nodeId }));
       return;
     }
-    for (const [property, value] of Object.entries(imported.values ?? {})) if (same(values[property], value)) delete values[property];
-    report.dropped.push(reportItem("unsupported_transition_targets", "状態で変わる CSS と transition の対象が一致しないため落としました", { source: imported.source, nodeId }));
+    values.transitionProperty = properties.join(",");
+    const key = `${nodeId}\u0000${imported.pseudo ?? ""}\u0000${imported.source}`;
+    if (!emitted.has(key)) {
+      emitted.add(key);
+      report.rewrites.push(reportItem("transition_shorthand", "transition の対象プロパティと時間設定を Studio のスタイルに読み替えました", { source: imported.source, nodeId }));
+    }
   };
-  const nodeWhen = (style.when ?? []).filter((entry) => "node" in entry && !entry.pseudo).map((entry) => entry.declarations);
-  finalize(style.base, style.states, nodeWhen);
-  for (const entry of style.responsive ?? []) finalize(entry.declarations, style.states, nodeWhen);
-  for (const [pseudo, layer] of Object.entries(style.pseudo ?? {})) {
-    const pseudoWhen = (style.when ?? []).filter((entry) => "node" in entry && entry.pseudo === pseudo).map((entry) => entry.declarations);
-    finalize(layer.base, layer.states, pseudoWhen);
-    for (const entry of layer.responsive ?? []) finalize(entry.declarations, layer.states, pseudoWhen);
+  finalize(style.base);
+  for (const entry of style.responsive ?? []) finalize(entry.declarations);
+  for (const layer of Object.values(style.pseudo ?? {})) {
+    finalize(layer.base);
+    for (const entry of layer.responsive ?? []) finalize(entry.declarations);
   }
 }
 function cssStringContent(value) {

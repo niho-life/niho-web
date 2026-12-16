@@ -2,9 +2,8 @@ import fs from "node:fs";
 import properties from "mdn-data/css/properties.json" with { type: "json" };
 import { lexer } from "css-tree";
 
-// transition と transition-property は、状態スタイルから決める動きの規則（prefers-reduced-motion の中）の外に出てしまうので持たない。
-// 遷移は transition-duration・transition-delay・transition-timing-function で指定する。
-const excluded = new Set(["all", "animation", "content", "transition", "transition-property"]);
+// transition shorthand は保持しない。transition-property は専用の motion rule 内で描画する。
+const excluded = new Set(["all", "animation", "content", "transition"]);
 // css-tree supplies the grammar for these explicitly supported properties. The runtime guards the
 // scroll-driven animation longhands with @supports before emitting authored declarations.
 const included = new Set(["animation-range", "animation-timeline", "text-size-adjust"]);

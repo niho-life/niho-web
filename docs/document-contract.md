@@ -120,7 +120,7 @@ Studio 内サイトでは Studio がこのホストで、送信内容を保存�
 
 ## トークンと style
 
-style のプロパティ名は mdn-data 2.27.1 と css-tree 3.2.1 から生成した標準プロパティの camelCase 名です。`all`、`content`、animation shorthand、`transition` shorthand と `transitionProperty`、`--*`、ベンダー接頭辞は受け付けません。`backdropFilter` は出力時に `-webkit-backdrop-filter` も自動で付けます。NIHO 固有の `skew` / `clipShape` / `backgroundFilter` / `appear` は従来どおりです。CSS の `transform` / `clipPath` / `filter` は別の標準プロパティとして使えますが、同じ段の `transform` と `skew`、`clipPath` と `clipShape` は併用できません。
+style のプロパティ名は mdn-data 2.27.1 と css-tree 3.2.1 から生成した標準プロパティの camelCase 名です。`all`、`content`、animation shorthand、`transition` shorthand、`--*`、ベンダー接頭辞は受け付けません。`transitionProperty` は状態遷移の対象を限定する値として受け付けます。`backdropFilter` は出力時に `-webkit-backdrop-filter` も自動で付けます。NIHO 固有の `skew` / `clipShape` / `backgroundFilter` / `appear` は従来どおりです。CSS の `transform` / `clipPath` / `filter` は別の標準プロパティとして使えますが、同じ段の `transform` と `skew`、`clipPath` と `clipShape` は併用できません。
 
 tokens は最大 128 件です。名前は小文字英字から始まる英数字・`-` とし、`color` / `length` / `fontFamily` / `number` / `value` の型を持ちます。`length` は `clamp()` / `min()` / `max()` / `calc()`、`color` は `rgb()` / `hsl()` / `oklch()` / `color-mix()` 等の標準色、`fontFamily` は引用符付き family、`value` は URL を含まない任意の CSS 値を持てます。`{ token: "ink" }` と値中の `var(--ink)` は定義済み token だけを参照でき、出力では `var(--nw-ink)` になります。`var()` の fallback は受け付けません。
 
@@ -164,13 +164,13 @@ element と component の `style.textStyle` には存在する textStyles のキ
 | 項目 | 文書 | 値 |
 | --- | --- | --- |
 | 変形 | `translate` / `rotate` / `scale` / `skew` / `transformOrigin`（base・responsive） | 移動は長さ 1〜2 個（px は ±1000、rem/em は ±64、% と vw/vh は ±100。数値は px）、回転は ±360deg（数値は deg）、拡大・縮小は 0〜5 の数 1〜2 個、傾きは ±180deg（数値は deg、2 軸は空白区切り）、原点は `left top` … `right bottom` と `center` の 9 値 |
-| 遷移 | `transitionDuration` / `transitionDelay` / `transitionTimingFunction` | 0〜5s（`ms` 可、数値は ms）と `ease` `ease-in` `ease-out` `ease-in-out` `linear` |
+| 遷移 | `transitionProperty`（任意）/ `transitionDuration` / `transitionDelay` / `transitionTimingFunction` | CSS property 名のカンマ区切り（`all` / `none` は単独指定）。時間と easing も最大64件のカンマ区切りにでき、各時間は0〜5s（`ms` 可、数値は ms）、easing は `ease` `ease-in` `ease-out` `ease-in-out` `linear` 等 |
 | 状態 | `style.states.hover` / `focus` / `focusWithin` / `active` / `checked` / `open` / `disabled` | 通常の style と同じ標準 CSS プロパティと NIHO 固有プロパティ。ただし背景画像と背景画像フィルターは要素全体に掛かってしまうため受け付けません（擬似要素の層の `states` では使えます）。`checked` は input、`open` は details、`disabled` は対応するフォーム部品だけ |
 | 登場 | `style.appear` | `effect`（`fade` `fade-up` `fade-down` `fade-left` `fade-right` `zoom`）、`trigger`（`load` / `view`）、`duration` 100〜3000ms、`delay` 0〜3000ms、任意の `easing`。同じノードの base / responsive / states / 擬似要素の無い when に `animationName` があると、登場の `animation` が上書きするため併用できません |
 | 幅別の非表示 | `style.hidden` | `{ minWidth, maxWidth? }` の配列。minWidth は 0 か 320〜3840、maxWidth はその範囲の最後の幅（含む）で minWidth より大きい整数。昇順・重なりなし・最大 12 |
 | 横スクロール | `overflowX` / `scrollSnapType` / `scrollSnapAlign` | `visible` `hidden` `auto` `scroll` / `none` `x mandatory` `x proximity` / `none` `start` `center` `end` |
 
-CSS はノード規則の後に、状態 → 条件付きの見た目 → 遷移 → 登場 → 幅別の非表示の順で出力します。hover は `@media (hover:hover){<sel>:hover{…}}`、focus はキーボード操作で必ず見える `<sel>:focus-visible{…}`、focusWithin は `<sel>:focus-within{…}`、checked / disabled は同名の疑似クラス、open は `[open]` です。NIHO 固有の `skew` は制限済み角度から `transform:skew(...)` を生成し、標準の `transform` は css-tree が認める URL を含まない値をそのまま出力します。`transition-property` は文書に持たせず（`transition` shorthand と `transitionProperty` は受け付けません）、そのノードの状態で使う対応済みプロパティから生成します。状態スタイルの無いノードの遷移の指定は出力しません。
+CSS はノード規則の後に、状態 → 条件付きの見た目 → 遷移 → 登場 → 幅別の非表示の順で出力します。hover は `@media (hover:hover){<sel>:hover{…}}`、focus はキーボード操作で必ず見える `<sel>:focus-visible{…}`、focusWithin は `<sel>:focus-within{…}`、checked / disabled は同名の疑似クラス、open は `[open]` です。NIHO 固有の `skew` は制限済み角度から `transform:skew(...)` を生成し、標準の `transform` は css-tree が認める URL を含まない値をそのまま出力します。状態スタイルで使う遷移対象は、`transitionProperty` があればその指定を使い、なければ対応済みプロパティから生成します。状態スタイルの無いノードの遷移の指定は出力しません。
 
 `when.media: "print"` は `@media print` 内に、`when.media: "selection"` は `::selection` に出力します。
 

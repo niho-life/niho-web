@@ -123,6 +123,14 @@ function validTimingFunction(value: string): boolean {
     return !!steps && Number.isSafeInteger(count) && count > 0 && !(steps[2] === "jump-none" && count < 2);
   });
 }
+const transitionPropertyNames = new Set([...Object.values(cssPropertyNames), "all", "none", "initial", "inherit", "unset", "revert", "revert-layer"]);
+function validTransitionProperty(value: string): boolean {
+  const properties = splitOutside(value, "comma").map((property) => property.trim().toLowerCase());
+  const singleOnly = new Set(["all", "none", "initial", "inherit", "unset", "revert", "revert-layer"]);
+  return properties.length > 0 && properties.length <= 64
+    && properties.every((property) => transitionPropertyNames.has(property))
+    && (!properties.some((property) => singleOnly.has(property)) || properties.length === 1);
+}
 export const origins = ["left top", "center top", "right top", "left center", "center", "right center", "left bottom", "center bottom", "right bottom"] as const;
 
 /** unit: 数値だけの指定に付ける単位（px は px フラグ）。 */
@@ -411,6 +419,7 @@ function literal(property: StyleProperty, value: unknown, path: string): string 
   if (spec?.kind === "color" && text.startsWith("#") && !/^#[\da-f]{3}(?:[\da-f]|[\da-f]{3}|[\da-f]{5})?$/iu.test(text)) fail(path, "unsupported style value");
   if (spec?.kind === "length" && /^[a-z][\w-]*$/iu.test(text) && !spec.valid(text)) fail(path, "unsupported style value");
   if (property === "transitionTimingFunction" && !validTimingFunction(text)) fail(path, "unsupported timing function");
+  if (property === "transitionProperty" && !validTransitionProperty(text)) fail(path, "unsupported transition property list");
   if ((property === "backgroundFilter" || property === "clipShape" || property === "skew") && !spec?.valid(text)) fail(path, "unsupported style value");
   if (property === "fontSmoothing" && !["none", "antialiased", "subpixel-antialiased"].includes(text)) fail(path, "unsupported font smoothing value");
   return text;
@@ -419,6 +428,7 @@ function literal(property: StyleProperty, value: unknown, path: string): string 
 export function parseStyleValue(property: StyleProperty, value: unknown, tokens: Record<string, DesignToken>, path: string, valuePath = path): StyleValue {
   if (value !== null && typeof value === "object") {
     if (animationPropertySet.has(property)) fail(valuePath, "animation values cannot use tokens");
+    if (property === "transitionProperty") fail(valuePath, "transition properties cannot use tokens");
     const reference = record(value, valuePath);
     keys(reference, ["token"], valuePath);
     if (typeof reference.token !== "string" || !Object.hasOwn(tokens, reference.token)) fail(path, "unknown token");

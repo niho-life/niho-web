@@ -92,10 +92,10 @@ export function parsePageScope(value: unknown): PageScopeIdentity | undefined {
   }
 }
 // 遷移は状態スタイルを持つノードの動きの規則だけに出す。
-const motion = new Set<string>(motionProperties);
+const motion = new Set<string>([...motionProperties, "transitionProperty"]);
 const animations = new Set<string>(animationProperties);
 const isolatedBackgroundProperties = new Set<string>(["backgroundImage", "backgroundSize", "backgroundPosition", "backgroundRepeat", "backgroundFilter"]);
-const canvasMotionProperties = new Set<string>(motionProperties);
+const canvasMotionProperties = new Set<string>([...motionProperties, "transitionProperty"]);
 type CanvasValueTier = "base" | `responsive-${number}` | `state-${StateName}` | `pseudo-${PseudoName}-base` | `pseudo-${PseudoName}-responsive-${number}` | `pseudo-${PseudoName}-state-${StateName}` | `when-${number}` | `text-base` | `text-responsive-${number}` | `slot-${string}-base` | `slot-${string}-responsive-${number}` | `rich-${string}-base` | `rich-${string}-responsive-${number}`;
 // Document token names start with a lowercase letter; the uppercase namespace cannot collide with them.
 const canvasValueName = (nodeId: string, tier: CanvasValueTier, property: string) => `--nw-Node-${nodeId}-${tier}-${property}`;
@@ -296,6 +296,9 @@ export function stateTransitionProperties(style: NodeStyle | undefined, pseudo?:
     ...Object.values(stateRules ?? {}).flatMap((values) => Object.keys(values)),
     ...(style?.when ?? []).filter((entry) => "node" in entry && entry.pseudo === pseudo).flatMap((entry) => Object.keys(entry.declarations))
   ]);
+  if (!used.size) return [];
+  const explicit = pseudo ? style?.pseudo?.[pseudo]?.base?.transitionProperty : style?.base?.transitionProperty;
+  if (typeof explicit === "string") return explicit.split(",").map((property) => property.trim()).filter(Boolean);
   const known = new Set(transitionNames.filter(([property]) => used.has(property)).map(([, css]) => css));
   const extra = [...new Set([...used].map(transitionPropertyName).filter((name): name is string => !!name && !known.has(name)))].sort();
   return [...known, ...extra];
@@ -528,12 +531,25 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
           const values = layer.states?.[state];
           if (values && Object.keys(values).length) rules.push(stateRule(selector, state, options.inlineStyleValues
             ? canvasVariableDeclarations(values, assets, node.id, `pseudo-${pseudo}-state-${state}`) : declarations(values, assets), `::${pseudo}`));
+          const property = typeof values?.transitionProperty === "string" ? values.transitionProperty : "";
+          const timing = motionProperties.filter((name) => values?.[name] !== undefined).map((name) => options.inlineStyleValues
+            ? `${name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}:var(${canvasValueName(node.id, `pseudo-${pseudo}-state-${state}`, name)});`
+            : declarationCss(name, values![name]!)).join("");
+          if (property || timing) {
+            const media = state === "hover" ? "(prefers-reduced-motion:no-preference) and (hover:hover)" : "(prefers-reduced-motion:no-preference)";
+            rules.push(`@media ${media}{${selector}${stateSuffix(state)}::${pseudo}{${property ? `transition-property:${property};` : ""}${timing}}}`);
+          }
         }
         const properties = stateTransitionProperties(node.style, pseudo).join(",");
-        const timing = (values: StyleDeclarations | undefined, tier: CanvasValueTier) => motionProperties.filter((property) => values?.[property] !== undefined).map((property) => options.inlineStyleValues
-          ? `${property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}:var(${canvasValueName(node.id, tier, property)});`
-          : declarationCss(property, values![property]!)).join("");
-        const baseTiming = timing(layer.base, `pseudo-${pseudo}-base`), widthTiming = (layer.responsive ?? []).map((entry) => [entry.minWidth, timing(entry.declarations, `pseudo-${pseudo}-responsive-${entry.minWidth}`)] as const).filter(([, body]) => body);
+        const timing = (values: StyleDeclarations | undefined, tier: CanvasValueTier, includeProperty = true) => {
+          const property = typeof values?.transitionProperty === "string" ? values.transitionProperty : "";
+          const propertyRule = includeProperty && property ? options.inlineStyleValues ? `transition-property:var(${canvasValueName(node.id, tier, "transitionProperty")});` : `transition-property:${property};` : "";
+          const timingRules = motionProperties.filter((name) => values?.[name] !== undefined).map((name) => options.inlineStyleValues
+            ? `${name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}:var(${canvasValueName(node.id, tier, name)});`
+            : declarationCss(name, values![name]!)).join("");
+          return `${propertyRule}${timingRules}`;
+        };
+        const baseTiming = timing(layer.base, `pseudo-${pseudo}-base`, false), widthTiming = (layer.responsive ?? []).map((entry) => [entry.minWidth, timing(entry.declarations, `pseudo-${pseudo}-responsive-${entry.minWidth}`)] as const).filter(([, body]) => body);
         if (properties && (baseTiming || widthTiming.length)) {
           rules.push(`${reduced}{${selector}::${pseudo}{transition-property:${properties};${baseTiming}}}`);
           for (const [minWidth, body] of widthTiming) rules.push(`${reduced} and (min-width:${minWidth}px){${selector}::${pseudo}{${body}}}`);
@@ -598,6 +614,14 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
       const body = options.inlineStyleValues ? canvasVariableDeclarations(values, assets, nodeId, `state-${state}`) : declarations(values, assets);
       if (body) rules.push(stateRule(selector, state, body));
     }
+    const property = typeof values?.transitionProperty === "string" ? values.transitionProperty : "";
+    const timing = motionProperties.filter((name) => values?.[name] !== undefined).map((name) => options.inlineStyleValues
+      ? `${name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}:var(${canvasValueName(nodeId, `state-${state}`, name)});`
+      : declarationCss(name, values![name]!)).join("");
+    if (property || timing) {
+      const media = state === "hover" ? "(prefers-reduced-motion:no-preference) and (hover:hover)" : "(prefers-reduced-motion:no-preference)";
+      rules.push(`@media ${media}{${selector}${stateSuffix(state)}{${property ? `transition-property:${property};` : ""}${timing}}}`);
+    }
   }
   const parents = new Map<string, string | null>();
   (function mapParents(nodes: readonly PageNode[], parent: string | null): void {
@@ -652,19 +676,26 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
         : entry.state === "hover" ? `@media (hover:hover){${rule}}` : rule);
     }
     if ("media" in entry) continue;
-    const whenTiming = motionProperties.filter((property) => entry.declarations[property] !== undefined).map((property) => options.inlineStyleValues
+    const whenProperty = typeof entry.declarations.transitionProperty === "string" ? entry.declarations.transitionProperty : "";
+    const whenPropertyRule = whenProperty ? options.inlineStyleValues ? `transition-property:var(${canvasValueName(nodeId, `when-${index}`, "transitionProperty")});` : `transition-property:${whenProperty};` : "";
+    const whenTiming = `${whenPropertyRule}${motionProperties.filter((property) => entry.declarations[property] !== undefined).map((property) => options.inlineStyleValues
       ? `${property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}:var(${canvasValueName(nodeId, `when-${index}`, property)});`
-      : declarationCss(property, entry.declarations[property]!)).join("");
+      : declarationCss(property, entry.declarations[property]!)).join("")}`;
     if (whenTiming) rules.push(`${reduced}${entry.state === "hover" ? " and (hover:hover)" : ""}{${selector}{${whenTiming}}}`);
     animationRule(selector, entry.declarations, entry.state === "hover" ? "(prefers-reduced-motion:no-preference) and (hover:hover)" : undefined,
       hasTimeline(entry.declarations) || hasTimeline(style.base));
   }
   for (const { selector, nodeId, style } of paused ? [] : styled) {
     const properties = stateTransitionProperties(style).join(",");
-    const timing = (values: StyleDeclarations | undefined, nodeId: string, tier: CanvasValueTier) => motionProperties.filter((property) => values?.[property] !== undefined).map((property) => options.inlineStyleValues
-      ? `${property === "skew" ? "transform" : property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}:var(${canvasValueName(nodeId, tier, property)});`
-      : declarationCss(property, values![property]!)).join("");
-    const base = timing(style.base, nodeId, "base"), widths = (style.responsive ?? []).map((entry) => [entry.minWidth, timing(entry.declarations, nodeId, `responsive-${entry.minWidth}`)] as const).filter(([, body]) => body);
+    const timing = (values: StyleDeclarations | undefined, nodeId: string, tier: CanvasValueTier, includeProperty = true) => {
+      const property = typeof values?.transitionProperty === "string" ? values.transitionProperty : "";
+      const propertyRule = includeProperty && property ? options.inlineStyleValues ? `transition-property:var(${canvasValueName(nodeId, tier, "transitionProperty")});` : `transition-property:${property};` : "";
+      const timingRules = motionProperties.filter((name) => values?.[name] !== undefined).map((name) => options.inlineStyleValues
+        ? `${name === "skew" ? "transform" : name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}:var(${canvasValueName(nodeId, tier, name)});`
+        : declarationCss(name, values![name]!)).join("");
+      return `${propertyRule}${timingRules}`;
+    };
+    const base = timing(style.base, nodeId, "base", false), widths = (style.responsive ?? []).map((entry) => [entry.minWidth, timing(entry.declarations, nodeId, `responsive-${entry.minWidth}`)] as const).filter(([, body]) => body);
     if (properties && (base || widths.length)) {
       rules.push(`${reduced}{${selector}{transition-property:${properties};${base}}}`);
       for (const [minWidth, body] of widths) rules.push(`${reduced} and (min-width:${minWidth}px){${selector}{${body}}}`);

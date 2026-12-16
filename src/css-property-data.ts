@@ -459,6 +459,7 @@ export const cssPropertyNames = {
   "transitionBehavior": "transition-behavior",
   "transitionDelay": "transition-delay",
   "transitionDuration": "transition-duration",
+  "transitionProperty": "transition-property",
   "transitionTimingFunction": "transition-timing-function",
   "translate": "translate",
   "triggerScope": "trigger-scope",

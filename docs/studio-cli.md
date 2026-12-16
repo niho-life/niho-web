@@ -174,7 +174,7 @@ Google Fonts の `https://fonts.googleapis.com/css2` は、ページで使う fa
 
 単独の `@media print` は条件付きの見た目にし、`::selection` は文字色と背景色を同じ条件にします。幅などを組み合わせた print 条件、print 内の状態、ほかの選択範囲用 CSS は警告として残します。
 
-`transition` は状態で変わる見た目を1つの時間指定で表せる場合に保存します。対象が合わない指定は警告して落とし、プロパティごとに異なる時間・遅延・イージングは長い値にまとめて警告します。
+`transition` は対象 property と各propertyの時間・遅延・easingを保存します。対象外のpropertyや解釈できない指定は警告に残します。
 
 結果は `pages/<locale>/<pageId>.json`、`site/styles.json`、必要な `site/public.json` と `site/scripts/*.js`、`.niho/context.json`、`import-report.json` です。`import-report.json` には読み替えたタグ、捨てた selector・media・URL、疑似要素、font、favicon、class に依存する script などを隠さず記録します。HTML/CSS を読めない、ローカル参照が無い、内容モデルに変換できない、文書契約や上限に違反する場合は、同期済みファイルを書き換えずに停止します。
 
