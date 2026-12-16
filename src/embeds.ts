@@ -78,7 +78,7 @@ export function resolveBlankEmbed(registry: BlankEmbedRegistry | undefined, key:
 }
 
 function invalid(provider: EmbedProvider): never {
-  throw new Error(provider === "map" ? "Google Maps の共有画面で取得した埋め込み URL を入力してください。"
+  throw new Error(provider === "map" ? "Google Maps の埋め込み URL を入力してください。"
     : provider === "youtube" ? "YouTube の動画 URL を入力してください。"
     : provider === "vimeo" ? "Vimeo の動画 URL を入力してください。"
     : provider === "lottie" ? "LottieFiles の lottie.host Asset link を入力してください。"
@@ -177,6 +177,20 @@ export function normalizeEmbedSource(provider: EmbedProvider, value: string): st
       if (!hash || !vimeoHash.test(hash)) invalid(provider);
     }
     return `https://player.vimeo.com/video/${id}${hash ? `?h=${encodeURIComponent(hash)}` : ""}`;
+  }
+  if (host === "maps.google.com" && url.pathname === "/maps") {
+    const entries: [string, string][] = [];
+    url.searchParams.forEach((value, name) => entries.push([name, value]));
+    const names = new Set(entries.map(([name]) => name));
+    const query = url.searchParams, place = query.get("q"), zoom = query.get("z"), output = query.get("output");
+    if (entries.length !== 3 || names.size !== 3 || [...names].some((name) => !["q", "z", "output"].includes(name))
+      || !place || place.length > 512 || /[\u0000-\u001f\u007f<>]/u.test(place)
+      || !zoom || !/^(?:[1-9]|1\d|2[01])$/u.test(zoom) || output !== "embed") invalid(provider);
+    const canonical = new URL("https://maps.google.com/maps");
+    canonical.searchParams.set("q", place);
+    canonical.searchParams.set("z", zoom);
+    canonical.searchParams.set("output", "embed");
+    return canonical.href;
   }
   if (host !== "www.google.com" || url.pathname !== "/maps/embed" || !url.search.startsWith("?pb=") || url.search.includes("&")) invalid(provider);
   const raw = url.search.slice(4);
