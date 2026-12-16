@@ -120,6 +120,9 @@ test("release parses Wrangler list and blocks pending migrations outside the add
   // CMS の自動翻訳の予約の表（#909）は表の追加だけなので、配備前に適用できる。
   const translationJobs = ["0035_cms_translation_jobs.sql"];
   assert.deepEqual(pendingMigrations(list(translationJobs)), translationJobs);
+  // Project / Site 名の同時更新用の既定値付き列追加（#949）は旧 Worker と互換。
+  const identityVersion = ["0036_project_site_identity_version.sql"];
+  assert.deepEqual(pendingMigrations(list(identityVersion)), identityVersion);
   assert.throws(() => pendingMigrations(list(["0015_cms_delivery.sql", "0016_drop_old_table.sql"])), /一致しません/u);
   assert.throws(() => pendingMigrations("unknown Wrangler output"), /読み取れません/u);
 });
