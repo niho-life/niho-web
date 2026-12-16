@@ -121,7 +121,8 @@ export function MotionFields(props: MotionProps) {
   const { document, node, saved, path, tiers, state, apply, pending, fieldKey, disabled, reason, notify, can, tier } = props;
   const [mirror, setMirror] = useState(true), legend = useId();
   const report = (error: string | undefined) => { if (error) notify(error); };
-  const states = node.style?.states ?? {}, hasStates = Object.values(states).some((values) => Object.keys(values ?? {}).length);
+  const states = node.style?.states ?? {}, hasStates = Object.values(states).some((values) => Object.keys(values ?? {}).length)
+    || (node.style?.when ?? []).some((entry) => !entry.pseudo && Object.keys(entry.declarations).length > 0);
   const stateLock = reason("style.states");
   const segment = props.showStateControl !== false && can("states") && <Row caption="状態" group status={{}}>
     <Segmented label="編集する状態" value={state} disabled={disabled} onChange={props.setState} options={(["normal", "hover", "focus", "active"] as const).map((value) => ({ value, text: stateLabels[value] }))} />

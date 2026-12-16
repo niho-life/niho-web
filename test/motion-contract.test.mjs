@@ -26,8 +26,31 @@ test("transform, transition and carousel properties support standard CSS values"
     { transitionTimingFunction: "steps(0)" }, { scrollSnapAlign: "left" }, { rotate: { token: "space" } }]) {
     assert.throws(() => assertPersistableStyles(parsePageDocument(withBase(declarations))), DocumentValidationError);
   }
+  for (const easing of ["cubic-bezier(.2, .8, .4, 1)", "steps(4, end)"]) {
+    assert.doesNotThrow(() => assertPersistableStyles(parsePageDocument(withBase({ transitionTimingFunction: easing, animationTimingFunction: easing }))));
+  }
+  for (const easing of ["cubic-bezier(2, 0, 1, 1)", "steps(1, jump-none)", "steps(0)"]) {
+    assert.throws(() => assertPersistableStyles(parsePageDocument(withBase({ transitionTimingFunction: easing }))), DocumentValidationError);
+  }
+  assert.ok(generatePageCss(withBase({ fontSmoothing: "antialiased" })).includes("-webkit-font-smoothing:antialiased;"));
+  assert.throws(() => assertPersistableStyles(parsePageDocument(withBase({ fontSmoothing: "unsafe" }))), DocumentValidationError);
   const css = generatePageCss(withBase({ translate: "12px -4px", rotate: -15, scale: "1 1.2", skew: "12deg -5deg", transformOrigin: "left top", overflowX: "auto", scrollSnapType: "x mandatory" }));
   for (const part of ["translate:12px -4px;", "rotate:-15deg;", "scale:1 1.2;", "transform:skew(12deg,-5deg);", "transform-origin:left top;", "overflow-x:auto;", "scroll-snap-type:x mandatory;"]) assert.ok(css.includes(part), part);
+});
+
+test("transitions include conditional declarations and use pseudo timing for pseudo conditions", () => {
+  const input = doc(), scope = pageScopeKey(input), selector = publicNodeSelector(input, "link");
+  input.body[0].children[2].style = {
+    base: { transitionDuration: "300ms", transitionTimingFunction: "steps(4, end)" },
+    when: [{ node: "link", state: "hover", declarations: { visibility: "visible", opacity: 1, width: "100%" } }]
+  };
+  input.body[0].children[0].style = {
+    pseudo: { before: { content: "", base: { transitionDuration: "200ms", transitionTimingFunction: "cubic-bezier(.2,.8,.4,1)" } } },
+    when: [{ node: "link", state: "hover", pseudo: "before", declarations: { opacity: 1 } }]
+  };
+  const rules = generatePageCss(input).split("\n");
+  assert.ok(rules.includes(`@media (prefers-reduced-motion:no-preference){${selector}{transition-property:opacity,visibility,width;transition-duration:300ms;transition-timing-function:steps(4, end);}}`));
+  assert.ok(rules.includes(`@media (prefers-reduced-motion:no-preference){${publicNodeSelector(input, "heading")}::before{transition-property:opacity;transition-duration:200ms;transition-timing-function:cubic-bezier(.2,.8,.4,1);}}`));
 });
 
 test("state styles accept standard properties and reject invalid states and values", () => {

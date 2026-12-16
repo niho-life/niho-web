@@ -5,7 +5,7 @@ export type TokenKind = "color" | "length" | "fontFamily" | "number" | "value";
 export type DesignToken = { type: TokenKind; value: string | number; /** 編集画面の表示名（任意）。 */ label?: string };
 export type TokenReference = { token: string };
 export type StyleValue = string | number | TokenReference;
-export type StyleProperty = Exclude<CssStyleProperty, "backgroundImage"> | "backgroundFilter" | "clipShape" | "skew";
+export type StyleProperty = Exclude<CssStyleProperty, "backgroundImage"> | "backgroundFilter" | "clipShape" | "fontSmoothing" | "skew";
 /** 素材ライブラリの参照。URL はホストが描画時に解決し、文書には保存しない。 */
 export type AssetReference = { provider: string; id: string };
 export type BackgroundImageValue = { asset: AssetReference };
@@ -26,7 +26,7 @@ export type TextStyle = {
 export type StateProperty = StyleProperty;
 export type StateName = "hover" | "focus" | "focusWithin" | "active" | "checked" | "open" | "disabled";
 export type StateDeclarations = StyleDeclarations;
-export type MotionEasing = "ease" | "ease-in" | "ease-out" | "ease-in-out" | "linear";
+export type MotionEasing = "ease" | "ease-in" | "ease-out" | "ease-in-out" | "linear" | (string & {});
 export type AppearEffect = "fade" | "fade-up" | "fade-down" | "fade-left" | "fade-right" | "zoom";
 /** 登場の演出。動きを減らす設定の利用者と未対応ブラウザでは動かさず、内容はそのまま見える。 */
 export type Appear = {
