@@ -18,6 +18,8 @@ async function workspace(t) {
   await writeFile(join(out, ".niho", "state.json"), JSON.stringify({ formatVersion: 1, origin, siteId, files: {} }));
   await writeFile(join(out, ".niho", "context.json"), JSON.stringify({ formatVersion: 1, siteId, pages: [], publicPaths: [], breakpointSettings: null }));
   await writeFile(join(out, "site", "styles.json"), JSON.stringify({ tokens: { existing: { type: "color", value: "#000000" } } }));
+  await writeFile(join(out, "site", "public.json"), JSON.stringify({ domain: { hostname: null, pathPrefix: "", noindex: true },
+    origins: { frameOrigins: [], resourceOrigins: [], scriptOrigins: [], connectOrigins: [] } }));
   const uploads = [], emitted = [];
   const deps = { origin, siteId, async uploadAsset(source) { uploads.push(source); return { provider: "studio-upload", id: `img_${String(uploads.length).padStart(24, "0")}` }; },
     emit(value) { emitted.push(value); } };
@@ -65,10 +67,10 @@ test("import-html converts cascade, shorthand, state/when, media, keyframes, ass
   const ws = await workspace(t);
   await writeFile(join(ws.input, "photo.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
   await writeFile(join(ws.input, "page.css"), `
-    :root { --brand: #123456; --space: 12px; }
+    :root { --brand: #123456; --space: 12px; --font: 'Noto Sans JP', serif; }
     * { box-sizing: border-box; }
     html { background-color: var(--brand); }
-    body { margin: 0; }
+    body { margin: 0; font-family: var(--font); font-weight: 400; }
     .card { padding-left: 3px; padding: var(--space); color: blue; }
     #card { color: red !important; }
     .card:hover { opacity: .8; }
@@ -109,12 +111,22 @@ test("import-html converts cascade, shorthand, state/when, media, keyframes, ass
     <details id="disclosure" open><summary>詳細</summary><p>内容</p></details><button id="action" disabled>操作</button>
     <script>document.querySelector('.panel'); document.body.classList.add('js');</script>
   </main></body></html>`);
+  const googleCss = `@font-face{font-family:"Noto Sans JP";font-style:normal;font-weight:400;font-display:swap;src:url(https://fonts.gstatic.com/s/noto/v1/regular.woff2) format("woff2");unicode-range:U+0020-007E}
+    @font-face{font-family:"Noto Sans JP";font-style:normal;font-weight:700;font-display:swap;src:url(https://fonts.gstatic.com/s/noto/v1/bold.woff2) format("woff2");unicode-range:U+0020-007E}`;
+  ws.deps.fetch = async (url, init) => {
+    assert.equal(new URL(url).hostname, "fonts.googleapis.com");
+    assert.equal(init.redirect, "manual");
+    return new Response(googleCss, { status: 200, headers: { "content-type": "text/css" } });
+  };
 
   await runImportHtml(ws.input, ws.out, { locale: "ja" }, ws.deps);
   const page = await ws.read("pages/ja/index.json"), styles = await ws.read("site/styles.json"), report = await ws.read("import-report.json");
   assert.equal(page.title, "取込ページ");
   assert.deepEqual(page.meta, { description: "説明", noindex: true, withoutSiteFrame: true });
   assert.equal(page.body[0].style.base.minHeight, "100dvh");
+  assert.deepEqual(styles.fonts, [{ family: "Noto Sans JP", sources: [{ url: "https://fonts.gstatic.com/s/noto/v1/regular.woff2", format: "woff2" }],
+    style: "normal", weight: 400, display: "swap", unicodeRange: "U+0020-007E" }]);
+  assert.ok((await ws.read("site/public.json")).origins.resourceOrigins.includes("https://fonts.gstatic.com"));
   assert.deepEqual(styles.tokens.brand, { type: "color", value: "#123456" });
   assert.deepEqual(styles.tokens.space, { type: "length", value: "12px" });
   assert.deepEqual(styles.keyframes.pulse.frames.map(({ at }) => at), [[0], [50, 100]]);
@@ -147,7 +159,8 @@ test("import-html converts cascade, shorthand, state/when, media, keyframes, ass
   assert.ok(report.warnings.some(({ code }) => code === "supports_assumed_true"));
   assert.ok(report.warnings.some(({ code }) => code === "reduced_motion_handled"));
   assert.ok(report.warnings.some(({ code }) => code === "font_face_requires_registration"));
-  assert.ok(report.warnings.some(({ code }) => code === "google_font_requires_registration"));
+  assert.ok(report.rewrites.some(({ code }) => code === "google_fonts_registered"));
+  assert.ok(!report.warnings.some(({ code }) => code === "google_font_requires_registration"));
   assert.ok(report.warnings.some(({ code }) => code === "script_class_dependency"));
   assert.ok(report.dropped.some(({ code }) => code === "unsupported_media"));
   assert.ok(report.dropped.some(({ code }) => code === "unsupported_pseudo_element"));
@@ -231,6 +244,47 @@ test("import-html keeps mixed transition shorthand using its longest timing on c
   assert.ok(!report.dropped.some(({ code }) => code === "unsupported_transition_shorthand" || code === "unsupported_transition_targets"));
 });
 
+test("Google Fonts import only requests exact CSS2 URLs and rejects redirects", async (t) => {
+  const ws = await workspace(t), requests = [];
+  await writeFile(join(ws.input, "index.html"), `<!doctype html><html><head>
+    <style>p { font-family: "Noto Sans JP", sans-serif; }</style>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400">
+    <link rel="stylesheet" href="https://fonts.googleapis.com.attacker.example/css2?family=Noto+Sans+JP">
+    </head><body><p>本文</p></body></html>`);
+  ws.deps.fetch = async (url, init) => {
+    requests.push({ url, init });
+    return new Response(null, { status: 302, headers: { location: "https://attacker.example/font.css" } });
+  };
+  await runImportHtml(ws.input, ws.out, { locale: "ja" }, ws.deps);
+  const styles = await ws.read("site/styles.json"), publicJson = await ws.read("site/public.json"), report = await ws.read("import-report.json");
+  assert.equal(requests.length, 1);
+  assert.equal(new URL(requests[0].url).hostname, "fonts.googleapis.com");
+  assert.equal(requests[0].init.redirect, "manual");
+  assert.equal(styles.fonts, undefined);
+  assert.deepEqual(publicJson.origins.resourceOrigins, []);
+  assert.ok(report.warnings.some(({ code }) => code === "google_font_requires_registration"));
+  assert.ok(report.warnings.some(({ code }) => code === "remote_stylesheet"));
+});
+
+test("Google Fonts import combines responsive weight and style declarations", async (t) => {
+  const ws = await workspace(t);
+  await writeFile(join(ws.input, "index.html"), `<!doctype html><html><head>
+    <style>
+      p { font-family: Roboto; font-weight: 400; font-style: normal; }
+      @media (min-width: 768px) { p { font-weight: 700; } }
+      @media (min-width: 1024px) { p { font-style: italic; } }
+    </style>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto:ital,wght@0,1;400,700&display=swap">
+    </head><body><p>Text</p></body></html>`);
+  const faces = [
+    [400, "normal"], [700, "normal"], [400, "italic"], [700, "italic"]
+  ].map(([weight, style]) => `@font-face{font-family:Roboto;font-style:${style};font-weight:${weight};src:url(https://fonts.gstatic.com/s/roboto/v1/${weight}-${style}.woff2) format("woff2")}`).join("\n");
+  ws.deps.fetch = async () => new Response(faces, { status: 200, headers: { "content-type": "text/css" } });
+  await runImportHtml(ws.input, ws.out, { locale: "ja" }, ws.deps);
+  const styles = await ws.read("site/styles.json");
+  assert.deepEqual(styles.fonts.map(({ weight, style }) => `${weight}-${style}`).sort(), ["400-normal", "700-italic", "700-normal"]);
+});
+
 test("import proposes site breakpoints only for an empty site", async (t) => {
   const ws = await workspace(t);
   await writeFile(join(ws.out, ".niho", "context.json"), JSON.stringify({
@@ -263,8 +317,11 @@ test("nested symlinks and missing local assets stop before writing or uploading"
 test("multiple HTML pages share assets and scripts and commit only after all pages convert", async (t) => {
   const ws = await workspace(t);
   await writeFile(join(ws.input, "photo.png"), Buffer.from([1, 2, 3]));
-  const document = (title) => `<!doctype html><html><head><title>${title}</title><style>:root{--accent:#123456} p{color:var(--accent)}</style></head>
+  const document = (title) => `<!doctype html><html><head><title>${title}</title><style>:root{--accent:#123456;--family:'Noto Sans JP'} p{color:var(--accent);font-family:var(--family);font-weight:400}</style>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400"></head>
     <body><p>${title}</p><a id="next" href="./second.html?from=first#section">次へ</a><img src="photo.png" alt="写真"><script type="module">document.body.dataset.ready = 'yes';</script></body></html>`;
+  ws.deps.fetch = async () => new Response('@font-face{font-family:"Noto Sans JP";font-weight:400;font-style:normal;src:url(https://fonts.gstatic.com/s/noto/v1/regular.woff2) format("woff2");unicode-range:U+0020-007E}',
+    { status: 200, headers: { "content-type": "text/css" } });
   await writeFile(join(ws.input, "first.html"), document("一"));
   await writeFile(join(ws.input, "second.html"), '<!doctype html><html><body><img src="missing.png" alt="写真"></body></html>');
   const oldStyles = await readFile(join(ws.out, "site", "styles.json"), "utf8");
@@ -278,6 +335,8 @@ test("multiple HTML pages share assets and scripts and commit only after all pag
   assert.deepEqual(report.pages.map(({ page }) => page.pageId), ["first", "second"]);
   assert.deepEqual(styles.scripts[0].pages, ["first", "second"]);
   assert.equal(styles.scripts.length, 1);
+  assert.equal(styles.fonts.length, 1);
+  assert.ok((await ws.read("site/public.json")).origins.resourceOrigins.includes("https://fonts.gstatic.com"));
   assert.equal(ws.uploads.length, 1);
   assert.equal((await ws.read("pages/ja/second.json")).title, "二");
   assert.equal(find((await ws.read("pages/ja/first.json")).body, "next").attrs.href, "/second?from=first#section");
