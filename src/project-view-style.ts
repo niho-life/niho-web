@@ -20,6 +20,7 @@ export const projectViewCss = `${uiTokensCss}.nw-project-view{color:var(--nw-tex
 .nw-project-dashboard .pv-project-identity{display:flex;min-width:0;flex-direction:column;line-height:1.3;overflow:hidden}
 .nw-project-dashboard .pv-project-identity h1{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0;font-size:15px;line-height:1.3;font-weight:600}
 .nw-project-dashboard .pv-project-identity span{display:flex;align-items:center;gap:7px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--nw-text-sub);font-size:12px}
+.nw-project-dashboard .pv-project-identity span>a{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:inherit;text-decoration:underline;text-underline-offset:2px}
 .nw-project-dashboard .pv-project-identity i{width:7px;height:7px;flex:none;border-radius:50%;background:var(--nw-border)}
 .nw-project-dashboard .pv-project-identity[data-publication=published] i{background:var(--nw-live)}
 .nw-project-dashboard .pv-project-tabs{display:flex;align-self:stretch;align-items:stretch;gap:2px;min-width:0}
