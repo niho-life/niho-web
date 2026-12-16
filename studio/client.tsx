@@ -346,6 +346,16 @@ function App() {
     return () => controller.abort();
   }, []);
 
+  const updateProjectIdentity = useCallback((projectId: string, siteId: string, projectName: string, siteName: string) => {
+    setSession((current) => {
+      if (current.status !== "ready" || current.directory.status !== "ready") return current;
+      return { ...current, directory: { status: "ready", entries: current.directory.entries.map((entry) =>
+        entry.project.id === projectId && entry.project.site.id === siteId
+          ? { ...entry, project: { ...entry.project, name: projectName, site: { ...entry.project.site, name: siteName } } }
+          : entry) } };
+    });
+  }, []);
+
   useEffect(loadSession, [loadSession]);
   useEffect(() => {
     if (screen.kind === "invite" && (window.location.search || window.location.hash)) {
@@ -531,7 +541,9 @@ function App() {
               // プロジェクト設定は settingsContent、解析の表示と接続はアナリティクスのタブ（analyticsContent）で開く
               analyticsContent={<Suspense fallback={<StudioLoading />}><StudioSiteAnalytics key={`${selected.id}:${selected.site.id}`} project={selected}
                 publicSitesOrigin={session.config.publicSitesOrigin} expire={expire} /></Suspense>}
-              settingsContent={<Suspense fallback={<StudioLoading />}><StudioProjectSettings project={selected} managed={managedProject(selected, session.config)} {...(selectedSourceLocale ? { sourceLocale: selectedSourceLocale } : {})} expire={expire} /></Suspense>}
+              settingsContent={<Suspense fallback={<StudioLoading />}><StudioProjectSettings project={selected} managed={managedProject(selected, session.config)}
+                {...(selectedSourceLocale ? { sourceLocale: selectedSourceLocale } : {})} expire={expire}
+                onIdentitySaved={(projectName, siteName) => updateProjectIdentity(selected.id, selected.site.id, projectName, siteName)} /></Suspense>}
               // メンバーの招待・権限の変更は「メンバー」の画面で行う（STUDIO と同じ。プロジェクト設定には置かない）
               membersContent={(list) => <Suspense fallback={<StudioLoading />}><StudioMemberAdministration key={`${selected.id}:${selected.site.id}`} project={selected} expire={expire} fallback={list} /></Suspense>}
               siteViews={siteViews(selected)}

@@ -2680,6 +2680,44 @@ async function rollbackManagedSitePublication(request: Request, store: CmsStore,
   return json(result);
 }
 
+/** Project 名と Site 名を、Site scope と owner 権限の中で読み書きする（GUI と CLI 共通）。 */
+export async function managedProjectIdentityOperation(
+  request: Request, db: ManagedD1, actor: ManagedActor, projectId: string, siteId: string, operation: "read" | "save"
+): Promise<Response> {
+  const ownerScope = `EXISTS (SELECT 1 FROM project_members AS member
+    WHERE member.project_id = ?1 AND member.access_subject = ?2 AND member.role = 'owner')`;
+  if (operation === "read") {
+    if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
+    const row = await db.prepare(`SELECT project.name AS project_name, site.name AS site_name, site.identity_version AS version
+      FROM projects AS project JOIN sites AS site ON site.project_id = project.id
+      WHERE project.id = ?1 AND site.id = ?3 AND ${ownerScope}`)
+      .bind(projectId, actor.subject, siteId).first<{ project_name: string; site_name: string; version: string }>();
+    return row ? json({ projectName: row.project_name, siteName: row.site_name, version: row.version }) : json({ error: "forbidden" }, 403);
+  }
+  if (request.method !== "PUT") return json({ error: "method_not_allowed" }, 405);
+  const body = await readJson(request, actor, MAX_MUTATION_BODY);
+  if (!body || !exactKeys(body, ["expectedVersion", "projectName", "siteName"])
+    || typeof body.expectedVersion !== "string" || body.expectedVersion.length === 0 || body.expectedVersion.length > 200
+    || !safeTitle(body.projectName) || !safeTitle(body.siteName)) return json({ error: "invalid_request" }, 400);
+  const projectName = body.projectName.trim(), siteName = body.siteName.trim(), version = opaqueVersion();
+  const [siteUpdate, projectUpdate] = await db.batch([
+    db.prepare(`UPDATE sites SET name = ?4, identity_version = ?5
+      WHERE id = ?1 AND project_id = ?2 AND identity_version = ?3
+        AND EXISTS (SELECT 1 FROM project_members AS member
+          WHERE member.project_id = ?2 AND member.access_subject = ?6 AND member.role = 'owner')`)
+      .bind(siteId, projectId, body.expectedVersion, siteName, version, actor.subject),
+    db.prepare(`UPDATE projects SET name = ?3
+      WHERE id = ?1 AND EXISTS (SELECT 1 FROM sites AS site
+        WHERE site.id = ?2 AND site.project_id = ?1 AND site.identity_version = ?4 AND site.name = ?5)
+        AND EXISTS (SELECT 1 FROM project_members AS member
+          WHERE member.project_id = ?1 AND member.access_subject = ?6 AND member.role = 'owner')`)
+      .bind(projectId, siteId, projectName, version, siteName, actor.subject)
+  ]);
+  if (!changed(siteUpdate)) return json({ error: "conflict" }, 409);
+  if (!changed(projectUpdate)) return json({ error: "identity_update_failed" }, 500);
+  return json({ projectName, siteName, version });
+}
+
 /** GUI と CLI が共有する managed page operation dispatcher。 */
 export async function managedEditorOperation(
   request: Request, db: ManagedD1, actor: ManagedActor, projectId: string, siteId: string, action: string, origin: string, store?: CmsStore

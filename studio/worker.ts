@@ -40,7 +40,7 @@ import { SITE_IMPORT_MAX_BYTES } from "../src/managed-site-import.js";
 import { managedSiteImport, managedSiteImportAsset } from "./managed-site-import.js";
 import { SERVICE_CLIENT_ID } from "../src/studio-cli-auth.js";
 import {
-  createManagedProject, managedDashboardOverview, managedEditorOperation, managedPageEditingApi, managedPageUrl,
+  createManagedProject, managedDashboardOverview, managedEditorOperation, managedPageEditingApi, managedPageUrl, managedProjectIdentityOperation,
   managedProjectRegistrations, managedRegistration, privateLivePreviewContentSecurityPolicy, privateLivePreviewHtml, publicSitesOrigin,
   readJson as readManagedEditorJson, renderManagedLivePreviewPage,
   type ManagedActor
@@ -3167,7 +3167,7 @@ async function managedFormsTest(request: Request, env: Env, actor: ManagedActor,
 }
 
 async function studioEditingApi(request: Request, env: Env, url: URL, timing: StudioRequestTiming, afterPublish?: AfterPublish): Promise<Response> {
-  const match = /^\/api\/edit\/(v1|v2)\/sites\/([A-Za-z][A-Za-z0-9_-]{0,79})\/(capabilities|operations\/((?:cms|pages)\.[^?]+|site\.(?:seo|redirects|public)\.(?:read|save)|site\.forms\.test|site\.scripts\.(?:upload|read\/[a-f0-9]{64})|site\.styles\.(?:read|edit|publish)|site\.live-preview\.(?:read|issue|disable)|site\.publication-(?:changes|history|rollback|preview)|site\.publish|site\.migration-import(?:\/[a-f0-9]{64})?|assets\.(?:resolve|list|upload)|assets\.update\/studio-upload\/img_[a-z0-9]{24}))$/u.exec(url.pathname);
+  const match = /^\/api\/edit\/(v1|v2)\/sites\/([A-Za-z][A-Za-z0-9_-]{0,79})\/(capabilities|operations\/((?:cms|pages)\.[^?]+|site\.(?:seo|redirects|public|identity)\.(?:read|save)|site\.forms\.test|site\.scripts\.(?:upload|read\/[a-f0-9]{64})|site\.styles\.(?:read|edit|publish)|site\.live-preview\.(?:read|issue|disable)|site\.publication-(?:changes|history|rollback|preview)|site\.publish|site\.migration-import(?:\/[a-f0-9]{64})?|assets\.(?:resolve|list|upload)|assets\.update\/studio-upload\/img_[a-z0-9]{24}))$/u.exec(url.pathname);
   if (!match) return json({ error: "not_found" }, 404);
   let identity: AccessIdentity | ServiceIdentity;
   const accessToken = request.headers.get("cf-access-token");
@@ -3179,6 +3179,30 @@ async function studioEditingApi(request: Request, env: Env, url: URL, timing: St
     throw error;
   }
   const [, version, siteId, path, operation] = match;
+  const siteIdentity = /^site\.identity\.(read|save)$/u.exec(operation ?? "");
+  if (version === "v2" && siteIdentity) {
+    const saving = siteIdentity[1] === "save", method = saving ? "PUT" : "GET";
+    if (request.method !== method || url.search) return json({ error: "invalid_request" }, 400);
+    if (saving && identity.kind === "human" && accessToken === null
+      && (request.headers.get("Origin") !== url.origin || request.headers.get("Sec-Fetch-Site") !== "same-origin")) return json({ error: "invalid_request" }, 400);
+    const registration = await env.DB.prepare(`SELECT site.project_id, project.archived_at
+      FROM sites AS site JOIN projects AS project ON project.id = site.project_id WHERE site.id = ?1`)
+      .bind(siteId).first<{ project_id: string; archived_at: number | null }>();
+    if (!registration) return json({ error: "forbidden" }, 403);
+    if (registration.archived_at !== null) return json({ error: "not_found" }, 404);
+    const capability = saving ? "site.settings.write" : "site.settings.read";
+    let subject = identity.kind === "human" ? identity.subject : "";
+    if (identity.kind === "service") {
+      const grant = await env.DB.prepare(`SELECT g.delegated_by_subject ${ACTIVE_CLI_GRANTS}
+        AND g.capability = ?4 LIMIT 1`)
+        .bind(identity.clientId, registration.project_id, siteId, capability).first<{ delegated_by_subject: string }>();
+      if (!grant) return json({ error: "forbidden" }, 403);
+      subject = grant.delegated_by_subject;
+    }
+    const actor: ManagedActor = { subject, email: identity.kind === "human" ? identity.email : `cli-${identity.clientId}@studio.invalid`,
+      ...(identity.kind === "service" ? { cliClientId: identity.clientId } : {}), cli: identity.kind === "service" || accessToken !== null };
+    return managedProjectIdentityOperation(request, env.DB, actor, registration.project_id, siteId!, saving ? "save" : "read");
+  }
   if (version === "v1" && siteId === KAMAKURA_EDITOR_SITE_ID && identity.kind === "service") {
     if (await archivedProject(env.DB, KAMAKURA_EDITOR_PROJECT_ID)) return json({ error: "not_found" }, 404);
     return kamakuraMachineEditingApi(request, env, url, identity, timing);

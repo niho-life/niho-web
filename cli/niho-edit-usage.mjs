@@ -43,6 +43,8 @@ niho-edit --origin <https-origin> --site <site-id> page-release-set-apply --json
 niho-edit --origin <https-origin> --site <site-id> page-release-set-status --operation-id <uuid-v4>
 niho-edit --origin <https-origin> --site <site-id> breakpoints-read
 niho-edit --origin <https-origin> --site <site-id> breakpoints-save --json <settings-snapshot-file|->
+niho-edit --studio --origin <studio-origin> --site <site-id> site-identity-read
+niho-edit --studio --origin <studio-origin> --site <site-id> site-identity-save --json <identity-snapshot-file|->
 niho-edit --studio --origin <studio-origin> --site <site-id> site-seo-read
 niho-edit --studio --origin <studio-origin> --site <site-id> site-seo-save --json <settings-snapshot-file|->
 niho-edit --studio --origin <studio-origin> --site <site-id> site-public-read
@@ -106,6 +108,7 @@ styles read returns { draft: { version, styles }, published: { version, styles }
 Studio 内サイトの公開の入口は2つです。publish は未公開の変更（ページの本文・URL・公開範囲、共通スタイル、SEO・公開許可、転送、ドメインに合わせた HTML）をまとめて公開します。変更が無くても実行でき、全 URL を確かめます。CMS の項目は cms-publish で項目ごとに公開します。
 cms-publish（--studio）は日本語の下書きと、英語の訳がそろっていれば英語も1回で公開します。英語を出さなかったときは日本語だけを公開し、理由を warnings に返します。Workers AI がつながった Studio では、英語の訳が足りなければ自動で訳して数分後に英語も公開します（warnings の translation-queued。--translate false でその項目は自動で訳さない、設定は項目ごとに残る）。localization-items-translate（--studio）は今すぐ訳して英語の下書きに入れます（自動公開が失敗していた項目は、訳して英語も公開し直します）。英語だけを公開する入口と予約公開はありません（--studio の cms-publish-plan・localization-release-prepare / apply は理由付きの誤りです）。
 restore は選んだ版を下書きに戻すだけで、公開しません。page-change・site-seo-save・site-public-save の許可 origin・site-redirects-save・styles edit も下書きに保存し、publish で公開されます。独自ドメイン（site-public-save の domain）はすぐ効きます。
+site-identity-read returns { projectName, siteName, version }. Edit the names and pass that snapshot to site-identity-save; only project owners can save. These are the names shown in Studio and invitations. The SEO site name is a separate setting.
 site-seo-read returns { settings, version } with the version shared by the site's public settings. Edit its settings object and pass the snapshot to site-seo-save; the write uses version checking. The SEO fields include site name, description, default OGP image, verification tags, organization data, robots policy, and GA4 measurement ID.
 site-public-read は独自ドメインと許可 origin を個別の版付きで返します。編集した snapshot を site-public-save に渡します。
 site-public-read の forms.notifyEmails はフォームの通知先（5件まで。版は origins と同じ）です。site-forms-test は保存済みの通知先へ確認のメールを送ります。
@@ -120,6 +123,7 @@ lint は指定したページ、または catalog にある全ページの問題
 
 Studio 内サイトの GUI 操作と niho-edit --studio の対応
   GUI 操作                                  CLI コマンド
+  プロジェクト名・Studio 上のサイト名      site-identity-read → site-identity-save
   ページの一覧・作成・URL・公開状態（下書き）  pages-catalog → page-change
   ページの読取・下書き編集・CMS ブロック設定  read → apply / save
   版履歴・この版を下書きに戻す                history / restore
