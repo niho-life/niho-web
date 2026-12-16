@@ -434,6 +434,7 @@ export const cssPropertyNames = {
   "textOverflow": "text-overflow",
   "textRendering": "text-rendering",
   "textShadow": "text-shadow",
+  "textSizeAdjust": "text-size-adjust",
   "textTransform": "text-transform",
   "textUnderlineOffset": "text-underline-offset",
   "textUnderlinePosition": "text-underline-position",

@@ -117,7 +117,8 @@ function canvasVariableDeclarations(values: StyleDeclarations, assets: ResolvedA
       const value = canvasCssValue(property, values[property], assets);
       if (value === undefined) return "";
       const cssName = property === "backgroundFilter" ? "filter" : property === "skew" ? "transform" : property === "clipShape" ? "clip-path" : property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
-      return `${cssName}:var(${canvasValueName(nodeId, tier, property)});`;
+      const valueName = `var(${canvasValueName(nodeId, tier, property)})`;
+      return property === "textSizeAdjust" ? `-webkit-text-size-adjust:${valueName};${cssName}:${valueName};` : `${cssName}:${valueName};`;
     }).join("");
 }
 function putCanvasValues(target: Record<string, string>, values: StyleDeclarations | undefined, assets: ResolvedAssetMap, nodeId: string, tier: CanvasValueTier): void {
@@ -276,11 +277,11 @@ function animationDeclarations(values: StyleDeclarations | undefined, scope: str
   }).join("");
 }
 const transitionNames: readonly [StateProperty, string][] = [["color", "color"], ["backgroundColor", "background-color"], ["borderColor", "border-color"], ["opacity", "opacity"],
-  ["translate", "translate"], ["rotate", "rotate"], ["scale", "scale"], ["skew", "transform"], ["textDecorationLine", "text-decoration-color"]];
+  ["translate", "translate"], ["rotate", "rotate"], ["scale", "scale"], ["transform", "transform"], ["skew", "transform"], ["textDecorationLine", "text-decoration-color"]];
 /** @internal The emitted transition-property list is derived from properties used by state rules. */
 export function stateTransitionProperties(style: NodeStyle | undefined): string[] {
   const used = new Set(Object.values(style?.states ?? {}).flatMap((values) => Object.keys(values)));
-  return transitionNames.filter(([property]) => used.has(property)).map(([, css]) => css);
+  return [...new Set(transitionNames.filter(([property]) => used.has(property)).map(([, css]) => css))];
 }
 // 動き始めの姿だけを持つ。終わりは要素の通常の見た目なので、動かない環境では内容がそのまま見える。
 const keyframes: Record<AppearEffect, string> = { fade: "opacity:0", "fade-up": "opacity:0;translate:0 24px", "fade-down": "opacity:0;translate:0 -24px",
@@ -509,7 +510,7 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
           if (values && Object.keys(values).length) rules.push(stateRule(selector, state, options.inlineStyleValues
             ? canvasVariableDeclarations(values, assets, node.id, `pseudo-${pseudo}-state-${state}`) : declarations(values, assets), `::${pseudo}`));
         }
-        const used = new Set(Object.values(layer.states ?? {}).flatMap((values) => Object.keys(values))), properties = transitionNames.filter(([property]) => used.has(property)).map(([, name]) => name).join(",");
+        const used = new Set(Object.values(layer.states ?? {}).flatMap((values) => Object.keys(values))), properties = [...new Set(transitionNames.filter(([property]) => used.has(property)).map(([, name]) => name))].join(",");
         const timing = (values: StyleDeclarations | undefined, tier: CanvasValueTier) => motionProperties.filter((property) => values?.[property] !== undefined).map((property) => options.inlineStyleValues
           ? `${property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}:var(${canvasValueName(node.id, tier, property)});`
           : declarationCss(property, values![property]!)).join("");

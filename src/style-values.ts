@@ -642,5 +642,7 @@ export function declarationCss(property: StyleProperty, value: StyleValue): stri
     ?? property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
   let cssValue = typeof value === "object" ? `var(--nw-${value.token})` : rewriteTokenVariables(literal(property, value, property));
   if (property === "fontFamily" && typeof value !== "object") cssValue = fontFamilyCss(cssValue);
-  return property === "backdropFilter" ? `-webkit-backdrop-filter:${cssValue};${cssName}:${cssValue};` : `${cssName}:${cssValue};`;
+  if (property === "backdropFilter") return `-webkit-backdrop-filter:${cssValue};${cssName}:${cssValue};`;
+  if (property === "textSizeAdjust") return `-webkit-text-size-adjust:${cssValue};${cssName}:${cssValue};`;
+  return `${cssName}:${cssValue};`;
 }
