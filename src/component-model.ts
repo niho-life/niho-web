@@ -81,7 +81,7 @@ export function createComponentFromNode(document: PageDocument, path: NodePath, 
   renumber(root);
   const rewriteWhen = (current: PageNode): void => {
     if (current.type === "text") return;
-    if (current.style?.when) current.style.when = current.style.when.map((entry) => ({ ...entry, node: ids.get(entry.node) ?? entry.node }));
+    if (current.style?.when) current.style.when = current.style.when.map((entry) => "node" in entry ? ({ ...entry, node: ids.get(entry.node) ?? entry.node }) : entry);
     if (current.type === "element") current.children.forEach(rewriteWhen);
   };
   rewriteWhen(root);

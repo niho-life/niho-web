@@ -1,5 +1,5 @@
 import { cssPropertyNames } from "./css-property-data.js";
-import type { Appear, AppearEffect, BackgroundImageLayer, BackgroundImageValue, DesignToken, HiddenRange, Keyframes, MotionEasing, NodeStyle, PseudoLayer, RichTextStylePart, StateDeclarations, StateName, StateProperty, StyleDeclarations, StyleProperty, StyleValue, TextStyle, TextStyleDeclarations, TextStyleProperty, TokenKind } from "./types.js";
+import type { Appear, AppearEffect, BackgroundImageLayer, BackgroundImageValue, DesignToken, HiddenRange, Keyframes, MotionEasing, NodeStyle, PseudoLayer, PseudoName, RichTextStylePart, StateDeclarations, StateName, StateProperty, StyleDeclarations, StyleProperty, StyleValue, TextStyle, TextStyleDeclarations, TextStyleProperty, TokenKind } from "./types.js";
 import { fail, identifier, keys, parseAssetReference, record } from "./validation-utils.js";
 
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= 100000;
@@ -551,7 +551,17 @@ function parseWhen(value: unknown, tokens: Record<string, DesignToken>, path: st
   if (!Array.isArray(value) || value.length > MAX_WHEN_RULES) fail(path, "invalid conditional styles");
   return value.map((raw, index) => {
     const at = `${path}[${index}]`, source = record(raw, at);
-    keys(source, ["node", "state", "attr", "pseudo", "declarations"], at);
+    keys(source, ["media", "node", "state", "attr", "pseudo", "declarations"], at);
+    if (source.media !== undefined) {
+      if (source.media !== "print" && source.media !== "selection") fail(`${at}.media`, "unsupported conditional media");
+      keys(source, source.media === "print" ? ["media", "pseudo", "declarations"] : ["media", "declarations"], at);
+      if (source.pseudo !== undefined && !(pseudoNames as readonly unknown[]).includes(source.pseudo)) fail(`${at}.pseudo`, "unsupported pseudo layer");
+      const parsed = declarations(source.declarations, tokens, `${at}.declarations`);
+      if (source.media === "selection") {
+        for (const property of Object.keys(parsed)) if (property !== "color" && property !== "backgroundColor") fail(`${at}.declarations.${property}`, "selection styles support color and backgroundColor only");
+      }
+      return { media: source.media, ...(source.pseudo === undefined ? {} : { pseudo: source.pseudo as PseudoName }), declarations: parsed };
+    }
     const node = identifier(source.node, `${at}.node`);
     if ((source.state === undefined) === (source.attr === undefined)) fail(at, "state and attr are mutually exclusive");
     const condition = source.state !== undefined

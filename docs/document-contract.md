@@ -172,19 +172,23 @@ element と component の `style.textStyle` には存在する textStyles のキ
 
 CSS はノード規則の後に、状態 → 条件付きの見た目 → 遷移 → 登場 → 幅別の非表示の順で出力します。hover は `@media (hover:hover){<sel>:hover{…}}`、focus はキーボード操作で必ず見える `<sel>:focus-visible{…}`、focusWithin は `<sel>:focus-within{…}`、checked / disabled は同名の疑似クラス、open は `[open]` です。NIHO 固有の `skew` は制限済み角度から `transform:skew(...)` を生成し、標準の `transform` は css-tree が認める URL を含まない値をそのまま出力します。`transition-property` は文書に持たせず（`transition` shorthand と `transitionProperty` は受け付けません）、そのノードの状態で使う対応済みプロパティから生成します。状態スタイルの無いノードの遷移の指定は出力しません。
 
+`when.media: "print"` は `@media print` 内に、`when.media: "selection"` は `::selection` に出力します。
+
 ## 擬似要素の飾りと条件付きの見た目
 
 基本・幅別の `backgroundFilter` は背景専用の `::before` を使うため、同じノードの `pseudo.before` との併用を拒否します。`pseudo.after` は併用できます。
 
 `NodeStyle.pseudo` は `before` / `after` のレイヤーを持ち、各レイヤーは必須の `content`（0〜200文字の通常文字）と任意の `base` / `responsive` / `states` を持ちます。renderer は子要素を作らず、本来の `::before` / `::after` として出力します。そのため `ul` の直下、`details` の先頭 summary、`picture` の source/img、flex/grid の子数と `:first-child` は変わりません。void要素には指定できません。`content` は装飾であり翻訳単位に含めず、`url()`・`attr()`・counter・HTMLは保存しません。意味のある文言は通常のノードに置きます。
 
-`NodeStyle.when` は最大16件で、同じ文書内の一意なノードID `node` と、`state` または `attr: { name: "data-*", equals? }` のどちらか一方、任意の `pseudo`、安全な `declarations` を持ちます。`state` は通常の状態と同じ閉じた値です。`attr.name` は小文字英数字と `-` の data 属性名だけで、script は属性を付け外しするだけにします。参照先が消えた文書は拒否します。ノードの削除は、そのノードを指す when を同じ操作で外します（取り消せば一緒に戻ります）。`pseudo` を指定する場合は自分の同名レイヤーが必要です。
+`NodeStyle.when` は最大16件です。通常の条件は、同じ文書内の一意なノードID `node` と、`state` または `attr: { name: "data-*", equals? }` のどちらか一方、任意の `pseudo`、安全な `declarations` を持ちます。`state` は通常の状態と同じ閉じた値です。`attr.name` は小文字英数字と `-` の data 属性名だけで、script は属性を付け外しするだけにします。参照先が消えた文書は拒否します。ノードの削除は、そのノードを指す when を同じ操作で外します（取り消せば一緒に戻ります）。`pseudo` を指定する場合は自分の同名レイヤーが必要です。
+
+条件付きの見た目には、`{ media: "print", pseudo?, declarations }` と `{ media: "selection", declarations }` も指定できます。前者は印刷時、後者は文字選択中に適用します。`selection` は `color` と `backgroundColor` だけを受け付けます。これらはノード参照を持たないため、IDの付け替えでは変更しません。Studio GUI では条件一覧から宣言を編集できます。
 
 ID を付け替える処理では `node` も同じ対応で付け替えます。共通の枠は枠の ID と同じ接頭辞を付け、部品の展開・切り離しは部品の定義の when だけを部品の中の新しい ID へ付け替えます（インスタンスの `style.when` はインスタンスを置いた文書のノードを指したままです）。一覧（`itemList`）のテンプレートの中のノードは同じテンプレートの中の when からだけ指せ、公開時は行ごとの複製の ID へ付け替えます（空欄で省いた要素を指す条件は外します）。一覧の外からテンプレートの中を指す文書は拒否します。通常のリストを一覧へ変換するときは、各行の中を指す when を1行目の同じ位置の要素へそろえ、別の行を指す when があれば変換を止めます。単独のカードの変換ではカード自身を指す when を新しいカードの ID へ付け替えます。複製と貼り付けは断片の中を指す when を新しい ID へ付け替え、断片の外を指す when は同じ文書で参照先が残っているときだけ残し、それ以外は外します。
 
 公開 CSS は条件ノードと対象ノードの最も近い共通祖先を一意なノードclassで選び、`<祖先>:has(<条件ノード>:checked) <対象ノード>` の形にします。条件または対象が共通祖先自身なら不要な子孫 selector を足しません。自分自身の data 条件は `<自分>[data-x="v"]` として出します。具体的なノードclassを使うため、同じ祖先に似た組が並んでも別の対象へ波及しません。キャンバスは同じ構造を `data-nw-owner` / `data-nw-node` で出します。
 
-Studio のインスペクターは既存レイヤーを「飾り（前）」「飾り（後）」として一覧し、通常の色・大きさ・位置・状態パネルで宣言を編集します。when は条件ノード名と状態を読み取り専用で表示し、宣言の編集と条件全体の削除だけを提供します。条件の新設と装飾文字の決定は文書JSONを編集するAIが行います。
+Studio のインスペクターは既存レイヤーを「飾り（前）」「飾り（後）」として一覧し、通常の色・大きさ・位置・状態パネルで宣言を編集します。when は条件を読み取り専用で表示し、宣言の編集と条件全体の削除だけを提供します。文字選択の条件は色と背景色だけを編集できます。条件の新設と装飾文字の決定は文書JSONを編集するAIが行います。
 
 登場の keyframes は文書 scope 付きの固定名（`<scope>-fade-up` 等）で、使われた効果だけを出力します。内容は動き始めの opacity と translate / scale だけで、レイアウトはずれません。`load` は `animation:<name> <duration>ms <easing> <delay>ms both`、`view` はさらに `@supports (animation-timeline: view())` の中で `animation-timeline:view(); animation-range:entry 0% entry 60%`（時間は auto、遅れは使わない）です。動きを減らす設定の利用者と未対応のブラウザでは animation 自体を適用しないため、内容はそのまま見えます。
 

@@ -102,6 +102,38 @@ test("a link's hover and focus look is created with the keyboard, forced on the 
   } finally { await app.cleanup(); }
 });
 
+test("print and selection conditions open in the editor, and selection exposes only editable colors", async () => {
+  const source = structuredClone(fixture), heading = source.body[0].children.find((node) => node.id === "heading");
+  heading.style = { when: [
+    { media: "selection", declarations: { color: "#2b2824", backgroundColor: "#e4d6c3" } },
+    { media: "print", declarations: { display: "none" } }
+  ] };
+  const app = await setup({ document: source });
+  const condition = (label) => [...right().querySelectorAll(".e-slot")]
+    .find((target) => target.querySelector(".e-slot-name")?.textContent === label);
+  try {
+    await clickLayer("h1 · heading"); await editorTab("ボックス");
+    await click(condition("文字選択中"));
+    await editorTab("ボックス");
+    assert.ok(input("背景色", right()));
+    assert.equal(input("幅", right()), undefined);
+    await editorTab("テキスト");
+    assert.ok(input("文字色", right()));
+    assert.equal(input("フォント", right()), undefined);
+    assert.equal(input("文字サイズ", right()), undefined);
+    await change(input("文字色", right()), "#123456");
+    await click(button("下書き保存"));
+    const saved = app.calls.saves[0].document.body[0].children.find((node) => node.id === "heading").style.when;
+    assert.deepEqual(saved[0], { media: "selection", declarations: { color: "#123456", backgroundColor: "#e4d6c3" } });
+    assert.deepEqual(saved[1], { media: "print", declarations: { display: "none" } });
+
+    await reloadEditor(); await clickLayer("h1 · heading"); await editorTab("ボックス");
+    assert.ok(condition("印刷時"));
+    await click(condition("印刷時"));
+    assert.match(right().textContent, /条件: 印刷時/);
+  } finally { await app.cleanup(); }
+});
+
 test("transform inspector edits both scale and skew axes and renders safe skew CSS", async () => {
   const app = await setup();
   try {

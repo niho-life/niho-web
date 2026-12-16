@@ -48,6 +48,8 @@ export type StyleInspectorProps = {
   scope?: "node" | "slot" | "pseudo";
   /** このほかに出さない見た目（本文の要素の背景画像フィルターなど）。 */
   omit?: readonly StyleProperty[];
+  /** 指定時は、この見た目だけ編集対象の欄にする。 */
+  only?: readonly StyleProperty[];
   /** InspectorのStudio準拠タブ。省略すると既存の一括表示として扱う。 */
   tab?: InspectorTab;
   /** `token:名前` / `textStyle:名前` → 定義した場所（「サイト共通」「このページ」など）。テキストスタイルと共通カラーの候補をその場所で分けて出す。 */
@@ -113,6 +115,7 @@ export function StyleInspector(props: StyleInspectorProps) {
   const allowed = node.type === "component" ? blocks[node.block]?.styleProperties : undefined, slot = props.scope === "slot", pseudo = props.scope === "pseudo";
   const can = (property: StyleProperty | "textStyle" | "states" | "appear" | "hidden") => !(slot && ["textStyle", "states", "appear", "hidden"].includes(property))
     && !(pseudo && ["textStyle", "appear", "hidden"].includes(property))
+    && (!props.only || ["textStyle", "states", "appear", "hidden"].includes(property) || props.only.includes(property as StyleProperty))
     && !(props.omit as readonly string[] | undefined)?.includes(property)
     && !(props.commonOnly && ["states", "appear", "hidden"].includes(property))
     && targets.every((target) => { const properties = target.node.type === "component" ? blocks[target.node.block]?.styleProperties : undefined; return !properties || properties.includes(property); });

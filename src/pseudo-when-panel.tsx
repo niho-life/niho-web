@@ -23,6 +23,7 @@ const replaceAt = (nodes: readonly PageNode[], path: NodePath, next: PageNode): 
 const syntheticNode = (id: string, style: NodeStyle): ElementNode => ({ type: "element", id, tag: "div", style, children: [{ type: "text", text: "飾り" }] });
 const layerStyle = (layer: PseudoLayer): NodeStyle => ({ ...(layer.base ? { base: layer.base } : {}), ...(layer.responsive ? { responsive: layer.responsive } : {}), ...(layer.states ? { states: layer.states } : {}) });
 const labelFor = (document: PageDocument, entry: When) => {
+  if ("media" in entry) return entry.media === "print" ? "印刷時" : "文字選択中";
   const target = walkNodes(document).find(({ node }) => node.type !== "text" && node.id === entry.node)?.node;
   const name = target && target.type !== "text" ? target.name ?? target.id : entry.node;
   return `${name} · ${entry.state ? stateLabels[entry.state] : entry.attr!.equals === undefined ? entry.attr!.name : `${entry.attr!.name} = ${entry.attr!.equals}`}`;
@@ -38,7 +39,7 @@ export function PseudoWhenList({ document, node, choose, remove, disabled }: {
     {!!pseudos.length && <ul className="e-slot-list">{pseudos.map((pseudo) => <li key={pseudo}><button type="button" className="e-slot" disabled={disabled} onClick={() => choose({ of: node.id, kind: "pseudo", pseudo })}>
       <span className="e-slot-name">{pseudoLabels[pseudo]}</span><small>色・大きさ・位置を編集</small>
     </button></li>)}</ul>}
-    {!!when.length && <><h4>条件</h4><p className="e-help">条件の要素と状態は読み取り専用です。</p><ul className="e-slot-list">{when.map((entry, index) => <li key={`${index}-${entry.node}`}>
+    {!!when.length && <><h4>条件</h4><p className="e-help">条件は読み取り専用です。</p><ul className="e-slot-list">{when.map((entry, index) => <li key={`${index}-${"media" in entry ? entry.media : entry.node}`}>
       <button type="button" className="e-slot" disabled={disabled} onClick={() => choose({ of: node.id, kind: "when", index })}><span className="e-slot-name">{labelFor(document, entry)}</span><small>{entry.pseudo ? pseudoLabels[entry.pseudo] : "要素本体"}</small></button>
       <button type="button" className="e-small" disabled={disabled} onClick={() => remove(index)}>削除</button>
     </li>)}</ul></>}
@@ -117,6 +118,7 @@ export function WhenInspector({ document, owner, path, index, blocks, saved, bac
   return <><h2>条件付きの見た目</h2><p className="e-help">条件: {labelFor(document, entry)}／対象: {entry.pseudo ? pseudoLabels[entry.pseudo] : "要素本体"}</p>
     <div className="e-actions"><button type="button" disabled={style.disabled} onClick={back}>要素全体に戻る</button><button type="button" disabled={style.disabled} onClick={remove}>条件を削除</button></div>
     <StyleInspector {...style} tiers={style.tiers.slice(0, 1)} tier="base" scope="slot" document={current.document} node={current.node} path={path} blocks={blocks}
+      {...("media" in entry && entry.media === "selection" ? { only: ["color", "backgroundColor"] as const } : {})}
       saved={savedStyle(saved, owner.id, (node) => ({ base: node.style?.when?.[index]?.declarations ?? {} }))}
       apply={(operation) => apply(convert(operation))} preview={(operation) => preview(operation ? convert(operation) : null)} reason={reason} notify={notify} />
   </>;

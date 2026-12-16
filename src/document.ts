@@ -283,7 +283,12 @@ export function validateConditionalStyles(nodes: readonly PageNode[], components
       for (const state of Object.keys(layer?.states ?? {}) as StateName[]) validateStateTarget(state, entry, `${entry.path}.style.pseudo.${pseudo}.states.${state}`);
     }
     for (const [index, when] of (entry.style?.when ?? []).entries()) {
-      const at = `${entry.path}.style.when[${index}]`, target = byId.get(when.node);
+      const at = `${entry.path}.style.when[${index}]`;
+      if ("media" in when) {
+        if (when.pseudo && !entry.style?.pseudo?.[when.pseudo]) fail(`${at}.pseudo`, "conditional style requires its pseudo layer");
+        continue;
+      }
+      const target = byId.get(when.node);
       if (!target) fail(`${at}.node`, "conditional style target does not exist");
       // 一覧の行は公開時に複製され ID が変わるので、テンプレートの中は同じテンプレートの中からだけ指せる。
       if (target.list !== undefined && target.list !== entry.list) fail(`${at}.node`, "conditional style cannot target a static list template from outside");

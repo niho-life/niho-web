@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { runImportHtml } from "../cli/niho-edit-import-html.mjs";
 import { parsePageDocument } from "../dist/document.js";
+import { generatePageCss } from "../dist/css.js";
 import { parseSiteStylesWithFrame } from "../dist/site-frame.js";
 import { assertPersistableStyles } from "../dist/persistable-styles.js";
 
@@ -152,6 +153,8 @@ test("import-html converts cascade, shorthand, state/when, media, keyframes, ass
   assert.equal(card.children[1].asset.provider, "studio-upload");
   assert.equal(card.children[0].attrs.src, undefined);
   assert.deepEqual(panel.style.when[0], { node: "toggle", state: "checked", declarations: { display: "block" } });
+  assert.ok(card.style.when.some(({ media, declarations }) => media === "selection" && declarations.color === "red"));
+  assert.ok(card.style.when.some(({ media, declarations }) => media === "print" && declarations.display === "none"));
   assert.ok(panel.style.responsive.some((entry) => entry.minWidth === 640 && entry.declarations.display === "revert"));
   assert.ok(card.style.responsive.some((entry) => entry.minWidth === 900 && entry.declarations.width === "50%"));
 
@@ -162,8 +165,8 @@ test("import-html converts cascade, shorthand, state/when, media, keyframes, ass
   assert.ok(report.rewrites.some(({ code }) => code === "google_fonts_registered"));
   assert.ok(!report.warnings.some(({ code }) => code === "google_font_requires_registration"));
   assert.ok(report.warnings.some(({ code }) => code === "script_class_dependency"));
-  assert.ok(report.dropped.some(({ code }) => code === "unsupported_media"));
-  assert.ok(report.dropped.some(({ code }) => code === "unsupported_pseudo_element"));
+  assert.ok(!report.dropped.some(({ code }) => code === "unsupported_media"));
+  assert.ok(!report.dropped.some(({ code }) => code === "unsupported_pseudo_element"));
   assert.ok(report.dropped.some(({ code }) => code === "unsupported_url_value"));
   assert.ok(report.dropped.some(({ code }) => code === "unsupported_selector"));
   assert.ok(report.dropped.filter(({ code }) => code === "unsupported_at_rule").length >= 3);
@@ -283,6 +286,32 @@ test("Google Fonts import combines responsive weight and style declarations", as
   await runImportHtml(ws.input, ws.out, { locale: "ja" }, ws.deps);
   const styles = await ws.read("site/styles.json");
   assert.deepEqual(styles.fonts.map(({ weight, style }) => `${weight}-${style}`).sort(), ["400-normal", "700-italic", "700-normal"]);
+});
+
+test("import-html stores print and selection styles as editable conditions", async (t) => {
+  const ws = await workspace(t);
+  await writeFile(join(ws.input, "index.html"), `<!doctype html><html><head><style>
+    ::selection { background: #e4d6c3; color: #2b2824; }
+    @media print {
+      .hide { display: none; }
+      .note::after { display: none; }
+    }
+    #hide { transition: color .2s; }
+    .hide:hover { color: #333333; }
+    </style></head><body><main><p>選択する文</p><button id="hide" class="hide">印刷では隠す</button><span id="note" class="note">注記</span></main></body></html>`);
+  await runImportHtml(ws.input, ws.out, { locale: "ja" }, ws.deps);
+  const page = await ws.read("pages/ja/index.json"), report = await ws.read("import-report.json"), css = generatePageCss(page);
+  const root = page.body[0], button = find(page.body, "hide"), note = find(page.body, "note");
+  assert.deepEqual(root.style.when.find(({ media }) => media === "selection")?.declarations, { color: "#2b2824", backgroundColor: "#e4d6c3" });
+  assert.ok(button.style.when.some(({ media, declarations }) => media === "print" && declarations.display === "none"));
+  assert.ok(note.style.pseudo.after);
+  assert.ok(note.style.when.some(({ media, pseudo, declarations }) => media === "print" && pseudo === "after" && declarations.display === "none"));
+  assert.equal(button.style.base.transitionDuration, ".2s");
+  assert.match(css, /@media print\{/);
+  assert.match(css, /::selection\{/);
+  assert.ok(!report.dropped.some(({ code }) => ["unsupported_media", "unsupported_pseudo_element"].includes(code)));
+  assert.ok(!report.dropped.some(({ code }) => code === "unsupported_transition_targets"));
+  assert.throws(() => parsePageDocument({ ...page, body: [{ ...root, style: { ...root.style, when: [{ media: "selection", declarations: { fontSize: "14px" } }] } }] }));
 });
 
 test("import proposes site breakpoints only for an empty site", async (t) => {

@@ -144,13 +144,17 @@ const metaSchemas = {
   targetReviewBeforePublish: bool, structuredData: list(id, 0, metaLimits.structuredData)
 };
 const nodeBaseStyle: JsonSchema = { type: "object", additionalProperties: either(styleValue, obj({ asset })), propertyNames: valuesOf([...stylePropertyNames, "backgroundImage"]) };
+const selectionStyle: JsonSchema = { type: "object", additionalProperties: styleValue, propertyNames: valuesOf(["color", "backgroundColor"]) };
 const responsive = (declarations: JsonSchema) => list(obj({ minWidth: widthSchema, declarations }), 0, 12);
 const pseudoLayer = obj({ content: { type: "string", maxLength: 200 } }, { base: nodeBaseStyle, responsive: responsive(nodeBaseStyle), states: styleMap(stateNames, nodeBaseStyle) });
 const whenBase = { node: id, declarations: nodeBaseStyle };
 const whenOptional = { pseudo: valuesOf(pseudoNames) };
+const mediaWhen = either(obj({ media: constant("print"), declarations: nodeBaseStyle }, whenOptional),
+  obj({ media: constant("selection"), declarations: selectionStyle }));
 const whenSchema = list(either(
   obj({ ...whenBase, state: valuesOf(stateNames) }, whenOptional),
-  obj({ ...whenBase, attr: obj({ name: { type: "string", pattern: "^data-[a-z][a-z0-9-]{0,79}$" } }, { equals: { type: "string", maxLength: 200 } }) }, whenOptional)
+  obj({ ...whenBase, attr: obj({ name: { type: "string", pattern: "^data-[a-z][a-z0-9-]{0,79}$" } }, { equals: { type: "string", maxLength: 200 } }) }, whenOptional),
+  mediaWhen
 ), 0, MAX_WHEN_RULES);
 const pageNodeNameSchema: JsonSchema = {
   type: "string", minLength: 1, maxLength: PAGE_NODE_NAME_MAX_LENGTH,
@@ -339,7 +343,19 @@ const checkNodeStyle: Check = (value, path) => {
   const checkDocumentStates: Check = (entry, at) => shape(entry, at, {}, Object.fromEntries(stateNames.map((name) => [name, checkBase])));
   const checkPseudo: Check = (entry, at) => shape(entry, at, { content: (value, path) => string(value, path, 200) }, { base: checkBase, responsive: checkResponsive, states: checkDocumentStates });
   const checkWhen: Check = (entry, at) => {
-    const source = record(entry, at), common = { node: identifier, declarations: checkBase };
+    const source = record(entry, at);
+    if (source.media !== undefined) {
+      const declarationsForMedia: Check = (value, path) => {
+        if (source.media === "selection") {
+          const values = record(value, path);
+          for (const property of Object.keys(values)) if (property !== "color" && property !== "backgroundColor") fail(`${path}.${property}`, "selection styles support color and backgroundColor only");
+        }
+        checkBase(value, path);
+      };
+      shape(entry, at, { media: oneOf(["print", "selection"]), declarations: declarationsForMedia }, source.media === "print" ? { pseudo: oneOf(pseudoNames) } : {});
+      return;
+    }
+    const common = { node: identifier, declarations: checkBase };
     if (source.state !== undefined) shape(entry, at, { ...common, state: oneOf(stateNames) }, { pseudo: oneOf(pseudoNames) });
     else shape(entry, at, { ...common, attr: (value, path) => shape(value, path, { name: (name, path) => {
       if (typeof name !== "string" || !/^data-[a-z][a-z0-9-]{0,79}$/u.test(name)) fail(path, "invalid data attribute");

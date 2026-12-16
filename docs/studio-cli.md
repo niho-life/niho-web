@@ -172,6 +172,10 @@ Google Maps の対応 iframe は管理対象の地図として取り込みます
 
 Google Fonts の `https://fonts.googleapis.com/css2` は、ページで使う family・weight・style の WOFF2 面を取得して `site/styles.json` に登録し、必要なら `site/public.json` の `resourceOrigins` に `https://fonts.gstatic.com` を足します。取得できない、未対応の面、512面の上限などで登録できない内容は `google_font_requires_registration` などの警告に残ります。ほかの外部 stylesheet は取り込みません。
 
+単独の `@media print` は条件付きの見た目にし、`::selection` は文字色と背景色を同じ条件にします。幅などを組み合わせた print 条件、print 内の状態、ほかの選択範囲用 CSS は警告として残します。
+
+`transition` は状態で変わる見た目を1つの時間指定で表せる場合に保存します。対象が合わない指定は警告して落とし、プロパティごとに異なる時間・遅延・イージングは長い値にまとめて警告します。
+
 結果は `pages/<locale>/<pageId>.json`、`site/styles.json`、必要な `site/public.json` と `site/scripts/*.js`、`.niho/context.json`、`import-report.json` です。`import-report.json` には読み替えたタグ、捨てた selector・media・URL、疑似要素、font、favicon、class に依存する script などを隠さず記録します。HTML/CSS を読めない、ローカル参照が無い、内容モデルに変換できない、文書契約や上限に違反する場合は、同期済みファイルを書き換えずに停止します。
 
 取り込み後は `check` と参考描画を確認し、375 / 768 / 1280px と各表示幅の境界前後、hover・checked・open・script の操作を元の案と比較します。差は `import-report.json` と照合してから `push` してください。以後は生成元の HTML ではなく Studio のページを正本として GUI と CLI で編集します。共通化する色 token・文字スタイルは既存の `normalize` で提案・適用します。

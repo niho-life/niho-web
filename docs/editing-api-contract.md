@@ -304,7 +304,7 @@ CMS の本文を入れる要素の、本文の要素の種類ごとの見た目�
 
 ### 飾りと条件付きの見た目
 
-`pseudoStyle` は既存の `before` / `after` レイヤーの base・幅別宣言を1件ずつ変更し、`pseudoState` はそのレイヤーの既存状態宣言を変更します。`whenStyle` は既存の `when[index]` の宣言値だけを変更し、`removeWhen` は条件全体を削除します。宣言値を省くとその宣言を外します。これらは条件やレイヤーを暗黙に新設せず、条件の新設・`content` の決定は pull/push するページJSONで行います。Studio GUI の「飾り（前）」「飾り（後）」と条件一覧も同じ操作を送ります。
+`pseudoStyle` は既存の `before` / `after` レイヤーの base・幅別宣言を1件ずつ変更し、`pseudoState` はそのレイヤーの既存状態宣言を変更します。`whenStyle` は既存の `when[index]` の宣言値だけを変更し、`removeWhen` は条件全体を削除します。宣言値を省くとその宣言を外します。これらは条件やレイヤーを暗黙に新設せず、条件の新設・`content` の決定は pull/push するページJSONで行います。条件一覧にはノード状態・`data-*` に加え、印刷時と文字選択中の見た目も表示され、同じ操作で編集できます。文字選択中は `color` と `backgroundColor` だけを変更できます。
 
 ```json
 [{"type":"pseudoStyle","nodeId":"bookmark","pseudo":"before","breakpoint":"base","property":"left","value":12},
