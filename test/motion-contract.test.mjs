@@ -42,7 +42,7 @@ test("transitions include conditional declarations and use pseudo timing for pse
   const input = doc(), scope = pageScopeKey(input), selector = publicNodeSelector(input, "link");
   input.body[0].children[2].style = {
     base: { transitionDuration: "300ms", transitionTimingFunction: "steps(4, end)" },
-    when: [{ node: "link", state: "hover", declarations: { visibility: "visible", opacity: 1, width: "100%" } }]
+    when: [{ node: "link", state: "hover", declarations: { visibility: "visible", opacity: 1, width: "100%", transitionDelay: "0ms" } }]
   };
   input.body[0].children[0].style = {
     pseudo: { before: { content: "", base: { transitionDuration: "200ms", transitionTimingFunction: "cubic-bezier(.2,.8,.4,1)" } } },
@@ -50,6 +50,7 @@ test("transitions include conditional declarations and use pseudo timing for pse
   };
   const rules = generatePageCss(input).split("\n");
   assert.ok(rules.includes(`@media (prefers-reduced-motion:no-preference){${selector}{transition-property:opacity,visibility,width;transition-duration:300ms;transition-timing-function:steps(4, end);}}`));
+  assert.ok(rules.includes(`@media (prefers-reduced-motion:no-preference) and (hover:hover){${selector}:hover{transition-delay:0ms;}}`));
   assert.ok(rules.includes(`@media (prefers-reduced-motion:no-preference){${publicNodeSelector(input, "heading")}::before{transition-property:opacity;transition-duration:200ms;transition-timing-function:cubic-bezier(.2,.8,.4,1);}}`));
 });
 

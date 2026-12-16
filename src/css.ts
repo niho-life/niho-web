@@ -641,6 +641,10 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
     const selector = `${target}${entry.pseudo ? `::${entry.pseudo}` : ""}`;
     const body = options.inlineStyleValues ? canvasVariableDeclarations(entry.declarations, assets, nodeId, `when-${index}`) : declarations(entry.declarations, assets);
     if (body) rules.push(entry.state === "hover" ? `@media (hover:hover){${selector}{${body}}}` : `${selector}{${body}}`);
+    const whenTiming = motionProperties.filter((property) => entry.declarations[property] !== undefined).map((property) => options.inlineStyleValues
+      ? `${property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}:var(${canvasValueName(nodeId, `when-${index}`, property)});`
+      : declarationCss(property, entry.declarations[property]!)).join("");
+    if (whenTiming) rules.push(`${reduced}${entry.state === "hover" ? " and (hover:hover)" : ""}{${selector}{${whenTiming}}}`);
     animationRule(selector, entry.declarations, entry.state === "hover" ? "(prefers-reduced-motion:no-preference) and (hover:hover)" : undefined,
       hasTimeline(entry.declarations) || hasTimeline(style.base));
   }

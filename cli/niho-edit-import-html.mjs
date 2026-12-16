@@ -395,19 +395,17 @@ function convertDeclarations(input, propertyMap, tokens, report, source, options
       continue;
     }
     if (cssName === "transition") {
-      if (options.transitionBase === false) {
-        report.dropped.push(reportItem("unsupported_transition_shorthand", "状態内で指定された transition shorthand は安全に表現できないため落としました", { source, value }));
-        continue;
-      }
       const expanded = options.cssTree && transitionLonghands(value, options.cssTree);
       if (expanded) {
         const { properties, variedTiming, ...longhands } = expanded;
         if (variedTiming) report.warnings.push(reportItem("transition_timing_compacted", "プロパティごとに違う transition の時間・イージングを、最も長い指定にまとめました", { source, value }));
         Object.assign(output, convertDeclarations(Object.entries(longhands).map(([property, value]) => ({ property, value })),
           propertyMap, tokens, report, source, options));
-        if (properties) output.__transitionImport = { properties, source, pseudo: options.pseudo || null,
+        if (properties && options.transitionBase !== false) output.__transitionImport = { properties, source, pseudo: options.pseudo || null,
           values: Object.fromEntries(Object.keys(longhands).map((property) => [propertyMap.get(property), output[propertyMap.get(property)]])) };
-        else report.rewrites.push(reportItem("transition_none", "transition:none を状態の時間 0 に読み替えました", { source }));
+        else report.rewrites.push(reportItem(properties ? "conditional_transition" : "transition_none", properties
+          ? "条件内の transition を、その条件で使う時間・遅延・イージングに読み替えました"
+          : "transition:none を状態の時間 0 に読み替えました", { source }));
       } else report.dropped.push(reportItem("unsupported_transition_shorthand", "時間やイージングが混在する transition shorthand は表現できないため落としました", { source, value }));
       continue;
     }
