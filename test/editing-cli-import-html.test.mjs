@@ -293,7 +293,7 @@ test("imports grouped definitions, wrapped choices, empty SVG paths and font sho
     body { font: 400 15.5px/2.05 var(--family); }
     h1 { font: italic 600 clamp(20px, 4vw, 40px)/1.2 var(--family); animation: appear 2s .2s var(--ease) both; }
     @keyframes appear { from { opacity: 0; } to { opacity: 1; } }
-  </style></head><body><h1>見出し</h1><svg><path d=""></path></svg>
+  </style></head><body><h1>見出し</h1><svg><path d="" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"></path></svg>
     <dl><div><dt>項目</dt><dd>内容</dd></div></dl><iframe title="地図" src="https://example.org"></iframe>
     <label><input type="checkbox">確認</label></body></html>`);
   await runImportHtml(ws.input, ws.out, { locale: "ja" }, ws.deps);
@@ -304,9 +304,14 @@ test("imports grouped definitions, wrapped choices, empty SVG paths and font sho
   assert.equal(heading.style.base.fontSize, "clamp(20px,4vw,40px)");
   assert.equal(heading.style.base.animationTimingFunction, "var(--ease)");
   assert.equal(root.style.pseudo, undefined);
-  assert.equal(root.children.find((node) => node.tag === "svg").children[0].attrs?.d, undefined);
+  const path = root.children.find((node) => node.tag === "svg").children[0];
+  assert.equal(path.attrs?.d, undefined);
+  assert.equal(path.attrs?.strokeWidth, "1.5");
+  assert.equal(path.attrs?.strokeLinecap, "round");
+  assert.equal(path.attrs?.strokeLinejoin, "round");
   assert.ok(report.rewrites.some(({ code }) => code === "grouped_definition_list"));
   assert.ok(report.dropped.some(({ code }) => code === "rewritten_attribute"));
+  assert.ok(!report.dropped.some(({ code, attribute }) => code === "unsupported_attribute" && attribute === "stroke-width"));
 });
 
 test("preserves pseudo elements generated only within a width range", async (t) => {
