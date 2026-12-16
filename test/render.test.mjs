@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { JSDOM } from "jsdom";
-import { createBlankEmbedRegistry, DocumentValidationError, pageScope, pageScopeKey, parsePageScope, PageRenderer as RootPageRenderer } from "@niho/web";
+import { createBlankEmbedRegistry, DocumentValidationError, isFrameOriginAllowed, pageScope, pageScopeKey, parsePageScope, PageRenderer as RootPageRenderer } from "@niho/web";
 import { PageRenderer, SitePageRenderer } from "@niho/web/react";
 import { renderPageToHtml, renderSitePageToHtml } from "@niho/web/server";
 import { generatePageCss } from "@niho/web/core";
@@ -480,6 +480,13 @@ test("URL embeds from host-approved frame origins render without the fallback li
   assert.equal(link("travel"), null);
   assert.ok(link("general"), "a URL outside the approved origins keeps the link");
   assert.deepEqual(blankEmbeds.frameOrigins, ["https://maps.example.test", "https://travel.niho.life"]);
+  const allowAny = createBlankEmbedRegistry({ parentOrigin: "https://site.example.test", entries: [], frameOrigins: ["*"] });
+  const anyParsed = new JSDOM(renderPageToHtml(doc, {}, { blankEmbeds: allowAny })).window.document;
+  assert.equal(anyParsed.querySelector('[data-nw-node="general"] [data-nw-url-fallback]'), null, "* permits any HTTPS frame origin");
+  assert.equal(allowAny.frameOrigins[0], "*");
+  assert.equal(isFrameOriginAllowed(["*"], "https://public.example.test", "https://site.example.test"), true);
+  assert.equal(isFrameOriginAllowed(["*"], "http://public.example.test", "https://site.example.test"), false);
+  assert.equal(isFrameOriginAllowed(["*"], "https://site.example.test", "https://site.example.test"), false, "wildcard does not permit the page to iframe itself");
   for (const frameOrigins of [["https://maps.example.test/path"], ["http://maps.example.test"], "https://maps.example.test", Array(33).fill("https://maps.example.test")]) {
     assert.throws(() => createBlankEmbedRegistry({ parentOrigin: "https://site.example.test", entries: [], frameOrigins }), /frame origins/u, JSON.stringify(frameOrigins).slice(0, 60));
   }

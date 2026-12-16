@@ -310,7 +310,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       <div><button type="submit" disabled={busy} aria-label="独自ドメインを保存">保存</button></div>
     </form>}
     {version && <form className="studio-public-settings-form" onSubmit={(event) => void save(event)}>
-      <label><span className="studio-label-row">埋め込みを許可するサイト<Help label="埋め込みを許可するサイト">地図・動画・予約フォームなど、ページに埋め込むサイトの URL（https:// とドメイン）を1行に1件入れます。保存した後、編集画面の右上の「公開」で公開中のページに反映されます。</Help></span>
+      <label><span className="studio-label-row">埋め込みを許可するサイト<Help label="埋め込みを許可するサイト">地図・動画・予約フォームなど、ページに埋め込むサイトの HTTPS origin を1行に1件入れます。* はすべての HTTPS origin を許可します。新しいサイトは * が初期設定です。埋め込みの表示を制限したい場合は、* を個別の origin に置き換えてください。保存した後、編集画面の右上の「公開」で公開中のページに反映されます。</Help></span>
         <textarea disabled={busy} rows={4} maxLength={6100} spellCheck={false} value={frames} onChange={(event) => setFrames(event.target.value)} placeholder="https://www.youtube-nocookie.com" />
       </label>
       <label><span className="studio-label-row">画像・動画を読み込むサイト<Help label="画像・動画を読み込むサイト">ページの画像・動画・フォントを置いているサイトの URL（https:// とドメイン）を1行に1件入れます。</Help></span>

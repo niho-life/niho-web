@@ -1,7 +1,7 @@
 export type * from "./types.js";
 export { iconCatalog } from "./icons.js";
 export {
-  createBlankEmbedRegistry, normalizeEmbedSource, parseBlankEmbedRegistry, resolveBlankEmbed,
+  createBlankEmbedRegistry, isFrameOriginAllowed, normalizeEmbedSource, parseBlankEmbedRegistry, resolveBlankEmbed,
   type BlankEmbedRegistry, type BlankEmbedRegistryEntry, type BlankEmbedSandboxMode
 } from "./embeds.js";
 export { parsePageDocument, parsePageDocument as validateDocument, parsePageMeta, type PageParseOptions } from "./document.js";

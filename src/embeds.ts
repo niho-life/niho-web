@@ -21,6 +21,11 @@ export type BlankEmbedSandboxMode = "strict" | "scripts" | "forms" | "scripts-fo
 export type BlankEmbedRegistryEntry = Readonly<{ key: string; label: string; src: string; sandbox: BlankEmbedSandboxMode }>;
 /** frameOrigins: ホストが埋め込みを許可した origin。読み込める前提なので、その origin の URL 埋め込みには元URLのリンクを出さない。 */
 export type BlankEmbedRegistry = Readonly<{ parentOrigin: string; entries: readonly BlankEmbedRegistryEntry[]; frameOrigins?: readonly string[] }>;
+/** `*` は任意の HTTPS origin を許す設定。HTTP や親ページ自身は許可しない。 */
+export function isFrameOriginAllowed(frameOrigins: readonly string[] | undefined, origin: string, parentOrigin?: string): boolean {
+  return isSafeHttpsOrigin(origin) && origin !== parentOrigin && !!frameOrigins
+    && (frameOrigins.includes("*") || frameOrigins.includes(origin));
+}
 const blankSandbox: Readonly<Record<BlankEmbedSandboxMode, string>> = {
   strict: "", scripts: "allow-scripts", forms: "allow-forms", "scripts-forms": "allow-scripts allow-forms",
   "same-origin": "allow-same-origin", "same-origin-forms": "allow-same-origin allow-forms",
@@ -59,6 +64,7 @@ export function parseBlankEmbedRegistry(value: unknown): BlankEmbedRegistry {
   });
   if (source.frameOrigins !== undefined && (!Array.isArray(source.frameOrigins) || source.frameOrigins.length > 32)) throw new Error("Blank embed registry accepts at most 32 frame origins");
   const frameOrigins = source.frameOrigins === undefined ? undefined : [...new Set((source.frameOrigins as unknown[]).map((value) => {
+    if (value === "*") return value;
     if (!isSafeHttpsOrigin(value)) throw new Error("Blank embed frame origins must be HTTPS origins");
     return value;
   }))];

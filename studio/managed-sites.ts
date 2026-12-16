@@ -32,7 +32,7 @@ import type { EditingPageApplied } from "../src/editing-page-operations.js";
 import { walkNodes } from "../src/node-tree.js";
 import { normalizePageChange, pageChangeProblems } from "../src/editor-model.js";
 import type { EditorPage, EditorPageChange } from "../src/editor-types.js";
-import { applyManagedEmbedLook, emptyManagedPublicPolicy, MANAGED_EMBED_REF, managedBlockContracts, managedEmbedPreviewUrl, managedEmbedSample,
+import { applyManagedEmbedLook, defaultManagedPublicPolicy, emptyManagedPublicPolicy, isFrameOriginAllowed, MANAGED_EMBED_REF, managedBlockContracts, managedEmbedPreviewUrl, managedEmbedSample,
   parseManagedEmbedLookQuery, parseManagedPublicPolicy, readManagedPublicPolicy, registeredNihoEmbed,
   type ManagedEmbedSample, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { parseManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
@@ -267,7 +267,8 @@ export async function createManagedProject(request: Request, store: CmsStore, ac
       db.prepare("INSERT INTO projects (id, name) VALUES (?1, ?2)").bind(projectId, body.title),
       db.prepare("INSERT INTO sites (id, project_id, name, public_origin) VALUES (?1, ?2, ?3, NULL)").bind(siteId, projectId, body.title),
       db.prepare("INSERT INTO project_members (project_id, access_subject, role, display_name, email) VALUES (?1, ?2, 'owner', ?3, ?4)").bind(projectId, actor.subject, displayName, actor.email),
-      db.prepare("INSERT INTO managed_sites (site_id, slug, created_by_subject) VALUES (?1, ?2, ?3)").bind(siteId, body.slug, actor.subject),
+      db.prepare("INSERT INTO managed_sites (site_id, slug, created_by_subject, public_policy_json) VALUES (?1, ?2, ?3, ?4)")
+        .bind(siteId, body.slug, actor.subject, JSON.stringify({ ...defaultManagedPublicPolicy(), ga4MeasurementId: null })),
       db.prepare("INSERT INTO managed_pages (site_id, page_id, locale, title, path, visibility, current_version, current_revision) VALUES (?1, ?2, ?3, ?4, '/', 'public', ?5, 1)")
         .bind(siteId, pageId, body.locale, body.title, version),
       db.prepare(`INSERT INTO managed_page_versions (site_id, page_id, locale, revision, document_json, kind, created_by_subject,
@@ -534,12 +535,14 @@ async function readManagedEmbed(request: Request, db: ManagedD1, actor: ManagedA
     return json({ error: "invalid_request" }, 400);
   }
   const row = await pageRow(db, projectId, siteId, pageId, locale);
-  const url = row && await scopedEmbedUrl(db, actor, row, refId, origin);
+  if (!row) return json({ error: "forbidden" }, 403);
+  const { publicOrigin } = managedEmbedPageScope(row, origin);
+  const url = await scopedEmbedUrl(db, actor, row, refId, origin);
   if (!url) return json({ error: "forbidden" }, 403);
   const policyRow = await db.prepare("SELECT public_policy_json FROM managed_sites WHERE site_id = ?1")
     .bind(siteId).first<{ public_policy_json: string }>();
   const policy = policyRow && parseManagedPublicPolicy(JSON.parse(policyRow.public_policy_json), origin, { ignoreUnknownKeys: true });
-  if (!policy?.frameOrigins.includes(url.origin)) return json({ error: "embed_origin_not_allowed" }, 422);
+  if (!policy || !isFrameOriginAllowed(policy.frameOrigins, url.origin, publicOrigin)) return json({ error: "embed_origin_not_allowed" }, 422);
   if (!preview) return json({ src: url.href });
   const previewUrl = managedEmbedPreviewUrl(url, locale, background === "transparent" ? background : "white", accent === "" ? null : accent ?? undefined, look);
   return new Response(null, { status: 302, headers: { Location: previewUrl.href, "Cache-Control": "no-store" } });
@@ -571,7 +574,7 @@ async function registerManagedEmbed(request: Request, db: ManagedD1, actor: Mana
   const policyRow = await db.prepare("SELECT public_policy_json, public_policy_version FROM managed_sites WHERE site_id = ?1")
     .bind(row.site_id).first<{ public_policy_json: string; public_policy_version: string }>();
   const policy = policyRow && parseManagedPublicPolicy(JSON.parse(policyRow.public_policy_json), origin, { ignoreUnknownKeys: true });
-  if (!policy?.frameOrigins.includes(url.origin)) return json({ error: "embed_origin_not_allowed" }, 422);
+  if (!policy || !isFrameOriginAllowed(policy.frameOrigins, url.origin, publicOrigin)) return json({ error: "embed_origin_not_allowed" }, 422);
   const refId = opaqueId("emb");
   const [result] = await db.batch([db.prepare(`INSERT INTO managed_embed_connections (site_id, page_id, locale, ref_id, parent_origin, public_path, src)
     SELECT p.site_id, p.page_id, p.locale, ?1, ?2, ?3, ?4
@@ -761,7 +764,7 @@ async function managedEmbedSamples(db: ManagedD1, row: ManagedPageRow, document:
   if (!policy?.frameOrigins.length) return {};
   return Object.fromEntries(connections.flatMap(({ ref_id, src }) => {
     const url = registeredNihoEmbed(src, publicOrigin, publicPath);
-    const sample = url && policy.frameOrigins.includes(url.origin) ? managedEmbedSample(url) : undefined;
+    const sample = url && isFrameOriginAllowed(policy.frameOrigins, url.origin, publicOrigin) ? managedEmbedSample(url) : undefined;
     return sample ? [[ref_id, sample]] : [];
   }));
 }

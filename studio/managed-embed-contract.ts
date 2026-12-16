@@ -1,5 +1,6 @@
 import { MANAGED_EMBED_LOOK_KEYS, parseManagedEmbedLook, type ManagedEmbedLook } from "../src/managed-embed-block.js";
 import { isSafeHttpsOrigin } from "../src/validation-utils.js";
+import { isFrameOriginAllowed } from "../src/embeds.js";
 import { isStudioAssetDeliveryUrl } from "./managed-assets.js";
 import { emptyManagedSiteSeoSettings, parseManagedSiteSeoSettings, type ManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
 import { isManagedFormEmail, MANAGED_FORM_MAX_NOTIFY_EMAILS } from "./managed-forms.js";
@@ -11,6 +12,11 @@ export type ManagedPublicPolicy = { frameOrigins: string[]; resourceOrigins: str
 export function emptyManagedPublicPolicy(): ManagedPublicPolicy {
   return { frameOrigins: [], resourceOrigins: [], scriptOrigins: [], connectOrigins: [], seo: emptyManagedSiteSeoSettings() };
 }
+/** Studio で新しく作るサイトは、地図・動画など HTTPS の iframe を最初から使えるようにする。 */
+export function defaultManagedPublicPolicy(): ManagedPublicPolicy {
+  return { ...emptyManagedPublicPolicy(), frameOrigins: ["*"] };
+}
+export { isFrameOriginAllowed };
 export function isCspHttpsOrigin(value: unknown): value is string {
   return isSafeHttpsOrigin(value) && /^https:\/\/[a-z0-9.-]+(?::[0-9]+)?$/u.test(value);
 }
@@ -29,11 +35,12 @@ export function parseManagedPublicPolicy(input: unknown, parentOrigin: string,
   const { frameOrigins, resourceOrigins, ga4MeasurementId } = value as Record<string, unknown>;
   const scriptOrigins = (value as Record<string, unknown>).scriptOrigins ?? [];
   const connectOrigins = (value as Record<string, unknown>).connectOrigins ?? [];
-  const validOrigins = (list: unknown): list is string[] =>
+  const validOrigins = (list: unknown, allowAnyHttps = false): list is string[] =>
     Array.isArray(list) && list.length <= 24 && list.every((origin) =>
-      isCspHttpsOrigin(origin) && origin.length <= 253 && origin !== parentOrigin && !new URL(origin).port) &&
+      (allowAnyHttps && origin === "*") || (isCspHttpsOrigin(origin) && origin.length <= 253 && origin !== parentOrigin && !new URL(origin).port)) &&
     new Set(list).size === list.length;
-  if (!validOrigins(frameOrigins) || !validOrigins(resourceOrigins) || !validOrigins(scriptOrigins) || !validOrigins(connectOrigins)) return null;
+  if (!validOrigins(frameOrigins, true) || !validOrigins(resourceOrigins) || !validOrigins(scriptOrigins) || !validOrigins(connectOrigins)) return null;
+  if (frameOrigins.includes("*") && frameOrigins.length !== 1) return null;
   if (ga4MeasurementId !== undefined && ga4MeasurementId !== null && (typeof ga4MeasurementId !== "string" || !/^G-[A-Z0-9]{4,20}$/u.test(ga4MeasurementId))) return null;
   const rawSeo = (value as Record<string, unknown>).seo;
   let seo = rawSeo === undefined ? null : parseManagedSiteSeoSettings(rawSeo, options);
