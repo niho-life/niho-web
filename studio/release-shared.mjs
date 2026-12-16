@@ -32,7 +32,9 @@ const beforeDeployMigrations = new Set([
   "0033_managed_live_preview.sql",
   "0034_project_archive.sql",
   // 新しい表と index の追加だけ（CMS の自動翻訳、#909）。旧 Worker はこの表を読み書きしない。
-  "0035_cms_translation_jobs.sql"
+  "0035_cms_translation_jobs.sql",
+  // 既定値付きの列追加だけ（Project / Site 名の同時更新、#949）。旧 Worker の INSERT は列名を指定する。
+  "0036_project_site_identity_version.sql"
 ]);
 
 export function requireValue(env, key, accepts) {
