@@ -637,7 +637,7 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
     : `[${entry.attr!.name}${entry.attr!.equals === undefined ? "" : `=${cssString(entry.attr!.equals)}`}]`;
   for (const { nodeId, style } of styled) for (const [index, entry] of (style.when ?? []).entries()) {
     let selector: string;
-    if ("media" in entry) selector = `${nodeOnly(nodeId)}${entry.media === "selection" ? "::selection" : entry.pseudo ? `::${entry.pseudo}` : ""}`;
+    if ("media" in entry) selector = `${select(nodeId)}${entry.media === "selection" ? "::selection" : entry.pseudo ? `::${entry.pseudo}` : ""}`;
     else {
       const condition = conditionSuffix(entry), common = ancestors(nodeId).find((candidate) => ancestors(entry.node).includes(candidate)) ?? null;
       const commonSelector = common === null ? scope : select(common);

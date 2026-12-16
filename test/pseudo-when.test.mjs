@@ -131,14 +131,18 @@ test("when の参照整合性と編集操作は pseudo・when を保って往復
 
 test("印刷と文字選択の条件付き見た目は公開CSSと編集往復に残る", () => {
   const input = parsePageDocument(document([element("target", "div", [text("文章")], {
+    base: { display: "flex" },
     when: [
       { media: "print", declarations: { display: "none" } },
       { media: "selection", declarations: { backgroundColor: "#e4d6c3", color: "#2b2824" } }
     ]
   })]));
-  const css = generatePageCss(input), selector = `.${nodeClassNames(input).get("target")}`;
+  const css = generatePageCss(input), name = nodeClassNames(input).get("target"), selector = `[data-nw-key="${pageScopeKey(input)}"] .${name}.${name}`;
+  const canvas = cssForDocument(input, {}, { inlineStyleValues: true }), canvasSelector = `[data-nw-key="${pageScopeKey(input)}"] [data-nw-owner="${pageScopeKey(input)}"][data-nw-node="target"]`;
   assert.ok(css.includes(`@media print{${selector}{display:none;}}`), css);
   assert.ok(css.includes(`${selector}::selection{background-color:#e4d6c3;color:#2b2824;}`), css);
+  assert.ok(css.indexOf(`${selector}{display:flex;}`) < css.indexOf(`@media print{${selector}{display:none;}}`), css);
+  assert.ok(canvas.includes(`@media print{${canvasSelector}{display:var(--nw-Node-target-when-0-display);}}`), canvas);
   const edited = editDocumentById(input, { type: "whenStyle", nodeId: "target", index: 1, property: "color", value: "#ffffff" });
   assert.deepEqual(edited.body[0].style.when[1], { media: "selection", declarations: { backgroundColor: "#e4d6c3", color: "#ffffff" } });
   assert.deepEqual(parsePageDocument(edited), edited);
