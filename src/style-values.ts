@@ -93,6 +93,36 @@ const backgroundFilter = (value: string) => {
   });
 };
 export const easings: readonly MotionEasing[] = ["ease", "ease-in", "ease-out", "ease-in-out", "linear"];
+const cssWideKeywords = new Set(["inherit", "initial", "revert", "revert-layer", "unset"]);
+const cssNumber = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?`;
+function validLinearTimingFunction(value: string): boolean {
+  const match = /^linear\((.*)\)$/iu.exec(value);
+  if (!match) return false;
+  const stops = splitOutside(match[1]!, "comma");
+  if (stops.length < 2 || stops.length > 128) return false;
+  return stops.every((stop) => {
+    const parts = stop.trim().split(/\s+/u);
+    return parts.length >= 1 && parts.length <= 2 && new RegExp(`^${cssNumber}$`, "iu").test(parts[0]!)
+      && (parts[1] === undefined || new RegExp(`^${cssNumber}%$`, "iu").test(parts[1]!));
+  });
+}
+function validTimingFunction(value: string): boolean {
+  const values = splitOutside(value, "comma");
+  if (!values.length || values.length > 64) return false;
+  if (values.length === 1 && cssWideKeywords.has(values[0]!.toLowerCase())) return true;
+  return values.every((entry) => {
+    const normalized = entry.toLowerCase();
+    if (cssWideKeywords.has(normalized)) return false;
+    if (easings.includes(normalized as MotionEasing) || normalized === "step-start" || normalized === "step-end" || /^var\(--[a-z][a-z0-9-]*\)$/u.test(normalized)) return true;
+    if (validLinearTimingFunction(normalized)) return true;
+    const cubic = new RegExp(`^cubic-bezier\\(\\s*(${cssNumber})\\s*,\\s*(${cssNumber})\\s*,\\s*(${cssNumber})\\s*,\\s*(${cssNumber})\\s*\\)$`, "iu").exec(normalized);
+    if (cubic) return Number(cubic[1]) >= 0 && Number(cubic[1]) <= 1 && Number(cubic[3]) >= 0 && Number(cubic[3]) <= 1
+      && [cubic[2], cubic[4]].every((part) => Number.isFinite(Number(part)));
+    const steps = /^steps\(\s*(\+?\d+)\s*(?:,\s*(jump-start|jump-end|jump-none|jump-both|start|end)\s*)?\)$/u.exec(normalized);
+    const count = steps ? Number(steps[1]) : 0;
+    return !!steps && Number.isSafeInteger(count) && count > 0 && !(steps[2] === "jump-none" && count < 2);
+  });
+}
 export const origins = ["left top", "center top", "right top", "left center", "center", "right center", "left bottom", "center bottom", "right bottom"] as const;
 
 /** unit: 数値だけの指定に付ける単位（px は px フラグ）。 */
@@ -181,7 +211,7 @@ const specs: Partial<Record<StyleProperty, PropertySpec>> = {
   rotate: { unit: "deg", valid: (v) => { const match = /^(-?(?:\d+(?:\.\d+)?|\.\d+))deg$/.exec(v); return !!match && Math.abs(Number(match[1])) <= 360; } },
   scale: { kind: "number", valid: (v) => pair(v, scalePart) }, skew: { unit: "deg", valid: (v) => pair(v, skewPart) },
   transformOrigin: { valid: oneOf(...origins) },
-  transitionDuration: { unit: "ms", valid: time }, transitionDelay: { unit: "ms", valid: time }, transitionTimingFunction: { valid: oneOf(...easings) },
+  transitionDuration: { unit: "ms", valid: time }, transitionDelay: { unit: "ms", valid: time }, transitionTimingFunction: { valid: validTimingFunction },
   overflowX: { valid: oneOf("visible", "hidden", "auto", "scroll") },
   scrollSnapType: { valid: oneOf("none", "x mandatory", "x proximity") }, scrollSnapAlign: { valid: oneOf("none", "start", "center", "end") }
 };
@@ -189,7 +219,7 @@ const specs: Partial<Record<StyleProperty, PropertySpec>> = {
 export const stylePanelProperties: readonly StyleProperty[] = Object.freeze(Object.keys(specs) as StyleProperty[]);
 /** 状態スタイルで使えるプロパティ。 */
 export const stateProperties: readonly StateProperty[] = Object.freeze([
-  ...Object.keys(cssPropertyNames).filter((name) => name !== "backgroundImage"), "backgroundFilter", "clipShape", "skew"
+  ...Object.keys(cssPropertyNames).filter((name) => name !== "backgroundImage"), "backgroundFilter", "clipShape", "fontSmoothing", "skew"
 ] as StateProperty[]);
 /** モーションプリセットが変更できる状態プロパティ。通常の状態スタイルは標準 CSS 全体を受ける。 */
 export const motionStateProperties: readonly StateProperty[] = Object.freeze([
@@ -265,6 +295,7 @@ function animationValue(property: StyleProperty, value: string, path: string): v
   }
   if (property === "animationIterationCount" && list.some((entry) => entry !== "infinite" && !/^(?:\d+(?:\.\d+)?|\.\d+)$/u.test(entry) || entry !== "infinite" && Number(entry) > 1000))
     fail(path, "animation iteration count is outside its limit");
+  if (property === "animationTimingFunction" && !validTimingFunction(value)) fail(path, "unsupported animation timing function");
   if (property === "animationDirection" && list.some((entry) => !["normal", "reverse", "alternate", "alternate-reverse"].includes(entry))) fail(path, "invalid animation direction");
   if (property === "animationFillMode" && list.some((entry) => !["none", "forwards", "backwards", "both"].includes(entry))) fail(path, "invalid animation fill mode");
   if (property === "animationTimeline" && list.some((entry) => !["auto", "none", "view()"].includes(entry))) fail(path, "unsupported animation timeline");
@@ -379,7 +410,9 @@ function literal(property: StyleProperty, value: unknown, path: string): string 
   // css-tree を遅延読込みする前にも、専用欄で判定できる明白な誤入力は即時に止める。
   if (spec?.kind === "color" && text.startsWith("#") && !/^#[\da-f]{3}(?:[\da-f]|[\da-f]{3}|[\da-f]{5})?$/iu.test(text)) fail(path, "unsupported style value");
   if (spec?.kind === "length" && /^[a-z][\w-]*$/iu.test(text) && !spec.valid(text)) fail(path, "unsupported style value");
+  if (property === "transitionTimingFunction" && !validTimingFunction(text)) fail(path, "unsupported timing function");
   if ((property === "backgroundFilter" || property === "clipShape" || property === "skew") && !spec?.valid(text)) fail(path, "unsupported style value");
+  if (property === "fontSmoothing" && !["none", "antialiased", "subpixel-antialiased"].includes(text)) fail(path, "unsupported font smoothing value");
   return text;
 }
 /** 単一の style 値を通常の style と同じ規則で検証する。 */
@@ -638,6 +671,10 @@ export function declarationCss(property: StyleProperty, value: StyleValue): stri
     return `transform:skew(${cssValue.split(" ").join(",")});`;
   }
   if (property === "clipShape") return `clip-path:${clipShapePolygons[String(value)] ?? "none"};`;
+  if (property === "fontSmoothing") {
+    const cssValue = typeof value === "object" ? `var(--nw-${value.token})` : rewriteTokenVariables(literal(property, value, property));
+    return `-webkit-font-smoothing:${cssValue};`;
+  }
   const cssName = property === "backgroundFilter" ? "background-filter" : cssPropertyNames[property as keyof typeof cssPropertyNames]
     ?? property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
   let cssValue = typeof value === "object" ? `var(--nw-${value.token})` : rewriteTokenVariables(literal(property, value, property));

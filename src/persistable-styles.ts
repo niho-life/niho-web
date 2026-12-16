@@ -53,7 +53,7 @@ function valueForGrammar(property: StyleProperty, value: StyleValue, tokens: Rea
   const raw = typeof value === "object" ? resolvedTokenCssValue(value.token, tokens, [], path, resolution) : value;
   const expanded = typeof raw === "string" ? expandCssVariables(raw, tokens, [], path, resolution) : raw;
   const declaration = declarationCss(property, expanded);
-  const cssName = property === "backgroundFilter" ? "filter" : cssPropertyNames[property as keyof typeof cssPropertyNames];
+  const cssName = property === "backgroundFilter" ? "filter" : property === "fontSmoothing" ? "-webkit-font-smoothing" : cssPropertyNames[property as keyof typeof cssPropertyNames];
   if (!cssName) return String(expanded);
   const marker = `${cssName}:`, start = declaration.lastIndexOf(marker);
   const cssValue = start < 0 ? String(expanded) : declaration.slice(start + marker.length, declaration.indexOf(";", start));
@@ -63,9 +63,13 @@ function valueForGrammar(property: StyleProperty, value: StyleValue, tokens: Rea
 
 function assertValue(property: StyleProperty, value: StyleValue, tokens: Readonly<Record<string, DesignToken>>, path: string): void {
   if (property === "clipShape" || property === "skew") return;
-  const cssName = property === "backgroundFilter" ? "filter" : cssPropertyNames[property as keyof typeof cssPropertyNames];
+  const cssName = property === "backgroundFilter" ? "filter" : property === "fontSmoothing" ? "-webkit-font-smoothing" : cssPropertyNames[property as keyof typeof cssPropertyNames];
   if (!cssName) fail(path, "unknown CSS property");
   const cssValue = valueForGrammar(property, value, tokens, path);
+  if (property === "fontSmoothing") {
+    if (!["none", "antialiased", "subpixel-antialiased"].includes(cssValue)) fail(path, "invalid font smoothing value");
+    return;
+  }
   // css-tree の文法だけでは判定できない範囲制約。
   if ((property === "transitionDuration" || property === "animationDuration") && /(?:^|,)\s*-\d+(?:\.\d+)?(?:ms|s)\b/iu.test(cssValue)
     || /\bsteps\(\s*0\s*[,)]/iu.test(cssValue)) fail(path, `invalid value for ${cssName}`);

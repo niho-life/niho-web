@@ -314,6 +314,20 @@ test("the four tabs reach the existing settings and the transform tab orders tra
   } finally { await app.cleanup(); }
 });
 
+test("the transition controls accept conditional styles and keep a custom easing selectable", async () => {
+  const source = structuredClone(fixture), heading = source.body[0].children.find((node) => node.id === "heading");
+  heading.style = { base: { transitionDuration: 300, transitionTimingFunction: "cubic-bezier(.2,.8,.4,1)" },
+    when: [{ node: "link", state: "hover", declarations: { color: "#123456" } }] };
+  const app = await setup({ document: source });
+  try {
+    await canvasEvent("h1", "click"); await editorTab("変形");
+    assert.equal(input("時間", right()).disabled, false);
+    const easing = input("イージング", right());
+    assert.equal(easing.disabled, false);
+    assert.ok([...easing.options].some((option) => option.value === "cubic-bezier(.2,.8,.4,1)"));
+  } finally { await app.cleanup(); }
+});
+
 test("an SVG opens the box tabs instead of an empty image tab", async () => {
   const source = structuredClone(fixture);
   source.body[0].children.push({ type: "element", id: "mark", tag: "svg", attrs: { viewBox: "0 0 10 10", width: "40", height: "40" }, children: [

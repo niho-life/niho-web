@@ -106,6 +106,7 @@ function canvasCssValue(property: string, value: StyleDeclarations[keyof StyleDe
   if (value === undefined || typeof value === "object" && !("token" in value)) return undefined;
   const declaration = declarationCss(property as StyleProperty, value);
   const cssName = property === "backgroundFilter" ? "background-filter" : property === "skew" ? "transform" : property === "clipShape" ? "clip-path"
+    : property === "fontSmoothing" ? "-webkit-font-smoothing"
     : cssPropertyNames[property as keyof typeof cssPropertyNames] ?? property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
   const marker = `${cssName}:`, start = declaration.lastIndexOf(marker);
   return start < 0 ? undefined : declaration.slice(start + marker.length, declaration.indexOf(";", start));
@@ -116,7 +117,8 @@ function canvasVariableDeclarations(values: StyleDeclarations, assets: ResolvedA
     .map((property) => {
       const value = canvasCssValue(property, values[property], assets);
       if (value === undefined) return "";
-      const cssName = property === "backgroundFilter" ? "filter" : property === "skew" ? "transform" : property === "clipShape" ? "clip-path" : property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+      const cssName = property === "backgroundFilter" ? "filter" : property === "skew" ? "transform" : property === "clipShape" ? "clip-path"
+        : property === "fontSmoothing" ? "-webkit-font-smoothing" : property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
       const valueName = `var(${canvasValueName(nodeId, tier, property)})`;
       return property === "textSizeAdjust" ? `-webkit-text-size-adjust:${valueName};${cssName}:${valueName};` : `${cssName}:${valueName};`;
     }).join("");
@@ -277,11 +279,26 @@ function animationDeclarations(values: StyleDeclarations | undefined, scope: str
   }).join("");
 }
 const transitionNames: readonly [StateProperty, string][] = [["color", "color"], ["backgroundColor", "background-color"], ["borderColor", "border-color"], ["opacity", "opacity"],
-  ["translate", "translate"], ["rotate", "rotate"], ["scale", "scale"], ["transform", "transform"], ["skew", "transform"], ["textDecorationLine", "text-decoration-color"]];
-/** @internal The emitted transition-property list is derived from properties used by state rules. */
-export function stateTransitionProperties(style: NodeStyle | undefined): string[] {
-  const used = new Set(Object.values(style?.states ?? {}).flatMap((values) => Object.keys(values)));
-  return [...new Set(transitionNames.filter(([property]) => used.has(property)).map(([, css]) => css))];
+  ["translate", "translate"], ["rotate", "rotate"], ["scale", "scale"], ["transform", "transform"], ["skew", "transform"], ["visibility", "visibility"], ["textDecorationLine", "text-decoration-color"]];
+function transitionPropertyName(property: string): string | undefined {
+  if (property === "backgroundImage" || property.startsWith("animation") || motion.has(property)) return undefined;
+  if (property === "skew") return "transform";
+  if (property === "textDecorationLine") return "text-decoration-color";
+  if (property === "backgroundFilter") return "filter";
+  if (property === "clipShape") return "clip-path";
+  if (property === "fontSmoothing") return "-webkit-font-smoothing";
+  return cssPropertyNames[property as keyof typeof cssPropertyNames] ?? property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+}
+/** @internal The emitted transition-property list follows state and conditional rules. */
+export function stateTransitionProperties(style: NodeStyle | undefined, pseudo?: "before" | "after"): string[] {
+  const stateRules = pseudo ? style?.pseudo?.[pseudo]?.states : style?.states;
+  const used = new Set([
+    ...Object.values(stateRules ?? {}).flatMap((values) => Object.keys(values)),
+    ...(style?.when ?? []).filter((entry) => entry.pseudo === pseudo).flatMap((entry) => Object.keys(entry.declarations))
+  ]);
+  const known = new Set(transitionNames.filter(([property]) => used.has(property)).map(([, css]) => css));
+  const extra = [...new Set([...used].map(transitionPropertyName).filter((name): name is string => !!name && !known.has(name)))].sort();
+  return [...known, ...extra];
 }
 // 動き始めの姿だけを持つ。終わりは要素の通常の見た目なので、動かない環境では内容がそのまま見える。
 const keyframes: Record<AppearEffect, string> = { fade: "opacity:0", "fade-up": "opacity:0;translate:0 24px", "fade-down": "opacity:0;translate:0 -24px",
@@ -510,7 +527,7 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
           if (values && Object.keys(values).length) rules.push(stateRule(selector, state, options.inlineStyleValues
             ? canvasVariableDeclarations(values, assets, node.id, `pseudo-${pseudo}-state-${state}`) : declarations(values, assets), `::${pseudo}`));
         }
-        const used = new Set(Object.values(layer.states ?? {}).flatMap((values) => Object.keys(values))), properties = [...new Set(transitionNames.filter(([property]) => used.has(property)).map(([, name]) => name))].join(",");
+        const properties = stateTransitionProperties(node.style, pseudo).join(",");
         const timing = (values: StyleDeclarations | undefined, tier: CanvasValueTier) => motionProperties.filter((property) => values?.[property] !== undefined).map((property) => options.inlineStyleValues
           ? `${property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}:var(${canvasValueName(node.id, tier, property)});`
           : declarationCss(property, values![property]!)).join("");
@@ -624,6 +641,10 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
     const selector = `${target}${entry.pseudo ? `::${entry.pseudo}` : ""}`;
     const body = options.inlineStyleValues ? canvasVariableDeclarations(entry.declarations, assets, nodeId, `when-${index}`) : declarations(entry.declarations, assets);
     if (body) rules.push(entry.state === "hover" ? `@media (hover:hover){${selector}{${body}}}` : `${selector}{${body}}`);
+    const whenTiming = motionProperties.filter((property) => entry.declarations[property] !== undefined).map((property) => options.inlineStyleValues
+      ? `${property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}:var(${canvasValueName(nodeId, `when-${index}`, property)});`
+      : declarationCss(property, entry.declarations[property]!)).join("");
+    if (whenTiming) rules.push(`${reduced}${entry.state === "hover" ? " and (hover:hover)" : ""}{${selector}{${whenTiming}}}`);
     animationRule(selector, entry.declarations, entry.state === "hover" ? "(prefers-reduced-motion:no-preference) and (hover:hover)" : undefined,
       hasTimeline(entry.declarations) || hasTimeline(style.base));
   }
