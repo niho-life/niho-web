@@ -26,10 +26,10 @@ test("transform, transition and carousel properties support standard CSS values"
     { transitionTimingFunction: "steps(0)" }, { scrollSnapAlign: "left" }, { rotate: { token: "space" } }]) {
     assert.throws(() => assertPersistableStyles(parsePageDocument(withBase(declarations))), DocumentValidationError);
   }
-  for (const easing of ["cubic-bezier(.2, .8, .4, 1)", "steps(4, end)"]) {
+  for (const easing of ["cubic-bezier(.2, .8, .4, 1)", "cubic-bezier(+.2, 0, 1, 1)", "steps(+4, end)", "linear(0, 1)", "linear(0 0%, .5 60%, 1 100%)", "inherit", "revert-layer"]) {
     assert.doesNotThrow(() => assertPersistableStyles(parsePageDocument(withBase({ transitionTimingFunction: easing, animationTimingFunction: easing }))));
   }
-  for (const easing of ["cubic-bezier(2, 0, 1, 1)", "steps(1, jump-none)", "steps(0)"]) {
+  for (const easing of ["cubic-bezier(2, 0, 1, 1)", "steps(1, jump-none)", "steps(0)", "inherit, ease"]) {
     assert.throws(() => assertPersistableStyles(parsePageDocument(withBase({ transitionTimingFunction: easing }))), DocumentValidationError);
   }
   assert.ok(generatePageCss(withBase({ fontSmoothing: "antialiased" })).includes("-webkit-font-smoothing:antialiased;"));

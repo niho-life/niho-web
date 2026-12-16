@@ -93,15 +93,34 @@ const backgroundFilter = (value: string) => {
   });
 };
 export const easings: readonly MotionEasing[] = ["ease", "ease-in", "ease-out", "ease-in-out", "linear"];
+const cssWideKeywords = new Set(["inherit", "initial", "revert", "revert-layer", "unset"]);
+const cssNumber = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?`;
+function validLinearTimingFunction(value: string): boolean {
+  const match = /^linear\((.*)\)$/iu.exec(value);
+  if (!match) return false;
+  const stops = splitOutside(match[1]!, "comma");
+  if (stops.length < 2 || stops.length > 128) return false;
+  return stops.every((stop) => {
+    const parts = stop.trim().split(/\s+/u);
+    return parts.length >= 1 && parts.length <= 2 && new RegExp(`^${cssNumber}$`, "iu").test(parts[0]!)
+      && (parts[1] === undefined || new RegExp(`^${cssNumber}%$`, "iu").test(parts[1]!));
+  });
+}
 function validTimingFunction(value: string): boolean {
   const values = splitOutside(value, "comma");
-  return values.length > 0 && values.length <= 8 && values.every((entry) => {
-    if (easings.includes(entry as MotionEasing) || entry === "step-start" || entry === "step-end" || /^var\(--[a-z][A-Za-z0-9-]*\)$/u.test(entry)) return true;
-    const cubic = /^cubic-bezier\(\s*(-?(?:\d+(?:\.\d+)?|\.\d+))\s*,\s*(-?(?:\d+(?:\.\d+)?|\.\d+))\s*,\s*(-?(?:\d+(?:\.\d+)?|\.\d+))\s*,\s*(-?(?:\d+(?:\.\d+)?|\.\d+))\s*\)$/u.exec(entry);
+  if (!values.length || values.length > 64) return false;
+  if (values.length === 1 && cssWideKeywords.has(values[0]!.toLowerCase())) return true;
+  return values.every((entry) => {
+    const normalized = entry.toLowerCase();
+    if (cssWideKeywords.has(normalized)) return false;
+    if (easings.includes(normalized as MotionEasing) || normalized === "step-start" || normalized === "step-end" || /^var\(--[a-z][a-z0-9-]*\)$/u.test(normalized)) return true;
+    if (validLinearTimingFunction(normalized)) return true;
+    const cubic = new RegExp(`^cubic-bezier\\(\\s*(${cssNumber})\\s*,\\s*(${cssNumber})\\s*,\\s*(${cssNumber})\\s*,\\s*(${cssNumber})\\s*\\)$`, "iu").exec(normalized);
     if (cubic) return Number(cubic[1]) >= 0 && Number(cubic[1]) <= 1 && Number(cubic[3]) >= 0 && Number(cubic[3]) <= 1
-      && Number(cubic[2]) >= -100 && Number(cubic[2]) <= 100 && Number(cubic[4]) >= -100 && Number(cubic[4]) <= 100;
-    const steps = /^steps\(\s*(\d+)\s*(?:,\s*(jump-start|jump-end|jump-none|jump-both|start|end)\s*)?\)$/u.exec(entry);
-    return !!steps && Number(steps[1]) > 0 && Number(steps[1]) <= 1000 && !(steps[2] === "jump-none" && Number(steps[1]) < 2);
+      && [cubic[2], cubic[4]].every((part) => Number.isFinite(Number(part)));
+    const steps = /^steps\(\s*(\+?\d+)\s*(?:,\s*(jump-start|jump-end|jump-none|jump-both|start|end)\s*)?\)$/u.exec(normalized);
+    const count = steps ? Number(steps[1]) : 0;
+    return !!steps && Number.isSafeInteger(count) && count > 0 && !(steps[2] === "jump-none" && count < 2);
   });
 }
 export const origins = ["left top", "center top", "right top", "left center", "center", "right center", "left bottom", "center bottom", "right bottom"] as const;
