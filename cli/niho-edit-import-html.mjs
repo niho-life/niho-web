@@ -874,12 +874,227 @@ function buildNodes(body, report, normalizeEmbedSource) {
   return { root, domToPage, inlineRules, assetUses };
 }
 
+const GOOGLE_FONTS_ORIGIN = "https://fonts.gstatic.com";
+const GOOGLE_FONTS_CSS_LIMIT = 512 * 1024;
+const GOOGLE_FONTS_MAX_LINKS = 8;
+function parsedUrl(value) { try { return new URL(value); } catch { return null; } }
+function isGoogleFontsHost(value) { return parsedUrl(value)?.hostname === "fonts.googleapis.com"; }
+function googleFontsCss2Url(value) {
+  if (typeof value !== "string" || value.length > 4096) return null;
+  const url = parsedUrl(value);
+  if (!url || url.protocol !== "https:" || url.hostname !== "fonts.googleapis.com" || url.port || url.username || url.password
+    || url.pathname !== "/css2" || url.hash || !url.searchParams.has("family")) return null;
+  return url;
+}
+function googleFontFamiliesFromUrls(urls) {
+  return new Set(urls.flatMap((value) => {
+    const url = googleFontsCss2Url(value);
+    return url ? url.searchParams.getAll("family").map((family) => family.split(":", 1)[0].replace(/\s+/gu, " ").trim().toLowerCase()) : [];
+  }));
+}
+function splitCssList(value) {
+  const result = [];
+  let start = 0, depth = 0, quote = "", escaped = false;
+  for (let index = 0; index < value.length; index++) {
+    const character = value[index];
+    if (escaped) { escaped = false; continue; }
+    if (character === "\\") { escaped = true; continue; }
+    if (quote) { if (character === quote) quote = ""; continue; }
+    if (character === "'" || character === '"') { quote = character; continue; }
+    if (character === "(") depth++;
+    else if (character === ")") { if (--depth < 0) return []; }
+    else if (character === "," && depth === 0) { result.push(value.slice(start, index).trim()); start = index + 1; }
+  }
+  if (quote || depth !== 0 || escaped) return [];
+  result.push(value.slice(start).trim());
+  return result.filter(Boolean);
+}
+function unquoteCssFamily(value) {
+  const trimmed = value.trim();
+  if (trimmed.length >= 2 && (trimmed[0] === "'" || trimmed[0] === '"') && trimmed.at(-1) === trimmed[0])
+    return trimmed.slice(1, -1).replace(/\\([\\'"(),])/gu, "$1");
+  return trimmed;
+}
+function resolveTokenValue(value, tokens, depth = 0) {
+  if (depth > 8 || !isRecord(value) || typeof value.token !== "string") return value;
+  const token = tokens[value.token];
+  return token ? resolveTokenValue(token.value, tokens, depth + 1) : value;
+}
+function cssWide(value) { return ["inherit", "initial", "revert", "revert-layer", "unset"].includes(value.toLowerCase()); }
+function fontFamilies(value, inherited, tokens) {
+  if (value === undefined) return inherited;
+  const resolved = resolveTokenValue(value, tokens), text = typeof resolved === "string" ? resolved : typeof resolved === "number" ? String(resolved) : "";
+  if (["inherit", "unset", "revert"].includes(text.trim().toLowerCase())) return inherited;
+  if (cssWide(text.trim())) return [];
+  return splitCssList(text).map(unquoteCssFamily).filter(Boolean);
+}
+function fontWeight(value, inherited, tokens) {
+  if (value === undefined) return inherited;
+  const resolved = resolveTokenValue(value, tokens), text = String(resolved ?? "").trim().toLowerCase();
+  if (["inherit", "unset", "revert"].includes(text)) return inherited;
+  if (cssWide(text)) return 400;
+  if (text === "normal") return 400;
+  if (text === "bold") return 700;
+  if (text === "bolder" || text === "lighter") return null;
+  const number = Number(text);
+  return Number.isFinite(number) && number >= 1 && number <= 1000 ? number : null;
+}
+function fontStyle(value, inherited, tokens) {
+  if (value === undefined) return inherited;
+  const resolved = resolveTokenValue(value, tokens), text = String(resolved ?? "").trim().toLowerCase();
+  if (["inherit", "unset", "revert"].includes(text)) return inherited;
+  if (cssWide(text)) return "normal";
+  if (text === "normal") return "normal";
+  if (text === "italic" || text.startsWith("oblique")) return "italic";
+  return null;
+}
+function collectPageFontUses(root, tokens) {
+  const uses = new Map();
+  const add = ({ families, weight, style }) => {
+    for (const family of families) {
+      const name = family.replace(/\s+/gu, " ").toLowerCase();
+      if (!name) continue;
+      const entries = uses.get(name) ?? [];
+      if (!entries.some((entry) => entry.weight === weight && entry.style === style)) entries.push({ weight, style });
+      uses.set(name, entries);
+    }
+  };
+  const declarations = (value, inherited) => {
+    const next = { families: fontFamilies(value?.fontFamily, inherited.families, tokens),
+      weight: fontWeight(value?.fontWeight, inherited.weight, tokens), style: fontStyle(value?.fontStyle, inherited.style, tokens) };
+    add(next);
+    return next;
+  };
+  const branches = (style, inherited) => {
+    const base = declarations(style?.base, inherited);
+    for (const entry of style?.responsive ?? []) declarations(entry?.declarations, base);
+    for (const entry of Object.values(style?.states ?? {})) declarations(entry, base);
+    for (const entry of style?.when ?? []) declarations(entry?.declarations, base);
+    for (const pseudo of Object.values(style?.pseudo ?? {})) branches(pseudo, base);
+    return base;
+  };
+  const visit = (node, inherited) => {
+    if (!isRecord(node) || node.type === "text") return;
+    const base = branches(node.style ?? {}, inherited);
+    for (const child of node.children ?? []) visit(child, base);
+  };
+  visit(root, { families: [], weight: 400, style: "normal" });
+  return uses;
+}
+function normalizeFontFaceWeight(value) {
+  if (value === undefined) return 400;
+  const text = value.trim().toLowerCase();
+  if (text === "normal") return 400;
+  if (text === "bold") return 700;
+  const match = /^(\d{1,4})(?:\s+(\d{1,4}))?$/u.exec(text);
+  if (!match) return null;
+  const start = Number(match[1]), end = Number(match[2] ?? match[1]);
+  if (start < 1 || end > 1000 || start > end) return null;
+  return match[2] ? `${start} ${end}` : start;
+}
+function fontFaceWeightRange(value) {
+  if (typeof value === "number") return [value, value];
+  const parts = String(value ?? "400").split(/\s+/u).map(Number);
+  return parts.length > 0 && parts.length <= 2 && parts.every(Number.isFinite) ? [parts[0], parts[1] ?? parts[0]] : null;
+}
+function googleFontUrl(value) {
+  const url = parsedUrl(value);
+  return url && url.protocol === "https:" && url.hostname === "fonts.gstatic.com" && !url.port && !url.username && !url.password
+    && !url.hash && url.pathname.toLowerCase().endsWith(".woff2") ? url.href : null;
+}
+function googleFontFaces(css, cssTree) {
+  const ast = cssTree.parse(css, { positions: true }), faces = [];
+  cssTree.walk(ast, { visit: "Atrule", enter(node) {
+    if (node.name.toLowerCase() !== "font-face" || !node.block) return;
+    const descriptors = {};
+    node.block.children?.forEach((entry) => { if (entry.type === "Declaration") descriptors[entry.property.toLowerCase()] = cssTree.generate(entry.value).trim(); });
+    const family = unquoteCssFamily(descriptors["font-family"] ?? "");
+    const weight = normalizeFontFaceWeight(descriptors["font-weight"]);
+    const style = descriptors["font-style"] ?? "normal", display = descriptors["font-display"];
+    const ranges = [];
+    try { cssTree.walk(cssTree.parse(descriptors.src ?? "", { context: "value" }), { visit: "Url", enter(url) { const safe = googleFontUrl(url.value); if (safe) ranges.push(safe); } }); } catch { /* 壊れた src は登録しない */ }
+    const source = ranges[0];
+    if (!/^[A-Za-z][A-Za-z0-9 -]{0,79}$/u.test(family) || weight === null || !["normal", "italic"].includes(style)
+      || display !== undefined && !["auto", "block", "swap", "fallback", "optional"].includes(display) || !source) return;
+    faces.push({ family, sources: [{ url: source, format: "woff2" }], style, ...(weight === undefined ? {} : { weight }),
+      ...(display === undefined ? {} : { display }), ...(descriptors["unicode-range"] === undefined ? {} : { unicodeRange: descriptors["unicode-range"] }) });
+  } });
+  return faces;
+}
+async function readGoogleFontCss(url, deps) {
+  const fetcher = deps.fetch ?? globalThis.fetch;
+  if (typeof fetcher !== "function") throw new Error("fetch unavailable");
+  const response = await fetcher(url, { method: "GET", credentials: "omit", cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(15_000),
+    headers: { Accept: "text/css", "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36" } });
+  if (!response || response.status !== 200 || !response.ok) throw new Error("font stylesheet response rejected");
+  const contentType = response.headers?.get?.("content-type");
+  if (contentType && !/^text\/css(?:\s*;|$)/iu.test(contentType)) throw new Error("font stylesheet content type rejected");
+  const length = Number(response.headers?.get?.("content-length"));
+  if (Number.isFinite(length) && length > GOOGLE_FONTS_CSS_LIMIT) throw new Error("font stylesheet too large");
+  const chunks = [];
+  if (response.body?.getReader) {
+    const reader = response.body.getReader(); let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read(); if (done) break;
+      size += value.byteLength; if (size > GOOGLE_FONTS_CSS_LIMIT) { await reader.cancel(); throw new Error("font stylesheet too large"); }
+      chunks.push(value);
+    }
+  } else if (response.arrayBuffer) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.byteLength > GOOGLE_FONTS_CSS_LIMIT) throw new Error("font stylesheet too large");
+    chunks.push(bytes);
+  } else throw new Error("font stylesheet body missing");
+  const size = chunks.reduce((total, chunk) => total + chunk.byteLength, 0), bytes = new Uint8Array(size);
+  let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+}
+async function collectGoogleFontFaces(urls, pageRoot, tokens, cssTree, deps, report) {
+  if (!urls.length) return [];
+  const linkedFamilies = googleFontFamiliesFromUrls(urls), pageUses = collectPageFontUses(pageRoot, tokens);
+  const uses = new Map([...pageUses].filter(([family]) => linkedFamilies.has(family)));
+  if (!uses.size) return [];
+  const unique = [...new Set(urls)];
+  if (unique.length > GOOGLE_FONTS_MAX_LINKS) report.warnings.push(reportItem("google_font_link_limit", "Google Fonts の CSS2 リンクが多いため、先頭8件だけ確認しました"));
+  const result = [], seen = new Set();
+  for (const href of unique.slice(0, GOOGLE_FONTS_MAX_LINKS)) {
+    const url = googleFontsCss2Url(href);
+    if (!url) { report.warnings.push(reportItem("google_font_requires_registration", "安全な Google Fonts CSS2 URL として確認できませんでした", { href })); continue; }
+    try {
+      const faces = googleFontFaces(await readGoogleFontCss(url.href, deps), cssTree);
+      for (const face of faces) {
+        const name = face.family.replace(/\s+/gu, " ").toLowerCase(), requested = uses.get(name);
+        if (!requested) continue;
+        const [minWeight, maxWeight] = fontFaceWeightRange(face.weight);
+        if (!requested.some((entry) => (entry.weight === null || entry.weight >= minWeight && entry.weight <= maxWeight)
+          && (entry.style === null || entry.style === face.style))) continue;
+        const key = JSON.stringify(face);
+        if (!seen.has(key)) { seen.add(key); result.push(face); }
+      }
+      if (!faces.length) report.warnings.push(reportItem("google_font_requires_registration", "CSS2 の書体面を読み取れませんでした", { href }));
+    } catch { report.warnings.push(reportItem("google_font_requires_registration", "Google Fonts を自動登録できませんでした", { href })); }
+  }
+  for (const [family, requested] of uses) for (const use of requested) {
+    const found = result.some((face) => face.family.replace(/\s+/gu, " ").toLowerCase() === family
+      && (use.weight === null || (() => { const [min, max] = fontFaceWeightRange(face.weight); return use.weight >= min && use.weight <= max; })())
+      && (use.style === null || face.style === use.style));
+    if (!found) report.warnings.push(reportItem("google_font_requires_registration", "ページで使う書体面が CSS2 に見つかりませんでした", { family, weight: use.weight, style: use.style }));
+  }
+  return result;
+}
+
 async function collectSources(inputRoot, document, cssTree, propertyMap, report, existingTokens = {}) {
-  const rules = [], keyframes = {}, rawCss = [], variableNames = new Map(), tokens = {}, tokenNames = new Set(Object.keys(existingTokens));
+  const rules = [], keyframes = {}, rawCss = [], fontStylesheets = [], variableNames = new Map(), tokens = {}, tokenNames = new Set(Object.keys(existingTokens));
   for (const link of elements(document).filter((node) => node.tagName === "style" || node.tagName === "link" && /(?:^|\s)stylesheet(?:\s|$)/iu.test(attr(node, "rel") ?? ""))) {
     if (link.tagName === "style") { rawCss.push({ source: "<style>", css: textContent(link) }); continue; }
     const href = attr(link, "href") ?? "", path = localReference(href);
-    if (!path) { report.warnings.push(reportItem("remote_stylesheet", "外部 stylesheet は取り込まず報告だけにしました", { href })); continue; }
+    if (!path) {
+      if (isGoogleFontsHost(href)) {
+        if (googleFontsCss2Url(href)) fontStylesheets.push(href);
+        else report.warnings.push(reportItem("google_font_requires_registration", "Google Fonts の CSS2 リンクだけを自動登録できます", { href }));
+        continue;
+      }
+      report.warnings.push(reportItem("remote_stylesheet", "外部 stylesheet は取り込まず報告だけにしました", { href })); continue;
+    }
     rawCss.push({ source: path, css: await readUtf8(inputRoot, path) });
   }
   const asts = [];
@@ -904,7 +1119,7 @@ async function collectSources(inputRoot, document, cssTree, propertyMap, report,
   });
   for (const token of Object.values(tokens)) if (typeof token.value === "string") token.value = replaceVariables(token.value, variableNames);
   for (const entry of asts) walkCss(entry.ast, cssTree, propertyMap, tokens, report, entry.source, rules, keyframes, variableNames);
-  return { rules, keyframes, tokens, variableNames };
+  return { rules, keyframes, tokens, variableNames, fontStylesheets };
 }
 async function collectScripts(inputRoot, document, pageId, report) {
   const chunks = [];
@@ -942,7 +1157,6 @@ function pageMetadata(document, pageId, report) {
   for (const node of head ? elements(head).filter((entry) => entry.tagName === "link") : []) {
     const rel = (attr(node, "rel") ?? "").toLowerCase(), href = attr(node, "href") ?? "";
     if (/icon/u.test(rel)) report.warnings.push(reportItem("favicon_requires_review", "favicon は取込後に確認して登録してください", { href }));
-    if (/fonts\.googleapis\.com|fonts\.gstatic\.com/iu.test(href)) report.warnings.push(reportItem("google_font_requires_registration", "Google Fonts は site styles の fonts サブセット手順で登録してください", { href }));
   }
   const value = textContent(title ?? {}).trim() || pageId;
   return { title: value.slice(0, 300), ...(Object.keys(meta).length ? { meta } : {}) };
@@ -987,6 +1201,7 @@ function mergeDefinitions(styles, additions, script) {
     }
     if (!Object.keys(next[field]).length) delete next[field];
   }
+  if (additions.fonts?.length) next.fonts = [...(next.fonts ?? []), ...additions.fonts];
   if (script) {
     next.scripts ??= [];
     const named = next.scripts.find((entry) => entry?.name === script.name);
@@ -999,6 +1214,49 @@ function mergeDefinitions(styles, additions, script) {
     } else next.scripts.push({ name: script.name, sha256: script.sha256, bytes: script.bytes, pages: [additions.pageId] });
   }
   return next;
+}
+
+function fontFaceIdentity(face) {
+  const [min, max] = fontFaceWeightRange(face.weight);
+  return `${face.family.replace(/\s+/gu, " ").toLowerCase()}\u0000${face.style ?? "normal"}\u0000${min}-${max}\u0000${(face.unicodeRange ?? "").toLowerCase()}`;
+}
+function sameFontSource(left, right) {
+  return Array.isArray(left?.sources) && left.sources.length === right.sources.length
+    && right.sources.every((source, index) => left.sources[index]?.url === source.url && left.sources[index]?.format === source.format);
+}
+async function prepareGoogleFontImport(outRoot, styles, candidates, report) {
+  if (!candidates.length) return { fonts: [], publicJson: null, publicChanged: false };
+  let publicJson;
+  try { publicJson = JSON.parse(await readFile(await assertPlainPath(outRoot, "site/public.json"), "utf8")); }
+  catch { report.warnings.push(reportItem("google_font_requires_registration", "site/public.json を読み取れず、書体の配信元を登録できませんでした")); return { fonts: [], publicJson: null, publicChanged: false }; }
+  if (!isRecord(publicJson) || !isRecord(publicJson.origins) || !Array.isArray(publicJson.origins.resourceOrigins)
+    || !publicJson.origins.resourceOrigins.every((value) => typeof value === "string")) {
+    report.warnings.push(reportItem("google_font_requires_registration", "site/public.json の配信元設定が読めず、書体を登録できませんでした"));
+    return { fonts: [], publicJson: null, publicChanged: false };
+  }
+  const { parseSiteFontFace, SITE_FONT_LIMITS } = await import("../dist/site-fonts.js");
+  const existing = styles.fonts ?? [], additions = [], retained = [], identities = new Map(existing.map((face) => [fontFaceIdentity(face), face]));
+  let skipped = 0;
+  for (const [index, candidate] of candidates.entries()) {
+    let face;
+    try { face = parseSiteFontFace(candidate, `import-html.googleFonts[${index}]`); }
+    catch { skipped++; continue; }
+    const key = fontFaceIdentity(face), old = identities.get(key);
+    if (old) {
+      if (sameFontSource(old, face)) retained.push(old);
+      else skipped++;
+      continue;
+    }
+    if (existing.length + additions.length >= SITE_FONT_LIMITS.faces) { skipped++; continue; }
+    identities.set(key, face); additions.push(face); retained.push(face);
+  }
+  if (skipped) report.warnings.push(reportItem("google_font_face_limit_or_conflict", "上限または既存の書体面と重なる指定を一部登録しませんでした", { skipped }));
+  const usesGoogleFonts = retained.some((face) => face.sources?.some((source) => source.url.startsWith(`${GOOGLE_FONTS_ORIGIN}/`)));
+  if (!usesGoogleFonts) return { fonts: [], publicJson: null, publicChanged: false };
+  if (additions.length) report.rewrites.push(reportItem("google_fonts_registered", "ページで使う Google Fonts の書体面を自動登録しました", { faces: additions.length }));
+  const hasOrigin = publicJson.origins.resourceOrigins.includes(GOOGLE_FONTS_ORIGIN);
+  if (!hasOrigin) publicJson.origins.resourceOrigins = [...publicJson.origins.resourceOrigins, GOOGLE_FONTS_ORIGIN];
+  return { fonts: additions, publicJson, publicChanged: !hasOrigin };
 }
 
 async function runImportSingle(inputDirectory, outDirectory, options, deps) {
@@ -1116,7 +1374,9 @@ async function runImportSingle(inputDirectory, outDirectory, options, deps) {
 
   const page = { schemaVersion: 1, siteId: deps.siteId, pageId, locale, revision: 1, ...metadata,
     meta: { ...metadata.meta, withoutSiteFrame: true }, tokens: {}, body: [built.root] };
-  const styles = mergeDefinitions(workspace.styles, { tokens: sources.tokens, keyframes: sources.keyframes, pageId }, scripts);
+  const fontCandidates = await collectGoogleFontFaces(sources.fontStylesheets, built.root, { ...workspace.styles.tokens, ...sources.tokens }, cssTree, deps, report);
+  const fontImport = await prepareGoogleFontImport(outRoot, workspace.styles, fontCandidates, report);
+  const styles = mergeDefinitions(workspace.styles, { tokens: sources.tokens, keyframes: sources.keyframes, pageId, fonts: fontImport.fonts }, scripts);
   const scriptPath = scripts && !scripts.reused ? `site/scripts/${scripts.name}.js` : null;
   if (scriptPath && await lstat(await assertPlainPath(outRoot, scriptPath)).then(() => true, () => false)) throw new ImportFailure("import_script_exists", scriptPath);
 
@@ -1142,14 +1402,15 @@ async function runImportSingle(inputDirectory, outDirectory, options, deps) {
   context.pages = home ? context.pages : [...(Array.isArray(context.pages) ? context.pages : []), { pageId, locale, path }];
   context.pendingImportedPages = [...(context.pendingImportedPages ?? []), { pageId, locale }];
   context.publicPaths = [...new Set([...(Array.isArray(context.publicPaths) ? context.publicPaths : []), path])].sort();
-  report.output = { page: pagePath, styles: "site/styles.json", ...(scriptPath ? { script: scriptPath } : {}) };
+  report.output = { page: pagePath, styles: "site/styles.json", ...(fontImport.publicChanged ? { public: "site/public.json" } : {}), ...(scriptPath ? { script: scriptPath } : {}) };
+  if (fontImport.publicChanged) await writeAtomic(outRoot, "site/public.json", canonical(fontImport.publicJson));
   await writeAtomic(outRoot, pagePath, canonical(checkedPage));
   await writeAtomic(outRoot, "site/styles.json", canonical(styles));
   if (scriptPath) await writeAtomic(outRoot, scriptPath, scripts.source);
   await writeAtomic(outRoot, ".niho/context.json", canonical(context));
   await writeAtomic(outRoot, reportPath, canonical(report));
   deps.emit({ status: "imported", page: pagePath, path, report: reportPath, warnings: report.warnings.length, dropped: report.dropped.length, assets: report.assets.length,
-    files: [pagePath, "site/styles.json", ...(scriptPath ? [scriptPath] : []), reportPath] }, null, 0, "sync.import-html");
+    files: [pagePath, "site/styles.json", ...(fontImport.publicChanged ? ["site/public.json"] : []), ...(scriptPath ? [scriptPath] : []), reportPath] }, null, 0, "sync.import-html");
 }
 
 /** 複数ページは一時ディレクトリで変換を完了してから pull 済みの場所へ置く。 */
@@ -1164,10 +1425,10 @@ export async function runImportHtml(inputDirectory, outDirectory, options, deps)
   const freshHome = await initialHome(outRoot, workspace);
   const stage = await mkdtemp(join(tmpdir(), "niho-import-html-"));
   try {
-    for (const path of [".niho/state.json", ".niho/context.json", "site/styles.json"]) {
+    for (const path of [".niho/state.json", ".niho/context.json", "site/styles.json", "site/public.json"]) {
       const source = await assertPlainPath(outRoot, path);
       const value = await readFile(source, "utf8").catch((error) => {
-        if (path === ".niho/context.json" && error?.code === "ENOENT") return null;
+        if ([".niho/context.json", "site/public.json"].includes(path) && error?.code === "ENOENT") return null;
         throw error;
       });
       if (value !== null) await writeAtomic(stage, path, value);
@@ -1202,14 +1463,15 @@ export async function runImportHtml(inputDirectory, outDirectory, options, deps)
         context.pendingBreakpointSettings = parseBreakpointSettings(settings);
       }
     }
-    const report = { formatVersion: 1, pages: reports, output: { files: outputs, styles: "site/styles.json" } };
-    for (const path of [...outputs, "site/styles.json"])
+    const publicChanged = reports.some((entry) => entry.output.public === "site/public.json");
+    const report = { formatVersion: 1, pages: reports, output: { files: outputs, styles: "site/styles.json", ...(publicChanged ? { public: "site/public.json" } : {}) } };
+    for (const path of [...outputs, "site/styles.json", ...(publicChanged ? ["site/public.json"] : [])])
       await writeAtomic(outRoot, path, await readFile(join(stage, ...path.split("/"))));
     await writeAtomic(outRoot, ".niho/context.json", canonical(context));
     await writeAtomic(outRoot, "import-report.json", canonical(report));
     deps.emit({ status: "imported", pages: reports.map((entry) => entry.page), report: "import-report.json",
       warnings: reports.reduce((count, entry) => count + entry.warnings.length, 0),
-      dropped: reports.reduce((count, entry) => count + entry.dropped.length, 0), files: [...outputs, "site/styles.json", "import-report.json"] }, null, 0, "sync.import-html");
+      dropped: reports.reduce((count, entry) => count + entry.dropped.length, 0), files: [...outputs, "site/styles.json", ...(publicChanged ? ["site/public.json"] : []), "import-report.json"] }, null, 0, "sync.import-html");
   } finally { await rm(stage, { recursive: true, force: true }); }
 }
 
