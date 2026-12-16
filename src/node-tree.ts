@@ -85,10 +85,12 @@ export function remapWhenTargets(nodes: readonly PageNode[], target: (id: string
     if (node.type === "text") continue;
     const style = node.style, when = style?.when;
     if (style && when) {
-      const next = when.flatMap((entry) => {
+      const next: typeof when = [];
+      for (const entry of when) {
+        if (!("node" in entry)) { next.push(entry); continue; }
         const id = target(entry.node);
-        return id === undefined ? [] : [id === entry.node ? entry : { ...entry, node: id }];
-      });
+        if (id !== undefined) next.push(id === entry.node ? entry : { ...entry, node: id });
+      }
       if (next.length !== when.length || next.some((entry, index) => entry !== when[index])) {
         if (next.length) style.when = next; else delete style.when;
         if (!Object.keys(style).length) delete node.style;

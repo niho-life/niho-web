@@ -15,7 +15,7 @@ const VOID_TAGS = new Set("img source br hr input col path circle ellipse line p
 const PHRASING_PARENTS = new Set("p span h1 h2 h3 h4 h5 h6 a strong em b i small time summary label button option legend".split(" "));
 const DYNAMIC_STATES = Object.freeze({ hover: "hover", focus: "focus", "focus-visible": "focus", "focus-within": "focusWithin", active: "active", checked: "checked", disabled: "disabled" });
 const STRUCTURAL_PSEUDOS = new Set(["not", "is", "where", "first-child", "last-child", "nth-child", "only-child", "empty"]);
-const UNSUPPORTED_PSEUDO_ELEMENTS = new Set(["marker", "placeholder", "selection", "backdrop", "first-letter", "first-line"]);
+const UNSUPPORTED_PSEUDO_ELEMENTS = new Set(["marker", "placeholder", "backdrop", "first-letter", "first-line"]);
 const CSS_PROPERTY_ALIASES = Object.freeze({ "-webkit-appearance": "appearance", "-webkit-backdrop-filter": "backdrop-filter", "-webkit-text-size-adjust": "text-size-adjust" });
 const ATTR_NAMES = new Set("id title lang dir role hidden tabIndex aria-label aria-labelledby aria-describedby aria-hidden aria-current aria-pressed href target rel hrefLang src srcSet alt width height loading decoding type media poster controls loop muted preload playsInline start reversed value dateTime open name autocomplete htmlFor placeholder required checked disabled accept rows scope colSpan rowSpan headers viewBox preserveAspectRatio focusable d cx cy r rx ry x x1 y1 x2 y2 points fill stroke strokeWidth strokeLinecap strokeLinejoin strokeMiterlimit strokeDasharray strokeDashoffset strokeOpacity fillRule fillOpacity opacity".split(" "));
 const BOOLEAN_ATTRS = new Set("hidden controls loop muted playsInline reversed open required checked disabled".split(" "));
@@ -148,7 +148,8 @@ async function assetSource(root, source, hint, from = "") {
 function parseMedia(text, report) {
   const normalized = text.trim().toLowerCase();
   if (!normalized || normalized === "all" || normalized === "screen") return { min: 0, max: Infinity };
-  if (/\bprint\b/u.test(normalized)) { report.dropped.push(reportItem("unsupported_media", "print の規則を落としました", { media: text })); return null; }
+  if (normalized === "print") return { min: 0, max: Infinity, print: true };
+  if (/\bprint\b/u.test(normalized)) { report.dropped.push(reportItem("unsupported_media", "複合した print 条件は表現できないため落としました", { media: text })); return null; }
   const min = /min-width\s*:\s*(\d+)px/u.exec(normalized), max = /max-width\s*:\s*(\d+)px/u.exec(normalized);
   const reduced = /prefers-reduced-motion\s*:\s*reduce/u.test(normalized), hover = /hover\s*:\s*hover/u.test(normalized);
   const residue = normalized.replace(/\bscreen\b|\ball\b|\band\b|\(|\)|\s+/gu, "").replace(/(?:min|max)-width:\d+px|prefers-reduced-motion:reduce|hover:hover/gu, "");
@@ -221,7 +222,7 @@ function walkCss(ast, cssTree, propertyMap, tokens, report, source, rules, keyfr
       const condition = parseMedia(prelude, report);
       if (condition && node.block) {
         const combined = { min: Math.max(media.min, condition.min), max: Math.min(media.max, condition.max),
-          reduced: media.reduced || condition.reduced, hover: media.hover || condition.hover };
+          reduced: media.reduced || condition.reduced, hover: media.hover || condition.hover, print: media.print || condition.print };
         if (combined.min <= combined.max) walkCss(node.block, cssTree, propertyMap, tokens, report, source, rules, keyframes, variableNames, combined);
       }
     } else if (name === "supports") {
@@ -419,7 +420,7 @@ function convertDeclarations(input, propertyMap, tokens, report, source, options
       } else report.dropped.push(reportItem("unsupported_property", "clip の矩形を安全に読み替えられないため落としました", { source }));
       continue;
     }
-    const property = propertyMap.get(cssName);
+    const property = options.selection && cssName === "background" ? "backgroundColor" : propertyMap.get(cssName);
     if (!property) { report.dropped.push(reportItem("unsupported_property", `未対応の CSS property ${cssName} を落としました`, { source })); continue; }
     if (value.startsWith("__niho_asset__:")) {
       const asset = options.assetReferences?.get(value.slice("__niho_asset__:".length));
@@ -457,9 +458,10 @@ function parseSelector(selector, report, source, cssTree) {
   if (pseudoElement && UNSUPPORTED_PSEUDO_ELEMENTS.has(pseudoElement)) {
     report.dropped.push(reportItem("unsupported_pseudo_element", `::${pseudoElement} の規則を落としました`, { source, selector })); return null;
   }
-  if (pseudoElement && !["before", "after"].includes(pseudoElement)) {
+  if (pseudoElement && !["before", "after", "selection"].includes(pseudoElement)) {
     report.dropped.push(reportItem("unsupported_pseudo_element", `::${pseudoElement} の規則を落としました`, { source, selector })); return null;
   }
+  const selection = pseudoElement === "selection";
   const pseudos = [...selector.matchAll(/(?<!:):([A-Za-z-]+)(?:\(|\b)/gu)].map((match) => match[1].toLowerCase());
   const unsupported = pseudos.find((name) => name !== "root" && !STRUCTURAL_PSEUDOS.has(name) && !Object.hasOwn(DYNAMIC_STATES, name));
   if (unsupported) { report.dropped.push(reportItem("unsupported_selector", `:${unsupported} の規則を落としました`, { source, selector })); return null; }
@@ -471,13 +473,16 @@ function parseSelector(selector, report, source, cssTree) {
     report.dropped.push(reportItem("complex_dynamic_selector", "関数内の動的状態を持つ規則を落としました", { source, selector })); return null;
   }
   const states = pseudos.filter((name) => Object.hasOwn(DYNAMIC_STATES, name));
-  let query = selector.replace(/::(?:before|after)\b/gu, "").replace(/:root\b/gu, "html");
+  let query = selector.replace(/::(?:before|after|selection)\b/gu, "").replace(/:root\b/gu, "html").trim();
+  if (selection && !query) query = "body";
   let open = false;
   query = query.replace(/\[open\]/gu, () => { open = true; return ":niho-open"; });
   if (open) states.push("open");
+  if (selection && states.length) { report.dropped.push(reportItem("unsupported_selection_state", "動的状態と ::selection を組み合わせた規則は落としました", { source, selector })); return null; }
   if (states.length === 1 && !open) query = query.replace(new RegExp(`:${states[0]}(?![A-Za-z-])`, "gu"), ":niho-dynamic");
   if (states.length > 1) { report.dropped.push(reportItem("complex_dynamic_selector", "複数の動的状態を持つ規則を落としました", { source, selector })); return null; }
-  return { selector, query, pseudo: pseudoElement, state: states[0] ? (states[0] === "open" ? "open" : DYNAMIC_STATES[states[0]]) : null, dynamicPseudo: states[0] ?? null, specificity: specificity(selector, cssTree) };
+  return { selector, query, pseudo: selection ? null : pseudoElement, selection,
+    state: states[0] ? (states[0] === "open" ? "open" : DYNAMIC_STATES[states[0]]) : null, dynamicPseudo: states[0] ?? null, specificity: specificity(selector, cssTree) };
 }
 function parse5Adapter() {
   const tagChildren = (node) => node?.childNodes ?? [];
@@ -619,11 +624,11 @@ function finalizeTransitionImports(style, nodeId, report) {
     for (const [property, value] of Object.entries(imported.values ?? {})) if (same(values[property], value)) delete values[property];
     report.dropped.push(reportItem("unsupported_transition_targets", "状態で変わる CSS と transition の対象が一致しないため落としました", { source: imported.source, nodeId }));
   };
-  const nodeWhen = (style.when ?? []).filter((entry) => !entry.pseudo).map((entry) => entry.declarations);
+  const nodeWhen = (style.when ?? []).filter((entry) => "node" in entry && !entry.pseudo).map((entry) => entry.declarations);
   finalize(style.base, style.states, nodeWhen);
   for (const entry of style.responsive ?? []) finalize(entry.declarations, style.states, nodeWhen);
   for (const [pseudo, layer] of Object.entries(style.pseudo ?? {})) {
-    const pseudoWhen = (style.when ?? []).filter((entry) => entry.pseudo === pseudo).map((entry) => entry.declarations);
+    const pseudoWhen = (style.when ?? []).filter((entry) => "node" in entry && entry.pseudo === pseudo).map((entry) => entry.declarations);
     finalize(layer.base, layer.states, pseudoWhen);
     for (const entry of layer.responsive ?? []) finalize(entry.declarations, layer.states, pseudoWhen);
   }
@@ -641,6 +646,12 @@ function applyCascade(document, rules, domToPage, rootDomNodes, modules, tokens,
     try { parsed = parseSelector(rule.selector, report, rule.source, modules.cssTree); }
     catch { report.dropped.push(reportItem("unsupported_selector", "セレクタを読めないため落としました", { source: rule.source, selector: rule.selector })); continue; }
     if (!parsed) continue;
+    if (parsed.selection && rule.media.print) {
+      report.dropped.push(reportItem("unsupported_media", "print と ::selection を組み合わせた規則は落としました", { source: rule.source, selector: rule.selector })); continue;
+    }
+    if (rule.media.print && parsed.state) {
+      report.dropped.push(reportItem("unsupported_media_state", "print と動的状態を組み合わせた規則は落としました", { source: rule.source, selector: rule.selector })); continue;
+    }
     if (rule.media.hover && parsed.state !== "hover") {
       report.dropped.push(reportItem("hover_media_requires_state", "hover media だけの規則は状態に結び付けられないため落としました", { source: rule.source, selector: rule.selector }));
       continue;
@@ -649,10 +660,16 @@ function applyCascade(document, rules, domToPage, rootDomNodes, modules, tokens,
       report.warnings.push(reportItem("reduced_motion_handled", "prefers-reduced-motion の animation は既存 renderer が停止します", { source: rule.source, selector: rule.selector }));
       continue;
     }
-    const converted = rule.declarations.map((declaration) => ({ declaration,
-      values: convertDeclarations([declaration], propertyMap, tokens, report, rule.source,
-        { pseudo: parsed.pseudo, transitionBase: !parsed.state, keyframes: Object.keys(keyframes), variableNames: modules.variableNames, assetReferences: modules.assetReferences,
-          validateValue: modules.validateValue, cssTree: modules.cssTree }) }));
+    const converted = rule.declarations.map((declaration) => {
+      const values = convertDeclarations([declaration], propertyMap, tokens, report, rule.source,
+        { pseudo: parsed.pseudo, selection: parsed.selection, transitionBase: !parsed.state, keyframes: Object.keys(keyframes), variableNames: modules.variableNames, assetReferences: modules.assetReferences,
+          validateValue: modules.validateValue, cssTree: modules.cssTree });
+      if (parsed.selection) for (const property of Object.keys(values)) if (!["color", "backgroundColor"].includes(property)) {
+        report.dropped.push(reportItem("unsupported_selection_property", "::selection では color と background-color だけを保存できます", { source: rule.source, property: declaration.property }));
+        delete values[property];
+      }
+      return { declaration, values };
+    });
     const matches = rule.direct ? [{ node: rule.direct, condition: null }]
       : selectorMatches(parsed, document, allElements, selectAll, adapter, report, rule.source);
     for (const match of matches) {
@@ -662,7 +679,8 @@ function applyCascade(document, rules, domToPage, rootDomNodes, modules, tokens,
       if (parsed.state && conditionPage && conditionPage.id.startsWith("__")) {
         report.dropped.push(reportItem("unsupported_root_state", "html の動的状態を落としました", { source: rule.source, selector: rule.selector })); continue;
       }
-      const kind = parsed.pseudo && parsed.state && match.condition === match.node ? `pseudoState:${parsed.pseudo}:${parsed.state}`
+      const kind = parsed.selection ? "selection:" : rule.media.print ? `print:${parsed.pseudo ?? ""}`
+        : parsed.pseudo && parsed.state && match.condition === match.node ? `pseudoState:${parsed.pseudo}:${parsed.state}`
         : parsed.pseudo && parsed.state && conditionPage ? `whenPseudo:${conditionPage.id}:${parsed.state}:${parsed.pseudo}`
         : parsed.pseudo ? `pseudo:${parsed.pseudo}` : parsed.state && match.condition === match.node ? `state:${parsed.state}`
         : parsed.state && conditionPage ? `when:${conditionPage.id}:${parsed.state}` : "base";
@@ -755,6 +773,22 @@ function applyCascade(document, rules, domToPage, rootDomNodes, modules, tokens,
       const declarations = conditionalDeclarations(base, candidates, shorthandMap, page.tag);
       if (Object.keys(declarations).length && (style.when?.length ?? 0) < 16) (style.when ??= []).push({ node, state, declarations });
       else if (Object.keys(declarations).length) report.dropped.push(reportItem("when_limit", "when の上限を超えた規則を落としました", { nodeId: page.id }));
+    }
+    for (const kind of ["print", "selection"]) for (const pseudo of kind === "print" ? ["", "before", "after"] : [""]) {
+      const candidates = buckets.get(`${page.id}\u0000${kind}:${pseudo}`) ?? [];
+      if (!candidates.length) continue;
+      if (candidates.some((entry) => entry.media.min || Number.isFinite(entry.media.max))) {
+        report.dropped.push(reportItem("unsupported_media", "表示幅を含む印刷条件は表現できないため落としました", { nodeId: page.id })); continue;
+      }
+      const declarations = winningDeclarations(candidates, 1280, shorthandMap, page.tag);
+      if (Object.hasOwn(declarations, "__content")) {
+        delete declarations.__content;
+        report.dropped.push(reportItem("unsupported_print_pseudo_content", "印刷時の擬似要素 content は取り込めません", { nodeId: page.id, pseudo }));
+      }
+      if (!Object.keys(declarations).length) continue;
+      if (pseudo) (style.pseudo ??= {})[pseudo] ??= { content: "" };
+      if ((style.when?.length ?? 0) < 16) (style.when ??= []).push({ media: kind, ...(pseudo ? { pseudo } : {}), declarations });
+      else report.dropped.push(reportItem("when_limit", "when の上限を超えた規則を落としました", { nodeId: page.id }));
     }
     finalizeTransitionImports(style, page.id, report);
     if (Object.keys(style).length) page.style = style;

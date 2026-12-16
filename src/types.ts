@@ -62,6 +62,12 @@ export type When = {
   /** 省略時は要素自身、指定時は自分の装飾レイヤーへ適用する。 */
   pseudo?: PseudoName;
   declarations: StyleDeclarations;
+} | {
+  /** CSS の印刷メディア、または文字選択範囲。 */
+  media: "print" | "selection";
+  /** 印刷時に装飾レイヤーへ適用する。 */
+  pseudo?: PseudoName;
+  declarations: StyleDeclarations;
 };
 export type NodeStyle = {
   /** 文書の textStyles のキー。ノード個別の指定が優先する。 */

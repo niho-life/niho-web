@@ -102,7 +102,7 @@ export function parseSiteStylesWithFrame(input: SiteStyles): SiteStyles {
  * ページの本文と同じ HTML の id（例: footer）は枠の側から外し、ページの側を残す。
  */
 function withPrefix(nodes: readonly PageNode[], prefix: string, pageHtmlIds: ReadonlySet<string>): PageNode[] {
-  const style = (node: ElementNode | ComponentNode) => node.style?.when ? { style: { ...node.style, when: node.style.when.map((entry) => ({ ...entry, node: prefix + entry.node })) } } : {};
+  const style = (node: ElementNode | ComponentNode) => node.style?.when ? { style: { ...node.style, when: node.style.when.map((entry) => "node" in entry ? ({ ...entry, node: prefix + entry.node }) : entry) } } : {};
   return nodes.map((node): PageNode => {
     if (node.type === "component") return { ...node, id: prefix + node.id, ...style(node) };
     if (node.type !== "element") return node;

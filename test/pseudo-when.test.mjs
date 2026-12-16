@@ -129,6 +129,24 @@ test("when の参照整合性と編集操作は pseudo・when を保って往復
   assert.equal(next.body[1].style.when, undefined);
 });
 
+test("印刷と文字選択の条件付き見た目は公開CSSと編集往復に残る", () => {
+  const input = parsePageDocument(document([element("target", "div", [text("文章")], {
+    when: [
+      { media: "print", declarations: { display: "none" } },
+      { media: "selection", declarations: { backgroundColor: "#e4d6c3", color: "#2b2824" } }
+    ]
+  })]));
+  const css = generatePageCss(input), selector = `.${nodeClassNames(input).get("target")}`;
+  assert.ok(css.includes(`@media print{${selector}{display:none;}}`), css);
+  assert.ok(css.includes(`${selector}::selection{background-color:#e4d6c3;color:#2b2824;}`), css);
+  const edited = editDocumentById(input, { type: "whenStyle", nodeId: "target", index: 1, property: "color", value: "#ffffff" });
+  assert.deepEqual(edited.body[0].style.when[1], { media: "selection", declarations: { backgroundColor: "#e4d6c3", color: "#ffffff" } });
+  assert.deepEqual(parsePageDocument(edited), edited);
+  assert.throws(() => parsePageDocument(document([element("invalid", "div", [], {
+    when: [{ media: "selection", declarations: { fontSize: "14px" } }]
+  })])));
+});
+
 const findNode = (nodes, id) => {
   for (const node of nodes) {
     if (node.id === id) return node;

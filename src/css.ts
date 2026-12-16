@@ -294,7 +294,7 @@ export function stateTransitionProperties(style: NodeStyle | undefined, pseudo?:
   const stateRules = pseudo ? style?.pseudo?.[pseudo]?.states : style?.states;
   const used = new Set([
     ...Object.values(stateRules ?? {}).flatMap((values) => Object.keys(values)),
-    ...(style?.when ?? []).filter((entry) => entry.pseudo === pseudo).flatMap((entry) => Object.keys(entry.declarations))
+    ...(style?.when ?? []).filter((entry) => "node" in entry && entry.pseudo === pseudo).flatMap((entry) => Object.keys(entry.declarations))
   ]);
   const known = new Set(transitionNames.filter(([property]) => used.has(property)).map(([, css]) => css));
   const extra = [...new Set([...used].map(transitionPropertyName).filter((name): name is string => !!name && !known.has(name)))].sort();
@@ -354,6 +354,8 @@ export function sameCanvasCssShape(previous: PageDocument, next: PageDocument): 
     const leftWhen = left.when ?? [], rightWhen = right.when ?? [];
     if (leftWhen.length !== rightWhen.length || leftWhen.some((entry, index) => {
       const candidate = rightWhen[index];
+      if ("media" in entry) return !candidate || JSON.stringify(entry) !== JSON.stringify(candidate);
+      if (!candidate || "media" in candidate) return true;
       return !candidate || entry.node !== candidate.node || entry.state !== candidate.state || entry.pseudo !== candidate.pseudo
         || entry.attr?.name !== candidate.attr?.name || entry.attr?.equals !== candidate.attr?.equals || !sameDeclarations(entry.declarations, candidate.declarations);
     })) return false;
@@ -631,16 +633,25 @@ export function cssForDocument(document: PageDocument, assets: ResolvedAssetMap 
     for (const [state, values] of Object.entries(style.states ?? {})) animationRule(`${selector}${stateSuffix(state as StateName)}${pseudo}`, values,
       state === "hover" ? "(prefers-reduced-motion:no-preference) and (hover:hover)" : undefined, timeline);
   };
-  const conditionSuffix = (entry: When): string => entry.state ? stateSuffix(entry.state)
+  const conditionSuffix = (entry: Extract<When, { node: string }>): string => entry.state ? stateSuffix(entry.state)
     : `[${entry.attr!.name}${entry.attr!.equals === undefined ? "" : `=${cssString(entry.attr!.equals)}`}]`;
   for (const { nodeId, style } of styled) for (const [index, entry] of (style.when ?? []).entries()) {
-    const condition = conditionSuffix(entry), common = ancestors(nodeId).find((candidate) => ancestors(entry.node).includes(candidate)) ?? null;
-    const commonSelector = common === null ? scope : select(common);
-    const guarded = common === entry.node ? `${commonSelector}${condition}` : `${commonSelector}:has(${nodeOnly(entry.node)}${condition})`;
-    const target = common === nodeId ? guarded : `${guarded} ${nodeOnly(nodeId)}`;
-    const selector = `${target}${entry.pseudo ? `::${entry.pseudo}` : ""}`;
+    let selector: string;
+    if ("media" in entry) selector = `${nodeOnly(nodeId)}${entry.media === "selection" ? "::selection" : entry.pseudo ? `::${entry.pseudo}` : ""}`;
+    else {
+      const condition = conditionSuffix(entry), common = ancestors(nodeId).find((candidate) => ancestors(entry.node).includes(candidate)) ?? null;
+      const commonSelector = common === null ? scope : select(common);
+      const guarded = common === entry.node ? `${commonSelector}${condition}` : `${commonSelector}:has(${nodeOnly(entry.node)}${condition})`;
+      const target = common === nodeId ? guarded : `${guarded} ${nodeOnly(nodeId)}`;
+      selector = `${target}${entry.pseudo ? `::${entry.pseudo}` : ""}`;
+    }
     const body = options.inlineStyleValues ? canvasVariableDeclarations(entry.declarations, assets, nodeId, `when-${index}`) : declarations(entry.declarations, assets);
-    if (body) rules.push(entry.state === "hover" ? `@media (hover:hover){${selector}{${body}}}` : `${selector}{${body}}`);
+    if (body) {
+      const rule = `${selector}{${body}}`;
+      rules.push("media" in entry ? entry.media === "print" ? `@media print{${rule}}` : rule
+        : entry.state === "hover" ? `@media (hover:hover){${rule}}` : rule);
+    }
+    if ("media" in entry) continue;
     const whenTiming = motionProperties.filter((property) => entry.declarations[property] !== undefined).map((property) => options.inlineStyleValues
       ? `${property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}:var(${canvasValueName(nodeId, `when-${index}`, property)});`
       : declarationCss(property, entry.declarations[property]!)).join("");
