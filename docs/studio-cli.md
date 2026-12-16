@@ -168,6 +168,8 @@ niho-edit --studio --origin https://studio.example --site demo-site push ./site
 
 `push` はページ作成の計画 API が使える場合は計画を保存して再送します。Studio 内サイトのように計画 API が無い場合は、ページ一覧の版を照合する作成 API を使い、再実行時は一覧を確認します。
 
+Google Maps の対応 iframe は管理対象の地図として取り込みます。ほかの iframe は通常の非対応タグとして報告し、div に読み替えます。
+
 結果は `pages/<locale>/<pageId>.json`、`site/styles.json`、必要な `site/scripts/*.js`、`.niho/context.json`、`import-report.json` です。`import-report.json` には読み替えたタグ、捨てた selector・media・URL、疑似要素、font、favicon、class に依存する script などを隠さず記録します。HTML/CSS を読めない、ローカル参照が無い、内容モデルに変換できない、文書契約や上限に違反する場合は、同期済みファイルを書き換えずに停止します。
 
 取り込み後は `check` と参考描画を確認し、375 / 768 / 1280px と各表示幅の境界前後、hover・checked・open・script の操作を元の案と比較します。差は `import-report.json` と照合してから `push` してください。以後は生成元の HTML ではなく Studio のページを正本として GUI と CLI で編集します。共通化する色 token・文字スタイルは既存の `normalize` で提案・適用します。

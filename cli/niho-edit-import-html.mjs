@@ -701,7 +701,16 @@ function rewritePageLinks(domToPage, htmlFiles) {
     else if (!href.startsWith("/")) throw new ImportFailure("import_invalid_link", href);
   }
 }
-function buildNodes(body, report) {
+function mapIframeDescriptor(dom, normalizeEmbedSource) {
+  if (dom.tagName !== "iframe") return null;
+  const source = attr(dom, "src");
+  if (!source) return null;
+  try {
+    const rawTitle = attr(dom, "title")?.replace(/[\u0000-\u001f\u007f]/gu, " ").trim();
+    return { provider: "map", title: rawTitle && rawTitle.length <= 160 ? rawTitle : "地図", source: normalizeEmbedSource("map", source) };
+  } catch { return null; }
+}
+function buildNodes(body, report, normalizeEmbedSource) {
   const domToPage = new Map(), used = new Set(), inlineRules = [], assetUses = [];
   let sequence = 0;
   const idFor = (dom, tag) => {
@@ -713,20 +722,24 @@ function buildNodes(body, report) {
   const visit = (dom, parentTag, groupedDefinition = false) => {
     if (dom.nodeName === "#text") return { type: "text", text: dom.value };
     if (!dom.tagName || ["style", "script", "link", "meta", "title", "base", "noscript", "template"].includes(dom.tagName)) return null;
-    let tag = dom.tagName;
+    const mapEmbed = PHRASING_PARENTS.has(parentTag) ? null : mapIframeDescriptor(dom, normalizeEmbedSource);
+    let tag = mapEmbed ? "div" : dom.tagName;
     const groupedList = tag === "dl" && (dom.childNodes ?? []).some((child) => child.tagName === "div")
       && (dom.childNodes ?? []).every((child) => !child.tagName || child.tagName === "div");
     if (groupedList || groupedDefinition) {
       tag = groupedList ? "div" : "dl";
       report.rewrites.push(reportItem("grouped_definition_list", "定義リストのグループを保存可能な構造に読み替えました", { tag: dom.tagName, replacement: tag }));
     }
+    if (mapEmbed) report.rewrites.push(reportItem("google_maps_iframe", "Google Maps iframe を管理対象の地図に変換しました", { tag: "iframe", replacement: "embed:map" }));
     if (!FLOW_TAGS.has(tag)) {
       const replacement = PHRASING_PARENTS.has(parentTag) ? "span" : "div";
       report.rewrites.push(reportItem("tag_rewritten", `<${tag}> を <${replacement}> に読み替えました`, { tag, replacement }));
       tag = replacement;
     }
-    const id = idFor(dom, tag), attrs = convertAttrs(dom, tag, report), page = { type: "element", id, tag, children: [] };
+    const attrDom = mapEmbed ? { ...dom, attrs: (dom.attrs ?? []).filter(({ name }) => !["src", "width", "height", "loading", "referrerpolicy", "sandbox", "allow", "allowfullscreen"].includes(name)) } : dom;
+    const id = idFor(dom, tag), attrs = convertAttrs(attrDom, tag, report), page = { type: "element", id, tag, children: [] };
     if (Object.keys(attrs).length) page.attrs = attrs;
+    if (mapEmbed) page.embed = mapEmbed;
     const style = attr(dom, "style");
     if (style?.trim()) inlineRules.push({ dom, source: "inline style", css: style });
     if (tag === "img" || tag === "source" || tag === "video") {
@@ -747,7 +760,7 @@ function buildNodes(body, report) {
       }
     }
     domToPage.set(dom, page);
-    if (!VOID_TAGS.has(tag)) page.children = (dom.childNodes ?? []).map((child) => visit(child, tag, groupedList && child.tagName === "div")).filter(Boolean);
+    if (!mapEmbed && !VOID_TAGS.has(tag)) page.children = (dom.childNodes ?? []).map((child) => visit(child, tag, groupedList && child.tagName === "div")).filter(Boolean);
     return page;
   };
   const root = { type: "element", id: "importRoot", tag: "div", children: (body?.childNodes ?? []).map((child) => visit(child)).filter(Boolean) };
@@ -904,9 +917,9 @@ async function runImportSingle(inputDirectory, outDirectory, options, deps) {
   if (!home && (workspace.state.files[pagePath] || await lstat(await assertPlainPath(outRoot, pagePath)).then(() => true, () => false))) throw new ImportFailure("import_page_exists", pagePath);
   if (!home && (workspace.context.pages ?? []).some((page) => page?.locale === locale && (page.pageId === pageId || page.path === path))) throw new ImportFailure("import_page_exists", `${locale}:${pageId}:${path}`);
 
-  const [{ parse }, cssTree, cssSelect, cssData, styleContracts] = await Promise.all([import("parse5"), import("css-tree"),
+  const [{ parse }, cssTree, cssSelect, cssData, styleContracts, embedContracts] = await Promise.all([import("parse5"), import("css-tree"),
     import("css-select"),
-    import("../dist/css-property-data.js"), import("../dist/persistable-styles.js")]);
+    import("../dist/css-property-data.js"), import("../dist/persistable-styles.js"), import("../dist/embeds.js")]);
   const propertyMap = new Map(Object.entries(cssData.cssPropertyNames).map(([model, css]) => [css, model]));
   propertyMap.set("background-image", "backgroundImage");
   const report = { formatVersion: 1, source: htmlName, page: { pageId, locale, path }, warnings: [], rewrites: [], dropped: [], assets: [] };
@@ -915,7 +928,7 @@ async function runImportSingle(inputDirectory, outDirectory, options, deps) {
   if (errors.some((error) => !["missing-doctype", "non-void-html-element-start-tag-with-trailing-solidus"].includes(error.code))) throw new ImportFailure("import_invalid_html", errors[0].code);
   const body = findElement(document, "body");
   if (!body) throw new ImportFailure("import_invalid_html", "body がありません");
-  const built = buildNodes(body, report);
+  const built = buildNodes(body, report, embedContracts.normalizeEmbedSource);
   rewritePageLinks(built.domToPage, htmlFiles);
   const sources = await collectSources(inputRoot, document, cssTree, propertyMap, report, workspace.styles.tokens ?? {});
   for (const inline of built.inlineRules) {

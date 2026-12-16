@@ -225,6 +225,7 @@ test("closed standard embeds render fixed trusted iframe attributes and empty so
   const doc = structuredClone(fixture);
   doc.body = [
     { type: "element", id: "map", tag: "div", embed: { provider: "map", title: "周辺地図", source: "https://www.google.com/maps/embed?pb=!1m18!2m3%20Public%20Place" }, children: [] },
+    { type: "element", id: "legacy-map", tag: "div", embed: { provider: "map", title: "近隣地図", source: "https://maps.google.com/maps?q=Harbor+Park&z=14&output=embed" }, children: [] },
     { type: "element", id: "youtube", tag: "div", embed: { provider: "youtube", title: "紹介動画", source: "https://youtu.be/dQw4w9WgXcQ" }, children: [] },
     { type: "element", id: "vimeo", tag: "div", embed: { provider: "vimeo", title: "作品動画", source: "https://vimeo.com/123456789?h=Unlisted_1" }, children: [] },
     { type: "element", id: "lottie", tag: "div", embed: { provider: "lottie", title: "読み込み中も伝わるアニメーション", source: "https://lottie.host/123e4567-e89b-42d3-a456-426614174000/intro.json" }, children: [] },
@@ -234,8 +235,9 @@ test("closed standard embeds render fixed trusted iframe attributes and empty so
     { type: "element", id: "empty", tag: "div", embed: { provider: "map", title: "準備中の地図" }, children: [] }
   ];
   const html = renderPageToHtml(doc);
-  assert.ok(!html.includes('data-nw-node="empty"')); assert.equal((html.match(/<iframe/g) ?? []).length, 3);
+  assert.ok(!html.includes('data-nw-node="empty"')); assert.equal((html.match(/<iframe/g) ?? []).length, 4);
   assert.match(html, /data-nw-embed="map"><iframe src="https:\/\/www\.google\.com\/maps\/embed\?pb=/);
+  assert.match(html, /data-nw-node="legacy-map"[^>]*data-nw-embed="map"><iframe src="https:\/\/maps\.google\.com\/maps\?q=Harbor\+Park&amp;z=14&amp;output=embed"/);
   assert.match(html, /title="周辺地図" loading="lazy" referrerPolicy="strict-origin-when-cross-origin" sandbox="allow-scripts allow-same-origin"/);
   assert.match(html, /src="https:\/\/www\.youtube-nocookie\.com\/embed\/dQw4w9WgXcQ"/);
   assert.match(html, /allow="encrypted-media; picture-in-picture; fullscreen" allowfullscreen=""/i);
@@ -251,7 +253,7 @@ test("closed standard embeds render fixed trusted iframe attributes and empty so
   assert.match(html, /href="https:\/\/x\.com\/example\/status\/1234567890123456789"[^>]*data-nw-social-link=""/);
   assert.match(html, /data-nw-embed="instagram"[^>]*data-nw-social-source="https:\/\/www\.instagram\.com\/p\/AbCdEf12345\/"/);
   assert.match(html, /data-nw-social-load="" hidden=""[^>]*>Instagram の投稿を表示<\/button>/);
-  assert.equal((html.match(/<iframe/g) ?? []).length, 3, "遅延埋め込みの SSR は外部通信を開始しない");
+  assert.equal((html.match(/<iframe/g) ?? []).length, 4, "遅延埋め込みの SSR は外部通信を開始しない");
   assert.ok(!html.includes("/plugins/post.php"));
   assert.ok(!html.includes("platform.twitter.com/widgets.js")); assert.ok(!html.includes("instagram.com/embed.js"));
   assert.ok(!html.includes('src="https://lottie.host/')); assert.ok(!html.includes(" inert="), "SSR markup avoids React 18/19 boolean inert serialization");
@@ -263,7 +265,7 @@ test("closed standard embeds render fixed trusted iframe attributes and empty so
   assert.match(canvas, /data-nw-embed="facebook"[^>]*data-nw-facebook-static=""/);
   assert.match(canvas, /data-nw-embed="x"[^>]*data-nw-social-static=""/);
   assert.match(canvas, /data-nw-embed="instagram"[^>]*data-nw-social-static=""/);
-  assert.equal((canvas.match(/<iframe/g) ?? []).length, 3, "編集キャンバスは遅延埋め込みを静的に保つ");
+  assert.equal((canvas.match(/<iframe/g) ?? []).length, 4, "編集キャンバスは遅延埋め込みを静的に保つ");
 });
 
 test("外部URLは一般先をopaqueに保ち、厳密一致するNIHO Travelだけ予約用権限を分ける", () => {

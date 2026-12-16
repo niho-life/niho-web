@@ -31,6 +31,36 @@ function find(nodes, id) {
   return null;
 }
 
+test("imports only supported Google Maps iframes as editable map embeds", async (t) => {
+  const ws = await workspace(t);
+  await writeFile(join(ws.input, "index.html"), `<!doctype html><html><head><style>iframe { display: block; width: 100%; height: 360px; }</style></head>
+    <body><iframe id="map" title="地図" src="https://maps.google.com/maps?q=Harbor+Park&z=14&output=embed"></iframe></body></html>`);
+  await runImportHtml(ws.input, ws.out, { locale: "ja" }, ws.deps);
+  const page = parsePageDocument(await ws.read("pages/ja/index.json")), map = find(page.body, "map"), report = await ws.read("import-report.json");
+  assert.equal(map.tag, "div");
+  assert.deepEqual(map.embed, { provider: "map", title: "地図", source: "https://maps.google.com/maps?q=Harbor+Park&z=14&output=embed" });
+  assert.equal(map.style.base.width, "100%");
+  assert.equal(map.style.base.height, "360px");
+  assert.ok(report.rewrites.some(({ code }) => code === "google_maps_iframe"));
+  assert.ok(!report.rewrites.some(({ code, tag }) => code === "tag_rewritten" && tag === "iframe"));
+
+  const inline = await workspace(t);
+  await writeFile(join(inline.input, "index.html"), '<!doctype html><html><body><p id="caption">本文 <iframe id="map" title="地図" src="https://maps.google.com/maps?q=Harbor+Park&z=14&output=embed"></iframe> 続き</p></body></html>');
+  await runImportHtml(inline.input, inline.out, { locale: "ja" }, inline.deps);
+  const inlinePage = parsePageDocument(await inline.read("pages/ja/index.json")), caption = find(inlinePage.body, "caption"), inlineMap = find(inlinePage.body, "map");
+  assert.equal(caption.tag, "p");
+  assert.equal(inlineMap.tag, "span");
+  assert.equal(inlineMap.embed, undefined);
+
+  const unsupported = await workspace(t);
+  await writeFile(join(unsupported.input, "index.html"), '<!doctype html><html><body><iframe id="frame" title="外部" src="https://example.test/embed"></iframe></body></html>');
+  await runImportHtml(unsupported.input, unsupported.out, { locale: "ja" }, unsupported.deps);
+  const fallback = find((await unsupported.read("pages/ja/index.json")).body, "frame"), fallbackReport = await unsupported.read("import-report.json");
+  assert.equal(fallback.tag, "div");
+  assert.equal(fallback.embed, undefined);
+  assert.ok(fallbackReport.rewrites.some(({ code, tag }) => code === "tag_rewritten" && tag === "iframe"));
+});
+
 test("import-html converts cascade, shorthand, state/when, media, keyframes, assets, JS and meta into existing contracts", async (t) => {
   const ws = await workspace(t);
   await writeFile(join(ws.input, "photo.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
