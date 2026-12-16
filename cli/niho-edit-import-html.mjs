@@ -16,6 +16,7 @@ const PHRASING_PARENTS = new Set("p span h1 h2 h3 h4 h5 h6 a strong em b i small
 const DYNAMIC_STATES = Object.freeze({ hover: "hover", focus: "focus", "focus-visible": "focus", "focus-within": "focusWithin", active: "active", checked: "checked", disabled: "disabled" });
 const STRUCTURAL_PSEUDOS = new Set(["not", "is", "where", "first-child", "last-child", "nth-child", "only-child", "empty"]);
 const UNSUPPORTED_PSEUDO_ELEMENTS = new Set(["marker", "placeholder", "selection", "backdrop", "first-letter", "first-line"]);
+const CSS_PROPERTY_ALIASES = Object.freeze({ "-webkit-appearance": "appearance", "-webkit-backdrop-filter": "backdrop-filter", "-webkit-text-size-adjust": "text-size-adjust" });
 const ATTR_NAMES = new Set("id title lang dir role hidden tabIndex aria-label aria-labelledby aria-describedby aria-hidden aria-current aria-pressed href target rel hrefLang src srcSet alt width height loading decoding type media poster controls loop muted preload playsInline start reversed value dateTime open name autocomplete htmlFor placeholder required checked disabled accept rows scope colSpan rowSpan headers viewBox preserveAspectRatio focusable d cx cy r rx ry x x1 y1 x2 y2 points fill stroke strokeWidth strokeLinecap strokeLinejoin strokeMiterlimit strokeDasharray strokeDashoffset strokeOpacity fillRule fillOpacity opacity".split(" "));
 const BOOLEAN_ATTRS = new Set("hidden controls loop muted playsInline reversed open required checked disabled".split(" "));
 const NUMBER_ATTRS = new Set("width height start tabIndex rows colSpan rowSpan".split(" "));
@@ -301,6 +302,33 @@ function animationLonghands(value, keyframeNames, cssTree) {
     return Object.fromEntries(Object.keys(rows[0]).map((property) => [property, rows.map((row) => row[property]).join(", ")]));
   } catch { return null; }
 }
+function transitionLonghands(value, cssTree) {
+  const supportedProperties = new Set(["background", "background-color", "border-color", "color", "opacity", "rotate", "scale", "text-decoration-color", "transform", "translate"]);
+  const timePattern = /^(?:\d+(?:\.\d+)?|\.\d+)(?:ms|s)$/u;
+  const easings = new Set(["ease", "ease-in", "ease-out", "ease-in-out", "linear"]);
+  try {
+    const ast = cssTree.parse(value, { context: "value" }), groups = [[]];
+    ast.children.forEach((node) => {
+      const part = cssTree.generate(node);
+      if (node.type === "Operator" && part === ",") groups.push([]);
+      else groups.at(-1).push(part);
+    });
+    if (groups.length === 1 && groups[0].length === 1 && groups[0][0] === "none")
+      return { "transition-duration": "0s", "transition-delay": "0s", "transition-timing-function": "ease" };
+    const rows = groups.map((parts) => {
+      const times = parts.filter((part) => timePattern.test(part));
+      const easing = parts.find((part) => easings.has(part)) ?? "ease";
+      const properties = parts.filter((part) => !timePattern.test(part) && !easings.has(part));
+      if (times.length > 2 || properties.length > 1 || properties.some((part) => !supportedProperties.has(part))) return null;
+      if (!properties.length) return null;
+      return { duration: times[0] ?? "0s", delay: times[1] ?? "0s", easing,
+        property: properties[0] === "background" ? "background-color" : properties[0] };
+    });
+    if (rows.some((row) => !row) || rows.some((row) => row.duration !== rows[0].duration || row.delay !== rows[0].delay || row.easing !== rows[0].easing)) return null;
+    return { "transition-duration": rows[0].duration, "transition-delay": rows[0].delay, "transition-timing-function": rows[0].easing,
+      properties: [...new Set(rows.map((row) => row.property))] };
+  } catch { return null; }
+}
 function fontLonghands(value, cssTree) {
   const defaults = { "font-style": "normal", "font-variant": "normal", "font-weight": "normal",
     "font-size": "medium", "line-height": "normal", "font-family": "serif" };
@@ -334,8 +362,10 @@ function fontLonghands(value, cssTree) {
 function convertDeclarations(input, propertyMap, tokens, report, source, options = {}) {
   const output = {}, keyframeNames = new Set(options.keyframes ?? []);
   for (const declaration of input) {
-    const cssName = declaration.property, value = replaceVariables(declaration.value, options.variableNames ?? new Map());
+    const authoredCssName = declaration.property, cssName = Object.hasOwn(CSS_PROPERTY_ALIASES, authoredCssName) ? CSS_PROPERTY_ALIASES[authoredCssName] : authoredCssName;
+    const value = replaceVariables(declaration.value, options.variableNames ?? new Map());
     if (cssName.startsWith("--")) continue;
+    if (cssName !== authoredCssName) report.rewrites.push(reportItem("vendor_css_property", `${authoredCssName} を標準の ${cssName} に読み替えました`, { source }));
     if (cssName === "content" && options.pseudo) { output.__content = value; continue; }
     if (cssName === "font") {
       const expanded = options.cssTree && fontLonghands(value, options.cssTree);
@@ -350,6 +380,32 @@ function convertDeclarations(input, propertyMap, tokens, report, source, options
       const expanded = options.cssTree && animationLonghands(value, keyframeNames, options.cssTree);
       if (expanded) { output.__animationReset = true; Object.assign(output, expanded); }
       else report.dropped.push(reportItem("unsupported_animation_shorthand", "animation shorthand を安全に分解できないため落としました", { source, value }));
+      continue;
+    }
+    if (cssName === "transition") {
+      if (options.transitionBase === false) {
+        report.dropped.push(reportItem("unsupported_transition_shorthand", "状態内で指定された transition shorthand は安全に表現できないため落としました", { source, value }));
+        continue;
+      }
+      const expanded = options.cssTree && transitionLonghands(value, options.cssTree);
+      if (expanded) {
+        const { properties, ...longhands } = expanded;
+        Object.assign(output, convertDeclarations(Object.entries(longhands).map(([property, value]) => ({ property, value })),
+          propertyMap, tokens, report, source, options));
+        if (properties) output.__transitionImport = { properties, source, pseudo: options.pseudo || null,
+          values: Object.fromEntries(Object.keys(longhands).map((property) => [propertyMap.get(property), output[propertyMap.get(property)]])) };
+        else report.rewrites.push(reportItem("transition_none", "transition:none を状態の時間 0 に読み替えました", { source }));
+      } else report.dropped.push(reportItem("unsupported_transition_shorthand", "時間やイージングが混在する transition shorthand は表現できないため落としました", { source, value }));
+      continue;
+    }
+    if (cssName === "clip") {
+      if (/^auto$/iu.test(value)) {
+        output.clipPath = "none";
+        report.rewrites.push(reportItem("clip_reset", "clip:auto を clip-path:none に読み替えました", { source }));
+      } else if (/^rect\(\s*0(?:px)?(?:\s*,\s*|\s+)0(?:px)?(?:\s*,\s*|\s+)0(?:px)?(?:\s*,\s*|\s+)0(?:px)?\s*\)$/iu.test(value)) {
+        output.clipPath = "inset(50%)";
+        report.rewrites.push(reportItem("visually_hidden_clip", "空の clip 矩形を clip-path に読み替えました", { source }));
+      } else report.dropped.push(reportItem("unsupported_property", "clip の矩形を安全に読み替えられないため落としました", { source }));
       continue;
     }
     const property = propertyMap.get(cssName);
@@ -523,6 +579,35 @@ function conditionalDeclarations(base, candidates, shorthandMap, tag) {
   const active = winningDeclarations([...base, ...candidates], 1280, shorthandMap, tag);
   return declarationDiff(normal, active, shorthandMap);
 }
+const transitionTargetsByStyleProperty = Object.freeze({ color: "color", backgroundColor: "background-color", borderColor: "border-color", opacity: "opacity",
+  translate: "translate", rotate: "rotate", scale: "scale", transform: "transform", skew: "transform", textDecorationLine: "text-decoration-color" });
+function finalizeTransitionImports(style, nodeId, report) {
+  const emitted = new Set();
+  const finalize = (values, states) => {
+    if (!values) return;
+    const imported = values.__transitionImport;
+    delete values.__transitionImport;
+    if (!imported || typeof imported !== "object") return;
+    const requested = new Set(imported.properties), changed = new Set(Object.values(states ?? {}).flatMap((declarations) => Object.keys(declarations)
+      .map((property) => transitionTargetsByStyleProperty[property]).filter(Boolean)));
+    if ([...changed].every((property) => requested.has(property))) {
+      const key = `${nodeId}\u0000${imported.pseudo ?? ""}\u0000${imported.source}`;
+      if (!emitted.has(key)) {
+        emitted.add(key);
+        report.rewrites.push(reportItem("transition_shorthand", "対応する状態の遷移を Studio の時間設定に読み替えました", { source: imported.source, nodeId }));
+      }
+      return;
+    }
+    for (const [property, value] of Object.entries(imported.values ?? {})) if (same(values[property], value)) delete values[property];
+    report.dropped.push(reportItem("unsupported_transition_targets", "状態で変わる CSS と transition の対象が一致しないため落としました", { source: imported.source, nodeId }));
+  };
+  finalize(style.base, style.states);
+  for (const entry of style.responsive ?? []) finalize(entry.declarations, style.states);
+  for (const layer of Object.values(style.pseudo ?? {})) {
+    finalize(layer.base, layer.states);
+    for (const entry of layer.responsive ?? []) finalize(entry.declarations, layer.states);
+  }
+}
 function cssStringContent(value) {
   const match = /^(?:"((?:\\.|[^"])*)"|'((?:\\.|[^'])*)')$/u.exec(value.trim());
   return match ? (match[1] ?? match[2]).replace(/\\([\\'" ])/gu, "$1") : value === "none" || value === "normal" ? "" : value.slice(0, 300);
@@ -546,7 +631,7 @@ function applyCascade(document, rules, domToPage, rootDomNodes, modules, tokens,
     }
     const converted = rule.declarations.map((declaration) => ({ declaration,
       values: convertDeclarations([declaration], propertyMap, tokens, report, rule.source,
-        { pseudo: !!parsed.pseudo, keyframes: Object.keys(keyframes), variableNames: modules.variableNames, assetReferences: modules.assetReferences,
+        { pseudo: parsed.pseudo, transitionBase: !parsed.state, keyframes: Object.keys(keyframes), variableNames: modules.variableNames, assetReferences: modules.assetReferences,
           validateValue: modules.validateValue, cssTree: modules.cssTree }) }));
     const matches = rule.direct ? [{ node: rule.direct, condition: null }]
       : selectorMatches(parsed, document, allElements, selectAll, adapter, report, rule.source);
@@ -651,6 +736,7 @@ function applyCascade(document, rules, domToPage, rootDomNodes, modules, tokens,
       if (Object.keys(declarations).length && (style.when?.length ?? 0) < 16) (style.when ??= []).push({ node, state, declarations });
       else if (Object.keys(declarations).length) report.dropped.push(reportItem("when_limit", "when の上限を超えた規則を落としました", { nodeId: page.id }));
     }
+    finalizeTransitionImports(style, page.id, report);
     if (Object.keys(style).length) page.style = style;
   }
   return breakpoints;

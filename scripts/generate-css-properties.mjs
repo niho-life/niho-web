@@ -5,10 +5,9 @@ import { lexer } from "css-tree";
 // transition と transition-property は、状態スタイルから決める動きの規則（prefers-reduced-motion の中）の外に出てしまうので持たない。
 // 遷移は transition-duration・transition-delay・transition-timing-function で指定する。
 const excluded = new Set(["all", "animation", "content", "transition", "transition-property"]);
-// mdn-data still marks the scroll-driven animation longhands experimental, but they are part of
-// the structured motion contract. css-tree supplies their grammar and the runtime guards them with
-// @supports before emitting authored declarations.
-const included = new Set(["animation-range", "animation-timeline"]);
+// css-tree supplies the grammar for these explicitly supported properties. The runtime guards the
+// scroll-driven animation longhands with @supports before emitting authored declarations.
+const included = new Set(["animation-range", "animation-timeline", "text-size-adjust"]);
 const camel = (name) => name.replace(/-([a-z])/gu, (_match, letter) => letter.toUpperCase());
 const entries = Object.entries(properties)
   .filter(([name, data]) => !name.startsWith("-") && !excluded.has(name) && (data.status === "standard" || included.has(name)) && lexer.properties[name])
