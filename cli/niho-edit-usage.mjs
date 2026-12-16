@@ -7,6 +7,13 @@ setupで保存した単一profileを使う通常のStudioコマンドは、--stu
 
 niho-edit --origin <https-origin> --site <site-id> mcp
 niho-edit --origin <https-origin> --site <site-id> discover
+niho-edit --studio --origin <studio-origin> projects
+niho-edit --studio --origin <studio-origin> project-create --title <title> --slug <slug> [--locale <locale>] --confirm
+niho-edit --studio --origin <studio-origin> --site <site-id> members list
+niho-edit --studio --origin <studio-origin> --site <site-id> members invite --email <email> [--role <owner|editor>] --confirm [--show-invitation-url]
+niho-edit --studio --origin <studio-origin> --site <site-id> members revoke --invitation-id <uuid> --confirm
+niho-edit --studio --origin <studio-origin> --site <site-id> members role --subject <subject> --role <owner|editor> --confirm
+niho-edit --studio --origin <studio-origin> --site <site-id> members remove --subject <subject> --confirm
 niho-edit [--studio] --origin <https-origin> --site <site-id> read <page-id> --locale <locale>
 niho-edit --origin <https-origin> --site <site-id> outline <page-id> --locale <locale> [--node <id>] [--depth <n>]
 niho-edit --origin <https-origin> --site <site-id> find <page-id> --locale <locale> (--text <text> | --name <name> | --tag <tag> | --style <property=value> | --uses-token <name> | --block <id> | --node <id>)
@@ -123,6 +130,8 @@ lint は指定したページ、または catalog にある全ページの問題
 
 Studio 内サイトの GUI 操作と niho-edit --studio の対応
   GUI 操作                                  CLI コマンド
+  プロジェクト一覧・新規作成                  projects / project-create
+  メンバー・招待・権限管理                    members list / invite / revoke / role / remove
   プロジェクト名・Studio 上のサイト名      site-identity-read → site-identity-save
   ページの一覧・作成・URL・公開状態（下書き）  pages-catalog → page-change
   ページの読取・下書き編集・CMS ブロック設定  read → apply / save
@@ -142,13 +151,15 @@ Studio 内サイトの GUI 操作と niho-edit --studio の対応
   CMS の定義を編集                           cms-schema / cms-schema-save（計画の確認だけは cms-schema-plan / cms-schema-apply）
   CMS の英語の訳（公開は cms-publish）        localization-overview / localization-items-* または cms-v2
 
+プロジェクト作成・一覧とメンバー管理も \`niho-edit --studio\` から実行できます。管理操作には \`--confirm\` が必要です。招待 URL は既定で出力せず、表示する場合は \`--show-invitation-url\` を付けてください。プロジェクト管理 CLI は人のCloudflare Accessログインを使い、Service Authには対応していません。
+
 素材ライブラリは、Studio 内サイトの GUI では提供していません。サイト共通スタイルは、Studio GUI と \`niho-edit --studio styles\` で共通操作を使います。
 Studio-native site の未公開変更は GUI の右上の「公開」と CLI の changes / publish で共通の一覧です。`;
 
 const commandUsageLines = NIHO_EDIT_USAGE.split("\n")
   .filter((line) => line.startsWith("niho-edit "))
   .map((line) => {
-    const command = line.replace(/^niho-edit\s+(?:(?:--studio|\[--studio\])\s+)?--origin <[^>]+> --site <[^>]+>\s+/u, "").replace(/^niho-edit\s+/u, "").split(/\s/u)[0];
+    const command = line.replace(/^niho-edit\s+(?:(?:--studio|\[--studio\])\s+)?--origin <[^>]+>\s+(?:--site <[^>]+>\s+)?/u, "").replace(/^niho-edit\s+/u, "").split(/\s/u)[0];
     return [command, line];
   })
   .filter(([command]) => command && !["mcp", "normalize"].includes(command));
@@ -160,6 +171,9 @@ export const NIHO_EDIT_COMMAND_USAGE = Object.freeze(Object.fromEntries(
 
 /** 公開の入口は2つ（サイトの公開・CMS 項目の公開）。MCP の説明に足す。 */
 export const NIHO_EDIT_COMMAND_NOTES = Object.freeze({
+  projects: "Studio のログイン中ユーザーが参加しているプロジェクトを一覧する。人のCloudflare Accessログインが必要で、Service Authは使えない。MCPでは --studio を渡し、設定済みのStudio originを使う。",
+  "project-create": "Studio にプロジェクトを作る。実行には --confirm と人のCloudflare Accessログインが必要。MCPでは --studio を渡し、設定済みのStudio originを使う。",
+  members: "プロジェクトのメンバー管理。list / invite / revoke / role / remove はオーナーのみ。変更には --confirm が必要で、自分自身の降格・削除は拒否される。MCPでは --studio を渡し、設定済みのSiteを使う。",
   publish: "Studio 内サイトの公開の入口（サイトの公開）。未公開の変更（ページ・共通スタイル・SEO・公開許可・転送・ドメインに合わせた HTML）をまとめて公開する。変更が無くても全 URL を確かめる。CMS の項目は含めない（cms-publish）。",
   "cms-publish": "CMS の項目ごとの公開の入口。日本語と、英語の訳がそろっていれば英語も1回で公開する。英語を出さなかった理由は warnings。サイトの未公開の変更は含めない（publish）。",
   "localization-release-prepare": "--studio では使えない。Studio の英語は cms-publish で日本語と一緒に公開する。",
