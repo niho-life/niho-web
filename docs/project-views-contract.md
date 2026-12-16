@@ -8,6 +8,8 @@
 
 ホストは各呼び出しで現在の認証・対象Projectへの参加資格・唯一のSiteへの権限を検証します。ディレクトリは閲覧できるProjectだけを返します。Projectもsummaryも返せない場合は `forbidden` を返し、秘密や非公開原稿をエラー文に含めません。例外は画面上で一般的な取得失敗になります。権限喪失を取得失敗と区別するには明示的に `forbidden` を返してください。
 
+Studio host のメンバー管理は `GET /api/projects/{projectId}/sites/{siteId}/membership` と、`POST` の `/invitations`・`/invitations/revoke`・`/members/role`・`/members/remove` を使います。各要求で人の Access identity と対象 Site の owner 権限を確認し、書込みは JSON・same-origin のみ受け付けます。招待は7日間で、招待・取消・権限変更・削除は既存の監査記録を残します。自分自身の降格・削除は `409 self_mutation_rejected`、最後の owner の降格・削除は `409 final_owner_required` で拒否します。
+
 画面から渡されるProjectやcallbackは認可の証明ではありません。Dashboard・Editor・設定を開くときにもホストが認可してください。Editorには既存 `createProjectEditorAdapter` を使用できます。
 
 ## ProjectDirectory

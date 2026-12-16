@@ -1255,6 +1255,10 @@ async function revokeInvitation(env: Env, identity: AccessIdentity, projectId: s
 async function changeMemberRole(env: Env, identity: AccessIdentity, projectId: string, siteId: string, body: Record<string, unknown>): Promise<Response> {
   exactKeys(body, ["subject", "role"]);
   if (!validSubject(body.subject) || !validRole(body.role)) throw new InvalidInputError("invalid member role input");
+  if (body.subject === identity.subject) {
+    if (!await ownerContextStatement(env, identity, projectId, siteId).first<AdminContextRow>()) return json({ error: "forbidden" }, 403);
+    return json({ error: "self_mutation_rejected" }, 409);
+  }
   const action = body.role === "owner" ? "member.promoted" : "member.demoted";
   let results: readonly D1Result<unknown>[];
   try {
@@ -1288,6 +1292,10 @@ async function changeMemberRole(env: Env, identity: AccessIdentity, projectId: s
 async function removeMember(env: Env, identity: AccessIdentity, projectId: string, siteId: string, body: Record<string, unknown>): Promise<Response> {
   exactKeys(body, ["subject"]);
   if (!validSubject(body.subject)) throw new InvalidInputError("invalid member input");
+  if (body.subject === identity.subject) {
+    if (!await ownerContextStatement(env, identity, projectId, siteId).first<AdminContextRow>()) return json({ error: "forbidden" }, 403);
+    return json({ error: "self_mutation_rejected" }, 409);
+  }
   let results: readonly D1Result<unknown>[];
   try {
     results = await env.DB.batch<unknown>([

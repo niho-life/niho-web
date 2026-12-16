@@ -25,7 +25,9 @@ function runCli(command, args, stdin, { origin, siteId }) {
 
   const cliArgs = command === "cms-diff"
     ? [CLI_PATH, command, ...args]
-    : [CLI_PATH, "--origin", origin, "--site", siteId, command, ...args];
+    : ["projects", "project-create"].includes(command)
+      ? [CLI_PATH, "--origin", origin, command, ...args]
+      : [CLI_PATH, "--origin", origin, "--site", siteId, command, ...args];
   return new Promise((resolve) => {
     const child = spawn(process.execPath, cliArgs, { shell: false, env: process.env, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
