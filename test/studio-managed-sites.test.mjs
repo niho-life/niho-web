@@ -1637,7 +1637,7 @@ testWithD1("Studio form canvas sample resolves only approved references on the c
   assert.equal((await readSource(dropin.refId)).status, 422);
 });
 
-testWithD1("published page permits only approved embeds and serves NIHO connections only for its active page revision", async (t) => {
+testWithD1("new sites allow HTTPS embeds by default and serve NIHO connections only for their active page revision", async (t) => {
   const h = await fixture(t);
   const { projectId, siteId } = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Embeds", slug: "embeds", locale: "ja" }), 201);
   const api = `/api/projects/${projectId}/sites/${siteId}/editor`, settingsPath = api + "/public-settings", publicPath = "/s/embeds/";
@@ -1646,13 +1646,16 @@ testWithD1("published page permits only approved embeds and serves NIHO connecti
   const send = (method, path, value, options) => h.send(MANAGEMENT_ORIGIN, method, path, value, options);
   const publish = () => publishSite(h.send, siteId);
   const initial = await body(await send("GET", settingsPath), 200);
+  assert.deepEqual(initial.settings.frameOrigins, ["*"], "new Studio sites allow HTTPS iframe origins by default");
   const savePolicy = (settings, expectedVersion = initial.version, options) => send("POST", settingsPath, { expectedVersion, settings }, options);
-  const frameOrigins = ["https://niho.life", "https://www.youtube-nocookie.com", "https://calendar.example.test", "https://lottie.host", "https://unused.example.test"];
+  const frameOrigins = ["*"];
   const resourceOrigins = ["https://images.example.test", "https://video.example.test", "https://fonts.example.test"];
   const measurementId = "G-TEST12345", settings = { frameOrigins, resourceOrigins, ga4MeasurementId: measurementId };
   assert.equal((await savePolicy(settings, initial.version, { token: h.otherToken })).status, 403);
   assert.equal((await savePolicy({ ...settings, frameOrigins: ["https://frame.test;"] })).status, 422);
   assert.equal((await savePolicy({ ...settings, frameOrigins: [PUBLIC_ORIGIN] })).status, 422);
+  assert.equal((await savePolicy({ ...settings, resourceOrigins: ["*"] })).status, 422, "the iframe wildcard does not allow arbitrary image or font sources");
+  assert.equal((await savePolicy({ ...settings, scriptOrigins: ["*"] })).status, 422, "the iframe wildcard does not allow arbitrary scripts");
   assert.equal((await savePolicy({ ...settings, resourceOrigins: ["https://*.example.test"] })).status, 422);
   assert.equal((await savePolicy({ ...settings, ga4MeasurementId: 'G-BAD"><script>' })).status, 422);
   const savedPolicy = await body(await savePolicy(settings), 200);
@@ -1724,7 +1727,8 @@ testWithD1("published page permits only approved embeds and serves NIHO connecti
   assert.equal(response.status, 200);
   assert.match(html, /youtube-nocookie\.com\/embed\/abcdefghijk/u);
   assert.match(html, /calendar\.example\.test\/public/u);
-  assert.doesNotMatch(html, /vimeo\.com|launchToken|unused\.example\.test|denied\.example\.test|fonts\.example\.test/u);
+  assert.match(html, /player\.vimeo\.com/u, "the default wildcard permits a Vimeo iframe");
+  assert.doesNotMatch(html, /launchToken|unused\.example\.test|denied\.example\.test|fonts\.example\.test/u);
   assert.match(html, /<img[^>]+src="https:\/\/images\.example\.test\/cover\.webp"/u);
   assert.match(html, /srcSet="https:\/\/images\.example\.test\/cover\.avif"/iu);
   assert.match(html, /aria-label="Still described"/u);
@@ -1737,14 +1741,15 @@ testWithD1("published page permits only approved embeds and serves NIHO connecti
   assert.equal([...html.matchAll(/<video\b/gu)].length, 1);
   assert.ok(html.includes(`data-managed-embed-ref="${refId}"`));
   assert.ok(html.includes(PUBLIC_EMBED_SCRIPT) && html.includes(PUBLIC_PRESENTATION_SCRIPT));
-  assert.match(csp, /frame-src https:\/\/calendar\.example\.test https:\/\/lottie\.host https:\/\/niho\.life https:\/\/www\.youtube-nocookie\.com/u);
+  assert.match(csp, /frame-src https:\/\/calendar\.example\.test https:\/\/lottie\.host https:\/\/niho\.life https:\/\/player\.vimeo\.com https:\/\/www\.youtube-nocookie\.com/u);
+  assert.doesNotMatch(csp, /frame-src[^;]*\*/u, "the public CSP still lists only origins actually used on this page");
   // GA4 は Google タグの公式の CSP 指定に合わせる。
   assert.match(csp, /script-src 'sha256-[^' ]+' https:\/\/\*\.googletagmanager\.com https:\/\/sites\.example\/s\/embeds\/_niho\/[^;]+;/u);
   assert.match(csp, /img-src 'self' https:\/\/\*\.google-analytics\.com https:\/\/\*\.googletagmanager\.com https:\/\/images\.example\.test;/u);
   assert.match(csp, /connect-src 'self' https:\/\/\*\.analytics\.google\.com https:\/\/\*\.google-analytics\.com https:\/\/\*\.googletagmanager\.com https:\/\/analytics\.google\.com;/u);
   assert.match(csp, /media-src https:\/\/video\.example\.test;/u);
   assert.match(csp, /font-src 'none';/u);
-  assert.doesNotMatch(csp, /unused\.example\.test|vimeo\.com|denied\.example\.test|fonts\.example\.test|https:(?:[ ;]|$)|https:\/\/\*\.google\.com/u);
+  assert.doesNotMatch(csp, /unused\.example\.test|denied\.example\.test|fonts\.example\.test|https:(?:[ ;]|$)|https:\/\/\*\.google\.com/u);
   assert.match(csp, /form-action 'none'/u);
   const analyticsScript = /<script>([^<]+)<\/script>/u.exec(html)[1];
   assert.ok(csp.includes(`'sha256-${createHash("sha256").update(analyticsScript).digest("base64")}'`));

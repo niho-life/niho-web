@@ -15,7 +15,7 @@ import { editorRendererToken, editorRendererTokenProp } from "./editor-renderer-
 import { iconGlyph } from "./icons.js";
 import { publicRenderText } from "./render-text.js";
 import { projectItemLists } from "./item-list.js";
-import { isTrustedNihoTravelEmbedSource, nihoTravelPreviewSource, normalizeEmbedSource, parseBlankEmbedRegistry, resolveBlankEmbed, type BlankEmbedRegistry } from "./embeds.js";
+import { isFrameOriginAllowed, isTrustedNihoTravelEmbedSource, nihoTravelPreviewSource, normalizeEmbedSource, parseBlankEmbedRegistry, resolveBlankEmbed, type BlankEmbedRegistry } from "./embeds.js";
 
 export type BlockDefinition = BlockContract & {
   /** ホストアプリが所有する同期 React コンポーネント。JSON から実行コードを読まない。 */
@@ -309,7 +309,7 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
               "data-nw-url-embed-frame": "", style: { width: "100%", minHeight: 0, flex: "1 1 auto", border: 0, display: "block" } }),
             // 元URLのリンクは、表示を拒否されうる一般の URL のため。ホストが許可した origin（frameOrigins）と
             // NIHO の予定表は表示できる前提なので出さない。
-            trustedSchedule || blankEmbeds?.frameOrigins?.includes(sourceUrl.origin) ? null : createElement("a", { href: frameSource, target: "_blank", rel: "noopener noreferrer", "data-nw-url-fallback": "",
+            trustedSchedule || isFrameOriginAllowed(blankEmbeds?.frameOrigins, sourceUrl.origin, blankEmbeds?.parentOrigin) ? null : createElement("a", { href: frameSource, target: "_blank", rel: "noopener noreferrer", "data-nw-url-fallback": "",
               style: { flex: "0 0 auto", padding: 10, textAlign: "center" } }, text.openOriginal)));
       }
       if (node.embed.provider === "lottie") return createElement("div", { ...attrs, key: node.id, "data-nw-node": node.id, ...owned(node.id),

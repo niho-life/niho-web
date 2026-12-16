@@ -6,7 +6,7 @@ import { cmsArray, cmsCollection, cmsId, cmsItemKey, parseCmsValues, type CmsIte
 import { cmsPageBindingProblems, parseCmsPageBindings, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
 import { parsePageDocument, type PageDocument } from "../src/core.js";
 import { buildSiteImportCmsLocalization, importPageUrl, parseSiteImportPlan, parseSiteImportTarget, resolveSiteImportSourceVersion, SITE_IMPORT_DIGEST, siteImportDigest, siteImportResourceId } from "../src/managed-site-import.js";
-import { MANAGED_EMBED_REF, managedBlockContracts, parseManagedPublicPolicy, registeredNihoEmbed } from "./managed-embed-contract.js";
+import { isFrameOriginAllowed, MANAGED_EMBED_REF, managedBlockContracts, parseManagedPublicPolicy, registeredNihoEmbed } from "./managed-embed-contract.js";
 import { walkNodes } from "../src/node-tree.js";
 import { validatePagePath } from "../src/pages.js";
 import { fail, identifier, keys, line, localeCode, record } from "../src/validation-utils.js";
@@ -285,7 +285,7 @@ async function importPage(scope: Scope, value: unknown) {
     keys(entry, ["refId", "src"], at);
     if (typeof entry.refId !== "string" || !MANAGED_EMBED_REF.test(entry.refId) || !refs.delete(entry.refId)) fail(at, "unexpected embed reference");
     const src = registeredNihoEmbed(entry.src, target.verificationOrigin, publicPath);
-    if (!src || !frameOrigins?.includes(src.origin)) fail(at, "embed connection is outside the configured verification scope");
+    if (!src || !isFrameOriginAllowed(frameOrigins ?? undefined, src.origin, target.verificationOrigin)) fail(at, "embed connection is outside the configured verification scope");
     return { refId: entry.refId, src: src.href };
   });
   if (refs.size) return { error: "invalid_import" };

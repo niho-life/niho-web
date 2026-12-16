@@ -99,7 +99,7 @@ CMS 項目の「プレビュー」とデザインエディタの共有プレビ�
 
 ### 埋め込みと計測の設定
 
-オーナーはプロジェクト設定の「公開配信」で iframe と画像・動画の HTTPS origin をそれぞれ登録する。origin は URL の正規化後に完全一致させる。たとえば YouTube は `https://www.youtube-nocookie.com` を登録する。カレンダーなどの公開 URL はエディターの「外部URL」から追加する。SEO設定には GA4 測定 ID とサイト共通 metadata を保存する。設定は下書きで、次のサイトの公開で生成物へ反映する。初期状態で外部 iframe、外部の画像・動画、計測は読み込まない。
+オーナーはプロジェクト設定の「公開配信」で iframe と画像・動画の HTTPS origin をそれぞれ登録する。origin は URL の正規化後に完全一致させる。新しい Studio サイトの `frameOrigins` は `['*']` で始まり、HTTP とページ自身の origin を除くすべての HTTPS origin の iframe を許可する。公開時の CSP には、そのページが実際に使う origin だけを追加する。読み込み先を絞る場合は `*` を個別の origin に置き換える。画像・動画、JavaScript、通信の origin は別設定で、初期状態では外部から読み込まない。カレンダーなどの公開 URL はエディターの「外部URL」から追加する。SEO設定には GA4 測定 ID とサイト共通 metadata を保存する。設定は下書きで、次のサイトの公開で生成物へ反映する。
 
 `GET /api/projects/{projectId}/sites/{siteId}/editor/public-settings` は `{ settings: { frameOrigins, resourceOrigins, seo }, version }` を返す。同じ URL への `POST` は `{ settings, expectedVersion }` を受け、版が古ければ 409 を返す。SEOだけを編集する `GET` / `POST /api/projects/{projectId}/sites/{siteId}/editor/seo-settings` は `{ settings, version }` を返し、同じ `public_policy_version` をCASに使う。CLI は `site-seo-read` で `{ settings, version }` を読み、編集したsnapshotを `site-seo-save --json` に渡す。古いWorkerとの互換性のため、GA4測定IDは既存public policyにも同じ値を保持する。計測を設定したサイトでは、`noindex` のページも含め、広告連携を無効にした Google tag を読み込む。最初の画面の表示を優先するため、計測の設定（`config`）は HTML の中で先に積み、`gtag.js` はページの `load` の後に1回だけ読み込む。`gtag.js` は読み込んだ時点で積んだ設定を処理し、page_view を1回送る。読み込む前に離脱した閲覧は計測されない。GA4 を外す場合は `seo.ga4MeasurementId: null` を指定する。
 

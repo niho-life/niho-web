@@ -5,7 +5,7 @@ import { assetKey, collectAssetReferences, type ResolvedAsset } from "../src/ass
 import type { CmsPublicAsset } from "../src/cms-v2.js";
 import { isSafePublicUrl } from "../src/validation-utils.js";
 import { publicRenderText } from "../src/render-text.js";
-import { MANAGED_EMBED_REF, managedEmbedContract, registeredNihoEmbed, type ManagedPublicPolicy } from "./managed-embed-contract.js";
+import { isFrameOriginAllowed, MANAGED_EMBED_REF, managedEmbedContract, registeredNihoEmbed, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { kamakuraOgImageUrl, kamakuraResponsiveImageSrcSet, kamakuraResponsiveImageUrl, responsiveImageVariants, studioImageSrcSet } from "./kamakura-public-images.js";
 import { BACKGROUND_IMAGE_BANDS, backgroundImageCandidates } from "../src/css.js";
 import type { ManagedD1 } from "./managed-sites.js";
@@ -59,7 +59,7 @@ export function publishedEmbeds(document: PageDocument, scope: EmbedScope, polic
   return connections(scope).flatMap(({ refId, src }) => {
     if (!refs.has(refId)) return [];
     const url = registeredNihoEmbed(src, scope.parentOrigin, scope.publicPath);
-    return url && policy.frameOrigins.includes(url.origin) ? [{ refId, src: url }] : [];
+    return url && isFrameOriginAllowed(policy.frameOrigins, url.origin, scope.parentOrigin) ? [{ refId, src: url }] : [];
   });
 }
 
@@ -247,7 +247,7 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
     if (node.embed) {
       const origin = frameOrigin(node.embed);
       const needsPresentation = ["lottie", "facebook", "instagram"].includes(node.embed.provider);
-      if (!origin || !policy.frameOrigins.includes(origin) || needsPresentation && !publicScriptPaths.presentation) {
+      if (!origin || !isFrameOriginAllowed(policy.frameOrigins, origin, parentOrigin) || needsPresentation && !publicScriptPaths.presentation) {
         return { ...node, embed: { provider: node.embed.provider, title: node.embed.title } };
       }
       presentation ||= needsPresentation;
