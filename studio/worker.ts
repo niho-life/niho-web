@@ -275,6 +275,8 @@ const EDITOR_TIMEOUT_MILLISECONDS = 12_000;
 // 12 秒では commit が済んでも応答が間に合わず「接続できません」になった（kamakura-site#109 の受入）。
 const KAMAKURA_RELEASE_TIMEOUT_MILLISECONDS = 30_000;
 const KAMAKURA_EDITOR_UPSTREAM_ORIGIN = "https://next-kamakura.niho.life";
+// Google Maps の埋め込みが使うパスだけを許可し、編集画面のCSPを狭く保つ。
+const MANAGED_EDITOR_MAP_FRAME_SOURCES = ["https://www.google.com/maps", "https://www.google.com/maps/", "https://maps.google.com/maps"];
 const KAMAKURA_EDITING_API_ORIGIN = "https://kamakura.niho.life";
 const KAMAKURA_EDITING_API_PATH_PREFIX = "/api/edit/v1";
 const KAMAKURA_EDITING_API_EDITOR_PREFIX = "/editor/editing-api/v1";
@@ -3463,7 +3465,7 @@ async function handle(request: Request, env: Env, timing: StudioRequestTiming, a
       kamakuraEditor ? [KAMAKURA_EDITOR_UPSTREAM_ORIGIN, ...(previewUploadOrigin ? [previewUploadOrigin] : [])] : dashboardConnect,
       kamakuraEditor ? [`${KAMAKURA_MEDIA_ORIGIN}/niho-web/fonts/v1/`] : managedFontOrigins,
       kamakuraEditor ? ["https://www.instagram.com/embed.js"] : [],
-      kamakuraEditor ? ["https:"] : managedEditor ? [`${NIHO_ORIGIN}/embed/`] : dashboardFrames);
+      kamakuraEditor ? ["https:"] : managedEditor ? [`${NIHO_ORIGIN}/embed/`, ...MANAGED_EDITOR_MAP_FRAME_SOURCES] : dashboardFrames);
   }
   return staticAsset(request, env, url);
 }

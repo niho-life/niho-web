@@ -1109,6 +1109,24 @@ test("Basic の標準埋め込みはカード UI、URL 正規化、保存・再�
     }
   } finally { await app.cleanup(); }
 });
+test("Google Maps appears in the edit canvas after its safe embed URL is entered", async () => {
+  const app = await setup();
+  try {
+    await click("追加");
+    const target = document.querySelector('.e-preset-preview[data-preset="embed-map"]')?.closest("button");
+    assert.ok(target);
+    await act(async () => target.click()); await flush();
+    const staticCanvas = document.querySelector("iframe");
+    await change(input("埋め込み URL"), "https://www.google.com/maps/embed?pb=!1m18!2m3%20Public%20Place");
+    await change(input("アクセシブルなタイトル"), "周辺地図");
+    const canvas = document.querySelector("iframe"), mapFrame = canvas.contentDocument.querySelector('[data-nw-embed="map"] iframe');
+    assert.notEqual(canvas, staticCanvas);
+    assert.equal(canvas.getAttribute("sandbox"), "allow-same-origin allow-scripts");
+    assert.equal(mapFrame.getAttribute("src"), "https://www.google.com/maps/embed?pb=!1m18!2m3%20Public%20Place");
+    assert.equal(mapFrame.getAttribute("sandbox"), "allow-scripts allow-same-origin");
+    assert.equal(mapFrame.style.pointerEvents, "none");
+  } finally { await app.cleanup(); }
+});
 test("外部URLの新規追加はopt-inで、保存とTravel previewの制限権限を共有する", async () => {
   const blankEmbeds = createBlankEmbedRegistry({ parentOrigin: "https://editor.example.test", entries: [] });
   const app = await setup({ props: { enableUrlEmbeds: true, blankEmbeds } });

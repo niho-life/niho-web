@@ -533,6 +533,21 @@ testWithD1("the managed editor's font policy follows only its site's approved re
   assert.equal(await fontPolicy(editorPath(site)), "font-src 'self'");
 });
 
+testWithD1("the managed editor allows only Google Maps embed paths for its map preview", async (t) => {
+  const h = await fixture(t);
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "editor-maps", slug: "editor-maps", locale: "ja" }), 201);
+  const editorPath = `/projects/${site.projectId}/sites/${site.siteId}/editor`;
+  const editor = await h.send(MANAGEMENT_ORIGIN, "GET", editorPath);
+  assert.equal(editor.status, 200);
+  const csp = editor.headers.get("Content-Security-Policy");
+  const framePolicy = csp.split("; ").find((directive) => directive.startsWith("frame-src "));
+  assert.equal(framePolicy, "frame-src 'self' https://niho.life/embed/ https://www.google.com/maps https://www.google.com/maps/ https://maps.google.com/maps");
+  assert.doesNotMatch(framePolicy, /https:\s*(?:;|$)|googleusercontent|google\.com(?!\/maps)/u);
+  const dashboard = await h.send(MANAGEMENT_ORIGIN, "GET", `/projects/${site.projectId}/sites/${site.siteId}`);
+  assert.equal(dashboard.status, 200);
+  assert.doesNotMatch(dashboard.headers.get("Content-Security-Policy"), /google\.com/u);
+});
+
 testWithD1("a site styles save stores only the changed part, and a part saved before is not stored again (#528)", async (t) => {
   const h = await fixture(t);
   const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Style parts", slug: "style-parts", locale: "ja" }), 201);
