@@ -24,7 +24,7 @@ export function formatDateTime(value: string | number | Date): string {
 const formatTime = (date: Date) => `${pad(date.getHours())}:${pad(date.getMinutes())}`;
 export const revisionKindLabels: Readonly<Record<EditorRevisionKind, string>> = { draft: "下書き保存", autosave: "自動保存", snapshot: "スナップショット", publish: "公開", rollback: "公開版に戻す" };
 const revisionOperationLabels: Readonly<Record<EditorRevisionOperationType, string>> = {
-  text: "テキスト", attribute: "属性", booleanAttribute: "フォーム属性", formChoices: "選択肢", formCompletionPage: "完了ページ", icon: "アイコン", tag: "タグ", prop: "ブロック設定",
+  text: "テキスト", attribute: "属性", booleanAttribute: "オン・オフの設定", formChoices: "選択肢", formCompletionPage: "完了ページ", icon: "アイコン", tag: "タグ", prop: "ブロック設定",
   style: "見た目", resize: "サイズ", styles: "見た目", styleRange: "見た目", token: "デザイントークン", tokenReplace: "色の置き換え", textStyle: "文字スタイル", nodeTextStyle: "文字スタイルの割当",
   state: "状態別の見た目", appear: "登場演出", motionPreset: "動き", hidden: "表示幅", title: "ページタイトル", add: "要素追加", addMany: "要素追加", replaceChildren: "子要素の置換", itemList: "静的リストのデータ", itemListConversion: "静的リストの切替",
   image: "画像", video: "動画", embedSource: "埋め込み元", embedTitle: "埋め込み名", loopBox: "流れる帯", background: "背景画像", replaceAsset: "素材の置換", duplicate: "複製", remove: "削除", move: "移動",

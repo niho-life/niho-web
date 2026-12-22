@@ -4,14 +4,14 @@ import { hiddenAt } from "./style-model.js";
 import type { PageDocument } from "./types.js";
 
 /** レイヤー行の図形。STUDIO のレイヤーパネルに合わせ、テキストは T、画像は左上を塗った四角、ボックスは四角、コンポーネント（配置した再利用部品）は紫のひし形。リストとセクションは niho-web の要素の種類を見分けるために加える。 */
-export type LayerGlyphName = "text" | "image" | "list" | "section" | "box" | "part" | "block";
+export type LayerGlyphName = "text" | "image" | "list" | "section" | "toggle" | "box" | "part" | "block";
 const sectionTags = new Set(["section", "header", "footer", "nav", "main", "aside", "article"]), listTags = new Set(["ul", "ol", "dl"]);
 export function layerGlyphName(entry: Pick<LayerEntry, "kind" | "node">): LayerGlyphName {
   if (entry.kind === "instance") return "part";
   if (entry.kind === "component") return "block";
   if (entry.kind === "image" || entry.kind === "text") return entry.kind;
   const tag = entry.node.type === "element" ? entry.node.tag : "";
-  return listTags.has(tag) ? "list" : sectionTags.has(tag) ? "section" : "box";
+  return tag === "details" ? "toggle" : listTags.has(tag) ? "list" : sectionTags.has(tag) ? "section" : "box";
 }
 const solid = { fill: "currentColor", stroke: "none" };
 const layerGlyphs: Record<LayerGlyphName, ReactNode> = {
@@ -19,6 +19,7 @@ const layerGlyphs: Record<LayerGlyphName, ReactNode> = {
   image: <><rect x="2.5" y="2.5" width="11" height="11" rx="1.3" /><path d="M3.3 3.3h9L3.3 12.3z" {...solid} /></>,
   list: <><path d="M6 4.3h7M6 8h7M6 11.7h7" /><circle cx="3.2" cy="4.3" r=".9" {...solid} /><circle cx="3.2" cy="8" r=".9" {...solid} /><circle cx="3.2" cy="11.7" r=".9" {...solid} /></>,
   section: <><rect x="2.5" y="2.5" width="11" height="11" rx="1.3" /><path d="M2.5 6.2h11" /></>,
+  toggle: <><rect x="2.5" y="2.5" width="11" height="11" rx="1.3" /><path d="m5.6 6.9 2.4 2.4 2.4-2.4" /></>,
   box: <rect x="2.5" y="2.5" width="11" height="11" rx="1.3" />,
   part: <path d="m8 2.3 5.7 5.7L8 13.7 2.3 8z" />,
   block: <><path d="m8 2.3 5.7 5.7L8 13.7 2.3 8z" /><circle cx="8" cy="8" r="1.4" {...solid} /></>
