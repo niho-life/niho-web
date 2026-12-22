@@ -457,8 +457,11 @@ async function releaseOperation(store: CmsStore, site: Site, capability: CmsCapa
   const input = parseCmsApplyInput(body, site.siteId);
   const plan = await readPlan<CmsReleaseProposal>(store, site, capability, operation, input.operationId, input.confirmationToken);
   if (!plan) return notFound();
+  // release は releaseId ごとの不変オブジェクトなので、項目の時刻は確定した時刻ではなく計画した時刻にする。
+  // 失敗した確定を秒が変わってからやり直すと、書いた release と食い違い、公開できなくなる。
+  const plannedAt = iso(Date.parse(plan.expiresAt) / 1000 - PLAN_TTL);
   const checked = checkCmsReleaseApply(siteScope(site), input, { ...plan, operation }, dateNow(),
-    await releaseContext(store, site, plan.candidate.snapshot.items));
+    { ...await releaseContext(store, site, plan.candidate.snapshot.items), now: plannedAt });
   if (checked.status !== "allowed") return json(checked, 409);
   const { snapshot } = checked.candidate, at = dateNow();
   store.remember(snapshot);
