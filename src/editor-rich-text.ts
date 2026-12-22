@@ -7,8 +7,13 @@ const inlineTags = new Set<ElementTag>(["a", "strong", "em", "span", "small", "b
 const blockTags = new Set<ElementTag>(["p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "ul", "ol"]);
 const id = () => `edit_${crypto.randomUUID().replaceAll("-", "")}`;
 
+const isPlainInline = (node: PageNode): boolean => node.type === "text" ||
+  node.type === "element" && !node.icon && /^(?:strong|em|b|i|small|span|br)$/.test(node.tag) && node.children.every(isPlainInline);
+
 export function isDirectlyEditable(node: PageNode): node is ElementNode {
   return node.type === "element" && (/^(?:p|h[1-6]|span)$/.test(node.tag) ||
+    // 文字だけのリンク。画像・アイコン・ボックスを含むリンクは、中の要素をそれぞれ編集する。
+    (node.tag === "a" && node.children.length > 0 && node.children.every(isPlainInline)) ||
     (node.tag === "div" && node.attrs?.role === "group" && node.attrs?.["aria-label"] === "リッチテキスト"));
 }
 

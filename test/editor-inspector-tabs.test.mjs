@@ -364,6 +364,98 @@ test("canvas clicks select a group, and direct clicks and layer rows select the 
   } finally { await app.cleanup(); }
 });
 
+/** 特商法の表と同じ形: 表 > 行 > 項目名と、文字全体がリンクの値。 */
+function contactTable() {
+  const page = structuredClone(fixture), text = (value) => [{ type: "text", text: value }];
+  const row = (id, value) => ({ type: "element", tag: "div", id: `${id}-row`, children: [{ type: "element", tag: "p", id: `${id}-label`, children: text(id) }, value] });
+  page.body = [{ type: "element", tag: "section", id: "root", children: [{ type: "element", tag: "div", id: "table", children: [
+    row("mail", { type: "element", tag: "a", id: "mail-link", attrs: { href: "mailto:old@example.test" }, children: text("info@example.test") }),
+    row("phone", { type: "element", tag: "p", id: "phone-value", children: text("000") })
+  ] }] }];
+  return page;
+}
+const node = (id) => `[data-nw-node="${id}"]`;
+const selectedLayer = () => document.querySelector("[role=treeitem][aria-selected=true]")?.closest("[data-node-id]")?.dataset.nodeId;
+const hovered = () => [...frame().contentDocument.querySelectorAll("[data-nw-hover]")].map((element) => element.dataset.nwNode);
+
+test("clicking the same place again selects one level deeper, and the hover outline shows the next target", async () => {
+  const app = await setup({ document: contactTable() });
+  try {
+    await click(button("レイヤー"));
+    await canvasEvent(node("mail-link"), "mousemove");
+    assert.deepEqual(hovered(), ["mail-row"]);
+    await canvasEvent(node("mail-link"), "click");
+    assert.equal(selectedLayer(), "mail-row");
+    assert.deepEqual(hovered(), ["mail-link"], "the next target is shown without moving the pointer");
+    await canvasEvent(node("mail-link"), "click");
+    assert.equal(selectedLayer(), "mail-link");
+    await canvasEvent(node("mail-link"), "click");
+    assert.equal(selectedLayer(), "mail-link", "the deepest element stays selected");
+    await canvasEvent(node("phone-value"), "click");
+    assert.equal(selectedLayer(), "phone-row", "another box starts from its group again");
+    for (const expected of ["table", "root"]) {
+      await canvasEvent(node("phone-value"), "keydown", { key: "Escape" });
+      assert.equal(selectedLayer(), expected);
+    }
+    for (const expected of ["phone-row", "phone-value"]) {
+      await canvasEvent(node("phone-value"), "click");
+      assert.equal(selectedLayer(), expected);
+    }
+    await canvasEvent(node("mail-link"), "mousemove", { metaKey: true });
+    assert.deepEqual(hovered(), ["mail-link"], "⌘ points at the element that ⌘-click selects");
+    await canvasEvent(node("mail-link"), "mouseout");
+    assert.deepEqual(hovered(), [], "leaving the canvas clears the outline");
+  } finally { await app.cleanup(); }
+});
+
+test("Shift-clicking inside the selected box toggles the box instead of selecting it together with its child", async () => {
+  const app = await setup({ document: contactTable() });
+  try {
+    await click(button("レイヤー"));
+    await canvasEvent(node("mail-link"), "click");
+    await canvasEvent(node("phone-value"), "click", { shiftKey: true });
+    const ids = () => [...document.querySelectorAll("[role=treeitem][aria-selected=true]")].map((item) => item.closest("[data-node-id]").dataset.nodeId).sort();
+    assert.deepEqual(ids(), ["mail-row", "phone-row"]);
+    await canvasEvent(node("phone-value"), "click", { shiftKey: true });
+    assert.deepEqual(ids(), ["mail-row"]);
+  } finally { await app.cleanup(); }
+});
+
+test("double-clicking a text link edits its text in place, keeps its destination, and the text tab edits the destination", async () => {
+  const app = await setup({ document: contactTable() });
+  try {
+    let link = await canvasEvent(node("mail-link"), "dblclick");
+    assert.equal(link.contentEditable, "true");
+    link.firstChild.textContent = "help@example.test";
+    link = await canvasEvent(node("mail-link"), "keydown", { key: "Escape" });
+    assert.equal(link.textContent, "help@example.test");
+    assert.equal(link.getAttribute("href"), "mailto:old@example.test");
+    assert.equal(right().querySelector('.e-inspector-tabs [aria-selected="true"]').textContent, "テキスト");
+    assert.equal(input("テキスト", right()).value, "help@example.test");
+    const destination = input("リンク先 URL", right());
+    assert.equal(destination.value, "mailto:old@example.test");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value").set.call(destination, "mailto:help@example.test");
+      destination.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+    await act(async () => destination.dispatchEvent(new dom.window.FocusEvent("focusout", { bubbles: true }))); await flush();
+    assert.equal(frame().contentDocument.querySelector(node("mail-link")).getAttribute("href"), "mailto:help@example.test");
+    await editorTab("設定");
+    assert.equal(input("リンク先 URL", right()).value, "mailto:help@example.test");
+  } finally { await app.cleanup(); }
+});
+
+test("a link that contains an image or an icon is not edited as one text", async () => {
+  const page = contactTable(), link = page.body[0].children[0].children[0].children[1];
+  link.children.push({ type: "element", tag: "span", id: "mail-icon", icon: "arrow-right", attrs: { role: "img", "aria-label": "矢印" }, children: [] });
+  const app = await setup({ document: page });
+  try {
+    const element = await canvasEvent(node("mail-link"), "dblclick");
+    assert.notEqual(element.getAttribute("contenteditable"), "true");
+    assert.equal(frame().contentDocument.querySelector(".nw-text-toolbar"), null);
+  } finally { await app.cleanup(); }
+});
+
 test("a name is editable and saved only after discovery enables the setting", async () => {
   const legacy = await setup({ adapter: { discoverPageNodeNames: async () => false } });
   try {
