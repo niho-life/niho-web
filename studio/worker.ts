@@ -2,6 +2,7 @@ import { parseKamakuraAssetUploadIntent } from "./kamakura-asset-upload-contract
 import { EDITING_EDITOR_SNAPSHOT_ACCEPT } from "../src/editing-page-snapshot.js";
 import { isKamakuraProject, parseProjectAliasPath, parseProjectEditorPath, projectShortcutTarget } from "./project-routes.mjs";
 declare const __STUDIO_INDEX_PATH__: string;
+declare const __STUDIO_LOAD_RETRY_SCRIPT_SOURCE__: string;
 import { siteAdmin } from "./site-admin.mjs";
 import { managedDirectoryThumbnails, ogImageFromHtml, safeDirectoryImage } from "./directory-thumbnails.js";
 import { KAMAKURA_CATALOG_CONTRACT_ERROR_CODE, KAMAKURA_CATALOG_CONTRACT_ERROR_STATUS, KamakuraCatalogContractError, KAMAKURA_COMMON_PAGE_ID, KAMAKURA_EDITOR_SITE_ID, isKamakuraEditorDomain, parseKamakuraCatalog } from "./kamakura-catalog.js";
@@ -2899,7 +2900,9 @@ function withStaticSecurity(response: Response, editor = false, connectOrigins: 
   const connectSrc = `connect-src 'self'${connectOrigins.map((origin) => ` ${origin}`).join("")};`;
   // editor は自分のプレビュー枠（'self'）と接続先、Dashboard はサイト側の管理画面の origin だけを枠に許す
   const frames = editor ? ["'self'", ...frameSources] : frameSources;
-  headers.set("Content-Security-Policy", `default-src 'none'; script-src 'self'${scriptSources.map((source) => ` ${source}`).join("")}; style-src 'self'` + (editor ? " 'unsafe-inline'" : "") + "; img-src 'self' https:; " + connectSrc + ` font-src 'self'${fontSources.map((source) => ` ${source}`).join("")};` + (frames.length ? ` frame-src ${frames.join(" ")};` : "") + " frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+  // index.html の読込失敗を読み直す inline script（build が hash を埋める）。
+  const loadRetry = typeof __STUDIO_LOAD_RETRY_SCRIPT_SOURCE__ === "string" ? [__STUDIO_LOAD_RETRY_SCRIPT_SOURCE__] : [];
+  headers.set("Content-Security-Policy", `default-src 'none'; script-src 'self'${[...scriptSources, ...loadRetry].map((source) => ` ${source}`).join("")}; style-src 'self'` + (editor ? " 'unsafe-inline'" : "") + "; img-src 'self' https:; " + connectSrc + ` font-src 'self'${fontSources.map((source) => ` ${source}`).join("")};` + (frames.length ? ` frame-src ${frames.join(" ")};` : "") + " frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
   headers.set("Cross-Origin-Opener-Policy", "same-origin");
   headers.set("Cross-Origin-Resource-Policy", "same-origin");
   headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()");

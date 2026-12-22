@@ -47,6 +47,39 @@ function route(page, path, text = path) {
   return { ...page, path, sourceRevision: 1, html: "<h1>" + text + "</h1>", title: text };
 }
 
+const manyRoutes = () => Array.from({ length: 20 }, (_, index) => route({ pageId: "page" + index, locale: "ja" }, "/p/" + index));
+
+test("route artifacts are stored several at a time, and the manifest only after all of them", async () => {
+  const { bucket, objects, writes } = fixture();
+  let inFlight = 0, peak = 0;
+  const put = bucket.put;
+  bucket.put = async (key, value, options) => {
+    peak = Math.max(peak, ++inFlight);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    try { return await put(key, value, options); } finally { inFlight--; }
+  };
+  const result = await preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "parallel", routes: manyRoutes() });
+  assert.equal(peak, 6, "the Worker opens at most six connections at once");
+  assert.equal(writes.at(-1), result.manifestKey);
+  const manifest = JSON.parse(objects.get(result.manifestKey));
+  assert.equal(manifest.routes.length, 20);
+  for (const { artifactKey } of manifest.routes) assert.ok(objects.has(artifactKey), artifactKey);
+});
+
+test("a failed artifact write reports that route and writes no manifest", async () => {
+  const { bucket, writes } = fixture();
+  const put = bucket.put;
+  bucket.put = async (key, value, options) => {
+    if (value === "<h1>/p/3</h1>") throw new Error("storage unavailable");
+    return put(key, value, options);
+  };
+  const failed = [];
+  await assert.rejects(preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "failed", routes: manyRoutes(),
+    onRouteWriteFailure: (path) => failed.push(path) }), /storage unavailable/u);
+  assert.deepEqual(failed, ["/p/3"]);
+  assert.equal(writes.some((key) => key.includes("/manifests/")), false);
+});
+
 test("legacy page publication manifest matches the pre-change output", async () => {
   const { bucket, objects } = fixture();
   const document = JSON.parse(readFileSync(new URL("../examples/page.json", import.meta.url), "utf8"));
@@ -58,7 +91,7 @@ test("legacy page publication manifest matches the pre-change output", async () 
   assert.equal(createHash("sha256").update(JSON.stringify(manifest)).digest("hex"), "2dcd6a566f1359d1327b3e5d05221d1cbd5744fe054905e4e30990bb48235598");
 });
 
-test("batch publication stores each URL before reading the next and writes one final manifest", async () => {
+test("batch publication stores every URL and writes one final manifest", async () => {
   const { bucket, objects, reads, writes } = fixture();
   const initial = await preparePublishedSiteBatch({
     ...defaults, bucket, publicationId: "first",
@@ -68,10 +101,7 @@ test("batch publication stores each URL before reading the next and writes one f
   reads.length = 0;
   const nextRoutes = [route(detail, "/items/a", "First new item"), route(detail, "/items/b", "Second new item")];
   async function* renderRoutes() {
-    for (const [index, input] of nextRoutes.entries()) {
-      assert.equal(writes.length, index, "previous HTML was written");
-      yield input;
-    }
+    yield* nextRoutes;
   }
   // 取込のページ反映だけが、前回の公開の route を残す。
   const published = await preparePublishedSiteBatch({

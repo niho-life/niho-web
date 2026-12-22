@@ -1,4 +1,4 @@
-import { lazy, Suspense, type FormEvent, type MouseEventHandler, useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { Suspense, type FormEvent, type MouseEventHandler, useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { ProjectSiteView } from "../src/project-dashboard.js";
 import { parseProjectDirectoryResult, type ProjectDirectoryResult } from "../src/project-read-model.js";
@@ -11,6 +11,7 @@ import { ManagedSiteCmsWorkspace, SiteCmsWorkspace } from "./site-cms.js";
 import { SiteTranslationsWorkspace } from "./site-translations.js";
 import { EDITOR_PERFORMANCE_EVENT, readEditorPerformance, readEditorReadPerformance, type EditorPerformanceName } from "../src/editor-performance.js";
 import { LazyScreenBoundary } from "./lazy-screen-boundary.js";
+import { lazyScreen } from "./lazy-screen.js";
 import { createBrowserRecoveryStore } from "../src/history.js";
 
 type Role = "owner" | "editor";
@@ -65,13 +66,13 @@ function invitationTokenFromResume(projectId: string, siteId: string): string {
   }
 }
 
-const KamakuraEditor = lazy(() => import("./kamakura-editor.js").then(({ KamakuraEditor: Component }) => ({ default: Component })));
-const ManagedEditor = lazy(() => import("./managed-editor.js").then(({ ManagedEditor: Component }) => ({ default: Component })));
-const ProjectDashboard = lazy(() => import("../src/project-dashboard.js").then(({ ProjectDashboard: Component }) => ({ default: Component })));
-const ProjectDirectory = lazy(() => import("../src/project-directory.js").then(({ ProjectDirectory: Component }) => ({ default: Component })));
-const StudioSiteAnalytics = lazy(() => import("./analytics-panel.js").then(({ StudioSiteAnalytics: Component }) => ({ default: Component })));
-const StudioProjectSettings = lazy(() => import("./settings-panel.js").then(({ StudioProjectSettings: Component }) => ({ default: Component })));
-const StudioMemberAdministration = lazy(() => import("./settings-panel.js").then(({ StudioMemberAdministration: Component }) => ({ default: Component })));
+const KamakuraEditor = lazyScreen(() => import("./kamakura-editor.js").then(({ KamakuraEditor: Component }) => ({ default: Component })));
+const ManagedEditor = lazyScreen(() => import("./managed-editor.js").then(({ ManagedEditor: Component }) => ({ default: Component })));
+const ProjectDashboard = lazyScreen(() => import("../src/project-dashboard.js").then(({ ProjectDashboard: Component }) => ({ default: Component })));
+const ProjectDirectory = lazyScreen(() => import("../src/project-directory.js").then(({ ProjectDirectory: Component }) => ({ default: Component })));
+const StudioSiteAnalytics = lazyScreen(() => import("./analytics-panel.js").then(({ StudioSiteAnalytics: Component }) => ({ default: Component })));
+const StudioProjectSettings = lazyScreen(() => import("./settings-panel.js").then(({ StudioProjectSettings: Component }) => ({ default: Component })));
+const StudioMemberAdministration = lazyScreen(() => import("./settings-panel.js").then(({ StudioMemberAdministration: Component }) => ({ default: Component })));
 
 function screenFromLocation(): Screen {
   const projectAlias = parseProjectAliasPath(window.location.pathname);

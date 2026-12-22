@@ -1986,6 +1986,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
   const targets: ManagedPagePublicationTarget[] = [];
   const writes: ManagedPagePublicationWrite[] = [];
   let prepared: NonNullable<Awaited<ReturnType<typeof prepareManagedPagePublicationBatch>>>;
+  let prepareMs: number;
   // CMS の定義の変更を出すときの、新しい定義の release（言語ごと）と、公開中の値を移した項目の版。
   let cmsPublication: { readonly site: Site; readonly releases: readonly CmsReleaseSnapshot[]; readonly revisions: readonly CmsItemRevision[] } | null = null;
   // 転送は、サイトの公開では転送一覧（下書き）を、取込では前回の公開の転送を出す。manifest には出した一覧の版を記録する。
@@ -2126,6 +2127,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
     candidateRedirects = publicReleaseRedirects(redirectSources, cmsSnapshots, cms);
     // 取込のページ反映は選んだページを、取込の CMS 反映は CMS の汎用 route を置き換え、ほかの route は前回の公開のまま残す。
     const replaced = migrationPages ? selected : migrationFinalize ? new Set(cms!.routeKeys.map(({ pageId, locale }) => editionPageKey(pageId, locale))) : null;
+    const prepareStartedAt = Date.now();
     prepared = await prepareManagedPagePublicationBatch({ store, siteId, targets,
       ...(replaced ? { retain: (route: PublishedRoute) => !replaced.has(editionPageKey(route.pageId, route.locale)) } : {}),
       current: { ...publicationCurrent(edition), policyJson: JSON.stringify(policy) }, publicationId: crypto.randomUUID(), publicUrl: new URL(base.url), publicPrefix: prefix,
@@ -2135,6 +2137,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
       cmsReleases: migrationPages ? Object.fromEntries(live.cmsReleases) : cmsReleaseIds(cmsSnapshots),
       ...(cms ? { cms } : {}), redirects: candidateRedirects, ...(previewUrls ? { previewUrls } : {}),
       ...(manifestRedirectVersion === null ? {} : { redirectVersion: manifestRedirectVersion }) });
+    prepareMs = Date.now() - prepareStartedAt;
   } catch (error) {
     const problem = cmsPublicationProblem(error, baseUrl);
     if ((selective || preview) && problem && problem.code !== "value") return { status: "invalid", reason: problem.message, problems: [{ message: problem.message }] };
@@ -2186,7 +2189,10 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
 
   const urls = prepared.changedPaths.map((path) => base.origin + prefix + path);
   const warnings = boundedManagedSeoWarnings([...prepared.warnings, ...publishedMetadataWarnings(prepared.routes, prepared.changedPaths, prepared.redirectedPaths)]);
-  return { status: "released", urls, elapsedMs: Date.now() - startedAt, warnings, publicationTarget };
+  const elapsedMs = Date.now() - startedAt;
+  // 公開の時間の内訳を Worker のログで追う。CPU time（描画）は呼び出しログに出る。
+  console.log("NIHO Studio publication", { renderedRoutes: prepared.renderedRoutes, reusedRoutes: prepared.reusedRoutes, prepareMs, elapsedMs });
+  return { status: "released", urls, elapsedMs, warnings, publicationTarget };
 }
 
 /**

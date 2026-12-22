@@ -62,6 +62,9 @@ test("Studio serves an index and entry assets whose paths change with their cont
   for (const chunk of chunks) assert.match(chunk, /^[A-Za-z0-9_-]+-[A-Za-z0-9_-]{8}\.js$/u, chunk);
   const worker = readFileSync(join(root, "studio", "dist", "worker.js"), "utf8");
   assert.match(worker, new RegExp(indexName, "u"));
+  const retryScript = /<script>([\s\S]*?)<\/script>/u.exec(html)[1];
+  assert.ok(worker.includes(`sha256-${createHash("sha256").update(retryScript).digest("base64")}`),
+    "the Worker's CSP allows the inline script that reloads after a failed load");
   const version = await rendererVersion({
     __PUBLIC_NIHO_EMBEDS_PATH__: JSON.stringify(runtimePaths["niho-embeds"]),
     __PUBLIC_PRESENTATION_PATH__: JSON.stringify(runtimePaths.presentation),
