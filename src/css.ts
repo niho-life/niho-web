@@ -198,6 +198,8 @@ const backgroundImageSetters = new Set<string>(["backgroundImage", ...Object.key
 /** @internal Keep normalization verification in the same shorthand order as the renderer. */
 export function styleDeclarationOrder(values: StyleDeclarations): (StyleProperty | "backgroundImage")[] {
   const properties = (Object.keys(values) as (StyleProperty | "backgroundImage")[]).sort();
+  // ほかを含むショートハンドが無ければ、名前順のままになる。
+  if (!properties.some((property) => shorthandContents.has(property) && properties.some((other) => other !== property && contains(property, other)))) return properties;
   const remaining = new Set(properties), ordered: (StyleProperty | "backgroundImage")[] = [];
   while (remaining.size) {
     // Set は入れた順（名前順）を保つ。
