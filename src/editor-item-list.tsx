@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { isContentListField } from "./editor-content-mode.js";
 import type { EditorOperation, NodePath } from "./editor-model.js";
-import { canOmitEmptyListText, CAROUSEL_ITEM_LIST_ROW_LIMITS, ITEM_LIST_LIMITS } from "./item-list.js";
+import { canOmitEmptyListText, ITEM_LIST_LIMITS, itemListRowLimits, itemListRowProblem, type ItemListRowChange } from "./item-list.js";
 import type { ElementNode, ItemList, ItemListField, ItemListImageValue, ItemListSourceValue, ItemListValue } from "./types.js";
 
 const textTargets = new Set(["div", "section", "article", "header", "footer", "main", "nav", "aside", "h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "a", "li", "dt", "dd", "strong", "em", "b", "i", "small", "blockquote", "figcaption", "time"]);
@@ -21,6 +21,78 @@ const kindLabels: Record<ItemListField["kind"], string> = { text: "テキスト"
 const elementLabels: Partial<Record<ElementNode["tag"], string>> = { p: "段落", h1: "見出し1", h2: "見出し2", h3: "見出し3", img: "画像", source: "幅別画像", a: "リンク", li: "カード" };
 const colorText = (value: ItemListValue | undefined): string => value && typeof value === "object" && "token" in value ? `@${value.token}` : typeof value === "string" ? value : "";
 const colorValue = (value: string): ItemListValue => value === "" ? null : value.startsWith("@") ? { token: value.slice(1) } : value;
+
+/** 1行・1項目の値の入力欄。全行の表と、1行だけの欄で共通に使う。immediate は入力の確定を待たずに保存する変更。 */
+function ItemListValueInput({ field, value, name, targets, disabled, change, commit, pickImage }: {
+  field: ItemListField; value: ItemListValue | undefined; name: string; targets: readonly ElementNode[]; disabled: boolean;
+  change: (value: ItemListValue, immediate?: boolean) => void; commit: () => void; pickImage?: () => void;
+}) {
+  if (field.kind === "text" || field.kind === "link") {
+    const input = { "aria-label": name, value: typeof value === "string" ? value : "", disabled,
+      onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => change(event.target.value || null), onBlur: commit };
+    return field.kind === "text" ? <textarea {...input} rows={2} /> : <input {...input} type="url" />;
+  }
+  const pick = pickImage && <button type="button" className="e-small" disabled={disabled} onClick={pickImage}>素材を選ぶ</button>;
+  if (field.kind === "image") {
+    const current = image(value), sourceField = !!field.binding && targets.find(({ id }) => id === field.binding)?.tag === "source";
+    return <>
+      <input aria-label={`${name} URL`} type="url" placeholder={current && "asset" in current ? "素材を選択済み" : "画像URL"} value={current && "src" in current ? current.src : ""} disabled={disabled} onBlur={commit}
+        onChange={({ target: { value: src } }) => change(!src ? null : sourceField ? { src } : { src, alt: current && "alt" in current ? current.alt : "" })} />
+      {!sourceField && <input aria-label={`${name} 代替テキスト`} type="text" placeholder="画像の説明" value={current && "alt" in current ? current.alt : ""} disabled={disabled || !current} onBlur={commit}
+        onChange={(event) => { if (current) change({ ...current, alt: event.target.value }); }} />}
+      {pick}
+      {current && <button type="button" className="e-small" disabled={disabled} onClick={() => change(null, true)}>画像を外す</button>}
+    </>;
+  }
+  if (field.kind === "backgroundImage") return <>
+    <span>{value && value !== "none" && typeof value === "object" && "asset" in value ? "素材を選択済み" : value === "none" ? "画像なし" : "共通指定"}</span>
+    {pick}
+    <button type="button" className="e-small" disabled={disabled || value === "none"} onClick={() => change("none", true)}>画像なし</button>
+    <button type="button" className="e-small" disabled={disabled || value === null} onClick={() => change(null, true)}>共通指定に戻す</button>
+  </>;
+  return <input aria-label={name} type="text" placeholder="#色コード / @共通色名" value={colorText(value)} disabled={disabled} onChange={(event) => change(colorValue(event.target.value))} onBlur={commit} />;
+}
+
+/** リスト項目を1件選んだときの「データ」。その行の値だけを縦に並べ、行の追加・複製・並び替え・削除もここで行う。 */
+export function ItemListRowPanel({ list, path, rowId, disabled, apply, changeRow, showAll, pickImage }: {
+  list: ElementNode; path: NodePath; rowId: string; disabled: boolean;
+  apply: (operation: EditorOperation) => string | undefined;
+  changeRow: (change: ItemListRowChange) => void;
+  showAll: () => void;
+  pickImage?: (fieldId: string) => void;
+}) {
+  const source = list.itemList!, index = source.rows.findIndex(({ id }) => id === rowId), saved = source.rows[index]?.values;
+  const [draft, setDraft] = useState(saved ?? {}), [failure, setFailure] = useState<string>();
+  useEffect(() => { setDraft(saved ?? {}); setFailure(undefined); }, [saved]);
+  const targets = useMemo(() => templateTargets(list.children[0] as ElementNode), [list.children]);
+  if (!saved) return null;
+  const commit = (values = draft) => {
+    if (source.fields.every(({ id }) => JSON.stringify(values[id]) === JSON.stringify(saved[id]))) return;
+    const value = structuredClone(source);
+    value.rows[index]!.values = structuredClone(values);
+    const error = apply({ type: "itemList", path, value });
+    setFailure(error);
+    if (error) setDraft(saved);
+  };
+  const action = (label: string, change: ItemListRowChange) => {
+    const problem = itemListRowProblem(list, rowId, change);
+    return <button type="button" className="e-small" title={problem} disabled={disabled || !!problem} onClick={() => changeRow(change)}>{label}</button>;
+  };
+  return <div className="e-item-list-panel">
+    {failure && <p className="e-notice" role="alert">変更を保存できませんでした。{failure}</p>}
+    <div className="e-item-list-heading"><small role="status">{index + 1}行目（全{source.rows.length}行）</small><button type="button" className="e-small" onClick={showAll}>すべての行を表で見る</button></div>
+    {source.fields.map((field) => {
+      const pictured = field.kind === "image" || field.kind === "backgroundImage", Field = pictured ? "div" : "label";
+      return <Field className={`e-field${pictured ? " e-item-list-image" : ""}`} key={field.id}><span>{field.label}</span>
+        <ItemListValueInput field={field} value={draft[field.id]} name={`${index + 1}行目 ${field.label}`} targets={targets} disabled={disabled} commit={() => commit()}
+          change={(value, immediate) => { const next = { ...draft, [field.id]: value }; setDraft(next); if (immediate) commit(next); }}
+          {...(pickImage ? { pickImage: () => pickImage(field.id) } : {})} /></Field>;
+    })}
+    <div className="e-item-list-row-actions" role="group" aria-label={`${index + 1}行目の操作`}>
+      {action("下に行を追加", { type: "add" })}{action("複製", { type: "duplicate" })}{action("上へ", { type: "move", to: index - 1 })}{action("下へ", { type: "move", to: index + 1 })}{action("削除", { type: "remove" })}
+    </div>
+  </div>;
+}
 
 export function ItemListPanel({ node, path, disabled, contentOnly = false, apply, rowId, selectRow, restoreFocus, pickImage }: {
   node: ElementNode; path: NodePath; disabled: boolean; contentOnly?: boolean;
@@ -56,7 +128,7 @@ export function ItemListPanel({ node, path, disabled, contentOnly = false, apply
     if (target) restoreFocus(node.id, target);
   }, [node.id, rowId, currentIndex, restoreFocus]);
   const targets = useMemo(() => templateTargets(node.children[0] as ElementNode), [node.children]);
-  const rowLimits = node.tag === "div" ? CAROUSEL_ITEM_LIST_ROW_LIMITS : { min: 0, max: ITEM_LIST_LIMITS.rows };
+  const rowLimits = itemListRowLimits(node);
   const commit = (next = draft) => {
     const error = apply({ type: "itemList", path, value: next });
     setFailure(error);
@@ -131,28 +203,10 @@ export function ItemListPanel({ node, path, disabled, contentOnly = false, apply
       }} onDragEnd={() => { draggedRow.current = null; }}>{rowIndex + 1}</button></th>{draft.fields.map((field) => {
       const value = row.values[field.id];
       if (contentOnly && !isContentListField(field.kind)) return <td key={field.id}>{colorText(value)}</td>;
-      if (field.kind === "text" || field.kind === "link") {
-        const input = { "aria-label": `${rowIndex + 1}行目 ${field.label}`, value: typeof value === "string" ? value : "", disabled,
-          onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => update((next) => { next.rows[rowIndex]!.values[field.id] = event.target.value || null; }), onBlur: () => commit() };
-        return <td key={field.id}>{field.kind === "text" ? <textarea {...input} rows={2} /> : <input {...input} type="url" />}</td>;
-      }
-      if (field.kind === "image") {
-        const current = image(value), src = current && "src" in current ? current.src : "", selectedAsset = current && "asset" in current;
-        const target = field.binding ? targets.find(({ id }) => id === field.binding) : undefined, sourceField = target?.tag === "source";
-        return <td key={field.id} className="e-item-list-image"><input aria-label={`${rowIndex + 1}行目 ${field.label} URL`} type="url" placeholder={selectedAsset ? "素材を選択済み" : "画像URL"} value={src} disabled={disabled} onChange={(event) => update((next) => { const old = image(next.rows[rowIndex]!.values[field.id]); next.rows[rowIndex]!.values[field.id] = event.target.value ? sourceField ? { src: event.target.value } : { src: event.target.value, alt: old && "alt" in old ? old.alt : "" } : null; })} onBlur={() => commit()} />
-          {!sourceField && <input aria-label={`${rowIndex + 1}行目 ${field.label} 代替テキスト`} type="text" placeholder="画像の説明" value={current && "alt" in current ? current.alt : ""} disabled={disabled || !current} onChange={(event) => update((next) => { const old = image(next.rows[rowIndex]!.values[field.id]); if (old) next.rows[rowIndex]!.values[field.id] = { ...old, alt: event.target.value }; })} onBlur={() => commit()} />}
-          {pickImage && <button type="button" className="e-small" disabled={disabled} onClick={() => pickImage(row.id, field.id)}>素材を選ぶ</button>}
-          {current && <button type="button" className="e-small" disabled={disabled} onClick={() => update((next) => { next.rows[rowIndex]!.values[field.id] = null; }, true)}>画像を外す</button>}</td>;
-      }
-      if (field.kind === "backgroundImage") {
-        const selectedAsset = value && value !== "none" && typeof value === "object" && "asset" in value;
-        return <td key={field.id} className="e-item-list-image"><span>{selectedAsset ? "素材を選択済み" : value === "none" ? "画像なし" : "共通指定"}</span>
-          {pickImage && <button type="button" className="e-small" disabled={disabled} onClick={() => pickImage(row.id, field.id)}>素材を選ぶ</button>}
-          <button type="button" className="e-small" disabled={disabled || value === "none"} onClick={() => update((next) => { next.rows[rowIndex]!.values[field.id] = "none"; }, true)}>画像なし</button>
-          <button type="button" className="e-small" disabled={disabled || value === null} onClick={() => update((next) => { next.rows[rowIndex]!.values[field.id] = null; }, true)}>共通指定に戻す</button></td>;
-      }
-      return <td key={field.id}><input aria-label={`${rowIndex + 1}行目 ${field.label}`} type="text" placeholder="#色コード / @共通色名" value={colorText(value)} disabled={disabled}
-        onChange={(event) => update((next) => { next.rows[rowIndex]!.values[field.id] = colorValue(event.target.value); })} onBlur={() => commit()} /></td>;
+      return <td key={field.id} className={field.kind === "image" || field.kind === "backgroundImage" ? "e-item-list-image" : undefined}>
+        <ItemListValueInput field={field} value={value} name={`${rowIndex + 1}行目 ${field.label}`} targets={targets} disabled={disabled} commit={() => commit()}
+          change={(value, immediate) => update((next) => { next.rows[rowIndex]!.values[field.id] = value; }, immediate)}
+          {...(pickImage ? { pickImage: () => pickImage(row.id, field.id) } : {})} /></td>;
     })}{!contentOnly && <td><div className="e-item-list-actions"><button type="button" aria-label={`${rowIndex + 1}行目を上へ`} disabled={disabled || rowIndex === 0} onClick={() => move(rowIndex, rowIndex - 1)}>↑</button><button type="button" aria-label={`${rowIndex + 1}行目を下へ`} disabled={disabled || rowIndex === draft.rows.length - 1} onClick={() => move(rowIndex, rowIndex + 1)}>↓</button><button type="button" aria-label={`${rowIndex + 1}行目を削除`} disabled={disabled || draft.rows.length <= rowLimits.min} onClick={() => remove(rowIndex)}>削除</button></div></td>}</tr>)}</tbody></table></div>
     {!contentOnly && <button type="button" disabled={disabled || draft.rows.length >= rowLimits.max} onClick={addRow}>行を追加</button>}
   </div>;

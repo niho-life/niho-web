@@ -56,7 +56,7 @@ import { documentLocaleFor, validateLocalizedDocumentSave, type LocalizationLoca
 import { PAGE_OPERATION_LIMIT, pageNodesHaveNames, pageOperationChangesNodeNames, pageOperationUsesNodeNames } from "./editing-page-operations.js";
 import { acceptAppliedOperations, canSendOperations, fallbackOperations, operationQueue as createOperationQueue, operationApplier, reviewOperationConflict, queuePageEdit, queuePageTravel } from "./editor-operation-queue.js";
 import { editorSessionFrom, EditorSessionCache, readEditorSession, type EditorSession, type EditorSessionLoad } from "./editor-session.js";
-import { canvasViewportHeight, elementTypeLabel, fitCanvasScale, layerContent, layerTypeLabel, pathForNodeId, projectLayers, visibleLayers } from "./layers.js";
+import { canvasViewportHeight, elementTypeLabel, fitCanvasScale, layerContent, layerTypeLabel, pathForNodeId, projectLayers, visibleLayers, type LayerEntry } from "./layers.js";
 import { LayerTreePanel } from "./editor-layers.js";
 import { CanvasViewportToolbar, EditorWorkspace, InspectorTabs, PanelToggle, ViewportEdgeHandle, WorkspaceIcon, WorkspaceScaleSelect, viewportPresets, workspaceScales, type WorkspaceScale, type WorkspaceTab } from "./editor-workspace.js";
 import { dispatchEditorShortcut, editorShortcuts, type ShortcutAction, type ShortcutCommand } from "./editor-shortcuts.js";
@@ -71,8 +71,8 @@ import { workspaceCss } from "./editor-workspace-style.js";
 import { iconCatalog } from "./icons.js";
 import { parseEnglishPublication } from "./english-publication.js";
 import { BreakpointSettingsDialog, breakpointPreview, useBreakpointSettings } from "./editor-breakpoints.js";
-import { projectItemLists, type ItemListOrigin } from "./item-list.js";
-import { ItemListPanel } from "./editor-item-list.js";
+import { changeItemListRow, itemListRowProblem, projectedId, projectItemLists, type ItemListOrigin, type ItemListRowChange } from "./item-list.js";
+import { ItemListPanel, ItemListRowPanel } from "./editor-item-list.js";
 import { CanvasToggleTag, ToggleSettings, useCanvasToggles, type CanvasToggles } from "./editor-toggle.js";
 import { convertItemListNode, isItemListConversionTarget } from "./item-list-conversion.js";
 import { beginEditorPerformance, finishEditorPerformance, recordEditorReadPerformance, type EditorPerformanceMeasurement, type EditorPerformanceOutcome } from "./editor-performance.js";
@@ -168,6 +168,11 @@ const loopBoxInspectorTabs: readonly WorkspaceTab<InspectorTab>[] = [
 const toggleInspectorTabs: readonly WorkspaceTab<InspectorTab>[] = [
   { value: "settings", label: "トグル" }, { value: "box", label: "ボックス" }, { value: "transform", label: "変形" }
 ];
+/** 静的リストの行として繰り返す要素（リスト直下のひな形）か。 */
+const isItemListRow = (document: PageDocument, path: NodePath): boolean => {
+  const list = path.length > 1 ? nodeAt(document, path.slice(0, -1)) : undefined;
+  return list?.type === "element" && !!list.itemList?.rows.length;
+};
 const itemListInspectorTabs: readonly WorkspaceTab<InspectorTab>[] = [
   ...boxInspectorTabs, { value: "data", label: "データ" }
 ];
@@ -317,7 +322,10 @@ function localeName(locale: string): string {
   return name;
 }
 type SelectionMode = "replace" | "toggle" | "range";
-type DragItem = { kind: "palette"; type: string } | { kind: "cms"; collection: CmsCollection } | { kind: "node"; id: string; ids?: readonly string[]; copy?: boolean };
+type DragItem = { kind: "palette"; type: string } | { kind: "row"; id: string; listId: string; rowId: string } | { kind: "cms"; collection: CmsCollection } | { kind: "node"; id: string; ids?: readonly string[]; copy?: boolean };
+/** ページ内リンクの行き先になる ID。フォームの部品の ID は label と結ぶための内部の値なので出さない。 */
+const layerAnchor = ({ node, row }: LayerEntry): string | undefined =>
+  !row && node.type === "element" && typeof node.attrs?.id === "string" && !["input", "textarea", "select", "option", "label", "fieldset", "legend", "button"].includes(node.tag) ? node.attrs.id : undefined;
 const copyDrag = (item: DragItem, altKey: boolean) => item.kind === "node" && (item.copy || altKey);
 type DropPlace = { parentId: string | null; index: number; marker: { left: number; top: number; width: number; height: number; inside: boolean } };
 const asElement = (target: EventTarget | null): HTMLElement | null => target && typeof target === "object" && "nodeType" in target && (target as Node).nodeType === 1 ? target as HTMLElement : null;
@@ -737,9 +745,9 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
         event.dataTransfer.setData("text/plain", id);
       }}
       onDragEndCapture={() => { dragItem.current = null; setDropPlace(null); }}
-      onDragOverCapture={(event) => { if (!structureEditable || preview || !dragItem.current) return; event.preventDefault(); event.dataTransfer.dropEffect = dragItem.current.kind !== "node" || copyDrag(dragItem.current, event.altKey) ? "copy" : "move"; setDropPlace(placeAt(event)); }}
+      onDragOverCapture={(event) => { if (!structureEditable || preview || !dragItem.current || dragItem.current.kind === "row") return; event.preventDefault(); event.dataTransfer.dropEffect = dragItem.current.kind !== "node" || copyDrag(dragItem.current, event.altKey) ? "copy" : "move"; setDropPlace(placeAt(event)); }}
       onDragLeaveCapture={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDropPlace(null); }}
-      onDropCapture={(event) => { event.preventDefault(); event.stopPropagation(); if (!structureEditable || preview || !dragItem.current) return; const item = dragItem.current, place = placeAt(event); drop(item.kind === "node" && copyDrag(item, event.altKey) ? { ...item, copy: true } : item, place); dragItem.current = null; setDropPlace(null); }}
+      onDropCapture={(event) => { event.preventDefault(); event.stopPropagation(); if (!structureEditable || preview || !dragItem.current || dragItem.current.kind === "row") return; const item = dragItem.current, place = placeAt(event); drop(item.kind === "node" && copyDrag(item, event.altKey) ? { ...item, copy: true } : item, place); dragItem.current = null; setDropPlace(null); }}
       onSubmitCapture={(event) => { event.preventDefault(); event.stopPropagation(); }}>
       <style>{`body{font-family:sans-serif;position:relative;}[data-nw-node]{cursor:pointer;}[contenteditable=true]{cursor:text!important;outline:2px solid ${uiColor.accent}!important;outline-offset:3px;} ${selectionCss}${selectedId?.type === "component" && slot ? `[data-nw-owner="${scope}"][data-nw-node="${selectedId.id}"] [data-nw-slot="${slot}"]{outline:2px dashed ${uiColor.accent}!important;outline-offset:2px;}` : ""}
         .nw-drop-marker{position:absolute;pointer-events:none;z-index:2147483000;background:${uiColor.accent};box-shadow:0 0 0 2px ${uiColor.bg}}.nw-drop-marker.inside{background:${uiColor.accentTint};outline:2px dashed ${uiColor.accent};box-shadow:none}
@@ -880,7 +888,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     ...(cmsAdapter || hasAssetConnections ? [["connect", "接続"]] as const : []),
     ["components", "コンポーネント"]
   ];
-  useEffect(() => { setPicker(null); }, [selectedId]);
+  useEffect(() => { setPicker(null); }, [selectedId, selectedCanvasNode]);
   // 共通部品は adapter.components があるホストだけ。usage は undefined が取得中、null が取得失敗。editing は編集中の部品。
   const components = adapter.components, [library, setLibrary] = useState<LibrarySession | null>(null), libraryRef = useRef(library); libraryRef.current = library;
   const libraryPresent = library?.history.present;
@@ -1287,6 +1295,8 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
       const activeTab = inspector === "element" && styleState === "normal" ? activeInspectorTabs.find(({ value }) => value === elementTab) : undefined;
       return itemListInspectorTabs.some(({ value, label }) => value === activeTab?.value && label === activeTab.label) ? elementTab : "box";
     }
+    // 静的リストの行は、見た目が全行に共通で、行ごとに違うのは値だけ。値の欄から開く。
+    if (source && !contentOnly && !targetMode && isItemListRow(source, path)) return "data";
     if (selected?.type === "component" || selected?.type === "instance") return "settings";
     if (selected?.type === "element" && selected.icon) return "settings";
     if (selected?.type === "element" && selected.embed) return "settings";
@@ -2491,8 +2501,25 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     setSelectedCanvasNode(id);
     setCanvasReveal({ target: documentKey, id });
   }
+  /** レイヤーの行の ID。静的リストの中の要素は、選んでいる行（なければ最初の行）に描いた要素で示す。 */
+  const layerIdOf = (id: string) => itemListCanvasNode(id) ?? id;
+  function selectLayer(id: string, mode: SelectionMode = "replace", rangeIds?: readonly string[]) {
+    if (!document) return;
+    const sourceOf = (layerId: string) => staticOrigins.get(layerId)?.templateNodeId ?? layerId;
+    const source = sourceOf(id), path = pathForNodeId(document, source), range = rangeIds && [...new Set(rangeIds.map(sourceOf))];
+    // 行は同じひな形を指すため、同じ要素の別の行を足す操作は、その行の選び直しにする。
+    const single = mode === "replace" || range?.length === 1 || staticOrigins.has(id) && selectedNodeIds.length === 1 && selectedId === source && selectedCanvasNode !== id;
+    if (!path) return;
+    if (single && manualInputPending) { setNavigation({ type: "node", path, canvasId: id }); return; }
+    const primary = select(path, null, single ? "replace" : mode, range);
+    if (!primary) return;
+    const shown = primary === source ? id : layerIdOf(primary);
+    if (single && staticOrigins.has(id)) setSelectedCanvasNode(id);
+    setCanvasReveal({ target: documentKey, id: shown });
+  }
   function openItemListDesign(list: ElementNode, path: NodePath, rowId: string | undefined) {
     if (!select([...path, 0])) return false;
+    setElementTab("box");
     const row = rowId ?? list.itemList?.rows[0]?.id;
     itemListReturn.current = { target: documentKey, listId: list.id, rowId: row, tab: elementTab };
     setSelectedCanvasNode(itemListCard(list, row) ?? null);
@@ -2751,7 +2778,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     } catch (error) { return message(error); }
   }
   function dropAt(item: DragItem, drop: Pick<DropPlace, "parentId" | "index">) {
-    if (contentOnly || !document || hasInput || editBlocked || targetMode || modal || preview) return;
+    if (contentOnly || !document || hasInput || editBlocked || targetMode || modal || preview || item.kind === "row") return;
     // 部品の編集中、外枠の外への配置は外枠の末尾へ置く。
     const root = master?.body[0], place = root?.type === "element" && drop.parentId === null ? { parentId: root.id, index: root.children.length } : drop;
     if (item.kind === "palette") { add(item.type, place); return; }
@@ -2773,6 +2800,22 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     const parent = target.path.length > 1 ? nodeAt(document, target.path.slice(0, -1)) : null;
     const after = dropsAfter(target.node, fraction);
     return { position: after ? "after" : "before", parentId: parent?.type === "element" ? parent.id : null, index: target.path.at(-1)! + (after ? 1 : 0) };
+  }
+  /** リストの行は同じリストの中だけで並べ替える。index は動かす行を抜いた後の位置。 */
+  function rowDrop(event: React.DragEvent<HTMLElement>, targetId: string, item: Extract<DragItem, { kind: "row" }>): { position: "before" | "after"; index: number } | null {
+    const target = staticOrigins.get(targetId), path = target && document ? pathForNodeId(document, target.templateNodeId) : null;
+    if (!target || target.listId !== item.listId || !document || !path || !isItemListRow(document, path)) return null;
+    const list = nodeAt(document, path.slice(0, -1)), rows = list.type === "element" ? list.itemList?.rows ?? [] : [];
+    const from = rows.findIndex(({ id }) => id === item.rowId), at = rows.findIndex(({ id }) => id === target.rowId);
+    if (from < 0 || at < 0) return null;
+    const rect = event.currentTarget.getBoundingClientRect(), after = rect.height > 0 && (event.clientY - rect.top) / rect.height > .5;
+    return { position: after ? "after" : "before", index: at + (after ? 1 : 0) - (from < at ? 1 : 0) - (from === at && after ? 1 : 0) };
+  }
+  function moveRow(item: Extract<DragItem, { kind: "row" }>, to: number) {
+    const path = document && !contentOnly && !hasInput && !editBlocked && !targetMode ? pathForNodeId(document, item.listId) : null, list = path && document ? nodeAt(document, path) : undefined;
+    if (!path || list?.type !== "element" || list.itemList?.rows[to]?.id === item.rowId) return;
+    const result = changeRow({ list, path, rowId: item.rowId }, { type: "move", to });
+    if (result !== true) setNotice(result);
   }
   function moveBy(delta: number): string | boolean {
     if (structureUnavailable) return structureUnavailable;
@@ -2861,7 +2904,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
   const availableBlocks = Object.entries(blocks).filter(([key]) => !insertableBlocks || insertableBlocks.includes(key));
   const startDrag = (event: React.DragEvent<HTMLElement>, item: DragItem) => {
     if (contentOnly || !document || hasInput || editBlocked || targetMode) { event.preventDefault(); return; }
-    dragItem.current = item.kind === "node" ? { ...item, copy: event.altKey } : item; event.dataTransfer.effectAllowed = item.kind === "node" ? "copyMove" : "copy";
+    dragItem.current = item.kind === "node" ? { ...item, copy: event.altKey } : item; event.dataTransfer.effectAllowed = item.kind === "node" ? "copyMove" : item.kind === "row" ? "move" : "copy";
     event.dataTransfer.setData("text/plain", item.kind === "palette" ? item.type : item.kind === "cms" ? item.collection.id : item.id);
   };
   async function runLocalizationCommand(command: import("./editor-types.js").EditorLocalizationCommand): Promise<EditorLocalizationCommandOutcome> {
@@ -3029,6 +3072,25 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
       }
     }
   }
+  const selectedRow = (() => {
+    const list = templateList, items = list?.node.itemList;
+    if (!list || !items || contentOnly || selection?.length !== list.path.length + 1) return undefined;
+    const rowId = selectedListOrigin?.listId === list.node.id ? selectedListOrigin.rowId : items.rows[0]?.id;
+    const index = items.rows.findIndex(({ id }) => id === rowId);
+    return rowId && index >= 0 ? { list: list.node, path: list.path, rowId, index } : undefined;
+  })();
+  function changeRow(row: { list: ElementNode; path: NodePath; rowId: string }, change: ItemListRowChange): string | true {
+    const lock = document ? lockReason(document, row.path, "itemList", locks) : undefined;
+    const problem = lock ? `データ連動値は変更できません。${lock}` : itemListRowProblem(row.list, row.rowId, change);
+    if (problem) return problem;
+    const next = changeItemListRow(row.list.itemList!, row.rowId, change, `row-${globalThis.crypto.randomUUID()}`);
+    const error = apply({ type: "itemList", path: row.path, value: next.itemList });
+    if (error) return error;
+    if (!next.rowId) { select(row.path); return true; }
+    const template = row.list.children[0], id = template?.type === "element" ? projectedId(row.list.id, next.rowId, template.id) : undefined;
+    if (id) { if (selectedRow?.list.id === row.list.id) setSelectedCanvasNode(id); setCanvasReveal({ target: documentKey, id }); }
+    return true;
+  }
   const textTagsForSelection = new Set(["h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "a", "li", "strong", "em", "small", "blockquote", "figcaption", "time"]);
   const textCapable = (item: PageNode) => item.type === "component" || item.type === "instance" || item.type === "element" && (textTagsForSelection.has(item.tag) || item.children.some((child) => child.type === "text" && !!child.text.trim()));
   const cmsAvailable = !!cmsAdapter && bindings !== undefined && !!document && !contentOnly && !masterId && !targetMode && !isSiteComponent && !historyMode;
@@ -3066,6 +3128,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     : multiSelection
     ? [...(selectedTargets.every(({ node: item }) => textCapable(item)) ? [{ value: "text" as const, label: "テキスト" }] : []), { value: "box" as const, label: "ボックス" }]
     : cmsSelectedList ? itemListInspectorTabs
+    : selectedRow ? [...tabsForSelectedNode, { value: "data" as const, label: "データ" }]
     : richTextNode && richTextPart ? inspectorTabsFor(richTextPartNode(richTextNode, richTextPart)) : tabsForSelectedNode;
   const selectedHtmlId = node?.type === "element" && typeof node.attrs?.id === "string" ? node.attrs.id : undefined;
   const associatedLabel = selectedHtmlId ? labelsByHtmlFor.get(selectedHtmlId) : undefined;
@@ -3185,20 +3248,26 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
     return true;
   };
   const selectedStructure = { hasTarget: !!selection, unavailable: structureUnavailable };
+  // 静的リストの行を選んでいるときは、共通のひな形ではなくその行を複製・削除・移動する。
+  const rowCommand = (change: ItemListRowChange): ShortcutCommand | undefined => selectedRow && !targetMode ? {
+    hasTarget: true, unavailable: structureUnavailable ?? itemListRowProblem(selectedRow.list, selectedRow.rowId, change), run: () => changeRow(selectedRow, change)
+  } : undefined;
+  /** ひな形を1つに保つため、行そのものにはできない操作の理由。 */
+  const rowBlocked = (reason: string) => ({ ...selectedStructure, unavailable: structureUnavailable ?? (selectedRow ? reason : undefined) });
   const commands: Record<ShortcutAction, ShortcutCommand> = {
     undo: { unavailable: undoUnavailable, hasTarget: !!activeHistory?.past.length, run: () => travel("undo") },
     redo: { unavailable: redoUnavailable, hasTarget: !!activeHistory?.future.length, run: () => travel("redo") },
-    remove: { ...selectedStructure, run: () => bulkStructural("remove") },
-    duplicate: { ...selectedStructure, run: () => bulkStructural("duplicate") },
-    moveUp: { ...selectedStructure, unavailable: moveUpUnavailable, run: () => moveBy(-1) },
-    moveDown: { ...selectedStructure, unavailable: moveDownUnavailable, run: () => moveBy(1) },
-    wrap: { ...selectedStructure, run: () => chooseGroupChange("wrap") },
+    remove: rowCommand({ type: "remove" }) ?? { ...selectedStructure, run: () => bulkStructural("remove") },
+    duplicate: rowCommand({ type: "duplicate" }) ?? { ...selectedStructure, run: () => bulkStructural("duplicate") },
+    moveUp: rowCommand({ type: "move", to: (selectedRow?.index ?? 0) - 1 }) ?? { ...selectedStructure, unavailable: moveUpUnavailable, run: () => moveBy(-1) },
+    moveDown: rowCommand({ type: "move", to: (selectedRow?.index ?? 0) + 1 }) ?? { ...selectedStructure, unavailable: moveDownUnavailable, run: () => moveBy(1) },
+    wrap: { ...rowBlocked("リストの行は囲めません。行の中の要素を選んでください。"), run: () => chooseGroupChange("wrap") },
     unwrap: { ...selectedStructure, run: () => chooseGroupChange("unwrap") },
     itemListEnable: { unavailable: itemListConversionUnavailable(true), run: () => runItemListConversion(true) },
     itemListDisable: { unavailable: itemListConversionUnavailable(false), run: () => runItemListConversion(false) },
     copy: { run: () => copySelection() },
-    cut: { ...selectedStructure, run: () => cutSelection() },
-    paste: { ...selectedStructure, run: () => startPaste(false) },
+    cut: { ...rowBlocked("リストの行はカットできません。「上へ移動」「下へ移動」か「削除」を使ってください。"), run: () => cutSelection() },
+    paste: { ...rowBlocked("リストの行の隣には貼り付けられません。「内側に貼り付け」を使ってください。"), run: () => startPaste(false) },
     pasteInside: { ...selectedStructure, run: () => startPaste(true) },
     parent: { run: (event) => {
       if (!selection) return false;
@@ -3277,29 +3346,42 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
           </PagePanel>
         </section>
         <section className="e-layer-panel" hidden={visiblePanel !== "layers"} aria-label="レイヤー一覧"><div className="e-panel-head"><h2>レイヤー</h2><p>ドラッグで並べ替え。右クリックで複製・削除など</p></div>
-          {document && <LayerTreePanel key={documentKey} document={document} labels={layerLabels} rootLabel={masterId ? "コンポーネント本体" : isSiteComponent ? "コンポーネント" : "ページ全体"} selectedId={selectedId} selectedIds={selectedNodeIds}
+          {document && <LayerTreePanel key={documentKey} document={document} labels={layerLabels} rootLabel={masterId ? "コンポーネント本体" : isSiteComponent ? "コンポーネント" : "ページ全体"} selectedId={selectedId && layerIdOf(selectedId)} selectedIds={selectedNodeIds.map(layerIdOf)}
             selectionVersion={layerSelectionVersion} active={visiblePanel === "layers" && leftPanelOpen && !preview} hiddenAtWidth={width}
             canRename={(entry) => !!canNameNode && !editBlocked && !hasInput && !lockReason(document, entry.path, "name", locks)}
             rename={(id, value) => {
-              const source = currentDocument(), path = source ? pathForNodeId(source, id) : null;
+              const source = currentDocument(), path = source ? pathForNodeId(source, staticOrigins.get(id)?.templateNodeId ?? id) : null;
               return path ? apply({ type: "name", path, value }) : "名前を変更する要素が見つかりません。";
             }}
             disabled={masterId ? libraryBlocked : pageOperationalBlocked} draggable={!editBlocked && !hasInput && !targetMode}
             className={(entry) => `${layerDrop?.id === entry.id ? ` drop-${layerDrop.position}` : ""}${hiddenAt(entry.node, width) ? " is-hidden-here" : ""}`}
             trailing={(entry) => hiddenAt(entry.node, width) ? <small className="e-layer-hidden">この幅で非表示</small>
-              : cmsAvailable && bindings?.lists.some(({ templateNodeId }) => templateNodeId === entry.id) ? <small className="e-layer-hidden">CMS リスト</small> : null}
-            select={(id, mode = "replace", rangeIds) => {
-              const primary = select(id ? pathForNodeId(document, id) : null, null, mode, rangeIds);
-              if (!primary) return;
-              // 静的リストのひな形の要素は、選んでいた行（なければ最初の行）に描いた要素で見せる。
-              const projected = mode === "replace" ? itemListCanvasNode(primary) : undefined;
-              if (projected) setSelectedCanvasNode(projected);
-              setCanvasReveal({ target: documentKey, id: projected ?? primary });
-            }}
+              : cmsAvailable && bindings?.lists.some(({ templateNodeId }) => templateNodeId === entry.id) ? <small className="e-layer-hidden">CMS リスト</small>
+              : layerAnchor(entry) ? <small className="e-layer-anchor">#{layerAnchor(entry)}</small> : null}
+            select={(id, mode, rangeIds) => { if (id) selectLayer(id, mode, rangeIds); else select(null); }}
             contextMenu={(event: ReactMouseEvent<HTMLElement>) => setLayerMenu({ x: event.clientX, y: event.clientY, returnTo: event.currentTarget })}
-            dragStart={(event, id) => startDrag(event, { kind: "node", id, ids: selectedNodeIds.includes(id) ? selectedNodeIds : [id] })} dragEnd={() => { dragItem.current = null; setLayerDrop(null); }}
-            dragOver={(event, id) => { const item = dragItem.current; if (!item) return; const place = layerPlace(event, id); if (!place) return; event.preventDefault(); event.dataTransfer.dropEffect = item.kind !== "node" || copyDrag(item, event.altKey) ? "copy" : "move"; setLayerDrop({ id, position: place.position }); }}
-            drop={(event, id) => { const item = dragItem.current; if (!item) return; const place = layerPlace(event, id); if (place) { event.preventDefault(); dropAt(item.kind === "node" && copyDrag(item, event.altKey) ? { ...item, copy: true } : item, place); } dragItem.current = null; setLayerDrop(null); }} />}
+            dragStart={(event, id) => {
+              const origin = staticOrigins.get(id), source = origin?.templateNodeId ?? id, path = document && pathForNodeId(document, source);
+              if (origin && path && isItemListRow(document, path)) startDrag(event, { kind: "row", id, listId: origin.listId, rowId: origin.rowId });
+              else startDrag(event, { kind: "node", id: source, ids: selectedNodeIds.includes(source) ? selectedNodeIds : [source] });
+            }} dragEnd={() => { dragItem.current = null; setLayerDrop(null); }}
+            dragOver={(event, id) => {
+              const item = dragItem.current; if (!item) return;
+              const place = item.kind === "row" ? rowDrop(event, id, item) : layerPlace(event, staticOrigins.get(id)?.templateNodeId ?? id);
+              if (!place) { setLayerDrop(null); return; }
+              event.preventDefault(); event.dataTransfer.dropEffect = item.kind === "row" || item.kind === "node" && !copyDrag(item, event.altKey) ? "move" : "copy"; setLayerDrop({ id, position: place.position });
+            }}
+            drop={(event, id) => {
+              const item = dragItem.current; if (!item) return;
+              if (item.kind === "row") {
+                const place = rowDrop(event, id, item);
+                if (place) { event.preventDefault(); moveRow(item, place.index); }
+              } else {
+                const place = layerPlace(event, staticOrigins.get(id)?.templateNodeId ?? id);
+                if (place) { event.preventDefault(); dropAt(item.kind === "node" && copyDrag(item, event.altKey) ? { ...item, copy: true } : item, place); }
+              }
+              dragItem.current = null; setLayerDrop(null);
+            }} />}
         </section>
         <section hidden={visiblePanel !== "content"} aria-label="コンテンツ編集"><div className="e-panel-head"><h2>コンテンツ編集</h2></div>
           {!contentOnly && contentModeAvailable && <button type="button" className="e-small" disabled={editBlocked || hasInput} onClick={() => setContentOnly(true)}>内容だけ編集</button>}
@@ -3478,6 +3560,10 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
         {...(selectedListOrigin?.listId === node.id ? { rowId: selectedListOrigin.rowId } : {})}
         selectRow={(rowId) => selectItemListRow(node, rowId)} restoreFocus={restoreItemListFocus}
         {...(assets ? { pickImage: (rowId: string, fieldId: string) => setPicker({ purpose: "itemList", path: selection, rowId, fieldId }) } : {})} />}
+      {selectedRow && elementTab === "data" && <ItemListRowPanel key={`${selectedRow.list.id}-${selectedRow.rowId}`} list={selectedRow.list} path={selectedRow.path} rowId={selectedRow.rowId} disabled={editBlocked || targetMode} apply={apply}
+        changeRow={(change) => { const result = changeRow(selectedRow, change); if (result !== true) setNotice(result); }}
+        showAll={() => { if (returnToItemList(selectedRow.list, selectedRow.path)) setElementTab("data"); }}
+        {...(assets ? { pickImage: (fieldId: string) => setPicker({ purpose: "itemList", path: selectedRow.path, rowId: selectedRow.rowId, fieldId }) } : {})} />}
       {canNameNode && elementTab === "settings" && node && node.type !== "text" && selection &&
         field("要素の名前", node.name ?? "", (value) => ({ type: "name", path: selection, value: value === "" ? undefined : value }), "name", { reason: reason("name") })}
       {elementTab === "text" && node?.type === "text" && selection && field("テキスト", node.text, (value) => ({ type: "text", path: selection, value }), "text", { multiline: true, reason: document ? lockReason(document, selection, "text", locks) : undefined })}
@@ -3617,7 +3703,7 @@ export function PageEditor({ adapter, initialTarget, siteSettingsInDashboard, to
       }))}
       layers={document ? projectLayers(document, layerLabels) : []}
       selectionUnavailable={hasInput ? "入力を適用するか取り消してから選択を変えてください。" : masterId ? libraryBlocked ? styleWorkReason : undefined : pageOperationalBlocked ? shortcutUnavailable : undefined}
-      selectLayer={({ path }) => { const id = select(path); if (id) setCanvasReveal({ target: documentKey, id }); }} />}
+      selectLayer={({ id }) => selectLayer(id)} />}
     {shortcutsOpen && <Dialog name="ショートカット一覧" dismiss={() => setShortcutsOpen(false)}><h2>ショートカット一覧</h2>
       <table><thead><tr><th scope="col">操作</th><th scope="col">キー</th></tr></thead><tbody>{editorShortcuts.map(({ action, label, keyLabel }) => <tr key={action}><th scope="row">{label}</th><td><kbd>{keyLabel}</kbd></td></tr>)}</tbody></table>
       <div className="e-actions"><button ref={shortcutClose} type="button" onClick={() => setShortcutsOpen(false)}>閉じる</button></div>

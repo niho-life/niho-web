@@ -139,7 +139,8 @@ function hasItemList(nodes: readonly PageNode[]): boolean {
   return false;
 }
 
-function projectedId(listId: string, rowId: string, templateId: string): string {
+/** 静的リストの行として描いた要素の ID。行を足した直後の選択など、描画の前にも同じ値を求められる。 */
+export function projectedId(listId: string, rowId: string, templateId: string): string {
   let hash = 14695981039346656037n;
   const identity = `${listId}\u0000${rowId}\u0000${templateId}`;
   for (let index = 0; index < identity.length; index++) {
@@ -297,4 +298,35 @@ export function projectItemLists(document: PageDocument): ItemListProjection {
     return { ...ordinary, children: visit(templateChildren) };
   });
   return { document: { ...document, body: visit(document.body) }, origins };
+}
+
+export type ItemListRowChange = { type: "add" | "duplicate" | "remove" } | { type: "move"; to: number };
+export const itemListRowLimits = (list: ElementNode): { readonly min: number; readonly max: number } =>
+  list.tag === "div" ? CAROUSEL_ITEM_LIST_ROW_LIMITS : { min: 0, max: ITEM_LIST_LIMITS.rows };
+
+/** 行を増減・並べ替えできない理由。できるときは undefined。 */
+export function itemListRowProblem(list: ElementNode, rowId: string, change: ItemListRowChange): string | undefined {
+  const rows = list.itemList?.rows ?? [], at = rows.findIndex(({ id }) => id === rowId), { min, max } = itemListRowLimits(list);
+  if (at < 0) return "選択した行が見つかりません。";
+  if (change.type === "remove") return rows.length <= min ? `このリストには${min}行以上が必要です。` : undefined;
+  if (change.type !== "move") return rows.length >= max ? `行は${max}件までです。` : undefined;
+  return change.to < 0 || change.to >= rows.length || change.to === at ? "これ以上は移動できません。" : undefined;
+}
+
+/** 選んだ行を基準に行を変え、変更後に選ぶ行も返す。行が無くなったときの rowId は undefined。 */
+export function changeItemListRow(source: ItemList, rowId: string, change: ItemListRowChange, newRowId: string): { itemList: ItemList; rowId: string | undefined } {
+  const itemList = structuredClone(source), { rows } = itemList, at = rows.findIndex(({ id }) => id === rowId);
+  if (at < 0) throw new Error("選択した行が見つかりません。");
+  if (change.type === "remove") {
+    rows.splice(at, 1);
+    return { itemList, rowId: (rows[at] ?? rows[at - 1])?.id };
+  }
+  if (change.type === "move") {
+    const [row] = rows.splice(at, 1);
+    rows.splice(change.to, 0, row!);
+    return { itemList, rowId };
+  }
+  const values = change.type === "duplicate" ? structuredClone(rows[at]!.values) : Object.fromEntries(itemList.fields.map(({ id }) => [id, null]));
+  rows.splice(at + 1, 0, { id: newRowId, values });
+  return { itemList, rowId: newRowId };
 }
