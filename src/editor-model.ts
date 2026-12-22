@@ -52,7 +52,7 @@ export function pageOperationTextPathContext(document: PageDocument, parentId: s
 export type EditorOperation =
   | { type: "text"; path: NodePath; value: string }
   | { type: "attribute"; path: NodePath; name: string; value: string }
-  | { type: "booleanAttribute"; path: NodePath; name: "controls" | "loop" | "muted" | "playsInline" | "required" | "checked" | "disabled"; value: boolean }
+  | { type: "booleanAttribute"; path: NodePath; name: "controls" | "loop" | "muted" | "playsInline" | "required" | "checked" | "disabled" | "open"; value: boolean }
   /** select / radio fieldset の表示値。空行を除いた1〜20件へ置き換える。 */
   | { type: "formChoices"; path: NodePath; values: readonly string[] }
   /** form の送信成功後にホストが解決するページ ID。undefined で解除する。 */
@@ -656,8 +656,11 @@ export function editDocument(document: PageDocument, operation: EditorOperation,
     } else if (operation.type === "booleanAttribute") {
       const video = node.type === "element" && node.tag === "video" && ["controls", "loop", "muted", "playsInline"].includes(operation.name);
       const form = node.type === "element" && ["input", "textarea", "select", "button", "option", "fieldset"].includes(node.tag) && ["required", "checked", "disabled"].includes(operation.name);
-      if (!video && !form) throw new Error("この要素では切り替えられない設定です。");
-      (node.attrs ??= {})[operation.name] = operation.value;
+      const toggle = node.type === "element" && node.tag === "details" && operation.name === "open";
+      if (!video && !form && !toggle) throw new Error("この要素では切り替えられない設定です。");
+      // 閉じた状態が details の初期値なので、false は保存せず属性を外す。
+      if (toggle && !operation.value) { delete node.attrs?.open; if (node.attrs && !Object.keys(node.attrs).length) delete node.attrs; }
+      else (node.attrs ??= {})[operation.name] = operation.value;
     } else if (operation.type === "loopBox") {
       if (node.type !== "element" || node.interaction?.type !== "loop-box") throw new Error("流れる帯を選択してください。");
       if (!Number.isFinite(operation.speed) || operation.speed < 0 || operation.speed > 1000) throw new Error("速度は0〜1000px/秒で指定してください。");
