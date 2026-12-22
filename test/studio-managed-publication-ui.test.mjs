@@ -49,6 +49,7 @@ function fakeApi(t, server) {
       const body = JSON.parse(init.body);
       posts.push(body);
       if (body.expectedVersion !== server.changes.version) return json({ error: "version_conflict" }, 409);
+      if (server.publishWait) await server.publishWait;
       server.published = true;
       return json({ status: "released", urls: ["https://sites.example.test/s/demo/company"], elapsedMs: 12, warnings: [] });
     }
@@ -120,6 +121,26 @@ test("the top-right 公開 waits until the editor has saved its changes (#528)",
     await flush();
     assert.deepEqual(app.posts, []);
   } finally { await app.cleanup(); }
+});
+
+test("公開の応答を待つ間は処理中と経過時間を示し、成功後に結果を表示する", async (t) => {
+  const app = await render(t);
+  let complete;
+  app.server.publishWait = new Promise((resolve) => { complete = resolve; });
+  try {
+    await app.open();
+    const confirm = [...app.container.querySelectorAll("button")].find((button) => button.textContent === "選択した1件を公開");
+    await act(async () => confirm.click());
+    assert.match(app.container.querySelector('[role="status"]').textContent, /公開ページを準備しています/u);
+    assert.ok(app.container.querySelector("progress:not([value])"), "the server has not reported a completion percentage");
+    assert.match(app.container.textContent, /経過時間 \d+ 秒/u);
+    assert.equal(confirm.disabled, true);
+    await act(async () => { complete(); await Promise.resolve(); });
+    await flush();
+    assert.equal(app.container.querySelector("progress"), null);
+    assert.match(app.container.querySelector('[role="status"]').textContent, /1件の変更を公開しました。/u);
+    assert.match(app.container.textContent, /公開したページ（1件・[\d.]+秒）/u);
+  } finally { complete(); await app.cleanup(); }
 });
 
 test("the top-right 公開 shows the read-only reason the editor holds it with (#528)", async (t) => {
