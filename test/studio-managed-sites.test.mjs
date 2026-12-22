@@ -8593,7 +8593,7 @@ test("published font text follows inherited, text-style and per-width fonts of t
   const text = (value) => ({ type: "text", text: value });
   const document = { schemaVersion: 1, siteId: "s", pageId: "p", locale: "ja", revision: 1, title: "t", tokens: {}, body: [
     element("root", [
-      element("lead", [text("海と山")]),
+      element("lead", [text("海と山\n𠮷")]),
       element("title", [text("見出し"), element("inner", [text("中")])], { textStyle: "heading" }, "h1"),
       element("system", [text("端末")], { base: { fontFamily: "serif" } }),
       element("wide", [text("幅")], { base: { fontFamily: "serif" }, responsive: [{ minWidth: 768, declarations: { fontFamily: "KS Maru B" } }] }),
@@ -8605,7 +8605,8 @@ test("published font text follows inherited, text-style and per-width fonts of t
   assert.equal(result.v, 1);
   assert.deepEqual(Object.keys(result.families), ["ks maru b", "ks maru l", "nunito"]);
   const set = (value) => [...new Set(value)].sort((a, b) => a.codePointAt(0) - b.codePointAt(0)).join("");
-  assert.equal(result.families["ks maru l"], set("海と山部品検索"));
+  // 改行などの制御文字は数えず、2つの符号単位の字は1字にする。
+  assert.equal(result.families["ks maru l"], set("海と山𠮷部品検索"));
   assert.equal(result.families["nunito"], result.families["ks maru l"]);
   assert.equal(result.families["ks maru b"], set("見出し中幅"));
   assert.equal(managedFontText(document, { ...siteStyles, fonts: [] }), null);

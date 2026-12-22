@@ -554,7 +554,7 @@ export const managedRouteRenders: { observe?: ((route: { readonly pageId: string
  * 結び付けの解決が読んだ release の項目・一覧、目録・素材・埋め込みは、引いた関数が route の入力として記録する。
  */
 async function renderPageRoute(reader: RouteReader, target: ManagedPagePublicationTarget, document: PageDocument, path: string,
-  previewUrls?: ManagedPreviewUrlRewrite) {
+  richTextText: (value: string) => string, previewUrls?: ManagedPreviewUrlRewrite) {
   const { origin, prefix, policy, siteName, imageResizeOrigin, slashlessRoot = false } = reader.sources;
   const { styles: siteStyles, componentLibrary } = reader.sources.styles!;
   if (componentLibrary) {
@@ -570,7 +570,7 @@ async function renderPageRoute(reader: RouteReader, target: ManagedPagePublicati
   const projected = bindings && snapshot
     ? resolveCmsPageBindings(document, bindings, reader.cmsSource(), {
       blocks: managedBlockContracts, page: { siteStyles },
-      richText: cmsRichTextProjection({ released: true }), richTextText: cmsRichTextText({ released: true }),
+      richText: cmsRichTextProjection({ released: true }), richTextText,
       ...(selection ? { detail: selection } : {})
     })
     : document;
@@ -652,6 +652,13 @@ export async function prepareManagedPagePublicationBatch(input: {
 
   // ページの文書は、描く route と noindex を知るのに要るときだけ、1回だけ読む。
   const documents = new Map<ManagedPagePublicationTarget, Promise<PageDocument>>();
+  // 同じ記事の抜粋と検索の字は多くの route の一覧に出るので、本文を字にするのは公開1回につき1回にする。
+  const plainTexts = new Map<string, string>(), toPlainText = cmsRichTextText({ released: true });
+  const richTextText = (value: string) => {
+    let text = plainTexts.get(value);
+    if (text === undefined) plainTexts.set(value, text = toPlainText(value));
+    return text;
+  };
   // 共通スタイルと部品の検査は重いので、公開1回につき1回にする。失敗は、読んだページの失敗として返す。
   let validateDocument: ((document: PageDocument) => void) | undefined;
   const documentOf = (target: ManagedPagePublicationTarget) => {
@@ -813,7 +820,7 @@ export async function prepareManagedPagePublicationBatch(input: {
           const document = await documentOf(target);
           const reader = inputs.reader(snapshot);
           rendering(reader, [...PAGE_ROUTE_INPUTS, `page:${target.pageId}:${target.locale}`], metadata);
-          const result = await renderPageRoute(reader, target, document, path, input.previewUrls);
+          const result = await renderPageRoute(reader, target, document, path, richTextText, input.previewUrls);
           if (!result) continue;
           const { rendered, embeds, forms } = result;
           const scripts = siteScriptsForPage(siteStyles.scripts, target.pageId).map(({ sha256 }) => ({ sha256 }));

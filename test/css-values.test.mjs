@@ -158,6 +158,11 @@ test("a CSS value accepted without tokens is still checked against tokens", () =
   assert.doesNotThrow(() => assertSafeCssValue("var(--missing)", undefined, "$.value"));
   assert.doesNotThrow(() => assertSafeCssValue("var(--missing)", undefined, "$.value"));
   assert.throws(() => assertSafeCssValue("var(--missing)", {}, "$.value"), /unknown token/u);
+  // トークンのある文書で通った値も、そのトークンの無い文書では拒否する。
+  const tokens = { brand: { type: "color", value: "#123456" } };
+  assert.doesNotThrow(() => assertSafeCssValue("var(--brand)", tokens, "$.value"));
+  assert.doesNotThrow(() => assertSafeCssValue("var(--brand)", tokens, "$.value"));
+  assert.throws(() => assertSafeCssValue("var(--brand)", {}, "$.value"), /unknown token/u);
 });
 
 test("exponent numbers keep their unit limits while ordinary units still pass", () => {

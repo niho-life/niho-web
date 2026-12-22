@@ -160,18 +160,17 @@ const DISPLAYED_ATTRIBUTES = ["placeholder", "value", "label", "alt"] as const;
 export function managedFontText(document: PageDocument, siteStyles: SiteStyles | undefined): ManagedFontText | null {
   const defined = new Set((siteStyles?.fonts ?? []).map(({ family }) => family.toLowerCase()));
   if (!defined.size) return null;
-  const chars = new Map<string, Set<string>>();
+  // 字の重複は最後にまとめて除く。1字ずつ足すと、長い本文のある route で時間がかかる。
+  const texts = new Map<string, string[]>();
   const names = (values: readonly (StyleValue | undefined)[]) => values.flatMap((value) => {
     const family = typeof value === "object" ? (document.tokens[value.token] ?? siteStyles?.tokens?.[value.token])?.value : value;
     return typeof family === "string" ? family.split(",").map((name) => name.trim().toLowerCase()).filter((name) => defined.has(name)) : [];
   });
   const responsive = (style: { responsive?: TextStyle["responsive"] } | undefined) => (style?.responsive ?? []).map(({ declarations }) => declarations.fontFamily);
   const add = (families: ReadonlySet<string>, text: string) => {
-    if (!families.size) return;
     for (const family of families) {
-      let set = chars.get(family);
-      if (!set) chars.set(family, set = new Set());
-      for (const char of text) if (char.codePointAt(0)! >= 0x20) set.add(char);
+      const parts = texts.get(family);
+      if (parts) parts.push(text); else texts.set(family, [text]);
     }
   };
   const strings = (value: unknown): string[] => typeof value === "string" ? [value]
@@ -192,10 +191,16 @@ export function managedFontText(document: PageDocument, siteStyles: SiteStyles |
     }
   };
   visit(document.body, new Set());
-  if (!chars.size) return null;
+  if (!texts.size) return null;
   const families: Record<string, string> = {};
-  for (const [family, set] of [...chars].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
-    families[family] = [...set].sort((a, b) => a.codePointAt(0)! - b.codePointAt(0)!).join("");
+  for (const [family, parts] of [...texts].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
+    const codes = new Set<number>();
+    for (const part of parts) for (let index = 0; index < part.length; index++) {
+      const code = part.codePointAt(index)!;
+      if (code > 0xffff) index++;
+      if (code >= 0x20) codes.add(code);
+    }
+    families[family] = [...codes].sort((a, b) => a - b).map((code) => String.fromCodePoint(code)).join("");
   }
   return { v: MANAGED_FONT_TEXT_VERSION, families };
 }
