@@ -7,14 +7,28 @@ const inlineTags = new Set<ElementTag>(["a", "strong", "em", "span", "small", "b
 const blockTags = new Set<ElementTag>(["p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "ul", "ol"]);
 const id = () => `edit_${crypto.randomUUID().replaceAll("-", "")}`;
 
-const isPlainInline = (node: PageNode): boolean => node.type === "text" ||
-  node.type === "element" && !node.icon && /^(?:strong|em|b|i|small|span|br)$/.test(node.tag) && node.children.every(isPlainInline);
+/** 文字だけのリンクやトグルの見出し。箱やアイコンを含むものは、中の文字を持つ要素を編集する。 */
+const inlineTextTags = new Set<ElementTag>(["strong", "em", "b", "i", "small", "span", "br"]);
+const onlyText = (nodes: readonly PageNode[]): boolean => nodes.every((node) => node.type === "text" ||
+  node.type === "element" && inlineTextTags.has(node.tag) && !node.icon && !node.embed && onlyText(node.children));
 
 export function isDirectlyEditable(node: PageNode): node is ElementNode {
-  return node.type === "element" && (/^(?:p|h[1-6]|span)$/.test(node.tag) ||
-    // 文字だけのリンク。画像・アイコン・ボックスを含むリンクは、中の要素をそれぞれ編集する。
-    (node.tag === "a" && node.children.length > 0 && node.children.every(isPlainInline)) ||
+  return node.type === "element" && (/^(?:p|h[1-6]|span)$/.test(node.tag) || node.tag === "summary" && onlyText(node.children) ||
+    node.tag === "a" && node.children.length > 0 && onlyText(node.children) ||
     (node.tag === "div" && node.attrs?.role === "group" && node.attrs?.["aria-label"] === "リッチテキスト"));
+}
+
+/** 静的リストの行の値は改行だけを持つ文字列なので、contenteditable の中身を文字と改行へ直して読む。 */
+export function readEditableText(root: HTMLElement): string {
+  const read = (node: Node): string => Array.from(node.childNodes).map((child) => {
+    if (child.nodeType === 3) return child.textContent ?? "";
+    if (child.nodeType !== 1) return "";
+    const tag = (child as Element).tagName.toLowerCase();
+    return tag === "br" ? "\n" : `${(tag === "div" || tag === "p") && child.previousSibling ? "\n" : ""}${read(child)}`;
+  }).join("");
+  // 末尾の改行の直後には、ブラウザが行を見せるための br を 1 つ足す。要素 ID のある br は元の値の改行なので残す。
+  const text = read(root).replaceAll("\u00a0", " "), last = root.lastElementChild;
+  return last && last === root.lastChild && last.tagName.toLowerCase() === "br" && !last.hasAttribute("data-nw-node") ? text.replace(/\n$/u, "") : text;
 }
 
 /** Browser contenteditable markup is only an input format; it is never saved as HTML. */

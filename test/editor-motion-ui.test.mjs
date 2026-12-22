@@ -219,16 +219,16 @@ test("motion is stopped while editing, replays on demand and in preview, where s
   } finally { await app.cleanup(); }
 });
 
-test("toggle and carousel presets are inserted from the palette and the canvas never opens details on click", async () => {
+test("toggle and carousel presets are inserted from the palette and the browser never toggles details in the canvas", async () => {
   const app = await setup();
   try {
     const palette = (name) => [...document.querySelectorAll('[aria-label="要素を追加"] button')].find((node) => node.textContent.endsWith(name));
     await click(palette("トグル（開閉）")); await click(palette("カルーセル"));
     const details = frame().contentDocument.querySelector("details"), summary = details.querySelector("summary");
-    assert.equal(details.open, false);
+    assert.equal(details.open, true, "the inserted toggle was selected, so its content is shown for editing");
     const view = frame().contentWindow, event = new view.MouseEvent("click", { bubbles: true, cancelable: true });
     await act(async () => summary.dispatchEvent(event)); await flush();
-    assert.equal(event.defaultPrevented, true); assert.equal(frame().contentDocument.querySelector("details").open, false);
+    assert.equal(event.defaultPrevented, true); assert.equal(frame().contentDocument.querySelector("details").open, true);
     const carousel = frame().contentDocument.querySelector('[aria-label="カルーセル"]');
     assert.equal(carousel.getAttribute("tabindex"), "0"); assert.equal(carousel.getAttribute("role"), "region");
     const carouselId = carousel.getAttribute("data-nw-node");
@@ -239,6 +239,7 @@ test("toggle and carousel presets are inserted from the palette and the canvas n
     const body = app.calls.saves[0].document.body;
     assert.deepEqual(body.slice(-2).map((node) => node.tag), ["details", "div"]);
     assert.equal(body.at(-2).children[0].tag, "summary");
+    assert.equal(body.at(-2).attrs, undefined, "opening a toggle in the canvas is not saved");
   } finally { await app.cleanup(); }
 });
 

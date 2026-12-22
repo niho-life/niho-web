@@ -310,10 +310,11 @@ test("Parts の静的リストを表で編集・並べ替えし、下書きへ�
     await shortcut(canvasBody(), "Escape");
     assert.equal(document.querySelector('.e-item-list-heading [role="status"]').textContent, "2行目を選択中");
     assert.equal(document.activeElement.getAttribute("aria-label"), "2行目を選択");
-    const cardTitle = canvasBody().querySelector("ul > li:nth-child(2) h3[data-nw-node]");
-    await clickCanvas(cardTitle.dataset.nwNode);
-    const view = cardTitle.ownerDocument.defaultView;
-    await act(async () => cardTitle.dispatchEvent(new view.MouseEvent("dblclick", { bubbles: true, cancelable: true })));
+    // 行の文字のダブルクリックは文字の編集になるので、カードのデザインは文字以外の場所から開く。
+    const card = canvasBody().querySelector("ul > li:nth-child(2)");
+    await clickCanvas(card.dataset.nwNode);
+    const view = card.ownerDocument.defaultView;
+    await act(async () => card.dispatchEvent(new view.MouseEvent("dblclick", { bubbles: true, cancelable: true })));
     await settle();
     assert.equal(document.querySelector(".e-item-list-table"), null);
     await shortcut(canvasBody(), "Escape");
