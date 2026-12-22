@@ -19,6 +19,9 @@ async function waitForUi(condition, message) {
   while (!condition() && Date.now() < deadline) await flush(1);
   assert.ok(condition(), message);
 }
+// 訳文の保存は送信の前にハッシュ計算を待つので、画面更新を数回回すだけでは終わらないことがある。
+const waitForSaved = () => waitForUi(() => [...document.querySelectorAll('[role="status"]')].some((node) => node.textContent.startsWith("保存済み")),
+  "訳文の非同期検証と保存が完了する");
 const button = (text) => [...document.querySelectorAll("button")].find((node) => node.textContent === text) ?? (() => { const id = / · ([^ ]+)$/.exec(text)?.[1]; return id ? document.querySelector(`[data-node-id="${id}"] button.e-layer`) : undefined; })();
 async function click(text) {
   const press = async (target) => { await act(async () => target.click()); await flush(); };
@@ -248,6 +251,7 @@ test("localized rich-text edits preserve inherited node names", async () => {
     assert.equal(translatedLead.children.find((node) => node.id === "details").name, "翻訳対象リンク");
     assert.equal(button("下書き保存").disabled, false);
     await click("下書き保存");
+    await waitForSaved();
     const savedLead = app.calls.saves.at(-1).document.body[0].children.find((node) => node.id === "lead");
     assert.equal(savedLead.children.find((node) => node.id === "details").name, "翻訳対象リンク");
     assert.equal(savedLead.children[0].text, "Translated ");
@@ -366,7 +370,7 @@ test("same logical page switches locale through the dirty guard, saves real targ
     await click("h1 · heading"); await change(input("テキスト"), "Edited target heading");
     await waitForUi(() => !button("下書き保存").disabled, "訳文の変更が保存可能になる");
     await click("下書き保存");
-    await waitForUi(() => [...document.querySelectorAll('[role="status"]')].some(node => node.textContent.startsWith("保存済み")), "訳文の非同期検証と保存が完了する");
+    await waitForSaved();
     assert.equal(app.sites.kamakura.sourceDocument.body[0].children[0].children[0].text, "海辺で暮らす");
     assert.equal(app.sites.kamakura.targetDocument.body[0].children[0].children[0].text, "Edited target heading");
     assert.ok(app.calls.saves.at(-1).localization.expectedSourceVersion.startsWith("source-"));
@@ -735,13 +739,15 @@ test("a target save stays fail closed while site and page localization state rel
   const app = await setup({ delayedSiteAfterFirst: true });
   try {
     await click("English"); await flush(5);
-    await click("h1 · heading"); await change(input("テキスト"), "Saved before refresh"); await click("下書き保存"); await flush();
+    await click("h1 · heading"); await change(input("テキスト"), "Saved before refresh"); await click("下書き保存");
+    await waitForUi(() => app.calls.siteReads > 1, "保存の後に言語設定を読み直す");
+    await flush();
     assert.doesNotMatch(document.body.textContent, /言語設定と翻訳状態を読み込み中/);
     assert.equal(input("テキスト").disabled, true);
     assert.equal(button("下書き保存").disabled, true);
     assert.equal(button("公開").disabled, true);
-    app.resolveDelayedSite(); await flush(8);
-    assert.equal(input("テキスト").disabled, false);
+    app.resolveDelayedSite();
+    await waitForUi(() => input("テキスト")?.disabled === false, "読み直しの後は編集できる");
     assert.equal(app.calls.saves.at(-1).localization.expectedOverlayVersion > 0, true);
   } finally { await app.cleanup(); }
 });
