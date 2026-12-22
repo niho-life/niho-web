@@ -202,6 +202,18 @@ test("行の文字を変えずに編集を終えても、未保存の変更を�
   } finally { await app.cleanup(); }
 });
 
+test("行の値が改行で終わっていても、別の文字を直しただけでは末尾の改行を消さない", async () => {
+  const source = faq(); source.body[0].itemList.rows[1].values.a = "不要です。\n";
+  const app = await setup(source);
+  try {
+    await fire(byText("予約は必要ですか？"), "click");
+    const answer = byText("不要です。"); await fire(answer, "dblclick"); beginEditing(answer);
+    assert.equal(answer.lastChild.nodeName, "BR"); answer.firstChild.data = "いりません。";
+    await key(answer, "Escape"); await click(button("下書き保存"));
+    assert.equal(app.saves.at(-1).body[0].itemList.rows[1].values.a, "いりません。\n");
+  } finally { await app.cleanup(); }
+});
+
 test("contenteditable の改行を行の値の改行に直す", () => {
   const read = (html) => { const root = document.createElement("p"); root.innerHTML = html; return readEditableText(root); };
   assert.equal(read("一行目<br>二行目"), "一行目\n二行目");
@@ -209,6 +221,8 @@ test("contenteditable の改行を行の値の改行に直す", () => {
   assert.equal(read("一行目<div>二行目</div>"), "一行目\n二行目");
   assert.equal(read("a&nbsp;b"), "a b");
   assert.equal(read("<br>"), "");
+  assert.equal(read('回答<br data-nw-node="line">'), "回答\n", "元の値の末尾の改行は残す");
+  assert.equal(read('回答<br data-nw-node="line"><br>'), "回答\n");
 });
 
 test("open はトグルだけに設定でき、false では属性を残さない", () => {

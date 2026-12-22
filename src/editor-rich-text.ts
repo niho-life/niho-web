@@ -25,9 +25,9 @@ export function readEditableText(root: HTMLElement): string {
     const tag = (child as Element).tagName.toLowerCase();
     return tag === "br" ? "\n" : `${(tag === "div" || tag === "p") && child.previousSibling ? "\n" : ""}${read(child)}`;
   }).join("");
-  // 末尾の改行の直後には、ブラウザが行を見せるための br を 1 つ足す。
-  const text = read(root).replaceAll("\u00a0", " ");
-  return root.lastChild?.nodeName === "BR" ? text.replace(/\n$/u, "") : text;
+  // 末尾の改行の直後には、ブラウザが行を見せるための br を 1 つ足す。要素 ID のある br は元の値の改行なので残す。
+  const text = read(root).replaceAll("\u00a0", " "), last = root.lastElementChild;
+  return last && last === root.lastChild && last.tagName.toLowerCase() === "br" && !last.hasAttribute("data-nw-node") ? text.replace(/\n$/u, "") : text;
 }
 
 /** Browser contenteditable markup is only an input format; it is never saved as HTML. */
