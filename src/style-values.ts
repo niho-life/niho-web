@@ -311,7 +311,10 @@ const cssLengthLimits: Readonly<Record<string, number>> = Object.freeze({
 });
 
 /** Browser・Worker・CLI で共有する、保存可能な CSS 値の字句境界。文法は保存境界の assertPersistableStyles で検査する。 */
+// 公開の描画では、同じ値を何千回も確かめる。トークンを参照しない確認の結果は値だけで決まるので、通った値を覚える。
+const safeValues = new Set<string>();
 export function assertSafeCssValue(value: string, tokens: Readonly<Record<string, DesignToken>> | undefined, path: string): void {
+  if (!tokens && safeValues.has(value)) return;
   if (!value || value.length > 1024 || value !== value.trim() || /[;{}!\\<\u0000-\u001f\u007f]/u.test(value)) fail(path, "unsupported style value");
   let quote = "", depth = 0;
   for (let index = 0; index < value.length; index++) {
@@ -337,6 +340,9 @@ export function assertSafeCssValue(value: string, tokens: Readonly<Record<string
     const limit = unit === "s" ? 3600 : unit === "ms" ? 3_600_000 : cssLengthLimits[unit];
     if (limit !== undefined && amount > limit) fail(path, "CSS numeric value exceeds its limit");
   }
+  if (tokens) return;
+  if (safeValues.size >= 10_000) safeValues.clear();
+  safeValues.add(value);
 }
 
 const tokenVariable = (name: string, flags: string) => {

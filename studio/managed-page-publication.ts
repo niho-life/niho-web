@@ -1,6 +1,6 @@
 import { componentUsage, resolvePageDocument } from "../src/components.js";
 import type { ComponentLibrary } from "../src/types.js";
-import { assertPersistableStyles } from "../src/persistable-styles.js";
+import { persistableDocumentValidator } from "../src/persistable-styles.js";
 import { uniqueAssetReferences } from "../src/assets.js";
 import type { PageDocument, PageNode } from "../src/core.js";
 import { createBlankEmbedRegistry } from "../src/embeds.js";
@@ -652,11 +652,13 @@ export async function prepareManagedPagePublicationBatch(input: {
 
   // ページの文書は、描く route と noindex を知るのに要るときだけ、1回だけ読む。
   const documents = new Map<ManagedPagePublicationTarget, Promise<PageDocument>>();
+  // 共通スタイルと部品の検査は重いので、公開1回につき1回にする。失敗は、読んだページの失敗として返す。
+  let validateDocument: ((document: PageDocument) => void) | undefined;
   const documentOf = (target: ManagedPagePublicationTarget) => {
     let document = documents.get(target);
     if (!document) {
       document = target.readDocument().then((value) => {
-        assertPersistableStyles({ document: value, ...(input.siteStyles ? { siteStyles: input.siteStyles } : {}), ...(input.componentLibrary ? { componentLibrary: input.componentLibrary } : {}) });
+        (validateDocument ??= persistableDocumentValidator(input.siteStyles, input.componentLibrary))(value);
         return value;
       }).catch((error) => { throw new ManagedPagePublicationError(`${origin}${publicPrefix}${target.path}`, { cause: error }); });
       documents.set(target, document);

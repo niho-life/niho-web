@@ -653,11 +653,11 @@ export function ManagedPublicationPanel({ siteId, catalogPath, writes, hold, cur
             <span>{change.kind === "page" ? `${change.path}・${publicationChangeDetail(change)}` : publicationChangeDetail(change)}</span></span></label></li>;
         })}</ul></> : <p>未公開の変更はありません。</p>}
       <div className="studio-publication-actions">
-        <button className="studio-secondary" type="button" disabled={!!busy || !version || !selected.size || !!hold} onClick={() => void preview()}>
-          {busy === "preview" ? "準備中…" : "選択内容をプレビュー"}
+        <button className="studio-secondary" type="button" aria-busy={busy === "preview"} disabled={!!busy || !version || !selected.size || !!hold} onClick={() => void preview()}>
+          {busy === "preview" ? <><span className="studio-spinner" aria-hidden="true" />準備中…</> : "選択内容をプレビュー"}
         </button>
-        <button className="studio-publication-publish" type="button" disabled={!!busy || !version || !selected.size || !!hold} onClick={() => void publish()}>
-          {busy === "publish" ? "公開中…" : `選択した${selected.size}件を公開`}
+        <button className="studio-publication-publish" type="button" aria-busy={busy === "publish"} disabled={!!busy || !version || !selected.size || !!hold} onClick={() => void publish()}>
+          {busy === "publish" ? <><span className="studio-spinner" aria-hidden="true" />公開中…</> : `選択した${selected.size}件を公開`}
         </button>
       </div>
       {previewLink && previewLink.version === version && <div className="studio-publication-preview-link"><a href={previewLink.url} target="_blank" rel="noreferrer">選択内容のプレビューを新しいタブで開く</a>
