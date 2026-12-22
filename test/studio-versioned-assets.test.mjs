@@ -5,13 +5,20 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { build } from "esbuild";
+import { publicationRendererBuildOptions } from "../studio/publication-renderer-build.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const publicDir = join(root, "studio", "dist", "public");
 const publicSitesDir = join(root, "studio", "dist", "public-sites");
 const fingerprint = (value) => createHash("sha256").update(value).digest("hex").slice(0, 12);
 
-test("Studio serves an index and entry assets whose paths change with their contents", () => {
+async function rendererVersion(define, plugins = []) {
+  const { outputFiles: [renderer] } = await build({ ...publicationRendererBuildOptions(define), plugins });
+  return fingerprint(renderer.contents);
+}
+
+test("Studio serves an index and entry assets whose paths change with their contents", async () => {
   execFileSync(process.execPath, ["studio/build.mjs"], { cwd: root });
   assert.deepEqual(
     readFileSync(join(publicSitesDir, "studio-placeholder.svg")),
@@ -22,12 +29,14 @@ test("Studio serves an index and entry assets whose paths change with their cont
     "the unversioned placeholder is cached for a week instead of being revalidated on every view");
   // 公開 runtime は版付きの名前と、前の版の名前に返す版の無い写しを持つ（#777）
   const runtimeDir = join(publicSitesDir, "_niho");
+  const runtimePaths = {};
   for (const name of ["niho-embeds", "presentation", "forms"]) {
     const versioned = readdirSync(runtimeDir).filter((file) => new RegExp(`^${name}-[0-9a-f]{12}\\.js$`, "u").test(file));
     assert.equal(versioned.length, 1, name);
     const bytes = readFileSync(join(runtimeDir, versioned[0]));
     assert.equal(versioned[0], `${name}-${fingerprint(bytes)}.js`);
     assert.deepEqual(readFileSync(join(runtimeDir, `${name}.js`)), bytes, `${name}.js is the current runtime`);
+    runtimePaths[name] = `/_niho/${versioned[0]}`;
   }
   const indexNames = readdirSync(publicDir).filter((name) => /^index-[0-9a-f]{12}\.html$/u.test(name));
   assert.equal(indexNames.length, 1);
@@ -51,7 +60,15 @@ test("Studio serves an index and entry assets whose paths change with their cont
   const chunks = readdirSync(join(publicDir, "assets", "chunks"));
   assert.ok(chunks.length > 0, "lazy Studio screens produce chunks");
   for (const chunk of chunks) assert.match(chunk, /^[A-Za-z0-9_-]+-[A-Za-z0-9_-]{8}\.js$/u, chunk);
-  assert.match(readFileSync(join(root, "studio", "dist", "worker.js"), "utf8"), new RegExp(indexName, "u"));
+  const worker = readFileSync(join(root, "studio", "dist", "worker.js"), "utf8");
+  assert.match(worker, new RegExp(indexName, "u"));
+  const version = await rendererVersion({
+    __PUBLIC_NIHO_EMBEDS_PATH__: JSON.stringify(runtimePaths["niho-embeds"]),
+    __PUBLIC_PRESENTATION_PATH__: JSON.stringify(runtimePaths.presentation),
+    __PUBLIC_FORMS_PATH__: JSON.stringify(runtimePaths.forms),
+    __PUBLIC_FORMS_SITE_KEY__: JSON.stringify(process.env.STUDIO_TURNSTILE_SITE_KEY ?? "")
+  });
+  assert.ok(worker.includes(version), "the Worker uses the publication renderer's version");
   assert.match(readFileSync(join(publicDir, "assets", "studio.css"), "utf8"), /\.nw-language-options\{display:grid/u);
 
   // トークンの書体（Inter・Noto Sans JP）は自前で配る。@font-face の CSS も中身の hash を名前に持ち、Worker が長くキャッシュさせる
@@ -76,4 +93,31 @@ test("Studio serves an index and entry assets whose paths change with their cont
     assert.match(readFileSync(join(fontsDir, directory, "OFL.txt"), "utf8"), /SIL Open Font License/u, directory);
   }
   assert.doesNotMatch(readFileSync(join(publicDir, "assets", "studio.css"), "utf8"), /@font-face/u, "studio.css (no-store) does not carry the faces");
+});
+
+test("the publication renderer version changes with public rendering and runtime, not Studio administration", async () => {
+  const define = {
+    __PUBLIC_NIHO_EMBEDS_PATH__: '"/_niho/niho-embeds-111111111111.js"',
+    __PUBLIC_PRESENTATION_PATH__: '"/_niho/presentation-111111111111.js"',
+    __PUBLIC_FORMS_PATH__: '"/_niho/forms-111111111111.js"',
+    __PUBLIC_FORMS_SITE_KEY__: '"test-site-key"'
+  };
+  const rewrite = (filter, from, to) => [{ name: "test-source-change", setup(bundler) {
+    bundler.onLoad({ filter }, ({ path }) => {
+      const source = readFileSync(path, "utf8");
+      assert.ok(source.includes(from));
+      return { contents: source.replace(from, to), loader: "ts" };
+    });
+  } }];
+  const original = await rendererVersion(define);
+  const [management, page, body, cms, runtime, siteKey] = await Promise.all([
+    rendererVersion({ ...define, __STUDIO_INDEX_PATH__: '"/index-updated.html"' }, rewrite(/[/\\]worker\.ts$/, "import ", 'console.log("management change");\nimport ')),
+    rendererVersion(define, rewrite(/[/\\]managed-page-publication\.ts$/, "body{margin:0}", "body{margin:1px}")),
+    rendererVersion(define, rewrite(/[/\\]managed-page-body\.ts$/, "return renderToStaticMarkup", 'return "<!-- changed -->" + renderToStaticMarkup')),
+    rendererVersion(define, rewrite(/[/\\]managed-cms-static\.ts$/, "<body><main>", "<body><main data-updated>")),
+    rendererVersion({ ...define, __PUBLIC_PRESENTATION_PATH__: '"/_niho/presentation-222222222222.js"' }),
+    rendererVersion({ ...define, __PUBLIC_FORMS_SITE_KEY__: '"new-test-site-key"' })
+  ]);
+  assert.equal(management, original, "Studio UI and management-only code do not invalidate the public renderer");
+  for (const changed of [page, body, cms, runtime, siteKey]) assert.notEqual(changed, original);
 });

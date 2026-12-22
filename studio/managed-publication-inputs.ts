@@ -16,7 +16,7 @@ import { sha256Text, type PublishedRouteInputs } from "./published-site-manifest
 declare const __STUDIO_RENDERER_VERSION__: string;
 
 /**
- * 描画のコードの版。Studio の build が Worker の bundle の hash を埋める（studio/build.mjs）。
+ * 描画のコードの版。Studio の build が公開生成と入力の読み取りの bundle の hash を埋める（studio/build.mjs）。
  * 描画を変えるコードを配備した後の最初の公開で、すべての route を描き直す。
  */
 export function managedRendererVersion(): string {
