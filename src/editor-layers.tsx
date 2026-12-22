@@ -65,7 +65,7 @@ function ancestors(byId: ReadonlyMap<string, LayerEntry>, id: string | null): st
   return result;
 }
 
-/** ID を正本にした、折りたたみ・keyboard・DnD 共通レイヤーツリー。 */
+/** ID を正本にした、折りたたみ・keyboard・DnD 共通レイヤーツリー。静的リストの行には、描画した行ごとの ID を使う。 */
 export function LayerTreePanel({
   document, labels, rootLabel, selectedId, selectedIds = selectedId ? [selectedId] : [], selectionVersion,
   active = true, hiddenAtWidth, disabled = false, draggable = false, canRename, rename, trailing, className, select,
@@ -298,7 +298,8 @@ export function LayerTreePanel({
           const entry = byId.get(id)!;
           const branch = isBranch(entry), opened = open.has(id);
           const glyph = layerGlyphName(entry), editing = renameId === id ? draft : null;
-          const toggleLabel = entry.node.type === "element" && entry.node.name === undefined
+          const number = entry.row?.root ? entry.row.number : undefined, rowName = number === undefined ? entry.label : `${number}行目 ${entry.label}`;
+          const toggleLabel = number !== undefined ? `${number}行目` : entry.node.type === "element" && entry.node.name === undefined
             && !entry.node.attrs?.["aria-label"] && !entry.node.attrs?.title
             ? elementTypeLabel[entry.node.tag] ?? "要素" : entry.label;
           const renameAvailable = !disabled && rename && canRename?.(entry);
@@ -307,7 +308,7 @@ export function LayerTreePanel({
             "aria-posinset": children.position.get(id), "aria-setsize": children.byParent.get(entry.parentId)?.length,
             "aria-expanded": branch ? opened : undefined
           };
-          return <div key={`node:${id}`} role="presentation" data-node-id={id} data-layer-kind={entry.kind} data-layer-glyph={glyph}
+          return <div key={`node:${id}`} role="presentation" data-node-id={entry.sourceId} data-list-row={entry.row?.number} data-layer-kind={entry.kind} data-layer-glyph={glyph}
             className={`e-layer-row${className?.(entry) ?? ""}`} style={{ ...row, paddingLeft: entry.depth * 14 }} draggable={draggable && !editing}
             onDragStart={(event) => {
               if (!draggable || editing) return;
@@ -317,7 +318,7 @@ export function LayerTreePanel({
             onDragEnd={() => { setDraggedId(null); dragEnd?.(); }}
             onDragOver={(event) => dragOver?.(event, id)} onDrop={(event) => { setDraggedId(null); drop?.(event, id); }}>
             {branch ? <button type="button" className="e-layer-toggle" aria-label={`${toggleLabel}を${opened ? "閉じる" : "開く"}`} tabIndex={-1} onClick={() => toggle(id)} disabled={disabled}><Chevron open={opened} /></button> : <span className="e-layer-toggle-placeholder" aria-hidden="true" />}
-            {editing ? <div {...semantics} className="e-layer e-layer-rename" aria-label={entry.label}>
+            {editing ? <div {...semantics} className="e-layer e-layer-rename" aria-label={rowName}>
               <LayerGlyph name={glyph} />
               <input ref={renameInput} type="text" aria-label="要素の名前" aria-invalid={!!editing.error} value={editing.value} placeholder={entry.label}
                 onChange={(event) => setDraft({ id, value: event.target.value })} onBlur={() => setDraft(null)}
@@ -331,7 +332,7 @@ export function LayerTreePanel({
                 }} />
             </div> : <button ref={(element) => buttonRef(id, element)} {...semantics} type="button" className="e-layer"
               aria-pressed={selected.has(id)} aria-keyshortcuts={renameAvailable ? "F2" : undefined}
-              tabIndex={visibleFocusId === id ? 0 : -1} title={entry.label} onFocus={() => setFocusId(id)}
+              tabIndex={visibleFocusId === id ? 0 : -1} title={rowName} aria-label={number === undefined ? undefined : rowName} onFocus={() => setFocusId(id)}
               onClick={(event) => {
                 setFocusId(id);
                 if (event.shiftKey) {
@@ -347,7 +348,7 @@ export function LayerTreePanel({
                 if (!selected.has(id)) { anchorId.current = id; select(id, "replace"); }
                 contextMenu(event, id);
               })}>
-                <LayerGlyph name={glyph} /><span className="e-layer-label">{entry.label}</span>{trailing?.(entry)}
+                {number === undefined ? <LayerGlyph name={glyph} /> : <span className="e-layer-number" aria-hidden="true">{number}</span>}<span className="e-layer-label">{entry.label}</span>{trailing?.(entry)}
             </button>}
           </div>;
         })}
