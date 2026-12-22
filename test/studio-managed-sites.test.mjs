@@ -5491,6 +5491,9 @@ testWithD1("Studio CMS uses immutable revisions, site/actor boundaries, confirma
   h.faults.batch = true;
   assert.equal((await first.post("cms.release.apply", publish)).status, 503);
   assert.equal((await first.pub("/posts/notice")).status, 404);
+  // 失敗した確定は、秒が変わってからやり直しても、同じ release を書けて公開できる。
+  const realNow = Date.now.bind(Date);
+  t.mock.method(Date, "now", () => realNow() + 5000);
   const receipt = await first.read("cms.release.apply", publish, { token: h.ownerToken });
   assert.deepEqual(await first.read("cms.release.apply", publish), receipt);
   const deliveredStatus = await first.read("cms.release.status", { operationId: publish.operationId });
