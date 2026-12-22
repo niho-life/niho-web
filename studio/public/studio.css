@@ -322,6 +322,9 @@
 .studio-publication-changes>li>label>span{display:grid;min-width:0}
 .studio-publication-select-all{display:flex;align-items:flex-start;gap:8px;font-weight:600;cursor:pointer}
 .studio-publication-actions{display:flex;flex-wrap:wrap;gap:8px}
+/* 押したボタンの中で回し、処理中だと分かるようにする。処理中のボタンは、ほかの押せないボタンより濃く出す。 */
+.studio-publication-actions .studio-spinner{display:inline-block;width:12px;height:12px;margin-right:6px;border-width:2px;border-color:currentColor;border-top-color:transparent;vertical-align:-2px}
+.studio-publication-popover button[aria-busy="true"]:disabled{opacity:.8;cursor:progress}
 .studio-publication-preview-link{display:grid;gap:2px}
 .studio-publication-preview-link a{color:var(--nw-accent);font-weight:600}
 .studio-publication-preview-link small{color:var(--nw-text-sub)}

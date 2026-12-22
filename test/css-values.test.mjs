@@ -6,7 +6,8 @@ import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { assertPersistableStyles, DocumentValidationError, generatePageCss, PageRenderer, parsePageDocument } from "@niho/web";
 import { editDocument } from "../dist/editor-model.js";
-import { isStyleProperty } from "../dist/style-values.js";
+import { assertSafeCssValue, isStyleProperty } from "../dist/style-values.js";
+import { persistableDocumentValidator } from "../dist/persistable-styles.js";
 import { canvasNodeStyleValues, canvasTokenStyleValues, cssForDocument } from "../dist/css.js";
 import { renderPageToHtml } from "@niho/web/server";
 import { parseComponentLibrary, parseSiteStyles } from "@niho/web/core";
@@ -128,7 +129,7 @@ test("every centralized Studio and CLI persistence boundary invokes strict style
   const boundaries = [
     ["studio/managed-page-source.ts", /storePageSource[\s\S]*assertPersistableStyles/u],
     ["studio/managed-site-styles.ts", /putManagedSiteStyles[\s\S]*assertPersistableStyles/u],
-    ["studio/managed-page-publication.ts", /prepareManagedPagePublicationBatch[\s\S]*assertPersistableStyles/u],
+    ["studio/managed-page-publication.ts", /prepareManagedPagePublicationBatch[\s\S]*persistableDocumentValidator/u],
     ["src/editing-api.ts", /validatedDocument[\s\S]*assertPersistableStyles/u],
     ["cli/niho-edit-sync.mjs", /validateFiles[\s\S]*assertPersistableStyles/u]
   ];
@@ -138,6 +139,25 @@ test("every centralized Studio and CLI persistence boundary invokes strict style
   assert.match(routes, /createManagedProject[\s\S]*storePageSource/u, "Project creation");
   assert.match(routes, /change\.action === "create"[\s\S]*storePageSource/u, "page creation");
   assert.match(source("studio/managed-site-import.ts"), /storePageSource/u, "migration import");
+});
+
+test("the publication validator checks shared styles once and each document against them", () => {
+  const siteStyles = { tokens: { brand: { type: "color", value: "#336699" } } };
+  const validate = persistableDocumentValidator(siteStyles);
+  const shared = parsePageDocument(documentWith({ color: { token: "brand" } }), {}, { siteStyles });
+  assert.doesNotThrow(() => validate(shared));
+  const invalid = structuredClone(shared);
+  invalid.body[0].style.base.width = "not-a-width(";
+  for (let attempt = 0; attempt < 2; attempt++) assert.throws(() => validate(invalid), DocumentValidationError);
+  const broken = { tokens: { brand: { type: "color", value: "12px" } } };
+  assert.throws(() => assertPersistableStyles(broken), DocumentValidationError);
+  assert.throws(() => persistableDocumentValidator(broken), DocumentValidationError);
+});
+
+test("a CSS value accepted without tokens is still checked against tokens", () => {
+  assert.doesNotThrow(() => assertSafeCssValue("var(--missing)", undefined, "$.value"));
+  assert.doesNotThrow(() => assertSafeCssValue("var(--missing)", undefined, "$.value"));
+  assert.throws(() => assertSafeCssValue("var(--missing)", {}, "$.value"), /unknown token/u);
 });
 
 test("exponent numbers keep their unit limits while ordinary units still pass", () => {

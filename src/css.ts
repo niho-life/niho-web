@@ -184,11 +184,15 @@ export function canvasTokenStyleValues(tokens: Record<string, DesignToken>, view
   if (viewportHeight) for (const [name, value] of Object.entries(result)) result[name] = resolveViewportHeightUnits(value, viewportHeight);
   return result;
 }
-const contains = (shorthand: string, longhand: string, seen = new Set<string>()): boolean => {
-  if (seen.has(shorthand)) return false;
-  seen.add(shorthand);
-  return (cssShorthandLonghands[shorthand as keyof typeof cssShorthandLonghands] ?? []).some((child) => child === longhand || contains(child, longhand, seen));
-};
+/** ショートハンドが直接か間接に含むプロパティ。宣言の並べ替えで何度も引くので、先にたどっておく。 */
+const shorthandContents = new Map<string, ReadonlySet<string>>(Object.keys(cssShorthandLonghands).map((shorthand) => {
+  const found = new Set<string>(), pending = [shorthand];
+  while (pending.length) for (const child of cssShorthandLonghands[pending.pop() as keyof typeof cssShorthandLonghands] ?? []) {
+    if (!found.has(child)) { found.add(child); pending.push(child); }
+  }
+  return [shorthand, found];
+}));
+const contains = (shorthand: string, longhand: string) => shorthandContents.get(shorthand)?.has(longhand) ?? false;
 /** background-image を替える宣言（backgroundImage と、それを含むショートハンド）。 */
 const backgroundImageSetters = new Set<string>(["backgroundImage", ...Object.keys(cssShorthandLonghands).filter((shorthand) => contains(shorthand, "backgroundImage"))]);
 /** @internal Keep normalization verification in the same shorthand order as the renderer. */
@@ -196,7 +200,8 @@ export function styleDeclarationOrder(values: StyleDeclarations): (StyleProperty
   const properties = (Object.keys(values) as (StyleProperty | "backgroundImage")[]).sort();
   const remaining = new Set(properties), ordered: (StyleProperty | "backgroundImage")[] = [];
   while (remaining.size) {
-    const next = [...remaining].sort().find((candidate) => ![...remaining].some((other) => other !== candidate && contains(other, candidate)))!;
+    // Set は入れた順（名前順）を保つ。
+    const next = [...remaining].find((candidate) => ![...remaining].some((other) => other !== candidate && contains(other, candidate)))!;
     ordered.push(next);
     remaining.delete(next);
   }
@@ -269,7 +274,8 @@ function declarations(values: StyleDeclarations, assets: ResolvedAssetMap, mode:
 const reduced = "@media (prefers-reduced-motion:no-preference)";
 const scopedAnimationName = (scope: string, name: string) => `nw-${scope}-${name}`;
 function animationDeclarations(values: StyleDeclarations | undefined, scope: string): string {
-  if (!values) return "";
+  // 動きの指定が無いブロックが大半なので、並べ替える前に抜ける。
+  if (!values || !Object.keys(values).some((property) => animations.has(property))) return "";
   return styleDeclarationOrder(values).filter((property): property is StyleProperty => property !== "backgroundImage" && animations.has(property)).map((property) => {
     const value = values[property];
     if (value === undefined) return "";

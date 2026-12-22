@@ -48,6 +48,17 @@ function resolvedTokenCssValue(name: string, tokens: Readonly<Record<string, Des
   return typeof value === "number" && token.type === "length" ? `${value}px` : String(value);
 }
 
+// css-tree の文法の照合は重く、同じ値が共通スタイル・ページ・部品に何度も出る。通った組だけを覚える。
+const grammarMatches = new Set<string>();
+function matchesGrammar(cssName: string, cssValue: string): boolean {
+  const key = `${cssName}:${cssValue}`;
+  if (grammarMatches.has(key)) return true;
+  if (lexer.matchProperty(cssName, cssValue).error) return false;
+  if (grammarMatches.size >= 10_000) grammarMatches.clear();
+  grammarMatches.add(key);
+  return true;
+}
+
 function valueForGrammar(property: StyleProperty, value: StyleValue, tokens: Readonly<Record<string, DesignToken>>, path: string): string {
   const resolution = tokenResolution();
   const raw = typeof value === "object" ? resolvedTokenCssValue(value.token, tokens, [], path, resolution) : value;
@@ -73,8 +84,7 @@ function assertValue(property: StyleProperty, value: StyleValue, tokens: Readonl
   // css-tree の文法だけでは判定できない範囲制約。
   if ((property === "transitionDuration" || property === "animationDuration") && /(?:^|,)\s*-\d+(?:\.\d+)?(?:ms|s)\b/iu.test(cssValue)
     || /\bsteps\(\s*0\s*[,)]/iu.test(cssValue)) fail(path, `invalid value for ${cssName}`);
-  const matched = lexer.matchProperty(cssName, cssValue);
-  if (matched.error) fail(path, `invalid value for ${cssName}`);
+  if (!matchesGrammar(cssName, cssValue)) fail(path, `invalid value for ${cssName}`);
 }
 
 /** エディターの CSS 値欄が遅延読込みして使う、保存境界と同じ単一値の文法検査。 */
@@ -91,7 +101,7 @@ function assertDeclarations(values: StyleDeclarations | undefined, tokens: Reado
       const layers = Array.isArray(value) ? value : [value];
       for (const [index, layer] of layers.entries()) if (typeof layer === "string" && layer !== "none") {
         const expanded = expandCssVariables(layer, tokens, [], `${at}[${index}]`, tokenResolution());
-        if (lexer.matchProperty("background-image", expanded).error) fail(`${at}[${index}]`, "invalid background image");
+        if (!matchesGrammar("background-image", expanded)) fail(`${at}[${index}]`, "invalid background image");
       }
       continue;
     }
@@ -209,17 +219,25 @@ function assertLibrary(library: ComponentLibrary, inherited: Readonly<Record<str
   for (const [index, component] of library.components.entries()) assertNodes([component.root], tokens, keyframes, `$.componentLibrary.components[${index}].root`);
 }
 
+/**
+ * 共通スタイルと部品を検査し、それに対してページの文書を検査する関数を返す。
+ * 公開は同じ共通スタイルで多くのページを検査するので、共通の分は1回だけ検査する。
+ */
+export function persistableDocumentValidator(siteStyles?: SiteStyles, componentLibrary?: ComponentLibrary): (document: PageDocument) => void {
+  const tokens = siteStyles?.tokens ?? {}, keyframes = siteStyles?.keyframes ?? {};
+  if (siteStyles) assertSiteStyles(siteStyles);
+  if (componentLibrary) assertLibrary(componentLibrary, tokens, keyframes);
+  return (document) => assertDocument(document, tokens, keyframes, componentLibrary);
+}
+
 /** Studio の全保存経路・公開準備・CLI check/push が共有する CSS 文法の最終検査。 */
 export function assertPersistableStyles(input: PersistableStylesInput): void {
   if ("schemaVersion" in input && "body" in input) { assertDocument(input as PageDocument); return; }
   if ("schemaVersion" in input && "components" in input) { assertLibrary(input as ComponentLibrary); return; }
   if ("document" in input || "siteStyles" in input || "componentLibrary" in input) {
     const bundle = input as Exclude<PersistableStylesInput, PageDocument | SiteStyles | ComponentLibrary>;
-    const shared = bundle.siteStyles?.tokens ?? {};
-    if (bundle.siteStyles) assertSiteStyles(bundle.siteStyles);
-    const keyframes = bundle.siteStyles?.keyframes ?? {};
-    if (bundle.componentLibrary) assertLibrary(bundle.componentLibrary, shared, keyframes);
-    if (bundle.document) assertDocument(bundle.document, shared, keyframes, bundle.componentLibrary);
+    const validate = persistableDocumentValidator(bundle.siteStyles, bundle.componentLibrary);
+    if (bundle.document) validate(bundle.document);
     return;
   }
   assertSiteStyles(input as SiteStyles);
