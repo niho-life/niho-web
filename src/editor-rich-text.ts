@@ -7,13 +7,14 @@ const inlineTags = new Set<ElementTag>(["a", "strong", "em", "span", "small", "b
 const blockTags = new Set<ElementTag>(["p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "ul", "ol"]);
 const id = () => `edit_${crypto.randomUUID().replaceAll("-", "")}`;
 
-/** 文字だけのトグルの見出し。箱やアイコンを含む見出しは、中の文字を持つ要素を編集する。 */
-const summaryTextTags = new Set<ElementTag>(["strong", "em", "b", "i", "small", "span", "br"]);
+/** 文字だけのリンクやトグルの見出し。箱やアイコンを含むものは、中の文字を持つ要素を編集する。 */
+const inlineTextTags = new Set<ElementTag>(["strong", "em", "b", "i", "small", "span", "br"]);
 const onlyText = (nodes: readonly PageNode[]): boolean => nodes.every((node) => node.type === "text" ||
-  node.type === "element" && summaryTextTags.has(node.tag) && !node.icon && !node.embed && onlyText(node.children));
+  node.type === "element" && inlineTextTags.has(node.tag) && !node.icon && !node.embed && onlyText(node.children));
 
 export function isDirectlyEditable(node: PageNode): node is ElementNode {
   return node.type === "element" && (/^(?:p|h[1-6]|span)$/.test(node.tag) || node.tag === "summary" && onlyText(node.children) ||
+    node.tag === "a" && node.children.length > 0 && onlyText(node.children) ||
     (node.tag === "div" && node.attrs?.role === "group" && node.attrs?.["aria-label"] === "リッチテキスト"));
 }
 
