@@ -423,6 +423,28 @@ test("managed public HTML resets the body margin and applies the migrated reset 
   assert.notEqual(framed.summary, "none");
 });
 
+/** 選択内容プレビューの URL を開き、token を cookie に移した後の閲覧を返す。`path` は接頭辞を除いた path。 */
+async function openPublicationPreview(h, url) {
+  const handoff = await h.fetch(url, { redirect: "manual" });
+  assert.equal(handoff.status, 302);
+  const cookie = handoff.headers.get("Set-Cookie").split(";", 1)[0], first = new URL(handoff.headers.get("Location"));
+  const prefix = /^\/publication\/[^/]+\/[a-f0-9]{32}/u.exec(first.pathname)[0];
+  return { prefix, first: first.pathname.slice(prefix.length),
+    get: (path) => h.fetch(first.origin + prefix + path, { headers: { Cookie: cookie }, redirect: "manual" }) };
+}
+/** 描いた route の path を集める。 */
+async function renderedRoutes(run) {
+  const paths = [];
+  managedRouteRenders.observe = ({ path }) => paths.push(path);
+  try { return { result: await run(), paths }; } finally { managedRouteRenders.observe = undefined; }
+}
+const STALE_PREVIEW = /プレビューに含めた内容が変わったか、サイトが公開されたため、このリンクは使えません。/u;
+async function assertStalePreview(response) {
+  assert.equal(response.status, 409);
+  assert.match(await response.text(), STALE_PREVIEW);
+  assert.equal(response.headers.get("Cache-Control"), "private, no-store");
+  assert.equal(response.headers.get("X-Robots-Tag"), "noindex, nofollow");
+}
 async function pageChange(send, change) {
   const { version } = await body(await send("GET", change.action === "create" ? "/catalog" : `/${change.target.pageId}`), 200);
   return body(await send("POST", "/page-changes", { change, expectedVersion: version }), 200);
@@ -3205,8 +3227,9 @@ testWithD1("selection publication releases only selected page drafts and its req
   assert.deepEqual([...new Uint8Array(await subsetResponse.arrayBuffer())], [0x77, 0x4f, 0x46, 0x32]);
   const previewId = /\/publication\/selection\/([a-f0-9]{32})\//u.exec(preview.url)[1];
   const previewRecord = JSON.parse(h.objects.get(`managed-sites/${site.siteId}/publication-previews/${previewId}.json`));
-  const previewManifest = JSON.parse(h.objects.get(previewRecord.manifestKey));
-  const fontArtifactKey = `managed-sites/${site.siteId}/artifacts/${previewManifest.fontStylesheet}.css`;
+  assert.equal(previewRecord.format, "publication-preview/2");
+  assert.ok(!("manifestKey" in previewRecord), "a preview keeps no prepared manifest");
+  const fontArtifactKey = `managed-sites/${site.siteId}/artifacts/${previewRecord.fontStylesheet}.css`;
   const storedFontCss = h.objects.get(fontArtifactKey);
   const rootRelativeFontCss = '@font-face{font-family:"Preview Sans";font-display:swap;src:url("/fonts/root-relative.woff2") format("woff2");}';
   h.objects.set(fontArtifactKey, rootRelativeFontCss);
@@ -3220,8 +3243,8 @@ testWithD1("selection publication releases only selected page drafts and its req
   await body(await admin("PUT", `pages.save/${second.pageId}?locale=en`, { expectedVersion: otherDraft.version,
     document: { ...otherDraft.document, title: "Unselected secret draft revised" } }), 200);
   const afterOtherDraft = await h.fetch(firstPreview.headers.get("Location"), { headers: { Cookie: cookie } });
-  assert.equal(afterOtherDraft.status, 200, "another page's draft does not invalidate the immutable preview");
-  assert.equal(await afterOtherDraft.text(), previewHtml, "the preview still shows the exact prepared HTML");
+  assert.equal(afterOtherDraft.status, 200, "another page's draft does not invalidate the preview");
+  assert.equal(await afterOtherDraft.text(), previewHtml, "the preview still shows the same HTML");
   assert.equal((await admin("POST", "site.publish", { expectedVersion: pending.version, ...selection })).status, 409,
     "publishing still rejects the edition from before the draft update");
   assert.deepEqual(pointer(), beforePreview, "a stale publication never switches the public pointer");
@@ -3258,15 +3281,190 @@ testWithD1("selection publication releases only selected page drafts and its req
   const afterSecond = manifest();
   assert.equal(afterSecond.pages.find((page) => page.pageId === first.pageId)?.title, "First renamed", "publishing another page retains the published short title");
   assert.equal(afterSecond.pages.find((page) => page.pageId === second.pageId)?.title, "Second secret rename");
-  const retainedPreview = await h.fetch(firstPreview.headers.get("Location"), { headers: { Cookie: cookie } });
-  assert.equal(retainedPreview.status, 200, "a later publication also leaves the prepared preview available");
-  assert.equal(await retainedPreview.text(), previewHtml);
-  const retainedEnglish = await h.fetch(`https://draft.example.test${prefix}/en`, { headers: { Cookie: cookie } });
-  assert.equal(retainedEnglish.status, 200, "navigation keeps the old published page even after it moves");
-  assert.doesNotMatch(await retainedEnglish.text(), /Unselected secret/u);
+  await assertStalePreview(await h.fetch(firstPreview.headers.get("Location"), { headers: { Cookie: cookie } }));
+  await assertStalePreview(await h.fetch(`https://draft.example.test${prefix}/en`, { headers: { Cookie: cookie } }));
   h.sqlite.prepare("UPDATE projects SET archived_at = unixepoch() WHERE id = ?").run(site.projectId);
   assert.equal((await h.fetch(firstPreview.headers.get("Location"), { headers: { Cookie: cookie } })).status, 404,
     "an archived project cannot serve a publication preview");
+});
+
+testWithD1("a publication preview renders only the opened route, stores no publication, and stops when its own content changes", async (t) => {
+  const h = await fixture(t);
+  h.env.LIVE_PREVIEW_ORIGIN = "https://draft.example.test";
+  h.env.LIVE_PREVIEW_SECRET = "on-demand-preview-secret-0123456789abcdef";
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "On demand", slug: "on-demand", locale: "ja" }), 201);
+  const editor = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`, operations = `/api/edit/v1/sites/${site.siteId}/operations/`;
+  const admin = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, operations + path, input);
+  const change = (input) => pageChange((method, path, value) => h.send(MANAGEMENT_ORIGIN, method, editor + path, value), input);
+  const page = {};
+  for (const name of ["about", "news", "contact"]) page[name] = (await change({ action: "create", siteId: site.siteId, locale: "ja", title: name, path: `/${name}` })).page;
+  const save = async (pageId, title) => {
+    const draft = await body(await admin("GET", `pages.read/${pageId}?locale=ja`), 200);
+    await body(await admin("PUT", `pages.save/${pageId}?locale=ja`, { expectedVersion: draft.version, document: { ...draft.document, title } }), 200);
+  };
+  await publishSite(h.send, site.siteId);
+  await save(page.about.pageId, "About draft");
+  await save(page.news.pageId, "News draft");
+  const pages = [{ pageId: page.about.pageId, locale: "ja" }];
+  const changesVersion = async () => (await body(await admin("GET", "site.publication-changes"), 200)).version;
+  const create = async (input) => body(await admin("POST", "site.publication-preview", { expectedVersion: await changesVersion(), ...input }), 200);
+  const stored = () => [...h.objects.keys()].filter((key) => /\/(?:artifacts|manifests)\//u.test(key)).sort();
+  const database = () => ["managed_site_publication_state", "managed_site_publication_history", "managed_page_publications", "managed_pages", "managed_page_versions",
+    "managed_site_styles", "managed_site_audit"].map((table) => h.sqlite.prepare(`SELECT * FROM ${table}`).all());
+  const objectsBefore = stored(), databaseBefore = database();
+
+  const created = await renderedRoutes(() => create({ scope: "selection", pages, shared: [] }));
+  assert.deepEqual(created.paths, ["/about"], "creating a preview renders only the route it opens first");
+  assert.deepEqual(created.result.affectedUrls, [`${PUBLIC_ORIGIN}/s/on-demand/about`]);
+  assert.deepEqual(created.result.warnings, []);
+  const preview = await openPublicationPreview(h, created.result.url);
+  assert.equal(preview.first, "/about");
+  const about = await renderedRoutes(() => preview.get("/about"));
+  assert.equal(about.result.status, 200);
+  assert.deepEqual(about.paths, ["/about"]);
+  const aboutHtml = await about.result.text();
+  assert.match(aboutHtml, /<title>About draft<\/title>/u);
+  const news = await renderedRoutes(() => preview.get("/news"));
+  assert.deepEqual(news.paths, ["/news"], "a viewed route renders alone");
+  assert.match(await news.result.text(), /<title>news<\/title>/u, "an unselected page shows its published version");
+  const missing = await renderedRoutes(() => preview.get("/missing"));
+  assert.equal(missing.result.status, 404);
+  assert.deepEqual(missing.paths, []);
+  const unknownAsset = await renderedRoutes(() => preview.get("/_niho/unknown.js"));
+  assert.equal(unknownAsset.result.status, 404);
+  assert.deepEqual(stored(), objectsBefore, "a preview adds no artifacts or manifests");
+  assert.deepEqual(database(), databaseBefore, "a preview changes no draft or publication row");
+
+  // 含めていないページと、選んでいない共通変更の下書きは、プレビューを変えない。
+  await save(page.news.pageId, "News draft revised");
+  await change({ action: "update", target: { siteId: site.siteId, pageId: page.contact.pageId, locale: "ja" }, title: "Contact moved", path: "/zz-contact" });
+  const styles = await body(await admin("GET", "site.styles.read"), 200);
+  await body(await admin("PUT", "site.styles.edit", { expectedVersion: styles.draft.version, edits: [
+    { type: "set", styleKind: "token", name: "later", value: { type: "color", value: "#123456" } }] }), 200);
+  await setFixturePublicPolicy(h, site, { frameOrigins: [], resourceOrigins: ["https://later.example.test"] });
+  const unaffected = await preview.get("/about");
+  assert.equal(unaffected.status, 200);
+  assert.equal(await unaffected.text(), aboutHtml);
+  assert.equal((await preview.get("/contact")).status, 200, "an unselected move keeps the published URL");
+
+  // 選んだ共通変更は、その版が変わると作り直す。
+  const styled = await openPublicationPreview(h, (await create({ scope: "selection", pages: [], shared: ["site-styles"] })).url);
+  const all = await openPublicationPreview(h, (await create({})).url);
+  assert.equal((await styled.get("/")).status, 200);
+  assert.match(await (await all.get("/news")).text(), /<title>News draft revised<\/title>/u);
+  const nextStyles = await body(await admin("GET", "site.styles.read"), 200);
+  await body(await admin("PUT", "site.styles.edit", { expectedVersion: nextStyles.draft.version, edits: [
+    { type: "set", styleKind: "token", name: "later", value: { type: "color", value: "#654321" } }] }), 200);
+  await assertStalePreview(await styled.get("/"));
+  await assertStalePreview(await all.get("/news"));
+  assert.equal((await preview.get("/about")).status, 200);
+
+  await save(page.about.pageId, "About draft revised");
+  const stale = await renderedRoutes(() => preview.get("/about"));
+  await assertStalePreview(stale.result);
+  assert.deepEqual(stale.paths, []);
+
+  // 生成の失敗は、理由だけを非公開で返す。
+  const broken = await openPublicationPreview(h, (await create({ scope: "selection", pages, shared: [] })).url);
+  const source = h.sqlite.prepare(`SELECT version.document_key FROM managed_pages AS page JOIN managed_page_versions AS version ON version.site_id = page.site_id
+    AND version.page_id = page.page_id AND version.locale = page.locale AND version.revision = page.current_revision WHERE page.site_id = ? AND page.page_id = ?`)
+    .get(site.siteId, page.about.pageId).document_key;
+  const sourceObject = h.objects.get(source);
+  h.objects.delete(source);
+  const failed = await broken.get("/about");
+  assert.equal(failed.status, 503);
+  assert.equal(failed.headers.get("Cache-Control"), "private, no-store");
+  assert.match(await failed.text(), /\/about の生成に失敗しました。保存済みのページ文書が見つかりません。/u);
+  assert.equal((await broken.get("/news")).status, 200, "another page's missing document does not stop this one");
+  h.objects.set(source, sourceObject);
+  assert.equal((await broken.get("/about")).status, 200);
+  await body(await admin("POST", "site.publish", { expectedVersion: await changesVersion(), scope: "selection", pages, shared: [] }), 200);
+  await assertStalePreview(await broken.get("/about"));
+  await assertStalePreview(await broken.get("/news"));
+
+  // 旧形式の記録は読まない。
+  const last = await create({}), lastView = await openPublicationPreview(h, last.url);
+  const recordKey = `managed-sites/${site.siteId}/publication-previews/${lastView.prefix.split("/").at(-1)}.json`, record = JSON.parse(h.objects.get(recordKey));
+  assert.equal(record.selection, undefined, "a preview of every change records no selection");
+  for (const invalid of [{ ...record, format: "publication-preview/1" }, { ...record, fingerprint: "changed" }, { ...record, extra: true },
+    { ...record, selection: { scope: "selection", pages: [{ pageId: "../x", locale: "ja" }], shared: [] } }]) {
+    h.objects.set(recordKey, JSON.stringify(invalid));
+    assert.equal((await lastView.get("/")).status, 404);
+  }
+});
+
+testWithD1("a publication preview opens CMS generic, detail, redirected, and migrated-definition routes on demand", async (t) => {
+  const h = await fixture(t, { cms: true }), site = await cmsSite(h, "preview-cms");
+  h.env.LIVE_PREVIEW_ORIGIN = "https://draft.example.test";
+  h.env.LIVE_PREVIEW_SECRET = "cms-preview-secret-0123456789abcdef0123";
+  const initial = await site.read("cms.schema.read");
+  const items = [];
+  for (const [title, slug] of [["記事 A", "first"], ["記事 B", "second"]]) items.push(await saveDraft(site, await createDraft(site, initial.schemaRevision), title, slug));
+  await site.read("cms.release.apply", await releasePlan(site, initial.schemaRevision, null, items));
+  await publishSite(h.send, site.siteId);
+  const editor = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`;
+  const { page: detail } = await pageChange((method, path, input) => h.send(MANAGEMENT_ORIGIN, method, editor + path, input),
+    { action: "create", siteId: site.siteId, locale: "ja", title: "記事", path: "/articles" });
+  const draft = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${editor}/${detail.pageId}`), 200);
+  await body(await h.send(MANAGEMENT_ORIGIN, "PUT", `${editor}/${detail.pageId}/draft`, { expectedVersion: draft.version,
+    document: { ...draft.document, body: [{ type: "element", id: "post-title", tag: "h1", children: [{ type: "text", text: "題名" }] }] },
+    cmsBindings: { schemaVersion: 1, siteId: site.siteId, pageId: detail.pageId, locale: "ja", lists: [],
+      detail: { collectionId: "posts", slugFieldId: "slug", fields: [{ nodeId: "post-title", fieldId: "title", target: "text" }] } } }), 200);
+  const home = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${editor}/home`), 200);
+  await body(await h.send(MANAGEMENT_ORIGIN, "PUT", `${editor}/home/draft`, { expectedVersion: home.version, document: { ...home.document, title: "Home draft" } }), 200);
+  const create = async (selection) => {
+    const { version } = await body(await site.cli("GET", "site.publication-changes"), 200);
+    return body(await site.cli("POST", "site.publication-preview", { expectedVersion: version, scope: "selection", ...selection }), 200);
+  };
+  const heading = async (response) => {
+    assert.equal(response.status, 200);
+    return new JSDOM(await response.text()).window.document.title;
+  };
+  const base = `${PUBLIC_ORIGIN}/s/preview-cms`;
+
+  // 詳細テンプレートを選ばなければ、汎用の詳細を出す。
+  const homeOnly = await create({ pages: [{ pageId: "home", locale: "ja" }], shared: [] });
+  const generic = await openPublicationPreview(h, homeOnly.url);
+  assert.deepEqual(homeOnly.affectedUrls, ["/", "/cms", "/cms/posts", "/cms/posts/first", "/cms/posts/second"].map((path) => base + path),
+    "routes whose breadcrumb reads the home page are affected");
+  const genericItem = await renderedRoutes(() => generic.get("/cms/posts/first"));
+  assert.match(await heading(genericItem.result), /記事 A/u);
+  assert.deepEqual(genericItem.paths, ["/cms/posts/first"]);
+  assert.equal((await generic.get("/cms/posts")).status, 200);
+  assert.equal((await generic.get("/articles/first")).status, 404);
+
+  const template = await renderedRoutes(() => create({ pages: [{ pageId: detail.pageId, locale: "ja" }], shared: [] }));
+  assert.deepEqual(template.paths, ["/articles/first"]);
+  assert.deepEqual(template.result.affectedUrls, ["/articles/first", "/articles/second", "/cms/posts/first", "/cms/posts/second"].map((path) => base + path));
+  const detailed = await openPublicationPreview(h, template.result.url);
+  const second = await renderedRoutes(() => detailed.get("/articles/second"));
+  assert.match(await second.result.text(), /<h1[^>]*>記事 B<\/h1>/u);
+  assert.deepEqual(second.paths, ["/articles/second"]);
+  const moved = await renderedRoutes(() => detailed.get("/cms/posts/first"));
+  assert.equal(moved.result.status, 301);
+  assert.equal(moved.result.headers.get("Location"), `https://draft.example.test${detailed.prefix}/articles/first`);
+  assert.deepEqual(moved.paths, []);
+
+  // CMS の定義の変更は、新しい release を保存せずに移して表示する。
+  const nextSchema = structuredClone(await site.read("cms.schema.read"));
+  nextSchema.collections[0].label = "お知らせ一覧";
+  const { routeTableRevision } = await site.read("cms.release.current");
+  const plan = (await site.read("cms.schema.plan", { expectedSchemaRevision: nextSchema.schemaRevision,
+    routeTableVersions: [{ locale: "ja", revision: routeTableRevision }], nextSchema, replacements: [] })).plan;
+  await site.read("cms.schema.apply", { operationId: plan.operationId, confirmationToken: plan.confirmationToken });
+  const releases = () => [h.sqlite.prepare("SELECT count(*) AS count FROM managed_cms_releases").get().count, [...h.objects.keys()].filter((key) => key.includes("/releases/")).length,
+    h.sqlite.prepare("SELECT state_json FROM managed_cms_state WHERE site_id = ?").get(site.siteId).state_json];
+  const before = releases();
+  const schemaPreview = await openPublicationPreview(h, (await create({ pages: [], shared: ["cms-schema"] })).url);
+  assert.match(await heading(await schemaPreview.get("/cms/posts")), /お知らせ一覧/u);
+  assert.match(await heading(await schemaPreview.get("/cms/posts/first")), /記事 A/u);
+  assert.deepEqual(releases(), before);
+  assert.equal((await detailed.get("/articles/second")).status, 200, "an unselected definition change keeps the preview");
+
+  // 項目の公開も、公開中の版を変えるのでプレビューを作り直す。
+  await publishSite(h.send, site.siteId);
+  await assertStalePreview(await detailed.get("/articles/second"));
+  await assertStalePreview(await schemaPreview.get("/cms/posts"));
 });
 
 testWithD1("selection publication carries legacy catalog names forward without substituting document SEO titles", async (t) => {

@@ -234,9 +234,13 @@ test("プレビューの準備中は選択を固定し、公開中と表示し�
     await act(async () => preview.click());
     assert.match(app.container.textContent, /準備中…/u);
     assert.doesNotMatch(app.container.textContent, /公開中…/u);
+    assert.match(app.container.querySelector('[role="status"]').textContent, /プレビューを準備しています/u);
+    assert.ok(app.container.querySelector("progress:not([value])"));
+    assert.match(app.container.textContent, /経過時間 \d+ 秒/u);
     assert.ok([...app.container.querySelectorAll('input[type="checkbox"]')].every((input) => input.disabled));
     await act(async () => { complete(); await Promise.resolve(); });
     await flush();
+    assert.equal(app.container.querySelector("progress"), null);
     assert.ok(app.container.querySelector('.studio-publication-preview-link a'));
     const impact = app.container.querySelector('.studio-publication-preview-link details');
     impact.open = true;

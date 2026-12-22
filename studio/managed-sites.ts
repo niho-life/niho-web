@@ -3,16 +3,18 @@ import { CmsStore, blobSize, cmsPathReserved, dateNow, digest, itemBlobKey, nowS
   type CmsReleaseCommit, type CmsReleaseRecords, type CmsReleaseStorage, type Site } from "./managed-cms-store.js";
 import { managedCmsDraftItems, managedCmsLocalizedDraftItems, managedLivePreviewCmsSnapshots, orderManagedCmsDraftItems } from "./managed-live-preview-cms.js";
 import { cmsLocalizedSchema, cmsLocalizationTargetLocale } from "./managed-cms-localization.js";
-import { livePreviewOrigin as parseLivePreviewOrigin, livePreviewToken, livePreviewUrl, publicationPreviewToken } from "./managed-live-preview.js";
+import { livePreviewOrigin as parseLivePreviewOrigin, livePreviewToken, livePreviewUrl, publicationPreviewToken,
+  type PublicationPreviewRecord } from "./managed-live-preview.js";
 import { planCmsSchemaPublication, type CmsSchemaPublicationProblem } from "./managed-cms-release.js";
 import { ManagedPagePublicationError, managedCmsDetailRoutes, managedPagePublicationFailureMessage, prepareManagedPagePublicationBatch,
-  managedCmsItemRouteKey, renderManagedPage,
+  managedCmsItemRouteKey, renderManagedPage, type ManagedPublicationRouteCandidate,
   type ManagedPageAlternate, type ManagedPagePublicationTarget, type ManagedPublicationCurrent } from "./managed-page-publication.js";
 import { MAX_PUBLICATION_HISTORY_PATHS, commitPublication, preparePublicationSql, publicationCommitStatements, publicationGates, resolvePublicationBase,
   type PublicationSql, type PublicationStatement } from "./managed-publication-commit.js";
 import { loadPublishedSiteManifest, sha256Text, type PublishedPage, type PublishedRoute, type PublishedSiteManifest } from "./published-site-manifest.js";
 import { editionPageKey, importConfirmedPages, readPublishedEdition, type PublishedEdition } from "./managed-edition.js";
 import { prepareManagedCmsStaticRoutes } from "./managed-cms-static.js";
+import { publicationOverlayStore, type PublishedSiteObjectStore } from "./managed-publication.js";
 import { MAX_MANAGED_PAGE_BYTES, managedPageValidation, readPageSource, readPageSourceObject, storePageSource, type PageSourceRow } from "./managed-page-source.js";
 import { assertPersistableStyles, parsePageDocument, type PageDocument, type PageNode } from "../src/core.js";
 import { composeSiteFrame } from "../src/site-frame.js";
@@ -1177,7 +1179,7 @@ export function managedPageEditingApi(request: Request, store: CmsStore, project
       if (!registration) return { status: "conflict" };
       const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
       return publishManagedPages(store, actor, projectId, siteId, publicOrigin, input,
-        { origin, secret, slug: registration.slug, id });
+        { kind: "create", origin, secret, slug: registration.slug, id }) as Promise<EditingSitePublicationPreviewResult | EditingSitePublishResult>;
     },
     async changePageNow(_editingActor, _siteId, expectedVersion, change) {
       if (!actor) return { status: "invalid" };
@@ -1423,6 +1425,8 @@ type ManagedPublicationSnapshot = {
   readonly importConfirmed: ReadonlyMap<string, PublishedPage>;
   readonly styles: Awaited<ReturnType<typeof readManagedSiteStyles>>;
   readonly publishedStyleVersion: string;
+  /** 今（下書き）の CMS の定義の版。CMS の無い Site は null。 */
+  readonly cmsSchemaRevision: string | null;
   /** 公開中の CMS release のどれかが、今の CMS の定義と違う版で作られている（定義の変更が未公開）。 */
   readonly cmsSchemaChanged: boolean;
   readonly changes: EditingPublicationChanges;
@@ -1518,7 +1522,7 @@ async function managedPublicationSnapshot(store: CmsStore, actor: ManagedActor, 
   return { version, publicationVersion: state.version, manifestKey: state.manifest_key,
     catalogVersion: state.page_catalog_version, policyVersion: state.public_policy_version, domainVersion: state.public_domain_version,
     redirectVersion: state.redirect_version, policyJson: state.public_policy_json, siteName: state.site_name,
-    manifest: published.manifest, pages: pageResult.results, published, importConfirmed, styles, publishedStyleVersion, cmsSchemaChanged,
+    manifest: published.manifest, pages: pageResult.results, published, importConfirmed, styles, publishedStyleVersion, cmsSchemaRevision, cmsSchemaChanged,
     changes: { version, changes } };
 }
 
@@ -1618,6 +1622,17 @@ function livePreviewHtmlResponse(html: string, origin: string, prefix: string): 
   return new Response(html, { status: 200, headers });
 }
 
+/** プレビューの閲覧は Studio にログインしない。Site の owner として読む。 */
+async function previewOwner(db: ManagedD1, siteId: string, slug: string): Promise<{ readonly projectId: string; readonly actor: ManagedActor } | null> {
+  const owner = await db.prepare(`SELECT site.project_id, member.access_subject, member.email
+    FROM sites AS site JOIN project_members AS member ON member.project_id = site.project_id
+    JOIN managed_sites AS managed ON managed.site_id = site.id
+    WHERE site.id = ?1 AND managed.slug = ?2 AND member.role = 'owner'
+    ORDER BY member.access_subject LIMIT 1`).bind(siteId, slug)
+    .first<{ readonly project_id: string; readonly access_subject: string; readonly email: string }>();
+  return owner && { projectId: owner.project_id, actor: { subject: owner.access_subject, email: owner.email, cli: false } };
+}
+
 export async function renderManagedLivePreviewPage(input: {
   readonly store: CmsStore;
   readonly siteId: string;
@@ -1634,15 +1649,10 @@ export async function renderManagedLivePreviewPage(input: {
     } });
     return response;
   }
-  const owner = await store.db.prepare(`SELECT site.project_id, member.access_subject, member.email
-    FROM sites AS site JOIN project_members AS member ON member.project_id = site.project_id
-    JOIN managed_sites AS managed ON managed.site_id = site.id
-    WHERE site.id = ?1 AND managed.slug = ?2 AND member.role = 'owner'
-    ORDER BY member.access_subject LIMIT 1`).bind(siteId, slug)
-    .first<{ readonly project_id: string; readonly access_subject: string; readonly email: string }>();
+  const owner = await previewOwner(store.db, siteId, slug);
   if (!owner) return null;
-  const actor: ManagedActor = { subject: owner.access_subject, email: owner.email, cli: false };
-  const edition = await managedPublicationSnapshot(store, actor, owner.project_id, siteId);
+  const { actor, projectId } = owner;
+  const edition = await managedPublicationSnapshot(store, actor, projectId, siteId);
   if (!edition) return null;
   const { styles, componentLibrary } = edition.styles.draft;
   // スクリプトは下書きのスタイルだけで決まる。CMS の snapshot やページの source を読む前に返す。
@@ -1657,7 +1667,7 @@ export async function renderManagedLivePreviewPage(input: {
       "ETag": `"${script.sha256}"`, "X-Content-Type-Options": "nosniff" });
     return new Response(await object.arrayBuffer(), { headers });
   }
-  const cmsSite = await store.site({ projectId: owner.project_id, siteId, actor: { id: actor.subject, cli: false } }, "cms.read");
+  const cmsSite = await store.site({ projectId, siteId, actor: { id: actor.subject, cli: false } }, "cms.read");
   const currentSources = await managedPublicationSources(store.db, siteId, edition.pages.map(({ page_id, locale, current_revision }) =>
     ({ pageId: page_id, locale, revision: current_revision })));
   const cmsSnapshots = cmsSite ? await managedLivePreviewCmsSnapshots(store, cmsSite, edition.published.cmsReleases) : [];
@@ -1856,10 +1866,11 @@ function compatibleWithPublishedComponents(document: PageDocument, published: Si
   catch { return false; }
 }
 
-function publicationAffectedPaths(input: { readonly current: PublishedSiteManifest | null; readonly next: readonly PublishedRoute[];
+function publicationAffectedPaths(input: { readonly current: PublishedSiteManifest | null; readonly next: readonly ManagedPublicationRouteCandidate[];
   readonly selected: ReadonlySet<string>; readonly selectedShared: ReadonlySet<string>;
   readonly redirects: readonly ManagedSiteRedirect[] }): string[] {
-  const affected = new Set<string>(), routes = [...(input.current?.routes ?? []), ...input.next];
+  const affected = new Set<string>();
+  const routes: readonly (ManagedPublicationRouteCandidate & Pick<PublishedRoute, "inputs">)[] = [...(input.current?.routes ?? []), ...input.next];
   const allPages = [...input.selectedShared].some((id) => id === "public-policy" || id === "public-domain" || id === "site-styles");
   if (allPages) for (const route of routes) affected.add(route.path);
   if (input.selectedShared.has("cms-schema")) for (const route of routes) {
@@ -1907,14 +1918,45 @@ function cmsSchemaPublicationFailure(site: Site, published: readonly CmsReleaseS
       ...(problem.fieldId ? { fieldId: problem.fieldId } : {}) })) };
 }
 
+/** 選択内容プレビュー。作成は最初に開く route を、閲覧は要求された route だけを作る。公開物はどちらもメモリにだけ置く。 */
+type PublicationPreviewRequest = { readonly origin: string; readonly slug: string; readonly id: string } & (
+  | { readonly kind: "create"; readonly secret: string }
+  | { readonly kind: "view"; readonly path: string; readonly fingerprint: string });
+type PreparedPublicationPreview = { readonly status: "prepared"; readonly bucket: PublishedSiteObjectStore; readonly manifestKey: string };
+
+/**
+ * プレビューに含めた内容の digest。選んだ変更の版と、選んでいない部分に使う公開中の版だけから作り、
+ * 選んでいないページ・共通変更の下書きでは変わらない。公開の準備が読む入力を増やすときは、ここにも足す。
+ */
+function publicationPreviewFingerprint(edition: ManagedPublicationSnapshot, input: EditingSitePublishInput, publicationBaseUrl: string): Promise<string> {
+  if (input.scope !== "selection") return digest({ changes: edition.version, siteName: edition.siteName, publicationBaseUrl });
+  const live = edition.published, shared = new Set(input.shared);
+  const selected = new Set(input.pages.map(({ pageId, locale }) => editionPageKey(pageId, locale)));
+  const pages = edition.pages.flatMap((page) => {
+    const key = editionPageKey(page.page_id, page.locale);
+    if (selected.has(key)) return [JSON.stringify(["draft", page.page_id, page.locale, page.current_revision, page.path, page.current_detail_base_path,
+      page.title, page.visibility])];
+    const version = live.pages.get(key) ?? edition.importConfirmed.get(key);
+    // 題名のない旧 manifest のページは、公開の準備と同じくカタログの題名を使う。
+    return version ? [JSON.stringify(["published", page.page_id, page.locale, version.revision, version.path, version.title ?? page.title,
+      version.cmsReleaseId ?? null])] : [];
+  }).sort();
+  return digest({ manifestKey: edition.manifestKey, siteName: edition.siteName, publicationBaseUrl, pages, cmsReleases: Object.fromEntries(live.cmsReleases),
+    siteStyles: shared.has("site-styles") ? edition.styles.draft.version : edition.publishedStyleVersion,
+    // 公開設定・転送を記録していない公開版（初回の公開の前と旧形式）では、選んでいなくても今の値を使う。
+    policy: shared.has("public-policy") || edition.manifest && !live.publicPolicy ? [edition.policyVersion, edition.policyJson] : null,
+    domain: shared.has("public-domain") ? edition.domainVersion : null,
+    redirects: shared.has("redirects") || !edition.manifest ? edition.redirectVersion : null,
+    cmsSchema: shared.has("cms-schema") ? edition.cmsSchemaRevision : null });
+}
+
 /**
  * サイトの公開（#528）。未公開の変更（ページの本文・URL・公開範囲、styles の draft、SEO・公開許可、転送、ドメイン）を
  * まとめて公開する。対象は毎回、公開版のすべてのページで、入力が前回と同じ route は描かない。CMS の項目は項目ごとに公開する。
  * `migration-pages`・`migration-finalize` は取込（#492）の検証 host への段階反映だけに使う。
  */
 async function publishManagedPages(store: CmsStore, actor: ManagedActor, projectId: string, siteId: string,
-  publicOrigin: string, input: EditingSitePublishInput, preview?: { readonly origin: string; readonly secret: string; readonly slug: string;
-    readonly id: string }): Promise<EditingSitePublishResult | EditingSitePublicationPreviewResult> {
+  publicOrigin: string, input: EditingSitePublishInput, preview?: PublicationPreviewRequest): Promise<EditingSitePublishResult | EditingSitePublicationPreviewResult | PreparedPublicationPreview> {
   // 公開中の CMS release は、未公開の変更の一覧と公開物の準備で1回だけ読む（CmsStore が要求の中で release を使い回す）。
   const { db } = store;
   const startedAt = Date.now();
@@ -1944,7 +1986,10 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
       if (policy?.seo.robotsPolicy !== "noindex") return { status: "conflict" };
     } catch { return { status: "conflict" }; }
   }
-  if (edition.version !== input.expectedVersion) return { status: "conflict" };
+  const view = preview?.kind === "view" ? preview : undefined;
+  const fingerprint = preview ? await publicationPreviewFingerprint(edition, input, publicationBase.url) : "";
+  // 閲覧は、含めていない変更が後から保存されても続けられるように、一覧の版ではなく含めた内容で確かめる。
+  if (view ? fingerprint !== view.fingerprint : edition.version !== input.expectedVersion) return { status: "conflict" };
 
   if (selective) {
     const pendingPages = new Set(edition.changes.changes.flatMap((change) => change.kind === "page"
@@ -1983,6 +2028,16 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
       && routeRevisions.get(page.page_id + "\u0000" + page.locale) !== page.published_revision);
     if (incomplete) return { status: "conflict" };
   }
+  // プレビューで最初に開く route の順。
+  const orderedPageKeys = input.scope === "selection" ? input.pages.map(({ pageId, locale }) => editionPageKey(pageId, locale)) : [...selected];
+  let initialPath: string | null = null;
+  const selectPreviewRoute = (candidates: readonly ManagedPublicationRouteCandidate[]): string | null => {
+    if (view) return view.path;
+    const initial = orderedPageKeys.flatMap((key) => candidates.filter((route) => editionPageKey(route.pageId, route.locale) === key))[0]
+      ?? candidates.find(({ path }) => path === "/") ?? candidates[0];
+    return initialPath = initial?.path ?? null;
+  };
+  const previewBucket = preview && publicationOverlayStore(store.bucket);
   const targets: ManagedPagePublicationTarget[] = [];
   const writes: ManagedPagePublicationWrite[] = [];
   let prepared: NonNullable<Awaited<ReturnType<typeof prepareManagedPagePublicationBatch>>>;
@@ -2052,7 +2107,8 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
         // 題名のない旧 manifest は、従来と同じカタログの値を引き継ぐ。route の題名は SEO 用や CMS 項目の題名。
         const publishedTitle = version?.title ?? page.title;
         let selectedDocument: Promise<PageDocument> | undefined;
-        if (current && selective && !selectedShared.has("site-styles") && edition.styles.draft.version !== edition.publishedStyleVersion) {
+        // 閲覧は、作成時に確かめた同じ版のページを描く。共通スタイルの下書きは後から変わりうるので読まない。
+        if (!view && current && selective && !selectedShared.has("site-styles") && edition.styles.draft.version !== edition.publishedStyleVersion) {
           selectedDocument = readPageSource(store, source, edition.styles.draft.styles, edition.styles.draft.componentLibrary);
           const document = await selectedDocument;
           const dependencies = unpublishedSiteStyleDependencies(document, edition.styles.draft.styles, styles.styles);
@@ -2136,13 +2192,31 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
       // 移行のページ反映は CMS の release を読み込まないので、公開中の版の release を引き継ぐ。
       cmsReleases: migrationPages ? Object.fromEntries(live.cmsReleases) : cmsReleaseIds(cmsSnapshots),
       ...(cms ? { cms } : {}), redirects: candidateRedirects, ...(previewUrls ? { previewUrls } : {}),
+      ...(previewBucket ? { singleRoute: { select: selectPreviewRoute, bucket: previewBucket, sharedFilesStored: view !== undefined } } : {}),
       ...(manifestRedirectVersion === null ? {} : { redirectVersion: manifestRedirectVersion }) });
     prepareMs = Date.now() - prepareStartedAt;
   } catch (error) {
     const problem = cmsPublicationProblem(error, baseUrl);
-    if ((selective || preview) && problem && problem.code !== "value") return { status: "invalid", reason: problem.message, problems: [{ message: problem.message }] };
+    if (!view && (selective || preview) && problem && problem.code !== "value") return { status: "invalid", reason: problem.message, problems: [{ message: problem.message }] };
     return { status: "failed", failedUrl: error instanceof ManagedPagePublicationError ? error.url : baseUrl,
       message: managedPagePublicationFailureMessage(error) };
+  }
+
+  if (preview && previewBucket) {
+    if (preview.kind === "view") return { status: "prepared", bucket: previewBucket, manifestKey: prepared.manifestKey };
+    if (initialPath === null) return { status: "invalid", reason: "プレビューできる公開ページがありません。公開するページを選び直してください。", problems: [] };
+    const expires = Math.floor(Date.now() / 1000) + 24 * 60 * 60;
+    const record: PublicationPreviewRecord = { format: "publication-preview/2", siteId, slug: preview.slug, previewId: preview.id,
+      ...(input.scope === "selection" ? { selection: { scope: "selection", pages: input.pages.map(({ pageId, locale }) => ({ pageId, locale })), shared: input.shared } } : {}),
+      fingerprint, publicationBaseUrl: publicationBase.url, ...(prepared.fontStylesheet ? { fontStylesheet: prepared.fontStylesheet } : {}),
+      scripts: prepared.siteScripts, createdAt: new Date().toISOString(), expiresAt: expires };
+    const stored = await store.bucket.put(`managed-sites/${siteId}/publication-previews/${preview.id}.json`, JSON.stringify(record),
+      { onlyIf: new Headers({ "If-None-Match": "*" }) });
+    if (stored === null) throw new Error("publication preview id conflict");
+    const token = await publicationPreviewToken(preview.secret, siteId, preview.id, expires);
+    const affectedPaths = publicationAffectedPaths({ current: edition.manifest, next: prepared.candidates, selected, selectedShared, redirects: candidateRedirects });
+    return { url: `${preview.origin}${previewPrefix}${initialPath}?token=${token}`, expiresAt: new Date(expires * 1000).toISOString(),
+      affectedUrls: affectedPaths.map((path) => publicationBase.origin + publicationBase.prefix + path), warnings: [] };
   }
 
   const writtenPages = writes.map((write) => {
@@ -2150,26 +2224,6 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
     return { ...write, artifactKey: artifact?.artifactKey ?? null, artifactDigest: artifact?.artifactDigest ?? null,
       contentSecurityPolicy: artifact?.contentSecurityPolicy ?? null };
   });
-  if (preview) {
-    const expires = Math.floor(Date.now() / 1000) + 24 * 60 * 60;
-    const record = { format: "publication-preview/1", siteId, slug: preview.slug, previewId: preview.id,
-      expectedVersion: edition.version, manifestKey: prepared.manifestKey, publicationBaseUrl: publicationBase.url,
-      createdAt: new Date().toISOString(), expiresAt: expires };
-    const stored = await store.bucket.put(`managed-sites/${siteId}/publication-previews/${preview.id}.json`, JSON.stringify(record),
-      { onlyIf: new Headers({ "If-None-Match": "*" }) });
-    if (stored === null) throw new Error("publication preview id conflict");
-    const token = await publicationPreviewToken(preview.secret, siteId, preview.id, expires);
-    const orderedPageKeys = input.scope === "selection" || input.scope === "migration-pages"
-      ? input.pages.map(({ pageId, locale }) => editionPageKey(pageId, locale)) : [...selected];
-    const initialRoute = orderedPageKeys.flatMap((key) => prepared.routes.filter((route) => editionPageKey(route.pageId, route.locale) === key))[0]
-      ?? prepared.routes.find(({ path }) => path === "/") ?? prepared.routes[0];
-    if (!initialRoute) return { status: "invalid", reason: "プレビューできる公開ページがありません。公開するページを選び直してください。", problems: [] };
-    const url = `${preview.origin}${previewPrefix}${initialRoute.path}?token=${token}`;
-    const affectedPaths = publicationAffectedPaths({ current: edition.manifest, next: prepared.routes, selected, selectedShared, redirects: candidateRedirects });
-    const affectedUrls = affectedPaths.map((path) => publicationBase.origin + publicationBase.prefix + path);
-    const warnings = boundedManagedSeoWarnings([...prepared.warnings, ...publishedMetadataWarnings(prepared.routes, affectedPaths, prepared.redirectedPaths)]);
-    return { url, expiresAt: new Date(expires * 1000).toISOString(), affectedUrls, warnings };
-  }
   let cmsCommit: CmsReleaseCommit | undefined;
   if (cmsPublication) {
     const { site: cmsSite, releases, revisions } = cmsPublication;
@@ -2193,6 +2247,25 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
   // 公開の時間の内訳を Worker のログで追う。CPU time（描画）は呼び出しログに出る。
   console.log("NIHO Studio publication", { renderedRoutes: prepared.renderedRoutes, reusedRoutes: prepared.reusedRoutes, prepareMs, elapsedMs });
   return { status: "released", urls, elapsedMs, warnings, publicationTarget };
+}
+
+/**
+ * 選択内容プレビューの1ページ。記録した選択から、開いた path の route だけをメモリ上に作る。
+ * `stale` は、含めた内容が変わったか公開されて、作成時の内容を作れないとき。
+ */
+export async function prepareManagedPublicationPreviewPage(input: {
+  readonly store: CmsStore; readonly record: PublicationPreviewRecord; readonly path: string; readonly origin: string;
+}): Promise<PreparedPublicationPreview | { readonly status: "stale" } | { readonly status: "failed"; readonly path: string; readonly message: string }> {
+  const { store, record, path, origin } = input, { siteId, slug, previewId } = record;
+  const owner = store.publicOrigin ? await previewOwner(store.db, siteId, slug) : null;
+  if (!owner || !store.publicOrigin) throw new Error("publication preview site unavailable");
+  const result = await publishManagedPages(store, owner.actor, owner.projectId, siteId, store.publicOrigin,
+    record.selection ? { expectedVersion: "", ...record.selection } : { expectedVersion: "" }, { kind: "view", origin, slug, id: previewId, path, fingerprint: record.fingerprint });
+  if ("url" in result || result.status === "released") throw new Error("unexpected publication preview result");
+  if (result.status === "prepared") return result;
+  if (result.status !== "failed") return { status: "stale" };
+  const base = `${origin}/publication/${slug}/${previewId}`;
+  return { status: "failed", path: result.failedUrl.startsWith(`${base}/`) ? result.failedUrl.slice(base.length) : path, message: result.message };
 }
 
 /**

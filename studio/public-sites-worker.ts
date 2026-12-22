@@ -280,12 +280,12 @@ async function publishedHtml(request: Request, url: URL, env: PublicEnv, siteId:
 }
 
 async function publishedSiteScript(request: Request, env: Pick<PublicEnv, "CMS_OBJECTS">, siteId: string,
-  manifest: PublishedSiteManifest, path: string, noindex: boolean): Promise<Response | null> {
+  listed: (sha256: string) => boolean, path: string, noindex: boolean): Promise<Response | null> {
   const match = /^\/_niho\/scripts\/([a-f0-9]{64})\.js$/u.exec(path);
   if (!match) return null;
   const sha256 = match[1]!;
   if (request.method !== "GET" && request.method !== "HEAD" || new URL(request.url).search
-    || !manifest.routes.some((route) => route.scripts?.some((script) => script.sha256 === sha256))) return notFound(noindex);
+    || !listed(sha256)) return notFound(noindex);
   const object = await env.CMS_OBJECTS.get(publishedSiteScriptObjectKey(siteId, sha256));
   if (!object) return notFound(noindex);
   const headers = noindexHeader(noindex);
@@ -600,7 +600,8 @@ export async function publishedSiteRequest(request: Request, env: PublicEnv, con
     let manifest = await publishedManifest(env, lookups, host.site_id, pointer);
     if (!manifest) return unavailable(noindex);
     if (expectedPublicBase && manifest.publicBaseUrl !== expectedPublicBase) return unavailable(noindex);
-    const siteScript = await publishedSiteScript(request, env, host.site_id, manifest, path, noindex);
+    const siteScript = await publishedSiteScript(request, env, host.site_id,
+      (sha256) => manifest!.routes.some((route) => route.scripts?.some((script) => script.sha256 === sha256)), path, noindex);
     if (siteScript) return siteScript;
     const discovery = await publishedDiscovery(request, env, path, manifest, noindex);
     if (discovery) return discovery;
@@ -646,30 +647,34 @@ export async function publishedSiteRequest(request: Request, env: PublicEnv, con
   }
 }
 
+/**
+ * 選択内容プレビューの `/_niho/` の素材。ページを生成せず、作成時の記録と保存済みの公開物から返す。
+ * 素材の path でなければ null。知らない `/_niho/` の path は 404。
+ */
+export async function publicationPreviewAssetRequest(request: Request, env: Pick<PublicEnv, "DB" | "CMS_OBJECTS">,
+  input: { readonly siteId: string; readonly path: string; readonly publicationBaseUrl: string; readonly fontStylesheet?: string;
+    readonly scripts: readonly string[] }): Promise<Response | null> {
+  if (!input.path.startsWith("/_niho/")) return null;
+  const { siteId, path } = input;
+  const subset = MANAGED_FONT_SUBSET_PATH.exec(path);
+  if (subset) return publishedFontSubset(request, env as PublicEnv, siteId, subset[1]!);
+  const stylesheet = MANAGED_FONT_STYLESHEET_PATH.exec(path);
+  if (stylesheet) return publicationPreviewFontStylesheet(await publishedFontStylesheet(request, env as PublicEnv, siteId, stylesheet[1]!), input.publicationBaseUrl);
+  if (path === MANAGED_CURRENT_FONT_STYLESHEET_PATH) {
+    return publicationPreviewFontStylesheet(await currentFontStylesheet(request, env as PublicEnv, siteId, input.fontStylesheet), input.publicationBaseUrl);
+  }
+  return await publishedSiteScript(request, env, siteId, (sha256) => input.scripts.includes(sha256), path, true) ?? notFound(true);
+}
+
 /** Serve one prepared manifest without consulting or changing the site's published pointer. */
 export async function publicationPreviewManifestRequest(request: Request, env: Pick<PublicEnv, "DB" | "CMS_OBJECTS" | "PUBLIC_HTML_CACHE">,
-  input: { readonly siteId: string; readonly slug: string; readonly manifestKey: string; readonly path: string; readonly prefix: string;
-    readonly publicationBaseUrl?: string }): Promise<Response> {
+  input: { readonly siteId: string; readonly slug: string; readonly manifestKey: string; readonly path: string; readonly prefix: string }): Promise<Response> {
   const url = new URL(request.url), noindex = true;
   if (request.method !== "GET" && request.method !== "HEAD") return notFound(noindex);
-  const fontStylesheet = MANAGED_FONT_STYLESHEET_PATH.exec(input.path);
-  const fontSubset = MANAGED_FONT_SUBSET_PATH.exec(input.path);
-  if (fontSubset) return publishedFontSubset(request, env as PublicEnv, input.siteId, fontSubset[1]!);
   const object = await env.CMS_OBJECTS.get(input.manifestKey);
   if (!object) return unavailable(noindex);
   const manifest = parsePublishedSiteManifest(await object.json<unknown>(), input.siteId);
   if (!manifest) return unavailable(noindex);
-  const siteScript = await publishedSiteScript(request, env, input.siteId, manifest, input.path, true);
-  if (siteScript) return siteScript;
-  const fontBase = input.publicationBaseUrl ?? manifest.publicBaseUrl;
-  if (fontStylesheet) {
-    const response = await publishedFontStylesheet(request, env as PublicEnv, input.siteId, fontStylesheet[1]!);
-    return fontBase ? publicationPreviewFontStylesheet(response, fontBase) : response;
-  }
-  if (input.path === MANAGED_CURRENT_FONT_STYLESHEET_PATH) {
-    const response = await currentFontStylesheet(request, env as PublicEnv, input.siteId, manifest.fontStylesheet);
-    return fontBase ? publicationPreviewFontStylesheet(response, fontBase) : response;
-  }
   const host: HostRow = { site_id: input.siteId, path_prefix: input.prefix, noindex: 1, is_primary: 0, slug: input.slug };
   const page = matchPublishedPage(manifest, input.path);
   const redirect = publishedRedirect(url, host, manifest, input.path, true);

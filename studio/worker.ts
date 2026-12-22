@@ -43,13 +43,14 @@ import { SERVICE_CLIENT_ID } from "../src/studio-cli-auth.js";
 import {
   createManagedProject, managedDashboardOverview, managedEditorOperation, managedPageEditingApi, managedPageUrl, managedProjectIdentityOperation,
   managedProjectRegistrations, managedRegistration, privateLivePreviewContentSecurityPolicy, privateLivePreviewHtml, publicSitesOrigin,
-  readJson as readManagedEditorJson, renderManagedLivePreviewPage,
+  prepareManagedPublicationPreviewPage, readJson as readManagedEditorJson, renderManagedLivePreviewPage,
   type ManagedActor
 } from "./managed-sites.js";
-import { livePreviewNotFound, livePreviewOrigin as configuredLivePreviewOrigin, managedLivePreviewRequest, managedPublicationPreviewRequest } from "./managed-live-preview.js";
+import { livePreviewNotFound, livePreviewOrigin as configuredLivePreviewOrigin, managedLivePreviewRequest, managedPublicationPreviewRequest,
+  publicationPreviewFailed, publicationPreviewStale } from "./managed-live-preview.js";
 import { NIHO_ORIGIN, parseManagedPublicPolicy, type ManagedPublicPolicy } from "./managed-embed-contract.js";
 import { managedFormTestNotification } from "./managed-forms.js";
-import { publicationPreviewManifestRequest } from "./public-sites-worker.js";
+import { publicationPreviewAssetRequest, publicationPreviewManifestRequest } from "./public-sites-worker.js";
 import { managedAssetsOperation } from "./managed-assets.js";
 import { managedSiteScriptOperation } from "./managed-site-scripts.js";
 import { CmsStore, type CmsActor, type CmsBucket, type CmsCapability, type CmsPublicAssetResolver } from "./managed-cms-store.js";
@@ -3393,9 +3394,13 @@ async function handle(request: Request, env: Env, timing: StudioRequestTiming, a
     const publicationPreview = await managedPublicationPreviewRequest({ request, db: env.DB, bucket: env.CMS_OBJECTS,
       origin: liveOrigin, secret: env.LIVE_PREVIEW_SECRET,
       render: async (record, path, prefix) => {
-        const response = await publicationPreviewManifestRequest(request, { DB: env.DB, CMS_OBJECTS: env.CMS_OBJECTS! },
-        { siteId: record.siteId, slug: record.slug, manifestKey: record.manifestKey, path, prefix,
-          ...(record.publicationBaseUrl ? { publicationBaseUrl: record.publicationBaseUrl } : {}) });
+        const asset = await publicationPreviewAssetRequest(request, { DB: env.DB, CMS_OBJECTS: env.CMS_OBJECTS! }, { ...record, path });
+        if (asset) return asset;
+        const page = await prepareManagedPublicationPreviewPage({ store: cmsStore(env, CMS_SCHEDULER_BRIDGE_ACTOR), record, path, origin: liveOrigin });
+        if (page.status === "stale") return publicationPreviewStale();
+        if (page.status === "failed") return publicationPreviewFailed(page.path, page.message);
+        const response = await publicationPreviewManifestRequest(request, { DB: env.DB, CMS_OBJECTS: page.bucket },
+          { siteId: record.siteId, slug: record.slug, manifestKey: page.manifestKey, path, prefix });
         if (!response.headers.get("Content-Type")?.startsWith("text/html") || !response.body) return response;
         const html = privateLivePreviewHtml(await response.text(), undefined, { preserveFontLink: true, scriptPrefix: prefix });
         const headers = new Headers(response.headers);
