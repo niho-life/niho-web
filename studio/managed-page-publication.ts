@@ -401,6 +401,8 @@ export type ManagedPagePublicationTarget = {
 };
 
 const CMS_DETAIL_SLUG = /^[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*$/u;
+/** 描いているページの先で、文書を読み始めておくページの数。 */
+const PAGE_READ_AHEAD = 2;
 
 function detailItemPath(target: ManagedPagePublicationTarget, item: CmsReleaseSnapshot["items"][number]): string | null {
   const detail = target.bindings?.detail;
@@ -746,7 +748,7 @@ export async function prepareManagedPagePublicationBatch(input: {
       ...(bindings?.detail && snapshot ? { collection: snapshot.schema.collections.find(({ id }) => id === bindings.detail!.collectionId)?.label ?? bindings.detail.collectionId } : {}) };
   }
   async function* routes(): AsyncGenerator<PublishedRouteInput> {
-    for (const target of targets) {
+    for (const [index, target] of targets.entries()) {
       if (!target.public) {
         // 非公開にするページも、保存した文書が読めることを確かめる。
         await documentOf(target);
@@ -765,6 +767,8 @@ export async function prepareManagedPagePublicationBatch(input: {
             yield { ...metadata, reused };
             continue;
           }
+          // 続くページの文書も読み始め、読込の待ちを重ねる。読込の失敗は、そのページを処理するときに返る。
+          for (const next of targets.slice(index + 1, index + 1 + PAGE_READ_AHEAD)) void documentOf(next).catch(() => undefined);
           const document = await documentOf(target);
           const reader = inputs.reader(snapshot);
           rendering(reader, [...PAGE_ROUTE_INPUTS, `page:${target.pageId}:${target.locale}`], metadata);
@@ -819,7 +823,8 @@ export async function prepareManagedPagePublicationBatch(input: {
       siteStylesVersion, cmsReleases: input.cmsReleases ?? Object.fromEntries(edition.cmsReleases),
       pages, previousPages: [...edition.pages.values()], routes: routes(), redirects,
       siteName: policy.seo.siteName ?? siteName, siteDescription: policy.seo.description ?? "",
-      robotsPolicy: policy.seo.robotsPolicy, publicBaseUrl, slashlessRoot, fontStylesheet: siteFontStylesheet?.digest ?? null });
+      robotsPolicy: policy.seo.robotsPolicy, publicBaseUrl, slashlessRoot, fontStylesheet: siteFontStylesheet?.digest ?? null,
+      onRouteWriteFailure: (path) => { activeUrl = origin + publicPrefix + path; } });
   } catch (error) {
     if (error instanceof ManagedPagePublicationError) throw error;
     throw new ManagedPagePublicationError(activeUrl, { cause: error });

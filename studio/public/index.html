@@ -11,6 +11,38 @@
     <link rel="stylesheet" href="/assets/project-view.css">
     <link rel="stylesheet" data-studio-css="collection" data-href="/assets/collection.css">
     <link rel="stylesheet" data-studio-css="localization" data-href="/assets/localization.css">
+    <script>
+      // Studio 本体の読込に失敗したら読み直す。配備の切り替わり中は、新しい HTML が指すファイルがまだ届かないことがある。
+      addEventListener("error", function (event) {
+        var target = event.target;
+        if (!target || target.tagName !== "SCRIPT" || (target.getAttribute("src") || "").indexOf("/assets/app-") !== 0) return;
+        var key = "niho-studio-load-retry", delays = [2000, 8000], state = null, now = Date.now();
+        try { state = JSON.parse(sessionStorage.getItem(key)); } catch (error) { /* storage が使えない */ }
+        var count = state && now - state.at < 60000 ? state.count : 0;
+        var retry = count < delays.length;
+        // 回数を記録できない環境では、繰り返しを避けて自動では読み直さない。
+        if (retry) try { sessionStorage.setItem(key, JSON.stringify({ at: now, count: count + 1 })); } catch (error) { retry = false; }
+        function show() {
+          var main = document.createElement("main"), title = document.createElement("h1");
+          main.className = "studio-state";
+          main.setAttribute("role", retry ? "status" : "alert");
+          title.textContent = retry ? "読み込み直しています…" : "画面を読み込めませんでした";
+          main.append(title);
+          if (!retry) {
+            var note = document.createElement("p"), button = document.createElement("button");
+            note.textContent = "通信状態を確認して、再読み込みしてください。";
+            button.type = "button";
+            button.textContent = "再読み込み";
+            button.addEventListener("click", function () { location.reload(); });
+            main.append(note, button);
+          }
+          document.getElementById("root").replaceChildren(main);
+        }
+        if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", show);
+        else show();
+        if (retry) setTimeout(function () { location.reload(); }, delays[count]);
+      }, true);
+    </script>
   </head>
   <body>
     <div id="root"></div>

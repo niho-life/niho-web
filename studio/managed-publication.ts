@@ -189,14 +189,15 @@ async function writePublishedRoute(bucket: PublishedSiteObjectStore, siteId: str
       || Object.values(input.fontText.families).some((chars) => typeof chars !== "string" || chars.length > 200_000))) throw new Error("invalid managed publication font text");
     artifactDigest = await sha256Text(input.html);
     artifactKey = "managed-sites/" + siteId + "/artifacts/" + artifactDigest + ".html";
+    // key は保存の前に予約し、同時に進む同じ中身の route が重ねて書かないようにする。保存に失敗した公開は全体が失敗する。
     if (!knownArtifacts.has(artifactKey)) {
-      await putImmutable(bucket, artifactKey, input.html);
       knownArtifacts.add(artifactKey);
+      await putImmutable(bucket, artifactKey, input.html);
     }
     // 同じ HTML は同じ文書から作るので、字の記録も HTML の hash で引ける。前の版の公開物にも足すため、HTML が既にあっても書く。
     if (input.fontText) {
       const key = managedFontTextKey(artifactKey);
-      if (!knownArtifacts.has(key)) { await putImmutable(bucket, key, JSON.stringify(input.fontText)); knownArtifacts.add(key); }
+      if (!knownArtifacts.has(key)) { knownArtifacts.add(key); await putImmutable(bucket, key, JSON.stringify(input.fontText)); }
     }
   }
   const artifact = { pageId, locale, path, artifactKey, artifactDigest, contentSecurityPolicy };
@@ -222,8 +223,12 @@ export async function putPublishedSiteScript(bucket: PublishedSiteObjectStore, s
   await putImmutable(bucket, publishedSiteScriptObjectKey(siteId, sha256), source);
 }
 
+/** 公開物を同時に保存する route の数。Worker が1回の要求で同時に開ける接続の数に合わせる。 */
+const PUBLISHED_ROUTE_WRITE_CONCURRENCY = 6;
+
 /**
- * Consume one rendered URL at a time and write a single immutable manifest after all URLs are ready.
+ * Consume one rendered URL at a time, store up to PUBLISHED_ROUTE_WRITE_CONCURRENCY of them at once,
+ * and write a single immutable manifest after all URLs are stored.
  * route の一覧は `routes` だけで作る。前回の公開の route を残すのは、取込のページ反映（`retain`）だけ。
  */
 export async function preparePublishedSiteBatch(input: PublishedSiteInput & {
@@ -232,6 +237,8 @@ export async function preparePublishedSiteBatch(input: PublishedSiteInput & {
   readonly retain?: (route: PublishedRoute) => boolean;
   /** `currentManifestKey` の manifest を呼び出し元が同じ要求で読んでいれば、それを使い、読み直さない。 */
   readonly currentManifest?: PublishedSiteManifest;
+  /** 保存に失敗した route の path。保存は重ねて進むので、呼び出し元が最後に描いた route とは限らない。 */
+  readonly onRouteWriteFailure?: (path: string) => void;
 }): Promise<PreparedPublishedSiteBatch> {
   const { bucket, siteId, publicationId, siteName, siteDescription, robotsPolicy, publicBaseUrl } = input;
   if (!SAFE_ID.test(siteId) || !SAFE_ID.test(publicationId) || !input.expectedVersion || input.expectedVersion.length > 200
@@ -250,9 +257,28 @@ export async function preparePublishedSiteBatch(input: PublishedSiteInput & {
   const previousByPath = new Map(previous?.routes.map((route) => [route.path, route]));
   const knownArtifacts = new Set(previous?.routes.map(({ artifactKey }) => artifactKey));
   const newRoutes: PublishedRoute[] = [];
-  for await (const candidate of input.routes) {
-    if (artifacts.has(candidate.path)) throw new Error("duplicate published route path");
-    const { artifact, route } = await writePublishedRoute(bucket, siteId, candidate, createdAt, knownArtifacts, previousByPath.get(candidate.path));
+  const paths = new Set<string>();
+  const writes: { readonly path: string; readonly result: ReturnType<typeof writePublishedRoute> }[] = [];
+  const inFlight = new Set<Promise<void>>();
+  let failed = false;
+  try {
+    for await (const candidate of input.routes) {
+      if (failed) break;
+      if (paths.has(candidate.path)) throw new Error("duplicate published route path");
+      paths.add(candidate.path);
+      const result = writePublishedRoute(bucket, siteId, candidate, createdAt, knownArtifacts, previousByPath.get(candidate.path));
+      writes.push({ path: candidate.path, result });
+      const settled: Promise<void> = result.then(() => undefined, () => { failed = true; }).then(() => { inFlight.delete(settled); });
+      inFlight.add(settled);
+      if (inFlight.size >= PUBLISHED_ROUTE_WRITE_CONCURRENCY) await Promise.race(inFlight);
+    }
+  } finally {
+    // manifest を書く前にも、失敗を返す前にも、始めた保存を終える。
+    await Promise.all(inFlight);
+  }
+  // 結果は route の順に集め、失敗は順で最初の route を返す。
+  for (const { path, result } of writes) {
+    const { artifact, route } = await result.catch((error: unknown) => { input.onRouteWriteFailure?.(path); throw error; });
     artifacts.set(artifact.path, artifact);
     if (route) newRoutes.push(route);
   }

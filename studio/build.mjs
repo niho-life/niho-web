@@ -136,6 +136,10 @@ for (const name of ["studio.css", "project-view.css", "collection.css", "localiz
   await copyFile(source, join(publicOutput, "assets", versioned));
   indexHtml = indexHtml.replace(reference, attribute ? `${attribute}="/assets/${versioned}"` : `/assets/${versioned}`);
 }
+// 本体の読込失敗を読み直す inline script は、Worker の CSP で中身の hash だけを許す。
+const loadRetryScript = /<script>([\s\S]*?)<\/script>/u.exec(indexHtml)?.[1];
+if (!loadRetryScript) throw new Error("Studio HTML is missing the load retry script");
+const loadRetryScriptSource = `'sha256-${createHash("sha256").update(loadRetryScript).digest("base64")}'`;
 const indexName = `index-${fingerprint(indexHtml)}.html`;
 await Promise.all([
   writeFile(join(publicOutput, "index.html"), indexHtml),
@@ -164,6 +168,7 @@ const { outputFiles: [worker] } = await build({
   define: {
     ...publicRenderDefines,
     __STUDIO_INDEX_PATH__: JSON.stringify(`/${indexName}`),
+    __STUDIO_LOAD_RETRY_SCRIPT_SOURCE__: JSON.stringify(loadRetryScriptSource),
     __STUDIO_RENDERER_VERSION__: JSON.stringify(rendererVersion)
   }
 });
