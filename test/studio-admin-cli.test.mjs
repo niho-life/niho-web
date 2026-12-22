@@ -9,11 +9,17 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const cli = fileURLToPath(new URL("../cli/niho-edit.mjs", import.meta.url));
 const studioOrigin = "https://studio.example.test";
 const invitationUrl = `${studioOrigin}/projects/project-1/sites/site-1/invite?token=${"a".repeat(43)}`;
+// addedLater は、応答に後からキーが増えても読めることの確認。
 const directory = {
   status: "ready",
+  addedLater: true,
   entries: [{
-    project: { id: "project-1", name: "テストプロジェクト", site: { id: "site-1", name: "テストプロジェクト", domains: ["https://project.example.test"] }, members: [] },
-    summary: { projectId: "project-1", siteId: "site-1", publicationStatus: "published", publishedUrl: "https://project.example.test/", thumbnail: null, updatedAt: null, lastAccessedAt: null }
+    addedLater: true,
+    project: { id: "project-1", name: "テストプロジェクト", addedLater: true,
+      site: { id: "site-1", name: "テストプロジェクト", domains: ["https://project.example.test"], addedLater: true },
+      members: [{ userId: "member-1", displayName: "Owner", addedLater: true }] },
+    summary: { projectId: "project-1", siteId: "site-1", publicationStatus: "published", publishedUrl: "https://project.example.test/", thumbnail: null, updatedAt: null, lastAccessedAt: null,
+      addedLater: true, members: { status: "ready", addedLater: true, data: [{ displayName: "Owner", role: "owner", addedLater: true }] } }
   }]
 };
 
@@ -96,8 +102,9 @@ test("Studio CLI lists projects through the authenticated directory API", async 
   const result = await runCli(t, [...baseArgs, "projects"]);
   assert.equal(result.exitCode, 0, `${result.stderr}\n${result.stdout}`);
   assert.deepEqual(JSON.parse(result.stdout), { status: "ready", entries: [{
-    project: { id: "project-1", name: "テストプロジェクト", site: { id: "site-1", name: "テストプロジェクト", domains: ["https://project.example.test"] }, members: [] },
-    summary: { projectId: "project-1", siteId: "site-1", publicationStatus: "published", publishedUrl: "https://project.example.test/", thumbnail: null, updatedAt: null, lastAccessedAt: null }
+    project: { id: "project-1", name: "テストプロジェクト", site: { id: "site-1", name: "テストプロジェクト", domains: ["https://project.example.test"] }, members: [{ displayName: "Owner" }] },
+    summary: { projectId: "project-1", siteId: "site-1", publicationStatus: "published", publishedUrl: "https://project.example.test/", updatedAt: null,
+      members: { status: "ready", data: [{ displayName: "Owner", role: "owner" }] } }
   }] });
 });
 

@@ -23,7 +23,6 @@ import { inspectPageDocument, PageInspectError, parsePageInspectQuery } from "..
 import { OPERATION_KEY_HEADER, SERVICE_CLIENT_ID } from "../dist/studio-cli-auth.js";
 import { MANAGED_CMS_EXTRA_OPERATIONS } from "../dist/managed-cms-operations.js";
 import { isSafePublicUrl } from "../dist/validation-utils.js";
-import { parseProjectDirectoryResult } from "../dist/project-read-model.js";
 import { capturePagePreview } from "./page-preview.mjs";
 import { accessTokenSubject, editingAbilities, parseSession, profilePath, publicSiteOrigin, readProfile, requireEditingAbilities,
   directoryEntries, selectProfileSite, selectSiteByPublicOrigin, studioGet, writeProfile } from "./niho-edit-profile.mjs";
@@ -571,6 +570,28 @@ function validStudioEmail(value) {
   return domain.split(".").every((label) => label.length > 0 && label.length <= 63 && !label.startsWith("-") && !label.endsWith("-") && /^[a-z0-9-]+$/u.test(label));
 }
 
+/** 応答の未知のキーは無視し、出力する項目だけを読む。 */
+function parseStudioDirectory(value) {
+  if (value?.status === "forbidden") return { status: "forbidden" };
+  const names = (list) => {
+    if (!Array.isArray(list) || list.some((member) => !member || typeof member !== "object")) throw new CliError("invalid_response");
+    return list;
+  };
+  const rows = directoryEntries(value);
+  return { status: "ready", entries: rows.map((row, index) => {
+    const { project, summary } = value.entries[index];
+    const members = summary.members?.status === "ready"
+      ? { status: "ready", data: names(summary.members.data).map((member) => ({ displayName: adminText(member.displayName, 120), role: member.role ?? null })) }
+      : summary.members ? { status: "unavailable" } : undefined;
+    return {
+      project: { id: row.projectId, name: row.projectName, site: { id: row.siteId, name: row.siteName, domains: row.domains },
+        members: names(project.members).map((member) => ({ displayName: adminText(member.displayName, 120) })) },
+      summary: { projectId: row.projectId, siteId: row.siteId, publicationStatus: adminText(summary.publicationStatus, 20),
+        publishedUrl: summary.publishedUrl, updatedAt: summary.updatedAt ?? null, ...(members ? { members } : {}) }
+    };
+  }) };
+}
+
 function parseStudioMembership(value) {
   if (!value || typeof value !== "object" || Array.isArray(value) || value.status !== "ready"
     || !Array.isArray(value.members) || value.members.length > 500 || !Array.isArray(value.invitations) || value.invitations.length > 100) {
@@ -635,10 +656,7 @@ async function runStudioAdminCommand(command, pageId, extra, values, { baseOrigi
     assertCommandOptions(values, []);
     if (pageId !== undefined || extra.length || values.site !== undefined || activeProfile) throw new CliError("invalid_arguments");
     const { payload } = await request("/api/projects");
-    const result = parseProjectDirectoryResult(payload, () => false);
-    process.stdout.write(`${JSON.stringify({ status: result.status, ...(result.status === "ready" ? { entries: result.entries.map(({ project, summary }) => ({
-      project: { id: project.id, name: project.name, site: project.site, members: project.members.map(({ displayName }) => ({ displayName })) }, summary
-    })) } : {}) })}\n`);
+    process.stdout.write(`${JSON.stringify(parseStudioDirectory(payload))}\n`);
     return;
   }
 
