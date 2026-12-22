@@ -20,6 +20,25 @@ niho-edit --studio --origin https://studio.example --site demo-site site-identit
 niho-edit --studio --origin https://studio.example --site demo-site site-identity-save --json identity.json
 ```
 
+## プロジェクトとメンバーの管理
+
+プロジェクト一覧と作成は、Studio のログイン中ユーザー本人の Access token で実行します。これらのプロジェクト管理コマンドは Service Auth に対応しません。`projects` は参加中のプロジェクトとサイトを一覧し、`project-create` は GUI と同じタイトル・公開スラッグ・言語（`ja` または `en`）で新しいプロジェクトを作ります。作成には `--confirm` が必要です。
+
+```sh
+niho-edit --studio --origin https://studio.example projects
+niho-edit --studio --origin https://studio.example project-create --title '新しいサイト' --slug new-site --locale ja --confirm
+```
+
+`members` は `--site` で指定した Site の Project ID を一覧 API から特定し、既存の owner-only membership API を呼びます。`list` で現在のメンバーと招待を読み、`invite`・`revoke`・`role`・`remove` で GUI と同じ招待・権限管理を行います。変更操作には `--confirm` が必要です。招待URLは bearer 情報を含むため既定で出力せず、手動共有が必要なときだけ `--show-invitation-url` を指定します。自身の降格・削除と最後の owner の降格・削除は拒否されます。
+
+```sh
+niho-edit --studio --origin https://studio.example --site demo-site members list
+niho-edit --studio --origin https://studio.example --site demo-site members invite --email staff@example.test --role editor --confirm
+niho-edit --studio --origin https://studio.example --site demo-site members revoke --invitation-id 123e4567-e89b-42d3-a456-426614174000 --confirm
+niho-edit --studio --origin https://studio.example --site demo-site members role --subject access-subject --role owner --confirm
+niho-edit --studio --origin https://studio.example --site demo-site members remove --subject access-subject --confirm
+```
+
 Studio-native site の共通SEO設定は owner 権限で読み書きできます。`site-seo-read` は `{ settings, version }` を返します。`site-seo-save` には編集したsnapshot全体を渡してください。設定は公開許可設定と同じ版を使うため、競合したら再読込して編集を確認します。SEO・公開許可・転送の保存は下書きで、公開ページには[サイトの公開](#studio-native-サイトの公開と版履歴)（`publish`）で出ます。
 
 ```sh
@@ -144,7 +163,7 @@ niho-edit --studio --origin https://studio.example --site site-id publish
 
 ページ文書の `meta.withoutSiteFrame: true` を `pages/<locale>/<pageId>.json` に保存すると、そのページだけ公開時にサイト共通のヘッダー・フッターで包みません。`push` 後は通常のページ下書きとして公開できます。
 
-版と操作 ID は `.niho/state.json` にだけあり、編集するファイルには含めません。ページに紐づく CMS binding（`cmsBindings`）はファイルに含めません。変更は `apply --cms-bindings` で行います。一覧の `filter` は `{ fieldId, equals }` か、参照・複数選択の select 用の `{ fieldId, includes }` です。素材（画像）は `pull` せず、参照の ID だけを置きます。アップロードは `assets-upload` です。
+版と操作 ID は `.niho/state.json` にだけあり、編集するファイルには含めません。ページに紐づく CMS binding（`cmsBindings`）はファイルに含めません。変更は `apply --cms-bindings` で行います。一覧の `filter` は `{ fieldId, equals }` か、参照・複数選択の select 用の `{ fieldId, includes }` です。素材（画像）は `pull` せず、参照の ID だけを置きます。アップロードは `assets-upload` です。CMS の訳も同期ファイルには含めず、`localization-items-*` コマンドで読み書きし、公開は `cms-publish` で行います。CMS binding・画像本体・CMSの訳はファイル同期の対象外ですが、それぞれ専用CLIがあります。
 
 機械認証の grant は、`pull` に `pages.read`・`site.settings.read`・`cms.read`、`push` に `pages.edit`・`site.settings.write`・`cms.edit` が要ります。新しいページを作る `push` には `pages.publish` も要ります。どれかが無いと `pull` は 403 で止まります。JavaScript の取得・登録も既存の owner が委任した `site.settings` grant と Site scope の内側で行い、Project の editor には403を返します。
 

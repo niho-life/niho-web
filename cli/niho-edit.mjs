@@ -25,7 +25,7 @@ import { MANAGED_CMS_EXTRA_OPERATIONS } from "../dist/managed-cms-operations.js"
 import { isSafePublicUrl } from "../dist/validation-utils.js";
 import { capturePagePreview } from "./page-preview.mjs";
 import { accessTokenSubject, editingAbilities, parseSession, profilePath, publicSiteOrigin, readProfile, requireEditingAbilities,
-  selectProfileSite, selectSiteByPublicOrigin, studioGet, writeProfile } from "./niho-edit-profile.mjs";
+  directoryEntries, selectProfileSite, selectSiteByPublicOrigin, studioGet, writeProfile } from "./niho-edit-profile.mjs";
 import { NIHO_EDIT_USAGE as USAGE } from "./niho-edit-usage.mjs";
 
 const MAX_INPUT_BYTES = 4 * 1024 * 1024;
@@ -92,7 +92,9 @@ function argsFromCli() {
       "node": { type: "string" }, "depth": { type: "string" }, "text": { type: "string" },
       "tag": { type: "string" }, "style": { type: "string" }, "uses-token": { type: "string" }, "block": { type: "string" },
       "url": { type: "string" }, "effective-style": { type: "boolean" }, "publish-site": { type: "boolean" },
-      changed: { type: "boolean" }, all: { type: "boolean" }, "migration-all": { type: "boolean" }, html: { type: "string" }, selection: { type: "string" }
+      changed: { type: "boolean" }, all: { type: "boolean" }, "migration-all": { type: "boolean" }, html: { type: "string" }, selection: { type: "string" },
+      title: { type: "string" }, slug: { type: "string" }, email: { type: "string" }, role: { type: "string" }, subject: { type: "string" },
+      "invitation-id": { type: "string" }, confirm: { type: "boolean" }, "show-invitation-url": { type: "boolean" }
     };
     const args = process.argv.slice(2);
     const stringOptions = new Set(Object.entries(options).filter(([, option]) => option.type === "string").map(([name]) => name));
@@ -527,6 +529,212 @@ function createStudioOperation({ origin: baseOrigin, siteId, headers }) {
   };
 }
 
+function createStudioAdminRequest({ origin: baseOrigin, headers }) {
+  return async function studioAdminRequest(path, method = "GET", body = undefined) {
+    let response;
+    try {
+      response = await fetch(`${baseOrigin}${path}`, {
+        method, credentials: "omit", cache: "no-store", redirect: "manual", referrerPolicy: "no-referrer",
+        signal: AbortSignal.timeout(30_000),
+        headers: { ...headers, Accept: "application/json", ...(body === undefined ? {} : {
+          "Content-Type": "application/json", Origin: baseOrigin, "Sec-Fetch-Site": "same-origin"
+        }) },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) })
+      });
+    } catch { throw new CliError("transport_error"); }
+    if (response.status >= 300 && response.status < 400) throw new CliError("redirect_response", response.status);
+    const payload = await readJson(response.body, 2 * 1024 * 1024);
+    if (!response.ok) throw studioFailure(payload, response.status);
+    return { status: response.status, payload };
+  };
+}
+
+function adminText(value, maximum) {
+  if (typeof value !== "string" || value.length < 1 || value.length > maximum || /[\u0000-\u001f\u007f]/u.test(value)) throw new CliError("invalid_response");
+  return value;
+}
+
+function adminTimestamp(value) {
+  if (typeof value === "string") return adminText(value, 40);
+  if (Number.isSafeInteger(value) && value >= 0 && value <= 8_640_000_000_000) return new Date(value * 1000).toISOString();
+  throw new CliError("invalid_response");
+}
+
+function validStudioEmail(value) {
+  if (typeof value !== "string" || value.length < 3 || value.length > 254 || value.trim() !== value || !/^[\x21-\x7e]+$/u.test(value)) return false;
+  const parts = value.toLowerCase().split("@");
+  if (parts.length !== 2) return false;
+  const [local, domain] = parts;
+  if (!local || local.length > 64 || local.startsWith(".") || local.endsWith(".") || local.includes("..")
+    || !/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/u.test(local) || !domain || domain.length > 253 || domain.startsWith(".") || domain.endsWith(".")) return false;
+  return domain.split(".").every((label) => label.length > 0 && label.length <= 63 && !label.startsWith("-") && !label.endsWith("-") && /^[a-z0-9-]+$/u.test(label));
+}
+
+/** 応答の未知のキーは無視し、出力する項目だけを読む。 */
+function parseStudioDirectory(value) {
+  if (value?.status === "forbidden") return { status: "forbidden" };
+  const names = (list) => {
+    if (!Array.isArray(list) || list.some((member) => !member || typeof member !== "object")) throw new CliError("invalid_response");
+    return list;
+  };
+  const rows = directoryEntries(value);
+  return { status: "ready", entries: rows.map((row, index) => {
+    const { project, summary } = value.entries[index];
+    const members = summary.members?.status === "ready"
+      ? { status: "ready", data: names(summary.members.data).map((member) => ({ displayName: adminText(member.displayName, 120), role: member.role ?? null })) }
+      : summary.members ? { status: "unavailable" } : undefined;
+    return {
+      project: { id: row.projectId, name: row.projectName, site: { id: row.siteId, name: row.siteName, domains: row.domains },
+        members: names(project.members).map((member) => ({ displayName: adminText(member.displayName, 120) })) },
+      summary: { projectId: row.projectId, siteId: row.siteId, publicationStatus: adminText(summary.publicationStatus, 20),
+        publishedUrl: summary.publishedUrl, updatedAt: summary.updatedAt ?? null, ...(members ? { members } : {}) }
+    };
+  }) };
+}
+
+function parseStudioMembership(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value) || value.status !== "ready"
+    || !Array.isArray(value.members) || value.members.length > 500 || !Array.isArray(value.invitations) || value.invitations.length > 100) {
+    throw new CliError("invalid_response");
+  }
+  const projectName = adminText(value.projectName, 120), siteName = adminText(value.siteName, 120);
+  const members = value.members.map((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry) || !(entry.email === null || typeof entry.email === "string")
+      || !["owner", "editor"].includes(entry.role) || typeof entry.isCurrent !== "boolean") throw new CliError("invalid_response");
+    return {
+      subject: adminText(entry.subject, 128), email: entry.email === null ? null : adminText(entry.email, 320),
+      role: entry.role, displayName: adminText(entry.displayName, 120), createdAt: adminTimestamp(entry.createdAt), isCurrent: entry.isCurrent
+    };
+  });
+  const invitations = value.invitations.map((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)
+      || !["owner", "editor"].includes(entry.role) || !["pending", "expired", "accepted", "revoked"].includes(entry.status)) throw new CliError("invalid_response");
+    return { id: adminText(entry.id, 64), email: adminText(entry.email, 320), role: entry.role,
+      createdAt: adminTimestamp(entry.createdAt), expiresAt: adminTimestamp(entry.expiresAt), status: entry.status };
+  });
+  return { status: "ready", projectName, siteName, members, invitations };
+}
+
+function parseStudioProjectCreated(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value) || value.status !== "created") throw new CliError("invalid_response");
+  const projectId = adminText(value.projectId, 80), siteId = adminText(value.siteId, 80);
+  if (!IDENTIFIER.test(projectId) || !IDENTIFIER.test(siteId)) throw new CliError("invalid_response");
+  return { status: "created", projectId, siteId, editorPath: `/projects/${projectId}/sites/${siteId}/editor` };
+}
+
+function parseStudioInvitation(value, projectId, siteId, includeUrl) {
+  const invitation = value && typeof value === "object" && !Array.isArray(value) ? value.invitation : null;
+  const deliveryStatus = value?.deliveryStatus;
+  if (!value || value.status !== "created" || !invitation || typeof invitation !== "object" || Array.isArray(invitation)
+    || !["sent", "not_configured", "failed"].includes(deliveryStatus) || !["owner", "editor"].includes(invitation.role)) throw new CliError("invalid_response");
+  const id = adminText(invitation.id, 64);
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(id)) throw new CliError("invalid_response");
+  const parsed = { status: "created", invitation: { id, email: adminText(invitation.email, 320), role: invitation.role,
+    expiresAt: adminTimestamp(invitation.expiresAt) }, deliveryStatus, invitationUrlAvailable: false };
+  if (!includeUrl) return parsed;
+  let url;
+  try { url = new URL(adminText(value.invitationUrl, 2048)); } catch { throw new CliError("invalid_response"); }
+  if (url.protocol !== "https:" || url.username || url.password || url.pathname !== `/projects/${encodeURIComponent(projectId)}/sites/${encodeURIComponent(siteId)}/invite`
+    || url.searchParams.size !== 1 || !/^[A-Za-z0-9_-]{43}$/u.test(url.searchParams.get("token") ?? "") || url.hash) throw new CliError("invalid_response");
+  return { ...parsed, invitationUrlAvailable: true, invitationUrl: url.href };
+}
+
+async function runStudioAdminCommand(command, pageId, extra, values, { baseOrigin, profileToken, activeProfile }) {
+  if (!values.studio || values.profile && !activeProfile) throw new CliError("invalid_arguments");
+  if (explicitServiceAuth()) throw new CliError("human_access_required", null, { reason: "プロジェクト管理は人のCloudflare Accessログインを使います。Service Authには対応していません。" });
+  let token = profileToken ?? process.env.NIHO_EDIT_TOKEN;
+  if (!activeProfile) token = studioAccessToken(baseOrigin, token);
+  if (typeof token !== "string" || !token || token.length > 4096 || /[\u0000-\u001f\u007f]/u.test(token)) throw new CliError("missing_token");
+  const headers = { "User-Agent": CLI_USER_AGENT, "X-Studio-CMS-Version": "2", "cf-access-token": token };
+  const request = createStudioAdminRequest({ origin: baseOrigin, headers });
+  const readProjects = async () => {
+    const { payload } = await request("/api/projects");
+    return directoryEntries(payload);
+  };
+
+  if (command === "projects") {
+    assertCommandOptions(values, []);
+    if (pageId !== undefined || extra.length || values.site !== undefined || activeProfile) throw new CliError("invalid_arguments");
+    const { payload } = await request("/api/projects");
+    process.stdout.write(`${JSON.stringify(parseStudioDirectory(payload))}\n`);
+    return;
+  }
+
+  if (command === "project-create") {
+    assertCommandOptions(values, ["title", "slug", "locale", "confirm"]);
+    const title = values.title, slug = values.slug, locale = values.locale ?? "ja";
+    const safeTitle = typeof title === "string" && title.trim().length > 0 && title.length <= 120 && !/[\u0000-\u001f\u007f]/u.test(title);
+    if (pageId !== undefined || extra.length || values.site !== undefined || activeProfile || !safeTitle
+      || typeof slug !== "string" || slug.length > 63 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(slug)
+      || locale.length > 40 || !["ja", "en"].includes(locale) || !LOCALE.test(locale)) throw new CliError("invalid_arguments");
+    if (!values.confirm) throw new CliError("confirmation_required", null, { reason: "プロジェクトを作成するには --confirm を指定してください。" });
+    const { status, payload } = await request("/api/projects", "POST", { title, slug, locale });
+    if (status !== 201) throw new CliError("invalid_response", status);
+    emit(parseStudioProjectCreated(payload), status, 0, "project.create");
+    return;
+  }
+
+  const allowed = ["email", "role", "subject", "invitation-id", "confirm", "show-invitation-url"];
+  assertCommandOptions(values, allowed);
+  if (!values.site || !IDENTIFIER.test(values.site) || !["list", "invite", "revoke", "role", "remove"].includes(pageId ?? "") || extra.length) {
+    throw new CliError("invalid_arguments");
+  }
+  if (activeProfile && values.site !== activeProfile.siteId) throw new CliError("invalid_arguments");
+  const action = pageId;
+  if (action === "list") {
+    if (values.email !== undefined || values.role !== undefined || values.subject !== undefined || values["invitation-id"] !== undefined
+      || values.confirm || values["show-invitation-url"]) throw new CliError("invalid_arguments");
+  } else if (!values.confirm) {
+    throw new CliError("confirmation_required", null, { reason: "メンバーを変更するには --confirm を指定してください。" });
+  }
+  if (action !== "invite" && values["show-invitation-url"]) throw new CliError("invalid_arguments");
+  if (["invite", "revoke"].includes(action) && values.subject !== undefined
+    || ["role", "remove"].includes(action) && (values.email !== undefined || values["invitation-id"] !== undefined)) throw new CliError("invalid_arguments");
+
+  const entries = await readProjects();
+  const matches = entries.filter((entry) => entry.siteId === values.site);
+  if (matches.length !== 1) throw new CliError(matches.length === 0 ? "site_not_found" : "ambiguous_site");
+  const target = matches[0];
+  const base = `/api/projects/${encodeURIComponent(target.projectId)}/sites/${encodeURIComponent(target.siteId)}`;
+  if (action === "list") {
+    const { payload } = await request(`${base}/membership`);
+    process.stdout.write(`${JSON.stringify(parseStudioMembership(payload))}\n`);
+    return;
+  }
+
+  if (action === "invite") {
+    const email = values.email;
+    const role = values.role ?? "editor";
+    if (!validStudioEmail(email) || !["owner", "editor"].includes(role) || values.subject !== undefined || values["invitation-id"] !== undefined) throw new CliError("invalid_arguments");
+    const { status, payload } = await request(`${base}/invitations`, "POST", { email, role, expiresInDays: 7 });
+    if (status !== 201) throw new CliError("invalid_response", status);
+    emit(parseStudioInvitation(payload, target.projectId, target.siteId, values["show-invitation-url"] === true), status, 0, "members.invite");
+    return;
+  }
+
+  if (action === "revoke") {
+    const invitationId = values["invitation-id"];
+    if (typeof invitationId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(invitationId)
+      || values.email !== undefined || values.role !== undefined || values.subject !== undefined) throw new CliError("invalid_arguments");
+    const { status, payload } = await request(`${base}/invitations/revoke`, "POST", { invitationId });
+    emit(payload, status, 0, "members.invitation.revoke");
+    return;
+  }
+
+  const subject = values.subject;
+  if (typeof subject !== "string" || subject.length > 128 || subject.trim() !== subject || /\p{Cc}/u.test(subject)) throw new CliError("invalid_arguments");
+  if (accessTokenSubject(token) === subject) throw new CliError("self_mutation_rejected", 409);
+  if (action === "role") {
+    if (!["owner", "editor"].includes(values.role) || values.email !== undefined || values["invitation-id"] !== undefined) throw new CliError("invalid_arguments");
+    const { status, payload } = await request(`${base}/members/role`, "POST", { subject, role: values.role });
+    emit(payload, status, 0, "members.role.change");
+    return;
+  }
+  if (values.role !== undefined) throw new CliError("invalid_arguments");
+  const { status, payload } = await request(`${base}/members/remove`, "POST", { subject });
+  emit(payload, status, 0, "members.remove");
+}
+
 /** Reads and registers immutable site JavaScript through the existing delegated Studio grant. */
 function createStudioSiteScript({ origin: baseOrigin, siteId, headers }) {
   return async function siteScript(method, value) {
@@ -892,6 +1100,7 @@ async function main() {
   const [command, pageId, ...extra] = positionals;
   if (command === "setup") { await runSetup(values, positionals); return; }
   if (command === "auth") { await runAuth(values, positionals); return; }
+  if (values.profile && ["projects", "project-create"].includes(command)) throw new CliError("invalid_arguments");
 
   let activeProfile = null, profileToken = null;
   if (values.profile) {
@@ -986,6 +1195,10 @@ async function main() {
     process.stdout.write(`${JSON.stringify({ id: edited.id ?? base.id ?? null, version: base.version, changes })}\n`); return;
   }
   const baseOrigin = origin(values.origin);
+  if (["projects", "project-create", "members"].includes(command)) {
+    await runStudioAdminCommand(command, pageId, extra, values, { baseOrigin, profileToken, activeProfile });
+    return;
+  }
   if (values.studio && !["discover", "read", "outline", "find", "get", "apply", "save", "release-plan", "release", "publish", "publish-preview", "history", "restore", "assets-resolve", "assets-list", "assets-upload", "assets-update", "pages-catalog", "page-change", "changes", "site-history", "rollback", "normalize", "lint", "styles", "site-identity-read", "site-identity-save", "site-seo-read", "site-seo-save", "site-redirects-read", "site-redirects-save", "site-public-read", "site-public-save", "site-forms-test", "page-embed-register", "pull", "check", "push", "import-html"].includes(command)
     && !Object.hasOwn(LIVE_PREVIEW_COMMANDS, command)
     && !command?.startsWith("cms-") && !command?.startsWith("localization-")) throw new CliError("invalid_arguments");
