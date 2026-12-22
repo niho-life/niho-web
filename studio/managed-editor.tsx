@@ -415,11 +415,11 @@ export function ManagedPublicationPanel({ siteId, catalogPath, writes, hold, cur
   const [publicationResult, setPublicationResult] = useState<{ readonly urls: readonly string[]; readonly elapsedMs: number;
     readonly warnings: readonly EditorReleaseWarning[]; readonly undoReleaseId: string | null } | null>(null);
   const [busy, setBusy] = useState<"publish" | "preview" | "rollback" | null>(null);
-  const [publishElapsedSeconds, setPublishElapsedSeconds] = useState(0);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   useEffect(() => {
-    if (busy !== "publish") return;
+    if (busy !== "publish" && busy !== "preview") return;
     const startedAt = performance.now();
-    const timer = window.setInterval(() => setPublishElapsedSeconds(Math.floor((performance.now() - startedAt) / 1000)), 1000);
+    const timer = window.setInterval(() => setElapsedSeconds(Math.floor((performance.now() - startedAt) / 1000)), 1000);
     return () => window.clearInterval(timer);
   }, [busy]);
   const endpoint = `/api/edit/v1/sites/${encodeURIComponent(siteId)}/operations`;
@@ -527,7 +527,7 @@ export function ManagedPublicationPanel({ siteId, catalogPath, writes, hold, cur
     // 見せた一覧の版で公開する。一覧が後から変わっていれば、公開せずに一覧を読み直す。
     const shown = { version, changes, selected: new Set(selected) };
     setBusy("publish"); setMessage(""); setPublicationResult(null);
-    setPublishElapsedSeconds(0);
+    setElapsedSeconds(0);
     const controller = new AbortController();
     try {
       const previousHistory = await refreshHistory(controller.signal);
@@ -570,6 +570,7 @@ export function ManagedPublicationPanel({ siteId, catalogPath, writes, hold, cur
     if (busy || hold || !version || !selected.size) return;
     const shown = { version, changes, selected: new Set(selected) };
     setBusy("preview"); setMessage(""); setPreviewLink(null);
+    setElapsedSeconds(0);
     const controller = new AbortController();
     try {
       const selection = { scope: "selection", pages: shown.changes.flatMap((change) => change.kind === "page" && shown.selected.has(`page:${change.pageId}:${change.locale}`)
@@ -666,9 +667,9 @@ export function ManagedPublicationPanel({ siteId, catalogPath, writes, hold, cur
           {previewLink.warnings.length > 0 && <ul>{previewLink.warnings.map((warning, index) => <li key={`${warning.code}:${index}`}>{warning.message}</li>)}</ul>}
         </details></div>}
       {hold && <p className="studio-publication-hold">{hold}</p>}
-      {busy === "publish" && !message && <div className="studio-publication-note">
-        <p role="status">公開ページを準備しています。準備が完了すると公開先に反映されます。</p>
-        <progress aria-label="公開処理中" /> <span>経過時間 {publishElapsedSeconds} 秒</span>
+      {(busy === "publish" || busy === "preview") && !message && <div className="studio-publication-note">
+        <p role="status">{busy === "publish" ? "公開ページを準備しています。準備が完了すると公開先に反映されます。" : "プレビューを準備しています。"}</p>
+        <progress aria-label={busy === "publish" ? "公開処理中" : "プレビューの準備中"} /> <span>経過時間 {elapsedSeconds} 秒</span>
       </div>}
       {message && <p role="status">{message}</p>}
       {publicationResult && (publicationResult.urls.length > 0 || publicationResult.warnings.length > 0) && <details>

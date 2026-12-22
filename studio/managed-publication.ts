@@ -13,6 +13,20 @@ export type PublishedSiteObjectStore = PublishedSiteReadObjectStore & {
   put(key: string, value: string, options: { onlyIf: Headers }): Promise<unknown>;
 };
 
+/** 書いた公開物をメモリにだけ置き、読むときはメモリを先に見る。選択内容プレビューの公開物を保存先に残さないために使う。 */
+export function publicationOverlayStore(base: PublishedSiteReadObjectStore): PublishedSiteObjectStore {
+  const written = new Map<string, string>();
+  return {
+    async put(key, value) { written.set(key, value); return {}; },
+    async get(key) {
+      const value = written.get(key);
+      if (value === undefined) return base.get(key);
+      return { json: async <T>() => JSON.parse(value) as T, text: async () => value,
+        arrayBuffer: async () => new TextEncoder().encode(value).buffer as ArrayBuffer };
+    }
+  };
+}
+
 export type PreparedPublishedSite = {
   readonly expectedVersion: string;
   readonly manifestKey: string;

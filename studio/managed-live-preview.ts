@@ -1,3 +1,7 @@
+import { EDITING_PUBLICATION_SHARED_IDS, type EditingSitePublicationSelection } from "../src/editing-api.js";
+import { SITE_SCRIPT_LIMITS } from "../src/site-scripts.js";
+import { HASH, SAFE_ID, SAFE_LOCALE, exactKeys, isRecord } from "./published-site-manifest.js";
+
 export type LivePreviewDatabase = {
   prepare(query: string): {
     bind(...values: readonly unknown[]): {
@@ -193,29 +197,69 @@ export async function managedLivePreviewRequest(input: {
   }
 }
 
-export type PublicationPreviewRecord = { readonly format: "publication-preview/1"; readonly siteId: string; readonly slug: string;
-  readonly previewId: string; readonly expectedVersion: string; readonly manifestKey: string; readonly publicationBaseUrl?: string;
+/**
+ * 選択内容プレビューの記録。公開物は持たず、開いた route だけを `selection` から要求時に作る。
+ * `fingerprint` は選んだ内容と公開中の版の digest。今の値と違えば、作成時の内容はもう作れない。
+ */
+export type PublicationPreviewRecord = { readonly format: "publication-preview/2"; readonly siteId: string; readonly slug: string;
+  readonly previewId: string;
+  /** 選んだ変更。未公開の変更すべてのプレビューでは無い。 */
+  readonly selection?: EditingSitePublicationSelection;
+  readonly fingerprint: string; readonly publicationBaseUrl: string;
+  /** 書体 CSS の sha256。書体 CSS が無ければ無い。 */
+  readonly fontStylesheet?: string;
+  /** ページが読みうるサイトスクリプトの sha256。 */
+  readonly scripts: readonly string[];
   readonly createdAt: string; readonly expiresAt: number };
 
+function publicationPreviewSelection(value: unknown): boolean {
+  if (!isRecord(value) || !exactKeys(value, ["scope", "pages", "shared"]) || value.scope !== "selection"
+    || !Array.isArray(value.pages) || value.pages.length > 500 || !Array.isArray(value.shared)) return false;
+  return value.pages.every((page) => isRecord(page) && exactKeys(page, ["pageId", "locale"])
+      && typeof page.pageId === "string" && SAFE_ID.test(page.pageId) && typeof page.locale === "string" && SAFE_LOCALE.test(page.locale))
+    && new Set(value.shared).size === value.shared.length
+    && value.shared.every((id) => (EDITING_PUBLICATION_SHARED_IDS as readonly unknown[]).includes(id));
+}
+
 function publicationPreviewRecord(value: unknown, siteId: string, slug: string, previewId: string): PublicationPreviewRecord | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const record = value as Record<string, unknown>;
-  const keys = Object.keys(record).sort().join(",");
-  if (keys !== "createdAt,expectedVersion,expiresAt,format,manifestKey,previewId,publicationBaseUrl,siteId,slug"
-      && keys !== "createdAt,expectedVersion,expiresAt,format,manifestKey,previewId,siteId,slug"
-    || record.format !== "publication-preview/1" || record.siteId !== siteId || record.slug !== slug || record.previewId !== previewId
-    || typeof record.expectedVersion !== "string" || record.expectedVersion.length > 200
-    || typeof record.manifestKey !== "string" || !record.manifestKey.startsWith(`managed-sites/${siteId}/manifests/`)
+  if (!isRecord(value)) return null;
+  const record = value;
+  if (!exactKeys(record, ["format", "siteId", "slug", "previewId", "fingerprint", "publicationBaseUrl", "scripts", "createdAt", "expiresAt",
+    ...(Object.hasOwn(record, "selection") ? ["selection"] : []), ...(Object.hasOwn(record, "fontStylesheet") ? ["fontStylesheet"] : [])])
+    || record.format !== "publication-preview/2" || record.siteId !== siteId || record.slug !== slug || record.previewId !== previewId
+    || Object.hasOwn(record, "selection") && !publicationPreviewSelection(record.selection)
+    || typeof record.fingerprint !== "string" || !HASH.test(record.fingerprint)
+    || Object.hasOwn(record, "fontStylesheet") && (typeof record.fontStylesheet !== "string" || !HASH.test(record.fontStylesheet))
+    || !Array.isArray(record.scripts) || record.scripts.length > SITE_SCRIPT_LIMITS.files
+    || record.scripts.some((sha256) => typeof sha256 !== "string" || !HASH.test(sha256))
     || typeof record.createdAt !== "string" || !Number.isFinite(Date.parse(record.createdAt))
     || !Number.isSafeInteger(record.expiresAt) || Number(record.expiresAt) < 1) return null;
-  if (record.publicationBaseUrl !== undefined) try {
-    const base = new URL(String(record.publicationBaseUrl));
+  if (typeof record.publicationBaseUrl !== "string") return null;
+  try {
+    const base = new URL(record.publicationBaseUrl);
     if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) return null;
   } catch { return null; }
   return record as unknown as PublicationPreviewRecord;
 }
 
-/** A one-publication preview: token moves to a private cookie, and the prepared manifest stays immutable. */
+function publicationPreviewMessage(status: number, title: string, message: string): Response {
+  const escape = (value: string) => value.replace(/[&<>"']/gu, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!);
+  return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex, nofollow"><title>${escape(title)}</title><main><h1>${escape(title)}</h1><p>${escape(message)}</p></main></html>`,
+    { status, headers: privateHeaders() });
+}
+
+/** 含めた内容が変わったか公開されて、作成時の内容を作れないプレビュー。 */
+export function publicationPreviewStale(): Response {
+  return publicationPreviewMessage(409, "プレビューを表示できません",
+    "プレビューに含めた内容が変わったか、サイトが公開されたため、このリンクは使えません。公開の画面でプレビューを作り直してください。");
+}
+
+/** ページを生成できなかったプレビュー。`message` は利用者に見せてよい理由だけを渡す。 */
+export function publicationPreviewFailed(path: string, message: string): Response {
+  return publicationPreviewMessage(503, "プレビューを生成できませんでした", `${path} の生成に失敗しました。${message}`);
+}
+
+/** A one-publication preview: token moves to a private cookie, and each opened route is rendered from the recorded selection. */
 export async function managedPublicationPreviewRequest(input: {
   readonly request: Request; readonly db: LivePreviewDatabase; readonly bucket: { get(key: string): Promise<{ json<T>(): Promise<T> } | null> };
   readonly origin: unknown; readonly secret: unknown;
@@ -256,7 +300,12 @@ export async function managedPublicationPreviewRequest(input: {
     headers.set("Set-Cookie", `${cookieName}=${token}; Path=/publication/${slug}/${previewId}/; HttpOnly; Secure; SameSite=Strict; Max-Age=86400`);
     return new Response(null, { status: 302, headers });
   }
-  const response = await input.render(record, path, `/publication/${slug}/${previewId}`);
+  let response: Response;
+  try { response = await input.render(record, path, `/publication/${slug}/${previewId}`); }
+  catch (error) {
+    console.error("Publication preview failed", error instanceof Error ? error.name : "UnknownError");
+    return new Response("Publication preview unavailable", { status: 503, headers: privateHeaders("text/plain; charset=utf-8") });
+  }
   const headers = new Headers(response.headers);
   headers.set("Cache-Control", "private, no-store"); headers.set("Referrer-Policy", "no-referrer");
   headers.set("X-Robots-Tag", "noindex, nofollow"); headers.set("X-Content-Type-Options", "nosniff");
