@@ -101,6 +101,7 @@
     "studio:public:production:release": "node studio/release.mjs --target public-production",
     "studio:deploy": "npm run studio:release",
     "studio:release": "node studio/release.mjs",
+    "studio:domain:connect": "node studio/domain-connect.mjs",
     "test:built": "node --test --test-concurrency=4 test/*.test.mjs",
     "test": "npm run build && npm run test:built",
     "demo": "node examples/editor-demo.mjs",

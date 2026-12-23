@@ -1199,7 +1199,7 @@ async function main() {
     await runStudioAdminCommand(command, pageId, extra, values, { baseOrigin, profileToken, activeProfile });
     return;
   }
-  if (values.studio && !["discover", "read", "outline", "find", "get", "apply", "save", "release-plan", "release", "publish", "publish-preview", "history", "restore", "assets-resolve", "assets-list", "assets-upload", "assets-update", "pages-catalog", "page-change", "changes", "site-history", "rollback", "normalize", "lint", "styles", "site-identity-read", "site-identity-save", "site-seo-read", "site-seo-save", "site-redirects-read", "site-redirects-save", "site-public-read", "site-public-save", "site-forms-test", "page-embed-register", "pull", "check", "push", "import-html"].includes(command)
+  if (values.studio && !["discover", "read", "outline", "find", "get", "apply", "save", "release-plan", "release", "publish", "publish-preview", "history", "restore", "assets-resolve", "assets-list", "assets-upload", "assets-update", "pages-catalog", "page-change", "changes", "site-history", "rollback", "normalize", "lint", "styles", "site-identity-read", "site-identity-save", "site-seo-read", "site-seo-save", "site-redirects-read", "site-redirects-save", "site-public-read", "site-public-save", "site-domain-status", "site-forms-test", "page-embed-register", "pull", "check", "push", "import-html"].includes(command)
     && !Object.hasOwn(LIVE_PREVIEW_COMMANDS, command)
     && !command?.startsWith("cms-") && !command?.startsWith("localization-")) throw new CliError("invalid_arguments");
   if (!IDENTIFIER.test(values.site ?? "")) throw new CliError("invalid_site");
@@ -1409,6 +1409,19 @@ async function main() {
     if (result.status === "conflict") { emit({ error: "version_conflict", ...timings }, 409, 1, "site.publish"); return; }
     emit({ ...result, ...timings },
       result.status === "failed" ? 503 : 200, result.status === "failed" ? 1 : 0, "site.publish"); return;
+  }
+
+  // 保存済みの独自ドメインの接続状態（#967）。GUI の「独自ドメイン」に出る状態と同じ。
+  if (command === "site-domain-status") {
+    assertCommandOptions(values, []);
+    if (!values.studio || extra.length || pageId !== undefined) throw new CliError("invalid_arguments");
+    const { status, ok, payload } = await studioOperation("GET", "site.domain.status", undefined, 4096);
+    if (!ok) { emit(payload, status, 1, "site.domain.status"); return; }
+    const { domain, pathPrefix, state, forms } = payload;
+    if (domain !== null && typeof domain !== "string" || typeof pathPrefix !== "string"
+      || !["none", "connected", "not_connected", "unknown"].includes(state) || ![null, "ready", "not_configured", "blocked"].includes(forms)) throw new CliError("invalid_response", status);
+    emit({ domain, pathPrefix, state, forms }, status, 0, "site.domain.status");
+    return;
   }
 
   // フォームの通知先へ確認のメールを送る（#731）。保存済みの通知先を使い、GUI の「テスト送信」と同じ操作。
