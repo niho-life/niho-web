@@ -14,6 +14,7 @@ import { initializeSitePresentation, parsePageDocument } from "@niho/web/core";
 import { renderPageToHtml } from "@niho/web/server";
 import { parseCollectionSchemaResult } from "@niho/web/collection-model";
 import { pageCmsBindingsSchema } from "../dist/editing-page-operations.js";
+import { listFilterInsertionPresets } from "../dist/builder.js";
 import { circlesDefinition, postsDefinition, tagsDefinition } from "./collection-fixtures.mjs";
 import { cmsDetailArticle } from "../dist/cms-page-bindings.js";
 import { renderManagedPageBody } from "../dist/managed-page-body.js";
@@ -652,6 +653,152 @@ function schemaAccepts(schema, value) {
   }
   return true;
 }
+
+test("CMS list refine: readers filter and sort released items with the insertion presets (#969)", () => {
+  const posts = postsDefinition();
+  posts.fields.push({ key: "fee", label: "料金", type: "number", unit: "円", placement: "side" },
+    { key: "open", label: "体験できる", type: "boolean", placement: "side" });
+  const model = parseCmsSchema({ contractVersion: 2, siteId, schemaRevision: "schema-1", retiredFields: [], collections: [definition(posts), definition(tagsDefinition())] });
+  const item = (collectionId, itemId, values) => parseCmsItemRevision({ collectionId, itemId, locale, siteId, schemaRevision: model.schemaRevision, revision: "rev-" + itemId,
+    values: { "field-title": itemId, ...(collectionId === "posts" ? { "field-slug": itemId } : {}), ...values } }, model);
+  const items = [
+    item("posts", "yoga", { "field-title": "朝ヨガ", "field-days": ["mon"], "field-category": ["tag-health"], "field-fee": 500, "field-open": true, "field-eventAt": "2026-12-01T00:00:00Z" }),
+    item("posts", "night", { "field-title": "夜の会", "field-days": ["sat"], "field-category": ["tag-social"], "field-fee": 3000, "field-open": false, "field-eventAt": "2026-12-20T16:00:00Z" }),
+    item("posts", "talk", { "field-title": "相談室", "field-days": ["mon", "sat"] }),
+    item("tags", "tag-health", { "field-title": "健康" }),
+    item("tags", "tag-social", { "field-title": "交流" }),
+    item("tags", "tag-unused", { "field-title": "使わない分類" })
+  ];
+  let serial = 0;
+  const preset = (name) => listFilterInsertionPresets.find(({ id }) => id === "list-filter-" + name).create({ id: () => "p" + ++serial });
+  const parts = { days: preset("choice"), category: preset("single"), fee: preset("number"), date: preset("date"), open: preset("boolean"), sort: preset("sort"), result: preset("result") };
+  const template = (part) => part.children[1].children[0].id;
+  const [minFee, , maxFee] = parts.fee.children[1].children, [minDate, , maxDate] = parts.date.children[1].children;
+  const [status, empty, clear] = parts.result.children;
+  const page = parsePageDocument({ schemaVersion: 1, siteId, pageId: "find", locale, revision: 1, title: "探す", tokens: {}, body: [
+    { type: "element", tag: "input", id: "word", attrs: { type: "search", name: "word", "aria-label": "検索" }, children: [] },
+    ...Object.values(parts),
+    { type: "element", tag: "div", id: "cards", children: [{ type: "element", tag: "article", id: "card", style: { base: { display: "flex" } }, children: [
+      { type: "element", tag: "h2", id: "card-title", children: [{ type: "text", text: "Title" }] }] }] }
+  ] });
+  const list = { templateNodeId: "card", collectionId: "posts", limit: 100,
+    search: { inputNodeId: "word", statusNodeId: status.id, emptyNodeId: empty.id, fieldIds: ["field-title"] },
+    refine: { clearNodeId: clear.id, filters: [
+      { fieldId: "field-days", templateNodeId: template(parts.days) },
+      { fieldId: "field-category", templateNodeId: template(parts.category) },
+      { fieldId: "field-fee", minNodeId: minFee.id, maxNodeId: maxFee.id },
+      { fieldId: "field-eventAt", minNodeId: minDate.id, maxNodeId: maxDate.id, timeZone: "Asia/Tokyo" },
+      { fieldId: "field-open", inputNodeId: parts.open.children[0].id }
+    ], sort: { templateNodeId: template(parts.sort), options: [{ label: "標準の順" }, { label: "安い順", fieldId: "field-fee", direction: "asc" },
+      { label: "高い順", fieldId: "field-fee", direction: "desc" }] } },
+    fields: [{ nodeId: "card-title", target: "text", fieldId: "field-title" }] };
+  const bindings = { schemaVersion: 1, siteId, pageId: "find", locale, lists: [list] };
+  assert.equal(schemaAccepts(pageCmsBindingsSchema, bindings), true);
+  assert.deepEqual(cmsPageBindingProblems(page, parseCmsPageBindings(bindings, page), model), []);
+  const projected = resolveCmsPageBindings(page, bindings, { schema: model, items });
+  const html = renderManagedPageBody(projected, { blocks: {} });
+  const open = (query = "") => {
+    const dom = new JSDOM(`<!doctype html><html lang="ja"><body>${html}</body></html>`, { url: "https://example.com/find" + query });
+    const document = dom.window.document;
+    const titles = () => [...document.querySelectorAll("article:not([hidden]) h2")].map((node) => node.textContent);
+    const box = (label) => [...document.querySelectorAll("label")].find((node) => node.textContent.trim() === label).querySelector("input");
+    const change = (input, value) => {
+      if (value === undefined) input.click(); else { input.value = value; input.dispatchEvent(new dom.window.Event("change", { bubbles: true })); }
+    };
+    const field = (label) => document.querySelector(`input[aria-label="${label}"]`);
+    return { dom, document, titles, box, change, field, count: () => document.querySelector("[data-nw-cms-search-status]").textContent };
+  };
+
+  const still = open();
+  assert.deepEqual(still.titles(), ["朝ヨガ", "夜の会", "相談室"], "without the runtime every released item is readable");
+  assert.equal(still.box("月").disabled, true, "controls wait for the runtime");
+  assert.deepEqual([...still.document.querySelectorAll('[role="group"]')].map((node) => node.getAttribute("aria-label")), ["曜日", "カテゴリ", "並び順"]);
+  assert.deepEqual([...still.document.querySelectorAll('[role="group"][aria-label="カテゴリ"] label')].map((node) => node.textContent.trim()), ["すべて", "健康", "交流"],
+    "reference options are the titles of the used items, and a single choice starts with all");
+  still.dom.window.close();
+
+  const page1 = open(), { document, titles, box, change, field, count, dom } = page1;
+  const cleanup = initializeSitePresentation(document);
+  assert.equal(count(), "3件");
+  assert.equal(box("月").disabled, false);
+  assert.ok(box("すべて").name && box("すべて").name === box("健康").name, "radios share a name for arrow key navigation");
+  change(box("月"));
+  assert.deepEqual(titles(), ["朝ヨガ", "相談室"]);
+  change(box("土"));
+  assert.deepEqual(titles(), ["朝ヨガ", "夜の会", "相談室"], "choices of one field are OR");
+  change(box("交流"));
+  assert.deepEqual(titles(), ["夜の会"], "different fields are AND");
+  change(box("すべて"));
+  change(box("土"));
+  change(field("下限"), "1");
+  assert.deepEqual(titles(), ["朝ヨガ"], "an item without a number leaves a range");
+  change(field("下限"), "");
+  change(field("上限"), "500");
+  assert.deepEqual(titles(), ["朝ヨガ"]);
+  change(field("上限"), "");
+  change(field("開始日"), "2026-12-21");
+  assert.deepEqual(titles(), [], "no item is both on monday and from the 21st");
+  assert.equal(document.querySelector("[data-nw-cms-search-empty]").hidden, false);
+  change(box("月"));
+  assert.deepEqual(titles(), ["夜の会"], "dates are compared in the filter time zone");
+  change(field("開始日"), "");
+  change(box("条件名"));
+  assert.deepEqual(titles(), ["朝ヨガ"], "boolean keeps only true");
+  change(box("条件名"));
+  const word = document.querySelector('input[type="search"]');
+  word.value = "会";
+  word.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  assert.deepEqual(titles(), ["夜の会"], "keyword search combines with filters");
+  word.value = "";
+  word.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  change(box("高い順"));
+  assert.deepEqual(titles(), ["夜の会", "朝ヨガ", "相談室"], "missing values come last in either direction");
+  change(box("安い順"));
+  assert.deepEqual(titles(), ["朝ヨガ", "夜の会", "相談室"]);
+  change(box("高い順"));
+  change(box("月"));
+  assert.equal(count(), "2件");
+  const shared = new URL(dom.window.location.href);
+  assert.deepEqual(shared.searchParams.getAll("f_field-days"), ["mon"]);
+  assert.equal(shared.searchParams.get("sort"), "field-fee:desc");
+  const reopened = open(shared.search);
+  initializeSitePresentation(reopened.document);
+  assert.deepEqual(reopened.titles(), ["朝ヨガ", "相談室"], "a shared URL restores the same result");
+  assert.equal(reopened.box("月").checked, true);
+  assert.equal(reopened.box("高い順").checked, true);
+  reopened.dom.window.close();
+
+  const before = dom.window.location.search;
+  clearButton().click();
+  assert.equal(count(), "3件");
+  assert.equal(dom.window.location.search, "");
+  assert.deepEqual(titles(), ["朝ヨガ", "夜の会", "相談室"]);
+  assert.equal(box("すべて").checked, true);
+  assert.equal(box("標準の順").checked, true);
+  dom.window.history.replaceState(null, "", before);
+  dom.window.dispatchEvent(new dom.window.PopStateEvent("popstate"));
+  assert.deepEqual(titles(), ["朝ヨガ", "相談室"], "going back restores the previous conditions");
+  cleanup();
+  assert.deepEqual(titles(), ["朝ヨガ", "夜の会", "相談室"], "cleanup restores the SSR order");
+  assert.equal(box("月").disabled, true);
+  dom.window.close();
+  function clearButton() { return [...document.querySelectorAll("button")].find((node) => node.textContent === "条件をすべて外す"); }
+
+  const invalid = (edit, pattern) => {
+    const copy = structuredClone(bindings);
+    edit(copy.lists[0]);
+    assert.throws(() => resolveCmsPageBindings(page, copy, { schema: model, items }), pattern);
+  };
+  invalid((value) => { value.more = true; }, /cannot be combined/u);
+  invalid((value) => { value.refine.statusNodeId = status.id; }, /only without search/u);
+  invalid((value) => { delete value.search; value.fields = []; }, /only without search/u);
+  invalid((value) => { value.refine.filters[0].fieldId = "field-title"; }, /選択肢で絞り込めるのは/u);
+  invalid((value) => { value.refine.filters[2].minNodeId = minDate.id; }, /duplicate CMS identifier/u);
+  invalid((value) => { value.refine.filters[4].inputNodeId = "card-title"; }, /繰り返す要素の外/u);
+  invalid((value) => { value.refine.sort.templateNodeId = template(parts.days); }, /duplicate CMS identifier|ラジオ/u);
+  invalid((value) => { value.refine.sort.options[1].fieldId = "field-days"; }, /並べ替えに使えません/u);
+  invalid((value) => { value.refine.sort.options[0] = { label: "安い順", fieldId: "field-fee", direction: "asc" }; }, /first sort option/u);
+});
 
 test("The pages discovery schema declares reference repeats, list search, date formats and current-item bindings (#588, #589, #594)", () => {
   const bindings = { schemaVersion: 1, siteId: "site", pageId: "page", locale: "ja", lists: [

@@ -113,7 +113,7 @@ function attributes(value: unknown, tag: ElementTag, path: string, asset = false
       if (name === "srcSet") publicImageSrcSet(text, at);
       if (name === "media" && !/^\((?:min|max)-width: [1-9]\d{1,3}px\)$/.test(text)) fail(at, "unsupported media condition");
       if (name === "type" && tag === "source" && !["image/avif", "image/webp", "image/png", "image/jpeg"].includes(text)) fail(at, "unsupported image type");
-      if (name === "type" && tag === "input" && !["text", "email", "tel", "radio", "checkbox", "file", "submit", "search", "password"].includes(text)) fail(at, "unsupported input type");
+      if (name === "type" && tag === "input" && !["text", "email", "tel", "radio", "checkbox", "file", "submit", "search", "password", "number", "date"].includes(text)) fail(at, "unsupported input type");
       if (name === "type" && tag === "button" && !["button", "submit"].includes(text)) fail(at, "unsupported button type");
       if (name === "id") identifier(text, at);
       if (name === "name" && !/^[A-Za-z][A-Za-z0-9_.-]{0,79}$/.test(text)) fail(at, "invalid form identifier");
@@ -434,8 +434,8 @@ export function parseNode(raw: unknown, at: string, context: NodeContext, depth 
   const buttonAttrs = node.attrs && typeof node.attrs === "object" && !Array.isArray(node.attrs) ? node.attrs as Record<string, unknown> : undefined;
   const standaloneButton = tag === "button" && (buttonAttrs?.type === "button" || context.allowStandaloneButtons && buttonAttrs?.type !== "submit");
   const standaloneChoice = tag === "input" && ["checkbox", "radio"].includes(String(buttonAttrs?.type)) && !Object.hasOwn(buttonAttrs ?? {}, "name");
-  // 公開済み CMS 一覧のローカル検索は送信しないため、検索欄だけは form の外に置ける。accessible name は通常どおり必須。
-  const standaloneSearch = tag === "input" && buttonAttrs?.type === "search";
+  // 公開済み CMS 一覧の検索と範囲の絞り込みは送信しないため、検索・数値・日付の欄は form の外に置ける。accessible name は通常どおり必須。
+  const standaloneSearch = tag === "input" && ["search", "number", "date"].includes(String(buttonAttrs?.type));
   if (["label", "input", "textarea", "select", "button", "fieldset"].includes(tag) && !insideForm && tag !== "label" && !standaloneButton && !standaloneChoice && !standaloneSearch
     && !(tag === "button" && ancestorInteraction === "video-toggle")) fail(at, "form control requires a form parent");
   if (tag === "option" && parent !== "select") fail(at, "option requires select parent");

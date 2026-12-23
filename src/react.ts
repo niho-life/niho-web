@@ -400,7 +400,7 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
   if (carousels) styleText += classes ? `[data-nw-key="${scope}"] [data-nw-carousel-slide][hidden]{display:none!important}` : `[data-nw-owner="${scope}"][data-nw-carousel-slide][hidden]{display:none!important}`;
   // Author display styles must not make filtered items or the no-JS messages visible.
   if (hasCmsSearchControls(document.body)) {
-    const searchHidden = `:is([data-nw-cms-search-item],[data-nw-cms-search-status],[data-nw-cms-search-empty])[hidden]{display:none!important}`;
+    const searchHidden = `:is([data-nw-cms-search-item],[data-nw-cms-filter-item],[data-nw-cms-filter-clear],[data-nw-cms-search-status],[data-nw-cms-search-empty])[hidden]{display:none!important}`;
     styleText += classes ? `[data-nw-key="${scope}"] ${searchHidden}` : `[data-nw-owner="${scope}"]${searchHidden}`;
   }
   return createElement(Fragment, null,

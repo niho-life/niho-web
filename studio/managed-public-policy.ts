@@ -243,7 +243,7 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
       }
     }
     if (node.type !== "element") return node;
-    if (node.attrs?.["data-nw-overlay"] !== undefined || node.attrs?.["data-nw-cms-search-input"] !== undefined) presentation = true;
+    if (node.attrs?.["data-nw-overlay"] !== undefined || node.attrs?.["data-nw-cms-search-input"] !== undefined || node.attrs?.["data-nw-cms-filter"] !== undefined) presentation = true;
     if (node.embed) {
       const origin = frameOrigin(node.embed);
       const needsPresentation = ["lottie", "facebook", "instagram"].includes(node.embed.provider);

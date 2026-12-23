@@ -94,11 +94,21 @@ const cmsListOptional = {
 };
 const cmsListSearch = obj({ inputNodeId: id, statusNodeId: id, emptyNodeId: id,
   fieldIds: { type: "array", items: cmsIdentifier, minItems: 1, maxItems: 20, uniqueItems: true } });
+// 読み手の絞り込み（選択肢・はい/いいえ・範囲）と並べ替え。並べ替えの1つ目は一覧の最初の並びで、label だけを持つ。
+const cmsListRefine = obj({ filters: list(either(
+  obj({ fieldId: cmsIdentifier, templateNodeId: id }),
+  obj({ fieldId: cmsIdentifier, inputNodeId: id }),
+  obj({ fieldId: cmsIdentifier }, { minNodeId: id, maxNodeId: id, timeZone: { type: "string", minLength: 1, maxLength: 64 } })
+), 0, 8) }, {
+  sort: obj({ templateNodeId: id, options: list(obj({ label: { type: "string", minLength: 1, maxLength: 80 } },
+    { fieldId: cmsIdentifier, direction: valuesOf(["asc", "desc"]) }), 2, 12) }),
+  clearNodeId: id, statusNodeId: id, emptyNodeId: id });
 export const pageCmsBindingsSchema = nullable(obj({
   schemaVersion: { const: 1 }, siteId: id, pageId: id, locale: text,
   lists: list(either(
     obj({ ...cmsListRequired, limit: { type: "integer", minimum: 1, maximum: 25 } }, { ...cmsListOptional, more: { const: true } }),
-    obj({ ...cmsListRequired, limit: { type: "integer", minimum: 1, maximum: 100 }, search: cmsListSearch }, cmsListOptional)
+    obj({ ...cmsListRequired, limit: { type: "integer", minimum: 1, maximum: 100 }, search: cmsListSearch }, cmsListOptional),
+    obj({ ...cmsListRequired, limit: { type: "integer", minimum: 1, maximum: 100 }, refine: cmsListRefine }, { ...cmsListOptional, search: cmsListSearch })
   ), 0, 12)
 }, { detail: obj({ collectionId: cmsIdentifier, slugFieldId: cmsIdentifier, fields: cmsFieldBindings }, { basePath: text, references: cmsReferenceBindings,
   filter: either(obj({ fieldId: cmsIdentifier, includes: cmsIdentifier }), obj({ fieldId: cmsIdentifier, excludes: cmsIdentifier })),

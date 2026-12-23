@@ -184,6 +184,33 @@ export const formInsertionPresets: readonly InsertionPreset[] = [
   { id: "form-search", label: "検索", group: "フォームパーツ", glyph: "⌕", create: ({ id }) => partForm(id, formInput(id, "検索", "query", "search", "キーワード")) },
 ];
 
+/** CMS 一覧の「読み手の絞り込みと並べ替え」に結び付ける部品。送信しないので form の外に置く。 */
+const filterRow: NodeStyle = { base: { display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center" } };
+const filterLabelStyle: NodeStyle = { base: { display: "inline-flex", gap: 6, alignItems: "center" } };
+const filterChoice = (id: BuilderIdFactory, type: "checkbox" | "radio", caption: string): ElementNode => {
+  const inputId = id();
+  return styled(id, "label", [{ type: "element", id: inputId, tag: "input", attrs: { id: inputId, type }, children: [] }, { type: "text", text: caption }], filterLabelStyle, { htmlFor: inputId });
+};
+const filterGroup = (id: BuilderIdFactory, title: string, row: PageNode[]): ElementNode => styled(id, "div", [
+  styled(id, "p", [{ type: "text", text: title }], { base: { fontWeight: 700, margin: "0" } }), styled(id, "div", row, filterRow)
+], column(8));
+const filterRange = (id: BuilderIdFactory, type: "number" | "date", title: string, low: string, high: string): ElementNode => {
+  const bound = (name: string, label: string): ElementNode => styled(id, "input", [], { base: { ...formControlStyle.base, width: 160 } }, { type, name, "aria-label": label, ...(type === "number" ? { placeholder: label } : {}) });
+  return filterGroup(id, title, [bound("min", low), element(id, "span", "〜"), bound("max", high)]);
+};
+export const listFilterInsertionPresets: readonly InsertionPreset[] = [
+  { id: "list-filter-choice", label: "選択肢（複数）", description: "いくつでも選べる絞り込み", group: "一覧の絞り込み", category: "parts", glyph: "☑", create: ({ id }) => filterGroup(id, "条件名", [filterChoice(id, "checkbox", "選択肢")]) },
+  { id: "list-filter-single", label: "選択肢（1つ）", description: "1つだけ選ぶ絞り込み", group: "一覧の絞り込み", category: "parts", glyph: "◉", create: ({ id }) => filterGroup(id, "条件名", [filterChoice(id, "radio", "選択肢")]) },
+  { id: "list-filter-number", label: "数値の範囲", description: "下限と上限", group: "一覧の絞り込み", category: "parts", glyph: "⇔", create: ({ id }) => filterRange(id, "number", "数値の範囲", "下限", "上限") },
+  { id: "list-filter-date", label: "日付の範囲", description: "開始と終了の日", group: "一覧の絞り込み", category: "parts", glyph: "◫", create: ({ id }) => filterRange(id, "date", "日付の範囲", "開始日", "終了日") },
+  { id: "list-filter-boolean", label: "はい/いいえ", description: "当てはまる項目だけにする", group: "一覧の絞り込み", category: "parts", glyph: "✓", create: ({ id }) => filterChoice(id, "checkbox", "条件名") },
+  { id: "list-filter-sort", label: "並べ替え", description: "読み手が並び順を選ぶ", group: "一覧の絞り込み", category: "parts", glyph: "↕", create: ({ id }) => filterGroup(id, "並び順", [filterChoice(id, "radio", "並び順")]) },
+  { id: "list-filter-result", label: "件数と条件解除", description: "件数、0件の説明、条件を外すボタン", group: "一覧の絞り込み", category: "parts", glyph: "#", create: ({ id }) => styled(id, "div", [
+    element(id, "p", "件数"), element(id, "p", "条件に合う項目はありません。"),
+    styled(id, "button", [{ type: "text", text: "条件をすべて外す" }], { base: { width: "fit-content", padding: "8px 16px", borderWidth: 1, borderStyle: "solid", borderColor: uiColor.borderStrong, borderRadius: 999 } }, { type: "button" })
+  ], column(8)) }
+];
+
 /** 複数ページで再利用しやすい、小さな編集可能部品。 */
 export const partInsertionPresets: readonly InsertionPreset[] = [
   { id: "part-button", label: "ボタン", description: "リンク先と文字を編集できるボタン", group: "アクション", category: "parts", glyph: "→", create: ({ id }) => link(id, "詳しく見る", {
@@ -289,6 +316,7 @@ export const standardBuilderDefinition: BuilderDefinition = {
     { id: "video-with-button", label: "再生ボタン付き動画", description: "動画に重なる再生・一時停止ボタン", group: "インタラクション", glyph: "▶", create: ({ id }) => videoWithButtonPreset(id) },
     { id: "loop-box", label: "流れる帯", description: "文字や画像を途切れなく横に流す", group: "インタラクション", glyph: "∞", create: ({ id }) => loopBoxPreset(id) },
     ...formInsertionPresets,
+    ...listFilterInsertionPresets,
     ...partInsertionPresets,
     ...sectionInsertionPresets
   ],
