@@ -145,13 +145,17 @@ await Promise.all([
   writeFile(join(publicOutput, "index.html"), indexHtml),
   writeFile(join(publicOutput, indexName), indexHtml)
 ]);
-const [publicNihoEmbedsPath, publicPresentationPath, publicFormsPath] = await Promise.all([
-  publicScript("niho-embeds"), publicScript("presentation"), publicScript("forms")
+// 地図は、枠が画面に近づいたときに presentation が読む。Leaflet の CSS は文字列で入れ、ライセンス表示を残す。
+const leafletLicense = await readFile(join(studioDirectory, "..", "node_modules", "leaflet", "LICENSE"), "utf8");
+const [publicNihoEmbedsPath, publicPresentationPath, publicFormsPath, publicMapPath] = await Promise.all([
+  publicScript("niho-embeds"), publicScript("presentation"), publicScript("forms"),
+  publicScript("map", { loader: { ".css": "text" }, banner: { js: `/*! Includes Leaflet (https://leafletjs.com)\n${leafletLicense.trim()}\n*/` } })
 ]);
 const publicRenderDefines = {
   __PUBLIC_NIHO_EMBEDS_PATH__: JSON.stringify(publicNihoEmbedsPath),
   __PUBLIC_PRESENTATION_PATH__: JSON.stringify(publicPresentationPath),
   __PUBLIC_FORMS_PATH__: JSON.stringify(publicFormsPath),
+  __PUBLIC_MAP_PATH__: JSON.stringify(publicMapPath),
   // フォームの Turnstile の site key（公開値。#731）。無ければフォームを含むページを公開しない。
   __PUBLIC_FORMS_SITE_KEY__: JSON.stringify(process.env.STUDIO_TURNSTILE_SITE_KEY ?? "")
 };
@@ -175,10 +179,10 @@ const { outputFiles: [worker] } = await build({
 if (!worker.text.includes(rendererVersion)) throw new Error("The Studio worker bundle lost the renderer version");
 await writeFile(join(outputDirectory, "worker.js"), worker.text);
 
-async function publicScript(name) {
+async function publicScript(name, options = {}) {
   const result = await build({
     entryPoints: [join(studioDirectory, `public-${name}.ts`)],
-    bundle: true, format: "esm", platform: "browser", target: "es2022", minify: true, legalComments: "none", write: false
+    bundle: true, format: "esm", platform: "browser", target: "es2022", minify: true, legalComments: "none", write: false, ...options
   });
   const bytes = result.outputFiles[0].contents;
   const directories = [join(publicOutput, "_niho"), join(publicSitesOutput, "_niho")];

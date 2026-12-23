@@ -140,9 +140,9 @@ function nativeCarousels(nodes: readonly PageNode[]) {
   collect(nodes);
   return result.size ? result : undefined;
 }
-function hasCmsSearchControls(nodes: readonly PageNode[]): boolean {
+function hasCmsAttribute(nodes: readonly PageNode[], name: "data-nw-cms-search-status" | "data-nw-cms-map"): boolean {
   return nodes.some((node) => node.type === "element" &&
-    (typeof node.attrs?.["data-nw-cms-search-status"] === "string" || hasCmsSearchControls(node.children)));
+    (typeof node.attrs?.[name] === "string" || hasCmsAttribute(node.children, name)));
 }
 type PageNodeRenderer = (node: PageNode, videoInteraction?: VideoInteractionChild) => ReactNode;
 type MemoizedPageNodeProps = { node: PageNode; videoInteraction: VideoInteractionChild | undefined; context: readonly unknown[]; renderNode: PageNodeRenderer };
@@ -399,9 +399,15 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
   }
   if (carousels) styleText += classes ? `[data-nw-key="${scope}"] [data-nw-carousel-slide][hidden]{display:none!important}` : `[data-nw-owner="${scope}"][data-nw-carousel-slide][hidden]{display:none!important}`;
   // Author display styles must not make filtered items or the no-JS messages visible.
-  if (hasCmsSearchControls(document.body)) {
+  if (hasCmsAttribute(document.body, "data-nw-cms-search-status")) {
     const searchHidden = `:is([data-nw-cms-search-item],[data-nw-cms-filter-item],[data-nw-cms-filter-clear],[data-nw-cms-search-status],[data-nw-cms-search-empty])[hidden]{display:none!important}`;
     styleText += classes ? `[data-nw-key="${scope}"] ${searchHidden}` : `[data-nw-owner="${scope}"]${searchHidden}`;
+  }
+  if (hasCmsAttribute(document.body, "data-nw-cms-map")) {
+    const within = classes ? `[data-nw-key="${scope}"] ` : `[data-nw-owner="${scope}"]`;
+    // 位置の無い地図の枠と範囲のボタンは、作り手の display があっても出さない。JavaScript が使えなければ、枠は出さず一覧だけにする。
+    styleText += `${within}:is([data-nw-cms-map],[data-nw-cms-map-area])[hidden]{display:none!important}`
+      + `@media (scripting: none){${within}[data-nw-cms-map]{display:none!important}}`;
   }
   return createElement(Fragment, null,
     // React 18 HTML-escapes text children inside <style>, which changes CSS selectors.

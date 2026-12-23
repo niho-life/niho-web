@@ -30,7 +30,7 @@ test("Studio serves an index and entry assets whose paths change with their cont
   // 公開 runtime は版付きの名前と、前の版の名前に返す版の無い写しを持つ（#777）
   const runtimeDir = join(publicSitesDir, "_niho");
   const runtimePaths = {};
-  for (const name of ["niho-embeds", "presentation", "forms"]) {
+  for (const name of ["niho-embeds", "presentation", "forms", "map"]) {
     const versioned = readdirSync(runtimeDir).filter((file) => new RegExp(`^${name}-[0-9a-f]{12}\\.js$`, "u").test(file));
     assert.equal(versioned.length, 1, name);
     const bytes = readFileSync(join(runtimeDir, versioned[0]));
@@ -69,6 +69,7 @@ test("Studio serves an index and entry assets whose paths change with their cont
     __PUBLIC_NIHO_EMBEDS_PATH__: JSON.stringify(runtimePaths["niho-embeds"]),
     __PUBLIC_PRESENTATION_PATH__: JSON.stringify(runtimePaths.presentation),
     __PUBLIC_FORMS_PATH__: JSON.stringify(runtimePaths.forms),
+    __PUBLIC_MAP_PATH__: JSON.stringify(runtimePaths.map),
     __PUBLIC_FORMS_SITE_KEY__: JSON.stringify(process.env.STUDIO_TURNSTILE_SITE_KEY ?? "")
   });
   assert.ok(worker.includes(version), "the Worker uses the publication renderer's version");
@@ -103,6 +104,7 @@ test("the publication renderer version changes with public rendering and runtime
     __PUBLIC_NIHO_EMBEDS_PATH__: '"/_niho/niho-embeds-111111111111.js"',
     __PUBLIC_PRESENTATION_PATH__: '"/_niho/presentation-111111111111.js"',
     __PUBLIC_FORMS_PATH__: '"/_niho/forms-111111111111.js"',
+    __PUBLIC_MAP_PATH__: '"/_niho/map-111111111111.js"',
     __PUBLIC_FORMS_SITE_KEY__: '"test-site-key"'
   };
   const rewrite = (filter, from, to) => [{ name: "test-source-change", setup(bundler) {

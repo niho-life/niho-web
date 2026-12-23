@@ -353,6 +353,7 @@ async function managedPublicSettings(request: Request, db: ManagedD1, actor: Man
       if (currentPolicy && !Object.hasOwn(candidate, "seo")) candidate = { ...candidate,
         seo: { ...currentPolicy.seo, ...(Object.hasOwn(candidate, "ga4MeasurementId") ? { ga4MeasurementId: candidate.ga4MeasurementId as string | null } : {}) } };
       if (currentPolicy?.forms && !Object.hasOwn(candidate, "forms")) candidate = { ...candidate, forms: currentPolicy.forms };
+      if (currentPolicy?.map && !Object.hasOwn(candidate, "map")) candidate = { ...candidate, map: currentPolicy.map };
       settingsInput = candidate;
     } catch { return json({ error: "invalid_settings" }, 500); }
   }
@@ -1592,6 +1593,8 @@ export function privateLivePreviewHtml(html: string, fontStylesheet?: { readonly
       return source && allowedScript?.test(source) && /\btype\s*=\s*["']module["']/iu.test(attributes) ? tag : "";
     })
     .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe\s*>/giu, '<div role="status">公開内容のプレビューでは埋め込みを表示しません。</div>')
+    // 地図を描くプログラムは読み込まないので、空の枠にしない。
+    .replace(/(<(div|section)\b[^>]*\bdata-nw-cms-map="[^"]*"[^>]*>)(<\/\2>)/gu, '$1<span role="status">公開内容のプレビューでは地図を表示しません。</span>$3')
     .replace(/<form\b[^>]*>/giu, '<div aria-disabled="true">')
     .replace(/<\/form\s*>/giu, "</div>")
     .replace(/<(input|select|textarea|button)\b(?![^>]*\bdisabled\b)/giu, "<$1 disabled")

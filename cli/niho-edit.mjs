@@ -766,7 +766,7 @@ function createStudioSiteScript({ origin: baseOrigin, siteId, headers }) {
 
 /** The `site.public.read` wire shape with both versions, or null when the response is malformed. */
 function parsePublicSettings(payload) {
-  const { domain, origins, forms } = payload;
+  const { domain, origins, forms, map } = payload;
   if (!domain || (domain.hostname !== null && typeof domain.hostname !== "string") || typeof domain.noindex !== "boolean"
     || domain.pathPrefix !== undefined && typeof domain.pathPrefix !== "string"
     || !isEditingApiVersion(domain.version) || !origins || !isEditingApiVersion(origins.version)
@@ -777,12 +777,16 @@ function parsePublicSettings(payload) {
   // フォームの通知先（#731）は、対応する Studio だけが返す。版は origins と同じ。
   if (forms !== undefined && (!forms || !isEditingApiVersion(forms.version) || !Array.isArray(forms.notifyEmails)
     || !forms.notifyEmails.every((value) => typeof value === "string"))) return null;
+  // 地図の画像の配信元（#969）も、対応する Studio だけが返す。null は既定。
+  if (map !== undefined && (!map || !isEditingApiVersion(map.version)
+    || ![map.tileUrl, map.attribution, map.attributionUrl].every((value) => value === null || typeof value === "string"))) return null;
   return {
     domain: { hostname: domain.hostname, pathPrefix: domain.pathPrefix ?? "", noindex: domain.noindex, version: domain.version },
     origins: { frameOrigins: origins.frameOrigins, resourceOrigins: origins.resourceOrigins,
       ...(origins.scriptOrigins === undefined ? {} : { scriptOrigins: origins.scriptOrigins }),
       ...(origins.connectOrigins === undefined ? {} : { connectOrigins: origins.connectOrigins }), version: origins.version },
-    ...(forms ? { forms: { notifyEmails: forms.notifyEmails, version: forms.version } } : {})
+    ...(forms ? { forms: { notifyEmails: forms.notifyEmails, version: forms.version } } : {}),
+    ...(map ? { map: { tileUrl: map.tileUrl, attribution: map.attribution, attributionUrl: map.attributionUrl, version: map.version } } : {})
   };
 }
 

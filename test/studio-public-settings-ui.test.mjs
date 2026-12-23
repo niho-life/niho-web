@@ -204,3 +204,27 @@ test("スタイルを読めなくても、ドメイン・SEO・フォームな�
     assert.equal(app.container.querySelector('[aria-label="登録済みの JavaScript"]'), null);
   } finally { await app.cleanup(); }
 });
+
+test("地図の配信元は公開設定で替え、空欄は既定に戻す値として送る（#969）", async (t) => {
+  const app = await render(t, { domain: null, pathPrefix: "", noindex: true, version: "domain-v1" });
+  try {
+    const input = (placeholder) => document.querySelector(`input[placeholder="${placeholder}"]`);
+    const type = async (element, value) => act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(element, value);
+      element.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+    const submit = async () => {
+      await act(async () => document.querySelector('button[aria-label="地図の配信元を保存"]').closest("form").requestSubmit());
+      await flush();
+    };
+    await type(input("https://tiles.example.com/{z}/{x}/{y}.png"), " https://tiles.example.test/{z}/{x}/{y}.png ");
+    await type(input("地図データ © 配信元"), "架空の地図");
+    await submit();
+    assert.deepEqual(app.posts.policyPosts.at(-1).settings, { frameOrigins: [], resourceOrigins: [], scriptOrigins: [], connectOrigins: [],
+      map: { tileUrl: "https://tiles.example.test/{z}/{x}/{y}.png", attribution: "架空の地図", attributionUrl: null } });
+    await type(input("https://tiles.example.com/{z}/{x}/{y}.png"), "");
+    await type(input("地図データ © 配信元"), "");
+    await submit();
+    assert.deepEqual(app.posts.policyPosts.at(-1).settings.map, { tileUrl: null, attribution: null, attributionUrl: null });
+  } finally { await app.cleanup(); }
+});

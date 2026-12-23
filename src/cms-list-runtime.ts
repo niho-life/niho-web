@@ -1,3 +1,5 @@
+import { formatCmsMapArea, isInCmsMapArea, parseCmsMapArea, parseCmsMapPosition, type CmsMapArea } from "./cms-map.js";
+
 /**
  * 公開した CMS 一覧の検索・絞り込み・並べ替え。`cms-page-bindings` が足した data-nw-cms-* の印だけを読む。
  * 条件は URL の query に入れ、チェックや並べ替えは履歴を足すので「戻る」で前の条件に戻る。JavaScript が無ければ全件がそのまま読める。
@@ -5,7 +7,7 @@
 type Listen = (target: EventTarget, type: string, listener: EventListener) => void;
 type ItemValues = { readonly v: readonly unknown[]; readonly s: readonly unknown[] };
 type ListState = {
-  /** この一覧が使う URL の条件名（f_*・min_*・max_*・sort）。検索語の `q` は全一覧で1つ（#810）。 */
+  /** この一覧が使う URL の条件名（f_*・min_*・max_*・sort・bbox）。検索語の `q` は全一覧で1つ（#810）。 */
   readonly bases: readonly string[];
   /** 同じ条件名を使う一覧がほかにあれば `<条件名>.<一覧>`。 */
   readonly name: (base: string) => string;
@@ -45,6 +47,10 @@ export function initializeCmsLists(scope: ParentNode, ownerDocument: Document, l
     const input = all<HTMLInputElement>('input[type="search"][data-nw-cms-search-input]').find((node) => node.dataset.nwCmsSearchInput === key);
     const controls = all<HTMLInputElement>("input[data-nw-cms-filter]").filter((node) => node.dataset.nwCmsFilter === key);
     const clears = all("[data-nw-cms-filter-clear]").filter((node) => node.dataset.nwCmsFilterClear === key);
+    // 地図の枠と「この範囲で絞る」。枠には、絞り込みの結果と範囲を知らせる。
+    const frames = all("[data-nw-cms-map]").filter((node) => node.dataset.nwCmsMap === key);
+    const areaButtons = all("[data-nw-cms-map-area]").filter((node) => node.dataset.nwCmsMapArea === key);
+    let area: CmsMapArea | undefined;
     const items = all("[data-nw-cms-search-item],[data-nw-cms-filter-item]")
       .filter((node) => node.dataset.nwCmsSearchItem === key || node.dataset.nwCmsFilterItem === key);
     // 選択肢が1つも無い一覧（対象の項目が0件）は入力欄が無いが、件数と0件の説明は出す。
@@ -79,6 +85,10 @@ export function initializeCmsLists(scope: ParentNode, ownerDocument: Document, l
       }
     };
     const matches = (item: HTMLElement, index: number, tokens: readonly string[]) => {
+      if (area) {
+        const position = parseCmsMapPosition(item.dataset.nwCmsMapPosition);
+        if (!position || !isInCmsMapArea(position, area)) return false;
+      }
       if (tokens.length) {
         const haystack = lower(item.dataset.nwCmsSearchText ?? "");
         if (!tokens.every((token) => haystack.includes(token))) return false;
@@ -129,8 +139,13 @@ export function initializeCmsLists(scope: ParentNode, ownerDocument: Document, l
       status.textContent = ownerDocument.documentElement.lang.toLowerCase().startsWith("en") ? `${count} results` : `${count}件`;
       status.hidden = false;
       empty.hidden = count !== 0;
+      for (const frame of frames) {
+        if (area) frame.dataset.nwCmsMapView = formatCmsMapArea(area);
+        else delete frame.dataset.nwCmsMapView;
+        frame.dispatchEvent(new (view?.Event ?? Event)("nw-cms-list-change"));
+      }
     };
-    const bases = [...new Set(controls.map(param))];
+    const bases = [...new Set([...controls.map(param), ...(areaButtons.length ? ["bbox"] : [])])];
     const name = (base: string) => shared.has(base) ? `${base}.${key}` : base;
     const read = () => {
       const query = currentUrl()?.searchParams;
@@ -149,8 +164,10 @@ export function initializeCmsLists(scope: ParentNode, ownerDocument: Document, l
         else control.value = value(base).slice(0, 40);
       }
       checkDefault();
+      area = areaButtons.length ? parseCmsMapArea(value("bbox")) : undefined;
     };
     const append = (query: URLSearchParams) => {
+      if (area) query.set(name("bbox"), formatCmsMapArea(area));
       for (const control of controls) {
         const kind = control.dataset.nwCmsFilterKind, target = name(param(control));
         if (kind === "boolean") { if (control.checked) query.set(target, "1"); }
@@ -180,10 +197,17 @@ export function initializeCmsLists(scope: ParentNode, ownerDocument: Document, l
           else control.checked = false;
         }
         checkDefault();
+        area = undefined;
         render();
         write("push", input);
       });
     }
+    // 範囲のボタンは、地図を読み込むと出る。押されたら地図が表示範囲を知らせる。
+    if (areaButtons.length) for (const frame of frames) listen(frame, "nw-cms-area", (event) => {
+      area = parseCmsMapArea(String((event as CustomEvent).detail));
+      render();
+      write("push", input);
+    });
     lists.push({ bases, name, append, restore: () => { read(); render(); } });
     cleanups.push(() => {
       if (input && initial.input) { input.disabled = initial.input.disabled; input.value = initial.input.value; input.autocomplete = initial.input.autocomplete; }
@@ -201,6 +225,7 @@ export function initializeCmsLists(scope: ParentNode, ownerDocument: Document, l
       status.hidden = initial.statusHidden; status.textContent = initial.statusText;
       empty.hidden = initial.emptyHidden;
       items.forEach((item, index) => { item.hidden = initial.itemHidden[index] ?? false; });
+      for (const frame of frames) delete frame.dataset.nwCmsMapView;
     });
   }
   const used = new Set<string>();

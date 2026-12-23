@@ -1515,6 +1515,34 @@ testWithD1("Studio CLI shares public delivery settings, separate versions and ow
   assert.deepEqual(after.origins, { ...saved.origins, version: "concurrent" });
 });
 
+testWithD1("Studio CLI and GUI share the map tile source, keep it on other saves and reset it to the default", async (t) => {
+  const h = await fixture(t);
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "CLI Map", slug: "cli-map", locale: "ja" }), 201);
+  const api = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`;
+  const endpoint = `/api/edit/v2/sites/${site.siteId}/operations/site.public`;
+  const send = (method, path, input, options = { cli: true }) => h.send(MANAGEMENT_ORIGIN, method, path, input, options);
+  const initial = await body(await send("GET", endpoint + ".read"), 200);
+  assert.deepEqual(initial.map, { tileUrl: null, attribution: null, attributionUrl: null, version: initial.origins.version });
+  const map = { tileUrl: "https://tiles.example.test/{z}/{x}/{y}.png", attribution: "架空の地図", attributionUrl: null };
+  const saved = await body(await send("PUT", endpoint + ".save", { map: { ...map, version: initial.map.version } }), 200);
+  assert.deepEqual(saved.map, { ...map, version: saved.origins.version });
+  assert.notEqual(saved.map.version, initial.map.version);
+  assert.deepEqual(await body(await send("PUT", endpoint + ".save", { map: { ...map, version: initial.map.version } }), 409), { error: "conflict", part: "map" });
+  // 配信元の書式は保存時に拒否する。
+  assert.equal((await send("PUT", endpoint + ".save", { map: { ...map, tileUrl: "http://tiles.example.test/{z}/{x}/{y}.png", version: saved.map.version } })).status, 422);
+  // GUI が配信元を送らずに別の設定を保存しても、残る。
+  const gui = await body(await send("GET", api + "/public-settings", undefined, {}), 200);
+  const { map: kept, ...withoutMap } = gui.settings;
+  assert.deepEqual(kept, { tileUrl: map.tileUrl, attribution: map.attribution });
+  assert.equal((await send("POST", api + "/public-settings", { expectedVersion: gui.version,
+    settings: { ...withoutMap, resourceOrigins: ["https://media.example.test"] } }, {})).status, 200);
+  const after = await body(await send("GET", endpoint + ".read"), 200);
+  assert.deepEqual({ ...after.map, version: undefined }, { ...map, version: undefined });
+  const reset = await body(await send("PUT", endpoint + ".save", { map: { tileUrl: null, attribution: null, attributionUrl: null, version: after.map.version } }), 200);
+  assert.deepEqual({ ...reset.map, version: undefined }, { tileUrl: null, attribution: null, attributionUrl: null, version: undefined });
+  assert.equal((await body(await send("GET", api + "/public-settings", undefined, {}), 200)).settings.map, undefined);
+});
+
 testWithD1("Studio CLI embed registration uses the current page scope and edit grant", async (t) => {
   const h = await fixture(t);
   const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "CLI Embed", slug: "cli-embed", locale: "ja" }), 201);

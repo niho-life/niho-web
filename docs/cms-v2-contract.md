@@ -118,7 +118,7 @@ GUI、Access 人トークン、Access サービスの現在の権限を操作ご
 
 ## PageDocument と CMS の結び付け
 
-`lists[]` は任意の `search: { inputNodeId, statusNodeId, emptyNodeId, fieldIds }` を持てます。`inputNodeId` は繰り返しの外にある、アクセシブルな名前付きの `input[type=search]`、`statusNodeId` は件数、`emptyNodeId` は0件の説明を出す単純なテキスト要素です。検索要素の重複、繰り返しや別 binding の要素の共用は拒否します。`fieldIds` は同じ collection の text・longText・richText・select・tags・slug を1〜20件指定できます。`search` と `more` の併用は拒否します。通常 list の `limit` は1〜25、`search` か `refine` 付きは1〜100です。検索時は `limit` による打ち切りを行わず、絞り込み後の公開項目すべて（100件まで）を出力します。100件を超える公開は止めて項目を絞り込むよう案内し、0件でも runtime は件数と0件説明を初期化します。select は表示名だけを検索し、内部の選択肢 ID は検索語に含めません。
+`lists[]` は任意の `search: { inputNodeId, statusNodeId, emptyNodeId, fieldIds }` を持てます。`inputNodeId` は繰り返しの外にある、アクセシブルな名前付きの `input[type=search]`、`statusNodeId` は件数、`emptyNodeId` は0件の説明を出す単純なテキスト要素です。検索要素の重複、繰り返しや別 binding の要素の共用は拒否します。`fieldIds` は同じ collection の text・longText・richText・select・tags・slug を1〜20件指定できます。`search` と `more` の併用は拒否します。通常 list の `limit` は1〜25、`search`・`refine`・`map` 付きは1〜100です。検索時は `limit` による打ち切りを行わず、絞り込み後の公開項目すべて（100件まで）を出力します。100件を超える公開は止めて項目を絞り込むよう案内し、0件でも runtime は件数と0件説明を初期化します。select は表示名だけを検索し、内部の選択肢 ID は検索語に含めません。
 
 公開 HTML にはその不変 release の項目ごとの検索文字列だけを属性として escape して埋め、ドラフト・参照先・別 Site のデータを検索のために読み足しません。select は option の label、richText は host が許可したテキスト投影を使います。SSR は全件を残し、JavaScript 無効時は入力を disabled、件数と0件説明を hidden のままにします。公開 runtime は200文字以下の `?q=` を初期値とし、NFKC・大小文字の吸収・空白区切りの AND で各一覧の DOM scope のみを絞り込み、`hidden`・件数の `aria-live`・0件説明を更新します。query の文字列を HTML に差し込みません。`input[type=search]` は送信しない検索用に限り form 外へ置けますが、現行のdocument検証に合わせて `aria-label` または `title` を付けます。可視ラベルを `aria-labelledby` で参照する場合もfallback名を残します。
 
@@ -138,6 +138,16 @@ GUI、Access 人トークン、Access サービスの現在の権限を操作ご
 
 SSR は全件を最初の並びで出し、JavaScript が無効なら入力欄は disabled のまま、件数・0件の説明・解除ボタンは出しません。公開 runtime は URL の query（`f_<fieldId>`・`min_<fieldId>`・`max_<fieldId>`・`sort`・`q`）を初期値にし、条件を変えると query を書き換えます。チェック・ラジオ・範囲・解除は履歴を足すので「戻る」で前の条件に戻り、検索語の入力だけは今の履歴を書き換えます。query に無い値は無視します。同じページの2つ以上の一覧が同じ絞り込み・並び順の名前を使うときは、一覧ごとに `<名前>.<繰り返す要素の ID>`（例 `min_fee.shop-card`）で書き分け、一覧ごとの名前が無ければ名前だけの値を使います。検索語の `q` は、全一覧で1つのままです。
 
+### 一覧と詳細の地図
+
+`lists[]` は任意の `map: { frameNodeId, fieldId, areaButtonNodeId? }`、`detail` は任意の `map: { frameNodeId, fieldId }` を持てます。`fieldId` は `location` 型の項目です。`frameNodeId` は、繰り返す要素の外にある子の無い `div` か `section`（追加パネルの「地図の枠」）で、幅・高さ・角丸などは作り手が決めます。高さが無ければ 360px にします。`areaButtonNodeId` は `type=button` のボタン（部品「地図の範囲で絞る」）で、`refine.clearNodeId` のある一覧だけに指定できます。`map` は `more` と併用できず、対象は公開項目100件までです。
+
+公開の版の位置（丸めた値。`hidden` は null）がある項目だけに印を付けます。正確な位置は HTML・属性・JSON のどこにも出ません。位置が1件も無い地図の枠は出さず、そのページは地図のプログラムも画像の配信元も読み込みません。位置の無い項目も一覧には並びます。
+
+地図は公開 runtime が、枠が画面に近づいたときだけ読み込みます。印は一覧の絞り込み・検索・並べ替えと連動し、近い印は件数でまとめます（押すと拡大し、同じ位置なら項目を並べて出します）。印を押すと一覧のその項目のカードを出し、カードのリンクから詳細ページへ移れます。印とまとまりはキーボードでも押せます。指で触る画面では、1本指はページを送り、地図は2本指で動かします。「地図の範囲で絞る」ボタンは地図を読み込んでから出し、押すと地図に見えている範囲の項目だけにします。範囲は URL の `bbox=南,西,北,東`（同じ名前の一覧が複数あれば `bbox.<繰り返す要素の ID>`）に入り、共有・「戻る」で再現します。「すべて外す」で解除します。JavaScript が無効なら地図の枠は出さず、全件の一覧だけになります。公開内容のプレビューは地図のプログラムを読み込まず、地図を表示しません。
+
+地図の画像は、サイトの公開設定の `map`（[公開設定](studio-cli.md)）の配信元から読みます。指定が無ければ地理院タイル（淡色地図）で、出典を地図に出します。公開時は、地図があるページだけに、地図のプログラム、画像の配信元、`data:` の画像（地図の部品が読み込みの中止に使う）を CSP で許します。
+
 `CmsPageBindingsDocument` は `PageDocument` に含めず、ページごとの版付き sidecar として保存します。`schemaVersion: 1`、`siteId`、`pageId`、`locale` に加え、繰り返す list node と collection、通常は上限25件（`search` 付きは100件）、任意の field filter / sort、node・`fieldId`・target の対応を持てます。filter は `{ fieldId, equals }` か `{ fieldId, includes }` のどちらか一方です（両方・空は拒否）。`equals` は文字の field と単数の select の値の一致です。`includes` は参照（単数・複数）と複数選択の select で、値の配列が指定した項目 ID（select は option id）を含むと一致します。select の option id は保存時に確かめますが、参照の項目 ID の存在は確かめません。`includes` には `{ current: true }` も書けます。一覧の項目のうち、参照の field が、同じ文書の `detail` で表示中の項目の ID を含むものだけを出します（サークルの詳細に、そのサークルを参照する記事を並べるなど）。この形は、`detail` の結び付けが同じ文書にあり、field が参照で、参照先が `detail.collectionId` と同じときだけ保存できます。一覧の結び付けには任意の `excludeCurrent: true` も付けられ、一覧と詳細が同じコレクションのとき、表示中の項目を一覧から外します（関連記事）。件数の上限と並び順は、外した後の項目に掛かります。詳細の項目が決まらない一覧（詳細の無い文書）には使えず、保存・取り込みで拒否します。detail は collection の slug field を使い、ページ path に slug を足した URL で公開します。field は名前が変わらない `fieldId` で参照します。 一覧の `more: true` と `moreButtonNodeId` の表示は [鎌倉サイトの取込](kamakura-site-import.md) の `cms-list` と同じです。
 
 一覧の結び付けには任意の `noindexWhenEmpty: true` を付けられ、その一覧の項目が0件のとき、ページを noindex にします（検索に出さず、sitemap からも外れます）。host は `resolveCmsPageBindings` の source に任意の `itemDetailPath(item)`（項目のその言語の詳細ページの path）を渡せます。null の項目は、`detail-link` を持つ一覧と `references` に並べず、件数の上限・`more`・`noindexWhenEmpty` は除いた後の項目に掛かります。省略や undefined の項目は並べます。detail の `basePath` は項目の URL の親を変え（例 `/posts/category` → `/posts/category/<slug>`）、`filter`（`{ fieldId, includes }` か `{ fieldId, excludes }`）は、項目の複数選択・参照の欄が値を含む（含まない）項目だけページを出します。detail の `seo` は検索結果の題・説明・画像に使う欄（各1〜4、先頭から空でない値）を持ち、任意の `titleFormat` / `descriptionFormat`（`{value}` をちょうど1つ含む書式。題は120字、説明は300字まで）で値を差し込みます。書式は欄の指定があるときだけ保存できます。
@@ -154,7 +164,7 @@ SSR は全件を最初の並びで出し、JavaScript が無効なら入力欄�
     "fields": [{ "nodeId": "category-name", "target": "text", "fieldId": "title" }] } }
 ```
 
-GUI の「CMS の結び付け」では、詳細ページの「ページを出す項目の絞り込み」「検索結果の題・説明に使う欄と書式」と、一覧の「0件ならページを検索に出さない」「公開一覧を検索できるようにする」「読み手の絞り込みと並べ替え」で同じ項目を設定します。CLI は同じ JSON を `niho-edit apply <page> --locale <locale> --cms-bindings <file|->` で保存します。
+GUI の「CMS の結び付け」では、詳細ページの「ページを出す項目の絞り込み」「検索結果の題・説明に使う欄と書式」と、一覧の「0件ならページを検索に出さない」「公開一覧を検索できるようにする」「読み手の絞り込みと並べ替え」「項目を地図に並べる」、詳細の「この項目の地図を置く」で同じ項目を設定します。CLI は同じ JSON を `niho-edit apply <page> --locale <locale> --cms-bindings <file|->` で保存します。
 
 対応する `PageEditor` は CMS 項目テンプレートの挿入、field の結び付け、下書きデータのプレビューを行います。プレビューは actor・site・page・文書版・CMS schema revision・item revision に結び付いた5分間の一回限り token を使います。`pages.read` / `pages.inspect` は対応 host だけ `cmsBindings` を返し、`pages.apply` は `pages.cms-bindings` capability を公開する host だけ sidecar の更新を受け付けます。`niho-edit apply --cms-bindings <file|->` は JSON sidecar を追加・置換し、JSON `null` で解除します。空の `operations` と sidecar だけの更新も可能です。
 

@@ -184,8 +184,9 @@ function validEntry(deps, path, entry) {
   if (entryPath(deps, entry) !== path || typeof entry.hash !== "string" || !HEX_HASH.test(entry.hash)) return false;
   if (entry.pendingOperationId !== undefined && (typeof entry.pendingOperationId !== "string" || typeof entry.pendingHash !== "string")) return false;
   if (entry.kind === "public") {
-    // フォームの通知先（forms）は、対応する Studio から pull したときだけある（版は origins と同じ）。
-    const keys = isRecord(entry.versions) && Object.hasOwn(entry.versions, "forms") ? ["domain", "forms", "origins"] : ["domain", "origins"];
+    // フォームの通知先（forms）と地図の配信元（map）は、対応する Studio から pull したときだけある（版は origins と同じ）。
+    const keys = ["domain", "forms", "map", "origins"].filter((key) => key === "domain" || key === "origins"
+      || isRecord(entry.versions) && Object.hasOwn(entry.versions, key));
     return hasExactKeys(entry.versions, keys) && hasExactKeys(entry.parts, keys)
       && [...Object.values(entry.versions), ...Object.values(entry.parts)].every((value) => typeof value === "string" && value);
   }
@@ -257,12 +258,15 @@ const publicContent = (settings) => ({
   origins: { frameOrigins: settings.origins.frameOrigins, resourceOrigins: settings.origins.resourceOrigins,
     ...(settings.origins.scriptOrigins === undefined ? {} : { scriptOrigins: settings.origins.scriptOrigins }),
     ...(settings.origins.connectOrigins === undefined ? {} : { connectOrigins: settings.origins.connectOrigins }) },
-  ...(settings.forms ? { forms: { notifyEmails: settings.forms.notifyEmails } } : {})
+  ...(settings.forms ? { forms: { notifyEmails: settings.forms.notifyEmails } } : {}),
+  ...(settings.map ? { map: { tileUrl: settings.map.tileUrl, attribution: settings.map.attribution, attributionUrl: settings.map.attributionUrl } } : {})
 });
 function publicEntry(settings) {
   const content = publicContent(settings);
-  return { kind: "public", versions: { domain: settings.domain.version, origins: settings.origins.version, ...(settings.forms ? { forms: settings.forms.version } : {}) },
-    parts: { domain: hashOf(content.domain), origins: hashOf(content.origins), ...(content.forms ? { forms: hashOf(content.forms) } : {}) }, hash: hashOf(content) };
+  return { kind: "public", versions: { domain: settings.domain.version, origins: settings.origins.version,
+    ...(settings.forms ? { forms: settings.forms.version } : {}), ...(settings.map ? { map: settings.map.version } : {}) },
+    parts: { domain: hashOf(content.domain), origins: hashOf(content.origins), ...(content.forms ? { forms: hashOf(content.forms) } : {}),
+      ...(content.map ? { map: hashOf(content.map) } : {}) }, hash: hashOf(content) };
 }
 const sitePath = (value) => typeof value === "string" && value ? (value.startsWith("/") ? value : `/${value}`) : null;
 
@@ -435,8 +439,10 @@ function messageOf(error) { return String(error instanceof Error ? error.message
 function isPlainPublicValue(value) {
   const forms = value && typeof value === "object" && Object.hasOwn(value, "forms") ? value.forms : undefined;
   if (forms !== undefined && !(hasExactKeys(forms, ["notifyEmails"]) && Array.isArray(forms.notifyEmails) && forms.notifyEmails.every((item) => typeof item === "string"))) return false;
+  const map = value && typeof value === "object" && Object.hasOwn(value, "map") ? value.map : undefined;
+  if (map !== undefined && !(hasExactKeys(map, ["tileUrl", "attribution", "attributionUrl"]) && Object.values(map).every((item) => item === null || typeof item === "string"))) return false;
   const domainKeys = value?.domain && Object.hasOwn(value.domain, "pathPrefix") ? ["hostname", "pathPrefix", "noindex"] : ["hostname", "noindex"];
-  return hasExactKeys(value, forms === undefined ? ["domain", "origins"] : ["domain", "origins", "forms"]) && hasExactKeys(value.domain, domainKeys)
+  return hasExactKeys(value, ["domain", "origins", ...(forms === undefined ? [] : ["forms"]), ...(map === undefined ? [] : ["map"])]) && hasExactKeys(value.domain, domainKeys)
     && (value.domain.hostname === null || typeof value.domain.hostname === "string")
     && (value.domain.pathPrefix === undefined || typeof value.domain.pathPrefix === "string") && typeof value.domain.noindex === "boolean"
     && (hasExactKeys(value.origins, ["frameOrigins", "resourceOrigins"])
@@ -967,6 +973,8 @@ async function pushPublic(deps, root, state, item, out, settle) {
   if (hashOf(local.value.origins) !== entry.parts.origins) body.origins = { ...local.value.origins, version: entry.versions.origins };
   // フォームの通知先は、pull した Studio が返したときだけ送る（版は origins と同じ）。
   if (local.value.forms && entry.versions.forms && hashOf(local.value.forms) !== entry.parts.forms) body.forms = { ...local.value.forms, version: entry.versions.forms };
+  // 地図の配信元も同じ。
+  if (local.value.map && entry.versions.map && hashOf(local.value.map) !== entry.parts.map) body.map = { ...local.value.map, version: entry.versions.map };
   if (!Object.keys(body).length) { out.unchanged.push(path); return; }
   const { status, ok, payload } = await deps.studioOperation("PUT", "site.public.save", body, 16 * 1024);
   if (!ok) {
@@ -991,7 +999,7 @@ async function pushPublic(deps, root, state, item, out, settle) {
   const settings = isRecord(payload) ? deps.parsePublicSettings(payload) : null;
   if (!settings) throw fail(deps, "invalid_response", status);
   const seoEntry = files[SEO_PATH];
-  if ((body.origins || body.forms) && seoEntry && seoEntry.version === entry.versions.origins) seoEntry.version = settings.origins.version;
+  if ((body.origins || body.forms || body.map) && seoEntry && seoEntry.version === entry.versions.origins) seoEntry.version = settings.origins.version;
   await settle(item, publicEntry(settings), publicContent(settings));
 }
 

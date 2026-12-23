@@ -2,6 +2,8 @@ import { useEffect, useState, type ReactNode } from "react";
 import { cmsBindingAttributes, cmsDatePatterns, cmsPageBindingProblems, cmsPageFieldMatches, parseCmsPageBindings, type CmsPageBindingsDocument, type CmsDatePattern, type CmsPageFieldBinding, type CmsPageListBinding } from "./cms-page-bindings.js";
 import type { CmsCollection } from "./cms-v2-schema.js";
 import { cmsRefineNodeIds } from "./cms-list-refine.js";
+import { cmsMapNodeIds } from "./cms-map.js";
+import { cmsMapAreaButtons, cmsMapFrames, CmsMapFields } from "./editor-cms-map.js";
 import { cmsResultMessageNodes, ListRefineFields } from "./editor-cms-refine.js";
 import { walkNodes } from "./node-tree.js";
 import type { EditorCmsBindingsAdapter, EditorTarget } from "./editor-types.js";
@@ -106,8 +108,24 @@ function BindingForm({ adapter, target, document, version, saved, disabled, path
   const templates = elementOptions(entries.filter(({ node }) => node.type === "element" && ["div", "article", "section", "li"].includes(node.tag)));
   const repeated = new Set(working.lists.flatMap(({ templateNodeId }) => listTargets(templateNodeId)));
   function replaceList(index: number, updated: CmsPageListBinding) {
-    setWorking({ ...working, lists: working.lists.map((entry, offset) => index === offset ? updated : entry) });
+    let next = updated;
+    // 「すべて外す」を外したら、範囲で絞るボタンも使えない。範囲だけに使っていた絞り込みの要素も外す。
+    if (next.map?.areaButtonNodeId !== undefined && !next.refine?.clearNodeId) {
+      const { areaButtonNodeId: _button, ...map } = next.map;
+      next = { ...next, map };
+    }
+    if (next.refine && !next.refine.filters.length && !next.refine.sort && next.map?.areaButtonNodeId === undefined) {
+      const { refine: _refine, ...without } = next;
+      next = { ...without, limit: without.search || without.map ? without.limit : Math.min(without.limit, 25) };
+    }
+    setWorking({ ...working, lists: working.lists.map((entry, offset) => index === offset ? next : entry) });
   }
+  /** 一覧・詳細の検索、絞り込み、地図が使っている要素。`except` の一覧の地図は除く（選び直せるように）。 */
+  const listControls = (except?: number) => new Set([...working.lists.flatMap((list, offset) => [
+    ...(list.search ? [list.search.inputNodeId, list.search.statusNodeId, list.search.emptyNodeId] : []),
+    ...(list.refine ? cmsRefineNodeIds(list.refine) : []),
+    ...(list.map && offset !== except ? cmsMapNodeIds(list.map) : [])]),
+    ...(working.detail?.map && except !== undefined ? [working.detail.map.frameNodeId] : [])]);
   function checkedBindings() {
     const bindings = parseCmsPageBindings(working, target), problems = cmsPageBindingProblems(document, bindings, schema);
     if (problems[0]) throw new Error(problems[0].message);
@@ -153,6 +171,17 @@ function BindingForm({ adapter, target, document, version, saved, disabled, path
       const searchInputs = elementOptions(separateFromTemplate.filter(({ node }) => node.type === "element" && node.tag === "input" && node.attrs?.type === "search"));
       const searchMessages = elementOptions(cmsResultMessageNodes(separateFromTemplate, entries));
       const searchReady = searchFields.length > 0 && searchInputs.length > 0 && searchMessages.length > 1;
+      const mapNodes = separateFromTemplate.filter((entry) => !repeated.has(entry) && !listControls(index).has((entry.node as { id: string }).id));
+      const resultIds = [list.refine?.statusNodeId ?? searchMessages[0]?.id, list.refine?.emptyNodeId ?? searchMessages[1]?.id];
+      /** 範囲で絞るボタンを選んだ一覧に、件数・0件の説明・「すべて外す」を用意する。 */
+      const areaRefine = (areaButtonNodeId: string): CmsPageListBinding["refine"] | undefined => {
+        if (list.refine?.clearNodeId) return list.refine;
+        const clear = cmsMapAreaButtons(mapNodes).map(({ node }) => (node as { id: string }).id).find((id) => id !== areaButtonNodeId);
+        if (!clear) return undefined;
+        const [statusNodeId, emptyNodeId] = resultIds;
+        const messages = list.search ? {} : statusNodeId && emptyNodeId ? { statusNodeId, emptyNodeId } : undefined;
+        return messages && { filters: [], ...messages, ...list.refine, clearNodeId: clear };
+      };
       return <div key={scope.id}>
         <label className="e-field"><span>コレクション</span><select value={list.collectionId} onChange={(event) => replaceList(index, { templateNodeId: list.templateNodeId, collectionId: event.target.value, limit: list.limit, fields: [] })}>
           {!collection && <option value={list.collectionId}>{list.collectionId}</option>}{collections.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
@@ -161,8 +190,8 @@ function BindingForm({ adapter, target, document, version, saved, disabled, path
           {!templates.some(({ id }) => id === list.templateNodeId) && <option value={list.templateNodeId}>{list.templateNodeId}（要素なし）</option>}
           {templates.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
         </select></label>
-        <label className="e-field"><span>表示件数</span><input type="number" min={1} max={list.search || list.refine ? 100 : 25} disabled={!!list.search || !!list.refine} value={list.search || list.refine ? 100 : list.limit || ""} onChange={(event) => replaceList(index, { ...list, limit: Number(event.target.value) })} /></label>
-        <label className="e-field"><input type="checkbox" checked={list.more === true} disabled={!!list.refine} onChange={(event) => {
+        <label className="e-field"><span>表示件数</span><input type="number" min={1} max={list.search || list.refine || list.map ? 100 : 25} disabled={!!list.search || !!list.refine || !!list.map} value={list.search || list.refine || list.map ? 100 : list.limit || ""} onChange={(event) => replaceList(index, { ...list, limit: Number(event.target.value) })} /></label>
+        <label className="e-field"><input type="checkbox" checked={list.more === true} disabled={!!list.refine || !!list.map} onChange={(event) => {
           const { more: _more, ...without } = list;
           if (!event.target.checked) replaceList(index, { ...without, limit: Math.min(without.limit, 25) });
           else {
@@ -175,7 +204,7 @@ function BindingForm({ adapter, target, document, version, saved, disabled, path
           // 件数と0件の説明は、検索と読み手の条件で1組を使う。
           if (!event.target.checked) {
             replaceList(index, without.refine ? { ...without, refine: { ...without.refine, statusNodeId: search!.statusNodeId, emptyNodeId: search!.emptyNodeId } }
-              : { ...without, limit: Math.min(without.limit, 25) });
+              : { ...without, limit: without.map ? without.limit : Math.min(without.limit, 25) });
             return;
           }
           const { statusNodeId, emptyNodeId, ...rest } = without.refine ?? { filters: [] };
@@ -200,9 +229,19 @@ function BindingForm({ adapter, target, document, version, saved, disabled, path
               fieldIds: event.target.checked ? [...list.search!.fieldIds, fieldId] : list.search!.fieldIds.filter((id) => id !== fieldId) } })} /> <span>{label}</span></label>)}
         </fieldset>}
         {collection && <ListRefineFields list={list} collection={collection} entries={entries} nodes={separateFromTemplate.filter((entry) => !repeated.has(entry))}
-          used={new Set(working.lists.flatMap((other, offset) => [...(other.search ? [other.search.inputNodeId, other.search.statusNodeId, other.search.emptyNodeId] : []),
-            ...(offset !== index && other.refine ? cmsRefineNodeIds(other.refine) : [])]))}
+          used={new Set([...working.lists.flatMap((other, offset) => [...(other.search ? [other.search.inputNodeId, other.search.statusNodeId, other.search.emptyNodeId] : []),
+            ...(offset !== index && other.refine ? cmsRefineNodeIds(other.refine) : [])]),
+            ...working.lists.flatMap((other) => other.map ? cmsMapNodeIds(other.map) : []), ...(working.detail?.map ? [working.detail.map.frameNodeId] : [])])}
           change={(updated) => replaceList(index, updated)} />}
+        {collection && <CmsMapFields map={list.map} collection={collection} label="項目を地図に並べる" disabled={list.more === true}
+          areaButtonAllowed={!!list.refine?.clearNodeId || cmsMapAreaButtons(mapNodes).length > 1 && (!!list.search || resultIds.every(Boolean))}
+          frames={cmsMapFrames(mapNodes)} buttons={cmsMapAreaButtons(mapNodes)}
+          change={(map) => {
+            const { map: _map, ...without } = list;
+            if (!map) { replaceList(index, { ...without, limit: without.search || without.refine ? without.limit : Math.min(without.limit, 25) }); return; }
+            const refine = map.areaButtonNodeId ? areaRefine(map.areaButtonNodeId) : without.refine;
+            replaceList(index, { ...without, ...(refine ? { refine } : {}), map });
+          }} />}
         <label className="e-field"><input type="checkbox" checked={list.noindexWhenEmpty === true} onChange={(event) => {
           const { noindexWhenEmpty: _noindex, ...without } = list;
           replaceList(index, event.target.checked ? { ...without, noindexWhenEmpty: true } : without);
@@ -242,6 +281,12 @@ function BindingForm({ adapter, target, document, version, saved, disabled, path
       }}>{!detailCollection && <option value={working.detail.collectionId}>{working.detail.collectionId}</option>}{capableDetailCollections.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}</select></label>
       {detailCollection && <DetailFilter collection={detailCollection} detail={working.detail} change={(detail) => setWorking({ ...working, detail })} />}
       {detailCollection && <DetailSeo collection={detailCollection} detail={working.detail} change={(detail) => setWorking({ ...working, detail })} />}
+      {detailCollection && <CmsMapFields map={working.detail.map} collection={detailCollection} label="この項目の地図を置く"
+        frames={cmsMapFrames(entries.filter((entry) => !repeated.has(entry) && !listControls().has((entry.node as { id: string }).id)))}
+        change={(map) => {
+          const { map: _map, ...without } = working.detail!;
+          setWorking({ ...working, detail: map ? { ...without, map: { frameNodeId: map.frameNodeId, fieldId: map.fieldId } } : without });
+        }} />}
       {detailCollection && <FieldMappings collection={detailCollection} nodes={elementOptions(entries.filter((entry) => !repeated.has(entry)))} selectedNode={undefined}
         value={working.detail.fields} change={(fields) => setWorking({ ...working, detail: { ...working.detail!, fields } })} />}
       <button type="button" onClick={() => { const { detail: _detail, ...without } = working; setWorking(without); }}>詳細ページの結び付けを解除</button>

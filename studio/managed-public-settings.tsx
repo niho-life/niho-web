@@ -33,6 +33,8 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
   // フォームの通知先（#731）。保存済みの origin は、通知先だけの保存で送り直すために持つ。
   // JavaScript の読込先・通信先（scriptOrigins・connectOrigins）は GUI では編集せず（niho-edit の site/public.json で編集する）、保存のたびに保存済みの値を送り返す。
   const [notifyEmails, setNotifyEmails] = useState("");
+  // 地図の画像の配信元（#969）。3つとも空なら地理院タイル（既定）。
+  const [mapSettings, setMapSettings] = useState({ tileUrl: "", attribution: "", attributionUrl: "" });
   const [savedOrigins, setSavedOrigins] = useState<{ frameOrigins: string[]; resourceOrigins: string[]; scriptOrigins: string[]; connectOrigins: string[] }>(
     { frameOrigins: [], resourceOrigins: [], scriptOrigins: [], connectOrigins: [] });
   const [siteName, setSiteName] = useState("");
@@ -90,6 +92,9 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       scriptOrigins: loadedScripts.map((entry) => text(entry, 253)), connectOrigins: loadedConnects.map((entry) => text(entry, 253)) });
     const forms = settings.forms === undefined ? null : record(settings.forms);
     setNotifyEmails(forms && Array.isArray(forms.notifyEmails) ? forms.notifyEmails.map((entry) => text(entry, 254)).join("\n") : "");
+    const map = settings.map === undefined ? {} : record(settings.map);
+    setMapSettings({ tileUrl: map.tileUrl ? text(map.tileUrl, 500) : "", attribution: map.attribution ? text(map.attribution, 200) : "",
+      attributionUrl: map.attributionUrl ? text(map.attributionUrl, 500) : "" });
     setVersion(text(source.version, 200));
   }
   function applySeo(value: unknown) {
@@ -217,6 +222,26 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       else if (error instanceof ApiError && error.status === 409) void reloadAfterConflict("policy");
       else if (error instanceof ApiError && error.status === 422) setMessage("メールアドレスを1行に1件（5件まで）で確認してください。");
       else setMessage("フォームの通知先を保存できませんでした。");
+    } finally { setBusy(false); }
+  }
+
+  async function saveMap(event: FormEvent) {
+    event.preventDefault();
+    if (!version || busy) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      const value = (entry: string) => entry.trim() || null;
+      const result = await api(path, { method: "POST", body: { expectedVersion: version, settings: { ...savedOrigins,
+        map: { tileUrl: value(mapSettings.tileUrl), attribution: value(mapSettings.attribution), attributionUrl: value(mapSettings.attributionUrl) } } } });
+      apply(result);
+      setSeoVersion(text(record(result).version, 200));
+      setMessage("地図の配信元を保存しました。サイトを公開すると反映されます。");
+    } catch (error) {
+      if (error instanceof SessionExpiredError) expire();
+      else if (error instanceof ApiError && error.status === 409) void reloadAfterConflict("policy");
+      else if (error instanceof ApiError && error.status === 422) setMessage("画像の URL は {z}・{x}・{y} を1つずつ含む https:// の URL にし、出典の表示も入れてください。");
+      else setMessage("地図の配信元を保存できませんでした。");
     } finally { setBusy(false); }
   }
 
@@ -355,6 +380,21 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
         <textarea disabled={busy} rows={3} maxLength={1300} spellCheck={false} value={notifyEmails} onChange={(event) => setNotifyEmails(event.target.value)} placeholder="info@example.com" />
       </label>
       <div><button type="submit" disabled={busy} aria-label="フォームの通知先を保存">保存</button> <button type="button" disabled={busy} onClick={() => void sendFormsTest()}>テスト送信</button></div>
+    </form>}
+    {version && <form className="studio-public-settings-form" onSubmit={(event) => void saveMap(event)}>
+      <label><span className="studio-label-row">地図の画像の URL<Help label="地図の画像の URL">CMS の地図で表示する地図画像の配信元です。空なら地理院タイル（淡色地図）を使います。替えるときは、{"{z}・{x}・{y}"} を含む HTTPS の URL と、出典の表示を入れます。配信元の料金と利用条件は、配信元のページで確かめてください。</Help></span>
+        <input disabled={busy} maxLength={500} type="text" autoComplete="off" spellCheck={false} value={mapSettings.tileUrl}
+          onChange={(event) => setMapSettings({ ...mapSettings, tileUrl: event.target.value })} placeholder="https://tiles.example.com/{z}/{x}/{y}.png" />
+      </label>
+      <label>出典の表示
+        <input disabled={busy} maxLength={200} type="text" value={mapSettings.attribution}
+          onChange={(event) => setMapSettings({ ...mapSettings, attribution: event.target.value })} placeholder="地図データ © 配信元" />
+      </label>
+      <label>出典のリンク先（任意）
+        <input disabled={busy} maxLength={500} type="url" autoComplete="off" spellCheck={false} value={mapSettings.attributionUrl}
+          onChange={(event) => setMapSettings({ ...mapSettings, attributionUrl: event.target.value })} placeholder="https://tiles.example.com/terms" />
+      </label>
+      <div><button type="submit" disabled={busy} aria-label="地図の配信元を保存">保存</button></div>
     </form>}
     {/* JavaScript は niho-edit で登録・編集する。GUI では、登録があるときだけ一覧と許可している外部 origin を読み取りで出す。 */}
     {version && siteScripts.length > 0 && <section className="studio-public-settings-form" aria-label="登録済みの JavaScript">

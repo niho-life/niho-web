@@ -103,19 +103,24 @@ const cmsListRefine = obj({ filters: list(either(
   sort: obj({ templateNodeId: id, options: list(obj({ label: { type: "string", minLength: 1, maxLength: 80 } },
     { fieldId: cmsIdentifier, direction: valuesOf(["asc", "desc"]) }), 2, 12) }),
   clearNodeId: id, statusNodeId: id, emptyNodeId: id });
+// 一覧・詳細の地図。枠は中身の無い div か section、fieldId は位置の項目。範囲で絞るボタンは refine.clearNodeId のある一覧だけ。
+const cmsMapRequired = { frameNodeId: id, fieldId: cmsIdentifier };
+const cmsListMap = obj(cmsMapRequired, { areaButtonNodeId: id });
 export const pageCmsBindingsSchema = nullable(obj({
   schemaVersion: { const: 1 }, siteId: id, pageId: id, locale: text,
   lists: list(either(
     obj({ ...cmsListRequired, limit: { type: "integer", minimum: 1, maximum: 25 } }, { ...cmsListOptional, more: { const: true } }),
-    obj({ ...cmsListRequired, limit: { type: "integer", minimum: 1, maximum: 100 }, search: cmsListSearch }, cmsListOptional),
-    obj({ ...cmsListRequired, limit: { type: "integer", minimum: 1, maximum: 100 }, refine: cmsListRefine }, { ...cmsListOptional, search: cmsListSearch })
+    obj({ ...cmsListRequired, limit: { type: "integer", minimum: 1, maximum: 100 }, search: cmsListSearch }, { ...cmsListOptional, map: cmsListMap }),
+    obj({ ...cmsListRequired, limit: { type: "integer", minimum: 1, maximum: 100 }, refine: cmsListRefine }, { ...cmsListOptional, search: cmsListSearch, map: cmsListMap }),
+    obj({ ...cmsListRequired, limit: { type: "integer", minimum: 1, maximum: 100 }, map: cmsListMap }, cmsListOptional)
   ), 0, 12)
 }, { detail: obj({ collectionId: cmsIdentifier, slugFieldId: cmsIdentifier, fields: cmsFieldBindings }, { basePath: text, references: cmsReferenceBindings,
   filter: either(obj({ fieldId: cmsIdentifier, includes: cmsIdentifier }), obj({ fieldId: cmsIdentifier, excludes: cmsIdentifier })),
   seo: obj({}, { title: list(cmsIdentifier, 1, 4), titleSuffix: { type: "string", minLength: 1, maxLength: 60 }, titleFormat: { type: "string", minLength: 7, maxLength: 120, pattern: "\\{value\\}" },
     description: list(cmsIdentifier, 1, 4), descriptionFormat: { type: "string", minLength: 7, maxLength: 300, pattern: "\\{value\\}" }, image: list(cmsIdentifier, 1, 4),
     datePublished: list(cmsIdentifier, 1, 4), dateModified: list(cmsIdentifier, 1, 4),
-    author: obj({ fieldId: cmsIdentifier }, { organization: obj({ fieldId: cmsIdentifier, includes: cmsIdentifier }) }) }) }) }));
+    author: obj({ fieldId: cmsIdentifier }, { organization: obj({ fieldId: cmsIdentifier, includes: cmsIdentifier }) }) }),
+  map: obj(cmsMapRequired) }) }));
 const breakpoint = either(constant("base"), widthSchema);
 const asset = obj({ provider: id, id: { type: "string", maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._~-]*$" } });
 const styleValue = either(text, number, obj({ token: id }));
