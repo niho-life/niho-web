@@ -113,7 +113,9 @@ function attributes(value: unknown, tag: ElementTag, path: string, asset = false
       if (name === "srcSet") publicImageSrcSet(text, at);
       if (name === "media" && !/^\((?:min|max)-width: [1-9]\d{1,3}px\)$/.test(text)) fail(at, "unsupported media condition");
       if (name === "type" && tag === "source" && !["image/avif", "image/webp", "image/png", "image/jpeg"].includes(text)) fail(at, "unsupported image type");
-      if (name === "type" && tag === "input" && !["text", "email", "tel", "radio", "checkbox", "file", "submit", "search", "password", "number", "date"].includes(text)) fail(at, "unsupported input type");
+      // number・date は、一覧の範囲の絞り込みに使う、フォームの外の入力欄だけ（フォームの送信は受け付けない）。
+      if (name === "type" && tag === "input" && !["text", "email", "tel", "radio", "checkbox", "file", "submit", "search", "password"].includes(text)
+        && !(!insideForm && ["number", "date"].includes(text))) fail(at, "unsupported input type");
       if (name === "type" && tag === "button" && !["button", "submit"].includes(text)) fail(at, "unsupported button type");
       if (name === "id") identifier(text, at);
       if (name === "name" && !/^[A-Za-z][A-Za-z0-9_.-]{0,79}$/.test(text)) fail(at, "invalid form identifier");

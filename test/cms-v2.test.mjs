@@ -1783,3 +1783,52 @@ test("CMS list refine: a condition element cannot hold another condition's eleme
   // 件数の文章を絞り込みの結果で書き換えても、ほかの条件の要素が消えない組み合わせだけを保存する。
   assert.notDeepEqual(cmsPageBindingProblems(page, parseCmsPageBindings(bindings("group"), page), schema), []);
 });
+
+test("CMS list refine: two lists keep their own URL conditions, and an empty list still shows its count (#969)", async () => {
+  const element = (id, tag, children = [], attrs) => ({ type: "element", id, tag, ...(attrs ? { attrs } : {}), children });
+  const text = (value) => [{ type: "text", text: value }];
+  const section = (name) => [
+    element(name + "-choice", "div", [element(name + "-option", "label", [element(name + "-option-input", "input", [], { id: name + "-option-input", type: "checkbox" }), ...text("種類")], { htmlFor: name + "-option-input" })]),
+    element(name + "-min", "input", [], { type: "number", name: "min", "aria-label": "下限" }),
+    element(name + "-status", "p", text("件数")), element(name + "-empty", "p", text("ありません。")),
+    element(name + "-card", "article", [element(name + "-title", "h2", text("題"))])
+  ];
+  const page = parsePageDocument({ schemaVersion: 1, siteId: "demo", pageId: "find", locale: "ja", revision: 1, title: "探す", tokens: {}, body: [...section("a"), ...section("b")] });
+  const schema = parseCmsSchema({ contractVersion: 2, siteId: "demo", schemaRevision: "s1", retiredFields: [], collections: [{ id: "shops", label: "店舗", addLabel: "追加",
+    icon: "document", ordering: "manual", pathPrefix: null, titleField: "title", slugField: null, imageField: null, subtitleField: null,
+    capabilities: { create: true, duplicate: true, remove: true, unpublish: true, schedule: true }, fields: [
+      { fieldId: "title", key: "title", label: "名前", type: "text", required: true, placement: "main" },
+      { fieldId: "kind", key: "kind", label: "種類", type: "select", multiple: true, options: [{ id: "cafe", label: "カフェ" }], placement: "side" },
+      { fieldId: "fee", key: "fee", label: "料金", type: "number", placement: "side" }] }] });
+  const list = (name) => ({ templateNodeId: name + "-card", collectionId: "shops", limit: 100,
+    refine: { statusNodeId: name + "-status", emptyNodeId: name + "-empty", filters: [{ fieldId: "kind", templateNodeId: name + "-option" }, { fieldId: "fee", minNodeId: name + "-min" }] },
+    fields: [{ nodeId: name + "-title", target: "text", fieldId: "title" }] });
+  const bindings = parseCmsPageBindings({ schemaVersion: 1, siteId: "demo", pageId: "find", locale: "ja", lists: [list("a"), list("b")] }, page);
+  const items = [10, 20].map((fee, index) => parseCmsItemRevision({ collectionId: "shops", itemId: "shop-" + index, locale: "ja", siteId: "demo", schemaRevision: "s1", revision: "r" + index,
+    values: { title: "店" + index, kind: ["cafe"], fee } }, schema));
+  const start = (source, url) => {
+    const html = renderManagedPageBody(resolveCmsPageBindings(page, bindings, { schema, items: source }), { blocks: {} });
+    const dom = new JSDOM(`<!doctype html><html lang="ja"><body>${html}</body></html>`, { url });
+    initializeSitePresentation(dom.window.document);
+    return dom;
+  };
+  const type = (dom, index, value) => {
+    const input = dom.window.document.querySelectorAll('input[type="number"]')[index];
+    input.value = value;
+    input.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+  };
+  const counts = (dom) => [...dom.window.document.querySelectorAll("[data-nw-cms-search-status]")].map((node) => node.textContent);
+
+  const dom = start(items, "https://example.test/find?utm=a");
+  type(dom, 0, "15");
+  type(dom, 1, "5");
+  assert.equal(dom.window.location.search, "?utm=a&min_fee.a-card=15&min_fee.b-card=5");
+  assert.deepEqual(counts(dom), ["1件", "2件"]);
+  assert.deepEqual(counts(start(items, dom.window.location.href)), ["1件", "2件"], "a shared URL restores each list");
+  assert.deepEqual(counts(start(items, "https://example.test/find?min_fee=15")), ["1件", "1件"], "a plain name applies to every list");
+
+  // 対象が0件で選択肢が作られなくても、件数と0件の説明は出る。
+  const empty = start([], "https://example.test/find");
+  assert.deepEqual(counts(empty), ["0件", "0件"]);
+  assert.deepEqual([...empty.window.document.querySelectorAll("[data-nw-cms-search-empty]")].map((node) => node.hidden), [false, false]);
+});

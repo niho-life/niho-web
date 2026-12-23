@@ -4,6 +4,14 @@
  */
 type Listen = (target: EventTarget, type: string, listener: EventListener) => void;
 type ItemValues = { readonly v: readonly unknown[]; readonly s: readonly unknown[] };
+type ListState = {
+  /** この一覧が使う URL の条件名（f_*・min_*・max_*・sort）。検索語の `q` は全一覧で1つ（#810）。 */
+  readonly bases: readonly string[];
+  /** 同じ条件名を使う一覧がほかにあれば `<条件名>.<一覧>`。 */
+  readonly name: (base: string) => string;
+  readonly append: (query: URLSearchParams) => void;
+  readonly restore: () => void;
+};
 
 const ITEM_LIMIT = 100;
 
@@ -13,7 +21,23 @@ export function initializeCmsLists(scope: ParentNode, ownerDocument: Document, l
   const lang = () => ownerDocument.documentElement.lang || undefined;
   const lower = (value: string) => value.normalize("NFKC").toLocaleLowerCase(lang());
   const currentUrl = () => { try { return new URL(ownerDocument.location.href); } catch { return undefined; } };
-  const controllers: Array<() => void> = [];
+  const lists: ListState[] = [];
+  const shared = new Set<string>();
+  /** 操作した一覧の検索語と、全一覧の条件を URL に書く。同じ条件名の一覧があっても、互いの条件を消さない。 */
+  const write = (mode: "push" | "replace", search: HTMLInputElement | undefined) => {
+    const url = currentUrl();
+    if (!url || !view) return;
+    const before = url.href;
+    if (search) url.searchParams.delete("q");
+    if (search?.value) url.searchParams.set("q", search.value);
+    for (const list of lists) for (const base of list.bases) { url.searchParams.delete(base); url.searchParams.delete(list.name(base)); }
+    for (const list of lists) list.append(url.searchParams);
+    if (url.href === before) return;
+    try {
+      if (mode === "push") view.history.pushState(null, "", url.href);
+      else view.history.replaceState(view.history.state, "", url.href);
+    } catch { /* 履歴が使えなくても、絞り込みは動く。 */ }
+  };
   const keys = new Set(all("[data-nw-cms-search-status]").map((node) => node.dataset.nwCmsSearchStatus ?? ""));
   for (const key of keys) {
     const statuses = all("[data-nw-cms-search-status]").filter((node) => node.dataset.nwCmsSearchStatus === key);
@@ -23,7 +47,8 @@ export function initializeCmsLists(scope: ParentNode, ownerDocument: Document, l
     const clears = all("[data-nw-cms-filter-clear]").filter((node) => node.dataset.nwCmsFilterClear === key);
     const items = all("[data-nw-cms-search-item],[data-nw-cms-filter-item]")
       .filter((node) => node.dataset.nwCmsSearchItem === key || node.dataset.nwCmsFilterItem === key);
-    if (!key || statuses.length !== 1 || emptyMessages.length !== 1 || !input && !controls.length || items.length > ITEM_LIMIT
+    // 選択肢が1つも無い一覧（対象の項目が0件）は入力欄が無いが、件数と0件の説明は出す。
+    if (!key || statuses.length !== 1 || emptyMessages.length !== 1 || items.length > ITEM_LIMIT
       || items.some((item) => input && (item.dataset.nwCmsSearchText?.length ?? 16_001) > 16_000)) continue;
     const values: ItemValues[] = [];
     if (controls.length) {
@@ -105,39 +130,33 @@ export function initializeCmsLists(scope: ParentNode, ownerDocument: Document, l
       status.hidden = false;
       empty.hidden = count !== 0;
     };
+    const bases = [...new Set(controls.map(param))];
+    const name = (base: string) => shared.has(base) ? `${base}.${key}` : base;
     const read = () => {
       const query = currentUrl()?.searchParams;
+      // 一覧ごとの名前が無ければ、条件名だけの値（共有した URL の `?q=` など）を使う。
+      const values = (base: string) => query?.getAll(query.has(name(base)) ? name(base) : base) ?? [];
+      const value = (base: string) => values(base)[0] ?? "";
       if (input) {
         const q = query?.get("q") ?? "";
         input.value = q.length <= 200 ? q : "";
       }
       for (const control of controls) {
-        const name = param(control), kind = control.dataset.nwCmsFilterKind;
-        if (kind === "choice") control.checked = control.value !== "" && !!query?.getAll(name).includes(control.value);
-        else if (kind === "boolean") control.checked = query?.get(name) === "1";
-        else if (kind === "sort") control.checked = control.value === (query?.get(name) ?? "");
-        else control.value = (query?.get(name) ?? "").slice(0, 40);
+        const base = param(control), kind = control.dataset.nwCmsFilterKind;
+        if (kind === "choice") control.checked = control.value !== "" && values(base).includes(control.value);
+        else if (kind === "boolean") control.checked = value(base) === "1";
+        else if (kind === "sort") control.checked = control.value === value(base);
+        else control.value = value(base).slice(0, 40);
       }
       checkDefault();
     };
-    const write = (mode: "push" | "replace") => {
-      const url = currentUrl();
-      if (!url || !view) return;
-      const before = url.href;
-      if (input) url.searchParams.delete("q");
-      for (const control of controls) url.searchParams.delete(param(control));
-      if (input?.value) url.searchParams.set("q", input.value);
+    const append = (query: URLSearchParams) => {
       for (const control of controls) {
-        const kind = control.dataset.nwCmsFilterKind;
-        if (kind === "boolean") { if (control.checked) url.searchParams.set(param(control), "1"); }
-        else if (kind === "choice" || kind === "sort") { if (control.checked && control.value !== "") url.searchParams.append(param(control), control.value); }
-        else if (control.value !== "") url.searchParams.set(param(control), control.value);
+        const kind = control.dataset.nwCmsFilterKind, target = name(param(control));
+        if (kind === "boolean") { if (control.checked) query.set(target, "1"); }
+        else if (kind === "choice" || kind === "sort") { if (control.checked && control.value !== "") query.append(target, control.value); }
+        else if (control.value !== "") query.set(target, control.value);
       }
-      if (url.href === before) return;
-      try {
-        if (mode === "push") view.history.pushState(null, "", url.href);
-        else view.history.replaceState(view.history.state, "", url.href);
-      } catch { /* 履歴が使えなくても、絞り込みは動く。 */ }
     };
     if (input) {
       input.disabled = false;
@@ -145,12 +164,12 @@ export function initializeCmsLists(scope: ParentNode, ownerDocument: Document, l
       listen(input, "input", () => {
         if (input.value.length > 200) input.value = input.value.slice(0, 200);
         render();
-        write("replace");
+        write("replace", input);
       });
     }
     for (const control of controls) {
       control.disabled = false;
-      listen(control, "change", () => { render(); write("push"); });
+      listen(control, "change", () => { render(); write("push", input); });
     }
     for (const button of clears) {
       button.hidden = false;
@@ -162,12 +181,10 @@ export function initializeCmsLists(scope: ParentNode, ownerDocument: Document, l
         }
         checkDefault();
         render();
-        write("push");
+        write("push", input);
       });
     }
-    read();
-    render();
-    controllers.push(() => { read(); render(); });
+    lists.push({ bases, name, append, restore: () => { read(); render(); } });
     cleanups.push(() => {
       if (input && initial.input) { input.disabled = initial.input.disabled; input.value = initial.input.value; input.autocomplete = initial.input.autocomplete; }
       controls.forEach((control, index) => {
@@ -186,5 +203,9 @@ export function initializeCmsLists(scope: ParentNode, ownerDocument: Document, l
       items.forEach((item, index) => { item.hidden = initial.itemHidden[index] ?? false; });
     });
   }
-  if (controllers.length && view) listen(view, "popstate", () => { for (const restore of controllers) restore(); });
+  const used = new Set<string>();
+  for (const { bases } of lists) for (const base of bases) (used.has(base) ? shared : used).add(base);
+  const restore = () => { for (const list of lists) list.restore(); };
+  restore();
+  if (lists.length && view) listen(view, "popstate", restore);
 }

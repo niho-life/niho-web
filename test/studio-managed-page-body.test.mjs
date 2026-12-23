@@ -264,3 +264,11 @@ test("the live preview render skips the publication CSP limit that publishing st
   assert.ok(preview.html.includes(`<script type="module" src="/_niho/scripts/${sha256}.js"></script>`));
   assert.ok(preview.contentSecurityPolicy.length > 2048, "置き換える前の CSP は上限を超えている");
 });
+
+test("a CMS list whose filters have no choices still loads the runtime that shows its count (#969)", async () => {
+  // 対象の項目が0件だと選択肢の入力欄が1つも作られず、件数の要素の印だけが残る。
+  // 印は公開時の展開が足すもの（文書には保存できない）。
+  const status = element("status", "p", [text("件数")], { attrs: { "data-nw-cms-search-status": "card", hidden: true } });
+  const plan = planManagedPublicRender({ ...page("empty-list", []), body: [status] }, policy, ORIGIN, [], []);
+  assert.match((await plan.head(null)).scripts, /\/_niho\/presentation-012345abcdef\.js/u);
+});
