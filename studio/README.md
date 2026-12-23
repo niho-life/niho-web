@@ -100,7 +100,7 @@ Worker は service token に対し、`/api/edit/` の委任済み操作と版付
 
 共有 origin と独自ドメインは公開 Worker に割り当てます。Studio release は管理画面と共有ライブプレビューの Custom Domain を登録します。共有 origin の割当変更が要るときは、先に公開 Worker を配備して Workers の設定で割当を移し、共有 origin と独自ドメインの応答を確認してから Studio を配備します。割当変更前の状態は非公開の運用記録へ控えます。切り戻す場合は公開配信に対応する Studio の版へ戻してから共有 origin を戻します。
 
-共有 origin と独自ドメインは公開 Worker に割り当てます。Studio release は管理画面と共有ライブプレビューの Custom Domain を登録します。共有 origin の割当変更が要るときは、先に公開 Worker を配備して Workers の設定で割当を移し、共有 origin と独自ドメインの応答を確認してから Studio を配備します。割当変更前の状態は非公開の運用記録へ控えます。切り戻す場合は公開配信に対応する Studio の版へ戻してから共有 origin を戻します。
+独自ドメインは `npm run studio:domain:connect -- --hostname <host>` で1件ずつ足します（[手順](../docs/site-domain-cutover-runbook.md#新しいサイトに独自ドメインを足す)）。Studio Worker の `global_fetch_strictly_public` は、同じ zone の Worker route で配信するサイトの接続状態を、外からの閲覧と同じ経路で確かめるために使います。
 
 公開 Worker は manifest の知らない項目を無視して読みます。Studio が manifest に項目を足す変更でも、Studio Worker と本番公開配信 Worker のどちらを先に配備しても配信は止まらず、公開 Worker を前の版へ切り戻しても配信を続けます。
 
@@ -108,7 +108,7 @@ Worker は service token に対し、`/api/edit/` の委任済み操作と版付
 
 Studio 内サイトのフォームを使うには、次をそろえます。値は repo・Issue・文書に書きません。
 
-- Turnstile のウィジェットを Cloudflare で1つ作り、フォームを置くサイトの host（共有の公開 origin と各独自ドメイン）をホスト名に足します。
+- Turnstile のウィジェットを Cloudflare で1つ作り、共有の公開 origin の host をホスト名に足します。各サイトの独自ドメインは `npm run studio:domain:connect` が足します。
 - site key（公開値）は、`npm run studio:release` を実行する環境の `STUDIO_TURNSTILE_SITE_KEY` に入れます（必須。無いと release は配備の前に止まります）。release は本番の設定（`STUDIO_*`）を test と build に渡しませんが、この鍵だけは Studio の build に渡し、Worker に入ったことを確かめてから配備します。Studio が公開 HTML に書き、無ければフォームを含むページの公開は止まります。
 - secret は本番公開配信 Worker に `wrangler secret put TURNSTILE_SECRET_KEY` で入れます。無ければ送信は 503 です。
 - メールは Studio の招待と同じ送信元（Cloudflare Email Service）を使います。Studio Worker の招待・テスト通知は `EMAIL`、公開フォームは公開 Worker の `FORM_EMAIL` binding と `FORM_RATE_LIMIT`（1分5回）を使います。

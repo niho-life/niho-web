@@ -105,6 +105,7 @@ GUI 操作との対応は `niho-edit --help` の一覧を参照してくださ�
 ```sh
 niho-edit --studio --origin https://studio.example --site demo-site site-public-read > public-settings.json
 niho-edit --studio --origin https://studio.example --site demo-site site-public-save --json public-settings.json
+niho-edit --studio --origin https://studio.example --site demo-site site-domain-status
 niho-edit --studio --origin https://studio.example --site demo-site page-embed-register home --locale ja --json embed.json
 ```
 
@@ -112,7 +113,9 @@ niho-edit --studio --origin https://studio.example --site demo-site page-embed-r
 
 保存時に版が競合したら読み直して編集内容を確認します。両方を変更した際にドメインだけが保存されて後続の許可 origin の保存が失敗すると、CLI は失敗として終了し、`partial_save` と保存済みの項目を返します。再読込してから残りを適用してください。
 
-配信設定は GUI と同じ owner 権限を使います。機械認証には `site.settings.read` / `site.settings.write` の grant が必要です。対応する HTTP 操作は GET `/api/edit/v2/sites/{siteId}/operations/site.public.read` と PUT `/api/edit/v2/sites/{siteId}/operations/site.public.save` です。
+`site-domain-status` は、保存済みの独自ドメインが公開配信につながっているかを `{ domain, pathPrefix, state, forms }` で返します（GUI の「独自ドメイン」に出る状態と同じ）。`state` は `none`（独自ドメインなし）・`connected`・`not_connected`・`unknown`（時間切れや相手の一時的な障害）です。`forms` はフォームの送信が公開配信まで届くかで、`ready`・`not_configured`（メールか Turnstile の secret が未設定）・`blocked`（前段のサーバーが POST を通していない）・`null`（確かめられない）です。Turnstile へのホスト名の登録は、外からは確かめられません。つなぐ作業は[独自ドメインの追加の手順](site-domain-cutover-runbook.md#新しいサイトに独自ドメインを足す)に従います。
+
+配信設定は GUI と同じ owner 権限を使います。機械認証には `site.settings.read` / `site.settings.write` の grant が必要です。対応する HTTP 操作は GET `/api/edit/v2/sites/{siteId}/operations/site.public.read` と PUT `/api/edit/v2/sites/{siteId}/operations/site.public.save`、接続状態は GET `/api/edit/v2/sites/{siteId}/operations/site.domain.status` です。
 
 `embed.json` に `{ "src": "NIHOで発行した埋め込みURL" }` を渡して接続します。既存フォームのボタン色を変える場合は `{ "refId": "現在の参照ID", "accent": "476C41" }` を渡します。`accent` は6桁の16進数か、NIHO 側の既定色に戻す `null` です。接続と色を同時に指定するときは `src` と `accent` を渡します。出力の `result.refId` をページの `ManagedEmbed` ブロックに設定して、`apply` または `save` で下書きに保存します。
 

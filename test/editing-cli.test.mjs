@@ -976,6 +976,18 @@ test("niho-edit reads form notify emails with the public settings and sends a te
   assert.equal(missing.exitCode, 1);
 });
 
+test("niho-edit reads the connection state of the saved custom domain", async () => {
+  const expected = { studio: true, expectedMethod: "GET", expectedUrl: `${origin}/api/edit/v2/sites/${siteId}/operations/site.domain.status` };
+  const state = { domain: "www.example.test", pathPrefix: "", state: "connected", forms: "blocked" };
+  const read = await run(["--studio", "site-domain-status"], { ...expected, result: { ...state, futureField: true } });
+  assert.equal(read.exitCode, 0, read.stderr);
+  assert.deepEqual(JSON.parse(read.stdout).result, state);
+  const none = await run(["--studio", "site-domain-status"], { ...expected, result: { domain: null, pathPrefix: "", state: "none", forms: null } });
+  assert.equal(none.exitCode, 0, none.stderr);
+  assert.equal((await run(["--studio", "site-domain-status"], { ...expected, result: { ...state, state: "maybe" } })).exitCode, 1);
+  assert.equal((await run(["--studio", "site-domain-status"], { ...expected, status: 403, result: { error: "forbidden" } })).exitCode, 1);
+});
+
 test("niho-edit registers a Studio page embed with a JSON input file", async () => {
   const src = "https://niho.life/embed/inquiry/example";
   const refId = `emb_${"a".repeat(32)}`;

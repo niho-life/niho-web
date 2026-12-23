@@ -2340,6 +2340,49 @@ testWithD1("a page form is published with its fields, sends one notification wit
   for (const [key, value] of h.objects) assert.ok(!String(value?.body ?? value).includes(marker), `object ${key} keeps no submission`);
 });
 
+testWithD1("the custom domain status recognizes the real public Worker and keeps owner scope (#967)", async (t) => {
+  const h = await fixture(t);
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Domain status", slug: "domain-status", locale: "ja" }), 201);
+  const path = `/api/projects/${site.projectId}/sites/${site.siteId}/editor/public-domain-status`;
+  const operation = `/api/edit/v2/sites/${site.siteId}/operations/site.domain.status`;
+  const originalFetch = globalThis.fetch, asked = [];
+  let connected = false;
+  globalThis.fetch = async (url, init) => {
+    if (!String(url).startsWith("https://www.example.test/")) return originalFetch(url, init);
+    asked.push(`${init.method} ${url}`);
+    return connected ? publishedSiteRequest(new Request(url, init), h.env) : new Response("<html>parked</html>", { headers: { "Content-Type": "text/html" } });
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  assert.deepEqual(await body(await h.send(MANAGEMENT_ORIGIN, "GET", path), 200), { domain: null, pathPrefix: "", state: "none", forms: null });
+  assert.deepEqual(asked, [], "独自ドメインが無ければ外へ問い合わせない");
+  const domainPath = path.replace("public-domain-status", "public-domain");
+  const { version } = await body(await h.send(MANAGEMENT_ORIGIN, "GET", domainPath), 200);
+  await body(await h.send(MANAGEMENT_ORIGIN, "POST", domainPath, { expectedVersion: version, domain: "www.example.test", pathPrefix: "/guides", noindex: true }), 200);
+  const saved = { domain: "www.example.test", pathPrefix: "/guides" };
+  assert.deepEqual(await body(await h.send(MANAGEMENT_ORIGIN, "GET", path), 200), { ...saved, state: "not_connected", forms: null });
+  assert.deepEqual(asked.sort(), ["GET", "POST"].map((method) => `${method} https://www.example.test/guides/_niho/forms/submit`));
+
+  // 公開前でも、公開 Worker に届けば接続済み。secret が無い間はフォームを使えない。
+  connected = true;
+  delete h.env.TURNSTILE_SECRET_KEY;
+  assert.deepEqual(await body(await h.send(MANAGEMENT_ORIGIN, "GET", path), 200), { ...saved, state: "connected", forms: "not_configured" });
+  h.env.TURNSTILE_SECRET_KEY = "test-secret";
+  h.env.EMAIL = { async send() { assert.fail("接続の確認でメールを送らない"); } };
+  h.env.FORM_EMAIL = h.env.EMAIL;
+  assert.deepEqual(await body(await h.send(MANAGEMENT_ORIGIN, "GET", path), 200), { ...saved, state: "connected", forms: "ready" });
+
+  asked.length = 0;
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "GET", path, undefined, { token: h.otherToken })).status, 403);
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "POST", path, {})).status, 405);
+  const service = { cli: true, service: true, token: h.serviceToken };
+  assert.equal((await h.send(MANAGEMENT_ORIGIN, "GET", operation, undefined, service)).status, 403);
+  assert.deepEqual(asked, [], "権限が無ければ外へ問い合わせない");
+  h.sqlite.prepare("INSERT INTO studio_cli_grants (client_id, project_id, site_id, capability, delegated_by_subject) VALUES (?, ?, ?, 'site.settings.read', ?)")
+    .run(SERVICE_CLIENT, site.projectId, site.siteId, OWNER);
+  assert.deepEqual(await body(await h.send(MANAGEMENT_ORIGIN, "GET", operation, undefined, service), 200), { ...saved, state: "connected", forms: "ready" });
+});
+
 testWithD1("a company site without a business lists its organization in llms.txt and the Organization JSON-LD", async (t) => {
   const h = await fixture(t);
   const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Company", slug: "company-fixture", locale: "ja" }), 201);

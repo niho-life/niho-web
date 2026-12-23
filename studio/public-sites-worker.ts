@@ -478,6 +478,7 @@ export const MANAGED_FORM_MAIL_FROM = "no-reply@studio-mail.niho.life";
 /**
  * フォームの送信を受け、公開版のフォームの一覧だけで検査し、通知先へメールで送る（#731）。
  * 送信内容は D1・R2・ログに残さない。メールを送れなければ 503 を返し、成功とは扱わない。
+ * GET と空の POST への応答は、独自ドメインの接続の確認（domain-probe.mjs）が見分けに使う。
  */
 async function publishedFormSubmit(request: Request, env: PublicEnv, url: URL, host: HostRow, lookups: PublicationLookups): Promise<Response> {
   const respond = (status: number, body: Record<string, unknown>) => {
