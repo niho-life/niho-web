@@ -8,12 +8,22 @@ import { ManagedAssetPicker } from "./managed-asset-picker.js";
 import { ManagedLivePreviewToolbarLink } from "./managed-live-preview-ui.js";
 
 type ScriptSummary = { readonly name: string; readonly sha256: string; readonly bytes: number; readonly pages?: readonly string[] };
+/** 保存済みの独自ドメインの接続状態（#967）。`forms_blocked` は、ページは届くがフォームの送信が届かないとき。 */
+type DomainConnection = "checking" | "connected" | "forms_blocked" | "not_connected" | "unknown";
+const CONNECTION_TEXT: Readonly<Record<DomainConnection, string>> = {
+  checking: "接続を確認しています…",
+  connected: "接続済みです。",
+  forms_blocked: "接続済みですが、このドメインではフォームを送信できません。管理者に確認してください。",
+  not_connected: "まだつながっていません。管理者に接続を依頼してください。",
+  unknown: "接続を確認できませんでした。"
+};
 
 export function ManagedPublicSettings({ project, expire }: { project: Project; expire: () => void }) {
   const path = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/editor/public-settings`;
   const seoPath = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/editor/seo-settings`;
   const domainPath = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/editor/public-domain`;
   const redirectsPath = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/editor/redirects`;
+  const domainStatusPath = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/editor/public-domain-status`;
   const formsTestPath = `/api/projects/${encodeURIComponent(project.id)}/sites/${encodeURIComponent(project.site.id)}/editor/forms-test`;
   const stylesPath = `/api/edit/v1/sites/${encodeURIComponent(project.site.id)}/operations/site.styles.read`;
   const [version, setVersion] = useState("");
@@ -46,6 +56,8 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
   const [domainNoindex, setDomainNoindex] = useState(true);
   const [savedDomain, setSavedDomain] = useState("");
   const [savedDomainPathPrefix, setSavedDomainPathPrefix] = useState("");
+  const [connection, setConnection] = useState<DomainConnection>("checking");
+  const [connectionAttempt, setConnectionAttempt] = useState(0);
   const [redirectVersion, setRedirectVersion] = useState("");
   const [redirects, setRedirects] = useState<ManagedSiteRedirect[]>([]);
   const [newRedirectLocale, setNewRedirectLocale] = useState("ja");
@@ -138,6 +150,22 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
     });
     return () => controller.abort();
   }, [path, seoPath, domainPath, redirectsPath, expire, attempt]);
+  // 保存済みの独自ドメインが公開配信につながっているか（#967）。確かめられなくても、ほかの設定は使える。
+  useEffect(() => {
+    if (!savedDomain) return;
+    const controller = new AbortController();
+    setConnection("checking");
+    void api(domainStatusPath, { signal: controller.signal }).then((value) => {
+      if (controller.signal.aborted) return;
+      const { state, forms } = record(value);
+      setConnection(state === "connected" ? forms === "blocked" ? "forms_blocked" : "connected" : state === "not_connected" ? "not_connected" : "unknown");
+    }).catch((error: unknown) => {
+      if (controller.signal.aborted) return;
+      if (error instanceof SessionExpiredError) expire();
+      else setConnection("unknown");
+    });
+    return () => controller.abort();
+  }, [domainStatusPath, savedDomain, savedDomainPathPrefix, connectionAttempt, expire]);
   // 登録済みの JavaScript は読み取りの表示だけ。読めなくても、ほかの設定は使えるようにする（節を出さないだけ）。
   useEffect(() => {
     const controller = new AbortController();
@@ -243,7 +271,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
       const pathPrefix = domainPathPrefix.trim();
       const changed = next.toLowerCase() !== savedDomain.toLowerCase() || pathPrefix !== savedDomainPathPrefix;
       applyDomain(await api(domainPath, { method: "POST", body: { expectedVersion: domainVersion, domain: next || null, pathPrefix: next ? pathPrefix : "", noindex: changed ? true : domainNoindex } }));
-      setMessage("独自ドメインを保存しました。DNS の設定が済むと、このドメインで公開されます。公開中のページは、次に公開したときに新しいドメインで作り直されます。");
+      setMessage("独自ドメインを保存しました。管理者の接続が済むと、このドメインで公開されます。公開中のページは、次に公開したときに新しいドメインで作り直されます。");
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
       else if (error instanceof ApiError && error.status === 409) { if (error.code === "domain_taken") setMessage("このドメインは別のサイトで使用されています。"); else void reloadAfterConflict("domain"); }
@@ -298,12 +326,16 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
   return <section className="studio-members" aria-label="公開配信">
     <div className="studio-section-heading"><h2>公開配信</h2></div>
     {domainVersion && <form className="studio-public-settings-form" onSubmit={(event) => void saveDomain(event)}>
-      <label><span className="studio-label-row">独自ドメイン<Help label="独自ドメイン">例: www.example.com（https:// や / は付けません）。管理者が DNS を設定すると、このドメインで公開されます。</Help></span>
+      <label><span className="studio-label-row">独自ドメイン<Help label="独自ドメイン">例: www.example.com（https:// や / は付けません）。管理者が接続すると、このドメインで公開されます。</Help></span>
         <input disabled={busy} maxLength={253} type="text" autoComplete="off" spellCheck={false} value={domain} onChange={(event) => setDomain(event.target.value)} placeholder="www.example.com" />
       </label>
       <label><span className="studio-label-row">公開パス<Help label="公開パス">ドメインの一部のパスで公開するときだけ入力します。ドメイン直下は空のままにします。</Help></span>
         <input disabled={busy} maxLength={160} type="text" autoComplete="off" spellCheck={false} value={domainPathPrefix} onChange={(event) => setDomainPathPrefix(event.target.value)} placeholder="/guides" />
       </label>
+      {savedDomain && <p className="studio-domain-connection" role="status">{savedDomain}{savedDomainPathPrefix}：
+        {/* 通知先の無いサイトはフォームを公開できないので、送信の可否は知らせない。 */}
+        {CONNECTION_TEXT[connection === "forms_blocked" && !notifyEmails.trim() ? "connected" : connection]}
+        {(connection === "not_connected" || connection === "unknown") && <button type="button" className="studio-secondary" onClick={() => setConnectionAttempt((value) => value + 1)}>もう一度確認</button>}</p>}
       {/* 「検索に出さない」はサイトの SEO（サイト全体）とページ設定（ページごと）にある。ここは公開前の確認の状態だけを出す（#708）。 */}
       {savedDomain && domainNoindex && <p className="studio-domain-state">{savedDomain} は公開前の確認中で、検索エンジンには出していません。
         <button type="button" className="studio-secondary" disabled={busy} onClick={() => void launchDomain()}>検索に出す</button></p>}

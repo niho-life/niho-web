@@ -3,6 +3,7 @@
   "name": "niho-web-studio-local",
   "main": "./dist/worker.js",
   "compatibility_date": "2026-10-21",
+  "compatibility_flags": ["global_fetch_strictly_public"],
   "workers_dev": false,
   "assets": {
     "directory": "./dist/public",

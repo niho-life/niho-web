@@ -59,6 +59,7 @@ niho-edit --studio --origin <studio-origin> --site <site-id> site-public-save --
 niho-edit --studio --origin <studio-origin> --site <site-id> site-live-preview-read
 niho-edit --studio --origin <studio-origin> --site <site-id> site-live-preview-issue --expected-version <version>
 niho-edit --studio --origin <studio-origin> --site <site-id> site-live-preview-disable --expected-version <version>
+niho-edit --studio --origin <studio-origin> --site <site-id> site-domain-status
 niho-edit --studio --origin <studio-origin> --site <site-id> site-forms-test
 niho-edit --studio --origin <studio-origin> --site <site-id> site-redirects-read
 niho-edit --studio --origin <studio-origin> --site <site-id> site-redirects-save --json <redirect-snapshot-file|->
@@ -118,6 +119,7 @@ restore は選んだ版を下書きに戻すだけで、公開しません。pag
 site-identity-read returns { projectName, siteName, version }. Edit the names and pass that snapshot to site-identity-save; only project owners can save. These are the names shown in Studio and invitations. The SEO site name is a separate setting.
 site-seo-read returns { settings, version } with the version shared by the site's public settings. Edit its settings object and pass the snapshot to site-seo-save; the write uses version checking. The SEO fields include site name, description, default OGP image, verification tags, organization data, robots policy, and GA4 measurement ID.
 site-public-read は独自ドメインと許可 origin を個別の版付きで返します。編集した snapshot を site-public-save に渡します。
+site-domain-status は保存済みの独自ドメインが公開配信につながっているか（state: none / connected / not_connected / unknown）と、フォームの送信が届くか（forms: ready / not_configured / blocked / null）を返します。
 site-public-read の forms.notifyEmails はフォームの通知先（5件まで。版は origins と同じ）です。site-forms-test は保存済みの通知先へ確認のメールを送ります。
 site-live-preview-read が返す version を site-live-preview-issue または site-live-preview-disable に指定します。発行し直すと前のリンクが無効になります。
 page-embed-register は { "src": "NIHOで発行した埋め込みURL" }、または{ "refId": "現在の参照ID", "accent": "476c41", "look": { "fontFamily": "mincho" } } を受け付けます。accent と look は任意です。accent に null、look に空のオブジェクトを指定すると、拠点の設定へ戻ります。結果の refId は ManagedEmbed ブロックに設定して下書きに保存します。
@@ -141,6 +143,7 @@ Studio 内サイトの GUI 操作と niho-edit --studio の対応
   noindex 検証 host へ取り込みページを分割反映  publish --migration-all（取込専用）
   NIHO フォームの接続                        page-embed-register → apply / save
   独自ドメイン・noindex・許可 origin           site-public-read → site-public-save
+  独自ドメインの接続状態                     site-domain-status
   フォームの通知先・テスト送信                 site-public-save（forms）・site-forms-test
   ライブプレビューの共有リンク                 site-live-preview-read・site-live-preview-issue・site-live-preview-disable
   サイト共通 SEO                             site-seo-read → site-seo-save

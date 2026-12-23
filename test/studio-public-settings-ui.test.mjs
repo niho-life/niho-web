@@ -34,7 +34,8 @@ const json = (value, status = 200) => new Response(JSON.stringify(value), { stat
 const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 const byText = (selector, text) => [...document.querySelectorAll(selector)].find((node) => node.textContent.replace(/\s+/gu, " ").trim() === text);
 
-function fakeApi(t, domain, { origins = { frameOrigins: [], resourceOrigins: [] }, styles = () => json({ draft: { styles: {} } }) } = {}) {
+function fakeApi(t, domain, { origins = { frameOrigins: [], resourceOrigins: [] }, styles = () => json({ draft: { styles: {} } }),
+  connection = () => json({ state: "connected", forms: "ready" }) } = {}) {
   const posts = [], policyPosts = [];
   t.mock.method(globalThis, "fetch", async (url, init = {}) => {
     const target = String(url).replace(ORIGIN, ""), method = init.method ?? "GET";
@@ -56,6 +57,7 @@ function fakeApi(t, domain, { origins = { frameOrigins: [], resourceOrigins: [] 
     if (target === `${BASE}/seo-settings`) return json({ version: "seo-v1", settings: { siteName: null, description: null, defaultOgImage: null, favicon: null,
       verificationTags: [], organization: null, robotsPolicy: "index", ga4MeasurementId: null } });
     if (target === `${BASE}/public-domain`) return json(domain);
+    if (target === `${BASE}/public-domain-status`) return connection();
     if (target === `${BASE}/redirects`) return json({ version: "redirects-v1", redirects: [] });
     return json({ error: "not_found" }, 404);
   });
@@ -121,6 +123,35 @@ test("新しい独自ドメインは公開前の確認中（検索に出さな�
     assert.deepEqual(app.posts.at(-1), { expectedVersion: "domain-v2", domain: "new.example.test", pathPrefix: "/guides", noindex: true });
     assert.match(document.querySelector(".studio-domain-state").textContent, /new\.example\.test は公開前の確認中/u);
   } finally { await app.cleanup(); }
+});
+
+test("独自ドメインの接続状態を1行で出し、つながっていないときだけ確認し直せる（#967）", async (t) => {
+  const saved = { domain: "www.example.test", pathPrefix: "/guides", noindex: false, version: "domain-v1" };
+  const line = () => document.querySelector(".studio-domain-connection");
+  const forms = { frameOrigins: [], resourceOrigins: [], forms: { notifyEmails: ["info@example.test"] } };
+  let answer = { state: "not_connected", forms: null };
+  const waiting = await render(t, saved, { connection: () => json(answer) });
+  try {
+    assert.match(line().textContent, /^www\.example\.test\/guides：まだつながっていません。管理者に接続を依頼してください。/u);
+    answer = { state: "connected", forms: "ready" };
+    await act(async () => byText(".studio-domain-connection button", "もう一度確認").click());
+    await flush();
+    assert.equal(line().textContent, "www.example.test/guides：接続済みです。", "接続済みなら確認し直すボタンは出さない");
+  } finally { await waiting.cleanup(); }
+
+  for (const [connection, origins, expected] of [
+    [() => json({ state: "connected", forms: "blocked" }), forms, /接続済みですが、このドメインではフォームを送信できません。/u],
+    [() => json({ state: "connected", forms: "blocked" }), undefined, /：接続済みです。$/u],
+    [() => json({ state: "unknown", forms: null }), undefined, /接続を確認できませんでした。もう一度確認$/u],
+    [() => json({ error: "not_found" }, 404), undefined, /接続を確認できませんでした。もう一度確認$/u]
+  ]) {
+    t.mock.restoreAll();
+    const app = await render(t, saved, { connection, ...(origins ? { origins } : {}) });
+    try { assert.match(line().textContent, expected); } finally { await app.cleanup(); }
+  }
+  t.mock.restoreAll();
+  const none = await render(t, DOMAIN);
+  try { assert.equal(line(), null, "独自ドメインが無ければ何も出さない"); } finally { await none.cleanup(); }
 });
 
 const DOMAIN = { domain: null, pathPrefix: "", noindex: true, version: "domain-v1" };

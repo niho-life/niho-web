@@ -4,6 +4,7 @@ import { isKamakuraProject, parseProjectAliasPath, parseProjectEditorPath, proje
 declare const __STUDIO_INDEX_PATH__: string;
 declare const __STUDIO_LOAD_RETRY_SCRIPT_SOURCE__: string;
 import { siteAdmin } from "./site-admin.mjs";
+import { probePublicDomain } from "./domain-probe.mjs";
 import { managedDirectoryThumbnails, ogImageFromHtml, safeDirectoryImage } from "./directory-thumbnails.js";
 import { KAMAKURA_CATALOG_CONTRACT_ERROR_CODE, KAMAKURA_CATALOG_CONTRACT_ERROR_STATUS, KamakuraCatalogContractError, KAMAKURA_COMMON_PAGE_ID, KAMAKURA_EDITOR_SITE_ID, isKamakuraEditorDomain, parseKamakuraCatalog } from "./kamakura-catalog.js";
 import {
@@ -2956,6 +2957,7 @@ async function scopedApi(request: Request, env: Env, identity: AccessIdentity, u
     if (origin && origin !== url.origin) {
       const managed = await managedRegistration(env.DB, projectId, siteId);
       if (managed) {
+        if (action === "/editor/public-domain-status") return managedDomainStatus(request, env.DB, { subject: identity.subject, email: identity.email, cli: false }, projectId, siteId, origin);
         if (action === "/editor/forms-test") return managedFormsTest(request, env, { subject: identity.subject, email: identity.email, cli: false }, projectId, siteId, origin);
         return managedEditorOperation(request, env.DB, { subject: identity.subject, email: identity.email, cli: false }, projectId, siteId, action, origin,
           env.CMS_OBJECTS ? new CmsStore(env.DB, env.CMS_OBJECTS, undefined, origin, env.PUBLIC_IMAGE_RESIZING === "cloudflare", afterPublish,
@@ -3150,6 +3152,15 @@ async function managedCliPublicSettings(
   });
 }
 
+/** 保存済みの独自ドメインの接続状態（#967）。owner の公開設定の読取りで権限を確かめ、保存済みの host と公開パスだけに問い合わせる。 */
+async function managedDomainStatus(request: Request, db: D1Database, actor: ManagedActor, projectId: string, siteId: string, origin: string): Promise<Response> {
+  if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
+  const current = await managedEditorOperation(request, db, actor, projectId, siteId, "/editor/public-domain", origin);
+  if (!current.ok) return current;
+  const { domain, pathPrefix } = await current.json() as { domain: string | null; pathPrefix: string };
+  return json({ domain, pathPrefix, ...(domain === null ? { state: "none", forms: null } : await probePublicDomain({ hostname: domain, pathPrefix })) });
+}
+
 /**
  * フォームの通知先へ、決まった文面の確認メールを送る（#731）。保存済みの通知先を使い、owner の公開設定の読取りで権限を確かめる。
  * 返信先も付けて、公開ページの送信と同じ形で送れることを確かめる。
@@ -3179,7 +3190,7 @@ async function managedFormsTest(request: Request, env: Env, actor: ManagedActor,
 }
 
 async function studioEditingApi(request: Request, env: Env, url: URL, timing: StudioRequestTiming, afterPublish?: AfterPublish): Promise<Response> {
-  const match = /^\/api\/edit\/(v1|v2)\/sites\/([A-Za-z][A-Za-z0-9_-]{0,79})\/(capabilities|operations\/((?:cms|pages)\.[^?]+|site\.(?:seo|redirects|public|identity)\.(?:read|save)|site\.forms\.test|site\.scripts\.(?:upload|read\/[a-f0-9]{64})|site\.styles\.(?:read|edit|publish)|site\.live-preview\.(?:read|issue|disable)|site\.publication-(?:changes|history|rollback|preview)|site\.publish|site\.migration-import(?:\/[a-f0-9]{64})?|assets\.(?:resolve|list|upload)|assets\.update\/studio-upload\/img_[a-z0-9]{24}))$/u.exec(url.pathname);
+  const match = /^\/api\/edit\/(v1|v2)\/sites\/([A-Za-z][A-Za-z0-9_-]{0,79})\/(capabilities|operations\/((?:cms|pages)\.[^?]+|site\.(?:seo|redirects|public|identity)\.(?:read|save)|site\.forms\.test|site\.domain\.status|site\.scripts\.(?:upload|read\/[a-f0-9]{64})|site\.styles\.(?:read|edit|publish)|site\.live-preview\.(?:read|issue|disable)|site\.publication-(?:changes|history|rollback|preview)|site\.publish|site\.migration-import(?:\/[a-f0-9]{64})?|assets\.(?:resolve|list|upload)|assets\.update\/studio-upload\/img_[a-z0-9]{24}))$/u.exec(url.pathname);
   if (!match) return json({ error: "not_found" }, 404);
   let identity: AccessIdentity | ServiceIdentity;
   const accessToken = request.headers.get("cf-access-token");
@@ -3266,6 +3277,7 @@ async function studioEditingApi(request: Request, env: Env, url: URL, timing: St
   const siteScript = /^site\.scripts\.(upload|read\/([a-f0-9]{64}))$/u.exec(operation ?? "");
   const embed = /^pages\.embed-register\/([A-Za-z][A-Za-z0-9_-]{0,79})$/u.exec(operation ?? "");
   const formsTest = operation === "site.forms.test";
+  const domainStatus = operation === "site.domain.status";
   if (version === "v2" && siteScript) {
     if (!env.CMS_OBJECTS || request.method !== (siteScript[1] === "upload" ? "POST" : "GET")) return json({ error: "invalid_request" }, 400);
     const capability = siteScript[1] === "upload" ? "site.settings.write" : "site.settings.read";
@@ -3281,7 +3293,7 @@ async function studioEditingApi(request: Request, env: Env, url: URL, timing: St
     return managedSiteScriptOperation(request, cmsStore(env, bridgeIdentity, afterPublish), managedActor,
       registration.project_id, siteId!, siteScript[2]);
   }
-  if (version === "v2" && (settings || embed || formsTest)) {
+  if (version === "v2" && (settings || embed || formsTest || domainStatus)) {
     const method = embed || formsTest ? "POST" : settings?.[2] === "save" ? "PUT" : "GET";
     if (request.method !== method || url.search) return json({ error: "invalid_request" }, 400);
     if (method !== "GET" && identity.kind === "human" && accessToken === null
@@ -3297,10 +3309,11 @@ async function studioEditingApi(request: Request, env: Env, url: URL, timing: St
     const managedActor: ManagedActor = { subject, email: bridgeIdentity.email,
       ...(identity.kind === "service" ? { cliClientId: identity.clientId } : {}), cli: actor.cli };
     const projectId = registration.project_id;
-    if (embed || formsTest || settings?.[1] === "public") {
+    if (embed || formsTest || domainStatus || settings?.[1] === "public") {
       const origin = publicSitesOrigin(env.PUBLIC_SITES_ORIGIN);
       if (!origin || origin === url.origin) return json({ error: "public_origin_must_be_separate" }, 503);
       if (formsTest) return managedFormsTest(request, env, managedActor, projectId, siteId!, origin);
+      if (domainStatus) return managedDomainStatus(request, env.DB, managedActor, projectId, siteId!, origin);
       if (embed) return managedEditorOperation(request, env.DB, managedActor, projectId, siteId!, `/editor/${embed[1]}/embed-connection`, origin);
       return managedCliPublicSettings(request, env.DB, managedActor, projectId, siteId!, origin);
     }
