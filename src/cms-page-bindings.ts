@@ -1,6 +1,6 @@
 import { cmsArray, cmsId, cmsItemKey, uniqueCmsKeys, type CmsField, type CmsItemRevision, type CmsProblem, type CmsSchema } from "./cms-v2-schema.js";
 import type { CmsReleaseItemTimes } from "./cms-v2-release.js";
-import { isIsoTimestamp } from "./collection-model.js";
+import { collectionDisplayText, isCollectionDisplayValueField, isIsoTimestamp } from "./collection-model.js";
 import { parsePageDocument, type PageParseOptions } from "./document.js";
 import { validatePagePath } from "./pages.js";
 import type { AssetReference, BlockContracts, ElementNode, PageDocument, PageNode } from "./types.js";
@@ -137,6 +137,8 @@ const MORE_ITEMS_LIMIT = 100;
 const SEARCH_ITEMS_LIMIT = 100;
 export const CMS_PAGE_BINDINGS_MAX_BYTES = 64 * 1024;
 const fieldText = new Set(["text", "longText", "slug", "datetime"]);
+/** 作り手が決める並びに使える型。数値は大きさで、ほかは文字で並べる。 */
+const orderable = (type: CmsField["type"] | undefined) => type !== undefined && (fieldText.has(type) || type === "number");
 const textTags = new Set("div section article header footer main nav aside h1 h2 h3 h4 h5 h6 p span a li dt dd strong em b i small blockquote figure figcaption time".split(" "));
 const listTags = new Set(["div", "article", "section", "li"]);
 const richTextTags = new Set(["div", "article", "section"]);
@@ -362,7 +364,7 @@ export function cmsPageFieldMatches(field: CmsField, binding: Pick<CmsPageFieldB
   if (binding.target === "rich-text") return field.type === "richText";
   if (binding.target === "detail-link") return field.type === "slug";
   if (binding.attribute === "dateTime") return field.type === "datetime";
-  return fieldText.has(field.type) || binding.target === "text" && field.type === "url";
+  return fieldText.has(field.type) || binding.target === "text" && (field.type === "url" || isCollectionDisplayValueField(field));
 }
 
 function validMappingNode(node: ElementNode, binding: CmsPageFieldBinding): boolean {
@@ -449,7 +451,7 @@ export function cmsPageBindingProblems(page: PageDocument, bindings: CmsPageBind
         if (!bindings.detail) problem("表示中の項目を除くには詳細の結び付けが要ります。");
         else if (bindings.detail.collectionId !== source.collectionId) problem("表示中の項目を除くには、一覧と詳細が同じコレクションである必要があります。");
       }
-      if (source.order && !fieldText.has(field(source.order.fieldId)?.type ?? "")) problem("このフィールドは並べ替えに使えません。", source.order.fieldId);
+      if (source.order && !orderable(field(source.order.fieldId)?.type)) problem("このフィールドは並べ替えに使えません。", source.order.fieldId);
       if (source.search) {
         const { search } = source;
         const control = (id: string) => nodes.get(id);
@@ -582,18 +584,26 @@ function listItems(list: CmsPageListBinding, items: readonly CmsItemRevision[], 
   if (list.more && selected.length > MORE_ITEMS_LIMIT) fail("$bindings.lists", `show-more list exceeds ${MORE_ITEMS_LIMIT} items`);
   if (list.search && selected.length > SEARCH_ITEMS_LIMIT) fail("$bindings.lists", `検索対象は${SEARCH_ITEMS_LIMIT}件までです。公開項目を絞り込んでください。`);
   if (!order) return selected.slice(0, itemLimit);
-  const timestamp = schema.collections.find(({ id }) => id === list.collectionId)?.fields.find(({ fieldId }) => fieldId === order.fieldId)?.type === "datetime";
+  const type = schema.collections.find(({ id }) => id === list.collectionId)?.fields.find(({ fieldId }) => fieldId === order.fieldId)?.type;
+  // 値の無い項目は、向きによらず後ろに並べる。
+  const sortable = (value: unknown): value is string | number => type === "number" ? typeof value === "number" : typeof value === "string";
   return selected.sort((a, b) => {
     const x = a.values[order.fieldId], y = b.values[order.fieldId];
-    if (typeof x !== "string" || typeof y !== "string") return Number(typeof y === "string") - Number(typeof x === "string");
-    const difference = timestamp ? Math.sign(Date.parse(x) - Date.parse(y)) : x < y ? -1 : x > y ? 1 : 0;
+    if (!sortable(x) || !sortable(y)) return Number(sortable(y)) - Number(sortable(x));
+    const difference = type === "datetime" ? Math.sign(Date.parse(x as string) - Date.parse(y as string)) : x < y ? -1 : x > y ? 1 : 0;
     return order.direction === "asc" ? difference : -difference;
   }).slice(0, itemLimit);
 }
 
 function applyMapping(node: ElementNode, binding: CmsPageFieldBinding, item: CmsItemRevision, richText: (value: string) => PageNode[],
-  textNodes: (value: string) => PageNode[], longText: boolean): void {
+  textNodes: (value: string) => PageNode[], field: CmsField | undefined, locale: string): void {
   const value = item.values[binding.fieldId];
+  // 数値・はい/いいえ・位置は、値が無くても要素の仮の文字を残さない。
+  if (binding.target === "text" && field && isCollectionDisplayValueField(field)) {
+    const text = collectionDisplayText(field, value, locale);
+    node.children = text ? [{ type: "text", text }] : [];
+    return;
+  }
   if (value === null || value === undefined) return;
   switch (binding.target) {
     case "image": {
@@ -607,7 +617,7 @@ function applyMapping(node: ElementNode, binding: CmsPageFieldBinding, item: Cms
     case "text": {
       const text = string(value, "$binding.text", 100000);
       const displayText = binding.format ? formatDate(text, binding.format) ?? text : text;
-      node.children = longText ? textNodes(displayText) : [{ type: "text", text: displayText }];
+      node.children = field?.type === "longText" ? textNodes(displayText) : [{ type: "text", text: displayText }];
       return;
     }
     case "rich-text":
@@ -736,7 +746,12 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
   if (listItemRevisions) uniqueCmsKeys(listItemRevisions.map(({ collectionId, itemId, revision }) => `${cmsItemKey({ collectionId, itemId })}/${revision}`), "$bindings.listItemRevisions");
   const listItemsSource = listItemRevisions?.map(({ collectionId, itemId, revision }) => items.find((item) => item.collectionId === collectionId
     && item.itemId === itemId && item.revision === revision) ?? fail("$bindings.listItemRevisions", "CMS item scope mismatch")) ?? items;
-  const fieldTypes = new Map(schema.collections.flatMap((collection) => collection.fields.map((field) => [`${collection.id}/${field.fieldId}`, field.type] as const)));
+  const fieldDefinitions = new Map(schema.collections.flatMap((collection) => collection.fields.map((field) => [`${collection.id}/${field.fieldId}`, field] as const)));
+  /** 値が無いと扱う値。数値・はい/いいえ・位置は、ページに出す文字があるかで判断する（「いいえ」は空）。 */
+  const boundValue = (item: CmsItemRevision, fieldId: string): unknown => {
+    const field = fieldDefinitions.get(`${item.collectionId}/${fieldId}`);
+    return field && isCollectionDisplayValueField(field) ? collectionDisplayText(field, item.values[fieldId], page.locale) : item.values[fieldId];
+  };
   const titleFields = new Map(schema.collections.map((collection) => [collection.id, collection.titleField] as const));
   const itemTitle = (item: CmsItemRevision) => {
     const value = item.values[titleFields.get(item.collectionId) ?? ""];
@@ -829,7 +844,8 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
   /** カードの副題が空なら、本文の冒頭を出す。 */
   function cardItem(item: CmsItemRevision, binding: CmsPageFieldBinding): CmsItemRevision {
     const value = item.values[binding.fieldId];
-    if (binding.target !== "text" || typeof value === "string" && oneLine(value)
+    const field = fieldDefinitions.get(`${item.collectionId}/${binding.fieldId}`);
+    if (binding.target !== "text" || typeof value === "string" && oneLine(value) || field && isCollectionDisplayValueField(field)
       || schema.collections.find(({ id }) => id === item.collectionId)?.subtitleField !== binding.fieldId) return item;
     const text = excerpt(item);
     return text ? { ...item, values: { ...item.values, [binding.fieldId]: text } } : item;
@@ -865,7 +881,7 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
       let boundImage = false;
       for (const binding of fields) if (binding.nodeId === node.id) {
         const source = repeated ? cardItem(item, binding) : item;
-        applyMapping(copy, binding, source, richText, textNodes, fieldTypes.get(`${item.collectionId}/${binding.fieldId}`) === "longText");
+        applyMapping(copy, binding, source, richText, textNodes, fieldDefinitions.get(`${item.collectionId}/${binding.fieldId}`), page.locale);
         if (binding.target === "image") {
           imageFieldId = binding.fieldId;
           if (!emptyValue(source.values[binding.fieldId])) boundImage = true;
@@ -887,7 +903,7 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
     references: readonly CmsPageReferenceListBinding[] | undefined, parent?: ElementNode): PageNode[] {
     // 値が空の結び付けが指す要素（または祖先）は出さない。カードの副題は、本文の冒頭で補った値で判定する。
     const hidden = item ? new Set(fields.flatMap((binding) => binding.hideWhenEmpty !== undefined
-      && emptyValue((repeated ? cardItem(item, binding) : item).values[binding.fieldId])
+      && emptyValue(boundValue(repeated ? cardItem(item, binding) : item, binding.fieldId))
       ? [binding.hideWhenEmpty === true ? binding.nodeId : binding.hideWhenEmpty] : [])) : undefined;
     return nodes.flatMap((node, index) => {
       if (hidden?.size && node.type === "element" && hidden.has(node.id)) return [];

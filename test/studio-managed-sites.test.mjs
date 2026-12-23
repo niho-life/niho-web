@@ -10152,3 +10152,60 @@ testWithD1("imported HTML can be edited in Studio, published and pulled again", 
   assert.equal(pulled.body[0].children[0].style.base.color, "#123456");
   assert.equal(pulled.body[0].children[0].style.base.marginTop, "24px");
 });
+
+testWithD1("CMS の数値・はい/いいえ・位置は CLI でも定義でき、公開物にはおおよその位置と非公開の位置の正確な値を出さない (#969)", async (t) => {
+  const h = await fixture(t, { cms: true }), site = await cmsSite(h, "cms-measures");
+  const origin = "https://draft.example.test";
+  h.env.LIVE_PREVIEW_ORIGIN = origin;
+  h.env.LIVE_PREVIEW_SECRET = "live-preview-test-secret-0123456789abcdef";
+  const cli = async (operation, input, options = {}) => body(await h.send(MANAGEMENT_ORIGIN, "POST",
+    `/api/edit/v2/sites/${site.siteId}/operations/${operation}`, { siteId: site.siteId, ...input }, { cli: true, ...options }), 200);
+  // 定義の変更は `niho-edit --studio cms-schema-save` と同じ操作で行う。
+  const initial = await cli("cms.schema.read", {});
+  const { routeTableRevision } = await cli("cms.release.current", {});
+  const nextSchema = structuredClone(initial);
+  nextSchema.collections[0].fields.push(
+    { fieldId: "price", key: "price", label: "料金", type: "number", unit: "円", placement: "side" },
+    { fieldId: "open", key: "open", label: "予約できる", type: "boolean", placement: "side" },
+    { fieldId: "place", key: "place", label: "場所", type: "location", precision: "approximate", placement: "side" },
+    { fieldId: "secret", key: "secret", label: "非公開の場所", type: "location", precision: "hidden", placement: "side" });
+  const { plan } = await cli("cms.schema.plan", { expectedSchemaRevision: initial.schemaRevision,
+    routeTableVersions: [{ locale: "ja", revision: routeTableRevision }], nextSchema, replacements: [] });
+  const { result: { schemaRevision } } = await cli("cms.schema.apply", { operationId: plan.operationId, confirmationToken: plan.confirmationToken });
+
+  const exact = { lat: 35.319123, lng: 139.546987, address: "架空市見本町1-2" };
+  const secret = { lat: 34.987654, lng: 138.123456, address: "架空市非公開町3" };
+  const exactNumbers = /35\.319123|139\.546987|34\.987654|138\.123456|架空市非公開町/u;
+  const created = await createDraft(site, schemaRevision);
+  const { item: draft } = await cli("cms.items.save", { ...versioned(created),
+    values: { ...values("見本の場所", "measures"), price: 85000, open: true, place: exact, secret } }, { headers: headers() });
+  assert.deepEqual([draft.values.place, draft.values.secret], [exact, secret], "drafts keep the exact values");
+  await publishCmsItem(site, draft);
+
+  const released = await site.read("cms.release.current");
+  assert.deepEqual(released.snapshot.items[0].values.place, { lat: 35.32, lng: 139.55, address: exact.address });
+  assert.equal(released.snapshot.items[0].values.secret, null);
+  const { items } = await site.read("cms.items.list", { collectionId: "posts", deleted: false });
+  assert.equal(items[0].status, "published", "a rounded location is not an unpublished change");
+
+  const page = await (await site.pub("/posts/measures")).text();
+  assert.match(page, /料金: 85,000円/u);
+  assert.match(page, /<p>予約できる<\/p>/u);
+  assert.match(page, /架空市見本町1-2/u);
+  assert.doesNotMatch(page, exactNumbers);
+  // 下書きの版（項目ごとの blob）のほかに、正確な値を持つ保存物は無い。
+  const publicObjects = [...h.objects].filter(([key]) => !/\/(items|localizations)\//u.test(key));
+  assert.ok(publicObjects.length > 0);
+  for (const [key, value] of publicObjects) assert.doesNotMatch(Buffer.from(value).toString("utf8"), exactNumbers, key);
+
+  const endpoint = `/api/edit/v1/sites/${site.siteId}/operations/site.live-preview`;
+  const issued = await body(await h.send(MANAGEMENT_ORIGIN, "POST", endpoint + ".issue", { expectedVersion: 0 }), 200);
+  const url = new URL(issued.url);
+  const handoff = await h.send(origin, "GET", url.pathname + "cms/posts/measures" + url.search, undefined, { auth: false });
+  const cookie = handoff.headers.get("Set-Cookie").split(";", 1)[0];
+  const live = await h.send(origin, "GET", new URL(handoff.headers.get("Location")).pathname, undefined, { auth: false, headers: { Cookie: cookie } });
+  assert.equal(live.status, 200);
+  const preview = await live.text();
+  assert.match(preview, /架空市見本町1-2/u);
+  assert.doesNotMatch(preview, exactNumbers, "the shared live preview is as public as the site");
+});

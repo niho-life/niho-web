@@ -41,10 +41,11 @@ function failureMessage(error: unknown) {
   return "操作が完了しませんでした。内容を確認して再度お試しください。";
 }
 
-const CMS_FIELD_TYPES: readonly CollectionFieldType[] = ["text", "longText", "richText", "url", "image", "select", "reference", "tags", "datetime", "slug", "gallery"];
+const CMS_FIELD_TYPES: readonly CollectionFieldType[] = ["text", "longText", "richText", "number", "boolean", "location", "url", "image", "select", "reference", "tags", "datetime", "slug", "gallery"];
 const CMS_FIELD_LABELS: Readonly<Record<CollectionFieldType, string>> = {
   text: "短いテキスト", longText: "複数行テキスト", richText: "リッチテキスト", url: "URL", image: "画像", select: "選択肢",
-  reference: "別コレクションの項目", tags: "タグ", datetime: "日時", slug: "スラッグ", gallery: "画像ギャラリー"
+  reference: "別コレクションの項目", tags: "タグ", datetime: "日時", slug: "スラッグ", gallery: "画像ギャラリー",
+  number: "数値", boolean: "はい/いいえ", location: "位置（緯度・経度）"
 };
 /** 版（schemaRevision）を除いて定義が同じか。一覧の更新で版だけ進んだ下書きを「変更あり」にしない。 */
 const sameDefinition = (a: CmsSchema, b: CmsSchema) => JSON.stringify({ ...a, schemaRevision: "" }) === JSON.stringify({ ...b, schemaRevision: "" });
@@ -227,9 +228,9 @@ function ManagedCmsSettings({ projectId, siteId, onClose, onChanged }: { readonl
       const field = schema.collections.find(({ id }) => id === problem.collectionId)?.fields.find(({ fieldId }) => fieldId === problem.fieldId);
       if (!field) continue;
       let value: unknown = raw;
-      if (["image", "gallery", "select", "reference", "tags"].includes(field.type)) {
+      if (["image", "gallery", "select", "reference", "tags", "number", "boolean", "location"].includes(field.type)) {
         try { value = JSON.parse(raw); }
-        catch { throw new RequestFailed(400, `${field.label}: 画像・選択肢・参照・タグの値は有効なJSONで入力してください。`); }
+        catch { throw new RequestFailed(400, `${field.label}: 画像・選択肢・参照・タグ・数値・はい/いいえ・位置の値は有効なJSONで入力してください。`); }
       }
       const group = groups.get(key) ?? { collectionId: problem.collectionId, itemId: problem.itemId, locale: problem.locale, values: {} };
       group.values[problem.fieldId] = value; groups.set(key, group);
@@ -324,6 +325,9 @@ function ManagedCmsSettings({ projectId, siteId, onClose, onChanged }: { readonl
       : type === "datetime" ? { ...base, type: "datetime" as const }
       : type === "slug" ? { ...base, type: "slug" as const }
       : type === "gallery" ? { ...base, type: "gallery" as const, captionLabel: "説明" }
+      : type === "number" ? { ...base, type: "number" as const }
+      : type === "location" ? { ...base, type: "location" as const, precision: "exact" as const }
+      : type === "boolean" ? { fieldId: base.fieldId, key: base.key, label: base.label, placement: base.placement, ...(base.hint ? { hint: base.hint } : {}), type: "boolean" as const }
       : existing;
     updateField(collection.id, fieldId, () => next);
   }
@@ -401,7 +405,10 @@ function ManagedCmsSettings({ projectId, siteId, onClose, onChanged }: { readonl
                   <select aria-label="種類" value={field.type} onChange={(event) => changeFieldType(editableCollection, field.fieldId, event.target.value)}>
                     {CMS_FIELD_TYPES.map((type) => <option key={type} value={type}>{CMS_FIELD_LABELS[type]}</option>)}
                   </select>
-                  {field.placement === "hidden"
+                  {field.type === "boolean"
+                    // はい/いいえは必須にできない。ほかの行と列をそろえるため、場所だけ残す。
+                    ? <label className="studio-native-cms-required studio-native-cms-no-required"><input type="checkbox" disabled tabIndex={-1} /> 必須</label>
+                    : field.placement === "hidden"
                     ? <span className="studio-native-cms-hidden-mark" title="項目の画面に出さない欄です（値は保ちます）">非表示</span>
                     : <label className="studio-native-cms-required"><input type="checkbox" checked={field.required ?? false} onChange={(event) => updateField(editableCollection.id, field.fieldId, (current) => ({ ...current, required: event.target.checked }))} /> 必須</label>}
                   <span className="studio-native-cms-row-actions">
@@ -446,12 +453,13 @@ function ManagedCmsSettings({ projectId, siteId, onClose, onChanged }: { readonl
               const itemTitle = problem.itemId ? list.items.find(({ id }) => id === problem.itemId)?.title : undefined;
               const where = [problem.itemId ? itemTitle !== undefined ? `「${itemTitle || "無題"}」` : "ある項目" : null, field ? `「${field.label}」` : null].filter(Boolean).join("の");
               const replacementKey = `${problem.locale}/${problem.collectionId}/${problem.itemId}/${problem.fieldId}`;
-              const listValue = field && ["image", "gallery", "select", "reference", "tags"].includes(field.type);
+              const example = !field ? "値を入力" : ["image", "gallery", "select", "reference", "tags"].includes(field.type) ? '例: ["値1", "値2"]'
+                : field.type === "number" ? "例: 120" : field.type === "boolean" ? "例: true" : field.type === "location" ? '例: {"lat":35.319,"lng":139.546}' : "値を入力";
               return <li key={`${problem.code}/${problem.collectionId}/${problem.itemId}/${problem.fieldId}/${index}`}>
                 {where && <strong>{where}: </strong>}{problem.message}
                 {(problem.code === "conversion" || problem.code === "value") && problem.collectionId && problem.itemId && problem.locale && problem.fieldId && <label>
                   新しい値 <textarea value={schemaReplacements[replacementKey] ?? ""}
-                    placeholder={listValue ? '例: ["値1", "値2"]' : "値を入力"}
+                    placeholder={example}
                     onChange={(event) => setSchemaReplacements((previous) => ({ ...previous, [replacementKey]: event.target.value }))} />
                 </label>}
               </li>;
@@ -512,6 +520,31 @@ function CmsSchemaFieldOptions({ field, collections, disabled, update }: {
       while (field.options.some(({ id }) => id === `option_${number}`)) number += 1;
       update({ ...field, options: [...field.options, { id: `option_${number}`, label: `選択肢 ${field.options.length + 1}` }] });
     }}>選択肢を追加</button>
+  </>;
+  if (field.type === "number") {
+    const optionalNumber = (name: "decimals" | "min" | "max", text: string) => {
+      if (text === "") { const { [name]: _removed, ...rest } = field; update(rest); }
+      else update({ ...field, [name]: Number(text) });
+    };
+    return <>
+      <label>単位 <input disabled={disabled} value={field.unit ?? ""} maxLength={20} placeholder="円・㎡・人 など" onChange={(event) => {
+        if (event.target.value) update({ ...field, unit: event.target.value });
+        else { const { unit: _unit, ...rest } = field; update(rest); }
+      }} /></label>
+      <label>小数の桁数 <input type="number" min="0" max="10" disabled={disabled} value={field.decimals ?? ""} onChange={(event) => optionalNumber("decimals", event.target.value)} /></label>
+      <label>最小 <input type="number" step="any" disabled={disabled} value={field.min ?? ""} onChange={(event) => optionalNumber("min", event.target.value)} /></label>
+      <label>最大 <input type="number" step="any" disabled={disabled} value={field.max ?? ""} onChange={(event) => optionalNumber("max", event.target.value)} /></label>
+      <label><input type="checkbox" disabled={disabled} checked={field.grouping !== false} onChange={(event) => {
+        if (!event.target.checked) update({ ...field, grouping: false });
+        else { const { grouping: _grouping, ...rest } = field; update(rest); }
+      }} /> 3桁ごとに区切る（例: 12,000。年などは外す）</label>
+    </>;
+  }
+  if (field.type === "location") return <>
+    <label>公開する位置の細かさ <select disabled={disabled} value={field.precision} onChange={(event) => update({ ...field, precision: event.target.value as typeof field.precision })}>
+      <option value="exact">正確な位置</option><option value="approximate">おおよその位置（約1km単位に丸める）</option><option value="hidden">出さない</option>
+    </select></label>
+    <p>住所は入力したとおりに公開します（「出さない」なら住所も出しません）。</p>
   </>;
   if (field.type === "reference") return <>
     <label>参照先 <select disabled={disabled} value={field.collectionId} onChange={(event) => update({ ...field, collectionId: event.target.value })}>

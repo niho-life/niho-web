@@ -1,5 +1,5 @@
 import {
-  collectionPublicPath, parseCollectionSchemaResult, parseCollectionValues, validateCollectionValues,
+  collectionPublicPath, collectionPublicValue, parseCollectionSchemaResult, parseCollectionValues, validateCollectionValues,
   type CollectionDefinition, type CollectionField, type CollectionValue, type CollectionValues
 } from "./collection-model.js";
 import { validatePagePath } from "./pages.js";
@@ -137,6 +137,13 @@ export function parseCmsValues(input: unknown, collection: CmsCollection, path =
   keys(value, collection.fields.map(({ fieldId }) => fieldId), path);
   return parseCollectionValues(value, fieldIdDefinition(collection), path);
 }
+/** 公開物に出す値（位置は公開の細かさに従って丸める）。公開する版と、公開版との比較は、この値を使う。 */
+export function cmsPublicValues(collection: CmsCollection, values: CollectionValues): CollectionValues {
+  return Object.fromEntries(Object.entries(values).map(([fieldId, value]) => {
+    const field = collection.fields.find((entry) => entry.fieldId === fieldId);
+    return [fieldId, field ? collectionPublicValue(field, value) : value];
+  }));
+}
 export function cmsValueProblems(collection: CmsCollection, values: CollectionValues): CmsProblem[] {
   return validateCollectionValues(fieldIdDefinition(collection), values).map(({ field, message }) => ({
     code: "value", collectionId: collection.id, fieldId: field, message
@@ -172,7 +179,7 @@ export type CmsMigration = {
 export type CmsRouteBoundMigration = CmsMigration & { readonly routeTableVersions: readonly CmsRouteTableVersion[]; readonly sourceLocale: string };
 const textualTypes = new Set(["text", "longText", "slug", "url"]);
 function convertValue(value: CollectionValue, before: CmsField, after: CmsField): CollectionValue | undefined {
-  if (value === null || value === "" || (Array.isArray(value) && value.length === 0)) return undefined;
+  if (value === null || value === "" || value === false || (Array.isArray(value) && value.length === 0)) return undefined;
   const comparable = before.type === after.type && (before.type !== "reference" || after.type !== "reference" || before.collectionId === after.collectionId);
   if (comparable || (textualTypes.has(before.type) && textualTypes.has(after.type))) return value;
   throw new DocumentValidationError("values", "explicit replacement required for CMS field type change");

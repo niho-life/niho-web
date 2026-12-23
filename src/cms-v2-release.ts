@@ -4,7 +4,7 @@ import { DocumentValidationError, fail, keys, localeCode, record } from "./valid
 import { cmsReleaseAssetUses, parseCmsPublicAssets, type CmsPublicAsset } from "./cms-v2-assets.js";
 import { CMS_ROUTE_RESERVATION_LIMIT, parseCmsRoutePath, parseCmsRouteRevision, parseCmsRouteTable, planCmsRouteTable, type CmsRouteTable } from "./cms-v2-routes.js";
 import {
-  cmsArray, cmsCollection, cmsId, cmsItemKey, cmsLegacyCollections, cmsLegacyValues, cmsReferenceProblems, cmsValueProblems, migrateCmsFieldValue,
+  cmsArray, cmsCollection, cmsId, cmsItemKey, cmsLegacyCollections, cmsLegacyValues, cmsPublicValues, cmsReferenceProblems, cmsValueProblems, migrateCmsFieldValue,
   parseCmsItemRevision, parseCmsSchema, uniqueCmsKeys, type CmsCollection, type CmsField, type CmsItemKey, type CmsItemRevision, type CmsProblem, type CmsSchema
 } from "./cms-v2-schema.js";
 
@@ -229,9 +229,11 @@ export function planCmsRelease(input: unknown, releaseIdInput: string, context: 
       if (collection.pathField) problems.push({ ...target, code: "route", fieldId: collection.pathField, message: "項目の公開パスを確認してください。" });
       else if (collection.pathPrefix !== null) problems.push({ ...target, code: "route", message: "公開 URL に使えるスラッグを入力してください。" });
     }
+    // 必須や範囲は元の値で確かめ、release には公開する値（位置の丸め）を入れる。
     problems.push(...cmsValueProblems(collection, values).map((problem) => ({ ...problem, ...target })));
-    items.push({ ...item, values, path,
-      ...cmsReleaseItemTimes(previousItems.get(cmsItemKey(item)), previous?.schema ?? null, schema, collection, values, now, context.initialTimes) });
+    const published = cmsPublicValues(collection, values);
+    items.push({ ...item, values: published, path,
+      ...cmsReleaseItemTimes(previousItems.get(cmsItemKey(item)), previous?.schema ?? null, schema, collection, published, now, context.initialTimes) });
   }
   const assetManifest = new Map<string, CmsPublicAsset>();
   try {

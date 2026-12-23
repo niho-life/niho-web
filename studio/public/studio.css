@@ -248,6 +248,7 @@
 /* 定義はフィールドを1行ずつ（名前・種類・必須・並べ替え・削除）。補足と種類ごとの設定は「詳細」に畳む（#678）。 */
 .studio-native-cms-schema label.studio-native-cms-required { display: inline-flex; align-items: center; gap: .25rem; white-space: nowrap; }
 .studio-native-cms-row-actions { display: inline-flex; gap: .25rem; }
+.studio-native-cms-no-required { visibility: hidden; }
 .studio-native-cms-hidden-mark { color: var(--nw-text-sub); font-size: .8125rem; white-space: nowrap; }
 .studio-native-cms-schema { display: grid; gap: .9rem; }
 .studio-native-cms-schema label { display: grid; gap: .25rem; align-content: start; }

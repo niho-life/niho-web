@@ -49,9 +49,19 @@ export type CollectionDatetimeField = FieldBase & { readonly type: "datetime" };
 export type CollectionSlugField = FieldBase & { readonly type: "slug" };
 /** 画像と説明の並び（作品・活動など）。値は CollectionGalleryEntry[]。 */
 export type CollectionGalleryField = FieldBase & { readonly type: "gallery"; readonly captionLabel: string; readonly maxItems?: number; readonly captionMaxLength?: number };
+/** 数値。unit はページに出すときに後ろへ付け、decimals は小数の桁数の上限。grouping が false なら3桁ごとに区切らない（年など）。 */
+export type CollectionNumberField = FieldBase & { readonly type: "number"; readonly unit?: string; readonly decimals?: number; readonly min?: number; readonly max?: number; readonly grouping?: false };
+/** はい/いいえ。値の無い項目は「いいえ」。 */
+export type CollectionBooleanField = FieldBase & { readonly type: "boolean" };
+/** 公開する位置の細かさ。approximate は公開物を作るときに緯度・経度を丸め、hidden は位置の値（住所を含む）を公開物に出さない。 */
+export type CollectionLocationPrecision = "exact" | "approximate" | "hidden";
+export type CollectionLocationField = FieldBase & { readonly type: "location"; readonly precision: CollectionLocationPrecision };
+/** 緯度・経度と表示用の住所。緯度と経度は両方あるか両方無い。住所だけの値は、地図に並ばない。 */
+export type CollectionLocation = { readonly lat: number; readonly lng: number; readonly address?: string } | { readonly address: string };
 export type CollectionField =
   | CollectionTextField | CollectionLongTextField | CollectionRichTextField | CollectionUrlField | CollectionImageField
-  | CollectionSelectField | CollectionReferenceField | CollectionTagsField | CollectionDatetimeField | CollectionSlugField | CollectionGalleryField;
+  | CollectionSelectField | CollectionReferenceField | CollectionTagsField | CollectionDatetimeField | CollectionSlugField | CollectionGalleryField
+  | CollectionNumberField | CollectionBooleanField | CollectionLocationField;
 export type CollectionFieldType = CollectionField["type"];
 /** CMS 項目画像の正本。既存ホストの移行期間中は URL も読み取れる。 */
 export type CollectionImageValue = string | AssetReference;
@@ -94,8 +104,8 @@ export type CollectionItemSummary = {
 };
 /** gallery の 1 行。id は既存の行の id（新しく足した行は ""）。image は安定素材参照または移行前 URL。 */
 export type CollectionGalleryEntry = { readonly id: string; readonly image: CollectionImageValue | null; readonly caption: string };
-/** text・longText・url・slug・richText は string、image は安定素材参照/移行前 URL/null、datetime は string|null、gallery は CollectionGalleryEntry[]。 */
-export type CollectionValue = string | null | AssetReference | readonly string[] | readonly CollectionGalleryEntry[];
+/** text・longText・url・slug・richText は string、image は安定素材参照/移行前 URL/null、datetime は string|null、gallery は CollectionGalleryEntry[]、number は number|null、boolean は boolean、location は CollectionLocation|null。 */
+export type CollectionValue = string | number | boolean | null | AssetReference | CollectionLocation | readonly string[] | readonly CollectionGalleryEntry[];
 export type CollectionValues = Readonly<Record<string, CollectionValue>>;
 
 /** Resolve an item's URL path using the field names of the supplied definition and values. */
@@ -268,6 +278,25 @@ function bool(value: unknown, path: string): boolean {
   if (typeof value !== "boolean") fail(path, "expected a boolean");
   return value;
 }
+/** 数値の値・最小・最大の上限（これより大きい絶対値は扱わない）。 */
+const NUMBER_LIMIT = 1e15;
+function finiteNumber(value: unknown, path: string): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || Math.abs(value) > NUMBER_LIMIT) fail(path, "expected a finite number");
+  return value;
+}
+function coordinate(value: unknown, path: string, max: number): number {
+  const result = finiteNumber(value, path);
+  if (Math.abs(result) > max) fail(path, "coordinate is out of range");
+  return result;
+}
+function locationValue(value: unknown, path: string): CollectionLocation | null {
+  const source = record(value, path);
+  keys(source, ["lat", "lng", "address"], path);
+  const address = source.address === undefined ? "" : lineText(source.address, `${path}.address`, 500);
+  if ((source.lat === undefined) !== (source.lng === undefined)) fail(path, "location needs both lat and lng");
+  if (source.lat === undefined) return address ? { address } : null;
+  return { lat: coordinate(source.lat, `${path}.lat`, 90), lng: coordinate(source.lng, `${path}.lng`, 180), ...(address ? { address } : {}) };
+}
 function optional<T>(source: Record<string, unknown>, name: string, parse: (value: unknown) => T): T | undefined {
   return source[name] === undefined ? undefined : parse(source[name]);
 }
@@ -328,6 +357,9 @@ const fieldKeys: Record<CollectionFieldType, readonly string[]> = {
   datetime: [],
   slug: [],
   gallery: ["captionLabel", "maxItems", "captionMaxLength"],
+  number: ["unit", "decimals", "min", "max", "grouping"],
+  boolean: [],
+  location: ["precision"],
 };
 const baseKeys = ["key", "label", "hint", "required", "placement", "type"];
 
@@ -382,6 +414,28 @@ function parseField(input: unknown, path: string, parseOptions?: CollectionParse
     case "tags": return { ...base, type: "tags" };
     case "datetime": return { ...base, type: "datetime" };
     case "slug": return { ...base, type: "slug" };
+    case "number": {
+      const unit = optional(source, "unit", (value) => label(value, `${path}.unit`, 20));
+      const decimals = optional(source, "decimals", (value) => {
+        if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > 10) fail(`${path}.decimals`, "expected 0 to 10");
+        return value;
+      });
+      const min = optional(source, "min", (value) => finiteNumber(value, `${path}.min`));
+      const max = optional(source, "max", (value) => finiteNumber(value, `${path}.max`));
+      if (min !== undefined && max !== undefined && min > max) fail(`${path}.max`, "max must not be below min");
+      if (source.grouping !== undefined && typeof source.grouping !== "boolean") fail(`${path}.grouping`, "expected a boolean");
+      return { ...base, type: "number", ...(unit === undefined ? {} : { unit }), ...(decimals === undefined ? {} : { decimals }),
+        ...(min === undefined ? {} : { min }), ...(max === undefined ? {} : { max }), ...(source.grouping === false ? { grouping: false as const } : {}) };
+    }
+    case "boolean": {
+      if (base.required === true) fail(`${path}.required`, "boolean field cannot be required");
+      return { ...base, type: "boolean" };
+    }
+    case "location": {
+      const precision = source.precision;
+      if (precision !== "exact" && precision !== "approximate" && precision !== "hidden") fail(`${path}.precision`, "invalid location precision");
+      return { ...base, type: "location", precision };
+    }
     case "gallery": {
       const maxItems = optional(source, "maxItems", (value) => positiveInt(value, `${path}.maxItems`, COLLECTION_GALLERY_LIMIT));
       const captionMaxLength = optional(source, "captionMaxLength", (value) => positiveInt(value, `${path}.captionMaxLength`, 100_000));
@@ -510,6 +564,9 @@ export function parseCollectionValues(input: unknown, definition: CollectionDefi
       case "gallery":
         result[field.key] = raw === undefined || raw === null ? [] : parseGalleryEntries(raw, at);
         break;
+      case "number": result[field.key] = raw === undefined || raw === null || raw === "" ? null : finiteNumber(raw, at); break;
+      case "boolean": result[field.key] = raw === undefined || raw === null ? false : bool(raw, at); break;
+      case "location": result[field.key] = raw === undefined || raw === null || raw === "" ? null : locationValue(raw, at); break;
     }
   }
   return result;
@@ -700,21 +757,68 @@ export function parseCollectionEnglishPublicationsRetryResult(input: unknown): C
 
 /* ---------- 値の検証（公開・予約の前） ---------- */
 
+/** 位置の値が緯度・経度を持つか。 */
+export function hasCoordinates(value: CollectionValue | undefined): value is Extract<CollectionLocation, { lat: number }> {
+  return typeof value === "object" && value !== null && !Array.isArray(value) && "lat" in value;
+}
 function isEmpty(field: CollectionField, value: CollectionValue | undefined): boolean {
   if (value === null || value === undefined) return true;
+  // 住所だけの位置は、必須の位置として数えない（地図に並べられないため）。
+  if (field.type === "location") return !hasCoordinates(value);
   if (typeof value !== "string") return Array.isArray(value) && value.length === 0;
   if (field.type !== "richText") return !value.trim();
   // 本文はタグと空白（&nbsp; を含む）だけなら空。画像・区切り線は中身として数える。
   return !/<(?:img|hr)\b/iu.test(value) && !value.replace(/<[^>]*>/gu, "").replace(/&nbsp;|\u00a0/gu, "").trim();
 }
 
-/** 必須・長さ・slug・url・日時・選択肢を確かめる。戻り値は definition の並び順。 */
+function withinDecimals(value: number, decimals: number): boolean {
+  const scaled = value * 10 ** decimals;
+  return Math.abs(scaled - Math.round(scaled)) <= Number.EPSILON * Math.max(1, Math.abs(scaled)) * 4;
+}
+
+/** 数値を、定義の桁数・区切り・単位で表す（例「85,000円」）。 */
+export function formatCollectionNumber(field: CollectionNumberField, value: number, locale = "ja"): string {
+  const text = new Intl.NumberFormat(locale, { maximumFractionDigits: field.decimals ?? 10, useGrouping: field.grouping !== false }).format(value);
+  return field.unit ? text + field.unit : text;
+}
+
+/** ページに文字として出す型。text などと違い、値は文字列ではない。 */
+export function isCollectionDisplayValueField(field: Pick<CollectionField, "type">): boolean {
+  return field.type === "number" || field.type === "boolean" || field.type === "location";
+}
+
+/**
+ * 数値・はい/いいえ・位置の値を、ページに出す文字にする。数値は単位つき、はい/いいえは「はい」のとき項目名、位置は住所。
+ * 出す文字が無ければ空文字列。
+ */
+export function collectionDisplayText(field: CollectionField, value: CollectionValue | undefined, locale = "ja"): string {
+  if (field.type === "number") return typeof value === "number" ? formatCollectionNumber(field, value, locale) : "";
+  if (field.type === "boolean") return value === true ? field.label : "";
+  if (field.type === "location") return typeof value === "object" && value !== null && !Array.isArray(value) && "address" in value ? value.address ?? "" : "";
+  return typeof value === "string" ? value : "";
+}
+
+/** おおよその位置の丸め（小数点以下2桁。緯度で約1.1km）。 */
+const APPROXIMATE_DIGITS = 100;
+/**
+ * 公開物に出す値。位置は定義の公開の細かさに従う（approximate は丸め、hidden は出さない）。ほかの値はそのまま。
+ * 公開する値はこの関数を通し、正確な位置を公開物に含めない。
+ */
+export function collectionPublicValue(field: CollectionField, value: CollectionValue): CollectionValue {
+  if (field.type !== "location" || field.precision === "exact" || value === null) return value;
+  if (field.precision === "hidden") return null;
+  if (!hasCoordinates(value)) return value;
+  const rounded = (coordinate: number) => Math.round(coordinate * APPROXIMATE_DIGITS) / APPROXIMATE_DIGITS;
+  return { ...value, lat: rounded(value.lat), lng: rounded(value.lng) };
+}
+
+/** 必須・長さ・slug・url・日時・数値の範囲・選択肢を確かめる。戻り値は definition の並び順。 */
 export function validateCollectionValues(definition: CollectionDefinition, values: CollectionValues): CollectionFieldError[] {
   const errors: CollectionFieldError[] = [];
   for (const field of definition.fields) {
     const value = values[field.key];
     const push = (message: string) => errors.push({ field: field.key, message });
-    if (field.required && isEmpty(field, value)) { push(field.type === "image" ? "画像を選んでください。" : field.type === "select" || field.type === "reference" ? "選んでください。" : field.type === "gallery" ? "1 件以上追加してください。" : "入力してください。"); continue; }
+    if (field.required && isEmpty(field, value)) { push(field.type === "image" ? "画像を選んでください。" : field.type === "select" || field.type === "reference" ? "選んでください。" : field.type === "gallery" ? "1 件以上追加してください。" : field.type === "location" ? "緯度と経度を入力してください。" : "入力してください。"); continue; }
     if (isEmpty(field, value)) continue;
     switch (field.type) {
       case "text": case "longText":
@@ -729,6 +833,15 @@ export function validateCollectionValues(definition: CollectionDefinition, value
       case "datetime":
         if (!isIsoTimestamp(value)) push("日時を正しく入力してください。");
         break;
+      case "number": {
+        if (typeof value !== "number") break;
+        if (field.min !== undefined && value < field.min) push(`${formatCollectionNumber(field, field.min)} 以上にしてください。`);
+        else if (field.max !== undefined && value > field.max) push(`${formatCollectionNumber(field, field.max)} 以下にしてください。`);
+        else if (field.decimals !== undefined && !withinDecimals(value, field.decimals)) {
+          push(field.decimals === 0 ? "整数で入力してください。" : `小数点以下は ${field.decimals} 桁までにしてください。`);
+        }
+        break;
+      }
       case "image":
         if (!isAssetReference(value) && !isDisplayableImageUrl(value)) push("画像を選び直してください。");
         break;

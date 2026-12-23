@@ -135,8 +135,9 @@ function BindingForm({ adapter, target, document, version, saved, disabled, path
     {working.lists.map((list, index) => {
       if (scope.type !== "list" || index !== listIndex) return null;
       const collection = collections.find(({ id }) => id === list.collectionId);
-      const sortFields = collection?.fields.filter(({ type }) => ["text", "longText", "datetime", "slug"].includes(type)) ?? [];
-      const filterFields = collection?.fields.filter((field) => sortFields.includes(field) || field.type === "select" || field.type === "reference") ?? [];
+      const textFields = collection?.fields.filter(({ type }) => ["text", "longText", "datetime", "slug"].includes(type)) ?? [];
+      const sortFields = collection?.fields.filter((field) => textFields.includes(field) || field.type === "number") ?? [];
+      const filterFields = collection?.fields.filter((field) => textFields.includes(field) || field.type === "select" || field.type === "reference") ?? [];
       const filterField = filterFields.find(({ fieldId }) => fieldId === list.filter?.fieldId);
       const searchFields = collection?.fields.filter(({ type }) => ["text", "longText", "richText", "select", "tags", "slug"].includes(type)) ?? [];
       const root = entries.find(({ node }) => node.type === "element" && node.id === list.templateNodeId);

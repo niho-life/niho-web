@@ -38,6 +38,9 @@ const collections: CollectionDefinition[] = [
       { key: "weekdays", label: "活動する曜日", type: "select", multiple: true, options: [{ id: "mon", label: "月" }, { id: "wed", label: "水" }, { id: "sat", label: "土" }, { id: "sun", label: "日" }], placement: "side" },
       { key: "categories", label: "カテゴリ", type: "reference", multiple: true, collectionId: "categories", placement: "side" },
       { key: "website", label: "ウェブサイト", type: "url", placement: "side" },
+      { key: "fee", label: "参加費", type: "number", unit: "円", decimals: 0, min: 0, placement: "side" },
+      { key: "trial", label: "体験できる", type: "boolean", placement: "side" },
+      { key: "place", label: "活動場所", type: "location", precision: "approximate", placement: "side", hint: "サイトには、約1kmの単位で丸めた位置を出します。" },
       { key: "slug", label: "アドレス", type: "slug", required: true, placement: "side" },
     ],
   },
@@ -59,7 +62,7 @@ const put = (collectionId: string, item: Stored) => store[collectionId]!.set(ite
 let sequence = 1;
 [["c-walk", "散歩"], ["c-learn", "学び"], ["c-event", "催し"]].forEach(([id, title], index) => put("categories", { ...base, id: id!, title: title!, status: "published", publishedAt: days(-30), order: index + 1, values: { title, note: "" } }));
 put("circles", { ...base, id: "morning-yoga", title: "朝のヨガ部", subtitle: "架空の主催者 A", imageUrl: "/media/seed-green.svg", path: "/circles/morning-yoga", status: "published", publishedAt: days(-20), order: 1,
-  values: { title: "朝のヨガ部", photo: "/media/seed-green.svg", summary: "週に 2 回、朝 7 時から体をほぐします。", detail: "はじめての人も歓迎です。", hostPhoto: "/media/seed-sand.svg", host: "架空の主催者 A", weekdays: ["wed", "sat"], categories: ["c-walk"], website: "", slug: "morning-yoga",
+  values: { title: "朝のヨガ部", photo: "/media/seed-green.svg", summary: "週に 2 回、朝 7 時から体をほぐします。", detail: "はじめての人も歓迎です。", hostPhoto: "/media/seed-sand.svg", host: "架空の主催者 A", weekdays: ["wed", "sat"], categories: ["c-walk"], website: "", slug: "morning-yoga", fee: 500, trial: true, place: { lat: 35.123456, lng: 139.123456, address: "架空市見本町1-2" },
     works: [{ id: "w-1", image: "/media/seed-dusk.svg", caption: "海の見える広場で。" }, { id: "w-2", image: null, caption: "雨の日は公民館で。" }] } });
 put("circles", { ...base, id: "board-games", title: "ボードゲームの会", subtitle: "架空の主催者 B", path: "/circles/board-games", status: "changed", publishedAt: days(-12), order: 2,
   values: { title: "ボードゲームの会", photo: null, summary: "月に 1 回、いろいろなゲームを持ち寄ります。", detail: "", hostPhoto: null, host: "架空の主催者 B", weekdays: ["sun"], categories: ["c-learn"], website: "https://example.test/games", slug: "board-games" } });
