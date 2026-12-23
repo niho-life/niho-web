@@ -378,7 +378,15 @@ test("a location is published only as precisely as its field allows", () => {
 });
 
 test("number and coordinate inputs accept full width text and reject what they cannot read", async () => {
-  const { parseNumberInput, parseCoordinatesInput } = await import("../dist/collection-fields.js");
+  const { numberInputText, parseNumberInput, parseCoordinatesInput } = await import("../dist/collection-fields.js");
+  // 保存した値を欄に出した文字は、同じ値に読み直せる（指数表記にしない）。
+  for (const value of [1e-7, -2.5e-8, 1.2345e-10, 0.000001, 0, 85000, -3.5, 1e15]) {
+    const text = numberInputText(value);
+    assert.doesNotMatch(text, /e/u, text);
+    assert.equal(parseNumberInput(text), value, text);
+  }
+  assert.equal(numberInputText(1e-7), "0.0000001");
+  assert.deepEqual(parseCoordinatesInput(`${numberInputText(5e-7)}, ${numberInputText(-1e-7)}`), { lat: 5e-7, lng: -1e-7 });
   assert.equal(parseNumberInput("８５,０００"), 85000);
   assert.equal(parseNumberInput(" 1 000 "), 1000);
   assert.equal(parseNumberInput("−3.5"), -3.5);

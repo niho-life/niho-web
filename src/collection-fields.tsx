@@ -71,6 +71,13 @@ const asLocation = (value: CollectionValue | undefined): CollectionLocation | nu
   typeof value === "object" && value !== null && !Array.isArray(value) && ("address" in value || "lat" in value) ? value as CollectionLocation : null;
 /** 日本語入力の全角の数字・記号・区切りを半角にそろえる。 */
 const halfWidth = (text: string) => text.normalize("NFKC").replace(/[\u2212\u2010-\u2015\u30fc]/gu, "-").replaceAll("、", ",");
+/** 欄に出す数値の文字。`String` は 1e-6 未満を指数表記にし、欄の読み取りが受け付けないので、小数の表記にする（大きい側は 1e15 までで指数表記にならない）。 */
+export function numberInputText(value: number): string {
+  const text = String(value), small = /^(-?)(\d)(?:\.(\d+))?e-(\d+)$/u.exec(text);
+  if (!small) return text;
+  const [, sign, first, rest = "", exponent] = small;
+  return `${sign}0.${"0".repeat(Number(exponent) - 1)}${first}${rest}`;
+}
 /** 数値の入力を読む。空は null、数字として読めなければ undefined。桁区切りの「,」は読み飛ばす。 */
 export function parseNumberInput(text: string): number | null | undefined {
   const plain = halfWidth(text).replace(/[\s,]/gu, "");
@@ -201,13 +208,13 @@ function NumberControl({ field, value, common, onChange }: {
   common: { readonly id: string; readonly "aria-describedby": string | undefined; readonly "aria-invalid": true | undefined; readonly "aria-required": true | undefined };
   onChange: (value: CollectionValue) => void;
 }) {
-  const [text, setText] = useState(value === null ? "" : String(value));
+  const [text, setText] = useState(value === null ? "" : numberInputText(value));
   const emitted = useRef(value);
   // 欄の外で値が変わった（読み直し・公開版に戻す）ときだけ、打った文字を作り直す。
   useEffect(() => {
     if (value === emitted.current) return;
     emitted.current = value;
-    setText(value === null ? "" : String(value));
+    setText(value === null ? "" : numberInputText(value));
   }, [value]);
   const invalid = parseNumberInput(text) === undefined;
   return <>
@@ -226,7 +233,7 @@ function NumberControl({ field, value, common, onChange }: {
   </>;
 }
 
-const coordinatesText = (value: CollectionLocation | null) => value && "lat" in value ? `${value.lat}, ${value.lng}` : "";
+const coordinatesText = (value: CollectionLocation | null) => value && "lat" in value ? `${numberInputText(value.lat)}, ${numberInputText(value.lng)}` : "";
 const sameLocation = (left: CollectionLocation | null, right: CollectionLocation | null) => coordinatesText(left) === coordinatesText(right) && (left?.address ?? "") === (right?.address ?? "");
 
 function LocationControl({ value, controlId, describedBy, invalid, onChange }: {
