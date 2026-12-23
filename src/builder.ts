@@ -195,7 +195,7 @@ const filterGroup = (id: BuilderIdFactory, title: string, row: PageNode[]): Elem
   styled(id, "p", [{ type: "text", text: title }], { base: { fontWeight: 700, margin: "0" } }), styled(id, "div", row, filterRow)
 ], column(8));
 const filterRange = (id: BuilderIdFactory, type: "number" | "date", title: string, low: string, high: string): ElementNode => {
-  const bound = (name: string, label: string): ElementNode => styled(id, "input", [], { base: { ...formControlStyle.base, width: 160 } }, { type, name, "aria-label": label, ...(type === "number" ? { placeholder: label } : {}) });
+  const bound = (name: string, label: string): ElementNode => styled(id, "input", [], { base: { ...formControlStyle.base, width: 140 } }, { type, name, "aria-label": label, ...(type === "number" ? { placeholder: label } : {}) });
   return filterGroup(id, title, [bound("min", low), element(id, "span", "〜"), bound("max", high)]);
 };
 export const listFilterInsertionPresets: readonly InsertionPreset[] = [

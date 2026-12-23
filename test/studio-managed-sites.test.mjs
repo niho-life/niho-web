@@ -10209,3 +10209,52 @@ testWithD1("CMS の数値・はい/いいえ・位置は CLI でも定義でき�
   assert.match(preview, /架空市見本町1-2/u);
   assert.doesNotMatch(preview, exactNumbers, "the shared live preview is as public as the site");
 });
+
+testWithD1("一覧の読み手の絞り込みは CLI で保存でき、公開ページに条件の入力欄と値だけを出す (#969)", async (t) => {
+  const f = await cmsChangedFixture(t, "cms-refine");
+  const { h, site, lookup } = f;
+  const initial = await site.read("cms.schema.read");
+  const { routeTableRevision } = await site.read("cms.release.current");
+  const nextSchema = structuredClone(initial);
+  nextSchema.collections[0].fields.push(
+    { fieldId: "price", key: "price", label: "料金", type: "number", unit: "円", placement: "side" },
+    { fieldId: "open", key: "open", label: "予約できる", type: "boolean", placement: "side" });
+  const { plan } = await site.read("cms.schema.plan", { expectedSchemaRevision: initial.schemaRevision,
+    routeTableVersions: [{ locale: "ja", revision: routeTableRevision }], nextSchema, replacements: [] });
+  const { result: { schemaRevision } } = await site.read("cms.schema.apply", { operationId: plan.operationId, confirmationToken: plan.confirmationToken });
+  const saved = [];
+  for (const [index, entry] of (await site.read("cms.items.list", { collectionId: "posts", deleted: false })).items.entries()) {
+    const { item } = await site.read("cms.items.read", { collectionId: "posts", itemId: entry.id });
+    saved.push((await site.read("cms.items.save", { ...versioned(item), values: { ...item.values, price: 500 + index * 1000, open: index === 0 } }, { headers: headers() })).item);
+  }
+  await site.read("cms.release.apply", await releasePlan(site, schemaRevision, (await site.read("cms.release.current")).snapshot.releaseId, saved));
+  const cli = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, `/api/edit/v1/sites/${site.siteId}${path}`, input, { cli: true });
+  const snapshot = await body(await f.browser("GET", "/home"), 200);
+  const element = (id, tag, children, attrs) => ({ type: "element", id, tag, ...(attrs ? { attrs } : {}), children });
+  const text = (value) => [{ type: "text", text: value }];
+  const document = { ...snapshot.document, body: [
+    element("choice", "label", [element("choice-input", "input", [], { id: "choice-input", type: "checkbox" }), { type: "text", text: "予約できる" }], { htmlFor: "choice-input" }),
+    element("min-price", "input", [], { type: "number", name: "min", "aria-label": "下限" }),
+    element("status", "p", text("件数")), element("empty", "p", text("ありません。")),
+    element("post-item", "article", [element("post-title", "h2", text("Placeholder"))])
+  ] };
+  const cmsBindings = { schemaVersion: 1, siteId: site.siteId, pageId: "home", locale: "ja", lists: [{ templateNodeId: "post-item", collectionId: "posts", limit: 100,
+    refine: { statusNodeId: "status", emptyNodeId: "empty", filters: [{ fieldId: "open", inputNodeId: "choice-input" }, { fieldId: "price", minNodeId: "min-price" }] },
+    fields: [{ nodeId: "post-title", fieldId: "title", target: "text" }] }] };
+  await body(await f.browser("PUT", "/home/draft", { expectedVersion: snapshot.version, document, cmsBindings }), 200);
+  // CLI の apply は同じ結び付けを受け付け、条件の型が合わなければ拒否する。
+  const inspected = await body(await cli("GET", "/operations/pages.inspect/home?locale=ja&view=outline"), 200);
+  assert.deepEqual(inspected.cmsBindings, cmsBindings);
+  const write = { baseVersion: inspected.version, operationId: crypto.randomUUID(), operations: [] };
+  const wrong = structuredClone(cmsBindings);
+  wrong.lists[0].refine.filters[0].fieldId = "price";
+  assert.deepEqual(await body(await cli("POST", "/operations/pages.apply/home?locale=ja", { ...write, cmsBindings: wrong }), 400), { error: "invalid_request" });
+  await body(await cli("POST", "/operations/pages.apply/home?locale=ja", { ...write, cmsBindings }), 200);
+  assert.equal((await body(await f.publishChanged(), 200)).status, "released");
+
+  const html = await (await lookup("/")).text();
+  assert.match(html, /data-nw-cms-filter-item="post-item"/u);
+  assert.match(html, /data-nw-cms-filter-values="\{&quot;v&quot;:\[1,500\],&quot;s&quot;:\[\]\}"/u);
+  assert.match(html, /<input[^>]*type="number"[^>]*disabled/u);
+  assert.ok(html.includes(`/s/cms-refine${PUBLIC_PRESENTATION_SCRIPT}`), "the filterable list uses the hashed presentation runtime");
+});

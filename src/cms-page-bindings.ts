@@ -609,6 +609,16 @@ export function cmsPageBindingProblems(page: PageDocument, bindings: CmsPageBind
     }
   }
   bindings.lists.forEach((list, index) => check(list, "$bindings.lists[" + index + "]"));
+  // 条件の要素どうし（検索の要素を含む）は入れ子にできない。選択肢の見本を複製すると、中の別の要素が壊れる。
+  const controls = bindings.lists.flatMap((list, index) => [...(list.search ? [list.search.inputNodeId, list.search.statusNodeId, list.search.emptyNodeId] : []),
+    ...(list.refine ? cmsRefineNodeIds(list.refine) : [])].map((id) => ({ id, index, list })));
+  for (const { id, index, list } of controls) {
+    const node = nodes.get(id)?.node;
+    if (list.refine && node && controls.some((other) => other.id !== id && containsNode(node, other.id))) {
+      problems.push({ code: "binding", message: "絞り込みと並べ替えの要素は、ほかの条件の要素を含められません。（" + id + "）", path: "$bindings.lists[" + index + "].refine",
+        pageId: page.pageId, locale: page.locale, collectionId: list.collectionId });
+    }
+  }
   if (bindings.detail) check(bindings.detail, "$bindings.detail");
   return problems;
 }

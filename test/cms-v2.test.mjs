@@ -1763,3 +1763,23 @@ test("CMS bindings show numbers, yes/no values and addresses as text and hide th
   filtered.lists[0].filter = { fieldId: "field-price", equals: "500" };
   assert.ok(cmsPageBindingProblems(page, parseCmsPageBindings(filtered, page), model).length, "numbers are not a fixed equals filter");
 });
+
+test("CMS list refine: a condition element cannot hold another condition's element (#969)", () => {
+  const element = (id, tag, children = [], attrs) => ({ type: "element", id, tag, ...(attrs ? { attrs } : {}), children });
+  const page = parsePageDocument({ schemaVersion: 1, siteId: "demo", pageId: "find", locale: "ja", revision: 1, title: "探す", tokens: {}, body: [
+    element("min", "input", [], { type: "number", name: "min", "aria-label": "下限" }),
+    element("group", "div", [element("status", "p", [{ type: "text", text: "件数" }])]),
+    element("empty", "p", [{ type: "text", text: "ありません。" }]),
+    element("card", "article", [element("card-title", "h2", [{ type: "text", text: "題" }])])
+  ] });
+  const schema = parseCmsSchema({ contractVersion: 2, siteId: "demo", schemaRevision: "s1", retiredFields: [], collections: [{ id: "shops", label: "店舗", addLabel: "追加",
+    icon: "document", ordering: "manual", pathPrefix: null, titleField: "title", slugField: null, imageField: null, subtitleField: null,
+    capabilities: { create: true, duplicate: true, remove: true, unpublish: true, schedule: true }, fields: [
+      { fieldId: "title", key: "title", label: "名前", type: "text", required: true, placement: "main" },
+      { fieldId: "fee", key: "fee", label: "料金", type: "number", placement: "side" }] }] });
+  const bindings = (statusNodeId) => ({ schemaVersion: 1, siteId: "demo", pageId: "find", locale: "ja", lists: [{ templateNodeId: "card", collectionId: "shops", limit: 100,
+    refine: { statusNodeId, emptyNodeId: "empty", filters: [{ fieldId: "fee", minNodeId: "min" }] }, fields: [{ nodeId: "card-title", target: "text", fieldId: "title" }] }] });
+  assert.deepEqual(cmsPageBindingProblems(page, parseCmsPageBindings(bindings("status"), page), schema), []);
+  // 件数の文章を絞り込みの結果で書き換えても、ほかの条件の要素が消えない組み合わせだけを保存する。
+  assert.notDeepEqual(cmsPageBindingProblems(page, parseCmsPageBindings(bindings("group"), page), schema), []);
+});

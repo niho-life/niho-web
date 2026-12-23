@@ -600,3 +600,57 @@ test("CMS filters and sorting belong only to the selected list, including on pag
     assert.equal(input("絞り込むフィールド", right()), undefined);
   } finally { await app.cleanup(); }
 });
+
+test("the CMS binding editor builds reader filters and sorting from the insertion presets (#969)", async () => {
+  const { listFilterInsertionPresets } = await import("../dist/builder.js");
+  let saved, serial = 0;
+  const preset = (name) => listFilterInsertionPresets.find(({ id }) => id === "list-filter-" + name).create({ id: () => "part-" + ++serial });
+  const parts = { choice: preset("choice"), number: preset("number"), date: preset("date"), boolean: preset("boolean"), sort: preset("sort"), result: preset("result") };
+  const page = structuredClone(fixture);
+  page.body = [...Object.values(parts), { type: "element", id: "shop-card", tag: "article", children: [
+    { type: "element", id: "shop-title", tag: "h2", children: [{ type: "text", text: "Title" }] }] }];
+  const cmsBindings = { schemaVersion: 1, siteId: page.siteId, pageId: page.pageId, locale: page.locale, lists: [{ templateNodeId: "shop-card", collectionId: "shops", limit: 6,
+    fields: [{ nodeId: "shop-title", fieldId: "title", target: "text" }] }] };
+  const app = await setup({ document: page, adapter: {
+    readDocument: async () => ({ document: structuredClone(page), version: "v1", cmsBindings }),
+    cmsBindings: { read: async () => ({ schema: { siteId: page.siteId, collections: [{ id: "shops", label: "店舗", titleField: "title", slugField: null, fields: [
+      { fieldId: "title", label: "名前", type: "text" },
+      { fieldId: "kind", label: "種類", type: "select", multiple: true, options: [{ id: "cafe", label: "カフェ" }] },
+      { fieldId: "fee", label: "料金", type: "number" }, { fieldId: "opened", label: "開店日", type: "datetime" },
+      { fieldId: "parking", label: "駐車場", type: "boolean" }] }] }, items: [] }) },
+    saveDraft: async (request) => { saved = request; return { status: "saved", version: "v2", revision: request.document.revision + 1 }; }
+  } });
+  const add = async (value) => {
+    const target = input("絞り込みを足す", right()); assert.ok(target);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, "value").set.call(target, value);
+      target.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    });
+    await flush();
+  };
+  try {
+    await canvasEvent('[data-nw-node="shop-card"]', "click");
+    await editorTab("データ");
+    for (const field of ["kind", "fee", "opened", "parking"]) await add(field);
+    await click(button("並べ替えを足す", right()));
+    await click(button("結び付けを適用", right()));
+    await click(button("下書き保存", right()));
+    const [list] = saved.cmsBindings.lists;
+    const controls = (part) => part.children[1].children;
+    const [status, empty, clear] = parts.result.children.map(({ id }) => id);
+    assert.equal(list.limit, 100);
+    assert.deepEqual(list.refine, {
+      statusNodeId: status, emptyNodeId: empty, clearNodeId: clear,
+      filters: [
+        { fieldId: "kind", templateNodeId: controls(parts.choice)[0].id },
+        { fieldId: "fee", minNodeId: controls(parts.number)[0].id, maxNodeId: controls(parts.number)[2].id },
+        { fieldId: "opened", minNodeId: controls(parts.date)[0].id, maxNodeId: controls(parts.date)[2].id, timeZone: "Asia/Tokyo" },
+        { fieldId: "parking", inputNodeId: parts.boolean.children[0].id }
+      ],
+      sort: { templateNodeId: controls(parts.sort)[0].id, options: [{ label: "標準の順" }, { label: "名前", fieldId: "title", direction: "asc" }] }
+    });
+    // GUI で作った設定は、サーバーと CLI の検証をそのまま通る。
+    const { parseCmsPageBindings } = await import("../dist/cms-page-bindings.js");
+    assert.doesNotThrow(() => parseCmsPageBindings(saved.cmsBindings, saved.document));
+  } finally { await app.cleanup(); }
+});
