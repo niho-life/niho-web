@@ -18,7 +18,7 @@ export type {
   CmsCollection, CmsField, CmsItemKey, CmsItemRevision, CmsMigratedItem, CmsMigration, CmsMigrationChange, CmsMigrationDraft, CmsMigrationImpact,
   CmsMigrationReplacement, CmsProblem, CmsRemovedItem, CmsRouteBoundMigration, CmsSchema
 } from "./cms-v2-schema.js";
-export { cmsItemKey, cmsLegacyCollections, cmsReferenceProblems, parseCmsItemRevision, parseCmsSchema, parseCmsValues, planCmsMigration, planCmsMigrationWithRouteTables } from "./cms-v2-schema.js";
+export { cmsItemKey, cmsLegacyCollections, cmsPublicValues, cmsReferenceProblems, parseCmsItemRevision, parseCmsSchema, parseCmsValues, planCmsMigration, planCmsMigrationWithRouteTables } from "./cms-v2-schema.js";
 export type {
   CmsDeliveryState, CmsItemState, CmsRedirect, CmsReleaseContext, CmsReleaseEntry, CmsReleaseImpact, CmsReleaseInput, CmsReleaseItemTimes, CmsReleasePin,
   CmsReleasePlan, CmsReleaseProposal, CmsReleaseSnapshot, CmsSchedule, CmsWorkspacePresentation

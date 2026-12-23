@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   collectionDateFromInput, collectionDateInputValue, galleryEntries, isDisplayableImageUrl, isRichTextLinkAllowed,
-  type CollectionField, type CollectionGalleryEntry, type CollectionImageValue, type CollectionItemSummary, type CollectionUploadRejectReason, type CollectionValue,
+  type CollectionField, type CollectionGalleryEntry, type CollectionImageValue, type CollectionItemSummary, type CollectionLocation, type CollectionUploadRejectReason, type CollectionValue,
 } from "./collection-model.js";
 import { Icon, MenuButton, zoneLabel } from "./collection-ui.js";
 
@@ -67,6 +67,27 @@ const asImage = (value: CollectionValue | undefined): CollectionImageValue | nul
   if (typeof value === "string") return value;
   return Array.isArray(value) ? null : value as CollectionImageValue;
 };
+const asLocation = (value: CollectionValue | undefined): CollectionLocation | null =>
+  typeof value === "object" && value !== null && !Array.isArray(value) && ("address" in value || "lat" in value) ? value as CollectionLocation : null;
+/** 日本語入力の全角の数字・記号・区切りを半角にそろえる。 */
+const halfWidth = (text: string) => text.normalize("NFKC").replace(/[\u2212\u2010-\u2015\u30fc]/gu, "-").replaceAll("、", ",");
+/** 数値の入力を読む。空は null、数字として読めなければ undefined。桁区切りの「,」は読み飛ばす。 */
+export function parseNumberInput(text: string): number | null | undefined {
+  const plain = halfWidth(text).replace(/[\s,]/gu, "");
+  if (!plain) return null;
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/u.test(plain)) return undefined;
+  const value = Number(plain);
+  return Number.isFinite(value) && Math.abs(value) <= 1e15 ? value : undefined;
+}
+/** 「緯度, 経度」の入力（地図アプリから貼った形）を読む。空は null、読めなければ undefined。 */
+export function parseCoordinatesInput(text: string): { readonly lat: number; readonly lng: number } | null | undefined {
+  const plain = halfWidth(text).trim().replace(/^\(|\)$/gu, "").trim();
+  if (!plain) return null;
+  const match = /^([+-]?\d+(?:\.\d+)?)\s*(?:,|\s)\s*([+-]?\d+(?:\.\d+)?)$/u.exec(plain);
+  if (!match) return undefined;
+  const lat = Number(match[1]), lng = Number(match[2]);
+  return Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat, lng } : undefined;
+}
 
 export function FieldView({ field, value, error, context, onChange }: {
   field: CollectionField; value: CollectionValue | undefined; error: string | undefined; context: FieldContext; onChange: (value: CollectionValue) => void;
@@ -78,9 +99,10 @@ export function FieldView({ field, value, error, context, onChange }: {
   const describedBy = [field.hint ? hintId : null, extra || field.type === "datetime" ? extraId : null, error ? errorId : null].filter(Boolean).join(" ") || undefined;
   const common = { id: controlId, "aria-describedby": describedBy, "aria-invalid": error ? true : undefined, "aria-required": field.required ? true : undefined } as const;
   const labelText = <>{field.label}{field.required && <span className="cw-required">（必須）</span>}</>;
-  // 1 つだけ選ぶ選択肢はプルダウン（ラベルを欄に結ぶ）。複数選ぶもの・画像はまとまりに名前を付ける
-  const grouped = field.type === "image" || field.type === "select" && field.multiple || field.type === "gallery";
-  const label = grouped ? <span className="cw-label" id={labelId}>{labelText}</span>
+  // 1 つだけ選ぶ選択肢はプルダウン（ラベルを欄に結ぶ）。複数選ぶもの・画像・位置はまとまりに名前を付ける
+  const grouped = field.type === "image" || field.type === "select" && field.multiple || field.type === "gallery" || field.type === "location";
+  // はい/いいえは、項目名をチェックの横に出す。
+  const label = field.type === "boolean" ? null : grouped ? <span className="cw-label" id={labelId}>{labelText}</span>
     : <label className={`cw-label${context.isTitle ? " cw-sr" : ""}`} id={labelId} htmlFor={controlId}>{labelText}</label>;
   let control: ReactNode;
   switch (field.type) {
@@ -130,6 +152,15 @@ export function FieldView({ field, value, error, context, onChange }: {
       </div>;
       break;
     }
+    case "number":
+      control = <NumberControl field={field} value={typeof value === "number" ? value : null} common={common} onChange={onChange} />;
+      break;
+    case "boolean":
+      control = <label className="cw-check" id={labelId}><input {...common} type="checkbox" checked={value === true} onChange={(event) => onChange(event.target.checked)} /><span>{field.label}</span></label>;
+      break;
+    case "location":
+      control = <LocationControl value={asLocation(value)} controlId={controlId} describedBy={describedBy} invalid={!!error} onChange={onChange} />;
+      break;
     case "richText":
       control = (context.renderRichText ?? ((props: CollectionRichTextEditorProps) => <DefaultRichText {...props} />))({
         id: controlId, labelId, describedBy, invalid: !!error, value: asString(value), onChange: (html) => onChange(html), sanitize: context.sanitize, uploadImage: context.upload,
@@ -161,6 +192,76 @@ export function FieldView({ field, value, error, context, onChange }: {
   return grouped
     ? <div className={`cw-field cw-field-${field.type}`} data-field={field.key} role="group" aria-labelledby={labelId}>{body}</div>
     : <div className={`cw-field cw-field-${field.type}${context.isTitle ? " cw-field-title" : ""}`} data-field={field.key}>{body}</div>;
+}
+
+/* ---------- 数値・位置（打っている途中の文字は欄で持ち、読めたときだけ値にする） ---------- */
+
+function NumberControl({ field, value, common, onChange }: {
+  field: Extract<CollectionField, { type: "number" }>; value: number | null;
+  common: { readonly id: string; readonly "aria-describedby": string | undefined; readonly "aria-invalid": true | undefined; readonly "aria-required": true | undefined };
+  onChange: (value: CollectionValue) => void;
+}) {
+  const [text, setText] = useState(value === null ? "" : String(value));
+  const emitted = useRef(value);
+  // 欄の外で値が変わった（読み直し・公開版に戻す）ときだけ、打った文字を作り直す。
+  useEffect(() => {
+    if (value === emitted.current) return;
+    emitted.current = value;
+    setText(value === null ? "" : String(value));
+  }, [value]);
+  const invalid = parseNumberInput(text) === undefined;
+  return <>
+    <div className="cw-inline">
+      <input {...common} type="text" inputMode="decimal" className="cw-input" autoComplete="off" value={text} aria-invalid={invalid || common["aria-invalid"] ? true : undefined}
+        onChange={(event) => {
+          setText(event.target.value);
+          const next = parseNumberInput(event.target.value);
+          if (next === undefined) return;
+          emitted.current = next;
+          onChange(next);
+        }} />
+      {field.unit && <span className="cw-zone">{field.unit}</span>}
+    </div>
+    {invalid && <p className="cw-error" role="alert"><Icon name="alert" />数字で入力してください。直すまでは、前の値のままです。</p>}
+  </>;
+}
+
+const coordinatesText = (value: CollectionLocation | null) => value && "lat" in value ? `${value.lat}, ${value.lng}` : "";
+
+function LocationControl({ value, controlId, describedBy, invalid, onChange }: {
+  value: CollectionLocation | null; controlId: string; describedBy: string | undefined; invalid: boolean; onChange: (value: CollectionValue) => void;
+}) {
+  const [text, setText] = useState(coordinatesText(value));
+  const [address, setAddress] = useState(value?.address ?? "");
+  const emitted = useRef(value);
+  useEffect(() => {
+    if (value === emitted.current) return;
+    emitted.current = value;
+    setText(coordinatesText(value));
+    setAddress(value?.address ?? "");
+  }, [value]);
+  const parsed = parseCoordinatesInput(text);
+  const emit = (coordinates: ReturnType<typeof parseCoordinatesInput>, nextAddress: string) => {
+    // 緯度・経度を打っている途中は、前の座標を保つ。
+    const kept = coordinates === undefined ? (emitted.current && "lat" in emitted.current ? { lat: emitted.current.lat, lng: emitted.current.lng } : null) : coordinates;
+    const next: CollectionLocation | null = kept ? { ...kept, ...(nextAddress ? { address: nextAddress } : {}) } : nextAddress ? { address: nextAddress } : null;
+    emitted.current = next;
+    onChange(next);
+  };
+  return <div className="cw-location">
+    <label className="cw-sublabel" htmlFor={controlId}>緯度・経度</label>
+    <input id={controlId} type="text" className="cw-input" autoComplete="off" spellCheck={false} placeholder="35.319, 139.546" value={text}
+      aria-describedby={describedBy} aria-invalid={parsed === undefined || invalid ? true : undefined}
+      onChange={(event) => {
+        setText(event.target.value);
+        const next = parseCoordinatesInput(event.target.value);
+        if (next !== undefined) emit(next, address);
+      }} />
+    {parsed === undefined && <p className="cw-error" role="alert"><Icon name="alert" />「緯度, 経度」の形で入力してください（地図アプリで場所を右クリックするとコピーできます）。</p>}
+    <label className="cw-sublabel" htmlFor={`${controlId}-address`}>表示する住所（任意）</label>
+    <input id={`${controlId}-address`} type="text" className="cw-input" autoComplete="off" value={address} maxLength={500}
+      onChange={(event) => { setAddress(event.target.value); emit(parsed, event.target.value); }} />
+  </div>;
 }
 
 /* ---------- 題名（折り返して伸びる 1 行の欄） ---------- */

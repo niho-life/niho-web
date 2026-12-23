@@ -6,6 +6,7 @@ import {
   parseCollectionCreateResult, parseCollectionEnglishPublicationsReadResult, parseCollectionEnglishPublicationsRetryResult, parseCollectionItemResult, parseCollectionListResult, parseCollectionPublishResult, parseCollectionRemoveResult,
   parseCollectionReorderResult, parseCollectionSaveResult, parseCollectionSchemaResult, parseCollectionUploadResult, parseCollectionValues, parseCollectionChooseResult,
   sanitizeRichTextHtml, sortCollectionItems, validateCollectionValues,
+  collectionDisplayText, collectionPublicValue, formatCollectionNumber,
 } from "@niho/web/collection-model";
 import { circlesDefinition, post, postsDefinition, schema, seed, tagsDefinition, toSummary } from "./collection-fixtures.mjs";
 
@@ -292,4 +293,100 @@ test("editor status: an edit on a published item is 変更あり, and the publis
   assert.equal(editorStatus("draft", false, "publish"), "publishing");
   assert.equal(editorStatus("changed", false, "save"), "changed");
   assert.equal(editorStatus("publishing", false, null), "publishing");
+});
+
+const withMeasures = () => withPosts((definition) => {
+  definition.fields.push(
+    { key: "price", label: "料金", type: "number", unit: "円", min: 0, max: 1_000_000, decimals: 0, placement: "side" },
+    { key: "year", label: "設立年", type: "number", grouping: false, placement: "side" },
+    { key: "area", label: "広さ", type: "number", unit: "㎡", decimals: 2, placement: "side" },
+    { key: "open", label: "予約できる", type: "boolean", placement: "side" },
+    { key: "place", label: "所在地", type: "location", precision: "approximate", placement: "side" });
+});
+
+test("number, boolean and location fields parse their definitions and reject malformed ones", () => {
+  const definition = parseCollectionSchemaResult(withMeasures()).collections[0];
+  const fields = Object.fromEntries(definition.fields.map((field) => [field.key, field]));
+  assert.deepEqual(fields.price, { key: "price", label: "料金", type: "number", unit: "円", decimals: 0, min: 0, max: 1_000_000, placement: "side" });
+  assert.equal(fields.year.grouping, false);
+  assert.equal(fields.area.grouping, undefined);
+  assert.equal(fields.place.precision, "approximate");
+  const bad = [
+    [{ type: "number", decimals: 11 }, /expected 0 to 10/u],
+    [{ type: "number", min: 2, max: 1 }, /max must not be below min/u],
+    [{ type: "number", min: "1" }, /expected a finite number/u],
+    [{ type: "number", grouping: "no" }, /expected a boolean/u],
+    [{ type: "number", unit: "x".repeat(21) }, /./u],
+    [{ type: "boolean", required: true }, /boolean field cannot be required/u],
+    [{ type: "boolean", unit: "円" }, /unknown field/u],
+    [{ type: "location" }, /invalid location precision/u],
+    [{ type: "location", precision: "city" }, /invalid location precision/u],
+  ];
+  for (const [field, message] of bad) {
+    assert.throws(() => parseCollectionSchemaResult(withPosts((definition) => definition.fields.push({ key: "extra", label: "x", placement: "side", ...field }))), message, JSON.stringify(field));
+  }
+});
+
+test("number, boolean and location values parse, validate and render as page text", () => {
+  const definition = parseCollectionSchemaResult(withMeasures()).collections[0];
+  const field = (key) => definition.fields.find((candidate) => candidate.key === key);
+  const parsed = parseCollectionValues({ price: 85000, area: 42.5, open: true, place: { lat: 35.319, lng: 139.546, address: "架空市見本町1-2" } }, definition);
+  assert.deepEqual([parsed.price, parsed.area, parsed.open], [85000, 42.5, true]);
+  assert.deepEqual(parsed.place, { lat: 35.319, lng: 139.546, address: "架空市見本町1-2" });
+  const empty = parseCollectionValues({}, definition);
+  assert.deepEqual([empty.price, empty.open, empty.place], [null, false, null]);
+  assert.equal(parseCollectionValues({ price: "" }, definition).price, null);
+  assert.equal(parseCollectionValues({ place: { address: "" } }, definition).place, null);
+  assert.deepEqual(parseCollectionValues({ place: { address: "架空市" } }, definition).place, { address: "架空市" });
+  for (const invalid of [{ price: "85000" }, { price: Number.NaN }, { price: 1e16 }, { open: "true" }, { place: { lat: 1 } },
+    { place: { lat: 91, lng: 0 } }, { place: { lat: 0, lng: 181 } }, { place: { lat: "35", lng: 139 } }, { place: { lat: 1, lng: 1, zoom: 3 } }]) {
+    assert.throws(() => parseCollectionValues(invalid, definition), undefined, JSON.stringify(invalid));
+  }
+  const problems = (values) => validateCollectionValues(definition, parseCollectionValues({ title: "t", slug: "t", ...values }, definition))
+    .map(({ field: key, message }) => [key, message]);
+  assert.deepEqual(problems({ price: 0, open: false }), []);
+  assert.deepEqual(problems({ price: -1 }), [["price", "0円 以上にしてください。"]]);
+  assert.deepEqual(problems({ price: 1_000_001 }), [["price", "1,000,000円 以下にしてください。"]]);
+  assert.deepEqual(problems({ price: 1.5 }), [["price", "整数で入力してください。"]]);
+  assert.deepEqual(problems({ area: 42.456 }), [["area", "小数点以下は 2 桁までにしてください。"]]);
+  assert.deepEqual(problems({ area: 42.45 }), []);
+  assert.deepEqual(problems({ area: 0.1 + 0.2 }), [], "floating point noise is not an extra digit");
+  const required = { ...definition, fields: definition.fields.map((candidate) => candidate.key === "place" ? { ...candidate, required: true } : candidate) };
+  const missing = validateCollectionValues(required, parseCollectionValues({ title: "t", slug: "t", place: { address: "架空市" } }, required));
+  assert.deepEqual(missing.map(({ field: key, message }) => [key, message]), [["place", "緯度と経度を入力してください。"]], "an address alone cannot be placed on a map");
+
+  assert.equal(formatCollectionNumber(field("price"), 85000), "85,000円");
+  assert.equal(formatCollectionNumber(field("year"), 1998), "1998");
+  assert.equal(formatCollectionNumber(field("area"), 42.5, "en"), "42.5㎡");
+  assert.equal(collectionDisplayText(field("price"), null), "");
+  assert.equal(collectionDisplayText(field("open"), true), "予約できる");
+  assert.equal(collectionDisplayText(field("open"), false), "");
+  assert.equal(collectionDisplayText(field("place"), parsed.place), "架空市見本町1-2");
+  assert.equal(collectionDisplayText(field("place"), { lat: 1, lng: 1 }), "");
+});
+
+test("a location is published only as precisely as its field allows", () => {
+  const exact = { key: "place", label: "所在地", type: "location", precision: "exact" };
+  const value = { lat: 35.319123, lng: 139.546987, address: "架空市見本町" };
+  assert.deepEqual(collectionPublicValue(exact, value), value);
+  assert.deepEqual(collectionPublicValue({ ...exact, precision: "approximate" }, value), { lat: 35.32, lng: 139.55, address: "架空市見本町" });
+  assert.deepEqual(collectionPublicValue({ ...exact, precision: "approximate" }, { lat: -33.8651, lng: -151.2099 }), { lat: -33.87, lng: -151.21 });
+  assert.deepEqual(collectionPublicValue({ ...exact, precision: "approximate" }, { address: "架空市" }), { address: "架空市" });
+  assert.equal(collectionPublicValue({ ...exact, precision: "hidden" }, value), null, "the address is hidden with the coordinates");
+  assert.equal(collectionPublicValue({ ...exact, precision: "hidden" }, null), null);
+  assert.deepEqual(value, { lat: 35.319123, lng: 139.546987, address: "架空市見本町" }, "the draft value is not changed");
+});
+
+test("number and coordinate inputs accept full width text and reject what they cannot read", async () => {
+  const { parseNumberInput, parseCoordinatesInput } = await import("../dist/collection-fields.js");
+  assert.equal(parseNumberInput("８５,０００"), 85000);
+  assert.equal(parseNumberInput(" 1 000 "), 1000);
+  assert.equal(parseNumberInput("−3.5"), -3.5);
+  assert.equal(parseNumberInput(""), null);
+  for (const invalid of ["abc", "1.2.3", "1e3", "Infinity", "85,000円"]) assert.equal(parseNumberInput(invalid), undefined, invalid);
+  assert.deepEqual(parseCoordinatesInput("35.319, 139.546"), { lat: 35.319, lng: 139.546 });
+  assert.deepEqual(parseCoordinatesInput("(35.319 139.546)"), { lat: 35.319, lng: 139.546 });
+  assert.deepEqual(parseCoordinatesInput("３５.３１９、１３９.５４６"), { lat: 35.319, lng: 139.546 });
+  assert.equal(parseCoordinatesInput("  "), null);
+  for (const invalid of ["35.319", "91, 0", "0, 181", "north, east", "1,2,3"]) assert.equal(parseCoordinatesInput(invalid), undefined, invalid);
 });

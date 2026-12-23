@@ -1,5 +1,5 @@
 import type { CmsRedirect, CmsSchema } from "../src/cms-v2.js";
-import type { CollectionValues } from "../src/collection-model.js";
+import { collectionPublicValue, type CollectionValues } from "../src/collection-model.js";
 
 export const escapeHtml = (value: unknown) => String(value ?? "").replace(/[&<>"']/gu, (character) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!);
@@ -70,6 +70,11 @@ export function cmsDraftMatchesPublishedValues(schema: CmsSchema, collectionId: 
 
   const comparable: Record<string, unknown> = { ...draftValues };
   for (const field of collection.fields) {
+    // 公開版は位置を丸めて持つので、下書きも同じ形にして比べる。
+    if (field.type === "location" && draftValues[field.fieldId] !== undefined) {
+      comparable[field.fieldId] = collectionPublicValue(field, draftValues[field.fieldId]!);
+      continue;
+    }
     if (field.type !== "richText") continue;
     const value = comparable[field.fieldId];
     if (typeof value === "string" && value !== "") comparable[field.fieldId] = escapeHtml(value);

@@ -142,10 +142,15 @@ type CollectionDefinition = {
 | `datetime` | — | タイムゾーン付き ISO の string \| null |
 | `slug` | — | string（`^[A-Za-z0-9_-]+$`） |
 | `gallery` | `captionLabel`・`maxItems?`（1〜500）・`captionMaxLength?` | `{ id, image, caption }[]`（画像と説明の並び。`id` は既存の行の id、新しく足した行は `""`。`image` は `{ provider, id }`・移行前の URL・null） |
+| `number` | `unit?`（後ろに付ける単位。20 文字まで）・`decimals?`（小数の桁数の上限 0〜10）・`min?`・`max?`・`grouping?: false`（3 桁ごとに区切らない） | number \| null（絶対値は 1e15 まで） |
+| `boolean` | —（`required` は指定できない） | boolean（無ければ `false`） |
+| `location` | `precision: "exact" \| "approximate" \| "hidden"`（必須） | `{ lat, lng, address? }` \| `{ address }` \| null |
 
 `parseCollectionSchemaResult` は、key・option・コレクションの重複、知らない type・設定、`titleField` などの指す項目の型、`reference` の参照先が同じ schema にあることを確かめます。`capabilities` は 5 つの key が必須で、`redirects`・`reorder`・`bulk`・`retrySchedule` は任意です（無ければ `false` にそろえます。5 つだけを返す古いホストもそのまま開けます）。ほかの key は拒否します。
 
-項目の値は `parseCollectionValues` で定義の形にそろえます。無い key は空の値（`""`・`null`・`[]`）で補い、`fields` に無い key は捨てます（ホストが保持）。型が違う・単一の選択に 2 つ以上・同じ値の重複は例外です。`image` と `gallery.image` は新規保存では素材参照 `{ provider, id }` を使い、古い URL 値も移行期間中は読み取れます。公開 URL や認証付きプレビュー URL は値に保存せず、ホストの `AssetLibraryAdapter.resolveAssets` で表示時に解決してください。`gallery` の各行は `id`・`image`・`caption` の 3 つちょうどで、`id` は `""` か `^[A-Za-z0-9._~:-]{1,128}$`（`""` 以外の重複は不可）です。値の形や URL の scheme は公開・予約の前に `validateCollectionValues` で確かめます（`gallery` は行の数・画像・説明の文字数）。
+項目の値は `parseCollectionValues` で定義の形にそろえます。無い key は空の値（`""`・`null`・`[]`・`false`）で補い、`fields` に無い key は捨てます（ホストが保持）。型が違う・単一の選択に 2 つ以上・同じ値の重複は例外です。`image` と `gallery.image` は新規保存では素材参照 `{ provider, id }` を使い、古い URL 値も移行期間中は読み取れます。公開 URL や認証付きプレビュー URL は値に保存せず、ホストの `AssetLibraryAdapter.resolveAssets` で表示時に解決してください。`gallery` の各行は `id`・`image`・`caption` の 3 つちょうどで、`id` は `""` か `^[A-Za-z0-9._~:-]{1,128}$`（`""` 以外の重複は不可）です。値の形や URL の scheme は公開・予約の前に `validateCollectionValues` で確かめます（`gallery` は行の数・画像・説明の文字数、`number` は最小・最大・小数の桁数）。
+
+`location` は緯度（-90〜90）と経度（-180〜180）を両方指定するか、両方省きます。住所（500 文字まで・1 行）だけの値は持てますが、地図には並ばず、必須の欄は緯度と経度がそろって初めて満たします。`precision` は公開する位置の細かさです。`collectionPublicValue(field, value)` は、`approximate` なら緯度・経度を小数点以下 2 桁（緯度で約 1.1km）に丸め、`hidden` なら値（住所を含む）を `null` にし、`exact` はそのまま返します。住所は丸めず、入力したとおりに出します。下書きの値は変えません。`collectionDisplayText(field, value, locale)` はページに出す文字で、数値は `formatCollectionNumber`（桁区切り・小数の桁数・単位）、はい/いいえは「はい」のとき項目名（`label`）、位置は住所、出すものが無ければ空文字列です。
 
 ## 項目（CollectionItemSummary / CollectionItem）
 
@@ -205,6 +210,9 @@ CMS v2 で `pathField` を指定した場合、選んだ `text` field の正規�
 
 項目の入力:
 
+- 数値: 半角・全角の数字と「,」を受け、数値にして保存します。読めない入力の間は前の値のままで、欄の下に直し方を出します。`unit` は欄の右に添えます。
+- はい/いいえ: 項目名を横に出すチェックボックスです。
+- 位置: 「緯度, 経度」を 1 欄（地図アプリからコピーした形を貼れる）で、表示する住所を別の欄で入力します。
 - 画像: 縮小した表示（`imageUrl(image, 480)`）・「画像を選ぶ／画像を変える」（`uploadAsset` があれば素材参照を値にし、無ければ `uploadImage` の URL を値に）・「外す」。リッチテキスト本文の画像は引き続き `uploadImage` の URL を使います。`rejected` は理由（種類・大きさ・権限・読めない）を出します。`shape: "round"` は丸く出します。
 - 参照: 参照先のコレクションの題名から検索して選びます（候補は `listItems` の結果。8 件まで）。選んだものは「外す」ボタン付きのチップ。単一は選び直すと置き換えます。見つからない id は「（見つからない項目）」と出します。
 - タグ: 入力して Enter（日本語の変換中は足さない）か「足す」で足すチップ。前後の空白を詰め、重複は足しません。

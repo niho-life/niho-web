@@ -1527,3 +1527,92 @@ test("CMS list cards show the beginning of the body when the subtitle is empty",
   assert.deepEqual(hidden.body.map((node) => node.children.map((child) => child.children.map(({ text }) => text).join(""))),
     [["本文の冒頭です。"], []]);
 });
+
+const measureFields = [
+  { fieldId: "field-price", key: "price", label: "料金", type: "number", unit: "円", placement: "side" },
+  { fieldId: "field-open", key: "open", label: "予約できる", type: "boolean", placement: "side" },
+  { fieldId: "field-approximate", key: "approximate", label: "おおよその場所", type: "location", precision: "approximate", placement: "side" },
+  { fieldId: "field-hidden", key: "hidden", label: "非公開の場所", type: "location", precision: "hidden", required: true, placement: "side" },
+  { fieldId: "field-exact", key: "exact", label: "正確な場所", type: "location", precision: "exact", placement: "side" },
+];
+const withMeasureFields = (model) => parseCmsSchema({ ...model, collections: model.collections.map((collection) =>
+  collection.id === "posts" ? { ...collection, fields: [...collection.fields, ...measureFields] } : collection) });
+const here = { lat: 35.319123, lng: 139.546987, address: "架空市見本町1-2" };
+
+test("a release publishes locations only as precisely as their fields allow and keeps the exact values in the revisions", () => {
+  const host = new MemoryHost();
+  host.schema = withMeasureFields(host.schema);
+  const values = { "field-title": "公開記事", "field-slug": "story", "field-price": 85000, "field-open": true,
+    "field-approximate": here, "field-hidden": here, "field-exact": here };
+  const draft = host.add(post, values);
+  const input = { siteId, locale, schemaRevision: host.schema.schemaRevision, routeTableRevision: host.context().routeTable.revision,
+    expectedReleaseId: null, items: [pin(draft)], redirects: [] };
+  const plan = planCmsRelease(input, "release-locations", host.context());
+  assert.equal(plan.status, "ready", JSON.stringify(plan.problems));
+  const published = plan.proposal.snapshot.items[0].values;
+  assert.deepEqual(published["field-approximate"], { lat: 35.32, lng: 139.55, address: here.address });
+  assert.equal(published["field-hidden"], null);
+  assert.deepEqual(published["field-exact"], here);
+  assert.deepEqual([published["field-price"], published["field-open"]], [85000, true]);
+  assert.doesNotMatch(JSON.stringify({ ...published, "field-exact": undefined }), /35\.319123|139\.546987/u);
+  assert.deepEqual(draft.values["field-approximate"], here, "the revision keeps the exact value");
+  assert.equal(revalidateCmsRelease(plan.proposal, host.context()).status, "allowed", "applying re-plans to the same published values");
+
+  // 必須は正確な元の値で確かめる。住所だけの値は、緯度・経度の必須を満たさない。
+  const missing = host.add(post, { ...values, "field-hidden": { address: "架空市" } });
+  const invalid = planCmsRelease({ ...input, items: [pin(missing)] }, "release-missing", host.context());
+  assert.equal(invalid.status, "invalid");
+  assert.deepEqual(invalid.problems.map(({ fieldId }) => fieldId), ["field-hidden"]);
+});
+
+test("changing a boolean field to text treats 'no' as an empty value", () => {
+  const host = new MemoryHost();
+  host.schema = withMeasureFields(host.schema);
+  host.add(post, { "field-title": "公開記事", "field-slug": "story", "field-open": false });
+  const next = { ...host.schema, schemaRevision: "schema-2", collections: host.schema.collections.map((collection) => collection.id !== "posts" ? collection
+    : { ...collection, fields: collection.fields.map((field) => field.fieldId === "field-open" ? { fieldId: field.fieldId, key: field.key, label: field.label, type: "text", placement: "side" } : field) }) };
+  const { migration } = host.planSchema(next);
+  assert.deepEqual(migration.problems, []);
+  assert.equal(migration.items.find((item) => item.itemId === post.itemId).values["field-open"], "");
+});
+
+test("CMS bindings show numbers, yes/no values and addresses as text and hide them when there is nothing to show", () => {
+  const model = withMeasureFields(schema()), pageId = "articles";
+  const make = (itemId, values) => parseCmsItemRevision({ ...post, itemId, siteId, schemaRevision: model.schemaRevision, revision: "rev-" + itemId,
+    values: { "field-title": itemId, "field-slug": itemId, ...values } }, model);
+  const items = [
+    make("cheap", { "field-price": 500, "field-open": true, "field-exact": here }),
+    make("unpriced", { "field-open": false, "field-exact": { lat: 1, lng: 2 } }),
+    make("dear", { "field-price": 85000, "field-open": false }),
+  ];
+  const cell = (id) => ({ type: "element", tag: "p", id, children: [{ type: "text", text: "仮の文字" }] });
+  const page = parsePageDocument({ schemaVersion: 1, siteId, pageId, locale, revision: 1, title: "T", tokens: {}, body: [
+    { type: "element", tag: "article", id: "card", children: [cell("card-title"), cell("card-price"), cell("card-open"), cell("card-address")] }
+  ] });
+  const bindings = (direction, extra = {}) => ({ schemaVersion: 1, siteId, pageId, locale, lists: [{ templateNodeId: "card", collectionId: "posts", limit: 6,
+    order: { fieldId: "field-price", direction }, fields: [
+      { nodeId: "card-title", target: "text", fieldId: "field-title" },
+      { nodeId: "card-price", target: "text", fieldId: "field-price", ...extra },
+      { nodeId: "card-open", target: "text", fieldId: "field-open", ...extra },
+      { nodeId: "card-address", target: "text", fieldId: "field-exact", ...extra },
+    ] }] });
+  const texts = (projected) => projected.body.map((card) => card.children.map((child) => child.children.map(({ text }) => text).join("")));
+  assert.deepEqual(texts(resolveCmsPageBindings(page, bindings("asc"), { schema: model, items })),
+    [["cheap", "500円", "予約できる", here.address], ["dear", "85,000円", "", ""], ["unpriced", "", "", ""]],
+    "no placeholder text is left, and items without a number come last in either direction");
+  assert.deepEqual(texts(resolveCmsPageBindings(page, bindings("desc"), { schema: model, items })).map(([title]) => title), ["dear", "cheap", "unpriced"]);
+  const hidden = resolveCmsPageBindings(page, bindings("asc", { hideWhenEmpty: true }), { schema: model, items });
+  assert.deepEqual(hidden.body.map((card) => card.children.length), [4, 2, 1], "a no and an address-less location count as empty");
+  assert.deepEqual(cmsPageBindingProblems(page, parseCmsPageBindings(bindings("asc"), page), model), []);
+  for (const fieldIdName of ["field-price", "field-open", "field-exact"]) {
+    const attribute = bindings("asc");
+    attribute.lists[0].fields = [{ nodeId: "card-title", target: "attribute", attribute: "title", fieldId: fieldIdName }];
+    assert.throws(() => resolveCmsPageBindings(page, attribute, { schema: model, items }), /型が一致しません/u, fieldIdName);
+  }
+  const unordered = bindings("asc");
+  unordered.lists[0].order.fieldId = "field-open";
+  assert.ok(cmsPageBindingProblems(page, parseCmsPageBindings(unordered, page), model).some(({ message }) => message === "このフィールドは並べ替えに使えません。"));
+  const filtered = bindings("asc");
+  filtered.lists[0].filter = { fieldId: "field-price", equals: "500" };
+  assert.ok(cmsPageBindingProblems(page, parseCmsPageBindings(filtered, page), model).length, "numbers are not a fixed equals filter");
+});

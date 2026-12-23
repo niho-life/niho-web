@@ -214,6 +214,8 @@ export const collectionCss = `${uiTokensCss}.nw-collection{position:relative;min
 .nw-collection .cw-search{background:var(--nw-bg);border-color:var(--nw-border-strong)}
 .nw-collection .cw-inline{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 .nw-collection .cw-inline .cw-input{flex:1 1 160px;width:auto}
+.nw-collection .cw-location{display:flex;flex-direction:column;gap:6px}
+.nw-collection .cw-sublabel{font-size:12px;color:var(--nw-text-sub)}
 /* 画像は絵を押すと「置き換える・外す」のメニュー。無いときは点線の枠を押して選ぶ */
 .nw-collection .cw-image{display:grid;gap:8px;min-width:0}
 .nw-collection .cw-image .cw-menu-wrap{display:flex;min-width:0}

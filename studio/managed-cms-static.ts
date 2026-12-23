@@ -1,5 +1,5 @@
 import { assetKey } from "../src/assets.js";
-import { galleryEntries, type CollectionImageValue } from "../src/collection-model.js";
+import { collectionDisplayText, galleryEntries, isCollectionDisplayValueField, type CollectionImageValue } from "../src/collection-model.js";
 import type { CmsPublicAsset, CmsReleaseSnapshot } from "../src/cms-v2.js";
 import { managedOrganizationJsonLd, managedVerificationTags } from "../src/managed-seo-settings.js";
 import { openGraphLocale } from "../src/pages.js";
@@ -127,8 +127,13 @@ async function renderCmsRoute(candidate: CmsStaticRoute, reader: RouteReader, re
   if (entry && collection) {
     const asset = (key: string) => reader.cmsAsset(key);
     body = collection.fields.filter(({ fieldId }) => fieldId !== collection.titleField && fieldId !== collection.slugField && fieldId !== collection.pathField)
-      .map(({ fieldId, type }) => {
+      .map((field) => {
+        const { fieldId, type } = field;
         const value = entry.values[fieldId];
+        if (isCollectionDisplayValueField(field)) {
+          const text = collectionDisplayText(field, value, locale);
+          return text ? `<p>${type === "number" ? `${escapeHtml(field.label)}: ` : ""}${escapeHtml(text)}</p>` : "";
+        }
         if (type === "image" && value && typeof value === "object" && "provider" in value) return publicImage(value, asset, include);
         if (type === "gallery") return galleryEntries(value).map(({ image, caption }) => {
           const rendered = publicImage(image, asset, include);

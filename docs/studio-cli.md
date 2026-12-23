@@ -331,6 +331,16 @@ niho-edit --studio --origin https://studio.example --site demo-site cms-schema-p
 niho-edit --studio --origin https://studio.example --site demo-site cms-schema-apply --json schema-plan.json --confirm-data-loss
 ```
 
+数値・はい/いいえ・位置の欄は `fields` に次の形で書きます。`location` の `precision` は `exact`（正確な位置）・`approximate`（約 1km に丸める）・`hidden`（公開しない）で必須です。項目の値は `cms-v2 cms.items.save` で、数値は数（`85000`）、はい/いいえは `true` / `false`、位置は `{ "lat": 35.319, "lng": 139.546, "address": "架空市見本町" }` を渡します。[コレクション契約](collection-contract.md)
+
+```json
+[
+  { "fieldId": "price", "key": "price", "label": "料金", "type": "number", "unit": "円", "decimals": 0, "min": 0, "placement": "side" },
+  { "fieldId": "open", "key": "open", "label": "予約できる", "type": "boolean", "placement": "side" },
+  { "fieldId": "place", "key": "place", "label": "所在地", "type": "location", "precision": "approximate", "placement": "side" }
+]
+```
+
 変換できない値・壊れる参照・ルート衝突を含む計画は問題一覧を返し、適用できません。フォーム定義の編集には対応しません。
 
 Studio-native CMS の訳は、共通の `localization-*` CLI（`localization-overview`・`localization-items-list` / `-read` / `-command`・`localization-release-read`）を `--studio` とともに使って読み書きします。公開は `cms-publish` で日本語と一緒に行います。訳を確認する工程は無く、公開する日本語の版に対して全フィールドに今の原文への訳がある項目だけ、英語を公開します（日本語への fallback は行いません）。英語だけを公開する入口は無く、`--studio` の `localization-release-prepare`・`localization-release-apply`・`localization-item-release-prepare` は `localization_release_removed` と理由を返します。`localization-items-translate <item-key> --json -`（入力は `{}`）は今すぐ自動で訳して英語の下書きに入れ（公開後の翻訳が失敗していた項目は英語も公開し直す）、`localization-jobs-read <item-key>` は予約の状態を読みます（[自動翻訳](cms-localization-contract.md#studio-native-の自動翻訳)）。

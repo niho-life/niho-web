@@ -1,6 +1,6 @@
 import { collectionPublicPath } from "../src/collection-model.js";
 import {
-  cmsItemKey, cmsLocalizationItemKey, collectCmsLocalizationUnits, createCmsLocalizationOverlay, materializeCmsLocalizedItem,
+  cmsItemKey, cmsLocalizationItemKey, cmsPublicValues, collectCmsLocalizationUnits, createCmsLocalizationOverlay, materializeCmsLocalizedItem,
   parseCmsLocalizationOverlay, STUDIO_CMS_LOCALIZATION_OPTIONS, type CmsItemRevision, type CmsReleaseSnapshot
 } from "../src/cms-v2.js";
 import { cmsLocalizedSchema, cmsLocalizationTargetLocale } from "./managed-cms-localization.js";
@@ -70,8 +70,11 @@ export async function managedLivePreviewCmsSnapshots(store: CmsStore, site: Site
     routeTableRevision: sourceTable.revision,
     routeTable: sourceTable,
     schema: sourceSchema,
-    items: sourceItems.map((item) => ({ ...item,
-      path: collectionPublicPath(sourceSchema.collections.find(({ id }) => id === item.collectionId)!, item.values) })),
+    items: sourceItems.map((item) => {
+      const collection = sourceSchema.collections.find(({ id }) => id === item.collectionId)!;
+      // 共有プレビューも公開物と同じで、正確な位置を含めない。
+      return { ...item, values: cmsPublicValues(collection, item.values), path: collectionPublicPath(collection, item.values) };
+    }),
     redirects: snapshotRedirects(sourceTable),
     assetManifest: await store.publicAssets(sourceSchema, sourceItems)
   };
@@ -85,8 +88,8 @@ export async function managedLivePreviewCmsSnapshots(store: CmsStore, site: Site
   const ordered = await orderManagedCmsDraftItems(store, site.siteId, targetLocale, localized, publishedReleases.get(targetLocale));
   const targetItems = ordered.flatMap((item) => {
     const localizedCollection = targetSchema.collections.find(({ id }) => id === item.collectionId);
-    return localizedCollection ? [{ ...item, path: collectionPublicPath(localizedCollection, item.values,
-      localizedCollection.pathField ? "/" + targetLocale : "") }] : [];
+    return localizedCollection ? [{ ...item, values: cmsPublicValues(localizedCollection, item.values),
+      path: collectionPublicPath(localizedCollection, item.values, localizedCollection.pathField ? "/" + targetLocale : "") }] : [];
   });
   snapshots.push({
     contractVersion: 2,
