@@ -18,7 +18,7 @@ const STYLES = leafletCss
   + ".nw-map-cards>*+*{margin-top:12px}"
   + ".nw-map-cards>*,.nw-map-cards li{width:100%!important;max-width:100%!important;min-width:0!important;margin-left:0!important;margin-right:0!important}"
   + ".nw-map-pin,.nw-map-cluster{box-sizing:border-box;border:3px solid #fff;border-radius:50%;box-shadow:0 1px 4px rgb(0 0 0/.45);cursor:pointer}"
-  + ".nw-map-pin{background:#1a73e8}"
+  + ".nw-map-pin{background:#2563eb}"
   + ".nw-map-cluster{display:flex;align-items:center;justify-content:center;border-width:2px;background:#1f2937;color:#fff;font:700 13px/1 system-ui,sans-serif}"
   + ".nw-map-pin:focus-visible,.nw-map-cluster:focus-visible{outline:3px solid #f59e0b;outline-offset:2px}";
 

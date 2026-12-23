@@ -73,6 +73,13 @@ test("the detail map carries the released location on the frame and hides withou
   assert.equal(frame("north")["data-nw-cms-map-label"], "北の店");
   assert.equal(frame("hidden").hidden, true);
   assert.equal(frame("hidden")["data-nw-cms-map-position"], undefined);
+  // 詳細の地図も、一覧と同じく枠と位置のフィールドを確かめる。
+  assert.deepEqual(cmsPageBindingProblems(page, parsed, schema), []);
+  for (const [map, message] of [[{ frameNodeId: "list", fieldId: "place" }, "中身の無い"], [{ frameNodeId: "card", fieldId: "place" }, "中身の無い"],
+    [{ frameNodeId: "map", fieldId: "title" }, "位置のフィールド"]]) {
+    const problems = cmsPageBindingProblems(page, parseCmsPageBindings({ ...detail, detail: { ...detail.detail, map } }, page), schema);
+    assert.ok(problems.some((problem) => problem.message.includes(message)), message);
+  }
 });
 
 test("the area from the map filters the list, is kept in the URL and is cleared with the other conditions", () => {

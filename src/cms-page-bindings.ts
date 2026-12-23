@@ -446,6 +446,7 @@ export function cmsPageBindingProblems(page: PageDocument, bindings: CmsPageBind
   const allTemplates = [...bindings.lists, ...allReferences].map(({ templateNodeId }) => templateNodeId);
   /** 地図の枠と範囲のボタンは、繰り返しの外にあり、ほかの結び付けに使っていないもの。 */
   function checkMap(map: CmsPageListMap, field: (id: string) => CmsField | undefined, problem: (message: string, fieldId?: string) => void) {
+    // 一覧と詳細の両方で使う。詳細の枠は、ほかの一覧の繰り返しの中にも置けない。
     for (const id of cmsMapNodeIds(map)) {
       const entry = nodes.get(id);
       if (!entry || entry.template !== undefined || allTemplates.some((template) => containsNode(entry.node, template))
@@ -569,6 +570,7 @@ export function cmsPageBindingProblems(page: PageDocument, bindings: CmsPageBind
       if (source.refine) checkRefine(source.refine, field, (message, fieldId) => problem(message, fieldId, source.collectionId, path + ".refine"));
       if (source.map) checkMap(source.map, field, (message, fieldId) => problem(message, fieldId, source.collectionId, path + ".map"));
     } else {
+      if (source.map) checkMap(source.map, field, (message, fieldId) => problem(message, fieldId, source.collectionId, path + ".map"));
       if (collection.slugField !== source.slugFieldId || field(source.slugFieldId)?.type !== "slug") {
         problem("詳細 URL に使うスラッグのフィールドがありません。", source.slugFieldId);
       }
