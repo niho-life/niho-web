@@ -41,6 +41,8 @@ export type PreparedPublishedManifest = {
   readonly manifestVersion: string;
 };
 
+/** 公開する1ページの HTML の上限（文字数）。 */
+const MAX_PUBLISHED_HTML = 2_000_000;
 export const DEFAULT_PUBLISHED_CSP = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src https: data:; media-src https:; font-src https: data:; frame-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 async function putImmutable(bucket: PublishedSiteObjectStore, key: string, value: string): Promise<void> {
@@ -177,8 +179,10 @@ async function writePublishedRoute(bucket: PublishedSiteObjectStore, siteId: str
   const forms = rendered.forms === undefined ? undefined : parseManagedFormSchemas(rendered.forms);
   const scripts = rendered.scripts;
   pageKey(input);
+  // 大きすぎるページは、理由を示して公開を止める（件数の多い一覧で起こりやすい）。
+  if (!reused && input.html && input.html.length > MAX_PUBLISHED_HTML) throw new Error("managed publication HTML too large");
   if (!SAFE_PATH.test(path) || path !== "/" && path.endsWith("/")
-    || !Number.isSafeInteger(sourceRevision) || sourceRevision < 1 || !reused && (!input.html || input.html.length > 2_000_000)
+    || !Number.isSafeInteger(sourceRevision) || sourceRevision < 1 || !reused && !input.html
     || contentSecurityPolicy.length > 2048 || /[\u0000-\u001f\u007f]/u.test(contentSecurityPolicy)
     || title !== undefined && (title.length > 500 || /[\u0000-\u001f\u007f]/u.test(title))
     || description !== undefined && (description.length > 1000 || /[\u0000-\u001f\u007f]/u.test(description))

@@ -9,6 +9,7 @@ import { isIconName } from "./icons.js";
 import { parseEmbedDescriptor } from "./embeds.js";
 import { parseCarouselBinding } from "./carousel.js";
 import { CAROUSEL_ITEM_LIST_ROW_LIMITS, parseItemList, projectItemLists } from "./item-list.js";
+import { NODE_LIMIT, PROJECTED_NODE_LIMIT } from "./node-limits.js";
 
 const tags = new Set("div section article header footer main nav aside h1 h2 h3 h4 h5 h6 p span a img picture source video ul ol li dl dt dd strong em b i small blockquote figure figcaption br hr time details summary form label input textarea select option button fieldset legend table caption colgroup col thead tbody tfoot tr th td svg g path circle ellipse line polyline polygon rect".split(" "));
 const voidTags = new Set(["img", "source", "br", "hr", "input", "col"]);
@@ -240,6 +241,8 @@ export type NodeContext = {
   readonly copy?: boolean;
   /** 共通枠の開閉操作に限り、form 外の type=button を許可する。 */
   readonly allowStandaloneButtons?: boolean;
+  /** ノード数の上限。省略は保存する文書の上限。 */
+  readonly nodeLimit?: number;
   readonly tokens: Record<string, DesignToken>;
   /** インスタンスの style は部品ライブラリと文書の tokens を重ねて検証する。 */
   readonly instanceTokens: Record<string, DesignToken>;
@@ -359,7 +362,7 @@ function slotStyles(value: unknown, contract: BlockContract, tokens: Record<stri
 /** @internal 文書の body と部品の root を同じ規則で検証し、新しいノードを返す。 */
 export function parseNodes(input: unknown, path: string, context: NodeContext, depth = 0, parent?: string, insideLink = false, inline = false, insideForm = false, ancestorInteraction?: ElementInteraction["type"], insideLabel = false): PageNode[] {
   if (!Array.isArray(input)) fail(path, "expected node array");
-  if (depth > 48 || input.length > 5000) fail(path, "document exceeds limits");
+  if (depth > 48 || input.length > (context.nodeLimit ?? NODE_LIMIT)) fail(path, "document exceeds limits");
   if (context.copy === false) {
     input.forEach((raw, index) => { parseNode(raw, `${path}[${index}]`, context, depth, parent, insideLink, inline, insideForm, ancestorInteraction, insideLabel); });
     return input as PageNode[];
@@ -377,7 +380,7 @@ export function parsePageNodeName(value: unknown, at: string): string {
 /** @internal depth はノードを含む配列の深さ。 */
 export function parseNode(raw: unknown, at: string, context: NodeContext, depth = 0, parent?: string, insideLink = false, inline = false, insideForm = false, ancestorInteraction?: ElementInteraction["type"], insideLabel = false): PageNode {
   const node = record(raw, at), { blocks, tokens, ids, htmlIds, usage } = context;
-  if (++usage.nodes > 5000) fail(at, "too many nodes");
+  if (++usage.nodes > (context.nodeLimit ?? NODE_LIMIT)) fail(at, "too many nodes");
   if (node.type === "text") {
     keys(node, ["type", "text"], at);
     const text = string(node.text, `${at}.text`, 100000);
@@ -613,6 +616,8 @@ export type PageParseOptions = {
   allowStandaloneButtons?: boolean;
   /** @internal 部品ライブラリ単体の構造検査。サイト keyframes と組み合わせた保存境界で改めて参照を検査する。 */
   allowUndefinedAnimationNames?: boolean;
+  /** @internal CMS の一覧を展開した後の公開・プレビュー用の文書。ノード数の上限を上げる。保存する文書には使わない。 */
+  projected?: boolean;
 };
 function validateAnimationReferences(nodes: readonly PageNode[], definitions: Readonly<Record<string, unknown>>, path: string): void {
   const declarations = (values: NodeStyle["base"], at: string) => {
@@ -662,8 +667,9 @@ function parsePageDocumentInternal(input: unknown, blocks: BlockContracts, optio
     ? parseKeyframes(source.keyframes, effectiveTokens, "$.keyframes", 128, 1024)
     : parseKeyframes(source.keyframes, effectiveTokens, "$.keyframes");
   const effective = mergeSiteStyles({ tokens, ...(textStyles ? { textStyles } : {}), ...(keyframes ? { keyframes } : {}) }, options.siteStyles);
+  const nodeLimit = options.projected ? PROJECTED_NODE_LIMIT : NODE_LIMIT;
   const context: NodeContext = {
-    blocks, copy, ...(options.allowStandaloneButtons ? { allowStandaloneButtons: true } : {}), ...effective,
+    blocks, copy, nodeLimit, ...(options.allowStandaloneButtons ? { allowStandaloneButtons: true } : {}), ...effective,
     instanceTokens: library ? { ...library.tokens, ...effective.tokens } : effective.tokens, components: library && componentShapes(library),
     ids: new Set(), htmlIds: new Set(), formLabels: new Map(), formControls: [], usage: { nodes: 0, text: 0 }
   };
@@ -674,11 +680,12 @@ function parsePageDocumentInternal(input: unknown, blocks: BlockContracts, optio
   if (!options.allowUndefinedAnimationNames) validateAnimationReferences(document.body, effective.keyframes ?? {}, "$.body");
   validateFormReferences(context);
   validateConditionalStyles(parsedBody, context.components);
-  if (context.usage.itemLists) projectItemLists(document);
+  if (context.usage.itemLists) projectItemLists(document, nodeLimit);
   if (library && instancesOf(document.body).length) {
     try {
-      const expanded = expandDocument(resolvePageStyles(document, options.siteStyles), library).document;
-      const expandedOptions = { ...(options.siteStyles ? { siteStyles: options.siteStyles } : {}), ...(options.allowUndefinedAnimationNames ? { allowUndefinedAnimationNames: true } : {}) };
+      const expanded = expandDocument(resolvePageStyles(document, options.siteStyles), library, nodeLimit).document;
+      const expandedOptions = { ...(options.siteStyles ? { siteStyles: options.siteStyles } : {}), ...(options.allowUndefinedAnimationNames ? { allowUndefinedAnimationNames: true } : {}),
+        ...(options.projected ? { projected: true } : {}) };
       parsePageDocumentInternal(expanded, blocks, expandedOptions, copy, true);
     } catch (error) {
       if (error instanceof DocumentValidationError) throw new DocumentValidationError(`$.resolved${error.path.slice(1)}`, error.reason);

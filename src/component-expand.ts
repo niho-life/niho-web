@@ -3,6 +3,7 @@ import { fail } from "./validation-utils.js";
 import { remapCarouselBinding } from "./carousel.js";
 import { remapWhenTargets } from "./node-tree.js";
 import { stateNames } from "./style-values.js";
+import { NODE_LIMIT } from "./node-limits.js";
 
 export const COMPONENT_LIMITS = Object.freeze({
   components: 200,
@@ -86,10 +87,10 @@ export function instantiate(instance: InstanceNode, definition: ComponentDefinit
   return root;
 }
 
-type Expansion = { components: ReadonlyMap<string, ComponentDefinition>; origins: Map<string, ResolvedOrigin>; nodes: number; text: number };
+type Expansion = { components: ReadonlyMap<string, ComponentDefinition>; origins: Map<string, ResolvedOrigin>; nodes: number; text: number; nodeLimit: number };
 // 文書検証と同じ前順・同じ上限で数え、入れ子の部品による膨張を検証前に作り切らない。
 function spend(state: Expansion, node: PageNode, at: string): void {
-  if (++state.nodes > 5000) fail(at, "too many nodes");
+  if (++state.nodes > state.nodeLimit) fail(at, "too many nodes");
   if (node.type === "text" && (state.text += node.text.length) > 1000000) fail(at, "too much text");
 }
 function expandInstance(instance: InstanceNode, id: string, chain: readonly string[], at: string, state: Expansion): ElementNode {
@@ -124,8 +125,8 @@ function expandInstance(instance: InstanceNode, id: string, chain: readonly stri
  * @internal 検証済みの文書とライブラリから、インスタンスを element に置き換えた文書を作る。
  * インスタンスがある場合だけ tokens をライブラリ → 文書の順に重ねる。結果は呼び出し側が文書として検証する。
  */
-export function expandDocument(document: PageDocument, library: ComponentLibrary): { document: PageDocument; origins: Map<string, ResolvedOrigin> } {
-  const state: Expansion = { components: new Map(library.components.map((component) => [component.id, component])), origins: new Map(), nodes: 0, text: 0 };
+export function expandDocument(document: PageDocument, library: ComponentLibrary, nodeLimit = NODE_LIMIT): { document: PageDocument; origins: Map<string, ResolvedOrigin> } {
+  const state: Expansion = { components: new Map(library.components.map((component) => [component.id, component])), origins: new Map(), nodes: 0, text: 0, nodeLimit };
   const result = structuredClone(document);
   if (!instancesOf(result.body).length) return { document: result, origins: state.origins };
   const visit = (nodes: PageNode[], path: string): PageNode[] => nodes.map((node, index) => {

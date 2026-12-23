@@ -171,6 +171,8 @@ function BindingForm({ adapter, target, document, version, saved, disabled, path
       const searchInputs = elementOptions(separateFromTemplate.filter(({ node }) => node.type === "element" && node.tag === "input" && node.attrs?.type === "search"));
       const searchMessages = elementOptions(cmsResultMessageNodes(separateFromTemplate, entries));
       const searchReady = searchFields.length > 0 && searchInputs.length > 0 && searchMessages.length > 1;
+      // 検索・絞り込み・地図だけの一覧は全件を出す。「もっとみる」があれば、表示件数は1回に出す数。
+      const complete = !list.more && !!(list.search || list.refine || list.map);
       const mapNodes = separateFromTemplate.filter((entry) => !repeated.has(entry) && !listControls(index).has((entry.node as { id: string }).id));
       const resultIds = [list.refine?.statusNodeId ?? searchMessages[0]?.id, list.refine?.emptyNodeId ?? searchMessages[1]?.id];
       /** 範囲で絞るボタンを選んだ一覧に、件数・0件の説明・「すべて外す」を用意する。 */
@@ -190,17 +192,14 @@ function BindingForm({ adapter, target, document, version, saved, disabled, path
           {!templates.some(({ id }) => id === list.templateNodeId) && <option value={list.templateNodeId}>{list.templateNodeId}（要素なし）</option>}
           {templates.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
         </select></label>
-        <label className="e-field"><span>表示件数</span><input type="number" min={1} max={list.search || list.refine || list.map ? 100 : 25} disabled={!!list.search || !!list.refine || !!list.map} value={list.search || list.refine || list.map ? 100 : list.limit || ""} onChange={(event) => replaceList(index, { ...list, limit: Number(event.target.value) })} /></label>
-        <label className="e-field"><input type="checkbox" checked={list.more === true} disabled={!!list.refine || !!list.map} onChange={(event) => {
+        <label className="e-field"><span>表示件数</span><input type="number" min={1} max={complete ? 500 : 25} disabled={complete} value={complete ? 500 : list.limit || ""} onChange={(event) => replaceList(index, { ...list, limit: Number(event.target.value) })} /></label>
+        <label className="e-field"><input type="checkbox" checked={list.more === true} onChange={(event) => {
           const { more: _more, ...without } = list;
-          if (!event.target.checked) replaceList(index, { ...without, limit: Math.min(without.limit, 25) });
-          else {
-            const { search: _search, ...plain } = without;
-            replaceList(index, { ...plain, limit: Math.min(plain.limit, 25), more: true });
-          }
+          const limit = Math.min(without.limit, 25);
+          replaceList(index, event.target.checked ? { ...without, limit, more: true } : { ...without, limit });
         }} /> <span>「もっとみる」を表示</span></label>
-        <label className="e-field"><input type="checkbox" checked={list.search !== undefined} disabled={!list.search && (!list.refine && !searchReady || !searchFields.length || !searchInputs.length || list.more === true)} onChange={(event) => {
-          const { search, more: _more, ...without } = list;
+        <label className="e-field"><input type="checkbox" checked={list.search !== undefined} disabled={!list.search && (!list.refine && !searchReady || !searchFields.length || !searchInputs.length)} onChange={(event) => {
+          const { search, ...without } = list;
           // 件数と0件の説明は、検索と読み手の条件で1組を使う。
           if (!event.target.checked) {
             replaceList(index, without.refine ? { ...without, refine: { ...without.refine, statusNodeId: search!.statusNodeId, emptyNodeId: search!.emptyNodeId } }
@@ -233,7 +232,7 @@ function BindingForm({ adapter, target, document, version, saved, disabled, path
             ...(offset !== index && other.refine ? cmsRefineNodeIds(other.refine) : [])]),
             ...working.lists.flatMap((other) => other.map ? cmsMapNodeIds(other.map) : []), ...(working.detail?.map ? [working.detail.map.frameNodeId] : [])])}
           change={(updated) => replaceList(index, updated)} />}
-        {collection && <CmsMapFields map={list.map} collection={collection} label="項目を地図に並べる" disabled={list.more === true}
+        {collection && <CmsMapFields map={list.map} collection={collection} label="項目を地図に並べる"
           areaButtonAllowed={!!list.refine?.clearNodeId || cmsMapAreaButtons(mapNodes).length > 1 && (!!list.search || resultIds.every(Boolean))}
           frames={cmsMapFrames(mapNodes)} buttons={cmsMapAreaButtons(mapNodes)}
           change={(map) => {

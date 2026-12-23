@@ -38,7 +38,8 @@ test("map bindings need an empty frame, a location field and a clear button for 
   const plain = bindings(listBinding({ map: { frameNodeId: "map", fieldId: "place" } }));
   assert.deepEqual(cmsPageBindingProblems(page, plain, schema), []);
   assert.throws(() => bindings(listBinding({ map: { frameNodeId: "map", fieldId: "place", areaButtonNodeId: "area" } })), /refine\.clearNodeId/u);
-  assert.throws(() => bindings(listBinding({ map: { frameNodeId: "map", fieldId: "place" }, more: true, limit: 3 })), /more/u);
+  assert.doesNotThrow(() => bindings(listBinding({ map: { frameNodeId: "map", fieldId: "place" }, more: true, limit: 3 })));
+  assert.throws(() => bindings(listBinding({ map: { frameNodeId: "map", fieldId: "place" }, more: true, limit: 26 })), /list limit/u);
   assert.throws(() => bindings(listBinding({ map: { frameNodeId: "map", fieldId: "place", zoom: 3 } })));
   for (const [map, message] of [[{ frameNodeId: "card", fieldId: "place" }, "繰り返す要素の外"], [{ frameNodeId: "list", fieldId: "place" }, "中身の無い"],
     [{ frameNodeId: "map", fieldId: "title" }, "位置のフィールド"]]) {

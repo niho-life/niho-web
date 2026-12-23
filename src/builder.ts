@@ -199,6 +199,8 @@ const filterRange = (id: BuilderIdFactory, type: "number" | "date", title: strin
   return filterGroup(id, title, [bound("min", low), element(id, "span", "〜"), bound("max", high)]);
 };
 export const listFilterInsertionPresets: readonly InsertionPreset[] = [
+  { id: "list-filter-search", label: "キーワード検索", description: "入力した言葉を含む項目だけにする", group: "一覧の絞り込み", category: "parts", glyph: "⌕", create: ({ id }) => ({
+    ...styled(id, "input", [], { base: { ...formControlStyle.base, width: "100%", maxWidth: 360 } }, { type: "search", name: "keyword", "aria-label": "キーワード検索", placeholder: "キーワード" }), name: "キーワード検索" }) },
   { id: "list-filter-choice", label: "選択肢（複数）", description: "いくつでも選べる絞り込み", group: "一覧の絞り込み", category: "parts", glyph: "☑", create: ({ id }) => filterGroup(id, "条件名", [filterChoice(id, "checkbox", "選択肢")]) },
   { id: "list-filter-single", label: "選択肢（1つ）", description: "1つだけ選ぶ絞り込み", group: "一覧の絞り込み", category: "parts", glyph: "◉", create: ({ id }) => filterGroup(id, "条件名", [filterChoice(id, "radio", "選択肢")]) },
   { id: "list-filter-number", label: "数値の範囲", description: "下限と上限", group: "一覧の絞り込み", category: "parts", glyph: "⇔", create: ({ id }) => filterRange(id, "number", "数値の範囲", "下限", "上限") },

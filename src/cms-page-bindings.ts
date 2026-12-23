@@ -5,6 +5,7 @@ import { cmsChoiceTemplateInput, cmsReaderFilterKind, cmsReaderFilterValue, cmsR
   repeatCmsChoiceTemplate, type CmsChoiceOption, type CmsPageListRefine, type CmsPageReaderFilter } from "./cms-list-refine.js";
 import { cmsMapNodeIds, cmsMapPosition, parseCmsPageMap, type CmsPageListMap, type CmsPageMap } from "./cms-map.js";
 import { parsePageDocument, type PageParseOptions } from "./document.js";
+import { PROJECTED_NODE_LIMIT } from "./node-limits.js";
 import { validatePagePath } from "./pages.js";
 import type { AssetReference, BlockContracts, ElementNode, PageDocument, PageNode } from "./types.js";
 import { fail, identifier, keys, localeCode, parseAssetReference, record, string } from "./validation-utils.js";
@@ -142,8 +143,11 @@ export function matchesCmsPageDetailItem(detail: CmsPageDetailBinding, item: Pic
 }
 
 const LIMIT = 25;
-const MORE_ITEMS_LIMIT = 100;
-const SEARCH_ITEMS_LIMIT = 100;
+/** 一覧が出せる公開項目の数。Studio の CMS が1サイトに持てる項目数（500）と同じ。 */
+const LIST_ITEMS_LIMIT = 500;
+/** 100件を超える一覧の検索に使う文字の合計。公開する HTML の大きさ（200万字まで）に収める。 */
+const LARGE_LIST_SEARCH_TEXT = 500_000;
+const NODE_LIMIT_MESSAGE = "一覧を展開するとページの要素が多すぎます。一覧の件数か、繰り返す要素の中の要素を減らしてください。";
 export const CMS_PAGE_BINDINGS_MAX_BYTES = 64 * 1024;
 const fieldText = new Set(["text", "longText", "slug", "datetime"]);
 /** 作り手が決める並びに使える型。数値は大きさで、ほかは文字で並べる。 */
@@ -290,7 +294,8 @@ export function parseCmsPageBindings(input: unknown, target?: Target): CmsPageBi
     const at = path + ".lists[" + index + "]", source = record(entry, at);
     keys(source, ["templateNodeId", "collectionId", "limit", "more", "moreButtonNodeId", "noindexWhenEmpty", "filter", "excludeCurrent", "order", "search", "refine", "map", "fields", "references"], at);
     const limit = source.limit;
-    const listLimit = source.search === undefined && source.refine === undefined && source.map === undefined ? LIMIT : SEARCH_ITEMS_LIMIT;
+    // 「もっとみる」の一覧の limit は1回に出す件数。検索・絞り込み・地図だけの一覧は全件を出す。
+    const listLimit = source.more !== true && (source.search !== undefined || source.refine !== undefined || source.map !== undefined) ? LIST_ITEMS_LIMIT : LIMIT;
     if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > listLimit) fail(at + ".limit", "invalid CMS list limit");
     const value = { templateNodeId: identifier(source.templateNodeId, at + ".templateNodeId"), collectionId: cmsId(source.collectionId, at + ".collectionId"), limit,
       ...(source.more === undefined ? {} : source.more === true ? { more: true as const } : fail(at + ".more", "more must be true")),
@@ -303,7 +308,6 @@ export function parseCmsPageBindings(input: unknown, target?: Target): CmsPageBi
     const search = source.search === undefined ? undefined : record(source.search, at + ".search");
     if (search) {
       keys(search, ["inputNodeId", "statusNodeId", "emptyNodeId", "fieldIds"], at + ".search");
-      if (source.more === true) fail(at + ".search", "CMS list search cannot be combined with more");
     }
     if (filter) keys(filter, ["fieldId", "equals", "includes"], at + ".filter");
     if (filter && (filter.equals === undefined) === (filter.includes === undefined)) fail(at + ".filter", "filter needs exactly one of equals or includes");
@@ -321,12 +325,10 @@ export function parseCmsPageBindings(input: unknown, target?: Target): CmsPageBi
     const map = source.map === undefined ? undefined : parseCmsPageMap(source.map, at + ".map", true);
     const refine = source.refine === undefined ? undefined : parseCmsListRefine(source.refine, at + ".refine", map?.areaButtonNodeId !== undefined);
     if (refine) {
-      if (source.more === true) fail(at + ".refine", "CMS list refine cannot be combined with more");
       if (search ? refine.statusNodeId !== undefined || refine.emptyNodeId !== undefined : refine.statusNodeId === undefined || refine.emptyNodeId === undefined) {
         fail(at + ".refine", "refine takes statusNodeId and emptyNodeId only without search");
       }
     }
-    if (map && source.more === true) fail(at + ".map", "CMS list map cannot be combined with more");
     // 範囲で絞った後に元へ戻せるように、「すべて外す」を持つ一覧だけに置く。
     if (map?.areaButtonNodeId !== undefined && !refine?.clearNodeId) fail(at + ".map", "areaButtonNodeId needs refine.clearNodeId");
     const searchFieldIds = search ? cmsArray(search.fieldIds, at + ".search.fieldIds", 20)
@@ -687,9 +689,9 @@ function listItems(list: CmsPageListBinding, items: readonly CmsItemRevision[], 
   });
   const { order } = list;
   const complete = !!(list.search || list.refine || list.map);
-  const itemLimit = complete ? SEARCH_ITEMS_LIMIT : list.more ? MORE_ITEMS_LIMIT : list.limit;
-  if (list.more && selected.length > MORE_ITEMS_LIMIT) fail("$bindings.lists", `show-more list exceeds ${MORE_ITEMS_LIMIT} items`);
-  if (complete && selected.length > SEARCH_ITEMS_LIMIT) fail("$bindings.lists", `検索・絞り込み・地図の対象は${SEARCH_ITEMS_LIMIT}件までです。公開項目を絞り込んでください。`);
+  const itemLimit = complete || list.more ? LIST_ITEMS_LIMIT : list.limit;
+  if (complete && selected.length > LIST_ITEMS_LIMIT) fail("$bindings.lists", `検索・絞り込み・地図の対象は${LIST_ITEMS_LIMIT}件までです。公開項目を絞り込んでください。`);
+  if (list.more && selected.length > LIST_ITEMS_LIMIT) fail("$bindings.lists", `show-more list exceeds ${LIST_ITEMS_LIMIT} items`);
   if (!order) return selected.slice(0, itemLimit);
   const type = schema.collections.find(({ id }) => id === list.collectionId)?.fields.find(({ fieldId }) => fieldId === order.fieldId)?.type;
   // 値の無い項目は、向きによらず後ろに並べる。
@@ -941,7 +943,7 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
     }
     const size = (entry: PageNode): number => entry.type === "element" ? entry.children.reduce((total, child) => total + size(child), 1) : 0;
     count += nodes.reduce((total, entry) => total + size(entry), 0);
-    if (count > 5000) fail("$bindings", "CMS page exceeds the node limit");
+    if (count > PROJECTED_NODE_LIMIT) fail("$bindings", NODE_LIMIT_MESSAGE);
     // 選択肢のまとまりに、読み上げる名前を付ける。
     if (parent?.tag === "div" && parent.attrs?.role === undefined && parent.attrs?.["aria-label"] === undefined) {
       const label = filter ? collectionField(list.collectionId, filter.fieldId)!.label : english ? "Sort" : "並び順";
@@ -961,7 +963,7 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
       ? cmsSortValue(collectionField(list.collectionId, option.fieldId)!.type, item.values[option.fieldId]) : null) ?? [];
     return JSON.stringify({ v, s });
   }
-  function itemSearchText(list: CmsPageListBinding, item: CmsItemRevision): string {
+  function itemSearchText(list: CmsPageListBinding, item: CmsItemRevision, count: number): string {
     if (!list.search) return "";
     const collection = schema.collections.find(({ id }) => id === list.collectionId);
     const values = list.search.fieldIds.flatMap((fieldId) => {
@@ -975,7 +977,7 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
       if (definition.type === "tags") return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
       return typeof value === "string" ? [value] : [];
     });
-    return clip(oneLine(values.join(" ")), 16_000);
+    return clip(oneLine(values.join(" ")), count > 100 ? Math.floor(LARGE_LIST_SEARCH_TEXT / count) : 16_000);
   }
   const referencedItems = (item: CmsItemRevision, reference: CmsPageReferenceListBinding): CmsItemRevision[] => {
     const parent = schema.collections.find(({ id }) => id === item.collectionId);
@@ -1050,13 +1052,13 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
   function textNodes(value: string): PageNode[] {
     const lines = value.replace(/\r\n?/gu, "\n").split("\n");
     count += lines.length - 1;
-    if (count > 5000) fail("$bindings", "CMS page exceeds the node limit");
+    if (count > PROJECTED_NODE_LIMIT) fail("$bindings", NODE_LIMIT_MESSAGE);
     return lines.flatMap((line, index) => [...(index ? [{ type: "element" as const, id: newId(), tag: "br" as const, children: [] }] : []),
       ...(line ? [{ type: "text" as const, text: line }] : [])]);
   }
   function projectNode(node: PageNode, item: CmsItemRevision | undefined, fields: readonly CmsPageFieldBinding[], repeated: Map<string, string> | undefined,
     references: readonly CmsPageReferenceListBinding[] | undefined): PageNode {
-    if (++count > 5000) fail("$bindings", "CMS page exceeds the node limit");
+    if (++count > PROJECTED_NODE_LIMIT) fail("$bindings", NODE_LIMIT_MESSAGE);
     if (node.type !== "element") return node;
     const copy: ElementNode = { ...node, id: repeated ? newId() : node.id, ...(node.attrs ? { attrs: { ...node.attrs } } : {}),
       children: [] };
@@ -1113,10 +1115,10 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
       const entries = listEntries(list);
       source.onList?.(entries);
       if (list.noindexWhenEmpty && !entries.length) emptyList = true;
-      const visible = (list.search || list.refine || list.map ? entries : entries.slice(0, list.limit)).map((entry) => {
+      const card = (entry: CmsItemRevision) => {
         const projected = projectNode(node, entry, list.fields, new Map(), list.references);
         if (projected.type === "element") {
-          if (list.search) mark(projected.id, { "data-nw-cms-search-item": list.templateNodeId, "data-nw-cms-search-text": itemSearchText(list, entry) });
+          if (list.search) mark(projected.id, { "data-nw-cms-search-item": list.templateNodeId, "data-nw-cms-search-text": itemSearchText(list, entry, entries.length) });
           if (list.refine) mark(projected.id, { "data-nw-cms-filter-item": list.templateNodeId, "data-nw-cms-filter-values": itemFilterValues(list, entry) });
           const place = list.map && mapPlace(entry, list.map.fieldId);
           if (list.map && place) {
@@ -1126,7 +1128,8 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
           }
         }
         return projected;
-      });
+      };
+      const visible = (list.more || !(list.search || list.refine || list.map) ? entries.slice(0, list.limit) : entries).map(card);
       if (!list.more || entries.length <= list.limit) return visible;
       const listParent = node.type === "element" && node.tag === "li" && (parent?.tag === "ul" || parent?.tag === "ol") ? parent : undefined;
       const listItemTemplate = !!listParent;
@@ -1147,7 +1150,7 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
       }
       const orderedVisible = orderedList ? visible.map((entry, index) => setOrderedListItemValue(entry, listStart! + listDirection * index)) : visible;
       const generatedNodes = (listItemTemplate ? 4 : 2) + (list.moreButtonNodeId ? 1 : 0);
-      if (count + generatedNodes > 5000) fail("$bindings", "CMS page exceeds the node limit");
+      if (count + generatedNodes > PROJECTED_NODE_LIMIT) fail("$bindings", NODE_LIMIT_MESSAGE);
       count += generatedNodes;
       const defaultLabel = page.locale.toLowerCase().startsWith("en") ? "See more" : "もっとみる";
       const button = list.moreButtonNodeId ? moreButtons.get(list.moreButtonNodeId) : undefined;
@@ -1158,7 +1161,7 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
         children: button ? [{ type: "element", id: newId(), tag: "span", ...(button.style ? { style: button.style } : {}), children: [{ type: "text", text: label }] }]
           : [{ type: "text", text: label }] };
       const overflow = entries.slice(list.limit).flatMap((entry, index) => {
-        const projected = projectNode(node, entry, list.fields, new Map(), list.references);
+        const projected = card(entry);
         return [orderedList ? setOrderedListItemValue(projected, listStart! + listDirection * (list.limit + index)) : projected];
       });
       // 入れ子の一覧にも、元の一覧の配置（列・間隔など）を引き継ぐ。
@@ -1170,6 +1173,8 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
       const wrapper: ElementNode | undefined = listParent ? { type: "element", id: newId(), tag: "li",
         ...(orderedList ? { attrs: { value: listStart! + listDirection * (entries.length - 1) } } : {}),
         style: { base: { gridColumn: "1 / -1", listStyleType: "none" } }, children: [disclosure] } : undefined;
+      // 検索・絞り込みと併用するときは、公開 runtime が当てはまる項目をこのボタンでページに分ける。
+      if (list.search || list.refine) mark((wrapper ?? disclosure).id, { "data-nw-cms-more": list.templateNodeId, "data-nw-cms-more-size": String(list.limit) });
       return wrapper ? [...orderedVisible, wrapper] : [...orderedVisible, disclosure];
     });
   }
@@ -1185,7 +1190,7 @@ export function resolveCmsPageBindings(page: PageDocument, input: unknown, sourc
   const indexedMeta = emptyList ? { ...projectedMeta, noindex: true } : projectedMeta;
   const meta = indexedMeta && Object.keys(indexedMeta).length ? indexedMeta : undefined;
   const { meta: _pageMeta, ...document } = page;
-  const projected = parsePageDocument({ ...document, ...(head.title === undefined ? {} : { title: head.title }), ...(meta ? { meta } : {}), body }, options.blocks, options.page);
+  const projected = parsePageDocument({ ...document, ...(head.title === undefined ? {} : { title: head.title }), ...(meta ? { meta } : {}), body }, options.blocks, { ...options.page, projected: true });
   const applyMarks = (nodes: readonly PageNode[]) => {
     for (const node of nodes) {
       if (node.type !== "element") continue;

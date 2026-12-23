@@ -89,7 +89,8 @@ export function ListRefineFields({ list, collection, nodes, entries, used, chang
   };
   function set(next: CmsPageListRefine | undefined) {
     const { refine: _refine, ...without } = list;
-    if (next && (next.filters.length || next.sort || list.map?.areaButtonNodeId)) change({ ...without, refine: next, limit: 100 });
+    // 絞り込む一覧は全件を出すので limit は使わない。「もっとみる」では1回に出す件数なので、変えない。
+    if (next && (next.filters.length || next.sort || list.map?.areaButtonNodeId)) change({ ...without, refine: next });
     else change({ ...without, limit: list.search ? list.limit : Math.min(list.limit, 25) });
   }
   const base = (): CmsPageListRefine | undefined => {
@@ -114,7 +115,6 @@ export function ListRefineFields({ list, collection, nodes, entries, used, chang
     </select></label>;
   };
 
-  if (list.more) return <p className="e-help">読み手の絞り込みと並べ替えは、「もっとみる」と一緒に使えません。</p>;
   const canAdd = !!base();
   return <fieldset>
     <legend>読み手の絞り込みと並べ替え</legend>
@@ -155,7 +155,12 @@ export function ListRefineFields({ list, collection, nodes, entries, used, chang
         <legend>{index ? `並び順 ${index + 1}` : "最初の並び"}</legend>
         <label className="e-field"><span>表示する名前</span><input value={option.label} maxLength={80} onChange={(event) => replaceOption(index, { ...option, label: event.target.value })} /></label>
         {index > 0 && <>
-          <label className="e-field"><span>並べ替えるフィールド</span><select value={option.fieldId ?? ""} onChange={(event) => replaceOption(index, { ...option, fieldId: event.target.value })}>
+          <label className="e-field"><span>並べ替えるフィールド</span><select value={option.fieldId ?? ""} onChange={(event) => {
+            // 表示する名前を変えていなければ、選んだフィールドの名前にする。
+            const labelOf = (id: string | undefined) => orderable.find(({ fieldId }) => fieldId === id)?.label;
+            const label = option.label === labelOf(option.fieldId) ? labelOf(event.target.value) ?? option.label : option.label;
+            replaceOption(index, { ...option, fieldId: event.target.value, label });
+          }}>
             {orderable.map(({ fieldId, label }) => <option key={fieldId} value={fieldId}>{label}</option>)}</select></label>
           <label className="e-field"><span>向き</span><select value={option.direction ?? "asc"} onChange={(event) => replaceOption(index, { ...option, direction: event.target.value === "desc" ? "desc" : "asc" })}>
             <option value="asc">昇順（小さい順）</option><option value="desc">降順（大きい順）</option></select></label>

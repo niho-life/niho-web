@@ -15,7 +15,7 @@ type ListState = {
   readonly restore: () => void;
 };
 
-const ITEM_LIMIT = 100;
+const ITEM_LIMIT = 500;
 
 export function initializeCmsLists(scope: ParentNode, ownerDocument: Document, listen: Listen, cleanups: Array<() => void>): void {
   const view = ownerDocument.defaultView;
@@ -66,6 +66,17 @@ export function initializeCmsLists(scope: ParentNode, ownerDocument: Document, l
         }
       } catch { continue; }
     }
+    // 「もっとみる」と併用する一覧は、余りの項目を一覧へ戻し、そのボタンで当てはまる項目をページに分ける。
+    const anchor = all("[data-nw-cms-more]").find((node) => node.dataset.nwCmsMore === key);
+    const details = anchor && (anchor.matches("details") ? anchor : anchor.querySelector(":scope > details"));
+    const summary = details?.querySelector<HTMLElement>(":scope > summary");
+    const size = Number(anchor?.dataset.nwCmsMoreSize);
+    const more = anchor && details && summary && Number.isSafeInteger(size) && size > 0 ? { anchor, details, summary, size } : undefined;
+    const moved = more ? items.filter((item) => more.details.contains(item)).map((item) => ({ item, parent: item.parentNode!, next: item.nextSibling })) : [];
+    for (const { item } of moved) more!.anchor.before(item);
+    // details は開かないので、開閉の状態を読み上げないボタンにする。
+    more?.summary.setAttribute("role", "button");
+    let pages = 1;
     const status = statuses[0]!, empty = emptyMessages[0]!;
     const sorts = controls.filter((control) => control.dataset.nwCmsFilterKind === "sort");
     const filters = controls.filter((control) => control.dataset.nwCmsFilterKind !== "sort");
@@ -124,8 +135,16 @@ export function initializeCmsLists(scope: ParentNode, ownerDocument: Document, l
         const compared = typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b), lang());
         return compared * direction || left - right;
       });
-      const anchor = after?.parentNode === siblings ? after : null;
-      for (const index of order) siblings.insertBefore(items[index]!, anchor);
+      const before = after?.parentNode === siblings ? after : null;
+      for (const index of order) siblings.insertBefore(items[index]!, before);
+    };
+    /** 画面の並びで数える。4 は「後ろにある」。 */
+    const ordered = () => [...items].sort((left, right) => left.compareDocumentPosition(right) & 4 ? -1 : 1);
+    const paginate = () => {
+      if (!more) return;
+      let count = 0;
+      for (const item of ordered()) item.toggleAttribute("data-nw-cms-later", !item.hidden && ++count > more.size * pages);
+      more.anchor.hidden = count <= more.size * pages;
     };
     const render = () => {
       const tokens = input ? lower(input.value.slice(0, 200)).trim().split(/\s+/u).filter(Boolean).slice(0, 16) : [];
@@ -136,6 +155,7 @@ export function initializeCmsLists(scope: ParentNode, ownerDocument: Document, l
         if (match) count += 1;
       });
       sortItems();
+      paginate();
       status.textContent = ownerDocument.documentElement.lang.toLowerCase().startsWith("en") ? `${count} results` : `${count}件`;
       status.hidden = false;
       empty.hidden = count !== 0;
@@ -175,18 +195,28 @@ export function initializeCmsLists(scope: ParentNode, ownerDocument: Document, l
         else if (control.value !== "") query.set(target, control.value);
       }
     };
+    /** 条件が変わったら、最初のページから出し直す。 */
+    const apply = () => { pages = 1; render(); };
+    if (more) listen(more.summary, "click", (event) => {
+      event.preventDefault();
+      const first = ordered().find((item) => item.hasAttribute("data-nw-cms-later"));
+      pages += 1;
+      paginate();
+      // キーボードで押してボタンが消えるときは、出した最初の項目へ移る。
+      if (more.anchor.hidden && (event as MouseEvent).detail === 0) first?.querySelector<HTMLElement>("a[href],button,[tabindex]")?.focus();
+    });
     if (input) {
       input.disabled = false;
       input.autocomplete = "off";
       listen(input, "input", () => {
         if (input.value.length > 200) input.value = input.value.slice(0, 200);
-        render();
+        apply();
         write("replace", input);
       });
     }
     for (const control of controls) {
       control.disabled = false;
-      listen(control, "change", () => { render(); write("push", input); });
+      listen(control, "change", () => { apply(); write("push", input); });
     }
     for (const button of clears) {
       button.hidden = false;
@@ -198,17 +228,17 @@ export function initializeCmsLists(scope: ParentNode, ownerDocument: Document, l
         }
         checkDefault();
         area = undefined;
-        render();
+        apply();
         write("push", input);
       });
     }
     // 範囲のボタンは、地図を読み込むと出る。押されたら地図が表示範囲を知らせる。
     if (areaButtons.length) for (const frame of frames) listen(frame, "nw-cms-area", (event) => {
       area = parseCmsMapArea(String((event as CustomEvent).detail));
-      render();
+      apply();
       write("push", input);
     });
-    lists.push({ bases, name, append, restore: () => { read(); render(); } });
+    lists.push({ bases, name, append, restore: () => { read(); apply(); } });
     cleanups.push(() => {
       if (input && initial.input) { input.disabled = initial.input.disabled; input.value = initial.input.value; input.autocomplete = initial.input.autocomplete; }
       controls.forEach((control, index) => {
@@ -219,8 +249,14 @@ export function initializeCmsLists(scope: ParentNode, ownerDocument: Document, l
       });
       clears.forEach((node, index) => { node.hidden = initial.clears[index]!; });
       if (sorts.length && siblings) {
-        const anchor = after?.parentNode === siblings ? after : null;
-        for (const item of items) siblings.insertBefore(item, anchor);
+        const before = after?.parentNode === siblings ? after : null;
+        for (const item of items) siblings.insertBefore(item, before);
+      }
+      if (more) {
+        for (const { item, parent, next } of [...moved].reverse()) parent.insertBefore(item, next);
+        for (const item of items) item.removeAttribute("data-nw-cms-later");
+        more.anchor.hidden = false;
+        more.summary.removeAttribute("role");
       }
       status.hidden = initial.statusHidden; status.textContent = initial.statusText;
       empty.hidden = initial.emptyHidden;

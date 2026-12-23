@@ -8,12 +8,12 @@ import { build } from "esbuild";
 
 const { outputFiles: [bundle] } = await build({
   stdin: {
-    contents: 'export { preparePublishedSiteBatch } from "./managed-publication.ts"; export { parsePublishedSiteManifest } from "./published-site-manifest.ts";',
+    contents: 'export { preparePublishedSiteBatch } from "./managed-publication.ts"; export { parsePublishedSiteManifest } from "./published-site-manifest.ts"; export { managedPagePublicationFailureReason } from "./managed-page-publication.ts";',
     resolveDir: fileURLToPath(new URL("../studio/", import.meta.url)), loader: "ts"
   },
   bundle: true, format: "esm", platform: "node", target: "node22", write: false
 });
-const { parsePublishedSiteManifest, preparePublishedSiteBatch } =
+const { managedPagePublicationFailureReason, parsePublishedSiteManifest, preparePublishedSiteBatch } =
   await import("data:text/javascript;base64," + Buffer.from(bundle.contents).toString("base64"));
 
 function fixture() {
@@ -48,6 +48,15 @@ function route(page, path, text = path) {
 }
 
 const manyRoutes = () => Array.from({ length: 20 }, (_, index) => route({ pageId: "page" + index, locale: "ja" }, "/p/" + index));
+
+test("a page larger than the published HTML limit stops publication with a reason", async () => {
+  const { bucket } = fixture();
+  const oversized = { ...route(retained, "/large"), html: "a".repeat(2_000_001) };
+  const error = await preparePublishedSiteBatch({ ...defaults, bucket, publicationId: "large", publicBaseUrl: "https://sites.example", routes: [oversized] })
+    .then(() => assert.fail("the publication must stop"), (reason) => reason);
+  assert.match(error.message, /managed publication HTML too large/u);
+  assert.match(managedPagePublicationFailureReason(error), /200万字まで/u);
+});
 
 test("route artifacts are stored several at a time, and the manifest only after all of them", async () => {
   const { bucket, objects, writes } = fixture();

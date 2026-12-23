@@ -60,7 +60,7 @@ v1 の意味は既存の通りです。v2 を使う Site の v1 の書込み入�
 
 Studio-native の CMS 項目の公開（GUI の「公開する」と CLI の `cms-publish`）は `cms.publish-now` に `expectedVersion`（日本語の下書きの版）と `operationId` を渡し、`cms.release.apply` と同じ1つの batch で公開まで終えます。英語の訳がそろっていれば、英語の release も同じ batch で切り替えます（言語ごとの release を1つの確定で切り替える）。英語が無い・そろっていない・公開できないときは日本語だけを公開し、理由を返します。日本語が公開中の版と同じなら、英語だけを切り替えます。応答は `{ status: "published", operationId, item, locales, warnings }` で、`item` は公開後の項目、`locales` はこの公開で切り替えた言語、`warnings` は `{ code, message, fieldIds? }`（`translation-missing` / `translation-incomplete` / `translation-unavailable` / `translation-queued`）です。自動翻訳のある Studio では、任意の入力 `translate`（項目の「英語も自動で訳して公開する」、既定はオン）を受け、項目は `autoTranslate` を持ちます。英語に直すところがあって予約したときの警告は `translation-queued` です（[Studio-native の自動翻訳](cms-localization-contract.md#studio-native-の自動翻訳)）。同じ actor・操作 ID・入力の再送は受領記録から同じ結果を返します。
 
-Studio-native site はごみ箱を含めて Site ごとに最大500 CMS item IDを保持します。公開snapshotは2 MiB、保持するCMS revisionは合計100 MiBまでです。snapshot の項目は、任意の `firstPublishedAt`（初めて公開した時刻）と `contentModifiedAt`（値が変わって公開した時刻）を持ちます。`planCmsRelease` は context の `now` と `previous`（同じ locale の前回の release）から、値で比べて決めます。前回の release にあって時刻の無い項目は、ホストの `initialTimes` で初期の時刻を決めます（`now` にはしません）。確定（`checkCmsReleaseApply`）は時刻を除いて計画と比べ、確定の時刻で付け直します。Studio-native は release を項目の内容への参照の一覧として保存し、同じ内容は1回だけ保存します。公開計画は最大500 itemと25,000転送を受け付け、別途route tableとの衝突を検査します。`cms.release.plan` は大きな転送表を受け取るためrequest bodyを4 MiBまで許容しますが、生成snapshotには2 MiB上限が適用されます。上限を超える保存・公開は現在の下書きと公開pointerを変更せず拒否します。公開適用は要求の中で反映まで終え、outbox に job を残しません。PageEditor の通常の CMS list は25件、`search` 付き list は100件が上限で、この CMS 保存上限とは別の制約です。
+Studio-native site はごみ箱を含めて Site ごとに最大500 CMS item IDを保持します。公開snapshotは2 MiB、保持するCMS revisionは合計100 MiBまでです。snapshot の項目は、任意の `firstPublishedAt`（初めて公開した時刻）と `contentModifiedAt`（値が変わって公開した時刻）を持ちます。`planCmsRelease` は context の `now` と `previous`（同じ locale の前回の release）から、値で比べて決めます。前回の release にあって時刻の無い項目は、ホストの `initialTimes` で初期の時刻を決めます（`now` にはしません）。確定（`checkCmsReleaseApply`）は時刻を除いて計画と比べ、確定の時刻で付け直します。Studio-native は release を項目の内容への参照の一覧として保存し、同じ内容は1回だけ保存します。公開計画は最大500 itemと25,000転送を受け付け、別途route tableとの衝突を検査します。`cms.release.plan` は大きな転送表を受け取るためrequest bodyを4 MiBまで許容しますが、生成snapshotには2 MiB上限が適用されます。上限を超える保存・公開は現在の下書きと公開pointerを変更せず拒否します。公開適用は要求の中で反映まで終え、outbox に job を残しません。PageEditor の通常の CMS list は25件、`search`・`refine`・`map`・`more` 付き list は500件が上限で、この CMS 保存上限とは別の制約です（[件数の上限と「もっとみる」](#件数の上限ともっとみる)）。
 
 メモリ内参照ホストと Studio-native の適合テストで認可、永続化、公開、復元を確認できます。Studio の保存順序、容量、バックアップと復元は、運用契約を参照してください。[Studio-native site 契約](studio-managed-sites.md#cms-の公開と復旧)
 
@@ -118,9 +118,19 @@ GUI、Access 人トークン、Access サービスの現在の権限を操作ご
 
 ## PageDocument と CMS の結び付け
 
-`lists[]` は任意の `search: { inputNodeId, statusNodeId, emptyNodeId, fieldIds }` を持てます。`inputNodeId` は繰り返しの外にある、アクセシブルな名前付きの `input[type=search]`、`statusNodeId` は件数、`emptyNodeId` は0件の説明を出す単純なテキスト要素です。検索要素の重複、繰り返しや別 binding の要素の共用は拒否します。`fieldIds` は同じ collection の text・longText・richText・select・tags・slug を1〜20件指定できます。`search` と `more` の併用は拒否します。通常 list の `limit` は1〜25、`search`・`refine`・`map` 付きは1〜100です。検索時は `limit` による打ち切りを行わず、絞り込み後の公開項目すべて（100件まで）を出力します。100件を超える公開は止めて項目を絞り込むよう案内し、0件でも runtime は件数と0件説明を初期化します。select は表示名だけを検索し、内部の選択肢 ID は検索語に含めません。
+`lists[]` は任意の `search: { inputNodeId, statusNodeId, emptyNodeId, fieldIds }` を持てます。`inputNodeId` は繰り返しの外にある、アクセシブルな名前付きの `input[type=search]`、`statusNodeId` は件数、`emptyNodeId` は0件の説明を出す単純なテキスト要素です。検索要素の重複、繰り返しや別 binding の要素の共用は拒否します。`fieldIds` は同じ collection の text・longText・richText・select・tags・slug を1〜20件指定できます。追加パネルの「一覧の絞り込み」の部品「キーワード検索」で、この検索欄を足せます。検索時は `limit` による打ち切りを行わず、公開項目すべて（[500件まで](#件数の上限ともっとみる)）を出力します。500件を超える公開は止めて項目を絞り込むよう案内し、0件でも runtime は件数と0件説明を初期化します。select は表示名だけを検索し、内部の選択肢 ID は検索語に含めません。
 
 公開 HTML にはその不変 release の項目ごとの検索文字列だけを属性として escape して埋め、ドラフト・参照先・別 Site のデータを検索のために読み足しません。select は option の label、richText は host が許可したテキスト投影を使います。SSR は全件を残し、JavaScript 無効時は入力を disabled、件数と0件説明を hidden のままにします。公開 runtime は200文字以下の `?q=` を初期値とし、NFKC・大小文字の吸収・空白区切りの AND で各一覧の DOM scope のみを絞り込み、`hidden`・件数の `aria-live`・0件説明を更新します。query の文字列を HTML に差し込みません。`input[type=search]` は送信しない検索用に限り form 外へ置けますが、現行のdocument検証に合わせて `aria-label` または `title` を付けます。可視ラベルを `aria-labelledby` で参照する場合もfallback名を残します。
+
+### 件数の上限と「もっとみる」
+
+通常の一覧の `limit` は1〜25です。`search`・`refine`・`map` 付きの一覧は、`limit` で打ち切らず公開項目をすべて出します（`limit` は1〜500）。`more: true` の一覧の `limit` は1回に出す件数（1〜25）で、残りも HTML に入ります。どれも公開項目500件まで（1サイトが持てる CMS の項目数）で、超える公開は止めます。
+
+`more` は検索・絞り込み・並べ替え・地図と併用できます。JavaScript が無効なら、残りは開閉の「もっとみる」に入った全件の一覧です。公開 runtime は、残りの項目を一覧に戻して「もっとみる」をボタンにし、条件に当てはまる項目を `limit` 件ずつ出します。条件を変えると最初の `limit` 件に戻ります。件数の表示は当てはまる全件で、地図には「もっとみる」でまだ出していない項目の印も出ます。出した件数は URL に残しません。
+
+検索用の文字列は、一覧の項目が100件以下なら1件16,000字まで、100件を超えると合計500,000字を件数で割った長さ（500件なら1件1,000字）で切ります。項目を展開した文書は3万要素まで（保存する文書は5,000要素まで）、公開する1ページの HTML は200万字までで、超える公開は理由を示して止めます。展開して5,000要素を超える文書は Studio の公開・プレビューの経路で描きます（`PageRenderer` は保存する文書の上限で読み直します）。
+
+索引ファイルや検索サーバーは使わず、全件を HTML に入れます。見出し・本文の要約・選択肢を持つカードの目安は、500件で HTML 約500〜600KB（gzip 約40〜50KB）、検索・絞り込み・並べ替え・「もっとみる」の1回は Apple Silicon の Mac で10〜20ms 以内です。
 
 ### 読み手の絞り込みと並べ替え
 
@@ -132,7 +142,7 @@ GUI、Access 人トークン、Access サービスの現在の権限を操作ご
 | `{ fieldId, inputNodeId }` | boolean | `name` の無いチェックボックス。チェックすると true の項目だけ |
 | `{ fieldId, minNodeId?, maxNodeId?, timeZone? }` | number・datetime | number は `input type=number`、datetime は `input type=date`。少なくとも一方。日付は `timeZone`（省略は UTC）の日で比べる |
 
-`filters` は0〜8件で同じ field は1つまで。`sort` は `{ templateNodeId, options }` で、見本はラジオ1つと文字を持つ要素、`options` は2〜12件の `{ label, fieldId?, direction? }` です。1件目は一覧の最初の並び（`order` の指定どおり）で `label` だけを持ち、2件目以降は text・longText・slug・datetime・number の field と `asc`・`desc` を指定します。値の無い項目は、向きにかかわらず後ろに並べます。`filters` か `sort` の少なくとも一方が要ります。`clearNodeId` は `type=button` のボタンです。`input` の `type=number`・`type=date` は `<form>` の外だけに置けます（フォームの送信は受け付けません）。件数と0件の説明は、`search` があれば `search` の要素を使い、`refine` には指定しません。`search` が無ければ `statusNodeId` と `emptyNodeId` が要ります。同じ要素を2つの条件に使うことと、条件の要素が別の条件の要素を含むことは拒否します。`more` との併用は拒否し、対象は公開項目100件までです。
+`filters` は0〜8件で同じ field は1つまで。`sort` は `{ templateNodeId, options }` で、見本はラジオ1つと文字を持つ要素、`options` は2〜12件の `{ label, fieldId?, direction? }` です。1件目は一覧の最初の並び（`order` の指定どおり）で `label` だけを持ち、2件目以降は text・longText・slug・datetime・number の field と `asc`・`desc` を指定します。値の無い項目は、向きにかかわらず後ろに並べます。`filters` か `sort` の少なくとも一方が要ります。`clearNodeId` は `type=button` のボタンです。`input` の `type=number`・`type=date` は `<form>` の外だけに置けます（フォームの送信は受け付けません）。件数と0件の説明は、`search` があれば `search` の要素を使い、`refine` には指定しません。`search` が無ければ `statusNodeId` と `emptyNodeId` が要ります。同じ要素を2つの条件に使うことと、条件の要素が別の条件の要素を含むことは拒否します。対象は公開項目500件までです。
 
 条件の間は AND、同じ条件の中の複数の選択肢は OR で、キーワード検索（`search`）とも AND で組み合わせます。select の選択肢は定義の順、tags と reference（参照先の項目の題名）は名前の順で、一覧の項目にある値だけを出します。公開 HTML には、一覧の項目ごとに、絞り込みと並べ替えに使う値だけ（選択肢の ID・タグ・参照先の ID、真偽、数値、日付、並べ替えの値）を属性として持たせます。位置の項目は条件に使えません。
 
@@ -140,7 +150,7 @@ SSR は全件を最初の並びで出し、JavaScript が無効なら入力欄�
 
 ### 一覧と詳細の地図
 
-`lists[]` は任意の `map: { frameNodeId, fieldId, areaButtonNodeId? }`、`detail` は任意の `map: { frameNodeId, fieldId }` を持てます。`fieldId` は `location` 型の項目です。`frameNodeId` は、繰り返す要素の外にある子の無い `div` か `section`（追加パネルの「地図の枠」）で、幅・高さ・角丸などは作り手が決めます。高さが無ければ 360px にします。`areaButtonNodeId` は `type=button` のボタン（部品「地図の範囲で絞る」）で、`refine.clearNodeId` のある一覧だけに指定できます。`map` は `more` と併用できず、対象は公開項目100件までです。
+`lists[]` は任意の `map: { frameNodeId, fieldId, areaButtonNodeId? }`、`detail` は任意の `map: { frameNodeId, fieldId }` を持てます。`fieldId` は `location` 型の項目です。`frameNodeId` は、繰り返す要素の外にある子の無い `div` か `section`（追加パネルの「地図の枠」）で、幅・高さ・角丸などは作り手が決めます。高さが無ければ 360px にします。`areaButtonNodeId` は `type=button` のボタン（部品「地図の範囲で絞る」）で、`refine.clearNodeId` のある一覧だけに指定できます。対象は公開項目500件までです。
 
 公開の版の位置（丸めた値。`hidden` は null）がある項目だけに印を付けます。正確な位置は HTML・属性・JSON のどこにも出ません。位置が1件も無い地図の枠は出さず、そのページは地図のプログラムも画像の配信元も読み込みません。位置の無い項目も一覧には並びます。
 
@@ -148,7 +158,7 @@ SSR は全件を最初の並びで出し、JavaScript が無効なら入力欄�
 
 地図の画像は、サイトの公開設定の `map`（[公開設定](studio-cli.md)）の配信元から読みます。指定が無ければ地理院タイル（淡色地図）で、出典を地図に出します。公開時は、地図があるページだけに、地図のプログラム、画像の配信元、`data:` の画像（地図の部品が読み込みの中止に使う）を CSP で許します。
 
-`CmsPageBindingsDocument` は `PageDocument` に含めず、ページごとの版付き sidecar として保存します。`schemaVersion: 1`、`siteId`、`pageId`、`locale` に加え、繰り返す list node と collection、通常は上限25件（`search` 付きは100件）、任意の field filter / sort、node・`fieldId`・target の対応を持てます。filter は `{ fieldId, equals }` か `{ fieldId, includes }` のどちらか一方です（両方・空は拒否）。`equals` は文字の field と単数の select の値の一致です。`includes` は参照（単数・複数）と複数選択の select で、値の配列が指定した項目 ID（select は option id）を含むと一致します。select の option id は保存時に確かめますが、参照の項目 ID の存在は確かめません。`includes` には `{ current: true }` も書けます。一覧の項目のうち、参照の field が、同じ文書の `detail` で表示中の項目の ID を含むものだけを出します（サークルの詳細に、そのサークルを参照する記事を並べるなど）。この形は、`detail` の結び付けが同じ文書にあり、field が参照で、参照先が `detail.collectionId` と同じときだけ保存できます。一覧の結び付けには任意の `excludeCurrent: true` も付けられ、一覧と詳細が同じコレクションのとき、表示中の項目を一覧から外します（関連記事）。件数の上限と並び順は、外した後の項目に掛かります。詳細の項目が決まらない一覧（詳細の無い文書）には使えず、保存・取り込みで拒否します。detail は collection の slug field を使い、ページ path に slug を足した URL で公開します。field は名前が変わらない `fieldId` で参照します。 一覧の `more: true` と `moreButtonNodeId` の表示は [鎌倉サイトの取込](kamakura-site-import.md) の `cms-list` と同じです。
+`CmsPageBindingsDocument` は `PageDocument` に含めず、ページごとの版付き sidecar として保存します。`schemaVersion: 1`、`siteId`、`pageId`、`locale` に加え、繰り返す list node と collection、通常は上限25件（`search`・`refine`・`map`・`more` 付きは500件）、任意の field filter / sort、node・`fieldId`・target の対応を持てます。filter は `{ fieldId, equals }` か `{ fieldId, includes }` のどちらか一方です（両方・空は拒否）。`equals` は文字の field と単数の select の値の一致です。`includes` は参照（単数・複数）と複数選択の select で、値の配列が指定した項目 ID（select は option id）を含むと一致します。select の option id は保存時に確かめますが、参照の項目 ID の存在は確かめません。`includes` には `{ current: true }` も書けます。一覧の項目のうち、参照の field が、同じ文書の `detail` で表示中の項目の ID を含むものだけを出します（サークルの詳細に、そのサークルを参照する記事を並べるなど）。この形は、`detail` の結び付けが同じ文書にあり、field が参照で、参照先が `detail.collectionId` と同じときだけ保存できます。一覧の結び付けには任意の `excludeCurrent: true` も付けられ、一覧と詳細が同じコレクションのとき、表示中の項目を一覧から外します（関連記事）。件数の上限と並び順は、外した後の項目に掛かります。詳細の項目が決まらない一覧（詳細の無い文書）には使えず、保存・取り込みで拒否します。detail は collection の slug field を使い、ページ path に slug を足した URL で公開します。field は名前が変わらない `fieldId` で参照します。 一覧の `more: true` と `moreButtonNodeId` の表示は [鎌倉サイトの取込](kamakura-site-import.md) の `cms-list` と同じです。
 
 一覧の結び付けには任意の `noindexWhenEmpty: true` を付けられ、その一覧の項目が0件のとき、ページを noindex にします（検索に出さず、sitemap からも外れます）。host は `resolveCmsPageBindings` の source に任意の `itemDetailPath(item)`（項目のその言語の詳細ページの path）を渡せます。null の項目は、`detail-link` を持つ一覧と `references` に並べず、件数の上限・`more`・`noindexWhenEmpty` は除いた後の項目に掛かります。省略や undefined の項目は並べます。detail の `basePath` は項目の URL の親を変え（例 `/posts/category` → `/posts/category/<slug>`）、`filter`（`{ fieldId, includes }` か `{ fieldId, excludes }`）は、項目の複数選択・参照の欄が値を含む（含まない）項目だけページを出します。detail の `seo` は検索結果の題・説明・画像に使う欄（各1〜4、先頭から空でない値）を持ち、任意の `titleFormat` / `descriptionFormat`（`{value}` をちょうど1つ含む書式。題は120字、説明は300字まで）で値を差し込みます。書式は欄の指定があるときだけ保存できます。
 
