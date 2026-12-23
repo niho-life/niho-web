@@ -227,6 +227,7 @@ function NumberControl({ field, value, common, onChange }: {
 }
 
 const coordinatesText = (value: CollectionLocation | null) => value && "lat" in value ? `${value.lat}, ${value.lng}` : "";
+const sameLocation = (left: CollectionLocation | null, right: CollectionLocation | null) => coordinatesText(left) === coordinatesText(right) && (left?.address ?? "") === (right?.address ?? "");
 
 function LocationControl({ value, controlId, describedBy, invalid, onChange }: {
   value: CollectionLocation | null; controlId: string; describedBy: string | undefined; invalid: boolean; onChange: (value: CollectionValue) => void;
@@ -235,7 +236,8 @@ function LocationControl({ value, controlId, describedBy, invalid, onChange }: {
   const [address, setAddress] = useState(value?.address ?? "");
   const emitted = useRef(value);
   useEffect(() => {
-    if (value === emitted.current) return;
+    // 自動保存の応答は同じ中身の別のオブジェクトを返すので、中身で比べる（打っている途中の文字を作り直さない）。
+    if (sameLocation(value, emitted.current)) return;
     emitted.current = value;
     setText(coordinatesText(value));
     setAddress(value?.address ?? "");
