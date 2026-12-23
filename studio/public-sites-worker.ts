@@ -535,7 +535,7 @@ async function publishedFormSubmit(request: Request, env: PublicEnv, url: URL, h
 
 /** Hash-named public runtimes are addressed below the site's registered prefix, then read from the root asset directory. */
 async function publishedRuntime(request: Request, env: PublicEnv, url: URL, path: string): Promise<Response | null> {
-  const runtime = /^\/_niho\/(niho-embeds|presentation|forms)-[a-f0-9]{12}\.js$/u.exec(path);
+  const runtime = /^\/_niho\/(niho-embeds|presentation|forms|map)-[a-f0-9]{12}\.js$/u.exec(path);
   if (!runtime) return null;
   if (!env.ASSETS || url.search || request.method !== "GET" && request.method !== "HEAD") return notFound(true);
   try {

@@ -205,6 +205,10 @@ export const listFilterInsertionPresets: readonly InsertionPreset[] = [
   { id: "list-filter-date", label: "日付の範囲", description: "開始と終了の日", group: "一覧の絞り込み", category: "parts", glyph: "◫", create: ({ id }) => filterRange(id, "date", "日付の範囲", "開始日", "終了日") },
   { id: "list-filter-boolean", label: "はい/いいえ", description: "当てはまる項目だけにする", group: "一覧の絞り込み", category: "parts", glyph: "✓", create: ({ id }) => filterChoice(id, "checkbox", "条件名") },
   { id: "list-filter-sort", label: "並べ替え", description: "読み手が並び順を選ぶ", group: "一覧の絞り込み", category: "parts", glyph: "↕", create: ({ id }) => filterGroup(id, "並び順", [filterChoice(id, "radio", "並び順")]) },
+  { id: "list-map", label: "地図の枠", description: "CMS の位置の項目を印で並べる", group: "一覧の絞り込み", category: "parts", glyph: "⌖", create: ({ id }) => ({
+    ...styled(id, "div", [], { base: { width: "100%", height: 360, borderRadius: 12, backgroundColor: uiColor.surface2 } }), name: "地図の枠" }) },
+  { id: "list-map-area", label: "地図の範囲で絞る", description: "地図に見えている範囲の項目だけにする", group: "一覧の絞り込み", category: "parts", glyph: "▣", create: ({ id }) => styled(id, "button",
+    [{ type: "text", text: "この範囲で絞る" }], { base: { width: "fit-content", padding: "8px 16px", borderWidth: 1, borderStyle: "solid", borderColor: uiColor.borderStrong, borderRadius: 999 } }, { type: "button" }) },
   { id: "list-filter-result", label: "件数と条件解除", description: "件数、0件の説明、条件を外すボタン", group: "一覧の絞り込み", category: "parts", glyph: "#", create: ({ id }) => styled(id, "div", [
     element(id, "p", "件数"), element(id, "p", "条件に合う項目はありません。"),
     styled(id, "button", [{ type: "text", text: "条件をすべて外す" }], { base: { width: "fit-content", padding: "8px 16px", borderWidth: 1, borderStyle: "solid", borderColor: uiColor.borderStrong, borderRadius: 999 } }, { type: "button" })

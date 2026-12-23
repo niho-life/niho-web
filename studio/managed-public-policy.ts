@@ -6,6 +6,7 @@ import type { CmsPublicAsset } from "../src/cms-v2.js";
 import { isSafePublicUrl } from "../src/validation-utils.js";
 import { publicRenderText } from "../src/render-text.js";
 import { isFrameOriginAllowed, MANAGED_EMBED_REF, managedEmbedContract, registeredNihoEmbed, type ManagedPublicPolicy } from "./managed-embed-contract.js";
+import { DEFAULT_MAP_SETTINGS, mapTileSource, type ManagedMapSettings } from "./managed-map-settings.js";
 import { kamakuraOgImageUrl, kamakuraResponsiveImageSrcSet, kamakuraResponsiveImageUrl, responsiveImageVariants, studioImageSrcSet } from "./kamakura-public-images.js";
 import { BACKGROUND_IMAGE_BANDS, backgroundImageCandidates } from "../src/css.js";
 import type { ManagedD1 } from "./managed-sites.js";
@@ -13,11 +14,13 @@ import type { ManagedD1 } from "./managed-sites.js";
 declare const __PUBLIC_NIHO_EMBEDS_PATH__: string;
 declare const __PUBLIC_PRESENTATION_PATH__: string;
 declare const __PUBLIC_FORMS_PATH__: string;
+declare const __PUBLIC_MAP_PATH__: string;
 declare const __PUBLIC_FORMS_SITE_KEY__: string;
 export const publicScriptPaths = {
   nihoEmbeds: typeof __PUBLIC_NIHO_EMBEDS_PATH__ === "string" ? __PUBLIC_NIHO_EMBEDS_PATH__ : null,
   presentation: typeof __PUBLIC_PRESENTATION_PATH__ === "string" ? __PUBLIC_PRESENTATION_PATH__ : null,
-  forms: typeof __PUBLIC_FORMS_PATH__ === "string" ? __PUBLIC_FORMS_PATH__ : null
+  forms: typeof __PUBLIC_FORMS_PATH__ === "string" ? __PUBLIC_FORMS_PATH__ : null,
+  map: typeof __PUBLIC_MAP_PATH__ === "string" ? __PUBLIC_MAP_PATH__ : null
 };
 /** フォームの Turnstile の site key（公開値）。build のときに入れる。無ければフォームを含むページを公開しない。 */
 export const publicFormsSiteKey: string | null = typeof __PUBLIC_FORMS_SITE_KEY__ === "string" && /^[0-9A-Za-z_-]{8,100}$/u.test(__PUBLIC_FORMS_SITE_KEY__) ? __PUBLIC_FORMS_SITE_KEY__ : null;
@@ -205,7 +208,18 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
   assetManifest: readonly CmsPublicAsset[] | PublicAssetLookup = [], studioImageOrigin?: string, imageDimensions: PublicImageDimensions = new Map(),
   pathPrefix = "") {
   const frames = new Set<string>(), images = new Set<string>(), media = new Set<string>();
-  let presentation = false, managedEmbed = false, carouselClock = false;
+  let presentation = false, managedEmbed = false, carouselClock = false, map = false;
+  const runtimeUrl = (path: string) => new URL(`${pathPrefix}${path}`, parentOrigin);
+  /** CMS の地図の枠に、地図を描くプログラムと画像の配信元を書く。位置の無い枠は出さないので、何も読まない。 */
+  const mapAttributes = (tiles: ManagedMapSettings | undefined): ElementAttributes => {
+    const source = tiles ?? DEFAULT_MAP_SETTINGS;
+    // data: は、拡大・縮小のときに Leaflet が読み込みを中止するために差し替える 1px の画像。
+    images.add(mapTileSource(source.tileUrl)).add("data:");
+    return { "data-nw-cms-map-script": runtimeUrl(publicScriptPaths.map!).pathname, "data-nw-cms-map-tiles": source.tileUrl,
+      "data-nw-cms-map-attribution": source.attribution,
+      ...(source.attributionUrl ? { "data-nw-cms-map-attribution-url": source.attributionUrl } : {}),
+      ...(tiles ? {} : { "data-nw-cms-map-low-attribution": DEFAULT_MAP_SETTINGS.lowZoomAttribution }) };
+  };
   let prioritizedImage = false;
   // main があれば、その前（共通のヘッダー）の画像は遅らせず、優先も付けない。優先は本文（main）の最初の画像に付ける。
   const hasMain = (nodes: readonly PageNode[]): boolean => nodes.some((node) => node.type === "element" && (node.tag === "main" || hasMain(node.children)));
@@ -334,6 +348,10 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
       }
       if (Object.keys(hints).length) imageHints[node.id] = hints;
     }
+    if (attrs?.["data-nw-cms-map"] !== undefined && attrs.hidden !== true && publicScriptPaths.map && publicScriptPaths.presentation) {
+      Object.assign(attrs, mapAttributes(policy.map));
+      presentation = map = true;
+    }
     return { ...node, ...(attrs && { attrs }), children };
   });
   const body = project(document.body);
@@ -381,7 +399,6 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
     if (target === "video") media.add(source);
     else if (target !== "ogImage") images.add(source);
   }
-  const runtimeUrl = (path: string) => new URL(`${pathPrefix}${path}`, parentOrigin);
   const scriptUrls = [managedEmbed ? publicScriptPaths.nihoEmbeds : null, presentation ? publicScriptPaths.presentation : null]
     .flatMap((path) => path ? [runtimeUrl(path)] : []);
   const lazyBackgrounds = Object.values(imageHints).some(({ lazyBackground }) => lazyBackground);
@@ -400,7 +417,9 @@ export function planManagedPublicRender(document: PageDocument, policy: ManagedP
       additionalScriptSources: readonly string[] = [], additionalConnectSources: readonly string[] = []) => managedPublicHead({
       measurementId, scriptUrls: forms && publicScriptPaths.forms ? [...scriptUrls, runtimeUrl(publicScriptPaths.forms)] : scriptUrls, frameSources: frames, imageSources: images, mediaSources: media, ...(fontSources ? { fontSources } : {}),
       ...(styleSources ? { styleSources } : {}),
-      inlineStyles: true, resolveEmbed: managedEmbed, lazyBackgrounds, carouselClock, forms, additionalScriptSources, additionalConnectSources
+      inlineStyles: true, resolveEmbed: managedEmbed, lazyBackgrounds, carouselClock, forms, additionalConnectSources,
+      // 地図のプログラムは枠が画面に近づいたときに読むので、<script> は出さずに CSP だけに足す。
+      additionalScriptSources: map ? [...additionalScriptSources, runtimeUrl(publicScriptPaths.map!).href] : additionalScriptSources
     })
   };
 }

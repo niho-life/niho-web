@@ -89,7 +89,7 @@ export function ListRefineFields({ list, collection, nodes, entries, used, chang
   };
   function set(next: CmsPageListRefine | undefined) {
     const { refine: _refine, ...without } = list;
-    if (next && (next.filters.length || next.sort)) change({ ...without, refine: next, limit: 100 });
+    if (next && (next.filters.length || next.sort || list.map?.areaButtonNodeId)) change({ ...without, refine: next, limit: 100 });
     else change({ ...without, limit: list.search ? list.limit : Math.min(list.limit, 25) });
   }
   const base = (): CmsPageListRefine | undefined => {

@@ -1,4 +1,5 @@
 import { initializeCmsLists } from "./cms-list-runtime.js";
+import { initializeCmsMaps, type CmsMapLoader } from "./cms-map-runtime.js";
 import { normalizeEmbedSource } from "./embeds.js";
 import { publicRenderText } from "./render-text.js";
 import type { PageDocument, PageNode } from "./types.js";
@@ -12,6 +13,8 @@ export type SitePresentationOptions = {
   xPostFrameUrl?: string;
   /** 親の CSP が srcdoc 内の script を許可しない公開ページで使用する。 */
   externalInstagramFrame?: boolean;
+  /** CMS の地図（`data-nw-cms-map`）を描くプログラムを読み込む。無ければ地図は描かない。 */
+  loadCmsMap?: CmsMapLoader;
 };
 
 function escapeEmbedAttribute(value: string): string {
@@ -130,6 +133,8 @@ export function initializeSitePresentation(scope: ParentNode = document, options
   // Frame sizing is required while editing too. Navigation and animation are preview-only.
   if (options.interactive === false) return () => { for (const cleanup of cleanups.splice(0)) cleanup(); };
   initializeCmsLists(scope, ownerDocument, listen, cleanups);
+  // 一覧の後に始める。地図は読み込んだ時点の絞り込みの結果を描く。
+  if (options.loadCmsMap) initializeCmsMaps(scope, ownerDocument, cleanups, options.loadCmsMap);
   const lottieSource = /^https:\/\/lottie\.host\/embed\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/[A-Za-z0-9](?:[A-Za-z0-9._-]{0,198}[A-Za-z0-9_-])?\.(?:json|lottie)$/u;
   const lottieBindings = Array.from(scope.querySelectorAll<HTMLElement>('[data-nw-embed="lottie"][data-nw-lottie-source]')).flatMap((root) => {
     if (root.hasAttribute("data-nw-lottie-static")) return [];

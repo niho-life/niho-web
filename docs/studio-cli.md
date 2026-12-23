@@ -109,7 +109,7 @@ niho-edit --studio --origin https://studio.example --site demo-site site-domain-
 niho-edit --studio --origin https://studio.example --site demo-site page-embed-register home --locale ja --json embed.json
 ```
 
-`site-public-read` は `{ domain: { hostname, pathPrefix, noindex, version }, origins: { frameOrigins, resourceOrigins, scriptOrigins, connectOrigins, version }, forms: { notifyEmails, version } }` を返します。`forms` はフォームの通知先（5件まで）で、版は `origins` と同じです。`scriptOrigins` は登録 JavaScript の追加読込元、`connectOrigins` は通信先です。新しい Studio サイトの `frameOrigins` は `['*']` で、任意の HTTPS iframe origin を許可します（HTTP とページ自身の origin は除外）。個別の HTTPS origin を並べれば許可を限定できます。`resourceOrigins`、`scriptOrigins`、`connectOrigins` は HTTPS origin のみを指定します。`site-forms-test` は保存済みの通知先へ確認のメールを送ります（GUI の「テスト送信」と同じ）。独自ドメインにはホスト名と任意の `pathPrefix`（例 `/guides`。root は空文字）を指定し、解除は `hostname: null` と空の `pathPrefix` を使います。`pathPrefix` を省略した入力は、ホスト名が同じなら保存済みの公開パスを維持し、ホスト名を変えた場合は root として扱います。root への変更は空文字を明示します。編集した JSON を両方の版を保って `site-public-save` へ渡します。変更する項目だけを保存する場合は、`domain` または `origins` の片方を指定できます。`origins.version` は SEO 設定と共有します。
+`site-public-read` は `{ domain: { hostname, pathPrefix, noindex, version }, origins: { frameOrigins, resourceOrigins, scriptOrigins, connectOrigins, version }, forms: { notifyEmails, version }, map: { tileUrl, attribution, attributionUrl, version } }` を返します。`forms` はフォームの通知先（5件まで）で、版は `origins` と同じです。`scriptOrigins` は登録 JavaScript の追加読込元、`connectOrigins` は通信先です。新しい Studio サイトの `frameOrigins` は `['*']` で、任意の HTTPS iframe origin を許可します（HTTP とページ自身の origin は除外）。個別の HTTPS origin を並べれば許可を限定できます。`resourceOrigins`、`scriptOrigins`、`connectOrigins` は HTTPS origin のみを指定します。`site-forms-test` は保存済みの通知先へ確認のメールを送ります（GUI の「テスト送信」と同じ）。`map` は CMS の地図の画像の配信元で、版は `origins` と同じです。3つとも `null` は既定の地理院タイル（淡色地図）です。替えるときは、`{z}`・`{x}`・`{y}` を1つずつ含む HTTPS の URL（port と認証情報は不可）を `tileUrl` に、出典の表示を `attribution` に入れ、`attributionUrl` に任意で利用条件などのリンク先を入れます。配信元の料金と利用条件は、指定する人が確かめます。公開で反映し、地図のあるページの `img-src` にだけ、配信元と `data:`（地図の部品が読み込みの中止に使う画像）を足します。独自ドメインにはホスト名と任意の `pathPrefix`（例 `/guides`。root は空文字）を指定し、解除は `hostname: null` と空の `pathPrefix` を使います。`pathPrefix` を省略した入力は、ホスト名が同じなら保存済みの公開パスを維持し、ホスト名を変えた場合は root として扱います。root への変更は空文字を明示します。編集した JSON を両方の版を保って `site-public-save` へ渡します。変更する項目だけを保存する場合は、`domain`・`origins`・`forms`・`map` の一部だけを指定できます。`origins.version` は SEO 設定と共有します。
 
 保存時に版が競合したら読み直して編集内容を確認します。両方を変更した際にドメインだけが保存されて後続の許可 origin の保存が失敗すると、CLI は失敗として終了し、`partial_save` と保存済みの項目を返します。再読込してから残りを適用してください。
 
@@ -158,7 +158,7 @@ niho-edit --studio --origin https://studio.example --site site-id publish
 | `cms/<collectionId>/<itemId>.json` | CMS 項目の `values`（訳は含めません） |
 | `site/seo.json` | `site-seo-read` の `settings` |
 | `site/redirects.json` | `site-redirects-read` の `redirects` 配列 |
-| `site/public.json` | `{ domain: { hostname, pathPrefix, noindex }, origins: { frameOrigins, resourceOrigins, scriptOrigins, connectOrigins }, forms?: { notifyEmails } }`（`pathPrefix` の省略は同一 host の保存済みパスを維持、`forms` は対応する Studio だけが返す） |
+| `site/public.json` | `{ domain: { hostname, pathPrefix, noindex }, origins: { frameOrigins, resourceOrigins, scriptOrigins, connectOrigins }, forms?: { notifyEmails }, map?: { tileUrl, attribution, attributionUrl } }`（`pathPrefix` の省略は同一 host の保存済みパスを維持、`forms` と `map` は対応する Studio だけが返す） |
 | `site/styles.json` | `styles read` の `draft.styles`（共通の枠 `frame` と登録 JavaScript の metadata `scripts` を含む。[site-styles-contract.md](site-styles-contract.md)） |
 | `site/scripts/<name>.js` | `site/styles.json` の `scripts` が参照する UTF-8 JavaScript（owner のみ。1ファイル256 KiB） |
 | `.niho/state.json` | CLI だけが書く。各ファイルの種別・識別子・版・内容の hash・CMS 保存とページ作成の操作 ID |
@@ -175,7 +175,7 @@ niho-edit --studio --origin https://studio.example --site site-id publish
 - **push**: 変わったファイルだけを、ファイルごとに独立して版照合付きで下書きに保存します。1件が競合・失敗しても残りは続けます。ローカル検証（`check` と同じ）に失敗したファイルは送らず `invalid`（`reason: "check_failed"` と `errors`）です。保存が文書の検査で拒否したら（422 `validation_failed`）、`reason: "validation_failed"` と、`check` と同じ形の `errors`（`path`・`reason`・`nodeId`）を出します。結果は `saved`・`conflicts`・`invalid`・`skipped` で、競合か invalid があれば終了コード 1 です。公開はしません。
   - 新しい `pages/<locale>/<pageId>.json` は、catalog の版照合付き `page-change` で作成してから本文を保存します。既存の pageId・言語・公開パスには上書きしません。作成の操作 ID と計画を state に先に記録し、通信失敗後の再 `push` でも同じ操作を再開します。新しい CMS ファイルと、ローカルで消したファイルは `skipped` です。CMS 項目は `cms-create` で作ってから `pull` します。削除は GUI か `page-change` で行います。`site/scripts/<name>.js` は例外で、`site/styles.json` の `scripts` に同じ名前を登録した新規ファイルを送れます。
   - CMS の保存は操作 ID を state に残してから送り、通信失敗後の再 `push` では同じ ID を使います。
-  - SEO 設定と `origins` は版を共有します。`seo` を先に保存し、返った版を `origins` に引き継いでから `public` を保存します。`public` は変えた側（`domain` / `origins`）だけを送り、`partial_save` はそのまま報告します。
+  - SEO 設定と `origins` は版を共有します。`seo` を先に保存し、返った版を `origins` に引き継いでから `public` を保存します。`public` は変えた側（`domain` / `origins` / `forms` / `map`）だけを送り、`partial_save` はそのまま報告します。
   - スタイルは、サーバーの現在の draft との差分を `styles edit` の edits にして送ります。使用中の値の削除は `referenced` として使用箇所を返します。名前の変更は推測しないので、`styles edit` の rename を使います。
   - JavaScript は JSON walker と分けて読み、path traversal・symlink・不正 UTF-8・上限超過を拒否します。変更した本文を先に不変 object として登録して返った SHA-256 と byte 数を `site/styles.json` に反映し、その後で styles の版を照合して保存します。競合時は公開も styles の切替も行いません。
 

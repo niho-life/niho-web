@@ -24,7 +24,7 @@ CSS生成は数字で始まる単語を含むフォント名も正しく引用�
 
 `initializeSitePresentation` は同じ信頼済みruntimeを公開SSRとEditorプレビューで使い、開閉・Escape・Tab循環・フォーカス復帰・スクロール固定を行う。呼び直す前に返されたcleanupを呼ぶ。スクロール固定時もgutterを維持し、表示幅を変えない。Editorのプレビューではoverlay操作とメニューを閉じる操作だけを通し、ページ遷移・フォーム送信は引き続き止める。
 
-公開ホストは `@niho/web/presentation-runtime` から初期化する。JSONからJavaScript・CSSを読み込む経路や、iframe sandbox/CSPの緩和は追加しない。overlayの公開済み文書と表示設定も依存SHA・公開commitのCAS対象に含める。
+公開ホストは `@niho/web/presentation-runtime` から初期化する。CMS の地図を描くホストは、`loadCmsMap(url)` で地図のプログラム（`mountCmsMap(frame, root)` を持つ module）を読み込む方法を渡す。枠が画面に近づくまで読み込まず、渡さなければ地図は描かない。JSONからJavaScript・CSSを読み込む経路や、iframe sandbox/CSPの緩和は追加しない。overlayの公開済み文書と表示設定も依存SHA・公開commitのCAS対象に含める。
 
 ## host-owned display view
 

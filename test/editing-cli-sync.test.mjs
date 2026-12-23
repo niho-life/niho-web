@@ -123,13 +123,15 @@ function installFakeStudio(statePath, logPath, site) {
       return done(json({ redirects: state.redirects, version: state.redirectVersion }));
     }
     const publicSettings = () => ({ domain: { ...state.domain, version: state.domainVersion }, origins: { ...state.origins, version: state.policyVersion },
-      ...(state.forms ? { forms: { ...state.forms, version: state.policyVersion } } : {}) });
+      ...(state.forms ? { forms: { ...state.forms, version: state.policyVersion } } : {}),
+      ...(state.map ? { map: { ...state.map, version: state.policyVersion } } : {}) });
     if (name === "site.public.read") return done(json(publicSettings()));
     if (name === "site.public.save") {
       if (body.domain && body.domain.version !== state.domainVersion) return done(json({ error: "conflict", part: "domain" }, 409));
       if (body.origins && body.origins.version !== state.policyVersion) return done(json({ error: "conflict", part: "origins" }, 409));
       if (body.forms && body.forms.version !== state.policyVersion) return done(json({ error: "conflict", part: "forms" }, 409));
       if (body.forms) { state.forms = { notifyEmails: body.forms.notifyEmails }; if (!body.origins) state.policyVersion = next("policy-v"); }
+      if (body.map) { const { version: _version, ...map } = body.map; state.map = map; if (!body.origins && !body.forms) state.policyVersion = next("policy-v"); }
       if (body.domain) { state.domain = { hostname: body.domain.hostname,
         pathPrefix: body.domain.pathPrefix ?? (body.domain.hostname === state.domain.hostname ? state.domain.pathPrefix ?? "" : ""),
         noindex: body.domain.noindex }; state.domainVersion = next("domain-v"); }
@@ -519,6 +521,24 @@ test("form notify emails from a Studio that returns them pull, check and push li
   assert.deepEqual(Object.keys(body), ["forms"]);
   assert.deepEqual(body.forms, { notifyEmails: ["owner@example.test"], version: "policy-v0" });
   assert.deepEqual(ws.server().forms, { notifyEmails: ["owner@example.test"] });
+  assert.equal((await ws.run(["check", ws.site])).result?.error, undefined, "the state written after the push stays readable");
+});
+
+test("the map tile source from a Studio that returns it pulls, checks and pushes like the other public parts", async (t) => {
+  const ws = await workspace(t);
+  ws.changeServer((server) => { server.map = { tileUrl: null, attribution: null, attributionUrl: null }; });
+  const pull = await ws.run(["pull", ws.site]);
+  assert.equal(pull.exitCode, 0, pull.stdout);
+  const settings = await ws.readJson("site/public.json");
+  assert.deepEqual(settings.map, { tileUrl: null, attribution: null, attributionUrl: null });
+  settings.map = { tileUrl: "https://tiles.example.test/{z}/{x}/{y}.png", attribution: "架空の地図", attributionUrl: null };
+  await ws.writeJson("site/public.json", settings);
+  const push = await ws.run(["push", ws.site]);
+  assert.equal(push.exitCode, 0, push.stdout);
+  const body = ws.requests().find(({ operation }) => operation === "site.public.save").body;
+  assert.deepEqual(Object.keys(body), ["map"]);
+  assert.deepEqual(body.map, { ...settings.map, version: "policy-v0" });
+  assert.deepEqual(ws.server().map, settings.map);
   assert.equal((await ws.run(["check", ws.site])).result?.error, undefined, "the state written after the push stays readable");
 });
 

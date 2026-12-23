@@ -3059,16 +3059,28 @@ async function managedCliPublicSettings(
 ): Promise<Response> {
   type SettingsPart = "domain" | "origins";
   type Domain = { domain: string | null; pathPrefix: string; noindex: boolean; version: string };
-  type Origins = { settings: { frameOrigins: string[]; resourceOrigins: string[]; scriptOrigins: string[]; connectOrigins: string[]; forms?: { notifyEmails: string[] } }; version: string };
+  type MapValue = { tileUrl: unknown; attribution: unknown; attributionUrl: unknown };
+  type Origins = { settings: { frameOrigins: string[]; resourceOrigins: string[]; scriptOrigins: string[]; connectOrigins: string[]; forms?: { notifyEmails: string[] };
+    map?: { tileUrl: string; attribution: string; attributionUrl?: string } }; version: string };
+  const mapValue = (map: Partial<MapValue> | undefined): MapValue =>
+    ({ tileUrl: map?.tileUrl ?? null, attribution: map?.attribution ?? null, attributionUrl: map?.attributionUrl ?? null });
   let domainEdit: Record<string, unknown> | undefined;
   let originsEdit: Record<string, unknown> | undefined;
   // フォームの通知先（#731）。版は origins と同じ公開設定の版。
   let formsEdit: { notifyEmails: unknown[]; version: string } | undefined;
+  // 地図の画像の配信元（#969）。版は origins と同じ公開設定の版。3つとも null で既定に戻す。
+  let mapEdit: { value: MapValue; version: string } | undefined;
   if (request.method === "PUT") {
     try {
       const input = await enforceMutationBoundary(request, !actor.cli);
-      const { domain, origins, forms } = input;
-      if (!Object.keys(input).length || Object.keys(input).some((key) => key !== "domain" && key !== "origins" && key !== "forms")) throw new InvalidInputError("unexpected public settings fields");
+      const { domain, origins, forms, map } = input;
+      if (!Object.keys(input).length || Object.keys(input).some((key) => !["domain", "origins", "forms", "map"].includes(key))) throw new InvalidInputError("unexpected public settings fields");
+      if (map !== undefined) {
+        if (!isRecord(map) || !isEditingApiVersion(map.version)
+          || [map.tileUrl, map.attribution, map.attributionUrl].some((value) => value !== null && typeof value !== "string")) throw new InvalidInputError("invalid map snapshot");
+        exactKeys(map, ["tileUrl", "attribution", "attributionUrl", "version"]);
+        mapEdit = { value: mapValue(map), version: map.version };
+      }
       if (forms !== undefined) {
         if (!isRecord(forms) || !isEditingApiVersion(forms.version) || !Array.isArray(forms.notifyEmails)) throw new InvalidInputError("invalid forms snapshot");
         exactKeys(forms, ["notifyEmails", "version"]);
@@ -3109,6 +3121,7 @@ async function managedCliPublicSettings(
   if (domainEdit && domainEdit.version !== domain.version) return json({ error: "conflict", part: "domain" }, 409);
   if (originsEdit && originsEdit.version !== origins.version) return json({ error: "conflict", part: "origins" }, 409);
   if (formsEdit && formsEdit.version !== origins.version) return json({ error: "conflict", part: "forms" }, 409);
+  if (mapEdit && mapEdit.version !== origins.version) return json({ error: "conflict", part: "map" }, 409);
 
   let domainSaved = false;
   if (domainEdit && (domainEdit.hostname !== domain.domain || domainEdit.pathPrefix !== undefined && domainEdit.pathPrefix !== domain.pathPrefix || domainEdit.noindex !== domain.noindex)) {
@@ -3125,14 +3138,16 @@ async function managedCliPublicSettings(
     || originsEdit.scriptOrigins !== undefined && JSON.stringify(originsEdit.scriptOrigins) !== JSON.stringify(origins.settings.scriptOrigins)
     || originsEdit.connectOrigins !== undefined && JSON.stringify(originsEdit.connectOrigins) !== JSON.stringify(origins.settings.connectOrigins));
   const formsChanged = !!formsEdit && JSON.stringify(formsEdit.notifyEmails) !== JSON.stringify(origins.settings.forms?.notifyEmails ?? []);
-  if (originsChanged || formsChanged) {
+  const mapChanged = !!mapEdit && JSON.stringify(mapEdit.value) !== JSON.stringify(mapValue(origins.settings.map));
+  if (originsChanged || formsChanged || mapChanged) {
     try {
       const response = await run("origins", { settings: {
         frameOrigins: originsEdit?.frameOrigins ?? origins.settings.frameOrigins, resourceOrigins: originsEdit?.resourceOrigins ?? origins.settings.resourceOrigins,
         scriptOrigins: originsEdit?.scriptOrigins ?? origins.settings.scriptOrigins,
         connectOrigins: originsEdit?.connectOrigins ?? origins.settings.connectOrigins,
-        ...(formsEdit ? { forms: { notifyEmails: formsEdit.notifyEmails } } : {})
-      }, expectedVersion: originsEdit?.version ?? formsEdit!.version });
+        ...(formsEdit ? { forms: { notifyEmails: formsEdit.notifyEmails } } : {}),
+        ...(mapEdit ? { map: mapEdit.value } : {})
+      }, expectedVersion: originsEdit?.version ?? formsEdit?.version ?? mapEdit!.version });
       if (!response.ok) {
         if (!domainSaved) return response;
         const failure = await response.json() as { error: string };
@@ -3148,7 +3163,8 @@ async function managedCliPublicSettings(
     domain: { hostname: domain.domain, pathPrefix: domain.pathPrefix, noindex: domain.noindex, version: domain.version },
     origins: { frameOrigins: origins.settings.frameOrigins, resourceOrigins: origins.settings.resourceOrigins,
       scriptOrigins: origins.settings.scriptOrigins, connectOrigins: origins.settings.connectOrigins, version: origins.version },
-    forms: { notifyEmails: origins.settings.forms?.notifyEmails ?? [], version: origins.version }
+    forms: { notifyEmails: origins.settings.forms?.notifyEmails ?? [], version: origins.version },
+    map: { ...mapValue(origins.settings.map), version: origins.version }
   });
 }
 

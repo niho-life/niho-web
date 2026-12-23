@@ -4,11 +4,12 @@ import { isFrameOriginAllowed } from "../src/embeds.js";
 import { isStudioAssetDeliveryUrl } from "./managed-assets.js";
 import { emptyManagedSiteSeoSettings, parseManagedSiteSeoSettings, type ManagedSiteSeoSettings } from "../src/managed-seo-settings.js";
 import { isManagedFormEmail, MANAGED_FORM_MAX_NOTIFY_EMAILS } from "./managed-forms.js";
+import { parseManagedMapSettings, type ManagedMapSettings } from "./managed-map-settings.js";
 export { MANAGED_EMBED_REF, managedBlockContracts, managedEmbedContract } from "../src/managed-embed-block.js";
 
 /** フォームの通知先（#731）。owner だけが変えられ、サイトの公開で反映する。空なら項目ごと持たない。 */
 export type ManagedFormSettings = { notifyEmails: string[] };
-export type ManagedPublicPolicy = { frameOrigins: string[]; resourceOrigins: string[]; scriptOrigins: string[]; connectOrigins: string[]; seo: ManagedSiteSeoSettings; forms?: ManagedFormSettings };
+export type ManagedPublicPolicy = { frameOrigins: string[]; resourceOrigins: string[]; scriptOrigins: string[]; connectOrigins: string[]; seo: ManagedSiteSeoSettings; forms?: ManagedFormSettings; map?: ManagedMapSettings };
 export function emptyManagedPublicPolicy(): ManagedPublicPolicy {
   return { frameOrigins: [], resourceOrigins: [], scriptOrigins: [], connectOrigins: [], seo: emptyManagedSiteSeoSettings() };
 }
@@ -28,7 +29,7 @@ export function isCspHttpsOrigin(value: unknown): value is string {
 export function parseManagedPublicPolicy(input: unknown, parentOrigin: string,
   options: { readonly ignoreUnknownKeys?: boolean; readonly studioAssetOrigin?: string | undefined; readonly migratedSeoImages?: ReadonlySet<string> } = {}): ManagedPublicPolicy | null {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
-  const policyKeys = ["frameOrigins", "resourceOrigins", "scriptOrigins", "connectOrigins", "ga4MeasurementId", "seo", "forms"];
+  const policyKeys = ["frameOrigins", "resourceOrigins", "scriptOrigins", "connectOrigins", "ga4MeasurementId", "seo", "forms", "map"];
   const value = options.ignoreUnknownKeys ? Object.fromEntries(policyKeys
     .filter((key) => Object.hasOwn(input, key)).map((key) => [key, (input as Record<string, unknown>)[key]])) : input;
   if (Object.keys(value).some((key) => !policyKeys.includes(key))) return null;
@@ -55,8 +56,11 @@ export function parseManagedPublicPolicy(input: unknown, parentOrigin: string,
   }
   const forms = parseManagedFormSettings((value as Record<string, unknown>).forms);
   if (forms === null) return null;
+  const map = parseManagedMapSettings((value as Record<string, unknown>).map);
+  if (map === null) return null;
   return { frameOrigins: [...frameOrigins].sort(), resourceOrigins: [...resourceOrigins].sort(),
-    scriptOrigins: [...scriptOrigins].sort(), connectOrigins: [...connectOrigins].sort(), seo, ...(forms.notifyEmails.length ? { forms } : {}) };
+    scriptOrigins: [...scriptOrigins].sort(), connectOrigins: [...connectOrigins].sort(), seo, ...(forms.notifyEmails.length ? { forms } : {}),
+    ...(map ? { map } : {}) };
 }
 
 /** `forms` は無くてもよい。通知先は 0〜5 件、重複なし、表示名や改行を含まないメールアドレスだけ。 */

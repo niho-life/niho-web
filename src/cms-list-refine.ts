@@ -45,7 +45,8 @@ export function cmsReaderFilterKind(type: CmsField["type"] | undefined): "choice
   return undefined;
 }
 
-export function parseCmsListRefine(input: unknown, path: string): CmsPageListRefine {
+/** `allowNoCondition` は、地図の範囲で絞る一覧。絞り込みが無くても、件数・0件・解除の要素を持てる。 */
+export function parseCmsListRefine(input: unknown, path: string, allowNoCondition = false): CmsPageListRefine {
   const source = record(input, path);
   keys(source, ["filters", "sort", "clearNodeId", "statusNodeId", "emptyNodeId"], path);
   const filters = cmsArray(source.filters, path + ".filters", FILTER_LIMIT).map((entry, index): CmsPageReaderFilter => {
@@ -91,7 +92,7 @@ export function parseCmsListRefine(input: unknown, path: string): CmsPageListRef
     if (new Set(options.map(({ fieldId, direction }) => `${fieldId}:${direction}`)).size !== options.length) fail(at + ".options", "expected distinct sort options");
     sort = { templateNodeId: identifier(value.templateNodeId, at + ".templateNodeId"), options };
   }
-  if (!filters.length && !sort) fail(path, "refine needs a filter or a sort");
+  if (!filters.length && !sort && !allowNoCondition) fail(path, "refine needs a filter or a sort");
   return { filters, ...(sort ? { sort } : {}),
     ...(source.clearNodeId === undefined ? {} : { clearNodeId: identifier(source.clearNodeId, path + ".clearNodeId") }),
     ...(source.statusNodeId === undefined ? {} : { statusNodeId: identifier(source.statusNodeId, path + ".statusNodeId") }),
