@@ -493,7 +493,8 @@ const publicationFailureMessages: Readonly<Record<string, string>> = {
   "missing CMS release": "CMS に結び付いたページの言語の CMS がまだ公開されていません。先に CMS の項目を公開してから、サイトを公開してください。",
   "duplicate published route path": "公開する URL が、ほかのページか CMS 項目の URL と重なっています。ページのパスか CMS 項目のスラッグを変えてから公開してください。",
   "published route is already owned by another page": "公開する URL が、ほかのページか CMS 項目の URL と重なっています。ページのパスか CMS 項目のスラッグを変えてから公開してください。",
-  "managed publication CSP exceeds 2048 bytes": "JavaScript の読込先・通信先を含むセキュリティ設定が 2048 文字を超えています。公開設定の origin を減らしてから再公開してください。"
+  "managed publication CSP exceeds 2048 bytes": "JavaScript の読込先・通信先を含むセキュリティ設定が 2048 文字を超えています。公開設定の origin を減らしてから再公開してください。",
+  "managed publication HTML too large": "ページが大きすぎて公開できません（HTML は200万字まで）。一覧に出す項目を絞り込むか、繰り返す要素の中の要素を減らしてから再公開してください。"
 };
 
 /** 利用者が直せる、既知の失敗の理由。知らない失敗（一時的な障害など）は undefined。任意の描画・保存のエラーは渡さない。 */

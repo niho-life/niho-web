@@ -2,6 +2,7 @@ import type { DesignToken, ElementNode, ItemList, ItemListField, ItemListImageVa
 import { fail, identifier, isSafePublicLink, keys, line, parseAssetReference, publicImageUrl, record, string } from "./validation-utils.js";
 import { parseStyleValue } from "./style-values.js";
 import { remapWhenTargets } from "./node-tree.js";
+import { PROJECTED_NODE_LIMIT } from "./node-limits.js";
 
 export const ITEM_LIST_LIMITS = Object.freeze({ fields: 24, rows: 100, labelLength: 80, textLength: 100000, altLength: 1000 });
 export const CAROUSEL_ITEM_LIST_ROW_LIMITS = Object.freeze({ min: 2, max: 64 });
@@ -213,7 +214,7 @@ function applyValues(root: ElementNode, list: ItemList, row: ItemList["rows"][nu
 }
 
 /** Expand canonical list templates into ordinary render nodes and remove all itemList metadata. */
-export function projectItemLists(document: PageDocument): ItemListProjection {
+export function projectItemLists(document: PageDocument, nodeLimit = PROJECTED_NODE_LIMIT): ItemListProjection {
   const origins = new Map<string, ItemListOrigin>(), used = new Set<string>();
   // Most pages do not contain a static list. Preserve their document identity and
   // avoid cloning the entire tree on every editor/render pass.
@@ -221,7 +222,7 @@ export function projectItemLists(document: PageDocument): ItemListProjection {
   const usedHtmlIds = new Set<string>();
   let nodeCount = 0, textLength = 0;
   const spend = (node: PageNode): void => {
-    if (++nodeCount > 5000) fail("$.body", "too many expanded nodes");
+    if (++nodeCount > nodeLimit) fail("$.body", "too many expanded nodes");
     if (node.type === "text" && (textLength += node.text.length) > 1000000) fail("$.body", "too much expanded text");
   };
   const collectOutside = (nodes: readonly PageNode[]): void => {

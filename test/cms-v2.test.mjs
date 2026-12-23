@@ -243,17 +243,123 @@ test("CMS list search projects release-only text and filters each SSR list with 
   assert.equal(document.querySelectorAll("[data-nw-cms-search-item][hidden]").length, 0);
   dom.window.close();
 
-  assert.throws(() => parseCmsPageBindings({ ...bindings, lists: [{ ...list("a"), more: true }] }, page), /cannot be combined/u);
+  assert.throws(() => parseCmsPageBindings({ ...bindings, lists: [{ ...list("a"), more: true }] }, page), /list limit/u, "a show-more list takes the page size");
+  assert.doesNotThrow(() => parseCmsPageBindings({ ...bindings, lists: [list("a", { limit: 12, more: true })] }, page));
   assert.throws(() => resolveCmsPageBindings(page, { ...bindings, lists: [{ ...list("a"), search: { ...list("a").search, fieldIds: ["field-cover"] } }] },
     { schema: model, items }), /一覧検索に使えません/u);
   assert.throws(() => resolveCmsPageBindings(page, { ...bindings, lists: [{ ...list("a"), search: { ...list("a").search, inputNodeId: "card-a" } }] },
     { schema: model, items }), /検索入力/u);
   assert.throws(() => parseCmsPageBindings({ ...bindings, lists: [list("a"), { ...list("b"), search: { ...list("b").search, inputNodeId: "search-a" } }] }, page), /searchNodes|distinct/u);
-  assert.doesNotThrow(() => parseCmsPageBindings({ ...bindings, lists: [list("a", { limit: 100 })] }, page));
-  assert.throws(() => parseCmsPageBindings({ ...bindings, lists: [{ ...list("a"), limit: 101 }] }, page), /list limit/u);
+  assert.doesNotThrow(() => parseCmsPageBindings({ ...bindings, lists: [list("a", { limit: 500 })] }, page));
+  assert.throws(() => parseCmsPageBindings({ ...bindings, lists: [{ ...list("a"), limit: 501 }] }, page), /list limit/u);
   assert.throws(() => parseCmsPageBindings({ ...bindings, lists: [{ ...list("a"), search: undefined, limit: 26 }] }, page), /list limit/u);
-  const tooMany = [...items, ...Array.from({ length: 71 }, (_, index) => item(`overflow-${index}`, { "field-title": `Overflow ${index}` }))];
-  assert.throws(() => resolveCmsPageBindings(page, { ...bindings, lists: [list("a")] }, { schema: model, items: tooMany }), /100件まで/u);
+  const tooMany = [...items, ...Array.from({ length: 471 }, (_, index) => item(`overflow-${index}`, { "field-title": `Overflow ${index}` }))];
+  assert.throws(() => resolveCmsPageBindings(page, { ...bindings, lists: [list("a")] }, { schema: model, items: tooMany }), /500件まで/u);
+});
+
+test("A show-more list with search pages through the matching items, and keeps the native disclosure without JavaScript (#969)", () => {
+  const model = schema(), pageId = "more-guides";
+  const items = Array.from({ length: 30 }, (_, index) => {
+    const title = `案内 ${String(index + 1).padStart(2, "0")}`;
+    return parseCmsItemRevision({ ...post, itemId: `guide-${index + 1}`, siteId, schemaRevision: model.schemaRevision, revision: `rev-${index + 1}`,
+      values: { "field-title": title, "field-slug": `guide-${index + 1}` } }, model);
+  });
+  // 追加パネルの「キーワード検索」は、form の外に置く検索欄。
+  const searchBox = listFilterInsertionPresets.find(({ id }) => id === "list-filter-search").create({ id: () => "word" });
+  for (const tag of ["article", "li"]) {
+    const page = parsePageDocument({ schemaVersion: 1, siteId, pageId, locale, revision: 1, title: "Guides", tokens: {}, body: [
+      searchBox,
+      { type: "element", tag: "p", id: "status", children: [{ type: "text", text: "件数" }] },
+      { type: "element", tag: "p", id: "empty", children: [{ type: "text", text: "該当する項目はありません。" }] },
+      { type: "element", tag: tag === "li" ? "ul" : "div", id: "cards", children: [{ type: "element", tag, id: "card", style: { base: { display: "flex" } }, children: [
+        { type: "element", tag: "a", id: "link", attrs: { href: "/find" }, children: [{ type: "text", text: "Title" }] }] }] }
+    ] });
+    const bindings = { schemaVersion: 1, siteId, pageId, locale, lists: [{ templateNodeId: "card", collectionId: "posts", limit: 12, more: true,
+      search: { inputNodeId: "word", statusNodeId: "status", emptyNodeId: "empty", fieldIds: ["field-title"] },
+      fields: [{ nodeId: "link", target: "text", fieldId: "field-title" }] }] };
+    assert.equal(schemaAccepts(pageCmsBindingsSchema, bindings), true);
+    assert.deepEqual(cmsPageBindingProblems(page, parseCmsPageBindings(bindings, page), model), []);
+    const html = renderManagedPageBody(resolveCmsPageBindings(page, bindings, { schema: model, items }), { blocks: {} });
+    const open = (query = "") => {
+      const dom = new JSDOM(`<!doctype html><html lang="ja"><body>${html}</body></html>`, { url: "https://example.com/guides" + query });
+      const document = dom.window.document, all = () => [...document.querySelectorAll("[data-nw-cms-search-item]")];
+      const shown = () => [...document.querySelectorAll("[data-nw-cms-search-item]:not([hidden]):not([data-nw-cms-later])")].map((node) => node.textContent);
+      const more = () => document.querySelector("[data-nw-cms-more]"), folded = () => document.querySelectorAll("details [data-nw-cms-search-item]").length;
+      const status = () => document.querySelector("[data-nw-cms-search-status]").textContent;
+      return { dom, document, all, shown, more, folded, status };
+    };
+    const plain = open();
+    assert.equal(plain.all().length, 30, `${tag}: every item is in the HTML`);
+    assert.equal(plain.folded(), 18, `${tag}: without the runtime the rest sits in the native disclosure`);
+    plain.dom.window.close();
+
+    const { dom, document, all, shown, more, folded, status } = open();
+    const cleanup = initializeSitePresentation(document);
+    assert.equal(status(), "30件");
+    assert.equal(shown().length, 12);
+    assert.equal(folded(), 0);
+    assert.ok(all().every((node) => node.parentElement === all()[0].parentElement), `${tag}: the items share one container`);
+    assert.equal(dom.window.getComputedStyle(all()[12]).display, "none");
+    const summary = more().querySelector("summary");
+    assert.equal(summary.getAttribute("role"), "button");
+    summary.click();
+    assert.equal(shown().length, 24);
+    assert.equal(document.activeElement, document.body, "the button stays while more items remain");
+    summary.click();
+    assert.equal(shown().length, 30);
+    assert.equal(more().hidden, true);
+    assert.equal(document.activeElement, all()[24].querySelector("a"), "keyboard users move to the first item that appeared");
+    const word = document.querySelector('input[type="search"]');
+    const type = (value) => { word.value = value; word.dispatchEvent(new dom.window.Event("input", { bubbles: true })); };
+    type("案内");
+    assert.equal(shown().length, 12, "a new condition starts from the first page");
+    assert.equal(more().hidden, false);
+    type("案内 2");
+    assert.equal(status(), "12件");
+    assert.equal(shown().length, 12);
+    assert.equal(more().hidden, true);
+    assert.equal(document.querySelector("[data-nw-cms-search-empty]").hidden, true);
+    type("なし");
+    assert.equal(status(), "0件");
+    assert.equal(more().hidden, true);
+    cleanup();
+    assert.equal(folded(), 18, `${tag}: cleanup restores the SSR structure`);
+    assert.equal(document.querySelectorAll("[data-nw-cms-later]").length, 0);
+    assert.equal(more().hidden, false);
+    assert.equal(summary.hasAttribute("role"), false);
+    dom.window.close();
+    const shared = open("?q=%E6%A1%88%E5%86%85+2");
+    initializeSitePresentation(shared.document);
+    assert.equal(shared.shown().length, 12, "a shared URL restores the same result");
+    assert.equal(shared.status(), "12件");
+    shared.dom.window.close();
+  }
+});
+
+test("A CMS list can publish 500 items, beyond the authored document limit (#969)", () => {
+  const model = schema(), pageId = "large-list";
+  const items = Array.from({ length: 500 }, (_, index) => parseCmsItemRevision({ ...post, itemId: `large-${index}`, siteId,
+    schemaRevision: model.schemaRevision, revision: `rev-${index}`, values: { "field-title": `項目 ${index}`, "field-slug": `large-${index}`, "field-summary": "あ".repeat(4000) } }, model));
+  const cell = (index) => ({ type: "element", tag: "span", id: `cell-${index}`, children: [{ type: "text", text: "項目" }] });
+  const page = parsePageDocument({ schemaVersion: 1, siteId, pageId, locale, revision: 1, title: "Large", tokens: {}, body: [
+    { type: "element", tag: "input", id: "word", attrs: { type: "search", name: "word", "aria-label": "検索" }, children: [] },
+    { type: "element", tag: "p", id: "status", children: [{ type: "text", text: "件数" }] },
+    { type: "element", tag: "p", id: "empty", children: [{ type: "text", text: "該当する項目はありません。" }] },
+    { type: "element", tag: "div", id: "cards", children: [{ type: "element", tag: "article", id: "card",
+      children: Array.from({ length: 8 }, (_, index) => cell(index)) }] }
+  ] });
+  const bindings = { schemaVersion: 1, siteId, pageId, locale, lists: [{ templateNodeId: "card", collectionId: "posts", limit: 500,
+    search: { inputNodeId: "word", statusNodeId: "status", emptyNodeId: "empty", fieldIds: ["field-title", "field-summary"] }, fields: [] }] };
+  const projected = resolveCmsPageBindings(page, bindings, { schema: model, items });
+  const html = renderManagedPageBody(projected, { blocks: {} });
+  const search = [...html.matchAll(/data-nw-cms-search-text="([^"]*)"/gu)].map((match) => match[1]);
+  assert.equal(search.length, 500);
+  assert.ok(search.every((value) => value.length <= 1000), "search text is shortened for large lists");
+  assert.ok(html.length < 2_000_000, `the page fits in the published HTML limit: ${html.length}`);
+  // 投影後の文書は描画の印を含むので、同じ量の要素を持つ手書きの文書で、保存する文書の上限を確かめる。
+  const spans = Array.from({ length: 5000 }, (_, index) => cell(`n${index}`));
+  assert.throws(() => parsePageDocument({ ...page, body: [{ type: "element", tag: "div", id: "many", children: spans }] }), /too many nodes/u,
+    "an authored document keeps the smaller limit");
 });
 
 test("CMS image fields fill an empty alt with the item title and keep authored or decorative alt text", () => {
@@ -789,7 +895,7 @@ test("CMS list refine: readers filter and sort released items with the insertion
     edit(copy.lists[0]);
     assert.throws(() => resolveCmsPageBindings(page, copy, { schema: model, items }), pattern);
   };
-  invalid((value) => { value.more = true; }, /cannot be combined/u);
+  invalid((value) => { value.more = true; }, /invalid CMS list limit/u);
   invalid((value) => { value.refine.statusNodeId = status.id; }, /only without search/u);
   invalid((value) => { delete value.search; value.fields = []; }, /only without search/u);
   invalid((value) => { value.refine.filters[0].fieldId = "field-title"; }, /選択肢で絞り込めるのは/u);
@@ -822,9 +928,11 @@ test("The pages discovery schema declares reference repeats, list search, date f
   assert.equal(changed((copy) => { copy.detail.filter = { fieldId: "field-type" }; }), false);
   assert.equal(changed((copy) => { copy.lists[0].excludeCurrent = false; }), false);
   assert.equal(changed((copy) => { copy.lists[0].more = false; }), false);
-  assert.equal(changed((copy) => { copy.lists[1].limit = 101; }), false);
+  assert.equal(changed((copy) => { copy.lists[1].limit = 500; }), true);
+  assert.equal(changed((copy) => { copy.lists[1].limit = 501; }), false);
   assert.equal(changed((copy) => { copy.lists[1].limit = 1; }), true);
-  assert.equal(changed((copy) => { copy.lists[1].more = true; }), false);
+  assert.equal(changed((copy) => { copy.lists[1].more = true; }), false, "a show-more list takes up to 25 per page");
+  assert.equal(changed((copy) => { copy.lists[1].more = true; copy.lists[1].limit = 25; }), true);
   assert.equal(changed((copy) => { delete copy.lists[1].search; copy.lists[1].limit = 26; }), false);
   assert.equal(changed((copy) => { copy.lists[1].search.fieldIds = []; }), false);
   assert.equal(changed((copy) => { copy.lists[0].filter.includes = { current: false }; }), false);

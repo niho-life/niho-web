@@ -13,16 +13,16 @@ const options = (nodes: readonly Entry[]) => nodes.flatMap(({ node }) => node.ty
 /**
  * 一覧・詳細の地図の設定。`buttons` を渡すのは一覧だけで、`areaButtonAllowed` は「すべて外す」を持つか、用意できる一覧。
  */
-export function CmsMapFields({ map, collection, frames, buttons, areaButtonAllowed, disabled, label, change }: {
+export function CmsMapFields({ map, collection, frames, buttons, areaButtonAllowed, label, change }: {
   map: CmsPageListMap | undefined; collection: CmsCollection; frames: readonly Entry[];
-  buttons?: readonly Entry[]; areaButtonAllowed?: boolean; disabled?: boolean; label: string;
+  buttons?: readonly Entry[]; areaButtonAllowed?: boolean; label: string;
   change(map: CmsPageListMap | undefined): void;
 }) {
   const locations = collection.fields.filter(({ type }) => type === "location");
   if (!map && !locations.length) return null;
   const frameOptions = options(frames), buttonOptions = options(buttons ?? []);
   return <>
-    <label className="e-field"><input type="checkbox" checked={!!map} disabled={!map && (disabled || !frameOptions.length)}
+    <label className="e-field"><input type="checkbox" checked={!!map} disabled={!map && !frameOptions.length}
       onChange={(event) => change(event.target.checked ? { frameNodeId: frameOptions[0]!.id, fieldId: locations[0]!.fieldId } : undefined)} /> <span>{label}</span></label>
     {!map && !frameOptions.length && <p className="e-help">地図は、「地図の枠」（中身の無い div か section）を追加してから選びます。</p>}
     {map && <fieldset>

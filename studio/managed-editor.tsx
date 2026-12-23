@@ -310,7 +310,7 @@ export function createManagedEditorAdapter(initial: Catalog, project: Project, o
         if (typeof plan.previewId !== "string" || !/^token_[a-f0-9]{32}$/u.test(plan.previewId)) throw new Error("プレビューを開始できません。");
         const value = record(await api(path + "/cms-preview", "POST", { ...body, previewId: plan.previewId }, signal));
         const shared = await readSharedDraft(input.target.siteId, signal);
-        const document = parsePageDocument(value.document, managedBlockContracts, managedPageValidation(shared.styles, shared.componentLibrary));
+        const document = parsePageDocument(value.document, managedBlockContracts, { ...managedPageValidation(shared.styles, shared.componentLibrary), projected: true });
         if (document.siteId !== input.target.siteId || document.pageId !== input.target.pageId || document.locale !== input.target.locale) throw new Error("プレビューの対象が一致しません。");
         return document;
       }

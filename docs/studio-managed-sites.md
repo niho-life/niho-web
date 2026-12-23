@@ -159,9 +159,9 @@ Studio の共通編集 API と CLI の経路は [CMS v2 契約](cms-v2-contract.
 
 ### PageDocument との結び付け
 
-通常一覧の表示件数は25件まで、`search` 付き一覧は100件まで。検索対象が100件を超える公開は静かに切り詰めず失敗し、0件でも runtime は件数と0件説明を表示する。
+通常一覧の表示件数は25件まで、`search`・`refine`・`map`・`more` 付き一覧は500件まで（[件数の上限と「もっとみる」](cms-v2-contract.md#件数の上限ともっとみる)）。対象が500件を超える公開は静かに切り詰めず失敗し、0件でも runtime は件数と0件説明を表示する。
 
-一覧は任意の `search: { inputNodeId, statusNodeId, emptyNodeId, fieldIds }` を持てる。検索入力は繰り返しの外の `input[type=search]`（送信しないため form 外に置けるが、可視のラベルに一致する `aria-label` は必須）、件数と0件の説明も繰り返しの外の単純なテキスト要素に結び付ける。フィールドは同じ collection の text・longText・richText・select・tags・slug だけで、`more` とは併用しない。公開時にその release の値だけから escape 済みの検索文字列を生成し、SSR の一覧は全件残す。JavaScript 無効時は検索入力を disabled のままにする。公開 runtime は `?q=`、NFKC、大小文字の吸収、空白区切り AND で同じ HTML の項目を `hidden` にし、一覧ごとの DOM scope・件数の `aria-live`・0件表示を更新する。下書き・参照先・別 Site の値を検索のために追加取得しない。GUI は既存の CMS list editor、CLI は `apply --cms-bindings` で同じ sidecar を編集する。
+一覧は任意の `search: { inputNodeId, statusNodeId, emptyNodeId, fieldIds }` を持てる。検索入力は繰り返しの外の `input[type=search]`（送信しないため form 外に置けるが、可視のラベルに一致する `aria-label` は必須）、件数と0件の説明も繰り返しの外の単純なテキスト要素に結び付ける。フィールドは同じ collection の text・longText・richText・select・tags・slug だけ。公開時にその release の値だけから escape 済みの検索文字列を生成し、SSR の一覧は全件残す。JavaScript 無効時は検索入力を disabled のままにする。公開 runtime は `?q=`、NFKC、大小文字の吸収、空白区切り AND で同じ HTML の項目を `hidden` にし、一覧ごとの DOM scope・件数の `aria-live`・0件表示を更新する。下書き・参照先・別 Site の値を検索のために追加取得しない。GUI は既存の CMS list editor、CLI は `apply --cms-bindings` で同じ sidecar を編集する。
 
 CMS bindings が生成した画像の参照は、ページ公開版が固定する CMS snapshot の公開素材 manifest から解決する。公開ページで実際に参照され、サイトの配信設定が許可した素材を renderer に渡す。CSP に登録するのも、ページ内で使う素材の origin に限る。
 

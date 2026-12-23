@@ -109,10 +109,12 @@ const cmsListMap = obj(cmsMapRequired, { areaButtonNodeId: id });
 export const pageCmsBindingsSchema = nullable(obj({
   schemaVersion: { const: 1 }, siteId: id, pageId: id, locale: text,
   lists: list(either(
-    obj({ ...cmsListRequired, limit: { type: "integer", minimum: 1, maximum: 25 } }, { ...cmsListOptional, more: { const: true } }),
-    obj({ ...cmsListRequired, limit: { type: "integer", minimum: 1, maximum: 100 }, search: cmsListSearch }, { ...cmsListOptional, map: cmsListMap }),
-    obj({ ...cmsListRequired, limit: { type: "integer", minimum: 1, maximum: 100 }, refine: cmsListRefine }, { ...cmsListOptional, search: cmsListSearch, map: cmsListMap }),
-    obj({ ...cmsListRequired, limit: { type: "integer", minimum: 1, maximum: 100 }, map: cmsListMap }, cmsListOptional)
+    obj({ ...cmsListRequired, limit: { type: "integer", minimum: 1, maximum: 25 } }, cmsListOptional),
+    // 「もっとみる」の一覧の limit は1回に出す件数。
+    obj({ ...cmsListRequired, limit: { type: "integer", minimum: 1, maximum: 25 }, more: { const: true } }, { ...cmsListOptional, search: cmsListSearch, refine: cmsListRefine, map: cmsListMap }),
+    obj({ ...cmsListRequired, limit: { type: "integer", minimum: 1, maximum: 500 }, search: cmsListSearch }, { ...cmsListOptional, map: cmsListMap }),
+    obj({ ...cmsListRequired, limit: { type: "integer", minimum: 1, maximum: 500 }, refine: cmsListRefine }, { ...cmsListOptional, search: cmsListSearch, map: cmsListMap }),
+    obj({ ...cmsListRequired, limit: { type: "integer", minimum: 1, maximum: 500 }, map: cmsListMap }, cmsListOptional)
   ), 0, 12)
 }, { detail: obj({ collectionId: cmsIdentifier, slugFieldId: cmsIdentifier, fields: cmsFieldBindings }, { basePath: text, references: cmsReferenceBindings,
   filter: either(obj({ fieldId: cmsIdentifier, includes: cmsIdentifier }), obj({ fieldId: cmsIdentifier, excludes: cmsIdentifier })),

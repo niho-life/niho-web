@@ -400,8 +400,10 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
   if (carousels) styleText += classes ? `[data-nw-key="${scope}"] [data-nw-carousel-slide][hidden]{display:none!important}` : `[data-nw-owner="${scope}"][data-nw-carousel-slide][hidden]{display:none!important}`;
   // Author display styles must not make filtered items or the no-JS messages visible.
   if (hasCmsAttribute(document.body, "data-nw-cms-search-status")) {
-    const searchHidden = `:is([data-nw-cms-search-item],[data-nw-cms-filter-item],[data-nw-cms-filter-clear],[data-nw-cms-search-status],[data-nw-cms-search-empty])[hidden]{display:none!important}`;
-    styleText += classes ? `[data-nw-key="${scope}"] ${searchHidden}` : `[data-nw-owner="${scope}"]${searchHidden}`;
+    const within = classes ? `[data-nw-key="${scope}"] ` : `[data-nw-owner="${scope}"]`;
+    // data-nw-cms-later は、「もっとみる」でまだ出していない項目。
+    styleText += `${within}:is([data-nw-cms-search-item],[data-nw-cms-filter-item],[data-nw-cms-filter-clear],[data-nw-cms-search-status],[data-nw-cms-search-empty],[data-nw-cms-more])[hidden]{display:none!important}`
+      + `${within}[data-nw-cms-later]{display:none!important}`;
   }
   if (hasCmsAttribute(document.body, "data-nw-cms-map")) {
     const within = classes ? `[data-nw-key="${scope}"] ` : `[data-nw-owner="${scope}"]`;

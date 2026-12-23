@@ -111,9 +111,14 @@ test("the existing CMS binding editor configures a public list search without ha
     assert.equal(toggle?.disabled, false);
     await click(toggle);
     const count = [...right().querySelectorAll("label")].find((label) => label.textContent.includes("表示件数"))?.querySelector("input[type=number]");
-    assert.equal(count?.max, "100", "search lists expose the same 100 item limit as the parser and runtime");
-    assert.equal(count?.value, "100");
+    assert.equal(count?.max, "500", "search lists expose the same item limit as the parser and runtime");
+    assert.equal(count?.value, "500");
     assert.equal(count?.disabled, true, "search always includes the complete released list");
+    const more = [...right().querySelectorAll("label")].find((label) => label.textContent.includes("「もっとみる」を表示"))?.querySelector("input");
+    await click(more);
+    assert.deepEqual([count?.max, count?.value, count?.disabled], ["25", "6", false], "a show-more list takes the page size");
+    assert.equal(toggle?.checked, true, "show-more keeps the search");
+    await click(more);
     const searchFieldset = [...right().querySelectorAll("fieldset")].find((fieldset) => fieldset.querySelector("legend")?.textContent === "一覧の検索");
     assert.ok(searchFieldset);
     const summary = [...searchFieldset.querySelectorAll("label")].find((label) => label.textContent.includes("要約"))?.querySelector("input");
@@ -631,14 +636,27 @@ test("the CMS binding editor builds reader filters and sorting from the insertio
   try {
     await canvasEvent('[data-nw-node="shop-card"]', "click");
     await editorTab("データ");
+    await click([...right().querySelectorAll("label")].find((label) => label.textContent.includes("「もっとみる」を表示")).querySelector("input"));
     for (const field of ["kind", "fee", "opened", "parking"]) await add(field);
     await click(button("並べ替えを足す", right()));
+    const sortField = input("並べ替えるフィールド", right());
+    const pick = async (value) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, "value").set.call(sortField, value);
+        sortField.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+      });
+      await flush();
+    };
+    // 名前を変えていない並び順は、選んだフィールドの名前になる。
+    await pick("fee");
+    assert.equal([...right().querySelectorAll("label")].filter((label) => label.textContent.includes("表示する名前")).at(-1).querySelector("input").value, "料金");
+    await pick("title");
     await click(button("結び付けを適用", right()));
     await click(button("下書き保存", right()));
     const [list] = saved.cmsBindings.lists;
     const controls = (part) => part.children[1].children;
     const [status, empty, clear] = parts.result.children.map(({ id }) => id);
-    assert.equal(list.limit, 100);
+    assert.deepEqual([list.more, list.limit], [true, 6], "adding filters keeps the show-more page size");
     assert.deepEqual(list.refine, {
       statusNodeId: status, emptyNodeId: empty, clearNodeId: clear,
       filters: [
