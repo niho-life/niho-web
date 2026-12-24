@@ -239,6 +239,8 @@ export const collectionCss = `${uiTokensCss}.nw-collection{position:relative;min
 .nw-collection .cw-gallery-rows{display:grid;gap:10px;margin:0;padding:0;list-style:none}
 .nw-collection .cw-gallery-row{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px 14px;min-width:0;padding:12px;border:1px solid var(--nw-border);border-radius:var(--nw-radius-lg)}
 .nw-collection .cw-gallery-media{display:grid;align-content:start;justify-items:start;gap:8px}
+/* 行の中の絵は決まった幅にする。割合の幅だと列が画像の素の大きさまで広がり、説明欄やボタンを押し出す */
+.nw-collection .cw-gallery-media .cw-image-preview{width:200px}
 .nw-collection .cw-gallery-text{display:grid;gap:6px;min-width:0}
 .nw-collection .cw-gallery-actions{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px}
 .nw-collection .cw-gallery-foot{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px}
@@ -311,6 +313,7 @@ export const collectionCss = `${uiTokensCss}.nw-collection{position:relative;min
 .nw-collection .cw-toast-region{bottom:16px}
 .nw-collection .cw-gallery-row{grid-template-columns:minmax(0,1fr)}
 .nw-collection .cw-gallery-media{grid-template-columns:auto minmax(0,1fr);align-items:center}
+.nw-collection .cw-gallery-media .cw-image-preview{width:120px}
 }
 /* 一覧の行は画面ではなく一覧そのものの幅で 2 段にする（ホストの画面の左のメニューなどで一覧が狭いときも題名を潰さない） */
 @container cw-list (max-width:880px){
