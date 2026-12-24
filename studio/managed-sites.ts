@@ -25,7 +25,7 @@ import { cmsDetailArticle, cmsDetailBaseInvalid, cmsDetailBasePath, cmsPageBindi
   parseCmsPageBindings, resolveCmsPageBindings, type CmsPageBindingsDocument } from "../src/cms-page-bindings.js";
 import { cmsRichTextProjection, cmsRichTextText } from "./managed-cms-rich-text.js";
 import { cmsId, cmsItemKey } from "../src/cms-v2-schema.js";
-import type { CmsItemRevision, CmsReleaseSnapshot } from "../src/cms-v2.js";
+import type { CmsItemRevision, CmsReleaseSnapshot, CmsSchema } from "../src/cms-v2.js";
 import { isEditingApiVersion } from "../src/editing-client.js";
 import { createPageEditingApi, type EditingActor, type EditingCapability, type EditingLivePreviewHostAdapter, type EditingPageTarget,
   type EditingPageRestoreResult, type EditingPublicationChanges, type EditingPublicationTarget, type EditingSitePublicationHistory, type EditingSitePublicationRollbackResult,
@@ -772,6 +772,16 @@ async function managedEmbedSamples(db: ManagedD1, row: ManagedPageRow, document:
   }));
 }
 
+/** CMS の訳の言語。訳に対応しない言語は null。 */
+function cmsTargetLocale(sourceLocale: string): string | null {
+  try { return cmsLocalizationTargetLocale(sourceLocale); } catch { return null; }
+}
+
+/** CMS の結び付けを持てるページ。原文と訳の言語のページで、GUI と niho-edit のどちらでも同じ。取り込んだ結び付けを持つページは、言語によらず含める。 */
+function acceptsCmsBindings(row: ManagedPageRow, sourceLocale = row.cms_locale): boolean {
+  return row.locale === sourceLocale || row.locale === cmsTargetLocale(sourceLocale) || !!row.bindings_json;
+}
+
 async function snapshot(db: ManagedD1, row: ManagedPageRow, origin: string, store?: CmsStore): Promise<Record<string, unknown>> {
   const shared = store ? (await readManagedSiteStyles(store, row.site_id)).draft : undefined;
   const document = await readPageSource(store, row, shared?.styles, shared?.componentLibrary);
@@ -780,15 +790,14 @@ async function snapshot(db: ManagedD1, row: ManagedPageRow, origin: string, stor
     managedEmbedSamples(db, row, document, origin, shared).catch(() => ({}))
   ]);
   return { document, ...(row.bindings_json ? { cmsBindings: parseCmsPageBindings(JSON.parse(row.bindings_json), document) }
-    : store && row.locale === row.cms_locale ? { cmsBindings: null } : {}),
+    : store && acceptsCmsBindings(row) ? { cmsBindings: null } : {}),
     ...(Object.keys(embedSamples).length ? { embedSamples } : {}),
     version: row.current_version, hasSavedDraft: true, releases: pageReleases };
 }
 
-async function cmsSite(store: CmsStore | undefined, actor: ManagedActor, row: ManagedPageRow,
-  includeExistingLocalizedBinding = false): Promise<Site | null> {
+async function cmsSite(store: CmsStore | undefined, actor: ManagedActor, row: ManagedPageRow): Promise<Site | null> {
   const site = await store?.site({ projectId: row.project_id, siteId: row.site_id, actor: { id: actor.subject, cli: actor.cli } }, "cms.read");
-  return site && (site.state.locale === row.locale || includeExistingLocalizedBinding && row.bindings_json) ? site : null;
+  return site && acceptsCmsBindings(row, site.state.locale) ? site : null;
 }
 
 function pageBindings(input: unknown, page: PageDocument, path: string): CmsPageBindingsDocument | null {
@@ -808,12 +817,20 @@ async function cmsBindingOptions(store: CmsStore, site: Site) {
   return json({ schema: site.state.schema, items });
 }
 
+/** ページの言語で出す CMS の下書き。訳のページは訳の下書き（訳の無い欄は原文の値）を使う。対応しない言語は null。 */
+async function pageCmsDraft(store: CmsStore, site: Site, row: ManagedPageRow, items: CmsItemRevision[]): Promise<{ schema: CmsSchema; items: CmsItemRevision[] } | null> {
+  const { schema, locale } = site.state;
+  if (row.locale === locale) return { schema, items };
+  return row.locale === cmsTargetLocale(locale)
+    ? { schema: cmsLocalizedSchema(schema, row.locale), items: await managedCmsLocalizedDraftItems(store, site, items, row.locale) } : null;
+}
+
 async function cmsListCanvasData(store: CmsStore, site: Site, row: ManagedPageRow) {
   const bindings = row.bindings_json && parseCmsPageBindings(JSON.parse(row.bindings_json), {
     siteId: row.site_id, pageId: row.page_id, locale: row.locale
   });
   if (!bindings || bindings.detail || !bindings.lists.length) return json({ error: "not_found" }, 404);
-  const { schema, locale } = site.state;
+  const { schema } = site.state;
   const collections = new Set(bindings.lists.map(({ collectionId }) => collectionId));
   for (const list of bindings.lists) {
     const fields = schema.collections.find(({ id }) => id === list.collectionId)?.fields;
@@ -822,17 +839,11 @@ async function cmsListCanvasData(store: CmsStore, site: Site, row: ManagedPageRo
       if (field?.type === "reference") collections.add(field.collectionId);
     }
   }
-  const translated = row.locale !== locale;
-  if (translated) {
-    let target: string;
-    try { target = cmsLocalizationTargetLocale(locale); }
-    catch { return json({ error: "not_found" }, 404); }
-    if (row.locale !== target) return json({ error: "not_found" }, 404);
-  }
   const [drafts, edition] = await Promise.all([managedCmsDraftItems(store, site, collections), readPublishedEdition(store, site.siteId)]);
-  const items = translated ? await managedCmsLocalizedDraftItems(store, site, drafts, row.locale) : drafts;
-  return json({ schema: translated ? cmsLocalizedSchema(schema, row.locale) : schema,
-    items: await orderManagedCmsDraftItems(store, site.siteId, row.locale, items, edition.cmsReleases.get(row.locale)) });
+  const draft = await pageCmsDraft(store, site, row, drafts);
+  if (!draft) return json({ error: "not_found" }, 404);
+  return json({ schema: draft.schema,
+    items: await orderManagedCmsDraftItems(store, site.siteId, row.locale, draft.items, edition.cmsReleases.get(row.locale)) });
 }
 
 async function cmsBindingPreviewItems(store: CmsStore, site: Site, bindings: CmsPageBindingsDocument, item: CmsItemRevision): Promise<CmsItemRevision[]> {
@@ -875,11 +886,13 @@ async function cmsBindingPreview(request: Request, store: CmsStore, site: Site, 
   if (problems.length) return json({ error: "invalid_cms_bindings", problems }, 422);
   const pin = site.state.items[key];
   if (!pin || pin.removedAt !== null || pin.revision !== body.revision) return json({ error: "not_found" }, 404);
-  let item: CmsItemRevision, previewItems: CmsItemRevision[];
+  let draft: Awaited<ReturnType<typeof pageCmsDraft>>;
   try {
-    item = await store.item(site.siteId, site.state.locale, pin);
-    previewItems = await cmsBindingPreviewItems(store, site, bindings, item);
+    const source = await store.item(site.siteId, site.state.locale, pin);
+    draft = await pageCmsDraft(store, site, row, await cmsBindingPreviewItems(store, site, bindings, source));
   } catch { return json({ error: "invalid_cms_binding_values" }, 422); }
+  const previewItems = draft?.items ?? [], item = previewItems.find((entry) => cmsItemKey(entry) === key);
+  if (!draft || !item) return json({ error: "not_found" }, 404);
   const scope = await digest({ pageId: row.page_id, locale: row.locale, expectedVersion: row.current_version, schemaRevision: site.state.schema.schemaRevision,
     itemRevisions: previewItems.map(({ collectionId, itemId, revision }) => ({ collectionId, itemId, revision })), document, bindings, sharedVersion: shared.version });
   if (!read) {
@@ -890,7 +903,7 @@ async function cmsBindingPreview(request: Request, store: CmsStore, site: Site, 
   const token = await store.readToken<{ scope: string }>(site, "cms.read", "page-preview", body.previewId);
   if (!token || token.expires <= nowSeconds() || token.payload.scope !== scope) return json({ error: "not_found" }, 404);
   let projected: PageDocument | null;
-  try { projected = resolveCmsPageBindings(document, bindings, { schema: site.state.schema, items: previewItems }, {
+  try { projected = resolveCmsPageBindings(document, bindings, { schema: draft.schema, items: previewItems }, {
     detail: { itemId: item.itemId }, listItemRevisions: [{ collectionId: item.collectionId, itemId: item.itemId, revision: item.revision }],
     blocks: managedBlockContracts, page: managedPageValidation(shared.styles, shared.componentLibrary), richText: cmsRichTextProjection({ released: false }), richTextText: cmsRichTextText({ released: false })
   }); }
@@ -1010,13 +1023,13 @@ async function restorePageDraft(store: CmsStore, actor: ManagedActor, row: Manag
     document = { ...(await readPageSource(store, source, shared.styles, shared.componentLibrary)), revision: row.current_revision };
     bindings = source.bindings_json === null ? null : pageBindings(JSON.parse(source.bindings_json), document, row.path);
   } catch { return { status: "invalid", message: RESTORE_STYLES_MISMATCH }; }
-  const site = bindings ? await cmsSite(store, actor, row, true) : null;
+  const site = bindings ? await cmsSite(store, actor, row) : null;
   if (bindings && (!site || cmsPageBindingProblems(document, bindings, site.state.schema).length)) return { status: "invalid", message: RESTORE_CMS_MISMATCH };
   const saved = await persistDraft(store, actor, row, document, bindings, site, shared, undefined, { sourceRevision: source.source_revision });
   if (saved === "too_large") return { status: "invalid", message: "ページ本文がサイズ上限を超えています。" };
   if (!saved) return { status: "conflict" };
   return { status: "restored", snapshot: { document: saved.document, version: saved.version, editorState: { releases: await releases(store.db, row) },
-    ...(bindings || row.locale === row.cms_locale ? { cmsBindings: bindings } : {}) } };
+    ...(bindings || acceptsCmsBindings(row) ? { cmsBindings: bindings } : {}) } };
 }
 
 export function managedPageEditingApi(request: Request, store: CmsStore, projectId: string, siteId: string, publicOrigin: string | null, editingActor: EditingActor,
@@ -1133,12 +1146,12 @@ export function managedPageEditingApi(request: Request, store: CmsStore, project
       const document = await doc(row), shared = await draftShared();
       return { document, version: row.current_version, editorState: { releases: await releases(db, row) },
         ...(shared.componentLibrary ? { componentsVersion: shared.version } : {}),
-        ...(row.bindings_json || row.locale === row.cms_locale ? { cmsBindings: bindings(row, document) } : {}) };
+        ...(acceptsCmsBindings(row) ? { cmsBindings: bindings(row, document) } : {}) };
     },
     async savePage(_editingActor, target, expectedVersion, submitted) {
       const row = await load(target);
       if (!row || !actor || row.current_version !== expectedVersion || row.current_revision !== submitted.revision) return { status: "conflict" };
-      const current = bindings(row, submitted), site = current ? await cmsSite(store, actor, row, true) : null;
+      const current = bindings(row, submitted), site = current ? await cmsSite(store, actor, row) : null;
       if (current && (!site || cmsPageBindingProblems(submitted, current, site.state.schema).length)) return { status: "conflict" };
       const saved = await persistDraft(store, actor, row, submitted, current, site, await draftShared());
       if (saved === "too_large") return { status: "conflict" };
@@ -1216,7 +1229,7 @@ export function managedPageEditingApi(request: Request, store: CmsStore, project
       if (!row || !actor) return { status: "not_found" };
       const repeated = await lookup();
       if (repeated) return repeated;
-      const document = await doc(row), site = await cmsSite(store, actor, row, true), shared = await draftShared();
+      const document = await doc(row), site = await cmsSite(store, actor, row), shared = await draftShared();
       const proposed = transaction.prepare({ document, version: row.current_version, componentsVersion: shared.version, ...(site ? { cmsBindings: bindings(row, document) } : {}) },
         { blocks: managedBlockContracts, ...managedPageValidation(shared.styles, shared.componentLibrary), ...(site ? { cmsSchema: site.state.schema, cmsPagePath: row.path } : {}) });
       if (proposed.status !== "ready") return proposed;
@@ -2868,7 +2881,7 @@ export async function managedEditorOperation(
     return history ? json(history) : json({ error: "not_found" }, 404);
   }
   const listData = match[2] === "/cms-list-data";
-  const site = await cmsSite(store, actor, row, listData);
+  const site = await cmsSite(store, actor, row);
   if (!store || !site) return json({ error: "not_found" }, 404);
   if (listData) return request.method === "GET" ? cmsListCanvasData(store, site, row) : json({ error: "method_not_allowed" }, 405);
   if (match[2] === "/cms-bindings") return request.method === "GET" ? cmsBindingOptions(store, site) : json({ error: "method_not_allowed" }, 405);
