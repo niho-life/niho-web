@@ -6482,6 +6482,36 @@ testWithD1("Kamakura import publishes English CMS details when only some fields 
   assert.match(await publicHtml("/en/cms/posts/story"), /Story in English/u);
   assert.match(await publicHtml("/stories/story"), /記事/u);
 
+  // GUI でも、英語のページの結び付けを読み、本文だけの編集と結び付けの変更を保存し、訳した値でプレビューできる。
+  const templateEditor = `/api/projects/${site.projectId}/sites/${site.siteId}/editor/${englishTemplateId}`;
+  const browser = (method, path, input) => h.send(MANAGEMENT_ORIGIN, method, path, input);
+  const options = await body(await browser("GET", templateEditor + "/cms-bindings"), 200);
+  assert.ok(options.schema.collections.some(({ id }) => id === collection.id));
+  const storyOption = options.items.find(({ itemId }) => itemId === english.items[0].itemId);
+  assert.equal(storyOption.label, "記事", "the picker names items by the source title");
+  const opened = await body(await browser("GET", templateEditor), 200);
+  const retitled = await body(await browser("PUT", templateEditor + "/draft", { expectedVersion: opened.version,
+    document: { ...opened.document, title: "Story" } }), 200);
+  assert.equal(retitled.status, "saved", "an edit that leaves the bindings alone is saved");
+  const reopened = await body(await browser("GET", templateEditor), 200);
+  assert.deepEqual(reopened.cmsBindings, publishedTemplate.cmsBindings);
+  const { filter: _filter, ...detail } = reopened.cmsBindings.detail, cmsBindings = { ...reopened.cmsBindings, detail };
+  assert.equal((await body(await browser("PUT", templateEditor + "/draft", { expectedVersion: reopened.version, document: reopened.document, cmsBindings }), 200)).status, "saved");
+  const rebound = await body(await browser("GET", templateEditor), 200);
+  assert.equal(rebound.cmsBindings.detail.filter, undefined);
+  const preview = { expectedVersion: rebound.version, document: rebound.document, cmsBindings,
+    collectionId: collection.id, itemId: storyOption.itemId, revision: storyOption.revision };
+  const { previewId } = await body(await browser("POST", templateEditor + "/cms-preview-plan", preview), 200);
+  const previewed = await body(await browser("POST", templateEditor + "/cms-preview", { ...preview, previewId }), 200);
+  assert.match(JSON.stringify(previewed.document.body), /Story in English/u, "the preview shows the translated value");
+  // 結び付けを外して保存しても、原文のページと同じく付け直せる。
+  const unbound = await body(await browser("PUT", templateEditor + "/draft", { expectedVersion: rebound.version, document: rebound.document, cmsBindings: null }), 200);
+  assert.equal((await body(await browser("GET", templateEditor), 200)).cmsBindings, null, "the editor still offers bindings");
+  const restored = await body(await browser("PUT", templateEditor + "/draft", { expectedVersion: unbound.version,
+    document: { ...rebound.document, revision: unbound.revision }, cmsBindings }), 200);
+  assert.equal(restored.status, "saved");
+  assert.deepEqual((await body(await browser("GET", templateEditor), 200)).cmsBindings, cmsBindings);
+
   const jaPage = prepared.mapping.pages.find(({ path, locale }) => path === "/about" && locale === "ja");
   const enPage = prepared.mapping.pages.find(({ path, locale }) => path === "/en/about" && locale === "en");
   const pageCatalog = async () => body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "pages.catalog"), 200);
@@ -6503,6 +6533,17 @@ testWithD1("Kamakura import publishes English CMS details when only some fields 
   assert.equal((await publishSite(h.send, site.siteId)).status, "released");
   assert.equal((await pageCatalog()).pages.find(({ pageId }) => pageId === jaPage.pageId).translationStatus, "available",
     "publishing the English page records the Japanese revision it was edited against");
+
+  // 結び付けの無かった英語のページにも一覧を足せて、公開すると訳した値が出る。
+  const aboutEditor = `/api/projects/${site.projectId}/sites/${site.siteId}/editor/${enPage.pageId}`;
+  const about = await body(await browser("GET", aboutEditor), 200);
+  assert.equal(about.cmsBindings, null);
+  const card = { type: "element", id: "story-card", tag: "article", children: [{ type: "element", id: "story-card-title", tag: "h2", children: [{ type: "text", text: "Title" }] }] };
+  assert.equal((await body(await browser("PUT", aboutEditor + "/draft", { expectedVersion: about.version, document: { ...about.document, body: [card] },
+    cmsBindings: { schemaVersion: 1, siteId: site.siteId, pageId: enPage.pageId, locale: "en", lists: [{ templateNodeId: "story-card", collectionId: collection.id, limit: 6,
+      fields: [{ nodeId: "story-card-title", fieldId: field("title"), target: "text" }] }] } }), 200)).status, "saved");
+  assert.equal((await publishSite(h.send, site.siteId)).status, "released");
+  assert.match(await publicHtml("/en/about"), /<h2[^>]*>Story in English</u);
 });
 
 testWithD1("Kamakura import finalize rejects an item path that collides with a translated item path", async (t) => {
