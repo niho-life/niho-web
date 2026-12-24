@@ -7937,6 +7937,13 @@ testWithD1("a CMS definition change is published by the site publication with th
   const pending = await f.changes();
   assert.deepEqual(pending.changes, [{ kind: "shared", id: "cms-schema", label: "CMS の定義", appliesToAllPages: true }]);
   const pointer = f.pointer();
+  // 定義を公開する前の項目の公開は、何を先にするかを1つの理由で伝え、何も切り替えない。
+  const moved = (await site.read("cms.items.read", { collectionId: "posts", itemId: f.first.itemId })).item;
+  const early = await body(await site.cli("POST", `cms.publish-now/posts/${moved.itemId}`, { expectedVersion: moved.revision, operationId: crypto.randomUUID() }), 422);
+  assert.equal(early.error, "validation_failed");
+  assert.deepEqual(early.fields.map(({ field }) => field), ["_base"]);
+  assert.match(early.fields[0].message, /先に、.*「CMS の定義」を公開してください/u);
+  assert.equal(f.pointer(), pointer);
   const released = await body(await f.admin("POST", "site.publish", { expectedVersion: pending.version, scope: "selection", pages: [], shared: ["cms-schema"] }), 200);
   assert.equal(released.status, "released", JSON.stringify(released));
   assert.notEqual(f.pointer(), pointer);

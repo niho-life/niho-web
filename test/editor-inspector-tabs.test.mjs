@@ -672,3 +672,55 @@ test("the CMS binding editor builds reader filters and sorting from the insertio
     assert.doesNotThrow(() => parseCmsPageBindings(saved.cmsBindings, saved.document));
   } finally { await app.cleanup(); }
 });
+
+test("the preview runs the reader filters, sorting and clear button of a CMS list (#969)", async () => {
+  const { parseCmsItemRevision, parseCmsSchema, resolveCmsPageBindings } = await import("@niho/web/cms-v2");
+  const { listFilterInsertionPresets } = await import("../dist/builder.js");
+  let serial = 0;
+  const preset = (name) => listFilterInsertionPresets.find(({ id }) => id === "list-filter-" + name).create({ id: () => "part-" + ++serial });
+  const parts = { choice: preset("choice"), sort: preset("sort"), result: preset("result") };
+  const controls = (part) => part.children[1].children;
+  const [statusNodeId, emptyNodeId, clearNodeId] = parts.result.children.map(({ id }) => id);
+  const schema = parseCmsSchema({ contractVersion: 2, siteId: fixture.siteId, schemaRevision: "s1", retiredFields: [], collections: [{ id: "shops", label: "店舗", addLabel: "追加",
+    icon: "document", ordering: "manual", pathPrefix: null, titleField: "title", slugField: null, imageField: null, subtitleField: null,
+    capabilities: { create: true, duplicate: true, remove: true, unpublish: true, schedule: true }, fields: [
+      { fieldId: "title", key: "title", label: "名前", type: "text", required: true, placement: "main" },
+      { fieldId: "kind", key: "kind", label: "種類", type: "select", multiple: true, options: [{ id: "cafe", label: "カフェ" }, { id: "bar", label: "バー" }], placement: "side" },
+      { fieldId: "fee", key: "fee", label: "料金", type: "number", placement: "side" }] }] });
+  const items = [["a", "高い喫茶", "cafe", 900], ["b", "安い喫茶", "cafe", 300], ["c", "酒場", "bar", 600]].map(([itemId, title, kind, fee]) => parseCmsItemRevision({
+    collectionId: "shops", itemId, locale: fixture.locale, siteId: fixture.siteId, schemaRevision: "s1", revision: "r-" + itemId, values: { title, kind: [kind], fee } }, schema));
+  const page = structuredClone(fixture);
+  page.body = [...Object.values(parts), { type: "element", id: "shop-list", tag: "div", children: [{ type: "element", id: "shop-card", tag: "article", children: [
+    { type: "element", id: "shop-title", tag: "h2", children: [{ type: "text", text: "Title" }] },
+    { type: "element", id: "shop-link", tag: "a", attrs: { href: "/shops" }, children: [{ type: "text", text: "詳しく" }] }] }] }];
+  const cmsBindings = { schemaVersion: 1, siteId: page.siteId, pageId: page.pageId, locale: page.locale, lists: [{ templateNodeId: "shop-card", collectionId: "shops", limit: 100,
+    refine: { statusNodeId, emptyNodeId, clearNodeId, filters: [{ fieldId: "kind", templateNodeId: controls(parts.choice)[0].id }],
+      sort: { templateNodeId: controls(parts.sort)[0].id, options: [{ label: "標準の順" }, { label: "安い順", fieldId: "fee", direction: "asc" }] } },
+    fields: [{ nodeId: "shop-title", fieldId: "title", target: "text" }] }] };
+  const app = await setup({ document: page, adapter: {
+    readDocument: async () => ({ document: structuredClone(page), version: "v1", cmsBindings }),
+    cmsBindings: { read: async () => ({ schema, items }),
+      readListCanvas: async () => (document, value) => ({ document: resolveCmsPageBindings(document, value, { schema, items }), sourceIds: new Map() }) }
+  } });
+  const inFrame = (selector) => [...frame().contentDocument.querySelectorAll(selector)];
+  const titles = () => inFrame("article").filter((card) => !card.hidden).map((card) => card.querySelector("h2").textContent);
+  const choice = (text) => inFrame("label").find((label) => label.textContent.trim() === text);
+  const choose = async (target) => { assert.ok(target); await act(async () => target.click()); await flush(); };
+  try {
+    assert.deepEqual(titles(), ["高い喫茶", "安い喫茶", "酒場"]);
+    await click(button("プレビュー"));
+    await choose(choice("カフェ"));
+    assert.equal(choice("カフェ").control.checked, true);
+    assert.deepEqual(titles(), ["高い喫茶", "安い喫茶"], "a choice filters the list in the preview");
+    await choose(choice("安い順"));
+    assert.equal(choice("安い順").control.checked, true, "the chosen order stays chosen");
+    assert.deepEqual(titles(), ["安い喫茶", "高い喫茶"]);
+    await choose(inFrame("[data-nw-cms-filter-clear]")[0]);
+    assert.equal(choice("カフェ").control.checked, false);
+    assert.deepEqual(titles().toSorted(), ["安い喫茶", "酒場", "高い喫茶"].toSorted());
+    // ほかのリンクは、これまでどおりプレビューでは移動しない。
+    const link = inFrame("article a")[0], leave = new (frame().contentWindow.MouseEvent)("click", { bubbles: true, cancelable: true });
+    await act(async () => { link.dispatchEvent(leave); });
+    assert.equal(leave.defaultPrevented, true);
+  } finally { await app.cleanup(); }
+});

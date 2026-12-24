@@ -84,23 +84,26 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin, route, initialL
   // 定義を保存したり、ごみ箱から戻したりしたら、コレクション画面を作り直して読み直す。
   const [epoch, setEpoch] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  /** 今開いている一覧・項目。設定はこのコレクションで開き、作り直した後もここへ戻る。 */
+  const [place, setPlace] = useState<ProjectCmsRoute | null>(route ?? null);
   const cmsPath = `/projects/${encodeURIComponent(projectId)}/sites/${encodeURIComponent(siteId)}/cms`;
   return <section className="studio-site-cms" aria-label="CMS">
     <CollectionWorkspace key={epoch} adapter={adapter} renderRichText={renderRichText} removeBehavior={{ toTrash: true, redirects: false }}
-      {...(route ? { initialCollectionId: route.collectionId } : {})} {...(route?.itemId ? { initialItemId: route.itemId } : {})}
+      {...(place ? { initialCollectionId: place.collectionId } : {})} {...(place?.itemId ? { initialItemId: place.itemId } : {})} onNavigate={setPlace}
       listActions={<button type="button" className="cw-button" aria-haspopup="dialog" onClick={() => setSettingsOpen(true)}><span aria-hidden="true">⚙</span>設定</button>}
       itemLanguages={{ source: "日本語", target: "英語", targetHref: () => cmsPath,
         ...(initialLanguage ? { initialLanguage } : {}),
         renderTarget: ({ collectionId, itemId, onBack, registerBack }) => <Suspense fallback={<p role="status">英語の訳文を読み込んでいます…</p>}>
           <ManagedCmsTranslation projectId={projectId} siteId={siteId} itemKey={cmsLocalizationItemKey(collectionId, itemId)} onBack={onBack} registerBack={registerBack} />
         </Suspense> }} />
-    {settingsOpen && <ManagedCmsSettings projectId={projectId} siteId={siteId} onClose={() => setSettingsOpen(false)} onChanged={() => setEpoch((value) => value + 1)} />}
+    {settingsOpen && <ManagedCmsSettings projectId={projectId} siteId={siteId} collectionId={place?.collectionId ?? null} onClose={() => setSettingsOpen(false)} onChanged={() => setEpoch((value) => value + 1)} />}
     {picker && <ManagedAssetPicker assets={assets} siteId={siteId} onPick={(asset) => picker.resolve(asset)} onClose={() => picker.resolve(null)} />}
   </section>;
 }
 
 /** 「⚙ 設定」: コレクションの定義（オーナー）とごみ箱。毎回の記事の作業の上には置かない（#678）。 */
-function ManagedCmsSettings({ projectId, siteId, onClose, onChanged }: { readonly projectId: string; readonly siteId: string; readonly onClose: () => void; readonly onChanged: () => void }) {
+function ManagedCmsSettings({ projectId, siteId, collectionId, onClose, onChanged }: { readonly projectId: string; readonly siteId: string;
+  /** 最初に選ぶコレクション。無い・見つからないときは先頭。 */ readonly collectionId: string | null; readonly onClose: () => void; readonly onChanged: () => void }) {
   const base = `/api/projects/${projectId}/sites/${siteId}/cms/v2`;
   const baseId = useId();
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -189,7 +192,7 @@ function ManagedCmsSettings({ projectId, siteId, onClose, onChanged }: { readonl
       try {
         const next = await loadSettings(controller.signal);
         if (controller.signal.aborted) return;
-        const first = next.schema.collections[0]?.id ?? "";
+        const first = (next.schema.collections.find(({ id }) => id === collectionId) ?? next.schema.collections[0])?.id ?? "";
         setSchemaDraft(next.schema); setSchemaBase(next.schema); setSchemaCollectionId(first); setTrashCollectionId(first);
         if (!next.owner) setTab("trash");
         await loadTrash(first, undefined, controller.signal);

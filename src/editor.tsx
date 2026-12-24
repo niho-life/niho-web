@@ -688,6 +688,8 @@ function Canvas({ document, pageKey, blocks, width, height, breakpoint, selectio
       if (preview) {
         const target = asElement(event.target);
         if (target?.closest("summary")) return;
+        // 一覧の絞り込み・並べ替え・条件の解除は、公開ページと同じ runtime が動かす。選択肢の文字は label なので、その入力欄で見分ける。
+        if (target?.closest("[data-nw-cms-filter],[data-nw-cms-filter-clear]") || target?.closest("label")?.control?.matches("[data-nw-cms-filter]")) return;
         if (target?.closest("[data-nw-video-toggle],[data-nw-video-with-button] video,[data-nw-facebook-load],[data-nw-social-load]")) return;
         if (target?.closest("[data-nw-carousel-previous],[data-nw-carousel-next],[data-nw-carousel-play-pause]") ||
           presentation && target?.closest("[data-nw-overlay-open],[data-nw-overlay-close]")) { event.preventDefault(); return; }

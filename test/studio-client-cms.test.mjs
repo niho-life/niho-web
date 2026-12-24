@@ -420,6 +420,60 @@ test("Studio-native の CMS は共通のコレクション画面で開き、定�
   assert.equal(document.querySelector('[role="dialog"]'), null);
 });
 
+test("CMS の「⚙ 設定」は、見ているコレクションの定義とごみ箱で開き、保存した後もその一覧に戻る（#969）", async (t) => {
+  const project = { id: "project-native", name: "架空の Studio サイト",
+    site: { id: "site-native", name: "架空のサイト", domains: ["https://public.example.test"] }, members: [] };
+  const root = `/projects/${project.id}/sites/${project.site.id}`, apiRoot = `/api${root}`, endpoint = `${apiRoot}/cms/v2`;
+  const common = `${ORIGIN}/api/edit/v1/sites/${project.site.id}/operations`;
+  const collection = (id, label) => ({ id, label, addLabel: "項目を追加", ordering: "publishedAt", pathPrefix: null, titleField: "title",
+    slugField: null, imageField: null, subtitleField: null, capabilities: { create: true, duplicate: false, remove: true, unpublish: true, schedule: false, redirects: true },
+    fields: [{ key: "title", fieldId: "title", label: "タイトル", type: "text", placement: "main" }] });
+  let schema = { contractVersion: 2, siteId: project.site.id, schemaRevision: "initial", retiredFields: [], collections: [collection("posts", "お知らせ"), collection("shops", "お店")] };
+  const trashLists = [];
+  installDom(root);
+  t.mock.method(globalThis, "fetch", async (url, init = {}) => {
+    if (url === "/api/session") return json({ status: "authenticated", subject: "example-owner", email: "owner@example.test" });
+    if (url === "/api/config") return json({ managedProjectsEnabled: true, publicSitesOrigin: project.site.domains[0] });
+    if (url === "/api/projects") return json({ status: "ready", entries: [{ project, summary: {
+      ...directory.entries[0].summary, projectId: project.id, siteId: project.site.id, publishedUrl: project.site.domains[0] } }] });
+    if (url === `${apiRoot}/dashboard`) return json(dashboard(project));
+    if (url === `${common}/cms.schema`) return json({ collections: cmsLegacyCollections(schema) });
+    for (const { id } of schema.collections) if (url === `${common}/cms.list/${id}`) return json({ collectionId: id, items: [] });
+    if (url === `${endpoint}/discover`) return json({ siteId: project.site.id, contractVersion: 2, schemaRevision: "initial", operations: ["cms.schema.apply"] });
+    if (!String(url).startsWith(endpoint)) return json({ error: "not_found" }, 404);
+    const path = String(url).slice(endpoint.length + 1), input = JSON.parse(init.body);
+    if (path === "cms.schema.read") return json(schema);
+    if (path === "cms.release.current") return json({ snapshot: null, locale: "ja", routeTableRevision: "routes_initial", collectionRoot: "/s/native/cms", templatePaths: {} });
+    if (path === "cms.schema.plan") {
+      schema = { ...input.nextSchema, schemaRevision: "next", retiredFields: [] };
+      return json({ status: "ready", plan: { operation: "cms.schema.apply", operationId: "schema_operation", siteId: project.site.id, confirmationToken: "token",
+        candidate: { schema, changes: [], items: [], removedItems: [] } } });
+    }
+    if (path === "cms.schema.apply") return json({ status: "recorded", operationId: input.operationId, result: { schemaRevision: "next" } });
+    if (path === "cms.items.list") { trashLists.push(input.collectionId); return json({ items: [], nextCursor: null }); }
+    return json({ error: "not_found" }, 404);
+  });
+  await act(async () => { await import(`${pathToFileURL(bundle).href}?instance=${++instance}`); });
+  await flush();
+  await click(byText("button", "CMS"));
+  const nav = (label) => [...document.querySelectorAll(".cw-nav button")].find((button) => button.querySelector(".cw-nav-label")?.textContent === label);
+  for (let attempt = 0; attempt < 30 && !nav("お店"); attempt++) await flush();
+  await click(nav("お店"));
+  const settingsButton = () => [...document.querySelectorAll("button")].find((node) => node.getAttribute("aria-haspopup") === "dialog" && node.textContent.includes("設定"));
+  await click(settingsButton());
+  for (let attempt = 0; attempt < 20 && !document.querySelector(".studio-native-cms-schema"); attempt++) await flush();
+  const shown = () => [...document.querySelectorAll(".studio-native-cms-schema select")].find((select) => [...select.options].some(({ value }) => value === "shops")).value;
+  assert.equal(shown(), "shops", "先頭ではなく、見ていたコレクション");
+  assert.deepEqual([...new Set(trashLists)], ["shops"], "ごみ箱も同じコレクション");
+  await click(byText("button", "フィールドを追加"));
+  await click(byText("button", "保存"));
+  for (let attempt = 0; attempt < 20 && !/保存しました/u.test(document.querySelector('[role="dialog"]')?.textContent ?? ""); attempt++) await flush();
+  assert.equal(shown(), "shops");
+  await click(document.querySelector('[role="dialog"] button[aria-label="閉じる"]'));
+  for (let attempt = 0; attempt < 20 && !nav("お店"); attempt++) await flush();
+  assert.equal(nav("お店").getAttribute("aria-current"), "page", "作り直した後も同じ一覧を開く");
+});
+
 test("Studio-native の CMS 公開は、公開済みの応答で完了をすぐ出し、失敗は画面の表示にする（#528）", async (t) => {
   const project = { id: "project-native", name: "架空の Studio サイト",
     site: { id: "site-native", name: "架空のサイト", domains: ["https://public.example.test"] }, members: [] };
