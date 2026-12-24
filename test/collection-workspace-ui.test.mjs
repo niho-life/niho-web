@@ -506,6 +506,78 @@ test("forbidden clears content; adapter swap and close abort old reads and disca
   assert.equal(itemSignal.aborted, true);
 });
 
+test("the live page URL is a visible link beside the status, follows the language and publication, and is absent without a live page", async () => {
+  const plain = await setup({ adapter: createAdapter().adapter, initialCollectionId: "posts", initialItemId: "p1" });
+  try { assert.equal(document.querySelector(".cw-public-link"), null, "URL を返さないホストには出さない"); }
+  finally { await plain.cleanup(); }
+
+  const fixture = createAdapter(), reads = [];
+  let urls = { source: "https://www.example.test/posts/morning-walk", target: "https://www.example.test/en/posts/morning-walk", later: "ignored" }, fail = false, published;
+  fixture.adapter.loadPublicUrls = async (target) => { reads.push(target); if (fail) throw new Error("private upstream detail"); return urls; };
+  const itemLanguages = { source: "日本語", target: "English", targetHref: () => "/translations/posts/p1",
+    renderTarget: ({ onPublished }) => { published = onPublished; return createElement("div", { "data-test-target": "true" }, "英語の編集"); } };
+  const link = () => document.querySelector(".cw-editor-bar .cw-public-link");
+  const returnToWindow = async () => { await act(async () => dom.window.dispatchEvent(new dom.window.Event("focus"))); await flush(); };
+  const app = await setup({ adapter: fixture.adapter, autosaveDelay: 10, initialCollectionId: "posts", initialItemId: "p1", itemLanguages });
+  try {
+    assert.deepEqual(reads, [{ collectionId: "posts", itemId: "p1" }], "開いたときに1回だけ読む");
+    assert.equal(link().getAttribute("href"), "https://www.example.test/posts/morning-walk");
+    assert.equal(link().querySelector(".cw-public-link-text").textContent, "www.example.test/posts/morning-walk");
+    assert.equal(link().title, "https://www.example.test/posts/morning-walk", "縮めて見せても全体が分かる");
+    assert.equal(link().target, "_blank");
+    assert.equal(link().rel, "noopener noreferrer");
+    assert.equal(nameOf(link()), "公開ページ: www.example.test/posts/morning-walk（新しいタブで開く）");
+    assert.ok(link().closest(".cw-editor-status"), "公開の状態の横に出す");
+
+    await press("English", document.querySelector(".cw-language-tabs"));
+    assert.equal(link().getAttribute("href"), "https://www.example.test/en/posts/morning-walk", "英語の画面では英語のページ");
+    urls = { source: urls.source, target: "https://www.example.test/en/posts/walk" };
+    await act(async () => published()); await flush();
+    assert.equal(link().getAttribute("href"), "https://www.example.test/en/posts/walk", "英語の画面から公開したら読み直す");
+    await press("日本語", document.querySelector(".cw-language-tabs"));
+
+    urls = { source: "https://www.example.test/posts/walk-2026", target: null };
+    await type(field("slug").querySelector('input[type="text"]'), "walk-2026");
+    await press("変更を公開する"); await flush();
+    assert.equal(link().getAttribute("href"), "https://www.example.test/posts/walk-2026", "公開したら新しい URL になる");
+    await press("English", document.querySelector(".cw-language-tabs"));
+    assert.equal(link(), null, "公開していない言語には出さない");
+    await press("日本語", document.querySelector(".cw-language-tabs"));
+
+    fail = true;
+    await returnToWindow();
+    assert.equal(link().getAttribute("href"), "https://www.example.test/posts/walk-2026", "読めなかったときは前のまま");
+    fail = false;
+    urls = { source: "javascript:alert(1)", target: null };
+    await returnToWindow();
+    assert.equal(link().getAttribute("href"), "https://www.example.test/posts/walk-2026", "https でない URL はリンクにしない");
+    assert.equal(document.body.textContent.includes("private upstream detail"), false);
+  } finally { await app.cleanup(); }
+
+  reads.length = 0;
+  const draft = await setup({ adapter: fixture.adapter, initialCollectionId: "posts", initialItemId: "p2" });
+  try {
+    assert.equal(link(), null);
+    assert.equal(reads.length, 0, "公開していない項目では読まない");
+  } finally { await draft.cleanup(); }
+
+  // 一度も公開していない項目を英語の画面から公開すると、日本語も公開される。日本語の画面に戻ったとき、状態と URL がそろう。
+  urls = { source: null, target: null };
+  const first = await setup({ adapter: fixture.adapter, autosaveDelay: 60_000, initialCollectionId: "posts", initialItemId: "p2", itemLanguages });
+  try {
+    await type(field("slug").querySelector('input[type="text"]'), "unsaved-slug");
+    await press("English", document.querySelector(".cw-language-tabs"));
+    Object.assign(fixture.store.posts.get("p2"), { status: "published", publishedAt: "2026-10-26T01:00:00Z", path: "/posts/book-club" });
+    urls = { source: "https://www.example.test/posts/book-club", target: "https://www.example.test/en/posts/book-club" };
+    await act(async () => published()); await flush();
+    assert.equal(link().getAttribute("href"), urls.target);
+    await press("日本語", document.querySelector(".cw-language-tabs"));
+    assert.equal(link().getAttribute("href"), urls.source);
+    assert.match(document.querySelector(".cw-editor-status").textContent, /変更あり/u, "公開済みで、まだ公開していない直しがある");
+    assert.equal(field("slug").querySelector('input[type="text"]').value, "unsaved-slug", "保存していない直しは残る");
+  } finally { await first.cleanup(); }
+});
+
 test("English publication state is a small mark that refreshes itself, and retry stays independent from item values, autosave, version, and unmount", async () => {
   const plain = await setup({ adapter: createAdapter().adapter, initialCollectionId: "posts", initialItemId: "p1" });
   try { assert.equal(document.querySelector(".cw-english-mark"), null, "optional adapter が無いホストには出さない"); }

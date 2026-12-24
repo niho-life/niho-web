@@ -29,7 +29,7 @@ import { cmsDraftMatchesPublishedValues, cmsSameValueShape } from "./managed-cms
 import { managedCmsPublicationBase, managedRegistration, publishCmsRelease, type CmsReleasePublication } from "./managed-sites.js";
 import { managedPagePublicationFailureReason } from "./managed-page-publication.js";
 import { resolvePublicationBase } from "./managed-publication-commit.js";
-import type { PublishedEdition } from "./managed-edition.js";
+import { readPublishedEdition, type PublishedEdition } from "./managed-edition.js";
 import {
   CMS_TRANSLATION_QUEUED_MESSAGE, cmsTranslationJobView, endCmsTranslationJob, queueCmsTranslation, readCmsTranslationJob, saveCmsAutoTranslate,
   translateCmsItemNow
@@ -277,6 +277,28 @@ function cmsDisplayPath(collection: CmsCollection, values: CmsItemRevision["valu
   const path = collectionPublicPath(collection, values), prefix = prefixes.get(collection.id);
   return path !== null && prefix !== undefined && collection.pathPrefix !== null && path.startsWith(collection.pathPrefix)
     ? prefix + path.slice(collection.pathPrefix.length) : path;
+}
+
+/**
+ * 公開中の項目の詳細ページの URL（元の言語と訳）。公開していなければ null。
+ * 公開 Worker が配信している manifest だけで決める。下書きのアドレスは、公開するまで開けないので使わない。
+ */
+async function publishedItemUrls(store: CmsStore, site: Site, target: { readonly collectionId: string; readonly itemId: string }) {
+  const edition = await readPublishedEdition(store, site.siteId);
+  const base = await resolvePublicationBase(store.db, site.siteId, { mode: { kind: "live", published: edition }, publicOrigin: store.publicOrigin ?? null });
+  const url = async (locale: string): Promise<string | null> => {
+    const releaseId = edition.cmsReleases.get(locale);
+    if (!base || !releaseId) return null;
+    const path = (await store.releaseItemPaths(site.siteId, releaseId, locale)).find(({ key }) => key === cmsItemKey(target))?.path;
+    if (!path) return null;
+    // 詳細テンプレートが表す項目は、汎用の詳細のパスからテンプレートの URL への転送が manifest にある。
+    const served = edition.redirects.find((redirect) => redirect.locale === locale && redirect.fromPath === path)?.toPath ?? path;
+    return edition.manifest?.routes.some((route) => route.locale === locale && route.path === served) ? base.url + served : null;
+  };
+  let targetLocale: string | null = null;
+  try { targetLocale = cmsLocalizationTargetLocale(site.state.locale); } catch { targetLocale = null; }
+  const [source, translated] = await Promise.all([url(site.state.locale), targetLocale === null ? null : url(targetLocale)]);
+  return { source, target: translated };
 }
 
 type EditorContext = Awaited<ReturnType<typeof editorContext>>;
@@ -570,6 +592,11 @@ async function itemOperation(store: CmsStore, site: Site, operation: Operation, 
     if (!item || item.removedAt !== null) return notFound();
     const [draft, context] = await Promise.all([store.item(site.siteId, site.state.locale, item), editorContext(store, site)]);
     return json({ item: draft, summary: itemSummary(site, draft, item, context) });
+  }
+  if (operation === "cms.items.public-urls") {
+    exact(body, ["siteId", "collectionId", "itemId"]);
+    if (!item || item.removedAt !== null) return notFound();
+    return json({ status: "ready", ...await publishedItemUrls(store, site, item) });
   }
   if (!item || (operation === "cms.items.restore" ? item.removedAt === null : item.removedAt !== null)) return notFound();
   if (body.contractVersion !== 2) return error("unsupported_version", 409);

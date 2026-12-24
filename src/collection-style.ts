@@ -145,6 +145,12 @@ export const collectionCss = `${uiTokensCss}.nw-collection{position:relative;min
 .nw-collection .cw-back{display:inline-flex;align-items:center;gap:2px;min-height:40px;padding:0 12px 0 6px;border:0;border-radius:var(--nw-radius-lg);background:transparent;color:var(--nw-text);font-weight:600}
 .nw-collection .cw-back:hover{background:var(--nw-hover)}
 .nw-collection .cw-editor-status{display:flex;align-items:center;flex:1 1 auto;flex-wrap:wrap;gap:4px 10px;min-width:0}
+/* 公開中のページの URL。長いときは、帯を折り返す前に URL を縮めて 1 行に収める（全体はツールチップで分かる） */
+@media (min-width:641px){.nw-collection .cw-editor-status:has(.cw-public-link){flex-basis:240px}}
+.nw-collection .cw-public-link{display:inline-flex;align-items:center;gap:4px;flex:1 1 100px;min-width:0;max-width:max-content;min-height:32px;border-radius:var(--nw-radius);color:var(--nw-accent-strong);font-size:13px;text-decoration:underline;text-underline-offset:3px}
+.nw-collection .cw-public-link:focus-visible{outline:2px solid var(--nw-focus);outline-offset:2px}
+.nw-collection .cw-public-link .cw-icon{flex:none;width:14px;height:14px}
+.nw-collection .cw-public-link-text{min-width:0;max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .nw-collection .cw-save-state{color:var(--nw-text-sub);font-size:12.5px}
 .nw-collection .cw-editor-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-left:auto}
 /* 言語の切り替えは上の帯の中の小さな切り替え（STUDIO の言語の選択と同じ位置） */
@@ -310,6 +316,7 @@ export const collectionCss = `${uiTokensCss}.nw-collection{position:relative;min
 .nw-collection .cw-back-label{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .nw-collection .cw-back{padding:0 8px}
 .nw-collection .cw-editor-status{order:3;flex-basis:100%}
+.nw-collection .cw-public-link{order:1;flex-basis:100%}
 .nw-collection .cw-toast-region{bottom:16px}
 .nw-collection .cw-gallery-row{grid-template-columns:minmax(0,1fr)}
 .nw-collection .cw-gallery-media{grid-template-columns:auto minmax(0,1fr);align-items:center}

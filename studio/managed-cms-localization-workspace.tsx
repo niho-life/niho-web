@@ -87,14 +87,18 @@ function adapterFor(projectId: string, siteId: string, livePreviewUrl: string | 
   return adapter;
 }
 
-export function ManagedCmsTranslation({ projectId, siteId, itemKey, onBack, registerBack }: {
+export function ManagedCmsTranslation({ projectId, siteId, itemKey, onBack, registerBack, onPublished }: {
   readonly projectId: string; readonly siteId: string; readonly itemKey: string;
-  readonly onBack: () => void; readonly registerBack: (back: (() => void) | null) => void;
+  readonly onBack: () => void; readonly registerBack: (back: (() => void) | null) => void; readonly onPublished: () => void;
 }) {
   const livePreviewUrl = useManagedLivePreviewUrl(siteId);
   const workspaceAdapter = useMemo(() => adapterFor(projectId, siteId, livePreviewUrl), [projectId, siteId, livePreviewUrl]);
   // 英語の「公開する」は、日本語の画面と同じ項目の公開を呼ぶ。日本語の下書きと英語を1回で公開する（#528）。
-  const publish = (): Promise<ItemPublishResult> => publishCmsItemWithTranslation({ projectId, siteId }, parseCmsLocalizationItemKey(itemKey));
+  const publish = async (): Promise<ItemPublishResult> => {
+    const result = await publishCmsItemWithTranslation({ projectId, siteId }, parseCmsLocalizationItemKey(itemKey));
+    onPublished();
+    return result;
+  };
   // 英語の本文も、日本語の本文と同じリッチテキストの編集欄で直す（#708）。
   const renderRichText = useMemo(() => createStudioRichText(), []);
   return <LocalizationItemWorkspace adapter={workspaceAdapter} itemKey={itemKey} onBack={onBack} registerBack={registerBack} keepCurrent publish={publish}
