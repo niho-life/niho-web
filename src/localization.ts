@@ -4,7 +4,7 @@ import type {
   BlockContracts, ComponentDefinition, ComponentLibrary, ComponentNode, ElementNode, InstanceNode, PageDocument, PageImage, PageNode
 } from "./types.js";
 import type { SiteStyles } from "./site-styles.js";
-import { fail, identifier, keys, line, localeCode, parseAssetReference, publicImageSrcSet, publicImageUrl, record, string } from "./validation-utils.js";
+import { DocumentValidationError, fail, identifier, keys, line, localeCode, parseAssetReference, publicImageSrcSet, publicImageUrl, record, string } from "./validation-utils.js";
 import type {
   BlockLocalizationSchema, LocalizationCollection, LocalizationDraftEntry, LocalizationExtractionOptions, LocalizationIssue, LocalizationLocale,
   LocalizationOverlay, LocalizationStatus, LocalizationUnit, LocalizationUnitScope, LocalizationValue, LocalizationValueKind, LocalizedAsset, LocalizedRichText,
@@ -407,6 +407,8 @@ const ENGLISH_MONTHS = ["Jan(?:uary)?", "Feb(?:ruary)?", "Mar(?:ch)?", "Apr(?:il
   "Oct(?:ober)?", "Nov(?:ember)?", "Dec(?:ember)?"];
 const ENGLISH_SMALL_NUMBERS = ["[Oo]ne|[Ff]irst|[Oo]nce|[Ss]ingle|[Aa]n?|[Pp]er|[Ee]ach", "[Tt]wo|[Ss]econd|[Tt]wice", "[Tt]hree|[Tt]hird", "[Ff]our|[Ff]ourth",
   "[Ff]ive|[Ff]ifth", "[Ss]ix|[Ss]ixth", "[Ss]even|[Ss]eventh", "[Ee]ight|[Ee]ighth", "[Nn]ine|[Nn]inth", "[Tt]en|[Tt]enth", "[Ee]leven|[Ee]leventh", "[Tt]welve|[Tt]welfth"];
+/** 「20代」〜「90代」の順。 */
+const ENGLISH_DECADES = ["[Tt]wenties", "[Tt]hirties", "[Ff]orties", "[Ff]ifties", "[Ss]ixties", "[Ss]eventies", "[Ee]ighties", "[Nn]ineties"];
 
 const WRITTEN_NUMBER = String.raw`\d+(?:,\d{3})*(?:\.\d+)?`;
 const JAPANESE_UNIT = "(?:[十百千]?[万億]|[百千])";
@@ -430,6 +432,22 @@ function expandEnglishNumbers(value: string): string {
     (_, digits: string, unit: string) => String(Math.round(writtenNumber(digits) * ENGLISH_SCALES[unit]!)));
 }
 
+const KANJI_DIGITS = "〇一二三四五六七八九";
+
+/** 漢数字（百五十・三千・二〇二五）の値。「一緒」「三浦」の字も数になるので、訳に出てもよい数としてだけ使う。 */
+function kanjiNumbers(value: string): string[] {
+  return [...value.matchAll(/[〇一二三四五六七八九十百千万億]+/gu)].map(([run]) => {
+    let total = 0, section = 0, digit = 0;
+    for (const character of run) {
+      const scale = JAPANESE_SCALES[character];
+      if (scale === undefined) digit = digit * 10 + KANJI_DIGITS.indexOf(character);
+      else if (scale < 1e4) { section += (digit || 1) * scale; digit = 0; }
+      else { total += (section + digit || 1) * scale; section = 0; digit = 0; }
+    }
+    return String(total + section + digit);
+  });
+}
+
 /** 英語で午後（p.m.）と書かれた時。「7–9 p.m.」は両方、「11–1 p.m.」は終わりだけ。 */
 function afternoonHours(english: string): number[] {
   const hours: number[] = [];
@@ -441,17 +459,21 @@ function afternoonHours(english: string): number[] {
   return hours;
 }
 
+/** 訳と原文で合わなかった数。URL・メール・番号の食い違いは、どちらも空にする。 */
+type NumberMismatch = { readonly added: readonly string[]; readonly missing: readonly string[] };
+
 /**
- * 日本語の原文の数は、自然な英語では「12月→December」「5万→50,000」「19時→7 p.m.」「2階→second floor」のように形が変わる。
- * 同じ値と分かるものだけを受け付ける。URL・メール・番号は一致させ、原文に無い数は拒否する。
+ * 日本語の原文の数は、自然な英語では「12月→December」「5万→50,000」「19時→7 p.m.」「2階→second floor」
+ * 「百五十年→150th」「30代→thirties」のように形が変わる。同じ値と分かるものだけを受け付ける。
+ * URL・メール・番号は一致させ、原文に無い数は拒否する。合っていれば null。
  */
-function sameJapaneseReferences(source: string, translated: string): boolean {
+function japaneseNumberMismatch(source: string, translated: string): NumberMismatch | null {
   const original = expandJapaneseNumbers(source.normalize("NFKC"));
   let english = expandEnglishNumbers(translated);
   if (!original.includes(":00")) english = english.replace(/(?<=\d):00(?!\d)/gu, "");
   const from = protectedTextReferences(original), to = protectedTextReferences(english);
-  if (canonical([from.urls, from.emails, from.numericIds]) !== canonical([to.urls, to.emails, to.numericIds])) return false;
-  const remaining = [...from.numbers], afternoon = afternoonHours(english);
+  if (canonical([from.urls, from.emails, from.numericIds]) !== canonical([to.urls, to.emails, to.numericIds])) return { added: [], missing: [] };
+  const remaining = [...from.numbers], kanji = kanjiNumbers(original), afternoon = afternoonHours(english), added: string[] = [];
   for (const number of to.numbers) {
     let index = remaining.indexOf(number);
     const written = afternoon.indexOf(Number(number));
@@ -459,23 +481,40 @@ function sameJapaneseReferences(source: string, translated: string): boolean {
       index = remaining.findIndex((hour) => Number(hour) === Number(number) + 12 && new RegExp(`(?<!\\d)${Number(hour)}(?:時|:)`, "u").test(original));
       if (index >= 0) afternoon.splice(written, 1);
     }
-    if (index < 0) return false;
-    remaining.splice(index, 1);
+    if (index >= 0) { remaining.splice(index, 1); continue; }
+    // 漢数字は、訳に算用数字で出てもよい（出なくてもよい）。
+    const optional = kanji.indexOf(number);
+    if (optional >= 0) kanji.splice(optional, 1);
+    else added.push(number);
   }
-  // 数字で残らなかった数は、0 の言い換え、月の名前、1〜12 の語のどれかになっていること。
-  return remaining.every((number) => {
+  // 数字で残らなかった数は、0 の言い換え、年代の語、月の名前、1〜12 の語のどれかになっていること。
+  const missing = remaining.filter((number) => {
     const value = Number(number);
-    if (value === 0) return /\b(?:[Nn]o|[Zz]ero|[Ff]ree)\b/u.test(english);
-    if (!Number.isInteger(value) || value < 1 || value > 12) return false;
-    if (new RegExp(`(?<!\\d)${value}月`, "u").test(original) && new RegExp(`\\b(?:${ENGLISH_MONTHS[value - 1]})\\b`, "u").test(english)) return true;
-    return new RegExp(`\\b(?:${ENGLISH_SMALL_NUMBERS[value - 1]})\\b`, "u").test(english);
+    if (value === 0) return !/\b(?:[Nn]o|[Zz]ero|[Ff]ree)\b/u.test(english);
+    const decade = ENGLISH_DECADES[value / 10 - 2];
+    if (decade && new RegExp(`(?<!\\d)${value}代`, "u").test(original) && new RegExp(`\\b(?:${decade})\\b`, "u").test(english)) return false;
+    if (!Number.isInteger(value) || value < 1 || value > 12) return true;
+    if (new RegExp(`(?<!\\d)${value}月`, "u").test(original) && new RegExp(`\\b(?:${ENGLISH_MONTHS[value - 1]})\\b`, "u").test(english)) return false;
+    return !new RegExp(`\\b(?:${ENGLISH_SMALL_NUMBERS[value - 1]})\\b`, "u").test(english);
   });
+  return added.length || missing.length ? { added, missing } : null;
+}
+
+/** 生成した訳の URL・メール・数が原文と合わない失敗。reason は入力値を含めないので、合わなかった数は別に持つ。 */
+export class ProtectedReferenceError extends DocumentValidationError {
+  readonly addedNumbers: readonly string[];
+  readonly missingNumbers: readonly string[];
+  constructor(path: string, { added, missing }: NumberMismatch) {
+    super(path, "generated translation changed protected URL, email, or numeric reference");
+    this.addedNumbers = added;
+    this.missingNumbers = missing;
+  }
 }
 
 function assertGeneratedReferences(source: string, translated: string, path: string): void {
   if (canonical(protectedTextReferences(source)) === canonical(protectedTextReferences(translated))) return;
-  if (JAPANESE_TEXT.test(source) && sameJapaneseReferences(source, translated)) return;
-  fail(path, "generated translation changed protected URL, email, or numeric reference");
+  const mismatch = JAPANESE_TEXT.test(source) ? japaneseNumberMismatch(source, translated) : { added: [], missing: [] };
+  if (mismatch) throw new ProtectedReferenceError(path, mismatch);
 }
 
 function valueForUnit(input: unknown, unit: LocalizationUnit, path: string, generated = false): LocalizationValue {

@@ -13,6 +13,7 @@ import {
   applyAutomaticCmsTranslationResult, cmsLocalizationItemKey, parseCmsLocalizationItemKey, type CmsLocalizationField, type CmsLocalizationOverlay
 } from "../src/cms-v2.js";
 import { cmsCollection } from "../src/cms-v2-schema.js";
+import { ProtectedReferenceError } from "../src/localization.js";
 import {
   blobSize, dateNow, digest, itemBlobKey, localizationBlobKey, MAX_RETAINED_BYTES, opaque, type CmsActor, type CmsCapability, type CmsScope,
   type CmsStore, type Site
@@ -140,16 +141,34 @@ type FieldValue = { readonly field: CmsLocalizationField; readonly value: string
 const resultValue = ({ field, value }: FieldValue) =>
   ({ fieldId: field.identity.fieldId, captionKey: field.captionKey, sourceFingerprint: field.sourceFingerprint, value });
 
-/** 1つの欄の訳を、今の訳の上に入れてみる。入れられなければ理由。 */
-function checkValue(view: CmsLocalizationView, entry: FieldValue): string | null {
+type ValueProblem = { readonly reason: string; readonly retryNote: string };
+
+/** 数の一覧は、長くなりすぎないように3件まで。 */
+const listed = (numbers: readonly string[]) => [...new Set(numbers)].slice(0, 3);
+const quoted = (numbers: readonly string[]) => `${listed(numbers).map((number) => `「${number}」`).join("")}${new Set(numbers).size > 3 ? "ほか" : ""}`;
+
+/** 合わなかった数を、画面の理由と訳し直しの指示にする。URL・メールアドレス・番号の食い違いは数を出さない。 */
+function referenceProblem({ addedNumbers: added, missingNumbers: missing }: ProtectedReferenceError): ValueProblem {
+  const reason = added.length && missing.length ? `訳の${quoted(added)}が原文になく、原文の${quoted(missing)}が訳にありません`
+    : added.length ? `訳の${quoted(added)}が原文にありません`
+    : missing.length ? `原文の${quoted(missing)}が訳にありません` : "数字・URL・メールアドレスが原文と合いません";
+  const notes = [STRICT_NOTE];
+  if (added.length) notes.push(`The previous translation of this field had numbers that are not in the source: ${listed(added).join(", ")}.`);
+  if (missing.length) notes.push(`The previous translation of this field lost or changed these source numbers: ${listed(missing).join(", ")}.`);
+  return { reason, retryNote: notes.join(" ") };
+}
+
+/** 1つの欄の訳を、今の訳の上に入れてみる。入れられなければ理由と、訳し直しの指示。 */
+function checkValue(view: CmsLocalizationView, entry: FieldValue): ValueProblem | null {
   try {
     applyAutomaticCmsTranslationResult(view.overlay, view.collection, { schemaVersion: 1, resultId: "check", identity: view.collection.identity,
       baseVersion: view.overlay.version, values: [resultValue(entry)] });
     return null;
   } catch (error) {
+    if (error instanceof ProtectedReferenceError) return referenceProblem(error);
     const message = error instanceof Error ? error.message : "";
-    return /protected URL|numeric/u.test(message) ? "数字・URL・メールアドレスが原文と合いません"
-      : /field limit/u.test(message) ? "訳が文字数の上限を超えました" : /one line/u.test(message) ? "訳が1行になりません" : "訳を入れられませんでした";
+    return { retryNote: STRICT_NOTE, reason: /field limit/u.test(message) ? "訳が文字数の上限を超えました"
+      : /one line/u.test(message) ? "訳が1行になりません" : "訳を入れられませんでした" };
   }
 }
 
@@ -158,24 +177,26 @@ async function translateFields(view: CmsLocalizationView, fields: readonly CmsLo
   const locales = { sourceLocale: locale(view.collection.identity.sourceLocale), targetLocale: locale(view.collection.identity.targetLocale) };
   const values: FieldValue[] = [], failures: { field: CmsLocalizationField; reason: string }[] = [];
   const collect = (steps: readonly CmsFieldTranslationStep[], list: readonly CmsLocalizationField[], strict: boolean) => {
-    const again: CmsLocalizationField[] = [];
+    const again: { field: CmsLocalizationField; note: string }[] = [];
     steps.forEach((step, index) => {
       const field = list[index]!;
       if (step.status !== "done") { failures.push({ field, reason: step.status === "failed" ? step.reason : "訳を組み立てられませんでした" }); return; }
       const problem = checkValue(view, { field, value: step.value });
       if (problem === null) values.push({ field, value: step.value });
-      else if (strict) failures.push({ field, reason: problem });
-      else again.push(field);
+      else if (strict) failures.push({ field, reason: problem.reason });
+      else again.push({ field, note: problem.retryNote });
     });
     return again;
   };
   const again = collect(await runCmsFieldTranslations(fields.map((field) => fieldWork(view, field)), translator, locales), fields, false);
-  if (again.length) collect(await runCmsFieldTranslations(again.map((field) => fieldWork(view, field, STRICT_NOTE)), translator, locales), again, true);
+  if (again.length) collect(await runCmsFieldTranslations(again.map(({ field, note }) => fieldWork(view, field, note)), translator, locales),
+    again.map(({ field }) => field), true);
   return { values, failures };
 }
 
+/** 画面と `cms.localization.jobs.read` の message は400字まで。 */
 function failureMessage(failures: readonly { field: CmsLocalizationField; reason: string }[]) {
-  return `英語に訳せない欄がありました。${failures.slice(0, 5).map(({ field, reason }) => `「${field.label}」: ${reason}`).join("、")}。`;
+  return `英語に訳せない欄がありました。${failures.slice(0, 5).map(({ field, reason }) => `「${field.label}」: ${reason}`).join("、")}。`.slice(0, 400);
 }
 
 /** 訳を最新の訳（overlay）に入れて保存する。競合は読み直して入れ直す。 */

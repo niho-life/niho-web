@@ -135,7 +135,18 @@ test("generated English may write Japanese months, large units, hours and small 
     ["5千万円の改修", "A 50,000,000 yen renovation", "A 5,000,000 yen renovation"],
     ["開場は19時です", "Doors open at 7 p.m.", "Doors open at 7 a.m."],
     ["23時から翌1時まで", "From 11 p.m. to 1 a.m.", "From 11 a.m. to 1 a.m."],
-    ["19時まで、朝は7時から", "Open from 7 a.m. until 7 p.m.", "Open from 7 a.m. until 7 a.m."]
+    ["19時まで、朝は7時から", "Open from 7 a.m. until 7 p.m.", "Open from 7 a.m. until 7 a.m."],
+    ["百五十年記念", "150th anniversary", "105th anniversary"],
+    ["十何年経って", "More than 10 years later", "More than 15 years later"],
+    ["30代に入ってすぐ", "In his early thirties", "In his early forties"],
+    ["20代から90代まで", "From their twenties to their nineties", "From their twenties to their eighties"],
+    ["50代・60代・70代・80代", "Fifties, sixties, seventies and eighties", "Fifties, sixties, seventies and nineties"],
+    ["40代の3人", "Three people in their forties", "Three people in their 14th year"],
+    ["三千人が参加", "3,000 people joined", "300 people joined"],
+    ["参加費は千円", "The fee is 1,000 yen", "The fee is 100 yen"],
+    ["二〇二五年の春", "Spring 2025", "Spring 2024"],
+    ["一億五千万円の予算", "A budget of 150 million yen", "A budget of 100 million yen"],
+    ["一万二千人の町", "A town of 12,000 people", "A town of 20,000 people"]
   ];
   for (const [japanese, accepted, changed] of cases) {
     const source = page();
@@ -147,6 +158,46 @@ test("generated English may write Japanese months, large units, hours and small 
     assert.throws(() => acceptTranslationResult(overlay, collection, result(overlay, collection, [["page.title", changed]])),
       /protected URL, email, or numeric reference/, changed);
   }
+});
+
+test("kanji numerals are only allowed in the English, never required, and each one is used once", async () => {
+  const translate = async (japanese, english) => {
+    const source = page();
+    source.title = japanese;
+    const collection = await collectLocalizationUnits(config(), source, "en"), overlay = createLocalizationOverlay(collection);
+    return acceptTranslationResult(overlay, collection, result(overlay, collection, [["page.title", english]]));
+  };
+  // 数を表さない語に漢数字があっても、訳に数字が出なくてよい。
+  for (const [japanese, english] of [
+    ["一緒に一番の三拍子", "Together, the very best of all"],
+    ["三浦半島の加藤千華さん", "Chika Kato of the Miura Peninsula"],
+    ["百五十年記念の十何年目", "A landmark anniversary, over a decade in"]
+  ]) await assert.doesNotReject(translate(japanese, english), japanese);
+  for (const [japanese, english] of [
+    ["百五十年記念", "150th anniversary, 150 guests"],
+    ["百五十年記念", "150th anniversary for 20 guests"],
+    ["今日は晴れ", "Sunny for 10 days"],
+    ["30代の方", "Guests in their 30s, 30 of them"]
+  ]) await assert.rejects(translate(japanese, english), /protected URL, email, or numeric reference/, english);
+});
+
+test("a rejected generated translation reports which numbers did not match", async () => {
+  const mismatch = async (japanese, english) => {
+    const source = page();
+    source.title = japanese;
+    const collection = await collectLocalizationUnits(config(), source, "en"), overlay = createLocalizationOverlay(collection);
+    try {
+      acceptTranslationResult(overlay, collection, result(overlay, collection, [["page.title", english]]));
+    } catch (error) {
+      return { added: error.addedNumbers, missing: error.missingNumbers };
+    }
+    assert.fail("accepted");
+  };
+  assert.deepEqual(await mismatch("百五十年記念の30代", "105th anniversary in their forties"), { added: ["105"], missing: ["30"] });
+  assert.deepEqual(await mismatch("料金は5万円", "The fee is 60,000 yen"), { added: ["60000"], missing: ["50000"] });
+  // URL・メール・番号の食い違いは、数の一覧を出さない。
+  assert.deepEqual(await mismatch("予約は https://niho.life/a へ", "Book at https://niho.life/b"), { added: [], missing: [] });
+  assert.deepEqual(await mismatch("注文123-45", "Order 123-46"), { added: [], missing: [] });
 });
 
 test("manual rich text cannot replace visible copy with only protected empty marks", async () => {
