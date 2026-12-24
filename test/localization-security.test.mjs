@@ -142,6 +142,7 @@ test("generated English may write Japanese months, large units, hours and small 
     ["20代から90代まで", "From their twenties to their nineties", "From their twenties to their eighties"],
     ["50代・60代・70代・80代", "Fifties, sixties, seventies and eighties", "Fifties, sixties, seventies and nineties"],
     ["40代の3人", "Three people in their forties", "Three people in their 14th year"],
+    ["30代の参加者30人", "30 participants in their thirties", "Participants in their thirties"],
     ["三千人が参加", "3,000 people joined", "300 people joined"],
     ["参加費は千円", "The fee is 1,000 yen", "The fee is 100 yen"],
     ["二〇二五年の春", "Spring 2025", "Spring 2024"],

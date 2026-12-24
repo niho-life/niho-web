@@ -487,12 +487,15 @@ function japaneseNumberMismatch(source: string, translated: string): NumberMisma
     if (optional >= 0) kanji.splice(optional, 1);
     else added.push(number);
   }
+  // 年代の語は、原文の「30代」1か所と訳の1語につき、数を1回だけ言い換える（「30代の30人」の人数は残す）。
+  const times = (text: string, pattern: string) => text.match(new RegExp(pattern, "gu"))?.length ?? 0;
+  const decades = ENGLISH_DECADES.map((word, index) => Math.min(times(original, `(?<!\\d)${index + 2}0代`), times(english, `\\b(?:${word})\\b`)));
   // 数字で残らなかった数は、0 の言い換え、年代の語、月の名前、1〜12 の語のどれかになっていること。
   const missing = remaining.filter((number) => {
     const value = Number(number);
     if (value === 0) return !/\b(?:[Nn]o|[Zz]ero|[Ff]ree)\b/u.test(english);
-    const decade = ENGLISH_DECADES[value / 10 - 2];
-    if (decade && new RegExp(`(?<!\\d)${value}代`, "u").test(original) && new RegExp(`\\b(?:${decade})\\b`, "u").test(english)) return false;
+    const decade = value / 10 - 2;
+    if (decades[decade]) { decades[decade]--; return false; }
     if (!Number.isInteger(value) || value < 1 || value > 12) return true;
     if (new RegExp(`(?<!\\d)${value}月`, "u").test(original) && new RegExp(`\\b(?:${ENGLISH_MONTHS[value - 1]})\\b`, "u").test(english)) return false;
     return !new RegExp(`\\b(?:${ENGLISH_SMALL_NUMBERS[value - 1]})\\b`, "u").test(english);
