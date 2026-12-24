@@ -66,6 +66,29 @@ test("spacing is not added inside numbers, words or Japanese", async () => {
   assert.equal(await translate("<p><b>動画</b>など</p>", "⟦1⟧video⟦/1⟧s"), "<p><b>video</b>s</p>");
   assert.equal(await translate("<p>「<b>作れるよ</b>」</p>", '"⟦1⟧I can make it⟦/1⟧"'), '<p>"<b>I can make it</b>"</p>');
   assert.equal(await translate("<p>Hello, <b>world</b></p>", "こんにちは、⟦1⟧世界⟦/1⟧", "en"), "<p>こんにちは、<b>世界</b></p>");
+  assert.equal(await translate("<p>Node.<b>js</b>の話</p>", "About Node.⟦1⟧js⟦/1⟧"), "<p>About Node.<b>js</b></p>");
+  // 文字ノードごとの訳でも、原文でつながっている語は離さない。
+  const [step] = await runCmsFieldTranslations([htmlTranslationWork("<p>You<strong>Tube</strong>の動画</p>", "ja")],
+    async ({ segments }) => segments.map(({ text }) => text === "の動画" ? "videos" : "YouTube videos"), locales);
+  assert.equal(step.value, "<p>You<strong>Tube</strong> videos</p>");
+});
+
+test("a quote translated only in the third person is asked again once, and keeps the first translation if the second breaks", async () => {
+  const html = "<p>聞きました。</p><blockquote><p>僕が<b>撮り</b>ました。</p><p>妻も喜びました。</p></blockquote><p>嬉しそうでした。</p>";
+  const first = ["We asked.", "He ⟦1⟧filmed⟦/1⟧ it.", "My wife was happy; she smiled.", "He looked happy."];
+  const run = async (second) => {
+    const calls = [], [step] = await runCmsFieldTranslations([htmlTranslationWork(html, "ja")], async ({ segments }) => {
+      calls.push(segments);
+      return calls.length === 1 ? first : segments.map(() => second);
+    }, locales);
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1].map(({ text, voice }) => [text, voice]), [["僕が⟦1⟧撮り⟦/1⟧ました。", "speaker"]], "only the speaker's own words are asked again");
+    assert.match(calls[1][0].note, /talking about themselves/u);
+    return step.value;
+  };
+  const page = (quote) => `<p>We asked.</p><blockquote><p>${quote}</p><p>My wife was happy; she smiled.</p></blockquote><p>He looked happy.</p>`;
+  assert.equal(await run("I ⟦1⟧filmed⟦/1⟧ it."), page("I <b>filmed</b> it."));
+  assert.equal(await run("I filmed it."), page("He <b>filmed</b> it."));
 });
 
 test("a page with quotes tells the writer's text from the speaker's words", async () => {

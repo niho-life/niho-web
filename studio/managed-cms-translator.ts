@@ -331,13 +331,16 @@ function htmlPieces(html: string, sourceLocale: CmsTranslationLocale) {
 /**
  * 日本語は語の間に空白が無いので、訳の「…together,⟦1⟧We…」のような印の境目に、英語に要る空白を補う。
  * 1文で訳したものは句読点の後だけ。別々に訳した文字ノードのつなぎ目（`pieces`）は、単語どうしの間にも補う。
+ * 「You⟦1⟧Tube⟦/1⟧」のように、原文（`source`）でつながっている語は離さない。
  */
-function spaceMarkers(translated: string, pieces: boolean): string {
+function spaceMarkers(translated: string, source: string, pieces: boolean): string {
   return translated.replace(/([\p{L}\p{N},.!?:;)”’])((?:⟦\/?\d+⟧)+)(?=([\p{L}\p{N}(“‘]))/gu, (all, left: string, marks: string, right: string, offset: number) => {
     const word = /[\p{L}\p{N}]/u.test(left);
     // 「3.⟦1⟧5⟦/1⟧」のように、数の途中にある印は離さない。
     const number = /\p{N}/u.test(right) && (/\p{N}/u.test(left) || /[.,:]/u.test(left) && /\p{N}/u.test(translated[offset - 1] ?? ""));
     if (number || word && !pieces) return all;
+    const before = /[\p{Script=Latin}\p{N}.,:!?]+$/u.exec(translated.slice(0, offset + left.length))?.[0], after = /^[\p{Script=Latin}\p{N}]+/u.exec(translated.slice(offset + all.length))?.[0];
+    if (before && after && source.includes(before + after)) return all;
     const open = marks.search(/⟦\d/u);
     return open < 0 ? `${left}${marks} ` : `${left}${marks.slice(0, open)} ${marks.slice(open)}`;
   });
@@ -368,6 +371,9 @@ function rebuildRun(run: HtmlRun, translated: string): string | null {
 }
 
 const MARKER_NOTE = "The previous translation lost or changed the markers. Translate the segment again and keep exactly the markers of the source, each once and nested the same way.";
+const VOICE_NOTE = 'These are the words of the speaker. If the speaker is talking about themselves, write "I" and "my", not "he" or "she". If they are talking about someone else, keep the third person.';
+/** 引用の英訳に he・she だけがあり、I・we が無い（話し手本人のことを三人称で訳した疑いがある）。 */
+const thirdPersonOnly = (text: string) => /\b(?:he|him|his|she|hers?)\b/iu.test(text) && !/\b(?:I|[Mm](?:e|y|ine)|[Ww]e|[Uu]s|[Oo]urs?)\b/u.test(text);
 const PIECE_NOTE = "This is one piece of a sentence of the page. Translate only this piece, so that the pieces read as one sentence when joined in order.";
 
 /** 本文（HTML）。元の文字列の該当範囲だけを差し替える。 */
@@ -381,7 +387,7 @@ export function htmlTranslationWork(html: string, sourceLocale: CmsTranslationLo
   const quoted = runs.some(({ quote }) => quote);
   const segment = (text: string, quote: boolean, extra?: string): CmsTranslationSegment =>
     ({ ...(quoted ? { voice: quote ? "speaker" as const : "writer" as const } : {}), text, ...(note || extra ? { note: [note, extra].filter(Boolean).join(" ") } : {}) });
-  const spaced = (text: string, joined: boolean) => sourceLocale === "ja" ? spaceMarkers(text, joined) : text;
+  const spaced = (run: HtmlRun, text: string, joined: boolean) => sourceLocale === "ja" ? spaceMarkers(text, stripMarkers(run.core), joined) : text;
   type Replacement = { readonly range: Range; readonly text: string };
   const apply = (replacements: readonly Replacement[]) => {
     let output = html;
@@ -390,18 +396,23 @@ export function htmlTranslationWork(html: string, sourceLocale: CmsTranslationLo
     }
     return output;
   };
-  /** 訳を入れる。印の壊れた区切りは文のまま訳し直し、それでも壊れていれば文字ノードごとに訳す。 */
-  const place = (list: readonly HtmlRun[], translations: readonly string[], placed: readonly Replacement[], again: boolean): CmsFieldTranslationStep => {
-    const replacements = [...placed], broken: HtmlRun[] = [];
-    list.forEach((run, index) => {
-      const rebuilt = run.literalMarkers ? null : rebuildRun(run, spaced(translations[index] ?? "", false));
-      if (rebuilt === null) broken.push(run); else replacements.push({ range: run.range, text: rebuilt });
+  /**
+   * 訳を入れる。印の壊れた区切りは文のまま訳し直し、それでも壊れていれば文字ノードごとに訳す。
+   * 人称の疑わしい引用も1回だけ訳し直す（訳し直しの印が壊れていれば、前の訳 `first` を使う）。
+   */
+  const place = (list: readonly { readonly run: HtmlRun; readonly first?: string }[], translations: readonly string[], placed: readonly Replacement[], again: boolean): CmsFieldTranslationStep => {
+    const replacements = [...placed], redo: { run: HtmlRun; note: string; first?: string }[] = [];
+    list.forEach(({ run, first }, index) => {
+      const text = translations[index] ?? "", rebuilt = run.literalMarkers ? null : rebuildRun(run, spaced(run, text, false)) ?? first ?? null;
+      if (rebuilt === null) redo.push({ run, note: MARKER_NOTE });
+      else if (again && sourceLocale === "ja" && run.quote && thirdPersonOnly(stripMarkers(text))) redo.push({ run, note: VOICE_NOTE, first: rebuilt });
+      else replacements.push({ range: run.range, text: rebuilt });
     });
-    if (!broken.length) return done(apply(replacements));
-    if (again && broken.some(({ literalMarkers }) => !literalMarkers)) {
-      return { status: "retry", segments: broken.map(({ core, quote }) => segment(core, quote, MARKER_NOTE)), finish: (second) => place(broken, second, replacements, false) };
+    if (!redo.length) return done(apply(replacements));
+    if (again && redo.some(({ run }) => !run.literalMarkers)) {
+      return { status: "retry", segments: redo.map(({ run, note: reason }) => segment(run.core, run.quote, reason)), finish: (second) => place(redo, second, replacements, false) };
     }
-    return placeTexts(broken, replacements);
+    return placeTexts(redo.map(({ run }) => run), replacements);
   };
   const placeTexts = (list: readonly HtmlRun[], placed: readonly Replacement[]): CmsFieldTranslationStep => {
     const nodes = list.flatMap((run) => run.texts.filter(({ value }) => hasTranslatableText(value, sourceLocale)).map((node) => ({ node, run })));
@@ -413,7 +424,7 @@ export function htmlTranslationWork(html: string, sourceLocale: CmsTranslationLo
           return [node, `${lead}${(/[⟦⟧]/u.test(node.value) ? text : stripMarkers(text)).trim()}${trail}`];
         }));
         return done(apply([...placed, ...list.flatMap((run): Replacement[] => {
-          const rebuilt = run.literalMarkers ? null : rebuildRun(run, spaced(run.marked((node) => translated.get(node) ?? node.value), true));
+          const rebuilt = run.literalMarkers ? null : rebuildRun(run, spaced(run, run.marked((node) => translated.get(node) ?? node.value), true));
           return rebuilt !== null ? [{ range: run.range, text: rebuilt }] : run.texts.flatMap((node) => {
             const { startOffset: start, endOffset: end } = node.sourceCodeLocation!, text = translated.get(node);
             return text === undefined ? [] : [{ range: { start, end }, text: escapeText(text) }];
@@ -422,7 +433,7 @@ export function htmlTranslationWork(html: string, sourceLocale: CmsTranslationLo
       } };
   };
   return { segments: [...runs.map(({ core, quote }) => segment(core, quote)), ...alts.map(({ text }) => segment(text, false))], context,
-    finish: (translations) => place(runs, translations, alts.map((alt, index) =>
+    finish: (translations) => place(runs.map((run) => ({ run })), translations, alts.map((alt, index) =>
       ({ range: alt.range, text: `alt="${escapeAttribute(stripMarkers(translations[runs.length + index] ?? "").trim())}"` })), true) };
 }
 
