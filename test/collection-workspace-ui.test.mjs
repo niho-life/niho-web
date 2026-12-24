@@ -560,6 +560,22 @@ test("the live page URL is a visible link beside the status, follows the languag
     assert.equal(link(), null);
     assert.equal(reads.length, 0, "公開していない項目では読まない");
   } finally { await draft.cleanup(); }
+
+  // 一度も公開していない項目を英語の画面から公開すると、日本語も公開される。日本語の画面に戻ったとき、状態と URL がそろう。
+  urls = { source: null, target: null };
+  const first = await setup({ adapter: fixture.adapter, autosaveDelay: 60_000, initialCollectionId: "posts", initialItemId: "p2", itemLanguages });
+  try {
+    await type(field("slug").querySelector('input[type="text"]'), "unsaved-slug");
+    await press("English", document.querySelector(".cw-language-tabs"));
+    Object.assign(fixture.store.posts.get("p2"), { status: "published", publishedAt: "2026-10-26T01:00:00Z", path: "/posts/book-club" });
+    urls = { source: "https://www.example.test/posts/book-club", target: "https://www.example.test/en/posts/book-club" };
+    await act(async () => published()); await flush();
+    assert.equal(link().getAttribute("href"), urls.target);
+    await press("日本語", document.querySelector(".cw-language-tabs"));
+    assert.equal(link().getAttribute("href"), urls.source);
+    assert.match(document.querySelector(".cw-editor-status").textContent, /変更あり/u, "公開済みで、まだ公開していない直しがある");
+    assert.equal(field("slug").querySelector('input[type="text"]').value, "unsaved-slug", "保存していない直しは残る");
+  } finally { await first.cleanup(); }
 });
 
 test("English publication state is a small mark that refreshes itself, and retry stays independent from item values, autosave, version, and unmount", async () => {

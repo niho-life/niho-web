@@ -37,7 +37,7 @@ export type CollectionItemLanguages = {
   readonly targetHref: (input: { readonly collectionId: string; readonly itemId: string }) => string | null;
   /** 訳文を同じ項目画面内で編集するホストの画面。戻る前の保存処理を registerBack に登録する。 */
   readonly renderTarget?: (input: { readonly collectionId: string; readonly itemId: string; readonly onBack: () => void; readonly registerBack: (back: (() => void) | null) => void;
-    /** 訳文の画面から公開したときに呼ぶ。公開中のページの URL を読み直す。 */ readonly onPublished: () => void }) => ReactNode;
+    /** 訳文の画面から公開したときに呼ぶ。原文の公開の状態と、公開中のページの URL を読み直す。 */ readonly onPublished: () => void }) => ReactNode;
 };
 /** 削除の扱い。toTrash = ごみ箱へ移し、あとで戻せる。redirects = 削除のときの転送の選択を扱う（既定は扱う）。 */
 export type CollectionRemoveBehavior = { readonly toTrash: boolean; readonly redirects: boolean };
@@ -846,6 +846,15 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
     resetTo(outcome.value.item);
     setPhase("ready");
   };
+  /**
+   * 訳文の画面からの公開は、原文も公開する。原文の公開の状態と公開中の URL を読み直す。
+   * 編集中の値は変えない。版が違えば（保存の途中・ほかの人の保存）、状態は次の保存の応答に任せる。
+   */
+  const refreshPublication = async () => {
+    void publicPage.reload();
+    const outcome = await requests.current.run(async (signal) => parseCollectionItemResult(await adapter.loadItem({ collectionId: definition.id, itemId }, signal), definition, itemId));
+    if (outcome.kind === "ok" && outcome.value.status === "ready" && outcome.value.item.version === live.current.item?.version) setItem(outcome.value.item);
+  };
   useEffect(() => {
     const s = live.current;
     s.closed = false;
@@ -1224,7 +1233,7 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
         const asked = toListAfterTarget.current;
         toListAfterTarget.current = 0;
         if (asked && Date.now() - asked < 20_000) void back();
-      }, registerBack: registerTargetBack, onPublished: () => void publicPage.reload() })}
+      }, registerBack: registerTargetBack, onPublished: () => void refreshPublication() })}
     </div>}
   </div>;
 }
