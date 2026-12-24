@@ -202,6 +202,31 @@ test("niho-edit reads and saves CMS snapshots directly through the common API", 
   assert.deepEqual(JSON.parse(save.stdout), { id: item.id, version: "v2", values: nextValues });
 });
 
+test("saving a CMS value in a wrong shape names the field and the expected shape, without the value (#969)", async (t) => {
+  const { client } = cmsFixture();
+  const target = { siteId, collectionId: "posts", itemId: "p1" };
+  const values = { ...(await client.readCmsItem(target)).values, keywords: "秘密の値" };
+  await assert.rejects(client.saveCmsItem(target, "v1", operationIds.save, values), (error) => {
+    assert.ok(error instanceof EditingApiClientError);
+    assert.deepEqual([error.code, error.status, error.details.field], ["validation_failed", 422, "keywords"]);
+    assert.match(error.details.reason, /の値を確認してください。.*の配列/u);
+    assert.doesNotMatch(error.details.reason, /秘密の値/u);
+    return true;
+  });
+  await assert.rejects(client.saveCmsItem(target, "v1", operationIds.save, null), (error) => error.code === "validation_failed" && /CMS の値を確認/u.test(error.details.reason));
+  const directory = await mkdtemp(join(tmpdir(), "niho-edit-cms-shape-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "item.json");
+  await writeFile(path, JSON.stringify({ id: "p1", version: "v1", values }));
+  const refused = await runCli(["cms-save", "posts", "p1", "--json", path, "--operation-id", operationIds.save], [
+    { method: "GET", url: "https://host.example/api/edit/v1/sites/cms-example/operations/cms.schema", response: { collections: schema().collections } },
+  ]);
+  assert.equal(refused.exitCode, 1);
+  const output = JSON.parse(refused.stdout).result;
+  assert.deepEqual([output.error, output.field], ["validation_failed", "keywords"]);
+  assert.match(output.reason, /の値を確認してください/u);
+});
+
 test("niho-edit CMS公開計画はリダイレクト選択をホストへ渡し、planへ保持する", async () => {
   const operationId = "123e4567-e89b-42d3-a456-426614174005";
   const target = { siteId, collectionId: "posts", itemId: "p1" };

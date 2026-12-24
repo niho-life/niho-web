@@ -24,7 +24,7 @@ import type { BlockContracts, PageDocument } from "./types.js";
 import type { EditorAdapter, EditorPage, EditorPageChange, EditorPageChangePlan, EditorPageChangeResult, EditorReleasePlan, EditorReleaseRequest, EditorSite } from "./editor-types.js";
 import type { EditorBreakpointSettings, EditorBreakpointSettingsSaveResult, EditorBreakpointSettingsSnapshot } from "./editor-types.js";
 import type { EditorReleaseWarning } from "./editor-types.js";
-import { identifier, localeCode } from "./validation-utils.js";
+import { DocumentValidationError, identifier, localeCode } from "./validation-utils.js";
 import { parseBreakpointSettings } from "./style-model.js";
 import { parseRevisionPage, type EditorRevisionPage } from "./history.js";
 import { parseSiteStyles, type SiteStyles } from "./site-styles.js";
@@ -219,6 +219,20 @@ export class EditingApiClientError extends Error {
     super(code);
     this.name = "EditingApiClientError";
   }
+}
+
+/** 項目の値の渡し方。文字の欄は書かない。 */
+const CMS_VALUE_SHAPES: Partial<Record<CollectionDefinition["fields"][number]["type"], string>> = {
+  select: '選択肢の ID の配列（1つでも ["id"]）', reference: '項目の ID の配列（1つでも ["id"]）', tags: "文字の配列", gallery: "id・image・caption の行の配列",
+  number: "数", boolean: "true か false", location: '{ "lat": 緯度, "lng": 経度, "address": "住所" }', datetime: "タイムゾーン付きの日時（ISO 8601）"
+};
+/** 送る前に拒んだ CMS の値の理由。どの欄をどう直すかを返し、入力した値は含めない。 */
+function cmsValuesFailure(error: unknown, definition: CollectionDefinition): { readonly field?: string; readonly reason: string } {
+  if (!(error instanceof DocumentValidationError)) return { reason: "CMS の値を確認してください。" };
+  const field = definition.fields.find(({ key }) => error.path === `values.${key}` || error.path.startsWith(`values.${key}.`) || error.path.startsWith(`values.${key}[`));
+  if (!field) return { reason: `CMS の値を確認してください（${error.message}）。` };
+  const shape = CMS_VALUE_SHAPES[field.type];
+  return { field: field.key, reason: `「${field.label}」の値を確認してください。${shape ? `${shape}で渡します` : "値の形が違います"}（${error.message}）。` };
 }
 
 function plainRecord(value: unknown): value is Record<string, unknown> {
@@ -1186,7 +1200,7 @@ export function createPageEditingApiClient(options: EditingApiClientOptions): Ed
       const definition = await readCmsDefinition(target.collectionId, signal);
       let normalizedValues: CollectionValues;
       try { normalizedValues = parseCollectionValues(values, definition); }
-      catch { throw new TypeError("invalid CMS values"); }
+      catch (error) { throw new EditingApiClientError("validation_failed", 422, cmsValuesFailure(error, definition)); }
       const { response, body } = await send(`/sites/${encodeURIComponent(siteId)}/operations/cms.save/${encodeURIComponent(target.collectionId)}/${encodeURIComponent(target.itemId)}`, "PUT", { expectedVersion, operationId, values: normalizedValues }, signal);
       if (response.status === 409 && body.error === "version_conflict") {
         try {

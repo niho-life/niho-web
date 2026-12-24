@@ -3,8 +3,11 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { JSDOM } from "jsdom";
+import { createElement } from "react";
+import { renderToString } from "react-dom/server";
 import { cmsPageBindingProblems, parseCmsItemRevision, parseCmsPageBindings, parseCmsSchema, resolveCmsPageBindings } from "@niho/web/cms-v2";
 import { initializeSitePresentation, parsePageDocument } from "@niho/web/core";
+import { EditorPageRenderer } from "../dist/editor-renderer.js";
 import { renderManagedPageBody } from "../dist/managed-page-body.js";
 import { clusterCmsMapPoints, formatCmsMapArea, isInCmsMapArea, parseCmsMapArea } from "../dist/cms-map.js";
 import { pageCmsBindingsSchema } from "../dist/editing-page-operations.js";
@@ -62,6 +65,15 @@ test("the list map marks only released locations, and a list without any locatio
 
   const empty = new JSDOM(html(bindings(listBinding({ map: { frameNodeId: "map", fieldId: "place" } })), [items[2]])).window.document;
   assert.equal(empty.querySelector("[data-nw-cms-map]").hidden, true);
+});
+
+test("the editor canvas, whose scripts are off, keeps the map frame and says the map shows on the public page", () => {
+  const document = resolveCmsPageBindings(page, bindings(listBinding({ map: { frameNodeId: "map", fieldId: "place" } })), { schema, items });
+  const canvas = renderToString(createElement(EditorPageRenderer, { document, canvas: {} }));
+  assert.doesNotMatch(canvas, /@media \(scripting: none\)/u);
+  assert.match(canvas, /\[data-nw-cms-map\]::after\{content:"地図は公開ページに表示します"/u);
+  assert.match(canvas, /:is\(\[data-nw-cms-map\],\[data-nw-cms-map-area\]\)\[hidden\]\{display:none!important\}/u);
+  assert.doesNotMatch(renderToString(createElement(EditorPageRenderer, { document })), /地図は公開ページに表示します/u, "the public page has no editor text");
 });
 
 test("the detail map carries the released location on the frame and hides without one", () => {

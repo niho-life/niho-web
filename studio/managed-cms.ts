@@ -449,8 +449,10 @@ async function releaseOperation(store: CmsStore, site: Site, capability: CmsCapa
     if (Object.hasOwn(body, "at")) return json({ error: "operation_removed", reason: REMOVED_OPERATIONS["cms.schedule.create"] }, 410);
     const input = parseCmsReleaseInput(body);
     if (input.locale !== site.state.locale || input.items.length > MAX_ITEMS || input.redirects.length > MAX_REDIRECTS) return invalid();
-    const ready = planCmsRelease(input, opaque("release"), await releaseContext(store, site, input.items));
-    if (ready.status !== "ready") return json(ready, ready.status === "invalid" ? 422 : 409);
+    const context = await releaseContext(store, site, input.items);
+    const ready = planCmsRelease(input, opaque("release"), context);
+    if (ready.status === "invalid") return json({ ...ready, problems: releaseProblems(site, context.previous ?? null, ready.problems) }, 422);
+    if (ready.status !== "ready") return json(ready, 409);
     const plan = await storePlan(store, site, capability, "cms.release.apply", opaque("op"), ready.proposal);
     return plan ? json({ status: "ready", plan }) : error("plan_unavailable", 409);
   }
@@ -936,6 +938,17 @@ async function executeV2(request: Request, store: CmsStore, scope: CmsScope, rou
   }
 }
 
+/**
+ * 公開できない理由。定義の変更をまだ公開していない間は、公開中の項目が前の定義の版のままなので release に入れられない。
+ * 項目ごとの「選択した版を公開できません。」の代わりに、先に定義を公開することを1回だけ伝える。
+ */
+function releaseProblems(site: Site, published: CmsReleaseSnapshot | null, problems: readonly CmsProblem[]): readonly CmsProblem[] {
+  if (!published || published.schema.schemaRevision === site.state.schema.schemaRevision) return problems;
+  const rest = problems.filter(({ code, itemId, fieldId }) => code !== "value" || itemId === undefined || fieldId !== undefined);
+  return rest.length === problems.length ? problems : [{ code: "value", message: CMS_DEFINITION_UNPUBLISHED_MESSAGE }, ...rest];
+}
+const CMS_DEFINITION_UNPUBLISHED_MESSAGE = "CMS の定義の変更がまだ公開されていません。先に、デザインエディタの「公開」（niho-edit は publish）で「CMS の定義」を公開してください。";
+
 function legacyFields(site: Site, problems: readonly CmsProblem[]) {
   return problems.map((problem) => ({ field: site.state.schema.collections.find(({ id }) => id === problem.collectionId)?.fields
     .find(({ fieldId }) => fieldId === problem.fieldId)?.key ?? "_base", message: problem.message }));
@@ -962,7 +975,7 @@ async function publishCmsItemOnce(store: CmsStore, site: Site, draft: CmsItemRev
     const ready = await planCmsDraftRelease(store, site, base,
       [{ item: draft, path: collectionPublicPath(cmsCollection(site.state.schema, draft.collectionId), draft.values) }], body.redirect === true);
     if (ready.status === "conflict") return error("version_conflict", 409);
-    if (ready.status === "invalid") return json({ error: "validation_failed", fields: legacyFields(site, ready.problems) }, 422);
+    if (ready.status === "invalid") return json({ error: "validation_failed", fields: legacyFields(site, releaseProblems(site, base, ready.problems)) }, 422);
     source = ready.proposal.snapshot;
     store.remember(source);
   }

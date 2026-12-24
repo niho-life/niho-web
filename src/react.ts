@@ -408,8 +408,10 @@ function PageRendererCore({ document: input, blocks = emptyBlocks, assets: asset
   if (hasCmsAttribute(document.body, "data-nw-cms-map")) {
     const within = classes ? `[data-nw-key="${scope}"] ` : `[data-nw-owner="${scope}"]`;
     // 位置の無い地図の枠と範囲のボタンは、作り手の display があっても出さない。JavaScript が使えなければ、枠は出さず一覧だけにする。
+    // エディタのキャンバスはスクリプトを止めた iframe なので、枠を隠さず、公開ページで地図になることを書く。
     styleText += `${within}:is([data-nw-cms-map],[data-nw-cms-map-area])[hidden]{display:none!important}`
-      + `@media (scripting: none){${within}[data-nw-cms-map]{display:none!important}}`;
+      + (canvas ? `${within}[data-nw-cms-map]::after{content:"地図は公開ページに表示します";display:block;padding:12px;font-size:14px;line-height:1.5;color:#555}`
+        : `@media (scripting: none){${within}[data-nw-cms-map]{display:none!important}}`);
   }
   return createElement(Fragment, null,
     // React 18 HTML-escapes text children inside <style>, which changes CSS selectors.
