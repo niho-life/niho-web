@@ -28,7 +28,7 @@ export function managedCmsDraftItems(store: CmsStore, site: Site, collections?: 
 export async function orderManagedCmsDraftItems(store: CmsStore, siteId: string, locale: string,
   items: CmsItemRevision[], publishedReleaseId: string | undefined): Promise<CmsItemRevision[]> {
   if (!publishedReleaseId || items.length < 2) return items;
-  const published = await store.releaseItemOrder(siteId, publishedReleaseId, locale);
+  const published = (await store.releaseItemPaths(siteId, publishedReleaseId, locale)).map(({ key }) => key);
   const positions = new Map(published.map((key, index) => [key, index]));
   const position = (item: CmsItemRevision) => positions.get(cmsItemKey(item)) ?? published.length;
   return [...items].sort((left, right) => position(left) - position(right));

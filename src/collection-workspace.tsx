@@ -4,11 +4,11 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type PointerE
 import { flushSync } from "react-dom";
 import {
   COLLECTION_BULK_LIMIT, collectionItemFilter, collectionPublicPath, collectionReorderSequence, isDisplayableImageUrl, moveCollectionIds,
-  parseCollectionBulkResult, parseCollectionChooseResult, parseCollectionCreateResult, parseCollectionEnglishPublicationsReadResult, parseCollectionEnglishPublicationsRetryResult, parseCollectionItemResult, parseCollectionListResult, parseCollectionPublishResult,
+  parseCollectionBulkResult, parseCollectionChooseResult, parseCollectionCreateResult, parseCollectionEnglishPublicationsReadResult, parseCollectionEnglishPublicationsRetryResult, parseCollectionItemResult, parseCollectionListResult, parseCollectionPublicUrls, parseCollectionPublishResult,
   parseCollectionRemoveResult, parseCollectionReorderResult, parseCollectionSaveResult, parseCollectionSchemaResult, parseCollectionUploadResult,
   sanitizeRichTextHtml, sortCollectionItems, validateCollectionValues,
   type CollectionAdapter, type CollectionBulkAction, type CollectionDefinition, type CollectionEnglishPublication, type CollectionFieldError, type CollectionFilter, type CollectionItem,
-  type CollectionItemStatus, type CollectionItemSummary, type CollectionTarget, type CollectionValue, type CollectionValues,
+  type CollectionItemStatus, type CollectionItemSummary, type CollectionPublicUrls, type CollectionTarget, type CollectionValue, type CollectionValues,
 } from "./collection-model.js";
 import { displayImage, FieldView, fieldControlId, rejectMessages, type CollectionRichTextEditorProps, type FieldContext, type ReferenceCandidates } from "./collection-fields.js";
 import { ConfirmDialog, DateTime, formatDateTime, Icon, MenuButton, StatusBadges, useRequests, zoneLabel, type ConfirmRequest, type MenuItem } from "./collection-ui.js";
@@ -17,7 +17,7 @@ import { collectionCss } from "./collection-style.js";
 export {
   collectionDateFromInput, collectionDateInputValue, collectionItemFilter, collectionReorderSequence, isIsoTimestamp, isRichTextLinkAllowed,
   moveCollectionIds, parseCollectionBulkResult, parseCollectionChooseResult, parseCollectionCreateResult, parseCollectionItem, parseCollectionItemResult, parseCollectionItemSummary,
-  parseCollectionEnglishPublicationsReadResult, parseCollectionEnglishPublicationsRetryResult, parseCollectionListResult, parseCollectionPublishResult, parseCollectionRemoveResult, parseCollectionReorderResult, parseCollectionSaveResult,
+  parseCollectionEnglishPublicationsReadResult, parseCollectionEnglishPublicationsRetryResult, parseCollectionListResult, parseCollectionPublicUrls, parseCollectionPublishResult, parseCollectionRemoveResult, parseCollectionReorderResult, parseCollectionSaveResult,
   parseCollectionSchemaResult, parseCollectionUploadResult, parseCollectionValues, sanitizeRichTextHtml, sortCollectionItems, validateCollectionValues,
 } from "./collection-model.js";
 export type * from "./collection-model.js";
@@ -36,7 +36,8 @@ export type CollectionItemLanguages = {
   /** 同じ項目の翻訳画面。"/" から始まる同一サイトの path だけを使う。 */
   readonly targetHref: (input: { readonly collectionId: string; readonly itemId: string }) => string | null;
   /** 訳文を同じ項目画面内で編集するホストの画面。戻る前の保存処理を registerBack に登録する。 */
-  readonly renderTarget?: (input: { readonly collectionId: string; readonly itemId: string; readonly onBack: () => void; readonly registerBack: (back: (() => void) | null) => void }) => ReactNode;
+  readonly renderTarget?: (input: { readonly collectionId: string; readonly itemId: string; readonly onBack: () => void; readonly registerBack: (back: (() => void) | null) => void;
+    /** 訳文の画面から公開したときに呼ぶ。公開中のページの URL を読み直す。 */ readonly onPublished: () => void }) => ReactNode;
 };
 /** 削除の扱い。toTrash = ごみ箱へ移し、あとで戻せる。redirects = 削除のときの転送の選択を扱う（既定は扱う）。 */
 export type CollectionRemoveBehavior = { readonly toTrash: boolean; readonly redirects: boolean };
@@ -71,8 +72,9 @@ const toSummary = (item: CollectionItem): CollectionItemSummary => ({
   updatedAt: item.updatedAt, updatedBy: item.updatedBy, scheduledAt: item.scheduledAt, publishFailed: item.publishFailed, order: item.order,
 });
 const messagesOf = (errors: readonly CollectionFieldError[]) => errors.map((error) => error.message);
+const isPublished = (status: CollectionItemStatus) => status === "published" || status === "changed" || status === "publishing";
 /** サイトに出ている項目（削除の移動先を選べる）。 */
-const isLive = (summary: Pick<CollectionItemSummary, "path" | "status">) => summary.path !== null && (summary.status === "published" || summary.status === "changed" || summary.status === "publishing");
+const isLive = (summary: Pick<CollectionItemSummary, "path" | "status">) => summary.path !== null && isPublished(summary.status);
 
 /* ---------- 削除の移動先（capabilities.redirects） ---------- */
 
@@ -676,6 +678,47 @@ type EnglishState = CollectionEnglishPublication["publication"]["state"];
 /** 複数の英語ページがあるときに印へ出す状態（手当てが要るものを先に）。 */
 const englishStatePriority: readonly EnglishState[] = ["retryable-failure", "review-required", "translating", "queued", "publishing", "initial-release-required", "withdrawn", "published", "superseded"];
 
+/** ほかのタブなどから画面に戻ったときに読み直す。閉じた後の応答は epoch を進めて捨てる。 */
+function useReloadOnReturn(reload: () => Promise<void>, enabled: boolean, epoch: { current: number }) {
+  useEffect(() => {
+    if (!enabled) return;
+    const onReturn = () => { if (document.visibilityState !== "hidden") void reload(); };
+    window.addEventListener("focus", onReturn);
+    document.addEventListener("visibilitychange", onReturn);
+    return () => { epoch.current++; window.removeEventListener("focus", onReturn); document.removeEventListener("visibilitychange", onReturn); };
+  }, [reload, enabled, epoch]);
+}
+
+/**
+ * 公開中のページの URL（原文と訳文）。revision（公開の状態・表示中の言語）が変わったときと、画面に戻ったときに読み直す。
+ * revision が null（原文の画面で、公開していない項目）の間は読まない。英語は公開の後で自動で訳して出ることがあるので、
+ * 項目の応答には入れずに別に読む。読めなかったときは前のまま。
+ */
+function usePublicUrls(adapter: CollectionAdapter, target: CollectionTarget, revision: string | null) {
+  const requests = useRequests();
+  const epoch = useRef(0);
+  const [urls, setUrls] = useState<CollectionPublicUrls | null>(null);
+  const enabled = revision !== null && !!adapter.loadPublicUrls;
+  const reload = useCallback(async () => {
+    if (!enabled) return;
+    const current = ++epoch.current;
+    const outcome = await requests.current.run(async (signal) => parseCollectionPublicUrls(
+      await adapter.loadPublicUrls!({ collectionId: target.collectionId, itemId: target.itemId }, signal)));
+    if (current === epoch.current && outcome.kind === "ok") setUrls(outcome.value);
+  }, [adapter, enabled, target.collectionId, target.itemId]);
+  useEffect(() => { void reload(); }, [reload, revision]);
+  useReloadOnReturn(reload, enabled, epoch);
+  return { urls: enabled ? urls : null, reload };
+}
+
+/** 公開中のページへのリンク。URL をそのまま見せ、新しいタブで開く。 */
+function PublicPageLink({ url }: { readonly url: string | null | undefined }) {
+  if (!url) return null;
+  return <a className="cw-public-link" href={url} title={url} target="_blank" rel="noopener noreferrer">
+    <span className="cw-sr">公開ページ: </span><span className="cw-public-link-text">{url.replace(/^https:\/\//u, "")}</span><Icon name="external" /><span className="cw-sr">（新しいタブで開く）</span>
+  </a>;
+}
+
 /**
  * 英語版の公開状態。本文の state・保存・version とは別の request/epoch で扱う。
  * 「状態を更新」ボタンは置かず、開いたとき・保存や公開で版が変わったとき・画面に戻ったときに読み直す（#678）。
@@ -694,13 +737,7 @@ function useEnglishPublications(adapter: CollectionAdapter, target: CollectionTa
     if (current === epoch.current && outcome.kind === "ok") setPublications(outcome.value.englishPublications);
   }, [adapter, target.collectionId, target.itemId]);
   useEffect(() => { void reload(); }, [reload, revision]);
-  useEffect(() => {
-    if (!adapter.loadEnglishPublications) return;
-    const onReturn = () => { if (document.visibilityState !== "hidden") void reload(); };
-    window.addEventListener("focus", onReturn);
-    document.addEventListener("visibilitychange", onReturn);
-    return () => { epoch.current++; window.removeEventListener("focus", onReturn); document.removeEventListener("visibilitychange", onReturn); };
-  }, [adapter, reload]);
+  useReloadOnReturn(reload, !!adapter.loadEnglishPublications, epoch);
   /** 失敗した英語公開をやり直す。結果の文を返す（画面の知らせに出す）。 */
   const retry = async (): Promise<{ readonly text: string; readonly error: boolean } | null> => {
     if (!adapter.retryEnglishPublications) return null;
@@ -755,6 +792,7 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
   const [busy, setBusy] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ readonly text: string; readonly error: boolean } | null>(null);
   const english = useEnglishPublications(adapter, { collectionId: definition.id, itemId }, item?.version);
+  const publicPage = usePublicUrls(adapter, { collectionId: definition.id, itemId }, item && (language === "target" || isPublished(item.status)) ? `${language}/${item.status}/${item.publishedAt}` : null);
   /** 公開中のアドレスを変えたとき、前のアドレスから移すか（capabilities.redirects のときだけ使う）。 */
   const [redirect, setRedirectState] = useState(true);
   const redirectChoice = useRef(true);
@@ -1126,9 +1164,11 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
     <header className="cw-editor-bar">
       <button type="button" className="cw-back" onClick={() => inTarget ? backFromTarget() : void back()} disabled={busy === "back"}><Icon name="back" /><span className="cw-back-label">一覧へ</span></button>
       {languageSwitch}
+      {inTarget && <PublicPageLink url={publicPage.urls?.target} />}
       {!inTarget && <>
         <div className="cw-editor-status">
           <StatusBadges status={status} scheduledAt={item.scheduledAt} publishFailed={item.publishFailed} timeZone={timeZone} />
+          <PublicPageLink url={publicPage.urls?.source} />
           {!languageSwitch && <EnglishMark publications={english.publications} prefix="英語版" />}
           <span className="cw-save-state" role="status">{saveText}</span>
           {(saveState === "error" || saveState === "invalid") && !conflict && <button type="button" className="cw-link-button" onClick={() => void save()}>再試行</button>}
@@ -1184,7 +1224,7 @@ function ItemEditor({ adapter, definition, itemId, created, timeZone, autosaveDe
         const asked = toListAfterTarget.current;
         toListAfterTarget.current = 0;
         if (asked && Date.now() - asked < 20_000) void back();
-      }, registerBack: registerTargetBack })}
+      }, registerBack: registerTargetBack, onPublished: () => void publicPage.reload() })}
     </div>}
   </div>;
 }

@@ -51,7 +51,7 @@ const adapter: CollectionAdapter = {
 | `initialCollectionId` / `initialItemId` | 最初に開くコレクション・項目。無い・見つからないときは先頭のコレクションの一覧。最初の表示だけに使います（途中で開き直すときは `key` を替えて作り直してください）。 |
 | `onNavigate` | 一覧・項目を移ったときに `{ collectionId, itemId }`（一覧は `itemId: null`）で呼びます。最初の表示では呼びません。URL を合わせるのはホストです。 |
 | `renderRichText` | リッチテキストの編集部品の差し替え。受け取る props は `CollectionRichTextEditorProps`（`id`・`labelId`・`describedBy`・`invalid`・`value`・`onChange`・`sanitize`・`uploadImage`）。`id` を編集する要素に付けると、公開前の確かめで focus できます。無ければ既定の contenteditable（`CollectionRichTextEditor` として export）。 |
-| `itemLanguages` | 任意。`source`・`target` と `targetHref({ collectionId, itemId })` を渡すと、項目の上に言語タブを出します。`renderTarget({ collectionId, itemId, onBack, registerBack })` も渡すと訳文を同じ画面に表示します。`initialLanguage: "target"` で項目の訳文タブを直接開け、`onLanguageChange` で切替後の URL をホストが合わせられます。原文は切替中も保持し、訳文から戻る前の保存処理を `registerBack` へ登録します。訳文は戻った後に開き直すと最新の原文を読みます。`renderTarget` が無い場合は翻訳先を新しいタブで開きます。`targetHref` は同一サイトの `/` から始まる安全な path だけを受けます。 |
+| `itemLanguages` | 任意。`source`・`target` と `targetHref({ collectionId, itemId })` を渡すと、項目の上に言語タブを出します。`renderTarget({ collectionId, itemId, onBack, registerBack, onPublished })` も渡すと訳文を同じ画面に表示します。`initialLanguage: "target"` で項目の訳文タブを直接開け、`onLanguageChange` で切替後の URL をホストが合わせられます。原文は切替中も保持し、訳文から戻る前の保存処理を `registerBack` へ登録します。訳文の画面から公開したら `onPublished` を呼び、公開中の URL を読み直させます。訳文は戻った後に開き直すと最新の原文を読みます。`renderTarget` が無い場合は翻訳先を新しいタブで開きます。`targetHref` は同一サイトの `/` から始まる安全な path だけを受けます。 |
 | `timeZone` | 日時の表示と入力のタイムゾーン。既定は `Asia/Tokyo`（「日本時間」と出します）。 |
 | `autosaveDelay` | 直してから下書きを自動で保存するまでの待ち時間（ms）。既定は 1000。 |
 | `listActions` | 任意。一覧の見出しの右（検索と「＋ 追加」の間）に置くホストの操作（例: Studio 内サイトの「⚙ 設定」）。 |
@@ -82,6 +82,7 @@ const adapter: CollectionAdapter = {
 | `schedule`（任意） | `{ collectionId, itemId, version, at, redirect? }` | saved（`status: "scheduled"`・`scheduledAt`）/ conflict / invalid |
 | `cancelSchedule`（任意） | `{ collectionId, itemId, version }` | saved / conflict |
 | `retrySchedule`（任意） | `{ collectionId, itemId, version }` | saved（失敗した公開予約をやり直した項目）/ conflict / invalid |
+| `loadPublicUrls`（任意） | `{ collectionId, itemId }` | `{ source, target }`（原文と訳文の、いまサイトで開けるページの https の URL。公開していない言語は `null`） |
 | `loadEnglishPublications`（任意） | `{ collectionId, itemId }` | `{ status: "ready", englishPublications: { key, label, publication }[] }`（出す状態が無ければ空） |
 | `retryEnglishPublications`（任意） | `{ collectionId, itemId }` | `{ status: "accepted", englishPublications: { key, label, publication }[] }` / `{ status: "conflict" }` |
 | `reorder`（任意） | `{ collectionId, ids, from, to }` | `{ status: "saved" \| "publishing", items }` / `{ status: "conflict", items }` / invalid |
@@ -95,6 +96,7 @@ Studio-native CMS は、サイトの共有ライブプレビューが有効な�
 
 - 予約公開は owner の決定で無くしました（#678）。`schedule`・`retrySchedule` があっても、画面は予約を作る入口（日時の欄・予約・やり直し）を出しません。ホストが予約中と返した項目は、状態の札（「予約 日時」）と右の「公開予定」で示し、`cancelSchedule` があれば「予約を取り消す」を出します（ホストの予約を外すまでの安全弁）。
 - 任意の操作は、メソッドが無いか、その定義の `capabilities` が `false` のとき出しません（`createItem` は `create`、`duplicate`・`remove`・`unpublish`・`schedule`／`cancelSchedule` は同じ名前、`retrySchedule` は `retrySchedule`、`reorder` は `reorder` と `ordering: "manual"`、`bulk` は `bulk`、`publish`・`schedule` の `redirect` と `remove` の `redirectTo` は `redirects`）。`discardDraft` は状態が「変更あり」のときだけ出します。
+- `loadPublicUrls` があると、項目の画面の上の帯に公開中のページの URL をリンクで出します（新しいタブで開く）。原文の画面は `source`、訳文の画面は `target` で、`null` なら出しません。まだ公開していないアドレスの変更を含めず、いま公開中の URL を返してください。開いたとき・公開の状態や表示する言語が変わったとき・画面に戻ったときに読み直し、原文の画面では公開していない項目を読みません。
 - `loadEnglishPublications` があると、英語版の状態を言語タブの English の横に小さな印で出します（言語タブが無いときは状態の札の横に「英語版」付きで出します）。ページが複数あるときは手当てが要る状態を出し、ページ別の内訳と意味はツールチップに出します。更新のボタンは置かず、開いたとき・保存や公開で版が変わったとき・画面に戻ったときに読み直します。読めなかったときは前の状態のまま何も出しません。日本語の編集と公開は英語版の状態と関係なく続けられます（#678）。`retryEnglishPublications` もあり、どれかの `publication.retryable` が true のときだけ「その他の操作」に「英語公開を再試行」を出します。`key` は画面内だけの安定 key、`label` は「会社ページ」「クリエイターページ」のように人が読める名前、`publication` は `{ state, retryable, updatedAt? }` の完全一致です。raw page ID や内部 error はこの DTO に入れないでください。
 - `redirect`（boolean）は、`capabilities.redirects` で、公開中の項目（`path` と `publishedAt` がある）の slug を公開中のアドレスから変えたときだけ付けます。`true` は前のアドレスを開いた人を新しいアドレスへ移す、`false` は移さない。ほかのときは付けません（ホストの既定に任せます）。
 - `redirectTo` は、`capabilities.redirects` で、サイトに出ている項目（`path` があり `published`・`changed`・`publishing`）を消すときだけ付けます。付けない＝ホストの既定（一覧へ移す）、`null`＝移さない、string＝同じコレクションのほかの公開中の項目（`path` があり `published`・`changed`）の `path`。ホストが受け付けない移動先は `invalid`（`field: ""`）で返します。

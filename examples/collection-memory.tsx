@@ -220,6 +220,11 @@ const adapter: CollectionAdapter = {
     return { status: "uploaded", url: (await response.json() as { url: string }).url };
   },
   imageUrl: (url) => url,
+  loadPublicUrls: async ({ collectionId, itemId }) => {
+    const item = store[collectionId]?.get(itemId);
+    const live = item && item.path !== null && (item.status === "published" || item.status === "changed" || item.status === "publishing");
+    return { source: live ? `https://www.example.test${item.path}` : null, target: live && collectionId === "posts" ? `https://www.example.test/en${item.path}` : null };
+  },
   previewUrl: (collectionId, item) => `/preview/${encodeURIComponent(collectionId)}/${encodeURIComponent(item.id)}`,
   isRichTextImageAllowed: (src) => src.startsWith("/media/"),
 };

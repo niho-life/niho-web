@@ -310,6 +310,8 @@ export function createManagedCmsAdapter(options: ManagedCmsAdapterOptions): Coll
       return englishPublications((await v2<{ job?: { state?: unknown } }>("cms.localization.jobs.read", { jobId }, signal)).job?.state, "ready");
     },
 
+    loadPublicUrls({ collectionId, itemId }, signal) { return v2("cms.items.public-urls", { collectionId, itemId }, signal); },
+
     /** 失敗した公開後の翻訳をやり直す（要求の中で訳して公開する）。 */
     async retryEnglishPublications({ collectionId, itemId }, signal) {
       const itemKey = cmsLocalizationItemKey(collectionId, itemId), key = crypto.randomUUID();

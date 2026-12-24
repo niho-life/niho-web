@@ -93,8 +93,8 @@ export function ManagedCmsWorkspace({ projectId, siteId, origin, route, initialL
       listActions={<button type="button" className="cw-button" aria-haspopup="dialog" onClick={() => setSettingsOpen(true)}><span aria-hidden="true">⚙</span>設定</button>}
       itemLanguages={{ source: "日本語", target: "英語", targetHref: () => cmsPath,
         ...(initialLanguage ? { initialLanguage } : {}),
-        renderTarget: ({ collectionId, itemId, onBack, registerBack }) => <Suspense fallback={<p role="status">英語の訳文を読み込んでいます…</p>}>
-          <ManagedCmsTranslation projectId={projectId} siteId={siteId} itemKey={cmsLocalizationItemKey(collectionId, itemId)} onBack={onBack} registerBack={registerBack} />
+        renderTarget: ({ collectionId, itemId, onBack, registerBack, onPublished }) => <Suspense fallback={<p role="status">英語の訳文を読み込んでいます…</p>}>
+          <ManagedCmsTranslation projectId={projectId} siteId={siteId} itemKey={cmsLocalizationItemKey(collectionId, itemId)} onBack={onBack} registerBack={registerBack} onPublished={onPublished} />
         </Suspense> }} />
     {settingsOpen && <ManagedCmsSettings projectId={projectId} siteId={siteId} collectionId={place?.collectionId ?? null} onClose={() => setSettingsOpen(false)} onChanged={() => setEpoch((value) => value + 1)} />}
     {picker && <ManagedAssetPicker assets={assets} siteId={siteId} onPick={(asset) => picker.resolve(asset)} onClose={() => picker.resolve(null)} />}

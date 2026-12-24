@@ -161,6 +161,9 @@ export type CollectionEnglishPublicationsRetryResult =
   | { readonly status: "accepted"; readonly englishPublications: readonly CollectionEnglishPublication[] }
   | { readonly status: "conflict" };
 
+/** 公開中の項目のページの URL（https）。公開していない言語は null。 */
+export type CollectionPublicUrls = { readonly source: string | null; readonly target: string | null };
+
 export type CollectionTarget = { readonly collectionId: string; readonly itemId: string };
 export type CollectionVersionedTarget = CollectionTarget & { readonly version: string };
 /** 公開・予約の入力。redirect は公開中のアドレスを変えたとき前のアドレスから移すか（capabilities.redirects のときだけ付ける）。 */
@@ -209,6 +212,11 @@ export interface CollectionAdapter {
   cancelSchedule?(input: CollectionVersionedTarget, signal: AbortSignal): Promise<unknown>;
   /** 失敗した公開予約をやり直す（capabilities.retrySchedule）。応答は saveDraft と同じ形。 */
   retrySchedule?(input: CollectionVersionedTarget, signal: AbortSignal): Promise<unknown>;
+  /**
+   * 公開中のページの URL（原文と訳文）。あれば項目の画面の状態の横にリンクを出す。応答は CollectionPublicUrls。
+   * 下書きのアドレスではなく、いまサイトで開ける URL を返す。
+   */
+  loadPublicUrls?(input: CollectionTarget, signal: AbortSignal): Promise<unknown>;
   /** 項目本文・version と独立した、英語ページごとの公開状態。無いホストでは画面に出さない。 */
   loadEnglishPublications?(input: CollectionTarget, signal: AbortSignal): Promise<unknown>;
   /** 保存済みの公開 identity に対する安全な再試行。retryable な状態のときだけ画面から呼ぶ。 */
@@ -740,6 +748,20 @@ function parseCollectionEnglishPublications(input: unknown, expectedStatus: "rea
   });
   // 空は「出す状態が無い」（自動翻訳の予約も失敗も無い項目、#909）。
   return { status: expectedStatus, englishPublications };
+}
+
+function publicPageUrl(value: unknown, path: string): string | null {
+  if (value === null) return null;
+  const text = string(value, path, 2048);
+  let url: URL;
+  try { url = new URL(text); } catch { return fail(path, "expected an https URL"); }
+  if (url.protocol !== "https:" || url.username || url.password || /[\s\u0000-\u001f\u007f]/u.test(text)) fail(path, "expected an https URL");
+  return text;
+}
+/** loadPublicUrls の応答。知らない key は無視する。 */
+export function parseCollectionPublicUrls(input: unknown): CollectionPublicUrls {
+  const value = record(input, "publicUrls");
+  return { source: publicPageUrl(value.source, "publicUrls.source"), target: publicPageUrl(value.target, "publicUrls.target") };
 }
 
 export function parseCollectionEnglishPublicationsReadResult(input: unknown): CollectionEnglishPublicationsReadResult {

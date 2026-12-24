@@ -16,7 +16,7 @@ import { renderPageToHtml } from "../dist/server.js";
 import { readReleaseSettings, registeredManagedSite, registeredManagedSiteQuery, smokeStudio } from "../studio/release.mjs";
 import { createPageEditingApiClient, EditingApiClientError } from "../dist/editing-client.js";
 import { siteImportDigest } from "../dist/managed-site-import.js";
-import { parseCollectionChooseResult, parseCollectionUploadResult, sortCollectionItems } from "../dist/collection-model.js";
+import { parseCollectionChooseResult, parseCollectionPublicUrls, parseCollectionUploadResult, sortCollectionItems } from "../dist/collection-model.js";
 import { runPull, runPush } from "../cli/niho-edit-sync.mjs";
 import { runImportHtml } from "../cli/niho-edit-import-html.mjs";
 import { editDocument } from "../dist/editor-model.js";
@@ -5872,6 +5872,7 @@ testWithD1("Studio-native CMS runs in the shared collection screen: save, publis
   const stale = await adapter.saveDraft({ collectionId: "posts", itemId, version: created.item.version, values: saved.item.values }, signal);
   assert.equal(stale.status, "conflict", "古い版の保存は競合として最新を返す");
   assert.equal(stale.item.version, saved.item.version);
+  assert.deepEqual(parseCollectionPublicUrls(await adapter.loadPublicUrls({ collectionId: "posts", itemId }, signal)), { source: null, target: null }, "公開していない項目に URL は無い");
 
   const readsBefore = requests.filter(({ path }) => path.includes("cms.read/")).length;
   const published = await adapter.publish({ collectionId: "posts", itemId, version: saved.item.version }, signal);
@@ -5883,10 +5884,27 @@ testWithD1("Studio-native CMS runs in the shared collection screen: save, publis
   const listed = await adapter.listItems({ collectionId: "posts" }, signal);
   assert.equal(listed.items.find(({ id }) => id === itemId)?.status, "published");
 
-  const withdrawn = await adapter.unpublish({ collectionId: "posts", itemId, version: published.item.version }, signal);
+  // 公開中の URL は、アドレスの変更を公開するまで、いまサイトで開ける URL のまま。
+  const publicUrl = async () => parseCollectionPublicUrls(await adapter.loadPublicUrls({ collectionId: "posts", itemId }, signal)).source;
+  const publicStatus = async (url) => (await publishedSiteRequest(new Request(url, { headers: { "Cache-Control": "no-cache" } }), h.env)).status;
+  const liveUrl = `${PUBLIC_ORIGIN}/s/shared-screen-cms/cms/posts/shared-screen`;
+  assert.equal(await publicUrl(), liveUrl);
+  assert.equal(await publicStatus(liveUrl), 200);
+  const renamed = await adapter.saveDraft({ collectionId: "posts", itemId, version: published.item.version, values: { ...published.item.values, slug: "renamed" } }, signal);
+  assert.equal(renamed.status, "saved");
+  assert.equal(await publicUrl(), liveUrl, "まだ公開していないアドレスは出さない");
+  const republished = await adapter.publish({ collectionId: "posts", itemId, version: renamed.item.version }, signal);
+  assert.equal(await publicUrl(), `${PUBLIC_ORIGIN}/s/shared-screen-cms/cms/posts/renamed`);
+  assert.equal(await publicStatus(await publicUrl()), 200);
+  const restored = await adapter.saveDraft({ collectionId: "posts", itemId, version: republished.item.version, values: published.item.values }, signal);
+  const live = await adapter.publish({ collectionId: "posts", itemId, version: restored.item.version }, signal);
+  assert.equal(await publicUrl(), liveUrl);
+
+  const withdrawn = await adapter.unpublish({ collectionId: "posts", itemId, version: live.item.version }, signal);
   assert.equal(withdrawn.status, "saved");
   assert.equal(withdrawn.item.status, "draft");
   assert.equal((await site.pub("/posts/shared-screen")).status, 404, "取り下げるとサイトから外れる");
+  assert.equal(await publicUrl(), null, "取り下げた項目に URL は無い");
 
   const again = await adapter.publish({ collectionId: "posts", itemId, version: withdrawn.item.version }, signal);
   assert.equal(again.status, "published");
@@ -5896,6 +5914,7 @@ testWithD1("Studio-native CMS runs in the shared collection screen: save, publis
   const trash = await site.read("cms.items.list", { collectionId: "posts", deleted: true });
   assert.deepEqual(trash.items.map(({ id }) => id), [itemId], "削除した項目はごみ箱から戻せる");
   assert.equal((await adapter.loadItem({ collectionId: "posts", itemId }, signal)).status, "not_found");
+  assert.equal((await site.post("cms.items.public-urls", { collectionId: "posts", itemId })).status, 404, "ごみ箱の項目には答えない");
   assert.ok(requests.filter(({ path }) => path.endsWith("/cms.release.apply")).every(({ key }) => key === null), "公開計画の適用に別の操作キーを送らない");
   assert.deepEqual(await adapter.uploadImage({ collectionId: "posts", file: new Blob(["x"], { type: "image/png" }) }, signal), { status: "rejected", reason: "unsupported" });
 
@@ -5967,6 +5986,9 @@ testWithD1("the English screen's 公開する and cms-publish release Japanese a
   const sitemap = await (await publicPage("/sitemap.xml")).text();
   assert.match(sitemap, /\/cms\/posts\/morning</u);
   assert.match(sitemap, /\/en\/cms\/posts\/morning-en</u);
+  const root = `${PUBLIC_ORIGIN}/s/english-with-japanese`;
+  assert.deepEqual(await site.read("cms.items.public-urls", { collectionId: "posts", itemId: draft.itemId }),
+    { status: "ready", source: `${root}/cms/posts/morning`, target: `${root}/en/cms/posts/morning-en` });
 
   // 英語の無い項目は、日本語だけを公開し、理由を警告で返す（cms-publish）。
   const other = await saveDraft(site, await createDraft(site, schemaRevision), "夕方の港", "evening");
@@ -5974,6 +5996,8 @@ testWithD1("the English screen's 公開する and cms-publish release Japanese a
   assert.deepEqual(japaneseOnly.locales, ["ja"]);
   assert.deepEqual(japaneseOnly.warnings.map(({ code }) => code), ["translation-missing"]);
   assert.equal((await publicPage("/cms/posts/evening")).status, 200);
+  assert.deepEqual(await site.read("cms.items.public-urls", { collectionId: "posts", itemId: other.itemId }),
+    { status: "ready", source: `${root}/cms/posts/evening`, target: null }, "英語を公開していなければ、英語の URL は無い");
   assert.deepEqual((await site.read("cms.localization.release.current")).snapshot.items.map(({ itemId }) => itemId), [draft.itemId]);
   // 英語の画面から押しても、英語が無ければ理由を出す（日本語は公開済みのまま）。
   const refused = await publishFromEnglish({ collectionId: "posts", itemId: other.itemId });
@@ -8444,6 +8468,10 @@ testWithD1("live preview serves items at their detail template URL, including un
   assert.equal(publishedDraft.item.path, "/posts/draft_one");
   const { snapshot } = await site.read("cms.release.current");
   assert.equal(snapshot.items.find(({ itemId }) => itemId === draft.itemId).path, "/cms/posts/draft_one");
+  // 公開中の URL は、汎用の詳細のパスではなく、転送先の詳細テンプレートのページを指す。
+  const { source: publicUrl } = await site.read("cms.items.public-urls", { collectionId: "posts", itemId: draft.itemId });
+  assert.equal(publicUrl, `${PUBLIC_ORIGIN}/s/live-detail/posts/draft_one`);
+  assert.equal((await publishedSiteRequest(new Request(publicUrl), h.env)).status, 200);
 });
 
 testWithD1("Studio detail pages list items that reference the current item and exclude it from a same-collection list", async (t) => {
