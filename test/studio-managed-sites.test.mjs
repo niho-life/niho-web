@@ -4836,6 +4836,45 @@ testWithD1("Studio CMS translates gallery captions onto their own images and sho
   assert.deepEqual(await figures(), ["A walk at dusk", "Morning walk"]);
 });
 
+testWithD1("Studio CMS auto translation names the numbers that did not match, in the reason and in the retry note (#978)", async (t) => {
+  const h = await fixture(t, { cms: true }), site = await cmsSite(h, "cms-translation-numbers");
+  const schema = await site.read("cms.schema.read"), posts = schema.collections[0];
+  const field = (key) => posts.fields.find((entry) => entry.key === key).fieldId;
+  const sent = [], ai = { body: "105th anniversary in their forties, 106, 107, 108.", async run(_model, input) {
+    const { segments } = JSON.parse(input.messages[1].content);
+    sent.push(...segments);
+    return { choices: [{ message: { content: JSON.stringify({ translations: segments.map((segment) =>
+      (typeof segment === "string" ? segment : segment.text).includes("百五十") ? this.body : "Harbor at noon") }) } }] };
+  } };
+  h.env.AI = ai;
+  const draft = await createDraft(site, schema.schemaRevision);
+  const item = (await site.read("cms.items.save", { ...versioned(draft), values: { ...draft.values,
+    [field("title")]: "港の昼", [field("slug")]: "numbers", [field("body")]: "百五十年記念の30代。" } }, { headers: headers() })).item;
+  await body(await site.cli("POST", `cms.publish-now/${item.collectionId}/${item.itemId}`,
+    { expectedVersion: item.revision, operationId: crypto.randomUUID() }), 200);
+  const pending = [];
+  const cron = () => worker.scheduled({ cron: "* * * * *", scheduledTime: Date.now() }, h.env, { waitUntil(promise) { pending.push(promise); } })
+    .then(() => Promise.all(pending.splice(0)));
+  const itemKey = cmsLocalizationItemKey("posts", item.itemId);
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await cron();
+    h.sqlite.prepare("UPDATE managed_cms_translation_jobs SET run_after = 0 WHERE site_id = ?").run(site.siteId);
+  }
+  const { job } = parseLocalizationItemResult(await site.read("cms.localization.items.read", { itemKey }), itemKey).item;
+  assert.equal(job.state, "failed");
+  assert.equal(job.message, "英語に訳せない欄がありました。「本文」: 訳の「105」「106」「107」ほかが原文になく、原文の「30」が訳にありません。");
+  // 訳し直しの区切りには、合わなかった数を指示として足す。
+  const retry = sent.find((segment) => segment.note);
+  assert.equal(retry.text, "百五十年記念の30代。");
+  assert.match(retry.note, /Write every number of the source with digits/u);
+  assert.match(retry.note, /not in the source: 105, 106, 107\./u);
+  assert.match(retry.note, /lost or changed these source numbers: 30\./u);
+  // 漢数字の値と「30代」の thirties は受け付けて、公開する。
+  ai.body = "150th anniversary in their thirties.";
+  assert.equal((await site.read("cms.localization.items.translate", { itemKey, operationId: "retry-numbers" })).job.state, "done");
+  assert.equal((await site.read("cms.localization.release.current")).snapshot.items[0].values[field("body")], ai.body);
+});
+
 testWithD1("Studio CMS localization exposes the shared workspace contract and preserves reviewed manual values after source changes", async (t) => {
   const h = await fixture(t, { cms: true }), site = await cmsSite(h, "cms-localization");
   const original = await site.read("cms.schema.read"), route = await site.read("cms.release.current");
