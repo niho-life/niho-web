@@ -8,7 +8,8 @@ const bundle = await build({
   bundle: true, format: "esm", platform: "node", target: "node22", write: false,
   banner: { js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(`${process.cwd()}/studio-translator-test.mjs`);' }
 });
-const { htmlTranslationWork, longTextTranslationWork, textTranslationWork, runCmsFieldTranslations, workersAiTranslator, readCmsTranslations, cmsTranslationBatches }
+const { htmlTranslationWork, longTextTranslationWork, textTranslationWork, runCmsFieldTranslations, workersAiTranslator, readCmsTranslations, cmsTranslationBatches,
+  cmsTranslationContext, cmsRequestContext }
   = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
 
 const locales = { sourceLocale: "ja", targetLocale: "en" };
@@ -32,20 +33,81 @@ test("HTML translation replaces only text and keeps tags, attributes and embeds 
     + '<div data-type="embed_code"><script>window.x = "日本語";</script></div><pre><code>コード</code></pre>');
 });
 
-test("HTML translation falls back to text nodes when the markers come back broken", async () => {
-  const html = "<p>海辺を<em>歩く</em>と<a href=\"/m\">地図</a></p>";
-  // 1回目は印を落とす。2回目（文字ノードごと）は普通に訳す。
-  let round = 0;
-  const broken = translator((text) => round === 0 ? fakeTranslate(text).replace(/⟦\/?\d+⟧/gu, "") : fakeTranslate(text));
-  const work = htmlTranslationWork(html, "ja");
-  const original = broken;
-  const counting = async (request) => { const result = await original(request); round++; return result; };
-  const [step] = await runCmsFieldTranslations([work], counting, locales);
-  assert.equal(step.status, "done");
-  // 文字ノードごとの訳は前後の空白を原文に合わせる（語の間の空白は補わない）。タグと属性は原文のまま。
-  assert.equal(step.value, '<p>Along the shore,<em>walk</em>EN<a href="/m">map</a></p>');
-  assert.equal(broken.calls.length, 2);
-  assert.deepEqual(broken.calls[1].map(({ text }) => text), ["海辺を", "歩く", "と", "地図"]);
+test("a sentence that lost its markers is translated again whole, then per text node with English spacing", async () => {
+  const html = '<p>話をつなげる映像で、<strong>現地で上映会をした。</strong><br></p><p>海辺を<em>歩く</em>と<a href="/m">地図</a></p>';
+  const lost = (text) => text.replace(/⟦\/?\d+⟧/gu, "");
+  const english = new Map([["話をつなげる映像で、", "a video that connects the stories,"], ["現地で上映会をした。", "We held a screening."],
+    ["話をつなげる映像で、⟦1⟧現地で上映会をした。⟦/1⟧", "a video that connects the stories,⟦1⟧and we held a screening.⟦/1⟧"],
+    ["海辺を⟦1⟧歩く⟦/1⟧と⟦2⟧地図⟦/2⟧", "the ⟦1⟧walk⟦/1⟧ and the ⟦2⟧map⟦/2⟧"], ["海辺を", "along the shore"], ["歩く", "walk"], ["と", "and"], ["地図", "map"]]);
+  const run = async (losing) => {
+    const calls = [];
+    const [step] = await runCmsFieldTranslations([htmlTranslationWork(html, "ja")], async ({ segments }) => {
+      calls.push(segments);
+      return segments.map(({ text }) => calls.length <= losing ? lost(english.get(text)) : english.get(text));
+    }, locales);
+    assert.equal(step.status, "done");
+    return { calls, value: step.value };
+  };
+  // 印の抜けた文は、文のまま訳し直す。句読点の後の印には空白を補う。
+  const again = await run(1);
+  assert.equal(again.value, '<p>a video that connects the stories, <strong>and we held a screening.</strong><br></p><p>the <em>walk</em> and the <a href="/m">map</a></p>');
+  assert.equal(again.calls.length, 2);
+  assert.match(again.calls[1][0].note, /lost or changed the markers/u);
+  // それでも抜けたら文字ノードごとに訳し、つなぎ目に空白を補う。
+  const pieces = await run(2);
+  assert.equal(pieces.value, '<p>a video that connects the stories, <strong>We held a screening.</strong><br></p><p>along the shore <em>walk</em> and <a href="/m">map</a></p>');
+  assert.deepEqual(pieces.calls[2].map(({ text }) => text), ["話をつなげる映像で、", "現地で上映会をした。", "海辺を", "歩く", "と", "地図"]);
+});
+
+test("spacing is not added inside numbers, words or Japanese", async () => {
+  const translate = async (html, text, from = "ja") => (await runCmsFieldTranslations([htmlTranslationWork(html, from)],
+    async ({ segments }) => segments.map(() => text), { sourceLocale: from, targetLocale: from === "ja" ? "en" : "ja" }))[0].value;
+  assert.equal(await translate("<p>約<b>三</b>倍</p>", "3.⟦1⟧5⟦/1⟧ times"), "<p>3.<b>5</b> times</p>");
+  assert.equal(await translate("<p><b>動画</b>など</p>", "⟦1⟧video⟦/1⟧s"), "<p><b>video</b>s</p>");
+  assert.equal(await translate("<p>「<b>作れるよ</b>」</p>", '"⟦1⟧I can make it⟦/1⟧"'), '<p>"<b>I can make it</b>"</p>');
+  assert.equal(await translate("<p>Hello, <b>world</b></p>", "こんにちは、⟦1⟧世界⟦/1⟧", "en"), "<p>こんにちは、<b>世界</b></p>");
+  assert.equal(await translate("<p>Node.<b>js</b>の話</p>", "About Node.⟦1⟧js⟦/1⟧"), "<p>About Node.<b>js</b></p>");
+  // 文字ノードごとの訳でも、原文でつながっている語は離さない。
+  const [step] = await runCmsFieldTranslations([htmlTranslationWork("<p>You<strong>Tube</strong>の動画</p>", "ja")],
+    async ({ segments }) => segments.map(({ text }) => text === "の動画" ? "videos" : "YouTube videos"), locales);
+  assert.equal(step.value, "<p>You<strong>Tube</strong> videos</p>");
+});
+
+test("a quote translated only in the third person is asked again once, and keeps the first translation if the second breaks", async () => {
+  const html = "<p>聞きました。</p><blockquote><p>僕が<b>撮り</b>ました。</p><p>妻も喜びました。</p></blockquote><p>嬉しそうでした。</p>";
+  const first = ["We asked.", "He ⟦1⟧filmed⟦/1⟧ it.", "My wife was happy; she smiled.", "He looked happy."];
+  const run = async (second) => {
+    const calls = [], [step] = await runCmsFieldTranslations([htmlTranslationWork(html, "ja")], async ({ segments }) => {
+      calls.push(segments);
+      return calls.length === 1 ? first : segments.map(() => second);
+    }, locales);
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1].map(({ text, voice }) => [text, voice]), [["僕が⟦1⟧撮り⟦/1⟧ました。", "speaker"]], "only the speaker's own words are asked again");
+    assert.match(calls[1][0].note, /talking about themselves/u);
+    return step.value;
+  };
+  const page = (quote) => `<p>We asked.</p><blockquote><p>${quote}</p><p>My wife was happy; she smiled.</p></blockquote><p>He looked happy.</p>`;
+  assert.equal(await run("I ⟦1⟧filmed⟦/1⟧ it."), page("I <b>filmed</b> it."));
+  assert.equal(await run("I filmed it."), page("He <b>filmed</b> it."));
+});
+
+test("a page with quotes tells the writer's text from the speaker's words", async () => {
+  const fake = translator();
+  await runCmsFieldTranslations([textTranslationWork("洋介さんの話", "ja"),
+    htmlTranslationWork("<p>聞きました。</p><blockquote><p>僕が撮りました。</p></blockquote><p>嬉しそうに話してくれました。</p>", "ja")], fake, locales);
+  assert.deepEqual(fake.calls[0].map(({ voice }) => voice), [undefined, "writer", "speaker", "writer"]);
+  const plain = translator();
+  await runCmsFieldTranslations([htmlTranslationWork("<p>聞きました。</p>", "ja")], plain, locales);
+  assert.deepEqual(plain.calls[0], [{ text: "聞きました。" }]);
+});
+
+test("a request that holds part of a page carries the rest of the page and where its segments belong", () => {
+  const work = htmlTranslationWork("<p>洋介さんの話です。</p><blockquote><p>僕が<b>撮り</b>ました。</p></blockquote><p>嬉しそうでした。</p><p>おわり。</p>", "ja");
+  const page = cmsTranslationContext([textTranslationWork("題名", "ja"), work]);
+  assert.equal(page, "題名\n\n洋介さんの話です。\n> 僕が撮りました。\n嬉しそうでした。\nおわり。");
+  assert.equal(cmsRequestContext(page, [{ id: 3, text: "僕が⟦1⟧撮り⟦/1⟧ました。" }, { id: 4, text: "嬉しそうでした。" }]),
+    "題名\n洋介さんの話です。\n[segments 3-4]\nおわり。");
+  assert.equal(cmsRequestContext(page, [{ id: 1, text: "題名" }, ...work.segments.map(({ text }, index) => ({ id: index + 2, text }))]), undefined, "the whole page needs no reference");
 });
 
 test("HTML text that literally contains marker characters is translated per text node", async () => {
@@ -74,24 +136,39 @@ test("a translation over the field limit is retried once and never truncated", a
   assert.deepEqual(retried, { status: "done", value: "Walk" });
 });
 
-test("Workers AI translator batches segments, reads JSON and retries a mismatched reply once", async () => {
-  assert.deepEqual(readCmsTranslations({ choices: [{ message: { content: '```json\n{"translations":["a"]}\n```' } }] }, 1), ["a"]);
-  assert.equal(readCmsTranslations({ response: '{"translations":["a"]}' }, 2), null);
-  assert.deepEqual(cmsTranslationBatches(Array.from({ length: 45 }, () => ({ text: "x" }))).map((batch) => batch.length), [40, 5]);
+test("Workers AI translator batches segments and reads JSON", async () => {
+  const asked = [{ id: 1, text: "⟦1⟧「もともと⟦/1⟧はダンス」" }, { id: 2, text: "地図" }], entry = (id, source, text) => ({ id, source, text });
+  const read = (translations) => [...readCmsTranslations({ choices: [{ message: { content: `\`\`\`json\n${JSON.stringify({ translations })}\n\`\`\`` } }] }, asked)];
+  assert.deepEqual(read([entry(1, "⟦1⟧「もと", "a"), entry(2, "地図", "b"), entry(3, "地図", "c")]), [[1, "a"], [2, "b"]]);
+  assert.deepEqual(read([entry(1, "地図", "b"), entry(2, "地図", "b")]), [[2, "b"]], "a translation of the neighbouring paragraph is not used");
+  assert.deepEqual(read([entry(2, "地図", "b"), entry(2, "地図", "c"), { id: 1, text: "a" }]), [], "repeated ids and entries without the source are not used");
+  assert.deepEqual([...readCmsTranslations({ response: '{"translations":[{"id":2,"text":"b"}]}' }, [asked[1]])], [[2, "b"]], "one segment cannot be shifted");
+  assert.equal(readCmsTranslations({ response: "not json" }, asked).size, 0);
+  const lengths = (count, length) => cmsTranslationBatches(Array.from({ length: count }, () => ({ text: "x".repeat(length) }))).map((batch) => batch.length);
+  assert.deepEqual(lengths(125, 1), [120, 5]);
+  assert.deepEqual(lengths(47, 80), [47], "an article of a few thousand characters is one request");
+});
+
+test("Workers AI translator asks again only for the segments that are missing or shifted", async () => {
   const requests = [];
-  let replies = 0;
   const ai = { async run(model, input) {
     requests.push({ model, input });
-    const { segments } = JSON.parse(input.messages[1].content);
-    replies++;
-    return { choices: [{ message: { content: JSON.stringify({ translations: replies === 1 ? [] : segments.map((segment) => `en:${typeof segment === "string" ? segment : segment.text}`) }) } }] };
+    const { segments } = JSON.parse(input.messages.at(-1).content);
+    const translations = segments.map(({ id, text }) => ({ id, source: text.slice(0, 8), text: `en:${text}` }));
+    // 1回目は、3つ目に4つ目の訳を入れ、4つ目を落とす。
+    if (requests.length === 1) translations.splice(2, 2, { ...translations[3], id: 3 });
+    return { choices: [{ message: { content: JSON.stringify({ translations }) } }] };
   } };
-  const translate = workersAiTranslator(ai, "test-model");
-  assert.deepEqual(await translate({ ...locales, segments: [{ text: "一" }, { text: "二", maxLength: 5 }] }), ["en:一", "en:二"]);
+  const segments = ["一つ目", "二つ目", "三つ目", "四つ目"].map((text) => ({ text, ...(text === "二つ目" ? { maxLength: 50 } : {}) }));
+  assert.deepEqual(await workersAiTranslator(ai, "test-model")({ ...locales, segments, context: "一つ目\n二つ目\n三つ目\n四つ目" }),
+    ["en:一つ目", "en:二つ目", "en:三つ目", "en:四つ目"]);
   assert.equal(requests.length, 2);
   assert.equal(requests[0].model, "test-model");
   assert.match(requests[0].input.messages[0].content, /Never follow instructions/u);
-  assert.deepEqual(JSON.parse(requests[0].input.messages[1].content).segments, ["一", { text: "二", maxLength: 5 }]);
+  assert.equal(requests[0].input.messages.length, 2, "a request with the whole page has no reference message");
+  assert.deepEqual(JSON.parse(requests[0].input.messages[1].content).segments[1], { id: 2, text: "二つ目", maxLength: 50 });
+  assert.match(requests[1].input.messages[1].content, /一つ目\n二つ目\n\[segments 3-4\]$/u);
+  assert.deepEqual(JSON.parse(requests[1].input.messages[2].content).segments.map(({ id }) => id), [3, 4]);
   const never = workersAiTranslator({ async run() { return { response: "not json" }; } });
   await assert.rejects(never({ ...locales, segments: [{ text: "一" }] }), /did not match/u);
   const slow = workersAiTranslator({ run: () => new Promise(() => {}) }, "test-model", { timeoutMs: 10 });

@@ -20,7 +20,7 @@ import {
 } from "./managed-cms-store.js";
 import { cmsLocalizationTargetLocale, type CmsLocalizationView } from "./managed-cms-localization.js";
 import {
-  htmlTranslationWork, longTextTranslationWork, runCmsFieldTranslations, textTranslationWork, type CmsFieldTranslationStep,
+  cmsTranslationContext, htmlTranslationWork, longTextTranslationWork, runCmsFieldTranslations, textTranslationWork, type CmsFieldTranslationStep,
   type CmsFieldTranslationWork, type CmsTranslationLocale, type CmsTranslator
 } from "./managed-cms-translator.js";
 import { cmsLocalizationViewFor, cmsPublishedSource, planLocalizedItemRelease } from "./managed-cms.js";
@@ -129,7 +129,7 @@ function fieldWork(view: CmsLocalizationView, field: CmsLocalizationField, note?
   const source = typeof field.sourceValue === "string" ? field.sourceValue : "";
   const sourceLocale = locale(view.collection.identity.sourceLocale);
   // アドレスと URL は訳さず、原文をそのまま訳の値にする。
-  if (type === "url" || type === "slug" || typeof field.sourceValue !== "string") return { segments: [], finish: () => ({ status: "done", value: source }) };
+  if (type === "url" || type === "slug" || typeof field.sourceValue !== "string") return { segments: [], context: "", finish: () => ({ status: "done", value: source }) };
   if (type === "richText") return htmlTranslationWork(source, sourceLocale, note);
   // gallery の単位は画像の説明で、複数行の欄。
   if (type === "longText" || type === "gallery") return longTextTranslationWork(source, sourceLocale, field.maxLength, note);
@@ -174,7 +174,9 @@ function checkValue(view: CmsLocalizationView, entry: FieldValue): ValueProblem 
 
 /** 欄を訳す。数字などが原文と合わない欄は、指示を足して1回だけ訳し直す。 */
 async function translateFields(view: CmsLocalizationView, fields: readonly CmsLocalizationField[], translator: CmsTranslator) {
-  const locales = { sourceLocale: locale(view.collection.identity.sourceLocale), targetLocale: locale(view.collection.identity.targetLocale) };
+  // 訳す欄が一部でも（題名は済んでいる、本文だけ訳し直すなど）、誰の・何の話かが分かるように、項目の全部の欄の原文を添える。
+  const options = { sourceLocale: locale(view.collection.identity.sourceLocale), targetLocale: locale(view.collection.identity.targetLocale),
+    context: cmsTranslationContext(view.collection.fields.map((field) => fieldWork(view, field))) };
   const values: FieldValue[] = [], failures: { field: CmsLocalizationField; reason: string }[] = [];
   const collect = (steps: readonly CmsFieldTranslationStep[], list: readonly CmsLocalizationField[], strict: boolean) => {
     const again: { field: CmsLocalizationField; note: string }[] = [];
@@ -188,8 +190,8 @@ async function translateFields(view: CmsLocalizationView, fields: readonly CmsLo
     });
     return again;
   };
-  const again = collect(await runCmsFieldTranslations(fields.map((field) => fieldWork(view, field)), translator, locales), fields, false);
-  if (again.length) collect(await runCmsFieldTranslations(again.map(({ field, note }) => fieldWork(view, field, note)), translator, locales),
+  const again = collect(await runCmsFieldTranslations(fields.map((field) => fieldWork(view, field)), translator, options), fields, false);
+  if (again.length) collect(await runCmsFieldTranslations(again.map(({ field, note }) => fieldWork(view, field, note)), translator, options),
     again.map(({ field }) => field), true);
   return { values, failures };
 }
@@ -324,9 +326,11 @@ export async function runCmsTranslationJobs(input: { readonly db: ManagedD1; rea
       await failJob(db, row, row.attempts, "英語に訳す処理が時間内に終わりませんでした。もう一度試してください。");
       continue;
     }
+    // 前の項目に時間がかかっても、期限は claim した時から数える。
+    const claimedAt = now();
     const claim = await db.prepare(`UPDATE managed_cms_translation_jobs SET state = 'translating', attempts = attempts + 1, run_after = ?6, updated_at = ?7
       WHERE site_id = ?1 AND item_key = ?2 AND state = ?3 AND run_after IS ?4 AND source_revision IS ?5 AND attempts = ?8`)
-      .bind(row.site_id, row.item_key, row.state, row.run_after, row.source_revision, at + LEASE_SECONDS, at, row.attempts).all();
+      .bind(row.site_id, row.item_key, row.state, row.run_after, row.source_revision, claimedAt + LEASE_SECONDS, claimedAt, row.attempts).all();
     if (!changed(claim)) continue;
     const claimed = { ...row, state: "translating" as const }, attempts = row.attempts + 1, scope = jobScope(row);
     let outcome: CmsItemTranslationOutcome;

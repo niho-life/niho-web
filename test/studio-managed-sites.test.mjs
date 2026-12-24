@@ -4646,9 +4646,9 @@ function fakeWorkersAi() {
   const ai = { mode: "ok", calls: 0, async run(_model, input) {
     ai.calls++;
     if (ai.mode === "fail") throw new Error("fixture AI unavailable");
-    const { segments } = JSON.parse(input.messages[1].content);
-    const translations = segments.map((segment) => (typeof segment === "string" ? segment : segment.text)
-      .replace(/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}ー。、]+/gu, (run) => words.get(run) ?? "EN"));
+    const { segments } = JSON.parse(input.messages.at(-1).content);
+    const translations = segments.map(({ id, text }) => ({ id, source: text.slice(0, 8),
+      text: text.replace(/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}ー。、]+/gu, (run) => words.get(run) ?? "EN") }));
     return { choices: [{ message: { content: JSON.stringify({ translations }) } }] };
   } };
   return ai;
@@ -4841,10 +4841,10 @@ testWithD1("Studio CMS auto translation names the numbers that did not match, in
   const schema = await site.read("cms.schema.read"), posts = schema.collections[0];
   const field = (key) => posts.fields.find((entry) => entry.key === key).fieldId;
   const sent = [], ai = { body: "105th anniversary in their forties, 106, 107, 108.", async run(_model, input) {
-    const { segments } = JSON.parse(input.messages[1].content);
+    const { segments } = JSON.parse(input.messages.at(-1).content);
     sent.push(...segments);
-    return { choices: [{ message: { content: JSON.stringify({ translations: segments.map((segment) =>
-      (typeof segment === "string" ? segment : segment.text).includes("百五十") ? this.body : "Harbor at noon") }) } }] };
+    return { choices: [{ message: { content: JSON.stringify({ translations: segments.map(({ id, text }) =>
+      ({ id, source: text.slice(0, 8), text: text.includes("百五十") ? this.body : "Harbor at noon" })) }) } }] };
   } };
   h.env.AI = ai;
   const draft = await createDraft(site, schema.schemaRevision);
