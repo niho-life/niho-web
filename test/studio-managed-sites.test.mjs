@@ -6419,6 +6419,9 @@ testWithD1("Kamakura import publishes English CMS details when only some fields 
   assert.match(englishDetail, /<link rel="alternate" hreflang="ja" href="[^"]*\/stories\/story"/u);
   const after = await body(await h.send(MANAGEMENT_ORIGIN, "GET", operations + "site.publication-changes"), 200);
   assert.deepEqual(after.changes.filter(({ kind, reason }) => kind === "page" && reason === "visibility"), [], "the English template is published");
+  const storyUrls = () => site.read("cms.items.public-urls", { collectionId: collection.id, itemId: english.items[0].itemId });
+  const storyRoot = `${PUBLIC_ORIGIN}/s/migration-partial-translation`;
+  assert.deepEqual(await storyUrls(), { status: "ready", source: `${storyRoot}/stories/story`, target: `${storyRoot}/en/stories/story` });
 
   const englishTemplateId = prepared.mapping.pages.find(({ path }) => path === "/en/stories").pageId;
   const englishTemplate = await body(await h.send(MANAGEMENT_ORIGIN, "GET", `${operations}pages.read/${englishTemplateId}?locale=en`), 200);
@@ -6435,6 +6438,7 @@ testWithD1("Kamakura import publishes English CMS details when only some fields 
     headers: { "Cache-Control": "no-cache" }
   }), h.env);
   assert.equal(excludedDetail.status, 404);
+  assert.deepEqual(await storyUrls(), { status: "ready", source: `${storyRoot}/stories/story`, target: null }, "a released item without a page has no URL");
   assert.match(await publicHtml("/stories/story"), /記事/u);
 
   const jaPage = prepared.mapping.pages.find(({ path, locale }) => path === "/about" && locale === "ja");
@@ -8472,6 +8476,48 @@ testWithD1("live preview serves items at their detail template URL, including un
   const { source: publicUrl } = await site.read("cms.items.public-urls", { collectionId: "posts", itemId: draft.itemId });
   assert.equal(publicUrl, `${PUBLIC_ORIGIN}/s/live-detail/posts/draft_one`);
   assert.equal((await publishedSiteRequest(new Request(publicUrl), h.env)).status, 200);
+});
+
+testWithD1("the public URL of an item without a generic path comes from the detail template that shows it", async (t) => {
+  const h = await fixture(t, { cms: true });
+  const site = await cmsSite(h, "template-urls");
+  const api = "/api/projects/" + site.projectId + "/sites/" + site.siteId + "/editor";
+  const browser = (method, path, input, options) => h.send(MANAGEMENT_ORIGIN, method, api + path, input, options);
+  // 汎用のパスを持たないコレクションを、絞り込みで2つの詳細テンプレートに分ける。
+  const schemaRevision = await applyCmsSchema(site, (definition) => {
+    const members = structuredClone(definition.collections[0]);
+    definition.collections.push({ ...members, id: "members", label: "Members", pathPrefix: null, fields: [...members.fields,
+      { fieldId: "kind", key: "kind", label: "Kind", type: "select", multiple: true, placement: "side", options: [{ id: "creator", label: "Creator" }, { id: "company", label: "Company" }] }] });
+  });
+  const save = async (draft, title, slug, kind) => (await site.read("cms.items.save", { ...versioned(draft), values: { title, slug, kind: [kind] } }, { headers: headers() })).item;
+  const create = async (title, slug, kind) => save((await site.read("cms.items.create", { collectionId: "members", contractVersion: 2, expectedSchemaRevision: schemaRevision },
+    { headers: headers() })).item, title, slug, kind);
+  const company = await create("A company", "company-one", "company"), creator = await create("A creator", "creator-one", "creator");
+  const draft = await create("A draft", "draft-one", "creator");
+  await site.read("cms.release.apply", await releasePlan(site, schemaRevision, null, [company, creator]));
+  const urls = (item) => site.read("cms.items.public-urls", { collectionId: "members", itemId: item.itemId }).then(({ source }) => source);
+  assert.equal(await urls(creator), null, "without a template the released item has no page");
+  for (const [path, filter] of [["/companies", { fieldId: "kind", excludes: "creator" }], ["/creators", { fieldId: "kind", includes: "creator" }]]) {
+    const { page } = await pageChange(browser, { action: "create", siteId: site.siteId, locale: "ja", title: path, path });
+    const current = await body(await browser("GET", "/" + page.pageId), 200);
+    await body(await browser("PUT", "/" + page.pageId + "/draft", { expectedVersion: current.version,
+      document: { ...current.document, body: [{ type: "element", id: "item-title", tag: "h1", children: [{ type: "text", text: "Title" }] }] },
+      cmsBindings: { schemaVersion: 1, siteId: site.siteId, pageId: page.pageId, locale: "ja", lists: [],
+        detail: { collectionId: "members", slugFieldId: "slug", filter, fields: [{ nodeId: "item-title", fieldId: "title", target: "text" }] } } }), 200);
+  }
+  assert.equal(await urls(creator), null, "a template that is not published yet does not count");
+  assert.equal((await publishSite(h.send, site.siteId)).status, "released");
+  const root = `${PUBLIC_ORIGIN}/s/template-urls`;
+  assert.equal(await urls(company), `${root}/companies/company-one`);
+  assert.equal(await urls(creator), `${root}/creators/creator-one`);
+  assert.equal(await urls(draft), null);
+  for (const item of [company, creator]) assert.equal((await publishedSiteRequest(new Request(await urls(item)), h.env)).status, 200);
+  // 絞り込みの欄とアドレスを変えても、公開するまでは今のページ。公開すると、もう一方のテンプレートのページになる。
+  const moved = await save(creator, "A creator", "moved-one", "company");
+  assert.equal(await urls(creator), `${root}/creators/creator-one`);
+  await publishCmsItem(site, moved);
+  assert.equal(await urls(creator), `${root}/companies/moved-one`);
+  assert.equal((await publishedSiteRequest(new Request(await urls(creator)), h.env)).status, 200);
 });
 
 testWithD1("Studio detail pages list items that reference the current item and exclude it from a same-collection list", async (t) => {
