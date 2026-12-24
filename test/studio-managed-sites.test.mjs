@@ -6438,7 +6438,9 @@ testWithD1("Kamakura import publishes English CMS details when only some fields 
     headers: { "Cache-Control": "no-cache" }
   }), h.env);
   assert.equal(excludedDetail.status, 404);
-  assert.deepEqual(await storyUrls(), { status: "ready", source: `${storyRoot}/stories/story`, target: null }, "a released item without a page has no URL");
+  // 絞り込みから外れた項目は、汎用の詳細を持つコレクションでは汎用のページで公開される。
+  assert.deepEqual(await storyUrls(), { status: "ready", source: `${storyRoot}/stories/story`, target: `${storyRoot}/en/cms/posts/story` });
+  assert.match(await publicHtml("/en/cms/posts/story"), /Story in English/u);
   assert.match(await publicHtml("/stories/story"), /記事/u);
 
   const jaPage = prepared.mapping.pages.find(({ path, locale }) => path === "/about" && locale === "ja");
