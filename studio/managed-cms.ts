@@ -27,9 +27,9 @@ import { collectionPath, localizationReleaseContext, planCmsDraftRelease, previe
 import { cmsLocalizedSchema, cmsLocalizationBlockingFieldIds, cmsLocalizationItem, cmsLocalizationOverview, cmsLocalizationReady, cmsLocalizationSummary, cmsLocalizationTargetLocale, type CmsLocalizationView } from "./managed-cms-localization.js";
 import { cmsDraftMatchesPublishedValues, cmsSameValueShape } from "./managed-cms-model.js";
 import { managedCmsPublicationBase, managedRegistration, publishCmsRelease, type CmsReleasePublication } from "./managed-sites.js";
-import { managedPagePublicationFailureReason } from "./managed-page-publication.js";
+import { managedCmsDetailRoutes, managedCmsItemRouteKey, managedPagePublicationFailureReason } from "./managed-page-publication.js";
 import { resolvePublicationBase } from "./managed-publication-commit.js";
-import { readPublishedEdition, type PublishedEdition } from "./managed-edition.js";
+import { editionPageKey, readPublishedEdition, type PublishedEdition } from "./managed-edition.js";
 import {
   CMS_TRANSLATION_QUEUED_MESSAGE, cmsTranslationJobView, endCmsTranslationJob, queueCmsTranslation, readCmsTranslationJob, saveCmsAutoTranslate,
   translateCmsItemNow
@@ -281,24 +281,44 @@ function cmsDisplayPath(collection: CmsCollection, values: CmsItemRevision["valu
 
 /**
  * 公開中の項目の詳細ページの URL（元の言語と訳）。公開していなければ null。
- * 公開 Worker が配信している manifest だけで決める。下書きのアドレスは、公開するまで開けないので使わない。
+ * 公開と同じ決め方（詳細テンプレートのページ、無ければ汎用の詳細）で、公開中の版のページと release から求め、
+ * 公開 Worker が配信している route にあるものだけを返す。下書きのアドレスは、公開するまで開けないので使わない。
  */
-async function publishedItemUrls(store: CmsStore, site: Site, target: { readonly collectionId: string; readonly itemId: string }) {
+async function publishedItemUrls(store: CmsStore, site: Site, item: { readonly collectionId: string; readonly itemId: string }) {
   const edition = await readPublishedEdition(store, site.siteId);
-  const base = await resolvePublicationBase(store.db, site.siteId, { mode: { kind: "live", published: edition }, publicOrigin: store.publicOrigin ?? null });
+  let targetLocale: string | null = null;
+  try { targetLocale = cmsLocalizationTargetLocale(site.state.locale); } catch { targetLocale = null; }
+  const [base, templates] = await Promise.all([
+    resolvePublicationBase(store.db, site.siteId, { mode: { kind: "live", published: edition }, publicOrigin: store.publicOrigin ?? null }),
+    publishedDetailTemplates(store, site.siteId, edition, item.collectionId)
+  ]);
+  const served = new Set(edition.manifest?.routes.map((route) => JSON.stringify([route.locale, route.path])));
   const url = async (locale: string): Promise<string | null> => {
     const releaseId = edition.cmsReleases.get(locale);
     if (!base || !releaseId) return null;
-    const path = (await store.releaseItemPaths(site.siteId, releaseId, locale)).find(({ key }) => key === cmsItemKey(target))?.path;
-    if (!path) return null;
-    // 詳細テンプレートが表す項目は、汎用の詳細のパスからテンプレートの URL への転送が manifest にある。
-    const served = edition.redirects.find((redirect) => redirect.locale === locale && redirect.fromPath === path)?.toPath ?? path;
-    return edition.manifest?.routes.some((route) => route.locale === locale && route.path === served) ? base.url + served : null;
+    const generic = (await store.snapshot(site.siteId, releaseId)).items.find((pin) => cmsItemKey(pin) === cmsItemKey(item))?.path;
+    const path = [templates.items.get(managedCmsItemRouteKey(locale, item.collectionId, item.itemId)), generic]
+      .find((candidate) => candidate && served.has(JSON.stringify([locale, candidate])));
+    return path ? base.url + path : null;
   };
-  let targetLocale: string | null = null;
-  try { targetLocale = cmsLocalizationTargetLocale(site.state.locale); } catch { targetLocale = null; }
-  const [source, translated] = await Promise.all([url(site.state.locale), targetLocale === null ? null : url(targetLocale)]);
-  return { source, target: translated };
+  const [source, target] = await Promise.all([url(site.state.locale), targetLocale === null ? null : url(targetLocale)]);
+  return { source, target };
+}
+
+/** 公開中の版の、この collection の詳細テンプレートが表す項目の URL。公開の処理（`managedCmsDetailRoutes`）と同じ規則で決める。 */
+async function publishedDetailTemplates(store: CmsStore, siteId: string, edition: PublishedEdition, collectionId: string) {
+  const pages = [...edition.pages.values()].filter((page) => page.cmsReleaseId !== undefined);
+  const { results } = await store.db.prepare(`SELECT version.page_id, version.locale, version.bindings_json FROM json_each(?2) AS target
+      CROSS JOIN managed_page_versions AS version
+      WHERE version.site_id = ?1 AND version.page_id = json_extract(target.value, '$.pageId') AND version.locale = json_extract(target.value, '$.locale')
+        AND version.revision = json_extract(target.value, '$.revision') AND json_extract(version.bindings_json, '$.detail.collectionId') = ?3`)
+    .bind(siteId, JSON.stringify(pages.map(({ pageId, locale, revision }) => ({ pageId, locale, revision }))), collectionId)
+    .all<{ page_id: string; locale: string; bindings_json: string }>();
+  return managedCmsDetailRoutes(await Promise.all((results ?? []).map(async (row) => {
+    const page = edition.pages.get(editionPageKey(row.page_id, row.locale))!;
+    const bindings = parseCmsPageBindings(JSON.parse(row.bindings_json), { siteId, pageId: row.page_id, locale: row.locale });
+    return { locale: row.locale, path: page.path, public: true, bindings, cmsSnapshot: await store.snapshot(siteId, page.cmsReleaseId!) };
+  })));
 }
 
 type EditorContext = Awaited<ReturnType<typeof editorContext>>;

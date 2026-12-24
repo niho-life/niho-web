@@ -404,7 +404,10 @@ const CMS_DETAIL_SLUG = /^[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*$/u;
 /** 描いているページの先で、文書を読み始めておくページの数。 */
 const PAGE_READ_AHEAD = 2;
 
-function detailItemPath(target: ManagedPagePublicationTarget, item: CmsReleaseSnapshot["items"][number]): string | null {
+/** 詳細テンプレートの URL を決めるのに要る項目。 */
+type ManagedCmsDetailTarget = Pick<ManagedPagePublicationTarget, "locale" | "path" | "public" | "bindings" | "cmsSnapshot">;
+
+function detailItemPath(target: ManagedCmsDetailTarget, item: CmsReleaseSnapshot["items"][number]): string | null {
   const detail = target.bindings?.detail;
   if (!detail || !matchesCmsPageDetailItem(detail, item)) return null;
   const slug = item.values[detail.slugFieldId];
@@ -436,7 +439,7 @@ export const managedCmsCollectionKey = (locale: string, collectionId: string) =>
  * 公開する詳細テンプレートと、それが表す CMS 項目の URL。CMS の汎用 route（`/cms/...`）はこの URL に譲る。
  * collection の汎用 route を作り直す公開では、その collection を使うページも必ず作り直すため、対象ページだけで判断できる。
  */
-export function managedCmsDetailRoutes(targets: readonly ManagedPagePublicationTarget[]): ManagedCmsDetailRoutes {
+export function managedCmsDetailRoutes(targets: readonly ManagedCmsDetailTarget[]): ManagedCmsDetailRoutes {
   const collections = new Set<string>(), items = new Map<string, string>();
   for (const target of targets) {
     const detail = target.public ? target.bindings?.detail : undefined;

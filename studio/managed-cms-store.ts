@@ -284,12 +284,12 @@ export class CmsStore {
     return loaded;
   }
 
-  /** 公開項目の並びとパスだけを読む。本文や素材の blob は展開しない。 */
-  async releaseItemPaths(siteId: string, releaseId: string, locale: string): Promise<{ readonly key: string; readonly path: string | null }[]> {
+  /** 一覧の順序だけを読むときは、公開項目の本文や素材の blob を展開しない。 */
+  async releaseItemOrder(siteId: string, releaseId: string, locale: string): Promise<string[]> {
     const release = await this.storedRelease(siteId, releaseId) as Pick<CmsReleaseSnapshot, "contractVersion" | "siteId" | "releaseId" | "locale" | "items">;
     if (release?.contractVersion !== 2 || release.siteId !== siteId || release.releaseId !== releaseId || release.locale !== locale || !Array.isArray(release.items))
       throw new Error("CMS release order scope mismatch");
-    return release.items.map((item) => ({ key: cmsItemKey(item), path: item.path }));
+    return release.items.map(cmsItemKey);
   }
 
   private async readSnapshot(siteId: string, releaseId: string): Promise<CmsReleaseSnapshot> {
