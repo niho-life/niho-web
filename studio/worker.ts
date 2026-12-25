@@ -60,7 +60,7 @@ import { rebuildManagedFontSubsets } from "./managed-font-subset-build.js";
 import type { CmsPublicAsset } from "../src/cms-v2.js";
 import { managedCmsApi, managedCmsLegacySpec } from "./managed-cms.js";
 import { runCmsTranslationJobs } from "./managed-cms-auto-translate.js";
-import { DEFAULT_CMS_TRANSLATION_MODEL, workersAiTranslator, type CmsTranslator, type WorkersAiBinding } from "./managed-cms-translator.js";
+import { claudeTranslationModel, cmsTranslator, type CmsTranslator } from "./managed-cms-translator.js";
 import { dashboardAnalyticsSummary, siteAnalyticsApi, siteAnalyticsRoute } from "./site-analytics-host.js";
 
 type D1Meta = { readonly changes?: number };
@@ -111,10 +111,8 @@ export interface Env {
   readonly LIVE_PREVIEW_SECRET?: string;
   /** サイト分析（GA4 / Search Console）を読む Studio 専用サービスアカウントの JSON 鍵。未設定なら分析は未接続のまま。 */
   readonly STUDIO_ANALYTICS_GOOGLE_SA_JSON?: string;
-  /** CMS 項目の英語を自動で訳す Workers AI（#909）。未設定なら自動翻訳は無く、英語は手で入れる。 */
-  readonly AI?: WorkersAiBinding;
-  /** 自動翻訳に使う Workers AI のモデル。未設定なら既定のモデル。 */
-  readonly CMS_TRANSLATION_MODEL?: string;
+  /** CMS 項目の英語を自動で訳す Claude API のキー（#909）。未設定なら自動翻訳は無く、英語は手で入れる。 */
+  readonly ANTHROPIC_API_KEY?: string;
 }
 
 type StudioRequestTiming = { auth: number; d1: number; upstream: number };
@@ -201,13 +199,13 @@ function cmsStore(env: Env, identity: BridgeActor, afterPublish?: AfterPublish):
   if (!env.CMS_OBJECTS) throw new Error("CMS storage unavailable");
   const store = new CmsStore(env.DB, env.CMS_OBJECTS, cmsPublicAssetResolver(env, identity), publicSitesOrigin(env.PUBLIC_SITES_ORIGIN) ?? undefined,
     env.PUBLIC_IMAGE_RESIZING === "cloudflare", afterPublish, env.PUBLIC_SLASHLESS_ROOT_URL);
-  const translator = cmsTranslator(env);
+  const translator = studioCmsTranslator(env);
   if (translator) store.translator = translator;
   return store;
 }
 
-function cmsTranslator(env: Env): CmsTranslator | undefined {
-  return env.AI ? workersAiTranslator(env.AI, env.CMS_TRANSLATION_MODEL || DEFAULT_CMS_TRANSLATION_MODEL) : undefined;
+function studioCmsTranslator(env: Env): CmsTranslator | undefined {
+  return env.ANTHROPIC_API_KEY ? cmsTranslator(claudeTranslationModel(env.ANTHROPIC_API_KEY)) : undefined;
 }
 
 type StudioExecutionContext = { waitUntil(promise: Promise<unknown>): void };
@@ -3567,7 +3565,7 @@ function reportConfiguration(env: Env): void {
 }
 
 // CMS の公開は要求の中で終わる（予約公開は無くした #528）。定期処理（Cron、毎分）は、公開の後に予約した
-// CMS 項目の英語の自動翻訳と自動公開だけ（#909）。Workers AI が無い環境では何もしない。
+// CMS 項目の英語の自動翻訳と自動公開だけ（#909）。Claude API のキーが無い環境では何もしない。
 export default {
   async fetch(request: Request, env: Env, ctx?: StudioExecutionContext): Promise<Response> {
     reportConfiguration(env);
@@ -3583,7 +3581,7 @@ export default {
     }
   },
   async scheduled(_controller: { readonly cron?: string; readonly scheduledTime?: number }, env: Env, ctx?: StudioExecutionContext): Promise<void> {
-    const translator = cmsTranslator(env);
+    const translator = studioCmsTranslator(env);
     if (!translator || !env.CMS_OBJECTS) return;
     try {
       await runCmsTranslationJobs({ db: env.DB, translator, store: () => cmsStore(env, CMS_SCHEDULER_BRIDGE_ACTOR, studioAfterPublish(env, ctx)) });

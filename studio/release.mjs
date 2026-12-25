@@ -22,7 +22,7 @@ const serviceClientId = /^[0-9a-f]{32}\.access$/u;
 const gitSha = /^[0-9a-f]{40}$/u;
 const entryScript = /<script type="module" src="(\/assets\/app-[a-f0-9]{12}\.js)"><\/script>/u;
 const dashboardImport = /import\("\.\/(chunks\/project-dashboard-[A-Za-z0-9_-]{8}\.js)"\)/u;
-const requiredSecrets = ["KAMAKURA_STUDIO_BRIDGE_SECRET", "LIVE_PREVIEW_SECRET"];
+const requiredSecrets = ["ANTHROPIC_API_KEY", "KAMAKURA_STUDIO_BRIDGE_SECRET", "LIVE_PREVIEW_SECRET"];
 export function readReleaseSettings(env) {
   const accountId = requireValue(env, "CLOUDFLARE_ACCOUNT_ID", (value) => /^[a-f0-9]{32}$/iu.test(value));
   const databaseId = requireValue(env, "STUDIO_DATABASE_ID", (value) => uuid.test(value));
