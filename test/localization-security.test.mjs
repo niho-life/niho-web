@@ -147,7 +147,27 @@ test("generated English may write Japanese months, large units, hours and small 
     ["参加費は千円", "The fee is 1,000 yen", "The fee is 100 yen"],
     ["二〇二五年の春", "Spring 2025", "Spring 2024"],
     ["一億五千万円の予算", "A budget of 150 million yen", "A budget of 100 million yen"],
-    ["一万二千人の町", "A town of 12,000 people", "A town of 20,000 people"]
+    ["一万二千人の町", "A town of 12,000 people", "A town of 20,000 people"],
+    ["① 焙煎 ② 1ハゼ ③ 2ハゼ", "① Roasting ② First crack ③ Second crack", "① Roasting ② First crack ④ Second crack"],
+    ["② 100gの豆", "② 100 g of beans", "② 200 g of beans"],
+    ["同じ4拍子の曲", "The same 4/4 time", "The same 3/4 time"],
+    ["4/4拍子の曲", "A tune in 4/4", "A tune in 3/4"],
+    ["予約番号は4/4", "Booking number 4/4", "Booking number 4/8"],
+    ["3分の2以上の賛成", "At least 2/3 of the votes", "At least 1/3 of the votes"],
+    ["3分の2以上の賛成", "At least two-thirds, or a third more than half", "At least three-quarters"],
+    ["500億円の寄付", "50 Billion Yen in Donations", "5 Billion Yen in Donations"],
+    ["4分の1を寄付。1/4寄付です", "He gave 1/4. That is 1/4 of it", "He gave 1/4. That is 1/3 of it"],
+    ["令和7年4月3日", "April 3, 2025", "April 3, 2024"],
+    ["昭和47年に開業", "Opened in Showa 47", "Opened in 1974"],
+    ["令和6年度から3カ年", "3 years from fiscal 2024 (Reiwa 6)", "3 years from fiscal 2024 (Reiwa 7)"],
+    ["次回は5/9(金)", "Next: Friday, May 9", "Next: Friday, May 10"],
+    ["次回は5/9(金)", "Next: Friday, 5/9", "Next: Friday, June 9"],
+    ["朝6時半から", "From 6:30 in the morning", "From 7:30 in the morning"],
+    ["6時半に起き、6時半から歩く", "Up at 6:30, walking from half past 6", "Up at 6:30, walking from 7:30"],
+    ["開場は18時半", "Doors open at 6:30 p.m.", "Doors open at 6:30 a.m."],
+    ["コロナ禍の2年", "2 years of COVID-19", "19 years of COVID-19"],
+    ["参加者の8割", "80% of participants", "90% of participants"],
+    ["単3電池2本", "2 AA (tan-3) batteries", "2 AA (tan-4) batteries"]
   ];
   for (const [japanese, accepted, changed] of cases) {
     const source = page();
@@ -172,6 +192,7 @@ test("kanji numerals are only allowed in the English, never required, and each o
   for (const [japanese, english] of [
     ["一緒に一番の三拍子", "Together, the very best of all"],
     ["三浦半島の加藤千華さん", "Chika Kato of the Miura Peninsula"],
+    ["四拍子の曲", "A tune in 4/4 time"],
     ["百五十年記念の十何年目", "A landmark anniversary, over a decade in"]
   ]) await assert.doesNotReject(translate(japanese, english), japanese);
   for (const [japanese, english] of [

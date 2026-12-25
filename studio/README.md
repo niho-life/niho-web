@@ -116,12 +116,12 @@ Studio 内サイトのフォームを使うには、次をそろえます。値�
 
 ## CMS の自動翻訳の設定（#909）
 
-CMS 項目の公開後の自動翻訳（[CMS 翻訳の契約](../docs/cms-localization-contract.md)）は、Studio Worker の次の 2 つを使います。どちらも `studio/wrangler.json` にあり、release がそのまま引き継ぎます。秘密や別のサービスの契約は要りません。
+CMS 項目の公開後の自動翻訳（[CMS 翻訳の契約](../docs/cms-localization-contract.md)）は、Studio Worker の次の 2 つを使います。
 
-- `AI` binding（Cloudflare Workers AI）。翻訳する本文は、公開する CMS 項目の文章です。モデルは変数 `CMS_TRANSLATION_MODEL` で差し替えられます（既定 `@cf/openai/gpt-oss-120b`）。利用量は Cloudflare の Workers AI の料金に含まれ、無料の枠を超えた分が課金されます。
-- 1 分ごとの Cron Trigger。公開の応答は翻訳を待たず、予約した翻訳をこの定期実行が処理します。
+- Worker secret `ANTHROPIC_API_KEY`（Claude API のキー）。[Claude Console](https://platform.claude.com/) で Studio 専用のキーを作り、[Worker secret](#worker-secret-と設定診断)の手順で入れます。release は、この secret が無い Worker への配備を止めます。モデルは `claude-opus-5-6` で、送るのは公開する CMS 項目の文章です。利用量はキーの組織のクレジットから引かれ、4,000 字の記事 1 本で約 0.15 ドルです。クレジットが切れると翻訳だけが失敗し、理由が英語の画面に出ます。日本語の公開は通ります。
+- `studio/wrangler.json` の 1 分ごとの Cron Trigger。公開の応答は翻訳を待たず、予約した翻訳をこの定期実行が処理します。
 
-binding が無い Worker は自動翻訳を予約せず、画面にも出しません。切り戻した版に定期実行の処理が無い場合、Cron の呼び出しが失敗の記録になるだけで、公開と配信は変わりません。`wrangler dev --local` では Workers AI を呼べないため、翻訳は失敗として扱われ、日本語の公開は通ります。
+キーが無い Worker は自動翻訳を予約せず、画面にも出しません。切り戻した版に定期実行の処理が無い場合、Cron の呼び出しが失敗の記録になるだけで、公開と配信は変わりません。手元の `wrangler dev` にはキーを入れないので、自動翻訳は動きません。
 
 ## 配備と smoke
 

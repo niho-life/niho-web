@@ -20,6 +20,7 @@ import { parseCollectionChooseResult, parseCollectionPublicUrls, parseCollection
 import { runPull, runPush } from "../cli/niho-edit-sync.mjs";
 import { runImportHtml } from "../cli/niho-edit-import-html.mjs";
 import { editDocument } from "../dist/editor-model.js";
+import { claudeFailure, claudeTranslations, mockClaude } from "./claude-fixtures.mjs";
 
 const { DatabaseSync } = await import("node:sqlite").catch(() => ({}));
 const testWithD1 = DatabaseSync ? test : test.skip;
@@ -4640,21 +4641,19 @@ testWithD1("CMS localization uses the schema pinned to the published source whil
   assert.equal(item.item.sourceDraftPending, true, "the newer schema's migrated draft is not the published source");
 });
 
-/** 試験用の Workers AI。日本語の字の並びを辞書の英語（無ければ "EN"）に置き換える。fail のときは投げる。 */
-function fakeWorkersAi() {
+/** 試験用の Claude API。日本語の字の並びを辞書の英語（無ければ "EN"）に置き換える。mode が fail なら、クレジット切れの失敗を返す。 */
+function fakeClaude(t) {
   const words = new Map([["朝の散歩", "Morning walk"], ["夕方の散歩", "Evening walk"], ["海辺を歩く。", "Walk along the shore."], ["港の昼", "Harbor at noon"]]);
-  const ai = { mode: "ok", calls: 0, async run(_model, input) {
-    ai.calls++;
-    if (ai.mode === "fail") throw new Error("fixture AI unavailable");
-    const { segments } = JSON.parse(input.messages.at(-1).content);
-    const translations = segments.map(({ id, text }) => ({ id, source: text.slice(0, 8),
-      text: text.replace(/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}ー。、]+/gu, (run) => words.get(run) ?? "EN") }));
-    return { choices: [{ message: { content: JSON.stringify({ translations }) } }] };
-  } };
-  return ai;
+  const claude = { mode: "ok", calls: 0 };
+  mockClaude(t, (request) => {
+    claude.calls++;
+    if (claude.mode === "fail") return claudeFailure(400, "invalid_request_error", "Your credit balance is too low to access the Anthropic API.");
+    return claudeTranslations(request, (text) => text.replace(/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}ー。、]+/gu, (run) => words.get(run) ?? "EN"));
+  });
+  return claude;
 }
 
-testWithD1("Studio CMS translates English after publication with Workers AI and publishes it from the cron (#909)", async (t) => {
+testWithD1("Studio CMS translates English after publication with Claude and publishes it from the cron (#909)", async (t) => {
   const h = await fixture(t, { cms: true }), site = await cmsSite(h, "cms-auto-translate");
   const schema = await site.read("cms.schema.read"), posts = schema.collections[0];
   const field = (key) => posts.fields.find((entry) => entry.key === key).fieldId;
@@ -4681,11 +4680,11 @@ testWithD1("Studio CMS translates English after publication with Workers AI and 
   assert.equal((await site.read("cms.localization.items.translate", { itemKey: cmsLocalizationItemKey("posts", plain.itemId), operationId: "op-1" })).status, "invalid");
   await cron();
 
-  const ai = fakeWorkersAi();
-  h.env.AI = ai;
+  const claude = fakeClaude(t);
+  h.env.ANTHROPIC_API_KEY = "test-key";
   assert.ok(parseLocalizationOverviewResult(await site.read("cms.localization.overview")).overview.permissions.includes("translate"));
   // 翻訳器が落ちていても日本語は公開し、予約だけを残す。
-  ai.mode = "fail";
+  claude.mode = "fail";
   const draft = await write(await createDraft(site, schema.schemaRevision), "朝の散歩", "morning-walk", "海辺を歩く。");
   assert.equal((await legacyItem(draft.itemId)).autoTranslate, true, "the item carries the default auto-translate setting");
   const first = await publish(draft);
@@ -4704,13 +4703,13 @@ testWithD1("Studio CMS translates English after publication with Workers AI and 
     assert.equal(row.state, attempt < 3 ? "queued" : "failed");
     due();
   }
-  assert.match(job(draft.itemId).failure_reason, /翻訳サービス/u);
+  assert.match(job(draft.itemId).failure_reason, /クレジットが足りません/u);
   assert.equal(await englishOf(draft.itemId), undefined);
   const failedRead = (await site.read("cms.localization.items.read", { itemKey })).item;
   assert.equal(failedRead.job.state, "failed");
-  assert.match(failedRead.job.message, /翻訳サービス/u);
+  assert.match(failedRead.job.message, /クレジットが足りません/u);
   // 「今すぐ自動で訳す」は、失敗した公開後の翻訳のやり直しとして、訳して公開する。
-  ai.mode = "ok";
+  claude.mode = "ok";
   const retried = await site.read("cms.localization.items.translate", { itemKey, operationId: "retry-1" });
   assert.equal(retried.status, "queued");
   assert.equal(retried.job.state, "done");
@@ -4779,9 +4778,9 @@ testWithD1("Studio CMS translates English after publication with Workers AI and 
   assert.equal(job(off.itemId).auto_publish, 0);
   assert.equal(job(off.itemId).state, "idle");
   assert.equal((await legacyItem(off.itemId)).autoTranslate, false);
-  const calls = ai.calls;
+  const calls = claude.calls;
   await cron();
-  assert.equal(ai.calls, calls);
+  assert.equal(claude.calls, calls);
   assert.equal(await englishOf(off.itemId), undefined);
 });
 
@@ -4811,7 +4810,8 @@ testWithD1("Studio CMS translates gallery captions onto their own images and sho
     assert.equal(page.status, 200);
     return [...new JSDOM(await page.text()).window.document.querySelectorAll("figure figcaption")].map((caption) => caption.textContent);
   };
-  h.env.AI = fakeWorkersAi();
+  fakeClaude(t);
+  h.env.ANTHROPIC_API_KEY = "test-key";
 
   const draft = await write(await createDraft(site, schema.schemaRevision), [row(morning, "朝の散歩"), row(evening, "夕方の散歩")]);
   assert.deepEqual((await publish(draft)).warnings.map(({ code }) => code), ["translation-queued"]);
@@ -4840,13 +4840,13 @@ testWithD1("Studio CMS auto translation names the numbers that did not match, in
   const h = await fixture(t, { cms: true }), site = await cmsSite(h, "cms-translation-numbers");
   const schema = await site.read("cms.schema.read"), posts = schema.collections[0];
   const field = (key) => posts.fields.find((entry) => entry.key === key).fieldId;
-  const sent = [], ai = { body: "105th anniversary in their forties, 106, 107, 108.", async run(_model, input) {
-    const { segments } = JSON.parse(input.messages.at(-1).content);
-    sent.push(...segments);
-    return { choices: [{ message: { content: JSON.stringify({ translations: segments.map(({ id, text }) =>
-      ({ id, source: text.slice(0, 8), text: text.includes("百五十") ? this.body : "Harbor at noon" })) }) } }] };
-  } };
-  h.env.AI = ai;
+  const sent = [];
+  let english = "105th anniversary in their forties, 106, 107, 108.";
+  mockClaude(t, (request) => {
+    sent.push(...JSON.parse(request.messages.at(-1).content).segments);
+    return claudeTranslations(request, (text) => text.includes("百五十") ? english : "Harbor at noon");
+  });
+  h.env.ANTHROPIC_API_KEY = "test-key";
   const draft = await createDraft(site, schema.schemaRevision);
   const item = (await site.read("cms.items.save", { ...versioned(draft), values: { ...draft.values,
     [field("title")]: "港の昼", [field("slug")]: "numbers", [field("body")]: "百五十年記念の30代。" } }, { headers: headers() })).item;
@@ -4870,9 +4870,9 @@ testWithD1("Studio CMS auto translation names the numbers that did not match, in
   assert.match(retry.note, /not in the source: 105, 106, 107\./u);
   assert.match(retry.note, /lost or changed these source numbers: 30\./u);
   // 漢数字の値と「30代」の thirties は受け付けて、公開する。
-  ai.body = "150th anniversary in their thirties.";
+  english = "150th anniversary in their thirties.";
   assert.equal((await site.read("cms.localization.items.translate", { itemKey, operationId: "retry-numbers" })).job.state, "done");
-  assert.equal((await site.read("cms.localization.release.current")).snapshot.items[0].values[field("body")], ai.body);
+  assert.equal((await site.read("cms.localization.release.current")).snapshot.items[0].values[field("body")], english);
 });
 
 testWithD1("Studio CMS localization exposes the shared workspace contract and preserves reviewed manual values after source changes", async (t) => {

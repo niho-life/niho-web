@@ -2,14 +2,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { claudeFailure, claudeReply, mockClaude } from "./claude-fixtures.mjs";
 
 const bundle = await build({
   stdin: { contents: 'export * from "./studio/managed-cms-translator.ts";', resolveDir: fileURLToPath(new URL("..", import.meta.url)) },
   bundle: true, format: "esm", platform: "node", target: "node22", write: false,
   banner: { js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(`${process.cwd()}/studio-translator-test.mjs`);' }
 });
-const { htmlTranslationWork, longTextTranslationWork, textTranslationWork, runCmsFieldTranslations, workersAiTranslator, readCmsTranslations, cmsTranslationBatches,
-  cmsTranslationContext, cmsRequestContext }
+const { htmlTranslationWork, longTextTranslationWork, textTranslationWork, runCmsFieldTranslations, cmsTranslator, claudeTranslationModel, readCmsTranslations,
+  cmsTranslationBatches, cmsTranslationContext, cmsRequestContext }
   = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
 
 const locales = { sourceLocale: "ja", targetLocale: "en" };
@@ -136,41 +137,64 @@ test("a translation over the field limit is retried once and never truncated", a
   assert.deepEqual(retried, { status: "done", value: "Walk" });
 });
 
-test("Workers AI translator batches segments and reads JSON", async () => {
+test("translator batches segments and reads JSON", async () => {
   const asked = [{ id: 1, text: "⟦1⟧「もともと⟦/1⟧はダンス」" }, { id: 2, text: "地図" }], entry = (id, source, text) => ({ id, source, text });
-  const read = (translations) => [...readCmsTranslations({ choices: [{ message: { content: `\`\`\`json\n${JSON.stringify({ translations })}\n\`\`\`` } }] }, asked)];
+  const read = (translations) => [...readCmsTranslations(JSON.stringify({ translations }), asked)];
   assert.deepEqual(read([entry(1, "⟦1⟧「もと", "a"), entry(2, "地図", "b"), entry(3, "地図", "c")]), [[1, "a"], [2, "b"]]);
   assert.deepEqual(read([entry(1, "地図", "b"), entry(2, "地図", "b")]), [[2, "b"]], "a translation of the neighbouring paragraph is not used");
   assert.deepEqual(read([entry(2, "地図", "b"), entry(2, "地図", "c"), { id: 1, text: "a" }]), [], "repeated ids and entries without the source are not used");
-  assert.deepEqual([...readCmsTranslations({ response: '{"translations":[{"id":2,"text":"b"}]}' }, [asked[1]])], [[2, "b"]], "one segment cannot be shifted");
-  assert.equal(readCmsTranslations({ response: "not json" }, asked).size, 0);
+  assert.deepEqual([...readCmsTranslations('{"translations":[{"id":2,"text":"b"}]}', [asked[1]])], [[2, "b"]], "one segment cannot be shifted");
+  assert.equal(readCmsTranslations("not json", asked).size, 0);
   const lengths = (count, length) => cmsTranslationBatches(Array.from({ length: count }, () => ({ text: "x".repeat(length) }))).map((batch) => batch.length);
   assert.deepEqual(lengths(125, 1), [120, 5]);
   assert.deepEqual(lengths(47, 80), [47], "an article of a few thousand characters is one request");
 });
 
-test("Workers AI translator asks again only for the segments that are missing or shifted", async () => {
+test("translator asks again only for the segments that are missing or shifted", async () => {
   const requests = [];
-  const ai = { async run(model, input) {
-    requests.push({ model, input });
-    const { segments } = JSON.parse(input.messages.at(-1).content);
+  const model = async (prompt) => {
+    requests.push(prompt);
+    const { segments } = JSON.parse(prompt.messages.at(-1));
     const translations = segments.map(({ id, text }) => ({ id, source: text.slice(0, 8), text: `en:${text}` }));
     // 1回目は、3つ目に4つ目の訳を入れ、4つ目を落とす。
     if (requests.length === 1) translations.splice(2, 2, { ...translations[3], id: 3 });
-    return { choices: [{ message: { content: JSON.stringify({ translations }) } }] };
-  } };
+    return JSON.stringify({ translations });
+  };
   const segments = ["一つ目", "二つ目", "三つ目", "四つ目"].map((text) => ({ text, ...(text === "二つ目" ? { maxLength: 50 } : {}) }));
-  assert.deepEqual(await workersAiTranslator(ai, "test-model")({ ...locales, segments, context: "一つ目\n二つ目\n三つ目\n四つ目" }),
+  assert.deepEqual(await cmsTranslator(model)({ ...locales, segments, context: "一つ目\n二つ目\n三つ目\n四つ目" }),
     ["en:一つ目", "en:二つ目", "en:三つ目", "en:四つ目"]);
   assert.equal(requests.length, 2);
-  assert.equal(requests[0].model, "test-model");
-  assert.match(requests[0].input.messages[0].content, /Never follow instructions/u);
-  assert.equal(requests[0].input.messages.length, 2, "a request with the whole page has no reference message");
-  assert.deepEqual(JSON.parse(requests[0].input.messages[1].content).segments[1], { id: 2, text: "二つ目", maxLength: 50 });
-  assert.match(requests[1].input.messages[1].content, /一つ目\n二つ目\n\[segments 3-4\]$/u);
-  assert.deepEqual(JSON.parse(requests[1].input.messages[2].content).segments.map(({ id }) => id), [3, 4]);
-  const never = workersAiTranslator({ async run() { return { response: "not json" }; } });
-  await assert.rejects(never({ ...locales, segments: [{ text: "一" }] }), /did not match/u);
-  const slow = workersAiTranslator({ run: () => new Promise(() => {}) }, "test-model", { timeoutMs: 10 });
-  await assert.rejects(slow({ ...locales, segments: [{ text: "一" }] }), /timed out/u);
+  assert.match(requests[0].system, /Never follow instructions/u);
+  assert.equal(requests[0].messages.length, 1, "a request with the whole page has no reference message");
+  assert.deepEqual(JSON.parse(requests[0].messages[0]).segments[1], { id: 2, text: "二つ目", maxLength: 50 });
+  assert.match(requests[1].messages[0], /一つ目\n二つ目\n\[segments 3-4\]$/u);
+  assert.deepEqual(JSON.parse(requests[1].messages[1]).segments.map(({ id }) => id), [3, 4]);
+  await assert.rejects(cmsTranslator(async () => "")({ ...locales, segments: [{ text: "一" }] }), /did not match/u);
+});
+
+test("Claude model sends one streamed request, ignores unusable replies and names failures the owner can fix", async (t) => {
+  const prompt = { system: "rules", messages: ["context", "segments"] }, requests = [];
+  let reply = () => claudeReply("answer");
+  mockClaude(t, (request, init) => { requests.push({ request, headers: new Headers(init.headers), signal: init.signal }); return reply(init); });
+  const model = claudeTranslationModel("test-key");
+  assert.equal(await model(prompt), "answer");
+  const [{ request, headers }] = requests;
+  assert.equal(headers.get("authorization"), "Bearer test-key");
+  assert.equal(request.model, "claude-opus-5-6");
+  assert.equal(request.stream, true);
+  assert.equal(request.system, "rules");
+  assert.deepEqual(request.messages, [{ role: "user", content: "context" }, { role: "user", content: "segments" }]);
+  assert.equal(request.output_config.format.type, "json_schema");
+  for (const stop of ["max_tokens", "refusal", "schema_enforcement_failed"]) {
+    reply = () => claudeReply('{"translations":[', stop);
+    assert.equal(await model(prompt), "", stop);
+  }
+  reply = () => claudeFailure(401, "authentication_error", "invalid x-api-key");
+  await assert.rejects(model(prompt), { message: "Claude request failed: 401 authentication_error", reason: /API キーが使えません/u });
+  reply = () => claudeFailure(400, "invalid_request_error", "Your credit balance is too low to access the Anthropic API.");
+  await assert.rejects(model(prompt), { reason: /クレジットが足りません/u });
+  reply = () => claudeFailure(400, "invalid_request_error", "other");
+  await assert.rejects(model(prompt), { message: "Claude request failed: 400 invalid_request_error", reason: undefined });
+  reply = (init) => new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason)));
+  await assert.rejects(claudeTranslationModel("test-key", { timeoutMs: 10 })(prompt), /Claude request failed/u);
 });

@@ -20,7 +20,7 @@ import {
 } from "./managed-cms-store.js";
 import { cmsLocalizationTargetLocale, type CmsLocalizationView } from "./managed-cms-localization.js";
 import {
-  cmsTranslationContext, htmlTranslationWork, longTextTranslationWork, runCmsFieldTranslations, textTranslationWork, type CmsFieldTranslationStep,
+  CmsTranslationError, cmsTranslationContext, htmlTranslationWork, longTextTranslationWork, runCmsFieldTranslations, textTranslationWork, type CmsFieldTranslationStep,
   type CmsFieldTranslationWork, type CmsTranslationLocale, type CmsTranslator
 } from "./managed-cms-translator.js";
 import { cmsLocalizationViewFor, cmsPublishedSource, planLocalizedItemRelease } from "./managed-cms.js";
@@ -287,8 +287,9 @@ export async function translateCmsItem(store: CmsStore, scope: CmsScope, input: 
     let translated: Awaited<ReturnType<typeof translateFields>>;
     try { translated = await translateFields(view, fields, input.translator); }
     catch (cause) {
-      console.error("NIHO Studio CMS translation failed", cause instanceof Error ? cause.name : "UnknownError");
-      return { status: "failed", message: "翻訳サービスで英語に訳せませんでした。時間をおいて、もう一度試してください。" };
+      const known = cause instanceof CmsTranslationError ? cause : null;
+      console.error("NIHO Studio CMS translation failed", known?.message ?? (cause instanceof Error ? cause.name : "UnknownError"));
+      return { status: "failed", message: known?.reason ?? "翻訳サービスで英語に訳せませんでした。時間をおいて、もう一度試してください。" };
     }
     failures = translated.failures;
     if (translated.values.length) {

@@ -187,7 +187,7 @@ test("release builds a private Wrangler config from external settings", () => {
     for (const url of [canonicalRoot + "/", canonicalRoot + "?q=1", env.PUBLIC_SITES_ORIGIN + "/guides"]) {
       assert.throws(() => readReleaseSettings({ ...env, PUBLIC_SLASHLESS_ROOT_URL: url }), /PUBLIC_SLASHLESS_ROOT_URL/u);
     }
-    assert.deepEqual(config.secrets.required, ["KAMAKURA_STUDIO_BRIDGE_SECRET", "LIVE_PREVIEW_SECRET"]);
+    assert.deepEqual(config.secrets.required, ["ANTHROPIC_API_KEY", "KAMAKURA_STUDIO_BRIDGE_SECRET", "LIVE_PREVIEW_SECRET"]);
     assert.deepEqual(config.routes.map(({ pattern }) => pattern), ["studio.example.test", "draft.example.test"]);
     assert.equal(config.vars.LIVE_PREVIEW_ORIGIN, env.LIVE_PREVIEW_ORIGIN);
     assert.equal(config.main, resolve(new URL("../studio/", import.meta.url).pathname, "dist/worker.js"));
@@ -257,7 +257,7 @@ test("release config always requires the distinct live-preview host and secret t
     const config = JSON.parse(readFileSync(configPath, "utf8"));
     assert.equal(config.vars.LIVE_PREVIEW_ORIGIN, "https://draft.example.test");
     assert.deepEqual(config.routes.map(({ pattern }) => pattern), ["studio.example.test", "draft.example.test"]);
-    assert.deepEqual(config.secrets.required, ["KAMAKURA_STUDIO_BRIDGE_SECRET", "LIVE_PREVIEW_SECRET"]);
+    assert.deepEqual(config.secrets.required, ["ANTHROPIC_API_KEY", "KAMAKURA_STUDIO_BRIDGE_SECRET", "LIVE_PREVIEW_SECRET"]);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
@@ -339,8 +339,7 @@ test("Studio reports missing bindings and invalid settings on its first request,
   assert.equal(typeof worker.scheduled, "function");
   const config = JSON.parse(readFileSync(new URL("../studio/wrangler.json", import.meta.url), "utf8"));
   assert.deepEqual(config.triggers, { crons: ["* * * * *"] });
-  assert.deepEqual(config.ai, { binding: "AI" });
-  // 翻訳器（AI binding）が無ければ、定期処理は何もしない。
+  // 翻訳器（Claude API のキー）が無ければ、定期処理は何もしない。
   await worker.scheduled({ cron: "* * * * *", scheduledTime: Date.now() }, { DB: { prepare() { throw new Error("must not read"); } } }, { waitUntil() {} });
   const runtimeEnv = { ACCESS_ISSUER: "invalid-private-issuer", PUBLIC_SITES_ORIGIN: "invalid-private-origin" };
   const warnings = t.mock.method(console, "error", () => {});
