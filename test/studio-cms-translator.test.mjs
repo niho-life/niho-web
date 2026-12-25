@@ -172,6 +172,61 @@ test("translator asks again only for the segments that are missing or shifted", 
   await assert.rejects(cmsTranslator(async () => "")({ ...locales, segments: [{ text: "一" }] }), /did not match/u);
 });
 
+test("only the segments whose numbers do not match are asked again, and a worse second answer is not used", async () => {
+  const html = '<p>百人が歩く。</p><p>定員は<strong>5人</strong>。</p><img src="/x.webp" alt="3人の写真">';
+  const run = async (second) => {
+    const calls = [];
+    const [step] = await runCmsFieldTranslations([htmlTranslationWork(html, "ja")], async ({ segments }) => {
+      calls.push(segments);
+      return segments.map(({ text, note }) => text.includes("百人") ? "100 people walk." : text.includes("写真") ? (note ? "Photo of 3 people" : "Photo of 4 people")
+        : note ? second : "Up to ⟦1⟧6 people⟦/1⟧.");
+    }, locales);
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1].map(({ text }) => text), ["定員は⟦1⟧5人⟦/1⟧。", "3人の写真"]);
+    assert.match(calls[1][0].note, /not in the source: 6\. These were lost or changed: 5\./u);
+    return step.value;
+  };
+  const page = (text) => `<p>100 people walk.</p><p>${text}</p><img src="/x.webp" alt="Photo of 3 people">`;
+  assert.equal(await run("Up to ⟦1⟧5 people⟦/1⟧."), page("Up to <strong>5 people</strong>."));
+  assert.equal(await run("Up to ⟦1⟧7 people⟦/1⟧."), page("Up to <strong>6 people</strong>."), "the caller rejects the first answer");
+  const [text, long] = await runCmsFieldTranslations([textTranslationWork("5人", "ja"), longTextTranslationWork("海辺\n\n5人", "ja")],
+    async ({ segments }) => segments.map(({ text, note }) => text === "海辺" ? "Shore" : note ? "5\npeople" : "6 people"), locales);
+  assert.equal(text.value, "5 people", "a one-line field stays one line");
+  assert.equal(long.value, "Shore\n\n5\npeople");
+});
+
+test("a page translated in parts settles its names once, and every request carries them", async () => {
+  const requests = [], long = (text) => text.padEnd(4_000, "あ");
+  const model = async ({ system, messages }) => {
+    const request = JSON.parse(messages.at(-1));
+    requests.push({ system, ...request });
+    if (request.page) return JSON.stringify({ translations: [{ id: 1, source: "山田花", text: "Hana Yamada" }, { id: 2, source: "木村窯", text: "Another Kiln" }, { id: 3, source: "無い名前", text: "Nobody" }] });
+    return JSON.stringify({ translations: request.segments.map(({ id, text }) => ({ id, source: text.slice(0, 8), text: "EN" })) });
+  };
+  const segments = [{ text: long("山田花の話") }, { text: long("木村窯の話") }], context = segments.map(({ text }) => text).join("\n");
+  const known = [{ source: "木村窯", target: "Kimura Kiln" }], names = [...known, { source: "山田花", target: "Hana Yamada" }];
+  const translate = cmsTranslator(model);
+  await translate({ ...locales, segments, context, names: known });
+  assert.deepEqual(requests.map(({ page, segments }) => page ? "names" : segments.length), ["names", 1, 1]);
+  assert.equal(requests[0].page, context);
+  assert.deepEqual(requests[0].names, known);
+  assert.deepEqual(requests.slice(1).map((request) => request.names), [names, names], "the names of the site win, and names that are not in the page are dropped");
+  // 訳し直しの要求も、決めた名前を使う。
+  await translate({ ...locales, segments: [segments[0]], context, names: known });
+  assert.equal(requests.length, 4);
+  assert.deepEqual(requests[3].names, names);
+  // 1回で訳せる項目は、名前を決める要求を足さない。
+  await translate({ ...locales, segments: [{ text: "山田花" }], context: "山田花", names: [] });
+  assert.deepEqual([requests.length, requests[4].names], [5, undefined]);
+});
+
+test("Markdown emphasis that the source does not have is removed", async () => {
+  const translate = async (source, text) => (await cmsTranslator(async () => JSON.stringify({ translations: [{ id: 1, source, text }] }))({ ...locales, segments: [{ text: source }] }))[0];
+  assert.equal(await translate("⟦1⟧青い海⟦/1⟧と赤い山", "*⟦1⟧Blue Sea⟦/1⟧* and **Red Mountain**"), "⟦1⟧Blue Sea⟦/1⟧ and Red Mountain");
+  assert.equal(await translate("*写真は青い海", "*The photo shows *Blue Sea*"), "*The photo shows Blue Sea");
+  assert.equal(await translate("*強調* と 2*3", "*Stress* and 2*3"), "*Stress* and 2*3");
+});
+
 test("Claude model sends one streamed request, ignores unusable replies and names failures the owner can fix", async (t) => {
   const prompt = { system: "rules", messages: ["context", "segments"] }, requests = [];
   let reply = () => claudeReply("answer");

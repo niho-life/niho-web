@@ -168,6 +168,28 @@ test("generated English may write Japanese months, large units, hours and small 
     ["コロナ禍の2年", "2 years of COVID-19", "19 years of COVID-19"],
     ["気温-5度", "The temperature is -5 degrees", "The temperature is 5 degrees"],
     ["参加者の8割", "80% of participants", "90% of participants"],
+    ["2025年（令和7年）4月", "April 2025", "April 2024"],
+    ["令和元年（2019年）に開業", "Opened in 2019 (Reiwa 1)", "Opened in 2018"],
+    ["昭和30年代の建物", "A building from the 1950s", "A building from the 1960s"],
+    ["78年頃に聴いた。1978年の冬", "Heard it around 1978. The winter of 1978", "Heard it around 1978. The winter of 1979"],
+    ["80年代の音楽", "Music of the 1980s", "Music of the 1990s"],
+    ["80年代の音楽", "Music of the eighties", "Music of the nineties"],
+    ["10年後の町", "The town in 10 years", "The town in 2010"],
+    ["1/25,000の地図", "A 1:25,000 map", "A 1:50,000 map"],
+    ["お米3-4合", "3 to 4 go of rice", "3 to 5 go of rice"],
+    ["3-4日かかる", "It takes three or four days", "It takes four or five days"],
+    ["定員は10〜12人", "For 10-12 people", "For 10-13 people"],
+    ["3〜4月に開催", "Planned for March or April", "Planned for April or May"],
+    ["2〜3万円", "20,000 to 30,000 yen", "10,000 to 30,000 yen"],
+    ["一時間半の講座", "A 1.5-hour class", "A 2.5-hour class"],
+    ["2時間半の講座", "A class of two and a half hours", "A class of three and a half hours"],
+    ["1時間半の講座", "A 90-minute class", "A 60-minute class"],
+    ["彼の18番だったダンス", "The dance that was his signature move", "The dance that was his 8th move"],
+    ["18番ホール", "The 18th hole", "The signature hole"],
+    ["観光客の9割", "Ninety percent of visitors", "Eighty percent of visitors"],
+    ["収入の1/4を寄付", "Gave away a quarter of the income", "Gave away a third of the income"],
+    ["確率は1/2", "The chance is one half", "The chance is one third"],
+    ["3分の2以上の賛成", "A two-thirds majority", "A two-fifths majority"],
     ["単3電池2本", "2 AA (tan-3) batteries", "2 AA (tan-4) batteries"]
   ];
   for (const [japanese, accepted, changed] of cases) {
@@ -218,9 +240,9 @@ test("a rejected generated translation reports which numbers did not match", asy
   };
   assert.deepEqual(await mismatch("百五十年記念の30代", "105th anniversary in their forties"), { added: ["105"], missing: ["30"] });
   assert.deepEqual(await mismatch("料金は5万円", "The fee is 60,000 yen"), { added: ["60000"], missing: ["50000"] });
-  // URL・メール・番号の食い違いは、数の一覧を出さない。
+  assert.deepEqual(await mismatch("注文123-45", "Order 123-46"), { added: ["123-46"], missing: ["123-45"] });
+  // URL・メールの食い違いは、値を出さない。
   assert.deepEqual(await mismatch("予約は https://niho.life/a へ", "Book at https://niho.life/b"), { added: [], missing: [] });
-  assert.deepEqual(await mismatch("注文123-45", "Order 123-46"), { added: [], missing: [] });
 });
 
 test("manual rich text cannot replace visible copy with only protected empty marks", async () => {

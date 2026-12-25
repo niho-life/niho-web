@@ -207,6 +207,13 @@ export async function cmsPublishedSource(store: CmsStore, site: Site, collection
   return pin ? { source: await store.item(site.siteId, site.state.locale, pin), edition: context.edition } : null;
 }
 
+/** 公開中の、元の言語と翻訳先の CMS release。無ければ null。 */
+export async function cmsPublishedLocales(store: CmsStore, site: Site) {
+  const target = site.state.localizedReleases?.[cmsLocalizationTargetLocale(site.state.locale)];
+  const [source, translated] = await Promise.all([currentSnapshot(store, site), target ? store.snapshot(site.siteId, target.id) : null]);
+  return { source, target: translated };
+}
+
 async function cmsLocalizationOverlay(store: CmsStore, site: Site, collection: Awaited<ReturnType<typeof collectCmsLocalizationUnits>>): Promise<CmsLocalizationOverlay> {
   const itemKey = cmsLocalizationItemKey(collection.identity.collectionId, collection.identity.itemId);
   const pointer = site.state.localizations?.[itemKey];
@@ -223,10 +230,7 @@ async function cmsLocalizationOverlay(store: CmsStore, site: Site, collection: A
 
 async function cmsLocalizationViews(store: CmsStore, site: Site): Promise<CmsLocalizationView[]> {
   const targetLocale = cmsLocalizationTargetLocale(site.state.locale);
-  const targetRelease = site.state.localizedReleases?.[targetLocale];
-  const [sourceSnapshot, targetSnapshot] = await Promise.all([
-    currentSnapshot(store, site), targetRelease ? store.snapshot(site.siteId, targetRelease.id) : null
-  ]);
+  const { source: sourceSnapshot, target: targetSnapshot } = await cmsPublishedLocales(store, site);
   const metas = Object.values(site.state.items).filter((meta) => meta.removedAt === null);
   const views = await Promise.all(metas.map((meta) => cmsLocalizationView(store, site, meta.collectionId, meta.itemId, targetLocale,
     sourceSnapshot, targetSnapshot)));

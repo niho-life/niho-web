@@ -405,8 +405,19 @@ function protectedTextReferences(value: string): ProtectedTextReferences {
 const JAPANESE_TEXT = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u;
 const ENGLISH_MONTHS = ["Jan(?:uary)?", "Feb(?:ruary)?", "Mar(?:ch)?", "Apr(?:il)?", "May", "June?", "July?", "Aug(?:ust)?", "Sep(?:t(?:ember)?)?",
   "Oct(?:ober)?", "Nov(?:ember)?", "Dec(?:ember)?"];
-const ENGLISH_SMALL_NUMBERS = ["[Oo]ne|[Ff]irst|[Oo]nce|[Ss]ingle|[Aa]n?|[Pp]er|[Ee]ach", "[Tt]wo|[Ss]econd|[Tt]wice", "[Tt]hree|[Tt]hird", "[Ff]our|[Ff]ourth",
-  "[Ff]ive|[Ff]ifth", "[Ss]ix|[Ss]ixth", "[Ss]even|[Ss]eventh", "[Ee]ight|[Ee]ighth", "[Nn]ine|[Nn]inth", "[Tt]en|[Tt]enth", "[Ee]leven|[Ee]leventh", "[Tt]welve|[Tt]welfth"];
+const ENGLISH_SMALL_NUMBERS = ["[Oo]ne|[Ff]irst|[Oo]nce|[Ss]ingle|[Aa]n?|[Pp]er|[Ee]ach", "[Tt]wo|[Ss]econd|[Tt]wice|[Bb]oth|[Cc]ouple|[Pp]air", "[Tt]hree|[Tt]hirds?",
+  "[Ff]our|[Ff]ourths?|[Qq]uarters?", "[Ff]ive|[Ff]ifths?", "[Ss]ix|[Ss]ixths?", "[Ss]even|[Ss]evenths?", "[Ee]ight|[Ee]ighths?", "[Nn]ine|[Nn]inths?", "[Tt]en|[Tt]enths?",
+  "[Ee]leven|[Ee]leventh", "[Tt]welve|[Tt]welfth|[Dd]ozen"];
+const ENGLISH_TEENS = ["[Tt]hirteen", "[Ff]ourteen", "[Ff]ifteen", "[Ss]ixteen", "[Ss]eventeen", "[Ee]ighteen", "[Nn]ineteen"];
+const ENGLISH_TENS = ["[Tt]wenty", "[Tt]hirty", "[Ff]orty", "[Ff]ifty", "[Ss]ixty", "[Ss]eventy", "[Ee]ighty", "[Nn]inety"];
+/** 1〜100 の数の語（文の始めなどで使う）。無ければ null。 */
+function englishNumberWords(value: number): string | null {
+  if (!Number.isInteger(value) || value < 1 || value > 100) return null;
+  if (value <= 12) return ENGLISH_SMALL_NUMBERS[value - 1]!;
+  if (value < 20) return `${ENGLISH_TEENS[value - 13]}(?:th)?`;
+  if (value === 100) return "[Hh]undred|[Cc]entury";
+  return `${ENGLISH_TENS[Math.floor(value / 10) - 2]}${value % 10 ? `[- ](?:${ENGLISH_SMALL_NUMBERS[value % 10 - 1]})` : ""}`;
+}
 /** 「20代」〜「90代」の順。 */
 const ENGLISH_DECADES = ["[Tt]wenties", "[Tt]hirties", "[Ff]orties", "[Ff]ifties", "[Ss]ixties", "[Ss]eventies", "[Ee]ighties", "[Nn]ineties"];
 
@@ -436,24 +447,62 @@ function expandEnglishNumbers(value: string): string {
 const plainDigits = (value: string) => value.replace(/[①-⑳]/gu, (mark) => ` ${mark.normalize("NFKC")}, `).normalize("NFKC");
 
 const JAPANESE_ERAS: Readonly<Record<string, number>> = { 昭和: 1925, 平成: 1988, 令和: 2018 };
-const ERA_YEAR = /(昭和|平成|令和)(\d{1,2})(?=年)/gu;
+const ERA = "(昭和|平成|令和)(\\d{1,2}|元)";
+const eraYear = (year: string) => year === "元" ? 1 : Number(year);
+const westernYear = (era: string, year: string) => JAPANESE_ERAS[era]! + eraYear(year);
+/** 元号の年か、西暦の年（「78年」の2桁も）。「10年後」「30年間」のような長さは除く。 */
+const YEAR = new RegExp(`(?:${ERA}|(?<!\\d)(19|20)?(\\d{2}))年(?!間|後|前|以|ぶり|近|ほど|く|ぐ|も|目|余|半|来|越|超|分)(代)?`, "gu");
+/** 「2025年（令和7年）」「令和7年（2025年）」。 */
+const PAIRED_YEAR = new RegExp(`(\\d{4})年?[（(]${ERA}年?[）)]|${ERA}年?[（(](\\d{4})年?[）)]`, "gu");
+const HALF_UNIT = "時間|年|[かカヵヶケ箇]月|日|週間|倍|周|畳|合|km|キロ|メートル";
 
 /** 日付・分数・拍子・番号のどれにもなる「3/4」の形。 */
 const SLASHED_PAIR = /(?<![\d/-])(\d{1,2})\/(\d{1,2})(?![\d/-])/gu;
+/** 幅にも番号にもなる「3-4」の形。 */
+const HYPHENED_PAIR = /(?<![\d/-])(\d{1,4})-(\d{1,4})(?![\d/-])/gu;
+/** 地図の縮尺「1/25,000」は 1:25,000 と同じ。 */
+const mapScale = (value: string) => value.replace(/(?<![\d/-])1\/(\d{1,3}(?:,\d{3})+|\d{4,})(?![\d/-])/gu, "1:$1");
 
-/** 訳に同じ値があるときだけ、「令和7年」を 2025、「5/9」を May 9、「6時半」を 6:30 と読む（Reiwa 7、half past six のままでもよい）。 */
+/**
+ * 訳に同じ値があるときだけ、訳の形で読む。「令和7年」「78年」は 2025・1978、「5/9」は May 9、「1/4」は a quarter、「6時半」は 6:30、
+ * 「一時間半」は 1.5、「2〜3万円」は 20,000–30,000（Reiwa 7、half past six のままでもよい）。
+ */
 function readAsTranslated(value: string, english: string): string {
-  const slashed: string[] = english.match(SLASHED_PAIR) ?? [];
-  const read = value.replace(ERA_YEAR, (written, era: string, year: string) => {
-    const western = String(JAPANESE_ERAS[era]! + Number(year));
-    return english.includes(western) ? western : written;
+  const slashed: string[] = english.match(SLASHED_PAIR) ?? [], numbers = [...protectedTextReferences(english).numbers];
+  /** 訳の数1つを、原文の1か所にだけ使う。 */
+  const take = (number: string) => { const index = numbers.indexOf(number); if (index >= 0) numbers.splice(index, 1); return index >= 0; };
+  const read = value.replace(PAIRED_YEAR, (written, western?: string, era?: string, year?: string, era2?: string, year2?: string, western2?: string) =>
+    westernYear((era ?? era2)!, (year ?? year2)!) === Number(western ?? western2) ? `${western ?? western2}年` : written
+  ).replace(YEAR, (written, era: string | undefined, year: string, century: string | undefined, short: string, decade = "") => {
+    const start = era ? westernYear(era, year) : 0;
+    const forms = era ? [String(start - (decade ? start % 10 : 0))] : century ? [century + short, short] : [short, `19${short}`, `20${short}`];
+    const found = forms.find(take);
+    return found ? `${found}年${decade}` : written;
   }).replace(SLASHED_PAIR, (pair, month: string, day: string) => {
     const same = slashed.indexOf(pair), name = ENGLISH_MONTHS[Number(month) - 1], date = Number(day);
     if (same >= 0) { slashed.splice(same, 1); return pair; }
+    const [upper, lower] = [englishNumberWords(Number(month)), englishNumberWords(date)];
+    if (upper && lower && Number(month) < date && new RegExp(`\\b(?:(?:${upper})[ -](?:${lower})${pair === "1/2" ? "|[Hh]alf" : ""})\\b`, "u").test(english)) return " ";
     return name && new RegExp(`\\b(?:${name})\\.? ${date}(?!\\d)|(?<!\\d)${date} (?:${name})\\b`, "u").test(english) ? `${month}月${day}日` : pair;
-  });
+  }).replace(new RegExp(`(\\d+|[一二三四五六七八九十]+)(${HALF_UNIT})半`, "gu"), (written, whole: string, unit: string) => {
+    const count = /\d/u.test(whole) ? whole : kanjiNumbers(whole)[0]!, found = [`${count}.5`, ...(unit === "時間" ? [String(Number(count) * 60 + 30)] : [])].find(take);
+    return found ? `${found}${unit}` : written;
+  }).replace(new RegExp(`(?<![\\d.,])(\\d+)([〜~～–-])(${WRITTEN_NUMBER})(${JAPANESE_UNIT})`, "gu"), (written, from: string, mark: string, to: string, unit: string) =>
+    Number(from) < writtenNumber(to) && take(expandJapaneseNumbers(from + unit)) ? `${from}${unit}${mark}${to}${unit}` : written);
   let halves = english.split(":30").length - read.split(":30").length;
   return read.replace(/(?<=\d)時半/gu, (half) => halves-- > 0 ? ":30" : half);
+}
+
+/** 「3-4合」と 3 to 4、「10〜12人」と 10-12 のように、片方だけがハイフンで書いた幅は2つの数として読む。両方にあれば番号のまま。 */
+function splitHyphenedRanges(value: string, other: string): string {
+  const same: string[] = other.match(HYPHENED_PAIR) ?? [];
+  const written = (number: string) => `(?:${[number, englishNumberWords(Number(number))].filter(Boolean).join("|")})`;
+  return value.replace(HYPHENED_PAIR, (pair, from: string, to: string) => {
+    const index = same.indexOf(pair);
+    if (index >= 0) { same.splice(index, 1); return pair; }
+    return Number(from) < Number(to) && new RegExp(`(?<![\\p{Script=Latin}\\p{N}-])${written(from)}[^\\d\\n]{1,9}?${written(to)}(?![\\p{Script=Latin}\\p{N}-])`, "u").test(other)
+      ? `${from}〜${to}` : pair;
+  });
 }
 
 const KANJI_DIGITS = "〇一二三四五六七八九";
@@ -483,19 +532,30 @@ function afternoonHours(english: string): number[] {
   return hours;
 }
 
-/** 訳と原文で合わなかった数。URL・メール・番号の食い違いは、どちらも空にする。 */
-type NumberMismatch = { readonly added: readonly string[]; readonly missing: readonly string[] };
+/** 訳と原文で合わなかった数と番号。URL・メールの食い違いは、どちらも空にする。 */
+export type NumberMismatch = { readonly added: readonly string[]; readonly missing: readonly string[] };
+
+/** `values` から `others` を1つずつ除いた残り。 */
+function without(values: readonly string[], others: readonly string[]): string[] {
+  const rest = [...others];
+  return values.filter((value) => { const index = rest.indexOf(value); if (index >= 0) rest.splice(index, 1); return index < 0; });
+}
+
+/** 「18番」は、番号でなく得意なもの（おはこ）の意味でも使う。 */
+const SPECIALTY = /(?<!\d)18番(?!目|地|組|号|線|街|手|札|ホール)/u;
+const ENGLISH_SPECIALTY = /\b(?:signature|trademark|special(?:i?ty|ties)|forte|go-to|showpiece|party piece)\b/iu;
 
 /**
  * 日本語の原文の数は、自然な英語では「12月→December」「5万→50,000」「19時→7 p.m.」「2階→second floor」
- * 「百五十年→150th」「30代→thirties」「4拍子→4/4 time」
+ * 「百五十年→150th」「30代→thirties」「4拍子→4/4 time」「3-4日→three or four days」「1/25,000→1:25,000」「78年→1978」
  * 「3分の2→2/3」「8割→80%」「令和7年→2025」「コロナ禍→COVID-19」のように形が変わる。同じ値と分かるものだけを受け付ける。
  * URL・メール・番号は一致させ、原文に無い数は拒否する。合っていれば null。
  */
 function japaneseNumberMismatch(source: string, translated: string): NumberMismatch | null {
-  const japanese = plainDigits(source).replace(/COVID-19/giu, "COVID");
-  const original = expandJapaneseNumbers(readAsTranslated(japanese, translated));
-  let english = expandEnglishNumbers(plainDigits(translated).replace(/COVID-19/giu, "COVID"));
+  const japanese = mapScale(plainDigits(source).replace(/COVID-19/giu, "COVID"));
+  let english = expandEnglishNumbers(mapScale(plainDigits(translated).replace(/COVID-19/giu, "COVID")));
+  const original = splitHyphenedRanges(expandJapaneseNumbers(readAsTranslated(japanese, english)), english);
+  english = splitHyphenedRanges(english, original);
   const slashed: string[] = original.match(SLASHED_PAIR) ?? [];
   english = english.replace(SLASHED_PAIR, (pair, upper: string, lower: string) => {
     const same = slashed.indexOf(pair);
@@ -505,9 +565,10 @@ function japaneseNumberMismatch(source: string, translated: string): NumberMisma
   }).replace(/(?<![\d.,])([1-9])0(?=\s*(?:%|percent))/gu, (tens, digit: string) => original.includes(`${digit}割`) ? digit : tens);
   if (!original.includes(":00")) english = english.replace(/(?<=\d):00(?!\d)/gu, "");
   const from = protectedTextReferences(original), to = protectedTextReferences(english);
-  if (canonical([from.urls, from.emails, from.numericIds]) !== canonical([to.urls, to.emails, to.numericIds])) return { added: [], missing: [] };
+  if (canonical([from.urls, from.emails]) !== canonical([to.urls, to.emails])) return { added: [], missing: [] };
+  if (canonical(from.numericIds) !== canonical(to.numericIds)) return { added: without(to.numericIds, from.numericIds), missing: without(from.numericIds, to.numericIds) };
   const remaining = [...from.numbers], afternoon = afternoonHours(english), added: string[] = [];
-  const optionals = [...kanjiNumbers(original), ...[...japanese.matchAll(ERA_YEAR)].map(([, , year]) => String(Number(year)))];
+  const optionals = [...kanjiNumbers(original), ...[...japanese.matchAll(new RegExp(`${ERA}(?=年)`, "gu"))].map(([, , year]) => String(eraYear(year!)))];
   for (const number of to.numbers) {
     let index = remaining.indexOf(number);
     const written = afternoon.indexOf(Number(number));
@@ -523,16 +584,19 @@ function japaneseNumberMismatch(source: string, translated: string): NumberMisma
   }
   // 年代の語は、原文の「30代」1か所と訳の1語につき、数を1回だけ言い換える（「30代の30人」の人数は残す）。
   const times = (text: string, pattern: string) => text.match(new RegExp(pattern, "gu"))?.length ?? 0;
-  const decades = ENGLISH_DECADES.map((word, index) => Math.min(times(original, `(?<!\\d)${index + 2}0代`), times(english, `\\b(?:${word})\\b`)));
-  // 数字で残らなかった数は、0 の言い換え、年代の語、月の名前、1〜12 の語のどれかになっていること。
+  const decades = ENGLISH_DECADES.map((word, index) => Math.min(times(original, `(?<!\\d)${index + 2}0年?代`), times(english, `\\b(?:${word})\\b`)));
+  // 数字で残らなかった数は、0 の言い換え、年代の語、月の名前、1〜100 の語のどれかになっていること。
   const missing = remaining.filter((number) => {
     const value = Number(number);
     if (value === 0) return !/\b(?:[Nn]o|[Zz]ero|[Ff]ree)\b/u.test(english);
+    if (value === 18 && SPECIALTY.test(original) && ENGLISH_SPECIALTY.test(english)) return false;
     const decade = value / 10 - 2;
     if (decades[decade]) { decades[decade]--; return false; }
-    if (!Number.isInteger(value) || value < 1 || value > 12) return true;
-    if (new RegExp(`(?<!\\d)${value}月`, "u").test(original) && new RegExp(`\\b(?:${ENGLISH_MONTHS[value - 1]})\\b`, "u").test(english)) return false;
-    return !new RegExp(`\\b(?:${ENGLISH_SMALL_NUMBERS[value - 1]})\\b`, "u").test(english);
+    const words = englishNumberWords(value);
+    if (words === null) return true;
+    if (value <= 12 && new RegExp(`(?<!\\d)${value}(?:[〜~～–-]\\d{1,2})?月`, "u").test(original) && new RegExp(`\\b(?:${ENGLISH_MONTHS[value - 1]})\\b`, "u").test(english)) return false;
+    if (value < 10 && original.includes(`${value}割`) && new RegExp(`\\b(?:${englishNumberWords(value * 10)}) percent\\b`, "u").test(english)) return false;
+    return !new RegExp(`\\b(?:${words})\\b`, "u").test(english);
   });
   return added.length || missing.length ? { added, missing } : null;
 }
@@ -548,9 +612,14 @@ export class ProtectedReferenceError extends DocumentValidationError {
   }
 }
 
+/** 生成した訳の URL・メール・数が原文と合うか。合っていれば null。 */
+export function generatedReferenceMismatch(source: string, translated: string): NumberMismatch | null {
+  if (canonical(protectedTextReferences(source)) === canonical(protectedTextReferences(translated))) return null;
+  return JAPANESE_TEXT.test(source) ? japaneseNumberMismatch(source, translated) : { added: [], missing: [] };
+}
+
 function assertGeneratedReferences(source: string, translated: string, path: string): void {
-  if (canonical(protectedTextReferences(source)) === canonical(protectedTextReferences(translated))) return;
-  const mismatch = JAPANESE_TEXT.test(source) ? japaneseNumberMismatch(source, translated) : { added: [], missing: [] };
+  const mismatch = generatedReferenceMismatch(source, translated);
   if (mismatch) throw new ProtectedReferenceError(path, mismatch);
 }
 
