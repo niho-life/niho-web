@@ -166,6 +166,7 @@ test("generated English may write Japanese months, large units, hours and small 
     ["6時半に起き、6時半から歩く", "Up at 6:30, walking from half past 6", "Up at 6:30, walking from 7:30"],
     ["開場は18時半", "Doors open at 6:30 p.m.", "Doors open at 6:30 a.m."],
     ["コロナ禍の2年", "2 years of COVID-19", "19 years of COVID-19"],
+    ["気温-5度", "The temperature is -5 degrees", "The temperature is 5 degrees"],
     ["参加者の8割", "80% of participants", "90% of participants"],
     ["単3電池2本", "2 AA (tan-3) batteries", "2 AA (tan-4) batteries"]
   ];

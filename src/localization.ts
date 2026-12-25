@@ -394,7 +394,7 @@ function protectedTextReferences(value: string): ProtectedTextReferences {
   const numericText = value.replace(/[\uFF0B-\uFF0F\uFF10-\uFF19]/gu, (character) => character.normalize("NFKC"));
   const numericIds = sortedMatches(numericText, /(?<!\p{N})\d+(?:[-/]\d+)+(?!\p{N})/gu);
   const numbers = sortedMatches(numericText,
-    /(?<!\p{N})(?:(?<!\p{L})[+-])?(?:\d{1,3}(?:[ '_’\u00a0\u202f,]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)*)(?!\p{N})/gu,
+    /(?<!\p{N})(?:(?<!\p{Script=Latin})[+-])?(?:\d{1,3}(?:[ '_’\u00a0\u202f,]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)*)(?!\p{N})/gu,
     normalizeNumber);
   if (urls.length + emails.length + numericIds.length + numbers.length > MAX_PROTECTED_REFERENCES) {
     fail("$result", "too many protected textual references");
