@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { applyKamakuraSiteImport, finalizeKamakuraSiteImport, prepareKamakuraSiteImport } from "../scripts/import-kamakura-site.mjs";
 import { JSDOM } from "jsdom";
@@ -50,9 +50,13 @@ const bundle = await build({
     __STUDIO_RENDERER_VERSION__: "globalThis.__NIHO_TEST_RENDERER_VERSION__" },
   banner: { js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(`${process.cwd()}/studio-worker-test.mjs`);' }
 });
+// data: の URL で読み込むと、エラーの stack の1行が bundle 全体の長さ（数MB）になり、css-tree の stack の処理が正規表現の上限を超える。
+const bundleDirectory = await mkdtemp(join(tmpdir(), "niho-studio-worker-test-")), bundleFile = join(bundleDirectory, "worker.mjs");
+await writeFile(bundleFile, bundle.outputFiles[0].contents);
 const { default: worker, publicWorker, publishedSiteRequest, managedCmsApi, CmsStore, initializePublicNihoEmbeds, managedPublicBlocks, planManagedPublicRender, emptyManagedPublicPolicy,
   renderManagedPage, inspectManagedHtmlSeo, releaseImpacts, readImageDimensions, readPublishedEdition, managedFontText, commitPublication, registerFontSubsetter, rebuildManagedFontSubsets, unicodeRangeOf,
-  managedRouteRenders } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
+  managedRouteRenders } = await import(pathToFileURL(bundleFile).href);
+await rm(bundleDirectory, { recursive: true });
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const jwk = { ...publicKey.export({ format: "jwk" }), kid: "managed-test", alg: "RS256", use: "sig" };
 
@@ -4867,12 +4871,39 @@ testWithD1("Studio CMS auto translation names the numbers that did not match, in
   const retry = sent.find((segment) => segment.note);
   assert.equal(retry.text, "百五十年記念の30代。");
   assert.match(retry.note, /Write every number of the source with digits/u);
-  assert.match(retry.note, /not in the source: 105, 106, 107\./u);
-  assert.match(retry.note, /lost or changed these source numbers: 30\./u);
+  assert.match(retry.note, /not in the source: 105, 106, 107, 108\./u);
+  assert.match(retry.note, /lost or changed: 30\./u);
+  assert.equal(sent.filter(({ text, note }) => note && text === "港の昼").length, 0, "only the text that did not match is asked again");
   // 漢数字の値と「30代」の thirties は受け付けて、公開する。
   english = "150th anniversary in their thirties.";
   assert.equal((await site.read("cms.localization.items.translate", { itemKey, operationId: "retry-numbers" })).job.state, "done");
   assert.equal((await site.read("cms.localization.release.current")).snapshot.items[0].values[field("body")], english);
+});
+
+testWithD1("Studio CMS auto translation gives Claude the English names that the site already publishes", async (t) => {
+  const h = await fixture(t, { cms: true }), site = await cmsSite(h, "cms-translation-names");
+  const schema = await site.read("cms.schema.read"), posts = schema.collections[0];
+  const field = (key) => posts.fields.find((entry) => entry.key === key).fieldId;
+  const requests = [];
+  mockClaude(t, (request) => {
+    requests.push(JSON.parse(request.messages.at(-1).content));
+    return claudeTranslations(request, (text) => text === "山田花" ? "Hana Yamada" : text === "山田花の工房。" ? "The studio of Hana Yamada." : "Text");
+  });
+  h.env.ANTHROPIC_API_KEY = "test-key";
+  const pending = [];
+  const publish = async (title, slug, text) => {
+    const draft = await createDraft(site, schema.schemaRevision);
+    const item = (await site.read("cms.items.save", { ...versioned(draft), values: { ...draft.values,
+      [field("title")]: title, [field("slug")]: slug, [field("body")]: text } }, { headers: headers() })).item;
+    await body(await site.cli("POST", `cms.publish-now/${item.collectionId}/${item.itemId}`, { expectedVersion: item.revision, operationId: crypto.randomUUID() }), 200);
+    await worker.scheduled({ cron: "* * * * *", scheduledTime: Date.now() }, h.env, { waitUntil(promise) { pending.push(promise); } });
+    await Promise.all(pending.splice(0));
+    return requests.splice(0);
+  };
+  assert.equal((await publish("山田花", "hana", "山田花の工房。"))[0].names, undefined, "an item is not its own reference");
+  const [request] = await publish("散歩", "walk", "山田花さんと歩く。");
+  assert.deepEqual(request.names, [{ source: "山田花", target: "Hana Yamada" }, { source: "山田花の工房。", target: "The studio of Hana Yamada." }]);
+  assert.equal((await publish("港", "harbor", "港を歩く。"))[0].names, undefined, "names that are not in the item are not sent");
 });
 
 testWithD1("Studio CMS localization exposes the shared workspace contract and preserves reviewed manual values after source changes", async (t) => {

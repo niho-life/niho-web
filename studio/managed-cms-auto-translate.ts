@@ -12,7 +12,7 @@
 import {
   applyAutomaticCmsTranslationResult, cmsLocalizationItemKey, parseCmsLocalizationItemKey, type CmsLocalizationField, type CmsLocalizationOverlay
 } from "../src/cms-v2.js";
-import { cmsCollection } from "../src/cms-v2-schema.js";
+import { cmsCollection, cmsItemKey } from "../src/cms-v2-schema.js";
 import { ProtectedReferenceError } from "../src/localization.js";
 import {
   blobSize, dateNow, digest, itemBlobKey, localizationBlobKey, MAX_RETAINED_BYTES, opaque, type CmsActor, type CmsCapability, type CmsScope,
@@ -20,10 +20,10 @@ import {
 } from "./managed-cms-store.js";
 import { cmsLocalizationTargetLocale, type CmsLocalizationView } from "./managed-cms-localization.js";
 import {
-  CmsTranslationError, cmsTranslationContext, htmlTranslationWork, longTextTranslationWork, runCmsFieldTranslations, textTranslationWork, type CmsFieldTranslationStep,
-  type CmsFieldTranslationWork, type CmsTranslationLocale, type CmsTranslator
+  CmsTranslationError, cmsTranslationContext, hasTranslatableText, htmlTranslationWork, longTextTranslationWork, runCmsFieldTranslations, textTranslationWork,
+  type CmsFieldTranslationWork, type CmsTranslationLocale, type CmsTranslationName, type CmsTranslator
 } from "./managed-cms-translator.js";
-import { cmsLocalizationViewFor, cmsPublishedSource, planLocalizedItemRelease } from "./managed-cms.js";
+import { cmsLocalizationViewFor, cmsPublishedLocales, cmsPublishedSource, planLocalizedItemRelease } from "./managed-cms.js";
 import { publishCmsRelease, type ManagedD1 } from "./managed-sites.js";
 import type { LocalizationJob } from "../src/localization-workspace-model.js";
 
@@ -112,7 +112,6 @@ export type CmsItemTranslationOutcome =
   | { readonly status: "skipped"; readonly reason: "removed" | "forbidden" | "stale" };
 
 const locale = (value: string): CmsTranslationLocale => value.split("-", 1)[0]!.toLowerCase() === "ja" ? "ja" : "en";
-const STRICT_NOTE = "Write every number of the source with digits and add no other numbers. Keep every URL and email address exactly as in the source.";
 
 /** 訳が要る欄（訳が無いか、今の原文の訳でない）。今の原文の翻訳案があるもの（人が直した訳）は除く。 */
 export function cmsFieldsNeedingTranslation(view: CmsLocalizationView): CmsLocalizationField[] {
@@ -124,16 +123,16 @@ export function cmsFieldsNeedingTranslation(view: CmsLocalizationView): CmsLocal
   });
 }
 
-function fieldWork(view: CmsLocalizationView, field: CmsLocalizationField, note?: string): CmsFieldTranslationWork {
+function fieldWork(view: CmsLocalizationView, field: CmsLocalizationField): CmsFieldTranslationWork {
   const type = cmsCollection(view.schema, view.source.collectionId).fields.find(({ fieldId }) => fieldId === field.identity.fieldId)?.type;
   const source = typeof field.sourceValue === "string" ? field.sourceValue : "";
   const sourceLocale = locale(view.collection.identity.sourceLocale);
   // アドレスと URL は訳さず、原文をそのまま訳の値にする。
   if (type === "url" || type === "slug" || typeof field.sourceValue !== "string") return { segments: [], context: "", finish: () => ({ status: "done", value: source }) };
-  if (type === "richText") return htmlTranslationWork(source, sourceLocale, note);
+  if (type === "richText") return htmlTranslationWork(source, sourceLocale);
   // gallery の単位は画像の説明で、複数行の欄。
-  if (type === "longText" || type === "gallery") return longTextTranslationWork(source, sourceLocale, field.maxLength, note);
-  return textTranslationWork(source, sourceLocale, field.maxLength, note);
+  if (type === "longText" || type === "gallery") return longTextTranslationWork(source, sourceLocale, field.maxLength);
+  return textTranslationWork(source, sourceLocale, field.maxLength);
 }
 
 type FieldValue = { readonly field: CmsLocalizationField; readonly value: string };
@@ -141,58 +140,78 @@ type FieldValue = { readonly field: CmsLocalizationField; readonly value: string
 const resultValue = ({ field, value }: FieldValue) =>
   ({ fieldId: field.identity.fieldId, captionKey: field.captionKey, sourceFingerprint: field.sourceFingerprint, value });
 
-type ValueProblem = { readonly reason: string; readonly retryNote: string };
-
 /** 数の一覧は、長くなりすぎないように3件まで。 */
-const listed = (numbers: readonly string[]) => [...new Set(numbers)].slice(0, 3);
-const quoted = (numbers: readonly string[]) => `${listed(numbers).map((number) => `「${number}」`).join("")}${new Set(numbers).size > 3 ? "ほか" : ""}`;
-
-/** 合わなかった数を、画面の理由と訳し直しの指示にする。URL・メールアドレス・番号の食い違いは数を出さない。 */
-function referenceProblem({ addedNumbers: added, missingNumbers: missing }: ProtectedReferenceError): ValueProblem {
-  const reason = added.length && missing.length ? `訳の${quoted(added)}が原文になく、原文の${quoted(missing)}が訳にありません`
-    : added.length ? `訳の${quoted(added)}が原文にありません`
-    : missing.length ? `原文の${quoted(missing)}が訳にありません` : "数字・URL・メールアドレスが原文と合いません";
-  const notes = [STRICT_NOTE];
-  if (added.length) notes.push(`The previous translation of this field had numbers that are not in the source: ${listed(added).join(", ")}.`);
-  if (missing.length) notes.push(`The previous translation of this field lost or changed these source numbers: ${listed(missing).join(", ")}.`);
-  return { reason, retryNote: notes.join(" ") };
+function quoted(numbers: readonly string[]) {
+  const unique = [...new Set(numbers)];
+  return `${unique.slice(0, 3).map((number) => `「${number}」`).join("")}${unique.length > 3 ? "ほか" : ""}`;
 }
 
-/** 1つの欄の訳を、今の訳の上に入れてみる。入れられなければ理由と、訳し直しの指示。 */
-function checkValue(view: CmsLocalizationView, entry: FieldValue): ValueProblem | null {
+/** 合わなかった数・番号を、画面の理由にする。URL・メールアドレスの食い違いは値を出さない。 */
+function referenceProblem({ addedNumbers: added, missingNumbers: missing }: ProtectedReferenceError): string {
+  return added.length && missing.length ? `訳の${quoted(added)}が原文になく、原文の${quoted(missing)}が訳にありません`
+    : added.length ? `訳の${quoted(added)}が原文にありません`
+    : missing.length ? `原文の${quoted(missing)}が訳にありません` : "URL・メールアドレスが原文と合いません";
+}
+
+/** 1つの欄の訳を、今の訳の上に入れてみる。入れられなければ理由。 */
+function checkValue(view: CmsLocalizationView, entry: FieldValue): string | null {
   try {
     applyAutomaticCmsTranslationResult(view.overlay, view.collection, { schemaVersion: 1, resultId: "check", identity: view.collection.identity,
       baseVersion: view.overlay.version, values: [resultValue(entry)] });
     return null;
   } catch (error) {
     if (error instanceof ProtectedReferenceError) return referenceProblem(error);
-    const message = error instanceof Error ? error.message : "";
-    return { retryNote: STRICT_NOTE, reason: /field limit/u.test(message) ? "訳が文字数の上限を超えました"
-      : /one line/u.test(message) ? "訳が1行になりません" : "訳を入れられませんでした" };
+    return /field limit/u.test(error instanceof Error ? error.message : "") ? "訳が文字数の上限を超えました" : "訳を入れられませんでした";
   }
 }
 
-/** 欄を訳す。数字などが原文と合わない欄は、指示を足して1回だけ訳し直す。 */
-async function translateFields(view: CmsLocalizationView, fields: readonly CmsLocalizationField[], translator: CmsTranslator) {
-  // 訳す欄が一部でも（題名は済んでいる、本文だけ訳し直すなど）、誰の・何の話かが分かるように、項目の全部の欄の原文を添える。
-  const options = { sourceLocale: locale(view.collection.identity.sourceLocale), targetLocale: locale(view.collection.identity.targetLocale),
-    context: cmsTranslationContext(view.collection.fields.map((field) => fieldWork(view, field))) };
-  const values: FieldValue[] = [], failures: { field: CmsLocalizationField; reason: string }[] = [];
-  const collect = (steps: readonly CmsFieldTranslationStep[], list: readonly CmsLocalizationField[], strict: boolean) => {
-    const again: { field: CmsLocalizationField; note: string }[] = [];
-    steps.forEach((step, index) => {
-      const field = list[index]!;
-      if (step.status !== "done") { failures.push({ field, reason: step.status === "failed" ? step.reason : "訳を組み立てられませんでした" }); return; }
-      const problem = checkValue(view, { field, value: step.value });
-      if (problem === null) values.push({ field, value: step.value });
-      else if (strict) failures.push({ field, reason: problem.reason });
-      else again.push({ field, note: problem.retryNote });
+/** 名前の表記の材料（names）に添える、当たった項目のほかの欄の文字数の上限。 */
+const MAX_NAME_TEXTS = 6_000;
+
+/**
+ * 訳す項目に出てくる名前の、サイトで公開中の英語。両方の言語で公開中の、ほかの項目の1行の欄（名前・主催者名など）から取る。
+ * 記事に名字しか出ない主催者や、紹介文の中だけに出る代表者もいるので、当たった項目のほかの欄（1行・複数行）も添える。
+ * 複数行の欄の無いコレクション（タグなどの分類）は、「文化」のような普通の言葉なので使わない。
+ */
+export async function cmsKnownNames(store: CmsStore, site: Site, view: CmsLocalizationView, context: string): Promise<CmsTranslationName[]> {
+  const { source, target } = await cmsPublishedLocales(store, site), sourceLocale = locale(view.collection.identity.sourceLocale);
+  if (!source || !target) return [];
+  const targets = new Map(target.items.map((item) => [cmsItemKey(item), item]));
+  const names = new Map<string, string>(), texts: CmsTranslationName[] = [];
+  let size = 0;
+  for (const item of source.items) {
+    const translated = targets.get(cmsItemKey(item)), { fields } = cmsCollection(source.schema, item.collectionId);
+    if (translated?.sourceRevision !== item.revision || cmsItemKey(item) === cmsItemKey(view.source) || !fields.some(({ type }) => type === "longText")) continue;
+    const pairs = (type: "text" | "longText") => fields.flatMap((field): CmsTranslationName[] => {
+      const from = item.values[field.fieldId], to = translated.values[field.fieldId];
+      return field.type === type && typeof from === "string" && typeof to === "string" && to.trim() && from !== to && hasTranslatableText(from, sourceLocale)
+        ? [{ source: from.trim(), target: to.trim() }] : [];
     });
-    return again;
-  };
-  const again = collect(await runCmsFieldTranslations(fields.map((field) => fieldWork(view, field)), translator, options), fields, false);
-  if (again.length) collect(await runCmsFieldTranslations(again.map(({ field, note }) => fieldWork(view, field, note)), translator, options),
-    again.map(({ field }) => field), true);
+    const lines = pairs("text"), found = lines.filter(({ source: name }) => name.length > 1 && context.includes(name));
+    if (!found.length) continue;
+    for (const { source: name, target: written } of found) if (!names.has(name)) names.set(name, written);
+    for (const text of [...lines.filter((line) => !found.includes(line)), ...pairs("longText")]) {
+      const length = text.source.length + text.target.length;
+      if (size + length <= MAX_NAME_TEXTS) { texts.push(text); size += length; }
+    }
+  }
+  return [...[...names].map(([name, written]) => ({ source: name, target: written })), ...texts];
+}
+
+/** 欄を訳す。数字などが原文と合わない訳は入れない（訳し直しは翻訳器の側で、合わない区切りだけを行う）。 */
+async function translateFields(store: CmsStore, site: Site, view: CmsLocalizationView, fields: readonly CmsLocalizationField[], translator: CmsTranslator) {
+  // 訳す欄が一部でも（題名は済んでいる、本文だけ訳し直すなど）、誰の・何の話かが分かるように、項目の全部の欄の原文を添える。
+  const context = cmsTranslationContext(view.collection.fields.map((field) => fieldWork(view, field)));
+  const steps = await runCmsFieldTranslations(fields.map((field) => fieldWork(view, field)), translator, { sourceLocale: locale(view.collection.identity.sourceLocale),
+    targetLocale: locale(view.collection.identity.targetLocale), context, names: await cmsKnownNames(store, site, view, context) });
+  const values: FieldValue[] = [], failures: { field: CmsLocalizationField; reason: string }[] = [];
+  steps.forEach((step, index) => {
+    const field = fields[index]!;
+    if (step.status !== "done") { failures.push({ field, reason: step.status === "failed" ? step.reason : "訳を組み立てられませんでした" }); return; }
+    const reason = checkValue(view, { field, value: step.value });
+    if (reason === null) values.push({ field, value: step.value });
+    else failures.push({ field, reason });
+  });
   return { values, failures };
 }
 
@@ -285,7 +304,7 @@ export async function translateCmsItem(store: CmsStore, scope: CmsScope, input: 
   let failures: { field: CmsLocalizationField; reason: string }[] = [];
   if (fields.length) {
     let translated: Awaited<ReturnType<typeof translateFields>>;
-    try { translated = await translateFields(view, fields, input.translator); }
+    try { translated = await translateFields(store, site, view, fields, input.translator); }
     catch (cause) {
       const known = cause instanceof CmsTranslationError ? cause : null;
       console.error("NIHO Studio CMS translation failed", known?.message ?? (cause instanceof Error ? cause.name : "UnknownError"));
