@@ -190,7 +190,20 @@ test("generated English may write Japanese months, large units, hours and small 
     ["収入の1/4を寄付", "Gave away a quarter of the income", "Gave away a third of the income"],
     ["確率は1/2", "The chance is one half", "The chance is one third"],
     ["3分の2以上の賛成", "A two-thirds majority", "A two-fifths majority"],
-    ["単3電池2本", "2 AA (tan-3) batteries", "2 AA (tan-4) batteries"]
+    ["単3電池2本", "2 AA (tan-3) batteries", "2 AA (tan-4) batteries"],
+    // 2語以上の数の語は、まとまりで1つの値。一部の語だけでは一致にしない。
+    ["定員20人", "Twenty people", "Twenty-one people"],
+    ["定員1人", "One person", "Twenty-one people"],
+    ["定員100人", "A hundred people", "Two hundred people"],
+    ["定員20人、スタッフ21人", "Twenty people and twenty-one staff", "Twenty-one people"],
+    ["大人20人と子ども20人", "Twenty adults and twenty children", "Twenty adults and some children"],
+    ["定員120人", "One hundred and twenty people", "One hundred and thirty people"],
+    ["2万人が来場", "Twenty thousand visitors", "Twenty visitors"],
+    ["1200人が来場", "Twelve hundred visitors", "Two thousand visitors"],
+    ["12万3400人の町", "A town of one hundred and twenty-three thousand four hundred people", "A town of one hundred and twenty-three thousand people"],
+    ["1万人が来場、うち5人が海外から", "Ten thousand visitors, five of them from abroad", "Ten thousand visitors, six of them from abroad"],
+    ["1日100人まで、月に1万円", "Up to a hundred a day, ten thousand yen a month", "Up to two hundred a day, ten thousand yen a month"],
+    ["20秒の動画", "A twenty-second video", "A thirty-second video"]
   ];
   for (const [japanese, accepted, changed] of cases) {
     const source = page();

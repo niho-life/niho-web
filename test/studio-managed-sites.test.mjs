@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { applyKamakuraSiteImport, finalizeKamakuraSiteImport, prepareKamakuraSiteImport } from "../scripts/import-kamakura-site.mjs";
 import { JSDOM } from "jsdom";
@@ -50,9 +50,13 @@ const bundle = await build({
     __STUDIO_RENDERER_VERSION__: "globalThis.__NIHO_TEST_RENDERER_VERSION__" },
   banner: { js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(`${process.cwd()}/studio-worker-test.mjs`);' }
 });
+// data: の URL で読み込むと、エラーの stack の1行が bundle 全体の長さ（数MB）になり、css-tree の stack の処理が正規表現の上限を超える。
+const bundleDirectory = await mkdtemp(join(tmpdir(), "niho-studio-worker-test-")), bundleFile = join(bundleDirectory, "worker.mjs");
+await writeFile(bundleFile, bundle.outputFiles[0].contents);
 const { default: worker, publicWorker, publishedSiteRequest, managedCmsApi, CmsStore, initializePublicNihoEmbeds, managedPublicBlocks, planManagedPublicRender, emptyManagedPublicPolicy,
   renderManagedPage, inspectManagedHtmlSeo, releaseImpacts, readImageDimensions, readPublishedEdition, managedFontText, commitPublication, registerFontSubsetter, rebuildManagedFontSubsets, unicodeRangeOf,
-  managedRouteRenders } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
+  managedRouteRenders } = await import(pathToFileURL(bundleFile).href);
+await rm(bundleDirectory, { recursive: true });
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const jwk = { ...publicKey.export({ format: "jwk" }), kid: "managed-test", alg: "RS256", use: "sig" };
 

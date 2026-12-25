@@ -418,6 +418,32 @@ function englishNumberWords(value: number): string | null {
   if (value === 100) return "[Hh]undred|[Cc]entury";
   return `${ENGLISH_TENS[Math.floor(value / 10) - 2]}${value % 10 ? `[- ](?:${ENGLISH_SMALL_NUMBERS[value % 10 - 1]})` : ""}`;
 }
+const UNIT_WORDS = "one|two|three|four|five|six|seven|eight|nine";
+const NUMBER_WORDS = `${UNIT_WORDS}|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen`;
+const TENS_WORDS = "twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety", ORDINAL_WORDS = "first|second|third|fourth|fifth|sixth|seventh|eighth|ninth";
+const TENS_AND_UNIT = `(?:${TENS_WORDS})[- ](?:${UNIT_WORDS}|${ORDINAL_WORDS})`;
+const BELOW_HUNDRED = `(?:${TENS_AND_UNIT}|${TENS_WORDS}|${NUMBER_WORDS})`;
+const HUNDREDS = `(?:an?|${BELOW_HUNDRED})[- ]hundred(?:[- ](?:and )?${BELOW_HUNDRED})?`;
+const SCALED = `(?:an?|${HUNDREDS}|${BELOW_HUNDRED})[- ](?:thousand|million|billion)`;
+/** 2語以上で1つの数になる語（twenty-one・two hundred・ten thousand）。 */
+const COMPOUND_NUMBER = new RegExp(`\\b(?:${SCALED}(?:,?[- ](?:and )?${SCALED})*(?:[- ](?:and )?(?:${HUNDREDS}|${BELOW_HUNDRED}))?|${HUNDREDS}|${TENS_AND_UNIT})\\b`, "giu");
+
+/** 2語以上の数の語を、まとまりで1つの値として読む。`rest` はそれを除いた残りで、「twenty-one」の twenty や one を別の数に数えないために使う。 */
+function readCompoundNumbers(english: string): { readonly values: number[]; rest: string } {
+  const values: number[] = [], [words, tens, ordinals] = [NUMBER_WORDS, TENS_WORDS, ORDINAL_WORDS].map((list) => list.split("|"));
+  const rest = english.replace(COMPOUND_NUMBER, (compound) => {
+    let total = 0, section = 0;
+    for (const word of compound.toLowerCase().split(/[^a-z]+/u)) {
+      if (word === "hundred") section *= 100;
+      else if (ENGLISH_SCALES[word]) { total += section * ENGLISH_SCALES[word]; section = 0; }
+      else section += tens!.includes(word) ? tens!.indexOf(word) * 10 + 20 : /^an?$/u.test(word) ? 1 : Math.max(words!.indexOf(word), ordinals!.indexOf(word)) + 1;
+    }
+    values.push(total + section);
+    return " # ";
+  });
+  return { values, rest };
+}
+
 /** 「20代」〜「90代」の順。 */
 const ENGLISH_DECADES = ["[Tt]wenties", "[Tt]hirties", "[Ff]orties", "[Ff]ifties", "[Ss]ixties", "[Ss]eventies", "[Ee]ighties", "[Nn]ineties"];
 
@@ -585,18 +611,24 @@ function japaneseNumberMismatch(source: string, translated: string): NumberMisma
   // 年代の語は、原文の「30代」1か所と訳の1語につき、数を1回だけ言い換える（「30代の30人」の人数は残す）。
   const times = (text: string, pattern: string) => text.match(new RegExp(pattern, "gu"))?.length ?? 0;
   const decades = ENGLISH_DECADES.map((word, index) => Math.min(times(original, `(?<!\\d)${index + 2}0年?代`), times(english, `\\b(?:${word})\\b`)));
-  // 数字で残らなかった数は、0 の言い換え、年代の語、月の名前、1〜100 の語のどれかになっていること。
+  // 数字で残らなかった数は、0 の言い換え、年代の語、月の名前、数の語のどれかになっていること。「20秒の」の twenty-second は 22 番目ではない。
+  const spoken = readCompoundNumbers(/\d秒/u.test(original) ? english.replace(/(?<=ty)[- ]seconds?\b/giu, "") : english);
   const missing = remaining.filter((number) => {
     const value = Number(number);
     if (value === 0) return !/\b(?:[Nn]o|[Zz]ero|[Ff]ree)\b/u.test(english);
     if (value === 18 && SPECIALTY.test(original) && ENGLISH_SPECIALTY.test(english)) return false;
     const decade = value / 10 - 2;
     if (decades[decade]) { decades[decade]--; return false; }
-    const words = englishNumberWords(value);
+    const compound = spoken.values.indexOf(value), words = englishNumberWords(value);
+    if (compound >= 0) { spoken.values.splice(compound, 1); return false; }
     if (words === null) return true;
     if (value <= 12 && new RegExp(`(?<!\\d)${value}(?:[〜~～–-]\\d{1,2})?月`, "u").test(original) && new RegExp(`\\b(?:${ENGLISH_MONTHS[value - 1]})\\b`, "u").test(english)) return false;
     if (value < 10 && original.includes(`${value}割`) && new RegExp(`\\b(?:${englishNumberWords(value * 10)}) percent\\b`, "u").test(english)) return false;
-    return !new RegExp(`\\b(?:${words})\\b`, "u").test(english);
+    const single = new RegExp(`\\b(?:${words})\\b`, "u");
+    if (!single.test(spoken.rest)) return true;
+    // 同じ数が続くとき、英語は「the two … together」のように2つ目を省くことが多いので、12 までは1語を何度使ってもよい。
+    if (value > 12) spoken.rest = spoken.rest.replace(single, "#");
+    return false;
   });
   return added.length || missing.length ? { added, missing } : null;
 }
