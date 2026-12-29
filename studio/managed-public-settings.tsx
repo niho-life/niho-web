@@ -5,7 +5,6 @@ import { api, ApiError, record, SessionExpiredError, text } from "./api-client.j
 import { LocalBusinessFields, localBusinessDraft, localBusinessFromDraft } from "./managed-local-business-fields.js";
 import { createManagedAssetLibrary } from "./managed-asset-library.js";
 import { ManagedAssetPicker } from "./managed-asset-picker.js";
-import { ManagedLivePreviewToolbarLink } from "./managed-live-preview-ui.js";
 
 type ScriptSummary = { readonly name: string; readonly sha256: string; readonly bytes: number; readonly pages?: readonly string[] };
 /** 保存済みの独自ドメインの接続状態（#967）。`forms_blocked` は、ページは届くがフォームの送信が届かないとき。 */
@@ -399,7 +398,7 @@ export function ManagedPublicSettings({ project, expire }: { project: Project; e
     {/* JavaScript は niho-edit で登録・編集する。GUI では、登録があるときだけ一覧と許可している外部 origin を読み取りで出す。 */}
     {version && siteScripts.length > 0 && <section className="studio-public-settings-form" aria-label="登録済みの JavaScript">
       <h3>登録済みの JavaScript</h3>
-      <p className="studio-help">公開ページと共有プレビューで実行します。編集キャンバスでは実行しません。 <ManagedLivePreviewToolbarLink siteId={project.site.id} /></p>
+      <p className="studio-help">サイト専用の独自ドメインのルートで公開したページだけで実行します。</p>
       <ul>{siteScripts.map((script) => <li key={script.sha256}><strong>{script.name}</strong> — {script.bytes.toLocaleString("ja-JP")} bytes — {script.pages === undefined ? "全ページ" : script.pages.length ? script.pages.join("、") : "対象ページなし"}</li>)}</ul>
       {savedOrigins.scriptOrigins.length > 0 && <p className="studio-help">読み込みを許可しているサイト: {savedOrigins.scriptOrigins.join("、")}</p>}
       {savedOrigins.connectOrigins.length > 0 && <p className="studio-help">通信を許可しているサイト: {savedOrigins.connectOrigins.join("、")}</p>}

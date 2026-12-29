@@ -20,6 +20,8 @@ Project と Site の ID、ページの版はサーバーが発行する。共有
 
 ## メンバー招待とログアウト
 
+運営担当者（`STUDIO_PROJECT_CREATORS`）だけを owner として招待・昇格できる。招待の承諾時にも同じ制限がある。社外の担当者には editor を使う。配備前に既存 owner と登録済みのメールアドレスを照合する。運営担当者の設定を変更しても既存のメンバーの役割は自動では変わらない。
+
 owner はプロジェクトの「メンバー」の画面の「メンバーを招待」から、メールアドレスと role を指定してメンバーを招待する（権限の変更・参加解除も同じ画面。プロジェクト設定には置かない）。招待の有効期間は作成時から7日間に固定し、`POST /api/projects/{projectId}/sites/{siteId}/invitations` の `expiresInDays` は `7` だけを受け付ける。作成した招待は Cloudflare Email Service から指定のメールアドレスへ送信し、招待 URL の token は D1 に保存せず SHA-256 hash だけを保存する。メールのリンクを開いた人は招待先アドレス宛の Cloudflare Access One-time PIN でログインし、招待内容を確認してから明示的に承諾する。送信に失敗した場合も招待は保持し、owner に共有用の招待 URL を返す。preview と accept は token、Project/Site、期限、未使用状態、認証済みメールを検証する。token が有効でも認証メールが招待先と異なる場合は `403 invitation_email_mismatch` を返し、招待先のメールアドレスは応答に含めない。
 
 Studio は招待 URL を読み取った後、token をアドレス欄から除く。アカウント切替では同じ招待へ戻れるよう token をタブ単位の `sessionStorage` に最大10分だけ保持し、Cloudflare Access の logout `returnTo` には含めない。Access JWT、個人情報、招待 token をアプリのログには出さない。
@@ -46,9 +48,9 @@ GUI のページ操作は次のとおり。
 
 GUI の共通部品と CLI の `site/styles.json` の `componentLibrary` は、同じ共通版の下書きに保存する。各ページには配置と「ページごとの値」が残る。新しい部品を配置したページを初めて出すときは、右上の「公開」でページと「サイト共通スタイル・共通の枠・部品ライブラリ」を選ぶ。CLI では `publish --selection` のファイルで `shared` に `site-styles` を指定する。部品のデザインだけを公開すると、公開中の配置を使うページが描き直される。ライブプレビューは下書きの部品を表示する。[Studio CLI の編集手順](studio-cli.md#studio-native-サイト共通スタイル)
 
-owner は Site の JavaScript を `POST /api/projects/{projectId}/sites/{siteId}/editor/site-scripts`（本文は JavaScript の UTF-8 bytes）で登録し、`SiteStyles.scripts` に名前・返った SHA-256・byte 数・任意の対象 page ID を保存する。本文は `sites/{siteId}/scripts/{sha256}.js` の `If-None-Match: *` を使う不変 object で、PageDocument には入れない。名前は `^[a-z][a-z0-9-]{0,40}$`、SHA-256 は小文字64桁、1ファイル256 KiB、16ファイル、合計1 MiBまで。`pages` の省略は全ページ。保存時に同じ Site のページと object の実在・size・hash を照合する。editor は GUI と CLI のどちらからも登録・変更できない。プロジェクト設定では、登録があるときだけ一覧と許可している外部 origin（`scriptOrigins`・`connectOrigins`）を読み取りで出し、共有プレビューを開ける。外部 origin は GUI では編集せず、`niho-edit --studio` の `site/public.json`（`site-public-save`）で編集する。GUI の公開設定の保存は、保存済みの値をそのまま送り返す。スタイルを読めなくても、ほかの公開設定は読み込める。編集キャンバスの `srcdoc` ではこの JavaScript を絶対に挿入・実行しない。
+owner は Site の JavaScript を `POST /api/projects/{projectId}/sites/{siteId}/editor/site-scripts`（本文は JavaScript の UTF-8 bytes）で登録し、`SiteStyles.scripts` に名前・返った SHA-256・byte 数・任意の対象 page ID を保存する。本文は `sites/{siteId}/scripts/{sha256}.js` の `If-None-Match: *` を使う不変 object で、PageDocument には入れない。名前は `^[a-z][a-z0-9-]{0,40}$`、SHA-256 は小文字64桁、1ファイル256 KiB、16ファイル、合計1 MiBまで。`pages` の省略は全ページ。保存時に同じ Site のページと object の実在・size・hash を照合する。editor は GUI と CLI のどちらからも登録・変更できない。プロジェクト設定では、登録があるときだけ一覧と許可している外部 origin（`scriptOrigins`・`connectOrigins`）を読み取りで出す。外部 origin は GUI では編集せず、`niho-edit --studio` の `site/public.json`（`site-public-save`）で編集する。GUI の公開設定の保存は、保存済みの値をそのまま送り返す。スタイルを読めなくても、ほかの公開設定は読み込める。編集キャンバスの `srcdoc` ではこの JavaScript を絶対に挿入・実行しない。
 
-登録する JavaScript は、JavaScript が無くても本文と操作が理解できる progressive enhancement にする。文書を書き換えず、対象は安定した `data-*` または `id` で選び、動きは `prefers-reduced-motion` を尊重する。共有 origin（`/s/{slug}/`）と2種類のプレビューの専用 origin では、JavaScript が他の Site と同じ origin で動く。storage を他の Site と共有し、フォーム送信の `Origin` 照合も Site の境界にならない。これは Studio の利用者が owner だけの間に限って許容する。owner 以外が使い始める前に、JavaScript を含む Site は独自ドメインを必須にし、共有 origin での公開を止める。
+登録する JavaScript は、JavaScript が無くても本文と操作が理解できる progressive enhancement にする。文書を書き換えず、対象は安定した `data-*` または `id` で選び、動きは `prefers-reduced-motion` を尊重する。登録した JavaScript は、サイトの主ドメインが専用の独自ドメインで、公開パスがルートのときだけ公開・配信する。共有 origin、パスを分けて使うドメイン、検証用 host、共有プレビューと選択内容プレビューでは実行しない。既存の公開版を復元した場合も同じ。配備前に JavaScript を使うサイトの主ドメインと、動作に必要な機能を確認する。
 
 公開の入口は2つで、STUDIO と同じ形にする（#528）。サイトの公開（編集画面の右上の「公開」と `niho-edit --studio publish`）は、「未公開の変更」一覧から選んだページと言語・共通変更を一括して生成し、全URLを用意できた後に公開ポインターを1回だけ切り替える。生成に失敗した場合はポインターを切り替えない。変更が無くても実行でき、全 route を確かめる（入力が同じ route は描かない）。CMS の項目は CMS の画面と `cms-publish` で項目ごとに公開し、サイトの公開と一覧には含めない。CMS の定義の変更（一覧の「CMS の定義」）はサイトの公開に含め、公開中の項目の公開中の値（下書きではない）を新しい定義へ移した言語ごとの release を同じ切替で出す。移せない値は 422 で項目と欄を返し、何も切り替えない。ページと言語だけの公開や共通変更だけの公開も、同じ入口で選択する。選択を省略した CLI・API 呼出しは一覧の全件を公開する。`publish --migration-all` は取込（#492）の検証 host だけで使う。
 
@@ -73,7 +75,7 @@ owner は Site の JavaScript を `POST /api/projects/{projectId}/sites/{siteId}
 
 サイト設定の共有プレビュー行は、閲覧メンバーに状態を見せ、owner だけにリンクの発行・作り直し・無効化を許可します。発行 token は `HMAC-SHA256(secret, siteId:version)` の先頭 128 bit で、D1 には保存しません。作り直しと無効化は version CAS で行い、前のリンクを直ちに失効させます。共有リンクを知っている人は、無効化されるまでログインせず最新の保存済み下書きを見られます。
 
-Studio Worker は専用 origin でのみ `/live/{slug}/...` を処理します。初回 query token は HttpOnly・Secure・SameSite=Strict cookie に移し、clean URL に redirect します。Worker log の query string は redaction されます。描画対象は固定ページ・共通スタイル・CMS 原文/訳文の現行下書きです。HTML は実際のページと同じ公開 renderer を使い、フォーム送信を無効化し、外部埋め込み・GA4・計測用 script を除きます。登録済み JavaScript だけは、その下書きと page が参照する SHA を `/live/{slug}/_niho/scripts/{sha}.js` から配信し、そのディレクトリだけを CSP で許可します。CSP はこの固定値に置き換えるため、公開用の CSP の上限（2048 字）では止めません。JavaScript の要求には、下書きのスタイルだけを読んで答えます（CMS やページの下書きは読みません）。`X-Robots-Tag: noindex, nofollow`、`Cache-Control: private, no-store`、`Referrer-Policy: no-referrer` を返し、同じ site/IP の要求を分あたり300件に制限します。
+Studio Worker は専用 origin でのみ `/live/{slug}/...` を処理します。初回 query token は HttpOnly・Secure・SameSite=Strict cookie に移し、clean URL に redirect します。Worker log の query string は redaction されます。描画対象は固定ページ・共通スタイル・CMS 原文/訳文の現行下書きです。HTML は実際のページと同じ公開 renderer を使い、フォーム送信を無効化し、外部埋め込み・GA4・計測用 script を除きます。登録した JavaScript は配信せず、CSP は `script-src 'none'` に固定します。`X-Robots-Tag: noindex, nofollow`、`Cache-Control: private, no-store`、`Referrer-Policy: no-referrer` を返し、同じ site/IP の要求を分あたり300件に制限します。
 
 CMS 項目の「プレビュー」とデザインエディタの共有プレビュー入口は、項目または現在開いているページの path を付けます。英語項目は locale の path で開きます。リンクが無効、または path が決まっていない場合はプレビューを開けない理由を表示します。
 
@@ -81,7 +83,7 @@ CMS 項目の「プレビュー」とデザインエディタの共有プレビ�
 
 右上の「公開」で未公開のページと言語・共通変更を選び、「選択内容をプレビュー」から確認 URL を開きます。ページは開いたときに生成します。この URL は選んだ下書きと、未選択のページ・共通設定・CMS の公開版を組み合わせます。サイト内のリンクも今回の組み合わせで確認できます。全下書きの共有リンクの発行状態に関わらず、対象 Site の公開権限で作れます。
 
-有効期間は最長24時間です。初回の URL の token は専用 origin で cookie に移し、clean URL で閲覧します。応答は `noindex`・`private, no-store`・`no-referrer` で、フォーム送信・外部埋め込み・計測を停止します。プレビューの記録にある登録済み JavaScript だけを `/publication/{slug}/{id}/_niho/scripts/{sha}.js` から配信し、CSP もそのディレクトリだけを許可します。プレビューに含めた内容を直すか公開すると、URL は使えなくなります（含めていないページの下書き保存では使えるままです）。そのときは、現在の内容でプレビューを作り直します。公開 pointer と公開履歴は、選択した変更を確定公開したときに更新します。[選択公開の規則](site-publication-contract.md#ページと言語共通変更の選択公開)
+有効期間は最長24時間です。初回の URL の token は専用 origin で cookie に移し、clean URL で閲覧します。応答は `noindex`・`private, no-store`・`no-referrer` で、フォーム送信・外部埋め込み・計測を停止します。登録した JavaScript は配信せず、CSP は `script-src 'none'` に固定します。プレビューに含めた内容を直すか公開すると、URL は使えなくなります（含めていないページの下書き保存では使えるままです）。そのときは、現在の内容でプレビューを作り直します。公開 pointer と公開履歴は、選択した変更を確定公開したときに更新します。[選択公開の規則](site-publication-contract.md#ページと言語共通変更の選択公開)
 
 ## 公開配信
 

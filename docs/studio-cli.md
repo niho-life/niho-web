@@ -22,7 +22,7 @@ niho-edit --studio --origin https://studio.example --site demo-site site-identit
 
 ## プロジェクトとメンバーの管理
 
-プロジェクト一覧と作成は、Studio のログイン中ユーザー本人の Access token で実行します。これらのプロジェクト管理コマンドは Service Auth に対応しません。`projects` は参加中のプロジェクトとサイトを一覧し、`project-create` は GUI と同じタイトル・公開スラッグ・言語（`ja` または `en`）で新しいプロジェクトを作ります。作成には `--confirm` が必要です。
+プロジェクト一覧と作成は、Studio のログイン中ユーザー本人の Access token で実行します。これらのプロジェクト管理コマンドは Service Auth に対応しません。`projects` は参加中のプロジェクトとサイトを一覧し、`project-create` は GUI と同じタイトル・公開スラッグ・言語（`ja` または `en`）で新しいプロジェクトを作ります。作成には `--confirm` と運営担当者の登録が必要です。owner での招待・昇格も運営担当者に限ります。
 
 ```sh
 niho-edit --studio --origin https://studio.example projects
@@ -179,7 +179,7 @@ niho-edit --studio --origin https://studio.example --site site-id publish
   - スタイルは、サーバーの現在の draft との差分を `styles edit` の edits にして送ります。使用中の値の削除は `referenced` として使用箇所を返します。名前の変更は推測しないので、`styles edit` の rename を使います。
   - JavaScript は JSON walker と分けて読み、path traversal・symlink・不正 UTF-8・上限超過を拒否します。変更した本文を先に不変 object として登録して返った SHA-256 と byte 数を `site/styles.json` に反映し、その後で styles の版を照合して保存します。競合時は公開も styles の切替も行いません。
 
-登録 JavaScript は `PageDocument` に置かず、編集キャンバスでは実行しません。JavaScript が無くても内容が見えて操作できるようにし、文書を書き換えず、安定した `data-*` / `id` を使い、`prefers-reduced-motion` を尊重してください。共有 origin（`/s/{slug}/`）と2種類のプレビューの専用 origin では、JavaScript が他の Site と同じ origin で動き、storage を共有し、フォーム送信の `Origin` 照合も Site の境界になりません。これは Studio の利用者が owner だけの間に限って許容します。owner 以外が使い始める前に、JavaScript を含む Site は独自ドメインを必須にし、共有 origin での公開を止めます。JavaScript の読込先・通信先（`scriptOrigins`・`connectOrigins`）は GUI では編集できず、`site/public.json` で編集します。
+登録 JavaScript は `PageDocument` に置かず、編集キャンバスでは実行しません。JavaScript が無くても内容が見えて操作できるようにし、文書を書き換えず、安定した `data-*` / `id` を使い、`prefers-reduced-motion` を尊重してください。登録 JavaScript が動くのは、主ドメインがサイト専用の独自ドメインで公開パスがルートのときだけです。共有 origin・検証 host・2種類のプレビューでは配信しません。JavaScript の読込先・通信先（`scriptOrigins`・`connectOrigins`）は GUI では編集できず、`site/public.json` で編集します。
 
 ## HTML 案の初回取り込み
 

@@ -635,11 +635,14 @@ export async function prepareManagedPagePublicationBatch(input: {
   readonly singleRoute?: ManagedPublicationSingleRoute;
 }) {
   const { singleRoute } = input;
-  const { store, targets, publicUrl, publicPrefix, current, siteStyles, siteStylesVersion, retain } = input;
+  const { store, targets, publicUrl, publicPrefix, current, siteStylesVersion, retain } = input;
   const siteId = input.siteId ?? targets[0]?.siteId;
   if (!siteId || targets.some((target) => target.siteId !== siteId)) throw new Error("managed publication target scope mismatch");
   const origin = publicUrl.origin;
   const publicBaseUrl = origin + publicPrefix;
+  // 共有ホストとプレビューにはサイト固有の実行コードを含めない。登録済みのスタイルはそのまま保持する。
+  const siteStyles = !input.previewUrls && store.publicOrigin && origin !== store.publicOrigin && !publicPrefix
+    ? input.siteStyles : { ...input.siteStyles, scripts: [] };
   const slashlessRoot = Boolean(publicPrefix && !input.previewUrls && store.slashlessRootUrl === publicBaseUrl);
   const siteName = current.siteName;
   const edition = current.published;
@@ -898,6 +901,6 @@ export async function prepareManagedPagePublicationBatch(input: {
     expectedPolicyVersion: current.policyVersion, expectedDomainVersion: current.domainVersion,
     expectedSiteStyleDraftVersion: current.styleDraftVersion, expectedSiteStylePublishedVersion: current.stylePublishedVersion,
     siteStylesVersion, publishSiteStyles: input.publishSiteStyles === true,
-    candidates, fontStylesheet: siteFontStylesheet?.digest ?? null, siteScripts: (siteStyles.scripts ?? []).map(({ sha256 }) => sha256),
+    candidates, fontStylesheet: siteFontStylesheet?.digest ?? null,
     renderedRoutes, reusedRoutes, warnings: warnings.slice(0, 100) };
 }

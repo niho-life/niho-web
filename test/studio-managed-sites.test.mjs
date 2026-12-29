@@ -257,6 +257,28 @@ testWithD1("project creation requires an explicit operator in both GUI and CLI",
   await body(await create(h.ownerToken, false), 503);
 });
 
+testWithD1("only operators may receive owner invitations, accept them or be promoted", async (t) => {
+  const h = await fixture(t);
+  const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Access", slug: "access", locale: "ja" }), 201);
+  const base = `/api/projects/${site.projectId}/sites/${site.siteId}`;
+  const post = (path, value, token = h.ownerToken) => h.send(MANAGEMENT_ORIGIN, "POST", base + path, value, { token });
+  const invite = (role) => post("/invitations", { email: "other@example.test", role, expiresInDays: 7 });
+  assert.equal((await body(await invite("owner"), 422)).error, "owner_requires_operator");
+  h.env.STUDIO_PROJECT_CREATORS += ",other@example.test";
+  const invitation = await body(await invite("owner"), 201);
+  const token = new URL(invitation.invitationUrl).searchParams.get("token");
+  h.env.STUDIO_PROJECT_CREATORS = "owner@example.test";
+  await body(await post("/invitations/preview", { token }, h.otherToken), 404);
+  await body(await post("/invitations/accept", { token }, h.otherToken), 409);
+  await body(await post("/invitations/revoke", { invitationId: invitation.invitation.id }), 200);
+  const editor = await body(await invite("editor"), 201);
+  await body(await post("/invitations/accept", { token: new URL(editor.invitationUrl).searchParams.get("token") }, h.otherToken), 200);
+  const promote = () => post("/members/role", { subject: OTHER, role: "owner" });
+  await body(await promote(), 409);
+  h.env.STUDIO_PROJECT_CREATORS += ",other@example.test";
+  await body(await promote(), 200);
+});
+
 /** サイトの公開（#528）。未公開の変更の一覧の版で、未公開の変更をまとめて公開する。 */
 async function publishSite(send, siteId, options = {}) {
   const operations = `/api/edit/v1/sites/${encodeURIComponent(siteId)}/operations/`;
@@ -728,29 +750,36 @@ testWithD1("owner site scripts are immutable, page-scoped, published and unavail
   const previewCookie = previewHandoff.headers.get("Set-Cookie").split(";", 1)[0];
   const previewPage = await h.fetch(previewHandoff.headers.get("Location"), { headers: { Cookie: previewCookie } });
   const previewHtml = await previewPage.text();
-  const previewScript = /<script type="module" src="([^"]+\/scripts\/[a-f0-9]{64}\.js)"><\/script>/u.exec(previewHtml)?.[1];
-  assert.ok(previewScript, "publication candidate keeps only the registered module");
-  assert.ok(/<script\b[^>]*\btype=["']module["'][^>]*\bsrc=["'][^"']*\/_niho\/scripts\/[a-f0-9]{64}\.js["']/iu.test(previewHtml), previewHtml);
-  assert.match(previewPage.headers.get("Content-Security-Policy"), /script-src https:\/\/draft\.example\.test\/publication\/site-scripts\/[a-f0-9]{32}\/_niho\/scripts\//u);
-  const previewSource = await h.fetch(new URL(previewScript, h.env.LIVE_PREVIEW_ORIGIN), { headers: { Cookie: previewCookie } });
-  assert.equal(previewSource.status, 200); assert.deepEqual(Buffer.from(await previewSource.arrayBuffer()), Buffer.from(source));
+  assert.doesNotMatch(previewHtml, /<script\b/u);
+  assert.match(previewPage.headers.get("Content-Security-Policy"), /script-src 'none'/u);
+  const previewSource = await h.fetch(new URL(`_niho/scripts/${sha256}.js`, previewHandoff.headers.get("Location")), { headers: { Cookie: previewCookie } });
+  assert.equal(previewSource.status, 404);
 
   assert.equal((await publishSite(h.send, site.siteId)).status, "released");
+  const shared = await h.fetch(`${PUBLIC_ORIGIN}/s/site-scripts/`);
+  assert.ok(!(await shared.text()).includes(sha256));
+  assert.equal((await h.fetch(`${PUBLIC_ORIGIN}/s/site-scripts/_niho/scripts/${sha256}.js`)).status, 404);
+  const domain = await body(await h.send(MANAGEMENT_ORIGIN, "GET", editor + "/public-domain"), 200);
+  await body(await h.send(MANAGEMENT_ORIGIN, "POST", editor + "/public-domain", { expectedVersion: domain.version, domain: "scripts.example.test", noindex: false }), 200);
+  assert.equal((await publishSite(h.send, site.siteId)).status, "released");
+  const dedicated = "https://scripts.example.test";
+  assert.equal((await h.fetch(`${PUBLIC_ORIGIN}/s/site-scripts/_niho/scripts/${sha256}.js`)).status, 404);
+  assert.doesNotMatch((await h.fetch(`${PUBLIC_ORIGIN}/s/site-scripts/`, { headers: { "Cache-Control": "no-cache" } })).headers.get("Content-Security-Policy"), /_niho\/scripts/u);
   const firstRelease = (await body(await h.send(MANAGEMENT_ORIGIN, "GET", editor + "/publication-history"), 200)).currentReleaseId;
   const manifestPointer = () => h.sqlite.prepare("SELECT manifest_key FROM managed_site_publication_state WHERE site_id = ?").get(site.siteId).manifest_key;
   const firstManifest = JSON.parse(h.objects.get(manifestPointer()));
-  const page = await h.fetch(`${PUBLIC_ORIGIN}/s/site-scripts/`);
+  const page = await h.fetch(`${dedicated}/`);
   const html = await page.text();
-  const scriptPath = `/s/site-scripts/_niho/scripts/${sha256}.js`;
+  const scriptPath = `/_niho/scripts/${sha256}.js`;
   assert.ok(html.includes(`<script type="module" src="${scriptPath}"></script></body>`));
-  assert.match(page.headers.get("Content-Security-Policy"), /script-src [^;]*https:\/\/sites\.example\/s\/site-scripts\/_niho\/scripts\//u);
-  const script = await h.fetch(`${PUBLIC_ORIGIN}${scriptPath}`);
+  assert.match(page.headers.get("Content-Security-Policy"), /script-src [^;]*https:\/\/scripts\.example\.test\/_niho\/scripts\//u);
+  const script = await h.fetch(`${dedicated}${scriptPath}`);
   assert.equal(script.status, 200); assert.deepEqual(Buffer.from(await script.arrayBuffer()), Buffer.from(source));
   assert.equal(script.headers.get("Cache-Control"), "public, max-age=31536000, immutable");
-  const about = await h.fetch(`${PUBLIC_ORIGIN}/s/site-scripts/about`, { headers: { "Cache-Control": "no-cache" } });
+  const about = await h.fetch(`${dedicated}/about`, { headers: { "Cache-Control": "no-cache" } });
   assert.ok(!(await about.text()).includes(sha256), "page-scoped JavaScript is absent from other pages");
-  assert.doesNotMatch(about.headers.get("Content-Security-Policy"), /\/s\/site-scripts\/_niho\/scripts\//u);
-  assert.equal((await h.fetch(`${PUBLIC_ORIGIN}/s/site-scripts/_niho/scripts/${"f".repeat(64)}.js`)).status, 404);
+  assert.doesNotMatch(about.headers.get("Content-Security-Policy"), /\/_niho\/scripts\//u);
+  assert.equal((await h.fetch(`${dedicated}/_niho/scripts/${"f".repeat(64)}.js`)).status, 404);
 
   const nextSource = "document.body.dataset.enhanced = 'v2';\n";
   const nextUploaded = await body(await upload(site, nextSource), 200);
@@ -759,18 +788,25 @@ testWithD1("owner site scripts are immutable, page-scoped, published and unavail
   }), 200);
   assert.equal(nextSaved.status, "saved");
   assert.equal((await publishSite(h.send, site.siteId)).status, "released");
-  const secondPage = await h.fetch(`${PUBLIC_ORIGIN}/s/site-scripts/`, { headers: { "Cache-Control": "no-cache" } }), secondHtml = await secondPage.text();
+  const secondPage = await h.fetch(`${dedicated}/`, { headers: { "Cache-Control": "no-cache" } }), secondHtml = await secondPage.text();
   assert.ok(secondHtml.includes(nextUploaded.sha256)); assert.ok(!secondHtml.includes(sha256));
   assert.notEqual(JSON.parse(h.objects.get(manifestPointer())).siteStylesVersion, firstManifest.siteStylesVersion);
   const currentRelease = (await body(await h.send(MANAGEMENT_ORIGIN, "GET", editor + "/publication-history"), 200)).currentReleaseId;
   assert.equal((await body(await h.send(MANAGEMENT_ORIGIN, "POST", editor + "/rollback", {
     expectedVersion: currentRelease, releaseId: firstRelease
   }), 200)).status, "rolled_back");
-  const restoredPage = await h.fetch(`${PUBLIC_ORIGIN}/s/site-scripts/`, { headers: { "Cache-Control": "no-cache" } }), restoredHtml = await restoredPage.text();
+  const restoredPage = await h.fetch(`${dedicated}/`, { headers: { "Cache-Control": "no-cache" } }), restoredHtml = await restoredPage.text();
   assert.ok(restoredHtml.includes(sha256)); assert.ok(!restoredHtml.includes(nextUploaded.sha256), "HTML and script metadata roll back together");
   assert.equal(JSON.parse(h.objects.get(manifestPointer())).siteStylesVersion, firstManifest.siteStylesVersion);
-  assert.equal((await h.fetch(`${PUBLIC_ORIGIN}/s/site-scripts/_niho/scripts/${nextUploaded.sha256}.js`, { headers: { "Cache-Control": "no-cache" } })).status, 404,
+  assert.equal((await h.fetch(`${dedicated}/_niho/scripts/${nextUploaded.sha256}.js`, { headers: { "Cache-Control": "no-cache" } })).status, 404,
     "the Worker stops serving a script no route in the restored manifest references");
+
+  const currentDomain = await body(await h.send(MANAGEMENT_ORIGIN, "GET", editor + "/public-domain"), 200);
+  await body(await h.send(MANAGEMENT_ORIGIN, "POST", editor + "/public-domain", { expectedVersion: currentDomain.version, domain: null, noindex: false }), 200);
+  assert.equal((await publishSite(h.send, site.siteId)).status, "released");
+  const backOnShared = await h.fetch(`${PUBLIC_ORIGIN}/s/site-scripts/`, { headers: { "Cache-Control": "no-cache" } });
+  assert.ok(!(await backOnShared.text()).includes(sha256));
+  assert.equal(JSON.parse(h.objects.get(manifestPointer())).routes.some((route) => route.scripts?.length), false);
 
   const settingsPath = editor + "/public-settings";
   const settings = await body(await h.send(MANAGEMENT_ORIGIN, "GET", settingsPath), 200);
@@ -4348,16 +4384,16 @@ testWithD1("共有ライブプレビューはオーナーだけが発行・停�
   assert.equal(live.headers.get("Cache-Control"), "private, no-store");
   assert.equal(live.headers.get("Referrer-Policy"), "no-referrer");
   assert.equal(live.headers.get("X-Robots-Tag"), "noindex, nofollow");
-  assert.match(live.headers.get("Content-Security-Policy"), /script-src https:\/\/draft\.example\.test\/live\/live-preview-site\/_niho\/scripts\//u);
+  assert.match(live.headers.get("Content-Security-Policy"), /script-src 'none'/u);
   const html = await live.text();
   assert.match(html, /ライブプレビュー限定の記事/u);
-  assert.ok(html.includes(`<script type="module" src="/live/live-preview-site/_niho/scripts/${scriptSha}.js"></script>`));
+  assert.doesNotMatch(html, /<script\b/u);
   assert.match(html, /<meta name="robots" content="noindex, nofollow">/u);
   assert.doesNotMatch(html, /rel="canonical"|hreflang=|application\/ld\+json|googletagmanager/u);
   h.queryLog.length = 0;
   const liveScript = await h.send(origin, "GET", `/live/live-preview-site/_niho/scripts/${scriptSha}.js`, undefined,
     { auth: false, headers: { Cookie: cookie, "CF-Connecting-IP": "192.0.2.8" } });
-  assert.equal(liveScript.status, 200); assert.equal(await liveScript.text(), scriptSource);
+  assert.equal(liveScript.status, 404);
   assert.ok(!h.queryLog.some(({ query }) => query.includes("version.document_json") || query.includes("WITH host_paths")),
     "スクリプトの要求では、ページの source も CMS の route table も読まない");
   const head = await h.send(origin, "HEAD", cleanArticle, undefined, { auth: false, headers: { Cookie: cookie } });
@@ -7141,6 +7177,8 @@ async function cmsChangedFixture(t, slug) {
 testWithD1("CMS detail routes rebuild when site scripts are added, changed and removed", async (t) => {
   const f = await cmsChangedFixture(t, "cms-script-input");
   const { h, site } = f;
+  const domain = await body(await f.browser("GET", "/public-domain"), 200);
+  await body(await f.browser("POST", "/public-domain", { expectedVersion: domain.version, domain: "cms-scripts.example.test", noindex: false }), 200);
   const { page } = await pageChange(f.browser, { action: "create", siteId: site.siteId, locale: "ja", title: "Article", path: "/articles" });
   const draft = await body(await f.browser("GET", "/" + page.pageId), 200);
   await body(await f.browser("PUT", "/" + page.pageId + "/draft", { expectedVersion: draft.version,
@@ -7158,7 +7196,7 @@ testWithD1("CMS detail routes rebuild when site scripts are added, changed and r
       expectedVersion: styles.draft.version, edits: [{ type: "scripts", value: scripts }]
     }), 200)).status, "saved");
     assert.equal((await body(await f.publishChanged(), 200)).status, "released");
-    return (await f.lookup("/articles/first")).text();
+    return (await h.fetch("https://cms-scripts.example.test/articles/first", { headers: { "Cache-Control": "no-cache" } })).text();
   };
   const first = await upload("export const version = 1;"), second = await upload("export const version = 2;");
   assert.ok((await edit([{ name: "enhance", ...first }])).includes(first.sha256));

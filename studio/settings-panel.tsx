@@ -202,6 +202,7 @@ export function StudioMemberAdministration({ project, expire, fallback }: { read
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
       else if (error instanceof ApiError && error.code === "final_owner_required") setMessage("最後のオーナーは降格・削除できません。");
+      else if (error instanceof ApiError && error.code === "owner_requires_operator") setMessage("オーナーになれるのは運営担当者だけです。");
       else if (error instanceof ApiError && error.status === 403) { setState({ status: "hidden" }); setMessage(""); }
       else setMessage("操作を完了できませんでした。最新の状態を確認して再度お試しください。");
     } finally { setBusy(false); }
@@ -226,6 +227,7 @@ export function StudioMemberAdministration({ project, expire, fallback }: { read
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
       else if (error instanceof ApiError && error.status === 403) { setState({ status: "hidden" }); setMessage(""); }
+      else if (error instanceof ApiError && error.code === "owner_requires_operator") setMessage("オーナーになれるのは運営担当者だけです。編集者として招待してください。");
       else setMessage("招待を作成できませんでした。入力と最新の権限を確認してください。");
     } finally { setBusy(false); }
   };
