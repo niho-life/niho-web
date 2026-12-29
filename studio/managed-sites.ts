@@ -46,7 +46,6 @@ import { localizedPathIdentity } from "./managed-locale-links.js";
 import { validatePagePath } from "../src/pages.js";
 import { usedFontFamilies } from "./managed-public-fonts.js";
 import type { SiteStyles, SiteStylesVersion } from "../src/site-styles.js";
-import { siteScriptObjectKey, siteScriptsForPage } from "../src/site-scripts.js";
 import { componentUsage, resolvePageDocument } from "../src/components.js";
 
 type D1Meta = { readonly changes?: number };
@@ -1598,13 +1597,9 @@ function livePreviewDocument(document: PageDocument): PageDocument {
 }
 
 export function privateLivePreviewHtml(html: string, fontStylesheet?: { readonly css: string } | null,
-  options: { readonly preserveFontLink?: boolean; readonly scriptPrefix?: string } = {}): string {
-  const allowedScript = options.scriptPrefix ? new RegExp(`^${options.scriptPrefix.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}/_niho/scripts/[a-f0-9]{64}\\.js$`, "u") : null;
+  options: { readonly preserveFontLink?: boolean } = {}): string {
   let result = html
-    .replace(/<script\b([^>]*)>[\s\S]*?<\/script\s*>/giu, (tag, attributes: string) => {
-      const source = /\bsrc\s*=\s*["']([^"']+)["']/iu.exec(attributes)?.[1];
-      return source && allowedScript?.test(source) && /\btype\s*=\s*["']module["']/iu.test(attributes) ? tag : "";
-    })
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/giu, "")
     .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe\s*>/giu, '<div role="status">公開内容のプレビューでは埋め込みを表示しません。</div>')
     // 地図を描くプログラムは読み込まないので、空の枠にしない。
     .replace(/(<(div|section)\b[^>]*\bdata-nw-cms-map="[^"]*"[^>]*>)(<\/\2>)/gu, '$1<span role="status">公開内容のプレビューでは地図を表示しません。</span>$3')
@@ -1620,15 +1615,12 @@ export function privateLivePreviewHtml(html: string, fontStylesheet?: { readonly
   return result;
 }
 
-export function privateLivePreviewContentSecurityPolicy(origin: string, prefix: string, allowSiteScripts = false): string {
-  return `default-src 'none'; script-src ${allowSiteScripts ? `${origin}${prefix}/_niho/scripts/` : "'none'"}; style-src 'unsafe-inline' https:; img-src https: data:; media-src https:; font-src https: data:; frame-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
-}
+export const privateLivePreviewContentSecurityPolicy = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline' https:; img-src https: data:; media-src https: data:; font-src https: data:; frame-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
-function livePreviewHtmlResponse(html: string, origin: string, prefix: string): Response {
+function livePreviewHtmlResponse(html: string): Response {
   const headers = new Headers({
     "Cache-Control": "no-store",
-    "Content-Security-Policy": privateLivePreviewContentSecurityPolicy(origin, prefix,
-      /<script\b[^>]*\btype=["']module["'][^>]*\bsrc=["'][^"']*\/_niho\/scripts\/[a-f0-9]{64}\.js["']/iu.test(html)),
+    "Content-Security-Policy": privateLivePreviewContentSecurityPolicy,
     "Content-Type": "text/html; charset=utf-8",
     "Cross-Origin-Resource-Policy": "same-origin",
     "Referrer-Policy": "no-referrer",
@@ -1665,24 +1657,13 @@ export async function renderManagedLivePreviewPage(input: {
     } });
     return response;
   }
+  if (path.startsWith("/_niho/scripts/")) return null;
   const owner = await previewOwner(store.db, siteId, slug);
   if (!owner) return null;
   const { actor, projectId } = owner;
   const edition = await managedPublicationSnapshot(store, actor, projectId, siteId);
   if (!edition) return null;
   const { styles, componentLibrary } = edition.styles.draft;
-  // スクリプトは下書きのスタイルだけで決まる。CMS の snapshot やページの source を読む前に返す。
-  const scriptRequest = /^\/_niho\/scripts\/([a-f0-9]{64})\.js$/u.exec(path);
-  if (scriptRequest) {
-    const script = styles.scripts?.find(({ sha256, pages }) => sha256 === scriptRequest[1]
-      && (pages === undefined || edition.pages.some(({ page_id }) => pages.includes(page_id))));
-    if (!script) return null;
-    const object = await store.bucket.get(siteScriptObjectKey(siteId, script.sha256));
-    if (!object) return null;
-    const headers = new Headers({ "Cache-Control": "private, max-age=31536000, immutable", "Content-Type": "text/javascript; charset=utf-8",
-      "ETag": `"${script.sha256}"`, "X-Content-Type-Options": "nosniff" });
-    return new Response(await object.arrayBuffer(), { headers });
-  }
   const cmsSite = await store.site({ projectId, siteId, actor: { id: actor.subject, cli: false } }, "cms.read");
   const currentSources = await managedPublicationSources(store.db, siteId, edition.pages.map(({ page_id, locale, current_revision }) =>
     ({ pageId: page_id, locale, revision: current_revision })));
@@ -1772,8 +1753,8 @@ export async function renderManagedLivePreviewPage(input: {
       siteName: edition.siteName, embeds: [], assets: reader.pageAssets(references), imageResizeOrigin: store.imageResizeOrigin,
       siteStyles: styles, forceNoindex: true, catalog: reader, inputs: reader,
       ...(target.bindings?.detail ? { cmsDetailItem: true, richTextNodeIds: cmsRichTextContainerIds(target.bindings) } : {}),
-      ...(cmsArticle ? { cmsArticle } : {}), forms: [], siteScripts: siteScriptsForPage(styles.scripts, target.pageId), replacesContentSecurityPolicy: true });
-    return livePreviewHtmlResponse(privateLivePreviewHtml(rendered.html, rendered.fontStylesheet, { scriptPrefix: prefix }), origin, prefix);
+      ...(cmsArticle ? { cmsArticle } : {}), forms: [], replacesContentSecurityPolicy: true });
+    return livePreviewHtmlResponse(privateLivePreviewHtml(rendered.html, rendered.fontStylesheet));
   }
   if (cmsStatic) {
     // 汎用の詳細（`/cms/…`）は、公開と同じく詳細テンプレートのページへ転送する（下書きの項目も）。
@@ -1784,10 +1765,7 @@ export async function renderManagedLivePreviewPage(input: {
       rewriteInternalLinks: true, assets: assetSources, assetOrigin: store.publicOrigin, imageResizeOrigin: store.imageResizeOrigin });
     for await (const route of directCms.renderRoutes()) {
       if (route.path === path && typeof route.html === "string") {
-        const scripts = siteScriptsForPage(styles.scripts, route.pageId);
-        const tags = scripts.map(({ sha256 }) => `<script type="module" src="${prefix}/_niho/scripts/${sha256}.js"></script>`).join("");
-        const html = tags && route.html.includes("</body>") ? route.html.replace("</body>", `${tags}</body>`) : route.html;
-        return livePreviewHtmlResponse(privateLivePreviewHtml(html, undefined, { scriptPrefix: prefix }), origin, prefix);
+        return livePreviewHtmlResponse(privateLivePreviewHtml(route.html));
       }
     }
   }
@@ -2225,7 +2203,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
     const record: PublicationPreviewRecord = { format: "publication-preview/2", siteId, slug: preview.slug, previewId: preview.id,
       ...(input.scope === "selection" ? { selection: { scope: "selection", pages: input.pages.map(({ pageId, locale }) => ({ pageId, locale })), shared: input.shared } } : {}),
       fingerprint, publicationBaseUrl: publicationBase.url, ...(prepared.fontStylesheet ? { fontStylesheet: prepared.fontStylesheet } : {}),
-      scripts: prepared.siteScripts, createdAt: new Date().toISOString(), expiresAt: expires };
+      scripts: [], createdAt: new Date().toISOString(), expiresAt: expires };
     const stored = await store.bucket.put(`managed-sites/${siteId}/publication-previews/${preview.id}.json`, JSON.stringify(record),
       { onlyIf: new Headers({ "If-None-Match": "*" }) });
     if (stored === null) throw new Error("publication preview id conflict");

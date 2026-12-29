@@ -1116,6 +1116,7 @@ async function createInvitation(request: Request, env: Env, identity: AccessIden
   if (!validRole(body.role)) throw new InvalidInputError("invalid role");
   if (body.expiresInDays !== INVITATION_EXPIRY_DAYS) throw new InvalidInputError("invalid expiry");
   const role = body.role;
+  if (role === "owner" && !studioOperators(env).includes(email)) return json({ error: "owner_requires_operator" }, 422);
   const now = Math.floor(Date.now() / 1000);
   const expiresAt = now + INVITATION_EXPIRY_DAYS * 86_400;
   const token = randomToken();
@@ -1180,6 +1181,7 @@ async function invitationPreview(env: Env, identity: AccessIdentity, projectId: 
   `).bind(hash, projectId, siteId).first<InvitationPreviewRow>();
   if (!row) return json({ error: "invitation_unavailable" }, 404);
   if (row.email !== identity.email) return json({ error: "invitation_email_mismatch" }, 403);
+  if (row.role === "owner" && !studioOperators(env).includes(identity.email)) return json({ error: "invitation_unavailable" }, 404);
   if (!validName(row.project_name) || !validName(row.site_name) || !validRole(row.role)) throw new Error("invalid stored invitation");
   return json({
     status: "ready",
@@ -1198,11 +1200,12 @@ async function acceptInvitation(env: Env, identity: AccessIdentity, projectId: s
         FROM project_invitations AS i
         JOIN sites AS s ON s.project_id = i.project_id
        WHERE i.token_hash = ?3 AND i.email = ?2
+         AND (i.role = 'editor' OR ?7 = 1)
          AND i.project_id = ?4 AND s.id = ?5
          AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > unixepoch()
          AND (SELECT count(*) FROM project_members WHERE project_id = i.project_id) < ?6
       ON CONFLICT DO NOTHING
-    `).bind(identity.subject, identity.email, hash, projectId, siteId, MAX_PROJECT_MEMBERS),
+    `).bind(identity.subject, identity.email, hash, projectId, siteId, MAX_PROJECT_MEMBERS, Number(studioOperators(env).includes(identity.email))),
     env.DB.prepare(`
       UPDATE project_invitations
          SET used_at = unixepoch(), accepted_subject = ?1
@@ -1276,13 +1279,14 @@ async function changeMemberRole(env: Env, identity: AccessIdentity, projectId: s
         UPDATE project_members
            SET role = ?5
          WHERE project_id = ?2 AND access_subject = ?4 AND role <> ?5
+           AND (?5 = 'editor' OR email IN (SELECT value FROM json_each(?6)))
            AND EXISTS (
              SELECT 1 FROM project_members AS actor
              JOIN sites AS s ON s.project_id = actor.project_id
               WHERE actor.access_subject = ?1 AND actor.role = 'owner'
                 AND actor.project_id = ?2 AND s.id = ?3
            )
-      `).bind(identity.subject, projectId, siteId, body.subject, body.role),
+      `).bind(identity.subject, projectId, siteId, body.subject, body.role, JSON.stringify(studioOperators(env))),
       env.DB.prepare(`
         INSERT INTO studio_audit_records (project_id, actor_subject, action, target)
         SELECT ?2, ?1, ?3, ?4 WHERE changes() = 1
@@ -3436,10 +3440,9 @@ async function handle(request: Request, env: Env, timing: StudioRequestTiming, a
         const response = await publicationPreviewManifestRequest(request, { DB: env.DB, CMS_OBJECTS: page.bucket },
           { siteId: record.siteId, slug: record.slug, manifestKey: page.manifestKey, path, prefix });
         if (!response.headers.get("Content-Type")?.startsWith("text/html") || !response.body) return response;
-        const html = privateLivePreviewHtml(await response.text(), undefined, { preserveFontLink: true, scriptPrefix: prefix });
+        const html = privateLivePreviewHtml(await response.text(), undefined, { preserveFontLink: true });
         const headers = new Headers(response.headers);
-        headers.set("Content-Security-Policy", privateLivePreviewContentSecurityPolicy(liveOrigin, prefix,
-          /<script\b[^>]*\btype=["']module["'][^>]*\bsrc=["'][^"']*\/_niho\/scripts\/[a-f0-9]{64}\.js["']/iu.test(html)));
+        headers.set("Content-Security-Policy", privateLivePreviewContentSecurityPolicy);
         return new Response(html, { status: response.status, headers });
       }
     });

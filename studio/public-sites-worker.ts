@@ -601,6 +601,10 @@ export async function publishedSiteRequest(request: Request, env: PublicEnv, con
     let manifest = await publishedManifest(env, lookups, host.site_id, pointer);
     if (!manifest) return unavailable(noindex);
     if (expectedPublicBase && manifest.publicBaseUrl !== expectedPublicBase) return unavailable(noindex);
+    // 旧版や復元した manifest も配信時に検査する。共有ホスト経由の転送では専用ホストの権限を使わない。
+    const dedicatedHost = !!env.PUBLIC_SITES_ORIGIN && url.origin !== env.PUBLIC_SITES_ORIGIN && !configuredPreview
+      && !expectedPublicBase && host.is_primary === 1 && !host.path_prefix;
+    if (!dedicatedHost && path.startsWith("/_niho/scripts/")) return notFound(noindex);
     const siteScript = await publishedSiteScript(request, env, host.site_id,
       (sha256) => manifest!.routes.some((route) => route.scripts?.some((script) => script.sha256 === sha256)), path, noindex);
     if (siteScript) return siteScript;
@@ -641,7 +645,10 @@ export async function publishedSiteRequest(request: Request, env: PublicEnv, con
       headers.set("Content-Type", "application/json; charset=utf-8");
       return new Response(JSON.stringify({ src: embed.src }), { status: 200, headers });
     }
-    return await publishedHtml(request, url, env, host.site_id, publicationId, route, noindex, context);
+    // 旧版の script がブラウザのキャッシュに残っていても、共有ホストでは実行を許可しない。
+    const safeRoute = !dedicatedHost && route.scripts?.length ? { ...route,
+      contentSecurityPolicy: route.contentSecurityPolicy.replace(/\s+https:\/\/[^;\s]+\/_niho\/scripts\//gu, "") } : route;
+    return await publishedHtml(request, url, env, host.site_id, publicationId, safeRoute, noindex, context);
   } catch (error) {
     if (noindex) return unavailable(true);
     throw error;
@@ -664,7 +671,7 @@ export async function publicationPreviewAssetRequest(request: Request, env: Pick
   if (path === MANAGED_CURRENT_FONT_STYLESHEET_PATH) {
     return publicationPreviewFontStylesheet(await currentFontStylesheet(request, env as PublicEnv, siteId, input.fontStylesheet), input.publicationBaseUrl);
   }
-  return await publishedSiteScript(request, env, siteId, (sha256) => input.scripts.includes(sha256), path, true) ?? notFound(true);
+  return notFound(true);
 }
 
 /** Serve one prepared manifest without consulting or changing the site's published pointer. */
