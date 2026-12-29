@@ -6,6 +6,7 @@ import type { AssetReference, PageNode } from "../src/types.js";
 export const STUDIO_UPLOAD_PROVIDER = "studio-upload";
 export const MIGRATED_PROVIDER = "kamakura-source";
 export const STUDIO_ASSET_MAX_BYTES = 20 * 1024 * 1024;
+const SITE_UPLOAD_LIMIT_BYTES = 1024 * 1024 * 1024;
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 const EXTENSION: Readonly<Record<string, string>> = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/avif": "avif", "image/gif": "gif" };
 const MIME_BY_EXTENSION = Object.fromEntries(Object.entries(EXTENSION).map(([mime, extension]) => [extension, mime]));
@@ -339,7 +340,7 @@ function legacyLibraryAsset(siteId: string, asset: CmsPublicAsset): LibraryAsset
 
 export type UploadOutcome =
   | { readonly status: "uploaded"; readonly asset: LibraryAsset }
-  | { readonly status: "rejected"; readonly reason: "type" | "size" | "invalid" };
+  | { readonly status: "rejected"; readonly reason: "type" | "size" | "invalid" | "quota" };
 
 /** 受け取った本文の検査と保存。入力の検査はここで 1 回だけ行う。 */
 export async function uploadStudioAsset(db: AssetDatabase, bucket: AssetBucket, siteId: string, publicOrigin: string, subject: string,
@@ -370,13 +371,23 @@ export async function uploadStudioAsset(db: AssetDatabase, bucket: AssetBucket, 
   const find = () => db.prepare(`SELECT ${COLUMNS} FROM managed_site_assets WHERE site_id = ?1 AND content_sha256 = ?2`).bind(siteId, sha).first<AssetRow>();
   let row = await find();
   if (!row) {
+    // 上限到達後の新しい画像は R2 に送らない。並行アップロードに備え、登録時にも同じ条件を使う。
+    const fits = "(SELECT COALESCE(SUM(byte_length), 0) FROM managed_site_assets WHERE site_id = ?1) + ?2 <= ?3";
+    const quota = await db.prepare(`SELECT ${fits} AS fits`).bind(siteId, length, SITE_UPLOAD_LIMIT_BYTES).first<{ fits: number }>();
+    if (!quota) throw new Error("studio asset quota lookup failed");
+    if (!quota.fits) {
+      // 最初の照合後に同じ画像の登録が完了していれば、満杯でもその画像を返す。
+      const duplicate = await find();
+      return duplicate ? { status: "uploaded", asset: libraryAsset(siteId, publicOrigin, duplicate) } : { status: "rejected", reason: "quota" };
+    }
     // 名前が内容そのものなので、既にあれば同じバイト列。put が失敗した場合は D1 に書かない。
     await bucket.put(`sites/${siteId}/assets/${sha}`, bytes.buffer, { onlyIf: new Headers({ "If-None-Match": "*" }) });
     const inserted = await db.prepare(`INSERT INTO managed_site_assets (site_id, asset_id, content_sha256, mime_type, byte_length, width, height, name, created_by_subject)
-      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT (site_id, content_sha256) DO NOTHING`)
-      .bind(siteId, randomAssetId(), sha, declared, length, dimensions?.width ?? null, dimensions?.height ?? null, name, subject).all();
+      SELECT ?1, ?4, ?5, ?6, ?2, ?7, ?8, ?9, ?10 WHERE ${fits} ON CONFLICT (site_id, content_sha256) DO NOTHING`)
+      .bind(siteId, length, SITE_UPLOAD_LIMIT_BYTES, randomAssetId(), sha, declared, dimensions?.width ?? null, dimensions?.height ?? null, name, subject).all();
     if (!inserted.success) throw new Error("studio asset insert failed");
     row = await find();
+    if (!row && inserted.meta?.changes === 0) return { status: "rejected", reason: "quota" };
   }
   if (!row) throw new Error("studio asset insert failed");
   return { status: "uploaded", asset: libraryAsset(siteId, publicOrigin, row) };
@@ -448,7 +459,7 @@ export async function managedAssetsOperation(request: Request, operation: "asset
   }
   if (operation === "assets.upload") {
     const result = await uploadStudioAsset(store.db, store.bucket, siteId, publicOrigin, subject, request);
-    return json(result, result.status === "uploaded" ? 200 : result.reason === "size" ? 413 : 400);
+    return json(result, result.status === "uploaded" ? 200 : result.reason === "size" ? 413 : result.reason === "quota" ? 409 : 400);
   }
   const declared = request.headers.get("Content-Length");
   if (declared !== null && (!/^\d{1,5}$/u.test(declared) || Number(declared) > LIST_BODY_MAX_BYTES)) return json({ error: "invalid_request" }, 400);

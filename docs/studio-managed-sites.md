@@ -151,7 +151,7 @@ Studio 内サイトは、アップロードした画像をページの画像・�
 - 配信: `PUBLIC_SITES_ORIGIN` の `/_niho/assets/{id}.{ext}` を公開 Worker が R2 から返す（`Cache-Control: public, max-age=31536000, immutable`、`X-Content-Type-Options: nosniff`）。不明な ID や形式と合わない拡張子は 404。公開 HTML の `src` はこの絶対 URL で、CSP は asset manifest の完全一致で許可する。本文やページに URL で置いた画像も、その Site の素材の記録にある ID なら同じく許可する（`resourceOrigins` の設定は要らない）。別の Site の素材の URL は許可しない。
 - 幅別 `srcset`: 環境変数 `PUBLIC_IMAGE_RESIZING=cloudflare` のときだけ、ページの画像に `/cdn-cgi/image/width=W,format=auto/_niho/assets/...` の候補を出す（ゾーンで Image Resizing が有効なこと）。未設定なら原寸の 1 枚。
 - 名前と既定の代替テキストの変更: `PUT .../assets.update/studio-upload/{id}`（本文 `{ expectedVersion, changes: { name?, alt? } }`。`pages.edit` と同じ権限）。素材の版は `{sha256}.{変更回数}` で、古い版からの保存は 409、フォルダなど他の項目は 400。取り込んだ画像（`kamakura-source`）は読み取り専用で、出所の `capabilities.editMetadata` は false。GUI の素材の詳細と `niho-edit --studio assets-update studio-upload <id> --json` が同じ経路を使う。
-- 削除と使用状況の集計は未実装（上げた画像は残る）。サイトごとの総量上限もない。
+- アップロードした画像（studio-upload）の登録済み合計は1サイト 1 GiB まで。既存分も含めて `managed_site_assets` の登録量を合計する。取り込み画像は対象外。同じサイトに同じ画像を再送しても加算しない。上限に達したサイトでも既存素材を利用できる。新規登録の超過は 409 `{ status: "rejected", reason: "quota" }`。削除は未実装。運営側が上限を変更する場合は `studio/managed-assets.ts` の `SITE_UPLOAD_LIMIT_BYTES` を変更し、検証して配備する。R2 の保存後に D1 の登録が失敗した場合や並行登録で上限に達した場合は、未登録のオブジェクトが残り得る。登録済み画像の総量を制限する仕組みで、R2 全体の課金上限は設けない。
 
 ## CMS
 
