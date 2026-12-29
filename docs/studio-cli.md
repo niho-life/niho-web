@@ -96,7 +96,7 @@ niho-edit --studio --origin https://studio.example --site demo-site assets-list 
 niho-edit --studio --origin https://studio.example --site demo-site assets-update studio-upload img_xxxxxxxxxxxxxxxxxxxxxxxx --json asset-name.json
 ```
 
-`assets-upload` は JPEG・PNG・WebP・AVIF・GIF（20 MiB まで、拡張子で形式を決める）を 1 回の PUT で送り、`{ status: "uploaded", asset }` を返します。返った `provider` と `id` の参照を、ページの `img` の `asset` や CMS の image / gallery に入れます。`assets-list` は新しい順で、`assets-upload` は `pages.edit`、`assets-list` は `pages.read` の grant が要ります。`pull` / `push` は素材を同期しません（参照だけ）。
+`assets-upload` は JPEG・PNG・WebP・AVIF・GIF（20 MiB まで、拡張子で形式を決める）を 1 回の PUT で送り、`{ status: "uploaded", asset }` を返します。サイトごとの登録済み画像が 1 GiB を超える場合は HTTP 409、`result.status` は `rejected`、`reason` は `quota` で終了コードは 1 です。同じ画像の再送は既存の素材を返します。返った `provider` と `id` の参照を、ページの `img` の `asset` や CMS の image / gallery に入れます。`assets-list` は新しい順で、`assets-upload` は `pages.edit`、`assets-list` は `pages.read` の grant が要ります。`pull` / `push` は素材を同期しません（参照だけ）。
 
 ## Studio内サイトの公開配信設定と埋め込み
 

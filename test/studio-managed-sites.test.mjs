@@ -9963,6 +9963,41 @@ function assetUploader(h) {
   };
 }
 
+testWithD1("Studio image quota counts existing uploads per site and admits only one concurrent new image at the limit", async (t) => {
+  const h = await fixture(t);
+  const create = (slug) => h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: slug, slug, locale: "ja" }).then((r) => body(r, 201));
+  const { siteId } = await create("image-quota");
+  const other = await create("another-quota");
+  const upload = assetUploader(h);
+  const images = [pngBytes(1, 1), pngBytes(2, 2)];
+  assert.equal(images[0].length, images[1].length);
+  const limit = 1024 ** 3;
+  const insert = h.sqlite.prepare(`INSERT INTO managed_site_assets (site_id, asset_id, content_sha256, mime_type, byte_length, name, created_by_subject)
+    VALUES (?, ?, ?, 'image/png', ?, 'landscape.png', ?)`);
+  // 登録済み画像のサイズだけで上限間際の状態を作る。
+  let remaining = limit - images[0].length;
+  for (let i = 0; remaining > 0; i++) {
+    const size = Math.min(remaining, 20 * 1024 ** 2);
+    insert.run(siteId, "img_" + String(i).padStart(24, "0"), String(i).padStart(64, "0"), size, OWNER);
+    remaining -= size;
+  }
+  const results = await Promise.all(images.map((image) => upload(siteId, image)));
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+  const winner = results.findIndex((r) => r.ok);
+  const saved = await results[winner].json();
+  assert.deepEqual(await results[1 - winner].json(), { status: "rejected", reason: "quota" });
+  assert.equal(h.sqlite.prepare("SELECT SUM(byte_length) AS total FROM managed_site_assets WHERE site_id = ?").get(siteId).total, limit);
+  assert.equal((await body(await upload(siteId, images[winner]), 200)).asset.id, saved.asset.id);
+  const before = h.objects.size;
+  assert.equal((await body(await upload(siteId, pngBytes(3, 3)), 409)).reason, "quota");
+  assert.equal(h.objects.size, before);
+  h.faults.put = "before";
+  const failed = await upload(other.siteId, images[0]);
+  assert.equal(failed.ok, false);
+  assert.equal(h.sqlite.prepare("SELECT count(*) AS count FROM managed_site_assets WHERE site_id = ?").get(other.siteId).count, 0);
+  await body(await upload(other.siteId, images[0]), 200);
+});
+
 testWithD1("Studio image library uploads, publishes pages and CMS images, and delivers the bytes", async (t) => {
   const h = await fixture(t, { cms: true });
   h.env.PUBLIC_IMAGE_RESIZING = "cloudflare";
