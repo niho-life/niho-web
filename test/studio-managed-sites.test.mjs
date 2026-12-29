@@ -793,6 +793,14 @@ testWithD1("owner site scripts are immutable, page-scoped, published and unavail
   const site = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Site scripts", slug: "site-scripts", locale: "ja" }), 201);
   const other = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Other scripts", slug: "other-scripts", locale: "ja" }), 201);
   const editor = `/api/projects/${site.projectId}/sites/${site.siteId}/editor`;
+  const snapshot = await body(await h.send(MANAGEMENT_ORIGIN, "GET", editor + "/home"), 200);
+  snapshot.document.body[0].children.push(
+    { type: "element", id: "hero", tag: "div", attrs: { "data-niho-hero": "" }, children: [] },
+    { type: "element", id: "contents", tag: "a", attrs: { "data-niho-to-toc": "", href: "#hero" }, children: [] },
+    { type: "element", id: "copy", tag: "button", attrs: { type: "button", "data-copy": "本文 <b> & 文字" },
+      children: [{ type: "text", text: "コピー" }] }
+  );
+  await body(await h.send(MANAGEMENT_ORIGIN, "PUT", editor + "/home/draft", { expectedVersion: snapshot.version, document: snapshot.document }), 200);
   await pageChange((method, path, value) => h.send(MANAGEMENT_ORIGIN, method, editor + path, value),
     { action: "create", siteId: site.siteId, locale: "ja", title: "About", path: "/about" });
   h.sqlite.prepare("INSERT INTO project_members (project_id, access_subject, role, display_name) VALUES (?, ?, 'editor', 'Editor')")
@@ -837,8 +845,69 @@ testWithD1("owner site scripts are immutable, page-scoped, published and unavail
   assert.equal(previewSource.status, 404);
 
   assert.equal((await publishSite(h.send, site.siteId)).status, "released");
+  const cache = new Map();
+  h.env.PUBLIC_HTML_CACHE = {
+    async match(key) { return cache.get(key.url)?.clone() ?? null; },
+    async put(key, response) { cache.set(key.url, response.clone()); }
+  };
   const shared = await h.fetch(`${PUBLIC_ORIGIN}/s/site-scripts/`);
-  assert.ok(!(await shared.text()).includes(sha256));
+  const sharedHtml = await shared.text();
+  assert.ok(!sharedHtml.includes(sha256));
+  const action = /<script>([\s\S]*?)<\/script><\/body>/u.exec(sharedHtml)[1];
+  const hash = createHash("sha256").update(action).digest("base64");
+  const policy = shared.headers.get("Content-Security-Policy");
+  assert.ok(policy.includes(`'sha256-${hash}'`));
+  assert.doesNotMatch(policy, /_niho\/scripts|unsafe-eval/u);
+  const etag = shared.headers.get("ETag");
+  const cached = await h.fetch(`${PUBLIC_ORIGIN}/s/site-scripts/`);
+  assert.equal(await cached.text(), sharedHtml);
+  assert.equal(cached.headers.get("Content-Security-Policy"), policy);
+  const revalidated = await h.fetch(`${PUBLIC_ORIGIN}/s/site-scripts/`, { headers: { "If-None-Match": etag } });
+  assert.equal(revalidated.status, 304);
+  assert.equal(revalidated.headers.get("Content-Security-Policy"), policy);
+  const dom = new JSDOM(sharedHtml, { runScripts: "outside-only" });
+  t.after(() => dom.window.close());
+  const { window } = dom;
+  let observe, copied, reset;
+  window.setTimeout = (callback) => { reset = callback; return 1; };
+  window.IntersectionObserver = class {
+    constructor(callback) { observe = callback; }
+    observe(target) { assert.ok(target.hasAttribute("data-niho-hero")); }
+  };
+  const clipboard = { async writeText(text) { copied = text; } };
+  Object.defineProperty(window.navigator, "clipboard", { value: clipboard });
+  const button = window.document.querySelector("button[data-copy]");
+  const icon = button.appendChild(window.document.createElement("span"));
+  const svg = window.document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("data-niho-thread-line", "");
+  const path = svg.appendChild(window.document.createElementNS(svg.namespaceURI, "path"));
+  window.document.body.append(svg);
+  window.document.querySelector("[data-niho-hero]").setAttribute("data-niho-hero-seal", "");
+  path.getTotalLength = () => 1000;
+  path.getPointAtLength = (distance) => ({ y: distance });
+  const reduced = { matches: true, addEventListener(event, listener) { this.onChange = listener; } };
+  window.matchMedia = () => reduced;
+  window.eval(action);
+  assert.equal(path.style.strokeDashoffset, "0");
+  reduced.matches = false;
+  reduced.onChange();
+  assert.ok(Number(path.style.strokeDashoffset) > 0);
+  const link = window.document.querySelector("[data-niho-to-toc]");
+  observe([{ isIntersecting: false }]);
+  assert.equal(link.dataset.shown, "true");
+  observe([{ isIntersecting: true }]);
+  assert.equal(link.dataset.shown, "false");
+  button.click();
+  await new Promise(setImmediate);
+  assert.equal(copied, "本文 <b> & 文字");
+  assert.equal(button.textContent, "コピーしました");
+  clipboard.writeText = async () => { throw new Error("denied"); };
+  button.click();
+  await new Promise(setImmediate);
+  assert.equal(button.textContent, "コピーできませんでした");
+  reset();
+  assert.equal(button.lastChild, icon);
+  assert.equal(button.textContent, "コピー");
   assert.equal((await h.fetch(`${PUBLIC_ORIGIN}/s/site-scripts/_niho/scripts/${sha256}.js`)).status, 404);
   const domain = await body(await h.send(MANAGEMENT_ORIGIN, "GET", editor + "/public-domain"), 200);
   await body(await h.send(MANAGEMENT_ORIGIN, "POST", editor + "/public-domain", { expectedVersion: domain.version, domain: "scripts.example.test", noindex: false }), 200);
@@ -852,13 +921,16 @@ testWithD1("owner site scripts are immutable, page-scoped, published and unavail
   const page = await h.fetch(`${dedicated}/`);
   const html = await page.text();
   const scriptPath = `/_niho/scripts/${sha256}.js`;
+  assert.ok(!html.includes(action), "a dedicated site with its own script handles its own controls");
   assert.ok(html.includes(`<script type="module" src="${scriptPath}"></script></body>`));
   assert.match(page.headers.get("Content-Security-Policy"), /script-src [^;]*https:\/\/scripts\.example\.test\/_niho\/scripts\//u);
   const script = await h.fetch(`${dedicated}${scriptPath}`);
   assert.equal(script.status, 200); assert.deepEqual(Buffer.from(await script.arrayBuffer()), Buffer.from(source));
   assert.equal(script.headers.get("Cache-Control"), "public, max-age=31536000, immutable");
   const about = await h.fetch(`${dedicated}/about`, { headers: { "Cache-Control": "no-cache" } });
-  assert.ok(!(await about.text()).includes(sha256), "page-scoped JavaScript is absent from other pages");
+  const aboutHtml = await about.text();
+  assert.ok(!aboutHtml.includes(sha256), "page-scoped JavaScript is absent from other pages");
+  assert.ok(!aboutHtml.includes(action));
   assert.doesNotMatch(about.headers.get("Content-Security-Policy"), /\/_niho\/scripts\//u);
   assert.equal((await h.fetch(`${dedicated}/_niho/scripts/${"f".repeat(64)}.js`)).status, 404);
 

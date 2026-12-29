@@ -15,6 +15,8 @@ Studio-native site の公開出力を、編集・書込みを持つ Studio Worke
 - 公開設定（`publicPolicy`。埋め込み先・素材の配信元・SEO）も同じく、manifest の写しも D1 に保存した設定も、知らない項目を無視して読みます。書込みの入力（サイト設定の保存）は、今までどおり項目の完全一致で確かめます。公開に使う設定を読めないときは、GA4・SEO・CSP を落としたまま公開せず、理由を返して公開を止めます。
 - 登録 JavaScript の CSP は `script-src` に現在の host と prefix の `/_niho/scripts/`、owner が公開設定へ登録した `scriptOrigins` を加え、通信先は `connect-src` に `connectOrigins` を加えます。公開設定の保存は GUI・CLI とも未変更のキーを保持し、owner だけが変更できます。完成した CSP が2048文字を超えた場合は理由を返し、manifest pointer を切り替えません。共有ライブプレビューは応答の CSP を固定値に置き換えるため、この上限では止めません。
 - 共有 origin（`/s/{slug}/`）、パスを分けて使うドメイン、検証用 host と2種類のプレビューでは、登録 JavaScript を配信しません。旧版や復元した公開物にも配信時の制限を適用します。
+- 公開 Worker は、公開 HTML に操作用の属性があるときだけ、固定の共通コードを本文末尾に追加します。ボタンの `data-copy` は値をコピーし、`data-niho-hero` が画面から外れると `data-niho-to-toc` のリンクに `data-shown="true"` を設定します。`data-niho-thread-line` の SVG 内の path は `data-niho-hero-seal` から `data-thread` の区間を通り、`data-niho-closing-seal` までスクロールに合わせて描きます。動きを減らす設定では線全体を表示します。
+- 共通コードは既存の公開物にも適用し、CSP にはその SHA-256 だけを追加します。コードの版を HTTP の ETag と配信キャッシュに反映します。専用ドメインで登録 JavaScript を使うページと、Studio の選択内容・共有ライブプレビューでは追加しません。
 - サイトの公開の結果には変わった URL・処理時間・SEO 警告を含めます。SEO の検査は、その公開で下書きから描いたページにかけます。Studio は公開したページと警告を表示し、`niho-edit --studio publish` の JSON 応答は警告一覧を保持します。変更の無いサイトの公開は、描いた route も変わった URL も0件です。
 - slashの有無だけが異なる公開URLは正規routeへ `301` で転送し、query stringを保ちます。HTMLを入力にする単独の検査関数は [公開HTMLのSEO検査](managed-html-seo-checks.md) を参照してください。
 - `managed_site_publication_state` の manifest pointer は D1 の version を条件に更新します。pointer が変わっていた公開は `409` になり、保存済みの古い manifest で新しい公開を上書きしません。

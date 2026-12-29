@@ -8,6 +8,7 @@ import type { ManagedSiteRedirect } from "../src/managed-site-redirects.js";
 import { DISCOVERY_PATHS, RETIRED_DISCOVERY_PATH, SAFE_PATH, exactKeys, isRecord, parsePublishedSiteManifest, redirectYieldsToRoute, sha256Text,
   type PublishedRoute, type PublishedSiteManifest, type PublishedSiteReadObjectStore } from "./published-site-manifest.js";
 import { publishedSiteScriptObjectKey } from "../src/site-scripts.js";
+import { addPageActions, pageActionsPolicy } from "./public-page-actions.js";
 
 type PublicDatabase = Pick<ManagedD1, "prepare"> & {
   prepare(query: string): {
@@ -246,37 +247,47 @@ async function htmlCache(env: PublicEnv): Promise<ManagedPublicHtmlCache | undef
 }
 
 async function publishedHtml(request: Request, url: URL, env: PublicEnv, siteId: string, publicationId: string, route: PublishedRoute,
-  noindex: boolean, context?: CacheWriteContext, useCache = true): Promise<Response> {
-  const etag = `"${route.digest}"`;
+  noindex: boolean, context?: CacheWriteContext, mode: "public" | "site-script" | "preview" = "public"): Promise<Response> {
+  const actions = mode === "public" ? await pageActionsPolicy(route.contentSecurityPolicy) : null;
+  const original = `"${route.digest}"`;
+  const enhanced = actions ? `"${route.digest}.${actions.version}"` : null;
   const headers = noindexHeader(noindex);
   headers.set("Content-Type", route.contentType);
   headers.set("Content-Security-Policy", route.contentSecurityPolicy);
   headers.set("Cache-Control", "no-cache");
-  headers.set("ETag", etag);
-  const notModified = etagMatches(request.headers.get("If-None-Match"), etag);
-  const status = notModified ? 304 : 200;
-  const sendBody = !notModified && request.method !== "HEAD";
-  const cache = useCache ? await htmlCache(env) : undefined;
-  const key = new Request(`${url.origin}/_niho-cache/publication/${siteId}/${publicationId}/${route.digest}`);
+  function respond(body: string | ReadableStream<Uint8Array>, etag: string) {
+    if (actions && etag === enhanced) headers.set("Content-Security-Policy", actions.policy);
+    headers.set("ETag", etag);
+    const notModified = etagMatches(request.headers.get("If-None-Match"), etag);
+    const sendBody = !notModified && request.method !== "HEAD";
+    if (!sendBody && typeof body !== "string") void body.cancel().catch(() => undefined);
+    return new Response(sendBody ? body : null, { status: notModified ? 304 : 200, headers });
+  }
+  const cache = mode === "preview" ? undefined : await htmlCache(env);
+  const cacheUrl = new URL(`/_niho-cache/publication/${siteId}/${publicationId}/${route.digest}`, url.origin);
+  if (actions) cacheUrl.searchParams.set("actions", actions.version);
+  const key = new Request(cacheUrl);
   if (cache) {
     try {
       const cached = await cache.match(key);
-      if (cached?.status === 200 && cached.headers.get("ETag") === etag && cached.body) {
-        if (!sendBody) void cached.body.cancel().catch(() => undefined);
-        return new Response(sendBody ? cached.body : null, { status, headers });
+      const etag = cached?.headers.get("ETag");
+      if (cached?.status === 200 && cached.body && etag && (etag === original || etag === enhanced)) {
+        return respond(cached.body, etag);
       }
     } catch { /* Cache API is an optional optimization. */ }
   }
   const object = await env.CMS_OBJECTS.get(route.artifactKey);
   if (!object) return unavailable(noindex);
-  const html = await object.text();
+  const artifact = await object.text();
+  const html = actions ? addPageActions(artifact) : artifact;
+  const etag = html === artifact ? original : enhanced ?? original;
   if (cache) {
     const stored = new Response(html, { headers: { "Cache-Control": `public, max-age=${EDGE_CACHE_SECONDS}`, "ETag": etag } });
     const write = Promise.resolve().then(() => cache.put(key, stored)).catch(() => undefined);
     if (context) context.waitUntil(write);
     else await write;
   }
-  return new Response(sendBody ? html : null, { status, headers });
+  return respond(html, etag);
 }
 
 async function publishedSiteScript(request: Request, env: Pick<PublicEnv, "CMS_OBJECTS">, siteId: string,
@@ -648,7 +659,8 @@ export async function publishedSiteRequest(request: Request, env: PublicEnv, con
     // 旧版の script がブラウザのキャッシュに残っていても、共有ホストでは実行を許可しない。
     const safeRoute = !dedicatedHost && route.scripts?.length ? { ...route,
       contentSecurityPolicy: route.contentSecurityPolicy.replace(/\s+https:\/\/[^;\s]+\/_niho\/scripts\//gu, "") } : route;
-    return await publishedHtml(request, url, env, host.site_id, publicationId, safeRoute, noindex, context);
+    return await publishedHtml(request, url, env, host.site_id, publicationId, safeRoute, noindex, context,
+      dedicatedHost && route.scripts?.length ? "site-script" : "public");
   } catch (error) {
     if (noindex) return unavailable(true);
     throw error;
@@ -691,7 +703,7 @@ export async function publicationPreviewManifestRequest(request: Request, env: P
   if (page.trailingSlash) return redirectSlash(url, url.pathname.slice(0, -1), noindex);
   // 候補 HTML は private 応答で後処理する。公開 HTML cache には候補版も後処理後の bytes も書かない。
   return publishedHtml(request, url, { DB: env.DB, CMS_OBJECTS: env.CMS_OBJECTS } as PublicEnv,
-    input.siteId, page.publicationId, page.route, true, undefined, false);
+    input.siteId, page.publicationId, page.route, true, undefined, "preview");
 }
 
 export default {
