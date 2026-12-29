@@ -96,6 +96,8 @@ export interface Env {
   readonly KAMAKURA_CLI_PREVIEW_ORIGIN?: string;
   /** 招待リンクとメール内リンクに使う、Accessで保護されたStudioのHTTPS origin。 */
   readonly STUDIO_ORIGIN?: string;
+  /** 新規プロジェクトの作成を許可する Access メールアドレス。 */
+  readonly STUDIO_PROJECT_CREATORS?: string;
   /** Studio Preview専用の直接アップロードorigin。Productionでは設定しない。 */
   readonly STUDIO_PREVIEW_UPLOAD_ORIGIN?: string;
   /** Studio-native siteをpath分離して配信する、Studio認証originとは別のHTTPS origin。 */
@@ -613,6 +615,11 @@ async function authenticate(request: Request, env: Env, explicitToken?: string):
 
 function validIdentifier(value: string): boolean { return /^[A-Za-z][A-Za-z0-9_-]{0,79}$/u.test(value); }
 function validName(value: string): boolean { return value.length > 0 && value.length <= 120 && value.trim().length > 0 && !/[\u0000-\u001f\u007f]/u.test(value); }
+
+function studioOperators(env: Env): string[] {
+  return (env.STUDIO_PROJECT_CREATORS ?? "").split(",").map((entry) => entry.trim().toLowerCase()).filter(Boolean);
+}
+
 function validRole(value: unknown): value is Role { return value === "owner" || value === "editor"; }
 function validInvitationId(value: unknown): value is string { return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value); }
 function validInvitationToken(value: unknown): value is string { return typeof value === "string" && /^[A-Za-z0-9_-]{43}$/u.test(value); }
@@ -3469,11 +3476,16 @@ async function handle(request: Request, env: Env, timing: StudioRequestTiming, a
 
   if (isApi) {
     if (request.method === "GET" && url.pathname === "/api/session") return json({ status: "authenticated", subject: identity.subject, email: identity.email });
-    if (request.method === "GET" && url.pathname === "/api/config") return json({ managedProjectsEnabled: !!env.CMS_OBJECTS && configuredPublicOrigin !== null && configuredPublicOrigin !== url.origin, publicSitesOrigin: configuredPublicOrigin !== url.origin ? configuredPublicOrigin : null });
+    if (request.method === "GET" && url.pathname === "/api/config") {
+      const managedProjectsEnabled = !!env.CMS_OBJECTS && configuredPublicOrigin !== null && configuredPublicOrigin !== url.origin;
+      return json({ managedProjectsEnabled, canCreateProject: managedProjectsEnabled && studioOperators(env).includes(identity.email),
+        publicSitesOrigin: configuredPublicOrigin !== url.origin ? configuredPublicOrigin : null });
+    }
     if (url.pathname === "/api/projects") {
       if (request.method === "GET") return directory(env, identity, url.origin);
       if (request.method === "POST") {
         if (!configuredPublicOrigin || !env.CMS_OBJECTS) return json({ error: "managed_sites_unavailable" }, 503);
+        if (!studioOperators(env).includes(identity.email)) return json({ error: "project_creation_forbidden" }, 403);
         return createManagedProject(request, new CmsStore(env.DB, env.CMS_OBJECTS), { subject: identity.subject, email: identity.email, cli: false }, configuredPublicOrigin,
           publicSitesOrigin(env.PUBLIC_SITES_PREVIEW_ORIGIN));
       }

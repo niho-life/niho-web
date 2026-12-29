@@ -69,7 +69,8 @@ export function readReleaseSettings(env) {
         && value === origin + pathname && /^(?:\/[a-z0-9][a-z0-9_-]*)+$/u.test(pathname);
     });
   return { accountId, databaseId, studioOrigin, publicOrigin, previewOrigin, livePreviewOrigin, smokePublicOrigin, smokeCanonicalOrigin,
-    cpuLimitMs, accessIssuer, accessAudience, project, site, publicPath, clientId, clientSecret, turnstileSiteKey, imageResizing, slashlessRootUrl };
+    cpuLimitMs, accessIssuer, accessAudience, project, site, publicPath, clientId, clientSecret, turnstileSiteKey, imageResizing, slashlessRootUrl,
+    projectCreators: env.STUDIO_PROJECT_CREATORS ?? "" };
 }
 
 export function workerReleaseVersion(revision) {
@@ -172,6 +173,7 @@ export function writeConfig(directory, settings) {
   config.vars = { ACCESS_ISSUER: settings.accessIssuer, ACCESS_AUDIENCE: settings.accessAudience, STUDIO_ORIGIN: settings.studioOrigin, PUBLIC_SITES_ORIGIN: settings.publicOrigin,
     ...(settings.previewOrigin ? { PUBLIC_SITES_PREVIEW_ORIGIN: settings.previewOrigin } : {}),
     LIVE_PREVIEW_ORIGIN: settings.livePreviewOrigin,
+    STUDIO_PROJECT_CREATORS: settings.projectCreators,
     ...(settings.slashlessRootUrl ? { PUBLIC_SLASHLESS_ROOT_URL: settings.slashlessRootUrl } : {}),
     ...(settings.imageResizing ? { PUBLIC_IMAGE_RESIZING: settings.imageResizing } : {}) };
   config.send_email = [{ name: "EMAIL", allowed_sender_addresses: ["no-reply@studio-mail.niho.life"] }];
@@ -258,6 +260,7 @@ export async function smokeStudio(settings, assets, request = fetch, readRegiste
 
 async function releaseStudio() {
   const settings = readReleaseSettings(process.env);
+  if (!settings.projectCreators.trim()) console.warn("STUDIO_PROJECT_CREATORS が未設定のため、配備後は新規プロジェクトを作成できません。");
   const revision = currentGitRevision(), releaseVersion = workerReleaseVersion(revision);
   buildAndTest(settings);
   const assets = buildAssets();

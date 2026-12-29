@@ -29,7 +29,7 @@ type SessionState =
   | { readonly status: "error" }
   | { readonly status: "ready"; readonly directory: ProjectDirectoryResult; readonly identity: { readonly subject: string; readonly email: string }; readonly config: StudioConfig;
     readonly initialKamakuraLoad?: () => KamakuraEditorLoad | undefined };
-type StudioConfig = { readonly managedProjectsEnabled: boolean; readonly publicSitesOrigin: string | null };
+type StudioConfig = { readonly managedProjectsEnabled: boolean; readonly canCreateProject: boolean; readonly publicSitesOrigin: string | null };
 type InvitationPreview = {
   readonly projectName: string;
   readonly siteName: string;
@@ -121,7 +121,7 @@ function parseIdentity(value: unknown): { readonly subject: string; readonly ema
 function parseConfig(value: unknown): StudioConfig {
   const source = record(value);
   if (typeof source.managedProjectsEnabled !== "boolean" || source.publicSitesOrigin !== null && typeof source.publicSitesOrigin !== "string") throw new Error("invalid Studio config");
-  return { managedProjectsEnabled: source.managedProjectsEnabled, publicSitesOrigin: source.publicSitesOrigin as string | null };
+  return { managedProjectsEnabled: source.managedProjectsEnabled, canCreateProject: source.canCreateProject === true, publicSitesOrigin: source.publicSitesOrigin as string | null };
 }
 
 function dateLabel(value: string): string {
@@ -178,6 +178,7 @@ function CreateProjectDialog({ close, created, expire }: { readonly close: () =>
       created(text(result.projectId, 80), text(result.siteId, 80));
     } catch (error) {
       if (error instanceof SessionExpiredError) expire();
+      else if (error instanceof ApiError && error.code === "project_creation_forbidden") setMessage("新規プロジェクトの作成は運営担当者に依頼してください。");
       else if (error instanceof ApiError && error.code === "slug_taken") setMessage("この公開スラッグは使われています。別のスラッグを入力してください。");
       else if (error instanceof ApiError && error.code === "public_origin_must_be_separate") setMessage("公開サイト用ドメインの設定を確認してください。");
       else setMessage("プロジェクトを作成できませんでした。タイトル、スラッグ、言語を確認してください。");
@@ -561,7 +562,7 @@ function App() {
               onOpenDashboard={(project) => navigate({ kind: "dashboard", projectId: project.id, siteId: project.site.id })}
               onOpenEditor={openEditor}
               onPreloadEditor={preloadEditor}
-              createAction={session.config.managedProjectsEnabled ? "enabled" : "disabled"}
+              createAction={session.config.canCreateProject ? "enabled" : "disabled"}
               editorAction={(project) => editorEnabled(project, session.config) ? "enabled" : "hidden"}
               memberDetails="summary"
               searchValue={directoryQuery}
