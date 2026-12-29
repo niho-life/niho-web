@@ -225,7 +225,7 @@ async function fixture(t, { cms = false, restore, restoredObjects = [] } = {}) {
     }
     return serve(new Request(url, { ...init, headers }));
   };
-  return { sqlite, env, ownerToken, otherToken, serviceToken, send, fetch, objects, faults, queryLog };
+  return { sqlite, env, ownerToken, otherToken, serviceToken, send, fetch, objects, faults, queryLog, jwt };
 }
 
 async function body(response, status) {
@@ -277,6 +277,87 @@ testWithD1("only operators may receive owner invitations, accept them or be prom
   await body(await promote(), 409);
   h.env.STUDIO_PROJECT_CREATORS += ",other@example.test";
   await body(await promote(), 200);
+  const pending = await body(await post("/invitations", { email: "third@example.test", role: "editor", expiresInDays: 7 }, h.otherToken), 201);
+  const third = h.jwt({ sub: "third", email: "third@example.test" });
+  const link = { token: new URL(pending.invitationUrl).searchParams.get("token") };
+  await body(await post("/invitations/preview", link, third), 200);
+  h.sqlite.prepare(`INSERT INTO studio_cli_grants (client_id, project_id, site_id, capability, delegated_by_subject)
+    VALUES (?, ?, ?, 'pages.read', ?)`).run(SERVICE_CLIENT, site.projectId, site.siteId, OTHER);
+  const read = () => h.send(MANAGEMENT_ORIGIN, "GET", `/api/edit/v1/sites/${site.siteId}/operations/pages.read/home?locale=ja`,
+    undefined, { cli: true, service: true, token: h.serviceToken });
+  await body(await read(), 200);
+  await body(await post("/members/role", { subject: OTHER, role: "editor" }), 200);
+  await body(await read(), 403);
+  await body(await post("/invitations/preview", link, third), 404);
+  await body(await post("/invitations/accept", link, third), 409);
+  await body(await promote(), 200);
+  h.sqlite.prepare(`INSERT INTO studio_cli_grants (client_id, project_id, site_id, capability, delegated_by_subject)
+    VALUES (?, ?, ?, 'pages.read', ?)`).run(SERVICE_CLIENT, site.projectId, site.siteId, OTHER);
+  await body(await read(), 200);
+  await body(await post("/members/remove", { subject: OTHER }), 200);
+  await body(await read(), 403);
+  await body(await post("/invitations/accept", link, third), 409);
+});
+
+testWithD1("invited editors can publish only their sites and removal revokes both preview links and site access", async (t) => {
+  const h = await fixture(t, { cms: true });
+  h.env.LIVE_PREVIEW_ORIGIN = "https://draft.example.test";
+  h.env.LIVE_PREVIEW_SECRET = "preview-test-secret-0123456789abcdef";
+  const a = await cmsSite(h, "tenant-a"), b = await cmsSite(h, "tenant-b");
+  const base = (site) => `/api/projects/${site.projectId}/sites/${site.siteId}`;
+  const guest = { token: h.otherToken };
+  const member = (site, action, data, options) => h.send(MANAGEMENT_ORIGIN, "POST", base(site) + action, data, options);
+  const invite = async (site) => {
+    const result = await body(await member(site, "/invitations", { role: "editor", email: "other@example.test", expiresInDays: 7 }), 201);
+    const token = new URL(result.invitationUrl).searchParams.get("token");
+    await body(await member(site, "/invitations/accept", { token }, guest), 200);
+  };
+  const directory = async () => (await body(await h.send(MANAGEMENT_ORIGIN, "GET", "/api/projects", undefined, guest), 200))
+    .entries.map(({ project }) => project.id).sort();
+  const read = (site) => h.send(MANAGEMENT_ORIGIN, "GET", base(site) + "/editor/catalog", undefined, guest);
+  await invite(a);
+  assert.deepEqual(await directory(), [a.projectId]);
+  await body(await read(a), 200);
+  await body(await read(b), 403);
+  await body(await read({ ...a, siteId: b.siteId }), 404);
+  await body(await a.post("cms.schema.read", {}, guest), 200);
+  await body(await b.post("cms.schema.read", {}, guest), 403);
+  const cli = { ...guest, cli: true };
+  const operation = (site, method, name, payload, options = cli) =>
+    h.send(MANAGEMENT_ORIGIN, method, `/api/edit/v1/sites/${site.siteId}/operations/${name}`, payload, options);
+  const pending = await body(await operation(a, "GET", "site.publication-changes"), 200);
+  const selection = { expectedVersion: pending.version };
+  await body(await operation(b, "POST", "site.publish", selection), 403);
+  await body(await assetUploader(h)(b.siteId, pngBytes(1, 1), guest), 403);
+  await body(await assetUploader(h)(a.siteId, pngBytes(1, 1), guest), 200);
+  const grant = h.sqlite.prepare("INSERT INTO studio_cli_grants (client_id, project_id, site_id, capability, delegated_by_subject) VALUES (?, ?, ?, 'pages.read', ?)");
+  grant.run(SERVICE_CLIENT, a.projectId, a.siteId, OWNER);
+  const service = { cli: true, service: true, token: h.serviceToken };
+  await body(await operation(b, "GET", "pages.read/home?locale=ja", undefined, service), 403);
+  const before = b.pointer();
+  assert.equal((await publishSite(h.send, a.siteId, cli)).status, "released");
+  assert.equal(b.pointer(), before);
+  await invite(b);
+  assert.deepEqual(await directory(), [a.projectId, b.projectId].sort());
+  const updated = await body(await operation(a, "GET", "site.publication-changes"), 200);
+  const preview = await body(await operation(a, "POST", "site.publication-preview", { expectedVersion: updated.version }), 200);
+  const view = await openPublicationPreview(h, preview.url);
+  assert.equal((await view.get("/")).status, 200);
+  assert.equal((await h.fetch(preview.url.replace("/tenant-a/", "/tenant-b/"), { redirect: "manual" })).status, 404);
+  const live = await body(await operation(a, "POST", "site.live-preview.issue", { expectedVersion: 0 }, {}), 200);
+  await body(await member(a, "/members/remove", { subject: "unknown" }), 409);
+  assert.equal((await h.fetch(live.url, { redirect: "manual" })).status, 302);
+  await body(await member(a, "/members/remove", { subject: OTHER }), 200);
+  assert.deepEqual(await directory(), [b.projectId]);
+  await body(await read(a), 403);
+  await body(await read(b), 200);
+  await body(await operation(a, "GET", "site.publication-changes"), 403);
+  await body(await a.post("cms.schema.read", {}, guest), 403);
+  assert.equal((await view.get("/")).status, 404);
+  assert.equal((await h.fetch(live.url, { redirect: "manual" })).status, 404);
+  assert.equal((await h.fetch(`${PUBLIC_ORIGIN}/s/tenant-a/`)).status, 200);
+  const fresh = await body(await operation(a, "POST", "site.publication-preview", { expectedVersion: updated.version }, {}), 200);
+  assert.equal((await (await openPublicationPreview(h, fresh.url)).get("/")).status, 200);
 });
 
 /** サイトの公開（#528）。未公開の変更の一覧の版で、未公開の変更をまとめて公開する。 */

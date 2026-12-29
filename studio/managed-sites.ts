@@ -4,7 +4,7 @@ import { CmsStore, blobSize, cmsPathReserved, dateNow, digest, itemBlobKey, nowS
 import { managedCmsDraftItems, managedCmsLocalizedDraftItems, managedLivePreviewCmsSnapshots, orderManagedCmsDraftItems } from "./managed-live-preview-cms.js";
 import { cmsLocalizedSchema, cmsLocalizationTargetLocale } from "./managed-cms-localization.js";
 import { livePreviewOrigin as parseLivePreviewOrigin, livePreviewToken, livePreviewUrl, publicationPreviewToken,
-  type PublicationPreviewRecord } from "./managed-live-preview.js";
+  memberVersionSql, type PublicationPreviewRecord } from "./managed-live-preview.js";
 import { planCmsSchemaPublication, type CmsSchemaPublicationProblem } from "./managed-cms-release.js";
 import { ManagedPagePublicationError, managedCmsDetailRoutes, managedPagePublicationFailureMessage, prepareManagedPagePublicationBatch,
   managedCmsItemRouteKey, renderManagedPage, type ManagedPublicationRouteCandidate,
@@ -1958,6 +1958,11 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
   const migrationFinalize = input.scope === "migration-finalize";
   const migrationScope = migrationPages || migrationFinalize;
   const selective = input.scope === "selection";
+  const memberVersion = preview?.kind === "create" ? await db.prepare(`SELECT ${memberVersionSql} AS version FROM sites AS site
+    JOIN project_members AS member ON member.project_id = site.project_id
+    WHERE site.id = ?1 AND site.project_id = ?2 AND member.access_subject = ?3`)
+    .bind(siteId, projectId, actor.subject).first<{ version: number }>() : null;
+  if (preview?.kind === "create" && !memberVersion) return { status: "conflict" };
   const edition = await managedPublicationSnapshot(store, actor, projectId, siteId);
   if (!edition) return { status: "conflict" };
   const live = edition.published;
@@ -2203,7 +2208,7 @@ async function publishManagedPages(store: CmsStore, actor: ManagedActor, project
     const record: PublicationPreviewRecord = { format: "publication-preview/2", siteId, slug: preview.slug, previewId: preview.id,
       ...(input.scope === "selection" ? { selection: { scope: "selection", pages: input.pages.map(({ pageId, locale }) => ({ pageId, locale })), shared: input.shared } } : {}),
       fingerprint, publicationBaseUrl: publicationBase.url, ...(prepared.fontStylesheet ? { fontStylesheet: prepared.fontStylesheet } : {}),
-      scripts: [], createdAt: new Date().toISOString(), expiresAt: expires };
+      memberVersion: memberVersion!.version, scripts: [], createdAt: new Date().toISOString(), expiresAt: expires };
     const stored = await store.bucket.put(`managed-sites/${siteId}/publication-previews/${preview.id}.json`, JSON.stringify(record),
       { onlyIf: new Headers({ "If-None-Match": "*" }) });
     if (stored === null) throw new Error("publication preview id conflict");
