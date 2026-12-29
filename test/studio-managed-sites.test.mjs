@@ -135,6 +135,7 @@ async function fixture(t, { cms = false, restore, restoredObjects = [] } = {}) {
     };
   };
   const env = {
+    STUDIO_PROJECT_CREATORS: "owner@example.test",
     ACCESS_ISSUER: issuer, ACCESS_AUDIENCE: audience, PUBLIC_SITES_ORIGIN: PUBLIC_ORIGIN, PUBLIC_SITES_PREVIEW_ORIGIN: "https://preview.sites.example",
     CMS_OBJECTS,
     DB: { prepare: wrap, async batch(statements) {
@@ -232,6 +233,29 @@ async function body(response, status) {
   assert.equal(response.status, status, JSON.stringify(value));
   return value;
 }
+
+testWithD1("project creation requires an explicit operator in both GUI and CLI", async (t) => {
+  const h = await fixture(t);
+  const config = (token) => h.send(MANAGEMENT_ORIGIN, "GET", "/api/config", undefined, { token }).then((r) => body(r, 200));
+  // Access が CLI の cf-access-token を検証した後、Worker に JWT assertion を渡す。
+  const create = (token, cli) => h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "New", slug: "new", locale: "ja" },
+    { token, headers: cli ? { "cf-access-token": token, "X-Studio-CMS-Version": "2" } : {} });
+  const initialObjects = h.objects.size;
+  delete h.env.STUDIO_PROJECT_CREATORS;
+  assert.equal((await config(h.ownerToken)).canCreateProject, false);
+  await body(await create(h.ownerToken, false), 403);
+  h.env.STUDIO_PROJECT_CREATORS = " Owner@Example.test, operator@example.test, ";
+  await body(await create(h.serviceToken, false), 401);
+  assert.deepEqual(await config(h.otherToken), { managedProjectsEnabled: true, publicSitesOrigin: PUBLIC_ORIGIN, canCreateProject: false });
+  await body(await create(h.otherToken, false), 403);
+  await body(await create(h.otherToken, true), 403);
+  assert.equal(h.objects.size, initialObjects);
+  assert.equal((await config(h.ownerToken)).canCreateProject, true);
+  await body(await create(h.ownerToken, true), 201);
+  delete h.env.PUBLIC_SITES_ORIGIN;
+  assert.equal((await config(h.ownerToken)).canCreateProject, false);
+  await body(await create(h.ownerToken, false), 503);
+});
 
 /** サイトの公開（#528）。未公開の変更の一覧の版で、未公開の変更をまとめて公開する。 */
 async function publishSite(send, siteId, options = {}) {
@@ -10083,6 +10107,7 @@ testWithD1("Studio image library rejects bad uploads, other scopes and missing r
   assert.equal(h.objects.size, objectsBefore);
 
   // Another project's owner cannot read, upload or resolve this site's assets.
+  h.env.STUDIO_PROJECT_CREATORS = "owner@example.test,other@example.test";
   const other = await body(await h.send(MANAGEMENT_ORIGIN, "POST", "/api/projects", { title: "Other", slug: "image-other", locale: "ja" }, { token: h.otherToken }), 201);
   assert.equal((await upload(siteId, pngBytes(1, 1), { token: h.otherToken })).status, 403);
   assert.equal((await h.send(MANAGEMENT_ORIGIN, "POST", `/api/edit/v2/sites/${siteId}/operations/assets.list`, {}, { token: h.otherToken })).status, 403);

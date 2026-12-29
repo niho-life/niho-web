@@ -164,7 +164,8 @@ test("release builds a private Wrangler config from external settings", () => {
   const directory = mkdtempSync(join(tmpdir(), "niho-studio-release-test-"));
   try {
     const canonicalRoot = "https://docs.example.test/guides";
-    const settings = readReleaseSettings({ ...env, PUBLIC_IMAGE_RESIZING: "cloudflare", PUBLIC_SLASHLESS_ROOT_URL: canonicalRoot });
+    const settings = readReleaseSettings({ ...env, PUBLIC_IMAGE_RESIZING: "cloudflare", PUBLIC_SLASHLESS_ROOT_URL: canonicalRoot,
+      STUDIO_PROJECT_CREATORS: "operator@example.test" });
     const configPath = writeConfig(directory, settings);
     const config = JSON.parse(readFileSync(configPath, "utf8"));
     assert.equal(config.name, "niho-web-studio");
@@ -173,6 +174,7 @@ test("release builds a private Wrangler config from external settings", () => {
     assert.equal(config.vars.ACCESS_ISSUER, env.STUDIO_ACCESS_ISSUER);
     assert.equal(config.vars.ACCESS_AUDIENCE, env.STUDIO_ACCESS_AUDIENCE);
     assert.equal(config.vars.STUDIO_ORIGIN, env.STUDIO_ORIGIN);
+    assert.equal(config.vars.STUDIO_PROJECT_CREATORS, "operator@example.test");
     assert.equal(config.vars.PUBLIC_SITES_ORIGIN, env.PUBLIC_SITES_ORIGIN);
     assert.equal(config.vars.PUBLIC_SITES_PREVIEW_ORIGIN, env.PUBLIC_SITES_PREVIEW_ORIGIN);
     assert.deepEqual(config.send_email, [{ name: "EMAIL", allowed_sender_addresses: ["no-reply@studio-mail.niho.life"] }]);

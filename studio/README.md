@@ -13,6 +13,7 @@ Studio Worker の配備、D1 migration、secret、切り戻しの手順です。
 | `CLOUDFLARE_ACCOUNT_ID` | 配備先の Cloudflare account ID |
 | `STUDIO_DATABASE_ID` | 既存の Studio D1 database ID |
 | `STUDIO_ORIGIN` | Access で保護された Studio の HTTPS origin |
+| `STUDIO_PROJECT_CREATORS` | 新規プロジェクトを作れる運営担当者の Access メールアドレス。複数はカンマ区切り。未設定なら新規作成を停止する。配備前に作成担当者を確認する |
 | `PUBLIC_SITES_ORIGIN` | Studio と異なる公開配信用の HTTPS origin |
 | `PUBLIC_SITES_PREVIEW_ORIGIN` | 検証 Worker 用の `https://<worker-name>.<account-subdomain>.workers.dev` origin。公開 origin と異なる host を使う |
 | `LIVE_PREVIEW_ORIGIN` | 共有下書きプレビュー専用の HTTPS origin。Studio・公開 origin・検証 origin と別の custom hostname を使う |

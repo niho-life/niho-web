@@ -6,7 +6,9 @@ Studio は Project、Site、メンバー、ページの版情報と公開履歴�
 
 `PUBLIC_SITES_ORIGIN` に、Studio の管理 origin と異なる HTTPS origin を正確な origin 形式で設定し、非公開 R2 binding `CMS_OBJECTS` が利用できるときに Project 一覧の「新規プロジェクト」を有効にする。例は `https://sites.example.com`。path、query、fragment、credential を含む値は無効とする。
 
-認証済みの人がタイトル、公開スラッグ、locale を送ると、`POST /api/projects` は最初の PageDocument を R2 に保存し、次を1つの D1 batch で作る。
+新規プロジェクトを作れるのは `STUDIO_PROJECT_CREATORS` に Access のメールアドレスが登録された人だけ。GUI は `GET /api/config` の `canCreateProject` が true のときだけ作成ボタンを出す。既存のプロジェクトの利用は引き続きメンバーの権限で決まる。GUI と CLI が使う `POST /api/projects` は作成権限がなければ書き込み前に 403 `project_creation_forbidden` を返す。
+
+作成担当者がタイトル、公開スラッグ、locale を送ると、`POST /api/projects` は最初の PageDocument を R2 に保存し、次を1つの D1 batch で作る。
 
 - Project と Site
 - 作成者を owner とする membership
