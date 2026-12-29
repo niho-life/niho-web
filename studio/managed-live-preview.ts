@@ -197,11 +197,15 @@ export async function managedLivePreviewRequest(input: {
   }
 }
 
+// 選択プレビューは共有ライブプレビューの発行・停止とは独立。参加解除があったら以前の URL と cookie は失効する。
+export const memberVersionSql = "(SELECT COALESCE(MAX(id), 0) FROM studio_audit_records WHERE project_id = site.project_id AND action = 'member.removed')";
+
 /**
  * 選択内容プレビューの記録。公開物は持たず、開いた route だけを `selection` から要求時に作る。
  * `fingerprint` は選んだ内容と公開中の版の digest。今の値と違えば、作成時の内容はもう作れない。
  */
 export type PublicationPreviewRecord = { readonly format: "publication-preview/2"; readonly siteId: string; readonly slug: string;
+  readonly memberVersion?: number;
   readonly previewId: string;
   /** 選んだ変更。未公開の変更すべてのプレビューでは無い。 */
   readonly selection?: EditingSitePublicationSelection;
@@ -225,9 +229,11 @@ function publicationPreviewRecord(value: unknown, siteId: string, slug: string, 
   if (!isRecord(value)) return null;
   const record = value;
   if (!exactKeys(record, ["format", "siteId", "slug", "previewId", "fingerprint", "publicationBaseUrl", "scripts", "createdAt", "expiresAt",
+    ...(Object.hasOwn(record, "memberVersion") ? ["memberVersion"] : []),
     ...(Object.hasOwn(record, "selection") ? ["selection"] : []), ...(Object.hasOwn(record, "fontStylesheet") ? ["fontStylesheet"] : [])])
     || record.format !== "publication-preview/2" || record.siteId !== siteId || record.slug !== slug || record.previewId !== previewId
     || Object.hasOwn(record, "selection") && !publicationPreviewSelection(record.selection)
+    || Object.hasOwn(record, "memberVersion") && (!Number.isSafeInteger(record.memberVersion) || Number(record.memberVersion) < 0)
     || typeof record.fingerprint !== "string" || !HASH.test(record.fingerprint)
     || Object.hasOwn(record, "fontStylesheet") && (typeof record.fontStylesheet !== "string" || !HASH.test(record.fontStylesheet))
     || !Array.isArray(record.scripts) || record.scripts.length > SITE_SCRIPT_LIMITS.files
@@ -281,17 +287,17 @@ export async function managedPublicationPreviewRequest(input: {
     token = values[0]!;
   } else token = previewCookie(input.request, cookieName);
   if (!token) return livePreviewNotFound();
-  let site: { readonly site_id: string } | null, record: PublicationPreviewRecord | null;
+  let site: { readonly site_id: string; readonly member_version: number } | null, record: PublicationPreviewRecord | null;
   try {
-    site = await input.db.prepare(`SELECT managed.site_id FROM managed_sites AS managed JOIN sites AS site ON site.id = managed.site_id
+    site = await input.db.prepare(`SELECT managed.site_id, ${memberVersionSql} AS member_version FROM managed_sites AS managed JOIN sites AS site ON site.id = managed.site_id
       JOIN projects AS project ON project.id = site.project_id WHERE managed.slug = ?1 AND project.archived_at IS NULL LIMIT 1`)
-      .bind(slug).first<{ readonly site_id: string }>();
+      .bind(slug).first<{ readonly site_id: string; readonly member_version: number }>();
     if (!site || !await rateLimit(input.db, site.site_id, input.request)) return livePreviewNotFound();
     const object = await input.bucket.get(`managed-sites/${site.site_id}/publication-previews/${previewId}.json`);
     record = object ? publicationPreviewRecord(await object.json<unknown>(), site.site_id, slug, previewId) : null;
   } catch { return livePreviewNotFound(); }
   const secret = input.secret;
-  if (!record || typeof secret !== "string" || record.expiresAt <= Math.floor(Date.now() / 1000)
+  if (!record || (record.memberVersion ?? 0) !== site.member_version || typeof secret !== "string" || record.expiresAt <= Math.floor(Date.now() / 1000)
     || !await publicationPreviewTokenMatches(secret, site.site_id, previewId, record.expiresAt, token)) return livePreviewNotFound();
   if (url.searchParams.has("token")) {
     if (input.request.method !== "GET") return livePreviewNotFound();

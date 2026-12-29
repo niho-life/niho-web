@@ -1176,6 +1176,8 @@ async function invitationPreview(env: Env, identity: AccessIdentity, projectId: 
       JOIN projects AS p ON p.id = i.project_id
       JOIN sites AS s ON s.project_id = p.id
      WHERE i.token_hash = ?1 AND i.project_id = ?2 AND s.id = ?3
+       AND EXISTS (SELECT 1 FROM project_members AS inviter WHERE inviter.project_id = i.project_id
+         AND inviter.access_subject = i.invited_by_subject AND inviter.role = 'owner')
        AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > unixepoch()
      LIMIT 1
   `).bind(hash, projectId, siteId).first<InvitationPreviewRow>();
@@ -1201,6 +1203,8 @@ async function acceptInvitation(env: Env, identity: AccessIdentity, projectId: s
         JOIN sites AS s ON s.project_id = i.project_id
        WHERE i.token_hash = ?3 AND i.email = ?2
          AND (i.role = 'editor' OR ?7 = 1)
+         AND EXISTS (SELECT 1 FROM project_members AS inviter WHERE inviter.project_id = i.project_id
+           AND inviter.access_subject = i.invited_by_subject AND inviter.role = 'owner')
          AND i.project_id = ?4 AND s.id = ?5
          AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > unixepoch()
          AND (SELECT count(*) FROM project_members WHERE project_id = i.project_id) < ?6
@@ -1325,7 +1329,10 @@ async function removeMember(env: Env, identity: AccessIdentity, projectId: strin
       env.DB.prepare(`
         INSERT INTO studio_audit_records (project_id, actor_subject, action, target)
         SELECT ?2, ?1, 'member.removed', ?3 WHERE changes() = 1
-      `).bind(identity.subject, projectId, body.subject)
+      `).bind(identity.subject, projectId, body.subject),
+      // 直前の監査 INSERT の changes() を使うため、順序を変えず同じ batch で共有リンクを停止する。
+      env.DB.prepare(`UPDATE managed_live_previews SET enabled = 0, version = version + 1, issued_at = NULL, issued_by = NULL
+        WHERE site_id = ?1 AND enabled = 1 AND changes() = 1`).bind(siteId)
     ]);
   } catch (error) {
     if (error instanceof Error && error.message.includes("cannot remove the final owner")) return json({ error: "final_owner_required" }, 409);

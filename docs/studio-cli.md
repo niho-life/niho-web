@@ -29,7 +29,7 @@ niho-edit --studio --origin https://studio.example projects
 niho-edit --studio --origin https://studio.example project-create --title '新しいサイト' --slug new-site --locale ja --confirm
 ```
 
-`members` は `--site` で指定した Site の Project ID を一覧 API から特定し、既存の owner-only membership API を呼びます。`list` で現在のメンバーと招待を読み、`invite`・`revoke`・`role`・`remove` で GUI と同じ招待・権限管理を行います。変更操作には `--confirm` が必要です。招待URLは bearer 情報を含むため既定で出力せず、手動共有が必要なときだけ `--show-invitation-url` を指定します。自身の降格・削除と最後の owner の降格・削除は拒否されます。
+`members` は `--site` で指定した Site の Project ID を一覧 API から特定し、既存の owner-only membership API を呼びます。`list` で現在のメンバーと招待を読み、`invite`・`revoke`・`role`・`remove` で GUI と同じ招待・権限管理を行います。変更操作には `--confirm` が必要です。参加解除で対象サイトの発行済みプレビューリンクが失効します。招待URLは bearer 情報を含むため既定で出力せず、手動共有が必要なときだけ `--show-invitation-url` を指定します。自身の降格・削除と最後の owner の降格・削除は拒否されます。
 
 ```sh
 niho-edit --studio --origin https://studio.example --site demo-site members list
