@@ -14,7 +14,7 @@ Studio-native site の公開出力を、編集・書込みを持つ Studio Worke
 - 公開 Worker は manifest を読むとき、知らない項目を無視し、知っている項目だけを形まで確かめます。後の版の Studio が項目を足しても、切り戻した公開 Worker が配信を続けられます。言語ごとの CMS release（`cmsReleases`）は形だけを確かめ、配信には使いません。公開中のページ（`pages`）と route の入力の記録（`inputs`）は読まずに捨てるので、項目が増えたり崩れたりしても配信は止まりません。Studio は `pages` を形まで厳密に確かめ、崩れていれば旧形式として扱わずに公開を止めます。`inputs` が崩れた route は、記録が無いものとして次の公開で描き直します。
 - 公開設定（`publicPolicy`。埋め込み先・素材の配信元・SEO）も同じく、manifest の写しも D1 に保存した設定も、知らない項目を無視して読みます。書込みの入力（サイト設定の保存）は、今までどおり項目の完全一致で確かめます。公開に使う設定を読めないときは、GA4・SEO・CSP を落としたまま公開せず、理由を返して公開を止めます。
 - 登録 JavaScript の CSP は `script-src` に現在の host と prefix の `/_niho/scripts/`、owner が公開設定へ登録した `scriptOrigins` を加え、通信先は `connect-src` に `connectOrigins` を加えます。公開設定の保存は GUI・CLI とも未変更のキーを保持し、owner だけが変更できます。完成した CSP が2048文字を超えた場合は理由を返し、manifest pointer を切り替えません。共有ライブプレビューは応答の CSP を固定値に置き換えるため、この上限では止めません。
-- 共有 origin（`/s/{slug}/`）と、2種類のプレビュー（共有ライブプレビューと公開内容のプレビュー）の専用 origin では、登録 JavaScript が他の Site と同じ origin で動きます。そのため storage（`localStorage`・cookie など）を他の Site と共有し、フォーム送信の `Origin` 照合も Site の境界になりません。これは Studio の利用者が owner だけの間に限って許容します。owner 以外が Studio を使い始める前に、JavaScript を含む Site は独自ドメインを必須にし、共有 origin での公開を止めます。
+- 共有 origin（`/s/{slug}/`）、パスを分けて使うドメイン、検証用 host と2種類のプレビューでは、登録 JavaScript を配信しません。旧版や復元した公開物にも配信時の制限を適用します。
 - サイトの公開の結果には変わった URL・処理時間・SEO 警告を含めます。SEO の検査は、その公開で下書きから描いたページにかけます。Studio は公開したページと警告を表示し、`niho-edit --studio publish` の JSON 応答は警告一覧を保持します。変更の無いサイトの公開は、描いた route も変わった URL も0件です。
 - slashの有無だけが異なる公開URLは正規routeへ `301` で転送し、query stringを保ちます。HTMLを入力にする単独の検査関数は [公開HTMLのSEO検査](managed-html-seo-checks.md) を参照してください。
 - `managed_site_publication_state` の manifest pointer は D1 の version を条件に更新します。pointer が変わっていた公開は `409` になり、保存済みの古い manifest で新しい公開を上書きしません。
@@ -68,7 +68,7 @@ Studio-native site の公開出力を、編集・書込みを持つ Studio Worke
 
 `site.publication-preview` は `site.publish` と同じ選択と `expectedVersion` で公開内容を準備し、専用 origin の確認 URL を返します。選択を反映したページ・共通設定・CMS・転送を組み立てる処理を確定公開と共有します。確認 URL からサイト内を移動しても同じ組み合わせを表示します。未公開ページが選ばれていればそのページも確認できます。
 
-公開内容のプレビューを作っても、現在の公開 manifest pointer、ページの公開記録、共通スタイルの公開版、CMS の公開版、公開履歴は変更しません。作成で保存するのは、選択の内容とその指紋を持つ確認用の記録、書体 CSS、登録 JavaScript だけで、ページの HTML と manifest は保存しません。作成では検査と最初に開く1ページの生成だけを行い、ほかのページは開かれたときに確定公開と同じ処理で生成します。期限は最長24時間です。認証した対象 Site の公開権限で発行し、全下書きの共有リンクの発行状態から独立させます。
+公開内容のプレビューを作っても、現在の公開 manifest pointer、ページの公開記録、共通スタイルの公開版、CMS の公開版、公開履歴は変更しません。作成で保存するのは、選択の内容とその指紋を持つ確認用の記録と書体 CSS だけで、ページの HTML と manifest は保存しません。作成では検査と最初に開く1ページの生成だけを行い、ほかのページは開かれたときに確定公開と同じ処理で生成します。期限は最長24時間です。認証した対象 Site の公開権限で発行し、全下書きの共有リンクの発行状態から独立させます。
 
 初回の確認 URL の token は HTTPS の専用 origin で検証し、HttpOnly・Secure cookie に移してから clean URL へ移動します。応答は `noindex`・`private, no-store`・`no-referrer` です。フォーム送信・外部埋め込み・計測を停止し、写真・書体・共通の枠の表示を確認できるようにします。期限切れ・改ざん・対象外 Site・アーカイブ済み Project を拒否します。
 
